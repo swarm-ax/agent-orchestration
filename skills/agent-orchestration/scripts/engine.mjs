@@ -406,20 +406,20 @@ function loadAssets(path, read4) {
   return parseAssets(text10, path);
 }
 function preference(assets2, key) {
-  let value4 = assets2.get("preferences");
+  let value3 = assets2.get("preferences");
   for (const part of key.split(".")) {
-    if (!(value4 instanceof Map) || !value4.has(part)) return void 0;
-    value4 = value4.get(part);
+    if (!(value3 instanceof Map) || !value3.has(part)) return void 0;
+    value3 = value3.get(part);
   }
-  return value4;
+  return value3;
 }
 function preferenceNumber(assets2, key, fallback) {
-  const value4 = preference(assets2, key);
-  return typeof value4 === "number" && Number.isFinite(value4) ? value4 : fallback;
+  const value3 = preference(assets2, key);
+  return typeof value3 === "number" && Number.isFinite(value3) ? value3 : fallback;
 }
 function preferenceString(assets2, key, fallback) {
-  const value4 = preference(assets2, key);
-  return typeof value4 === "string" ? value4 : fallback;
+  const value3 = preference(assets2, key);
+  return typeof value3 === "string" ? value3 : fallback;
 }
 var ASSETS_ENV, DEFAULT_ASSETS, utf8;
 var init_assets = __esm({
@@ -513,7 +513,7 @@ function addField(state, line3, full) {
   if (!match)
     return reject(state, line3, `malformed policy line (expected '- Key: value'): ${strip(line3)}`);
   const raw2 = stripMarkup(match[1] ?? "");
-  const value4 = strip(match[2] ?? "");
+  const value3 = strip(match[2] ?? "");
   const key = KEY_MAP.get(raw2.toLowerCase());
   if (key === void 0) {
     const known = capped(
@@ -522,13 +522,13 @@ function addField(state, line3, full) {
     ).join(", ");
     return reject(state, line3, `unknown policy key ${pyRepr(raw2)} (expected one of: ${known})`);
   }
-  const problem = state.fields.has(key) ? `duplicate policy key ${pyRepr(key)}` : value4 ? void 0 : `${key}: empty value`;
+  const problem = state.fields.has(key) ? `duplicate policy key ${pyRepr(key)}` : value3 ? void 0 : `${key}: empty value`;
   if (problem !== void 0) {
     state.errors.push(problem);
     state.invalidFields.add(key);
     return;
   }
-  state.fields.set(key, value4);
+  state.fields.set(key, value3);
   state.last = key;
 }
 function parseLine(state, line3, full) {
@@ -629,8 +629,8 @@ function loadPolicy(repoDir, read4, check3, full = false) {
     return none2;
   }
   if (check3 !== void 0)
-    for (const [key, value4] of policy3.fields) {
-      const errors = check3(key, value4);
+    for (const [key, value3] of policy3.fields) {
+      const errors = check3(key, value3);
       policy3.errors.push(...errors);
       if (errors.length > 0) policy3.invalidFields.add(key);
     }
@@ -733,8 +733,8 @@ function gitEnv(env, keep2 = GIT_KEEP_ENV) {
     (entry2) => entry2.endsWith("*") ? name2.startsWith(entry2.slice(0, -1)) : name2 === entry2
   );
   const result = {};
-  for (const [name2, value4] of Object.entries(env)) {
-    if (value4 !== void 0 && (!name2.startsWith("GIT_") || kept2(name2))) result[name2] = value4;
+  for (const [name2, value3] of Object.entries(env)) {
+    if (value3 !== void 0 && (!name2.startsWith("GIT_") || kept2(name2))) result[name2] = value3;
   }
   return { ...result, ...GIT_NONINTERACTIVE_ENV };
 }
@@ -889,8 +889,8 @@ function casefold(text10) {
 function foldState(text10) {
   return casefold(text10).split(whitespace).filter((part) => part !== "").join(" ");
 }
-function isStringList(value4) {
-  return Array.isArray(value4) && value4.every((entry2) => typeof entry2 === "string");
+function isStringList(value3) {
+  return Array.isArray(value3) && value3.every((entry2) => typeof entry2 === "string");
 }
 function parseStatePrefixes(json) {
   if (json === void 0) return fold(defaultStatePrefixes);
@@ -900,7 +900,7 @@ function parseStatePrefixes(json) {
   } catch {
     throw new RangeError("--state-prefixes-json must be valid JSON");
   }
-  const record4 = (value4) => typeof value4 === "object" && value4 !== null && !Array.isArray(value4) ? value4 : void 0;
+  const record4 = (value3) => typeof value3 === "object" && value3 !== null && !Array.isArray(value3) ? value3 : void 0;
   const root = record4(parsed4);
   const data = record4(root?.data) ?? root;
   const groups = record4(data?.state_prefixes) ?? record4(data?.state_prefixes_folded) ?? data;
@@ -1054,18 +1054,18 @@ import { dirname, resolve } from "node:path";
 function defer(what) {
   throw new Defer(`reviewer selection: ${what}`);
 }
-function truthy(value4) {
-  if (value4 === void 0 || value4 === null || value4 === false || value4 === 0 || value4 === "")
+function truthy(value3) {
+  if (value3 === void 0 || value3 === null || value3 === false || value3 === 0 || value3 === "")
     return false;
-  if (Array.isArray(value4)) return value4.length > 0;
-  return value4 instanceof Map ? value4.size > 0 : true;
+  if (Array.isArray(value3)) return value3.length > 0;
+  return value3 instanceof Map ? value3.size > 0 : true;
 }
-function keyText(value4) {
-  if (!truthy(value4)) return void 0;
-  return typeof value4 === "string" ? value4 : defer("a model spelling is not a string");
+function keyText(value3) {
+  if (!truthy(value3)) return void 0;
+  return typeof value3 === "string" ? value3 : defer("a model spelling is not a string");
 }
-function modelOf(value4) {
-  return value4 instanceof Map ? value4 : defer("a catalog model is not a mapping");
+function modelOf(value3) {
+  return value3 instanceof Map ? value3 : defer("a catalog model is not a mapping");
 }
 function catalogModels(catalog) {
   const models = catalog?.get("models");
@@ -1084,19 +1084,19 @@ function spellingValues(model) {
 }
 function modelNames(model) {
   const names3 = [];
-  for (const value4 of spellingValues(model)) {
-    const text10 = keyText(value4);
+  for (const value3 of spellingValues(model)) {
+    const text10 = keyText(value3);
     if (text10 !== void 0) names3.push(text10);
   }
   return names3;
 }
 function copy(source2) {
   const out = /* @__PURE__ */ new Map();
-  for (const [key, value4] of source2) out.set(key, value4);
+  for (const [key, value3] of source2) out.set(key, value3);
   return out;
 }
 function overlay(target3, source2) {
-  for (const [key, value4] of source2) target3.set(key, value4);
+  for (const [key, value3] of source2) target3.set(key, value3);
   return target3;
 }
 function unique(items2) {
@@ -1104,10 +1104,10 @@ function unique(items2) {
   for (const item of items2) if (!out.includes(item)) out.push(item);
   return out;
 }
-function textList(value4) {
-  if (!Array.isArray(value4)) return void 0;
+function textList(value3) {
+  if (!Array.isArray(value3)) return void 0;
   const out = [];
-  for (const item of value4) {
+  for (const item of value3) {
     if (typeof item !== "string") return void 0;
     out.push(item);
   }
@@ -1126,19 +1126,19 @@ function readText(path, absentIsOk) {
     return defer(`cannot read ${path}`);
   }
 }
-function spread(value4) {
-  if (!truthy(value4)) return /* @__PURE__ */ new Map();
-  return value4 instanceof Map ? value4 : defer("a catalog section is not a mapping");
+function spread(value3) {
+  if (!truthy(value3)) return /* @__PURE__ */ new Map();
+  return value3 instanceof Map ? value3 : defer("a catalog section is not a mapping");
 }
-function efforts(value4, own3) {
-  if (!truthy(value4)) return [];
+function efforts(value3, own3) {
+  if (!truthy(value3)) return [];
   const out = [];
-  if (value4 instanceof Map && !own3) {
-    for (const key of value4.keys()) out.push(key);
+  if (value3 instanceof Map && !own3) {
+    for (const key of value3.keys()) out.push(key);
     return out;
   }
-  if (!Array.isArray(value4)) return defer("emergency_efforts is not a list");
-  for (const item of value4) {
+  if (!Array.isArray(value3)) return defer("emergency_efforts is not a list");
+  for (const item of value3) {
     if (item !== null && typeof item !== "string")
       return defer("emergency_efforts has a scalar to coerce");
     out.push(item);
@@ -1261,9 +1261,9 @@ var init_catalog = __esm({
 function deferNow(reason) {
   throw new Deferral(reason);
 }
-function guarded(run2) {
+function guarded(run3) {
   try {
-    return run2();
+    return run3();
   } catch (error) {
     if (error instanceof Deferral) return { kind: "defer", reason: error.message };
     throw error;
@@ -1281,19 +1281,19 @@ function readFlags(argv, valued, switches) {
     const name2 = cut < 0 ? token : token.slice(0, cut);
     if (switches.includes(name2) && cut < 0) found2.set(name2, true);
     else if (valued.includes(name2)) {
-      const value4 = cut < 0 ? argv[++at2] : token.slice(cut + 1);
-      if (value4 === void 0) deferNow("flag value");
-      if (PATHS.includes(name2) && strip(value4) === "") deferNow("blank path");
-      if (cut < 0 && value4.startsWith("-") && !dashValue(value4)) deferNow("flag value");
+      const value3 = cut < 0 ? argv[++at2] : token.slice(cut + 1);
+      if (value3 === void 0) deferNow("flag value");
+      if (PATHS.includes(name2) && strip(value3) === "") deferNow("blank path");
+      if (cut < 0 && value3.startsWith("-") && !dashValue(value3)) deferNow("flag value");
       if (found2.has(name2)) deferNow("repeated flag");
-      found2.set(name2, value4);
+      found2.set(name2, value3);
     } else deferNow("flag needs argparse");
   }
   return found2;
 }
 function flagText(flags, name2, fallback) {
-  const value4 = flags.get(name2);
-  return typeof value4 === "string" && value4 !== "" ? value4 : fallback;
+  const value3 = flags.get(name2);
+  return typeof value3 === "string" && value3 !== "" ? value3 : fallback;
 }
 var Deferral, handled, action, integer2, negative, spaced, dashValue, PATHS;
 var init_types = __esm({
@@ -1313,7 +1313,7 @@ var init_types = __esm({
     integer2 = pythonRegex(String.raw`^-?[0-9]+$`);
     negative = pythonRegex(String.raw`^-(?:[0-9]+|[0-9]*\.[0-9]+)$`);
     spaced = pythonRegex(String.raw`^-(?![-h=])[^ ]* `);
-    dashValue = (value4) => value4 === "-" || negative.test(value4) || spaced.test(value4);
+    dashValue = (value3) => value3 === "-" || negative.test(value3) || spaced.test(value3);
     PATHS = ["--assets", "--repo"];
   }
 });
@@ -1429,9 +1429,9 @@ import { dirname as dirname2, join, resolve as resolve3 } from "node:path";
 function deferNow2(reason) {
   throw new Deferral2(reason);
 }
-function guarded2(run2) {
+function guarded2(run3) {
   try {
-    return run2();
+    return run3();
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return {
@@ -1482,9 +1482,9 @@ function readArgs(argv, valued, switches, anywhere = false) {
     if (switches.includes(name2) && cut < 0) {
       flags.set(name2, true);
     } else if (valued.includes(name2)) {
-      const value4 = cut < 0 ? argv[++at2] : token.slice(cut + 1);
-      if (value4 === void 0 || value4.startsWith("-")) deferNow2("flag value");
-      flags.set(name2, value4);
+      const value3 = cut < 0 ? argv[++at2] : token.slice(cut + 1);
+      if (value3 === void 0 || value3.startsWith("-")) deferNow2("flag value");
+      flags.set(name2, value3);
     } else deferNow2("flag needs argparse");
   }
   return { flags, positionals };
@@ -1523,8 +1523,8 @@ var init_types2 = __esm({
     trailing = pythonRegex(String.raw`[ \t\n\v\f\r\x1c-\x1f]+$`);
     isAscii2 = (text10) => ascii.test(text10);
     flagValue = (parsed4, name2) => {
-      const value4 = parsed4.flags.get(name2);
-      return typeof value4 === "string" ? value4 : void 0;
+      const value3 = parsed4.flags.get(name2);
+      return typeof value3 === "string" ? value3 : void 0;
     };
     plansBeside = (env) => dirname2(resolve3(env.cwd, env.assetsPath));
   }
@@ -1537,9 +1537,9 @@ function deferNow3(reason) {
 function finish(result) {
   throw new Finished(result);
 }
-function guarded3(run2) {
+function guarded3(run3) {
   try {
-    return run2();
+    return run3();
   } catch (error) {
     if (error instanceof Deferral3) return { status: "defer", reason: error.message };
     if (error instanceof Finished) return error.result;
@@ -1597,14 +1597,14 @@ function interpreted(text10) {
 function plainNode(text10) {
   if (text10 !== "" && "&*!|>".includes(text10.charAt(0))) deferNow3("assets use YAML node syntax");
 }
-function admit(value4, shown7 = false) {
-  if (value4 instanceof Map) {
-    for (const [key, item] of value4) {
+function admit(value3, shown7 = false) {
+  if (value3 instanceof Map) {
+    for (const [key, item] of value3) {
       interpreted(key);
       admit(item, SHOWN.has(key));
     }
-  } else if (Array.isArray(value4)) for (const item of value4) admit(item, shown7);
-  else if (typeof value4 === "string" && !shown7) interpreted(value4);
+  } else if (Array.isArray(value3)) for (const item of value3) admit(item, shown7);
+  else if (typeof value3 === "string" && !shown7) interpreted(value3);
 }
 function assetsText(bytes) {
   const text10 = opaqueText(bytes, "assets");
@@ -1699,10 +1699,10 @@ function parseProviderEntry(e, strictT3) {
   const rawId = e.providerInstanceId ?? e.id;
   if (typeof rawId !== "string" || rawId.trim() === "") return { odd: false };
   const flag5 = strictT3 ? e.canRunChildTask === true : typeof e.canRunChildTask === "boolean" ? e.canRunChildTask : e.can_run_child === true;
-  const canRun = flag5 && !pyTruthy(e.disabled) && e.enabled !== false;
+  const canRun2 = flag5 && !pyTruthy(e.disabled) && e.enabled !== false;
   const models = rawModels.filter((m) => typeof m === "string" && m.trim() !== "").map((m) => m.trim());
   return {
-    provider: { id: rawId.trim(), can_run_child: canRun, canRunChildTask: canRun, models },
+    provider: { id: rawId.trim(), can_run_child: canRun2, canRunChildTask: canRun2, models },
     odd: false
   };
 }
@@ -1830,10 +1830,10 @@ var init_discovery = __esm({
     SOURCES = /* @__PURE__ */ new Set(["cli", "hook", "file", "declared", "manual"]);
     MAX_BYTES = 1024 * 1024;
     hasLongInt = (s2) => {
-      let run2 = 0;
+      let run3 = 0;
       for (let i = 0; i < s2.length; i++) {
-        run2 = s2.charCodeAt(i) >= 48 && s2.charCodeAt(i) <= 57 ? run2 + 1 : 0;
-        if (run2 > 4300) return true;
+        run3 = s2.charCodeAt(i) >= 48 && s2.charCodeAt(i) <= 57 ? run3 + 1 : 0;
+        if (run3 > 4300) return true;
       }
       return false;
     };
@@ -2000,7 +2000,7 @@ var init_discovery_integrity = __esm({
 
 // src/host/discovery-guard.ts
 import * as fs2 from "node:fs";
-import { resolve as resolve5 } from "node:path";
+import { join as join3, resolve as resolve5 } from "node:path";
 function transitionAdmission(s2, e) {
   const next = DISCOVERY_ADMISSION_TRANSITIONS[s2][e];
   return next === null ? { ok: false, error: "illegal-transition", state: s2, event: e } : { ok: true, state: next };
@@ -2080,8 +2080,16 @@ function readBoundedUtf8File(filePath, cwd) {
 function tryLoadAssetsMap(env, cwd, explicitPath, read4) {
   try {
     const exp = nonEmpty(explicitPath);
-    const t = exp !== void 0 ? resolve5(cwd, exp) : (env.HOME ?? "") !== "" || nonEmpty(env[ASSETS_ENV]) !== void 0 ? assetsPath(env, env.HOME ?? "") : void 0;
-    const loaded = t === void 0 ? void 0 : loadAssets(t, read4 ?? readRegular);
+    const rd = read4 ?? readRegular;
+    if (exp !== void 0) {
+      const home = exp.startsWith("~/") ? nonEmpty(env.HOME) : void 0;
+      const t2 = !exp.startsWith("~") ? resolve5(cwd, exp) : home !== void 0 ? resolve5(cwd, join3(home, exp.slice(2))) : void 0;
+      const bytes = t2 !== void 0 ? rd(t2) : void 0;
+      const loaded2 = t2 !== void 0 && bytes !== void 0 ? loadAssets(t2, () => bytes) : void 0;
+      return loaded2?.ok === true ? loaded2.assets : void 0;
+    }
+    const t = (env.HOME ?? "") !== "" || nonEmpty(env[ASSETS_ENV]) !== void 0 ? assetsPath(env, env.HOME ?? "") : void 0;
+    const loaded = t === void 0 ? void 0 : loadAssets(t, rd);
     return loaded?.ok === true ? loaded.assets : void 0;
   } catch {
     return void 0;
@@ -2101,8 +2109,8 @@ function launchSpecPath(argv) {
 }
 function launchSpecMeta(argv, cwd) {
   try {
-    const spec2 = launchSpecPath(argv);
-    const text10 = spec2 === void 0 ? void 0 : readBoundedUtf8File(spec2, cwd);
+    const spec3 = launchSpecPath(argv);
+    const text10 = spec3 === void 0 ? void 0 : readBoundedUtf8File(spec3, cwd);
     const doc = text10 === void 0 ? void 0 : parseYaml(text10);
     if (!(doc instanceof Map)) return {};
     const av = doc.get("available");
@@ -2188,10 +2196,25 @@ function trySaveCache(path, cand) {
 `;
   }
 }
+function autoSaveNote(ctx, cand) {
+  if (ctx.assetsUnavailable)
+    return `note: skipped saving discovery cache (cannot read --assets ${ctx.explicitAssets})
+`;
+  if (ctx.path === void 0)
+    return "note: skipped saving discovery cache (cannot determine discovery cache path)\n";
+  return trySaveCache(ctx.path, cand);
+}
 function admitFile(cmd, rawFile, autoSave, ctx, fromSpec) {
   const text10 = readBoundedUtf8File(rawFile, ctx.cwd);
   const parsed4 = text10 === void 0 ? void 0 : parseAvailableFileContent(rawFile, text10);
-  if (parsed4 === void 0 || !parsed4.ok) return PASS;
+  if (parsed4 === void 0 || !parsed4.ok) {
+    if (!autoSave) return PASS;
+    const reason = parsed4 === void 0 ? `cannot read ${rawFile}` : parsed4.reason;
+    return admitWith("admit_file", {
+      offlineNote: `note: skipped saving discovery cache (${reason})
+`
+    });
+  }
   const h = parsed4.capabilities ? ctx.h ?? ctx.ex?.harness ?? "t3" : ctx.h;
   const cand = parsed4.capabilities && parsed4.providers !== void 0 ? safeBuild({
     harness: h ?? "t3",
@@ -2211,24 +2234,51 @@ function admitFile(cmd, rawFile, autoSave, ctx, fromSpec) {
     }
   });
   if (held4 !== void 0) return held4;
-  const offlineNote = autoSave && ctx.path !== void 0 ? trySaveCache(ctx.path, cand) : void 0;
+  const offlineNote = autoSave ? autoSaveNote(ctx, cand) : void 0;
   return admitWith("admit_file", { pairs: parsed4.pairs, offlineNote });
+}
+function resolveCtxAssets(opts) {
+  if (opts.assets !== void 0)
+    return { assets: opts.assets, explicitAssets: void 0, assetsUnavailable: false };
+  const raw2 = opts.assetsFile ?? extractFlag(opts.argv, "--assets");
+  const explicitAssets = raw2 !== void 0 || hasFlag(opts.argv, "--assets") ? raw2 ?? "" : void 0;
+  const assets2 = explicitAssets === "" ? void 0 : tryLoadAssetsMap(opts.env, opts.cwd, explicitAssets, opts.read);
+  return {
+    assets: assets2,
+    explicitAssets,
+    assetsUnavailable: explicitAssets !== void 0 && assets2 === void 0
+  };
 }
 function makeCtx(opts) {
   const { command: cmd, argv, env, cwd } = opts;
   const sessionH = detectDiscoveryHarness(env, opts.globalHarness);
-  const spec2 = cmd === "launch" ? launchSpecMeta(argv, cwd) : {};
-  const childH = cmd === "launch" ? extractFlag(argv, "--harness") ?? spec2.harness : void 0;
+  const spec3 = cmd === "launch" ? launchSpecMeta(argv, cwd) : {};
+  const childH = cmd === "launch" ? extractFlag(argv, "--harness") ?? spec3.harness : void 0;
   const cross = childH !== void 0 && casefold(childH) !== casefold(sessionH ?? "t3");
   const h = cross ? childH : sessionH;
   const envId = extractFlag(argv, "--environment-id") ?? env.T3_ENVIRONMENT_ID;
-  const assets2 = opts.assets ?? tryLoadAssetsMap(env, cwd, opts.assetsFile ?? extractFlag(argv, "--assets"), opts.read);
+  const { assets: assets2, explicitAssets, assetsUnavailable } = resolveCtxAssets(opts);
   const path = h !== void 0 || !cross && nonEmpty(env.AO_DISCOVERY_FILE) !== void 0 ? safePath({ harness: h ?? "harness", environmentId: envId, env, cwd }) : void 0;
   const ex = path !== void 0 ? readDiscoveryCache(path) : void 0;
   const canon = canonicalProviderResolver(assets2, h);
   const excl = scanFlag(argv, "--exclude-provider").values;
   const now = opts.now ?? /* @__PURE__ */ new Date();
-  return { h, envId, path, ex, assets: assets2, canon, excl, env, cwd, now, cross, specAvail: spec2.avail };
+  return {
+    h,
+    envId,
+    path,
+    ex,
+    assets: assets2,
+    explicitAssets,
+    assetsUnavailable,
+    canon,
+    excl,
+    env,
+    cwd,
+    now,
+    cross,
+    specAvail: spec3.avail
+  };
 }
 function admitDiscovery(opts) {
   const { command: cmd, argv } = opts;
@@ -2415,7 +2465,14 @@ function runDiscover(argv, opts) {
       "pass structured discovery JSON (with providers[]) to scripts/orch discover --from <file>"
     );
   const envId = extractFlag(argv, "--environment-id") ?? opts.env.T3_ENVIRONMENT_ID;
-  const assets2 = tryLoadAssetsMap(opts.env, opts.cwd, extractFlag(argv, "--assets"));
+  const assetsArg = extractFlag(argv, "--assets");
+  const hasAssets = hasFlag(argv, "--assets");
+  const assets2 = hasAssets && (assetsArg === void 0 || assetsArg.trim() === "") ? void 0 : tryLoadAssetsMap(opts.env, opts.cwd, assetsArg);
+  if (hasAssets && assets2 === void 0)
+    return fail(
+      `cannot read assets file ${assetsArg ?? ""}`.trimEnd(),
+      "pass a readable YAML file to --assets and rerun discover"
+    );
   let cachePath;
   let candidate;
   try {
@@ -2497,39 +2554,39 @@ action: ${actionLine}
 });
 
 // src/contracts.ts
-function record(value4) {
-  return typeof value4 === "object" && value4 !== null && !Array.isArray(value4);
+function record(value3) {
+  return typeof value3 === "object" && value3 !== null && !Array.isArray(value3);
 }
-function isEnvelopeV1(value4) {
-  if (!record(value4) || !record(value4.decision)) return false;
-  const { decision: decision2, next_cursor: next } = value4;
-  return value4.schema === 1 && typeof value4.ok === "boolean" && value4.ok === (decision2.code === 0) && (decision2.kind === "ok" || decision2.kind === "action" || decision2.kind === "error") && Number.isInteger(decision2.code) && typeof decision2.summary === "string" && (decision2.next === null || typeof decision2.next === "string") && Array.isArray(value4.warnings) && value4.warnings.every((warning) => typeof warning === "string") && record(value4.data) && typeof value4.truncated === "boolean" && (next === null || value4.truncated && typeof next === "string" && cursor.test(next));
+function isEnvelopeV1(value3) {
+  if (!record(value3) || !record(value3.decision)) return false;
+  const { decision: decision2, next_cursor: next } = value3;
+  return value3.schema === 1 && typeof value3.ok === "boolean" && value3.ok === (decision2.code === 0) && (decision2.kind === "ok" || decision2.kind === "action" || decision2.kind === "error") && Number.isInteger(decision2.code) && typeof decision2.summary === "string" && (decision2.next === null || typeof decision2.next === "string") && Array.isArray(value3.warnings) && value3.warnings.every((warning) => typeof warning === "string") && record(value3.data) && typeof value3.truncated === "boolean" && (next === null || value3.truncated && typeof next === "string" && cursor.test(next));
 }
-function isRpcResponse(value4) {
-  if (!record(value4) || value4.jsonrpc !== "2.0") return false;
-  if (value4.id !== null && typeof value4.id !== "string" && !(typeof value4.id === "number" && Number.isFinite(value4.id)))
+function isRpcResponse(value3) {
+  if (!record(value3) || value3.jsonrpc !== "2.0") return false;
+  if (value3.id !== null && typeof value3.id !== "string" && !(typeof value3.id === "number" && Number.isFinite(value3.id)))
     return false;
-  if ("error" in value4) {
-    return !("result" in value4) && record(value4.error) && Number.isInteger(value4.error.code) && typeof value4.error.message === "string";
+  if ("error" in value3) {
+    return !("result" in value3) && record(value3.error) && Number.isInteger(value3.error.code) && typeof value3.error.message === "string";
   }
-  const result = value4.result;
+  const result = value3.result;
   if (!record(result) || !Number.isInteger(result.status) || typeof result.stderr !== "string")
     return false;
   if ("output" in result)
     return !("stdout" in result) && isEnvelopeV1(result.output) && result.status === result.output.decision.code;
   return typeof result.stdout === "string";
 }
-function isEventKind(value4) {
-  return typeof value4 === "string" && Object.hasOwn(eventFields, value4);
+function isEventKind(value3) {
+  return typeof value3 === "string" && Object.hasOwn(eventFields, value3);
 }
-function isEventV1(value4) {
-  if (!record(value4) || value4.schema !== 1 || typeof value4.ts !== "string" || typeof value4.skill_version !== "string" || !isEventKind(value4.event))
+function isEventV1(value3) {
+  if (!record(value3) || value3.schema !== 1 || typeof value3.ts !== "string" || typeof value3.skill_version !== "string" || !isEventKind(value3.event))
     return false;
-  const { data } = value4;
-  return record(data) && eventFields[value4.event].every((key) => typeof data[key] === "string");
+  const { data } = value3;
+  return record(data) && eventFields[value3.event].every((key) => typeof data[key] === "string");
 }
-function daemonReply(value4) {
-  return record(value4) && value4.jsonrpc === "2.0" && "id" in value4 && record(value4.result) && (Number.isInteger(value4.result.pid) && typeof value4.result.engine_version === "string" || typeof value4.result.epoch === "string" && Array.isArray(value4.result.events) && Number.isSafeInteger(value4.result.next_seq) && Number.isSafeInteger(value4.result.oldest_seq) && typeof value4.result.truncated === "boolean");
+function daemonReply(value3) {
+  return record(value3) && value3.jsonrpc === "2.0" && "id" in value3 && record(value3.result) && (Number.isInteger(value3.result.pid) && typeof value3.result.engine_version === "string" || typeof value3.result.epoch === "string" && Array.isArray(value3.result.events) && Number.isSafeInteger(value3.result.next_seq) && Number.isSafeInteger(value3.result.oldest_seq) && typeof value3.result.truncated === "boolean");
 }
 var envelopeByteBudget, cursor, eventFields;
 var init_contracts = __esm({
@@ -2584,12 +2641,12 @@ var init_exit_status = __esm({
 
 // src/skill-dir.ts
 import { realpathSync as realpathSync2 } from "node:fs";
-import { dirname as dirname5, isAbsolute, join as join3 } from "node:path";
+import { dirname as dirname5, isAbsolute, join as join4 } from "node:path";
 import { fileURLToPath } from "node:url";
 function skillFile(name2) {
   const cli = process.env.AO_PYTHON_CLI ?? "";
-  if (isAbsolute(cli)) return join3(dirname5(dirname5(resolved(cli))), name2);
-  return join3(fileURLToPath(new URL("../../skills/agent-orchestration", import.meta.url)), name2);
+  if (isAbsolute(cli)) return join4(dirname5(dirname5(resolved(cli))), name2);
+  return join4(fileURLToPath(new URL("../../skills/agent-orchestration", import.meta.url)), name2);
 }
 function resolved(path) {
   try {
@@ -2609,12 +2666,12 @@ var init_skill_dir = __esm({
 // src/dispatcher.ts
 import { Buffer as Buffer2 } from "node:buffer";
 import { spawn, spawnSync as spawnSync3 } from "node:child_process";
-import { dirname as dirname6, isAbsolute as isAbsolute2, join as join4 } from "node:path";
+import { dirname as dirname6, isAbsolute as isAbsolute2, join as join5 } from "node:path";
 import process4 from "node:process";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 function bridgePath(native) {
   const dir = process4.env.AO_ENGINE_DIR ?? "";
-  return native === true && isAbsolute2(dir) ? join4(dir, "bridge.py") : bridge;
+  return native === true && isAbsolute2(dir) ? join5(dir, "bridge.py") : bridge;
 }
 function engineDir(native) {
   return dirname6(bridgePath(native));
@@ -2644,16 +2701,22 @@ function emitReply(raw2, daemon = false) {
   process4.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: recoverId(reply), error }) + "\n");
   process4.exitCode = 1;
 }
-function lossy(value4) {
-  return value4.includes("�") || Buffer2.from(value4, "utf8").toString("utf8") !== value4;
+function lossy(value3) {
+  return value3.includes("�") || Buffer2.from(value3, "utf8").toString("utf8") !== value3;
 }
 function lossyEnvironment() {
   return Object.getOwnPropertyNames(process4.env).some(lossy) || Object.entries(process4.env).some(
-    ([key, value4]) => lossy(key) || value4 === void 0 || lossy(value4)
+    ([key, value3]) => lossy(key) || value3 === void 0 || lossy(value3)
   );
 }
 function dispatch(argv, input, native) {
   return launch(argv, input, native, () => void 0);
+}
+function dispatchAndWait(argv, native) {
+  return new Promise((resolve70) => {
+    const refused = launch(argv, void 0, native, resolve70);
+    if (refused !== void 0) resolve70(refused);
+  });
 }
 function pythonArgs(argv, native) {
   const path = bridgePath(native);
@@ -2766,28 +2829,277 @@ var init_dispatcher = __esm({
   }
 });
 
+// src/commands-dispatch/pycompat.ts
+function isAscii3(text10) {
+  for (let at2 = 0; at2 < text10.length; at2++) if (text10.charCodeAt(at2) > 127) return false;
+  return true;
+}
+function isPrintable2(text10) {
+  for (let at2 = 0; at2 < text10.length; at2++) {
+    const code = text10.charCodeAt(at2);
+    if (code < 32 || code > 126) return false;
+  }
+  return true;
+}
+function pyStrip2(text10) {
+  let start = 0;
+  let end = text10.length;
+  while (start < end && pySpace.includes(text10[start] ?? "")) start++;
+  while (end > start && pySpace.includes(text10[end - 1] ?? "")) end--;
+  return text10.slice(start, end);
+}
+function isProviderModelEffort(value3) {
+  if (pyStrip2(value3) === "" || !isPrintable2(value3) || value3.includes(";")) return false;
+  const text10 = pyStrip2(value3);
+  const at2 = text10.lastIndexOf("@");
+  if (at2 < 0) return false;
+  const pair = pyStrip2(text10.slice(0, at2));
+  const effort = pyStrip2(text10.slice(at2 + 1)).toLowerCase();
+  const colon = pair.indexOf(":");
+  const slash = pair.indexOf("/");
+  const cut = colon >= 0 ? colon : slash;
+  if (cut < 0) return false;
+  const provider2 = pyStrip2(pair.slice(0, cut));
+  const model = pyStrip2(pair.slice(cut + 1));
+  return provider2 !== "" && model !== "" && !provider2.includes(" ") && efforts2.includes(effort);
+}
+function shellQuote(text10) {
+  if (text10 === "") return "''";
+  const safe2 = text10.split("").every((char) => shellSafe.includes(char));
+  return safe2 ? text10 : "'" + text10.replaceAll("'", `'"'"'`) + "'";
+}
+function plainPath(text10) {
+  const parts = text10.split("/").filter((part) => part !== "" && part !== ".");
+  const rebuilt = (text10.startsWith("/") ? "/" : "") + parts.join("/");
+  return (rebuilt === "" ? "." : rebuilt) === text10 ? text10 : void 0;
+}
+var pySpace, shellSafe, efforts2, serviceTiers;
+var init_pycompat = __esm({
+  "src/commands-dispatch/pycompat.ts"() {
+    "use strict";
+    pySpace = " 	\n\v\f\r";
+    shellSafe = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@%+=:,./-";
+    efforts2 = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
+    serviceTiers = ["default", "fast", "ultrafast"];
+  }
+});
+
+// src/slice-router/resolve.ts
+function isMap(value3) {
+  return typeof value3 === "object" && value3 !== null && !Array.isArray(value3);
+}
+function pyRepr2(text10) {
+  const quote3 = text10.includes("'") && !text10.includes('"') ? '"' : "'";
+  let body = "";
+  for (const char of text10) {
+    const code = char.codePointAt(0) ?? 0;
+    if (char === "\\" || char === quote3) body += "\\" + char;
+    else if (ESCAPES[char] !== void 0) body += ESCAPES[char];
+    else if (code < 32 || code === 127) body += "\\x" + code.toString(16).padStart(2, "0");
+    else body += char;
+  }
+  return quote3 + body + quote3;
+}
+function overrideWarning(key) {
+  return `remove preferences.runtime.slice_overrides[${pyRepr2(key)}] (invalid entry)`;
+}
+function validOverrides(overrides, known, warnings) {
+  const valid3 = /* @__PURE__ */ new Map();
+  if (overrides === null || overrides === void 0) return valid3;
+  if (!isMap(overrides)) {
+    warnings.push(MAP_WARNING);
+    return valid3;
+  }
+  for (const key of Object.keys(overrides).sort()) {
+    const value3 = overrides[key];
+    if (known.has(key) && isSliceRuntime(value3)) valid3.set(key, value3);
+    else warnings.push(overrideWarning(key));
+  }
+  return valid3;
+}
+function resolveSlices(overrides, nodeSlices, nativeAvailable, slices) {
+  const warnings = [];
+  const valid3 = validOverrides(overrides, new Set(slices), warnings);
+  const excluded = new Set(nodeSlices ?? []);
+  const decisions = {};
+  for (const name2 of slices) {
+    const override = valid3.get(name2);
+    if (!nativeAvailable)
+      decisions[name2] = { runtime: "node", reason: "native target unavailable" };
+    else if (excluded.has(name2))
+      decisions[name2] = { runtime: "node", reason: "release node_slices exclusion" };
+    else if (override !== void 0)
+      decisions[name2] = { runtime: override, reason: "explicit override" };
+    else decisions[name2] = { runtime: "native", reason: "default native preference" };
+  }
+  return { decisions, warnings };
+}
+var isSliceRuntime, ESCAPES, MAP_WARNING;
+var init_resolve = __esm({
+  "src/slice-router/resolve.ts"() {
+    "use strict";
+    isSliceRuntime = (value3) => value3 === "native" || value3 === "node";
+    ESCAPES = { "\n": "\\n", "\r": "\\r", "	": "\\t" };
+    MAP_WARNING = "remove preferences.runtime.slice_overrides (expected a map)";
+  }
+});
+
+// src/slice-router/router.ts
+function preference2(assets2, path) {
+  let value3 = isMap(assets2) ? assets2.preferences : void 0;
+  for (const part of path.split(".")) {
+    if (!isMap(value3) || !Object.hasOwn(value3, part)) return ABSENT;
+    value3 = value3[part];
+  }
+  return value3;
+}
+function runtimeSettings(assets2, env) {
+  const errors = [];
+  const engine = preference2(assets2, "runtime.engine");
+  const native = preference2(assets2, "runtime.native");
+  if (engine !== ABSENT && !isEngine(engine))
+    errors.push("set preferences.runtime.engine to python, hybrid or ts");
+  if (native !== ABSENT && typeof native !== "boolean")
+    errors.push("set preferences.runtime.native to true or false");
+  const override = env.AO_ENGINE === "" ? void 0 : env.AO_ENGINE;
+  if (override !== void 0 && !isEngine(override))
+    errors.push("unset AO_ENGINE or use python, hybrid or ts");
+  const nativeOverride = env.AO_NATIVE;
+  if (nativeOverride !== void 0 && !["", "0", "1"].includes(nativeOverride))
+    errors.push("unset AO_NATIVE or use 0 or 1");
+  if (errors.length > 0)
+    return {
+      engine: "python",
+      native: false,
+      error: errors.join("; ") + " and rerun orch.py check"
+    };
+  const pin = isEngine(engine) ? engine : void 0;
+  const exported = isEngine(override) ? override : void 0;
+  const requested = pin === "python" || exported === "python" ? "python" : exported ?? pin ?? (env._AO_RELEASED === "1" ? "hybrid" : "python");
+  return { engine: requested, native: native !== false && nativeOverride !== "0", error: null };
+}
+function splitOverrides(raw2, known) {
+  if (raw2 === null || raw2 === void 0 || raw2 === ABSENT)
+    return { pins: /* @__PURE__ */ new Set(), invalid: /* @__PURE__ */ new Set(), rest: {} };
+  if (!isMap(raw2)) return { pins: /* @__PURE__ */ new Set(), invalid: "all", rest: raw2 };
+  const pins = /* @__PURE__ */ new Set();
+  const invalid2 = /* @__PURE__ */ new Set();
+  const rest = {};
+  for (const [key, value3] of Object.entries(raw2)) {
+    if (known.has(key) && value3 === "python") {
+      pins.add(key);
+      continue;
+    }
+    if (value3 !== "native" && value3 !== "node") invalid2.add(key);
+    rest[key] = value3;
+  }
+  return { pins, invalid: invalid2, rest };
+}
+function sliceRoute(decision2, settings3, ctx) {
+  const reason = settings3.native ? decision2.reason : "native disabled by preferences.runtime.native or AO_NATIVE=0";
+  if (decision2.runtime === "node" && !ctx.nodeAvailable)
+    return { runtime: "python-bridge", reason: `${reason}; Node 26 runtime unavailable` };
+  return { runtime: decision2.runtime, reason };
+}
+function routeCommands(commands2, ctx) {
+  const registry = ctx.registry ?? PORTED_COMMANDS;
+  const known = new Set(registry);
+  const settings3 = runtimeSettings(ctx.assets, ctx.env);
+  const split2 = splitOverrides(preference2(ctx.assets, "runtime.slice_overrides"), known);
+  const nativeOn = settings3.native && ctx.nativeAvailable;
+  const sliced = resolveSlices(split2.rest, ctx.nodeSlices ?? NODE_SLICES, nativeOn, registry);
+  const warnings = settings3.error === null ? sliced.warnings : [settings3.error, ...sliced.warnings];
+  const daemonAllowed = ctx.env.AO_NO_DAEMON !== "1";
+  const routes2 = {};
+  for (const command2 of commands2) {
+    let route4;
+    const decision2 = sliced.decisions[command2];
+    if (settings3.error !== null)
+      route4 = { runtime: "python-bridge", reason: "invalid runtime settings" };
+    else if (!known.has(command2) || decision2 === void 0)
+      route4 = { runtime: "python-bridge", reason: "command not ported" };
+    else if (settings3.engine === "python")
+      route4 = { runtime: "python-bridge", reason: "runtime engine python" };
+    else if (split2.pins.has(command2))
+      route4 = { runtime: "python-bridge", reason: "explicit override" };
+    else if (split2.invalid === "all" || split2.invalid.has(command2))
+      route4 = { runtime: "python-bridge", reason: "invalid override" };
+    else route4 = sliceRoute(decision2, settings3, ctx);
+    routes2[command2] = { ...route4, daemonAllowed };
+  }
+  return { routes: routes2, warnings };
+}
+function routeCommand(command2, ctx) {
+  const { routes: routes2, warnings } = routeCommands([command2], ctx);
+  return { ...routes2[command2], warnings };
+}
+var PORTED_COMMANDS, NODE_SLICES, isEngine, ABSENT;
+var init_router = __esm({
+  "src/slice-router/router.ts"() {
+    "use strict";
+    init_resolve();
+    PORTED_COMMANDS = [
+      "hook probe",
+      "classify",
+      "surface",
+      "policy",
+      "severity",
+      "select",
+      "defer",
+      "escalate",
+      "dispatch-check",
+      "launch",
+      "scope",
+      "review-round",
+      "plan",
+      "item",
+      "decide",
+      "pause",
+      "resume",
+      "plan-check",
+      "log",
+      "history",
+      "report",
+      "ledger-check",
+      "handback",
+      "digest",
+      "board",
+      "tick",
+      "snapshot",
+      "retro-check",
+      "backlog",
+      "usage",
+      "check",
+      "operator-turn"
+    ];
+    NODE_SLICES = ["review-round"];
+    isEngine = (value3) => value3 === "python" || value3 === "hybrid" || value3 === "ts";
+    ABSENT = /* @__PURE__ */ Symbol("absent");
+  }
+});
+
 // src/lifecycle-events-log.ts
-import { closeSync as closeSync3, constants as constants5, fstatSync as fstatSync3, mkdirSync as mkdirSync2, openSync as openSync3, writeSync } from "node:fs";
+import { closeSync as closeSync4, constants as constants6, fstatSync as fstatSync4, mkdirSync as mkdirSync2, openSync as openSync4, writeSync as writeSync2 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname7, isAbsolute as isAbsolute3, join as join5 } from "node:path";
+import { dirname as dirname7, isAbsolute as isAbsolute3, join as join6 } from "node:path";
 function resolveEventsPath(env, override) {
   if (override !== void 0 && override.trim() !== "") return override.trim();
   const fromEnv = env.AO_LIFECYCLE_EVENTS_PATH;
   if (fromEnv !== void 0 && fromEnv.trim() !== "") return fromEnv.trim();
   const state = env.XDG_STATE_HOME;
   const home = env.HOME !== void 0 && env.HOME !== "" ? env.HOME : homedir2();
-  const root = state !== void 0 && isAbsolute3(state) ? state : join5(home, ".local", "state");
-  return join5(root, "agent-orchestration", "lifecycle", "events.ndjson");
+  const root = state !== void 0 && isAbsolute3(state) ? state : join6(home, ".local", "state");
+  return join6(root, "agent-orchestration", "lifecycle", "events.ndjson");
 }
 function appendLifecycleRow(path, event) {
   try {
     mkdirSync2(dirname7(path), { recursive: true, mode: 448 });
-    const fd = openSync3(path, APPEND_FLAGS, 384);
+    const fd = openSync4(path, APPEND_FLAGS, 384);
     try {
-      if (!fstatSync3(fd).isFile()) return "not a regular file";
-      writeSync(fd, JSON.stringify(event) + "\n");
+      if (!fstatSync4(fd).isFile()) return "not a regular file";
+      writeSync2(fd, JSON.stringify(event) + "\n");
     } finally {
-      closeSync3(fd);
+      closeSync4(fd);
     }
     return null;
   } catch (error) {
@@ -2804,18 +3116,18 @@ var APPEND_FLAGS;
 var init_lifecycle_events_log = __esm({
   "src/lifecycle-events-log.ts"() {
     "use strict";
-    APPEND_FLAGS = constants5.O_WRONLY | constants5.O_CREAT | constants5.O_APPEND | constants5.O_NOFOLLOW | constants5.O_NONBLOCK;
+    APPEND_FLAGS = constants6.O_WRONLY | constants6.O_CREAT | constants6.O_APPEND | constants6.O_NOFOLLOW | constants6.O_NONBLOCK;
   }
 });
 
 // src/lifecycle-sanitize.ts
 import { createHash as createHash2 } from "node:crypto";
-function replacePattern(value4, pattern, replacement) {
-  return value4.split(pattern).join(replacement);
+function replacePattern(value3, pattern, replacement) {
+  return value3.split(pattern).join(replacement);
 }
-function normalizeSignaturePart(value4) {
-  if (value4 === null) return "";
-  const lowered2 = replacePattern(value4.toLowerCase(), whitespaceRun, " ").trim();
+function normalizeSignaturePart(value3) {
+  if (value3 === null) return "";
+  const lowered2 = replacePattern(value3.toLowerCase(), whitespaceRun, " ").trim();
   return replacePattern(lowered2, digitsRun, "#");
 }
 function classifyReasonCategory(lowered2) {
@@ -2833,26 +3145,26 @@ function classifyReason(raw2) {
   const hash = createHash2("sha256").update(normalized, "utf8").digest("hex").slice(0, 16);
   return { category: classifyReasonCategory(lowered2), hash };
 }
-function asReasonCategory(value4) {
-  if (value4 === "enoent" || value4 === "eacces" || value4 === "timeout" || value4 === "rate_limit" || value4 === "quota" || value4 === "auth" || value4 === "network" || value4 === "syntax" || value4 === "exit_error" || value4 === "cancelled" || value4 === "other") {
-    return value4;
+function asReasonCategory(value3) {
+  if (value3 === "enoent" || value3 === "eacces" || value3 === "timeout" || value3 === "rate_limit" || value3 === "quota" || value3 === "auth" || value3 === "network" || value3 === "syntax" || value3 === "exit_error" || value3 === "cancelled" || value3 === "other") {
+    return value3;
   }
   return void 0;
 }
-function isSensitiveIdentifier(value4) {
-  return standaloneBearer.test(value4) || bearerToken.test(value4) || secretToken.test(value4) || keyValueSecret.test(value4) || urlUserinfo.test(value4) || urlQueryOrFragment.test(value4) || posixHomePath.test(value4) || windowsHomePath.test(value4) || posixAbsolutePath.test(value4) || windowsDrivePath.test(value4) || windowsUncPath.test(value4) || posixUncPath.test(value4) || fileUrl.test(value4);
+function isSensitiveIdentifier(value3) {
+  return standaloneBearer.test(value3) || bearerToken.test(value3) || secretToken.test(value3) || keyValueSecret.test(value3) || urlUserinfo.test(value3) || urlQueryOrFragment.test(value3) || posixHomePath.test(value3) || windowsHomePath.test(value3) || posixAbsolutePath.test(value3) || windowsDrivePath.test(value3) || windowsUncPath.test(value3) || posixUncPath.test(value3) || fileUrl.test(value3);
 }
-function redactIdentifierHash(value4) {
-  const digest3 = createHash2("sha256").update(value4, "utf8").digest("hex").slice(0, 16);
+function redactIdentifierHash(value3) {
+  const digest3 = createHash2("sha256").update(value3, "utf8").digest("hex").slice(0, 16);
   return `redacted:${digest3}`;
 }
-function normalizeSessionId(value4) {
-  if (isSensitiveIdentifier(value4)) return redactIdentifierHash(value4);
-  if (value4.startsWith("redacted:") || value4.startsWith("raw:")) return `raw:${value4}`;
-  return value4;
+function normalizeSessionId(value3) {
+  if (isSensitiveIdentifier(value3)) return redactIdentifierHash(value3);
+  if (value3.startsWith("redacted:") || value3.startsWith("raw:")) return `raw:${value3}`;
+  return value3;
 }
-function isValidIsoTimestamp(value4) {
-  const match = isoTimestamp.exec(value4);
+function isValidIsoTimestamp(value3) {
+  const match = isoTimestamp.exec(value3);
   if (match === null) return false;
   const year = Number(match[1]);
   const month = Number(match[2]);
@@ -2867,15 +3179,15 @@ function isValidIsoTimestamp(value4) {
   if (offHour > 23 || offMin > 59) return false;
   const date = /* @__PURE__ */ new Date(0);
   date.setUTCFullYear(year, month - 1, day);
-  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day && !Number.isNaN(Date.parse(value4));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day && !Number.isNaN(Date.parse(value3));
 }
-function asLifecycleHarness(value4) {
-  if (value4 === "claude" || value4 === "codex" || value4 === "generic") return value4;
+function asLifecycleHarness(value3) {
+  if (value3 === "claude" || value3 === "codex" || value3 === "generic") return value3;
   return void 0;
 }
-function asLifecycleKind(value4) {
-  if (value4 === "session.start" || value4 === "session.stop" || value4 === "turn.stop" || value4 === "subagent.stop" || value4 === "context.compact" || value4 === "tool.failure" || value4 === "friction.observed") {
-    return value4;
+function asLifecycleKind(value3) {
+  if (value3 === "session.start" || value3 === "session.stop" || value3 === "turn.stop" || value3 === "subagent.stop" || value3 === "context.compact" || value3 === "tool.failure" || value3 === "friction.observed") {
+    return value3;
   }
   return void 0;
 }
@@ -3036,12 +3348,12 @@ function lifecycleSignature(kind, tool, reasonCategory, reasonHash) {
   const digest3 = createHash3("sha256").update(normalized, "utf8").digest("hex").slice(0, 16);
   return `lf1:${kind}:${digest3}`;
 }
-function validateIdentifier(value4, field4, maxLen = MAX_ID_LEN) {
-  if (typeof value4 !== "string") return { ok: false, reason: `invalid ${field4}: expected string` };
-  if (controlChars.test(value4)) {
+function validateIdentifier(value3, field4, maxLen = MAX_ID_LEN) {
+  if (typeof value3 !== "string") return { ok: false, reason: `invalid ${field4}: expected string` };
+  if (controlChars.test(value3)) {
     return { ok: false, reason: `invalid ${field4}: control character rejected` };
   }
-  const trimmed = value4.trim();
+  const trimmed = value3.trim();
   if (trimmed === "") return { ok: false, reason: `invalid ${field4}: empty` };
   if (trimmed.length > maxLen) return { ok: false, reason: `invalid ${field4}: too long` };
   return { ok: true, value: trimmed };
@@ -3050,12 +3362,12 @@ function extractOptionalString(payload2, keys2, field4) {
   let selected;
   for (const key of keys2) {
     if (!Object.hasOwn(payload2, key)) continue;
-    const value4 = payload2[key];
-    if (value4 === void 0 || value4 === null) continue;
-    if (typeof value4 !== "string") {
+    const value3 = payload2[key];
+    if (value3 === void 0 || value3 === null) continue;
+    if (typeof value3 !== "string") {
       return { ok: false, reason: `invalid ${field4}: expected string` };
     }
-    selected ??= value4;
+    selected ??= value3;
   }
   return { ok: true, value: selected };
 }
@@ -3353,14 +3665,14 @@ var init_lifecycle_projection = __esm({
 
 // src/lifecycle-stdin.ts
 import { Buffer as Buffer6 } from "node:buffer";
-import { fstatSync as fstatSync4 } from "node:fs";
-import process5 from "node:process";
+import { fstatSync as fstatSync5 } from "node:fs";
+import process6 from "node:process";
 async function readStdin(maxBytes = Number.POSITIVE_INFINITY) {
   const chunks = [];
   let total = 0;
   try {
-    fstatSync4(0);
-    for await (const chunk3 of process5.stdin) {
+    fstatSync5(0);
+    for await (const chunk3 of process6.stdin) {
       const bytes = chunk3;
       if (!(bytes instanceof Uint8Array)) continue;
       total += bytes.length;
@@ -3478,8 +3790,8 @@ function parseNormalizedRow(rawLine) {
   }
   return validateNormalizedEvent(payload2);
 }
-function parseInputMode(value4) {
-  if (value4 === "raw" || value4 === "normalized") return value4;
+function parseInputMode(value3) {
+  if (value3 === "raw" || value3 === "normalized") return value3;
   return "invalid";
 }
 function splitEquals(arg) {
@@ -3861,8 +4173,8 @@ function watchCommand(args) {
   }
   return args.slice(i).join(" ");
 }
-function longSleep(value4) {
-  const match = /^(\d+(?:\.\d+)?)([smhd]?)$/u.exec(value4);
+function longSleep(value3) {
+  const match = /^(\d+(?:\.\d+)?)([smhd]?)$/u.exec(value3);
   const factor = match?.[2];
   return Number(match?.[1]) * (factor === "d" ? 86400 : factor === "h" ? 3600 : factor === "m" ? 60 : 1) >= 5;
 }
@@ -3985,8 +4297,8 @@ __export(hook_exports, {
   decidePreToolUse: () => decidePreToolUse,
   runPreToolUse: () => runPreToolUse
 });
-function field2(value4, key) {
-  return value4 !== null && typeof value4 === "object" && key in value4 ? value4[key] : void 0;
+function field2(value3, key) {
+  return value3 !== null && typeof value3 === "object" && key in value3 ? value3[key] : void 0;
 }
 function decidePreToolUse(input, env) {
   let event;
@@ -4029,20 +4341,20 @@ var init_hook = __esm({
 import "node:buffer";
 import { createHash as createHash4 } from "node:crypto";
 import {
-  closeSync as closeSync4,
-  constants as constants6,
-  fstatSync as fstatSync5,
+  closeSync as closeSync5,
+  constants as constants7,
+  fstatSync as fstatSync6,
   fsyncSync,
   linkSync,
   lstatSync as lstatSync3,
   mkdirSync as mkdirSync3,
   mkdtempSync,
-  openSync as openSync4,
-  readFileSync as readFileSync5,
+  openSync as openSync5,
+  readFileSync as readFileSync6,
   rmSync as rmSync2,
   writeFileSync as writeFileSync2
 } from "node:fs";
-import { dirname as dirname8, join as join6 } from "node:path";
+import { dirname as dirname8, join as join7 } from "node:path";
 function sha(bytes) {
   return createHash4("sha256").update(bytes).digest("hex");
 }
@@ -4054,38 +4366,38 @@ function privateDirectory(path) {
 }
 function readReport(directory2, pointer) {
   privateDirectory(directory2);
-  if (pointer.mode !== "0600" || !digestPattern.test(pointer.sha256) || pointer.path !== join6(directory2, pointer.sha256)) {
+  if (pointer.mode !== "0600" || !digestPattern.test(pointer.sha256) || pointer.path !== join7(directory2, pointer.sha256)) {
     throw new Error("invalid report pointer");
   }
-  const fd = openSync4(
+  const fd = openSync5(
     pointer.path,
-    constants6.O_RDONLY | constants6.O_NOFOLLOW | constants6.O_NONBLOCK
+    constants7.O_RDONLY | constants7.O_NOFOLLOW | constants7.O_NONBLOCK
   );
   try {
-    const info = fstatSync5(fd);
+    const info = fstatSync6(fd);
     if (!info.isFile() || (info.mode & 511) !== 384) throw new Error("invalid report mode");
-    const bytes = readFileSync5(fd);
+    const bytes = readFileSync6(fd);
     if (sha(bytes) !== pointer.sha256) throw new Error("report hash mismatch");
     return bytes;
   } finally {
-    closeSync4(fd);
+    closeSync5(fd);
   }
 }
 function writePrivate(path, bytes) {
-  const fd = openSync4(path, "wx", 384);
+  const fd = openSync5(path, "wx", 384);
   try {
     writeFileSync2(fd, bytes);
     fsyncSync(fd);
   } finally {
-    closeSync4(fd);
+    closeSync5(fd);
   }
 }
 function syncDirectory(path) {
-  const fd = openSync4(path, constants6.O_RDONLY | constants6.O_DIRECTORY);
+  const fd = openSync5(path, constants7.O_RDONLY | constants7.O_DIRECTORY);
   try {
     fsyncSync(fd);
   } finally {
-    closeSync4(fd);
+    closeSync5(fd);
   }
 }
 function storeReport(directory2, bytes) {
@@ -4097,10 +4409,10 @@ function storeReport(directory2, bytes) {
   }
   privateDirectory(directory2);
   syncDirectory(dirname8(directory2));
-  const sha2563 = sha(bytes);
-  const pointer = { path: join6(directory2, sha2563), mode: "0600", sha256: sha2563 };
-  const staging = mkdtempSync(join6(directory2, ".report-"));
-  const staged = join6(staging, "report");
+  const sha2565 = sha(bytes);
+  const pointer = { path: join7(directory2, sha2565), mode: "0600", sha256: sha2565 };
+  const staging = mkdtempSync(join7(directory2, ".report-"));
+  const staged = join7(staging, "report");
   try {
     writePrivate(staged, bytes);
     try {
@@ -4277,7 +4589,7 @@ async function codex(path) {
   }
   return final;
 }
-function t3(path, run2) {
+function t3(path, run3) {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     const row = db.prepare(`
@@ -4296,7 +4608,7 @@ function t3(path, run2) {
           WHERE run_id = run.run_id ORDER BY attempt_ordinal DESC LIMIT 1
         )
       ORDER BY message.created_at DESC, message.message_id DESC LIMIT 1
-    `).get(run2 ?? "");
+    `).get(run3 ?? "");
     return typeof row?.text === "string" ? row.text : void 0;
   } finally {
     db.close();
@@ -4338,47 +4650,47 @@ __export(receipt_exports, {
   receiptStream: () => receiptStream
 });
 import { Buffer as Buffer8 } from "node:buffer";
-import { readFileSync as readFileSync6 } from "node:fs";
-function isObject(value4) {
-  return value4 !== null && typeof value4 === "object" && !Array.isArray(value4);
+import { readFileSync as readFileSync7 } from "node:fs";
+function isObject(value3) {
+  return value3 !== null && typeof value3 === "object" && !Array.isArray(value3);
 }
-function verification(value4) {
-  return isObject(value4) && Object.keys(value4).length === 2 && typeof value4.command === "string" && value4.command.trim().length > 0 && typeof value4.exit_code === "number" && Number.isSafeInteger(value4.exit_code);
+function verification(value3) {
+  return isObject(value3) && Object.keys(value3).length === 2 && typeof value3.command === "string" && value3.command.trim().length > 0 && typeof value3.exit_code === "number" && Number.isSafeInteger(value3.exit_code);
 }
 function parseReceipt(text10) {
-  const value4 = JSON.parse(text10.replace(bom, ""));
-  if (!isObject(value4) || Object.keys(value4).length !== receiptFields.length || typeof value4.STATUS !== "string" || !statuses.includes(value4.STATUS) || !(value4.PR === null || typeof value4.PR === "string" && prPattern.test(value4.PR)) || !(value4.HEAD === null || typeof value4.HEAD === "string" && shaPattern.test(value4.HEAD)) || value4.PR !== null && value4.HEAD === null || typeof value4.CHECKS !== "string" || !Array.isArray(value4.OBSTACLES) || !value4.OBSTACLES.every((item) => typeof item === "string") || !Array.isArray(value4.VERIFICATION) || !value4.VERIFICATION.every(verification) || typeof value4.SUMMARY !== "string" || value4.SUMMARY.split(lineBreak2).length > 8) {
+  const value3 = JSON.parse(text10.replace(bom, ""));
+  if (!isObject(value3) || Object.keys(value3).length !== receiptFields.length || typeof value3.STATUS !== "string" || !statuses.includes(value3.STATUS) || !(value3.PR === null || typeof value3.PR === "string" && prPattern.test(value3.PR)) || !(value3.HEAD === null || typeof value3.HEAD === "string" && shaPattern.test(value3.HEAD)) || value3.PR !== null && value3.HEAD === null || typeof value3.CHECKS !== "string" || !Array.isArray(value3.OBSTACLES) || !value3.OBSTACLES.every((item) => typeof item === "string") || !Array.isArray(value3.VERIFICATION) || !value3.VERIFICATION.every(verification) || typeof value3.SUMMARY !== "string" || value3.SUMMARY.split(lineBreak2).length > 8) {
     throw new Error("invalid receipt fields");
   }
   return {
-    STATUS: value4.STATUS,
-    PR: value4.PR,
-    HEAD: value4.HEAD,
-    CHECKS: value4.CHECKS,
-    OBSTACLES: value4.OBSTACLES,
-    VERIFICATION: value4.VERIFICATION.map(({ command: command2, exit_code }) => ({ command: command2, exit_code })),
-    SUMMARY: value4.SUMMARY
+    STATUS: value3.STATUS,
+    PR: value3.PR,
+    HEAD: value3.HEAD,
+    CHECKS: value3.CHECKS,
+    OBSTACLES: value3.OBSTACLES,
+    VERIFICATION: value3.VERIFICATION.map(({ command: command2, exit_code }) => ({ command: command2, exit_code })),
+    SUMMARY: value3.SUMMARY
   };
 }
 function* textValues(root) {
   const pending2 = [root];
   while (pending2.length) {
-    const value4 = pending2.pop();
-    if (typeof value4 === "string") yield value4;
-    else if (Array.isArray(value4)) {
-      for (let index2 = value4.length - 1; index2 >= 0; index2--) pending2.push(value4[index2]);
-    } else if (isObject(value4)) pending2.push(Object.values(value4));
+    const value3 = pending2.pop();
+    if (typeof value3 === "string") yield value3;
+    else if (Array.isArray(value3)) {
+      for (let index2 = value3.length - 1; index2 >= 0; index2--) pending2.push(value3[index2]);
+    } else if (isObject(value3)) pending2.push(Object.values(value3));
   }
 }
 function* reportBlocks(text10) {
   let fence2 = "";
   let content = null;
   for (const line3 of text10.split(lineBreak2)) {
-    const [, mark = "", info = ""] = fencePattern.exec(line3) ?? [];
-    if (!fence2 && mark) {
-      fence2 = mark;
+    const [, mark2 = "", info = ""] = fencePattern.exec(line3) ?? [];
+    if (!fence2 && mark2) {
+      fence2 = mark2;
       if (info.trim() === "orch-receipt") content = [];
-    } else if (fence2 && mark.startsWith(fence2) && info.trim() === "") {
+    } else if (fence2 && mark2.startsWith(fence2) && info.trim() === "") {
       if (content !== null) yield content.join("\n");
       content = null;
       fence2 = "";
@@ -4395,8 +4707,8 @@ function parseReport(text10, sidecar) {
   } catch {
   }
   const blocks3 = /* @__PURE__ */ new Set();
-  for (const value4 of textValues(report6)) {
-    for (const block4 of reportBlocks(value4)) blocks3.add(block4.trim());
+  for (const value3 of textValues(report6)) {
+    for (const block4 of reportBlocks(value3)) blocks3.add(block4.trim());
   }
   if (blocks3.size > 1) throw new Error("multiple receipt blocks");
   const [block3] = blocks3;
@@ -4418,8 +4730,8 @@ function reportFields(r, errorsOnly) {
 }
 function appendField(output2, key, values, omitted2, add) {
   const kept2 = [];
-  for (const value4 of values) {
-    kept2.push(value4);
+  for (const value3 of values) {
+    kept2.push(value3);
     const remaining = omitted2[key] ?? 0;
     omitted2[key] = remaining - 1;
     if (!add(key, kept2)) {
@@ -4443,8 +4755,8 @@ function receiptSummary(input, budget, errorsOnly = false) {
   const output2 = { check: input.check, omitted: omitted2 };
   if (input.check === "invalid") output2.error = "invalid receipt";
   const fits = () => Buffer8.byteLength(JSON.stringify(output2)) + 1 <= limit2;
-  const add = (key, value4) => {
-    output2[key] = value4;
+  const add = (key, value3) => {
+    output2[key] = value3;
     if (fits()) return true;
     delete output2[key];
     return false;
@@ -4521,7 +4833,7 @@ function query(request2) {
 }
 async function receiptStream(input) {
   try {
-    const request2 = JSON.parse(input ?? readFileSync6(0, "utf8"));
+    const request2 = JSON.parse(input ?? readFileSync7(0, "utf8"));
     if (request2.mode === "digest") {
       const { digest: digest3 } = await Promise.resolve().then(() => (init_receipt_digest(), receipt_digest_exports));
       return await digest3(request2);
@@ -4570,15 +4882,15 @@ var init_receipt = __esm({
 import { Buffer as Buffer9 } from "node:buffer";
 import { createHash as createHash5 } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
-function utf8Prefix(value4, budget) {
+function utf8Prefix(value3, budget) {
   let bytes = 0;
   let length = 0;
-  for (const char of value4) {
+  for (const char of value3) {
     bytes += Buffer9.byteLength(char);
     if (bytes > budget) break;
     length += char.length;
   }
-  return value4.slice(0, length).toWellFormed();
+  return value3.slice(0, length).toWellFormed();
 }
 var failureSignal;
 var init_distill = __esm({
@@ -4662,7 +4974,7 @@ __export(brief_exports, {
   briefStream: () => briefStream
 });
 import { createHash as createHash6 } from "node:crypto";
-import { readFileSync as readFileSync7 } from "node:fs";
+import { readFileSync as readFileSync8 } from "node:fs";
 function sections(text10, known, requireHeader = false) {
   const found2 = [];
   let fence2 = "";
@@ -4874,7 +5186,7 @@ Read the output when the wait completes. Every poll is a full model turn that ca
   ].join("\n\n") + "\n";
   return { brief, brief_sha: createHash6("sha256").update(brief).digest("hex") };
 }
-function briefStream(input = readFileSync7(0, "utf8")) {
+function briefStream(input = readFileSync8(0, "utf8")) {
   try {
     const req = JSON.parse(input);
     return req.mode === "check" ? { missing: checkBrief(req.text, req.role) } : compileBrief(req);
@@ -4960,10 +5272,10 @@ function sqliteCode(error) {
 function digest2(key) {
   return createHash7("blake2b512").update(key).digest().subarray(0, 12);
 }
-function count(value4) {
-  if (typeof value4 !== "number" || !Number.isSafeInteger(value4) || value4 < 0)
+function count(value3) {
+  if (typeof value3 !== "number" || !Number.isSafeInteger(value3) || value3 < 0)
     throw new RangeError("Unsafe projection count");
-  return value4;
+  return value3;
 }
 function sqliteVersionNumber(db) {
   const version2 = String(db.prepare("SELECT sqlite_version() AS version").get()?.version);
@@ -5007,10 +5319,10 @@ var init_sqlite = __esm({
 
 // src/index-store/boot.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
-import { readFileSync as readFileSync8 } from "node:fs";
+import { readFileSync as readFileSync9 } from "node:fs";
 function read(name2) {
   try {
-    return (name2 === "linux" ? readFileSync8("/proc/sys/kernel/random/boot_id", "utf8") : execFileSync2("/usr/sbin/sysctl", ["-n", name2], { encoding: "utf8", timeout: 1e3 })).trim();
+    return (name2 === "linux" ? readFileSync9("/proc/sys/kernel/random/boot_id", "utf8") : execFileSync2("/usr/sbin/sysctl", ["-n", name2], { encoding: "utf8", timeout: 1e3 })).trim();
   } catch {
     return "";
   }
@@ -5018,8 +5330,8 @@ function read(name2) {
 function boot(platform = process.platform, lookup2 = read) {
   if (platform !== "linux" && platform !== "darwin") return null;
   const kind = platform === "linux" ? "linux" : "kern.bootsessionuuid";
-  const value4 = lookup2(kind);
-  if (uuid.test(value4)) return { kind, value: value4 };
+  const value3 = lookup2(kind);
+  if (uuid.test(value3)) return { kind, value: value3 };
   if (platform === "linux") return null;
   const match = time.exec(lookup2("kern.boottime"));
   return match ? { kind: "kern.boottime", value: match[1] + "." + String(match[2]).padStart(6, "0") } : null;
@@ -5082,35 +5394,35 @@ var init_clean_ref = __esm({
 
 // src/projection/fold.ts
 import { Buffer as Buffer11, isUtf8 } from "node:buffer";
-function isEntry(value4) {
-  return typeof value4 === "object" && value4 !== null && !Array.isArray(value4);
+function isEntry(value3) {
+  return typeof value3 === "object" && value3 !== null && !Array.isArray(value3);
 }
-function validate(value4) {
-  if (typeof value4 === "number" && (!Number.isFinite(value4) || Number.isInteger(value4) && !Number.isSafeInteger(value4)))
+function validate(value3) {
+  if (typeof value3 === "number" && (!Number.isFinite(value3) || Number.isInteger(value3) && !Number.isSafeInteger(value3)))
     throw new ScannerRequired("Unsafe JSON number");
-  if (typeof value4 === "string" && (value4.includes("\0") || Buffer11.from(value4).toString() !== value4))
+  if (typeof value3 === "string" && (value3.includes("\0") || Buffer11.from(value3).toString() !== value3))
     throw new ScannerRequired("Unsupported string");
-  if (typeof value4 === "object" && value4 !== null)
-    for (const [key, child] of Object.entries(value4)) {
+  if (typeof value3 === "object" && value3 !== null)
+    for (const [key, child] of Object.entries(value3)) {
       validate(key);
       validate(child);
     }
 }
 function decode3(payload2) {
-  let value4;
+  let value3;
   try {
-    value4 = JSON.parse(payload2);
+    value3 = JSON.parse(payload2);
   } catch {
     if (payload2.includes("NaN") || payload2.includes("Infinity"))
       throw new ScannerRequired("Nonstandard JSON");
     return null;
   }
-  if (!isEntry(value4)) return null;
-  validate(value4);
-  return value4;
+  if (!isEntry(value3)) return null;
+  validate(value3);
+  return value3;
 }
-function text(value4) {
-  return typeof value4 === "string" ? value4 : null;
+function text(value3) {
+  return typeof value3 === "string" ? value3 : null;
 }
 function inserts(db) {
   return {
@@ -5178,7 +5490,7 @@ var init_fold = __esm({
 
 // src/index-store/cursor.ts
 import { createHash as createHash8 } from "node:crypto";
-import { closeSync as closeSync5, fstatSync as fstatSync6, openSync as openSync5, readSync as readSync4, lstatSync as lstatSync4 } from "node:fs";
+import { closeSync as closeSync6, fstatSync as fstatSync7, openSync as openSync6, readSync as readSync4, lstatSync as lstatSync4 } from "node:fs";
 function streamRank(suffix2) {
   return suffix2 === ".order" ? 2 : suffix2.startsWith(".usage.jsonl") ? 1 : 0;
 }
@@ -5189,13 +5501,13 @@ function revision(files) {
   return createHash8("sha256").update(JSON.stringify(canonical(files))).digest("hex");
 }
 function verify(ledger2, file2, fd) {
-  const s2 = fd === void 0 ? lstatSync4(ledger2 + file2.suffix, { bigint: true }) : fstatSync6(fd, { bigint: true });
+  const s2 = fd === void 0 ? lstatSync4(ledger2 + file2.suffix, { bigint: true }) : fstatSync7(fd, { bigint: true });
   if (!s2.isFile() || s2.nlink !== 1n || String(s2.dev) !== file2.dev || String(s2.ino) !== file2.ino || s2.size < BigInt(count(file2.size)) || s2.size === BigInt(file2.size) && file2.stamp !== String(s2.mtimeNs) + ":" + String(s2.ctimeNs))
     throw new ScannerRequired("Source changed");
 }
 function read2(ledger2, file2, start, length) {
   if (count(start) + count(length) > file2.size) throw new ScannerRequired("Invalid range");
-  const fd = openSync5(ledger2 + file2.suffix, "r");
+  const fd = openSync6(ledger2 + file2.suffix, "r");
   try {
     verify(ledger2, file2, fd);
     const bytes = Buffer.alloc(length);
@@ -5203,7 +5515,7 @@ function read2(ledger2, file2, start, length) {
       throw new ScannerRequired("Short read");
     return bytes;
   } finally {
-    closeSync5(fd);
+    closeSync6(fd);
   }
 }
 function anchor(ledger2, file2, end) {
@@ -5338,7 +5650,7 @@ var init_frames = __esm({
 
 // src/index-store/wire.ts
 import { isUtf8 as isUtf82 } from "node:buffer";
-import { readSync as readSync5, writeSync as writeSync2 } from "node:fs";
+import { readSync as readSync5, writeSync as writeSync3 } from "node:fs";
 function line() {
   while (!pending.includes(10)) {
     const buffer = Buffer.alloc(16384);
@@ -5348,31 +5660,31 @@ function line() {
     pending = Buffer.concat([pending, buffer.subarray(0, length)]);
   }
   const end = pending.indexOf(10);
-  const value4 = pending.subarray(0, end).toString();
+  const value3 = pending.subarray(0, end).toString();
   pending = pending.subarray(end + 1);
-  return value4;
+  return value3;
 }
-function fields(value4, names3) {
+function fields(value3, names3) {
   const keys2 = names3.split(" ");
-  return isEntry(value4) && Object.keys(value4).length === keys2.length && keys2.every((k) => Object.hasOwn(value4, k));
+  return isEntry(value3) && Object.keys(value3).length === keys2.length && keys2.every((k) => Object.hasOwn(value3, k));
 }
-function file(value4) {
-  return fields(value4, "suffix dev ino size stamp") && typeof value4.suffix === "string" && suffix.test(value4.suffix) && typeof value4.dev === "string" && typeof value4.ino === "string" && Number.isSafeInteger(value4.size) && typeof value4.stamp === "string";
+function file(value3) {
+  return fields(value3, "suffix dev ino size stamp") && typeof value3.suffix === "string" && suffix.test(value3.suffix) && typeof value3.dev === "string" && typeof value3.ino === "string" && Number.isSafeInteger(value3.size) && typeof value3.stamp === "string";
 }
-function manifest(value4) {
-  if (!Array.isArray(value4) || !value4.every(file) || new Set(value4.map((f) => f.suffix)).size !== value4.length)
+function manifest(value3) {
+  if (!Array.isArray(value3) || !value3.every(file) || new Set(value3.map((f) => f.suffix)).size !== value3.length)
     throw new Error("Invalid manifest");
-  return canonical(value4);
+  return canonical(value3);
 }
 function channel(id) {
   let turn = 0;
-  function send(value4) {
-    const bytes = Buffer.from(JSON.stringify(value4));
+  function send(value3) {
+    const bytes = Buffer.from(JSON.stringify(value3));
     if (bytes.length > 12e6) throw new Error("Response too large");
     for (const part of frames(id + "-" + turn++, bytes)) {
       const b2 = Buffer.from(part + "\n");
       let start = 0;
-      while (start < b2.length) start += writeSync2(1, b2, start, b2.length - start);
+      while (start < b2.length) start += writeSync3(1, b2, start, b2.length - start);
     }
   }
   function receive2() {
@@ -5413,12 +5725,12 @@ var init_wire = __esm({
 });
 
 // src/index-store/candidates.ts
-function valid2(value4) {
-  return typeof value4 === "string" && !value4.includes("\0") && Buffer.from(value4).toString() === value4;
+function valid2(value3) {
+  return typeof value3 === "string" && !value3.includes("\0") && Buffer.from(value3).toString() === value3;
 }
-function keys(value4) {
-  if (!Array.isArray(value4) || !value4.every(valid2)) throw new ScannerRequired("Unsupported keys");
-  return [...new Set(value4)];
+function keys(value3) {
+  if (!Array.isArray(value3) || !value3.every(valid2)) throw new ScannerRequired("Unsupported keys");
+  return [...new Set(value3)];
 }
 function predicate(query2) {
   if (fields(query2, "kind key") && query2.kind === "ref" && (query2.key === null || valid2(query2.key)))
@@ -5526,7 +5838,7 @@ CREATE TABLE IF NOT EXISTS identities(
 });
 
 // src/index-store/locks.ts
-import { closeSync as closeSync6, constants as constants7, lstatSync as lstatSync5, openSync as openSync6 } from "node:fs";
+import { closeSync as closeSync7, constants as constants8, lstatSync as lstatSync5, openSync as openSync7 } from "node:fs";
 function deadline(settings3) {
   if (![settings3.timeout, settings3.min, settings3.max].every(
     (n) => Number.isSafeInteger(n) && n > 0
@@ -5573,9 +5885,9 @@ function ensurePrivateFile(path) {
   if (checkSidecars(path)) return;
   let fd;
   try {
-    fd = openSync6(
+    fd = openSync7(
       path,
-      constants7.O_CREAT | constants7.O_EXCL | constants7.O_NOFOLLOW | constants7.O_RDWR,
+      constants8.O_CREAT | constants8.O_EXCL | constants8.O_NOFOLLOW | constants8.O_RDWR,
       384
     );
   } catch (error) {
@@ -5585,17 +5897,17 @@ function ensurePrivateFile(path) {
     }
     throw error;
   }
-  closeSync6(fd);
+  closeSync7(fd);
   privateFile(path);
 }
 function open(path) {
   checkSidecars(path);
   return openProjection(path);
 }
-function transaction(db, limit2, write4, beforeCommit) {
+function transaction(db, limit2, write3, beforeCommit) {
   retry(limit2, () => db.exec("BEGIN IMMEDIATE"));
   try {
-    write4();
+    write3();
     retry(limit2, () => {
       beforeCommit?.();
       db.exec("COMMIT");
@@ -5851,9 +6163,9 @@ var init_generation = __esm({
 // src/index-store/session.ts
 var session_exports = {};
 __export(session_exports, {
-  run: () => run
+  run: () => run2
 });
-import { join as join7 } from "node:path";
+import { join as join8 } from "node:path";
 function prepare2(s2, io, request2) {
   const files = manifest(request2.files);
   return streams(
@@ -5911,7 +6223,7 @@ function report(io, error) {
     reason: String(error).slice(0, 180)
   });
 }
-function run(identity4 = boot(), hook2) {
+function run2(identity4 = boot(), hook2) {
   const [ledger2, dir, id] = process.argv.slice(2);
   if (ledger2 === void 0 || dir === void 0 || id === void 0 || !name.test(id))
     throw new Error("Invalid session");
@@ -5929,7 +6241,7 @@ function run(identity4 = boot(), hook2) {
     const generation = msg.generation;
     const s2 = {
       ledger: ledger2,
-      path: join7(dir, generation + ".sqlite"),
+      path: join8(dir, generation + ".sqlite"),
       generation,
       limit: limit2,
       boot: identity4,
@@ -5965,14 +6277,14 @@ var init_session = __esm({
 
 // src/assets-path.ts
 import { homedir as homedir3 } from "node:os";
-import { join as join8, resolve as resolve6 } from "node:path";
-import process6 from "node:process";
+import { join as join9, resolve as resolve6 } from "node:path";
+import process7 from "node:process";
 var assets;
 var init_assets_path = __esm({
   "src/assets-path.ts"() {
     "use strict";
     assets = () => resolve6(
-      process6.env.AGENT_ORCHESTRATION_ASSETS ?? join8(homedir3(), ".config/agent-orchestration/assets.yaml")
+      process7.env.AGENT_ORCHESTRATION_ASSETS ?? join9(homedir3(), ".config/agent-orchestration/assets.yaml")
     );
   }
 });
@@ -5981,21 +6293,21 @@ var init_assets_path = __esm({
 import { Buffer as Buffer13 } from "node:buffer";
 import {
   accessSync,
-  constants as constants8,
+  constants as constants9,
   existsSync as existsSync2,
   lstatSync as lstatSync7,
   mkdirSync as mkdirSync4,
   realpathSync as realpathSync3,
-  statSync as statSync5
+  statSync as statSync6
 } from "node:fs";
-import { join as join9, resolve as resolve7 } from "node:path";
-import process7 from "node:process";
+import { join as join10, resolve as resolve7 } from "node:path";
+import process8 from "node:process";
 function interpreter() {
-  const search = process7.env.PATH;
+  const search = process8.env.PATH;
   if (search === void 0) return void 0;
   for (const dir of search.split(":")) {
     if (!dir.startsWith("/") || dir.split("/").includes("..")) {
-      if (process7.platform !== "darwin") return void 0;
+      if (process8.platform !== "darwin") return void 0;
       try {
         const candidate = dir === "" ? "python3" : dir + "/python3";
         if (lstatSync7(candidate, { throwIfNoEntry: false }) === void 0) continue;
@@ -6006,8 +6318,8 @@ function interpreter() {
     }
     const path = resolve7(dir, "python3");
     try {
-      accessSync(path, constants8.X_OK);
-      const stat2 = statSync5(path, { bigint: true });
+      accessSync(path, constants9.X_OK);
+      const stat2 = statSync6(path, { bigint: true });
       if (!stat2.isFile()) continue;
       return {
         path,
@@ -6023,11 +6335,11 @@ function interpreter() {
   return void 0;
 }
 function socketPath(create = true) {
-  const uid = process7.getuid?.();
+  const uid = process8.getuid?.();
   if (uid === void 0) throw new Error("Unix user required");
-  const runtime = process7.env.XDG_RUNTIME_DIR;
-  const dir = runtime !== void 0 && runtime !== "" ? join9(runtime, "ao") : `/tmp/ao-${uid}`;
-  const path = join9(dir, "d.sock");
+  const runtime = process8.env.XDG_RUNTIME_DIR;
+  const dir = runtime !== void 0 && runtime !== "" ? join10(runtime, "ao") : `/tmp/ao-${uid}`;
+  const path = join10(dir, "d.sock");
   if (Buffer13.byteLength(path) > 96)
     throw new Error(
       "Daemon socket path exceeds 96 bytes; action: set XDG_RUNTIME_DIR to a shorter private directory"
@@ -6061,13 +6373,13 @@ __export(daemon_settings_exports, {
   parsedSettings: () => parsedSettings
 });
 import { createHash as createHash9, randomUUID } from "node:crypto";
-import { readFileSync as readFileSync9, renameSync as renameSync2, statSync as statSync6, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
-function withPort(settings3, value4) {
-  if (value4 !== void 0 && value4 !== null) settings3.port = typeof value4 === "number" ? value4 : -1;
+import { readFileSync as readFileSync10, renameSync as renameSync2, statSync as statSync7, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
+function withPort(settings3, value3) {
+  if (value3 !== void 0 && value3 !== null) settings3.port = typeof value3 === "number" ? value3 : -1;
   return settings3;
 }
 function cacheKey(input) {
-  const stat2 = statSync6(assets(), { bigint: true });
+  const stat2 = statSync7(assets(), { bigint: true });
   return [
     "groups-v1",
     String(stat2.dev),
@@ -6080,7 +6392,7 @@ function cacheKey(input) {
 }
 function cached(key) {
   try {
-    const data = JSON.parse(readFileSync9(socketPath() + ".settings", "utf8"));
+    const data = JSON.parse(readFileSync10(socketPath() + ".settings", "utf8"));
     if (record(data) && data.key === key && typeof data.enabled === "boolean" && typeof data.delay === "number" && Number.isInteger(data.delay) && data.delay >= 0 && data.delay <= 25 && typeof data.durable === "boolean" && typeof data.capacity === "number" && typeof data.idle === "number")
       return withPort(
         {
@@ -6096,7 +6408,7 @@ function cached(key) {
   }
   return void 0;
 }
-function remember(key, value4) {
+function remember(key, value3) {
   try {
     const path = socketPath() + ".settings";
     const temp = path + "." + randomUUID();
@@ -6104,12 +6416,12 @@ function remember(key, value4) {
       temp,
       JSON.stringify({
         key,
-        enabled: value4.enabled,
-        idle: value4.idle,
-        capacity: value4.capacity,
-        delay: value4.delay,
-        durable: value4.durable,
-        port: value4.port
+        enabled: value3.enabled,
+        idle: value3.idle,
+        capacity: value3.capacity,
+        delay: value3.delay,
+        durable: value3.durable,
+        port: value3.port
       }),
       { mode: 384, flag: "wx" }
     );
@@ -6138,7 +6450,7 @@ function parsedSettings(input) {
   const capacity = daemon("event_capacity", 4096);
   const delay = daemon("group_commit_ms", 2);
   const durability = daemon("durability", "off");
-  const value4 = withPort(
+  const value3 = withPort(
     {
       enabled: mode === "auto" || mode === "on",
       delay: typeof delay === "number" ? delay : -1,
@@ -6150,12 +6462,12 @@ function parsedSettings(input) {
   );
   if (durability !== "on" && durability !== "off")
     throw new Error("Invalid durability; action: set preferences.daemon.durability to off or on");
-  if (!Number.isInteger(value4.delay) || value4.delay < 0 || value4.delay > 25)
+  if (!Number.isInteger(value3.delay) || value3.delay < 0 || value3.delay > 25)
     throw new Error(
       "Invalid delay; action: set preferences.daemon.group_commit_ms to an integer from 0 to 25"
     );
-  remember(key, value4);
-  return value4;
+  remember(key, value3);
+  return value3;
 }
 var init_daemon_settings = __esm({
   "src/daemon-settings.ts"() {
@@ -6204,21 +6516,21 @@ var init_digest = __esm({
 });
 
 // src/rpc-shape.ts
-function parse(value4, shape, path = "params") {
-  if (!record(value4)) throw new InvalidParams(path + " must be an object");
-  if (Object.keys(value4).some((key) => !Object.hasOwn(shape, key)))
+function parse(value3, shape, path = "params") {
+  if (!record(value3)) throw new InvalidParams(path + " must be an object");
+  if (Object.keys(value3).some((key) => !Object.hasOwn(shape, key)))
     throw new InvalidParams(path + " contains an unknown field");
   for (const key of Object.keys(shape)) {
-    const field4 = Object.hasOwn(value4, key) ? value4[key] : void 0;
+    const field4 = Object.hasOwn(value3, key) ? value3[key] : void 0;
     if (!shape[key](field4)) throw new InvalidParams("Invalid " + path + "." + key);
   }
-  return value4;
+  return value3;
 }
 function optional(validate2) {
-  return (value4) => value4 === void 0 || validate2(value4);
+  return (value3) => value3 === void 0 || validate2(value3);
 }
 function oneOf(...choices) {
-  return (value4) => typeof value4 === "string" && choices.includes(value4);
+  return (value3) => typeof value3 === "string" && choices.includes(value3);
 }
 function route(shape, execute) {
   return (services, params, signal2) => execute(services, parse(params === void 0 ? {} : params, shape), signal2);
@@ -6230,11 +6542,11 @@ var init_rpc_shape = __esm({
     init_contracts();
     InvalidParams = class extends Error {
     };
-    string = (value4) => typeof value4 === "string";
-    text2 = (value4) => string(value4) && value4.trim().length > 0 && value4.isWellFormed() && !value4.includes("\0");
-    boolean = (value4) => typeof value4 === "boolean";
-    timestamp = (value4) => typeof value4 === "number" && Number.isSafeInteger(value4) && value4 >= 0;
-    positiveInt = (value4) => timestamp(value4) && value4 >= 1;
+    string = (value3) => typeof value3 === "string";
+    text2 = (value3) => string(value3) && value3.trim().length > 0 && value3.isWellFormed() && !value3.includes("\0");
+    boolean = (value3) => typeof value3 === "boolean";
+    timestamp = (value3) => typeof value3 === "number" && Number.isSafeInteger(value3) && value3 >= 0;
+    positiveInt = (value3) => timestamp(value3) && value3 >= 1;
   }
 });
 
@@ -6247,9 +6559,9 @@ var init_etag_cache = __esm({
 
 // src/singleflight/forge-graphql.ts
 import { isIP } from "node:net";
-function validRepoSegment(value4, allowed, maxLength) {
-  if (value4.length === 0 || value4.length > maxLength) return false;
-  for (const char of value4) {
+function validRepoSegment(value3, allowed, maxLength) {
+  if (value3.length === 0 || value3.length > maxLength) return false;
+  for (const char of value3) {
     if (!allowed.includes(char)) return false;
   }
   return true;
@@ -6307,9 +6619,9 @@ async function reconcileFleet(deps, wanted3, timeoutMs, signal2) {
   };
   let timer;
   let leave = () => void 0;
-  const deadline2 = new Promise((resolve69) => {
-    timer = setTimeout(resolve69, timeoutMs, true);
-    leave = () => resolve69(true);
+  const deadline2 = new Promise((resolve70) => {
+    timer = setTimeout(resolve70, timeoutMs, true);
+    leave = () => resolve70(true);
     if (signal2?.aborted === true) leave();
     signal2?.addEventListener("abort", leave, { once: true });
   });
@@ -6319,7 +6631,7 @@ async function reconcileFleet(deps, wanted3, timeoutMs, signal2) {
   stop2.abort();
   clearTimeout(timer);
   signal2?.removeEventListener("abort", leave);
-  await Promise.race([Promise.all(workers), new Promise((resolve69) => setImmediate(resolve69))]);
+  await Promise.race([Promise.all(workers), new Promise((resolve70) => setImmediate(resolve70))]);
   const states = {};
   const missing5 = {};
   for (const [repo4, numbers] of Object.entries(wanted3)) {
@@ -6360,12 +6672,12 @@ var init_rpc = __esm({
     init_rpc_shape();
     init_forge_graphql();
     init_reconcile();
-    ident = (value4) => text2(value4) && value4.length <= 200;
-    repoName = (value4) => text2(value4) && isRepoIdentifier(value4);
-    refNumber = (value4) => positiveInt(value4) && value4 < 2 ** 31;
-    wanted = (value4) => {
-      if (!record(value4)) return false;
-      const entries3 = Object.entries(value4);
+    ident = (value3) => text2(value3) && value3.length <= 200;
+    repoName = (value3) => text2(value3) && isRepoIdentifier(value3);
+    refNumber = (value3) => positiveInt(value3) && value3 < 2 ** 31;
+    wanted = (value3) => {
+      if (!record(value3)) return false;
+      const entries3 = Object.entries(value3);
       let refs = 0;
       for (const [repo4, numbers] of entries3) {
         if (!isRepoIdentifier(repo4)) return false;
@@ -6374,7 +6686,7 @@ var init_rpc = __esm({
       }
       return entries3.length > 0 && entries3.length <= 256 && refs <= 4096;
     };
-    deadlineMs = (value4) => positiveInt(value4) && value4 >= 100 && value4 <= 6e4;
+    deadlineMs = (value3) => positiveInt(value3) && value3 >= 100 && value3 <= 6e4;
     fleetRoutes = {
       // Async: the reply waits for the forge, at most timeoutMs (default AO_FLEET_RECONCILE_TIMEOUT_MS).
       "daemon.fleet.reconcile": route(
@@ -6418,10 +6730,10 @@ var init_entry2 = __esm({
 import { resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 function listOf(shape, label) {
-  return (value4) => {
-    if (value4 === void 0) return true;
-    if (!Array.isArray(value4) || value4.length > 256) return false;
-    value4.forEach((item) => parse(item, shape, "params." + label + "[]"));
+  return (value3) => {
+    if (value3 === void 0) return true;
+    if (!Array.isArray(value3) || value3.length > 256) return false;
+    value3.forEach((item) => parse(item, shape, "params." + label + "[]"));
     return true;
   };
 }
@@ -6437,7 +6749,7 @@ var init_daemon_services_rpc = __esm({
     init_entry2();
     init_rpc_shape();
     checkoutRoot = resolve8(fileURLToPath3(new URL("../..", import.meta.url)));
-    textList2 = (value4) => Array.isArray(value4) && value4.length > 0 && value4.every(text2);
+    textList2 = (value3) => Array.isArray(value3) && value3.length > 0 && value3.every(text2);
     object = record;
     payload = (_value) => true;
     clock = { nowMs: optional(timestamp) };
@@ -6456,10 +6768,10 @@ var init_daemon_services_rpc = __esm({
     etagEntry = {
       cacheKey: text2,
       etag: text2,
-      body: (value4) => string(value4) && value4.isWellFormed() && !value4.includes("\0"),
+      body: (value3) => string(value3) && value3.isWellFormed() && !value3.includes("\0"),
       fetchedAtMs: timestamp,
       updatedAtMs: timestamp,
-      expiresAtMs: (value4) => value4 === null || timestamp(value4)
+      expiresAtMs: (value3) => value3 === null || timestamp(value3)
     };
     effortEntry = {
       scopeKey: text2,
@@ -6480,8 +6792,8 @@ var init_daemon_services_rpc = __esm({
       handbackReady: optional(boolean)
     };
     prState = oneOf("open", "closed", "merged");
-    prFileEntry = (value4) => text2(value4) || record(value4) && text2(value4.path) && (value4.previousPath === void 0 || text2(value4.previousPath)) && Object.keys(value4).every((key) => key === "path" || key === "previousPath");
-    prFileList = (value4) => Array.isArray(value4) && value4.every(prFileEntry);
+    prFileEntry = (value3) => text2(value3) || record(value3) && text2(value3.path) && (value3.previousPath === void 0 || text2(value3.previousPath)) && Object.keys(value3).every((key) => key === "path" || key === "previousPath");
+    prFileList = (value3) => Array.isArray(value3) && value3.every(prFileEntry);
     cursorAdvance = {
       repo: text2,
       number: positiveInt,
@@ -6501,7 +6813,7 @@ var init_daemon_services_rpc = __esm({
       filesTruncated: optional(boolean),
       renamesKnown: optional(boolean)
     };
-    cachedPrList = (value4) => value4 === void 0 || Array.isArray(value4) && value4.every((item) => {
+    cachedPrList = (value3) => value3 === void 0 || Array.isArray(value3) && value3.every((item) => {
       try {
         parse(item, cachedPrEntry, "params.entries[]");
         return true;
@@ -6520,8 +6832,8 @@ var init_daemon_services_rpc = __esm({
       runId: optional(text2),
       attempt: optional(timestamp),
       atMs: timestamp,
-      requiresResponse: (value4) => value4 === false,
-      requestsWork: (value4) => value4 === false
+      requiresResponse: (value3) => value3 === false,
+      requestsWork: (value3) => value3 === false
     };
     releaseInfo = {
       repo: text2,
@@ -6535,7 +6847,7 @@ var init_daemon_services_rpc = __esm({
       releases: listOf(releaseInfo, "releases"),
       policyReuses: listOf(policyReuse, "policyReuses"),
       scope: optional(
-        (value4) => Array.isArray(value4) && value4.length <= 256 && value4.every(text2)
+        (value3) => Array.isArray(value3) && value3.length <= 256 && value3.every(text2)
       ),
       ...clock
     };
@@ -6596,8 +6908,8 @@ var init_daemon_services_rpc = __esm({
       }),
       "daemon.probe.record": route2(
         { ...timedKey, ok: boolean, value: payload, error: payload },
-        (services, { key, ok: success, value: value4, error, nowMs = Date.now() }) => {
-          if (success) services.recordProbeSuccess(key, value4, nowMs);
+        (services, { key, ok: success, value: value3, error, nowMs = Date.now() }) => {
+          if (success) services.recordProbeSuccess(key, value3, nowMs);
           else services.recordProbeFailure(key, error, nowMs);
           return ok;
         }
@@ -6699,27 +7011,27 @@ __export(daemon_client_exports, {
 });
 import { randomUUID as randomUUID2 } from "node:crypto";
 import {
-  closeSync as closeSync7,
-  constants as constants9,
-  fstatSync as fstatSync7,
-  openSync as openSync7,
+  closeSync as closeSync8,
+  constants as constants10,
+  fstatSync as fstatSync8,
+  openSync as openSync8,
   unlinkSync as unlinkSync2,
-  writeSync as writeSync3,
-  readFileSync as readFileSync10,
+  writeSync as writeSync4,
+  readFileSync as readFileSync11,
   realpathSync as realpathSync4,
-  statSync as statSync7
+  statSync as statSync8
 } from "node:fs";
 import { createConnection } from "node:net";
-import { dirname as dirname9, join as join10 } from "node:path";
-import process8 from "node:process";
+import { dirname as dirname9, join as join11 } from "node:path";
+import process9 from "node:process";
 function directoryId(path) {
-  const stat2 = statSync7(path, { bigint: true });
+  const stat2 = statSync8(path, { bigint: true });
   return `${stat2.dev}:${stat2.ino}`;
 }
 function checkoutIdentity(root) {
   const engine_root = realpathSync4(root);
-  const scriptsRoot2 = join10(engine_root, "../skills/agent-orchestration/scripts");
-  const engine_version = readFileSync10(join10(scriptsRoot2, "../SKILL.md"), "utf8").split('version: "')[1]?.split('"')[0];
+  const scriptsRoot2 = join11(engine_root, "../skills/agent-orchestration/scripts");
+  const engine_version = readFileSync11(join11(scriptsRoot2, "../SKILL.md"), "utf8").split('version: "')[1]?.split('"')[0];
   if (engine_version === void 0 || engine_version === "")
     throw new Error("Missing engine version");
   return {
@@ -6730,26 +7042,26 @@ function checkoutIdentity(root) {
   };
 }
 function creationMode(path) {
-  if (process8.platform === "linux") {
-    const mask = readFileSync10("/proc/self/status", "utf8").split("Umask:")[1]?.split("\n")[0];
+  if (process9.platform === "linux") {
+    const mask = readFileSync11("/proc/self/status", "utf8").split("Umask:")[1]?.split("\n")[0];
     if (mask !== void 0) return 511 & ~Number.parseInt(mask.trim(), 8);
   }
   const probe4 = path + "." + randomUUID2();
-  const fd = openSync7(probe4, "wx", 511);
+  const fd = openSync8(probe4, "wx", 511);
   try {
     unlinkSync2(probe4);
-    return fstatSync7(fd).mode & 511;
+    return fstatSync8(fd).mode & 511;
   } finally {
-    closeSync7(fd);
+    closeSync8(fd);
   }
 }
 function countFallback(path) {
-  const fd = openSync7(path + ".fallbacks", constants9.O_CREAT | constants9.O_WRONLY, 384);
+  const fd = openSync8(path + ".fallbacks", constants10.O_CREAT | constants10.O_WRONLY, 384);
   try {
-    const offset = fstatSync7(fd).size;
-    if (offset < 65535) writeSync3(fd, "1", offset);
+    const offset = fstatSync8(fd).size;
+    if (offset < 65535) writeSync4(fd, "1", offset);
   } finally {
-    closeSync7(fd);
+    closeSync8(fd);
   }
 }
 function hello(path, identity4) {
@@ -6758,16 +7070,16 @@ function hello(path, identity4) {
     id: 0,
     method: "daemon.hello",
     ...identity4,
-    cwd: process8.cwd(),
+    cwd: process9.cwd(),
     python: interpreter()?.id,
-    context: { env: process8.env, umask: 511 ^ creationMode(path) },
+    context: { env: process9.env, umask: 511 ^ creationMode(path) },
     assets: assets()
   });
   if (Buffer.byteLength(greeting) > maxRequest) throw new FrameOverflow();
   return greeting;
 }
-function serviceReply(value4) {
-  return record(value4) && value4.jsonrpc === "2.0" && "result" in value4 && !("error" in value4);
+function serviceReply(value3) {
+  return record(value3) && value3.jsonrpc === "2.0" && "result" in value3 && !("error" in value3);
 }
 function validBatchReply(request2, reply) {
   if (!Array.isArray(reply) || reply.length === 0) return false;
@@ -6795,11 +7107,11 @@ function checkHandshake(line3, identity4) {
     throw new Error("Handshake failed");
 }
 function receive(client, raw2, greeting, identity4, timeout) {
-  return new Promise((resolve69) => {
+  return new Promise((resolve70) => {
     const timer = setTimeout(() => finish4(void 0), timeout);
     function finish4(reply) {
       clearTimeout(timer);
-      resolve69(reply);
+      resolve70(reply);
     }
     const parts = [];
     let greeted = false;
@@ -6866,7 +7178,7 @@ var init_daemon_client = __esm({
     init_daemon_frames();
     init_daemon_path();
     init_daemon_services_rpc();
-    runtimePath = (path) => join10(dirname9(path), "orchd.runtime.json");
+    runtimePath = (path) => join11(dirname9(path), "orchd.runtime.json");
     deadlineMs2 = 5e3;
   }
 });
@@ -6887,7 +7199,7 @@ __export(daemon_checkout_exports, {
   socketPath: () => socketPath,
   validReply: () => validReply
 });
-import { join as join11 } from "node:path";
+import { join as join12 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 function remote2(raw2, connect, timeout) {
   return remote(raw2, identity, connect, timeout);
@@ -6901,7 +7213,7 @@ var init_daemon_checkout = __esm({
     identity = checkoutIdentity(fileURLToPath4(new URL("../", import.meta.url)));
     engineRoot = identity.engine_root;
     engineId = identity.engine_id;
-    scriptsRoot = join11(engineRoot, "../skills/agent-orchestration/scripts");
+    scriptsRoot = join12(engineRoot, "../skills/agent-orchestration/scripts");
     scriptsId = identity.scripts_id;
     engineVersion = identity.engine_version;
   }
@@ -6916,8 +7228,8 @@ __export(daemon_rpc_exports, {
   settings: () => settings2
 });
 import { Buffer as Buffer15 } from "node:buffer";
-import { readFileSync as readFileSync11 } from "node:fs";
-import process9 from "node:process";
+import { readFileSync as readFileSync12 } from "node:fs";
+import process10 from "node:process";
 async function settings2(server = false) {
   const defaults = {
     enabled: false,
@@ -6926,13 +7238,13 @@ async function settings2(server = false) {
     delay: 2,
     durable: false
   };
-  if (process9.env.AO_NO_DAEMON === "1") return defaults;
+  if (process10.env.AO_NO_DAEMON === "1") return defaults;
   try {
-    const input = readFileSync11(assets(), "utf8");
+    const input = readFileSync12(assets(), "utf8");
     if (!input.includes("daemon") || !server && !input.split("\n").some((line3) => {
       if (!line3.slice(0, line3.indexOf(":")).includes("mode")) return false;
-      const value4 = line3.slice(line3.indexOf(":") + 1).trimStart();
-      return value4.startsWith("on") || value4.startsWith("auto") || value4.startsWith('"') || value4.startsWith("'");
+      const value3 = line3.slice(line3.indexOf(":") + 1).trimStart();
+      return value3.startsWith("on") || value3.startsWith("auto") || value3.startsWith('"') || value3.startsWith("'");
     }))
       return defaults;
     const { parsedSettings: parsedSettings2 } = await Promise.resolve().then(() => (init_daemon_settings(), daemon_settings_exports));
@@ -6959,7 +7271,7 @@ async function rpcDispatch(native) {
   if (!(await settings2()).enabled || lossyEnvironment())
     return dispatch(["--rpc"], void 0, native);
   const chunks = [];
-  for await (const chunk3 of process9.stdin) if (Buffer15.isBuffer(chunk3)) chunks.push(chunk3);
+  for await (const chunk3 of process10.stdin) if (Buffer15.isBuffer(chunk3)) chunks.push(chunk3);
   const input = Buffer15.concat(chunks);
   const raw2 = input.toString("utf8");
   if (!lossy(raw2)) {
@@ -6984,7 +7296,7 @@ async function rpcDispatch(native) {
     }
     if (reply !== void 0) {
       emitReply(reply, true);
-      return process9.exitCode === 1 ? 1 : 0;
+      return process10.exitCode === 1 ? 1 : 0;
     }
   }
   return dispatch(["--rpc"], input, native);
@@ -6998,202 +7310,10 @@ var init_daemon_rpc = __esm({
   }
 });
 
-// src/slice-router/resolve.ts
-function isMap(value4) {
-  return typeof value4 === "object" && value4 !== null && !Array.isArray(value4);
-}
-function pyRepr2(text10) {
-  const quote3 = text10.includes("'") && !text10.includes('"') ? '"' : "'";
-  let body = "";
-  for (const char of text10) {
-    const code = char.codePointAt(0) ?? 0;
-    if (char === "\\" || char === quote3) body += "\\" + char;
-    else if (ESCAPES[char] !== void 0) body += ESCAPES[char];
-    else if (code < 32 || code === 127) body += "\\x" + code.toString(16).padStart(2, "0");
-    else body += char;
-  }
-  return quote3 + body + quote3;
-}
-function overrideWarning(key) {
-  return `remove preferences.runtime.slice_overrides[${pyRepr2(key)}] (invalid entry)`;
-}
-function validOverrides(overrides, known, warnings) {
-  const valid3 = /* @__PURE__ */ new Map();
-  if (overrides === null || overrides === void 0) return valid3;
-  if (!isMap(overrides)) {
-    warnings.push(MAP_WARNING);
-    return valid3;
-  }
-  for (const key of Object.keys(overrides).sort()) {
-    const value4 = overrides[key];
-    if (known.has(key) && isSliceRuntime(value4)) valid3.set(key, value4);
-    else warnings.push(overrideWarning(key));
-  }
-  return valid3;
-}
-function resolveSlices(overrides, nodeSlices, nativeAvailable, slices) {
-  const warnings = [];
-  const valid3 = validOverrides(overrides, new Set(slices), warnings);
-  const excluded = new Set(nodeSlices ?? []);
-  const decisions = {};
-  for (const name2 of slices) {
-    const override = valid3.get(name2);
-    if (!nativeAvailable)
-      decisions[name2] = { runtime: "node", reason: "native target unavailable" };
-    else if (excluded.has(name2))
-      decisions[name2] = { runtime: "node", reason: "release node_slices exclusion" };
-    else if (override !== void 0)
-      decisions[name2] = { runtime: override, reason: "explicit override" };
-    else decisions[name2] = { runtime: "native", reason: "default native preference" };
-  }
-  return { decisions, warnings };
-}
-var isSliceRuntime, ESCAPES, MAP_WARNING;
-var init_resolve = __esm({
-  "src/slice-router/resolve.ts"() {
-    "use strict";
-    isSliceRuntime = (value4) => value4 === "native" || value4 === "node";
-    ESCAPES = { "\n": "\\n", "\r": "\\r", "	": "\\t" };
-    MAP_WARNING = "remove preferences.runtime.slice_overrides (expected a map)";
-  }
-});
-
-// src/slice-router/router.ts
-function preference2(assets2, path) {
-  let value4 = isMap(assets2) ? assets2.preferences : void 0;
-  for (const part of path.split(".")) {
-    if (!isMap(value4) || !Object.hasOwn(value4, part)) return ABSENT;
-    value4 = value4[part];
-  }
-  return value4;
-}
-function runtimeSettings(assets2, env) {
-  const errors = [];
-  const engine = preference2(assets2, "runtime.engine");
-  const native = preference2(assets2, "runtime.native");
-  if (engine !== ABSENT && !isEngine(engine))
-    errors.push("set preferences.runtime.engine to python, hybrid or ts");
-  if (native !== ABSENT && typeof native !== "boolean")
-    errors.push("set preferences.runtime.native to true or false");
-  const override = env.AO_ENGINE === "" ? void 0 : env.AO_ENGINE;
-  if (override !== void 0 && !isEngine(override))
-    errors.push("unset AO_ENGINE or use python, hybrid or ts");
-  const nativeOverride = env.AO_NATIVE;
-  if (nativeOverride !== void 0 && !["", "0", "1"].includes(nativeOverride))
-    errors.push("unset AO_NATIVE or use 0 or 1");
-  if (errors.length > 0)
-    return {
-      engine: "python",
-      native: false,
-      error: errors.join("; ") + " and rerun orch.py check"
-    };
-  const pin = isEngine(engine) ? engine : void 0;
-  const exported = isEngine(override) ? override : void 0;
-  const requested = pin === "python" || exported === "python" ? "python" : exported ?? pin ?? (env._AO_RELEASED === "1" ? "hybrid" : "python");
-  return { engine: requested, native: native !== false && nativeOverride !== "0", error: null };
-}
-function splitOverrides(raw2, known) {
-  if (raw2 === null || raw2 === void 0 || raw2 === ABSENT)
-    return { pins: /* @__PURE__ */ new Set(), invalid: /* @__PURE__ */ new Set(), rest: {} };
-  if (!isMap(raw2)) return { pins: /* @__PURE__ */ new Set(), invalid: "all", rest: raw2 };
-  const pins = /* @__PURE__ */ new Set();
-  const invalid2 = /* @__PURE__ */ new Set();
-  const rest = {};
-  for (const [key, value4] of Object.entries(raw2)) {
-    if (known.has(key) && value4 === "python") {
-      pins.add(key);
-      continue;
-    }
-    if (value4 !== "native" && value4 !== "node") invalid2.add(key);
-    rest[key] = value4;
-  }
-  return { pins, invalid: invalid2, rest };
-}
-function sliceRoute(decision2, settings3, ctx) {
-  const reason = settings3.native ? decision2.reason : "native disabled by preferences.runtime.native or AO_NATIVE=0";
-  if (decision2.runtime === "node" && !ctx.nodeAvailable)
-    return { runtime: "python-bridge", reason: `${reason}; Node 26 runtime unavailable` };
-  return { runtime: decision2.runtime, reason };
-}
-function routeCommands(commands2, ctx) {
-  const registry = ctx.registry ?? PORTED_COMMANDS;
-  const known = new Set(registry);
-  const settings3 = runtimeSettings(ctx.assets, ctx.env);
-  const split2 = splitOverrides(preference2(ctx.assets, "runtime.slice_overrides"), known);
-  const nativeOn = settings3.native && ctx.nativeAvailable;
-  const sliced = resolveSlices(split2.rest, ctx.nodeSlices, nativeOn, registry);
-  const warnings = settings3.error === null ? sliced.warnings : [settings3.error, ...sliced.warnings];
-  const daemonAllowed = ctx.env.AO_NO_DAEMON !== "1";
-  const routes2 = {};
-  for (const command2 of commands2) {
-    let route4;
-    const decision2 = sliced.decisions[command2];
-    if (settings3.error !== null)
-      route4 = { runtime: "python-bridge", reason: "invalid runtime settings" };
-    else if (!known.has(command2) || decision2 === void 0)
-      route4 = { runtime: "python-bridge", reason: "command not ported" };
-    else if (settings3.engine === "python")
-      route4 = { runtime: "python-bridge", reason: "runtime engine python" };
-    else if (split2.pins.has(command2))
-      route4 = { runtime: "python-bridge", reason: "explicit override" };
-    else if (split2.invalid === "all" || split2.invalid.has(command2))
-      route4 = { runtime: "python-bridge", reason: "invalid override" };
-    else route4 = sliceRoute(decision2, settings3, ctx);
-    routes2[command2] = { ...route4, daemonAllowed };
-  }
-  return { routes: routes2, warnings };
-}
-function routeCommand(command2, ctx) {
-  const { routes: routes2, warnings } = routeCommands([command2], ctx);
-  return { ...routes2[command2], warnings };
-}
-var PORTED_COMMANDS, isEngine, ABSENT;
-var init_router = __esm({
-  "src/slice-router/router.ts"() {
-    "use strict";
-    init_resolve();
-    PORTED_COMMANDS = [
-      "hook probe",
-      "classify",
-      "surface",
-      "policy",
-      "severity",
-      "select",
-      "defer",
-      "escalate",
-      "dispatch-check",
-      "launch",
-      "scope",
-      "plan",
-      "item",
-      "decide",
-      "pause",
-      "resume",
-      "plan-check",
-      "log",
-      "history",
-      "report",
-      "ledger-check",
-      "handback",
-      "digest",
-      "board",
-      "tick",
-      "snapshot",
-      "retro-check",
-      "backlog",
-      "usage",
-      "check",
-      "operator-turn"
-    ];
-    isEngine = (value4) => value4 === "python" || value4 === "hybrid" || value4 === "ts";
-    ABSENT = /* @__PURE__ */ Symbol("absent");
-  }
-});
-
 // src/slice-router/wrote.ts
 import { realpathSync as realpathSync5 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
-import { basename as basename3, join as join15, resolve as resolve10 } from "node:path";
+import { basename as basename3, join as join16, resolve as resolve10 } from "node:path";
 function markWrite(path = "") {
   wrote = true;
   if (path !== "") target = path;
@@ -7202,14 +7322,14 @@ function resetWrite() {
   wrote = false;
   target = "";
 }
-function quote(value4) {
-  if (value4 === "") return "''";
-  for (let at2 = 0; at2 < value4.length; at2++) {
-    const code = value4.charCodeAt(at2);
+function quote(value3) {
+  if (value3 === "") return "''";
+  for (let at2 = 0; at2 < value3.length; at2++) {
+    const code = value3.charCodeAt(at2);
     const safe2 = code >= 48 && code <= 57 || code >= 65 && code <= 90 || code >= 97 && code <= 122 || code === 45 || code === 46 || code === 47 || code === 58 || code === 95;
-    if (!safe2) return "'" + value4.replaceAll("'", `'"'"'`) + "'";
+    if (!safe2) return "'" + value3.replaceAll("'", `'"'"'`) + "'";
   }
-  return value4;
+  return value3;
 }
 function flagValue2(argv, name2) {
   const prefix3 = `${name2}=`;
@@ -7277,9 +7397,9 @@ var init_wrote = __esm({
     init_skill_dir();
     wrote = false;
     target = "";
-    LEDGER_COMMANDS = /* @__PURE__ */ new Set(["log", "select", "dispatch-check", "usage"]);
+    LEDGER_COMMANDS = /* @__PURE__ */ new Set(["log", "select", "dispatch-check", "usage", "review-round"]);
     CAT_COMMANDS = /* @__PURE__ */ new Set(["item", "decide", "pause", "resume", "plan", "tick", "snapshot"]);
-    assetsPath2 = () => process.env.AGENT_ORCHESTRATION_ASSETS ?? join15(homedir4(), ".config/agent-orchestration/assets.yaml");
+    assetsPath2 = () => process.env.AGENT_ORCHESTRATION_ASSETS ?? join16(homedir4(), ".config/agent-orchestration/assets.yaml");
   }
 });
 
@@ -7431,63 +7551,8 @@ example: python3 scripts/orch.py item queue.md "Check dependency" --state pendin
   }
 });
 
-// src/commands-dispatch/pycompat.ts
-function isAscii3(text10) {
-  for (let at2 = 0; at2 < text10.length; at2++) if (text10.charCodeAt(at2) > 127) return false;
-  return true;
-}
-function isPrintable2(text10) {
-  for (let at2 = 0; at2 < text10.length; at2++) {
-    const code = text10.charCodeAt(at2);
-    if (code < 32 || code > 126) return false;
-  }
-  return true;
-}
-function pyStrip2(text10) {
-  let start = 0;
-  let end = text10.length;
-  while (start < end && pySpace.includes(text10[start] ?? "")) start++;
-  while (end > start && pySpace.includes(text10[end - 1] ?? "")) end--;
-  return text10.slice(start, end);
-}
-function isProviderModelEffort(value4) {
-  if (pyStrip2(value4) === "" || !isPrintable2(value4) || value4.includes(";")) return false;
-  const text10 = pyStrip2(value4);
-  const at2 = text10.lastIndexOf("@");
-  if (at2 < 0) return false;
-  const pair = pyStrip2(text10.slice(0, at2));
-  const effort = pyStrip2(text10.slice(at2 + 1)).toLowerCase();
-  const colon = pair.indexOf(":");
-  const slash = pair.indexOf("/");
-  const cut = colon >= 0 ? colon : slash;
-  if (cut < 0) return false;
-  const provider2 = pyStrip2(pair.slice(0, cut));
-  const model = pyStrip2(pair.slice(cut + 1));
-  return provider2 !== "" && model !== "" && !provider2.includes(" ") && efforts2.includes(effort);
-}
-function shellQuote(text10) {
-  if (text10 === "") return "''";
-  const safe2 = text10.split("").every((char) => shellSafe.includes(char));
-  return safe2 ? text10 : "'" + text10.replaceAll("'", `'"'"'`) + "'";
-}
-function plainPath(text10) {
-  const parts = text10.split("/").filter((part) => part !== "" && part !== ".");
-  const rebuilt = (text10.startsWith("/") ? "/" : "") + parts.join("/");
-  return (rebuilt === "" ? "." : rebuilt) === text10 ? text10 : void 0;
-}
-var pySpace, shellSafe, efforts2, serviceTiers;
-var init_pycompat = __esm({
-  "src/commands-dispatch/pycompat.ts"() {
-    "use strict";
-    pySpace = " 	\n\v\f\r";
-    shellSafe = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@%+=:,./-";
-    efforts2 = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
-    serviceTiers = ["default", "fast", "ultrafast"];
-  }
-});
-
 // src/commands/shared/sandbox.ts
-import { lstatSync as lstatSync9, readdirSync as readdirSync3, realpathSync as realpathSync6, statSync as statSync10 } from "node:fs";
+import { lstatSync as lstatSync9, readdirSync as readdirSync3, realpathSync as realpathSync6, statSync as statSync11 } from "node:fs";
 import { dirname as dirname11 } from "node:path";
 function isAbsent(path) {
   try {
@@ -7521,7 +7586,7 @@ function planTarget(full) {
   }
   if (info.isSymbolicLink()) {
     try {
-      info = statSync10(full);
+      info = statSync11(full);
     } catch {
       return deferNow3("plan is a dangling link or unreadable");
     }
@@ -7539,26 +7604,26 @@ var init_sandbox = __esm({
 });
 
 // src/commands/retro/ledger.ts
-import { closeSync as closeSync11, constants as constants13, fstatSync as fstatSync10, openSync as openSync11, readSync as readSync8 } from "node:fs";
-function truthy2(value4) {
-  if (value4 === void 0 || value4 === null) return false;
-  return typeof value4 === "object" ? Object.keys(value4).length > 0 : Boolean(value4);
+import { closeSync as closeSync12, constants as constants14, fstatSync as fstatSync11, openSync as openSync12, readSync as readSync8 } from "node:fs";
+function truthy2(value3) {
+  if (value3 === void 0 || value3 === null) return false;
+  return typeof value3 === "object" ? Object.keys(value3).length > 0 : Boolean(value3);
 }
 function openRegular(path) {
   let fd = -1;
   try {
-    fd = openSync11(path, constants13.O_RDONLY | constants13.O_NOFOLLOW | constants13.O_NONBLOCK);
-    if (fstatSync10(fd).isFile()) return fd;
+    fd = openSync12(path, constants14.O_RDONLY | constants14.O_NOFOLLOW | constants14.O_NONBLOCK);
+    if (fstatSync11(fd).isFile()) return fd;
   } catch {
   }
-  if (fd >= 0) closeSync11(fd);
+  if (fd >= 0) closeSync12(fd);
   return deferNow3("ledger is not a plain readable file");
 }
 function readLedger(path) {
   if (isAbsent(path)) return void 0;
   const fd = openRegular(path);
   try {
-    const size = fstatSync10(fd).size;
+    const size = fstatSync11(fd).size;
     if (size > LIMIT) deferNow3("ledger is too large");
     const bytes = Buffer.alloc(size + 1);
     let end = 0;
@@ -7567,7 +7632,7 @@ function readLedger(path) {
     if (end > size) deferNow3("ledger changed while reading");
     return utf85.decode(bytes.subarray(0, end));
   } finally {
-    closeSync11(fd);
+    closeSync12(fd);
   }
 }
 function decode4(line3) {
@@ -7584,9 +7649,9 @@ function parseRows(text10) {
   const rows = [];
   for (const line3 of lines) {
     if (HUGE_INT.test(line3) || NESTED.test(line3)) deferNow3("row needs Python json");
-    const value4 = decode4(line3);
-    if (typeof value4 === "object" && value4 !== null && !Array.isArray(value4))
-      rows.push(value4);
+    const value3 = decode4(line3);
+    if (typeof value3 === "object" && value3 !== null && !Array.isArray(value3))
+      rows.push(value3);
   }
   return rows;
 }
@@ -7597,10 +7662,10 @@ function sameClaim(open2, row) {
   return deferNow3("claims need Python equality");
 }
 function checkDeferred(row) {
-  const value4 = get(row, "deferred");
+  const value3 = get(row, "deferred");
   const scalar4 = (item) => item === null || typeof item !== "object";
-  if (value4 === void 0 || value4 === null || typeof value4 === "string") return;
-  if (Array.isArray(value4) ? value4.every(scalar4) : typeof value4 === "object") return;
+  if (value3 === void 0 || value3 === null || typeof value3 === "string") return;
+  if (Array.isArray(value3) ? value3.every(scalar4) : typeof value3 === "object") return;
   deferNow3("deferred rows need Python");
 }
 function openRetro(rows, repo4) {
@@ -7652,12 +7717,12 @@ var init_ledger = __esm({
 });
 
 // src/commands/selection/io.ts
-import { lstatSync as lstatSync10, readFileSync as readFileSync14, statSync as statSync11 } from "node:fs";
-import { join as join16, resolve as resolve11 } from "node:path";
+import { lstatSync as lstatSync10, readFileSync as readFileSync15, statSync as statSync12 } from "node:fs";
+import { join as join17, resolve as resolve11 } from "node:path";
 function readAssets(path) {
   const load3 = loadAssets(path, (file2) => {
     try {
-      const bytes = readFileSync14(file2);
+      const bytes = readFileSync15(file2);
       const text10 = bytes.toString("utf8");
       if (oddThreshold.test(text10)) deferNow("surface threshold form");
       const quoted3 = quoteFloats(text10);
@@ -7684,7 +7749,7 @@ function checkoutRoot2(cwd, env = process.env) {
     env
   });
   const root = result.code === 0 ? result.stdout.trim() : "";
-  return statSync11(root, { throwIfNoEntry: false })?.isDirectory() === true ? root : resolve11(cwd);
+  return statSync12(root, { throwIfNoEntry: false })?.isDirectory() === true ? root : resolve11(cwd);
 }
 function mayMark(raw2) {
   let digits6 = 0;
@@ -7723,11 +7788,11 @@ function parseJson(raw2) {
 }
 function readPolicy(dir, check3, strict2, full = false) {
   const read4 = (file2) => {
-    const path = join16(dir, file2);
+    const path = join17(dir, file2);
     try {
-      const info = statSync11(path);
+      const info = statSync12(path);
       if (info.isFile() && (info.mode & 292) !== 0) {
-        const bytes = readFileSync14(path);
+        const bytes = readFileSync15(path);
         return strict2 ? (new TextDecoder("utf-8", { fatal: true }).decode(bytes), bytes) : bytes;
       }
     } catch (error) {
@@ -7768,8 +7833,8 @@ var init_io = __esm({
 });
 
 // src/commands/selection/policy-fields.ts
-import { realpathSync as realpathSync7, statSync as statSync12 } from "node:fs";
-import { join as join17, relative } from "node:path";
+import { realpathSync as realpathSync7, statSync as statSync13 } from "node:fs";
+import { join as join18, relative } from "node:path";
 function splitItems(text10, regexMode = false) {
   const items2 = [];
   let item = "";
@@ -7791,19 +7856,19 @@ function splitItems(text10, regexMode = false) {
   return [...items2, item].map(strip2).filter((entry2) => entry2 !== "");
 }
 function sourceFile(path, dir) {
-  const target3 = join17(dir, path);
+  const target3 = join18(dir, path);
   if (path === "" || outsidePath.test(path)) return false;
   if (space2.test(path) || link.test(path)) return false;
-  return statSync12(target3, { throwIfNoEntry: false })?.isFile() === true && !relative(realpathSync7(dir), realpathSync7(target3)).startsWith("..");
+  return statSync13(target3, { throwIfNoEntry: false })?.isFile() === true && !relative(realpathSync7(dir), realpathSync7(target3)).startsWith("..");
 }
 function riskItem(item, dir) {
   const [, kind = "glob", rest = item] = prefixed.exec(item) ?? [];
-  const value4 = strip2(rest);
-  const valid3 = kind === "source" ? sourceFile(value4, dir) : kind === "class" ? value4 !== "" && !autoActivating.test(value4) : cleanGlob(value4);
-  return valid3 ? [kind, value4] : deferNow("High risk diagnostics");
+  const value3 = strip2(rest);
+  const valid3 = kind === "source" ? sourceFile(value3, dir) : kind === "class" ? value3 !== "" && !autoActivating.test(value3) : cleanGlob(value3);
+  return valid3 ? [kind, value3] : deferNow("High risk diagnostics");
 }
-function highRisk2(value4, dir) {
-  const items2 = splitItems(value4).map((item) => riskItem(item, dir));
+function highRisk2(value3, dir) {
+  const items2 = splitItems(value3).map((item) => riskItem(item, dir));
   return {
     errors: [],
     list: [
@@ -7812,8 +7877,8 @@ function highRisk2(value4, dir) {
     ]
   };
 }
-function knownFailures(value4) {
-  const shown7 = splitItems(value4, true).map((item) => {
+function knownFailures(value3) {
+  const shown7 = splitItems(value3, true).map((item) => {
     const [, body = "", action5 = ""] = failure2.exec(item) ?? [];
     const command2 = action5 === "rerun" ? action5 : `\`${strip2(action5.slice(1, -1))}\``;
     if (command2 === "``" || body === "" || !safeRegex.test(body.replaceAll("\\/", "/")))
@@ -7841,34 +7906,34 @@ function lanes(raw2, dir) {
   }
   return { errors: [] };
 }
-function mapField(key, raw2, spec2) {
+function mapField(key, raw2, spec3) {
   if (key === "Retro") uniqueKeys(raw2);
   const values = parseJson(raw2);
   const object2 = typeof values === "object" && values !== null && !Array.isArray(values);
   const record4 = object2 ? values : {};
   const names3 = Object.keys(record4);
-  if (names3.some((name2) => !Object.hasOwn(spec2, name2))) deferNow("unknown policy option");
-  const valid3 = object2 && names3.every((name2) => spec2[name2]?.(record4[name2]) === true);
+  if (names3.some((name2) => !Object.hasOwn(spec3, name2))) deferNow("unknown policy option");
+  const valid3 = object2 && names3.every((name2) => spec3[name2]?.(record4[name2]) === true);
   if (!valid3 && (key === "Retro" || key === "Review-options")) deferNow("strict policy options");
   return { errors: valid3 ? [] : [`${key}: invalid value (see references/repo-policy.md)`] };
 }
-function parseField(key, value4, dir) {
+function parseField(key, value3, dir) {
   if (PLAIN.includes(key)) return { errors: [] };
-  if (key === "High risk") return highRisk2(value4, dir);
-  if (key === "Known failures") return knownFailures(value4);
-  if (key === "Retro lanes") return lanes(value4, dir);
+  if (key === "High risk") return highRisk2(value3, dir);
+  if (key === "Known failures") return knownFailures(value3);
+  if (key === "Retro lanes") return lanes(value3, dir);
   if (key === "Retro land") {
-    if (!safeCommand2.test(value4)) deferNow("retro land command");
+    if (!safeCommand2.test(value3)) deferNow("retro land command");
     return { errors: [] };
   }
-  const spec2 = MAPS.get(key);
-  if (spec2) return mapField(key, value4, spec2);
+  const spec3 = MAPS.get(key);
+  if (spec3) return mapField(key, value3, spec3);
   const check3 = CHOICES.get(key);
   if (check3 === void 0) return deferNow("typed policy field");
-  if (check3(value4)) return { errors: [] };
+  if (check3(value3)) return { errors: [] };
   if (key === "Publish-mode")
     return {
-      errors: [`Publish-mode: invalid value ${pyRepr(value4)} (see references/repo-policy.md)`]
+      errors: [`Publish-mode: invalid value ${pyRepr(value3)} (see references/repo-policy.md)`]
     };
   return { errors: [`${key}: invalid value (see references/repo-policy.md)`] };
 }
@@ -7898,19 +7963,19 @@ var init_policy_fields = __esm({
     safeRegex = re3(
       String.raw`^(?:\^|\$|\||\\[bB]|(?:[^\\()\[\]{}*+?^$|]|\\[\\/.()\[\]{}*+?^$|\-dswDSW])[*+?]?)*$`
     );
-    flag = (value4) => typeof value4 === "boolean";
-    whole = (value4) => Number.isInteger(value4) && Number(value4) >= 0;
-    count2 = (value4) => Number.isInteger(value4) && Number(value4) > 0 && Number(value4) <= 2 ** 31 - 1;
-    percent = (value4) => value4 === null || count2(value4) && Number(value4) <= 100;
-    oneOf2 = (...choices) => (value4) => typeof value4 === "string" && choices.includes(value4);
-    ratio = (value4) => {
-      const number2 = value4 instanceof Object && "\0float" in value4 ? value4["\0float"] : value4;
+    flag = (value3) => typeof value3 === "boolean";
+    whole = (value3) => Number.isInteger(value3) && Number(value3) >= 0;
+    count2 = (value3) => Number.isInteger(value3) && Number(value3) > 0 && Number(value3) <= 2 ** 31 - 1;
+    percent = (value3) => value3 === null || count2(value3) && Number(value3) <= 100;
+    oneOf2 = (...choices) => (value3) => typeof value3 === "string" && choices.includes(value3);
+    ratio = (value3) => {
+      const number2 = value3 instanceof Object && "\0float" in value3 ? value3["\0float"] : value3;
       return typeof number2 === "number" && number2 >= 0 && number2 <= 1;
     };
     word2 = re3(String.raw`^[\w.-]+\Z`);
-    matches = (pattern) => (value4) => typeof value4 === "string" && pattern.test(value4);
+    matches = (pattern) => (value3) => typeof value3 === "string" && pattern.test(value3);
     target2 = re3(String.raw`^[^\x00-\x1f]+\Z`);
-    textPath = (value4) => typeof value4 === "string" && value4.replace(trailingSlashes, "").split("/").every((part) => word2.test(part) && part !== "." && part !== "..");
+    textPath = (value3) => typeof value3 === "string" && value3.replace(trailingSlashes, "").split("/").every((part) => word2.test(part) && part !== "." && part !== "..");
     SURFACE = {
       delegate_high_risk: flag,
       orchestrator_min_phases: count2,
@@ -7924,7 +7989,7 @@ var init_policy_fields = __esm({
       [
         "Context",
         {
-          refresh_tokens: (value4) => value4 === null || count2(value4),
+          refresh_tokens: (value3) => value3 === null || count2(value3),
           refresh_percent: percent
         }
       ],
@@ -7934,7 +7999,7 @@ var init_policy_fields = __esm({
         {
           max_rounds: count2,
           post_cap_fix_review: oneOf2("never", "once"),
-          followup_target: (value4) => matches(target2)(value4) && strip2(String(value4)) !== "",
+          followup_target: (value3) => matches(target2)(value3) && strip2(String(value3)) !== "",
           changelog_fragment_dir: textPath,
           stop_on_regression: flag,
           reviewer_runs_ci_suites: flag
@@ -7958,7 +8023,7 @@ var init_policy_fields = __esm({
       ["Prod-window-override", oneOf2("ask", "allow")],
       ["Report-acks", oneOf2("true", "false")],
       ["Owner-language", matches(re3(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`))],
-      ["Repo-name", (value4) => matches(word2)(value4) && value4 !== "." && value4 !== ".."]
+      ["Repo-name", (value3) => matches(word2)(value3) && value3 !== "." && value3 !== ".."]
     ]);
     PLAIN = "Implement|Review|PR|Land|Evidence|Verification|Checkpoints|Conversations".split("|");
     jsonKey = re3(String.raw`("(?:[^"\\]|\\.)*")(?=\s*:)`);
@@ -7967,7 +8032,7 @@ var init_policy_fields = __esm({
 
 // src/commands/board/sandbox.ts
 import { lstatSync as lstatSync11, opendirSync, readdirSync as readdirSync4 } from "node:fs";
-import { dirname as dirname12, join as join18, resolve as resolve12 } from "node:path";
+import { dirname as dirname12, join as join19, resolve as resolve12 } from "node:path";
 function absent3(path) {
   try {
     lstatSync11(path);
@@ -7979,8 +8044,8 @@ function absent3(path) {
 function requireQuietHost(env, plans) {
   const assets2 = resolve12(env.cwd, plain2(env.assetsPath));
   const dir = dirname12(assets2);
-  const folder = join18(dir, "plans");
-  for (const path of [assets2, ...folder === plans ? [] : [folder], join18(dir, "ledger.jsonl")])
+  const folder = join19(dir, "plans");
+  for (const path of [assets2, ...folder === plans ? [] : [folder], join19(dir, "ledger.jsonl")])
     if (!absent3(path)) deferNow("assets, plans or ledger present or unreadable");
   try {
     if (readdirSync4(dir).some((name2) => name2.startsWith(".worktrees-")))
@@ -7990,11 +8055,11 @@ function requireQuietHost(env, plans) {
   }
   const root = checkoutRoot2(env.cwd, env.env);
   for (const file2 of [".agents/orchestration.md", "AGENTS.md"])
-    if (!absent3(join18(root, file2))) deferNow("repo policy present or unreadable");
+    if (!absent3(join19(root, file2))) deferNow("repo policy present or unreadable");
 }
 function plansDir(env, flag5) {
   const assets2 = resolve12(env.cwd, plain2(env.assetsPath));
-  return resolve12(env.cwd, flag5 === void 0 ? join18(dirname12(assets2), "plans") : plain2(flag5));
+  return resolve12(env.cwd, flag5 === void 0 ? join19(dirname12(assets2), "plans") : plain2(flag5));
 }
 function plansEntries(path) {
   let dir;
@@ -8355,11 +8420,11 @@ ${STATE_STORE_V4_DDL}`;
 });
 
 // src/state-store/store.ts
-import { constants as constants14, DatabaseSync as DatabaseSync3 } from "node:sqlite";
-function assertNonNegativeInt(value4, name2) {
-  if (!Number.isSafeInteger(value4) || value4 < 0)
+import { constants as constants15, DatabaseSync as DatabaseSync3 } from "node:sqlite";
+function assertNonNegativeInt(value3, name2) {
+  if (!Number.isSafeInteger(value3) || value3 < 0)
     throw new RangeError(`${name2} must be a non-negative safe integer`);
-  return value4;
+  return value3;
 }
 function assertSafeAdd(left, right, name2) {
   if (!Number.isSafeInteger(left) || !Number.isSafeInteger(right))
@@ -8369,10 +8434,10 @@ function assertSafeAdd(left, right, name2) {
     throw new RangeError(`${name2} overflows safe integer`);
   return Number(sum);
 }
-function assertNonEmptyText(value4, name2) {
-  if (typeof value4 !== "string") throw new TypeError(`Expected string for ${name2}`);
-  if (value4.trim().length === 0) throw new RangeError(`${name2} must be a non-empty string`);
-  return value4;
+function assertNonEmptyText(value3, name2) {
+  if (typeof value3 !== "string") throw new TypeError(`Expected string for ${name2}`);
+  if (value3.trim().length === 0) throw new RangeError(`${name2} must be a non-empty string`);
+  return value3;
 }
 var MAX_SAFE_BIGINT, MIN_SAFE_BIGINT, IMAGE_READS, IMAGE_TEMP_WRITES;
 var init_store = __esm({
@@ -8382,18 +8447,18 @@ var init_store = __esm({
     MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
     MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
     IMAGE_READS = /* @__PURE__ */ new Set([
-      constants14.SQLITE_SELECT,
-      constants14.SQLITE_READ,
-      constants14.SQLITE_FUNCTION,
-      constants14.SQLITE_RECURSIVE,
-      constants14.SQLITE_TRANSACTION
+      constants15.SQLITE_SELECT,
+      constants15.SQLITE_READ,
+      constants15.SQLITE_FUNCTION,
+      constants15.SQLITE_RECURSIVE,
+      constants15.SQLITE_TRANSACTION
     ]);
     IMAGE_TEMP_WRITES = /* @__PURE__ */ new Set([
-      constants14.SQLITE_CREATE_TEMP_TABLE,
-      constants14.SQLITE_DROP_TEMP_TABLE,
-      constants14.SQLITE_INSERT,
-      constants14.SQLITE_UPDATE,
-      constants14.SQLITE_DELETE
+      constants15.SQLITE_CREATE_TEMP_TABLE,
+      constants15.SQLITE_DROP_TEMP_TABLE,
+      constants15.SQLITE_INSERT,
+      constants15.SQLITE_UPDATE,
+      constants15.SQLITE_DELETE
     ]);
   }
 });
@@ -8466,7 +8531,7 @@ var init_boundary = __esm({
     };
     names = new Map([
       ...Object.entries({ ...scalarColumns, ...special, id: "ID" }).map(
-        ([key, value4]) => [value4.toLowerCase(), key]
+        ([key, value3]) => [value3.toLowerCase(), key]
       ),
       ["item id", "id"],
       ["status", "state"],
@@ -8483,18 +8548,18 @@ var init_boundary = __esm({
 
 // src/plan-catalog/files.ts
 import {
-  closeSync as closeSync12,
+  closeSync as closeSync13,
   fchmodSync as fchmodSync2,
   fsyncSync as fsyncSync2,
   lstatSync as lstatSync12,
   mkdtempSync as mkdtempSync2,
-  openSync as openSync12,
+  openSync as openSync13,
   readdirSync as readdirSync5,
   renameSync as renameSync3,
   rmSync as rmSync6,
   writeFileSync as writeFileSync4
 } from "node:fs";
-import { dirname as dirname13, join as join19 } from "node:path";
+import { dirname as dirname13, join as join20 } from "node:path";
 function stat(path) {
   return lstatSync12(path, { bigint: true });
 }
@@ -8512,16 +8577,16 @@ function readStable(path, readBytes) {
   return { bytes, stamp: stamp4, mode: Number(before2.mode & 0o7777n) };
 }
 function replaceChecked(path, base, bytes, readBytes) {
-  const temporary = mkdtempSync2(join19(dirname13(path), ".orch-plan-"));
-  const staged = join19(temporary, "projection");
+  const temporary = mkdtempSync2(join20(dirname13(path), ".orch-plan-"));
+  const staged = join20(temporary, "projection");
   try {
-    const fd = openSync12(staged, "wx", 384);
+    const fd = openSync13(staged, "wx", 384);
     try {
       writeFileSync4(fd, bytes);
       fchmodSync2(fd, base.mode);
       fsyncSync2(fd);
     } finally {
-      closeSync12(fd);
+      closeSync13(fd);
     }
     const current = readStable(path, readBytes);
     if (current.stamp !== base.stamp || !current.bytes.equals(base.bytes))
@@ -8529,11 +8594,11 @@ function replaceChecked(path, base, bytes, readBytes) {
     markWrite(path);
     renameSync3(staged, path);
     if (process.platform !== "win32") {
-      const dir = openSync12(dirname13(path), "r");
+      const dir = openSync13(dirname13(path), "r");
       try {
         fsyncSync2(dir);
       } finally {
-        closeSync12(dir);
+        closeSync13(dir);
       }
     }
   } finally {
@@ -8599,21 +8664,21 @@ var init_lock_db = __esm({
 });
 
 // src/plan-catalog/lock.ts
-import { fstatSync as fstatSync11, lstatSync as lstatSync14 } from "node:fs";
-import process12 from "node:process";
+import { fstatSync as fstatSync12, lstatSync as lstatSync14 } from "node:fs";
+import process13 from "node:process";
 function lentByHolder(lockPath, env) {
   const text10 = env.AO_PLAN_LOCK_FD ?? "";
   const fd = Number(text10);
   if (!DESCRIPTOR.test(text10) || !Number.isSafeInteger(fd) || fd <= 2) return false;
   try {
-    const opened2 = fstatSync11(fd);
+    const opened2 = fstatSync12(fd);
     const current = lstatSync14(lockPath + "-journal");
     return current.isFile() && opened2.dev === current.dev && opened2.ino === current.ino;
   } catch {
     return false;
   }
 }
-function holdPlanLock(planPath, env = process12.env) {
+function holdPlanLock(planPath, env = process13.env) {
   const lockPath = `${planPath}.items.lock.sqlite`;
   try {
     if (lentByHolder(lockPath, env)) {
@@ -8640,8 +8705,8 @@ var init_lock = __esm({
 });
 
 // src/commands/plans/plan-file.ts
-import { closeSync as closeSync13, constants as constants15, fstatSync as fstatSync12, openSync as openSync13, readSync as readSync9, realpathSync as realpathSync8 } from "node:fs";
-import { basename as basename4, dirname as dirname14, join as join20, resolve as resolve13 } from "node:path";
+import { closeSync as closeSync14, constants as constants16, fstatSync as fstatSync13, openSync as openSync14, readSync as readSync9, realpathSync as realpathSync8 } from "node:fs";
+import { basename as basename4, dirname as dirname14, join as join21, resolve as resolve13 } from "node:path";
 function rstrip(text10) {
   const tail2 = SPACE_END.exec(text10);
   return tail2 === null ? text10 : text10.slice(0, tail2.index);
@@ -8665,8 +8730,8 @@ function withoutEnd(line3) {
 function requireSandbox(env, policy3) {
   requireNoAssetsOrLedger(resolve13(env.cwd, env.assetsPath));
   const files = [
-    join20(env.repoRoot, ".agents", "orchestration.md"),
-    join20(env.repoRoot, "AGENTS.md")
+    join21(env.repoRoot, ".agents", "orchestration.md"),
+    join21(env.repoRoot, "AGENTS.md")
   ];
   if (policy3 && !files.every(isAbsent)) deferNow3("repository policy present");
 }
@@ -8699,16 +8764,16 @@ function namesPlan(env, assets2, slug2, plan) {
   }
 }
 function readBounded(path) {
-  const fd = openSync13(path, constants15.O_RDONLY | constants15.O_NONBLOCK | constants15.O_NOFOLLOW);
+  const fd = openSync14(path, constants16.O_RDONLY | constants16.O_NONBLOCK | constants16.O_NOFOLLOW);
   try {
-    const info = fstatSync12(fd);
+    const info = fstatSync13(fd);
     if (!info.isFile() || info.size > MAX_PLAN_BYTES)
       deferNow3("plan is not a plain file of sane size");
     const buffer = Buffer.alloc(info.size + 1);
     if (readSync9(fd, buffer, 0, buffer.length, null) !== info.size) deferNow3("plan changed");
     return buffer.subarray(0, info.size);
   } finally {
-    closeSync13(fd);
+    closeSync14(fd);
   }
 }
 function planOf(path, base, text10) {
@@ -8892,14 +8957,14 @@ var init_forge_text = __esm({
 });
 
 // src/commands/landing/forge/py-json.ts
-function floatRepr(value4) {
-  if (Number.isNaN(value4)) return "nan";
-  if (!Number.isFinite(value4)) return value4 > 0 ? "inf" : "-inf";
-  if (value4 === 0) return Object.is(value4, -0) ? "-0.0" : "0.0";
-  const [mantissa = "", power = "0"] = Math.abs(value4).toExponential().split("e");
+function floatRepr(value3) {
+  if (Number.isNaN(value3)) return "nan";
+  if (!Number.isFinite(value3)) return value3 > 0 ? "inf" : "-inf";
+  if (value3 === 0) return Object.is(value3, -0) ? "-0.0" : "0.0";
+  const [mantissa = "", power = "0"] = Math.abs(value3).toExponential().split("e");
   const digits6 = mantissa.replace(".", "");
   const exponent = Number(power);
-  const sign = value4 < 0 ? "-" : "";
+  const sign = value3 < 0 ? "-" : "";
   if (exponent < -4 || exponent >= 16) {
     const head = digits6.length > 1 ? `${digits6.slice(0, 1)}.${digits6.slice(1)}` : digits6;
     const shown7 = String(Math.abs(exponent)).padStart(2, "0");
@@ -8912,12 +8977,12 @@ function floatRepr(value4) {
 function pyJsonLoads(text10, unique3 = false, exact = false) {
   const reader = new Reader(text10, unique3, exact);
   reader.skip();
-  const value4 = reader.value(0);
+  const value3 = reader.value(0);
   reader.skip();
   if (reader.at !== text10.length) reader.fail("Extra data");
-  return value4;
+  return value3;
 }
-var PyFloat, LOST, PyInt, isDict, isList, SPACE, HEX4, ESCAPES2, WORDS, DEPTH, isDigit, unitIn, isHigh, isLow, split, Reader;
+var PyFloat, LOST, PyInt, isDict, isList, SPACE, HEX4, ESCAPES2, WORDS, DEPTH, isDigit2, unitIn, isHigh, isLow, split, Reader;
 var init_py_json = __esm({
   "src/commands/landing/forge/py-json.ts"() {
     "use strict";
@@ -8926,8 +8991,8 @@ var init_py_json = __esm({
     init_errors();
     PyFloat = class {
       value;
-      constructor(value4) {
-        this.value = value4;
+      constructor(value3) {
+        this.value = value3;
       }
       toString() {
         return floatRepr(this.value);
@@ -8936,8 +9001,8 @@ var init_py_json = __esm({
     LOST = "Python's int keeps digits a JS number lost";
     PyInt = class {
       value;
-      constructor(value4) {
-        this.value = value4;
+      constructor(value3) {
+        this.value = value3;
       }
       toString() {
         return this.value.toString();
@@ -8949,8 +9014,8 @@ var init_py_json = __esm({
         throw new Defer(LOST);
       }
     };
-    isDict = (value4) => value4 instanceof Map;
-    isList = (value4) => Array.isArray(value4);
+    isDict = (value3) => value3 instanceof Map;
+    isList = (value3) => Array.isArray(value3);
     SPACE = " 	\n\r";
     HEX4 = pythonRegex(String.raw`^[0-9a-fA-F]{4}\Z`);
     ESCAPES2 = /* @__PURE__ */ new Map([
@@ -8972,7 +9037,7 @@ var init_py_json = __esm({
       ["-Infinity", new PyFloat(Number.NEGATIVE_INFINITY)]
     ];
     DEPTH = 200;
-    isDigit = (char) => char !== void 0 && char >= "0" && char <= "9";
+    isDigit2 = (char) => char !== void 0 && char >= "0" && char <= "9";
     unitIn = (unit, low, high) => {
       const code = unit === void 0 ? Number.NaN : unit.charCodeAt(0);
       return code >= low && code <= high;
@@ -9009,41 +9074,41 @@ var init_py_json = __esm({
         if (char === "{") return this.object(depth + 1);
         if (char === "[") return this.array(depth + 1);
         if (char === '"') return this.string();
-        for (const [word4, value4] of WORDS) {
+        for (const [word4, value3] of WORDS) {
           if (!this.text.startsWith(word4, this.at)) continue;
           this.at += word4.length;
-          return value4;
+          return value3;
         }
-        return char === "-" || isDigit(char) ? this.number() : this.fail("Expecting value");
+        return char === "-" || isDigit2(char) ? this.number() : this.fail("Expecting value");
       }
       number() {
         const start = this.at;
         if (this.peek() === "-") this.at++;
         if (this.peek() === "0") this.at++;
-        else if (isDigit(this.peek())) this.digits();
+        else if (isDigit2(this.peek())) this.digits();
         else this.fail("Expecting value");
         let float2 = false;
-        if (this.peek() === "." && isDigit(this.text[this.at + 1])) {
+        if (this.peek() === "." && isDigit2(this.text[this.at + 1])) {
           this.at++;
           float2 = this.digits();
         }
         if (this.peek() === "e" || this.peek() === "E") {
-          const mark = this.at++;
+          const mark2 = this.at++;
           if (this.peek() === "+" || this.peek() === "-") this.at++;
-          if (isDigit(this.peek())) float2 = this.digits();
-          else this.at = mark;
+          if (isDigit2(this.peek())) float2 = this.digits();
+          else this.at = mark2;
         }
         const text10 = this.text.slice(start, this.at);
-        const value4 = Number(text10);
-        if (float2) return new PyFloat(value4);
-        if (Number.isSafeInteger(value4)) return value4 === 0 ? 0 : value4;
+        const value3 = Number(text10);
+        if (float2) return new PyFloat(value3);
+        if (Number.isSafeInteger(value3)) return value3 === 0 ? 0 : value3;
         if (!this.exact) throw new Defer("JSON integer beyond 2**53");
         if (text10.replace("-", "").length > 640)
           throw new Defer("Python's int digit limit decides this");
         return new PyInt(BigInt(text10));
       }
       digits() {
-        while (isDigit(this.peek())) this.at++;
+        while (isDigit2(this.peek())) this.at++;
         return true;
       }
       /**
@@ -9053,7 +9118,7 @@ var init_py_json = __esm({
        */
       string() {
         let out = "";
-        let run2 = ++this.at;
+        let run3 = ++this.at;
         let escaped3 = "";
         for (; ; ) {
           const char = this.peek();
@@ -9062,7 +9127,7 @@ var init_py_json = __esm({
             this.at++;
             continue;
           }
-          const literal2 = this.text.slice(run2, this.at);
+          const literal2 = this.text.slice(run3, this.at);
           if (isHigh(escaped3) && isLow(literal2[0])) split();
           out += literal2;
           if (char === '"') {
@@ -9073,7 +9138,7 @@ var init_py_json = __esm({
           escaped3 = this.escape();
           if (isLow(escaped3) && isHigh(literal2.at(-1))) split();
           out += escaped3;
-          run2 = this.at;
+          run3 = this.at;
         }
       }
       /**
@@ -9192,11 +9257,11 @@ var init_classify = __esm({
 });
 
 // src/commands/landing/forge/py-value.ts
-function pyTruthy2(value4) {
-  if (value4 instanceof PyFloat) return value4.value !== 0;
-  if (isList(value4)) return value4.length > 0;
-  if (isDict(value4)) return value4.size > 0;
-  return value4 !== void 0 && value4 !== null && value4 !== false && value4 !== 0 && value4 !== "";
+function pyTruthy2(value3) {
+  if (value3 instanceof PyFloat) return value3.value !== 0;
+  if (isList(value3)) return value3.length > 0;
+  if (isDict(value3)) return value3.size > 0;
+  return value3 !== void 0 && value3 !== null && value3 !== false && value3 !== 0 && value3 !== "";
 }
 function sortedText(texts) {
   const sorted2 = [...texts];
@@ -9261,20 +9326,20 @@ var init_redact = __esm({
 });
 
 // src/commands/landing/forge/executable.ts
-function pyDumps(value4) {
-  if (value4 instanceof PyFloat) {
-    const number2 = value4.value;
+function pyDumps(value3) {
+  if (value3 instanceof PyFloat) {
+    const number2 = value3.value;
     if (Number.isNaN(number2)) return "NaN";
     return Number.isFinite(number2) ? floatRepr(number2) : number2 > 0 ? "Infinity" : "-Infinity";
   }
-  if (value4 instanceof PyInt) return value4.toString();
-  if (isList(value4)) return `[${value4.map(pyDumps).join(", ")}]`;
-  if (isDict(value4)) {
+  if (value3 instanceof PyInt) return value3.toString();
+  if (isList(value3)) return `[${value3.map(pyDumps).join(", ")}]`;
+  if (isDict(value3)) {
     const members = [];
-    for (const [key, item] of value4) members.push(`${pyDumps(key)}: ${pyDumps(item)}`);
+    for (const [key, item] of value3) members.push(`${pyDumps(key)}: ${pyDumps(item)}`);
     return `{${members.join(", ")}}`;
   }
-  const text10 = JSON.stringify(value4);
+  const text10 = JSON.stringify(value3);
   let ascii4 = "";
   for (let index2 = 0; index2 < text10.length; index2++) {
     const code = text10.charCodeAt(index2);
@@ -9282,11 +9347,11 @@ function pyDumps(value4) {
   }
   return ascii4;
 }
-function pyDumpsCompact(value4) {
-  if (isList(value4)) return `[${value4.map(pyDumpsCompact).join(",")}]`;
-  if (!isDict(value4)) return pyDumps(value4);
+function pyDumpsCompact(value3) {
+  if (isList(value3)) return `[${value3.map(pyDumpsCompact).join(",")}]`;
+  if (!isDict(value3)) return pyDumps(value3);
   const members = [];
-  for (const [key, item] of value4) members.push(`${pyDumps(key)}:${pyDumpsCompact(item)}`);
+  for (const [key, item] of value3) members.push(`${pyDumps(key)}:${pyDumpsCompact(item)}`);
   return `{${members.join(",")}}`;
 }
 var init_executable = __esm({
@@ -9416,16 +9481,16 @@ function render(plan, layout, changed, stamp4, note3, opts) {
     const parts = [...row.cells, ...Array(head.length - row.cells.length).fill("")];
     if (!same3) parts[columns2.get("id") ?? -1] = row.id;
     if (made?.row === row)
-      for (const [key, value4] of [
+      for (const [key, value3] of [
         [columns2.has("what") ? "what" : "item", made.title],
         ["id", row.id],
         ["state", row.state],
         ["owner", "no"]
       ])
-        parts[columns2.get(key) ?? -1] = escape(value4);
+        parts[columns2.get(key) ?? -1] = escape(value3);
     if (changes !== void 0)
-      for (const [key, value4] of [...changes, ["updated", stamp4]])
-        parts[columns2.get(key) ?? -1] = escape(value4);
+      for (const [key, value3] of [...changes, ["updated", stamp4]])
+        parts[columns2.get(key) ?? -1] = escape(value3);
     return table(parts);
   });
   const sep2 = valid3 ? layout.separator ?? [] : [];
@@ -9491,7 +9556,7 @@ var init_table = __esm({
     Unsupported = class extends Error {
     };
     starts = (line3) => pyStrip(line3 ?? "", false).startsWith("|");
-    escape = (value4) => value4.replaceAll("\\", "\\\\").replaceAll("|", "\\|");
+    escape = (value3) => value3.replaceAll("\\", "\\\\").replaceAll("|", "\\|");
     DEFAULT = fold(defaultStatePrefixes);
     unblockedAt = (plan, { start }, id) => unblockTimes(plan, start)[1].get(id);
     stateKind2 = (state, folded = DEFAULT) => stateKind(state, folded);
@@ -9602,12 +9667,12 @@ function extractPlanRepo(text10) {
   const repoName3 = last.split("/")[1];
   return repoName3 !== "." && repoName3 !== ".." ? last.toLowerCase() : void 0;
 }
-function trimNoBom(value4) {
+function trimNoBom(value3) {
   let a = 0;
-  let b2 = value4.length;
-  while (a < b2 && isSpace3(value4[a] ?? "")) a += 1;
-  while (b2 > a && isSpace3(value4[b2 - 1] ?? "")) b2 -= 1;
-  return value4.slice(a, b2);
+  let b2 = value3.length;
+  while (a < b2 && isSpace3(value3[a] ?? "")) a += 1;
+  while (b2 > a && isSpace3(value3[b2 - 1] ?? "")) b2 -= 1;
+  return value3.slice(a, b2);
 }
 var fenceRe, currentRe, currentStateTitleRe, sectionRe, headingRe, fieldRe, bulletRe, forgeRepoRe, repoAliases, endBound2, repoNumRe, prNumRe, hashNumRe, sepRe, markerPrefixRe, indentedHeadingRe, cellEscapeRe;
 var init_queries = __esm({
@@ -9668,10 +9733,10 @@ function publicQuery(marker4, query2, host2) {
   return kept2.length > 0 ? marker4 + kept2.join("") : "";
 }
 function stripUrlCredentials(ref) {
-  const value4 = trimNoBom(ref);
-  const prefix3 = urlPrefix.exec(value4)?.[0];
+  const value3 = trimNoBom(ref);
+  const prefix3 = urlPrefix.exec(value3)?.[0];
   if (prefix3 === void 0) return ref;
-  const cleaned = value4.replaceAll("	", "").replaceAll("\r", "").replaceAll("\n", "");
+  const cleaned = value3.replaceAll("	", "").replaceAll("\r", "").replaceAll("\n", "");
   const scheme2 = cleaned.slice(0, cleaned.indexOf(":")).toLowerCase();
   const rest = cleaned.slice(cleaned.indexOf(":") + 3);
   const netEnd = rest.search(pythonRegex(String.raw`[/?#]`));
@@ -9680,7 +9745,7 @@ function stripUrlCredentials(ref) {
   const path = rest.slice(netloc.length).split("#")[0]?.split("?")[0] ?? "";
   const host2 = netloc.slice(netloc.lastIndexOf("@") + 1);
   const hostname2 = (host2.includes("[") ? host2.split("[")[1]?.split("]")[0] ?? "" : host2.split(":")[0] ?? "").toLowerCase();
-  const [beforeFragment = "", ...fragmentParts] = value4.split("#");
+  const [beforeFragment = "", ...fragmentParts] = value3.split("#");
   const fragment = fragmentParts.join("#");
   const fragmentMark = fragmentParts.length > 0 ? "#" : "";
   const [, ...queryParts] = beforeFragment.split("?");
@@ -9692,14 +9757,14 @@ function stripUrlCredentials(ref) {
   return `${prefix3}${host2}${path}${suffix2}`;
 }
 function stripRefListCredentials(refs, check3) {
-  return refs.replace(refUrl, (value4) => {
-    let [end, closers] = [value4.length, count3(value4, ")") - count3(value4, "(")];
-    while (end > 0 && (value4[end - 1] === "." || value4[end - 1] === ")" && closers > 0)) {
-      if (value4[end - 1] === ")") closers--;
+  return refs.replace(refUrl, (value3) => {
+    let [end, closers] = [value3.length, count3(value3, ")") - count3(value3, "(")];
+    while (end > 0 && (value3[end - 1] === "." || value3[end - 1] === ")" && closers > 0)) {
+      if (value3[end - 1] === ")") closers--;
       end--;
     }
-    check3(value4.slice(0, end));
-    return stripUrlCredentials(value4.slice(0, end)) + value4.slice(end);
+    check3(value3.slice(0, end));
+    return stripUrlCredentials(value3.slice(0, end)) + value3.slice(end);
   });
 }
 var urlPrefix, route3, querySeparator, credentialKeys, FOLDS, unfolded, casefold3, scheme, refUrl, count3;
@@ -9802,10 +9867,10 @@ function currentSpan(plain6) {
   }
   return void 0;
 }
-function rstrip2(value4) {
-  let end = value4.length;
-  while (end > 0 && isSpace3(value4[end - 1] ?? "")) end -= 1;
-  return value4.slice(0, end);
+function rstrip2(value3) {
+  let end = value3.length;
+  while (end > 0 && isSpace3(value3[end - 1] ?? "")) end -= 1;
+  return value3.slice(0, end);
 }
 function readRecords(plain6, span2) {
   const lines = plain6.slice(span2[0] + 1, span2[1]).map(rstrip2);
@@ -9849,8 +9914,8 @@ function pauseRepo(plain6, text10) {
   }
   return repos.size === 1 ? [...repos][0] : void 0;
 }
-function refKey(value4, inferred) {
-  let text10 = trimNoBom(value4);
+function refKey(value3, inferred) {
+  let text10 = trimNoBom(value3);
   try {
     text10 = stripUrlCredentials(text10);
   } catch {
@@ -9941,9 +10006,9 @@ var init_pauses = __esm({
 function deferNow4(reason) {
   throw new Deferral4(reason);
 }
-function guarded4(run2) {
+function guarded4(run3) {
   try {
-    return run2();
+    return run3();
   } catch (error) {
     if (error instanceof Deferral4) return { status: "defer", reason: error.message };
     throw error;
@@ -9964,19 +10029,20 @@ function readArgs2(argv, valued, switches) {
     if (switches.includes(name2) && cut < 0) {
       flags.set(name2, true);
     } else if (valued.includes(name2)) {
-      const value4 = cut < 0 ? argv[++at2] : token.slice(cut + 1);
-      if (value4 === void 0 || value4.startsWith("-")) deferNow4("flag value");
-      flags.set(name2, value4);
+      const value3 = cut < 0 ? argv[++at2] : token.slice(cut + 1);
+      if (value3 === void 0 || value3.startsWith("-")) deferNow4("flag value");
+      flags.set(name2, value3);
     } else deferNow4("flag needs argparse");
   }
   return { flags, positionals };
 }
-var Deferral4, handled4, action2, flagValue3;
+var Deferral4, isDeferral, handled4, action2, flagValue3;
 var init_result2 = __esm({
   "src/commands-dispatch/result.ts"() {
     "use strict";
     Deferral4 = class extends Error {
     };
+    isDeferral = (error) => error instanceof Deferral4;
     handled4 = (exitCode, stdout, stderr = []) => ({
       status: "handled",
       exitCode,
@@ -9985,8 +10051,8 @@ var init_result2 = __esm({
     });
     action2 = (text10) => "action: " + text10;
     flagValue3 = (parsed4, name2) => {
-      const value4 = parsed4.flags.get(name2);
-      return typeof value4 === "string" ? value4 : void 0;
+      const value3 = parsed4.flags.get(name2);
+      return typeof value3 === "string" ? value3 : void 0;
     };
   }
 });
@@ -10061,16 +10127,16 @@ var init_identity = __esm({
 // src/commands/ledger/reader.ts
 import { isUtf8 as isUtf83 } from "node:buffer";
 import {
-  closeSync as closeSync14,
-  constants as constants16,
-  fstatSync as fstatSync13,
+  closeSync as closeSync15,
+  constants as constants17,
+  fstatSync as fstatSync14,
   lstatSync as lstatSync15,
-  openSync as openSync14,
+  openSync as openSync15,
   readdirSync as readdirSync6,
   readSync as readSync10,
   realpathSync as realpathSync9
 } from "node:fs";
-import { basename as basename5, dirname as dirname15, join as join21 } from "node:path";
+import { basename as basename5, dirname as dirname15, join as join22 } from "node:path";
 function archivesOf(real, fail2 = defers) {
   let suffixes;
   try {
@@ -10088,18 +10154,18 @@ function archivesOf(real, fail2 = defers) {
 function openSegment(path, fail2) {
   let fd;
   try {
-    fd = openSync14(path, constants16.O_RDONLY | constants16.O_NOFOLLOW | constants16.O_NONBLOCK);
+    fd = openSync15(path, constants17.O_RDONLY | constants17.O_NOFOLLOW | constants17.O_NONBLOCK);
   } catch (error) {
     const code = codeOf(error);
     if (code === "ENOENT") return void 0;
     return fail2(code === "ELOOP" || code === "ENXIO" ? "defer" : "access", "ledger unreadable");
   }
   try {
-    const stat2 = fstatSync13(fd);
+    const stat2 = fstatSync14(fd);
     if (stat2.isFile()) return { fd, stat: stat2 };
     return fail2(stat2.isDirectory() ? "access" : "defer", "ledger segment is not a plain file");
   } catch (error) {
-    closeSync14(fd);
+    closeSync15(fd);
     throw error;
   }
 }
@@ -10135,14 +10201,14 @@ function wanted2(block3, { events, refs }) {
   if (events === void 0 && refs === void 0) return void 0;
   const any = (values) => {
     if (values === void 0) return () => true;
-    const found2 = values.map((value4) => finder(block3, Buffer.from(`"${value4}"`)));
+    const found2 = values.map((value3) => finder(block3, Buffer.from(`"${value3}"`)));
     return (from, to) => found2.some((holds) => holds(from, to));
   };
   const escaped3 = finder(block3, Buffer.from("\\"));
   const event = events === void 0 ? any(events) : keyed2(block3, events);
   const ref = any(refs);
   const opening = [123, 91].map((byte) => ({ byte, at: block3.indexOf(byte) }));
-  const deep3 = (from, to) => {
+  const deep2 = (from, to) => {
     if (to - from < BRACKETS) return false;
     let count6 = 0;
     for (const next of opening) {
@@ -10154,7 +10220,7 @@ function wanted2(block3, { events, refs }) {
     }
     return count6 >= BRACKETS;
   };
-  return (from, to) => event(from, to) && ref(from, to) || escaped3(from, to) || deep3(from, to);
+  return (from, to) => event(from, to) && ref(from, to) || escaped3(from, to) || deep2(from, to);
 }
 function* blocks(fd, fail2) {
   let buffer = Buffer.alloc(CHUNK);
@@ -10201,7 +10267,7 @@ function* linesOf(fd, segment2, request2, seen) {
 }
 function located(path, fail2) {
   try {
-    return join21(realpathSync9(dirname15(path)), basename5(path));
+    return join22(realpathSync9(dirname15(path)), basename5(path));
   } catch (error) {
     const code = codeOf(error);
     return code === "ENOENT" ? void 0 : fail2("unreachable", `the ledger cannot be reached (${code})`);
@@ -10232,7 +10298,7 @@ function* ledgerLines(path, request2 = {}) {
       try {
         for (const line3 of linesOf(segment2.fd, archive, request2, seen)) yield line3;
       } finally {
-        closeSync14(segment2.fd);
+        closeSync15(segment2.fd);
       }
     }
     if (active !== void 0)
@@ -10242,7 +10308,7 @@ function* ledgerLines(path, request2 = {}) {
     if (request2.stable === true && (!current() || after.join("\n") !== listed2.join("\n")))
       fail2("defer", "ledger rotated while reading");
   } finally {
-    if (active !== void 0) closeSync14(active.fd);
+    if (active !== void 0) closeSync15(active.fd);
   }
 }
 var CHUNK, BRACKETS, ARCHIVE, defers, codeOf, suffixesOf, EVENT_KEY, GAP;
@@ -10281,7 +10347,7 @@ function priorAttempts(real, repo4, refs, role, repoKey2) {
     if (row === void 0) return deferNow3("ledger row needs Python to read");
     if (typeof row !== "object" || row === null || Array.isArray(row)) continue;
     const { event, role: stored, repo: named8, ref: item } = row;
-    const owner3 = typeof stored === "string" && ROLES.includes(stored) ? stored : "implementer";
+    const owner3 = typeof stored === "string" && ROLES2.includes(stored) ? stored : "implementer";
     if (event !== "select" && event !== "complete" || owner3 !== role) continue;
     const current = typeof item === "string" ? found2.get(item) : void 0;
     if (current === void 0 || typeof named8 !== "string") continue;
@@ -10295,7 +10361,7 @@ function priorAttempts(real, repo4, refs, role, repoKey2) {
   }
   return (ref) => found2.get(ref) ?? {};
 }
-var REF, NUMBERED, ITEM, NOTE, SPACING, KEYWORD, TOKEN, ROLES, safeRef, numberedRef, SHORT, ODD, plainLabel, portedRef, safeNote, localIdentity, unverified, inheritedIdentity;
+var REF, NUMBERED, ITEM, NOTE, SPACING, KEYWORD, TOKEN, ROLES2, safeRef, numberedRef, SHORT, ODD, plainLabel, portedRef, safeNote, localIdentity, unverified, inheritedIdentity;
 var init_attempt = __esm({
   "src/commands/ledger/attempt.ts"() {
     "use strict";
@@ -10316,7 +10382,7 @@ var init_attempt = __esm({
       String.raw`\b(?:gh[pousr]_|github_pat_|sk-|xox[abpr]-|AKIA)|[A-Za-z0-9_=-]{40}`,
       "i"
     );
-    ROLES = ["implementer", "reviewer", "orchestrator", "unknown"];
+    ROLES2 = ["implementer", "reviewer", "orchestrator", "unknown"];
     safeRef = (ref) => REF.test(ref) && !ITEM.test(ref);
     numberedRef = (ref) => NUMBERED.test(ref);
     SHORT = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?[0-9]+\Z`, "i");
@@ -10342,7 +10408,7 @@ var init_attempt = __esm({
 });
 
 // src/commands/ops/files.ts
-import { closeSync as closeSync15, constants as constants17, fstatSync as fstatSync14, lstatSync as lstatSync16, openSync as openSync15, readSync as readSync11 } from "node:fs";
+import { closeSync as closeSync16, constants as constants18, fstatSync as fstatSync15, lstatSync as lstatSync16, openSync as openSync16, readSync as readSync11 } from "node:fs";
 function assetsFile(ctx, flag5) {
   const { env } = ctx;
   if (flag5 !== void 0) return flag5;
@@ -10353,15 +10419,15 @@ function assetsFile(ctx, flag5) {
 function readBounded2(path, max) {
   let fd;
   try {
-    fd = openSync15(path, constants17.O_RDONLY | constants17.O_NONBLOCK);
-    const info = fstatSync14(fd);
+    fd = openSync16(path, constants18.O_RDONLY | constants18.O_NONBLOCK);
+    const info = fstatSync15(fd);
     if (!info.isFile()) return info.isDirectory() ? "directory" : "special";
     const buffer = Buffer.alloc(max + 1);
     return buffer.subarray(0, readSync11(fd, buffer, 0, max + 1, null));
   } catch {
     return "error";
   } finally {
-    if (fd !== void 0) closeSync15(fd);
+    if (fd !== void 0) closeSync16(fd);
   }
 }
 function textOf(read4, max) {
@@ -10390,7 +10456,7 @@ var init_files2 = __esm({
 });
 
 // src/commands/ledger/log-repo.ts
-import { basename as basename6, join as join22 } from "node:path";
+import { basename as basename6, join as join23 } from "node:path";
 function trimGitLine(raw2, reason) {
   const plain6 = raw2.endsWith("\n") ? raw2.slice(0, -1) : raw2;
   if (raw2.trim() !== plain6 || DOUBTFUL_EDGE.test(plain6)) deferNow3(reason);
@@ -10410,7 +10476,7 @@ function toplevel(where) {
 function checkoutPolicy(where) {
   const root = toplevel(where) ?? where.cwd;
   const read4 = (file2) => {
-    const path = join22(root, file2);
+    const path = join23(root, file2);
     if (isAbsent(path)) return void 0;
     const bytes = readBounded2(path, 1024 * 1024);
     if (typeof bytes === "string" || bytes.length > 1024 * 1024) throw new Error("unreadable");
@@ -10693,10 +10759,10 @@ function local(where, argv) {
 }
 function tied(row, where) {
   return RANGE.some((field4) => {
-    const value4 = row[field4];
-    if (value4 === void 0 || value4 === null) return false;
-    if (typeof value4 !== "string" || !SHA.test(value4)) return true;
-    return local(where, ["cat-file", "-e", value4]).code === 0;
+    const value3 = row[field4];
+    if (value3 === void 0 || value3 === null) return false;
+    if (typeof value3 !== "string" || !SHA.test(value3)) return true;
+    return local(where, ["cat-file", "-e", value3]).code === 0;
   });
 }
 function policyVersions(where) {
@@ -10721,8 +10787,8 @@ function policyLines(where, blobs, words3) {
 }
 function declared(where) {
   return policyLines(where, policyVersions(where).blobs, ["repo-name"]).flatMap((line3) => {
-    const value4 = DECLARED.exec(line3)?.[1];
-    return value4 === void 0 ? [] : value4.split(NAME).filter((name2) => name2 !== "");
+    const value3 = DECLARED.exec(line3)?.[1];
+    return value3 === void 0 ? [] : value3.split(NAME).filter((name2) => name2 !== "");
   });
 }
 function otherItems({ repo: repo4, number: number2, alias, where, ref, path, remotes }) {
@@ -10855,14 +10921,14 @@ var init_verdict_subject = __esm({
 });
 
 // src/commands-dispatch/pause-check.ts
-import { existsSync as existsSync3, readFileSync as readFileSync15, realpathSync as realpathSync10, statSync as statSync13 } from "node:fs";
-import { join as join23 } from "node:path";
+import { existsSync as existsSync3, readFileSync as readFileSync16, realpathSync as realpathSync10, statSync as statSync14 } from "node:fs";
+import { join as join24 } from "node:path";
 function planText(path) {
   try {
-    const info = statSync13(path, { throwIfNoEntry: false });
+    const info = statSync14(path, { throwIfNoEntry: false });
     if (info === void 0) return void 0;
     if (!info.isFile()) return deferNow4("plan is not a plain file");
-    return utf87.decode(readFileSync15(path));
+    return utf87.decode(readFileSync16(path));
   } catch {
     return deferNow4("plan is not readable UTF-8");
   }
@@ -10870,7 +10936,7 @@ function planText(path) {
 function planTexts(folder) {
   const found2 = [];
   for (const name2 of plansEntries(folder)?.filter(planFile) ?? []) {
-    const path = join23(folder, name2);
+    const path = join24(folder, name2);
     const text10 = planText(path);
     if (text10 !== void 0) found2.push({ name: name2, path, text: text10 });
   }
@@ -10929,12 +10995,12 @@ var init_pause_check = __esm({
     );
     JOINS = pythonRegex(String.raw`\)[0-9]|[0-9]\t+[0-9]`);
     utf87 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-    spells = (value4) => pythonRegex(String.raw`(?<![0-9])0*${value4}(?![0-9])`);
+    spells = (value3) => pythonRegex(String.raw`(?<![0-9])0*${value3}(?![0-9])`);
   }
 });
 
 // src/host/ledger.ts
-import { join as join24 } from "node:path";
+import { join as join25 } from "node:path";
 function retention() {
   let held4 = 0;
   return (chars) => {
@@ -10944,28 +11010,32 @@ function retention() {
 }
 function skipped(line3, keeps) {
   if (line3.length >= INT_DIGITS || line3.includes("\\u0000")) return false;
-  let value4;
+  let value3;
   try {
-    value4 = JSON.parse(line3);
+    value3 = JSON.parse(line3);
   } catch {
     return false;
   }
-  if (value4 === null || typeof value4 !== "object" || Array.isArray(value4)) return false;
-  return !keeps(value4["event"]);
+  if (value3 === null || typeof value3 !== "object" || Array.isArray(value3)) return false;
+  return !keeps(value3["event"]);
+}
+function parseEntryLine(line3, strict2, keeps) {
+  if (keeps !== void 0 && skipped(line3, keeps)) return void 0;
+  if (strip(line3) === "") return void 0;
+  const value3 = parseJson(line3);
+  if (value3 === void 0) deferNow3("ledger row needs Python");
+  if (value3 !== null && typeof value3 === "object" && !Array.isArray(value3)) return value3;
+  if (strict2) deferNow3("ledger row needs Python");
+  return void 0;
 }
 function* entriesOf(folder, events, strict2 = false, keeps) {
   if (isAbsent(folder)) return;
   for (const { pos, text: line3 } of ledgerLines(
-    join24(folder, "ledger.jsonl"),
+    join25(folder, "ledger.jsonl"),
     events ? { events } : {}
   )) {
-    if (keeps !== void 0 && skipped(line3, keeps)) continue;
-    if (strip(line3) === "") continue;
-    const value4 = parseJson(line3);
-    if (value4 === void 0) deferNow3("ledger row needs Python");
-    if (value4 !== null && typeof value4 === "object" && !Array.isArray(value4))
-      yield [pos, value4, line3.length];
-    else if (strict2) deferNow3("ledger row needs Python");
+    const row = parseEntryLine(line3, strict2, keeps);
+    if (row !== void 0) yield [pos, row, line3.length];
   }
 }
 function* rowsOf(folder, events) {
@@ -10986,12 +11056,19 @@ var init_ledger2 = __esm({
 });
 
 // src/commands-dispatch/receipt-rows.ts
-function receiptEntries(ledger2) {
+function receiptEntries(ledger2, selection) {
   const keep2 = retention();
   const entries3 = [];
-  for (const { text: line3 } of ledgerLines(ledger2, { events: ["select-receipt", "select"] })) {
-    keep2(line3.length);
-    for (const row of parseRows(line3)) entries3.push({ row, line: line3 });
+  const request2 = {
+    events: ["select-receipt", "select"],
+    ...selection === void 0 ? {} : { refs: [selection] }
+  };
+  for (const { text: line3 } of ledgerLines(ledger2, request2)) {
+    for (const row of parseRows(line3)) {
+      if (selection !== void 0 && get(row, "run_id") !== selection) continue;
+      keep2(line3.length);
+      entries3.push({ row, line: line3 });
+    }
   }
   return entries3;
 }
@@ -11015,15 +11092,15 @@ function decodeOnce(text10) {
   }
   return out + rest;
 }
-function isRunId(value4) {
-  if (!isAscii3(value4)) deferNow4("non-ASCII run ID");
-  if (value4.length === 0 || value4.length > 200) return false;
-  let decoded3 = value4;
+function isRunId(value3) {
+  if (!isAscii3(value3)) deferNow4("non-ASCII run ID");
+  if (value3.length === 0 || value3.length > 200) return false;
+  let decoded3 = value3;
   for (let round = 0; round < 4 && decoded3.includes("%"); round++) decoded3 = decodeOnce(decoded3);
   return PLAIN_RUN.test(decoded3);
 }
-function stampTime(value4, needsZone) {
-  const match = typeof value4 === "string" ? STAMP.exec(value4) : null;
+function stampTime(value3, needsZone) {
+  const match = typeof value3 === "string" ? STAMP.exec(value3) : null;
   if (match === null || needsZone && match[7] === void 0) return deferNow4("timestamp form");
   const part = (at2) => Number(match[at2] ?? "0");
   const zone = match[7] ?? "Z";
@@ -11034,16 +11111,16 @@ function stampTime(value4, needsZone) {
     deferNow4("timestamp out of range");
   return wall - offset * 6e4;
 }
-function isRung(value4) {
-  if (typeof value4 !== "string") return false;
-  if (!isAscii3(value4)) deferNow4("non-ASCII rung");
-  return isProviderModelEffort(value4);
+function isRung(value3) {
+  if (typeof value3 !== "string") return false;
+  if (!isAscii3(value3)) deferNow4("non-ASCII rung");
+  return isProviderModelEffort(value3);
 }
-function validScore(value4, escalation) {
-  if (!isObject2(value4) || !Object.hasOwn(value4, "capability")) return false;
-  const capability = get(value4, "capability");
+function validScore(value3, escalation) {
+  if (!isObject2(value3) || !Object.hasOwn(value3, "capability")) return false;
+  const capability = get(value3, "capability");
   if (!isNumber(capability) && !(escalation && capability === null)) return false;
-  const cost = get(value4, "measured_cost");
+  const cost = get(value3, "measured_cost");
   return cost === void 0 || Array.isArray(cost) && cost.every(isNumber);
 }
 function validRubric(rubric) {
@@ -11056,8 +11133,8 @@ function validRubric(rubric) {
 }
 function validContext(row, key, choices) {
   if (!Object.hasOwn(row, key)) return false;
-  const value4 = row[key];
-  return oneOf3(value4, choices) || value4 === null && row.role === "orchestrator";
+  const value3 = row[key];
+  return oneOf3(value3, choices) || value3 === null && row.role === "orchestrator";
 }
 function validReceipt(row) {
   const ref = get(row, "ref");
@@ -11079,7 +11156,7 @@ function validReceipt(row) {
   const names3 = Object.keys(scores2);
   if (names3.length !== unique3.size || !names3.every((name2) => unique3.has(name2))) return false;
   const escalation = get(row, "escalation") === true;
-  return Object.values(scores2).every((value4) => validScore(value4, escalation));
+  return Object.values(scores2).every((value3) => validScore(value3, escalation));
 }
 function literal(cwd, path) {
   if (path === "" || path.startsWith("~") || path.endsWith("/") || DOT_DOT.test(path))
@@ -11087,7 +11164,7 @@ function literal(cwd, path) {
   return path.startsWith("/") ? path : `${cwd}/${path}`;
 }
 function requireQuietPolicy(root) {
-  const check3 = (key, value4) => parseField(key, value4, root).errors;
+  const check3 = (key, value3) => parseField(key, value3, root).errors;
   const policy3 = readPolicy(root, check3, false);
   if (policy3.warnings.length > 0 || policy3.fields.has("Skill-version") || policy3.invalidFields.has("Skill-version") || policy3.errors.some((error) => error.startsWith("cannot read ")))
     deferNow4("repository policy needs Python");
@@ -11123,14 +11200,19 @@ function lookup(ledger2, selection, ttl, now) {
   if (!isObject2(receipt)) return deferNow4("receipt row needs Python");
   const stamp4 = stampTime(get(receipt, "ts"), false);
   if (!validReceipt(receipt)) return badReceipt;
-  const bound = entries3.some(
-    (entry2) => get(entry2.row, "event") === "select" && Object.hasOwn(entry2.row, "worker_run")
-  );
-  if (!bound) {
+  const selects = entries3.filter((entry2) => get(entry2.row, "event") === "select");
+  const boundRows = selects.filter((entry2) => Object.hasOwn(entry2.row, "worker_run"));
+  if (boundRows.length === 0) {
     const hours = ttl();
     if (now < stamp4 || now - stamp4 >= hours * 36e5) return staleReceipt;
   }
-  return { row: receipt, line: only.line };
+  const bound = boundRows.length === 1 ? boundRows[0] : void 0;
+  return {
+    row: receipt,
+    line: only.line,
+    selectCount: selects.length,
+    ...bound === void 0 ? {} : { bound }
+  };
 }
 function prepareReceiptInput(input, env) {
   const assetsPath3 = literal(env.cwd, env.assetsPath);
@@ -11147,8 +11229,11 @@ function readReceipt(input, env, prepared = prepareReceiptInput(input, env)) {
   requireQuietPolicy(env.repoRoot);
   const assets2 = readAssets(assetsPath3);
   requirePlainAssets(assets2);
+  if (preference(assets2, "review.repo_transfers") !== void 0) deferNow4("repository transfers");
+  if ((preference(assets2, "dispatch.verify") ?? "check") !== "check")
+    deferNow4("dispatch verification is not check");
   requireNoPause(`${home}/plans`, input.ref);
-  const entries3 = receiptEntries(ledger2);
+  const entries3 = receiptEntries(ledger2, input.selection);
   if (pyStrip2(input.ref) === "" || !isPrintable2(input.ref)) return badRef;
   const found2 = lookup(entries3, input.selection, () => ttlHours(assets2, assetsPath3), now);
   return typeof found2 === "string" ? found2 : { ...found2, assets: assets2, assetsPath: assetsPath3, ledger: ledger2 };
@@ -11185,9 +11270,9 @@ var init_receipt_lookup = __esm({
     notUnique = "run orch.py ledger-check for missing or duplicate receipts, then rerun select with a fresh --run-id";
     badReceipt = "run orch.py ledger-check to inspect the invalid receipt; rerun select with a fresh --run-id";
     staleReceipt = "receipt expired or dated in the future; rerun select with a fresh --run-id";
-    oneOf3 = (value4, choices) => typeof value4 === "string" && choices.includes(value4);
-    isObject2 = (value4) => typeof value4 === "object" && value4 !== null && !Array.isArray(value4);
-    isNumber = (value4) => typeof value4 === "number" || isObject2(value4) && Object.hasOwn(value4, "\0float");
+    oneOf3 = (value3, choices) => typeof value3 === "string" && choices.includes(value3);
+    isObject2 = (value3) => typeof value3 === "object" && value3 !== null && !Array.isArray(value3);
+    isNumber = (value3) => typeof value3 === "number" || isObject2(value3) && Object.hasOwn(value3, "\0float");
   }
 });
 
@@ -11198,9 +11283,9 @@ function deferNow5(reason) {
 function finish2(result) {
   throw new Finished2(result);
 }
-function guarded5(run2) {
+function guarded5(run3) {
   try {
-    return run2();
+    return run3();
   } catch (error) {
     if (error instanceof Deferral5) return { kind: "defer", reason: error.message };
     if (error instanceof Finished2) return error.result;
@@ -11297,10 +11382,10 @@ import { resolve as resolve14 } from "node:path";
 function defer2(reason) {
   throw new Error(reason);
 }
-function strings(value4) {
-  if (typeof value4 === "string") return [value4];
-  if (typeof value4 !== "object" || value4 === null) return [];
-  return Object.values(value4).flatMap(strings);
+function strings(value3) {
+  if (typeof value3 === "string") return [value3];
+  if (typeof value3 !== "object" || value3 === null) return [];
+  return Object.values(value3).flatMap(strings);
 }
 function refMatcher(ref) {
   const digits6 = SHORT_NUMBER.exec(ref)?.[1];
@@ -11459,12 +11544,12 @@ function unescaped(text10) {
   }
   return out;
 }
-function runKey(value4) {
-  if (typeof value4 !== "string" || value4 === "" || value4.length > 200) return void 0;
-  return PLAIN3.test(decodedRun(value4)) ? value4 : void 0;
+function runKey(value3) {
+  if (typeof value3 !== "string" || value3 === "" || value3.length > 200) return void 0;
+  return PLAIN3.test(decodedRun(value3)) ? value3 : void 0;
 }
-function decodedRun(value4) {
-  let text10 = value4;
+function decodedRun(value3) {
+  let text10 = value3;
   for (let round = 0; round < 4 && text10.includes("%"); round++) text10 = unescaped(text10);
   return text10;
 }
@@ -11483,15 +11568,15 @@ var isMap2, truthy3, FIELD, put;
 var init_projection = __esm({
   "src/commands/review/projection.ts"() {
     "use strict";
-    isMap2 = (value4) => typeof value4 === "object" && value4 !== null && !Array.isArray(value4);
-    truthy3 = (value4) => Array.isArray(value4) ? value4.length > 0 : isMap2(value4) ? Object.keys(value4).length > 0 : Boolean(value4);
+    isMap2 = (value3) => typeof value3 === "object" && value3 !== null && !Array.isArray(value3);
+    truthy3 = (value3) => Array.isArray(value3) ? value3.length > 0 : isMap2(value3) ? Object.keys(value3).length > 0 : Boolean(value3);
     FIELD = { writable: true, enumerable: true, configurable: true };
-    put = (result, key, value4) => Object.defineProperty(result, key, { ...FIELD, value: value4 });
+    put = (result, key, value3) => Object.defineProperty(result, key, { ...FIELD, value: value3 });
   }
 });
 
 // src/commands/review/report.ts
-import { readFileSync as readFileSync16 } from "node:fs";
+import { readFileSync as readFileSync17 } from "node:fs";
 function validUnexecuted(items2) {
   if (!Array.isArray(items2) || items2.length === 0 || new Set(items2).size !== items2.length)
     return false;
@@ -11567,7 +11652,7 @@ var init_values = __esm({
         this.python = python;
       }
     };
-    scalar2 = (value4) => value4 === void 0 ? null : typeof value4 === "boolean" ? Number(value4) : value4;
+    scalar2 = (value3) => value3 === void 0 ? null : typeof value3 === "boolean" ? Number(value3) : value3;
   }
 });
 
@@ -11609,7 +11694,7 @@ var init_outcome = __esm({
     init_projection();
     init_report();
     init_values();
-    equals = (value4, number2) => value4 === number2 || value4 === (number2 === 1);
+    equals = (value3, number2) => value3 === number2 || value3 === (number2 === 1);
   }
 });
 
@@ -11617,19 +11702,19 @@ var init_outcome = __esm({
 function reviewGit(exec, options) {
   return (args, input) => runGit(exec, ["--no-replace-objects", ...args], input ? { ...options, input } : options);
 }
-function isCommitSha(value4) {
-  return COMMIT_SHA.test(value4);
+function isCommitSha(value3) {
+  return COMMIT_SHA.test(value3);
 }
 function isSafeRef(ref) {
   return typeof ref === "string" && ref !== "" && !UNSAFE.test(ref);
 }
 function reviewCommit(git2, revision2) {
   if (typeof revision2 !== "string") return void 0;
-  const value4 = revision2 === "HEAD" ? revision2 : revision2.toLowerCase();
-  if (value4 !== "HEAD" && !isCommitSha(value4)) return void 0;
-  const result = git2(["rev-parse", "--verify", "--end-of-options", `${value4}^{commit}`]);
+  const value3 = revision2 === "HEAD" ? revision2 : revision2.toLowerCase();
+  if (value3 !== "HEAD" && !isCommitSha(value3)) return void 0;
+  const result = git2(["rev-parse", "--verify", "--end-of-options", `${value3}^{commit}`]);
   const commit = strip(result.text);
-  const named8 = value4 === "HEAD" || value4 === commit;
+  const named8 = value3 === "HEAD" || value3 === commit;
   return result.code === 0 && isCommitSha(commit) && named8 ? commit : void 0;
 }
 function mergeBases(git2, left, right) {
@@ -11663,16 +11748,16 @@ function reviewRowShape(row) {
   const manifest2 = row.candidate_manifest_sha256;
   const resolves = Object.hasOwn(row, "resolves") ? row.resolves : [];
   const ranged3 = ["scope", "old_base", "old_head"].some((key) => Object.hasOwn(row, key));
-  const valid3 = (!Object.hasOwn(row, "candidate_manifest_sha256") || typeof manifest2 === "string" && MANIFEST.test(manifest2)) && Array.isArray(resolves) && resolves.every((run2) => runKey(run2) !== void 0) && (!ranged3 || rangeShape(row)) && (none(row.base) ? none(row.delta_from) : sha2(row.base) && sha2(row.head) && typeof row.dirty === "boolean" && (none(row.delta_from) || sha2(row.delta_from)));
+  const valid3 = (!Object.hasOwn(row, "candidate_manifest_sha256") || typeof manifest2 === "string" && MANIFEST.test(manifest2)) && Array.isArray(resolves) && resolves.every((run3) => runKey(run3) !== void 0) && (!ranged3 || rangeShape(row)) && (none(row.base) ? none(row.delta_from) : sha2(row.base) && sha2(row.head) && typeof row.dirty === "boolean" && (none(row.delta_from) || sha2(row.delta_from)));
   if (!valid3 || !Object.hasOwn(row, "unexecuted")) return valid3;
   const unexecuted = validUnexecuted(row.unexecuted);
   if (unexecuted === void 0) throw new Defer("UNEXECUTED items need str.isprintable");
   return unexecuted;
 }
-function shown(value4) {
-  if (typeof value4 === "string" || Number.isSafeInteger(value4)) return String(value4);
-  if (value4 === null || value4 === void 0) return "None";
-  if (typeof value4 === "boolean") return value4 ? "True" : "False";
+function shown(value3) {
+  if (typeof value3 === "string" || Number.isSafeInteger(value3)) return String(value3);
+  if (value3 === null || value3 === void 0) return "None";
+  if (typeof value3 === "boolean") return value3 ? "True" : "False";
   throw new Defer("Python repr");
 }
 var MANIFEST, none, sha2;
@@ -11688,14 +11773,14 @@ var init_resolutions = __esm({
     init_report_text();
     init_report();
     MANIFEST = pythonRegex(String.raw`^[0-9a-f]{64}\Z`);
-    none = (value4) => value4 === null || value4 === void 0;
-    sha2 = (value4) => typeof value4 === "string" && isCommitSha(value4);
+    none = (value3) => value3 === null || value3 === void 0;
+    sha2 = (value3) => typeof value3 === "string" && isCommitSha(value3);
   }
 });
 
 // src/commands-dispatch/verdict-correction.ts
-import { readFileSync as readFileSync17 } from "node:fs";
-import { join as join25 } from "node:path";
+import { readFileSync as readFileSync18 } from "node:fs";
+import { join as join26 } from "node:path";
 function requireNoCorrection(assets2, env) {
   const mode = preference(assets2, "review.post_cap_fix_review");
   if (mode !== void 0 && mode !== "never") deferNow4("the correction cycle needs Python");
@@ -11709,7 +11794,7 @@ function requireNoCorrection(assets2, env) {
   for (const name2 of [".agents/orchestration.md", "AGENTS.md"]) {
     let text10 = "";
     try {
-      text10 = readFileSync17(join25(env.repoRoot, name2), "utf8");
+      text10 = readFileSync18(join26(env.repoRoot, name2), "utf8");
     } catch (error) {
       if (error.code !== "ENOENT") deferNow4("unreadable repo policy");
     }
@@ -11737,8 +11822,8 @@ function zoneText(offset) {
   if (rest > 0) return `${text10}:${two(whole4 % 60)}.${String(rest).padStart(6, "0")}`;
   return whole4 % 60 > 0 ? `${text10}:${two(whole4 % 60)}` : text10;
 }
-function parseInstant(value4) {
-  const match = typeof value4 === "string" ? isoPattern.exec(value4) : null;
+function parseInstant(value3) {
+  const match = typeof value3 === "string" ? isoPattern.exec(value3) : null;
   if (match === null) return void 0;
   const part = (index2) => Number(match[index2] ?? 0);
   const micro = (index2) => Number((match[index2] ?? "").slice(0, 6).padEnd(6, "0"));
@@ -11767,8 +11852,8 @@ function parseInstant(value4) {
     offset: match[10] !== void 0
   };
 }
-function pyDumps2(value4) {
-  const text10 = Array.isArray(value4) ? `[${value4.map((entry2) => pyDumps2(entry2)).join(", ")}]` : JSON.stringify(value4);
+function pyDumps2(value3) {
+  const text10 = Array.isArray(value3) ? `[${value3.map((entry2) => pyDumps2(entry2)).join(", ")}]` : JSON.stringify(value3);
   let ascii4 = "";
   for (let index2 = 0; index2 < text10.length; index2++) {
     const code = text10.charCodeAt(index2);
@@ -11776,13 +11861,13 @@ function pyDumps2(value4) {
   }
   return ascii4;
 }
-function shellQuote2(value4) {
-  if (value4 === "") return "''";
-  return shellSafe2.test(value4) ? value4 : `'${value4.replaceAll("'", `'"'"'`)}'`;
+function shellQuote2(value3) {
+  if (value3 === "") return "''";
+  return shellSafe2.test(value3) ? value3 : `'${value3.replaceAll("'", `'"'"'`)}'`;
 }
-function shown2(value4, limit2) {
-  const points2 = Array.from(value4);
-  return points2.length <= limit2 ? value4 : points2.slice(0, limit2 - 1).join("") + "…";
+function shown2(value3, limit2) {
+  const points2 = Array.from(value3);
+  return points2.length <= limit2 ? value3 : points2.slice(0, limit2 - 1).join("") + "…";
 }
 function append(map3, key, values) {
   const list5 = map3.get(key);
@@ -11801,18 +11886,18 @@ var init_text3 = __esm({
     );
     shellSafe2 = pythonRegex(String.raw`^[A-Za-z0-9_@%+=:,./-]+\Z`);
     DAY_MICROS = 864e8;
-    two = (value4) => String(value4).padStart(2, "0");
+    two = (value3) => String(value3).padStart(2, "0");
     own = (map3, key) => map3 !== void 0 && Object.hasOwn(map3, key) ? map3[key] : void 0;
-    filled = (value4) => value4 !== void 0 && value4 !== null && value4 !== "";
-    width = (value4) => Array.from(value4).length;
+    filled = (value3) => value3 !== void 0 && value3 !== null && value3 !== "";
+    width = (value3) => Array.from(value3).length;
     more = (count6) => `… ${count6} more (rerun with --full)`;
   }
 });
 
 // src/commands/landing/command.ts
-function commandRef(a, value4) {
+function commandRef(a, value3) {
   const original = optStr(a, "ref");
-  return original?.includes("://") === true && value4 === cleanRef(original) ? original : value4;
+  return original?.includes("://") === true && value3 === cleanRef(original) ? original : value3;
 }
 function restoreRef(a, values) {
   for (let index2 = 1; index2 < values.length; index2++)
@@ -11822,11 +11907,11 @@ function orchCommand(a, command2, args, preserve) {
   const values = [...args];
   restoreRef(a, values);
   let names3 = preserve;
-  if (command2 === "followups" && !names3.includes("ledger") && values.some((value4) => value4 === "--done" || value4.startsWith("--done=")))
+  if (command2 === "followups" && !names3.includes("ledger") && values.some((value3) => value3 === "--done" || value3.startsWith("--done=")))
     names3 = [...names3, "ledger"];
   for (const name2 of names3) {
-    const value4 = name2 === "repo" ? optStr(a, "_repo_spelling") ?? optStr(a, name2) : optStr(a, name2);
-    if (value4 !== void 0) values.push("--" + name2.replaceAll("_", "-"), value4);
+    const value3 = name2 === "repo" ? optStr(a, "_repo_spelling") ?? optStr(a, name2) : optStr(a, name2);
+    if (value3 !== void 0) values.push("--" + name2.replaceAll("_", "-"), value3);
   }
   const harness = optStr(a, "current_harness");
   const selected = harness === void 0 || harness === "" ? [] : ["--harness", harness];
@@ -11854,9 +11939,9 @@ var init_stop = __esm({
 
 // src/commands/landing/args.ts
 import { createHash as createHash11 } from "node:crypto";
-function dumpString(value4) {
+function dumpString(value3) {
   let out = '"';
-  for (const char of value4) {
+  for (const char of value3) {
     const code = char.codePointAt(0) ?? 0;
     if (SHORT3[char] !== void 0) out += SHORT3[char];
     else if (code >= 32 && code < 127) out += char;
@@ -11866,14 +11951,14 @@ function dumpString(value4) {
   }
   return out + '"';
 }
-function dumps(value4) {
-  if (typeof value4 === "string") return dumpString(value4);
-  if (typeof value4 === "number" && !Number.isSafeInteger(value4)) throw new Defer("float JSON");
-  if (Array.isArray(value4)) return `[${value4.map((entry2) => dumps(entry2)).join(",")}]`;
-  if (!isMap2(value4)) return JSON.stringify(value4);
-  const keys2 = Object.keys(value4).sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
+function dumps(value3) {
+  if (typeof value3 === "string") return dumpString(value3);
+  if (typeof value3 === "number" && !Number.isSafeInteger(value3)) throw new Defer("float JSON");
+  if (Array.isArray(value3)) return `[${value3.map((entry2) => dumps(entry2)).join(",")}]`;
+  if (!isMap2(value3)) return JSON.stringify(value3);
+  const keys2 = Object.keys(value3).sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
   if (keys2.some((key) => Array.from(key).length !== key.length)) throw new Defer("astral JSON key");
-  return `{${keys2.map((key) => `${dumpString(key)}:${dumps(value4[key] ?? null)}`).join(",")}}`;
+  return `{${keys2.map((key) => `${dumpString(key)}:${dumps(value3[key] ?? null)}`).join(",")}}`;
 }
 var SHORT3, fingerprint2;
 var init_args = __esm({
@@ -11893,7 +11978,7 @@ var init_args = __esm({
       "\r": "\\r",
       "	": "\\t"
     };
-    fingerprint2 = (value4) => createHash11("sha256").update(dumps(value4)).digest("hex");
+    fingerprint2 = (value3) => createHash11("sha256").update(dumps(value3)).digest("hex");
   }
 });
 
@@ -11916,11 +12001,11 @@ var init_forge_item = __esm({
 
 // src/commands/ledger/gate-rows.ts
 function gateLabel(label) {
-  const value4 = strip(label ?? "");
-  const item = parseForgeItem(value4)?.itemId ?? QUALIFIED.exec(value4)?.[1];
-  const safe2 = item === void 0 ? SHORT_REF.test(value4) : NUMBER.test(item);
-  if (safe2 && value4.length <= 160 && !SECRETISH.test(value4)) return value4;
-  return value4 === "" ? "unreferenced" : `item-${fingerprint2(value4).slice(0, 24)}`;
+  const value3 = strip(label ?? "");
+  const item = parseForgeItem(value3)?.itemId ?? QUALIFIED.exec(value3)?.[1];
+  const safe2 = item === void 0 ? SHORT_REF.test(value3) : NUMBER.test(item);
+  if (safe2 && value3.length <= 160 && !SECRETISH.test(value3)) return value3;
+  return value3 === "" ? "unreferenced" : `item-${fingerprint2(value3).slice(0, 24)}`;
 }
 function validEntry(key, entry2) {
   if (!isDict(entry2)) return false;
@@ -11932,15 +12017,15 @@ function validEntry(key, entry2) {
   const item = slash < 0 ? "" : ref.slice(slash + 1);
   const inputs = entry2.get("inputs") ?? null;
   const followups = entry2.get("followups");
-  return key === `${gate3}:${ref}` && NAME2.test(gate3) && gateRepoLabel(repo4) === repo4 && (item === "unreferenced" || ITEM_HASH.test(item) || gateLabel(item) === item) && NAME2.test(reason) && (inputs === null || typeof inputs === "string") && isDict(entry2.get("grants")) && isList(followups) && followups.every((value4) => typeof value4 === "string" && DIGEST.test(value4));
+  return key === `${gate3}:${ref}` && NAME2.test(gate3) && gateRepoLabel(repo4) === repo4 && (item === "unreferenced" || ITEM_HASH.test(item) || gateLabel(item) === item) && NAME2.test(reason) && (inputs === null || typeof inputs === "string") && isDict(entry2.get("grants")) && isList(followups) && followups.every((value3) => typeof value3 === "string" && DIGEST.test(value3));
 }
-function instant(value4) {
-  if (typeof value4 !== "string") return void 0;
-  if (value4.includes("W")) return deferNow3("ISO week date");
-  if (value4.startsWith("0000")) return void 0;
-  const time2 = value4.slice(value4[4] === "-" ? 11 : 9);
+function instant(value3) {
+  if (typeof value3 !== "string") return void 0;
+  if (value3.includes("W")) return deferNow3("ISO week date");
+  if (value3.startsWith("0000")) return void 0;
+  const time2 = value3.slice(value3[4] === "-" ? 11 : 9);
   if (FRACTIONAL_OFFSET.test(time2)) return deferNow3("fractional offset");
-  const parsed4 = parseInstant(value4.replaceAll("Z", "+00:00"));
+  const parsed4 = parseInstant(value3.replaceAll("Z", "+00:00"));
   if (parsed4 && !Number.isSafeInteger(parsed4.micros)) return deferNow3("instant past 2**53");
   return parsed4;
 }
@@ -11971,7 +12056,7 @@ var init_gate_rows = __esm({
     ITEM_HASH = pythonRegex(String.raw`^item-[0-9a-f]{24}\Z`);
     DIGEST = pythonRegex(String.raw`^[0-9a-f]{64}\Z`);
     TOKEN2 = pythonRegex(String.raw`^[a-z0-9](?:[a-z0-9._/-]{0,158}[a-z0-9])?\Z`);
-    gateRepoLabel = (value4) => REPO_LABEL.test(value4) && !SECRETISH.test(value4) ? value4 : gateLabel(value4);
+    gateRepoLabel = (value3) => REPO_LABEL.test(value3) && !SECRETISH.test(value3) ? value3 : gateLabel(value3);
     EXPECTED = pythonRegex(
       String.raw`^(?:review-(?:required|findings|followup-(?:ready|reset))|checks-pending|stale-base|target-tip-unknown)\Z`
     );
@@ -11984,12 +12069,12 @@ function legacyKeys(rows) {
   const candidates2 = /* @__PURE__ */ new Map();
   const exact = /* @__PURE__ */ new Set();
   for (const row of rows) {
-    const value4 = runKey(row[runField(row)]);
-    if (value4 === void 0) continue;
-    if (truthy3(row.exact_run)) exact.add(value4);
-    if (!value4.includes("%")) continue;
-    const decoded3 = decodedRun(value4);
-    candidates2.set(decoded3, (candidates2.get(decoded3) ?? /* @__PURE__ */ new Set()).add(value4));
+    const value3 = runKey(row[runField(row)]);
+    if (value3 === void 0) continue;
+    if (truthy3(row.exact_run)) exact.add(value3);
+    if (!value3.includes("%")) continue;
+    const decoded3 = decodedRun(value3);
+    candidates2.set(decoded3, (candidates2.get(decoded3) ?? /* @__PURE__ */ new Set()).add(value3));
   }
   const aliases2 = /* @__PURE__ */ new Map();
   for (const [alias, values] of candidates2)
@@ -11999,12 +12084,12 @@ function legacyKeys(rows) {
 function projected(row, aliases2) {
   if (truthy3(row.exact_run)) return row;
   const field4 = runField(row);
-  const value4 = runKey(row[field4]);
-  const alias = value4 === void 0 ? void 0 : aliases2.get(value4);
+  const value3 = runKey(row[field4]);
+  const alias = value3 === void 0 ? void 0 : aliases2.get(value3);
   const changes = alias === void 0 ? {} : { [field4]: alias };
   if (Array.isArray(row.resolves))
     changes.resolves = row.resolves.map(
-      (run2) => typeof run2 === "string" ? aliases2.get(run2) ?? run2 : run2
+      (run3) => typeof run3 === "string" ? aliases2.get(run3) ?? run3 : run3
     );
   return Object.keys(changes).length > 0 ? { ...row, ...changes } : row;
 }
@@ -12027,8 +12112,8 @@ function historical(rows, options = {}) {
 }
 function roundEvidence(row) {
   return EVIDENCE.map((field4) => {
-    const value4 = row[field4];
-    if (truthy3(value4)) return value4;
+    const value3 = row[field4];
+    if (truthy3(value3)) return value3;
     return field4 === "result" ? "findings" : null;
   });
 }
@@ -12045,12 +12130,12 @@ var init_moved = __esm({
 });
 
 // src/commands/review/row-types.ts
-function plain3(value4) {
-  if (value4 instanceof PyFloat) throw new Defer("a review row holds a float");
-  if (isList(value4)) return value4.map(plain3);
-  if (!isDict(value4)) return value4;
+function plain3(value3) {
+  if (value3 instanceof PyFloat) throw new Defer("a review row holds a float");
+  if (isList(value3)) return value3.map(plain3);
+  if (!isDict(value3)) return value3;
   const out = {};
-  for (const [key, item] of value4) {
+  for (const [key, item] of value3) {
     if (indexKey(key)) throw new Defer("a review row holds an integer-like key");
     put(out, key, plain3(item));
   }
@@ -12058,8 +12143,8 @@ function plain3(value4) {
 }
 function reviewRow(row) {
   for (const [key, check3] of FIELDS) {
-    const value4 = row.get(key);
-    if (value4 !== void 0 && value4 !== null && !check3(value4))
+    const value3 = row.get(key);
+    if (value3 !== void 0 && value3 !== null && !check3(value3))
       throw new Defer(`review row field ${key} is not canonical`);
   }
   return plain3(row);
@@ -12072,12 +12157,12 @@ var init_row_types = __esm({
     init_py_json();
     init_projection();
     init_report_text();
-    int = (value4) => typeof value4 === "number";
-    str = (value4) => typeof value4 === "string";
-    bool = (value4) => typeof value4 === "boolean";
-    dictOf = (keys2) => (value4) => isDict(value4) && keys2.every((key) => typeof value4.get(key) === "string");
-    listOf2 = (item) => (value4) => isList(value4) && value4.every(item);
-    counts = (value4) => isDict(value4) && Array.from(value4.values()).every(int);
+    int = (value3) => typeof value3 === "number";
+    str = (value3) => typeof value3 === "string";
+    bool = (value3) => typeof value3 === "boolean";
+    dictOf = (keys2) => (value3) => isDict(value3) && keys2.every((key) => typeof value3.get(key) === "string");
+    listOf2 = (item) => (value3) => isList(value3) && value3.every(item);
+    counts = (value3) => isDict(value3) && Array.from(value3.values()).every(int);
     FIELDS = new Map([
       ...["charge_v1", "lineage_depth", "_cap_round", "max_rounds"].map((key) => [key, int]),
       ..."ref repo result cap_decision carb_decision scope role run_id patch_id budget_key preserved_from base head old_base old_head delta_from candidate_manifest_sha256 event decision worker_run provider model effort".split(" ").map((key) => [key, str]),
@@ -12150,14 +12235,14 @@ var init_review_rows = __esm({
     CAP_NUMBER = pythonRegex(String.raw`^\s*(?:pr-|.*#)0*([0-9]+)\s*\Z`, "i");
     invalid = (message) => ({ kind: "invalid", message });
     ranged = (row) => ["scope", "old_base", "old_head"].some((key) => Object.hasOwn(row, key));
-    pyStr2 = (value4) => typeof value4 === "string" ? value4 : "None";
+    pyStr2 = (value3) => typeof value3 === "string" ? value3 : "None";
   }
 });
 
 // src/commands-dispatch/verdict-holds.ts
-import { existsSync as existsSync4, readFileSync as readFileSync18, realpathSync as realpathSync12 } from "node:fs";
+import { existsSync as existsSync4, readFileSync as readFileSync19, realpathSync as realpathSync12 } from "node:fs";
 function budgetOptions(assets2, env, project4 = true) {
-  const check3 = (key, value4) => parseField(key, value4, env.repoRoot).errors;
+  const check3 = (key, value3) => parseField(key, value3, env.repoRoot).errors;
   const policy3 = readPolicy(env.repoRoot, check3, false);
   if (policy3.errors.length > 0) deferNow4("repository policy needs Python");
   const written2 = policy3.fields.get("Review-options");
@@ -12190,7 +12275,7 @@ function requireUnderCap(rounds, subject, options) {
 function requireNoHold(ledger2, subject) {
   const index2 = `${realpathSync12.native(ledger2)}.gates.json`;
   if (!existsSync4(index2)) return;
-  const held4 = pyJsonLoads(readFileSync18(index2, "utf8"));
+  const held4 = pyJsonLoads(readFileSync19(index2, "utf8"));
   if (!(held4 instanceof Map) || [...held4].some(([key2, entry2]) => !validEntry(String(key2), entry2)))
     return deferNow4("gate index needs Python");
   const key = `dispatch-check:${gateRepoLabel(subject.repo)}/${gateLabel(subject.ref)}`;
@@ -12208,7 +12293,7 @@ var init_verdict_holds = __esm({
     init_policy_fields();
     init_entry();
     init_result2();
-    positive = (value4) => typeof value4 === "number" && Number.isInteger(value4) && value4 >= 1 ? value4 : void 0;
+    positive = (value3) => typeof value3 === "number" && Number.isInteger(value3) && value3 >= 1 ? value3 : void 0;
   }
 });
 
@@ -12221,8 +12306,12 @@ function markShadow(row) {
   ]);
   row.set("ref_shadow", [shadow]);
 }
-function boundRow({ receipt, now, settings: settings3, run: run2, shadowed: shadowed2 }) {
-  const { provider: provider2, model, effort, executed } = settings3;
+function boundRow({ receipt, now, settings: settings3, run: run3, shadowed: shadowed2 }) {
+  const { provider: provider2, model, effort, executed, requested, missing: missing5 } = settings3;
+  const isOk = missing5.length === 0;
+  const writtenProvider = isOk ? provider2 : requested.provider;
+  const writtenModel = isOk ? model : requested.model;
+  const writtenEffort = isOk ? effort : requested.effort;
   const row = new Map(
     [...receipt].filter(
       ([key]) => !["idempotency_key", "task_shape", "quota_reason_mask"].includes(key)
@@ -12232,17 +12321,16 @@ function boundRow({ receipt, now, settings: settings3, run: run2, shadowed: shad
     event: "select",
     ts: now,
     ref: cleanRef(receipt.get("ref")),
-    worker_run: run2,
+    worker_run: run3,
     exact_run: true,
     requested: receipt.get("rung"),
-    provider: provider2,
-    model,
-    effort,
-    verified: true,
-    provider_instance: provider2,
+    provider: writtenProvider,
+    model: writtenModel,
+    effort: writtenEffort,
+    verified: isOk,
+    provider_instance: isOk ? provider2 : receipt.has("provider_instance") ? receipt.get("provider_instance") : writtenProvider,
     ref_identity: receipt.get("ref_identity"),
-    effective: `${provider2}:${model}@${effort}`,
-    effective_service_tier: "default",
+    ...isOk ? { effective: `${provider2}:${model}@${effort}`, effective_service_tier: "default" } : {},
     ...executed === null ? {} : { executed_model: executed }
   };
   for (const [key, item] of Object.entries(bound)) row.set(key, item);
@@ -12250,20 +12338,23 @@ function boundRow({ receipt, now, settings: settings3, run: run2, shadowed: shad
   return row;
 }
 function checkRow(plan) {
-  const { subject, settings: settings3, now, run: run2, harness, shadowed: shadowed2 } = plan;
-  const { provider: provider2, model, effort, executed } = settings3;
+  const { subject, settings: settings3, now, run: run3, harness, shadowed: shadowed2 } = plan;
+  const { provider: provider2, model, effort, executed, missing: missing5 } = settings3;
+  const isOk = missing5.length === 0;
   return {
     event: "dispatch-check",
     ts: now,
     repo: subject.repo,
     ref: cleanRef(subject.ref),
-    result: "ok",
+    result: isOk ? "ok" : "unverified",
     mismatches: [],
-    missing: [],
-    run_id: run2,
-    effective: `${provider2}:${model}@${effort}`,
-    exact_run: true,
-    ...executed === null ? {} : { executed_model: executed },
+    missing: [...missing5],
+    ...isOk ? {
+      run_id: run3,
+      effective: `${provider2}:${model}@${effort}`,
+      exact_run: true,
+      ...executed === null ? {} : { executed_model: executed }
+    } : {},
     ...["unknown", "unverified"].includes(harness.toLowerCase()) ? {} : { harness },
     provider: provider2,
     provider_instance: provider2,
@@ -12281,10 +12372,10 @@ var init_verdict_rows = __esm({
 });
 
 // src/commands/landing/forge/node-locks.ts
-import { closeSync as closeSync16, constants as constants18, lstatSync as lstatSync17, openSync as openSync16 } from "node:fs";
+import { closeSync as closeSync17, constants as constants19, lstatSync as lstatSync17, openSync as openSync17 } from "node:fs";
 function check(path) {
   try {
-    closeSync16(openSync16(path, constants18.O_CREAT | constants18.O_EXCL | constants18.O_RDWR, 384));
+    closeSync17(openSync17(path, constants19.O_CREAT | constants19.O_EXCL | constants19.O_RDWR, 384));
   } catch (error) {
     const code = error.code ?? "";
     if (code !== "EEXIST") {
@@ -12351,7 +12442,7 @@ var init_node_locks = __esm({
 
 // src/commands/landing/forge/state-files.ts
 import { createHash as createHash12, randomBytes } from "node:crypto";
-import * as fs3 from "node:fs";
+import * as fs4 from "node:fs";
 function pySplit2(path) {
   const at2 = path.lastIndexOf("/") + 1;
   let head = path.slice(0, at2);
@@ -12426,6 +12517,21 @@ var init_verdict_retro = __esm({
 });
 
 // src/commands-dispatch/verdict-state.ts
+function boundCandidate(accepted, ref, isFinal) {
+  if (accepted.selectCount === 0) return void 0;
+  if (accepted.selectCount > 1) deferNow4("receipt bound");
+  const bound = accepted.bound ?? deferNow4("receipt bound");
+  if (isFinal) deferNow4("bound final review");
+  if (bound.row.exact_run !== true) deferNow4("legacy binding");
+  if (typeof bound.row.worker_run !== "string" || !isRunId(bound.row.worker_run))
+    deferNow4("legacy binding");
+  if (bound.row.ref_shadow !== void 0) deferNow4("receipt shadow needs Python");
+  if (Object.hasOwn(bound.row, "worker") && bound.row.worker !== null)
+    deferNow4("bound receipt carries worker");
+  if (bound.row.ref !== cleanRef(ref) || bound.row.repo !== accepted.row.repo)
+    deferNow4("receipt already bound");
+  return bound;
+}
 function requireRange(role, row, range) {
   if (role === "implementer" && (range !== void 0 || Boolean(row.base) || Boolean(row.head)))
     deferNow4("a final-review implementer verdict");
@@ -12434,6 +12540,17 @@ function requireRange(role, row, range) {
   } else if (row.base !== range.base || row.head !== range.head) {
     deferNow4("the receipt names another range");
   }
+}
+function checkedRun(prior, supplied, range) {
+  const run3 = supplied ?? (typeof prior?.row.worker_run === "string" ? prior.row.worker_run : "");
+  if (!isRunId(run3) && (range === void 0 || supplied !== void 0)) deferNow4("worker run");
+  if (prior !== void 0 && prior.row.worker_run !== run3)
+    deferNow4("worker run conflicts with bound receipt");
+  return run3;
+}
+function unverifiedIdentity(row) {
+  const id = row.ref_identity;
+  return typeof id === "object" && id !== null && !Array.isArray(id) && id.kind === "unverified";
 }
 function requireWorker(args, accepted, env) {
   const { row } = accepted;
@@ -12446,20 +12563,21 @@ function requireWorker(args, accepted, env) {
   const ref = flagValue3(args, "--ref") ?? "";
   const repo4 = typeof row.repo === "string" ? row.repo : deferNow4("receipt repository");
   if (row.ref !== cleanRef(ref)) deferNow4("the receipt names another ref");
-  if (typeof row.ref_identity === "object" && row.ref_identity !== null && !Array.isArray(row.ref_identity) && row.ref_identity.kind === "unverified")
-    deferNow4("unverified receipt");
-  const run2 = flagValue3(args, "--worker-run") ?? "";
-  if (!isRunId(run2) && (range === void 0 || args.flags.has("--worker-run")))
-    deferNow4("worker run");
+  if (unverifiedIdentity(row)) deferNow4("unverified receipt");
+  const prior = boundCandidate(accepted, ref, range !== void 0);
+  const run3 = checkedRun(prior, flagValue3(args, "--worker-run"), range);
   const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
   const subject = PULL.exec(ref) !== null ? subjectOf(ref, repo4, accepted.assets, where) : localSubjectOf(ref, repo4, accepted.assets, where);
+  if (prior !== void 0 && !sameIdentity(prior.row.ref_identity, subject.identity))
+    deferNow4("receipt already bound");
   const receipt = pyJsonLoads(accepted.line);
-  return { role, subject, receipt, run: run2 };
+  const bound = prior === void 0 ? void 0 : { workerRun: prior.row.worker_run };
+  return { role, subject, receipt, run: run3, ...bound === void 0 ? {} : { bound } };
 }
-function strings2(value4) {
-  if (typeof value4 === "string") return [value4];
-  if (typeof value4 !== "object" || value4 === null) return [];
-  return Object.values(value4).flatMap(strings2);
+function strings2(value3) {
+  if (typeof value3 === "string") return [value3];
+  if (typeof value3 !== "object" || value3 === null) return [];
+  return Object.values(value3).flatMap(strings2);
 }
 function spelled(row, names3) {
   const labels2 = [...strings2(row.ref), ...strings2(row.ref_identity)];
@@ -12491,15 +12609,24 @@ function parsedRow({ row, text: text10 }) {
     deferNow4("a float in a review round needs Python");
   return pyJsonLoads(written2);
 }
-function scanItem(rows, run2, subject, caps, allowSameOther = false) {
+function validBoundRow(row, subject, bound) {
+  return bound !== void 0 && row.exact_run === true && row.worker_run === bound.workerRun && row.ref_shadow === void 0 && (!Object.hasOwn(row, "worker") || row.worker === null) && row.repo === subject.repo && row.ref === cleanRef(subject.ref) && sameIdentity(row.ref_identity, subject.identity);
+}
+function checkBoundSeen(row, run3, subject, bound, seen) {
+  if (row.event !== "select" || row.run_id !== run3) return seen;
+  if (!validBoundRow(row, subject, bound) || seen >= 1) deferNow4("receipt bound");
+  return seen + 1;
+}
+function scanItem(rows, run3, subject, caps, allowSameOther = false, bound) {
   const rounds = [];
   let [corrected, skipped2, unverifiedReceipt] = [false, false, false];
+  let boundSeen = 0;
   const passed = /* @__PURE__ */ new Set();
   for (const source2 of rows) {
     const row = source2.row;
     if (typeof row !== "object" || row === null || Array.isArray(row))
       return deferNow4("ledger line needs Python");
-    if (row.event === "select" && row.run_id === run2) deferNow4("receipt bound");
+    boundSeen = checkBoundSeen(row, run3, subject, bound, boundSeen);
     corrected ||= row.event === "identity-correction";
     if (signal(row)) continue;
     if (!spelled(row, subject.names)) continue;
@@ -12512,13 +12639,14 @@ function scanItem(rows, run2, subject, caps, allowSameOther = false) {
     const plain6 = keep(row, source2, subject, rounds, caps, allowSameOther);
     unverifiedReceipt ||= plain6;
   }
+  if (bound !== void 0 && boundSeen !== 1) deferNow4("receipt bound");
   if (unverifiedReceipt && rounds.length > 0) deferNow4("other rows name the pull request");
   if (corrected && skipped2) deferNow4("identity corrections need Python");
   const round = passed.has("review-round");
   return { rounds, round, other: passed.size > (round ? 1 : 0) };
 }
-function requireFreshPull(ledger2, run2, subject, budget, only = {}) {
-  const { rounds, round } = scanItem(fileRows(ledger2, only), run2, subject, void 0, true);
+function requireFreshPull(ledger2, run3, subject, budget, only = {}, bound) {
+  const { rounds, round } = scanItem(fileRows(ledger2, only), run3, subject, void 0, true, bound);
   if (budget !== void 0)
     requireUnderCap(rounds, { repo: subject.repo, ref: subject.ref }, budget);
   return round;
@@ -12542,9 +12670,9 @@ var init_verdict_state = __esm({
 });
 
 // src/commands-dispatch/verdict-final.ts
-function claimSlot(ledger2, run2, subject, budget, slot, now) {
+function claimSlot(ledger2, run3, subject, budget, slot, now) {
   const caps = [];
-  const { rounds, round } = scanItem(fileRows(ledger2, {}), run2, subject, caps, true);
+  const { rounds, round } = scanItem(fileRows(ledger2, {}), run3, subject, caps, true);
   capped3(rounds, { repo: subject.repo, ref: subject.ref }, budget);
   const used2 = (row) => {
     const turn = text3(row.get("run_id"));
@@ -12570,19 +12698,19 @@ function claimSlot(ledger2, run2, subject, budget, slot, now) {
     exact_run: true,
     ts: now
   };
-  for (const [key, value4] of Object.entries(bound)) claim3.set(key, value4);
+  for (const [key, value3] of Object.entries(bound)) claim3.set(key, value3);
   if (round) markShadow(claim3);
   return { claim: claim3, shadowed: round };
 }
-function finalSlot(args, run2, assets2, env) {
+function finalSlot(args, run3, assets2, env) {
   const range = finalRange(args);
   if (range === void 0) return void 0;
   requireNoCorrection(assets2, env);
-  return { ...range, run: run2, selection: flagValue3(args, "--selection") ?? "" };
+  return { ...range, run: run3, selection: flagValue3(args, "--selection") ?? "" };
 }
-function shadowOf(ledger2, run2, subject, budget, slot, now) {
-  if (slot === void 0) return requireFreshPull(ledger2, run2, subject, budget);
-  return claimSlot(ledger2, run2, subject, budget, slot, now).shadowed;
+function shadowOf(ledger2, run3, subject, budget, slot, now, bound) {
+  if (slot === void 0) return requireFreshPull(ledger2, run3, subject, budget, {}, bound);
+  return claimSlot(ledger2, run3, subject, budget, slot, now).shadowed;
 }
 var CAP_FIELDS, text3;
 var init_verdict_final = __esm({
@@ -12596,7 +12724,7 @@ var init_verdict_final = __esm({
     init_verdict_rows();
     init_verdict_state();
     CAP_FIELDS = "event repo ref ref_identity ts exact_run decision base head worker_run selection cycle cap_v1 spend_run candidate fix_origin".split(" ");
-    text3 = (value4) => typeof value4 === "string" ? value4 : "";
+    text3 = (value3) => typeof value3 === "string" ? value3 : "";
   }
 });
 
@@ -12606,10 +12734,10 @@ function modelKeys(mid, model) {
   if (model !== void 0) for (const name2 of modelNames(model)) keys2.add(norm(name2));
   return keys2;
 }
-function normOf(value4) {
-  if (value4 === void 0 || value4 === null) return "none";
-  if (typeof value4 !== "string") throw new Defer("reviewer selection: a model name is not text");
-  return norm(value4);
+function normOf(value3) {
+  if (value3 === void 0 || value3 === null) return "none";
+  if (typeof value3 !== "string") throw new Defer("reviewer selection: a model name is not text");
+  return norm(value3);
 }
 function modelGroup(pool2, mid, model) {
   const groups = pool2?.get("groups");
@@ -12641,8 +12769,8 @@ function unreadableGroups(pool2) {
 function restrictive(policies) {
   let best = "avoid";
   let rank4 = -1;
-  for (const value4 of policies) {
-    const policy3 = typeof value4 === "string" ? value4 : "avoid";
+  for (const value3 of policies) {
+    const policy3 = typeof value3 === "string" ? value3 : "avoid";
     const own3 = RANKS.get(policy3) ?? 2;
     if (own3 > rank4) {
       best = policy3;
@@ -12667,18 +12795,18 @@ function pendingKeys(raw2) {
     }
   return keys2;
 }
-function avoidMatch(assets2, resolve69) {
+function avoidMatch(assets2, resolve70) {
   const listed2 = preference(assets2, "models.avoid");
   const entries3 = Array.isArray(listed2) ? listed2.filter((item) => typeof item === "string" && strip(item) !== "") : [];
   const known = /* @__PURE__ */ new Set();
   const pending2 = /* @__PURE__ */ new Set();
   for (const entry2 of entries3) {
-    const [model] = resolve69(entry2, true, true);
+    const [model] = resolve70(entry2, true, true);
     if (model !== void 0) known.add(model);
     else for (const key of pendingKeys(entry2)) pending2.add(key);
   }
   return (raw2) => {
-    const [model] = resolve69(raw2, true, true);
+    const [model] = resolve70(raw2, true, true);
     if (model !== void 0) return known.has(model);
     for (const key of pendingKeys(raw2)) if (pending2.has(key)) return true;
     return false;
@@ -12707,7 +12835,7 @@ function modelPolicy(pool2, mid, model, group3, avoid) {
   if (named8 && unreadableGroups(pool2)) policies.push("avoid");
   return restrictive(policies);
 }
-function effortsEntry(pool2, mid, model, resolve69) {
+function effortsEntry(pool2, mid, model, resolve70) {
   const overrides = pool2.get("model_efforts");
   if (!(overrides instanceof Map) || overrides.size === 0) return void 0;
   const id = model.get("id");
@@ -12715,11 +12843,11 @@ function effortsEntry(pool2, mid, model, resolve69) {
   if (typeof id === "string" && id !== "" && overrides.has(id))
     return { key: id, offered: overrides.get(id) };
   if (raw2 !== "" && overrides.has(raw2)) {
-    const [matched2] = resolve69(raw2, true, true);
+    const [matched2] = resolve70(raw2, true, true);
     if (matched2 === model) return { key: raw2, offered: overrides.get(raw2) };
   }
   for (const [key, offered2] of overrides) {
-    const [matched2] = resolve69(key, true, true);
+    const [matched2] = resolve70(key, true, true);
     if (matched2 === model) return { key, offered: offered2 };
   }
   return void 0;
@@ -12802,9 +12930,9 @@ function implementerSpellings(implementer) {
   return [...modelSpellings(base), ...modelSpellings(modelSnapshotBase(stripped))];
 }
 function resolveImplementer(catalog, implementer) {
-  const resolve69 = resolver(catalog);
+  const resolve70 = resolver(catalog);
   for (const spelling of implementerSpellings(implementer)) {
-    const [model, ambiguous] = resolve69(spelling, false, false);
+    const [model, ambiguous] = resolve70(spelling, false, false);
     if (model !== void 0 || ambiguous) return model;
   }
   return void 0;
@@ -12830,10 +12958,11 @@ var init_resolve2 = __esm({
 
 // src/commands-dispatch/verdict-settings.ts
 import { fileURLToPath as fileURLToPath5 } from "node:url";
-function value2(raw2) {
-  const text10 = raw2 === void 0 ? "" : pyStrip2(raw2);
-  const unknown = ["", "unknown", "unverified"].includes(text10.toLowerCase());
-  return !unknown && isAscii3(text10) && isPrintable2(raw2 ?? "") ? text10 : deferNow4("observed value");
+function optionalValue(raw2) {
+  if (raw2 === void 0) return null;
+  const text10 = pyStrip2(raw2);
+  if (["", "unknown", "unverified"].includes(text10.toLowerCase())) return null;
+  return isAscii3(text10) && isPrintable2(raw2) ? text10 : deferNow4("observed value");
 }
 function pool(assets2, id) {
   const providers = assets2.get("providers");
@@ -12908,20 +13037,24 @@ function granted(assets2, provider2, id, effort, modelEmergency, effortEmergency
 }
 function approvedModel([provider2, chosen, mid, effort], observed2, assets2, assetsPath3, context) {
   const catalog = loadCatalog(fileURLToPath5(CATALOG), assetsPath3);
-  const resolve69 = resolver(catalog);
-  const found2 = (name2) => {
-    const prefixes = observed2.executed !== null;
-    const [model, ambiguous] = resolve69(name2, prefixes, true);
+  const resolve70 = resolver(catalog);
+  const resolveSnapshot = (name2, allowPrefixes, allowFuzzy) => {
+    const [model, ambiguous] = resolve70(name2, allowPrefixes, allowFuzzy);
+    if (model !== void 0 || ambiguous) return [model, ambiguous];
     const base = modelSnapshotBase(name2);
-    return model !== void 0 || ambiguous || base === name2 ? model : resolve69(base, prefixes, true)[0];
+    return base === name2 ? [void 0, false] : resolve70(base, allowPrefixes, allowFuzzy);
   };
-  const [want, got] = [found2(mid), found2(observed2.model)];
+  const prefixes = observed2.model === null || observed2.executed !== null;
+  const want = resolveSnapshot(mid, prefixes, true)[0];
+  const got = observed2.model === null ? void 0 : resolveSnapshot(observed2.model, prefixes, true)[0];
   const canonical5 = want?.get("id");
-  if (typeof canonical5 !== "string" || got?.get("id") !== canonical5)
+  if (typeof canonical5 !== "string") return deferNow4("model differs or is not in the catalog");
+  if (observed2.model !== null && got?.get("id") !== canonical5)
     return deferNow4("model differs or is not in the catalog");
-  const avoid = avoidMatch(assets2, resolve69);
-  const asked = observed2.executed === null ? canonical5 : observed2.requested ?? "";
-  const names3 = [mid, canonical5, observed2.model, asked];
+  const avoid = avoidMatch(assets2, resolveSnapshot);
+  const names3 = [mid, canonical5, observed2.model, observed2.requested].filter(
+    (name2) => name2 !== null
+  );
   if (names3.some(avoid) || modelPolicy(chosen, mid, want, void 0, () => false) === "avoid")
     deferNow4("avoided model");
   const rawGated = catalog.get("emergency_efforts");
@@ -12932,27 +13065,57 @@ function approvedModel([provider2, chosen, mid, effort], observed2, assets2, ass
     deferNow4("emergency");
   if (chosen !== void 0 && ![void 0, null, false].includes(chosen.get("pay_per_use")))
     deferNow4("metered pool");
-  return canonical5;
+  return { canonical: canonical5, reportedModel: observed2.model === null ? null : canonical5 };
+}
+function observationAdvisory(settings3, run3) {
+  const entries3 = DISPATCH_FIELDS.map((field4) => [
+    field4,
+    settings3.reported[field4] ?? `<observed ${field4}>`
+  ]);
+  if (run3 !== "") entries3.push(["childRunId", run3]);
+  if (settings3.executed !== null) entries3.push(["executed_model", settings3.executed]);
+  const placeholders = settings3.missing.map((field4) => `<observed ${field4}>`);
+  const payload2 = `{${entries3.map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(", ")}}`;
+  const line3 = `replace ${placeholders.join(", ")} with the actual value${placeholders.length > 1 ? "s" : ""} and rerun with --observed - using this JSON: ${payload2}`;
+  const valid3 = isPrintable2(line3) && !line3.includes("action:") && !line3.includes("Traceback (most recent call last)") && !SECRET_REMINDER.test(line3) && !PATH_REMINDER.test(line3);
+  return `advisory: ${valid3 ? line3 : "reminder unavailable; retry on the next run"}`;
 }
 function verified(receipt, observed2, assets2, assetsPath3) {
   requirePlainChecks(assets2);
-  const tier2 = receipt.service_tier;
   const rung2 = RUNG.exec(String(receipt.rung)) ?? deferNow4("rung");
   const [, rawProvider = "", mid = "", effort = ""] = rung2;
   const [provider2, chosen] = canonicalPool(assets2, rawProvider);
-  const executed = observed2.executed === void 0 ? null : value2(observed2.executed);
-  if (tier2 !== "default" || value2(observed2.tier).toLowerCase() !== "default")
+  const executed = observed2.executed === void 0 ? null : optionalValue(observed2.executed);
+  const rawTier = optionalValue(observed2.tier);
+  const obsTier = rawTier === null ? null : rawTier.toLowerCase();
+  if (receipt.service_tier !== "default" || obsTier !== null && obsTier !== "default")
     deferNow4("a service tier other than default");
-  const heard = value2(observed2.effort).toLowerCase();
-  const [observedProvider] = canonicalPool(assets2, value2(observed2.provider));
-  if (observedProvider !== provider2 || heard !== effort)
+  const rawEffort = optionalValue(observed2.effort);
+  const obsEffort = rawEffort === null ? null : rawEffort.toLowerCase();
+  const rawObsProvider = optionalValue(observed2.provider);
+  const obsProvider = rawObsProvider === null ? null : canonicalPool(assets2, rawObsProvider)[0];
+  if (obsProvider !== null && obsProvider !== provider2 || obsEffort !== null && obsEffort !== effort)
     deferNow4("provider or effort differs or needs approval");
-  const reported = executed ?? value2(observed2.model);
-  const spoken = { model: reported, executed, requested: observed2.model };
-  const model = approvedModel([provider2, chosen, mid, effort], spoken, assets2, assetsPath3, receipt);
-  return { provider: provider2, model, effort, executed };
+  const rawModel = optionalValue(observed2.model);
+  const spoken = { model: executed ?? rawModel, executed, requested: rawModel };
+  const { canonical: canonical5, reportedModel } = approvedModel(
+    [provider2, chosen, mid, effort],
+    spoken,
+    assets2,
+    assetsPath3,
+    receipt
+  );
+  const reported = {
+    provider: obsProvider,
+    model: reportedModel,
+    effort: obsEffort,
+    service_tier: obsTier
+  };
+  const missing5 = DISPATCH_FIELDS.filter((field4) => reported[field4] === null);
+  const requested = { provider: rawProvider, model: mid, effort };
+  return { provider: provider2, model: canonical5, effort, executed, requested, reported, missing: missing5 };
 }
-var CATALOG, RUNG, WHEN_CHOICES, ALIAS;
+var CATALOG, RUNG, WHEN_CHOICES, DISPATCH_FIELDS, SECRET_REMINDER, PATH_REMINDER, ALIAS;
 var init_verdict_settings = __esm({
   "src/commands-dispatch/verdict-settings.ts"() {
     "use strict";
@@ -12973,6 +13136,12 @@ var init_verdict_settings = __esm({
       risk: ["low", "medium", "high"],
       role: ["implementer", "reviewer", "orchestrator"]
     };
+    DISPATCH_FIELDS = ["provider", "model", "effort", "service_tier"];
+    SECRET_REMINDER = pythonRegex(
+      String.raw`\b(?:(?:token|secret|password)\s*[=:]|(?:gh[pousr]_|github_pat_|sk-|AKIA)\w{8,})`,
+      "i"
+    );
+    PATH_REMINDER = pythonRegex(String.raw`(?:^|[\s='"(])(?:/|~/|[A-Za-z]:\\)`);
     ALIAS = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
   }
 });
@@ -13021,15 +13190,15 @@ var init_clock = __esm({
     ISO = pythonRegex(
       String.raw`^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(Z|[+-][0-9]{2}:[0-9]{2})\Z`
     );
-    pad = (value4, width2 = 2) => String(value4).padStart(width2, "0");
+    pad = (value3, width2 = 2) => String(value3).padStart(width2, "0");
   }
 });
 
 // src/host/thread.ts
 function openThread({ env }) {
   const set2 = (name2) => {
-    const value4 = pyStrip(env[name2] ?? "");
-    return value4 === "" ? void 0 : value4;
+    const value3 = pyStrip(env[name2] ?? "");
+    return value3 === "" ? void 0 : value3;
   };
   const harness = set2("AGENT_ORCHESTRATION_HARNESS") ?? (set2("T3CODE_THREAD_ID") === void 0 ? void 0 : "t3") ?? (set2("CODEX_THREAD_ID") === void 0 ? void 0 : "codex");
   return { harness };
@@ -13061,32 +13230,213 @@ var init_verdict_stamp = __esm({
   }
 });
 
+// src/commands/ledger/host-dir.ts
+import { spawnSync as spawnSync4 } from "node:child_process";
+import { accessSync as accessSync2, constants as constants20, mkdirSync as mkdirSync7, realpathSync as realpathSync15, statSync as statSync16 } from "node:fs";
+import { basename as basename7, dirname as dirname17, isAbsolute as isAbsolute5, join as join27 } from "node:path";
+function hostIdPath(env) {
+  const [xdg, home] = [env.XDG_STATE_HOME ?? "", env.HOME ?? ""];
+  const base = xdg === "" ? home : xdg;
+  if (!isAbsolute5(base) || base.startsWith("//") || base.includes("\0") || base.includes("�") || base.split("/").includes(".."))
+    return deferNow3("host id needs Python");
+  const state = xdg === "" ? join27(base, ".local", "state") : base;
+  return join27(state, "agent-orchestration", "host-id");
+}
+function resolveLedgerDir(dir) {
+  const tail2 = [];
+  for (let cur = dir; ; cur = dirname17(cur)) {
+    if (!isAbsent(cur)) {
+      let base = "";
+      try {
+        base = realpathSync15(cur);
+        if (!statSync16(base).isDirectory()) deferNow3("ledger folder is not a directory");
+      } catch {
+        return deferNow3("ledger folder is missing or unreadable");
+      }
+      if (tail2.length > 0) allow(base, WX);
+      return { realDir: join27(base, ...tail2.reverse()), missing: tail2.length > 0 };
+    }
+    if (dirname17(cur) === cur) return deferNow3("ledger folder is missing");
+    tail2.push(basename7(cur));
+  }
+}
+function ensureDirs(dir, leafMode) {
+  const missing5 = [];
+  for (let cur = dir; isAbsent(cur) && dirname17(cur) !== cur; cur = dirname17(cur)) missing5.push(cur);
+  for (let i = missing5.length - 1; i >= 0; i--) {
+    try {
+      mkdirSync7(missing5[i], i === 0 ? leafMode : 511);
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+  }
+  if (!statSync16(dir).isDirectory()) throw new Error("directory path is not a directory");
+}
+function prepareLedgerDir(real) {
+  const folder = dirname17(real);
+  if (!isAbsent(folder)) return;
+  resolveLedgerDir(folder);
+  markWrite(real);
+  ensureDirs(folder, 511);
+}
+function flockWorks(flock) {
+  const res = spawnSync4(flock, ["-h"], { stdio: "pipe", shell: false, timeout: 5e3 });
+  if (res.error !== void 0) return false;
+  const help = `${res.stdout.toString("utf8")}${res.stderr.toString("utf8")}`;
+  return help.toLowerCase().includes("flock") && help.includes("x") && help.includes("n");
+}
+function checkHostIdCreatable(path) {
+  const flock = canRun(SHELL_PATH) ? FLOCK_PATHS.find(canRun) : void 0;
+  if (flock === void 0 || !flockWorks(flock)) return deferNow3("host id lock needs Python");
+  const { realDir, missing: missing5 } = resolveLedgerDir(dirname17(path));
+  if (!missing5) allow(realDir, RWX);
+  const lock = `${path}.lock`;
+  if (!missing5 && !isAbsent(lock)) {
+    if (!isRegular(lock)) return deferNow3("host id lock needs Python");
+    allow(lock, RW);
+  }
+  return flock;
+}
+function moveHostIdLocked(flock, path, temp) {
+  const args = ["-x", "-n", `${path}.lock`, SHELL_PATH, "-c", MOVE_IF_ABSENT, "sh", path, temp];
+  const end = Date.now() + 3e4;
+  for (; ; ) {
+    const res = spawnSync4(flock, args, { stdio: "pipe", shell: false, timeout: 5e3 });
+    if (res.error !== void 0) return false;
+    if (res.status === 0) return true;
+    if (res.status !== 1 || res.stderr.toString("utf8").trim() !== "") return false;
+    if (Date.now() >= end) return false;
+    Atomics.wait(SLEEPER, 0, 0, 20);
+  }
+}
+var FLOCK_PATHS, SHELL_PATH, MOVE_IF_ABSENT, SLEEPER, RWX, WX, RW, allow, canRun, isRegular;
+var init_host_dir = __esm({
+  "src/commands/ledger/host-dir.ts"() {
+    "use strict";
+    init_wrote();
+    init_result();
+    init_sandbox();
+    FLOCK_PATHS = ["/usr/bin/flock", "/bin/flock"];
+    SHELL_PATH = "/bin/sh";
+    MOVE_IF_ABSENT = '[ -e "$1" ] || [ -L "$1" ] || mv -f -- "$2" "$1" || exit 42';
+    SLEEPER = new Int32Array(new SharedArrayBuffer(4));
+    RWX = constants20.R_OK | constants20.W_OK | constants20.X_OK;
+    WX = constants20.W_OK | constants20.X_OK;
+    RW = constants20.R_OK | constants20.W_OK;
+    allow = (path, mode) => {
+      try {
+        accessSync2(path, mode);
+      } catch (error) {
+        if (error.code !== "ENOENT") deferNow3("ledger path is not writable");
+      }
+    };
+    canRun = (path) => {
+      try {
+        accessSync2(path, constants20.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    isRegular = (path) => {
+      try {
+        return statSync16(path).isFile();
+      } catch {
+        return false;
+      }
+    };
+  }
+});
+
 // src/commands/ledger/store.ts
 import {
-  accessSync as accessSync2,
-  closeSync as closeSync18,
-  constants as constants19,
-  fstatSync as fstatSync15,
+  accessSync as accessSync3,
+  closeSync as closeSync19,
+  constants as constants21,
+  fstatSync as fstatSync16,
   fsyncSync as fsyncSync3,
   lstatSync as lstatSync19,
-  openSync as openSync18,
+  openSync as openSync19,
   readSync as readSync12,
-  realpathSync as realpathSync15,
   renameSync as renameSync5,
-  writeSync as writeSync6
+  unlinkSync as unlinkSync4,
+  writeSync as writeSync7
 } from "node:fs";
-import { basename as basename7, dirname as dirname17, isAbsolute as isAbsolute5, join as join26 } from "node:path";
-function hostId(env) {
-  const forced = env.AO_HOST_ID ?? "";
-  if (forced !== "") return ID.test(forced) ? forced : deferNow3("host id needs Python");
-  const xdg = env.XDG_STATE_HOME ?? "";
-  const home = env.HOME ?? "";
-  const state = xdg === "" ? home === "" ? "" : join26(home, ".local", "state") : xdg;
-  const path = join26(state, "agent-orchestration", "host-id");
-  if (!isAbsolute5(state) || isAbsent(path)) return deferNow3("host id is created by Python");
+import { basename as basename8, dirname as dirname18, join as join28 } from "node:path";
+function readHostValue(path) {
   const text10 = textOf(readBounded2(path, 256), 256);
-  const value4 = text10?.endsWith("\n") === true ? text10.slice(0, -1) : text10;
-  return value4 !== void 0 && ID.test(value4) ? value4 : deferNow3("host id needs Python");
+  const value3 = text10?.endsWith("\n") === true ? text10.slice(0, -1) : text10;
+  return value3 !== void 0 && ID.test(value3) ? value3 : void 0;
+}
+function writeAllBytes(fd, bytes) {
+  for (let at2 = 0; at2 < bytes.length; ) {
+    const done2 = writeSync7(fd, bytes, at2);
+    if (done2 <= 0) throw new Error("write returned no progress");
+    at2 += done2;
+  }
+}
+function writeTempHostId(dir, candidate) {
+  const tag = `${process.pid}-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
+  const temp = join28(dir, `.host-id-${tag}`);
+  const fd = openSync19(
+    temp,
+    constants21.O_WRONLY | constants21.O_CREAT | constants21.O_EXCL | constants21.O_NOFOLLOW,
+    384
+  );
+  try {
+    writeAllBytes(fd, Buffer.from(`${candidate}
+`, "utf8"));
+    fsyncSync3(fd);
+  } finally {
+    release(fd);
+  }
+  return temp;
+}
+function ensureHostIdAt(path) {
+  if (!isAbsent(path)) return readExistingHostId(path);
+  const flock = checkHostIdCreatable(path);
+  const dir = dirname18(path);
+  markWrite(path);
+  ensureDirs(dir, 448);
+  const temp = writeTempHostId(dir, crypto.randomUUID().replaceAll("-", ""));
+  let moved = false;
+  let failure5;
+  try {
+    moved = moveHostIdLocked(flock, path, temp);
+  } catch (error) {
+    failure5 = error;
+  }
+  try {
+    unlinkSync4(temp);
+  } catch (error) {
+    if (error.code !== "ENOENT") failure5 ??= error;
+  }
+  if (failure5 !== void 0 || !moved) throw new AppendFailed("creating the host id failed");
+  return readHostValue(path) ?? (() => {
+    throw new AppendFailed("host id is unavailable after creation");
+  })();
+}
+function prepareHostId(env) {
+  const forced = env.AO_HOST_ID ?? "";
+  if (forced !== "") {
+    if (!ID.test(forced)) return deferNow3("host id needs Python");
+    return { value: forced, ensure: () => forced };
+  }
+  const path = hostIdPath(env);
+  if (!isAbsent(path)) {
+    const value3 = readExistingHostId(path);
+    return { value: value3, ensure: () => value3 };
+  }
+  checkHostIdCreatable(path);
+  return { value: void 0, ensure: () => ensureHostIdAt(path) };
+}
+function hostLine(env, makeLine) {
+  const host2 = prepareHostId(env);
+  if (host2.value !== void 0) return makeLine(host2.value);
+  const marker4 = crypto.randomUUID().replaceAll("-", "");
+  const line3 = makeLine(marker4);
+  const needle = `"host_id":"${marker4}"`;
+  return () => line3.replaceAll(needle, `"host_id":"${host2.ensure()}"`);
 }
 function exists(path) {
   if (isAbsent(path)) return false;
@@ -13094,9 +13444,9 @@ function exists(path) {
   if (found2?.isFile() === false) deferNow3("ledger path is not a regular file");
   return found2 !== void 0;
 }
-function allow(path, mode) {
+function allow2(path, mode) {
   try {
-    accessSync2(path, mode);
+    accessSync3(path, mode);
   } catch (error) {
     if (error.code !== "ENOENT") deferNow3("ledger path is not writable");
   }
@@ -13106,26 +13456,27 @@ function requireSingle(real) {
     deferNow3("split or ordered ledger");
 }
 function ledgerPath(ledger2, rotates = false) {
-  const folder = realpathSync15(dirname17(ledger2));
-  const real = join26(folder, basename7(ledger2));
+  const { realDir: folder, missing: missing5 } = resolveLedgerDir(dirname18(ledger2));
+  const real = join28(folder, basename8(ledger2));
+  if (missing5) return real;
   const found2 = exists(real);
   requireSingle(real);
   if (!rotates && (lstatSync19(real, { throwIfNoEntry: false })?.size ?? 0) >= ROTATE_BYTES)
     deferNow3("ledger needs rotation");
-  if (found2) allow(real, WRITABLE);
+  if (found2) allow2(real, WRITABLE);
   const locked3 = exists(real + LEDGER_LOCK);
-  if (locked3) allow(real + LEDGER_LOCK, WRITABLE);
-  if (!found2 || !locked3) allow(folder, constants19.R_OK | constants19.W_OK | constants19.X_OK);
+  if (locked3) allow2(real + LEDGER_LOCK, WRITABLE);
+  if (!found2 || !locked3) allow2(folder, constants21.R_OK | constants21.W_OK | constants21.X_OK);
   return real;
 }
 function openPlain(path) {
   let fd = -1;
   try {
-    fd = openSync18(path, OPEN, 438);
-    if (fstatSync15(fd).isFile()) return fd;
+    fd = openSync19(path, OPEN, 438);
+    if (fstatSync16(fd).isFile()) return fd;
   } catch {
   }
-  if (fd >= 0) closeSync18(fd);
+  if (fd >= 0) closeSync19(fd);
   return deferNow3("ledger path is not a plain file");
 }
 function withLedgerLock(real, work) {
@@ -13145,11 +13496,11 @@ function withLedgerLock(real, work) {
   }
 }
 function syncDirectory2(folder) {
-  const fd = openSync18(folder, constants19.O_RDONLY | constants19.O_DIRECTORY);
+  const fd = openSync19(folder, constants21.O_RDONLY | constants21.O_DIRECTORY);
   try {
     fsyncSync3(fd);
   } finally {
-    closeSync18(fd);
+    closeSync19(fd);
   }
 }
 function rotate(real, fd) {
@@ -13159,7 +13510,7 @@ function rotate(real, fd) {
   const archive = `${real}.archive-${String(last + 1).padStart(16, "0")}`;
   markWrite(archive);
   renameSync5(real, archive);
-  syncDirectory2(dirname17(real));
+  syncDirectory2(dirname18(real));
   const next = openPlain(real);
   release(fd);
   return next;
@@ -13169,37 +13520,45 @@ function openLedger(real, durable, rotateAt2) {
   let fd = openPlain(real);
   try {
     const limit2 = rotateAt2 ?? ROTATE_BYTES;
-    if (limit2 > 0 && fstatSync15(fd).size >= limit2)
+    if (limit2 > 0 && fstatSync16(fd).size >= limit2)
       fd = rotateAt2 === void 0 ? deferNow3("ledger needs rotation") : rotate(real, fd);
-    if (fstatSync15(fd).size === 0 && durable) syncDirectory2(dirname17(real));
+    if (fstatSync16(fd).size === 0 && durable) syncDirectory2(dirname18(real));
     return fd;
   } catch (error) {
-    closeSync18(fd);
+    closeSync19(fd);
     throw error;
   }
 }
 function writeRow(fd, line3, path) {
-  const size = fstatSync15(fd).size;
+  const size = fstatSync16(fd).size;
   const last = Buffer.alloc(1);
   const broken = size > 0 && readSync12(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10;
   const bytes = Buffer.from((broken ? "\n" : "") + line3);
   markWrite(path);
   try {
-    for (let at2 = 0; at2 < bytes.length; ) {
-      const done2 = writeSync6(fd, bytes, at2);
-      if (done2 <= 0) throw new Error("write returned no progress");
-      at2 += done2;
-    }
+    writeAllBytes(fd, bytes);
   } catch (error) {
     throw new AppendFailed(`writing the row failed: ${error.message}`);
   }
 }
-function appendLine(real, line3, durable, guard2, ready, rotateAt2) {
+function appendLine(real, lineOf2, durable, guard2, ready, rotateAt2) {
+  if (isAbsent(dirname18(real))) {
+    guard2?.();
+    prepareLedgerDir(real);
+  }
   const fd = withLedgerLock(real, () => {
     guard2?.();
     const opened2 = openLedger(real, durable, rotateAt2);
     try {
       ready?.();
+      let line3 = "";
+      if (typeof lineOf2 === "function") {
+        try {
+          line3 = lineOf2();
+        } catch (error) {
+          throw error instanceof AppendFailed ? error : new AppendFailed(`preparing the row failed: ${error.message}`);
+        }
+      } else line3 = lineOf2;
       writeRow(opened2, line3, real);
       return opened2;
     } catch (error) {
@@ -13215,7 +13574,42 @@ function appendLine(real, line3, durable, guard2, ready, rotateAt2) {
     release(fd);
   }
 }
-var ROTATE_BYTES, ID, ARCHIVE2, WRITABLE, OPEN, LEDGER_LOCK, AppendFailed, rolledUp, hasOddArchive, release;
+function appendBestEffort(real, linesOf2, rotateAt2) {
+  let held4;
+  let fd;
+  try {
+    held4 = holdLockDb(real + LEDGER_LOCK);
+    const lines = linesOf2();
+    if (lines.length === 0) return true;
+    if (rotateAt2 <= 0) {
+      fd = openLedger(real, false, 0);
+      writeRow(fd, lines.join(""), real);
+      return true;
+    }
+    for (let at2 = 0; at2 < lines.length; at2++) {
+      fd = openLedger(real, false, rotateAt2);
+      writeRow(fd, lines[at2] ?? "", real);
+      let size = fstatSync16(fd).size;
+      while (size < rotateAt2 && at2 + 1 < lines.length) {
+        const next = lines[++at2] ?? "";
+        writeRow(fd, next, real);
+        size += Buffer.byteLength(next, "utf8");
+      }
+      release(fd);
+      fd = void 0;
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== void 0) release(fd);
+    try {
+      held4?.release();
+    } catch {
+    }
+  }
+}
+var ROTATE_BYTES, ID, ARCHIVE2, WRITABLE, OPEN, LEDGER_LOCK, AppendFailed, readExistingHostId, rolledUp, hasOddArchive, release;
 var init_store2 = __esm({
   "src/commands/ledger/store.ts"() {
     "use strict";
@@ -13225,20 +13619,22 @@ var init_store2 = __esm({
     init_lock_db();
     init_result();
     init_sandbox();
+    init_host_dir();
     init_reader();
     ROTATE_BYTES = 2 * 1024 * 1024;
     ID = pythonRegex(String.raw`^[A-Za-z0-9._-]{1,128}\Z`);
     ARCHIVE2 = pythonRegex(String.raw`^\.archive-[0-9]{16}\Z`);
-    WRITABLE = constants19.R_OK | constants19.W_OK;
-    OPEN = constants19.O_RDWR | constants19.O_APPEND | constants19.O_CREAT | constants19.O_NOFOLLOW | constants19.O_NONBLOCK;
+    WRITABLE = constants21.R_OK | constants21.W_OK;
+    OPEN = constants21.O_RDWR | constants21.O_APPEND | constants21.O_CREAT | constants21.O_NOFOLLOW | constants21.O_NONBLOCK;
     LEDGER_LOCK = ".write.lock.sqlite";
     AppendFailed = class extends Error {
     };
-    rolledUp = (real) => suffixesOf(real).some((suffix2) => suffix2.startsWith(".rollup"));
+    readExistingHostId = (path) => readHostValue(path) ?? deferNow3("host id needs Python");
+    rolledUp = (real) => isAbsent(dirname18(real)) ? false : suffixesOf(real).some((suffix2) => suffix2.startsWith(".rollup"));
     hasOddArchive = (real) => suffixesOf(real).some((suffix2) => suffix2.startsWith(".archive-") && !ARCHIVE2.test(suffix2));
     release = (fd) => {
       try {
-        closeSync18(fd);
+        closeSync19(fd);
       } catch {
       }
     };
@@ -13246,24 +13642,24 @@ var init_store2 = __esm({
 });
 
 // src/commands/ops/usage-store.ts
-import * as fs4 from "node:fs";
-import { basename as basename8, dirname as dirname18, join as join27 } from "node:path";
+import * as fs5 from "node:fs";
+import { basename as basename9, dirname as dirname19, join as join29 } from "node:path";
 function closeQuietly(fd) {
   try {
-    fs4.closeSync(fd);
+    fs5.closeSync(fd);
   } catch {
   }
 }
 function openPlain2(path, flags, mode = 0) {
   let fd;
   try {
-    fd = fs4.openSync(path, flags | O_NOFOLLOW2 | O_NONBLOCK2, mode);
+    fd = fs5.openSync(path, flags | O_NOFOLLOW2 | O_NONBLOCK2, mode);
   } catch (error) {
     return errno(error) === "ENOENT" ? void 0 : deferNow("a ledger path is a link or unreadable");
   }
   let plain6 = false;
   try {
-    plain6 = fs4.fstatSync(fd).isFile();
+    plain6 = fs5.fstatSync(fd).isFile();
   } finally {
     if (!plain6) closeQuietly(fd);
   }
@@ -13276,7 +13672,7 @@ function readPlain(path, max = MAX_BYTES3) {
     const buffer = Buffer.alloc(max + 1);
     let size = 0;
     for (let count6 = 1; count6 > 0 && size <= max; size += count6)
-      count6 = fs4.readSync(fd, buffer, size, max + 1 - size, null);
+      count6 = fs5.readSync(fd, buffer, size, max + 1 - size, null);
     return size > max ? deferNow("a file is too large to read here") : buffer.subarray(0, size);
   } finally {
     closeQuietly(fd);
@@ -13284,7 +13680,7 @@ function readPlain(path, max = MAX_BYTES3) {
 }
 function physical(path) {
   try {
-    return fs4.realpathSync(path);
+    return fs5.realpathSync(path);
   } catch {
     return deferNow("the working directory is unreadable");
   }
@@ -13298,7 +13694,7 @@ function stampOf(flags, ctx) {
 function skillVersion() {
   let text10 = "";
   try {
-    text10 = fs4.readFileSync(skillFile("SKILL.md"), "utf8");
+    text10 = fs5.readFileSync(skillFile("SKILL.md"), "utf8");
   } catch {
     return deferNow("skill version needs Python");
   }
@@ -13313,7 +13709,7 @@ function skillVersion() {
 function requireQuietPlans(dir) {
   let names3 = [];
   try {
-    names3 = fs4.readdirSync(dir);
+    names3 = fs5.readdirSync(dir);
   } catch (error) {
     if (errno(error) !== "ENOENT") deferNow("the plans directory is unreadable");
   }
@@ -13347,13 +13743,21 @@ function scan3(path, key) {
   return { found: lines.some((line3) => isRecorded(line3, key)), fresh: false };
 }
 function resolveLedger(ledger2) {
-  const name2 = basename8(ledger2);
+  const name2 = basename9(ledger2);
   if (name2 === "" || name2 === "." || name2 === "..") return deferNow("ledger name needs Python");
   let folder = "";
+  let missing5 = false;
+  try {
+    const found2 = resolveLedgerDir(dirname19(ledger2));
+    folder = found2.realDir;
+    missing5 = found2.missing;
+  } catch {
+    return deferNow("the ledger directory is missing or unreadable");
+  }
+  if (missing5) return { real: join29(folder, name2), locked: false, missing: true };
   let names3 = [];
   try {
-    folder = fs4.realpathSync(dirname18(ledger2));
-    names3 = fs4.readdirSync(folder);
+    names3 = fs5.readdirSync(folder);
   } catch {
     return deferNow("the ledger directory is missing or unreadable");
   }
@@ -13362,26 +13766,26 @@ function resolveLedger(ledger2) {
   );
   if (names3.some((entry2) => entry2.startsWith(`${name2}.`) && !own3.includes(entry2)))
     return deferNow("split, ordered or rotated ledger");
-  return { real: join27(folder, name2), locked: names3.includes(name2 + LEDGER_LOCK) };
+  return { real: join29(folder, name2), locked: names3.includes(name2 + LEDGER_LOCK), missing: false };
 }
 function writeAll(fd, text10) {
   const bytes = Buffer.from(text10, "utf8");
   for (let done2 = 0; done2 < bytes.length; ) {
-    const count6 = fs4.writeSync(fd, bytes, done2, bytes.length - done2);
+    const count6 = fs5.writeSync(fd, bytes, done2, bytes.length - done2);
     if (count6 <= 0) throw Object.assign(new Error("short write"), { code: "short write" });
     done2 += count6;
   }
 }
-function appendRow(path, line3, fresh2) {
+function appendRow(path, makeLine, fresh2) {
   const fd = openPlain2(path, O_WRONLY2 | O_APPEND | O_CREAT2, 438) ?? deferNow("directory vanished");
   try {
     markWrite(path);
-    writeAll(fd, line3);
-    fs4.fsyncSync(fd);
+    writeAll(fd, makeLine());
+    fs5.fsyncSync(fd);
     if (fresh2) {
-      const folder = fs4.openSync(dirname18(path), O_RDONLY2 | O_DIRECTORY);
+      const folder = fs5.openSync(dirname19(path), O_RDONLY2 | O_DIRECTORY);
       try {
-        fs4.fsyncSync(folder);
+        fs5.fsyncSync(folder);
       } finally {
         closeQuietly(folder);
       }
@@ -13393,17 +13797,22 @@ function appendRow(path, line3, fresh2) {
   }
 }
 function appendUsage(ledger2, env, key, makeLine) {
-  const { real } = resolveLedger(ledger2);
-  const host2 = hostId(env);
-  const line3 = makeLine(host2);
-  if (scan3(real, key) === void 0 && !resolveLedger(ledger2).locked) deferNow(PARTIAL);
-  const writable = openPlain2(real, O_WRONLY2 | O_APPEND);
-  if (writable !== void 0) closeQuietly(writable);
+  const { real, missing: missing5 } = resolveLedger(ledger2);
+  const prepared = hostLine(env, makeLine);
+  if (!missing5 && scan3(real, key) === void 0 && !resolveLedger(ledger2).locked) deferNow(PARTIAL);
+  if (!missing5) {
+    const writable = openPlain2(real, O_WRONLY2 | O_APPEND);
+    if (writable !== void 0) closeQuietly(writable);
+  }
+  if (missing5) prepareLedgerDir(real);
   return withLedgerLock(real, () => {
     resolveLedger(real);
     const seen = scan3(real, key) ?? deferNow(PARTIAL);
-    if (seen.found) return false;
-    appendRow(real, line3, seen.fresh);
+    if (seen.found) {
+      prepareHostId(env).ensure();
+      return false;
+    }
+    appendRow(real, typeof prepared === "string" ? () => prepared : prepared, seen.fresh);
     return true;
   });
 }
@@ -13435,15 +13844,25 @@ function batch(path, rows, host2, limit2) {
   return { added, fresh: bytes.length === 0 };
 }
 function appendBulk(ledger2, env, rows, limit2) {
-  const { real } = resolveLedger(ledger2);
-  const host2 = hostId(env);
-  batch(real, rows, host2, limit2);
-  const writable = openPlain2(real, O_WRONLY2 | O_APPEND);
-  if (writable !== void 0) closeQuietly(writable);
+  const { real, missing: missing5 } = resolveLedger(ledger2);
+  const host2 = prepareHostId(env);
+  const marker4 = host2.value ?? crypto.randomUUID().replaceAll("-", "");
+  batch(real, rows, marker4, limit2);
+  if (!missing5) {
+    const writable = openPlain2(real, O_WRONLY2 | O_APPEND);
+    if (writable !== void 0) closeQuietly(writable);
+  }
+  if (missing5) prepareLedgerDir(real);
   return withLedgerLock(real, () => {
     resolveLedger(real);
-    const { added, fresh: fresh2 } = batch(real, rows, host2, limit2);
-    if (added.length > 0) appendRow(real, added.join(""), fresh2);
+    const { added, fresh: fresh2 } = batch(real, rows, marker4, limit2);
+    if (added.length > 0)
+      appendRow(
+        real,
+        () => host2.value !== void 0 ? added.join("") : added.join("").replaceAll(`"host_id":"${marker4}"`, `"host_id":"${host2.ensure()}"`),
+        fresh2
+      );
+    else if (host2.value === void 0) host2.ensure();
     return added.length;
   });
 }
@@ -13458,7 +13877,7 @@ var init_usage_store = __esm({
     init_io();
     init_types();
     init_files2();
-    ({ O_APPEND, O_CREAT: O_CREAT2, O_DIRECTORY, O_NOFOLLOW: O_NOFOLLOW2, O_NONBLOCK: O_NONBLOCK2, O_RDONLY: O_RDONLY2, O_WRONLY: O_WRONLY2 } = fs4.constants);
+    ({ O_APPEND, O_CREAT: O_CREAT2, O_DIRECTORY, O_NOFOLLOW: O_NOFOLLOW2, O_NONBLOCK: O_NONBLOCK2, O_RDONLY: O_RDONLY2, O_WRONLY: O_WRONLY2 } = fs5.constants);
     MAX_BYTES3 = 1 << 20;
     MAX_LINES = 5e3;
     PARTIAL = "the ledger ends in a partial row";
@@ -13472,7 +13891,7 @@ var init_usage_store = __esm({
 });
 
 // src/commands/ledger/gate-state.ts
-import { readFileSync as readFileSync21, statSync as statSync15 } from "node:fs";
+import { readFileSync as readFileSync22, statSync as statSync17 } from "node:fs";
 function parsedLine(row, seal) {
   const event = new Map(row);
   event.set("host_id", seal.host).set("idempotency_key", seal.key);
@@ -13494,10 +13913,10 @@ var init_gate_state = __esm({
 });
 
 // src/commands/plans/state-prefixes.ts
-function validPrefixes(value4) {
-  if (!(value4 instanceof Map)) return void 0;
+function validPrefixes(value3) {
+  if (!(value3 instanceof Map)) return void 0;
   const merged = { ...defaultStatePrefixes };
-  for (const [kind, words3] of value4) {
+  for (const [kind, words3] of value3) {
     if (typeof kind !== "string" || !Object.hasOwn(defaultStatePrefixes, kind)) return void 0;
     if (!Array.isArray(words3) || words3.length === 0) return void 0;
     const list5 = words3.filter((word4) => typeof word4 === "string" && word4 !== "");
@@ -13520,7 +13939,7 @@ var init_state_prefixes = __esm({
 });
 
 // src/host/assets.ts
-import { lstatSync as lstatSync20, readFileSync as readFileSync22 } from "node:fs";
+import { lstatSync as lstatSync20, readFileSync as readFileSync23 } from "node:fs";
 import { resolve as resolve16 } from "node:path";
 function baseName(raw2) {
   const parts = strip(interpreted(raw2)).split(SEPARATORS).filter((part) => part !== "");
@@ -13529,11 +13948,11 @@ function baseName(raw2) {
     return deferNow3("repository name os.path.normpath would rewrite");
   return last;
 }
-function repoAliases3(value4) {
+function repoAliases3(value3) {
   const direct = /* @__PURE__ */ new Map();
-  if (value4 === void 0 || value4 === null) return direct;
-  if (!(value4 instanceof Map)) return deferNow3("repo_aliases is not a mapping");
-  for (const [old, next] of value4) {
+  if (value3 === void 0 || value3 === null) return direct;
+  if (!(value3 instanceof Map)) return deferNow3("repo_aliases is not a mapping");
+  for (const [old, next] of value3) {
     if (typeof old !== "string" || typeof next !== "string" || strip(old) === "")
       return deferNow3("invalid repo alias");
     const [from, to] = [baseName(old), baseName(next)];
@@ -13553,10 +13972,10 @@ function repoAliases3(value4) {
   }
   return closed;
 }
-function poolsOf(value4) {
-  if (value4 === void 0 || value4 === null) return [];
-  if (!Array.isArray(value4)) return deferNow3("providers is not a list");
-  const pools3 = value4.map((pool2) => {
+function poolsOf(value3) {
+  if (value3 === void 0 || value3 === null) return [];
+  if (!Array.isArray(value3)) return deferNow3("providers is not a list");
+  const pools3 = value3.map((pool2) => {
     const id = pool2 instanceof Map ? pool2.get("id") : void 0;
     if (!(pool2 instanceof Map) || typeof id !== "string" || id === "")
       return deferNow3("a provider without an ID");
@@ -13610,7 +14029,7 @@ function openAssets(input) {
   const path = resolve16(input.cwd, input.assetsPath);
   const info = lstatSync20(path);
   if (!info.isFile() || info.size > MAX_BYTES4) deferNow3("assets file is a link or special file");
-  const loaded = parseAssets(assetsText(readFileSync22(path)), path, plainNode);
+  const loaded = parseAssets(assetsText(readFileSync23(path)), path, plainNode);
   if (!loaded.ok) return deferNow3("assets are not a mapping");
   const { assets: assets2 } = loaded;
   if (![...assets2.keys()].every((key) => SECTIONS.has(key)))
@@ -13658,11 +14077,11 @@ var init_assets2 = __esm({
 });
 
 // src/commands/ledger/log-assets.ts
-import { dirname as dirname19, resolve as resolve17 } from "node:path";
+import { resolve as resolve17 } from "node:path";
 function checkStorage(assets2) {
   for (const [key, allowed] of FIXED) {
-    const value4 = preference(assets2, `ledger.${key}`);
-    if (value4 !== void 0 && !allowed.includes(value4)) deferNow3(`ledger.${key} needs Python`);
+    const value3 = preference(assets2, `ledger.${key}`);
+    if (value3 !== void 0 && !allowed.includes(value3)) deferNow3(`ledger.${key} needs Python`);
   }
 }
 function checkLedger(assets2, reader) {
@@ -13672,8 +14091,8 @@ function checkLedger(assets2, reader) {
     deferNow3("repo aliases need Python");
 }
 function rotateAt(assets2) {
-  const value4 = preference(assets2, "ledger.rotate_bytes") ?? ROTATE_BYTES;
-  return typeof value4 === "number" && Number.isInteger(value4) && value4 >= 0 && value4 <= MAX_CAP ? value4 : deferNow3("ledger.rotate_bytes needs Python");
+  const value3 = preference(assets2, "ledger.rotate_bytes") ?? ROTATE_BYTES;
+  return typeof value3 === "number" && Number.isInteger(value3) && value3 >= 0 && value3 <= MAX_CAP ? value3 : deferNow3("ledger.rotate_bytes needs Python");
 }
 function checkOverlays(assets2) {
   if (!assets2.has("harnesses")) return;
@@ -13717,7 +14136,6 @@ function namedLedger(given2, cwd) {
   if (given2.startsWith("~") || given2.startsWith("//") || given2.endsWith("/") || parts.includes(".."))
     deferNow3("ledger path needs Python");
   const path = resolve17(cwd, given2);
-  if (isAbsent(dirname19(path))) deferNow3("ledger folder is missing");
   return path;
 }
 function logAssets(cwd, given2, env, reader = false) {
@@ -13749,9 +14167,9 @@ function providerInstance({ assets: assets2, pool: pool2 }, provider2) {
   return id !== provider2 || capped9 ? id : void 0;
 }
 function frictionDefault(assets2, key, choices) {
-  const value4 = preference(assets2, `ledger.friction_default_${key}`);
-  if (value4 === void 0) return key === "category" ? "unknown" : "P3";
-  return typeof value4 === "string" && choices.includes(value4) ? value4 : deferNow3("friction default needs Python");
+  const value3 = preference(assets2, `ledger.friction_default_${key}`);
+  if (value3 === void 0) return key === "category" ? "unknown" : "P3";
+  return typeof value3 === "string" && choices.includes(value3) ? value3 : deferNow3("friction default needs Python");
 }
 var MAX_BYTES5, MAX_CAP, PRINTABLE3, FLOAT, ODD_ROTATE, FIXED, oddStorageText, STORAGE_KEYS, pools, named3, ownPool;
 var init_log_assets = __esm({
@@ -13790,7 +14208,7 @@ var init_log_assets = __esm({
         return pool2 instanceof Map && typeof id === "string" && id !== "" ? [[id, pool2]] : [];
       });
     };
-    named3 = (value4) => value4 !== void 0 && !(value4 instanceof Map && value4.size === 0);
+    named3 = (value3) => value3 !== void 0 && !(value3 instanceof Map && value3.size === 0);
     ownPool = (assets2, provider2) => pools(assets2).find(([id]) => id.toLowerCase() === provider2.toLowerCase())?.[0] ?? provider2;
   }
 });
@@ -13849,8 +14267,8 @@ var init_review_storage = __esm({
 // src/commands/review/review-append.ts
 import { randomUUID as randomUUID3 } from "node:crypto";
 import { lstatSync as lstatSync21 } from "node:fs";
-function asciiString(value4) {
-  const text10 = JSON.stringify(value4);
+function asciiString(value3) {
+  const text10 = JSON.stringify(value3);
   let out = "";
   for (let index2 = 0; index2 < text10.length; index2++) {
     const code = text10.charCodeAt(index2);
@@ -13858,18 +14276,18 @@ function asciiString(value4) {
   }
   return out;
 }
-function dumps2(value4) {
-  if (typeof value4 === "string") return asciiString(value4);
-  if (value4 === null || typeof value4 === "boolean") return JSON.stringify(value4);
-  if (typeof value4 === "number") {
-    if (!Number.isSafeInteger(value4) || Object.is(value4, -0))
+function dumps2(value3) {
+  if (typeof value3 === "string") return asciiString(value3);
+  if (value3 === null || typeof value3 === "boolean") return JSON.stringify(value3);
+  if (typeof value3 === "number") {
+    if (!Number.isSafeInteger(value3) || Object.is(value3, -0))
       throw new Defer("a review row holds a float or an integer past 2**53");
-    return String(value4);
+    return String(value3);
   }
-  if (Array.isArray(value4)) return `[${value4.map((item) => dumps2(item)).join(",")}]`;
-  if (!isMap2(value4) || Object.getPrototypeOf(value4) !== Object.prototype)
+  if (Array.isArray(value3)) return `[${value3.map((item) => dumps2(item)).join(",")}]`;
+  if (!isMap2(value3) || Object.getPrototypeOf(value3) !== Object.prototype)
     throw new Defer("a review row holds a value JSON cannot carry");
-  const parts = Object.entries(value4).map(([key, item]) => {
+  const parts = Object.entries(value3).map(([key, item]) => {
     if (indexKey(key)) throw new Defer("a review row holds an integer-like key");
     if (item === void 0) throw new Defer("a review row holds an undefined field");
     return `${asciiString(key)}:${dumps2(item)}`;
@@ -13904,24 +14322,26 @@ function reviewWriter(path, assets2, env) {
     try {
       const rotateAt2 = rotation();
       if (!VERSION2.test(env.skillVersion)) throw new Defer("the skill version needs Python");
-      hostId(env.env);
+      prepareHostId(env.env);
       unlocked(ledgerPath(path, true), rotateAt2);
     } catch (error) {
       if (!missing2(error)) throw deferral(error);
     }
   };
-  const write4 = (row, admit2, ready, companion) => {
+  const write3 = (row, admit2, ready, companion) => {
     const store = { begun: false };
     try {
       const rotateAt2 = rotation();
       const real = ledgerPath(path, true);
-      const host2 = hostId(env.env);
-      const sealed2 = (event) => {
+      const sealed = (id, event) => {
         const key = env.key?.() ?? randomUUID3().replaceAll("-", "");
-        const seal = { host: host2, key, version: env.skillVersion };
+        const seal = { host: id, key, version: env.skillVersion };
         return event instanceof Map ? parsedLine(event, seal) : reviewLine(event, seal);
       };
-      const line3 = sealed2(row) + (companion === void 0 ? "" : sealed2(companion));
+      const line3 = hostLine(
+        env.env,
+        (id) => sealed(id, row) + (companion === void 0 ? "" : sealed(id, companion))
+      );
       unlocked(real, rotateAt2);
       const admitted = () => {
         const held4 = admit2();
@@ -13943,7 +14363,7 @@ function reviewWriter(path, assets2, env) {
       throw deferral(error);
     }
   };
-  return Object.assign(write4, { check: check3 });
+  return Object.assign(write3, { check: check3 });
 }
 var VERSION2, Held, deferral, missing2;
 var init_review_append = __esm({
@@ -13981,37 +14401,39 @@ var init_reviews_lock = __esm({
 });
 
 // src/commands-dispatch/verdict-write.ts
-import { readFileSync as readFileSync23, realpathSync as realpathSync17 } from "node:fs";
+import { readFileSync as readFileSync24, realpathSync as realpathSync17 } from "node:fs";
 function record2(plan, accepted, env) {
   const { ledger: ledger2, assets: assets2, assetsPath: assetsPath3, row } = accepted;
-  const text10 = readFileSync23(assetsPath3, "utf8");
+  const text10 = readFileSync24(assetsPath3, "utf8");
   const options = { env: env.env ?? {}, skillVersion: skillVersion() };
   const advice = plan.shadowed ? [`advisory: ${plan.subject.ref} (cap) current=distinct shadow=unresolved`] : [];
   if (plan.run === "") {
     const turn = action2("pass the worker turn ID in --observed or with --worker-run");
     return handled4(1, [...advice, turn]);
   }
-  const write4 = reviewWriter(ledger2, { map: assets2, text: text10 }, options);
-  write4.check();
+  const write3 = reviewWriter(ledger2, { map: assets2, text: text10 }, options);
+  write3.check();
   const [bound, checked] = [boundRow(plan), checkRow(plan)];
   const select = { events: ["select"] };
   const admit2 = () => void requireFreshPull(ledger2, row.run_id, plan.subject, void 0, select);
   try {
     const real = realpathSync17.native(ledger2);
     underReviewsLock(real, void 0, () => {
-      const { slot, subject, budget, now, role } = plan;
+      const { slot, subject, budget, now, role, bound: prior } = plan;
       if (role === "implementer") {
-        requireFreshPull(ledger2, row.run_id, subject, budget);
+        requireFreshPull(ledger2, row.run_id, subject, budget, {}, prior);
         underRetroLock(real, () => {
           checkRetro(ledger2, subject.repo, subject.ref, assets2);
-          write4(bound, admit2, void 0, void 0);
+          if (prior === void 0) write3(bound, admit2, void 0, void 0);
           return true;
         });
+      } else if (prior !== void 0) {
+        requireFreshPull(ledger2, row.run_id, subject, budget, {}, prior);
       } else {
         let claim3;
         if (slot === void 0) requireFreshPull(ledger2, row.run_id, subject, budget);
         else claim3 = claimSlot(ledger2, row.run_id, subject, budget, slot, now).claim;
-        write4(bound, admit2, void 0, claim3);
+        write3(bound, admit2, void 0, claim3);
       }
       return true;
     });
@@ -14019,13 +14441,25 @@ function record2(plan, accepted, env) {
     if (!(error instanceof AppendFailed)) throw error;
     return handled4(1, [action2("restore ledger access and rerun dispatch-check")]);
   }
+  const { missing: missing5 } = plan.settings;
+  const isOk = missing5.length === 0;
+  const status5 = isOk ? "dispatch-check: ok" : `dispatch-check: unverified (${missing5.join(", ")})`;
   try {
-    write4(checked, () => void 0);
+    write3(checked, () => void 0);
   } catch {
     const retry3 = action2("restore ledger access and rerun the same check");
-    return handled4(1, [...advice, "dispatch-check: ok", retry3]);
+    return handled4(1, [...advice, status5, retry3]);
   }
-  return handled4(0, [...advice, "dispatch-check: ok", action2("none; dispatch verified")]);
+  if (!isOk) {
+    const extra = plan.advisory === void 0 ? [] : [plan.advisory];
+    return handled4(0, [
+      ...advice,
+      status5,
+      ...extra,
+      action2("record the unverified settings in the report")
+    ]);
+  }
+  return handled4(0, [...advice, status5, action2("none; dispatch verified")]);
 }
 var init_verdict_write = __esm({
   "src/commands-dispatch/verdict-write.ts"() {
@@ -14061,10 +14495,21 @@ function decide(args, accepted, env) {
   if (checked.subject.ref.length > 160) deferNow4("an advisory would shorten the ref");
   requireNoHold(ledger2, checked.subject);
   const { now, harness } = stampAndHarness(args, vars, env.cwd, assetsPath3);
-  const shadowed2 = shadowOf(ledger2, row.run_id, checked.subject, budget, slot, now);
+  const shadowed2 = shadowOf(ledger2, row.run_id, checked.subject, budget, slot, now, checked.bound);
+  if (checked.bound !== void 0 && shadowed2) deferNow4("receipt shadow needs Python");
   if (checked.role === "implementer")
     checkRetro(ledger2, checked.subject.repo, checked.subject.ref, assets2);
-  return { ...checked, now, settings: settings3, harness, budget, shadowed: shadowed2, slot };
+  const advisory2 = harness === "t3" && settings3.missing.length > 0 ? observationAdvisory(settings3, checked.run) : void 0;
+  return {
+    ...checked,
+    now,
+    settings: settings3,
+    harness,
+    budget,
+    shadowed: shadowed2,
+    slot,
+    ...advisory2 === void 0 ? {} : { advisory: advisory2 }
+  };
 }
 function runVerdict(args, accepted, env) {
   try {
@@ -14089,15 +14534,15 @@ var init_verdict = __esm({
 
 // src/commands-dispatch/dispatch-check.ts
 import { lstatSync as lstatSync22 } from "node:fs";
-import { dirname as dirname20, join as join28, resolve as resolve18 } from "node:path";
+import { dirname as dirname20, join as join30, resolve as resolve18 } from "node:path";
 function pristine(env) {
   const beside = dirname20(resolve18(env.cwd, env.assetsPath));
   return [
     env.assetsPath,
-    join28(beside, "ledger.jsonl"),
-    join28(beside, "plans"),
-    join28(env.repoRoot, ".agents", "orchestration.md"),
-    join28(env.repoRoot, "AGENTS.md")
+    join30(beside, "ledger.jsonl"),
+    join30(beside, "plans"),
+    join30(env.repoRoot, ".agents", "orchestration.md"),
+    join30(env.repoRoot, "AGENTS.md")
   ].every((path) => missing3(resolve18(env.cwd, path)));
 }
 function expectedRefusal(expected, env) {
@@ -14113,6 +14558,17 @@ function expectedRefusal(expected, env) {
   const tier2 = comma < 0 || comma === expected.length - 1 ? "default" : expected.slice(comma + 1);
   return isProviderModelEffort(selection) && serviceTiers.includes(tier2) ? void 0 : expectedProblem;
 }
+function earlyArgDefers(args, ref) {
+  if (args.flags.has("--observed") || args.flags.has("--resumed")) deferNow4("observed or resumed");
+  if (pyStrip2(ref) === "" || !isPrintable2(ref)) return;
+  for (const name2 of observation) {
+    const raw2 = flagValue3(args, name2);
+    if (raw2 !== void 0 && (!isAscii3(raw2) || !isPrintable2(raw2))) deferNow4("observed value");
+  }
+  const tier2 = flagValue3(args, "--service-tier");
+  if (tier2 !== void 0 && !["", "default", "unknown", "unverified"].includes(pyStrip2(tier2).toLowerCase()))
+    deferNow4("a service tier other than default");
+}
 function selectionRefusal(args, env) {
   const ref = flagValue3(args, "--ref");
   const selection = flagValue3(args, "--selection");
@@ -14122,6 +14578,7 @@ function selectionRefusal(args, env) {
   if (observation.some((name2) => flagValue3(args, name2) === "")) deferNow4("empty value");
   const role = flagValue3(args, "--role");
   if (role !== void 0 && !roles2.includes(role)) deferNow4("argparse choice");
+  earlyArgDefers(args, ref);
   const input = {
     ref,
     selection,
@@ -14133,7 +14590,8 @@ function selectionRefusal(args, env) {
   let found2;
   try {
     found2 = readReceipt(input, checkout, prepared);
-  } catch {
+  } catch (error) {
+    if (isDeferral(error)) throw error;
     return deferNow4("receipt state needs Python");
   }
   if (typeof found2 === "string") return handled4(1, [action2(found2)]);
@@ -14204,16 +14662,16 @@ var init_dispatch_check = __esm({
 });
 
 // src/commands-dispatch/launch.ts
-import { readFileSync as readFileSync24 } from "node:fs";
+import { readFileSync as readFileSync25 } from "node:fs";
 import { resolve as resolve19 } from "node:path";
-function checkBriefFile(file2, role, spec2, env) {
+function checkBriefFile(file2, role, spec3, env) {
   if (file2 === "" || file2.startsWith("~") || file2.includes("\0")) deferNow4("path needs Python");
-  if (spec2 !== void 0) {
+  if (spec3 !== void 0) {
     return handled4(1, [action2("run launch --check-brief FILE [--brief-role ROLE] by itself")]);
   }
   let bytes;
   try {
-    bytes = readFileSync24(resolve19(env.cwd, file2));
+    bytes = readFileSync25(resolve19(env.cwd, file2));
   } catch {
     return handled4(1, [action2("restore read access to the brief and rerun launch --check-brief")]);
   }
@@ -14252,7 +14710,7 @@ function runLaunch(argv, env) {
     const role = flagValue3(args, "--brief-role");
     const printing = args.flags.has("--print-brief");
     const first = args.positionals[0];
-    const spec2 = first === void 0 || first === "" ? void 0 : first;
+    const spec3 = first === void 0 || first === "" ? void 0 : first;
     if (args.positionals.length > 1 || printing && check3 !== void 0)
       deferNow4("argparse decides");
     if (role !== void 0 && !roles3.includes(role)) deferNow4("role choice");
@@ -14260,10 +14718,10 @@ function runLaunch(argv, env) {
     if (used2.some((name2) => args.flags.get(name2) === "")) deferNow4("empty execution flag");
     if (check3 !== void 0) {
       if (used2.length > 0) deferNow4("execution flags beside --check-brief");
-      return checkBriefFile(check3, role, spec2, env);
+      return checkBriefFile(check3, role, spec3, env);
     }
     const say = (text10) => printing ? handled4(1, [], [action2(text10)]) : handled4(1, [action2(text10)]);
-    if (spec2 === void 0) return say(missingSpec);
+    if (spec3 === void 0) return say(missingSpec);
     if (printing && used2.length > 0) {
       return say("use --print-brief without --out, --run-id, or Codex execution options");
     }
@@ -14326,7 +14784,7 @@ function providerConfig(rows, provider2) {
 function exposedModels(catalog, assets2, available) {
   checkView(assets2);
   if (available === void 0) return void 0;
-  const resolve69 = resolver(catalog);
+  const resolve70 = resolver(catalog);
   const models = [];
   let rows;
   for (const pair of available) {
@@ -14335,8 +14793,8 @@ function exposedModels(catalog, assets2, available) {
     const colon = pair.indexOf(":");
     const provider2 = colon < 0 ? pair : pair.slice(0, colon);
     const mid = colon < 0 ? "" : pair.slice(colon + 1);
-    const [model] = resolve69(mid, true, true);
-    const suffixOnly = model !== void 0 && resolve69(mid, false, true)[0] === void 0;
+    const [model] = resolve70(mid, true, true);
+    const suffixOnly = model !== void 0 && resolve70(mid, false, true)[0] === void 0;
     if (model !== void 0 && !(suffixOnly && providerConfig(rows, provider2) === void 0))
       models.push(model);
   }
@@ -14357,20 +14815,20 @@ function tierFloors(assets2) {
   const own3 = preference(assets2, "tier_floors");
   if (own3 === void 0 || own3 === null || own3 === false || own3 === 0 || own3 === "") return floors;
   if (!(own3 instanceof Map)) throw new Defer("reviewer selection: tier_floors is not a mapping");
-  for (const [tier2, value4] of own3) floors.set(tier2, value4);
+  for (const [tier2, value3] of own3) floors.set(tier2, value3);
   return floors;
 }
 function emergencyEfforts(catalog) {
-  const value4 = catalog.has("emergency_efforts") ? catalog.get("emergency_efforts") : ["max", "ultra"];
+  const value3 = catalog.has("emergency_efforts") ? catalog.get("emergency_efforts") : ["max", "ultra"];
   const out = /* @__PURE__ */ new Set();
-  if (value4 instanceof Map) for (const key of value4.keys()) out.add(key);
-  else if (Array.isArray(value4))
-    for (const item of value4) {
+  if (value3 instanceof Map) for (const key of value3.keys()) out.add(key);
+  else if (Array.isArray(value3))
+    for (const item of value3) {
       if (item !== null && typeof item !== "string")
         throw new Defer("reviewer selection: emergency_efforts has a scalar to compare");
       out.add(item);
     }
-  else if (typeof value4 === "string") for (const char of value4) out.add(char);
+  else if (typeof value3 === "string") for (const char of value3) out.add(char);
   else throw new Defer("reviewer selection: emergency_efforts is not a list");
   return out;
 }
@@ -14397,10 +14855,10 @@ function ratedScores(model, blocked2) {
   if (!truthy(raw2)) return [];
   if (!(raw2 instanceof Map)) throw new Defer("reviewer selection: scores is not a mapping");
   const scores2 = [];
-  for (const [effort, value4] of raw2) {
-    if (typeof value4 === "string" && !isAscii(value4))
+  for (const [effort, value3] of raw2) {
+    if (typeof value3 === "string" && !isAscii(value3))
       throw new Defer("reviewer selection: a score has non-ASCII text Python may read as a number");
-    if (typeof value4 === "number" && !blocked2.has(effort)) scores2.push(value4);
+    if (typeof value3 === "number" && !blocked2.has(effort)) scores2.push(value3);
   }
   return scores2;
 }
@@ -14408,16 +14866,16 @@ function hasEffort(model, floor2, blocked2) {
   const scores2 = ratedScores(model, blocked2);
   return floor2 === 0 ? scores2.length > 0 : scores2.some((score) => score >= floor2);
 }
-function offered(pool2, mid, model, resolve69) {
+function offered(pool2, mid, model, resolve70) {
   if (pool2.has("model_efforts")) {
     if (!(pool2.get("model_efforts") instanceof Map)) return null;
-    const entry2 = effortsEntry(pool2, mid, model, resolve69);
+    const entry2 = effortsEntry(pool2, mid, model, resolve70);
     if (entry2 !== void 0) return entry2.offered ?? null;
   }
   return pool2.has("efforts") ? pool2.get("efforts") ?? null : void 0;
 }
-function instanceBlocked(pool2, emergency, mid, model, resolve69) {
-  const efforts5 = offered(pool2, mid, model, resolve69);
+function instanceBlocked(pool2, emergency, mid, model, resolve70) {
+  const efforts5 = offered(pool2, mid, model, resolve70);
   if (efforts5 === void 0) return new Set(emergency);
   const allowed = /* @__PURE__ */ new Set();
   let readable = true;
@@ -14497,10 +14955,10 @@ function hasDigit(text10) {
   for (let at2 = 0; at2 < text10.length; at2++) if (digits(text10, at2, 1)) return true;
   return false;
 }
-function parseTime(value4, now) {
-  if (value4 === void 0 || value4 === null) return void 0;
-  if (typeof value4 !== "string") return defer3("a timestamp is not text");
-  let text10 = strip(value4);
+function parseTime(value3, now) {
+  if (value3 === void 0 || value3 === null) return void 0;
+  if (typeof value3 !== "string") return defer3("a timestamp is not text");
+  let text10 = strip(value3);
   if (!isAscii(text10)) return defer3("a timestamp has non-ASCII text");
   if (text10.endsWith("Z")) text10 = `${text10.slice(0, -1)}+00:00`;
   if (!dateShape(text10))
@@ -14559,7 +15017,7 @@ function modelLock(group3, mid, model, now) {
   if (!(locks2 instanceof Map)) return void 0;
   const keys2 = modelKeys(mid, model);
   const matches5 = [];
-  for (const [key, value4] of locks2) if (keys2.has(norm(key))) matches5.push(parseTime(value4, now));
+  for (const [key, value3] of locks2) if (keys2.has(norm(key))) matches5.push(parseTime(value3, now));
   if (matches5.length === 0) return void 0;
   let until2;
   for (const at2 of matches5) if (at2 !== void 0 && (until2 === void 0 || at2 > until2)) until2 = at2;
@@ -14599,9 +15057,9 @@ var init_offers = __esm({
 
 // src/reviewer-selection/family.ts
 function family(model) {
-  const value4 = model?.get("family");
-  if (typeof value4 !== "string") return void 0;
-  const folded = casefold2(strip(value4));
+  const value3 = model?.get("family");
+  if (typeof value3 !== "string") return void 0;
+  const folded = casefold2(strip(value3));
   return folded === "" ? void 0 : folded;
 }
 function families(models) {
@@ -14644,71 +15102,71 @@ var init_entry4 = __esm({
 });
 
 // src/commands-routing/argv.ts
-function usageError(spec2, message) {
-  return finish2(handled5(2, [], `${spec2.usage}
-orch.py ${spec2.command}: error: ${message}
+function usageError(spec3, message) {
+  return finish2(handled5(2, [], `${spec3.usage}
+orch.py ${spec3.command}: error: ${message}
 `));
 }
-function mayHint(value4, choices) {
+function mayHint(value3, choices) {
   return choices.some((choice) => {
     const left = choice.split("");
     let shared = 0;
-    for (const letter of value4) {
+    for (const letter of value3) {
       const at2 = left.indexOf(letter);
       if (at2 < 0) continue;
       left.splice(at2, 1);
       shared += 1;
     }
-    return 20 * shared >= 6 * (value4.length + choice.length);
+    return 20 * shared >= 6 * (value3.length + choice.length);
   });
 }
-function checkedValue(spec2, name2, value4) {
-  const choices = spec2.valued[name2] ?? null;
+function checkedValue(spec3, name2, value3) {
+  const choices = spec3.valued[name2] ?? null;
   const integer3 = choices === "coordination" || choices === "digits";
-  if (integer3 && (!digits2.test(value4) || value4.length > 4300)) deferNow5("integer text");
+  if (integer3 && (!digits2.test(value3) || value3.length > 4300)) deferNow5("integer text");
   if (choices === "coordination") {
-    const shown7 = BigInt(value4).toString();
+    const shown7 = BigInt(value3).toString();
     if (!["0", "1", "2"].includes(shown7))
-      usageError(spec2, `argument ${name2}: invalid choice: ${shown7}; valid values: 0|1|2`);
+      usageError(spec3, `argument ${name2}: invalid choice: ${shown7}; valid values: 0|1|2`);
     return shown7;
   }
-  if (Array.isArray(choices) && !choices.includes(value4)) {
-    if (!plainWord.test(value4) || mayHint(value4, choices)) deferNow5("invalid choice");
+  if (Array.isArray(choices) && !choices.includes(value3)) {
+    if (!plainWord.test(value3) || mayHint(value3, choices)) deferNow5("invalid choice");
     usageError(
-      spec2,
-      `argument ${name2}: invalid choice: '${value4}'; valid values: ${choices.join("|")}`
+      spec3,
+      `argument ${name2}: invalid choice: '${value3}'; valid values: ${choices.join("|")}`
     );
   }
-  return value4;
+  return value3;
 }
-function parseFlags(spec2, argv) {
+function parseFlags(spec3, argv) {
   const urls = argv.filter((token) => token.includes("://"));
-  if (urls.some((token) => spec2.command !== "select" || !bareUrl.test(token) || urlPart.test(token)))
+  if (urls.some((token) => spec3.command !== "select" || !bareUrl.test(token) || urlPart.test(token)))
     deferNow5("a URL can draw an advisory");
   const found2 = /* @__PURE__ */ new Map();
   for (let at2 = 0; at2 < argv.length; at2++) {
     const token = argv[at2] ?? "";
     const cut = token.indexOf("=");
     const name2 = cut < 0 ? token : token.slice(0, cut);
-    if (spec2.switches.includes(name2) && cut < 0) {
+    if (spec3.switches.includes(name2) && cut < 0) {
       found2.set(name2, true);
       continue;
     }
-    if (!Object.hasOwn(spec2.valued, name2)) deferNow5("flag needs argparse");
-    const value4 = cut < 0 ? argv[++at2] : token.slice(cut + 1);
-    if (value4 === void 0) usageError(spec2, `argument ${name2}: expected one argument`);
-    if (value4.startsWith("-")) deferNow5("flag value needs argparse");
-    if (name2 === "--repo-dir" && !printable3.test(value4)) deferNow5("an empty path needs Python");
-    found2.set(name2, checkedValue(spec2, name2, value4));
+    if (!Object.hasOwn(spec3.valued, name2)) deferNow5("flag needs argparse");
+    const value3 = cut < 0 ? argv[++at2] : token.slice(cut + 1);
+    if (value3 === void 0) usageError(spec3, `argument ${name2}: expected one argument`);
+    if (value3.startsWith("-")) deferNow5("flag value needs argparse");
+    if (name2 === "--repo-dir" && !printable3.test(value3)) deferNow5("an empty path needs Python");
+    found2.set(name2, checkedValue(spec3, name2, value3));
   }
-  const missing5 = spec2.required.filter((name2) => !found2.has(name2));
+  const missing5 = spec3.required.filter((name2) => !found2.has(name2));
   if (missing5.length > 0)
-    usageError(spec2, `the following arguments are required: ${missing5.join(", ")}`);
+    usageError(spec3, `the following arguments are required: ${missing5.join(", ")}`);
   return found2;
 }
 function text4(flags, name2) {
-  const value4 = flags.get(name2);
-  return typeof value4 === "string" ? value4 : "";
+  const value3 = flags.get(name2);
+  return typeof value3 === "string" ? value3 : "";
 }
 var digits2, bareUrl, urlPart, printable3, plainWord;
 var init_argv = __esm({
@@ -14725,17 +15183,17 @@ var init_argv = __esm({
 });
 
 // src/commands-routing/assets-shape.ts
-import { lstatSync as lstatSync23, readdirSync as readdirSync8, readFileSync as readFileSync25, statSync as statSync16 } from "node:fs";
-import { dirname as dirname21, join as join29, resolve as resolve20 } from "node:path";
-function shaped(spec2, required = []) {
-  return (value4) => {
-    if (!(value4 instanceof Map) || required.some((key) => !value4.has(key))) return false;
-    return [...value4].every(([key, item]) => spec2.get(key)?.(item) === true);
+import { lstatSync as lstatSync23, readdirSync as readdirSync8, readFileSync as readFileSync26, statSync as statSync18 } from "node:fs";
+import { dirname as dirname21, join as join31, resolve as resolve20 } from "node:path";
+function shaped(spec3, required = []) {
+  return (value3) => {
+    if (!(value3 instanceof Map) || required.some((key) => !value3.has(key))) return false;
+    return [...value3].every(([key, item]) => spec3.get(key)?.(item) === true);
   };
 }
-function entries(value4) {
-  const own3 = value4 instanceof Map ? value4.size : 0;
-  const items2 = value4 instanceof Map ? [...value4.values()] : Array.isArray(value4) ? value4 : [];
+function entries(value3) {
+  const own3 = value3 instanceof Map ? value3.size : 0;
+  const items2 = value3 instanceof Map ? [...value3.values()] : Array.isArray(value3) ? value3 : [];
   return items2.reduce((sum, item) => sum + entries(item), own3);
 }
 function assetsPresent(env) {
@@ -14747,15 +15205,15 @@ function assetsPresent(env) {
 }
 function requireReadablePolicy(root) {
   for (const name2 of [".agents/orchestration.md", "AGENTS.md"]) {
-    const path = join29(root, name2);
+    const path = join31(root, name2);
     if (lstatSync23(path, { throwIfNoEntry: false }) === void 0) continue;
-    if (statSync16(path, { throwIfNoEntry: false })?.isFile() !== true)
+    if (statSync18(path, { throwIfNoEntry: false })?.isFile() !== true)
       deferNow5("repo policy is not a file");
-    new TextDecoder("utf-8", { fatal: true }).decode(readFileSync25(path));
+    new TextDecoder("utf-8", { fatal: true }).decode(readFileSync26(path));
   }
 }
 function regularText(path) {
-  const info = statSync16(path);
+  const info = statSync18(path);
   if (!info.isFile()) deferNow5("assets is not a regular file");
   const read4 = readBounded2(path, info.size);
   if (typeof read4 === "string" || read4.length !== info.size) deferNow5("assets cannot be read");
@@ -14795,11 +15253,11 @@ var init_assets_shape = __esm({
     poolId = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9_-]*\Z`);
     instant3 = pythonRegex(String.raw`^20\d\d-[01]\d-[0-3]\dT[0-2]\d:[0-5]\d:[0-5]\d\+00:00\Z`);
     EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
-    oneOf4 = (...choices) => (value4) => choices.includes(value4);
-    text5 = (value4) => typeof value4 === "string" && strip(value4) !== "";
-    stamp2 = (value4) => typeof value4 === "string" && instant3.test(value4);
-    listOf3 = (item) => (value4) => Array.isArray(value4) && value4.length > 0 && value4.every(item);
-    mapOf = (item) => (value4) => value4 instanceof Map && [...value4.values()].every(item);
+    oneOf4 = (...choices) => (value3) => choices.includes(value3);
+    text5 = (value3) => typeof value3 === "string" && strip(value3) !== "";
+    stamp2 = (value3) => typeof value3 === "string" && instant3.test(value3);
+    listOf3 = (item) => (value3) => Array.isArray(value3) && value3.length > 0 && value3.every(item);
+    mapOf = (item) => (value3) => value3 instanceof Map && [...value3.values()].every(item);
     status = oneOf4("ok", "low", "exhausted");
     policy = oneOf4("ending", "spend-first", "normal", "preserve", "avoid");
     floor = (v) => Number.isInteger(v) && Number(v) >= 0 && Number(v) <= 2147483647;
@@ -14818,7 +15276,7 @@ var init_assets_shape = __esm({
     modelEfforts = (v) => v instanceof Map && [...v].every(([mid, list5]) => strip(mid) !== "" && effortList(list5));
     provider = shaped(
       /* @__PURE__ */ new Map([
-        ["id", (value4) => typeof value4 === "string" && poolId.test(value4)],
+        ["id", (value3) => typeof value3 === "string" && poolId.test(value3)],
         ["status", status],
         ["policy", policy],
         ["pay_per_use", oneOf4(true, false)],
@@ -14829,7 +15287,7 @@ var init_assets_shape = __esm({
       ]),
       ["id", "status"]
     );
-    avoidList = (value4) => Array.isArray(value4) && value4.every(text5);
+    avoidList = (value3) => Array.isArray(value3) && value3.every(text5);
     ASSETS = shaped(
       /* @__PURE__ */ new Map([
         ["version", oneOf4(1)],
@@ -14854,14 +15312,14 @@ var init_assets_shape = __esm({
 });
 
 // src/commands-routing/inputs.ts
-import * as fs5 from "node:fs";
-import { dirname as dirname22, join as join30, resolve as resolve21 } from "node:path";
+import * as fs6 from "node:fs";
+import { dirname as dirname22, join as join32, resolve as resolve21 } from "node:path";
 function requireEmptySandbox(env) {
   const assets2 = resolve21(env.cwd, env.assetsPath);
   const home = dirname22(assets2);
-  for (const path of [assets2, join30(home, "plans"), join30(home, "ledger.jsonl")]) {
+  for (const path of [assets2, join32(home, "plans"), join32(home, "ledger.jsonl")]) {
     try {
-      fs5.lstatSync(path);
+      fs6.lstatSync(path);
     } catch (error) {
       if (error.code === "ENOENT") continue;
     }
@@ -14871,9 +15329,9 @@ function requireEmptySandbox(env) {
 function failAvailableFile(bad, env, command2) {
   if (command2 === "select" || command2 === "defer") {
     const home = dirname22(resolve21(env.cwd, env.assetsPath));
-    for (const p of [join30(home, "plans"), join30(home, "ledger.jsonl")]) {
+    for (const p of [join32(home, "plans"), join32(home, "ledger.jsonl")]) {
       try {
-        if (fs5.lstatSync(p, { throwIfNoEntry: false }) === void 0) continue;
+        if (fs6.lstatSync(p, { throwIfNoEntry: false }) === void 0) continue;
       } catch {
       }
       deferNow5("pause state may precede --available @file error");
@@ -14890,10 +15348,10 @@ function failAvailableFile(bad, env, command2) {
 function openRegularAvailable(filePath, env, command2) {
   const fullPath = resolve21(env.cwd, filePath);
   try {
-    const info = fs5.statSync(fullPath);
+    const info = fs6.statSync(fullPath);
     if (info.isDirectory()) failAvailableFile(filePath, env, command2);
     if (!regularBounded(info)) deferNow5("discovery file is special or oversized");
-    return fs5.openSync(fullPath, O_RDONLY3 | O_NONBLOCK3);
+    return fs6.openSync(fullPath, O_RDONLY3 | O_NONBLOCK3);
   } catch (error) {
     const c = error.code;
     if (c === "ENOENT" || c === "EACCES" || c === "EISDIR" || c === "ENOTDIR")
@@ -14907,8 +15365,8 @@ function readAvailableFile(filePath, env, command2) {
   if (badPath) deferNow5("discovery file path form");
   const fd = openRegularAvailable(filePath, env, command2);
   try {
-    if (!regularBounded(fs5.fstatSync(fd))) deferNow5("discovery file is special or oversized");
-    const bytes = fs5.readFileSync(fd);
+    if (!regularBounded(fs6.fstatSync(fd))) deferNow5("discovery file is special or oversized");
+    const bytes = fs6.readFileSync(fd);
     if (bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191)
       deferNow5("discovery file has UTF-8 BOM");
     let text10;
@@ -14920,7 +15378,7 @@ function readAvailableFile(filePath, env, command2) {
     if (fileNonAscii.test(text10)) deferNow5("discovery file holds non-ASCII text");
     return text10;
   } finally {
-    fs5.closeSync(fd);
+    fs6.closeSync(fd);
   }
 }
 function requireInlineText(raw2) {
@@ -14958,11 +15416,11 @@ function badPairs(pairs2) {
   }
   return bad;
 }
-function parseRung(value4) {
-  if (nonAscii.test(value4)) deferNow5("non-ASCII rung");
-  const text10 = value4.trim();
+function parseRung(value3) {
+  if (nonAscii.test(value3)) deferNow5("non-ASCII rung");
+  const text10 = value3.trim();
   const at2 = text10.lastIndexOf("@");
-  if (text10 === "" || value4.includes(";") || at2 < 0) return void 0;
+  if (text10 === "" || value3.includes(";") || at2 < 0) return void 0;
   const pair = text10.slice(0, at2).trim();
   const effort = text10.slice(at2 + 1).trim().toLowerCase();
   const sep2 = pair.includes(":") ? ":" : pair.includes("/") ? "/" : "";
@@ -14990,7 +15448,7 @@ var init_inputs = __esm({
     spaced2 = pythonRegex(String.raw`\s`);
     EFFORTS2 = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
     MAX_AVAILABLE_BYTES = 1024 * 1024;
-    ({ O_NONBLOCK: O_NONBLOCK3, O_RDONLY: O_RDONLY3 } = fs5.constants);
+    ({ O_NONBLOCK: O_NONBLOCK3, O_RDONLY: O_RDONLY3 } = fs6.constants);
     utf89 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
     regularBounded = (s2) => s2.isFile() && s2.size <= MAX_AVAILABLE_BYTES;
   }
@@ -14998,7 +15456,7 @@ var init_inputs = __esm({
 
 // src/commands-routing/quiet-state.ts
 import { lstatSync as lstatSync25 } from "node:fs";
-import { dirname as dirname23, join as join31, resolve as resolve22 } from "node:path";
+import { dirname as dirname23, join as join33, resolve as resolve22 } from "node:path";
 function requirePlainPath(env) {
   const given2 = env.assetsPath;
   if (given2.startsWith("~") || given2.endsWith("/")) deferNow5("assets path form");
@@ -15014,7 +15472,7 @@ function requireQuietState(env) {
   try {
     const home = dirname23(resolve22(env.cwd, env.assetsPath));
     for (const name2 of ["plans", "catalog.local.yaml"])
-      if (lstatSync25(join31(home, name2), { throwIfNoEntry: false }) !== void 0)
+      if (lstatSync25(join33(home, name2), { throwIfNoEntry: false }) !== void 0)
         deferNow5("plans or a local catalog need Python");
     if (!assetsPresent(env)) {
       requireEmptySandbox(env);
@@ -15039,8 +15497,8 @@ var init_quiet_state = __esm({
 });
 
 // src/commands/plans/records.ts
-import { lstatSync as lstatSync26, readFileSync as readFileSync27 } from "node:fs";
-import { basename as basename9 } from "node:path";
+import { lstatSync as lstatSync26, readFileSync as readFileSync28 } from "node:fs";
+import { basename as basename10 } from "node:path";
 function readRecords2(plan) {
   const [start, end] = plan.span ?? deferNow3("no Current state");
   const found2 = [];
@@ -15090,10 +15548,10 @@ function requireNoChildren(plan, [start, end]) {
 }
 function scopeOf(path, key) {
   if (key.startsWith("ref ")) deferNow3("ref scopes print credential-stripped URLs");
-  const slug2 = basename9(withoutMd(path));
+  const slug2 = basename10(withoutMd(path));
   const [kind = "", ...rest] = key.split(" ");
-  const value4 = rest.join(" ");
-  return `${kind} ${slug2}` + (value4 === "" ? "" : `/${value4}`);
+  const value3 = rest.join(" ");
+  return `${kind} ${slug2}` + (value3 === "" ? "" : `/${value3}`);
 }
 function itemHolds(file2, layout) {
   const { records } = readRecords2(file2);
@@ -15114,7 +15572,7 @@ function request(key, record4) {
   const optional2 = ["thread", "harness", "run", "repo"].filter((name2) => fields3.has(name2));
   const needed = key.startsWith("complete-") ? ["target", "thread"] : [];
   const texts = ["item", "step", "state", ...optional2, ...needed].map((name2) => fields3.get(name2));
-  if (!REQUEST_KEY.test(key) || !texts.every((value4) => typeof value4 === "string") || !pyPrintable(String(item)) || !pyPrintable(String(step)) || fields3.has("applied") && typeof applied !== "boolean" || fields3.has("retired") && (typeof retired !== "string" || !RETIRED.includes(retired)))
+  if (!REQUEST_KEY.test(key) || !texts.every((value3) => typeof value3 === "string") || !pyPrintable(String(item)) || !pyPrintable(String(step)) || fields3.has("applied") && typeof applied !== "boolean" || fields3.has("retired") && (typeof retired !== "string" || !RETIRED.includes(retired)))
     return deferNow3("dispatch receipt needs Python");
   return fields3.has("thread") || fields3.has("retired") ? void 0 : { key, item: String(item), step: String(step) };
 }
@@ -15125,7 +15583,7 @@ function openRequests(plan) {
   if (!info.isFile() || info.size > MAX_BYTES6) deferNow3("dispatch receipts are not a plain file");
   let parsed4;
   try {
-    parsed4 = JSON.parse(utf83.decode(readFileSync27(path)));
+    parsed4 = JSON.parse(utf83.decode(readFileSync28(path)));
   } catch {
     return deferNow3("dispatch receipts need Python");
   }
@@ -15168,14 +15626,14 @@ var init_records = __esm({
 
 // src/commands-routing/pause-scan.ts
 import { readdirSync as readdirSync9 } from "node:fs";
-import { join as join32 } from "node:path";
+import { join as join34 } from "node:path";
 function requireNoPause2(home, ref) {
-  const folder = join32(home, "plans");
+  const folder = join34(home, "plans");
   if (isAbsent(folder)) return;
   const names3 = readdirSync9(folder);
   for (const name2 of names3) {
     if (!name2.endsWith(".md") || name2.endsWith(".log.md")) continue;
-    const path = planTarget(join32(folder, name2)) ?? deferNow5("plan changed");
+    const path = planTarget(join34(folder, name2)) ?? deferNow5("plan changed");
     const plan = viewPlan(path);
     if (plan.span === void 0) continue;
     const records = itemHolds(plan, itemsLayout(plan));
@@ -15200,11 +15658,11 @@ var init_pause_scan = __esm({
 });
 
 // src/commands-routing/quiet-assets.ts
-import { statSync as statSync18 } from "node:fs";
-import { dirname as dirname24, join as join33 } from "node:path";
+import { statSync as statSync20 } from "node:fs";
+import { dirname as dirname24, join as join35 } from "node:path";
 function among(map3, key, choices) {
-  const value4 = map3.get(key);
-  return !map3.has(key) || typeof value4 === "string" && choices.includes(value4);
+  const value3 = map3.get(key);
+  return !map3.has(key) || typeof value3 === "string" && choices.includes(value3);
 }
 function requireQuietPool(pool2) {
   if (!(pool2 instanceof Map)) return deferNow5("a provider is not a mapping");
@@ -15218,8 +15676,8 @@ function requireQuietPool(pool2) {
   if (!quiet) deferNow5("a provider needs the full check");
 }
 function requireQuietAssets(assets2, path) {
-  const local2 = join33(dirname24(path), "catalog.local.yaml");
-  if (!isAbsent(local2) && !statSync18(local2).isFile()) deferNow5("the local catalog is not a file");
+  const local2 = join35(dirname24(path), "catalog.local.yaml");
+  if (!isAbsent(local2) && !statSync20(local2).isFile()) deferNow5("the local catalog is not a file");
   loadCatalog(skillFile("catalog.yaml"), path);
   const pools3 = assets2.get("providers") ?? [];
   if (Array.isArray(pools3)) for (const pool2 of pools3) requireQuietPool(pool2);
@@ -15246,15 +15704,15 @@ var init_quiet_assets = __esm({
     POLICIES = ["ending", "spend-first", "normal", "preserve", "avoid"];
     STATUSES = ["ok", "low", "exhausted"];
     EFFORTS3 = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
-    validEfforts = (value4) => Array.isArray(value4) && value4.length > 0 && new Set(value4).size === value4.length && value4.every((effort) => typeof effort === "string" && EFFORTS3.includes(effort));
-    efforts3 = (value4) => value4 === void 0 || validEfforts(value4);
-    modelEfforts2 = (value4) => value4 === void 0 || value4 instanceof Map && [...value4].every(([mid, list5]) => strip(mid) !== "" && validEfforts(list5));
+    validEfforts = (value3) => Array.isArray(value3) && value3.length > 0 && new Set(value3).size === value3.length && value3.every((effort) => typeof effort === "string" && EFFORTS3.includes(effort));
+    efforts3 = (value3) => value3 === void 0 || validEfforts(value3);
+    modelEfforts2 = (value3) => value3 === void 0 || value3 instanceof Map && [...value3].every(([mid, list5]) => strip(mid) !== "" && validEfforts(list5));
   }
 });
 
 // src/commands-routing/real-host.ts
 import { lstatSync as lstatSync27 } from "node:fs";
-import { dirname as dirname25, join as join34, resolve as resolve23 } from "node:path";
+import { dirname as dirname25, join as join36, resolve as resolve23 } from "node:path";
 function requireRefusalHost(env, pairs2, also) {
   requirePlainPath(env);
   try {
@@ -15266,7 +15724,7 @@ function requireRefusalHost(env, pairs2, also) {
       if (env.repoRoot === "") deferNow5("checkout root");
       requireReadablePolicy(env.repoRoot);
     }
-    const ledger2 = join34(dirname25(path), "ledger.jsonl");
+    const ledger2 = join36(dirname25(path), "ledger.jsonl");
     if (!isAbsent(ledger2) && !lstatSync27(ledger2).isFile())
       deferNow5("the ledger is not a plain file");
     if ((also.pausedRef ?? "") !== "") requireNoPause2(dirname25(path), also.pausedRef ?? "");
@@ -15443,14 +15901,14 @@ var init_defer = __esm({
 });
 
 // src/host/policy.ts
-import { lstatSync as lstatSync28, readFileSync as readFileSync28 } from "node:fs";
-import { join as join35 } from "node:path";
+import { lstatSync as lstatSync28, readFileSync as readFileSync29 } from "node:fs";
+import { join as join37 } from "node:path";
 function openPolicy(root) {
   const read4 = (file2) => {
-    const path = join35(root, file2);
+    const path = join37(root, file2);
     if (isAbsent(path)) return void 0;
     if (!lstatSync28(path).isFile()) return deferNow3("repository policy is not a plain file");
-    return readFileSync28(path);
+    return readFileSync29(path);
   };
   const policy3 = loadPolicy(root, read4);
   if (policy3.errors.length > 0) deferNow3("repository policy has errors");
@@ -15466,11 +15924,11 @@ var init_policy3 = __esm({
 });
 
 // src/commands/review/ledger-fields.ts
-function parsePme(value4) {
-  if (typeof value4 !== "string") return void 0;
-  if (!isAscii3(value4)) throw new Defer("_parse_pme reads str.isprintable and str.strip");
-  const text10 = pyStrip2(value4);
-  if (text10 === "" || !isPrintable2(value4) || value4.includes(";")) return void 0;
+function parsePme(value3) {
+  if (typeof value3 !== "string") return void 0;
+  if (!isAscii3(value3)) throw new Defer("_parse_pme reads str.isprintable and str.strip");
+  const text10 = pyStrip2(value3);
+  if (text10 === "" || !isPrintable2(value3) || value3.includes(";")) return void 0;
   const at2 = text10.lastIndexOf("@");
   const pair = pyStrip2(text10.slice(0, Math.max(at2, 0)));
   const cut = pair.includes(":") ? pair.indexOf(":") : pair.indexOf("/");
@@ -15480,15 +15938,15 @@ function parsePme(value4) {
   if (provider2 === "" || model === "" || provider2.includes(" ")) return void 0;
   return EFFORTS4.includes(effort) ? [provider2, model, effort] : void 0;
 }
-var ROLES2, entryRole, ledgerRefKey, EFFORTS4;
+var ROLES3, entryRole, ledgerRefKey, EFFORTS4;
 var init_ledger_fields = __esm({
   "src/commands/review/ledger-fields.ts"() {
     "use strict";
     init_pycompat();
     init_clean_ref();
     init_report_text();
-    ROLES2 = ["implementer", "reviewer", "orchestrator", "unknown"];
-    entryRole = (row) => typeof row.role === "string" && ROLES2.includes(row.role) ? row.role : "implementer";
+    ROLES3 = ["implementer", "reviewer", "orchestrator", "unknown"];
+    entryRole = (row) => typeof row.role === "string" && ROLES3.includes(row.role) ? row.role : "implementer";
     ledgerRefKey = (ref) => typeof ref === "string" && pyStrip2(ref) !== "" ? cleanRef(ref) : null;
     EFFORTS4 = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
   }
@@ -15507,7 +15965,7 @@ function outcomeRow(row) {
   if (event === "review-round")
     return pick(
       row,
-      `${COMMON} ${fields3}${truthy4(row.cap_cycle) ? " role dirty evidence report" : ""}`
+      `${COMMON2} ${fields3}${truthy4(row.cap_cycle) ? " role dirty evidence report" : ""}`
     );
   if (event !== "capacity" && entryRole(row) !== "implementer") {
     const cleared = { ...pick(row, "event ts provider model outcome"), event: "capacity-success" };
@@ -15516,26 +15974,26 @@ function outcomeRow(row) {
   if (event === "complete" && !OUTCOMES.includes(row.outcome)) return void 0;
   if (event === "friction" && row.failure_class !== "context-cap") return void 0;
   if (event === "stalled-tick" && row.classification !== "stalled") return void 0;
-  return pick(row, `${COMMON} ${fields3}`);
+  return pick(row, `${COMMON2} ${fields3}`);
 }
 function text6(row, key) {
-  const value4 = row[key];
-  if (typeof value4 !== "string" || strip(value4) === "") return null;
-  return isPrintableText(value4) ? value4 : null;
+  const value3 = row[key];
+  if (typeof value3 !== "string" || strip(value3) === "") return null;
+  return isPrintableText(value3) ? value3 : null;
 }
 function itemOf2(aliases2, row) {
   const repo4 = aliasRepo(text6(row, "repo"), aliases2);
   const ref = ledgerRefKey(row.ref);
   return repo4 !== null && repo4 !== "" && ref !== null ? { repo: repo4, ref } : void 0;
 }
-function stampOf2(value4) {
-  if (value4 === void 0 || value4 === null) return void 0;
-  if (typeof value4 !== "string") return deferNow3("a timestamp is not text");
-  const read4 = parseInstant(value4.replaceAll("Z", "+00:00"));
-  if (read4 === void 0 && value4.includes("W")) return deferNow3("a week date, which Python reads");
+function stampOf2(value3) {
+  if (value3 === void 0 || value3 === null) return void 0;
+  if (typeof value3 !== "string") return deferNow3("a timestamp is not text");
+  const read4 = parseInstant(value3.replaceAll("Z", "+00:00"));
+  if (read4 === void 0 && value3.includes("W")) return deferNow3("a week date, which Python reads");
   return read4?.micros;
 }
-var HANDBACK_OUTCOMES, OUTCOMES, WHOLE, TABLE, FIELDS2, COMMON, FAILURES, CAPABILITY, truthy4, pick;
+var HANDBACK_OUTCOMES, OUTCOMES, WHOLE, TABLE, FIELDS2, COMMON2, FAILURES, CAPABILITY, truthy4, pick;
 var init_rows = __esm({
   "src/outcomes/rows.ts"() {
     "use strict";
@@ -15571,10 +16029,10 @@ stalled-tick classification run_id`;
         return [event, keys2.join(" ")];
       })
     );
-    COMMON = "event repo ref ref_identity ts exact_run";
+    COMMON2 = "event repo ref ref_identity ts exact_run";
     FAILURES = ["failure", "friction"];
     CAPABILITY = ["field", "capability_field", "mismatches", "missing"];
-    truthy4 = (value4) => Boolean(value4) && (typeof value4 !== "object" || Object.keys(value4).length > 0);
+    truthy4 = (value3) => Boolean(value3) && (typeof value3 !== "object" || Object.keys(value3).length > 0);
     pick = (row, keys2) => {
       const kept2 = keys2.split(" ").filter((key) => Object.hasOwn(row, key));
       return Object.fromEntries(kept2.map((key) => [key, row[key]]));
@@ -15591,20 +16049,20 @@ function selectionPairs(aliases2, rows) {
     const { row, pos } = entry2;
     if (row.event !== "select" && row.event !== "select-receipt") continue;
     if (entryRole(row) !== "implementer") continue;
-    const run2 = text6(row, "run_id");
+    const run3 = text6(row, "run_id");
     if (row.event === "select-receipt") {
       const repo4 = aliasRepo(text6(row, "repo"), aliases2);
-      if (repo4 !== null && repo4 !== "" && run2 !== null)
-        receipts.set(JSON.stringify([repo4, run2]), entry2);
+      if (repo4 !== null && repo4 !== "" && run3 !== null)
+        receipts.set(JSON.stringify([repo4, run3]), entry2);
       continue;
     }
     const item = itemOf2(aliases2, row);
     if (item === void 0) continue;
     const worker = text6(row, "worker_run");
-    if (worker !== null || run2 !== null)
-      selections.push({ pos, item, worker: worker ?? run2 ?? "" });
-    if (worker !== null && run2 !== null)
-      bindings.set(JSON.stringify([item.repo, run2]), { entry: entry2, item, worker });
+    if (worker !== null || run3 !== null)
+      selections.push({ pos, item, worker: worker ?? run3 ?? "" });
+    if (worker !== null && run3 !== null)
+      bindings.set(JSON.stringify([item.repo, run3]), { entry: entry2, item, worker });
   }
   return pairReceipts(receipts, bindings, selections);
 }
@@ -15644,7 +16102,7 @@ var init_pairs = __esm({
     init_identity();
     init_ledger_fields();
     init_rows();
-    runIn = (item, run2) => JSON.stringify([item.repo, item.ref, run2]);
+    runIn = (item, run3) => JSON.stringify([item.repo, item.ref, run3]);
   }
 });
 
@@ -15698,15 +16156,15 @@ function foldLedger(ledger2, options) {
     if (item) owners.set(item.ref, (owners.get(item.ref) ?? /* @__PURE__ */ new Set()).add(item.repo));
   }
   const pairs2 = selectionPairs(aliases2, dated3);
-  const join89 = new Join(options);
+  const join94 = new Join(options);
   for (const entry2 of dated3.toSorted((a, b2) => a.stamp - b2.stamp || a.pos - b2.pos)) {
     const row = pairs2.has(entry2.pos) ? pairs2.get(entry2.pos) : entry2.row;
     if (row === null || row === void 0) continue;
     const item = itemOf2(aliases2, row) ?? orphan(row, owners);
-    if (item) join89.fold(item, row, entry2.pos, entry2.stamp);
+    if (item) join94.fold(item, row, entry2.pos, entry2.stamp);
   }
-  for (const attempt of join89.attempts) join89.active(attempt, now);
-  return join89;
+  for (const attempt of join94.attempts) join94.active(attempt, now);
+  return join94;
 }
 var compatible, rungKey, itemKey, HOUR, Join, allClean, joinAttempts;
 var init_join = __esm({
@@ -15744,8 +16202,8 @@ var init_join = __esm({
         this.byItem.set(itemKey(item), known);
         return known;
       }
-      bound(item, run2, rung2) {
-        return this.byRun.get(runIn(item, run2))?.findLast((attempt) => compatible(attempt.rung, rung2));
+      bound(item, run3, rung2) {
+        return this.byRun.get(runIn(item, run3))?.findLast((attempt) => compatible(attempt.rung, rung2));
       }
       current(item, rung2, stamp4, activeOnly = false) {
         const attempts = this.of(item);
@@ -15764,17 +16222,17 @@ var init_join = __esm({
         const pool2 = active.length > 0 ? active : candidates2;
         return pool2.toSorted((a, b2) => b2.activity - a.activity || b2.order - a.order)[0];
       }
-      index(item, run2, attempt) {
-        const known = this.byRun.get(runIn(item, run2));
+      index(item, run3, attempt) {
+        const known = this.byRun.get(runIn(item, run3));
         if (known) known.push(attempt);
-        else this.byRun.set(runIn(item, run2), [attempt]);
+        else this.byRun.set(runIn(item, run3), [attempt]);
       }
-      bind(item, attempt, run2) {
-        if (run2 === null) return;
-        const key = runKey(run2);
+      bind(item, attempt, run3) {
+        if (run3 === null) return;
+        const key = runKey(run3);
         if (key !== void 0 && attempt.workerRuns.has(key)) return;
-        attempt.workerRuns.add(run2);
-        this.index(item, run2, attempt);
+        attempt.workerRuns.add(run3);
+        this.index(item, run3, attempt);
       }
       open(item, rung2, stamp4, started = false) {
         const attempt = {
@@ -15819,20 +16277,20 @@ var init_join = __esm({
       }
       fold(item, row, pos, stamp4) {
         const { event } = row;
-        const run2 = text6(row, "run_id");
-        if (event === "review-round") return this.review(item, row, run2, pos, stamp4);
+        const run3 = text6(row, "run_id");
+        if (event === "review-round") return this.review(item, row, run3, pos, stamp4);
         const rung2 = identityOf(this.options.canonical, row);
-        if (event === "complete") return this.complete(item, row, rung2, run2, stamp4);
+        if (event === "complete") return this.complete(item, row, rung2, run3, stamp4);
         if (event === "escalate" || event === "friction" || event === "stalled-tick")
-          return this.signal(item, row, rung2, run2, stamp4);
+          return this.signal(item, row, rung2, run3, stamp4);
         const checked = event === "dispatch-check" && row.result === "ok";
         if (event !== "select" && event !== "select-receipt" && !checked) return;
         if (entryRole(row) === "implementer" && rung2[1] !== null)
-          this.started(item, row, rung2, run2, stamp4);
+          this.started(item, row, rung2, run3, stamp4);
       }
-      started(item, row, rung2, run2, stamp4) {
-        const receipt = row.event === "select-receipt" ? run2 : null;
-        const worker = text6(row, "worker_run") ?? (row.event === "select-receipt" ? null : run2);
+      started(item, row, rung2, run3, stamp4) {
+        const receipt = row.event === "select-receipt" ? run3 : null;
+        const worker = text6(row, "worker_run") ?? (row.event === "select-receipt" ? null : run3);
         let attempt = worker === null ? void 0 : this.bound(item, worker, rung2);
         if (attempt === void 0 || !this.active(attempt, stamp4))
           attempt = this.current(item, rung2, stamp4, true) ?? this.open(item, rung2, stamp4, true);
@@ -15857,23 +16315,23 @@ var init_join = __esm({
         if (!checked || attempt.run === null) attempt.run = worker;
         if (checked && worker === attempt.initialRun) attempt.dispatch ??= stamp4;
       }
-      complete(item, row, rung2, run2, stamp4) {
+      complete(item, row, rung2, run3, stamp4) {
         const final = !HANDBACK_OUTCOMES.includes(row.outcome);
-        let attempt = run2 === null ? void 0 : this.bound(item, run2, rung2);
+        let attempt = run3 === null ? void 0 : this.bound(item, run3, rung2);
         if (attempt !== void 0) this.active(attempt, stamp4);
         if (attempt === void 0 || attempt.closeReason === "gap") {
           attempt = this.current(item, rung2, stamp4, true);
-          if (attempt === void 0 && run2 === null && final)
+          if (attempt === void 0 && run3 === null && final)
             attempt = this.reviewed(item, rung2, stamp4);
           attempt ??= this.open(item, rung2, stamp4);
         }
         this.enrich(item, attempt, rung2, row);
-        this.bind(item, attempt, run2);
+        this.bind(item, attempt, run3);
         attempt.rework ||= row.outcome === "rework";
         if (attempt.complete === null || HANDBACK_OUTCOMES.includes(attempt.complete.row.outcome))
           attempt.complete = { stamp: stamp4, row };
         if (!this.active(attempt, stamp4)) return;
-        attempt.run = run2 ?? attempt.run;
+        attempt.run = run3 ?? attempt.run;
         attempt.activity = stamp4;
         const stalled = row.outcome === "stall" || row.failure_class === "context-cap";
         if (final || stalled) close(attempt, stamp4, stalled ? "stall" : "completion");
@@ -15885,10 +16343,10 @@ var init_join = __esm({
         const done2 = closed.complete;
         return done2 === null || HANDBACK_OUTCOMES.includes(done2.row.outcome) ? closed : void 0;
       }
-      signal(item, row, rung2, run2, stamp4) {
+      signal(item, row, rung2, run3, stamp4) {
         const escalated = row.event === "escalate";
         let attempt;
-        if (run2 !== null) attempt = this.bound(item, run2, rung2);
+        if (run3 !== null) attempt = this.bound(item, run3, rung2);
         else if (escalated)
           attempt = this.of(item).get(rungKey(rung2)) ?? this.current(item, rung2, stamp4);
         else attempt = this.current(item, rung2, stamp4, true);
@@ -15905,8 +16363,8 @@ var init_join = __esm({
         const rung2 = [null, this.options.canonical(model), null];
         return this.reviewTarget(item, rung2, null, this.options.now);
       }
-      reviewTarget(item, rung2, run2, stamp4) {
-        if (run2 !== null) return this.bound(item, run2, rung2) ?? this.current(item, rung2, stamp4, true);
+      reviewTarget(item, rung2, run3, stamp4) {
+        if (run3 !== null) return this.bound(item, run3, rung2) ?? this.current(item, rung2, stamp4, true);
         const attempt = this.current(item, rung2, stamp4);
         if (attempt !== void 0 && !this.expired(attempt, stamp4)) return attempt;
         const unknown = this.of(item).get(rungKey([null, null, null]));
@@ -15915,20 +16373,20 @@ var init_join = __esm({
       review(item, row, reviewer, pos, stamp4) {
         const model = this.options.canonical(text6(row, "implementer"));
         if (model === null) return;
-        const run2 = text6(row, "implementer_run");
+        const run3 = text6(row, "implementer_run");
         const effort = text6(row, "implementer_effort");
         const [, , lowered2] = identityOf(this.options.canonical, { effort });
         const rung2 = [null, model, lowered2];
         const key = JSON.stringify([item.repo, item.ref, reviewer ?? pos]);
         let attempt = this.byReview.get(key);
         if (attempt !== void 0 && !compatible(attempt.rung, rung2)) return;
-        attempt ??= this.reviewTarget(item, rung2, run2, stamp4) ?? this.open(item, rung2, stamp4);
+        attempt ??= this.reviewTarget(item, rung2, run3, stamp4) ?? this.open(item, rung2, stamp4);
         this.enrich(item, attempt, rung2, row);
-        this.bind(item, attempt, run2);
+        this.bind(item, attempt, run3);
         this.byReview.set(key, attempt);
         attempt.reviews.set(key, { stamp: stamp4, row });
         if (!this.active(attempt, stamp4)) return;
-        attempt.run = run2 ?? attempt.run;
+        attempt.run = run3 ?? attempt.run;
         attempt.activity = stamp4;
         if (cleanReview([...attempt.reviews.values()], row)) close(attempt, stamp4, "review");
       }
@@ -15990,7 +16448,7 @@ function sampleOf(attempt, weight) {
   if (finish4 === null) return void 0;
   const soft = state === FIXED2 && weight > 0 && unreviewedOk(attempt, finished);
   const [provider2, model, effort] = attempt.rung;
-  const listed2 = (value4, among2) => value4 !== null && among2.includes(value4) ? value4 : null;
+  const listed2 = (value3, among2) => value3 !== null && among2.includes(value3) ? value3 : null;
   const sample = {
     observed: Math.max(
       finish4,
@@ -16003,7 +16461,7 @@ function sampleOf(attempt, weight) {
     model,
     effort,
     complexity: listed2(attempt.complexity, COMPLEXITIES),
-    risk: listed2(attempt.risk, RISKS),
+    risk: listed2(attempt.risk, RISKS2),
     state,
     rounds: rounds.length > 0 ? rounds.length - 1 : null,
     escalated: attempt.escalations.length > 0,
@@ -16054,8 +16512,8 @@ function softened(entries3, revisions) {
   }
   return result;
 }
-function epochOf(value4) {
-  return typeof value4 === "string" && calendarDay.test(value4) ? stampOf2(value4) : void 0;
+function epochOf(value3) {
+  return typeof value3 === "string" && calendarDay.test(value3) ? stampOf2(value3) : void 0;
 }
 function datedSnapshot(raw2) {
   const digits6 = typeof raw2 === "string" ? snapshotDate.exec(raw2)?.[1]?.replaceAll("-", "") : "";
@@ -16106,7 +16564,7 @@ function calibrationDataset(ledger2, options, unreviewedOkWeight) {
     snapshots: snapshotBoundaries(kept2, options)
   };
 }
-var CLEAN, FIXED2, SEVERE, COMPLEXITIES, RISKS, blocks2, RESULTS, SEVERE_FAILURES, REVERT_WINDOW, unreviewedOk, stratumOf, CleanRates, snapshotDate, calendarDay;
+var CLEAN, FIXED2, SEVERE, COMPLEXITIES, RISKS2, blocks2, RESULTS, SEVERE_FAILURES, REVERT_WINDOW, unreviewedOk, stratumOf, CleanRates, snapshotDate, calendarDay;
 var init_samples = __esm({
   "src/outcomes/samples.ts"() {
     "use strict";
@@ -16118,7 +16576,7 @@ var init_samples = __esm({
     FIXED2 = 1;
     SEVERE = 2;
     COMPLEXITIES = ["trivial", "standard", "hard", "frontier"];
-    RISKS = ["low", "medium", "high"];
+    RISKS2 = ["low", "medium", "high"];
     blocks2 = (kind) => REVIEW_BLOCKING_CLASSES.some((name2) => name2 === kind);
     RESULTS = REVIEW_RESULTS;
     SEVERE_FAILURES = ["regression", "design-gap", "context-cap"];
@@ -16205,11 +16663,11 @@ var init_settings = __esm({
     init_result();
     init_assets();
     init_yaml();
-    oneOf5 = (...choices) => (value4) => typeof value4 === "string" && choices.includes(value4);
-    between = (low, high) => (value4) => typeof value4 === "number" && low <= value4 && value4 <= high;
-    positive2 = (value4) => typeof value4 === "number" && value4 > 0 && value4 < Infinity;
-    selectors = (value4) => Array.isArray(value4) && value4.every((item) => typeof item === "string" && strip(item) !== "" && isPrintableText(item));
-    named4 = (value4) => selectors(value4) ? value4.flatMap((item) => typeof item === "string" ? [item] : []) : [];
+    oneOf5 = (...choices) => (value3) => typeof value3 === "string" && choices.includes(value3);
+    between = (low, high) => (value3) => typeof value3 === "number" && low <= value3 && value3 <= high;
+    positive2 = (value3) => typeof value3 === "number" && value3 > 0 && value3 < Infinity;
+    selectors = (value3) => Array.isArray(value3) && value3.every((item) => typeof item === "string" && strip(item) !== "" && isPrintableText(item));
+    named4 = (value3) => selectors(value3) ? value3.flatMap((item) => typeof item === "string" ? [item] : []) : [];
   }
 });
 
@@ -16240,9 +16698,9 @@ function probabilities(clean, severe, rounds) {
   const mass = Math.min(1, Math.max(Math.abs(difference), clean + severe));
   return [(mass + difference) / 2, (mass - difference) / 2, Math.max(0, rounds)];
 }
-function roundHalfEven(value4) {
-  const low = Math.floor(value4);
-  const rest = value4 - low;
+function roundHalfEven(value3) {
+  const low = Math.floor(value3);
+  const rest = value3 - low;
   return rest > 0.5 || rest === 0.5 && low % 2 !== 0 ? low + 1 : low;
 }
 function modelsById(catalog) {
@@ -16475,7 +16933,7 @@ var init_selection_fit = __esm({
 
 // src/outcomes/calibrated-order.ts
 function compare3(a, b2) {
-  const at2 = a.findIndex((value4, index2) => value4 !== b2[index2]);
+  const at2 = a.findIndex((value3, index2) => value3 !== b2[index2]);
   return at2 < 0 ? 0 : (a[at2] ?? 0) - (b2[at2] ?? 0);
 }
 function bounded(points2, surplus, settings3) {
@@ -16550,13 +17008,13 @@ function reorder(trials, context) {
   }
   return [...groups.values()].flatMap((group3) => orderGroup(group3, margin, emergency));
 }
-function fixed(value4, digits6) {
+function fixed(value3, digits6) {
   const scale = 10 ** digits6;
-  const halves = Math.abs(value4) * 2 * (digits6 + 1);
+  const halves = Math.abs(value3) * 2 * (digits6 + 1);
   const tie = Number.isInteger(halves) && halves % 2 === 1;
-  if (!tie) return value4.toFixed(digits6);
-  const even = roundHalfEven(Math.abs(value4) * scale) / scale;
-  return `${value4 < 0 ? "-" : ""}${even.toFixed(digits6)}`;
+  if (!tie) return value3.toFixed(digits6);
+  const even = roundHalfEven(Math.abs(value3) * scale) / scale;
+  return `${value3 < 0 ? "-" : ""}${even.toFixed(digits6)}`;
 }
 function explain(winner, fit, context) {
   const { estimate, row } = winner;
@@ -16607,8 +17065,8 @@ var init_calibrated_order = __esm({
     UNCOVERED = "note: calibration coverage below minimum; run orch.py ledger-check to inspect missing context";
     prefix2 = (trial) => trial.row.key.slice(0, PREFIX2);
     tail = (trial) => trial.row.key.slice(PREFIX2 + 1);
-    signed = (value4) => `${value4 < 0 ? "" : "+"}${fixed(value4, 1)}`;
-    percent2 = (value4) => `${fixed(value4 * 100, 0)}%`;
+    signed = (value3) => `${value3 < 0 ? "" : "+"}${fixed(value3, 1)}`;
+    percent2 = (value3) => `${fixed(value3 * 100, 0)}%`;
     rung = (row) => shown2(`${row.provider}:${row.id}@${row.effort}`, 100);
   }
 });
@@ -16621,14 +17079,14 @@ function named5(row) {
   const { provider: provider2, model } = row;
   return typeof provider2 === "string" && typeof model === "string" ? { row, provider: provider2, model } : void 0;
 }
-function identity2(resolve69, provider2, model) {
+function identity2(resolve70, provider2, model) {
   const colon = model.indexOf(":");
   const raw2 = colon < 0 ? model : model.slice(colon + 1);
-  const [resolved2, ambiguous] = resolve69(raw2, true, true);
+  const [resolved2, ambiguous] = resolve70(raw2, true, true);
   const id = resolved2?.get("id");
   return JSON.stringify([norm(provider2), norm(!ambiguous && typeof id === "string" ? id : raw2)]);
 }
-function latestLive(rows, resolve69, now) {
+function latestLive(rows, resolve70, now) {
   const latest = /* @__PURE__ */ new Map();
   for (const [position, row] of rows.entries()) {
     if (row.event !== "capacity") continue;
@@ -16636,27 +17094,27 @@ function latestLive(rows, resolve69, now) {
     const until2 = timeOf(row.until, now);
     const names3 = named5(row);
     if (at2 === void 0 || at2 > now.ms || names3 === void 0) continue;
-    const key = identity2(resolve69, names3.provider, names3.model);
+    const key = identity2(resolve70, names3.provider, names3.model);
     const known = latest.get(key);
     if (known === void 0 || at2 >= known.at) latest.set(key, { at: at2, position, until: until2, row });
   }
   return new Map([...latest].filter(([, lock]) => (lock.until ?? 0) > now.ms));
 }
-function spellingsOf(live, resolve69) {
+function spellingsOf(live, resolve70) {
   const spellings2 = /* @__PURE__ */ new Map();
   for (const [key, lock] of live) {
     const [pool2] = JSON.parse(key);
     const model = String(lock.row.model);
     const keys2 = spellings2.get(pool2) ?? /* @__PURE__ */ new Set();
-    for (const name2 of modelKeys(model, resolve69(model, true, true)[0])) keys2.add(name2);
+    for (const name2 of modelKeys(model, resolve70(model, true, true)[0])) keys2.add(name2);
     spellings2.set(pool2, keys2);
   }
   return spellings2;
 }
-function liveCapacity(rows, resolve69, now) {
-  const live = latestLive(rows, resolve69, now);
+function liveCapacity(rows, resolve70, now) {
+  const live = latestLive(rows, resolve70, now);
   if (live.size === 0) return [];
-  const spellings2 = spellingsOf(live, resolve69);
+  const spellings2 = spellingsOf(live, resolve70);
   for (const [position, row] of rows.entries()) {
     if (!ENDED.includes(row.event) || !SUCCEEDED.includes(row.outcome)) continue;
     const names3 = named5(row);
@@ -16666,7 +17124,7 @@ function liveCapacity(rows, resolve69, now) {
     const head = colon < 0 ? names3.model : names3.model.slice(colon + 1);
     const parts = head.split("/");
     if (!keys2 || !parts.some((_, from) => keys2.has(norm(parts.slice(from).join("/"))))) continue;
-    const key = identity2(resolve69, names3.provider, names3.model);
+    const key = identity2(resolve70, names3.provider, names3.model);
     const lock = live.get(key);
     const at2 = timeOf(row.ts, now);
     if (lock === void 0 || at2 === void 0 || at2 > now.ms) continue;
@@ -16676,13 +17134,13 @@ function liveCapacity(rows, resolve69, now) {
 }
 function listAt(map3, key) {
   if (!map3.has(key)) map3.set(key, []);
-  const value4 = map3.get(key);
-  return Array.isArray(value4) ? value4 : defer4(`${key} is not a list`);
+  const value3 = map3.get(key);
+  return Array.isArray(value3) ? value3 : defer4(`${key} is not a list`);
 }
 function mapAt(map3, key) {
   if (!map3.has(key)) map3.set(key, /* @__PURE__ */ new Map());
-  const value4 = map3.get(key);
-  return value4 instanceof Map ? value4 : defer4(`${key} is not a mapping`);
+  const value3 = map3.get(key);
+  return value3 instanceof Map ? value3 : defer4(`${key} is not a mapping`);
 }
 function poolOf(assets2, provider2) {
   const known = providerConfig(pools2(assets2), provider2);
@@ -16694,13 +17152,13 @@ function poolOf(assets2, provider2) {
   listAt(assets2, "providers").push(added);
   return added;
 }
-function lockModel(assets2, lock, resolve69, now) {
+function lockModel(assets2, lock, resolve70, now) {
   const { row } = lock;
   const until2 = lock.until;
   const { provider: provider2, model: raw2 } = row;
   if (OFFSET.test(String(row.until))) defer4("a cooldown ends at another offset");
   const pool2 = poolOf(assets2, provider2);
-  const [model, ambiguous] = resolve69(raw2, true, true);
+  const [model, ambiguous] = resolve70(raw2, true, true);
   if (ambiguous) return;
   let group3 = modelGroup(pool2, raw2, model);
   if (group3 === void 0) {
@@ -16718,24 +17176,24 @@ function lockModel(assets2, lock, resolve69, now) {
   if (old === void 0 || old < until2) locks2.set(key, stamp4);
   mapAt(group3, "_capacity_models").set(key, stamp4);
 }
-function capacityOverlay(assets2, ledger2, resolve69, now) {
+function capacityOverlay(assets2, ledger2, resolve70, now) {
   const rows = [...ledger2].flatMap((row) => {
     const kept2 = row.event === "capacity-success" ? void 0 : outcomeRow(row);
     return kept2 === void 0 ? [] : [{ ...row, event: kept2.event }];
   });
   checkView(assets2);
-  const active = liveCapacity(rows, resolve69, now);
+  const active = liveCapacity(rows, resolve70, now);
   if (active.length === 0) return assets2;
   const locked3 = copy2(assets2);
-  for (const lock of active) lockModel(locked3, lock, resolve69, now);
+  for (const lock of active) lockModel(locked3, lock, resolve70, now);
   return locked3;
 }
 function capacityNote(group3, mid, model, now) {
   const ends = group3?.get("_capacity_models");
   if (!(ends instanceof Map)) return void 0;
   const keys2 = modelKeys(mid, model);
-  for (const [key, value4] of ends) {
-    const end = keys2.has(norm(key)) ? parseTime(value4, now) : void 0;
+  for (const [key, value3] of ends) {
+    const end = keys2.has(norm(key)) ? parseTime(value3, now) : void 0;
     if (end !== void 0 && end > now.ms)
       return `capacity backoff (${Math.floor((Math.floor((end - now.ms) / 1e3) + 59) / 60)}m remaining)`;
   }
@@ -16754,12 +17212,12 @@ var init_capacity = __esm({
     ENDED = ["complete", "capacity-success"];
     SUCCEEDED = ["ok", "rework"];
     OFFSET = pythonRegex(String.raw`[+-](?!00:00)\d\d:\d\d\s*\Z`);
-    timeOf = (value4, now) => parseTime(value4, now);
-    copy2 = (value4) => {
-      if (Array.isArray(value4)) return value4.map(copy2);
-      if (!(value4 instanceof Map)) return value4;
+    timeOf = (value3, now) => parseTime(value3, now);
+    copy2 = (value3) => {
+      if (Array.isArray(value3)) return value3.map(copy2);
+      if (!(value3 instanceof Map)) return value3;
       const map3 = /* @__PURE__ */ new Map();
-      for (const [key, item] of value4) map3.set(key, copy2(item));
+      for (const [key, item] of value3) map3.set(key, copy2(item));
       return map3;
     };
   }
@@ -16802,12 +17260,12 @@ function entries2(assets2) {
   if (!Array.isArray(list5)) return defer5("followups is not a list");
   return list5.filter((entry2) => entry2 instanceof Map);
 }
-function dated(value4) {
-  if (value4 === void 0 || value4 === null) return void 0;
-  if (typeof value4 !== "string") return defer5("a date is not text");
-  const read4 = parseInstant(value4.replaceAll("Z", "+00:00"));
-  if (read4 === void 0 && value4.includes("W")) return defer5("a week date, which Python reads");
-  return value4.startsWith("0000") ? void 0 : read4?.micros;
+function dated(value3) {
+  if (value3 === void 0 || value3 === null) return void 0;
+  if (typeof value3 !== "string") return defer5("a date is not text");
+  const read4 = parseInstant(value3.replaceAll("Z", "+00:00"));
+  if (read4 === void 0 && value3.includes("W")) return defer5("a week date, which Python reads");
+  return value3.startsWith("0000") ? void 0 : read4?.micros;
 }
 function expired(entry2, assets2, now) {
   const own3 = preference(assets2, "followups.expire_after_days");
@@ -16877,7 +17335,7 @@ function ledgerRows(env) {
 function calibrated(ranked, evidence) {
   const { rows, assets: assets2, catalog } = evidence;
   const implemented = rows.filter(
-    (row) => row.event === "complete" && (typeof row.role !== "string" || !ROLES3.includes(row.role))
+    (row) => row.event === "complete" && (typeof row.role !== "string" || !ROLES4.includes(row.role))
   );
   if (implemented.some((row) => HANDBACK_OUTCOMES.includes(row.outcome)))
     deferNow5("early handbacks may demote a rung");
@@ -16904,7 +17362,7 @@ function calibrated(ranked, evidence) {
     deferNow5("measured cost needs Python");
   return result;
 }
-var ROLES3, MEASURED_ITEMS, found, cooled;
+var ROLES4, MEASURED_ITEMS, found, cooled;
 var init_history = __esm({
   "src/commands-routing/history.ts"() {
     "use strict";
@@ -16912,9 +17370,9 @@ var init_history = __esm({
     init_entry5();
     init_entry4();
     init_types3();
-    ROLES3 = ["reviewer", "orchestrator", "unknown"];
+    ROLES4 = ["reviewer", "orchestrator", "unknown"];
     MEASURED_ITEMS = 5;
-    found = (value4) => Array.isArray(value4) ? value4.length > 0 : value4 !== void 0 && value4 !== null;
+    found = (value3) => Array.isArray(value3) ? value3.length > 0 : value3 !== void 0 && value3 !== null;
     cooled = (assets2, rows, match, now) => rows.length === 0 ? assets2 : capacityOverlay(assets2, rows, match, now);
   }
 });
@@ -17077,7 +17535,7 @@ function pickable(scan5) {
   const row = scan5.rows[0] ?? deferNow5("no offer meets the tier");
   return row.key[4] === POLICIES2.indexOf("preserve") ? deferNow5("a reserve pick") : row;
 }
-function ranking(env, run2, readsLedger = false) {
+function ranking(env, run3, readsLedger = false) {
   try {
     const given2 = rankingAssets(env, readsLedger);
     checkView(given2);
@@ -17097,7 +17555,7 @@ function ranking(env, run2, readsLedger = false) {
       emergency: emergencyEfforts(catalog),
       avoid: avoidMatch(assets2, match)
     });
-    return run2({ context, floors, catalog, resolve: match, history });
+    return run3({ context, floors, catalog, resolve: match, history });
   } catch (error) {
     if (error instanceof Defer) return deferNow5(error.message);
     if (error instanceof Error && "code" in error) return deferNow5("state Python cannot read");
@@ -17167,7 +17625,7 @@ var init_rank = __esm({
       "Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other"
     ];
     before = (a, b2) => {
-      const at2 = a.findIndex((value4, index2) => value4 !== b2[index2]);
+      const at2 = a.findIndex((value3, index2) => value3 !== b2[index2]);
       return at2 < 0 ? 0 : (a[at2] ?? 0) - (b2[at2] ?? 0);
     };
     harnessMid = (row) => strip(row.pair.slice(row.pair.indexOf(":") + 1));
@@ -17176,7 +17634,7 @@ var init_rank = __esm({
 
 // src/commands-routing/ladder.ts
 import { readdirSync as readdirSync10 } from "node:fs";
-import { dirname as dirname27, join as join36, resolve as resolve26 } from "node:path";
+import { dirname as dirname27, join as join38, resolve as resolve26 } from "node:path";
 function sameProvider(cands, start) {
   const all = rungs(start);
   const from = all.findIndex((rung2) => rung2.effort === start.effort);
@@ -17197,7 +17655,7 @@ function providerSwitch(others, top) {
   return { rung: best, note: note3 };
 }
 function requireNoPlans(env) {
-  const plans = join36(dirname27(resolve26(env.cwd, env.assetsPath)), "plans");
+  const plans = join38(dirname27(resolve26(env.cwd, env.assetsPath)), "plans");
   try {
     if (readdirSync10(plans).length === 0) return;
   } catch (error) {
@@ -17207,7 +17665,7 @@ function requireNoPlans(env) {
 }
 function selectLadder(given2, env) {
   return ranking(env, ({ context, floors }) => {
-    const tier2 = TIERS[Number(given2.coordination)] ?? deferNow5("coordination");
+    const tier2 = TIERS2[Number(given2.coordination)] ?? deferNow5("coordination");
     const floor2 = Number(floors.get(tier2));
     const scan5 = rank(context(floor2, { ladderCap: MAX_EFFORT }), given2.pairs);
     const start = pickable(scan5);
@@ -17236,14 +17694,14 @@ function selectLadder(given2, env) {
     return handled5(0, lines);
   });
 }
-var TIERS, MAX_EFFORT, MAX_ESCALATIONS, decimalText, rungs, shown3;
+var TIERS2, MAX_EFFORT, MAX_ESCALATIONS, decimalText, rungs, shown3;
 var init_ladder = __esm({
   "src/commands-routing/ladder.ts"() {
     "use strict";
     init_regex();
     init_rank();
     init_types3();
-    TIERS = ["T1", "T2", "T3"];
+    TIERS2 = ["T1", "T2", "T3"];
     MAX_EFFORT = "high";
     MAX_ESCALATIONS = 2;
     decimalText = pythonRegex(String.raw`^\d+\.\d+\Z`);
@@ -17311,7 +17769,7 @@ function identityOf2(ref, repo4, assets2, env) {
     return identity4;
   }
   if (!portedRef(ref)) deferNow5("ref form needs the claim rules");
-  for (const [key, value4] of Object.entries(refIdentity(repo4, ref))) identity4.set(key, value4);
+  for (const [key, value3] of Object.entries(refIdentity(repo4, ref))) identity4.set(key, value3);
   return identity4;
 }
 var init_record_identity = __esm({
@@ -17329,12 +17787,12 @@ var init_record_identity = __esm({
 function decorated(row, { identity: identity4, shadowed: shadowed2 }) {
   row.set("ref_identity", identity4);
   if (shadowed2) {
-    const mark = /* @__PURE__ */ new Map([
+    const mark2 = /* @__PURE__ */ new Map([
       ["reader", "cap"],
       ["current", "distinct"],
       ["shadow", "unresolved"]
     ]);
-    row.set("ref_shadow", [mark]);
+    row.set("ref_shadow", [mark2]);
   }
   return row;
 }
@@ -17343,10 +17801,10 @@ function rubricOf(text10) {
   for (const part of text10.split(",")) {
     const cut = part.indexOf("=");
     const key = pyStrip2(part.slice(0, Math.max(cut, 0)));
-    const value4 = pyStrip2(part.slice(cut + 1));
-    if (cut < 0 || !SCORES.includes(key) || found2.has(key) || !["0", "1", "2"].includes(value4))
+    const value3 = pyStrip2(part.slice(cut + 1));
+    if (cut < 0 || !SCORES.includes(key) || found2.has(key) || !["0", "1", "2"].includes(value3))
       return deferNow5("the rubric is refused");
-    found2.set(key, Number(value4));
+    found2.set(key, Number(value3));
   }
   if (found2.size !== SCORES.length) return deferNow5("the rubric is refused");
   const ordered = /* @__PURE__ */ new Map();
@@ -17393,9 +17851,9 @@ function floorRow(call, stamp4) {
   ]);
   return decorated(row, stamp4);
 }
-function boundAction(action5, run2) {
-  const separator5 = run2.startsWith("-") ? "=" : " ";
-  const command2 = `orch.py dispatch-check --selection${separator5}${shellQuote(run2)}`;
+function boundAction(action5, run3) {
+  const separator5 = run3.startsWith("-") ? "=" : " ";
+  const command2 = `orch.py dispatch-check --selection${separator5}${shellQuote(run3)}`;
   const firm = action5.replaceAll("; mark it provisional (log --provisional)", "");
   return `${firm}; bind its run with ${command2} ...`;
 }
@@ -17415,15 +17873,15 @@ var init_record_rows = __esm({
 
 // src/commands-routing/record-state.ts
 import { randomUUID as randomUUID4 } from "node:crypto";
-import { readFileSync as readFileSync29, realpathSync as realpathSync19, statSync as statSync19 } from "node:fs";
-import { dirname as dirname28, join as join37 } from "node:path";
-function used(rows, run2) {
+import { readFileSync as readFileSync30, realpathSync as realpathSync19, statSync as statSync21 } from "node:fs";
+import { dirname as dirname28, join as join39 } from "node:path";
+function used(rows, run3) {
   return rows.some(
-    (row) => SELECTION_EVENTS.includes(row["event"]) && sameRun(row["run_id"], run2)
+    (row) => SELECTION_EVENTS.includes(row["event"]) && sameRun(row["run_id"], run3)
   );
 }
-function overtaken(rows, run2) {
-  if (used(rows, run2)) return "the run ID was taken meanwhile";
+function overtaken(rows, run3) {
+  if (used(rows, run3)) return "the run ID was taken meanwhile";
   if (rows.some((row) => HOLDING.includes(row["event"])))
     return "a round, cap or cooldown was recorded meanwhile";
   return void 0;
@@ -17440,8 +17898,8 @@ function runInputs(call, host2) {
 }
 function requireNoPendingGate(ledger2, ref, repo4) {
   const index2 = `${realpathSync19.native(ledger2)}.gates.json`;
-  if (statSync19(index2, { throwIfNoEntry: false }) === void 0) return;
-  const loaded = pyJsonLoads(readFileSync29(index2, "utf8"));
+  if (statSync21(index2, { throwIfNoEntry: false }) === void 0) return;
+  const loaded = pyJsonLoads(readFileSync30(index2, "utf8"));
   if (!(loaded instanceof Map)) deferNow5("the gate index needs Python");
   const entries3 = [...loaded];
   if (!entries3.every(([key2, entry2]) => validEntry(key2, entry2)))
@@ -17460,7 +17918,7 @@ var init_record_state = __esm({
     init_record_rows();
     init_types3();
     SELECTION_EVENTS = ["select", "select-receipt", "dispatch-check"];
-    ledgerOf = (host2) => join37(dirname28(host2.plansDir), "ledger.jsonl");
+    ledgerOf = (host2) => join39(dirname28(host2.plansDir), "ledger.jsonl");
     HOLDING = [
       "review-round",
       "ReviewRoundRecorded",
@@ -17480,22 +17938,22 @@ var init_record_state = __esm({
 // src/commands-routing/ledger-mark.ts
 import { isUtf8 as isUtf84 } from "node:buffer";
 import {
-  closeSync as closeSync21,
-  fstatSync as fstatSync18,
+  closeSync as closeSync22,
+  fstatSync as fstatSync19,
   lstatSync as lstatSync29,
-  openSync as openSync21,
+  openSync as openSync22,
   readdirSync as readdirSync11,
-  readFileSync as readFileSync30,
+  readFileSync as readFileSync31,
   readSync as readSync14,
-  statSync as statSync20
+  statSync as statSync22
 } from "node:fs";
-import { dirname as dirname29, join as join38 } from "node:path";
+import { dirname as dirname29, join as join40 } from "node:path";
 function textOf3(path) {
   try {
     const entry2 = lstatSync29(path, { throwIfNoEntry: false });
     if (entry2 === void 0) return "absent";
-    const plain6 = statSync20(path, { throwIfNoEntry: false })?.isFile() === true;
-    if (plain6) return `file ${readFileSync30(path).toString("latin1")}`;
+    const plain6 = statSync22(path, { throwIfNoEntry: false })?.isFile() === true;
+    if (plain6) return `file ${readFileSync31(path).toString("latin1")}`;
     return entry2.isSymbolicLink() ? "link" : "not a file";
   } catch {
     return "unreadable";
@@ -17504,60 +17962,60 @@ function textOf3(path) {
 function plansOf(folder) {
   try {
     const names3 = readdirSync11(folder).filter((name2) => name2.endsWith(".md"));
-    return names3.sort().map((name2) => `${name2} ${textOf3(join38(folder, name2))}`);
+    return names3.sort().map((name2) => `${name2} ${textOf3(join40(folder, name2))}`);
   } catch {
     return [textOf3(folder)];
   }
 }
 function inputsOf(assetsPath3, roots, env) {
   const home = dirname29(assetsPath3);
-  const seen = [textOf3(assetsPath3), textOf3(join38(home, "catalog.local.yaml"))];
-  seen.push(...plansOf(join38(home, "plans")));
+  const seen = [textOf3(assetsPath3), textOf3(join40(home, "catalog.local.yaml"))];
+  seen.push(...plansOf(join40(home, "plans")));
   for (const root of roots) {
-    for (const name2 of POLICIES3) seen.push(textOf3(join38(root, name2)));
+    for (const name2 of POLICIES3) seen.push(textOf3(join40(root, name2)));
     for (const args of GIT_STATE) seen.push(git({ cwd: root, env }, [...args]).stdout);
   }
   return JSON.stringify(seen);
 }
 function markOf(ledger2) {
-  const found2 = statSync20(ledger2, { throwIfNoEntry: false });
+  const found2 = statSync22(ledger2, { throwIfNoEntry: false });
   if (found2 === void 0) return { archives: "", ino: 0, dev: 0, size: 0 };
   return { archives: archived(ledger2), ino: found2.ino, dev: found2.dev, size: found2.size };
 }
-function appended(ledger2, mark) {
-  const fd = openSync21(ledger2, "r");
+function appended(ledger2, mark2) {
+  const fd = openSync22(ledger2, "r");
   try {
-    const now = fstatSync18(fd);
-    const marked = mark.ino === 0 || now.ino === mark.ino && now.dev === mark.dev;
-    if (!marked || now.size < mark.size || archived(ledger2) !== mark.archives)
+    const now = fstatSync19(fd);
+    const marked = mark2.ino === 0 || now.ino === mark2.ino && now.dev === mark2.dev;
+    if (!marked || now.size < mark2.size || archived(ledger2) !== mark2.archives)
       deferNow5("the ledger rotated meanwhile");
     const last = Buffer.alloc(1);
-    if (mark.size > 0 && (readSync14(fd, last, 0, 1, mark.size - 1) !== 1 || last[0] !== 10))
+    if (mark2.size > 0 && (readSync14(fd, last, 0, 1, mark2.size - 1) !== 1 || last[0] !== 10))
       deferNow5("ledger row needs Python");
-    const found2 = Buffer.alloc(now.size - mark.size);
-    if (readSync14(fd, found2, 0, found2.length, mark.size) !== found2.length)
+    const found2 = Buffer.alloc(now.size - mark2.size);
+    if (readSync14(fd, found2, 0, found2.length, mark2.size) !== found2.length)
       deferNow5("the ledger rotated meanwhile");
     return found2;
   } finally {
-    closeSync21(fd);
+    closeSync22(fd);
   }
 }
-function rowsSince(ledger2, mark) {
-  if (statSync20(ledger2, { throwIfNoEntry: false }) === void 0) {
-    if (mark.ino !== 0) deferNow5("the ledger rotated meanwhile");
+function rowsSince(ledger2, mark2) {
+  if (statSync22(ledger2, { throwIfNoEntry: false }) === void 0) {
+    if (mark2.ino !== 0) deferNow5("the ledger rotated meanwhile");
     return [];
   }
-  const found2 = appended(ledger2, mark);
+  const found2 = appended(ledger2, mark2);
   const text10 = found2.toString("utf8");
   const whole4 = found2.length === 0 || text10.endsWith("\n");
   if (!whole4 || !isUtf84(found2) || text10.includes("\r")) deferNow5("ledger row needs Python");
   const rows = [];
   for (const line3 of text10.split("\n")) {
     if (pyStrip2(line3) === "") continue;
-    const value4 = parseJson(line3);
-    if (value4 === void 0) deferNow5("ledger row needs Python");
-    if (value4 !== null && typeof value4 === "object" && !Array.isArray(value4))
-      rows.push(value4);
+    const value3 = parseJson(line3);
+    if (value3 === void 0) deferNow5("ledger row needs Python");
+    if (value3 !== null && typeof value3 === "object" && !Array.isArray(value3))
+      rows.push(value3);
     else deferNow5("ledger row needs Python");
   }
   return rows;
@@ -17583,17 +18041,17 @@ var init_ledger_mark = __esm({
 });
 
 // src/commands-routing/record-write.ts
-import { readFileSync as readFileSync31, realpathSync as realpathSync20 } from "node:fs";
-function late({ ledger: ledger2, mark }, run2) {
+import { readFileSync as readFileSync32, realpathSync as realpathSync20 } from "node:fs";
+function late({ ledger: ledger2, mark: mark2 }, run3) {
   try {
-    return overtaken(rowsSince(ledger2, mark), run2);
+    return overtaken(rowsSince(ledger2, mark2), run3);
   } catch (error) {
     return error instanceof Error ? error.message : "the appended rows need Python";
   }
 }
-function append2(target3, row, run2) {
+function append2(target3, row, run3) {
   const { ledger: ledger2, assetsPath: assetsPath3, env } = target3;
-  const assets2 = { map: target3.assets, text: readFileSync31(assetsPath3, "utf8") };
+  const assets2 = { map: target3.assets, text: readFileSync32(assetsPath3, "utf8") };
   const unchanged = () => {
     if (inputsOf(assetsPath3, target3.roots, env) !== target3.inputs)
       deferNow5("the host changed meanwhile");
@@ -17601,7 +18059,7 @@ function append2(target3, row, run2) {
   const writer = reviewWriter(ledger2, assets2, { env, skillVersion: skillVersion() });
   writer.check();
   try {
-    if (run2 === void 0) {
+    if (run3 === void 0) {
       unchanged();
       writer(row, () => void 0);
       return true;
@@ -17609,7 +18067,7 @@ function append2(target3, row, run2) {
     const held4 = underReviewsLock(realpathSync20.native(ledger2), void 0, () => {
       target3.ungated();
       unchanged();
-      return writer(row, () => late(target3, run2));
+      return writer(row, () => late(target3, run3));
     });
     if (held4 !== void 0) deferNow5(held4);
     return true;
@@ -17633,7 +18091,7 @@ var init_record_write = __esm({
 
 // src/commands-routing/record-selection.ts
 import { resolve as resolve27 } from "node:path";
-import process13 from "node:process";
+import process14 from "node:process";
 function write2(call, host2, pick2, env) {
   if (pick2.followup !== void 0) deferNow5("a follow-up would be written");
   if (call.ref.trim() === "") deferNow5("a blank ref");
@@ -17642,7 +18100,7 @@ function write2(call, host2, pick2, env) {
   if ((call.repoDir ?? "") !== "") requireRoot(where);
   const named8 = repoNamer(host2.assets, where);
   const repo4 = named8(call.repo ?? "");
-  if (env.env.TZ !== process13.env.TZ) deferNow5("the time zone needs Python");
+  if (env.env.TZ !== process14.env.TZ) deferNow5("the time zone needs Python");
   const identity4 = identityOf2(call.ref, repo4, host2.assets, { ...env, cwd: where.cwd });
   const now = localStamp(new Date(host2.now.ms));
   const stamp4 = { now, repo: repo4, identity: identity4, shadowed: pick2.shadowed === true };
@@ -17651,8 +18109,8 @@ function write2(call, host2, pick2, env) {
   ungated();
   const row = runId3 === void 0 ? floorRow(call, stamp4) : receiptRow(call, pick2, stamp4, { run: runId3, rubric });
   const assetsPath3 = resolve27(env.cwd, env.assetsPath);
-  const { assets: assets2, mark, roots, inputs } = host2;
-  const target3 = { ledger: ledger2, assetsPath: assetsPath3, assets: assets2, env: env.env, mark, roots, inputs, ungated };
+  const { assets: assets2, mark: mark2, roots, inputs } = host2;
+  const target3 = { ledger: ledger2, assetsPath: assetsPath3, assets: assets2, env: env.env, mark: mark2, roots, inputs, ungated };
   if (!append2(target3, row, runId3))
     return { action: "restore ledger access and rerun select", failed: true };
   return { action: runId3 === void 0 ? pick2.action : boundAction(pick2.action, runId3) };
@@ -17844,11 +18302,11 @@ function pacing(pool2, group3, now, offer) {
   return result;
 }
 function nextReset(pool2, group3, ending, now) {
-  const at2 = (value4) => {
-    if (value4 === void 0 || value4 === null) return void 0;
-    if (typeof value4 !== "string") deferNow5("a reset that is not text");
-    const cadence = CADENCES.get(strip(value4).toLowerCase());
-    const time2 = cadence === void 0 ? parseTime(value4, now) : now.ms + cadence;
+  const at2 = (value3) => {
+    if (value3 === void 0 || value3 === null) return void 0;
+    if (typeof value3 !== "string") deferNow5("a reset that is not text");
+    const cadence = CADENCES.get(strip(value3).toLowerCase());
+    const time2 = cadence === void 0 ? parseTime(value3, now) : now.ms + cadence;
     return time2 !== void 0 && time2 > now.ms ? time2 : void 0;
   };
   if (pool2.size === 0) return Infinity;
@@ -17956,8 +18414,8 @@ var init_reviewer_grants = __esm({
 });
 
 // src/commands-routing/reviewer-view.ts
-import { existsSync as existsSync6, readFileSync as readFileSync32 } from "node:fs";
-import { dirname as dirname30, join as join39 } from "node:path";
+import { existsSync as existsSync6, readFileSync as readFileSync33 } from "node:fs";
+import { dirname as dirname30, join as join41 } from "node:path";
 function aliasMap(pools3) {
   const found2 = /* @__PURE__ */ new Map();
   const ids = /* @__PURE__ */ new Set();
@@ -17993,7 +18451,7 @@ function viewed(assets2, rows) {
   const bare = pools3.map((pool2) => {
     if (!(pool2 instanceof Map)) return pool2;
     const copy3 = /* @__PURE__ */ new Map();
-    for (const [key, value4] of pool2) if (key !== "aliases") copy3.set(key, value4);
+    for (const [key, value3] of pool2) if (key !== "aliases") copy3.set(key, value3);
     return copy3;
   });
   const shared = (pair) => {
@@ -18003,10 +18461,10 @@ function viewed(assets2, rows) {
   };
   return { assets: new Map(assets2).set("providers", bare), shared, rows: rows.map(pooled) };
 }
-function writtenAsDecimal(value4, plansDir2) {
-  const literal2 = pythonRegex(String.raw`(?<![0-9.])${value4}\.0+(?![0-9])`);
-  const files = [skillFile("catalog.yaml"), join39(dirname30(plansDir2), "catalog.local.yaml")];
-  return files.some((file2) => existsSync6(file2) && literal2.test(readFileSync32(file2, "utf8")));
+function writtenAsDecimal(value3, plansDir2) {
+  const literal2 = pythonRegex(String.raw`(?<![0-9.])${value3}\.0+(?![0-9])`);
+  const files = [skillFile("catalog.yaml"), join41(dirname30(plansDir2), "catalog.local.yaml")];
+  return files.some((file2) => existsSync6(file2) && literal2.test(readFileSync33(file2, "utf8")));
 }
 function requireDefaults(...[assets2, catalog, call]) {
   for (const name2 of ["quota", "select", "selection", "below_tier"])
@@ -18169,11 +18627,11 @@ function sameFamily(stage, native, rt) {
   ];
 }
 function rank2(call, host2) {
-  const { catalog, resolve: resolve69, now } = host2;
+  const { catalog, resolve: resolve70, now } = host2;
   const { assets: given2, shared, rows } = viewed(host2.assets, host2.rows);
   checkView(given2);
   const grants = requireDefaults(given2, catalog, call);
-  const assets2 = cooled(given2, rows, resolve69, now);
+  const assets2 = cooled(given2, rows, resolve70, now);
   const author = resolveImplementer(catalog, call.implementer);
   if (author === void 0) return deferNow5("unknown implementer");
   const bump = call.risk === "high" ? 1 : 0;
@@ -18185,10 +18643,10 @@ function rank2(call, host2) {
     assets: assets2,
     floor: floor2,
     paced: floor2 >= Number(floors.get("T3")),
-    resolve: resolve69,
+    resolve: resolve70,
     now,
     emergency: emergencyEfforts(catalog),
-    avoid: avoidMatch(assets2, resolve69),
+    avoid: avoidMatch(assets2, resolve70),
     author
   };
   const granted2 = new Set(grants.skipped(author.get("id")));
@@ -18432,15 +18890,15 @@ var init_select_holds = __esm({
 });
 
 // src/commands/ops/check-followups.ts
-function stamped(value4) {
-  if (typeof value4 !== "string" || !STAMP2.test(value4)) return false;
-  const local2 = value4.slice(0, 19);
+function stamped(value3) {
+  if (typeof value3 !== "string" || !STAMP2.test(value3)) return false;
+  const local2 = value3.slice(0, 19);
   const at2 = Date.parse(`${local2}Z`);
   return !Number.isNaN(at2) && new Date(at2).toISOString().startsWith(local2);
 }
-function plainNeed(value4, families2) {
-  if (!PRINTABLE4.test(value4)) return false;
-  const need2 = value4.trim().toLowerCase();
+function plainNeed(value3, families2) {
+  if (!PRINTABLE4.test(value3)) return false;
+  const need2 = value3.trim().toLowerCase();
   if (need2.startsWith("provider:")) {
     const parts = need2.slice("provider:".length).split("/");
     const named8 = parts.filter((part) => part.trim() !== "").length;
@@ -18450,16 +18908,16 @@ function plainNeed(value4, families2) {
   const [family2 = "", ...tier2] = need2.slice(1).split("/");
   return families2.has(family2) && TIER.test(tier2.join("/"));
 }
-function plainFollowups(value4, catalog) {
-  if (value4 === void 0 || value4 === null) return true;
-  if (!Array.isArray(value4)) return false;
+function plainFollowups(value3, catalog) {
+  if (value3 === void 0 || value3 === null) return true;
+  if (!Array.isArray(value3)) return false;
   const models = catalog.get("models");
   const families2 = /* @__PURE__ */ new Set();
   for (const model of Array.isArray(models) ? models : []) {
     const family2 = model instanceof Map ? model.get("family") : void 0;
     if (typeof family2 === "string") families2.add(family2.toLowerCase());
   }
-  return value4.every((entry2) => {
+  return value3.every((entry2) => {
     if (!(entry2 instanceof Map)) return false;
     const need2 = entry2.get("needs");
     if (!KINDS.includes(entry2.get("kind") ?? null) || !text7(entry2.get("ref"))) return false;
@@ -18482,12 +18940,12 @@ var init_check_followups = __esm({
     STAMP2 = pythonRegex(
       String.raw`^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.([0-9]{3}|[0-9]{6}))?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])\Z`
     );
-    text7 = (value4) => typeof value4 === "string" && value4 !== "";
+    text7 = (value3) => typeof value3 === "string" && value3 !== "";
   }
 });
 
 // src/commands/shared/argv.ts
-function parseFlagsWith(rules4, spec2, argv) {
+function parseFlagsWith(rules4, spec3, argv) {
   const found2 = /* @__PURE__ */ new Map();
   for (let at2 = 0; at2 < argv.length; at2++) {
     const token = argv[at2] ?? "";
@@ -18495,23 +18953,23 @@ function parseFlagsWith(rules4, spec2, argv) {
     const cut = token.indexOf("=");
     const name2 = cut < 0 ? token : token.slice(0, cut);
     if (found2.has(name2)) deferNow3("repeated flag");
-    if (spec2.switches.includes(name2) && cut < 0) {
+    if (spec3.switches.includes(name2) && cut < 0) {
       found2.set(name2, true);
       continue;
     }
-    if (!Object.hasOwn(spec2.valued, name2)) deferNow3("flag needs argparse");
-    const value4 = cut < 0 ? argv[++at2] : token.slice(cut + 1);
-    if (!isValue(spec2, name2, value4) || !rules4.value(value4)) deferNow3("flag value needs argparse");
-    const choices = spec2.valued[name2] ?? null;
-    if (choices !== null && !choices.includes(value4)) deferNow3("invalid choice");
-    found2.set(name2, value4);
+    if (!Object.hasOwn(spec3.valued, name2)) deferNow3("flag needs argparse");
+    const value3 = cut < 0 ? argv[++at2] : token.slice(cut + 1);
+    if (!isValue(spec3, name2, value3) || !rules4.value(value3)) deferNow3("flag value needs argparse");
+    const choices = spec3.valued[name2] ?? null;
+    if (choices !== null && !choices.includes(value3)) deferNow3("invalid choice");
+    found2.set(name2, value3);
   }
-  for (const group3 of spec2.exclusive ?? [])
+  for (const group3 of spec3.exclusive ?? [])
     if (group3.filter((name2) => found2.has(name2)).length > 1) deferNow3("exclusive flags clash");
-  const missing5 = spec2.required.filter((name2) => !found2.has(name2));
+  const missing5 = spec3.required.filter((name2) => !found2.has(name2));
   if (missing5.length > 0) {
     const problem = `the following arguments are required: ${missing5.join(", ")}`;
-    finish(handled3(2, [], usageError2(spec2.command, spec2.usageTail ?? "", problem)));
+    finish(handled3(2, [], usageError2(spec3.command, spec3.usageTail ?? "", problem)));
   }
   return found2;
 }
@@ -18523,7 +18981,7 @@ var init_argv2 = __esm({
     usageError2 = (command2, tail2, problem) => `usage: orch.py ${command2} [options]${tail2}
 orch.py ${command2}: error: ${problem}
 `;
-    isValue = (spec2, name2, value4) => value4 !== void 0 && (!value4.startsWith("-") || value4 === "-" && (spec2.dash?.includes(name2) ?? false));
+    isValue = (spec3, name2, value3) => value3 !== void 0 && (!value3.startsWith("-") || value3 === "-" && (spec3.dash?.includes(name2) ?? false));
   }
 });
 
@@ -18531,10 +18989,10 @@ orch.py ${command2}: error: ${problem}
 function finish3(code, rows, err = "") {
   throw new Stop(handled(code, rows, err));
 }
-function opsResult(run2) {
+function opsResult(run3) {
   let raw2;
   try {
-    raw2 = guarded(run2);
+    raw2 = guarded(run3);
   } catch (error) {
     raw2 = error instanceof Stop ? error.result : { kind: "defer", reason: `handler failed: ${String(error)}` };
   }
@@ -18557,8 +19015,8 @@ var init_result3 = __esm({
 });
 
 // src/commands/ops/argv.ts
-function usageError3(spec2, message) {
-  return finish3(2, [], usageError2(spec2.command, "", message));
+function usageError3(spec3, message) {
+  return finish3(2, [], usageError2(spec3.command, "", message));
 }
 function mayBeClose(word4, choice) {
   const pool2 = choice.split("");
@@ -18569,26 +19027,26 @@ function mayBeClose(word4, choice) {
   });
   return 2 * common.length / (word4.length + choice.length) >= 0.6;
 }
-function checkValue(spec2, name2, value4) {
-  if (spec2.paths?.includes(name2) === true && value4.trim() === "") deferNow("blank path");
-  const choices = spec2.choices?.[name2];
-  if (choices !== void 0 && !choices.includes(value4)) deferNow("invalid choice");
+function checkValue(spec3, name2, value3) {
+  if (spec3.paths?.includes(name2) === true && value3.trim() === "") deferNow("blank path");
+  const choices = spec3.choices?.[name2];
+  if (choices !== void 0 && !choices.includes(value3)) deferNow("invalid choice");
 }
-function settle(spec2, verb, flags) {
-  if (verb !== void 0 && spec2.verbs !== void 0 && !spec2.verbs.includes(verb)) {
-    if (spec2.verbs.some((choice) => mayBeClose(verb, choice))) deferNow("verb hint needs argparse");
+function settle(spec3, verb, flags) {
+  if (verb !== void 0 && spec3.verbs !== void 0 && !spec3.verbs.includes(verb)) {
+    if (spec3.verbs.some((choice) => mayBeClose(verb, choice))) deferNow("verb hint needs argparse");
     usageError3(
-      spec2,
-      `argument verb: invalid choice: ${pyRepr(verb)}; valid values: ${spec2.verbs.join("|")}`
+      spec3,
+      `argument verb: invalid choice: ${pyRepr(verb)}; valid values: ${spec3.verbs.join("|")}`
     );
   }
-  const missing5 = spec2.required.filter(
+  const missing5 = spec3.required.filter(
     (name2) => name2 === "verb" ? verb === void 0 : !flags.has(name2)
   );
   if (missing5.length > 0)
-    usageError3(spec2, `the following arguments are required: ${missing5.join(", ")}`);
+    usageError3(spec3, `the following arguments are required: ${missing5.join(", ")}`);
 }
-function parseArgs2(spec2, argv) {
+function parseArgs2(spec3, argv) {
   if (argv.some((token) => !plain5.test(token))) deferNow("non-ASCII argument");
   const flags = /* @__PURE__ */ new Map();
   const on = /* @__PURE__ */ new Set();
@@ -18596,26 +19054,26 @@ function parseArgs2(spec2, argv) {
   for (let at2 = 0; at2 < argv.length; at2++) {
     const token = argv[at2] ?? "";
     if (!token.startsWith("-")) {
-      if (spec2.verbs === void 0 || verbs.length > 0) deferNow("positional needs argparse");
+      if (spec3.verbs === void 0 || verbs.length > 0) deferNow("positional needs argparse");
       verbs.push(token);
       continue;
     }
     const cut = token.indexOf("=");
     const name2 = cut < 0 ? token : token.slice(0, cut);
     if (flags.has(name2) || on.has(name2)) deferNow("repeated flag");
-    if (spec2.switches.includes(name2) && cut < 0) {
+    if (spec3.switches.includes(name2) && cut < 0) {
       on.add(name2);
       continue;
     }
-    if (!spec2.valued.includes(name2)) deferNow("flag needs argparse");
-    const value4 = cut < 0 ? argv[++at2] : token.slice(cut + 1);
-    if (value4 === void 0 || value4.startsWith("-") || cut >= 0 && value4 === "")
+    if (!spec3.valued.includes(name2)) deferNow("flag needs argparse");
+    const value3 = cut < 0 ? argv[++at2] : token.slice(cut + 1);
+    if (value3 === void 0 || value3.startsWith("-") || cut >= 0 && value3 === "")
       deferNow("flag value needs argparse");
-    checkValue(spec2, name2, value4);
-    flags.set(name2, value4);
+    checkValue(spec3, name2, value3);
+    flags.set(name2, value3);
   }
   const verb = verbs[0];
-  settle(spec2, verb, flags);
+  settle(spec3, verb, flags);
   return { verb, flags, on };
 }
 var plain5;
@@ -18633,13 +19091,13 @@ var init_argv3 = __esm({
 
 // src/commands/ops/check-prefs.ts
 import { isDeepStrictEqual } from "node:util";
-function plainPreferences(value4, example, path = "") {
-  if (example !== void 0 && isDeepStrictEqual(value4, example)) return true;
-  if (typeof value4 === "boolean" && typeof example === "boolean") return true;
+function plainPreferences(value3, example, path = "") {
+  if (example !== void 0 && isDeepStrictEqual(value3, example)) return true;
+  if (typeof value3 === "boolean" && typeof example === "boolean") return true;
   const rule = RULES.get(path);
-  if (rule !== void 0) return rule(value4);
-  if (!(value4 instanceof Map && example instanceof Map)) return false;
-  return [...value4].every(
+  if (rule !== void 0) return rule(value3);
+  if (!(value3 instanceof Map && example instanceof Map)) return false;
+  return [...value3].every(
     ([key, item]) => (
       // A literal dotted key is unknown to Python, not the nested key of the same spelling.
       typeof key === "string" && !key.includes(".") && plainPreferences(item, example.get(key), path === "" ? key : `${path}.${key}`)
@@ -18654,33 +19112,33 @@ var init_check_prefs = __esm({
     init_state_prefixes();
     oneOf6 = (names3) => {
       const all = names3.split(" ");
-      return (value4) => typeof value4 === "string" && all.includes(value4);
+      return (value3) => typeof value3 === "string" && all.includes(value3);
     };
-    whole2 = (low, high) => (value4) => Number.isInteger(value4) && Number(value4) >= low && Number(value4) <= high;
+    whole2 = (low, high) => (value3) => Number.isInteger(value3) && Number(value3) >= low && Number(value3) <= high;
     INT_MAX = 2 ** 31 - 1;
     positive3 = whole2(1, INT_MAX);
     natural = whole2(0, INT_MAX);
-    flag2 = (value4) => typeof value4 === "boolean";
-    ratio2 = (value4) => typeof value4 === "number" && value4 >= 0 && value4 <= 1;
+    flag2 = (value3) => typeof value3 === "boolean";
+    ratio2 = (value3) => typeof value3 === "number" && value3 >= 0 && value3 <= 1;
     sources = oneOf6("llm local");
     language = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
     group2 = (rule, keys2) => keys2.split(" ").map((key) => [key, rule]);
     ascii2 = pythonRegex(String.raw`^[ -~]*\Z`);
     forge = pythonRegex(String.raw`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+\Z`, "i");
-    listOf4 = (item) => (value4) => Array.isArray(value4) && value4.every(item);
-    named6 = (value4) => typeof value4 === "string" && ascii2.test(value4) && value4.trim() !== "";
-    forgeRepo = (value4) => typeof value4 === "string" && ascii2.test(value4) && forge.test(value4) && ![".", ".."].includes(value4.split("/")[1] ?? "");
+    listOf4 = (item) => (value3) => Array.isArray(value3) && value3.every(item);
+    named6 = (value3) => typeof value3 === "string" && ascii2.test(value3) && value3.trim() !== "";
+    forgeRepo = (value3) => typeof value3 === "string" && ascii2.test(value3) && forge.test(value3) && ![".", ".."].includes(value3.split("/")[1] ?? "");
     repo2 = pythonRegex(String.raw`^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z`);
-    aliases = (value4) => {
-      if (value4 === null) return true;
-      if (!(value4 instanceof Map)) return false;
-      for (const [old, name2] of value4)
+    aliases = (value3) => {
+      if (value3 === null) return true;
+      if (!(value3 instanceof Map)) return false;
+      for (const [old, name2] of value3)
         if (!repo2.test(old) || typeof name2 !== "string" || !repo2.test(name2) || name2 === "unknown")
           return false;
-      return [...value4.keys()].every((start) => {
+      return [...value3.keys()].every((start) => {
         const seen = /* @__PURE__ */ new Set();
         let at2 = start;
-        for (; typeof at2 === "string" && value4.has(at2); at2 = value4.get(at2)) {
+        for (; typeof at2 === "string" && value3.has(at2); at2 = value3.get(at2)) {
           if (seen.has(at2)) return false;
           seen.add(at2);
         }
@@ -18697,7 +19155,7 @@ var init_check_prefs = __esm({
       ["retro.upstream_auto", listOf4(forgeRepo)],
       [
         "tier_floors",
-        (value4) => value4 === null || value4 instanceof Map && [...value4.values()].every((floor2) => typeof floor2 === "number")
+        (value3) => value3 === null || value3 instanceof Map && [...value3.values()].every((floor2) => typeof floor2 === "number")
       ],
       ["daemon.mode", oneOf6("off auto on")],
       ["daemon.durability", oneOf6("off on")],
@@ -18712,7 +19170,7 @@ var init_check_prefs = __esm({
       ["tick.timer_minutes", whole2(2, 60)],
       [
         "tick.sources",
-        (value4) => value4 === "auto" || sources(value4) || Array.isArray(value4) && value4.length > 0 && value4.every(sources)
+        (value3) => value3 === "auto" || sources(value3) || Array.isArray(value3) && value3.length > 0 && value3.every(sources)
       ],
       ["handback.summary_bytes", whole2(256, 65536)],
       ["supervision.report_progress", oneOf6("on-state-change always")],
@@ -18724,8 +19182,8 @@ var init_check_prefs = __esm({
       ["prod_changes", oneOf6("delegate direct-on-incident ask")],
       ["prod_window_override", oneOf6("ask allow")],
       ["worktrees.retire", oneOf6("advise auto off")],
-      ["board.language", (value4) => typeof value4 === "string" && language.test(value4)],
-      ["board.state_prefixes", (value4) => validPrefixes(value4) !== void 0],
+      ["board.language", (value3) => typeof value3 === "string" && language.test(value3)],
+      ["board.state_prefixes", (value3) => validPrefixes(value3) !== void 0],
       ["ledger.repo_aliases", aliases],
       ...group2(
         positive3,
@@ -18749,9 +19207,9 @@ var init_check_prefs = __esm({
 
 // src/commands/ops/check-data.ts
 import { isDeepStrictEqual as isDeepStrictEqual2 } from "node:util";
-function shaped2(value4, rules4) {
-  if (!(value4 instanceof Map)) return false;
-  for (const [key, item] of value4)
+function shaped2(value3, rules4) {
+  if (!(value3 instanceof Map)) return false;
+  for (const [key, item] of value3)
     if (!Object.hasOwn(rules4, key) || rules4[key]?.(item) !== true) return false;
   return true;
 }
@@ -18843,18 +19301,18 @@ var init_check_data = __esm({
     init_types();
     init_check_followups();
     init_check_prefs();
-    scalar3 = (value4) => !(value4 instanceof Map) && !Array.isArray(value4);
-    text8 = (value4) => typeof value4 === "string" && value4.trim() !== "";
-    list = (item) => (value4) => Array.isArray(value4) && value4.length > 0 && value4.every(item);
-    amount = (value4) => typeof value4 === "number" && Number.isFinite(value4) && value4 >= 0;
-    positive4 = (value4) => Number.isInteger(value4) && Number(value4) >= 1;
+    scalar3 = (value3) => !(value3 instanceof Map) && !Array.isArray(value3);
+    text8 = (value3) => typeof value3 === "string" && value3.trim() !== "";
+    list = (item) => (value3) => Array.isArray(value3) && value3.length > 0 && value3.every(item);
+    amount = (value3) => typeof value3 === "number" && Number.isFinite(value3) && value3 >= 0;
+    positive4 = (value3) => Number.isInteger(value3) && Number(value3) >= 1;
     status2 = oneOf6("ok low exhausted");
     policy2 = oneOf6("ending spend-first normal preserve avoid");
-    bool2 = (value4) => typeof value4 === "boolean";
-    probe2 = (value4) => value4 instanceof Map && oneOf6("claude codex antigravity")(value4.get("kind") ?? null) && [...value4].every(
+    bool2 = (value3) => typeof value3 === "boolean";
+    probe2 = (value3) => value3 instanceof Map && oneOf6("claude codex antigravity")(value3.get("kind") ?? null) && [...value3].every(
       ([key, item]) => ["kind", "config_dir", "codex_home"].includes(key) && text8(item)
     );
-    efforts4 = (value4) => list(oneOf6("none low medium high xhigh max ultra"))(value4) && Array.isArray(value4) && new Set(value4).size === value4.length;
+    efforts4 = (value3) => list(oneOf6("none low medium high xhigh max ultra"))(value3) && Array.isArray(value3) && new Set(value3).size === value3.length;
     SHARED = { status: status2, window: scalar3, resets_at: scalar3, status_note: scalar3 };
     GROUP = {
       ...SHARED,
@@ -18874,14 +19332,14 @@ var init_check_data = __esm({
       manual_reset: bool2,
       service_tier: oneOf6("default"),
       pay_per_use: bool2,
-      budget_usd: (value4) => amount(value4) && value4 !== 0,
+      budget_usd: (value3) => amount(value3) && value3 !== 0,
       budget_window: oneOf6("monthly 5h 7d"),
       spent_usd: amount,
       observed_at: scalar3,
       max_concurrent: positive4,
       tpm_limit: positive4,
       used_percent: amount,
-      groups: (value4) => Array.isArray(value4) && value4.every((group3) => shaped2(group3, GROUP)),
+      groups: (value3) => Array.isArray(value3) && value3.every((group3) => shaped2(group3, GROUP)),
       efforts: efforts4
     };
     WINDOW = {
@@ -18893,10 +19351,10 @@ var init_check_data = __esm({
       spent_usd: amount
     };
     WINDOWED = {
-      windows: (value4) => Array.isArray(value4) && value4.every((window) => shaped2(window, WINDOW)),
+      windows: (value3) => Array.isArray(value3) && value3.every((window) => shaped2(window, WINDOW)),
       exhausted_until: scalar3
     };
-    locks = (value4) => value4 instanceof Map && [...value4.values()].every((time2) => parseTime(time2, { ms: 0, offsetMinutes: 0 }) !== void 0);
+    locks = (value3) => value3 instanceof Map && [...value3.values()].every((time2) => parseTime(time2, { ms: 0, offsetMinutes: 0 }) !== void 0);
     CHECK_GROUP = {
       ...GROUP,
       ...WINDOWED,
@@ -18907,32 +19365,32 @@ var init_check_data = __esm({
     CHECK_PROVIDER = {
       ...PROVIDER,
       ...WINDOWED,
-      aliases: list((value4) => typeof value4 === "string" && PROVIDER_ID.test(value4)),
+      aliases: list((value3) => typeof value3 === "string" && PROVIDER_ID.test(value3)),
       effort_key: text8,
       service_tier: oneOf6("default fast fast-when-approved"),
-      model_efforts: (value4) => value4 instanceof Map && [...value4.values()].every(efforts4),
-      groups: (value4) => Array.isArray(value4) && value4.every((group3) => shaped2(group3, CHECK_GROUP)),
-      probe: (value4) => {
-        if (!(value4 instanceof Map) || value4.get("kind") !== "antigravity" || !value4.has("home"))
-          return probe2(value4);
-        const rest = new Map([...value4].filter(([key]) => key !== "home"));
-        return probe2(rest) && text8(value4.get("home") ?? null);
+      model_efforts: (value3) => value3 instanceof Map && [...value3.values()].every(efforts4),
+      groups: (value3) => Array.isArray(value3) && value3.every((group3) => shaped2(group3, CHECK_GROUP)),
+      probe: (value3) => {
+        if (!(value3 instanceof Map) || value3.get("kind") !== "antigravity" || !value3.has("home"))
+          return probe2(value3);
+        const rest = new Map([...value3].filter(([key]) => key !== "home"));
+        return probe2(rest) && text8(value3.get("home") ?? null);
       }
     };
-    plainPool = (value4) => shaped2(value4, PROVIDER);
-    str2 = (value4) => typeof value4 === "string" ? value4 : "";
+    plainPool = (value3) => shaped2(value3, PROVIDER);
+    str2 = (value3) => typeof value3 === "string" ? value3 : "";
     outside = pythonRegex("[^a-z0-9]+");
-    slug = (value4) => str2(value4).toLowerCase().split(outside).filter((part) => part !== "").join("-");
+    slug = (value3) => str2(value3).toLowerCase().split(outside).filter((part) => part !== "").join("-");
     PRINTABLE5 = pythonRegex(String.raw`^[ -~]*\Z`);
   }
 });
 
 // src/commands/ops/check-host.ts
 import { existsSync as existsSync7, lstatSync as lstatSync30, realpathSync as realpathSync22 } from "node:fs";
-import { basename as basename10, dirname as dirname31, join as join40 } from "node:path";
-function fields2(value4) {
-  if (typeof value4 !== "object" || value4 === null || Array.isArray(value4)) return void 0;
-  return value4;
+import { basename as basename11, dirname as dirname31, join as join42 } from "node:path";
+function fields2(value3) {
+  if (typeof value3 !== "object" || value3 === null || Array.isArray(value3)) return void 0;
+  return value3;
 }
 function parsed(text10) {
   try {
@@ -18941,10 +19399,10 @@ function parsed(text10) {
     return void 0;
   }
 }
-function knownKeys(key, value4) {
-  if (key === "Retro lanes" || !value4.startsWith("{")) return true;
+function knownKeys(key, value3) {
+  if (key === "Retro lanes" || !value3.startsWith("{")) return true;
   const allowed = JSON_KEYS[key]?.split(" ") ?? [];
-  const object2 = parsed(value4);
+  const object2 = parsed(value3);
   return object2 !== void 0 && Object.entries(object2).every(
     ([name2, item]) => allowed.includes(name2) && (typeof item !== "object" || item === null)
   );
@@ -18962,7 +19420,7 @@ function plainGlobs(declared2) {
   const [risk, skipped2, prod] = ["High risk", "Review-skip", "Prod"].map(
     (key) => declared2.get(key)
   );
-  return [risk, skipped2, prod].every((value4) => printable5.test(value4 ?? "")) && every3(risk, (text10) => {
+  return [risk, skipped2, prod].every((value3) => printable5.test(value3 ?? "")) && every3(risk, (text10) => {
     const path = source.exec(text10)?.[1] ?? text10;
     return phrase.test(text10) || plainGlob(path);
   }) && every3(skipped2, (text10) => plainGlob(skip.exec(text10)?.[1]?.trim() ?? "")) && // Python only looks for a negated class in Prod.
@@ -18981,7 +19439,7 @@ function plainPolicy(ctx) {
   if (policy3.errors.length > 0 || policy3.invalidFields.size > 0) return false;
   if (policy3.fields.has("Skill-version")) return false;
   if (str3(policy3.fields.get("High risk")).includes("auto-activating")) return false;
-  return plainGlobs(policy3.fields) && [...policy3.fields].every(([key, value4]) => knownKeys(key, value4));
+  return plainGlobs(policy3.fields) && [...policy3.fields].every(([key, value3]) => knownKeys(key, value3));
 }
 function expanded2(ctx, path) {
   if (!path.startsWith("~")) return fromCwd(ctx.cwd, path);
@@ -19008,7 +19466,7 @@ function realPath(path) {
   if (lstatSync30(path, { throwIfNoEntry: false })?.isSymbolicLink() === true)
     deferNow("a dangling account link needs Python");
   const parent = dirname31(path);
-  return parent === path ? path : join40(realPath(parent), basename10(path));
+  return parent === path ? path : join42(realPath(parent), basename11(path));
 }
 function plainAccounts(ctx, providers) {
   const seen = [];
@@ -19081,8 +19539,8 @@ var init_check_host = __esm({
     init_types();
     init_files2();
     MAX2 = 1 << 20;
-    set = (value4) => value4 === "" ? void 0 : value4;
-    str3 = (value4) => typeof value4 === "string" ? value4 : "";
+    set = (value3) => value3 === "" ? void 0 : value3;
+    str3 = (value3) => typeof value3 === "string" ? value3 : "";
     printable5 = pythonRegex(String.raw`^[\t -~]*\Z`);
     segment = pythonRegex(String.raw`^[A-Za-z0-9_*?.@+-]+\Z`);
     phrase = pythonRegex(String.raw`^class: *[A-Za-z0-9_ -]+\Z`);
@@ -19096,7 +19554,7 @@ var init_check_host = __esm({
       Priority: "enabled default_reach skill_reach",
       "Review-options": "max_rounds stop_on_regression post_cap_fix_review round_counting on_cap block_followups_before_cap reviewer_runs_ci_suites followup_target changelog_fragment_dir max_self_passes cross_family_high_risk allow_authorized_exception"
     };
-    every3 = (value4, item) => (value4 ?? "").split(";").map((text10) => text10.trim()).every((text10) => text10 === "" || item(text10));
+    every3 = (value3, item) => (value3 ?? "").split(";").map((text10) => text10.trim()).every((text10) => text10 === "" || item(text10));
     ACCOUNTS = {
       claude: ["config_dir", "CLAUDE_CONFIG_DIR", "~/.claude", "settings.json"],
       codex: ["codex_home", "CODEX_HOME", "~/.codex", "config.toml"]
@@ -19107,17 +19565,17 @@ var init_check_host = __esm({
 
 // src/commands/ops/check-yaml.ts
 import { createHash as createHash13 } from "node:crypto";
-function balanced(value4) {
+function balanced(value3) {
   const open2 = [];
-  for (const char of value4) {
+  for (const char of value3) {
     if (char === "[") open2.push("]");
     else if (char === "{") open2.push("}");
     else if ((char === "]" || char === "}") && open2.pop() !== char) return false;
   }
   return open2.length === 0;
 }
-function uniqueFlowKeys(value4) {
-  let rest = value4;
+function uniqueFlowKeys(value3) {
+  let rest = value3;
   for (let inner = innermost.exec(rest); inner; inner = innermost.exec(rest)) {
     const body = inner[0].startsWith("{") ? inner[0].slice(1, -1) : "";
     const parts = body.split(",");
@@ -19128,22 +19586,22 @@ function uniqueFlowKeys(value4) {
   }
   return true;
 }
-function plainValue(value4) {
-  if (marker3.test(value4)) return false;
-  if (!opener.test(value4)) return true;
-  if (!flow.test(value4) || openQuote.test(value4) || stray.test(value4)) return false;
-  return balanced(value4) && !anchor2.test(value4) && uniqueFlowKeys(value4);
+function plainValue(value3) {
+  if (marker3.test(value3)) return false;
+  if (!opener.test(value3)) return true;
+  if (!flow.test(value3) || openQuote.test(value3) || stray.test(value3)) return false;
+  return balanced(value3) && !anchor2.test(value3) && uniqueFlowKeys(value3);
 }
 function entryOf(text10) {
   const match = line2.exec(text10);
   if (match === null) return void 0;
-  const [, spaces = "", dash, key, value4, item] = match;
+  const [, spaces = "", dash, key, value3, item] = match;
   if (dash !== void 0 && item !== void 0 && nestedItem2.test(item)) return void 0;
   return {
     indent: spaces.length + (dash === void 0 ? 0 : 2),
     dash: dash !== void 0,
     key,
-    value: (value4 ?? item ?? "").trim()
+    value: (value3 ?? item ?? "").trim()
   };
 }
 function place(levels, entry2, opened2, scores2) {
@@ -19202,9 +19660,9 @@ function plainMapping(text10, scores2 = false) {
   const parsed4 = plainYaml(text10, scores2) ? parseYaml(text10) : void 0;
   return parsed4 instanceof Map ? parsed4 : deferNow("YAML needs Python");
 }
-function pinned(name2, sha2563, max) {
+function pinned(name2, sha2565, max) {
   const text10 = readIfPresent(skillFile(name2), max) ?? "";
-  if (createHash13("sha256").update(text10).digest("hex") !== sha2563) deferNow(`${name2} is not pinned`);
+  if (createHash13("sha256").update(text10).digest("hex") !== sha2565) deferNow(`${name2} is not pinned`);
   return parseYaml(text10);
 }
 var quoted, line2, innermost, comment2, marker3, opener, flow, anchor2, number, delimiter, inexact, scoresFlow, foreign, SPACES2, bareKey, dashed2, trailer, stray, openQuote, nestedItem2, mapping;
@@ -19247,10 +19705,10 @@ var init_check_yaml = __esm({
 
 // src/commands/ops/check-local.ts
 import { resolve as resolve29 } from "node:path";
-function calendar(value4) {
-  if (typeof value4 !== "string" || !DATE.test(value4)) return void 0;
-  const at2 = Date.parse(`${value4}T00:00:00Z`);
-  return !Number.isNaN(at2) && new Date(at2).toISOString().startsWith(value4) ? at2 : void 0;
+function calendar(value3) {
+  if (typeof value3 !== "string" || !DATE.test(value3)) return void 0;
+  const at2 = Date.parse(`${value3}T00:00:00Z`);
+  return !Number.isNaN(at2) && new Date(at2).toISOString().startsWith(value3) ? at2 : void 0;
 }
 function plainModel(model, versions, now) {
   if (!REQUIRED2.every((key) => model.has(key))) return false;
@@ -19358,11 +19816,11 @@ var init_check_local = __esm({
     NAME3 = pythonRegex(String.raw`^[!-~](?:[ -~]*[!-~])?\Z`);
     DATE = pythonRegex(String.raw`^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}\Z`);
     PRICES = ["uncached_input_tokens", "cached_input_tokens", "output_tokens"];
-    named7 = (value4) => typeof value4 === "string" && NAME3.test(value4);
-    oneOf7 = (...all) => (value4) => all.includes(value4);
-    listOf5 = (item) => (value4) => Array.isArray(value4) && value4.every(item);
-    str4 = (value4) => typeof value4 === "string" ? value4 : "";
-    rate = (value4) => typeof value4 === "number" && value4 >= 0 && value4 < 2 ** 53;
+    named7 = (value3) => typeof value3 === "string" && NAME3.test(value3);
+    oneOf7 = (...all) => (value3) => all.includes(value3);
+    listOf5 = (item) => (value3) => Array.isArray(value3) && value3.every(item);
+    str4 = (value3) => typeof value3 === "string" ? value3 : "";
+    rate = (value3) => typeof value3 === "number" && value3 >= 0 && value3 < 2 ** 53;
     REQUIRED2 = ["id", "name", "family", "cost", "rating"];
     FIELDS3 = {
       id: named7,
@@ -19370,23 +19828,23 @@ var init_check_local = __esm({
       family: named7,
       cost: oneOf7("cheap", "normal", "expensive", "emergency"),
       rating: oneOf7("rated", "estimated", "unrated"),
-      aliases: (value4) => value4 === null || truthy(value4) && listOf5(named7)(value4),
+      aliases: (value3) => value3 === null || truthy(value3) && listOf5(named7)(value3),
       service_tiers: listOf5(oneOf7("default", "fast", "ultrafast")),
-      context_window: (value4) => Number.isInteger(value4) && Number(value4) > 0 && Number(value4) < 2 ** 31,
-      usage_usd_per_million: (value4) => value4 instanceof Map && PRICES.every((key) => value4.has(key)) && [...value4].every(
+      context_window: (value3) => Number.isInteger(value3) && Number(value3) > 0 && Number(value3) < 2 ** 31,
+      usage_usd_per_million: (value3) => value3 instanceof Map && PRICES.every((key) => value3.has(key)) && [...value3].every(
         ([key, item]) => [...PRICES, "cache_write_input_tokens"].includes(key) && rate(item)
       ),
-      prior_epoch: (value4) => calendar(value4) !== void 0,
-      coordinator: (value4) => value4 === null || typeof value4 === "boolean",
+      prior_epoch: (value3) => calendar(value3) !== void 0,
+      coordinator: (value3) => value3 === null || typeof value3 === "boolean",
       replaces: named7
     };
   }
 });
 
 // src/commands/ops/check-notes.ts
-function plainCatalog(run2) {
+function plainCatalog(run3) {
   try {
-    return run2();
+    return run3();
   } catch (error) {
     if (error instanceof Defer) deferNow(error.message);
     throw error;
@@ -19394,10 +19852,10 @@ function plainCatalog(run2) {
 }
 function plainWhen(when) {
   if (!(when instanceof Map)) return false;
-  return [...when].every(([key, value4]) => {
-    if (key === "min_headroom") return typeof value4 === "number" && value4 >= 0 && value4 <= 100;
+  return [...when].every(([key, value3]) => {
+    if (key === "min_headroom") return typeof value3 === "number" && value3 >= 0 && value3 <= 100;
     const choices = WHEN.get(key);
-    return choices !== void 0 && Array.isArray(value4) && value4.length > 0 && value4.every((item) => typeof item === "string" && choices.includes(item));
+    return choices !== void 0 && Array.isArray(value3) && value3.length > 0 && value3.every((item) => typeof item === "string" && choices.includes(item));
   });
 }
 function approvalTarget(entry2) {
@@ -19484,19 +19942,19 @@ var init_check_notes = __esm({
 });
 
 // src/commands/ops/check-runtime.ts
-import { accessSync as accessSync3, constants as constants22, readFileSync as readFileSync33, statSync as statSync21 } from "node:fs";
+import { accessSync as accessSync4, constants as constants24, readFileSync as readFileSync34, statSync as statSync23 } from "node:fs";
 import { fileURLToPath as fileURLToPath6 } from "node:url";
 function sourceAvailable(engine) {
   try {
     const node = `${engine}/node_modules/.bin/node`;
     const pkg = `${engine}/node_modules/node`;
-    accessSync3(node, constants22.X_OK);
-    const [shim, real] = [statSync21(node), statSync21(`${pkg}/bin/node`)];
+    accessSync4(node, constants24.X_OK);
+    const [shim, real] = [statSync23(node), statSync23(`${pkg}/bin/node`)];
     if (!shim.isFile() || shim.dev !== real.dev || shim.ino !== real.ino) return false;
     for (const name2 of SOURCES4.split(" "))
-      if (!statSync21(`${engine}/src/${name2}`).isFile()) return false;
-    const meta = JSON.parse(readFileSync33(`${pkg}/package.json`, "utf8"));
-    const pin = readFileSync33(`${engine}/../.nvmrc`, "utf8").trim();
+      if (!statSync23(`${engine}/src/${name2}`).isFile()) return false;
+    const meta = JSON.parse(readFileSync34(`${pkg}/package.json`, "utf8"));
+    const pin = readFileSync34(`${engine}/../.nvmrc`, "utf8").trim();
     const major = VERSION3.exec(pin)?.[1];
     return meta.name === "node" && meta.version === pin && Number(major) >= 26;
   } catch {
@@ -19605,9 +20063,381 @@ var init_check = __esm({
   }
 });
 
-// src/commands-routing/select-host.ts
-import { dirname as dirname32, join as join41, resolve as absolute } from "node:path";
-function ledgerRows2(folder, env) {
+// src/host/ledger-cache.ts
+import { Buffer as Buffer18, isUtf8 as isUtf85 } from "node:buffer";
+import { createHash as createHash14, randomBytes as randomBytes2 } from "node:crypto";
+import * as fs7 from "node:fs";
+import { basename as basename12, dirname as dirname32, isAbsolute as isAbsolute6, join as join43 } from "node:path";
+import process15 from "node:process";
+function summaryVersion(spec3) {
+  requireStrict(spec3);
+  const s2 = (e) => [...new Set(e)].sort();
+  return sha256(
+    JSON.stringify([LEDGER_SUMMARY_FORMAT, s2(spec3.keptEvents), s2(spec3.unrankedEvents)])
+  );
+}
+function ledgerCacheDir(env = process15.env) {
+  for (const [raw2, sfx] of [
+    [env.XDG_CACHE_HOME ?? "", ""],
+    [env.HOME ?? "", ".cache"]
+  ]) {
+    const base = strip(raw2);
+    if (base !== "" && isAbsolute6(base))
+      return join43(base, sfx, "agent-orchestration", "ledger-summary");
+  }
+  return void 0;
+}
+function canonicalArchivePath(archivePath) {
+  try {
+    return join43(fs7.realpathSync(dirname32(archivePath)), basename12(archivePath));
+  } catch {
+    return archivePath;
+  }
+}
+function cachePathForArchive(archivePath, env = process15.env) {
+  const dir = ledgerCacheDir(env);
+  if (dir === void 0) return void 0;
+  return join43(dir, `${sha256(canonicalArchivePath(archivePath))}.json`);
+}
+function reducedCachePath(archivePath, version2, env = process15.env) {
+  const dir = ledgerCacheDir(env);
+  if (dir === void 0) return void 0;
+  return join43(dir, `${sha256(canonicalArchivePath(archivePath))}.${version2.slice(0, 16)}.json`);
+}
+function computeAnchor(fd, size) {
+  const length = Math.min(ANCHOR_BYTES, size);
+  const hash = createHash14("sha256");
+  if (length === 0) return hash.digest("hex");
+  const chunk3 = Buffer18.allocUnsafe(length);
+  for (const pos of [0, size - length]) {
+    for (let done2 = 0; done2 < length; ) {
+      const read4 = fs7.readSync(fd, chunk3, done2, length - done2, pos + done2);
+      if (read4 <= 0) throw new Error("unexpected EOF while reading archive anchor");
+      done2 += read4;
+    }
+    hash.update(chunk3);
+  }
+  return hash.digest("hex");
+}
+function buildArchiveKey(fd, before2) {
+  return {
+    size: before2.size.toString(),
+    dev: before2.dev.toString(),
+    ino: before2.ino.toString(),
+    mtimeNs: before2.mtimeNs.toString(),
+    ctimeNs: before2.ctimeNs.toString(),
+    format: LEDGER_SUMMARY_FORMAT,
+    anchorHash: computeAnchor(fd, Number(before2.size))
+  };
+}
+function readCacheJson(cacheFile) {
+  let fd;
+  try {
+    fd = fs7.openSync(cacheFile, O_RDONLY4 | O_NOFOLLOW3 | O_NONBLOCK4);
+    const info = fs7.fstatSync(fd);
+    if (!info.isFile() || info.size > MAX_CACHE_BYTES) return void 0;
+    const raw2 = JSON.parse(fs7.readFileSync(fd, "utf8"));
+    return isObj(raw2) ? raw2 : void 0;
+  } catch {
+    return void 0;
+  } finally {
+    if (fd !== void 0) fs7.closeSync(fd);
+  }
+}
+function parseCachedEntry(cacheFile, key, version2, kept2, unranked) {
+  const raw2 = readCacheJson(cacheFile);
+  if (raw2 === void 0 || raw2.version !== version2 || !keyMatches(raw2.key, key) || !isInt(raw2.line_count) || !isInt(raw2.retained_chars) || typeof raw2.strict_invalid !== "boolean" || !validRows(raw2.rows, kept2) || !validRows(raw2.unranked, unranked))
+    return void 0;
+  const { rows, unranked: aside, line_count, strict_invalid, retained_chars } = raw2;
+  return { key, version: version2, rows, unranked: aside, line_count, strict_invalid, retained_chars };
+}
+function lineMayBeKept(block3, from, to, allNames) {
+  for (let at2 = block3.indexOf(EVENT_KEY2, from); at2 >= 0 && at2 < to; ) {
+    let next = at2 + EVENT_KEY2.length;
+    while (next < to && GAP2.has(block3[next] ?? 0)) next++;
+    if (block3[next] === 34) {
+      const end = block3.indexOf(34, next + 1);
+      if (end > 0 && end < to && allNames.has(block3.toString("latin1", next + 1, end))) return true;
+    }
+    at2 = block3.indexOf(EVENT_KEY2, next);
+  }
+  return false;
+}
+function lineNeedsSlowParse(line3) {
+  if (line3.includes("\\") || line3.includes("{") && line3.length >= BRACKETS) return true;
+  let digits6 = 0;
+  for (let i = 0; i < line3.length; i++) {
+    const code = line3.charCodeAt(i);
+    if (code >= 48 && code <= 57) {
+      if (++digits6 >= 200) return true;
+    } else if (digits6 > 0 && (code === 69 || code === 101)) return true;
+    else digits6 = 0;
+  }
+  return false;
+}
+function processLine(block3, from, to, f, acc) {
+  acc.line_count++;
+  const text10 = block3.toString("utf8", from, to);
+  if (strip(text10) === "") return;
+  if (text10.includes("\\u0000")) {
+    acc.strict_invalid = true;
+    return;
+  }
+  const slow = lineMayBeKept(block3, from, to, f.all) || lineNeedsSlowParse(text10);
+  let value3;
+  try {
+    value3 = slow ? parseJson(text10) : JSON.parse(text10);
+  } catch {
+    acc.strict_invalid = true;
+    return;
+  }
+  if (!isObj(value3)) acc.strict_invalid = true;
+  else if (slow && (f.kept.has(value3.event) || f.unranked.has(value3.event))) {
+    acc.retained_chars += text10.length;
+    (f.kept.has(value3.event) ? acc.rows : acc.unranked).push(value3);
+  }
+}
+function scanArchiveLines(fd, onLine) {
+  let buffer = Buffer18.allocUnsafe(CHUNK_BYTES);
+  let held4 = 0;
+  let offset = 0;
+  for (let read4 = 1; read4 > 0; ) {
+    read4 = fs7.readSync(fd, buffer, held4, buffer.length - held4, offset);
+    offset += read4;
+    const end = held4 + read4;
+    const cut = read4 === 0 ? end : buffer.subarray(0, end).lastIndexOf(10) + 1;
+    if (cut > 0) {
+      const block3 = buffer.subarray(0, cut);
+      if (block3.includes(13)) throw new Error("ledger has carriage returns");
+      if (!isUtf85(block3)) throw new Error("the ledger is not UTF-8");
+      for (let from = 0; from < block3.length; ) {
+        const nl = block3.indexOf(10, from);
+        const to = nl < 0 ? block3.length : nl;
+        onLine(block3, from, to);
+        from = to + 1;
+      }
+      buffer.copyWithin(0, cut, end);
+    }
+    held4 = end - cut;
+    if (held4 === buffer.length) {
+      const grown = Buffer18.allocUnsafe(2 * held4);
+      buffer.copy(grown);
+      buffer = grown;
+    }
+  }
+}
+function summarizeFd(fd, f) {
+  const acc = mkAcc();
+  scanArchiveLines(fd, (block3, from, to) => processLine(block3, from, to, f, acc));
+  return acc;
+}
+function loadArchiveSummary(archivePath, spec3, env = process15.env, options = {}) {
+  const kept2 = new Set(spec3.keptEvents);
+  const unranked = new Set(spec3.unrankedEvents);
+  const allNames = /* @__PURE__ */ new Set([...spec3.keptEvents, ...spec3.unrankedEvents]);
+  const version2 = summaryVersion(spec3);
+  const enabled = env.AO_LEDGER_CACHE !== "0";
+  const fd = fs7.openSync(archivePath, O_RDONLY4 | O_NOFOLLOW3 | O_NONBLOCK4);
+  try {
+    const before2 = fs7.fstatSync(fd, { bigint: true });
+    if (!before2.isFile()) throw new Error("ledger segment is not a plain file");
+    const key = buildArchiveKey(fd, before2);
+    const nowNs = options.nowNs ?? defaultNowNs;
+    const cacheFile = enabled && !isRacyNs(before2.mtimeNs, before2.ctimeNs, nowNs()) ? cachePathForArchive(archivePath, env) : void 0;
+    if (cacheFile !== void 0) {
+      const cached2 = parseCachedEntry(cacheFile, key, version2, kept2, unranked);
+      if (cached2 !== void 0) return { archivePath, summary: cached2, hit: true };
+    }
+    const f = { kept: kept2, unranked, all: allNames };
+    const summary = { key, version: version2, ...summarizeFd(fd, f) };
+    options.afterRead?.();
+    const after = fs7.fstatSync(fd, { bigint: true });
+    const stable = enabled && cacheFile !== void 0 && !isRacyNs(after.mtimeNs, after.ctimeNs, nowNs()) && !hasNegZero(summary.rows) && !hasNegZero(summary.unranked) && statStamp(before2) === statStamp(after);
+    return {
+      archivePath,
+      summary,
+      hit: false,
+      ...stable ? { pending: { archivePath, summary } } : {}
+    };
+  } finally {
+    fs7.closeSync(fd);
+  }
+}
+function loadArchiveSummaries(archivePaths, spec3, env = process15.env, options = {}) {
+  requireStrict(spec3);
+  const pending2 = [];
+  const acc = mkAcc();
+  let hits = 0;
+  let misses = 0;
+  let retained_exceeded = false;
+  for (const archivePath of archivePaths) {
+    const { hit, pending: item, summary } = loadArchiveSummary(archivePath, spec3, env, options);
+    if (hit) hits++;
+    else misses++;
+    if (item !== void 0) pending2.push(item);
+    for (const row of summary.rows) acc.rows.push(row);
+    for (const row of summary.unranked) acc.unranked.push(row);
+    acc.line_count += summary.line_count;
+    acc.retained_chars += summary.retained_chars;
+    if (options.maxRetainedChars !== void 0 && acc.retained_chars > options.maxRetainedChars) {
+      retained_exceeded = true;
+      break;
+    }
+    if (summary.strict_invalid) {
+      acc.strict_invalid = true;
+      if (options.stopOnInvalid === true) break;
+    }
+  }
+  return { ...acc, hits, misses, retained_exceeded, pending: pending2 };
+}
+function writeCacheBytes(dir, target3, data) {
+  const tmp = join43(
+    dir,
+    `.ledger-summary.${process15.pid}.${++writeSeq2}.${randomBytes2(6).toString("hex")}.tmp`
+  );
+  let fd;
+  try {
+    fd = fs7.openSync(tmp, O_WRONLY3 | O_CREAT3 | O_EXCL2 | O_NOFOLLOW3, 384);
+    fs7.fchmodSync(fd, 384);
+    for (let at2 = 0; at2 < data.length; ) {
+      const done2 = fs7.writeSync(fd, data, at2, data.length - at2);
+      if (done2 <= 0) throw new Error("short write to ledger cache");
+      at2 += done2;
+    }
+    fs7.closeSync(fd);
+    fd = void 0;
+    fs7.renameSync(tmp, target3);
+    return true;
+  } catch {
+    const close3 = () => {
+      if (fd !== void 0) fs7.closeSync(fd);
+    };
+    const remove = () => fs7.rmSync(tmp, { force: true });
+    for (const step of [close3, remove]) {
+      try {
+        step();
+      } catch {
+        continue;
+      }
+    }
+    return false;
+  }
+}
+function writeOneSummary(dir, target3, summary) {
+  return writeCacheBytes(dir, target3, Buffer18.from(JSON.stringify(summary) + "\n", "utf8"));
+}
+function loadArchiveReduced(archivePath, spec3, env = process15.env, options = {}) {
+  const version2 = sha256(JSON.stringify([LEDGER_SUMMARY_FORMAT, spec3.id, spec3.version]));
+  const enabled = env.AO_LEDGER_CACHE !== "0";
+  const fd = fs7.openSync(archivePath, O_RDONLY4 | O_NOFOLLOW3 | O_NONBLOCK4);
+  try {
+    const before2 = fs7.fstatSync(fd, { bigint: true });
+    if (!before2.isFile()) throw new Error("ledger segment is not a plain file");
+    const key = buildArchiveKey(fd, before2);
+    const nowNs = options.nowNs ?? defaultNowNs;
+    const cacheFile = enabled && !isRacyNs(before2.mtimeNs, before2.ctimeNs, nowNs()) ? reducedCachePath(archivePath, version2, env) : void 0;
+    if (cacheFile !== void 0) {
+      const raw2 = readCacheJson(cacheFile);
+      const cached2 = raw2 !== void 0 && raw2.version === version2 && keyMatches(raw2.key, key) ? spec3.parse(raw2.data) : void 0;
+      if (cached2 !== void 0) return { value: cached2, hit: true };
+    }
+    const value3 = spec3.reduce(fd);
+    options.afterRead?.();
+    const after = fs7.fstatSync(fd, { bigint: true });
+    const stable = enabled && cacheFile !== void 0 && !isRacyNs(after.mtimeNs, after.ctimeNs, nowNs()) && (spec3.canPersist === void 0 || spec3.canPersist(value3)) && statStamp(before2) === statStamp(after);
+    if (!stable) return { value: value3, hit: false };
+    const payload2 = JSON.stringify({ key, version: version2, data: value3 }) + "\n";
+    if (Buffer18.byteLength(payload2, "utf8") > MAX_CACHE_BYTES) return { value: value3, hit: false };
+    return {
+      value: value3,
+      hit: false,
+      pending: { archivePath, version: version2, payload: payload2, mtimeNs: key.mtimeNs, ctimeNs: key.ctimeNs }
+    };
+  } finally {
+    fs7.closeSync(fd);
+  }
+}
+function persistReducedWrites(pending2, env = process15.env, options = {}) {
+  const dir = pending2.length === 0 ? void 0 : ensureCacheDir(env);
+  if (dir === void 0) return 0;
+  const now = (options.nowNs ?? defaultNowNs)();
+  let written2 = 0;
+  for (const item of pending2) {
+    if (isRacyNs(BigInt(item.mtimeNs), BigInt(item.ctimeNs), now)) continue;
+    const target3 = reducedCachePath(item.archivePath, item.version, env);
+    if (target3 !== void 0 && writeCacheBytes(dir, target3, Buffer18.from(item.payload, "utf8")))
+      written2++;
+  }
+  return written2;
+}
+function ensureCacheDir(env) {
+  if (env.AO_LEDGER_CACHE === "0") return void 0;
+  const dir = ledgerCacheDir(env);
+  if (dir === void 0) return void 0;
+  try {
+    fs7.mkdirSync(dir, { recursive: true, mode: 448 });
+    return dir;
+  } catch {
+    return void 0;
+  }
+}
+function persistArchiveSummaries(pending2, env = process15.env, options = {}) {
+  const dir = pending2.length === 0 ? void 0 : ensureCacheDir(env);
+  if (dir === void 0) return 0;
+  const now = (options.nowNs ?? defaultNowNs)();
+  let written2 = 0;
+  for (const item of pending2) {
+    const { mtimeNs, ctimeNs } = item.summary.key;
+    if (isRacyNs(BigInt(mtimeNs), BigInt(ctimeNs), now)) continue;
+    const target3 = cachePathForArchive(item.archivePath, env);
+    if (target3 !== void 0 && writeOneSummary(dir, target3, item.summary)) written2++;
+  }
+  return written2;
+}
+var LEDGER_SUMMARY_FORMAT, ANCHOR_BYTES, CHUNK_BYTES, MAX_CACHE_BYTES, RACY_STAT_NS, EVENT_KEY2, GAP2, O_CREAT3, O_EXCL2, O_NOFOLLOW3, O_NONBLOCK4, O_RDONLY4, O_WRONLY3, writeSeq2, isObj, isInt, sha256, mkAcc, statStamp, hasNegZero, defaultNowNs, isRacyNs, requireStrict, validRows, keyMatches, GOVERNANCE_DROPPED_EVENTS, GOV_DROP;
+var init_ledger_cache = __esm({
+  "src/host/ledger-cache.ts"() {
+    "use strict";
+    init_reader();
+    init_io();
+    init_yaml();
+    LEDGER_SUMMARY_FORMAT = 1;
+    ANCHOR_BYTES = 4096;
+    CHUNK_BYTES = 256 * 1024;
+    MAX_CACHE_BYTES = 128 * 1024 * 1024;
+    RACY_STAT_NS = 2000000000n;
+    EVENT_KEY2 = Buffer18.from('"event"');
+    GAP2 = /* @__PURE__ */ new Set([32, 9, 58]);
+    ({ O_CREAT: O_CREAT3, O_EXCL: O_EXCL2, O_NOFOLLOW: O_NOFOLLOW3, O_NONBLOCK: O_NONBLOCK4, O_RDONLY: O_RDONLY4, O_WRONLY: O_WRONLY3 } = fs7.constants);
+    writeSeq2 = 0;
+    isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+    isInt = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+    sha256 = (v) => createHash14("sha256").update(v, "utf8").digest("hex");
+    mkAcc = () => ({
+      rows: [],
+      unranked: [],
+      line_count: 0,
+      strict_invalid: false,
+      retained_chars: 0
+    });
+    statStamp = (s2) => `${s2.size}:${s2.dev}:${s2.ino}:${s2.mtimeNs}:${s2.ctimeNs}`;
+    hasNegZero = (v) => Object.is(v, -0) || (Array.isArray(v) ? v.some(hasNegZero) : isObj(v) && Object.values(v).some(hasNegZero));
+    defaultNowNs = () => BigInt(Date.now()) * 1000000n;
+    isRacyNs = (mtimeNs, ctimeNs, nowNs) => nowNs - (mtimeNs > ctimeNs ? mtimeNs : ctimeNs) <= RACY_STAT_NS;
+    requireStrict = (spec3) => {
+      if (!Object.is(spec3.strict, true)) throw new Error("ledger summary cache requires strict: true");
+    };
+    validRows = (value3, allowed) => Array.isArray(value3) && value3.every((item) => isObj(item) && allowed.has(item.event));
+    keyMatches = (raw2, exp) => isObj(raw2) && raw2.format === exp.format && raw2.anchorHash === exp.anchorHash && ["size", "dev", "ino", "mtimeNs", "ctimeNs"].every((k) => raw2[k] === exp[k]);
+    GOVERNANCE_DROPPED_EVENTS = ["usage", "gate", "quota-sample"];
+    GOV_DROP = new Set(GOVERNANCE_DROPPED_EVENTS);
+  }
+});
+
+// src/commands-routing/select-ledger.ts
+import { closeSync as closeSync24 } from "node:fs";
+import { join as join44 } from "node:path";
+function ledgerRowsDirect(folder, env) {
   const hold3 = retention();
   const [rows, unranked] = [[], []];
   const keeps = env["PYTHONINTMAXSTRDIGITS"] === void 0 ? (event) => KEPT2.has(event) || ASIDE.has(event) : void 0;
@@ -19617,71 +20447,64 @@ function ledgerRows2(folder, env) {
     hold3(chars);
     (KEPT2.has(event) ? rows : unranked).push(row);
   }
-  return { rows, unranked };
+  return { rows, unranked, pending: [] };
 }
-function dated2(followups) {
-  if (!Array.isArray(followups)) return true;
-  return followups.every(
-    (entry2) => entry2 instanceof Map && ["recorded_at", "after", "seen_at"].some((key) => stamped(entry2.get(key) ?? null))
-  );
-}
-function requireReadable(roots) {
+function loadSelectLedger(folder, env, afterRead) {
+  if (env["PYTHONINTMAXSTRDIGITS"] !== void 0) return ledgerRowsDirect(folder, env);
+  const real = located(join44(folder, "ledger.jsonl"), failDefer);
+  if (real === void 0) return { rows: [], unranked: [], pending: [] };
+  const active = openSegment(real, failDefer);
   try {
-    for (const root of roots) requireReadablePolicy(root);
+    const listed2 = archivesOf(real, failDefer);
+    const current = () => {
+      const now = named(real, failDefer);
+      return now?.ino === active?.stat.ino && now?.dev === active?.stat.dev;
+    };
+    if (!current()) deferNow5("ledger rotated while reading");
+    const batch3 = loadArchiveSummaries(listed2, SUMMARY_SPEC, env, {
+      stopOnInvalid: true,
+      maxRetainedChars: RETAINED
+    });
+    if (batch3.retained_exceeded) deferNow5("ledger keeps too much in memory");
+    if (batch3.strict_invalid) deferNow5("ledger row needs Python");
+    const hold3 = retention();
+    hold3(batch3.retained_chars);
+    const { rows, unranked } = batch3;
+    const keeps = (event) => KEPT2.has(event) || ASIDE.has(event);
+    if (active !== void 0) {
+      const seen = { pos: batch3.line_count };
+      for (const { text: text10 } of linesOf(active.fd, real, { fail: failDefer }, seen)) {
+        const row = parseEntryLine(text10, true, keeps);
+        if (row === void 0) continue;
+        const event = row["event"];
+        if (!KEPT2.has(event) && !ASIDE.has(event)) continue;
+        hold3(text10.length);
+        (KEPT2.has(event) ? rows : unranked).push(row);
+      }
+    }
+    afterRead?.();
+    const after = archivesOf(real, failDefer);
+    if (!current() || after.join("\n") !== listed2.join("\n"))
+      deferNow5("ledger rotated while reading");
+    return { rows, unranked, pending: batch3.pending };
+  } finally {
+    if (active !== void 0) closeSync24(active.fd);
+  }
+}
+function saveArchiveCache(pending2, env) {
+  if (pending2.length === 0) return;
+  try {
+    persistArchiveSummaries(pending2, env);
   } catch {
-    deferNow5("repository policy cannot be read");
   }
 }
-function read3(env, repoDir, early) {
-  const given2 = env.assetsPath;
-  if (given2.endsWith("/") || `${env.cwd}/${given2}`.split("/").includes(".."))
-    deferNow5("assets path form");
-  if (!assetsPresent(env)) deferNow5("no assets file");
-  const path = absolute(env.cwd, given2);
-  const roots = [env.repoRoot, repoDir === "" ? "" : absolute(env.cwd, repoDir)].filter(
-    (root) => root !== ""
-  );
-  requireReadable(roots);
-  const inputs = inputsOf(path, roots, env.env);
-  const { assets: assets2, local: local2 } = checkedAssets(path, 0, false);
-  if (!dated2(assets2.get("followups"))) deferNow5("an undated follow-up would be written");
-  const catalog = local2?.catalog ?? loadCatalog(skillFile("catalog.yaml"), path, () => void 0);
-  const folder = dirname32(path);
-  const plansDir2 = join41(folder, "plans");
-  early?.({ assets: assets2, plansDir: plansDir2 });
-  const mark = markOf(join41(folder, "ledger.jsonl"));
-  const ledger2 = ledgerRows2(folder, env.env);
-  return {
-    assets: assets2,
-    catalog,
-    resolve: resolver(catalog),
-    now: { ms: Date.now(), offsetMinutes: -(/* @__PURE__ */ new Date()).getTimezoneOffset() },
-    plansDir: plansDir2,
-    rows: ledger2.rows,
-    unranked: ledger2.unranked,
-    mark,
-    roots,
-    inputs
-  };
-}
-function loadSelectHost(env, repoDir = "", early) {
-  try {
-    return read3(env, repoDir, early);
-  } catch (error) {
-    return deferNow5(error instanceof Error ? error.message : "state Python cannot read");
-  }
-}
-var EVENTS, KEPT2, UNRANKED, ASIDE;
-var init_select_host = __esm({
-  "src/commands-routing/select-host.ts"() {
+var EVENTS, KEPT2, UNRANKED, ASIDE, SUMMARY_SPEC, failDefer;
+var init_select_ledger = __esm({
+  "src/commands-routing/select-ledger.ts"() {
     "use strict";
-    init_check_followups();
-    init_check();
+    init_reader();
+    init_ledger_cache();
     init_ledger2();
-    init_entry4();
-    init_skill_dir();
-    init_assets_shape();
-    init_ledger_mark();
     init_types3();
     EVENTS = [
       "ReviewFindingAdjudicated",
@@ -19722,6 +20545,81 @@ var init_select_host = __esm({
       "ReviewRoundRecorded"
     ];
     ASIDE = new Set(UNRANKED);
+    SUMMARY_SPEC = {
+      strict: true,
+      keptEvents: EVENTS,
+      unrankedEvents: UNRANKED
+    };
+    failDefer = (_kind, reason) => deferNow5(reason);
+  }
+});
+
+// src/commands-routing/select-host.ts
+import { dirname as dirname33, join as join45, resolve as absolute } from "node:path";
+function dated2(followups) {
+  if (!Array.isArray(followups)) return true;
+  return followups.every(
+    (entry2) => entry2 instanceof Map && ["recorded_at", "after", "seen_at"].some((key) => stamped(entry2.get(key) ?? null))
+  );
+}
+function requireReadable(roots) {
+  try {
+    for (const root of roots) requireReadablePolicy(root);
+  } catch {
+    deferNow5("repository policy cannot be read");
+  }
+}
+function read3(env, repoDir, early, afterRead) {
+  const given2 = env.assetsPath;
+  if (given2.endsWith("/") || `${env.cwd}/${given2}`.split("/").includes(".."))
+    deferNow5("assets path form");
+  if (!assetsPresent(env)) deferNow5("no assets file");
+  const path = absolute(env.cwd, given2);
+  const roots = [env.repoRoot, repoDir === "" ? "" : absolute(env.cwd, repoDir)].filter(
+    (root) => root !== ""
+  );
+  requireReadable(roots);
+  const inputs = inputsOf(path, roots, env.env);
+  const { assets: assets2, local: local2 } = checkedAssets(path, 0, false);
+  if (!dated2(assets2.get("followups"))) deferNow5("an undated follow-up would be written");
+  const catalog = local2?.catalog ?? loadCatalog(skillFile("catalog.yaml"), path, () => void 0);
+  const folder = dirname33(path);
+  const plansDir2 = join45(folder, "plans");
+  early?.({ assets: assets2, plansDir: plansDir2 });
+  const mark2 = markOf(join45(folder, "ledger.jsonl"));
+  const ledger2 = loadSelectLedger(folder, env.env, afterRead);
+  return {
+    assets: assets2,
+    catalog,
+    resolve: resolver(catalog),
+    now: { ms: Date.now(), offsetMinutes: -(/* @__PURE__ */ new Date()).getTimezoneOffset() },
+    plansDir: plansDir2,
+    rows: ledger2.rows,
+    unranked: ledger2.unranked,
+    pending: ledger2.pending,
+    mark: mark2,
+    roots,
+    inputs
+  };
+}
+function loadSelectHost(env, repoDir = "", early, options) {
+  try {
+    return read3(env, repoDir, early, options?.afterRead);
+  } catch (error) {
+    return deferNow5(error instanceof Error ? error.message : "state Python cannot read");
+  }
+}
+var init_select_host = __esm({
+  "src/commands-routing/select-host.ts"() {
+    "use strict";
+    init_check_followups();
+    init_check();
+    init_entry4();
+    init_skill_dir();
+    init_assets_shape();
+    init_ledger_mark();
+    init_select_ledger();
+    init_types3();
   }
 });
 
@@ -19747,7 +20645,10 @@ var init_select_early = __esm({
 function selectReviewer(call, env) {
   const { host: host2, at: at2 } = loadHeldHost(call, env);
   const held4 = selectHold(call, host2, env, at2);
-  if (held4.hold !== void 0) return handled5(3, [...held4.advisories, action3(held4.hold)]);
+  if (held4.hold !== void 0) {
+    saveArchiveCache(host2.pending, env.env);
+    return handled5(3, [...held4.advisories, action3(held4.hold)]);
+  }
   runInputs(call, host2);
   const pick2 = rankReviewer(call, host2);
   const selection = ledgerLines2(host2);
@@ -19768,6 +20669,7 @@ function selectReviewer(call, env) {
     shadowed: held4.shadowed === true
   };
   const recorded2 = recordSelection(call, host2, chosen, env);
+  saveArchiveCache(host2.pending, env.env);
   if (recorded2.failed === true) return handled5(1, [...held4.advisories, action3(recorded2.action)]);
   const contract = call.explicit ? REPORT_CONTRACT : [];
   return handled5(0, [
@@ -19788,6 +20690,7 @@ var init_reviewer_select = __esm({
     init_reviewer_rank();
     init_select_early();
     init_select_holds();
+    init_select_ledger();
     init_types3();
   }
 });
@@ -19959,7 +20862,7 @@ function runSelect(argv, env) {
     );
   });
 }
-var ROLES4, NO_OFFERS, SELECT, ITEM5;
+var ROLES5, NO_OFFERS, SELECT, ITEM5;
 var init_select = __esm({
   "src/commands-routing/select.ts"() {
     "use strict";
@@ -19973,14 +20876,14 @@ var init_select = __esm({
     init_real_host();
     init_reviewer_select();
     init_types3();
-    ROLES4 = ["implementer", "reviewer", "orchestrator"];
+    ROLES5 = ["implementer", "reviewer", "orchestrator"];
     NO_OFFERS = action3("discover a model in a pool exposed by this harness and rerun");
     SELECT = {
       command: "select",
       usage: "usage: orch.py select [options] [--repo-dir DIR]",
       valued: {
         "--available": null,
-        "--role": ROLES4,
+        "--role": ROLES5,
         "--complexity": ["trivial", "standard", "hard", "frontier"],
         "--risk": ["low", "medium", "high"],
         "--coordination": "coordination",
@@ -20148,9 +21051,9 @@ function orchestratorTier(assets2, coordination) {
   const tiers = preference(assets2, "orchestrator.tiers");
   let tier2 = ["T1", "T2", "T3"][coordination] ?? "";
   if (!(tiers instanceof Map)) return tier2;
-  for (const [key, value4] of tiers) {
-    const named8 = typeof value4 === "string" && ["T1", "T2", "T3", "T4"].includes(value4);
-    if (named8 && key.trim() === String(coordination)) tier2 = value4;
+  for (const [key, value3] of tiers) {
+    const named8 = typeof value3 === "string" && ["T1", "T2", "T3", "T4"].includes(value3);
+    if (named8 && key.trim() === String(coordination)) tier2 = value3;
   }
   return tier2;
 }
@@ -20210,11 +21113,11 @@ orch.py classify: error: ${message}
 });
 
 // src/commands/selection/severity.ts
-import { readFileSync as readFileSync34, statSync as statSync22 } from "node:fs";
+import { readFileSync as readFileSync36, statSync as statSync24 } from "node:fs";
 import { resolve as resolve32 } from "node:path";
 function regularFile(path) {
   try {
-    if (!statSync22(path).isFile()) deferNow("not a regular file");
+    if (!statSync24(path).isFile()) deferNow("not a regular file");
     return true;
   } catch (error) {
     if (error.code === "ENOENT") return false;
@@ -20228,7 +21131,7 @@ function assetsFile2(flags, env) {
   if (parts.includes("..") || ["", "."].includes(parts.at(-1) ?? "")) deferNow("assets path form");
   const path = resolve32(env.cwd, written2);
   try {
-    if (regularFile(path) && foreignDigit.test(readFileSync34(path, "utf8")))
+    if (regularFile(path) && foreignDigit.test(readFileSync36(path, "utf8")))
       deferNow("non-ASCII digits");
   } catch {
     deferNow("assets file is Python's to report");
@@ -20237,8 +21140,8 @@ function assetsFile2(flags, env) {
 }
 function merge2(base, over) {
   const out = new Map(asMap(base));
-  for (const [key, value4] of over)
-    out.set(key, value4 instanceof Map ? merge2(out.get(key), value4) : value4);
+  for (const [key, value3] of over)
+    out.set(key, value3 instanceof Map ? merge2(out.get(key), value3) : value3);
   return out;
 }
 function uniquePools(assets2) {
@@ -20261,10 +21164,10 @@ function harnessView(raw2, env) {
   view2.set("preferences", merge2(raw2.get("preferences"), overlay2));
   return { overlay: overlay2, view: view2 };
 }
-function validScale(value4) {
-  if (!(value4 instanceof Map) || value4.size !== SCALE.size) return false;
+function validScale(value3) {
+  if (!(value3 instanceof Map) || value3.size !== SCALE.size) return false;
   return [...SCALE.keys()].every((level) => {
-    const text10 = value4.get(level);
+    const text10 = value3.get(level);
     if (typeof text10 !== "string" || strip(text10) === "" || text10.includes("\n") || text10.includes("\r"))
       return false;
     if (!text10.isWellFormed()) deferNow("severity text encoding");
@@ -20274,8 +21177,8 @@ function validScale(value4) {
 function scaleLines(assets2, env) {
   const { overlay: overlay2, view: view2 } = harnessView(assets2, env);
   const scoped = overlay2.get("severity_scale") ?? null;
-  const value4 = scoped !== null && !validScale(scoped) ? scoped : preference(view2, "severity_scale");
-  const scale = validScale(value4) ? value4 : SCALE;
+  const value3 = scoped !== null && !validScale(scoped) ? scoped : preference(view2, "severity_scale");
+  const scale = validScale(value3) ? value3 : SCALE;
   return [...SCALE.keys()].map((level) => `${level}: ${scale.get(level)}`);
 }
 function severityText(assets2, text10, env) {
@@ -20315,14 +21218,14 @@ var init_severity = __esm({
       ["P3", "A rare or low-impact case: a confusing message, a missing test"],
       ["P4", "Cosmetic or cleanup"]
     ]);
-    asMap = (value4) => value4 instanceof Map ? value4 : /* @__PURE__ */ new Map();
+    asMap = (value3) => value3 instanceof Map ? value3 : /* @__PURE__ */ new Map();
     foreignDigit = pythonRegex(String.raw`(?![0-9])\d`);
   }
 });
 
 // src/commands/selection/policy.ts
-import { readFileSync as readFileSync35, realpathSync as realpathSync23, statSync as statSync23 } from "node:fs";
-import { dirname as dirname33, join as join42, resolve as resolve33 } from "node:path";
+import { readFileSync as readFileSync37, realpathSync as realpathSync24, statSync as statSync25 } from "node:fs";
+import { dirname as dirname34, join as join46, resolve as resolve33 } from "node:path";
 function inline(key, items2) {
   const shown7 = [];
   for (const item of items2.slice(0, LIST_CAP2)) {
@@ -20378,12 +21281,12 @@ function publishMode(policy3, requirement, full) {
 }
 function selectedPolicy(dir, full) {
   const load3 = (at2) => {
-    const check3 = (key, value4) => parseField(key, value4, at2).errors;
+    const check3 = (key, value3) => parseField(key, value3, at2).errors;
     return readPolicy(at2, check3, false, full);
   };
   let selected = dir;
   let policy3 = load3(dir);
-  if (!policy3.found && realpathSync23(checkoutRoot2(dir)) !== realpathSync23(dir)) {
+  if (!policy3.found && realpathSync24(checkoutRoot2(dir)) !== realpathSync24(dir)) {
     selected = checkoutRoot2(dir);
     policy3 = load3(selected);
   }
@@ -20391,18 +21294,18 @@ function selectedPolicy(dir, full) {
     deferNow("unreadable policy text is Python's");
   return [selected, policy3];
 }
-function plainValue2(path, key, value4) {
-  if (value4 === void 0) return;
-  const optional2 = typeof value4 === "number" ? "" : "?";
+function plainValue2(path, key, value3) {
+  if (value3 === void 0) return;
+  const optional2 = typeof value3 === "number" ? "" : "?";
   const plain6 = pythonRegex(
     String.raw`^[ \t]*(?:- )?${key}:(?:[ \t]+(?:[0-9]+|[A-Za-z]+))${optional2}[ \t]*(?:#.*)?\Z`
   );
-  const lines = splitLines(readFileSync35(path, "utf8"));
+  const lines = splitLines(readFileSync37(path, "utf8"));
   if (lines.some((line3) => line3.includes(key) && !plain6.test(line3))) deferNow("number spelling");
 }
 function modelWindow(model, assetsPath3) {
   try {
-    const local2 = join42(dirname33(assetsPath3), "catalog.local.yaml");
+    const local2 = join46(dirname34(assetsPath3), "catalog.local.yaml");
     const present = regularFile(local2);
     const found2 = resolveImplementer(loadCatalog(skillFile("catalog.yaml"), assetsPath3), model);
     const window = found2?.get("context_window");
@@ -20423,12 +21326,12 @@ function thresholds(policy3, path, env) {
   const local2 = /* @__PURE__ */ new Map();
   const warnings = [];
   for (const key of REFRESH) {
-    const value4 = preference(view2, "context." + key);
-    if (value4 === void 0) continue;
-    plainValue2(path, key, value4);
-    const valid3 = positive5(value4) && (key === "refresh_tokens" || value4 <= 100);
-    if (value4 === null || valid3) local2.set(key, value4);
-    else if (key !== "refresh_tokens" || value4 !== "auto")
+    const value3 = preference(view2, "context." + key);
+    if (value3 === void 0) continue;
+    plainValue2(path, key, value3);
+    const valid3 = positive5(value3) && (key === "refresh_tokens" || value3 <= 100);
+    if (value3 === null || valid3) local2.set(key, value3);
+    else if (key !== "refresh_tokens" || value3 !== "auto")
       warnings.push(`warn: invalid context.${key} in assets; check it with orch.py check`);
   }
   return [[project4, local2], warnings];
@@ -20444,11 +21347,11 @@ function contextRefresh(flags, dir, env) {
   const [, policy3] = selectedPolicy(dir, false);
   const path = assetsFile2(flags, env);
   const [layers, warnings] = thresholds(policy3, path, env);
-  const [key, value4] = layers.flatMap((layer) => REFRESH.filter((k) => layer.has(k)).map((k) => [k, layer.get(k)])).at(0) ?? ["refresh_percent", 75];
+  const [key, value3] = layers.flatMap((layer) => REFRESH.filter((k) => layer.has(k)).map((k) => [k, layer.get(k)])).at(0) ?? ["refresh_percent", 75];
   const answer2 = (text10) => handled(0, [...warnings, action(text10)]);
-  if (value4 === null)
+  if (value3 === null)
     return answer2("keep context (token threshold disabled; refresh on harness signals)");
-  let threshold = Number(value4);
+  let threshold = Number(value3);
   if (key === "refresh_percent") {
     const model = flagText(flags, "--context-model", "");
     if (window === void 0 && model !== "") window = modelWindow(model, path);
@@ -20481,7 +21384,7 @@ function steeringInputs(flags, env) {
 function checkOnly(policy3, assets2) {
   const preferences = assets2.get("preferences");
   const retro2 = preferences instanceof Map ? preferences.has("retro") : preferences !== void 0;
-  const linked = [...policy3.fields.values()].some((value4) => value4.includes("]("));
+  const linked = [...policy3.fields.values()].some((value3) => value3.includes("]("));
   if (retro2 || linked || assets2.has("harnesses")) deferNow("check verification");
 }
 function runPolicy(argv, env) {
@@ -20509,7 +21412,7 @@ function runPolicy(argv, env) {
     steeringInputs(flags, env);
     const given2 = flagText(flags, "--repo", "");
     const start = given2 === "" ? checkoutRoot2(env.cwd) : resolve33(env.cwd, given2);
-    if (statSync23(start, { throwIfNoEntry: false })?.isDirectory() !== true)
+    if (statSync25(start, { throwIfNoEntry: false })?.isDirectory() !== true)
       deferNow("--repo is not a directory");
     if (flags.has("--context-tokens")) return contextRefresh(flags, start, env);
     if (flags.has("--context-window") || flags.has("--context-model"))
@@ -20541,7 +21444,7 @@ var init_policy4 = __esm({
     more2 = (count6) => `… ${count6} more (rerun with --full)`;
     capped5 = (items2, full) => full || items2.length <= LIST_CAP2 ? [...items2] : [...items2.slice(0, LIST_CAP2), more2(items2.length - LIST_CAP2)];
     REFRESH = ["refresh_tokens", "refresh_percent"];
-    positive5 = (value4) => Number.isInteger(value4) && Number(value4) > 0;
+    positive5 = (value3) => Number.isInteger(value3) && Number(value3) > 0;
     HARMLESS_GIT = pythonRegex(
       String.raw`^GIT_(?:EDITOR|SEQUENCE_EDITOR|PAGER|ASKPASS|TERMINAL_PROMPT|MERGE_AUTOEDIT|AUTHOR_\w+|COMMITTER_\w+)\Z`
     );
@@ -20550,13 +21453,13 @@ var init_policy4 = __esm({
 
 // src/commands/selection/surface.ts
 import { existsSync as existsSync8 } from "node:fs";
-import { dirname as dirname34, join as join43, resolve as resolve34 } from "node:path";
+import { dirname as dirname35, join as join47, resolve as resolve34 } from "node:path";
 function surfacePolicy(raw2) {
-  const value4 = parseJson(raw2);
-  if (typeof value4 !== "object" || value4 === null || Array.isArray(value4)) return null;
-  if (Object.hasOwn(value4, "\0float")) deferNow("float Surface");
+  const value3 = parseJson(raw2);
+  if (typeof value3 !== "object" || value3 === null || Array.isArray(value3)) return null;
+  if (Object.hasOwn(value3, "\0float")) deferNow("float Surface");
   const options = /* @__PURE__ */ new Map();
-  for (const [key, item] of Object.entries(value4)) {
+  for (const [key, item] of Object.entries(value3)) {
     if (!Object.hasOwn(SURFACE, key)) continue;
     if (SURFACE[key]?.(item) !== true) return null;
     options.set(key, item);
@@ -20565,9 +21468,9 @@ function surfacePolicy(raw2) {
 }
 function option(prefs, project4, key) {
   const fallback = DEFAULTS[key];
-  const value4 = preference(prefs, "surface.orchestrator_" + key);
-  const valid3 = typeof fallback === "boolean" ? typeof value4 === "boolean" : typeof value4 === "number" && Number.isSafeInteger(value4) && value4 > 0 && value4 <= 2 ** 31 - 1;
-  return project4.get("orchestrator_" + key) ?? (valid3 ? value4 : fallback);
+  const value3 = preference(prefs, "surface.orchestrator_" + key);
+  const valid3 = typeof fallback === "boolean" ? typeof value3 === "boolean" : typeof value3 === "number" && Number.isSafeInteger(value3) && value3 > 0 && value3 <= 2 ** 31 - 1;
+  return project4.get("orchestrator_" + key) ?? (valid3 ? value3 : fallback);
 }
 function hoursFrom(expected) {
   if (!float.test(expected)) deferNow("expected hours need argparse");
@@ -20614,7 +21517,7 @@ function runSurface(argv, env) {
     const conversation2 = RULES2.includes(rule);
     const [mode, role] = conversation2 ? ["conversation", "orchestrator"] : ["subagent", "worker"];
     const head = [`surface: ${mode}`, `role: ${role}`, `rule: ${rule}`];
-    if (existsSync8(join43(dirname34(assets2), "ledger.jsonl.gates.json")))
+    if (existsSync8(join47(dirname35(assets2), "ledger.jsonl.gates.json")))
       deferNow("a gate index exists; recording it needs the ledger writer");
     if (!conversation2) return handled(0, [...head, action("delegate as subagent")]);
     const allowed = preference(prefs, "new_conversations") === "allow" && (policy3.fields.get("Conversations") ?? "allow") === "allow" && !policy3.invalidFields.has("Conversations");
@@ -20668,7 +21571,7 @@ __export(slice_a_exports, {
   isSliceA: () => isSliceA,
   resolveEnv: () => resolveEnv
 });
-import { statSync as statSync24 } from "node:fs";
+import { statSync as statSync26 } from "node:fs";
 import { resolve as resolve35 } from "node:path";
 function isSliceA(command2) {
   for (const name2 of SLICE_A_COMMANDS) if (name2 === command2) return true;
@@ -20684,7 +21587,7 @@ function checkoutRoot4(ctx) {
   });
   if (git2.code === GIT_SPAWN_CODE || git2.code === GIT_TIMEOUT_CODE) return void 0;
   const top = git2.code === 0 ? git2.stdout.trim() : "";
-  return statSync24(top, { throwIfNoEntry: false })?.isDirectory() === true ? top : cwd;
+  return statSync26(top, { throwIfNoEntry: false })?.isDirectory() === true ? top : cwd;
 }
 function resolveEnv(ctx, needsRepo) {
   const { env } = ctx.route;
@@ -20767,19 +21670,19 @@ var init_slice_a = __esm({
 });
 
 // src/commands/shared/namespace-specs.ts
-var ROLES5, RISKS2, MERGE_METHODS, REVIEW_RESULTS2, PATH, REQ, INT, SUPPRESS, RISK, METHOD, s, b, ap, al, COMMON2, IDEM, SCOPE_SPEC, REVIEW_ROUND_SPEC, LAND_CHECK_SPEC;
+var ROLES6, RISKS3, MERGE_METHODS, REVIEW_RESULTS2, PATH, REQ, INT, SUPPRESS, RISK, METHOD, s, b, ap, al, COMMON3, IDEM, SCOPE_SPEC, REVIEW_ROUND_SPEC, LAND_CHECK_SPEC;
 var init_namespace_specs = __esm({
   "src/commands/shared/namespace-specs.ts"() {
     "use strict";
-    ROLES5 = ["implementer", "reviewer", "orchestrator"];
-    RISKS2 = ["low", "medium", "high"];
+    ROLES6 = ["implementer", "reviewer", "orchestrator"];
+    RISKS3 = ["low", "medium", "high"];
     MERGE_METHODS = ["squash", "merge", "rebase"];
     REVIEW_RESULTS2 = ["clean", "findings", "regression", "design-gap"];
     PATH = { path: true };
     REQ = { required: true };
     INT = { int: true };
     SUPPRESS = { suppress: true };
-    RISK = { choices: RISKS2 };
+    RISK = { choices: RISKS3 };
     METHOD = { choices: MERGE_METHODS };
     s = (flag5, dest, extra = {}) => ({
       flags: [flag5],
@@ -20795,7 +21698,7 @@ var init_namespace_specs = __esm({
       kind: "store",
       ...extra
     });
-    COMMON2 = [
+    COMMON3 = [
       b("--full", "full"),
       s("--assets", "assets", PATH),
       s("--now", "now"),
@@ -20808,14 +21711,14 @@ var init_namespace_specs = __esm({
       hasCheckoutAlias: true,
       exclusive: [],
       actions: [
-        ...COMMON2,
+        ...COMMON3,
         s("--base", "base", REQ),
         s("--head", "head"),
         s("--max-files", "max_files", INT),
         s("--max-lines", "max_lines", INT),
         { flags: ["--expect"], dest: "expect", kind: "extend", path: true },
         al(["--repo", "--repo-dir"], "repo", PATH),
-        s("--role", "role", { choices: ROLES5 }),
+        s("--role", "role", { choices: ROLES6 }),
         s("--task", "task", { choices: ["implementation", "confirmation"] }),
         s("--risk", "risk", RISK),
         s("--outcome", "outcome"),
@@ -20833,7 +21736,7 @@ var init_namespace_specs = __esm({
       hasCheckoutAlias: false,
       exclusive: [],
       actions: [
-        ...COMMON2,
+        ...COMMON3,
         s("--available", "available"),
         s("--selection", "selection"),
         al(["--repo", "--repo-name"], "repo"),
@@ -20881,11 +21784,11 @@ var init_namespace_specs = __esm({
         ["write_receipt", "receipt"]
       ],
       actions: [
-        ...COMMON2,
+        ...COMMON3,
         b("--plan", "plan"),
         s("--repo-name", "repo_name"),
         s("--ref", "ref", REQ),
-        s("--risk", "risk", { required: true, choices: RISKS2 }),
+        s("--risk", "risk", { required: true, choices: RISKS3 }),
         s("--available", "available"),
         al(["--repo", "--repo-dir"], "repo", PATH),
         s("--base", "base"),
@@ -20912,11 +21815,11 @@ var init_namespace_specs = __esm({
 });
 
 // src/commands/shared/namespace.ts
-import { realpathSync as realpathSync24, statSync as statSync25 } from "node:fs";
-import { isAbsolute as isAbsolute6, resolve as resolve36 } from "node:path";
-function initNamespace(spec2, harness) {
-  const ns = { current_harness: harness, cmd: spec2.command };
-  for (const action5 of spec2.actions) {
+import { realpathSync as realpathSync25, statSync as statSync27 } from "node:fs";
+import { isAbsolute as isAbsolute7, resolve as resolve36 } from "node:path";
+function initNamespace(spec3, harness) {
+  const ns = { current_harness: harness, cmd: spec3.command };
+  for (const action5 of spec3.actions) {
     if (action5.suppress === true) continue;
     ns[action5.dest] = action5.kind === "store_true" ? false : action5.kind === "append" ? [] : null;
   }
@@ -20930,9 +21833,9 @@ function readGlobalHarness(argv, command2) {
     if (token === "--harness" || token.startsWith("--harness=")) {
       if (harness !== null) deferNow3("repeated --harness");
       const cut = token.indexOf("=");
-      const value4 = cut < 0 ? argv[++at2] : token.slice(cut + 1);
-      if (value4 === void 0 || value4.startsWith("-")) deferNow3("--harness needs argparse");
-      harness = value4;
+      const value3 = cut < 0 ? argv[++at2] : token.slice(cut + 1);
+      if (value3 === void 0 || value3.startsWith("-")) deferNow3("--harness needs argparse");
+      harness = value3;
       at2++;
       continue;
     }
@@ -20941,22 +21844,22 @@ function readGlobalHarness(argv, command2) {
   }
   deferNow3("missing command");
 }
-function coerceValue(action5, value4) {
-  if (action5.dest === "ref" && value4.includes("://")) deferNow3("--ref URL needs argparse");
-  if (action5.path === true && BLANK_RE.test(value4)) deferNow3("blank path option");
+function coerceValue(action5, value3) {
+  if (action5.dest === "ref" && value3.includes("://")) deferNow3("--ref URL needs argparse");
+  if (action5.path === true && BLANK_RE.test(value3)) deferNow3("blank path option");
   if (action5.int === true) {
-    if (!INT_RE.test(value4)) deferNow3("int needs argparse");
-    const parsed4 = Number(value4);
+    if (!INT_RE.test(value3)) deferNow3("int needs argparse");
+    const parsed4 = Number(value3);
     if (!Number.isSafeInteger(parsed4)) deferNow3("int needs argparse");
     return parsed4;
   }
-  if (action5.choices !== void 0 && !action5.choices.includes(value4)) deferNow3("invalid choice");
-  return value4;
+  if (action5.choices !== void 0 && !action5.choices.includes(value3)) deferNow3("invalid choice");
+  return value3;
 }
-function appendItem(ns, dest, value4) {
+function appendItem(ns, dest, value3) {
   const current = ns[dest];
-  if (Array.isArray(current)) current.push(value4);
-  else ns[dest] = [value4];
+  if (Array.isArray(current)) current.push(value3);
+  else ns[dest] = [value3];
 }
 function consumeOptional(action5, ns, argv, at2, inline2) {
   let raw2 = "";
@@ -20969,9 +21872,9 @@ function consumeOptional(action5, ns, argv, at2, inline2) {
       next = at2 + 1;
     }
   }
-  const value4 = coerceValue(action5, raw2);
-  if (action5.kind === "append_opt") appendItem(ns, action5.dest, value4);
-  else ns[action5.dest] = value4;
+  const value3 = coerceValue(action5, raw2);
+  if (action5.kind === "append_opt") appendItem(ns, action5.dest, value3);
+  else ns[action5.dest] = value3;
   return next;
 }
 function consumeExtend(action5, ns, argv, at2, inline2) {
@@ -21005,9 +21908,9 @@ function consumeAction(action5, ns, seen, argv, at2, inline2) {
   const next = inline2 === void 0 ? at2 + 1 : at2;
   const raw2 = inline2 ?? argv[next];
   if (raw2 === void 0 || raw2.startsWith("-")) deferNow3("flag value needs argparse");
-  const value4 = coerceValue(action5, raw2);
-  if (action5.kind === "append") appendItem(ns, action5.dest, value4);
-  else ns[action5.dest] = value4;
+  const value3 = coerceValue(action5, raw2);
+  if (action5.kind === "append") appendItem(ns, action5.dest, value3);
+  else ns[action5.dest] = value3;
   return next;
 }
 function expandUser2(path, home) {
@@ -21019,8 +21922,8 @@ function expandUser2(path, home) {
   while (user.endsWith("/")) user = user.slice(0, -1);
   return user + path.slice(1) || "/";
 }
-function normalizeCheckout(spec2, ns, env) {
-  if (!spec2.hasCheckoutAlias) return;
+function normalizeCheckout(spec3, ns, env) {
+  if (!spec3.hasCheckoutAlias) return;
   ns._checkout_option = true;
   const directory2 = ns.repo;
   if (typeof directory2 !== "string") return;
@@ -21031,17 +21934,17 @@ function normalizeCheckout(spec2, ns, env) {
   }
   const cwd = env.cwd ?? globalThis.process.cwd();
   const normalized = resolve36(cwd, expanded3);
-  const probe4 = isAbsolute6(expanded3) ? expanded3 : `${cwd.endsWith("/") ? cwd : `${cwd}/`}${expanded3}`;
+  const probe4 = isAbsolute7(expanded3) ? expanded3 : `${cwd.endsWith("/") ? cwd : `${cwd}/`}${expanded3}`;
   try {
-    if (!statSync25(probe4).isDirectory()) deferNow3("checkout is not a directory");
+    if (!statSync27(probe4).isDirectory()) deferNow3("checkout is not a directory");
   } catch {
     deferNow3("checkout missing or unreadable");
   }
-  const forLanding = spec2.command === "land-check";
+  const forLanding = spec3.command === "land-check";
   let target3 = normalized;
   if (expanded3.split("/").includes("..")) {
     try {
-      if (realpathSync24.native(probe4) !== realpathSync24.native(normalized)) {
+      if (realpathSync25.native(probe4) !== realpathSync25.native(normalized)) {
         if (forLanding) deferNow3("landing checkout redirects through ..");
         target3 = expanded3;
       }
@@ -21053,11 +21956,11 @@ function normalizeCheckout(spec2, ns, env) {
   ns.repo = target3;
   ns._repo_spelling = directory2;
 }
-function parseWith(spec2, flags, argv, env) {
+function parseWith(spec3, flags, argv, env) {
   let ok2;
   const outcome = guarded3(() => {
-    const { harness, start } = readGlobalHarness(argv, spec2.command);
-    const ns = initNamespace(spec2, harness);
+    const { harness, start } = readGlobalHarness(argv, spec3.command);
+    const ns = initNamespace(spec3, harness);
     const seen = /* @__PURE__ */ new Set();
     for (let at2 = start; at2 < argv.length; at2++) {
       const token = argv[at2] ?? "";
@@ -21069,23 +21972,23 @@ function parseWith(spec2, flags, argv, env) {
       if (action5 === void 0) deferNow3("flag needs argparse");
       at2 = consumeAction(action5, ns, seen, argv, at2, inline2);
     }
-    for (const group3 of spec2.exclusive) {
+    for (const group3 of spec3.exclusive) {
       if (group3.filter((dest) => seen.has(dest)).length > 1) deferNow3("exclusive flags clash");
     }
-    const missing5 = spec2.actions.filter((action5) => action5.required === true && !seen.has(action5.dest)).map((action5) => action5.flags[0] ?? action5.dest);
+    const missing5 = spec3.actions.filter((action5) => action5.required === true && !seen.has(action5.dest)).map((action5) => action5.flags[0] ?? action5.dest);
     if (missing5.length > 0) {
       finish({
         status: "handled",
         exitCode: 2,
         stdout: "",
         stderr: usageError2(
-          spec2.command,
-          spec2.usageTail,
+          spec3.command,
+          spec3.usageTail,
           `the following arguments are required: ${missing5.join(", ")}`
         )
       });
     }
-    normalizeCheckout(spec2, ns, env);
+    normalizeCheckout(spec3, ns, env);
     ok2 = ns;
     return { status: "handled", exitCode: 0, stdout: "", stderr: "" };
   });
@@ -21104,7 +22007,7 @@ var init_namespace = __esm({
     init_result();
     INT_RE = pythonRegex(String.raw`^[+]?[0-9]+\Z`);
     BLANK_RE = pythonRegex(String.raw`^\s*\Z`);
-    flagIndex = (spec2) => new Map(spec2.actions.flatMap((action5) => action5.flags.map((flag5) => [flag5, action5])));
+    flagIndex = (spec3) => new Map(spec3.actions.flatMap((action5) => action5.flags.map((flag5) => [flag5, action5])));
     SCOPE_FLAGS2 = flagIndex(SCOPE_SPEC);
     REVIEW_FLAGS = flagIndex(REVIEW_ROUND_SPEC);
     LAND_FLAGS = flagIndex(LAND_CHECK_SPEC);
@@ -21156,11 +22059,11 @@ var init_glob = __esm({
 });
 
 // src/commands/review/round-options.ts
-function hasControl(value4) {
-  for (const char of value4) if (char.charCodeAt(0) < 32) return true;
+function hasControl(value3) {
+  for (const char of value3) if (char.charCodeAt(0) < 32) return true;
   return false;
 }
-var isInt, positive6, retries, flag3, oneOf8, crossFamily, PART3, SLASHES, textPath2, followupTarget, distinct, blocking2, nonblocking, SCOPE, harnessScopes, REVIEW_OPTION_CHECKS, ODD_NUMBER;
+var isInt2, positive6, retries, flag3, oneOf8, crossFamily, PART3, SLASHES, textPath2, followupTarget, distinct, blocking2, nonblocking, SCOPE, harnessScopes, REVIEW_OPTION_CHECKS, ODD_NUMBER;
 var init_round_options = __esm({
   "src/commands/review/round-options.ts"() {
     "use strict";
@@ -21170,21 +22073,21 @@ var init_round_options = __esm({
     init_projection();
     init_report_text();
     init_report();
-    isInt = (value4) => typeof value4 === "number" && Number.isInteger(value4);
-    positive6 = (value4) => isInt(value4) && value4 > 0 && value4 <= 2 ** 31 - 1;
-    retries = (value4) => isInt(value4) && value4 >= 0;
-    flag3 = (value4) => typeof value4 === "boolean";
-    oneOf8 = (...values) => (value4) => typeof value4 === "string" && values.includes(value4);
-    crossFamily = (value4) => typeof value4 === "boolean" || value4 === "strict";
+    isInt2 = (value3) => typeof value3 === "number" && Number.isInteger(value3);
+    positive6 = (value3) => isInt2(value3) && value3 > 0 && value3 <= 2 ** 31 - 1;
+    retries = (value3) => isInt2(value3) && value3 >= 0;
+    flag3 = (value3) => typeof value3 === "boolean";
+    oneOf8 = (...values) => (value3) => typeof value3 === "string" && values.includes(value3);
+    crossFamily = (value3) => typeof value3 === "boolean" || value3 === "strict";
     PART3 = pythonRegex(String.raw`\A[\w.-]+\Z`);
     SLASHES = pythonRegex(String.raw`/+\Z`);
-    textPath2 = (value4) => typeof value4 === "string" && value4.replace(SLASHES, "").split("/").every((part) => PART3.test(part) && part !== "." && part !== "..");
-    followupTarget = (value4) => typeof value4 === "string" && strip(value4) !== "" && !hasControl(value4);
-    distinct = (value4) => new Set(value4).size === value4.length;
-    blocking2 = (value4) => Array.isArray(value4) && value4.every((kind) => REVIEW_BLOCKING_CLASSES.includes(kind)) && distinct(value4);
-    nonblocking = (value4) => Array.isArray(value4) && value4.every((kind) => REVIEW_NONBLOCKING_CLASSES.includes(kind)) && value4.includes("follow-up") && distinct(value4);
+    textPath2 = (value3) => typeof value3 === "string" && value3.replace(SLASHES, "").split("/").every((part) => PART3.test(part) && part !== "." && part !== "..");
+    followupTarget = (value3) => typeof value3 === "string" && strip(value3) !== "" && !hasControl(value3);
+    distinct = (value3) => new Set(value3).size === value3.length;
+    blocking2 = (value3) => Array.isArray(value3) && value3.every((kind) => REVIEW_BLOCKING_CLASSES.includes(kind)) && distinct(value3);
+    nonblocking = (value3) => Array.isArray(value3) && value3.every((kind) => REVIEW_NONBLOCKING_CLASSES.includes(kind)) && value3.includes("follow-up") && distinct(value3);
     SCOPE = pythonRegex(String.raw`\A[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
-    harnessScopes = (value4) => value4 instanceof Map && [...value4].every(
+    harnessScopes = (value3) => value3 instanceof Map && [...value3].every(
       ([name2, options]) => typeof name2 === "string" && SCOPE.test(name2) && options instanceof Map && options.size === 1 && options.has("cross_family_high_risk") && crossFamily(options.get("cross_family_high_risk"))
     );
     REVIEW_OPTION_CHECKS = {
@@ -21198,7 +22101,7 @@ var init_round_options = __esm({
       followup_target: followupTarget,
       chain_automatic_merges: flag3,
       changelog_fragment_dir: textPath2,
-      text_only_paths: (value4) => Array.isArray(value4) && value4.every(textPath2),
+      text_only_paths: (value3) => Array.isArray(value3) && value3.every(textPath2),
       after_cap_blocking: blocking2,
       after_cap_nonblocking: nonblocking,
       max_self_passes: retries,
@@ -21213,28 +22116,28 @@ var init_round_options = __esm({
 });
 
 // src/commands/review/round-policy.ts
-import { realpathSync as realpathSync25 } from "node:fs";
+import { realpathSync as realpathSync26 } from "node:fs";
 function decoded(key, raw2) {
   try {
-    const value4 = pyJsonLoads(raw2, key === "Retro");
-    return isDict(value4) ? value4 : void 0;
+    const value3 = pyJsonLoads(raw2, key === "Retro");
+    return isDict(value3) ? value3 : void 0;
   } catch (error) {
     if (error instanceof JsonDecodeError || error instanceof DupKeyError) return void 0;
     throw error;
   }
 }
-function projected2(field4, option2, value4) {
-  if (!isDict(value4)) return [value4, false];
+function projected2(field4, option2, value3) {
+  if (!isDict(value3)) return [value3, false];
   const keep2 = (inner, known) => {
     const kept2 = new Map([...inner].filter(([key]) => known.includes(key)));
     return [kept2, kept2.size < inner.size];
   };
   const nested2 = NESTED2[`${field4}.${option2}`];
-  if (nested2 !== void 0) return keep2(value4, words2(nested2));
-  if (field4 !== "Review-options" || option2 !== "by_harness") return [value4, false];
+  if (nested2 !== void 0) return keep2(value3, words2(nested2));
+  if (field4 !== "Review-options" || option2 !== "by_harness") return [value3, false];
   const result = /* @__PURE__ */ new Map();
   let dropped = false;
-  for (const [name2, options] of value4) {
+  for (const [name2, options] of value3) {
     if (!isDict(options)) {
       result.set(name2, options);
       continue;
@@ -21246,12 +22149,12 @@ function projected2(field4, option2, value4) {
   return [result, dropped];
 }
 function typed(key, raw2) {
-  const value4 = decoded(key, raw2);
-  if (value4 === void 0) return void 0;
+  const value3 = decoded(key, raw2);
+  if (value3 === void 0) return void 0;
   const known = words2(PROCESS_MAPS[key]);
-  let unknown = [...value4.keys()].some((name2) => !known.includes(name2));
+  let unknown = [...value3.keys()].some((name2) => !known.includes(name2));
   const kept2 = /* @__PURE__ */ new Map();
-  for (const [name2, item] of value4) {
+  for (const [name2, item] of value3) {
     if (!known.includes(name2)) continue;
     const [option2, lost] = projected2(key, name2, item);
     unknown ||= lost;
@@ -21259,9 +22162,9 @@ function typed(key, raw2) {
   }
   return [kept2, unknown];
 }
-function orDefer(run2, reason) {
+function orDefer(run3, reason) {
   try {
-    return run2();
+    return run3();
   } catch {
     throw new Defer(reason);
   }
@@ -21332,7 +22235,7 @@ var init_round_policy = __esm({
       "Supervision.child_health": "window_hours cap_closures repeat_friction escalations"
     };
     words2 = (text10) => text10?.split(" ") ?? [];
-    realpath = (path) => orDefer(() => realpathSync25(path), "realpath of a missing directory");
+    realpath = (path) => orDefer(() => realpathSync26(path), "realpath of a missing directory");
     VERSION4 = pythonRegex(String.raw`\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z`);
     version = (text10) => VERSION4.exec(text10)?.slice(1).map((part) => `${String(part.length).padStart(4, "0")}:${part}`);
     older = (left, right) => left.join(" ") < right.join(" ");
@@ -21340,9 +22243,9 @@ var init_round_policy = __esm({
 });
 
 // src/commands/review/risk-paths.ts
-import { isUtf8 as isUtf85 } from "node:buffer";
+import { isUtf8 as isUtf86 } from "node:buffer";
 function utf8Stdout(result) {
-  if (!isUtf85(result.stdoutBytes)) throw new UndecodablePath("a changed path is not valid UTF-8");
+  if (!isUtf86(result.stdoutBytes)) throw new UndecodablePath("a changed path is not valid UTF-8");
   return result.stdout;
 }
 var POLICY_PATH, AUTO_GLOBS, DOCS, AGENT_TEST, GITLINK, UnclassifiedDiff, UndecodablePath;
@@ -21423,12 +22326,12 @@ function scopeReport(input) {
   const files = paths.length;
   const lines = [...input.changed.values()].reduce((sum, count7) => sum + count7, 0);
   const patterns = input.expect.map((glob) => globRegExp(glob));
-  const manifests = sorted(paths.filter((path) => anyMatch(manifestPatterns, basename11(path))));
+  const manifests = sorted(paths.filter((path) => anyMatch(manifestPatterns, basename13(path))));
   const outside2 = sorted(paths.filter((path) => patterns.length > 0 && !anyMatch(patterns, path)));
   const inStrayDir = (path) => STRAY_DIRS.some((dir) => parents(path).includes(dir));
-  const isStray = (path) => anyMatch(strayPatterns, basename11(path)) || inStrayDir(path);
+  const isStray = (path) => anyMatch(strayPatterns, basename13(path)) || inStrayDir(path);
   const stray2 = sorted(paths.filter(isStray));
-  const count6 = (value4, max) => `${value4}${max === void 0 ? "" : `/${max}`}`;
+  const count6 = (value3, max) => `${value3}${max === void 0 ? "" : `/${max}`}`;
   const listed2 = (items2) => items2.join(", ") || "none";
   const detail = [
     `base: ${input.mergeBase.slice(0, 7)} (merge-base of ${input.base} and ${input.head ?? "HEAD"})`,
@@ -21438,7 +22341,7 @@ function scopeReport(input) {
     ...patterns.length > 0 ? [`outside --expect: ${listed2(outside2)}`] : [],
     `stray: ${listed2(stray2)}`
   ];
-  const above = (label, value4, max) => max !== void 0 && value4 > max ? [`${label} ${value4}>${max}`] : [];
+  const above = (label, value3, max) => max !== void 0 && value3 > max ? [`${label} ${value3}>${max}`] : [];
   const over = [...above("files", files, input.maxFiles), ...above("lines", lines, input.maxLines)];
   const groups = Object.entries({ manifest: manifests, outside: outside2, stray: stray2 });
   return [...input.full ? detail : [], flaggedLine(input, groups, over)];
@@ -21479,7 +22382,7 @@ function runScope(git2, read4, request2) {
   }
   return { code: 0, lines: scopeReport({ ...request2, mergeBase, changed }) };
 }
-var MANIFEST_GLOBS, STRAY_GLOBS, STRAY_DIRS, TOP, DIGITS2, FIX, FETCH, NO_GIT, NOT_REPO, CHOOSE, HEAD_ACTION, manifestPatterns, strayPatterns, failure3, output, rank3, sorted, basename11, parents;
+var MANIFEST_GLOBS, STRAY_GLOBS, STRAY_DIRS, TOP, DIGITS2, FIX, FETCH, NO_GIT, NOT_REPO, CHOOSE, HEAD_ACTION, manifestPatterns, strayPatterns, failure3, output, rank3, sorted, basename13, parents;
 var init_scope = __esm({
   "src/commands/review/scope.ts"() {
     "use strict";
@@ -21505,23 +22408,23 @@ var init_scope = __esm({
     output = (result) => strip(result.text) || "no output";
     rank3 = (unit) => unit >= 57344 ? unit - 2048 : unit >= 55296 ? unit + 8192 : unit;
     sorted = (paths) => [...paths].sort(byCodePoint2);
-    basename11 = (path) => path.slice(path.lastIndexOf("/") + 1);
+    basename13 = (path) => path.slice(path.lastIndexOf("/") + 1);
     parents = (path) => path.split("/").slice(0, -1);
   }
 });
 
 // src/commands/review/scope-cli.ts
-import { readFileSync as readFileSync36, statSync as statSync26 } from "node:fs";
-import { join as join44 } from "node:path";
+import { readFileSync as readFileSync38, statSync as statSync28 } from "node:fs";
+import { join as join48 } from "node:path";
 function readUntracked(root, path) {
-  const target3 = join44(root, path);
-  if (!statSync26(target3).isFile()) throw new Error("not a regular file");
-  return readFileSync36(target3);
+  const target3 = join48(root, path);
+  if (!statSync28(target3).isFile()) throw new Error("not a regular file");
+  return readFileSync38(target3);
 }
-function readExpect(value4) {
-  if (!Array.isArray(value4)) return [];
+function readExpect(value3) {
+  if (!Array.isArray(value3)) return [];
   const patterns = [];
-  for (const item of value4) {
+  for (const item of value3) {
     if (typeof item !== "string") continue;
     try {
       globRegExp(item);
@@ -21599,21 +22502,16 @@ var init_scope_cli = __esm({
   }
 });
 
-// src/slice-router/slice-b.ts
-var slice_b_exports = {};
-__export(slice_b_exports, {
-  SLICE_B_COMMANDS: () => SLICE_B_COMMANDS,
-  dispatchSliceB: () => dispatchSliceB,
-  isSliceB: () => isSliceB
+// src/slice-router/slice-b-native.ts
+var slice_b_native_exports = {};
+__export(slice_b_native_exports, {
+  dispatchSliceBNative: () => dispatchSliceBNative,
+  isSliceBNative: () => isSliceBNative
 });
-function isSliceB(command2) {
-  for (const name2 of SLICE_B_COMMANDS) if (name2 === command2) return true;
-  return false;
-}
-function dispatchSliceB(command2, argv, ctx) {
+function dispatchSliceBNative(command2, argv, ctx) {
   const route4 = routeCommand(command2, ctx.route);
-  if (route4.runtime === "python-bridge") return defer8(route4.reason);
-  if (!isSliceB(command2)) return defer8("not a Slice B command");
+  if (route4.runtime === "python-bridge") return { status: "defer", reason: route4.reason };
+  if (command2 !== "scope") return { status: "defer", reason: "not carried by the native binary" };
   try {
     return runScopeCommand(argv, {
       cwd: ctx.cwd,
@@ -21622,17 +22520,19 @@ function dispatchSliceB(command2, argv, ctx) {
       exec: ctx.exec
     });
   } catch (error) {
-    return defer8(`handler failed: ${error instanceof Error ? error.message : String(error)}`);
+    return {
+      status: "defer",
+      reason: `handler failed: ${error instanceof Error ? error.message : String(error)}`
+    };
   }
 }
-var SLICE_B_COMMANDS, defer8;
-var init_slice_b = __esm({
-  "src/slice-router/slice-b.ts"() {
+var isSliceBNative;
+var init_slice_b_native = __esm({
+  "src/slice-router/slice-b-native.ts"() {
     "use strict";
     init_scope_cli();
     init_router();
-    SLICE_B_COMMANDS = ["scope"];
-    defer8 = (reason) => ({ status: "defer", reason });
+    isSliceBNative = (command2) => command2 === "scope";
   }
 });
 
@@ -21724,8 +22624,8 @@ var init_refusals = __esm({
 });
 
 // src/commands-plans/plan-check.ts
-import { closeSync as closeSync22, constants as constants23, fstatSync as fstatSync19, openSync as openSync22, readSync as readSync15, realpathSync as realpathSync26 } from "node:fs";
-import { dirname as dirname35, resolve as resolve37 } from "node:path";
+import { closeSync as closeSync25, constants as constants26, fstatSync as fstatSync21, openSync as openSync24, readSync as readSync16, realpathSync as realpathSync27 } from "node:fs";
+import { dirname as dirname36, resolve as resolve37 } from "node:path";
 function shown4(text10, max) {
   const points2 = Array.from(text10);
   return points2.length <= max ? text10 : points2.slice(0, max - 1).join("") + "…";
@@ -21739,10 +22639,10 @@ function cells3(line3) {
 function rowOf(parts, width2, columns2) {
   const cell = (key) => {
     const at2 = columns2.get(key);
-    return at2 === void 0 ? "" : value3(parts[at2]);
+    return at2 === void 0 ? "" : value2(parts[at2]);
   };
   const id = cell("id");
-  const label = cell("item") || (columns2.has("id") ? "" : value3(parts[0]));
+  const label = cell("item") || (columns2.has("id") ? "" : value2(parts[0]));
   const name2 = [label || id, cell("what")].filter(Boolean).join(" ");
   const wide = parts.length === width2;
   const owner3 = cell("owner");
@@ -21814,7 +22714,7 @@ function boardRefusal(file2, root, table) {
   const name2 = file2.slice(file2.lastIndexOf("/") + 1);
   const listed2 = name2.endsWith(".md") && !name2.endsWith(".log.md");
   if (file2.split("/").includes("..")) deferNow2("a parent segment needs Python's realpath");
-  if (!listed2 || dirname35(realpathSync26(file2)) !== (absent(root) ? root : realpathSync26(root)))
+  if (!listed2 || dirname36(realpathSync27(file2)) !== (absent(root) ? root : realpathSync27(root)))
     return "move the plan to the top level of the board plans directory as <slug>.md, then rerun";
   if (table === void 0 || table.rows.length === 0)
     return 'add an Items table with rows and an explicit ID column under "Current state", then rerun';
@@ -21914,21 +22814,21 @@ function report3(data, file2, plan, options) {
 function readPlan2(file2) {
   let fd;
   try {
-    fd = openSync22(file2, constants23.O_RDONLY | constants23.O_NONBLOCK);
+    fd = openSync24(file2, constants26.O_RDONLY | constants26.O_NONBLOCK);
   } catch {
     if (!absent(file2)) deferNow2("plan unreadable for a reason other than absence");
     return void 0;
   }
   try {
-    const info = fstatSync19(fd);
+    const info = fstatSync21(fd);
     if (!info.isFile() || info.size > MAX_PLAN_BYTES2)
       deferNow2("plan is not a plain file of sane size");
     const buffer = Buffer.alloc(info.size + 1);
-    if (readSync15(fd, buffer, 0, buffer.length, null) !== info.size)
+    if (readSync16(fd, buffer, 0, buffer.length, null) !== info.size)
       deferNow2("plan changed or read short");
     return buffer.subarray(0, info.size);
   } finally {
-    closeSync22(fd);
+    closeSync25(fd);
   }
 }
 function limitFlag(text10, fallback) {
@@ -21949,7 +22849,7 @@ function optionsOf(args, env) {
     multi: args.flags.has("--multi-item"),
     maxLines: limitFlag(flagValue(args, "--max-lines"), MAX_LINES2),
     maxKb: limitFlag(flagValue(args, "--max-kb"), MAX_KB),
-    root: resolve37(env.cwd, plans ?? `${dirname35(resolve37(env.cwd, assets2))}/plans`)
+    root: resolve37(env.cwd, plans ?? `${dirname36(resolve37(env.cwd, assets2))}/plans`)
   };
 }
 function runPlanCheck(argv, env) {
@@ -21967,7 +22867,7 @@ function runPlanCheck(argv, env) {
     return data === void 0 ? unreadable(env, plan) : report3(data, file2, plan, options);
   });
 }
-var LINE_MAX, MAX_LINES2, MAX_KB, MAX_PLAN_BYTES2, CAP4, digits4, escaped, otherSpace, pipe2, separator4, ownerAnswer, itemId3, COLUMNS2, handledAs, value3;
+var LINE_MAX, MAX_LINES2, MAX_KB, MAX_PLAN_BYTES2, CAP4, digits4, escaped, otherSpace, pipe2, separator4, ownerAnswer, itemId3, COLUMNS2, handledAs, value2;
 var init_plan_check = __esm({
   "src/commands-plans/plan-check.ts"() {
     "use strict";
@@ -21998,7 +22898,7 @@ var init_plan_check = __esm({
       stdout: lines.map((line3) => line3 + "\n").join(""),
       stderr: ""
     });
-    value3 = (cell) => (cell ?? "").split(escaped).join("");
+    value2 = (cell) => (cell ?? "").split(escaped).join("");
   }
 });
 
@@ -22016,10 +22916,10 @@ var init_entry8 = __esm({
 });
 
 // src/supervision/snapshot.ts
-function threadId(value4, maxChars) {
-  if (typeof value4 !== "string") return false;
-  const length = Array.from(value4).length;
-  return length > 0 && length <= maxChars && THREAD_ID.test(value4);
+function threadId(value3, maxChars) {
+  if (typeof value3 !== "string") return false;
+  const length = Array.from(value3).length;
+  return length > 0 && length <= maxChars && THREAD_ID.test(value3);
 }
 var WORK_TYPE, CODEX_ID, THREAD_ID;
 var init_snapshot = __esm({
@@ -22052,15 +22952,15 @@ function hold2(slug2, key) {
     }
   }
   const space3 = shownKey.indexOf(" ");
-  const [kind, value4] = space3 === -1 ? [shownKey, ""] : [shownKey.slice(0, space3), shownKey.slice(space3 + 1)];
-  return `hold ${kind} ${slug2}${value4 === "" ? "" : `/${value4}`} until the owner resumes it`;
+  const [kind, value3] = space3 === -1 ? [shownKey, ""] : [shownKey.slice(0, space3), shownKey.slice(space3 + 1)];
+  return `hold ${kind} ${slug2}${value3 === "" ? "" : `/${value3}`} until the owner resumes it`;
 }
-function trimTicks(value4) {
+function trimTicks(value3) {
   let start = 0;
-  let end = value4.length;
-  while (start < end && value4[start] === "`") start += 1;
-  while (end > start && value4[end - 1] === "`") end -= 1;
-  return value4.slice(start, end);
+  let end = value3.length;
+  while (start < end && value3[start] === "`") start += 1;
+  while (end > start && value3[end - 1] === "`") end -= 1;
+  return value3.slice(start, end);
 }
 function refsState(rows) {
   const clock3 = nextClock("markdown-import", 0);
@@ -22120,24 +23020,24 @@ var init_columns = __esm({
 });
 
 // src/supervision/plans.ts
-import { Buffer as Buffer18 } from "node:buffer";
+import { Buffer as Buffer19 } from "node:buffer";
 import {
-  closeSync as closeSync23,
-  constants as constants24,
-  fstatSync as fstatSync20,
+  closeSync as closeSync26,
+  constants as constants27,
+  fstatSync as fstatSync22,
   lstatSync as lstatSync31,
-  openSync as openSync23,
-  readSync as readSync16,
+  openSync as openSync25,
+  readSync as readSync17,
   readdirSync as readdirSync12
 } from "node:fs";
-import { join as join45 } from "node:path";
-function readBounded3(fd, max, read4 = (file2, buffer) => readSync16(file2, buffer)) {
+import { join as join49 } from "node:path";
+function readBounded3(fd, max, read4 = (file2, buffer) => readSync17(file2, buffer)) {
   const chunks = [];
   let size = 0;
   for (; ; ) {
-    const chunk3 = Buffer18.alloc(Math.min(64 * 1024, max + 1 - size));
+    const chunk3 = Buffer19.alloc(Math.min(64 * 1024, max + 1 - size));
     const count6 = read4(fd, chunk3);
-    if (count6 === 0) return Buffer18.concat(chunks, size);
+    if (count6 === 0) return Buffer19.concat(chunks, size);
     chunks.push(chunk3.subarray(0, count6));
     size += count6;
     if (size > max) return void 0;
@@ -22178,27 +23078,27 @@ function parseArgs3(argv, valued, switches, paths = []) {
     if (seen.has(name2)) deferNow("repeated flag needs argparse");
     seen.add(name2);
     tokens.push(token);
-    let value4 = cut < 0 ? void 0 : token.slice(cut + 1);
+    let value3 = cut < 0 ? void 0 : token.slice(cut + 1);
     if (valued.includes(name2) && cut < 0) {
-      value4 = argv[++at2];
-      if (value4 === void 0 || value4.startsWith("-")) deferNow("flag value needs argparse");
-      tokens.push(value4);
+      value3 = argv[++at2];
+      if (value3 === void 0 || value3.startsWith("-")) deferNow("flag value needs argparse");
+      tokens.push(value3);
     }
-    if (paths.includes(name2) && value4?.trim() === "") deferNow("empty path is an argparse error");
+    if (paths.includes(name2) && value3?.trim() === "") deferNow("empty path is an argparse error");
   }
   return { flags: readFlags(tokens, valued, switches), positionals };
 }
 function pathFlag(parsed4, name2) {
-  const value4 = parsed4.flags.get(name2);
-  return typeof value4 === "string" ? pathArg(value4) : void 0;
+  const value3 = parsed4.flags.get(name2);
+  return typeof value3 === "string" ? pathArg(value3) : void 0;
 }
-function pathArg(value4) {
-  if (value4.startsWith("~") || value4.startsWith("//")) deferNow("path form needs Python");
-  return value4;
+function pathArg(value3) {
+  if (value3.startsWith("~") || value3.startsWith("//")) deferNow("path form needs Python");
+  return value3;
 }
-function isThreadId(value4) {
-  if (nonAscii3.test(value4)) deferNow("non-ASCII conversation ID");
-  return value4.length > 0 && value4.length <= THREAD_ID_MAX && !unfit.test(value4);
+function isThreadId(value3) {
+  if (nonAscii3.test(value3)) deferNow("non-ASCII conversation ID");
+  return value3.length > 0 && value3.length <= THREAD_ID_MAX && !unfit.test(value3);
 }
 var THREAD_ID_MAX, nonAscii3, unfit, lexical;
 var init_args2 = __esm({
@@ -22214,7 +23114,7 @@ var init_args2 = __esm({
 });
 
 // src/commands/board/board-plans.ts
-import { closeSync as closeSync24, constants as constants25, fstatSync as fstatSync21, openSync as openSync24 } from "node:fs";
+import { closeSync as closeSync27, constants as constants28, fstatSync as fstatSync23, openSync as openSync26 } from "node:fs";
 function stateKind3(state, folded = DEFAULT2) {
   if (state.toUpperCase().toLowerCase() !== state.toLowerCase()) deferNow("casefold needs Python");
   return stateKind(state, folded);
@@ -22286,7 +23186,7 @@ function itemRows(lines, start, end, use) {
     const rows = [];
     for (let next = at2 + 1; isRow(next); next++) {
       const values = cells4(lines[next] ?? "");
-      const ruled = values.length > 0 && values.every((value4) => SEPARATOR2.test(value4));
+      const ruled = values.length > 0 && values.every((value3) => SEPARATOR2.test(value3));
       if (next === at2 + 1 && ruled) continue;
       if (values.length !== head.length) deferNow("row width needs Python");
       rows.push(rowOf2(values, columns2, use));
@@ -22357,14 +23257,14 @@ function project2(rows, folded) {
   for (const row of rows) addDependencyBlockers(row, ids, finished);
 }
 function snapshotOf(path) {
-  const fd = openSync24(path, constants25.O_RDONLY | constants25.O_NOFOLLOW | constants25.O_NONBLOCK);
+  const fd = openSync26(path, constants28.O_RDONLY | constants28.O_NOFOLLOW | constants28.O_NONBLOCK);
   try {
-    const info = fstatSync21(fd);
+    const info = fstatSync23(fd);
     const bytes = info.isFile() ? readBounded3(fd, MAX_BYTES7) : void 0;
     if (bytes === void 0) return deferNow("plan is not a small regular file");
     return { bytes, mtime: info.mtimeMs / 1e3 };
   } finally {
-    closeSync24(fd);
+    closeSync27(fd);
   }
 }
 function tickView(text10) {
@@ -22424,11 +23324,11 @@ function readBoardPlan(path, slug2, use = "board", folded = DEFAULT2) {
   if (use === "tick" || !plan.closed) holdsOf(plan, text10, view2.keys, use);
   return plan;
 }
-function seconds(value4) {
-  if (value4.startsWith("0000")) return void 0;
-  if (!INSTANT.test(value4))
-    return YEARED.test(value4) ? deferNow("timestamp form needs Python") : void 0;
-  const at2 = parseInstant(value4);
+function seconds(value3) {
+  if (value3.startsWith("0000")) return void 0;
+  if (!INSTANT.test(value3))
+    return YEARED.test(value3) ? deferNow("timestamp form needs Python") : void 0;
+  const at2 = parseInstant(value3);
   return at2 === void 0 ? void 0 : at2.micros / 1e6;
 }
 var HARNESS2, REPO_FIELDS, FORGE_REPO2, BLANK_REF, NONFINITE, INSTANT, YEARED, MAX_BYTES7, BATCH, HEADERS, CLAIMED, PIPE2, ESCAPED, SEPARATOR2, OWNER_CELL, ITEM_ID, CLOSURE, DEFAULT2, list2;
@@ -22484,18 +23384,18 @@ var init_board_plans = __esm({
     ITEM_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
     CLOSURE = pythonRegex(String.raw`^<!-- orch:closed [^ ]+ -->\Z`);
     DEFAULT2 = fold(defaultStatePrefixes);
-    list2 = (value4) => value4 === "" ? [] : value4.split(",").map(trimNoBom);
+    list2 = (value3) => value3 === "" ? [] : value3.split(",").map(trimNoBom);
   }
 });
 
 // src/host/plans.ts
-import { dirname as dirname36, join as join46, resolve as resolve38 } from "node:path";
+import { dirname as dirname37, join as join50, resolve as resolve38 } from "node:path";
 function openPlans(input, assets2, dir, use = "board") {
   const folder = resolve38(
     input.cwd,
-    dir ?? join46(dirname36(resolve38(input.cwd, input.assetsPath)), "plans")
+    dir ?? join50(dirname37(resolve38(input.cwd, input.assetsPath)), "plans")
   );
-  const plans = plansEntries(folder)?.filter(planFile).map((name2) => name2.slice(0, -3)).sort((a, b2) => Buffer.compare(Buffer.from(a), Buffer.from(b2))).map((slug2) => readPlan3(join46(folder, slug2 + ".md"), slug2, use, assets2?.board.folded));
+  const plans = plansEntries(folder)?.filter(planFile).map((name2) => name2.slice(0, -3)).sort((a, b2) => Buffer.compare(Buffer.from(a), Buffer.from(b2))).map((slug2) => readPlan3(join50(folder, slug2 + ".md"), slug2, use, assets2?.board.folded));
   return { dir: folder, plans };
 }
 function readPlan3(path, slug2, use, folded) {
@@ -22519,7 +23419,7 @@ var init_plans2 = __esm({
 });
 
 // src/commands/board/read.ts
-import { closeSync as closeSync25, constants as constants26, fstatSync as fstatSync22, openSync as openSync25, readSync as readSync17 } from "node:fs";
+import { closeSync as closeSync28, constants as constants29, fstatSync as fstatSync24, openSync as openSync27, readSync as readSync18 } from "node:fs";
 function exactNumbers2(text10) {
   let depth = 0;
   for (let at2 = 0, quoted3 = false; at2 < text10.length; at2++) {
@@ -22543,17 +23443,17 @@ function exactNumbers2(text10) {
 function readText2(path, missing5) {
   let fd;
   try {
-    fd = openSync25(path, constants26.O_RDONLY | constants26.O_NONBLOCK | constants26.O_NOFOLLOW);
+    fd = openSync27(path, constants29.O_RDONLY | constants29.O_NONBLOCK | constants29.O_NOFOLLOW);
   } catch (error) {
     if (missing5 !== void 0 && error.code === "ENOENT") return missing5;
     return deferNow("input cannot be opened");
   }
   try {
-    if (!fstatSync22(fd).isFile()) return deferNow("input is not a regular file");
+    if (!fstatSync24(fd).isFile()) return deferNow("input is not a regular file");
     const buffer = Buffer.alloc(READ_MAX + 1);
     let size = 0;
     for (let got = 1; got > 0 && size < buffer.length; size += got)
-      got = readSync17(fd, buffer, size, buffer.length - size, size);
+      got = readSync18(fd, buffer, size, buffer.length - size, size);
     if (size > READ_MAX) return deferNow("input is too large");
     return utf811.decode(buffer.subarray(0, size));
   } catch (error) {
@@ -22561,7 +23461,7 @@ function readText2(path, missing5) {
       return deferNow("input is not readable UTF-8");
     throw error;
   } finally {
-    closeSync25(fd);
+    closeSync28(fd);
   }
 }
 function readJson(path, missing5) {
@@ -22591,10 +23491,10 @@ var init_read = __esm({
 });
 
 // src/commands/board/listing.ts
-function stamped2(value4) {
-  if (typeof value4 === "string" && value4.slice(0, -1).includes("Z"))
+function stamped2(value3) {
+  if (typeof value3 === "string" && value3.slice(0, -1).includes("Z"))
     deferNow("timestamp form needs Python");
-  const at2 = parseInstant(value4);
+  const at2 = parseInstant(value3);
   return at2?.offset === true ? at2 : void 0;
 }
 function readPages(paths) {
@@ -22625,9 +23525,9 @@ function adapt(thread) {
   return { ...row, harness: "t3" };
 }
 function later(rank4, held4) {
-  for (const [at2, value4] of rank4.entries()) {
+  for (const [at2, value3] of rank4.entries()) {
     const other = held4[at2] ?? 0;
-    if (value4 !== other) return value4 > other;
+    if (value3 !== other) return value3 > other;
   }
   return false;
 }
@@ -22655,12 +23555,12 @@ function coverage(pages) {
     let cursor3 = own2(data, "cursor");
     if (!Object.hasOwn(data, "cursor")) {
       const total = own2(listing, "total");
-      if (pages.length !== 1 || !isInt2(total) || total !== rows.length) return "partial";
+      if (pages.length !== 1 || !isInt3(total) || total !== rows.length) return "partial";
       cursor3 = 0;
     }
     const next = listing.nextCursor;
-    if (!isInt2(cursor3) || cursor3 < 0 || edges2.has(cursor3)) return "partial";
-    if (next !== null && (!isInt2(next) || next <= cursor3)) return "partial";
+    if (!isInt3(cursor3) || cursor3 < 0 || edges2.has(cursor3)) return "partial";
+    if (next !== null && (!isInt3(next) || next <= cursor3)) return "partial";
     edges2.set(cursor3, next);
   }
   let cursor2 = 0;
@@ -22673,8 +23573,8 @@ function coverage(pages) {
 }
 function validRow(row) {
   const optional2 = (key) => {
-    const value4 = own2(row, key);
-    return value4 === null || value4 === void 0 || stamped2(value4) !== void 0;
+    const value3 = own2(row, key);
+    return value3 === null || value3 === void 0 || stamped2(value3) !== void 0;
   };
   const kind = own2(row, "wait_kind");
   const pending2 = own2(row, "pending_background_work");
@@ -22714,13 +23614,13 @@ function conversation(rows) {
     );
   return { threads: [...threads.values()], notes };
 }
-function dump(value4) {
-  if (Array.isArray(value4)) return `[${value4.map(dump).join(", ")}]`;
-  if (isMap3(value4))
-    return `{${Object.entries(value4).map(([key, entry2]) => `${JSON.stringify(key)}: ${dump(entry2)}`).join(", ")}}`;
-  return JSON.stringify(value4);
+function dump(value3) {
+  if (Array.isArray(value3)) return `[${value3.map(dump).join(", ")}]`;
+  if (isMap3(value3))
+    return `{${Object.entries(value3).map(([key, entry2]) => `${JSON.stringify(key)}: ${dump(entry2)}`).join(", ")}}`;
+  return JSON.stringify(value3);
 }
-var UNREADABLE, STATUSES2, OUTCOMES2, CONVERSATION_STATUSES, CONVERSATION_OUTCOMES, WAIT_KINDS, workType, isMap3, map, own2, isInt2;
+var UNREADABLE, STATUSES2, OUTCOMES2, CONVERSATION_STATUSES, CONVERSATION_OUTCOMES, WAIT_KINDS, workType, isMap3, map, own2, isInt3;
 var init_listing = __esm({
   "src/commands/board/listing.ts"() {
     "use strict";
@@ -22743,10 +23643,10 @@ var init_listing = __esm({
     CONVERSATION_OUTCOMES = /* @__PURE__ */ new Set([...new Set(OUTCOMES2.values()), "unknown", "quota"]);
     WAIT_KINDS = /* @__PURE__ */ new Set(["command", "approval", "provider-reset"]);
     workType = pythonRegex(String.raw`^[a-z][a-z0-9_-]*\Z`);
-    isMap3 = (value4) => typeof value4 === "object" && value4 !== null && !Array.isArray(value4);
-    map = (value4) => isMap3(value4) ? value4 : {};
+    isMap3 = (value3) => typeof value3 === "object" && value3 !== null && !Array.isArray(value3);
+    map = (value3) => isMap3(value3) ? value3 : {};
     own2 = (from, key) => Object.hasOwn(from, key) ? from[key] : void 0;
-    isInt2 = (value4) => Number.isInteger(value4);
+    isInt3 = (value3) => Number.isInteger(value3);
   }
 });
 
@@ -22757,7 +23657,7 @@ function checkCaller(vars, parsed4) {
 }
 function checkBoardCaller(vars, parsed4) {
   const steering = Object.entries(vars).filter(
-    ([name2, value4]) => !(Object.hasOwn(LAUNCHER, name2) && LAUNCHER[name2]?.(value4 ?? "") === true)
+    ([name2, value3]) => !(Object.hasOwn(LAUNCHER, name2) && LAUNCHER[name2]?.(value3 ?? "") === true)
   );
   checkCaller(Object.fromEntries(steering), parsed4);
 }
@@ -22790,7 +23690,7 @@ function nextState2(path, when) {
 `;
   if (Object.keys(next.days).some((key) => NON_ASCII.test(key))) throw new Error("non-ASCII key");
   if (NON_ASCII.test(text10)) throw new Error("non-ASCII state");
-  return { text: text10, stalled: next.stalled };
+  return { text: text10, stalled: next.stalled, selected: next.selected };
 }
 var STATE, STEERING, DAY2, INDEX_KEY, NON_ASCII, RESTORE, failed, absolute2, LAUNCHER;
 var init_state = __esm({
@@ -22809,9 +23709,9 @@ var init_state = __esm({
     NON_ASCII = pythonRegex(String.raw`[^\x00-\x7f]`);
     RESTORE = "restore access to valid plan and conversation tick state";
     failed = (decision2) => handled(1, ["error: 1 problem(s); action: " + decision2]);
-    absolute2 = (value4) => value4.startsWith("/");
+    absolute2 = (value3) => value3.startsWith("/");
     LAUNCHER = {
-      AO_ENGINE: (value4) => ["", "python", "hybrid", "ts"].includes(value4),
+      AO_ENGINE: (value3) => ["", "python", "hybrid", "ts"].includes(value3),
       AO_ENGINE_DIR: absolute2,
       AO_PYTHON_CLI: absolute2,
       // It only locates the health record, and Python runs no command that opens an editor.
@@ -22822,9 +23722,9 @@ var init_state = __esm({
 });
 
 // src/commands/board/board-alerts.ts
-import { join as join47 } from "node:path";
+import { join as join51 } from "node:path";
 function noAlerts(pdir) {
-  const path = join47(pdir, STATE);
+  const path = join51(pdir, STATE);
   if (absent3(path)) return;
   const state = readJson(path);
   const alerts = isMap3(state) ? own2(state, "alerts") : void 0;
@@ -22848,7 +23748,7 @@ var init_board_alerts = __esm({
 });
 
 // src/commands/board/board-decisions.ts
-import { createHash as createHash14 } from "node:crypto";
+import { createHash as createHash15 } from "node:crypto";
 function keysOf(cell, repo4) {
   const raw2 = trimNoBom(cell);
   if (raw2 === "") return [];
@@ -22913,12 +23813,12 @@ function decisionId(id, decision2) {
     ([a], [b2]) => Buffer.compare(Buffer.from(a), Buffer.from(b2))
   );
   const flat = entries3.every(
-    ([key, value4]) => (value4 === null || typeof value4 === "boolean" || typeof value4 === "string") && !SURROGATE.test(key + String(value4)) && // An object lists an index-like key first, out of the sorted order.
+    ([key, value3]) => (value3 === null || typeof value3 === "boolean" || typeof value3 === "string") && !SURROGATE.test(key + String(value3)) && // An object lists an index-like key first, out of the sorted order.
     !INDEXLIKE.test(key)
   );
   if (!flat) deferNow("decision entry needs Python");
   const payload2 = dump([id, Object.fromEntries(entries3)]);
-  return createHash14("sha256").update(payload2, "utf8").digest("hex");
+  return createHash15("sha256").update(payload2, "utf8").digest("hex");
 }
 function rejected2(row) {
   const read4 = load(row.rejected === "" ? "[]" : row.rejected);
@@ -22964,14 +23864,14 @@ var init_board_decisions = __esm({
     init_board_plans();
     init_listing();
     SURROGATE = pythonRegex(String.raw`\p{Cs}`, "u");
-    printable6 = (value4) => typeof value4 === "string" && printableText(value4, false);
+    printable6 = (value3) => typeof value3 === "string" && printableText(value3, false);
     INDEXLIKE = pythonRegex(String.raw`^(0|[1-9][0-9]*)\Z`);
   }
 });
 
 // src/commands/board/board-answers.ts
-import { realpathSync as realpathSync27 } from "node:fs";
-import { dirname as dirname37, join as join48 } from "node:path";
+import { realpathSync as realpathSync28 } from "node:fs";
+import { dirname as dirname38, join as join52 } from "node:path";
 function decideCommand(parsed4, path, row, answer2) {
   const given2 = parsed4.flags.get("--plans-dir");
   const preserved = typeof given2 === "string" ? ["--plans-dir", given2] : [];
@@ -22986,7 +23886,7 @@ function answersOf(parsed4, all, views, pending2) {
   const days = /* @__PURE__ */ new Map();
   const [first] = pending2;
   if (first === void 0) return { asked, commands: commands2, days };
-  const real = (plan) => realpathSync27.native(join48(dirname37(first.view.path), plan.slug + ".md"));
+  const real = (plan) => realpathSync28.native(join52(dirname38(first.view.path), plan.slug + ".md"));
   if (new Set(all.map(real)).size !== all.length) deferNow("linked plans need Python");
   const open2 = new Set(views.map((view2) => view2.plan));
   const index2 = decisionIndex([...open2, ...all.filter((plan) => !open2.has(plan))]);
@@ -23015,11 +23915,11 @@ var init_board_answers = __esm({
 });
 
 // src/commands/board/board-view.ts
-import { join as join49, resolve as resolve39 } from "node:path";
-function half(value4) {
-  const tie = Number.isInteger(value4 * 8) && value4 * 100 % 1 === 0.5;
-  const even = Math.floor(value4 * 100);
-  return tie ? ((even % 2 === 0 ? even : even + 1) / 100).toFixed(2) : value4.toFixed(2);
+import { join as join53, resolve as resolve39 } from "node:path";
+function half(value3) {
+  const tie = Number.isInteger(value3 * 8) && value3 * 100 % 1 === 0.5;
+  const even = Math.floor(value3 * 100);
+  return tie ? ((even % 2 === 0 ? even : even + 1) / 100).toFixed(2) : value3.toFixed(2);
 }
 function status3(ctx, plan, path) {
   const rows = plan.rows ?? [];
@@ -23073,12 +23973,12 @@ function planBoard(env, parsed4, pdir, names3, folded, read4, advisory2) {
   const vars = env.env ?? process.env;
   checkBoardCaller(vars, parsed4);
   if (names3.some(legacySnapshot)) deferNow("legacy thread snapshots need Python");
-  const forge2 = join49(resolve39(env.cwd, env.assetsPath, ".."), ".forge-states.json");
+  const forge2 = join53(resolve39(env.cwd, env.assetsPath, ".."), ".forge-states.json");
   if (!absent3(forge2)) deferNow("forge cache needs Python");
   const now = seconds(clock2(parsed4, vars).stamp) ?? deferNow("time needs Python");
   const ctx = { now, parsed: parsed4, full: parsed4.flags.has("--full"), folded };
   const all = read4();
-  const views = all.filter((plan) => plan.span && !plan.closed).map((plan) => status3(ctx, plan, join49(pdir, plan.slug + ".md")));
+  const views = all.filter((plan) => plan.span && !plan.closed).map((plan) => status3(ctx, plan, join53(pdir, plan.slug + ".md")));
   if (views.some((view2) => view2.plan.hasRepo)) deferNow("issue flow needs Python");
   if (views.some((view2) => view2.stale && view2.plan.owner !== null))
     deferNow("nudge offers need Python");
@@ -23152,20 +24052,20 @@ var init_board_view = __esm({
     STALE_HOURS = 24;
     CLOSE_AFTER_DAYS = 2;
     capped6 = (ctx, items2) => ctx.full || items2.length <= CAP ? items2 : [...items2.slice(0, CAP), more(items2.length - CAP)];
-    cellOf2 = (full) => (value4) => filled(value4) ? full ? value4 : shown2(value4, 50) : "-";
+    cellOf2 = (full) => (value3) => filled(value3) ? full ? value3 : shown2(value3, 50) : "-";
     lacksTable = (view2) => view2.plan.rows === void 0 && view2.plan.holds.length === 0;
   }
 });
 
 // src/commands/board/extras-ledger.ts
 function parsed2(text10) {
-  let value4;
+  let value3;
   try {
-    value4 = JSON.parse(text10);
+    value3 = JSON.parse(text10);
   } catch {
     return UNLIKE.test(text10) ? deferNow("ledger row needs Python") : void 0;
   }
-  return typeof value4 === "object" && value4 !== null && !Array.isArray(value4) ? value4 : void 0;
+  return typeof value3 === "object" && value3 !== null && !Array.isArray(value3) ? value3 : void 0;
 }
 function instant4(ts) {
   if (ts === void 0 || ts === null) return void 0;
@@ -23237,18 +24137,18 @@ var init_extras_ledger = __esm({
 });
 
 // src/commands/board/worktree-summary.ts
-import { createHash as createHash15 } from "node:crypto";
+import { createHash as createHash16 } from "node:crypto";
 import {
-  closeSync as closeSync26,
-  constants as constants27,
-  fstatSync as fstatSync23,
+  closeSync as closeSync29,
+  constants as constants30,
+  fstatSync as fstatSync25,
   lstatSync as lstatSync32,
-  openSync as openSync26,
+  openSync as openSync28,
   readdirSync as readdirSync13,
-  readSync as readSync18,
-  realpathSync as realpathSync28
+  readSync as readSync19,
+  realpathSync as realpathSync29
 } from "node:fs";
-import { basename as basename12, dirname as dirname38, join as join50, resolve as resolve40 } from "node:path";
+import { basename as basename14, dirname as dirname39, join as join54, resolve as resolve40 } from "node:path";
 function plainPath2(path) {
   if (path.startsWith("~") || path.startsWith("//")) deferNow("path form needs Python");
   return path;
@@ -23256,19 +24156,19 @@ function plainPath2(path) {
 function resolvePath(path) {
   const abs = resolve40(plainPath2(path));
   try {
-    return realpathSync28(abs);
+    return realpathSync29(abs);
   } catch (error) {
     if (error.code !== "ENOENT") return void 0;
     if (lstatSync32(abs, { throwIfNoEntry: false }) !== void 0)
       deferNow("dangling symlink path needs Python");
-    const parent = dirname38(abs);
+    const parent = dirname39(abs);
     if (parent === abs) return abs;
     const resolvedParent = resolvePath(parent);
-    return resolvedParent === void 0 ? void 0 : join50(resolvedParent, basename12(abs));
+    return resolvedParent === void 0 ? void 0 : join54(resolvedParent, basename14(abs));
   }
 }
 function pathKey(path) {
-  return createHash15("sha256").update(path).digest("hex").slice(0, 16);
+  return createHash16("sha256").update(path).digest("hex").slice(0, 16);
 }
 function safeSummaryFile(info, uid) {
   return info.isFile() && info.nlink === 1 && info.size <= SUMMARY_MAX_BYTES && info.uid === uid && (info.mode & 63) === 0;
@@ -23297,23 +24197,23 @@ function readSummaryFile(path) {
   if (!safeSummaryFile(linfo, uid)) return { kind: "invalid" };
   let fd;
   try {
-    fd = openSync26(path, constants27.O_RDONLY | constants27.O_NOFOLLOW | constants27.O_NONBLOCK);
+    fd = openSync28(path, constants30.O_RDONLY | constants30.O_NOFOLLOW | constants30.O_NONBLOCK);
   } catch (error) {
     return error.code === "ENOENT" ? { kind: "missing" } : { kind: "invalid" };
   }
   let bytes;
   try {
-    if (!safeSummaryFile(fstatSync23(fd), uid)) return { kind: "invalid" };
+    if (!safeSummaryFile(fstatSync25(fd), uid)) return { kind: "invalid" };
     const buffer = Buffer.alloc(SUMMARY_MAX_BYTES + 1);
     let size = 0;
     for (let got = 1; got > 0 && size < buffer.length; size += got)
-      got = readSync18(fd, buffer, size, buffer.length - size, size);
+      got = readSync19(fd, buffer, size, buffer.length - size, size);
     if (size > SUMMARY_MAX_BYTES) return { kind: "invalid" };
     bytes = buffer.subarray(0, size);
   } catch {
     return { kind: "invalid" };
   } finally {
-    closeSync26(fd);
+    closeSync29(fd);
   }
   const text10 = checkUtf8Bytes(bytes);
   try {
@@ -23348,8 +24248,8 @@ function summaryLocation(input, assetsDir) {
   const common = trimmed === "" ? resolve40(input.cwd) : resolve40(input.cwd, trimmed);
   const resolvedCommon = resolvePath(common);
   if (resolvedCommon === void 0) return void 0;
-  const identity4 = createHash15("sha256").update(resolvedCommon).digest("hex");
-  return { path: join50(assetsDir, `${SUMMARY_PREFIX}${identity4}.json`), identity: identity4 };
+  const identity4 = createHash16("sha256").update(resolvedCommon).digest("hex");
+  return { path: join54(assetsDir, `${SUMMARY_PREFIX}${identity4}.json`), identity: identity4 };
 }
 function cwdMatches(eligible2, cwdInput) {
   if (eligible2.some((item) => isDict(item) || isList(item))) return void 0;
@@ -23357,13 +24257,13 @@ function cwdMatches(eligible2, cwdInput) {
   for (const item of eligible2) if (typeof item === "string") keys2.add(item);
   let cwd;
   try {
-    cwd = realpathSync28(resolve40(cwdInput));
+    cwd = realpathSync29(resolve40(cwdInput));
   } catch {
     return void 0;
   }
   for (let folder = cwd; ; ) {
     if (keys2.has(pathKey(folder))) return true;
-    const parent = dirname38(folder);
+    const parent = dirname39(folder);
     if (parent === folder) return false;
     folder = parent;
   }
@@ -23404,7 +24304,7 @@ function readWorktreeAdvisory(input) {
   const hasRepo = input.repo !== void 0 && input.repo !== "";
   const resolvedAssets = resolvePath(resolve40(input.cwd, plainPath2(input.assetsPath)));
   if (resolvedAssets === void 0) return void 0;
-  const assetsDir = dirname38(resolvedAssets);
+  const assetsDir = dirname39(resolvedAssets);
   if (!hasRepo) {
     try {
       if (!readdirSync13(assetsDir).some((name2) => name2.startsWith(SUMMARY_PREFIX))) return void 0;
@@ -23477,20 +24377,20 @@ var init_extras_worktree = __esm({
 });
 
 // src/commands/board/extras.ts
-import { dirname as dirname39, join as join51, resolve as resolve41 } from "node:path";
+import { dirname as dirname40, join as join55, resolve as resolve41 } from "node:path";
 function requirePortedSections(env, args, assets2) {
   if (args.flags.has("--mine")) deferNow("owner view needs Python");
   if (args.flags.has("--nudge")) deferNow("nudge claims need Python");
   for (const [key, allowed] of BOARD_SETTINGS) {
-    const value4 = preference(assets2.raw, `board.${key}`);
-    if (value4 !== void 0 && value4 !== null && !allowed.includes(value4))
+    const value3 = preference(assets2.raw, `board.${key}`);
+    if (value3 !== void 0 && value3 !== null && !allowed.includes(value3))
       deferNow(`board.${key} needs Python`);
   }
-  const dir = dirname39(resolve41(env.cwd, env.assetsPath));
-  if (!absent3(join51(dir, ".forge-states.json"))) deferNow("forge cache needs Python");
+  const dir = dirname40(resolve41(env.cwd, env.assetsPath));
+  if (!absent3(join55(dir, ".forge-states.json"))) deferNow("forge cache needs Python");
   const advisory2 = worktreeSummary(env, assets2);
   const now = seconds(clock2(args, env.env ?? process.env).stamp) ?? deferNow("time needs Python");
-  quietLedger(assets2.raw, join51(dir, "ledger.jsonl"), now);
+  quietLedger(assets2.raw, join55(dir, "ledger.jsonl"), now);
   return advisory2;
 }
 var BOARD_SETTINGS;
@@ -23538,18 +24438,18 @@ var init_fields = __esm({
     PRERELEASE = "(?:-[0-9A-Za-z]{1,16}(?:\\.[0-9A-Za-z]{1,16}){0,2})?";
     VERSION5 = pythonRegex(`\\A${NUMBER2}\\.${NUMBER2}\\.${NUMBER2}${PRERELEASE}\\Z`);
     SHA256 = pythonRegex("\\A[0-9a-f]{64}\\Z");
-    matches3 = (value4, pattern) => typeof value4 === "string" && pattern.test(value4);
-    isVersion = (value4) => matches3(value4, VERSION5);
-    isSha256 = (value4) => matches3(value4, SHA256);
-    isTarget = (value4) => TARGETS.some((name2) => name2 === value4);
-    isReason = (value4) => REASONS3.some((name2) => name2 === value4);
+    matches3 = (value3, pattern) => typeof value3 === "string" && pattern.test(value3);
+    isVersion = (value3) => matches3(value3, VERSION5);
+    isSha256 = (value3) => matches3(value3, SHA256);
+    isTarget = (value3) => TARGETS.some((name2) => name2 === value3);
+    isReason = (value3) => REASONS3.some((name2) => name2 === value3);
   }
 });
 
 // src/installer/files.ts
-import { createHash as createHash16, randomUUID as randomUUID5 } from "node:crypto";
-import * as fs6 from "node:fs";
-import { join as join52 } from "node:path";
+import { createHash as createHash17, randomUUID as randomUUID5 } from "node:crypto";
+import * as fs8 from "node:fs";
+import { join as join56 } from "node:path";
 var init_files3 = __esm({
   "src/installer/files.ts"() {
     "use strict";
@@ -23557,23 +24457,23 @@ var init_files3 = __esm({
 });
 
 // src/installer/health.ts
-import { lstatSync as lstatSync33, readFileSync as readFileSync37 } from "node:fs";
-import { join as join53 } from "node:path";
-function isHealth(value4) {
-  if (typeof value4 !== "object" || value4 === null) return false;
-  const { schema: schema2, status: status5, engine, reason, version: version2, target: target3, sha256: sha2563, updated_at } = value4;
+import { lstatSync as lstatSync33, readFileSync as readFileSync39 } from "node:fs";
+import { join as join57 } from "node:path";
+function isHealth(value3) {
+  if (typeof value3 !== "object" || value3 === null) return false;
+  const { schema: schema2, status: status5, engine, reason, version: version2, target: target3, sha256: sha2565, updated_at } = value3;
   const outcome = status5 === "fallback" ? (engine === "node" || engine === "none" || engine === "python") && isReason(reason) : (status5 === "installed" || status5 === "cached") && engine === "native" && reason === null;
-  const release3 = isVersion(version2) && isTarget(target3) && isSha256(sha2563);
+  const release3 = isVersion(version2) && isTarget(target3) && isSha256(sha2565);
   const dated3 = typeof updated_at === "string" && !Number.isNaN(Date.parse(updated_at));
   return schema2 === 1 && outcome && release3 && dated3;
 }
 function readHealth(cache) {
-  const path = join53(cache, HEALTH_FILE);
+  const path = join57(cache, HEALTH_FILE);
   try {
     const found2 = lstatSync33(path);
     if (!found2.isFile() || found2.size > MAX_BYTES8) return void 0;
-    const value4 = JSON.parse(readFileSync37(path, "utf8"));
-    return isHealth(value4) ? value4 : void 0;
+    const value3 = JSON.parse(readFileSync39(path, "utf8"));
+    return isHealth(value3) ? value3 : void 0;
   } catch {
     return void 0;
   }
@@ -23591,19 +24491,19 @@ var init_health = __esm({
 });
 
 // src/lifecycle-install-command.ts
-import { spawnSync as spawnSync4 } from "node:child_process";
+import { spawnSync as spawnSync5 } from "node:child_process";
 import { homedir as homedir5 } from "node:os";
-import { join as join54 } from "node:path";
+import { join as join58 } from "node:path";
 function defaultCacheDir(env) {
   const override = env.AO_BIN_CACHE_DIR;
   if (override !== void 0 && override !== "") return override;
-  const suffix2 = join54("agent-orchestration", "bin");
+  const suffix2 = join58("agent-orchestration", "bin");
   const xdg = env.XDG_CACHE_HOME;
-  if (xdg !== void 0 && xdg !== "") return join54(xdg, suffix2);
+  if (xdg !== void 0 && xdg !== "") return join58(xdg, suffix2);
   const home = env.HOME ?? homedir5();
   if (home === "") throw new Error("HOME is empty; set HOME or AO_BIN_CACHE_DIR");
-  const caches = process.platform === "darwin" ? join54("Library", "Caches") : ".cache";
-  return join54(home, caches, suffix2);
+  const caches = process.platform === "darwin" ? join58("Library", "Caches") : ".cache";
+  return join58(home, caches, suffix2);
 }
 var MARKER3, FALLBACK_NOTICE, NO_RECEIVER_NOTICE;
 var init_lifecycle_install_command = __esm({
@@ -23636,7 +24536,7 @@ var init_health2 = __esm({
 });
 
 // src/commands/board/refusals.ts
-import { statSync as statSync27 } from "node:fs";
+import { statSync as statSync29 } from "node:fs";
 function requireRealHost(env, parsed4) {
   const vars = env.env ?? process.env;
   utf8Io(vars);
@@ -23651,7 +24551,7 @@ function requireRealHost(env, parsed4) {
 }
 function isDirectory(path) {
   try {
-    return statSync27(path).isDirectory();
+    return statSync29(path).isDirectory();
   } catch {
     return false;
   }
@@ -23757,25 +24657,25 @@ var init_board = __esm({
 });
 
 // src/commands/board/snapshot.ts
-import { randomBytes as randomBytes2 } from "node:crypto";
-import { closeSync as closeSync28, constants as constants28, openSync as openSync28, renameSync as renameSync7, unlinkSync as unlinkSync4, writeSync as writeSync8 } from "node:fs";
-import { dirname as dirname40, join as join55, resolve as resolve43 } from "node:path";
+import { randomBytes as randomBytes3 } from "node:crypto";
+import { closeSync as closeSync31, constants as constants31, openSync as openSync30, renameSync as renameSync8, unlinkSync as unlinkSync5, writeSync as writeSync10 } from "node:fs";
+import { dirname as dirname41, join as join59, resolve as resolve43 } from "node:path";
 function writeAtomic(path, text10) {
-  const temp = join55(dirname40(path), ".orch-" + randomBytes2(6).toString("hex"));
+  const temp = join59(dirname41(path), ".orch-" + randomBytes3(6).toString("hex"));
   let fd;
   try {
-    fd = openSync28(temp, constants28.O_WRONLY | constants28.O_CREAT | constants28.O_EXCL, 384);
+    fd = openSync30(temp, constants31.O_WRONLY | constants31.O_CREAT | constants31.O_EXCL, 384);
     const bytes = Buffer.from(text10);
-    for (let done2 = 0; done2 < bytes.length; ) done2 += writeSync8(fd, bytes, done2);
-    closeSync28(fd);
+    for (let done2 = 0; done2 < bytes.length; ) done2 += writeSync10(fd, bytes, done2);
+    closeSync31(fd);
     fd = void 0;
     markWrite(path);
-    renameSync7(temp, path);
+    renameSync8(temp, path);
     return true;
   } catch {
-    if (fd !== void 0) closeSync28(fd);
+    if (fd !== void 0) closeSync31(fd);
     try {
-      unlinkSync4(temp);
+      unlinkSync5(temp);
     } catch {
     }
     return false;
@@ -23887,25 +24787,25 @@ var init_schema3 = __esm({
 });
 
 // src/session-ctx/file-store.ts
-import { Buffer as Buffer19 } from "node:buffer";
-import { createHash as createHash17, randomBytes as randomBytes3 } from "node:crypto";
+import { Buffer as Buffer20 } from "node:buffer";
+import { createHash as createHash18, randomBytes as randomBytes4 } from "node:crypto";
 import {
   chmodSync as chmodSync2,
-  closeSync as closeSync29,
-  constants as constants29,
-  fchmodSync as fchmodSync4,
-  fstatSync as fstatSync24,
+  closeSync as closeSync32,
+  constants as constants32,
+  fchmodSync as fchmodSync5,
+  fstatSync as fstatSync26,
   fsyncSync as fsyncSync6,
   lstatSync as lstatSync34,
-  mkdirSync as mkdirSync7,
-  openSync as openSync29,
+  mkdirSync as mkdirSync9,
+  openSync as openSync31,
   readdirSync as readdirSync14,
-  readFileSync as readFileSync38,
-  renameSync as renameSync8,
-  unlinkSync as unlinkSync5,
+  readFileSync as readFileSync40,
+  renameSync as renameSync9,
+  unlinkSync as unlinkSync6,
   writeFileSync as writeFileSync7
 } from "node:fs";
-import { join as join56 } from "node:path";
+import { join as join60 } from "node:path";
 var MAX_CONTEXT_BYTES;
 var init_file_store = __esm({
   "src/session-ctx/file-store.ts"() {
@@ -23917,22 +24817,22 @@ var init_file_store = __esm({
 });
 
 // src/supervision/state.ts
-import { Buffer as Buffer20 } from "node:buffer";
-import { randomBytes as randomBytes4 } from "node:crypto";
+import { Buffer as Buffer21 } from "node:buffer";
+import { randomBytes as randomBytes5 } from "node:crypto";
 import {
-  closeSync as closeSync30,
-  constants as constants30,
+  closeSync as closeSync33,
+  constants as constants33,
   existsSync as existsSync9,
-  fstatSync as fstatSync25,
+  fstatSync as fstatSync27,
   ftruncateSync,
   lstatSync as lstatSync35,
-  openSync as openSync30,
-  readFileSync as readFileSync39,
-  renameSync as renameSync9,
-  rmSync as rmSync9,
-  writeSync as writeSync9
+  openSync as openSync32,
+  readFileSync as readFileSync41,
+  renameSync as renameSync10,
+  rmSync as rmSync10,
+  writeSync as writeSync11
 } from "node:fs";
-import { join as join57 } from "node:path";
+import { join as join61 } from "node:path";
 var init_state2 = __esm({
   "src/supervision/state.ts"() {
     "use strict";
@@ -23942,9 +24842,9 @@ var init_state2 = __esm({
 });
 
 // src/supervision/cursor.ts
-import { Buffer as Buffer21 } from "node:buffer";
-import { randomBytes as randomBytes5 } from "node:crypto";
-import { join as join58 } from "node:path";
+import { Buffer as Buffer22 } from "node:buffer";
+import { randomBytes as randomBytes6 } from "node:crypto";
+import { join as join62 } from "node:path";
 var MAX_BYTES9, ENTRY_BYTES, EPOCH;
 var init_cursor2 = __esm({
   "src/supervision/cursor.ts"() {
@@ -24199,10 +25099,10 @@ var init_evaluate = __esm({
 });
 
 // src/supervision/plan-index.ts
-import { Buffer as Buffer22 } from "node:buffer";
-import { createHash as createHash18 } from "node:crypto";
+import { Buffer as Buffer23 } from "node:buffer";
+import { createHash as createHash19 } from "node:crypto";
 import { lstatSync as lstatSync36, readdirSync as readdirSync15 } from "node:fs";
-import { join as join59 } from "node:path";
+import { join as join63 } from "node:path";
 var MAX_INDEX_BYTES, STAMP4, HASH;
 var init_plan_index = __esm({
   "src/supervision/plan-index.ts"() {
@@ -24218,8 +25118,8 @@ var init_plan_index = __esm({
 });
 
 // src/supervision/digest-dir.ts
-import { lstatSync as lstatSync37, realpathSync as realpathSync29, statSync as statSync28 } from "node:fs";
-import { join as join60 } from "node:path";
+import { lstatSync as lstatSync37, realpathSync as realpathSync30, statSync as statSync30 } from "node:fs";
+import { join as join64 } from "node:path";
 var MAX_BYTES10;
 var init_digest_dir = __esm({
   "src/supervision/digest-dir.ts"() {
@@ -24236,7 +25136,7 @@ var init_digest_dir = __esm({
 });
 
 // src/supervision/digest.ts
-import { Buffer as Buffer23 } from "node:buffer";
+import { Buffer as Buffer24 } from "node:buffer";
 var ACTIONS, DIGEST_KINDS, SEVERITY;
 var init_digest2 = __esm({
   "src/supervision/digest.ts"() {
@@ -24263,7 +25163,7 @@ var init_digest2 = __esm({
 });
 
 // src/supervision/fleet-settings.ts
-import { dirname as dirname41, join as join61, relative as relative2, resolve as resolve44 } from "node:path";
+import { dirname as dirname42, join as join65, relative as relative2, resolve as resolve44 } from "node:path";
 var PRINTABLE7;
 var init_fleet_settings = __esm({
   "src/supervision/fleet-settings.ts"() {
@@ -24275,7 +25175,7 @@ var init_fleet_settings = __esm({
 });
 
 // src/supervision/settings.ts
-import { spawnSync as spawnSync5 } from "node:child_process";
+import { spawnSync as spawnSync6 } from "node:child_process";
 import { existsSync as existsSync10 } from "node:fs";
 var OUTBOX_BYTES, OFFSET_ZONE, IANA_ZONE, ISO_DAY;
 var init_settings2 = __esm({
@@ -24293,7 +25193,7 @@ var init_settings2 = __esm({
 });
 
 // src/supervision/timer-units.ts
-import { join as join62 } from "node:path";
+import { join as join66 } from "node:path";
 var MARKER4, header;
 var init_timer_units = __esm({
   "src/supervision/timer-units.ts"() {
@@ -24304,9 +25204,9 @@ var init_timer_units = __esm({
 });
 
 // src/supervision/digest-cli.ts
-import { writeSync as writeSync10 } from "node:fs";
+import { writeSync as writeSync12 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
-import process14 from "node:process";
+import process16 from "node:process";
 var init_digest_cli = __esm({
   "src/supervision/digest-cli.ts"() {
     "use strict";
@@ -24321,7 +25221,7 @@ var init_digest_cli = __esm({
 });
 
 // src/supervision/envelope.ts
-import { createHash as createHash19 } from "node:crypto";
+import { createHash as createHash20 } from "node:crypto";
 var init_envelope = __esm({
   "src/supervision/envelope.ts"() {
     "use strict";
@@ -24330,7 +25230,7 @@ var init_envelope = __esm({
 });
 
 // src/supervision/run.ts
-import { dirname as dirname42, join as join63 } from "node:path";
+import { dirname as dirname43, join as join67 } from "node:path";
 var init_run = __esm({
   "src/supervision/run.ts"() {
     "use strict";
@@ -24346,13 +25246,13 @@ var init_run = __esm({
 });
 
 // src/supervision/turn.ts
-import { createHash as createHash20, randomBytes as randomBytes6 } from "node:crypto";
-import * as fs7 from "node:fs";
+import { createHash as createHash21, randomBytes as randomBytes7 } from "node:crypto";
+import * as fs9 from "node:fs";
 import { resolve as resolve45 } from "node:path";
-import process15 from "node:process";
+import process17 from "node:process";
 import { DatabaseSync as DatabaseSync4 } from "node:sqlite";
 import { pathToFileURL } from "node:url";
-var O_APPEND2, O_CREAT3, O_NOFOLLOW3, O_NONBLOCK4, O_RDONLY4, O_RDWR, O_WRONLY3, PRINTABLE8, DIGEST2, sleeper2;
+var O_APPEND2, O_CREAT4, O_NOFOLLOW4, O_NONBLOCK5, O_RDONLY5, O_RDWR, O_WRONLY4, PRINTABLE8, DIGEST2, sleeper2;
 var init_turn = __esm({
   "src/supervision/turn.ts"() {
     "use strict";
@@ -24360,7 +25260,7 @@ var init_turn = __esm({
     init_plans();
     init_state2();
     init_text3();
-    ({ O_APPEND: O_APPEND2, O_CREAT: O_CREAT3, O_NOFOLLOW: O_NOFOLLOW3, O_NONBLOCK: O_NONBLOCK4, O_RDONLY: O_RDONLY4, O_RDWR, O_WRONLY: O_WRONLY3 } = fs7.constants);
+    ({ O_APPEND: O_APPEND2, O_CREAT: O_CREAT4, O_NOFOLLOW: O_NOFOLLOW4, O_NONBLOCK: O_NONBLOCK5, O_RDONLY: O_RDONLY5, O_RDWR, O_WRONLY: O_WRONLY4 } = fs9.constants);
     PRINTABLE8 = pythonRegex(String.raw`^(?:[^\p{C}\p{Z}]| )*\Z`, "u");
     DIGEST2 = pythonRegex(String.raw`^[0-9a-f]{64}\Z`);
     sleeper2 = new Int32Array(new SharedArrayBuffer(4));
@@ -24368,9 +25268,9 @@ var init_turn = __esm({
 });
 
 // src/supervision/supervise-dir.ts
-import { createHash as createHash21 } from "node:crypto";
-import { existsSync as existsSync11, lstatSync as lstatSync39, realpathSync as realpathSync30 } from "node:fs";
-import { join as join64 } from "node:path";
+import { createHash as createHash22 } from "node:crypto";
+import { existsSync as existsSync11, lstatSync as lstatSync39, realpathSync as realpathSync31 } from "node:fs";
+import { join as join68 } from "node:path";
 var BACK_MICROS;
 var init_supervise_dir = __esm({
   "src/supervision/supervise-dir.ts"() {
@@ -24387,7 +25287,7 @@ var init_supervise_dir = __esm({
 
 // src/supervision/supervise.ts
 import { hostname } from "node:os";
-import { dirname as dirname43, join as join65, resolve as resolve46 } from "node:path";
+import { dirname as dirname44, join as join69, resolve as resolve46 } from "node:path";
 var init_supervise = __esm({
   "src/supervision/supervise.ts"() {
     "use strict";
@@ -24407,9 +25307,9 @@ var init_lifecycle_install_diff = __esm({
 });
 
 // src/supervision/timer-install.ts
-import { spawnSync as spawnSync6 } from "node:child_process";
-import { mkdirSync as mkdirSync9, rmSync as rmSync10, writeFileSync as writeFileSync8 } from "node:fs";
-import { dirname as dirname44 } from "node:path";
+import { spawnSync as spawnSync7 } from "node:child_process";
+import { mkdirSync as mkdirSync11, rmSync as rmSync11, writeFileSync as writeFileSync8 } from "node:fs";
+import { dirname as dirname45 } from "node:path";
 var init_timer_install = __esm({
   "src/supervision/timer-install.ts"() {
     "use strict";
@@ -24420,10 +25320,10 @@ var init_timer_install = __esm({
 });
 
 // src/supervision/timer-cli.ts
-import { existsSync as existsSync12, realpathSync as realpathSync31, statSync as statSync29 } from "node:fs";
+import { existsSync as existsSync12, realpathSync as realpathSync32, statSync as statSync31 } from "node:fs";
 import { homedir as homedir7, tmpdir } from "node:os";
-import { dirname as dirname45, join as join66, sep } from "node:path";
-import process16 from "node:process";
+import { dirname as dirname46, join as join70, sep } from "node:path";
+import process18 from "node:process";
 import { fileURLToPath as fileURLToPath7 } from "node:url";
 var init_timer_cli = __esm({
   "src/supervision/timer-cli.ts"() {
@@ -24470,12 +25370,12 @@ var init_entry9 = __esm({
     init_timer_install();
     init_timer_units();
     init_turn();
-    if (false) process17.exitCode = runSupervisionCli(process17.argv.slice(2), process17.env);
+    if (false) process19.exitCode = runSupervisionCli(process19.argv.slice(2), process19.env);
   }
 });
 
 // src/commands/board/tick-recovery.ts
-import { join as join67 } from "node:path";
+import { join as join71 } from "node:path";
 function requirePlainInput({ plain: plain6 }) {
   for (const row of plain6.raw) {
     if (!isMap3(row)) continue;
@@ -24533,7 +25433,7 @@ function reselect(pdir, assignments, alert) {
     "After relaunch, fill <worker-id> from Worker ID and <new-id> and <harness> from the replacement."
   ];
   for (const assignment2 of assignments.slice(0, CAP)) {
-    const target3 = join67(pdir, assignment2.plan + ".md");
+    const target3 = join71(pdir, assignment2.plan + ".md");
     const handoff = ["orch.py", "item", "handoff", target3, "--only", assignment2.item];
     const record4 = ["orch.py", "item", target3, assignment2.item, "--replace-thread=<worker-id>"];
     record4.push("--thread=<new-id>", "--thread-harness=<harness>");
@@ -24550,7 +25450,7 @@ function reselect(pdir, assignments, alert) {
 }
 function recovery(pdir, assignments, alert) {
   const kind = alert.classification;
-  const item = ["orch.py", "item", join67(pdir, alert.plan + ".md"), alert.item];
+  const item = ["orch.py", "item", join71(pdir, alert.plan + ".md"), alert.item];
   if (kind === "no-thread") {
     const words3 = [...item, "--thread=<id>", "--thread-harness=<harness>"];
     return ["fill <id> and <harness> from the dispatch", ...command("Run: ", words3)];
@@ -24626,12 +25526,12 @@ var init_tick_recovery = __esm({
 });
 
 // src/host/catalog.ts
-import { statSync as statSync30 } from "node:fs";
-import { dirname as dirname46, resolve as resolve47 } from "node:path";
+import { statSync as statSync32 } from "node:fs";
+import { dirname as dirname47, resolve as resolve47 } from "node:path";
 function openCatalog(input) {
   const assets2 = resolve47(input.cwd, input.assetsPath);
-  const local2 = resolve47(dirname46(assets2), "catalog.local.yaml");
-  const info = statSync30(local2, { throwIfNoEntry: false });
+  const local2 = resolve47(dirname47(assets2), "catalog.local.yaml");
+  const info = statSync32(local2, { throwIfNoEntry: false });
   if (info !== void 0 && (!info.isFile() || info.size > MAX_BYTES11))
     deferNow3("local catalog is not a plain file");
   try {
@@ -24692,9 +25592,9 @@ var init_history_host = __esm({
 });
 
 // src/commands/board/tick-quirks.ts
-function lowered(value4) {
-  if (!truthy(value4)) return "";
-  return typeof value4 === "string" && isAscii(value4) ? value4.toLowerCase() : UNPROVEN;
+function lowered(value3) {
+  if (!truthy(value3)) return "";
+  return typeof value3 === "string" && isAscii(value3) ? value3.toLowerCase() : UNPROVEN;
 }
 function inferredFamily(pool2) {
   const family2 = pool2.get("family");
@@ -24810,69 +25710,352 @@ var init_tick_quirks = __esm({
   }
 });
 
-// src/commands/board/tick-runs.ts
-function deep(text10) {
+// src/commands/board/tick-runs-scan.ts
+import { Buffer as Buffer25, isUtf8 as isUtf87 } from "node:buffer";
+import { readSync as readSync20 } from "node:fs";
+function countOpening(block3, byte, at2, from, to, left) {
+  let pos = advanceByte(block3, byte, at2, from);
   let count6 = 0;
-  for (const bracket of ["{", "["])
-    for (let at2 = text10.indexOf(bracket); at2 >= 0 && count6 < BRACKETS; at2 = text10.indexOf(bracket, at2 + 1))
-      count6++;
-  return count6 >= BRACKETS;
+  while (pos >= 0 && pos < to && count6 < left) {
+    count6++;
+    pos = block3.indexOf(byte, pos + 1);
+  }
+  return { at: pos, count: count6 };
 }
-function rowOf3(text10, nested2) {
-  if (!nested2)
-    try {
-      return JSON.parse(text10);
-    } catch {
-    }
+function pyRowOf(text10) {
   try {
-    const value4 = pyJsonLoads(text10);
-    return isDict(value4) ? Object.fromEntries(value4) : void 0;
+    const value3 = pyJsonLoads(text10);
+    return isDict(value3) ? Object.fromEntries(value3) : void 0;
   } catch (error) {
     if (error instanceof JsonDecodeError) return void 0;
     if (error instanceof Defer) return deferNow(error.message);
     throw error;
   }
 }
-function usageRow(text10) {
-  const nested2 = deep(text10);
-  if (!nested2 && !MAYBE2.test(text10)) return void 0;
-  const row = rowOf3(text10, nested2);
-  return row?.event === "usage" ? row : void 0;
+function rowOf3(text10, nested2) {
+  if (!nested2)
+    try {
+      return JSON.parse(text10);
+    } catch {
+      return pyRowOf(text10);
+    }
+  return pyRowOf(text10);
 }
-function requireNoFastRuns(view2, catalog, ledger2, active) {
-  if (active.size === 0) return;
+function scanBlock(block3, onUsage) {
+  let atSt = block3.indexOf(SERVICE_TIER);
+  let atU = block3.indexOf(ESC_U);
+  let atBrace = block3.indexOf(123);
+  let atBracket = block3.indexOf(91);
+  for (let from = 0; from < block3.length; ) {
+    const nl = block3.indexOf(10, from);
+    const to = nl < 0 ? block3.length : nl;
+    atSt = advanceBuf(block3, SERVICE_TIER, atSt, from);
+    atU = advanceBuf(block3, ESC_U, atU, from);
+    let nested2 = false;
+    if (to - from >= BRACKETS) {
+      const braces = countOpening(block3, 123, atBrace, from, to, BRACKETS);
+      atBrace = braces.at;
+      const brackets = countOpening(block3, 91, atBracket, from, to, BRACKETS - braces.count);
+      atBracket = brackets.at;
+      nested2 = braces.count + brackets.count >= BRACKETS;
+    }
+    if (nested2 || atSt >= 0 && atSt < to || atU >= 0 && atU < to) {
+      const row = rowOf3(block3.toString("utf8", from, to), nested2);
+      if (isObj2(row) && row.event === "usage" && typeof row.tier_thread === "string" && typeof row.service_tier === "string" && row.service_tier !== "")
+        onUsage(row, row.tier_thread, row.service_tier);
+    }
+    from = to + 1;
+  }
+}
+function scanTierFd(fd, onUsage) {
+  let buffer = Buffer25.allocUnsafe(CHUNK_BYTES2);
+  let held4 = 0;
+  let offset = 0;
+  for (let read4 = 1; read4 > 0; ) {
+    try {
+      read4 = readSync20(fd, buffer, held4, buffer.length - held4, offset);
+    } catch (error) {
+      if (errCode(error) !== void 0) deferNow("ledger unreadable");
+      throw error;
+    }
+    offset += read4;
+    const end = held4 + read4;
+    const cut = read4 === 0 ? end : buffer.subarray(0, end).lastIndexOf(10) + 1;
+    if (cut > 0) {
+      const block3 = buffer.subarray(0, cut);
+      if (block3.includes(13)) deferNow("ledger has carriage returns");
+      if (!isUtf87(block3)) deferNow("the ledger is not UTF-8");
+      scanBlock(block3, onUsage);
+      buffer.copyWithin(0, cut, end);
+    }
+    held4 = end - cut;
+    if (held4 === buffer.length) {
+      const grown = Buffer25.allocUnsafe(2 * held4);
+      buffer.copy(grown);
+      buffer = grown;
+    }
+  }
+}
+function reduceTierArchive(fd) {
+  const stdSeen = /* @__PURE__ */ new Set();
+  const stdPairs = [];
+  const fastSeen = /* @__PURE__ */ new Set();
+  const fastRows = [];
+  scanTierFd(fd, (row, thread, tier2) => {
+    if (STANDARD2.has(tier2)) {
+      if (typeof row.provider === "string" && PROVIDER_ID.test(row.provider)) {
+        const key2 = `${thread}\0${row.provider}`;
+        if (!stdSeen.has(key2)) {
+          stdSeen.add(key2);
+          stdPairs.push([thread, row.provider]);
+        }
+      }
+      return;
+    }
+    const entry2 = makeFastEntry(row, thread, tier2);
+    const key = JSON.stringify(entry2);
+    if (!fastSeen.has(key)) {
+      fastSeen.add(key);
+      fastRows.push(entry2);
+    }
+  });
+  return { stdPairs, fastRows };
+}
+function parseTierSummary(value3) {
+  if (!isObj2(value3) || !Array.isArray(value3.stdPairs) || !Array.isArray(value3.fastRows))
+    return void 0;
+  const rawPairs = value3.stdPairs;
+  const stdPairs = [];
+  for (const item of rawPairs) {
+    if (!Array.isArray(item) || item.length !== 2 || typeof item[0] !== "string" || typeof item[1] !== "string" || !PROVIDER_ID.test(item[1]))
+      return void 0;
+    stdPairs.push([item[0], item[1]]);
+  }
+  const rawFast = value3.fastRows;
+  const fastRows = [];
+  for (const item of rawFast) {
+    if (!isObj2(item) || typeof item.tier_thread !== "string" || typeof item.service_tier !== "string" || item.service_tier === "" || ![item.source, item.provider, item.provider_driver, item.model, item.requested_model].every(
+      validOptStr
+    ))
+      return void 0;
+    fastRows.push(makeFastEntry(item, item.tier_thread, item.service_tier));
+  }
+  return { stdPairs, fastRows };
+}
+function loadTierArchive(archive, env, nowNs) {
+  try {
+    return loadArchiveReduced(archive, TIER_SPEC, env, nowNs === void 0 ? {} : { nowNs });
+  } catch (error) {
+    const code = errCode(error);
+    if (code === "ENOENT") deferNow("ledger archive is gone");
+    if (code !== void 0) deferNow("ledger unreadable");
+    if (error instanceof Error && error.message === "ledger segment is not a plain file")
+      deferNow(error.message);
+    throw error;
+  }
+}
+var CHUNK_BYTES2, SERVICE_TIER, ESC_U, STANDARD2, MAX_STD_PAIRS, MAX_FAST_ROWS, errCode, isObj2, optStr2, validOptStr, advanceByte, advanceBuf, makeFastEntry, TIER_SPEC;
+var init_tick_runs_scan = __esm({
+  "src/commands/board/tick-runs-scan.ts"() {
+    "use strict";
+    init_ledger_cache();
+    init_text2();
+    init_errors();
+    init_py_json();
+    init_reader();
+    init_report_text();
+    init_types();
+    CHUNK_BYTES2 = 256 * 1024;
+    SERVICE_TIER = Buffer25.from("service_tier");
+    ESC_U = Buffer25.from("\\u");
+    STANDARD2 = /* @__PURE__ */ new Set(["default", "standard", "auto"]);
+    MAX_STD_PAIRS = 5e4;
+    MAX_FAST_ROWS = 1e4;
+    errCode = (e) => typeof e === "object" && e !== null && "code" in e && typeof e.code === "string" ? e.code : void 0;
+    isObj2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+    optStr2 = (v) => typeof v === "string" ? v : void 0;
+    validOptStr = (v) => v === void 0 || typeof v === "string";
+    advanceByte = (b2, needle, at2, from) => at2 >= 0 && at2 < from ? b2.indexOf(needle, from) : at2;
+    advanceBuf = (b2, needle, at2, from) => at2 >= 0 && at2 < from ? b2.indexOf(needle, from) : at2;
+    makeFastEntry = (row, thread, tier2) => ({
+      tier_thread: thread,
+      service_tier: tier2,
+      source: optStr2(row.source),
+      provider: optStr2(row.provider),
+      provider_driver: optStr2(row.provider_driver),
+      model: optStr2(row.model),
+      requested_model: optStr2(row.requested_model)
+    });
+    TIER_SPEC = {
+      id: "tick-tier-runs",
+      version: 1,
+      reduce: reduceTierArchive,
+      parse: parseTierSummary,
+      canPersist: (s2) => s2.stdPairs.length <= MAX_STD_PAIRS && s2.fastRows.length <= MAX_FAST_ROWS
+    };
+  }
+});
+
+// src/commands/board/tick-runs.ts
+import { closeSync as closeSync35 } from "node:fs";
+function checkCatalog(view2, catalog) {
   if (view2 !== void 0) checkStorage(view2.raw);
   const models = catalog.get("models");
   for (const model of Array.isArray(models) ? models : []) {
     const family2 = model instanceof Map ? model.get("family") : void 0;
     if (Array.isArray(family2) || family2 instanceof Map) deferNow("catalog family needs Python");
   }
-  for (const { text: text10 } of ledgerLines(ledger2, { events: ["usage"] })) {
-    const row = usageRow(text10);
-    if (row === void 0) continue;
-    const { tier_thread: thread, service_tier: tier2 } = row;
-    if (typeof thread !== "string" || !active.has(thread) || typeof tier2 !== "string") continue;
-    if (tier2 !== "") requireStandardRun(catalog, view2, row, tier2);
-  }
 }
-var MAYBE2;
+function applySummary(view2, catalog, active, summary) {
+  for (const entry2 of summary.fastRows)
+    if (active.has(entry2.tier_thread)) requireStandardRun(catalog, view2, entry2, entry2.service_tier);
+  for (const [thread, provider2] of summary.stdPairs)
+    if (active.has(thread)) view2?.canonicalProvider(provider2);
+}
+function checkArchives(view2, catalog, active, listed2, options) {
+  const staged = [];
+  for (const archive of listed2) {
+    const loaded = loadTierArchive(archive, options.env, options.nowNs);
+    applySummary(view2, catalog, active, loaded.value);
+    if (loaded.pending !== void 0) staged.push(loaded.pending);
+  }
+  return staged;
+}
+function requireNoFastRuns(view2, catalog, ledger2, active, options = {}) {
+  if (active.size === 0) return;
+  checkCatalog(view2, catalog);
+  const fail2 = (_kind, reason) => deferNow(reason);
+  const real = located(ledger2, fail2);
+  if (real === void 0) return;
+  const activeSeg = openSegment(real, fail2);
+  let staged;
+  try {
+    const listed2 = archivesOf(real, fail2);
+    const current = () => {
+      const now = named(real, fail2);
+      return now?.ino === activeSeg?.stat.ino && now?.dev === activeSeg?.stat.dev;
+    };
+    if (!current()) deferNow("ledger rotated while reading");
+    staged = checkArchives(view2, catalog, active, listed2, options);
+    if (activeSeg !== void 0)
+      scanTierFd(activeSeg.fd, (row, thread, tier2) => {
+        if (active.has(thread)) requireStandardRun(catalog, view2, row, tier2);
+      });
+    options.afterRead?.();
+    const after = archivesOf(real, fail2);
+    if (!current() || after.join("\n") !== listed2.join("\n"))
+      deferNow("ledger rotated while reading");
+  } finally {
+    if (activeSeg !== void 0) closeSync35(activeSeg.fd);
+  }
+  if (options.pending !== void 0) for (const item of staged) options.pending.push(item);
+}
 var init_tick_runs = __esm({
   "src/commands/board/tick-runs.ts"() {
     "use strict";
-    init_regex();
-    init_errors();
-    init_py_json();
     init_log_assets();
     init_reader();
-    init_report_text();
     init_types();
     init_tick_quirks();
-    MAYBE2 = pythonRegex(String.raw`service_tier|\\`);
+    init_tick_runs_scan();
+  }
+});
+
+// src/commands/board/tick-quality-label.ts
+import { createHash as createHash23, randomUUID as randomUUID6 } from "node:crypto";
+function cleanRef2(ref) {
+  let label = trimNoBom(ref);
+  if (FS_PATH.test(label)) {
+    let end = label.length;
+    while (end > 0 && "/\\".includes(label.charAt(end - 1))) end--;
+    const slash = Math.max(
+      label.slice(0, end).lastIndexOf("/"),
+      label.slice(0, end).lastIndexOf("\\")
+    );
+    label = label.slice(slash + 1, end);
+  }
+  let spelled2 = "";
+  let gap = false;
+  for (const ch of label) {
+    const safe2 = SAFE_REF.test(ch);
+    if (safe2 || !gap) spelled2 += safe2 ? ch : "-";
+    gap = !safe2;
+  }
+  let [start, stop2] = [0, spelled2.length];
+  while (start < stop2 && spelled2.charAt(start) === "-") start++;
+  while (stop2 > start && spelled2.charAt(stop2 - 1) === "-") stop2--;
+  const cut = spelled2.slice(start, stop2).slice(0, 64);
+  return cut === "" ? "item" : cut;
+}
+function itemLabel(id, ref) {
+  const { hits } = forgeMatches(ref);
+  const label = trimNoBom(ref);
+  if (hits.length === 1 && hits[0]?.m[4] === void 0) {
+    return cleanRef2("#" + (hits[0]?.m[3] ?? ""));
+  }
+  if (hits.length > 0 || !PLAIN_RUN_ID.test(label) || label.includes("/")) {
+    return cleanRef2(id);
+  }
+  return cleanRef2(label);
+}
+function threadKey(thread) {
+  if (typeof thread !== "string" || trimNoBom(thread) === "" || !PRINTABLE9.test(thread)) {
+    return void 0;
+  }
+  return sha2563(thread);
+}
+function buildQualityRows(namespace, selected, labels2, when) {
+  const ts = when.stamp.replace(FRACTION, "");
+  const rows = /* @__PURE__ */ new Map();
+  for (const block3 of selected) {
+    const identity4 = threadKey(block3.owner);
+    if (identity4 === void 0) continue;
+    for (const alert of block3.assignments) {
+      if (alert.classification !== "stalled") continue;
+      const key = `${block3.key}:${alert.plan}:${alert.item}`;
+      const claim3 = sha2563(pyDumps2([namespace, "stalled-tick", identity4, key, when.day]));
+      const ref = labels2.get(`${alert.plan}\0${alert.item}`) ?? cleanRef2(alert.item);
+      rows.set(claim3, {
+        event: "stalled-tick",
+        ts,
+        thread_key: identity4,
+        claim: claim3,
+        classification: "stalled",
+        ref
+      });
+    }
+  }
+  return [...rows.values()];
+}
+function formatQualityLines(rows, host2, version2) {
+  return rows.map(
+    (row) => JSON.stringify({
+      ...row,
+      host_id: host2,
+      idempotency_key: randomUUID6().replaceAll("-", ""),
+      skill_version: version2
+    }) + "\n"
+  );
+}
+var PLAIN_RUN_ID, FS_PATH, SAFE_REF, PRINTABLE9, FRACTION, sha2563;
+var init_tick_quality_label = __esm({
+  "src/commands/board/tick-quality-label.ts"() {
+    "use strict";
+    init_regex();
+    init_pauses();
+    init_queries();
+    init_text3();
+    PLAIN_RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:/-]+\Z`);
+    FS_PATH = pythonRegex(String.raw`^(?:[/~\\]|\.\.?/|[A-Za-z]:)`);
+    SAFE_REF = pythonRegex(String.raw`^[A-Za-z0-9._#:-]\Z`);
+    PRINTABLE9 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+    FRACTION = pythonRegex(String.raw`\.[0-9]+(?=(?:Z|[+-]))`);
+    sha2563 = (text10) => createHash23("sha256").update(text10, "utf8").digest("hex");
   }
 });
 
 // src/commands/board/tick-tiers.ts
-import { join as join68, resolve as resolve48 } from "node:path";
+import { join as join72, resolve as resolve48 } from "node:path";
 function worktreeSummary2(env, host2) {
   return readWorktreeAdvisory({
     cwd: env.cwd,
@@ -24886,7 +26069,10 @@ function requireNoTierActions(env, host2, active) {
   const catalog = requireStandardTiers({ cwd: env.cwd, assetsPath: env.assetsPath, env: vars });
   requireStandardPools(host2.assets, catalog, resolve48(env.cwd), vars);
   if (host2.flagFast)
-    requireNoFastRuns(host2.assets, catalog, join68(host2.dir, "ledger.jsonl"), active);
+    requireNoFastRuns(host2.assets, catalog, join72(host2.dir, "ledger.jsonl"), active, {
+      env: vars,
+      ...host2.pendingCache === void 0 ? {} : { pending: host2.pendingCache }
+    });
 }
 var init_tick_tiers = __esm({
   "src/commands/board/tick-tiers.ts"() {
@@ -24895,11 +26081,12 @@ var init_tick_tiers = __esm({
     init_tick_quirks();
     init_tick_runs();
     init_worktree_summary();
+    init_tick_quality_label();
   }
 });
 
 // src/commands/board/evaluation.ts
-function tickPlans(env, pdir) {
+function tickPlans(env, pdir, labels2) {
   const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env };
   return (openPlans(input, void 0, pdir, "tick").plans ?? []).map((plan) => ({
     slug: plan.slug,
@@ -24908,6 +26095,7 @@ function tickPlans(env, pdir) {
     items: (plan.rows ?? []).map((row) => {
       if (row.needs === false && row.threads.includes(""))
         deferNow("an empty thread ID needs Python");
+      if (!plan.held.has(row.id)) labels2.set(`${plan.slug}\0${row.id}`, itemLabel(row.id, row.ref));
       return {
         id: row.id,
         state: row.state,
@@ -24919,13 +26107,13 @@ function tickPlans(env, pdir) {
     })
   }));
 }
-function report5(env, parsed4, pdir, names3, input, when, host2) {
+function report5(env, parsed4, pdir, names3, input, when, host2, beforeTierActions, itemLabels = /* @__PURE__ */ new Map()) {
   const { threads, notes } = conversation(input.rows());
   const listing = notes.length > 0 && input.listing.coverage === "open" ? {} : input.listing;
   const planned = names3.some(planFile);
   if (planned && (parsed4.flags.has("--mine") || names3.some(legacySnapshot)))
     deferNow("child health and legacy owners need Python");
-  const plans = planned ? tickPlans(env, pdir) : [];
+  const plans = planned ? tickPlans(env, pdir, itemLabels) : [];
   const ids = new Set(threads.map((row) => row.id));
   const lines = [];
   let advisory2;
@@ -24960,10 +26148,11 @@ function report5(env, parsed4, pdir, names3, input, when, host2) {
         (row) => row.thread !== null && ids.has(row.thread) && !DONE.has(row.classification) ? [row.thread] : []
       )
     );
-    return { days: found2.days, alerts: found2.alerts, stalled, active };
+    return { days: found2.days, alerts: found2.alerts, stalled, active, selected: found2.selected };
   };
   const first = when.claim({});
   requireRecoverable(first.alerts, pdir);
+  beforeTierActions?.(first.alerts.some((alert) => alert.classification === "stalled"));
   requireNoTierActions(env, host2, first.active);
   advisory2 = worktreeSummary2(env, host2);
   return lines;
@@ -24984,30 +26173,132 @@ var init_evaluation = __esm({
   }
 });
 
+// src/commands/board/tick-quality.ts
+import { accessSync as accessSync5, constants as constants35, lstatSync as lstatSync40, readFileSync as readFileSync42, realpathSync as realpathSync33 } from "node:fs";
+import { basename as basename15, dirname as dirname48, join as join73, resolve as resolve49 } from "node:path";
+function isNonRegularFile(path) {
+  const found2 = lstatSync40(path, { throwIfNoEntry: false });
+  return found2 !== void 0 && !found2.isFile();
+}
+function stateNamespace(statePath2) {
+  const found2 = lstatSync40(statePath2, { throwIfNoEntry: false });
+  if (found2?.isSymbolicLink() === true) deferNow("conversation state needs Python");
+  try {
+    return join73(realpathSync33(dirname48(statePath2)), basename15(statePath2));
+  } catch {
+    return deferNow("conversation state needs Python");
+  }
+}
+function canAccess(path, mode) {
+  try {
+    accessSync5(path, mode);
+    return true;
+  } catch (error) {
+    const code = errCode2(error);
+    if (code === "ENOENT") return true;
+    if (code !== void 0 && UNWRITABLE_CODES.has(code)) return false;
+    return deferNow("ledger path is not writable");
+  }
+}
+function checkPlainIfPresent(path, label) {
+  if (isAbsent(path)) return false;
+  if (isNonRegularFile(path)) deferNow(`${label} is not a regular file`);
+  return true;
+}
+function prepareQualityClaims(env, host2, statePath2) {
+  const namespace = stateNamespace(statePath2);
+  const assets2 = host2.assets;
+  if (assets2 === void 0) return { kind: "unwritable", namespace };
+  try {
+    if (oddStorageText(readFileSync42(resolve49(env.cwd, env.assetsPath), "utf8")))
+      deferNow("assets need Python to read");
+  } catch (error) {
+    if (errCode2(error) !== "ENOENT") throw error;
+  }
+  checkStorage(assets2.raw);
+  checkOverlays(assets2.raw);
+  const limit2 = rotateAt(assets2.raw);
+  const version2 = skillVersion();
+  const hostId = prepareHostId(env.env ?? process.env);
+  const ledger2 = join73(host2.dir, "ledger.jsonl");
+  const folder = dirname48(ledger2);
+  if (isAbsent(folder)) return { kind: "unwritable", namespace };
+  let realDir;
+  try {
+    realDir = realpathSync33(folder);
+    if (!lstatSync40(realDir).isDirectory()) return deferNow("ledger folder is not a directory");
+  } catch {
+    return deferNow("ledger folder is missing or unreadable");
+  }
+  const real = join73(realDir, basename15(ledger2));
+  if (!isAbsent(real + ".order") || !isAbsent(real + ".usage.jsonl")) {
+    deferNow("split or ordered ledger");
+  }
+  if (rolledUp(real) || hasOddArchive(real)) deferNow("ledger archive needs Python");
+  const hasLedger3 = checkPlainIfPresent(real, "ledger path");
+  const hasLock = checkPlainIfPresent(real + LEDGER_LOCK, "ledger lock");
+  const writable = (!hasLedger3 || canAccess(real, RW2)) && (!hasLock || canAccess(real + LEDGER_LOCK, RW2)) && (hasLedger3 && hasLock ? true : canAccess(realDir, RWX2));
+  if (!writable) return { kind: "unwritable", namespace };
+  return { kind: "ready", real, limit: limit2, version: version2, hostId, namespace };
+}
+function appendQualityClaims(plan, selected, labels2, when) {
+  const rows = buildQualityRows(plan.namespace, selected, labels2, when);
+  if (rows.length === 0) return void 0;
+  if (plan.kind === "unwritable") return QUALITY_CLAIM_WARNING;
+  const ok2 = appendBestEffort(
+    plan.real,
+    () => formatQualityLines(rows, plan.hostId.ensure(), plan.version),
+    plan.limit
+  );
+  return ok2 ? void 0 : QUALITY_CLAIM_WARNING;
+}
+var QUALITY_CLAIM_WARNING, RW2, RWX2, UNWRITABLE_CODES, errCode2;
+var init_tick_quality = __esm({
+  "src/commands/board/tick-quality.ts"() {
+    "use strict";
+    init_log_assets();
+    init_store2();
+    init_usage_store();
+    init_types();
+    init_sandbox();
+    init_tick_quality_label();
+    QUALITY_CLAIM_WARNING = "quality claim telemetry could not be written; restore usage ledger access for future claims";
+    RW2 = constants35.R_OK | constants35.W_OK;
+    RWX2 = constants35.R_OK | constants35.W_OK | constants35.X_OK;
+    UNWRITABLE_CODES = /* @__PURE__ */ new Set(["EACCES", "EPERM", "EROFS"]);
+    errCode2 = (error) => typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : void 0;
+  }
+});
+
 // src/commands/board/claim.ts
-import { lstatSync as lstatSync40 } from "node:fs";
-import { join as join69 } from "node:path";
+import { join as join74 } from "node:path";
 function claim2(env, parsed4, pdir, names3, input, host2) {
   const when = clock2(parsed4, env.env ?? process.env);
-  const lines = report5(env, parsed4, pdir, names3, input, when, host2);
-  const state = join69(pdir, STATE);
-  const lock = state + ".lock.sqlite";
+  const state = join74(pdir, STATE);
+  const labels2 = /* @__PURE__ */ new Map();
   let ahead;
-  try {
-    ahead = nextState2(state, when);
-  } catch {
-    deferNow("conversation state needs Python");
-  }
-  if (host2.quality && ahead.stalled)
-    deferNow("stalled claims with the usage ledger on need Python");
+  let qualityPlan;
+  const checkAhead = (hasStalled) => {
+    try {
+      ahead = nextState2(state, when);
+    } catch {
+      deferNow("conversation state needs Python");
+    }
+    if (host2.quality && (ahead.stalled || hasStalled)) {
+      qualityPlan = prepareQualityClaims(env, host2, state);
+    }
+  };
+  const lines = report5(env, parsed4, pdir, names3, input, when, host2, checkAhead, labels2);
+  const lock = state + ".lock.sqlite";
+  if (ahead === void 0) checkAhead(true);
   let held4;
   try {
     held4 = holdLockDb(lock);
   } catch {
-    const found2 = lstatSync40(lock, { throwIfNoEntry: false });
-    if (found2 !== void 0 && !found2.isFile()) return deferNow("lock path is not a regular file");
+    if (isNonRegularFile(lock)) return deferNow("lock path is not a regular file");
     return failed(RESTORE);
   }
+  let warning;
   try {
     let next;
     try {
@@ -25015,16 +26306,18 @@ function claim2(env, parsed4, pdir, names3, input, host2) {
     } catch {
       return failed(RESTORE);
     }
-    if (host2.quality && next.stalled)
-      deferNow("stalled claims with the usage ledger on need Python");
     try {
       if (!writeAtomic(state, next.text)) return failed(RESTORE);
     } catch {
       return failed(RESTORE);
     }
+    if (host2.quality && next.stalled) {
+      warning = qualityPlan === void 0 ? QUALITY_CLAIM_WARNING : appendQualityClaims(qualityPlan, next.selected, labels2, when);
+    }
   } finally {
     held4.release();
   }
+  if (warning !== void 0) lines.unshift("note: " + warning);
   return handled(0, lines);
 }
 var init_claim = __esm({
@@ -25035,6 +26328,7 @@ var init_claim = __esm({
     init_evaluation();
     init_snapshot2();
     init_state();
+    init_tick_quality();
   }
 });
 
@@ -25047,10 +26341,10 @@ function snapshotInput(file2) {
     return { fault: "repair invalid conversation snapshot; provide a threads array" };
   const listing = isMap3(data) ? own2(data, "listing") : void 0;
   const text10 = (key) => {
-    const value4 = isMap3(listing) ? own2(listing, key) : void 0;
-    if (value4 !== void 0 && value4 !== null && typeof value4 !== "string")
+    const value3 = isMap3(listing) ? own2(listing, key) : void 0;
+    if (value3 !== void 0 && value3 !== null && typeof value3 !== "string")
       deferNow("listing field needs Python");
-    return typeof value4 === "string" ? value4 : void 0;
+    return typeof value3 === "string" ? value3 : void 0;
   };
   const harness = text10("harness");
   const covers = text10("coverage");
@@ -25088,7 +26382,7 @@ var init_input = __esm({
 });
 
 // src/commands/board/tick-host.ts
-import { dirname as dirname47, resolve as resolve49 } from "node:path";
+import { dirname as dirname49, resolve as resolve50 } from "node:path";
 function tickHost(env, parsed4) {
   const vars = env.env ?? process.env;
   utf8Io(vars);
@@ -25096,7 +26390,7 @@ function tickHost(env, parsed4) {
     Object.fromEntries(Object.entries(vars).filter(([name2]) => !LAUNCHER2.has(name2))),
     parsed4
   );
-  const path = resolve49(env.cwd, env.assetsPath);
+  const path = resolve50(env.cwd, env.assetsPath);
   const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: vars };
   const assets2 = absent3(path) ? void 0 : openAssets(input);
   const pref = (key) => assets2 === void 0 ? void 0 : preference(assets2.raw, key);
@@ -25112,7 +26406,7 @@ function tickHost(env, parsed4) {
     deferNow("repository policy overrides tick options");
   return {
     assets: assets2,
-    dir: dirname47(path),
+    dir: dirname49(path),
     quality: pref("ledger.usage_enabled") === true,
     flagFast: pref("usage.flag_unapproved_fast") !== false
   };
@@ -25142,6 +26436,7 @@ var init_tick_host = __esm({
       "AO_BIN_PATH",
       "AO_OFFLINE",
       "AO_NO_DAEMON",
+      "AO_LEDGER_CACHE",
       "AO_BUILD_ENGINE_VERSION",
       "AO_BUILD_SOURCE_TREE"
     ]);
@@ -25151,14 +26446,14 @@ var init_tick_host = __esm({
 });
 
 // src/commands/board/tick.ts
-import { resolve as resolve50 } from "node:path";
+import { resolve as resolve51 } from "node:path";
 function batch2(env, parsed4, harness, host2) {
   const pdir = plansDir(env, pathFlag(parsed4, "--plans-dir"));
   const snapshot = pathFlag(parsed4, "--snapshot");
   if (harness === "codex" || harness === void 0 && snapshot === void 0)
     return deferNow("input adapter needs Python");
   const files = (harness === void 0 ? [snapshot ?? ""] : parsed4.positionals).map(
-    (file2) => resolve50(env.cwd, pathArg(file2))
+    (file2) => resolve51(env.cwd, pathArg(file2))
   );
   const input = harness === void 0 ? snapshotInput(files[0] ?? "") : listingInput(files);
   if ("fault" in input) return failed(input.fault);
@@ -25168,7 +26463,7 @@ function batch2(env, parsed4, harness, host2) {
   return claim2(env, parsed4, pdir, names3, input, host2);
 }
 function single(env, file2) {
-  const path = resolve50(env.cwd, pathArg(file2));
+  const path = resolve51(env.cwd, pathArg(file2));
   const plan = path.endsWith(SNAPSHOT_SUFFIX) ? path.slice(0, -SNAPSHOT_SUFFIX.length) : path;
   if (!absent3(path) || !absent3(plan + ".md")) return deferNow("snapshot or plan present");
   return failed("restore access to valid tick and thread state files");
@@ -25192,11 +26487,11 @@ function refusal3(parsed4, ask) {
 }
 function runTickCommand(argv, env) {
   const parsed4 = parseArgs3(argv, VALUED3, SWITCHES2, PATHS4);
-  const batched = parsed4.flags.has("--from") || parsed4.flags.has("--snapshot");
-  const host2 = batched ? tickHost(env, parsed4) : void 0;
-  if (host2 === void 0) requireQuietHost(env);
-  const mine = parsed4.flags.get("--mine");
   const from = parsed4.flags.get("--from");
+  if (from === "codex" && !parsed4.flags.has("--snapshot") && parsed4.positionals.length > 0)
+    return deferNow("input adapter needs Python");
+  const batched = parsed4.flags.has("--from") || parsed4.flags.has("--snapshot");
+  const mine = parsed4.flags.get("--mine");
   if (typeof from === "string" && !HARNESSES.includes(from))
     return deferNow("harness choice needs argparse");
   const ask = {
@@ -25205,14 +26500,23 @@ function runTickCommand(argv, env) {
     snapshot: pathFlag(parsed4, "--snapshot")
   };
   const refused = refusal3(parsed4, ask);
+  const host2 = batched ? tickHost(env, parsed4) : void 0;
+  if (host2 === void 0) requireQuietHost(env);
   if (refused !== void 0) return refused;
-  if (host2 !== void 0) return batch2(env, parsed4, ask.harness, host2);
+  if (host2 !== void 0) {
+    const pendingCache = [];
+    const result = batch2(env, parsed4, ask.harness, { ...host2, pendingCache });
+    if (result.kind === "handled" && result.exitCode === 0)
+      persistReducedWrites(pendingCache, env.env ?? process.env);
+    return result;
+  }
   return single(env, parsed4.positionals[0] ?? "");
 }
 var VALUED3, SWITCHES2, PATHS4, HARNESSES, SNAPSHOT_SUFFIX, refuse2;
 var init_tick = __esm({
   "src/commands/board/tick.ts"() {
     "use strict";
+    init_ledger_cache();
     init_types();
     init_args2();
     init_claim();
@@ -25248,8 +26552,8 @@ var init_entry10 = __esm({
 
 // src/commands-ledger/argv.ts
 function text9(flags, name2) {
-  const value4 = flags.get(name2);
-  return typeof value4 === "string" ? value4 : "";
+  const value3 = flags.get(name2);
+  return typeof value3 === "string" ? value3 : "";
 }
 var printable8, rules, parseFlags2;
 var init_argv4 = __esm({
@@ -25263,19 +26567,19 @@ var init_argv4 = __esm({
       token: (token) => {
         if (!printable8.test(token)) deferNow3("non-ASCII argument");
       },
-      value: (value4) => value4 !== "" && printable8.test(value4)
+      value: (value3) => value3 !== "" && printable8.test(value3)
     };
-    parseFlags2 = (spec2, argv) => parseFlagsWith(rules, spec2, argv);
+    parseFlags2 = (spec3, argv) => parseFlagsWith(rules, spec3, argv);
   }
 });
 
 // src/commands-ledger/sandbox.ts
-import { resolve as resolve51 } from "node:path";
+import { resolve as resolve52 } from "node:path";
 function requireEmptySandbox2(env) {
-  requireNoAssetsOrLedger(resolve51(env.cwd, env.assetsPath));
+  requireNoAssetsOrLedger(resolve52(env.cwd, env.assetsPath));
 }
 function isMissingPath(env, path) {
-  return !path.startsWith("~") && isAbsent(resolve51(env.cwd, path));
+  return !path.startsWith("~") && isAbsent(resolve52(env.cwd, path));
 }
 var climbs;
 var init_sandbox3 = __esm({
@@ -25302,10 +26606,10 @@ function runDigest(argv, env) {
   return guarded3(() => {
     const flags = parseFlags2(DIGEST3, argv);
     const input = text9(flags, "--input");
-    const run2 = text9(flags, "--run-id");
+    const run3 = text9(flags, "--run-id");
     const db = text9(flags, "--state-db");
     const codex2 = text9(flags, "--from") === "codex";
-    if (codex2 ? input === "" || run2 !== "" || db !== "" : run2 === "" || input !== "")
+    if (codex2 ? input === "" || run3 !== "" || db !== "" : run3 === "" || input !== "")
       refuse3(
         "run digest --from codex --input FILE or digest --from t3 --run-id ID [--state-db FILE]"
       );
@@ -25445,24 +26749,24 @@ var init_remotes = __esm({
 });
 
 // src/commands-ledger/checkout.ts
-import { isAbsolute as isAbsolute7, join as join70 } from "node:path";
+import { isAbsolute as isAbsolute8, join as join75 } from "node:path";
 function gitAnswer(env, cwd, args) {
   const caller = env.env ?? deferNow3("the caller's environment is unknown");
   const passed = gitEnv(caller);
   if (Object.keys(caller).some((name2) => name2.startsWith("GIT_") && !(name2 in passed)))
     deferNow3("GIT_* variables need Python");
   for (const name2 of ["GIT_DIR", "GIT_WORK_TREE"])
-    if (caller[name2] !== void 0 && !isAbsolute7(caller[name2]))
+    if (caller[name2] !== void 0 && !isAbsolute8(caller[name2]))
       deferNow3("relative Git selectors need Python");
-  const run2 = runGit(spawnTextExec, args, { cwd, env: caller });
-  return run2.code === 0 ? strip(run2.stdout) : void 0;
+  const run3 = runGit(spawnTextExec, args, { cwd, env: caller });
+  return run3.code === 0 ? strip(run3.stdout) : void 0;
 }
 function repoName2(env) {
   const top = checkoutRoot5(env);
   if (top === void 0)
     return deferNow3("a report appends to the ledger and resolves the checkout");
   const read4 = (file2) => {
-    const body = readIfPresent(join70(top, file2), 1024 * 1024);
+    const body = readIfPresent(join75(top, file2), 1024 * 1024);
     return body === void 0 ? void 0 : Buffer.from(body);
   };
   if (loadPolicy(top, read4).found) deferNow3("the checkout declares an orchestration policy");
@@ -25492,10 +26796,10 @@ var init_checkout = __esm({
 });
 
 // src/commands-ledger/handback-report.ts
-import { resolve as resolve52 } from "node:path";
+import { resolve as resolve53 } from "node:path";
 function readReport2(env, path) {
   if (path === "-" || path.startsWith("~")) deferNow3("report from stdin or home");
-  const text10 = textOf(readBounded2(resolve52(env.cwd, path), REPORT_BYTES), REPORT_BYTES);
+  const text10 = textOf(readBounded2(resolve53(env.cwd, path), REPORT_BYTES), REPORT_BYTES);
   if (text10 === void 0) return deferNow3("report present but not a small UTF-8 file");
   const body = text10.startsWith("\uFEFF") ? text10.slice(1) : text10;
   return body.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
@@ -25530,7 +26834,7 @@ function matches4(urlRepo, expected) {
   return expected === "" || name2 === expected || name2.slice(name2.indexOf("/") + 1) === expected;
 }
 function refuseSidecar(env, sidecar) {
-  if (sidecar.startsWith("~") || !isAbsent(resolve52(env.cwd, sidecar)))
+  if (sidecar.startsWith("~") || !isAbsent(resolve53(env.cwd, sidecar)))
     deferNow3("receipt intake records a ledger row");
   return handled3(1, ["action: supply a readable JSON file with --receipt and rerun handback"]);
 }
@@ -25544,7 +26848,7 @@ function delivered2(env, request2, text10) {
   const urls = kept2.flatMap((match) => match.url === void 0 ? [] : [match.url]);
   const shas = kept2.flatMap((match) => match.sha === void 0 ? [] : [match.sha]);
   const final = found2.finals.findLast(([repo4]) => matches4(repo4, expected))?.[1];
-  if (![...urls, final ?? ""].every((value4) => ascii3.test(value4))) deferNow3("non-ASCII delivery");
+  if (![...urls, final ?? ""].every((value3) => ascii3.test(value3))) deferNow3("non-ASCII delivery");
   return { urls, shas, final };
 }
 function nextAction(request2, status5, detected, line3) {
@@ -25600,12 +26904,12 @@ var init_handback_report = __esm({
     finalLine = pythonRegex(String.raw`^PR ${PR}, head ${SHA3}(?:,.*)?\Z`, "i");
     ascii3 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
     runId2 = pythonRegex(String.raw`^[A-Za-z0-9._-]{1,64}\Z`);
-    list3 = (values) => `[${[...new Set(values)].map((value4) => JSON.stringify(value4)).join(", ")}]`;
+    list3 = (values) => `[${[...new Set(values)].map((value3) => JSON.stringify(value3)).join(", ")}]`;
   }
 });
 
 // src/commands/ledger/history-assets.ts
-import { dirname as dirname48, join as join71 } from "node:path";
+import { dirname as dirname50, join as join76 } from "node:path";
 function followupsOf(assets2) {
   const list5 = assets2.get("followups") ?? [];
   if (!Array.isArray(list5)) return deferNow3("followups need Python");
@@ -25632,7 +26936,7 @@ function historyAssets(cwd, given2, env, guard2 = () => {
   if (Object.keys(env).some((name2) => name2.startsWith("GIT_") && !(name2 in passed)))
     deferNow3("GIT_* variables need Python");
   const root = checkoutRoot2(cwd, env);
-  for (const file2 of [".agents/orchestration.md", "AGENTS.md"]) guard2(join71(root, file2));
+  for (const file2 of [".agents/orchestration.md", "AGENTS.md"]) guard2(join76(root, file2));
   const { errors } = readPolicy(root, () => [], true);
   if (errors.some((error) => error.startsWith("cannot read ")))
     deferNow3("repository policy is unreadable");
@@ -25644,7 +26948,7 @@ function historyAssets(cwd, given2, env, guard2 = () => {
     requireStandardTiers(host2);
   };
   return {
-    folder: dirname48(path),
+    folder: dirname50(path),
     followups: followupsOf(assets2),
     repoKey: view2 === void 0 ? repoKey : (name2) => view2.repoKey(name2),
     checkTiers,
@@ -25667,18 +26971,18 @@ var init_history_assets = __esm({
 });
 
 // src/commands/ledger/history-views.ts
-function truthy5(value4) {
-  if (value4 === void 0 || value4 === null || value4 === false || value4 === 0 || value4 === "")
+function truthy5(value3) {
+  if (value3 === void 0 || value3 === null || value3 === false || value3 === 0 || value3 === "")
     return false;
-  if (typeof value4 !== "object") return true;
-  return "\0float" in value4 ? deferNow3("float needs Python") : Object.keys(value4).length > 0;
+  if (typeof value3 !== "object") return true;
+  return "\0float" in value3 ? deferNow3("float needs Python") : Object.keys(value3).length > 0;
 }
-function observed(value4) {
-  if (typeof value4 !== "string" || strip(value4) === "") return void 0;
-  if (!PRINTABLE9.test(value4)) return deferNow3("effective text needs Python");
-  const text10 = strip(value4);
+function observed(value3) {
+  if (typeof value3 !== "string" || strip(value3) === "") return void 0;
+  if (!PRINTABLE10.test(value3)) return deferNow3("effective text needs Python");
+  const text10 = strip(value3);
   const at2 = text10.lastIndexOf("@");
-  if (at2 < 0 || value4.includes(";")) return void 0;
+  if (at2 < 0 || value3.includes(";")) return void 0;
   const pair = strip(text10.slice(0, at2));
   const colon = pair.indexOf(":");
   if (colon < 0) return void 0;
@@ -25715,13 +27019,13 @@ function selectionMarks(select) {
     marks.push(`surface ${conversation2 ? "conversation" : "subagent"} (${rule})`);
   return marks;
 }
-function historyLine(ref, role, run2, pending2, hasReviewer) {
-  const { select, complete } = run2;
+function historyLine(ref, role, run3, pending2, hasReviewer) {
+  const { select, complete } = run3;
   const findings = complete?.findings;
   const unlogged = role === "implementer" && !hasReviewer && Number.isInteger(findings) && Number(findings) > 0;
   const parts = [
     modelLabel(select ?? complete, role),
-    `reviewer ${run2.reviewer ?? (unlogged ? "unlogged" : "none")}`,
+    `reviewer ${run3.reviewer ?? (unlogged ? "unlogged" : "none")}`,
     outcomeOf(complete),
     ...selectionMarks(select)
   ];
@@ -25730,25 +27034,25 @@ function historyLine(ref, role, run2, pending2, hasReviewer) {
   if (truthy5(select?.mismatch) || truthy5(complete?.mismatch)) parts.push("effective differs");
   return `${ref}: ${parts.join("; ")}`;
 }
-function applyRow(run2, row, chars, keep2) {
+function applyRow(run3, row, chars, keep2) {
   const { event } = row;
-  const [select, complete] = run2.held;
+  const [select, complete] = run3.held;
   if (event === "select") {
-    keep2(chars - select - complete - (run2.reviewer?.length ?? 0));
-    run2.held = [chars, 0];
-    run2.complete = void 0;
-    run2.reviewer = void 0;
-    run2.select = row;
+    keep2(chars - select - complete - (run3.reviewer?.length ?? 0));
+    run3.held = [chars, 0];
+    run3.complete = void 0;
+    run3.reviewer = void 0;
+    run3.select = row;
   }
   if (event === "complete") {
-    keep2(chars - run2.held[1]);
-    run2.held[1] = chars;
-    run2.complete = row;
+    keep2(chars - run3.held[1]);
+    run3.held[1] = chars;
+    run3.complete = row;
   }
   if (truthy5(row.reviewer)) {
     const reviewer = str5(row.reviewer, "");
-    keep2(reviewer.length - (run2.reviewer?.length ?? 0));
-    run2.reviewer = reviewer;
+    keep2(reviewer.length - (run3.reviewer?.length ?? 0));
+    run3.reviewer = reviewer;
   }
 }
 function fastTier({ service_tier: tier2, tier_thread: thread }) {
@@ -25773,17 +27077,17 @@ function readRefs(folder, want, only) {
     }
     const ref = cleanRef(row.ref) ?? "item";
     if (want !== "" && ref !== want) continue;
-    const role = typeof row.role === "string" && ROLES6.includes(row.role) ? row.role : "implementer";
+    const role = typeof row.role === "string" && ROLES7.includes(row.role) ? row.role : "implementer";
     const key = `${ref}
 ${role}`;
-    let run2 = found2.runs.get(key)?.[2];
-    if (run2 === void 0) {
+    let run3 = found2.runs.get(key)?.[2];
+    if (run3 === void 0) {
       keep2(key.length);
-      run2 = { pos, held: [0, 0] };
-      found2.runs.set(key, [ref, role, run2]);
+      run3 = { pos, held: [0, 0] };
+      found2.runs.set(key, [ref, role, run3]);
     }
-    run2.pos = pos;
-    applyRow(run2, row, chars, keep2);
+    run3.pos = pos;
+    applyRow(run3, row, chars, keep2);
   }
   return found2;
 }
@@ -25809,10 +27113,10 @@ function listHistory(assets2, query2) {
     pending2.set(ref, [...pending2.get(ref) ?? [], kind]);
   const keys2 = listedRuns(runs, role, last);
   const shown7 = /* @__PURE__ */ new Set();
-  const lines = keys2.map(([ref, part, run2]) => {
+  const lines = keys2.map(([ref, part, run3]) => {
     const own3 = shown7.has(ref) ? [] : pending2.get(ref) ?? [];
     shown7.add(ref);
-    return historyLine(ref, part, run2, own3, runs.has(`${ref}
+    return historyLine(ref, part, run3, own3, runs.has(`${ref}
 reviewer`));
   });
   const logged = new Set([...runs.values()].map((key) => key[0]));
@@ -25836,7 +27140,7 @@ reviewer`));
   if (!out.every((line3) => line3.isWellFormed())) deferNow3("lone surrogate");
   return { code: 0, lines: out };
 }
-var EFFORTS6, NON_ATTEMPTS, RUN_ID, PRINTABLE9, SPACE2, ROLES6, CONVERSATION_RULES, str5, names2;
+var EFFORTS6, NON_ATTEMPTS, RUN_ID, PRINTABLE10, SPACE2, ROLES7, CONVERSATION_RULES, str5, names2;
 var init_history_views = __esm({
   "src/commands/ledger/history-views.ts"() {
     "use strict";
@@ -25848,20 +27152,20 @@ var init_history_views = __esm({
     EFFORTS6 = "none low medium high xhigh max ultra unknown".split(" ");
     NON_ATTEMPTS = "gate usage quota-sample runtime-evidence capacity identity-correction stalled-tick board-nudge escalate friction retro retro-upstream dispatch select-receipt select-floor dispatch-check dispatch-exempt dispatch-hold instance-hold filing review-round review-cap merge-review-chain self-review report implementation revert".split(" ");
     RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,200}\Z`);
-    PRINTABLE9 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+    PRINTABLE10 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
     SPACE2 = pythonRegex(String.raw`\s`);
-    ROLES6 = ["implementer", "reviewer", "orchestrator", "unknown"];
+    ROLES7 = ["implementer", "reviewer", "orchestrator", "unknown"];
     CONVERSATION_RULES = ["owner-steers", "other-repo", "stacked", "phases", "children", "hours"];
-    str5 = (value4, fallback) => {
-      if (value4 === void 0) return fallback;
-      return typeof value4 === "string" ? value4 : deferNow3("value needs Python's str()");
+    str5 = (value3, fallback) => {
+      if (value3 === void 0) return fallback;
+      return typeof value3 === "string" ? value3 : deferNow3("value needs Python's str()");
     };
     names2 = (row, want, only) => (only === "" || row.role === only) && typeof row.ref === "string" && cleanRef(row.ref) === want;
   }
 });
 
 // src/commands-ledger/history-context-evidence.ts
-import { join as join72 } from "node:path";
+import { join as join77 } from "node:path";
 function hasInRange(list5, lo, hi) {
   if (list5 === void 0) return false;
   let [l, r] = [0, list5.length];
@@ -25876,7 +27180,7 @@ function projectUsage(row, ref, aliases2) {
   const [usage3, rawQ] = [obj(row.usage), obj(row.quality)];
   const ctx = obj(usage3.context_input_tokens);
   const t = typeof row.service_tier === "string" ? strip(row.service_tier).toLowerCase() : "";
-  const fast = t !== "" && !STANDARD2.has(t) && typeof row.tier_thread === "string" && RUN_ID2.test(row.tier_thread);
+  const fast = t !== "" && !STANDARD3.has(t) && typeof row.tier_thread === "string" && RUN_ID2.test(row.tier_thread);
   return {
     model: row.model,
     window: metric(obj(usage3.context_window).value),
@@ -25895,8 +27199,8 @@ function qualityEvent(event, row, ref, aliases2) {
   if (group3 === void 0 || stamp4 === void 0) return void 0;
   let matches5 = 0;
   for (const rule of group3[1].split(" ")) {
-    const [field4 = "", value4 = "", bit = "0"] = rule.split(":");
-    if (row[field4] === value4) matches5 |= Number(bit);
+    const [field4 = "", value3 = "", bit = "0"] = rule.split(":");
+    if (row[field4] === value3) matches5 |= Number(bit);
   }
   return [stamp4, idOf2(row.thread_key), canonRepo(idOf2(row.repo), aliases2), ref, group3[0], matches5];
 }
@@ -25931,7 +27235,7 @@ function readEvidence(folder, assets2, wanted3) {
 }
 function requireModelled(folder, checkTiers, { rows, events }) {
   if (events.length > 0) {
-    const plans = plansEntries(join72(folder, "plans"));
+    const plans = plansEntries(join77(folder, "plans"));
     if (plans !== void 0 && events.some((e) => e[1] === null && e[3] !== null && e[2] !== null))
       deferNow3("plan owners need Python");
   }
@@ -25990,7 +27294,7 @@ function derivedQuality({ rows, events, refRepos }, now) {
   }
   return { masks, starts: starts2, inRange, unlinked };
 }
-var SIGNAL_NAMES, SIGNAL_KEYS, WINDOW_SECONDS, RUN_ID2, STANDARD2, SELECTORS, idOf2, obj, metric, seconds2, canonRepo, push, scopeKey;
+var SIGNAL_NAMES, SIGNAL_KEYS, WINDOW_SECONDS, RUN_ID2, STANDARD3, SELECTORS, idOf2, obj, metric, seconds2, canonRepo, push, scopeKey;
 var init_history_context_evidence = __esm({
   "src/commands-ledger/history-context-evidence.ts"() {
     "use strict";
@@ -26007,7 +27311,7 @@ var init_history_context_evidence = __esm({
     SIGNAL_KEYS = ["rework", "stall", "missed_notice"];
     WINDOW_SECONDS = 30 * 60;
     RUN_ID2 = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,200}\Z`);
-    STANDARD2 = /* @__PURE__ */ new Set(["default", "standard", "auto"]);
+    STANDARD3 = /* @__PURE__ */ new Set(["default", "standard", "auto"]);
     SELECTORS = {
       "review-round": [1, "result:findings:1 result:regression:1 result:design-gap:1"],
       escalate: [1, "cause:rework:1 cause:findings:1"],
@@ -26040,11 +27344,11 @@ var init_history_context_evidence = __esm({
 });
 
 // src/commands-ledger/history-context.ts
-import { readFileSync as readFileSync40, statSync as statSync31 } from "node:fs";
-import { dirname as dirname49, resolve as resolve53 } from "node:path";
-function general(value4) {
-  if (value4 === 0) return "0";
-  const [mantissa = "", power = ""] = value4.toExponential(20).split("e");
+import { readFileSync as readFileSync43, statSync as statSync33 } from "node:fs";
+import { dirname as dirname51, resolve as resolve54 } from "node:path";
+function general(value3) {
+  if (value3 === 0) return "0";
+  const [mantissa = "", power = ""] = value3.toExponential(20).split("e");
   const digits6 = mantissa.replace(".", "");
   const rest = digits6.slice(6);
   let head = Number(digits6.slice(0, 6));
@@ -26061,13 +27365,13 @@ function general(value4) {
 }
 function modelLookup(env) {
   let resolveModel2;
-  const local2 = resolve53(dirname49(resolve53(env.cwd, env.assetsPath)), "catalog.local.yaml");
+  const local2 = resolve54(dirname51(resolve54(env.cwd, env.assetsPath)), "catalog.local.yaml");
   return (model) => {
     if (resolveModel2 === void 0) {
-      const info = statSync31(local2, { throwIfNoEntry: false });
+      const info = statSync33(local2, { throwIfNoEntry: false });
       if (info !== void 0 && (!info.isFile() || info.size > MAX_LOCAL))
         deferNow3("local catalog is not a plain file");
-      if (info !== void 0 && ODD_WINDOW.test(strictUtf8.decode(readFileSync40(local2))))
+      if (info !== void 0 && ODD_WINDOW.test(strictUtf8.decode(readFileSync43(local2))))
         deferNow3("this context_window form needs Python");
       resolveModel2 = resolver(
         openCatalog({ cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? {} })
@@ -26274,13 +27578,13 @@ function gateStats(rows, filter) {
   }
   return stats;
 }
-function general2(value4) {
-  if (value4 === 0) return "0";
-  if (TIE.test(value4.toExponential(20))) deferNow3("tie in a rounded number");
-  const [mantissa = "", power = "0"] = value4.toExponential(5).split("e");
+function general2(value3) {
+  if (value3 === 0) return "0";
+  if (TIE.test(value3.toExponential(20))) deferNow3("tie in a rounded number");
+  const [mantissa = "", power = "0"] = value3.toExponential(5).split("e");
   const exponent = Number(power);
   const trim = (text10) => text10.includes(".") ? text10.replace(TRAILING, "") : text10;
-  if (exponent >= -4 && exponent < 6) return trim(value4.toFixed(5 - exponent));
+  if (exponent >= -4 && exponent < 6) return trim(value3.toFixed(5 - exponent));
   const power10 = `${exponent < 0 ? "-" : "+"}${String(Math.abs(exponent)).padStart(2, "0")}`;
   return `${trim(mantissa)}e${power10}`;
 }
@@ -26352,13 +27656,13 @@ var init_history_gates = __esm({
 });
 
 // src/commands-ledger/history.ts
-import { dirname as dirname50, join as join73, resolve as resolve54 } from "node:path";
+import { dirname as dirname52, join as join78, resolve as resolve55 } from "node:path";
 function modelView(flags, env) {
   requireEmptySandbox2(env);
   if (climbs(env.assetsPath)) deferNow3("assets path needs Python");
   const stamp4 = flags.has("--now") ? new Date(flagStamp(text9(flags, "--now"))) : void 0;
   if (stamp4 !== void 0 && stamp4.getUTCFullYear() >= 9999) deferNow3("year out of range");
-  const local2 = join73(dirname50(resolve54(env.cwd, env.assetsPath)), "catalog.local.yaml");
+  const local2 = join78(dirname52(resolve55(env.cwd, env.assetsPath)), "catalog.local.yaml");
   if (!isAbsent(local2)) deferNow3("a local catalog needs Python");
   if (BESIDE_MODELS.some((name2) => flags.has(name2))) deferNow3("this models view needs Python");
   const role = text9(flags, "--role");
@@ -26377,7 +27681,7 @@ function sourceOf(env) {
   if (env.env !== void 0)
     return historyAssets(env.cwd, env.assetsPath, env.env, void 0, true);
   requireEmptySandbox2(env);
-  const folder = dirname50(resolve54(env.cwd, env.assetsPath));
+  const folder = dirname52(resolve55(env.cwd, env.assetsPath));
   return {
     folder,
     assets: /* @__PURE__ */ new Map(),
@@ -26460,7 +27764,7 @@ var init_history2 = __esm({
 });
 
 // src/commands-ledger/handback.ts
-import { resolve as resolve55 } from "node:path";
+import { resolve as resolve56 } from "node:path";
 function rerun(flags, designBlock = true) {
   const parts = [
     "orch.py",
@@ -26501,7 +27805,7 @@ function runHandback(argv, env) {
     }
     if (!unquoted2.test(report6)) deferNow3("report path needs quoting");
     if (flags.has("--receipt")) requireEmptySandbox2(env);
-    else if (env.assetsPath.startsWith("~") || !isAbsent(resolve55(env.cwd, env.assetsPath)))
+    else if (env.assetsPath.startsWith("~") || !isAbsent(resolve56(env.cwd, env.assetsPath)))
       deferNow3("assets present or unreadable");
     return handbackReport(env, {
       ref,
@@ -26660,7 +27964,7 @@ function auditLines(folder, now, full) {
   if (!lines.every((line3) => line3.isWellFormed())) deferNow3("lone surrogate");
   return lines;
 }
-var REPO_OPTIONAL, ROLES7, DAILY, PLAIN_REPO, SUSPICIOUS3, suspicious, roleOf, capped7, dayOf, clockOf, auditTime;
+var REPO_OPTIONAL, ROLES8, DAILY, PLAIN_REPO, SUSPICIOUS3, suspicious, roleOf, capped7, dayOf, clockOf, auditTime;
 var init_audit = __esm({
   "src/commands/ledger/audit.ts"() {
     "use strict";
@@ -26674,12 +27978,12 @@ var init_audit = __esm({
     REPO_OPTIONAL = "gate usage quota-sample runtime-evidence capacity identity-correction stalled-tick board-nudge".split(
       " "
     );
-    ROLES7 = ["implementer", "reviewer", "orchestrator", "unknown"];
+    ROLES8 = ["implementer", "reviewer", "orchestrator", "unknown"];
     DAILY = { ratio: 0.5, baseline: 20 };
     PLAIN_REPO = pythonRegex(String.raw`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,49}\Z`);
     SUSPICIOUS3 = pythonRegex(String.raw`^t3-[a-f0-9]{6,}\Z|^wt(?:-|\Z)|-[a-f0-9]{8,}\Z`, "i");
     suspicious = (repo4) => repo4 === void 0 || repo4 === "unknown" || SUSPICIOUS3.test(repo4);
-    roleOf = ({ role }) => typeof role === "string" && ROLES7.includes(role) ? role : "implementer";
+    roleOf = ({ role }) => typeof role === "string" && ROLES8.includes(role) ? role : "implementer";
     capped7 = (items2, limit2, full) => full || items2.length <= limit2 ? [...items2] : [...items2.slice(0, limit2), `… ${items2.length - limit2} more (rerun with --full)`];
     dayOf = (at2) => Date.UTC(at2.getFullYear(), at2.getMonth(), at2.getDate());
     clockOf = (at2) => ((at2.getHours() * 60 + at2.getMinutes()) * 60 + at2.getSeconds()) * 1e3 + at2.getMilliseconds();
@@ -26688,8 +27992,8 @@ var init_audit = __esm({
 });
 
 // src/commands/ledger/lock-probe.ts
-import { lstatSync as lstatSync41, readdirSync as readdirSync16, statSync as statSync32 } from "node:fs";
-import { join as join74 } from "node:path";
+import { lstatSync as lstatSync41, readdirSync as readdirSync16, statSync as statSync34 } from "node:fs";
+import { join as join79 } from "node:path";
 function requirePlainLock(path) {
   const info = lstatSync41(path);
   if (!info.isFile() || (info.mode & 447) !== 384 || info.nlink !== 1 || info.uid !== process.getuid?.() || ["-journal", "-wal", "-shm"].some((suffix2) => !isAbsent(path + suffix2)))
@@ -26698,12 +28002,12 @@ function requirePlainLock(path) {
 function databaseGuard(folder) {
   const databases = new Set(
     readdirSync16(folder).filter((name2) => name2.includes(".sqlite")).flatMap((name2) => {
-      const info = statSync32(join74(folder, name2), { throwIfNoEntry: false });
+      const info = statSync34(join79(folder, name2), { throwIfNoEntry: false });
       return info === void 0 ? [] : [inode(info)];
     })
   );
   return (file2) => {
-    const info = statSync32(file2, { throwIfNoEntry: false });
+    const info = statSync34(file2, { throwIfNoEntry: false });
     if (info !== void 0 && databases.has(inode(info))) deferNow3("file is a ledger database");
   };
 }
@@ -26754,17 +28058,17 @@ if (intact) console.log("intact");
 });
 
 // src/commands-ledger/ledger-check.ts
-import { lstatSync as lstatSync42, readdirSync as readdirSync17, realpathSync as realpathSync32 } from "node:fs";
-import { dirname as dirname51, join as join75, resolve as resolve56 } from "node:path";
+import { lstatSync as lstatSync42, readdirSync as readdirSync17, realpathSync as realpathSync34 } from "node:fs";
+import { dirname as dirname53, join as join80, resolve as resolve57 } from "node:path";
 function auditedFolder(env, vars, lock) {
   requirePlainLock(lock);
-  const folder = dirname51(lock);
+  const folder = dirname53(lock);
   const guard2 = databaseGuard(folder);
   const { assets: assets2, rotateAt: rotateAt2 } = historyAssets(env.cwd, env.assetsPath, vars, guard2);
   requireDailyDefaults(assets2);
-  const real = join75(realpathSync32(folder), "ledger.jsonl");
+  const real = join80(realpathSync34(folder), "ledger.jsonl");
   if (hasOddArchive(real)) deferNow3("segment name needs Python");
-  const plans = join75(folder, "plans");
+  const plans = join80(folder, "plans");
   if (!isAbsent(plans) && readdirSync17(plans).some((name2) => name2.endsWith(".threads.json")))
     deferNow3("thread snapshots need Python");
   if (rotateAt2 > 0 && !isAbsent(real)) {
@@ -26778,7 +28082,7 @@ function runLedgerCheck(argv, env) {
   return guarded3(() => {
     const flags = parseFlags2(LEDGER_CHECK, argv);
     const now = auditTime(text9(flags, "--now"));
-    const lock = join75(dirname51(resolve56(env.cwd, env.assetsPath)), `ledger.jsonl${LEDGER_LOCK}`);
+    const lock = join80(dirname53(resolve57(env.cwd, env.assetsPath)), `ledger.jsonl${LEDGER_LOCK}`);
     if (env.env === void 0 || isAbsent(lock)) {
       requireEmptySandbox2(env);
       return handled3(0, ["ok: no ledger gaps found"]);
@@ -26863,8 +28167,8 @@ var init_log = __esm({
 });
 
 // src/commands-ledger/report.ts
-import { closeSync as closeSync32, constants as constants32, fstatSync as fstatSync27, openSync as openSync32, readdirSync as readdirSync18 } from "node:fs";
-import { basename as basename13, dirname as dirname52, join as join76, resolve as resolve57 } from "node:path";
+import { closeSync as closeSync36, constants as constants36, fstatSync as fstatSync29, openSync as openSync34, readdirSync as readdirSync18 } from "node:fs";
+import { basename as basename16, dirname as dirname54, join as join81, resolve as resolve58 } from "node:path";
 function recorded(ledger2, repo4, event) {
   const body = readIfPresent(ledger2, 2 * 1024 * 1024) ?? "";
   const rows = body.split("\n").filter((line3, at2, all) => line3 !== "" || at2 < all.length - 1);
@@ -26878,29 +28182,29 @@ function recorded(ledger2, repo4, event) {
   return found2.includes(true);
 }
 function requireReportsLock(ledger2) {
-  const { O_RDWR: O_RDWR2, O_APPEND: O_APPEND4, O_NOFOLLOW: O_NOFOLLOW5, O_NONBLOCK: O_NONBLOCK6 } = constants32;
+  const { O_RDWR: O_RDWR2, O_APPEND: O_APPEND4, O_NOFOLLOW: O_NOFOLLOW6, O_NONBLOCK: O_NONBLOCK7 } = constants36;
   let fd = -1;
   let plain6 = false;
   try {
-    fd = openSync32(`${ledger2}.reports.lock`, O_RDWR2 | O_APPEND4 | O_NOFOLLOW5 | O_NONBLOCK6);
-    plain6 = fstatSync27(fd).isFile();
+    fd = openSync34(`${ledger2}.reports.lock`, O_RDWR2 | O_APPEND4 | O_NOFOLLOW6 | O_NONBLOCK7);
+    plain6 = fstatSync29(fd).isFile();
   } catch {
   }
-  if (fd >= 0) closeSync32(fd);
+  if (fd >= 0) closeSync36(fd);
   if (!plain6) deferNow3("the report lock needs Python");
 }
 function runReport(argv, env) {
   return guarded3(() => {
     const flags = parseFlags2(REPORT, argv);
-    const assets2 = resolve57(env.cwd, env.assetsPath);
+    const assets2 = resolve58(env.cwd, env.assetsPath);
     if (env.assetsPath.startsWith("~") || climbs(env.assetsPath) || !isAbsent(assets2))
       deferNow3("assets present or unreadable");
     const event = text9(flags, "--event");
     if (!safeRef(event)) deferNow3("event id needs Python");
     const repo4 = repoName2(env);
-    const real = ledgerPath(join76(dirname52(assets2), "ledger.jsonl"));
-    const segments = [".archive", ".rollup"].map((suffix2) => basename13(real) + suffix2);
-    if (readdirSync18(dirname52(real)).some((name2) => segments.some((start) => name2.startsWith(start))))
+    const real = ledgerPath(join81(dirname54(assets2), "ledger.jsonl"));
+    const segments = [".archive", ".rollup"].map((suffix2) => basename16(real) + suffix2);
+    if (readdirSync18(dirname54(real)).some((name2) => segments.some((start) => name2.startsWith(start))))
       deferNow3("rotated ledger");
     if (!recorded(real, repo4, event))
       deferNow3("a report appends to the ledger and only Python holds its report lock");
@@ -26956,8 +28260,8 @@ var init_entry11 = __esm({
 });
 
 // src/commands/ledger/common.ts
-import { randomUUID as randomUUID6 } from "node:crypto";
-import { dirname as dirname53, join as join77 } from "node:path";
+import { randomUUID as randomUUID7 } from "node:crypto";
+import { dirname as dirname55, join as join82 } from "node:path";
 function stampOf3(flags, env) {
   const given2 = text9(flags, "--now");
   if (given2 !== "" && (env.env[ASSETS_ENV] ?? "") === "")
@@ -26967,7 +28271,7 @@ function stampOf3(flags, env) {
   return localStamp(env.now?.() ?? /* @__PURE__ */ new Date());
 }
 function ledgerBeside(assets2, _plain) {
-  return ledgerAt(assets2, join77(dirname53(assets2.path), "ledger.jsonl"));
+  return ledgerAt(assets2, join82(dirname55(assets2.path), "ledger.jsonl"));
 }
 function ledgerAt(assets2, ledger2) {
   const real = ledgerPath(ledger2, true);
@@ -26977,10 +28281,10 @@ function ledgerAt(assets2, ledger2) {
   check3();
   return { ledger: ledger2, real, rotateAt: assets2.rotateAt, check: check3 };
 }
-function write3(target3, line3, env) {
+function writeWithHost(target3, makeLine, env) {
   try {
-    const { real, check: check3, rotateAt: rotateAt2 } = target3;
-    appendLine(real, line3, env.durable !== false, check3, void 0, rotateAt2);
+    const line3 = hostLine(env.env, makeLine);
+    appendLine(target3.real, line3, env.durable !== false, target3.check, void 0, target3.rotateAt);
   } catch (error) {
     if (!(error instanceof AppendFailed)) throw error;
     const action5 = `action: inspect ${target3.ledger} before any rerun`;
@@ -26989,14 +28293,10 @@ ${action5}
 `));
   }
 }
-function sealed(env) {
-  const host2 = hostId(env.env);
+function sealParts(env) {
+  prepareHostId(env.env);
   if (!VERSION6.test(env.skillVersion)) deferNow3("skill version needs Python");
-  return {
-    host_id: host2,
-    idempotency_key: randomUUID6().replaceAll("-", ""),
-    skill_version: env.skillVersion
-  };
+  return { key: randomUUID7().replaceAll("-", ""), version: env.skillVersion };
 }
 var VERSION6;
 var init_common = __esm({
@@ -27025,11 +28325,11 @@ function closedIssues(argv) {
     }
     if (["--event", "--repo", "--phase", "--now", "--claim"].includes(rest.at(-1) ?? ""))
       deferNow3("flag value needs argparse");
-    const value4 = inline2 ? token.slice("--closed-issue=".length) : argv[++at2];
-    if (value4 === void 0 || value4 === "" || value4.startsWith("-"))
+    const value3 = inline2 ? token.slice("--closed-issue=".length) : argv[++at2];
+    if (value3 === void 0 || value3 === "" || value3.startsWith("-"))
       deferNow3("flag value needs argparse");
-    if (!PRINTABLE10.test(value4)) deferNow3("non-ASCII argument");
-    closed.add(cleanRef(value4) ?? "item");
+    if (!PRINTABLE11.test(value3)) deferNow3("non-ASCII argument");
+    closed.add(cleanRef(value3) ?? "item");
   }
   return { rest, closed };
 }
@@ -27046,7 +28346,7 @@ function retroArgs(argv) {
   if (repo4.trim() === "") deferNow3("a blank repository name");
   return { flags, repo: repo4, ifDue, claim: claim3, closed };
 }
-var RETRO, PRINTABLE10;
+var RETRO, PRINTABLE11;
 var init_start_args = __esm({
   "src/commands/retro/start-args.ts"() {
     "use strict";
@@ -27066,12 +28366,12 @@ var init_start_args = __esm({
       switches: ["--if-due"],
       required: []
     };
-    PRINTABLE10 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+    PRINTABLE11 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
   }
 });
 
 // src/commands/retro/start-config.ts
-import { join as join78 } from "node:path";
+import { join as join83 } from "node:path";
 function retroOptions(policy3) {
   const raw2 = policy3.fields.get("Retro");
   const options = raw2 === void 0 ? void 0 : typed("Retro", raw2)?.[0];
@@ -27079,13 +28379,13 @@ function retroOptions(policy3) {
     if (raw2 !== void 0) deferNow3("an unreadable Retro policy");
     return /* @__PURE__ */ new Map();
   }
-  for (const [name2, value4] of options)
-    if (CHECKS[name2]?.(value4) !== true) deferNow3("an invalid Retro policy value");
+  for (const [name2, value3] of options)
+    if (CHECKS[name2]?.(value3) !== true) deferNow3("an invalid Retro policy value");
   return options;
 }
 function retroPolicy(env, assets2, repo4) {
   const root = toplevel(env) ?? env.cwd;
-  if ([".agents/orchestration.md", "AGENTS.md"].every((file2) => isAbsent(join78(root, file2))))
+  if ([".agents/orchestration.md", "AGENTS.md"].every((file2) => isAbsent(join83(root, file2))))
     return /* @__PURE__ */ new Map();
   const policy3 = openPolicy(root);
   if (!policy3.found || repoOf("", env, assets2.repoKey) !== repo4) return /* @__PURE__ */ new Map();
@@ -27137,24 +28437,24 @@ var init_start_config = __esm({
     SEVERITIES = ["P0", "P1", "P2", "P3"];
     MAX_INT = 2 ** 31 - 1;
     FLOAT_GAP = pythonRegex(String.raw`min_gap_hours["']?\s*:\s*[0-9]+\.`);
-    whole3 = (value4, min) => typeof value4 === "number" && Number.isSafeInteger(value4) && value4 >= min && value4 <= MAX_INT;
-    flag4 = (value4) => typeof value4 === "boolean";
-    ratio3 = (value4) => {
-      const number2 = value4 instanceof PyFloat ? value4.value : value4;
+    whole3 = (value3, min) => typeof value3 === "number" && Number.isSafeInteger(value3) && value3 >= min && value3 <= MAX_INT;
+    flag4 = (value3) => typeof value3 === "boolean";
+    ratio3 = (value3) => {
+      const number2 = value3 instanceof PyFloat ? value3.value : value3;
       return typeof number2 === "number" && number2 >= 0 && number2 <= 1;
     };
-    bypass = (value4) => typeof value4 === "string" && Object.hasOwn(BYPASS, value4);
+    bypass = (value3) => typeof value3 === "string" && Object.hasOwn(BYPASS, value3);
     CHECKS = {
       advise_on_land: flag4,
       advise_on_item_done: flag4,
       gate_manual_clear_ratio: ratio3,
-      gate_min_resolved: (value4) => whole3(value4, 1),
-      max_groups_per_day: (value4) => whole3(value4, 1),
-      min_gap_hours: (value4) => whole3(value4, 0),
+      gate_min_resolved: (value3) => whole3(value3, 1),
+      max_groups_per_day: (value3) => whole3(value3, 1),
+      min_gap_hours: (value3) => whole3(value3, 0),
       bypass_severity: bypass,
-      reservation_hours: (value4) => whole3(value4, 1),
-      hold_dedupe_minutes: (value4) => whole3(value4, 0),
-      cap_exempt_severity: (value4) => ["off", "critical", "high"].includes(value4)
+      reservation_hours: (value3) => whole3(value3, 1),
+      hold_dedupe_minutes: (value3) => whole3(value3, 0),
+      cap_exempt_severity: (value3) => ["off", "critical", "high"].includes(value3)
     };
     retroOptionsAt = (root) => retroOptions(openPolicy(root));
     configOf2 = (env, assets2, repo4) => configWith(assets2, () => retroPolicy(env, assets2, repo4));
@@ -27163,7 +28463,7 @@ var init_start_config = __esm({
 
 // src/commands/review/ledger-read.ts
 import { lstatSync as lstatSync43 } from "node:fs";
-import { basename as basename14 } from "node:path";
+import { basename as basename17 } from "node:path";
 function failure4(options) {
   return (kind, reason) => {
     const raised = kind === "encoding" ? options.validate !== true : kind === "access";
@@ -27189,7 +28489,7 @@ function escaped2(error, fail2) {
     return fail2("access", "the ledger cannot be read");
   throw error;
 }
-function deep2(text10) {
+function deep(text10) {
   let count6 = 0;
   for (const bracket of ["{", "["])
     for (let at2 = text10.indexOf(bracket); at2 >= 0; at2 = text10.indexOf(bracket, at2 + 1))
@@ -27197,15 +28497,15 @@ function deep2(text10) {
   return false;
 }
 function parsed3(text10) {
-  if (text10.length >= BRACKETS2 && deep2(text10)) return void 0;
+  if (text10.length >= BRACKETS2 && deep(text10)) return void 0;
   if (text10.length > 640 && DIGITS4.test(text10)) return void 0;
-  let value4;
+  let value3;
   try {
-    value4 = JSON.parse(text10);
+    value3 = JSON.parse(text10);
   } catch {
     return void 0;
   }
-  return typeof value4 === "object" && value4 !== null && !Array.isArray(value4) ? value4 : void 0;
+  return typeof value3 === "object" && value3 !== null && !Array.isArray(value3) ? value3 : void 0;
 }
 function unique2(line3) {
   try {
@@ -27220,20 +28520,20 @@ function decoded2(line3, options) {
   const quick = parsed3(line3);
   if (quick !== void 0 && !asked(Object.hasOwn(quick, "event") ? quick["event"] : void 0))
     return void 0;
-  let value4;
+  let value3;
   try {
-    value4 = quick === void 0 ? pyJsonLoads(line3) : unique2(line3);
+    value3 = quick === void 0 ? pyJsonLoads(line3) : unique2(line3);
   } catch (error) {
     if (error instanceof JsonDecodeError) return null;
     throw error;
   }
-  if (!isDict(value4)) return null;
-  if (!asked(value4.get("event"))) return void 0;
+  if (!isDict(value3)) return null;
+  if (!asked(value3.get("event"))) return void 0;
   if (quick === void 0) unique2(line3);
-  return value4;
+  return value3;
 }
 function reject2(segment2, number2) {
-  const name2 = Array.from(basename14(segment2));
+  const name2 = Array.from(basename17(segment2));
   const shown7 = name2.length <= 100 ? name2.join("") : `${name2.slice(0, 99).join("")}…`;
   throw new MalformedRowError(
     `repair malformed review ledger row in ${shown7} line ${number2} and rerun land-check`
@@ -27278,12 +28578,12 @@ var init_ledger_read = __esm({
 });
 
 // src/commands/retro/route.ts
-function forgeRepo2(value4) {
-  if (value4 === void 0 || !FORGE.test(value4)) return void 0;
-  const name2 = value4.split("/")[1];
-  return name2 === "." || name2 === ".." ? void 0 : value4.toLowerCase();
+function forgeRepo2(value3) {
+  if (value3 === void 0 || !FORGE.test(value3)) return void 0;
+  const name2 = value3.split("/")[1];
+  return name2 === "." || name2 === ".." ? void 0 : value3.toLowerCase();
 }
-function cleanRef2(ref) {
+function cleanRef3(ref) {
   const joined2 = ref.split(UNSAFE3).join("-");
   return joined2.split(EDGE).join("").slice(0, 64) || "item";
 }
@@ -27299,7 +28599,7 @@ function isLive(marker4, request2, env) {
 function isBound(rows, request2, tracking, number2) {
   if (tracking.slice(tracking.indexOf("/") + 1) !== request2.repo.toLowerCase()) return false;
   const url = `https://github.com/${tracking}/issues/${number2}`;
-  const refs = new Set([url, `${tracking}#${number2}`, `#${number2}`].map(cleanRef2));
+  const refs = new Set([url, `${tracking}#${number2}`, `#${number2}`].map(cleanRef3));
   for (const row of filings(rows, request2.repo).values()) {
     const issue = get(row, "issue");
     if (get(row, "claim") !== request2.claim || truthy2(get(row, "released"))) continue;
@@ -27395,11 +28695,11 @@ function sameClaim2(open2, closing3) {
 function retained(row) {
   return new Set(lineNumbers(row.get("deferred")));
 }
-function lineNumbers(value4) {
-  if (value4 === void 0 || !pyTruthy2(value4)) return [];
-  if (!Array.isArray(value4)) return deferNow3("friction line numbers need Python");
+function lineNumbers(value3) {
+  if (value3 === void 0 || !pyTruthy2(value3)) return [];
+  if (!Array.isArray(value3)) return deferNow3("friction line numbers need Python");
   const lines = [];
-  for (const line3 of value4) {
+  for (const line3 of value3) {
     if (typeof line3 !== "number" || !Number.isSafeInteger(line3))
       return deferNow3("friction line numbers need Python");
     lines.push(line3);
@@ -27449,12 +28749,12 @@ function routedIssues(ledger2, repo4, claim3) {
   }
   return [...found2].sort();
 }
-function timeOf2(value4) {
-  if (value4 === void 0 || value4 === null) return void 0;
-  if (typeof value4 !== "string") return deferNow3("a timestamp that is not text");
-  const match = STAMP5.exec(value4);
-  if (match === null) return DIGIT2.test(value4) ? deferNow3("a timestamp needs Python") : void 0;
-  const stamp4 = flagStamp(match[1] === void 0 ? `${value4}Z` : value4);
+function timeOf2(value3) {
+  if (value3 === void 0 || value3 === null) return void 0;
+  if (typeof value3 !== "string") return deferNow3("a timestamp that is not text");
+  const match = STAMP5.exec(value3);
+  if (match === null) return DIGIT2.test(value3) ? deferNow3("a timestamp needs Python") : void 0;
+  const stamp4 = flagStamp(match[1] === void 0 ? `${value3}Z` : value3);
   return { ms: Date.parse(stamp4), stamp: stamp4 };
 }
 function occupied(filings2, closed, now) {
@@ -27527,7 +28827,7 @@ var init_start_state = __esm({
 });
 
 // src/commands/retro/start.ts
-import { randomUUID as randomUUID7 } from "node:crypto";
+import { randomUUID as randomUUID8 } from "node:crypto";
 function logRetroStart(argv, env) {
   return guarded3(() => {
     const { flags, repo: given2, ifDue, claim: claim3, closed } = retroArgs(argv);
@@ -27539,22 +28839,31 @@ function logRetroStart(argv, env) {
     const ts = stampOf3(flags, { ...env, now: () => clock3 });
     const now = flags.has("--now") ? Date.parse(ts) : clock3.getTime();
     const target3 = ledgerBeside(assets2, false);
-    const seal = sealed(env);
+    const seal = sealParts(env);
     if (claim3 !== void 0)
-      return close2(env, target3, routes2, { ts, event: "retro", repo: repo4, claim: claim3, ...seal });
+      return close2(env, target3, routes2, { ts, event: "retro", repo: repo4, claim: claim3 }, seal);
     const decide5 = () => held3(stateOf(target3.real, repo4, routes2), now, ifDue ? { config, closed } : void 0, repo4);
     decide5();
     return holdingLockDb(`${target3.real}.retro.lock.sqlite`, () => {
       const line3 = decide5();
       if (line3 !== void 0) return handled3(0, [line3]);
-      const opened2 = randomUUID7().replaceAll("-", "");
-      const row = { ts, event: "retro", repo: repo4, phase: "start", claim: opened2, ...seal };
-      write3(target3, JSON.stringify(row) + "\n", env);
+      const opened2 = randomUUID8().replaceAll("-", "");
+      const row = { ts, event: "retro", repo: repo4, phase: "start", claim: opened2 };
+      writeWithHost(
+        target3,
+        (host2) => JSON.stringify({
+          ...row,
+          host_id: host2,
+          idempotency_key: seal.key,
+          skill_version: seal.version
+        }) + "\n",
+        env
+      );
       return handled3(0, [`action: run retro for ${repo4}; finish with --claim ${opened2}`]);
     });
   });
 }
-function close2(env, target3, routes2, row) {
+function close2(env, target3, routes2, row, seal) {
   const { repo: repo4, claim: claim3 } = row;
   const open2 = () => sameClaim2(stateOf(target3.real, repo4, routes2).marker?.claim, claim3);
   const report6 = () => routedIssues(target3.real, repo4, claim3);
@@ -27562,7 +28871,16 @@ function close2(env, target3, routes2, row) {
   return holdingLockDb(`${target3.real}.retro.lock.sqlite`, () => {
     if (!open2()) return handled3(0, ["ok: retro claim already closed or replaced"]);
     const issues = report6();
-    write3(target3, JSON.stringify(row) + "\n", env);
+    writeWithHost(
+      target3,
+      (host2) => JSON.stringify({
+        ...row,
+        host_id: host2,
+        idempotency_key: seal.key,
+        skill_version: seal.version
+      }) + "\n",
+      env
+    );
     const upstream = issues.length === 0 && routes2.size === 0 ? [] : [`routed upstream: ${issues.join(", ") || "none"}`];
     return handled3(0, [...upstream, `ok: logged retro for ${repo4}`]);
   });
@@ -27710,26 +29028,26 @@ function pairs(argv) {
     const token = argv[at2] ?? "";
     const cut = token.indexOf("=");
     const name2 = cut < 0 ? token : token.slice(0, cut);
-    if (!PRINTABLE11.test(token) || found2.has(name2)) return void 0;
+    if (!PRINTABLE12.test(token) || found2.has(name2)) return void 0;
     if (SWITCHES3.has(name2) && cut < 0) {
       found2.set(name2, "");
       continue;
     }
     if (!FREE.has(name2) && !INTEGERS.has(name2) && !Object.hasOwn(CHOICES3, name2)) return void 0;
-    const value4 = cut < 0 ? argv[++at2] : token.slice(cut + 1);
-    if (value4 === void 0 || value4.startsWith("-") || !PRINTABLE11.test(value4)) return void 0;
-    found2.set(name2, value4);
+    const value3 = cut < 0 ? argv[++at2] : token.slice(cut + 1);
+    if (value3 === void 0 || value3.startsWith("-") || !PRINTABLE12.test(value3)) return void 0;
+    found2.set(name2, value3);
   }
   return found2.has("--issue") && found2.has("--unlinked") ? void 0 : [...found2];
 }
-function problemOf([name2, value4]) {
+function problemOf([name2, value3]) {
   if (INTEGERS.has(name2))
-    return INT2.test(value4) ? void 0 : `invalid int value: ${pyRepr(value4)}`;
+    return INT2.test(value3) ? void 0 : `invalid int value: ${pyRepr(value3)}`;
   const choices = CHOICES3[name2];
-  if (choices === void 0 || choices.includes(value4)) return void 0;
-  if (closestMatch(value4, choices) !== void 0)
+  if (choices === void 0 || choices.includes(value3)) return void 0;
+  if (closestMatch(value3, choices) !== void 0)
     deferNow3("argparse suggests a command with the script path");
-  return `invalid choice: ${pyRepr(value4)}; valid values: ${choices.join("|")}`;
+  return `invalid choice: ${pyRepr(value3)}; valid values: ${choices.join("|")}`;
 }
 function argparseRefusal(argv, env) {
   for (const pair of pairs(argv) ?? []) {
@@ -27743,7 +29061,7 @@ orch.py log: error: argument ${pair[0]}: ${problem}
   }
   return void 0;
 }
-var CATEGORIES, CHOICES3, INTEGERS, FREE, SWITCHES3, PRINTABLE11, INT2;
+var CATEGORIES, CHOICES3, INTEGERS, FREE, SWITCHES3, PRINTABLE12, INT2;
 var init_log_refusals = __esm({
   "src/commands/ledger/log-refusals.ts"() {
     "use strict";
@@ -27778,7 +29096,7 @@ var init_log_refusals = __esm({
       "--pr-head --revert-sha --claim --defer-rows --provider --model --effort --service-tier --reviewer --run-id --repo --ref --rubric --requested --effective --category --severity --note --component --issue --ledger --catalog --now".split(" ")
     );
     SWITCHES3 = new Set("--ui --provisional --unlinked --handback --if-due --full".split(" "));
-    PRINTABLE11 = pythonRegex(String.raw`^[\x20-\x7e]+\Z`);
+    PRINTABLE12 = pythonRegex(String.raw`^[\x20-\x7e]+\Z`);
     INT2 = pythonRegex(String.raw`^ *[+-]?[0-9](?:_?[0-9])* *\Z`);
   }
 });
@@ -27820,8 +29138,8 @@ function classify3(flags, env, assets2) {
   return { category, severity, notes };
 }
 function runField2(flags) {
-  const run2 = runKey(text9(flags, "--run-id"));
-  return run2 === void 0 ? {} : { run_id: run2 };
+  const run3 = runKey(text9(flags, "--run-id"));
+  return run3 === void 0 ? {} : { run_id: run3 };
 }
 function categoryRefusal(flags) {
   const given2 = categoryOf(flags);
@@ -27888,7 +29206,17 @@ var init_note = __esm({
 function append3(flags, env, assets2, plain6, row, ledger2) {
   const ts = stampOf3(flags, env);
   const target3 = ledger2 === void 0 ? ledgerBeside(assets2, plain6) : ledgerAt(assets2, ledger2);
-  write3(target3, rowLine({ ...row(ts), ...sealed(env) }), env);
+  const seal = sealParts(env);
+  writeWithHost(
+    target3,
+    (host2) => rowLine({
+      ...row(ts),
+      host_id: host2,
+      idempotency_key: seal.key,
+      skill_version: seal.version
+    }),
+    env
+  );
 }
 function logFriction(flags, env, forge2) {
   if ([...flags.keys()].some((name2) => !ALLOWED.friction.has(name2)))
@@ -27948,8 +29276,8 @@ function logRevert(flags, env) {
   if (ref.trim() === "") deferNow3("revert without a ref");
   const shas = {};
   for (const key of ["pr_head", "revert_sha"]) {
-    const value4 = text9(flags, `--${key.replace("_", "-")}`);
-    if (value4 !== "") shas[key] = SHA4.test(value4) ? value4.toLowerCase() : deferNow3("commit SHA");
+    const value3 = text9(flags, `--${key.replace("_", "-")}`);
+    if (value3 !== "") shas[key] = SHA4.test(value3) ? value3.toLowerCase() : deferNow3("commit SHA");
   }
   const note3 = text9(flags, "--note");
   if (flags.has("--note") && !safeNote(note3)) deferNow3("note needs the redaction rules");
@@ -27966,7 +29294,7 @@ function logRevert(flags, env) {
   }));
   return handled3(0, [`ok: logged revert for ${repo4}`]);
 }
-var ISSUE2, COMPONENT, SHA4, COMMON3, ALLOWED, REDACTED;
+var ISSUE2, COMPONENT, SHA4, COMMON4, ALLOWED, REDACTED;
 var init_friction = __esm({
   "src/commands/ledger/friction.ts"() {
     "use strict";
@@ -27983,10 +29311,10 @@ var init_friction = __esm({
     ISSUE2 = pythonRegex(String.raw`^#[1-9][0-9]{0,8}\Z`);
     COMPONENT = pythonRegex(String.raw`^(?:project|skill:[a-z0-9][a-z0-9._-]{0,79})\Z`);
     SHA4 = pythonRegex(String.raw`^[0-9a-fA-F]{7,64}\Z`);
-    COMMON3 = ["--event", "--ref", "--note", "--repo", "--now", "--surface"];
+    COMMON4 = ["--event", "--ref", "--note", "--repo", "--now", "--surface"];
     ALLOWED = {
       friction: /* @__PURE__ */ new Set([
-        ...COMMON3,
+        ...COMMON4,
         "--category",
         "--severity",
         "--issue",
@@ -27995,7 +29323,7 @@ var init_friction = __esm({
         "--component",
         "--ledger"
       ]),
-      revert: /* @__PURE__ */ new Set([...COMMON3, "--pr-head", "--revert-sha"])
+      revert: /* @__PURE__ */ new Set([...COMMON4, "--pr-head", "--revert-sha"])
     };
     REDACTED = "note: --note redacted to one line without paths, secrets, or prompt text; write a one-line summary";
   }
@@ -28065,12 +29393,12 @@ var init_log_item = __esm({
 });
 
 // src/commands/ledger/log-receipt.ts
-import { resolve as resolve58 } from "node:path";
-function canonical4(value4, env) {
-  const parsed4 = parsePme(value4);
+import { resolve as resolve59 } from "node:path";
+function canonical4(value3, env) {
+  const parsed4 = parsePme(value3);
   if (parsed4 === void 0) return deferNow3("--effective is refused or needs Python");
   const [provider2, spelled2, effort] = parsed4;
-  const assets2 = resolve58(env.cwd, env.assetsPath);
+  const assets2 = resolve59(env.cwd, env.assetsPath);
   const resolved2 = resolver(loadCatalog(skillFile("catalog.yaml"), assets2));
   const [model] = resolved2(spelled2, false, true);
   const routed2 = spelled2.includes("/") || spelled2.includes(":");
@@ -28085,17 +29413,17 @@ function canonical4(value4, env) {
   }
   return `${provider2}:${name2}@${effort}`;
 }
-function refuseRun(run2) {
+function refuseRun(run3) {
   const shape = "1–200 characters matching [A-Za-z0-9._:/-]+";
-  const invalid2 = `error: invalid --run-id ${pyRepr(run2)}; expected a turn ID of ${shape} after up to four percent decodes (%XX)`;
+  const invalid2 = `error: invalid --run-id ${pyRepr(run3)}; expected a turn ID of ${shape} after up to four percent decodes (%XX)`;
   const action5 = "action: use a valid --run-id on an implementer select or a handback";
-  return handled3(1, [...runKey(run2) === void 0 ? [invalid2] : [], action5]);
+  return handled3(1, [...runKey(run3) === void 0 ? [invalid2] : [], action5]);
 }
 function receiptOf(flags, env, event) {
   const role = text9(flags, "--role") || "implementer";
-  const run2 = text9(flags, "--run-id");
-  const stored = event === "select" && role === "implementer" && runKey(run2) !== void 0;
-  const badRun = flags.has("--run-id") && !stored ? run2 : void 0;
+  const run3 = text9(flags, "--run-id");
+  const stored = event === "select" && role === "implementer" && runKey(run3) !== void 0;
+  const badRun = flags.has("--run-id") && !stored ? run3 : void 0;
   const rubric = text9(flags, "--rubric");
   if (rubric !== "" && event !== "select") deferNow3("--rubric off a select");
   const tier2 = text9(flags, "--service-tier");
@@ -28126,14 +29454,14 @@ var init_log_receipt = __esm({
 });
 
 // src/commands/ledger/log-text.ts
-function parseLog(spec2, argv, env) {
-  const flags = parseFlagsWith(rules2, spec2, argv);
+function parseLog(spec3, argv, env) {
+  const flags = parseFlagsWith(rules2, spec3, argv);
   for (const name2 of flags.keys())
-    if (!PRINTABLE12.test(text9(flags, name2)) && (name2 !== "--note" || !utf8Output(env)))
+    if (!PRINTABLE13.test(text9(flags, name2)) && (name2 !== "--note" || !utf8Output(env)))
       deferNow3("non-ASCII argument");
   return flags;
 }
-var NOTE_TEXT, PRINTABLE12, rules2;
+var NOTE_TEXT, PRINTABLE13, rules2;
 var init_log_text = __esm({
   "src/commands/ledger/log-text.ts"() {
     "use strict";
@@ -28145,20 +29473,20 @@ var init_log_text = __esm({
     NOTE_TEXT = pythonRegex(
       String.raw`^[\x20-\x7e\xa1\xa7\xab\xb0\xb1\xb6\xb7\xbb\xbf\xd7\xf7‐-‧‰-⁞←-⏿─-❵➔-➿]*\Z`
     );
-    PRINTABLE12 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+    PRINTABLE13 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
     rules2 = {
       token: (token) => {
         if (!NOTE_TEXT.test(token)) deferNow3("non-ASCII argument");
       },
-      value: (value4) => value4 !== "" && NOTE_TEXT.test(value4)
+      value: (value3) => value3 !== "" && NOTE_TEXT.test(value3)
     };
   }
 });
 
 // src/commands/ledger/log.ts
-function count5(value4) {
-  if (value4 === "") return null;
-  return COUNT.test(value4) ? Number(value4) : deferNow3("integer text");
+function count5(value3) {
+  if (value3 === "") return null;
+  return COUNT.test(value3) ? Number(value3) : deferNow3("integer text");
 }
 function checkoutHead(env) {
   const argv = [
@@ -28180,9 +29508,9 @@ function requireSelection(flags, event, ref) {
   refuse3("pass --ref <item> or all selection flags for an unreferenced complete");
 }
 function carried(prior, key) {
-  const value4 = prior?.get(key);
-  if (!truthy6(value4)) return "";
-  return typeof value4 === "string" && printable9.test(value4) ? value4 : deferNow3("select row text");
+  const value3 = prior?.get(key);
+  if (!truthy6(value3)) return "";
+  return typeof value3 === "string" && printable9.test(value3) ? value3 : deferNow3("select row text");
 }
 function rubricOf2(prior) {
   const rubric = prior?.get("rubric");
@@ -28210,8 +29538,8 @@ function rowOf4(flags, ts, event, repo4, item, prior, tail2) {
   const kept2 = prior?.get("surface");
   const selection = [];
   for (const name2 of CORE) {
-    const value4 = text9(flags, `--${name2}`) || carried(prior, name2);
-    if (value4 !== "") selection.push([name2, value4]);
+    const value3 = text9(flags, `--${name2}`) || carried(prior, name2);
+    if (value3 !== "") selection.push([name2, value3]);
   }
   const row = {
     ts,
@@ -28245,14 +29573,14 @@ function identityOf3(flags, env, assets2, event, role, prior, { rubric: own3, ef
   const rubric = own3 ?? rubricOf2(prior);
   const head = role === "implementer" ? checkoutHead(env) : void 0;
   const instance = instanceOf(assets2, flags, event);
-  const run2 = text9(flags, "--run-id");
+  const run3 = text9(flags, "--run-id");
   return {
     role,
     ...rubric === void 0 ? {} : { rubric },
     ...head === void 0 ? {} : { checkout_head: head },
     ...instance === void 0 ? {} : { provider_instance: instance },
     ...effective === void 0 ? {} : { effective },
-    ...run2 === "" ? {} : { run_id: run2 }
+    ...run3 === "" ? {} : { run_id: run3 }
   };
 }
 function failureOf(flags, ref, role) {
@@ -28315,11 +29643,20 @@ function runLogMutation(argv, env) {
       service_tier: receipt.tier,
       quota_multiplier: receipt.multiplier,
       ...failure5.inferred,
-      ...ref !== "" && prior === void 0 ? { ref_identity: item.own } : {},
-      ...sealed(env)
+      ...ref !== "" && prior === void 0 ? { ref_identity: item.own } : {}
     };
+    const seal = sealParts(env);
     const warnings = event === "complete" && ref !== "" ? warningsOf(attempt, item.ref, role) : [];
-    write3(target3, rowOf4(flags, ts, event, repo4, item, prior, tail2), env);
+    writeWithHost(
+      target3,
+      (host2) => rowOf4(flags, ts, event, repo4, item, prior, {
+        ...tail2,
+        host_id: host2,
+        idempotency_key: seal.key,
+        skill_version: seal.version
+      }),
+      env
+    );
     const logged = `logged ${event} (${repo4}) -> ${target3.ledger}`;
     return handled3(0, [...failure5.warnings, ...warnings, ...failure5.notes, logged]);
   });
@@ -28399,7 +29736,7 @@ var init_log2 = __esm({
       "--component"
     ];
     FAILURES2 = ["failed", "quota", "stall"];
-    truthy6 = (value4) => value4 !== void 0 && value4 !== null && value4 !== false && value4 !== 0 && value4 !== "";
+    truthy6 = (value3) => value3 !== void 0 && value3 !== null && value3 !== false && value3 !== 0 && value3 !== "";
     plainAttempt = (flags, event, ref) => flags.has("--repo") && !(event === "complete" && ref !== "");
     instanceOf = (assets2, flags, event) => event === "select" ? providerInstance(assets2, text9(flags, "--provider")) : void 0;
   }
@@ -28442,21 +29779,21 @@ var init_entry12 = __esm({
 });
 
 // src/commands/plans/host.ts
-import { realpathSync as realpathSync33 } from "node:fs";
-import { dirname as dirname54, join as join79, resolve as resolve59 } from "node:path";
+import { realpathSync as realpathSync35 } from "node:fs";
+import { dirname as dirname56, join as join84, resolve as resolve60 } from "node:path";
 function checkPolicy(env) {
   if (openPolicy(env.repoRoot).fields.has("Board"))
     deferNow3("repository policy overrides Board options");
 }
 function gateIndexExists(env) {
-  const dir = dirname54(resolve59(env.cwd, env.assetsPath));
+  const dir = dirname56(resolve60(env.cwd, env.assetsPath));
   if (isAbsent(dir)) return false;
-  const ledger2 = join79(realpathSync33.native(dir), "ledger.jsonl");
-  const real = isAbsent(ledger2) ? ledger2 : realpathSync33.native(ledger2);
+  const ledger2 = join84(realpathSync35.native(dir), "ledger.jsonl");
+  const real = isAbsent(ledger2) ? ledger2 : realpathSync35.native(ledger2);
   return !isAbsent(`${real}.gates.json`);
 }
 function requireHost(env, opts) {
-  requireNoAssetsOrLedger(resolve59(env.cwd, env.assetsPath));
+  requireNoAssetsOrLedger(resolve60(env.cwd, env.assetsPath));
   if (opts.policy) checkPolicy(env);
   const prefixes = defaultStatePrefixes;
   const folded = fold(prefixes);
@@ -28477,7 +29814,7 @@ var init_host = __esm({
 // src/commands/plans/plan-fields.ts
 function planFields(lines, aliases2) {
   const values = /* @__PURE__ */ new Map();
-  const add = (key, value4) => void values.set(key, [...values.get(key) ?? [], value4]);
+  const add = (key, value3) => void values.set(key, [...values.get(key) ?? [], value3]);
   let [section, indent, listIndent] = [
     void 0,
     -1,
@@ -28507,9 +29844,9 @@ function planFields(lines, aliases2) {
   }
   return values;
 }
-function forgeRepo3(value4) {
-  const name2 = value4.split("/")[1];
-  return FORGE2.test(value4) && name2 !== "." && name2 !== ".." ? value4.toLowerCase() : void 0;
+function forgeRepo3(value3) {
+  const name2 = value3.split("/")[1];
+  return FORGE2.test(value3) && name2 !== "." && name2 !== ".." ? value3.toLowerCase() : void 0;
 }
 function planRepo2(plan, fallback) {
   const values = planFields(plan.plain.slice(0, plan.span?.[1] ?? 0), REPO_FIELDS2).get("repo");
@@ -28568,17 +29905,17 @@ var init_plan_fields2 = __esm({
 
 // src/commands/plans/read-host.ts
 import { readdirSync as readdirSync19 } from "node:fs";
-import { dirname as dirname55, resolve as resolve60 } from "node:path";
+import { dirname as dirname57, resolve as resolve61 } from "node:path";
 function readHost(env) {
   utf8Io(env.env);
-  if (isAbsent(resolve60(env.cwd, env.assetsPath))) return requireHost(env, { policy: true });
+  if (isAbsent(resolve61(env.cwd, env.assetsPath))) return requireHost(env, { policy: true });
   const { board } = openAssets(env);
   checkPolicy(env);
   return board;
 }
 function itemHost(env) {
   utf8Io(env.env);
-  const path = resolve60(env.cwd, env.assetsPath);
+  const path = resolve61(env.cwd, env.assetsPath);
   if (isAbsent(path)) return requireHost(env, { policy: true });
   const { board, raw: raw2 } = openAssets(env);
   checkPolicy(env);
@@ -28589,7 +29926,7 @@ function itemHost(env) {
   return {
     ...board,
     assets: true,
-    ledger: hasLedger2(dirname55(path)),
+    ledger: hasLedger2(dirname57(path)),
     defaultRepo: typeof named8 === "string" ? forgeRepo3(named8) : void 0,
     forgeBatch: batch3 === void 0 ? FORGE_DEFAULTS.forgeBatch : void 0
   };
@@ -28601,7 +29938,7 @@ function decideHost(env) {
 }
 function holdHost(env, policy3) {
   utf8Io(env.env);
-  if (isAbsent(resolve60(env.cwd, env.assetsPath))) {
+  if (isAbsent(resolve61(env.cwd, env.assetsPath))) {
     requireSandbox(env, policy3);
     return { followups: false };
   }
@@ -28632,7 +29969,7 @@ var init_read_host = __esm({
 });
 
 // src/commands/plans/hold.ts
-import { dirname as dirname56 } from "node:path";
+import { dirname as dirname58 } from "node:path";
 function withRecords(plan, start, index2, records) {
   const lines = [...plan.lines];
   const eol = (lines[start] ?? "").endsWith("\r\n") ? "\r\n" : "\n";
@@ -28659,7 +29996,7 @@ function decide4(command2, name2, reason, plan) {
   let lines;
   if (command2 === "pause") {
     const text10 = pyStrip(reason);
-    if (text10 === "" || !PRINTABLE13.test(reason))
+    if (text10 === "" || !PRINTABLE14.test(reason))
       return fail2(`invalid reason ${pyRepr(reason)}; use nonempty single-line text`);
     requireNoChildren(plan, plan.span);
     records.set("plan", text10);
@@ -28673,7 +30010,7 @@ function decide4(command2, name2, reason, plan) {
     return {
       result: handled3(1, [
         `error: ${shown7} has no unique active pause matching 'plan'`,
-        `action: orch.py board --full --plans-dir ${quoted2(dirname56(path))}`
+        `action: orch.py board --full --plans-dir ${quoted2(dirname58(path))}`
       ])
     };
   }
@@ -28683,7 +30020,7 @@ function decide4(command2, name2, reason, plan) {
 function runPlansHold(command2, argv, env) {
   return guarded3(() => {
     const names3 = ["--plan", ...command2 === "pause" ? ["--reason"] : []];
-    const flags = parseFlagsWith(RULES3, spec(command2, names3), argv);
+    const flags = parseFlagsWith(RULES3, spec2(command2, names3), argv);
     const name2 = flags.get("--plan");
     const reason = flags.get("--reason");
     if (typeof name2 !== "string" || command2 === "pause" !== (typeof reason === "string"))
@@ -28695,7 +30032,7 @@ function runPlansHold(command2, argv, env) {
     return editPlan(env, path, (plan) => decide4(command2, name2, String(reason ?? ""), plan));
   });
 }
-var SAFE, RULES3, SHELL_SAFE, PRINTABLE13, spec, quoted2, same2;
+var SAFE, RULES3, SHELL_SAFE, PRINTABLE14, spec2, quoted2, same2;
 var init_hold = __esm({
   "src/commands/plans/hold.ts"() {
     "use strict";
@@ -28713,18 +30050,18 @@ var init_hold = __esm({
       token: (token) => {
         if (!SAFE.test(token)) deferNow3("non-ASCII or NUL argument");
       },
-      value: (value4) => SAFE.test(value4)
+      value: (value3) => SAFE.test(value3)
     };
     SHELL_SAFE = pythonRegex(String.raw`^[A-Za-z0-9_@%+=:,./-]+\Z`);
-    PRINTABLE13 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
-    spec = (command2, names3) => ({
+    PRINTABLE14 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+    spec2 = (command2, names3) => ({
       command: command2,
       valued: Object.fromEntries(names3.map((name2) => [name2, null])),
       switches: [],
       required: []
     });
     quoted2 = (text10) => SHELL_SAFE.test(text10) ? text10 : `'${text10.replaceAll("'", `'"'"'`)}'`;
-    same2 = (left, right) => left.size === right.size && [...left].every(([key, value4]) => right.get(key) === value4);
+    same2 = (left, right) => left.size === right.size && [...left].every(([key, value3]) => right.get(key) === value3);
   }
 });
 
@@ -28882,19 +30219,19 @@ var init_item_retro = __esm({
 });
 
 // src/commands/plans/routes.ts
-import { existsSync as existsSync13, lstatSync as lstatSync44, readdirSync as readdirSync20, readFileSync as readFileSync41, statSync as statSync33 } from "node:fs";
-import { dirname as dirname57, join as join80, resolve as resolve61 } from "node:path";
+import { existsSync as existsSync13, lstatSync as lstatSync44, readdirSync as readdirSync20, readFileSync as readFileSync44, statSync as statSync35 } from "node:fs";
+import { dirname as dirname59, join as join85, resolve as resolve62 } from "node:path";
 function otherPlans(env, own3) {
-  const dir = join80(dirname57(resolve61(env.cwd, env.assetsPath)), "plans");
+  const dir = join85(dirname59(resolve62(env.cwd, env.assetsPath)), "plans");
   if (isAbsent(dir)) return [];
   const names3 = readdirSync20(dir).filter((n) => n.endsWith(".md") && !n.endsWith(".log.md"));
   return names3.flatMap((name2) => {
-    const link2 = join80(dir, name2);
+    const link2 = join85(dir, name2);
     if (lstatSync44(link2).isSymbolicLink() && !existsSync13(link2)) return [];
-    if (statSync33(link2).isDirectory()) return [];
+    if (statSync35(link2).isDirectory()) return [];
     const path = planTarget(link2) ?? deferNow3("plan changed");
     if (path === own3) return [];
-    const text10 = readFileSync41(path, "utf8").toLowerCase();
+    const text10 = readFileSync44(path, "utf8").toLowerCase();
     return text10.includes("needs owner") && STATE_HEADING.test(text10) ? [path] : [];
   });
 }
@@ -28929,8 +30266,8 @@ var init_routes = __esm({
 });
 
 // src/commands/plans/item-meta.ts
-import { createHash as createHash22 } from "node:crypto";
-import { isAbsolute as isAbsolute8, resolve as resolve62 } from "node:path";
+import { createHash as createHash24 } from "node:crypto";
+import { isAbsolute as isAbsolute9, resolve as resolve63 } from "node:path";
 function localIso(at2) {
   const offset = -at2.getTimezoneOffset();
   const wall = new Date(at2.getTime() + offset * 6e4).toISOString().slice(0, 23);
@@ -28993,7 +30330,7 @@ function findPlanOwner(plan) {
   return cleaned !== "<owning-thread-id>" && isThreadId2(cleaned) ? cleaned : void 0;
 }
 function newId(layout, title) {
-  const base = `i-${createHash22("sha256").update(title).digest("hex").slice(0, 8)}`;
+  const base = `i-${createHash24("sha256").update(title).digest("hex").slice(0, 8)}`;
   const used2 = new Set(layout.rows.map((r) => r.id));
   let id = base;
   for (let n = 2; used2.has(id); n++) id = `${base}-${n}`;
@@ -29001,7 +30338,7 @@ function newId(layout, title) {
 }
 function safePath4(path, home) {
   const base = home.replace(SLASHES2, "");
-  const full = isAbsolute8(path) ? resolve62(path) : path;
+  const full = isAbsolute9(path) ? resolve63(path) : path;
   if (full === base || full.startsWith(`${base}/`)) return `~${full.slice(base.length)}`;
   const name2 = full.replace(SLASHES2, "").split("/").pop() ?? "";
   return name2 === "" ? "?" : name2;
@@ -29180,8 +30517,8 @@ var init_item_meta = __esm({
 });
 
 // src/commands/plans/handoff-text.ts
-function handoffText(value4, limit2 = 155) {
-  let text10 = withoutPem(value4).replace(SECRET_FIELD, REDACTED2).replace(AUTH_HEADER, REDACTED2).replace(
+function handoffText(value3, limit2 = 155) {
+  let text10 = withoutPem(value3).replace(SECRET_FIELD, REDACTED2).replace(AUTH_HEADER, REDACTED2).replace(
     PASSWORD_OPTION,
     (_all, head, tail2) => tail2 === void 0 ? `${head}${REDACTED2}` : `${head}${REDACTED2}${tail2}${REDACTED2}`
   ).replace(PASSWORD_WORD, `$1$2${REDACTED2}`).replace(CREDENTIAL_URL, `${REDACTED2}@`).replace(BEARER, `Bearer ${REDACTED2}`).replace(TOKEN3, REDACTED2).replace(SECRETISH3, REDACTED2);
@@ -29412,7 +30749,7 @@ var init_item_ready = __esm({
     SPEC2 = { command: "item", valued: {}, switches: [], required: [] };
     CAP5 = 10;
     JSON_LIMIT = 16384;
-    compact2 = (value4) => JSON.stringify(value4);
+    compact2 = (value3) => JSON.stringify(value3);
   }
 });
 
@@ -29451,7 +30788,7 @@ function runHandoff(plan, rest, env) {
   ];
   const out = [`handoff: ${handoffText(safePath4(path, env.home))}; verified head: ${head}`];
   for (const [label, values] of sections2)
-    for (const value4 of capped8(values.map((v) => handoffText(v)))) out.push(`${label}: ${value4}`);
+    for (const value3 of capped8(values.map((v) => handoffText(v)))) out.push(`${label}: ${value3}`);
   const first = ready[0] ?? active[0];
   const next = first !== void 0 ? `${ready.length > 0 ? "take" : "resume"} ${handoffText(`${first.id} ${first.title}`)} through the existing gates` : decisions.length > 0 ? "bring the listed decisions to the owner" : get3("checks").length > 0 ? "run the first remaining check" : blocked2.length > 0 ? "resolve the first blocker" : "no remaining work recorded";
   return show(env, [...out, `action: ${next}`]);
@@ -29490,15 +30827,15 @@ var init_item_handoff = __esm({
 });
 
 // src/commands/plans/item-threads.ts
-import { basename as basename15, join as join81, relative as relative3 } from "node:path";
+import { basename as basename18, join as join86, relative as relative3 } from "node:path";
 function takeThreads(rules4, argv, valued) {
   const [ids, rest] = [[], []];
   let at2 = 0;
   const next = () => {
-    const value4 = argv[++at2];
-    if (value4 === void 0) return deferNow3("flag value needs argparse");
-    rules4.token(value4);
-    return value4;
+    const value3 = argv[++at2];
+    if (value3 === void 0) return deferNow3("flag value needs argparse");
+    rules4.token(value3);
+    return value3;
   };
   for (; at2 < argv.length; at2++) {
     const token = argv[at2] ?? "";
@@ -29513,8 +30850,8 @@ function takeThreads(rules4, argv, valued) {
 }
 function threadFlags(flags, ids) {
   const text10 = (flag5) => {
-    const value4 = flags.get(flag5);
-    return typeof value4 === "string" ? value4 : void 0;
+    const value3 = flags.get(flag5);
+    return typeof value3 === "string" ? value3 : void 0;
   };
   return { ids, harness: text10("--thread-harness"), replace: text10("--replace-thread") };
 }
@@ -29551,15 +30888,15 @@ function storedTags(raw2, threads) {
   return tags;
 }
 function assignThreads(row, columns2, flags, changes) {
-  const value4 = changes.get("threads");
-  if (value4 === void 0) return void 0;
+  const value3 = changes.get("threads");
+  if (value3 === void 0) return void 0;
   const existing = afterIds(cellOf3(row, columns2, "threads"));
-  const assigned = afterIds(value4);
+  const assigned = afterIds(value3);
   const { replace, harness } = flags;
   if (replace !== void 0) {
-    if (!existing.includes(replace) && !existing.includes(value4))
+    if (!existing.includes(replace) && !existing.includes(value3))
       return "the old conversation is no longer assigned. Read the item with --json before updating";
-    changes.set("threads", threadsCell(existing.map((id) => id === replace ? value4 : id)));
+    changes.set("threads", threadsCell(existing.map((id) => id === replace ? value3 : id)));
   }
   const old = storedTags(cellOf3(row, columns2, "thread_harnesses"), existing);
   const tags = /* @__PURE__ */ new Map();
@@ -29574,12 +30911,12 @@ function assignThreads(row, columns2, flags, changes) {
 }
 function inProgressAction(plan, env, id) {
   const raw2 = env.env.AGENT_ORCHESTRATION_ASSETS;
-  const assets2 = raw2 !== void 0 && raw2 !== "" ? raw2 : join81(env.home, ".config/agent-orchestration/assets.yaml");
-  const file2 = basename15(plan.path);
+  const assets2 = raw2 !== void 0 && raw2 !== "" ? raw2 : join86(env.home, ".config/agent-orchestration/assets.yaml");
+  const file2 = basename18(plan.path);
   const slug2 = file2.endsWith(".md") ? file2.slice(0, -3) : file2;
   const std = !MODES2.has(slug2) && !slug2.startsWith("-") && namesPlan(env, assets2, slug2, plan.path);
   const rel = relative3(env.cwd, plan.path);
-  const target3 = std ? slug2 : rel === basename15(rel) || rel.startsWith("-") ? `./${rel}` : rel;
+  const target3 = std ? slug2 : rel === basename18(rel) || rel.startsWith("-") ? `./${rel}` : rel;
   return `fill <id> and <harness> from the dispatch and run orch.py item ${quoted2(target3)} ${quoted2(id)} '--thread=<id>' '--thread-harness=<harness>'`;
 }
 function leftovers(rest, valued) {
@@ -29620,7 +30957,7 @@ var init_item_threads = __esm({
 });
 
 // src/commands/plans/item-changes.ts
-function cleanRef3(flags) {
+function cleanRef4(flags) {
   const raw2 = flags.get("--ref");
   if (typeof raw2 !== "string") return [flags, false];
   const ref = stripRefListCredentials(raw2, plainAuthority);
@@ -29680,19 +31017,19 @@ var init_item_changes = __esm({
 });
 
 // src/commands/plans/item.ts
-import { basename as basename16 } from "node:path";
+import { basename as basename19 } from "node:path";
 function ownerAction(plan, env, decision2) {
   if (findPlanOwner(plan) !== void 0) return decision2;
   const e = env.env;
   if (e.T3CODE_THREAD_ID !== void 0 || e.CODEX_THREAD_ID !== void 0 || e.AGENT_ORCHESTRATION_HARNESS !== void 0)
     deferNow3("harness thread env present");
-  const act = `add Owner thread: <owning-thread-id> as the first field under Current state in ${shown5(basename16(plan.path))}`;
+  const act = `add Owner thread: <owning-thread-id> as the first field under Current state in ${shown5(basename19(plan.path))}`;
   return decision2 === "none" ? act : `${act}; then ${decision2}`;
 }
 function checkAfter(layout, target3, changes) {
-  const value4 = changes.get("after");
-  if (value4 === void 0) return void 0;
-  const deps = afterIds(value4);
+  const value3 = changes.get("after");
+  if (value3 === void 0) return void 0;
+  const deps = afterIds(value3);
   const unique3 = new Set(deps).size === deps.length;
   const rows = layout.rows.includes(target3) ? layout.rows : [...layout.rows, target3];
   const counts2 = rows.filter((r) => deps.includes(r.id)).map((r) => r.id);
@@ -29829,7 +31166,7 @@ function runPlansItem(argv, env) {
       return runItem(argv, env);
     const taken = takeThreads(rules4, rest, Object.keys(SPEC3.valued));
     const { flags: given2, extras } = leftovers(taken.rest, Object.keys(SPEC3.valued));
-    const [flags, cleaned] = cleanRef3(parseFlagsWith(rules4, SPEC3, given2));
+    const [flags, cleaned] = cleanRef4(parseFlagsWith(rules4, SPEC3, given2));
     const threads = threadFlags(flags, taken.ids);
     const json = flags.has("--json");
     const advise = (done2) => cleaned && done2.status === "handled" ? {
@@ -29900,7 +31237,7 @@ var init_item = __esm({
 });
 
 // src/commands/plans/decide.ts
-import { basename as basename17 } from "node:path";
+import { basename as basename20 } from "node:path";
 function routeLines(file2, item, text10, source2, owner3) {
   const message = `message: Owner decision for ${file2}/${item}${source2 === void 0 ? "" : ` (received in ${source2})`}: ${text10}`;
   const fit = message.length <= PLAN_LINE_MAX2;
@@ -29910,7 +31247,7 @@ function routeLines(file2, item, text10, source2, owner3) {
 }
 function deciding(host2, item, text10, source2, stamp4, micro) {
   return (plan) => {
-    const file2 = basename17(plan.path);
+    const file2 = basename20(plan.path);
     if (plan.span === void 0) {
       const name2 = shown5(file2);
       return {
@@ -30002,7 +31339,7 @@ var init_decide = __esm({
 });
 
 // src/commands/plans/close.ts
-import { dirname as dirname58, isAbsolute as isAbsolute9, join as join82, resolve as resolve63 } from "node:path";
+import { dirname as dirname60, isAbsolute as isAbsolute10, join as join87, resolve as resolve64 } from "node:path";
 function exactTime(found2) {
   const [year, month, day] = [num3(found2[1]), num3(found2[2]), num3(found2[3])];
   const [hour, minute, second] = [num3(found2[4]), num3(found2[5]), num3(found2[6])];
@@ -30022,11 +31359,11 @@ function stampOf4(text10) {
   return `${new Date(date.getTime() - shift).toISOString().slice(0, 19)}+00:00`;
 }
 function requireQuiet(env, plan) {
-  const cache = join82(dirname58(resolve63(env.cwd, env.assetsPath)), ".forge-states.json");
+  const cache = join87(dirname60(resolve64(env.cwd, env.assetsPath)), ".forge-states.json");
   if (!isAbsent(`${plan.path}.dispatch.json`) || !isAbsent(cache))
     deferNow3("dispatch receipts or the forge cache present");
   const dirs = (env.env.PATH ?? "").split(":");
-  if (dirs.some((dir) => !isAbsolute9(dir) || !isAbsent(join82(dir, "swarmready"))))
+  if (dirs.some((dir) => !isAbsolute10(dir) || !isAbsent(join87(dir, "swarmready"))))
     deferNow3("an evidence store may be on PATH");
 }
 function closing2(env, name2, note3, outcome, stamp4) {
@@ -30190,9 +31527,9 @@ var init_argv5 = __esm({
       token: (token) => {
         if (!token.startsWith("--") || !printable10.test(token)) deferNow3("argument needs argparse");
       },
-      value: (value4) => word3.test(value4)
+      value: (value3) => word3.test(value3)
     };
-    parseFlags3 = (spec2, argv) => parseFlagsWith(rules3, spec2, argv);
+    parseFlags3 = (spec3, argv) => parseFlagsWith(rules3, spec3, argv);
   }
 });
 
@@ -30208,32 +31545,32 @@ var init_types5 = __esm({
 });
 
 // src/commands-retro/sandbox.ts
-import { realpathSync as realpathSync34 } from "node:fs";
-import { basename as basename18, dirname as dirname59, join as join83, resolve as resolve64 } from "node:path";
+import { realpathSync as realpathSync36 } from "node:fs";
+import { basename as basename21, dirname as dirname61, join as join88, resolve as resolve65 } from "node:path";
 function requireEmptySandbox3(env) {
   if (Object.keys(env.env ?? {}).some((key) => STEERING2.test(key))) deferNow3("steering variable");
   if (env.assetsPath === "" || env.assetsPath.startsWith("~"))
     deferNow3("assets path needs expansion");
-  requireNoAssetsOrLedger(resolve64(env.cwd, env.assetsPath));
-  requireNoCheckout(resolve64(env.cwd));
+  requireNoAssetsOrLedger(resolve65(env.cwd, env.assetsPath));
+  requireNoCheckout(resolve65(env.cwd));
 }
 function requireNoCheckout(cwd) {
-  for (let dir = cwd; ; dir = dirname59(dir)) {
-    if (!isAbsent(join83(dir, ".git"))) deferNow3("inside a git checkout");
-    if (dir === dirname59(dir)) break;
+  for (let dir = cwd; ; dir = dirname61(dir)) {
+    if (!isAbsent(join88(dir, ".git"))) deferNow3("inside a git checkout");
+    if (dir === dirname61(dir)) break;
   }
-  for (const name2 of ["HEAD", "AGENTS.md", join83(".agents", "orchestration.md")])
-    if (!isAbsent(join83(cwd, name2))) deferNow3("checkout policy or bare repository present");
+  for (const name2 of ["HEAD", "AGENTS.md", join88(".agents", "orchestration.md")])
+    if (!isAbsent(join88(cwd, name2))) deferNow3("checkout policy or bare repository present");
 }
 function realPathOf(path) {
   const tail2 = [];
-  let head = resolve64(path);
-  while (isAbsent(head) && head !== dirname59(head)) {
-    tail2.unshift(basename18(head));
-    head = dirname59(head);
+  let head = resolve65(path);
+  while (isAbsent(head) && head !== dirname61(head)) {
+    tail2.unshift(basename21(head));
+    head = dirname61(head);
   }
   try {
-    return join83(realpathSync34.native(head), ...tail2);
+    return join88(realpathSync36.native(head), ...tail2);
   } catch {
     return deferNow3("path cannot be resolved");
   }
@@ -30332,7 +31669,7 @@ var init_retro_check = __esm({
 });
 
 // src/commands-retro/backlog.ts
-import { dirname as dirname60, join as join84, resolve as resolve65 } from "node:path";
+import { dirname as dirname62, join as join89, resolve as resolve66 } from "node:path";
 function runBacklog(argv, env) {
   return guarded3(() => {
     const flags = parseFlags3(BACKLOG, argv);
@@ -30341,10 +31678,10 @@ function runBacklog(argv, env) {
     if (!PLAIN_REPO2.test(repo4)) return deferNow3("repository name needs normalising");
     const plan = flagText2(flags, "--plan");
     if (plan === void 0) return handled3(0, ["action: none"]);
-    if (!PLAN_SLUG.test(plan) || !isAbsent(resolve65(env.cwd, plan)))
+    if (!PLAN_SLUG.test(plan) || !isAbsent(resolve66(env.cwd, plan)))
       return deferNow3("plan name needs the plan lookup");
     const file2 = plan.endsWith(".md") ? plan : `${plan}.md`;
-    const path = realPathOf(join84(dirname60(resolve65(env.cwd, env.assetsPath)), "plans", file2));
+    const path = realPathOf(join89(dirname62(resolve66(env.cwd, env.assetsPath)), "plans", file2));
     const rerun2 = ["orch.py", "backlog", "--repo", repo4, "--plan", plan].map(quote2).join(" ");
     return handled3(1, [`action: restore access to plan ${quote2(path)}; rerun ${rerun2}`]);
   });
@@ -30460,15 +31797,15 @@ var init_args3 = __esm({
 
 // src/commands/retro/quiet.ts
 import { lstatSync as lstatSync45, readdirSync as readdirSync21 } from "node:fs";
-import { dirname as dirname61, join as join85, resolve as resolve66 } from "node:path";
+import { dirname as dirname63, join as join90, resolve as resolve67 } from "node:path";
 function requireNoCheckout2(cwd) {
   for (const base of /* @__PURE__ */ new Set([cwd, realPathOf(cwd)])) {
-    for (let dir = base; ; dir = dirname61(dir)) {
-      if (!isAbsent(join85(dir, ".git"))) deferNow3("inside a git checkout");
-      if (dir === dirname61(dir)) break;
+    for (let dir = base; ; dir = dirname63(dir)) {
+      if (!isAbsent(join90(dir, ".git"))) deferNow3("inside a git checkout");
+      if (dir === dirname63(dir)) break;
     }
-    for (const name2 of ["HEAD", "AGENTS.md", join85(".agents", "orchestration.md")])
-      if (!isAbsent(join85(base, name2))) deferNow3("checkout policy or bare repository present");
+    for (const name2 of ["HEAD", "AGENTS.md", join90(".agents", "orchestration.md")])
+      if (!isAbsent(join90(base, name2))) deferNow3("checkout policy or bare repository present");
   }
 }
 function requireRegularOrAbsent(path) {
@@ -30478,17 +31815,17 @@ function quietSpot(env) {
   if (Object.keys(env.env ?? {}).some((key) => STEERING3.test(key))) deferNow3("steering variable");
   if (env.assetsPath === "" || env.assetsPath.startsWith("~"))
     deferNow3("assets path needs expansion");
-  const assets2 = resolve66(env.cwd, env.assetsPath);
+  const assets2 = resolve67(env.cwd, env.assetsPath);
   if (!isAbsent(assets2)) deferNow3("assets present or unreadable");
-  requireNoCheckout2(resolve66(env.cwd));
-  const dir = dirname61(assets2);
+  requireNoCheckout2(resolve67(env.cwd));
+  const dir = dirname63(assets2);
   if (!isAbsent(dir)) {
     if (!lstatSync45(dir).isDirectory()) deferNow3("assets directory is a link or file");
     const names3 = readdirSync21(dir);
     if (names3.some((name2) => name2 === "plans" || name2.startsWith("ledger") && !OWN_FILES.has(name2)))
       deferNow3("plans or a split ledger present");
   }
-  const ledger2 = join85(dir, "ledger.jsonl");
+  const ledger2 = join90(dir, "ledger.jsonl");
   const lock = realPathOf(ledger2) + ".retro.lock.sqlite";
   requireRegularOrAbsent(ledger2);
   requireRegularOrAbsent(lock);
@@ -30516,7 +31853,7 @@ var init_quiet = __esm({
 });
 
 // src/commands/retro/upstream.ts
-import { mkdirSync as mkdirSync10 } from "node:fs";
+import { mkdirSync as mkdirSync12 } from "node:fs";
 function decidedAgain(spot, request2, vars) {
   try {
     return decided(spot, request2, vars);
@@ -30526,7 +31863,7 @@ function decidedAgain(spot, request2, vars) {
 }
 function writeThenDecide(spot, request2, vars) {
   try {
-    mkdirSync10(spot.dir, { recursive: true });
+    mkdirSync12(spot.dir, { recursive: true });
     const lock = holdLockDb(spot.lock);
     try {
       return decidedAgain(spot, request2, vars);
@@ -30588,44 +31925,44 @@ function scopeOf2(command2, ctx) {
 }
 function dispatchWith(handlers, command2, argv, ctx) {
   const route4 = routeCommand(command2, ctx.route);
-  if (route4.runtime === "python-bridge") return defer9(route4.reason);
+  if (route4.runtime === "python-bridge") return defer8(route4.reason);
   const handler = Object.hasOwn(handlers, command2) ? handlers[command2] : void 0;
-  if (handler === void 0) return defer9("not a Slice C command");
+  if (handler === void 0) return defer8("not a Slice C command");
   try {
     const scope = scopeOf2(command2, ctx);
-    if (typeof scope === "string") return defer9(scope);
+    if (typeof scope === "string") return defer8(scope);
     return handler(argv, scope, ctx);
   } catch (error) {
-    return defer9(`handler failed: ${error instanceof Error ? error.message : String(error)}`);
+    return defer8(`handler failed: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
-var defer9, IN_CHECKOUT;
+var defer8, IN_CHECKOUT;
 var init_slice_c_base = __esm({
   "src/slice-router/slice-c-base.ts"() {
     "use strict";
     init_router();
     init_slice_a();
-    defer9 = (reason) => ({ status: "defer", reason });
+    defer8 = (reason) => ({ status: "defer", reason });
     IN_CHECKOUT = /* @__PURE__ */ new Set(["plan", "item", "decide", "pause", "resume"]);
   }
 });
 
 // src/commands/ops/turn-files.ts
-import { randomBytes as randomBytes7 } from "node:crypto";
-import * as fs8 from "node:fs";
-import { dirname as dirname62, join as join86 } from "node:path";
+import { randomBytes as randomBytes8 } from "node:crypto";
+import * as fs10 from "node:fs";
+import { dirname as dirname64, join as join91 } from "node:path";
 function closeQuietly2(fd) {
   try {
-    fs8.closeSync(fd);
+    fs10.closeSync(fd);
   } catch {
   }
 }
 function makeDirs(dir, mode) {
   try {
-    fs8.mkdirSync(dir, mode);
+    fs10.mkdirSync(dir, mode);
   } catch (error) {
-    if (errno2(error) === "ENOENT" && dirname62(dir) !== dir) {
-      makeDirs(dirname62(dir), 511);
+    if (errno2(error) === "ENOENT" && dirname64(dir) !== dir) {
+      makeDirs(dirname64(dir), 511);
       return makeDirs(dir, mode);
     }
     if (errno2(error) !== "EEXIST") throw error;
@@ -30634,29 +31971,29 @@ function makeDirs(dir, mode) {
 function openPlain3(path, flags, mode) {
   let fd;
   try {
-    fd = fs8.openSync(path, flags | O_NOFOLLOW4 | O_NONBLOCK5, mode);
+    fd = fs10.openSync(path, flags | O_NOFOLLOW5 | O_NONBLOCK6, mode);
   } catch (error) {
     return errno2(error) === "ENOENT" ? void 0 : deferNow("state file is a link or unreadable");
   }
   let plain6 = false;
   try {
-    plain6 = fs8.fstatSync(fd).isFile();
+    plain6 = fs10.fstatSync(fd).isFile();
   } finally {
-    if (!plain6) fs8.closeSync(fd);
+    if (!plain6) fs10.closeSync(fd);
   }
   return plain6 ? fd : deferNow("state file is not a plain file");
 }
 function readState(path, max) {
-  const fd = openPlain3(path, O_RDONLY5, 0);
+  const fd = openPlain3(path, O_RDONLY6, 0);
   if (fd === void 0) return void 0;
   try {
     const buffer = Buffer.alloc(max + 1);
     let size = 0;
     for (let count6 = 1; count6 > 0 && size <= max; size += count6)
-      count6 = fs8.readSync(fd, buffer, size, max + 1 - size, null);
+      count6 = fs10.readSync(fd, buffer, size, max + 1 - size, null);
     return textOf(buffer.subarray(0, size), max) ?? deferNow("lease file needs Python");
   } finally {
-    fs8.closeSync(fd);
+    fs10.closeSync(fd);
   }
 }
 function take(lock, busy2) {
@@ -30683,7 +32020,7 @@ function locked2(lock, busy2, work) {
 function writeAll2(fd, text10) {
   const bytes = Buffer.from(text10, "utf8");
   for (let done2 = 0; done2 < bytes.length; ) {
-    const count6 = fs8.writeSync(fd, bytes, done2, bytes.length - done2);
+    const count6 = fs10.writeSync(fd, bytes, done2, bytes.length - done2);
     if (count6 <= 0) throw new Error("short write");
     done2 += count6;
   }
@@ -30692,9 +32029,9 @@ function replaceFile2(dirFd, path, text10) {
   let temp = "";
   let fd;
   for (let tries = 0; fd === void 0; tries++) {
-    temp = join86(dirname62(path), `.orch-${randomBytes7(6).toString("hex")}`);
+    temp = join91(dirname64(path), `.orch-${randomBytes8(6).toString("hex")}`);
     try {
-      fd = fs8.openSync(temp, O_WRONLY4 | O_CREAT4 | O_EXCL2 | O_NOFOLLOW4, 384);
+      fd = fs10.openSync(temp, O_WRONLY5 | O_CREAT5 | O_EXCL3 | O_NOFOLLOW5, 384);
     } catch (error) {
       if (errno2(error) !== "EEXIST" || tries >= 100) throw error;
     }
@@ -30702,43 +32039,43 @@ function replaceFile2(dirFd, path, text10) {
   try {
     try {
       writeAll2(fd, text10);
-      fs8.fchmodSync(fd, 384);
-      fs8.fsyncSync(fd);
+      fs10.fchmodSync(fd, 384);
+      fs10.fsyncSync(fd);
     } finally {
-      fs8.closeSync(fd);
+      fs10.closeSync(fd);
     }
     markWrite(path);
-    fs8.renameSync(temp, path);
+    fs10.renameSync(temp, path);
   } catch (error) {
     try {
-      fs8.unlinkSync(temp);
+      fs10.unlinkSync(temp);
     } catch {
     }
     throw error;
   }
-  fs8.fsyncSync(dirFd);
+  fs10.fsyncSync(dirFd);
 }
 function withTurn(state, resource, busy2, work) {
-  const dir = dirname62(state);
+  const dir = dirname64(state);
   makeDirs(dir, 448);
   let dirFd;
   try {
-    dirFd = fs8.openSync(dir, O_RDONLY5 | O_DIRECTORY2 | O_NOFOLLOW4);
+    dirFd = fs10.openSync(dir, O_RDONLY6 | O_DIRECTORY2 | O_NOFOLLOW5);
   } catch {
     return deferNow("state directory is a link or not a directory");
   }
   const commit = (change) => {
     const audit = `${state.slice(0, -".json".length)}.audit.jsonl`;
-    const fd = openPlain3(audit, O_WRONLY4 | O_APPEND3 | O_CREAT4, 384) ?? deferNow("audit vanished");
+    const fd = openPlain3(audit, O_WRONLY5 | O_APPEND3 | O_CREAT5, 384) ?? deferNow("audit vanished");
     try {
       if (change.replace !== void 0) replaceFile2(dirFd, state, change.replace);
       if (change.rows.length > 0) markWrite(audit);
       for (const row of change.rows) writeAll2(fd, row + "\n");
-      fs8.fsyncSync(fd);
+      fs10.fsyncSync(fd);
       if (change.remove === true) {
         markWrite(state);
-        fs8.unlinkSync(state);
-        fs8.fsyncSync(dirFd);
+        fs10.unlinkSync(state);
+        fs10.fsyncSync(dirFd);
       }
     } catch (error) {
       const status5 = `orch.py operator-turn status --resource ${resource}`;
@@ -30758,7 +32095,7 @@ function withTurn(state, resource, busy2, work) {
     closeQuietly2(dirFd);
   }
 }
-var O_APPEND3, O_CREAT4, O_DIRECTORY2, O_EXCL2, O_NOFOLLOW4, O_NONBLOCK5, O_RDONLY5, O_WRONLY4, errno2;
+var O_APPEND3, O_CREAT5, O_DIRECTORY2, O_EXCL3, O_NOFOLLOW5, O_NONBLOCK6, O_RDONLY6, O_WRONLY5, errno2;
 var init_turn_files = __esm({
   "src/commands/ops/turn-files.ts"() {
     "use strict";
@@ -30767,8 +32104,8 @@ var init_turn_files = __esm({
     init_lock_db();
     init_files2();
     init_result3();
-    ({ O_APPEND: O_APPEND3, O_CREAT: O_CREAT4, O_DIRECTORY: O_DIRECTORY2, O_EXCL: O_EXCL2, O_NOFOLLOW: O_NOFOLLOW4, O_NONBLOCK: O_NONBLOCK5 } = fs8.constants);
-    ({ O_RDONLY: O_RDONLY5, O_WRONLY: O_WRONLY4 } = fs8.constants);
+    ({ O_APPEND: O_APPEND3, O_CREAT: O_CREAT5, O_DIRECTORY: O_DIRECTORY2, O_EXCL: O_EXCL3, O_NOFOLLOW: O_NOFOLLOW5, O_NONBLOCK: O_NONBLOCK6 } = fs10.constants);
+    ({ O_RDONLY: O_RDONLY6, O_WRONLY: O_WRONLY5 } = fs10.constants);
     errno2 = (error) => error.code;
   }
 });
@@ -30781,7 +32118,7 @@ function stamp3(millis, offset) {
 }
 function pyJson(fields3, sorted2) {
   const ordered = sorted2 ? [...fields3].sort(([a], [b2]) => a < b2 ? -1 : a > b2 ? 1 : 0) : fields3;
-  const rows = ordered.map(([key, value4]) => `${JSON.stringify(key)}: ${JSON.stringify(value4)}`);
+  const rows = ordered.map(([key, value3]) => `${JSON.stringify(key)}: ${JSON.stringify(value3)}`);
   return `{${rows.join(", ")}}`;
 }
 function leaseJson(lease, tokenSha256, withFingerprint = true) {
@@ -30799,13 +32136,13 @@ var pad3;
 var init_turn_text = __esm({
   "src/commands/ops/turn-text.ts"() {
     "use strict";
-    pad3 = (value4) => String(value4).padStart(2, "0");
+    pad3 = (value3) => String(value3).padStart(2, "0");
   }
 });
 
 // src/commands/ops/operator-turn.ts
-import { createHash as createHash23, randomBytes as randomBytes8, timingSafeEqual } from "node:crypto";
-import { dirname as dirname63, resolve as resolve67 } from "node:path";
+import { createHash as createHash25, randomBytes as randomBytes9, timingSafeEqual } from "node:crypto";
+import { dirname as dirname65, resolve as resolve68 } from "node:path";
 function epochMillis(text10) {
   const match = ISO2.exec(text10);
   const [year = 0, month = 1, day = 1] = [1, 2, 3].map((index2) => Number(match?.[index2]));
@@ -30815,20 +32152,20 @@ function epochMillis(text10) {
 }
 function statePath(call) {
   const { flags, ctx, resource } = call;
-  const name2 = `${sha2562(resource).slice(0, 32)}.json`;
+  const name2 = `${sha2564(resource).slice(0, 32)}.json`;
   const stateDir = flags.get("--state-dir");
   if (stateDir !== void 0)
     return fromCwd(ctx.cwd, stateDir.endsWith("/") ? stateDir + name2 : `${stateDir}/${name2}`);
-  const root = dirname63(resolve67(ctx.cwd, assetsFile(ctx, flags.get("--assets"))));
+  const root = dirname65(resolve68(ctx.cwd, assetsFile(ctx, flags.get("--assets"))));
   return `${root === "/" ? "" : root}/operator-turns/${name2}`;
 }
 function parseLease(data) {
   const row = typeof data === "object" && data !== null ? data : {};
   const own3 = (key) => Object.hasOwn(row, key) ? row[key] : void 0;
   const field4 = (key) => {
-    const value4 = own3(key);
-    if (typeof value4 === "string" && NON_ASCII3.test(value4)) return deferNow("non-ASCII lease text");
-    if (typeof value4 === "string" && PRINTABLE14.test(value4)) return value4;
+    const value3 = own3(key);
+    if (typeof value3 === "string" && NON_ASCII3.test(value3)) return deferNow("non-ASCII lease text");
+    if (typeof value3 === "string" && PRINTABLE15.test(value3)) return value3;
     throw new Unreadable2("lease");
   };
   const lease = {
@@ -30904,7 +32241,7 @@ function status4(call) {
 function holder(call, lease, token, fingerprint3) {
   const { resource } = call;
   if (lease === void 0) refuse6("not held", acquireAdvice(resource));
-  if (!timingSafeEqual(Buffer.from(sha2562(token), "hex"), Buffer.from(lease.token_sha256, "hex")))
+  if (!timingSafeEqual(Buffer.from(sha2564(token), "hex"), Buffer.from(lease.token_sha256, "hex")))
     refuse6(
       "token does not match the current holder",
       `use the token from your acquire, or wait for ${retry2(resource)}`
@@ -30941,7 +32278,7 @@ function auditRow(call, event, lease, extra) {
 function lockBusy(call) {
   const path = `${call.state}.lock.sqlite`;
   const given2 = call.flags.get("--state-dir");
-  if (given2 !== void 0 && !call.state.startsWith(`${given2}/`) || !PRINTABLE14.test(path))
+  if (given2 !== void 0 && !call.state.startsWith(`${given2}/`) || !PRINTABLE15.test(path))
     deferNow("lock path needs Python");
   const name2 = path.length <= 160 ? path : path.slice(0, 159) + "…";
   return refuse6(
@@ -30966,7 +32303,7 @@ function acquire(call) {
         `held by ${shown6(old.owner)} for ${shown6(old.operation)} until ${old.expires_at}`,
         `${retry2(resource)}; if the holder is gone: ${breakAdvice(resource)}`
       );
-    const token = call.ctx.token?.() ?? randomBytes8(24).toString("base64url");
+    const token = call.ctx.token?.() ?? randomBytes9(24).toString("base64url");
     const fresh2 = {
       owner: owner3,
       operation,
@@ -30977,7 +32314,7 @@ function acquire(call) {
     const rows = [auditRow(call, "acquire", fresh2, [["ttl_seconds", ttl]])];
     if (old !== void 0)
       rows.unshift(auditRow(call, "expired-recovered", old, [["recovered_by", owner3]]));
-    turn.commit({ replace: leaseJson(fresh2, sha2562(token)), rows });
+    turn.commit({ replace: leaseJson(fresh2, sha2564(token)), rows });
     const keep2 = `keep the token private; run work, then orch.py operator-turn release --resource ${resource} --token-file FILE`;
     return done([...view(fresh2, false), ["token", token]], keep2);
   });
@@ -31053,11 +32390,11 @@ function clockOf2(flags, ctx) {
   const minutes = Number(iso.slice(20, 22)) * 60 + Number(iso.slice(23, 25));
   return { now, offset: () => iso[19] === "-" ? -minutes : minutes };
 }
-function printed(value4) {
-  if (typeof value4 === "string") return shown6(value4);
-  if (value4 === null) return "None";
-  if (typeof value4 === "boolean") return value4 ? "True" : "False";
-  return String(value4);
+function printed(value3) {
+  if (typeof value3 === "string") return shown6(value3);
+  if (value3 === null) return "None";
+  if (typeof value3 === "boolean") return value3 ? "True" : "False";
+  return String(value3);
 }
 function envelope(code, data, advice, warnings) {
   const row = (kept2, notes, truncated) => {
@@ -31069,15 +32406,15 @@ function envelope(code, data, advice, warnings) {
   if (Buffer.byteLength(full, "utf8") <= JSON_LIMIT3) return full;
   return row("{}", ["rerun with --fields or a larger --limit for omitted data"], true);
 }
-function render2(json, run2) {
+function render2(json, run3) {
   try {
-    const { data, broken, advice } = run2();
+    const { data, broken, advice } = run3();
     if (json) {
       const members = encoded(data);
       if (broken !== void 0) members.push(["broken", compact3(encoded(broken))]);
       return raw(0, envelope(0, compact3(members), advice, []));
     }
-    const rows = data.map(([key, value4]) => `${key}: ${printed(value4)}`);
+    const rows = data.map(([key, value3]) => `${key}: ${printed(value3)}`);
     if (broken !== void 0) rows.push(`broken: ${pyJson(broken, false)}`);
     return handled(0, [...rows, action(advice)]);
   } catch (error) {
@@ -31102,7 +32439,7 @@ function runOperatorTurn(argv, ctx) {
     });
   });
 }
-var TOKEN_MAX, JSON_LIMIT3, TTL, SPEC6, RESOURCE, TOKEN4, DIGEST4, PRINTABLE14, NON_ASCII3, LINE, ISO2, sha2562, shown6, retry2, acquireAdvice, breakAdvice, done, FIX2, Failure, usage2, refuse6, Unreadable2, unreadable2, turnView, view, FIELDS5, VERBS, compact3, encoded, raw;
+var TOKEN_MAX, JSON_LIMIT3, TTL, SPEC6, RESOURCE, TOKEN4, DIGEST4, PRINTABLE15, NON_ASCII3, LINE, ISO2, sha2564, shown6, retry2, acquireAdvice, breakAdvice, done, FIX2, Failure, usage2, refuse6, Unreadable2, unreadable2, turnView, view, FIELDS5, VERBS, compact3, encoded, raw;
 var init_operator_turn = __esm({
   "src/commands/ops/operator-turn.ts"() {
     "use strict";
@@ -31131,13 +32468,13 @@ var init_operator_turn = __esm({
     RESOURCE = pythonRegex(String.raw`^[A-Za-z0-9._:/-]{1,128}\Z`);
     TOKEN4 = pythonRegex(String.raw`^[A-Za-z0-9_-]{1,256}\Z`);
     DIGEST4 = pythonRegex(String.raw`^[0-9a-f]{64}\Z`);
-    PRINTABLE14 = pythonRegex(String.raw`^[ -~]*\Z`);
+    PRINTABLE15 = pythonRegex(String.raw`^[ -~]*\Z`);
     NON_ASCII3 = pythonRegex(String.raw`[^\x00-\x7f]`);
     LINE = pythonRegex(String.raw`^[ -~]{1,200}\Z`);
     ISO2 = pythonRegex(
       String.raw`^([1-8][0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9][+-]([01][0-9]|2[0-3]):[0-5][0-9]\Z`
     );
-    sha2562 = (text10) => createHash23("sha256").update(text10, "utf8").digest("hex");
+    sha2564 = (text10) => createHash25("sha256").update(text10, "utf8").digest("hex");
     shown6 = (text10) => text10.length <= 80 ? text10 : text10.slice(0, 79) + "…";
     retry2 = (resource) => `orch.py operator-turn status --resource ${resource} and retry after expires_at`;
     acquireAdvice = (resource) => `orch.py operator-turn acquire --resource ${resource} --owner NAME --operation TEXT`;
@@ -31184,7 +32521,7 @@ var init_operator_turn = __esm({
       break: breakTurn
     };
     compact3 = (members) => `{${members.sort(([a = ""], [b2 = ""]) => a < b2 ? -1 : a > b2 ? 1 : 0).map(([key, json]) => `${JSON.stringify(key)}:${json}`).join(",")}}`;
-    encoded = (fields3) => fields3.map(([key, value4]) => [key, JSON.stringify(value4)]);
+    encoded = (fields3) => fields3.map(([key, value3]) => [key, JSON.stringify(value3)]);
     raw = (exitCode, stdout) => ({
       kind: "handled",
       exitCode,
@@ -31195,17 +32532,17 @@ var init_operator_turn = __esm({
 });
 
 // src/commands/ops/usage-codex.ts
-function map2(value4) {
-  const plain6 = typeof value4 === "object" && value4 !== null && !Array.isArray(value4);
-  return plain6 && !Object.hasOwn(value4, "\0float") ? value4 : {};
+function map2(value3) {
+  const plain6 = typeof value3 === "object" && value3 !== null && !Array.isArray(value3);
+  return plain6 && !Object.hasOwn(value3, "\0float") ? value3 : {};
 }
-function metric2(value4, min = 0) {
-  if (typeof value4 !== "number" || !Number.isInteger(value4) || value4 < min) return void 0;
-  return value4 <= Number.MAX_SAFE_INTEGER ? value4 : deferNow("a counter needs Python integers");
+function metric2(value3, min = 0) {
+  if (typeof value3 !== "number" || !Number.isInteger(value3) || value3 < min) return void 0;
+  return value3 <= Number.MAX_SAFE_INTEGER ? value3 : deferNow("a counter needs Python integers");
 }
-function stampOf5(value4) {
-  if (typeof value4 !== "string") return void 0;
-  const [, clock3 = "", fraction = "", zone = ""] = STAMP6.exec(value4) ?? deferNow("a timestamp needs Python");
+function stampOf5(value3) {
+  if (typeof value3 !== "string") return void 0;
+  const [, clock3 = "", fraction = "", zone = ""] = STAMP6.exec(value3) ?? deferNow("a timestamp needs Python");
   const seconds3 = Date.parse(`${clock3}Z`);
   if (clock3.startsWith("0000") || Number.isNaN(seconds3) || !new Date(seconds3).toISOString().startsWith(clock3))
     return deferNow("a timestamp needs Python");
@@ -31224,8 +32561,8 @@ function rowsOf2(bytes) {
   if (text10.includes("\r")) return deferNow("a session file has carriage returns");
   return text10.split("\n").filter((line3) => !BLANK2.test(line3)).map((line3) => map2(parseJson(line3) ?? deferNow("an incomplete session file")));
 }
-function turnId(value4) {
-  if (value4 === void 0 || value4 === null || typeof value4 === "string") return value4 ?? void 0;
+function turnId(value3) {
+  if (value3 === void 0 || value3 === null || typeof value3 === "string") return value3 ?? void 0;
   return deferNow("a turn ID needs Python");
 }
 function delta(current, previous, last) {
@@ -31263,13 +32600,13 @@ function countTokens(turn, info, previous) {
   const next = empty2 ? previous : counters;
   if (turn === void 0) return next;
   turn.window = metric2(info.model_context_window, 1) ?? turn.window;
-  const repeat = !empty2 && counters.every((value4, at2) => previous?.[at2] === value4);
+  const repeat = !empty2 && counters.every((value3, at2) => previous?.[at2] === value3);
   if (previous !== void 0 && repeat) return next;
   turn.latest = last;
-  const fresh2 = turn.totals === void 0 && counters.every((value4, at2) => value4 === tail2[at2]);
+  const fresh2 = turn.totals === void 0 && counters.every((value3, at2) => value3 === tail2[at2]);
   const { totals } = turn;
-  turn.totals = counters.map((value4, at2) => {
-    const step = delta(value4, fresh2 ? void 0 : previous?.[at2], tail2[at2]);
+  turn.totals = counters.map((value3, at2) => {
+    const step = delta(value3, fresh2 ? void 0 : previous?.[at2], tail2[at2]);
     const sum = totals === void 0 ? 0 : totals[at2];
     return sum === void 0 || step === void 0 ? void 0 : metric2(sum + step);
   });
@@ -31325,9 +32662,9 @@ var init_usage_codex = __esm({
 });
 
 // src/commands/ops/usage-sessions.ts
-import { createHash as createHash24 } from "node:crypto";
-import * as fs9 from "node:fs";
-import { join as join87 } from "node:path";
+import { createHash as createHash26 } from "node:crypto";
+import * as fs11 from "node:fs";
+import { join as join92 } from "node:path";
 function claudeRequests(rows) {
   const seen = /* @__PURE__ */ new Set();
   const out = [];
@@ -31335,19 +32672,19 @@ function claudeRequests(rows) {
     const message = map2(row.message);
     if (row.type !== "assistant" || message.model === "<synthetic>") continue;
     const usage3 = map2(message.usage);
-    const [fresh2, read4, write4, output2] = COUNTERS.map((name2) => metric2(usage3[name2]));
-    if ([fresh2, read4, write4, output2].every((value4) => value4 === void 0)) continue;
+    const [fresh2, read4, write3, output2] = COUNTERS.map((name2) => metric2(usage3[name2]));
+    if ([fresh2, read4, write3, output2].every((value3) => value3 === void 0)) continue;
     const [kind, request2] = (row.requestId ?? void 0) === void 0 ? ["message", message.id] : ["request", row.requestId];
-    let run2;
+    let run3;
     if (typeof request2 === "string" && ID2.test(request2)) {
-      run2 = createHash24("sha256").update(`["${kind}", "${request2}"]`).digest("hex");
-      if (seen.has(run2)) continue;
-      seen.add(run2);
+      run3 = createHash26("sha256").update(`["${kind}", "${request2}"]`).digest("hex");
+      if (seen.has(run3)) continue;
+      seen.add(run3);
     }
-    const total = fresh2 === void 0 || read4 === void 0 || write4 === void 0 ? void 0 : metric2(fresh2 + read4 + write4);
+    const total = fresh2 === void 0 || read4 === void 0 || write3 === void 0 ? void 0 : metric2(fresh2 + read4 + write3);
     const { model } = message;
     out.push({
-      run: run2,
+      run: run3,
       thread: row.isSidechain === true ? row.agentId : row.sessionId,
       ended: row.timestamp,
       model: typeof model === "string" && !model.includes("/") ? model : void 0,
@@ -31355,7 +32692,7 @@ function claudeRequests(rows) {
       metrics: {
         input_tokens: total,
         cached_input_tokens: read4,
-        cache_write_input_tokens: write4,
+        cache_write_input_tokens: write3,
         output_tokens: output2,
         context_input_tokens: total,
         context_cached_input_tokens: read4
@@ -31365,7 +32702,7 @@ function claudeRequests(rows) {
   return out;
 }
 function readLocal(path) {
-  if (fs9.statSync(path, { throwIfNoEntry: false })?.isFile() === false)
+  if (fs11.statSync(path, { throwIfNoEntry: false })?.isFile() === false)
     deferNow("the local catalog needs Python");
   const text10 = readIfPresent(path, 1 << 20);
   if (text10 !== void 0 && ODD_WINDOW2.test(text10))
@@ -31373,11 +32710,11 @@ function readLocal(path) {
   return text10?.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
 }
 function lookupIn(assets2) {
-  let resolve69;
+  let resolve70;
   const load3 = () => resolver(loadCatalog(skillFile("catalog.yaml"), assets2, readLocal));
   return (model) => {
-    resolve69 ??= load3();
-    return resolve69(model, true, true)[0];
+    resolve70 ??= load3();
+    return resolve70(model, true, true)[0];
   };
 }
 function tierFields(seen) {
@@ -31393,7 +32730,7 @@ function tierFields(seen) {
     ...thread === void 0 ? {} : { tier_thread: thread }
   };
 }
-function entryOf3(source2, run2, seen, lookup2) {
+function entryOf3(source2, run3, seen, lookup2) {
   const metrics = { ...seen.metrics };
   for (const [total = "", cached2 = ""] of [
     ["input_tokens", "cached_input_tokens"],
@@ -31411,7 +32748,7 @@ function entryOf3(source2, run2, seen, lookup2) {
   usage3.usd = field3(void 0);
   const tier2 = tierFields(seen);
   const ended = stampOf5(seen.ended);
-  const key = createHash24("sha256").update(`["${source2}", "${run2}"]`).digest("hex");
+  const key = createHash26("sha256").update(`["${source2}", "${run3}"]`).digest("hex");
   const body = {
     event: "usage",
     run_key: key,
@@ -31433,24 +32770,24 @@ function sessionsRoot(given2, ctx) {
     const raw2 = home === "" ? ctx.env.HOME ?? deferNow("home directory") : home;
     if (raw2.startsWith("~") || raw2.split("/").includes(".."))
       deferNow("the sessions path needs Python");
-    root = join87(raw2, home === "" ? ".claude/projects" : "projects");
+    root = join92(raw2, home === "" ? ".claude/projects" : "projects");
   } else if (root === "" || root.startsWith("~") || root.endsWith("/") || root.split("/").includes(".."))
     deferNow("the sessions path form needs Python");
   const path = fromCwd(ctx.cwd, root);
-  if (fs9.statSync(path, { throwIfNoEntry: false })?.isDirectory() !== true)
+  if (fs11.statSync(path, { throwIfNoEntry: false })?.isDirectory() !== true)
     deferNow("only a manual single-run capture is decided without a sessions folder");
   return path;
 }
 function sessionFiles(folder, prefix3) {
   const files = [];
   const folders = [];
-  for (const entry2 of fs9.readdirSync(folder, { withFileTypes: true })) {
+  for (const entry2 of fs11.readdirSync(folder, { withFileTypes: true })) {
     if (!ASCII4.test(entry2.name)) deferNow("a session path needs Python");
-    const path = join87(folder, entry2.name);
+    const path = join92(folder, entry2.name);
     if (entry2.isDirectory()) folders.push(entry2.name);
     else {
       const linked = entry2.isSymbolicLink();
-      const target3 = linked ? fs9.statSync(path, { throwIfNoEntry: false }) : void 0;
+      const target3 = linked ? fs11.statSync(path, { throwIfNoEntry: false }) : void 0;
       if (target3?.isDirectory() === true) continue;
       if (!entry2.name.startsWith(prefix3) || !entry2.name.endsWith(".jsonl")) continue;
       if (linked ? target3?.isFile() !== true : !entry2.isFile())
@@ -31459,22 +32796,22 @@ function sessionFiles(folder, prefix3) {
     }
   }
   return [
-    ...files.toSorted().map((name2) => join87(folder, name2)),
-    ...folders.toSorted().flatMap((name2) => sessionFiles(join87(folder, name2), prefix3))
+    ...files.toSorted().map((name2) => join92(folder, name2)),
+    ...folders.toSorted().flatMap((name2) => sessionFiles(join92(folder, name2), prefix3))
   ];
 }
 function readSession(path, limit2) {
-  const fd = fs9.openSync(path, fs9.constants.O_RDONLY | fs9.constants.O_NONBLOCK);
+  const fd = fs11.openSync(path, fs11.constants.O_RDONLY | fs11.constants.O_NONBLOCK);
   try {
-    const info = fs9.fstatSync(fd);
+    const info = fs11.fstatSync(fd);
     if (!info.isFile() || info.size > limit2) return deferNow("a session file needs Python");
     const buffer = Buffer.alloc(info.size);
     let size = 0;
     for (let count6 = 1; count6 > 0 && size < info.size; size += count6)
-      count6 = fs9.readSync(fd, buffer, size, info.size - size, null);
+      count6 = fs11.readSync(fd, buffer, size, info.size - size, null);
     return buffer.subarray(0, size);
   } finally {
-    fs9.closeSync(fd);
+    fs11.closeSync(fd);
   }
 }
 function sessionRows(capture) {
@@ -31517,16 +32854,16 @@ var init_usage_sessions = __esm({
     ODD_WINDOW2 = pythonRegex(
       String.raw`context_window(?!["']?[ \t]*:[ \t]*[0-9]+[ \t]*(?:[,}\]#\r\n]|\Z))`
     );
-    field3 = (value4) => value4 === void 0 ? { provenance: "unknown" } : { value: value4, provenance: "observed" };
+    field3 = (value3) => value3 === void 0 ? { provenance: "unknown" } : { value: value3, provenance: "observed" };
   }
 });
 
 // src/commands/ops/usage.ts
-import { createHash as createHash25, randomUUID as randomUUID8 } from "node:crypto";
-import { dirname as dirname64, join as join88, resolve as resolve68 } from "node:path";
-function cleanRef4(ref) {
+import { createHash as createHash27, randomUUID as randomUUID9 } from "node:crypto";
+import { dirname as dirname66, join as join93, resolve as resolve69 } from "node:path";
+function cleanRef5(ref) {
   let label = ref.trim();
-  if (FS_PATH.test(label)) {
+  if (FS_PATH2.test(label)) {
     let end = label.length;
     while (end > 0 && "/\\".includes(label.charAt(end - 1))) end--;
     label = label.slice(label.slice(0, end).lastIndexOf("/") + 1, end);
@@ -31572,7 +32909,7 @@ function requireNoPolicy(ctx) {
   const found2 = top.code === 0 ? top.stdout.trim() : "";
   const root = found2 === "" ? ctx.cwd : found2;
   const read4 = (file2) => {
-    const bytes = readPlain(join88(root, file2));
+    const bytes = readPlain(join93(root, file2));
     if (bytes !== void 0) strictText.decode(bytes);
     return bytes;
   };
@@ -31584,26 +32921,26 @@ function lineOf(entry2, stamped3, host2) {
     ...entry2,
     ts,
     host_id: host2,
-    idempotency_key: randomUUID8().replaceAll("-", ""),
+    idempotency_key: randomUUID9().replaceAll("-", ""),
     skill_version: version2
   }) + "\n";
 }
 function workspace(flags, ctx, assetsArg) {
   if (assetsArg.startsWith("//")) deferNow("the assets path form needs Python");
   const cwd = physical(ctx.cwd);
-  const beside = dirname64(resolve68(cwd, assetsArg));
+  const beside = dirname66(resolve69(cwd, assetsArg));
   const plans = flags.get("--plans-dir");
   if (plans?.startsWith("~") === true) deferNow("the plans path form needs Python");
-  requireQuietPlans(plans === void 0 ? join88(beside, "plans") : fromCwd(cwd, plans));
+  requireQuietPlans(plans === void 0 ? join93(beside, "plans") : fromCwd(cwd, plans));
   requireNoPolicy(ctx);
   const ts = stampOf(flags, ctx);
   const own3 = flags.get("--ledger");
-  const ledger2 = own3 === void 0 ? join88(beside, "ledger.jsonl") : fromCwd(cwd, own3);
+  const ledger2 = own3 === void 0 ? join93(beside, "ledger.jsonl") : fromCwd(cwd, own3);
   return { beside, cwd, ledger: ledger2, ts, version: skillVersion() };
 }
-function written(run2) {
+function written(run3) {
   try {
-    return run2();
+    return run3();
   } catch (error) {
     if (!(error instanceof UsageWriteFailed)) throw error;
     const why = `error: writing the ledger failed (${error.message}); rerun usage to see whether the row exists
@@ -31612,8 +32949,8 @@ function written(run2) {
   }
 }
 function boundOf(assets2, key, fallback) {
-  const value4 = preference(assets2, `ledger.${key}`);
-  return typeof value4 === "number" && Number.isSafeInteger(value4) && value4 > 0 ? Math.min(value4, fallback) : fallback;
+  const value3 = preference(assets2, `ledger.${key}`);
+  return typeof value3 === "number" && Number.isSafeInteger(value3) && value3 > 0 ? Math.min(value3, fallback) : fallback;
 }
 function requirePlainPaths(flags, ctx) {
   const given2 = words("--sessions --ledger --assets --plans-dir").map((name2) => flags.get(name2));
@@ -31639,7 +32976,7 @@ function recordSessions(parsed4, ctx, assetsArg, assets2, source2) {
     source: source2,
     root: sessionsRoot(flags.get("--sessions"), ctx),
     limit: boundOf(assets2, "usage_source_bytes", SOURCE_BYTES),
-    assets: resolve68(space3.cwd, assetsArg)
+    assets: resolve69(space3.cwd, assetsArg)
   });
   const bulk = rows.map(({ key, body }) => ({
     key,
@@ -31672,8 +33009,8 @@ function recordManual(parsed4, ctx, assetsArg, assets2) {
     deferNow("other ledger preferences change what is written");
   const estimate = estimateOf(flags.get("--estimate"));
   const space3 = workspace(flags, ctx, assetsArg);
-  const key = createHash25("sha256").update(`["manual", ${JSON.stringify(runId3)}]`).digest("hex");
-  const label = ref === "" ? void 0 : cleanRef4(ref);
+  const key = createHash27("sha256").update(`["manual", ${JSON.stringify(runId3)}]`).digest("hex");
+  const label = ref === "" ? void 0 : cleanRef5(ref);
   return written(() => {
     const entry2 = {
       event: "usage",
@@ -31708,7 +33045,7 @@ function runUsage(argv, ctx) {
     return from === "claude" || from === "codex" && flags.has("--sessions") ? recordSessions(parsed4, ctx, assetsArg, load3.assets, from) : recordManual(parsed4, ctx, assetsArg, load3.assets);
   });
 }
-var SPEC7, HARNESS_ENV, BULK, SOURCE_BYTES, MAX_ROWS, UNSUPPORTED, METRICS2, CATALOG_FIELDS, RUN_ID3, DIGITS5, FS_PATH, SAFE5, RETRY, strictText;
+var SPEC7, HARNESS_ENV, BULK, SOURCE_BYTES, MAX_ROWS, UNSUPPORTED, METRICS2, CATALOG_FIELDS, RUN_ID3, DIGITS5, FS_PATH2, SAFE5, RETRY, strictText;
 var init_usage = __esm({
   "src/commands/ops/usage.ts"() {
     "use strict";
@@ -31746,7 +33083,7 @@ var init_usage = __esm({
     CATALOG_FIELDS = ["context_window", "usd"];
     RUN_ID3 = pythonRegex(String.raw`^[A-Za-z0-9._:/-]{1,200}\Z`);
     DIGITS5 = pythonRegex(String.raw`^[0-9]{1,19}\Z`);
-    FS_PATH = pythonRegex(String.raw`^(?:[/~\\]|\.\.?/|[A-Za-z]:)`);
+    FS_PATH2 = pythonRegex(String.raw`^(?:[/~\\]|\.\.?/|[A-Za-z]:)`);
     SAFE5 = pythonRegex(String.raw`^[A-Za-z0-9._#:-]\Z`);
     RETRY = "action: restore catalog, plans and ledger access, then retry usage";
     strictText = new TextDecoder("utf-8", { fatal: true });
@@ -31789,14 +33126,14 @@ var init_slice_ops = __esm({
 });
 
 // src/slice-router/slice-c.ts
-import { readFileSync as readFileSync42 } from "node:fs";
+import { readFileSync as readFileSync45 } from "node:fs";
 function isSliceC(command2) {
   for (const name2 of SLICE_C_COMMANDS) if (name2 === command2) return true;
   return false;
 }
 function installedVersion() {
   try {
-    const [first, ...lines] = readFileSync42(skillFile("SKILL.md"), "utf8").split("\n");
+    const [first, ...lines] = readFileSync45(skillFile("SKILL.md"), "utf8").split("\n");
     if (first?.trim() !== "---") return void 0;
     for (const line3 of lines) {
       if (line3.trim() === "---") break;
@@ -31845,7 +33182,7 @@ var init_slice_c = __esm({
     VERSION7 = pythonRegex(String.raw`^ {2}version: *"([0-9]+\.[0-9]+\.[0-9]+)"\s*\Z`);
     ledger = (command2) => (argv, scope, ctx) => {
       const skillVersion2 = ctx.skillVersion ?? installedVersion();
-      return skillVersion2 === void 0 ? defer9("skill version unknown") : runLedgerMutation(command2, argv, {
+      return skillVersion2 === void 0 ? defer8("skill version unknown") : runLedgerMutation(command2, argv, {
         cwd: scope.cwd,
         assetsPath: scope.assetsPath,
         env: scope.env,
@@ -31898,13 +33235,13 @@ var init_slice_c_native = __esm({
 
 // src/native.ts
 init_discover();
-import process18 from "node:process";
+import process20 from "node:process";
 
 // src/main.ts
 init_dispatcher();
 import { Buffer as Buffer16 } from "node:buffer";
 import { readSync as readSync6 } from "node:fs";
-import process10 from "node:process";
+import process11 from "node:process";
 
 // src/encoding.ts
 init_contracts();
@@ -31966,10 +33303,10 @@ function contractStream() {
     length += n;
   }
   if (length === buffer.length) throw new Error("Oversized fixture");
-  const value4 = JSON.parse(buffer.toString("utf8", 0, length));
-  if (Array.isArray(value4) && value4.every(isEventV1)) return String(value4.length) + "\n";
-  if (typeof value4 === "object" && value4 !== null && "page" in value4 && isEnvelopeV1(value4.page) && "signature" in value4 && typeof value4.signature === "string" && "offset" in value4 && typeof value4.offset === "number")
-    return encodePage(value4.page, value4.signature, value4.offset);
+  const value3 = JSON.parse(buffer.toString("utf8", 0, length));
+  if (Array.isArray(value3) && value3.every(isEventV1)) return String(value3.length) + "\n";
+  if (typeof value3 === "object" && value3 !== null && "page" in value3 && isEnvelopeV1(value3.page) && "signature" in value3 && typeof value3.signature === "string" && "offset" in value3 && typeof value3.offset === "number")
+    return encodePage(value3.page, value3.signature, value3.offset);
   throw new Error("Invalid contract");
 }
 
@@ -31981,9 +33318,9 @@ import { readSync as readSync3 } from "node:fs";
 // src/review-projection.ts
 init_regex();
 var runId = pythonRegex(String.raw`\A[A-Za-z0-9._:/-]+\Z`);
-function valid(value4) {
-  if (typeof value4 !== "object" || value4 === null || Object.keys(value4).length !== 3) return false;
-  return "event" in value4 && value4.event === "ReviewRoundRecorded" && "run_id" in value4 && typeof value4.run_id === "string" && runId.test(value4.run_id) && "result" in value4 && (value4.result === "clean" || value4.result === "findings" || value4.result === "regression" || value4.result === "design-gap");
+function valid(value3) {
+  if (typeof value3 !== "object" || value3 === null || Object.keys(value3).length !== 3) return false;
+  return "event" in value3 && value3.event === "ReviewRoundRecorded" && "run_id" in value3 && typeof value3.run_id === "string" && runId.test(value3.run_id) && "result" in value3 && (value3.result === "clean" || value3.result === "findings" || value3.result === "regression" || value3.result === "design-gap");
 }
 function replay(source2, offset, chunk3, previous) {
   const prior = previous?.source === source2 ? previous : void 0;
@@ -32034,6 +33371,330 @@ function reviewStream() {
   return state.counts;
 }
 
+// src/slice-router/bridge-discovery.ts
+init_pycompat();
+init_dispatcher();
+init_discovery_guard();
+import * as fs3 from "node:fs";
+import process5 from "node:process";
+
+// src/slice-router/bridge-argparse.ts
+var HELP = { name: "--help", kind: "h" };
+var ROLES = "implementer|reviewer|orchestrator";
+var TIERS = "trivial|standard|hard|frontier";
+var RISKS = "low|medium|high";
+var COMMON = "!full assets now catalog idempotency-key";
+function parseFlag(tok) {
+  const c0 = tok[0] ?? "";
+  const kind = c0 === "!" ? "b" : c0 === "+" ? "e" : c0 === "?" ? "o" : c0 === "#" ? "i" : "s";
+  const body = kind === "s" ? tok : tok.slice(1);
+  const eq = body.indexOf("=");
+  const name2 = `--${eq < 0 ? body : body.slice(0, eq)}`;
+  return eq < 0 ? { name: name2, kind } : { name: name2, kind, choices: body.slice(eq + 1).split("|") };
+}
+function spec(def, req = "", mutex = "", maxPos = 0, alias = false) {
+  const flags = [
+    { name: "-h", kind: "h" },
+    HELP,
+    ...`${COMMON} ${def}`.split(" ").map(parseFlag)
+  ];
+  return {
+    flags,
+    byName: new Map(flags.map((f) => [f.name, f])),
+    req: req ? req.split(" ").map((r) => `--${r}`) : [],
+    mutex: mutex ? mutex.split(" ") : [],
+    maxPos,
+    alias
+  };
+}
+var SPECS = {
+  select: spec(
+    `!final-review !ui !fail-on-low base head repo-dir run-id rubric repo plan plans-dir ledger available override reason prefer-family ref implementer current exclude-provider +paths surface-rule=owner-steers|other-repo|stacked|phases|children|hours|bounded-work|harness role=${ROLES} complexity=${TIERS} risk=${RISKS} #coordination=0|1|2 fallback=proceed|defer|ask below-tier=stage|wait|proceed phase=plan|review|supervise`
+  ),
+  launch: spec(
+    `!print-brief !doc-review !no-doc-review !no-probe plans-dir check-brief parent ref run-id head available ledger out conversation-language harness resume codex-profile run-resume exclude-provider +paths brief-role=${ROLES} phase=prepare|implement review-required=yes|no`,
+    "",
+    "--print-brief:--check-brief",
+    1
+  ),
+  escalate: spec(
+    `!dry-run !approved repo-name ref current available implementer run-id to ledger role=${ROLES} cause=rework|findings|status #findings complexity=${TIERS} risk=${RISKS} #coordination=0|1|2`,
+    "role ref current cause available"
+  ),
+  "land-check": spec(
+    `!plan !wait-checks !status repo-name ref available repo repo-dir base head attestation adapter forge-state target write-receipt receipt ledger clear-followup entry ?retry-removed risk=${RISKS} operation=queue|merge queue-confirmation=pending|not-admitted merge-method=squash|merge|rebase`,
+    "ref risk",
+    "--adapter:--forge-state --write-receipt:--receipt",
+    0,
+    true
+  )
+};
+var isDigit = (c) => c >= 48 && c <= 57;
+function looksLikeOption(token) {
+  if (token.length < 2 || token.charCodeAt(0) !== 45 || token.includes(" ")) return false;
+  const c1 = token.charCodeAt(1);
+  return !isDigit(c1) && !(c1 === 46 && token.length > 2 && isDigit(token.charCodeAt(2)));
+}
+function badInt(raw2, choices) {
+  const s2 = raw2.trim();
+  const start = s2.startsWith("+") || s2.startsWith("-") ? 1 : 0;
+  if (start === s2.length) return true;
+  let plain6 = true;
+  for (let i = start; i < s2.length; i++) {
+    const c = s2.charCodeAt(i);
+    if (c < 128 && c !== 95 && !isDigit(c)) return true;
+    plain6 = plain6 && isDigit(c);
+  }
+  if (!plain6 || choices === void 0 || s2.length > 4300) return false;
+  let z = start;
+  while (z + 1 < s2.length && s2.charCodeAt(z) === 48) z++;
+  const d = s2.slice(z);
+  return !choices.includes(d === "0" ? "0" : s2.startsWith("-") ? `-${d}` : d);
+}
+function resolveOpt(token, sp) {
+  if (token.length < 2 || token.charCodeAt(0) !== 45) return { kind: "pos" };
+  const eq = token.indexOf("=");
+  const name2 = eq < 0 ? token : token.slice(0, eq);
+  const inline2 = eq < 0 ? void 0 : token.slice(eq + 1);
+  const exact = sp.byName.get(name2);
+  if (exact !== void 0) return { kind: "flag", flag: exact, inline: inline2 };
+  if (token.startsWith("-h") && !token.startsWith("--") && token.charCodeAt(2) !== 61)
+    return { kind: "flag", flag: HELP, inline: void 0 };
+  if (name2.startsWith("--") || name2 === "-" && eq >= 0) {
+    let ms = sp.flags.filter((f) => f.name.startsWith(name2));
+    if (sp.alias && ms.length > 1) {
+      const f = ms.filter((m) => m.name !== "--repo-dir");
+      if (f.length > 0) ms = f;
+    }
+    if (ms.length === 1) return { kind: "flag", flag: ms[0], inline: inline2 };
+    if (ms.length > 1) return { kind: "ambiguous" };
+  }
+  return looksLikeOption(token) ? { kind: "unknown" } : { kind: "pos" };
+}
+var isVal = (tok, sp) => tok !== void 0 && tok !== "--" && resolveOpt(tok, sp).kind === "pos";
+function mark(name2, sp, seen, next) {
+  for (const pair of sp.mutex) {
+    const [a, b2] = pair.split(":");
+    if (name2 === a && seen.has(b2 ?? "") || name2 === b2 && seen.has(a ?? "")) return "error";
+  }
+  seen.add(name2);
+  return next;
+}
+function consume2(m, argv, at2, sp, seen) {
+  const { flag: f, inline: inline2 } = m;
+  if (f.kind === "h" || f.kind === "b")
+    return inline2 !== void 0 ? "error" : f.kind === "h" ? "help" : mark(f.name, sp, seen, at2);
+  if (f.kind === "o")
+    return mark(f.name, sp, seen, inline2 === void 0 && isVal(argv[at2 + 1], sp) ? at2 + 1 : at2);
+  if (f.kind === "e") {
+    if (inline2 !== void 0) return mark(f.name, sp, seen, at2);
+    if (!isVal(argv[at2 + 1], sp)) return "error";
+    let next = at2 + 1;
+    while (isVal(argv[next + 1], sp)) next++;
+    return mark(f.name, sp, seen, next);
+  }
+  const v = inline2 ?? (isVal(argv[at2 + 1], sp) ? argv[at2 + 1] : void 0);
+  if (v === void 0) return "error";
+  if (f.kind === "i" ? badInt(v, f.choices) : f.choices !== void 0 && !f.choices.includes(v))
+    return "error";
+  return mark(f.name, sp, seen, inline2 === void 0 ? at2 + 1 : at2);
+}
+function hasProvenArgparseError(cmd, sub2, forInj = false) {
+  const sp = SPECS[cmd];
+  if (sp === void 0) return false;
+  const seen = /* @__PURE__ */ new Set();
+  let pos = 0;
+  let deferred = false;
+  for (let i = 0; i < sub2.length; i++) {
+    const t = sub2[i] ?? "";
+    if (t === "--") {
+      if (sp.maxPos === 0 || pos + sub2.length - i - 1 > sp.maxPos) deferred = true;
+      break;
+    }
+    const res = resolveOpt(t, sp);
+    if (res.kind !== "flag") {
+      if (res.kind === "ambiguous") return true;
+      if (res.kind === "unknown" || ++pos > sp.maxPos) deferred = true;
+      continue;
+    }
+    const step = consume2(res, sub2, i, sp, seen);
+    if (step === "help") return false;
+    if (step === "error") return true;
+    i = step;
+  }
+  return deferred || sp.req.some((r) => !(forInj && cmd === "escalate" && r === "--available") && !seen.has(r));
+}
+
+// src/slice-router/bridge-discovery.ts
+init_router();
+var MAX_ASSETS_BYTES = 1024 * 1024;
+var BRIDGE2 = new Set(
+  "check select launch escalate defer exhaust rebalance land-check followups probe pause board report review-round".split(
+    " "
+  )
+);
+var run = (argv) => ({ status: "run", argv: [...argv] });
+function toPlain(v) {
+  if (v instanceof Map) {
+    const out = [];
+    for (const [k, x] of v) out.push([k, toPlain(x)]);
+    return Object.fromEntries(out);
+  }
+  return Array.isArray(v) ? v.map(toPlain) : v;
+}
+function readAssetsBytes(full) {
+  const ok2 = (s2) => s2.isFile() && s2.size <= MAX_ASSETS_BYTES;
+  let fd;
+  try {
+    if (!ok2(fs3.statSync(full))) throw new Error("assets path is not readable");
+    fd = fs3.openSync(full, fs3.constants.O_RDONLY | fs3.constants.O_NONBLOCK);
+    if (!ok2(fs3.fstatSync(fd))) throw new Error("assets path is not readable");
+    return fs3.readFileSync(fd);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return void 0;
+    throw error;
+  } finally {
+    if (fd !== void 0) fs3.closeSync(fd);
+  }
+}
+function splitLeadingHarness(argv) {
+  let i = 0;
+  let globalHarness;
+  while (i < argv.length) {
+    const t = argv[i] ?? "";
+    const eq = t.indexOf("=");
+    const name2 = eq < 0 ? t : t.slice(0, eq);
+    if (!name2.startsWith("--") || name2.length < 4 || !"--harness".startsWith(name2)) break;
+    if (eq < 0 && (argv[i + 1] === void 0 || looksLikeOption(argv[i + 1] ?? ""))) break;
+    globalHarness = eq >= 0 ? t.slice(eq + 1) : argv[i + 1];
+    i += eq >= 0 ? 1 : 2;
+  }
+  return { cmd: argv[i], subArgv: argv.slice(i + 1), globalHarness };
+}
+function scanAssetsFlag(argv) {
+  let out;
+  for (let i = 0; i < argv.length && argv[i] !== "--"; i++) {
+    const t = argv[i] ?? "";
+    const eq = t.indexOf("=");
+    const name2 = eq < 0 ? t : t.slice(0, eq);
+    if (!name2.startsWith("--") || name2.length < 4 || !"--assets".startsWith(name2)) continue;
+    const raw2 = eq >= 0 ? t.slice(eq + 1) : argv[i + 1];
+    if (eq < 0 && (raw2 === void 0 || looksLikeOption(raw2))) return null;
+    if (eq < 0) i++;
+    out = raw2 !== void 0 && raw2.trim() !== "" ? raw2 : null;
+  }
+  return out;
+}
+var lastWire;
+function bridgeGate(argv, cmd, opts, read4) {
+  if (cmd === void 0 || !BRIDGE2.has(cmd) || argv.some(lossy) || lossyEnvironment())
+    return void 0;
+  const assets2 = tryLoadAssetsMap(opts.env, opts.cwd, void 0, read4);
+  if (assets2 === void 0) return void 0;
+  const prefs = assets2.get("preferences");
+  const rt = prefs instanceof Map ? prefs.get("runtime") : void 0;
+  const ov = rt instanceof Map ? rt.get("slice_overrides") : void 0;
+  if (ov !== void 0 && ov !== null) {
+    if (!(ov instanceof Map)) return void 0;
+    const pin = ov.get(cmd);
+    if (pin !== void 0 && pin !== "native" && pin !== "node") return void 0;
+  }
+  const settings3 = runtimeSettings(toPlain(assets2), opts.env);
+  return settings3.error !== null || settings3.engine === "python" ? void 0 : assets2;
+}
+var emit = (fn, fd, s2) => {
+  if (fn !== void 0) fn(s2);
+  else if (s2 !== "") {
+    try {
+      fs3.writeSync(fd, s2);
+    } catch {
+    }
+  }
+};
+function withAssetsFlag(stdout, assetsArg) {
+  if (assetsArg === void 0) return stdout;
+  const opt = ` --assets ${shellQuote(assetsArg)}`;
+  return stdout.split("\n").map((line3) => {
+    const at2 = line3.startsWith("action: ") ? line3.indexOf("scripts/orch discover ") : -1;
+    if (at2 < 0) return line3;
+    const end = line3.indexOf(")", at2);
+    if (end >= 0) return `${line3.slice(0, end)}${opt}${line3.slice(end)}`;
+    const rep = line3.indexOf("--replace", at2);
+    return rep < 0 ? line3 : `${line3.slice(0, rep + 9)}${opt}${line3.slice(rep + 9)}`;
+  }).join("\n");
+}
+function applyAdmitted(ctx, admitted, opts) {
+  if (admitted.kind === "held") {
+    if (hasProvenArgparseError(ctx.cmd, ctx.subArgv, false)) return run(ctx.argv);
+    emit(opts.stdout, 1, withAssetsFlag(admitted.stdout, ctx.assetsArg));
+    emit(opts.stderr, 2, admitted.stderr);
+    return { status: "exit", code: admitted.exitCode };
+  }
+  if (admitted.kind !== "admitted") return run(ctx.argv);
+  const injects = admitted.event === "admit_cache" && admitted.cachePath !== void 0;
+  if ((injects || admitted.offlineNote !== void 0) && hasProvenArgparseError(ctx.cmd, ctx.subArgv, true))
+    return run(ctx.argv);
+  if (admitted.offlineNote !== void 0) emit(opts.stderr, 2, admitted.offlineNote);
+  if (!injects) return run(ctx.argv);
+  const needPrefix = admitted.harness !== void 0 && admitted.harness !== "t3" && ctx.globalHarness === void 0 && (opts.env.AGENT_ORCHESTRATION_HARNESS ?? "").trim() === "";
+  const sep2 = ctx.argv.indexOf("--");
+  const av = ["--available", `@${admitted.cachePath}`];
+  const next = sep2 < 0 ? [...ctx.argv, ...av] : [...ctx.argv.slice(0, sep2), ...av, ...ctx.argv.slice(sep2)];
+  return needPrefix ? { status: "run", argv: next, pythonPrefix: ["--harness", admitted.harness] } : { status: "run", argv: next };
+}
+function runBridge(argv, opts) {
+  const { cmd, subArgv, globalHarness } = splitLeadingHarness(argv);
+  const read4 = opts.read ?? readAssetsBytes;
+  const defAssets = bridgeGate(argv, cmd, opts, read4);
+  if (defAssets === void 0 || cmd === void 0) return run(argv);
+  const flag5 = scanAssetsFlag(subArgv);
+  const autoSave = cmd === "check" || cmd === "probe";
+  if (flag5 === null && !autoSave) return run(argv);
+  const assets2 = flag5 === void 0 ? defAssets : flag5 === null ? void 0 : tryLoadAssetsMap(opts.env, opts.cwd, flag5, read4);
+  if (assets2 === void 0 && !autoSave) return run(argv);
+  const { env, cwd } = opts;
+  const admitOpts = {
+    command: cmd,
+    argv: subArgv,
+    env,
+    cwd,
+    globalHarness,
+    assets: assets2,
+    ...assets2 === void 0 ? { assetsFile: flag5 ?? "" } : {},
+    read: read4
+  };
+  if (cmd === "check") {
+    return {
+      status: "run",
+      argv: [...argv],
+      afterSuccess: () => {
+        const admitted2 = admitDiscovery(admitOpts);
+        if (admitted2.kind === "admitted" && admitted2.offlineNote !== void 0)
+          emit(opts.stderr, 2, admitted2.offlineNote);
+      }
+    };
+  }
+  const admitted = admitDiscovery(admitOpts);
+  return applyAdmitted(
+    { argv, subArgv, cmd, globalHarness, assetsArg: flag5 ?? void 0 },
+    admitted,
+    opts
+  );
+}
+function applyDiscoveryBridge(argv, opts) {
+  const res = runBridge(argv, opts);
+  lastWire = { argv, env: opts.env, cwd: opts.cwd, res };
+  return res;
+}
+function prepareBridgeArgv(argv, opts = {}) {
+  const env = opts.env ?? process5.env;
+  const cwd = opts.cwd ?? process5.cwd();
+  const cached2 = lastWire?.argv === argv && lastWire.env === env && lastWire.cwd === cwd;
+  const res = cached2 ? lastWire.res : runBridge(argv, { ...opts, env, cwd });
+  lastWire = void 0;
+  return res.status === "run" && res.pythonPrefix !== void 0 ? { status: "run", argv: [...res.pythonPrefix, ...res.argv] } : res;
+}
+
 // src/main.ts
 var hookUsage = "usage: python3 -S orch.py hook probe < event.json";
 var probeLimit = 16384;
@@ -32062,37 +33723,37 @@ function probe() {
     }
     const payload2 = input.toString("utf8", 0, length);
     if (Array.from(payload2).length > probeLimit) return 1;
-    const value4 = JSON.parse(payload2);
-    return value4 !== null && typeof value4 === "object" && !Array.isArray(value4) ? 0 : 1;
+    const value3 = JSON.parse(payload2);
+    return value3 !== null && typeof value3 === "object" && !Array.isArray(value3) ? 0 : 1;
   } catch {
     return 1;
   }
 }
 async function lifecycleHook() {
-  if (process10.env.AO_HOOKS === "0") return 0;
+  if (process11.env.AO_HOOKS === "0") return 0;
   try {
     const { runHookMain: runHookMain2 } = await Promise.resolve().then(() => (init_lifecycle_hook_cli(), lifecycle_hook_cli_exports));
-    await runHookMain2(process10.argv.slice(4));
+    await runHookMain2(process11.argv.slice(4));
   } catch {
   }
   return 0;
 }
 async function preToolUseHook() {
-  if (process10.env.AO_CMD_GUARD === "0") return 0;
-  if (process10.argv.length !== 4) {
+  if (process11.env.AO_CMD_GUARD === "0") return 0;
+  if (process11.argv.length !== 4) {
     console.error("usage: orch hook pre-tool-use < event.json");
     return 1;
   }
   try {
     const { runPreToolUse: runPreToolUse2 } = await Promise.resolve().then(() => (init_hook(), hook_exports));
-    return await runPreToolUse2(process10.env);
+    return await runPreToolUse2(process11.env);
   } catch {
     return 0;
   }
 }
 function selfCheck() {
-  const engineVersion2 = "0.145.0";
-  const sourceTree = "1ff742738ee5c0641b19cd6ec53e8a80b9299fd7";
+  const engineVersion2 = "0.146.0";
+  const sourceTree = "220527a148d3e59f6d79b0c1df9d9f32d78e79b0";
   if (engineVersion2 === "" || sourceTree === "") {
     console.error(
       "self-check unavailable: binary was not built with AO_BUILD_ENGINE_VERSION and AO_BUILD_SOURCE_TREE"
@@ -32104,30 +33765,47 @@ function selfCheck() {
       schema: 1,
       engine_version: engineVersion2,
       source_tree: sourceTree,
-      platform: process10.platform,
-      arch: process10.arch
+      platform: process11.platform,
+      arch: process11.arch
     })
   );
   return 0;
 }
 function useDaemonClient() {
-  return process10.argv.length === 3 && process10.argv[2] === "--rpc" && process10.env.AO_NO_DAEMON !== "1";
+  return process11.argv.length === 3 && process11.argv[2] === "--rpc" && process11.env.AO_NO_DAEMON !== "1";
+}
+async function runCommand(argv, ported2, native) {
+  const done2 = await ported2?.(argv);
+  if (done2 !== void 0) return done2;
+  const prepared = prepareBridgeArgv(argv);
+  if (prepared.status === "exit") return prepared.code;
+  if (prepared.afterSuccess !== void 0) {
+    const code = await dispatchAndWait(prepared.argv, native);
+    if (code === 0) {
+      try {
+        prepared.afterSuccess();
+      } catch {
+      }
+    }
+    return code;
+  }
+  return dispatch(prepared.argv, void 0, native);
 }
 async function main(ported2, native) {
-  if (process10.platform === "win32") {
+  if (process11.platform === "win32") {
     console.error("Windows is not supported; supported platforms are Linux and macOS");
     return 2;
   }
-  if (process10.argv.length === 3 && process10.argv[2] === "--self-check") return selfCheck();
-  if (process10.argv.length === 2 && process10.env.AO_INTERNAL_STREAM === "contracts") {
+  if (process11.argv.length === 3 && process11.argv[2] === "--self-check") return selfCheck();
+  if (process11.argv.length === 2 && process11.env.AO_INTERNAL_STREAM === "contracts") {
     try {
-      process10.stdout.write(contractStream());
+      process11.stdout.write(contractStream());
       return 0;
     } catch {
       return 1;
     }
   }
-  if (process10.argv.length === 2 && process10.env.AO_INTERNAL_STREAM === "reviews") {
+  if (process11.argv.length === 2 && process11.env.AO_INTERNAL_STREAM === "reviews") {
     try {
       console.log(JSON.stringify(reviewStream()));
       return 0;
@@ -32135,36 +33813,33 @@ async function main(ported2, native) {
       return 1;
     }
   }
-  if (process10.argv.length === 2 && process10.env.AO_INTERNAL_STREAM === "brief") {
+  if (process11.argv.length === 2 && process11.env.AO_INTERNAL_STREAM === "brief") {
     const { briefStream: briefStream2 } = await Promise.resolve().then(() => (init_brief(), brief_exports));
     console.log(JSON.stringify(briefStream2()));
     return 0;
   }
-  if (process10.argv.length === 2 && process10.env.AO_INTERNAL_STREAM === "receipt") {
+  if (process11.argv.length === 2 && process11.env.AO_INTERNAL_STREAM === "receipt") {
     const { receiptStream: receiptStream2 } = await Promise.resolve().then(() => (init_receipt(), receipt_exports));
     console.log(JSON.stringify(await receiptStream2()));
     return 0;
   }
-  if (process10.argv.length === 5 && process10.env.AO_INTERNAL_STREAM === "ledger") {
-    const { run: run2 } = await Promise.resolve().then(() => (init_session(), session_exports));
-    run2();
+  if (process11.argv.length === 5 && process11.env.AO_INTERNAL_STREAM === "ledger") {
+    const { run: run3 } = await Promise.resolve().then(() => (init_session(), session_exports));
+    run3();
     return 0;
   }
   if (useDaemonClient()) {
     const { rpcDispatch: rpcDispatch2 } = await Promise.resolve().then(() => (init_daemon_rpc(), daemon_rpc_exports));
     return rpcDispatch2(native);
   }
-  if (process10.argv[2] !== "hook") {
-    const argv = process10.argv.slice(2);
-    return await ported2?.(argv) ?? dispatch(argv, void 0, native);
-  }
+  if (process11.argv[2] !== "hook") return runCommand(process11.argv.slice(2), ported2, native);
   return hook();
 }
 function hook() {
-  const subcommand = process10.argv[3];
+  const subcommand = process11.argv[3];
   if (subcommand === "lifecycle") return lifecycleHook();
   if (subcommand === "pre-tool-use") return preToolUseHook();
-  if (process10.argv.length === 4) {
+  if (process11.argv.length === 4) {
     if (subcommand === "probe") return probe();
     if (subcommand === "-h" || subcommand === "--help") {
       console.log(hookUsage);
@@ -32178,31 +33853,34 @@ function hook() {
   return 2;
 }
 
+// src/slice-router/wire-native.ts
+init_router();
+
 // src/slice-router/wire.ts
 init_entry();
 init_dispatcher();
-import { closeSync as closeSync10, constants as constants12, fstatSync as fstatSync9, openSync as openSync10, readSync as readSync7, statSync as statSync9, writeSync as writeSync5 } from "node:fs";
-import process11 from "node:process";
+import { closeSync as closeSync11, constants as constants13, fstatSync as fstatSync10, openSync as openSync11, readSync as readSync7, statSync as statSync10, writeSync as writeSync6 } from "node:fs";
+import process12 from "node:process";
 
 // src/slice-router/failure-note.ts
-import { closeSync as closeSync9, constants as constants11, openSync as openSync9, readdirSync as readdirSync2, rmSync as rmSync4 } from "node:fs";
-import { join as join13 } from "node:path";
+import { closeSync as closeSync10, constants as constants12, openSync as openSync10, readdirSync as readdirSync2, rmSync as rmSync4 } from "node:fs";
+import { join as join14 } from "node:path";
 
 // src/slice-router/record.ts
 init_regex();
 import {
-  closeSync as closeSync8,
-  constants as constants10,
-  fstatSync as fstatSync8,
+  closeSync as closeSync9,
+  constants as constants11,
+  fstatSync as fstatSync9,
   lstatSync as lstatSync8,
   mkdirSync as mkdirSync5,
-  openSync as openSync8,
+  openSync as openSync9,
   readdirSync,
-  readFileSync as readFileSync12,
+  readFileSync as readFileSync13,
   rmSync as rmSync3,
-  writeSync as writeSync4
+  writeSync as writeSync5
 } from "node:fs";
-import { isAbsolute as isAbsolute4, join as join12 } from "node:path";
+import { isAbsolute as isAbsolute4, join as join13 } from "node:path";
 
 // src/slice-router/stages.ts
 var every = () => true;
@@ -32226,7 +33904,7 @@ function approved([command2 = "", ...argv]) {
 var DAY_LIMIT = 1024 * 1024;
 var LINE_LIMIT = 4096;
 var KEEP_DAYS = 30;
-var APPEND = constants10.O_WRONLY | constants10.O_CREAT | constants10.O_APPEND | constants10.O_NOFOLLOW | constants10.O_NONBLOCK;
+var APPEND = constants11.O_WRONLY | constants11.O_CREAT | constants11.O_APPEND | constants11.O_NOFOLLOW | constants11.O_NONBLOCK;
 var DAY_FILE = pythonRegex(String.raw`^engine-calls-[0-9]{4}-[0-9]{2}-[0-9]{2}\.jsonl$`);
 var EXPIRING = pythonRegex(
   String.raw`^engine-calls-[0-9]{4}-[0-9]{2}-[0-9]{2}(\.diffs)?\.jsonl$`
@@ -32339,8 +34017,8 @@ function flagsOf(args) {
 function recordDir(env) {
   const xdg = env.XDG_STATE_HOME ?? "";
   const home = env.HOME ?? "";
-  const state = isAbsolute4(xdg) ? xdg : isAbsolute4(home) ? join12(home, ".local", "state") : "";
-  return state === "" ? void 0 : join12(state, "agent-orchestration", "engine-calls");
+  const state = isAbsolute4(xdg) ? xdg : isAbsolute4(home) ? join13(home, ".local", "state") : "";
+  return state === "" ? void 0 : join13(state, "agent-orchestration", "engine-calls");
 }
 function ownDir(dir) {
   mkdirSync5(dir, { recursive: true, mode: 448 });
@@ -32353,18 +34031,18 @@ function prune(dir, now) {
   const first = dayStem(oldest.toISOString());
   for (const name2 of readdirSync(dir))
     if (EXPIRING.test(name2) && name2.slice(0, first.length) < first)
-      rmSync3(join12(dir, name2), { force: true });
+      rmSync3(join13(dir, name2), { force: true });
 }
 function appendDay(dir, at2, suffix2, line3) {
   if (!ownDir(dir)) return;
-  const fd = openSync8(join12(dir, `${dayStem(at2)}${suffix2}`), APPEND, 384);
+  const fd = openSync9(join13(dir, `${dayStem(at2)}${suffix2}`), APPEND, 384);
   try {
-    const info = fstatSync8(fd);
+    const info = fstatSync9(fd);
     if (!info.isFile() || info.uid !== process.getuid?.() || info.size >= DAY_LIMIT) return;
-    writeSync4(fd, line3);
+    writeSync5(fd, line3);
     if (info.size === 0) prune(dir, at2);
   } finally {
-    closeSync8(fd);
+    closeSync9(fd);
   }
 }
 function recordCall(env, argv, started, outcome) {
@@ -32392,7 +34070,7 @@ function recordCall(env, argv, started, outcome) {
 }
 
 // src/slice-router/failure-note.ts
-var MARKER_FLAGS = constants11.O_WRONLY | constants11.O_CREAT | constants11.O_EXCL | constants11.O_NOFOLLOW;
+var MARKER_FLAGS = constants12.O_WRONLY | constants12.O_CREAT | constants12.O_EXCL | constants12.O_NOFOLLOW;
 var PREFIX = "engine-failed-";
 var KEEP_DAYS2 = 30;
 function safeCommand(name2) {
@@ -32410,7 +34088,7 @@ function pruneOld(dir, today) {
     const cutoff = `${PREFIX}${oldest}-`;
     for (const name2 of readdirSync2(dir)) {
       if (name2.startsWith(PREFIX) && name2.length > cutoff.length && name2.slice(0, cutoff.length) < cutoff) {
-        rmSync4(join13(dir, name2), { force: true });
+        rmSync4(join14(dir, name2), { force: true });
       }
     }
   } catch {
@@ -32423,8 +34101,8 @@ function failureNote(env, command2) {
     const dir = recordDir(env);
     if (dir === void 0 || !ownDir(dir)) return void 0;
     const day = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-    const fd = openSync9(join13(dir, `${PREFIX}${day}-${command2}`), MARKER_FLAGS, 384);
-    closeSync9(fd);
+    const fd = openSync10(join14(dir, `${PREFIX}${day}-${command2}`), MARKER_FLAGS, 384);
+    closeSync10(fd);
     pruneOld(dir, day);
     return `note: the TypeScript engine failed on ${command2} and fell back to Python; to pin it to Python, set preferences.runtime.slice_overrides.${command2}: python (or AO_ENGINE=python)
 `;
@@ -32437,8 +34115,8 @@ function failureNote(env, command2) {
 init_router();
 
 // src/slice-router/shadow.ts
-import { appendFileSync, readFileSync as readFileSync13, rmSync as rmSync5, statSync as statSync8 } from "node:fs";
-import { dirname as dirname10, join as join14, resolve as resolve9 } from "node:path";
+import { appendFileSync, readFileSync as readFileSync14, rmSync as rmSync5, statSync as statSync9 } from "node:fs";
+import { dirname as dirname10, join as join15, resolve as resolve9 } from "node:path";
 var HISTORY_FLAGS = /* @__PURE__ */ new Set([
   "--ref",
   "--last",
@@ -32488,24 +34166,24 @@ var PAUSE = 24 * 3600 * 1e3;
 var KEPT = 65536;
 function marker(env, command2) {
   const dir = recordDir(env);
-  return dir === void 0 ? void 0 : join14(dir, `engine-shadow-slow-${command2}`);
+  return dir === void 0 ? void 0 : join15(dir, `engine-shadow-slow-${command2}`);
 }
 function consumable(arg, cwd) {
-  const value4 = arg.startsWith("-") ? arg.slice(arg.indexOf("=") + 1) : arg;
-  return unsafe(value4, cwd) || value4.startsWith("@") && unsafe(value4.slice(1).trimStart(), cwd);
+  const value3 = arg.startsWith("-") ? arg.slice(arg.indexOf("=") + 1) : arg;
+  return unsafe(value3, cwd) || value3.startsWith("@") && unsafe(value3.slice(1).trimStart(), cwd);
 }
-function unsafe(value4, cwd) {
-  if (value4 === "-") return true;
-  const path = resolve9(cwd, value4);
+function unsafe(value3, cwd) {
+  if (value3 === "-") return true;
+  const path = resolve9(cwd, value3);
   const under = (root) => `${path}/`.startsWith(root);
   if (under("/proc/") || under("/dev/") && !under("/dev/shm/")) return true;
-  const info = statSync8(path, { throwIfNoEntry: false });
+  const info = statSync9(path, { throwIfNoEntry: false });
   return info !== void 0 && !info.isFile() && !info.isDirectory();
 }
 function paused(slow) {
-  const info = statSync8(slow, { throwIfNoEntry: false });
+  const info = statSync9(slow, { throwIfNoEntry: false });
   if (info === void 0) return false;
-  if (readFileSync13(slow, "utf8").split("\n").length <= SLOW_RUNS) return false;
+  if (readFileSync14(slow, "utf8").split("\n").length <= SLOW_RUNS) return false;
   if (Date.now() - info.mtimeMs < PAUSE) return true;
   rmSync5(slow, { force: true });
   return false;
@@ -32569,13 +34247,13 @@ function countRun(env, command2, engine, python) {
   } catch {
   }
 }
-function compare2(run2) {
-  const { env, argv, cwd, engine, python } = run2;
+function compare2(run3) {
+  const { env, argv, cwd, engine, python } = run3;
   const before2 = Date.now();
   const first = python();
   if (first === void 0) return void 0;
   countRun(env, argv[0] ?? "", engine.ms, Date.now() - before2);
-  const exit = run2.print(first.stdout, first.stderr) ?? first.code;
+  const exit = run3.print(first.stdout, first.stderr) ?? first.code;
   let verdict;
   try {
     verdict = judge(env, argv, cwd, engine, first, python);
@@ -32591,9 +34269,9 @@ var ported = new Set(PORTED_COMMANDS);
 function readFile(path) {
   let fd = -1;
   try {
-    if (!statSync9(path).isFile()) throw new Error("the assets path is not a regular file");
-    fd = openSync10(path, constants12.O_RDONLY | constants12.O_NONBLOCK);
-    const info = fstatSync9(fd);
+    if (!statSync10(path).isFile()) throw new Error("the assets path is not a regular file");
+    fd = openSync11(path, constants13.O_RDONLY | constants13.O_NONBLOCK);
+    const info = fstatSync10(fd);
     if (!info.isFile()) throw new Error("the assets path is not a regular file");
     const bytes = Buffer.alloc(info.size);
     let size = 0;
@@ -32604,7 +34282,7 @@ function readFile(path) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return void 0;
     throw error;
   } finally {
-    if (fd !== -1) closeSync10(fd);
+    if (fd !== -1) closeSync11(fd);
   }
 }
 function tryLoad(path, read4) {
@@ -32615,13 +34293,13 @@ function tryLoad(path, read4) {
     return void 0;
   }
 }
-function plain(value4) {
-  if (value4 instanceof Map) {
+function plain(value3) {
+  if (value3 instanceof Map) {
     const entries3 = [];
-    for (const [key, item] of value4) entries3.push([key, plain(item)]);
+    for (const [key, item] of value3) entries3.push([key, plain(item)]);
     return Object.fromEntries(entries3);
   }
-  return Array.isArray(value4) ? value4.map(plain) : value4;
+  return Array.isArray(value3) ? value3.map(plain) : value3;
 }
 function write(sink, stream, data) {
   if (typeof data === "string" ? data === "" : data.length === 0) return;
@@ -32632,7 +34310,7 @@ function delivered(data) {
   const pause3 = new Int32Array(new SharedArrayBuffer(4));
   for (let at2 = 0; at2 < data.length; ) {
     try {
-      at2 += writeSync5(1, data, at2);
+      at2 += writeSync6(1, data, at2);
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === "EAGAIN")) return false;
       Atomics.wait(pause3, 0, 0, 5);
@@ -32642,7 +34320,7 @@ function delivered(data) {
 }
 function note(text10) {
   const bytes = Buffer.from(text10);
-  for (let at2 = 0; at2 < bytes.length; ) at2 += writeSync5(2, bytes, at2);
+  for (let at2 = 0; at2 < bytes.length; ) at2 += writeSync6(2, bytes, at2);
 }
 function optedIn(argv, env, read4) {
   if (argv.some(lossy) || lossyEnvironment()) return void 0;
@@ -32666,26 +34344,27 @@ async function timed(options, [command2 = "", ...argv], { route: route4, cwd, an
     return void 0;
   }
 }
-function shadowCall(argv, options, run2) {
+function shadowCall(argv, options, run3, prefix3) {
+  const pyArgv = prefix3 !== void 0 ? [...prefix3, ...argv] : argv;
   const bridge2 = options.python ?? ((all) => captureDispatch(all, options.native));
   return compare2({
-    ...run2,
+    ...run3,
     argv,
-    python: () => bridge2(argv),
+    python: () => bridge2(pyArgv),
     // Python's piped stderr is written as it goes, its stdout at exit.
     print: (stdout, stderr) => {
-      write(options.stderr, process11.stderr, stderr);
-      if (options.stdout !== void 0) write(options.stdout, process11.stdout, stdout);
+      write(options.stderr, process12.stderr, stderr);
+      if (options.stdout !== void 0) write(options.stdout, process12.stdout, stdout);
       if (options.stdout !== void 0 || delivered(stdout)) return void 0;
-      const again = captureDispatch(argv, options.native, "inherit");
+      const again = captureDispatch(pyArgv, options.native, "inherit");
       if (again === void 0) return void 0;
-      write(options.stderr, process11.stderr, again.stderr.subarray(stderr.length));
+      write(options.stderr, process12.stderr, again.stderr.subarray(stderr.length));
       return again.code;
     }
   });
 }
 function stopAfterWrite(options, record4, message) {
-  write(options.stderr, process11.stderr, message);
+  write(options.stderr, process12.stderr, message);
   record4({ exit: 1 });
   return 1;
 }
@@ -32694,7 +34373,7 @@ function noteFailure(options, env, command2) {
   if (message === void 0) return;
   try {
     if (options.stderr === void 0) note(message);
-    else write(options.stderr, process11.stderr, message);
+    else write(options.stderr, process12.stderr, message);
   } catch {
     return;
   }
@@ -32704,22 +34383,22 @@ async function answer(argv, options, call) {
   const command2 = argv[0] ?? "";
   resetWrite();
   try {
-    let run2;
+    let run3;
     try {
-      run2 = await timed(options, argv, call);
+      run3 = await timed(options, argv, call);
     } catch (error) {
       const blocked3 = writeGuard(argv);
       if (blocked3 !== void 0) return stopAfterWrite(options, record4, blocked3);
       throw error;
     }
     const blocked2 = writeGuard(argv);
-    if (run2 === void 0) {
+    if (run3 === void 0) {
       if (blocked2 !== void 0) return stopAfterWrite(options, record4, blocked2);
       noteFailure(options, env, command2);
       record4({ defer: "handler failed:" });
       return void 0;
     }
-    const { result, ms } = run2;
+    const { result, ms } = run3;
     if (result.status === "defer") {
       if (blocked2 !== void 0) return stopAfterWrite(options, record4, blocked2);
       if (result.reason.startsWith("handler failed:")) noteFailure(options, env, command2);
@@ -32729,7 +34408,7 @@ async function answer(argv, options, call) {
     }
     if (call.shadow) {
       if (blocked2 !== void 0) return stopAfterWrite(options, record4, blocked2);
-      const done2 = shadowCall(argv, options, { env, cwd, engine: { ...result, ms } });
+      const done2 = shadowCall(argv, options, { env, cwd, engine: { ...result, ms } }, call.py);
       if (done2 !== void 0) {
         record4({ exit: done2.exit, ms, shadow: done2.verdict });
         return done2.exit;
@@ -32739,8 +34418,8 @@ async function answer(argv, options, call) {
         return void 0;
       }
     }
-    write(options.stdout, process11.stdout, result.stdout);
-    write(options.stderr, process11.stderr, result.stderr);
+    write(options.stdout, process12.stdout, result.stdout);
+    write(options.stderr, process12.stderr, result.stderr);
     record4({ exit: result.exitCode });
     return result.exitCode;
   } finally {
@@ -32762,17 +34441,22 @@ function gate2(argv, options, at2) {
   };
   return { answers, shadow, held: stage ? "form not proven" : "stage not approved", record: record4 };
 }
+function bridgeCall(argv, command2, shadow, options, ctx) {
+  if (options.beforeRun === void 0 || command2 === "check" || command2 === "select" && !shadow)
+    return { status: "run", argv: [...argv], pythonPrefix: void 0 };
+  return options.beforeRun(argv, { ...ctx, stdout: options.stdout, stderr: options.stderr });
+}
 async function runPorted(argv, options) {
   const command2 = argv[0];
   const started = Date.now();
-  const env = options.env ?? process11.env;
+  const env = options.env ?? process12.env;
   const follow = command2 === void 0 ? void 0 : options.follow?.get(command2);
   if (command2 === void 0 || !ported.has(command2) && follow === void 0) return void 0;
   const read4 = options.read ?? readFile;
   const loaded = optedIn(argv, env, read4);
   if (loaded === void 0) return void 0;
   const hybrid = loaded.engine === "hybrid";
-  const cwd = options.cwd ?? process11.cwd();
+  const cwd = options.cwd ?? process12.cwd();
   const followed = follow !== void 0;
   const call = gate2(argv, options, {
     env,
@@ -32787,30 +34471,41 @@ async function runPorted(argv, options) {
     record4({ defer: held4 });
     return void 0;
   }
-  if (follow !== void 0) {
-    return follow(argv.slice(1), { env, cwd, read: read4, stderr: options.stderr ?? note });
+  const bridged = bridgeCall(argv, command2, shadow, options, { env, cwd, read: read4 });
+  if (bridged.status === "exit") return bridged.code;
+  const { argv: runArgv, pythonPrefix: py } = bridged;
+  if (ported.has(command2)) {
+    const route4 = {
+      assets: loaded.assets,
+      env,
+      nativeAvailable: options.native,
+      nodeAvailable: options.node,
+      nodeSlices: options.nodeSlices ?? NODE_SLICES
+    };
+    const handled6 = await answer(runArgv, options, { route: route4, env, cwd, py, ...call });
+    if (handled6 !== void 0) return handled6;
   }
-  const route4 = {
-    assets: loaded.assets,
-    env,
-    nativeAvailable: options.native,
-    nodeAvailable: options.node
-  };
-  return answer(argv, options, { route: route4, env, cwd, ...call });
+  return follow?.(runArgv.slice(1), { env, cwd, read: read4, stderr: options.stderr ?? note }, py);
 }
 
 // src/slice-router/wire-native.ts
 async function load2() {
   const a = await Promise.resolve().then(() => (init_slice_a(), slice_a_exports));
-  const b2 = await Promise.resolve().then(() => (init_slice_b(), slice_b_exports));
+  const b2 = await Promise.resolve().then(() => (init_slice_b_native(), slice_b_native_exports));
   const c = await Promise.resolve().then(() => (init_slice_c_native(), slice_c_native_exports));
   return (command2, argv, ctx) => {
     if (a.isSliceA(command2)) return a.dispatchSliceA(command2, argv, ctx);
-    if (b2.isSliceB(command2)) return b2.dispatchSliceB(command2, argv, ctx);
+    if (b2.isSliceBNative(command2)) return b2.dispatchSliceBNative(command2, argv, ctx);
     return c.isSliceCNative(command2) ? c.dispatchSliceCNative(command2, argv, ctx) : { status: "defer", reason: "not carried by the native binary" };
   };
 }
-var runNativePorted = (argv) => runPorted(argv, { native: true, node: false, load: load2 });
+var runNativePorted = (argv) => runPorted(argv, {
+  native: true,
+  node: false,
+  nodeSlices: NODE_SLICES,
+  load: load2,
+  beforeRun: applyDiscoveryBridge
+});
 
 // src/native.ts
-process18.exitCode = process18.argv[2] === "discover" ? runDiscoverCli(process18.argv.slice(3)) : await main(runNativePorted, true);
+process20.exitCode = process20.argv[2] === "discover" ? runDiscoverCli(process20.argv.slice(3)) : await main(runNativePorted, true);
