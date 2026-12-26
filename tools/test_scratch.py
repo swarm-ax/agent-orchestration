@@ -21,6 +21,7 @@ SHARED_ROOTS = (FAST_TEMP_ROOT, "/var/tmp", "/tmp", SHM_ROOT)
 PRUNE_INTERVAL_SECONDS = 60
 UNLOCKED_AGE_SECONDS = 6 * 60 * 60
 ATTEMPTS = 50
+WATCHER_SECONDS = 10
 REMOVE = r'find "$0" -user "$(id -u)" -type d ! -perm -700 -exec chmod u+rwx {} \; ; rm -rf -- "$0"'
 
 
@@ -90,8 +91,38 @@ def _remove(path):
 
 def _watcher(path):
     """Start a detached shell that removes `path` once this process ends, however it ends."""
-    return subprocess.Popen(["/bin/sh", "-c", f"read -r line; {REMOVE}", str(path)], cwd="/", start_new_session=True,
+    script = f'read -r line; test -d "$0" || exit 0; {REMOVE}'
+    return subprocess.Popen(["/bin/sh", "-c", script, str(path)], cwd="/", start_new_session=True,
                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _end_watcher(shell, path, owner):
+    if os.getpid() != owner:
+        return  # A forked child leaves the folder to its owner.
+    try:
+        _remove(path)
+    finally:
+        try:
+            # A forked child may hold the pipe open, so the shell also gets the line that it waits for.
+            shell.communicate(b"\n", timeout=WATCHER_SECONDS)
+        except subprocess.TimeoutExpired:  # A stopped shell never ends by itself.
+            shell.kill()
+            shell.wait()
+    if os.path.lexists(path):
+        raise OSError(f"{path} could not be removed; delete it by hand")
+
+
+@contextmanager
+def _watched(path):
+    """Remove `path` when the block ends, or when this process ends, however it ends."""
+    owner, shell = os.getpid(), _watcher(path)
+    try:
+        yield
+    except BaseException:
+        with suppress(OSError):  # The first error matters more.
+            _end_watcher(shell, path, owner)
+        raise
+    _end_watcher(shell, path, owner)
 
 
 def _prune_entry(path, now):
@@ -165,7 +196,7 @@ def scratch_dir(prefix, root):
     for _attempt in range(ATTEMPTS):
         lock = None
         path = Path(tempfile.mkdtemp(prefix=prefix, dir=folder))
-        with _watcher(path):  # Leaving this block removes the folder and waits for that.
+        with _watched(path):
             try:
                 try:
                     lock = try_lock(path / OWNER_LOCK)

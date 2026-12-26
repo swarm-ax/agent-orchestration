@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import childProcess, { spawnSync, type SpawnOptions } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
+import { setImmediate } from "node:timers/promises";
 
 import { withScratchDir } from "../scratch-dir.ts";
 import { scratchRoot } from "../scratch-root.ts";
@@ -12,13 +13,15 @@ import { scratchRoot } from "../scratch-root.ts";
 const limit = { timeout: 60_000 };
 const shared = scratchRoot();
 
-/** How many shells of this process wait to remove a scratch folder. */
-function watchers(): number {
+/** The shells of this process that wait to remove a scratch folder. */
+function shells(): number[] {
   const args = ["-P", String(process.pid), "-f", "read -r line"];
   const { status, stdout, stderr } = spawnSync("pgrep", args);
   assert.ok(status === 0 || status === 1, String(stderr));
-  return String(stdout).split("\n").filter(Boolean).length;
+  return String(stdout).split("\n").filter(Boolean).map(Number);
 }
+
+const watchers = () => shells().length;
 
 /** A private root; returns the names in this user's folder. The test runner gives this file its own process. */
 function useRoot(t: TestContext): () => string[] {
@@ -93,9 +96,81 @@ await test("node: a shell that cannot start does not block the work", limit, asy
 await test("node: a shell does not keep a process alive", limit, (t) => {
   const names = useRoot(t);
   const url = JSON.stringify(new URL("../scratch-dir.ts", import.meta.url).href);
-  const code = `import { withScratchDir } from ${url}; await withScratchDir("t-", () => new Promise(() => undefined));`;
-  const args = ["--input-type=module", "--eval", code];
-  const { status, stderr } = spawnSync(process.execPath, args, { timeout: 20_000 });
-  assert.equal(status, 13, String(stderr)); // Node's code for a promise that nothing can settle.
+  const end = (work: string) => {
+    const code = `import { withScratchDir } from ${url}; await withScratchDir("t-", ${work});`;
+    const args = ["--input-type=module", "--eval", code];
+    return spawnSync(process.execPath, args, { timeout: 9_000 }).status;
+  };
+  // 13 is Node's code for a promise that nothing can settle.
+  assert.equal(end("() => new Promise(() => undefined)"), 13);
+  assert.equal(end("() => undefined"), 0, "the limit for the shell must not delay the end");
   assert.ok(names().includes(".prune.lock.sqlite"));
+});
+
+await test("node: a shell that stops is killed after 10 s", limit, async (t) => {
+  const names = useRoot(t);
+  t.after(() => shells().forEach((pid) => process.kill(pid, "SIGKILL")));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let ended = false;
+  const work = withScratchDir("t-", () => shells().map((pid) => process.kill(pid, "SIGSTOP")));
+  const done = work.then((sent) => {
+    ended = true;
+    return sent;
+  });
+  const turn = async () => {
+    spawnSync("sleep", ["0.2"]);
+    for (let i = 0; i < 5; i++) await setImmediate();
+  };
+  await turn();
+  t.mock.timers.tick(9_999);
+  await turn();
+  assert.deepEqual([ended, watchers(), names()], [false, 1, [".prune.lock.sqlite"]]);
+  t.mock.timers.tick(1);
+  await turn();
+  assert.deepEqual([ended, watchers()], [true, 0]);
+  assert.deepEqual(await done, [true]);
+});
+
+await test("node: a lock that cannot close leaves no shell", limit, async (t) => {
+  const names = useRoot(t);
+  const close = Reflect.get<DatabaseSync, "close">(DatabaseSync.prototype, "close");
+  let closed = 0;
+  t.mock.method(DatabaseSync.prototype, "close", function (this: DatabaseSync) {
+    close.call(this);
+    closed += 1;
+    if (closed === 2) throw new Error("close failed"); // The pruner's lock is the first.
+  });
+  await assert.rejects(
+    withScratchDir("t-", () => undefined),
+    /close failed/u,
+  );
+  assert.deepEqual([watchers(), names()], [0, [".prune.lock.sqlite"]]);
+});
+
+const root = process.getuid?.() === 0 && "root can remove everything";
+await test("node: a folder that stays is an error", { ...limit, skip: root }, async (t) => {
+  const names = useRoot(t);
+  const user = join(
+    String(process.env["AO_TEST_TMPDIR"]),
+    `ao-scratch-${String(process.getuid?.())}`,
+  );
+  try {
+    const keep = () => chmodSync(user, 0o500);
+    await assert.rejects(withScratchDir("t-", keep), /t-\w+ could not be removed/u);
+    assert.deepEqual([watchers(), names().length], [0, 2]);
+    const work = withScratchDir("t-", () => {
+      keep();
+      throw new Error("work failed");
+    });
+    await assert.rejects(work, /work failed/u);
+    assert.deepEqual([watchers(), names().length], [0, 3]);
+    t.mock.method(DatabaseSync.prototype, "exec", () => {
+      keep();
+      throw new Error("disk I/O error");
+    });
+    await assert.rejects(withScratchDir("t-", keep), /disk I\/O error/u);
+    assert.deepEqual([watchers(), names().length], [0, 4]);
+  } finally {
+    chmodSync(user, 0o700);
+  }
 });
