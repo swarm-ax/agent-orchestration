@@ -3,10 +3,12 @@ import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -220,39 +222,102 @@ void test("E3 archived receipt matches Python and never persists governance cach
   );
 });
 
-void test("E3 GIT_EDITOR and GIT_PAGER currently defer via watchPlainGit without mutating ledger", () => {
+void test("E3 GIT_EDITOR and GIT_PAGER stay native via watchPlainGit and match Python", () => {
   for (const [label, extraEnv] of [
     ["GIT_EDITOR", { GIT_EDITOR: "true" }],
     ["GIT_PAGER", { GIT_PAGER: "cat" }],
     ["GIT_EDITOR+GIT_PAGER", { GIT_EDITOR: "true", GIT_PAGER: "cat" }],
   ] as const) {
-    withBox({ name: `rev-${label}`, ledger: lines(receipt()), env: extraEnv }, (box, env) => {
-      const ledger = join(box.home, "ledger.jsonl");
-      const before = readFileSync(ledger, "utf8");
-      const res = runHooked(flags(), env);
-      assert.equal(res.status, "defer", `ordinary reviewer with ${label} must defer`);
-      assert.equal(readFileSync(ledger, "utf8"), before);
+    const revOut = withBox(
+      { name: `rev-${label}`, ledger: lines(receipt()), env: extraEnv },
+      (_box, env) => runHooked(flags(), env),
+    );
+    withBox({ name: `rev-${label}-py`, ledger: lines(receipt()), env: extraEnv }, (pyBox) => {
+      const py = pyBox.python(flags());
+      assert.equal(revOut.status, "handled", `ordinary reviewer with ${label} must stay native`);
+      assert.equal(revOut.exitCode, py.status);
+      assert.equal(revOut.stdout, py.stdout);
+      assert.equal(revOut.stderr, py.stderr);
     });
 
-    withBox(
+    const impOut = withBox(
       { name: `imp-${label}`, ledger: lines(receipt({ role: "implementer" })), env: extraEnv },
-      (box, env) => {
-        const ledger = join(box.home, "ledger.jsonl");
-        const before = readFileSync(ledger, "utf8");
-        const res = runHooked(flags({ "--role": "implementer" }), env);
-        assert.equal(res.status, "defer", `implementer with ${label} must defer`);
-        assert.equal(readFileSync(ledger, "utf8"), before);
+      (_box, env) => runHooked(flags({ "--role": "implementer" }), env),
+    );
+    withBox(
+      { name: `imp-${label}-py`, ledger: lines(receipt({ role: "implementer" })), env: extraEnv },
+      (pyBox) => {
+        const py = pyBox.python(flags({ "--role": "implementer" }));
+        assert.equal(impOut.status, "handled", `implementer with ${label} must stay native`);
+        assert.equal(impOut.exitCode, py.status);
+        assert.equal(impOut.stdout, py.stdout);
+        assert.equal(impOut.stderr, py.stderr);
       },
     );
 
-    withBox({ name: `fin-${label}`, ledger: "", env: extraEnv }, (box, env) => {
-      const { argv, ledger } = makeFinalFixture(box);
-      const before = readFileSync(ledger, "utf8");
-      const res = runHooked(argv, env);
-      assert.equal(res.status, "defer", `final-review with ${label} must defer`);
-      assert.equal(readFileSync(ledger, "utf8"), before);
+    const finOut = withBox({ name: `fin-${label}`, ledger: "", env: extraEnv }, (box, env) => {
+      const { argv } = makeFinalFixture(box);
+      return runHooked(argv, env);
+    });
+    withBox({ name: `fin-${label}-py`, ledger: "", env: extraEnv }, (pyBox) => {
+      const { argv } = makeFinalFixture(pyBox);
+      const py = pyBox.python(argv);
+      assert.equal(finOut.status, "handled", `final-review with ${label} must stay native`);
+      assert.equal(finOut.exitCode, py.status);
+      assert.equal(finOut.stdout, py.stdout);
+      assert.equal(finOut.stderr, py.stderr);
     });
   }
+});
+
+void test("E3 --observed allows symlinked parent dir but defers on symlinked leaf", () => {
+  const payload = JSON.stringify({
+    structuredContent: {
+      childRunId: "run-1",
+      modelSelection: {
+        providerInstanceId: "claude",
+        model: "claude-opus-5-5",
+        options: [
+          { id: "effort", value: "high" },
+          { id: "fastMode", value: false },
+        ],
+      },
+    },
+  });
+  const obsArgs = (path: string) =>
+    flags({
+      "--observed": path,
+      "--worker-run": null,
+      "--provider": null,
+      "--model": null,
+      "--effort": null,
+      "--service-tier": null,
+    });
+
+  // Regular file inside a symlinked parent dir stays native (entry.symlink === false).
+  withBox({ name: "obs-parent-link", ledger: lines(receipt()) }, (box, env) => {
+    const realDir = join(box.home, "obs-real");
+    const linkDir = join(box.home, "obs-link");
+    mkdirSync(realDir, { recursive: true });
+    writeFileSync(join(realDir, "obs.json"), payload);
+    symlinkSync(realDir, linkDir);
+    const out = runHooked(obsArgs(join(linkDir, "obs.json")), env);
+    assert.equal(out.status, "handled");
+    assert.equal(out.exitCode, 0);
+  });
+
+  // Symlinked leaf file defers without mutating ledger (entry.symlink === true).
+  withBox({ name: "obs-leaf-link", ledger: lines(receipt()) }, (box, env) => {
+    const ledger = join(box.home, "ledger.jsonl");
+    const before = readFileSync(ledger, "utf8");
+    const target = join(box.home, "obs-target.json");
+    const link = join(box.home, "obs-leaf.json");
+    writeFileSync(target, payload);
+    symlinkSync(target, link);
+    const out = runHooked(obsArgs(link), env);
+    assert.equal(out.status, "defer");
+    assert.equal(readFileSync(ledger, "utf8"), before);
+  });
 });
 
 void test("E3 foreign row carrying commit SHAs defers pre-lock because object presence is unguarded", () => {

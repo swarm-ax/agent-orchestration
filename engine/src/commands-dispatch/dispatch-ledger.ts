@@ -152,15 +152,17 @@ export function watchDispatchInputs(
   journal.readFile(join(dirname(paths.assetsPath), "catalog.local.yaml"));
   journal.readFile(join(root, "AGENTS.md"));
   journal.readFile(join(root, ".agents", "orchestration.md"));
-  // Rebase on J2c: check entry.symlink once JournalFileRead exposes it.
   if (
     paths.observed !== undefined &&
     paths.observed !== "" &&
     paths.observed !== "-" &&
     !paths.observed.startsWith("~") &&
     !paths.observed.includes("\0")
-  )
-    journal.readFile(resolve(paths.cwd, paths.observed));
+  ) {
+    const entry = journal.readFile(resolve(paths.cwd, paths.observed));
+    if (entry.kind === "dangling" || (entry.kind === "file" && entry.symlink))
+      deferNow("symlinked observation file needs Python");
+  }
   const dir = journal.readDir(paths.plansDir);
   if (dir.kind === "dir") {
     for (const name of dir.entries) {
