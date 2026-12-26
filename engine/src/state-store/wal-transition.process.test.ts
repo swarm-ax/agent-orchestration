@@ -75,17 +75,20 @@ if phase == "commit":
 else:
     file = open(path, "r+b")
     fcntl.lockf(file, fcntl.LOCK_EX, 0x203, 0x40000000)
-print("ready", flush=True)
+sys.stdout.write("ready\\n")
+sys.stdout.flush()
 if sys.stdin.readline() == "release\\n":
     select.select([sys.stdin], [], [], 0.080)
     if phase == "commit":
         db.commit()
         db.close()
-    elif phase == "zero":
-        file.write(open(path + ".v4", "rb").read())
-        file.close()
     else:
-        os.unlink(path + "-journal")
+        if phase in ("zero", "finish"):
+            file.write(open(path + ".v4", "rb").read())
+            file.truncate()
+            file.flush()
+        if phase != "zero":
+            os.unlink(path + "-journal")
 else:
     sys.stdin.read()
 `;
@@ -97,8 +100,14 @@ async function concurrent(path: string, phase: string, reader: boolean, timeout 
   });
   const closed = once(child, "close");
   try {
-    const ready = await Promise.race([once(child.stdout, "data"), closed]);
-    assert.equal(String(ready[0]), "ready\n");
+    const ready = new Promise<string>((resolve) => {
+      let line = "";
+      child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+        line += chunk;
+        if (line.includes("\n")) resolve(line);
+      });
+    });
+    assert.equal(await Promise.race([ready, closed]), "ready\n");
     child.stdin.write(timeout ? "hold\n" : "release\n");
     check(path, reader, timeout ? "state-store-locked" : "ok", timeout ? 40 : 1500);
   } finally {
@@ -107,16 +116,20 @@ async function concurrent(path: string, phase: string, reader: boolean, timeout 
   }
 }
 for (const migration of [false, true]) {
-  for (const timeout of [false, true]) {
-    void test(`C13: ${migration ? "v3 migration" : "creation"} before journal unlink, ${timeout ? "timeout" : "release"}`, async (t) => {
-      const ddl = STATE_STORE_SCHEMA_DDL.split("CREATE TABLE IF NOT EXISTS pr_lineage")[0];
-      const path = fixture(t, migration ? ddl + "; INSERT INTO meta VALUES(1,3,1,1)" : "");
-      const main = readFileSync(path);
-      assert.deepEqual([...main.subarray(18, 20)], [2, 2]);
-      if (!migration) assert.equal(main.length, 4096);
-      journal(path, migration ? main.length / 4096 : 0, migration ? 1 : 0);
-      await concurrent(path, "unlink", false, timeout);
-    });
+  for (const reader of [false, true]) {
+    for (const timeout of [false, true]) {
+      void test(`C13: ${reader ? "reader" : "writer"} during ${migration ? "v3 migration" : "creation"} before journal unlink, ${timeout ? "timeout" : "release"}`, async (t) => {
+        const ddl = STATE_STORE_SCHEMA_DDL.split("CREATE TABLE IF NOT EXISTS pr_lineage")[0];
+        const path = fixture(t, migration ? ddl + "; INSERT INTO meta VALUES(1,3,1,1)" : "");
+        const main = readFileSync(path);
+        assert.deepEqual([...main.subarray(18, 20)], [2, 2]);
+        if (!migration) assert.equal(main.length, 4096);
+        journal(path, migration ? main.length / 4096 : 0, migration ? 1 : 0);
+        // Readers need a completed v4 store when the creator releases the lock.
+        if (reader) writeFileSync(path + ".v4", readFileSync(fixture(t, v4)));
+        await concurrent(path, reader ? "finish" : "unlink", reader, timeout);
+      });
+    }
   }
 }
 void test("C13: only a writer can recover an interrupted empty WAL switch", (t) => {
@@ -163,6 +176,7 @@ void test("C13: reader waits on a locked zero-byte store and refuses a permanent
   const path = fixture(t, "zero");
   untouched(path, true);
   writeFileSync(path + ".v4", readFileSync(fixture(t, v4)));
+  await concurrent(path, "zero", true, true);
   await concurrent(path, "zero", true);
 });
 void test("C13: reader waits for the schema commit only with WAL sidecars", async (t) => {
