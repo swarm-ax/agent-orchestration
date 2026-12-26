@@ -297,17 +297,39 @@ const deferGuards: Case[] = [
     defers: true,
     env: handedOff,
   })),
-  ...["o/r/pull/12#12-ab1c", "x/issues/12#12-ab1c", "github.com/o/r/pull/12/files#12-ab1c"].map(
-    (label): Case => ({
-      name: `suffixed PR select-receipt labelled ${label} defers`,
-      ledger: lines(
-        receipt(),
-        entry("select-receipt", { ref: label, ref_identity: prId("o/r", "12-ab1c") }),
-      ),
-      defers: true,
-      env: handedOff,
-    }),
-  ),
+  ...[
+    ["github.com-o-r#12", "12-"],
+    ["github.com-o-r#12-", "12-"],
+    ["github.com/o/r#12-", "12-"],
+    ["github.com/o/r#12-ab1c", "12-ab1c"],
+    [`github.com-o-r#12-${"a".repeat(50)}`, `12-${"a".repeat(50)}`],
+    [`o/r/pull/12#12-${"a".repeat(49)}`, `12-${"a".repeat(49)}`],
+    [`o/r/pull/12#12-${"a".repeat(50)}`, `12-${"a".repeat(50)}`],
+  ].map(([label = "", item = ""]): Case => ({
+    name: `${label.length}-character label ${label.slice(0, 24)} with item ${item.slice(0, 8)} defers`,
+    ledger: lines(
+      receipt(),
+      entry("select-receipt", { ref: label, ref_identity: prId("o/r", item) }),
+    ),
+    defers: true,
+    env: handedOff,
+  })),
+  ...[
+    "o/r/pull/12#12-ab1c",
+    "o/r/pulls/12#12-ab1c",
+    "o/r/pull-requests/12#12-ab1c",
+    "o/r/merge_requests/12#12-ab1c",
+    "x/issues/12#12-ab1c",
+    "github.com/o/r/pull/12/files#12-ab1c",
+  ].map((label): Case => ({
+    name: `suffixed PR select-receipt labelled ${label} defers`,
+    ledger: lines(
+      receipt(),
+      entry("select-receipt", { ref: label, ref_identity: prId("o/r", "12-ab1c") }),
+    ),
+    defers: true,
+    env: handedOff,
+  })),
   ...[
     `github.com-o-r#12-${"b".repeat(60)}`.slice(0, 64),
     `o/r/pull/12#12-${"a".repeat(60)}`.slice(0, 64),

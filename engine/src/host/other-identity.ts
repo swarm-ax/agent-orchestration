@@ -316,9 +316,9 @@ function nonNumericPrId(held: PlainObject, path: string): string | undefined {
     return undefined;
   if (!isRecord(proof) || Object.keys(proof).length !== 1 || proof.fetch !== `github.com/${path}`)
     return undefined;
-  return typeof itemId === "string" && SUFFIXED_ITEM_ID.test(itemId) && !ALL_DIGITS.test(itemId)
-    ? itemId
-    : undefined;
+  // Python strips a final "-", so "12-" spells item 12.
+  if (typeof itemId !== "string" || itemId.endsWith("-")) return undefined;
+  return SUFFIXED_ITEM_ID.test(itemId) && !ALL_DIGITS.test(itemId) ? itemId : undefined;
 }
 
 function isNonNumericPrRow(
@@ -331,9 +331,8 @@ function isNonNumericPrRow(
   if (CONTROLS.some((f) => Boolean(row[f]))) return false;
   const itemId = nonNumericPrId(held, ctx.path);
   if (itemId === undefined) return false;
-  // Python reads a forge route before "#" as a witness, so accept only the two written shapes.
-  const written = `github.com/${ctx.path}#${itemId}`;
-  return label === written || label === cleanRef(written);
+  // Python reads a forge route before "#" as a witness, so accept only the cleaned written shape.
+  return label === cleanRef(`github.com/${ctx.path}#${itemId}`);
 }
 
 // Python takes no item witness from a label cut at 64 characters, only its own spelling.
