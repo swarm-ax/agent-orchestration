@@ -1,0 +1,189 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+
+import { runFailureCommand } from "./entry-failure-cmd.ts";
+
+const SKILL = join(import.meta.dirname, "../../../../skills/agent-orchestration");
+const ORCH = join(SKILL, "scripts/orch.py");
+const VERSION =
+  /^  version: "([^"]+)"/m.exec(readFileSync(join(SKILL, "SKILL.md"), "utf8"))?.[1] ?? "";
+const ASSETS = [
+  "version: 1",
+  "preferences:",
+  "  refusal:",
+  "    retries: 0",
+  "    patterns:",
+  "      '*':",
+  "        - '^policy_block$'",
+  "providers:",
+  "  - id: sample",
+  "    status: ok",
+  "",
+].join("\n");
+const SELECT = "--available sample:model";
+const REFUSAL = "finish_reason=policy_block";
+const NOW = "2026-06-15T12:00:00Z";
+
+function fixture(root: string) {
+  const home = join(root, "home");
+  const repo = join(root, "checkout");
+  const state = join(home, ".local/state/agent-orchestration");
+  const assetsPath = join(home, "assets.yaml");
+  const ledger = join(home, "ledger.jsonl");
+  mkdirSync(state, { recursive: true });
+  mkdirSync(join(repo, ".agents"), { recursive: true });
+  writeFileSync(join(state, "host-id"), "0123456789abcdef0123456789abcdef\n", { mode: 0o600 });
+  writeFileSync(
+    join(repo, ".agents/orchestration.md"),
+    "# Orchestration\n\n- Repo-name: sample-repo\n",
+  );
+  writeFileSync(assetsPath, ASSETS);
+  const env = {
+    HOME: home,
+    PATH: process.env.PATH,
+    LANG: "C.UTF-8",
+    AGENT_ORCHESTRATION_ASSETS: assetsPath,
+  };
+  return {
+    home,
+    ledger,
+    env: { cwd: repo, assetsPath, env, skillVersion: VERSION, durable: false },
+  };
+}
+
+type Case = {
+  args: string[];
+  result: RegExp;
+  message?: string;
+  repoFlag?: string;
+  code?: number;
+  dryRun?: boolean;
+  replay?: boolean;
+};
+
+function snapshot(path: string): unknown[] {
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+function compare(t: TestContext, c: Case): void {
+  const root = mkdtempSync(join(tmpdir(), "ao-failure-select-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const [py, ts] = [fixture(join(root, "py")), fixture(join(root, "ts"))];
+  const args = (box: typeof py, message: string) => [
+    message,
+    "--ref",
+    "item-1",
+    "--role",
+    "implementer",
+    "--ledger",
+    box.ledger,
+    c.repoFlag ?? "--repo",
+    box.env.cwd,
+    "--now",
+    NOW,
+    "--provider",
+    "sample",
+    "--run-id",
+    "run-1",
+    ...c.args,
+    ...(c.dryRun ? ["--dry-run"] : []),
+  ];
+  const check = (message: string) => {
+    const oracle = spawnSync("python3", ["-I", "-B", ORCH, "failure", ...args(py, message)], {
+      cwd: py.env.cwd,
+      env: py.env.env,
+      encoding: "utf8",
+    });
+    assert.ifError(oracle.error);
+    assert.equal(oracle.status, c.code ?? 0, oracle.stderr);
+    assert.match(oracle.stdout, c.result);
+    const result = runFailureCommand(args(ts, message), ts.env);
+    assert.equal(result.status, "handled", JSON.stringify(result));
+    assert.equal(result.exitCode, oracle.status);
+    assert.equal(result.stdout, oracle.stdout);
+    assert.equal(result.stderr, oracle.stderr);
+    assert.equal(readFileSync(ts.env.assetsPath, "utf8"), ASSETS);
+    assert.equal(readFileSync(py.env.assetsPath, "utf8"), ASSETS);
+    assert.deepEqual(snapshot(ts.ledger), snapshot(py.ledger));
+  };
+  check(c.message ?? REFUSAL);
+  if (c.replay) check("different failure text");
+  assert.equal(snapshot(ts.ledger).length, c.code === 1 || c.dryRun ? 0 : 1);
+  if (c.code === 1 || c.dryRun)
+    assert.deepEqual(
+      readdirSync(ts.home).filter((name) => name.includes(".lock")),
+      [],
+    );
+}
+
+const cases: Record<string, Case> = {
+  "switch prints the original arguments and excludes the failed provider": {
+    args: ["--select=" + SELECT],
+    result:
+      /action: run orch.py select --available sample:model --role implementer --exclude-provider sample/,
+    replay: true,
+  },
+  "prefix, quoted words, existing exclusions, and roles survive a dry run": {
+    args: [
+      "--select",
+      "python3 'scripts/orch.py' select " +
+        SELECT +
+        " --role reviewer --exclude-provider other --reason \"it's deliberate\" --paths 'two words' src\\ file",
+      "--full",
+      "--long-running",
+    ],
+    result:
+      /--role reviewer --exclude-provider other --reason 'it'"'"'s deliberate' --paths 'two words' 'src file' --role implementer --exclude-provider sample, then follow its action line to dispatch the candidate in a fresh child/,
+    dryRun: true,
+  },
+  "long selection is shortened in compact output": {
+    args: ["--select", SELECT + " --reason '" + "🌱".repeat(140) + "'"],
+    result:
+      /rerun this failure call with the same --run-id and --full to print the select command excluding sample/,
+    dryRun: true,
+  },
+  "missing required arguments is an error before any write": {
+    args: ["--select=--role reviewer"],
+    result: /error: --select must hold the original select arguments, including --available/,
+    code: 1,
+  },
+  "unterminated quotes are reported before any write": {
+    args: ["--select", SELECT + " --reason '"],
+    result: /error: --select: No closing quotation/,
+    code: 1,
+  },
+  "dangling escapes are reported before any write": {
+    args: ["--select", SELECT + " \\"],
+    result: /error: --select: No escaped character/,
+    code: 1,
+  },
+  "non-refusal ignores malformed original arguments": {
+    args: ["--select", "'"],
+    message: "worker crashed",
+    result: /^log: /m,
+  },
+  "the checkout alias is accepted on the refusal path": {
+    args: ["--select=" + SELECT],
+    repoFlag: "--repo-dir",
+    result: /action: run orch.py select/,
+  },
+};
+
+for (const [name, c] of Object.entries(cases)) await test(name, (t) => compare(t, c));
