@@ -25,6 +25,7 @@ import {
   fetchRepositories,
   aliasRepo,
   repoAliases,
+  validRepoName,
   remoteNames,
   forgeIdentity,
   forgeRef,
@@ -35,6 +36,7 @@ const suffix = pythonRegex(String.raw`(?:#|-pull-)([0-9]+)\Z`);
 const github = pythonRegex(String.raw`^github\.com/[a-z0-9._-]+/[a-z0-9._-]+\Z`);
 function classify(a: h.Row) {
   const raw = strip(h.named(a.ref) ?? "");
+  if (raw !== "" && raw !== a.ref) h.defer("unsupported review ref");
   const forge = forgeRef(raw);
   const local = cleanRef(raw) ?? "";
   if (!isAscii(raw)) h.defer("non-ASCII review ref");
@@ -49,9 +51,7 @@ function classify(a: h.Row) {
       h.defer("noncanonical review ref");
   } else if (
     raw !== "" &&
-    (raw !== a.ref ||
-      portedLocalRef(raw, local) === undefined ||
-      (a.full === true && number.test(raw)))
+    (portedLocalRef(raw, local) === undefined || (a.full === true && number.test(raw)))
   )
     h.defer("unsupported review ref");
   return {
@@ -113,41 +113,59 @@ function scanLines(path: string, chunks: Iterable<Uint8Array>, visit: (row: PyOb
   line(pending + decoder.decode());
 }
 
+function verifiedRepo(id: ReturnType<PyObject["get"]>, item: string | undefined) {
+  if (
+    !isDict(id) ||
+    id.size !== 6 ||
+    id.get("version") !== 1 ||
+    id.get("kind") !== "pr" ||
+    id.get("item_id") !== item ||
+    id.get("authority") !== "github.com"
+  )
+    return undefined;
+  const proof = id.get("proof");
+  const path = id.get("repo_path");
+  if (!isDict(proof) || typeof path !== "string") return undefined;
+  const route = proof.get("route");
+  if (
+    proof.has("route")
+      ? proof.size !== 2 ||
+        typeof route !== "string" ||
+        !["pull", "pulls", "pull-requests", "merge_requests"].includes(route)
+      : proof.size !== 1
+  )
+    return undefined;
+  const name = "github.com/" + path;
+  return proof.get("fetch") === name &&
+    github.test(name) &&
+    forgeRef(name + "#" + item)?.name === name
+    ? name
+    : undefined;
+}
+
 function validateIdentity(ref: ReturnType<typeof classify>, row: PyObject) {
   const id = row.get("ref_identity");
-  const item = isDict(id) ? id.get("item_id") : undefined;
-  const version = isDict(id) ? id.get("version") : undefined;
-  const label = row.get("ref");
   if (ref.forge) {
-    const proof = isDict(id) ? id.get("proof") : undefined;
-    if (
-      !isDict(id) ||
-      version !== 1 ||
-      id.get("kind") !== "pr" ||
-      item !== ref.item ||
-      !isDict(proof) ||
-      proof.get("fetch") !== ref.forge.name ||
-      id.get("authority") !== "github.com" ||
-      id.get("repo_path") !== ref.forge.name.slice("github.com/".length)
-    )
-      h.defer("unverified review history");
+    if (verifiedRepo(id, ref.item) !== ref.forge.name) h.defer("unverified review history");
   } else if (
-    isDict(id) ? id.get("kind") === "local" && id.get("local_id") !== ref.raw : ref.raw !== label
+    isDict(id)
+      ? id.get("kind") === "local" && id.get("local_id") !== ref.raw
+      : ref.raw !== row.get("ref")
   )
     h.defer("local ref collision");
 }
 
-function sameForge(
-  ref: ReturnType<typeof classify>,
-  id: ReturnType<PyObject["get"]>,
-  label: string,
-) {
-  if (!ref.forge) return false;
+function outsideScope(row: PyObject) {
+  const event = row.get("event");
+  if (event === "identity-correction") {
+    if (typeof row.get("row_digest") === "string") h.defer("unported review history");
+    return true;
+  }
   return (
-    label === ref.forge.name + "#" + ref.item ||
-    (isDict(id) &&
-      id.get("authority") === "github.com" &&
-      id.get("repo_path") === ref.forge.name.slice("github.com/".length))
+    row.get("component") === "skill:agent-orchestration" ||
+    event === "gate" ||
+    event === "usage" ||
+    event === "quota-sample"
   );
 }
 
@@ -166,6 +184,7 @@ function history(
   }
   const projects = new Set<string | null>();
   scan(journal, path, (row) => {
+    if (outsideScope(row)) return;
     const label = row.get("ref");
     if (typeof label !== "string") return;
     const id = row.get("ref_identity");
@@ -175,7 +194,14 @@ function history(
         ref.item !== undefined &&
         [item, number.exec(label)?.[1], suffix.exec(label)?.[1]].includes(ref.item)
       ) {
-        if (row.get("event") !== "self-review" || sameForge(ref, id, label)) deferMixed();
+        const other = verifiedRepo(id, ref.item);
+        if (
+          row.get("event") !== "self-review" ||
+          other === undefined ||
+          other === ref.forge?.name ||
+          label !== other + "#" + ref.item
+        )
+          deferMixed();
         mixed.add(aliasRepo(row.get("repo"), aliases));
       }
       return;
@@ -237,7 +263,8 @@ export function admitRound(a: h.Row, cwd: string, env: h.Env): Admission {
   if (options !== undefined && reviewOptionsField(options)?.post_cap_fix_review === "once")
     h.defer("post_cap_fix_review=once is not ported");
   const project = h.named(a.repo) ?? policy.fields.get("Repo-name");
-  if (project !== undefined) admissionHold(aliasRepo(project, repoAliases(assets.map)) ?? project);
+  if (project !== undefined && validRepoName(strip(project)))
+    admissionHold(aliasRepo(project, repoAliases(assets.map)) ?? project);
   const read = checkoutGit({ cwd: root, env });
   const { git, identity } = ref.forge
     ? verifyForge(ref.forge, journal, root, env, read)
