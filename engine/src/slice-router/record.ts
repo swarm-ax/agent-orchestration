@@ -193,10 +193,14 @@ export function recordStateExists(env: Env): boolean {
   const xdg = env.XDG_STATE_HOME ?? "";
   const home = env.HOME ?? "";
   const state = isAbsolute(xdg) ? xdg : isAbsolute(home) ? join(home, ".local", "state") : "";
-  return (
-    state !== "" &&
-    lstatSync(join(state, "agent-orchestration"), { throwIfNoEntry: false }) !== undefined
-  );
+  try {
+    return (
+      state !== "" &&
+      lstatSync(join(state, "agent-orchestration"), { throwIfNoEntry: false }) !== undefined
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** Creates `dir` private; an existing one is used only as the writer made it: never re-moded. */

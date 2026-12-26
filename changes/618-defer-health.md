@@ -2,4 +2,6 @@
 bump: patch
 ---
 
-Record released engine calls when the state directory already exists, add a pure 24h defer-health assessment helper (`degraded` and `other_blind` triggers) surfaced as a stderr advisory in `check` and `board`, and add `node engine/tooling/shadow-counts.ts --released` (#618).
+- Record released engine calls when the state directory already exists (#618).
+- `check` and `board` warn when a released command defers too often in 24 h.
+- Add `node engine/tooling/shadow-counts.ts --released`.

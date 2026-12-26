@@ -4,7 +4,7 @@ import { plainAssets, rejected } from "./check-data.ts";
 import { currentGh, plainAccounts, plainPolicy, recentInstall } from "./check-host.ts";
 import { localCatalog, type LocalCatalog } from "./check-local.ts";
 import { plainCatalog, preferenceWarnings } from "./check-notes.ts";
-import { deferHealthNote, runtimeNotes } from "./check-runtime.ts";
+import { runtimeNotes } from "./check-runtime.ts";
 import { mapping, pinned } from "./check-yaml.ts";
 import { assetsFile, fromCwd, readBounded, textOf } from "./files.ts";
 import { opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
@@ -71,7 +71,7 @@ function cleanCheck({ flags, on }: Parsed, ctx: OpsContext): SelectionResult {
 }
 
 export function runCheck(argv: readonly string[], ctx: OpsContext): OpsCommandResult {
-  const result = opsResult(() => {
+  return opsResult(() => {
     const parsed = parseArgs(SPEC, argv);
     const available = parsed.flags.get("--available");
     const previous = parsed.flags.get("--previous-discovery");
@@ -90,14 +90,4 @@ export function runCheck(argv: readonly string[], ctx: OpsContext): OpsCommandRe
       return rejected("--available", path);
     return deferNow("a readable discovery file continues into the full check");
   });
-  if (result.status !== "handled") return result;
-  const note = deferHealthNote(ctx.env, ctx.now === undefined ? undefined : { now: ctx.now() });
-  return note === ""
-    ? result
-    : {
-        status: "handled",
-        exitCode: result.exitCode,
-        stdout: result.stdout,
-        stderr: result.stderr + note,
-      };
 }

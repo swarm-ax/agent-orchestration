@@ -19,7 +19,7 @@ import {
   type YamlValue,
 } from "../core/entry.ts";
 import { captureDispatch, lossy, lossyEnvironment, type Captured } from "../dispatcher.ts";
-import { failureNote } from "./failure-note.ts";
+import { deferHealthNote, failureNote } from "./failure-note.ts";
 import { recordCall, recordStateExists, type Outcome } from "./record.ts";
 import {
   NODE_SLICES,
@@ -266,6 +266,13 @@ function noteFailure(options: WireOptions, env: Env, command: string): void {
   }
 }
 
+/** Printed after the answer, so a shadow comparison never sees it. */
+function healthAdvice(options: WireOptions, env: Env, command: string): void {
+  if (command !== "check" && command !== "board") return;
+  const advice = deferHealthNote(env);
+  if (advice !== "") write(options.stderr, process.stderr, advice);
+}
+
 /** Runs a ported command and prints the engine's answer, or Python's when it is compared. */
 async function answer(
   argv: readonly string[],
@@ -303,6 +310,7 @@ async function answer(
       if (blocked !== undefined) return stopAfterWrite(options, record, blocked);
       const done = shadowCall(argv, options, { env, cwd, engine: { ...result, ms } }, call.py);
       if (done !== undefined) {
+        healthAdvice(options, env, command);
         record({ exit: done.exit, ms, shadow: done.verdict });
         return done.exit;
       }
@@ -313,6 +321,7 @@ async function answer(
     }
     write(options.stdout, process.stdout, result.stdout);
     write(options.stderr, process.stderr, result.stderr);
+    healthAdvice(options, env, command);
     record({ exit: result.exitCode });
     return result.exitCode;
   } finally {

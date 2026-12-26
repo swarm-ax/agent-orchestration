@@ -246,12 +246,14 @@ function releasedReport(stats: readonly CommandDeferHealth[]): { text: string; f
       (status === "" ? "  ok" : `  ${status}`)
     );
   });
+  const next = "action: run node engine/tooling/shadow-counts.ts --released after the fix\n";
   const advisory = formatDeferHealth(stats);
   const triggered = stats.some((item) => item.degraded || item.otherBlind);
   return {
     text:
       (lines.length === 0 ? "no released engine-calls records found\n" : lines.join("\n") + "\n") +
-      advisory,
+      advisory +
+      (triggered ? next : ""),
     failed: triggered,
   };
 }

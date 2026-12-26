@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,10 +13,12 @@ import {
 import { join, resolve } from "node:path";
 import test from "node:test";
 
-import { runBoardCommand } from "../commands/board/board.ts";
-import { deferHealthNote } from "../commands/board/health.ts";
-import { runCheck } from "../commands/ops/check.ts";
-import { assessDeferHealth, formatDeferHealth, readDeferHealth } from "./defer-health.ts";
+import {
+  assessDeferHealth,
+  deferHealthNote,
+  formatDeferHealth,
+  readDeferHealth,
+} from "./defer-health.ts";
 import { runPorted, type Dispatch } from "./wire.ts";
 
 const shadowCounts = resolve("tooling", "shadow-counts.ts");
@@ -102,7 +105,7 @@ await test("assessDeferHealth: degraded triggers on <80% native (>=20 calls) or 
   );
   assert.equal(
     text.includes(
-      "action: run node engine/tooling/shadow-counts.ts --released, or pin Python via preferences.runtime.slice_overrides.dispatch-check: python",
+      "action: set preferences.runtime.slice_overrides.dispatch-check: python in assets.yaml to pin Python",
     ),
     true,
     text,
@@ -144,7 +147,7 @@ await test("assessDeferHealth: other_blind triggers on O >= 5 and O/T >= 5%, fol
   );
   assert.equal(
     text.includes(
-      "action: run pnpm --dir engine exec node src/slice-router/record-reasons.test.ts --refresh and inspect with node engine/tooling/shadow-counts.ts --released",
+      "action: set preferences.runtime.slice_overrides.check: python in assets.yaml to pin Python",
     ),
     true,
     text,
@@ -178,7 +181,7 @@ await test("readDeferHealth and deferHealthNote return empty when engine-calls/ 
   await withTempDir((dir) => {
     const env = { HOME: dir, XDG_STATE_HOME: join(dir, "state") };
     assert.deepEqual(readDeferHealth(env, { now: NOW }), []);
-    assert.equal(deferHealthNote(env, { now: NOW }), "");
+    assert.equal(deferHealthNote(env), "");
   });
 });
 
@@ -232,52 +235,113 @@ await test("_AO_RELEASED=1 records calls only when state dir already exists, hon
   });
 });
 
-await test("board and check surface defer-health advisory on stderr only when triggered, never changing exit code", async () => {
-  await withTempDir((dir) => {
+const degraded = (state: string): void => {
+  const at = new Date().toISOString();
+  writeCalls(
+    state,
+    at.slice(0, 10),
+    Array.from({ length: 20 }, () => deferRow("dispatch-check", "flag needs argparse", at)),
+  );
+};
+
+await test("board and check print the advisory on stderr, keeping stdout and the exit code", async () => {
+  await withTempDir(async (dir) => {
     const state = join(dir, "state");
-    const assetsPath = join(dir, "assets.yaml");
-    const env = { HOME: dir, XDG_STATE_HOME: state, AO_ASSETS: assetsPath };
+    degraded(state);
+    for (const command of ["check", "board"]) {
+      let err = "";
+      let out = "";
+      const code = await runPorted([command], {
+        native: false,
+        node: true,
+        read: () => undefined,
+        load: () =>
+          Promise.resolve<Dispatch>(() => ({
+            status: "handled",
+            exitCode: 0,
+            stdout: "ok\n",
+            stderr: "",
+          })),
+        stdout: (text) => (out += text),
+        stderr: (text) => (err += text),
+        env: { HOME: dir, XDG_STATE_HOME: state, AO_ENGINE: "ts" },
+      });
+      assert.deepEqual([code, out], [0, "ok\n"]);
+      assert.equal(err.includes("released engine command dispatch-check"), true, err);
+    }
+  });
+});
 
-    // Board with no engine-calls/ -> 0 bytes stderr
-    const cleanBoard = runBoardCommand([], { cwd: dir, home: dir, assetsPath, env });
-    assert.equal(cleanBoard.kind, "handled");
-    assert.equal(cleanBoard.exitCode, 0);
-    assert.equal(cleanBoard.stderr, "");
-
-    // Write degraded rows for dispatch-check
-    const today = new Date().toISOString().slice(0, 10);
-    const nowIso = new Date().toISOString();
-    writeCalls(state, today, [
-      ...Array.from({ length: 10 }, () => nativeRow("dispatch-check", nowIso)),
-      ...Array.from({ length: 10 }, () =>
-        deferRow("dispatch-check", "flag needs argparse", nowIso),
-      ),
-    ]);
-
-    const degradedBoard = runBoardCommand([], { cwd: dir, home: dir, assetsPath, env });
-    assert.equal(degradedBoard.kind, "handled");
-    assert.equal(degradedBoard.exitCode, 0);
-    assert.equal(degradedBoard.stdout, cleanBoard.stdout);
-    assert.equal(
-      degradedBoard.stderr.includes(
-        "note: released engine command dispatch-check answered only 10/20",
-      ),
-      true,
-      degradedBoard.stderr,
+await test("the advisory stays out of a shadow comparison", async () => {
+  await withTempDir(async (dir) => {
+    const state = join(dir, "state");
+    degraded(state);
+    let err = "";
+    await runPorted(["check"], {
+      native: false,
+      node: true,
+      read: () => undefined,
+      load: () =>
+        Promise.resolve<Dispatch>(() => ({
+          status: "handled",
+          exitCode: 0,
+          stdout: "ok\n",
+          stderr: "",
+        })),
+      random: () => 0,
+      python: () => ({ code: 0, stdout: Buffer.from("ok\n"), stderr: Buffer.from("") }),
+      stdout: () => {},
+      stderr: (text) => (err += String(text)),
+      env: { HOME: dir, XDG_STATE_HOME: state, AO_ENGINE: "hybrid" },
+    });
+    const calls = join(state, "agent-orchestration", "engine-calls");
+    assert.deepEqual(
+      readdirSync(calls).filter((name) => name.endsWith(".diffs.jsonl")),
+      [],
     );
+    assert.equal(err.includes("released engine command dispatch-check"), true, err);
+  });
+});
 
-    // Check with valid minimal assets -> exit 0, advisory on stderr
-    writeFileSync(assetsPath, "version: 1\n");
-    const degradedCheck = runCheck(["--assets", assetsPath], { cwd: dir, env });
-    assert.equal(degradedCheck.status, "handled");
-    assert.equal(degradedCheck.exitCode, 0);
-    assert.equal(
-      degradedCheck.stderr.includes(
-        "note: released engine command dispatch-check answered only 10/20",
-      ),
-      true,
-      degradedCheck.stderr,
-    );
+await test("an unsearchable state directory leaves a released call as it was", async () => {
+  await withTempDir(async (dir) => {
+    const state = join(dir, "state");
+    mkdirSync(state, { mode: 0o000 });
+    try {
+      const code = await runPorted(["check"], {
+        native: false,
+        node: true,
+        read: () => undefined,
+        load: () =>
+          Promise.resolve<Dispatch>(() => ({
+            status: "handled",
+            exitCode: 0,
+            stdout: "ok\n",
+            stderr: "",
+          })),
+        stdout: () => {},
+        stderr: () => {},
+        env: { HOME: dir, XDG_STATE_HOME: state, _AO_RELEASED: "1" },
+      });
+      assert.equal(code, 0);
+    } finally {
+      chmodSync(state, 0o700);
+    }
+  });
+});
+
+await test("a FIFO named as a day file is ignored", async () => {
+  await withTempDir((dir) => {
+    const calls = join(dir, "state", "agent-orchestration", "engine-calls");
+    mkdirSync(calls, { recursive: true });
+    assert.equal(spawnSync("mkfifo", [join(calls, "engine-calls-2026-12-26.jsonl")]).status, 0);
+    const probe = `import { deferHealthNote } from ${JSON.stringify(resolve("src", "slice-router", "defer-health.ts"))};
+process.stdout.write(deferHealthNote({ XDG_STATE_HOME: ${JSON.stringify(join(dir, "state"))} }));`;
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", probe], {
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    assert.deepEqual([run.status, run.stdout], [0, ""]);
   });
 });
 

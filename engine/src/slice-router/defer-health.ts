@@ -4,7 +4,15 @@
  * `"other"` bucket drift. Advisory only: returns 0 bytes when healthy or when `engine-calls/` is
  * absent.
  */
-import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+} from "node:fs";
 import { join } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
@@ -36,11 +44,13 @@ interface CallRow {
   defer?: string | undefined;
 }
 
+/** @public Read by `tooling/shadow-counts.ts`. */
 export interface DeferHealthOptions {
   now?: number;
   proven?: ReadonlySet<string>;
 }
 
+/** @public Read by `tooling/shadow-counts.ts`. */
 export interface CommandDeferHealth {
   command: string;
   answered: number;
@@ -80,8 +90,10 @@ function readTail(
 ): { text: string; bytes: number; truncated: boolean } {
   let fd = -1;
   try {
-    fd = openSync(path, "r");
-    const size = fstatSync(fd).size;
+    // Nonblocking: opening a FIFO must not hang `check` or `board`.
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    const stats = fstatSync(fd);
+    const size = stats.isFile() ? stats.size : 0;
     if (size === 0 || limit <= 0) return { text: "", bytes: 0, truncated: false };
     const toRead = Math.min(size, limit);
     const offset = size - toRead;
@@ -173,7 +185,7 @@ export function assessDeferHealth(
   return out;
 }
 
-/** Reads at most 256 KiB of recent `engine-calls-*.jsonl` files and assesses `PROVEN` commands. */
+/** @public Reads at most 256 KiB of recent `engine-calls-*.jsonl` files and assesses `PROVEN` commands. */
 export function readDeferHealth(env: Env, options: DeferHealthOptions = {}): CommandDeferHealth[] {
   const dir = recordDir(env);
   if (dir === undefined || lstatSync(dir, { throwIfNoEntry: false }) === undefined) return [];
@@ -193,7 +205,20 @@ export function readDeferHealth(env: Env, options: DeferHealthOptions = {}): Com
   return assessDeferHealth(rows, options);
 }
 
-/** Formats advisory `note:` + `action:` lines; returns `""` when every command is healthy. */
+/** The advisory `check` and `board` print; `""` when healthy, absent or unreadable. */
+export function deferHealthNote(env: Env): string {
+  try {
+    return formatDeferHealth(readDeferHealth(env));
+  } catch {
+    return "";
+  }
+}
+
+// The one edit that works on any host, installed with or without the repository.
+const pin = (command: string): string =>
+  `action: set preferences.runtime.slice_overrides.${command}: python in assets.yaml to pin Python`;
+
+/** @public Formats advisory `note:` + `action:` lines; returns `""` when every command is healthy. */
 export function formatDeferHealth(stats: readonly CommandDeferHealth[]): string {
   const lines: string[] = [];
   for (const item of stats) {
@@ -207,17 +232,13 @@ export function formatDeferHealth(stats: readonly CommandDeferHealth[]): string 
       lines.push(
         `note: released engine command ${item.command} answered only ${item.answered}/${item.total} (${pct}%) in 24h (${detail})`,
       );
-      lines.push(
-        `action: run node engine/tooling/shadow-counts.ts --released, or pin Python via preferences.runtime.slice_overrides.${item.command}: python`,
-      );
+      lines.push(pin(item.command));
     } else if (item.otherBlind) {
       const pct = Math.round((item.other / item.total) * 100);
       lines.push(
         `note: released engine command ${item.command} recorded ${item.other}/${item.total} (${pct}%) defers as "other" in 24h`,
       );
-      lines.push(
-        "action: run pnpm --dir engine exec node src/slice-router/record-reasons.test.ts --refresh and inspect with node engine/tooling/shadow-counts.ts --released",
-      );
+      lines.push(pin(item.command));
     }
   }
   return lines.length === 0 ? "" : lines.join("\n") + "\n";

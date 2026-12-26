@@ -6,7 +6,7 @@ import { lexical, parseArgs, pathFlag } from "./args.ts";
 import { noAlerts } from "./board-alerts.ts";
 import { planBoard } from "./board-view.ts";
 import { requirePortedSections } from "./extras.ts";
-import { deferHealthNote, healthNote } from "./health.ts";
+import { healthNote } from "./health.ts";
 import { refusal, requireRealHost } from "./refusals.ts";
 import {
   absent,
@@ -38,8 +38,7 @@ export function runBoardCommand(argv: readonly string[], env: BoardEnv): Selecti
     kind: "handled",
     exitCode: result.exitCode,
     stdout: result.stdout,
-    stderr:
-      result.stderr + healthNote(env.env ?? process.env) + deferHealthNote(env.env ?? process.env),
+    stderr: result.stderr + healthNote(env.env ?? process.env),
   };
 }
 
