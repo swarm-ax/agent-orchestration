@@ -23,7 +23,7 @@ import {
   contextMismatch,
   requireWorker,
 } from "./verdict-state.ts";
-import { record, type PreparedAttempt, type ReadyAttempt } from "./verdict-write.ts";
+import { adviceOf, record, type PreparedAttempt, type ReadyAttempt } from "./verdict-write.ts";
 
 type Args = ReturnType<typeof readArgs>;
 
@@ -75,7 +75,9 @@ function decide(
   if (checked.role === "implementer")
     checkRetroEntries(view.entries, view.real, checked.subject.repo, checked.subject.ref, assets);
   const mismatch = contextMismatch(args, row);
-  if (mismatch !== undefined) return handled(1, [action(mismatch)]);
+  // Python prints the cap advisory before it compares the context flags.
+  if (mismatch !== undefined)
+    return handled(1, [...adviceOf({ shadowed, subject: checked.subject }), action(mismatch)]);
   const advisory =
     harness === "t3" && settings.missing.length > 0
       ? observationAdvisory(settings, checked.run)

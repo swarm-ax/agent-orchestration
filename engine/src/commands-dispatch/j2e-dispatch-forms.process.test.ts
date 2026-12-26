@@ -435,3 +435,36 @@ void test("J2e form 3: observed.ts defer sites emit distinct static reason suffi
     }
   }
 });
+
+// Python prints the cap advisory before it reads the context flags, so a refusal keeps it.
+const differing: [string, string][] = [
+  ["--role", "implementer"],
+  ["--complexity", "hard"],
+  ["--risk", "high"],
+];
+const shadow = { event: "review-round", ts: "2026-03-02T10:00:00+00:00", repo: "other" };
+for (const [flag, value] of differing)
+  for (const spelled of [undefined, "12", "pr-12", "#12"]) {
+    const name = `J2e form 1: ${flag} refusal with ${spelled === undefined ? "no shadow" : `shadow ${spelled}`}`;
+    void test(`${name} prints Python's whole output`, () => {
+      const rows = spelled === undefined ? [] : [{ ...shadow, ref: spelled }];
+      const ledger = lines(receipt(), ...rows);
+      const pyBox = makeSandbox({ homeFiles: { "ledger.jsonl": ledger } });
+      const tsBox = makeSandbox({ homeFiles: { "ledger.jsonl": ledger } });
+      try {
+        const before = tree(tsBox.base);
+        const args = baseArgs([flag, value]);
+        const py = pyBox.runPy(args);
+        const ts = tsBox.runTs(args);
+        assert.equal(py.stdout.startsWith("advisory: "), spelled !== undefined, py.stdout);
+        assert.equal(ts.status, "handled");
+        assert.equal(ts.exitCode, py.status);
+        assert.equal(ts.stdout, py.stdout);
+        assert.equal(ts.stderr, py.stderr);
+        assert.deepEqual(tree(tsBox.base), before);
+      } finally {
+        pyBox.cleanup();
+        tsBox.cleanup();
+      }
+    });
+  }

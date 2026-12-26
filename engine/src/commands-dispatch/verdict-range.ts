@@ -23,10 +23,7 @@ export function finalRange(args: Args): { base: string; head: string } | undefin
 /** The environment of the checkout `--repo-dir` names, which must be its top level. */
 export function finalCheckout(args: Args, env: DispatchEnv): DispatchEnv {
   const named = flagValue(args, "--repo-dir");
-  if (
-    finalRange(args) === undefined &&
-    rangeOnlyFlags.some((name) => args.flags.has(name))
-  ) {
+  if (finalRange(args) === undefined && rangeOnlyFlags.some((name) => args.flags.has(name))) {
     deferNow("a range without a final review");
   }
   if (named === undefined) return env;
