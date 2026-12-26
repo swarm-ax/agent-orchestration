@@ -55,11 +55,12 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
         )
         self.assertCountEqual(re.search(r"needs: \[(.+)\]", process)[1].split(", "), ["ts-selection", "ts-unit-and-gates"])
         self.assertIn(
-            "if: ${{ needs.ts-selection.outputs.run_suite != 'false' && needs.ts-unit-and-gates.result == 'success'"
-            " && needs.ts-unit-and-gates.outputs.process_shards != '[]'"
-            " && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
+            "if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft"
+            " && needs.ts-selection.outputs.run_suite != 'false' && needs.ts-unit-and-gates.result == 'success'"
+            " && needs.ts-unit-and-gates.outputs.process_shards != '[]' }}",
             process,
         )
+        self.assertNotIn("github.event_name != 'pull_request'", process)
         self.assertIn("timeout-minutes: 15\n", process)
         self.assertIn(
             "    strategy:\n      fail-fast: true\n      matrix:\n"
@@ -71,6 +72,28 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
         self.assertIn("AO_PROCESS_EVENT: ${{ github.event_name }}", process)
         self.assertIn("AO_PROCESS_FULL: ${{ needs.ts-unit-and-gates.outputs.process_full }}", process)
         self.assertIn('AO_REQUIRE_ENGINE_SANDBOX: "1"', process)
+        self.assertIn("ts-process-queue", jobs)
+        queue_process = jobs["ts-process-queue"]
+        self.assertEqual(re.search(r"needs: \[(.+)\]", queue_process)[1].split(", "), ["ts-selection"])
+        self.assertNotIn("ts-unit-and-gates", queue_process)
+        self.assertIn(
+            "if: ${{ github.event_name != 'pull_request' && needs.ts-selection.outputs.run_suite != 'false' }}",
+            queue_process,
+        )
+        self.assertIn("timeout-minutes: 15\n", queue_process)
+        self.assertIn(
+            '    strategy:\n      fail-fast: true\n      matrix:\n        shard: ["1/4", "2/4", "3/4", "4/4"]\n',
+            queue_process,
+        )
+        self.assertIn("defaults: *engine-defaults\n", queue_process)
+        self.assertIn("AO_PROCESS_SHARD: ${{ matrix.shard }}", queue_process)
+        self.assertIn('AO_REQUIRE_ENGINE_SANDBOX: "1"', queue_process)
+        for anchor in ("- *checkout", "- *node", "- *pnpm", "- *pnpm-paths", "- *pnpm-restore", "- *install"):
+            self.assertIn(anchor, queue_process)
+        self.assertIn(
+            'run: pnpm exec node tooling/run-tests.ts --group process --shard "$AO_PROCESS_SHARD"',
+            queue_process,
+        )
         self.assertIn("run: pnpm exec node tooling/run-tests.ts --group exclusive", jobs["ts-bridge"])
         self.assertIn('export PATH="$PWD/node_modules/.bin:$PATH"\n          cd ..', jobs["ts-bridge"])
         self.assertIn("run: pnpm exec node tooling/run-tests.ts --group unit", unit_job)
@@ -82,7 +105,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
         self.assertIn("if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}", aggregate)
         self.assertCountEqual(
             re.search(r"needs: \[(.+)\]", aggregate)[1].split(", "),
-            ["ts-selection", "ts-references", "ts-unit-and-gates", "ts-bridge", "ts-process"],
+            ["ts-selection", "ts-references", "ts-unit-and-gates", "ts-bridge", "ts-process", "ts-process-queue"],
         )
         self.assertIn(
             "if: ${{ needs.ts-selection.outputs.run_references == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
@@ -131,17 +154,22 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "requires bash and jq from the workflow runner")
     def test_typescript_required_check_rejects_incomplete_results(self):
-        suite_jobs, full_shards = ("ts-unit-and-gates", "ts-bridge", "ts-process"), '["1/4","2/4","3/4","4/4"]'
+        suite_jobs = ("ts-unit-and-gates", "ts-bridge", "ts-process", "ts-process-queue")
+        full_shards = '["1/4","2/4","3/4","4/4"]'
         cases = []
-        for event, selection, references, shards, full, unit, bridge, process, refs in (
-            ("pull_request", "true", "false", full_shards, "true", "success", "success", "success", "skipped"),
-            ("pull_request", "true", "false", '["1/2","2/2"]', "false", "success", "success", "success", "skipped"),
-            ("pull_request", "true", "false", '["1/1"]', "false", "success", "success", "success", "skipped"),
-            ("pull_request", "true", "false", "[]", "false", "success", "success", "skipped", "skipped"),
-            ("merge_group", "true", "false", full_shards, "true", "success", "success", "success", "skipped"),
-            ("push", "true", "false", full_shards, "true", "success", "success", "success", "skipped"),
-            ("pull_request", "false", "false", "", "", "skipped", "skipped", "skipped", "skipped"),
-            ("pull_request", "false", "true", "", "", "skipped", "skipped", "skipped", "success"),
+        for event, selection, references, shards, full, unit, bridge, process, process_queue, refs in (
+            ("pull_request", "true", "false", full_shards, "true", "success", "success", "success", "skipped", "skipped"),
+            ("pull_request", "true", "false", '["1/2","2/2"]', "false", "success", "success", "success", "skipped", "skipped"),
+            ("pull_request", "true", "false", '["1/1"]', "false", "success", "success", "success", "skipped", "skipped"),
+            ("pull_request", "true", "false", "[]", "false", "success", "success", "skipped", "skipped", "skipped"),
+            ("merge_group", "true", "false", full_shards, "true", "success", "success", "skipped", "success", "skipped"),
+            ("push", "true", "false", full_shards, "true", "success", "success", "skipped", "success", "skipped"),
+            ("pull_request", "false", "false", "", "", "skipped", "skipped", "skipped", "skipped", "skipped"),
+            ("pull_request", "false", "true", "", "", "skipped", "skipped", "skipped", "skipped", "success"),
+            ("merge_group", "false", "false", "", "", "skipped", "skipped", "skipped", "skipped", "skipped"),
+            ("merge_group", "false", "true", "", "", "skipped", "skipped", "skipped", "skipped", "success"),
+            ("push", "false", "false", "", "", "skipped", "skipped", "skipped", "skipped", "skipped"),
+            ("push", "false", "true", "", "", "skipped", "skipped", "skipped", "skipped", "success"),
         ):
             complete = {
                 "ts-selection": {"result": "success"},
@@ -149,6 +177,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
                 "ts-unit-and-gates": {"result": unit},
                 "ts-bridge": {"result": bridge},
                 "ts-process": {"result": process},
+                "ts-process-queue": {"result": process_queue},
             }
             cases.extend([
                 (event, selection, references, shards, full, complete, True),
@@ -163,6 +192,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             results = {"ts-selection": {"result": selection_result}, "ts-references": {"result": "skipped"},
                        **{name: {"result": "skipped"} for name in suite_jobs}}
             cases.append(("pull_request", "", "", "", "", results, False))
+            cases.append(("merge_group", "", "", "", "", results, False))
         for event, decision, run_references, shards, full, results, expected in cases:
             with self.subTest(event=event, decision=decision, references=run_references, shards=shards, full=full):
                 checked = self.run_aggregate(event, shards, full, results, run_suite=decision, run_references=run_references)
@@ -177,8 +207,10 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             "ts-unit-and-gates": {"result": "success"},
             "ts-bridge": {"result": "success"},
             "ts-process": {"result": "skipped"},
+            "ts-process-queue": {"result": "skipped"},
         }
-        ok_ran = {**ok_skipped, "ts-process": {"result": "success"}}
+        ok_pr_ran = {**ok_skipped, "ts-process": {"result": "success"}}
+        ok_queue_ran = {**ok_skipped, "ts-process-queue": {"result": "success"}}
 
         for unit_state in ("failure", "cancelled", "skipped"):
             failed_unit = {**ok_skipped, "ts-unit-and-gates": {"result": unit_state}}
@@ -189,18 +221,85 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
         for event, shards, full, results in (
             ("merge_group", "[]", "false", ok_skipped),
             ("merge_group", "[]", "true", ok_skipped),
-            ("merge_group", '["1/2","2/2"]', "false", ok_ran),
+            ("merge_group", '["1/2","2/2"]', "false", ok_queue_ran),
+            ("merge_group", full_shards, "true", ok_pr_ran),
             ("push", "[]", "false", ok_skipped),
-            ("push", '["1/1"]', "false", ok_ran),
+            ("push", '["1/1"]', "false", ok_queue_ran),
+            ("push", full_shards, "true", ok_pr_ran),
             ("pull_request", "[]", "true", ok_skipped),
-            ("pull_request", "[]", "false", ok_ran),
+            ("pull_request", "[]", "false", ok_pr_ran),
+            ("pull_request", "[]", "false", ok_queue_ran),
             ("pull_request", '["1/2","2/2"]', "false", ok_skipped),
-            ("pull_request", "", "false", ok_ran),
-            ("pull_request", full_shards, "", ok_ran),
-            ("pull_request", '["1/4","2/4"]', "false", ok_ran),
-            ("pull_request", '["1/5","2/5","3/5","4/5","5/5"]', "false", ok_ran),
-            ("pull_request", "[1,2]", "false", ok_ran),
-            ("pull_request", "not-json", "false", ok_ran),
+            ("pull_request", full_shards, "true", ok_queue_ran),
+            ("pull_request", "", "false", ok_pr_ran),
+            ("pull_request", full_shards, "", ok_pr_ran),
+            ("pull_request", '["1/4","2/4"]', "false", ok_pr_ran),
+            ("pull_request", '["1/5","2/5","3/5","4/5","5/5"]', "false", ok_pr_ran),
+            ("pull_request", "[1,2]", "false", ok_pr_ran),
+            ("pull_request", "not-json", "false", ok_pr_ran),
         ):
             with self.subTest(rejected=(event, shards, full)):
                 self.assertNotEqual(self.run_aggregate(event, shards, full, results).returncode, 0)
+
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "requires bash and jq from the workflow runner")
+    def test_queue_aggregator_fails_when_process_queue_or_unit_is_skipped_cancelled_or_failed(self):
+        full_shards = '["1/4","2/4","3/4","4/4"]'
+        queue_green = {
+            "ts-selection": {"result": "success"},
+            "ts-references": {"result": "skipped"},
+            "ts-unit-and-gates": {"result": "success"},
+            "ts-bridge": {"result": "success"},
+            "ts-process": {"result": "skipped"},
+            "ts-process-queue": {"result": "success"},
+        }
+        for event in ("merge_group", "push"):
+            with self.subTest(event=event, case="green"):
+                self.assertEqual(self.run_aggregate(event, full_shards, "true", queue_green).returncode, 0)
+            with self.subTest(event=event, case="process-queue-skipped"):
+                res = {**queue_green, "ts-process-queue": {"result": "skipped"}}
+                self.assertNotEqual(self.run_aggregate(event, full_shards, "true", res).returncode, 0)
+            with self.subTest(event=event, case="process-queue-cancelled"):
+                res = {**queue_green, "ts-process-queue": {"result": "cancelled"}}
+                self.assertNotEqual(self.run_aggregate(event, full_shards, "true", res).returncode, 0)
+            with self.subTest(event=event, case="process-queue-failure"):
+                res = {**queue_green, "ts-process-queue": {"result": "failure"}}
+                self.assertNotEqual(self.run_aggregate(event, full_shards, "true", res).returncode, 0)
+            with self.subTest(event=event, case="unit-skipped"):
+                res = {**queue_green, "ts-unit-and-gates": {"result": "skipped"}}
+                self.assertNotEqual(self.run_aggregate(event, full_shards, "true", res).returncode, 0)
+                self.assertNotEqual(self.run_aggregate(event, "", "", res).returncode, 0)
+            with self.subTest(event=event, case="unit-cancelled"):
+                res = {**queue_green, "ts-unit-and-gates": {"result": "cancelled"}}
+                self.assertNotEqual(self.run_aggregate(event, full_shards, "true", res).returncode, 0)
+                self.assertNotEqual(self.run_aggregate(event, "", "", res).returncode, 0)
+            with self.subTest(event=event, case="unit-failure"):
+                res = {**queue_green, "ts-unit-and-gates": {"result": "failure"}}
+                self.assertNotEqual(self.run_aggregate(event, full_shards, "true", res).returncode, 0)
+                self.assertNotEqual(self.run_aggregate(event, "", "", res).returncode, 0)
+
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "requires bash and jq from the workflow runner")
+    def test_run_suite_false_skips_both_process_jobs_and_keeps_aggregator_green(self):
+        for job_name in ("ts-process", "ts-process-queue"):
+            self.assertIn("needs.ts-selection.outputs.run_suite != 'false'", self.jobs[job_name])
+        for event in ("pull_request", "merge_group", "push"):
+            for run_references, refs_result in (("false", "skipped"), ("true", "success")):
+                skipped_all = {
+                    "ts-selection": {"result": "success"},
+                    "ts-references": {"result": refs_result},
+                    "ts-unit-and-gates": {"result": "skipped"},
+                    "ts-bridge": {"result": "skipped"},
+                    "ts-process": {"result": "skipped"},
+                    "ts-process-queue": {"result": "skipped"},
+                }
+                with self.subTest(event=event, run_references=run_references):
+                    checked = self.run_aggregate(
+                        event, "", "", skipped_all, run_suite="false", run_references=run_references
+                    )
+                    self.assertEqual(checked.returncode, 0, checked.stderr)
+                for unexpected in ("ts-process", "ts-process-queue"):
+                    with self.subTest(event=event, run_references=run_references, unexpected=unexpected):
+                        bad = {**skipped_all, unexpected: {"result": "success"}}
+                        self.assertNotEqual(
+                            self.run_aggregate(event, "", "", bad, run_suite="false", run_references=run_references).returncode,
+                            0,
+                        )
