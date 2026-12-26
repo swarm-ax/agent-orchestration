@@ -66,7 +66,8 @@ export function recordDeferRefusal(
 ): void {
   const ports = deferGatePorts(t.ledger, t.assets, t.env, notes);
   const now = parseGateStamp(stamp);
-  const base = {
+  const gate = (name: string): Gate => ({
+    gate: name,
     label: t.ref,
     repo: () => t.repo,
     now: () => now,
@@ -74,9 +75,9 @@ export function recordDeferRefusal(
     inputDigest: digest,
     retryAfter: null,
     grants: new Map(),
-  };
-  recordGate(ports, { ...base, gate: "defer-work" } satisfies Gate, null);
-  recordGate(ports, { ...base, gate: "defer" } satisfies Gate, { reason: "usable-selection" });
+  });
+  recordGate(ports, gate("defer-work"), null);
+  recordGate(ports, gate("defer"), { reason: "usable-selection" });
 }
 
 export const isSharedDefer = (e: unknown): string | undefined =>
