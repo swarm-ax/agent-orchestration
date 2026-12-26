@@ -36,7 +36,17 @@ export const SCOPED_GOVERNANCE_EVENTS: ReadonlySet<string> = new Set([
   ),
 ]);
 const REF_OPTIONAL: ReadonlySet<string> = new Set(["select", "select-receipt", "retro"]);
-const RUN_ID_FIELDS = ["run_id", "worker_run", "selection", "selection_run_id"] as const;
+const RUN_ID_FIELDS = [
+  "run_id",
+  "worker_run",
+  "selection",
+  "selection_run_id",
+  "review_run",
+] as const;
+const PARENT_TEXT_FIELDS = ["parent_row_id", "amendment_of", "amends", "parent_digest"] as const;
+const ID_REF_FIELDS = ["local_id", "claim", "ref"] as const;
+const ID_PCT_FIELDS = ["authority", "path", "repo_path", "repo", "namespace"] as const;
+const UNRESOLVED_REPOS: ReadonlySet<string> = new Set(["", ".", "..", "unknown"]);
 
 type StatVal = bigint | number;
 export type SegmentStamp = readonly [StatVal, StatVal, StatVal, StatVal, StatVal];
@@ -53,6 +63,7 @@ export type RelevanceTarget = {
   readonly targetNums?: readonly (string | number)[];
   readonly targetRunIds?: readonly string[];
   readonly repoTransfers?: unknown;
+  readonly legacyItemRefs?: unknown;
 };
 type NormStamp = readonly [bigint, bigint, bigint, bigint, bigint];
 type TailPlan = { offset: number; delta: number; dev: bigint; ino: bigint };
@@ -239,16 +250,15 @@ function addIdRefs(id: TailRow, local: Set<string>, forge: Set<string>, nums: Se
     typeof id.item_id === "number" && Number.isSafeInteger(id.item_id) && id.item_id > 0
       ? String(id.item_id)
       : strVal(id.item_id);
-  if (item !== undefined) addNums(item, nums);
+  if (item !== undefined) addRefKeys(item, local, forge, nums);
   const [auth, p] = [strVal(id.authority), strVal(id.path) ?? strVal(id.repo_path)];
   const repo = auth !== undefined && p !== undefined ? `${auth}/${p}` : strVal(id.repo);
   if (item !== undefined && repo !== undefined)
     forge.add(`${policyForgeRepo(repo, "443")}#${item}`);
-  for (const k of ["local_id", "claim", "ref"] as const)
-    addRefKeys(strVal(id[k]) ?? "", local, forge, nums);
+  for (const k of ID_REF_FIELDS) addRefKeys(strVal(id[k]) ?? "", local, forge, nums);
 }
 
-function hasRepoTransfers(v: unknown): boolean {
+function hasActiveConfig(v: unknown): boolean {
   if (v === undefined || v === null || v === false) return false;
   if (v instanceof Map) return v.size > 0;
   if (Array.isArray(v)) return v.length > 0;
@@ -258,23 +268,40 @@ function hasRepoTransfers(v: unknown): boolean {
 
 const hitSet = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean =>
   [...a].some((x) => b.has(x));
+const hitSub = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => {
+  for (const x of a) for (const y of b) if (x.includes(y) || y.includes(x)) return true;
+  return false;
+};
 const runForms = (raw: string): string[] => {
   const s = pyStrip(raw);
   const k = s === "" ? undefined : runKey(s);
   return s === "" ? [] : k === undefined ? [s] : [s, k, decodedRun(k)];
 };
+const hitRun = (v: unknown, runs: ReadonlySet<string>): boolean =>
+  runForms(strVal(v) ?? "").some((x) => runs.has(x));
 const matchesRun = (row: TailRow, runs: ReadonlySet<string>): boolean =>
   runs.size > 0 &&
-  RUN_ID_FIELDS.some((f) => runForms(strVal(row[f]) ?? "").some((x) => runs.has(x)));
+  (RUN_ID_FIELDS.some((f) => hitRun(row[f], runs)) ||
+    (Array.isArray(row.resolves) && row.resolves.some((x) => hitRun(x, runs))));
 const mkRefSets = (): [Set<string>, Set<string>, Set<string>] => [new Set(), new Set(), new Set()];
+const hasPct = (v: unknown): boolean => typeof v === "string" && v.includes("%");
+const idHasPct = (id: TailRow): boolean =>
+  hasPct(id.item_id) ||
+  ID_REF_FIELDS.some((k) => hasPct(id[k])) ||
+  ID_PCT_FIELDS.some((k) => hasPct(id[k]));
 
 function extractRowRefs(row: TailRow, ref: string | undefined, id: TailRow | undefined) {
   const [rN, rL, rF] = mkRefSets();
+  let pct = hasPct(ref) || (id !== undefined && idHasPct(id));
   addRefKeys(ref ?? "", rL, rF, rN);
   if (id !== undefined) addIdRefs(id, rL, rF, rN);
   if (Array.isArray(row.linked_issues))
-    for (const it of row.linked_issues) if (typeof it === "string") addRefKeys(it, rL, rF, rN);
-  return { rN, rL, rF };
+    for (const it of row.linked_issues)
+      if (typeof it === "string") {
+        if (it.includes("%")) pct = true;
+        addRefKeys(it, rL, rF, rN);
+      }
+  return { rN, rL, rF, pct };
 }
 
 const isNumericItemRef = (ref: string | undefined, id?: TailRow): boolean =>
@@ -282,18 +309,25 @@ const isNumericItemRef = (ref: string | undefined, id?: TailRow): boolean =>
   ITEM_REF.test(pyStrip(ref)) &&
   (id === undefined || (typeof id.kind === "string" && VERIFIED_ID_KINDS.has(id.kind)));
 const optBad = (v: unknown, ok: boolean): boolean => v !== undefined && v !== null && !ok;
+const isStrList = (v: unknown): boolean =>
+  Array.isArray(v) && v.every((x) => typeof x === "string");
 const badRowShape = (row: TailRow): boolean =>
   optBad(row.ref, typeof row.ref === "string") ||
   optBad(row.ref_identity, isObj(row.ref_identity)) ||
-  optBad(
-    row.linked_issues,
-    Array.isArray(row.linked_issues) && row.linked_issues.every((x) => typeof x === "string"),
-  );
+  optBad(row.linked_issues, isStrList(row.linked_issues)) ||
+  optBad(row.resolves, isStrList(row.resolves));
+const nonEmptyText = (v: unknown): boolean =>
+  v !== undefined && v !== null && v !== false && (typeof v !== "string" || pyStrip(v) !== "");
+const hasConflict = (v: unknown) =>
+  v !== undefined && v !== null && v !== false && v !== 0 && v !== "";
+const hasParentWitness = (row: TailRow): boolean =>
+  PARENT_TEXT_FIELDS.some((k) => nonEmptyText(row[k])) || hasConflict(row.parent_conflict);
 const skipOptionalRow = (ev: string, row: TailRow, ref?: string, id?: TailRow): boolean =>
   REPO_REF_OPTIONAL_EVENTS.has(ev) &&
   ref === undefined &&
   id === undefined &&
   (!Array.isArray(row.linked_issues) || row.linked_issues.length === 0);
+const isResolvedRepo = (k: string): boolean => !UNRESOLVED_REPOS.has(pyStrip(k));
 function repoForms(raw: string, al?: Aliases): string[] {
   const m = al === undefined ? null : aliasRepo(raw, al);
   return m === null ? [raw, repoKey(raw)] : [raw, repoKey(raw), m, repoKey(m)];
@@ -301,32 +335,62 @@ function repoForms(raw: string, al?: Aliases): string[] {
 const sameRepo = (repo: string, ns: string | undefined, repos: ReadonlySet<string>, al?: Aliases) =>
   repoForms(repo, al).some((k) => repos.has(k)) ||
   (ns !== undefined && repoForms(ns, al).some((k) => repos.has(k)));
+const matchesRef = (
+  row: TailRow,
+  ref: string | undefined,
+  id: TailRow | undefined,
+  t: { nums: Set<string>; forge: Set<string>; local: Set<string>; targetNumeric: boolean },
+): boolean => {
+  const { rN, rL, rF, pct } = extractRowRefs(row, ref, id);
+  return (
+    pct ||
+    hitSet(rN, t.nums) ||
+    hitSet(rF, t.forge) ||
+    hitSet(rL, t.local) ||
+    (!t.targetNumeric && hitSub(rL, t.local))
+  );
+};
+
+const targetBlocked = (t: RelevanceTarget, repos: ReadonlySet<string>, refs: readonly string[]) =>
+  hasActiveConfig(t.repoTransfers) ||
+  hasActiveConfig(t.legacyItemRefs) ||
+  repos.size === 0 ||
+  refs.some((r) => r.includes("%"));
 
 /** Builds a 100% fail-closed `invalidates(row)` predicate for design §2.2. */
 export function createInvalidates(target: RelevanceTarget): TailInvalidates {
-  if (hasRepoTransfers(target.repoTransfers)) return () => true;
   const [repos, runs] = [new Set<string>(), new Set<string>()];
   const [local, forge, nums] = mkRefSets();
-  for (const r of target.targetRepos) for (const k of repoForms(r, target.aliases)) repos.add(k);
+  for (const r of target.targetRepos)
+    if (strVal(r) !== undefined && isResolvedRepo(repoKey(r)))
+      for (const k of repoForms(r, target.aliases)) if (isResolvedRepo(k)) repos.add(k);
   const tRefs = target.targetRefs ?? [];
   const allRefs = [...tRefs, ...(target.linkedIssues ?? [])];
+  if (targetBlocked(target, repos, allRefs)) return () => true;
   const targetNumeric = tRefs.length > 0 && allRefs.every((r) => isNumericItemRef(r));
   for (const r of allRefs) addRefKeys(r, local, forge, nums);
   for (const n of target.targetNums ?? []) addNums(String(n), nums);
+  if (local.size === 0 && nums.size === 0) return () => true;
   for (const run of target.targetRunIds ?? []) for (const f of runForms(run)) runs.add(f);
+  const tRefSets = { nums, forge, local, targetNumeric };
   return (row: TailRow): boolean => {
     const ev = row.event;
     if (typeof ev !== "string") return true;
     if (ALWAYS_IRRELEVANT_EVENTS.has(ev)) return false;
-    if (!SCOPED_GOVERNANCE_EVENTS.has(ev) || badRowShape(row) || matchesRun(row, runs)) return true;
+    if (
+      !SCOPED_GOVERNANCE_EVENTS.has(ev) ||
+      badRowShape(row) ||
+      hasParentWitness(row) ||
+      matchesRun(row, runs)
+    )
+      return true;
     const [repo, ref] = [strVal(row.repo), strVal(row.ref)];
     const id = isObj(row.ref_identity) ? row.ref_identity : undefined;
     if (skipOptionalRow(ev, row, ref, id)) return false;
     if (repo === undefined || (ref === undefined && !REF_OPTIONAL.has(ev))) return true;
-    const { rN, rL, rF } = extractRowRefs(row, ref, id);
-    if (hitSet(rN, nums) || hitSet(rF, forge)) return true;
+    if (matchesRef(row, ref, id, tRefSets)) return true;
     if (!sameRepo(repo, strVal(id?.namespace), repos, target.aliases)) return false;
-    return ev === "retro" || !targetNumeric || !isNumericItemRef(ref, id) || hitSet(rL, local);
+    return ev === "retro" || !targetNumeric || !isNumericItemRef(ref, id);
   };
 }
 
