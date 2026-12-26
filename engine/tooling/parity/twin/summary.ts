@@ -9,7 +9,7 @@
 // leave out: the daemon, live lock holders, unnamed /tmp paths, runtime folder. It says whether the
 // copies were chained, where a call equal on Python's turn never counts either.
 import { subcommandOf } from "../../../src/slice-router/record.ts";
-import type { Reason } from "./calls.ts";
+import type { extract, Reason } from "./calls.ts";
 import type { Difference } from "./compare.ts";
 import type { Row, Verdict } from "./replay.ts";
 
@@ -34,6 +34,7 @@ export interface Replayed {
 interface Counts {
   distinct: number;
   total: number;
+  answered: number;
   verdicts: Record<Verdict, number>;
   /** Where the calls that are not reproducible differ. */
   unsteady: Set<Difference["where"]>;
@@ -58,6 +59,7 @@ export function formOf(
 const counts = (): Counts => ({
   distinct: 0,
   total: 0,
+  answered: 0,
   verdicts: Object.fromEntries(VERDICTS.map((name) => [name, 0])) as Record<Verdict, number>,
   unsteady: new Set(),
 });
@@ -85,6 +87,7 @@ export function tally(
       side.distinct++;
       side.total += count;
       side.verdicts[row.verdict]++;
+      if (row.verdict === "answered equal") side.answered += count;
       if (row.verdict === "not reproducible")
         for (const { where } of row.differences) side.unsteady.add(where);
     }
@@ -129,23 +132,39 @@ export function report(
   forms: ReadonlyMap<string, Form>,
   min: number,
   engine: "node" | "native",
-  { unreadable, probes }: { readonly unreadable: number; readonly probes: number },
+  {
+    unreadable,
+    excluded,
+    mentions,
+  }: Pick<ReturnType<typeof extract>, "unreadable" | "excluded" | "mentions">,
   chain = false,
 ): string[] {
+  let replayed = 0;
+  let answered = 0;
+  let unresolved = 0;
   const totals = { real: new Map<string, number>(), generated: new Map<string, number>() };
   const lines = [...forms].map(([name, { real, generated, skipped }]) => {
+    replayed += real.total;
+    answered += real.answered;
+    unresolved += skipped.variable + skipped.pattern + skipped.unparsed;
     const [ours, theirs] = [judged(real, min), judged(generated, min)];
     totals.real.set(ours, (totals.real.get(ours) ?? 0) + 1);
     totals.generated.set(theirs, (totals.generated.get(theirs) ?? 0) + 1);
     const verdicts = VERDICTS.map((verdict) => `${real.verdicts[verdict]} ${verdict}`).join(", ");
     const skips = `${skipped.variable} with a variable, ${skipped.pattern} with a pattern, ${skipped.unparsed} unparsed`;
     return (
-      `${name}: real ${real.distinct} distinct of ${real.total} calls (${verdicts}); skipped ${skips}; ` +
+      `${name}: real ${real.distinct} distinct of ${real.total} calls (${verdicts}); unresolved ${skips}; ` +
       `generated ${generated.distinct} distinct; real ${ours}, generated ${theirs}`
     );
   });
   const sum = (by: Map<string, number>) =>
     ["pass", "fail", "too few calls"].map((verdict) => `${by.get(verdict) ?? 0} ${verdict}`);
+  const reasons = Object.entries(excluded)
+    .map(([reason, count]) => `${count} ${reason}`)
+    .join(", ");
+  const eligible = replayed + unresolved;
+  const ratio = (count: number) =>
+    eligible === 0 ? "0.0%" : `${((100 * count) / eligible).toFixed(1)}%`;
   return [
     `twin replay: a form passes with at least ${min} distinct calls answered equal, 0 diverged and 0 deferred but wrote; calls deferred without writing, not reproducible, without a working folder or equal on Python's turn never count toward it; real and generated calls are judged apart`,
     `engine: ${engine}`,
@@ -153,7 +172,7 @@ export function report(
       ? "copies: chained, so each engine reads what the other wrote: Python runs on the engine's copy on every other call and after each call the engine hands over"
       : "copies: made Python's again after each call",
     `unreadable transcripts: ${unreadable}`,
-    `excluded calls: ${probes} of --self-check, the native binary's probe, not an orch.py call`,
+    `CLI mentions: ${mentions} total; ${replayed} replayed; ${unresolved} unresolved; excluded ${reasons}; representativeness=${ratio(replayed)}; native_lower_bound=${ratio(answered)}`,
     "note: both sides run with AO_NO_DAEMON=1, in their own PID namespace, with only the paths the call names under /tmp and an empty runtime folder, so what needs the daemon or a live lock holder is not compared",
     ...lines,
     ...unsteady(forms),

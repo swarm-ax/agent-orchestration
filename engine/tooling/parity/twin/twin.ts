@@ -1,5 +1,5 @@
-// #617 twin replay T3a: the report over the real calls of the last hours. It reads the Claude and
-// Codex transcripts under HOME, replays each distinct call on both engines over private copies of
+// #617 twin replay T3a: the report over the real calls of the last hours. It reads Claude, Codex and
+// Antigravity transcripts under HOME, replays each distinct call on both engines over private copies of
 // the real config and state folders, and prints the report by form. Only counts and fixed words
 // reach stdout and stderr; the calls' values stay in memory and in the work folder, which goes.
 // Exit 0 when a form but `other` passes on real calls and none fails, 1 when one fails, none
@@ -7,14 +7,14 @@
 // file this user can run, the engine side is that native binary and the report says so. With
 // `--chain` the copies are chained. stderr gets progress by phase every 25 calls and at the end.
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, globSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
 
 import { lowerPriorityLocally } from "../../local-priority.ts";
 import { REFUSAL } from "./box.ts";
-import { extract } from "./calls.ts";
+import { AccountingError, extract } from "./calls.ts";
 import { replay, type ReplayOptions } from "./replay.ts";
 import { exitCode, report, tally } from "./summary.ts";
 
@@ -97,6 +97,10 @@ export function run(flags: readonly string[], env: NodeJS.ProcessEnv, orch = ORC
   }
   const since = Date.now() - hours * 3_600_000;
   const roots = [join(home, ".claude", "projects"), join(home, ".codex", "sessions")];
+  for (const brain of globSync(".t3/userdata/providers/antigravity*/*/antigravity-acp/brain", {
+    cwd: home,
+  }))
+    roots.push(join(home, brain));
   let found, rows;
   try {
     found = extract(roots, since, home);
@@ -114,16 +118,17 @@ export function run(flags: readonly string[], env: NodeJS.ProcessEnv, orch = ORC
       ...(native !== undefined && { native }),
     });
   } catch (error) {
-    const refused = error instanceof Error && error.message === REFUSAL;
-    process.stderr.write(`${refused ? REFUSAL : "the twin replay failed; action: rerun it"}\n`);
+    const safe =
+      error instanceof AccountingError || (error instanceof Error && error.message === REFUSAL);
+    process.stderr.write(`${safe ? error.message : "the twin replay failed; action: rerun it"}\n`);
     return 1;
   }
-  const { calls, skipped } = found;
+  const { calls, unresolved } = found;
   const real = calls.flatMap(({ argv, count }, at) => {
     const row = rows[at];
     return row === undefined ? [] : [{ argv, count, row }];
   });
-  const forms = tally({ real, generated: [], skipped }, known);
+  const forms = tally({ real, generated: [], skipped: unresolved }, known);
   const engine = native === undefined ? "node" : "native";
   process.stdout.write(`${report(forms, min, engine, found, chain).join("\n")}\n`);
   return exitCode(forms, min);

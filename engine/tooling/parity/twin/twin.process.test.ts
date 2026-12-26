@@ -132,13 +132,13 @@ void test("the report holds no value of the calls it replayed, and writes only i
       "engine: node",
       "copies: made Python's again after each call",
       "unreadable transcripts: 0",
-      "excluded calls: 1 of --self-check, the native binary's probe, not an orch.py call",
+      "CLI mentions: 8 total; 6 replayed; 1 unresolved; excluded 0 assignment, 0 comment, 0 heredoc, 0 inspection, 0 quoted, 1 probe; representativeness=85.7%; native_lower_bound=57.1%",
     ]);
     assert.deepEqual(done.stdout.split("\n").slice(6, -1), [
-      "board: real 1 distinct of 1 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 1 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
-      "classify: real 1 distinct of 3 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
-      "item: real 1 distinct of 1 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
-      "other: real 1 distinct of 1 calls (0 answered equal, 1 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
+      "board: real 1 distinct of 1 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder, 0 not reproducible, 0 equal on Python's turn); unresolved 1 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
+      "classify: real 1 distinct of 3 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); unresolved 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
+      "item: real 1 distinct of 1 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); unresolved 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
+      "other: real 1 distinct of 1 calls (0 answered equal, 1 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); unresolved 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
       "real: 2 pass, 0 fail, 2 too few calls; generated: 0 pass, 0 fail, 4 too few calls",
     ]);
     const binary = join(top, "orch-native");
@@ -258,10 +258,56 @@ void test("calls of no command orch.py takes never pass the report alone", () =>
     assert.equal(done.status, 1);
     if (!bwrapWorks()) return;
     assert.deepEqual(done.stdout.split("\n").slice(6, -1), [
-      "other: real 2 distinct of 2 calls (0 answered equal, 2 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
-      "tick: real 1 distinct of 1 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
+      "other: real 2 distinct of 2 calls (0 answered equal, 2 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); unresolved 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
+      "tick: real 1 distinct of 1 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder, 0 not reproducible, 0 equal on Python's turn); unresolved 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
       "real: 0 pass, 0 fail, 2 too few calls; generated: 0 pass, 0 fail, 2 too few calls",
     ]);
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+});
+
+void test("a mismatch in Antigravity stops the run before replay and prints only counts", () => {
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-mismatch-"));
+  try {
+    const brain = join(
+      top,
+      ".t3/userdata/providers/antigravity-fixture/account/antigravity-acp/brain",
+    );
+    mkdirSync(brain, { recursive: true });
+    writeFileSync(
+      join(brain, "step.jsonl"),
+      JSON.stringify({
+        created_at: new Date().toISOString(),
+        tool_calls: [
+          { name: "run_command", args: { CommandLine: `scripts/orch check ${SENTINEL}` } },
+        ],
+      }),
+    );
+    const hook = `import { registerHooks } from "node:module";
+registerHooks({ load(url, context, next) {
+  if (url.endsWith("/mention-count.ts")) return {
+    format: "module", shortCircuit: true, source: "export const countMentions = () => 2;",
+  };
+  return next(url, context);
+} });`;
+    const done = spawnSync(
+      process.execPath,
+      ["--import", `data:text/javascript,${encodeURIComponent(hook)}`, TWIN],
+      {
+        env: { HOME: top, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` },
+        encoding: "utf8",
+        timeout: 10_000,
+      },
+    );
+    assert.deepEqual(
+      [done.status, done.stdout, done.stderr],
+      [
+        1,
+        "",
+        "CLI mention accounting mismatch: 2 mentions, 1 replayed, 0 excluded, 0 unresolved\n",
+      ],
+    );
   } finally {
     rmSync(top, { recursive: true, force: true });
   }

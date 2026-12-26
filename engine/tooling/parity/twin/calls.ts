@@ -1,17 +1,9 @@
-// #617 twin replay T3a: the real calls to replay, from Claude transcripts and Codex sessions changed
-// inside the window. Each `scripts/orch` in a tool call's command line gives the words the shell
-// would pass, up to the first operator; a here-document's body is input, not a call. A call the
-// shell would expand (a variable, a command substitution, a pattern) or that does not parse is
-// skipped, keeping the words before it so it is counted by command. A Codex `exec` cell is read as
-// JavaScript: each object's `cmd` string or template is a command line, a variable when the
-// template holds `${…}`, run in the object's `workdir` string or template, a variable when the cell
-// computes it. A cell that does not parse never ran, and one whose text outside the commands read
-// calls orch but gives no call is counted as unparsed. A call of exactly `--self-check` is the
-// native binary's own probe, not an `orch.py` call, so it is only counted as excluded. The values
-// stay in memory: nothing here writes.
 import { globSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { isAbsolute, join, resolve } from "node:path";
+
+import { contexts, redirectsInput, sites, type Context } from "./call-sites.ts";
+import { countMentions } from "./mention-count.ts";
 
 export type Reason = "variable" | "pattern" | "unparsed";
 export type Words = { readonly words: string[]; readonly skip?: Reason };
@@ -26,8 +18,6 @@ export interface Found {
 
 const STOP = new Set([";", "|", "&", "<", ">", "(", ")", "\n"]);
 const ESCAPED = new Set(["\\", '"', "$", "`", "\n"]);
-const ORCH = /scripts\/orch(?:\.py)?["']?[ \t]+/gu;
-const HEREDOC = /(?<!<)<<(-?)[ \t]*(["']?)(\w+)\2/gu;
 
 type Node = { readonly type: string; readonly start: number; readonly end: number } & Record<
   string,
@@ -101,27 +91,49 @@ export function words(text: string, home: string): Words {
   return { words: found };
 }
 
-/** `line` without the bodies of its here-documents, up to each closing line or the end. */
-function withoutBodies(line: string): string {
-  const kept: string[] = [];
-  const open: { word: string; tabs: boolean }[] = [];
-  for (const row of line.split("\n")) {
-    const body = open[0];
-    if (body === undefined) {
-      kept.push(row);
-      for (const [, dash, , word = ""] of row.matchAll(HEREDOC))
-        open.push({ word, tabs: dash === "-" });
-    } else if ((body.tabs ? row.replace(/^\t+/u, "") : row) === body.word) open.shift();
-  }
-  return kept.join("\n");
+type Excluded = Extract<Context, { excluded: string }>["excluded"];
+type Mention = Words | { excluded: Excluded };
+type Account = (command: string, folder: string, force?: Reason) => void;
+
+export class AccountingError extends Error {}
+
+/** Every lexical mention produces one replay candidate, exclusion or unresolved call. */
+export function orchCalls(command: string, home: string, force?: Reason): Mention[] {
+  const mentions = sites(command);
+  if (force === "unparsed") return mentions.map(() => ({ words: [], skip: force }));
+  if (mentions.length === 0) return [];
+  const shell = contexts(command, mentions);
+  return mentions.map(({ end, alias }, at) => {
+    const context = shell[at];
+    if (context !== undefined && "excluded" in context) return context;
+    if (alias === true || (context?.candidate === false && context.variable === true))
+      return { words: [], skip: "variable" };
+    if (context?.candidate !== true) return { words: [], skip: "unparsed" };
+    const tail = command.slice(end).replace(/^["']/u, "");
+    const call = words(tail, home);
+    if (force !== undefined) return { ...call, skip: force };
+    if (call.skip !== undefined) return call;
+    if (context.stdinUnknown || redirectsInput(tail) || call.words.length === 0)
+      return { ...call, skip: "unparsed" };
+    if (call.words.length === 1 && call.words[0] === "--self-check") return { excluded: "probe" };
+    return call;
+  });
 }
 
-/** The words after each `scripts/orch` in a command line; a call without words is no call. */
-export function orchCalls(line: string, home: string): Words[] {
-  const shown = withoutBodies(line);
-  return [...shown.matchAll(ORCH)]
-    .map((match) => words(shown.slice(match.index + match[0].length), home))
-    .filter((call) => call.words.length > 0 || call.skip !== undefined);
+function excludedCounts(): Record<Excluded, number> {
+  return { assignment: 0, comment: 0, heredoc: 0, inspection: 0, quoted: 0, probe: 0 };
+}
+
+/** Check one command before grouping calls, so errors in different commands cannot cancel out. */
+function accounted(command: string, mentions: readonly Mention[]): number {
+  const total = countMentions(command);
+  if (total === mentions.length) return total;
+  const excluded = mentions.filter((mention) => "excluded" in mention).length;
+  const unresolved = mentions.filter((mention) => "skip" in mention).length;
+  const replayed = mentions.length - excluded - unresolved;
+  throw new AccountingError(
+    `CLI mention accounting mismatch: ${total} mentions, ${replayed} replayed, ${excluded} excluded, ${unresolved} unresolved`,
+  );
 }
 
 const record = (value: unknown): Record<string, unknown> =>
@@ -181,11 +193,10 @@ function folderOf(object: Node, cwd: string, given: string): string | undefined 
   return isAbsolute(cwd) || isAbsolute(folder.text) ? resolve(cwd, folder.text) : "";
 }
 
-/** An `exec` cell's calls, from each object's `cmd` string or template, in its folder. */
-function cellCalls(given: string, cwd: string, home: string): [Words, string][] {
+/** Account for literal command strings and for unresolved mentions elsewhere in an exec cell. */
+function cellCalls(given: string, cwd: string, account: Account): void {
   const { program, errors } = parseSync("cell.js", given);
-  if (errors.length > 0) return [];
-  const calls: [Words, string][] = [];
+  if (errors.length > 0) return account(given, cwd, "unparsed");
   let rest = given;
   for (const node of nodes(program)) {
     const value = node.type === "ObjectExpression" ? valueOf(node, "cmd") : undefined;
@@ -193,41 +204,41 @@ function cellCalls(given: string, cwd: string, home: string): [Words, string][] 
     if (!value || line === undefined) continue;
     rest = rest.slice(0, value.start) + " ".repeat(value.end - value.start) + rest.slice(value.end);
     const at = folderOf(node, cwd, given);
-    for (const call of orchCalls(line.text, home))
-      calls.push([
-        line.variable || at === undefined ? { ...call, skip: "variable" } : call,
-        at ?? cwd,
-      ]);
+    account(line.text, at ?? cwd, line.variable || at === undefined ? "variable" : undefined);
   }
-  if (calls.length === 0 && rest.search(ORCH) >= 0)
-    calls.push([{ words: [], skip: "unparsed" }, cwd]);
-  return calls;
+  account(rest, cwd, "unparsed");
 }
 
-/** A Codex tool call's calls: JSON arguments, or an `exec` cell's. */
-function codexCalls(
-  payload: Record<string, unknown>,
-  cwd: string,
-  home: string,
-): [Words, string][] {
+/** A Codex tool call's calls: JSON arguments, or an exec cell. */
+function codexCalls(payload: Record<string, unknown>, cwd: string, account: Account): void {
   const given = text(payload["arguments"]) ?? text(payload["input"]) ?? "";
+  let args;
   try {
-    const args = record(JSON.parse(given));
-    const command = args["cmd"] ?? args["command"];
-    const line: unknown = Array.isArray(command) ? (command as unknown[]).at(-1) : command;
-    const at = text(args["workdir"]) ?? cwd;
-    return typeof line === "string" ? orchCalls(line, home).map((call) => [call, at]) : [];
+    args = record(JSON.parse(given));
   } catch {
-    return cellCalls(given, cwd, home);
+    // Named custom tools other than exec do not contain shell commands.
+    const name = text(payload["name"]);
+    if (name === undefined || /(?:^|[.])exec$/u.test(name)) cellCalls(given, cwd, account);
+    return;
+  }
+  const command = args["cmd"] ?? args["command"];
+  const line: unknown = Array.isArray(command) ? (command as unknown[]).at(-1) : command;
+  if (typeof line === "string") account(line, text(args["workdir"]) ?? cwd);
+}
+
+function agyCalls(tools: readonly unknown[], cwd: string, account: Account) {
+  for (const tool of tools) {
+    const item = record(tool);
+    if (item["name"] !== "run_command") continue;
+    const args = record(item["args"]);
+    const command = text(args["CommandLine"]);
+    if (command !== undefined) account(command, text(args["Cwd"]) ?? cwd);
   }
 }
 
-/** The calls, with their folders, of the tool calls in one transcript made since `since`. */
-function callsIn(path: string, since: number, home: string): [Words, string][] {
-  const found: [Words, string][] = [];
+function callsIn(given: string, since: number, account: Account): void {
   let cwd = "";
-  for (const line of readFileSync(path, "utf8").split("\n")) {
-    if (!line.includes("scripts/orch") && !line.includes('"cwd"')) continue;
+  for (const line of given.split("\n")) {
     let row: Record<string, unknown>;
     try {
       row = record(JSON.parse(line));
@@ -236,56 +247,72 @@ function callsIn(path: string, since: number, home: string): [Words, string][] {
     }
     const payload = record(row["payload"]);
     cwd = text(payload["cwd"]) ?? cwd;
-    if (!line.includes("scripts/orch") || !(Date.parse(text(row["timestamp"]) ?? "") >= since))
-      continue;
-    if (row["type"] === "assistant") {
+    const when = text(row["timestamp"]) ?? text(row["created_at"]) ?? "";
+    if (!(Date.parse(when) >= since)) continue;
+    if (Array.isArray(row["tool_calls"])) agyCalls(row["tool_calls"], cwd, account);
+    else if (row["type"] === "assistant") {
       const content = record(row["message"])["content"];
       for (const block of Array.isArray(content) ? content : []) {
         const command = text(record(record(block)["input"])["command"]);
-        const at = text(row["cwd"]) ?? "";
-        if (command !== undefined)
-          found.push(...orchCalls(command, home).map((call): [Words, string] => [call, at]));
+        if (command !== undefined) account(command, text(row["cwd"]) ?? "");
       }
     } else if (["function_call", "custom_tool_call"].includes(String(payload["type"])))
-      found.push(...codexCalls(payload, cwd, home));
+      codexCalls(payload, cwd, account);
   }
-  return found;
 }
 
-/** The calls in the `*.jsonl` files under `roots` changed since `since`, once per distinct call,
- *  how many of those are not regular files it can read, and how many `--self-check` probes it left
- *  out. */
-export function extract(
-  roots: readonly string[],
-  since: number,
-  home: string,
-): { calls: Found[]; skipped: Found[]; unreadable: number; probes: number } {
-  let [unreadable, probes] = [0, 0];
+interface Extracted {
+  calls: Found[];
+  unresolved: Found[];
+  excluded: Record<Excluded, number>;
+  mentions: number;
+  unreadable: number;
+}
+
+/** The recent command mentions in the supplied transcripts, with repeated calls grouped. */
+export function extract(roots: readonly string[], since: number, home: string): Extracted {
+  let unreadable = 0;
+  let mentions = 0;
+  const excluded = excludedCounts();
   const seen = new Map<string, { argv: string[]; cwd: string; count: number; skip?: Reason }>();
+  const account: Account = (command, cwd, force) => {
+    const found = orchCalls(command, home, force);
+    mentions += accounted(command, found);
+    for (const mention of found) {
+      if ("excluded" in mention) {
+        excluded[mention.excluded]++;
+        continue;
+      }
+      const { words: argv, skip } = mention;
+      const key = JSON.stringify([argv, cwd, skip ?? null]);
+      const known = seen.get(key) ?? { argv, cwd, count: 0, ...(skip && { skip }) };
+      known.count++;
+      seen.set(key, known);
+    }
+  };
   for (const root of roots)
     for (const name of globSync("**/*.jsonl", { cwd: root }).sort()) {
+      if (root.endsWith("/antigravity-acp/brain") && /(?:^|\/)transcript\.jsonl$/u.test(name))
+        continue;
       const path = join(root, name);
-      const entry = lstatSync(path, { throwIfNoEntry: false });
-      if (entry?.isFile() === true && entry.mtimeMs <= since) continue;
-      let calls: [Words, string][] = [];
+      let given: string;
       try {
+        const entry = lstatSync(path, { throwIfNoEntry: false });
         if (entry?.isFile() !== true) throw new Error("not a regular file");
-        calls = callsIn(path, since, home);
+        if (entry.mtimeMs <= since) continue;
+        given = readFileSync(path, "utf8");
       } catch {
         unreadable++;
+        continue;
       }
-      for (const [{ words: argv, skip }, cwd] of calls) {
-        if (skip === undefined && argv.length === 1 && argv[0] === "--self-check") {
-          probes++;
-          continue;
-        }
-        const key = JSON.stringify([argv, cwd, skip ?? null]);
-        const known = seen.get(key) ?? { argv, cwd, count: 0, ...(skip && { skip }) };
-        known.count++;
-        seen.set(key, known);
-      }
+      callsIn(given, since, account);
     }
   const all: Found[] = [...seen.values()];
-  const skipped = all.filter((call) => call.skip);
-  return { calls: all.filter((call) => !call.skip), skipped, unreadable, probes };
+  return {
+    calls: all.filter((call) => call.skip === undefined),
+    unresolved: all.filter((call) => call.skip !== undefined),
+    excluded,
+    mentions,
+    unreadable,
+  };
 }

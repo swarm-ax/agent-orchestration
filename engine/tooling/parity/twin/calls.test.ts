@@ -69,14 +69,17 @@ void test("an unquoted leading ~ is the home folder", () => {
   });
 });
 
-void test("every scripts/orch in a command line is a call", () => {
-  const line = `python3 "$S/scripts/orch.py" board --mine t && ~/x/scripts/orch classify --size 1; scripts/orchard y`;
+const replayable = (line: string) =>
+  orchCalls(line, HOME).filter((call) => !("excluded" in call) && call.skip === undefined);
+
+void test("literal scripts/orch invocations are replayable", () => {
+  const line = `python3 "/s/scripts/orch.py" board --mine t && ~/x/scripts/orch classify --size 1; scripts/orchard y`;
   assert.deepEqual(orchCalls(line, HOME), [
     { words: ["board", "--mine", "t"] },
     { words: ["classify", "--size", "1"] },
   ]);
-  assert.deepEqual(orchCalls("echo scripts/orch.py", HOME), []);
-  assert.deepEqual(orchCalls("x scripts/orch.py ; y", HOME), [], "no words, no call");
+  assert.deepEqual(orchCalls("echo scripts/orch.py", HOME), [{ words: [], skip: "unparsed" }]);
+  assert.deepEqual(orchCalls("x scripts/orch.py ; y", HOME), [{ words: [], skip: "unparsed" }]);
   assert.deepEqual(orchCalls("scripts/orch $X", HOME), [{ words: [], skip: "variable" }]);
 });
 
@@ -91,15 +94,16 @@ void test("the body of a here-document is the command's input, not a call", () =
     'cat << "PY"',
     "scripts/orch item",
     "PY",
-    "python3 scripts/orch.py classify --size 1 <<< here",
+    "python3 scripts/orch.py classify --size 1",
     "scripts/orch policy",
   ].join("\n");
-  assert.deepEqual(orchCalls(line, HOME), [
+  assert.deepEqual(replayable(line), [
     { words: ["classify", "--size", "1"] },
     { words: ["policy"] },
   ]);
   assert.deepEqual(orchCalls("scripts/orch item <<EOF\nscripts/orch tick", HOME), [
-    { words: ["item"] },
+    { words: ["item"], skip: "unparsed" },
+    { excluded: "heredoc" },
   ]);
   const twice = [
     "cat <<A <<B",
@@ -110,22 +114,20 @@ void test("the body of a here-document is the command's input, not a call", () =
     "scripts/orch policy",
   ];
   assert.deepEqual(
-    orchCalls(twice.join("\n"), HOME),
+    replayable(twice.join("\n")),
     [{ words: ["policy"] }],
     "two here-documents opened on one line are read in turn",
   );
   const dashed = ["cat <<-END", "  END", "END ", "scripts/orch x", "\tEND"];
   const plain = ["cat <<E", "\tE", "scripts/orch y", "E", "scripts/orch policy"];
   assert.deepEqual(
-    orchCalls([...dashed, ...plain].join("\n"), HOME),
+    replayable([...dashed, ...plain].join("\n")),
     [{ words: ["policy"] }],
     "only tabs may come before a <<- closer, and nothing else around a closer",
   );
-  assert.deepEqual(orchCalls("cat <<-END\n\t\tEND\nscripts/orch policy", HOME), [
-    { words: ["policy"] },
-  ]);
+  assert.deepEqual(replayable("cat <<-END\n\t\tEND\nscripts/orch policy"), [{ words: ["policy"] }]);
   assert.deepEqual(
-    orchCalls(`echo "a<<'b"\nscripts/orch policy`, HOME),
+    replayable(`echo "a<<'b"\nscripts/orch policy`),
     [{ words: ["policy"] }],
     "a quote that does not close after the word opens no here-document",
   );
@@ -233,7 +235,16 @@ void test("transcripts inside the window give their calls once per form and fold
           "*** Begin Patch\n*** Update File: a.md\n@@\n-run scripts/orch item\n+run scripts/orch tick\n*** End Patch",
           "tools.exec_command({cmd:`scripts/orch policy \\x61`})",
           'tools.exec_command({cmd:"scripts/orch hold"}); const later = "scripts/orch y z";',
-        ].map((input) => call({ type: "custom_tool_call", input }, 2)),
+        ].map((input) =>
+          call(
+            {
+              type: "custom_tool_call",
+              name: input.startsWith("***") ? "apply_patch" : "functions.exec",
+              input,
+            },
+            2,
+          ),
+        ),
       ].join("\n"),
     );
     writeFileSync(join(claude, "0.jsonl"), use("o/scripts/orch.py plan-check", "/w", 1));
@@ -271,17 +282,17 @@ void test("transcripts inside the window give their calls once per form and fold
       ],
     );
     assert.deepEqual(
-      found.skipped.map(({ argv, cwd, count, skip }) => [argv.join(" "), cwd, count, skip]),
+      found.unresolved.map(({ argv, cwd, count, skip }) => [argv.join(" "), cwd, count, skip]),
       [
         ["board --mine", "/w", 1, "variable"],
         ["--self-check", "/w", 1, "variable"],
         ["tick", "/t", 1, "variable"],
         ["land-check ${pr}", "/t", 1, "variable"],
-        ["", "/t", 1, "unparsed"],
+        ["", "/t", 4, "unparsed"],
       ],
     );
     assert.equal(found.unreadable, 4, "a locked file, two links and a folder are not read");
-    assert.equal(found.probes, 2, "a call of exactly --self-check is only counted");
+    assert.equal(found.excluded.probe, 2, "a call of exactly --self-check is only counted");
   } finally {
     rmSync(top, { recursive: true, force: true });
   }
@@ -353,7 +364,7 @@ void test("a Codex cell's call runs in the workdir of its own object", () => {
       "a workdir before or after the cmd, relative to the session's folder, never another object's",
     );
     assert.deepEqual(
-      found.skipped.map(({ argv, cwd, skip }) => [argv.join(" "), cwd, skip]),
+      found.unresolved.map(({ argv, cwd, skip }) => [argv.join(" "), cwd, skip]),
       [
         ["e", "/t", "variable"],
         ["f", "/t", "variable"],
