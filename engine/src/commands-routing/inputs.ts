@@ -1,8 +1,8 @@
 import * as fs from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { PULL } from "../commands-dispatch/verdict-subject.ts";
 import { parseAvailableFileContent } from "../host/discovery.ts";
+import type { SelectInputs } from "./select-journal.ts";
 export { selectJournal, type SelectInputs } from "./select-journal.ts";
 export { admitDiscovery } from "../host/discovery-guard.ts";
 export { stageSelectDiscovery, commitSelectDiscovery } from "./select-capture.ts";
@@ -127,6 +127,7 @@ export function offeredPairs(
   env?: RoutingEnv,
   command?: string,
   read?: (file: string) => Buffer | undefined,
+  source?: SelectInputs,
 ): string[] {
   if (nonAscii.test(raw)) deferNow("non-ASCII text");
   if (!raw.startsWith("@"))
@@ -153,10 +154,17 @@ export function offeredPairs(
     (e.CODEX_THREAD_ID ?? "").trim() !== ""
   )
     deferNow("capabilities JSON implies harness t3 over CODEX_THREAD_ID");
-  return checkedDiscoveryPairs(parsed.pairs);
+  return checkedDiscoveryPairs(parsed.pairs, source, parsed.capabilities ? "t3" : undefined);
 }
 
-export function checkedDiscoveryPairs(pairs: string[]): string[] {
+// An explicit capabilities file implies T3. For an omitted offer list the bridge
+// supplies the admitted cache as @file and prefixes non-T3 harnesses explicitly.
+export function checkedDiscoveryPairs(
+  pairs: string[],
+  source: SelectInputs | undefined,
+  harness: string | undefined,
+): string[] {
+  if (source !== undefined) source.discoveryHarness = harness;
   if (pairs.some((pair) => pair.includes(",") || nonAscii.test(pair)))
     deferNow("discovery pair contains control characters or comma");
   return pairs;
@@ -209,24 +217,9 @@ export function badPairsNote(bad: readonly string[]): string {
   return shown.join(", ");
 }
 
-export function trackedForm(
-  flags: ReadonlyMap<string, string | true>,
-  call: {
-    ref: string;
-    repoDir: string;
-    runId: string | undefined;
-  },
-): boolean {
-  const availableRaw = flags.get("--available");
+/** Item identity, checkout and run ID validation belong to the shared holds and receipt path. */
+export function trackedForm(flags: ReadonlyMap<string, string | true>): boolean {
   return (
-    flags.get("--role") === "implementer" &&
-    !flags.has("--implementer") &&
-    call.runId === "auto" &&
-    typeof availableRaw === "string" &&
-    !availableRaw.startsWith("@") &&
-    call.repoDir !== "" &&
-    PULL.test(call.ref) &&
-    !flags.has("--repo") &&
-    !flags.has("--rubric")
+    flags.get("--role") === "implementer" && !flags.has("--implementer") && !flags.has("--rubric")
   );
 }

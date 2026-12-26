@@ -113,8 +113,8 @@ function compare(
     });
   } else {
     const fresh = taken(b, before, { exit: p.status, stdout: p.stdout, stderr: p.stderr });
-    // Only a reviewer call records its pick.
-    assert.equal(fresh.rows.length, args.includes("--implementer") ? 1 : 0);
+    const records = args.includes("--implementer") || args.includes("--run-id");
+    assert.equal(fresh.rows.length, records ? 1 : 0);
     assert.deepEqual(native, fresh);
   }
 }
@@ -381,5 +381,13 @@ for (const [role, args] of [
       const p = pythonSelect(b, [...args]);
       assert.equal(p.status, 0, p.stdout + p.stderr);
       assert.deepEqual(n, { kind: "handled", exitCode: 0, stdout: p.stdout, stderr: p.stderr });
+    }),
+  );
+
+for (const run of [[], ["--run-id", "cached-turn"]])
+  await test("repository implementer with cached discovery " + (run[1] ?? "unbound"), () =>
+    fixture((b) => {
+      const args = ["--role", "implementer", "--repo", "orchard", ...review.slice(4, 10), ...run];
+      compare(b, args, "dispatch");
     }),
   );

@@ -39,6 +39,11 @@ const identity = {
 };
 const receipt = { repo: "orchard", event: "select-receipt" };
 
+const tracked = ["--role", "implementer", "--repo", "orchard", "--ref"];
+const local = [...tracked, "cut-a"];
+const checkout = ["--repo-dir", "."];
+const explicit = ["--run-id", "work-7"];
+
 export function trackedCases(assets: string): {
   name: string;
   args: string[];
@@ -46,15 +51,68 @@ export function trackedCases(assets: string): {
   assets?: string;
   rows?: Record<string, unknown>[];
   plan?: string;
+  home?: Record<string, string>;
+  expected?: string;
 }[] {
   const base = { without: "--implementer", args };
   return [
     { ...base, name: "tracked implementer receipt" },
+    {
+      ...base,
+      name: "repository implementer infers T3 from capabilities",
+      args: [...local, "--available", "@./caps.json"],
+      home: {
+        "../work/caps.json": JSON.stringify({
+          providers: [
+            {
+              providerInstanceId: "claude",
+              canRunChildTask: true,
+              models: [{ id: "claude-opus-5-5" }],
+            },
+            { providerInstanceId: "codex", canRunChildTask: true, models: [{ id: "gpt-6-2-sol" }] },
+          ],
+        }),
+      },
+      rows: Array.from({ length: 12 }, (_, i) => ({
+        event: "dispatch-check",
+        ts: new Date(Date.now() - (i + 1) * 60000).toISOString(),
+        harness: "t3",
+        provider_instance: "codex",
+        result: "mismatch",
+        verified: false,
+        mismatches: ["effort"],
+      })),
+      expected: "t3/codex effort quarantined",
+    },
     ...["codex", "claude", "codex,claude"].map((provider) => ({
       ...base,
       name: "tracked implementer excluding " + provider,
       args: [...args, "--exclude-provider", provider],
     })),
+    ...[[], checkout].flatMap((dir) =>
+      [[], explicit, ["--run-id", "auto"]].map((run) => ({
+        ...base,
+        name: "repository implementer " + (dir[1] ?? "cwd") + " " + (run[1] ?? "unbound"),
+        args: [...local, ...dir, ...run],
+      })),
+    ),
+    { ...base, name: "repository implementer shorthand", args: [...tracked, "#7", ...explicit] },
+    {
+      ...base,
+      name: "repository implementer qualified",
+      args: [...tracked, root + "#7", ...checkout],
+    },
+    {
+      ...base,
+      name: "repository implementer implicit repo",
+      args: ["--role", "implementer", "--ref", "cut-a", ...explicit],
+    },
+    {
+      ...base,
+      name: "repository implementer file offers",
+      args: [...local, ...explicit, "--available", "@./offers"],
+      home: { "../work/offers": "codex:gpt-6-2-sol" },
+    },
     ...["low", "medium"].map((risk) => ({
       ...base,
       name: "grant preview at " + risk + " risk",
@@ -310,6 +368,29 @@ export function trackedDefers(assets: string, paused: string): (Case & { reason:
       name: "grant preview below the implementer floor",
       assets: previewAssets("status: exhausted") + "  tier_floors: {T4: 49}\n",
       reason: "reviewer preview below the implementer floor",
+    },
+    ...[
+      { name: "bad run", args: [...local, "--run-id", "bad id"], reason: "the run ID is refused" },
+      {
+        name: "used run",
+        args: [...local, ...explicit],
+        rows: [{ ...receipt, ref: "other", run_id: "work-7" }],
+        reason: "the run ID is refused",
+      },
+      { name: "odd ref", args: [...tracked, "007"], reason: "a ref Python reads another way" },
+      { name: "rubric", args: [...local, "--rubric", "invalid"], reason: "--ref needs Python" },
+      {
+        name: "empty checkout",
+        args: [...local, "--repo-dir", ""],
+        reason: "an empty path needs Python",
+      },
+    ].map((spec) => ({ ...base, ...spec, name: "repository implementer " + spec.name })),
+    {
+      ...base,
+      name: "repository implementer unbound with a different time zone",
+      args: local,
+      env: { TZ: process.env.TZ === "Etc/GMT+7" ? "UTC" : "Etc/GMT+7" },
+      reason: "the time zone needs Python",
     },
     { ...base, name: "tracked pause", plan: paused, reason: "a plan may pause this ref" },
     {

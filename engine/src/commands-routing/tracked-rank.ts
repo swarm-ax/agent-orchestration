@@ -20,7 +20,12 @@ import type { SelectHost } from "./select-host.ts";
 import { breakdown, checkHandbacks, measuredOrder } from "./tracked-cost.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
-function ranked(scan: Scanned, evidence: Evidence, env: RoutingEnv) {
+function ranked(
+  scan: Scanned,
+  evidence: Evidence,
+  env: RoutingEnv,
+  discoveryHarness: string | undefined,
+) {
   checkHandbacks(evidence);
   orderOffers(evidence.catalog, scan.rows);
   const { order, measured } = measuredOrder(scan.rows, evidence);
@@ -31,6 +36,7 @@ function ranked(scan: Scanned, evidence: Evidence, env: RoutingEnv) {
     env,
     order.map((x) => x.provider),
     row.provider,
+    discoveryHarness,
   );
   const notes = [...result.lines];
   if (advisory !== undefined) notes.push(advisory);
@@ -63,10 +69,15 @@ type TrackedPick = Omit<Pick, "stage" | "pair" | "catalogId" | "effort" | "follo
   followup: undefined;
 };
 
-export function rankTracked(call: RankCall, host: SelectHost, env: RoutingEnv): TrackedPick {
+export function rankTracked(
+  call: RankCall,
+  host: SelectHost,
+  env: RoutingEnv,
+  discoveryHarness: string | undefined,
+): TrackedPick {
   const { rankedOffers, evidence } = offers(call, host);
   const { scan, grants, poolId, hasCooldown } = rankedOffers;
-  const { row, rows, measured, notes } = ranked(scan, evidence, env);
+  const { row, rows, measured, notes } = ranked(scan, evidence, env, discoveryHarness);
   previewNotes(rankedOffers, row, call, host.catalog);
   const due = dueFollowups(
     host.catalog,

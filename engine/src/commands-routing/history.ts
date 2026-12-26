@@ -105,10 +105,12 @@ export function capabilityLine(
   env: RoutingEnv,
   providers: string[],
   winnerProvider: string,
+  discoveryHarness: string | undefined,
 ): string | undefined {
   const explicit = (env.env.AGENT_ORCHESTRATION_HARNESS ?? "").trim();
   const harness =
     explicit ||
+    (discoveryHarness ?? "") ||
     ((env.env.T3CODE_THREAD_ID ?? "").trim() !== ""
       ? "t3"
       : (env.env.CODEX_THREAD_ID ?? "").trim() !== ""
