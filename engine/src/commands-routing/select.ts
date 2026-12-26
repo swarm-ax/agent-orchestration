@@ -73,7 +73,7 @@ const SELECT: Spec = {
   required: [],
 };
 
-/** Flags that only the reviewer call of an item answers: it reads history, plans and receipts. */
+/** Flags that require item history, checkout validation or receipts. */
 const ITEM = ["--ref", "--repo", "--repo-dir", "--run-id"];
 
 /** The role's own refusals, in `_eval_selection`'s order: the error line and the next step. */
@@ -134,7 +134,7 @@ function itemCall(flags: Flags, { pairs, discovery, inputs }: Offers): ReviewerC
   const otherRanking = ["--phase", "--current", "--coordination"].some((name) => flags.has(name));
   const offered = pairs.length > 0 && badPairs([...pairs]).length === 0;
   if (!levelled || !offered || otherRanking || ref.trim() === "") return;
-  if (trackedForm(flags, call)) return { ...call, trackedImplementer: true };
+  if (trackedForm(flags)) return { ...call, trackedImplementer: true };
   return reviews ? call : undefined;
 }
 
@@ -301,6 +301,15 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
   });
 }
 
+// Without a ref or run ID there is no cap, gate or receipt to scope to a repository.
+function itemFlag(flags: Flags, env: RoutingEnv): string | undefined {
+  const item = ITEM.find((name) => flags.has(name));
+  if (item === undefined || flags.has("--ref") || flags.has("--run-id")) return item;
+  if (env.repoRoot === "" || text(flags, "--role") === "orchestrator")
+    deferNow(`${item} needs Python`);
+  return undefined;
+}
+
 function selectWithOffers(
   flags: Flags,
   request: SelectRequest,
@@ -312,7 +321,7 @@ function selectWithOffers(
   if (IMPLEMENTER.some((key) => flags.has(key)))
     return withOfflineNote(implementerForm(flags, pairs, env), offlineNote);
   if (flags.has("--ui")) deferNow("--ui needs Python");
-  const item = ITEM.find((name) => flags.has(name));
+  const item = itemFlag(flags, env);
   if (item !== undefined) return selectItem(item, flags, request, resolved, env);
   // Python reads the rubric before any of these, and refuses a bad one first.
   if (flags.has("--rubric")) deferNow("a rubric needs Python");
