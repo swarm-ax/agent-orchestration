@@ -1,6 +1,6 @@
 // The reviewer-selection port (#617, B4): catalog loading and model resolution that
 // `selected_review`, `allowSameFamily` and the range diffs of the review rounds call.
-export { catalogYaml, loadCatalog } from "./catalog.ts";
+export { catalogScalar, loadCatalog } from "./catalog.ts";
 export type { Catalog, CatalogModel } from "./catalog.ts";
 export { truthy } from "./catalog.ts";
 export { exposedModels } from "./exposed.ts";

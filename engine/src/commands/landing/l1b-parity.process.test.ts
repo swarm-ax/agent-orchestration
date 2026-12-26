@@ -113,9 +113,10 @@ void test("landing fingerprint still defers on nonfinite floats and unsafe integ
 for (const local of [false, true]) {
   void test(`--write-receipt matches Python's policy hash for catalog floats (local=${local})`, (t) => {
     const fx = fixture(t, "high");
+    if (local) writeFileSync(fx.catalog, "models: []\nindex_versions: {review: 1.0}\n");
     writeFileSync(
       local ? join(fx.dir, "state", "catalog.local.yaml") : fx.catalog,
-      "models:\n  - id: reviewer\n    scores: {low: 57.5, medium: 57.0, high: 57, max: -0.0}\n",
+      "models:\n  - id: reviewer\n    scores: {low: 57.5, medium: 57.0, high: 57, max: -0.0}\n    samples: [57.0, {score: 57.0}, 57]\n",
     );
     const args = ["--adapter", fx.adapter, "--write-receipt", fx.receipt];
     const policy = () =>

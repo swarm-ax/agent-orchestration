@@ -62,6 +62,7 @@ export function makeRepoFixture(policyMd?: string): RepoFixture {
   const env: Record<string, string> = {
     HOME: home,
     TMPDIR: process.env.TMPDIR ?? tmpdir(),
+    PYTHONDONTWRITEBYTECODE: "1",
     PATH: process.env.PATH ?? "/usr/bin:/bin",
     AO_HOST_ID: "host-p9b-diff",
     GIT_CONFIG_NOSYSTEM: "1",

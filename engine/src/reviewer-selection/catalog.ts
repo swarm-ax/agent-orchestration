@@ -15,20 +15,25 @@ export type Catalog = YamlMap;
 /** A catalog model entry as `orch_assets` loads it (`id`, `family`, `rating`, `aliases`, ...). */
 export type CatalogModel = YamlMap;
 
-type CatalogYaml = YamlValue<PyFloat>;
-type ExactCatalog = YamlMap<PyFloat>;
-const exactCatalogs = new WeakMap<Catalog, ExactCatalog>();
+// Keep scores numeric for selection, but retain the YAML float type for receipt fingerprinting.
+const wholeDecimals = new WeakMap<object, Set<string>>();
+function markDecimal(parent: object, key: string, decimal: boolean): void {
+  let keys = wholeDecimals.get(parent);
+  if (decimal) {
+    if (keys === undefined) wholeDecimals.set(parent, (keys = new Set()));
+    keys.add(key);
+  } else keys?.delete(key);
+}
 
-/** The merged YAML with Python's float types, for receipt fingerprints. */
-export const catalogYaml = (catalog: Catalog): YamlMap<PyFloat> =>
-  exactCatalogs.get(catalog) ?? catalog;
+export function catalogScalar(parent: object, key: string, value: unknown): unknown {
+  return typeof value === "number" && wholeDecimals.get(parent)?.has(key) === true
+    ? new PyFloat(value)
+    : value;
+}
 
-function unboxDecimals(value: CatalogYaml): YamlValue {
-  if (value instanceof PyFloat) return value.value;
-  if (Array.isArray(value)) return value.map(unboxDecimals);
-  if (value instanceof Map)
-    return new Map([...value].map(([key, item]) => [key, unboxDecimals(item)]));
-  return value;
+function copyField(target: YamlMap, source: YamlMap, key: string, value: YamlValue): void {
+  target.set(key, value);
+  markDecimal(target, key, wholeDecimals.get(source)?.has(key) === true);
 }
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -39,30 +44,27 @@ function defer(what: string): never {
 }
 
 /** Python truthiness of a YAML value. */
-export function truthy(value: unknown): boolean {
+export function truthy(value: YamlValue | undefined): boolean {
   if (value === undefined || value === null || value === false || value === 0 || value === "")
     return false;
-  if (value instanceof PyFloat) return value.value !== 0;
   if (Array.isArray(value)) return value.length > 0;
   return value instanceof Map ? value.size > 0 : true;
 }
 
 /** A truthy value as the text Python's `str()` would give; only strings are carried. */
-export function keyText(value: CatalogYaml | undefined): string | undefined {
+export function keyText(value: YamlValue | undefined): string | undefined {
   if (!truthy(value)) return undefined;
   return typeof value === "string" ? value : defer("a model spelling is not a string");
 }
 
-function modelOf<T extends object>(value: YamlValue<T> | undefined): YamlMap<T> {
+function modelOf(value: YamlValue | undefined): CatalogModel {
   return value instanceof Map ? value : defer("a catalog model is not a mapping");
 }
 
 /** `(catalog or {}).get("models") or []`, each entry checked to be a mapping. */
-export function catalogModels<T extends object = never>(
-  catalog: YamlMap<T> | undefined,
-): YamlMap<T>[] {
+export function catalogModels(catalog: Catalog | undefined): CatalogModel[] {
   const models = catalog?.get("models");
-  const out: YamlMap<T>[] = [];
+  const out: CatalogModel[] = [];
   if (!truthy(models)) return out;
   if (!Array.isArray(models)) return defer("the catalog models are not a list");
   for (const item of models) out.push(modelOf(item));
@@ -70,8 +72,8 @@ export function catalogModels<T extends object = never>(
 }
 
 /** The id, aliases and name of a model, as `review_spellings` plus `name` list them. */
-function spellingValues(model: ExactCatalog): CatalogYaml[] {
-  const values: CatalogYaml[] = [model.get("id") ?? null];
+function spellingValues(model: CatalogModel): YamlValue[] {
+  const values: YamlValue[] = [model.get("id") ?? null];
   const aliases = model.get("aliases");
   if (Array.isArray(aliases)) for (const alias of aliases) values.push(alias);
   values.push(model.get("name") ?? null);
@@ -88,26 +90,26 @@ export function modelNames(model: CatalogModel): string[] {
   return names;
 }
 
-function copy(source: ExactCatalog): ExactCatalog {
-  const out: ExactCatalog = new Map();
-  for (const [key, value] of source) out.set(key, value);
+function copy(source: YamlMap): YamlMap {
+  const out: YamlMap = new Map();
+  for (const [key, value] of source) copyField(out, source, key, value);
   return out;
 }
 
 /** `{**target, **source}`, written into `target`. */
-function overlay(target: ExactCatalog, source: ExactCatalog): ExactCatalog {
-  for (const [key, value] of source) target.set(key, value);
+function overlay(target: YamlMap, source: YamlMap): YamlMap {
+  for (const [key, value] of source) copyField(target, source, key, value);
   return target;
 }
 
-function unique(items: string[]): CatalogYaml[] {
-  const out: CatalogYaml[] = [];
+function unique(items: string[]): YamlValue[] {
+  const out: YamlValue[] = [];
   for (const item of items) if (!out.includes(item)) out.push(item);
   return out;
 }
 
 /** The list when every item is a string (`all(isinstance(p, str) ...)`), else undefined. */
-function textList(value: CatalogYaml | undefined): string[] | undefined {
+function textList(value: YamlValue | undefined): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const out: string[] = [];
   for (const item of value) {
@@ -133,13 +135,13 @@ function readText(path: string, absentIsOk: boolean): string | undefined {
 }
 
 /** `value or {}` as the operand of `{**...}`. */
-function spread(value: CatalogYaml | undefined): ExactCatalog {
+function spread(value: YamlValue | undefined): YamlMap {
   if (!truthy(value)) return new Map();
   return value instanceof Map ? value : defer("a catalog section is not a mapping");
 }
 
 /** `list(value or [])` for emergency_efforts: a list, or a mapping's keys; items are strings or null. */
-function efforts(value: CatalogYaml | undefined, own: boolean): (string | null)[] {
+function efforts(value: YamlValue | undefined, own: boolean): (string | null)[] {
   if (!truthy(value)) return [];
   const out: (string | null)[] = [];
   if (value instanceof Map && !own) {
@@ -155,21 +157,21 @@ function efforts(value: CatalogYaml | undefined, own: boolean): (string | null)[
   return out;
 }
 
-function dedupe(items: (string | null)[]): CatalogYaml[] {
-  const out: CatalogYaml[] = [];
+function dedupe(items: (string | null)[]): YamlValue[] {
+  const out: YamlValue[] = [];
   for (const item of items) if (!out.includes(item)) out.push(item);
   return out;
 }
 
-function mergeRefusalPatterns(cat: ExactCatalog, extra: CatalogYaml | undefined): CatalogYaml {
+function mergeRefusalPatterns(cat: YamlMap, extra: YamlValue | undefined): YamlValue {
   if (!(extra instanceof Map)) return extra ?? null;
   const own = cat.get("refusal_patterns");
-  const base: ExactCatalog = own instanceof Map ? copy(own) : new Map();
+  const base: YamlMap = own instanceof Map ? copy(own) : new Map();
   for (const [key, patterns] of extra) {
     const previous = textList(base.has(key) ? base.get(key) : []);
     const added = textList(patterns);
     const both = previous !== undefined && added !== undefined;
-    base.set(key, both ? unique([...previous, ...added]) : patterns);
+    copyField(base, extra, key, both ? unique([...previous, ...added]) : patterns);
   }
   return base;
 }
@@ -185,7 +187,7 @@ function dotted(text: string): boolean {
 }
 
 /** `routed(model)`: a spelling names a route (`provider:model`, `a/b`, or `x.y`). */
-export function routed(model: ExactCatalog): boolean {
+export function routed(model: CatalogModel): boolean {
   for (const raw of spellingValues(model)) {
     if (typeof raw !== "string") continue;
     if (raw.includes(":") || raw.includes("/") || dotted(casefold(strip(raw)))) return true;
@@ -193,13 +195,13 @@ export function routed(model: ExactCatalog): boolean {
   return false;
 }
 
-function idOf(model: ExactCatalog): string {
+function idOf(model: CatalogModel): string {
   const id = model.get("id");
   return typeof id === "string" ? norm(id) : defer("a model has no string id");
 }
 
-function mergeModels(cat: ExactCatalog, loc: ExactCatalog): CatalogYaml[] {
-  const byId = new Map<string, ExactCatalog>();
+function mergeModels(cat: YamlMap, loc: YamlMap): YamlValue[] {
+  const byId = new Map<string, CatalogModel>();
   const order: string[] = [];
   for (const model of catalogModels(cat)) {
     const key = idOf(model);
@@ -221,16 +223,16 @@ function mergeModels(cat: ExactCatalog, loc: ExactCatalog): CatalogYaml[] {
       model.set("coordinator", true);
     } else if (previous.has("coordinator") && !model.has("coordinator")) {
       model = copy(model);
-      model.set("coordinator", previous.get("coordinator") ?? null);
+      copyField(model, previous, "coordinator", previous.get("coordinator") ?? null);
     }
     byId.set(key, model);
   }
-  const merged: CatalogYaml[] = [];
+  const merged: YamlValue[] = [];
   for (const key of order) merged.push(byId.get(key) ?? new Map());
   return merged;
 }
 
-function merge(cat: ExactCatalog, loc: ExactCatalog): ExactCatalog {
+function merge(cat: YamlMap, loc: YamlMap): Catalog {
   const merged = copy(cat);
   const versions = overlay(
     copy(spread(cat.get("index_versions"))),
@@ -238,7 +240,12 @@ function merge(cat: ExactCatalog, loc: ExactCatalog): ExactCatalog {
   );
   merged.set("index_versions", versions);
   if (loc.has("refusal_patterns"))
-    merged.set("refusal_patterns", mergeRefusalPatterns(cat, loc.get("refusal_patterns")));
+    copyField(
+      merged,
+      loc,
+      "refusal_patterns",
+      mergeRefusalPatterns(cat, loc.get("refusal_patterns")),
+    );
   if (truthy(loc.get("emergency_efforts")))
     merged.set(
       "emergency_efforts",
@@ -250,8 +257,8 @@ function merge(cat: ExactCatalog, loc: ExactCatalog): ExactCatalog {
   if (loc.has("quirks")) {
     const quirks = loc.get("quirks") ?? null;
     const own = cat.get("quirks");
-    const base: ExactCatalog = own instanceof Map ? copy(own) : new Map();
-    merged.set("quirks", quirks instanceof Map ? overlay(base, quirks) : quirks);
+    const base: YamlMap = own instanceof Map ? copy(own) : new Map();
+    copyField(merged, loc, "quirks", quirks instanceof Map ? overlay(base, quirks) : quirks);
   }
   merged.set("models", mergeModels(cat, loc));
   return merged;
@@ -263,20 +270,11 @@ export function loadCatalog(
   assetsPath: string,
   readLocal = (path: string): string | undefined => readText(path, true),
 ): Catalog {
-  const parsed = { hasWholeDecimals: false };
-  const decimal = (value: number) => {
-    if (!Number.isInteger(value)) return value;
-    parsed.hasWholeDecimals = true;
-    return new PyFloat(value);
-  };
-  const cat = parseYaml(readText(catalogPath, false) ?? "", { decimal });
+  const options = { wholeDecimal: markDecimal };
+  const cat = parseYaml(readText(catalogPath, false) ?? "", options);
   if (!(cat instanceof Map)) return defer("the catalog is not a mapping");
   for (const model of catalogModels(cat)) model.set("_review_vouched", true);
   const localText = readLocal(resolve(dirname(resolve(assetsPath)), "catalog.local.yaml"));
-  const loc = localText === undefined ? undefined : parseYaml(localText, { decimal });
-  const merged = loc instanceof Map ? merge(cat, loc) : cat;
-  if (!parsed.hasWholeDecimals) return merged as Catalog;
-  const catalog = unboxDecimals(merged) as Catalog;
-  exactCatalogs.set(catalog, merged);
-  return catalog;
+  const loc = localText === undefined ? undefined : parseYaml(localText, options);
+  return loc instanceof Map ? merge(cat, loc) : cat;
 }
