@@ -56,7 +56,51 @@ const bare = args("42");
 const verified = args(pr);
 const foreign = round(0);
 
+const legacyWork = [
+  "select",
+  "select-receipt",
+  "select-floor",
+  "dispatch-check",
+  "dispatch",
+  "dispatch-hold",
+  "dispatch-exempt",
+  "friction",
+  "escalate",
+  "failure",
+  "complete",
+  "implementation",
+  "self-review",
+  "merge-review-chain",
+  "revert",
+  "scope",
+  "plan",
+  "board-nudge",
+  "stalled-tick",
+  "filing",
+  "report",
+  "retro",
+  "retro-upstream",
+  "handback-receipt",
+].map((event, i) => ({ event, repo: "grove", ref: ["PR-42", "grove#42", "#42", "42"][i % 4] }));
+const implementation = { event: "implementation", repo: "grove", ref: "PR-42" };
+
 export const foreignAnswers: Case[] = [
+  ...["reviewer", "implementer"].flatMap((role) =>
+    [false, true].map((withCap) => ({
+      name: role + " with legacy work and " + (withCap ? "one cap advisory" : "no advisory"),
+      args: ["--role", role, "--ref", pr, "--repo-dir", ".", "--run-id", "auto"],
+      ...(role === "implementer" ? { without: "--implementer" } : {}),
+      rows: [
+        own(0),
+        { ...own(1), event: "select-receipt" },
+        ...legacyWork,
+        ...["reviewer", "orchestrator", "unknown"].flatMap((historyRole) =>
+          legacyWork.map((row) => ({ ...row, role: historyRole })),
+        ),
+        ...(withCap ? mixed : []),
+      ],
+    })),
+  ),
   ...["42", "#42", "PR-42"].flatMap((ref) =>
     [1, 3].map((n) => ({
       name: "foreign rounds " + String(n) + " with " + ref,
@@ -138,6 +182,49 @@ export function foreignDefers(assets: string): Deferred[] {
         oracle: "unmarked" as const,
       },
     ]),
+    {
+      name: "legacy implementation on local commit",
+      args: verified,
+      rows: [{ ...implementation, head: "$HEAD" }],
+      moved: true,
+      oracle: "hold",
+      reason,
+    },
+    {
+      name: "legacy implementation by historical name",
+      args: verified,
+      rows: [implementation],
+      historicalName: "grove",
+      reason,
+    },
+    {
+      name: "legacy implementation by alias",
+      args: verified,
+      rows: [implementation],
+      assets: assets + "preferences:\n  ledger:\n    repo_aliases:\n      grove: orchard\n",
+      reason,
+    },
+    ...["parent_digest", "amends", "pin", "linked_issues"].map((field) => ({
+      name: "legacy work with " + field,
+      args: verified,
+      rows: [{ ...implementation, [field]: ["x"] }],
+      reason,
+    })),
+    ...["identity-correction", "capacity-success", "future-event"].map((event) => ({
+      name: "legacy event outside list " + event,
+      args: verified,
+      rows: [{ ...implementation, event }],
+      reason,
+    })),
+    {
+      name: "unknown archived legacy event",
+      args: verified,
+      damaged: {
+        archive: true,
+        line: JSON.stringify({ ...implementation, event: "future-event" }),
+      },
+      reason,
+    },
     {
       ...proof("aliased foreign repo", {}),
       assets: assets + "preferences:\n  ledger:\n    repo_aliases:\n      grove: orchard\n",
