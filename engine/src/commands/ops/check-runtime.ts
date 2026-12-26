@@ -6,6 +6,8 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../selection/types.ts";
 import type { OpsContext } from "./result.ts";
 
+export { deferHealthNote } from "../board/health.ts";
+
 // Python's `ENGINE_CLI_SOURCES`.
 const SOURCES =
   "cli-routes.ts cli.ts contracts.ts dispatcher.ts encode-page.ts encoding.ts exit-status.ts " +

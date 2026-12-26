@@ -20,7 +20,7 @@ import {
 } from "../core/entry.ts";
 import { captureDispatch, lossy, lossyEnvironment, type Captured } from "../dispatcher.ts";
 import { failureNote } from "./failure-note.ts";
-import { recordCall, type Outcome } from "./record.ts";
+import { recordCall, recordStateExists, type Outcome } from "./record.ts";
 import {
   NODE_SLICES,
   PORTED_COMMANDS,
@@ -347,7 +347,8 @@ function gate(
       : undefined;
   const shadow = turn === "compare";
   const record = (outcome: Outcome) => {
-    if (!explicitHybrid) return;
+    if (!hybrid) return;
+    if (at.released && !recordStateExists(env)) return;
     const noted = turn === undefined || shadow ? outcome : { ...outcome, shadow: turn };
     recordCall(env, argv, at.started, noted);
   };

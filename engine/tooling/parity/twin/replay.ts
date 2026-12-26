@@ -203,7 +203,10 @@ function walk(state: State, texts: readonly string[], cwd: string): void {
 
 /** The engine side's answer in its box: `engine-call.ts`'s, or the native binary's. */
 function engineAnswer(state: State, run: Runner, argv: readonly string[]) {
-  const [env, { native }] = [{ ...state.env, AO_ENGINE: "ts" }, state.options];
+  const [env, { native }] = [
+    { ...state.env, AO_ENGINE: "ts", AO_ENGINE_RECORD: "0" },
+    state.options,
+  ];
   const stub = { ...env, AO_PYTHON_CLI: state.stub };
   if (native !== undefined) return nativeOutput(run(state.work.engine, [native, ...argv], stub));
   const line = [...(state.options.engine ?? [process.execPath, ENGINE_CALL]), JSON.stringify(argv)];

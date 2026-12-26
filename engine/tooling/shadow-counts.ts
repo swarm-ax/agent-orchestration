@@ -6,11 +6,15 @@
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 
 import { bridge } from "../src/dispatcher.ts";
+import {
+  formatDeferHealth,
+  readDeferHealth,
+  type CommandDeferHealth,
+} from "../src/slice-router/defer-health.ts";
 import { readRecords, readRows, recordDir } from "../src/slice-router/record.ts";
 import { due } from "../src/slice-router/shadow.ts";
 import { approved } from "../src/slice-router/stages.ts";
@@ -131,7 +135,7 @@ function python(argv: readonly string[], cwd: string, env: NodeJS.ProcessEnv) {
  * Python runs only after the engine handled the call, so a form that would write never reaches it.
  */
 async function replayed(argv: string[], cwd: string): Promise<{ row?: Row } | undefined> {
-  const state = mkdtempSync(join(tmpdir(), "ao-replay-"));
+  const state = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-replay-"));
   let comparable = false;
   try {
     const env = {
@@ -198,12 +202,22 @@ async function replayFile(input: string, dir: string): Promise<void> {
     process.stdout.write(`different: input lines ${different.join(", ")}\n`);
 }
 
-const USAGE = "usage: [--replay FILE] [--since ISO-8601 time]";
+const USAGE = "usage: [--replay FILE] [--since ISO-8601 time] [--released]";
 
-function options(args: readonly string[]): { input?: string; since?: number } {
-  const found: { input?: string; since?: number } = {};
-  for (let at = 0; at < args.length; at += 2) {
-    const [flag, value] = [args[at], args[at + 1]];
+function options(args: readonly string[]): {
+  input?: string;
+  since?: number;
+  released?: boolean;
+} {
+  const found: { input?: string; since?: number; released?: boolean } = {};
+  for (let at = 0; at < args.length; at += 1) {
+    const flag = args[at];
+    if (flag === "--released") {
+      found.released = true;
+      continue;
+    }
+    const value = args[at + 1];
+    at += 1;
     if (value === undefined) throw new Error(USAGE);
     if (flag === "--replay") found.input = value;
     else if (flag === "--since" && value[4] === "-" && !Number.isNaN(Date.parse(value)))
@@ -213,16 +227,51 @@ function options(args: readonly string[]): { input?: string; since?: number } {
   return found;
 }
 
-const { input, since } = options(process.argv.slice(2));
+function releasedReport(stats: readonly CommandDeferHealth[]): { text: string; failed: boolean } {
+  const lines = stats.map((item) => {
+    const nativePct = item.total === 0 ? 100 : Math.round((item.answered / item.total) * 100);
+    const otherPct = item.total === 0 ? 0 : Math.round((item.other / item.total) * 100);
+    const top =
+      item.topReasons
+        .slice(0, 3)
+        .map((entry) => `${entry.reason}=${entry.count}`)
+        .join(", ") || "none";
+    const status = [item.degraded ? "DEGRADED" : "", item.otherBlind ? "OTHER_BLIND" : ""]
+      .filter(Boolean)
+      .join(",");
+    return (
+      `${item.command.padEnd(16)} native=${item.answered}/${item.total} (${nativePct}%)` +
+      `  other=${item.other}/${item.total} (${otherPct}%)` +
+      `  failed=${item.handlerFailed}  top=${top}` +
+      (status === "" ? "  ok" : `  ${status}`)
+    );
+  });
+  const advisory = formatDeferHealth(stats);
+  const triggered = stats.some((item) => item.degraded || item.otherBlind);
+  return {
+    text:
+      (lines.length === 0 ? "no released engine-calls records found\n" : lines.join("\n") + "\n") +
+      advisory,
+    failed: triggered,
+  };
+}
+
+const { input, since, released } = options(process.argv.slice(2));
 const dir = recordDir(process.env);
 if (dir === undefined) throw new Error("set HOME or XDG_STATE_HOME to an absolute path");
-if (input !== undefined) await replayFile(input, dir);
-const kept = join(dir, REPLAYS);
-const before = existsSync(kept) ? readRows(kept) : { records: [], skipped: 0 };
-const recent = ({ records, skipped }: Records): Records => ({
-  records: since === undefined ? records : records.filter((row) => Date.parse(row.at) >= since),
-  skipped,
-});
-if (since !== undefined)
-  process.stdout.write(`records older than ${new Date(since).toISOString()} are ignored\n`);
-process.stdout.write(table(recent(readRecords(process.env)), recent(before)));
+if (released === true) {
+  const report = releasedReport(readDeferHealth(process.env));
+  process.stdout.write(report.text);
+  if (report.failed) process.exitCode = 1;
+} else {
+  if (input !== undefined) await replayFile(input, dir);
+  const kept = join(dir, REPLAYS);
+  const before = existsSync(kept) ? readRows(kept) : { records: [], skipped: 0 };
+  const recent = ({ records, skipped }: Records): Records => ({
+    records: since === undefined ? records : records.filter((row) => Date.parse(row.at) >= since),
+    skipped,
+  });
+  if (since !== undefined)
+    process.stdout.write(`records older than ${new Date(since).toISOString()} are ignored\n`);
+  process.stdout.write(table(recent(readRecords(process.env)), recent(before)));
+}
