@@ -2,6 +2,7 @@
 
 import os
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,21 @@ from tests._isolation import isolate_module, run_orch
 from tests._orch_test_support import ORCH, orch
 
 setUpModule = isolate_module
+
+_STATIC_IMPORT = re.compile(r"""^(?:import|export)\s+(?!type\b)[^;"']*?(?:\bfrom\s+)?["'](\.[^"']+\.ts)["']""", re.M)
+
+
+def _static_imports(source: Path, entry: str) -> set[str]:
+    """Files under source that Node loads before entry runs."""
+    seen, queue = {entry}, [entry]
+    while queue:
+        parent = (source / queue.pop()).resolve()
+        for spec in _STATIC_IMPORT.findall(parent.read_text(encoding="utf-8")):
+            name = (parent.parent / spec).resolve().relative_to(source.resolve()).as_posix()
+            if name not in seen:
+                seen.add(name)
+                queue.append(name)
+    return seen
 
 
 class EngineSettings(TestCase):
@@ -268,7 +284,9 @@ class EngineSettings(TestCase):
         checkout = Path.home() / "source-probe"
         checkout.mkdir()
         shutil.copyfile(engine / "package.json", checkout / "package.json")
-        for name in orch._check_module.ENGINE_CLI_SOURCES:
+        closure = _static_imports(engine / "src", "cli.ts")
+        self.assertLessEqual(set(orch._check_module.ENGINE_CLI_SOURCES), closure)
+        for name in closure:
             target = checkout / "src" / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(engine / "src" / name, target)
