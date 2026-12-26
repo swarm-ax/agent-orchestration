@@ -14,7 +14,7 @@ export class EncodingError extends Error {}
 const utf8 = new TextDecoder("utf-8", { ignoreBOM: true });
 export const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 export const hash = (path: string): string => createHash("sha256").update(path).digest("hex");
-function exec(ctx: Context, file: string, args: string[], timeoutMs: number | undefined) {
+function exec(ctx: Context, file: string, args: string[], timeoutMs: number) {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(ctx.env)) if (v !== undefined) env[k] = v;
   if (file === "git") env.GIT_OPTIONAL_LOCKS = "0";
@@ -23,7 +23,8 @@ function exec(ctx: Context, file: string, args: string[], timeoutMs: number | un
 }
 export function remove(ctx: Context, path: string): boolean {
   markWrite(path);
-  const result = exec(ctx, "git", ["-C", ctx.repo, "worktree", "remove", path], undefined);
+  // Zero disables the timeout. The native spawn rejects an explicit undefined timeout.
+  const result = exec(ctx, "git", ["-C", ctx.repo, "worktree", "remove", path], 0);
   if (result.kind !== "exit") throw new Error("cannot start git");
   return result.status === 0;
 }
