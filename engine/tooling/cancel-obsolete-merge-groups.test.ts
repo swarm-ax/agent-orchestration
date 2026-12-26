@@ -624,7 +624,7 @@ void test("runCancelObsoleteMergeGroups fails closed on queue errors, incomplete
       queuePage(
         [
           { state: "AWAITING_CHECKS", headCommit: { oid: SHA_OWN } },
-          { state: "AWAITING_CHECKS", headCommit: null },
+          { state: "FUTURE_STATE", headCommit: null },
         ],
         2,
       ),
