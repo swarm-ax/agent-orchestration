@@ -7,13 +7,14 @@ import {
   isPlainUnverifiedReceipt,
   parseGithubRemote,
   sameIdentity,
+  selectHistoryRow,
 } from "../host/other-identity.ts";
 import { otherItems } from "../host/other-items.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 
-export { sameIdentity };
+export { sameIdentity, selectHistoryRow };
 
 const ODD = pythonRegex(
   String.raw`^(?:pr[0-9]|#?0|item\Z)|-(?:pull-requests|pulls?|merge_requests|issues)-`,

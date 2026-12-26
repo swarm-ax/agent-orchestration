@@ -18,8 +18,8 @@ import test from "node:test";
 
 import { pythonRegex } from "../parity/regex.ts";
 import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
-import { runSelect } from "./entry.ts";
-import type { RoutingEnv } from "./types.ts";
+import { runSelect, type RoutingEnv } from "./entry.ts";
+import { otherAnswers, otherDefers } from "./reviewer-other-cases.test.ts";
 
 const orch = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
 
@@ -256,7 +256,12 @@ function both(spec: Case) {
     // The launcher must not hand a call that wrote back to Python.
     const marked = writeGuard(args) !== undefined;
     return {
-      python: { code: done.status, stdout: masked(done.stdout), ledger: ledger(box) },
+      python: {
+        code: done.status,
+        stderr: done.stderr,
+        stdout: masked(done.stdout),
+        ledger: ledger(box),
+      },
       result,
       before,
       after: ledger(port),
@@ -291,6 +296,7 @@ const planned = (head: string, base: string): Row => {
 };
 
 export const answered: readonly Case[] = [
+  ...otherAnswers(proven),
   ...[
     ["near its reset", 30, `"${stamp(24)}"`],
     ["early in its month", 5, `"${stamp(24 * 27)}"`],
@@ -409,7 +415,12 @@ for (const spec of answered)
     assert.equal(result.kind === "defer" ? result.reason : undefined, undefined);
     if (result.kind === "defer") return;
     assert.deepEqual(
-      { code: result.exitCode, stdout: masked(result.stdout), ledger: after },
+      {
+        code: result.exitCode,
+        stderr: result.stderr,
+        stdout: masked(result.stdout),
+        ledger: after,
+      },
       python,
     );
   });
@@ -419,6 +430,7 @@ const owner = "an owner decision may be open for this ref";
 const python = "--ref needs Python";
 
 const deferred: ReadonlyArray<Case & { reason: string }> = [
+  ...otherDefers(proven),
   { name: "a question for the owner", plan: planOf("yes: ship it?", "pending"), reason: owner },
   { name: "a row waiting on the owner", plan: planOf("no", "needs owner"), reason: owner },
   {

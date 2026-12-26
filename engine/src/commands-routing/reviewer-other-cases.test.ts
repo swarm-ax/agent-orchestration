@@ -1,0 +1,117 @@
+// Shared inputs for the whole-command differential. Each case starts with a fresh ledger.
+type Row = Record<string, unknown>;
+type HistoryCase = { name: string; args?: string[]; rows: Row[] };
+const pull = "github.com/acme/orchard#7";
+const args = ["--role", "reviewer", "--ref", pull];
+const local = ["--role", "reviewer", "--ref", "cut"];
+const repo = "orchard";
+const short = {
+  event: "select-receipt",
+  repo,
+  ref: "#7",
+  exact_run: true,
+  exact_shorthand: true,
+  ref_identity: { version: 1, kind: "unverified", item_kind: "unknown", item_id: "7", claim: "" },
+};
+const adapter = {
+  version: 1,
+  authority: "github.com",
+  repo_path: "acme/orchard",
+  kind: "pr",
+  item_id: "7",
+  proof: { adapter: "github", target: pull },
+};
+const implementation = {
+  event: "implementation",
+  repo,
+  ref: "https-github.com-acme-orchard-pull-7",
+  ref_identity: { ...adapter, proof: { fetch: "github.com/acme/orchard", route: "pull" } },
+};
+
+export function otherAnswers(proven: (at: number) => Row): HistoryCase[] {
+  const rounds = [0, 1, 2].map(proven);
+  return [
+    { name: "other rows: shorthand receipt", args, rows: [short] },
+    {
+      name: "other rows: legacy selection and a routed implementation",
+      args,
+      rows: [{ event: "select", repo, ref: "#7" }, implementation],
+    },
+    {
+      name: "other rows: adapter proof reaches the cap",
+      args,
+      rows: [...rounds.slice(0, 2), { ...proven(2), ref_identity: adapter }],
+    },
+    {
+      name: "other rows: routed implementation beside a round",
+      args,
+      rows: [implementation, proven(0)],
+    },
+    { name: "other rows: verified work beside a shorthand request", rows: [implementation] },
+    {
+      name: "other rows: local label contained in another",
+      args: local,
+      rows: [
+        {
+          event: "select-floor",
+          repo,
+          ref: "cut-next",
+          ref_identity: { version: 1, kind: "local", namespace: repo, local_id: "cut-next" },
+        },
+      ],
+    },
+    {
+      name: "other rows: local legacy receipt",
+      args: local,
+      rows: [{ event: "select-receipt", repo, ref: "cut" }],
+    },
+  ];
+}
+
+export function otherDefers(proven: (at: number) => Row): (HistoryCase & { reason: string })[] {
+  const reason = "other rows name the pull request";
+  return [
+    {
+      name: "other rows: uncertain receipt at cap",
+      args,
+      rows: [short, ...[0, 1, 2].map(proven)],
+      reason,
+    },
+    {
+      name: "other rows: uncertain receipt with prior round",
+      args,
+      rows: [proven(0), short],
+      reason,
+    },
+    {
+      name: "other rows: unresolved round",
+      args,
+      rows: [{ ...proven(0), ref: "#7", ref_identity: short.ref_identity }],
+      reason,
+    },
+    {
+      name: "other rows: routed round needs an advisory",
+      args,
+      rows: [{ ...proven(0), ...implementation, event: "review-round" }],
+      reason,
+    },
+    {
+      name: "other rows: conflicting adapter",
+      args,
+      rows: [
+        {
+          ...proven(0),
+          ref_identity: { ...adapter, proof: { adapter: "github", target: pull + "0" } },
+        },
+      ],
+      reason,
+    },
+    { name: "other rows: linked receipt", args, rows: [{ ...short, amends: "prior" }], reason },
+    {
+      name: "other rows: active correction",
+      args,
+      rows: [short, { event: "identity-correction", repo, ref: pull, ref_identity: adapter }],
+      reason,
+    },
+  ];
+}

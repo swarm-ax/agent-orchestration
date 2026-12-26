@@ -9,7 +9,14 @@ import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.t
 import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { finalRange } from "./verdict-range.ts";
 import { checkRetro, underRetroLock } from "./verdict-retro.ts";
-import { localSubjectOf, PULL, sameIdentity, subjectOf, type Subject } from "./verdict-subject.ts";
+import {
+  localSubjectOf,
+  PULL,
+  sameIdentity,
+  selectHistoryRow,
+  subjectOf,
+  type Subject,
+} from "./verdict-subject.ts";
 
 export { checkRetro, underRetroLock };
 export type WorkerRole = "reviewer" | "implementer";
@@ -211,6 +218,28 @@ function checkBoundSeen(
   return seen + 1;
 }
 
+function ledgerObject(source: Source): Record<string, unknown> {
+  const row = source.row as Record<string, unknown> | null;
+  if (typeof row !== "object" || row === null || Array.isArray(row))
+    return deferNow("ledger line needs Python");
+  return row;
+}
+
+/** Only select scans without a binding. An uncertain identity alongside rounds can
+ * trigger a correction hold even when the ordinary cap would give a different action. */
+function selectionHistory(
+  row: Record<string, unknown>,
+  subject: Subject,
+  source: Source,
+  rounds: PyObject[],
+): boolean | undefined {
+  if (!differs(row, subject)) return;
+  const history = selectHistoryRow(row, subject);
+  if (history === undefined) return;
+  if (history === "round") rounds.push(parsedRow(source));
+  return history === "uncertain";
+}
+
 /** Python answers for a bad line, a binding, a cap decision, a capped history, another ref or
  * identity of the number, and another repository's row that could stand for this one. A `run`
  * no row can hold, such as `false`, looks for no binding. */
@@ -224,14 +253,13 @@ export function scanItem(
 ): Scan {
   const rounds: PyObject[] = [];
   // An identity correction can make another repository's row stand for this pull request.
-  let [corrected, skipped, unverifiedReceipt] = [false, false, false];
+  let [corrected, skipped, uncertain] = [false, false, false];
+  const selecting = run === false && !allowSameOther;
   let boundSeen = 0;
   // The events of the rows passed over that Python prints an advisory about.
   const passed = new Set<unknown>();
   for (const source of rows) {
-    const row = source.row as Record<string, unknown> | null;
-    if (typeof row !== "object" || row === null || Array.isArray(row))
-      return deferNow("ledger line needs Python");
+    const row = ledgerObject(source);
     boundSeen = checkBoundSeen(row, run, subject, bound, boundSeen);
     corrected ||= row.event === "identity-correction";
     if (signal(row)) continue;
@@ -242,11 +270,17 @@ export function scanItem(
       if (advised) passed.add(row.event);
       continue;
     }
+    const history = selecting ? selectionHistory(row, subject, source, rounds) : undefined;
+    if (history !== undefined) {
+      skipped = true;
+      uncertain ||= history;
+      continue;
+    }
     const plain = keep(row, source, subject, rounds, caps, allowSameOther);
-    unverifiedReceipt ||= plain;
+    uncertain ||= plain;
   }
   if (bound !== undefined && boundSeen !== 1) deferNow("receipt bound");
-  if (unverifiedReceipt && rounds.length > 0) deferNow("other rows name the pull request");
+  if (uncertain && rounds.length > 0) deferNow("other rows name the pull request");
   if (corrected && skipped) deferNow("identity corrections need Python");
   const round = passed.has("review-round");
   return { rounds, round, other: passed.size > (round ? 1 : 0) };
