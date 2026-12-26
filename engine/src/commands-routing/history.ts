@@ -2,6 +2,7 @@
 // implementer, the calibration of the precedence order. Whatever else Python takes from it defers.
 import { dirname, resolve } from "node:path";
 
+import { repoAliases } from "../commands/landing/identity.ts";
 import type { YamlMap } from "../core/yaml.ts";
 import { entriesOf, retention } from "../host/ledger.ts";
 import {
@@ -82,7 +83,7 @@ export function calibrated<T extends Candidate>(
     return typeof id === "string" ? id : models.norm(raw) || null;
   };
   const fit = rankingFit(rows, catalog, settings, {
-    aliases: new Map(),
+    aliases: repoAliases(assets),
     canonical,
     now: evidence.now * 1000,
     continuationHours: 24,

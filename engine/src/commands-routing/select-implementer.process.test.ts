@@ -70,7 +70,7 @@ await compare(
   [
     {
       name: "another surface",
-      args: [...offers, "--surface-rule", "other"],
+      args: [...offers, "--surface-rule", "hours"],
       assets: plain,
       reason: "surface rule needs Python",
     },
@@ -109,6 +109,140 @@ await compare(
       files: { "AGENTS.md": "## Orchestration\n\n- Repo-name: garden\n" },
       home: { [file]: garden, "ledger.jsonl": "", "ledger.jsonl.gates.json": "{}" },
       reason: "empty gate index would be removed",
+    },
+  ],
+);
+
+const at = (minutes: number) =>
+  new Date(Date.now() + minutes * 60000).toISOString().slice(0, 19) + "+00:00";
+const local = {
+  args: plan,
+  assets: plain,
+  git: true,
+  files: { "AGENTS.md": "## Orchestration\n\n- Repo-name: garden\n" },
+};
+const other =
+  garden +
+  '| other | Other | in-progress | | no | t-1 | | | |\n\n<!-- orch:paused {"item other":"waiting"} -->\n';
+const shared = { ts: at(-120), ref: "item-1", repo: "garden", run_id: "r1" };
+const selected = { ...shared, role: "implementer", effective: "codex:gpt-6-2-sol@low" };
+const history =
+  [
+    {
+      ...selected,
+      event: "select",
+      repo: "old-garden",
+      complexity: "standard",
+      risk: "low",
+      provider: "codex",
+      model: "gpt-6-2-sol",
+      effort: "low",
+    },
+    {
+      ...shared,
+      event: "review-round",
+      run_id: "rev-1",
+      result: "findings",
+      finding_classes: { security: 1 },
+    },
+    { ...selected, event: "complete", outcome: "ok" },
+  ]
+    .map((row) => JSON.stringify(row))
+    .join("\n") + "\n";
+await compare(
+  [
+    {
+      name: "invalid surface before a valid repetition",
+      args: ["--surface-rule", "zzz", ...surface],
+      assets: plain,
+    },
+    {
+      name: "invalid surface before missing offers",
+      args: ["--surface-rule", "zzz"],
+      assets: plain,
+    },
+    {
+      name: "preference note precedes spare quota",
+      args: [...ui, "missing"],
+      assets: assets(
+        pool("claude"),
+        pool(
+          "codex",
+          "windows:",
+          "  - window: 7d",
+          "    used_percent: 5",
+          "    resets_at: " + at(600),
+          "    observed_at: " + at(-5),
+        ),
+      ),
+    },
+    {
+      name: "calibration joins historical repository aliases",
+      args: surface,
+      assets: plain + 'preferences:\n  ledger:\n    repo_aliases: {"old-garden": "garden"}\n',
+      home: { "ledger.jsonl": history },
+      env: { AO_LEDGER_CACHE: "0" },
+    },
+  ],
+  [
+    {
+      ...local,
+      name: "external plan with a thread pause",
+      args: plan.map((arg) => (arg === "garden" ? "custom.md" : arg)),
+      files: { ...local.files, "custom.md": other, "custom.threads.json": "{" },
+      reason: "plan outside the scanned folder",
+    },
+    {
+      name: "surface hint before a valid repetition",
+      args: ["--surface-rule", "bogus", ...surface],
+      assets: plain,
+      reason: "invalid choice",
+    },
+    {
+      ...local,
+      name: "duplicate plan item",
+      home: { [file]: garden + "| seed | Again | pending | | no | | | | |\n" },
+      reason: "open plan and stable item ID required",
+    },
+    {
+      ...local,
+      name: "another paused item can name this ref through a thread",
+      home: {
+        [file]: other,
+        "plans/garden.threads.json": JSON.stringify({
+          repo: "garden",
+          threads: [{ id: "t-1", ref: "seed", state: "running", role: "implementer" }],
+        }),
+      },
+      reason: "a plan may pause this ref",
+    },
+    {
+      ...local,
+      name: "external owner decision",
+      args: plan.map((arg) => (arg === "garden" ? "custom.md" : arg)),
+      files: {
+        ...local.files,
+        "custom.md": garden
+          .replace("Updated |", "Updated | Decisions |")
+          .replace("--- |\n| seed", "--- | --- |\n| seed")
+          .replace(
+            "pending | | no | | | | |",
+            'needs-owner | feat-x | yes: Pick color? | | | | | [{"at":"2026-12-25T12:00:00+00:00","question":"Pick color?","text":"blue"}] |',
+          ),
+      },
+      reason: "plan outside the scanned folder",
+    },
+    {
+      name: "invalid harness alias key",
+      args: surface,
+      assets: assets(pool("claude", "aliases:", "  _bad: [alt]"), pool("codex")),
+      reason: "provider aliases by harness",
+    },
+    {
+      name: "stale follow-up note",
+      args: surface,
+      assets: host.replace("after: " + future, "after: " + "2020-01-01T00:00:00+00:00"),
+      reason: "a follow-up may be due",
     },
   ],
 );

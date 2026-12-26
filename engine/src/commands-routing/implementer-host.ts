@@ -1,8 +1,8 @@
 import { stamped } from "../commands/ops/check-followups.ts";
 import { readQueue } from "../commands/plans/item-ready.ts";
 import { held } from "../commands/plans/records.ts";
-import { preference } from "../core/assets.ts";
-import type { YamlMap, YamlValue } from "../core/yaml.ts";
+import { preference, type YamlMap, type YamlValue } from "../core/entry.ts";
+import { HARNESS_ID } from "../host/text.ts";
 import { requireNoOwnerDecision } from "./owner-answer.ts";
 import { planGate } from "./plan-gate.ts";
 import { heldItem, selectHold } from "./select-holds.ts";
@@ -19,7 +19,7 @@ function flattenAliases(assets: YamlMap): void {
     if (!(aliases instanceof Map)) continue;
     const all: YamlValue[] = [];
     for (const [name, group] of aliases) {
-      if (!name || !Array.isArray(group)) deferNow("provider aliases by harness");
+      if (!HARNESS_ID.test(name) || !Array.isArray(group)) deferNow("provider aliases by harness");
       for (const alias of group) {
         if (typeof alias !== "string") deferNow("invalid provider alias");
         all.push(alias);
@@ -65,27 +65,21 @@ function project(assets: YamlMap): YamlMap {
 
 function requireQuietFollowups(host: SelectHost): void {
   const entries = host.assets.get("followups");
-  const days = preference(host.assets, "followups.expire_after_days") ?? 7;
   for (const entry of Array.isArray(entries) ? entries : []) {
     if (!(entry instanceof Map)) deferNow("invalid follow-up");
-    const time = (key: string): number => {
-      const value = entry.get(key);
-      return typeof value === "string" && stamped(value) ? Date.parse(value) : Number.NaN;
-    };
-    const after = time("after");
+    const value = entry.get("after");
+    const after = typeof value === "string" && stamped(value) ? Date.parse(value) : Number.NaN;
     if (entry.get("kind") === "resume" && entry.get("on_recovery") !== true && after > host.now.ms)
       continue;
-    const dates = ["after", "recorded_at", "seen_at"].filter((key) => entry.has(key)).map(time);
-    if (Number(days) > 0 && Math.max(...dates) < host.now.ms - Number(days) * 86400000) continue;
     deferNow("a follow-up may be due");
   }
 }
 
 function checkPlan(host: SelectHost, env: RoutingEnv, plan: string, ref: string): () => void {
   const queue = readQueue(plan, [], { ...env, home: env.env.HOME ?? "" }, []);
-  if ("status" in queue || !queue.rows.some((row) => row.id === ref))
+  if ("status" in queue || queue.rows.filter((row) => row.id === ref).length !== 1)
     deferNow("open plan and stable item ID required");
-  requireNoOwnerDecision(host, ref);
+  requireNoOwnerDecision(host, ref, queue.path);
   if (held(queue.paused, ref)) deferNow("plan item paused");
   // review_cap.history reads rounds and cap decisions. An implementer without a run ID
   // neither binds nor reuses receipts for other events that spell the same label.

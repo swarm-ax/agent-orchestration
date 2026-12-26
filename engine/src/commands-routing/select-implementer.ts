@@ -61,9 +61,10 @@ function ranked(
   scan.rows.sort((a, b) => before(a.key, b.key));
   const order = calibrated(scan.rows, { rows, assets, catalog, resolve, now: now.ms, ...call });
   const pick = pickable({ ...scan, rows: [...order.rows] });
-  const lines = [...spareAdvisory(scan), ...order.lines];
+  const lines = [...order.lines];
   if (surface) lines.unshift("surface: conversation (stacked)");
   else if (pick.key[0] === 1 || pick.key[1] === 1) lines.push(preferenceNote(pick));
+  lines.push(...spareAdvisory(scan));
   const dispatch = action(
     `dispatch ${dispatchRef(pick)} now; choose the reviewer when its step starts`,
   );

@@ -50,6 +50,7 @@ function mayBeOpen(
 export function requireNoOwnerDecision(
   host: Pick<SelectHost, "assets" | "plansDir">,
   ref: string,
+  selected?: string,
 ): void {
   const configured = preference(host.assets, "board.state_prefixes");
   const prefixes = configured === undefined ? defaultStatePrefixes : validPrefixes(configured);
@@ -64,7 +65,10 @@ export function requireNoOwnerDecision(
     number === undefined
       ? text.toLowerCase().includes(wanted.toLowerCase())
       : named.test(text) || ranged(text, Number(number), limit);
-  for (const { path, text } of planTexts(host.plansDir)) {
+  const plans = planTexts(host.plansDir);
+  if (selected !== undefined && !plans.some((plan) => plan.path === selected))
+    deferNow("plan outside the scanned folder");
+  for (const { path, text } of plans) {
     // Only a table row can be the decision: prose names refs and ranges too.
     if (!text.split("\n").some((line) => line.includes("|") && spelled(line))) continue;
     let open: boolean;

@@ -99,6 +99,7 @@ export function requireNoPause(
     // The selected plan's Items table has already resolved these item-only pauses by stable ID.
     if (
       path === checkedPlan &&
+      !existsSync(`${path.slice(0, -".md".length)}.threads.json`) &&
       keys.every((key) => key.startsWith("item ") && key !== "item " + ref)
     )
       continue;

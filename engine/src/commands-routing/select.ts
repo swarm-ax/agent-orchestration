@@ -33,7 +33,16 @@ const SELECT: Spec = {
   valued: {
     "--available": null,
     "--plan": null,
-    "--surface-rule": null,
+    "--surface-rule": [
+      "owner-steers",
+      "other-repo",
+      "stacked",
+      "phases",
+      "children",
+      "hours",
+      "bounded-work",
+      "harness",
+    ],
     "--prefer-family": null,
     "--role": ROLES,
     "--complexity": ["trivial", "standard", "hard", "frontier"],
