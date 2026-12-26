@@ -320,3 +320,70 @@ for (const scan of ["directory", "file"]) {
     assert.equal(bytes(home, "assets.yaml")?.toString(), heading + active);
   });
 }
+
+function writePausedPlan(home: string, name: string, table = "") {
+  const folder = join(home, "plans");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(
+    join(folder, name),
+    '## Current state\n<!-- orch:paused {"plan": "waiting"} -->\n' + table,
+  );
+}
+const sharedItem =
+  "| ID | Item | State | Needs owner |\n| --- | --- | --- | --- |\n| shared | First | pending | no |\n";
+
+for (const [ref, plan] of [
+  ["123", "123.md"],
+  ["null", "None.md"],
+  ["' paused '", "paused.md"],
+]) {
+  await test(`R3 F1: matches a plan slug only for the original string (${ref})`, (t) => {
+    compare(t, [], heading + active.replace("pending-ref", ref) + recorded, undefined, (home) =>
+      writePausedPlan(home, plan),
+    );
+  });
+}
+
+await test("R3 F2: an inaccessible plans path defers before observation", (t) => {
+  const home = seed(t, heading + active);
+  const blocked = join(home, "blocked");
+  const plans = join(blocked, "plans");
+  mkdirSync(plans, { recursive: true });
+  chmodSync(blocked, 0o000);
+  try {
+    assert.deepEqual(runFollowups(args(home, ["--plans-dir", plans]), { home }), {
+      status: "defer",
+      reason: "unreadable pause state needs Python",
+    });
+    assert.equal(bytes(home, "assets.yaml")?.toString(), heading + active);
+  } finally {
+    chmodSync(blocked, 0o700);
+  }
+});
+
+await test("R3 F3: paused legacy item tables defer before observation", (t) => {
+  const home = seed(t, heading + active);
+  writePausedPlan(
+    home,
+    "p.md",
+    "| Item | State | Needs owner |\n| --- | --- | --- |\n| First | pending | no |\n",
+  );
+  assert.deepEqual(runFollowups(args(home, []), { home }), {
+    status: "defer",
+    reason: "legacy plan items need Python",
+  });
+  assert.equal(bytes(home, "assets.yaml")?.toString(), heading + active);
+});
+
+await test("R3 F4: competing holds are checked in plan stem order", (t) => {
+  compare(
+    t,
+    [],
+    heading + active.replace("pending-ref", "shared") + recorded,
+    undefined,
+    (home) => {
+      writePausedPlan(home, "a-1.md", sharedItem);
+      writePausedPlan(home, "a.md", sharedItem);
+    },
+  );
+});
