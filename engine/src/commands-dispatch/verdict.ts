@@ -21,7 +21,7 @@ import {
   buildDispatchInvalidates,
   checkRetroEntries,
   contextMismatch,
-  requireWorker,
+  requireAttempt,
 } from "./verdict-state.ts";
 import { adviceOf, record, type PreparedAttempt, type ReadyAttempt } from "./verdict-write.ts";
 
@@ -39,6 +39,34 @@ function requireUnshadowed(args: Args, bound: unknown, shadowed: boolean): void 
   if ((flagValue(args, "--repo-name")?.trim() ?? "") !== "") deferNow("repo name");
 }
 
+function checkDispatchHistory(
+  args: Args,
+  accepted: Accepted,
+  checked: ReturnType<typeof requireAttempt>,
+  env: DispatchEnv,
+  now: string,
+  slot: ReturnType<typeof finalSlot>,
+): ReturnType<typeof shadowOf> {
+  if (checked.workerScope === undefined) return { shadowed: false, rounds: [] };
+  const { assets, row, view, journal } = accepted;
+  const history = shadowOf(
+    view.entries.map(({ row: r, text }) => ({ row: r, text })),
+    row.run_id,
+    checked.workerScope,
+    budgetOptions(assets, env),
+    slot,
+    now,
+    checked.bound,
+  );
+  if (checked.ancestry.readObjects())
+    deferNow("cross-repo shadow depends on git state read before the lock");
+  journal.addCheck(checked.ancestry.unchanged);
+  requireUnshadowed(args, checked.bound, history.shadowed);
+  if (checked.role === "implementer")
+    checkRetroEntries(view.entries, view.real, checked.subject.repo, checked.subject.ref, assets);
+  return history;
+}
+
 function decide(
   args: Args,
   accepted: Accepted,
@@ -46,8 +74,9 @@ function decide(
   file?: FileObservation,
 ): PreparedAttempt {
   const vars = env.env ?? deferNow("no environment");
-  watchDispatchGit(accepted.journal, env.cwd, env.repoRoot, vars);
-  const checked = requireWorker(args, accepted, env);
+  if (accepted.row.role !== "orchestrator")
+    watchDispatchGit(accepted.journal, env.cwd, env.repoRoot, vars);
+  const checked = requireAttempt(args, accepted, env);
   const { assets, assetsPath, row, view, journal } = accepted;
   if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
   const observed = {
@@ -58,32 +87,18 @@ function decide(
     executed: flagValue(args, "--executed-model"),
   };
   const settings = verified(row, observed, assets, assetsPath, file?.catalog);
-  const budget = budgetOptions(assets, env);
   const slot = finalSlot(args, checked.run, assets, env, checked.ancestryTip);
   if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
   watchGatesIndex(journal, view.real);
-  requireNoHold(view.real, checked.subject);
+  requireNoHold(view.real, { repo: checked.subject.repo, ref: checked.subject.ref });
   const { now, harness } = stampAndHarness(args, vars, env.cwd, assetsPath);
   if (view.malformed !== 0) deferNow("ledger line needs Python");
-  const { shadowed, rounds, claim } = shadowOf(
-    view.entries.map(({ row: r, text }) => ({ row: r, text })),
-    row.run_id,
-    checked.subject,
-    budget,
-    slot,
-    now,
-    checked.bound,
-  );
-  if (checked.ancestry.readObjects())
-    deferNow("cross-repo shadow depends on git state read before the lock");
-  journal.addCheck(checked.ancestry.unchanged);
-  requireUnshadowed(args, checked.bound, shadowed);
-  if (checked.role === "implementer")
-    checkRetroEntries(view.entries, view.real, checked.subject.repo, checked.subject.ref, assets);
+  const { shadowed, rounds, claim } = checkDispatchHistory(args, accepted, checked, env, now, slot);
+  const shadow = checked.role === "orchestrator" ? "dispatch" : shadowed ? "cap" : undefined;
   const mismatch = contextMismatch(args, row);
-  // Python prints the cap advisory before it compares the context flags.
+  // Python reports identity differences before comparing the context flags.
   if (mismatch !== undefined)
-    return handled(1, [...adviceOf({ shadowed, subject: checked.subject }), action(mismatch)]);
+    return handled(1, [...adviceOf({ shadow, subject: checked.subject }), action(mismatch)]);
   const worker = file?.worker;
   const advisory =
     harness === "t3" && settings.missing.length > 0
@@ -98,21 +113,24 @@ function decide(
     run: checked.run,
     ...(worker === undefined ? {} : { worker }),
     harness,
-    budget,
-    shadowed,
+    shadow,
     slot,
     ...(claim === undefined ? {} : { claim }),
     ...(checked.bound === undefined ? {} : { bound: checked.bound }),
     ...(advisory === undefined ? {} : { advisory }),
   };
-  const invalidates: TailInvalidates = buildDispatchInvalidates(
-    assets,
-    row,
-    checked.subject.repo,
-    checked.subject.ref,
-    [row.run_id, checked.run, checked.bound?.workerRun],
-    rounds,
-  );
+  const invalidates: TailInvalidates =
+    // Shorthand admission scans the whole ledger, including unrelated repositories.
+    checked.role === "orchestrator"
+      ? () => true
+      : buildDispatchInvalidates(
+          assets,
+          row,
+          checked.subject.repo,
+          checked.subject.ref,
+          [row.run_id, checked.run, checked.bound?.workerRun],
+          rounds,
+        );
   return { plan, accepted, invalidates };
 }
 

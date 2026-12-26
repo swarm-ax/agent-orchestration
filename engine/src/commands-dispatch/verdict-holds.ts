@@ -72,7 +72,7 @@ export function requireUnderCap(
 }
 
 /** A `dispatch-check` hold this pass would resolve, or an index Python would report, is Python's. */
-export function requireNoHold(ledger: string, subject: Subject): void {
+export function requireNoHold(ledger: string, subject: Pick<Subject, "repo" | "ref">): void {
   const index = `${realpathSync.native(ledger)}.gates.json`;
   if (!existsSync(index)) return;
   const held: unknown = pyJsonLoads(readFileSync(index, "utf8"));

@@ -167,15 +167,16 @@ const earlyDefers: EarlyCase[] = [
     work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: 999.0.0\n" },
   },
   {
-    name: "orchestrator receipt defers before shorthandScope checks ref spelling",
+    name: "orchestrator receipt defers on a path-shaped ref",
     args: ["--ref", "#5/bad", "--selection", "sel-1", "--now", NOW],
-    reason: "orchestrator receipt",
+    reason: "ref spelling needs Python",
     home: {
       "ledger.jsonl": lines(
         receipt({
           role: "orchestrator",
           exact_shorthand: true,
           ref: "#5",
+          ref_identity: undefined,
           complexity: null,
           risk: null,
           rubric: null,
