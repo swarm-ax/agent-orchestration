@@ -63,18 +63,12 @@ class LocalCheck(unittest.TestCase):
 
     def test_real_check_paths_select_affected_checks(self):
         for path, expected in (
-            ("tools/gate_fuzz.py", (1, 0)),
+            ("tools/new_replay_helper.py", (1, 1)),
+            ("tools/happy-path-budgets.json", (1, 1)),
+            ("tools/repo_checks.py", (1, 1)),
+            ("tools/repo_lock.py", (1, 1)),
             ("skills/agent-orchestration/scripts/orch_dispatch_check.py", (0, 1)),
             ("tests/fixtures/gate-stories/queue-in-queue-checks.json", (0, 1)),
-            ("tools/behaviour.py", (1, 1)),
-            ("tools/gate_diff.py", (1, 1)),
-            ("tools/gate_diff_worker.py", (1, 1)),
-            ("tools/gate_observations.py", (1, 1)),
-            ("tools/happy-path-budgets.json", (1, 1)),
-            ("tools/npm_bootstrap.py", (1, 1)),
-            ("tools/npm_manifest.py", (1, 1)),
-            ("tools/npm_publish.py", (1, 1)),
-            ("tools/repo_self_test.py", (1, 1)),
             (".github/swarmready/ci-recovery/contract.test.mjs", (0, 1)),
             ("engine/npm/packages.json", (0, 1)),
         ):
@@ -83,6 +77,13 @@ class LocalCheck(unittest.TestCase):
                 self.change(path)
                 rc, calls, _ = self.verify()
                 self.assertEqual((rc, calls), (0, expected))
+
+    def test_docs_and_python_tests_skip_replay(self):
+        for path in ("docs/cli-api.md", "tests/test_repo_local_check.py"):
+            with self.subTest(path=path):
+                _git(self.root, "reset", "--hard", "origin/main")
+                self.change(path)
+                self.assertEqual(self.verify()[:2], (0, (0, 0)))
 
     def test_untracked_gate_story_selects_behaviour(self):
         self.change("tests/fixtures/gate-stories/new-case.json", commit=False)
@@ -115,6 +116,6 @@ class LocalCheck(unittest.TestCase):
     def test_self_test_failure_fails_combined_check(self):
         self.change("tools/gate_fuzz.py")
         rc, calls, output = self.verify(self_rc=1)
-        self.assertEqual((rc, calls), (1, (1, 0)))
+        self.assertEqual((rc, calls), (1, (1, 1)))
         decisions = [line for line in output.splitlines() if line.startswith(("ok: ", "error: "))]
         self.assertEqual(decisions, ["error: 1 problem(s); action: fix the self-test or behaviour failures reported above"])

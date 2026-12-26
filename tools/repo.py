@@ -56,7 +56,6 @@ file to its exempt section titles; an entry naming a missing section is an error
 """
 import argparse
 import hashlib
-from importlib import import_module
 from importlib.util import spec_from_file_location
 import json
 import os
@@ -78,7 +77,6 @@ if __spec__ is None or not __spec__.parent:
         sys.modules[__package__] = _package
 
 from . import repo_pr as repo_pr, repo_release as repo_release
-from .behaviour import BUDGETS as BEHAVIOUR_BUDGETS
 from .repo_checks import cmd_check, run_checks as run_checks
 from .repo_common import (
     CAP,
@@ -141,27 +139,6 @@ from .repo_versions import (
 )
 
 
-BEHAVIOUR_GATE_MODULE = "gate_diff"
-BEHAVIOUR_NPM_BOOTSTRAP = "npm_bootstrap"
-BEHAVIOUR_NPM_PUBLISH = "npm_publish"
-BEHAVIOUR_INPUTS = frozenset({
-    *(f"tools/{name}.py" for name in (BEHAVIOUR_GATE_MODULE, BEHAVIOUR_NPM_BOOTSTRAP, BEHAVIOUR_NPM_PUBLISH)),
-    f"tools/{pr_recovery_scenario.__module__.rsplit('.', 1)[-1]}.py",
-    BEHAVIOUR_BUDGETS,
-    "tools/behaviour.py",
-    "tools/gate_observations.py",
-    "tools/npm_manifest.py",
-    "tools/repo.py",
-    "tools/repo_checks.py",
-    "tools/repo_common.py",
-    "tools/repo_golden.py",
-    "tools/repo_suite_cpu.py",
-    "tools/repo_versions.py",
-    "engine/npm/packages.json",
-})
-BEHAVIOUR_INPUT_PREFIXES = ("skills/", "tests/fixtures/", ".github/swarmready/ci-recovery/")
-
-
 def cmd_behaviour(args, out=print, *, cli=None):
     root = Path(args.root).resolve()
     behaviour = load_behaviour()
@@ -186,14 +163,15 @@ def cmd_behaviour(args, out=print, *, cli=None):
 
     try:
         if not args.live:
-            gate_diff = import_module(f".{BEHAVIOUR_GATE_MODULE}", __package__)
-            results = behaviour.replay(root, cli, gate_replay=gate_diff.behaviour_scenarios)
+            from .gate_diff import behaviour_scenarios
+
+            results = behaviour.replay(root, cli, gate_replay=behaviour_scenarios)
             results.append(("queue-safe-release", release_queue_scenario()))
             results.append(("suite-cpu-warning", suite_cpu_warning_scenario()))
-            npm = import_module(f".{BEHAVIOUR_NPM_BOOTSTRAP}", __package__)
-            tag = npm.load_npm_manifest(npm.DEFAULT_MANIFEST)[1]["tag_pattern"][:-1] + "1.2.3"
+            from .npm_bootstrap import DEFAULT_MANIFEST, load_npm_manifest
+            tag = load_npm_manifest(DEFAULT_MANIFEST)[1]["tag_pattern"][:-1] + "1.2.3"
             for switch, code, message in (("", 0, "npm: disabled"), ("1", 1, "unexpected release context")):
-                result = subprocess.run([sys.executable, "-m", f"tools.{BEHAVIOUR_NPM_PUBLISH}", "release",
+                result = subprocess.run([sys.executable, "-m", "tools.npm_publish", "release",
                                          "--enable-switch", "TEST_NPM_ENABLED"],
                                         cwd=root, capture_output=True, text=True,
                                         env={**os.environ, "TEST_NPM_ENABLED": switch, "GITHUB_REPOSITORY": "",
@@ -475,6 +453,9 @@ def cmd_lint(root, base=None, *, update=False, json_output=False, full=False, ou
     return load_repo_tool("repo_lint").command(Path(root).resolve(), base, update, json_output, None if full else CAP, out, quiet)
 
 
+BEHAVIOUR_INPUT_PREFIXES = ("tools/", "skills/", "tests/fixtures/", ".github/swarmready/ci-recovery/")
+
+
 def local_check_plan(root, base):
     try:
         start = git_output(root, sh, "merge-base", "--", base, "HEAD").strip()
@@ -485,8 +466,7 @@ def local_check_plan(root, base):
         return True, True
     return (
         any(path.startswith("tools/") for path in paths),
-        any(path in BEHAVIOUR_INPUTS or path.startswith(BEHAVIOUR_INPUT_PREFIXES)
-            or (path.startswith(f"tools/{BEHAVIOUR_GATE_MODULE}_") and path.endswith(".py")) for path in paths),
+        any(path.startswith(BEHAVIOUR_INPUT_PREFIXES) or path == "engine/npm/packages.json" for path in paths),
     )
 
 
