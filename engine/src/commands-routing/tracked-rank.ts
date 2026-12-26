@@ -43,15 +43,15 @@ function offers(call: RankCall, host: SelectHost) {
   const { catalog, resolve, now } = host;
   requireImplementerDefaults(host.assets);
   const rankedOffers = implementerOffers(call, host);
-  const { assets, shared } = rankedOffers;
-  if (call.available.some((pair) => shared(pair) !== pair))
+  const { assets, shared, rows } = rankedOffers;
+  if (call.untracked !== true && call.available.some((pair) => shared(pair) !== pair))
     deferNow("a harness alias needs resolution");
   const evidence = {
     assets,
     catalog,
     resolve,
     now: now.ms,
-    rows: host.rows,
+    rows,
     complexity: call.complexity,
     risk: call.risk,
   };
@@ -87,7 +87,7 @@ export function rankTracked(call: RankCall, host: SelectHost, harness: string): 
   for (const reason of REASONS) quotaReasonMask.set(reason, scan.excluded.get(reason)?.size ?? 0);
   return {
     stage: undefined,
-    poolId: row.provider,
+    poolId: poolId(row.provider),
     rung: rungOf(row),
     serviceTier: "default",
     candidates: [...scoreBreakdown.keys()],

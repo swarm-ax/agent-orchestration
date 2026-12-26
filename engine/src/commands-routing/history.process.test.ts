@@ -96,6 +96,35 @@ const over = (name: string, rows: object[], assetsText = plain, args = work()): 
 
 const bad = ["claude-opus-5-5", "claude-sonnet-5-5", "gpt-6-2-sol"];
 const ranked: Case[] = [
+  over("the orchestrator ladder", [complete(1)], plain, [
+    "--available",
+    offers,
+    "--role",
+    "orchestrator",
+    "--coordination",
+    "1",
+  ]),
+
+  {
+    ...over(
+      "five finished items",
+      [1, 2, 3, 4, 5].map((n) => complete(n)),
+    ),
+    reason: "measured cost needs Python",
+  },
+
+  {
+    ...over("advisory over a long history", judged("gpt-6-2-sol")),
+    reason: "measured cost needs Python",
+  },
+
+  {
+    ...over("a quarantined capability", checks(["effort"])),
+    env: { ...env, T3CODE_THREAD_ID: "t-1" },
+    reason: "a quarantined capability needs Python",
+    python: "quarantined until five consecutive verified checks",
+  },
+
   over("a ledger that judges nothing", [complete(1)]),
   over("an empty ledger", []),
   ...bad.flatMap((model) =>
@@ -147,16 +176,6 @@ const ranked: Case[] = [
 
 const deferred: Case[] = [
   {
-    ...over("a quarantined capability", checks(["effort"])),
-    env: { ...env, T3CODE_THREAD_ID: "t-1" },
-    reason: "a quarantined capability needs Python",
-    python: "quarantined until five consecutive verified checks",
-  },
-  {
-    ...over("advisory over a long history", judged("gpt-6-2-sol")),
-    reason: "measured cost needs Python",
-  },
-  {
     ...over("an early handback", [complete(1, "incomplete")]),
     reason: "early handbacks may demote a rung",
   },
@@ -164,24 +183,9 @@ const deferred: Case[] = [
     ...over("a design block", [complete(1, "blocked-design")]),
     reason: "early handbacks may demote a rung",
   },
-  {
-    ...over(
-      "five finished items",
-      [1, 2, 3, 4, 5].map((n) => complete(n)),
-    ),
-    reason: "measured cost needs Python",
-  },
   over("an identity correction", [{ event: "identity-correction", ts: ago(1) }]),
   over("capability evidence", [{ event: "friction", ts: ago(1), field: "effort" }]),
   { ...over("a damaged row", []), home: { "ledger.jsonl": "{\n" } },
-  over("the orchestrator ladder", [complete(1)], plain, [
-    "--available",
-    offers,
-    "--role",
-    "orchestrator",
-    "--coordination",
-    "1",
-  ]),
 ];
 
 await compare(ranked, deferred);

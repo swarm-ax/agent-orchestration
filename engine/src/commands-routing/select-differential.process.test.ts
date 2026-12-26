@@ -147,7 +147,10 @@ await test("C6 with the other family as author", () =>
 await test("no item, no C6", () =>
   fixture((b) => {
     const args = [...review.slice(0, 8), "--available", sibling];
-    assert.deepEqual(runSelect(args, b.env), { kind: "defer", reason: "no offer meets the tier" });
+    assert.deepEqual(runSelect(args, b.env), {
+      kind: "defer",
+      reason: "no reviewer meets the tier",
+    });
     silent(b, args, "");
     const p = pythonSelect(b, args);
     assert.equal(p.status, 0, p.stdout + p.stderr);
