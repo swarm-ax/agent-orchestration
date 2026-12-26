@@ -1,0 +1,145 @@
+import { pythonRegex } from "../parity/regex.ts";
+import { validSignature } from "./distinct.ts";
+import { forgeRepo, UnsupportedBacklog, type Row } from "./identity.ts";
+import { mapping, sourceJson, strictUtf8 } from "./source-json.ts";
+import { ageMicros, backlogMicros } from "./timestamp.ts";
+
+const number = pythonRegex(String.raw`^[1-9][0-9]{0,9}\Z`);
+const tokenPattern = String.raw`"(?:[^"\\]|\\.)*"|[{}\[\]:,]`;
+type Key = [repo: string, number: number];
+type ForgeState = {
+  repo: string;
+  number: number;
+  state: "open" | "closed" | "merged";
+  fresh: boolean;
+  opened: number | null;
+  priorityFields: Row;
+};
+type ForgeCache = {
+  states: ForgeState[];
+  activeSignatures: Map<string, Key>;
+  closedSignatures: Map<string, [closedMicros: number, Key]>;
+};
+
+function decode(bytes: Uint8Array | undefined): string {
+  if (bytes === undefined) return "";
+  let text: string;
+  try {
+    text = strictUtf8(bytes);
+  } catch {
+    return "";
+  }
+  return text;
+}
+
+// JS enumerates numeric property names in numeric order. The cache's first matching
+// signature belongs to the first open issue in the source mapping.
+function issueOrder(text: string): Map<string, Set<string>> {
+  const order = new Map<string, Set<string>>();
+  let depth = 0,
+    previous = "",
+    keys: Set<string> | undefined;
+  const tokens = pythonRegex(tokenPattern, "g");
+  for (let match = tokens.exec(text); match !== null; match = tokens.exec(text)) {
+    const token = match[0];
+    if (token === "{" || token === "[") depth++;
+    else if (token === "}" || token === "]") depth--;
+    else if ((previous === "{" || previous === ",") && token.startsWith('"')) {
+      const name: unknown = JSON.parse(token);
+      if (typeof name !== "string") continue;
+      if (depth === 1) {
+        keys = new Set<string>();
+        order.set(name, keys);
+      } else if (depth === 2) keys?.add(name);
+    }
+    previous = token;
+  }
+  return order;
+}
+
+function newer(past: [number, Key], at: number, [repo, n]: Key): boolean {
+  return (
+    at > past[0] ||
+    (at === past[0] && (repo > past[1][0] || (repo === past[1][0] && n > past[1][1])))
+  );
+}
+
+function indexSignatures(
+  cache: ForgeCache,
+  entry: Row,
+  { repo, number: n, state }: ForgeState,
+  now: number,
+): void {
+  const signatures: unknown = entry.signatures;
+  if (!Array.isArray(signatures)) return;
+  if (state === "closed") {
+    const unverified = entry.signature_unverified;
+    if (unverified === true) return;
+    if (unverified !== undefined && unverified !== null && unverified !== false)
+      throw new UnsupportedBacklog("nonboolean forge signature verification flag");
+  }
+  const key: Key = [repo, n];
+  const candidates: readonly unknown[] = signatures;
+  for (const signature of candidates) {
+    if (!validSignature(signature)) continue;
+    if (state === "open") {
+      if (!cache.activeSignatures.has(signature)) cache.activeSignatures.set(signature, key);
+      continue;
+    }
+    const at = backlogMicros(entry.closed_at, true);
+    if (at === null || ageMicros(now, at) < 0) continue;
+    const previous = cache.closedSignatures.get(signature);
+    if (previous === undefined || newer(previous, at, key))
+      cache.closedSignatures.set(signature, [at, key]);
+  }
+}
+
+export function decodeForgeCache(
+  bytes: Uint8Array | undefined,
+  now: number,
+  ttl: number,
+): ForgeCache {
+  const cache: ForgeCache = {
+    states: [],
+    activeSignatures: new Map(),
+    closedSignatures: new Map(),
+  };
+  const text = decode(bytes),
+    raw = sourceJson(text);
+  if (raw === null) return cache;
+  const order = issueOrder(text);
+  const seen = new Set<string>();
+  for (const name of Object.keys(raw).sort()) {
+    const repo = forgeRepo(name),
+      entries = mapping(raw[name]);
+    if (repo === null || entries === null) continue;
+    for (const rawNumber of order.get(name) ?? []) {
+      const entry = mapping(entries[rawNumber]);
+      const state = entry?.state;
+      if (
+        entry === null ||
+        (state !== "open" && state !== "closed" && state !== "merged") ||
+        !number.test(rawNumber)
+      )
+        continue;
+      const stamp = backlogMicros(entry.ts, true);
+      const age = stamp === null ? null : ageMicros(now, stamp);
+      if (state === "open" && (age === null || age < 0)) continue;
+      const created = state === "open" ? backlogMicros(entry.created_at, true) : null;
+      const key = repo + "#" + rawNumber;
+      if (seen.has(key)) throw new UnsupportedBacklog("repeated normalized forge observation");
+      seen.add(key);
+      const observation: ForgeState = {
+        repo,
+        number: Number(rawNumber),
+        state,
+        fresh: age !== null && age >= 0 && age / 1e6 < ttl,
+        opened: created !== null && ageMicros(now, created) >= 0 ? created : null,
+        priorityFields: mapping(entry.priority_fields) ?? {},
+      };
+      cache.states.push(observation);
+      indexSignatures(cache, entry, observation, now);
+    }
+  }
+  return cache;
+}

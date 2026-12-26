@@ -1,0 +1,157 @@
+{
+  "now": "2026-12-26T12:00:00.000001Z",
+  "nowMicros": 1798286400000001,
+  "segments": {
+    ".archive-0000000000000001": "ignored archive containing no events\n",
+    ".rollup": "{\"version\": 1, \"through\": \"0000000000000001\", \"sources\": {}}",
+    ".rollup-0000000000000001": "{\"event\":\"usage\",\"ts\":\"2026-12-26T12:00:00.000001Z\",\"repo\":\"widget\"}\r\n{\"event\":\"gate\",\"ts\":\"2026-12-26T13:00:00+01:00\",\"repo\":\"widget\"}\r{\"event\":\"friction\",\"ts\":\"2026-12-26T12:00:00.000001Z\",\"repo\":\"widget\"}",
+    ".archive-0000000000000002": "broken JSON\n\n{\"event\":\"review-cap\",\"ts\":\"2026-12-26T12:00:00.000001Z\",\"repo\":\"widget\"}\n",
+    "": "{\"event\":\"friction\",\"ts\":\"2026-12-26T12:00:00.000002Z\",\"repo\":\"widget\"}\r\n{\"event\":\"model-open\",\"ts\":\"2026-12-26T12:00:00.000001Z\",\"repo\":\"widget\"}\n{\"event\":\"complete\",\"ts\":\"2026-12-26T12:00:00.000001Z\",\"repo\":\"widget\"}"
+  },
+  "entries": [
+    [2, "gate"],
+    [3, "friction"],
+    [6, "review-cap"],
+    [7, "friction"],
+    [8, "model-open"],
+    [9, "complete"]
+  ],
+  "dated": [
+    [2, "gate", 1798286400000000],
+    [3, "friction", 1798286400000001],
+    [6, "review-cap", 1798286400000001],
+    [8, "model-open", 1798286400000001],
+    [9, "complete", 1798286400000001]
+  ],
+  "cache": {
+    "Example/Widget": {
+      "8": {
+        "state": "open",
+        "ts": "2026-12-26T12:00:00.000001Z",
+        "created_at": "2026-12-26T13:00:00+01:00",
+        "priority_fields": {
+          "Reach": "skill"
+        },
+        "signatures": ["hold:land-check:dirty-range", "not-a-signature"]
+      },
+      "9": {
+        "state": "open",
+        "ts": "2026-12-26T12:00:00.000002Z"
+      },
+      "10": {
+        "state": "closed",
+        "ts": "2026-12-26T12:00:00.000002Z",
+        "closed_at": "2026-12-26T12:00:00.000001Z",
+        "signatures": ["x:y:z"]
+      },
+      "11": {
+        "state": "merged",
+        "closed_at": "2026-12-26T12:00:00.000002Z",
+        "signatures": ["x:y:z"]
+      },
+      "12": {
+        "state": "open",
+        "ts": "2026-12-26T12:00:00.000001Z",
+        "created_at": "2026-12-26T12:00:00.000002Z"
+      },
+      "13": {
+        "state": "open",
+        "ts": "2026-12-26T12:00:00"
+      },
+      "14": {
+        "state": "closed",
+        "ts": "2026-12-26T12:00:00.000001Z",
+        "closed_at": "2026-12-26T12:00:00.000001Z",
+        "signature_unverified": true,
+        "signatures": ["x:y:unverified"]
+      },
+      "15": {
+        "state": "open",
+        "ts": "2026-12-26T11:30:00.000001Z"
+      }
+    },
+    "other/widget": {
+      "4": {
+        "state": "merged",
+        "ts": "2026-12-26T12:00:00.000001Z",
+        "closed_at": "2026-12-26T12:00:00.000001Z",
+        "signatures": ["x:y:z"]
+      },
+      "8": {
+        "state": "open",
+        "ts": "2026-12-26T12:00:00.000001Z",
+        "signatures": ["hold:land-check:dirty-range"]
+      }
+    }
+  },
+  "states": [
+    {
+      "repo": "example/widget",
+      "number": 8,
+      "state": "open",
+      "fresh": true,
+      "opened": 1798286400000000,
+      "priorityFields": {
+        "Reach": "skill"
+      }
+    },
+    {
+      "repo": "example/widget",
+      "number": 10,
+      "state": "closed",
+      "fresh": false,
+      "opened": null,
+      "priorityFields": {}
+    },
+    {
+      "repo": "example/widget",
+      "number": 11,
+      "state": "merged",
+      "fresh": false,
+      "opened": null,
+      "priorityFields": {}
+    },
+    {
+      "repo": "example/widget",
+      "number": 12,
+      "state": "open",
+      "fresh": true,
+      "opened": null,
+      "priorityFields": {}
+    },
+    {
+      "repo": "example/widget",
+      "number": 14,
+      "state": "closed",
+      "fresh": true,
+      "opened": null,
+      "priorityFields": {}
+    },
+    {
+      "repo": "example/widget",
+      "number": 15,
+      "state": "open",
+      "fresh": false,
+      "opened": null,
+      "priorityFields": {}
+    },
+    {
+      "repo": "other/widget",
+      "number": 4,
+      "state": "merged",
+      "fresh": true,
+      "opened": null,
+      "priorityFields": {}
+    },
+    {
+      "repo": "other/widget",
+      "number": 8,
+      "state": "open",
+      "fresh": true,
+      "opened": null,
+      "priorityFields": {}
+    }
+  ],
+  "activeSignatures": [["hold:land-check:dirty-range", ["example/widget", 8]]],
+  "closedSignatures": [["x:y:z", [1798286400000001, ["other/widget", 4]]]]
+}
