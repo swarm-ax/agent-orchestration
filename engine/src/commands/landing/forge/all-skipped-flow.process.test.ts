@@ -34,6 +34,8 @@ function landingFixture(dir: string) {
       file: "git",
       args,
       cwd: repo,
+      timeoutMs: 10_000,
+      input: new Uint8Array(),
       env: {
         ...env,
         GIT_AUTHOR_NAME: "Test",
@@ -144,9 +146,20 @@ void test("executable adapter preflight records skipped required checks as pendi
     assert.equal(merges, 0);
     assert.equal(result.status, "handled", JSON.stringify(result));
     assert.equal(result.exitCode, 3);
-    assert.match(result.stdout, /required checks are unverified/);
-    assert.doesNotMatch(result.stdout, /; retry with .*; retry with /);
-    assert.match(readFileSync(ledger, "utf8"), /"reason"\s*:\s*"checks-pending"/);
+    assert.ok(result.stdout.includes("required checks are unverified"));
+    assert.ok(!result.stdout.includes("; retry with "));
+    assert.ok(!result.stdout.includes("--plan"));
+    assert.ok(
+      result.stdout
+        .split("\n")
+        .some((line) => line.includes("action: ") && line.includes("--operation merge")),
+    );
+    assert.ok(
+      readFileSync(ledger, "utf8")
+        .trimEnd()
+        .split("\n")
+        .some((line) => (JSON.parse(line) as { reason?: string }).reason === "checks-pending"),
+    );
   });
 });
 
@@ -168,11 +181,15 @@ for (const kind of ["unreadable", "malformed"]) {
       if (kind === "unreadable") {
         rmSync(assets);
         mkdirSync(assets);
-      } else writeFileSync(assets, "preferences: [\n");
+      } else writeFileSync(assets, "- invalid top-level assets\n");
       const badFlags = land(["--status"]).result;
       assert.equal(badFlags.status, "handled", JSON.stringify(badFlags));
       assert.equal(badFlags.exitCode, 3);
-      assert.match(badFlags.stdout, /use --status .* alone/);
+      assert.ok(
+        badFlags.stdout.includes(
+          "use --status --adapter ADAPTER --target ITEM --ref ITEM --risk LEVEL --receipt FILE alone",
+        ),
+      );
 
       writeFileSync(
         receipt,
@@ -188,7 +205,7 @@ for (const kind of ["unreadable", "malformed"]) {
       const badAssets = land(["--status", "--receipt", receipt]).result;
       assert.equal(badAssets.status, "handled", JSON.stringify(badAssets));
       assert.equal(badAssets.exitCode, 3);
-      assert.match(badAssets.stdout, /assets\.yaml/);
+      assert.ok(badAssets.stdout.includes("assets.yaml"));
     });
   });
 }

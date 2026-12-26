@@ -104,7 +104,7 @@ export const nodeForgeCall = (
   a: ld.LandArgs,
   op: string,
   cur: f.PyObject | null,
-  co: f.ForgeCallOptions = {},
+  co: f.ForgeCallOptions & { deferAllSkippedChecks?: boolean } = {},
 ): f.PyJson =>
   runWithGhRetry(o, (gh, mark) => {
     const allow = preferenceBoolean(
@@ -124,7 +124,8 @@ export const nodeForgeCall = (
         }
       : options;
     const answer = f.landingForgeCall(nodeForgePorts(o, gh), a, op, cur, w);
-    if (op === "read" && f.isDict(answer)) f.checkAdapterAllSkipped(answer, allow);
+    if (op === "read" && co.deferAllSkippedChecks !== true && f.isDict(answer))
+      f.checkAdapterAllSkipped(answer, allow);
     return answer;
   });
 

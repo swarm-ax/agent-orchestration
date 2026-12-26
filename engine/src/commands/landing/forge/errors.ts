@@ -50,6 +50,7 @@ export class UnknownRequiredChecks extends PyValueError {
 export class PendingRequiredChecks extends LandingRetry {
   readonly head: string;
   readonly names: readonly string[];
+  recovery?: string;
   constructor(head: string, names: readonly string[], message?: string) {
     super(
       message ??

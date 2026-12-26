@@ -102,7 +102,6 @@ function admitted(
   try {
     options = capTargetOptions(input.assets, target, (policy) => input.facts.reviewOptions(policy));
   } catch (error) {
-    if (error instanceof PendingRequiredChecks) return hold("checks-pending", HOLD + error.message);
     if (!(error instanceof LandingError)) throw error;
     return hold("review-cap", error.message);
   }
@@ -181,6 +180,10 @@ export function landingInputs(input: PreflightInput): LandingInputs | LandingSto
   try {
     return inputs(input);
   } catch (error) {
+    if (error instanceof PendingRequiredChecks) {
+      const held = hold("checks-pending", HOLD + error.message);
+      return error.recovery === undefined ? held : { ...held, recovery: error.recovery };
+    }
     if (error instanceof LandingTimeout)
       return hold("checks-pending", HOLD + "wait-checks budget expired");
     if (!(error instanceof LandingError)) throw error;

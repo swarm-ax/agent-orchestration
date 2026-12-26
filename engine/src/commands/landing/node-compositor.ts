@@ -130,8 +130,8 @@ export function nodeCompositorPorts(
     defaultLedgerPath: ledgerOf,
     queueStatus: (a) => {
       const cl = opts.closing ?? nr.defaultClosing(envO, ledgerOf(a), dirOf(a), true);
-      const assets = rh.readAssetsFile(apOf(a)).map;
-      return f.receiptQueueStatus(nf.p9a.nodeStatusPorts({ ...envO, assets }, a, cl), a);
+      const status = nf.p9a.nodeStatusPorts(envO, a, cl, apOf(a));
+      return f.receiptQueueStatus(status, a);
     },
     reviewFix: (a, h) => nf.p9a.landingReviewFix(a, dirOf(a), a["repo_name"], a["target"], null, h),
     recheck,
@@ -209,7 +209,7 @@ export function nodeCompositorPorts(
     },
     landingPolicy(a, basePre) {
       const [pre, emit] = [basePre as NodePre, this.out];
-      const env = { ...envO, out: emit };
+      const env = { ...envO, out: emit, assets: pre.assets };
       const { replay, repoDir, assets, li, prepared, ledgerPath } = pre;
       const [policy, rawAssets] = [li.loaded.parsed, assets];
       const adapter = prepared ? nf.p9a.nodeLandingAdapter(env, a) : null;
@@ -257,7 +257,8 @@ export function nodeCompositorPorts(
     confirmObservedStatus: (c, app, em) => {
       const [a, pre, pol] = [c[0], c[1] as NodePre, c[2] as NodePol];
       const pf = pre.landingPreflight ?? rh.defer("missing landingPreflight");
-      const adm = nf.p9a.nodeAdmissionPorts({ ...envO, out: em }, a, pre.decidedAssets);
+      const env = { ...envO, out: em, assets: pre.assets };
+      const adm = nf.p9a.nodeAdmissionPorts(env, a, pre.decidedAssets);
       const ad = { raw: pre.replay, ledgerRealpath: files.realpath(pol.ledgerPath) };
       const qualifying = app.qualifying ? f.toPy(app.qualifying as unknown as ld.JsonObject) : null;
       const ready = app.ready.map((r) => f.toPy(r as unknown as ld.JsonObject));

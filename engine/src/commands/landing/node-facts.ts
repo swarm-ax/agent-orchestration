@@ -203,8 +203,12 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
     const [adm, dl] = [p9a.nodeAdmissionPorts(o, a, dec), a["_wait_checks_deadline"]];
     const ad = { raw: a, ledgerRealpath: files.realpath(lp) };
     const opt = { deadline: typeof dl === "number" ? dl : undefined };
+    const readOptions = {
+      ...opt,
+      deferAllSkippedChecks: ld.oneCall(a) && a["wait_checks"] === true,
+    };
     return {
-      read: (x) => p9a.nodeForgeCall(o, x, "read", null, opt) as f.PyObject,
+      read: (x) => p9a.nodeForgeCall(o, x, "read", null, readOptions) as f.PyObject,
       hasForgeRepo: p9a.hasForgeRepo(o),
       oneCallState: (x) => {
         const [h, b, is] = f.githubOneCallState(adm, x, ad, opt);

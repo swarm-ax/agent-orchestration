@@ -4,11 +4,10 @@
 // ports; `a` is the namespace record the landing copies, which the read updates as Python's does,
 // unless it defers: Python then runs the same command on the `a` it was given.
 import { Defer } from "../../review/report-text.ts";
-import { forgeRef, parseForgeItem } from "../forge-item.ts";
-import type { ForgeItem } from "../forge-item.ts";
+import { forgeRef, parseForgeItem, type ForgeItem } from "../forge-item.ts";
 import { normalizeCanonicalTarget } from "../preflight-args.ts";
 import { refNamesTarget } from "../ref-target.ts";
-import { PyValueError } from "./errors.ts";
+import { PendingRequiredChecks, PyValueError } from "./errors.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import { at, iterate, pyEq, pyTruthy } from "./py-value.ts";
 import { landingRetry } from "./queue-text.ts";
@@ -53,7 +52,7 @@ function texts(issues: readonly PyJson[]): string[] {
 }
 
 /** F9.4: the read, and the error Python raises when it fails. */
-function read(ports: RangeReadPorts, a: Record<string, unknown>, github: boolean): PyObject {
+function read(ports: RangeReadPorts, a: Record<string, unknown>, oneCall: boolean): PyObject {
   try {
     return ports.read(a);
   } catch (error) {
@@ -61,7 +60,14 @@ function read(ports: RangeReadPorts, a: Record<string, unknown>, github: boolean
     // Python's check set `a._landing_recovery` before it raised.
     if (error instanceof RecoverableError) a["_landing_recovery"] = error.recovery;
     const retry = landingRetry(a, error);
-    if (github) {
+    if (error instanceof PendingRequiredChecks) {
+      if (oneCall && retry !== null) {
+        a["_landing_recovery"] = retry;
+        error.recovery = retry;
+      }
+      throw error;
+    }
+    if (oneCall && a["adapter"] === "github") {
       a["_landing_recovery"] = retry;
       ports.oneCallState(a);
     } else if (retry !== null) throw new PyValueError(`${error.message}; retry with ${retry}`);
@@ -118,7 +124,7 @@ function readRange(
       a["_linked_issues"] = [...issues];
     }
   }
-  let current = read(ports, a, oneCall && github);
+  let current = read(ports, a, oneCall);
   const named = at(current, "target");
   if (typeof named !== "string") throw new Defer("a read target that is not text");
   const item = parseForgeItem(named);
