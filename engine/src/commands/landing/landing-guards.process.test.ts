@@ -64,11 +64,13 @@ function fixture(t: TestContext, limit?: number, policy = false) {
       ? { ...clean, result: "findings", finding_classes: { "false-pass": 1 } }
       : clean;
   }
-  function compare(rows: Row[], native = false) {
+  function compare(rows: Row[], native = false, overlap?: string) {
     const before = rows.map((r) => JSON.stringify(r) + "\n").join("");
     writeFileSync(ledger, before);
     const py = runPy(args, repo, env);
     assert.equal(py.exitCode, native ? 0 : 3, py.stdout + py.stderr);
+    if (overlap !== undefined)
+      assert.ok(py.stdout.includes("local plan " + overlap + " overlaps"), py.stdout);
     rmSync(receipt, { force: true });
     writeFileSync(ledger, before);
     const result = landCheckCmd(args, { cwd: repo, env });
@@ -99,6 +101,17 @@ for (const ref of ["step-400", "EX-400", "400-widget"]) {
       });
     }
   }
+}
+for (const ref of ["step-400", "plan:step-400"]) {
+  void test(`same-base plan under another repository name: ${ref}`, (t) => {
+    const { base, head, round, compare } = fixture(t);
+    const plan = { repo: "demo-fork", ref, base, head };
+    compare(
+      [{ ...plan, event: "implementation" }, { ...round("local"), ...plan }, round("own")],
+      false,
+      ref,
+    );
+  });
 }
 const unrelated = { repo: "demo", ref: "repo#400", event: "dispatch-check" };
 for (const limit of [undefined, 2]) {
