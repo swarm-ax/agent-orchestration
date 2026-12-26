@@ -79,7 +79,7 @@ function checkPlan(host: SelectHost, env: RoutingEnv, plan: string, ref: string)
   const queue = readQueue(plan, [], { ...env, home: env.env.HOME ?? "" }, []);
   if ("status" in queue || queue.rows.filter((row) => row.id === ref).length !== 1)
     deferNow("open plan and stable item ID required");
-  requireNoOwnerDecision(host, ref, queue.path);
+  requireNoOwnerDecision(host, ref, queue.file);
   if (held(queue.paused, ref)) deferNow("plan item paused");
   // review_cap.history reads rounds and cap decisions. An implementer without a run ID
   // neither binds nor reuses receipts for other events that spell the same label.
@@ -107,7 +107,11 @@ function checkPlan(host: SelectHost, env: RoutingEnv, plan: string, ref: string)
   const result = selectHold(call, { ...host, rows, unranked: [] }, env, at);
   if (result.hold !== undefined || result.advisories.length)
     deferNow("plan item review hold or advisory");
-  return planGate(host, ref, at.repo);
+  const pass = planGate(host, ref, at.repo);
+  return () => {
+    if (!host.journal.directoryUnchanged(host.plansDir)) deferNow("plan changed");
+    pass();
+  };
 }
 
 export function implementerHost(

@@ -121,6 +121,14 @@ const local = {
   git: true,
   files: { "AGENTS.md": "## Orchestration\n\n- Repo-name: garden\n" },
 };
+const asked = garden.replace("pending | | no", "pending | | yes: Pick color?");
+const recorded = asked
+  .replace("Updated |", "Updated | Decisions |")
+  .replace("--- |\n| seed", "--- | --- |\n| seed")
+  .replace(
+    "color? | | | | |",
+    'color? | | | | | [{"at":"2026-01-01","question":"Pick color?","text":"blue"}] |',
+  );
 const other =
   garden +
   '| other | Other | in-progress | | no | t-1 | | | |\n\n<!-- orch:paused {"item other":"waiting"} -->\n';
@@ -151,6 +159,16 @@ const history =
     .join("\n") + "\n";
 await compare(
   [
+    {
+      ...local,
+      name: "stable ID with an unanswered question and no Ref",
+      home: { [file]: asked },
+    },
+    {
+      ...local,
+      name: "a decision in another plan with the same ID",
+      home: { [file]: garden, "plans/q.md": recorded },
+    },
     {
       name: "invalid surface before a valid repetition",
       args: ["--surface-rule", "zzz", ...surface],
@@ -185,6 +203,13 @@ await compare(
     },
   ],
   [
+    {
+      ...local,
+      name: "stable ID with its own answer and no Ref",
+      home: { [file]: recorded },
+      reason: "an owner decision may be open for this ref",
+      python: "owner answer: blue",
+    },
     {
       ...local,
       name: "external plan with a thread pause",

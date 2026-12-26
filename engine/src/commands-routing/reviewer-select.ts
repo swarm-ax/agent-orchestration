@@ -40,6 +40,7 @@ function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): Ro
   const held = selectHold(call, host, env, at);
   // The cap is the one hold the port answers, and it exits 3.
   if (held.hold !== undefined) {
+    if (!host.journal.directoryUnchanged(host.plansDir)) deferNow("plan changed");
     if (host.pendingDefer === undefined) saveArchiveCache(host.pending, env.env);
     return handled(3, [...held.advisories, action(held.hold)]);
   }
@@ -47,7 +48,10 @@ function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): Ro
   const pick = rankReviewer(call, host);
   if (pick.stage > 1 && call.c6 !== undefined) {
     const c6Hold = reviewerItemC6(call.c6, host, call);
-    if (c6Hold !== undefined) return handled(1, [...held.advisories, ...c6Hold]);
+    if (c6Hold !== undefined) {
+      if (!host.journal.directoryUnchanged(host.plansDir)) deferNow("plan changed");
+      return handled(1, [...held.advisories, ...c6Hold]);
+    }
   }
   // Object presence may change without a ref moving, so a receipt cannot rely on it.
   if (at?.ancestors.readObjects() === true)

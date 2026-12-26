@@ -34,33 +34,28 @@ function planText(path: string): string | undefined {
   }
 }
 
-export const spells = (value: string): RegExp =>
-  pythonRegex(String.raw`(?<![0-9])0*${value}(?![0-9])`);
+const spells = (value: string): RegExp => pythonRegex(String.raw`(?<![0-9])0*${value}(?![0-9])`);
 
 /** Every plan of the folder with its text. */
 export function planTexts(
   folder: string,
   journal?: ReadJournal,
-): { name: string; path: string; text: string }[] {
-  const found: { name: string; path: string; text: string }[] = [];
+): { name: string; path: string; real: string; text: string }[] {
+  const found: { name: string; path: string; real: string; text: string }[] = [];
   const dir = journal?.readDir(folder);
   if (dir?.kind === "dangling") return deferNow("unreadable plans folder");
   const names = dir === undefined ? plansEntries(folder) : dir.kind === "dir" ? dir.entries : [];
   for (const name of names?.filter(planFile) ?? []) {
     const path = join(folder, name);
     const read = journal?.readFile(path);
+    if (read !== undefined && read.kind !== "file") deferNow("plan changed");
     let text: string | undefined;
     try {
-      text =
-        read === undefined
-          ? planText(path)
-          : read.kind === "file"
-            ? utf8.decode(read.bytes)
-            : undefined;
+      text = read === undefined ? planText(path) : utf8.decode(read.bytes);
     } catch {
       return deferNow("plan is not readable UTF-8");
     }
-    if (text !== undefined) found.push({ name, path, text });
+    if (text !== undefined) found.push({ name, path, real: read?.real ?? path, text });
   }
   return found;
 }
