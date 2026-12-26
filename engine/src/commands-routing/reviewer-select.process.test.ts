@@ -286,6 +286,7 @@ const planned = (head: string, base: string): Row => {
 const PREFIXES = "preferences:\n  board:\n    state_prefixes:\n      needs-owner: [decide]\n";
 export const answered: readonly Case[] = [
   ...ownerAnswers,
+  ...grantPreviews,
   { name: "a question for the owner", plan: planOf("yes: ship it?", "pending") },
   { name: "a row waiting on the owner", plan: planOf("no", "needs owner") },
   {
@@ -450,7 +451,6 @@ const python = "--ref needs Python";
 const deferred: ReadonlyArray<Case & { reason: string }> = [
   ...otherDefers(proven),
   ...ownerDefers,
-  ...grantPreviews,
   ...trackedDefers(ASSETS, planOf("no", "pending", '<!-- orch:paused {"item A": "hold"} -->')),
   { name: "a phase", args: [...ROLE, "--ref", "#7", "--phase", "plan"], reason: python },
   { name: "a current pick", args: [...ROLE, "--ref", "#7", "--current", "x:y"], reason: python },
