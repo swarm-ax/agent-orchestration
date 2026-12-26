@@ -13,10 +13,10 @@ const owner = { repo: "demo", ref: label };
 const map = { [target]: owner };
 export { target, label, owner, map };
 type Row = Record<string, unknown>;
-export function fixture(t: TestContext, extra = ""): ReturnType<typeof setup> {
-  return setup(t, extra);
+export function fixture(t: TestContext, extra = "", priorRepo?: string): ReturnType<typeof setup> {
+  return setup(t, extra, priorRepo);
 }
-function setup(t: TestContext, extra: string) {
+function setup(t: TestContext, extra: string, priorRepo?: string) {
   const dir = fs.mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "legacy-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const env = { HOME: dir, PATH: process.env.PATH };
@@ -30,6 +30,14 @@ function setup(t: TestContext, extra: string) {
       encoding: "utf8",
     }).trim();
   git("init", "-q", "-b", "main");
+  if (priorRepo !== undefined) {
+    fs.writeFileSync(
+      join(cwd, "AGENTS.md"),
+      `## Orchestration\n- Repo-name: ${priorRepo}\n- Land: squash merge\n`,
+    );
+    git("add", ".");
+    git("commit", "-qm", "prior-repo");
+  }
   fs.writeFileSync(
     join(cwd, "AGENTS.md"),
     "## Orchestration\n- Repo-name: demo\n- Land: squash merge\n" + extra,
@@ -150,5 +158,28 @@ function setup(t: TestContext, extra: string) {
     assert.equal(result.exitCode, 3, result.stdout);
     return result.stdout;
   }
-  return { row, invoke, run, held, path, receipt };
+  function invokeLocal(rows: Row[], assetsYaml: string, ref = "my-task") {
+    fs.writeFileSync(assets, assetsYaml);
+    fs.writeFileSync(path, rows.map((r) => JSON.stringify(r) + "\n").join(""));
+    const local = [
+      "--catalog",
+      catalog,
+      "--ref",
+      ref,
+      "--repo",
+      cwd,
+      "--base",
+      base,
+      "--head",
+      head,
+      "--risk",
+      "low",
+      "--assets",
+      assets,
+      "--ledger",
+      path,
+    ];
+    return landCheckCmd(local, { cwd, env, exec });
+  }
+  return { row, invoke, invokeLocal, run, held, path, receipt };
 }
