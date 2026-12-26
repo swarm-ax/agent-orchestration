@@ -1,0 +1,233 @@
+"""Plan a mechanical release and validate an explicitly pinned cut."""
+
+import json
+import os
+import re
+import shlex
+
+from .repo_checks import run_checks
+from .repo_common import Report, VERSIONS_PATH, sh
+from .repo_release_notices import release_version_at
+from .repo_replay_summary import DEFAULT_RELEASE_WAIT, queue_resume_command
+from .repo_versions import check_versions, commit_parents, git_fetch, git_output, is_ancestor, release_cut, release_plan
+
+GITHUB_REMOTE_RE = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
+PINNED_CUT_TRAILER = "Release-Pinned-Cut"
+
+
+def release_mode(cfg):
+    settings = cfg.get("release", {})
+    if not isinstance(settings, dict) or settings.get("mode", "pr") not in ("pr", "commit"):
+        raise ValueError(f"set release.mode to pr or commit in {VERSIONS_PATH}")
+    return settings.get("mode", "pr")
+
+
+class ReleaseCutError(ValueError):
+    """A cut cannot be used or would change an existing release attempt."""
+
+
+def resolve_cut(root, run, branch, origin, cut):
+    retry = f"python3 tools/repo.py release --cut $(git rev-parse origin/{shlex.quote(branch)})"
+    if re.fullmatch(r"[0-9a-fA-F]{4,64}", cut):
+        rc, resolved = run(["git", "rev-parse", "--verify", f"{cut}^{{commit}}"], root)
+        if rc == 0:
+            resolved = resolved.strip()
+            if is_ancestor(root, run, resolved, origin):
+                return resolved
+            raise ReleaseCutError(f"{resolved} is not an ancestor of origin/{branch}; action: run {retry}")
+    raise ReleaseCutError(f"cannot resolve cut {cut!r} to a commit; action: run {retry}")
+
+
+def require_matching_cut(root, state, existing, *, pinned):
+    requested = state.get("cut")
+    if not os.environ.get("CI") and existing and requested != existing and (requested or pinned):
+        resume = queue_resume_command(root, DEFAULT_RELEASE_WAIT)
+        raise ReleaseCutError(f"existing release was cut from {existing}; action: run {resume} --cut {existing}")
+
+
+def release_source(root, run, sha):
+    parents = commit_parents(root, run, sha)
+    return parents[1] if len(parents) == 2 else sha
+
+
+def landed_cut(root, run, sha):
+    return release_cut(root, run, release_source(root, run, sha))
+
+
+def pinned_release(root, run, sha):
+    return bool(git_output(root, run, "show", "-s", f"--format=%(trailers:key={PINNED_CUT_TRAILER},valueonly)", sha).strip())
+
+
+def check_landed_pin(root, run, state, sha, tag):
+    source = release_source(root, run, sha)
+    if pinned_release(root, run, source):
+        require_matching_cut(root, state, release_cut(root, run, source), pinned=True)
+    release_branch_sha(root, run, {**state, "target": "release/" + tag})
+
+
+def validate_cut_version(root, run, state, origin, committed):
+    from .repo_release import remote_release_tag
+
+    cut = state["cut"]
+    cut_version = release_version_at(root, run, cut)
+    current = release_version_at(root, run, origin)
+    tag = f"v{current}"
+    previous = remote_release_tag(root, run, tag)
+    if not previous and committed and landed_cut(root, run, committed[0]) == cut:
+        tag = f"v{cut_version}"
+        previous = remote_release_tag(root, run, tag)
+    if not previous:
+        raise ReleaseCutError(f"current release tag {tag} is missing on origin; action: run python3 tools/repo.py release")
+    if run(["git", "cat-file", "-e", f"{previous}^{{commit}}"], root)[0]:
+        git_fetch(root, run, "--quiet", "--no-tags", "origin", f"refs/tags/{tag}")
+    if cut == previous or not is_ancestor(root, run, previous, cut):
+        raise ReleaseCutError(f"cut {cut} is not strictly newer than {tag} ({previous}); "
+                              f"action: run git log {previous}..origin/{state['branch']} and retry --cut with a newer SHA")
+    return cut_version
+
+
+def release_state(root, run=sh, check_fn=run_checks, *, publish=False, cut=None):
+    """Plan the next release from a clean checkout of the remote default branch."""
+    from .repo_release import fetch_release_base, pending_release_commit, read_queue_release, release_has_queue, release_tag_steps
+
+    problems, notes = [], []
+    state = {"repo": None, "steps": [], "notes": notes, "problems": problems, "plan": None}
+    if cut is not None and os.environ.get("CI"):
+        command = f"python3 tools/repo.py release --cut {shlex.quote(cut)}"
+        state.update(problems=[f"--cut is available outside CI; action: run {command} locally"],
+                     cut_error=True)
+        return state
+    report = Report()
+    try:
+        cfg, version = check_versions(root, report)
+    except (OSError, UnicodeDecodeError) as exc:
+        problems.append(f"cannot read a version file: {exc}")
+        state["action"] = "restore read access and valid UTF-8"
+        cfg, version = None, None
+    if version is None:
+        problems.append("versions are not in sync: " + "; ".join(report.errors or ["unreadable"]))
+    rc, out = run(["git", "status", "--porcelain"], root)
+    if rc or out.strip():
+        problems.append("git status failed" if rc else "working tree is not clean")
+    try:
+        remote_head = git_output(root, run, "ls-remote", "--symref", "origin", "HEAD")
+        match = re.search(r"(?m)^ref: refs/heads/([^\s]+)\tHEAD$", remote_head)
+        if not match:
+            raise ValueError("cannot discover the default branch from origin")
+        branch = state["branch"] = match[1]
+        origin = fetch_release_base(root, run, branch)
+        head = git_output(root, run, "rev-parse", "HEAD").strip()
+        state["head"] = head
+        if cfg is not None:
+            state["mode"] = release_mode(cfg)
+        url = git_output(root, run, "remote", "get-url", "origin")
+        match = GITHUB_REMOTE_RE.search(url.strip())
+        if match:
+            state["repo"] = "%s/%s" % match.groups()
+        else:
+            problems.append("cannot derive owner/repo from the origin URL (gh needs --repo)")
+        if cut is not None:
+            origin_cfg = json.loads(git_output(root, run, "show", f"{origin}:{VERSIONS_PATH}"))
+            if release_mode(origin_cfg) == "commit":
+                raise ReleaseCutError("--cut requires release.mode=pr; action: run python3 tools/repo.py release without --cut")
+            state.update(cut=resolve_cut(root, run, branch, origin, cut), origin=origin, mode="pr")
+        active = read_queue_release(root, run, state) if cut is not None else None
+        if active:
+            require_matching_cut(root, state, active.get("cut"), pinned=active.get("pinned_cut"))
+        queued = state["queue"] = (
+            publish and state.get("mode") == "pr" and state["repo"] and release_has_queue(root, run, state)
+        )
+        if not os.environ.get("CI") and cut is None and not queued and state.get("mode") == "pr" and state["repo"]:
+            try:
+                active = read_queue_release(root, run, state)
+            except (ValueError, OSError):
+                active = None
+            if active:
+                require_matching_cut(root, state, active.get("cut"), pinned=active.get("pinned_cut"))
+        if head != origin and not ((queued or cut is not None) and is_ancestor(root, run, head, origin)):
+            problems.append(f"HEAD is not origin/{branch} (pull first)")
+        if head == origin:
+            rc, out = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], root)
+            if rc == 0 and out.strip() != branch:
+                notes.append(f"releasing from {out.strip() if out.strip() not in ('', 'HEAD') else 'detached HEAD'} at origin/{branch}")
+    except ReleaseCutError as exc:
+        return {**state, "problems": problems + [str(exc)], "cut_error": True}
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        problems.append(str(exc))
+    try:
+        checked = check_fn(root)
+        if checked.errors:
+            problems.extend(error for error in checked.errors if error.startswith("read: "))
+            problems.append("check has %d error(s); run: python3 tools/repo.py check" % len(checked.errors))
+    except (OSError, UnicodeDecodeError) as exc:
+        problems.append(f"check could not read a file: {exc}")
+        state["action"] = "restore read access and valid UTF-8"
+    if problems or (state["queue"] and cut is None):
+        return state
+
+    try:
+        committed = pending_release_commit(root, origin if cut is not None else head, run)
+        if cut is not None:
+            head = state["cut"]
+            version = validate_cut_version(root, run, state, origin, committed)
+        if committed and (landed_cut(root, run, committed[0]) == head if cut is not None else committed[1] == version):
+            state["version"] = committed[1]
+            state["tag"] = "v" + committed[1]
+            steps = release_tag_steps(root, run, state, committed[0], allow_published=True)
+            if steps:
+                if cut is None and state["mode"] == "pr" and not os.environ.get("CI"):
+                    check_landed_pin(root, run, state, committed[0], state["tag"])
+                state.update(steps=steps, candidate_commit=committed[0])
+                return state
+        plan_next_release(root, run, state, head, version)
+    except ReleaseCutError as exc:
+        return {**state, "problems": [str(exc)], "cut_error": True}
+    except (OSError, ValueError) as exc:
+        problems.append(str(exc))
+    return state
+
+
+def plan_next_release(root, run, state, head, version):
+    from .repo_release import release_tag_steps, remote_release_tag
+
+    plan = release_plan(root, head, run)
+    if not plan:
+        state["problems"].append("no pending change fragments or unpublished mechanical release")
+        state["action"] = "merge a valid changes/<branch-slug>.md fragment into the default branch"
+        return
+    previous_tag = "v" + version
+    previous_commit = remote_release_tag(root, run, previous_tag)
+    if not previous_commit:
+        state["problems"].append(f"current version v{version} has no tag on origin")
+        state["action"] = f"tag the release commit for v{version} first"
+        return
+    version = plan[0]
+    state.update(head=head, plan=plan, version=version, tag="v" + version,
+                 previous_release=(previous_tag, previous_commit))
+    state["target"] = "release/" + state["tag"] if state["mode"] == "pr" else state["branch"]
+    if state["mode"] == "pr" and not os.environ.get("CI"):
+        release_branch_sha(root, run, state)
+    tag_steps = release_tag_steps(root, run, state, None)
+    if state["mode"] == "commit":
+        state["steps"] = tag_steps
+
+
+def release_branch_sha(root, run, state, *, fetch=False):
+    from .repo_release import peeled_sha
+
+    ref = "refs/heads/" + state["target"]
+    sha = peeled_sha(git_output(root, run, "ls-remote", "--heads", "origin", ref))
+    if not sha:
+        return None
+    if fetch or run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], root)[0]:
+        git_fetch(root, run, "--quiet", "origin", ref)
+    if os.environ.get("CI"):
+        return sha
+    pinned = pinned_release(root, run, sha)
+    if state.get("cut") or pinned:
+        existing = release_cut(root, run, sha)
+        if not existing:
+            raise ReleaseCutError(f"origin/{state['target']} has no recorded cut; "
+                                  f"action: run git fetch origin {ref} and inspect FETCH_HEAD")
+        require_matching_cut(root, state, existing, pinned=pinned)
+    return sha

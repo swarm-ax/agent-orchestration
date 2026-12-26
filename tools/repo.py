@@ -383,6 +383,7 @@ def build_parser():
     f.add_argument("--harness-version", metavar="VERSION", help="report unverified when the fixture version differs")
     r = add("release", "plan or publish a release from pending fragments", "release  # dry run before authorized --publish")
     r.add_argument("--replay-summary", metavar="PATH", help="append a replay parity report to release notes")
+    r.add_argument("--cut", metavar="SHA", help="pin a PR release to a commit on the remote default branch")
     r.add_argument("--publish", action="store_true",
                    help="publish the release; on GitHub merge-queue branches also enqueue, wait and tag (default: dry run)")
     r.add_argument("--wait-seconds", type=int, default=repo_release.DEFAULT_RELEASE_WAIT, metavar="N",
@@ -506,7 +507,8 @@ def _main(argv):
         parser.error("--perf-runs must be non-negative")
     if a.wait_seconds < 0:
         parser.error("--wait-seconds must be non-negative")
-    return cmd_release(os.path.abspath(a.root), a.publish, full=a.full, perf_runs=a.perf_runs, wait_seconds=a.wait_seconds, replay_summary_path=a.replay_summary)
+    return cmd_release(os.path.abspath(a.root), a.publish, full=a.full, perf_runs=a.perf_runs,
+                       wait_seconds=a.wait_seconds, replay_summary_path=a.replay_summary, cut=a.cut)
 
 
 if __name__ == "__main__":
