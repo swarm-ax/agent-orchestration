@@ -7,7 +7,7 @@ import { Defer } from "../review/report-text.ts";
 import { runKey } from "../shared/run-id.ts";
 import * as p7a from "./entry-p7a.ts";
 import * as ld from "./entry.ts";
-import { PyOSError, PyUnicodeError, PyValueError } from "./forge/errors.ts";
+import { PyFloat, PyOSError, PyUnicodeError, PyValueError } from "./forge/entry.ts";
 import { pySplit, reviewsLockPath } from "./forge/state-files.ts";
 
 export type Row = Readonly<Record<string, unknown>>;
@@ -190,7 +190,14 @@ export function buildReceiptInputs(inp: ReceiptInputsArg): Record<string, unknow
   const mqc = parsed["Merge-queue-checks"];
   if (truthy(mqc)) out["merge_queue_checks"] = mqc;
   const fu = inp.followups;
-  if (fu) Object.assign(out, { hold_hours: fu.holdHours, followups: [...fu.followups] });
+  if (fu) {
+    const configured = preference(assets, "land_hold_hours");
+    const holdHours =
+      typeof configured === "number" && configured >= 0 && Number.isSafeInteger(fu.holdHours)
+        ? new PyFloat(fu.holdHours)
+        : fu.holdHours;
+    Object.assign(out, { hold_hours: holdHours, followups: [...fu.followups] });
+  }
   if (fu) out["landing_action"] = fu.landingAction;
   return out;
 }

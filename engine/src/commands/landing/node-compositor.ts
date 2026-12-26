@@ -177,7 +177,7 @@ export function nodeCompositorPorts(
       const inputs = [ap];
       if (state !== undefined && state !== "") inputs.push(exp(state));
       verifyInputs = nr.watchInputs(dirOf(a), inputs, o.env);
-      const [as, lr] = [rh.readAssetsFile(ap), files.realpath(lp)];
+      const [as, lr] = [rh.readAssetsFile(ap, true), files.realpath(lp)];
       const env = { ...envO, out: emit, assets: as.map };
       nf.p9a.minimalIdentityRouter(as.map, null);
       let repoDir = exp(ld.optStr(a, "repo") ?? ".");
@@ -249,6 +249,8 @@ export function nodeCompositorPorts(
       if (pol.lp.signal !== "none") rh.defer("live attestation");
       ld.checkView(pol.assets);
       const catalog = nr.loadCat(pre, existsSync);
+      const now = nr.nowOf(pol.lp.now);
+      if (ld.given(a, "available")) ld.standingEmergencyAccess(pol.assets, catalog, now);
       if (ld.given(a, "receipt") && a["operation"] === "merge" && !pol.lp.queue) {
         const advice = nf.p9a.nodeAdvicePorts(envO);
         f.advicePlan({ ...advice, assets: () => pol.assets }, a);
@@ -256,8 +258,7 @@ export function nodeCompositorPorts(
       if (a["risk"] === "high" || (pre.prepared && pol.lp.required)) {
         const { assets, item, prepared, followups } = pre;
         const linked = ld.oneCall(a) ? (prepared?.state.linked_issues ?? []) : [];
-        const policy = pol.lp,
-          now = nr.nowOf(policy.now);
+        const policy = pol.lp;
         if (followups)
           followups.plan = nr.planFollowups({
             a,

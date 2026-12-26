@@ -25,3 +25,4 @@ export * from "./target-project.ts";
 export * from "./target-reader.ts";
 export { yamlToPlain } from "./review-exceptions.ts";
 export { checkView } from "../../reviewer-selection/exposed.ts";
+export { standingEmergencyAccess } from "../../reviewer-selection/emergency-grants.ts";

@@ -6,6 +6,7 @@ import { readFileSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import { PyFloat } from "../commands/landing/forge/py-json.ts";
+import { isWholeDecimal, markDecimal } from "../core/yaml-decimals.ts";
 import { parseYaml, strip } from "../core/yaml.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { Defer, casefold, norm } from "./text.ts";
@@ -15,25 +16,13 @@ export type Catalog = YamlMap;
 /** A catalog model entry as `orch_assets` loads it (`id`, `family`, `rating`, `aliases`, ...). */
 export type CatalogModel = YamlMap;
 
-// Keep scores numeric for selection, but retain the YAML float type for receipt fingerprinting.
-const wholeDecimals = new WeakMap<object, Set<string>>();
-function markDecimal(parent: object, key: string, decimal: boolean): void {
-  let keys = wholeDecimals.get(parent);
-  if (decimal) {
-    if (keys === undefined) wholeDecimals.set(parent, (keys = new Set()));
-    keys.add(key);
-  } else keys?.delete(key);
-}
-
 export function catalogScalar(parent: object, key: string, value: unknown): unknown {
-  return typeof value === "number" && wholeDecimals.get(parent)?.has(key) === true
-    ? new PyFloat(value)
-    : value;
+  return typeof value === "number" && isWholeDecimal(parent, key) ? new PyFloat(value) : value;
 }
 
 function copyField(target: YamlMap, source: YamlMap, key: string, value: YamlValue): void {
   target.set(key, value);
-  markDecimal(target, key, wholeDecimals.get(source)?.has(key) === true);
+  markDecimal(target, key, isWholeDecimal(source, key));
 }
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });

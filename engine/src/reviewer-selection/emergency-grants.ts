@@ -7,7 +7,12 @@ import { parseTime, type Now } from "./quota.ts";
 import { Defer } from "./text.ts";
 
 const POOL_TARGET = pythonRegex(String.raw`^[A-Za-z0-9._/-]+:\*\Z`);
-const OFFSET = pythonRegex(String.raw`[+-][0-9]{2}:[0-9]{2}\Z`);
+const DATE = String.raw`[0-9]{4}-[0-9]{2}-[0-9]{2}`;
+const DATE_ONLY = pythonRegex(String.raw`^${DATE}\Z`);
+const EXPIRY = pythonRegex(
+  String.raw`^${DATE}[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,3})?)?(?:Z|[+-][0-9]{2}:[0-9]{2})\Z`,
+);
+const DIGIT = pythonRegex(String.raw`\d`);
 
 export function emergencyTarget(catalog: Catalog): {
   model: (target: string) => string | undefined;
@@ -60,15 +65,33 @@ export function emergencyAccess(active: readonly string[], catalog: Catalog): Ac
 function unexpired(entry: YamlMap, until: YamlValue | undefined, now: Now): boolean {
   if (until === "next-reset" && entry.has("bound"))
     throw new Defer("reviewer selection: a reset-bound emergency approval");
-  if (typeof until !== "string") return false;
-  if (until.endsWith("Z") || OFFSET.test(until)) {
+  if (typeof until !== "string" || until.trim() !== until) return false;
+  if (EXPIRY.test(until)) {
     const end = parseTime(until, now);
     return end !== undefined && now.ms < end;
   }
   // Compact offset forms can also name an absolute expiry in Python.
-  if (until.includes(":") || until.includes("+"))
+  if (DIGIT.test(until) && !DATE_ONLY.test(until))
     throw new Defer("reviewer selection: an unusual emergency approval expiry");
   return false;
+}
+
+function standingEntry(entry: YamlMap, now: Now): boolean {
+  const when = entry.get("when");
+  if (
+    [...entry.keys()].some((key) => !["target", "when", "until", "bound", "backstop"].includes(key))
+  )
+    return false;
+  if (entry.has("when") && !(when instanceof Map)) return false;
+  const headroom = when instanceof Map && when.size === 1 ? when.get("min_headroom") : undefined;
+  const readsQuota = typeof headroom === "number" && headroom >= 0 && headroom <= 100;
+  if (when instanceof Map && when.size > 0 && !readsQuota) return false;
+  const until = entry.get("until");
+  if ((entry.has("bound") || entry.has("backstop")) && until !== "next-reset") return false;
+  if (entry.has("until") && !unexpired(entry, until, now)) return false;
+  if (readsQuota)
+    throw new Defer("reviewer selection: emergency approval depends on quota headroom");
+  return true;
 }
 
 /** Access for offer readers that have no approval context. */
@@ -80,19 +103,7 @@ export function standingEmergencyAccess(assets: YamlMap, catalog: Catalog, now: 
     for (const entry of entries) {
       const target = entry instanceof Map ? entry.get("target") : entry;
       if (typeof target !== "string" || !valid(target)) continue;
-      if (entry instanceof Map) {
-        const when = entry.get("when");
-        if (
-          [...entry.keys()].some(
-            (key) => !["target", "when", "until", "bound", "backstop"].includes(key),
-          )
-        )
-          continue;
-        if (entry.has("when") && (!(when instanceof Map) || when.size > 0)) continue;
-        const until = entry.get("until");
-        if ((entry.has("bound") || entry.has("backstop")) && until !== "next-reset") continue;
-        if (entry.has("until") && !unexpired(entry, until, now)) continue;
-      }
+      if (entry instanceof Map && !standingEntry(entry, now)) continue;
       targets.push(target);
     }
   }
