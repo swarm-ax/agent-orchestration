@@ -309,6 +309,10 @@ const EXACT: Op[] = [
   boundTo(R, { "assets.yaml": "providers:\n  openai: {}\n" }),
   boundTo(R, { "assets.yaml": "providers: 0\n" }),
   boundTo("openai:x/gpt-6-3-astra@high", { "assets.yaml": "providers:\n  - id: OPENAI\n" }),
+  boundTo("route:x/local-only@high", {
+    "assets.yaml": "providers:\n  - id: openai\n    aliases: [route]\n",
+    "catalog.local.yaml": LOCAL,
+  }),
   boundTo("openai:x/local-only@high", {
     "assets.yaml": "providers:\n  - id: openai\n",
     "catalog.local.yaml": LOCAL,
@@ -511,7 +515,7 @@ void test("where the engine cannot read a receipt, binding or assets as Python d
       { catalog: "@cat.yaml" },
     ),
     at({ "ledger.jsonl/unread": "" }),
-    assets("providers:\n  - id: openai\n    aliases: [x]\n"),
+    assets("providers:\n  - id: openai\n    aliases: [x, X]\n"),
     at({ "ledger.jsonl": ledger(RECEIPT, BOUND) }, { catalog: "@missing.yaml" }),
   ];
   assert.equal(python(BODY, ops).length, ops.length);

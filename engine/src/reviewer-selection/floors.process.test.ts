@@ -361,13 +361,31 @@ void test("the offered models match Python", () => {
         toMap(item.assets) as YamlMap,
         (item.available as string[] | null) ?? undefined,
       ) ?? null,
-    // Provider aliases need the harness view, which this port leaves to Python.
-    (item) => JSON.stringify(item.assets).includes("aliases"),
   );
 });
 
-void test("provider aliases are left to Python", () => {
+void test("unsupported provider views defer with the reason", () => {
   const { catalog } = catalogAt("aliases", models);
-  const assets = toMap({ providers: [{ id: "lab", aliases: ["x"] }] }) as YamlMap;
-  assert.throws(() => exposedModels(catalog, assets, []), Defer);
+  for (const [input, message] of [
+    [{ harnesses: {} }, "per-harness settings"],
+    [{ providers: [{ id: "lab", aliases: { local: ["x"] } }] }, "provider aliases by harness"],
+    [{ providers: [{ id: "lab", aliases: ["bad@alias"] }] }, "an invalid provider alias"],
+    [{ providers: [{ id: "lab", aliases: ["x", "X"] }] }, "an ambiguous provider alias"],
+    [{ providers: [{ id: "lab", aliases: ["X"] }, { id: "x" }] }, "an ambiguous provider alias"],
+    [
+      {
+        providers: [
+          { id: "lab", aliases: ["X"] },
+          { id: "second", aliases: ["x"] },
+        ],
+      },
+      "an ambiguous provider alias",
+    ],
+    [{ providers: [{ id: "lab" }, { id: "LAB" }] }, "reviewer selection: duplicate provider ID"],
+  ] as const) {
+    assert.throws(
+      () => exposedModels(catalog, toMap(input) as YamlMap, []),
+      (e) => e instanceof Defer && e.message === message,
+    );
+  }
 });

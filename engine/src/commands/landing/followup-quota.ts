@@ -71,8 +71,9 @@ export function scanFollowupQuota(
   const emergencyAccess = m.standingEmergencyAccess(assets, catalog, now);
   const offers: readonly { pair: string; group?: YamlMap }[] =
     available?.map((pair) => ({ pair })) ?? readiness.assetOffers(assets, catalog, false);
-  const rows = pools(assets);
-  const canonical = (id: string) => readiness.resolvePoolIdForHarness(assets, id);
+  const view = m.checkedView(assets);
+  const rows = pools(view.assets);
+  const canonical = view.poolId;
   const exposed = available === undefined ? undefined : new Array<YamlMap>();
   const candidates = offers.flatMap((offer) => {
     const [provider, mid] = readiness.offerParts(offer.pair);

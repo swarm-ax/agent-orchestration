@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { families, usableModels } from "../reviewer-selection/entry.ts";
 import { rankReviewer, type Pick } from "./reviewer-rank.ts";
-import { requireDefaults } from "./reviewer-view.ts";
 import { loadSelectHost } from "./select-host.ts";
 import { guarded, handled } from "./types.ts";
 
@@ -299,15 +299,34 @@ for (const [spec, reason] of left)
     });
   });
 
-// `loadSelectHost` refuses these first today; the ranking must not read past them if it widens.
-void test("a preference the ranking does not read is left to Python", () => {
-  for (const name of ["quota", "select", "selection", "below_tier"]) {
-    const given = new Map([["preferences", new Map([[name, "set"]])]]);
-    const call = { complexity: "standard", risk: "low" };
-    const run = guarded(() => {
-      requireDefaults(given, new Map(), call);
-      return handled(0, []);
+for (const target of ["route", "codex"])
+  for (const provider of ["route", "codex"])
+    void test(`select rejects same-family fallback with ${target}:* and ${provider} offer`, () => {
+      const spec = {
+        name: "emergency cross-family reviewer",
+        offers: [OPUS, provider + ":gpt-6-3-astra"],
+        implementer: "claude-opus-5-5",
+        risk: "high",
+        pools: pool("codex", "aliases: [route]").concat(pool("claude")),
+        preferences: [`approved_emergency: ["${target}:*"]`],
+      };
+      within(spec, (home, rank) => {
+        const got = rank();
+        assert.ok(typeof got !== "string", JSON.stringify(got));
+        const want = python(spec, home);
+        assert.equal(want.status, 0, want.lines.join("\n"));
+        assert.equal(got.rung, want.receipt?.["rung"]);
+        assert.ok(got.rung.includes(":gpt-6-3-astra@"));
+        const {
+          catalog,
+          assets: given,
+          now,
+        } = loadSelectHost({
+          cwd: home,
+          assetsPath: join(home, "assets.yaml"),
+          repoRoot: "",
+          env: {},
+        });
+        assert.ok(families(usableModels(catalog, given, spec.offers, now)).has("openai"));
+      });
     });
-    assert.deepEqual(run, { kind: "defer", reason: `a ${name} preference` });
-  }
-});

@@ -6,9 +6,9 @@ import { preference, type YamlMap } from "../core/entry.ts";
 import { truthy, type Catalog, type CatalogModel } from "./catalog.ts";
 import { hasEffort, instanceBlocked } from "./efforts.ts";
 import { standingEmergencyAccess } from "./emergency-grants.ts";
-import { checkView, pools, providerConfig } from "./exposed.ts";
 import { tierFloors } from "./floors.ts";
 import { modelGroup, modelPolicy, avoidMatch } from "./policy.ts";
+import { checkedView } from "./provider-view.ts";
 import { modelLock, providerState, scopeState, type Now } from "./quota.ts";
 import { resolver, type Resolve } from "./resolve.ts";
 import { Defer } from "./text.ts";
@@ -38,7 +38,7 @@ function eligible(
   const colon = pair.indexOf(":");
   const provider = colon < 0 ? pair : pair.slice(0, colon);
   const mid = colon < 0 ? "" : pair.slice(colon + 1);
-  const { pool, status } = providerState(context.assets, provider, context.now);
+  const { pool, status } = providerState(context.assets, context.canonical(provider), context.now);
   const model = offerModel(context.resolve, mid, pool);
   const policy = modelPolicy(pool, mid, model, undefined, context.avoid);
   if (truthy(pool.get("pay_per_use")) || policy === "avoid" || status === "exhausted")
@@ -75,22 +75,18 @@ function candidateModels(
 /** `_usable_review_models(catalog, assets, available, now, floor=)`; undefined without offers. */
 export function usableModels(
   catalog: Catalog,
-  assets: YamlMap,
+  input: YamlMap,
   available: readonly string[] | undefined,
   now: Now,
   floor = 0,
   // A caller that stripped provider aliases must retain their lookup for wildcard grants.
   poolId?: Context["canonical"],
 ): readonly CatalogModel[] | undefined {
-  checkView(assets);
+  const { assets, poolId: canonical } = checkedView(input);
   if (available === undefined) return undefined;
   // Python compares the T3 floor with the clock of an over-pace pool, which fails for a non-number.
   if (typeof tierFloors(assets).get("T3") !== "number")
     throw new Defer("reviewer selection: the T3 tier floor is not a number");
-  const canonical = (id: string) => {
-    const found = providerConfig(pools(assets), id)?.get("id");
-    return typeof found === "string" ? found : id;
-  };
   const resolve = resolver(catalog);
   const context: Context = {
     catalog,

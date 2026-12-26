@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { PyFloat } from "../commands/landing/forge/py-json.ts";
-import { scores, spendsSpare, viewed } from "./reviewer-view.ts";
+import { requireDefaults, scores, spendsSpare, viewed } from "./reviewer-view.ts";
 import { guarded, handled } from "./types.ts";
 
 void test("a score keeps the int or float Python writes, once per rung", () => {
@@ -58,4 +58,17 @@ void test("an alias two pools claim is Python's to route", () => {
     return handled(0, []);
   });
   assert.deepEqual(run, { kind: "defer", reason: "an ambiguous provider alias" });
+});
+
+// `loadSelectHost` refuses these first today; the ranking must not read past them if it widens.
+void test("a preference the ranking does not read is left to Python", () => {
+  for (const name of ["quota", "select", "selection", "below_tier"]) {
+    const given = new Map([["preferences", new Map([[name, "set"]])]]);
+    const call = { complexity: "standard", risk: "low" };
+    const run = guarded(() => {
+      requireDefaults(given, new Map(), call);
+      return handled(0, []);
+    });
+    assert.deepEqual(run, { kind: "defer", reason: `a ${name} preference` });
+  }
 });

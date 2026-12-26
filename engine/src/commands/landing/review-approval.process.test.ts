@@ -29,13 +29,14 @@ const CATALOG_YAML = [
   "  - { id: alpha-one, family: alpha, provider: prov-a, rating: 60, scores: { high: 60 } }",
   "  - { id: alpha-two, family: alpha, provider: prov-a, rating: 55, scores: { high: 55 } }",
   "  - { id: beta-one, family: beta, provider: prov-b, rating: 62, scores: { high: 62 } }",
+  "  - { id: beta-extra, family: beta, provider: prov-b, cost: emergency, rating: 62, scores: { high: 62 } }",
   "  - { id: orphan-one, provider: prov-c, rating: 50, scores: { high: 50 } }",
 ].join("\n");
 
 const ORACLE = String.raw`
 import argparse, contextlib, datetime, io, json, sys
 sys.path.insert(0, "skills/agent-orchestration/scripts")
-import orch
+import orch, orch_harness
 core = orch._review_outcome.args[0]
 lc = orch._sibling_module("orch_landing_check")
 NOW = datetime.datetime(2026, 12, 24, 12, 0, tzinfo=datetime.timezone.utc)
@@ -64,7 +65,7 @@ def op_receipt(c):
     ready, out = [rows[i] for i in c["ready_idx"]], []
     try:
         res = lc._landing_receipt(
-            core, a, c["repo"], c["ref"], c["ledger"], c["aliases"], cat, c["assets"],
+            core, a, c["repo"], c["ref"], c["ledger"], c["aliases"], cat, orch_harness.effective_assets(c["assets"], None),
             c["options"], rows, ready, c["head"], c["required"], c["signal"],
             c["available"], approvals=c["approvals"], legacy_item=c.get("legacy_item"),
             legacy=c["legacy"], chain=c.get("chain"), explicit_cross_family=c["explicit"],
@@ -306,8 +307,33 @@ void test("B7a P7a differential parity: _landing_receipt and _landing_review_app
       head: HEAD,
       approval: "https://example.test/w1",
     };
+    const spellings = ["route", "prov-b"];
+    const emergency = spellings.flatMap((target) =>
+      spellings.map((provider) => ({
+        ...baseRec,
+        assets: {
+          providers: [{ id: "prov-a" }, { id: "prov-b", aliases: ["route"] }],
+          preferences: { approved_emergency: [target + ":*"] },
+        },
+        available: ["prov-a:alpha-one", provider + ":beta-extra"],
+        rows: [revSame],
+        explicit: true,
+      })),
+    );
     const recCases = [
+      ...emergency,
       baseRec,
+      ...["prov-b", "host.one/route"].map((provider) => ({
+        ...baseRec,
+        assets: {
+          providers: [
+            { id: "prov-a" },
+            { id: "prov-b", aliases: ["host.one/route"], status: "exhausted" },
+          ],
+        },
+        available: ["prov-a:alpha-one", provider + ":beta-one"],
+        rows: [revSame],
+      })),
       { ...baseRec, available: ["prov-a:alpha-one", "prov-b:beta-one"] },
       { ...baseRec, assets: singleAssets, available: ["prov-a:alpha-one"], rows: [revSame] },
       { ...baseRec, ...empty, available: ["prov-a:alpha-one"], approvals: [w1] },
@@ -440,6 +466,8 @@ void test("B7a P7a differential parity: _landing_receipt and _landing_review_app
           if (err instanceof PyValueError) got = ["ValueError", err.message, out];
           else throw err;
         }
+        if (idx <= emergency.length)
+          assert.ok(Array.isArray(py) && py[0] === "ValueError", JSON.stringify(py));
         assert.deepEqual(got, py, `rec case ${idx}`);
       } else {
         const out: string[] = [];

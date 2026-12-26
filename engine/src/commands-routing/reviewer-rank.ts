@@ -77,6 +77,7 @@ type Ranking = {
   previewGrants?: PreviewGrant[] | undefined;
   grants: ReturnType<typeof requireDefaults>;
   shared: View["shared"];
+  poolId: View["poolId"];
 };
 
 /** The reason a skip note stands for, when Python counts the pool as excluded for it. */
@@ -182,12 +183,7 @@ function eligible(ranking: Ranking, scan: Scanned, pair: string): Eligible | und
   const skippedGrants = grantNotes(ranking, found, offer === undefined);
   if (offer === undefined) return;
   for (const one of skippedGrants) scan.granted.add(one);
-  const pooled = (spelled: string): string => {
-    const routedPool = ranking.shared(`${spelled}:`).slice(0, -1);
-    const id = models.providerState(context.assets, routedPool, context.now).pool.get("id");
-    return typeof id === "string" ? id : routedPool;
-  };
-  const granting = found === undefined ? undefined : grants.access(found, account, pooled);
+  const granting = found === undefined ? undefined : grants.access(found, account, ranking.poolId);
   const skipped = catalogSkip(found, false, granting?.allowed);
   if (found === undefined || granting === undefined || skipped !== undefined)
     return note(skipped ?? "");
@@ -295,6 +291,7 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
     previewGrants: implementing && call.risk === "high" ? previewGrants : undefined,
     grants,
     shared,
+    poolId,
   };
   for (const pair of call.available) consider(ranking, scan, pair);
   if (scan.granted.size > 10) deferNow("a capped note list");
@@ -324,8 +321,12 @@ export function implementerOffers(
 }
 
 function rank(call: RankCall, host: SelectHost): Pick {
-  const { catalog, now } = host;
-  const { author, shared, assets, rt, hasCooldown, scan, meet } = scanItemOffers(call, host, false);
+  const { catalog } = host;
+  const { author, shared, poolId, assets, rt, hasCooldown, scan, meet } = scanItemOffers(
+    call,
+    host,
+    false,
+  );
   if (author === undefined) return deferNow("unknown implementer");
   supersede(catalog, meet);
   const sorted = [...meet].sort((a, b) => before(a.key, b.key));
@@ -347,12 +348,10 @@ function rank(call: RankCall, host: SelectHost): Pick {
     const mask = new Map<string, number>();
     for (const reason of REASONS) mask.set(reason, scan.excluded.get(reason)?.size ?? 0);
     const fresh = stage === 1 ? "" : "; use a fresh review context";
-    const account = shared(row.pair).slice(0, shared(row.pair).indexOf(":"));
-    const id = models.providerState(assets, account, now).pool.get("id");
     return {
       stage,
       pair: row.pair,
-      poolId: typeof id === "string" ? id : account,
+      poolId: poolId(row.provider),
       catalogId: row.id,
       effort: row.effort,
       rung: rungOf(row),
