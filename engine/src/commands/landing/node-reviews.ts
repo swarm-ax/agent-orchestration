@@ -5,6 +5,8 @@ import {
   defer,
   unrelatedPick,
   unrelatedNumericPr,
+  namesSubject,
+  githubLabel,
   badRef,
   prNum,
   isPlainRef,
@@ -209,10 +211,12 @@ export function entryCheck(
       const alt = r.ref !== p.ref && r.ref !== p.legacyItem?.ref;
       const repo = ld.aliasRepo(r.repo, p.aliases);
       const other = r.ref === p.legacyItem?.ref && repo !== null && !p.names.has(repo);
-      // A mixed-case --ref can name the normalized target itself. Do not treat
-      // a review under that spelling as unrelated history during legacy advice.
-      if (alt && r.event === "review-round" && typeof r.ref === "string" && r.ref === a["ref"])
-        defer("complex ref");
+      if (alt && r.event === "review-round") {
+        // A cap key alone also matches local legacy labels ending in the same number.
+        const cap = githubLabel(r.ref) && rev.capRefKey(r.ref) === rev.capRefKey(p.ref);
+        const same = sameRef(r, p, num, prNum(r.ref), cap);
+        if (same || namesSubject(r, p.ref)) defer("complex ref");
+      }
       if (alt && AUTH_EV.has(r.event)) return;
       if (r.event === "review-round" && (alt || other || r.base !== base || r.head !== head))
         return;

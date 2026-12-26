@@ -32,6 +32,39 @@ const GH_REPO_PATH = pythonRegex(String.raw`^[a-z0-9-]+/[a-z0-9_.-]+\Z`);
 const PARENTS = ["amendment_of", "amends", "parent_digest", "parent_row_id", "parent_conflict"];
 const PR_ROUTES = ["pull", "pulls", "pull-requests", "merge_requests"];
 
+export const githubLabel = (ref: unknown): boolean =>
+  typeof ref === "string" && ref.toLowerCase().includes("github.com");
+
+// Either witness can name the subject even if the other one is absent or inconsistent.
+export function namesSubject(r: Row, ref: string): boolean {
+  const match = TARGET.exec(ref);
+  const path = match?.[1]?.toLowerCase();
+  const number = match?.[2];
+  if (path === undefined || number === undefined) return false;
+  const id = r.ref_identity;
+  if (
+    typeof id === "object" &&
+    id !== null &&
+    "repo_path" in id &&
+    "item_id" in id &&
+    typeof id.repo_path === "string" &&
+    id.repo_path.toLowerCase() === path &&
+    id.item_id === number
+  )
+    return true;
+  if (typeof r.ref !== "string") return false;
+  const label = r.ref.toLowerCase();
+  const canonical = ref.toLowerCase();
+  if (label === canonical || label === cleanRef(canonical)) return true;
+  const flat = cleanRef(path);
+  return PR_ROUTES.some((route) => webLabel(label, flat, route, number));
+}
+
+function webLabel(label: string, flat: string | null, route: string, item: string): boolean {
+  const suffix = ":-github.com-" + flat + "-" + route + "-" + item;
+  return label === "https" + suffix || label === "http" + suffix;
+}
+
 function shortRef(ref: unknown): ref is string {
   return (
     typeof ref === "string" &&
@@ -71,8 +104,7 @@ function provedLabel(ref: string, proof: unknown, path: string, item: string): b
   }
   const flatPath = cleanRef(path);
   if (!routed || ROUTE.test("-" + flatPath + "-")) return false;
-  const suffix = ":-github.com-" + flatPath + "-" + route + "-" + item;
-  return label === "https" + suffix || label === "http" + suffix;
+  return webLabel(label, flatPath, route, item);
 }
 
 // A different PR number is conclusive only when neither side is a cut prefix,
@@ -100,6 +132,7 @@ function distinctIdentity(
   if (
     !prIdentity(id) ||
     Object.keys(id).length !== 6 ||
+    typeof id.version !== "number" ||
     id.version !== 1 ||
     id.authority !== "github.com" ||
     id.repo_path !== path

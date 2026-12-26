@@ -189,7 +189,8 @@ void test("numeric PR preflight agrees with Python land-check", async (t) => {
       if (native) assert.equal(expected.exitCode, 0, expected.stdout);
       if (review.ref !== subject.toLowerCase()) {
         assert.equal(expected.exitCode, review.result === "clean" ? 0 : 3, expected.stdout);
-        if (review.result === "findings") assert.match(expected.stdout, /finding/i);
+        if (review.result === "findings")
+          assert.ok(expected.stdout.toLowerCase().includes("finding"), expected.stdout);
       }
       assert.ok([0, 3].includes(expected.exitCode), expected.stderr + expected.stdout);
       const decision = () => (JSON.parse(readFileSync(receipt, "utf8")) as Row).decision;
