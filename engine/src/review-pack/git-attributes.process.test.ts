@@ -68,6 +68,8 @@ function fixture(t: TestContext) {
     writeFileSync(join(cwd, path), contents);
   };
   git("init", "-q");
+  git("config", "maintenance.auto", "false");
+  git("config", "gc.auto", "0");
   write("src/app.ts", "export const a = 1;\n");
   write("src/icon.svg", "<svg>\n</svg>\n");
   write("src/blob.bin", Uint8Array.of(0, 1, 10));
