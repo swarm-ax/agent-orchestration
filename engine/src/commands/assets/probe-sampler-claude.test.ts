@@ -410,7 +410,8 @@ void test("the quota sink accepts Z and rejects clocks without a supported UTC s
     assert.deepEqual(readdirSync(env.HOME), []);
   }
   appendQuotaSamples(path, [reading], "2026-12-25T00:15:00Z", 15, env);
-  assert.equal(JSON.parse(readFileSync(path, "utf8")).ts, "2026-12-25T00:15:00+00:00");
+  const row = JSON.parse(readFileSync(path, "utf8")) as { ts: string };
+  assert.equal(row.ts, "2026-12-25T00:15:00+00:00");
 });
 
 void test("Claude defers without caching a 429 when curl cannot emit response headers", async (t) => {

@@ -43,15 +43,14 @@ function decodeJson(bytes: Buffer): unknown {
 }
 
 function readRecord(path: string): s.ProbeConfig {
+  let fd: number | undefined;
   try {
-    const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
-    try {
-      return fs.fstatSync(fd).isFile() ? dict(decodeJson(fs.readFileSync(fd))) : {};
-    } finally {
-      fs.closeSync(fd);
-    }
+    fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    return fs.fstatSync(fd).isFile() ? dict(decodeJson(fs.readFileSync(fd))) : {};
   } catch {
     return {};
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
@@ -104,7 +103,10 @@ function requestWithCurl(env: s.Env, headers: Record<string, string>): Reply {
   if (!(status >= 200 && status <= 599) || (status >= 300 && status < 400))
     return deferNow("Claude usage response needs Python transport");
   if (status < 300) return { status, body: decodeJson(result.stdout.subarray(0, end)) };
-  const retry = dict(decodeJson(result.stdout.subarray(end + 5)))["retry-after"];
+  if (status !== 429) return { status };
+  const headersOut = decodeJson(result.stdout.subarray(end + 5));
+  if (!s.isRecord(headersOut)) deferNow("Claude usage headers need Python transport");
+  const retry = headersOut["retry-after"];
   return { status, retryAfter: s.isList(retry) ? s.textOr(retry[0]) : "" };
 }
 
@@ -123,9 +125,8 @@ function retrySeconds(value: string | undefined, now: s.ProbeNow): number {
   const text = strip(value ?? "");
   if (DIGITS.test(text)) return Math.min(Number(text), 86_400);
   const at = text.includes(":") ? Date.parse(HTTP_ZONE.test(text) ? text : `${text} GMT`) : NaN;
-  return Number.isNaN(s.utcEpoch(at))
-    ? 600
-    : Math.min(Math.max(0, Math.trunc((at - now.ms) / 1000)), 86_400);
+  if (Number.isNaN(s.utcEpoch(at))) return 600;
+  return Math.min(Math.max(0, Math.trunc((at - now.ms) / 1000)), 86_400);
 }
 
 function standardWindow(value: unknown, window: string, now: s.ProbeNow): Window | undefined {
@@ -157,10 +158,10 @@ function fixed(value: number, places: number): string {
   // At a binary tie Python rounds to the even last digit.
   const abs = Math.abs(value);
   const half = 2 ** (-places - 1);
-  const tie = abs % (2 * half) === half && Math.floor(abs * 10 ** places) % 2 === 0;
   if (abs >= 1e21) deferNow("Claude spend amount needs Python");
-  const out = (tie ? abs - half : abs).toFixed(places);
-  return value < 0 || Object.is(value, -0) ? `-${out}` : out;
+  const out = abs.toFixed(places);
+  const even = abs % (4 * half) === half ? out.slice(0, -1) + String(Number(out.at(-1)) - 1) : out;
+  return value < 0 || Object.is(value, -0) ? `-${even}` : even;
 }
 
 const precision = (v: unknown): v is number => finite(v) && Number.isInteger(v) && v >= 0 && v <= 6;
@@ -177,10 +178,13 @@ function amount(extra: s.ProbeConfig, value: unknown, key: string): string | und
 
 function spendNote(extra: s.ProbeConfig, spend: s.ProbeConfig): string | undefined {
   const amounts: string[] = [];
-  const used = amount(extra, spend.used, "used_credits");
-  const limit = amount(extra, spend.limit, "monthly_limit");
-  if (used !== undefined) amounts.push(`used ${used}`);
-  if (limit !== undefined) amounts.push(`limit ${limit}`);
+  for (const [label, key] of [
+    ["used", "used_credits"],
+    ["limit", "monthly_limit"],
+  ] as const) {
+    const value = amount(extra, spend[label], key);
+    if (value !== undefined) amounts.push(`${label} ${value}`);
+  }
   if (!amounts.length) return undefined;
   const currency = s.truthy(extra.currency) ? extra.currency : spend.currency;
   return `${s.textOr(currency, "currency unspecified")}: ${amounts.join(", ")}`;
@@ -219,10 +223,8 @@ function bodyResult(body: unknown, now: s.ProbeNow): s.ProbeSampleOutcome {
     : limit.sort((a, b) => Number(b.used_percent) - Number(a.used_percent))[0];
   if (!summary) return s.unverified("no active usage windows returned");
   const status_note = enabled ? spendNote(extra, spend) : undefined;
-  const result: Record<string, unknown> = Object.assign({}, summary, {
-    windows,
-    spend_observed: enabled,
-  });
+  const fields = { windows, spend_observed: enabled };
+  const result: Record<string, unknown> = Object.assign({}, summary, fields);
   if (status_note !== undefined) result.status_note = status_note;
   return { ok: true, result };
 }
@@ -238,10 +240,8 @@ function stale(
     finite(used_percent) && ["monthly", "daily", "weekly"].includes(String(window))
       ? floatRepr(used_percent)
       : s.pyText(used_percent);
-  return {
-    ok: false,
-    error: `unverified (${reason}); last known ${pct}% of ${s.pyText(window)} at ${clock(fetched * 1000)}`,
-  };
+  const last = `${pct}% of ${s.pyText(window)} at ${clock(fetched * 1000)}`;
+  return { ok: false, error: `unverified (${reason}); last known ${last}` };
 }
 
 export function probeClaude(
@@ -273,9 +273,8 @@ export function probeClaude(
 
 function activeCache(raw: unknown, now: s.ProbeNow): boolean {
   const windows = s.isList(raw) ? raw.filter(s.isRecord) : [];
-  return (
-    windows.length > 0 && windows.every((w) => (resetTime(w.resets_at, now) ?? Infinity) > now.ms)
-  );
+  const active = (w: s.ProbeConfig) => (resetTime(w.resets_at, now) ?? Infinity) > now.ms;
+  return windows.length > 0 && windows.every(active);
 }
 
 function cachedUsage(
