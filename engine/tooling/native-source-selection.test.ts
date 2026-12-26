@@ -190,6 +190,7 @@ void test("decideNativeSelection covers every HOST_TEST_EXACT entry and HOST_TES
     "engine/src/cli.ts",
     "engine/src/cli-routes.ts",
     "engine/tooling/run-tests.ts",
+    "engine/tooling/test-timing/process-weights.json",
     "skills/agent-orchestration/SKILL.md",
     "skills/agent-orchestration/catalog.yaml",
   ];

@@ -47,6 +47,7 @@ export const HOST_TEST_EXACT = new Set([
   "engine/src/cli.ts",
   "engine/src/cli-routes.ts",
   RUN_TESTS_PATH,
+  "engine/tooling/test-timing/process-weights.json",
   "skills/agent-orchestration/SKILL.md",
   "skills/agent-orchestration/catalog.yaml",
 ]);
