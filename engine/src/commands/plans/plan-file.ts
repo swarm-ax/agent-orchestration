@@ -168,8 +168,18 @@ export function scanPlan(path: string): Plan {
 
 /** Owner decisions depend on word boundaries in states and refs. Node can classify
  * letters and numbers as words before the Python host knows those code points. */
-export function scanPlanText(text: string): Pick<Plan, "lines" | "plain" | "span"> {
+export function requireDecisionText(text: string): void {
   opaqueText(Buffer.from(text.replace(SYMBOL, "~"), "utf8"), "plan");
+}
+
+// Letters and numbers cannot delimit Markdown rows, headings or fences. A literal
+// lookup checks the header and matching cells separately before interpreting words.
+const ALNUM = pythonRegex(String.raw`[\p{L}\p{N}]`, "gu");
+export function scanPlanText(
+  text: string,
+  literal = false,
+): Pick<Plan, "lines" | "plain" | "span"> {
+  requireDecisionText(literal ? text.replace(ALNUM, "_") : text);
   return planOf(text);
 }
 

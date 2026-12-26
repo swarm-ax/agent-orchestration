@@ -3,9 +3,9 @@
 import { planTexts } from "../commands-dispatch/pause-check.ts";
 import { cellOf, extraColumns } from "../commands/plans/item-meta.ts";
 import { decisionKeys, forgeRepo, planRepo } from "../commands/plans/plan-fields.ts";
-import { scanPlanText, type Plan } from "../commands/plans/plan-file.ts";
+import { requireDecisionText, scanPlanText, type Plan } from "../commands/plans/plan-file.ts";
 import { validPrefixes } from "../commands/plans/state-prefixes.ts";
-import { isClosed, itemsLayout, OWNER, stateKind } from "../commands/plans/table.ts";
+import { isClosed, itemsLayout, OWNER, type Row, stateKind } from "../commands/plans/table.ts";
 import { preference } from "../core/assets.ts";
 import { defaultStatePrefixes, fold, type StatePrefixes } from "../plan-catalog/states.ts";
 import type { SelectHost } from "./select-host.ts";
@@ -25,11 +25,26 @@ function optionsOf({ assets }: Host): Options {
   return { repo, batch: batch === undefined ? 100 : undefined, folded: fold(prefixes) };
 }
 
-function entries(text: string, options: Options): Entry[] {
-  const plan = scanPlanText(text);
+// A non-forge key is the entire stripped Ref, with no secondary keys.
+// Only pipes and backslashes can be escaped in a cell.
+function mayContain(text: string, literal: string): boolean {
+  return literal.includes("|") || literal.includes("\\") || text.includes(literal);
+}
+
+function asksOwner(row: Row, options: Options): boolean {
+  return (
+    OWNER.exec(row.owner)?.[2] !== undefined ||
+    stateKind(row.state, options.folded) === "needs-owner"
+  );
+}
+
+function entries(text: string, options: Options, literal: string | undefined): Entry[] {
+  if (literal !== undefined && !mayContain(text, literal)) return [];
+  const plan = scanPlanText(text, literal !== undefined);
   const layout = itemsLayout(plan);
   if (!layout) return [];
-  const repo = planRepo(plan, options.repo);
+  if (literal !== undefined) requireDecisionText(layout.head.join("|"));
+  const repo = literal === undefined ? planRepo(plan, options.repo) : undefined;
   const extra = extraColumns(layout);
   const closed = isClosed(plan);
   const ids = new Map<string, number>();
@@ -37,14 +52,16 @@ function entries(text: string, options: Options): Entry[] {
   const result: Entry[] = [];
   for (const row of layout.rows) {
     if (!row.wide || (layout.columns.has("id") && ids.get(row.id) !== 1)) continue;
-    const asks =
-      !closed &&
-      (OWNER.exec(row.owner)?.[2] !== undefined ||
-        stateKind(row.state, options.folded) === "needs-owner");
+    const ref = cellOf(row, layout.columns, "ref");
+    if (literal !== undefined) {
+      if (ref !== literal) continue;
+      requireDecisionText(row.owner + "|" + row.state);
+    }
+    const asks = !closed && asksOwner(row, options);
     const decisions = cellOf(row, extra, "decisions");
     const history = decisions !== "" && decisions !== "[]";
     if (!asks && !history) continue;
-    const keys = decisionKeys(cellOf(row, layout.columns, "ref"), repo, options.batch);
+    const keys = decisionKeys(ref, repo, options.batch);
     if (keys.size === 0) continue;
     // Without explicit IDs Python may assign the same legacy key twice.
     if (!layout.columns.has("id")) deferNow("a plan that names this ref needs Python");
@@ -72,11 +89,7 @@ export function requireNoOwnerDecision(host: Host, ref: string, selected?: Plan)
   const options = optionsOf(host);
   if (selected !== undefined) {
     const row = itemsLayout(selected)?.rows.find((item) => item.id === ref);
-    if (
-      row === undefined ||
-      OWNER.exec(row.owner)?.[2] !== undefined ||
-      stateKind(row.state, options.folded) === "needs-owner"
-    )
+    if (row === undefined || asksOwner(row, options))
       deferNow("an owner decision may be open for this ref");
     return;
   }
@@ -85,7 +98,9 @@ export function requireNoOwnerDecision(host: Host, ref: string, selected?: Plan)
   try {
     wanted = decisionKeys(ref, options.repo, options.batch);
     if (wanted.size === 0) return;
-    rows = texts.flatMap((text) => entries(text, options));
+    const [first] = wanted;
+    const literal = first?.startsWith("text:") === true ? first.slice(5) : undefined;
+    rows = texts.flatMap((text) => entries(text, options, literal));
   } catch {
     return deferNow("a plan that names this ref needs Python");
   }
