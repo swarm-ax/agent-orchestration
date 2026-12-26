@@ -47,7 +47,7 @@ class ReviewReportContract(ReceiptFixture, unittest.TestCase):
     def test_reviewer_select_and_brief_emit_the_same_contract(self):
         contract = [
             "REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.",
-            "VERDICT: " + "|".join(policy.REVIEW_RESULTS),
+            "VERDICT: " + "|".join(policy.REVIEW_RESULTS) + " (use findings + regression-vs-base on round 1 or vs base; regression only after a prior fix)",
             "FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for "
             + " or ".join(policy.REVIEW_NONBLOCKING_CLASSES)
             + "); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)",
