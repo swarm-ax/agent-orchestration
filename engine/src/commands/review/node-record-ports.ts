@@ -21,10 +21,12 @@ let dryRecord = false;
 function memoizeCheckout(ports: RecordPorts): RecordPorts {
   const ids = new Map<string, ReturnType<RecordPorts["checkoutIdentity"]>>();
   const patches = new Map<string, ReturnType<RecordPorts["cap"]["patch"]["patchId"]>>();
+  let refs: string[] | undefined;
   let head: { v: ReturnType<RecordPorts["turn"]["checkoutHead"]> } | undefined;
   let policy: { v: ReturnType<RecordPorts["cap"]["roundPolicy"]> } | undefined;
   return {
     ...ports,
+    refRows: (names) => (refs ??= [...ports.refRows(names)]),
     checkoutIdentity: (rev) => {
       const k = typeof rev === "string" ? rev : "\0";
       const hit = ids.get(k);
@@ -86,6 +88,7 @@ export function runNodeRecord(inp: RecordInput, ports: RecordPorts): RecordedTur
   try {
     return recordReview(inp, cached);
   } catch (error) {
+    if (error instanceof h.Changed) throw error;
     const why = error instanceof h.Defer ? error.message : h.deferralReason(error);
     if (why !== undefined) {
       return {
@@ -99,6 +102,7 @@ export function runNodeRecord(inp: RecordInput, ports: RecordPorts): RecordedTur
 export function nodeRecordPorts(
   inp: RecordInput,
   o: {
+    admission?: h.Admission;
     a: h.Row;
     repoDir: string;
     repo: string;
@@ -157,7 +161,7 @@ export function nodeRecordPorts(
   return {
     realpath: (f) => files.realpath(f),
     makedirs: (d) => mkdirSync(d, { recursive: true }),
-    refresh: () => undefined,
+    refresh: o.admission?.verify ?? (() => undefined),
     checkoutIdentity: (rev) => {
       const ids = checkoutIdentity(
         dir,
@@ -184,8 +188,8 @@ export function nodeRecordPorts(
     cap: nodeCapHooks(a, dir, repo, inp, env, retry),
     tail,
     redesignRounds: () => h.defer("redesign rounds are handled in P5"),
-    decorate: (row) => io.decorateLocal(row, a.ref),
-    admit: () => undefined,
+    decorate: (row) => io.decorateLocal(row, a.ref, o.admission?.identity),
+    admit: o.admission?.verify ?? (() => undefined),
     write: io.reviewWriter(inp.path, assets, { env, skillVersion: h.installedVersion() }),
   };
 }

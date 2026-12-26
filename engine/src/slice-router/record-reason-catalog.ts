@@ -399,5 +399,8 @@ export const STATIC_REASON_JSON = String.raw`[
   "value too long to match", "verb hint needs argparse", "version acknowledgement needs Python", "wait-checks deadline",
   "wall clock stamp", "week date needs Python", "well-formed expected records a gate", "window", "window size", "worker", "worker run",
   "worker run conflicts with bound receipt", "working directory form", "worktree preferences need Python", "worktree summary present",
-  "worktree summary timestamp needs Python", "worktree summary uid check needs Python", "write_receipt", "year out of range"
+  "worktree summary timestamp needs Python", "worktree summary uid check needs Python", "write_receipt", "year out of range", "archive changed", "invalid assets", "local ref collision", "malformed review ledger",
+  "missing review ledger directory", "mixed review ref spellings", "non-ASCII review ref", "noncanonical review ref",
+  "repo_transfers needs Python", "review inputs changed", "unmatched review ref", "unported review history", "unreadable assets",
+  "unsupported review inputs", "unsupported review ref", "unverified review history"
 ]`;
