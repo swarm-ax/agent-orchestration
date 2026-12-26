@@ -87,11 +87,26 @@ function extraReviews(groups: ScoreItem["reviews"]): [number, number] {
   return [full, delta];
 }
 
-function effectivePriority(filed: string, cfg: PriorityConfig, levelScore: number): string {
+export function effectivePriority(filed: string, cfg: PriorityConfig, levelScore: number): string {
   if (!cfg.enabled || filed === "") return filed;
   for (const level of ["P0", "P1", "P2"] as const)
     if (level < filed && levelScore >= cfg.thresholds[level]) return level;
   return filed;
+}
+
+export function weightedEvidence(
+  weights: Weights,
+  recurrence: number,
+  blocking: number,
+  priority: number,
+  reach: number,
+): number {
+  return fsum([
+    weights.recurrence * recurrence,
+    weights.blocking * blocking,
+    weights.severity * priority,
+    weights.reach * reach,
+  ]);
 }
 
 function finish(
@@ -109,10 +124,10 @@ function finish(
   const blocking = item.blocked + full + delta + item.escalation + item.owners;
   const reach = Math.max(item.repos, item.skillReach) + item.threads;
   const effort = item.effort || (cfg.enabled ? 2 : 1);
-  const { recurrence: rec, blocking: block, severity, reach: weight } = weights;
   const score =
-    fsum([rec * recurrence, block * blocking, severity * item.priority, weight * reach]) /
+    weightedEvidence(weights, recurrence, blocking, item.priority, reach) /
     (effort * (item.risk || 1));
+  const { recurrence: rec, blocking: block, severity, reach: weight } = weights;
   const levelScore = (score * effort) / 2;
   if (!Number.isFinite(levelScore)) return null;
   const nearest = recurrence.toFixed(2),

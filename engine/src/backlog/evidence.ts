@@ -1,7 +1,16 @@
-import { pythonRegex } from "../parity/regex.ts";
 import { issueFields, itemConfig, type backlogPreferences, type PriorityConfig } from "./config.ts";
 import { distinctOccurrences, rowTruthy, validSignature, type DatedRow } from "./distinct.ts";
-import { Decay, Item, label, levels, metadata, type Review } from "./evidence-item.ts";
+import {
+  ageDays,
+  countOccurrence,
+  Decay,
+  Item,
+  label,
+  levels,
+  metadata,
+  type Review,
+} from "./evidence-item.ts";
+import { filingKey, latestFilings, requireIntegerSpelling } from "./filing.ts";
 import type { decodeForgeCache } from "./forge-cache.ts";
 import {
   BacklogIdentity,
@@ -11,7 +20,6 @@ import {
   type Row,
 } from "./identity.ts";
 import { datedBacklog } from "./ledger-source.ts";
-import { ageMicros } from "./timestamp.ts";
 
 type Entry = Parameters<typeof datedBacklog>[0][number];
 type Options = {
@@ -31,8 +39,6 @@ type LedgerIdentity = NonNullable<ReturnType<BacklogIdentity["ledgerIdentity"]>>
 type Attribution = Pick<Evidence, "missing" | "excluded" | "signals"> & { items: Item[] };
 
 const day = 86_400;
-const stringToken = pythonRegex(String.raw`"(?:[^"\\]|\\.)*"`, "g");
-const decimalToken = pythonRegex(String.raw`[0-9][.eE]`);
 const id = (value: unknown): string => JSON.stringify(value);
 const earlier = (a: At | Review, b: At | Review): boolean =>
   a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
@@ -86,15 +92,12 @@ class Evidence {
   }
 
   private age(stamp: number): number {
-    return ageMicros(this.options.now, stamp) / 1e6 / day;
+    return ageDays(this.options.now, stamp);
   }
 
   private count(decay: Decay, stamp: number): void {
-    const age = this.age(stamp);
-    decay.occurrences++;
-    decay.recurrence += 2 ** (-age / this.options.prefs.halfLifeDays);
-    if (age <= this.options.prefs.blockingWindowDays) decay.windowCount++;
-    decay.lastSeen = Math.max(decay.lastSeen ?? stamp, stamp);
+    const { halfLifeDays, blockingWindowDays } = this.options.prefs;
+    countOccurrence(decay, stamp, this.age(stamp), halfLifeDays, blockingWindowDays);
   }
 
   private observe(item: Item, qualified: string): void {
@@ -153,13 +156,12 @@ class Evidence {
   }
 
   indexLinks(rows: readonly DatedRow[]): void {
-    const latest = new Map<string, number>();
-    for (const [line, row] of rows)
-      if (row.event === "filing" && typeof row.repo === "string" && typeof row.ref === "string")
-        latest.set(id([row.repo, row.ref]), line);
+    const latest = latestFilings(rows, (dated) => dated[1]);
     for (const [line, row, stamp] of rows) {
       if (row.event === "filing") {
-        if (latest.get(id([row.repo, row.ref])) !== line || rowTruthy(row.released)) continue;
+        const filing = filingKey(row);
+        if (filing === undefined || latest.get(filing)?.[0] !== line || rowTruthy(row.released))
+          continue;
       } else if (!recurrence(row) && row.event !== "retro-upstream") continue;
       const identity = this.identity.ledgerIdentity(row.issue, row.repo);
       if (identity === null) continue;
@@ -344,12 +346,10 @@ class Evidence {
 }
 
 function checkIntegerFields(entries: readonly Entry[]): void {
-  // Python distinguishes integer tokens from decimal and exponent spellings.
   for (const { row, source } of entries) {
     const filing = row.event === "filing" && Array.isArray(row.rows);
     const hold = row.event === "dispatch-hold" && typeof row.hold_dedupe_minutes === "number";
-    if ((filing || hold) && decimalToken.test(source.replaceAll(stringToken, "")))
-      throw new UnsupportedBacklog("decimal JSON spelling in integer-sensitive evidence row");
+    if (filing || hold) requireIntegerSpelling(source);
   }
 }
 
