@@ -1,5 +1,6 @@
 import { basename, dirname, resolve } from "node:path";
 
+import { ITEM_ID } from "../commands/plans/item-meta.ts";
 import { locateNamed, scanPlan } from "../commands/plans/plan-file.ts";
 import { held, itemHolds, parseRequests } from "../commands/plans/records.ts";
 import { isClosed, itemsLayout } from "../commands/plans/table.ts";
@@ -45,6 +46,8 @@ export function checkSelectionPlan(host: Host, env: RoutingEnv, name: string, re
   else if (receipts.kind !== "absent") deferNow("selection dispatch receipts need Python");
   requireNoOwnerDecision(host, ref, file);
   const pauses = itemHolds(file, layout);
+  // Python also matches the paused siblings' IDs and PR / issue labels.
+  if (pauses.size && !ITEM_ID.test(ref)) deferNow("paused plan needs ref matching");
   if (held(pauses, ref)) deferNow("plan item paused");
   if (pauses.size && host.journal.readFile(path.slice(0, -3) + ".threads.json").kind !== "absent")
     deferNow("plan pause may depend on a thread snapshot");

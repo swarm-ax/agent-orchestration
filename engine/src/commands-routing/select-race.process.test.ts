@@ -525,3 +525,51 @@ for (const [name, change, reason] of [
       assert.deepEqual(taken(b, start, { exit, stdout, stderr }).rows, []);
     }),
   );
+
+for (const ref of ["#7", pull])
+  await test("tracked plan paused sibling also names " + ref, () =>
+    fixture((b) => {
+      const body =
+        plan.replace(pull, "-").replace("seed", ref) +
+        "| grow | Grow | pending | #7 | no | | | | |\n" +
+        '\n<!-- orch:paused {"item grow":"wait"} -->\n';
+      put(garden, body)(b);
+      const args = [...planned.map((arg) => (arg === "seed" ? ref : arg)), "garden"];
+      const result = native(b, () => "", runSelect(args, b.env));
+      const p = pythonSelect(b, args);
+      assert.equal(p.status, 0);
+      assert.ok(p.stdout.includes("hold item garden/grow"));
+      assert.equal(readFileSync(b.ledger, "utf8"), "");
+      assert.equal(result.reason, "paused plan needs ref matching");
+    }),
+  );
+
+for (const [name, extra] of [
+  ["integer", "9".repeat(5000)],
+  ["nesting", "[".repeat(1100) + "0" + "]".repeat(1100)],
+] as const)
+  await test("tracked plan receipt exceeds JSON limit for " + name, () =>
+    fixture((b) => {
+      put(garden, plan)(b);
+      const key = "launch-" + "a".repeat(32);
+      put(
+        garden + ".dispatch.json",
+        `{"${key}":{"item":"seed","step":"work","state":"pending","extra":${extra}}}`,
+      )(b);
+      const args = [...planned, "garden"];
+      const result = native(b, () => "", runSelect(args, b.env));
+      const p = pythonSelect(b, args);
+      // Python's nesting limit varies by runtime. Let its decoder decide past our limit.
+      if (name === "nesting" && p.status === 0) {
+        assert.ok(p.stdout.includes("action: dispatch"));
+        assert.equal(
+          taken(b, "", { exit: p.status, stdout: p.stdout, stderr: p.stderr }).rows.length,
+          1,
+        );
+      } else {
+        assert.equal(p.status, 1);
+        assert.equal(readFileSync(b.ledger, "utf8"), "");
+      }
+      assert.equal(result.reason, "dispatch receipts need Python");
+    }),
+  );
