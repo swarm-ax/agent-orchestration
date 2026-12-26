@@ -3,13 +3,13 @@ import { readFileSync } from "node:fs";
 
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { GIT_TIMEOUT_CODE, runGit, spawnExec, type YamlMap } from "../../core/entry.ts";
-import { repoOf } from "../ledger/log-repo.ts";
 import * as rev from "../review/entry.ts";
 import { Defer, defer, nowIso, installedVersion } from "../review/node-round-helpers.ts";
 import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
 import { defaultClosing } from "./node-reviews.ts";
+import { repoOf, retroField } from "./tip-policy-fields.ts";
 type Env = p9a.NodeLandingEnv;
 type Emit = (l: string) => void;
 const PL = "Land Implement Review PR Evidence Verification Checkpoints Conversations";
@@ -125,7 +125,10 @@ function skillRequirement(raw: string): string {
   return diff < 0 || Number(parts[diff]) < Number(actual[diff]) ? raw : defer("Skill-version");
 }
 
-function extendedField(k: string, raw: string): ld.Json {
+function extendedField(k: string, raw: string, hasLanes: boolean): ld.Json {
+  if (["Retro lanes", "Retro land", "Retro", "Priority"].includes(k)) {
+    return retroField(k, raw, hasLanes);
+  }
   if (k === "Repo-name") return ld.validRepoName(raw) ? raw : defer(k);
   if (k === "High risk") return riskRules(raw);
   if (k === "Owner-language") return p9a.OWNER_LANGUAGE.test(raw) ? raw : defer(k);
@@ -159,7 +162,7 @@ function tipFields(p: ReturnType<typeof rev.policyAtCommit>): ld.TipPolicy {
   for (const [k, raw] of p.fields) {
     const sig = k === "Review-signal" && ld.reviewSignal(raw) !== undefined;
     if (PLAIN.has(k) || sig || CH[k]?.split(" ").includes(raw) === true) parsed[k] = raw;
-    else parsed[k] = extendedField(k, raw);
+    else parsed[k] = extendedField(k, raw, p.fields.has("Retro lanes"));
   }
   const [errors, invalidFields] = [[...p.errors], [...p.invalidFields]];
   const r = { errors, invalidFields, sourceRel: p.source ?? null };
