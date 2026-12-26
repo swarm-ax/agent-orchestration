@@ -112,6 +112,7 @@ export function heldItem(
     inside ? { ...where, cwd: root } : where,
     host.assets,
     () => tip,
+    host.journal,
   );
   host.journal.addCheck(ancestors.unchanged);
   const item = itemOf(ref, repo, host.assets, where, env, ancestors.evidence);
