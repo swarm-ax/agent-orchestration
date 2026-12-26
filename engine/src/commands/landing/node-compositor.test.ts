@@ -308,3 +308,41 @@ void test("receipt holds without inputs clear the previous gate digest", () => {
   assert.equal(stopHold({}, gate, stop, "landing"), 3);
   assert.equal(gate.inputs, undefined);
 });
+
+void test("a failed forge operation stays held when its retry detail cannot be recorded", () => {
+  withTmp((dir) => {
+    const { env, lines } = makeEnv(dir, { exec: makeRangeDiffExec(dir) });
+    const pre = nodeCompositorPorts(env).landingInputs({
+      repo: dir,
+      ledger: join(dir, "ledger.jsonl"),
+      ref: "item-1",
+      risk: "low",
+      base: SHA_A,
+      head: SHA_B,
+    });
+    assert.ok(typeof pre !== "number");
+    Object.assign(pre.gate, { repo: "repo" });
+    const action =
+      "hold landing; forge failed; retry with orch.py land-check --adapter /abs/path/adapter";
+    assert.equal(pre.gate.hold("receipt-or-forge", action), 3);
+    assert.deepEqual(lines.slice(-2), [
+      "note: gate telemetry could not be recorded; restore the local ledger and gate index",
+      `action: ${action}`,
+    ]);
+  });
+});
+
+void test("an unresolved checkout defers before creating the gate directory or locks", () => {
+  withTmp((dir) => {
+    mkdirSync(join(dir, ".git", "refs"), { recursive: true });
+    mkdirSync(join(dir, ".git", "objects"));
+    writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
+    const ledger = join(dir, "state", "ledger.jsonl");
+    const result = landCheckCmd(
+      ["--ref", "item-1", "--risk", "low", "--entry", "invalid", "--ledger", ledger],
+      { cwd: dir, env: { HOME: dir } },
+    );
+    assert.equal(result.status, "defer");
+    assert.deepEqual(readdirSync(dir), [".git"]);
+  });
+});
