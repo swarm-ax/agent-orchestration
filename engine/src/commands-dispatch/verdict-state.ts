@@ -265,6 +265,10 @@ function selectionHistory(
   return history === "uncertain";
 }
 
+function hasReviewHistory(rounds: PyObject[], selecting: boolean, caps?: PyObject[]): boolean {
+  return rounds.length > 0 || (selecting && (caps?.length ?? 0) > 0);
+}
+
 /** Python answers for a bad line, a binding, a cap decision, a capped history, another ref or
  * identity of the number, and another repository's row that could stand for this one. A `run`
  * no row can hold, such as `false`, looks for no binding. */
@@ -305,7 +309,7 @@ export function scanItem(
     uncertain ||= plain;
   }
   if (bound !== undefined && boundSeen !== 1) deferNow("receipt bound");
-  if (uncertain && (rounds.length > 0 || (selecting && (caps?.length ?? 0) > 0)))
+  if (uncertain && hasReviewHistory(rounds, selecting, caps))
     deferNow("other rows name the pull request");
   if (corrected && skipped) deferNow("identity corrections need Python");
   const round = passed.has("review-round");
