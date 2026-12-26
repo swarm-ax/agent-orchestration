@@ -1,5 +1,5 @@
 {
-  "ignoreBinaries": ["bwrap"],
+  "ignoreBinaries": ["bwrap", "flock"],
   "entry": [
     "src/*/entry.ts!",
     "src/commands/*/entry.ts!",
