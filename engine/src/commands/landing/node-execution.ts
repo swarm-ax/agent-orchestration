@@ -174,6 +174,18 @@ export const nodeStatusPorts = (
   };
 };
 
+// GitHub reads another snapshot before enqueue. Check preferences again after
+// any ledger reload, outside the reviews lock and before writing a pending marker.
+// Merge-chain bookkeeping shares the ledger ports but has no forge effect.
+function executionRecheck(a: LandArgs, d: f.DecidedAssets, rc?: f.RecheckPorts) {
+  const guard = f.effectGuard(a, d);
+  return (args: LandArgs, _ledger: string, deadline?: number) => {
+    const stop = f.recheckLedger({ ...args }, rc, deadline);
+    if (stop === null) guard(null);
+    return stop;
+  };
+}
+
 export function nodeOneCallPorts(
   o: nf.NodeLandingEnv,
   a: LandArgs,
@@ -187,7 +199,7 @@ export function nodeOneCallPorts(
     ...decl(o),
     locks: f.nodeLocks(clock),
     clock,
-    recheck: (args, _l, dl) => f.recheckLedger({ ...args }, rc, dl),
+    recheck: executionRecheck(a, d, rc),
   };
 }
 
@@ -203,7 +215,7 @@ export const nodeFinishPorts = (
   queue: nodeQueuePorts(o, a, d),
   oneCall: nodeOneCallPorts(o, a, d, rc),
   closingIssues: f1ClosingIssues(o),
-  recheck: (args) => f.recheckLedger({ ...args }, rc),
+  recheck: executionRecheck(a, d, rc),
   queueGithub: f.queueWithGithub,
   queueExecutable: f.queueWithExecutable,
 });
