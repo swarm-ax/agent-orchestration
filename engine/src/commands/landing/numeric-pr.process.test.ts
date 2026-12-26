@@ -59,7 +59,7 @@ function history() {
   return rows;
 }
 const own = (event: string, proof: Row = { fetch }) => other(event, "github.com-o-r#7", proof, "7");
-const issue = "https:-github.com-o-r-issues-400";
+const flatIssue = "https:-github.com-o-r-issues-400";
 const local = { kind: "local", local_id: "plan:step-400" };
 function unrelated(base: string, head: string): Row[] {
   const events = [
@@ -73,6 +73,7 @@ function unrelated(base: string, head: string): Row[] {
     "filing",
   ];
   return [
+    other("review-round", flat.replace("-pull-2080", "/pull/7-pull-2116"), route, "2116"),
     ...events.flatMap((event) =>
       ["repo#400", "github.com-o-r#400", fetch + "#400", "plan:step-400"].map((ref) => ({
         event,
@@ -88,7 +89,12 @@ function unrelated(base: string, head: string): Row[] {
       ref,
       ref_identity: { kind: "unverified", claim: ref },
     })),
-    { ...round, ref: issue, linked_issues: [], ref_identity: { kind: "issue", item_id: "400" } },
+    {
+      ...round,
+      ref: flatIssue,
+      linked_issues: [],
+      ref_identity: { kind: "issue", item_id: "400" },
+    },
     ...["implementation", "review-round"].map((event) => ({
       event,
       repo: "demo",
@@ -139,7 +145,7 @@ function misses(digest: string): Row[] {
     ),
     { ...round, linked_issues: [target] },
     other("review-round", flat.replace("2080", "2116#7"), route, "2116"),
-    other("review-round", flat.replace("-pull-2080", "/pull/7-pull-2116"), route, "2116"),
+
     ...["%37", "07", "7-files"].map((end) => ({ ...web, ref: flat.replace("2080", end) })),
     ...[
       "repo#7",
@@ -357,7 +363,7 @@ void test("numeric PR preflight agrees with Python land-check", async (t) => {
     );
   }
   for (const ref_identity of [undefined, { kind: "issue", item_id: "400" }]) {
-    const row = { ...round, ref: issue, ref_identity };
+    const row = { ...round, ref: flatIssue, ref_identity };
     await compare("linked issue", [row], false, target, [fetch + "#400"]);
     await compare("row linkage", [{ ...row, linked_issues: [fetch + "#999"] }], false);
   }
@@ -456,7 +462,7 @@ void test("cleaned selection receipts raise the reviewer floor for a same-family
       writeFileSync(ledger, before);
       const expected = runPy(args, repo, env);
       assert.equal(expected.exitCode, complexity === "hard" ? 0 : 3, JSON.stringify(expected));
-      if (complexity === "hard") assert.match(expected.stdout, /same-family/);
+      if (complexity === "hard") assert.ok(expected.stdout.includes("same-family"));
       rmSync(join(fx.dir, "receipt"), { force: true });
       writeFileSync(ledger, before);
       assert.deepEqual(landCheckCmd(args, { cwd: repo, env }), { ...expected, status: "handled" });

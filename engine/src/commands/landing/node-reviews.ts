@@ -3,8 +3,8 @@ import { loadCatalog, type Catalog } from "../../reviewer-selection/entry.ts";
 import * as rev from "../review/entry.ts";
 import {
   defer,
-  unrelatedPick,
-  unrelatedNumericPr,
+  ownVerifiedNonReviewRow,
+  disjointLedgerRow,
   namesSubject,
   githubLabel,
   badRef,
@@ -148,7 +148,6 @@ function skipEntry(r: Row, p: LP): boolean {
   const leg = r.ref === p.legacyItem?.ref && p.trustedNames.has(p.repo) && LEG_EV.has(r.event);
   return leg || (r.ref === p.ref && (r.event === "implementation" || r.event === "select"));
 }
-
 function sameRef(r: Row, p: LP, pNum: Str, n: Str, sC: boolean): boolean {
   const eq = r.ref === p.ref || r.ref === p.legacyItem?.ref || sC || (pNum !== null && n === pNum);
   return eq || ledgerRefKey(r.ref) === ledgerRefKey(p.ref);
@@ -162,10 +161,11 @@ function checkEntry(r: Row, p: LP, pNum: Str, linked: unknown, bArg: string, hSh
     sameRef(r, p, pNum, n, sC),
   ];
   const repo = ld.aliasRepo(r.repo, p.aliases);
+  if (!same && !ok && disjointLedgerRow(r, p, linked, bArg)) return;
+  if (ownVerifiedNonReviewRow(r, p)) return;
   if (repo === null && (same || !ok)) defer("missing repo");
   if (repo !== null && same && p.fixedRepo && p.repo !== null && repo !== p.repo) defer("repo");
   if (repo === null || !p.names.has(repo)) return;
-  if (!ok && !same && (unrelatedNumericPr(r, p, linked) || unrelatedPick(r, p, linked))) return;
   if (!ok) defer("complex ref");
   if (same) checkRow(r, p.ref, sC, bArg, hSha);
 }

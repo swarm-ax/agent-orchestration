@@ -184,7 +184,7 @@ export function watchInputs(root: string, inputs: string[], env: Env): () => voi
   ])
     wrapDefer(() => journal.readFile(path));
   try {
-    guard.watchPlainGit(journal, root, env);
+    guard.watchPlainGit(journal, root, env, { mode: "identity" });
   } catch {
     // Earlier argument and policy errors still take precedence over the lock check.
     return () => defer("unsupported Git checkout");

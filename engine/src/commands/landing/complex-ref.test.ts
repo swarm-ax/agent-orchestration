@@ -36,6 +36,7 @@ const fields = [
 ];
 export const accepted: Row[] = [
   short,
+  ...["https://", "a@", "a?", "/", "./", "~/"].map((start) => pick(start + raw)),
   ...["github.com/issues/r#7-x", "org-pull-7#7-x", "C:\\demo#7-x", "other#7-x".padEnd(64, "x")].map(
     (ref) => pick(ref),
   ),
@@ -94,19 +95,10 @@ export const rejected: Row[] = [
     prefix + "#7---",
     prefix + "#7" + "-".repeat(55),
     " " + prefix + "#7-",
-
     "org%3ddemo#7-x",
-    "https://" + raw,
-    "a@" + raw,
-    "a?" + raw,
     " " + raw,
     raw + " ",
-    "/" + raw,
-    "./" + raw,
-    "~/" + raw,
-
     "démo#7-x",
-
     prefix + "#007",
   ].map((ref) => pick(ref)),
   ...fields.slice(5).flatMap((field) => [short, other].map((r) => ({ ...r, [field]: "yes" }))),
@@ -118,12 +110,9 @@ export const rejected: Row[] = [
     run_id: "rev",
     ref_shadow: {},
   })),
-
   foreign,
   { ...foreign, repo: "other" },
-
   { ...other, linked_issues: [target] },
-
   { ...short, ref_identity: { ...short.ref_identity, local_id: "7" } },
 ];
 function check(ref: string = target, extra: Row = {}, a: Row = {}, advice = false) {
