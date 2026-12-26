@@ -14,14 +14,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 
 import {
   LINEAGE_ACTIONS,
   listRecentPrLineage,
-  openOrCreateLineageStore,
   openSafeLineageReader,
-  recordInferredLineage,
 } from "../../state-store/entry.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import { runReviewRound, type Row } from "./entry.ts";
@@ -29,6 +28,8 @@ import { nodeRoundCapPorts } from "./node-cap-ports.ts";
 import { nodeRoundPorts } from "./node-round-ports.ts";
 
 const CLI = new URL("../../cli.ts", import.meta.url).pathname;
+const ORCH_PY = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
+  .pathname;
 const ROOT = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-s1b-e2e-")));
 after(() => rmSync(ROOT, { recursive: true, force: true }));
 
@@ -78,7 +79,7 @@ function makeSandbox(name: string, extraEnv: Record<string, string | undefined> 
   mkdirSync(cfg, { recursive: true });
   const assets = join(cfg, "assets.yaml");
   const ledger = join(cfg, "ledger.jsonl");
-  writeFileSync(assets, "preferences:\n  review:\n    max_rounds: 3\n");
+  writeFileSync(assets, "preferences:\n  review:\n    max_rounds: 1\n");
   writeFileSync(ledger, "");
   const env: Record<string, string | undefined> = {
     ...BASE_ENV,
@@ -107,8 +108,10 @@ function parseNs(argv: readonly string[], cwd: string, home: string): Row {
   return parsed.namespace;
 }
 
-const cleanArgs = (
+const roundArgs = (
   ref: string,
+  runId: string,
+  result: string,
   base: string,
   head: string,
   repoDir: string,
@@ -117,9 +120,9 @@ const cleanArgs = (
   "--ref",
   ref,
   "--run-id",
-  "r1",
+  runId,
   "--result",
-  "clean",
+  result,
   "--base",
   base,
   "--head",
@@ -129,6 +132,21 @@ const cleanArgs = (
   "--repo-dir",
   repoDir,
   ...extra,
+];
+const cleanArgs = (
+  ref: string,
+  base: string,
+  head: string,
+  repoDir: string,
+  extra: string[] = [],
+) => roundArgs(ref, "r1", "clean", base, head, repoDir, extra);
+const closeCapArgs = (ref: string, repoDir: string) => [
+  "--ref",
+  ref,
+  "--cap",
+  "--close-and-redesign",
+  "--repo-dir",
+  repoDir,
 ];
 
 function runPack(cwd: string, env: Record<string, string | undefined>, ...args: string[]) {
@@ -264,18 +282,33 @@ void test("T14 E2E & T19: cold start creates 0600 lineage.db; nodeRoundPorts & n
   assert.equal(existsSync(dbPath), true);
   assert.equal(lstatSync(dbPath).mode & 0o777, 0o600);
 
-  const writer = openOrCreateLineageStore(dbPath, { nowMs: 100 });
-  assert.equal(writer.kind, "ok");
-  recordInferredLineage(writer.store, {
-    repo: "demo",
-    prRef: "v1",
-    prodFiles: ["src.ts"],
-    prodLoc: 2,
-    linkedIssues: [],
-    closedHeadSha: repo.head1,
-    nowMs: 100,
-  });
-  writer.store.close();
+  // Real redesign close via --cap --close-and-redesign (no manual recordInferredLineage seeding).
+  const closeWarn: string[] = [];
+  const closeNs = parseNs(closeCapArgs("v1", repo.cwd), repo.cwd, sb.home);
+  assert.equal(
+    runReviewRound(
+      closeNs,
+      nodeRoundCapPorts(closeNs, {
+        env: sb.env,
+        cwd: repo.cwd,
+        print: () => undefined,
+        warn: (l) => closeWarn.push(l),
+      }),
+    ),
+    0,
+  );
+  assert.deepEqual(closeWarn, []);
+  assert.equal(readRows(sb.ledger).at(-1)?.decision, "close-and-redesign");
+  const reader = openSafeLineageReader(dbPath);
+  assert.equal(reader.kind, "ok");
+  try {
+    const closed = listRecentPrLineage(reader.store, "demo", 0);
+    assert.equal(closed.length, 1);
+    assert.equal(closed[0]?.prRef, "v1");
+    assert.equal(closed[0]?.closedHeadSha, repo.head1);
+  } finally {
+    reader.store.close();
+  }
 
   const packRes = runPack(
     repo.cwd,
@@ -365,10 +398,8 @@ void test("T11 & T15 E2E: corrupt lineage.db preserves rc/bytes with fixed actio
     0,
   );
   assert.deepEqual(readFileSync(dbPath), before);
-  assert.ok(
-    warned.length >= 1 && warned.every((w) => w.includes(`action: ${LINEAGE_ACTIONS.unreadable}`)),
-    JSON.stringify(warned),
-  );
+  assert.equal(warned.length, 1, JSON.stringify(warned));
+  assert.ok(warned[0]?.includes(`action: ${LINEAGE_ACTIONS.unreadable}`), JSON.stringify(warned));
   assert.equal(readRows(sb.ledger).find((r) => r.ref === "v1")?.lineage_depth, undefined);
 
   const sb15 = makeSandbox("t15-e2e");
@@ -395,47 +426,75 @@ void test("T11 & T15 E2E: corrupt lineage.db preserves rc/bytes with fixed actio
   assert.equal(lstatSync(join(sb15.cfg, "lineage.db")).mode & 0o777, 0o600);
 });
 
-void test("T13: interleaved Python turn writes nothing; TS lineage writes occur strictly outside underReviewsLock", () => {
+void test("T13: real Python turn writes nothing; TS certify & close writers run strictly outside reviews.lock.sqlite", () => {
   const repo = makeRepo("t13");
   const sb = makeSandbox("t13");
   const dbPath = join(sb.cfg, "lineage.db");
-  const pyWarn: string[] = [];
-  const pyNs = parseNs(cleanArgs("py-v1", repo.base, repo.head1, repo.cwd), repo.cwd, sb.home);
-  assert.equal(
-    runReviewRound(
-      pyNs,
-      nodeRoundPorts(pyNs, {
-        env: { ...sb.env, AO_ENGINE: "python" },
-        cwd: repo.cwd,
-        print: () => undefined,
-        warn: (l) => pyWarn.push(l),
-      }),
-    ),
-    0,
+  const cleanEnv: Record<string, string> = {};
+  for (const [k, v] of Object.entries(sb.env)) if (v !== undefined) cleanEnv[k] = v;
+  const pyRes = spawnSync(
+    "python3",
+    [ORCH_PY, "review-round", ...cleanArgs("py-v1", repo.base, repo.head1, repo.cwd)],
+    { cwd: repo.cwd, env: { ...cleanEnv, AO_ENGINE: "python" }, encoding: "utf8", timeout: 30_000 },
   );
-  assert.deepEqual(pyWarn, []);
+  assert.equal(pyRes.status, 0, pyRes.stderr);
+  assert.ok(readRows(sb.ledger).some((r) => r.ref === "py-v1"));
   assert.equal(existsSync(dbPath), false);
 
+  const lockPath = `${sb.ledger}.reviews.lock.sqlite`;
+  const runObserved = (ns: Row, cap = false) => {
+    const events: string[] = [];
+    let lockHeld = false;
+    const origExec = DatabaseSync.prototype.exec;
+    DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+      const loc = this.location();
+      if (loc === lockPath) {
+        if (sql.includes("BEGIN")) {
+          lockHeld = true;
+          events.push("lock-acquire");
+        } else if (sql.includes("COMMIT") || sql.includes("ROLLBACK")) {
+          lockHeld = false;
+          events.push("lock-release");
+        }
+      } else if (loc === dbPath && sql.includes("BEGIN IMMEDIATE")) {
+        assert.equal(lockHeld, false, `lineage.db write started while ${lockPath} was held`);
+        events.push("lineage-write");
+      }
+      return origExec.call(this, sql);
+    };
+    try {
+      const factory = cap ? nodeRoundCapPorts : nodeRoundPorts;
+      const rc = runReviewRound(
+        ns,
+        factory(ns, { env: sb.env, cwd: repo.cwd, print: () => undefined }),
+      );
+      return { rc, events };
+    } finally {
+      DatabaseSync.prototype.exec = origExec;
+    }
+  };
+
   const tsNs = parseNs(cleanArgs("ts-v1", repo.base, repo.head1, repo.cwd), repo.cwd, sb.home);
-  const basePorts = nodeRoundPorts(tsNs, { env: sb.env, cwd: repo.cwd, print: () => undefined });
-  let dbExistedDuringRecord = false;
-  assert.equal(
-    runReviewRound(tsNs, {
-      ...basePorts,
-      record: (inp, ctx) => {
-        const turn = basePorts.record(inp, ctx);
-        dbExistedDuringRecord = existsSync(dbPath);
-        return turn;
-      },
-    }),
-    0,
-  );
-  assert.equal(dbExistedDuringRecord, false);
-  assert.equal(existsSync(dbPath), true);
+  const cleanRun = runObserved(tsNs);
+  assert.equal(cleanRun.rc, 0);
+  const cleanRel = cleanRun.events.lastIndexOf("lock-release");
+  const cleanWr = cleanRun.events.indexOf("lineage-write");
+  assert.ok(cleanRel > 0 && cleanWr > cleanRel, JSON.stringify(cleanRun.events));
+
+  const closeNs = parseNs(closeCapArgs("ts-v1", repo.cwd), repo.cwd, sb.home);
+  const closeRun = runObserved(closeNs, true);
+  assert.equal(closeRun.rc, 0);
+  const closeRel = closeRun.events.lastIndexOf("lock-release");
+  const closeWr = closeRun.events.indexOf("lineage-write");
+  assert.ok(closeRel > 0 && closeWr > closeRel, JSON.stringify(closeRun.events));
+
   const reader = openSafeLineageReader(dbPath);
   assert.equal(reader.kind, "ok");
   try {
-    assert.deepEqual(listRecentPrLineage(reader.store, "demo", 0), []);
+    assert.deepEqual(
+      listRecentPrLineage(reader.store, "demo", 0).map((r) => r.prRef),
+      ["ts-v1"],
+    );
     const pyBlobs = reader.store.db
       .prepare("SELECT count(*) AS n FROM certified_blobs WHERE pr_ref = 'py-v1'")
       .get()?.n;
@@ -500,8 +559,6 @@ void test("T5 & T6 E2E: anti-leak isolates --ledger with single warning; world-w
     0,
   );
   assert.equal(existsSync(join(wwDir, "suelto.jsonl.lineage.db")), false);
-  assert.ok(
-    warn6.some((w) => w.includes(`action: ${LINEAGE_ACTIONS.unsafeDir}`)),
-    JSON.stringify(warn6),
-  );
+  assert.equal(warn6.length, 1, JSON.stringify(warn6));
+  assert.ok(warn6[0]?.includes(`action: ${LINEAGE_ACTIONS.unsafeDir}`), JSON.stringify(warn6));
 });

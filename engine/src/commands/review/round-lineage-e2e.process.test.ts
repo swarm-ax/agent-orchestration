@@ -132,7 +132,6 @@ void test("lineage off or a broken store keeps the row and says why once; findin
   const bad = run(broken, state, range, { AO_DAEMON_STATE_STORE: file }, null);
   assert.deepEqual(bad.warned, [
     `${NOTICE} (the state store cannot be opened); action: ${LINEAGE_ACTIONS.unreadable}`,
-    `certified blobs not recorded (the state store cannot be opened); action: ${LINEAGE_ACTIONS.unreadable}`,
   ]);
   assert.deepEqual([bad.ledger, bad.out], [without.ledger, without.out]);
   assert.deepEqual(readFileSync(file), bytes);
@@ -447,10 +446,7 @@ void test("a store error whose text throws keeps the round, its row and stdout, 
     sqlite.exec = exec;
   }
   const cause = "the state store cannot be opened";
-  assert.deepEqual(got.warned, [
-    `${NOTICE} (${cause}); action: ${LINEAGE_ACTIONS.unreadable}`,
-    `certified blobs not recorded (${cause}); action: ${LINEAGE_ACTIONS.unreadable}`,
-  ]);
+  assert.deepEqual(got.warned, [`${NOTICE} (${cause}); action: ${LINEAGE_ACTIONS.unreadable}`]);
   assert.deepEqual([got.rc, got.ledger, got.out], [0, without.ledger, without.out]);
   assert.deepEqual(certified(stateDb), []);
 });

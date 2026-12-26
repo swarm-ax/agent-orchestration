@@ -488,3 +488,30 @@ void test("R3-F3: literal ~/ in --assets or AGENT_ORCHESTRATION_ASSETS resolves 
   assert.deepEqual(byFlag, { kind: "path", path: expected, derived: true });
   assert.deepEqual(byEnv, { kind: "path", path: expected, derived: true });
 });
+
+void test("2067-r1 F3 (security): override guards apply to the exact effective path opened", () => {
+  const { home, cfg } = makeHome("r1-f3-home");
+  const altInner = join(ROOT, "r1-f3-alternate", "inner");
+  mkdirSync(altInner, { recursive: true });
+  symlinkSync(altInner, join(cfg, "link"));
+
+  // <protected>/link -> <alternate>/inner; <protected>/link/../state.db resolves to <alternate>/state.db,
+  // NEVER lexically to <protected>/state.db.
+  const viaLink = resolveLineageStorePath({
+    env: { HOME: home, AO_DAEMON_STATE_STORE: `${cfg}/link/../state.db` },
+    cwd: home,
+  });
+  assert.deepEqual(viaLink, {
+    kind: "path",
+    path: join(ROOT, "r1-f3-alternate", "state.db"),
+    derived: false,
+  });
+
+  // Real subdirectory <protected>/sub/../state.db resolves to <protected>/state.db -> yields silently to lineage.db.
+  mkdirSync(join(cfg, "sub"), { recursive: true });
+  const viaSub = resolveLineageStorePath({
+    env: { HOME: home, AO_DAEMON_STATE_STORE: `${cfg}/sub/../state.db` },
+    cwd: home,
+  });
+  assert.deepEqual(viaSub, { kind: "path", path: join(cfg, "lineage.db"), derived: true });
+});

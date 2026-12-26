@@ -35,7 +35,10 @@ void test("T12a: prunes inactive >90d lineage and >30d void / >90d normal blobs 
   const now = 200 * DAY_MS;
   const { store } = openTemp("t12a", now - 150 * DAY_MS);
   try {
-    // Inactive family: root updated 100d ago -> must be pruned.
+    // Exact-boundary fixtures (cutoff survives; cutoff - 1ms is deleted).
+    const activeCut = now - 90 * DAY_MS;
+    const voidCut = now - 30 * DAY_MS;
+    // Inactive family: root at activeCut - 1 -> pruned; root at exact activeCut -> survives.
     recordPrLineage(store, {
       repo: "demo",
       prRef: "inactive-root",
@@ -45,9 +48,20 @@ void test("T12a: prunes inactive >90d lineage and >30d void / >90d normal blobs 
       prodFiles: ["src/old.ts"],
       prodLoc: 10,
       linkedIssues: [],
-      nowMs: now - 100 * DAY_MS,
+      nowMs: activeCut - 1,
     });
-    // Active family: root updated 120d ago, child updated 5d ago -> BOTH must survive.
+    recordPrLineage(store, {
+      repo: "demo",
+      prRef: "boundary-root",
+      lineageId: "lin-boundary",
+      depth: 0,
+      closedHeadSha: "a".repeat(40),
+      prodFiles: ["src/bound.ts"],
+      prodLoc: 10,
+      linkedIssues: [],
+      nowMs: activeCut,
+    });
+    // Active family: root updated 120d ago, child at exact activeCut -> BOTH must survive.
     recordPrLineage(store, {
       repo: "demo",
       prRef: "active-root",
@@ -68,10 +82,10 @@ void test("T12a: prunes inactive >90d lineage and >30d void / >90d normal blobs 
       prodFiles: ["src/keep.ts"],
       prodLoc: 22,
       linkedIssues: [],
-      nowMs: now - 5 * DAY_MS,
+      nowMs: activeCut,
     });
 
-    // Certified blobs: void >30d (prune), void <30d (keep), normal 45d (keep), normal 95d (prune).
+    // Certified blobs: exact boundary & -1ms for both void (30d) and normal (90d).
     const sha = "d".repeat(40);
     recordCertifiedBlob(store, {
       repo: "demo",
@@ -80,16 +94,16 @@ void test("T12a: prunes inactive >90d lineage and >30d void / >90d normal blobs 
       blobSha: sha,
       depsFingerprint: "deps",
       verifiedHeadSha: sha,
-      createdAtMs: now - 35 * DAY_MS,
+      createdAtMs: voidCut - 1,
     });
     recordCertifiedBlob(store, {
       repo: "demo",
       prRef: "p1",
-      path: "src/void-fresh.ts",
+      path: "src/void-exact.ts",
       blobSha: sha,
       depsFingerprint: "deps",
       verifiedHeadSha: sha,
-      createdAtMs: now - 10 * DAY_MS,
+      createdAtMs: voidCut,
     });
     store.tx((db) => {
       db.prepare(
@@ -99,20 +113,20 @@ void test("T12a: prunes inactive >90d lineage and >30d void / >90d normal blobs 
     recordCertifiedBlob(store, {
       repo: "demo",
       prRef: "p1",
-      path: "src/normal-45d.ts",
+      path: "src/normal-exact.ts",
       blobSha: sha,
       depsFingerprint: "deps",
       verifiedHeadSha: sha,
-      createdAtMs: now - 45 * DAY_MS,
+      createdAtMs: activeCut,
     });
     recordCertifiedBlob(store, {
       repo: "demo",
       prRef: "p1",
-      path: "src/normal-95d.ts",
+      path: "src/normal-old.ts",
       blobSha: sha,
       depsFingerprint: "deps",
       verifiedHeadSha: sha,
-      createdAtMs: now - 95 * DAY_MS,
+      createdAtMs: activeCut - 1,
     });
 
     const res = pruneLineageIfDue(store, now);
@@ -124,12 +138,12 @@ void test("T12a: prunes inactive >90d lineage and >30d void / >90d normal blobs 
     const remainingLineage = listRecentPrLineage(store, "demo", 0)
       .map((r) => r.prRef)
       .sort();
-    assert.deepEqual(remainingLineage, ["active-child", "active-root"]);
+    assert.deepEqual(remainingLineage, ["active-child", "active-root", "boundary-root"]);
 
     const remainingBlobs = (
       store.db.prepare("SELECT path FROM certified_blobs ORDER BY path").all() as { path: string }[]
     ).map((r) => r.path);
-    assert.deepEqual(remainingBlobs, ["src/normal-45d.ts", "src/void-fresh.ts"]);
+    assert.deepEqual(remainingBlobs, ["src/normal-exact.ts", "src/void-exact.ts"]);
 
     const cursor = store.db
       .prepare("SELECT updated_at_ms FROM rollup_cursors WHERE stream_name = ?")
@@ -216,38 +230,100 @@ void test("T12c: enforces LIMIT 500 batch cap per deletion rule on a single run"
   }
 });
 
-void test("T12d: runs PRAGMA wal_checkpoint(PASSIVE) when -wal exceeds 4 MiB", () => {
+void test("T12d: runs PRAGMA wal_checkpoint(PASSIVE) when -wal exceeds 4 MiB with reader open", () => {
   const now = 200 * DAY_MS;
   const { path, store } = openTemp("t12d", now - 10 * DAY_MS);
   try {
     assert.equal(LINEAGE_WAL_CHECKPOINT_BYTES, 4 * 1024 * 1024);
-    // Hold a reader snapshot open so WAL frames accumulate past 4 MiB without auto-checkpointing.
+    // Disable auto-checkpoint so only pruneLineageIfDue's explicit PRAGMA wal_checkpoint(PASSIVE)
+    // can copy WAL frames into the main DB file.
+    store.db.exec("PRAGMA wal_autocheckpoint = 0");
+    const pad = "x".repeat(100_000);
+    for (let round = 0; round < 45; round++) {
+      store.tx((db) => {
+        db.prepare(
+          `INSERT INTO provider_runtime_state(provider_key, state_json, updated_at_ms)
+           VALUES (?, ?, ?)
+           ON CONFLICT(provider_key) DO UPDATE SET state_json = excluded.state_json`,
+        ).run(`pad-${round}`, JSON.stringify(pad), now);
+      });
+    }
+    const mainBefore = statSync(path).size;
+    const walBefore = statSync(`${path}-wal`).size;
+    assert.ok(walBefore > LINEAGE_WAL_CHECKPOINT_BYTES, `expected >4MiB WAL, got ${walBefore}`);
+    assert.ok(mainBefore < 512 * 1024, `expected uncheckpointed main DB, got ${mainBefore}`);
+
+    // Keep an active reader snapshot open during pruning: PASSIVE must checkpoint without blocking it.
     const reader = openSafeLineageReader(path);
     assert.equal(reader.kind, "ok");
-    const pad = "x".repeat(100_000);
     try {
       reader.store.db.exec("BEGIN");
-      reader.store.db.prepare("SELECT count(*) FROM pr_lineage").get();
-      for (let round = 0; round < 45; round++) {
-        store.tx((db) => {
-          db.prepare(
-            `INSERT INTO provider_runtime_state(provider_key, state_json, updated_at_ms)
-             VALUES (?, ?, ?)
-             ON CONFLICT(provider_key) DO UPDATE SET state_json = excluded.state_json`,
-          ).run(`pad-${round}`, JSON.stringify(pad), now);
-        });
-      }
+      assert.equal(
+        Number(
+          reader.store.db.prepare("SELECT count(*) AS n FROM provider_runtime_state").get()?.n,
+        ),
+        45,
+      );
+      const res = pruneLineageIfDue(store, now);
+      assert.equal(res.ran, true);
+      assert.equal(res.checkpointed, true);
+      assert.equal(
+        Number(
+          reader.store.db.prepare("SELECT count(*) AS n FROM provider_runtime_state").get()?.n,
+        ),
+        45,
+      );
     } finally {
       reader.store.db.exec("COMMIT");
       reader.store.close();
     }
-    const walBefore = statSync(`${path}-wal`).size;
-    assert.ok(walBefore > LINEAGE_WAL_CHECKPOINT_BYTES, `expected >4MiB WAL, got ${walBefore}`);
-
-    const res = pruneLineageIfDue(store, now);
-    assert.equal(res.ran, true);
-    assert.equal(res.checkpointed, true);
+    const mainAfter = statSync(path).size;
+    assert.ok(
+      mainAfter > mainBefore + 3 * 1024 * 1024,
+      `expected passive checkpoint to flush WAL into main DB (${mainBefore} -> ${mainAfter})`,
+    );
   } finally {
+    store.close();
+  }
+});
+
+void test("T12e: in-transaction cadence recheck skips when a competing pruner advances the cursor first", () => {
+  const now = 200 * DAY_MS;
+  const { path, store } = openTemp("t12e", now - 100 * DAY_MS);
+  const comp = openOrCreateLineageStore(path, { nowMs: now - 100 * DAY_MS });
+  assert.equal(comp.kind, "ok");
+  try {
+    let raced = false;
+    const wrapped = {
+      ...store,
+      tx: <T>(fn: Parameters<typeof store.tx<T>>[0]): T => {
+        if (!raced) {
+          raced = true;
+          assert.equal(pruneLineageIfDue(comp.store, now).ran, true);
+          recordPrLineage(comp.store, {
+            repo: "demo",
+            prRef: "after-comp",
+            lineageId: "lin-after-comp",
+            depth: 0,
+            closedHeadSha: "e".repeat(40),
+            prodFiles: ["src/a.ts"],
+            prodLoc: 1,
+            linkedIssues: [],
+            nowMs: now - 100 * DAY_MS,
+          });
+        }
+        return store.tx(fn);
+      },
+    };
+    const res = pruneLineageIfDue(wrapped, now);
+    assert.equal(res.ran, false);
+    assert.equal(res.deletedLineage, 0);
+    assert.deepEqual(
+      listRecentPrLineage(comp.store, "demo", 0).map((r) => r.prRef),
+      ["after-comp"],
+    );
+  } finally {
+    comp.store.close();
     store.close();
   }
 });
