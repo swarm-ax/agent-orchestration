@@ -5,7 +5,7 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { parseLandCheck } from "../shared/namespace.ts";
-import { landCheckCmd as decide, projectLanding } from "./entry-p8.ts";
+import { formatReminders, landCheckCmd as decide, projectLanding } from "./entry-p8.ts";
 import { landCheckCmd, nodeCompositorPorts } from "./entry-p9b.ts";
 import { pyJsonLoads, type PyObject } from "./forge/entry.ts";
 import { cleanRow, makeRepoFixture, runPy } from "./node-compositor-fixture.test.ts";
@@ -78,6 +78,7 @@ function fixture(t: TestContext, options: Row = {}) {
   }
   return {
     args,
+    assets,
     repo,
     env,
     ledger,
@@ -275,3 +276,91 @@ for (const decision of ["land", "close-and-redesign"]) {
     }
   });
 }
+
+for (const field of ["effective", "requested", "model"]) {
+  void test(`non-ASCII implementer select ${field} defers before locking`, (t) => {
+    const { write, first, native, ledger, python } = fixture(t);
+    const rung =
+      field === "model"
+        ? { provider: "pool", model: "réviseur", effort: "high" }
+        : { [field]: "pool:réviseur@high" };
+    write([{ ...subject, event: "select", role: "implementer", ...rung }, first]);
+    assert.equal(native().status, "defer");
+    assert.equal(existsSync(ledger + ".reviews.lock.sqlite"), false);
+    const py = python();
+    assert.equal(py.exitCode, 0, py.stdout + py.stderr);
+  });
+}
+
+void test("patch budget charges the latest amendment in the first run position", (t) => {
+  const { write, first, native, ledger, python } = fixture(t, {
+    max_rounds: 3,
+    round_counting: "patch",
+  });
+  const rows = [
+    { ...first, run_id: "r1", patch_id: "p1" },
+    { ...first, run_id: "r2", patch_id: "p1" },
+    { ...first, run_id: "r1", patch_id: "p2" },
+    { ...first, run_id: "r3", patch_id: "p2" },
+  ];
+  write(rows);
+  const actual = native();
+  const locked = existsSync(ledger + ".reviews.lock.sqlite");
+  const py = python();
+  assert.equal(py.exitCode, 0, py.stdout + py.stderr);
+  assert.deepEqual(compareProtocol(t, rows, { max_rounds: 2, round_counting: "patch" }), [
+    "PR-7: 3 review rounds exceed cap 2",
+  ]);
+  assert.deepEqual(actual, { status: "defer", reason: "ordinary review cap" });
+  assert.equal(locked, false);
+});
+
+void test("cap recovery omits an empty repo directory", (t) => {
+  compareProtocol(
+    t,
+    [round("ordinary"), { ...subject, event: "review-cap", decision: "close-and-redesign" }],
+    {},
+    { repo: "" },
+  );
+});
+
+for (const [threshold, wantsEscalation] of [
+  ["2.0", false],
+  ["2", true],
+] as const) {
+  void test(`escalation threshold spelling ${threshold}`, (t) => {
+    const { assets, first, parity } = fixture(t);
+    writeFileSync(
+      assets,
+      `preferences:
+  escalation:
+    findings: ${threshold}
+`,
+    );
+    const stdout = parity([{ ...first, ...finding, finding_classes: { security: 2 } }], 3);
+    assert.equal(stdout.includes("orch.py escalate"), wantsEscalation, stdout);
+  });
+}
+
+void test("the compositor isolates exceptions while producing the protocol reminder", (t) => {
+  const { repo, env } = fixture(t);
+  const ports = nodeCompositorPorts({ cwd: repo, env, out: () => undefined });
+  const policy = {
+    repo: "demo",
+    assets: new Map(),
+    ledgerPath: "ledger",
+    lp: {
+      ...subject,
+      aliases: new Map(),
+      options: {
+        get max_rounds(): number {
+          throw new Error("test advisory failure");
+        },
+      },
+    },
+  };
+  const producer = ports.protocolReminder({}, policy, []);
+  assert.deepEqual(formatReminders(projectLanding(3), [producer]), [
+    "advisory: reminder unavailable; retry on the next run",
+  ]);
+});
