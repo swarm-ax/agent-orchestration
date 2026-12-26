@@ -135,6 +135,7 @@ export function planBoard(
   read: () => readonly Plan[],
   advisory?: string,
   owner?: OwnerOpts,
+  children?: (plans: readonly Plan[], folded: StatePrefixes | undefined) => unknown,
 ): SelectionResult {
   const vars = env.env ?? process.env;
   checkBoardCaller(vars, parsed);
@@ -153,21 +154,7 @@ export function planBoard(
   if (views.some((view) => view.plan.hasRepo)) deferNow("issue flow needs Python");
   if (views.some((view) => view.stale && view.plan.owner !== null))
     deferNow("nudge offers need Python");
-  if (owner !== undefined) {
-    const delegated = new Set(
-      all
-        .filter((p) => p.span && p.owner === owner.mine)
-        .flatMap((p) => (p.rows ?? []).filter((r) => r.group !== "done").flatMap((r) => r.threads)),
-    );
-    const hasChild = all.some(
-      (p) =>
-        p.span &&
-        p.owner !== null &&
-        p.owner !== owner.mine &&
-        (p.reportsTo === owner.mine || delegated.has(p.owner)),
-    );
-    if (hasChild) deferNow("child health needs Python");
-  }
+  children?.(all, folded);
   if (owner?.priorityEnabled === true && views.some((v) => hasQualifiedRef(v.rows)))
     deferNow("backlog ranking needs Python");
   return report(ctx, pdir, vars, all, views, advisory, owner);

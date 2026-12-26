@@ -1,5 +1,9 @@
+import type { AssetsView } from "../../host/types.ts";
 import { readHealth } from "../../installer/health.ts";
 import { defaultCacheDir } from "../../lifecycle-install-command.ts";
+import type { Plan, StatePrefixes } from "./board-plans.ts";
+import { childHealth, checkoutPolicy } from "./child-health.ts";
+import type { BoardEnv } from "./sandbox.ts";
 
 /**
  * One stderr line about the native engine install, only when `<cache>/native.health.json` is a
@@ -16,4 +20,16 @@ export function healthNote(env: NodeJS.ProcessEnv): string {
   } catch {
     return "";
   }
+}
+
+/** `board --mine`'s child-health check, bound to the call's assets and repository policy. */
+export function boardChildHealth(
+  env: BoardEnv,
+  assets: AssetsView | undefined,
+  mine: string,
+): (planRecords: readonly Plan[], folded: StatePrefixes | undefined) => void {
+  return (planRecords: readonly Plan[], folded: StatePrefixes | undefined) => {
+    const policy = assets === undefined ? undefined : checkoutPolicy(env.cwd, env.env);
+    childHealth(planRecords, mine, { assets, policy, folded });
+  };
 }
