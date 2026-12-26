@@ -14,18 +14,21 @@ const cli = resolve(import.meta.dirname, "../local-priority.ts");
 
 // Each worker prints "busy" the first time every slot is taken, "held" once it owns one,
 // and lets go when its input closes. "orphan" also leaves a child that inherits the slot file.
+// A kind as the mode asks for that second slot after the first input line.
 const workers = {
   node: `
     import { spawn } from "node:child_process";
-    import { existsSync, readdirSync, readFileSync, readlinkSync, writeSync } from "node:fs";
+    import { existsSync, readdirSync, readFileSync, readlinkSync, readSync, writeSync } from "node:fs";
     import { acquireVerifySlot } from ${JSON.stringify(cli)};
     let said = false;
-    const slot = acquireVerifySlot(process.argv[1], { now: () => 0, memory: () => ({ share: 0, raw: 0, full: 0 }), sleep: () => {
+    const host = { now: () => 0, memory: () => ({ share: 0, raw: 0, full: 0 }), sleep: () => {
       if (!said) writeSync(1, "busy\\n");
       said = true;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-    } });
-    if (process.argv[2] === "orphan") {
+    } };
+    const [, kind, mode] = process.argv;
+    const slot = acquireVerifySlot(kind, host);
+    if (mode === "orphan") {
       const table = "/proc/self/fd";
       const files = !existsSync(table) ? [] : readdirSync(table).map(Number).filter((fd) => {
         try { return readlinkSync(table + "/" + fd).endsWith(".lock.sqlite"); } catch { return false; }
@@ -34,6 +37,15 @@ const workers = {
       writeSync(1, "orphan " + child.pid + "\\n");
     }
     writeSync(1, "held\\n");
+    if (mode !== "" && mode !== "orphan") {
+      readSync(0, Buffer.alloc(1));
+      try {
+        acquireVerifySlot(mode, host).release();
+        writeSync(1, "held " + mode + "\\n");
+      } catch (error) {
+        writeSync(1, "refused: " + error.message + "\\n");
+      }
+    }
     readFileSync(0);
     slot.release();
     writeSync(1, "released\\n");`,
@@ -47,13 +59,22 @@ def pause(_):
         print("busy", flush=True)
     said = True
     time.sleep(0.02)
-with verify_slot(sys.argv[1], sleep=pause, memory=lambda: (0, 0, 0)):
-    if sys.argv[2] == "orphan":
+kind, mode = sys.argv[1:]
+host = {"sleep": pause, "memory": lambda: (0, 0, 0)}
+with verify_slot(kind, **host):
+    if mode == "orphan":
         table = "/proc/self/fd"
         files = [int(fd) for fd in (os.listdir(table) if os.path.exists(table) else ())
                  if os.path.realpath(f"{table}/{fd}").endswith(".lock.sqlite")]
         print("orphan", subprocess.Popen(["sleep", "600"], pass_fds=files).pid, flush=True)
     print("held", flush=True)
+    if mode not in ("", "orphan"):
+        os.read(0, 1)
+        try:
+            with verify_slot(mode, **host):
+                print("held", mode, flush=True)
+        except RuntimeError as error:
+            print("refused:", error, flush=True)
     sys.stdin.read()
 print("released", flush=True)`,
 } as const;
@@ -188,6 +209,30 @@ for (const kind of ["verify", "native-build", "replay"])
       },
     );
 
+for (const [builder, replayer] of [languages, languages.toReversed()] as const)
+  void test(
+    `a ${builder} build and a ${replayer} replay that want each other's slot both end`,
+    limit,
+    async (t) => {
+      const { env } = sandbox(t, 1);
+      const build = start(t, env, builder, "native-build", "replay");
+      const replay = start(t, env, replayer, "replay", "native-build");
+      assert.deepEqual(await Promise.all([next(build), next(replay)]), ["held", "held"]);
+      replay.child.stdin.write("x");
+      assert.equal(await next(replay), "busy");
+      build.child.stdin.write("x");
+      assert.equal(
+        await next(build),
+        "refused: take the replay slot before the native-build slot, not while holding it",
+      );
+      build.child.stdin.end();
+      assert.equal(await next(build), "released");
+      assert.equal(await next(replay), "held native-build");
+      replay.child.stdin.end();
+      assert.equal(await next(replay), "released");
+    },
+  );
+
 void test("the slot command runs under a slot at nice 10 and returns the exit code", limit, (t) => {
   const { dir, env } = sandbox(t, 1);
   const script = `
@@ -212,21 +257,44 @@ void test("the slot command runs under a slot at nice 10 and returns the exit co
   assert.match(usage.stderr, /^usage: /u);
 });
 
-void test("stopping the slot command stops the command it runs", limit, async (t) => {
-  const { env } = sandbox(t, 1);
-  const args = [...slotCommand, "--", "sh", "-c", "echo $$; exec sleep 600"];
-  const child = spawn(process.execPath, args, { env, stdio: ["ignore", "pipe", "inherit"] });
-  t.after(() => child.kill("SIGKILL"));
-  let stopped = false;
-  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-  const command = Number(await next({ lines }));
-  t.after(() => {
-    if (!stopped) process.kill(command, "SIGKILL");
+// The command prints the PID of a background process that ignores its terminal and its parent.
+const background = 'sleep 600 >/dev/null 2>&1 & echo "$!"; ';
+for (const [name, script, stop, status] of [
+  ["stopping the slot command stops", `${background} wait`, true, 143],
+  ["a command that ends stops", `${background} exit 3`, false, 3],
+  [
+    "a stopped command that ignores the signal still stops",
+    `trap "" TERM; ${background} wait`,
+    true,
+    137,
+  ],
+] as const)
+  void test(`${name} its descendants before the slot is free`, limit, async (t) => {
+    const { env } = sandbox(t, 1);
+    env["AO_SUPERVISOR_GRACE_MS"] = "300";
+    const child = spawn(process.execPath, [...slotCommand, "--", "sh", "-c", script], {
+      env,
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    t.after(() => child.kill("SIGKILL"));
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    const descendant = Number(await next({ lines }));
+    const alive = () => {
+      try {
+        return process.kill(descendant, 0);
+      } catch {
+        return false;
+      }
+    };
+    t.after(() => alive() && process.kill(descendant, "SIGKILL"));
+    const other = start(t, env, "python", "verify");
+    if (stop) {
+      assert.equal(await next(other), "busy");
+      child.kill("SIGTERM");
+    }
+    let line = await next(other);
+    if (line === "busy") line = await next(other);
+    assert.deepEqual([line, alive()], ["held", false]);
+    await exited(child);
+    assert.equal(child.exitCode, status);
   });
-  const closed = once(child, "close");
-  child.kill("SIGTERM");
-  // The output closes only after both processes end.
-  await closed;
-  stopped = true;
-  assert.equal(child.exitCode, 143);
-});

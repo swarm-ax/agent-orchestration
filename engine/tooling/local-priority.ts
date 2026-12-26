@@ -1,8 +1,9 @@
-import { spawn } from "node:child_process";
-import { accessSync, constants as fsConstants, mkdirSync, readFileSync } from "node:fs";
-import { availableParallelism, constants, getPriority, homedir, setPriority } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { accessSync, chmodSync, constants, mkdirSync, readFileSync, statSync } from "node:fs";
+import { availableParallelism, getPriority, homedir, setPriority } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+
+import { exitStatus, superviseCommand } from "../src/lifecycle-supervisor.ts";
 
 export { availableParallelism };
 
@@ -35,21 +36,13 @@ function readText(path: string): string {
   }
 }
 
-/** This process's cgroup v2 directories, from its own up to the root; empty off Linux. */
+/** This process's cgroup v2 directories; without cgroup v2 their files are absent. */
 function cgroupLevels(): string[] {
-  if (process.platform !== "linux") return [];
   const root = "/sys/fs/cgroup";
-  const membership = readText("/proc/self/cgroup")
-    .split("\n")
-    .find((line) => line.startsWith("0::"));
-  let directory = resolve(root, `.${membership?.slice(3) ?? "/"}`);
-  if (!directory.startsWith(`${root}/`)) directory = root;
-  const levels = [directory];
-  while (directory !== root) {
-    directory = dirname(directory);
-    levels.push(directory);
-  }
-  return levels;
+  const path = /^0::\/(.*)$/mu.exec(readText("/proc/self/cgroup"))?.[1] ?? "";
+  const parts = path.split("/");
+  if (parts.includes("..")) return [root];
+  return [root, ...parts.map((_, i) => join(root, ...parts.slice(0, i + 1)))];
 }
 
 export function cgroupCpus(cpus = availableParallelism(), levels = cgroupLevels()): number {
@@ -60,30 +53,35 @@ export function cgroupCpus(cpus = availableParallelism(), levels = cgroupLevels(
   return Math.min(cpus, ...quotas);
 }
 
+const MEMORY_FILES = ["memory.max", "memory.current", "memory.stat", "memory.pressure"];
 type CgroupMemory = { share: number; raw: number; full: number };
 
 /**
  * The worst value of any cgroup level with a finite memory limit; all 0 without one.
  * `share` leaves out what the kernel can drop: clean file cache (never `file`, which includes
  * tmpfs) and reclaimable slab. `raw` is the plain share of a level without a readable memory.stat.
- * `full` is the percentage of the last 10 s in which every task waited for memory.
+ * `full` is the percentage of the last 10 s in which every task waited for memory. A reading that is
+ * missing or malformed counts as absent and hides no other.
  */
 export function cgroupMemory(levels = cgroupLevels()): CgroupMemory {
   const worst = { share: 0, raw: 0, full: 0 };
   for (const level of levels) {
-    const limit = Number(readText(join(level, "memory.max")));
-    if (!(limit > 0)) continue;
-    const current = Number(readText(join(level, "memory.current")));
-    const text = readText(join(level, "memory.stat"));
-    const stat = new Map(text.split("\n").map((line) => [line.split(" ")[0], line.split(" ")[1]]));
+    const [max = "", used = "", text = "", pressure = ""] = MEMORY_FILES.map((file) =>
+      readText(join(level, file)),
+    );
+    const limit = /^\d+$/u.test(max) ? Number(max) : 0;
+    if (limit === 0) continue;
+    const full = /^full avg10=(\d+(?:\.\d+)?) /mu.exec(pressure);
+    worst.full = Math.max(worst.full, Number(full?.[1] ?? 0));
+    if (!/^\d+$/u.test(used)) continue;
+    const current = Number(used);
+    const stat = new Map([...text.matchAll(/^(\w+) (\d+)$/gmu)].map((line) => [line[1], line[2]]));
     const bytes = (name: string) => Number(stat.get(name) ?? 0);
     const cache = bytes("inactive_file") + bytes("active_file");
     const clean = Math.max(0, cache - bytes("file_dirty") - bytes("file_writeback"));
     const kept = Math.max(0, current - clean - bytes("slab_reclaimable"));
     if (text === "") worst.raw = Math.max(worst.raw, current / limit);
     else worst.share = Math.max(worst.share, kept / limit);
-    const pressure = /^full avg10=([\d.]+)/mu.exec(readText(join(level, "memory.pressure")));
-    worst.full = Math.max(worst.full, Number(pressure?.[1] ?? 0));
   }
   return worst;
 }
@@ -104,7 +102,7 @@ const MEMORY_SHARE = 0.8;
 const MEMORY_RAW_SHARE = 0.85;
 const MEMORY_FULL_PRESSURE = 15;
 const held = new Map<SlotKind, Slot>();
-let warned = false;
+let warned = "";
 const sleepCell = new Int32Array(new SharedArrayBuffer(4));
 const realHost: SlotHost = {
   now: () => performance.now(),
@@ -150,11 +148,16 @@ function slotDirectory(): string {
     if (directory === "") continue;
     try {
       mkdirSync(directory, { recursive: true, mode: 0o700 });
-      accessSync(directory, fsConstants.W_OK | fsConstants.X_OK);
-      return directory;
+      if (statSync(directory).uid === process.getuid?.()) {
+        chmodSync(directory, 0o700);
+        accessSync(directory, constants.W_OK | constants.X_OK);
+        return directory;
+      }
     } catch (error) {
       failure = error;
+      continue;
     }
+    throw Object.assign(new Error(`${directory} belongs to another user`), { code: "EPERM" });
   }
   throw failure;
 }
@@ -163,6 +166,7 @@ function slotDirectory(): string {
 function tryLock(path: string): DatabaseSync | undefined {
   const db = new DatabaseSync(path);
   try {
+    chmodSync(path, 0o600);
     db.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
     return db;
   } catch (error) {
@@ -204,7 +208,8 @@ function waitForLock(kind: SlotKind, count: number, host: SlotHost): DatabaseSyn
 
 /**
  * Blocks until this process tree holds a slot; a no-op in CI, with AO_VERIFY_SLOT=0, or under a
- * holder. Every kind also counts as verification, so two kinds cannot deadlock.
+ * holder. Every kind also counts as verification, and a replay slot is taken only before a
+ * native-build slot, so no two holders wait for each other.
  * Subtract `waitedMs` from any time limit that started before the call.
  */
 export function acquireVerifySlot(
@@ -218,6 +223,8 @@ export function acquireVerifySlot(
   if (slot === undefined) {
     const covering = kind === "verify" ? Object.values(HELD_ENV) : [HELD_ENV[kind]];
     if (covering.some((name) => process.env[name] === "1")) return bypass;
+    if (kind === "replay" && process.env[HELD_ENV["native-build"]] === "1")
+      throw new Error("take the replay slot before the native-build slot, not while holding it");
     const slots = kind === "verify" ? verifySlotCount() : 1;
     slot = { count: 0 };
     try {
@@ -225,8 +232,9 @@ export function acquireVerifySlot(
     } catch (error) {
       // Only file system and SQLite errors carry a code.
       if (!(error instanceof Error && "code" in error)) throw error;
-      if (!warned) process.stderr.write(`[verify-slot] running without a slot: ${String(error)}\n`);
-      warned = true;
+      const warning = `[verify-slot] running without a slot: ${error.message}\n`;
+      if (warned !== warning) process.stderr.write(warning);
+      warned = warning;
     }
     held.set(kind, slot);
     process.env[HELD_ENV[kind]] = "1";
@@ -262,17 +270,15 @@ export async function withVerifySlot<T>(
   }
 }
 
-function runCommand(command: string, args: readonly string[]): Promise<number> {
-  return new Promise((done, fail) => {
-    // Listen first: a signal between the spawn and the listener would leave the command running.
-    for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"] as const)
-      process.on(signal, () => child.kill(signal));
-    const child = spawn(command, args, { stdio: "inherit" });
-    child.once("error", fail);
-    child.once("exit", (code, signal) =>
-      done(code ?? 128 + (signal === null ? 0 : constants.signals[signal])),
-    );
-  });
+/** Runs a command in its own process group and returns once the whole group is gone. */
+async function runCommand(command: string, args: readonly string[]): Promise<number> {
+  // Listen first: a signal between the spawn and the listener would leave the command running.
+  for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"] as const)
+    process.on(signal, () => child.cancel(signal));
+  const child = superviseCommand(command, args);
+  const result = await child.done;
+  if (result.error !== null) process.stderr.write(`[verify-slot] ${result.error}\n`);
+  return exitStatus(result);
 }
 
 if (import.meta.main) {

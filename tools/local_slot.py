@@ -1,7 +1,4 @@
-"""Cooperative per-user slots for heavy local verification.
-
-The engine's local-priority.ts mirrors this pool; keep the file names, variables and messages equal.
-"""
+"""Mirror of the slot pool in the engine's local-priority.ts; keep names, variables and messages equal."""
 
 from contextlib import contextmanager
 import os
@@ -22,7 +19,7 @@ MEMORY_RAW_SHARE = 0.85
 MEMORY_FULL_PRESSURE = 15
 POOL = "agent-verify-slots-v1"
 _held = {}
-_warned = False
+_warned = None
 
 
 def slot_count(cpus=None):
@@ -34,17 +31,6 @@ def slot_count(cpus=None):
     return int(setting)
 
 
-def _cgroup_levels():
-    try:
-        lines = Path("/proc/self/cgroup").read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return []
-    group = CGROUP_ROOT / next((line[4:] for line in lines if line.startswith("0::/")), "")
-    if ".." in group.parts:
-        group = CGROUP_ROOT
-    return [level for level in (group, *group.parents) if level.is_relative_to(CGROUP_ROOT)]
-
-
 def _cgroup_file(path):
     try:
         return path.read_text(encoding="utf-8", errors="replace")
@@ -52,20 +38,27 @@ def _cgroup_file(path):
         return ""
 
 
-def cgroup_memory(levels=None):
-    """Return the worst (share, raw, full) of any cgroup level with a finite memory limit; zeros without one.
+def _cgroup_levels():
+    path = re.search(r"^0::/(.*)$", _cgroup_file(Path("/proc/self/cgroup")), re.MULTILINE)
+    group = CGROUP_ROOT / (path[1] if path else "")
+    if ".." in group.parts:
+        group = CGROUP_ROOT
+    return [level for level in (group, *group.parents) if level.is_relative_to(CGROUP_ROOT)]
 
-    `share` leaves out what the kernel can drop: clean file cache (never `file`, which includes tmpfs)
-    and reclaimable slab. `raw` is the plain share of a level without a readable memory.stat. `full` is
-    the percentage of the last 10 s in which every task waited for memory.
-    """
+
+def cgroup_memory(levels=None):
+    """Return the worst (share, raw, full) of any level with a finite limit, as `cgroupMemory` defines them."""
     share = raw = full = 0
     for level in _cgroup_levels() if levels is None else levels:
-        limit, current = (_cgroup_file(level / name).strip() for name in ("memory.max", "memory.current"))
-        if not limit.isdecimal() or not current.isdecimal() or int(limit) == 0:
+        limit, current, text, pressure = (_cgroup_file(level / f"memory.{name}").strip()
+                                          for name in ("max", "current", "stat", "pressure"))
+        if not limit.isdecimal() or int(limit) == 0:
+            continue
+        reading = re.search(r"^full avg10=(\d+(?:\.\d+)?) ", pressure, re.MULTILINE)
+        full = max(full, float(reading[1]) if reading else 0)
+        if not current.isdecimal():
             continue
         limit, current = int(limit), int(current)
-        text = _cgroup_file(level / "memory.stat")
         if text:
             stat = {name: int(value) for name, value in re.findall(r"^(\w+) (\d+)$", text, re.MULTILINE)}
             cache = stat.get("inactive_file", 0) + stat.get("active_file", 0)
@@ -73,8 +66,6 @@ def cgroup_memory(levels=None):
             share = max(share, max(0, current - clean - stat.get("slab_reclaimable", 0)) / limit)
         else:
             raw = max(raw, current / limit)
-        pressure = re.search(r"^full avg10=([\d.]+)", _cgroup_file(level / "memory.pressure"), re.MULTILINE)
-        full = max(full, float(pressure[1]) if pressure else 0)
     return share, raw, full
 
 
@@ -102,25 +93,27 @@ def _directory():
             continue
         try:
             Path(directory).mkdir(mode=0o700, parents=True, exist_ok=True)
-            if os.access(directory, os.W_OK | os.X_OK):
-                return directory
-            failure = PermissionError(f"{directory} is not writable")
+            if os.stat(directory).st_uid == os.getuid():
+                os.chmod(directory, 0o700)
+                if os.access(directory, os.W_OK | os.X_OK):
+                    return directory
+                raise PermissionError(f"{directory} is not writable")
         except OSError as error:
             failure = error
+            continue
+        raise PermissionError(f"{directory} belongs to another user")
     raise failure
 
 
 def _try_lock(path):
-    """Lock without writing a page, so the kernel frees the slot whenever the holder dies.
-
-    Match the text of a busy error because `sqlite_errorcode` needs Python 3.11.
-    """
+    """Lock as `tryLock` does; match the text of a busy error because `sqlite_errorcode` needs Python 3.11."""
     db = sqlite3.connect(path, timeout=0, isolation_level=None, check_same_thread=False)
     try:
+        os.chmod(path, 0o600)
         db.execute("PRAGMA busy_timeout=0").close()
         db.execute("BEGIN IMMEDIATE")
         return db
-    except sqlite3.Error as error:
+    except (OSError, sqlite3.Error) as error:
         db.close()
         if str(error) == "database is locked":
             return None
@@ -150,11 +143,7 @@ def _wait_for_lock(kind, count, now, sleep, memory):
 
 @contextmanager
 def verify_slot(kind="verify", *, now=time.monotonic, sleep=time.sleep, memory=cgroup_memory):
-    """Hold a slot for this process tree and yield the seconds spent waiting for it.
-
-    It is a no-op in CI, with AO_VERIFY_SLOT=0, or under a holder. Every kind also counts as
-    verification, so two kinds cannot deadlock.
-    """
+    """Hold a slot by the rules of `acquireVerifySlot` and yield the seconds spent waiting for it."""
     global _warned
     if os.environ.get("CI") or os.environ.get("AO_VERIFY_SLOT") == "0":
         yield 0
@@ -165,14 +154,16 @@ def verify_slot(kind="verify", *, now=time.monotonic, sleep=time.sleep, memory=c
         if any(os.environ.get(name) == "1" for name in (HELD_ENV.values() if kind == "verify" else [variable])):
             yield 0
             return
+        if kind == "replay" and os.environ.get(HELD_ENV["native-build"]) == "1":
+            raise RuntimeError("take the replay slot before the native-build slot, not while holding it")
         count = slot_count() if kind == "verify" else 1
         db = None
         try:
             db = _wait_for_lock(kind, count, now, sleep, memory)
         except (OSError, sqlite3.Error) as error:
-            if not _warned:
+            if _warned != str(error):
                 print(f"[verify-slot] running without a slot: {error}", file=sys.stderr, flush=True)
-            _warned = True
+            _warned = str(error)
         slot = _held[kind] = {"count": 0, "db": db}
         os.environ[variable] = "1"
     slot["count"] += 1

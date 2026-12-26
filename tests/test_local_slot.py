@@ -40,7 +40,7 @@ class LocalSlot(unittest.TestCase):
                      "AO_REPLAY_SLOT_HELD", "AO_VERIFY_MEM_MAX_RATIO", "AO_VERIFY_MEM_PSI_FULL", "XDG_RUNTIME_DIR"):
             os.environ.pop(name, None)
         os.environ.update(HOME=str(self.root), AO_VERIFY_SLOT_DIR=str(self.dir), AO_VERIFY_SLOTS="1")
-        self.enterContext(patch.object(local_slot, "_warned", False))
+        self.enterContext(patch.object(local_slot, "_warned", None))
         self.stderr = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
 
     def lock(self, name):
@@ -80,6 +80,35 @@ class LocalSlot(unittest.TestCase):
         self.assertNotIn("AO_VERIFY_SLOT_HELD", os.environ)
         self.assertEqual([path.name for path in self.dir.iterdir()], ["slot-0.lock.sqlite"])
         self.free("slot-0")
+
+    def test_existing_pool_of_this_user_is_made_private_whatever_the_umask(self):
+        self.addCleanup(os.umask, os.umask(0o022))
+        self.dir.mkdir(mode=0o755)
+        (self.dir / "slot-0.lock.sqlite").touch(mode=0o644)
+        with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0, 0)), \
+                local_slot.verify_slot("replay", sleep=no_wait, memory=lambda: (0, 0, 0)):
+            modes = {path.name: path.stat().st_mode & 0o777 for path in (self.dir, *self.dir.iterdir())}
+        names = ("replay.lock.sqlite", "slot-0.lock.sqlite")
+        self.assertEqual(modes, {"slots": 0o700, **{name + end: 0o600 for name in names for end in ("", "-journal")}})
+
+    def test_pool_of_another_user_is_refused_not_used_or_replaced(self):
+        self.dir.mkdir()
+        with patch.object(os, "getuid", return_value=os.getuid() + 1), \
+                local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0, 0)):
+            pass
+        self.assertEqual(list(self.root.rglob("*")), [self.dir])
+        self.assertEqual(self.stderr.getvalue(),
+                         f"[verify-slot] running without a slot: {self.dir} belongs to another user\n")
+
+    def test_replay_is_refused_under_a_native_build(self):
+        quiet = {"sleep": no_wait, "memory": lambda: (0, 0, 0)}
+        with local_slot.verify_slot("replay", **quiet), local_slot.verify_slot("native-build", **quiet), \
+                local_slot.verify_slot("replay", **quiet):
+            pass
+        with local_slot.verify_slot("native-build", **quiet), \
+                self.assertRaisesRegex(RuntimeError, "take the replay slot before the native-build slot"):
+            with local_slot.verify_slot("replay", **quiet):
+                pass
 
     def test_nested_holders_and_failed_work_release_once(self):
         with self.assertRaisesRegex(RuntimeError, "work failed"), local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 0.84, 14.9)):
@@ -213,6 +242,24 @@ class LocalSlot(unittest.TestCase):
         self.assertEqual(local_slot.cgroup_memory([self.level("bare", 10, 9), wide]), (0.2, 0.9, 7.5))
         dirty = self.level("dirty", 10, 9, {"inactive_file": 5, "file_dirty": 9})
         self.assertEqual(local_slot.cgroup_memory([dirty])[0], 0.9)
+
+    def test_unusable_reading_hides_neither_its_level_nor_its_ancestors(self):
+        stat = {"inactive_file": 0}
+        parent = self.level("parent", 1000, 856, stat, "15.00")
+
+        def at(name, **files):
+            level = self.level(name, 1000, 100, stat, "16.00")
+            for file, text in files.items():
+                (level / f"memory.{file}").write_text(text)
+            return local_slot.cgroup_memory([level, parent])
+
+        self.assertEqual(at("no-current", current=""), (0.856, 0, 16))
+        self.assertEqual(at("bad-current", current="many\n"), (0.856, 0, 16))
+        self.assertEqual(at("bad-stat", stat="inactive_file invalid\n"), (0.856, 0, 16))
+        self.assertEqual(at("bad-limit", max="1e9\n"), (0.856, 0, 15))
+        for value in ("1..5", "x", "99.", "9e9"):
+            with self.subTest(value=value):
+                self.assertEqual(at(f"pressure {value}", pressure=f"full avg10={value} avg60=0.00\n"), (0.856, 0, 15))
 
     def test_directory_falls_back_to_the_runtime_and_home_directories(self):
         runtime, blocked = self.root / "run", self.root / "file"

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -119,6 +120,28 @@ void test("a held slot excludes others, stays empty on disk and is private", (t)
   assert.equal(process.env["AO_VERIFY_SLOT_HELD"], undefined);
   assert.deepEqual(readdirSync(dir), ["slot-0.lock.sqlite"]);
   lock(dir, "slot-0").close();
+});
+
+void test("an existing pool of this user is made private, whatever the umask", (t) => {
+  const umask = process.umask(0o022);
+  t.after(() => process.umask(umask));
+  const { dir } = sandbox(t, { AO_VERIFY_SLOTS: "1" });
+  mkdirSync(dir, { mode: 0o755 });
+  writeFileSync(join(dir, "slot-0.lock.sqlite"), "", { mode: 0o644 });
+  chmodSync(dir, 0o755);
+  const slots = [acquireVerifySlot("verify", noWait), acquireVerifySlot("replay", noWait)];
+  const modes = ["", ...readdirSync(dir).toSorted()].map((name) => [
+    name,
+    (statSync(join(dir, name)).mode & 0o777).toString(8),
+  ]);
+  for (const slot of slots) slot.release();
+  assert.deepEqual(modes, [
+    ["", "700"],
+    ["replay.lock.sqlite", "600"],
+    ["replay.lock.sqlite-journal", "600"],
+    ["slot-0.lock.sqlite", "600"],
+    ["slot-0.lock.sqlite-journal", "600"],
+  ]);
 });
 
 void test("nested holders keep the slot until the last release", (t) => {
@@ -343,6 +366,26 @@ void test("the tightest cgroup level sets the CPU count and the memory state", (
   assert.equal(cgroupMemory([dirty]).share, 0.9);
 });
 
+void test("an unusable reading hides neither the rest of its level nor its ancestors", (t) => {
+  const { root } = sandbox(t);
+  const parent = levelIn(root, "parent", memoryFiles("1000", 856, "inactive_file 0\n", "15.00"));
+  const usual = memoryFiles("1000", 100, "inactive_file 0\n", "16.00");
+  const at = (name: string, files: Record<string, string>) =>
+    cgroupMemory([levelIn(root, name, { ...usual, ...files }), parent]);
+  const pressed = { share: 0.856, raw: 0, full: 16 };
+  const calm = { share: 0.856, raw: 0, full: 15 };
+  assert.deepEqual(at("no-current", { "memory.current": "" }), pressed);
+  assert.deepEqual(at("bad-current", { "memory.current": "many\n" }), pressed);
+  assert.deepEqual(at("bad-stat", { "memory.stat": "inactive_file invalid\n" }), pressed);
+  assert.deepEqual(at("bad-limit", { "memory.max": "1e9\n" }), calm);
+  for (const value of ["1..5", "x", "99.", "9e9"])
+    assert.deepEqual(
+      at(`pressure ${value}`, { "memory.pressure": `full avg10=${value} avg60=0.00\n` }),
+      calm,
+      value,
+    );
+});
+
 void test("the directory falls back from the override to the runtime and home directories", (t) => {
   const { root, dir, lines } = sandbox(t);
   const [runtime, blocked] = [join(root, "run"), join(root, "file")];
@@ -373,6 +416,19 @@ void test("without a writable directory the work runs after one warning", async 
   assert.equal(await withVerifySlot("verify", () => "ran", noWait), "ran");
   assert.equal(lines.length, 1);
   assert.match(lines[0] ?? "", /^\[verify-slot\] running without a slot: .*\n$/u);
+});
+
+void test("a pool of another user is refused, not used or replaced", (t) => {
+  const { root, dir, lines } = sandbox(t);
+  mkdirSync(dir, { mode: 0o755 });
+  const uid = process.getuid?.() ?? 0;
+  t.mock.method(process as { getuid(): number }, "getuid", () => uid + 1);
+  acquireVerifySlot("verify", noWait).release();
+  assert.deepEqual(readdirSync(root), ["slots"]);
+  assert.deepEqual(readdirSync(dir), []);
+  assert.deepEqual(lines, [
+    `[verify-slot] running without a slot: ${dir} belongs to another user\n`,
+  ]);
 });
 
 void test("failed work releases the slot", async (t) => {
