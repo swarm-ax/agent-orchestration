@@ -118,7 +118,8 @@ export function taken(b: Box, start: string, r: Omit<Answer, "rows">): Answer {
   const text = readFileSync(b.ledger, "utf8");
   assert.ok(text.startsWith(start), text);
   writeFileSync(b.ledger, start);
-  const lines = text.slice(start.length).split("\n").filter(Boolean);
+  const lines = text.slice(start.length).split("\n");
+  assert.equal(lines.pop(), "", "the last row has no final newline");
   const rows = lines.map((line) => {
     const { ts, idempotency_key, ...row } = JSON.parse(line) as Record<string, unknown>;
     assert.equal(typeof ts, "string", line);
