@@ -291,7 +291,7 @@ void test("nodeTargetReader, nodePreflightFacts, and nodePolicyFacts wire real N
     assert.equal(pol.now().toISOString(), "2026-12-25T10:00:00.000Z");
     assert.equal(pol.router.admissionHold("demo"), null);
     assert.deepEqual(pol.legacyItemRefs(new Map()), []);
-    assert.throws(() => pol.legacyItemRefs(new Map([["x", 1]])), Defer);
+    assert.equal(pol.legacyItemRefs(new Map([["x", 1]])), null);
 
     const cl = defaultClosing(env, ledgerPath, dir);
     assert.deepEqual(cl.reviewRows(), []);
