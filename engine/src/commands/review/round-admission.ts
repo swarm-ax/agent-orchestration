@@ -156,13 +156,14 @@ const linked = (
   "parent_conflict disputed_authorship " +
   "author_conflict obligation obligations disappearing_obligation"
 ).split(" ");
+const planSha = (value: unknown) => ad.strip(h.named(value) ?? "").toLowerCase();
 function planIndex(aliases: ad.Aliases) {
   const implementations = new Set<string>();
   const bases = new Set<string>();
   function visit(row: ad.PyObject, label: string) {
-    const base = h.named(row.get("base"))?.toLowerCase();
-    const head = h.named(row.get("head"))?.toLowerCase();
-    if (base === undefined || head === undefined || base === head) return;
+    const base = planSha(row.get("base"));
+    const head = planSha(row.get("head"));
+    if (base === head) return;
     if (!isCommitSha(base) || !isCommitSha(head)) return;
     const id = row.get("ref_identity");
     const local = ad.isDict(id) ? h.named(id.get("local_id")) : label;
