@@ -91,11 +91,11 @@ const other =
       proof: { fetch: "github.com/acme/other" },
     },
   }) + "\n";
-void test("another project's self-review does not block local cap or forge review", (t) => {
+void test("another project's self-review does not block a verified distinct forge review", (t) => {
   pinUuid(t);
   const { cwd } = makeRepo();
-  const { compare } = setup(cwd, "", other.replace("review-round", "self-review"));
-  assert.equal(compare(["--ref", "PR-1", "--cap", "--repo-dir", cwd]), 3);
+  const { compare, run } = setup(cwd, "", other.replace("review-round", "self-review"));
+  assert.equal(run(["--ref", "PR-1", "--cap", "--repo-dir", cwd]).status, "defer");
   assert.equal(compare(["--ref", forge, "--self", "--run-id", "r1", "--repo-dir", cwd]), 0);
 });
 void test("an ordinary review in another project can trigger the Python shadow advisory", () => {
@@ -105,6 +105,8 @@ void test("an ordinary review in another project can trigger the Python shadow a
   const py = runPython(cwd, [...args, "--now", NOW, "--assets", assets, "--ledger", tsLedger], env);
   assert.ok(py.stdout.includes("current=distinct shadow=unresolved"));
   assert.deepEqual(run(args), { status: "defer", reason: "mixed review ref spellings" });
+  const foreign = run(["--ref", forge, "--cap", "--repo-dir", cwd]);
+  assert.deepEqual(foreign, { status: "defer", reason: "mixed review ref spellings" });
   assert.equal(readFileSync(tsLedger, "utf8"), other);
 });
 for (const kind of ["padding", "overlay", "policy"]) {
@@ -126,3 +128,85 @@ for (const kind of ["padding", "overlay", "policy"]) {
     assert.equal(readFileSync(tsLedger, "utf8"), "");
   });
 }
+
+function checkDefer(ledger: string, args: string[], rc: number, output: string, reason?: string) {
+  const { cwd } = makeRepo();
+  const { run, env, tsLedger, assets, gitCalls } = setup(cwd, "", ledger);
+  const argv = [...args, "--repo-dir", cwd];
+  const py = runPython(cwd, [...argv, "--now", NOW, "--assets", assets, "--ledger", tsLedger], env);
+  assert.equal(py.rc, rc, py.stdout);
+  assert.ok(py.stdout.includes(output), py.stdout);
+  if (rc === 3) assert.equal(readFileSync(tsLedger, "utf8"), ledger);
+  else assert.ok(readFileSync(tsLedger, "utf8").includes("ref_shadow"));
+  writeFileSync(tsLedger, ledger);
+  const before = gitCalls();
+  const result = run(argv);
+  assert.equal(result.status, "defer");
+  if (reason !== undefined) assert.equal(result.reason, reason);
+  assert.equal(readFileSync(tsLedger, "utf8"), ledger);
+  assert.deepEqual(gitCalls(), before);
+}
+for (const [prior, requested] of [
+  ["PR-042", "github.com/acme/widget#42"],
+  ["pr-042", "PR-42"],
+  ["acme/widget#042", "PR-42"],
+] as const) {
+  void test("zero-padded cap history " + prior + " vs " + requested, () => {
+    const ledger = [1, 2, 3]
+      .map(
+        (n) =>
+          JSON.stringify({
+            event: "review-round",
+            repo: "widget",
+            ref: prior,
+            run_id: "previous" + n,
+            result: "clean",
+            ref_identity: { version: 1, kind: "local", namespace: "widget", local_id: prior },
+          }) + "\n",
+      )
+      .join("");
+    checkDefer(
+      ledger,
+      ["--ref", requested, "--cap", "--close-and-redesign"],
+      3,
+      "hold review",
+      "mixed review ref spellings",
+    );
+  });
+}
+void test("local self-review needs shadow resolution for another project", () => {
+  checkDefer(
+    other.replace("review-round", "self-review"),
+    ["--ref", "PR-1", "--self", "--run-id", "s1"],
+    0,
+    "shadow=unresolved",
+  );
+});
+void test("local self-review must not append under another project's forge identity", () => {
+  checkDefer(
+    other.replace("review-round", "self-review").replaceAll("acme/other", "acme/widget"),
+    ["--ref", "#1", "--self", "--run-id", "s1"],
+    3,
+    "name the canonical project",
+  );
+});
+void test("unrelated checkout policy does not apply to a named project", () => {
+  const { cwd } = makeRepo();
+  writeFileSync(
+    join(cwd, "AGENTS.md"),
+    '## Orchestration\n- Repo-name: widget\n- Review-options: {"post_cap_fix_review":"once"}\n',
+  );
+  const { compare } = setup(cwd);
+  assert.equal(compare(["--ref", "item", "--repo-name", "other", "--cap"]), 3);
+});
+void test("review round tagged as a skill component needs Python cap history", () => {
+  const row = {
+    event: "review-round",
+    repo: "widget",
+    ref: "item",
+    run_id: "previous",
+    result: "clean",
+    component: "skill:agent-orchestration",
+  };
+  checkDefer(JSON.stringify(row) + "\n", ["--ref", "item", "--cap"], 3, "0/3");
+});
