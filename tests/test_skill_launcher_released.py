@@ -1,6 +1,7 @@
 """Released commands in `orch-launcher.sh` route to the engine by default without exporting `AO_ENGINE` (#618)."""
 
 import hashlib
+import re
 import shutil
 import subprocess
 import sys
@@ -41,6 +42,7 @@ class ReleasedCommands(unittest.TestCase):
                 ["check", "--full"],
                 ["item", "p", "i-1"],
                 ["log", "--event", "select"],
+                ["snapshot", "--from", "t3", "page.json", "--out", "snapshot.json"],
             ):
                 with self.subTest(shell=name, argv=argv):
                     result = self.call(*argv)
@@ -68,7 +70,7 @@ class ReleasedCommands(unittest.TestCase):
         probe_py.write_text(
             'import os, sys\nprint(f"python|released={os.environ.get(\'_AO_RELEASED\', \'\')}|{sys.argv[1:]}")\n'
         )
-        for command in ("check", "item", "log"):
+        for command in ("check", "item", "log", "snapshot"):
             for extra in (
                 {"AO_ENGINE": "python"},
                 {"AO_ENGINE": "python", "_AO_RELEASED": "1"},
@@ -107,22 +109,22 @@ class ReleasedCommands(unittest.TestCase):
         launcher_sh = self.scripts / "orch-launcher.sh"
         original = launcher_sh.read_text(encoding="utf-8")
         launcher_sh.write_text(
-            original.replace("RELEASED='check item log'", "RELEASED='check'"),
+            re.sub(r"(?m)^RELEASED=.*$", "RELEASED='check'", original),
             encoding="utf-8",
         )
-        for command in ("item", "log"):
+        for command in ("item", "log", "snapshot"):
             with self.subTest("single rollback", command=command):
                 result = self.call(command)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, f"python|released=|['{command}']\n".encode())
         self.assertEqual(self.call("check").stdout, b"engine|released=1|engine=|check\n")
         launcher_sh.write_text(
-            original.replace("RELEASED='check item log'", "RELEASED=''"),
+            re.sub(r"(?m)^RELEASED=.*$", "RELEASED=''", original),
             encoding="utf-8",
         )
         for name, shell in base.SHELLS.items():
             self.shell = shell
-            for argv in (["check"], ["item"], ["log"], ["dispatch-check"], []):
+            for argv in (["check"], ["item"], ["log"], ["snapshot"], ["dispatch-check"], []):
                 with self.subTest(shell=name, argv=argv):
                     result = self.call(*argv)
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -130,7 +132,7 @@ class ReleasedCommands(unittest.TestCase):
 
     def test_direct_orch_py_hands_off_released_commands_but_keeps_unreleased_in_python(self):
         (self.scripts / "orch_core.py").write_text("import sys\ndef main():\n    print('py', *sys.argv[1:])\n    return 0\n")
-        for command in ("check", "item", "log"):
+        for command in ("check", "item", "log", "snapshot"):
             with self.subTest("released direct", command=command):
                 direct = subprocess.run(
                     [sys.executable, self.scripts / "orch.py", command, "--help"],
