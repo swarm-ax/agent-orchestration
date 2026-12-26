@@ -1,7 +1,7 @@
 // `_check_dispatch` for settings that are the receipt's and need no approval; else Python answers.
 import { preference, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { loadCatalog } from "../reviewer-selection/catalog.ts";
+import { type Catalog, loadCatalog } from "../reviewer-selection/catalog.ts";
 import { avoidMatch, modelPolicy } from "../reviewer-selection/policy.ts";
 import { resolver } from "../reviewer-selection/resolve.ts";
 import { modelSnapshotBase } from "../reviewer-selection/text.ts";
@@ -30,6 +30,8 @@ export type Observed = Record<
   "provider" | "model" | "effort" | "tier" | "executed",
   string | undefined
 >;
+
+export type FileObservation = { worker: string | undefined; catalog: Catalog };
 
 export type VerifiedSettings = {
   provider: string;
@@ -83,7 +85,7 @@ function providerAliases(assets: YamlMap): Map<string, string> {
 
 /** Python `_pool_id` without harness overlays: the pool an alias names, the configured casing of a
  * pool, else `id` itself. */
-function canonicalPool(assets: YamlMap, id: string): [string, YamlMap | undefined] {
+export function canonicalPool(assets: YamlMap, id: string): [string, YamlMap | undefined] {
   const named = providerAliases(assets).get(id.toLowerCase()) ?? id;
   const found = pool(assets, named);
   return [found === undefined ? named : (found.get("id") as string), found];
@@ -146,10 +148,9 @@ function approvedModel(
   [provider, chosen, mid, effort]: readonly [string, YamlMap | undefined, string, string],
   observed: { model: string | null; executed: string | null; requested: string | null },
   assets: YamlMap,
-  assetsPath: string,
+  catalog: Catalog,
   context: Readonly<Record<string, unknown>>,
 ): { canonical: string; reportedModel: string | null } {
-  const catalog = loadCatalog(skillFile("catalog.yaml"), assetsPath);
   const resolve = resolver(catalog);
   const resolveSnapshot: typeof resolve = (name, allowPrefixes, allowFuzzy) => {
     const [model, ambiguous] = resolve(name, allowPrefixes, allowFuzzy);
@@ -211,11 +212,15 @@ export function observationAdvisory(settings: VerifiedSettings, run: string): st
 }
 
 /** The settings Python records when supplied observations match the receipt's rung and tier. */
+export const readDispatchCatalog = (assetsPath: string): Catalog =>
+  loadCatalog(skillFile("catalog.yaml"), assetsPath);
+
 export function verified(
   receipt: Readonly<Record<string, unknown>>,
   observed: Observed,
   assets: YamlMap,
   assetsPath: string,
+  catalog?: Catalog,
 ): VerifiedSettings {
   requirePlainChecks(assets);
   const rung = RUNG.exec(String(receipt.rung)) ?? deferNow("rung");
@@ -241,7 +246,7 @@ export function verified(
     [provider, chosen, mid, effort],
     spoken,
     assets,
-    assetsPath,
+    catalog ?? readDispatchCatalog(assetsPath),
     receipt,
   );
   const reported: Record<DispatchField, string | null> = {

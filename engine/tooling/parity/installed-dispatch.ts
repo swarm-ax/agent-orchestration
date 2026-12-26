@@ -44,6 +44,19 @@ const forms = [
     "gpt-6.2-sol",
   ],
   ["--harness", "t3", ...worker],
+  [
+    "--harness",
+    "t3",
+    "--ref",
+    ref,
+    "--selection",
+    selection,
+    "--now",
+    now,
+    "--observed",
+    "observed.json",
+  ],
+  ["--harness", "t3", ...worker, "--observed", "observed.json"],
 ];
 
 function check(binary: string): void {
@@ -144,7 +157,22 @@ function check(binary: string): void {
     ]);
     assert.equal(makeReceipt.code, 0, makeReceipt.out + makeReceipt.err);
     const seed = readFileSync(ledger);
+    const observation = JSON.stringify({
+      structuredContent: {
+        childRunId: "worker-turn",
+        childThreadId: "fixture-worker",
+        modelSelection: {
+          providerInstanceId: "codex",
+          model: "gpt-6.2-sol",
+          options: [
+            { id: "reasoningEffort", value: "low" },
+            { id: "serviceTier", value: "default" },
+          ],
+        },
+      },
+    });
     for (const cwd of [repo, linked]) {
+      writeFileSync(join(cwd, "observed.json"), observation);
       for (const form of forms) {
         const args = ["dispatch-check", ...form];
         writeFileSync(ledger, seed);

@@ -14,6 +14,7 @@ export type Plan = {
   receipt: PyObject;
   settings: ReturnType<typeof verified>;
   run: string;
+  worker?: string;
   harness: string;
   budget: BudgetOptions;
   /** The final review this dispatch claims. */
@@ -39,7 +40,7 @@ export function markShadow(row: Map<string, PyJson>): void {
 }
 
 /** Built on the parsed receipt, so that its floats stay floats. */
-export function boundRow({ receipt, now, settings, run, shadowed }: Plan): Row {
+export function boundRow({ receipt, now, settings, run, worker, shadowed }: Plan): Row {
   const { provider, model, effort, executed, requested, missing } = settings;
   const isOk = missing.length === 0;
   const writtenProvider = isOk ? provider : requested.provider;
@@ -70,6 +71,7 @@ export function boundRow({ receipt, now, settings, run, shadowed }: Plan): Row {
     ...(isOk
       ? { effective: `${provider}:${model}@${effort}`, effective_service_tier: "default" }
       : {}),
+    ...(worker === undefined ? {} : { worker }),
     ...(executed === null ? {} : { executed_model: executed }),
   };
   for (const [key, item] of Object.entries(bound)) row.set(key, item as PyJson);
