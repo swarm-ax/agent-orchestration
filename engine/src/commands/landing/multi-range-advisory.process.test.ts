@@ -419,6 +419,6 @@ void test("R1 F6 inferred local tip with a different reviewed base", (t) => {
     "low",
     ...args.slice(10, 14),
   );
-  const { actual } = run([{ ...first, ref: "local", base: head, head: tip }]);
+  const { actual } = run([{ ...first, ref: "local", base: head, head: tip }, { ...first, ref:"local",head:tip,run_id:"later" }]);
   assert.equal(actual.status, "defer");
 });
