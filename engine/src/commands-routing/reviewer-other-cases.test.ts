@@ -314,4 +314,4 @@ export function resetAnswers(
     },
   ];
 }
-export { grantPreviews, trackedCases } from "./tracked-cases.test.ts";
+export { grantPreviews, trackedCases, trackedNotes, trackedDefers } from "./tracked-cases.test.ts";

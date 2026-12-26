@@ -1,11 +1,9 @@
 // Subset of `partition_paused_work` (orch_pause.py) for due follow-ups: returns the due entries
 // held by a paused plan, and defers narrowly on thread snapshots, unreadable/legacy plans or
 // non-plain entry fields.
-import { realpathSync } from "node:fs";
-
 import { planTexts } from "../commands-dispatch/pause-check.ts";
 import { pyStrip } from "../commands-plans/types.ts";
-import { scanPlan } from "../commands/plans/plan-file.ts";
+import { scanPlanText } from "../commands/plans/plan-file.ts";
 import { itemsLayout, unescape, type Layout } from "../commands/plans/table.ts";
 import { isAscii } from "../commands/review/report-text.ts";
 import type { YamlMap } from "../core/yaml.ts";
@@ -24,7 +22,6 @@ type Journal = NonNullable<Parameters<typeof planTexts>[1]>;
 const MARKER = "<!-- orch:paused ";
 const THREADS_COL = pythonRegex(String.raw`^threads?\Z`);
 const PRINTABLE_THREAD = pythonRegex(String.raw`^[\x21-\x2b\x2d-\x7b\x7d-\x7e]+\Z`);
-const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 type PausedRow = { id: string; labels: ReadonlySet<string>; threads: readonly string[] };
 type PausedPlan = {
@@ -68,9 +65,7 @@ function loadPausedPlans(plansDir: string, journal: Journal): PausedPlan[] {
       deferNow("a paused plan has a thread snapshot");
     let layout: Layout | undefined;
     try {
-      const plan = scanPlan(realpathSync.native(path));
-      if (utf8.decode(plan.base.bytes) !== text) deferNow("a paused plan changed during read");
-      layout = itemsLayout(plan);
+      layout = itemsLayout(scanPlanText(text));
     } catch {
       deferNow("a paused plan needs Python");
     }

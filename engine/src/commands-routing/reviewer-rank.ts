@@ -76,7 +76,6 @@ type Ranking = {
   previewGrants?: boolean;
   grants: ReturnType<typeof requireDefaults>;
   shared: View["shared"];
-  poolId: View["poolId"];
 };
 
 /** The reason a skip note stands for, when Python counts the pool as excluded for it. */
@@ -182,7 +181,12 @@ function eligible(ranking: Ranking, scan: Scanned, pair: string): Eligible | und
   const skippedGrants = grantNotes(ranking, found, offer === undefined);
   if (offer === undefined) return;
   for (const one of skippedGrants) scan.granted.add(one);
-  const granting = found === undefined ? undefined : grants.access(found, account, ranking.poolId);
+  const pooled = (spelled: string): string => {
+    const routedPool = ranking.shared(`${spelled}:`).slice(0, -1);
+    const id = models.providerState(context.assets, routedPool, context.now).pool.get("id");
+    return typeof id === "string" ? id : routedPool;
+  };
+  const granting = found === undefined ? undefined : grants.access(found, account, pooled);
   const skipped = catalogSkip(found, false, granting?.allowed);
   if (found === undefined || granting === undefined || skipped !== undefined)
     return note(skipped ?? "");
@@ -278,7 +282,9 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
     avoid: models.avoidMatch(assets, resolve),
     author,
   };
-  const granted = new Set(author === undefined ? [] : grants.skipped(author.get("id") as string));
+  const granted = grants.resetNotes(call.available, shared, resolve);
+  if (author !== undefined)
+    for (const line of grants.skipped(author.get("id") as string)) granted.add(line);
   const scan: Scanned = { rows: [], notes: [], excluded: new Map(), surplus: [], granted };
   const ranking = {
     context,
@@ -287,7 +293,6 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
     previewGrants: implementing && call.risk === "high",
     grants,
     shared,
-    poolId,
   };
   for (const pair of call.available) consider(ranking, scan, pair);
   if (scan.granted.size > 10) deferNow("a capped note list");

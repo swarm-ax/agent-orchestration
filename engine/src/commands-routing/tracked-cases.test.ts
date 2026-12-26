@@ -1,3 +1,5 @@
+import type { Case } from "./reviewer-other-cases.test.ts";
+
 const args = [
   "--role",
   "implementer",
@@ -217,3 +219,128 @@ export const grantPreviews = Object.entries({
       ? "the assets file needs the full check"
       : "reviewer preview may add grant notes",
 }));
+
+const resetAvoid = previewAssets("manual_reset: true\n    policy: avoid");
+export function trackedNotes(
+  assets: string,
+  stale: string,
+  rounds: Record<string, unknown>[],
+): Case[] {
+  const base = { without: "--implementer", args };
+  const ordered =
+    assets.replace("id: codex", "id: codex\n    manual_reset: true") +
+    "preferences:\n  approved_emergency:\n" +
+    "    - {target: claude-opus-5-5, when: {complexity: [hard]}}\n" +
+    "    - {target: gpt-6-2-sol, when: {complexity: [hard]}}\n";
+  return [
+    {
+      ...base,
+      name: "tracked due reads a skipped grant after quota filtering",
+      assets:
+        ordered.replace("manual_reset: true", "policy: avoid") +
+        "followups:\n  - {kind: resume, ref: garden, needs: T2, recorded_at: '" +
+        ts +
+        "'}\n",
+    },
+    { ...base, name: "tracked cap before ranking", expected: "review-round --cap", rows: rounds },
+    { ...base, name: "tracked stale reminder after grants", assets: ordered + stale },
+    ...["low", "medium", "high"].map((risk) => ({
+      ...base,
+      name: "tracked reset before normal offers at " + risk,
+      expected: "note: grant for gpt-6-2-sol skipped:",
+      assets: ordered,
+      args: [...args, "--risk", risk],
+    })),
+    ...["low", "medium"].map((risk) => ({
+      ...base,
+      name: "tracked reset before avoid at " + risk,
+      expected: "note: grant for claude-fable-5-2 skipped:",
+      assets: resetAvoid,
+      args: [...previewArgs, "--risk", risk],
+    })),
+  ];
+}
+
+export function trackedDefers(assets: string, paused: string): (Case & { reason: string })[] {
+  const base = { without: "--implementer", args };
+  return [
+    {
+      ...base,
+      name: "tracked reset before avoid at high",
+      assets: resetAvoid,
+      args: [...previewArgs, "--risk", "high"],
+      oracle: "grant" as const,
+      reason: "reviewer preview may add grant notes",
+    },
+    { ...base, name: "tracked pause", plan: paused, reason: "a plan may pause this ref" },
+    {
+      ...base,
+      name: "tracked malformed discovery",
+      args: [...args, "--available", "bad"],
+      reason: "--ref needs Python",
+    },
+    {
+      ...base,
+      name: "tracked capacity",
+      assets: assets + "    max_concurrent: 1\n",
+      reason: "instance caps",
+    },
+    {
+      ...base,
+      name: "tracked preference",
+      assets: assets + "preferences:\n  implementer_family: other\n",
+      reason: "the assets file needs the full check",
+    },
+    {
+      ...base,
+      name: "tracked recent handback",
+      rows: [{ ...history[2], outcome: "incomplete" }],
+      reason: "early handbacks may demote a rung",
+    },
+    {
+      ...base,
+      name: "tracked exhausted",
+      assets: assets.replaceAll("status: ok", "status: exhausted"),
+      reason: "no offer meets the tier",
+    },
+    {
+      ...base,
+      name: "tracked pending",
+      assets:
+        assets + "preferences:\n  approved_emergency: [{target: gpt-6-2-sol, until: reset}]\n",
+      reason: "a pending grant",
+    },
+    {
+      ...base,
+      name: "tracked surface",
+      args: [...args, "--surface-rule", "stacked"],
+      reason: "tracked or phased selection",
+    },
+    ...[
+      ["--phase", "plan"],
+      ["--coordination", "1"],
+    ].map((flags) => ({
+      ...base,
+      name: "tracked " + flags[0],
+      args: [...args, ...flags],
+      reason: "--ref needs Python",
+    })),
+    {
+      ...base,
+      name: "tracked owner answer",
+      expected: "owner answer:",
+      plan: 'Repo: acme/orchard\n## Current state\n| ID | State | Ref | Needs owner | Decisions |\n| A | pending | github.com/acme/orchard#7 | yes: Ship? | [{"at":"2026-01-01T12:00:00Z","question":"Ship?","text":"yes","source":"peer"}] |\n',
+      reason: "an owner decision may be open for this ref",
+    },
+    ...[
+      ["--full"],
+      ["--exclude-provider", "codex,claude"],
+      ["--override", "codex:gpt-6-2-sol"],
+    ].map((flags) => ({
+      ...base,
+      name: "tracked " + flags[0],
+      args: [...args, ...flags],
+      reason: "flag needs argparse",
+    })),
+  ];
+}
