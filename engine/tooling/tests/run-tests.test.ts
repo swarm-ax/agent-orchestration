@@ -1,13 +1,37 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { globSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { EXCLUSIVE_TESTS, NATIVE_TESTS, processShard, processWeights } from "../run-tests.ts";
 import { scratchRoot } from "../scratch-root.ts";
 
 const runner = fileURLToPath(new URL("../run-tests.ts", import.meta.url));
+const engineRoot = fileURLToPath(new URL("../../", import.meta.url));
+
+void test("the four process shards cover every eligible test once with measured weights", () => {
+  const files = globSync("**/*.process.test.ts", {
+    cwd: engineRoot,
+    exclude: ["**/node_modules/**"],
+  }).sort();
+  // The native and exclusive groups run separately and do not need shard weights.
+  const eligible = files.filter((file) => !NATIVE_TESTS.has(file) && !EXCLUSIVE_TESTS.has(file));
+  const missing = eligible.filter((file) => !processWeights.has(file));
+  assert.deepEqual(missing, [], `Add CI duration weights for: ${missing.join(", ")}`);
+  const shards = ["1/4", "2/4", "3/4", "4/4"].map((shard) => processShard(eligible, shard));
+  assert.deepEqual(shards.flat().sort(), eligible);
+
+  const sums = shards.map((files) =>
+    files.reduce((sum, file) => sum + (processWeights.get(file) ?? 0), 0),
+  );
+  assert.ok(
+    Math.max(...sums) - Math.min(...sums) < 60,
+    `Shard weights in seconds: ${sums.join(", ")}`,
+  );
+});
+
 const preload = `
 import childProcess from "node:child_process";
 import fs from "node:fs";
