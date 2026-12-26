@@ -501,6 +501,7 @@ function makeCtx(opts: {
   read?: ReadBytes | undefined;
   now?: Date | undefined;
   readInput?: ((path: string, noFollow?: boolean) => Buffer | undefined) | undefined;
+  readCache?: ((path: string, noFollow: boolean) => Buffer | undefined) | undefined;
   stagedCache?: { cachePath: string; candidate: disc.DiscoveryCache } | undefined;
 }) {
   const { command: cmd, argv, env, cwd } = opts;
@@ -525,7 +526,7 @@ function makeCtx(opts: {
     staged !== undefined && staged.cachePath === path
       ? staged.candidate
       : path !== undefined
-        ? disc.readDiscoveryCache(path, opts.readInput)
+        ? disc.readDiscoveryCache(path, opts.readCache)
         : undefined;
   const canon = canonicalProviderResolver(assets, h);
   const excl = scanFlag(argv, "--exclude-provider").values;

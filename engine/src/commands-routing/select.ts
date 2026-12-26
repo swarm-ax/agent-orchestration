@@ -172,6 +172,15 @@ function selectItem(
   }
 }
 
+const offerReader = (inputs: SelectInputs | undefined) =>
+  inputs === undefined
+    ? undefined
+    : (file: string): Buffer | undefined => {
+        const bytes = inputs.bytes(file);
+        inputs.check();
+        return bytes;
+      };
+
 function resolveSelectOffers(
   flags: Flags,
   argv: readonly string[],
@@ -186,9 +195,11 @@ function resolveSelectOffers(
       c6?: CrossFamilyC6Context | undefined;
     } {
   const inputs = ITEM.some((name) => flags.has(name)) ? selectJournal() : undefined;
+  const explicit = flags.has("--available");
   const admitted = admitDiscovery({
     read: inputs?.bytes,
     readInput: inputs?.bytes,
+    readCache: explicit ? undefined : inputs?.bytes,
     command: "select",
     argv,
     env: env.env,
@@ -202,26 +213,18 @@ function resolveSelectOffers(
       held: { kind: "handled", exitCode: 1, stdout: admitted.stdout, stderr: admitted.stderr },
       missingCache: admitted.event === "hold_missing_cache",
     };
-  if (!flags.has("--available") && (admitted.kind !== "admitted" || admitted.pairs === undefined))
+  if (!explicit && (admitted.kind !== "admitted" || admitted.pairs === undefined))
     usageError(
       SELECT,
       "the following arguments are required: --available (or --override P:M@E --reason TEXT)",
     );
-  const readOffer =
-    inputs === undefined
-      ? undefined
-      : (file: string): Buffer | undefined => {
-          const bytes = inputs.bytes(file);
-          inputs.check();
-          return bytes;
-        };
-  const pairs = flags.has("--available")
-    ? offeredPairs(text(flags, "--available"), env, "select", readOffer)
+  const pairs = explicit
+    ? offeredPairs(text(flags, "--available"), env, "select", offerReader(inputs))
     : admitted.kind === "admitted" && admitted.pairs !== undefined
       ? checkedDiscoveryPairs(admitted.pairs)
       : [];
   const c6 =
-    flags.has("--available") && admitted.kind === "admitted" && admitted.freshCache !== undefined
+    explicit && admitted.kind === "admitted" && admitted.freshCache !== undefined
       ? {
           freshCache: admitted.freshCache,
           harness: admitted.harness,

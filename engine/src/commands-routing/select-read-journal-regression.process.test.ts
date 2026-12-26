@@ -74,8 +74,8 @@ for (const key of ["GIT_PAGER", "GIT_EDITOR"])
       record(b);
     }),
   );
-function record(b: Box) {
-  const result = runSelect(argv, b.env);
+function record(b: Box, args = argv) {
+  const result = runSelect(args, b.env);
   assert.equal(result.kind, "handled");
   assert.equal(result.exitCode, 0);
   assert.ok(readFileSync(b.ledger, "utf8").includes("select-receipt"));
@@ -104,6 +104,7 @@ for (const depth of ["store", "store/nested"])
       const path = join(b.root, depth);
       fs.renameSync(path, path + ".real");
       fs.symlinkSync(path + ".real", path);
+      record(b, implicit);
       record(b);
     }),
   );
@@ -111,7 +112,7 @@ await test("leaf cache symlink defers without writing", () =>
   fixture((b, cache) => {
     fs.renameSync(cache, cache + ".real");
     fs.symlinkSync(cache + ".real", cache);
-    assert.equal(unchanged(b, argv).kind, "defer");
+    assert.equal(unchanged(b, implicit).kind, "defer");
   }));
 for (const state of ["missing", "stale"])
   await test("retry with " + state + " cache defers to capture", () =>
@@ -385,4 +386,49 @@ await test("G22 non-plan .log.md directory in plans does not block C6 or cap", (
     fs.mkdirSync(join(b.root, "home", "plans", "noise.log.md"));
     assert.deepEqual(guard(b, false), expected);
     record(b);
+  }));
+
+await test("G25(c) paused plan over 8 MiB still defers before cap", () =>
+  fixture((b) => {
+    const pad = "a".repeat(8 * 1024 * 1024 + 64);
+    writeFileSync(
+      join(b.root, "home", "plans", "paused.md"),
+      `<!-- orch:paused ref ${PULL} -->\n${pad}\n`,
+    );
+    assert.equal(unchanged(b, same).kind, "defer");
+  }, true));
+
+for (const shape of ["symlink", "oversized", "dangling"] as const)
+  await test(
+    "G25(a) explicit --available with " +
+      shape +
+      " discovery cache evaluates cap and records natively",
+    () => {
+      const breakCache = (b: Box, cache: string) => {
+        if (shape === "symlink") {
+          fs.renameSync(cache, cache + ".real");
+          fs.symlinkSync(cache + ".real", cache);
+        } else if (shape === "oversized") {
+          writeFileSync(cache, " ".repeat(1_048_577));
+        } else {
+          fs.unlinkSync(cache);
+          fs.symlinkSync(join(b.root, "missing-cache.json"), cache);
+        }
+      };
+      fixture((b, cache) => {
+        const expected = guard(b, true);
+        breakCache(b, cache);
+        assert.deepEqual(guard(b, true), expected);
+      }, true);
+      fixture((b, cache) => {
+        breakCache(b, cache);
+        record(b);
+      }, false);
+    },
+  );
+
+await test("G25(a) implicit --available with 1,048,577-byte cache defers instead of holding", () =>
+  fixture((b, cache) => {
+    writeFileSync(cache, " ".repeat(1_048_577));
+    assert.equal(unchanged(b, implicit).kind, "defer");
   }));
