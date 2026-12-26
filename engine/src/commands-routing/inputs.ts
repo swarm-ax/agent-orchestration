@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { parseAvailableFileContent } from "../host/discovery.ts";
+import type { SelectInputs } from "./select-journal.ts";
 export { selectJournal, type SelectInputs } from "./select-journal.ts";
 export { admitDiscovery } from "../host/discovery-guard.ts";
 export { stageSelectDiscovery, commitSelectDiscovery } from "./select-capture.ts";
@@ -126,7 +127,7 @@ export function offeredPairs(
   env?: RoutingEnv,
   command?: string,
   read?: (file: string) => Buffer | undefined,
-  source?: { capabilities?: boolean },
+  source?: SelectInputs,
 ): string[] {
   if (nonAscii.test(raw)) deferNow("non-ASCII text");
   if (!raw.startsWith("@"))

@@ -47,7 +47,9 @@ function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): Ro
     return handled(3, [...held.advisories, action(held.hold)]);
   }
   runInputs(call, host);
-  const pick = call.trackedImplementer ? rankTracked(call, host, env) : rankReviewer(call, host);
+  const pick = call.trackedImplementer
+    ? rankTracked(call, host, env, call.inputs.capabilities === true)
+    : rankReviewer(call, host);
   if (pick.stage !== undefined && pick.stage > 1 && call.c6 !== undefined) {
     const c6Hold = reviewerItemC6(call.c6, host, call);
     if (c6Hold !== undefined) {

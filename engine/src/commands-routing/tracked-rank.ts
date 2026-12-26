@@ -65,18 +65,14 @@ type TrackedPick = Omit<Pick, "stage" | "pair" | "catalogId" | "effort" | "follo
 };
 
 export function rankTracked(
-  call: RankCall & { inputs: { capabilities?: boolean } },
+  call: RankCall,
   host: SelectHost,
   env: RoutingEnv,
+  capabilities: boolean,
 ): TrackedPick {
   const { rankedOffers, evidence } = offers(call, host);
   const { scan, grants, poolId, hasCooldown } = rankedOffers;
-  const { row, rows, measured, notes } = ranked(
-    scan,
-    evidence,
-    env,
-    call.inputs.capabilities === true,
-  );
+  const { row, rows, measured, notes } = ranked(scan, evidence, env, capabilities);
   previewNotes(rankedOffers, row, call, host.catalog);
   const due = dueFollowups(
     host.catalog,
