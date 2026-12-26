@@ -176,9 +176,11 @@ export function nodeCompositorPorts(
       if (ld.optStr(a, "current_harness") !== undefined) rh.defer("--harness");
       const [ap, lp] = [apOf(a), ledgerOf(a)];
       const state = ld.optStr(a, "forge_state");
+      const target = ld.optStr(a, "target")?.toLowerCase() ?? "";
+      if (target.startsWith("https:-") || target.startsWith("http:-")) rh.defer("flattened target");
       const inputs = [ap];
       if (state !== undefined && state !== "") inputs.push(exp(state));
-      verifyInputs = nr.watchInputs(dirOf(a), inputs, o.env);
+      verifyInputs = nr.watchInputs(dirOf(a), inputs, o.env, ld.named(a, "target"));
       const [as, lr] = [rh.readAssetsFile(ap, true), files.realpath(lp)];
       const env = { ...envO, out: emit, assets: as.map };
       nf.p9a.minimalIdentityRouter(as.map, null);

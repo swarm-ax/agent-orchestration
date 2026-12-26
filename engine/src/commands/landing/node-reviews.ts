@@ -3,8 +3,9 @@ import { loadCatalog, type Catalog } from "../../reviewer-selection/entry.ts";
 import * as rev from "../review/entry.ts";
 import {
   defer,
-  unrelatedPick,
-  unrelatedNumericPr,
+  ownVerifiedNonReviewRow,
+  possiblePlan,
+  disjointLedgerRow,
   namesSubject,
   githubLabel,
   badRef,
@@ -135,7 +136,6 @@ function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void
   if ((r.base !== b || r.head !== h) && (!rev.reviewRowShape(r) || typeof r.run_id !== "string"))
     defer("cross-range");
 }
-
 function skipEntry(r: Row, p: LP): boolean {
   if (r.event === "identity-correction") defer("identity-correction");
   if (r.event === "gate" || r.event === "friction" || r.ref === undefined || r.ref === null)
@@ -145,7 +145,6 @@ function skipEntry(r: Row, p: LP): boolean {
   const leg = r.ref === p.legacyItem?.ref && p.trustedNames.has(p.repo) && LEG_EV.has(r.event);
   return leg || (r.ref === p.ref && (r.event === "implementation" || r.event === "select"));
 }
-
 function sameRef(r: Row, p: LP, pNum: Str, n: Str, sC: boolean): boolean {
   const eq = r.ref === p.ref || r.ref === p.legacyItem?.ref || sC || (pNum !== null && n === pNum);
   return eq || ledgerRefKey(r.ref) === ledgerRefKey(p.ref);
@@ -154,15 +153,14 @@ function sameRef(r: Row, p: LP, pNum: Str, n: Str, sC: boolean): boolean {
 function checkEntry(r: Row, p: LP, pNum: Str, linked: unknown, bArg: string, hSha?: string): void {
   if (skipEntry(r, p)) return;
   const [n, sC] = [prNum(r.ref), rev.capRefKey(r.ref) === rev.capRefKey(p.ref)];
-  const [ok, same] = [
-    r.ref === p.ref || n !== null || isPlainRef(r.ref),
-    sameRef(r, p, pNum, n, sC),
-  ];
+  const ok = r.ref === p.ref || n !== null || isPlainRef(r.ref);
+  const same = sameRef(r, p, pNum, n, sC);
   const repo = ld.aliasRepo(r.repo, p.aliases);
+  if (!same && !ok && disjointLedgerRow(r, p, linked, bArg)) return;
+  if (ownVerifiedNonReviewRow(r, p)) return;
   if (repo === null && (same || !ok)) defer("missing repo");
   if (repo !== null && same && p.fixedRepo && p.repo !== null && repo !== p.repo) defer("repo");
   if (repo === null || !p.names.has(repo)) return;
-  if (!ok && !same && (unrelatedNumericPr(r, p, linked) || unrelatedPick(r, p, linked))) return;
   if (!ok) defer("complex ref");
   if (same) checkRow(r, p.ref, sC, bArg, hSha);
 }
@@ -203,7 +201,9 @@ export function entryCheck(
   const [base, head] = precheckPolicy(a, p, git, env, cl);
   const num = prNum(ld.parseForgeItem(p.ref)?.itemId ?? p.ref);
   const advice = cl === true && ld.parseForgeItem(p.ref) !== undefined;
+  const linked = issues.length ? issues : a["_linked_issues"];
   return (r) => {
+    if (possiblePlan(r, p, base)) defer("local plan");
     if (advice) {
       const alt = r.ref !== p.ref && r.ref !== p.legacyItem?.ref;
       const repo = ld.aliasRepo(r.repo, p.aliases);
@@ -217,7 +217,7 @@ export function entryCheck(
       if (alt && AUTH_EV.has(r.event)) return;
       if (r.event === "review-round" && (alt || other)) return;
     }
-    checkEntry(r, p, num, issues.length ? issues : a["_linked_issues"], base, head);
+    checkEntry(r, p, num, linked, base, head);
   };
 }
 export function precheckEntries(l: string, a: Ns, p: LP, git?: G, env?: Env, cl?: boolean): void {

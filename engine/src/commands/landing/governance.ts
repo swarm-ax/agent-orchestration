@@ -196,7 +196,12 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
   };
 }
 
-export function watchInputs(root: string, inputs: string[], env: Env): () => void {
+export function watchInputs(
+  root: string,
+  inputs: string[],
+  env: Env,
+  forgeTarget = false,
+): () => void {
   const journal = guard.createReadJournal();
   for (const path of [
     ...inputs,
@@ -205,7 +210,9 @@ export function watchInputs(root: string, inputs: string[], env: Env): () => voi
   ])
     wrapDefer(() => journal.readFile(path));
   try {
-    guard.watchPlainGit(journal, root, env);
+    // Local landings resolve mutable branch and remote refs during preflight.
+    if (forgeTarget) guard.watchPlainGit(journal, root, env, { mode: "identity" });
+    else guard.watchPlainGit(journal, root, env);
   } catch {
     // Earlier argument and policy errors still take precedence over the lock check.
     return () => defer("unsupported Git checkout");

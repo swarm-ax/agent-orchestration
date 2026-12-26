@@ -4,12 +4,16 @@ import { runKey } from "../review/resolutions.ts";
 import { capRefKey } from "../review/review-rows.ts";
 import { reviewRow } from "../review/row-types.ts";
 import { pyEquals } from "../review/values.ts";
+import { aliasRepo, parseForgeItem, type LandingPolicy } from "./entry.ts";
 import { PyValueError } from "./forge/errors.ts";
 import { entryRole, ledgerRefKey } from "./governance.ts";
-import { aliasRepo } from "./identity.ts";
-import type { LandingPolicy } from "./policy.ts";
 
 export { ledgerRefKey };
+
+function matches(p: LandingPolicy, ref: unknown, project: boolean) {
+  const key = (value: unknown) => (project ? ledgerRefKey(value) : value);
+  return key(ref) === key(p.ref) || Boolean(p.legacyItem && key(ref) === key(p.legacyItem.ref));
+}
 
 export function receiptFor(
   p: LandingPolicy,
@@ -23,7 +27,7 @@ export function receiptFor(
         raw.get("base") !== base ||
         raw.get("head") !== head ||
         aliasRepo(raw.get("repo"), p.aliases) !== p.repo ||
-        !(raw.get("ref") === p.ref || (p.legacyItem && raw.get("ref") === p.legacyItem.ref))
+        !matches(p, raw.get("ref"), parseForgeItem(p.ref) !== undefined)
       )
         continue;
       const { ref_identity: _identity, ref_shadow: _shadow, ...row } = reviewRow(raw);
@@ -62,6 +66,7 @@ export function authorRuns(
     return runs;
   };
 }
+const selections = new Set<unknown>(["select-floor", "select-receipt", "select"]);
 export function scopeRows(
   p: LandingPolicy,
   entries: readonly Entry[],
@@ -69,9 +74,9 @@ export function scopeRows(
   const rows: LandingPolicy["approvalAssets"][] = [];
   for (const [, r] of entries) {
     if (
-      r.get("event") !== "select" ||
+      !selections.has(r.get("event")) ||
       aliasRepo(r.get("repo"), p.aliases) !== p.repo ||
-      !(r.get("ref") === p.ref || (p.legacyItem && r.get("ref") === p.legacyItem.ref))
+      !matches(p, r.get("ref"), true)
     )
       continue;
     const row: LandingPolicy["approvalAssets"] = new Map();
