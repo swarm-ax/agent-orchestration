@@ -18,6 +18,18 @@ const label = (r: Range) => r.base + ".." + r.head;
 const ancestor = (git: Git, a: string, b: string) =>
   git(["merge-base", "--is-ancestor", a, b]).code === 0;
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+function strict(git: Git): Git {
+  return (args, input) => {
+    const res = git(args, input);
+    try {
+      utf8.decode(res.stdoutBytes);
+    } catch {
+      return defer("non-utf8 git output");
+    }
+    if (res.stderr.includes("\uFFFD")) return defer("non-utf8 git output");
+    return res;
+  };
+}
 const NON_CLEAN = new Set<unknown>(["findings", "regression", "design-gap"]);
 const SPLIT_LINES = pythonRegex(
   String.raw`[^\n\v\f\x1c-\x1e\x85\u2028\u2029]*[\n\v\f\x1c-\x1e\x85\u2028\u2029]|[^\n\v\f\x1c-\x1e\x85\u2028\u2029]+`,
@@ -64,11 +76,6 @@ function automatic(git: Git, old: Range, next: Range) {
 function front(git: Git, oid: string): string[] {
   const out = git(["cat-file", "blob", oid]);
   if (out.code !== 0) return defer("unreadable front matter");
-  try {
-    utf8.decode(out.stdoutBytes);
-  } catch {
-    return defer("unreadable front matter");
-  }
   const text = out.text.startsWith("\uFEFF") ? out.text.slice(1) : out.text;
   const lines = text.match(SPLIT_LINES) ?? [];
   if (lines[0] !== "---\n" && lines[0] !== "---") return [];
@@ -195,7 +202,8 @@ function inherited(git: Git, rows: Rows, target: Range, start: number, open: Row
   return result;
 }
 type Match = ReturnType<import("./review-evidence.ts").LandingReviewEvidencePorts["landingReview"]>;
-export function fullRanges(rc: RC, rows: Rows, base: string, head: string): Match {
+export function fullRanges(rawRc: RC, rows: Rows, base: string, head: string): Match {
+  const rc: RC = { ...rawRc, git: strict(rawRc.git) };
   const target = { base, head };
   type Options = rev.ReviewOptions & { text_only_paths?: string[] };
   const options = rc.pol.lp.options as unknown as Options;
@@ -328,7 +336,8 @@ export function checkRanges(context: () => RC & { catalog: Catalog }, input: Row
   input.forEach((r, i) => latest.set(rev.runKey(r.run_id) ?? i, r));
   const rows = [...latest.values()];
   if (rows.every((r) => r.base === a.base && r.head === a.head)) return;
-  const rc = context();
+  const rawRc = context();
+  const rc = { ...rawRc, git: strict(rawRc.git) };
   if (rows.some((r) => rev.truthy(r.cap_decision))) defer("cap decision");
   if (rows.some((r) => r.ref !== rc.pol.lp.ref || r.base === r.head || !rev.reviewRowShape(r)))
     defer("invalid cross-range");
