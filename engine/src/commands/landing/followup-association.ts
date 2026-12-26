@@ -36,7 +36,7 @@ const spellings = (repo: string, route: string, id: string) =>
   ["https", "http"].flatMap((scheme) =>
     ["", "/-"].map((mid) => cleanRef(`${scheme}://${repo}${mid}/${route}/${id}`)),
   );
-function linkedScope(item: Id, label: string, linked: readonly string[]) {
+function linkedScope(item: Id, label: string, linked: readonly string[]): string | undefined {
   const repo = ld.policyForgeRepo(item.repo, "443");
   const spelling = repo.startsWith("github.com/") ? label.toLowerCase() : label;
   const url = webRef(label);

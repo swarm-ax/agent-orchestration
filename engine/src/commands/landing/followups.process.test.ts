@@ -215,7 +215,7 @@ void test("clear-followup defers before creating ledger state or editing assets"
 
 void test("forge followup associations match the Python hold boundary", async (t) => {
   const repo = "github.com/org/demo";
-  const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n", repo);
+  const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
   try {
     const target = `${repo}#7`;
     const adapter = join(fx.dir, "adapter");
@@ -242,7 +242,13 @@ void test("forge followup associations match the Python hold boundary", async (t
       code: 3,
       phrase: pythonRegex("associate pending review"),
     });
-    const cases = [
+    const cases: {
+      ref: string;
+      defer?: boolean;
+      associated?: boolean;
+      code: number;
+      phrase: RegExp;
+    }[] = [
       ...["v1.0-task", "release-1.0", "org/demo#7", "Org/Demo#7", "org/demo.git#7"].map(unscoped),
       ...["commits/abcdef1234", "diffs", "overview", "commits/deadbeef?foo=bar"].map((path) =>
         unscoped(`https://${repo}/pull/7/${path}`),
