@@ -6,6 +6,19 @@ import { main } from "./main.ts";
 
 const planCommands = new Set(["capsule", "compact", "lookup", "ready", "sync"]);
 
+async function landHelp(command: string | undefined, args: string[]): Promise<number | undefined> {
+  if (command === "land-check" && args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+    const { landCheckCmd } = await import("./commands/landing/node-compositor.ts");
+    const result = landCheckCmd(args, { cwd: process.cwd(), env: process.env });
+    if (result.status === "handled") {
+      process.stdout.write(result.stdout);
+      process.stderr.write(result.stderr);
+      return result.exitCode;
+    }
+  }
+  return runRoute(command, args);
+}
+
 async function nodeMain(): Promise<number | undefined> {
   if (process.platform === "win32") return main();
   const [command, ...args] = process.argv.slice(2);
@@ -17,16 +30,7 @@ async function nodeMain(): Promise<number | undefined> {
     const { runCtxCli } = await import("./ctx-cli.ts");
     return runCtxCli(command, args);
   }
-  if (command === "land-check" && args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-    const { landCheckCmd } = await import("./commands/landing/node-compositor.ts");
-    const result = landCheckCmd(args, { cwd: process.cwd(), env: process.env });
-    if (result.status === "handled") {
-      process.stdout.write(result.stdout);
-      process.stderr.write(result.stderr);
-      return result.exitCode;
-    }
-  }
-  const routed = await runRoute(command, args);
+  const routed = await landHelp(command, args);
   if (routed !== undefined) return routed;
   if (command === "reviewers") {
     const { runReviewers } = await import("./tools-cli-reviewers.ts");
