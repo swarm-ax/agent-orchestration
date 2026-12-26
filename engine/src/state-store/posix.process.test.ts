@@ -214,7 +214,9 @@ async function unchanged(d: string, reason = "state-store-unavailable") {
     assert.equal(res.kind, "error");
     assert.equal(res.reason, reason);
     assert.deepEqual(readdirSync(d), files);
-    files.forEach((file, i) => assert.ok(bytes[i]?.equals(readFileSync(join(d, file))), file));
+    files.forEach((file, i) =>
+      assert.ok(bytes[i]?.equals(readFileSync(join(d, file))) === true, file),
+    );
   }
 }
 const view = "CREATE VIEW v AS SELECT 1";
@@ -312,7 +314,7 @@ void test("C7 hot DELETE journal survives rejection", limit, async (t) => {
     path,
     "PRAGMA journal_mode=DELETE; CREATE TABLE foreign_tbl(x); INSERT INTO foreign_tbl VALUES(zeroblob(65536)); PRAGMA cache_size=2; BEGIN IMMEDIATE; UPDATE foreign_tbl SET x=randomblob(65536)",
   );
-  assert.ok(readFileSync(path + "-journal")[0]);
+  assert.equal(readFileSync(path + "-journal")[0], 0xd9);
   await unchanged(d);
 });
 void test("C7 over 128 MiB with v5 only in WAL after SIGKILL stays locked", limit, async (t) => {

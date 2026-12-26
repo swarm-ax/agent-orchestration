@@ -22,14 +22,16 @@ export function guardedPath(
   const sidecar = (name: string) =>
     ["-wal", "-shm", "-journal"].some((s) => name.toLowerCase().endsWith(s));
   if (sidecar(raw) || sidecar(path)) refuse("open the database instead of its sidecar");
-  const key = identity(path);
-  if (key !== undefined) {
-    for (const live of activeHandles.values()) {
-      if (mode !== "shared" && live.key === key) refuse("close or reuse the active store handle");
-      for (const suffix of ["-wal", "-shm", "-journal"]) {
-        if (identity(live.base + suffix) === key)
-          refuse("open the database instead of its sidecar");
-      }
+  const suffixes = ["-wal", "-shm", "-journal"];
+  for (const live of activeHandles.values()) {
+    const sidecars = suffixes.map((s) => identity(live.base + s));
+    for (const suffix of ["", ...suffixes]) {
+      const key = identity(path + suffix);
+      if (key === undefined) continue;
+      if (live.key === key && (mode !== "shared" || suffix !== ""))
+        refuse("close or reuse the active store handle");
+      if (sidecars.includes(key) && !(mode === "shared" && path === live.base && suffix !== ""))
+        refuse("open the database instead of its sidecar");
     }
   }
   return path;

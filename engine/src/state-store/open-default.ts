@@ -3,17 +3,18 @@
 import * as fs from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 
 import { openExistingStore } from "./existing-store.ts";
 import { guardedPath } from "./handle-guard.ts";
 import { isPrivateExistingDir } from "./path.ts";
 import { STATE_STORE_SCHEMA_VERSION } from "./schema.ts";
+import { stamp, readSnapshotImage } from "./snapshot.ts";
 import * as st from "./store.ts";
 
 export const DEFAULT_LINEAGE_BUSY_TIMEOUT_MS = 750;
 const BACKOFF = [25, 50, 100] as const;
 const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
-const EMPTY_META = "State-store metadata row is missing (tables: )";
 const { O_CREAT, O_EXCL, O_NOFOLLOW, O_RDWR } = fs.constants;
 export const LINEAGE_ACTIONS = {
   unreadable:
@@ -62,11 +63,6 @@ const safe = <T, F = T>(fn: () => T, fb: F): T | F => {
   }
 };
 const isBusy = (e: unknown) => safe(() => st.sqliteCode(e) === 5 || st.sqliteCode(e) === 6, false);
-const msgStarts = (e: unknown, p: string) =>
-  safe(() => e instanceof Error && e.message.startsWith(p), false);
-const isEmpty = (e: unknown) =>
-  safe(() => e instanceof st.SchemaVersionError && Number.isNaN(e.found), false) &&
-  msgStarts(e, EMPTY_META);
 const statP = (p: string, l: boolean) =>
   safe(
     () => (l ? fs.lstatSync : fs.statSync)(p, { bigint: true, throwIfNoEntry: false }) ?? null,
@@ -132,26 +128,92 @@ export function classifyLineageOpenError(e: unknown): LineageOpenError {
     return Number.isFinite(e.found) && e.found > e.expected ? E_FUT : E_BAD;
   }, E_BAD);
 }
-function probeNonWal(path: string, busy: number): "legacy" | "future" | "empty" | "busy" | "other" {
-  let db: DatabaseSync | undefined;
+type Probe = "v4-wal" | "v4-non-wal" | "legacy" | "empty-wal" | "future" | "foreign" | "busy";
+function inspect(db: DatabaseSync, wal: boolean): Probe {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='meta' COLLATE NOCASE").get()) {
+    return wal &&
+      db.prepare("SELECT count(*) AS n FROM sqlite_master").get()?.n === 0 &&
+      ["user_version", "application_id", "schema_version"].every(
+        (k) => db.prepare("PRAGMA " + k).get()?.[k] === 0,
+      )
+      ? "empty-wal"
+      : "foreign";
+  }
+  const version = st.readSchemaVersion(db);
+  if (version === STATE_STORE_SCHEMA_VERSION) return wal ? "v4-wal" : "v4-non-wal";
+  if (isLegacy(version)) return "legacy";
+  return version > STATE_STORE_SCHEMA_VERSION ? "future" : "foreign";
+}
+function header(path: string, main: fs.BigIntStats): boolean | undefined {
+  const fd = fs.openSync(path, fs.constants.O_RDONLY | O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
-    db = new DatabaseSync(path, { readOnly: true });
-    db.exec(`PRAGMA busy_timeout=${busy}`);
-    const v = st.readSchemaVersion(db);
-    if (isLegacy(v)) return "legacy";
-    return Number.isFinite(v) && v > STATE_STORE_SCHEMA_VERSION ? "future" : "other";
-  } catch (e) {
-    return isBusy(e) ? "busy" : isEmpty(e) ? "empty" : "other";
+    const b = new Uint8Array(100);
+    if (
+      stamp(fs.fstatSync(fd, { bigint: true })) !== stamp(main) ||
+      fs.readSync(fd, b, 0, 100, 0) !== 100 ||
+      String.fromCharCode(...b.subarray(0, 16)) !== "SQLite format 3\0" ||
+      Number(b[19]) > 2
+    )
+      return undefined;
+    const size = new DataView(b.buffer).getUint16(16);
+    if (size !== 1 && (size < 512 || !Number.isInteger(Math.log2(size)))) return undefined;
+    return b[18] === 2 && b[19] === 2;
   } finally {
-    safe(() => db?.close(), undefined);
+    fs.closeSync(fd);
   }
 }
-function canMigrate(path: string, e: unknown, busy: number): "migrate" | "busy" | "future" | "no" {
-  if (safe(() => e instanceof st.SchemaVersionError && isLegacy(e.found), false) || isEmpty(e))
-    return "migrate";
-  if (!msgStarts(e, "State writer needs WAL")) return "no";
-  const p = probeNonWal(path, busy);
-  return p === "busy" || p === "future" ? p : p === "other" ? "no" : "migrate";
+function probeOnce(path: string, main: fs.BigIntStats, log: bigint, journal: bigint): Probe {
+  const wal = header(path, main);
+  if (wal === undefined) return "foreign";
+  if (log >= 32n) {
+    if (!wal) return "foreign";
+    if (main.size + log > 134217728n) return "busy";
+    const image = readSnapshotImage(path);
+    using db = new DatabaseSync(":memory:");
+    db.deserialize(image);
+    return inspect(db, wal);
+  }
+  if (journal > 0n) {
+    if (wal) return "foreign";
+    using db = new DatabaseSync(path, { readOnly: true });
+    return inspect(db, false);
+  }
+  const url = pathToFileURL(path);
+  url.searchParams.set("immutable", "1");
+  using db = new DatabaseSync(url, { readOnly: true });
+  return inspect(db, wal);
+}
+function probeExistingFile(path: string, rw: "r" | "w", deadline: number): Probe {
+  const files = () =>
+    ["", "-wal", "-journal"].map((s) =>
+      fs.lstatSync(path + s, { bigint: true, throwIfNoEntry: false }),
+    );
+  do {
+    guardedPath(path);
+    if (checkStore(path, rw) !== "ok") return "foreign";
+    const before = files();
+    const [main, wal, journal] = before;
+    if (!main) return "foreign";
+    let result: Probe;
+    try {
+      result = probeOnce(path, main, wal?.size ?? 0n, journal?.size ?? 0n);
+    } catch (error) {
+      result = isBusy(error) ? "busy" : "foreign";
+    }
+    if (
+      files().every((file, i) => {
+        const old = before[i];
+        return file && old ? stamp(file) === stamp(old) : file === old;
+      })
+    )
+      return result;
+  } while (Date.now() < deadline);
+  return "busy";
+}
+function refusal(p: Probe): LineageOpenError {
+  if (p === "busy") return E_LOCK;
+  if (p === "legacy") return E_OUT;
+  return p === "future" ? E_FUT : E_BAD;
 }
 function createZero(path: string): "ok" | "exists" | "bad" {
   try {
@@ -173,55 +235,40 @@ function hardenFiles(path: string): void {
       safe(() => fs.chmodSync(p, 0o600), undefined);
   }
 }
-function validateRetry(path: string): LineageOpenError | "empty" | "nonempty" {
-  if (!isPrivateExistingDir(dirname(path))) return E_DIR;
-  const c = checkStore(path, "w");
-  const cr = c === "missing" ? createZero(path) : "ok";
-  if (c === "unsafe" || cr === "bad" || (cr === "exists" && checkStore(path, "w") !== "ok"))
-    return E_BAD;
-  const sz = statP(path, true);
-  return sz !== null && sz !== false && sz.size > 0n ? "nonempty" : "empty";
-}
 function openBackoff(path: string, busy: number, now: number): SafeWriterResult {
-  const [deadline, cap] = [Date.now() + Math.max(busy, 1), Math.max(1, Math.ceil(busy / 3))];
-  const done = (s: st.StateStore, sl: number): SafeWriterResult => (
-    sl !== busy ? s.db.exec(`PRAGMA busy_timeout=${busy}`) : undefined,
-    { kind: "ok", store: s }
-  );
-  let last: unknown;
+  const deadline = Date.now() + Math.max(busy, 1);
   for (let i = 0; i <= BACKOFF.length; i++) {
     if (i > 0) {
       const rem = deadline - Date.now();
       if (rem <= 0) break;
       Atomics.wait(SLEEPER, 0, 0, Math.min(BACKOFF[i - 1] as number, rem));
-      const vr = validateRetry(path);
-      if (typeof vr !== "string") return vr;
-      const sl = Math.min(deadline - Date.now(), cap);
-      if (sl <= 0) break;
-      if (vr === "nonempty") {
-        try {
-          return done(openExistingStore(path, { busyTimeoutMs: sl }), sl);
-        } catch (e) {
-          const m = isBusy(e) ? "busy" : canMigrate(path, e, sl);
-          if (m === "busy") {
-            last = e;
-            continue;
-          }
-          if (m !== "migrate") return m === "future" ? E_FUT : classifyLineageOpenError(e);
-        }
-      }
     }
-    const sl = Math.min(deadline - Date.now(), cap);
-    if (sl <= 0) break;
+    if (!isPrivateExistingDir(dirname(path))) return E_DIR;
+    const check = checkStore(path, "w");
+    if (check === "unsafe" || (check === "missing" && createZero(path) === "bad")) return E_BAD;
+    const main = statP(path, true);
+    if (main === false || main === null || checkStore(path, "w") !== "ok") return E_BAD;
+    const p = main.size === 0n ? "empty-wal" : probeExistingFile(path, "w", deadline);
+    const current = p === "v4-wal" || p === "v4-non-wal";
+    if (!current && p !== "legacy" && p !== "empty-wal") return refusal(p);
+    const sl = current ? busy : Math.max(1, Math.min(deadline - Date.now(), Math.ceil(busy / 3)));
     try {
-      const store = st.openStateStore(path, { busyTimeoutMs: sl, nowMs: now });
-      return (hardenFiles(path), done(store, sl));
-    } catch (e) {
-      last = e;
-      if (!isBusy(e)) break;
+      const store = current
+        ? openExistingStore(path, { busyTimeoutMs: sl })
+        : st.openStateStore(path, { busyTimeoutMs: sl, nowMs: now });
+      try {
+        if (!current) hardenFiles(path);
+        if (sl !== busy) store.db.exec(`PRAGMA busy_timeout=${busy}`);
+        return { kind: "ok", store };
+      } catch (error) {
+        store.close();
+        throw error;
+      }
+    } catch (error) {
+      if (current || !isBusy(error)) return classifyLineageOpenError(error);
     }
   }
-  return classifyLineageOpenError(last);
+  return E_LOCK;
 }
 /** Opens an existing v4 lineage.db on the WAL-free fast path, or creates/migrates it at 0600. */
 export function openOrCreateLineageStore(
@@ -234,33 +281,12 @@ export function openOrCreateLineageStore(
     opts.busyTimeoutMs ?? DEFAULT_LINEAGE_BUSY_TIMEOUT_MS,
     opts.nowMs ?? Date.now(),
   ];
-  const run = (attempt: number): SafeWriterResult => {
-    const tryFast = (): SafeWriterResult => {
-      if (!isPrivateExistingDir(dirname(path))) return E_DIR;
-      const c = checkStore(path, "w");
-      if (c !== "ok") return c === "missing" && attempt < 2 ? run(attempt + 1) : E_BAD;
-      try {
-        return { kind: "ok", store: openExistingStore(path, { busyTimeoutMs: busy }) };
-      } catch (e) {
-        const m = canMigrate(path, e, busy);
-        if (m === "migrate") return openBackoff(path, busy, now);
-        return m === "busy" ? E_LOCK : m === "future" ? E_FUT : classifyLineageOpenError(e);
-      }
-    };
-    const ex = statP(path, true);
-    if (ex === false) return E_BAD;
-    if (ex !== null && ex.size > 0n) return tryFast();
-    if (!ensureDir(dirname(path))) return E_DIR;
-    const cr = ex === null ? createZero(path) : "exists";
-    if (cr === "bad" || (cr === "ok" && checkStore(path, "w") !== "ok")) return E_BAD;
-    if (cr === "exists") {
-      const s2 = statP(path, true);
-      if (s2 !== null && s2 !== false && s2.size > 0n) return tryFast();
-      if (checkStore(path, "w") !== "ok") return E_BAD;
-    }
+  if (statP(path, true) === null && !ensureDir(dirname(path))) return E_DIR;
+  try {
     return openBackoff(path, busy, now);
-  };
-  return run(0);
+  } catch (error) {
+    return classifyLineageOpenError(error);
+  }
 }
 /** Hardened reader: short-circuits ENOENT with 0 sidecars, rejects symlinks/FIFOs/hard-links/0644. */
 export function openSafeLineageReader(
@@ -276,10 +302,10 @@ export function openSafeLineageReader(
   if (c !== "ok") return c === "missing" ? { kind: "missing" } : E_BAD;
   const busy = opts.busyTimeoutMs ?? DEFAULT_LINEAGE_BUSY_TIMEOUT_MS;
   try {
+    const p = probeExistingFile(path, "r", Date.now() + busy);
+    if (p !== "v4-wal" && p !== "v4-non-wal") return refusal(p);
     return { kind: "ok", store: st.openStateReader(path, { busyTimeoutMs: busy }) };
   } catch (e) {
-    const p = msgStarts(e, "State reader requires WAL") ? probeNonWal(path, busy) : "other";
-    if (p === "legacy") return E_OUT;
-    return p === "future" ? E_FUT : p === "busy" ? E_LOCK : classifyLineageOpenError(e);
+    return classifyLineageOpenError(e);
   }
 }

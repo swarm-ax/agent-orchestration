@@ -16,7 +16,7 @@ const regular = (stat: BigIntStats) =>
   stat.isFile() && stat.nlink === 1n && stat.size <= BigInt(maxBytes);
 const sameEntry = (a: BigIntStats | undefined, b: BigIntStats | undefined) =>
   a?.dev === b?.dev && a?.ino === b?.ino;
-const stamp = (stat: BigIntStats) =>
+export const stamp = (stat: BigIntStats): string =>
   `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 const entry = (path: string) => lstatSync(path, { bigint: true, throwIfNoEntry: false });
 const changed = () => new Error("the state store changed during the read; rerun review-pack");
@@ -122,6 +122,9 @@ function replay(main: Buffer, wal: Buffer): Buffer {
 
 /** Opens the state store at the real path `path` as an in-memory snapshot of its last commit. */
 export function openStateSnapshot(raw: string): StateReader {
+  return openStateImage(readSnapshotImage(raw));
+}
+export function readSnapshotImage(raw: string): Buffer {
   const path = guardedPath(raw);
   const main = openEntry(path);
   if (main === undefined) throw new Error(`${basename(path)} does not exist`);
@@ -153,7 +156,7 @@ export function openStateSnapshot(raw: string): StateReader {
     if (Number(database[19]) > 2) throw new Error("the state store has an unknown file format");
     database[18] = 1;
     database[19] = 1;
-    return openStateImage(database);
+    return database;
   } finally {
     closeSync(main.fd);
     if (wal !== undefined) closeSync(wal.fd);
