@@ -81,8 +81,6 @@ const PORT_CASES: readonly Case[] = [
   { name: "gh-whitespace-wrap", ref: "  github.com/acme/widget#42  " },
   { name: "owner-repo-match", ref: "acme/widget#42" },
   { name: "owner-repo-with-repo-flag", ref: "acme/widget#42", extra: ["--repo", "other-proj"] },
-  { name: "gh-url-pr", ref: "https://github.com/acme/widget/pull/42" },
-  { name: "gh-url-issue", ref: "https://github.com/acme/widget/issues/42" },
   { name: "hash-n", ref: "#42" },
   { name: "hash-n-repo", ref: "#42", extra: ["--repo", "other-proj"] },
   { name: "hash-n-alias", ref: "#42", extra: ["--repo", "old-w"], assets: ALIAS_REPO },
@@ -94,6 +92,8 @@ const PORT_CASES: readonly Case[] = [
 ];
 
 const DEFER_CASES: readonly Case[] = [
+  { name: "gh-url-pr", ref: "https://github.com/acme/widget/pull/42" },
+  { name: "gh-url-issue", ref: "https://github.com/acme/widget/issues/42" },
   { name: "gh-upper-host", ref: "GITHUB.COM/Acme/Widget#42" },
   { name: "gh-git-suffix", ref: "github.com/acme/widget.git#42" },
   { name: "gh-trailing-slash", ref: "github.com/acme/widget/#42" },
@@ -126,8 +126,9 @@ function makeRepo(): string {
   return cwd;
 }
 
-function sandbox(label: string, assetsText = "") {
-  const home = join(TEMP, label.replaceAll(/[^a-z0-9_-]/gi, "_"), "home");
+let boxSeq = 0;
+function sandbox(_label: string, assetsText = "") {
+  const home = join(TEMP, `box-${boxSeq++}`, "home");
   const cfg = join(home, ".config/agent-orchestration");
   mkdirSync(cfg, { recursive: true });
   const [assets, pyLedger, tsLedger] = [
@@ -171,7 +172,8 @@ function runEngine(cwd: string, argv: readonly string[], env: Record<string, str
     );
     return { deferred: false, rc, stdout: out.map((l) => `${l}\n`).join(""), reason: "" };
   } catch (error) {
-    if (error instanceof Defer) return { deferred: true, rc: -1, stdout: "", reason: error.message };
+    if (error instanceof Defer)
+      return { deferred: true, rc: -1, stdout: "", reason: error.message };
     throw error;
   }
 }

@@ -6,7 +6,15 @@ import * as st from "./node-cap-step.ts";
 import * as lk from "./node-linked-port.ts";
 import * as rev from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
-import { decorateLocal, forge, portedLocalRef, reviewLine, type Gate } from "./node-round-io.ts";
+import {
+  decorateLocal,
+  forge,
+  forgeCtxOf,
+  portedForgeRef,
+  portedLocalRef,
+  reviewLine,
+  type Gate,
+} from "./node-round-io.ts";
 import {
   nodeRecordPorts,
   nodeRoundPorts,
@@ -40,13 +48,17 @@ function deferCapFlags(a: rev.Row): void {
   if (a.land === true) h.defer("--land is not ported");
 }
 
+const portedRefId = (rawRef: unknown, clean: string): boolean =>
+  portedLocalRef(rawRef, clean) !== undefined ||
+  portedForgeRef(h.isStr(rawRef) ? rawRef : clean) !== undefined;
+
 function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, io: st.CapIo): void {
   if (rev.correctionEnabled(t.options)) once();
   io.check();
   const seen = st.nodeCapHistory(t.path, t.repo, t.ref, io.al);
   const ref = rev.recordedRef(seen.rounds, seen.decision, t.ref);
   if (typeof ref !== "string") return h.defer("the recorded ref is not a string");
-  if (!rev.truthy(seen.decision) && portedLocalRef(t.a.ref, ref) === undefined)
+  if (!rev.truthy(seen.decision) && !portedRefId(t.a.ref, ref))
     h.defer("non-local ref_identity needs Python");
   if (rev.truthy(seen.decision)) rev.inheritedRef(seen.decision);
   if (rev.truthy(t.a.close_and_redesign)) return;
@@ -77,7 +89,7 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
     }
   };
   const checkLine = (r: rev.Row) =>
-    void reviewLine(decorateLocal(r, t.a.ref), {
+    void reviewLine(decorateLocal(r, t.a.ref, forgeCtxOf(t.a, t.root, o.env)), {
       host: "dry",
       key: "0".repeat(32),
       version: h.installedVersion(),
@@ -173,7 +185,7 @@ function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
   ];
   if (prev !== undefined && rev.truthy(prev.cap_cycle)) once();
   if (prev === undefined) {
-    if (h.isStr(r.ref) && portedLocalRef(hc.a.ref, r.ref) === undefined)
+    if (h.isStr(r.ref) && !portedRefId(hc.a.ref, r.ref))
       h.defer("non-local ref_identity needs Python");
     precheckPatch(r, seen, options);
     const fin = seen.final;

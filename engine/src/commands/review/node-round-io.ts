@@ -83,12 +83,35 @@ export function nodeTarget(
     tip: t.tip ?? undefined,
   };
 }
+export interface ForgeCtx {
+  readonly cwd: string;
+  readonly env: h.Env;
+  readonly named: boolean;
+}
+export const forgeCtxOf = (a: h.Row, cwd: string, env: h.Env): ForgeCtx => ({
+  cwd,
+  env,
+  named: !h.isSet(a.repo_dir) && (h.isSet(a.repo) || h.isSet(a.repo_name)),
+});
+export function portedForgeRef(raw: string): h.ForgeRef | undefined {
+  if (h.CTRL.test(raw)) return undefined;
+  const trimmed = raw.trim();
+  const parsed = h.forgeRef(trimmed);
+  if (parsed === undefined || parsed.route !== undefined) return undefined;
+  const path = trimmed.slice(0, trimmed.indexOf("#"));
+  if (path.endsWith(".git")) return undefined;
+  const slash = path.indexOf("/");
+  const host = slash < 0 ? "" : path.slice(0, slash);
+  if ((host.includes(".") || host.toLowerCase() === "localhost") && host !== host.toLowerCase())
+    return undefined;
+  return parsed;
+}
 export function portedLocalRef(rawRef: unknown, clean: string): string | undefined {
   const raw = h.isStr(rawRef) ? rawRef : clean;
   if (raw !== "" && !h.CTRL.test(raw) && (portedRef(raw) || plainLabel(raw, clean))) return raw;
   return undefined;
 }
-export function decorateLocal(row: h.Row, rawRef?: unknown): h.Row {
+export function decorateLocal(row: h.Row, rawRef?: unknown, ctx?: ForgeCtx): h.Row {
   const [label, repo] = [row.ref, row.repo];
   if (
     row.event === "gate" ||
@@ -98,7 +121,11 @@ export function decorateLocal(row: h.Row, rawRef?: unknown): h.Row {
     return row;
   if (!h.isStr(label) || !h.isStr(repo)) return row;
   const id = portedLocalRef(rawRef, label);
-  return id !== undefined
-    ? { ...row, ref_identity: refIdentity(repo, id) }
-    : h.defer("non-local ref_identity needs Python");
+  if (id !== undefined) return { ...row, ref_identity: refIdentity(repo, id) };
+  const raw = h.isStr(rawRef) ? rawRef : label;
+  const parsed = ctx === undefined ? undefined : portedForgeRef(raw);
+  if (parsed === undefined || ctx === undefined)
+    return h.defer("non-local ref_identity needs Python");
+  const fetched = h.fetchedRepositories({ cwd: ctx.cwd, env: ctx.env });
+  return { ...row, ref_identity: h.forgeIdentity(parsed, fetched, ctx.named) };
 }

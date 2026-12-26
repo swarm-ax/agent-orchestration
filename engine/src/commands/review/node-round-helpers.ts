@@ -12,6 +12,12 @@ import { Defer } from "./report-text.ts";
 import type { RoundAssets } from "./round-inputs.ts";
 
 export { nodeTailHooks, reviewAuthorRuns, validateReviewEvidence } from "./turn-hooks.ts";
+export {
+  fetchedRepositories,
+  forgeIdentity,
+  forgeRef,
+  type ForgeRef,
+} from "../ledger/forge-ref.ts";
 export { Defer, deferralReason };
 export type { RoundAssets, Row };
 export type Env = Readonly<Record<string, string | undefined>>;
