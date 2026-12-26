@@ -6,6 +6,7 @@ import { pythonRegex } from "../parity/regex.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
 
 export const finalFlags = ["--repo-dir", "--base", "--head"];
+const rangeOnlyFlags = ["--base", "--head"];
 
 const SHA = pythonRegex(String.raw`^[0-9a-f]{40}\Z`);
 
@@ -22,9 +23,11 @@ export function finalRange(args: Args): { base: string; head: string } | undefin
 /** The environment of the checkout `--repo-dir` names, which must be its top level. */
 export function finalCheckout(args: Args, env: DispatchEnv): DispatchEnv {
   const named = flagValue(args, "--repo-dir");
-  if (finalRange(args) === undefined) {
-    if (finalFlags.some((name) => args.flags.has(name))) deferNow("a range without a final review");
-    return env;
+  if (
+    finalRange(args) === undefined &&
+    rangeOnlyFlags.some((name) => args.flags.has(name))
+  ) {
+    deferNow("a range without a final review");
   }
   if (named === undefined) return env;
   if (named === "" || named.startsWith("~")) deferNow("repository directory form");

@@ -101,7 +101,7 @@ const cases: Case[] = [
   { name: "implementer", ledger: lines(receipt({ role: "implementer" })) },
   { name: "range receipt", ledger: lines(receipt({ base: "a", head: "b" })), defers: true },
   { name: "shorthand receipt", ledger: lines(receipt({ exact_shorthand: true })), defers: true },
-  { name: "another role", args: flags({ "--role": "implementer" }), defers: true },
+  { name: "another role", args: flags({ "--role": "implementer" }) },
   { name: "another ref", args: flags({ "--ref": "github.com/o/r#13" }), defers: true },
   { name: "receipt ref differs", ledger: lines(receipt({ ref: "x" })), defers: true },
   {
