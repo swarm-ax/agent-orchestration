@@ -71,6 +71,7 @@ export function otherAnswers(proven: (at: number) => Row): HistoryCase[] {
 export function otherDefers(proven: (at: number) => Row): (HistoryCase & { reason: string })[] {
   const reason = "other rows name the pull request";
   return [
+    ...ambiguousPaths(proven, reason),
     {
       name: "other rows: uncertain receipt at cap",
       args,
@@ -112,6 +113,65 @@ export function otherDefers(proven: (at: number) => Row): (HistoryCase & { reaso
       args,
       rows: [short, { event: "identity-correction", repo, ref: pull, ref_identity: adapter }],
       reason,
+    },
+  ];
+}
+
+function ambiguousPaths(proven: (at: number) => Row, reason: string) {
+  const paths = [
+    "acme/issues",
+    "acme/pull",
+    "pull/orchard",
+    "pulls/orchard",
+    "acme/pull-requests",
+    "acme/merge_requests",
+    "acme/orchard.git",
+    "acme/orchard.git.git",
+    "acme/IsSuEs",
+    "acme/orchard.GiT",
+  ];
+  const cases = paths.map((path) => {
+    const remotePath = path.toLowerCase();
+    const endpoint = "github.com/" + remotePath;
+    const ref = endpoint + "#7";
+    const identity = { ...adapter, repo_path: remotePath, proof: { fetch: endpoint } };
+    const first = {
+      ...implementation,
+      event: path.startsWith("pull") ? "select-receipt" : "implementation",
+      ref: "https://github.com/" + path + "/pull/7",
+      ref_identity: { ...identity, proof: { fetch: endpoint, route: "pull" } },
+    };
+    const rounds = [0, 1, 2].map((at) => ({
+      ...proven(at),
+      ref,
+      ref_identity: identity,
+      patch_id: "a".repeat(40),
+    }));
+    return {
+      name: "other rows: ambiguous path " + path,
+      remotePath,
+      args: [...args.slice(0, -1), ref],
+      rows: [first, ...rounds],
+      reason,
+      oracle: "hold" as const,
+    };
+  });
+  const remotePath = "acme/orchard.git";
+  const ref = "github.com/" + remotePath + "#7";
+  const row = {
+    ...proven(0),
+    ref,
+    ref_identity: { ...adapter, repo_path: remotePath, proof: { adapter: "github", target: ref } },
+  };
+  return [
+    ...cases,
+    {
+      name: "other rows: ambiguous path adapter",
+      remotePath,
+      args: [...args.slice(0, -1), ref],
+      rows: [row],
+      reason,
+      oracle: "advisory" as const,
     },
   ];
 }

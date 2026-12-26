@@ -62,6 +62,8 @@ const RECEIPT = [
 
 type Row = Record<string, unknown>;
 type Case = {
+  remotePath?: string;
+  oracle?: "hold" | "advisory";
   name: string;
   args?: readonly string[];
   rows?: readonly Row[];
@@ -150,10 +152,14 @@ function sandbox(spec: Case): Sandbox {
   if (spec.plan !== undefined) writeFileSync(join(home, "plans/p.md"), spec.plan);
   for (const [name, content] of Object.entries(spec.home ?? {}))
     writeFileSync(join(home, name), content);
-  spawnSync("git", ["remote", "add", "origin", "https://github.com/acme/orchard.git"], {
-    cwd: work,
-    env,
-  });
+  spawnSync(
+    "git",
+    ["remote", "add", "origin", `https://github.com/${spec.remotePath ?? "acme/orchard"}.git`],
+    {
+      cwd: work,
+      env,
+    },
+  );
   const policy = `## Orchestration\n\n- Repo-name: orchard\n${spec.policy ?? ""}`;
   writeFileSync(join(work, "AGENTS.md"), policy);
   if (spec.locked === true) {
@@ -565,7 +571,15 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
 
 for (const spec of deferred)
   await test(`select defers ${spec.name}`, () => {
-    const { result, before, after, marked } = both(spec);
+    const { python: oracle, result, before, after, marked } = both(spec);
+    if (spec.oracle === "hold") {
+      assert.equal(oracle.code, 3);
+      assert.equal(oracle.ledger === before, true);
+    }
+    if (spec.oracle === "advisory") {
+      assert.equal(oracle.stdout.includes("advisory:"), true);
+      assert.equal(oracle.ledger.includes("ref_shadow"), true);
+    }
     assert.equal(marked, false);
     assert.equal(result.kind === "defer" ? result.reason : "handled", spec.reason);
     assert.equal(after, before);

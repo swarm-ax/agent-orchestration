@@ -319,6 +319,12 @@ export function classifyOtherItem(row: PlainObject, ctx: OtherContext): boolean 
   return forge === undefined ? undefined : classifyForge(row, label, forge, ctx);
 }
 
+// Python can read a path component as the start of a forge route, or strip a Git suffix.
+function ambiguousPath(path: unknown): boolean {
+  if (typeof path !== "string") return false;
+  return path.toLowerCase().endsWith(".git") || ROUTE_SEG.test(`/${path}/`);
+}
+
 const PICK_HISTORY = new Set<unknown>([
   "select",
   "select-floor",
@@ -345,9 +351,10 @@ export function selectHistoryRow(
   if (!safeShortLabel(label) || subject.ref.length >= 64) return;
   const round = row.event === "review-round";
   if (!round && !PICK_HISTORY.has(row.event)) return;
+  if (ambiguousPath(subject.identity.repo_path)) return;
   const fact = parseGithubForge(row.ref_identity);
   if (fact === undefined) return selectionLabel(row, label, subject, round);
-  if (fact.kind !== "pr") return;
+  if (fact.kind !== "pr" || ambiguousPath(fact.repoPath)) return;
   const canonical = `github.com/${fact.repoPath}#${fact.itemId}`;
   if (!refMatchesForge(label, canonical, fact.repoPath, fact)) return;
   if (subject.identity.kind === "pr" && subject.ref !== canonical) return;
