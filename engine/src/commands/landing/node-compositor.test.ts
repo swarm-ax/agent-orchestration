@@ -1,13 +1,22 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import type { Exec, ExecOutcome } from "../../core/entry.ts";
+import { spawnExec, type Exec, type ExecOutcome } from "../../core/entry.ts";
 import { Defer } from "../review/report-text.ts";
 import { landCheckCmd, nodeCompositorPorts, type NodeLandingEnv } from "./entry-p9b.ts";
 import { nodePreflightFacts, stopHold, type GateLike } from "./entry-p9b1.ts";
+import { githubMarkerPath, nodeStateFiles, pyJsonLoads, type PyObject } from "./forge/entry.ts";
 
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
@@ -346,3 +355,101 @@ void test("an unresolved checkout defers before creating the gate directory or l
     assert.deepEqual(readdirSync(dir), [".git"]);
   });
 });
+
+for (const indexed of [false, true]) {
+  void test(`merged receipt on an upstream-only checkout stays handled (gate index: ${indexed})`, () => {
+    withTmp((dir) => {
+      const git = join(dir, ".git");
+      mkdirSync(join(git, "refs"), { recursive: true });
+      mkdirSync(join(git, "objects"));
+      writeFileSync(join(git, "HEAD"), "ref: refs/heads/main\n");
+      writeFileSync(
+        join(git, "config"),
+        '[remote "upstream"]\n url = https://github.com/o/r.git\n',
+      );
+      const target = "github.com/o/r#12";
+      const ledger = join(dir, "ledger.jsonl");
+      const receipt = join(dir, "receipt.json");
+      const range = { target, base_ref: "main", head: SHA_A };
+      const saved = {
+        ...range,
+        version: 1,
+        decision: "land",
+        queue: true,
+        risk: "high",
+        repo: "github.com/o/r",
+        ref: target,
+        base_tip: SHA_C,
+        base: SHA_B,
+        linked_issues: [],
+      };
+      const json = JSON.stringify(saved);
+      writeFileSync(receipt, json);
+      if (indexed)
+        writeFileSync(
+          ledger + ".gates.json",
+          JSON.stringify({
+            "land-check:other/PR-12": {
+              gate: "land-check",
+              ref: "other/PR-12",
+              reason: "review",
+              grants: {},
+              followups: [],
+            },
+          }),
+        );
+      const pull = {
+        headRefOid: SHA_A,
+        baseRefName: "main",
+        merged: true,
+        state: "MERGED",
+        mergeCommit: { oid: SHA_C },
+      };
+      const { env } = makeEnv(dir, {
+        env: { HOME: dir, PATH: process.env.PATH },
+        exec: (r) =>
+          r.file === "gh"
+            ? ok(JSON.stringify({ data: { repository: { pullRequest: pull } } }))
+            : spawnExec(r),
+      });
+      const marker = githubMarkerPath(
+        nodeStateFiles(dir),
+        { ledger, adapter: "github" },
+        pyJsonLoads(json) as PyObject,
+        env,
+      );
+      writeFileSync(marker, JSON.stringify({ ...range, state: "pending", operation: "queue" }));
+      const result = landCheckCmd(
+        [
+          "--ref",
+          "PR-12",
+          "--risk",
+          "high",
+          "--repo-dir",
+          dir,
+          "--target",
+          target,
+          "--adapter",
+          "github",
+          "--receipt",
+          receipt,
+          "--operation",
+          "merge",
+          "--ledger",
+          ledger,
+        ],
+        env,
+      );
+      assert.deepEqual(JSON.parse(readFileSync(receipt, "utf8")), {
+        ...saved,
+        decision: "queued",
+        merge_commit: SHA_C,
+      });
+      assert.equal(existsSync(marker), false);
+      assert.equal(result.status, "handled", JSON.stringify(result));
+      assert.equal(result.exitCode, 0);
+      assert.ok(result.stdout.includes("action: merged at " + SHA_C));
+      assert.equal(result.stdout.includes("note: gate telemetry could not be recorded"), indexed);
+    });
+  });
+}
