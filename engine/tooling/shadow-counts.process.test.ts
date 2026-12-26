@@ -163,7 +163,7 @@ await test("--released reports handler failures independently of the rate thresh
       });
       assert.equal(done.status, scenario.status, done.stderr);
       const row = done.stdout.split("\n").find((entry) => entry.startsWith("check "));
-      assert.ok(row);
+      assert.ok(row !== undefined);
       const total = scenario.answered + scenario.defers + scenario.failures;
       assert.ok(row.includes(`native=${scenario.answered}/${total} `));
       assert.ok(row.includes(`total=${total} `));
