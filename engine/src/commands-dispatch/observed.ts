@@ -3,6 +3,7 @@
 import { pyJsonLoads, type PyJson, type PyObject } from "../commands/landing/forge/py-json.ts";
 import { fromCwd, readBounded, textOf } from "../commands/ops/files.ts";
 import type { YamlMap } from "../core/entry.ts";
+import { providerQuirk, UNPROVEN } from "../host/quirks.ts";
 import { openThread } from "../host/thread.ts";
 import type { Catalog } from "../reviewer-selection/catalog.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
@@ -95,46 +96,21 @@ function effortKey(
   return effortOptions[index];
 }
 
-function family(id: string): string | undefined {
-  const name = id.toLowerCase();
-  if (name.includes("claude") || name.includes("anthropic")) return "anthropic";
-  if (name.includes("codex") || name.includes("openai")) return "openai";
-  if (name === "antigravity" || name.includes("gemini") || name.includes("google")) return "google";
-  return undefined;
-}
-
 function quirks(provider: string, canonical: string, pool: YamlMap | undefined, catalog: Catalog) {
-  // The plain provider inference. Custom probe backends and grouped policies belong to Python.
-  if (
-    pool?.has("probe") === true ||
-    pool?.has("groups") === true ||
-    pool?.has("family") === true ||
-    (pool?.get("policy") ?? "normal") === "avoid" ||
-    pool?.get("pay_per_use") === true
-  )
-    deferNow("observed settings need Python: pool policy");
-  const poolId = (pool === undefined ? provider : canonical).toLowerCase();
-  const backend = ["claude", "codex", "antigravity"].includes(poolId) ? poolId : undefined;
-  const table = catalog.get("quirks");
-  const keys = [
-    provider,
-    canonical,
-    backend,
-    family(backend ?? ""),
-    family(pool === undefined ? provider : canonical),
-  ];
   return (field: string): unknown => {
-    for (const key of keys) {
-      if (key === undefined || !(table instanceof Map)) continue;
-      const entry = table.get(key);
-      if (entry instanceof Map && entry.has(field)) return entry.get(field);
-    }
-    return undefined;
+    const value = providerQuirk(catalog, pool, provider, canonical, field);
+    if (value === UNPROVEN) deferNow("observed settings need Python: pool policy");
+    return value;
   };
 }
 
-function defaultTier(value: PyJson | undefined, quirk: (field: string) => unknown): string {
-  const tier = required(value).toLowerCase();
+function defaultTier(
+  value: PyJson | undefined,
+  quirk: (field: string) => unknown,
+): string | undefined {
+  const clean = pyStrip(text(value) ?? "");
+  if (["", "unknown", "unverified"].includes(clean.toLowerCase())) return undefined;
+  const tier = clean.toLowerCase();
   const configured = quirk("standard_service_tiers");
   const standard = Array.isArray(configured) ? configured : ["default", "standard", "auto"];
   if (!standard.some((name: unknown) => typeof name === "string" && name.toLowerCase() === tier))
@@ -198,7 +174,7 @@ function t3(raw: PyObject, assets: YamlMap, catalog: Catalog): PyObject {
       (effort !== undefined && options.has(effort) ? options.get(effort) : raw.get("effort")) ??
         null,
     ],
-    ["service_tier", defaultTier(tierValue(raw, options, instance, quirk), quirk)],
+    ["service_tier", defaultTier(tierValue(raw, options, instance, quirk), quirk) ?? null],
     ["executed_model", firstText(raw.get("executedModel"), raw.get("executed_model")) ?? null],
     ["worker", firstText(raw.get("childThreadId"), raw.get("threadId")) ?? null],
     ["run", (raw.has("childRunId") ? raw.get("childRunId") : raw.get("runId")) ?? null],
@@ -250,7 +226,7 @@ export function normalizeObserved(
   const effort = required(seen.get("effort"));
   const tier =
     harness === "t3"
-      ? "default"
+      ? text(seen.get("service_tier"))
       : defaultTier(seen.get("service_tier"), quirks(provider, canonical, pool, catalog));
   const executed = text(seen.get("executed_model"));
   if (run !== undefined) args.flags.set("--worker-run", run);
