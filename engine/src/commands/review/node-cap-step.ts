@@ -73,7 +73,7 @@ export function projectCapHistory(
     else {
       if (Object.hasOwn(r, "_adjudications")) throw new io.forge.PyValueError(BAD_ADJ);
       if (rev.truthy(r.adjudication_ids)) h.defer(adjudicated);
-      byRun.set(`${rev.capRefKey(r.ref) ?? "None"}\0${rev.runKey(r.run_id) ?? String(pos)}`, r);
+      byRun.set(JSON.stringify([rev.capRefKey(r.ref), rev.runKey(r.run_id) ?? pos]), r);
     }
   }
   const [rounds, v1] = [[...byRun.values()], caps.some((c) => Object.hasOwn(c, "cap_v1"))];
