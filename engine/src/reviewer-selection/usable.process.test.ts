@@ -45,6 +45,7 @@ type Case = Record<string, unknown>;
 function python(cases: Case[], catalog: string, assets: string): Outcome[] {
   const run = spawnSync("python3", ["-I", "-c", DRIVER, scripts], {
     input: JSON.stringify({ cases, catalog, assets }),
+    env: { ...process.env, AO_ENGINE: "python" },
     encoding: "utf8",
     maxBuffer: 1 << 28,
   });
@@ -200,6 +201,7 @@ const layouts: Case[] = [
   lab({ model_efforts: {}, efforts: ["low"] }),
   lab({ model_efforts: { shared: ["high"] } }),
   lab({ service_tier: "fast" }),
+  lab({ service_tier: "fast-when-approved" }),
   lab({ service_tier: "default" }),
   lab({ windows: [{ window: "5h", used_percent: 60, resets_at: at(240), observed_at: at(-60) }] }),
   { providers: [{ id: "lab" }, { id: "LAB" }] },
@@ -214,6 +216,15 @@ const preferences: Case[] = [
   { models: { avoid: ["weak-2", "unknown-9", "acme:strong-1"] } },
   { models: { avoid: ["strong"] }, below_tier: "proceed" },
   { approved_emergency: ["emerg-3"] },
+  {
+    approved_fast: [],
+    approved_emergency: [
+      "strong-1@max",
+      { target: "emerg-3", when: { risk: ["high"] } },
+      { target: "emerg-3", until: at(60) },
+      { target: "lab:*", until: at(-60) },
+    ],
+  },
   { approved_emergency: [] },
   { tier_floors: { T1: 0 } },
   { tier_floors: "none" },
@@ -253,13 +264,7 @@ function buildCases(): Case[] {
 
 const heldBack = (item: Case): boolean => {
   const text = JSON.stringify(item.assets);
-  return (
-    text.includes('"service_tier":"fast"') ||
-    text.includes('"approved_emergency":["emerg-3"]') ||
-    text.includes("aliases") ||
-    text.includes(`"T3":"50"`) ||
-    text.includes('"models":[5]')
-  );
+  return text.includes("aliases") || text.includes(`"T3":"50"`) || text.includes('"models":[5]');
 };
 
 void test("usableModels matches Python", () => {
@@ -288,4 +293,19 @@ void test("usableModels matches Python", () => {
       heldBack,
     );
   }
+});
+
+void test("fast-when-approved does not filter reviewer offers", () => {
+  const { path, assets, catalog } = catalogAt("fast-tier", models);
+  const map = {
+    ...lab({ service_tier: "fast-when-approved" }),
+    preferences: { approved_fast: [] },
+  };
+  const available = ["lab:strong-1"];
+  const case_ = { assets: map, available, floor: 50, now: NOW, offset: 0 };
+  const expected = python([case_], path, assets);
+  assert.ok("ok" in expected[0]! && Array.isArray(expected[0].ok) && expected[0].ok.length === 1);
+  compare("fast-when-approved", [case_], expected, () =>
+    usableModels(catalog, toMap(map) as YamlMap, available, { ms: NOW, offsetMinutes: 0 }, 50),
+  );
 });

@@ -21,7 +21,28 @@ void test("landing followups match Python decisions and record the same hold rea
       thread: "review-thread",
       recorded_at: "2026-11-01T01:00:00Z",
     };
+    const grants = [
+      "model-x@max",
+      { target: "model-x", when: { risk: ["high"] } },
+      { target: "model-x", until: "2026-12-26T13:00:00Z" },
+    ];
     const cases = [
+      {
+        name: "standing emergency approval",
+        rows: [entry],
+        discovery: true,
+        emergency: true,
+        grants,
+        code: 3,
+      },
+      {
+        name: "conditional emergency approval",
+        rows: [entry],
+        discovery: true,
+        emergency: true,
+        grants: grants.slice(0, 2),
+        code: 0,
+      },
       { name: "non-land resume", rows: [{ ...entry, kind: "resume", needs: "beta/T2" }], code: 0 },
       { name: "other item", rows: [{ ...entry, ref: "different" }], code: 0 },
       {
@@ -79,6 +100,10 @@ void test("landing followups match Python decisions and record the same hold rea
       { name: "non-high local", rows: [entry], discovery: true, risk: "low", code: 0 },
     ];
     for (const c of cases) {
+      writeFileSync(
+        catalog,
+        `models:\n  - id: model-x\n    family: beta\n    scores: {high: 90}\n${c.emergency === true ? "    cost: emergency\n" : ""}`,
+      );
       const pool =
         c.discovery === true
           ? [
@@ -96,7 +121,7 @@ void test("landing followups match Python decisions and record the same hold rea
       writeFileSync(
         fx.assets,
         JSON.stringify({
-          preferences: { review: { cross_family_high_risk: false } },
+          preferences: { review: { cross_family_high_risk: false }, approved_emergency: c.grants },
           providers: pool,
           followups: c.rows,
         }),
