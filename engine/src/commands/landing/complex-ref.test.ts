@@ -5,6 +5,7 @@ import { cleanRef } from "../../projection/clean-ref.ts";
 import { Defer } from "../review/report-text.ts";
 import { entryCheck } from "./entry-p9b1.ts";
 import type { LandingPolicy } from "./entry.ts";
+import { PyFloat } from "./forge/entry.ts";
 
 export const target = "github.com/org/demo#7";
 const prefix = "github.com/org/demo";
@@ -35,6 +36,27 @@ const fields = [
 ];
 export const accepted: Row[] = [
   short,
+  { ...other, ref_shadow: {} },
+  pick("github.com/Org/Demo#99"),
+  pick("github.com-Org-Demo#99"),
+  ...[
+    "select",
+    "select-floor",
+    "dispatch-check",
+    "implementation",
+    "select-receipt",
+    "complete",
+    "review-round",
+  ].map((event) => ({
+    ...other,
+    event,
+    ref: "https:-github.com-org-demo-pull-99",
+    ref_identity: { ...other.ref_identity, proof: { ...other.ref_identity.proof, route: "pull" } },
+  })),
+  { ...other, event: "review-cap", ref_shadow: {}, cap_decision: "land" },
+  { ...other, event: "review-round", ref_shadow: {}, run_id: "rev" },
+  ...fields.slice(0, 5).map((key) => ({ ...other, [key]: "yes" })),
+  ...["review-round", "review-cap"].map((event) => ({ ...other, event, run_id: "rev" })),
   ...["select", "complete"].flatMap((event) =>
     [raw, "org/demo#7-ab1c", prefix + "#" + long].map((ref) => ({
       ...pick(ref),
@@ -78,9 +100,15 @@ export const rejected: Row[] = [
     "other#7-x".padEnd(64, "x"),
     prefix + "#007",
   ].map((ref) => pick(ref)),
-  ...fields.flatMap((field) => [short, other].map((r) => ({ ...r, [field]: "yes" }))),
+  ...fields.flatMap((field) =>
+    (fields.indexOf(field) < 5 ? [short] : [short, other]).map((r) => ({ ...r, [field]: "yes" })),
+  ),
   ...["review-round", "review-cap", "identity-correction"].flatMap((event) =>
-    [short, other].map((r) => ({ ...r, event, run_id: "rev" })),
+    (event === "identity-correction" ? [short, other] : [short]).map((r) => ({
+      ...r,
+      event,
+      run_id: "rev",
+    })),
   ),
   ...["#7", "PR-7", "github.com-org-demo#7", "https://github.com/org/demo/pull/7"].map((ref) => ({
     ...other,
@@ -95,30 +123,11 @@ export const rejected: Row[] = [
   { ...foreign, repo: "other" },
   { ...short, ref_identity: { ...short.ref_identity, claim: "other" } },
   { ...other, linked_issues: [target] },
-  { ...other, ref_shadow: {} },
-  pick("github.com/Org/Demo#99"),
-  pick("github.com-Org-Demo#99"),
-  ...[
-    "select",
-    "select-floor",
-    "dispatch-check",
-    "implementation",
-    "select-receipt",
-    "complete",
-    "review-round",
-  ].map((event) => ({
-    ...other,
-    event,
-    ref: "https:-github.com-org-demo-pull-99",
-    ref_identity: { ...other.ref_identity, proof: { ...other.ref_identity.proof, route: "pull" } },
-  })),
-  { ...other, event: "review-cap", ref_shadow: {}, cap_decision: "land" },
-  { ...other, event: "review-round", ref_shadow: {}, run_id: "rev" },
   { ...short, ref_identity: { ...short.ref_identity, proof: { fetch: "github.com/org/other" } } },
   { ...short, ref_identity: { ...short.ref_identity, local_id: "7" } },
   { ...short, ref_identity: undefined },
 ];
-function check(ref: string = target, extra: Row = {}, a: Row = {}) {
+function check(ref: string = target, extra: Row = {}, a: Row = {}, advice = false) {
   const p = {
     ref,
     repo: "demo",
@@ -130,7 +139,7 @@ function check(ref: string = target, extra: Row = {}, a: Row = {}) {
     signal: "none",
     ...extra,
   } as unknown as LandingPolicy;
-  return entryCheck({ target: ref, base: "a".repeat(40), ...a }, p, undefined, {});
+  return entryCheck({ target: ref, base: "a".repeat(40), ...a }, p, undefined, {}, advice);
 }
 void test("landing accepts only unrelated history with a closed spelling", () => {
   for (const r of accepted) assert.doesNotThrow(() => check()(r), String(r.ref));
@@ -150,4 +159,41 @@ void test("prefix denial, linked issues and owner labels stay with Python", () =
     () => check(target, { aliases: new Map([["old", "demo"]]) })({ ...short, repo: "old" }),
     Defer,
   );
+});
+void test("mixed-case GitHub paths retain cut suffixes and reject malformed links", () => {
+  const subject = "github.com/Org/Demo#7";
+  for (const ref of [
+    "github.com/Org/Demo#99",
+    "github.com-Org-Demo#99",
+    "GITHUB.COM/ORG/DEMO#99",
+    "https:-github.com-Org-Demo-pull-99",
+  ]) {
+    const proof = { fetch: prefix, route: "pull" };
+    const ref_identity = { ...other.ref_identity, proof };
+    assert.doesNotThrow(() =>
+      check(subject)({ ...other, ref, ref_identity, event: "review-round" }),
+    );
+  }
+  assert.doesNotThrow(() => check(subject)(cut("github.com/Org/Demo")));
+  assert.throws(() => check(subject, {}, { _linked_issues: ["#9999"] })(other), Defer);
+});
+void test("legacy advice retains both identity and label witnesses for the target", () => {
+  const inspect = check(target, {}, {}, true);
+  const row = { event: "review-round", repo: "demo" };
+  const { ref_identity } = pick(target);
+  assert.throws(() => inspect({ ...row, ref: "other-label", ref_identity }), Defer);
+  for (const ref of [
+    target.toUpperCase(),
+    cleanRef(target),
+    "http:-github.com-org-demo-pulls-7",
+    "https:-github.com-org-demo-merge_requests-7",
+    "#7",
+  ]) {
+    assert.throws(() => inspect({ ...row, ref }), Defer, String(ref));
+  }
+});
+void test("numeric history requires integer version even in read-only preflight", () => {
+  const ref_identity = { ...other.ref_identity, version: new PyFloat(1) };
+  for (const event of ["review-cap", "select", "select-floor", "select-receipt"])
+    assert.throws(() => check()({ ...other, event, ref_identity }), Defer);
 });
