@@ -1,12 +1,16 @@
+import { repoAliases, repoKey, type Aliases } from "../commands/landing/identity.ts";
 import { preference } from "../core/assets.ts";
 import { isWholeDecimal, markDecimal } from "../core/yaml-decimals.ts";
-import { parseYaml, strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
+import { parseYaml, splitLines, strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { UnsupportedBacklog } from "./identity.ts";
+import { forgeRepo, UnsupportedBacklog } from "./identity.ts";
 
 const defaults = { recurrence: 3, blocking: 4, severity: 2, reach: 1 };
 const bands = { P0: 20, P1: 10, P2: 5 };
 const policyIntMax = 2 ** 31 - 1;
+const maxDepth = 128;
+const deepIndent = pythonRegex("^[ -]{129}");
+const flowOpen = pythonRegex("[[{]");
 export type Weights = typeof defaults;
 export type PriorityConfig = {
   enabled: boolean;
@@ -64,6 +68,12 @@ function admitNumber(token: string): void {
     throw new UnsupportedBacklog("unsafe numeric configuration");
 }
 
+/** Bounds what the shared parser would recurse into; Python's own limit differs. */
+function tooDeep(source: string): boolean {
+  const flows = source.split(flowOpen).length - 1;
+  return flows > maxDepth || splitLines(source).some((line) => deepIndent.test(line));
+}
+
 function configuration(source: unknown, project = false): YamlMap | null {
   if (typeof source !== "string")
     throw new UnsupportedBacklog("configuration requires original text");
@@ -108,7 +118,8 @@ function policyMap(value: unknown, spellings: unknown): YamlMap | null {
   return map;
 }
 
-function projectPriority(text: string): YamlMap | null {
+function projectPriority(text: string, strict = false): YamlMap | null {
+  if (text === "") return new Map();
   let depth = 0;
   const spellings = text.replaceAll(jsonToken, (token) => {
     if (token.startsWith('"')) return token;
@@ -129,6 +140,10 @@ function projectPriority(text: string): YamlMap | null {
     throw error;
   }
   const levels = project?.get("thresholds");
+  if (strict) {
+    requireKeys(project ?? undefined, priorityKeys);
+    requireKeys(levels, Object.keys(bands));
+  }
   if (levels instanceof Map)
     for (const key of levels.keys()) if (!Object.hasOwn(bands, key)) levels.delete(key);
   return project;
@@ -285,4 +300,69 @@ function preferenceOr(backlog: YamlValue | undefined, key: string, fallback: num
   if (!(backlog instanceof Map)) return fallback;
   const value = backlog.get(key);
   return positive(value) ? value : fallback;
+}
+
+const priorityKeys = ["enabled", "default_reach", "skill_reach", "thresholds"];
+const preferenceKeys = new Map([
+  ["", ["preferences"]],
+  ["preferences", ["backlog", "board", "ledger", "priority", "retro"]],
+  [
+    "backlog",
+    "weights half_life_days blocking_window_days signal_dedup_hours auto_signal_threshold".split(
+      " ",
+    ),
+  ],
+  ["backlog.weights", Object.keys(defaults)],
+  ["board", ["forge_cache_ttl_seconds", "forge_batch_size"]],
+  ["ledger", ["repo_aliases"]],
+  ["priority", priorityKeys],
+  ["priority.thresholds", Object.keys(bands)],
+  ["retro", ["upstream_auto"]],
+]);
+
+function requireKeys(value: YamlValue | undefined, keys: readonly string[]): void {
+  if (value instanceof Map && [...value.keys()].some((key) => !keys.includes(key)))
+    throw new UnsupportedBacklog("unknown backlog configuration key");
+}
+
+/** Parse each source once, retaining the syntax Python uses to distinguish ints from floats. */
+export function admitBacklogConfig(assetsText: string): {
+  aliases: Aliases;
+  routes: Map<string, string>;
+  prefs: Preferences;
+  global: PriorityConfig;
+  project: (source: string) => PriorityConfig;
+} {
+  // Only admission bounds depth; the B2 readers keep what they accept today.
+  if (tooDeep(assetsText)) throw new UnsupportedBacklog("configuration nesting is too deep");
+  const assets = configuration(assetsText) ?? new Map<string, YamlValue>();
+  for (const [key, keys] of preferenceKeys) {
+    requireKeys(
+      key === "" ? assets : key === "preferences" ? assets.get(key) : preference(assets, key),
+      keys,
+    );
+  }
+  const aliases = repoAliases(assets);
+  if ([...aliases.keys()].some((key) => nonAscii.test(key)))
+    throw new UnsupportedBacklog("unmodeled repository alias");
+  return {
+    aliases,
+    routes: configuredRoutes(preference(assets, "retro.upstream_auto"), aliases),
+    prefs: preferencesFrom(assets),
+    global: configuredPriority(assets, new Map()),
+    project: (source: string) => configuredPriority(assets, projectPriority(source, true)),
+  };
+}
+
+function configuredRoutes(value: YamlValue | undefined, aliases: Aliases): Map<string, string> {
+  const canonical = new Map([...aliases].map(([key, name]) => [key.toLowerCase(), name]));
+  const routes = new Map<string, string>();
+  if (Array.isArray(value))
+    for (const entry of value) {
+      const repo = forgeRepo(typeof entry === "string" ? entry : null);
+      if (repo === null) return new Map();
+      const key = repoKey(repo);
+      routes.set("skill:" + key, canonical.get(key) ?? key);
+    }
+  return routes;
 }
