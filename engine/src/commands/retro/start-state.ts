@@ -6,7 +6,7 @@ import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { pyTruthy } from "../landing/forge/py-value.ts";
 import { flagStamp } from "../ledger/clock.ts";
 import type { LogAssets } from "../ledger/log-assets.ts";
-import { reviewEntries } from "../review/ledger-read.ts";
+import { reviewEntries, type Entry } from "../review/ledger-read.ts";
 import { deferNow } from "../shared/result.ts";
 import { forgeRepo } from "./route.ts";
 import type { Config } from "./start-config.ts";
@@ -47,10 +47,12 @@ export function routesOf(assets: LogAssets): ReadonlyMap<string, string> {
 
 type Friction = { line: number; severity: PyJson | undefined };
 type Marker = { line: number; ts: PyJson | undefined; claim: PyJson | undefined };
-type State = {
+export type State = {
   marker: Marker | undefined;
   since: PyJson | undefined;
   rows: Friction[];
+  /** The row that closed the last retro and its stamp; -1 without one. */
+  cutoff: { pos: number; ts: PyJson | undefined };
   /** `_retro_filings`: the latest filing of each reference. */
   filings: Map<string, PyObject>;
 };
@@ -80,15 +82,27 @@ function lineNumbers(value: PyJson | undefined): number[] {
   return lines;
 }
 
-/** `_retro_state` and `_retro_events` in one pass over the ledger. */
-export function stateOf(ledger: string, repo: string, routes: ReadonlyMap<string, string>): State {
+/** `stateFrom` in one pass over the ledger. */
+export const stateOf = (ledger: string, repo: string, routes: ReadonlyMap<string, string>): State =>
+  stateFrom(
+    reviewEntries(ledger, { events: ["retro", "friction", "filing"], strict: false }),
+    repo,
+    routes,
+  );
+
+/** `_retro_state` and `_retro_events` over the ledger's `retro`, `friction` and `filing` rows. */
+export function stateFrom(
+  entries: Iterable<Entry>,
+  repo: string,
+  routes: ReadonlyMap<string, string>,
+): State {
   let marker: Marker | undefined;
   let since: PyJson | undefined;
   let rows: Friction[] = [];
   let atStart = 0;
   const filings = new Map<string, PyObject>();
-  const events = ["retro", "friction", "filing"];
-  for (const [pos, row] of reviewEntries(ledger, { events, strict: false })) {
+  let cutoff: State["cutoff"] = { pos: -1, ts: undefined };
+  for (const [pos, row] of entries) {
     const event = row.get("event");
     if (event === "retro" && row.get("repo") === repo) {
       if (row.get("phase") === "start") {
@@ -96,6 +110,7 @@ export function stateOf(ledger: string, repo: string, routes: ReadonlyMap<string
         atStart = rows.length;
       } else if (sameClaim(marker?.claim, row.get("claim"))) {
         since = [marker?.ts, row.get("ts")].find((ts) => ts !== undefined && pyTruthy(ts)) ?? "?";
+        cutoff = { pos, ts: row.get("ts") };
         const kept = retained(row);
         rows = marker
           ? [...rows.slice(0, atStart).filter((r) => kept.has(r.line)), ...rows.slice(atStart)]
@@ -115,7 +130,7 @@ export function stateOf(ledger: string, repo: string, routes: ReadonlyMap<string
       if (typeof ref === "string") filings.set(ref, row);
     }
   }
-  return { marker, since, rows, filings };
+  return { marker, since, rows, cutoff, filings };
 }
 
 /** `routed_issues`: the issues filed upstream under `claim`, as Python prints them. */
