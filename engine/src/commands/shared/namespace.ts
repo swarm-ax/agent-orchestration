@@ -59,7 +59,8 @@ function readGlobalHarness(
 }
 
 function coerceValue(action: Action, value: string): string | number {
-  if (action.dest === "ref" && value.includes("://")) deferNow("--ref URL needs argparse");
+  if (action.dest === "ref" && !REVIEW_ROUND_SPEC.actions.includes(action) && value.includes("://"))
+    deferNow("--ref URL needs argparse");
   if (action.path === true && BLANK_RE.test(value)) deferNow("blank path option");
   if (action.int === true) {
     if (!INT_RE.test(value)) deferNow("int needs argparse");

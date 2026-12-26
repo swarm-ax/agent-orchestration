@@ -136,7 +136,7 @@ function decoded(line: string, options: ReadOptions): PyObject | undefined | nul
   return value;
 }
 
-function reject(segment: string, number: number): never {
+export function rejectMalformed(segment: string, number: number): never {
   const name = Array.from(basename(segment));
   const shown = name.length <= 100 ? name.join("") : `${name.slice(0, 99).join("")}…`;
   throw new MalformedRowError(
@@ -165,7 +165,8 @@ export function* reviewEntries(path: string, options: ReadOptions): Generator<En
   try {
     for (const { pos, segment, number, text } of ledgerLines(path, request)) {
       const row = decoded(text, options);
-      if (row === null && options.validate === true && !BLANK.test(text)) reject(segment, number);
+      if (row === null && options.validate === true && !BLANK.test(text))
+        rejectMalformed(segment, number);
       if (row) yield [pos, row];
     }
   } catch (error) {

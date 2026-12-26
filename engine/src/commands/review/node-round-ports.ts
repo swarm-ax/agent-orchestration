@@ -12,13 +12,14 @@ export { nodeGatePorts, nodeTarget } from "./node-round-io.ts";
 export { nodeRecordPorts, runNodeRecord };
 export { nowIso, reportStorePossible } from "./node-round-helpers.ts";
 export interface NodeRoundOptions {
+  readonly admission?: import("./round-admission.ts").Admission;
   readonly env: h.Env;
   readonly cwd: string;
   readonly print: h.Print;
   readonly warn?: h.Print;
 }
 export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<io.Gate> {
-  const { env, cwd, print } = opts;
+  const { env, cwd, print, admission } = opts;
   const alias = (s: h.RoundAssets) => (n: string) => io.aliasRepo(n, io.repoAliases(s.map)) ?? n;
   const ledgerFor = (ap: string) => join(dirname(resolve(cwd, ap)), "ledger.jsonl");
   const ap = () => h.named(a.assets) ?? assetsPath(env, env.HOME ?? "");
@@ -30,10 +31,10 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     defaultAssets: ap,
     defaultLedger: ledgerFor,
     isDir: (p) => statSync(p, { throwIfNoEntry: false })?.isDirectory() === true,
-    defaultRepoDir: () => h.wrapDefer(() => ad.toplevel({ cwd, env }) ?? cwd),
+    defaultRepoDir: () => admission?.root ?? h.wrapDefer(() => ad.toplevel({ cwd, env }) ?? cwd),
     compatibility: (root) => (h.deferUnsupportedFlags(a), ad.compatibility(root)),
-    assets: (p) => (last = h.readAssetsFile(p)),
-    target: (root, s, out) => io.nodeTarget(a, root, s, env, out ?? print),
+    assets: (p) => (last = admission?.assets ?? h.readAssetsFile(p)),
+    target: (root, s, out) => io.nodeTarget(a, root, s, env, out ?? print, admission?.git),
     range: ad.checkoutRange(env),
     logRepo: (root, s) =>
       h.wrapDefer(() =>
@@ -41,6 +42,7 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
       ),
     checkoutRepo: (root, s) => h.wrapDefer(() => ad.repoOf("", { cwd: root, env }, alias(s))),
     admissionHold: (repo, path) => {
+      if (admission) return admission.admissionHold(repo);
       const raw = h.isStr(a.ref) ? a.ref : "";
       if (raw.trim() === "") return undefined;
       const clean = ad.cleanRef(raw.trim());
@@ -91,7 +93,8 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
       io.recordGate(io.nodeGatePorts(ledger(), last, env, cwd, print), gate, { reason }),
     projectOptions: ad.projectOptions,
     reviewOptions: ad.reviewOptions,
-    checkoutRef: (root, ref) => ad.reviewCheckoutRef(io.checkoutGit({ cwd: root, env }), ref),
+    checkoutRef: (root, ref) =>
+      h.named(admission?.label) ?? ad.reviewCheckoutRef(io.checkoutGit({ cwd: root, env }), ref),
     fixCommand: (spec) => ad.reviewFixCommand(a, spec),
     record: (input, ctx) => {
       const repo = typeof input.record.repo === "string" ? input.record.repo : "";
@@ -136,7 +139,7 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     selection: () => ({
       ap: ap(),
       ledger: ledger(),
-      assets: () => (last = h.readAssetsFile(ap())).map,
+      assets: () => (last = admission?.assets ?? h.readAssetsFile(ap())).map,
       now: () => io.parseStamp(h.nowIso(a.now)).micros,
       identity: () => false,
     }),

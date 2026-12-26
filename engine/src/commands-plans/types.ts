@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import { Deferral as CommandDeferral } from "../commands/shared/result.ts";
 import { pythonRegex } from "../parity/regex.ts";
 
 /** Inputs the caller resolves once; nothing here reads the process environment. */
@@ -19,7 +20,7 @@ export type PlanCommandResult =
   | { status: "handled"; exitCode: number; stdout: string; stderr: string }
   | { status: "defer"; reason: string };
 
-class Deferral extends Error {}
+class Deferral extends CommandDeferral {}
 
 export function deferNow(reason: string): never {
   throw new Deferral(reason);

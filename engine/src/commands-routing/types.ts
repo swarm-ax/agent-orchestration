@@ -1,4 +1,5 @@
 import type { SelectCapture } from "../commands/ops/discover.ts";
+import { Deferral as CommandDeferral } from "../commands/shared/result.ts";
 
 type SelectHooks = {
   beforeLock?: (attempt: number) => void;
@@ -25,7 +26,7 @@ export type RoutingResult =
   | { kind: "handled"; exitCode: number; stdout: string; stderr: string }
   | { kind: "defer"; reason: string };
 
-class Deferral extends Error {}
+class Deferral extends CommandDeferral {}
 
 class ConflictDeferral extends Deferral {}
 

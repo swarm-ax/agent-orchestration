@@ -9,6 +9,7 @@ import { deferNow } from "../shared/result.ts";
 import { createReadJournal, type ReadJournal } from "./read-journal.ts";
 
 export type PlainGitOptions = {
+  readonly requireFullHistory?: boolean;
   readonly mode?: "identity" | "refs";
   readonly maxEntries?: number;
   readonly exec?: Exec;
@@ -16,7 +17,12 @@ export type PlainGitOptions = {
 };
 type EnvMap = Readonly<Record<string, string | undefined>>;
 const BIG = { bigint: true } as const;
-const GIT_KEEP = ["GIT_CONFIG_NOSYSTEM", "GIT_NO_LAZY_FETCH", "GIT_TERMINAL_PROMPT"];
+const GIT_KEEP = [
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_NOSYSTEM",
+  "GIT_NO_LAZY_FETCH",
+  "GIT_TERMINAL_PROMPT",
+];
 const DISALLOWED_GIT_ENV = new Set([
   "GIT_DIR",
   "GIT_WORK_TREE",
@@ -163,7 +169,8 @@ function envSignature(env: EnvMap): string {
     if (key === "HOME" || key === "XDG_CONFIG_HOME") {
       if (value !== "" && !isAbsolute(value)) unsupported();
     } else if (key.startsWith("GIT_")) {
-      if (isDisallowedGitEnv(key)) unsupported();
+      if (isDisallowedGitEnv(key) && !(key === "GIT_CONFIG_GLOBAL" && value === "/dev/null"))
+        unsupported();
       if (
         key === "GIT_CONFIG_NOSYSTEM" &&
         !["", "0", "1", "false", "true"].includes(value.toLowerCase())
@@ -298,6 +305,8 @@ export function watchPlainGit(
     const sealed = topology(gate, root, snapshot, platform);
     gate.addCheck(sameEnv);
     const { gitDir, commonDir } = sealed;
+    if (opts?.requireFullHistory === true)
+      for (const name of ["shallow", "info/grafts"]) watchAbsent(journal, join(commonDir, name));
     askGit(opts?.exec ?? spawnTextExec, snapshot, sealed);
 
     const watched = topology(journal, root, snapshot, platform);

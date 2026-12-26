@@ -1,0 +1,221 @@
+import { dirname, join, resolve } from "node:path";
+
+import { watchPlainGit } from "./git-watch.ts";
+import { cleanRef } from "./node-round-adapters.ts";
+import * as h from "./node-round-helpers.ts";
+import { portedLocalRef } from "./node-round-io.ts";
+import { createReadJournal, type ReadJournal } from "./read-journal.ts";
+import type { Git } from "./refs.ts";
+import { expandUser, isAscii } from "./report-text.ts";
+import {
+  rejectMalformed,
+  loadPolicy,
+  assetsPath,
+  parseAssets,
+  preference,
+  strip,
+  pythonRegex,
+  checkoutGit,
+  isDict,
+  pyJsonLoads,
+  type PyObject,
+  pyTruthy,
+  fetchRepositories,
+  aliasRepo,
+  repoAliases,
+  remoteNames,
+  forgeIdentity,
+  forgeRef,
+} from "./round-adapters.ts";
+
+const number = pythonRegex(String.raw`^(?:pr-|#)?([0-9]+)\Z`, "i");
+const suffix = pythonRegex(String.raw`(?:#|-pull-)([0-9]+)\Z`);
+const github = pythonRegex(String.raw`^github\.com/[a-z0-9._-]+/[a-z0-9._-]+\Z`);
+function classify(a: h.Row) {
+  const raw = strip(h.named(a.ref) ?? "");
+  const forge = forgeRef(raw);
+  const local = cleanRef(raw) ?? "";
+  if (!isAscii(raw)) h.defer("non-ASCII review ref");
+  if (forge) {
+    if (
+      !github.test(forge.name) ||
+      raw !==
+        (forge.route === undefined
+          ? forge.name + "#" + forge.item
+          : "https://" + forge.name + "/pull/" + forge.item)
+    )
+      h.defer("noncanonical review ref");
+  } else if (
+    raw !== "" &&
+    (portedLocalRef(raw, local) === undefined || (a.full === true && number.test(raw)))
+  )
+    h.defer("unsupported review ref");
+  return {
+    raw,
+    forge,
+    label: forge && forge.route === undefined ? raw : local,
+    item: forge?.item ?? number.exec(raw)?.[1],
+  };
+}
+
+function load(journal: ReadJournal, path: string) {
+  const file = journal.readFile(path);
+  if (file.kind === "dangling") return h.defer("unreadable assets");
+  const text =
+    file.kind === "file"
+      ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(file.bytes)
+      : "";
+  const parsed = parseAssets(text, path);
+  if (!parsed.ok) return h.defer("invalid assets");
+  const map = parsed.assets;
+  const transfers = preference(map, "review.repo_transfers");
+  if (
+    transfers !== null &&
+    transfers !== undefined &&
+    (!(transfers instanceof Map) || transfers.size !== 0)
+  )
+    h.defer("repo_transfers needs Python");
+  if (preference(map, "review.post_cap_fix_review") === "once")
+    h.defer("post_cap_fix_review=once is not ported");
+  return { map, text };
+}
+
+function scan(journal: ReadJournal, path: string, visit: (row: PyObject) => void) {
+  journal.scanLedger(path, (view) => {
+    for (const segment of view.archives) {
+      const archived = journal.readFile(segment);
+      if (archived.kind !== "file") return h.defer("archive changed");
+      scanLines(segment, [archived.bytes], visit);
+    }
+    scanLines(path, view.readActiveChunks(), visit);
+  });
+}
+
+function scanLines(path: string, chunks: Iterable<Uint8Array>, visit: (row: PyObject) => void) {
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  let first = true;
+  const line = (text: string) => {
+    if (text.includes("\r")) h.defer("ledger has carriage returns");
+    if (first && text.startsWith("\ufeff")) rejectMalformed(path, 1);
+    first = false;
+    if (strip(text) === "") return;
+    const row = pyJsonLoads(text, true);
+    if (!isDict(row)) return h.defer("malformed review ledger");
+    visit(row);
+  };
+  let pending = "";
+  for (const bytes of chunks) {
+    const lines = (pending + decoder.decode(bytes, { stream: true })).split("\n");
+    pending = lines.pop() ?? "";
+    for (const text of lines) line(text);
+  }
+  line(pending + decoder.decode());
+}
+
+function validateIdentity(ref: ReturnType<typeof classify>, row: PyObject) {
+  const id = row.get("ref_identity");
+  const item = isDict(id) ? id.get("item_id") : undefined;
+  const version = isDict(id) ? id.get("version") : undefined;
+  const label = row.get("ref");
+  if (ref.forge) {
+    const proof = isDict(id) ? id.get("proof") : undefined;
+    if (
+      !isDict(id) ||
+      version !== 1 ||
+      id.get("kind") !== "pr" ||
+      item !== ref.item ||
+      !isDict(proof) ||
+      proof.get("fetch") !== ref.forge.name ||
+      id.get("authority") !== "github.com" ||
+      id.get("repo_path") !== ref.forge.name.slice("github.com/".length)
+    )
+      h.defer("unverified review history");
+  } else if (
+    isDict(id) ? id.get("kind") === "local" && id.get("local_id") !== ref.raw : ref.raw !== label
+  )
+    h.defer("local ref collision");
+}
+
+function history(
+  journal: ReadJournal,
+  path: string,
+  a: h.Row,
+  ref: ReturnType<typeof classify>,
+  assets: h.RoundAssets,
+) {
+  const aliases = repoAliases(assets.map);
+  const projects = new Set<string | null>();
+  scan(journal, path, (row) => {
+    const label = row.get("ref");
+    if (typeof label !== "string") return;
+    const id = row.get("ref_identity");
+    const item = isDict(id) ? id.get("item_id") : undefined;
+    if (label !== ref.label) {
+      if (
+        ref.item !== undefined &&
+        [item, number.exec(label)?.[1], suffix.exec(label)?.[1]].includes(ref.item)
+      )
+        h.defer(
+          ref.forge?.route !== undefined
+            ? "--ref URL needs argparse"
+            : "mixed review ref spellings",
+        );
+      return;
+    }
+    projects.add(aliasRepo(row.get("repo"), aliases));
+    if (pyTruthy(row.get("cap_cycle")) || pyTruthy(row.get("adjudication_ids")))
+      h.defer("unported review history");
+    if (
+      row.get("decision") === "final-review" &&
+      h.isStr(a.run_id) &&
+      row.get("worker_run") === a.run_id &&
+      !h.isSet(a.selection)
+    )
+      h.defer("target tip requires network or unported policy");
+    validateIdentity(ref, row);
+  });
+  return (repo: string) => {
+    if (projects.size > 1 || (projects.size === 1 && !projects.has(repo)))
+      h.defer("cross-project review ref");
+    return undefined;
+  };
+}
+
+export function admitRound(a: h.Row, cwd: string, env: h.Env): Admission {
+  const ref = classify(a);
+  if (h.isSet(a.now)) h.nowIso(a.now);
+  const journal = createReadJournal();
+  const ap = resolve(cwd, h.named(a.assets) ?? assetsPath(env, env.HOME ?? ""));
+  const path = resolve(cwd, h.named(a.ledger) ?? join(dirname(ap), "ledger.jsonl"));
+  const assets = load(journal, ap);
+  const admissionHold = history(journal, path, a, ref, assets);
+  const root = resolve(cwd, expandUser(h.named(a.repo_dir) ?? cwd, env.HOME));
+  const policy = loadPolicy(root, (file) => {
+    const read = journal.readFile(join(root, file));
+    return read.kind === "file" ? read.bytes : undefined;
+  });
+  const project = h.named(a.repo) ?? policy.fields.get("Repo-name");
+  if (project !== undefined) admissionHold(aliasRepo(project, repoAliases(assets.map)) ?? project);
+  watchPlainGit(journal, root, env, { mode: "refs", requireFullHistory: true });
+  const read = checkoutGit({ cwd: root, env });
+  const listing = read(["remote"]);
+  const git: Git = (args) => (args.length === 1 && args[0] === "remote" ? listing : read(args));
+  const names = remoteNames(git);
+  const fetched = new Set(fetchRepositories(git, names).map(([, repo]) => repo));
+  if (ref.forge && !fetched.has(ref.forge.name)) h.defer("unmatched review ref");
+  const identity = ref.forge ? forgeIdentity(ref.forge, fetched, false) : undefined;
+  const verify = () => {
+    if (!journal.verify({ invalidates: () => true })) throw new h.Changed("review inputs changed");
+    return undefined;
+  };
+  return { root, assets, admissionHold, git, identity, verify, label: ref.label };
+}
+export interface Admission {
+  root: string;
+  assets: h.RoundAssets;
+  admissionHold: (repo: string) => undefined;
+  git: Git;
+  identity: h.Row | undefined;
+  verify: () => undefined;
+  label: string;
+}
