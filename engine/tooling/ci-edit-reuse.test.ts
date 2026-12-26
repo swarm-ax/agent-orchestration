@@ -195,6 +195,17 @@ await test("reuses green full run on body/title edit, ready_for_review, and when
   assert.equal(decideEditReuse(h.env, h.deps).verified, true);
 });
 
+await test("ready_for_review cannot reuse an all-skipped draft run on the same head", () => {
+  for (const conclusion of ["skipped", "success"]) {
+    const h = makeHarness({
+      event: { action: "ready_for_review", pull_request: prMeta() },
+      runs: [makeRun({ conclusion })],
+      jobsByRun: { 42: makeGreenJobs().map((j) => ({ ...j, conclusion: "skipped" })) },
+    });
+    assert.equal(decideEditReuse(h.env, h.deps).verified, false);
+  }
+});
+
 await test("reuses empty-matrix docs PR only when validate succeeded and unit was skipped", () => {
   const emptyJobs = [
     ...makeGreenJobs().filter((j) => !j.name.startsWith("unit (")),

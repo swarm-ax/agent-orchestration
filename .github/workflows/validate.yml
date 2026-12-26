@@ -6,44 +6,16 @@ on:
     types: [opened, reopened, synchronize, edited, ready_for_review]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ ((github.event.action == 'edited' && github.event.changes.base == null) || github.event.action == 'ready_for_review') && 'metadata' || 'code' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  cancel-older-heads:
-    # A code run cancels runs of older heads of its pull request, edit runs too (#1880). The write token runs no PR code.
-    if: github.event_name == 'pull_request' && !((github.event.action == 'edited' && github.event.changes.base == null) || github.event.action == 'ready_for_review') && github.event.pull_request.head.repo.full_name == github.repository
-    name: Cancel runs of older heads
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    continue-on-error: true
-    permissions:
-      actions: write
-      pull-requests: read
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-        run: |
-          api="repos/$GITHUB_REPOSITORY"
-          pr=$(jq -r '.pull_request | "\(.number) \(.head.sha)"' "$GITHUB_EVENT_PATH") || exit 0
-          # Act only while this head is the PR's head; then lower run numbers are older runs (runs created later count up).
-          [[ "$GITHUB_RUN_NUMBER" =~ ^[0-9]+$ && "$pr" =~ ^[0-9]+\ [0-9a-f]{40}$ ]] || exit 0
-          [ "$(timeout 8s gh api "$api/pulls/${pr% *}" --jq '"\(.number) \(.head.sha)"')" = "$pr" ] || exit 0
-          for id in $(timeout 8s gh api -X GET "$api/actions/workflows/validate.yml/runs" -f event=pull_request -f branch="$HEAD_REF" -f per_page=100 |
-            jq -r --slurpfile event "$GITHUB_EVENT_PATH" --argjson own "$GITHUB_RUN_NUMBER" '$event[0].pull_request as $pr | .workflow_runs[]
-              | select(IN(.status; "queued", "in_progress", "waiting", "pending", "requested") and (.run_number | type == "number" and . == floor)
-                and .run_number < $own and (.head_sha | type == "string" and test("^[0-9a-f]{40}$")) and .head_sha != $pr.head.sha
-                and .head_repository.id == $pr.head.repo.id and any(.pull_requests[]?; .number == $pr.number)) | .id'); do
-            timeout 8s gh api -X POST "$api/actions/runs/$id/cancel" >/dev/null && echo "Cancelled run $id" || echo "::notice::Could not cancel run $id"
-          done
-
   unit_selection:
     needs: edited-metadata
-    if: ${{ !cancelled() && !(needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true') }}
+    if: ${{ !cancelled() && !(needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     name: Select unit shards
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -125,7 +97,7 @@ jobs:
 
   unit:
     needs: unit_selection
-    if: ${{ !cancelled() && needs.unit_selection.result == 'success' && needs.unit_selection.outputs.shards != '' && needs.unit_selection.outputs.shards != '[]' }}
+    if: ${{ !cancelled() && needs.unit_selection.result == 'success' && needs.unit_selection.outputs.shards != '' && needs.unit_selection.outputs.shards != '[]' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     name: unit (${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -171,7 +143,7 @@ jobs:
       - run: python3 -m compileall -q skills/agent-orchestration/scripts
 
   edited-metadata:
-    if: github.event_name == 'pull_request' && ((github.event.action == 'edited' && github.event.changes.base == null) || github.event.action == 'ready_for_review')
+    if: ${{ github.event_name == 'pull_request' && ((github.event.action == 'edited' && github.event.changes.base == null) || github.event.action == 'ready_for_review') && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
@@ -205,7 +177,7 @@ jobs:
     permissions:
       actions: read
       contents: read
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     env:
       METADATA_ONLY: ${{ needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true' && needs.edited-metadata.outputs.rules_verified == 'true' }}
     name: Repository rules check
@@ -328,7 +300,7 @@ jobs:
 
   gate-fuzz:
     needs: edited-metadata
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && !(needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true') }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && !(needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true') && !github.event.pull_request.draft }}
     name: Gate fuzz
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -366,7 +338,7 @@ jobs:
 
   validate:
     needs: [edited-metadata, repo-rules-check, gate-fuzz, unit_selection, unit, python_floor]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

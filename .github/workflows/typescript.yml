@@ -4,6 +4,7 @@ on:
     branches: [main]
   merge_group:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
 
 concurrency:
   group: typescript-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
@@ -15,6 +16,7 @@ permissions:
 
 jobs:
   ts-selection:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -299,7 +301,7 @@ jobs:
   ts-unit-and-gates:
     needs: ts-selection
     # A missing selection cannot suppress checks.
-    if: needs.ts-selection.outputs.run_suite != 'false'
+    if: ${{ needs.ts-selection.outputs.run_suite != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults: &engine-defaults
@@ -398,7 +400,7 @@ jobs:
 
   ts-bridge:
     needs: ts-selection
-    if: needs.ts-selection.outputs.run_suite != 'false'
+    if: ${{ needs.ts-selection.outputs.run_suite != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults: *engine-defaults
@@ -438,7 +440,7 @@ jobs:
   # Explicit dependencies let the required check verify each shard's conclusion.
   ts-process-1:
     needs: ts-selection
-    if: needs.ts-selection.outputs.run_suite != 'false'
+    if: ${{ needs.ts-selection.outputs.run_suite != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults: *engine-defaults
@@ -457,7 +459,7 @@ jobs:
 
   ts-process-2:
     needs: ts-selection
-    if: needs.ts-selection.outputs.run_suite != 'false'
+    if: ${{ needs.ts-selection.outputs.run_suite != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults: *engine-defaults
@@ -468,7 +470,7 @@ jobs:
 
   ts-process-3:
     needs: ts-selection
-    if: needs.ts-selection.outputs.run_suite != 'false'
+    if: ${{ needs.ts-selection.outputs.run_suite != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults: *engine-defaults
@@ -479,7 +481,7 @@ jobs:
 
   ts-process-4:
     needs: ts-selection
-    if: needs.ts-selection.outputs.run_suite != 'false'
+    if: ${{ needs.ts-selection.outputs.run_suite != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults: *engine-defaults
@@ -491,7 +493,7 @@ jobs:
   # Runs only the engine tests that read references/ or SKILL.md when just those skill files changed.
   ts-references:
     needs: ts-selection
-    if: needs.ts-selection.outputs.run_references == 'true'
+    if: ${{ needs.ts-selection.outputs.run_references == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults: *engine-defaults
@@ -507,7 +509,7 @@ jobs:
 
   typescript:
     needs: [ts-selection, ts-references, ts-unit-and-gates, ts-bridge, ts-process-1, ts-process-2, ts-process-3, ts-process-4]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
