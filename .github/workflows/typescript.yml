@@ -314,6 +314,9 @@ jobs:
       fast_gates: ${{ steps.fast-gates.outcome }}
       dependencies: ${{ steps.dependencies.outcome }}
       comments: ${{ steps.comments.outcome }}
+      diff_base: ${{ steps.diff-base.outputs.sha }}
+      process_shards: ${{ steps.process-selection.outputs.shards }}
+      process_full: ${{ steps.process-selection.outputs.full }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -397,6 +400,12 @@ jobs:
         run: pnpm comments -- "origin/$BASE_REF"
       - name: Run unit tests
         run: pnpm exec node tooling/run-tests.ts --group unit
+      - name: Select process test shards
+        id: process-selection
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CANDIDATE_BASE: ${{ steps.diff-base.outputs.sha }}
+        run: pnpm exec node tooling/select-process-tests.ts --event "$EVENT_NAME" --base "$CANDIDATE_BASE" --github-output "$GITHUB_OUTPUT"
 
   ts-bridge:
     needs: ts-selection
@@ -437,20 +446,22 @@ jobs:
             pnpm exec node tooling/native-build.ts --coverage-only
           fi
 
-  # Run process shards only after unit tests and fast gates pass; fail-fast cancels sibling shards.
+  # Run selected process shards only after unit tests and fast gates pass; fail-fast cancels sibling shards.
   # Temporary 15 minute cap (#840): hosted shards took 217-616 s; restore 10 with the shard rebalance.
   ts-process:
     needs: [ts-selection, ts-unit-and-gates]
-    if: ${{ needs.ts-selection.outputs.run_suite != 'false' && needs.ts-unit-and-gates.result == 'success' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: ${{ needs.ts-selection.outputs.run_suite != 'false' && needs.ts-unit-and-gates.result == 'success' && needs.ts-unit-and-gates.outputs.process_shards != '[]' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: true
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: ${{ fromJSON(needs.ts-unit-and-gates.outputs.process_shards || '["1/4","2/4","3/4","4/4"]') }}
     defaults: *engine-defaults
     env:
-      AO_PROCESS_SHARD: ${{ matrix.shard }}/4
+      AO_PROCESS_SHARD: ${{ matrix.shard }}
+      AO_PROCESS_BASE: ${{ needs.ts-unit-and-gates.outputs.diff_base }}
+      AO_PROCESS_EVENT: ${{ github.event_name }}
       AO_REQUIRE_ENGINE_SANDBOX: "1"
     steps:
       - *checkout
@@ -460,7 +471,11 @@ jobs:
       - *pnpm-restore
       - *install
       - name: Run process shard
-        run: pnpm exec node tooling/run-tests.ts --group process --shard "$AO_PROCESS_SHARD"
+        run: |
+          selection_file=$(mktemp)
+          trap 'rm -f "$selection_file"' EXIT
+          pnpm exec node tooling/select-process-tests.ts --event "$AO_PROCESS_EVENT" --base "$AO_PROCESS_BASE" --write-files "$selection_file"
+          pnpm exec node tooling/run-tests.ts --group process --shard "$AO_PROCESS_SHARD" --files-file "$selection_file"
 
   # Runs only the engine tests that read references/ or SKILL.md when just those skill files changed.
   ts-references:
@@ -492,17 +507,51 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
           RUN_SUITE: ${{ needs.ts-selection.outputs.run_suite }}
           RUN_REFERENCES: ${{ needs.ts-selection.outputs.run_references }}
+          PROCESS_SHARDS: ${{ needs.ts-unit-and-gates.outputs.process_shards }}
+          PROCESS_FULL: ${{ needs.ts-unit-and-gates.outputs.process_full }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           case "$RUN_SUITE/$RUN_REFERENCES" in
-            true/false) expected=success references=skipped ;;
-            false/false) expected=skipped references=skipped ;;
-            false/true) expected=skipped references=success ;;
+            true/false)
+              unit=success
+              bridge=success
+              references=skipped
+              if [ "$PROCESS_FULL" != true ] && [ "$PROCESS_FULL" != false ]; then
+                echo "::error::Missing or invalid process_full output."
+                exit 1
+              fi
+              if [ "$EVENT_NAME" != pull_request ] && [ "$PROCESS_FULL" != true ]; then
+                echo "::error::Non-PR events must run the full process suite."
+                exit 1
+              fi
+              if [ "$PROCESS_SHARDS" = '[]' ]; then
+                if [ "$PROCESS_FULL" != false ] || [ "$EVENT_NAME" != pull_request ]; then
+                  echo "::error::Empty process shard selection is only valid for selective pull_request runs."
+                  exit 1
+                fi
+                process=skipped
+              elif jq -e 'type == "array" and (length as $n | $n >= 1 and $n <= 4 and . == [range(1; $n + 1) | "\(.)/\($n)"])' <<< "$PROCESS_SHARDS" >/dev/null 2>&1; then
+                process=success
+              else
+                echo "::error::Missing or invalid process_shards output."
+                exit 1
+              fi
+              ;;
+            false/false) unit=skipped bridge=skipped process=skipped references=skipped ;;
+            false/true) unit=skipped bridge=skipped process=skipped references=success ;;
             *) echo "::error::Missing or invalid TypeScript suite selection."; exit 1 ;;
           esac
-          jq -e --arg expected "$expected" --arg references "$references" '
+          jq -e \
+            --arg unit "$unit" \
+            --arg bridge "$bridge" \
+            --arg process "$process" \
+            --arg references "$references" '
             .["ts-selection"].result == "success" and
             .["ts-references"].result == $references and
-            (del(.["ts-selection"], .["ts-references"]) | length == 3 and all(.[]; .result == $expected))
+            .["ts-unit-and-gates"].result == $unit and
+            .["ts-bridge"].result == $bridge and
+            .["ts-process"].result == $process and
+            (keys | length == 5)
           ' <<< "$RESULTS"
       - name: Check vendored CI recovery
         if: needs.ts-selection.outputs.run_suite == 'true'
@@ -535,11 +584,11 @@ jobs:
           OUTCOME: ${{ needs.ts-unit-and-gates.outputs.comments }}
         run: test "$OUTCOME" = success
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.ts-selection.outputs.run_suite == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        if: needs.ts-selection.outputs.run_suite == 'true' && needs.ts-unit-and-gates.outputs.process_full == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         with: { fetch-depth: 0, persist-credentials: false }
       - name: Compute validation marker
         id: validation-key
-        if: runner.os == 'Linux' && needs.ts-selection.outputs.run_suite == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        if: runner.os == 'Linux' && needs.ts-selection.outputs.run_suite == 'true' && needs.ts-unit-and-gates.outputs.process_full == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         continue-on-error: true
         env:
           BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}

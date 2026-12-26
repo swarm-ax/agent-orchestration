@@ -484,22 +484,26 @@ class ValidationReuseWiring(unittest.TestCase):
         jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", workflow.split("jobs:\n")[1]))
         for index in range(1, 5):
             self.assertNotIn(f"ts-process-{index}", jobs)
-        process = jobs["ts-process"]
-        process_deps = re.search(r"needs: \[(.+)\]", process)[1].split(", ")
-        self.assertCountEqual(process_deps, ["ts-selection", "ts-unit-and-gates"])
+        unit_job, process = jobs["ts-unit-and-gates"], jobs["ts-process"]
+        self.assertCountEqual(re.search(r"needs: \[(.+)\]", process)[1].split(", "), ["ts-selection", "ts-unit-and-gates"])
         self.assertIn(
             "if: ${{ needs.ts-selection.outputs.run_suite != 'false' && needs.ts-unit-and-gates.result == 'success'"
+            " && needs.ts-unit-and-gates.outputs.process_shards != '[]'"
             " && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
             process,
         )
         self.assertIn("timeout-minutes: 15\n", process)
-        self.assertIn("    strategy:\n      fail-fast: true\n      matrix:\n        shard: [1, 2, 3, 4]\n", process)
-        self.assertIn("AO_PROCESS_SHARD: ${{ matrix.shard }}/4", process)
+        self.assertIn(
+            "    strategy:\n      fail-fast: true\n      matrix:\n"
+            "        shard: ${{ fromJSON(needs.ts-unit-and-gates.outputs.process_shards || '[\"1/4\",\"2/4\",\"3/4\",\"4/4\"]') }}\n",
+            process,
+        )
+        self.assertIn("AO_PROCESS_SHARD: ${{ matrix.shard }}", process)
         self.assertIn('AO_REQUIRE_ENGINE_SANDBOX: "1"', process)
-        self.assertIn('run: pnpm exec node tooling/run-tests.ts --group process --shard "$AO_PROCESS_SHARD"', process)
+        self.assertIn('pnpm exec node tooling/run-tests.ts --group process --shard "$AO_PROCESS_SHARD" --files-file "$selection_file"', process)
         self.assertIn("run: pnpm exec node tooling/run-tests.ts --group exclusive", jobs["ts-bridge"])
         self.assertIn('export PATH="$PWD/node_modules/.bin:$PATH"\n          cd ..', jobs["ts-bridge"])
-        self.assertIn("run: pnpm exec node tooling/run-tests.ts --group unit", jobs["ts-unit-and-gates"])
+        self.assertIn("run: pnpm exec node tooling/run-tests.ts --group unit", unit_job)
         self.assertNotIn("--group native", workflow)
         native_smoke = self.workflow("native-engine").split("- name: Build and smoke native executable", 1)[1]
         self.assertIn("command -v clang\n", native_smoke.split("- name:", 1)[0])
@@ -512,7 +516,7 @@ class ValidationReuseWiring(unittest.TestCase):
         for step in ("Check vendored CI recovery", "Ratchet Oxlint configuration", "Check runtime pin",
                      "Run fast gates", "Check production dependencies", "Check added comments"):
             self.assertIn(f"- name: {step}\n", jobs["typescript"])
-            self.assertIn(f"- name: {step}\n", jobs["ts-unit-and-gates"])
+            self.assertIn(f"- name: {step}\n", unit_job)
         self.assertIn("steps.tests.outcome == 'success'", jobs["typescript"].split("- name: Upload validation marker")[1])
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "requires bash and jq from the workflow runner")
@@ -520,42 +524,39 @@ class ValidationReuseWiring(unittest.TestCase):
         workflow = self.workflow("typescript").split("\n  typescript:\n", 1)[1]
         command = workflow.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0]
         script = textwrap.dedent(command)
-        suite_jobs = ("ts-unit-and-gates", "ts-bridge", "ts-process")
+        suite_jobs, full_shards = ("ts-unit-and-gates", "ts-bridge", "ts-process"), '["1/4","2/4","3/4","4/4"]'
         cases = []
-        for selection, references, suite, refs in (
-            ("true", "false", "success", "skipped"),
-            ("false", "false", "skipped", "skipped"),
-            ("false", "true", "skipped", "success"),
+        for selection, references, suite, refs, shards, full in (
+            ("true", "false", "success", "skipped", full_shards, "true"),
+            ("false", "false", "skipped", "skipped", "", ""),
+            ("false", "true", "skipped", "success", "", ""),
         ):
             complete = {"ts-selection": {"result": "success"}, "ts-references": {"result": refs},
                         **{name: {"result": suite} for name in suite_jobs}}
-            cases.extend([(selection, references, complete, True), ("", references, complete, False),
-                          (selection, "", complete, False)])
+            cases.extend([(selection, references, shards, full, complete, True), ("", references, shards, full, complete, False),
+                          (selection, "", shards, full, complete, False)])
             for name in complete:
-                cases.append((selection, references, {key: value for key, value in complete.items() if key != name}, False))
+                cases.append((selection, references, shards, full, {k: v for k, v in complete.items() if k != name}, False))
                 for bad in {"success", "skipped", "failure", "cancelled"} - {complete[name]["result"]}:
-                    cases.append((selection, references, {**complete, name: {"result": bad}}, False))
+                    cases.append((selection, references, shards, full, {**complete, name: {"result": bad}}, False))
         cascades = (
-            ("failure", "success", "skipped"), ("failure", "failure", "skipped"),
-            ("failure", "cancelled", "skipped"), ("cancelled", "success", "skipped"),
-            ("cancelled", "cancelled", "skipped"), ("skipped", "success", "skipped"),
-            ("success", "success", "skipped"), ("success", "success", "failure"),
-            ("success", "success", "cancelled"), ("success", "failure", "success"),
-            ("success", "cancelled", "success"),
+            ("failure", "success", "skipped"), ("failure", "failure", "skipped"), ("failure", "cancelled", "skipped"),
+            ("cancelled", "success", "skipped"), ("cancelled", "cancelled", "skipped"), ("skipped", "success", "skipped"),
+            ("success", "success", "skipped"), ("success", "success", "failure"), ("success", "success", "cancelled"),
+            ("success", "failure", "success"), ("success", "cancelled", "success"),
         )
         for unit, bridge, process in cascades:
             results = {"ts-selection": {"result": "success"}, "ts-references": {"result": "skipped"},
-                       "ts-unit-and-gates": {"result": unit}, "ts-bridge": {"result": bridge},
-                       "ts-process": {"result": process}}
-            cases.append(("true", "false", results, False))
+                       "ts-unit-and-gates": {"result": unit}, "ts-bridge": {"result": bridge}, "ts-process": {"result": process}}
+            cases.append(("true", "false", full_shards, "true", results, False))
         for selection_result in ("failure", "cancelled", "skipped"):
             results = {"ts-selection": {"result": selection_result}, "ts-references": {"result": "skipped"},
                        **{name: {"result": "skipped"} for name in suite_jobs}}
-            cases.append(("", "", results, False))
-        for decision, run_references, results, expected in cases:
+            cases.append(("", "", "", "", results, False))
+        for decision, run_references, shards, full, results, expected in cases:
             with self.subTest(decision=decision, references=run_references, results=results):
-                env = {**os.environ, "RUN_SUITE": decision, "RUN_REFERENCES": run_references,
-                       "RESULTS": json.dumps(results)}
+                env = {**os.environ, "EVENT_NAME": "pull_request", "RUN_SUITE": decision, "RUN_REFERENCES": run_references,
+                       "PROCESS_SHARDS": shards, "PROCESS_FULL": full, "RESULTS": json.dumps(results)}
                 checked = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, timeout=5)
                 self.assertEqual(checked.returncode == 0, expected, checked.stderr)
 

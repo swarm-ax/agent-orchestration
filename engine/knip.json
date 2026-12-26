@@ -24,6 +24,7 @@
     "tooling/no-python-bundle-smoke.ts",
     "tooling/parity/installed-dispatch.ts",
     "tooling/projection-parity.ts",
+    "tooling/select-process-tests.ts",
     "tooling/**/*-probe.ts",
     "src/commands/shared/namespace.ts!",
     "tooling/test-timing/rules.ts",
