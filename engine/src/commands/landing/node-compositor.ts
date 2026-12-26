@@ -282,6 +282,8 @@ export function nodeCompositorPorts(
         issues: pre.prepared?.state.linked_issues ?? [],
         check,
         checkNames,
+        checkRanges: (rows, entries) =>
+          nr.checkRanges(() => ({ ...ctxOf(ctx), entries, catalog }), rows, a),
       });
     },
     reviewEvidence: (c, cr, em) => nr.nodeReviewEvidence(ctxOf(c), cr, em),

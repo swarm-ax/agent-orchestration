@@ -38,7 +38,7 @@ void test("R2 shallow history cannot carry a matching tree", (t) => {
   writeFileSync(repo + "/.git/shallow", base + "\n");
   const { actual, py } = run([first]);
   assert.equal(py.exitCode, 3, py.stdout);
-  assert.equal(actual.status, "defer");
+  assert.deepEqual(actual, { status: "defer", reason: "shallow history" });
 });
 void test("R2 prior head order ignores the same head reviewed on another base", (t) => {
   const { base, head, commit, parity } = setup(t, four);
@@ -110,7 +110,7 @@ for (const author of [true, false]) {
         wide,
         { ...first, ...findings },
         cleanRow(ref, base, mid, "middle"),
-        { ...wide, run_id: "late", ...disqualified },
+        { ...wide, run_id: "late", role: "reviewer", ...disqualified },
       ]);
       assert.deepEqual(actual, { status: "defer", reason: "intermediate review" });
     },
@@ -137,7 +137,10 @@ for (const amendment of ["role", "result", "head"])
       late,
       { ...late, ...update },
     ]);
-    assert.equal(actual.status, "defer");
+    assert.deepEqual(actual, {
+      status: "defer",
+      reason: amendment === "role" ? "review qualification" : "intermediate review",
+    });
   });
 
 for (const risk of ["low", "medium", "high"])
@@ -167,3 +170,31 @@ for (const risk of ["low", "medium", "high"])
       assert.deepEqual(actual, { status: "defer", reason: "review qualification" });
     });
   }
+
+for (const risk of ["low", "medium", "high"])
+  void test("same-family review with elevated reviewer floor at " + risk, (t) => {
+    const { args, base, first, commit, run } = setup(t, four);
+    args[args.indexOf("low")] = risk;
+    const head = commit("tip");
+    const wide = cleanRow(ref, base, head, "wide");
+    const author = {
+      ref,
+      repo: "demo",
+      base,
+      head,
+      role: "implementer",
+      provider: "prov-a",
+      model: "alpha-one",
+      family: "alpha",
+      effort: "high",
+    };
+    const { actual, py } = run([
+      { ...author, event: "implementation" },
+      { ...author, event: "select", complexity: "complex" },
+      wide,
+      { ...first, ...findings },
+      { ...wide, run_id: "late", role: "reviewer", model: "alpha-two", family: "alpha" },
+    ]);
+    assert.notEqual(py.exitCode, 2, py.stderr);
+    assert.deepEqual(actual, { status: "defer", reason: "review qualification" });
+  });
