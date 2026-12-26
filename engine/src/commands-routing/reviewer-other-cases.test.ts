@@ -243,3 +243,38 @@ function ambiguousPaths(proven: (at: number) => Row, reason: string) {
     },
   ];
 }
+
+export function resetAnswers(
+  granting: (...entries: string[]) => string,
+  flags: string[],
+): { name: string; args: string[]; assets: string }[] {
+  return [
+    ...["low", "medium", "high"].map((risk) => ({
+      name: `manual reset reads skipped grants before the author at ${risk} risk`,
+      args: [...flags, "--risk", risk],
+      assets: granting(
+        "{target: claude-opus-5-5, when: {complexity: [hard]}}",
+        "{target: gpt-6-2-sol, when: {complexity: [hard]}}",
+      ).replace("  - id: codex", "  - id: codex\n    manual_reset: true"),
+    })),
+    {
+      name: "manual reset reads a grant even before avoid exclusion",
+      assets: granting("{target: claude-fable-5-2, when: {risk: [high]}}").replace(
+        "  - id: claude",
+        "  - id: claude\n    manual_reset: true\n    policy: avoid",
+      ),
+      args: [...flags, "--available", "claude:claude-fable-5-2,codex:gpt-6-2-sol"],
+    },
+    {
+      name: "manual reset reads pools in assets order through an alias before the implicit author",
+      args: [...flags.slice(2), "--available", "codex:gpt-6-2-sol,route:claude-fable-5-2"],
+      assets: granting(
+        "{target: gpt-6-2-sol, when: {risk: [high]}}",
+        "{target: claude-fable-5-2, when: {risk: [high]}}",
+        "{target: claude-opus-5-5, when: {risk: [high]}}",
+      )
+        .replaceAll("status: ok", "status: ok\n    manual_reset: true")
+        .replace("id: claude", "id: claude\n    aliases: [route]\n    policy: avoid"),
+    },
+  ];
+}

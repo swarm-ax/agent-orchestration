@@ -26,6 +26,11 @@ export type Grants = {
   ) => { allowed: boolean; blocked: ReadonlySet<string | null> };
   /** The notes Python prints on reading the emergency access of this model. */
   skipped: (model: string) => string[];
+  resetNotes: (
+    pairs: readonly string[],
+    shared: (pair: string) => string,
+    resolve: models.Resolve,
+  ) => Set<string>;
 };
 
 /** `_grant_mismatch` over `complexity` and `risk`: the first condition the call fails. */
@@ -106,5 +111,25 @@ export function emergencyGrants(assets: YamlMap, catalog: models.Catalog, call: 
   }
   const skipped = (model: string) =>
     off.filter((one) => one.model === model).map((one) => one.note);
-  return { access: access(active, catalog), skipped };
+  const resetNotes: Grants["resetNotes"] = (pairs, shared, resolve) => {
+    const notes = new Set<string>();
+    const pools = assets.get("providers");
+    if (!off.length || !Array.isArray(pools)) return notes;
+    // _select_manual_reset reads every offer in pool order before quota and author filters.
+    for (const pool of pools) {
+      if (!(pool instanceof Map) || pool.get("manual_reset") !== true) continue;
+      const id = pool.get("id");
+      if (typeof id !== "string") deferNow("manual reset pool without an id");
+      for (const pair of pairs) {
+        const routed = shared(pair);
+        const at = routed.indexOf(":");
+        if (routed.slice(0, at).toLowerCase() !== id.toLowerCase()) continue;
+        const [model] = resolve(routed.slice(at + 1), true, true);
+        if (model !== undefined)
+          for (const line of skipped(model.get("id") as string)) notes.add(line);
+      }
+    }
+    return notes;
+  };
+  return { access: access(active, catalog), skipped, resetNotes };
 }

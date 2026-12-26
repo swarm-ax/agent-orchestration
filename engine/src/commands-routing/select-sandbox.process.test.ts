@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  lstatSync,
   mkdirSync,
+  readFileSync,
   mkdtempSync,
   readdirSync,
   rmSync,
@@ -39,7 +41,7 @@ export type Case = {
   repo?: Record<string, string>;
   /** Working directory, appended to `work` as written. */
   cwd?: string;
-  /** What the real Python says where the port must defer. */
+  /** A required substring in the real Python answer. */
   python?: string;
   /** The guard a deferral must name, where an engine without the change also defers. */
   reason?: string;
@@ -58,7 +60,17 @@ function lay(dir: string, files: Record<string, string | Uint8Array>): void {
 }
 
 const listing = (dir: string): string =>
-  readdirSync(dir, { recursive: true }).map(String).sort().join("\n");
+  readdirSync(dir, { recursive: true })
+    .map(String)
+    .sort()
+    .map((name) => {
+      const path = join(dir, name);
+      const stat = lstatSync(path);
+      return stat.isFile() && (stat.mode & 0o400) !== 0
+        ? name + ":" + readFileSync(path, "base64")
+        : name;
+    })
+    .join("\n");
 
 function inSandbox(
   spec: Case,
@@ -87,6 +99,7 @@ function inSandbox(
       {
         PATH: process.env.PATH,
         HOME: home,
+        XDG_STATE_HOME: join(home, "state"),
         AGENT_ORCHESTRATION_ASSETS: `${home}/${spec.assetsAt ?? "assets.yaml"}`,
         LANG: "C.UTF-8",
         PYTHONDONTWRITEBYTECODE: "1",
@@ -126,6 +139,8 @@ export async function compare(ranked: readonly Case[], deferred: readonly Case[]
         const actual = port(spec, cwd, env);
         assert.equal(actual.status, "handled", JSON.stringify(actual));
         const expected = oracle(spec, cwd, env);
+        if (spec.python !== undefined)
+          assert.ok(expected.stdout.includes(spec.python), expected.stdout);
         assert.equal(actual.stdout, expected.stdout);
         assert.equal(actual.stderr, expected.stderr);
         assert.equal(actual.exitCode, expected.status);
@@ -139,11 +154,13 @@ export async function compare(ranked: readonly Case[], deferred: readonly Case[]
         const before = listing(sandbox);
         const actual = port(spec, cwd, env);
         assert.equal(actual.status, "defer", JSON.stringify(actual));
+        assert.equal(Reflect.get(actual, "stdout") ?? "", "");
+        assert.equal(Reflect.get(actual, "stderr") ?? "", "");
         assert.equal(listing(sandbox), before);
         if (spec.reason !== undefined) assert.equal(Reflect.get(actual, "reason"), spec.reason);
         if (spec.python !== undefined) {
           const said = oracle(spec, cwd, env);
-          assert.ok((said.stdout + said.stderr).includes(spec.python), spec.python);
+          assert.ok((said.stdout + said.stderr).includes(spec.python), said.stdout + said.stderr);
         }
       });
     });
