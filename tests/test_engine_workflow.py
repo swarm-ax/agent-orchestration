@@ -735,13 +735,22 @@ class NativePullRequestSelection(unittest.TestCase):
     def test_host_only_inputs_and_reuse_do_not_add_cross_builds_to_prs(self):
         paths = ("engine/src/slice-router/host-shape/must-answer.json",
                  "engine/src/slice-router/host-shape/native-gaps.json",
-                 "engine/src/native.ts", "engine/src/slice-router/router.ts")
+                 "engine/src/native.ts", "engine/src/slice-router/router.ts") + tuple("engine/" + path for path in (
+                 "src/slice-router/wire-native.ts", "src/slice-router/slice-a.ts",
+                 "src/slice-router/slice-b-native.ts", "src/slice-router/slice-c.ts",
+                 "src/slice-router/slice-c-native.ts", "tooling/parity/must-native.ts",
+                 "src/slice-router/host-shape/tree.ts", "src/slice-router/resolve.ts",
+                 "tooling/parity/write-guard.ts", "src/parity/regex.ts",
+                 "src/slice-router/wrote.ts", "src/skill-dir.ts", "tooling/parity/must-native-static.test.ts",
+                 "src/slice-router/host-shape/home/example", "src/slice-router/host-shape/work/example"))
         for path in paths:
             with self.subTest(path=path):
                 self.assertEqual(self.select("pull_request", path, details=True),
                                  {"run_suite": "false", "run_host": "true", "run_cross": "false"})
                 self.assertEqual(self.select("merge_group", path, prior_host="true", details=True),
                                  {"run_suite": "true", "run_host": "false", "run_cross": "true"})
+        self.assertEqual(self.select("pull_request", "skills/agent-orchestration/SKILL.md", details=True),
+                         {"run_suite": "false", "run_host": "true", "run_cross": "false"})
         self.assertEqual(self.select("pull_request", "engine/src/config.ts", details=True),
                          {"run_suite": "false", "run_host": "false", "run_cross": "false"})
 

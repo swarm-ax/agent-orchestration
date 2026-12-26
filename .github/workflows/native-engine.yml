@@ -109,7 +109,7 @@ jobs:
             'scripts/worktree-setup.sh' \
             'tools/ci_diff_base.py' \
             'tools/validation_key.py' \
-            'skills/agent-orchestration/assets/' \
+            'skills/agent-orchestration/' \
             'skills/agent-orchestration/catalog.yaml' \
             'skills/agent-orchestration/SKILL.md' \
             'skills/agent-orchestration/scripts/orch.py' \
@@ -345,7 +345,14 @@ jobs:
               echo 'run_cross=false' >> "$GITHUB_OUTPUT"
               if git diff --quiet --no-renames "$CANDIDATE_BASE" HEAD -- engine/src/slice-router/host-shape/must-answer.json \
                 engine/src/slice-router/host-shape/native-gaps.json \
-                engine/src/native.ts engine/src/slice-router/router.ts; then
+                engine/src/native.ts engine/src/slice-router/router.ts \
+                engine/src/slice-router/wire-native.ts engine/src/slice-router/slice-a.ts \
+                engine/src/slice-router/slice-b-native.ts engine/src/slice-router/slice-c.ts \
+                engine/src/slice-router/slice-c-native.ts engine/src/slice-router/resolve.ts \
+                engine/src/slice-router/wrote.ts engine/src/parity/regex.ts engine/src/skill-dir.ts \
+                engine/src/slice-router/host-shape/ engine/tooling/parity/must-native.ts \
+                engine/tooling/parity/must-native-static.test.ts engine/tooling/parity/write-guard.ts \
+                skills/agent-orchestration/; then
                 echo 'run_host=false' >> "$GITHUB_OUTPUT"
               else
                 echo 'run_host=true' >> "$GITHUB_OUTPUT"

@@ -50,6 +50,7 @@ const wiredCommands = new Set([
 
 function problems(rows: readonly Row[], gaps: readonly Gap[]): string[] {
   const handled = rows.filter((row) => row.expect.startsWith("handled"));
+  assert.ok(handled.length > 0, "must-answer must contain at least one handled row");
   const listed = new Set(gaps.map((gap) => JSON.stringify(gap.args)));
   const keys = new Set(handled.map((row) => JSON.stringify(row.args)));
   const missing = handled
@@ -80,10 +81,20 @@ void test("a new handled form excluded from native needs a gap", () => {
   ]);
 });
 
+void test("empty must-answer rows fail", () => {
+  assert.throws(() => problems([], []), /handled row/u);
+  assert.throws(
+    () => problems([{ args: ["review-round"], expect: "deferred: guard" }], []),
+    /handled row/u,
+  );
+});
+
 void test("unwired commands need gaps and gaps need handled rows", () => {
   const row = { args: ["unwired-command"], expect: "handled: refusal" };
   const gap = { args: row.args, reason: "not wired", owner: "test" };
   assert.deepEqual(problems([row], []), ['missing gap: ["unwired-command"]']);
   assert.deepEqual(problems([row], [gap]), []);
-  assert.deepEqual(problems([], [gap]), ['gap is not a handled row: ["unwired-command"]']);
+  assert.deepEqual(problems([{ args: ["discover"], expect: "handled" }], [gap]), [
+    'gap is not a handled row: ["unwired-command"]',
+  ]);
 });
