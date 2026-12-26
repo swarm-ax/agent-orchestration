@@ -43,17 +43,16 @@ function assetOffers(assets: YamlMap, catalog: YamlMap): PoolOffer[] {
         });
       });
     }
-    const hints = [
-      ["anthropic", "claude"],
-      ["openai", "codex"],
-      ["google", "antigravity", "gemini"],
-    ];
-    const inferred = hints.find(
-      (names) => names[1] === kind || names.some((name) => label.includes(name)),
-    );
+    let inferred = "";
+    if (kind === "claude" || label.includes("claude") || label.includes("anthropic"))
+      inferred = "anthropic";
+    else if (kind === "codex" || label.includes("codex") || label.includes("openai"))
+      inferred = "openai";
+    else if (kind === "antigravity" || label.includes("gemini") || label.includes("google"))
+      inferred = "google";
     const own = models.truthy(pool.get("family"))
       ? strip(field(pool, "family", "")).toLowerCase()
-      : (inferred?.[0] ?? "");
+      : inferred;
     return !own || !Array.isArray(catalogModels)
       ? []
       : catalogModels
