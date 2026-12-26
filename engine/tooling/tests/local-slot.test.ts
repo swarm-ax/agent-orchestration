@@ -7,6 +7,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -204,16 +205,16 @@ const notices = [
 ] as const;
 for (const [kind, file, message] of notices)
   void test(`${kind} waits, reports the wait once after 5 s and returns it`, (t) => {
-    const { dir, lines } = sandbox(t, { AO_VERIFY_SLOTS: "1" });
+    const { dir, lines } = sandbox(t, { AO_VERIFY_SLOTS: kind === "verify" ? "1" : "3" });
     acquireVerifySlot(kind, noWait).release();
     const early = clock(lock(dir, file), 5);
     const first = acquireVerifySlot(kind, early);
     assert.equal(first.waitedMs, 5_000);
     first.release();
     assert.deepEqual(lines, []);
-    const late = clock(lock(dir, file), 9);
+    const late = clock(lock(dir, file), 6);
     const second = acquireVerifySlot(kind, late);
-    assert.equal(second.waitedMs, 9_000);
+    assert.equal(second.waitedMs, 6_000);
     second.release();
     assert.deepEqual(lines, [message]);
     for (const ms of [...early.sleeps, ...late.sleeps]) assert.ok(ms >= 150 && ms <= 350);
@@ -427,7 +428,87 @@ void test("a pool of another user is refused, not used or replaced", (t) => {
   assert.deepEqual(readdirSync(root), ["slots"]);
   assert.deepEqual(readdirSync(dir), []);
   assert.deepEqual(lines, [
-    `[verify-slot] running without a slot: ${dir} belongs to another user\n`,
+    `[verify-slot] running without a slot: ${dir} is not a directory of this user\n`,
+  ]);
+});
+
+// "/" at the end would make lstat follow the link.
+for (const [name, target, suffix] of [
+  ["a link to an own directory", "target", ""],
+  ["a link with a final slash", "target", "/"],
+  ["a dangling link", "missing", ""],
+  ["a file", undefined, ""],
+] as const) {
+  void test(`${name} as the pool is refused, not followed or replaced`, (t) => {
+    const { root, dir, lines } = sandbox(t);
+    mkdirSync(join(root, "target"));
+    chmodSync(join(root, "target"), 0o755);
+    if (target === undefined) writeFileSync(dir, "");
+    else symlinkSync(join(root, target), dir);
+    process.env["AO_VERIFY_SLOT_DIR"] = dir + suffix;
+    process.env["XDG_RUNTIME_DIR"] = join(root, "run");
+    for (let i = 0; i < 2; i += 1) acquireVerifySlot("verify", noWait).release();
+    assert.deepEqual(readdirSync(root).toSorted(), ["slots", "target"]);
+    assert.deepEqual(readdirSync(join(root, "target")), []);
+    assert.equal(statSync(join(root, "target")).mode & 0o777, 0o755);
+    assert.deepEqual(lines, [
+      `[verify-slot] running without a slot: ${dir} is not a directory of this user\n`,
+    ]);
+  });
+}
+
+for (const [name, target] of [
+  ["a link to a file", "victim"],
+  ["a dangling link", "missing"],
+  ["a directory", undefined],
+] as const) {
+  void test(`${name} as a slot file is refused, not followed`, (t) => {
+    const { root, dir, lines } = sandbox(t, { AO_VERIFY_SLOTS: "1" });
+    const [path, victim] = [join(dir, "slot-0.lock.sqlite"), join(root, "victim")];
+    mkdirSync(dir);
+    chmodSync(dir, 0o777);
+    writeFileSync(victim, "kept");
+    chmodSync(victim, 0o644);
+    if (target === undefined) mkdirSync(path);
+    else symlinkSync(join(root, target), path);
+    acquireVerifySlot("verify", noWait).release();
+    assert.deepEqual(readdirSync(root).toSorted(), ["slots", "victim"]);
+    assert.equal(statSync(victim).mode & 0o777, 0o644);
+    assert.deepEqual(readdirSync(dir), ["slot-0.lock.sqlite"]);
+    assert.deepEqual(lines, [
+      `[verify-slot] running without a slot: ${path} is not a file of this user\n`,
+    ]);
+  });
+}
+
+for (const mode of [0o400, 0]) {
+  void test(`a slot file with mode ${mode.toString(8)} still excludes others`, (t) => {
+    const { dir, lines } = sandbox(t, { AO_VERIFY_SLOTS: "1" });
+    mkdirSync(dir);
+    writeFileSync(join(dir, "slot-0.lock.sqlite"), "");
+    chmodSync(join(dir, "slot-0.lock.sqlite"), mode);
+    const slot = acquireVerifySlot("verify", noWait);
+    assert.throws(() => lock(dir, "slot-0"), /database is locked/u);
+    slot.release();
+    assert.deepEqual(lines, []);
+  });
+}
+
+void test("a slot file of another user or with other content is refused, not waited for", (t) => {
+  const { dir, lines } = sandbox(t, { AO_VERIFY_SLOTS: "1" });
+  const path = join(dir, "slot-0.lock.sqlite");
+  mkdirSync(dir);
+  writeFileSync(path, "not a database ".repeat(100));
+  chmodSync(path, 0o644);
+  const uid = process.getuid?.() ?? 0;
+  const owners = [uid, uid + 1];
+  t.mock.method(process as { getuid(): number }, "getuid", () => owners.shift() ?? uid);
+  acquireVerifySlot("verify", noWait).release();
+  assert.equal(statSync(path).mode & 0o777, 0o644);
+  acquireVerifySlot("verify", noWait).release();
+  assert.deepEqual(lines, [
+    `[verify-slot] running without a slot: ${path} is not a file of this user\n`,
+    "[verify-slot] running without a slot: file is not a database\n",
   ]);
 });
 

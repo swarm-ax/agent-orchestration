@@ -1,6 +1,6 @@
-import { accessSync, chmodSync, constants, mkdirSync, readFileSync, statSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism, getPriority, homedir, setPriority } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { exitStatus, superviseCommand } from "../src/lifecycle-supervisor.ts";
@@ -97,10 +97,6 @@ const HELD_ENV = {
   replay: "AO_REPLAY_SLOT_HELD",
 } as const;
 const SQLITE_BUSY = 5;
-const NOTICE_MS = 5_000;
-const MEMORY_SHARE = 0.8;
-const MEMORY_RAW_SHARE = 0.85;
-const MEMORY_FULL_PRESSURE = 15;
 const held = new Map<SlotKind, Slot>();
 let warned = "";
 const sleepCell = new Int32Array(new SharedArrayBuffer(4));
@@ -129,50 +125,59 @@ function threshold(name: string, fallback: number): number {
 /** Whether new heavy work could push the processes of this cgroup into an OOM kill. */
 function memoryIsShort({ share, raw, full }: CgroupMemory): boolean {
   return (
-    share >= threshold("AO_VERIFY_MEM_MAX_RATIO", MEMORY_SHARE) ||
-    raw >= MEMORY_RAW_SHARE ||
-    full >= threshold("AO_VERIFY_MEM_PSI_FULL", MEMORY_FULL_PRESSURE)
+    share >= threshold("AO_VERIFY_MEM_MAX_RATIO", 0.8) ||
+    raw >= 0.85 ||
+    full >= threshold("AO_VERIFY_MEM_PSI_FULL", 15)
   );
 }
 
+function refuse(path: string, kind: string): never {
+  throw Object.assign(new Error(`${path} is not a ${kind} of this user`), { code: "EPERM" });
+}
+
+/** The first pool that can be used. A link or another user's entry ends the search. */
 function slotDirectory(): string {
-  const override = process.env["AO_VERIFY_SLOT_DIR"] ?? "";
   const runtime = process.env["XDG_RUNTIME_DIR"] ?? "";
   const pool = "agent-verify-slots-v1";
+  const own = join(homedir(), ".local/state", pool);
   let failure: unknown;
-  for (const directory of [
-    override,
-    runtime === "" ? "" : join(runtime, pool),
-    join(homedir(), ".local/state", pool),
-  ]) {
-    if (directory === "") continue;
+  for (const path of [process.env["AO_VERIFY_SLOT_DIR"], runtime && join(runtime, pool), own]) {
+    if (path === undefined || path === "") continue;
+    const directory = resolve(path); // Without a final "/", lstat does not follow a link.
     try {
-      mkdirSync(directory, { recursive: true, mode: 0o700 });
-      if (statSync(directory).uid === process.getuid?.()) {
+      if (lstatSync(directory, { throwIfNoEntry: false }) === undefined)
+        mkdirSync(directory, { recursive: true, mode: 0o700 });
+      const found = lstatSync(directory);
+      if (found.isDirectory() && found.uid === process.getuid?.()) {
         chmodSync(directory, 0o700);
-        accessSync(directory, constants.W_OK | constants.X_OK);
         return directory;
       }
     } catch (error) {
       failure = error;
       continue;
     }
-    throw Object.assign(new Error(`${directory} belongs to another user`), { code: "EPERM" });
+    refuse(directory, "directory");
   }
   throw failure;
 }
 
 /** Locks without writing a page, so the kernel frees the slot whenever the holder dies. */
 function tryLock(path: string): DatabaseSync | undefined {
+  try {
+    writeFileSync(path, "", { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  const found = lstatSync(path);
+  if (!found.isFile() || found.uid !== process.getuid?.()) refuse(path, "file");
+  chmodSync(path, 0o600); // SQLite does not lock a file that it can only read.
   const db = new DatabaseSync(path);
   try {
-    chmodSync(path, 0o600);
     db.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
     return db;
   } catch (error) {
     db.close();
-    const code = error instanceof Error && "errcode" in error ? Number(error.errcode) : 0;
-    if ((code & 0xff) === SQLITE_BUSY) return undefined;
+    if ((error as { errcode?: number }).errcode === SQLITE_BUSY) return undefined;
     throw error;
   }
 }
@@ -183,14 +188,13 @@ function waitForLock(kind: SlotKind, count: number, host: SlotHost): DatabaseSyn
   const started = host.now();
   let noticed = false;
   for (;;) {
-    const order = names.map((name) => ({ name, key: Math.random() }));
     const memory = host.memory();
     const short = memoryIsShort(memory);
-    for (const { name } of short ? [] : order.toSorted((a, b) => a.key - b.key)) {
+    for (const name of short ? [] : names.toSorted(() => Math.random() - 0.5)) {
       const db = tryLock(join(directory, `${name}.lock.sqlite`));
       if (db !== undefined) return db;
     }
-    if (!noticed && host.now() - started >= NOTICE_MS) {
+    if (!noticed && host.now() - started >= 5_000) {
       noticed = true;
       const wanted = kind === "verify" ? "a free verification slot" : `the ${kind} slot`;
       const percent = Math.floor(Math.max(memory.share, memory.raw) * 100);
@@ -209,8 +213,7 @@ function waitForLock(kind: SlotKind, count: number, host: SlotHost): DatabaseSyn
 /**
  * Blocks until this process tree holds a slot; a no-op in CI, with AO_VERIFY_SLOT=0, or under a
  * holder. Every kind also counts as verification, and a replay slot is taken only before a
- * native-build slot, so no two holders wait for each other.
- * Subtract `waitedMs` from any time limit that started before the call.
+ * native-build slot, so no two holders wait for each other. Exclude `waitedMs` from time limits.
  */
 export function acquireVerifySlot(
   kind: SlotKind = "verify",
@@ -225,10 +228,9 @@ export function acquireVerifySlot(
     if (covering.some((name) => process.env[name] === "1")) return bypass;
     if (kind === "replay" && process.env[HELD_ENV["native-build"]] === "1")
       throw new Error("take the replay slot before the native-build slot, not while holding it");
-    const slots = kind === "verify" ? verifySlotCount() : 1;
     slot = { count: 0 };
     try {
-      slot.db = waitForLock(kind, slots, host);
+      slot.db = waitForLock(kind, kind === "verify" ? verifySlotCount() : 1, host);
     } catch (error) {
       // Only file system and SQLite errors carry a code.
       if (!(error instanceof Error && "code" in error)) throw error;
@@ -251,7 +253,6 @@ export function acquireVerifySlot(
       if (current.count > 0) return;
       held.delete(kind);
       Reflect.deleteProperty(process.env, HELD_ENV[kind]);
-      current.db?.exec("ROLLBACK");
       current.db?.close();
     },
   };

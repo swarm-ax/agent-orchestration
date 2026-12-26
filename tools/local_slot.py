@@ -1,11 +1,12 @@
 """Mirror of the slot pool in the engine's local-priority.ts; keep names, variables and messages equal."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import os
 from pathlib import Path
 import random
 import re
 import sqlite3
+import stat
 import sys
 import time
 
@@ -13,10 +14,6 @@ from .suite_weights import CGROUP_ROOT, cgroup_cpus
 
 HELD_ENV = {"verify": "AO_VERIFY_SLOT_HELD", "native-build": "AO_NATIVE_BUILD_SLOT_HELD",
             "replay": "AO_REPLAY_SLOT_HELD"}
-NOTICE_SECONDS = 5
-MEMORY_SHARE = 0.8
-MEMORY_RAW_SHARE = 0.85
-MEMORY_FULL_PRESSURE = 15
 POOL = "agent-verify-slots-v1"
 _held = {}
 _warned = None
@@ -60,10 +57,10 @@ def cgroup_memory(levels=None):
             continue
         limit, current = int(limit), int(current)
         if text:
-            stat = {name: int(value) for name, value in re.findall(r"^(\w+) (\d+)$", text, re.MULTILINE)}
-            cache = stat.get("inactive_file", 0) + stat.get("active_file", 0)
-            clean = max(0, cache - stat.get("file_dirty", 0) - stat.get("file_writeback", 0))
-            share = max(share, max(0, current - clean - stat.get("slab_reclaimable", 0)) / limit)
+            counts = {name: int(value) for name, value in re.findall(r"^(\w+) (\d+)$", text, re.MULTILINE)}
+            cache = counts.get("inactive_file", 0) + counts.get("active_file", 0)
+            clean = max(0, cache - counts.get("file_dirty", 0) - counts.get("file_writeback", 0))
+            share = max(share, max(0, current - clean - counts.get("slab_reclaimable", 0)) / limit)
         else:
             raw = max(raw, current / limit)
     return share, raw, full
@@ -80,40 +77,48 @@ def _threshold(name, fallback):
 
 def _memory_is_short(share, raw, full):
     """Tell whether new heavy work could push the processes of this cgroup into an OOM kill."""
-    return (share >= _threshold("AO_VERIFY_MEM_MAX_RATIO", MEMORY_SHARE) or raw >= MEMORY_RAW_SHARE
-            or full >= _threshold("AO_VERIFY_MEM_PSI_FULL", MEMORY_FULL_PRESSURE))
+    return (share >= _threshold("AO_VERIFY_MEM_MAX_RATIO", 0.8) or raw >= 0.85
+            or full >= _threshold("AO_VERIFY_MEM_PSI_FULL", 15))
+
+
+def _is_own(path, is_kind):
+    info = os.lstat(path)
+    return is_kind(info.st_mode) and info.st_uid == os.getuid()
 
 
 def _directory():
     override, runtime = (os.environ.get(name, "") for name in ("AO_VERIFY_SLOT_DIR", "XDG_RUNTIME_DIR"))
     failure = None
-    for directory in (override, runtime and os.path.join(runtime, POOL),
-                      os.path.join(os.path.expanduser("~"), ".local/state", POOL)):
-        if not directory:
+    for path in (override, runtime and os.path.join(runtime, POOL),
+                 os.path.join(os.path.expanduser("~"), ".local/state", POOL)):
+        if not path:
             continue
+        directory = os.path.abspath(path)  # Without a final "/", lstat does not follow a link.
         try:
-            Path(directory).mkdir(mode=0o700, parents=True, exist_ok=True)
-            if os.stat(directory).st_uid == os.getuid():
+            if not os.path.lexists(directory):
+                Path(directory).mkdir(mode=0o700, parents=True, exist_ok=True)
+            if _is_own(directory, stat.S_ISDIR):
                 os.chmod(directory, 0o700)
-                if os.access(directory, os.W_OK | os.X_OK):
-                    return directory
-                raise PermissionError(f"{directory} is not writable")
+                return directory
         except OSError as error:
             failure = error
             continue
-        raise PermissionError(f"{directory} belongs to another user")
+        raise PermissionError(f"{directory} is not a directory of this user")
     raise failure
 
 
 def _try_lock(path):
     """Lock as `tryLock` does; match the text of a busy error because `sqlite_errorcode` needs Python 3.11."""
+    with suppress(FileExistsError):
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL, 0o600))
+    if not _is_own(path, stat.S_ISREG):
+        raise PermissionError(f"{path} is not a file of this user")
+    os.chmod(path, 0o600)  # SQLite does not lock a file that it can only read.
     db = sqlite3.connect(path, timeout=0, isolation_level=None, check_same_thread=False)
     try:
-        os.chmod(path, 0o600)
-        db.execute("PRAGMA busy_timeout=0").close()
         db.execute("BEGIN IMMEDIATE")
         return db
-    except (OSError, sqlite3.Error) as error:
+    except sqlite3.Error as error:
         db.close()
         if str(error) == "database is locked":
             return None
@@ -131,7 +136,7 @@ def _wait_for_lock(kind, count, now, sleep, memory):
             db = _try_lock(os.path.join(directory, f"{name}.lock.sqlite"))
             if db is not None:
                 return db
-        if not noticed and now() - started >= NOTICE_SECONDS:
+        if not noticed and now() - started >= 5:
             noticed = True
             wanted = "a free verification slot" if kind == "verify" else f"the {kind} slot"
             reason = (f"memory (cgroup at {int(max(share, raw) * 100)}% of its limit, full avg10={full:g})" if short
@@ -145,21 +150,18 @@ def _wait_for_lock(kind, count, now, sleep, memory):
 def verify_slot(kind="verify", *, now=time.monotonic, sleep=time.sleep, memory=cgroup_memory):
     """Hold a slot by the rules of `acquireVerifySlot` and yield the seconds spent waiting for it."""
     global _warned
-    if os.environ.get("CI") or os.environ.get("AO_VERIFY_SLOT") == "0":
+    variable, started, slot = HELD_ENV[kind], now(), _held.get(kind)
+    covering = HELD_ENV.values() if kind == "verify" else [variable]
+    covered = slot is None and any(os.environ.get(name) == "1" for name in covering)
+    if os.environ.get("CI") or os.environ.get("AO_VERIFY_SLOT") == "0" or covered:
         yield 0
         return
-    variable, started = HELD_ENV[kind], now()
-    slot = _held.get(kind)
     if slot is None:
-        if any(os.environ.get(name) == "1" for name in (HELD_ENV.values() if kind == "verify" else [variable])):
-            yield 0
-            return
         if kind == "replay" and os.environ.get(HELD_ENV["native-build"]) == "1":
             raise RuntimeError("take the replay slot before the native-build slot, not while holding it")
-        count = slot_count() if kind == "verify" else 1
         db = None
         try:
-            db = _wait_for_lock(kind, count, now, sleep, memory)
+            db = _wait_for_lock(kind, slot_count() if kind == "verify" else 1, now, sleep, memory)
         except (OSError, sqlite3.Error) as error:
             if _warned != str(error):
                 print(f"[verify-slot] running without a slot: {error}", file=sys.stderr, flush=True)
@@ -175,5 +177,4 @@ def verify_slot(kind="verify", *, now=time.monotonic, sleep=time.sleep, memory=c
             del _held[kind]
             os.environ.pop(variable, None)
             if slot["db"] is not None:
-                slot["db"].execute("ROLLBACK")
                 slot["db"].close()

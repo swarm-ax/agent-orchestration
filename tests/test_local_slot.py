@@ -98,7 +98,55 @@ class LocalSlot(unittest.TestCase):
             pass
         self.assertEqual(list(self.root.rglob("*")), [self.dir])
         self.assertEqual(self.stderr.getvalue(),
-                         f"[verify-slot] running without a slot: {self.dir} belongs to another user\n")
+                         f"[verify-slot] running without a slot: {self.dir} is not a directory of this user\n")
+
+    def test_link_or_file_as_the_pool_is_refused_not_followed_or_replaced(self):
+        target = self.root / "target"
+        target.mkdir(mode=0o755)
+        os.environ["XDG_RUNTIME_DIR"] = str(self.root / "run")
+        # "/" at the end would make lstat follow the link.
+        for link, suffix in ((target, ""), (target, "/"), (self.root / "missing", ""), (None, "")):
+            self.dir.symlink_to(link) if link else self.dir.touch()
+            os.environ["AO_VERIFY_SLOT_DIR"] = f"{self.dir}{suffix}"
+            with self.subTest(link=link, suffix=suffix), patch.object(local_slot, "_warned", None), \
+                    contextlib.redirect_stderr(io.StringIO()) as stderr:
+                for _ in range(2):
+                    with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0, 0)):
+                        pass
+                self.assertEqual(sorted(self.root.rglob("*")), [self.dir, target])
+                self.assertEqual(target.stat().st_mode & 0o777, 0o755)
+                self.assertEqual(stderr.getvalue(), "[verify-slot] running without a slot: "
+                                 f"{self.dir} is not a directory of this user\n")
+            self.dir.unlink()
+
+    def test_link_or_directory_as_a_slot_file_is_refused_not_followed(self):
+        victim, path = self.root / "victim", self.dir / "slot-0.lock.sqlite"
+        victim.touch()
+        victim.chmod(0o644)
+        for link in (victim, self.root / "missing", None):
+            self.dir.mkdir()
+            self.dir.chmod(0o777)
+            path.symlink_to(link) if link else path.mkdir()
+            with self.subTest(link=link), patch.object(local_slot, "_warned", None), \
+                    contextlib.redirect_stderr(io.StringIO()) as stderr:
+                with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0, 0)):
+                    pass
+                self.assertEqual(sorted(self.root.rglob("*")), [self.dir, path, victim])
+                self.assertEqual(victim.stat().st_mode & 0o777, 0o644)
+                self.assertEqual(stderr.getvalue(),
+                                 f"[verify-slot] running without a slot: {path} is not a file of this user\n")
+            path.unlink() if link else path.rmdir()
+            self.dir.rmdir()
+
+    def test_slot_file_without_write_access_still_excludes_others(self):
+        self.dir.mkdir()
+        path = self.dir / "slot-0.lock.sqlite"
+        path.touch()
+        for mode in (0o400, 0):
+            path.chmod(mode)
+            with self.subTest(mode=mode), local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0, 0)):
+                self.taken("slot-0")
+        self.assertEqual(self.stderr.getvalue(), "")
 
     def test_replay_is_refused_under_a_native_build(self):
         quiet = {"sleep": no_wait, "memory": lambda: (0, 0, 0)}
@@ -117,6 +165,22 @@ class LocalSlot(unittest.TestCase):
             self.taken("slot-0")
             raise RuntimeError("work failed")
         self.free("slot-0")
+
+    def test_holders_that_overlap_keep_the_slot_until_the_last_release(self):
+        first, last = (local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0, 0)) for _ in range(2))
+        first.__enter__()
+        last.__enter__()
+        first.__exit__(None, None, None)
+        self.taken("slot-0")
+        last.__exit__(None, None, None)
+        self.free("slot-0")
+
+    def test_slot_file_with_other_content_is_refused_not_waited_for(self):
+        self.dir.mkdir()
+        (self.dir / "slot-0.lock.sqlite").write_text("not a database " * 100, encoding="utf-8")
+        with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0, 0)):
+            pass
+        self.assertEqual(self.stderr.getvalue(), "[verify-slot] running without a slot: file is not a database\n")
 
     def test_child_of_a_holder_does_not_wait(self):
         with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 0.84, 14.9)):
@@ -162,7 +226,7 @@ class LocalSlot(unittest.TestCase):
                 with local_slot.verify_slot(kind, sleep=no_wait, memory=lambda: (0.79, 0.84, 14.9)):
                     pass
                 for wakes, expected in (
-                        (5, ""), (9, f"[verify-slot] waiting for {message}AO_VERIFY_SLOT=0 to override\n")):
+                        (5, ""), (6, f"[verify-slot] waiting for {message}AO_VERIFY_SLOT=0 to override\n")):
                     self.stderr.seek(0)
                     self.stderr.truncate()
                     clock = Clock(self.lock(name), wakes)
