@@ -296,7 +296,7 @@ providers:
   });
 });
 
-void test("§5.6: C6 never intercepts delegated calls or pre-PROVEN hybrid", () => {
+void test("§5.6: C6 never intercepts delegated calls; a released hybrid select applies it", () => {
   withTemp((dir) => {
     spawnSync("git", ["init", "-q"], { cwd: dir });
     spawnSync("git", ["remote", "add", "origin", "https://github.com/org/demo.git"], { cwd: dir });
@@ -314,12 +314,11 @@ providers:
       { id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] },
     ]);
 
-    // 1. Pre-PROVEN hybrid passes engine-answered same-family call to Python untouched
+    // 1. `select` is released, so hybrid answers this call itself and holds like ts
     const hybArgs = [...BASE_REV, "--ref", "item-hyb", "--repo", "demo"];
     const rHyb = runEntry(CLI, hybArgs, dir, { ...tsEnv, AO_ENGINE: "hybrid" });
-    const pyHyb = runPy([...BASE_REV, "--ref", "item-hyb-py", "--repo", "demo"], dir, tsEnv);
-    assert.equal(rHyb.status, pyHyb.status, `${rHyb.stdout}\n${rHyb.stderr}`);
-    assert.equal(rHyb.stdout, pyHyb.stdout);
+    assert.equal(rHyb.status, 1, `${rHyb.stdout}\n${rHyb.stderr}`);
+    assert.match(rHyb.stdout, /partial --available forces same-family review/);
 
     // 2. Delegated calls in ts (below-floor hard/high, --full, --phase, no --ref) match Python
     const delegated: readonly (readonly [string, readonly string[]])[] = [
