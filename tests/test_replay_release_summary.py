@@ -34,9 +34,9 @@ class ReplayReleaseSummaryTests(unittest.TestCase):
         from unittest.mock import patch
         from tools import repo
         with patch.object(repo, "cmd_release", return_value=0) as release:
-            self.assertEqual(repo._main(["release", "--replay-summary", "report.json"]), 0)
+            self.assertEqual(repo.main(["release", "--replay-summary", "report.json"]), 0)
             self.assertEqual(release.call_args.kwargs["replay_summary_path"], "report.json")
-            self.assertEqual(repo._main(["release"]), 0)
+            self.assertEqual(repo.main(["release"]), 0)
             self.assertIsNone(release.call_args.kwargs["replay_summary_path"])
 
     def test_release_steps_append_only_when_requested(self):

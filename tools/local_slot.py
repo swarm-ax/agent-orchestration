@@ -10,7 +10,8 @@ import stat
 import sys
 import time
 
-from .suite_weights import CGROUP_ROOT, cgroup_cpus
+from .cgroup_memory import cgroup_memory
+from .suite_weights import cgroup_cpus
 from .test_scratch import is_own, try_lock
 
 HELD_ENV = {"verify": "AO_VERIFY_SLOT_HELD", "native-build": "AO_NATIVE_BUILD_SLOT_HELD",
@@ -29,44 +30,6 @@ def slot_count(cpus=None):
     return int(setting)
 
 
-def _cgroup_file(path):
-    try:
-        return path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return ""
-
-
-def _cgroup_levels():
-    path = re.search(r"^0::/(.*)$", _cgroup_file(Path("/proc/self/cgroup")), re.MULTILINE)
-    group = CGROUP_ROOT / (path[1] if path else "")
-    if ".." in group.parts:
-        group = CGROUP_ROOT
-    return [level for level in (group, *group.parents) if level.is_relative_to(CGROUP_ROOT)]
-
-
-def cgroup_memory(levels=None):
-    """Return the worst (share, raw, full) of any level with a finite limit, as `cgroupMemory` defines them."""
-    share = raw = full = 0
-    for level in _cgroup_levels() if levels is None else levels:
-        limit, current, text, pressure = (_cgroup_file(level / f"memory.{name}").strip()
-                                          for name in ("max", "current", "stat", "pressure"))
-        if not limit.isdecimal() or int(limit) == 0:
-            continue
-        reading = re.search(r"^full avg10=(\d+(?:\.\d+)?) ", pressure, re.MULTILINE)
-        full = max(full, float(reading[1]) if reading else 0)
-        if not current.isdecimal():
-            continue
-        limit, current = int(limit), int(current)
-        if text:
-            counts = {name: int(value) for name, value in re.findall(r"^(\w+) (\d+)$", text, re.MULTILINE)}
-            cache = counts.get("inactive_file", 0) + counts.get("active_file", 0)
-            clean = max(0, cache - counts.get("file_dirty", 0) - counts.get("file_writeback", 0))
-            share = max(share, max(0, current - clean - counts.get("slab_reclaimable", 0)) / limit)
-        else:
-            raw = max(raw, current / limit)
-    return share, raw, full
-
-
 def _threshold(name, fallback):
     setting = os.environ.get(name, "")
     if not setting:
@@ -76,9 +39,9 @@ def _threshold(name, fallback):
     return float(setting)
 
 
-def _memory_is_short(share, raw, full):
+def _memory_is_short(share, full):
     """Tell whether new heavy work could push the processes of this cgroup into an OOM kill."""
-    return (share >= _threshold("AO_VERIFY_MEM_MAX_RATIO", 0.8) or raw >= 0.85
+    return (share >= _threshold("AO_VERIFY_MEM_MAX_RATIO", 0.8)
             or full >= _threshold("AO_VERIFY_MEM_PSI_FULL", 15))
 
 
@@ -108,8 +71,8 @@ def _wait_for_lock(kind, count, now, sleep, memory):
     names = [f"slot-{index}" for index in range(count)] if kind == "verify" else [kind]
     started, noticed = now(), False
     while True:
-        share, raw, full = memory()
-        short = _memory_is_short(share, raw, full)
+        share, full = memory()
+        short = _memory_is_short(share, full)
         for name in () if short else random.sample(names, count):
             db = try_lock(os.path.join(directory, f"{name}.lock.sqlite"))
             if db is not None:
@@ -117,7 +80,7 @@ def _wait_for_lock(kind, count, now, sleep, memory):
         if not noticed and now() - started >= 5:
             noticed = True
             wanted = "a free verification slot" if kind == "verify" else f"the {kind} slot"
-            reason = (f"memory (cgroup at {int(max(share, raw) * 100)}% of its limit, full avg10={full:g})" if short
+            reason = (f"memory (cgroup at {int(share * 100)}% of its limit, full avg10={full:g})" if short
                       else f"{wanted} ({count} of {count} busy)")
             override = "AO_VERIFY_SLOTS=N or " if kind == "verify" and not short else ""
             print(f"[verify-slot] waiting for {reason}; set {override}AO_VERIFY_SLOT=0 to override", file=sys.stderr, flush=True)
