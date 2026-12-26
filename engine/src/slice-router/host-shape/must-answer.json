@@ -1288,7 +1288,7 @@
   },
   {
     "args": ["worktrees"],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 2
   },
   {
@@ -2108,7 +2108,7 @@
   },
   {
     "args": ["worktrees", "--retire", "--branch", "work/item-7"],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: worktrees retirement needs Python",
     "stage": 3
   },
   {

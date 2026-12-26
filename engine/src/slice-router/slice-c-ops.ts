@@ -4,6 +4,7 @@ import { runStatusCommand, statusLockTimeoutMs } from "../commands/assets/status
 import { ASSETS_ENV } from "../core/entry.ts";
 import type { Handler } from "./slice-c-base.ts";
 
+export { runWorktrees } from "../commands/worktrees/entry.ts";
 export { ops, runProdCheck } from "./slice-ops.ts";
 
 export const status: Handler = (argv, { cwd, env, home, assetsPath }, ctx) => {

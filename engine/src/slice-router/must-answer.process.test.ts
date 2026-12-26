@@ -110,10 +110,12 @@ type Run = { outcome: Outcome; files: Tree; ran: Ran };
 
 /** Runs `act` on the built host, and keeps what it left and when it ran. */
 function observe(args: string[], act: () => Outcome): Run {
-  const input = [...args, ...Object.values(tree(box))].join("\n");
-  const start = Math.floor(Date.now() / 1000) * 1000;
+  const previous = tree(box);
+  const input = [...args, ...Object.values(previous)].join("\n");
+  const exactStart = Date.now();
+  const start = Math.floor(exactStart / 1000) * 1000;
   const outcome = act();
-  const ran = { start, end: Date.now(), input };
+  const ran = { start, exactStart, end: Date.now(), input, previous };
   return { outcome, files: written(box, work, env.PATH ?? ""), ran };
 }
 

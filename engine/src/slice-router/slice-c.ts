@@ -33,7 +33,7 @@ import {
   type SliceCContext,
   type SliceCResult,
 } from "./slice-c-base.ts";
-import { ops, runProdCheck, status } from "./slice-c-ops.ts";
+import { ops, runProdCheck, runWorktrees, status } from "./slice-c-ops.ts";
 
 export const SLICE_C_COMMANDS = [
   "plan",
@@ -58,6 +58,7 @@ export const SLICE_C_COMMANDS = [
   "operator-turn",
   "prod-check",
   "status",
+  "worktrees",
 ] as const;
 export type SliceCCommand = (typeof SLICE_C_COMMANDS)[number];
 
@@ -131,6 +132,7 @@ const HANDLERS: Record<SliceCCommand, Handler> = {
   "operator-turn": ops("operator-turn"),
   "prod-check": runProdCheck,
   status,
+  worktrees: runWorktrees,
 };
 
 export const dispatchSliceC = (
