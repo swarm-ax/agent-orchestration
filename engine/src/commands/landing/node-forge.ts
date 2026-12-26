@@ -91,7 +91,7 @@ export const nodeForgePorts = (o: NodeGhOptions, gh: f.GhContext): f.ForgePorts 
   home: o.env["HOME"],
   readFile: (p) => {
     try {
-      return readFileSync(p);
+      return readFileSync(f.pyJoin(o.cwd, p));
     } catch (e) {
       throw new f.PyOSError(e instanceof Error ? e.message : String(e));
     }

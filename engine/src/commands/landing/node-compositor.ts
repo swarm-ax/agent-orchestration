@@ -169,11 +169,7 @@ export function nodeCompositorPorts(
       const [ap, lp] = [apOf(a), ledgerOf(a)];
       const state = ld.optStr(a, "forge_state");
       const inputs = [ap];
-      if (state !== undefined) {
-        const file = exp(state);
-        inputs.push(file);
-        a["forge_state"] = file;
-      }
+      if (state !== undefined && state !== "") inputs.push(exp(state));
       verifyInputs = nr.watchInputs(dirOf(a), inputs, o.env);
       const [as, lr] = [rh.readAssetsFile(ap), files.realpath(lp)];
       nf.p9a.minimalIdentityRouter(as.map, null);
