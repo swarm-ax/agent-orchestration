@@ -48,6 +48,7 @@ function linkedScope(item: Id, label: string, linked: readonly string[]): string
     if (spelling === ld.forgeRef(issue) || flattened) return "canonical";
     if (url?.route === "issues" && url.key === ld.policyKey(issue)) return "possible";
   }
+  return undefined;
 }
 function alternateScope(item: Id, label: string) {
   const repo = item.repo.toLowerCase(),
