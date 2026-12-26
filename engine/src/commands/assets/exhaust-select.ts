@@ -7,7 +7,7 @@ import {
   type Context,
   type Scan,
 } from "../../commands-routing/rank.ts";
-import type { YamlMap, YamlValue } from "../../core/entry.ts";
+import type { YamlMap } from "../../core/entry.ts";
 import { capacityOverlay, type Row } from "../../outcomes/entry.ts";
 import * as models from "../../reviewer-selection/entry.ts";
 import { ledgerLines } from "../ledger/reader.ts";
@@ -169,10 +169,11 @@ function selectionContext(input: Selection, assets: YamlMap, capacity?: Row) {
 function select(input: Selection, run: Run, assets: YamlMap, text: string, capacity?: Row) {
   const { vals } = input;
   if (vals.has("--full") || vals.has("--ui")) deferNow("selection output needs Python");
-  const providers = maps(assets.get("providers"));
-  const fast = new Set<YamlValue | undefined>(["fast", "fast-when-approved"]);
-  const resets = ["resets_at", "resets", "renews"];
-  if (providers.some((p) => fast.has(p.get("service_tier")) || resets.some((key) => p.has(key))))
+  const unsupported = (p: YamlMap) =>
+    (p.has("service_tier") && p.get("service_tier") !== "default") ||
+    ["resets_at", "resets", "renews"].some((key) => p.has(key)) ||
+    maps(p.get("groups")).some((g) => g.has("resets_at"));
+  if (maps(assets.get("providers")).some(unsupported))
     deferNow("selection provider options need Python");
   const prefs = assets.get("preferences");
   const supported =

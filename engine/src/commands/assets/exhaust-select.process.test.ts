@@ -55,7 +55,16 @@ function snapshot(root: ReturnType<typeof fixture>) {
 }
 
 await test("exhaust redirects like the isolated Python oracle", async (t) => {
-  const cases = [
+  const cases: {
+    name: string;
+    flags: string[];
+    rc: number;
+    yaml?: string;
+    provider?: string;
+    message?: string;
+    untouched?: boolean;
+    oracleError?: string;
+  }[] = [
     { name: "worker dispatch", flags: SELECT, rc: 0 },
     {
       name: "default service tier",
