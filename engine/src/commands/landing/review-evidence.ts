@@ -200,6 +200,54 @@ function identityHold(i: Input, st: PassOut, run: Run): HoldRes | null {
   return mkHold(ld.hold("review-identity", act), run.lines, run.gi);
 }
 
+function implementationRuns(i: Input, run: Run): StrSet {
+  const { policy: p, ports, a } = i;
+  const { strict } = run;
+  const cap = truthy(a.cap_source);
+  const impl = new Set(run.hasPr ? ports.authorRuns(strict, cap) : []);
+  if (p.legacyItem && run.hasPr) {
+    if (!ports.authorRunsForRef)
+      throw new ld.LandingError("check author runs for the legacy review");
+    for (const id of ports.authorRunsForRef(p.legacyItem.ref, strict, cap)) impl.add(id);
+  }
+  return impl;
+}
+
+function legacyAdvice(
+  i: Input,
+  r0: Omit<rg.LandingRowsInput, "holdOnly">,
+  strict: boolean,
+  catalog: () => unknown,
+  gi: Obj,
+): HoldRes | null {
+  const { policy: p, ports, a } = i;
+  const cap = truthy(a.cap_source);
+  if (i.itemRef !== null && !p.legacyItem && ports.authorRunsForRef && i.capRecovery === null) {
+    const base = ld.optStr(a, "base"),
+      head = ld.optStr(a, "head");
+    const excluded = (ref: string, row: Row) => {
+      const id = String(row.run_id);
+      return (
+        ports.authorRuns(strict, cap).has(id) ||
+        ports.authorRunsForRef?.(ref, strict, cap).has(id) === true ||
+        ports.disqualifiedRuns([row], catalog).includes(id)
+      );
+    };
+    const hit = rg.legacyCandidate({ ...r0, holdOnly: false }, base, head, excluded);
+    if (hit && base !== undefined && head !== undefined) {
+      const repo = p.repo ?? "";
+      const line = `legacy review: ${hit.run} repo=${repo} ref=${hit.ref} head=${head}`;
+      const fragment = `{"${p.ref}": {"repo": ${JSON.stringify(repo)}, "ref": ${JSON.stringify(hit.ref)}}}`;
+      const cmd = lg.landingFixCommand(a, { repoDir: i.repoDir, repo, ref: p.ref, base, head });
+      const action =
+        ld.HOLD +
+        `ask the owner to add ${fragment} to preferences.review.legacy_item_refs in base assets.yaml and rerun land-check, or record a fresh independent review with ${cmd}`;
+      return mkHold(ld.hold("review-evidence", action, false), [line], gi);
+    }
+  }
+  return null;
+}
+
 export function landingReviewEvidence(i: Input): LandingReviewEvidenceResult {
   const { a, policy: p, ports } = i;
   lg.sanitizeValue([a, p.options, p.legacyItem, i.prepared]);
@@ -224,7 +272,11 @@ export function landingReviewEvidence(i: Input): LandingReviewEvidenceResult {
     const read = (names: StrSet, holdOnly: boolean) => rg.landingRows({ ...r0, names, holdOnly });
     const [trusted, all] = [read(p.trustedNames, false), read(p.names, true)];
     run.hasPr = all.length > 0;
-    const impl = run.hasPr ? ports.authorRuns(strict, truthy(a.cap_source)) : new Set<string>();
+    const impl = implementationRuns(i, run);
+    if (!run.hasPr || all.every((row) => impl.has(String(row.run_id)))) {
+      const advice = legacyAdvice(i, r0, strict, catalog, gi);
+      if (advice) return advice;
+    }
     const ctx: Ctx = { catalog, authorFor, impl };
     for (const passRows of sameSets(p.names, p.trustedNames) ? [all] : [all, trusted]) {
       const next = runPass(passRows, i, ctx, run);

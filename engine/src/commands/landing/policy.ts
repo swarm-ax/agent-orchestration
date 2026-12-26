@@ -1,19 +1,17 @@
 // `_landing_policy_body`: the repository identity, the owner association and the review options a
 // landing decides under (cases L3.1-L3.17).
 import { preference } from "../../core/assets.ts";
-import { strip } from "../../core/yaml.ts";
-import type { YamlMap, YamlValue } from "../../core/yaml.ts";
+import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { fingerprint } from "./args.ts";
 import { given } from "./command.ts";
-import { policyKey } from "./forge-item.ts";
+import { policyKey, aliasRepo } from "./legacy-item-refs.ts";
 import type { JsonObject, LegacyOwner } from "./ports.ts";
 import { queueEnabled } from "./queue.ts";
-import { repoIdentity } from "./repo-identity.ts";
-import type { PolicyInput, RepoIdentity } from "./repo-identity.ts";
-import { liveSignal } from "./signal.ts";
-import type { Signal } from "./signal.ts";
-import { HOLD, hold, LandingError } from "./stop.ts";
-import type { GateContext, LandingStop } from "./stop.ts";
+import { repoIdentity, type PolicyInput, type RepoIdentity } from "./repo-identity.ts";
+import { liveSignal, type Signal } from "./signal.ts";
+import { HOLD, hold, LandingError, type GateContext, type LandingStop } from "./stop.ts";
+
+export { legacyItemRefs } from "./legacy-item-refs.ts";
 
 /** `_LandingPolicy` without the inputs it passes through (assets, parsed policy, ledger path). */
 export type LandingPolicy = Signal &
@@ -48,7 +46,7 @@ function isLandFollowup(entry: YamlValue): boolean {
 }
 
 /** `_has_scoped_legacy_item_refs`. */
-function scopedLegacyRefs(raw: YamlMap): boolean {
+export function scopedLegacyRefs(raw: YamlMap): boolean {
   const scopes = raw.get("harnesses");
   if (!(scopes instanceof Map)) return false;
   return [...scopes.values()].some(
@@ -57,7 +55,10 @@ function scopedLegacyRefs(raw: YamlMap): boolean {
 }
 
 /** The forge item's owner association, or its hold. */
-function association(input: PolicyInput, repo: string | null): LegacyOwner | LandingStop | null {
+function association(
+  input: PolicyInput,
+  { repo, aliases }: RepoIdentity,
+): LegacyOwner | LandingStop | null {
   const item = input.prepared?.item;
   if (item === undefined) return null;
   const configured = preference(input.rawAssets, "review.legacy_item_refs");
@@ -68,7 +69,7 @@ function association(input: PolicyInput, repo: string | null): LegacyOwner | Lan
       HOLD + "repair preferences.review.legacy_item_refs in assets.yaml",
     );
   const owner = owners.find((entry) => policyKey(entry.item) === policyKey(item)) ?? null;
-  if (owner !== null && owner.row.repo !== repo)
+  if (owner !== null && aliasRepo(owner.row.repo, aliases) !== repo)
     return hold(
       "association-repo",
       HOLD + "use the ledger repository in the owner's legacy item association",
@@ -111,7 +112,7 @@ function admitted(
     ...result,
     gate: { ...gate, grants: { ...grants } },
   });
-  const owner = association(input, found.repo);
+  const owner = association(input, found);
   if (owner !== null && "rc" in owner) return gated(owner);
   if (owner !== null) grants["association"] = fingerprint(owner.row);
   const options = reviewOptions(input);

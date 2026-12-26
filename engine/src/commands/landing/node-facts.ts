@@ -229,7 +229,13 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
     missingTarget: (a) => missingTarget(o, d, a),
     realpath: (p) => files.realpath(f.expandUser(p, env)),
     checkoutCompatibility: () => ({ warnings: [], hold: rev.compatibility(d, { ...env }) ?? null }),
-    reviewOptions: (p) => rev.reviewOptions({ map: as, text: "" }, p) as ld.JsonObject,
+    reviewOptions: (p) => {
+      if (ld.scopedLegacyRefs(as))
+        throw new ld.LandingError(
+          ld.HOLD + "put preferences.review.legacy_item_refs in base assets.yaml",
+        );
+      return rev.reviewOptions({ map: as, text: "" }, p) as ld.JsonObject;
+    },
     identityPolicy: (t) => (t === null ? sel() : readTip(d, t, git, false))?.parsed ?? {},
   };
 }
@@ -265,7 +271,7 @@ export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.Policy
     },
     reviewOptions: (k) =>
       rev.reviewOptions({ map: k ? new Map() : as, text: "" }, k ? {} : tp) as ld.JsonObject,
-    legacyItemRefs: (v) => (v instanceof Map && v.size === 0 ? [] : defer("legacy_item_refs")),
+    legacyItemRefs: ld.legacyItemRefs,
     highRisk: () => ld.landingHighRisk(a, git, tp),
   };
 }

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { spawnExec, type Exec, type ExecOutcome } from "../../core/entry.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
 import { fingerprint } from "./entry.ts";
 
@@ -72,7 +74,23 @@ function fixture(t: TestContext, extra = "") {
   fs.writeFileSync(adapter, `#!/bin/sh\ncat >/dev/null\necho '${JSON.stringify(range)}'\n`, {
     mode: 0o755,
   });
+  const catalog = join(dir, "catalog.yaml");
+  fs.writeFileSync(
+    catalog,
+    `models:
+  - id: alpha-one
+    family: alpha
+    provider: prov-a
+    scores: { high: 60 }
+  - id: beta-one
+    family: beta
+    provider: prov-b
+    scores: { high: 62 }
+`,
+  );
   const args = [
+    "--catalog",
+    catalog,
     "--ref",
     target,
     "--target",
@@ -140,7 +158,9 @@ void test("owner association admits pre-identity and unverified rounds without c
 });
 void test("H1: only eligible legacy reviews offer both recovery routes", (t) => {
   const { row, held } = fixture(t);
-  const out = held([{ ...row, ref_identity: unverified }], {});
+  const selection = { event: "select", role: "implementer", ...owner, run_id: "author" };
+  const out = held([selection, { ...row, ref_identity: unverified }], {});
+  assert.ok(!held([{ ...selection, run_id: "rev" }, row], {}).includes("legacy review:"));
   assert.ok(out.includes(`legacy review: rev repo=demo ref=${label} head=${row.head}\n`), out);
   assert.ok(
     out.includes(
@@ -148,8 +168,21 @@ void test("H1: only eligible legacy reviews offer both recovery routes", (t) => 
     ),
     out,
   );
-  assert.match(out, /with .*review-round/);
-  assert.doesNotMatch(out, /correct-identity/);
+  assert.match(out, pythonRegex("with .*review-round"));
+  assert.doesNotMatch(out, pythonRegex("correct-identity"));
+  const cleanFixture = fixture(t);
+  cleanFixture.held([cleanFixture.row], {});
+  assert.equal(cleanFixture.run([cleanFixture.row]).exitCode, 0);
+  assert.ok(
+    held(
+      [
+        row,
+        { ...row, ref: target, run_id: "self" },
+        { event: "complete", repo: "demo", role: "implementer", run_id: "self", ref: target },
+      ],
+      {},
+    ).includes("legacy review: rev"),
+  );
   for (const change of [
     { dirty: true },
     { base: row.head },
@@ -161,14 +194,17 @@ void test("H1: only eligible legacy reviews offer both recovery routes", (t) => 
     { evidence: [] },
     { result: "findings" },
   ])
-    assert.doesNotMatch(held([{ ...row, ...change }], {}), /legacy_item_refs|legacy review:/);
-  assert.doesNotMatch(held([], {}), /legacy_item_refs/);
+    assert.doesNotMatch(
+      held([{ ...row, ...change }], {}),
+      pythonRegex("legacy_item_refs|legacy review:"),
+    );
+  assert.doesNotMatch(held([], {}), pythonRegex("legacy_item_refs"));
 });
 void test("H2: only base assets can grant an association", (t) => {
   const { held, row } = fixture(t, "- legacy_item_refs: " + JSON.stringify(map) + "\n");
   assert.match(
-    held([row], map, "overlay"),
-    /put preferences.review.legacy_item_refs in base assets.yaml/,
+    fixture(t).held([row], map, "overlay"),
+    pythonRegex("put preferences.review.legacy_item_refs in base assets.yaml"),
   );
   held([row], {});
 });
@@ -193,11 +229,14 @@ void test("H3 H5 H12: validate all targets, scope and unique labels", (t) => {
       "x\ny",
     ].map((ref) => ({ [target]: { ...owner, ref } })),
   ])
-    assert.match(held([row], refs), /repair preferences.review.legacy_item_refs/);
+    assert.match(held([row], refs), pythonRegex("repair preferences.review.legacy_item_refs"));
 });
 void test("H4: repository and label must match exactly after alias resolution", (t) => {
   const { held, row } = fixture(t);
-  assert.match(held([row], { [target]: { ...owner, repo: "other" } }), /use the ledger repository/);
+  assert.match(
+    held([row], { [target]: { ...owner, repo: "other" } }),
+    pythonRegex("use the ledger repository"),
+  );
   held([{ ...row, repo: "other" }]);
   held([{ ...row, ref: "org-demo#7" }]);
 });
@@ -210,6 +249,7 @@ void test("H6 H7: no verified, malformed or contradictory identity", (t) => {
     { ...unverified, kind: "forge" },
     { version: 1, kind: "local" },
     { ...unverified, item_id: "8" },
+    { ...unverified, claim: "org/other" },
     { ...unverified, item_id: 7 },
     { ...unverified, version: 2 },
     { ...local, item_id: "8" },
@@ -228,6 +268,8 @@ void test("H8 H11: exact clean range, row shape, evidence and raw provenance req
     { report: "bad report" },
     { _adjudications: [] },
     { resolves: null },
+    { delta_from: row.base },
+    { candidate_sha256: row.head },
   ])
     held([{ ...row, ...change }]);
 });
@@ -251,4 +293,77 @@ void test("H10: legacy blockers survive a clean canonical review, gate records a
     ]);
     assert.ok(fs.readFileSync(path + ".gates.json", "utf8").includes(fingerprint(owner)));
   }
+});
+
+void test("H9: exact implementation receipts on both labels enable only independent high-risk reviews", (t) => {
+  const { row, run, held } = fixture(t);
+  const author = {
+    event: "implementation",
+    repo: "demo",
+    base: row.base,
+    head: row.head,
+    role: "implementer",
+    model: "alpha-one",
+    family: "alpha",
+    provider: "prov-a",
+    effort: "high",
+  };
+  const review = {
+    ...row,
+    role: "reviewer",
+    model: "beta-one",
+    family: "beta",
+    provider: "prov-b",
+    effort: "high",
+    implementer: "alpha-one",
+    author_family: "alpha",
+    relation: "cross-family",
+  };
+  for (const ref of [target, label]) {
+    const res = run([{ ...author, ref }, review], map, "base", "high");
+    assert.equal(res.exitCode, 0, res.stdout);
+    assert.ok(res.stdout.includes("cross-family"), res.stdout);
+  }
+  held(
+    [
+      { ...author, ref: label },
+      {
+        ...review,
+        model: "alpha-one",
+        family: "alpha",
+        provider: "prov-a",
+        relation: "same-family",
+      },
+    ],
+    map,
+    "base",
+    "high",
+  );
+});
+
+void test("H10: replaying the same legacy run cannot hide findings", (t) => {
+  const { held, row } = fixture(t);
+  held([{ ...row, result: "findings", finding_classes: { correctness: 1 } }, row]);
+});
+
+void test("E2: a legacy blocker appended after reading the snapshot invalidates approval", (t) => {
+  const { row, held, path } = fixture(t);
+  const open = fs.openSync;
+  let appended = false;
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  t.mock.method(fs, "openSync", (...args: Parameters<typeof open>) => {
+    if (!appended && args[0] === path + ".reviews.lock.sqlite") {
+      appended = true;
+      const cap = { ...owner, event: "review-cap", decision: "close-and-redesign" };
+      fs.appendFileSync(path, JSON.stringify(cap) + "\n");
+    }
+    return open(...args);
+  });
+  syncBuiltinESMExports();
+  const out = held([row]);
+  assert.ok(appended);
+  assert.ok(out.includes("legacy review cap"), out);
 });
