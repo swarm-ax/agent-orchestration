@@ -249,4 +249,4 @@ function ambiguousPaths(proven: (at: number) => Row, reason: string) {
   ];
 }
 
-export { trackedCases } from "./tracked-cases.test.ts";
+export { grantPreviews, trackedCases } from "./tracked-cases.test.ts";

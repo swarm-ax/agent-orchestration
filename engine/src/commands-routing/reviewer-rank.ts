@@ -73,6 +73,7 @@ type Ranking = {
   context: Context;
   author?: Model | undefined;
   highRisk: boolean;
+  previewGrants?: boolean;
   grants: ReturnType<typeof requireDefaults>;
   shared: View["shared"];
   poolId: View["poolId"];
@@ -146,6 +147,15 @@ type Eligible = NonNullable<ReturnType<typeof quota>> & {
   emergency: ReadonlySet<string | null>;
 };
 
+function grantNotes(ranking: Ranking, found: Model | undefined, excluded: boolean): string[] {
+  if (found === undefined) return [];
+  const notes = ranking.grants.skipped(found.get("id") as string);
+  // Python's high-risk reviewer fallback checks grants before excluding exhausted offers.
+  if (excluded && ranking.previewGrants === true && notes.length > 0)
+    deferNow("reviewer preview may add grant notes");
+  return notes;
+}
+
 /** The offer when its author, route, pool and catalog entry allow a review; else its skip note. */
 function eligible(ranking: Ranking, scan: Scanned, pair: string): Eligible | undefined {
   const { context, author, grants } = ranking;
@@ -169,9 +179,9 @@ function eligible(ranking: Ranking, scan: Scanned, pair: string): Eligible | und
       exclude(scan, category, { pool, provider: account, mid, found, reason });
   };
   const offer = quota(context, routed, found, note);
+  const skippedGrants = grantNotes(ranking, found, offer === undefined);
   if (offer === undefined) return;
-  const read = found?.get("id") as string | undefined;
-  for (const one of read === undefined ? [] : grants.skipped(read)) scan.granted.add(one);
+  for (const one of skippedGrants) scan.granted.add(one);
   const granting = found === undefined ? undefined : grants.access(found, account, ranking.poolId);
   const skipped = catalogSkip(found, false, granting?.allowed);
   if (found === undefined || granting === undefined || skipped !== undefined)
@@ -274,6 +284,7 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
     context,
     author,
     highRisk: call.risk === "high" || rt === "T4",
+    previewGrants: implementing && call.risk === "high",
     grants,
     shared,
     poolId,

@@ -47,6 +47,12 @@ export function trackedCases(assets: string): {
   const base = { without: "--implementer", args };
   return [
     { ...base, name: "tracked implementer receipt" },
+    ...["low", "medium"].map((risk) => ({
+      ...base,
+      name: "grant preview at " + risk + " risk",
+      args: [...previewArgs, "--risk", risk],
+      assets: previewAssets("status: exhausted"),
+    })),
     {
       ...base,
       name: "tracked implementer with separate tasks and issue",
@@ -179,3 +185,35 @@ export function trackedCases(assets: string): {
     { ...base, name: "tracked implementer at high risk", args: [...args, "--risk", "high"] },
   ];
 }
+
+const group = "groups:\n      - name: premium\n        models: [claude-fable-5-2]\n        ";
+const previewArgs = [...args, "--available", "google:gemini-4-hydrogen,claude:claude-fable-5-2"];
+const previewAssets = (setting: string) =>
+  [
+    "version: 1",
+    "providers:",
+    "  - {id: google, status: ok}",
+    "  - id: claude",
+    "    " + setting,
+    "preferences:",
+    "  approved_emergency: [{target: claude-fable-5-2, when: {complexity: [frontier]}}]",
+    "",
+  ].join("\n");
+
+export const grantPreviews = Object.entries({
+  provider: "status: exhausted",
+  group: group + "status: exhausted",
+  model: group + "exhausted_models: {claude-fable-5-2: '2099-01-01T00:00:00+00:00'}",
+  avoid: "policy: avoid",
+  metered: "pay_per_use: true",
+}).map(([name, setting]) => ({
+  name: "grant preview for " + name,
+  without: "--implementer",
+  args: [...previewArgs, "--risk", "high"],
+  assets: previewAssets(setting),
+  oracle: "grant" as const,
+  reason:
+    name === "metered"
+      ? "the assets file needs the full check"
+      : "reviewer preview may add grant notes",
+}));
