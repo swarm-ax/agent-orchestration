@@ -336,7 +336,7 @@ for (const [ref, plan] of [
   ["123", "123.md"],
   ["null", "None.md"],
   ["' paused '", "paused.md"],
-]) {
+] as const) {
   await test(`R3 F1: matches a plan slug only for the original string (${ref})`, (t) => {
     compare(t, [], heading + active.replace("pending-ref", ref) + recorded, undefined, (home) =>
       writePausedPlan(home, plan),

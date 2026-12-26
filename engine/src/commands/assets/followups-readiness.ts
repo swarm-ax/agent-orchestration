@@ -87,11 +87,8 @@ export function readiness(
     if (models.modelPolicy(pool, mid, model, group, avoid) === "avoid") return false;
     const name = group !== undefined && realGroup(group) ? group.get("name") : undefined;
     const blocked = models.instanceBlocked(pool, emergency, mid, model, scan.resolve);
-    return matches(
-      need,
-      { model, blocked, provider, group: models.truthy(name) ? scalarText(name) : undefined },
-      floors,
-    );
+    const groupName = models.truthy(name) ? scalarText(name) : undefined;
+    return matches(need, { model, blocked, provider, group: groupName }, floors);
   }
   return (entry: YamlMap) => {
     const need = models.truthy(entry.get("needs")) ? scalarText(entry.get("needs")) : "";
