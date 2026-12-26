@@ -44,7 +44,7 @@ type Case = {
   dangling?: "shallow" | "info/grafts";
   row?: Record<string, unknown>;
   defer?: string;
-  addGraftsBeforeWrite?: true;
+  beforeWrite?: "shallow" | "info/grafts";
   oracleHold?: true;
 };
 
@@ -124,7 +124,11 @@ function fixture(root: string, spec: Case) {
     symlinkSync(join(root, "absent"), join(common, ".git", spec.dangling));
   const repoRoot = spec.shape === "grafts" ? original : work;
   const cwd = spec.shape === "subdirectory" ? join(repoRoot, "sub") : repoRoot;
-  return { cwd, repoRoot, env, ledger, initial, grafts };
+  const beforeLock = () => {
+    if (spec.beforeWrite !== undefined)
+      writeFileSync(join(common, ".git", spec.beforeWrite), head + "\n");
+  };
+  return { cwd, repoRoot, env, ledger, initial, beforeLock };
 }
 
 function compare(spec: Case): void {
@@ -147,7 +151,7 @@ function compare(spec: Case): void {
       repoRoot: native.repoRoot,
       assetsPath: native.env.AGENT_ORCHESTRATION_ASSETS,
       env: native.env,
-      ...(spec.addGraftsBeforeWrite ? { selectHooks: { beforeLock: native.grafts } } : {}),
+      selectHooks: { beforeLock: native.beforeLock },
     });
     const after = readFileSync(native.ledger, "utf8");
     if (spec.defer !== undefined) {
@@ -232,7 +236,13 @@ const cases: Case[] = [
   {
     name: "grafts created between ranking and the receipt lock",
     row: FOREIGN,
-    addGraftsBeforeWrite: true,
+    beforeWrite: "info/grafts",
+    defer: ANCESTRY,
+  },
+  {
+    name: "common shallow file created between ranking and the receipt lock",
+    row: FOREIGN,
+    beforeWrite: "shallow",
     defer: ANCESTRY,
   },
 ];

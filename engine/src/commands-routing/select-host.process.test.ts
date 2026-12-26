@@ -197,7 +197,7 @@ const defers: [string, string, Record<string, string>, string?][] = [
   ],
   [
     "a split ledger",
-    "split or ordered ledger",
+    "unsupported ledger layout",
     { "assets.yaml": ASSETS, "ledger.jsonl": "", "ledger.jsonl.order": "" },
   ],
   [

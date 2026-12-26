@@ -163,8 +163,13 @@ export function plainMapping(text: string, scores = false, aliases = false): Yam
   return parsed instanceof Map ? parsed : deferNow("YAML needs Python");
 }
 
-export const mapping = (path: string, absent: string, max: number, aliases = false): YamlMap =>
-  plainMapping(readIfPresent(path, max) ?? deferNow(absent), false, aliases);
+export const mapping = (
+  path: string,
+  absent: string,
+  max: number,
+  aliases = false,
+  read = readIfPresent,
+): YamlMap => plainMapping(read(path, max) ?? deferNow(absent), false, aliases);
 
 export function pinned(name: string, sha256: string, max: number): YamlMap {
   const text = readIfPresent(skillFile(name), max) ?? "";

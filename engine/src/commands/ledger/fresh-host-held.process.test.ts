@@ -3,9 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import test from "node:test";
 
-import { inputsOf, markOf } from "../../commands-routing/ledger-mark.ts";
 import { append } from "../../commands-routing/record-write.ts";
 import { runPorted } from "../../slice-router/wire.ts";
+import { createReadJournal } from "../review/entry-e1.ts";
 import { reviewWriter } from "../review/review-append.ts";
 
 const skillVersion =
@@ -65,9 +65,9 @@ await test("append Held defer with host-id absent leaves no state and passes wri
     writeFileSync(assetsPath, "preferences:\n  runtime:\n    engine: ts\n");
     writeFileSync(ledger, "");
     const env = envOf(box.home, assetsPath);
-    const mark = markOf(ledger);
+    const journal = createReadJournal();
+    journal.scanLedger(ledger, (view) => [...view.readActiveChunks()]);
     writeFileSync(ledger, JSON.stringify({ event: "select", run_id: "r1" }) + "\n");
-    const inputs = inputsOf(assetsPath, [], env);
     let stderr = "";
     const code = await runPorted(["select"], {
       native: false,
@@ -84,10 +84,7 @@ await test("append Held defer with host-id absent leaves no state and passes wri
                 assetsPath,
                 assets: new Map(),
                 env,
-                mark,
-                roots: [],
-                inputs,
-                ungated: () => undefined,
+                journal,
               },
               { event: "select", repo: "demo", ref: "item-1", run_id: "r1" },
               "r1",

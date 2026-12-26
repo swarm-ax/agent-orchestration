@@ -1,6 +1,6 @@
 // Cut 5 of the reviewer `select`: the plan pause and the review cap (`work_hold`, `dispatch_hold`).
 // Identity admission is not modelled, so a row that could bring one of its holds defers.
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 import { requireNoPause } from "../commands-dispatch/pause-check.ts";
 import { budgetOptions, capped } from "../commands-dispatch/verdict-holds.ts";
@@ -31,7 +31,7 @@ const ON_CAP = new Set<unknown>(["final-review", "close-and-redesign", "ask"]);
 function capHold(
   rounds: Scan["rounds"],
   caps: Scan["rounds"],
-  assets: SelectHost["assets"],
+  host: SelectHost,
   env: RoutingEnv,
   {
     ref,
@@ -54,7 +54,11 @@ function capHold(
     )
   )
     deferNow("other rows name the pull request");
-  const options = budgetOptions(assets, env, own);
+  const options = budgetOptions(host.assets, env, own, (file) => {
+    const read = host.journal.readFile(join(env.repoRoot, file));
+    if (read.kind === "dangling") return deferNow("dangling policy");
+    return read.kind === "file" ? read.bytes : undefined;
+  });
   const reached = capped(rounds, { repo, ref }, options);
   if (caps.length > 0) return capAction({ ref }, ref, repo, { on_cap: "final-review" }, checkout);
   if (!reached) return undefined;
@@ -86,7 +90,7 @@ export type HeldItem = {
 
 export function heldItem(
   call: HeldCall,
-  host: Pick<SelectHost, "assets" | "plansDir">,
+  host: Pick<SelectHost, "assets" | "plansDir" | "journal">,
   env: RoutingEnv,
 ): HeldItem {
   const { ref } = call;
@@ -103,9 +107,10 @@ export function heldItem(
     host.assets,
     () => tip,
   );
+  host.journal.addCheck(ancestors.unchanged);
   const item = itemOf(ref, repo, host.assets, where, env, ancestors.evidence);
   const label = item.number === undefined ? ref : undefined;
-  requireNoPause(host.plansDir, ref, item.number, label, call.checkedPlan);
+  requireNoPause(host.plansDir, ref, item.number, label, call.checkedPlan, host.journal);
   tip = item.number === undefined ? undefined : transferTip(where);
   const own = inside || (call.repo ?? "") === "" || repo === named("");
   return { root, repo, item, tip, ancestors, own };
@@ -139,7 +144,7 @@ function held(call: HeldCall, host: SelectHost, env: RoutingEnv, at: HeldItem): 
   const advisories = round ? [`advisory: ${ref} (cap) current=distinct shadow=unresolved`] : [];
   const shadowed = round ? true : undefined;
   const scope = { ref, repo, own, checkout: inside ? root : undefined };
-  const hold = capHold(rounds, caps, host.assets, { ...env, repoRoot: root }, scope);
+  const hold = capHold(rounds, caps, host, { ...env, repoRoot: root }, scope);
   // Past the hold, Python stamps `ref_shadow` on the row of a number it cannot verify.
   if (hold === undefined && external === "unverified") requireUnmarked(rounds.length);
   const roundRuns = rounds

@@ -181,9 +181,13 @@ function readRegular(full: string): Buffer | undefined {
     if (fd !== undefined) fs.closeSync(fd);
   }
 }
-export function readBoundedUtf8File(filePath: string, cwd: string): string | undefined {
+export function readBoundedUtf8File(
+  filePath: string,
+  cwd: string,
+  read = readRegular,
+): string | undefined {
   try {
-    const b = readRegular(resolve(cwd, filePath));
+    const b = read(resolve(cwd, filePath));
     return b !== undefined ? utf8.decode(b) : undefined;
   } catch {
     return undefined;
@@ -422,7 +426,7 @@ function admitFile(
   ctx: Ctx,
   fromSpec?: boolean,
 ): DiscoveryAdmission {
-  const text = readBoundedUtf8File(rawFile, ctx.cwd);
+  const text = readBoundedUtf8File(rawFile, ctx.cwd, ctx.readInput);
   const parsed = text === undefined ? undefined : disc.parseAvailableFileContent(rawFile, text);
   if (parsed === undefined || !parsed.ok) {
     if (!autoSave) return PASS;
@@ -496,6 +500,7 @@ function makeCtx(opts: {
   assetsFile?: string | undefined;
   read?: ReadBytes | undefined;
   now?: Date | undefined;
+  readInput?: ((path: string, noFollow?: boolean) => Buffer | undefined) | undefined;
   stagedCache?: { cachePath: string; candidate: disc.DiscoveryCache } | undefined;
 }) {
   const { command: cmd, argv, env, cwd } = opts;
@@ -520,7 +525,7 @@ function makeCtx(opts: {
     staged !== undefined && staged.cachePath === path
       ? staged.candidate
       : path !== undefined
-        ? disc.readDiscoveryCache(path)
+        ? disc.readDiscoveryCache(path, opts.readInput)
         : undefined;
   const canon = canonicalProviderResolver(assets, h);
   const excl = scanFlag(argv, "--exclude-provider").values;
@@ -541,6 +546,7 @@ function makeCtx(opts: {
     cwd,
     now,
     cross,
+    readInput: opts.readInput,
     specAvail: spec.avail,
   };
 }

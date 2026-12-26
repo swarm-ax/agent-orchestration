@@ -484,7 +484,7 @@ void test("select defers when archive layout changes during read", () => {
     {
       name: "new archive added",
       mutate: (home) => writeFileSync(join(home, a2), jsonl([round(2, "cut-a")])),
-      reason: "ledger rotated while reading",
+      reason: "ledger layout changed during scan",
     },
     {
       name: "active file replaced",
@@ -492,7 +492,7 @@ void test("select defers when archive layout changes during read", () => {
         renameSync(join(home, "ledger.jsonl"), join(home, a2));
         writeFileSync(join(home, "ledger.jsonl"), "");
       },
-      reason: "ledger rotated while reading",
+      reason: "ledger changed",
     },
     {
       name: "active file replaced without new archive",
@@ -501,12 +501,12 @@ void test("select defers when archive layout changes during read", () => {
         writeFileSync(next, "");
         renameSync(next, join(home, "ledger.jsonl"));
       },
-      reason: "ledger rotated while reading",
+      reason: "ledger changed",
     },
     {
       name: "rollup appeared",
       mutate: (home) => writeFileSync(join(home, "ledger.jsonl.rollup-0001"), ""),
-      reason: "rotated ledger segments",
+      reason: "ledger layout changed during scan",
     },
   ];
   for (const tc of cases) {

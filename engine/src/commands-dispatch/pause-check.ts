@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { planFile, plansEntries } from "../commands/board/sandbox.ts";
 import { scanPlan } from "../commands/plans/plan-file.ts";
 import { itemsLayout } from "../commands/plans/table.ts";
+import type { ReadJournal } from "../commands/review/entry-e1.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { pauseView } from "../plan-catalog/pauses.ts";
 import { deferNow } from "./result.ts";
@@ -37,11 +38,28 @@ export const spells = (value: string): RegExp =>
   pythonRegex(String.raw`(?<![0-9])0*${value}(?![0-9])`);
 
 /** Every plan of the folder with its text. */
-export function planTexts(folder: string): { name: string; path: string; text: string }[] {
+export function planTexts(
+  folder: string,
+  journal?: ReadJournal,
+): { name: string; path: string; text: string }[] {
   const found: { name: string; path: string; text: string }[] = [];
-  for (const name of plansEntries(folder)?.filter(planFile) ?? []) {
+  const dir = journal?.readDir(folder);
+  if (dir?.kind === "dangling") return deferNow("unreadable plans folder");
+  const names = dir === undefined ? plansEntries(folder) : dir.kind === "dir" ? dir.entries : [];
+  for (const name of names?.filter(planFile) ?? []) {
     const path = join(folder, name);
-    const text = planText(path);
+    const read = journal?.readFile(path);
+    let text: string | undefined;
+    try {
+      text =
+        read === undefined
+          ? planText(path)
+          : read.kind === "file"
+            ? utf8.decode(read.bytes)
+            : undefined;
+    } catch {
+      return deferNow("plan is not readable UTF-8");
+    }
     if (text !== undefined) found.push({ name, path, text });
   }
   return found;
@@ -51,6 +69,7 @@ export function planTexts(folder: string): { name: string; path: string; text: s
  * ref names, or a label. */
 function mayHold(
   path: string,
+  text: string,
   keys: readonly string[],
   number: string | undefined,
   spelled: (text: string) => boolean,
@@ -58,6 +77,7 @@ function mayHold(
   let lines: readonly string[];
   try {
     const plan = scanPlan(realpathSync.native(path));
+    if (utf8.decode(plan.base.bytes) !== text) return true;
     itemsLayout(plan);
     lines = plan.plain.filter((line) => !line.startsWith(MARKER));
   } catch {
@@ -82,12 +102,13 @@ export function requireNoPause(
   number: string | undefined = PULL.exec(ref)?.[2],
   label?: string,
   checkedPlan?: string,
+  journal?: ReadJournal,
 ): void {
   const named = number === undefined ? undefined : spells(number);
   const wanted = label?.toLowerCase();
   const spelled = (text: string): boolean =>
     named?.test(text) ?? (wanted !== undefined && text.toLowerCase().includes(wanted));
-  for (const { name, path, text } of planTexts(folder)) {
+  for (const { name, path, text } of planTexts(folder, journal)) {
     if (!text.includes(MARKER)) continue;
     let keys: string[];
     try {
@@ -105,7 +126,7 @@ export function requireNoPause(
       continue;
     // A whole-plan pause also holds a ref that is the plan's own name, whatever its text says.
     const own = ref === name.slice(0, -".md".length);
-    if (own || (named ?? wanted) === undefined || mayHold(path, keys, number, spelled))
+    if (own || (named ?? wanted) === undefined || mayHold(path, text, keys, number, spelled))
       deferNow("a plan may pause this ref");
   }
 }

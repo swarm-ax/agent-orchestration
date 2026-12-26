@@ -38,7 +38,7 @@ const COMPLEXITY = ["trivial", "standard", "hard", "frontier"];
 
 function verdict(call: DeferCall, env: RoutingEnv): RoutingResult {
   const stamp = deferStamp(call.nowFlag, env);
-  const { folder, assetsMap, assetsText, catalog, loaded, plansDir } = loadDeferHost(
+  const { folder, assetsMap, assetsText, catalog, loaded, plansDir, journal } = loadDeferHost(
     call.present,
     env,
   );
@@ -55,10 +55,7 @@ function verdict(call: DeferCall, env: RoutingEnv): RoutingResult {
     rows: loaded.rows,
     unranked: [],
     pending: loaded.pending,
-    mark: { activePath: "", revision: [] },
-    roots: env.repoRoot === "" ? [] : [env.repoRoot],
-    inputs: "",
-    inputsUnchanged: () => true,
+    journal,
   };
   const assets = cooled(host.assets, host.rows, match, host.now);
   models.checkView(assets);

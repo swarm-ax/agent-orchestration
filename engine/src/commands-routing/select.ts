@@ -9,8 +9,10 @@ import {
   commitSelectDiscovery,
   offeredPairs,
   requireEmptySandbox,
+  selectJournal,
   stageSelectDiscovery,
   type CrossFamilyC6Context,
+  type SelectInputs,
 } from "./inputs.ts";
 import { selectLadder } from "./ladder.ts";
 import { selectRanked } from "./rank.ts";
@@ -103,13 +105,17 @@ function roleRefusal(flags: Flags, effective: string): [string, string] | undefi
 }
 
 /** The flags of a reviewer call, when nothing in them is for Python to refuse or rank another way. */
-function reviewerCall(flags: Flags, pairs: readonly string[]): ReviewerCall | undefined {
+function reviewerCall(
+  flags: Flags,
+  pairs: readonly string[],
+  inputs: SelectInputs | undefined,
+): ReviewerCall | undefined {
   const role = text(flags, "--role");
   const ref = text(flags, "--ref");
   const call = {
     explicit: role !== "",
     available: pairs,
-    availableRaw: flags.has("--available") ? text(flags, "--available") : undefined,
+    inputs: inputs ?? deferNow("missing select inputs"),
     implementer: text(flags, "--implementer"),
     complexity: text(flags, "--complexity"),
     risk: text(flags, "--risk"),
@@ -131,22 +137,29 @@ function selectItem(
   name: string,
   flags: Flags,
   argv: readonly string[],
-  resolved: { pairs: string[]; offlineNote: string; c6?: CrossFamilyC6Context | undefined },
+  resolved: {
+    pairs: string[];
+    inputs: SelectInputs | undefined;
+    offlineNote: string;
+    c6?: CrossFamilyC6Context | undefined;
+  },
   env: RoutingEnv,
 ): RoutingResult {
-  const call = reviewerCall(flags, resolved.pairs);
+  const call = reviewerCall(flags, resolved.pairs, resolved.inputs);
   if (call === undefined || !assetsPresent(env) || env.repoRoot === "")
     return deferNow(`${name} needs Python`);
-  requirePlainPolicy(env.repoRoot);
   let note = resolved.offlineNote;
   const refresh = (): { call: ReviewerCall } | { done: RoutingResult } => {
     const next = resolveSelectOffers(flags, argv, env);
-    if ("held" in next) return { done: next.held };
+    if ("held" in next) {
+      if (next.missingCache && !flags.has("--available") && env.env.AO_OFFLINE !== "1")
+        return { done: deferNow("item selection needs discovery refresh") };
+      return { done: next.held };
+    }
     note = next.offlineNote;
-    const nextCall = reviewerCall(flags, next.pairs);
+    const nextCall = reviewerCall(flags, next.pairs, next.inputs);
     if (nextCall === undefined || !assetsPresent(env) || env.repoRoot === "")
       return { done: deferNow(`${name} needs Python`) };
-    requirePlainPolicy(env.repoRoot);
     return { call: next.c6 !== undefined ? { ...nextCall, c6: next.c6 } : nextCall };
   };
   try {
@@ -166,8 +179,16 @@ function resolveSelectOffers(
   stagedCache?: Parameters<typeof admitDiscovery>[0]["stagedCache"],
 ):
   | { held: RoutingResult; missingCache: boolean }
-  | { pairs: string[]; offlineNote: string; c6?: CrossFamilyC6Context | undefined } {
+  | {
+      pairs: string[];
+      inputs: SelectInputs | undefined;
+      offlineNote: string;
+      c6?: CrossFamilyC6Context | undefined;
+    } {
+  const inputs = ITEM.some((name) => flags.has(name)) ? selectJournal() : undefined;
   const admitted = admitDiscovery({
+    read: inputs?.bytes,
+    readInput: inputs?.bytes,
     command: "select",
     argv,
     env: env.env,
@@ -175,6 +196,7 @@ function resolveSelectOffers(
     assetsFile: env.assetsPath,
     stagedCache,
   });
+  inputs?.check();
   if (admitted.kind === "held")
     return {
       held: { kind: "handled", exitCode: 1, stdout: admitted.stdout, stderr: admitted.stderr },
@@ -185,8 +207,16 @@ function resolveSelectOffers(
       SELECT,
       "the following arguments are required: --available (or --override P:M@E --reason TEXT)",
     );
+  const readOffer =
+    inputs === undefined
+      ? undefined
+      : (file: string): Buffer | undefined => {
+          const bytes = inputs.bytes(file);
+          inputs.check();
+          return bytes;
+        };
   const pairs = flags.has("--available")
-    ? offeredPairs(text(flags, "--available"), env, "select")
+    ? offeredPairs(text(flags, "--available"), env, "select", readOffer)
     : admitted.kind === "admitted" && admitted.pairs !== undefined
       ? checkedDiscoveryPairs(admitted.pairs)
       : [];
@@ -200,6 +230,7 @@ function resolveSelectOffers(
       : undefined;
   return {
     pairs,
+    inputs,
     offlineNote: admitted.kind === "admitted" ? (admitted.offlineNote ?? "") : "",
     c6,
   };
