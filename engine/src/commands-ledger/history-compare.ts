@@ -98,7 +98,8 @@ function collect(
     else {
       const key = `${attempt.complexity ?? "unknown"}\0${attempt.risk ?? "unknown"}`;
       if (Array.from(key).length !== key.length) deferNow("astral stratum ordering needs Python");
-      const arms = groups.get(key) ?? [[], []];
+      const empty: Arms = [[], []];
+      const arms = groups.get(key) ?? empty;
       arms[arm].push(comparisonOutcome(attempt, finish, tokens));
       groups.set(key, arms);
     }
@@ -135,17 +136,16 @@ export function compareView(argv: readonly string[], input: LedgerEnv): LedgerCo
 
 function comparisonLines(selectors: Selectors, groups: ReturnType<typeof collect>): string[] {
   const { sorted, unattributed, unqualified } = groups;
-  const shared = sorted.filter(
-    ([tier, arms]) => !tier.split("\0").includes("unknown") && arms[0].length * arms[1].length > 0,
-  );
+  const shared = sorted
+    .filter(
+      ([tier, arms]) =>
+        !tier.split("\0").includes("unknown") && arms[0].length * arms[1].length > 0,
+    )
+    .map(([, arms]) => arms);
   const banner = `standardized: ${shared.length} shared known stratum/strata (pooled item weights)`;
   const lines = [banner];
   for (const arm of [0, 1] as const) {
-    const metrics = comparisonMetrics(
-      shared.map(([, arms]) => arms),
-      arm,
-      true,
-    );
+    const metrics = comparisonMetrics(shared, arm, true);
     lines.push(`${selectors[arm].label}: ${metrics}`);
   }
   const detail: string[] = [];

@@ -18,8 +18,8 @@ type Inputs = {
 
 export function compareInputs(flags: Flags, { cwd, assetsPath, env }: LedgerEnv): Inputs {
   if (env?.AO_LEDGER_CACHE !== "0") deferNow("compare cache needs Python");
-  const clock = text(flags, "--now") || deferNow("comparison wall clock needs Python");
-  const now = compareStamp(clock, true);
+  if (!flags.has("--now")) deferNow("comparison wall clock needs Python");
+  const now = compareStamp(text(flags, "--now"), true);
   const since = flags.has("--since") ? compareStamp(text(flags, "--since"), true) : -Infinity;
   const assetsFile = namedLedger(assetsPath, cwd) ?? deferNow("assets path needs Python");
   const { assets, text: source } = logAssets(cwd, assetsFile, env);
