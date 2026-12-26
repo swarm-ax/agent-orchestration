@@ -58,6 +58,44 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
   const cases = [
     { name: "worker dispatch", flags: SELECT, rc: 0 },
     {
+      name: "default service tier",
+      flags: SELECT,
+      rc: 0,
+      yaml: YAML + "    service_tier: default\n",
+    },
+    ...[",,", "   ", ""].flatMap((offers) => [
+      {
+        name: `empty offers ${JSON.stringify(offers)} alone`,
+        flags: ["--available", offers],
+        rc: 0,
+      },
+      {
+        name: `empty offers ${JSON.stringify(offers)} with worker flags`,
+        flags: [...WORKER, "--available", offers],
+        rc: 1,
+        untouched: true,
+      },
+      {
+        name: `empty offers ${JSON.stringify(offers)} with a schedule`,
+        flags: ["--schedule", "weekly", "--available", offers],
+        rc: 1,
+        untouched: true,
+      },
+      {
+        name: `empty offers ${JSON.stringify(offers)} for self`,
+        flags: ["--self", "--coordination", "0", "--available", offers],
+        rc: 1,
+        oracleError: "error: exhaust --self requires --coordination 0|1|2 and --available",
+      },
+      {
+        name: `empty offers ${JSON.stringify(offers)} for the orchestrator`,
+        flags: ["--role", "orchestrator", "--coordination", "0", "--available", offers],
+        rc: 1,
+        oracleError:
+          "error: exhaust --role orchestrator requires --coordination 0|1|2 and --available",
+      },
+    ]),
+    {
       name: "reviewer dispatch",
       flags: [...SELECT, "--role", "reviewer", "--implementer", "claude-sonnet-5-5"],
       rc: 0,
@@ -166,6 +204,16 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
             skillVersion: VERSION,
             durable: false,
           });
+          if (entry.oracleError !== undefined) {
+            assert.equal(oracle.stdout.split("\n")[0], entry.oracleError);
+            assert.equal(oracle.stderr, "");
+            assert.equal(result.status, "defer", JSON.stringify(result));
+            assert.equal(writeGuard(["exhaust"]), undefined);
+            assert.equal(existsSync(assetsLockPath(ts.assetsPath)), false);
+            assert.deepEqual(snapshot(ts), { assets: yaml, rows: [] });
+            assert.deepEqual(snapshot(ts), snapshot(py));
+            continue;
+          }
           assert.equal(result.status, "handled", JSON.stringify(result));
           assert.equal(result.exitCode, oracle.status);
           assert.equal(result.stdout, oracle.stdout);
@@ -214,6 +262,8 @@ await test("unsupported selection inputs defer before acquiring a write lock", a
     ...[
       "service_tier: fast",
       "service_tier: fast-when-approved",
+      "service_tier: ultrafast",
+      "service_tier: bogus",
       "resets_at: 2026-12-25T11:00:00+00:00",
       "resets: weekly",
       "renews: weekly",
@@ -223,6 +273,14 @@ await test("unsupported selection inputs defer before acquiring a write lock", a
       yaml: YAML + "    " + field + "\n",
       reason: "selection provider options need Python",
     })),
+    {
+      name: "group reset time",
+      flags: SELECT,
+      yaml:
+        YAML +
+        "    groups:\n      - name: primary\n        models: [gpt-6-2-sol]\n        resets_at: 2026-12-25T11:00:00+00:00\n",
+      reason: "selection provider options need Python",
+    },
     {
       name: "invalid ledger JSON",
       flags: SELECT,
@@ -291,41 +349,6 @@ await test("blank ledger lines do not prevent a selection", () => {
     );
     assert.equal(result.status, "handled", JSON.stringify(result));
     assert.equal(result.exitCode, 0);
-  } finally {
-    rmSync(root.cwd, { recursive: true, force: true });
-  }
-});
-
-await test("an explicit empty offer list is refused without writing", () => {
-  const root = fixture(YAML);
-  try {
-    const cases = [
-      ...[",,", "   ", ""].map((offers) => [...WORKER, "--available", offers]),
-      ["--self", "--coordination", "0", "--available", ",,"],
-      ["--role", "orchestrator", "--coordination", "0", "--available", ",,"],
-    ];
-    for (const flags of cases) {
-      resetWrite();
-      const result = runExhaust(
-        ["claude", "resets in 1h", ...flags, "--now", NOW, "--repo", "demo"],
-        {
-          ...root,
-          skillVersion: VERSION,
-          durable: false,
-        },
-      );
-      assert.equal(result.status, "handled", JSON.stringify(result));
-      assert.equal(result.exitCode, 1);
-      assert.equal(
-        result.stdout.startsWith(
-          "error: exhaust selection arguments require --complexity, --risk, and --available\n",
-        ),
-        true,
-      );
-      assert.equal(writeGuard(["exhaust"]), undefined);
-      assert.deepEqual(snapshot(root), { assets: YAML, rows: [] });
-      assert.equal(existsSync(assetsLockPath(root.assetsPath)), false);
-    }
   } finally {
     rmSync(root.cwd, { recursive: true, force: true });
   }
