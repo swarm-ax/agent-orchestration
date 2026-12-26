@@ -18,6 +18,8 @@
     "src/backlog/distinct.ts!",
     "src/backlog/config.ts!",
     "src/backlog/score.ts!",
+    "src/backlog/forge-cache.ts!",
+    "src/backlog/ledger-source.ts!",
     "src/index-store/fixture.ts",
     "src/supervision/fixtures/bench.ts",
     "src/lifecycle-hook-cli.ts!",
