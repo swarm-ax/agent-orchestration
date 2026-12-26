@@ -29,7 +29,7 @@ import {
 } from "./result.ts";
 import { shorthandScope } from "./shorthand-scope.ts";
 import { finalCheckout, finalFlags } from "./verdict-range.ts";
-import { runVerdict, type LoadedAttempt } from "./verdict.ts";
+import { requireInputBinding, runVerdict, type LoadedAttempt } from "./verdict.ts";
 
 const observation = [
   "--worker-run",
@@ -111,6 +111,7 @@ function selectionRefusal(
     if (stdin) {
       // Python refuses all of the above, and other context flags, before it waits for the input.
       if (contextMismatch(args, found.row) !== undefined) deferNow("receipt context needs Python");
+      requireInputBinding(found, ref, flagValue(args, "--worker-run"));
       try {
         file = observe(found.assets);
       } catch (error) {

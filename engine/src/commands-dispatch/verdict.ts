@@ -110,6 +110,8 @@ function decide(
   return { plan, accepted, invalidates };
 }
 
+export { requireInputBinding } from "./verdict-state.ts";
+
 export function runVerdict(
   first: LoadedAttempt,
   env: DispatchEnv,

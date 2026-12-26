@@ -54,6 +54,9 @@ type StdinCase = {
   extra?: string[];
   observed?: string[];
   selection?: string;
+  ref?: string;
+  /** The receipt is already bound to a turn of this other item. */
+  boundTo?: string;
   pool?: { id: string; kind: string; model: string };
   /** The engine leaves the call to Python, which must be given every byte. */
   defers?: boolean;
@@ -78,6 +81,11 @@ function build(spec: StdinCase, base: string): Sandbox {
     {
       name: spec.name,
       ledger: lines(
+        ...(spec.boundTo === undefined
+          ? []
+          : [
+              { event: "select", run_id: "sel-1", worker_run: "run-0", ref: spec.boundTo, ts: NOW },
+            ]),
         receipt({
           rung,
           candidates: [rung],
@@ -108,7 +116,13 @@ function call(
   command: string[],
   more: Record<string, string>,
 ) {
-  const args = ["dispatch-check", "--ref", ref, "--selection", spec.selection ?? "sel-1"];
+  const args = [
+    "dispatch-check",
+    "--ref",
+    spec.ref ?? ref,
+    "--selection",
+    spec.selection ?? "sel-1",
+  ];
   args.push("--now", NOW, "--harness", "t3", ...(spec.observed ?? ["--observed", "-"]));
   args.push(...(spec.extra ?? []));
   const feed = feeds[spec.feed ?? "pipe"];
@@ -152,6 +166,27 @@ const cases: StdinCase[] = [
   { name: "slow pipe", input: seen(), feed: "slow" },
   { name: "regular file", input: seen(), feed: "file" },
   { name: "unknown receipt with an open writer", input: "", feed: "open", selection: "sel-9" },
+  {
+    name: "another ref with an open writer",
+    input: "",
+    feed: "open",
+    ref: "item-2",
+    defers: true,
+  },
+  {
+    name: "invalid worker run with an open writer",
+    input: "",
+    feed: "open",
+    extra: ["--worker-run", "bad run"],
+    defers: true,
+  },
+  {
+    name: "bound elsewhere with an open writer",
+    input: "",
+    feed: "open",
+    boundTo: "item-2",
+    defers: true,
+  },
 
   { name: "another model", input: seen({ model: "claude-sonnet-5-5" }), defers: true },
   { name: "another model, slowly", input: seen({ model: "x" }), feed: "slow", defers: true },
@@ -197,7 +232,7 @@ for (const spec of cases)
       const input = join(base, "input");
       const kept = join(base, "kept");
       writeFileSync(input, spec.input);
-      const unread = ["null", "closed", "tty"].includes(spec.feed ?? "pipe");
+      const unread = ["null", "closed", "tty", "open"].includes(spec.feed ?? "pipe");
       const actual = call(engine, spec, input, [process.execPath, cli], {
         AO_ENGINE: "ts",
         KEPT: kept,
