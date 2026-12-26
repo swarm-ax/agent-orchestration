@@ -50,7 +50,7 @@ const served: Case[] = [
   ...[written(long(50)), `o/r#${long(70)}`, `r#${long(70)}`].map((source) =>
     row(
       `64-character spelling of ${source.slice(0, 16)}`,
-      cleanRef(source)!.slice(0, 64),
+      String(cleanRef(source)).slice(0, 64),
       long(source.length - source.indexOf("#") - 4),
     ),
   ),
