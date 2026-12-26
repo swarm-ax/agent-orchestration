@@ -252,3 +252,49 @@ for (const full of [false, true])
     });
     parity(rows, 0, base, full ? "equivalent patch" : "… 2 more (rerun with --full)");
   });
+
+for (const merge of [false, true])
+  void test("R1 indirect recovery after text-only delta, merge=" + String(merge), (t) => {
+    const { first, git, commit, base, head, run } = setup(
+      t,
+      '- Review-options: {"text_only_paths":["README.md"],"chain_automatic_merges":false}\n',
+    );
+    git("checkout", "-q", "--detach", base);
+    const upstream = commit("upstream");
+    if (merge) {
+      git("checkout", "-q", "feat");
+      git("merge", "--no-ff", "-qm", "merge", upstream);
+    } else git("cherry-pick", head);
+    const middle = cleanRow(ref, upstream, git("rev-parse", "HEAD"), "two");
+    commit("README.md");
+    const { actual, py } = run([{ ...first, ...findings }, middle], upstream);
+    assert.equal(py.exitCode, 3, py.stdout);
+    assert.ok(!py.stdout.includes("--resolves one"), py.stdout);
+    assert.deepEqual(actual, { status: "defer", reason: "indirect review recovery" });
+  });
+
+void test("R1 clean follow-ups on a contained range are not inherited", (t) => {
+  const { first, base, commit, parity } = setup(
+    t,
+    '- Review-options: {"block_followups_before_cap":true}\n',
+  );
+  parity(
+    [cleanRow(ref, base, commit("tip"), "wide"), { ...first, finding_classes: { "follow-up": 1 } }],
+    0,
+  );
+});
+
+void test("R1 unterminated front matter retains the last key on newline change", (t) => {
+  const { repo, git, base, parity } = setup(
+    t,
+    '- Review-options: {"text_only_paths":["README.md"]}\n',
+  );
+  const edit = (suffix: string) => {
+    writeFileSync(repo + "/README.md", "---\ntitle: test" + suffix);
+    git("commit", "-qam", "metadata");
+    return git("rev-parse", "HEAD");
+  };
+  const row = cleanRow(ref, base, edit(""), "one");
+  edit("\n");
+  parity([row], 3, base, "front matter: title");
+});
