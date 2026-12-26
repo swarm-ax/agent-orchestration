@@ -19,7 +19,13 @@ import test from "node:test";
 import { pythonRegex } from "../parity/regex.ts";
 import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
 import { runSelect, type RoutingEnv } from "./entry.ts";
-import { otherAnswers, otherDefers } from "./reviewer-other-cases.test.ts";
+import {
+  type Case,
+  ownerAnswers,
+  ownerDefers,
+  otherAnswers,
+  otherDefers,
+} from "./reviewer-other-cases.test.ts";
 
 const orch = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
 
@@ -61,35 +67,6 @@ const RECEIPT = [
 ];
 
 type Row = Record<string, unknown>;
-type Case = {
-  remotePath?: string;
-  oracle?: "hold" | "advisory";
-  name: string;
-  args?: readonly string[];
-  rows?: readonly Row[];
-  assets?: string;
-  plan?: string;
-  /** A flag of `REVIEW` to leave out, with its value. */
-  without?: string;
-  /** More of the checkout's `AGENTS.md`. */
-  policy?: string;
-  /** A line of the ledger as written, after `rows`, or of an archive beside it. */
-  damaged?: { line: string; archive?: boolean };
-  /** A checkout at `../other`, and the checkout's own `AGENTS.md` unreadable. */
-  locked?: boolean;
-  /** A checkout at `../other` whose `AGENTS.md` cannot be read. */
-  broken?: "mode" | "directory" | "dangling";
-  /** A remote `HEAD` the checkout has moved past; `$TIP` in a row or line is its commit, `$HEAD`
-   * the checkout's and `$SIDE` one outside its history. */
-  moved?: boolean;
-  /** A second remote whose `HEAD` names the checkout's commit. */
-  forked?: boolean;
-  /** More of the call's environment, for both sides. */
-  env?: Record<string, string>;
-  /** Files under the home, beside the assets. */
-  home?: Record<string, string | Uint8Array>;
-};
-
 const round = (at: number, ref: string, repo = "orchard"): Row => ({
   event: "review-round",
   ts: `2026-03-01T1${at}:00:00+00:00`,
@@ -301,7 +278,34 @@ const planned = (head: string, base: string): Row => {
   return { ...row, base, head };
 };
 
+const PREFIXES = "preferences:\n  board:\n    state_prefixes:\n      needs-owner: [decide]\n";
 export const answered: readonly Case[] = [
+  ...ownerAnswers,
+  { name: "a question for the owner", plan: planOf("yes: ship it?", "pending") },
+  { name: "a row waiting on the owner", plan: planOf("no", "needs owner") },
+  {
+    name: "a configured needs-owner state",
+    assets: ASSETS + PREFIXES,
+    plan: planOf("no", "decide"),
+  },
+  {
+    name: "a plan the port cannot read",
+    plan: planOf("no", "pending") + "  \u2028\n",
+  },
+  {
+    name: "a label the plan spells",
+    args: [...ROLE, "--ref", "Cut-A"],
+    plan: planOf("yes: ship it?", "pending").replace("#7", "cut-a"),
+  },
+  {
+    name: "an owner question over a range",
+    plan: planOf("yes: ship it?", "pending").replace("#7", "#1-#2 and #5-#9"),
+  },
+  {
+    name: "an owner question over a range with a repository",
+    plan: planOf("yes: ship it?", "pending").replace("#7", "acme/orchard#5 - 9"),
+  },
+
   ...otherAnswers(proven),
   ...[
     ["near its reset", 30, `"${stamp(24)}"`],
@@ -431,37 +435,11 @@ for (const spec of answered)
     );
   });
 
-const PREFIXES = "preferences:\n  board:\n    state_prefixes:\n      needs-owner: [decide]\n";
-const owner = "an owner decision may be open for this ref";
 const python = "--ref needs Python";
 
 const deferred: ReadonlyArray<Case & { reason: string }> = [
   ...otherDefers(proven),
-  { name: "a question for the owner", plan: planOf("yes: ship it?", "pending"), reason: owner },
-  { name: "a row waiting on the owner", plan: planOf("no", "needs owner"), reason: owner },
-  {
-    name: "a configured needs-owner state",
-    assets: ASSETS + PREFIXES,
-    plan: planOf("no", "decide"),
-    reason: owner,
-  },
-  {
-    name: "a plan the port cannot read",
-    plan: planOf("no", "pending") + "  \u2028\n",
-    reason: "a plan that names this ref needs Python",
-  },
-  {
-    name: "an issue link the plan spells by number",
-    args: [...ROLE, "--ref", "https://github.com/acme/orchard/issues/7"],
-    plan: planOf("yes: ship it?", "pending"),
-    reason: owner,
-  },
-  {
-    name: "a label the plan spells",
-    args: [...ROLE, "--ref", "Cut-A"],
-    plan: planOf("yes: ship it?", "pending").replace("#7", "cut-a"),
-    reason: owner,
-  },
+  ...ownerDefers,
   { name: "a phase", args: [...ROLE, "--ref", "#7", "--phase", "plan"], reason: python },
   { name: "a current pick", args: [...ROLE, "--ref", "#7", "--current", "x:y"], reason: python },
   { name: "coordination", args: [...ROLE, "--ref", "#7", "--coordination", "1"], reason: python },
@@ -496,7 +474,7 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
     name: "an owner question before the ledger is read",
     plan: planOf("yes: ship it?", "pending"),
     damaged: { line: '{"event":"usage", broken' },
-    reason: owner,
+    reason: "ledger row needs Python",
   },
   {
     name: "a claim-rules ref before the ledger is read",
@@ -518,16 +496,6 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
     name: "an expired approval",
     assets: granting("{target: claude-fable-5-2, until: 2026-01-01T00:00:00+00:00}"),
     reason: "a pending grant",
-  },
-  {
-    name: "an owner question over a range",
-    plan: planOf("yes: ship it?", "pending").replace("#7", "#1-#2 and #5-#9"),
-    reason: owner,
-  },
-  {
-    name: "an owner question over a range with a repository",
-    plan: planOf("yes: ship it?", "pending").replace("#7", "acme/orchard#5 - 9"),
-    reason: owner,
   },
   {
     name: "board options of the repository",
@@ -572,6 +540,14 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
 for (const spec of deferred)
   await test(`select defers ${spec.name}`, () => {
     const { python: oracle, result, before, after, marked } = both(spec);
+    if (spec.expected !== undefined) {
+      assert.equal(oracle.code, 0);
+      const output = oracle.stdout;
+      if (spec.expected === "silent")
+        assert.ok(!output.includes("owner answer:") && !output.includes("note: earlier decision"));
+      else assert.ok(output.includes(spec.expected), output);
+      if (spec.expected === "owner answer:") assert.equal(oracle.ledger, before);
+    }
     if (spec.oracle === "hold") {
       assert.equal(oracle.code, 3);
       assert.equal(oracle.ledger === before, true);

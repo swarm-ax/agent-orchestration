@@ -1,5 +1,36 @@
 // Shared inputs for the whole-command differential. Each case starts with a fresh ledger.
+export { ownerAnswers, ownerDefers } from "./owner-answer-cases.test.ts";
 type Row = Record<string, unknown>;
+export type Case = {
+  remotePath?: string;
+  expected?: string;
+  oracle?: "hold" | "advisory";
+  name: string;
+  args?: readonly string[];
+  rows?: readonly Row[];
+  assets?: string;
+  plan?: string;
+  /** A flag of `REVIEW` to leave out, with its value. */
+  without?: string;
+  /** More of the checkout's `AGENTS.md`. */
+  policy?: string;
+  /** A line of the ledger as written, after `rows`, or of an archive beside it. */
+  damaged?: { line: string; archive?: boolean };
+  /** A checkout at `../other`, and the checkout's own `AGENTS.md` unreadable. */
+  locked?: boolean;
+  /** A checkout at `../other` whose `AGENTS.md` cannot be read. */
+  broken?: "mode" | "directory" | "dangling";
+  /** A remote `HEAD` the checkout has moved past; `$TIP` in a row or line is its commit, `$HEAD`
+   * the checkout's and `$SIDE` one outside its history. */
+  moved?: boolean;
+  /** A second remote whose `HEAD` names the checkout's commit. */
+  forked?: boolean;
+  /** More of the call's environment, for both sides. */
+  env?: Record<string, string>;
+  /** Files under the home, beside the assets. */
+  home?: Record<string, string | Uint8Array>;
+};
+
 type HistoryCase = { name: string; args?: string[]; rows: Row[] };
 const pull = "github.com/acme/orchard#7";
 const args = ["--role", "reviewer", "--ref", pull];

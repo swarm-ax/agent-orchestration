@@ -142,12 +142,12 @@ const blocked = (state: string, owner: string, folded: StatePrefixes): boolean =
   OWNER.exec(owner)?.[2] !== undefined;
 
 /** Whether Current state carries an `orch:closed` marker. */
-export const isClosed = (plan: Plan): boolean =>
+export const isClosed = (plan: Pick<Plan, "plain" | "span">): boolean =>
   plan.span !== undefined &&
   plan.plain.slice(plan.span[0] + 1, plan.span[1]).some((line) => CLOSED.test(line));
 
 /** `_items_layout`: the first table under Current state with a "Needs owner" column. */
-export function itemsLayout(plan: Plan): Layout | undefined {
+export function itemsLayout(plan: Pick<Plan, "plain" | "span">): Layout | undefined {
   const [from, to] = plan.span ?? [0, 0];
   for (let at = from; at < to; at++) {
     const head = starts(plan.plain[at]) ? cells(plan.plain[at] ?? "") : [];

@@ -200,9 +200,9 @@ const PLAN_OWNER = `# P
 
 ## Current state
 
-| ID | Item | PR/issue | State | Needs owner | Note | After | Updated |
+| ID | Item | PR/issue | State | Needs owner | Note | After | Decisions |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| A | work | cut-a | pending | yes: ship it? | | | |
+| A | work | cut-a | pending | yes: ship it? | | | [{"at":"2026-01-01","question":"ship it?","text":"yes"}] |
 `;
 
 void test("select cold and warm cache match Python and reuse persisted 0600 entry", () => {

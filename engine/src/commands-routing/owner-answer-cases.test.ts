@@ -1,0 +1,233 @@
+// Inputs for the whole-command differential in reviewer-select.process.test.ts.
+import type { Case } from "./reviewer-other-cases.test.ts";
+
+const at = "2026-01-01T12:00:00Z";
+const answer = { at, question: "Ship?", text: "yes", source: "another-thread" };
+const history = JSON.stringify([answer]);
+const closed = "<!-- orch:closed 2026-01-02 -->";
+const head = `Owner thread: elsewhere
+Repo: acme/orchard
+## Current state
+| ID | State | Ref | Needs owner | Threads | Decisions | Asked at | Rejected decisions |
+`;
+const row = (ref = "cut", decisions = history, owner = "yes: Ship?", state = "done") =>
+  `| A | ${state} | ${ref} | ${owner} | unrelated | ${decisions} | ${at} | [] |\n`;
+const args = ["--role", "reviewer", "--ref", "cut"];
+const numbered = [...args.slice(0, -1), "https://github.com/acme/orchard/issues/7"];
+const custom =
+  "version: 1\nproviders:\n  - id: claude\n    status: ok\n  - id: codex\n    status: ok\npreferences:\n  board:\n    state_prefixes:\n      needs-owner: [decide]\n";
+const peer = head + row("cut", "", "yes: Ship?");
+const record = head + row();
+const other = (text: string): Record<string, string | Uint8Array> => ({ "plans/q.md": text });
+const marked = (marker: string) => head.replace("## Current state", "## Current state\n" + marker);
+const old = marked(closed) + row("cut", history, "no");
+
+const labels: Case[] = [
+  {
+    name: "the default state replaced by a configured prefix",
+    assets: custom,
+    plan: head + row("cut", history, "no", "needs owner"),
+  },
+  { name: "a dropped item without a request", plan: head + row("cut", history, "no", "dropped") },
+  { name: "a request on an empty ref", plan: head + row("") },
+  {
+    name: "a second Items table ignored by Python",
+    plan: peer + "\n" + record.slice(record.indexOf("| ID")),
+  },
+
+  { name: "a pending question without history", plan: peer },
+  { name: "a question with empty history", plan: head + row("cut", "[]") },
+  { name: "a different case in a local key", plan: head + row("Cut") },
+  {
+    name: "a match only in Threads",
+    plan: record.replace("| cut |", "| other |").replace("unrelated", "cut"),
+  },
+  { name: "a malformed request", plan: head + row("cut", history, "yes:") },
+  { name: "a longer state word", plan: head + row("cut", history, "no", "needs owner2") },
+  { name: "a narrow row", plan: record.replace(" | [] |", " |") },
+  { name: "an extra cell", plan: record.replace(" | [] |", " | [] | extra |") },
+  { name: "an ID duplicated by a narrow row", plan: record + "| A |\n" },
+  { name: "a fenced question", plan: "~~~\n" + record + "~~~\n" },
+  {
+    name: "a question after Current state",
+    plan: record.replace("## Current state", "## Current state\n## Next"),
+  },
+  {
+    name: "a log and a snapshot without a matching plan",
+    plan: peer,
+    home: { "plans/q.log.md": old, "plans/q.threads.json": record },
+  },
+  { name: "a closed question", plan: old.replace("| no |", "| yes: Ship? |") },
+  { name: "two open candidates", plan: record, home: other(peer) },
+  {
+    name: "a question with unrelated history",
+    plan: peer,
+    home: other(old.replace("| cut |", "| other |")),
+  },
+];
+
+export const ownerAnswers: Case[] = [
+  ...labels.map((spec): Case => ({ ...spec, args })),
+  {
+    name: "a bare number without a default repository",
+    plan: head + row("#7"),
+    args: [...args.slice(0, -1), "#7"],
+  },
+];
+const misses: Deferred[] = [
+  { name: "a different repository", plan: head + row("other/orchard#7") },
+  {
+    name: "a Markdown label hidden by its target",
+    plan: head + row("[#7](https://github.com/acme/orchard/pull/8)"),
+  },
+  { name: "a range over the batch limit", plan: head + row("#1-101") },
+  { name: "a reversed range", plan: head + row("#8-7") },
+  { name: "an overlong number", plan: head + row("#00000000007") },
+].map((spec): Deferred => ({
+  ...spec,
+  args: numbered,
+  expected: "silent",
+  reason: "ref form needs the claim rules",
+}));
+const hold = "owner answer:";
+const note = "note: earlier decision";
+const silent = "silent";
+const local: Case[] = [
+  {
+    name: "a configured state with history",
+    assets: custom,
+    plan: head + row("cut", history, "no", "Decide: now"),
+    expected: note,
+  },
+  {
+    name: "no thread owner and unrelated thread metadata",
+    plan: record.replace("Owner thread: elsewhere", ""),
+    home: { "plans/p.threads.json": "not JSON" },
+    expected: hold,
+  },
+  {
+    name: "an escaped pipe in a question",
+    plan: record.replaceAll("Ship?", "Ship\\|wait?"),
+    expected: hold,
+  },
+
+  { name: "a fresh answer at the request time", plan: record, expected: hold },
+  { name: "a closed plan with the answer", plan: peer, home: other(old), expected: hold },
+  {
+    name: "a different ID",
+    plan: peer,
+    home: other(old.replace("| A |", "| B |")),
+    expected: note,
+  },
+  {
+    name: "a different question",
+    plan: record.replace("yes: Ship?", "yes: ship?"),
+    expected: note,
+  },
+  { name: "a later request", plan: record.replace("| " + at, "| 2026-01-02"), expected: note },
+  { name: "a malformed request time", plan: record.replace("| " + at, "| bad"), expected: hold },
+  { name: "a malformed decision", plan: head + row("cut", "[bad"), expected: silent },
+  { name: "a malformed rejection", plan: record.replace("[]", "{}"), expected: silent },
+  {
+    name: "an invalid entry invalidates the entire list",
+    plan: head + row("cut", JSON.stringify([answer, { ...answer, source: 1 }])),
+    expected: silent,
+  },
+  {
+    name: "a matching latest tie",
+    plan: head + row("cut", JSON.stringify([answer, answer])),
+    expected: hold,
+  },
+  {
+    name: "a rejected answer",
+    plan: record.replace(
+      "[]",
+      '["c5e40b8055888a7b2915b585e920b9045f9e3e834f92e779f63141159c404ca1"]',
+    ),
+    expected: silent,
+  },
+  { name: "an unrelated rejection", plan: record.replace("[]", '["other"]'), expected: hold },
+  { name: "a bad timestamp", plan: record.replace(at, "bad"), expected: silent },
+  {
+    name: "conflicting latest answers",
+    plan: head + row("cut", JSON.stringify([answer, { ...answer, text: "no" }])),
+    expected: silent,
+  },
+  {
+    name: "a state alone with history",
+    plan: head + row("cut", history, "no", "needs owner: now"),
+    expected: note,
+  },
+  {
+    name: "an invalid owner with needs-owner state",
+    plan: head + row("cut", history, "yes", "owner decision"),
+    expected: note,
+  },
+  { name: "an almost closed plan", plan: marked(closed + " ") + row(), expected: hold },
+];
+const matches: Case[] = [
+  ...local.map((spec): Case => ({ ...spec, args })),
+  ...[
+    "#1-100",
+    "ACME/orchard#0007",
+    "[#8](https://github.com/acme/orchard/issues/7)",
+    "#5 – #9",
+  ].map((ref): Case => ({
+    name: "a recorded answer on " + ref,
+    args: numbered,
+    plan: head + row(ref),
+    expected: hold,
+  })),
+  {
+    name: "an answer via another key of the question",
+    args: numbered,
+    plan: head + row("#7, #9", ""),
+    home: other(old.replace("| cut |", "| #9 |")),
+    expected: hold,
+  },
+];
+
+type Deferred = Case & { reason: string };
+export const ownerDefers: Deferred[] = [
+  ...matches.map((spec): Deferred => ({
+    ...spec,
+    reason: "an owner decision may be open for this ref",
+  })),
+  ...misses,
+  {
+    name: "a nondecimal number after the needs-owner prefix",
+    args,
+    plan: head + row("cut", history, "no", "needs owner\u00b2"),
+    expected: silent,
+    reason: "a plan that names this ref needs Python",
+  },
+  {
+    name: "a newer astral letter after the needs-owner prefix",
+    args,
+    plan: head + row("cut", history, "no", "needs owner\u{33479}"),
+    expected: note,
+    reason: "a plan that names this ref needs Python",
+  },
+  {
+    name: "a newer astral letter before a forge reference",
+    args: numbered,
+    plan: head + row("\u{33479}#7"),
+    expected: hold,
+    reason: "a plan that names this ref needs Python",
+  },
+  {
+    name: "a legacy ID with history",
+    args,
+    plan: record.replace("| ID |", "| Item |"),
+    expected: hold,
+    reason: "a plan that names this ref needs Python",
+  },
+  {
+    name: "a custom range limit",
+    args: numbered,
+    assets: custom.replace("state_prefixes:\n      needs-owner: [decide]", "forge_batch_size: 2"),
+    plan: head + row("#6-8"),
+    expected: silent,
+    reason: "a plan that names this ref needs Python",
+  },
+];

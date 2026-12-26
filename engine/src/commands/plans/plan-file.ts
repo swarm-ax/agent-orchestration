@@ -132,16 +132,16 @@ function readBounded(path: string): Buffer {
   }
 }
 
-function planOf(path: string, base: Plan["base"], text: string): Plan {
+function planOf(text: string): Pick<Plan, "lines" | "plain" | "span"> {
   const lines = splitLines(text);
   const plain = unfenced(lines.map(withoutEnd));
-  return { path, base, lines, plain, span: stateSpan(plain) };
+  return { lines, plain, span: stateSpan(plain) };
 }
 
 /** A plan as the oracle reads it: strict UTF-8 inside the host layer's opaque set. */
 export function viewPlan(path: string): Plan {
   const base = readStable(path, readBounded);
-  return planOf(path, base, opaqueText(base.bytes, "plan"));
+  return { path, base, ...planOf(opaqueText(base.bytes, "plan")) };
 }
 
 // Characters outside the admitted text that change no row search: emoji, math and other symbols
@@ -163,7 +163,14 @@ export function scanPlan(path: string): Plan {
   const base = readStable(path, readBounded);
   const text = utf8.decode(base.bytes);
   opaqueText(Buffer.from(text.replace(SYMBOL, "~").replace(WORD, "_"), "utf8"), "plan");
-  return planOf(path, base, text);
+  return { path, base, ...planOf(text) };
+}
+
+/** Owner decisions depend on word boundaries in states and refs. Node can classify
+ * letters and numbers as words before the Python host knows those code points. */
+export function scanPlanText(text: string): Pick<Plan, "lines" | "plain" | "span"> {
+  opaqueText(Buffer.from(text.replace(SYMBOL, "~"), "utf8"), "plan");
+  return planOf(text);
 }
 
 /** The oracle's `_atomic_text(expected=...)`: staged beside the plan, same mode, replaced only if unchanged. */

@@ -281,6 +281,20 @@ export class ReadJournal {
     }
     this.#checks.push(check);
   }
+  /** Early exits can depend on one directory before the ledger is admissible.
+   * Recheck its listing and captured files without closing the write journal. */
+  directoryUnchanged(abs: string): boolean {
+    const snap = this.#dirs.get(abs);
+    if (snap === undefined) return false;
+    try {
+      for (const [path, file] of this.#files)
+        if (path.startsWith(abs + "/") && !verifyFile(path, file, this.#maxFile)) return false;
+      const current = probeDir(abs);
+      return current.kind === snap.kind && current.sig === snap.sig;
+    } catch {
+      return false;
+    }
+  }
   verify(options?: JournalVerifyOptions): boolean {
     this.#closed = true;
     if (this.#poisoned) return false;
