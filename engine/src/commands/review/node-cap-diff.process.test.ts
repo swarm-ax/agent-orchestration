@@ -384,10 +384,16 @@ function runShard(d: ShardData): ShardResult {
 
 if (!isMainThread) {
   parentPort?.postMessage(runShard(workerData as ShardData));
-} else {
+}
+
+export function partitionShardIds(partition: number): number[] {
+  return [partition * 2, partition * 2 + 1];
+}
+
+export function registerPartition(partition: number): void {
   const TEMP = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-p5-diff-")));
   after(() => rmSync(TEMP, { recursive: true, force: true, maxRetries: 3 }));
-  void test("P5 differential e2e against Python orch.py review-round: >=3000 ops, <5% deferred, 0 divergences", async () => {
+  void test(`P5 differential partition ${partition}: 800 ops, <5% deferred, 0 divergences`, async () => {
     const [cwd, catalog] = [join(TEMP, "repo"), join(TEMP, "catalog.yaml")];
     mkdirSync(cwd, { recursive: true });
     writeFileSync(catalog, TEST_CATALOG);
@@ -410,11 +416,11 @@ if (!isMainThread) {
     git("add", ".");
     git("commit", "-m", "c2");
     const repo = { cwd, base, head, head2: git("rev-parse", "HEAD") };
-    const [shards, perShard] = [8, 400];
+    const shardIds = partitionShardIds(partition);
+    const perShard = 400;
     const results = await Promise.all(
-      Array.from(
-        { length: shards },
-        (_, shard) =>
+      shardIds.map(
+        (shard) =>
           new Promise<ShardResult>((resolve, reject) => {
             const w = new Worker(new URL(import.meta.url), {
               workerData: { shard, count: perShard, temp: TEMP, catalog, repo } satisfies ShardData,
@@ -437,7 +443,7 @@ if (!isMainThread) {
     console.log(
       `P5 differential: totalOps=${totalOps} validTotal=${validTotal} validDeferred=${validDeferred} (${(deferRate * 100).toFixed(2)}%) deferredFlags=${deferredFlags} divergences=${divergences.length}`,
     );
-    assert.ok(totalOps >= 3000, `expected >=3000 ops, got ${totalOps}`);
+    assert.equal(totalOps, 800, `expected 800 ops, got ${totalOps}`);
     assert.equal(
       divergences.length,
       0,
@@ -449,3 +455,5 @@ if (!isMainThread) {
     );
   });
 }
+
+if (isMainThread && import.meta.main) registerPartition(0);

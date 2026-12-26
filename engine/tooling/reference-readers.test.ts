@@ -69,5 +69,10 @@ void test("the checkout's known readers of references and SKILL.md are selected"
 
 void test("run-tests.ts offers the references group that CI runs", () => {
   const runner = readFileSync(new URL("run-tests.ts", import.meta.url), "utf8");
-  assert.match(runner, /\["references", referenceReaders\(files\), /u);
+  assert.match(
+    runner,
+    /referenceReaders\(files\.filter\(\(file\) => !EXCLUSIVE_TESTS\.has\(file\)\)\)/u,
+  );
+  assert.match(runner, /\["references-exclusive", referenceReaders\(exclusiveTests\), 1\]/u);
+  assert.match(runner, /group === "references" && label === "references-exclusive"/u);
 });

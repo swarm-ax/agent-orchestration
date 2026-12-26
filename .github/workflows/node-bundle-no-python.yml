@@ -3,6 +3,7 @@ name: Node bundle no-Python smoke
 
 on:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
     paths:
       - skills/agent-orchestration/scripts/engine.mjs
       - skills/agent-orchestration/scripts/engine-node.txt
@@ -23,6 +24,7 @@ permissions:
 
 jobs:
   no-python-smoke:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # node:26.15.0-slim ships no Python (and no git). -xdev in self-check does not scan
