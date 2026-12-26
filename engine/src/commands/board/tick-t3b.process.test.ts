@@ -172,6 +172,11 @@ const cases: Case[] = [
     ledger: [...frictions, ...caps, ...escalations],
     assets: strict,
   }),
+  batch("t3b a float threshold is Python's", family(rows), {
+    ledger: caps,
+    assets: "preferences:\n  supervision:\n    child_health:\n      cap_closures: 1.0\n",
+    defers: true,
+  }),
   batch("t3b asset window admits older rows", family(rows), { ledger: frictions, assets: long }),
   batch("t3b policy overrides the asset thresholds", family(rows), {
     ledger: [...caps, ...escalations],

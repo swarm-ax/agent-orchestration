@@ -6,6 +6,7 @@ import { deferNow } from "../selection/types.ts";
 import { seconds, type Plan, type StatePrefixes } from "./board-plans.ts";
 import { readLedger, type Evidence } from "./child-ledger.ts";
 import { planRefs, type Child } from "./child-plans.ts";
+import { writtenAsFloat } from "./extras-worktree.ts";
 
 const ACTION =
   "read the child thread and plan; reprioritise it before the owner asks (pull a tooling fix ahead, split a PR, or stop and redesign)";
@@ -56,6 +57,7 @@ export function summarize(
   const raw = assets?.raw;
   if (raw !== undefined) {
     checkStorage(raw);
+    if (writtenAsFloat(Object.keys(config).join("|"), evidence.assetsFile)) deferNow("float");
     if (preference(raw, "ledger.layout") === "split") deferNow("split ledger needs Python");
   }
   const now = micros(evidence.now) ?? deferNow("time needs Python");

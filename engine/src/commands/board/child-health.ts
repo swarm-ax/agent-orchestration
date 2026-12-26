@@ -1,5 +1,4 @@
-// `child_health_settings` and `discover_children` of orch_child_health.py, and the entry `board --mine`
-// and `tick --mine` share; it runs before any lock or write.
+// orch_child_health.py's settings and discovery for `board --mine` and `tick --mine`, before any write.
 import { preference } from "../../core/assets.ts";
 import type { Policy } from "../../core/policy.ts";
 import { openPolicy } from "../../host/policy.ts";
@@ -55,7 +54,6 @@ function projectChildHealth(policy: Policy | undefined): unknown {
   return value !== undefined && validChildHealth(value) ? value : undefined;
 }
 
-/** `child_health_settings(assets, policy)`: `null` when disabled (`"off"`), else validated config. */
 function childHealthSettings(assets?: AssetsView, policy?: Policy): ChildHealthConfig | null {
   let value: unknown =
     assets === undefined ? undefined : preference(assets.raw, "supervision.child_health");
@@ -72,7 +70,6 @@ function childHealthSettings(assets?: AssetsView, policy?: Policy): ChildHealthC
   return Object.fromEntries(picked) as ChildHealthConfig;
 }
 
-/** `discover_children(planRecords, coordinator, folded)`: child plans owned by another thread. */
 function discoverChildren(
   planRecords: readonly Plan[],
   coordinator: string | undefined,
