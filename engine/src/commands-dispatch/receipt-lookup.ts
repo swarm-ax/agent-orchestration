@@ -240,18 +240,22 @@ export function prepareReceiptInput(
   return { assetsPath, home, ledger, now };
 }
 
-export function readReceipt(
-  input: Selection,
-  env: DispatchEnv,
-  prepared = prepareReceiptInput(input, env),
-): string | Accepted {
-  const { assetsPath, home, ledger, now } = prepared;
+export function receiptAssets(env: DispatchEnv, assetsPath: string): YamlMap {
   requireQuietPolicy(env.repoRoot);
   const assets = readAssets(assetsPath);
   requirePlainAssets(assets);
   if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
   if ((preference(assets, "dispatch.verify") ?? "check") !== "check")
     deferNow("dispatch verification is not check");
+  return assets;
+}
+
+export function readReceipt(
+  input: Selection,
+  prepared: ReturnType<typeof prepareReceiptInput>,
+  assets: YamlMap,
+): string | Accepted {
+  const { assetsPath, home, ledger, now } = prepared;
   requireNoPause(`${home}/plans`, input.ref);
   const entries = receiptEntries(ledger, input.selection);
   if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return badRef;

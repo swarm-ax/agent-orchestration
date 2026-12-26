@@ -12,16 +12,15 @@ import {
 import { finalSlot, shadowOf } from "./verdict-final.ts";
 import { budgetOptions, requireNoHold } from "./verdict-holds.ts";
 import type { Plan } from "./verdict-rows.ts";
-import { observationAdvisory, verified } from "./verdict-settings.ts";
+import { type FileObservation, observationAdvisory, verified } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
 import { checkRetro, requireWorker } from "./verdict-state.ts";
 import { record } from "./verdict-write.ts";
 
 type Args = ReturnType<typeof readArgs>;
 
-function decide(args: Args, accepted: Accepted, env: DispatchEnv): Plan {
+function decide(args: Args, accepted: Accepted, env: DispatchEnv, file?: FileObservation): Plan {
   const vars = env.env ?? deferNow("no environment");
-  if (args.flags.has("--observed") || args.flags.has("--resumed")) deferNow("observed or resumed");
   const checked = requireWorker(args, accepted, env);
   const { assets, assetsPath, row, ledger } = accepted;
   if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
@@ -32,7 +31,7 @@ function decide(args: Args, accepted: Accepted, env: DispatchEnv): Plan {
     tier: flagValue(args, "--service-tier"),
     executed: flagValue(args, "--executed-model"),
   };
-  const settings = verified(row, observed, assets, assetsPath);
+  const settings = verified(row, observed, assets, assetsPath, file?.catalog);
   const budget = budgetOptions(assets, env);
   const slot = finalSlot(args, checked.run, assets, env);
   if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
@@ -46,8 +45,10 @@ function decide(args: Args, accepted: Accepted, env: DispatchEnv): Plan {
     harness === "t3" && settings.missing.length > 0
       ? observationAdvisory(settings, checked.run)
       : undefined;
+  const worker = file?.worker;
   return {
     ...checked,
+    ...(worker === undefined ? {} : { worker }),
     now,
     settings,
     harness,
@@ -58,9 +59,14 @@ function decide(args: Args, accepted: Accepted, env: DispatchEnv): Plan {
   };
 }
 
-export function runVerdict(args: Args, accepted: Accepted, env: DispatchEnv): DispatchResult {
+export function runVerdict(
+  args: Args,
+  accepted: Accepted,
+  env: DispatchEnv,
+  file?: FileObservation,
+): DispatchResult {
   try {
-    return record(decide(args, accepted, env), accepted, env);
+    return record(decide(args, accepted, env, file), accepted, env);
   } catch (error) {
     return deferNow(error instanceof Error ? error.message : "the verdict needs Python");
   }

@@ -1,10 +1,9 @@
-import { lstatSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-
 import { blankPathOption } from "../commands/shared/blank-path.ts";
 import { helpText } from "../commands/shared/help.ts";
-import { isAscii, isPrintable, isProviderModelEffort, pyStrip, serviceTiers } from "./pycompat.ts";
-import { prepareReceiptInput, readReceipt } from "./receipt-lookup.ts";
+import { expectedRefusal, pristine } from "./expected-refusal.ts";
+import { exclusiveObservation, normalizeObserved } from "./observed.ts";
+import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
+import { prepareReceiptInput, readReceipt, receiptAssets } from "./receipt-lookup.ts";
 import {
   action,
   deferNow,
@@ -20,43 +19,6 @@ import { shorthandScope } from "./shorthand-scope.ts";
 import { finalCheckout, finalFlags } from "./verdict-range.ts";
 import { runVerdict } from "./verdict.ts";
 
-const missing = (path: string): boolean => {
-  try {
-    return lstatSync(path, { throwIfNoEntry: false }) === undefined;
-  } catch {
-    return false;
-  }
-};
-
-function pristine(env: DispatchEnv): boolean {
-  const beside = dirname(resolve(env.cwd, env.assetsPath));
-  return [
-    env.assetsPath,
-    join(beside, "ledger.jsonl"),
-    join(beside, "plans"),
-    join(env.repoRoot, ".agents", "orchestration.md"),
-    join(env.repoRoot, "AGENTS.md"),
-  ].every((path) => missing(resolve(env.cwd, path)));
-}
-
-const expectedProblem = "pass --expected P:M@E[,default|fast|ultrafast] or --expected @RECEIPT";
-
-function expectedRefusal(expected: string, env: DispatchEnv): string | undefined {
-  if (!isAscii(expected) || expected.includes("\0")) deferNow("non-ASCII expected");
-  if (expected.startsWith("@")) {
-    const file = expected.slice(1);
-    if (file.startsWith("~")) deferNow("home path");
-    if (file !== "" && !missing(resolve(env.cwd, file))) deferNow("receipt file exists");
-    return "pass a readable JSON select receipt with --expected @FILE";
-  }
-  const comma = expected.indexOf(",");
-  const selection = comma < 0 ? expected : expected.slice(0, comma);
-  const tier = comma < 0 || comma === expected.length - 1 ? "default" : expected.slice(comma + 1);
-  return isProviderModelEffort(selection) && serviceTiers.includes(tier)
-    ? undefined
-    : expectedProblem;
-}
-
 const observation = [
   "--worker-run",
   "--observed",
@@ -71,7 +33,7 @@ const observation = [
 const roles = ["implementer", "reviewer", "orchestrator"];
 
 function earlyArgDefers(args: ReturnType<typeof readArgs>, ref: string): void {
-  if (args.flags.has("--observed") || args.flags.has("--resumed")) deferNow("observed or resumed");
+  if (args.flags.has("--resumed")) deferNow("observed or resumed");
   if (pyStrip(ref) === "" || !isPrintable(ref)) return;
   for (const name of observation) {
     const raw = flagValue(args, name);
@@ -95,6 +57,7 @@ function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): 
   const role = flagValue(args, "--role");
   if (role !== undefined && !roles.includes(role)) deferNow("argparse choice");
   earlyArgDefers(args, ref);
+  exclusiveObservation(args);
   const input = {
     ref,
     selection,
@@ -104,8 +67,11 @@ function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): 
   const prepared = prepareReceiptInput(input, env);
   const checkout = finalCheckout(args, env);
   let found: ReturnType<typeof readReceipt>;
+  let file: ReturnType<typeof normalizeObserved>;
   try {
-    found = readReceipt(input, checkout, prepared);
+    const assets = receiptAssets(checkout, prepared.assetsPath);
+    file = normalizeObserved(args, checkout, assets, prepared.assetsPath);
+    found = readReceipt(input, prepared, assets);
   } catch (error) {
     if (isDeferral(error)) throw error;
     return deferNow("receipt state needs Python");
@@ -117,7 +83,7 @@ function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): 
     if (scoped.status === "defer") deferNow(scoped.reason);
     if (scoped.status === "refuse") return handled(1, [action(scoped.message)]);
   }
-  return runVerdict(args, found, checkout);
+  return runVerdict(args, found, checkout, file);
 }
 
 export function runDispatchCheck(argv: readonly string[], env: DispatchEnv): DispatchResult {

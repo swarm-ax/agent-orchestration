@@ -99,7 +99,44 @@ const made = (spec: Case): Case => ({ prepare: fetched, ledger: ledger(), args: 
 const held = (name: string, spec: Partial<Case> = {}): Case =>
   made({ name, defers: true, ...spec });
 
+const observed = (withRunFlag: boolean): Case => {
+  const args = final({
+    "--provider": null,
+    "--model": null,
+    "--effort": null,
+    "--service-tier": null,
+    "--harness": "t3",
+    "--worker-run": withRunFlag ? "run-1" : null,
+  });
+  return made({
+    name: `final review with observed T3 launch (${withRunFlag ? "explicit" : "inferred"} run)`,
+    args: [...args, "--repo-dir", ".", "--observed", "observed.json"],
+    prepare(repo) {
+      fetched(repo);
+      writeFileSync(
+        join(repo.work, "observed.json"),
+        JSON.stringify({
+          structuredContent: {
+            childRunId: withRunFlag ? "run-1" : "observed-run",
+            childThreadId: "observed-worker",
+            modelSelection: {
+              providerInstanceId: "claude",
+              model: "claude-opus-5-5",
+              options: [
+                { id: "effort", value: "high" },
+                { id: "fastMode", value: false },
+              ],
+            },
+          },
+        }),
+      );
+    },
+  });
+};
+
 const cases: Case[] = [
+  observed(true),
+  observed(false),
   made({ name: "a final review" }),
   made({ name: "with its repository", args: [...final(), "--repo-dir", "."] }),
   made({
