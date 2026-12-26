@@ -232,13 +232,10 @@ const cases: Case[] = [
   dfr("coordination out of range", ["--ref", "X", "--coordination", "9"]),
   dfr("glued flags", ["--ref=X", "--available=" + known]),
   dfr("empty ref beside a discovery file", ["--ref", "", "--available", "@found.txt"]),
-  dfr("a verdict needs the gate", ["--ref", "X", ...worker, "--available", known], {
-    defers: true,
-  }),
   dfr("user hold writes the ledger", ["--ref", "X", "--user-hold", "--needs", "provider:a/b"], {
     defers: true,
   }),
-  dfr("pool busy", ["--ref", "X", ...worker, "--available", known, "--pool-busy", "codex=2"], {
+  dfr("plan flag defers", ["--ref", "X", ...worker, "--available", known, "--plan", "p.md"], {
     defers: true,
   }),
   dfr("abbreviated flag", ["--re", "X"], { defers: true }),

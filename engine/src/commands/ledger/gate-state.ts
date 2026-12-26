@@ -122,6 +122,7 @@ export type Gate = {
   repo: () => string;
   now: () => { stamp: string; micros: number };
   inputs: () => PyJson;
+  inputDigest?: string;
   retryAfter: string | null;
   grants: PyObject;
   manual?: string; // `passed(manual=...)`
@@ -155,9 +156,10 @@ export function recordGate(ports: GatePorts, gate: Gate, hold: Hold | null): voi
       const previous = state.get(key) as PyObject | undefined;
       if (hold === null && previous === undefined) return;
       const now = gate.now();
-      const inputs = gate.inputs();
-      const digest = inputs === null ? null : gateDigest(inputs);
+      const inputs = gate.inputDigest === undefined ? gate.inputs() : null;
+      const digest = gate.inputDigest ?? (inputs === null ? null : gateDigest(inputs));
       if (hold !== null) {
+        const followups = sortedText((hold.followups ?? []).map(gateFollowup));
         state.set(
           key,
           new Map<string, PyJson>([
@@ -167,7 +169,7 @@ export function recordGate(ports: GatePorts, gate: Gate, hold: Hold | null): voi
             ["inputs", digest],
             ["grants", gate.grants],
             ["retry_after", gate.retryAfter],
-            ["followups", sortedText((hold.followups ?? []).map(gateFollowup))],
+            ["followups", followups.map((s): PyJson => s)],
           ]),
         );
         const before = previous === undefined ? undefined : previousInputs(previous);

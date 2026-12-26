@@ -244,7 +244,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "deferred: the gate verdict needs",
+    "expect": "deferred: catalog.local.yaml digest needs Python",
     "stage": 3
   },
   {
@@ -263,7 +263,7 @@
       "--pool-cap",
       "2"
     ],
-    "expect": "deferred: the gate verdict needs",
+    "expect": "deferred: pool caps need Python",
     "stage": 3
   },
   {

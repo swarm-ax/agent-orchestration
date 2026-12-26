@@ -170,7 +170,8 @@ export function nodeStateFiles(cwd: string = process.cwd()): StateFiles {
   };
   // posixpath.realpath (3.13+, non-strict): a resolved link is cached; an unresolved one is a loop.
   const realpath = (path: string): string => {
-    const rest: (string | { readonly link: string })[] = path.split("/").reverse();
+    const rest: (string | { readonly link: string })[] = [];
+    for (const part of path.split("/").reverse()) rest.push(part);
     let resolved = path.startsWith("/") ? "/" : base;
     const seen = new Map<string, string | null>();
     for (let name = rest.pop(); name !== undefined; name = rest.pop()) {
