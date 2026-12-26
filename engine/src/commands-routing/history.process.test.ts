@@ -1,5 +1,5 @@
 // Differential parity of `select` over a ledger: cooldowns, and the implementer's calibration.
-import { compare, plain, type Case } from "./select-sandbox.process.test.ts";
+import { assets, compare, plain, pool, type Case } from "./select-sandbox.process.test.ts";
 
 const offers = "claude:claude-opus-5-5,claude:claude-sonnet-5-5,codex:gpt-6-2-sol";
 const work = (...more: string[]): string[] => [
@@ -105,23 +105,14 @@ const ranked: Case[] = [
     "1",
   ]),
 
-  {
-    ...over(
-      "five finished items",
-      [1, 2, 3, 4, 5].map((n) => complete(n)),
-    ),
-    reason: "measured cost needs Python",
-  },
-
-  {
-    ...over("advisory over a long history", judged("gpt-6-2-sol")),
-    reason: "measured cost needs Python",
-  },
-
+  over(
+    "five finished items",
+    [1, 2, 3, 4, 5].map((n) => complete(n)),
+  ),
+  over("advisory over a long history", judged("gpt-6-2-sol")),
   {
     ...over("a quarantined capability", checks(["effort"])),
     env: { ...env, T3CODE_THREAD_ID: "t-1" },
-    reason: "a quarantined capability needs Python",
     python: "quarantined until five consecutive verified checks",
   },
 
@@ -188,4 +179,71 @@ const deferred: Case[] = [
   { ...over("a damaged row", []), home: { "ledger.jsonl": "{\n" } },
 ];
 
+const aliased = assets(pool("first", "aliases: [alt]"), pool("second"));
+const sonnet = "claude-sonnet-5-5";
+const measured = Array.from({ length: 10 }, (_, n) => {
+  const provider = n < 5 ? "alt" : "second";
+  const about = {
+    repo: "orchard",
+    ref: "cost-" + n,
+    ts: ago(1),
+    role: "implementer",
+    complexity: "standard",
+    risk: "low",
+    run_id: "cost-" + n,
+  };
+  return [
+    { ...about, event: "select", provider, model: sonnet, effort: "high" },
+    { ...about, event: "complete", outcome: n < 5 ? "rework" : "ok" },
+  ];
+}).flat();
+const mismatch = Array.from({ length: 12 }, (_, n) => ({
+  event: "dispatch-check",
+  ts: ago(n + 1),
+  harness: "t3",
+  provider: "alt",
+  result: "mismatch",
+  mismatches: ["effort"],
+}));
+const epoch = ago(96).slice(0, 10);
+const discounted = Array.from({ length: 6 }, (_, n) =>
+  (n < 3 ? item(n, "alt", "local-ep", "clean") : item(n, "second", "gpt-6-2-sol", "findings")).map(
+    (row, i) => ({ ...row, ts: ago((n < 3 ? 144 : 48) - i) }),
+  ),
+).flat();
+for (const route of ["alt", "first"]) {
+  const args = (a: string, b: string) => [
+    "--available",
+    route + ":" + a + ",second:" + b,
+    ...work().slice(2),
+  ];
+  ranked.push(
+    {
+      ...over("alias cost " + route, measured, aliased, args(sonnet, sonnet)),
+      python: "dispatch " + (route === "alt" ? "second" : "first") + "/",
+    },
+    {
+      ...over("alias quarantine " + route, mismatch, aliased, args("claude-opus-5-5", sonnet)),
+      env: { ...env, T3CODE_THREAD_ID: "t-1" },
+      python: route === "alt" ? "t3/alt effort quarantined" : "dispatch second/",
+    },
+    {
+      ...over("alias discount " + route, discounted, aliased, args("local-ep", "gpt-6-2-sol")),
+      home: {
+        ...ledger(...discounted),
+        "catalog.local.yaml": `models:\n  - id: local-ep\n    name: Local\n    family: openai\n    cost: normal\n    rating: estimated\n    prior_epoch: "${epoch}"\n    scores: {low: 45}\n`,
+      },
+      python: route === "alt" ? "snapshot discount on 3 attempt(s)" : "calibration would pick",
+    },
+  );
+}
+deferred.push({
+  name: "no git with unreadable policy",
+  args: work(),
+  assets: plain,
+  files: { ".agents/orchestration.md/child": "" },
+  env: { PATH: "" },
+  reason: "checkout root",
+  python: "repair the policy",
+});
 await compare(ranked, deferred);

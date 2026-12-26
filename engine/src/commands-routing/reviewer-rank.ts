@@ -324,7 +324,6 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
     scan,
     meet,
     previewGrants,
-    rows,
     floor,
   };
 }

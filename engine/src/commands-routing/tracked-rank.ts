@@ -43,7 +43,7 @@ function offers(call: RankCall, host: SelectHost) {
   const { catalog, resolve, now } = host;
   requireImplementerDefaults(host.assets);
   const rankedOffers = implementerOffers(call, host);
-  const { assets, shared, rows } = rankedOffers;
+  const { assets, shared } = rankedOffers;
   if (call.untracked !== true && call.available.some((pair) => shared(pair) !== pair))
     deferNow("a harness alias needs resolution");
   const evidence = {
@@ -51,7 +51,8 @@ function offers(call: RankCall, host: SelectHost) {
     catalog,
     resolve,
     now: now.ms,
-    rows,
+    // Cost, capability and calibration use the recorded dispatch spelling.
+    rows: host.rows,
     complexity: call.complexity,
     risk: call.risk,
   };

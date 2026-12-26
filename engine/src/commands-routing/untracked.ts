@@ -15,6 +15,7 @@ import { rankTracked } from "./tracked-rank.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 function untracked(env: RoutingEnv, run: (host: SelectHost) => RoutingResult): RoutingResult {
+  if (env.repoRoot === "") deferNow("checkout root");
   try {
     const host = loadSelectHost(env, "", undefined, { untracked: true });
     if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
