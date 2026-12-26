@@ -228,6 +228,7 @@ function options(args: readonly string[]): {
 }
 
 function releasedReport(stats: readonly CommandDeferHealth[]): { text: string; failed: boolean } {
+  const hasHandlerFailure = (item: CommandDeferHealth) => item.handlerFailed > 0;
   const lines = stats.map((item) => {
     const nativePct = item.total === 0 ? 100 : Math.round((item.answered / item.total) * 100);
     const otherPct = item.total === 0 ? 0 : Math.round((item.other / item.total) * 100);
@@ -236,11 +237,17 @@ function releasedReport(stats: readonly CommandDeferHealth[]): { text: string; f
         .slice(0, 3)
         .map((entry) => `${entry.reason}=${entry.count}`)
         .join(", ") || "none";
-    const status = [item.degraded ? "DEGRADED" : "", item.otherBlind ? "OTHER_BLIND" : ""]
+    const status = [
+      hasHandlerFailure(item) ? "HANDLER_FAILED" : "",
+      item.degraded ? "DEGRADED" : "",
+      item.otherBlind ? "OTHER_BLIND" : "",
+    ]
       .filter(Boolean)
       .join(",");
+    const rateNote = item.total < 5 ? ", informational" : "";
     return (
-      `${item.command.padEnd(16)} native=${item.answered}/${item.total} (${nativePct}%)` +
+      `${item.command.padEnd(16)} native=${item.answered}/${item.total} (${nativePct}%${rateNote})` +
+      `  total=${item.total}` +
       `  other=${item.other}/${item.total} (${otherPct}%)` +
       `  failed=${item.handlerFailed}  top=${top}` +
       (status === "" ? "  ok" : `  ${status}`)
@@ -248,7 +255,9 @@ function releasedReport(stats: readonly CommandDeferHealth[]): { text: string; f
   });
   const next = "action: run node engine/tooling/shadow-counts.ts --released after the fix\n";
   const advisory = formatDeferHealth(stats);
-  const triggered = stats.some((item) => item.degraded || item.otherBlind);
+  const triggered = stats.some(
+    (item) => hasHandlerFailure(item) || item.degraded || item.otherBlind,
+  );
   return {
     text:
       (lines.length === 0 ? "no released engine-calls records found\n" : lines.join("\n") + "\n") +
