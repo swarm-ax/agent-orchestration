@@ -9,12 +9,14 @@ import { historyRows } from "./history-archives.ts";
 import { compareStamp } from "./history-compare-evidence.ts";
 import { deferNow, type LedgerEnv } from "./types.ts";
 
-type Source = Pick<LogAssets, "assets"> & {
+type Source = Pick<LogAssets, "assets" | "pool"> & {
   file: string;
   continuationHours: number;
   env: NonNullable<LedgerEnv["env"]>;
 };
 type Inputs = {
+  pool: LogAssets["pool"];
+  pacingMargin: number;
   ledger: string | undefined;
   settings: ReturnType<typeof calibrationSettings>;
   catalog: ReturnType<typeof openCatalog>;
@@ -42,7 +44,7 @@ function checkModels(value: unknown): void {
 export function calibrationAssets({ cwd, assetsPath, env }: LedgerEnv): Source {
   if (env === undefined) return deferNow("calibration environment needs Python");
   const file = namedLedger(assetsPath, cwd) ?? deferNow("assets path needs Python");
-  const { assets, text } = logAssets(cwd, file, env, true);
+  const { assets, text, pool } = logAssets(cwd, file, env, true);
   const scopes = assets.get("harnesses");
   if (scopes instanceof Map)
     for (const scope of scopes.values()) {
@@ -69,7 +71,7 @@ export function calibrationAssets({ cwd, assetsPath, env }: LedgerEnv): Source {
     deferNow("calibration preferences need Python");
   checkModels(preference(assets, "models"));
   requirePlainProviders(assets, text, true);
-  return { file, assets, env, continuationHours };
+  return { file, assets, env, continuationHours, pool };
 }
 
 export function calibrationInputs(
@@ -99,7 +101,21 @@ export function calibrationInputs(
     if (typeof id === "string" && id !== norm(id)) deferNow("catalog model spelling needs Python");
     return typeof id === "string" ? id : norm(raw) || null;
   };
-  return { ledger, settings, catalog, canonical, aliases: repoAliases(assets) };
+  const margin = preference(assets, "select.tie_margin");
+  const pacingMargin =
+    typeof margin === "number" && Number.isFinite(margin) && margin >= 0 ? margin : 0.5;
+  const providers = assets.get("providers");
+  const pool = (provider: string): string => {
+    const id = source.pool(provider);
+    if (
+      Array.isArray(providers) &&
+      providers.length > 0 &&
+      !providers.some((row) => row instanceof Map && row.get("id") === id)
+    )
+      deferNow("unmapped replay provider needs Python");
+    return id;
+  };
+  return { ledger, settings, catalog, canonical, aliases: repoAliases(assets), pool, pacingMargin };
 }
 
 export function calibrationRows(

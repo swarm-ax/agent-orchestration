@@ -67,7 +67,7 @@ function offer(
     pair: `${provider}:${id}`,
     provider,
     id,
-    pool: provider,
+    pool: data.pool(provider),
     effort,
     key: [(hard[0] as number) * 3_000_000 + priority, ...hard.slice(2), -surplus, tail],
     emergency,
@@ -172,7 +172,7 @@ export function checkCalibration(
       const { rows: ranked } = calibrateRanking(
         offers,
         fit,
-        { complexity, risk, pacingMargin: 0.5, settings: data.settings },
+        { complexity, risk, pacingMargin: data.pacingMargin, settings: data.settings },
         true,
       );
       flips += Number(ranked[0]?.rung !== offers[0]?.rung);

@@ -47,8 +47,14 @@ function turn(index: number, model = "model-a", outcome = "ok", day = "01"): Row
   ];
 }
 
-function receipt(inverted = false, day = "01", reverse = false): Row {
-  const candidates = ["pool-a:model-a@high", "pool-a:model-b@high"];
+function receipt(
+  inverted = false,
+  day = "01",
+  reverse = false,
+  provider = "pool-a",
+  pacing = 0,
+): Row {
+  const candidates = [`${provider}:model-a@high`, `${provider}:model-b@high`];
   if (reverse) candidates.reverse();
   return of("select-receipt", `${day}T09:00:00`, {
     role: "implementer",
@@ -63,7 +69,7 @@ function receipt(inverted = false, day = "01", reverse = false): Row {
           calibration_replay: {
             hard: [0, inverted ? 1 - i : 0, 0, 0, 0, 0],
             tail: i,
-            pacing: 0,
+            pacing,
             emergency: false,
           },
         },
@@ -83,6 +89,7 @@ const report = ["--calibration"];
 const check = [...report, "--check"];
 type Case = {
   name: string;
+  harness?: string;
   implicit?: boolean;
   rows?: Row[];
   flags?: string[];
@@ -173,7 +180,79 @@ const timeline = [
   of("revert", "04T10:00:00", { ref: "item-1" }),
   ...turn(5, "model-a", "ok", "05"),
 ];
+function replayCases(): Case[] {
+  const rows = [
+    ...[1, 2, 3, 4].flatMap((i) => turn(i, "model-a", "failed")),
+    ...[5, 6, 7, 8].flatMap((i) => turn(i, "model-b")),
+  ];
+  const cases: Case[] = [];
+  for (const [name, provider, aliases, second] of [
+    ["alias", "example", "[example]", "[]"],
+    ["case", "POOL-A", "[]", "[]"],
+    ["shared", "example", "[example]", "[example]"],
+    ["collision", "POOL-B", "[example, POOL-B]", "[]"],
+  ] as const) {
+    const invalid = name === "shared" || name === "collision";
+    cases.push({
+      name: "receipt replay " + name,
+      rows: [...rows, receipt(false, "02", false, provider)],
+      extra: {
+        "catalog.local.yaml": LOCAL,
+        "assets.yaml": `preferences:
+  selection:
+    calibration_exclude: ['pool-a:model-a', 'pool-a:model-b']
+providers:
+  - id: pool-a
+    aliases: ${aliases}
+  - id: pool-b
+    aliases: ${second}
+`,
+      },
+      ...(invalid
+        ? { code: 1, defer: "ambiguous provider alias", match: pythonRegex("fix provider aliases") }
+        : { match: pythonRegex("flip rate: 0[.]0%") }),
+    });
+  }
+  for (const [name, pacing, margin, scale] of [
+    ["paced", 0.5, 5, 0.2],
+    ["unpaced", 0, 0, 0.2],
+    ["zero", 0.5, 0, 0.01],
+    ["absent", 0.5, null, 0.01],
+  ] as const)
+    cases.push({
+      name: "receipt replay " + name,
+      rows: [...rows, receipt(false, "02", false, "pool-a", pacing)],
+      extra: {
+        "catalog.local.yaml": LOCAL,
+        "assets.yaml": `preferences:
+  selection:
+    tie_margin: 4
+    calibration_scale_per_pct: ${scale}
+${margin === null ? "" : "  select:\n    tie_margin: " + margin}
+`,
+      },
+    });
+  cases.push({
+    name: "receipt replay scoped ledger preferences",
+    harness: "test",
+    rows: turn(1).map((row) => (row.event === "select" ? { ...row, repo: "old" } : row)),
+    extra: {
+      "assets.yaml":
+        "harnesses:\n  test:\n    preferences:\n      ledger:\n        repo_aliases: {old: orchard}\n",
+    },
+    defer: "harness preferences need Python",
+  });
+  cases.push({
+    name: "receipt replay unknown pool",
+    rows: [...rows, receipt(false, "02", false, "unknown")],
+    extra: { "catalog.local.yaml": LOCAL, "assets.yaml": "providers:\n  - id: pool-a\n" },
+    defer: "unmapped replay provider needs Python",
+  });
+  return cases;
+}
+
 const cases: Case[] = [
+  ...replayCases(),
   ...clockCases(),
   {
     name: "implicit clock loses decay at a very long half-life",
@@ -523,6 +602,7 @@ for (const item of cases) {
       const assetsPath = join(folder, "assets.yaml");
       const env = {
         HOME: folder,
+        ...(item.harness !== undefined ? { AGENT_ORCHESTRATION_HARNESS: item.harness } : {}),
         LANG: "C.UTF-8",
         PATH: process.env.PATH ?? "",
         AO_LEDGER_CACHE: "0",
