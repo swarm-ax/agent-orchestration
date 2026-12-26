@@ -144,14 +144,11 @@ export const roundLineage =
   (env: Env, nowMs: () => number, warn: (line: string) => void, target?: RoundLineageTarget) =>
   (repoDir: string): RoundLineage => {
     const git = { cwd: repoDir, env };
-    let warnedLeak = false;
-    let lastFail: FailNote | undefined;
-    const seenFails = new Set<string>();
-    const markFail = (cause: string, action: string): boolean => {
-      const key = `${cause}\0${action}`;
-      if (seenFails.has(key)) return false;
-      seenFails.add(key);
-      return true;
+    let [warnedLeak, lastFail] = [false, undefined as FailNote | undefined];
+    const seen = new Set<string>();
+    const once = (cause: string, action: string): boolean => {
+      const k = `${cause}\0${action}`;
+      return seen.has(k) ? false : (seen.add(k), true);
     };
     const resolveTarget = () => {
       const res = ss.resolveLineageStorePath({ env, cwd: target?.cwd ?? repoDir, ...target });
@@ -161,20 +158,20 @@ export const roundLineage =
       }
       return res;
     };
-    const startFail = (cause: string, action: string): Started =>
-      markFail(cause, action) ? { notice: `${withoutLineage(cause)}; action: ${action}` } : {};
+    const failStart = (c: string, a: string): Started =>
+      once(c, a) ? { notice: `${withoutLineage(c)}; action: ${a}` } : {};
     const start = (row: Row): Started => {
       if (env.AO_NO_DAEMON === "1") return none(lineageOff("daemon-disabled"));
       const res = resolveTarget();
       if (res.kind === "off") return res.explicit ? {} : none(lineageOff(res.reason));
-      if (res.kind === "unsafe-dir") return startFail(res.cause, res.action);
-      const opened = ss.openSafeLineageReader(res.path);
-      if (opened.kind === "missing")
+      if (res.kind === "unsafe-dir") return failStart(res.cause, res.action);
+      const op = ss.openSafeLineageReader(res.path);
+      if (op.kind === "missing")
         return res.derived
           ? {}
-          : startFail("the state store cannot be opened", ss.LINEAGE_ACTIONS.unreadable);
-      if (opened.kind === "error") return startFail(opened.cause, opened.action);
-      return lineageStart(res.path, env, git, () => ({ ok: true, store: opened.store }))(row);
+          : failStart("the state store cannot be opened", ss.LINEAGE_ACTIONS.unreadable);
+      if (op.kind === "error") return failStart(op.cause, op.action);
+      return lineageStart(res.path, env, git, () => ({ ok: true, store: op.store }))(row);
     };
     const writer = (): LineageWriter => {
       lastFail = undefined;
@@ -183,16 +180,17 @@ export const roundLineage =
       const res = resolveTarget();
       if (res.kind === "off")
         return { ok: false, reason: res.reason, detail: lineageOff(res.reason) };
-      if (res.kind === "unsafe-dir") {
-        lastFail = res;
-        return { ok: false, reason: "unsafe-dir", detail: res.cause };
+      const op =
+        res.kind === "unsafe-dir" ? res : ss.openOrCreateLineageStore(res.path, { nowMs: nowMs() });
+      if (op.kind !== "ok") {
+        lastFail = op;
+        return {
+          ok: false,
+          reason: op.kind === "unsafe-dir" ? "unsafe-dir" : op.reason,
+          detail: op.cause,
+        };
       }
-      const opened = ss.openOrCreateLineageStore(res.path, { nowMs: nowMs() });
-      if (opened.kind === "error") {
-        lastFail = opened;
-        return { ok: false, reason: opened.reason, detail: opened.cause };
-      }
-      return { ok: true, store: opened.store };
+      return { ok: true, store: op.store };
     };
     const formatWarn = (line: string): void => {
       const isCert = line.startsWith("certified blobs not recorded (");
@@ -202,7 +200,7 @@ export const roundLineage =
       ) {
         const { cause, action } = lastFail;
         lastFail = undefined;
-        if (!markFail(cause, action)) return;
+        if (!once(cause, action)) return;
         const head = isCert
           ? "certified blobs not recorded"
           : "lineage: redesign close not recorded";
@@ -210,7 +208,7 @@ export const roundLineage =
         return;
       }
       if (line.includes("(the state store is locked)") && !line.includes("action:")) {
-        if (markFail("the state store is locked", ss.LINEAGE_ACTIONS.locked))
+        if (once("the state store is locked", ss.LINEAGE_ACTIONS.locked))
           warn(`${line}; action: ${ss.LINEAGE_ACTIONS.locked}`);
         return;
       }

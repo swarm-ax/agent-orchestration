@@ -5,6 +5,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { openExistingStore } from "./existing-store.ts";
+import { isStoreOpenInProcess } from "./open-registry.ts";
 import { isPrivateExistingDir } from "./path.ts";
 import { STATE_STORE_SCHEMA_VERSION } from "./schema.ts";
 import * as st from "./store.ts";
@@ -78,6 +79,7 @@ const modeOk = (s: fs.BigIntStats, rw: "r" | "w"): boolean => {
 };
 const entryOk = (s: fs.BigIntStats, rw: "r" | "w"): boolean => owned(s) && modeOk(s, rw);
 function checkOne(p: string, rw: "r" | "w", aux: boolean): "missing" | "ok" | "unsafe" | "retry" {
+  if (isStoreOpenInProcess(p)) return "unsafe";
   const b = statP(p, true);
   if (b === false) return "unsafe";
   if (b === null) return "missing";
@@ -115,7 +117,8 @@ function checkStore(path: string, rw: "r" | "w"): "missing" | "ok" | "unsafe" {
   return "ok";
 }
 /** Pre-validates a derived store and sidecars before review-pack takes an in-memory snapshot. */
-export function validateSnapshotFiles(path: string): "missing" | "ok" | "unsafe" {
+export function validateSnapshotFiles(path: string): "missing" | "ok" | "unsafe" | "busy" {
+  if (isStoreOpenInProcess(path)) return "busy";
   const s = statP(path, true);
   if (s === null) return "missing";
   return s !== false && isPrivateExistingDir(dirname(path)) ? checkStore(path, "r") : "unsafe";
@@ -149,6 +152,7 @@ function probeNonWal(
   path: string,
   busy: number,
 ): "legacy" | "future" | "wal-v4" | "empty" | "busy" | "other" {
+  if (isStoreOpenInProcess(path)) return "busy";
   let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(path, { readOnly: true });
@@ -197,6 +201,7 @@ function hardenFiles(path: string): void {
   }
 }
 function validateRetry(path: string): LineageOpenError | "empty" | "nonempty" {
+  if (isStoreOpenInProcess(path)) return E_LOCK;
   if (!isPrivateExistingDir(dirname(path))) return E_DIR;
   const c = checkStore(path, "w");
   const cr = c === "missing" ? createZero(path) : "ok";
@@ -283,6 +288,7 @@ export function openOrCreateLineageStore(
     opts.nowMs ?? Date.now(),
   ];
   const run = (attempt: number): SafeWriterResult => {
+    if (isStoreOpenInProcess(path)) return E_LOCK;
     const tryFast = (): SafeWriterResult => {
       if (!isPrivateExistingDir(dirname(path))) return E_DIR;
       const c = checkStore(path, "w");
@@ -318,6 +324,7 @@ export function openSafeLineageReader(
 ): SafeReaderResult {
   const busy = opts.busyTimeoutMs ?? DEFAULT_LINEAGE_BUSY_TIMEOUT_MS;
   for (let tries = 0; tries < 2; tries++) {
+    if (isStoreOpenInProcess(path)) return E_LOCK;
     const s = statP(path, true);
     if (s === null || s === false) return s === null ? { kind: "missing" } : E_BAD;
     if (!isPrivateExistingDir(dirname(path))) return E_DIR;

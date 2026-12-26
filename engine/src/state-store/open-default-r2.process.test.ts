@@ -454,13 +454,16 @@ void test("Follow-up #861: concurrent DELETE-mode v3 migration and auxiliary chu
   for (const r of runs) assert.equal(r.code, 0, r.stderr);
 });
 
-void test("2067-r1 F1 (data-loss): beforeWrite never drops POSIX locks; competing writer waits and marker survives", async () => {
-  const dir = join(ROOT, "r1-f1-posix-lock");
-  mkdirSync(dir, { recursive: true });
-  const dbPath = join(dir, "lineage.db");
-  const resumePath = join(dir, "resume");
-  const entry = new URL("./entry.ts", import.meta.url).href;
-  const workerA = `
+void test(
+  "2067-r1 F1 (data-loss): beforeWrite never drops POSIX locks; competing writer waits and marker survives",
+  { timeout: 20_000 },
+  async () => {
+    const dir = join(ROOT, "r1-f1-posix-lock");
+    mkdirSync(dir, { recursive: true });
+    const dbPath = join(dir, "lineage.db");
+    const resumePath = join(dir, "resume");
+    const entry = new URL("./entry.ts", import.meta.url).href;
+    const workerA = `
     import { existsSync } from "node:fs";
     import { DatabaseSync } from "node:sqlite";
     import { openOrCreateLineageStore } from ${JSON.stringify(entry)};
@@ -481,7 +484,7 @@ void test("2067-r1 F1 (data-loss): beforeWrite never drops POSIX locks; competin
     if (res.kind !== "ok") { console.error("A", JSON.stringify(res)); process.exit(1); }
     res.store.close();
   `;
-  const workerB = `
+    const workerB = `
     import { openOrCreateLineageStore } from ${JSON.stringify(entry)};
     const [target, mode] = process.argv.slice(1);
     const busyTimeoutMs = mode === "short" ? 80 : 2500;
@@ -497,97 +500,88 @@ void test("2067-r1 F1 (data-loss): beforeWrite never drops POSIX locks; competin
     });
     res.store.close();
   `;
-  const a = spawn(process.execPath, ["--input-type=module", "-e", workerA, dbPath, resumePath], {
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let aErr = "";
-  a.stderr.on("data", (d: Buffer) => {
-    aErr += d.toString("utf8");
-  });
-  try {
-    await new Promise<void>((resolve, reject) => {
-      a.stdout.on("data", (d: Buffer) => {
-        if (d.toString("utf8").includes("PAUSED")) resolve();
+    const a = spawn(process.execPath, ["--input-type=module", "-e", workerA, dbPath, resumePath], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let aErr = "";
+    a.stderr.on("data", (d: Buffer) => {
+      aErr += d.toString("utf8");
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        a.stdout.on("data", (d: Buffer) => {
+          if (d.toString("utf8").includes("PAUSED")) resolve();
+        });
+        a.once("exit", (code) =>
+          reject(new Error(`worker A exited early (${String(code)}): ${aErr}`)),
+        );
       });
-      a.once("exit", (code) =>
-        reject(new Error(`worker A exited early (${String(code)}): ${aErr}`)),
+      const runWorkerB = (mode: "short" | "wait") =>
+        new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+          const c = spawn(process.execPath, ["--input-type=module", "-e", workerB, dbPath, mode], {
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+          let [stdout, stderr] = ["", ""];
+          c.stdout.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
+          c.stderr.on("data", (d: Buffer) => (stderr += d.toString("utf8")));
+          c.on("close", (code) => resolve({ code, stdout, stderr }));
+        });
+      // While A is paused inside BEGIN IMMEDIATE, a short-timeout competing writer MUST see a held lock.
+      const bShort = await runWorkerB("short");
+      assert.equal(bShort.code, 0, bShort.stderr);
+      assert.deepEqual(JSON.parse(bShort.stdout), { kind: "error", reason: "state-store-locked" });
+      // Start a competing writer B that waits for A, then resume A: both finish ok and B's marker survives.
+      const bWaitPromise = runWorkerB("wait");
+      await new Promise((r) => setTimeout(r, 80));
+      writeFileSync(resumePath, "go\n");
+      const [aCode, bWait] = await Promise.all([
+        new Promise<number | null>((resolve) => a.on("close", resolve)),
+        bWaitPromise,
+      ]);
+      assert.equal(aCode, 0, aErr);
+      assert.equal(bWait.code, 0, bWait.stderr);
+    } finally {
+      writeFileSync(resumePath, "go\n");
+      if (a.exitCode === null) a.kill("SIGTERM");
+    }
+    const verify = openSafeLineageReader(dbPath);
+    assert.equal(verify.kind, "ok");
+    try {
+      const count = Number(
+        verify.store.db
+          .prepare("SELECT count(*) AS n FROM rollup_cursors WHERE stream_name = 'f1_marker'")
+          .get()?.n,
       );
-    });
-    // While A is paused inside BEGIN IMMEDIATE, a short-timeout competing writer MUST see a held lock.
-    const bShort = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
-      (resolve) => {
-        const c = spawn(process.execPath, ["--input-type=module", "-e", workerB, dbPath, "short"], {
-          stdio: ["ignore", "pipe", "pipe"],
-        });
-        let [stdout, stderr] = ["", ""];
-        c.stdout.on("data", (d: Buffer) => {
-          stdout += d.toString("utf8");
-        });
-        c.stderr.on("data", (d: Buffer) => {
-          stderr += d.toString("utf8");
-        });
-        c.on("close", (code) => resolve({ code, stdout, stderr }));
-      },
-    );
-    assert.equal(bShort.code, 0, bShort.stderr);
-    assert.deepEqual(JSON.parse(bShort.stdout), { kind: "error", reason: "state-store-locked" });
+      assert.equal(count, 1);
+    } finally {
+      verify.store.close();
+    }
+  },
+);
 
-    // Start a competing writer B that waits for A, then resume A: both finish ok and B's marker survives.
-    const bWaitPromise = new Promise<{ code: number | null; stderr: string }>((resolve) => {
-      const c = spawn(process.execPath, ["--input-type=module", "-e", workerB, dbPath, "wait"], {
-        stdio: ["ignore", "pipe", "pipe"],
+void test(
+  "2067-r1 F2: DELETE-mode foreign and malformed-meta DBs return error without switching to WAL",
+  { timeout: 15_000 },
+  () => {
+    const dir = join(ROOT, "r1-f2-delete-foreign");
+    mkdirSync(dir, { recursive: true });
+    for (const [name, ddl] of [
+      ["foreign.db", "CREATE TABLE foreign_tbl(id INTEGER)"],
+      ["malformed-meta.db", "CREATE TABLE meta(x TEXT)"],
+    ] as const) {
+      const p = join(dir, name);
+      const db = new DatabaseSync(p);
+      db.exec(ddl);
+      db.close();
+      chmodSync(p, 0o600);
+      const before = readFileSync(p);
+      assert.deepEqual(openOrCreateLineageStore(p, { nowMs: 5 }), {
+        kind: "error",
+        reason: "state-store-unavailable",
+        cause: "the state store cannot be opened",
+        action: LINEAGE_ACTIONS.unreadable,
       });
-      let stderr = "";
-      c.stderr.on("data", (d: Buffer) => {
-        stderr += d.toString("utf8");
-      });
-      c.on("close", (code) => resolve({ code, stderr }));
-    });
-    await new Promise((r) => setTimeout(r, 120));
-    writeFileSync(resumePath, "go\n");
-    const [aCode, bWait] = await Promise.all([
-      new Promise<number | null>((resolve) => a.on("close", resolve)),
-      bWaitPromise,
-    ]);
-    assert.equal(aCode, 0, aErr);
-    assert.equal(bWait.code, 0, bWait.stderr);
-  } finally {
-    writeFileSync(resumePath, "go\n");
-    if (a.exitCode === null) a.kill("SIGTERM");
-  }
-  const verify = openSafeLineageReader(dbPath);
-  assert.equal(verify.kind, "ok");
-  try {
-    const count = Number(
-      verify.store.db
-        .prepare("SELECT count(*) AS n FROM rollup_cursors WHERE stream_name = 'f1_marker'")
-        .get()?.n,
-    );
-    assert.equal(count, 1);
-  } finally {
-    verify.store.close();
-  }
-});
-
-void test("2067-r1 F2: DELETE-mode foreign and malformed-meta DBs return error without switching to WAL", () => {
-  const dir = join(ROOT, "r1-f2-delete-foreign");
-  mkdirSync(dir, { recursive: true });
-  for (const [name, ddl] of [
-    ["foreign.db", "CREATE TABLE foreign_tbl(id INTEGER)"],
-    ["malformed-meta.db", "CREATE TABLE meta(x TEXT)"],
-  ] as const) {
-    const p = join(dir, name);
-    const db = new DatabaseSync(p);
-    db.exec(ddl);
-    db.close();
-    chmodSync(p, 0o600);
-    const before = readFileSync(p);
-    assert.deepEqual(openOrCreateLineageStore(p, { nowMs: 5 }), {
-      kind: "error",
-      reason: "state-store-unavailable",
-      cause: "the state store cannot be opened",
-      action: LINEAGE_ACTIONS.unreadable,
-    });
-    assert.deepEqual(readFileSync(p), before, `${name} bytes mutated`);
-  }
-});
+      assert.deepEqual(readFileSync(p), before, `${name} bytes mutated`);
+    }
+  },
+);

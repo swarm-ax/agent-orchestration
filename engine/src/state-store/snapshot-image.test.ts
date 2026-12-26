@@ -116,13 +116,14 @@ void test("resolveLineageStart reads a snapshot the way openLineageReader reads 
   const path = join(root, "state.sqlite");
   const next = random(617);
   const pick = <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)] as T;
-  const store = openStateStore(path, { nowMs: 1 });
+  let store = openStateStore(path, { nowMs: 1 });
   let compared = 0;
   for (let at = 1; at <= 48; at += 1) {
     // Reused PR numbers re-close at a new head (reopened PRs); some closings shrink (resets).
     const files = pick(groups).concat(next() < 0.3 ? [pick(pick(groups))] : []);
     close(store, String(1 + Math.floor(next() * 10)), files, at, pick([40, 100, 400]));
     if (at % 8 !== 0) continue;
+    store.close();
     const snapshot = openStateSnapshot(path);
     const reader = openLineageReader(path, {});
     assert.ok(reader.ok, JSON.stringify(reader));
@@ -149,6 +150,7 @@ void test("resolveLineageStart reads a snapshot the way openLineageReader reads 
     } finally {
       snapshot.close();
       reader.store.close();
+      store = openStateStore(path, { nowMs: 1 });
     }
   }
   store.close();

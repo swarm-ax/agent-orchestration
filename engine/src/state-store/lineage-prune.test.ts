@@ -8,7 +8,8 @@ import { after, test } from "node:test";
 import {
   listRecentPrLineage,
   openOrCreateLineageStore,
-  openSafeLineageReader,
+  openStateReader,
+  openStateStore,
   recordCertifiedBlob,
   recordPrLineage,
 } from "./entry.ts";
@@ -253,29 +254,24 @@ void test("T12d: runs PRAGMA wal_checkpoint(PASSIVE) when -wal exceeds 4 MiB wit
     assert.ok(walBefore > LINEAGE_WAL_CHECKPOINT_BYTES, `expected >4MiB WAL, got ${walBefore}`);
     assert.ok(mainBefore < 512 * 1024, `expected uncheckpointed main DB, got ${mainBefore}`);
 
-    // Keep an active reader snapshot open during pruning: PASSIVE must checkpoint without blocking it.
-    const reader = openSafeLineageReader(path);
-    assert.equal(reader.kind, "ok");
+    // Keep an active SQLite WAL reader open during pruning: PASSIVE must checkpoint without blocking it.
+    const reader = openStateReader(path);
     try {
-      reader.store.db.exec("BEGIN");
+      reader.db.exec("BEGIN");
       assert.equal(
-        Number(
-          reader.store.db.prepare("SELECT count(*) AS n FROM provider_runtime_state").get()?.n,
-        ),
+        Number(reader.db.prepare("SELECT count(*) AS n FROM provider_runtime_state").get()?.n),
         45,
       );
       const res = pruneLineageIfDue(store, now);
       assert.equal(res.ran, true);
       assert.equal(res.checkpointed, true);
       assert.equal(
-        Number(
-          reader.store.db.prepare("SELECT count(*) AS n FROM provider_runtime_state").get()?.n,
-        ),
+        Number(reader.db.prepare("SELECT count(*) AS n FROM provider_runtime_state").get()?.n),
         45,
       );
     } finally {
-      reader.store.db.exec("COMMIT");
-      reader.store.close();
+      reader.db.exec("COMMIT");
+      reader.close();
     }
     const mainAfter = statSync(path).size;
     assert.ok(
@@ -290,8 +286,7 @@ void test("T12d: runs PRAGMA wal_checkpoint(PASSIVE) when -wal exceeds 4 MiB wit
 void test("T12e: in-transaction cadence recheck skips when a competing pruner advances the cursor first", () => {
   const now = 200 * DAY_MS;
   const { path, store } = openTemp("t12e", now - 100 * DAY_MS);
-  const comp = openOrCreateLineageStore(path, { nowMs: now - 100 * DAY_MS });
-  assert.equal(comp.kind, "ok");
+  const comp = openStateStore(path, { nowMs: now - 100 * DAY_MS });
   try {
     let raced = false;
     const wrapped = {
@@ -299,8 +294,8 @@ void test("T12e: in-transaction cadence recheck skips when a competing pruner ad
       tx: <T>(fn: Parameters<typeof store.tx<T>>[0]): T => {
         if (!raced) {
           raced = true;
-          assert.equal(pruneLineageIfDue(comp.store, now).ran, true);
-          recordPrLineage(comp.store, {
+          assert.equal(pruneLineageIfDue(comp, now).ran, true);
+          recordPrLineage(comp, {
             repo: "demo",
             prRef: "after-comp",
             lineageId: "lin-after-comp",
@@ -319,11 +314,11 @@ void test("T12e: in-transaction cadence recheck skips when a competing pruner ad
     assert.equal(res.ran, false);
     assert.equal(res.deletedLineage, 0);
     assert.deepEqual(
-      listRecentPrLineage(comp.store, "demo", 0).map((r) => r.prRef),
+      listRecentPrLineage(comp, "demo", 0).map((r) => r.prRef),
       ["after-comp"],
     );
   } finally {
-    comp.store.close();
+    comp.close();
     store.close();
   }
 });

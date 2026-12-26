@@ -7,6 +7,7 @@ import { statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
+import { closeTracked, isStoreOpenInProcess, trackOpenStore } from "./open-registry.ts";
 import { STATE_STORE_SCHEMA_VERSION } from "./schema.ts";
 import {
   assertBusyTimeoutMs,
@@ -40,17 +41,20 @@ export function openExistingStore(
   options: { readonly busyTimeoutMs?: number } = {},
 ): StateStore {
   const busyTimeoutMs = assertBusyTimeoutMs(options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS);
+  if (isStoreOpenInProcess(path))
+    throw Object.assign(new Error("State store is already open in this process"), { errcode: 5 });
   const opened = identity(path);
   const url = pathToFileURL(path);
   url.searchParams.set("mode", "rw");
   const db = new DatabaseSync(url);
+  const release = trackOpenStore(path);
   try {
     db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`);
     assertSqliteVersion(db);
     assertStore(db, path, opened);
     db.exec("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON");
   } catch (error) {
-    db.close();
+    closeTracked(db, release);
     throw error;
   }
   const active = { value: false };
@@ -64,6 +68,6 @@ export function openExistingStore(
         return fn(connection);
       }),
     read: (fn) => runInTransaction(db, active, "BEGIN", fn),
-    close: () => db.close(),
+    close: () => closeTracked(db, release),
   };
 }

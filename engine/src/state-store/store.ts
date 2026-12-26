@@ -1,5 +1,6 @@
 import { constants, DatabaseSync } from "node:sqlite";
 
+import { closeTracked, trackOpenStore } from "./open-registry.ts";
 import {
   STATE_STORE_SCHEMA_DDL,
   STATE_STORE_SCHEMA_VERSION,
@@ -242,6 +243,7 @@ export function openStateStore(path: string, options: StateStoreOptions = {}): S
   const busyTimeoutMs = assertBusyTimeoutMs(options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS);
   const nowMs = assertNonNegativeInt(options.nowMs ?? 0, "nowMs");
   const db = new DatabaseSync(path);
+  const release = trackOpenStore(path);
   try {
     db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`);
     assertSqliteVersion(db);
@@ -256,10 +258,9 @@ export function openStateStore(path: string, options: StateStoreOptions = {}): S
       );
     initializeSchema(db, nowMs, options.beforeWrite);
   } catch (error) {
-    db.close();
+    closeTracked(db, release);
     throw error;
   }
-
   const active = { value: false };
   return {
     db,
@@ -270,9 +271,7 @@ export function openStateStore(path: string, options: StateStoreOptions = {}): S
     read<T>(fn: (connection: DatabaseSync) => T): T {
       return runInTransaction(db, active, "BEGIN", fn);
     },
-    close(): void {
-      db.close();
-    },
+    close: () => closeTracked(db, release),
   };
 }
 
@@ -332,6 +331,7 @@ export function openStateReader(
 ): StateReader {
   const busyTimeoutMs = assertBusyTimeoutMs(options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS);
   const db = new DatabaseSync(path, { readOnly: true });
+  const release = trackOpenStore(path);
   try {
     assertSqliteVersion(db);
     db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`);
@@ -342,10 +342,9 @@ export function openStateReader(
     if (version !== STATE_STORE_SCHEMA_VERSION)
       throw new SchemaVersionError(version, STATE_STORE_SCHEMA_VERSION);
   } catch (error) {
-    db.close();
+    closeTracked(db, release);
     throw error;
   }
-
   const active = { value: false };
   return {
     db,
@@ -353,8 +352,6 @@ export function openStateReader(
     read<T>(fn: (connection: DatabaseSync) => T): T {
       return runInTransaction(db, active, "BEGIN", fn);
     },
-    close(): void {
-      db.close();
-    },
+    close: () => closeTracked(db, release),
   };
 }
