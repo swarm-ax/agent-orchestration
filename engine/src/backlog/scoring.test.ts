@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { markDecimal } from "../core/yaml-decimals.ts";
-import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { backlogPreferences, issueFields, itemConfig, priorityConfig } from "./config.ts";
 import oracle from "./fixtures/scoring.json" with { type: "json" };
 import { UnsupportedBacklog } from "./identity.ts";
@@ -16,14 +14,14 @@ void test("priority fields, local policy scope, invalid settings and rescaled we
       ["effort", "m"],
     ],
   );
-  const global = priorityConfig(new Map());
+  const global = priorityConfig();
   assert.deepEqual(global, {
     enabled: true,
     defaultReach: "repo",
     skillReach: 2,
     thresholds: { P0: 20, P1: 10, P2: 5 },
   });
-  const local = priorityConfig(new Map(), new Map([["thresholds", new Map([["P0", 9]])]]));
+  const local = priorityConfig("", '{"thresholds":{"P0":9}}');
   assert.equal(local.enabled, false);
   assert.equal(
     itemConfig("widget", "example/widget", "widget", "example/widget", local, global),
@@ -34,12 +32,8 @@ void test("priority fields, local policy scope, invalid settings and rescaled we
     global,
   );
   const selected = priorityConfig(
-    new Map(),
-    new Map<string, YamlValue>([
-      ["default_reach", "skill"],
-      ["skill_reach", 4],
-      ["thresholds", new Map([["P1", 12]])],
-    ]),
+    "",
+    '{"default_reach":"skill","skill_reach":4,"thresholds":{"P1":12}}',
   );
   assert.deepEqual(selected, {
     enabled: true,
@@ -47,49 +41,22 @@ void test("priority fields, local policy scope, invalid settings and rescaled we
     skillReach: 4,
     thresholds: { P0: 20, P1: 12, P2: 5 },
   });
-  const board: YamlMap = new Map([
-    ["forge_cache_ttl_seconds", 0],
-    ["forge_batch_size", 7],
-  ]);
-  const priority: YamlMap = new Map([["skill_reach", 3]]);
-  markDecimal(priority, "skill_reach", true);
-  const backlog = new Map<string, YamlValue>([
-    [
-      "weights",
-      new Map<string, YamlValue>([
-        ["recurrence", 1e200],
-        ["severity", 0],
-      ]),
-    ],
-    ["half_life_days", 2.5],
-    ["blocking_window_days", true],
-    ["signal_dedup_hours", 0],
-    ["auto_signal_threshold", 5],
-  ]);
-  markDecimal(backlog, "auto_signal_threshold", true);
-  const assets: YamlMap = new Map([
-    [
-      "preferences",
-      new Map<string, YamlValue>([
-        ["backlog", backlog],
-        ["board", board],
-        ["priority", priority],
-      ]),
-    ],
-  ]);
+  const assets = `preferences:
+  backlog:
+    weights: {recurrence: ${"1" + "0".repeat(200)}.0, severity: 0}
+    half_life_days: 2.5
+    blocking_window_days: true
+    signal_dedup_hours: 0
+    auto_signal_threshold: 5.0
+  board: {forge_cache_ttl_seconds: 0, forge_batch_size: 7}
+  priority: {skill_reach: 3.0}
+`;
   assert.equal(priorityConfig(assets).enabled, oracle.invalidPriorityEnabled);
   assert.deepEqual(backlogPreferences(assets), oracle.configured);
-  backlog.set(
-    "weights",
-    new Map([
-      ["blocking", 99],
-      ["extra", 1],
-    ]),
-  );
-  assert.deepEqual(backlogPreferences(assets).weights, oracle.invalidWeights);
-  backlog.set("auto_signal_threshold", 2 ** 53);
-  markDecimal(backlog, "auto_signal_threshold", false);
-  assert.throws(() => backlogPreferences(assets), UnsupportedBacklog);
+  const invalid = "preferences: {backlog: {weights: {blocking: 99, extra: 1}}}";
+  assert.deepEqual(backlogPreferences(invalid).weights, oracle.invalidWeights);
+  const oversized = "preferences: {backlog: {auto_signal_threshold: 9007199254740992}}";
+  assert.throws(() => backlogPreferences(oversized), UnsupportedBacklog);
 });
 
 function item(number: number, changes: Partial<ScoreItem> = {}): ScoreItem {
@@ -120,8 +87,8 @@ function item(number: number, changes: Partial<ScoreItem> = {}): ScoreItem {
 }
 
 void test("ranked retains Python tie order, applies structural evidence once and uses review baselines", () => {
-  const config = priorityConfig(new Map());
-  const prefs = backlogPreferences(new Map());
+  const config = priorityConfig();
+  const prefs = backlogPreferences();
   const items = [
     item(10),
     item(2),
@@ -167,7 +134,7 @@ void test("ranked retains Python tie order, applies structural evidence once and
 });
 
 void test("fsum agrees with Python across half-even sums and a subnormal partial", () => {
-  const config = { ...priorityConfig(new Map()), enabled: false };
+  const config = { ...priorityConfig(), enabled: false };
   const vectors = [
     [2 ** 47, 0.015625, 0.015625],
     [1, 2 ** -53, Number.MIN_VALUE],
@@ -185,8 +152,8 @@ void test("fsum agrees with Python across half-even sums and a subnormal partial
 });
 
 void test("dispatch guards and configured severity precede ties only when enabled", () => {
-  const config = priorityConfig(new Map());
-  const prefs = backlogPreferences(new Map());
+  const config = priorityConfig();
+  const prefs = backlogPreferences();
   const options: ScoreItem[] = [
     item(1, { filedPriority: "P1", staleState: "open" }),
     item(2, { recurrence: 2, dispatched: true }),

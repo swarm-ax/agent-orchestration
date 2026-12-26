@@ -4,26 +4,12 @@ import {
   itemConfig,
   priorityConfig,
 } from "../../src/backlog/config.ts";
+import { UnsupportedBacklog } from "../../src/backlog/identity.ts";
 import { ranked, type ScoreItem } from "../../src/backlog/score.ts";
-import type { YamlMap, YamlValue } from "../../src/core/yaml.ts";
-
-const assets: YamlMap = new Map([
-  [
-    "preferences",
-    new Map<string, YamlValue>([
-      [
-        "backlog",
-        new Map<string, YamlValue>([
-          ["half_life_days", 2.5],
-          ["auto_signal_threshold", 3],
-        ]),
-      ],
-      ["priority", new Map([["enabled", false]])],
-    ]),
-  ],
-]);
+const assets =
+  "preferences: {backlog: {half_life_days: 2.5, auto_signal_threshold: 3}, priority: {enabled: false}}";
 const global = priorityConfig(assets);
-const local = priorityConfig(assets, new Map([["enabled", true]]));
+const local = priorityConfig(assets, '{"enabled":true,"thresholds":{"P1":1e1}}');
 const config = itemConfig("widget", "example/widget", "widget", "example/widget", local, global);
 const fields = issueFields("Priority: P3\nRecurs: by-design");
 const prefs = backlogPreferences(assets);
@@ -66,3 +52,18 @@ if (
   prefs.halfLifeDays !== 2.5
 )
   throw new Error(JSON.stringify(result));
+
+const decimals =
+  "preferences: {board: {forge_cache_ttl_seconds: 0.0}, priority: {skill_reach: 4.0}}";
+if (backlogPreferences(decimals).forgeCacheTtlSeconds !== 1800 || priorityConfig(decimals).enabled)
+  throw new Error("integral decimal lost its scalar type");
+if (
+  priorityConfig("", '{"thresholds":{"P0":9007199254740993.0}}').thresholds.P0 !== 9007199254740992
+)
+  throw new Error("decimal threshold did not round as a float");
+try {
+  priorityConfig("", '{"thresholds":{"P0":9007199254740993}}');
+  throw new Error("rounded integer threshold was accepted");
+} catch (error) {
+  if (!(error instanceof UnsupportedBacklog)) throw error;
+}
