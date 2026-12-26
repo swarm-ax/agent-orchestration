@@ -204,30 +204,128 @@ void test("C6 isolation checks and returns the kernel path", limit, async (t) =>
   symlinkSync(join(alt, "state.db"), join(cfg, "state.db"));
   assert.deepEqual(resolve(), { kind: "path", path: join(cfg, "lineage.db"), derived: true });
 });
-void test("C7 foreign DELETE databases retain every byte", limit, async (t) => {
-  const d = fixture(t),
-    a = await api();
-  const view = "CREATE VIEW v AS SELECT 1";
-  for (const [i, sql] of [
-    "CREATE TABLE foreign_tbl(x)",
-    view,
-    "CREATE TABLE x(id INTEGER PRIMARY KEY AUTOINCREMENT); DROP TABLE x",
-    "PRAGMA user_version=9",
-    "PRAGMA application_id=42",
-    view + "; CREATE TRIGGER tr INSTEAD OF DELETE ON v BEGIN SELECT 1; END",
-  ].entries()) {
-    const p = join(d, String(i)),
-      db = new DatabaseSync(p);
-    db.exec("PRAGMA journal_mode=DELETE; " + sql);
-    db.close();
-    chmodSync(p, 0o600);
-    const before = readFileSync(p);
-    const result = a.openOrCreateLineageStore(p);
-    if (result.kind === "ok") result.store.close();
-    assert.equal(result.kind, "error");
-    assert.equal(result.reason, "state-store-unavailable");
-    assert.deepEqual(readFileSync(p), before);
+async function unchanged(d: string, reason = "state-store-unavailable") {
+  const a = await api();
+  const files = readdirSync(d);
+  const bytes = files.map((file) => readFileSync(join(d, file)));
+  for (const open of [a.openSafeLineageReader, a.openOrCreateLineageStore]) {
+    const res = open(join(d, "db"));
+    if (res.kind === "ok") res.store.close();
+    assert.equal(res.kind, "error");
+    assert.equal(res.reason, reason);
+    assert.deepEqual(readdirSync(d), files);
+    files.forEach((file, i) => assert.ok(bytes[i]?.equals(readFileSync(join(d, file))), file));
   }
+}
+const view = "CREATE VIEW v AS SELECT 1";
+const drop = "CREATE TABLE x(id INTEGER PRIMARY KEY AUTOINCREMENT); DROP TABLE x";
+const metadata = ["PRAGMA user_version=9", "PRAGMA application_id=42", drop];
+for (const [mode, statements] of [
+  [
+    "DELETE",
+    [
+      "CREATE TABLE foreign_tbl(x)",
+      view,
+      ...metadata,
+      view + "; CREATE TRIGGER tr INSTEAD OF DELETE ON v BEGIN SELECT 1; END",
+    ],
+  ],
+  ["WAL", [view, ...metadata, "CREATE TABLE meta(x INT)"]],
+] as const) {
+  for (const sql of statements)
+    void test("C7 preserves " + mode + " " + sql, limit, async (t) => {
+      const d = fixture(t),
+        p = join(d, "db"),
+        db = new DatabaseSync(p);
+      db.exec("PRAGMA journal_mode=" + mode + "; " + sql);
+      db.close();
+      chmodSync(p, 0o600);
+      await unchanged(d);
+      if (mode === "WAL" && sql === view) {
+        writeFileSync(p + "-shm", Buffer.alloc(32768), { mode: 0o600 });
+        writeFileSync(p + "-wal", "", { mode: 0o600 });
+        await unchanged(d);
+      }
+    });
+}
+void test("C7 uncheckpointed view remains locked and unchanged", limit, async (t) => {
+  const d = fixture(t),
+    path = join(d, "db");
+  writeFileSync(path, "", { mode: 0o600 });
+  const writer = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+ import {DatabaseSync} from "node:sqlite";
+ const db=new DatabaseSync(process.argv[1]);
+ db.exec("PRAGMA journal_mode=WAL; CREATE VIEW v AS SELECT 1; BEGIN IMMEDIATE");
+ process.once("message",()=>{db.close();process.disconnect()});
+ process.send("ready");
+ `,
+      path,
+    ],
+    { stdio: ["ignore", "ignore", "inherit", "ipc"], timeout: 20000 },
+  );
+  t.after(() => {
+    if (writer.exitCode === null) writer.kill();
+  });
+  const exited = once(writer, "exit");
+  await Promise.race([
+    once(writer, "message"),
+    exited.then(() => {
+      throw new Error("writer failed");
+    }),
+  ]);
+  assert.ok(!readFileSync(path).includes("CREATE VIEW"));
+  assert.ok(readFileSync(path + "-wal").includes("CREATE VIEW"));
+  await unchanged(d);
+  assert.equal(attempt(path), "5");
+  writer.send("close");
+  await exited;
+});
+function crash(path: string, sql: string) {
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+ import {DatabaseSync} from "node:sqlite";
+ const db=new DatabaseSync(process.argv[1]);
+ db.exec(process.argv[2]);
+ process.kill(process.pid,"SIGKILL");
+ `,
+      path,
+      sql,
+    ],
+    { timeout: 15000 },
+  );
+  assert.equal(result.signal, "SIGKILL");
+}
+void test("C7 hot DELETE journal survives rejection", limit, async (t) => {
+  const d = fixture(t),
+    path = join(d, "db");
+  writeFileSync(path, "", { mode: 0o600 });
+  crash(
+    path,
+    "PRAGMA journal_mode=DELETE; CREATE TABLE foreign_tbl(x); INSERT INTO foreign_tbl VALUES(zeroblob(65536)); PRAGMA cache_size=2; BEGIN IMMEDIATE; UPDATE foreign_tbl SET x=randomblob(65536)",
+  );
+  assert.ok(readFileSync(path + "-journal")[0]);
+  await unchanged(d);
+});
+void test("C7 over 128 MiB with v5 only in WAL after SIGKILL stays locked", limit, async (t) => {
+  const d = fixture(t),
+    path = join(d, "db"),
+    a = await api();
+  const store = a.openStateStore(path);
+  store.db.exec("CREATE TABLE bulk(x); INSERT INTO bulk VALUES(zeroblob(134217728))");
+  store.close();
+  chmodSync(path, 0o600);
+  crash(path, "PRAGMA wal_autocheckpoint=0; UPDATE meta SET schema_version=5");
+  assert.ok(readFileSync(path + "-wal").length > 32);
+  await unchanged(d, "state-store-locked");
 });
 void test(
   "C8 failed opens, rollback and repeated close release only their own handle",
