@@ -29,7 +29,6 @@ void test("releasedCommands reads RELEASED and fails closed when missing or malf
   assert.ok(commands.includes("check"));
   assert.ok(commands.includes("item"));
   assert.ok(commands.includes("log"));
-  assert.ok(commands.includes("dispatch-check"));
   const emptyDir = makeFixture("RELEASED=''", "");
   const doubleQuoted = makeFixture('RELEASED="check"', "");
   const indented = makeFixture("  RELEASED='check'", "");

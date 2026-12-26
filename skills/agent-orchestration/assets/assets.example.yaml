@@ -4,7 +4,7 @@ version: 1
 updated: 2026-11-20T09:00:00+00:00
 preferences:
   # Upgrade every skill copy before copying runtime keys. Older checks suggest removing the rollback pin.
-  # For unreleased commands, the launcher picks the engine from the environment only: with AO_ENGINE unset or empty it runs Python, whatever engine says here; commands in RELEASED (check, item, log, dispatch-check in orch-launcher.sh) route to the engine unless pinned back to Python.
+  # For unreleased commands, the launcher picks the engine from the environment only: with AO_ENGINE unset or empty it runs Python, whatever engine says here; commands in RELEASED (check, item, log in orch-launcher.sh) route to the engine unless pinned back to Python.
   # Once the engine runs (AO_ENGINE=hybrid or ts), an explicit python on either side wins for the commands the router
   # handles (hook and a few others run before it), so a stale AO_ENGINE cannot undo rollback; otherwise nonempty AO_ENGINE wins, and empty variables inherit these values.
   runtime:
