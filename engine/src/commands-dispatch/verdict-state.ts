@@ -311,6 +311,13 @@ export function scanItem(
   return { rounds, round, other: passed.size > (round ? 1 : 0) };
 }
 
+/** Runs before the first byte, like `requireFreshPull`: the ancestors read must still hold. */
+export function requireSameAncestry(
+  ancestry: ReturnType<typeof selectAncestors> | undefined,
+): void {
+  if (ancestry?.unchanged() === false) deferNow("Git ancestry changed during dispatch");
+}
+
 /** `scanItem` for a dispatch that must also be under its cap. Returns `round`. */
 export function requireFreshPull(
   ledger: string,

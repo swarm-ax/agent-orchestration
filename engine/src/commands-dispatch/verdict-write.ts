@@ -7,10 +7,15 @@ import { skillVersion } from "../commands/ops/usage-store.ts";
 import { reviewWriter } from "../commands/review/review-append.ts";
 import { underReviewsLock } from "../commands/review/reviews-lock.ts";
 import type { Accepted } from "./receipt-lookup.ts";
-import { action, deferNow, type DispatchEnv, type DispatchResult, handled } from "./result.ts";
+import { action, type DispatchEnv, type DispatchResult, handled } from "./result.ts";
 import { claimSlot } from "./verdict-final.ts";
 import { boundRow, checkRow, type Plan } from "./verdict-rows.ts";
-import { checkRetro, requireFreshPull, underRetroLock } from "./verdict-state.ts";
+import {
+  checkRetro,
+  requireFreshPull,
+  requireSameAncestry,
+  underRetroLock,
+} from "./verdict-state.ts";
 
 export function record(plan: Plan, accepted: Accepted, env: DispatchEnv): DispatchResult {
   const { ledger, assets, assetsPath, row } = accepted;
@@ -29,7 +34,7 @@ export function record(plan: Plan, accepted: Accepted, env: DispatchEnv): Dispat
   const select = { events: ["select"] };
   const admit = (): undefined => {
     requireFreshPull(ledger, row.run_id, plan.subject, undefined, select);
-    if (plan.ancestry?.unchanged() === false) deferNow("Git ancestry changed during dispatch");
+    requireSameAncestry(plan.ancestry);
   };
   try {
     const real = realpathSync.native(ledger);

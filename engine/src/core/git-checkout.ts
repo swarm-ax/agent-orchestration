@@ -1,5 +1,4 @@
 // Apart from review-pack/hermetic-git.ts so the native binary can carry it: it sends git no input.
-import process from "node:process";
 
 import { runGit, spawnTextExec, type GitResult } from "./entry.ts";
 
