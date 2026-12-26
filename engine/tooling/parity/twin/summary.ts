@@ -6,7 +6,8 @@
 // are counted by form and reason, and the `--self-check` probes left out by their number. Lines
 // hold counts and fixed words only: a command `orch.py` does not name is `other`. The report names
 // the engine that ran, so no count taken on Node reads as the native binary's, and what the boxes
-// leave out: the daemon, live lock holders, unnamed /tmp paths, runtime folder.
+// leave out: the daemon, live lock holders, unnamed /tmp paths, runtime folder. It says whether the
+// copies were chained, where a call equal on Python's turn never counts either.
 import { subcommandOf } from "../../../src/slice-router/record.ts";
 import type { Reason } from "./calls.ts";
 import type { Difference } from "./compare.ts";
@@ -19,6 +20,7 @@ const VERDICTS = [
   "diverged",
   "no working folder",
   "not reproducible",
+  "equal on Python's turn",
 ] as const satisfies readonly Verdict[];
 const REASONS = ["variable", "pattern", "unparsed"] as const satisfies readonly Reason[];
 
@@ -122,12 +124,13 @@ const unsteady = (forms: ReadonlyMap<string, Form>): string[] =>
 
 /** The report's lines: the rule, the engine, the transcripts it could not read, the probes left
  *  out, one line per form, where the calls that are not reproducible differ, and the totals of each
- *  source. */
+ *  source; after the engine, how the copies ran. */
 export function report(
   forms: ReadonlyMap<string, Form>,
   min: number,
   engine: "node" | "native",
   { unreadable, probes }: { readonly unreadable: number; readonly probes: number },
+  chain = false,
 ): string[] {
   const totals = { real: new Map<string, number>(), generated: new Map<string, number>() };
   const lines = [...forms].map(([name, { real, generated, skipped }]) => {
@@ -144,8 +147,11 @@ export function report(
   const sum = (by: Map<string, number>) =>
     ["pass", "fail", "too few calls"].map((verdict) => `${by.get(verdict) ?? 0} ${verdict}`);
   return [
-    `twin replay: a form passes with at least ${min} distinct calls answered equal, 0 diverged and 0 deferred but wrote; calls deferred without writing, not reproducible or without a working folder never count toward it; real and generated calls are judged apart`,
+    `twin replay: a form passes with at least ${min} distinct calls answered equal, 0 diverged and 0 deferred but wrote; calls deferred without writing, not reproducible, without a working folder or equal on Python's turn never count toward it; real and generated calls are judged apart`,
     `engine: ${engine}`,
+    chain
+      ? "copies: chained, so each engine reads what the other wrote: Python runs on the engine's copy on every other call and after each call the engine hands over"
+      : "copies: made Python's again after each call",
     `unreadable transcripts: ${unreadable}`,
     `excluded calls: ${probes} of --self-check, the native binary's probe, not an orch.py call`,
     "note: both sides run with AO_NO_DAEMON=1, in their own PID namespace, with only the paths the call names under /tmp and an empty runtime folder, so what needs the daemon or a live lock holder is not compared",

@@ -24,6 +24,15 @@ export interface Real {
   readonly state: string;
 }
 
+/** Each real folder a box binds a copy's folder over, with that folder, in the order bwrap mounts
+ *  them. */
+export type Binds = readonly (readonly [string, string])[];
+
+export const bound = (copy: Copy, real: Real): Binds => [
+  [real.config, join(copy.root, "config")],
+  [real.state, join(copy.root, "state")],
+];
+
 export interface Boxed {
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
@@ -33,12 +42,16 @@ export interface Boxed {
 }
 
 export interface Ran {
+  /** Each byte as one Latin-1 character, as for `stderr`: two runs print alike only byte for byte. */
   readonly stdout: string;
   readonly stderr: string;
   /** The exit code, or -1 when a signal or the timeout ended the run. */
   readonly exit: number;
   /** Whether bwrap started the command and saw it end. */
   readonly started: boolean;
+  /** Whether the run printed more than its box keeps, 256 MiB on all its pipes together, so it was
+   *  cut there and what it printed past that is lost. */
+  readonly overflowed: boolean;
 }
 
 export const REFUSAL =
@@ -58,8 +71,7 @@ export function boxArgs(copy: Copy, real: Real, call: Boxed): string[] {
     ["--ro-bind", "/", "/", "--dev", "/dev", "--ro-bind-try", "/dev/shm", "/dev/shm"],
     ["--proc", "/proc", "--tmpfs", "/tmp", ...shown],
     existsSync(runtime) ? ["--tmpfs", runtime] : [],
-    ["--bind", join(copy.root, "config"), real.config],
-    ["--bind", join(copy.root, "state"), real.state],
+    bound(copy, real).flatMap(([at, from]) => ["--bind", from, at]),
     ["--bind", copy.tmp, copy.tmp, "--chdir", call.cwd, ...env],
     ["--unshare-net", "--unshare-pid", "--new-session", "--die-with-parent"],
   ].flat();
@@ -75,10 +87,12 @@ function bwrap(options: readonly string[], command: readonly string[], timeoutMs
   if (path === undefined || [...options, ...command].some((arg) => arg.includes("\0")))
     return { stdout: "", stderr: "", status: null, output: [] };
   return spawnSync(path, ["--args", "0", "--", ...command], {
-    input: [...options, "--json-status-fd", "3"].map((option) => `${option}\0`).join(""),
+    input: Buffer.from(
+      [...options, "--json-status-fd", "3"].map((option) => `${option}\0`).join(""),
+    ),
     env: {},
     stdio: ["pipe", "pipe", "pipe", "pipe"],
-    encoding: "utf8",
+    encoding: "latin1",
     timeout: timeoutMs,
     killSignal: "SIGKILL",
     maxBuffer: 256 * 1024 * 1024,
@@ -93,5 +107,7 @@ export const bwrapWorks = (): boolean =>
 export function inBox(copy: Copy, real: Real, call: Boxed, timeoutMs: number): Ran {
   const done = bwrap(boxArgs(copy, real, call), call.command, timeoutMs);
   const started = /"exit-code"/u.test(String(done.output[3] ?? ""));
-  return { stdout: done.stdout, stderr: done.stderr, exit: done.status ?? -1, started };
+  // spawnSync cuts a run whose pipes hold more than `maxBuffer` bytes in all, and says so.
+  const overflowed = (done as { error?: { code?: unknown } }).error?.code === "ENOBUFS";
+  return { stdout: done.stdout, stderr: done.stderr, exit: done.status ?? -1, started, overflowed };
 }

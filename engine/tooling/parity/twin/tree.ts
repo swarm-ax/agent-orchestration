@@ -4,7 +4,7 @@
 // that ctime was under a second old when taken: a coarse clock can give a later write the same one.
 // The root is in the tree as `.`.
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readdirSync, readlinkSync, readSync } from "node:fs";
 import type { BigIntStats } from "node:fs";
 import { join } from "node:path";
 
@@ -28,7 +28,21 @@ export type Tree = ReadonlyMap<string, Entry>;
 export const sha256 = (bytes: Uint8Array | string): string =>
   createHash("sha256").update(bytes).digest("hex");
 
-const fileHash = (path: string): string => sha256(readFileSync(path));
+const CAP = 256 * 2 ** 20; // The most bytes of one file read, about half of V8's longest string.
+export const UNREAD = "unread"; // The digest of an entry whose bytes no scan or comparison reads.
+/** A file's bytes; none over `CAP`, nor when it reads other than its size, as it changed meanwhile. */
+export function capped(path: string): Buffer | undefined {
+  const size = lstatSync(path).size;
+  if (size > CAP) return undefined;
+  const [fd, bytes] = [openSync(path, "r"), Buffer.alloc(size + 1)];
+  try {
+    return readSync(fd, bytes, 0, size + 1, 0) === size ? bytes.subarray(0, size) : undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+const fileHash = (path: string, bytes = capped(path)): string => (bytes ? sha256(bytes) : UNREAD);
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const FRESH_MS = 1000;
 
 function kindOf(stat: BigIntStats): Kind {
@@ -51,14 +65,26 @@ export function snapshot(root: string, previous?: Tree, hash = fileHash, now = D
     const old = previous?.get(path);
     let digest = "";
     if (kind === "file") digest = unchanged(old, stat) ? old.digest : hash(full);
-    else if (kind === "link") digest = sha256(readlinkSync(full));
+    else if (kind === "link") digest = sha256(readlinkSync(full, { encoding: "buffer" }));
+    // A name not in UTF-8 has no path to give, so its folder is unread, and is copied whole.
+    const names =
+      kind === "dir"
+        ? readdirSync(full, { encoding: "buffer" }).map((raw) => UTF8.decode(raw))
+        : [];
     const mode = Number(stat.mode & 0o7777n);
     const fresh = stat.ctimeNs >= recent;
     tree.set(path, { kind, mode, mtime: stat.mtimeNs, ctime: stat.ctimeNs, digest, fresh });
-    if (kind === "dir")
-      for (const name of readdirSync(full)) add(path === "." ? name : `${path}/${name}`);
+    for (const name of names) entry(join(path, name));
   };
-  add(".");
+  // An entry that cannot be read, or a folder that cannot be listed, is in the tree as unread.
+  function entry(path: string): void {
+    try {
+      add(path);
+    } catch {
+      tree.set(path, { kind: "other", mode: 0, mtime: 0n, ctime: 0n, digest: UNREAD, fresh: true });
+    }
+  }
+  entry(".");
   return tree;
 }
 

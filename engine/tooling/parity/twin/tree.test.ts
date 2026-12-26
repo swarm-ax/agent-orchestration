@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import {
   chmodSync,
+  existsSync,
   lstatSync,
   lutimesSync,
   mkdirSync,
@@ -17,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { same, sha256, snapshot, touched } from "./tree.ts";
+import { capped, same, sha256, snapshot, touched, UNREAD } from "./tree.ts";
 
 /** A snapshot time long after every ctime here, so that no file is fresh. */
 const LATER = Date.now() + 3_600_000;
@@ -221,5 +222,45 @@ void test("touched and same see bytes that changed under the same times", () => 
     const after = new Map(entries);
     assert.deepEqual(touched(before, after), ["d/b.jsonl"]);
     assert.equal(same(before, after), false);
+  });
+});
+
+void test("a file read short of the size it shows gives no bytes, as one cut while read", () => {
+  // A sysfs file shows 4096 bytes and holds a few.
+  const short = "/sys/devices/system/cpu/online";
+  if (existsSync(short)) assert.equal(capped(short), undefined);
+  scratch((root) => assert.deepEqual(capped(join(root, "a.json")), Buffer.from("{}\n")));
+});
+
+void test("a folder holding a name not in UTF-8 is unread, as no path names it; others read as before", () => {
+  scratch((root) => {
+    // U+FFFD, which a lossy reading of 0xFF gives, 0xFF and U+FFFD, and a name led by U+FEFF.
+    writeFileSync(join(root, "d", "\uFFFD"), "a");
+    writeFileSync(join(root, "d", "\xFF\uFFFD"), "b");
+    writeFileSync(join(root, "\uFEFFbom"), "c");
+    const read = snapshot(root);
+    assert.deepEqual(
+      ["d/\uFFFD", "d/\xFF\uFFFD", "\uFEFFbom"].map((path) => read.get(path)?.digest),
+      [sha256("a"), sha256("b"), sha256("c")],
+    );
+    writeFileSync(Buffer.from(join(root, "d", "\xFF"), "latin1"), "d");
+    const tree = snapshot(root);
+    assert.deepEqual(
+      [tree.get("d")?.digest, [...tree.keys()].filter((path) => path.startsWith("d/"))],
+      [UNREAD, []],
+    );
+  });
+});
+
+void test("a link's target is hashed as its bytes", () => {
+  scratch((root) => {
+    // The byte 0xFF, which a lossy reading makes U+FFFD, and U+FFFD itself.
+    symlinkSync(Buffer.from("\xFF", "latin1"), join(root, "raw"));
+    symlinkSync("\uFFFD", join(root, "rep"));
+    const tree = snapshot(root);
+    assert.deepEqual(
+      [tree.get("raw")?.digest, tree.get("rep")?.digest],
+      [sha256(Buffer.from([0xff])), sha256("\uFFFD")],
+    );
   });
 });
