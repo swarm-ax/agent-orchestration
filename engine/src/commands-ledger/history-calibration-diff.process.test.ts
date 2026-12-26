@@ -106,6 +106,32 @@ function decaying(count: number, age: number): Row[] {
 }
 
 const cases: Case[] = [
+  {
+    name: "implicit clock loses decay at a very long half-life",
+    implicit: true,
+    flags: [...report, "--now", "2026-12-10T00:00:00.000999Z"],
+    rows: decaying(5, 537).map((row) =>
+      row.event === "select" ? { ...row, ts: "2026-12-09T23:59:57.999463Z" } : row,
+    ),
+    extra: {
+      "assets.yaml":
+        "preferences:\n  selection:\n    calibration_half_life_days: 150000000\n  select:\n    measured_cost:\n      window_days: 150000000\n",
+    },
+    match: pythonRegex("effort-evidence coverage: none"),
+    defer: "ledger evidence is within the wall clock's current millisecond",
+  },
+  {
+    name: "implicit clock cannot order a binding within the millisecond",
+    implicit: true,
+    flags: [...report, "--now", "2026-12-10T00:00:00.000500Z"],
+    rows: turn(1).map((row) =>
+      row.event === "select"
+        ? { ...row, event: "select-receipt", ts: NOW, binding_ts: "2026-12-10T00:00:00.000500Z" }
+        : { ...row, ts: NOW },
+    ),
+    match: pythonRegex("1 finished attempts"),
+    defer: "ledger evidence is within the wall clock's current millisecond",
+  },
   ...[
     { name: "coverage at the current stamp", rows: decaying(5, 0) },
     {

@@ -77,8 +77,12 @@ export function calibrationRows(path: string, wallClock?: number): Row[] {
     if (outcomeRow(row) === undefined) continue;
     const stamp = compareStamp(row.ts);
     if (stamp === undefined) continue;
-    if (wallClock !== undefined && stamp > wallClock && stamp < wallClock + 1000)
-      deferNow("ledger evidence is within the wall clock's current millisecond");
+    if (wallClock !== undefined) {
+      for (const time of [stamp, compareStamp(row.binding_ts)]) {
+        if (time !== undefined && time > wallClock && time < wallClock + 1000)
+          deferNow("ledger evidence is within the wall clock's current millisecond");
+      }
+    }
     if (Object.hasOwn(row.finding_classes ?? {}, "\0float")) deferNow("non-mapping findings");
     retain(line.text.length);
     rows.push(row);

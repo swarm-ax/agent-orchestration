@@ -94,6 +94,8 @@ export function calibrationView(argv: readonly string[], input: LedgerEnv): Ledg
   const fit = calibrationFit(dataset, catalog, settings, now);
   // Python may sample the clock up to one millisecond later than Date.now().
   const decay = flags.has("--now") ? 1 : 2 ** (-1000 / 86_400_000_000 / settings.halfLife);
+  if (!flags.has("--now") && decay === 1)
+    deferNow("ledger evidence is within the wall clock's current millisecond");
   const lines = report(fit, settings.minItems, flags.has("--full"), decay);
   if (flags.has("--check")) return checkCalibration(data, dataset, rows, now, fit.covered, lines);
   lines.push(`ok: calibration ${settings.mode}; ${fit.totalItems} finished attempts`);
