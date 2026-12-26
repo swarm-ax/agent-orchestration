@@ -8,17 +8,21 @@
 // verification, its action rendered before the write. Cross-PR lineage (TypeScript only) starts the
 // first round in the cap step and certifies a clean round after the append. Not wired into cli.ts:
 // the Python command stays authoritative.
-import { repoAliases } from "../landing/identity.ts";
-import type { Aliases } from "../landing/identity.ts";
-import { truthy } from "./projection.ts";
-import type { Row } from "./projection.ts";
+import { repoAliases, type Aliases } from "../landing/identity.ts";
+import { truthy, type Row } from "./projection.ts";
 import type { RecordedTurn, RecordInput } from "./record-review.ts";
 import type { Finish } from "./report-round.ts";
-import { Defer, direct, expandUser, held, isAscii } from "./report-text.ts";
-import type { Held, Out } from "./report-text.ts";
+import { Defer, direct, expandUser, held, isAscii, type Held, type Out } from "./report-text.ts";
 import { preLedger, selectedRound, type SelectionReads } from "./review-cli.ts";
-import { escalationThreshold, recordFailure, roundPolicy, roundRow } from "./round-inputs.ts";
-import type { PolicyPorts, RoundAssets, RoundTarget } from "./round-inputs.ts";
+import {
+  escalationThreshold,
+  recordFailure,
+  roundPolicy,
+  roundRow,
+  type PolicyPorts,
+  type RoundAssets,
+  type RoundTarget,
+} from "./round-inputs.ts";
 import { judged, lineageRun, type RoundLineage, type StartHook } from "./round-lineage.ts";
 import { need } from "./values.ts";
 import { VERIFICATION, verificationAction } from "./verification-hold.ts";
@@ -352,7 +356,7 @@ function reviewRoundCmd<G>(a: Row, ports: RoundPorts<G>, out: Held): number {
   const hold = ports.compatibility(root, ports.print);
   if (hold !== undefined && hold !== "") return action(ports, 3, `hold review-round; ${hold}`);
   try {
-    const bound = selectedRound(a, ports.selection);
+    const bound = selectedRound(a, ports.selection, root);
     return typeof bound === "string" ? action(ports, 1, bound) : reviewRound(bound, ports, out);
   } catch (error) {
     if (!(error instanceof SkillVersionHold)) throw error;

@@ -7,14 +7,18 @@
 // any text Python would print from an error (a path, a YAML or catalog read).
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { checkView, loadCatalog, resolver } from "../../reviewer-selection/entry.ts";
-import type { CatalogModel, Resolve } from "../../reviewer-selection/entry.ts";
+import {
+  checkView,
+  loadCatalog,
+  resolver,
+  type CatalogModel,
+  type Resolve,
+} from "../../reviewer-selection/entry.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
 import { pyTruthy } from "../landing/forge/py-value.ts";
 import { Defer } from "./report-text.ts";
 import { catalogFile, parsePme } from "./review-identity.ts";
-import { lookup } from "./selection-receipt.ts";
-import type { Lookup } from "./selection-receipt.ts";
+import { lookup, type Lookup } from "./selection-receipt.ts";
 import { PythonRaises, pyEquals } from "./values.ts";
 
 type Args = Readonly<Record<string, unknown>>;
@@ -32,9 +36,10 @@ export interface SelectionPorts {
   readonly now: () => number;
   /** Whether the identity router admits rows, so `shadow_match` and the lookup observer act. */
   readonly identity: () => boolean;
+  readonly matchesRepo: (repo: string, assets: YamlMap) => boolean;
 }
 
-/** The worker run and reviewer the receipt binds, or the action Python prints with rc 1. */
+/** The worker run and reviewer the receipt binds, or a refusal to print with rc 1. */
 export type Loaded =
   | { readonly runId: string; readonly reviewer: string }
   | { readonly action: string };
@@ -119,14 +124,24 @@ function boundReviewer(a: Args, ports: SelectionPorts, assets: YamlMap, bound: P
   return `${provider}:${id}@${effort}`;
 }
 
-/** The checks after the lookup: a reviewer's receipt, bound once to this round's ref and range. */
-function binding(a: Args, receipt: PyObject, bound: PyObject | undefined): PyObject {
+/** The checks after lookup: a reviewer's receipt bound to this round's repository, ref and range. */
+function binding(
+  a: Args,
+  receipt: PyObject,
+  bound: PyObject | undefined,
+  matchesRepo: (repo: string) => boolean,
+): PyObject {
   if (receipt.get("role") !== "reviewer" || (bound && field(bound, "role") !== "reviewer"))
     throw new Defer("fresh_reviewer prints a fresh select");
   if (bound === undefined || named(a.run_id) !== undefined || named(a.reviewer) !== undefined)
     throw new Defer("retry_dispatch prints a dispatch-check and a retry");
   const ref = field(bound, "ref");
-  field(bound, "repo");
+  const repo = field(bound, "repo");
+  if (typeof repo !== "string" || repo === "" || !matchesRepo(repo))
+    throw new PyValueError(
+      "--selection repository must match the checkout and any --repo-name; " +
+        "use the matching checkout and repository name, or select a reviewer for this checkout",
+    );
   if (!pyEquals(ref, cleanRef(typeof a.ref === "string" ? a.ref : null)))
     throw new Defer("retry_dispatch prints a dispatch-check and a retry");
   sameRange(a, bound);
@@ -135,7 +150,7 @@ function binding(a: Args, receipt: PyObject, bound: PyObject | undefined): PyObj
 
 /**
  * `_load_selection(core, a)`: undefined without `--selection`, else the bound worker run and
- * reviewer, or the action of a receipt Python refuses with fixed text.
+ * reviewer, or a refusal with fixed text.
  */
 export function loadSelection(a: Args, ports: SelectionPorts): Loaded | undefined {
   const selection = named(a.selection);
@@ -144,7 +159,7 @@ export function loadSelection(a: Args, ports: SelectionPorts): Loaded | undefine
   try {
     const assets = assetsAt(ports);
     const { receipt, bound } = lookup(selection, assets, ports.ledger, ports.now());
-    const row = binding(a, receipt, bound);
+    const row = binding(a, receipt, bound, (repo) => ports.matchesRepo(repo, assets));
     const runId = row.get("worker_run");
     if (typeof runId !== "string") throw new Defer("a worker run that is not text");
     return { runId, reviewer: boundReviewer(a, ports, assets, row) };

@@ -520,7 +520,14 @@ void test("where the engine cannot read a receipt, binding or assets as Python d
 
 void test("without --selection nothing is read, and the identity router defers the lookup (A2a)", () => {
   const unread = () => assert.fail("nothing is read without --selection");
-  const ports = { ap: "", ledger: "", assets: unread, now: unread, identity: unread };
+  const ports = {
+    ap: "",
+    ledger: "",
+    assets: unread,
+    now: unread,
+    identity: unread,
+    matchesRepo: unread,
+  };
   assert.equal(loadSelection({ selection: "" }, ports), undefined);
   assert.equal(loadSelection({}, ports), undefined);
   // A receipt that loads without the router defers under it.

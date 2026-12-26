@@ -81,6 +81,7 @@ const selection = (a: Row): SelectionPorts => ({
   assets: () => new Map(),
   now: () => Date.parse(NOW) * 1000,
   identity: () => false,
+  matchesRepo: (repo) => repo === "r",
 });
 
 /** The same receipt read by a TypeScript round and by Python's CLI with the bridge: what each

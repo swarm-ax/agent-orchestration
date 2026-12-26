@@ -18,6 +18,7 @@ import { recordGate, type Gate } from "../ledger/gate-state.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import {
   nodeRoundPorts,
+  nodeRoundCapPorts,
   nodeGatePorts,
   nodeRecordPorts,
   nowIso,
@@ -26,8 +27,13 @@ import {
   type Row,
 } from "./entry.ts";
 import { Defer } from "./report-text.ts";
-import { runReviewRoundCommand } from "./review-round-cli.ts";
-import { BOUND, ledger, NOW, RECEIPT, SEL } from "./selection-harness.process.test.ts";
+import {
+  BOUND,
+  ledger as receiptLedger,
+  NOW,
+  RECEIPT,
+  SEL,
+} from "./selection-harness.process.test.ts";
 
 const join = (...parts: string[]) => parts.join("/").replaceAll("//", "/");
 const TEMP = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-p4c-unit-")));
@@ -139,12 +145,12 @@ for (const [label, source, boundRepo, explicit, aliases, accepts] of [
     );
     const range =
       source === "origin" ? { head: repo.head2 } : { base: repo.base, head: repo.head2 };
-    const before = ledger(
+    const before = receiptLedger(
       { ...RECEIPT, ...range, repo: boundRepo },
       { ...BOUND, ...range, repo: boundRepo },
     );
     writeFileSync(sb.ledger, before);
-    const result = runReviewRoundCommand(
+    const ns = parsedNs(
       [
         "--ref",
         "v1",
@@ -164,16 +170,22 @@ for (const [label, source, boundRepo, explicit, aliases, accepts] of [
         NOW,
         ...explicit,
       ],
-      { cwd: repo.cwd, env: sb.env },
+      repo.cwd,
+      sb.home,
     );
-    assert.equal(result.status, "handled", JSON.stringify(result));
+    const out: string[] = [];
+    const ports = nodeRoundCapPorts(ns, { cwd: repo.cwd, env: sb.env, print: (l) => out.push(l) });
+    const result = runReviewRound(ns, ports);
     if (!accepts) {
-      assert.equal(result.exitCode, 1, result.stdout);
-      assert.match(result.stdout, /action: .*selection.*repository/u);
+      assert.equal(result, 1, out.join("\n"));
+      assert.ok(
+        out.some((line) => line.startsWith("action: --selection repository")),
+        out.join("\n"),
+      );
       assert.equal(readFileSync(sb.ledger, "utf8"), before);
       assert.equal(existsSync(`${sb.ledger}.reviews.lock.sqlite`), false);
     } else {
-      assert.equal(result.exitCode, 0, result.stdout);
+      assert.equal(result, 0, out.join("\n"));
       const rounds = readRows(sb.ledger).filter((r) => r.event === "review-round");
       assert.deepEqual(
         rounds.map((r) => [r.repo, r.run_id]),

@@ -114,7 +114,14 @@ function selectionPorts(s: State): (a: Row) => SelectionPorts {
     const ledgerPath = typeof a.ledger === "string" && a.ledger !== "" ? a.ledger : `${ap}.jsonl`;
     const load = parseAssets(s.assets, ap);
     const assets = load.ok ? load.assets : new Map();
-    return { ap, ledger: ledgerPath, assets: () => assets, now: () => NOW, identity: () => false };
+    return {
+      ap,
+      ledger: ledgerPath,
+      assets: () => assets,
+      now: () => NOW,
+      identity: () => false,
+      matchesRepo: (repo) => repo === "r",
+    };
   };
 }
 
