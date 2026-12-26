@@ -27,6 +27,8 @@ export type RevApp = Exclude<p7a.Approved, p7a.Stop>;
 const UN = ["scope", "old_base", "old_head", "delta_from", "candidate_sha256"];
 const UN2 = [...UN, "candidate_manifest_sha256", "unexecuted", "resolves"];
 const SCOPE = new Set<unknown>(["implementation", "select", "scope"]);
+const AUTH_EV = new Set<unknown>("select implementation complete self-review".split(" "));
+const LEG_EV = new Set<unknown>([...AUTH_EV, "review-round", "review-cap"]);
 const FU0 = { exposed: [], holdHours: 24, allFollowups: [], followups: [], hold: null };
 const nowOf = (d: Date) => ({ ms: d.getTime(), offsetMinutes: -d.getTimezoneOffset() });
 const chainOf = (ev: RevEv) => (Object.keys(ev.chain).length > 0 ? ev.chain : null);
@@ -113,10 +115,8 @@ function matchRange(rc: RC, rows: readonly Row[], allow: boolean) {
   const [base, head] = [rev.reviewCommit(rc.git, bArg), rev.reviewCommit(rc.git, hArg ?? "HEAD")];
   if (base === undefined || head === undefined) return defer("unresolvable range");
   if (allow && rows.length === 0) return { reviews: [] as const, head, ...empty };
-  if (
-    p.legacyItem &&
-    rows.some((r) => r.ref === p.legacyItem?.ref && (r.base !== base || r.head !== head))
-  )
+  const badLeg = (r: Row) => r.ref === p.legacyItem?.ref && (r.base !== base || r.head !== head);
+  if (p.legacyItem && rows.some(badLeg))
     throw new ld.LandingError("record a full independent review of the exact landing range");
   const num = rows.map((r, i) => [i + 1, r] as const);
   const exact = num.filter(([, r]) => r.base === base && r.head === head);
@@ -151,22 +151,24 @@ function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void
 function skipEntry(r: Row, p: LP): boolean {
   if (r.event === "gate" || r.event === "friction" || r.ref === undefined || r.ref === null)
     return true;
-  if (r.event === "review-round" && r.ref === p.legacyItem?.ref) return true;
-  if (!ld.parseForgeItem(p.ref) || ld.aliasRepo(r.repo, p.aliases) !== p.repo) return false;
-  return (
-    r.ref === p.legacyItem?.ref ||
-    (r.ref === p.ref && (r.event === "implementation" || r.event === "select"))
-  );
+  if (!ld.parseForgeItem(p.ref) || p.repo === null || ld.aliasRepo(r.repo, p.aliases) !== p.repo)
+    return false;
+  const leg = r.ref === p.legacyItem?.ref && p.trustedNames.has(p.repo) && LEG_EV.has(r.event);
+  return leg || (r.ref === p.ref && (r.event === "implementation" || r.event === "select"));
+}
+
+function sameRef(r: Row, p: LP, pNum: Str, n: Str, sC: boolean): boolean {
+  const eq = r.ref === p.ref || r.ref === p.legacyItem?.ref || sC || (pNum !== null && n === pNum);
+  return eq || ledgerRefKey(r.ref) === ledgerRefKey(p.ref);
 }
 
 function checkEntry(r: Row, p: LP, pNum: Str, bArg: string, hSha?: string): void {
   if (skipEntry(r, p)) return;
   const [n, sC] = [prNum(r.ref), rev.capRefKey(r.ref) === rev.capRefKey(p.ref)];
-  const [ok, sN] = [
+  const [ok, same] = [
     r.ref === p.ref || n !== null || isPlainRef(r.ref),
-    pNum !== null && n === pNum,
+    sameRef(r, p, pNum, n, sC),
   ];
-  const same = r.ref === p.ref || sC || sN || ledgerRefKey(r.ref) === ledgerRefKey(p.ref);
   const repo = ld.aliasRepo(r.repo, p.aliases);
   if (repo === null && (same || !ok)) defer("missing repo");
   if (repo !== null && same && p.fixedRepo && p.repo !== null && repo !== p.repo) defer("repo");
@@ -203,19 +205,16 @@ export function ledgerNames(entries: readonly rev.Entry[], ref: string, git: G):
 export function entryCheck(a: Ns, p: LP, git?: G, env?: Env, cl?: boolean): (r: Row) => void {
   const [base, head] = precheckPolicy(a, p, git, env, cl);
   const num = prNum(ld.parseForgeItem(p.ref)?.itemId ?? p.ref);
-  // Alternate labels and stale rounds may explain a missing review. Recheck
-  // them on the same snapshot before any range can qualify for admission.
   const advice = cl === true && ld.parseForgeItem(p.ref) !== undefined;
   return (r) => {
-    const alternate = r.ref !== p.ref && r.ref !== p.legacyItem?.ref;
-    if (
-      advice &&
-      alternate &&
-      ["select", "implementation", "complete", "self-review"].includes(String(r.event))
-    )
-      return;
-    if (advice && r.event === "review-round" && (alternate || r.base !== base || r.head !== head))
-      return;
+    if (advice) {
+      const alt = r.ref !== p.ref && r.ref !== p.legacyItem?.ref;
+      const repo = ld.aliasRepo(r.repo, p.aliases);
+      const other = r.ref === p.legacyItem?.ref && repo !== null && !p.names.has(repo);
+      if (alt && AUTH_EV.has(r.event)) return;
+      if (r.event === "review-round" && (alt || other || r.base !== base || r.head !== head))
+        return;
+    }
     checkEntry(r, p, num, base, head);
   };
 }
@@ -320,10 +319,7 @@ export function nodeReviewApproval(rc: RC, ev: RevEv, cr: Str, em: Emit): RevApp
   const policy = { ...p, parsed, assets, now: nowOf(p.now) };
   const i1 = { a, replay, repoDir, clearing, item: prepared?.item ?? null, gateInputs };
   const entries = rc.entries ?? readLedger(rc.pol.ledgerPath);
-  const io1 = {
-    loadCatalog: () => loadCat(pre),
-    implementationReceipt: receiptFor(p, entries),
-  };
+  const io1 = { loadCatalog: () => loadCat(pre), implementationReceipt: receiptFor(p, entries) };
   const io2: p7a.ApprovalPorts = {
     ...io1,
     scopeRows: () => scopeRows(p, entries),

@@ -86,7 +86,7 @@ function admitted(
   target: Target,
   missingPrHead: boolean,
 ): LandingStop | undefined {
-  if (scopedLegacyRefs(input.assets))
+  if (usesLandingForge(input.a) && scopedLegacyRefs(input.assets))
     return hold(
       "association-scope",
       HOLD + "put preferences.review.legacy_item_refs in base assets.yaml",
