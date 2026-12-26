@@ -28,6 +28,7 @@ import {
   createLedgerRecorder,
   DEFAULT_TAIL_MAX_BYTES,
   INVALID_STAMP,
+  sameStamp,
   segmentStamp,
   type LedgerRecorder,
   type LedgerScan,
@@ -492,5 +493,18 @@ void test("L18 & L21(a,c): symlinks, racy archive, side files, double scan, undr
     assert.equal(rDup.verify({ invalidates: inv }), true);
     assertDefers(() => rDup.scanLedger(ledgerB, () => undefined));
     assertDefers(() => createLedgerRecorder().scanLedger(ledgerA, () => "stopped-early"));
+
+    // normStamp / sameStamp parity on null, bigint, safe int, negative, float, NaN, Infinity, unsafe int.
+    assert.equal(sameStamp(null, null), true);
+    assert.equal(sameStamp([1n, 2n, 3n, 4n, 5n], [1, 2, 3, 4, 5]), true);
+    assert.equal(sameStamp(INVALID_STAMP, INVALID_STAMP), false);
+    for (const bad of [
+      [-1, 2, 3, 4, 5],
+      [1, 2.5, 3, 4, 5],
+      [1, 2, Number.NaN, 4, 5],
+      [1, 2, Number.POSITIVE_INFINITY, 4, 5],
+      [1, 2, Number.MAX_SAFE_INTEGER + 1, 4, 5],
+    ] as const)
+      assert.equal(sameStamp(bad, bad), false);
   });
 });

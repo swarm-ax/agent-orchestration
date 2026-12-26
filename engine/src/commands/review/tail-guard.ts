@@ -36,13 +36,7 @@ export const SCOPED_GOVERNANCE_EVENTS: ReadonlySet<string> = new Set([
   ),
 ]);
 const REF_OPTIONAL: ReadonlySet<string> = new Set(["select", "select-receipt", "retro"]);
-const RUN_ID_FIELDS = [
-  "run_id",
-  "worker_run",
-  "selection",
-  "selection_run_id",
-  "review_run",
-] as const;
+const RUN_ID_FIELDS = "run_id worker_run selection selection_run_id review_run".split(" ");
 const PARENT_TEXT_FIELDS = ["parent_row_id", "amendment_of", "amends", "parent_digest"] as const;
 const ID_REF_FIELDS = ["local_id", "claim", "ref"] as const;
 const ID_PCT_FIELDS = ["authority", "path", "repo_path", "repo", "namespace"] as const;
@@ -75,19 +69,27 @@ const strVal = (v: unknown): string | undefined =>
 
 function normStamp(s: SegmentStamp | null): NormStamp | null {
   if (s === null) return null;
-  const out = s.map((v) => (typeof v === "bigint" ? v : Number.isSafeInteger(v) ? BigInt(v) : -1n));
-  return out.every((n) => n >= 0n) ? (out as unknown as NormStamp) : null;
+  const n = (v: StatVal): bigint =>
+    typeof v === "bigint" ? v : Number.isSafeInteger(v) ? BigInt(v) : -1n;
+  const [a, b, c, d, e] = [n(s[0]), n(s[1]), n(s[2]), n(s[3]), n(s[4])];
+  return a >= 0n && b >= 0n && c >= 0n && d >= 0n && e >= 0n ? [a, b, c, d, e] : null;
 }
 
-const sameStamp = (l: SegmentStamp | null, r: SegmentStamp | null): boolean => {
+export const INVALID_STAMP: SegmentStamp = [-1n, -1n, -1n, -1n, -1n];
+
+export const sameStamp = (l: SegmentStamp | null, r: SegmentStamp | null): boolean => {
   if (l === null && r === null) return true;
   const [a, b] = [normStamp(l), normStamp(r)];
   return a !== null && b !== null && a.every((x, i) => x === b[i]);
 };
 
 export function segmentStamp(path: string): SegmentStamp | null {
-  const st = fs.statSync(path, { bigint: true, throwIfNoEntry: false });
-  return st === undefined ? null : [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs];
+  try {
+    const st = fs.lstatSync(path, { bigint: true });
+    return st.isFile() ? [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs] : INVALID_STAMP;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? null : INVALID_STAMP;
+  }
 }
 
 export function captureLedgerRevision(activePath: string): LedgerRevision {
@@ -98,8 +100,8 @@ export function captureLedgerRevision(activePath: string): LedgerRevision {
       .readdirSync(dir)
       .filter((n) => n.startsWith(`${base}.`) && ARCHIVE_SUFFIX.test(n.slice(base.length)))
       .sort();
-  } catch {
-    // Missing or unreadable ledger dir fails closed on the active segment stamp.
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") return [[activePath, INVALID_STAMP]];
   }
   return [
     ...names.map((n): LedgerSegmentRev => [join(dir, n), segmentStamp(join(dir, n))]),
@@ -182,7 +184,7 @@ function planTailRead(
   return plan ?? "unchanged";
 }
 
-function parseDeltaRows(chunk: Buffer): TailRow[] | null {
+export function parseDeltaRows(chunk: Buffer): TailRow[] | null {
   if (chunk[chunk.length - 1] !== 0x0a || chunk.includes(0x0d) || !isUtf8(chunk)) return null;
   const rows: TailRow[] = [];
   for (const line of chunk.toString("utf8").slice(0, -1).split("\n")) {

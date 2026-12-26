@@ -1,0 +1,6 @@
+{
+  "path": "src/commands/review/read-journal-ledger-native.process.test.ts",
+  "rule": "no-skipped-node-tests",
+  "line": 19,
+  "request": "#618"
+}
