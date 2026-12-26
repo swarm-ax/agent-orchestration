@@ -250,7 +250,10 @@ const cases: Case[] = [
     ...withState('{"days": {"0": "2999-01-01"}}', { defers: true }),
   }),
   tick("state with a non-ASCII key", ["--snapshot", "s.json", ...NOW], {
-    ...withState('{"days": {"caf\\u00e9": "2999-01-01"}}', { defers: true }),
+    ...withState('{"days": {"caf\\u00e9": "2999-01-01"}}', { mutates: true }),
+  }),
+  tick("state with a lone surrogate key", ["--snapshot", "s.json", ...NOW], {
+    ...withState('{"days": {"\\ud800": "2999-01-01"}}', { defers: true }),
   }),
   tick("state with a bad day", ["--snapshot", "s.json", ...NOW], {
     ...withState('{"days": {"x": "bad"}}', { defers: true }),
@@ -268,7 +271,13 @@ const cases: Case[] = [
     ...withState("{}", { defers: true }),
   }),
   tick("state with a float", ["--snapshot", "s.json", ...NOW], {
-    ...withState('{"days": {}, "n": 1.5}', { defers: true }),
+    ...withState('{"days": {}, "n": 1.5}', { mutates: true }),
+  }),
+  tick("state with an oversized integer", ["--snapshot", "s.json", ...NOW], {
+    ...withState(`{"days": {}, "n": ${"9".repeat(4500)}}`, { defers: true }),
+  }),
+  tick("state nested deeper than 100", ["--snapshot", "s.json", ...NOW], {
+    ...withState(`{"days": {}, "n": ${"[".repeat(120)}${"]".repeat(120)}}`, { defers: true }),
   }),
   tick("state that is a link", ["--snapshot", "s.json", ...NOW], {
     ...defers({
