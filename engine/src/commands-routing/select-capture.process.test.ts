@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -8,6 +17,7 @@ import test, { type TestContext } from "node:test";
 import { parseYaml, type YamlMap } from "../core/yaml.ts";
 import { missingCacheAction } from "../host/discovery-guard.ts";
 import { buildDiscoveryCache, readDiscoveryCache, writeDiscoveryCache } from "../host/discovery.ts";
+import { runSelect } from "./select.ts";
 
 const wire = new URL("../slice-router/wire-native.ts", import.meta.url);
 const oracle = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
@@ -189,5 +199,39 @@ ${adapter}`,
       [actual.status, actual.stdout, actual.stderr],
       [expected.status, expected.stdout, expected.stderr],
     );
+  });
+}
+
+for (const kind of ["oversized", "unreadable", "directory", "dangling symlink"]) {
+  void test(`direct select defers with ${kind} assets without capturing discovery`, (t) => {
+    if (kind === "unreadable" && process.getuid?.() === 0) {
+      t.skip("root can read files with mode 000");
+      return;
+    }
+    const box = sandbox(
+      t,
+      `printf 'attempt\n' >> attempts
+${adapter}`,
+    );
+    if (kind === "oversized") {
+      const original = readFileSync(box.assetsFile, "utf8");
+      writeFileSync(box.assetsFile, original + "#" + " ".repeat(1024 * 1024) + "\n");
+    } else if (kind === "unreadable") {
+      chmodSync(box.assetsFile, 0o000);
+    } else {
+      rmSync(box.assetsFile);
+      if (kind === "directory") mkdirSync(box.assetsFile);
+      else symlinkSync("missing-assets.yaml", box.assetsFile);
+    }
+    const { cwd, env } = box.options;
+    const result = runSelect(["--role", "reviewer"], {
+      cwd,
+      repoRoot: cwd,
+      env,
+      assetsPath: box.assetsFile,
+    });
+    assert.deepEqual(result, { kind: "defer", reason: "assets cannot be read" });
+    assert.equal(existsSync(join(cwd, "attempts")), false);
+    assert.equal(existsSync(box.cache), false);
   });
 }

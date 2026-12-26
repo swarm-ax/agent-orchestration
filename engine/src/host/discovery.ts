@@ -72,6 +72,25 @@ const validSeg = (val: string, label: string): string => {
   return val;
 };
 
+const readable = (stat: fs.Stats): boolean => stat.isFile() && stat.size <= MAX_BYTES;
+
+/** Only an absent directory entry gets defaults. A dangling link must fail the target stat. */
+export function readAssetsBytes(full: string): Uint8Array | undefined {
+  const entry = fs.lstatSync(full, { throwIfNoEntry: false });
+  if (entry === undefined) return undefined;
+  if (!readable(entry.isSymbolicLink() ? fs.statSync(full) : entry))
+    throw new Error("assets path is not readable");
+  const fd = fs.openSync(full, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  try {
+    if (!readable(fs.fstatSync(fd))) throw new Error("assets path is not readable");
+    const bytes = fs.readFileSync(fd);
+    if (bytes.length > MAX_BYTES) throw new Error("assets path is not readable");
+    return bytes;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /** Extended harness detection (design §2.1): explicit, env override, then runtime signals. */
 export function detectDiscoveryHarness(env: Env, explicit?: string): string | undefined {
   const direct = trimOpt(explicit) ?? trimOpt(env.AGENT_ORCHESTRATION_HARNESS);

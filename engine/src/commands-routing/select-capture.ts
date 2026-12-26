@@ -2,7 +2,7 @@ import { prepareDiscovery, type PreparedDiscovery } from "../commands/ops/discov
 import { assetsPath as defaultAssetsPath } from "../core/assets.ts";
 import { MAX_DISCOVERY_BYTES } from "../host/discovery-capture.ts";
 import { tryLoadAssetsMap } from "../host/discovery-guard.ts";
-import { detectDiscoveryHarness, writeDiscoveryCache } from "../host/discovery.ts";
+import { detectDiscoveryHarness, readAssetsBytes, writeDiscoveryCache } from "../host/discovery.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 export function stageSelectDiscovery({
@@ -14,8 +14,8 @@ export function stageSelectDiscovery({
   const harness = detectDiscoveryHarness(env);
   if (harness === undefined) return undefined;
   const explicit = assetsPath === defaultAssetsPath(env, env.HOME ?? "") ? undefined : assetsPath;
-  const assets = tryLoadAssetsMap(env, cwd, explicit);
-  if (assets === undefined) return undefined;
+  const assets = tryLoadAssetsMap(env, cwd, explicit, readAssetsBytes);
+  if (assets === undefined) deferNow("assets cannot be read");
   if (selectCapture !== undefined) selectCapture.attempt = { prepared: undefined };
   const prepared = prepareDiscovery(
     ["--capture", "--harness", harness, ...(explicit === undefined ? [] : ["--assets", explicit])],
