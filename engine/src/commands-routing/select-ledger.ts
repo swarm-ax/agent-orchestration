@@ -7,9 +7,10 @@ import {
   located,
   named,
   openSegment,
+  streamLedgerLines,
   type ReadFailure,
 } from "../commands/ledger/reader.ts";
-import type { LedgerScan, ReadJournal } from "../commands/review/entry-e1.ts";
+import type { ReadJournal } from "../commands/review/entry-e1.ts";
 import {
   loadArchiveSummaries,
   persistArchiveSummaries,
@@ -95,23 +96,6 @@ function* archiveLines(archives: readonly string[]) {
   }
 }
 
-function* activeLines(scan: LedgerScan, onNoFinalNewline: () => void) {
-  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  let rest = "";
-  for (const chunk of scan.readActiveChunks()) {
-    if (chunk.includes(13)) deferNow("ledger has carriage returns");
-    const lines = decoder.decode(chunk, { stream: true }).split("\n");
-    lines[0] = rest + lines[0];
-    rest = lines.pop() ?? "";
-    yield* lines;
-  }
-  rest += decoder.decode();
-  if (rest !== "") {
-    onNoFinalNewline();
-    yield rest;
-  }
-}
-
 function readRows(
   archives: readonly string[],
   active: Iterable<string>,
@@ -188,7 +172,7 @@ export function loadSelectLedger(
     const loaded = journal.scanLedger(ledger, (scan) => {
       const result = readRows(
         scan.archives,
-        activeLines(scan, () => {
+        streamLedgerLines(scan.readActiveChunks(), deferNow, () => {
           pendingDefer = "the ledger lacks a final newline";
           journal.addCheck(() => false);
         }),

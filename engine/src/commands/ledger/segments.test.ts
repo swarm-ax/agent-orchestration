@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 
-import { ledgerLines } from "./reader.ts";
+import { ledgerLines, streamLedgerLines } from "./reader.ts";
 
 const texts = (real: string): string[] => [...ledgerLines(real)].map((line) => line.text);
 
@@ -80,6 +80,17 @@ void test("a row longer than the buffer is read whole, terminated or not", () =>
 void test("CRLF is one line break even across read chunks", () => {
   const wide = "x".repeat(256 * 1024 - 2);
   assert.deepEqual(read(`\n${wide}\r\n\r\ny\nz\r\nlast`), ["", wide, "", "y", "z", "last"]);
+});
+
+void test("journal streams preserve a BOM and split CRLF across chunks", () => {
+  const chunks = ["\ufeff{}\r", "\n\r", "\n{}\n", "last"].map((text) => Buffer.from(text));
+  let unterminated = 0;
+  const rows = streamLedgerLines(chunks, undefined, () => unterminated++);
+  assert.deepEqual([...rows], ["\ufeff{}", "", "{}", "last"]);
+  assert.equal(unterminated, 1);
+  assert.throws(() => [...streamLedgerLines([Buffer.from("{}\r")])], {
+    message: "ledger has carriage returns",
+  });
 });
 
 void test("a bare carriage return or bad UTF-8 in a later chunk fails the read", () => {

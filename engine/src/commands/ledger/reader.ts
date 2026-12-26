@@ -238,6 +238,32 @@ export function* linesOf(
   }
 }
 
+/** Decode a journal stream without changing the bytes it hashes. */
+export function* streamLedgerLines(
+  chunks: Iterable<Buffer>,
+  defer: (reason: string) => never = deferNow,
+  onUnterminated?: () => void,
+): Generator<string> {
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  let pending = "";
+  for (const chunk of chunks) {
+    const lines = decoder.decode(chunk, { stream: true }).split("\n");
+    lines[0] = pending + lines[0];
+    pending = lines.pop() ?? "";
+    for (const raw of lines) {
+      const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+      if (line.includes("\r")) defer("ledger has carriage returns");
+      yield line;
+    }
+  }
+  pending += decoder.decode();
+  if (pending.includes("\r")) defer("ledger has carriage returns");
+  if (pending !== "") {
+    onUnterminated?.();
+    yield pending;
+  }
+}
+
 /** `os.path.realpath` of a ledger that is no link itself; `undefined` when its folder is missing. */
 export function located(path: string, fail: Fail): string | undefined {
   try {
