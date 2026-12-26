@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import * as fs from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
+import process from "node:process";
 
 import { runGit, spawnTextExec, type Exec } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -11,10 +12,50 @@ export type PlainGitOptions = {
   readonly mode?: "identity" | "refs";
   readonly maxEntries?: number;
   readonly exec?: Exec;
+  readonly platform?: NodeJS.Platform;
 };
 type EnvMap = Readonly<Record<string, string | undefined>>;
 const BIG = { bigint: true } as const;
-const GIT_ENV = ["GIT_CONFIG_NOSYSTEM", "GIT_NO_LAZY_FETCH", "GIT_TERMINAL_PROMPT"];
+const GIT_KEEP = ["GIT_CONFIG_NOSYSTEM", "GIT_NO_LAZY_FETCH", "GIT_TERMINAL_PROMPT"];
+const DISALLOWED_GIT_ENV = new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_CEILING_DIRECTORIES",
+  "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+  "GIT_NAMESPACE",
+  "GIT_CONFIG",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_SYSTEM",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_GRAFT_FILE",
+  "GIT_SHALLOW_FILE",
+  "GIT_REPLACE_REF_BASE",
+  "GIT_NO_REPLACE_OBJECTS",
+  "GIT_QUARANTINE_PATH",
+  "GIT_EXEC_PATH",
+  "GIT_INDEX_FILE",
+  "GIT_LITERAL_PATHSPECS",
+  "GIT_GLOB_PATHSPECS",
+  "GIT_NOGLOB_PATHSPECS",
+  "GIT_ICASE_PATHSPECS",
+  "GIT_ATTR_NOSYSTEM",
+]);
+const DARWIN_SYSTEM_CONFIGS = [
+  "/Library/Developer/CommandLineTools/usr/share/git-core/gitconfig",
+  "/Applications/Xcode.app/Contents/Developer/usr/share/git-core/gitconfig",
+  "/opt/homebrew/etc/gitconfig",
+  "/usr/local/etc/gitconfig",
+];
+const isDisallowedGitEnv = (key: string): boolean =>
+  DISALLOWED_GIT_ENV.has(key) ||
+  key.startsWith("GIT_CONFIG_KEY_") ||
+  key.startsWith("GIT_CONFIG_VALUE_");
+const isNoSystem = (value: string | undefined): boolean =>
+  value === "1" || value?.toLowerCase() === "true";
 const GITFILE = pythonRegex(String.raw`^gitdir: ([^\x00\r\n]+)\r?\n?\Z`);
 const COMMONDIR = pythonRegex(String.raw`^([^\x00\r\n]+)\r?\n?\Z`);
 const SHA = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\r?\n?\Z`);
@@ -35,8 +76,8 @@ const identity = (stat: fs.BigIntStats): string => `${stat.mode}:${stat.dev}:${s
 function dirIdentity(path: string, allowLink: boolean): [string, string] {
   const before = lstat(path);
   if (!before) return unsupported();
+  if (!allowLink && before.isSymbolicLink()) unsupported();
   const real = realpath(path);
-  if (!allowLink && real !== path) unsupported();
   const target = lstat(real);
   if (target?.isDirectory() !== true) return unsupported();
   const link = before.isSymbolicLink() ? fs.readlinkSync(path) : "";
@@ -58,7 +99,7 @@ function watchAbsent(journal: ReadJournal, path: string): void {
 function readPlain(journal: ReadJournal, path: string): Buffer | undefined {
   const read = journal.readFile(path);
   if (read.kind === "absent") return undefined;
-  if (read.kind !== "file" || read.real !== path) return unsupported();
+  if (read.kind !== "file" || read.symlink) return unsupported();
   return read.bytes;
 }
 
@@ -67,21 +108,30 @@ function gitDirs(journal: ReadJournal, rootReal: string): [string, string] {
   if (lstat(dot)?.isDirectory() === true) return [dot, dot];
   const pointer = utf8.decode(readPlain(journal, dot) ?? unsupported());
   const path = GITFILE.exec(pointer)?.[1] ?? unsupported();
-  const gitDir = watchDir(journal, resolve(rootReal, path));
+  const rawGitDir = resolve(rootReal, path);
+  const gitDir = watchDir(journal, rawGitDir);
   const common = utf8.decode(readPlain(journal, join(gitDir, "commondir")) ?? unsupported());
-  const commonDir = resolve(gitDir, COMMONDIR.exec(common)?.[1] ?? unsupported());
+  const commonDir = resolve(rawGitDir, COMMONDIR.exec(common)?.[1] ?? unsupported());
   if (gitDir === commonDir) unsupported();
   watchAbsent(journal, join(gitDir, "config"));
   return [gitDir, commonDir];
 }
 
-function sealConfigs(journal: ReadJournal, paths: string[], env: EnvMap): Set<string> {
+function sealConfigs(
+  journal: ReadJournal,
+  paths: string[],
+  env: EnvMap,
+  platform: NodeJS.Platform,
+): Set<string> {
   const configs = [...paths];
   if (env.XDG_CONFIG_HOME !== undefined && env.XDG_CONFIG_HOME !== "")
     configs.push(join(env.XDG_CONFIG_HOME, "git", "config"));
   if (env.HOME !== undefined && env.HOME !== "")
     configs.push(join(env.HOME, ".config", "git", "config"), join(env.HOME, ".gitconfig"));
-  if (env.GIT_CONFIG_NOSYSTEM !== "1") configs.push("/etc/gitconfig");
+  if (!isNoSystem(env.GIT_CONFIG_NOSYSTEM)) {
+    configs.push("/etc/gitconfig");
+    if (platform === "darwin") configs.push(...DARWIN_SYSTEM_CONFIGS);
+  }
   const origins = new Set<string>();
   for (const path of configs) {
     const read = journal.readFile(path);
@@ -91,10 +141,10 @@ function sealConfigs(journal: ReadJournal, paths: string[], env: EnvMap): Set<st
   return origins;
 }
 
-function topology(journal: ReadJournal, root: string, env: EnvMap) {
+function topology(journal: ReadJournal, root: string, env: EnvMap, platform: NodeJS.Platform) {
   const rootReal = watchDir(journal, root, true);
-  const [gitDir, commonDir] = gitDirs(journal, rootReal);
-  watchDir(journal, commonDir);
+  const [gitDir, rawCommonDir] = gitDirs(journal, rootReal);
+  const commonDir = watchDir(journal, rawCommonDir);
   watchDir(journal, join(commonDir, "objects"));
   watchDir(journal, join(commonDir, "refs"));
   watchAbsent(journal, join(commonDir, "commondir"));
@@ -102,7 +152,7 @@ function topology(journal: ReadJournal, root: string, env: EnvMap) {
     for (const name of ["reftable", "remotes", "branches"]) watchAbsent(journal, join(dir, name));
   const head = readPlain(journal, join(gitDir, "HEAD")) ?? unsupported();
   const local = [join(commonDir, "config"), join(gitDir, "config.worktree")];
-  const origins = sealConfigs(journal, local, env);
+  const origins = sealConfigs(journal, local, env, platform);
   return { rootReal, gitDir, commonDir, head, origins };
 }
 
@@ -113,8 +163,12 @@ function envSignature(env: EnvMap): string {
     if (key === "HOME" || key === "XDG_CONFIG_HOME") {
       if (value !== "" && !isAbsolute(value)) unsupported();
     } else if (key.startsWith("GIT_")) {
-      if (!GIT_ENV.includes(key)) unsupported();
-      if (key === "GIT_CONFIG_NOSYSTEM" && !["", "0", "1"].includes(value)) unsupported();
+      if (isDisallowedGitEnv(key)) unsupported();
+      if (
+        key === "GIT_CONFIG_NOSYSTEM" &&
+        !["", "0", "1", "false", "true"].includes(value.toLowerCase())
+      )
+        unsupported();
     } else continue;
     pairs.push(`${key}=${value}`);
   }
@@ -165,6 +219,7 @@ function followSymrefChain(journal: ReadJournal, commonDir: string, bytes: Buffe
     const leaf = parts.pop() ?? unsupported();
     for (const part of parts) {
       dir = join(dir, part);
+      if (lstat(dir) === null) return watchAbsent(journal, dir);
       watchDir(journal, dir);
     }
     const target = readPlain(journal, join(dir, leaf));
@@ -197,7 +252,7 @@ type Sealed = ReturnType<typeof topology>;
 // Real git must agree with the sealed layout and read only sealed config files.
 function askGit(exec: Exec, env: EnvMap, sealed: Sealed): void {
   const { rootReal, gitDir, commonDir } = sealed;
-  const options = { cwd: rootReal, env, keepEnv: GIT_ENV };
+  const options = { cwd: rootReal, env, keepEnv: GIT_KEEP };
   const rev = runGit(
     exec,
     [
@@ -238,13 +293,14 @@ export function watchPlainGit(
     const snapshot = { ...env };
     const signature = envSignature(snapshot);
     const sameEnv = () => envSignature(env) === signature;
+    const platform = opts?.platform ?? process.platform;
     const gate = createReadJournal();
-    const sealed = topology(gate, root, snapshot);
+    const sealed = topology(gate, root, snapshot, platform);
     gate.addCheck(sameEnv);
     const { gitDir, commonDir } = sealed;
     askGit(opts?.exec ?? spawnTextExec, snapshot, sealed);
 
-    const watched = topology(journal, root, snapshot);
+    const watched = topology(journal, root, snapshot, platform);
     journal.addCheck(sameEnv);
     if (!gate.verify()) unsupported();
     if (opts?.mode === "identity") return;
