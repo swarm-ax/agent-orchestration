@@ -1,0 +1,186 @@
+import { spawnSync } from "node:child_process";
+import { accessSync, constants, statSync } from "node:fs";
+import { constants as osConstants } from "node:os";
+import { resolve } from "node:path";
+
+import { strip } from "../../core/yaml.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { norm } from "../../reviewer-selection/text.ts";
+import * as sampler from "./probe-sampler-common.ts";
+
+function windowAlias(win: string): string {
+  if (win === "weekly" || win === "seven_day") return "7d";
+  return win === "five_hour" ? "5h" : win;
+}
+const MODEL_LIST = pythonRegex(String.raw`Models within this group:\s*([^\n]+)`, "i");
+
+function catalogNames(catalog: unknown): Map<string, string> {
+  const names = new Map<string, string>();
+  if (!sampler.isRecord(catalog) || !sampler.isList(catalog.models)) return names;
+  for (const m of catalog.models) {
+    if (!sampler.isRecord(m) || typeof m.id !== "string" || m.id === "") continue;
+    const aliases: readonly unknown[] = sampler.isList(m.aliases) ? m.aliases : [];
+    for (const name of [m.id, m.name, ...aliases]) {
+      if (sampler.truthy(name)) names.set(norm(sampler.pyText(name)), m.id);
+    }
+  }
+  return names;
+}
+
+function modelNames(item: sampler.ProbeConfig): string[] {
+  if (sampler.isList(item.models) && item.models.length)
+    return item.models.map((x) => strip(sampler.pyText(x))).filter(Boolean);
+  const desc = MODEL_LIST.exec(sampler.textOr(item.description))?.[1];
+  if (desc !== undefined) {
+    let tail = strip(desc);
+    while (tail.endsWith(".")) tail = tail.slice(0, -1);
+    return tail.split(",").map(strip).filter(Boolean);
+  }
+  const name = strip(sampler.textOr(item.name));
+  return name ? [name] : [];
+}
+
+function rawGroups(data: unknown): unknown {
+  if (!sampler.isRecord(data)) return data;
+  const cmd = data.command;
+  const groups = sampler.isRecord(cmd) && sampler.isRecord(cmd.data) ? cmd.data.groups : undefined;
+  return groups ?? (sampler.truthy(data.groups) ? data.groups : data.quotas);
+}
+
+function bucketSample(
+  buckets: readonly unknown[],
+  now: sampler.ProbeNow,
+): sampler.ProbeRecord | undefined {
+  let expired = false;
+  const active: sampler.UsageWindow[] = [];
+  for (const b of buckets) {
+    if (!sampler.isRecord(b) || sampler.truthy(b.disabled)) continue;
+    const remaining = b.remaining_fraction;
+    if (typeof remaining !== "number") continue;
+    const resetValue = sampler.truthy(b.reset_time) ? b.reset_time : b.resets_at;
+    const reset = sampler.sampleTime(resetValue, now);
+    if (Number.isNaN(reset)) continue;
+    if (reset !== undefined && reset <= now.ms) {
+      expired = true;
+      continue;
+    }
+    const win = strip(sampler.textOr(b.window, "unknown")).toLowerCase();
+    const used = 100 - remaining * 100;
+    active.push({
+      used_percent: Number.isNaN(used) ? 100 : Math.max(0, Math.min(100, used)),
+      window: windowAlias(win),
+      resets_at: reset === undefined ? null : sampler.utcSeconds(reset),
+    });
+  }
+  if (active.length) return sampler.usageSample(active, now.ms);
+  return expired ? sampler.resetSample() : undefined;
+}
+
+export function parseAntigravityUsage(
+  data: unknown,
+  now: sampler.ProbeNow,
+  catalog?: unknown,
+  groupFilter = "",
+): sampler.ProbeSampleOutcome {
+  const raw = rawGroups(data);
+  if (!sampler.isList(raw)) return sampler.unverified("agy /usage JSON format unparsed");
+
+  const groups: sampler.ProbeRecord[] = [];
+  const unmatched = new Set<string>();
+  const names = catalogNames(catalog);
+  const filter = groupFilter.toLowerCase();
+  for (const item of raw) {
+    if (!sampler.isRecord(item) || !sampler.isList(item.buckets)) continue;
+    const label = sampler.truthy(item.name) ? item.name : item.group;
+    const name = strip(sampler.textOr(label));
+    if (!name.toLowerCase().includes(filter)) continue;
+    const sample = bucketSample(item.buckets, now);
+    if (!sample) continue;
+    const models = new Set<string>();
+    for (const model of modelNames(item)) {
+      const mapped = names.get(norm(model));
+      if (mapped === undefined) unmatched.add(model);
+      models.add(mapped ?? model);
+    }
+    groups.push(Object.assign({ name: name || "default", models: [...models] }, sample));
+  }
+  return groups.length
+    ? { ok: true, result: { groups, unmatched: [...unmatched] } }
+    : sampler.unverified("agy /usage JSON format unparsed");
+}
+
+type AgyRun = {
+  status: number | null;
+  stdout: string | null;
+  signal?: NodeJS.Signals | null;
+  error?: unknown;
+};
+
+type RunOptions = { env: sampler.Env; timeout: number };
+type AntigravityOptions = {
+  readonly env?: sampler.Env;
+  readonly catalog?: unknown;
+  readonly run?: (command: string, args: string[], opts: RunOptions) => AgyRun;
+};
+
+function runAgy(command: string, args: string[], opts: RunOptions): AgyRun {
+  return spawnSync(command, args, {
+    env: opts.env,
+    stdio: ["ignore", "pipe", "pipe"],
+    encoding: "utf8",
+    timeout: opts.timeout,
+    killSignal: "SIGKILL",
+    maxBuffer: Infinity,
+  });
+}
+
+function findAgy(env: sampler.Env): string | undefined {
+  for (const dir of (env.PATH ?? "/bin:/usr/bin").split(":").filter(Boolean)) {
+    try {
+      const path = resolve(dir, "agy");
+      accessSync(path, constants.X_OK);
+      if (!statSync(path).isDirectory()) return path;
+    } catch {
+      // Unusable PATH entry.
+    }
+  }
+  return undefined;
+}
+
+function agyFailure(error: unknown): sampler.ProbeSampleOutcome {
+  return sampler.isRecord(error) && error.code === "ETIMEDOUT"
+    ? sampler.unverified("agy timed out; complete first sign-in in the interactive agy TUI")
+    : sampler.unverified("agy invocation failed");
+}
+
+export function probeAntigravity(
+  cfg: sampler.ProbeConfig,
+  now: sampler.ProbeNow,
+  _context: sampler.ProbeSamplerContext,
+  options: AntigravityOptions = {},
+): sampler.ProbeSampleOutcome {
+  const env = options.env ?? process.env;
+  const command = findAgy(env);
+  if (command === undefined) return sampler.unverified("agy CLI not installed");
+  const home = cfg.home;
+  if (typeof home !== "string" && sampler.truthy(home))
+    return sampler.unverified("agy invocation failed");
+  let res: AgyRun;
+  try {
+    const childEnv: Record<string, string | undefined> = {};
+    for (const [key, value] of Object.entries(env)) childEnv[key] = value;
+    if (typeof home === "string" && home) childEnv.HOME = sampler.expandHome(home, env);
+    const args = ["-p", "/usage", "--output-format", "json"];
+    res = (options.run ?? runAgy)(command, args, { env: childEnv, timeout: 20_000 });
+  } catch {
+    return sampler.unverified("agy invocation failed");
+  }
+  if (res.error !== undefined) return agyFailure(res.error);
+  const status = res.status ?? -osConstants.signals[res.signal ?? "SIGKILL"];
+  const stdout = res.stdout ?? "";
+  if (status !== 0 || !strip(stdout)) return sampler.unverified(`agy exited ${status}`);
+  const data = sampler.readJson(stdout);
+  if (data === undefined) return sampler.unverified("agy output is not JSON");
+  const group = typeof cfg.group === "string" ? cfg.group : "";
+  return parseAntigravityUsage(data, now, options.catalog, group);
+}
