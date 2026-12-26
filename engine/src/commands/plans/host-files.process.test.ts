@@ -104,6 +104,12 @@ const localPause = ["--plan", "p.md", "--reason", "waiting"];
 const cases: Case[] = [
   { name: "pause with assets", command: "pause", args: localPause, files: local(childless) },
   { name: "resume with assets", command: "resume", args: ["--plan", "p.md"], files: local(paused) },
+  {
+    name: "resume an item on a linked plan with assets",
+    command: "resume",
+    args: ["--plan", "p", "--item", "a"],
+    ...stored(text('<!-- orch:paused {"item a": "waiting"} -->')),
+  },
   { name: "reopen with assets", command: "plan", args: ["reopen", "p.md"], files: local(closed) },
   { name: "pause a linked plan", command: "pause", args: pause, ...stored(childless) },
   { name: "resume a linked plan", command: "resume", args: ["--plan", "p"], ...stored(paused) },

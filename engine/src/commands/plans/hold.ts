@@ -54,7 +54,13 @@ function withRecords(plan: Plan, start: number, index: number | undefined, recor
   return lines;
 }
 
-function decide(command: "pause" | "resume", name: string, reason: string, plan: Plan): Edit {
+function decide(
+  command: "pause" | "resume",
+  name: string,
+  reason: string,
+  plan: Plan,
+  item?: string,
+): Edit {
   const shown = pyRepr(name);
   const path = plan.path;
   const fail = (problem: string): Edit => ({
@@ -63,11 +69,22 @@ function decide(command: "pause" | "resume", name: string, reason: string, plan:
       `action: orch.py ${command} --help`,
     ]),
   });
-  if (plan.span === undefined) return fail(`plan ${shown} requires a Current state section`);
+  if (plan.span === undefined) {
+    if (item !== undefined) return deferNow("item resume without Current state");
+    return fail(`plan ${shown} requires a Current state section`);
+  }
   const { index, records } = readRecords(plan);
   const previous = new Map(records);
   let lines: string[];
-  if (command === "pause") {
+  if (item !== undefined) {
+    const key = `item ${item}`;
+    if (!records.has(key)) return deferNow("item resume needs scope lookup");
+    if ([...records.keys()].some((other) => other !== key && other !== "plan"))
+      return deferNow("item resume needs remaining scope lookup");
+    records.delete(key);
+    const remaining = records.has("plan") ? holdOf(path, "plan") : "none";
+    lines = [`resumed: ${key}`, `action: ${remaining}`];
+  } else if (command === "pause") {
     const text = pyStrip(reason);
     if (text === "" || !PRINTABLE.test(reason))
       return fail(`invalid reason ${pyRepr(reason)}; use nonempty single-line text`);
@@ -95,7 +112,8 @@ function decide(command: "pause" | "resume", name: string, reason: string, plan:
 
 /**
  * `orch.py pause --plan P --reason R` and `resume --plan P` (whole-plan hold) on an existing plan
- * file. Everything else defers: `--item`, `--ref`, `--plans-dir` and any other flag, a record that
+ * file. Resume also handles an exact item hold when only a plan hold can remain. Other forms defer:
+ * `--ref`, `--plans-dir` and any other flag, a record that
  * would not parse, state the oracle also reads (assets, plans directory, ledger, thread snapshot,
  * a Threads column) and any odd file. A plan that does not exist is the refusal of `commands-plans`.
  */
@@ -105,17 +123,31 @@ export function runPlansHold(
   env: PlansEnv,
 ): CommandResult {
   return guarded(() => {
-    const names = ["--plan", ...(command === "pause" ? ["--reason"] : [])];
+    const names = ["--plan", ...(command === "pause" ? ["--reason"] : ["--item"])];
     const flags = parseFlagsWith(RULES, spec(command, names), argv);
     const name = flags.get("--plan");
     const reason = flags.get("--reason");
+    const item = flags.get("--item");
+    if (typeof item === "string" && (!PRINTABLE.test(item) || item === ""))
+      return deferNow("item resume needs a printable item ID");
     if (typeof name !== "string" || (command === "pause") !== (typeof reason === "string"))
       return deferNow("argparse decides");
     const { followups } = holdHost(env, false);
     // A pause also lists the due followups of the assets, from the catalog and the clock.
     if (command === "pause" && followups) deferNow("a pause lists due followups");
     const path = locateNamed(env, name);
-    if (path === undefined) return (command === "pause" ? runPause : runResume)(argv, env);
-    return editPlan(env, path, (plan) => decide(command, name, String(reason ?? ""), plan));
+    if (path === undefined) {
+      if (typeof item === "string") return deferNow("item resume of a missing plan");
+      return (command === "pause" ? runPause : runResume)(argv, env);
+    }
+    return editPlan(env, path, (plan) =>
+      decide(
+        command,
+        name,
+        String(reason ?? ""),
+        plan,
+        typeof item === "string" ? item : undefined,
+      ),
+    );
   });
 }
