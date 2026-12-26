@@ -37,7 +37,7 @@
     "knip": "6.56.0",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",
-    "scriptc": "0.5.2",
+    "scriptc": "0.6.0",
     "tsrs": "7.1.0-rc.3"
   },
   "devEngines": {
