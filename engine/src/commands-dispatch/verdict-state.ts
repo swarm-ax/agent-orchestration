@@ -305,7 +305,8 @@ export function scanItem(
     uncertain ||= plain;
   }
   if (bound !== undefined && boundSeen !== 1) deferNow("receipt bound");
-  if (uncertain && rounds.length > 0) deferNow("other rows name the pull request");
+  if (uncertain && (rounds.length > 0 || (selecting && (caps?.length ?? 0) > 0)))
+    deferNow("other rows name the pull request");
   if (corrected && skipped) deferNow("identity corrections need Python");
   const round = passed.has("review-round");
   return { rounds, round, other: passed.size > (round ? 1 : 0) };

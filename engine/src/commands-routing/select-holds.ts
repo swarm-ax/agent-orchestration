@@ -30,6 +30,7 @@ const ON_CAP = new Set<unknown>(["final-review", "close-and-redesign", "ask"]);
 /** The action line when the ref's rounds use up its cap; `own` reads the repository's policy. */
 function capHold(
   rounds: Scan["rounds"],
+  caps: Scan["rounds"],
   assets: SelectHost["assets"],
   env: RoutingEnv,
   {
@@ -39,10 +40,24 @@ function capHold(
     checkout,
   }: { ref: string; repo: string; own: boolean; checkout: string | undefined },
 ): string | undefined {
-  // With no round there is no cap to reach, whatever the policy says.
-  if (rounds.length === 0) return undefined;
+  if (caps.length === 0 && rounds.length === 0) return undefined;
+  // With no final-review or range flags, dispatch_hold always stops at a saved
+  // final-review decision, including after its worker recorded a landing.
+  if (
+    caps.some(
+      (row) =>
+        row.get("decision") !== "final-review" ||
+        row.get("ref") !== ref ||
+        row.has("ref_shadow") ||
+        row.has("amends") ||
+        row.has("parent_digest"),
+    )
+  )
+    deferNow("other rows name the pull request");
   const options = budgetOptions(assets, env, own);
-  if (!capped(rounds, { repo, ref }, options)) return undefined;
+  const reached = capped(rounds, { repo, ref }, options);
+  if (caps.length > 0) return capAction({ ref }, ref, repo, { on_cap: "final-review" }, checkout);
+  if (!reached) return undefined;
   if (!ON_CAP.has(options.on_cap)) deferNow("on_cap needs Python");
   const canonical = rounds.at(-1)?.get("ref") ?? ref;
   return capAction({ ref }, canonical, repo, { on_cap: options.on_cap }, checkout);
@@ -111,14 +126,20 @@ function held(call: HeldCall, host: SelectHost, env: RoutingEnv, at: HeldItem): 
   deferPlanChain(host.rows, at.tip, at.ancestors.within);
   // No order matters between the two: only `rows` holds rounds.
   const rows = [...host.rows, ...host.unranked].map((row) => ({ row }));
-  const { rounds, round, other } = scanItem(rows, false, item);
+  const caps: Scan["rounds"] = [];
+  const { rounds, round, other } = scanItem(
+    rows,
+    false,
+    item,
+    item.identity.kind === "pr" ? caps : undefined,
+  );
   if (!at.ancestors.unchanged()) deferNow("Git ancestry changed during select");
   const { kind, external } = item.identity;
   requireSayableRounds(rounds.length > 0, kind, other);
   const advisories = round ? [`advisory: ${ref} (cap) current=distinct shadow=unresolved`] : [];
   const shadowed = round ? true : undefined;
   const scope = { ref, repo, own, checkout: inside ? root : undefined };
-  const hold = capHold(rounds, host.assets, { ...env, repoRoot: root }, scope);
+  const hold = capHold(rounds, caps, host.assets, { ...env, repoRoot: root }, scope);
   // Past the hold, Python stamps `ref_shadow` on the row of a number it cannot verify.
   if (hold === undefined && external === "unverified") requireUnmarked(rounds.length);
   const roundRuns = rounds

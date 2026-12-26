@@ -227,6 +227,22 @@ const answered: readonly Answered[] = [
     review: new Map([["on_cap", "ask"]]),
     holds: true,
   },
+  {
+    name: "a recorded final review overrides the current ask policy",
+    call: { ref: PULL, repoDir: "." },
+    holds: true,
+    review: new Map([["on_cap", "ask"]]),
+    rows: [
+      ...rounds(1, PULL, PROVEN),
+      {
+        event: "review-cap",
+        repo: "orchard",
+        ref: PULL,
+        ref_identity: PROVEN,
+        decision: "final-review",
+      },
+    ],
+  },
   { name: "a cap from the checkout", call: { repoDir: "." }, rows: atCap("cut-a"), holds: true },
   {
     name: "a cap the repository policy lowers",
