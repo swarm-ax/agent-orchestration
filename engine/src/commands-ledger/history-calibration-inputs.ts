@@ -1,17 +1,23 @@
 import { requirePlainProviders } from "../commands/ledger/history-host.ts";
-import { logAssets, namedLedger } from "../commands/ledger/log-assets.ts";
+import { logAssets, namedLedger, type LogAssets } from "../commands/ledger/log-assets.ts";
 import { ledgerLines } from "../commands/ledger/reader.ts";
-import { parseJson } from "../commands/selection/io.ts";
 import { preference } from "../core/entry.ts";
 import { openCatalog } from "../host/catalog.ts";
-import { retention } from "../host/ledger.ts";
+import { parseEntryLine, retention } from "../host/ledger.ts";
 import { calibrationSettings, outcomeRow } from "../outcomes/entry.ts";
 import type { Canonical, Row } from "../outcomes/entry.ts";
 import { norm, resolver } from "../reviewer-selection/entry.ts";
 import { compareStamp } from "./history-compare-evidence.ts";
 import { deferNow, type LedgerEnv } from "./types.ts";
 
-export function calibrationAssets({ cwd, assetsPath, env }: LedgerEnv) {
+type Source = Pick<LogAssets, "assets"> & { file: string; env: NonNullable<LedgerEnv["env"]> };
+type Inputs = {
+  settings: ReturnType<typeof calibrationSettings>;
+  catalog: ReturnType<typeof openCatalog>;
+  canonical: Canonical;
+};
+
+export function calibrationAssets({ cwd, assetsPath, env }: LedgerEnv): Source {
   if (env === undefined) return deferNow("calibration environment needs Python");
   const file = namedLedger(assetsPath, cwd) ?? deferNow("assets path needs Python");
   const { assets, text } = logAssets(cwd, file, env);
@@ -21,7 +27,7 @@ export function calibrationAssets({ cwd, assetsPath, env }: LedgerEnv) {
   return { file, assets, env };
 }
 
-export function calibrationInputs(input: LedgerEnv, source: ReturnType<typeof calibrationAssets>) {
+export function calibrationInputs(input: LedgerEnv, source: Source): Inputs {
   const { assets, file, env } = source;
   const settings = calibrationSettings(assets);
   if (
@@ -46,9 +52,8 @@ export function calibrationRows(path: string): Row[] {
   const rows: Row[] = [];
   const retain = retention();
   for (const line of ledgerLines(path, { stable: true })) {
-    const parsed = parseJson(line.text);
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-    const row = parsed as Row;
+    const row = parseEntryLine(line.text, "skipMalformed");
+    if (row === undefined) continue;
     if (outcomeRow(row) === undefined || compareStamp(row.ts) === undefined) continue;
     if (Object.hasOwn(row.finding_classes ?? {}, "\0float")) deferNow("non-mapping findings");
     retain(line.text.length);

@@ -2,6 +2,7 @@ import { dirname, join } from "node:path";
 
 import { parseFlagsWith, type Spec } from "../commands/shared/argv.ts";
 import { calibrationDataset, calibrationFit, quality } from "../outcomes/entry.ts";
+import { modelsById } from "../outcomes/fit.ts";
 import { CAP, more, shown } from "../supervision/text.ts";
 import { text } from "./argv.ts";
 import { checkCalibration, digits } from "./history-calibration-check.ts";
@@ -54,7 +55,6 @@ function report(fit: ReturnType<typeof calibrationFit>, minItems: number, full: 
     for (const [level, { weight, n }] of tiers)
       if (weight >= minItems) efforts.push(`${label} ${level} (${n} escalated)`);
   }
-  if (fit.discounts.size) deferNow("snapshot discounts need Python");
   return [
     title,
     ...cap(details, full),
@@ -87,8 +87,12 @@ export function calibrationView(argv: readonly string[], input: LedgerEnv): Ledg
     { now, canonical, aliases: new Map(), continuationHours: 24 },
     settings.unreviewedOkWeight,
   );
-  if (dataset.samples.some(([, reverted]) => reverted !== null))
-    deferNow("calibration revisions need Python");
+  if (
+    dataset.snapshots.length ||
+    dataset.samples.some(([, reverted]) => reverted !== null) ||
+    [...modelsById(catalog).values()].some((model) => model.has("prior_epoch"))
+  )
+    deferNow("calibration revisions or epochs need Python");
   const fit = calibrationFit(dataset, catalog, settings, now);
   const lines = report(fit, settings.minItems, flags.has("--full"));
   if (!flags.has("--check"))

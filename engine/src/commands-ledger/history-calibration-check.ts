@@ -2,6 +2,7 @@ import { entryRole, parsePme } from "../commands/review/ledger-fields.ts";
 import {
   calibrateRanking,
   quality,
+  stampOf,
   type Candidate,
   type Dataset,
   type Fit,
@@ -10,12 +11,12 @@ import {
 } from "../outcomes/entry.ts";
 import { Evidence, modelsById } from "../outcomes/fit.ts";
 import { append } from "../supervision/text.ts";
-import { type calibrationInputs } from "./history-calibration-inputs.ts";
-import { compareStamp } from "./history-compare-evidence.ts";
+import type { calibrationInputs } from "./history-calibration-inputs.ts";
 import { deferNow, handled, type LedgerCommandResult } from "./types.ts";
 
 type Inputs = ReturnType<typeof calibrationInputs>;
 type Offer = Candidate & { rung: string };
+const unsafeInt = (v: unknown): boolean => typeof v === "number" && !Number.isSafeInteger(v);
 type Receipt = { offers: Offer[]; complexity: string; risk: string };
 const DAY = 86_400_000_000;
 
@@ -31,26 +32,23 @@ function mapping(raw: unknown): Row {
 }
 
 function offer(
-  raw: unknown,
+  raw: string,
   scores: Row,
   data: Inputs,
   models: ReturnType<typeof modelsById>,
 ): Offer | undefined {
-  if (typeof raw !== "string") return undefined;
   const parsed = parsePme(raw);
   if (parsed === undefined) return undefined;
   const [provider, spelling, effort] = parsed;
   const id = data.canonical(spelling);
-  const model = id === null ? undefined : models.get(id);
-  if (model === undefined || id === null) return undefined;
+  if (id === null) return undefined;
+  const model = models.get(id);
+  if (model === undefined) return undefined;
+  if (!model.has("cost")) return deferNow("replay catalog cost needs Python");
   const detail = mapping(mapping(scores[raw]).calibration_replay);
   const { hard, tail, pacing, emergency } = detail;
   const surplus = typeof pacing === "number" ? pacing : mapping(pacing)["\0float"];
-  if (
-    [...(Array.isArray(hard) ? hard : []), tail].some(
-      (value) => typeof value === "number" && !Number.isSafeInteger(value),
-    )
-  )
+  if ([...(Array.isArray(hard) ? (hard as unknown[]) : []), tail].some(unsafeInt))
     deferNow("large replay integer needs Python");
   if (
     !Array.isArray(hard) ||
@@ -66,8 +64,8 @@ function offer(
     return undefined;
   return {
     rung: raw,
-    key: [...(hard as number[]).slice(1), -surplus, tail],
-    demoted: hard[0] as number,
+    key: [...hard.slice(1), -surplus, tail],
+    demoted: hard[0],
     emergency,
     provider,
     id,
@@ -84,7 +82,7 @@ function receipts(data: Inputs, rows: Row[], now: number) {
   let skipped = 0;
   for (const row of rows) {
     if (row.event !== "select-receipt" || entryRole(row) !== "implementer") continue;
-    const stamp = compareStamp(row.ts);
+    const stamp = stampOf(row.ts);
     const { complexity, risk, candidates } = row;
     if (
       stamp === undefined ||
@@ -97,9 +95,10 @@ function receipts(data: Inputs, rows: Row[], now: number) {
       continue;
     const scores = mapping(row.score_breakdown);
     if (Array.isArray(candidates) && candidates.length > 64) deferNow("large receipt needs Python");
-    const offers = Array.isArray(candidates)
-      ? candidates.map((raw) => offer(raw, scores, data, models))
-      : [];
+    const offers =
+      Array.isArray(candidates) && candidates.every((value) => typeof value === "string")
+        ? candidates.map((raw) => offer(raw, scores, data, models))
+        : [];
     if (
       offers.length < 2 ||
       offers[0]?.rung !== row.rung ||
@@ -117,21 +116,6 @@ function inverted(a: Offer, b: Offer): boolean {
   return at >= 0 && (a.key[at] ?? 0) > (b.key[at] ?? 0);
 }
 
-function replay(fit: Fit, { offers, complexity, risk }: Receipt, { settings }: Inputs) {
-  const { rows } = calibrateRanking(offers, fit, {
-    complexity,
-    risk,
-    pacingMargin: 0.5,
-    settings: { ...settings, mode: "on" },
-  });
-  return {
-    flip: Number(rows[0]?.rung !== offers[0]?.rung),
-    violations: Number(
-      rows.some((row, index) => index > 0 && inverted(rows[index - 1] as Offer, row)),
-    ),
-  };
-}
-
 const logLoss = (actual: number, raw: number): number => {
   const distance = Math.min(raw, 1 - raw);
   if (distance > 1e-12 && distance < 1e-4) deferNow("log-loss near an endpoint needs Python");
@@ -140,11 +124,6 @@ const logLoss = (actual: number, raw: number): number => {
 };
 
 function strictFolds(data: Inputs, dataset: Dataset) {
-  if (
-    dataset.snapshots.length > 0 ||
-    [...modelsById(data.catalog).values()].some((model) => model.has("prior_epoch"))
-  )
-    deferNow("walk-forward snapshots or epochs need Python");
   const samples = dataset.samples.toSorted(([a], [b]) => a.observed - b.observed);
   const evidence = new Evidence(data.catalog, data.settings);
   let ref: number | undefined;
@@ -175,7 +154,10 @@ export function checkCalibration(
   if (dataset.samples.length > 2048) deferNow("large walk-forward fold needs Python");
   const preds = new Map<number, Sample[]>();
   for (const [sample] of dataset.samples)
-    if (sample.model && sample.effort && sample.complexity && sample.risk && sample.state !== null)
+    if (
+      sample.state !== null &&
+      [sample.model, sample.effort, sample.complexity, sample.risk].every(Boolean)
+    )
       append(preds, sample.started, [sample]);
   const { byStamp, skipped } = receipts(data, rows, now);
   const advance = strictFolds(data, dataset);
@@ -209,10 +191,17 @@ export function checkCalibration(
       loss += weight * logLoss(actual, score);
       baseLoss += weight * logLoss(actual, base);
     }
-    for (const receipt of byStamp.get(stamp) ?? []) {
-      const result = replay(fit, receipt, data);
-      flips += result.flip;
-      violations += result.violations;
+    for (const { offers, complexity, risk } of byStamp.get(stamp) ?? []) {
+      const { rows: ranked } = calibrateRanking(offers, fit, {
+        complexity,
+        risk,
+        pacingMargin: 0.5,
+        settings: { ...data.settings, mode: "on" },
+      });
+      flips += Number(ranked[0]?.rung !== offers[0]?.rung);
+      violations += Number(
+        ranked.some((row, index) => index > 0 && inverted(ranked[index - 1] as Offer, row)),
+      );
       decisions++;
     }
   });
