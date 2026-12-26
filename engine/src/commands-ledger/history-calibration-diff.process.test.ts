@@ -84,7 +84,7 @@ const cases: Case[] = [
   {
     name: "invalid model preferences",
     extra: { "assets.yaml": "preferences:\n  models: bad\n" },
-    defer: "calibration model preferences need Python",
+    defer: "model preferences need Python",
     code: 1,
   },
   ...[
