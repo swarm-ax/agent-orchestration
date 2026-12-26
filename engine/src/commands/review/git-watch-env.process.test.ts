@@ -198,3 +198,42 @@ void test("G23: packed slash-named branch and remote symref without loose dir ar
   symlinkSync(join(dot, "refs/heads"), join(dot, "refs/heads/feat"));
   assert.equal(jLink.verify(), false);
 });
+
+void test("disabled global Git config requires explicit ref watching", (t) => {
+  const { env, repo, watch } = fixture(t);
+  const disabled = { ...env, GIT_CONFIG_GLOBAL: "/dev/null" };
+  for (const options of [undefined, { mode: "identity" } as const])
+    assert.throws(() => watch(options, repo, disabled), {
+      message: "unsupported or changed Git checkout",
+    });
+  assert.equal(watch({ mode: "refs" }, repo, disabled).verify(), true);
+});
+
+void test("#2128: a concurrent commit in a linked worktree invalidates the watched branch", (t) => {
+  const { env, git, worktree, watch } = fixture(t);
+  const { linked } = worktree();
+  const journal = watch({ mode: "refs" }, linked, { ...env, GIT_CONFIG_GLOBAL: "/dev/null" });
+  git(linked, "commit", "-q", "--allow-empty", "-m", "advance linked branch");
+  assert.equal(journal.verify(), false);
+});
+
+for (const path of ["shallow", "info/grafts"]) {
+  void test("full history rejects " + path + " before Git runs", (t) => {
+    const { dot, watch } = fixture(t);
+    writeFileSync(join(dot, path), "");
+    let calls = 0;
+    assert.throws(
+      () =>
+        watch({
+          mode: "refs",
+          requireFullHistory: true,
+          exec(request) {
+            calls++;
+            return spawnTextExec(request);
+          },
+        }),
+      { message: "unsupported or changed Git checkout" },
+    );
+    assert.equal(calls, 0);
+  });
+}
