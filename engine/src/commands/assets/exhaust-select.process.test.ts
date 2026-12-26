@@ -64,6 +64,7 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
     message?: string;
     untouched?: boolean;
     oracleError?: string;
+    oracleNeeds?: string;
     defer?: boolean;
     now?: string;
   }[] = [
@@ -183,6 +184,15 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
       flags: [...WORKER, "--available", "claude:claude-sonnet-5-5"],
       rc: 4,
     },
+    ...["claude", "Claude"].map((id) => ({
+      name: `self hold with pool id ${id} and lowercase offer`,
+      provider: id,
+      yaml: YAML.replace("id: claude", `id: ${id}`),
+      flags: ["--self", "--coordination", "0", "--available", "claude:claude-sonnet-5-5"],
+      rc: 4,
+      defer: id !== "claude",
+      oracleNeeds: `provider:${id}/claude-sonnet-5-5`,
+    })),
     {
       name: "self hold with a supervision schedule",
       flags: [
@@ -260,6 +270,8 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
           assert.notEqual(oracle.status, null);
           if (entry.rc !== undefined)
             assert.equal(oracle.status, entry.rc, oracle.stdout + oracle.stderr);
+          if (entry.oracleNeeds !== undefined)
+            assert.equal(snapshot(py).assets.includes(`needs: ${entry.oracleNeeds}\n`), true);
           resetWrite();
           const result = runExhaust([...argv, "--assets", ts.assetsPath], {
             ...ts,
