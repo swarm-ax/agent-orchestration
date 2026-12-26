@@ -157,3 +157,72 @@ for (const label of [
     }
   });
 }
+
+for (const label of ["a#b#042 ", "a#b#0042", " PR-042 ", "a/pull/7#042", "feat?x", "feat@x"]) {
+  void test("legacy cap key " + JSON.stringify(label), (t) => {
+    const { compare } = setup(t);
+    const row = {
+      event: "review-round",
+      repo: "widget",
+      run_id: "p1",
+      ref: label,
+      result: "clean",
+    };
+    const py = compare([row], label.startsWith("feat") ? "feat-x" : forge, ["--cap"], true);
+    assert.ok(py.stdout.includes("shadow=") || py.stdout.includes("(0/3)"), py.stdout);
+  });
+}
+
+for (const name of [" widget ", " canon ", "widget", "canon"]) {
+  void test("explicit CLI project " + JSON.stringify(name), (t) => {
+    const { compare } = setup(t);
+    compare([prior], forge, [...self, "--repo-name", name], name !== name.trim());
+  });
+}
+
+for (const run of [undefined, "", 0, " ", "r".repeat(201), "0"]) {
+  void test("cap position versus textual run " + String(run).slice(0, 10), (t) => {
+    const { compare } = setup(t);
+    const review = { ...prior, event: "review-round", result: "clean" };
+    const py = compare(
+      [
+        { ...review, run_id: run },
+        { ...review, run_id: "0" },
+      ],
+      forge,
+      ["--cap"],
+      false,
+    );
+    assert.ok(py.stdout.includes(run === "0" ? "(1/3)" : "(2/3)"), py.stdout);
+  });
+}
+
+for (const repo of ["widget", "canon", " widget ", "dir/widget", "widget/"]) {
+  void test("project join in plan " + JSON.stringify(repo), (t) => {
+    const { git, base, head, compare } = setup(t);
+    git("update-ref", "refs/remotes/origin/main", base);
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    git("commit", "--allow-empty", "-m", "extend");
+    const plan = { ref: "topic", base, head };
+    const rows = [
+      { ...plan, repo, event: "implementation", run_id: "i1" },
+      { ...plan, repo: "canon", event: "review-round", run_id: "r0", result: "clean" },
+    ];
+    const joins = repo === "widget" || repo === "canon";
+    const py = compare(rows, forge, ["--cap"], joins, true);
+    assert.equal(py.stdout.includes("local plan "), joins, py.stdout);
+  });
+}
+
+void test("shadow keeps the raw short number", (t) => {
+  const { compare } = setup(t);
+  const row = { event: "self-review", repo: "widget", run_id: "p1", ref: "a#b#0042" };
+  const py = compare([row], "0042", self, true);
+  assert.ok(py.stdout.includes("shadow=") || py.rc === 3, py.stdout);
+});
+
+void test("an unrelated URL number with a shared prefix stays independent", (t) => {
+  const { compare } = setup(t);
+  const ref = "https://github.com/acme/widget/pull/421";
+  compare([{ event: "self-review", repo: "widget", run_id: "p1", ref }], forge, self, false);
+});
