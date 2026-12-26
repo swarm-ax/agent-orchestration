@@ -41,7 +41,7 @@ function inferredKind(entry: YamlMap, id: string): string | undefined {
   }
 }
 
-function assetPools(assets: YamlMap | undefined): AssetPools {
+export function assetPools(assets: YamlMap | undefined): AssetPools {
   const pools: { id: string; kind: string | undefined }[] = [];
   const excluded = new Set<string>();
   const byHarness = new Map<string, Set<string>>();
@@ -112,7 +112,8 @@ function checkRegression(
       `unverified ${cand.source} discovery cannot overwrite fresh verified ${existing.source} cache`,
       `capture verified discovery via CLI, hook, or dumped file instead of ${cand.source}`,
     );
-  if (replace || cand.source === "cli" || cand.source === "hook") return undefined;
+  if (replace || cand.source === "cli" || cand.source === "hook" || cand.source === "harness")
+    return undefined;
   if (existing.verified && Date.parse(cand.captured_at) < Date.parse(existing.captured_at))
     return mk(
       "verified_regression",
@@ -181,6 +182,14 @@ const offeredSet = (pairs: readonly string[], canon: (id: string) => string) =>
     pairs.filter((p) => p.indexOf(":") > 0).map((p) => canon(p.slice(0, p.indexOf(":")).trim())),
   );
 
+function freshCache(
+  cache: DiscoveryCache | undefined,
+  now: Date | undefined,
+  assets: YamlMap | undefined,
+): DiscoveryCache | undefined {
+  return cache !== undefined && isDiscoveryCacheFresh(cache, { now, assets }) ? cache : undefined;
+}
+
 /** Design §2.2 integrity checks: subset, sibling accounts, and no regression against fresher verified cache. */
 export function checkDiscoveryIntegrity(opts: {
   harness?: string | undefined;
@@ -189,6 +198,7 @@ export function checkDiscoveryIntegrity(opts: {
   now?: Date | undefined;
   offeredPairs?: readonly string[] | undefined;
   candidate?: DiscoveryCache | undefined;
+  localCodex?: boolean;
   forCacheWrite?: boolean | undefined;
   replace?: boolean | undefined;
   excludeProviders?: readonly string[] | undefined;
@@ -201,11 +211,7 @@ export function checkDiscoveryIntegrity(opts: {
   };
   const canon = (id: string): string =>
     casefold(opts.canonicalProvider !== undefined ? opts.canonicalProvider(id) : id);
-  const fresh =
-    opts.existingCache !== undefined &&
-    isDiscoveryCacheFresh(opts.existingCache, { now: opts.now, assets: opts.assets })
-      ? opts.existingCache
-      : undefined;
+  const fresh = freshCache(opts.existingCache, opts.now, opts.assets);
   const harness = opts.harness ?? opts.candidate?.harness ?? fresh?.harness;
   if (opts.forCacheWrite === true && opts.candidate === undefined)
     issues.push(
@@ -219,9 +225,15 @@ export function checkDiscoveryIntegrity(opts: {
   const excluded = new Set([...ap.excluded, ...(opts.excludeProviders ?? []).map(canon)]);
   const hSet = harness !== undefined ? ap.byHarness.get(casefold(harness)) : undefined;
   if (opts.candidate !== undefined) {
-    push(
-      checkSiblings(new Set(opts.candidate.providers.map((p) => canon(p.id))), ap, hSet, excluded),
-    );
+    if (opts.localCodex !== true)
+      push(
+        checkSiblings(
+          new Set(opts.candidate.providers.map((p) => canon(p.id))),
+          ap,
+          hSet,
+          excluded,
+        ),
+      );
     if (fresh !== undefined)
       push(checkRegression(opts.candidate, fresh, excluded, hSet, canon, opts.replace === true));
   } else if (opts.offeredPairs !== undefined) {

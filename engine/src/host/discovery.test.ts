@@ -69,8 +69,8 @@ void test("discoveryCachePath honors AO_DISCOVERY_FILE, XDG_STATE_HOME, HOME, an
 
 void test("discoveryTtlSeconds defaults by source and honors preferences.discovery.ttl_seconds", () => {
   assert.equal(discoveryTtlSeconds("cli"), DEFAULT_DISCOVERY_TTLS.cli);
-  assert.equal(discoveryTtlSeconds("hook"), 3600);
-  assert.equal(discoveryTtlSeconds("file"), 3600);
+  assert.equal(discoveryTtlSeconds("hook"), 86400);
+  assert.equal(discoveryTtlSeconds("file"), 86400);
   assert.equal(discoveryTtlSeconds("manual"), 1800);
   const flat = yaml("preferences:\n  discovery:\n    ttl_seconds: 900\n");
   assert.equal(discoveryTtlSeconds("cli", flat), 900);
@@ -80,13 +80,13 @@ void test("discoveryTtlSeconds defaults by source and honors preferences.discove
   );
   assert.equal(discoveryTtlSeconds("cli", perSource), 120);
   assert.equal(discoveryTtlSeconds("manual", perSource), 600);
-  assert.equal(discoveryTtlSeconds("hook", perSource), 3600);
+  assert.equal(discoveryTtlSeconds("hook", perSource), 86400);
 
   // F9: manual TTL override must never exceed verified sources' TTL.
   const excessiveManual = yaml(
     "preferences:\n  discovery:\n    ttl_seconds:\n      manual: 7200\n",
   );
-  assert.equal(discoveryTtlSeconds("manual", excessiveManual), 3600);
+  assert.equal(discoveryTtlSeconds("manual", excessiveManual), 7200);
   const tighterVerified = yaml(
     "preferences:\n  discovery:\n    ttl_seconds:\n      file: 900\n      manual: 1800\n",
   );
@@ -140,7 +140,7 @@ providers:
   });
   assert.equal(cache.verified, true);
   assert.equal(isDiscoveryCacheFresh(cache, { now: plusSec(60), assets: probeUpdated }), true);
-  assert.equal(isDiscoveryCacheFresh(cache, { now: plusSec(3601), assets: base }), false);
+  assert.equal(isDiscoveryCacheFresh(cache, { now: plusSec(86401), assets: base }), false);
   assert.equal(isDiscoveryCacheFresh(cache, { now: plusSec(60), assets: avoided }), false);
   assert.equal(isDiscoveryCacheFresh(cache, { now: plusSec(60), assets: added }), false);
 });

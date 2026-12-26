@@ -1,11 +1,12 @@
 import { isAbsolute, resolve } from "node:path";
 
-import { probeOf } from "../commands/board/tick-pools.ts";
 import { assetsPath, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { catalogModels, loadCatalog } from "../reviewer-selection/catalog.ts";
 import { skillFile } from "../skill-dir.ts";
 import type { DiscoveryEnv } from "./discovery-guard.ts";
+import { assetPools } from "./discovery-integrity.ts";
+import { exportPath, profileFor, readExport } from "./discovery-live.ts";
 import { captureProcess } from "./discovery-process.ts";
 
 const EXECUTABLE = pythonRegex(String.raw`^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z`);
@@ -94,20 +95,34 @@ function configuredCapture(command: unknown, opts: Capture): string | undefined 
   return captureCommand(argv, opts);
 }
 
-function localCodexPool(assets: YamlMap | undefined): string | undefined {
-  const rows = assets?.get("providers");
-  if (!Array.isArray(rows)) return "codex";
-  const pools = rows.flatMap((row) => {
-    const id = row instanceof Map ? row.get("id") : undefined;
-    return row instanceof Map && typeof id === "string" && probeOf(row, id)?.get("kind") === "codex"
-      ? [id]
-      : [];
-  });
-  return pools.length === 0 ? "codex" : pools.length === 1 ? pools[0] : undefined;
+function activePools(assets: YamlMap | undefined, kind: string): string[] {
+  return assetPools(assets)
+    .pools.filter((pool) => pool.kind === kind)
+    .map((pool) => pool.id);
+}
+function localCodexPool(assets: YamlMap | undefined) {
+  const pools = activePools(assets, "codex");
+  if (!pools.length && assetPools(assets).excluded.has("codex")) return undefined;
+  return pools.includes("codex") || pools.length === 0
+    ? "codex"
+    : pools.length === 1
+      ? pools[0]
+      : undefined;
 }
 
-type CaptureResult = { source: "cli" | "declared"; text: string } | undefined;
+type CaptureResult = { source: "cli" | "declared" | "harness"; text: string } | undefined;
+function inferredProfile(opts: Capture): CaptureResult {
+  const pools = activePools(opts.assets, opts.harness);
+  if (opts.harness === "gemini" && pools.length === 0)
+    pools.push(...activePools(opts.assets, "antigravity"));
+  if (pools.length !== 1 || pools[0] === undefined) return;
+  const models = profileModels(opts.harness === "claude" ? "anthropic" : "google", opts);
+  if (models.length) return { source: "declared", text: singlePool(pools[0], models) };
+  return undefined;
+}
 function captureProfile(opts: Capture, profile: YamlMap | undefined): CaptureResult {
+  if (!profile && ["claude", "antigravity", "gemini"].includes(opts.harness))
+    return inferredProfile(opts);
   const configured = profile?.get("providers");
   const pool =
     configured instanceof Map && configured.size === 1 ? [...configured.keys()][0] : undefined;
@@ -133,9 +148,12 @@ function captureProfile(opts: Capture, profile: YamlMap | undefined): CaptureRes
 export function captureDiscovery(opts: Capture): CaptureResult {
   if (opts.env.AO_OFFLINE === "1" || opts.env.AO_ENGINE === "python") return undefined;
   try {
-    const harnesses = opts.assets?.get("harnesses");
-    const row = harnesses instanceof Map ? harnesses.get(opts.harness) : undefined;
-    const profile = row instanceof Map ? row : undefined;
+    const profile = profileFor(opts.assets, opts.harness);
+    const path = exportPath(opts.env);
+    if (path !== undefined) {
+      const text = readExport(path, opts.cwd);
+      return text === undefined ? undefined : { source: "harness", text };
+    }
     const command = profile?.get("discovery_command");
     if (command !== undefined) {
       const text = configuredCapture(command, opts);

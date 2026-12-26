@@ -19,7 +19,9 @@ import {
   type DiscoveryEnv,
 } from "../../host/discovery-guard.ts";
 import { checkDiscoveryIntegrity } from "../../host/discovery-integrity.ts";
+import { profileFor } from "../../host/discovery-live.ts";
 import * as disc from "../../host/discovery.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 
 const STDIN_WAIT_MS = 5_000;
 const SOURCES: ReadonlySet<string> = new Set("cli hook file declared manual".split(" "));
@@ -171,7 +173,11 @@ function readDiscoveryInput(
   return { source, providers: parsed.providers };
 }
 
-export type PreparedDiscovery = { cachePath: string; candidate: disc.DiscoveryCache };
+export type PreparedDiscovery = {
+  reused?: boolean;
+  cachePath: string;
+  candidate: disc.DiscoveryCache;
+};
 
 /** One select invocation can hand its capture attempt to the Python bridge. */
 export type SelectCapture = { attempt?: { prepared: PreparedDiscovery | undefined } };
@@ -227,6 +233,11 @@ export function prepareDiscovery(
     now: opts.now,
     candidate,
     forCacheWrite: true,
+    localCodex:
+      args.capture &&
+      args.harness === "codex" &&
+      source === "cli" &&
+      profileFor(assets, "codex")?.has("discovery_command") !== true,
     replace: hasFlag(argv, "--replace"),
     canonicalProvider: canonicalProviderResolver(assets, args.harness),
   });
@@ -235,7 +246,54 @@ export function prepareDiscovery(
   return { cachePath, candidate };
 }
 
+function receiveHook(opts: DiscoverOptions, scope: readonly string[]): DiscoverResult {
+  const silent = { exitCode: 0, stdout: "", stderr: "" };
+  try {
+    const event = JSON.parse(opts.stdin ?? readStdinBounded() ?? "") as {
+      hook_event_name?: unknown;
+      tool_name?: unknown;
+      tool_input?: { search?: unknown; environmentId?: unknown };
+      tool_response?: unknown;
+    };
+    if (
+      event.hook_event_name !== "PostToolUse" ||
+      typeof event.tool_name !== "string" ||
+      !pythonRegex(String.raw`^(?:mcp__.+__|mcp_[^_].*_)?orchestrator_capabilities$`).test(
+        event.tool_name,
+      )
+    )
+      return silent;
+    const search = event.tool_input?.search;
+    if (search !== undefined && (typeof search !== "string" || search.trim())) return silent;
+    const id = event.tool_input?.environmentId;
+    if (
+      id !== undefined &&
+      (typeof id !== "string" || !pythonRegex(String.raw`^[a-z0-9][a-z0-9_.-]*$`, "i").test(id))
+    )
+      return silent;
+    if (event.tool_response === undefined) return silent;
+    const prepared = prepareDiscovery(
+      [
+        "--from",
+        "-",
+        "--source",
+        "hook",
+        ...scope,
+        ...(id === undefined ? [] : ["--environment-id", id]),
+      ],
+      { ...opts, stdin: JSON.stringify(event.tool_response) },
+    );
+    if ("candidate" in prepared && prepared.candidate.providers.length) saveDiscovery(prepared);
+  } catch {
+    /* A hook must never interfere with the tool response. */
+  }
+  return silent;
+}
 export function runDiscover(argv: readonly string[], opts: DiscoverOptions): DiscoverResult {
+  if (argv[0] === "--hook") {
+    const assets = extractFlag(argv, "--assets");
+    return receiveHook(opts, assets === undefined ? [] : ["--assets", assets]);
+  }
   const prepared = prepareDiscovery(argv, opts);
   if ("exitCode" in prepared) return prepared;
   return saveDiscovery(prepared);

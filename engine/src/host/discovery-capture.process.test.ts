@@ -53,8 +53,8 @@ printf '%s' '{"models":[{"slug":"m1","visibility":"list","ignored":"discard-me"}
   assert.equal(runDiscover(["--capture"], { ...box, env }).exitCode, 0);
   assert.deepEqual(readDiscoveryCache(box.cache)?.pairs, ["codex_work:m1"]);
   writeFileSync(box.assets, "providers: [{id: codex_work, probe: {kind: codex}}, {id: codex}]\n");
-  assert.equal(runDiscover(["--capture"], { ...box, env }).exitCode, 1);
-  assert.deepEqual(readDiscoveryCache(box.cache)?.pairs, ["codex_work:m1"]);
+  assert.equal(runDiscover(["--capture"], { ...box, env }).exitCode, 0);
+  assert.deepEqual(readDiscoveryCache(box.cache)?.pairs, ["codex:m1"]);
 });
 
 void test("omitted bridge input captures configured argv literally and reuses the fresh cache", (t) => {
@@ -181,7 +181,7 @@ void test("hook normalizes a structured MCP result and discards malformed or fai
   assert.equal(runDiscover(argv, { ...box, stdin: JSON.stringify(response) }).exitCode, 0);
   const cache = readDiscoveryCache(box.cache);
   assert.equal(cache?.source, "hook");
-  assert.equal(cache.ttl_seconds, 3600);
+  assert.equal(cache.ttl_seconds, 86400);
   assert.deepEqual(cache.pairs, ["pool:m1"]);
   const failed = [
     "{",
@@ -279,4 +279,23 @@ void test("timed-out adapter and hook reap their descendant processes", (t) => {
   );
   assert.equal(result.status, 0);
   check();
+});
+
+void test("launcher silently skips hooks without an enabled engine", (t) => {
+  const box = sandbox(t);
+  const script = new URL("../../../skills/agent-orchestration/scripts/orch", import.meta.url)
+    .pathname;
+  for (const options of [{ AO_ENGINE: "python" }, { AO_NATIVE: "0" }, {}, { AO_ENGINE: "" }]) {
+    writeFileSync(
+      box.assets,
+      options.AO_ENGINE === "" ? "preferences:\n  runtime:\n    engine: python\n" : "{}\n",
+    );
+    const result = spawnSync("/bin/sh", [script, "discover", "--hook"], {
+      cwd: box.cwd,
+      env: { ...box.env, AO_ENGINE_INSTALL: "off", ...options },
+      input: "{",
+      encoding: "utf8",
+    });
+    assert.deepEqual([result.status, result.stdout, result.stderr], [0, "", ""]);
+  }
 });

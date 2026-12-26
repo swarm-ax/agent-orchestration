@@ -6,7 +6,9 @@ import { parseYaml, type YamlMap } from "../core/yaml.ts";
 import { casefold } from "../plan-catalog/states.ts";
 import { implementerOnlyPools, skipExplicitAdvisory } from "./discovery-c6.ts";
 import { checkDiscoveryIntegrity, type DiscoveryIntegrityIssue } from "./discovery-integrity.ts";
+import { exportPath, hasDiscoveryHook, profileFor, usable } from "./discovery-live.ts";
 import * as disc from "./discovery.ts";
+export { setupNote, staleAdvice } from "./discovery-live.ts";
 
 export type AdmissionState = "pending" | "admitted" | "held";
 type HeldEvent = "hold_missing_cache" | "hold_cross_family_omission";
@@ -54,7 +56,7 @@ export type DiscoveryAdmission =
       excludeProviders?: readonly string[] | undefined;
     }
   | { kind: "held"; state: "held"; event: HeldEvent; exitCode: 1; stdout: string; stderr: string }
-  | { kind: "passthrough" };
+  | { kind: "passthrough"; refresh?: boolean };
 const MAX_BYTES = 1024 * 1024;
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const BRIDGE = new Set(
@@ -88,8 +90,12 @@ export const hasHelpFlag = (argv: readonly string[]): boolean =>
   hasFlag(argv, "-h") || hasFlag(argv, "--help");
 export const extractFlag = (argv: readonly string[], name: string): string | undefined =>
   scanFlag(argv, name).values.at(-1);
-export const missingCacheAction = (h: string | undefined): string =>
-  `action: refresh ${h ?? "harness"} discovery once (save discovery output and run scripts/orch discover --harness ${h ?? "harness"} --from <file>), then rerun`;
+export const missingCacheAction = (h: string | undefined, env: DiscoveryEnv = {}): string =>
+  h !== "t3"
+    ? "action: set AO_HARNESS_DISCOVERY_FILE to the harness export or pass --available for this call"
+    : hasDiscoveryHook(env)
+      ? `action: call orchestrator_capabilities (unfiltered) to refresh t3 discovery automatically, then rerun select`
+      : `action: configure a PostToolUse hook (scripts/orch discover --hook) or set AO_HARNESS_DISCOVERY_FILE to the harness export, or pass --available for this call`;
 function issueAction(
   i: DiscoveryIntegrityIssue,
   cmd?: string,
@@ -285,7 +291,8 @@ function explicitAdvisory(
   if (skipExplicitAdvisory(cmd, ctx.argv, offeredPairs, role, impl)) return PASS;
   const freshVerified =
     ctx.ex?.verified === true &&
-    disc.isDiscoveryCacheFresh(ctx.ex, { now: ctx.now, assets: ctx.assets })
+    (disc.isDiscoveryCacheFresh(ctx.ex, { now: ctx.now, assets: ctx.assets }) ||
+      usable(ctx.ex, ctx.assets, ctx.now))
       ? ctx.ex
       : undefined;
   const implExcl =
@@ -354,20 +361,35 @@ function skipOmitted(cmd: string, argv: readonly string[], ctx: Ctx): boolean {
     !hasFlag(argv, "--implementer")
   );
 }
-function cacheHit(ctx: Ctx): DiscoveryAdmission | undefined {
+function needsRefresh(ctx: Ctx, fallback: string, fresh: boolean): boolean {
+  if (ctx.attempted || ctx.cross) return false;
+  if (exportPath(ctx.env) !== undefined) return true;
+  if (fresh) return false;
+  const profile = profileFor(ctx.assets, ctx.h ?? fallback);
+  return (
+    profile?.has("discovery_command") === true ||
+    profile?.has("discovery_profile") === true ||
+    ["codex", "claude", "antigravity", "gemini"].includes(ctx.h ?? "")
+  );
+}
+function cacheHit(ctx: Ctx, cmd: string): DiscoveryAdmission | undefined {
   const { ex, path } = ctx;
   if (ex === undefined || path === undefined) return undefined;
   const fresh = disc.isDiscoveryCacheFresh(ex, { now: ctx.now, assets: ctx.assets });
-  const offline =
-    !fresh &&
-    ctx.env.AO_OFFLINE === "1" &&
-    (ctx.assets === undefined || ex.assets_providers_hash === disc.assetsProvidersHash(ctx.assets));
-  const pairs = fresh || offline ? filterAllowlist(ex.pairs, ctx.assets, ctx.h, ctx.canon) : [];
+  const offline = ctx.env.AO_OFFLINE === "1";
+  if (!offline && needsRefresh(ctx, ex.harness, fresh))
+    return cmd === "select" ? undefined : { kind: "passthrough", refresh: true };
+  const pairs =
+    fresh || usable(ex, ctx.assets, ctx.now, offline)
+      ? filterAllowlist(ex.pairs, ctx.assets, ctx.h, ctx.canon)
+      : [];
   if (pairs.length === 0) return undefined;
   const harness = ctx.h ?? ex.harness;
-  const offlineNote = offline
-    ? `note: using expired ${harness} discovery cache under AO_OFFLINE=1\n`
-    : undefined;
+  const offlineNote = fresh
+    ? undefined
+    : offline
+      ? `note: using expired ${harness} discovery cache under AO_OFFLINE=1\n`
+      : `note: using stale ${harness} discovery cache\n`;
   return admitWith("admit_cache", { cachePath: path, harness, pairs, offlineNote });
 }
 function admitOmitted(cmd: string, argv: readonly string[], ctx: Ctx): DiscoveryAdmission {
@@ -380,9 +402,9 @@ function admitOmitted(cmd: string, argv: readonly string[], ctx: Ctx): Discovery
   }
   if (skipOmitted(cmd, argv, ctx)) return PASS;
   return (
-    cacheHit(ctx) ??
+    cacheHit(ctx, cmd) ??
     (cmd === "select" && !hasFlag(argv, "--override") && ctx.path !== undefined
-      ? holdWith("hold_missing_cache", missingCacheAction(ctx.h) + "\n")
+      ? holdWith("hold_missing_cache", missingCacheAction(ctx.h, ctx.env) + "\n")
       : PASS)
   );
 }
@@ -502,7 +524,8 @@ function makeCtx(opts: {
   now?: Date | undefined;
   readInput?: ((path: string, noFollow?: boolean) => Buffer | undefined) | undefined;
   readCache?: ((path: string, noFollow: boolean) => Buffer | undefined) | undefined;
-  stagedCache?: { cachePath: string; candidate: disc.DiscoveryCache } | undefined;
+  attempted?: boolean;
+  stagedCache?: { reused?: boolean; cachePath: string; candidate: disc.DiscoveryCache } | undefined;
 }) {
   const { command: cmd, argv, env, cwd } = opts;
   const sessionH = disc.detectDiscoveryHarness(env, opts.globalHarness);
@@ -548,6 +571,7 @@ function makeCtx(opts: {
     now,
     cross,
     readInput: opts.readInput,
+    attempted: opts.attempted === true || staged !== undefined,
     specAvail: spec.avail,
   };
 }

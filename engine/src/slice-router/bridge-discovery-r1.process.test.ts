@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -319,10 +319,15 @@ void test("F2: hold action with --assets X carries shell-quoted --assets X and r
         rawCmd.includes(`--assets ${expectedQuoted}`),
         `missing shell-quoted --assets in: ${rawCmd}`,
       );
-      const cmd = rawCmd
-        .replace("scripts/orch", `"/bin/sh" "${SHIM}"`)
-        .replace("<file>", `'${file.replaceAll("'", `'"'"'`)}'`);
-      const res = spawnSync("/bin/sh", ["-c", cmd], { cwd: fx.dir, env, encoding: "utf8" });
+      assert.ok(rawCmd.startsWith("scripts/orch discover --hook "));
+      const cmd = rawCmd.replace("scripts/orch", `"/bin/sh" "${SHIM}"`);
+      const input = JSON.stringify({
+        hook_event_name: "PostToolUse",
+        tool_name: "mcp_server_orchestrator_capabilities",
+        tool_response: readFileSync(file, "utf8"),
+      });
+      const res = spawnSync("/bin/sh", ["-c", cmd], { cwd: fx.dir, env, input, encoding: "utf8" });
+      assert.equal(res.stdout + res.stderr, "");
       assert.equal(
         res.status,
         0,

@@ -10,7 +10,7 @@ import type { YamlMap } from "../core/yaml.ts";
 import { casefold } from "../plan-catalog/states.ts";
 import { HARNESS_ID } from "./text.ts";
 
-export type DiscoverySource = "cli" | "hook" | "file" | "declared" | "manual";
+export type DiscoverySource = "cli" | "hook" | "harness" | "file" | "declared" | "manual";
 export type DiscoveryProvider = {
   id: string;
   can_run_child: boolean;
@@ -37,13 +37,21 @@ type Env = Readonly<Record<string, string | undefined>>;
 
 export const DEFAULT_DISCOVERY_TTLS: Readonly<Record<DiscoverySource, number>> = {
   cli: 300,
-  hook: 3600,
-  file: 3600,
-  declared: 3600,
+  hook: 86400,
+  file: 86400,
+  declared: 86400,
+  harness: 86400,
   manual: 1800,
 };
 
-const SOURCES: ReadonlySet<string> = new Set(["cli", "hook", "file", "declared", "manual"]);
+const SOURCES: ReadonlySet<string> = new Set([
+  "cli",
+  "hook",
+  "harness",
+  "file",
+  "declared",
+  "manual",
+]);
 const MAX_BYTES = 1024 * 1024;
 const hasLongInt = (s: string): boolean => {
   let run = 0;
@@ -56,7 +64,7 @@ const hasLongInt = (s: string): boolean => {
 const { O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = fs.constants;
 let writeSeq = 0;
 
-const trimOpt = (v: string | undefined): string | undefined => pyStrip(v ?? "") || undefined;
+export const trimOpt = (v: string | undefined): string | undefined => pyStrip(v ?? "") || undefined;
 const isRec = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 const posInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v > 0;

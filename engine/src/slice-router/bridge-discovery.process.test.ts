@@ -62,7 +62,7 @@ void test("select without --available reads cache and matches Python @cache diff
     assert.equal(miss.status, 1);
     assert.equal(
       miss.stdout,
-      "action: refresh t3 discovery once (save discovery output and run scripts/orch discover --harness t3 --from <file>), then rerun\n",
+      "action: configure a PostToolUse hook (scripts/orch discover --hook) or set AO_HARNESS_DISCOVERY_FILE to the harness export, or pass --available for this call\n",
     );
 
     const cachePath = discoveryCachePath({ harness: "t3", env });
