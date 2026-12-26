@@ -1359,7 +1359,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "deferred: ledger history needs Python",
+    "expect": "deferred: assets shape",
     "stage": 3
   },
   {

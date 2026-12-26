@@ -2,7 +2,7 @@
 // and the port on the same files. A ranked case must match stdout, stderr and exit code and write
 // nothing; a deferred case must hand over to Python, whatever Python then does.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   lstatSync,
@@ -125,12 +125,19 @@ const port = (spec: Case, cwd: string, env: Record<string, string | undefined>) 
     },
   });
 
-const oracle = (spec: Case, cwd: string, env: Record<string, string | undefined>) =>
-  spawnSync("python3", ["-I", orch, spec.command ?? "select", ...spec.args], {
+// Resolve the interpreter before applying an empty PATH to test a missing Git.
+const interpreter = () =>
+  execFileSync("python3", ["-I", "-c", "import sys; print(sys.executable)"], {
+    encoding: "utf8",
+  }).trim();
+const oracle = (spec: Case, cwd: string, env: Record<string, string | undefined>) => {
+  const python = env.PATH === "" ? interpreter() : "python3";
+  return spawnSync(python, ["-I", orch, spec.command ?? "select", ...spec.args], {
     cwd,
     encoding: "utf8",
     env,
   });
+};
 
 export async function compare(ranked: readonly Case[], deferred: readonly Case[]): Promise<void> {
   for (const spec of ranked)
