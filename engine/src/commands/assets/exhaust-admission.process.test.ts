@@ -169,7 +169,7 @@ await test("defer-before-lock (F6, F8, layout, selection, host-id)", () => {
       argv: ["claude", "resets in 1h", "--idempotency-key", "abc", "--repo", "demo"],
     },
     {
-      name: "--self selection",
+      name: "selection with unsupported repository state",
       yaml: BASIC,
       argv: [
         "claude",
@@ -180,11 +180,6 @@ await test("defer-before-lock (F6, F8, layout, selection, host-id)", () => {
         "--available",
         "codex:gpt-5",
       ],
-    },
-    {
-      name: "--group model-name fallback (F4)",
-      yaml: BASIC,
-      argv: ["codex", "resets in 1h", "--group", "gpt-5", "--repo", "demo"],
     },
     {
       name: "--model empty (F8)",

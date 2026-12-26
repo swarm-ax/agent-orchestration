@@ -51,8 +51,8 @@ export const toFv = (v: YamlValue): P.YamlFieldValue => {
   return o;
 };
 
-export const loadExhaustCatalog = (ap: string): Catalog => {
-  const p = skillFile("catalog.yaml");
+export const loadExhaustCatalog = (ap: string, catalog?: string): Catalog => {
+  const p = catalog ?? skillFile("catalog.yaml");
   return existsSync(p) ? withCat(() => loadCatalog(p, ap)) : new Map([["models", []]]);
 };
 
@@ -68,8 +68,10 @@ export function findModelGroup(
   p: YamlMap | undefined,
   ma: string,
   cat: Catalog,
+  stripProvider: boolean,
 ): number {
-  const findRaw = stripPid(ma, typeof p?.get("id") === "string" ? (p.get("id") as string) : "");
+  const pid = p?.get("id");
+  const findRaw = stripProvider && typeof pid === "string" ? stripPid(ma, pid) : ma;
   const mg = withCat(() => modelGroup(p, findRaw, resolver(cat)(findRaw, true, true)[0]));
   return mg === undefined ? -1 : ex.indexOf(mg);
 }

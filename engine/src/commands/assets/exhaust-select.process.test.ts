@@ -12,7 +12,10 @@ import { assetsLockPath } from "./lock.ts";
 
 const NOW = "2026-12-25T10:00:00+00:00";
 const HOST = "0123456789abcdef0123456789abcdef";
-const VERSION = /^  version: "([^"]+)"/m.exec(readFileSync(skillFile("SKILL.md"), "utf8"))?.[1];
+const VERSION = readFileSync(skillFile("SKILL.md"), "utf8")
+  .split("\n")
+  .find((line) => line.startsWith('  version: "'))
+  ?.split('"')[1];
 if (VERSION === undefined) throw new Error("Missing skill version");
 
 const YAML = `version: 1
@@ -159,7 +162,7 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
           assert.equal(result.stdout, oracle.stdout);
           assert.equal(result.stderr, oracle.stderr);
           assert.deepEqual(snapshot(ts), snapshot(py));
-          if (entry.untouched) {
+          if (entry.untouched === true) {
             assert.equal(writeGuard(["exhaust"]), undefined);
             assert.equal(existsSync(assetsLockPath(ts.assetsPath)), false);
             assert.deepEqual(snapshot(ts), { assets: yaml, rows: [] });

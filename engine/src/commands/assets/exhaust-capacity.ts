@@ -116,6 +116,7 @@ export function runCapacity(
   now: Now,
   env: LedgerEnvIn,
   [runId, generated]: [string, boolean],
+  select?: (ledger: string, row?: Record<string, unknown>) => { rc: number; lines: string[] },
 ): CommandResult {
   const model = vals.get("--model");
   if (model === undefined)
@@ -134,8 +135,20 @@ export function runCapacity(
   appendPreflight(p.real);
   const run = vals.get("--run-id");
   const sig = `capacity:${sigTok(resolvePoolId(assets, provider))}:${sigTok(info.cid)}`;
+  const candidate = (b: Backoff) => ({
+    event: "capacity",
+    ts: now.ts,
+    provider,
+    model: info.cid,
+    step: b.step,
+    until: b.until,
+    run_id: run,
+  });
+  const preview = (b: Backoff) => select?.(p.real, b.step === null ? undefined : candidate(b));
+  const expected = select && cooldown(p, assets, cat, provider, info.cid, now, run);
+  const next = expected && preview(expected);
   let backoff: Backoff = { until: "", step: 0 };
-  const effect = { entered: false };
+  const effect = { entered: false, replay: false };
   try {
     for (const _ of history(p.real)) {
       /* Validate the complete ledger before locking. */
@@ -143,20 +156,22 @@ export function runCapacity(
     const prepare = (): void => {
       effect.entered = true;
       backoff = cooldown(p, assets, cat, provider, info.cid, now, run);
-      if (backoff.step === null) throw new Error("capacity replay");
+      if (
+        expected &&
+        JSON.stringify([expected, next]) !== JSON.stringify([backoff, preview(backoff)])
+      )
+        throw new Error("capacity selection changed before append");
+      if (backoff.step === null) {
+        effect.replay = true;
+        throw new Error("capacity replay");
+      }
     };
     const line = (): string => {
       const rows = hostLine(p.env, (host_id) => {
         const seal = { host_id, skill_version: p.seal.version };
         return (
           rowLine({
-            event: "capacity",
-            ts: now.ts,
-            provider,
-            model: info.cid,
-            step: backoff.step,
-            until: backoff.until,
-            run_id: run,
+            ...candidate(backoff),
             ...seal,
             idempotency_key: randomUUID().replaceAll("-", ""),
           }) +
@@ -168,11 +183,12 @@ export function runCapacity(
     appendLine(p.real, line, p.dur, prepare, undefined, p.at);
   } catch (error) {
     if (!effect.entered && deferralReason(error) !== undefined) throw error;
-    if (backoff.step !== null)
+    if (!effect.replay)
       return handled(1, [
         `action: restore access to the ledger at ${vals.get("--ledger") ?? p.ledger} and rerun exhaust`,
       ]);
   }
   const msg = `${provider} (${info.cid}): capacity backoff until ${backoff.until}`;
-  return handled(0, generated ? [msg, `run-id: ${runId}`, ACTION] : [msg, ACTION]);
+  const out = generated ? [msg, `run-id: ${runId}`] : [msg];
+  return handled(next?.rc ?? 0, [...out, ...(next?.lines ?? [ACTION])]);
 }
