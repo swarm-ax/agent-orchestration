@@ -8,7 +8,7 @@ import { rootFor, withScratchDir } from "../scratch-dir.ts";
 import { placeScratch } from "../scratch-place.ts";
 
 type Sizes = Record<string, number>;
-type State = { free: Sizes; memory: [number, number, number] };
+type State = { free: Sizes; memory: [number, number] };
 type Case = State & {
   name: string;
   estimate: number;
@@ -43,8 +43,8 @@ for (const item of table.cases)
           return size === undefined ? undefined : size * MIB;
         },
         memory: () => {
-          const [share, raw, full] = state.memory;
-          return { share, raw, full };
+          const [share, full] = state.memory;
+          return { share, full };
         },
         prune: () => {
           prunes += 1;
@@ -139,30 +139,34 @@ void test("the host's memory, links and permissions decide too", { skip }, (t) =
   const files: Record<string, string> = {
     "/home/me/tmp": "/run/agent-test-tmp",
     "/sys/fs/cgroup/memory.max": "100",
-    "/sys/fs/cgroup/memory.stat": "anon 1",
-    "/sys/fs/cgroup/memory.current": "69",
   };
   runner(t, RUN, free, { TMPDIR: "/home/me/tmp" }, files);
-  assert.equal(rootFor(2 ** 29), "/home/me/tmp");
-  assert.equal(rootFor(2 ** 29 + 1), "/tmp");
-  files["/sys/fs/cgroup/memory.current"] = "70";
-  assert.equal(rootFor(2 ** 29), "/tmp");
+  // Without memory.stat the whole use counts and the limit stays the same.
+  for (const stat of ["anon 1", ""]) {
+    files["/sys/fs/cgroup/memory.stat"] = stat;
+    files["/sys/fs/cgroup/memory.current"] = "69";
+    assert.equal(rootFor(2 ** 29), "/home/me/tmp");
+    assert.equal(rootFor(2 ** 29 + 1), "/tmp");
+    files["/sys/fs/cgroup/memory.current"] = "70";
+    assert.equal(rootFor(2 ** 29), "/tmp");
+  }
 });
 
 void test("without room the work does not start and nothing is written", { skip }, async (t) => {
   const seen = runner(t, RUN, { "/run/agent-test-tmp": 100, "/var/tmp": 100 }, {});
   await assert.rejects(
-    withScratchDir("t-", 2 ** 20, () => assert.fail("the work must not run")),
+    withScratchDir("t-", 2 ** 31, () => assert.fail("the work must not run")),
     {
       message:
-        "error: scratch needs 1 MiB and no folder on disk has 2048 MiB free (checked /var/tmp); " +
-        "action: free space there or set AO_TEST_TMPDIR to a folder with room",
+        "error: no folder on disk has the 4096 MiB free that scratch needs " +
+        "(/var/tmp: 100 MiB free, /tmp: not usable); action: free space there or " +
+        "run again with AO_TEST_TMPDIR=<folder on disk with 4096 MiB free>",
     },
   );
   const folders = ["/run/agent-test-tmp", "/var/tmp", "/tmp", "/dev/shm"].map((root) =>
     join(root, `ao-scratch-${String(process.getuid?.())}`),
   );
   assert.deepEqual(new Set(seen), new Set(folders));
-  // Once for the short RAM root and once for the full disk.
-  assert.equal(seen.length, 2 * folders.length);
+  // Work of this size does not ask for RAM, so only the full disk calls the pruner.
+  assert.equal(seen.length, folders.length);
 });

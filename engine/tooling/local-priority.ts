@@ -66,10 +66,9 @@ function threshold(name: string, fallback: number): number {
 }
 
 /** Whether new heavy work could push the processes of this cgroup into an OOM kill. */
-function memoryIsShort({ share, raw, full }: CgroupMemory): boolean {
+function memoryIsShort({ share, full }: CgroupMemory): boolean {
   return (
     share >= threshold("AO_VERIFY_MEM_MAX_RATIO", 0.8) ||
-    raw >= 0.85 ||
     full >= threshold("AO_VERIFY_MEM_PSI_FULL", 15)
   );
 }
@@ -115,7 +114,7 @@ function waitForLock(kind: SlotKind, count: number, host: SlotHost): DatabaseSyn
     if (!noticed && host.now() - started >= 5_000) {
       noticed = true;
       const wanted = kind === "verify" ? "a free verification slot" : `the ${kind} slot`;
-      const percent = Math.floor(Math.max(memory.share, memory.raw) * 100);
+      const percent = Math.floor(memory.share * 100);
       const reason = short
         ? `memory (cgroup at ${percent}% of its limit, full avg10=${memory.full})`
         : `${wanted} (${count} of ${count} busy)`;

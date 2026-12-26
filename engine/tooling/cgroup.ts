@@ -29,17 +29,17 @@ export function cgroupCpus(cpus = availableParallelism(), levels = cgroupLevels(
 }
 
 const MEMORY_FILES = ["memory.max", "memory.current", "memory.stat", "memory.pressure"];
-export type CgroupMemory = { share: number; raw: number; full: number };
+export type CgroupMemory = { share: number; full: number };
 
 /**
  * The worst value of any cgroup level with a finite memory limit; all 0 without one.
  * `share` leaves out what the kernel can drop: clean file cache (never `file`, which includes
- * tmpfs) and reclaimable slab. `raw` is the plain share of a level without a readable memory.stat.
- * `full` is the percentage of the last 10 s in which every task waited for memory. A reading that is
+ * tmpfs) and reclaimable slab. Without a readable memory.stat nothing counts as droppable. `full` is
+ * the percentage of the last 10 s in which every task waited for memory. Any other reading that is
  * missing or malformed counts as absent and hides no other.
  */
 export function cgroupMemory(levels = cgroupLevels()): CgroupMemory {
-  const worst = { share: 0, raw: 0, full: 0 };
+  const worst = { share: 0, full: 0 };
   for (const level of levels) {
     const [max = "", used = "", text = "", pressure = ""] = MEMORY_FILES.map((file) =>
       readText(join(level, file)),
@@ -55,8 +55,7 @@ export function cgroupMemory(levels = cgroupLevels()): CgroupMemory {
     const cache = bytes("inactive_file") + bytes("active_file");
     const clean = Math.max(0, cache - bytes("file_dirty") - bytes("file_writeback"));
     const kept = Math.max(0, current - clean - bytes("slab_reclaimable"));
-    if (text === "") worst.raw = Math.max(worst.raw, current / limit);
-    else worst.share = Math.max(worst.share, kept / limit);
+    worst.share = Math.max(worst.share, kept / limit);
   }
   return worst;
 }

@@ -1,5 +1,7 @@
 """Where scratch folders go: the table shared with the engine, its use on a host and the command that fails."""
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -8,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import call, patch
 
-from tools import test_scratch
+from tools import gate_combine, gate_diff, gate_fuzz, repo, test_scratch, unit_shards
 from tools.scratch_place import ScratchError, place_scratch
 
 TABLE = json.loads((Path(__file__).parent / "fixtures/scratch-placement.json").read_text(encoding="utf-8"))
@@ -34,7 +36,7 @@ class ScratchPlaceTests(unittest.TestCase):
                 state.update(case.get("after", {}))
 
             def free(root, state=state):
-                return state["free"][root] * MIB if root in state["free"] else None
+                return int(state["free"][root] * MIB) if root in state["free"] else None
 
             with self.subTest(case=case["name"]):
                 try:
@@ -48,7 +50,7 @@ class ScratchPlaceTests(unittest.TestCase):
                     self.assertEqual(result, case.get("root"))
                 self.assertEqual(len(pruned), case["prunes"])
 
-    def host(self, free, *, memory=(0.95, 0, 90)):
+    def host(self, free, *, memory=(0.95, 90)):
         """Give this process other roots with their free MiB, all of them in RAM but /var/tmp and /tmp."""
         real_access = os.access
         roots = {SHM, RUN, "/var/tmp", "/tmp", *free}
@@ -61,7 +63,7 @@ class ScratchPlaceTests(unittest.TestCase):
         self.enterContext(patch.object(test_scratch, "cgroup_memory", return_value=memory))
 
     def test_only_a_github_hosted_runner_uses_shared_memory(self):
-        self.host({SHM: 9000, "/var/tmp": 90000}, memory=(0, 0, 0))
+        self.host({SHM: 9000, "/var/tmp": 90000}, memory=(0, 0))
         os.environ.update(CI="true", GITHUB_ACTIONS="true")
         for kind, root in (("github-hosted", SHM), ("self-hosted", "/var/tmp")):
             os.environ["RUNNER_ENVIRONMENT"] = kind
@@ -75,7 +77,7 @@ class ScratchPlaceTests(unittest.TestCase):
             link.symlink_to(RUN)
             os.environ["TMPDIR"] = str(link)
             for memory, estimate, root in (
-                    ((0.69, 0, 0), 2**29, str(link)), ((0.69, 0, 0), 2**29 + 1, "/tmp"), ((0.7, 0, 0), 2**29, "/tmp")):
+                    ((0.69, 0), 2**29, str(link)), ((0.69, 0), 2**29 + 1, "/tmp"), ((0.7, 0), 2**29, "/tmp")):
                 case = ScratchPlaceTests()
                 with self.subTest(memory=memory, estimate=estimate):
                     try:
@@ -94,9 +96,53 @@ class ScratchPlaceTests(unittest.TestCase):
             with test_scratch.test_scratch():
                 self.fail("the work must not run")
         self.assertEqual(str(stopped.exception),
-                         "error: scratch needs 0 MiB and no folder on disk has 2048 MiB free (checked /var/tmp); "
-                         "action: free space there or set AO_TEST_TMPDIR to a folder with room")
+                         "error: no folder on disk has the 2048 MiB free that scratch needs "
+                         "(/missing: not usable, /var/tmp: 100 MiB free, /tmp: not usable); "
+                         "action: free space there or run again with AO_TEST_TMPDIR=<folder on disk with 2048 MiB free>")
         self.assertEqual(prune.call_args_list, [call(["/missing", "/shared"], force=True)] * 2)
+
+    def run_repo(self, *args):
+        """Run a repo.py command whose work only reports that it started, and return what stopped it."""
+        started = []
+        names = ("cmd_lint", "cmd_check", "cmd_self_test", "cmd_load", "cmd_golden_diff", "cmd_check_pr", "cmd_perf",
+                 "cmd_behaviour", "cmd_conformance", "cmd_release")
+        with contextlib.ExitStack() as stack, contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            for owner, name in (*((repo, name) for name in names), (unit_shards, "run_selection"), (gate_diff, "run"),
+                                (gate_combine, "run"), (gate_fuzz, "run")):
+                stack.enter_context(patch.object(owner, name, lambda *_args, **_kwargs: started.append(1) or 0))
+            try:
+                repo.main(args)
+            except SystemExit as stopped:
+                return bool(started), stopped.code
+        return bool(started), None
+
+    def test_only_commands_that_write_scratch_need_room_for_it(self):
+        self.host({})
+        for command in ("load", "golden-diff", "golden-diff --base HEAD", "lint", "check", "unit-shards --all",
+                        "unit-shards --base HEAD --with-count"):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_repo(*command.split()), (True, None))
+        for command, code in (("--help", 0), ("behaviour --help", 0), ("missing", 2), ("check-pr", 2),
+                              ("check --merge-group", 2)):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_repo(*command.split()), (False, code))
+        for command in ("lint --base HEAD", "check --base HEAD", "check --self-test", "check-pr --body-file x",
+                        "unit-shards --all --run", "perf", "gate-diff --base HEAD", "gate-diff --base HEAD --combine",
+                        "gate-fuzz --base HEAD", "behaviour", "conformance", "release"):
+            with self.subTest(command=command):
+                started, message = self.run_repo(*command.split())
+                self.assertFalse(started)
+                self.assertRegex(str(message), r"^error: no folder on disk has the 2048 MiB free .*; "
+                                               r"action: free space there or run again with AO_TEST_TMPDIR=<")
+
+    def test_commands_without_scratch_write_no_temporary_file(self):
+        self.host({})
+        refuse = patch.multiple(tempfile, mkdtemp=self.fail, mkstemp=self.fail)
+        with refuse, contextlib.redirect_stdout(io.StringIO()):
+            for command in ("load", "golden-diff --base HEAD", "unit-shards --all"):
+                with self.subTest(command=command):
+                    self.assertEqual(repo.main(command.split()), 0)
 
     def test_a_managed_folder_is_reused_whatever_the_room(self):
         with tempfile.TemporaryDirectory() as managed:

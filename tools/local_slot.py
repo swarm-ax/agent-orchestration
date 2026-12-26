@@ -39,9 +39,9 @@ def _threshold(name, fallback):
     return float(setting)
 
 
-def _memory_is_short(share, raw, full):
+def _memory_is_short(share, full):
     """Tell whether new heavy work could push the processes of this cgroup into an OOM kill."""
-    return (share >= _threshold("AO_VERIFY_MEM_MAX_RATIO", 0.8) or raw >= 0.85
+    return (share >= _threshold("AO_VERIFY_MEM_MAX_RATIO", 0.8)
             or full >= _threshold("AO_VERIFY_MEM_PSI_FULL", 15))
 
 
@@ -71,8 +71,8 @@ def _wait_for_lock(kind, count, now, sleep, memory):
     names = [f"slot-{index}" for index in range(count)] if kind == "verify" else [kind]
     started, noticed = now(), False
     while True:
-        share, raw, full = memory()
-        short = _memory_is_short(share, raw, full)
+        share, full = memory()
+        short = _memory_is_short(share, full)
         for name in () if short else random.sample(names, count):
             db = try_lock(os.path.join(directory, f"{name}.lock.sqlite"))
             if db is not None:
@@ -80,7 +80,7 @@ def _wait_for_lock(kind, count, now, sleep, memory):
         if not noticed and now() - started >= 5:
             noticed = True
             wanted = "a free verification slot" if kind == "verify" else f"the {kind} slot"
-            reason = (f"memory (cgroup at {int(max(share, raw) * 100)}% of its limit, full avg10={full:g})" if short
+            reason = (f"memory (cgroup at {int(share * 100)}% of its limit, full avg10={full:g})" if short
                       else f"{wanted} ({count} of {count} busy)")
             override = "AO_VERIFY_SLOTS=N or " if kind == "verify" and not short else ""
             print(f"[verify-slot] waiting for {reason}; set {override}AO_VERIFY_SLOT=0 to override", file=sys.stderr, flush=True)

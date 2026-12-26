@@ -31,9 +31,9 @@ const VARIABLES = [
   "XDG_RUNTIME_DIR",
   "HOME",
 ];
-const quiet = { share: 0, raw: 0, full: 0 };
+const quiet = { share: 0, full: 0 };
 const noWait = {
-  memory: () => ({ share: 0.79, raw: 0.84, full: 14.9 }),
+  memory: () => ({ share: 0.79, full: 14.9 }),
   now: () => 0,
   sleep: () => {
     throw new Error("the slot must be free");
@@ -275,7 +275,7 @@ void test("reclaimable cache does not hold a slot, and memory that stays does", 
     );
     const memory = cgroupMemory([level]);
     assert.equal(Math.round(memory.share * 1_000) / 10, percent);
-    assert.deepEqual([memory.raw, memory.full], [0, 0]);
+    assert.equal(memory.full, 0);
     const acquire = () =>
       acquireVerifySlot("verify", { ...noWait, memory: () => memory }).release();
     if (percent < 80) acquire();
@@ -283,22 +283,20 @@ void test("reclaimable cache does not hold a slot, and memory that stays does", 
   }
 });
 
+void test("without a readable memory.stat nothing counts as reclaimable", (t) => {
+  const { root } = sandbox(t);
+  const at = (used: number) => {
+    const files = { "memory.max": "1000\n", "memory.current": `${used}\n` };
+    const memory = cgroupMemory([levelIn(root, String(used), files)]);
+    return () => acquireVerifySlot("verify", { ...noWait, memory: () => memory }).release();
+  };
+  at(799)();
+  assert.throws(at(800), /must be free/u);
+});
+
 const shortages = [
-  [
-    { share: 0.8, raw: 0, full: 0 },
-    { share: 0.799, raw: 0, full: 0 },
-    "80% of its limit, full avg10=0",
-  ],
-  [
-    { share: 0, raw: 0.85, full: 0 },
-    { share: 0, raw: 0.849, full: 0 },
-    "85% of its limit, full avg10=0",
-  ],
-  [
-    { share: 0.1, raw: 0, full: 15 },
-    { share: 0.1, raw: 0, full: 14.99 },
-    "10% of its limit, full avg10=15",
-  ],
+  [{ share: 0.8, full: 0 }, { share: 0.799, full: 0 }, "80% of its limit, full avg10=0"],
+  [{ share: 0.1, full: 15 }, { share: 0.1, full: 14.99 }, "10% of its limit, full avg10=15"],
 ] as const;
 for (const [short, enough, text] of shortages)
   void test(`memory at ${text} pauses admission until it drops`, (t) => {
@@ -322,7 +320,7 @@ for (const [short, enough, text] of shortages)
 void test("the memory thresholds have overrides", (t) => {
   sandbox(t, { AO_VERIFY_MEM_MAX_RATIO: "0.9", AO_VERIFY_MEM_PSI_FULL: "30" });
   const at = (share: number, full: number) => () =>
-    acquireVerifySlot("verify", { ...noWait, memory: () => ({ share, raw: 0, full }) }).release();
+    acquireVerifySlot("verify", { ...noWait, memory: () => ({ share, full }) }).release();
   at(0.89, 29)();
   assert.throws(at(0.9, 0), /must be free/u);
   assert.throws(at(0, 30), /must be free/u);
@@ -347,7 +345,7 @@ void test("the tightest cgroup level sets the CPU count and the memory state", (
   });
   const bare = levelIn(root, "bare", { "memory.max": "10\n", "memory.current": "9\n" });
   const dirty = levelIn(root, "dirty", memoryFiles("10", 9, "inactive_file 5\nfile_dirty 9\n"));
-  const none = { share: 0, raw: 0, full: 0 };
+  const none = { share: 0, full: 0 };
   assert.deepEqual([cgroupCpus(16, []), cgroupMemory([])], [16, none]);
   assert.deepEqual([cgroupCpus(16, [open, root]), cgroupMemory([open, root])], [16, none]);
   for (const levels of [
@@ -356,9 +354,9 @@ void test("the tightest cgroup level sets the CPU count and the memory state", (
   ])
     assert.deepEqual(
       [cgroupCpus(16, levels), cgroupMemory(levels)],
-      [2, { share: 0.25, raw: 0, full: 7.5 }],
+      [2, { share: 0.25, full: 7.5 }],
     );
-  assert.deepEqual(cgroupMemory([bare, wide]), { share: 0.2, raw: 0.9, full: 7.5 });
+  assert.deepEqual(cgroupMemory([bare, wide]), { share: 0.9, full: 7.5 });
   assert.equal(cgroupMemory([dirty]).share, 0.9);
 });
 
@@ -368,8 +366,8 @@ void test("an unusable reading hides neither the rest of its level nor its ances
   const usual = memoryFiles("1000", 100, "inactive_file 0\n", "16.00");
   const at = (name: string, files: Record<string, string>) =>
     cgroupMemory([levelIn(root, name, { ...usual, ...files }), parent]);
-  const pressed = { share: 0.856, raw: 0, full: 16 };
-  const calm = { share: 0.856, raw: 0, full: 15 };
+  const pressed = { share: 0.856, full: 16 };
+  const calm = { share: 0.856, full: 15 };
   assert.deepEqual(at("no-current", { "memory.current": "" }), pressed);
   assert.deepEqual(at("bad-current", { "memory.current": "many\n" }), pressed);
   assert.deepEqual(at("bad-stat", { "memory.stat": "inactive_file invalid\n" }), pressed);

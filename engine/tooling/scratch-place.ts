@@ -4,6 +4,7 @@ import type { CgroupMemory } from "./cgroup.ts";
 
 // tools/scratch_place.py mirrors this module, and one table of cases tests both.
 const GIB = 2 ** 30;
+const MIB = 2 ** 20;
 const RAM_ROOT = "/run/agent-test-tmp";
 const SHARED_MEMORY = "/dev/shm";
 
@@ -20,12 +21,18 @@ export type ScratchHost = {
   prune(): void;
 };
 
+function fail(problem: string, action: string): never {
+  throw new Error(`error: ${problem}; action: ${action}`);
+}
+
 function bytes(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
   const setting = env[name] ?? "";
   if (setting === "") return fallback;
-  if (!/^0*[1-9][0-9]{0,14}$/u.test(setting))
-    throw new Error(`${name} must be a positive number of bytes`);
-  return Number(setting);
+  if (/^0*[1-9][0-9]{0,14}$/u.test(setting)) return Number(setting);
+  return fail(
+    `${name} must be a positive number of bytes`,
+    `unset it or set a whole number, for example ${name}=${fallback}`,
+  );
 }
 
 /** The file system that holds `path`: the last mount on its deepest mount point. */
@@ -44,10 +51,6 @@ function mountOf(mounts: string, path: string): { ram: boolean; executable: bool
   return { ram, executable };
 }
 
-function fail(problem: string, action: string): never {
-  throw new Error(`error: ${problem}; action: ${action}`);
-}
-
 /** `/dev/shm` counts only on GitHub-hosted runners: CI and GITHUB_ACTIONS are also set elsewhere. */
 function ramRoots(env: NodeJS.ProcessEnv): string[] {
   return env["RUNNER_ENVIRONMENT"] === "github-hosted" ? [RAM_ROOT, SHARED_MEMORY] : [RAM_ROOT];
@@ -63,15 +66,15 @@ function questions(estimate: number, host: ScratchHost) {
     usable: (root: string) => mount(root).executable && host.free(root) !== undefined,
     hasRoom: (root: string) => (host.free(root) ?? 0) >= room,
     isCalm: () => {
-      const { share, raw, full } = host.memory();
-      return share < 0.7 && raw < 0.75 && full < 10;
+      const { share, full } = host.memory();
+      return share < 0.7 && full < 10;
     },
   };
 }
 
-/** The first root with room outside AO_TEST_TMPDIR, or the disks that lack it. */
-function findRoot(estimate: number, small: boolean, host: ScratchHost): string | string[] {
-  const { inRam, usable, hasRoom, isCalm } = questions(estimate, host);
+/** The first root with room outside AO_TEST_TMPDIR. */
+function findRoot(estimate: number, small: boolean, host: ScratchHost): string {
+  const { room, inRam, usable, hasRoom, isCalm } = questions(estimate, host);
   const inherited = host.env["TMPDIR"] ?? "";
   const own = inherited === "" ? [] : [resolve(inherited)];
   const ram = ramRoots(host.env).filter(inRam);
@@ -80,13 +83,25 @@ function findRoot(estimate: number, small: boolean, host: ScratchHost): string |
     if (!hasRoom(first) || !isCalm()) host.prune();
     if (hasRoom(first) && isCalm()) return first;
   }
-  const disks = [...own, "/var/tmp", "/tmp"].filter((root) => usable(root) && !inRam(root));
-  if (!disks.some(hasRoom)) host.prune();
+  const checked = [...new Set([...own, "/var/tmp", "/tmp"])];
+  const disks = checked.filter((root) => usable(root) && !inRam(root));
+  // The first disk is left for the next one only if its dead folders do not free the room.
+  if (!disks.slice(0, 1).some(hasRoom)) host.prune();
   const disk = disks.find(hasRoom);
   if (disk !== undefined) return disk;
   const nothingElse = inherited === "" && first === undefined && disks.length === 0;
   const last = [SHARED_MEMORY].filter((root) => usable(root) && inRam(root) && hasRoom(root));
-  return nothingElse && small ? (last[0] ?? disks) : disks;
+  if (nothingElse && small && last[0] !== undefined) return last[0];
+  const states = checked.map((root) => {
+    if (!usable(root)) return `${root}: not usable`;
+    const free = Math.floor((host.free(root) ?? 0) / MIB);
+    return `${root}: ${inRam(root) ? "in RAM" : `${free} MiB free`}`;
+  });
+  const needed = `${Math.ceil(room / MIB)} MiB free`;
+  return fail(
+    `no folder on disk has the ${needed} that scratch needs (${states.join(", ")})`,
+    `free space there or run again with AO_TEST_TMPDIR=<folder on disk with ${needed}>`,
+  );
 }
 
 /**
@@ -96,24 +111,19 @@ function findRoot(estimate: number, small: boolean, host: ScratchHost): string |
  */
 export function placeScratch(estimate: number, host: ScratchHost): string {
   const { env } = host;
-  const cap = (ram: boolean) => bytes(env, "AO_SCRATCH_MAX_BYTES", ram ? 2 * GIB : 8 * GIB);
-  const ramMax = Math.min(bytes(env, "AO_SCRATCH_RAM_MAX_BYTES", GIB / 2), cap(true));
-  const { inRam, room } = questions(estimate, host);
+  // RAM never takes more than 2 GiB, whatever the setting.
+  const diskCap = bytes(env, "AO_SCRATCH_MAX_BYTES", 8 * GIB);
+  const ramCap = Math.min(2 * GIB, diskCap);
+  const ramMax = Math.min(bytes(env, "AO_SCRATCH_RAM_MAX_BYTES", GIB / 2), ramCap);
   const fixed = env["AO_TEST_TMPDIR"] ?? "";
   const root = fixed === "" ? undefined : resolve(fixed);
-  const limit = cap(root !== undefined && inRam(root));
-  const needs = `scratch needs ${Math.ceil(estimate / 2 ** 20)} MiB`;
-  if (estimate > limit)
+  const needs = `scratch needs ${Math.ceil(estimate / MIB)} MiB, more than the limit of`;
+  if (estimate > diskCap)
     fail(
-      `${needs}, more than the limit of ${Math.floor(limit / 2 ** 20)} MiB`,
-      "reduce the work or raise AO_SCRATCH_MAX_BYTES",
+      `${needs} ${Math.floor(diskCap / MIB)} MiB`,
+      `reduce the work or set AO_SCRATCH_MAX_BYTES=${Math.ceil(estimate)} or more`,
     );
-  if (root !== undefined) return root;
-  const found = findRoot(estimate, estimate <= ramMax, host);
-  if (typeof found === "string") return found;
-  const checked = found.join(", ") || "none that can be written";
-  return fail(
-    `${needs} and no folder on disk has ${Math.ceil(room / 2 ** 20)} MiB free (checked ${checked})`,
-    "free space there or set AO_TEST_TMPDIR to a folder with room",
-  );
+  if (root !== undefined && estimate > ramCap && questions(estimate, host).inRam(root))
+    fail(`${needs} 2048 MiB in RAM`, "unset AO_TEST_TMPDIR or set it to a folder on disk");
+  return root ?? findRoot(estimate, estimate <= ramMax, host);
 }
