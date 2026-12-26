@@ -14,7 +14,8 @@ const decimalText = pythonRegex(String.raw`^\d+\.\d+\Z`);
 
 export type Ladder = {
   coordination: string;
-  /** Flags given that the orchestrator does not read, in Python's order. */
+  /** Python lists risk as ignored but uses it for the quota reserve exemption. */
+  risk: string;
   ignored: readonly string[];
   pairs: readonly string[];
 };

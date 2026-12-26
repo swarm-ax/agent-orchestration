@@ -38,6 +38,23 @@ const work = (
 const over = sample(75);
 const peer = sample(5, 220);
 const cases = [
+  ...["0", "1", "2"].flatMap((coordination) =>
+    ["high", "medium", "low", ""].map((risk) => ({
+      name: `orchestrator coordination ${coordination}, risk ${risk || "omitted"}`,
+      args: [
+        "--role",
+        "orchestrator",
+        "--coordination",
+        coordination,
+        "--available",
+        "a:claude-opus-5-5,b:claude-opus-5-5",
+        ...(risk ? ["--risk", risk] : []),
+      ],
+      assets:
+        assets(pool("a", sample(80, 25)), pool("b", peer)) + "preferences: {quota: {pacing: on}}\n",
+      python: "launch the orchestrator on " + (risk === "high" ? "a" : "b") + "/",
+    })),
+  ),
   work("peer changes the winner", [over], [peer]),
   work("flat penalty", [over], [peer], "{select: {pace_aware: false}}", "low", "hard"),
   work("custom margin", [over], [peer], "{select: {pace_margin_pct: 60}}"),
