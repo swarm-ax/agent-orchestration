@@ -1,4 +1,4 @@
-"""Verify dynamic process-test shard wiring, zero-shard skip safety, and marker gating in typescript.yml."""
+"""Verify dynamic process-test shard wiring, zero-shard skip safety, full-run bypass, and marker gating in typescript.yml."""
 
 import json
 import os
@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import textwrap
 import unittest
 
@@ -15,11 +16,13 @@ ROOT = Path(__file__).resolve().parents[1]
 class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        workflow = (ROOT / ".github/workflows/typescript.yml").read_text()
-        cls.jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", workflow.split("jobs:\n")[1]))
-        aggregate = cls.jobs["typescript"]
+        cls.workflow_text = (ROOT / ".github/workflows/typescript.yml").read_text()
+        cls.jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", cls.workflow_text.split("jobs:\n")[1]))
         cls.check_script = textwrap.dedent(
-            aggregate.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0]
+            cls.jobs["typescript"].split("        run: |\n", 1)[1].split("\n      - name:", 1)[0]
+        )
+        cls.process_script = textwrap.dedent(
+            cls.jobs["ts-process"].split("- name: Run process shard\n", 1)[1].split("        run: |\n", 1)[1]
         )
 
     def run_aggregate(self, event, shards, full, results, *, run_suite="true", run_references="false"):
@@ -34,11 +37,11 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
         }
         return subprocess.run(["bash", "-e", "-c", self.check_script], env=env, capture_output=True, timeout=5)
 
-    def test_selection_outputs_feed_matrix_and_gate_validation_marker_upload(self):
-        unit_job = self.jobs["ts-unit-and-gates"]
-        process_job = self.jobs["ts-process"]
-        aggregate = self.jobs["typescript"]
-
+    def test_typescript_shards_and_marker_contract(self):
+        jobs = self.jobs
+        for index in range(1, 5):
+            self.assertNotIn(f"ts-process-{index}", jobs)
+        unit_job, process = jobs["ts-unit-and-gates"], jobs["ts-process"]
         for output in (
             "diff_base: ${{ steps.diff-base.outputs.sha }}",
             "process_shards: ${{ steps.process-selection.outputs.shards }}",
@@ -50,22 +53,120 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             '--base "$CANDIDATE_BASE" --github-output "$GITHUB_OUTPUT"',
             unit_job,
         )
-        self.assertIn("AO_PROCESS_BASE: ${{ needs.ts-unit-and-gates.outputs.diff_base }}", process_job)
-        self.assertIn("AO_PROCESS_EVENT: ${{ github.event_name }}", process_job)
+        self.assertCountEqual(re.search(r"needs: \[(.+)\]", process)[1].split(", "), ["ts-selection", "ts-unit-and-gates"])
         self.assertIn(
-            'pnpm exec node tooling/select-process-tests.ts --event "$AO_PROCESS_EVENT" '
-            '--base "$AO_PROCESS_BASE" --write-files "$selection_file"',
-            process_job,
+            "if: ${{ needs.ts-selection.outputs.run_suite != 'false' && needs.ts-unit-and-gates.result == 'success'"
+            " && needs.ts-unit-and-gates.outputs.process_shards != '[]'"
+            " && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
+            process,
         )
+        self.assertIn("timeout-minutes: 15\n", process)
+        self.assertIn(
+            "    strategy:\n      fail-fast: true\n      matrix:\n"
+            "        shard: ${{ fromJSON(needs.ts-unit-and-gates.outputs.process_shards || '[\"1/4\",\"2/4\",\"3/4\",\"4/4\"]') }}\n",
+            process,
+        )
+        self.assertIn("AO_PROCESS_SHARD: ${{ matrix.shard }}", process)
+        self.assertIn("AO_PROCESS_BASE: ${{ needs.ts-unit-and-gates.outputs.diff_base }}", process)
+        self.assertIn("AO_PROCESS_EVENT: ${{ github.event_name }}", process)
+        self.assertIn("AO_PROCESS_FULL: ${{ needs.ts-unit-and-gates.outputs.process_full }}", process)
+        self.assertIn('AO_REQUIRE_ENGINE_SANDBOX: "1"', process)
+        self.assertIn("run: pnpm exec node tooling/run-tests.ts --group exclusive", jobs["ts-bridge"])
+        self.assertIn('export PATH="$PWD/node_modules/.bin:$PATH"\n          cd ..', jobs["ts-bridge"])
+        self.assertIn("run: pnpm exec node tooling/run-tests.ts --group unit", unit_job)
+        self.assertNotIn("--group native", self.workflow_text)
+        native_smoke = (ROOT / ".github/workflows/native-engine.yml").read_text().split("- name: Build and smoke native executable", 1)[1]
+        self.assertIn("command -v clang\n", native_smoke.split("- name:", 1)[0])
+        self.assertIn("--group native", native_smoke.split("- name:", 1)[0])
+        aggregate = jobs["typescript"]
+        self.assertIn("if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}", aggregate)
+        self.assertCountEqual(
+            re.search(r"needs: \[(.+)\]", aggregate)[1].split(", "),
+            ["ts-selection", "ts-references", "ts-unit-and-gates", "ts-bridge", "ts-process"],
+        )
+        self.assertIn(
+            "if: ${{ needs.ts-selection.outputs.run_references == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
+            jobs["ts-references"],
+        )
+        self.assertIn("run: pnpm exec node tooling/run-tests.ts --group references\n", jobs["ts-references"])
+        for step in ("Check vendored CI recovery", "Ratchet Oxlint configuration", "Check runtime pin",
+                     "Run fast gates", "Check production dependencies", "Check added comments"):
+            self.assertIn(f"- name: {step}\n", aggregate)
+            self.assertIn(f"- name: {step}\n", unit_job)
         marker_checkout, marker_compute = aggregate.split("- name: Compute validation marker", 1)
-        self.assertIn(
-            "needs.ts-unit-and-gates.outputs.process_full == 'true'",
-            marker_checkout.rsplit("uses: actions/checkout@", 1)[1],
-        )
-        self.assertIn(
-            "needs.ts-unit-and-gates.outputs.process_full == 'true'",
-            marker_compute.split("- name: Upload validation marker", 1)[0],
-        )
+        self.assertIn("needs.ts-unit-and-gates.outputs.process_full == 'true'", marker_checkout.rsplit("uses: actions/checkout@", 1)[1])
+        self.assertIn("needs.ts-unit-and-gates.outputs.process_full == 'true'", marker_compute.split("- name: Upload validation marker", 1)[0])
+        self.assertIn("steps.tests.outcome == 'success'", aggregate.split("- name: Upload validation marker")[1])
+
+    @unittest.skipUnless(shutil.which("bash"), "requires bash from the workflow runner")
+    def test_process_shard_skips_files_file_when_full_or_non_pr(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            bin_dir, log = Path(scratch, "bin"), Path(scratch, "pnpm.log")
+            bin_dir.mkdir()
+            (bin_dir / "pnpm").write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{log}"\n')
+            (bin_dir / "pnpm").chmod(0o755)
+            base_env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "AO_PROCESS_SHARD": "1/4",
+                        "AO_PROCESS_BASE": "a" * 40}
+            for event, full, selective in (
+                ("pull_request", "true", False),
+                ("pull_request", "", False),
+                ("merge_group", "true", False),
+                ("merge_group", "false", False),
+                ("push", "false", False),
+                ("pull_request", "false", True),
+            ):
+                with self.subTest(event=event, full=full):
+                    log.unlink(missing_ok=True)
+                    env = {**base_env, "AO_PROCESS_EVENT": event, "AO_PROCESS_FULL": full}
+                    checked = subprocess.run(["bash", "-e", "-c", self.process_script], env=env, capture_output=True, text=True, timeout=5)
+                    self.assertEqual(checked.returncode, 0, checked.stderr)
+                    calls = log.read_text().splitlines()
+                    if selective:
+                        self.assertEqual(len(calls), 2)
+                        self.assertIn("tooling/select-process-tests.ts --event pull_request", calls[0])
+                        self.assertIn("--write-files", calls[0])
+                        self.assertIn("tooling/run-tests.ts --group process --shard 1/4 --files-file", calls[1])
+                    else:
+                        self.assertEqual(calls, ["exec node tooling/run-tests.ts --group process --shard 1/4"])
+
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "requires bash and jq from the workflow runner")
+    def test_typescript_required_check_rejects_incomplete_results(self):
+        suite_jobs, full_shards = ("ts-unit-and-gates", "ts-bridge", "ts-process"), '["1/4","2/4","3/4","4/4"]'
+        cases = []
+        for event, selection, references, shards, full, unit, bridge, process, refs in (
+            ("pull_request", "true", "false", full_shards, "true", "success", "success", "success", "skipped"),
+            ("pull_request", "true", "false", '["1/2","2/2"]', "false", "success", "success", "success", "skipped"),
+            ("pull_request", "true", "false", '["1/1"]', "false", "success", "success", "success", "skipped"),
+            ("pull_request", "true", "false", "[]", "false", "success", "success", "skipped", "skipped"),
+            ("merge_group", "true", "false", full_shards, "true", "success", "success", "success", "skipped"),
+            ("push", "true", "false", full_shards, "true", "success", "success", "success", "skipped"),
+            ("pull_request", "false", "false", "", "", "skipped", "skipped", "skipped", "skipped"),
+            ("pull_request", "false", "true", "", "", "skipped", "skipped", "skipped", "success"),
+        ):
+            complete = {
+                "ts-selection": {"result": "success"},
+                "ts-references": {"result": refs},
+                "ts-unit-and-gates": {"result": unit},
+                "ts-bridge": {"result": bridge},
+                "ts-process": {"result": process},
+            }
+            cases.extend([
+                (event, selection, references, shards, full, complete, True),
+                (event, "", references, shards, full, complete, False),
+                (event, selection, "", shards, full, complete, False),
+            ])
+            for name in complete:
+                cases.append((event, selection, references, shards, full, {k: v for k, v in complete.items() if k != name}, False))
+                for bad in {"success", "skipped", "failure", "cancelled"} - {complete[name]["result"]}:
+                    cases.append((event, selection, references, shards, full, {**complete, name: {"result": bad}}, False))
+        for selection_result in ("failure", "cancelled", "skipped"):
+            results = {"ts-selection": {"result": selection_result}, "ts-references": {"result": "skipped"},
+                       **{name: {"result": "skipped"} for name in suite_jobs}}
+            cases.append(("pull_request", "", "", "", "", results, False))
+        for event, decision, run_references, shards, full, results, expected in cases:
+            with self.subTest(event=event, decision=decision, references=run_references, shards=shards, full=full):
+                checked = self.run_aggregate(event, shards, full, results, run_suite=decision, run_references=run_references)
+                self.assertEqual(checked.returncode == 0, expected, checked.stderr)
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "requires bash and jq from the workflow runner")
     def test_zero_shards_passes_in_pr_while_unit_failure_and_non_pr_partial_fail_closed(self):
@@ -79,25 +180,11 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
         }
         ok_ran = {**ok_skipped, "ts-process": {"result": "success"}}
 
-        for event, shards, full, results in (
-            ("pull_request", "[]", "false", ok_skipped),
-            ("pull_request", '["1/1"]', "false", ok_ran),
-            ("pull_request", '["1/2","2/2"]', "false", ok_ran),
-            ("pull_request", '["1/3","2/3","3/3"]', "false", ok_ran),
-            ("pull_request", full_shards, "true", ok_ran),
-            ("merge_group", full_shards, "true", ok_ran),
-            ("push", full_shards, "true", ok_ran),
-        ):
-            with self.subTest(allowed=(event, shards, full)):
-                checked = self.run_aggregate(event, shards, full, results)
-                self.assertEqual(checked.returncode, 0, checked.stderr)
-
         for unit_state in ("failure", "cancelled", "skipped"):
             failed_unit = {**ok_skipped, "ts-unit-and-gates": {"result": unit_state}}
             for shards, full in (("[]", "false"), ("", ""), (full_shards, "true")):
                 with self.subTest(unit_state=unit_state, shards=shards, full=full):
-                    checked = self.run_aggregate("pull_request", shards, full, failed_unit)
-                    self.assertNotEqual(checked.returncode, 0)
+                    self.assertNotEqual(self.run_aggregate("pull_request", shards, full, failed_unit).returncode, 0)
 
         for event, shards, full, results in (
             ("merge_group", "[]", "false", ok_skipped),
@@ -116,5 +203,4 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             ("pull_request", "not-json", "false", ok_ran),
         ):
             with self.subTest(rejected=(event, shards, full)):
-                checked = self.run_aggregate(event, shards, full, results)
-                self.assertNotEqual(checked.returncode, 0)
+                self.assertNotEqual(self.run_aggregate(event, shards, full, results).returncode, 0)

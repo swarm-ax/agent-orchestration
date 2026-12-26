@@ -17,15 +17,21 @@ export const MUST_ANSWER_TEST = "src/slice-router/must-answer.process.test.ts";
 
 const SOURCE_EXT = /\.(?:[cm]?ts|[cm]?js|tsx|jsx)$/u;
 const TEST_FILE = /\.test\.[^/]+$/u;
+const URL_LITERAL =
+  /\bnew\s+URL\(\s*(?:"([^"\\]+)"|'([^'\\]+)'|`([^`$\\]+)`)\s*,\s*import\.meta\.url\s*,?\s*\)/gu;
+const DIRNAME_JOIN =
+  /(?:\b(?:path\.)?(?:posix\.)?)?\b(?:resolve|join)\(\s*(?:import\.meta\.dirname|__dirname)((?:\s*,\s*(?:"[^"\\]+"|'[^'\\]+'|`[^`$\\]+`))+)\s*,?\s*\)/gu;
+const STRING_LITERAL = /"([^"\\]+)"|'([^'\\]+)'|`([^`$\\]+)`/gu;
 
 const GLOBAL_INPUT_FILES = new Set(
   (
     "engine/package.json engine/pnpm-lock.yaml pnpm-lock.yaml engine/pnpm-workspace.yaml " +
-    "pnpm-workspace.yaml engine/tsconfig.json tsconfig.json .nvmrc .github/workflows/typescript.yml " +
-    "engine/src/cli.ts engine/src/native.ts engine/src/slice-router/router.ts " +
-    "engine/src/slice-router/wire.ts engine/src/slice-router/wire-native.ts " +
-    "engine/src/slice-router/resolve.ts engine/src/slice-router/stages.ts " +
-    "engine/tooling/run-tests.ts engine/tooling/select-process-tests.ts " +
+    "pnpm-workspace.yaml engine/tsconfig.json tsconfig.json engine/.oxlintrc.json .nvmrc " +
+    ".github/workflows/typescript.yml engine/src/cli.ts engine/src/native.ts " +
+    "engine/src/slice-router/router.ts engine/src/slice-router/wire.ts " +
+    "engine/src/slice-router/wire-native.ts engine/src/slice-router/resolve.ts " +
+    "engine/src/slice-router/stages.ts engine/tooling/run-tests.ts " +
+    "engine/tooling/select-process-tests.ts " +
     "skills/agent-orchestration/assets/assets.example.yaml skills/agent-orchestration/catalog.yaml"
   ).split(" "),
 );
@@ -33,14 +39,14 @@ const GLOBAL_INPUT_FILES = new Set(
 const IGNORED_FILES = new Set(
   (
     "README.md AGENTS.md CODING_STANDARDS.md LICENSE .gitignore ruff.toml skills-lock.json " +
-    "engine/README.md engine/.oxfmtrc.json engine/.oxlintrc.json engine/knip.json " +
+    "engine/README.md engine/.oxfmtrc.json engine/knip.json " +
     ".github/pull_request_template.md .github/CODEOWNERS"
   ).split(" "),
 );
 
 const IGNORED_PREFIXES = (
   "docs/ changes/ .agents/ .claude-plugin/ .github/ISSUE_TEMPLATE/ " +
-  ".swarmready/ tools/added-comments/ skills/agent-orchestration/engine-changes/"
+  "tools/added-comments/ skills/agent-orchestration/engine-changes/"
 ).split(" ");
 
 export type ProcessSelectionOptions = {
@@ -91,29 +97,63 @@ function isEngineScopedPath(repoPath: string): boolean {
   return !repoPath.split("/").includes("..");
 }
 
+export function isNonScriptToolingPath(repoPath: string): boolean {
+  const path = normalizeRepoPath(repoPath);
+  if (!path.startsWith("engine/tooling/") || SOURCE_EXT.test(path)) return false;
+  return !path.split("/").includes("fixtures");
+}
+
+function addReverseEdge(reverse: Map<string, Set<string>>, target: string, importer: string): void {
+  const importers = reverse.get(target);
+  if (importers === undefined) reverse.set(target, new Set([importer]));
+  else importers.add(importer);
+}
+
+export function extractPathLiteralSpecs(source: string): string[] {
+  const specs: string[] = [];
+  for (const match of source.matchAll(URL_LITERAL)) {
+    const spec = match[1] ?? match[2] ?? match[3] ?? "";
+    if (
+      spec !== "" &&
+      !spec.startsWith("/") &&
+      !spec.endsWith("/") &&
+      !/^[a-z][a-z0-9+.-]*:/iu.test(spec)
+    ) {
+      specs.push(spec);
+    }
+  }
+  for (const match of source.matchAll(DIRNAME_JOIN)) {
+    const segments = [...(match[1] ?? "").matchAll(STRING_LITERAL)]
+      .map((part) => part[1] ?? part[2] ?? part[3] ?? "")
+      .filter((seg) => seg !== "");
+    const spec = segments.length > 0 ? posix.join(...segments) : "";
+    if (spec !== "" && !spec.startsWith("/") && !spec.endsWith("/")) specs.push(spec);
+  }
+  return specs;
+}
+
 export function buildReverseImportGraph(
   allFiles: readonly string[],
   readSource: (engineRelPath: string) => string,
 ): Map<string, Set<string>> {
   const fileSet = new Set(allFiles);
   const reverse = new Map<string, Set<string>>();
-  const addEdge = (target: string, importer: string) => {
-    let importers = reverse.get(target);
-    if (importers === undefined) {
-      importers = new Set();
-      reverse.set(target, importers);
-    }
-    importers.add(importer);
-  };
   for (const file of allFiles) {
     if (!SOURCE_EXT.test(file)) continue;
-    for (const spec of extractRelativeImports(readSource(file), file)) {
-      const target = posix.normalize(posix.join(posix.dirname(file), spec));
-      addEdge(target, file);
+    const source = readSource(file);
+    const dir = posix.dirname(file);
+    for (const spec of extractRelativeImports(source, file)) {
+      const target = posix.normalize(posix.join(dir, spec));
+      addReverseEdge(reverse, target, file);
       if (target.endsWith(".js") && !fileSet.has(target)) {
         const tsTarget = target.slice(0, -3) + ".ts";
-        if (fileSet.has(tsTarget)) addEdge(tsTarget, file);
+        if (fileSet.has(tsTarget)) addReverseEdge(reverse, tsTarget, file);
       }
+    }
+    for (const spec of extractPathLiteralSpecs(source)) {
+      const target = posix.normalize(posix.join(dir, spec));
+      if (fileSet.has(target) && !isGlobalInput(`engine/${target}`))
+        addReverseEdge(reverse, target, file);
     }
   }
   return reverse;
@@ -126,19 +166,13 @@ export function subtreeTests(engineRelPath: string, candidates: readonly string[
     const prefix = parts.length >= 4 ? `src/commands/${parts[2]}/` : "src/commands/";
     return candidates.filter((file) => file.startsWith(prefix));
   }
-  if (parts[0] === "src") {
-    if (parts.length >= 3) {
-      const prefix = `src/${parts[1]}/`;
-      return candidates.filter((file) => file.startsWith(prefix));
-    }
-    return candidates.filter((file) => file.startsWith("src/") && !file.slice(4).includes("/"));
-  }
-  if (parts[0] === "tooling") {
-    if (parts.length >= 3) {
-      const prefix = `tooling/${parts[1]}/`;
-      return candidates.filter((file) => file.startsWith(prefix));
-    }
-    return candidates.filter((file) => file.startsWith("tooling/") && !file.slice(8).includes("/"));
+  if (parts[0] === "src" || parts[0] === "tooling") {
+    if (parts.length >= 3)
+      return candidates.filter((file) => file.startsWith(`${parts[0]}/${parts[1]}/`));
+    const root = `${parts[0]}/`;
+    return candidates.filter(
+      (file) => file.startsWith(root) && !file.slice(root.length).includes("/"),
+    );
   }
   return [];
 }
@@ -177,8 +211,15 @@ function gitChangedPaths(repoRoot: string, base: string): string[] {
 }
 
 function discoverEngineFiles(engineRoot: string): string[] {
-  return globSync("**/*", { cwd: engineRoot, exclude: ["**/node_modules/**"] })
-    .filter((file) => SOURCE_EXT.test(file) || file.endsWith(".json"))
+  return globSync("**/*", { cwd: engineRoot, exclude: ["**/node_modules/**"], withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => {
+      const rel = entry.parentPath
+        .slice(engineRoot.length)
+        .replaceAll("\\", "/")
+        .replace(/^\//u, "");
+      return rel === "" ? entry.name : `${rel}/${entry.name}`;
+    })
     .sort(cmp);
 }
 
@@ -223,6 +264,8 @@ function classifyChangedPaths(
     const path = normalizeRepoPath(entry);
     if (path === "") continue;
     if (isGlobalInput(path)) return { ok: false, reason: `global input: ${path}` };
+    if (isNonScriptToolingPath(path))
+      return { ok: false, reason: `non-script tooling path: ${path}` };
     if (isIgnoredPath(path)) continue;
     if (isEngineScopedPath(path)) {
       engineChanged.push(path.slice("engine/".length));
@@ -303,6 +346,19 @@ export function selectProcessTests(options: ProcessSelectionOptions): ProcessSel
   );
 }
 
+function warnIfFallback(event: string, result: ProcessSelectionResult): void {
+  const errPrefix = ["missing ", "git diff failed", "import graph failed", "selector error"];
+  if (
+    event === "pull_request" &&
+    result.full &&
+    errPrefix.some((p) => result.reason.startsWith(p))
+  ) {
+    console.warn(
+      `::warning::Process test selection failed closed (${result.reason}); running all shards.`,
+    );
+  }
+}
+
 function runCli(): void {
   const { values } = parseArgs({
     options: {
@@ -321,33 +377,20 @@ function runCli(): void {
     const candidates = candidateProcessTests(discoverEngineFiles(join(repoRoot, "engine")));
     result = buildResult(candidates, true, `selector error: ${String(error)}`, processWeights);
   }
-  if (
-    values.event === "pull_request" &&
-    result.full &&
-    (result.reason.startsWith("missing ") ||
-      result.reason.startsWith("git diff failed") ||
-      result.reason.startsWith("import graph failed") ||
-      result.reason.startsWith("selector error"))
-  ) {
-    console.warn(
-      `::warning::Process test selection failed closed (${result.reason}); running all shards.`,
-    );
-  }
+  warnIfFallback(values.event, result);
   if (values["github-output"] !== undefined && values["github-output"] !== "") {
-    const lines = [
-      `shards=${JSON.stringify(result.shards)}`,
-      `shard_count=${result.shardCount}`,
-      `full=${result.full ? "true" : "false"}`,
-    ];
-    appendFileSync(values["github-output"], `${lines.join("\n")}\n`, "utf8");
+    const out = `shards=${JSON.stringify(result.shards)}\nshard_count=${result.shardCount}\nfull=${result.full}\n`;
+    appendFileSync(values["github-output"], out, "utf8");
   }
   if (values["write-files"] !== undefined && values["write-files"] !== "") {
-    const body = result.files.length > 0 ? `${result.files.join("\n")}\n` : "";
-    writeFileSync(values["write-files"], body, "utf8");
+    writeFileSync(
+      values["write-files"],
+      result.files.length > 0 ? `${result.files.join("\n")}\n` : "",
+      "utf8",
+    );
   }
-  if (values.json) {
-    console.log(JSON.stringify(result));
-  } else {
+  if (values.json) console.log(JSON.stringify(result));
+  else {
     console.log(
       `process-selection: full=${result.full} files=${result.files.length} weight=${result.totalWeight}s shards=${JSON.stringify(result.shards)} reason=${result.reason}`,
     );

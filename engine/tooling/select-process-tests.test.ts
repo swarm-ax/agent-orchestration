@@ -95,20 +95,54 @@ void test("real-repo table: leaf command, shared helper, test-only, docs-only, g
   assert.deepEqual(exclusiveOnly.files, []);
   assert.deepEqual(exclusiveOnly.shards, []);
 
-  const docsOnly = selectProcessTests({
+  const ignoredTable = [
+    "README.md",
+    "AGENTS.md",
+    "CODING_STANDARDS.md",
+    "LICENSE",
+    ".gitignore",
+    "ruff.toml",
+    "skills-lock.json",
+    "engine/README.md",
+    "engine/.oxfmtrc.json",
+    "engine/knip.json",
+    ".github/pull_request_template.md",
+    ".github/CODEOWNERS",
+    "docs/note.md",
+    "changes/sample.md",
+    ".agents/orchestration.md",
+    ".claude-plugin/plugin.json",
+    ".github/ISSUE_TEMPLATE/bug.md",
+    "tools/added-comments/engine/src/sample.ts.json",
+    "skills/agent-orchestration/engine-changes/0123456789abcdef",
+  ];
+  for (const path of ignoredTable) {
+    const ignored = selectProcessTests({
+      event: "pull_request",
+      changedPaths: [path],
+      repoRoot: REPO_ROOT,
+    });
+    assert.equal(ignored.full, false, path);
+    assert.deepEqual(ignored.files, [], path);
+    assert.deepEqual(ignored.shards, [], path);
+    assert.equal(ignored.shardCount, 0, path);
+  }
+
+  const toolingHook = selectProcessTests({
     event: "pull_request",
-    changedPaths: [
-      "docs/note.md",
-      "changes/sample.md",
-      "README.md",
-      "skills/agent-orchestration/engine-changes/0123456789abcdef",
-    ],
+    changedPaths: ["engine/tooling/discovery-post-tool-use.ts"],
     repoRoot: REPO_ROOT,
   });
-  assert.equal(docsOnly.full, false);
-  assert.deepEqual(docsOnly.files, []);
-  assert.deepEqual(docsOnly.shards, []);
-  assert.equal(docsOnly.shardCount, 0);
+  assert.equal(toolingHook.full, false);
+  assert.ok(toolingHook.files.includes("src/host/discovery-capture.process.test.ts"));
+
+  const releaseFixture = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/tooling/release/fixtures/0.144.3/changelog.txt"],
+    repoRoot: REPO_ROOT,
+  });
+  assert.equal(releaseFixture.full, false);
+  assert.ok(releaseFixture.files.includes("tooling/release/changelog.process.test.ts"));
 
   const deletedCmd = selectProcessTests({
     event: "pull_request",
@@ -180,6 +214,7 @@ void test("fail-closed branches: non-PR events, missing/bad base, parse error, g
     "pnpm-workspace.yaml",
     "engine/tsconfig.json",
     "tsconfig.json",
+    "engine/.oxlintrc.json",
     ".nvmrc",
     ".github/workflows/typescript.yml",
     "engine/src/cli.ts",
@@ -193,6 +228,9 @@ void test("fail-closed branches: non-PR events, missing/bad base, parse error, g
     "engine/src/slice-router/stages.ts",
     "engine/tooling/run-tests.ts",
     "engine/tooling/select-process-tests.ts",
+    "engine/tooling/bridge_checks.py",
+    "engine/tooling/guard/run.sh",
+    "engine/tooling/function-limits.json",
     "skills/agent-orchestration/scripts/orch.py",
     "skills/agent-orchestration/assets/assets.example.yaml",
     "skills/agent-orchestration/catalog.yaml",
@@ -210,6 +248,8 @@ void test("fail-closed branches: non-PR events, missing/bad base, parse error, g
   }
 
   const unknownPaths = [
+    ".swarmready/config-ratchet/engine/sample.json",
+    ".swarmready/oxlint-nested/sample.json",
     "scripts/worktree-setup.sh",
     "tools/validation_key.py",
     "engine/unknown.json",
@@ -269,6 +309,16 @@ void test("reverse import closure, subtree union, and must-answer union work ind
     ["tooling/area/helper.process.test.ts", "export const ok = true;"],
     ["tooling/top.ts", "export const t = 1;"],
     ["tooling/top.process.test.ts", "export const ok = true;"],
+    ["tooling/spawned-url.ts", "export const s = 1;"],
+    ["tooling/spawned-join.ts", "export const j = 1;"],
+    [
+      "src/other/url-consumer.process.test.ts",
+      'export const u = fileURLToPath(new URL("../../tooling/spawned-url.ts", import.meta.url));',
+    ],
+    [
+      "src/other/join-consumer.process.test.ts",
+      'export const p = path.resolve(import.meta.dirname, "..", "..", "tooling/spawned-join.ts");',
+    ],
   ]);
   const allFiles = [...sources.keys()].sort();
   const readSource = (file: string) => sources.get(file) ?? "";
@@ -343,6 +393,30 @@ void test("reverse import closure, subtree union, and must-answer union work ind
     weights,
   });
   assert.deepEqual(fromTopTooling.files, ["tooling/top.process.test.ts"]);
+
+  const fromUrlSpawn = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/tooling/spawned-url.ts"],
+    allFiles,
+    readSource,
+    weights,
+  });
+  assert.deepEqual(fromUrlSpawn.files, [
+    "src/other/url-consumer.process.test.ts",
+    "tooling/top.process.test.ts",
+  ]);
+
+  const fromJoinSpawn = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/tooling/spawned-join.ts"],
+    allFiles,
+    readSource,
+    weights,
+  });
+  assert.deepEqual(fromJoinSpawn.files, [
+    "src/other/join-consumer.process.test.ts",
+    "tooling/top.process.test.ts",
+  ]);
 });
 
 void test("computeShardPlan respects 0..4 shards and 1400s shard weight boundaries", () => {

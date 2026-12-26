@@ -462,6 +462,7 @@ jobs:
       AO_PROCESS_SHARD: ${{ matrix.shard }}
       AO_PROCESS_BASE: ${{ needs.ts-unit-and-gates.outputs.diff_base }}
       AO_PROCESS_EVENT: ${{ github.event_name }}
+      AO_PROCESS_FULL: ${{ needs.ts-unit-and-gates.outputs.process_full }}
       AO_REQUIRE_ENGINE_SANDBOX: "1"
     steps:
       - *checkout
@@ -472,10 +473,14 @@ jobs:
       - *install
       - name: Run process shard
         run: |
-          selection_file=$(mktemp)
-          trap 'rm -f "$selection_file"' EXIT
-          pnpm exec node tooling/select-process-tests.ts --event "$AO_PROCESS_EVENT" --base "$AO_PROCESS_BASE" --write-files "$selection_file"
-          pnpm exec node tooling/run-tests.ts --group process --shard "$AO_PROCESS_SHARD" --files-file "$selection_file"
+          if [ "$AO_PROCESS_FULL" != false ] || [ "$AO_PROCESS_EVENT" != pull_request ]; then
+            pnpm exec node tooling/run-tests.ts --group process --shard "$AO_PROCESS_SHARD"
+          else
+            selection_file=$(mktemp)
+            trap 'rm -f "$selection_file"' EXIT
+            pnpm exec node tooling/select-process-tests.ts --event "$AO_PROCESS_EVENT" --base "$AO_PROCESS_BASE" --write-files "$selection_file"
+            pnpm exec node tooling/run-tests.ts --group process --shard "$AO_PROCESS_SHARD" --files-file "$selection_file"
+          fi
 
   # Runs only the engine tests that read references/ or SKILL.md when just those skill files changed.
   ts-references:

@@ -342,7 +342,8 @@ ENGINE_STANDALONE = {
         "forge-call-guard", "guardrails.process", "max-lines",
         "merge-group-unit-replay", "merge-group-unit-workflow.process", "native-build.process",
         "native-rpc.process", "no-python-bundle-smoke.process", "oracle-pin-guard", "oxlint-config-guard.process", "reference-readers",
-        "release-manifest", "release-manifest.process", "scratch-root", "select-process-tests", "shadow-counts.process", "socket-temp",
+        "release-manifest", "release-manifest.process", "scratch-root", "select-process-tests",
+        "select-process-tests.process", "shadow-counts.process", "socket-temp",
     )},
 }
 # Use individual cases where a broad test module mostly reads synthetic inputs.
