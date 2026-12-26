@@ -139,6 +139,18 @@ const cases: Case[] = [
     exits: 0,
   },
   {
+    name: "link: a link read twice still leaves the checkout",
+    files: policy("- Review: [a](twice)"),
+    arrange: (work, sandbox) => {
+      fs.mkdirSync(join(sandbox, "away"));
+      fs.writeFileSync(join(sandbox, "away/x"), "");
+      fs.symlinkSync("../away", join(work, "gate"));
+      fs.symlinkSync("gate/../work/gate/x", join(work, "twice"));
+    },
+    says: "broken link 'twice'",
+    exits: 1,
+  },
+  {
     name: "link: out of the checkout and back",
     files: policy("- Review: [a](back/x.md) [b](away) [c](ring/x) [d](blocked/x)"),
     arrange: (work, sandbox) => {
@@ -309,6 +321,29 @@ function observing(
 }
 
 const CHECK = ["--repo", ".", "--check"];
+
+// Python would wait for a writer, so the oracle does not run; the engine must not open the pipe.
+void test("policy does not open a local catalog that is a pipe", () => {
+  boxed({ files: LINKED }, (box) => {
+    const pipe = join(box.sandbox, "catalog.local.yaml");
+    assert.equal(spawnSync("mkfifo", [pipe]).status, 0);
+    const opened: string[] = [];
+    observing(
+      "readFileSync",
+      (path) => void opened.push(path),
+      () => {
+        // A writer keeps a wrong open from blocking the test.
+        const writer = fs.openSync(pipe, "r+");
+        try {
+          assert.deepEqual(engine(CHECK, box), { kind: "defer", reason: CATALOG });
+        } finally {
+          fs.closeSync(writer);
+        }
+      },
+    );
+    assert.ok(!opened.includes(pipe));
+  });
+});
 
 void test("policy --check stats no link target outside the checkout", () => {
   const files = { ...policy("- Review: [a](out) [b](../../x) [c](guide.md)"), "guide.md": "" };
