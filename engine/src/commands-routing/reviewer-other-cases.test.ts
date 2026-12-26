@@ -4,7 +4,7 @@ type Row = Record<string, unknown>;
 export type Case = {
   remotePath?: string;
   expected?: string;
-  oracle?: "hold" | "advisory";
+  oracle?: "hold" | "advisory" | "grant";
   name: string;
   args?: readonly string[];
   rows?: readonly Row[];
@@ -60,6 +60,12 @@ const implementation = {
 };
 
 export function otherAnswers(proven: (at: number) => Row): HistoryCase[] {
+  const fetch = "github.com/acme/orchard";
+  const task = {
+    ...short,
+    ref: pull + "-task",
+    ref_identity: { ...adapter, item_id: "7-task", proof: { fetch } },
+  };
   const rounds = [0, 1, 2].map(proven);
   const cap = {
     event: "review-cap",
@@ -71,6 +77,16 @@ export function otherAnswers(proven: (at: number) => Row): HistoryCase[] {
     cycle: "cycle-one",
   };
   return [
+    {
+      name: "other rows: a verified subordinate receipt beside a round",
+      args,
+      rows: [proven(0), task],
+    },
+    {
+      name: "reviewer with a subordinate receipt and no rounds",
+      args: [...args, "--run-id", "auto"],
+      rows: [task],
+    },
     {
       name: "other rows: final review already landed",
       args: [...args, "--run-id", "auto"],
@@ -126,6 +142,7 @@ export function otherAnswers(proven: (at: number) => Row): HistoryCase[] {
 
 export function otherDefers(proven: (at: number) => Row): (HistoryCase & { reason: string })[] {
   const reason = "other rows name the pull request";
+  const fetch = "github.com/acme/orchard";
   return [
     ...ambiguousPaths(proven, reason),
     ...["ask", undefined].map((decision) => ({
@@ -139,6 +156,24 @@ export function otherDefers(proven: (at: number) => Row): (HistoryCase & { reaso
       args,
       reason,
       rows: [short, { ...proven(0), event: "review-cap", decision: "final-review" }],
+    },
+    {
+      name: "reviewer with a same-number issue receipt and no rounds",
+      args: [...args, "--run-id", "auto"],
+      reason,
+      rows: [
+        {
+          ...short,
+          ref: "https:-github.com-acme-orchard-issues-7",
+          ref_identity: { ...adapter, kind: "issue", proof: { fetch, route: "issues" } },
+        },
+      ],
+    },
+    {
+      name: "other rows: a suffixed label with conflicting proof",
+      args,
+      reason,
+      rows: [{ ...short, ref: "#7-task" }],
     },
     {
       name: "other rows: uncertain receipt at cap",
@@ -278,3 +313,4 @@ export function resetAnswers(
     },
   ];
 }
+export { grantPreviews, trackedCases, trackedNotes, trackedDefers } from "./tracked-cases.test.ts";

@@ -3,9 +3,8 @@ import * as models from "../reviewer-selection/entry.ts";
 import { text, type Flags } from "./argv.ts";
 import { calibrated, cooled } from "./history.ts";
 import { implementerHost } from "./implementer-host.ts";
-import { before, dispatchRef, pickable, POLICIES, type Row } from "./rank.ts";
-import { supersede } from "./reviewer-identity.ts";
-import { consider, spareAdvisory, type Scanned } from "./reviewer-rank.ts";
+import { dispatchRef, pickable, POLICIES, type Row } from "./rank.ts";
+import { consider, orderOffers, spareAdvisory, type Scanned } from "./reviewer-rank.ts";
 import { requireDefaults, viewed } from "./reviewer-view.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
@@ -62,8 +61,7 @@ function ranked(
           !tags.some((tag) => typeof tag === "string" && tag.toLowerCase() === family),
       );
     }
-  supersede(catalog, scan.rows);
-  scan.rows.sort((a, b) => before(a.key, b.key));
+  orderOffers(catalog, scan.rows);
   const order = calibrated(scan.rows, { rows, assets, catalog, resolve, now: now.ms, ...call });
   const pick = pickable({ ...scan, rows: [...order.rows] });
   const lines = [...order.lines];

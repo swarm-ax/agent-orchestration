@@ -489,3 +489,28 @@ for (const alias of [false, true])
         });
       }),
   );
+
+await test("tracked implementer discards stale grant order after a reset policy change", () =>
+  fixture((b) => {
+    const args = ["--role", "implementer", ...argv.slice(4), "--repo-dir", "."];
+    const path = b.env.assetsPath;
+    const original =
+      readFileSync(path, "utf8") +
+      "preferences:\n  approved_emergency:\n" +
+      "    - {target: claude-opus-5-5, when: {risk: [high]}}\n" +
+      "    - {target: gpt-6-2-sol, when: {risk: [high]}}\n";
+    writeFileSync(path, original);
+    const attempts: number[] = [];
+    b.env.selectHooks = {
+      beforeLock: (attempt) => {
+        attempts.push(attempt);
+        if (attempt === 0)
+          writeFileSync(path, original.replace("id: codex", "id: codex\n    manual_reset: true"));
+      },
+    };
+    const result = runSelect(args, b.env);
+    assert.deepEqual(attempts, [0, 1]);
+    assert.equal(result.kind, "handled");
+    assert.ok(result.stdout.startsWith("note: grant for gpt-6-2-sol skipped:"), result.stdout);
+    assert.equal(readFileSync(b.ledger, "utf8").split('"select-receipt"').length, 2);
+  }));

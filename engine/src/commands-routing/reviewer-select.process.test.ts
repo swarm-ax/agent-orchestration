@@ -26,6 +26,10 @@ import {
   otherAnswers,
   otherDefers,
   resetAnswers,
+  grantPreviews,
+  trackedCases,
+  trackedNotes,
+  trackedDefers,
 } from "./reviewer-other-cases.test.ts";
 
 const orch = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
@@ -243,7 +247,7 @@ function both(spec: Case) {
       python: {
         code: done.status,
         stderr: done.stderr,
-        stdout: masked(done.stdout),
+        stdout: masked(done.stdout.replaceAll(box.env.cwd, port.env.cwd)),
         ledger: ledger(box),
       },
       result,
@@ -309,6 +313,8 @@ export const answered: readonly Case[] = [
 
   ...otherAnswers(proven),
   ...resetAnswers(granting, [...ROLE, "--ref", "#7", ...RECEIPT]),
+  ...trackedCases(ASSETS),
+  ...trackedNotes(ASSETS, STALE, [0, 1, 2].map(proven)),
   ...[
     ["near its reset", 30, `"${stamp(24)}"`],
     ["early in its month", 5, `"${stamp(24 * 27)}"`],
@@ -423,6 +429,8 @@ export const answered: readonly Case[] = [
 for (const spec of answered)
   await test(`select answers ${spec.name}`, () => {
     const { python, result, before, after, marked } = both(spec);
+    if (spec.expected !== undefined)
+      assert.ok(python.stdout.includes(spec.expected), python.stdout);
     assert.equal(marked, after !== before);
     assert.equal(result.kind === "defer" ? result.reason : undefined, undefined);
     if (result.kind === "defer") return;
@@ -442,6 +450,8 @@ const python = "--ref needs Python";
 const deferred: ReadonlyArray<Case & { reason: string }> = [
   ...otherDefers(proven),
   ...ownerDefers,
+  ...grantPreviews,
+  ...trackedDefers(ASSETS, planOf("no", "pending", '<!-- orch:paused {"item A": "hold"} -->')),
   { name: "a phase", args: [...ROLE, "--ref", "#7", "--phase", "plan"], reason: python },
   { name: "a current pick", args: [...ROLE, "--ref", "#7", "--current", "x:y"], reason: python },
   { name: "coordination", args: [...ROLE, "--ref", "#7", "--coordination", "1"], reason: python },
@@ -550,6 +560,11 @@ for (const spec of deferred)
       else assert.ok(output.includes(spec.expected), output);
       if (spec.expected === "owner answer:") assert.equal(oracle.ledger, before);
     }
+    if (spec.oracle === "grant") {
+      assert.equal(oracle.code, 0);
+      assert.equal(oracle.stdout.includes("note: grant for claude-fable-5-2 skipped:"), true);
+      assert.notEqual(oracle.ledger, before);
+    }
     if (spec.oracle === "hold") {
       assert.equal(oracle.code, 3);
       assert.equal(oracle.ledger === before, true);
@@ -559,6 +574,6 @@ for (const spec of deferred)
       assert.equal(oracle.ledger.includes("ref_shadow"), true);
     }
     assert.equal(marked, false);
-    assert.equal(result.kind === "defer" ? result.reason : "handled", spec.reason);
+    assert.deepEqual(result, { kind: "defer", reason: spec.reason });
     assert.equal(after, before);
   });
