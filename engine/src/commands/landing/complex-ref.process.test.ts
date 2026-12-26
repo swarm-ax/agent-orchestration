@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,18 +13,22 @@ void test("land-check reads unrelated history natively and hands uncertain rows 
   t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
   const { repo, base, head, env } = fx;
   const adapter = join(fx.dir, "adapter");
-  const range = {
-    repo: "github.com/org/demo",
-    target,
-    base,
-    head,
-    base_ref: "main",
-    draft: false,
-    merge_queue: false,
-  };
-  writeFileSync(adapter, `#!/bin/sh\ncat >/dev/null\necho '${JSON.stringify(range)}'\n`, {
-    mode: 0o755,
-  });
+  function configure(subject: string, linked: string[] = []) {
+    const range = {
+      repo: subject.split("#")[0],
+      target: subject,
+      linked_issues: linked,
+      base,
+      head,
+      base_ref: "main",
+      draft: false,
+      merge_queue: false,
+    };
+    writeFileSync(adapter, `#!/bin/sh\ncat >/dev/null\necho '${JSON.stringify(range)}'\n`, {
+      mode: 0o755,
+    });
+  }
+  configure(target);
   const args = [
     "--ref",
     target,
@@ -40,7 +45,9 @@ void test("land-check reads unrelated history natively and hands uncertain rows 
   ];
   const clean = cleanRow(target, base, head, "rev");
   function compare(rows: Record<string, unknown>[], native: boolean, key: string) {
-    const before = [...rows, clean].map((r) => JSON.stringify(r) + "\n").join("");
+    const before = [...rows, { ...clean, ref: args[1] }]
+      .map((r) => JSON.stringify(r) + "\n")
+      .join("");
     const ledger = join(fx.dir, key + ".jsonl");
     const receipt = join(fx.dir, key + ".json");
     const argv = [...args, "--ledger", ledger, "--write-receipt", receipt];
@@ -76,5 +83,64 @@ void test("land-check reads unrelated history natively and hands uncertain rows 
         ? { ...clean, ...r, result: "findings", findings: { correctness: 1 } }
         : r;
     compare([row], false, String(i));
+  }
+  const history = accepted[0];
+  assert.ok(history);
+  configure(target, ["github.com/org/demo#99"]);
+  compare(
+    [
+      {
+        ...history,
+        ref: "github.com-org-demo#99",
+        ref_identity: {
+          version: 1,
+          kind: "pr",
+          authority: "github.com",
+          repo_path: "org/demo",
+          item_id: "99",
+          proof: { fetch: "github.com/org/demo" },
+        },
+      },
+    ],
+    false,
+    "linked",
+  );
+  configure(target);
+  const legacy = { [target]: { repo: "demo", ref: "org-demo#7" } };
+  writeFileSync(
+    fx.assets,
+    "preferences:\n  review:\n    legacy_item_refs: " + JSON.stringify(legacy) + "\n",
+  );
+  compare([history], false, "legacy");
+  writeFileSync(fx.assets, "preferences: {}\n");
+  for (const size of [64, 65]) {
+    const endpoint = "github.com/org/demo".padEnd(size - 2, "r");
+    execFileSync("git", ["remote", "set-url", "origin", "https://" + endpoint + ".git"], {
+      cwd: repo,
+      env,
+    });
+    args[1] = args[3] = endpoint + "#7";
+    configure(endpoint + "#7");
+    const path = endpoint.slice("github.com/".length);
+    const ref_identity = {
+      version: 1,
+      kind: "pr",
+      authority: "github.com",
+      repo_path: path,
+      item_id: "7-ab1c",
+      proof: { fetch: endpoint },
+    };
+    compare([{ ...history, ref_identity }], false, "long" + size);
+    compare(
+      [
+        {
+          ...history,
+          ref_identity,
+          ref: ("github.com-" + path.replace("/", "-") + "#7-ab1c").slice(0, 64),
+        },
+      ],
+      false,
+      "cut" + size,
+    );
   }
 });

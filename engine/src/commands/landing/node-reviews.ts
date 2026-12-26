@@ -1,7 +1,7 @@
 // B7a P9b: P6b review-evidence, P7a review-approval, and P8b approved-landing adapters (#617).
 import { loadCatalog, type Catalog } from "../../reviewer-selection/entry.ts";
 import * as rev from "../review/entry.ts";
-import { defer } from "../review/node-round-helpers.ts";
+import { defer, unrelatedPick, badRef, prNum, isPlainRef } from "./complex-ref.ts";
 import * as p6b from "./entry-p6b.ts";
 import * as p7a from "./entry-p7a.ts";
 import * as p8b from "./entry-p8b.ts";
@@ -42,29 +42,6 @@ export function loadCat(p: PreSlice, exists?: (path: string) => boolean): Catalo
 const g = (m: unknown, k: string): unknown => (m instanceof Map ? m.get(k) : undefined);
 const chainAdv = (m: Assets) => g(g(g(m, "preferences"), "review"), "chain_plan") === "advisory";
 const hasStore = (e?: Env) => ((e ?? process.env)["AO_DAEMON_STATE_STORE"] ?? "").trim() !== "";
-const FK = "-pull- -pulls- -pull-requests- -merge-requests- -issues-".split(" ");
-const badCh = (c: number) => c <= 32 || c === 35 || c === 46 || c === 47 || c === 58 || c === 95;
-function prNum(v: unknown): Str {
-  if (typeof v !== "string" || v.length >= 64) return null;
-  const [l, s1] = [v.toLowerCase(), v.startsWith("#") ? 1 : 0];
-  const t = v.slice(l.length > 3 && l.startsWith("pr") && "-_# ".includes(l.charAt(2)) ? 3 : s1);
-  for (let i = 0; i < t.length; i += 1)
-    if (t.charCodeAt(i) < 48 || t.charCodeAt(i) > 57) return null;
-  let z = 0;
-  while (z < t.length - 1 && t.charCodeAt(z) === 48) z += 1;
-  return t.length === 0 ? null : t.slice(z);
-}
-function isPlainRef(v: unknown): boolean {
-  if (typeof v !== "string" || v === "" || v === "item" || ledgerRefKey(v) !== v) return false;
-  for (let i = 0; i < v.length; i += 1) if (badCh(v.charCodeAt(i))) return false;
-  const lo = `-${v.toLowerCase()}`;
-  if (v.length >= 64 || lo.startsWith("-pr--")) return false;
-  for (const k of FK) if (lo.includes(k)) return false;
-  return true;
-}
-const exactTarget = (a: Ns, r: string) => a["target"] === r && ld.parseForgeItem(r) !== undefined;
-const badRef = (a: Ns, r: string) =>
-  (!exactTarget(a, r) && prNum(r) === null && !isPlainRef(r)) || (ld.optStr(a, "ref") ?? r) !== r;
 export function stopHold(a: Ns, gt: GateLike, s: ld.LandingStop, fb: string, em?: Emit): number {
   if (s.recovery !== undefined) a["_landing_recovery"] = s.recovery;
   if (s.withoutInputs) delete gt.inputs;
@@ -167,7 +144,7 @@ function sameRef(r: Row, p: LP, pNum: Str, n: Str, sC: boolean): boolean {
   return eq || ledgerRefKey(r.ref) === ledgerRefKey(p.ref);
 }
 
-function checkEntry(r: Row, p: LP, pNum: Str, bArg: string, hSha?: string): void {
+function checkEntry(r: Row, p: LP, pNum: Str, linked: unknown, bArg: string, hSha?: string): void {
   if (skipEntry(r, p)) return;
   const [n, sC] = [prNum(r.ref), rev.capRefKey(r.ref) === rev.capRefKey(p.ref)];
   const [ok, same] = [
@@ -178,7 +155,7 @@ function checkEntry(r: Row, p: LP, pNum: Str, bArg: string, hSha?: string): void
   if (repo === null && (same || !ok)) defer("missing repo");
   if (repo !== null && same && p.fixedRepo && p.repo !== null && repo !== p.repo) defer("repo");
   if (repo === null || !p.names.has(repo)) return;
-  if (!ok) defer("complex ref");
+  if (!ok && (same || !unrelatedPick(r, p, linked))) defer("complex ref");
   if (same) checkRow(r, p.ref, sC, bArg, hSha);
 }
 
@@ -207,7 +184,14 @@ export function ledgerNames(entries: readonly rev.Entry[], ref: string, git: G):
   return [...names];
 }
 
-export function entryCheck(a: Ns, p: LP, git?: G, env?: Env, cl?: boolean): (r: Row) => void {
+export function entryCheck(
+  a: Ns,
+  p: LP,
+  git?: G,
+  env?: Env,
+  cl?: boolean,
+  issues: readonly string[] = [],
+): (r: Row) => void {
   const [base, head] = precheckPolicy(a, p, git, env, cl);
   const num = prNum(ld.parseForgeItem(p.ref)?.itemId ?? p.ref);
   const advice = cl === true && ld.parseForgeItem(p.ref) !== undefined;
@@ -220,7 +204,7 @@ export function entryCheck(a: Ns, p: LP, git?: G, env?: Env, cl?: boolean): (r: 
       if (r.event === "review-round" && (alt || other || r.base !== base || r.head !== head))
         return;
     }
-    checkEntry(r, p, num, base, head);
+    checkEntry(r, p, num, issues.length ? issues : a["_linked_issues"], base, head);
   };
 }
 export function precheckEntries(l: string, a: Ns, p: LP, git?: G, env?: Env, cl?: boolean): void {
@@ -302,7 +286,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
       checkedRangeDiffs: () => defer("range-diff"),
       landingReview: (rows, allow) => {
         if (prepared && (rows.length > 0 || allow)) {
-          const check = entryCheck(a, p, rc.git, rc.o.env);
+          const check = entryCheck(a, p, rc.git, rc.o.env, false, prepared.state.linked_issues);
           for (const [, raw] of entries()) check(rev.reviewRow(raw, { allowFloat: true }));
         }
         return matchRange(rc, rows, allow);
