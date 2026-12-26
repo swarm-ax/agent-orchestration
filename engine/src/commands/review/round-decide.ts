@@ -10,11 +10,11 @@ import { forgeRepoIdentity, parseForgeItem } from "../landing/forge-item.ts";
 import { repoAliases, type Aliases } from "../landing/identity.ts";
 import { plainLabel, portedRef, refIdentity } from "../ledger/attempt.ts";
 import {
-  fetchedRepositories,
   forgeIdentity,
   forgeRef,
+  strictFetchedRepositories,
   type ForgeRef,
-} from "../ledger/forge-ref.ts";
+} from "./strict-remotes.ts";
 export { forgeIdentity, refIdentity };
 import {
   CTRL,
@@ -30,6 +30,27 @@ import {
 // Local refs Python's `_claim` classifies as numbered (`#N`, `N`, `PR-N`), so `--full` prints
 // `advisory: unresolved input;` on them.
 const UNVERIFIED_LOCAL_FULL = pythonRegex(String.raw`^(?:#?[0-9]+|pr-[1-9][0-9]*)\Z`, "i");
+// Pruning rule (CRA-5): with a forge ref, port ONLY the plain ordinary review and defer
+// everything else before any FS, Git, or port work.
+const FORGE_DEFER_FLAGS = [
+  "cap",
+  "close_and_redesign",
+  "resolves",
+  "base",
+  "head",
+  "dirty",
+  "adjudicate",
+  "idempotency_key",
+  "forge_state",
+  "brief",
+  "text_only",
+  "delta_from",
+  "rebase_from",
+  "merge_from",
+  "land",
+  "from_report",
+] as const;
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export type AssetsSnapshot =
   | { readonly kind: "ok"; readonly assets: RoundAssets; readonly aliases: Aliases }
@@ -84,6 +105,9 @@ export function classifyRef(a: Row): RoundDecision {
     if (!isSet(a.repo_dir))
       return { kind: "defer", reason: "forge ref without --repo-dir needs Python" };
     if (a.full === true) return { kind: "defer", reason: "--full forge ref advisory needs Python" };
+    for (const flag of FORGE_DEFER_FLAGS) {
+      if (isSet(a[flag])) return { kind: "defer", reason: `forge ref with ${flag} needs Python` };
+    }
     return { kind: "port", refKind: "forge", forge };
   }
   if (portedLocalRef(raw, clean) !== undefined) {
@@ -106,9 +130,18 @@ export function readAssetsOnce(path: string): AssetsSnapshot {
   }
   if (fd !== undefined) {
     try {
-      if (!fstatSync(fd).isFile())
-        return { kind: "unusable", reason: "assets file is not a regular file" };
-      text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(fd));
+      const st1 = fstatSync(fd);
+      if (!st1.isFile()) return { kind: "unusable", reason: "assets file is not a regular file" };
+      const bytes = readFileSync(fd);
+      const st2 = fstatSync(fd);
+      if (
+        bytes.length !== st1.size ||
+        st2.size !== st1.size ||
+        st2.ino !== st1.ino ||
+        st2.mtimeMs !== st1.mtimeMs
+      )
+        return { kind: "unusable", reason: "assets file changed during read" };
+      text = STRICT_UTF8.decode(bytes);
     } catch {
       return { kind: "unusable", reason: "assets could not be read" };
     } finally {
@@ -129,11 +162,32 @@ export function readAssetsOnce(path: string): AssetsSnapshot {
   }
 }
 
-/** Reads checkout fetch remotes ONCE, only for forge refs with explicit `--repo-dir`. */
+/** Validates ledger bytes strictly (non-blocking) before any Git call for forge refs. */
+export function checkLedgerUtf8(path: string): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT"
+      ? undefined
+      : "ledger could not be read";
+  }
+  try {
+    if (!fstatSync(fd).isFile()) return "ledger file is not a regular file";
+    STRICT_UTF8.decode(readFileSync(fd));
+    return undefined;
+  } catch {
+    return "ledger bytes are not valid UTF-8";
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Reads checkout fetch remotes ONCE (strict raw bytes), only for plain forge refs. */
 function readRemotesOnce(decision: RoundDecision, root: string, env: Env): RemotesSnapshot {
   if (decision.kind !== "port" || decision.refKind !== "forge") return { kind: "skipped" };
   try {
-    return { kind: "ok", fetched: fetchedRepositories({ cwd: root, env }) };
+    return { kind: "ok", fetched: strictFetchedRepositories({ cwd: root, env }) };
   } catch (error) {
     const why = error instanceof Defer ? error.message : deferralReason(error);
     return { kind: "unusable", reason: why ?? "fetch remotes could not be read" };

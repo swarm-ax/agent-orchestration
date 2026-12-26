@@ -8,8 +8,10 @@ import * as ad from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
 import {
+  checkLedgerUtf8,
   classifyRef,
   loadSnapshot,
+  portedForgeRef,
   readAssetsOnce,
   resolveCheckoutRef,
   type AssetsSnapshot,
@@ -28,6 +30,7 @@ export interface NodeRoundOptions {
 export function createNodeRoundPorts(
   a: h.Row,
   opts: NodeRoundOptions,
+  earlyFlags: (row: h.Row) => void = h.deferUnsupportedFlags,
 ): {
   ports: ad.RoundPorts<io.Gate>;
   fetched: () => ReadonlySet<string> | undefined;
@@ -69,9 +72,14 @@ export function createNodeRoundPorts(
     defaultLedger: ledgerFor,
     isDir: (p) => statSync(p, { throwIfNoEntry: false })?.isDirectory() === true,
     precheck: () => {
+      earlyFlags(a);
       const ref = classifyRef(a);
-      if (ref.kind === "defer") h.defer(ref.reason);
+      if (ref.kind === "defer") return h.defer(ref.reason);
       ensureAssets();
+      if (ref.refKind === "forge") {
+        const badLedger = checkLedgerUtf8(ledger());
+        if (badLedger !== undefined) h.defer(badLedger);
+      }
     },
     defaultRepoDir: () => h.wrapDefer(() => ad.toplevel({ cwd, env }) ?? cwd),
     compatibility: (root) => (
@@ -91,6 +99,9 @@ export function createNodeRoundPorts(
       const raw = h.isStr(a.ref) ? a.ref : "";
       if (raw.trim() === "") return undefined;
       const clean = ad.cleanRef(raw.trim());
+      const isForge = portedForgeRef(raw) !== undefined;
+      const got = fetched();
+      const kept = isForge && got !== undefined ? resolveCheckoutRef(raw, got) : null;
       const repoOf = alias(last);
       try {
         for (const [, row] of ad.reviewEntries(path, {
@@ -106,7 +117,10 @@ export function createNodeRoundPorts(
           strict: true,
           validate: true,
         })) {
-          if (clean === null || row.get("ref") !== clean) continue;
+          const rowRef = row.get("ref");
+          const matched =
+            (clean !== null && rowRef === clean) || (kept !== null && rowRef === kept);
+          if (!matched) continue;
           const rRepo = row.get("repo");
           if (!h.isStr(rRepo) || repoOf(rRepo) !== repo)
             h.defer("cross-project ref requires Python admission");

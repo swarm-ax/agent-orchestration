@@ -135,21 +135,42 @@ function runPython(cwd: string, argv: readonly string[], env: Record<string, str
   return JSON.parse(py.stdout) as { rc: number; stdout: string };
 }
 
-void test("R1 F1: --cap on empty history (local and forge) matches Python instead of deferring", () => {
+void test("R1 F1: --cap on empty history (local) matches Python; forge --cap defers per pruning rule", () => {
   const cwd = makeRepo();
-  for (const ref of ["PR-1", "github.com/acme/widget#42"]) {
+  {
     const { env, assets, pyLedger, tsLedger } = makeBox();
-    const common = ["--ref", ref, "--cap", "--repo-dir", cwd, "--now", NOW, "--assets", assets];
+    const common = ["--ref", "PR-1", "--cap", "--repo-dir", cwd, "--now", NOW, "--assets", assets];
     const py = runPython(cwd, [...common, "--ledger", pyLedger], env);
     const cli = runReviewRoundCommand([...common, "--ledger", tsLedger], {
       cwd,
       env,
       home: env.HOME,
     });
-    assert.equal(cli.status, "handled", `expected handled for ${ref}, got ${JSON.stringify(cli)}`);
+    assert.equal(cli.status, "handled", `expected handled for PR-1, got ${JSON.stringify(cli)}`);
     assert.equal(cli.exitCode, py.rc);
     assert.equal(cli.stdout.replaceAll(tsLedger, "<L>"), py.stdout.replaceAll(pyLedger, "<L>"));
     assert.equal(readFileSync(tsLedger, "utf8"), readFileSync(pyLedger, "utf8"));
+  }
+  {
+    const { env, assets, tsLedger, gitCalls } = makeBox();
+    const cli = runReviewRoundCommand(
+      [
+        "--ref",
+        "github.com/acme/widget#42",
+        "--cap",
+        "--repo-dir",
+        cwd,
+        "--now",
+        NOW,
+        "--assets",
+        assets,
+        "--ledger",
+        tsLedger,
+      ],
+      { cwd, env, home: env.HOME },
+    );
+    assert.equal(cli.status, "defer");
+    assert.deepEqual(gitCalls(), []);
   }
 });
 

@@ -225,7 +225,7 @@ function capFlow(hc: st.HoldCtx, inp: RI, retry: rev.Retry, names: SSet): rev.Ca
 
 /** Real `RoundPorts<Gate>` with P5 `--cap`, `--resolves` / `#1117`, and linked-issue support. */
 export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
-  const { ports: base, fetched, ensureSnapshot } = createNodeRoundPorts(a, o);
+  const { ports: base, fetched, ensureSnapshot } = createNodeRoundPorts(a, o, deferCapFlags);
   return {
     ...base,
     compatibility: (root) => (deferCapFlags(a), ensureSnapshot(root), rev.compatibility(root)),
