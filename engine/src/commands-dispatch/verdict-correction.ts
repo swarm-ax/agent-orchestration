@@ -21,7 +21,7 @@ export function requireNoCorrection(
   assets: YamlMap,
   env: DispatchEnv,
   args: ReturnType<typeof readArgs>,
-): void {
+): string | undefined {
   // An explicit null is not "never": Python refuses it.
   const mode = preference(assets, "review.post_cap_fix_review");
   if (mode !== undefined && mode !== "never") deferNow("the correction cycle needs Python");
@@ -43,7 +43,7 @@ export function requireNoCorrection(
   const noNetwork = (): never => {
     throw new Defer("target needs Python");
   };
-  gatherTarget({
+  const target = gatherTarget({
     root: env.repoRoot,
     git: readGit,
     assets,
@@ -90,4 +90,5 @@ export function requireNoCorrection(
     if (UNMODELLED.some((word) => folded.includes(word)))
       deferNow("the checkout policy may turn the correction cycle on");
   }
+  return target.tip ?? undefined;
 }

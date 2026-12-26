@@ -33,7 +33,7 @@ function decide(args: Args, accepted: Accepted, env: DispatchEnv, file?: FileObs
   };
   const settings = verified(row, observed, assets, assetsPath, file?.catalog);
   const budget = budgetOptions(assets, env);
-  const slot = finalSlot(args, checked.run, assets, env);
+  const slot = finalSlot(args, checked.run, assets, env, checked.ancestryTip);
   if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
   requireNoHold(ledger, checked.subject);
   const { now, harness } = stampAndHarness(args, vars, env.cwd, assetsPath);

@@ -1,4 +1,3 @@
-import { selectAncestors, transferTip } from "../commands-routing/select-ancestors.ts";
 // What keeps the verdict a first, unheld bind of a reviewer receipt: Python answers for any doubt
 // about the pull request's rows, a held dispatch or a bound receipt.
 import { pyJsonLoads, type PyObject } from "../commands/landing/forge/py-json.ts";
@@ -15,6 +14,7 @@ import {
   PULL,
   sameIdentity,
   selectHistoryRow,
+  selectAncestors,
   subjectOf,
   type Subject,
 } from "./verdict-subject.ts";
@@ -92,6 +92,7 @@ export function requireWorker(
   run: string;
   bound?: BoundGuard;
   ancestry?: ReturnType<typeof selectAncestors>;
+  ancestryTip?: { value?: string };
 } {
   const { row } = accepted;
   const role = row.role;
@@ -111,13 +112,14 @@ export function requireWorker(
   const run = checkedRun(prior, flagValue(args, "--worker-run"), range);
   // `--repo-dir` names the checkout Git reads; the paths of the call stay relative to `cwd`.
   const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
+  const ancestryTip: { value?: string } = {};
   const ancestry =
     range === undefined
       ? undefined
       : selectAncestors(
           { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") },
           accepted.assets,
-          () => transferTip({ cwd: env.repoRoot, env: env.env ?? deferNow("no environment") }),
+          () => ancestryTip.value,
         );
   const subject =
     PULL.exec(ref) !== null
@@ -133,7 +135,7 @@ export function requireWorker(
     receipt,
     run,
     ...(bound === undefined ? {} : { bound }),
-    ...(ancestry === undefined ? {} : { ancestry }),
+    ...(ancestry === undefined ? {} : { ancestry, ancestryTip }),
   };
 }
 
