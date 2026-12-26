@@ -1,6 +1,10 @@
-import { getPriority, setPriority } from "node:os";
+import { spawn } from "node:child_process";
+import { accessSync, constants as fsConstants, mkdirSync, readFileSync } from "node:fs";
+import { availableParallelism, constants, getPriority, homedir, setPriority } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
-export { availableParallelism } from "node:os";
+export { availableParallelism };
 
 type Priority = {
   getPriority(): number;
@@ -21,4 +25,263 @@ export function lowerPriorityLocally(
 
 export function localWorkerCap(workers: number, explicit?: number, ci = process.env["CI"]): number {
   return explicit ?? ((ci ?? "") === "" ? Math.min(workers, 2) : workers);
+}
+
+function readText(path: string): string {
+  try {
+    return readFileSync(path, "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+/** This process's cgroup v2 directories, from its own up to the root; empty off Linux. */
+function cgroupLevels(): string[] {
+  if (process.platform !== "linux") return [];
+  const root = "/sys/fs/cgroup";
+  const membership = readText("/proc/self/cgroup")
+    .split("\n")
+    .find((line) => line.startsWith("0::"));
+  let directory = resolve(root, `.${membership?.slice(3) ?? "/"}`);
+  if (!directory.startsWith(`${root}/`)) directory = root;
+  const levels = [directory];
+  while (directory !== root) {
+    directory = dirname(directory);
+    levels.push(directory);
+  }
+  return levels;
+}
+
+export function cgroupCpus(cpus = availableParallelism(), levels = cgroupLevels()): number {
+  const quotas = levels.map((level) => {
+    const [quota = 0, period = 0] = readText(join(level, "cpu.max")).split(/\s+/u).map(Number);
+    return quota > 0 && period > 0 ? Math.max(1, Math.floor(quota / period)) : cpus;
+  });
+  return Math.min(cpus, ...quotas);
+}
+
+type CgroupMemory = { share: number; raw: number; full: number };
+
+/**
+ * The worst value of any cgroup level with a finite memory limit; all 0 without one.
+ * `share` leaves out what the kernel can drop: clean file cache (never `file`, which includes
+ * tmpfs) and reclaimable slab. `raw` is the plain share of a level without a readable memory.stat.
+ * `full` is the percentage of the last 10 s in which every task waited for memory.
+ */
+export function cgroupMemory(levels = cgroupLevels()): CgroupMemory {
+  const worst = { share: 0, raw: 0, full: 0 };
+  for (const level of levels) {
+    const limit = Number(readText(join(level, "memory.max")));
+    if (!(limit > 0)) continue;
+    const current = Number(readText(join(level, "memory.current")));
+    const text = readText(join(level, "memory.stat"));
+    const stat = new Map(text.split("\n").map((line) => [line.split(" ")[0], line.split(" ")[1]]));
+    const bytes = (name: string) => Number(stat.get(name) ?? 0);
+    const cache = bytes("inactive_file") + bytes("active_file");
+    const clean = Math.max(0, cache - bytes("file_dirty") - bytes("file_writeback"));
+    const kept = Math.max(0, current - clean - bytes("slab_reclaimable"));
+    if (text === "") worst.raw = Math.max(worst.raw, current / limit);
+    else worst.share = Math.max(worst.share, kept / limit);
+    const pressure = /^full avg10=([\d.]+)/mu.exec(readText(join(level, "memory.pressure")));
+    worst.full = Math.max(worst.full, Number(pressure?.[1] ?? 0));
+  }
+  return worst;
+}
+
+// tools/local_slot.py mirrors this pool; keep the file names, variables and messages equal.
+export type SlotKind = "verify" | "native-build" | "replay";
+type SlotHost = { now(): number; sleep(ms: number): void; memory(): CgroupMemory };
+type Slot = { count: number; db?: DatabaseSync };
+
+const HELD_ENV = {
+  verify: "AO_VERIFY_SLOT_HELD",
+  "native-build": "AO_NATIVE_BUILD_SLOT_HELD",
+  replay: "AO_REPLAY_SLOT_HELD",
+} as const;
+const SQLITE_BUSY = 5;
+const NOTICE_MS = 5_000;
+const MEMORY_SHARE = 0.8;
+const MEMORY_RAW_SHARE = 0.85;
+const MEMORY_FULL_PRESSURE = 15;
+const held = new Map<SlotKind, Slot>();
+let warned = false;
+const sleepCell = new Int32Array(new SharedArrayBuffer(4));
+const realHost: SlotHost = {
+  now: () => performance.now(),
+  sleep: (ms) => void Atomics.wait(sleepCell, 0, 0, ms),
+  memory: cgroupMemory,
+};
+
+export function verifySlotCount(cpus = cgroupCpus()): number {
+  const setting = process.env["AO_VERIFY_SLOTS"] ?? "";
+  if (setting === "") return Math.max(1, Math.floor(cpus / 5));
+  if (!/^0*[1-9][0-9]{0,3}$/u.test(setting))
+    throw new Error("AO_VERIFY_SLOTS must be a positive integer below 10000");
+  return Number(setting);
+}
+
+function threshold(name: string, fallback: number): number {
+  const setting = process.env[name] ?? "";
+  if (setting === "") return fallback;
+  if (!/^\d+(\.\d+)?$/u.test(setting) || Number(setting) === 0)
+    throw new Error(`${name} must be a positive number`);
+  return Number(setting);
+}
+
+/** Whether new heavy work could push the processes of this cgroup into an OOM kill. */
+function memoryIsShort({ share, raw, full }: CgroupMemory): boolean {
+  return (
+    share >= threshold("AO_VERIFY_MEM_MAX_RATIO", MEMORY_SHARE) ||
+    raw >= MEMORY_RAW_SHARE ||
+    full >= threshold("AO_VERIFY_MEM_PSI_FULL", MEMORY_FULL_PRESSURE)
+  );
+}
+
+function slotDirectory(): string {
+  const override = process.env["AO_VERIFY_SLOT_DIR"] ?? "";
+  const runtime = process.env["XDG_RUNTIME_DIR"] ?? "";
+  const pool = "agent-verify-slots-v1";
+  let failure: unknown;
+  for (const directory of [
+    override,
+    runtime === "" ? "" : join(runtime, pool),
+    join(homedir(), ".local/state", pool),
+  ]) {
+    if (directory === "") continue;
+    try {
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      accessSync(directory, fsConstants.W_OK | fsConstants.X_OK);
+      return directory;
+    } catch (error) {
+      failure = error;
+    }
+  }
+  throw failure;
+}
+
+/** Locks without writing a page, so the kernel frees the slot whenever the holder dies. */
+function tryLock(path: string): DatabaseSync | undefined {
+  const db = new DatabaseSync(path);
+  try {
+    db.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
+    return db;
+  } catch (error) {
+    db.close();
+    const code = error instanceof Error && "errcode" in error ? Number(error.errcode) : 0;
+    if ((code & 0xff) === SQLITE_BUSY) return undefined;
+    throw error;
+  }
+}
+
+function waitForLock(kind: SlotKind, count: number, host: SlotHost): DatabaseSync {
+  const directory = slotDirectory();
+  const names = Array.from({ length: count }, (_, i) => (kind === "verify" ? `slot-${i}` : kind));
+  const started = host.now();
+  let noticed = false;
+  for (;;) {
+    const order = names.map((name) => ({ name, key: Math.random() }));
+    const memory = host.memory();
+    const short = memoryIsShort(memory);
+    for (const { name } of short ? [] : order.toSorted((a, b) => a.key - b.key)) {
+      const db = tryLock(join(directory, `${name}.lock.sqlite`));
+      if (db !== undefined) return db;
+    }
+    if (!noticed && host.now() - started >= NOTICE_MS) {
+      noticed = true;
+      const wanted = kind === "verify" ? "a free verification slot" : `the ${kind} slot`;
+      const percent = Math.floor(Math.max(memory.share, memory.raw) * 100);
+      const reason = short
+        ? `memory (cgroup at ${percent}% of its limit, full avg10=${memory.full})`
+        : `${wanted} (${count} of ${count} busy)`;
+      const override = kind === "verify" && !short ? "AO_VERIFY_SLOTS=N or " : "";
+      process.stderr.write(
+        `[verify-slot] waiting for ${reason}; set ${override}AO_VERIFY_SLOT=0 to override\n`,
+      );
+    }
+    host.sleep(150 + Math.random() * 200);
+  }
+}
+
+/**
+ * Blocks until this process tree holds a slot; a no-op in CI, with AO_VERIFY_SLOT=0, or under a
+ * holder. Every kind also counts as verification, so two kinds cannot deadlock.
+ * Subtract `waitedMs` from any time limit that started before the call.
+ */
+export function acquireVerifySlot(
+  kind: SlotKind = "verify",
+  host: SlotHost = realHost,
+): { waitedMs: number; release(): void } {
+  const bypass = { waitedMs: 0, release: () => undefined };
+  if ((process.env["CI"] ?? "") !== "" || process.env["AO_VERIFY_SLOT"] === "0") return bypass;
+  let slot = held.get(kind);
+  const started = host.now();
+  if (slot === undefined) {
+    const covering = kind === "verify" ? Object.values(HELD_ENV) : [HELD_ENV[kind]];
+    if (covering.some((name) => process.env[name] === "1")) return bypass;
+    const slots = kind === "verify" ? verifySlotCount() : 1;
+    slot = { count: 0 };
+    try {
+      slot.db = waitForLock(kind, slots, host);
+    } catch (error) {
+      // Only file system and SQLite errors carry a code.
+      if (!(error instanceof Error && "code" in error)) throw error;
+      if (!warned) process.stderr.write(`[verify-slot] running without a slot: ${String(error)}\n`);
+      warned = true;
+    }
+    held.set(kind, slot);
+    process.env[HELD_ENV[kind]] = "1";
+  }
+  const current = slot;
+  current.count += 1;
+  let released = false;
+  return {
+    waitedMs: host.now() - started,
+    release() {
+      if (released) return;
+      released = true;
+      current.count -= 1;
+      if (current.count > 0) return;
+      held.delete(kind);
+      Reflect.deleteProperty(process.env, HELD_ENV[kind]);
+      current.db?.exec("ROLLBACK");
+      current.db?.close();
+    },
+  };
+}
+
+export async function withVerifySlot<T>(
+  kind: SlotKind,
+  work: (waitedMs: number) => T | Promise<T>,
+  host?: SlotHost,
+): Promise<T> {
+  const slot = acquireVerifySlot(kind, host);
+  try {
+    return await work(slot.waitedMs);
+  } finally {
+    slot.release();
+  }
+}
+
+function runCommand(command: string, args: readonly string[]): Promise<number> {
+  return new Promise((done, fail) => {
+    // Listen first: a signal between the spawn and the listener would leave the command running.
+    for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"] as const)
+      process.on(signal, () => child.kill(signal));
+    const child = spawn(command, args, { stdio: "inherit" });
+    child.once("error", fail);
+    child.once("exit", (code, signal) =>
+      done(code ?? 128 + (signal === null ? 0 : constants.signals[signal])),
+    );
+  });
+}
+
+if (import.meta.main) {
+  const [mode, separator, command, ...args] = process.argv.slice(2);
+  if (mode !== "slot" || separator !== "--" || command === undefined) {
+    process.stderr.write("usage: node tooling/local-priority.ts slot -- <command> [args...]\n");
+    process.exitCode = 2;
+  } else {
+    lowerPriorityLocally();
+    process.exitCode = await withVerifySlot("verify", () => runCommand(command, args));
+  }
 }
