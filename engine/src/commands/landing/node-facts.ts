@@ -122,8 +122,7 @@ function skillRequirement(raw: string): string {
   );
   if (!raw.startsWith(">=") || parts.length !== 3 || !valid) return defer("Skill-version");
   const diff = parts.findIndex((x, i) => x !== actual[i]);
-  if (diff < 0 || Number(parts[diff]) < Number(actual[diff])) return raw;
-  return defer("Skill-version");
+  return diff < 0 || Number(parts[diff]) < Number(actual[diff]) ? raw : defer("Skill-version");
 }
 
 function extendedField(k: string, raw: string): ld.Json {
@@ -164,7 +163,7 @@ function tipFields(p: ReturnType<typeof rev.policyAtCommit>): ld.TipPolicy {
   }
   const [errors, invalidFields] = [[...p.errors], [...p.invalidFields]];
   const r = { errors, invalidFields, sourceRel: p.source ?? null };
-  return { ...ET, ...r, fields: Object.fromEntries(p.fields), parsed, warnings: [...p.warnings] };
+  return { ...ET, ...r, fields: Object.fromEntries(p.fields), parsed };
 }
 
 function readTip(d: string, t: string, g: rev.Git, to: boolean): ld.TipPolicy | null {
