@@ -18,7 +18,6 @@ import {
 import { watchPlainGit } from "./git-watch.ts";
 import { createReadJournal } from "./read-journal.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
-// (a) #2104 case 1: DEFER before writing (design §1.2); pin defer reason.
 void test("(a) #2104 case 1: URL ref with pending github.com/o/r#7 cap decision defers before write", () => {
   const { cwd } = makeRepo();
   const seed = JSON.stringify({
@@ -54,7 +53,6 @@ void test("(a) #2104 case 1: URL ref with pending github.com/o/r#7 cap decision 
   assert.equal(readFileSync(tsLedger, "utf8"), before);
 });
 
-// (b) #2104 case 2: DEFER with pinned reason, 0 git spawns, 0 writes.
 void test("(b) #2104 case 2: bound final review with --run-id defers with 0 git spawns and 0 writes", () => {
   const { cwd, base, head } = makeRepo();
   const seed = JSON.stringify({
@@ -100,7 +98,6 @@ void test("(b) #2104 case 2: bound final review with --run-id defers with 0 git 
   assert.equal(readFileSync(tsLedger, "utf8"), before);
 });
 
-// (c) #2128 (P1): deterministic concurrent ref update detected by watchPlainGit + read-journal
 void test("(c) #2128: concurrent ref move in watched worktree invalidates journal verify()", () => {
   const { git } = makeRepo();
   const wt = join(TEMP, "wt-linked");
@@ -116,7 +113,6 @@ void test("(c) #2128: concurrent ref move in watched worktree invalidates journa
   git("worktree", "remove", "--force", wt);
 });
 
-// (e) shallow and info/grafts defer with pinned reason and 0 git spawns; plain checkout matches Python
 void test("(e) shallow and info/grafts defer with 0 git spawns; plain checkout matches Python", () => {
   const { cwd, base, head } = makeRepo();
   const argvBase = [
@@ -173,7 +169,6 @@ void test("(e) shallow and info/grafts defer with 0 git spawns; plain checkout m
   assert.equal(plain.stdout.replaceAll(tsLedger, "<L>"), py.stdout.replaceAll(pyLedger, "<L>"));
 });
 
-// (d) #2129: pin defer with reason "post_cap_fix_review=once is not ported"
 void test("(d) #2129: --resolves amendment under post_cap_fix_review: once defers (pin)", () => {
   const { cwd, base, head } = makeRepo();
   const seed = [

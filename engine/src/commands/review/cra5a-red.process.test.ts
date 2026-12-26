@@ -19,7 +19,6 @@ const stripKey = (line: string): Record<string, unknown> => {
   return rest;
 };
 
-// ID1: cross-project conflict (canonical forge ref) defers; same-project control passes byte-for-byte
 void test("ID1: cross-project forge conflict defers without write", () => {
   const { cwd } = makeRepo();
   const { env, assets, pyLedger, tsLedger } = makeBox(ALIAS_CANON);
@@ -65,7 +64,6 @@ void test("ID1: cross-project forge conflict defers without write", () => {
   assert.equal(readFileSync(tsLedger, "utf8"), before);
 });
 
-// ID2: mixed spelling in same project defers (0 lost rounds, no ref_shadow divergence)
 void test("ID2: mixed spelling (URL vs canonical #N) in same project defers", () => {
   const { cwd } = makeRepo();
   const seedRow = JSON.stringify({
@@ -108,7 +106,6 @@ void test("ID2: mixed spelling (URL vs canonical #N) in same project defers", ()
   assert.equal(readFileSync(tsLedger, "utf8"), before);
 });
 
-// ID3: non-empty / scalar repo_transfers defers with 0 git spawns; empty {} passes
 void test("ID3: non-empty repo_transfers defers with zero git spawns", () => {
   const { cwd } = makeRepo();
   for (const body of [
@@ -139,7 +136,6 @@ void test("ID3: non-empty repo_transfers defers with zero git spawns", () => {
   }
 });
 
-// ID4: atomic renameSync replacement of assets.yaml detected by read-journal verify()
 void test("ID4: read-journal detects atomic renameSync replacement of assets.yaml", () => {
   const { box, assets } = makeBox(ALIAS_CANON);
   const journal = createReadJournal();
@@ -151,7 +147,6 @@ void test("ID4: read-journal detects atomic renameSync replacement of assets.yam
   assert.equal(journal.verify(), false);
 });
 
-// ID5: early defers with 0 git spawns (--now ms, post_cap_fix_review: once, 0xE9 ledger, --dirty)
 void test("ID5: early defer cases run zero git spawns", () => {
   const { cwd } = makeRepo();
   const badLedger = Buffer.concat([
@@ -223,7 +218,6 @@ void test("ID5: early defer cases run zero git spawns", () => {
   }
 });
 
-// ID6: local --cap is handled matching Python (not blocked by ordinary flag list)
 void test("ID6: local PR-1 --cap matches Python exit code and stdout", () => {
   const { cwd } = makeRepo();
   const { env, assets, pyLedger, tsLedger } = makeBox();
@@ -239,7 +233,6 @@ void test("ID6: local PR-1 --cap matches Python exit code and stdout", () => {
   assert.equal(cli.stdout.replaceAll(tsLedger, "<L>"), py.stdout.replaceAll(pyLedger, "<L>"));
 });
 
-// ID7: malformed Latin-1, double BOM, dir, FIFO without --repo-dir
 void test("ID7: unusable assets defer with 0 git spawns; double BOM matches Python", () => {
   const { cwd } = makeRepo();
   for (const label of ["latin1", "dir", "fifo"] as const) {
@@ -291,7 +284,6 @@ void test("ID7: unusable assets defer with 0 git spawns; double BOM matches Pyth
   );
 });
 
-// ID8: strict git remote count = 1 (after option stripping) on real remote URL spellings
 void test("ID8: managed forge round runs 1 git remote across .git, trailing slash, case, userinfo, dup remotes", () => {
   const { cwd } = makeRepo({
     remote: "https://user:pass@GitHub.com/Acme/Widget.git/",
@@ -323,7 +315,6 @@ void test("ID8: managed forge round runs 1 git remote across .git, trailing slas
   assert.equal(listings.length, 1, `expected 1 git remote listing, got ${listings.length}`);
 });
 
-// ID9: non-canonical spellings & --full numbered advisories defer
 void test("ID9: non-canonical forge spellings and --full numbered refs defer", () => {
   const { cwd } = makeRepo();
   for (const [ref, extra] of [
@@ -359,7 +350,6 @@ void test("ID9: non-canonical forge spellings and --full numbered refs defer", (
   }
 });
 
-// ID10: legacy #2092 unverified row (acme-Widget#7, item_id "7") vs github.com/acme/widget#7
 void test("ID10: legacy #2092 row with same item_id defers", () => {
   const { cwd } = makeRepo();
   const legacy = JSON.stringify({
