@@ -3,15 +3,22 @@
 // receipt's confirmation, the queue or the merge. The identity observer is a no-op: Python retires
 // that layer.
 import { Defer } from "../../review/report-text.ts";
-import type { LandArgs } from "../command.ts";
-import type { LandingStop } from "../stop.ts";
+import type { LandArgs, LandingStop } from "../entry.ts";
 import { LandingRetry, PyKeyError, QueueOutcomeUnknown, unread } from "./errors.ts";
 import { liveRange, statusAttestation } from "./finish-live.ts";
-import type { FinishCommands, FinishPlan, FinishPorts, LandingPreflight } from "./finish-ports.ts";
+import type {
+  FinishCommands,
+  FinishPlan,
+  FinishPorts,
+  LandingPreflight,
+  PyJson,
+  PyObject,
+} from "./finish-ports.ts";
 import { heldOutput } from "./forge-text.ts";
 import { defaultLedger, targetLockPath } from "./markers.ts";
-import type { PyJson, PyObject } from "./py-json.ts";
+import { lineageNote } from "./merged-lineage.ts";
 import { at } from "./py-value.ts";
+import { closeLineage } from "./receipt-closing.ts";
 
 /** `LedgerRecheckHold`: the ledger recheck held just before the queue mutation. */
 class RecheckHold extends Error {
@@ -126,6 +133,13 @@ export function executeQueueOrMerge(
       throw github
         ? new QueueOutcomeUnknown(unread("GitHub enqueuePullRequest"))
         : new LandingRetry(unread(`forge adapter ${operation}`));
+    }
+    if (operation !== "queue" && ports.closing !== undefined) {
+      try {
+        closeLineage(ports.closing, preflight.item, saved, ports.queue.out);
+      } catch {
+        ports.queue.out(lineageNote("the closing failed"));
+      }
     }
     const done = (operation === "queue" ? "queued" : "merged") + plan.suffix;
     // The plan read the advice for every merge.

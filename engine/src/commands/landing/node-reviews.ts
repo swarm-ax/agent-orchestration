@@ -55,20 +55,31 @@ function isPlainRef(v: unknown): boolean {
   for (const k of FK) if (lo.includes(k)) return false;
   return true;
 }
+const exactTarget = (a: Ns, r: string) => a["target"] === r && ld.parseForgeItem(r) !== undefined;
 const badRef = (a: Ns, r: string) =>
-  (prNum(r) === null && !isPlainRef(r)) || (ld.optStr(a, "ref") ?? r) !== r;
+  (!exactTarget(a, r) && prNum(r) === null && !isPlainRef(r)) || (ld.optStr(a, "ref") ?? r) !== r;
 export function stopHold(a: Ns, gt: GateLike, s: ld.LandingStop, fb: string, em?: Emit): number {
   if (s.recovery !== undefined) a["_landing_recovery"] = s.recovery;
+  if (s.withoutInputs) delete gt.inputs;
+  if (s.gate) gt.repo = s.gate.repo;
+  if (s.passed) {
+    gt.recordPassed();
+    if (s.action !== null) em?.(`action: ${s.action}`);
+    return s.rc;
+  }
   return gt.hold(s.lastReason ?? fb, s.action, s.recorded !== null, em);
 }
 
 export type GateLike = {
+  repo?: Str;
+  inputs?: Ns;
   landingDecision: unknown;
   deferReminder: (fn: () => string | readonly string[] | null, prefix?: string) => void;
   hold: (r: string, act?: Str, rec?: boolean, em?: Emit) => number;
   recordPassed: () => void;
 };
 export type PreSlice = Record<"repoDir" | "assetsPath" | "catalogPath" | "ledgerPath", string> & {
+  closing?: f.ClosingPorts;
   gate: GateLike;
   replay: ld.LandArgs;
   clearing: boolean;
@@ -130,10 +141,16 @@ function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void
   if (r.base !== b || h === undefined || r.head !== h) defer("cross-range");
 }
 
+const skipEntry = (r: Row) =>
+  r.event === "gate" || r.event === "friction" || r.ref === undefined || r.ref === null;
+
 function checkEntry(r: Row, p: LP, pNum: Str, bArg: string, hSha?: string): void {
-  if (r.ref === undefined || r.ref === null) return;
+  if (skipEntry(r)) return;
   const [n, sC] = [prNum(r.ref), rev.capRefKey(r.ref) === rev.capRefKey(p.ref)];
-  const [ok, sN] = [n !== null || isPlainRef(r.ref), pNum !== null && n === pNum];
+  const [ok, sN] = [
+    r.ref === p.ref || n !== null || isPlainRef(r.ref),
+    pNum !== null && n === pNum,
+  ];
   const same = r.ref === p.ref || sC || sN || ledgerRefKey(r.ref) === ledgerRefKey(p.ref);
   const repo = ld.aliasRepo(r.repo, p.aliases);
   if (repo === null && (same || !ok)) defer("missing repo");
@@ -144,7 +161,10 @@ function checkEntry(r: Row, p: LP, pNum: Str, bArg: string, hSha?: string): void
 }
 
 export function precheckEntries(l: string, a: Ns, p: LP, git?: G, env?: Env, cl?: boolean): void {
-  const [bArg, hSha, pNum] = [...precheckPolicy(a, p, git, env, cl), prNum(p.ref)];
+  const [bArg, hSha, pNum] = [
+    ...precheckPolicy(a, p, git, env, cl),
+    prNum(ld.parseForgeItem(p.ref)?.itemId ?? p.ref),
+  ];
   let entries: readonly rev.Entry[];
   try {
     entries = rev.ledgerEntries(l, { strict: false, validate: true });
@@ -157,9 +177,14 @@ export function precheckEntries(l: string, a: Ns, p: LP, git?: G, env?: Env, cl?
 
 export const readLedger = (p: string): readonly rev.Entry[] =>
   rev.ledgerEntries(p, { strict: false });
-export const defaultClosing = (o: p9a.NodeLandingEnv, lp: string, cwd: string): f.ClosingPorts => {
-  if (hasStore(o.env)) defer("state-store");
-  const writer = () => ({ ok: false as const, reason: "no-state-store" as const, detail: "" });
+export const defaultClosing = (
+  o: p9a.NodeLandingEnv,
+  lp: string,
+  cwd: string,
+  explicit = false,
+): f.ClosingPorts => {
+  if (!explicit && hasStore(o.env)) defer("state-store");
+  const writer = p9a.nodeLineageWriter(o, lp);
   const metrics = f.rangeMetrics({ cwd, env: o.env });
   const recorder = f.mergedLineage({ writer, metrics, nowMs: Date.now });
   const ev = { events: ["review-round"], strict: false };
@@ -210,7 +235,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
       findings: { rebasedResolutionAction: () => defer("r"), recoveryCommands: (q) => rec(rc, q) },
     },
   });
-  pre.gateInputs = res.gateInputs;
+  pre.gate.inputs = pre.gateInputs = res.gateInputs;
   for (const l of res.lines) em(l);
   return res.kind !== "hold" ? res.evidence : stopHold(a, pre.gate, res.stop, "review", em);
 }
@@ -257,7 +282,6 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
     defer: df,
     realpath: (x) => files.realpath(f.expandUser(x, o.env)),
     setGrant: (k, d) => void pre.grants.set(k, d),
-    onPassed: () => gate.recordPassed(),
     setLandingDecision: (d) => void (gate.landingDecision = d),
     setEvidenceRevision: (r) => void (a["_landing_evidence_revision"] = r),
     onRevalidatedChainState: tr.onRevalidatedChainState,
@@ -274,7 +298,13 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
     finishLanding: (c) => {
       const pf = pre.landingPreflight ?? defer("missing landingPreflight");
       const admission = { raw: replay, ledgerRealpath: files.realpath(lp) };
-      const fp = p9a.nodeFinishPorts({ ...o, out: em }, c.a, pre.decidedAssets, rc.recheck);
+      const fp = p9a.nodeFinishPorts(
+        { ...o, out: em },
+        c.a,
+        pre.decidedAssets,
+        rc.recheck,
+        pre.closing ?? defaultClosing(o, lp, repoDir),
+      );
       const f1 = { repo: c.repo, inputs: c.inputs as JO, evidence: c.evidence as JO };
       const f2 = { ...f1, action: c.action, attestation: c.adapterAttestation, admission };
       return f.finishLanding(fp, c.a, pf, f2);
@@ -282,8 +312,5 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
   });
   const s = res.stop;
   if (res.manualLand !== undefined) a["_manual_land"] = res.manualLand;
-  if (s.passed !== true) return s.rc === 0 ? 0 : stopHold(a, gate, s, "landing", em);
-  if (s.recovery !== undefined) a["_landing_recovery"] = s.recovery;
-  if (s.action !== null) em(`action: ${s.action}`);
-  return s.rc;
+  return s.rc === 0 && !s.passed ? 0 : stopHold(a, gate, s, "landing", em);
 }
