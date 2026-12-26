@@ -161,12 +161,15 @@ const WORD = pythonRegex(
  */
 export function scanPlan(path: string): Plan {
   const base = readStable(path, readBounded);
-  return { path, base, ...scanPlanText(utf8.decode(base.bytes)) };
+  const text = utf8.decode(base.bytes);
+  opaqueText(Buffer.from(text.replace(SYMBOL, "~").replace(WORD, "_"), "utf8"), "plan");
+  return { path, base, ...planOf(text) };
 }
 
-/** Search the captured text without opening a journaled plan again. */
+/** Owner decisions depend on word boundaries in states and refs. Node can classify
+ * letters and numbers as words before the Python host knows those code points. */
 export function scanPlanText(text: string): Pick<Plan, "lines" | "plain" | "span"> {
-  opaqueText(Buffer.from(text.replace(SYMBOL, "~").replace(WORD, "_"), "utf8"), "plan");
+  opaqueText(Buffer.from(text.replace(SYMBOL, "~"), "utf8"), "plan");
   return planOf(text);
 }
 

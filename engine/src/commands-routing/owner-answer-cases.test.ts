@@ -195,6 +195,27 @@ export const ownerDefers: Deferred[] = [
   })),
   ...misses,
   {
+    name: "a nondecimal number after the needs-owner prefix",
+    args,
+    plan: head + row("cut", history, "no", "needs owner\u00b2"),
+    expected: silent,
+    reason: "a plan that names this ref needs Python",
+  },
+  {
+    name: "a newer astral letter after the needs-owner prefix",
+    args,
+    plan: head + row("cut", history, "no", "needs owner\u{33479}"),
+    expected: note,
+    reason: "a plan that names this ref needs Python",
+  },
+  {
+    name: "a newer astral letter before a forge reference",
+    args: numbered,
+    plan: head + row("\u{33479}#7"),
+    expected: hold,
+    reason: "a plan that names this ref needs Python",
+  },
+  {
     name: "a legacy ID with history",
     args,
     plan: record.replace("| ID |", "| Item |"),
