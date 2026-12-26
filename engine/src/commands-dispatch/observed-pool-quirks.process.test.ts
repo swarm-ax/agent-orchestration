@@ -65,6 +65,24 @@ ${body}`;
 
 const cases: Case[] = [
   {
+    name: "missing tier advisory keeps the childThreadId worker",
+    args: args(),
+    ledger: poolReceipt("work"),
+    files: { "assets.yaml": poolAssets("work", "    probe:\n      kind: claude\n") },
+    prepare: observed("work", { childThreadId: "thread-1", executedModel: "claude-opus-5-5" }, [
+      { id: "effort", value: "high" },
+    ]),
+  },
+  {
+    name: "missing tier advisory keeps the threadId worker",
+    args: args(),
+    ledger: poolReceipt("work"),
+    files: { "assets.yaml": poolAssets("work", "    probe:\n      kind: claude\n") },
+    prepare: observed("work", { threadId: "thread-1", executedModel: "claude-opus-5-5" }, [
+      { id: "effort", value: "high" },
+    ]),
+  },
+  {
     name: "pool with probe answers natively",
     args: args(),
     ledger: poolReceipt("work"),

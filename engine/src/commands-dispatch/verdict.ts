@@ -78,11 +78,11 @@ function decide(
   // Python prints the cap advisory before it compares the context flags.
   if (mismatch !== undefined)
     return handled(1, [...adviceOf({ shadowed, subject: checked.subject }), action(mismatch)]);
+  const worker = file?.worker;
   const advisory =
     harness === "t3" && settings.missing.length > 0
-      ? observationAdvisory(settings, checked.run)
+      ? observationAdvisory(settings, checked.run, worker)
       : undefined;
-  const worker = file?.worker;
   const plan: ReadyAttempt["plan"] = {
     role: checked.role,
     now,
