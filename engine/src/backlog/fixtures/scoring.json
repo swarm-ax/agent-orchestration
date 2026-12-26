@@ -1,0 +1,50 @@
+{
+  "ranked": [
+    {
+      "issue": 3,
+      "score": 23.375,
+      "levelScore": 11.6875,
+      "canDispatch": false,
+      "effectivePriority": "P1",
+      "reasons": ["3 occurrence(s), decay 2.12", "blocks 1 item(s)/PR(s)", "1 extra full review(s)"]
+    },
+    {
+      "issue": 2,
+      "score": 0.0,
+      "levelScore": 0.0,
+      "canDispatch": true,
+      "effectivePriority": "",
+      "reasons": []
+    },
+    {
+      "issue": 10,
+      "score": 0.0,
+      "levelScore": 0.0,
+      "canDispatch": true,
+      "effectivePriority": "",
+      "reasons": []
+    }
+  ],
+  "configured": {
+    "weights": {
+      "recurrence": 1e100,
+      "blocking": 4e-100,
+      "severity": 0.0,
+      "reach": 1e-100
+    },
+    "halfLifeDays": 2.5,
+    "blockingWindowDays": 7,
+    "signalDedupHours": 24,
+    "threshold": 2,
+    "forgeCacheTtlSeconds": 0,
+    "forgeBatchSize": 7
+  },
+  "invalidWeights": {
+    "recurrence": 3.0,
+    "blocking": 4.0,
+    "severity": 2.0,
+    "reach": 1.0
+  },
+  "invalidPriorityEnabled": false,
+  "extremeScores": [140737488355328.03, 1.0000000000000002]
+}

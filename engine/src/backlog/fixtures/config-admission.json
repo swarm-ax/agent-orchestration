@@ -1,0 +1,590 @@
+[
+  {
+    "name": "zero",
+    "syntax": "yaml",
+    "field": "ttl",
+    "source": "preferences:\n  board:\n    forge_cache_ttl_seconds: 0",
+    "admit": true,
+    "python": 0
+  },
+  {
+    "name": "positive",
+    "syntax": "yaml",
+    "field": "ttl",
+    "source": "preferences:\n  board:\n    forge_cache_ttl_seconds: 7",
+    "admit": true,
+    "python": 7
+  },
+  {
+    "name": "negative",
+    "syntax": "yaml",
+    "field": "ttl",
+    "source": "preferences:\n  board:\n    forge_cache_ttl_seconds: -1",
+    "admit": true,
+    "python": 1800
+  },
+  {
+    "name": "fraction",
+    "syntax": "yaml",
+    "field": "ttl",
+    "source": "preferences:\n  board:\n    forge_cache_ttl_seconds: 7.5",
+    "admit": true,
+    "python": 1800
+  },
+  {
+    "name": "whole decimal",
+    "syntax": "yaml",
+    "field": "ttl",
+    "source": "preferences:\n  board:\n    forge_cache_ttl_seconds: 7.0",
+    "admit": true,
+    "python": 1800
+  },
+  {
+    "name": "string exponent",
+    "syntax": "yaml",
+    "field": "ttl",
+    "source": "preferences:\n  board:\n    forge_cache_ttl_seconds: 7e0",
+    "admit": true,
+    "python": 1800
+  },
+  {
+    "name": "quoted number",
+    "syntax": "yaml",
+    "field": "ttl",
+    "source": "preferences:\n  board:\n    forge_cache_ttl_seconds: \"7\"",
+    "admit": true,
+    "python": 1800
+  },
+  {
+    "name": "max",
+    "syntax": "yaml",
+    "field": "ttl",
+    "source": "preferences:\n  board:\n    forge_cache_ttl_seconds: 2147483647",
+    "admit": true,
+    "python": 2147483647
+  },
+  {
+    "name": "above max",
+    "syntax": "yaml",
+    "field": "ttl",
+    "source": "preferences:\n  board:\n    forge_cache_ttl_seconds: 2147483648",
+    "admit": true,
+    "python": 1800
+  },
+  {
+    "name": "zero",
+    "syntax": "yaml",
+    "field": "batch",
+    "source": "preferences:\n  board:\n    forge_batch_size: 0",
+    "admit": true,
+    "python": 100
+  },
+  {
+    "name": "positive",
+    "syntax": "yaml",
+    "field": "batch",
+    "source": "preferences:\n  board:\n    forge_batch_size: 7",
+    "admit": true,
+    "python": 7
+  },
+  {
+    "name": "negative",
+    "syntax": "yaml",
+    "field": "batch",
+    "source": "preferences:\n  board:\n    forge_batch_size: -1",
+    "admit": true,
+    "python": 100
+  },
+  {
+    "name": "fraction",
+    "syntax": "yaml",
+    "field": "batch",
+    "source": "preferences:\n  board:\n    forge_batch_size: 7.5",
+    "admit": true,
+    "python": 100
+  },
+  {
+    "name": "whole decimal",
+    "syntax": "yaml",
+    "field": "batch",
+    "source": "preferences:\n  board:\n    forge_batch_size: 7.0",
+    "admit": true,
+    "python": 100
+  },
+  {
+    "name": "string exponent",
+    "syntax": "yaml",
+    "field": "batch",
+    "source": "preferences:\n  board:\n    forge_batch_size: 7e0",
+    "admit": true,
+    "python": 100
+  },
+  {
+    "name": "quoted number",
+    "syntax": "yaml",
+    "field": "batch",
+    "source": "preferences:\n  board:\n    forge_batch_size: \"7\"",
+    "admit": true,
+    "python": 100
+  },
+  {
+    "name": "max",
+    "syntax": "yaml",
+    "field": "batch",
+    "source": "preferences:\n  board:\n    forge_batch_size: 2147483647",
+    "admit": true,
+    "python": 2147483647
+  },
+  {
+    "name": "above max",
+    "syntax": "yaml",
+    "field": "batch",
+    "source": "preferences:\n  board:\n    forge_batch_size: 2147483648",
+    "admit": true,
+    "python": 100
+  },
+  {
+    "name": "ordinary",
+    "syntax": "yaml",
+    "field": "signal",
+    "source": "preferences:\n  backlog:\n    auto_signal_threshold: 3",
+    "admit": true,
+    "python": 3
+  },
+  {
+    "name": "uncapped signal threshold",
+    "syntax": "yaml",
+    "field": "signal",
+    "source": "preferences:\n  backlog:\n    auto_signal_threshold: 2147483648",
+    "admit": true,
+    "python": 2147483648
+  },
+  {
+    "name": "runtime Unicode digit",
+    "syntax": "yaml",
+    "field": "signal",
+    "source": "preferences:\n  backlog:\n    auto_signal_threshold: \ud807\udde3",
+    "admit": false,
+    "python": 2
+  },
+  {
+    "name": "quoted Unicode digit",
+    "syntax": "yaml",
+    "field": "signal",
+    "source": "preferences:\n  backlog:\n    auto_signal_threshold: \"\ud807\udde3\"",
+    "admit": true,
+    "python": 2
+  },
+  {
+    "name": "older Unicode digit",
+    "syntax": "yaml",
+    "field": "signal",
+    "source": "preferences:\n  backlog:\n    auto_signal_threshold: \u0663",
+    "admit": false,
+    "python": 3
+  },
+  {
+    "name": "mixed Unicode decimal",
+    "syntax": "yaml",
+    "field": "signal",
+    "source": "preferences:\n  backlog:\n    auto_signal_threshold: 1.\u0663",
+    "admit": false,
+    "python": 2
+  },
+  {
+    "name": "long value",
+    "syntax": "yaml",
+    "field": "signal",
+    "source": "preferences:\n  backlog:\n    auto_signal_threshold: {long}",
+    "admit": false,
+    "python": "decode-error"
+  },
+  {
+    "name": "ordinary",
+    "syntax": "json",
+    "field": "skill",
+    "source": "{\"default_reach\":\"skill\",\"skill_reach\":4}",
+    "admit": true,
+    "python": {
+      "enabled": true,
+      "default_reach": "skill",
+      "skill_reach": 4,
+      "thresholds": {
+        "P0": 20,
+        "P1": 10,
+        "P2": 5
+      }
+    }
+  },
+  {
+    "name": "exponent float",
+    "syntax": "json",
+    "field": "skill",
+    "source": "{\"default_reach\":\"skill\",\"skill_reach\":4e0}",
+    "admit": true,
+    "python": {
+      "enabled": false,
+      "default_reach": "repo",
+      "skill_reach": 2,
+      "thresholds": {
+        "P0": 20,
+        "P1": 10,
+        "P2": 5
+      }
+    }
+  },
+  {
+    "name": "decimal float",
+    "syntax": "json",
+    "field": "skill",
+    "source": "{\"default_reach\":\"skill\",\"skill_reach\":4.0}",
+    "admit": true,
+    "python": {
+      "enabled": false,
+      "default_reach": "repo",
+      "skill_reach": 2,
+      "thresholds": {
+        "P0": 20,
+        "P1": 10,
+        "P2": 5
+      }
+    }
+  },
+  {
+    "name": "smallest accepted",
+    "syntax": "json",
+    "field": "skill",
+    "source": "{\"default_reach\":\"skill\",\"skill_reach\":2}",
+    "admit": true,
+    "python": {
+      "enabled": true,
+      "default_reach": "skill",
+      "skill_reach": 2,
+      "thresholds": {
+        "P0": 20,
+        "P1": 10,
+        "P2": 5
+      }
+    }
+  },
+  {
+    "name": "ranking limit",
+    "syntax": "json",
+    "field": "skill",
+    "source": "{\"default_reach\":\"skill\",\"skill_reach\":1000}",
+    "admit": true,
+    "python": {
+      "enabled": true,
+      "default_reach": "skill",
+      "skill_reach": 1000,
+      "thresholds": {
+        "P0": 20,
+        "P1": 10,
+        "P2": 5
+      }
+    }
+  },
+  {
+    "name": "over ranking limit",
+    "syntax": "json",
+    "field": "skill",
+    "source": "{\"default_reach\":\"skill\",\"skill_reach\":1001}",
+    "admit": true,
+    "python": {
+      "enabled": false,
+      "default_reach": "skill",
+      "skill_reach": 2,
+      "thresholds": {
+        "P0": 20,
+        "P1": 10,
+        "P2": 5
+      }
+    }
+  },
+  {
+    "name": "policy max",
+    "syntax": "json",
+    "field": "skill",
+    "source": "{\"default_reach\":\"skill\",\"skill_reach\":2147483647}",
+    "admit": true,
+    "python": {
+      "enabled": false,
+      "default_reach": "skill",
+      "skill_reach": 2,
+      "thresholds": {
+        "P0": 20,
+        "P1": 10,
+        "P2": 5
+      }
+    }
+  },
+  {
+    "name": "above policy max",
+    "syntax": "json",
+    "field": "skill",
+    "source": "{\"default_reach\":\"skill\",\"skill_reach\":2147483648}",
+    "admit": true,
+    "python": {
+      "enabled": false,
+      "default_reach": "repo",
+      "skill_reach": 2,
+      "thresholds": {
+        "P0": 20,
+        "P1": 10,
+        "P2": 5
+      }
+    }
+  },
+  {
+    "name": "quoted numeric control",
+    "syntax": "json",
+    "field": "skill",
+    "source": "{\"default_reach\":\"skill\",\"skill_reach\":\"4\"}",
+    "admit": true,
+    "python": {
+      "enabled": false,
+      "default_reach": "repo",
+      "skill_reach": 2,
+      "thresholds": {
+        "P0": 20,
+        "P1": 10,
+        "P2": 5
+      }
+    }
+  },
+  {
+    "name": "ordinary bands",
+    "syntax": "json",
+    "field": "bands",
+    "source": "{\"thresholds\":{\"P0\":11,\"P2\":9}}",
+    "admit": true,
+    "python": {
+      "enabled": true,
+      "default_reach": "repo",
+      "skill_reach": 2,
+      "thresholds": {
+        "P0": 11,
+        "P1": 10,
+        "P2": 9
+      }
+    }
+  },
+  {
+    "name": "future threshold key",
+    "syntax": "json",
+    "field": "bands",
+    "source": "{\"thresholds\":{\"P0\":11,\"P4\":1}}",
+    "admit": true,
+    "python": {
+      "enabled": true,
+      "default_reach": "repo",
+      "skill_reach": 2,
+      "thresholds": {
+        "P0": 11,
+        "P1": 10,
+        "P2": 5
+      }
+    }
+  },
+  {
+    "name": "future threshold holds long integer",
+    "syntax": "json",
+    "field": "bands",
+    "source": "{\"thresholds\":{\"P0\":11,\"P4\":{long}}}",
+    "admit": false,
+    "python": {
+      "enabled": false,
+      "default_reach": "repo",
+      "skill_reach": 2,
+      "thresholds": {
+        "P0": 20,
+        "P1": 10,
+        "P2": 5
+      }
+    }
+  },
+  {
+    "name": "local unknown thresholds invalidate",
+    "syntax": "yaml",
+    "field": "bands",
+    "source": "preferences: {priority: {thresholds: {P0: 11, P4: 1}}}",
+    "admit": true,
+    "python": {
+      "enabled": false,
+      "default_reach": "repo",
+      "skill_reach": 2,
+      "thresholds": {
+        "P0": 20,
+        "P1": 10,
+        "P2": 5
+      }
+    }
+  },
+  {
+    "name": "ordinary ignored extension",
+    "syntax": "json",
+    "field": "ignored",
+    "source": "{\"thresholds\":{\"P0\":11},\"extension\":[3,1e2]}",
+    "admit": true,
+    "python": {
+      "enabled": true,
+      "default_reach": "repo",
+      "skill_reach": 2,
+      "thresholds": {
+        "P0": 11,
+        "P1": 10,
+        "P2": 5
+      }
+    }
+  },
+  {
+    "name": "big decimal with finite exponent",
+    "syntax": "json",
+    "field": "ignored",
+    "source": "{\"thresholds\":{\"P0\":11},\"extension\":1e200}",
+    "admit": true,
+    "python": {
+      "enabled": true,
+      "default_reach": "repo",
+      "skill_reach": 2,
+      "thresholds": {
+        "P0": 11,
+        "P1": 10,
+        "P2": 5
+      }
+    }
+  },
+  {
+    "name": "long ignored integer",
+    "syntax": "json",
+    "field": "ignored",
+    "source": "{\"thresholds\":{\"P0\":11},\"extension\":{long}}",
+    "admit": false,
+    "python": {
+      "enabled": false,
+      "default_reach": "repo",
+      "skill_reach": 2,
+      "thresholds": {
+        "P0": 20,
+        "P1": 10,
+        "P2": 5
+      }
+    }
+  },
+  {
+    "name": "unsafe ignored integer",
+    "syntax": "json",
+    "field": "ignored",
+    "source": "{\"thresholds\":{\"P0\":11},\"extension\":9007199254740993}",
+    "admit": false,
+    "python": {
+      "enabled": true,
+      "default_reach": "repo",
+      "skill_reach": 2,
+      "thresholds": {
+        "P0": 11,
+        "P1": 10,
+        "P2": 5
+      }
+    }
+  },
+  {
+    "name": "long quoted extension",
+    "syntax": "json",
+    "field": "ignored",
+    "source": "{\"thresholds\":{\"P0\":11},\"extension\":\"{long}\"}",
+    "admit": true,
+    "python": {
+      "enabled": true,
+      "default_reach": "repo",
+      "skill_reach": 2,
+      "thresholds": {
+        "P0": 11,
+        "P1": 10,
+        "P2": 5
+      }
+    }
+  },
+  {
+    "name": "quoted Unicode digits",
+    "syntax": "json",
+    "field": "ignored",
+    "source": "{\"thresholds\":{\"P0\":11},\"extension\":\"\ud807\udde3\"}",
+    "admit": true,
+    "python": {
+      "enabled": true,
+      "default_reach": "repo",
+      "skill_reach": 2,
+      "thresholds": {
+        "P0": 11,
+        "P1": 10,
+        "P2": 5
+      }
+    }
+  },
+  {
+    "name": "nonfinite exponent",
+    "syntax": "json",
+    "field": "ignored",
+    "source": "{\"thresholds\":{\"P0\":11},\"extension\":1e309}",
+    "admit": false,
+    "python": {
+      "enabled": true,
+      "default_reach": "repo",
+      "skill_reach": 2,
+      "thresholds": {
+        "P0": 11,
+        "P1": 10,
+        "P2": 5
+      }
+    }
+  },
+  {
+    "name": "long ignored integer",
+    "syntax": "yaml",
+    "field": "ignored",
+    "source": "preferences: {backlog: {auto_signal_threshold: 3}}\nextension: {long}",
+    "admit": false,
+    "python": "decode-error"
+  },
+  {
+    "name": "unsafe ignored integer",
+    "syntax": "yaml",
+    "field": "ignored",
+    "source": "preferences: {backlog: {auto_signal_threshold: 3}}\nextension: 9007199254740993",
+    "admit": false,
+    "python": 3
+  },
+  {
+    "name": "long quoted extension",
+    "syntax": "yaml",
+    "field": "ignored",
+    "source": "preferences: {backlog: {auto_signal_threshold: 3}}\nextension: \"{long}\"",
+    "admit": true,
+    "python": 3
+  },
+  {
+    "name": "long comment control",
+    "syntax": "yaml",
+    "field": "ignored",
+    "source": "preferences: {backlog: {auto_signal_threshold: 3}}\nextension: 3 # {long}",
+    "admit": true,
+    "python": 3
+  },
+  {
+    "name": "Unicode comment control",
+    "syntax": "yaml",
+    "field": "ignored",
+    "source": "preferences: {backlog: {auto_signal_threshold: 3}}\nextension: 3 # \ud807\udde3",
+    "admit": true,
+    "python": 3
+  },
+  {
+    "name": "quoted Unicode control",
+    "syntax": "yaml",
+    "field": "ignored",
+    "source": "preferences: {backlog: {auto_signal_threshold: 3}}\nextension: \"\ud807\udde3\"",
+    "admit": true,
+    "python": 3
+  }
+]
