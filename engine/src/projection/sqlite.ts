@@ -47,46 +47,57 @@ function journalModeForVersion(version: number): JournalMode {
   return count(version) >= WAL_MIN_SQLITE_VERSION ? "wal" : "delete";
 }
 
+export function openWithJournalRetry<T>(
+  path: string,
+  busyTimeoutMs: number,
+  configure: (db: DatabaseSync) => T,
+): T {
+  const end = performance.now() + busyTimeoutMs;
+  for (;;) {
+    const db = new DatabaseSync(path);
+    try {
+      return configure(db);
+    } catch (error) {
+      // A failed journal-mode switch can leave locks on the connection.
+      db.close();
+      const code = sqliteCode(error);
+      const remaining = end - performance.now();
+      if ((code !== 5 && code !== 6) || remaining <= 0) throw error;
+      Atomics.wait(JOURNAL_RETRY_SLEEPER, 0, 0, Math.min(1 + Math.random() * 4, remaining));
+      if (performance.now() >= end) throw error;
+    }
+  }
+}
+
 export function openProjectionWithMode(
   path: string,
   options?: OpenProjectionOptions,
 ): ProjectionConnection {
   const openTimeout =
     options?.openBusyTimeout === undefined ? 1000 : count(options.openBusyTimeout);
-  const end = performance.now() + openTimeout;
-  for (;;) {
-    const db = new DatabaseSync(path);
-    try {
-      // Retry with a fresh handle on SQLITE_BUSY so a failed WAL->DELETE switch drops its SHM/DMS read lock.
-      db.exec("PRAGMA busy_timeout=0");
-      const runtimeVersion = sqliteVersionNumber(db);
-      const effectiveVersion =
-        options?.sqliteVersion === undefined
-          ? runtimeVersion
-          : Math.min(count(options.sqliteVersion), runtimeVersion);
-      const targetMode: JournalMode =
-        options?.journalMode === "delete" ? "delete" : journalModeForVersion(effectiveVersion);
-      db.exec("PRAGMA synchronous=OFF");
-      db.exec(targetMode === "wal" ? "PRAGMA journal_mode=WAL" : "PRAGMA journal_mode=DELETE");
-      if (
-        db.prepare("PRAGMA journal_mode").get()?.journal_mode !== targetMode ||
-        db.prepare("PRAGMA synchronous").get()?.synchronous !== 0 ||
-        db.prepare("PRAGMA busy_timeout").get()?.timeout !== 0
-      )
-        throw new Error(
-          targetMode === "wal"
-            ? "Projection requires WAL, synchronous=OFF, and busy_timeout=0"
-            : "Projection requires DELETE, synchronous=OFF, and busy_timeout=0",
-        );
-      return { db, journalMode: targetMode, sqliteVersion: effectiveVersion };
-    } catch (error) {
-      db.close();
-      const code = sqliteCode(error);
-      const remaining = end - performance.now();
-      if ((code !== 5 && code !== 6) || remaining <= 0) throw error;
-      Atomics.wait(JOURNAL_RETRY_SLEEPER, 0, 0, Math.min(1 + Math.random() * 4, remaining));
-    }
-  }
+  return openWithJournalRetry(path, openTimeout, (db) => {
+    db.exec("PRAGMA busy_timeout=0");
+    const runtimeVersion = sqliteVersionNumber(db);
+    const effectiveVersion =
+      options?.sqliteVersion === undefined
+        ? runtimeVersion
+        : Math.min(count(options.sqliteVersion), runtimeVersion);
+    const targetMode: JournalMode =
+      options?.journalMode === "delete" ? "delete" : journalModeForVersion(effectiveVersion);
+    db.exec("PRAGMA synchronous=OFF");
+    db.exec(targetMode === "wal" ? "PRAGMA journal_mode=WAL" : "PRAGMA journal_mode=DELETE");
+    if (
+      db.prepare("PRAGMA journal_mode").get()?.journal_mode !== targetMode ||
+      db.prepare("PRAGMA synchronous").get()?.synchronous !== 0 ||
+      db.prepare("PRAGMA busy_timeout").get()?.timeout !== 0
+    )
+      throw new Error(
+        targetMode === "wal"
+          ? "Projection requires WAL, synchronous=OFF, and busy_timeout=0"
+          : "Projection requires DELETE, synchronous=OFF, and busy_timeout=0",
+      );
+    return { db, journalMode: targetMode, sqliteVersion: effectiveVersion };
+  });
 }
 
 export function openProjection(path: string, options?: OpenProjectionOptions): DatabaseSync {
