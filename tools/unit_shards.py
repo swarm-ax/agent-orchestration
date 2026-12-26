@@ -310,7 +310,8 @@ ENGINE_STANDALONE = {
         "daemon-client-benchmark", "daemon-client-probe", "daemon-fixture", "daemon-perf-bench", "decode-envelope",
         "engine-marker", "engine-source-hash", "expect-rule-cases", "fast-gates", "forge-call-guard",
         "function-limits", "js-allowlist", "ledger-bench", "line-headroom", "max-lines",
-        "merge-group-unit-replay", "native-build", "oracle-pin-guard", "oxlint-config-guard",
+        "merge-group-unit-replay", "native-build", "no-python-bundle-smoke", "no-python-bundle-smoke-cases",
+        "oracle-pin-guard", "oxlint-config-guard",
         "policy-native-probe", "projection-benchmark", "reference-readers", "regex-rule",
         "release", "release-manifest", "run-tests", "scratch-root", "shadow-counts",
         "shared-read-cases", "socket-temp", "write-guard-native-probe",
@@ -339,7 +340,7 @@ ENGINE_STANDALONE = {
         "engine-marker.process", "engine-source-hash", "engine-source-hash-selection.process",
         "forge-call-guard", "guardrails.process", "max-lines",
         "merge-group-unit-replay", "merge-group-unit-workflow.process", "native-build.process",
-        "native-rpc.process", "oracle-pin-guard", "oxlint-config-guard.process", "reference-readers",
+        "native-rpc.process", "no-python-bundle-smoke.process", "oracle-pin-guard", "oxlint-config-guard.process", "reference-readers",
         "release-manifest", "release-manifest.process", "scratch-root", "shadow-counts.process", "socket-temp",
     )},
 }
