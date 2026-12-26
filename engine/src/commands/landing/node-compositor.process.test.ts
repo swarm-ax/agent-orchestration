@@ -157,7 +157,7 @@ void test("differential: local preflight hold (no review) and pass (clean review
     appendRow(tsL, row);
     const pyPass = runPy([...args, "--ledger", pyL], fx.repo, fx.env);
     const tsPass = landCheckCmd([...args, "--ledger", tsL], { cwd: fx.repo, env: fx.env });
-    assert.equal(tsPass.status, "handled");
+    assert.equal(tsPass.status, "handled", JSON.stringify(tsPass));
     assert.equal(tsPass.exitCode, 0);
     assert.equal(tsPass.exitCode, pyPass.exitCode);
     assert.equal(tsPass.stdout, pyPass.stdout);
@@ -520,7 +520,7 @@ void test("derived lineage.db respects disable switches, prunes expired blobs an
       });
     };
     for (const env of [{ AO_LINEAGE: "off" }, { AO_ENGINE: "python" }]) {
-      assert.match(close(env) ?? "", /^note:/u);
+      assert.ok((close(env) ?? "").startsWith("note:"));
       assert.equal(existsSync(path), false);
     }
     assert.equal(close(), undefined);
@@ -532,13 +532,13 @@ void test("derived lineage.db respects disable switches, prunes expired blobs an
       assert.equal(close(), undefined);
       assert.equal(db.prepare("SELECT * FROM certified_blobs").get(), undefined);
       db.exec("BEGIN IMMEDIATE");
-      assert.match(close() ?? "", /^note:/u);
+      assert.ok((close() ?? "").startsWith("note:"));
       db.exec("ROLLBACK");
     } finally {
       db.close();
     }
     writeFileSync(path, "corrupt");
-    assert.match(close() ?? "", /^note:/u);
+    assert.ok((close() ?? "").startsWith("note:"));
     assert.equal(readFileSync(path, "utf8"), "corrupt");
   } finally {
     rmSync(fx.dir, { recursive: true, force: true });

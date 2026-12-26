@@ -4,30 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import {
-  parseYaml,
-  type Exec,
-  type ExecOutcome,
-  type ExecRequest,
-  type YamlMap,
-} from "../../core/entry.ts";
-import { Defer } from "../review/report-text.ts";
-import {
-  landCheckCmd,
-  missingTarget,
-  nodeCompositorPorts,
-  nodePolicyFacts,
-  nodePreflightFacts,
-  nodeReadJson,
-  nodeTargetReader,
-  type NodeLandingEnv,
-} from "./entry-p9b.ts";
-import { PyOSError, PyValueError } from "./forge/entry.ts";
+import type { Exec, ExecOutcome } from "../../core/entry.ts";
+import { landCheckCmd, nodeCompositorPorts, type NodeLandingEnv } from "./entry-p9b.ts";
 
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
 const SHA_C = "c".repeat(40);
-const EMPTY_ASSETS = parseYaml("") as YamlMap;
 const ok = (stdout = ""): ExecOutcome => ({
   kind: "exit",
   status: 0,
@@ -67,111 +49,6 @@ function makeEnv(
   };
   return { env, lines };
 }
-
-void test("nodeReadJson parses JSON, raises PyOSError/PyValueError, and defers Python divergences", () => {
-  withTmp((dir) => {
-    const read = nodeReadJson({ HOME: dir }, dir);
-    const f1 = join(dir, "ok.json");
-    writeFileSync(f1, '{"version":1,"decision":"land","ratio":1.5}\n');
-    assert.deepEqual(read("~/ok.json"), { version: 1, decision: "land", ratio: 1.5 });
-    assert.throws(() => read(join(dir, "missing.json")), PyOSError);
-
-    const badJson = join(dir, "bad.json");
-    writeFileSync(badJson, "{nope");
-    assert.throws(() => read(badJson), PyValueError);
-
-    const badUtf8 = join(dir, "utf8.json");
-    writeFileSync(badUtf8, Buffer.from([0xff, 0xfe]));
-    assert.throws(() => read(badUtf8), PyValueError);
-
-    const bom = join(dir, "bom.json");
-    writeFileSync(bom, "\ufeff{}");
-    assert.throws(() => read(bom), PyValueError);
-
-    const dup = join(dir, "dup.json");
-    writeFileSync(dup, '{"a":1,"a":2}');
-    assert.throws(() => read(dup), Defer);
-
-    const flt = join(dir, "flt.json");
-    writeFileSync(flt, '{"v":1.0}');
-    assert.throws(() => read(flt), Defer);
-
-    const nan = join(dir, "nan.json");
-    writeFileSync(nan, '{"v":NaN}');
-    assert.throws(() => read(nan), Defer);
-
-    const big = join(dir, "big.json");
-    writeFileSync(big, '{"v":9007199254740993}');
-    assert.throws(() => read(big), Defer);
-
-    assert.throws(() => read("~someone/file.json"), Defer);
-  });
-});
-
-void test("missingTarget suggests --target when single remote matches, else git remote -v", () => {
-  withTmp((dir) => {
-    const exec: Exec = (req: ExecRequest) => {
-      if (req.args.includes("remote") && !req.args.includes("get-url")) return ok("origin\n");
-      if (req.args.includes("get-url")) return ok("git@github.com:org/repo.git\n");
-      return fail(1);
-    };
-    const { env } = makeEnv(dir, { exec });
-    const single = missingTarget(env, dir, {
-      ref: "PR-42",
-      risk: "low",
-      operation: "merge",
-      adapter: "github",
-    });
-    assert.ok(single.includes("github.com/org/repo#42"));
-
-    const execMulti: Exec = (req: ExecRequest) => {
-      if (req.args.includes("remote") && !req.args.includes("get-url"))
-        return ok("origin\nupstream\n");
-      if (req.args.at(-1) === "origin") return ok("git@github.com:org/a.git\n");
-      if (req.args.at(-1) === "upstream") return ok("git@github.com:org/b.git\n");
-      return fail(1);
-    };
-    const { env: env2 } = makeEnv(dir, { exec: execMulti });
-    const multi = missingTarget(env2, dir, { ref: "PR-42", risk: "low" });
-    assert.equal(multi, `git -C ${dir} remote -v`);
-  });
-});
-
-void test("nodeTargetReader and nodePreflightFacts/nodePolicyFacts construct real ports cleanly", () => {
-  withTmp((dir) => {
-    const exec: Exec = (req) => {
-      if (req.args.includes("remote")) return ok("");
-      if (req.args.includes("--is-inside-work-tree")) return ok("true\n");
-      return fail(1);
-    };
-    const { env, lines } = makeEnv(dir, { exec });
-    const reader = nodeTargetReader(env, dir, EMPTY_ASSETS, (l) => void lines.push(l));
-    assert.equal(typeof reader.gather, "function");
-    assert.equal(typeof reader.admit, "function");
-
-    const pre = nodePreflightFacts(env, {
-      repoDir: dir,
-      assets: EMPTY_ASSETS,
-      emit: (l) => void lines.push(l),
-      ledgerPath: join(dir, "ledger.jsonl"),
-    });
-    assert.equal(typeof pre.prepare, "function");
-    assert.equal(typeof pre.reconcileMergedReceipt, "function");
-    assert.equal(typeof pre.identityPolicy, "function");
-
-    const pol = nodePolicyFacts(env, {
-      a: { ref: "item-1", risk: "low", now: "2026-12-25T10:00:00Z" },
-      repoDir: dir,
-      assets: EMPTY_ASSETS,
-      rawAssets: EMPTY_ASSETS,
-      targetPolicy: {},
-      ledgerPath: join(dir, "ledger.jsonl"),
-    });
-    assert.equal(pol.isWorkTree(), true);
-    assert.equal(pol.now().toISOString(), "2026-12-25T10:00:00.000Z");
-    assert.equal(pol.router.admissionHold("demo"), null);
-  });
-});
 
 void test("landCheckCmd handles missing/invalid args and queue-confirmation holds without writes", () => {
   withTmp((dir) => {

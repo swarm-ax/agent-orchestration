@@ -1,16 +1,16 @@
 // What `_finish_landing` (F14) takes: the preflight `_prepare_landing` returns, the inputs the
 // landing decision fingerprints, and the collaborators other #617 slices port. The identity
 // observers are no-ops: Python retires that layer.
-import type { LandArgs } from "../command.ts";
-import type { ForgeItem } from "../forge-item.ts";
-import type { Json, JsonObject } from "../ports.ts";
-import type { LandingStop } from "../stop.ts";
+import type { LandArgs, ForgeItem, Json, JsonObject, LandingStop } from "../entry.ts";
 import type { Admission } from "./admission-ports.ts";
 import type { LocalGitPorts } from "./local-git.ts";
 import type { OneCallPorts } from "./once-ports.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import type { QueueOptions, QueuePorts } from "./queue-ports.ts";
+import type { ClosingPorts } from "./receipt-closing.ts";
 import type { AdvicePlan } from "./worktree-advice.ts";
+
+export type { PyJson, PyObject };
 
 /** `LandingPreflight(item, current, coordinates, saved)`. */
 export interface LandingPreflight {
@@ -39,6 +39,7 @@ export interface FinishInput {
 
 /** The finish's collaborators. */
 export interface FinishPorts {
+  readonly closing?: ClosingPorts;
   readonly queue: QueuePorts;
   readonly git: LocalGitPorts;
   /** One-call landing's execution (`executeOneCall`). */

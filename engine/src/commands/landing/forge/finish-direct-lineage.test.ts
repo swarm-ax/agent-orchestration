@@ -77,7 +77,7 @@ void test("recorder exceptions preserve the merge and print one safe note", () =
   const { got, lines } = run("merge", false, "record");
   assert.deepEqual(got, passed(`merged; advice for ${H}`));
   assert.equal(lines.length, 1);
-  assert.match(lines[0] ?? "", /^note:/u);
+  assert.ok((lines[0] ?? "").startsWith("note:"));
   assert.ok(!lines.join("").includes("private details"));
 });
 void test("neither queue path closes a PR on enqueue", () => {

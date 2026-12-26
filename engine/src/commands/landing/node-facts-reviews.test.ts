@@ -524,6 +524,9 @@ void test("tipFields retains typed landing policy and defers malformed fields", 
       'Review-options: {"max_rounds":0}',
       "Skill-version: >=999999.0.0",
       "Publish-mode: invalid",
+      'Ledger: {"usage_enabled":"true"}',
+      'Worktrees: {"retire":"invalid"}',
+      "High risk: ../unsafe/**",
     ])
       assert.throws(() => read("- " + line), Defer);
   });
