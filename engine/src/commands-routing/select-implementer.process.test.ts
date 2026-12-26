@@ -246,3 +246,28 @@ await compare(
     },
   ],
 );
+
+const localOffer = ["--available", "pool:local-model", ...ui.slice(2), "missing"];
+const catalog = (score: string, strengths: string) =>
+  "models:\n  - id: local-model\n    name: Local Model\n    family: local\n    cost: normal\n    rating: estimated\n" +
+  `    scores: {low: ${score}}\n    strengths: ${strengths}\n`;
+
+await compare(
+  [],
+  [
+    {
+      name: "scalar strengths on a local UI candidate",
+      args: localOffer,
+      assets: assets(pool("pool")),
+      home: { "catalog.local.yaml": catalog("51.5", "ui-ux-review") },
+      reason: "model strengths need Python",
+    },
+    {
+      name: "scientific notation in a preference note",
+      args: localOffer,
+      assets: assets(pool("pool")) + "preferences:\n  tier_floors: {T2: 0}\n",
+      home: { "catalog.local.yaml": catalog("0.00001", "[coding]") },
+      reason: "score spelling needs Python",
+    },
+  ],
+);

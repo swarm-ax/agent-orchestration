@@ -49,7 +49,12 @@ function ranked(
   if (family)
     for (const row of scan.rows) {
       const strengths = row.model.get("strengths");
-      const tags = Array.isArray(strengths) ? strengths : [];
+      if (
+        strengths !== undefined &&
+        (!Array.isArray(strengths) || strengths.some((tag) => typeof tag !== "string"))
+      )
+        deferNow("model strengths need Python");
+      const tags = strengths ?? [];
       row.key[0] = Number(!tags.includes("ui-ux-review"));
       row.key[1] = Number(
         models.norm(row.id) !== models.norm(family) &&
@@ -75,7 +80,8 @@ function ranked(
 
 function preferenceNote(row: Row): string {
   const score = row.rated.find(([effort]) => effort === row.effort)?.[1];
-  if (score === undefined || Number.isInteger(score)) deferNow("score spelling needs Python");
+  if (score === undefined || Number.isInteger(score) || Math.abs(score) < 1e-4)
+    deferNow("score spelling needs Python");
   const policy = POLICIES[row.key[4] ?? -1];
   return (
     "[note] preferred option unavailable in this harness; using best available model " +
