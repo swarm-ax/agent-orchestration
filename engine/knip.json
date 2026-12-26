@@ -19,6 +19,7 @@
     "src/commands/assets/transaction.ts!",
     "tooling/guard/pre-tool-use.mjs!",
     "tooling/ci-edit-reuse.ts",
+    "tooling/no-python-bundle-smoke.ts",
     "tooling/projection-parity.ts",
     "tooling/**/*-probe.ts",
     "src/commands/shared/namespace.ts!",
