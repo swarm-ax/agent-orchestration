@@ -9,6 +9,9 @@
 // or in a TMPDIR. A relative path is walked from the cwd as walked, as Python's `realpath` walks it:
 // past 40 links, each link once, past a loop. A name not in UTF-8 is never read. Bytes stay bytes:
 // a link's target, a name on a walked path and what a run prints are compared or walked as they are.
+// A path is walked as each side's box sees it, in the copy a folder is bound from. A walk that fails
+// other than for no link there, or an entry unread, leaves every verdict unknown, a deferred one
+// too; a name over 255 bytes or a path of 4096 is no link, and no failure.
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -20,6 +23,7 @@ import {
   truncateSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import process from "node:process";
@@ -60,6 +64,10 @@ const [WIDE, DEEP, AGAIN, BYTE, SKILL, LOOP] = [
   "bd209e3e-2b11-4101-896d-9f45e06447b7",
   "230567f9-b6f6-4f11-aae0-4483b6a8d324",
 ];
+const [LINKED, FAILED] = [
+  "ddb826e6-1216-4cfe-a641-97d3585e8099",
+  "5127c577-b3d0-4a4b-bb4e-1c73d2fb5978",
+];
 const [FAR, BIGID, BADID, ODD] = [
   "257fcb81-2a5d-4961-965e-d7df2bceace3",
   "8bbe9d60-f3bb-426f-ac80-f36f1f0edc61",
@@ -82,8 +90,10 @@ const BIG = 600 * 2 ** 20;
 // for `shrink`, the file named `bad` and 0xFF for `drop bad`. For `both` it writes a file named
 // U+FFFD and one named 0xFF that holds `ODD`, which `odd` shows. It makes a config link to the byte
 // 0xFF for `lnk` and a config file named 126 times é and 0xFF for `long`, and prints the byte 0xFF
-// for `raw` and é for `uni`. It shows a new id for any other command but `noop`, `same`, `stash`,
-// `tover`, `thuge`, `tlock`, `tname` and `trm`.
+// for `raw` and é for `uni`. It makes a config link `link` to the folder after `=` for `mkl` and
+// `mkp`, and shows the id after `target_` where the path after `=` leads, or else a new one, for
+// `ate`. It shows a new id for any other command but `noop`, `same`, `stash`, `tover`, `thuge`,
+// `tlock`, `tname`, `trm` and `mke`.
 const PYTHON = `import os, sys, time, uuid
 if os.environ.get("_AO_HANDED_OFF") != "1":
     sys.exit("not handed off")
@@ -144,6 +154,12 @@ elif command == "lnk":
 elif command == "long":
     open(home.encode() + "é".encode() * 126 + b"\\xff", "w")
     print(command)
+elif command in ("mkl", "mkp"):
+    os.symlink(rest[0].split("=", 1)[1], home + "link")
+    print(command)
+elif command == "ate":
+    real = os.path.realpath(rest[0].split("=", 1)[1])
+    print(real.rsplit("_", 1)[1] if os.path.basename(real).startswith("target_") else fresh)
 elif command == "raw":
     sys.stdout.buffer.write(b"\\xff\\n")
 elif command == "uni":
@@ -153,7 +169,7 @@ elif command in ("punstash", "tail"):
 elif command in ("big", "half", "flip"):
     with open(home + "big.bin", "wb") as out:
         out.truncate(0 if command == "half" else ${BIG})
-elif command in ("same", "stash", "tover", "thuge", "pagain", "tlock", "tname", "trm"):
+elif command in ("same", "stash", "tover", "thuge", "pagain", "tlock", "tname", "trm", "mke"):
     print(command)
 elif command != "noop":
     print(fresh)
@@ -165,7 +181,8 @@ elif command != "noop":
 // removed for `trm`, and 3 GiB for `thuge`, a file it cannot read for `tlock` and one whose name is
 // not UTF-8 for `tname`. It removes or empties the config file `drop` or `shrink` names, and
 // writes only the file named U+FFFD for `both`. It makes a config link to U+FFFD for `lnk`, and
-// prints U+FFFD for `raw` and é for `uni`.
+// prints U+FFFD for `raw` and é for `uni`. It makes a config link `link` as Python does for `mkl`,
+// and for `mke`, where Python makes none; for `mkp` it makes none.
 // It leaves a new id (`tid`, `cid`) or one byte over `CAP` (`tbig`, `cbig`) in its TMPDIR or config
 // folder and hands those over, hands `noop` over, and shows a new id for the rest.
 const ENGINE = `import { randomUUID } from "node:crypto";
@@ -196,6 +213,7 @@ if (command === "drop") unlinkSync(file);
 if (command === "shrink") truncateSync(file, 0);
 if (command === "both") writeFileSync(home + "\ufffd", "a");
 if (command === "lnk") symlinkSync("\ufffd", home + "lnk");
+if (command === "mkl" || command === "mke") symlinkSync(arg.slice(arg.indexOf("=") + 1), home + "link");
 const shown = {
   kept: () => readFileSync(home + "kept", "utf8").replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-") + "\\n",
   unstash: () => readFileSync(stashed, "utf8") + "\\n",
@@ -212,6 +230,9 @@ const shown = {
   trm: () => "trm\\n",
   both: () => "both\\n",
   lnk: () => "lnk\\n",
+  mkl: () => "mkl\\n",
+  mkp: () => "mkp\\n",
+  mke: () => "mke\\n",
   long: () => "long\\n",
   raw: () => "\ufffd\\n",
   uni: () => "é\\n",
@@ -340,7 +361,7 @@ void test("an id on a link's way, in a dangling link or in a given real folder's
       `hop --to=${join(top, "loop")}`,
     ];
     // Python shows the id a link on the way names, or the given state folder's, the engine a new one;
-    // a link to itself is read 40 times, never more.
+    // a link to itself is read once.
     for (const chain of [false, true])
       assert.deepEqual(verdicts(given, work, lines, chain), [
         "hop diverged",
@@ -685,4 +706,90 @@ void test("a file of exactly the cap is read, and an id at its end found", () =>
       "same answered equal",
       "tail diverged",
     ]);
+  }));
+
+void test("an entry unread leaves a deferred call unknown, though the engine's copy looks the same", () =>
+  inFakeHome((options, _top, work) => {
+    // A config name not in UTF-8 leaves the config folder unread; the engine then writes in it and
+    // hands the call over.
+    writeFileSync(Buffer.from(join(options.real.config, "bad\xff"), "latin1"), "");
+    for (const chain of [false, true])
+      assert.deepEqual(verdicts(options, work, ["noop", "cid"], chain), [
+        "noop diverged",
+        "cid diverged",
+      ]);
+  }));
+
+void test("a path is walked in the copy the box binds, as the calls before left it", () =>
+  inFakeHome((options, top, work) => {
+    // The first call links the config folder to a folder outside it, as both sides do; the last
+    // names the id there through that link, which the real config folder never holds.
+    mkdirSync(join(top, "ext"));
+    symlinkSync(`target_${LINKED}`, join(top, "ext", "x"));
+    const lines = [`mkl --to=${join(top, "ext")}`, "noop", `at --to=${options.real.config}/link/x`];
+    for (const chain of [false, true])
+      assert.deepEqual(verdicts(options, work, lines, chain), [
+        "mkl answered equal",
+        turn(chain),
+        "at diverged",
+      ]);
+  }));
+
+void test("a walk whose read fails other than for no link there leaves the call unknown", () =>
+  inFakeHome((options, top, work) => {
+    // `start` leads to `middle`, which leads to the id; each read of `middle` the replay makes fails,
+    // as a lookup may on a busy host, while the boxed run reads it.
+    symlinkSync("middle", join(top, "start"));
+    symlinkSync(`target_${FAILED}`, join(top, "middle"));
+    const fs = process.getBuiltinModule("node:fs");
+    const read = fs.readlinkSync;
+    fs.readlinkSync = ((path: Parameters<typeof read>[0], how?: Parameters<typeof read>[1]) => {
+      if (!String(path).endsWith("/middle")) return read(path, how);
+      throw Object.assign(new Error("ELOOP"), { code: "ELOOP" });
+    }) as typeof read;
+    syncBuiltinESMExports();
+    try {
+      for (const chain of [false, true])
+        assert.deepEqual(verdicts(options, work, [`at --to=${join(top, "start")}`], chain), [
+          "at diverged",
+        ]);
+    } finally {
+      fs.readlinkSync = read;
+      syncBuiltinESMExports();
+    }
+  }));
+
+void test("a path is walked in each side's copy, as the calls before left it there", () =>
+  inFakeHome((options, top, work) => {
+    // Only Python's run links the config folder for `mkp`, only the engine's for `mke`; on a chain
+    // each copy keeps its own link, and Python runs every other call on the engine's copy.
+    mkdirSync(join(top, "ext"));
+    symlinkSync(`target_${LINKED}`, join(top, "ext", "x"));
+    const [to, ate] = [`--to=${join(top, "ext")}`, `ate --to=${options.real.config}/link/x`];
+    for (const chain of [false, true]) {
+      assert.deepEqual(verdicts(options, work, [`mkp ${to}`, "noop", ate], chain), [
+        "mkp diverged",
+        turn(chain),
+        "ate diverged",
+      ]);
+      // Without a chain the engine's copy is made Python's again, with no link, and both show a new id.
+      assert.deepEqual(verdicts(options, work, [`mke ${to}`, ate], chain), [
+        "mke diverged",
+        chain ? "ate diverged" : "ate answered equal",
+      ]);
+    }
+  }));
+
+void test("a name over 255 bytes or a path of 4096 is no link, as the kernel takes it", () =>
+  inFakeHome((options, top, work) => {
+    const deep = `${top}/${"a/".repeat((4000 - top.length) >> 1)}`;
+    const lines = [
+      `same --note=${"a".repeat(256)}`,
+      `same --to=${deep}${"b".repeat(4096 - deep.length)}`,
+    ];
+    for (const chain of [false, true])
+      assert.deepEqual(verdicts(options, work, lines, chain), [
+        "same answered equal",
+        chain ? "same equal on Python's turn" : "same answered equal",
+      ]);
   }));
