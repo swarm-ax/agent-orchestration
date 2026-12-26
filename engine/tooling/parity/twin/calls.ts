@@ -9,7 +9,7 @@ export type Reason = "variable" | "pattern" | "unparsed";
 export type Words = { readonly words: string[]; readonly skip?: Reason };
 
 /** One distinct call (words and folder) and how many times it was made. */
-export interface Found {
+interface Found {
   readonly argv: readonly string[];
   readonly cwd: string;
   readonly count: number;

@@ -1,8 +1,8 @@
 const SUFFIX = /(?:orch\.py|orch-launcher\.sh|\/orch)(?=$|[\s"'\x60;|&<>()])/gu;
 const ASSIGNMENT = /^([a-zA-Z_]\w*)=/u;
 const ASSIGNMENT_TEXT =
-  /(?<=[\s"'\x60;|&<>()]|^)[a-zA-Z_]\w*=(?:"[^"]*"|'[^']*'|[^\s"'\x60;|&<>()])+/gu;
-const VARIABLE = /\$(?:\{[a-zA-Z_]\w*\}|[a-zA-Z_]\w*)/gu;
+  /(?<=[\s"'\x60;|&<>()]|^)[a-zA-Z_]\w*=(?:\$\((?:[^()]|\([^()]*\))*\)|\x60[^\x60]*\x60|"[^"]*"|'[^']*'|[^\s"'\x60;|&<>()])+/gu;
+const VARIABLE = /\$(?:\{[#!]?[a-zA-Z_]\w*(?:\})?|[a-zA-Z_]\w*)/gu;
 const TOKEN =
   /(?<comment>#[^\n]*)|(?<operator>[;|&<>()\n])|(?<word>(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|[^\s"'\x60;|&<>()\\])+)|[^ \t\r]/gu;
 const HEREDOC =
@@ -27,7 +27,7 @@ export function sites(command: string): Site[] {
     end: index + suffix.length,
   }));
   for (const { index, 0: variable } of command.matchAll(VARIABLE)) {
-    if (aliases.has(variable.startsWith("${") ? variable.slice(2, -1) : variable.slice(1)))
+    if (aliases.has(variable.replaceAll(/[${}#!]/gu, "")))
       found.push({ at: index, end: index + variable.length, alias: true });
   }
   return found.sort((a, b) => a.at - b.at);
@@ -77,10 +77,15 @@ function heredocRows(command: string): { text: string; bodies: Set<number> } {
   return { text: parts.join(""), bodies };
 }
 
+const TEXT_HEAD = /^(?:echo|printf|git[ \t]+commit|gh[ \t]+(?:pr|issue))(?:\s|$)/u;
+const TO_SHELL = /\|\s*(?:ba|da|k|z)?sh\b/u;
 const INSPECT = /^(?:grep|rg|cat|ls|sed|head|tail)(?:\s|$)/u;
 const SEPARATORS = new Set([";", "|", "&", "\n"]);
-const UNCERTAIN_CWD = new Set(["cd", "(", ")", "`"]);
+const UNCERTAIN_CWD = new Set(["cd", "pushd", "popd", "(", ")", "`"]);
 const DIRECT = /^["']?(?:[^\s"'\x60;|&<>()$\\*?[]*\/)?scripts\/orch(?:\.py)?["']?$/u;
+
+/** A double-quoted string still runs its substitutions. */
+const runs = (quoted: string): boolean => quoted.startsWith('"') && /\$\(|\x60/u.test(quoted);
 
 function classify(
   token: Token,
@@ -88,6 +93,7 @@ function classify(
   prefix: string,
   piped: boolean,
   cwdUnknown: boolean,
+  toShell: boolean,
 ): Context {
   if (token.groups?.["comment"] !== undefined) return { excluded: "comment" };
   if (ASSIGNMENT.test(token[0])) return { excluded: "assignment" };
@@ -95,9 +101,10 @@ function classify(
   if (INSPECT.test(before)) return { excluded: "inspection" };
   const executable = before === "" || /^python3[ \t]+$/u.test(before);
   const template = token[0];
-  if (!executable || /\s/u.test(template)) {
+  if (TEXT_HEAD.test(before) && !toShell) {
     for (const quote of template.matchAll(/'[^']*'|"(?:\\[\s\S]|[^"\\])*"/gu))
-      if (quote.index < at && at < quote.index + quote[0].length) return { excluded: "quoted" };
+      if (quote.index < at && at < quote.index + quote[0].length && !runs(quote[0]))
+        return { excluded: "quoted" };
   }
   if (!executable || cwdUnknown || !DIRECT.test(token[0]))
     return { candidate: false, variable: /[$\x60]/u.test(token[0]) };
@@ -137,7 +144,14 @@ export function contexts(command: string, mentions: readonly Site[]): Context[] 
     else if (token === undefined || token.index > site.at) found.push({ candidate: false });
     else
       found.push(
-        classify(token, site.at - token.index, text.slice(start, token.index), piped, cwdUnknown),
+        classify(
+          token,
+          site.at - token.index,
+          text.slice(start, token.index),
+          piped,
+          cwdUnknown,
+          TO_SHELL.test(text),
+        ),
       );
   }
   return found;

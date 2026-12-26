@@ -33,6 +33,14 @@ const cases = [
   ['scripts/orch check "a<b"', ["replay"]],
   ["scripts/orch --self-check", ["probe"]],
   ["python3 scripts/orch.py", ["unparsed"]],
+  ["O=$(realpath scripts/orch.py); python3 $O select", ["unparsed", "variable"]],
+  ["O=`realpath scripts/orch.py`; python3 $O select", ["unparsed", "variable"]],
+  ["O=scripts/orch.py; python3 ${O:-fallback} select", ["assignment", "variable"]],
+  ["bash -c 'scripts/orch.py check'", ["unparsed"]],
+  ['sh -c "python3 scripts/orch.py select"', ["unparsed"]],
+  ['echo "$(scripts/orch.py check)"', ["variable"]],
+  ["echo 'scripts/orch.py check' | sh", ["unparsed"]],
+  ["pushd /tmp && scripts/orch check", ["unparsed"]],
 ] as const;
 
 for (const [command, buckets] of cases)
