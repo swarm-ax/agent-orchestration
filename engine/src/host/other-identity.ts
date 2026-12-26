@@ -1,4 +1,4 @@
-import { distinctPick, sameIdentity } from "./pick-labels.ts";
+import { distinctIssuePick, sameIdentity } from "./pick-labels.ts";
 export { sameIdentity };
 import { isAscii, isPrintable } from "../commands-dispatch/pycompat.ts";
 import { portedRef, refIdentity } from "../commands/ledger/attempt.ts";
@@ -386,7 +386,12 @@ const PICK_HISTORY = new Set<unknown>([
 ]);
 
 function plainHistory(row: PlainObject, repo: string): boolean {
-  return row.repo === repo && !hasParentLink(row) && !CONTROLS.some((field) => Boolean(row[field]));
+  return (
+    row.repo === repo &&
+    !hasParentLink(row) &&
+    row.ref_shadow === undefined &&
+    !CONTROLS.some((field) => Boolean(row[field]))
+  );
 }
 
 /** Only review rounds and cap decisions enter selection's cap history. A prior pick or
@@ -397,11 +402,11 @@ export function selectHistoryRow(
 ): "round" | "skip" | "uncertain" | undefined {
   if (!plainHistory(row, subject.repo)) return;
   const label = row.ref;
-  if (ambiguousPath(subject.identity.repo_path)) return;
-  if (subject.trackedImplementer && distinctPick(row, subject)) return "uncertain";
-  if (row.ref_shadow !== undefined || !safeShortLabel(label) || subject.ref.length >= 64) return;
+  if (!safeShortLabel(label) || subject.ref.length >= 64) return;
   const round = row.event === "review-round";
   if (!round && !PICK_HISTORY.has(row.event)) return;
+  if (ambiguousPath(subject.identity.repo_path)) return;
+  if (subject.trackedImplementer && distinctIssuePick(row, subject.identity)) return "uncertain";
   const fact = parseGithubForge(row.ref_identity);
   if (fact === undefined) return selectionLabel(row, label, subject, round);
   if (fact.kind !== "pr" || ambiguousPath(fact.repoPath)) return;

@@ -28,6 +28,17 @@ const history = Array.from({ length: 5 }, (_, i) => {
   ];
 }).flat();
 
+const root = "github.com/acme/orchard";
+const identity = {
+  version: 1,
+  kind: "pr",
+  authority: "github.com",
+  repo_path: "acme/orchard",
+  item_id: "7",
+  proof: { fetch: root },
+};
+const receipt = { repo: "orchard", event: "select-receipt" };
+
 export function trackedCases(assets: string): {
   name: string;
   args: string[];
@@ -36,16 +47,6 @@ export function trackedCases(assets: string): {
   rows?: Record<string, unknown>[];
   plan?: string;
 }[] {
-  const root = "github.com/acme/orchard";
-  const identity = {
-    version: 1,
-    kind: "pr",
-    authority: "github.com",
-    repo_path: "acme/orchard",
-    item_id: "7",
-    proof: { fetch: root },
-  };
-  const receipt = { repo: "orchard", event: "select-receipt" };
   const base = { without: "--implementer", args };
   return [
     { ...base, name: "tracked implementer receipt" },
@@ -264,6 +265,16 @@ export function trackedNotes(
 export function trackedDefers(assets: string, paused: string): (Case & { reason: string })[] {
   const base = { without: "--implementer", args };
   return [
+    ...[
+      [root + "/pull/7#7-task", "7-task"],
+      [root + "#7---", "7---"],
+      [root + "#7" + "-".repeat(55), "7" + "-".repeat(55)],
+    ].map(([ref, item_id]) => ({
+      ...base,
+      name: "tracked ambiguous task " + ref,
+      rows: [{ ...receipt, ref, ref_identity: { ...identity, item_id } }],
+      reason: "other rows name the pull request",
+    })),
     {
       ...base,
       name: "tracked reset before avoid at high",
