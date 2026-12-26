@@ -64,6 +64,32 @@ for (const item of table.cases)
 const SHM = "tmpfs /dev/shm tmpfs rw,nosuid,nodev 0 0";
 const RUN = "tmpfs /run/agent-test-tmp tmpfs rw,nosuid,nodev 0 0";
 
+/** Gives this process `env` and no other variable that placement reads. */
+function useEnvironment(t: TestContext, env: NodeJS.ProcessEnv): void {
+  const names = [
+    "CI",
+    "GITHUB_ACTIONS",
+    "RUNNER_ENVIRONMENT",
+    // `os.tmpdir()` also reads TMP and TEMP, and the test runner sets them.
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "AO_TEST_TMPDIR",
+    "AO_SCRATCH_MANAGED_DIR",
+    "AO_SCRATCH_MAX_BYTES",
+    "AO_SCRATCH_RAM_MAX_BYTES",
+  ];
+  const saved = names.map((name) => [name, process.env[name]] as const);
+  t.after(() => {
+    for (const [name, value] of saved) {
+      if (value === undefined) Reflect.deleteProperty(process.env, name);
+      else process.env[name] = value;
+    }
+  });
+  for (const name of names) Reflect.deleteProperty(process.env, name);
+  Object.assign(process.env, env);
+}
+
 /** Gives this process other mounts, free MiB per folder (negative: read-only), variables and files. */
 function runner(
   t: TestContext,
@@ -72,15 +98,7 @@ function runner(
   env: NodeJS.ProcessEnv,
   files: Record<string, string> = {},
 ): string[] {
-  const names = [
-    "CI",
-    "GITHUB_ACTIONS",
-    "RUNNER_ENVIRONMENT",
-    "TMPDIR",
-    "AO_TEST_TMPDIR",
-    "AO_SCRATCH_MAX_BYTES",
-  ];
-  const saved = names.map((name) => [name, process.env[name]] as const);
+  useEnvironment(t, env);
   const { readFileSync, accessSync, statfsSync, lstatSync, realpathSync } = fs;
   const seen: string[] = [];
   t.after(() => {
@@ -92,13 +110,7 @@ function runner(
       realpathSync,
     });
     syncBuiltinESMExports();
-    for (const [name, value] of saved) {
-      if (value === undefined) Reflect.deleteProperty(process.env, name);
-      else process.env[name] = value;
-    }
   });
-  for (const name of names) Reflect.deleteProperty(process.env, name);
-  Object.assign(process.env, env);
   const size = (path: unknown): number => {
     const found = free[String(path)];
     if (found === undefined) throw new Error("ENOENT");
@@ -159,13 +171,11 @@ void test("the host's memory, links and permissions decide too", { skip }, (t) =
 
 void test("missing folders count by the links above them", { skip }, (t) => {
   const outer = fs.realpathSync(fs.mkdtempSync(join(scratchRoot(), "scratch-place-")));
-  const { AO_TEST_TMPDIR } = process.env;
+  useEnvironment(t, {});
   const read = fs.readFileSync;
   t.after(() => {
     fs.readFileSync = read;
     syncBuiltinESMExports();
-    if (AO_TEST_TMPDIR === undefined) Reflect.deleteProperty(process.env, "AO_TEST_TMPDIR");
-    else process.env["AO_TEST_TMPDIR"] = AO_TEST_TMPDIR;
     fs.rmSync(outer, { recursive: true });
   });
   for (const name of ["ram", "disk"]) fs.mkdirSync(join(outer, name));
