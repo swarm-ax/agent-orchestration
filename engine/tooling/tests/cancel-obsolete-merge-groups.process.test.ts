@@ -42,12 +42,24 @@ const CASES = [
     node: { state: "FUTURE_STATE", headCommit: null },
     exit: 1,
   },
+  { name: "null state with a null head", node: { state: null, headCommit: null }, exit: 1 },
+  { name: "omitted state with a null head", node: { headCommit: null }, exit: 1 },
   { name: "unknown node shape", node: null, exit: 1 },
   {
     name: "known state with a malformed head",
     node: { state: "AWAITING_CHECKS", headCommit: { oid: "bad" } },
     exit: 1,
   },
+  ...[
+    { name: "no oid", headCommit: {} },
+    { name: "an empty oid", headCommit: { oid: "" } },
+    { name: "a null oid", headCommit: { oid: null } },
+    { name: "a string head", headCommit: "" },
+  ].map(({ name, headCommit }) => ({
+    name: `known state with ${name}`,
+    node: { state: "AWAITING_CHECKS", headCommit },
+    exit: 1,
+  })),
 ] as const;
 
 for (const row of CASES) {
