@@ -77,6 +77,8 @@ type Case = {
   code?: number;
   dryRun?: boolean;
   replay?: boolean;
+  defer?: RegExp;
+  pythonRows?: number;
 };
 
 const ROW_KEY = pythonRegex("^[0-9a-f]{32}\\Z");
@@ -125,14 +127,25 @@ function compare(t: TestContext, c: Case): void {
     });
     assert.ifError(oracle.error);
     assert.equal(oracle.status, c.code ?? 0, oracle.stderr);
-    assert.match(oracle.stdout, c.result);
+    assert.match(oracle.stdout + oracle.stderr, c.result);
     const result = runFailureCommand(args(ts, message), ts.env);
+    assert.equal(readFileSync(ts.env.assetsPath, "utf8"), ASSETS);
+    assert.equal(readFileSync(py.env.assetsPath, "utf8"), ASSETS);
+    if (c.defer !== undefined) {
+      assert.equal(result.status, "defer", JSON.stringify(result));
+      assert.match(result.reason, c.defer);
+      assert.equal(existsSync(ts.ledger), false);
+      assert.deepEqual(
+        readdirSync(ts.home).filter((name) => name.includes(".lock")),
+        [],
+      );
+      assert.equal(snapshot(py.ledger).length, c.pythonRows ?? 0);
+      return;
+    }
     assert.equal(result.status, "handled", JSON.stringify(result));
     assert.equal(result.exitCode, oracle.status);
     assert.equal(result.stdout, oracle.stdout);
     assert.equal(result.stderr, oracle.stderr);
-    assert.equal(readFileSync(ts.env.assetsPath, "utf8"), ASSETS);
-    assert.equal(readFileSync(py.env.assetsPath, "utf8"), ASSETS);
     assert.deepEqual(snapshot(ts.ledger), snapshot(py.ledger));
   };
   check(c.message ?? REFUSAL);
@@ -141,7 +154,8 @@ function compare(t: TestContext, c: Case): void {
     check("different failure text");
     assert.deepEqual([readFileSync(ts.ledger), readFileSync(py.ledger)], before);
   }
-  assert.equal(snapshot(ts.ledger).length, c.code === 1 || (c.dryRun === true) === true ? 0 : 1);
+  if (c.defer !== undefined) return;
+  assert.equal(snapshot(ts.ledger).length, c.code === 1 || c.dryRun === true ? 0 : 1);
   if (c.code === 1 || c.dryRun === true)
     assert.deepEqual(
       readdirSync(ts.home).filter((name) => name.includes(".lock")),
@@ -220,3 +234,64 @@ const cases: Record<string, Case> = {
 };
 
 for (const [name, c] of Object.entries(cases)) await test(name, (t) => compare(t, c));
+
+const ARGPARSE_ERROR = pythonRegex("argument --select: expected one argument");
+const INVALID_SELECTION = pythonRegex("error: --select must hold the original select arguments");
+const EMPTY_PATH = pythonRegex("_EmptyPathOption:");
+
+const regressionCases: Record<string, Case> = {
+  "F1 outer idempotency flag is not a selection value": {
+    args: ["--select", "--idempotency-key=one --available sample:model"],
+    result: ARGPARSE_ERROR,
+    code: 2,
+    defer: pythonRegex("flag --select needs Python"),
+  },
+  "F1 outer short help is not a selection value": {
+    args: ["--select", "-hx --available sample:model"],
+    result: ARGPARSE_ERROR,
+    code: 2,
+    defer: pythonRegex("flag --select needs Python"),
+  },
+  "F2 ambiguous long option is not an available value": {
+    args: ["--select=--available '--a=x y'"],
+    result: INVALID_SELECTION,
+    code: 1,
+  },
+  "F2 double dash with an attached value is not an available value": {
+    args: ["--select=--available '--=a b'"],
+    result: INVALID_SELECTION,
+    code: 1,
+  },
+  "F2 short help with trailing text defers nested parsing": {
+    args: ["--select=--available '-h bar'"],
+    result: INVALID_SELECTION,
+    code: 1,
+    defer: pythonRegex("--select help needs Python"),
+  },
+  "F3 nested refs with URLs defer before writing": {
+    args: ["--select=" + SELECT + " --ref https://example.invalid/item?tracking=demo"],
+    result: pythonRegex("action: run orch.py select"),
+    defer: pythonRegex("--select --ref URL needs Python"),
+    pythonRows: 1,
+  },
+  "F4 Unicode whitespace in a nested path needs Python": {
+    args: ["--select=" + SELECT + " --paths src '\u00a0'"],
+    result: EMPTY_PATH,
+    code: 1,
+    defer: pythonRegex("non-ASCII|Unicode"),
+  },
+  "F4 Unicode whitespace around coordination needs Python": {
+    args: ["--select=" + SELECT + " --coordination '\u00a01\u00a0'"],
+    result: pythonRegex("action: run orch.py select"),
+    defer: pythonRegex("non-ASCII|Unicode"),
+    pythonRows: 1,
+  },
+  "F5 empty path takes precedence over an earlier unknown flag": {
+    args: ["--select=" + SELECT + " --bad-flag --assets ''"],
+    result: EMPTY_PATH,
+    code: 1,
+    defer: pythonRegex("blank --select path needs Python"),
+  },
+};
+
+for (const [name, c] of Object.entries(regressionCases)) await test(name, (t) => compare(t, c));
