@@ -6,7 +6,7 @@ import { openCatalog } from "../host/catalog.ts";
 import { parseEntryLine, retention } from "../host/ledger.ts";
 import { calibrationSettings, outcomeRow } from "../outcomes/entry.ts";
 import type { Canonical, Row } from "../outcomes/entry.ts";
-import { norm, resolver } from "../reviewer-selection/entry.ts";
+import { catalogModels, norm, resolver } from "../reviewer-selection/entry.ts";
 import { compareStamp } from "./history-compare-evidence.ts";
 import { deferNow, type LedgerEnv } from "./types.ts";
 
@@ -39,6 +39,8 @@ export function calibrationInputs(input: LedgerEnv, source: Source): Inputs {
   )
     deferNow("calibration numeric settings need Python");
   const catalog = openCatalog({ cwd: input.cwd, assetsPath: file, env });
+  if (catalogModels(catalog).some((model) => model.has("prior_epoch")))
+    deferNow("catalog epochs need Python");
   const lookup = resolver(catalog);
   const canonical: Canonical = (raw) => {
     if (raw === null) return null;

@@ -17,7 +17,6 @@ export type Candidate = {
   /** `_precedence_key`; index 5 holds the negated sum of the adjustments. */
   key: readonly number[];
   emergency: boolean;
-  demoted?: number;
   /** Expiring quota to spend; 0 for a metered pool, a non-default tier or an emergency model. */
   surplus: number;
 };
@@ -124,10 +123,8 @@ function banded<T extends Candidate>(
   return [...anchored(ahead, margin), ...bands, ...anchored(behind, margin)];
 }
 
-const prefix = <T extends Candidate>(trial: Trial<T>): readonly number[] => [
-  trial.row.demoted ?? 0,
-  ...trial.row.key.slice(0, PREFIX),
-];
+const prefix = <T extends Candidate>(trial: Trial<T>): readonly number[] =>
+  trial.row.key.slice(0, PREFIX);
 const tail = <T extends Candidate>(trial: Trial<T>): readonly number[] =>
   trial.row.key.slice(PREFIX + 1);
 
@@ -136,11 +133,12 @@ function orderGroup<T extends Candidate>(
   group: readonly Trial<T>[],
   margin: number,
   emergency: number,
+  replay: boolean,
 ): Trial<T>[] {
-  if (group[0]?.row.demoted !== undefined)
-    for (const [index, left] of group.entries())
+  if (replay)
+    for (let index = 0; index < group.length; index++)
       for (const right of group.slice(index + 1)) {
-        const gap = Math.abs(left.total - right.total);
+        const gap = Math.abs((group[index]?.total ?? 0) - right.total);
         if ([margin, emergency].some((edge) => Math.abs(gap - edge) < 1e-8))
           deferNow("calibration replay band boundary needs Python");
       }
@@ -153,7 +151,11 @@ function orderGroup<T extends Candidate>(
  * `_calibrated_rows`. Python moves only the leading group unless calibration is on; its note reads
  * the first row alone, which is the same either way since the rows arrive sorted by their keys.
  */
-function reorder<T extends Candidate>(trials: Trial<T>[], context: Calibration): Trial<T>[] {
+function reorder<T extends Candidate>(
+  trials: Trial<T>[],
+  context: Calibration,
+  replay: boolean,
+): Trial<T>[] {
   const { settings } = context;
   const margin = trials.some((trial) => trial.pacing !== 0)
     ? context.pacingMargin
@@ -168,7 +170,7 @@ function reorder<T extends Candidate>(trials: Trial<T>[], context: Calibration):
     const key = JSON.stringify(prefix(trial));
     groups.set(key, [...(groups.get(key) ?? []), trial]);
   }
-  return [...groups.values()].flatMap((group) => orderGroup(group, margin, emergency));
+  return [...groups.values()].flatMap((group) => orderGroup(group, margin, emergency, replay));
 }
 
 /** Python's `format(value, f".{digits}f")`: an exact half goes to the even digit. */
@@ -238,6 +240,7 @@ export function calibrateRanking<T extends Candidate>(
   rows: readonly T[],
   fit: Fit | undefined,
   context: Calibration,
+  replay = false,
 ): Calibrated<T> {
   const unchanged = { rows, lines: [], applied: false };
   if (rows.length === 0 || fit === undefined) return unchanged;
@@ -246,8 +249,8 @@ export function calibrateRanking<T extends Candidate>(
   const changed =
     trials.some((trial) => trial.calibration !== 0) ||
     new Set(trials.map((trial) => trial.secondary.join())).size > 1;
-  if (changed) trials = reorder(trials, context);
-  const applied = changed && context.settings.mode === "on";
+  if (changed) trials = reorder(trials, context, replay);
+  const applied = changed && (replay || context.settings.mode === "on");
   const ordered = applied ? trials.map((trial) => trial.row) : rows;
   const [actual] = ordered;
   if (actual === undefined) return unchanged;

@@ -62,17 +62,18 @@ function offer(
     !(surplus >= 0 && surplus <= 2.5)
   )
     return undefined;
+  const priority = hard[1] ?? 0;
+  if (Math.abs(priority) > 1_000_000) deferNow("replay precedence needs Python");
   return {
-    rung: raw,
-    key: [...hard.slice(1), -surplus, tail],
-    demoted: hard[0],
-    emergency,
+    pair: `${provider}:${id}`,
     provider,
     id,
-    pair: `${provider}:${id}`,
     pool: provider,
     effort,
+    key: [hard[0] * 3_000_000 + priority, ...hard.slice(2), -surplus, tail],
+    emergency,
     surplus: model.get("cost") === "emergency" ? 0 : surplus,
+    rung: raw,
   };
 }
 
@@ -94,24 +95,22 @@ function receipts(data: Inputs, rows: Row[], now: number) {
     )
       continue;
     const scores = mapping(row.score_breakdown);
-    if (Array.isArray(candidates) && candidates.length > 64) deferNow("large receipt needs Python");
-    const offers =
-      Array.isArray(candidates) && candidates.every((value) => typeof value === "string")
-        ? candidates.map((raw) => offer(raw, scores, data, models))
-        : [];
-    if (
-      offers.length < 2 ||
-      offers[0]?.rung !== row.rung ||
-      offers.some((candidate) => candidate === undefined)
-    )
+    const names: unknown[] = Array.isArray(candidates) ? candidates : [];
+    if (names.length > 64) deferNow("large receipt needs Python");
+    const offers: Offer[] = [];
+    for (const name of names) {
+      const candidate = typeof name === "string" ? offer(name, scores, data, models) : undefined;
+      if (candidate === undefined) break;
+      offers.push(candidate);
+    }
+    if (offers.length < 2 || offers.length !== names.length || offers[0]?.rung !== row.rung)
       skipped++;
-    else append(byStamp, stamp, [{ offers: offers as Offer[], complexity, risk }]);
+    else append(byStamp, stamp, [{ offers, complexity, risk }]);
   }
   return { byStamp, skipped };
 }
 
 function inverted(a: Offer, b: Offer): boolean {
-  if (a.demoted !== b.demoted) return (a.demoted ?? 0) > (b.demoted ?? 0);
   const at = a.key.slice(0, 5).findIndex((value, i) => value !== b.key[i]);
   return at >= 0 && (a.key[at] ?? 0) > (b.key[at] ?? 0);
 }
@@ -192,12 +191,12 @@ export function checkCalibration(
       baseLoss += weight * logLoss(actual, base);
     }
     for (const { offers, complexity, risk } of byStamp.get(stamp) ?? []) {
-      const { rows: ranked } = calibrateRanking(offers, fit, {
-        complexity,
-        risk,
-        pacingMargin: 0.5,
-        settings: { ...data.settings, mode: "on" },
-      });
+      const { rows: ranked } = calibrateRanking(
+        offers,
+        fit,
+        { complexity, risk, pacingMargin: 0.5, settings: data.settings },
+        true,
+      );
       flips += Number(ranked[0]?.rung !== offers[0]?.rung);
       violations += Number(
         ranked.some((row, index) => index > 0 && inverted(ranked[index - 1] as Offer, row)),
