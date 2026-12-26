@@ -8,7 +8,7 @@ const tailPattern = `/(${routePattern})/(?:[./]+)?([^/?#]+)`;
 const tail = pythonRegex(tailPattern, "i");
 const flatPattern = `(?=-(${routePattern})-)`;
 const flat = pythonRegex(flatPattern, "i");
-const routeEnd = pythonRegex(`/(?:${routePattern})/?$`, "i");
+const routeEnd = pythonRegex(`/(?:${routePattern})/?$`);
 const nav = pythonRegex(
   "^(?:/(?:files|commits|changes|diffs|checks|overview)(?:/[a-fA-F0-9]+)?)?/?\\Z",
 );
@@ -57,6 +57,14 @@ function routed(raw: string, path: string, routes: RegExpExecArray[], last: RegE
   };
 }
 
+function pathLeaf(raw: string): string {
+  let end = raw.length;
+  while (end > 0 && (raw[end - 1] === "/" || raw[end - 1] === "\\")) end--;
+  let start = end;
+  while (start > 0 && raw[start - 1] !== "/" && raw[start - 1] !== "\\") start--;
+  return raw.slice(start, end);
+}
+
 type Spelling = { shape: string; route: string | null; parts: string[] };
 export function classifySpelling(raw: string): Spelling {
   const marker = raw.indexOf("#");
@@ -92,7 +100,7 @@ export function classifySpelling(raw: string): Spelling {
   if (pythonRegex("://|[@?]").test(raw) || routeEnd.test(raw))
     return { shape: "candidate", route: null, parts: [] };
   const local = pythonRegex("^(?:[/~\\\\]|\\.\\.?/|[A-Za-z]:[/\\\\])").test(raw)
-    ? string(raw.replace(pythonRegex("[/\\\\]+\\Z"), "").split(pythonRegex("[/\\\\]")).at(-1))
+    ? pathLeaf(raw)
     : raw;
   return { shape: "local", route: null, parts: [local] };
 }
@@ -147,20 +155,21 @@ export function discoverRowKeys(row: Row, raw?: string): Keys {
   return keys;
 }
 
+// Scope cleans the whole spelling, without cleanRef's filesystem basename step.
+function scopeCleanSpelling(value: string): string {
+  const key = value.trim().replaceAll(pythonRegex("[^A-Za-z0-9._#:-]+", "g"), "-");
+  let start = 0;
+  let end = key.length;
+  while (start < end && key[start] === "-") start++;
+  while (end > start && key[end - 1] === "-") end--;
+  return key.slice(start, Math.min(end, start + 64)) || "item";
+}
+
 function prefixMatch(a: Keys, b: Keys) {
   for (const prefix of a.prefixes)
-    for (const spelling of b.spellings) {
-      // Scope cleans the whole spelling, without cleanRef's filesystem basename step.
-      const cleaned = spelling
-        .trim()
-        .replaceAll(pythonRegex("[^A-Za-z0-9._#:-]+", "g"), "-")
-        .replace(pythonRegex("^-+"), "");
-      if (
-        spelling.startsWith(prefix) ||
-        cleaned.replace(pythonRegex("-+\\Z"), "").startsWith(prefix)
-      )
+    for (const spelling of b.spellings)
+      if (spelling.startsWith(prefix) || scopeCleanSpelling(spelling).startsWith(prefix))
         return true;
-    }
   return false;
 }
 
@@ -177,6 +186,10 @@ export function sharesDirectWitness(
     !req.prefixes.isDisjointFrom(cand.prefixes) ||
     prefixMatch(req, cand) ||
     prefixMatch(cand, req) ||
-    (event === "escalate" && ref === raw && safe(raw))
+    (safe(raw) &&
+      ((event === "escalate" && ref === raw) ||
+        (raw.includes("://") &&
+          (raw.includes("?") || raw.includes("#")) &&
+          ref === scopeCleanSpelling(raw))))
   );
 }
