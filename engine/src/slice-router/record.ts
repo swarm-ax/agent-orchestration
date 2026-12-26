@@ -1,6 +1,6 @@
 /**
  * The local record of routed calls under `hybrid` (#618): one JSON line per call, names only. Every
- * string written comes from a fixed list here, so no argument value, path or id can reach the file.
+ * string written comes from the fixed registries, so no argument value, path or id can reach the file.
  * A record error changes nothing: no output, no exit code, no routing. Line schema: README.md.
  */
 import {
@@ -18,6 +18,7 @@ import {
 import { isAbsolute, join } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
+import { STATIC_REASON_JSON } from "./record-reason-catalog.ts";
 import type { Env } from "./router.ts";
 import type { Verdict } from "./shadow.ts";
 import { approved } from "./stages.ts";
@@ -53,7 +54,7 @@ cause change-approved check check-brief check-plan children claim clear-followup
 closed-issue codex-profile compare complete-event complexity consequences context context-model
 context-tokens context-window conversation-language coordination current cursor defer-rows
 deleted-path delta-from deps design-block diff-base digest dirty dispatch doc-review done dry-run due
-effective effort entry estimate event event-file event-id evidence exceptions exclude-provider
+effective effort entry estimate event event-file event-id evidence exceptions exclude-provider executed-model
 exhausted-threshold expect expect-pr expected expected-hours expire fail-on-low failure-class
 failure-stage fallback fields file final-review finding-class findings fingerprint forge-adapter
 forge-repo forge-state fresh from from-report full gates group handback harness head help
@@ -147,10 +148,20 @@ const REASONS: ReadonlySet<string> = new Set([
   "unreadable policy text is Python's",
 ]);
 
+let staticReasons: ReadonlySet<string> | undefined;
+const WRAPPERS = ["capacity cooldowns: ", "follow-ups: ", "reviewer selection: "];
+
 function bucket(reason: string): string {
-  if (REASONS.has(reason)) return reason;
   if (reason.startsWith("handler failed:")) return "handler failed";
-  return reason.endsWith("; Node 26 runtime unavailable") ? "Node 26 unavailable" : "other";
+  if (reason.endsWith("; Node 26 runtime unavailable")) return "Node 26 unavailable";
+  if (reason.startsWith("reviewer selection: cannot read ")) return "catalog-unreadable";
+  if (REASONS.has(reason)) return reason;
+  staticReasons ??= new Set(JSON.parse(STATIC_REASON_JSON) as string[]);
+  if (staticReasons.has(reason)) return reason;
+  const prefix = WRAPPERS.find((part) => reason.startsWith(part));
+  if (prefix === undefined) return "other";
+  const fixed = reason.slice(prefix.length);
+  return staticReasons.has(fixed) ? fixed : "other";
 }
 
 /** The names of the flags before `--`; a word that is not a declared flag is `--?`. */
