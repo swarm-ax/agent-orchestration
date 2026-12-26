@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -320,26 +330,68 @@ await test("history calibration defers before opening files for unsupported opti
   });
 });
 
+type WireCase = { name: string; rows?: Row[]; setup?: (cwd: string, assets: string) => void };
 const unusualRung = "pool-a:módelo@high";
-for (const [name, rows, assets] of [
-  ["effective rung", turn(0).map((row) => ({ ...row, effective: unusualRung })), LOCAL],
-  ["receipt rung", [{ ...receipt(), candidates: [unusualRung, "pool-a:model-b@high"] }], LOCAL],
-  [
-    "escalation rung",
-    [...turn(0), of("escalate", "01T10:30:00", { ref: "item-0", to: unusualRung })],
-    LOCAL,
-  ],
-  ["model text", turn(0, "model-\u088f"), LOCAL],
-  ["effort text", turn(0).map((row) => ({ ...row, effort: "high-\u088f" })), LOCAL],
-  ["exclusion text", [], "preferences:\n  selection:\n    calibration_exclude: ['\u088f']\n"],
-] as const) {
+const huge = "9".repeat(310);
+const wireCases: WireCase[] = [
+  { name: "effective rung", rows: turn(0).map((row) => ({ ...row, effective: unusualRung })) },
+  {
+    name: "receipt rung",
+    rows: [{ ...receipt(), candidates: [unusualRung, "pool-a:model-b@high"] }],
+  },
+  {
+    name: "escalation rung",
+    rows: [...turn(0), of("escalate", "01T10:30:00", { ref: "item-0", to: unusualRung })],
+  },
+  { name: "model text", rows: turn(0, "model-\u088f") },
+  { name: "effort text", rows: turn(0).map((row) => ({ ...row, effort: "high-\u088f" })) },
+  {
+    name: "exclusion text",
+    setup: (_cwd, assets) =>
+      writeFileSync(assets, "preferences:\n  selection:\n    calibration_exclude: ['\u088f']\n"),
+  },
+  ...[String.raw`"\u0000"`, "NaN", "Infinity", "1e400", huge].map((token): WireCase => ({
+    name: `unsupported JSON token ${token.slice(0, 16)}`,
+    setup: (cwd) =>
+      writeFileSync(join(cwd, "ledger.jsonl"), `{"event":"usage","value":${token}}\n`),
+  })),
+  {
+    name: "cyclic catalog symlinks",
+    setup: (cwd) => {
+      rmSync(join(cwd, "catalog.local.yaml"));
+      symlinkSync("catalog.link", join(cwd, "catalog.local.yaml"));
+      symlinkSync("catalog.local.yaml", join(cwd, "catalog.link"));
+    },
+  },
+  { name: "unreadable catalog", setup: (cwd) => chmodSync(join(cwd, "catalog.local.yaml"), 0) },
+  ...["prior_weight", "half_life_days", "scale_per_pct"].map((key): WireCase => ({
+    name: `overflowing calibration ${key}`,
+    rows: [...turn(1, "model-a", "failed"), ...turn(2, "model-b"), receipt(false, "02")],
+    setup: (_cwd, assets) =>
+      writeFileSync(assets, `preferences:\n  selection:\n    calibration_${key}: ${huge}\n`),
+  })),
+];
+
+function wireSnapshot(folder: string): string[] {
+  return readdirSync(folder)
+    .sort()
+    .map((file) => {
+      const path = join(folder, file);
+      const info = lstatSync(path);
+      if (info.isSymbolicLink()) return `${file}:${readlinkSync(path)}`;
+      return `${file}:${info.mode}:${(info.mode & 0o444) === 0 ? "" : readFileSync(path, "base64")}`;
+    });
+}
+
+for (const { name, rows = [], setup } of wireCases) {
   await test(`history calibration defers silently through the wire: ${name}`, async () => {
     const base = mkdtempSync(join(tmpdir(), "calibration-wire-"));
     try {
-      const cwd = write(base, 0, [...rows]);
+      const cwd = write(base, 0, rows);
       const assetsPath = join(cwd, "assets.yaml");
-      writeFileSync(assetsPath, assets === LOCAL ? "" : assets);
+      writeFileSync(assetsPath, "");
       writeFileSync(join(cwd, "catalog.local.yaml"), LOCAL);
+      setup?.(cwd, assetsPath);
       const env = {
         HOME: cwd,
         AGENT_ORCHESTRATION_ASSETS: assetsPath,
@@ -347,7 +399,7 @@ for (const [name, rows, assets] of [
         AO_LEDGER_CACHE: "0",
       };
       const args = Object.freeze(["history", ...check, "--now", NOW]);
-      const before = snapshot(cwd);
+      const before = wireSnapshot(cwd);
       const streams: string[] = [];
       const collect = (value: string | Buffer): void => {
         streams.push(String(value));
@@ -355,7 +407,7 @@ for (const [name, rows, assets] of [
       const code = await runNodePorted(args, { env, cwd, stdout: collect, stderr: collect });
       assert.equal(code, undefined);
       assert.deepEqual(streams, []);
-      assert.deepEqual(snapshot(cwd), before);
+      assert.deepEqual(wireSnapshot(cwd), before);
       assert.deepEqual(args, ["history", ...check, "--now", NOW]);
     } finally {
       rmSync(base, { recursive: true, force: true });
