@@ -57,3 +57,29 @@ void test("GitLab merge request spellings need association, while issues are unr
     else assert.deepEqual(plan().followups, [], ref);
   }
 });
+
+for (const [repo, linkedRepo, label, defer] of [
+  ["github.com/org/demo", "github.com/org/demo", "https://github.com/org/demo/ISSUES/9", true],
+  ["gitlab.com/Org/Demo", "gitlab.com/Org/Demo", "https://gitlab.com/Org/Demo/ISSUES/9", true],
+  ["github.com/org/demo", "github.com/Org/Demo", "github.com/org/demo#9", false],
+  ["github.com/org/demo", "github.com/Org/Demo", "https:-github.com-org-demo-issues-9", false],
+] as const) {
+  void test(`one-call linked followup scope respects forge casing for ${label}`, () => {
+    const assets = parseYaml(
+      `followups:\n  - {kind: preferred-review, ref: "${label}", needs: "!alpha/T2"}\n`,
+    );
+    assert.ok(assets instanceof Map);
+    const plan = () =>
+      planFollowups({
+        a: { ref: `${repo}#7`, risk: "high", operation: "merge" },
+        assets,
+        catalog: () => new Map(),
+        item: null,
+        linked: [`${linkedRepo}#9`],
+        policy: { repo: "demo", aliases: new Map() },
+        now: { ms: 0, offsetMinutes: 0 },
+      });
+    if (defer) assert.throws(plan, { message: "followup-association" });
+    else assert.equal(plan().followups[0]?.[1], label);
+  });
+}
