@@ -11,7 +11,10 @@
 // a link's target, a name on a walked path and what a run prints are compared or walked as they are.
 // A path is walked as each side's box sees it, in the copy a folder is bound from. A walk that fails
 // other than for no link there, or an entry unread, leaves every verdict unknown, a deferred one
-// too; a name over 255 bytes or a path of 4096 is no link, and no failure.
+// too; a name over 255 bytes, or any name below one that is not there, is no link and no failure.
+// A link whose whole path the kernel refuses, though the shorter path a process is given reaches
+// it, a file read short wherever its ids are scanned, an entry Python's second run leaves unread
+// and a run cut at the cap on all it prints leave every verdict unknown too.
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -68,6 +71,10 @@ const [LINKED, FAILED] = [
   "ddb826e6-1216-4cfe-a641-97d3585e8099",
   "5127c577-b3d0-4a4b-bb4e-1c73d2fb5978",
 ];
+const [LONG, SEED] = [
+  "8ff1f447-e6c7-4544-8ecf-9402f41c9c8f",
+  "d52dd62b-cef6-41ea-9a66-264049a9c157",
+];
 const [FAR, BIGID, BADID, ODD] = [
   "257fcb81-2a5d-4961-965e-d7df2bceace3",
   "8bbe9d60-f3bb-426f-ac80-f36f1f0edc61",
@@ -92,8 +99,12 @@ const BIG = 600 * 2 ** 20;
 // 0xFF for `lnk` and a config file named 126 times é and 0xFF for `long`, and prints the byte 0xFF
 // for `raw` and é for `uni`. It makes a config link `link` to the folder after `=` for `mkl` and
 // `mkp`, and shows the id after `target_` where the path after `=` leads, or else a new one, for
-// `ate`. It shows a new id for any other command but `noop`, `same`, `stash`, `tover`, `thuge`,
-// `tlock`, `tname`, `trm` and `mke`.
+// `ate`. For `rnda` it prints its time, at 6 decimals on the third copy and at 5 elsewhere, and
+// there also writes `ODD` in a config file named 0xFF; for `flood` it prints one byte over 256 MiB,
+// on stderr for `flood err`, and split between stdout and stderr for `flood both`.
+// For `keep` it keeps `PSTASH` in the config file `kept-id`.
+// It shows a new id for any other command but `noop`, `same`, `stash`, `tover`, `thuge`, `tlock`,
+// `tname`, `trm` and `mke`.
 const PYTHON = `import os, sys, time, uuid
 if os.environ.get("_AO_HANDED_OFF") != "1":
     sys.exit("not handed off")
@@ -157,6 +168,20 @@ elif command == "long":
 elif command in ("mkl", "mkp"):
     os.symlink(rest[0].split("=", 1)[1], home + "link")
     print(command)
+elif command == "rnda":
+    again = os.environ["TMPDIR"].endswith("again.tmp")
+    if again:
+        open(home.encode() + b"\\xff", "w").write("${ODD}")
+    print("%.*f" % (6 if again else 5, time.time()))
+elif command == "keep":
+    open(home + "kept-id", "w").write("${PSTASH}")
+    print(command)
+elif command == "flood":
+    half = 128 * 2**20
+    for out, size in [(sys.stdout, half + 1), (sys.stderr, half)] if rest == ["both"] else [
+        (sys.stderr if rest == ["err"] else sys.stdout, 2 * half + 1)]:
+        out.buffer.write(b"x" * size)
+        out.flush()
 elif command == "ate":
     real = os.path.realpath(rest[0].split("=", 1)[1])
     print(real.rsplit("_", 1)[1] if os.path.basename(real).startswith("target_") else fresh)
@@ -182,7 +207,8 @@ elif command != "noop":
 // not UTF-8 for `tname`. It removes or empties the config file `drop` or `shrink` names, and
 // writes only the file named U+FFFD for `both`. It makes a config link to U+FFFD for `lnk`, and
 // prints U+FFFD for `raw` and é for `uni`. It makes a config link `link` as Python does for `mkl`,
-// and for `mke`, where Python makes none; for `mkp` it makes none.
+// and for `mke`, where Python makes none; for `mkp` it makes none. It prints its time at 6 decimals
+// for `rnda`. It keeps a new id in the config file `kept-id` for `keep` and shows it for `seen`.
 // It leaves a new id (`tid`, `cid`) or one byte over `CAP` (`tbig`, `cbig`) in its TMPDIR or config
 // folder and hands those over, hands `noop` over, and shows a new id for the rest.
 const ENGINE = `import { randomUUID } from "node:crypto";
@@ -208,6 +234,7 @@ if (command === "tlock") writeFileSync(at, "", { mode: 0 });
 if (command === "trm") unlinkSync(process.env.TMPDIR + "/tover");
 if (command === "tname") writeFileSync(Buffer.from(at + "\xff", "latin1"), "");
 if (command === "defer") writeFileSync(home + "kept", id.replaceAll("-", ""));
+if (command === "keep") writeFileSync(home + "kept-id", id);
 const file = Buffer.from(home + (arg === "bad" ? "bad\xff" : arg), "latin1");
 if (command === "drop") unlinkSync(file);
 if (command === "shrink") truncateSync(file, 0);
@@ -233,6 +260,9 @@ const shown = {
   mkl: () => "mkl\\n",
   mkp: () => "mkp\\n",
   mke: () => "mke\\n",
+  rnda: () => (Date.now() / 1000).toFixed(6) + "\\n",
+  keep: () => "keep\\n",
+  seen: () => readFileSync(home + "kept-id", "utf8") + "\\n",
   long: () => "long\\n",
   raw: () => "\ufffd\\n",
   uni: () => "é\\n",
@@ -780,16 +810,162 @@ void test("a path is walked in each side's copy, as the calls before left it the
     }
   }));
 
-void test("a name over 255 bytes or a path of 4096 is no link, as the kernel takes it", () =>
+void test("a name over 255 bytes, or a long path below a name not there, is no link and no failure", () =>
   inFakeHome((options, top, work) => {
+    // No entry has a name over 255 bytes, so none is below it. Nothing is below `a`, which is not
+    // there, so the names below it, 4096 bytes of path in all, are not read.
     const deep = `${top}/${"a/".repeat((4000 - top.length) >> 1)}`;
     const lines = [
       `same --note=${"a".repeat(256)}`,
+      `same --note=${"a".repeat(256)}/b`,
       `same --to=${deep}${"b".repeat(4096 - deep.length)}`,
     ];
     for (const chain of [false, true])
       assert.deepEqual(verdicts(options, work, lines, chain), [
         "same answered equal",
         chain ? "same equal on Python's turn" : "same answered equal",
+        "same answered equal",
       ]);
+  }));
+
+/** A relative path of `size` bytes of folder names, each 250 bytes but the last. */
+const folders = (size: number): string =>
+  size > 251 ? `${"d".repeat(250)}/${folders(size - 251)}` : "d".repeat(size);
+
+void test("a link the kernel refuses by its whole path, though the shorter path given reaches it, leaves the call unknown", () =>
+  inFakeHome((options, _top, work) => {
+    // Python reads each link by the relative path it is given, under 4096 bytes; the replay can
+    // read it only by its whole path, which the kernel refuses from 4096 bytes on.
+    const dir = join(work, folders(4064 - work.length - 1));
+    mkdirSync(dir, { recursive: true });
+    const names = [4095, 4096, 4097].map((size) => "l".repeat(size - dir.length - 1));
+    const back = process.cwd();
+    process.chdir(dir);
+    for (const name of names) symlinkSync(`target_${LONG}`, name);
+    process.chdir(back);
+    try {
+      for (const name of names)
+        for (const chain of [false, true]) {
+          const line = `hop --to=${join(dir.slice(work.length + 1), name)}`;
+          assert.deepEqual(verdicts(options, work, [line], chain), ["hop diverged"]);
+        }
+    } finally {
+      process.chdir(dir);
+      for (const name of names) rmSync(name);
+      process.chdir(back);
+    }
+  }));
+
+void test("a walk that fails once, though a later walk of the same path reads it, leaves the call unknown", () =>
+  inFakeHome((options, top) => {
+    // The replay's first read of the cwd, in its own walk, fails; the walk of the cwd as a text
+    // then reads it.
+    const cwd = join(top, "middle");
+    mkdirSync(cwd);
+    const fs = process.getBuiltinModule("node:fs");
+    const read = fs.readlinkSync;
+    for (const chain of [false, true]) {
+      let failed = false;
+      fs.readlinkSync = ((path: Parameters<typeof read>[0], how?: Parameters<typeof read>[1]) => {
+        if (failed || !String(path).endsWith("/middle")) return read(path, how);
+        failed = true;
+        throw Object.assign(new Error("ELOOP"), { code: "ELOOP" });
+      }) as typeof read;
+      syncBuiltinESMExports();
+      try {
+        assert.deepEqual(verdicts(options, cwd, ["same"], chain), ["same diverged"]);
+      } finally {
+        fs.readlinkSync = read;
+        syncBuiltinESMExports();
+      }
+    }
+  }));
+
+// Where the scan for ids reads a file whose id a later call shows, against a new one on the other
+// side: the file, the calls, the chains run, and the verdicts.
+const SHORT: [string, string, string[], boolean[], string[]][] = [
+  // Python shows the id `seed` holds from the start and removes it.
+  ["at the start", "/python/config/seed", ["drop seed"], [false, true], ["drop diverged"]],
+  [
+    "after Python wrote it",
+    "/python/config/kept-id",
+    ["keep", "noop", "punstash"],
+    [false, true],
+    [],
+  ],
+  [
+    "after the engine wrote it on a chain",
+    "/engine/config/kept-id",
+    ["keep", "noop", "seen"],
+    [true],
+    [],
+  ],
+  ["in Python's TMPDIR", "/pstash", ["pstash", "noop", "punstash"], [false, true], []],
+  ["in the engine's TMPDIR", "/stashed-id", ["stash", "noop", "unstash"], [false, true], []],
+  [
+    "before the engine hands a call over",
+    "/cid",
+    ["cid", "noop", "kept"],
+    [true],
+    ["cid deferred but wrote"],
+  ],
+  [
+    "in a TMPDIR before the engine hands a call over",
+    "/tid",
+    ["tid", "noop", "kept"],
+    [true],
+    ["tid diverged"],
+  ],
+];
+
+for (const [where, file, lines, chains, first] of SHORT)
+  void test(`a file read short when its ids are scanned ${where} leaves every call unknown`, () =>
+    inFakeHome((options, _top, work) => {
+      // The scan reads 5 bytes of `file`; the snapshots read it whole.
+      writeFileSync(join(options.real.config, "seed"), SEED);
+      const fs = process.getBuiltinModule("node:fs");
+      const [open, read] = [fs.openSync, fs.readSync];
+      let short = -1;
+      fs.openSync = ((path: string, flags: string) => {
+        const fd = open(path, flags);
+        const scan = String(path).endsWith(file) && /\baddIds\b/u.test(new Error().stack ?? "");
+        short = scan ? fd : fd === short ? -1 : short;
+        return fd;
+      }) as typeof open;
+      fs.readSync = ((fd: number, bytes: Buffer, at: number, size: number, from: number) =>
+        read(fd, bytes, at, fd === short ? 5 : size, from)) as typeof read;
+      syncBuiltinESMExports();
+      try {
+        const [head] = lines;
+        const want = [...(first.length > 0 ? first : [`${head} answered equal`])];
+        for (const line of lines.slice(1)) want.push(`${line.split(" ")[0]} diverged`);
+        for (const chain of chains) assert.deepEqual(verdicts(options, work, lines, chain), want);
+      } finally {
+        [fs.openSync, fs.readSync] = [open, read];
+        syncBuiltinESMExports();
+      }
+    }));
+
+void test("an entry Python's second run leaves unread leaves that call and every later one unknown", () =>
+  inFakeHome((options, _top, work) => {
+    // Only the second run, on the third copy, writes the config file named 0xFF, which leaves the
+    // config folder unread there; only a time differs otherwise, which that run would excuse.
+    for (const chain of [false, true])
+      assert.deepEqual(verdicts(options, work, ["rnda", "noop"], chain), [
+        "rnda diverged",
+        "noop diverged",
+      ]);
+  }));
+
+void test("a run cut at the cap on all it prints leaves every later call unknown", () =>
+  inFakeHome((options, _top, work) => {
+    // Python prints one byte over the cap on stdout, on stderr, or on both, neither alone over
+    // it: the cap holds for all a run prints, so its run is cut and what it printed past that is
+    // not read. The cut takes longer than the usual limit on a busy host.
+    for (const flood of ["flood", "flood err", "flood both"])
+      for (const chain of [false, true])
+        assert.deepEqual(
+          verdicts({ ...options, timeoutMs: 60_000 }, work, [flood, "same"], chain),
+          ["flood diverged", "same diverged"],
+        );
   }));
