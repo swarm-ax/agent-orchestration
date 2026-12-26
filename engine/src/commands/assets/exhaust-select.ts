@@ -57,7 +57,8 @@ function finish(run: Run, rc: number, lines: string[], action: string, text: str
 
 function resume(text: string, now: Now, ref: string, needs: string, after: string) {
   const fields = { kind: "resume", ref, needs, after, on_recovery: true, recorded_at: now.ts };
-  const entry: YamlMap = new Map<string, YamlValue>(Object.entries(fields));
+  const entry: YamlMap = new Map();
+  for (const [key, item] of Object.entries(fields)) entry.set(key, item);
   const edited = editFollowups(text, now.ts, (_, rows) => {
     if (rows.length === 0) return void rows.push(entry);
     const old = rows[0];
