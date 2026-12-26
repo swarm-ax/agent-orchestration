@@ -127,28 +127,148 @@ class Reuse(unittest.TestCase):
 
 WORKFLOWS = ("validate", "typescript", "native-engine", "concurrency", "native-engine-macos", "actionlint", "maintenance")
 DRAFT_GUARD = "github.event_name != 'pull_request' || !github.event.pull_request.draft"
+_EXPR_TOKENS = re.compile(r"\s*(?:(&&|\|\||==|!=|[()!])|'([^']*)'|([A-Za-z_][\w.-]*(?:\(\))?))")
+
+
+def eval_actions_if(expr, env):
+    """Evaluate a GitHub Actions job `if:` expression strictly, failing on unknown syntax or symbols."""
+    raw = expr.strip()
+    if raw.startswith("${{"):
+        if not raw.endswith("}}"):
+            raise AssertionError(f"unterminated expression: {expr!r}")
+        raw = raw[3:-2].strip()
+    tokens, pos = [], 0
+    while pos < len(raw):
+        match = _EXPR_TOKENS.match(raw, pos)
+        if not match or match.end() == pos:
+            raise AssertionError(f"unsupported token at {pos} in {expr!r}: {raw[pos:]!r}")
+        op, string, ident = match.groups()
+        tokens.append(("op", op) if op is not None else ("str", string) if string is not None else ("id", ident))
+        pos = match.end()
+
+    index = 0
+
+    def peek():
+        return tokens[index] if index < len(tokens) else (None, None)
+
+    def consume(expected=None):
+        nonlocal index
+        tok = peek()
+        if expected is not None and tok != expected:
+            raise AssertionError(f"expected {expected} at {index} in {expr!r}, got {tok}")
+        index += 1
+        return tok
+
+    def parse_or():
+        val = parse_and()
+        while peek() == ("op", "||"):
+            consume()
+            right = parse_and()
+            val = bool(val) or bool(right)
+        return val
+
+    def parse_and():
+        val = parse_eq()
+        while peek() == ("op", "&&"):
+            consume()
+            right = parse_eq()
+            val = bool(val) and bool(right)
+        return val
+
+    def parse_eq():
+        val = parse_unary()
+        while peek() in {("op", "=="), ("op", "!=")}:
+            _, op = consume()
+            right = parse_unary()
+            val = (val == right) if op == "==" else (val != right)
+        return val
+
+    def parse_unary():
+        if peek() == ("op", "!"):
+            consume()
+            return not bool(parse_unary())
+        if peek() == ("op", "("):
+            consume()
+            val = parse_or()
+            consume(("op", ")"))
+            return val
+        kind, text = consume()
+        if kind == "str":
+            return text
+        if kind == "id":
+            if text in {"null", "true", "false"}:
+                return {"null": None, "true": True, "false": False}[text]
+            if text not in env:
+                raise AssertionError(f"unmapped symbol {text!r} in {expr!r}")
+            return env[text]
+        raise AssertionError(f"unexpected token {(kind, text)} in {expr!r}")
+
+    result = bool(parse_or())
+    if index != len(tokens):
+        raise AssertionError(f"trailing tokens {tokens[index:]} in {expr!r}")
+    return result
+
+
+def job_guards(name):
+    triggers, jobs_text = workflow(name).split("\njobs:\n", 1)
+    jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", jobs_text))
+    guards = {job: re.search(r"(?m)^    if: (.+)$", body)[1] for job, body in jobs.items()}
+    return triggers, jobs, guards
 
 
 class PullRequestLifecycle(unittest.TestCase):
+    def _base_env(self, event, *, draft=False, action="synchronize", base_changed=False,
+                  run_suite="true", run_references="false", process_shards='["1/4","2/4","3/4","4/4"]',
+                  unit_result="success"):
+        return {
+            "cancelled()": False,
+            "github.event_name": event,
+            "github.event.action": action,
+            "github.event.changes.base": {"sha": SHA} if base_changed else None,
+            "github.event.pull_request.draft": draft,
+            "needs.edited-metadata.result": "skipped",
+            "needs.edited-metadata.outputs.verified": "",
+            "needs.unit_selection.result": "success",
+            "needs.unit_selection.outputs.shards": '["1/1"]',
+            "needs.ts-selection.outputs.run_suite": run_suite,
+            "needs.ts-selection.outputs.run_references": run_references,
+            "needs.ts-unit-and-gates.result": unit_result,
+            "needs.ts-unit-and-gates.outputs.process_shards": process_shards,
+            "needs.native-selection.outputs.run_host": "true",
+            "needs.native-selection.outputs.run_cross": "true",
+            "needs.concurrency.result": "failure",
+        }
+
     def test_drafts_start_no_jobs_and_ready_runs_required_checks(self):
+        expected_ready_pr = {
+            "validate": {"unit_selection", "unit", "repo-rules-check", "gate-fuzz", "validate"},
+            "typescript": {"ts-selection", "ts-unit-and-gates", "ts-bridge", "ts-process", "typescript"},
+            "native-engine": {"native-selection", "native-linux-host", "native-linux-cross", "native"},
+            "concurrency": {"concurrency"},
+            "native-engine-macos": {"native"},
+            "actionlint": {"actionlint"},
+            "maintenance": {"zizmor"},
+        }
         required = {}
         for name in WORKFLOWS:
             with self.subTest(workflow=name):
-                triggers, jobs = workflow(name).split("\njobs:\n", 1)
+                triggers, jobs, guards = job_guards(name)
                 types = re.search(r"(?m)^    types: \[([^\]]+)\]", triggers)[1].split(", ")
                 self.assertEqual(set(types), {"opened", "reopened", "synchronize", "ready_for_review"}
                                  | ({"edited"} if name == "validate" else set()))
-                jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", jobs))
-                for job, body in jobs.items():
-                    guard = re.search(r"(?m)^    if: (.+)$", body)[1]
-                    self.assertTrue(
-                        DRAFT_GUARD in guard
-                        or "github.event_name != 'pull_request'" == guard
-                        or "github.event_name == 'schedule'" in guard
-                        or ("github.event_name == 'pull_request'" in guard
-                            and guard.endswith("&& !github.event.pull_request.draft }}")),
-                        (name, job, guard),
-                    )
+                for action in ("opened", "reopened", "synchronize", "edited", "ready_for_review"):
+                    for base_changed in (False, True):
+                        draft_env = self._base_env("pull_request", draft=True, action=action,
+                                                   base_changed=base_changed, run_references="true")
+                        for job, guard in guards.items():
+                            self.assertFalse(
+                                eval_actions_if(guard, draft_env),
+                                (name, job, action, base_changed, guard),
+                            )
+                ready_env = self._base_env("pull_request", draft=False, action="ready_for_review")
+                ready_started = {job for job, guard in guards.items() if eval_actions_if(guard, ready_env)}
+                expected = set(expected_ready_pr[name]) | ({"edited-metadata"} if name == "validate" else set())
+                self.assertEqual(ready_started, expected, (name, ready_started, expected))
                 if name in ("validate", "typescript", "native-engine"):
                     self.assertRegex(triggers, r"(?m)^  merge_group:$")
                     self.assertNotIn("\n    paths:", triggers)
@@ -167,6 +287,47 @@ class PullRequestLifecycle(unittest.TestCase):
         self.assertCountEqual(required.values(), [
             check["context"] for check in rules["required_status_checks"]["required_status_checks"]
         ])
+
+    def test_typescript_event_routing_overlaps_queue_and_keeps_pull_request_sequential(self):
+        _, jobs, guards = job_guards("typescript")
+        self.assertEqual(set(jobs), {
+            "ts-selection", "ts-unit-and-gates", "ts-bridge",
+            "ts-process", "ts-process-queue", "ts-references", "typescript",
+        })
+        self.assertCountEqual(
+            re.search(r"needs: \[(.+)\]", jobs["ts-process"])[1].split(", "),
+            ["ts-selection", "ts-unit-and-gates"],
+        )
+        self.assertEqual(
+            re.search(r"needs: \[(.+)\]", jobs["ts-process-queue"])[1].split(", "),
+            ["ts-selection"],
+        )
+        self.assertIn("ts-process-queue", re.search(r"needs: \[(.+)\]", jobs["typescript"])[1].split(", "))
+
+        pr_env = self._base_env("pull_request", draft=False)
+        self.assertEqual(
+            {job for job, guard in guards.items() if eval_actions_if(guard, pr_env)},
+            {"ts-selection", "ts-unit-and-gates", "ts-bridge", "ts-process", "typescript"},
+        )
+        pr_zero_env = self._base_env("pull_request", draft=False, process_shards="[]")
+        self.assertEqual(
+            {job for job, guard in guards.items() if eval_actions_if(guard, pr_zero_env)},
+            {"ts-selection", "ts-unit-and-gates", "ts-bridge", "typescript"},
+        )
+        for event in ("merge_group", "push"):
+            for unit_result in ("success", "skipped"):
+                with self.subTest(event=event, unit_result=unit_result):
+                    queue_env = self._base_env(event, draft=None, unit_result=unit_result)
+                    self.assertEqual(
+                        {job for job, guard in guards.items() if eval_actions_if(guard, queue_env)},
+                        {"ts-selection", "ts-unit-and-gates", "ts-bridge", "ts-process-queue", "typescript"},
+                    )
+            with self.subTest(event=event, run_suite="false"):
+                skip_env = self._base_env(event, draft=None, run_suite="false", run_references="false")
+                self.assertEqual(
+                    {job for job, guard in guards.items() if eval_actions_if(guard, skip_env)},
+                    {"ts-selection", "typescript"},
+                )
 
     def test_no_write_token_in_validate_and_close_runs_without_candidate_code(self):
         validate = workflow("validate")
