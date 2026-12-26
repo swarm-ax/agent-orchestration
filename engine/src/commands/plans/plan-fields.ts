@@ -64,7 +64,10 @@ export function forgeRepo(value: string): string | undefined {
 }
 
 /** `_plan_repo`: the last Repo field before the end of Current state, else `board.default_repo`. */
-export function planRepo(plan: Plan, fallback: string | undefined): string | undefined {
+export function planRepo(
+  plan: Pick<Plan, "plain" | "span">,
+  fallback: string | undefined,
+): string | undefined {
   const values = planFields(plan.plain.slice(0, plan.span?.[1] ?? 0), REPO_FIELDS).get("repo");
   const last = values?.at(-1)?.replace(TICKS, "");
   return (last === undefined ? undefined : forgeRepo(last)) ?? fallback;

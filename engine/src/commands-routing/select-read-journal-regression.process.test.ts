@@ -145,7 +145,9 @@ function onFirstProbe(path: string, change: () => void) {
       if (
         !changed &&
         args[0] === path &&
-        ["probeFile", "captureInputs"].some((name) => new Error().stack?.includes(name) === true)
+        ["probeFile", "captureInputs", "scanExisting"].some(
+          (name) => new Error().stack?.includes(name) === true,
+        )
       ) {
         changed = true;
         change();
@@ -432,3 +434,58 @@ await test("G25(a) implicit --available with 1,048,577-byte cache defers instead
     writeFileSync(cache, " ".repeat(1_048_577));
     assert.equal(unchanged(b, implicit).kind, "defer");
   }));
+
+for (const capped of [false, true]) {
+  for (const shape of ["changed", "dangling"]) {
+    await test(shape + " owner plan defers before " + (capped ? "cap" : "C6"), () =>
+      fixture((b) => {
+        const path = join(b.root, "home", "plans", "question.md");
+        if (shape === "dangling") fs.symlinkSync("missing", path);
+        else writeFileSync(path, "# Draft\n");
+        const restore =
+          shape === "changed"
+            ? onFirstProbe(b.ledger, () => writeFileSync(path, "# Changed\n"))
+            : undefined;
+        try {
+          assert.equal(unchanged(b, same).kind, "defer");
+        } finally {
+          restore?.();
+        }
+      }, capped),
+    );
+  }
+}
+
+const question = `## Current state
+| ID | State | Ref | Needs owner | Decisions |
+| A | pending | cut | yes: Ship? | [] |
+`;
+const answered = question.replace("[]", '[{"at":"2026-01-01","question":"Ship?","text":"yes"}]');
+for (const alias of [false, true])
+  await test(
+    alias
+      ? "two names for one question still defer"
+      : "a new answer before the receipt invalidates the selection",
+    () =>
+      fixture((b) => {
+        const path = join(b.root, "home", "plans", "question.md");
+        writeFileSync(path, alias ? answered : question);
+        if (alias) fs.symlinkSync("question.md", join(b.root, "home", "plans", "alias.md"));
+        let attempts = 0;
+        b.env.selectHooks = {
+          beforeLock: () => {
+            attempts++;
+            writeFileSync(path, answered);
+          },
+        };
+        const result = unchanged(
+          b,
+          argv.map((value) => (value === PULL ? "cut" : value)),
+        );
+        assert.equal(attempts, alias ? 0 : 1);
+        assert.deepEqual(result, {
+          kind: "defer",
+          reason: "an owner decision may be open for this ref",
+        });
+      }),
+  );
