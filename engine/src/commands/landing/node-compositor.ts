@@ -54,10 +54,7 @@ export function nodeCompositorPorts(
   const lockPath = (p: string) => f.reviewsLockPath(files.realpath(p));
   const recheck: f.RecheckPorts = {
     lock: (dl, work) => f.boundedLock(locks, clock, lockPath(activeLedger), dl, work),
-    revision: () => {
-      verifyInputs();
-      return snap.revision();
-    },
+    revision: () => snap.revision(),
     refreshLocked: () => snap.invalidate(),
     advanceIfUnaffected: (cur) => snap.advanceIfUnaffected(cur),
     reloadUnlocked: () => snap.reloadUnlocked(),
@@ -135,7 +132,15 @@ export function nodeCompositorPorts(
       return f.receiptQueueStatus(status, a);
     },
     reviewFix: (a, h) => nf.p9a.landingReviewFix(a, dirOf(a), a["repo_name"], a["target"], null, h),
-    recheck,
+    // Only lockSnap needs the local preflight files. Execution uses the live forge
+    // range and landing preferences alongside the ledger recheck in ctxOf.
+    recheck: {
+      ...recheck,
+      revision: () => {
+        verifyInputs();
+        return recheck.revision();
+      },
+    },
     withGitDeadline: (dl, work) => {
       const prev = gitDl;
       gitDl = dl ?? null;
