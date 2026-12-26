@@ -11,6 +11,7 @@ import {
   capacityOverlay,
   HANDBACK_OUTCOMES,
   rankingFit,
+  selectCapabilityAdvisory,
   type Calibrated,
   type Candidate,
   type Row as LedgerRow,
@@ -61,16 +62,18 @@ export type Evidence = {
 export function calibrated<T extends Candidate>(
   ranked: readonly T[],
   evidence: Evidence,
+  measured?: readonly T[],
 ): Calibrated<T> {
   const { rows, assets, catalog } = evidence;
   const implemented = rows.filter(
     (row) =>
       row.event === "complete" && (typeof row.role !== "string" || !ROLES.includes(row.role)),
   );
-  if (implemented.some((row) => HANDBACK_OUTCOMES.includes(row.outcome)))
+  if (!measured && implemented.some((row) => HANDBACK_OUTCOMES.includes(row.outcome)))
     deferNow("early handbacks may demote a rung");
   // Such a check can quarantine a provider, which Python says in an advisory.
   if (
+    !measured &&
     rows.some(
       (row) => row.event === "dispatch-check" && (found(row.mismatches) || found(row.missing)),
     )
@@ -90,9 +93,31 @@ export function calibrated<T extends Candidate>(
   });
   const { complexity, risk } = evidence;
   const context = { complexity, risk, settings, pacingMargin: settings.margin };
-  const result = calibrateRanking(ranked, fit, context);
+  const result = calibrateRanking(ranked, fit, context, false, measured);
   // Python orders by measured cost wherever calibration does not set the order.
-  if (!result.applied && implemented.length >= MEASURED_ITEMS)
+  if (!measured && !result.applied && implemented.length >= MEASURED_ITEMS)
     deferNow("measured cost needs Python");
   return result;
+}
+
+export function capabilityLine(
+  evidence: Evidence,
+  env: RoutingEnv,
+  providers: string[],
+  winnerProvider: string,
+): string | undefined {
+  const explicit = (env.env.AGENT_ORCHESTRATION_HARNESS ?? "").trim();
+  const harness =
+    explicit ||
+    ((env.env.T3CODE_THREAD_ID ?? "").trim() !== ""
+      ? "t3"
+      : (env.env.CODEX_THREAD_ID ?? "").trim() !== ""
+        ? "codex"
+        : "");
+  return selectCapabilityAdvisory(evidence.rows, {
+    harness,
+    providers,
+    winnerProvider,
+    asOf: { ms: evidence.now },
+  });
 }

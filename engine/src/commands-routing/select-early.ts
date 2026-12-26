@@ -4,7 +4,8 @@ import type { SelectInputs } from "./select-journal.ts";
 export type { SelectInputs };
 
 import { requireNoOwnerDecision } from "./owner-answer.ts";
-import { type HeldCall, type HeldItem, heldItem } from "./select-holds.ts";
+import { type HeldCall, type HeldItem, heldItem, selectHold } from "./select-holds.ts";
+export { selectHold };
 import { loadSelectHost, type SelectHost } from "./select-host.ts";
 import type { RoutingEnv } from "./types.ts";
 

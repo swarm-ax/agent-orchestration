@@ -3,6 +3,7 @@ import { parseFlags, text, usageError, type Flags, type Spec } from "./argv.ts";
 import { assetsPresent, requirePlainPolicy, requireReadablePolicy } from "./assets-shape.ts";
 import {
   admitDiscovery,
+  trackedForm,
   badPairs,
   badPairsNote,
   checkedDiscoveryPairs,
@@ -104,8 +105,8 @@ function roleRefusal(flags: Flags, effective: string): [string, string] | undefi
   return undefined;
 }
 
-/** The flags of a reviewer call, when nothing in them is for Python to refuse or rank another way. */
-function reviewerCall(
+/** The flags of a tracked item call, when nothing in them is for Python to refuse or rank another way. */
+function itemCall(
   flags: Flags,
   pairs: readonly string[],
   inputs: SelectInputs | undefined,
@@ -129,7 +130,9 @@ function reviewerCall(
   const levelled = call.complexity !== "" && call.risk !== "";
   const otherRanking = ["--phase", "--current", "--coordination"].some((name) => flags.has(name));
   const offered = pairs.length > 0 && badPairs([...pairs]).length === 0;
-  return reviews && levelled && offered && !otherRanking && ref.trim() !== "" ? call : undefined;
+  if (!levelled || !offered || otherRanking || ref.trim() === "") return;
+  if (trackedForm(flags, call)) return { ...call, trackedImplementer: true };
+  return reviews ? call : undefined;
 }
 
 /** A call that names an item or a receipt. */
@@ -145,7 +148,7 @@ function selectItem(
   },
   env: RoutingEnv,
 ): RoutingResult {
-  const call = reviewerCall(flags, resolved.pairs, resolved.inputs);
+  const call = itemCall(flags, resolved.pairs, resolved.inputs);
   if (call === undefined || !assetsPresent(env) || env.repoRoot === "")
     return deferNow(`${name} needs Python`);
   let note = resolved.offlineNote;
@@ -157,7 +160,7 @@ function selectItem(
       return { done: next.held };
     }
     note = next.offlineNote;
-    const nextCall = reviewerCall(flags, next.pairs, next.inputs);
+    const nextCall = itemCall(flags, next.pairs, next.inputs);
     if (nextCall === undefined || !assetsPresent(env) || env.repoRoot === "")
       return { done: deferNow(`${name} needs Python`) };
     return { call: next.c6 !== undefined ? { ...nextCall, c6: next.c6 } : nextCall };

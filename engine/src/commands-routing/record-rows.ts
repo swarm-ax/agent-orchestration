@@ -10,6 +10,7 @@ import { deferNow } from "./types.ts";
 
 /** What the record reads of the call. */
 export type RecordedCall = {
+  trackedImplementer?: true;
   complexity: string;
   risk: string;
   ref: string;
@@ -94,7 +95,7 @@ export function receiptRow(
     ["repo", repo],
     ["ref", ledgerRefKey(ref)],
     ["run_id", inputs.run],
-    ["role", "reviewer"],
+    ["role", call.trackedImplementer ? "implementer" : "reviewer"],
     ["complexity", complexity],
     ["risk", risk],
     ["rubric", inputs.rubric],

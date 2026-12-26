@@ -19,7 +19,7 @@ import test from "node:test";
 import { pythonRegex } from "../parity/regex.ts";
 import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
 import { runSelect, type RoutingEnv } from "./entry.ts";
-import { otherAnswers, otherDefers } from "./reviewer-other-cases.test.ts";
+import { otherAnswers, otherDefers, trackedCases } from "./reviewer-other-cases.test.ts";
 
 const orch = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
 
@@ -303,6 +303,7 @@ const planned = (head: string, base: string): Row => {
 
 export const answered: readonly Case[] = [
   ...otherAnswers(proven),
+  ...trackedCases(ASSETS),
   ...[
     ["near its reset", 30, `"${stamp(24)}"`],
     ["early in its month", 5, `"${stamp(24 * 27)}"`],

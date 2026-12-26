@@ -110,6 +110,29 @@ export function otherDefers(proven: (at: number) => Row): (HistoryCase & { reaso
       rows: [short, { ...proven(0), event: "review-cap", decision: "final-review" }],
     },
     {
+      name: "other rows: a separate task cannot suppress uncertainty beside a round",
+      args,
+      reason,
+      rows: [
+        proven(0),
+        {
+          ...short,
+          ref: pull + "-task",
+          ref_identity: {
+            ...adapter,
+            item_id: "7-task",
+            proof: { fetch: "github.com/acme/orchard" },
+          },
+        },
+      ],
+    },
+    {
+      name: "other rows: a suffixed label with conflicting proof",
+      args,
+      reason,
+      rows: [{ ...short, ref: "#7-task" }],
+    },
+    {
       name: "other rows: uncertain receipt at cap",
       args,
       rows: [short, ...[0, 1, 2].map(proven)],
@@ -212,3 +235,5 @@ function ambiguousPaths(proven: (at: number) => Row, reason: string) {
     },
   ];
 }
+
+export { trackedCases } from "./tracked-cases.test.ts";

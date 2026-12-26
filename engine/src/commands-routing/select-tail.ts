@@ -22,6 +22,7 @@ export type SelectTailContext = {
   linkedIssues?: readonly string[] | undefined;
   hasCooldown?: boolean | undefined;
   attempt?: number | undefined;
+  trackedImplementer?: true | undefined;
 };
 export type SelectTailTarget = SelectTailContext & {
   repo: string;
@@ -62,6 +63,8 @@ function selectOutcomeInvalidates(row: TailRow, hasCooldown?: boolean): boolean 
 }
 
 export function selectInvalidates(t: SelectTailTarget): TailInvalidates {
+  // Calibration and cost use evidence across all repositories.
+  if (t.trackedImplementer) return () => true;
   const targetRepos = [...new Set([t.repo, t.rawRepo ?? ""].filter((r) => r !== ""))];
   if (targetRepos.length === 0) return () => true;
   const base = createInvalidates({

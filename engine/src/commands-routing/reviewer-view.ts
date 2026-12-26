@@ -127,3 +127,11 @@ export function spendsSpare(assets: YamlMap, pool: YamlMap): boolean {
     deferNow("a fast service tier");
   return tier !== "fast-when-approved" && tier !== "ultrafast";
 }
+
+export function requireImplementerDefaults(given: YamlMap): void {
+  if (
+    preference(given, "implementer_family") !== undefined ||
+    preference(given, "history") !== undefined
+  )
+    deferNow("configured implementer history");
+}
