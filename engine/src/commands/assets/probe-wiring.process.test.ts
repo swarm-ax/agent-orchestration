@@ -7,6 +7,7 @@ import { test, type TestContext } from "node:test";
 
 import { runLiveProbeCommand } from "./entry-probe-live.ts";
 import * as assets from "./entry.ts";
+import { nodeAssetsFileOps } from "./transaction.ts";
 
 const ORCH = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
 const NOW = "2026-12-25T12:00:00+00:00";
@@ -160,3 +161,82 @@ void test("unsupported quota history defers before committing live samples or ta
   assert.equal(fs.readFileSync(ts.ledger, "utf8"), "{}\n");
   assert.deepEqual(fs.readdirSync(ts.home), names);
 });
+
+const configured = (setting: string) => LIVE + "preferences:\n  ledger:\n    " + setting + "\n";
+
+for (const setting of ["layout: split", "rotate_bytes: 100", "rotate_bytes: 0", "layout: single"]) {
+  void test(`live quota history checks ${setting} before locking`, (t) => {
+    const yaml = configured(setting);
+    const py = fixture(t, yaml);
+    const ts = fixture(t, yaml);
+    seed(py);
+    seed(ts);
+    const expected = oracle(py);
+    assert.equal(expected.exitCode, 4, expected.stderr);
+    const before = fs.readdirSync(ts.home);
+    const result = assets.runProbeCommand(ts.args, ts);
+    if (setting === "layout: single") {
+      assert.deepEqual(result, expected);
+      assert.deepEqual(rows(ts.ledger), rows(py.ledger));
+    } else {
+      assert.equal(result.status, "defer");
+      assert.deepEqual(fs.readdirSync(ts.home), before);
+      assert.equal(fs.readFileSync(ts.file, "utf8"), yaml);
+    }
+  });
+}
+
+for (const tsValue of ["2026-W52-5", NOW]) {
+  void test(`quota history checks prior reading at ${tsValue} before updating assets`, (t) => {
+    const py = fixture(t);
+    const ts = fixture(t);
+    const line =
+      JSON.stringify({
+        event: "quota-sample",
+        provider: "codex",
+        window: "5h",
+        used_percent: 99,
+        ts: tsValue,
+        resets_at: "9999-12-31T23:59:59-05:00",
+      }) + "\n";
+    for (const f of [py, ts]) {
+      seed(f);
+      fs.writeFileSync(f.ledger, line);
+    }
+    const expected = oracle(py);
+    assert.equal(expected.exitCode, 4, expected.stderr);
+    const before = fs.readdirSync(ts.home);
+    assert.equal(assets.runProbeCommand(ts.args, ts).status, "defer");
+    assert.deepEqual(fs.readdirSync(ts.home), before);
+    assert.equal(fs.readFileSync(ts.file, "utf8"), LIVE);
+    assert.equal(fs.readFileSync(ts.ledger, "utf8"), line);
+  });
+}
+
+void test("live command defers for a different working directory", (t) => {
+  const ts = fixture(t);
+  assert.equal(assets.runProbeCommand(ts.args, { env: ts.env, cwd: ts.home }).status, "defer");
+  assert.deepEqual(fs.readdirSync(ts.home), ["assets.yaml"]);
+});
+
+for (const setting of ["layout: split", "rotate_bytes: 100"]) {
+  void test(`locked assets recheck ${setting} before staging`, (t) => {
+    const ts = fixture(t);
+    seed(ts);
+    const ops = nodeAssetsFileOps();
+    let reads = 0;
+    const result = assets.runProbeCommand(ts.args, {
+      env: ts.env,
+      ops: {
+        readFile(path) {
+          if (path === ts.file && ++reads === 2) fs.writeFileSync(path, configured(setting));
+          return ops.readFile(path);
+        },
+      },
+    });
+    assert.equal(result.status, "handled");
+    assert.equal(result.exitCode, 1);
+    assert.equal(fs.readFileSync(ts.file, "utf8"), configured(setting));
+    assert.equal(fs.existsSync(ts.ledger), false);
+  });
+}
