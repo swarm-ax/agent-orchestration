@@ -6,6 +6,7 @@ import type { git } from "../commands/ledger/log-repo.ts";
 import { runGit, spawnTextExec } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { classifyOtherItem } from "./other-identity.ts";
+import { foreignPr, plainForeign } from "./select-history.ts";
 
 // The labels that name no repository by themselves, as `_claim` reads them: `N`, `pr N`, `#N`,
 // `name#N`, and the suffixed forms it claims nothing from.
@@ -91,12 +92,23 @@ interface Checkout {
   ref?: string;
   path?: string;
   remotes?: ReadonlySet<string> | undefined;
+  selectRemotes?: () => ReadonlySet<string> | undefined;
   evidence?: OtherItemEvidence | undefined;
 }
 
 /** For a row of another repository: whether Python's advisory is about it. `undefined` when the row
  * could stand for this pull request. */
-export function otherItems({ repo, number, alias, where, ref, path, remotes, evidence }: Checkout) {
+export function otherItems({
+  repo,
+  number,
+  alias,
+  where,
+  ref,
+  path,
+  remotes,
+  evidence,
+  selectRemotes,
+}: Checkout) {
   const fold = (name: string): string => alias(name).toLowerCase();
   let names: Set<string> | undefined;
   const declaredNames = (): Set<string> =>
@@ -121,9 +133,24 @@ export function otherItems({ repo, number, alias, where, ref, path, remotes, evi
     if (declaredNames().has(own) || tied(row, hasObject)) return undefined;
     return (short?.[1] ?? named?.[2]) === number;
   };
-  return (row: Record<string, unknown>): boolean | undefined => {
+  return (row: Record<string, unknown>, selecting = false): boolean | undefined => {
     const { ref: label, ref_identity: held, event } = row;
-    if (typeof label !== "string" || event === "review-cap") return;
+    if (typeof label !== "string") return;
+    if (selecting && selectRemotes !== undefined && held !== undefined && row.repo !== repo) {
+      return isForeign(row) ? foreignPr(row, number, selectRemotes) : undefined;
+    }
+    if (event === "review-cap") {
+      if (
+        !selecting ||
+        path === undefined ||
+        ref === undefined ||
+        ref.length >= 64 ||
+        held !== undefined ||
+        !plainForeign(row)
+      )
+        return;
+      return legacyShort(row, label) === true ? true : undefined;
+    }
     if (held === undefined) {
       const legacy = legacyShort(row, label);
       if (legacy !== undefined) return legacy;

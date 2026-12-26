@@ -7,14 +7,14 @@ import {
   isPlainUnverifiedReceipt,
   parseGithubRemote,
   sameIdentity,
-  selectHistoryRow,
 } from "../host/other-identity.ts";
 import { otherItems, type OtherItemEvidence } from "../host/other-items.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 
-export { sameIdentity, selectHistoryRow };
+export { sameIdentity, parseGithubRemote };
+export { selectHistoryRow } from "../host/select-history.ts";
 export { selectAncestors } from "../commands-routing/select-ancestors.ts";
 
 const ODD = pythonRegex(
@@ -37,7 +37,7 @@ export type Subject = {
   identity: Record<string, unknown>;
   /** For another repository's own item under the number: whether Python's advisory is about it.
    * `undefined` when the row could stand for this pull request. */
-  elsewhere: (row: Record<string, unknown>) => boolean | undefined;
+  elsewhere: (row: Record<string, unknown>, selecting?: boolean) => boolean | undefined;
   sameRow?: (row: Record<string, unknown>) => boolean;
   unverifiedReceipt?: (row: Record<string, unknown>) => boolean;
 };

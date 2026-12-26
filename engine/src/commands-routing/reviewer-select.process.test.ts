@@ -21,6 +21,8 @@ import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
 import { runSelect, type RoutingEnv } from "./entry.ts";
 import {
   type Case,
+  foreignAnswers,
+  foreignDefers,
   ownerAnswers,
   ownerDefers,
   otherAnswers,
@@ -123,6 +125,18 @@ function sandbox(spec: Case): Sandbox {
   writeFileSync(join(home, "assets.yaml"), spec.assets ?? ASSETS);
   const env = environment(home);
   spawnSync("git", ["init", "-q"], { cwd: work, env });
+  if (spec.historicalName !== undefined) {
+    writeFileSync(
+      join(work, "AGENTS.md"),
+      "## Orchestration\n\n- Repo-name: " + spec.historicalName + "\n",
+    );
+    spawnSync("git", ["add", "AGENTS.md"], { cwd: work, env });
+    spawnSync(
+      "git",
+      ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "old"],
+      { cwd: work, env },
+    );
+  }
   const commits = spec.moved === true ? movedPast(work, env, spec.forked === true) : {};
   const tipped = (text: string): string =>
     Object.entries(commits).reduce((out, [name, sha]) => out.replaceAll(name, sha), text);
@@ -134,14 +148,15 @@ function sandbox(spec: Case): Sandbox {
   if (spec.plan !== undefined) writeFileSync(join(home, "plans/p.md"), spec.plan);
   for (const [name, content] of Object.entries(spec.home ?? {}))
     writeFileSync(join(home, name), content);
-  spawnSync(
-    "git",
-    ["remote", "add", "origin", `https://github.com/${spec.remotePath ?? "acme/orchard"}.git`],
-    {
-      cwd: work,
-      env,
-    },
-  );
+  if (spec.remotePath !== "")
+    spawnSync(
+      "git",
+      ["remote", "add", "origin", `https://github.com/${spec.remotePath ?? "acme/orchard"}.git`],
+      {
+        cwd: work,
+        env,
+      },
+    );
   const policy = `## Orchestration\n\n- Repo-name: orchard\n${spec.policy ?? ""}`;
   writeFileSync(join(work, "AGENTS.md"), policy);
   if (spec.locked === true) {
@@ -285,6 +300,7 @@ const planned = (head: string, base: string): Row => {
 
 const PREFIXES = "preferences:\n  board:\n    state_prefixes:\n      needs-owner: [decide]\n";
 export const answered: readonly Case[] = [
+  ...foreignAnswers,
   ...ownerAnswers,
   ...grantPreviews,
   { name: "a question for the owner", plan: planOf("yes: ship it?", "pending") },
@@ -449,6 +465,7 @@ for (const spec of answered)
 const python = "--ref needs Python";
 
 const deferred: ReadonlyArray<Case & { reason: string }> = [
+  ...foreignDefers(ASSETS),
   ...otherDefers(proven),
   ...ownerDefers,
   ...trackedDefers(ASSETS, planOf("no", "pending", '<!-- orch:paused {"item A": "hold"} -->')),

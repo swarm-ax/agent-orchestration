@@ -1,12 +1,9 @@
-import { distinctIssuePick, sameIdentity } from "./pick-labels.ts";
-export { sameIdentity };
+export { sameIdentity } from "./pick-labels.ts";
 import { isAscii, isPrintable } from "../commands-dispatch/pycompat.ts";
-import { portedRef, refIdentity } from "../commands/ledger/attempt.ts";
-import { capRefKey } from "../commands/review/review-rows.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 
-const ROUTE_SEG = pythonRegex(
+export const ROUTE_SEG = pythonRegex(
   String.raw`(?:/(?:pull-requests|pulls?|merge_requests|issues)/|-(?:pull-requests|pulls?|merge_requests|issues)-)`,
   "i",
 );
@@ -42,10 +39,10 @@ const NUMERIC = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 const ALL_DIGITS = pythonRegex(String.raw`^[0-9]+\Z`);
 const SUFFIXED_ITEM_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 const PARENTS = ["amendment_of", "amends", "parent_digest", "parent_row_id", "parent_conflict"];
-const CONTROLS = ["pin", "pinned", "disputed_authorship", "author_conflict", "cap_decision"];
+export const CONTROLS = ["pin", "pinned", "disputed_authorship", "author_conflict", "cap_decision"];
 const PR_ROUTES = ["pull", "pulls", "pull-requests", "merge_requests"];
-const LOCAL_KEYS = new Set(["version", "kind", "namespace", "local_id", "external"]);
-const UNVERIFIED_KEYS = new Set(["version", "kind", "item_kind", "item_id", "claim"]);
+export const LOCAL_KEYS = new Set(["version", "kind", "namespace", "local_id", "external"]);
+export const UNVERIFIED_KEYS = new Set(["version", "kind", "item_kind", "item_id", "claim"]);
 const FORGE_KEYS = new Set(["version", "kind", "authority", "repo_path", "item_id", "proof"]);
 
 type PlainObject = Record<string, unknown>;
@@ -62,14 +59,14 @@ export type OtherContext = {
   isDeclared: (name: string) => boolean;
 };
 
-const isRecord = (v: unknown): v is PlainObject =>
+export const isRecord = (v: unknown): v is PlainObject =>
   typeof v === "object" && v !== null && !Array.isArray(v);
-const hasParentLink = (row: PlainObject): boolean => PARENTS.some((f) => Boolean(row[f]));
+export const hasParentLink = (row: PlainObject): boolean => PARENTS.some((f) => Boolean(row[f]));
 const routeMatchesKind = (route: string, kind: string): boolean =>
   kind === "issue" ? route === "issues" : PR_ROUTES.includes(route);
-const safeShortLabel = (v: unknown): v is string =>
+export const safeShortLabel = (v: unknown): v is string =>
   typeof v === "string" && v.length > 0 && v.length < 64 && isAscii(v) && isPrintable(v);
-const plainLocal = (s: string): boolean =>
+export const plainLocal = (s: string): boolean =>
   safeShortLabel(s) &&
   s.trim() === s &&
   !SPECIAL.test(s) &&
@@ -107,7 +104,7 @@ function parseProof(
   return undefined;
 }
 
-function parseGithubForge(raw: unknown): ForgeFact | undefined {
+export function parseGithubForge(raw: unknown): ForgeFact | undefined {
   if (!isRecord(raw)) return undefined;
   const keys = Object.keys(raw);
   if (keys.length !== FORGE_KEYS.size || !keys.every((k) => FORGE_KEYS.has(k))) return undefined;
@@ -123,7 +120,7 @@ function parseGithubForge(raw: unknown): ForgeFact | undefined {
     : { kind, repoPath, itemId, route: parsed.route };
 }
 
-function refMatchesForge(
+export function refMatchesForge(
   label: string,
   subjectRef: string,
   path: string,
@@ -366,12 +363,12 @@ export function classifyOtherItem(row: PlainObject, ctx: OtherContext): boolean 
 }
 
 // Python can read a path component as the start of a forge route, or strip a Git suffix.
-function ambiguousPath(path: unknown): boolean {
+export function ambiguousPath(path: unknown): boolean {
   if (typeof path !== "string") return false;
   return path.toLowerCase().endsWith(".git") || ROUTE_SEG.test(`/${path}/`);
 }
 
-const PICK_HISTORY = new Set<unknown>([
+export const PICK_HISTORY = new Set<unknown>([
   "select",
   "select-floor",
   "select-receipt",
@@ -384,60 +381,3 @@ const PICK_HISTORY = new Set<unknown>([
   "escalate",
   "friction",
 ]);
-
-function plainHistory(row: PlainObject, repo: string): boolean {
-  return (
-    row.repo === repo &&
-    !hasParentLink(row) &&
-    row.ref_shadow === undefined &&
-    !CONTROLS.some((field) => Boolean(row[field]))
-  );
-}
-
-/** Only review rounds and cap decisions enter selection's cap history. A prior pick or
- * implementation can still supply identity evidence, so require a consistent stored label. */
-export function selectHistoryRow(
-  row: PlainObject,
-  subject: { repo: string; ref: string; identity: PlainObject; trackedImplementer?: true },
-): "round" | "skip" | "uncertain" | undefined {
-  if (!plainHistory(row, subject.repo)) return;
-  const label = row.ref;
-  if (!safeShortLabel(label) || subject.ref.length >= 64) return;
-  const round = row.event === "review-round";
-  if (!round && !PICK_HISTORY.has(row.event)) return;
-  if (ambiguousPath(subject.identity.repo_path)) return;
-  if (subject.trackedImplementer && distinctIssuePick(row, subject.identity)) return "uncertain";
-  const fact = parseGithubForge(row.ref_identity);
-  if (fact === undefined) return selectionLabel(row, label, subject, round);
-  if (fact.kind !== "pr" || ambiguousPath(fact.repoPath)) return;
-  const canonical = `github.com/${fact.repoPath}#${fact.itemId}`;
-  if (!refMatchesForge(label, canonical, fact.repoPath, fact)) return;
-  if (subject.identity.kind === "pr" && subject.ref !== canonical) return;
-  if (!round) return subject.ref === canonical ? "skip" : "uncertain";
-  // A URL route can prove the very same PR yet have a different cap key. Python
-  // reports that disagreement and marks the new receipt.
-  if (canonical === subject.ref && capRefKey(label) === capRefKey(subject.ref)) return "round";
-  return;
-}
-
-function selectionLabel(
-  row: PlainObject,
-  label: string,
-  subject: { repo: string; ref: string; identity: PlainObject },
-  round: boolean,
-): "skip" | "uncertain" | undefined {
-  if (!portedRef(label)) return;
-  if (
-    row.ref_identity !== undefined &&
-    !sameIdentity(row.ref_identity, refIdentity(subject.repo, label))
-  )
-    return;
-  if (
-    plainLocal(subject.ref) &&
-    plainLocal(label) &&
-    row.ref_identity !== undefined &&
-    capRefKey(label) !== capRefKey(subject.ref)
-  )
-    return "skip";
-  return round ? undefined : "uncertain";
-}
