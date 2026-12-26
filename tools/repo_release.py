@@ -387,6 +387,8 @@ def publish_landed_release(root, run, state, version, sha, base):
         raise ValueError("GitHub's merge commit does not verify as the release on the default branch")
     steps = release_tag_steps(root, run, {**state, "tag": "v" + version}, sha, allow_published=True, replay_summary_path=state.get("replay_summary_path")) or []
     if steps:
+        if not state.get("cut") and not os.environ.get("CI"):
+            check_landed_pin(root, run, state, sha, f"v{version}")
         publish_engine(root, run, state, version, sha)
     for argv in steps:
         release_step(root, run, argv)
@@ -397,8 +399,6 @@ def finish_queue_release(root, run, state, version, sha, base, out, full, *, act
     if state.get("cut") and landed_cut(root, run, sha) != state["cut"]:
         raise ReleaseCutError(f"landed release {sha} does not match cut {state['cut']}; "
                               f"action: run git show {sha} to verify the landed release")
-    if not state.get("cut") and not os.environ.get("CI") and not remote_release_tag(root, run, f"v{version}"):
-        check_landed_pin(root, run, state, sha, f"v{version}")
     publish_landed_release(root, run, state, version, sha, base)
     action = f"update to origin/{state['branch']} before starting another release"
     if obsolete_pr and obsolete_pr["mergeQueueEntry"]:
@@ -521,6 +521,10 @@ def queued_release(root, run, state, wait_seconds, out, full):
             root, run, pr, active, base, recut_reason, reconsider, checks_failed, url, queue_release_needs_recut
         )
         if replace:
+            if state.get("cut") and pr["mergeStateStatus"] == "DIRTY" and active.get("restacked") == base:
+                reset = queue_reset_commands(root, run, state)
+                raise ReleaseCutError(f"release PR {url} still conflicts with {base} after replacing cut {active['cut']}; "
+                                      f"action: run {reset} to abandon this attempt")
             if replaced and time.monotonic() >= deadline:
                 out(f"ok: release PR {url} needs replacement; action: rerun {state['resume']} to resume")
                 return 0

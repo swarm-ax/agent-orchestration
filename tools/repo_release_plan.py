@@ -66,16 +66,20 @@ def check_landed_pin(root, run, state, sha, tag):
 
 
 def validate_cut_version(root, run, state, origin, committed):
-    from .repo_release import remote_release_tag
+    from .repo_release import release_tag_steps, remote_release_tag
 
     cut = state["cut"]
     cut_version = release_version_at(root, run, cut)
     current = release_version_at(root, run, origin)
     tag = f"v{current}"
     previous = remote_release_tag(root, run, tag)
-    if not previous and committed and landed_cut(root, run, committed[0]) == cut:
-        tag = f"v{cut_version}"
-        previous = remote_release_tag(root, run, tag)
+    if committed and landed_cut(root, run, committed[0]) == cut:
+        landed = committed[0]
+        if not previous or (previous == landed and release_tag_steps(
+            root, run, {**state, "tag": tag}, landed, allow_published=True
+        )):
+            tag = f"v{cut_version}"
+            previous = remote_release_tag(root, run, tag)
     if not previous:
         raise ReleaseCutError(f"current release tag {tag} is missing on origin; action: run python3 tools/repo.py release")
     if run(["git", "cat-file", "-e", f"{previous}^{{commit}}"], root)[0]:
@@ -206,10 +210,29 @@ def plan_next_release(root, run, state, head, version):
                  previous_release=(previous_tag, previous_commit))
     state["target"] = "release/" + state["tag"] if state["mode"] == "pr" else state["branch"]
     if state["mode"] == "pr" and not os.environ.get("CI"):
+        check_pinned_branches(root, run, state, previous_tag)
         release_branch_sha(root, run, state)
     tag_steps = release_tag_steps(root, run, state, None)
     if state["mode"] == "commit":
         state["steps"] = tag_steps
+
+
+def check_pinned_branches(root, run, state, previous_tag):
+    major, minor, patch = map(int, previous_tag.removeprefix("v").split("."))
+    versions = (f"{major}.{minor}.{patch + 1}", f"{major}.{minor + 1}.0", f"{major + 1}.0.0")
+    refs = tuple(f"refs/heads/release/v{version}" for version in versions)
+    listing = git_output(root, run, "ls-remote", "--heads", "origin", *refs)
+    for line in listing.splitlines():
+        sha, ref = line.split()
+        if ref in refs and ref != "refs/heads/" + state["target"]:
+            fetch_release_branch(root, run, sha, ref)
+            if pinned_release(root, run, sha):
+                require_matching_cut(root, state, release_cut(root, run, sha), pinned=True)
+
+
+def fetch_release_branch(root, run, sha, ref, *, force=False):
+    if force or run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], root)[0]:
+        git_fetch(root, run, "--quiet", "origin", ref)
 
 
 def release_branch_sha(root, run, state, *, fetch=False):
@@ -219,8 +242,7 @@ def release_branch_sha(root, run, state, *, fetch=False):
     sha = peeled_sha(git_output(root, run, "ls-remote", "--heads", "origin", ref))
     if not sha:
         return None
-    if fetch or run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], root)[0]:
-        git_fetch(root, run, "--quiet", "origin", ref)
+    fetch_release_branch(root, run, sha, ref, force=fetch)
     if os.environ.get("CI"):
         return sha
     pinned = pinned_release(root, run, sha)

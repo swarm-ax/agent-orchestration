@@ -41,10 +41,17 @@ class TestReleaseCut(unittest.TestCase):
         cut = self.advance(root, repo.FIX_FRAGMENT_PATH, repo.FIX_FRAGMENT)
         return root, remote, cut
 
-    def assert_refused(self, root, remote, cut, expected, *, queue=None):
+    def land_release(self, root, cut):
+        git(root, "fetch", "origin", RELEASE_REF)
+        git(root, "merge", "--squash", "FETCH_HEAD")
+        git(root, "commit", "-qm", f"Release v1.0.1 (cut {cut}) (#1)")
+        git(root, "push", "-q", "origin", "trunk")
+        return git(root, "rev-parse", "HEAD").strip()
+
+    def assert_refused(self, root, remote, cut, expected, **options):
         remote_refs = git(remote, "show-ref")
         local_refs = git(root, "show-ref", "--heads", "--tags")
-        rc, lines, calls = self.run_release(root, True, cut=cut, queue=queue)
+        rc, lines, calls = self.run_release(root, True, cut=cut, **options)
         self.assertEqual(rc, 1, lines)
         self.assertIn(expected, "\n".join(lines))
         self.assertIn("action: ", "\n".join(lines))
@@ -67,10 +74,7 @@ class TestReleaseCut(unittest.TestCase):
         self.assertNotIn(repo.FIX_FRAGMENT_PATH, git(remote, "ls-tree", "-r", "--name-only", RELEASE_REF, "changes"))
         self.assertNotIn(LATER_FRAGMENT, git(remote, "ls-tree", "-r", "--name-only", RELEASE_REF, "changes"))
 
-        git(root, "fetch", "origin", RELEASE_REF)
-        git(root, "merge", "--squash", "FETCH_HEAD")
-        git(root, "commit", "-qm", f"Release v1.0.1 (cut {cut}) (#1)")
-        merged = git(root, "rev-parse", "HEAD").strip()
+        merged = self.land_release(root, cut)
         self.advance(root, "unrelated.txt", "Later work\n")
         self.assert_refused(root, remote, None, f"existing release was cut from {cut}")
         rc, lines, _ = self.run_release(root, True, cut=cut)
@@ -90,12 +94,17 @@ class TestReleaseCut(unittest.TestCase):
         self.assert_refused(root, remote, "0" * 40, "cannot resolve cut")
 
     def test_branch_retry_after_main_moves_requires_the_same_cut(self):
+        for bump in ("patch", "minor", "major"):
+            with self.subTest(bump=bump):
+                self.check_branch_retry(bump)
+
+    def check_branch_retry(self, bump):
         root, remote, cut = self.cut_fixture()
-        rc, lines, _ = self.run_release(root, True, cut=cut, fail_pr=True)
-        self.assertEqual(rc, 1, lines)
-        self.assertIn("HTTP 502", "\n".join(lines))
+        rc, lines, _ = self.run_release(root, True, cut=cut)
+        self.assertEqual(rc, 0, lines)
+        self.assertIn("pull/1", lines[-1])
         original = git(remote, "rev-parse", RELEASE_REF)
-        tip = self.advance(root, LATER_FRAGMENT, repo.FIX_FRAGMENT)
+        tip = self.advance(root, LATER_FRAGMENT, repo.FIX_FRAGMENT.replace("bump: patch", f"bump: {bump}"))
         for requested in (None, tip):
             with self.subTest(requested=requested):
                 lines = self.assert_refused(root, remote, requested, f"existing release was cut from {cut}")
@@ -105,6 +114,79 @@ class TestReleaseCut(unittest.TestCase):
         self.assertIn(f"--cut {cut}", lines[-1])
         self.assertEqual(git(remote, "rev-parse", RELEASE_REF), original)
         self.assertFalse(any(call[:2] == ("git", "push") for call in calls))
+
+    def test_tagged_pinned_release_resumes_after_release_creation_fails(self):
+        for queued in (False, True):
+            with self.subTest(queued=queued):
+                self.check_tagged_retry(queued)
+
+    def check_tagged_retry(self, queued):
+        root, remote, cut = self.cut_fixture()
+        merged = None
+        published = False
+
+        def queue(argv):
+            if argv[:3] == ["gh", "api", "graphql"]:
+                if "pullRequest(number:" in argv[6]:
+                    status = self.queue_status(root, state="MERGED" if merged else "OPEN", merged=merged)
+                    return 0, json.dumps({"data": {"repository": {"pullRequest": status}}})
+                return self.admission()
+            if argv[:3] == ["gh", "pr", "checks"]:
+                return 0, '[{"bucket": "pass"}]'
+            return None
+
+        def stub(argv, _):
+            if argv[:3] == ["gh", "release", "view"] and published:
+                return 0, "already published"
+            return None
+
+        options = {"queue": queue if queued else None, "stub": stub}
+        rc, lines, _ = self.run_release(root, True, cut=cut, **options)
+        self.assertEqual(rc, 0, lines)
+        merged = self.land_release(root, cut)
+        rc, lines, _ = self.run_release(root, True, cut=cut, fail_release=True, **options)
+        self.assertEqual(rc, 1, lines)
+        self.assertIn("HTTP 502", "\n".join(lines))
+        self.assertEqual(git(remote, "rev-parse", "v1.0.1^{commit}").strip(), merged)
+
+        lines = self.assert_refused(root, remote, None, f"existing release was cut from {cut}", queue=options["queue"])
+        self.assertIn(f"--cut {cut}", lines[-1])
+        rc, lines, calls = self.run_release(root, True, cut=cut, **options)
+        self.assertEqual(rc, 0, lines)
+        self.assertTrue(any(call[:3] == ("gh", "release", "create") for call in calls))
+        self.assertFalse(any(call[:2] in (("git", "tag"), ("git", "push")) for call in calls))
+        published = True
+        self.assert_refused(root, remote, cut, "is not strictly newer than v1.0.1", **options)
+
+    def test_pinned_queue_starts_from_the_cut_and_stops_after_one_conflicting_replacement(self):
+        root, remote, cut = self.cut_fixture()
+        base = self.advance(root, LATER_FRAGMENT, repo.FIX_FRAGMENT.replace("bump: patch", "bump: minor"))
+        created = 0
+
+        def queue(argv):
+            nonlocal created
+            if argv[:3] == ["gh", "api", "graphql"] and "pullRequest(number:" in argv[6]:
+                status = {**self.queue_status(root), "mergeStateStatus": "DIRTY"}
+                return 0, json.dumps({"data": {"repository": {"pullRequest": status}}})
+            if argv[:3] == ["gh", "pr", "create"]:
+                created += 1
+                self.assertLessEqual(created, 2)
+                self.assertEqual(argv[argv.index("--head") + 1], RELEASE_BRANCH)
+                return 0, f"https://github.com/acme/widgets/pull/{created}"
+            if argv[:3] == ["gh", "pr", "close"]:
+                return 0, ""
+            return None
+
+        rc, lines, _ = self.run_release(root, True, cut=cut, queue=queue, wait_seconds=15)
+        self.assertEqual(rc, 1, lines)
+        self.assertEqual(created, 2)
+        self.assertIn(f"still conflicts with {base} after replacing cut {cut}", lines[-1])
+        self.assertIn("action: run gh pr close https://github.com/acme/widgets/pull/2 --delete-branch", lines[-1])
+        self.assertEqual(git(remote, "rev-parse", f"{RELEASE_REF}^").strip(), cut)
+        saved = json.loads(git(root, "config", "--local", "--get", repo.repo_release.ACTIVE_RELEASE_KEY))
+        self.assertEqual(saved["cut"], cut)
+        self.assertEqual(saved["restacked"], base)
+        self.assertIn("/pull/2", saved["url"])
 
     def test_queue_retry_and_conflict_recut_keep_the_explicit_cut(self):
         root, remote, cut = self.cut_fixture()
