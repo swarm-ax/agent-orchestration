@@ -32,6 +32,8 @@ export type RankCall = {
   implementer: string;
   complexity: string;
   risk: string;
+  coordination?: string;
+  untracked?: boolean;
 };
 
 /**
@@ -75,6 +77,7 @@ type Ranking = {
   author?: Model | undefined;
   highRisk: boolean;
   previewGrants?: PreviewGrant[] | undefined;
+  untracked?: boolean;
   grants: ReturnType<typeof requireDefaults>;
   shared: View["shared"];
 };
@@ -188,7 +191,7 @@ function eligible(ranking: Ranking, scan: Scanned, pair: string): Eligible | und
     return typeof id === "string" ? id : routedPool;
   };
   const granting = found === undefined ? undefined : grants.access(found, account, pooled);
-  const skipped = catalogSkip(found, false, granting?.allowed);
+  const skipped = catalogSkip(found, context.ladderCap !== undefined, granting?.allowed);
   if (found === undefined || granting === undefined || skipped !== undefined)
     return note(skipped ?? "");
   return { provider, mid, found, emergency: granting.blocked, ...offer };
@@ -199,14 +202,16 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   const offer = eligible(ranking, scan, pair);
   if (offer === undefined) return;
   const { provider, mid, found, pool, group, state } = offer;
-  if (ranking.author === undefined && state !== "ok") deferNow("implementer quota status");
-  if (ranking.author === undefined && pool.has("id") && pool.get("id") !== provider)
-    deferNow("implementer calibration pool");
+
+  if (ranking.untracked !== true && ranking.author === undefined) {
+    if (state !== "ok") deferNow("implementer quota status");
+    if (pool.has("id") && pool.get("id") !== provider) deferNow("implementer calibration pool");
+  }
   const spare = spendsSpare(context.assets, pool);
   const cost = COSTS.indexOf(found.get("cost") as string);
   if (cost < 0) deferNow("model cost");
   const blocked = models.instanceBlocked(pool, offer.emergency, mid, found, context.resolve);
-  const best = bestEffort(found, blocked, context.floor, undefined);
+  const best = bestEffort(found, blocked, context.floor, context.ladderCap);
   if (typeof best === "string") {
     scan.notes.push([pair, best]);
     return;
@@ -221,7 +226,7 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   const id = found.get("id") as string;
   const { effort, rated } = best;
   const calibration = {
-    pool: provider,
+    pool: ranking.shared(pair).split(":")[0] ?? provider,
     surplus: 0,
     emergency: found.get("cost") === "emergency" || context.emergency.has(effort),
   };
@@ -263,17 +268,26 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   const { catalog, resolve, now } = host;
   const { assets: given, shared, poolId, rows } = viewed(host.assets, host.rows);
   models.checkView(given);
-  const grants = requireDefaults(given, catalog, { complexity: call.complexity, risk: call.risk });
+  const grants = requireDefaults(
+    given,
+    catalog,
+    { complexity: call.complexity, risk: call.risk },
+    call.untracked,
+  );
   const assets = cooled(given, rows, resolve, now);
   const hasCooldown = assets !== given;
   const author = implementing ? undefined : models.resolveImplementer(catalog, call.implementer);
   if (!implementing && author === undefined) return deferNow("unknown implementer");
   const bump = call.risk === "high" ? 1 : 0;
   const base = Math.min(4, COMPLEXITY.indexOf(call.complexity) + 1 + bump);
-  const rt = `T${Math.min(4, base + (implementing ? 0 : bump))}`;
+  const rt =
+    call.coordination !== undefined
+      ? `T${Number(call.coordination) + 1}`
+      : `T${Math.min(4, base + (implementing ? 0 : bump))}`;
   const floors = models.tierFloors(assets);
   const floor = Number(floors.get(rt));
   const context: Context = {
+    ...(call.coordination !== undefined ? { ladderCap: "high" } : {}),
     assets,
     floor,
     paced: floor >= Number(floors.get("T3")),
@@ -293,6 +307,7 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
     author,
     highRisk: call.risk === "high" || rt === "T4",
     previewGrants: implementing && call.risk === "high" ? previewGrants : undefined,
+    untracked: call.untracked === true,
     grants,
     shared,
   };
@@ -312,6 +327,7 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
     scan,
     meet,
     previewGrants,
+    rows,
     floor,
   };
 }

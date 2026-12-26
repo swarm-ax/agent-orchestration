@@ -1,15 +1,8 @@
-// `select` over `assets-shape.ts` state: the offers that meet a tier, and the implementer or
-// reviewer dispatch (reviewer: another family). `ladder.ts` answers the orchestrator.
-import { resolve } from "node:path";
-
 import { strip, type YamlMap } from "../core/yaml.ts";
 import { capacityNote } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
-import { skillFile } from "../skill-dir.ts";
-import { rankingAssets } from "./assets-shape.ts";
-import { calibrated, cooled, ledgerRows } from "./history.ts";
-import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
+import { deferNow } from "./types.ts";
 
 type Model = models.CatalogModel;
 
@@ -17,7 +10,6 @@ const ROUTED = pythonRegex(String.raw`[^ -~]|[:/@+,;&|]|\s(?:and|with)\s`, "i");
 export const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
 export const COSTS = ["cheap", "normal", "expensive", "emergency"];
 export const POLICIES = ["ending", "spend-first", "normal", "preserve"];
-const COMPLEXITY = ["trivial", "standard", "hard", "frontier"];
 const BY_PROVIDER = [
   "provider exhausted",
   "pay-per-use/avoid, skipped",
@@ -266,88 +258,4 @@ export function dispatchRef(row: Row): string {
 export function pickable(scan: Scan): Row {
   const row = scan.rows[0] ?? deferNow("no offer meets the tier");
   return row.key[4] === POLICIES.indexOf("preserve") ? deferNow("a reserve pick") : row;
-}
-
-type Ranking = {
-  context: (floor: number, extra?: Pick<Context, "author" | "ladderCap">) => Context;
-  floors: ReturnType<typeof models.tierFloors>;
-  catalog: models.Catalog;
-  resolve: models.Resolve;
-  /** Empty unless the ranking reads the ledger. */
-  history: ReturnType<typeof ledgerRows>;
-};
-
-/** Runs a ranking over the loaded state; whatever Python would read differently defers. */
-export function ranking(
-  env: RoutingEnv,
-  run: (state: Ranking) => RoutingResult,
-  readsLedger = false,
-): RoutingResult {
-  try {
-    const given = rankingAssets(env, readsLedger);
-    models.checkView(given);
-    const catalog = models.loadCatalog(skillFile("catalog.yaml"), resolve(env.cwd, env.assetsPath));
-    const match = models.resolver(catalog);
-    const history = readsLedger ? ledgerRows(env) : [];
-    // Python reads a time without an offset in the local zone.
-    const now = { ms: Date.now(), offsetMinutes: -new Date().getTimezoneOffset() };
-    const assets = cooled(given, history, match, now);
-    const floors = models.tierFloors(assets);
-    const context: Ranking["context"] = (floor, extra) => ({
-      ...extra,
-      assets,
-      floor,
-      paced: floor >= Number(floors.get("T3")),
-      resolve: match,
-      now,
-      emergency: models.emergencyEfforts(catalog),
-      avoid: models.avoidMatch(assets, match),
-    });
-    return run({ context, floors, catalog, resolve: match, history });
-  } catch (error) {
-    if (error instanceof models.Defer) return deferNow(error.message);
-    if (error instanceof Error && "code" in error) return deferNow("state Python cannot read");
-    throw error;
-  }
-}
-
-export function selectRanked(given: Selection, env: RoutingEnv): RoutingResult {
-  const select = (state: Ranking): RoutingResult => {
-    const { context, floors, catalog, history } = state;
-    const author =
-      given.role === "reviewer"
-        ? (models.resolveImplementer(catalog, given.implementer) ?? deferNow("unknown implementer"))
-        : undefined;
-    const bump = given.risk === "high" ? 1 : 0;
-    const base = Math.min(4, COMPLEXITY.indexOf(given.complexity) + 1 + bump);
-    const tier = author ? Math.min(4, base + bump) : base;
-    const at = context(Number(floors.get(`T${tier}`)), { author });
-    const scan = rank(at, given.pairs);
-    // Only the implementer ranking reads how work turned out.
-    const evidence = {
-      rows: history,
-      assets: at.assets,
-      catalog,
-      resolve: state.resolve,
-      now: at.now.ms,
-    };
-    let order: { rows: readonly Row[]; lines: string[] } = { rows: scan.rows, lines: [] };
-    if (!author && history.length > 0 && scan.rows.length > 0)
-      order = calibrated(scan.rows, {
-        ...evidence,
-        complexity: given.complexity,
-        risk: given.risk,
-      });
-    const pick = pickable({ ...scan, rows: [...order.rows] });
-    const lines = author
-      ? [action(`dispatch reviewer ${dispatchRef(pick)} now`)]
-      : [
-          ...order.lines,
-          ...noteLines(scan.notes),
-          action(`dispatch ${dispatchRef(pick)} now; choose the reviewer when its step starts`),
-        ];
-    const contract = author && given.explicit ? REPORT_CONTRACT : [];
-    return handled(0, [...contract, ...lines]);
-  };
-  return ranking(env, select, true);
 }

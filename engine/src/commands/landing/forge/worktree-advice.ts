@@ -8,7 +8,7 @@ import { shellQuote } from "../../../commands-dispatch/pycompat.ts";
 import { preference, runGit } from "../../../core/entry.ts";
 import type { Policy, YamlMap } from "../../../core/entry.ts";
 import { splitLines, strip } from "../../../core/yaml.ts";
-import { checkView } from "../../../reviewer-selection/entry.ts";
+import { checkedView } from "../../../reviewer-selection/entry.ts";
 import { Defer } from "../../review/report-text.ts";
 import { optStr } from "../command.ts";
 import type { LandArgs } from "../command.ts";
@@ -43,7 +43,7 @@ function assetsOf(ports: AdvicePorts, a: LandArgs): YamlMap {
     throw new Defer("Python raises reading these assets");
   }
   if (assets.has("harnesses")) throw new Defer("harness overlays need Python");
-  checkView(assets);
+  checkedView(assets);
   return assets;
 }
 

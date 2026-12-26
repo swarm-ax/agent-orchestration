@@ -4,11 +4,11 @@ import { readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
-import { candRef, dispatchRef, noteLines, pickable, rank, ranking, type Row } from "./rank.ts";
-import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
+import { candRef, dispatchRef, noteLines, pickable, type Scan, type Row } from "./rank.ts";
+import { deferNow, type RoutingEnv } from "./types.ts";
 
 export const TIERS = ["T1", "T2", "T3"];
-const MAX_EFFORT = "high";
+
 const MAX_ESCALATIONS = 2;
 const decimalText = pythonRegex(String.raw`^\d+\.\d+\Z`);
 
@@ -68,7 +68,7 @@ function requireNoPlans(env: RoutingEnv): void {
 export function buildLadder(
   coordination: string,
   floor: number,
-  scan: ReturnType<typeof rank>,
+  scan: Scan,
   env: RoutingEnv,
   ignored: readonly string[] = [],
   deferRef?: string,
@@ -101,14 +101,4 @@ export function buildLadder(
           : "");
   const act = `launch the orchestrator on ${dispatchRef(start)}; ${body}; log it with --role orchestrator --rubric <rubric>`;
   return { lines: [...lines, ...notes], act };
-}
-
-export function selectLadder(given: Ladder, env: RoutingEnv): RoutingResult {
-  return ranking(env, ({ context, floors }) => {
-    const tier = TIERS[Number(given.coordination)] ?? deferNow("coordination");
-    const floor = Number(floors.get(tier));
-    const scan = rank(context(floor, { ladderCap: MAX_EFFORT }), given.pairs);
-    const { lines, act } = buildLadder(given.coordination, floor, scan, env, given.ignored);
-    return handled(0, [...lines, action(act)]);
-  });
 }

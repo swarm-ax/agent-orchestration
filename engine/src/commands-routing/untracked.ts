@@ -1,0 +1,68 @@
+import { preference } from "../core/entry.ts";
+import * as models from "../reviewer-selection/entry.ts";
+import { buildLadder, type Ladder } from "./ladder.ts";
+import { ledgerLines } from "./ledger-lines.ts";
+import { REPORT_CONTRACT, type Selection } from "./rank.ts";
+import {
+  rankReviewer,
+  implementerOffers,
+  orderOffers,
+  spareAdvisory,
+  type RankCall,
+} from "./reviewer-rank.ts";
+import { loadSelectHost, type SelectHost } from "./select-host.ts";
+import { rankTracked } from "./tracked-rank.ts";
+import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
+
+function untracked(env: RoutingEnv, run: (host: SelectHost) => RoutingResult): RoutingResult {
+  try {
+    const host = loadSelectHost(env, "", undefined, { untracked: true });
+    if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
+    const result = run(host);
+    if (!host.journal.verify()) deferNow("the host changed meanwhile");
+    return result;
+  } catch (error) {
+    if (error instanceof models.Defer) return deferNow(error.message);
+    if (error instanceof Error && "code" in error) return deferNow("state Python cannot read");
+    throw error;
+  }
+}
+
+export function selectRanked(given: Selection, env: RoutingEnv): RoutingResult {
+  return untracked(env, (host) => {
+    const call: RankCall = { ...given, available: given.pairs, untracked: true };
+    if (given.role === "reviewer") {
+      const pick = rankReviewer(call, host);
+      if (pick.stage !== 1) deferNow("no reviewer meets the tier");
+      return handled(0, [
+        ...(given.explicit ? REPORT_CONTRACT : []),
+        ...pick.notes,
+        ...ledgerLines(host),
+        action(pick.action),
+      ]);
+    }
+    const pick = rankTracked(call, host, env);
+    return handled(0, [...pick.notes, ...ledgerLines(host), action(pick.action)]);
+  });
+}
+
+export function selectLadder(given: Ladder, env: RoutingEnv): RoutingResult {
+  return untracked(env, (host) => {
+    if (preference(host.assets, "orchestrator") !== undefined) deferNow("orchestrator preferences");
+    const { scan, floor } = implementerOffers(
+      {
+        available: given.pairs,
+        implementer: "",
+        complexity: "",
+        risk: "",
+        untracked: true,
+        coordination: given.coordination,
+      },
+      host,
+    );
+    if (scan.granted.size) deferNow("a pending grant");
+    orderOffers(host.catalog, scan.rows);
+    const { lines, act } = buildLadder(given.coordination, floor, scan, env, given.ignored);
+    return handled(0, [...lines, ...spareAdvisory(scan), ...ledgerLines(host), action(act)]);
+  });
+}

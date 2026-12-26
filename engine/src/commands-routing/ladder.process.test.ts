@@ -46,6 +46,14 @@ const tinyScores = (top: string, other: string) => ({
 });
 
 const ranked: Case[] = [
+  {
+    name: "ledger",
+    args: ladder("1"),
+    assets: plain,
+    env: { AO_LEDGER_CACHE: "0" },
+    home: { "ledger.jsonl": "" },
+  },
+
   { name: "coordination of 4300 digits", args: ladder("0".repeat(4300)), assets: plain },
   { name: "smallest decimal score in the note", ...tinyScores("60.5", "0.0001") },
   ...["0", "1", "2"].map((coordination) => ({
@@ -258,7 +266,6 @@ const deferred: Case[] = [
     args: ladder("1"),
     assets: plain + "preferences:\n  orchestrator:\n    max_effort: medium\n",
   },
-  { name: "ledger", args: ladder("1"), assets: plain, home: { "ledger.jsonl": "" } },
   {
     name: "assets path with ..",
     args: ladder("1"),

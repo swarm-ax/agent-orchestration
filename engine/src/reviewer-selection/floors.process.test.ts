@@ -361,13 +361,11 @@ void test("the offered models match Python", () => {
         toMap(item.assets) as YamlMap,
         (item.available as string[] | null) ?? undefined,
       ) ?? null,
-    // Provider aliases need the harness view, which this port leaves to Python.
-    (item) => JSON.stringify(item.assets).includes("aliases"),
   );
 });
 
-void test("provider aliases are left to Python", () => {
+void test("ambiguous provider aliases are left to Python", () => {
   const { catalog } = catalogAt("aliases", models);
-  const assets = toMap({ providers: [{ id: "lab", aliases: ["x"] }] }) as YamlMap;
+  const assets = toMap({ providers: [{ id: "lab", aliases: ["x", "X"] }] }) as YamlMap;
   assert.throws(() => exposedModels(catalog, assets, []), Defer);
 });
