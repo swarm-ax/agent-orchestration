@@ -1,5 +1,5 @@
 // The recovery blocks of an all-plans tick: `_conversation_steps` and `_print_conversation_groups`
-// in skills/agent-orchestration/scripts/orch_tick.py, without `--mine` (which defers).
+// in skills/agent-orchestration/scripts/orch_tick.py, with `--mine`'s own-thread filter.
 import { join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";

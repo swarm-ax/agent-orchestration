@@ -45,8 +45,8 @@ function toPlanInputs(planRecords: PlanRecords, labels: Map<string, string>): Pl
 
 /**
  * `_batch_tick`: the conversations in progress in the folder's plans, their recovery blocks and
- * what the oracle decides about them. A plan the board's reader cannot take and anything that
- * reads children's health or legacy owners defers. `when.claim` evaluates against
+ * what the oracle decides about them. A plan the board's reader cannot take, child health that is
+ * not modelled and legacy owners defer. `when.claim` evaluates against
  * the claimed days and rewrites the returned lines, so the run under the lock decides the output.
  */
 export function report(
@@ -74,7 +74,7 @@ export function report(
         "tick",
       ).plans ?? [])
     : [];
-  const health = host.children(planRecords, mine);
+  const health = host.children(planRecords, mine, when.stamp);
   const plans = toPlanInputs(planRecords, itemLabels);
   const full = parsed.flags.has("--full");
   const ids = new Set(threads.map((row) => (row as { id: string }).id));
@@ -91,6 +91,7 @@ export function report(
       mine: mine ?? null,
       full,
       stall: { minutes: STALL_MINUTES },
+      advice: health.action,
       ...(host.assets === undefined ? {} : { statePrefixes: host.assets.board.folded }),
     });
     const kinds = new Map<string, number>();
@@ -100,15 +101,13 @@ export function report(
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([kind, count]) => `${count} ${kind}`);
     while (lines.length > 0) lines.pop();
-    const decisions =
-      health.action === null ? found.decisions : [health.action, ...found.decisions];
     lines.push(
       "conversations: " + (counts.length > 0 ? counts.join(", ") : "no in-progress items"),
       ...notes.map((note) => "note: " + note),
       ...recoveryLines(pdir, found.selected, found.alerts, claimed, when.day, full, mine),
       ...health.lines,
       ...(advisory === undefined ? [] : ["note: " + advisory]),
-      action(decisions.join("; ") || "none"),
+      action(found.decisions.join("; ") || "none"),
     );
     const stalled = found.alerts.some(
       (alert) =>

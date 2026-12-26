@@ -8,7 +8,8 @@ import { openAssets } from "../../host/assets.ts";
 import { utf8Io } from "../../host/text.ts";
 import { deferNow } from "../selection/types.ts";
 import { THREAD_ID_MAX, type Parsed } from "./args.ts";
-import { childHealth, checkoutPolicy } from "./child-health.ts";
+import { checkoutPolicy } from "./child-health.ts";
+import { boundChildHealth } from "./health.ts";
 import { absent, type BoardEnv } from "./sandbox.ts";
 import { checkCaller, type TickHost } from "./state.ts";
 
@@ -57,10 +58,10 @@ export function tickHost(env: BoardEnv, parsed: Parsed): TickHost {
   const policy = checkoutPolicy(env.cwd, env.env);
   if (OVERRIDES.some((field) => policy.fields.has(field)))
     deferNow("repository policy overrides tick options");
+  const check = boundChildHealth(env, assets, policy, parsed.flags.has("--full"));
   return {
     assets,
-    children: (records, mine) =>
-      childHealth(records, mine, { assets, policy, folded: assets?.board.folded }),
+    children: (records, mine, now) => check(records, mine, assets?.board.folded, now),
     dir: dirname(path),
     quality: pref("ledger.usage_enabled") === true,
     flagFast: pref("usage.flag_unapproved_fast") !== false,

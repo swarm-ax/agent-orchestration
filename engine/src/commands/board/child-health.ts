@@ -1,18 +1,21 @@
-// Child-health settings and child-plan discovery, matching `child_health_settings` and
-// `discover_children` in `skills/agent-orchestration/scripts/orch_child_health.py`.
-// Summarizing actual children (ledger scan, cap/friction/escalation aggregation) is step T3b and
-// defers cleanly before any lock or write.
+// `child_health_settings` and `discover_children` of orch_child_health.py, and the entry `board --mine`
+// and `tick --mine` share; it runs before any lock or write.
 import { preference } from "../../core/assets.ts";
 import type { Policy } from "../../core/policy.ts";
-import type { YamlValue } from "../../core/yaml.ts";
 import { openPolicy } from "../../host/policy.ts";
 import type { AssetsView } from "../../host/types.ts";
-import { pythonRegex } from "../../parity/regex.ts";
+import { typed } from "../review/round-policy.ts";
 import { checkoutRoot } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
-import { stateKind, type Plan, type StatePrefixes } from "./board-plans.ts";
+import type { Plan, StatePrefixes } from "./board-plans.ts";
+import { isDone } from "./child-plans.ts";
+import {
+  summarize,
+  type ChildHealthConfig,
+  type ChildHealthResult,
+  type Evidence,
+} from "./child-summary.ts";
 
-const HECHO = pythonRegex(String.raw`^hecho(?:\W|$)`, "u");
 const DEFAULTS = {
   window_hours: 24,
   cap_closures: 2,
@@ -20,58 +23,36 @@ const DEFAULTS = {
   escalations: 2,
 } as const;
 
-type ChildHealthConfig = {
-  window_hours: number;
-  cap_closures: number;
-  repeat_friction: number;
-  escalations: number;
-};
-
 type ChildHealthOptions = {
   assets?: AssetsView | undefined;
   policy?: Policy | undefined;
   folded?: StatePrefixes | undefined;
+  evidence?: () => Evidence;
 };
 
-type ChildHealthResult = {
-  lines: string[];
-  action: string | null;
-};
+const positive = (value: unknown): boolean =>
+  typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 2 ** 31 - 1;
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+function validChildHealth(value: unknown): boolean {
+  if (value === "off") return true;
+  if (!(value instanceof Map)) return false;
+  return [...value].every(
+    ([key, item]) => positive(item) && (key !== "repeat_friction" || Number(item) >= 2),
+  );
 }
 
-function isPositiveInt(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value > 0;
-}
-
-function yamlMapToRecord(value: YamlValue | undefined): Record<string, unknown> {
-  if (!(value instanceof Map)) return {};
-  const out: Record<string, unknown> = {};
-  for (const [key, entry] of value) {
-    if (typeof key === "string") out[key] = entry;
-  }
-  return out;
-}
-
+/** `Supervision.child_health` as Python keeps it: an invalid option drops the whole field. */
 function projectChildHealth(policy: Policy | undefined): unknown {
   if (policy === undefined) return undefined;
   if (policy.invalidFields.has("Supervision")) deferNow("Supervision policy needs Python");
   const raw = policy.fields.get("Supervision");
-  if (raw === undefined) return undefined;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    deferNow("Supervision policy needs Python");
-  }
-  if (!isPlainRecord(parsed)) deferNow("Supervision policy needs Python");
-  // Python drops the whole field, `child_health` included, when another known option is invalid.
-  const progress = parsed.report_progress;
+  const options = raw === undefined ? undefined : typed("Supervision", raw)?.[0];
+  if (options === undefined) return undefined;
+  const progress = options.get("report_progress");
   if (progress !== undefined && progress !== "on-state-change" && progress !== "always")
-    deferNow("Supervision policy needs Python");
-  return parsed.child_health;
+    return undefined;
+  const value = options.get("child_health");
+  return value !== undefined && validChildHealth(value) ? value : undefined;
 }
 
 /** `child_health_settings(assets, policy)`: `null` when disabled (`"off"`), else validated config. */
@@ -80,27 +61,15 @@ function childHealthSettings(assets?: AssetsView, policy?: Policy): ChildHealthC
     assets === undefined ? undefined : preference(assets.raw, "supervision.child_health");
   const project = projectChildHealth(policy);
   if (project === "off") return null;
-  if (isPlainRecord(project)) {
-    value = { ...yamlMapToRecord(value as YamlValue | undefined), ...project };
-  } else if (project !== undefined) {
-    deferNow("Supervision policy needs Python");
-  }
+  if (project instanceof Map) value = new Map([...(value instanceof Map ? value : []), ...project]);
   if (value === "off") return null;
-  const map = isPlainRecord(value) ? value : yamlMapToRecord(value as YamlValue | undefined);
-  const pick = (key: keyof ChildHealthConfig): number => {
-    const v = map[key];
-    return isPositiveInt(v) && (key !== "repeat_friction" || v >= 2) ? v : DEFAULTS[key];
-  };
-  return {
-    window_hours: pick("window_hours"),
-    cap_closures: pick("cap_closures"),
-    repeat_friction: pick("repeat_friction"),
-    escalations: pick("escalations"),
-  };
-}
-
-function isDone(state: string, folded: StatePrefixes | undefined): boolean {
-  return stateKind(state, folded) === "done" || HECHO.test(state.toLowerCase().trim());
+  const map = value instanceof Map ? value : new Map();
+  const picked = Object.entries(DEFAULTS).map(([key, fallback]) => {
+    const v: unknown = map.get(key);
+    const valid = positive(v) && (key !== "repeat_friction" || Number(v) >= 2);
+    return [key, valid ? Number(v) : fallback];
+  });
+  return Object.fromEntries(picked) as ChildHealthConfig;
 }
 
 /** `discover_children(planRecords, coordinator, folded)`: child plans owned by another thread. */
@@ -126,30 +95,28 @@ function discoverChildren(
   );
 }
 
-/** The repository policy of the call's checkout. */
 export const checkoutPolicy = (cwd: string, env: NodeJS.ProcessEnv | undefined): Policy =>
   openPolicy(checkoutRoot(cwd, env));
 
-/** The check `tickHost` binds to its assets and policy. */
 export type ChildCheck = (
   planRecords: readonly Plan[],
   coordinator: string | undefined,
+  now: string,
 ) => ChildHealthResult;
 
-/**
- * Shared child-health entry point for `board --mine` and `tick --mine`.
- * Returns `{ lines: [], action: null }` when disabled or when the coordinator has no children;
- * defers cleanly when children exist (T3b).
- */
 export function childHealth(
   planRecords: readonly Plan[],
   coordinator: string | undefined,
   options: ChildHealthOptions = {},
 ): ChildHealthResult {
-  if (coordinator === undefined || coordinator === "") return { lines: [], action: null };
+  const none = { lines: [], action: null };
+  if (coordinator === undefined || coordinator === "") return none;
   const config = childHealthSettings(options.assets, options.policy);
-  if (config === null) return { lines: [], action: null };
+  if (config === null) return none;
   const children = discoverChildren(planRecords, coordinator, options.folded);
-  if (children.length === 0) return { lines: [], action: null };
-  return deferNow("child health needs Python");
+  if (children.length === 0) return none;
+  if (options.policy?.fields.has("Board") === true)
+    deferNow("repository policy overrides the board");
+  const evidence = options.evidence?.() ?? deferNow("child health needs its ledger");
+  return summarize(children, config, options.assets, options.folded, evidence);
 }

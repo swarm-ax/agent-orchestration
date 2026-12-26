@@ -101,7 +101,7 @@ function decide(argv: readonly string[], env: BoardEnv): SelectionResult {
       },
       advisory,
       owner,
-      owner && boardChildHealth(env, assets, owner.mine),
+      owner && boardChildHealth(env, assets, owner.mine, parsed.flags.has("--full")),
     );
   }
   return handled(0, [summary, ...note, "ok: 0 item(s) across 0 plan(s); none needs the owner"]);

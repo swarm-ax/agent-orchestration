@@ -2,7 +2,7 @@ import { board, runCases, tick, type Case } from "./harness.process.test.ts";
 
 // T3a differential tests against the real orch.py:
 // 1. `tick --mine` with no child plans (snapshot and `--from t3`), filtering observations/alerts/holds.
-// 2. Child discovery: `Reports to:` header and delegated open threads defer; `done` / `hecho` do not.
+// 2. Child discovery: `Reports to:` header and delegated open threads add a summary; `done` / `hecho` do not.
 // 3. `supervision.child_health: off` (assets.yaml) and `Supervision: {"child_health": "off"}` (policy)
 //    disable child health so both `tick --mine` and `board --mine` answer natively even with children.
 const NOW = ["--now", "2026-03-04T05:06:07Z"];
@@ -131,20 +131,18 @@ const cases: Case[] = [
     [{ id: "t-1", status: "idle", updatedAt: FRESH, latestTurn: { state: "completed" } }],
   ),
 
-  // 2. Child discovery: header and open delegated threads defer; done/hecho do not.
+  // 2. Child discovery: header and open delegated threads are summarized; done/hecho are not.
   batch(
-    "tick --mine defers when a child plan reports to coordinator",
+    "tick --mine summarizes a child plan that reports to coordinator",
     ["--mine", "owner-1"],
     childByHeader,
     [thread("t-1", "completed")],
-    { defers: true },
   ),
   batch(
-    "tick --mine defers when a child plan is delegated via an open item",
+    "tick --mine summarizes a child plan delegated via an open item",
     ["--mine", "owner-1"],
     childByDelegation,
     [thread("child-1", "completed")],
-    { defers: true },
   ),
   batch(
     "tick --mine ignores delegated child when parent item is done",
@@ -210,13 +208,12 @@ const cases: Case[] = [
     },
   ),
   boardCase(
-    "board --mine defers when a child plan reports to coordinator",
+    "board --mine summarizes a child plan that reports to coordinator",
     ["--mine", "owner-1"],
     childByHeader,
-    { defers: true },
   ),
   batch(
-    "tick --mine defers when an invalid report_progress drops child_health off",
+    "tick --mine summarizes when an invalid report_progress drops child_health off",
     ["--mine", "owner-1"],
     childByHeader,
     [thread("t-1", "completed")],
@@ -225,19 +222,18 @@ const cases: Case[] = [
         [POLICY]:
           '# Policy\n\n- Supervision: {"child_health": "off", "report_progress": "bogus"}\n',
       },
-      defers: true,
     },
   ),
   boardCase(
-    "board --mine defers when an invalid report_progress drops child_health off",
+    "board --mine summarizes when an invalid report_progress drops child_health off",
     ["--mine", "owner-1"],
     childByHeader,
     {
+      home: { "assets.yaml": "preferences: {}\n" },
       files: {
         [POLICY]:
           '# Policy\n\n- Supervision: {"child_health": "off", "report_progress": "bogus"}\n',
       },
-      defers: true,
     },
   ),
 ];
