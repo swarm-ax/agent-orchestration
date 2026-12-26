@@ -37,6 +37,8 @@ const FLAT_REF = pythonRegex(
 );
 const GH_REPO_PATH = pythonRegex(String.raw`^[a-z0-9-]+/[a-z0-9_.-]+\Z`);
 const NUMERIC = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
+const ALL_DIGITS = pythonRegex(String.raw`^[0-9]+\Z`);
+const SUFFIXED_ITEM_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 const PARENTS = ["amendment_of", "amends", "parent_digest", "parent_row_id", "parent_conflict"];
 const CONTROLS = ["pin", "pinned", "disputed_authorship", "author_conflict", "cap_decision"];
 const PR_ROUTES = ["pull", "pulls", "pull-requests", "merge_requests"];
@@ -306,11 +308,63 @@ function classifyForeignLegacy(
   return undefined;
 }
 
+function nonNumericPrId(held: PlainObject, path: string): string | undefined {
+  const keys = Object.keys(held);
+  if (keys.length !== FORGE_KEYS.size || !keys.every((k) => FORGE_KEYS.has(k))) return undefined;
+  const { version, kind, authority, repo_path: repoPath, item_id: itemId, proof } = held;
+  if (version !== 1 || kind !== "pr" || authority !== "github.com" || repoPath !== path)
+    return undefined;
+  if (!isRecord(proof) || Object.keys(proof).length !== 1 || proof.fetch !== `github.com/${path}`)
+    return undefined;
+  return typeof itemId === "string" && SUFFIXED_ITEM_ID.test(itemId) && !ALL_DIGITS.test(itemId)
+    ? itemId
+    : undefined;
+}
+
+// Python takes no item witness from a label cut at 64 characters, only its own spelling.
+function isCutSpelling(label: string, itemId: string, ctx: OtherContext): boolean {
+  const written = `github.com/${ctx.path}#${itemId}`;
+  const sources = [written, `${ctx.path}#${itemId}`, `${ctx.repo}#${itemId}`];
+  return label === written || sources.some((source) => label === cleanRef(source));
+}
+
+// Python reads a forge route before "#" as a witness and strips a final "-" from the item.
+function isWholeSpelling(label: string, itemId: string, ctx: OtherContext): boolean {
+  const hash = label.indexOf("#");
+  if (hash <= 0 || label.indexOf("#", hash + 1) >= 0) return false;
+  if (label.slice(hash + 1) !== itemId || itemId.endsWith("-")) return false;
+  if (label.trim() !== label || PATH_PREFIX.test(label)) return false;
+  if (ROUTE_SEG.test(label.slice(0, hash))) return false;
+  if (label.includes("://") || label.includes("@") || label.includes("?")) return false;
+  const cleaned = cleanRef(label);
+  return cleaned !== cleanRef(ctx.ref) && cleaned !== ctx.ref;
+}
+
+// `select` and `complete` store uncleaned labels, so this rule has no length limit of its own.
+function isNonNumericPrRow(
+  row: PlainObject,
+  label: unknown,
+  held: unknown,
+  ctx: OtherContext,
+): boolean {
+  if (typeof label !== "string" || label === "" || label.includes("%")) return false;
+  if (!isAscii(label) || !isPrintable(label) || !isRecord(held)) return false;
+  if (row.repo !== ctx.repo || !PICK_HISTORY.has(row.event) || hasParentLink(row)) return false;
+  if (CONTROLS.some((f) => Boolean(row[f]))) return false;
+  const itemId = nonNumericPrId(held, ctx.path);
+  if (itemId === undefined) return false;
+  return label.length === 64
+    ? isCutSpelling(label, itemId, ctx)
+    : isWholeSpelling(label, itemId, ctx);
+}
+
 export function classifyOtherItem(row: PlainObject, ctx: OtherContext): boolean | undefined {
   if (row.event === "review-cap" || hasParentLink(row)) return undefined;
   const label = row.ref;
-  if (!safeShortLabel(label) || ctx.ref.length >= 64) return undefined;
   const held = row.ref_identity;
+  if (ctx.ref.length >= 64) return undefined;
+  if (isNonNumericPrRow(row, label, held, ctx)) return false;
+  if (!safeShortLabel(label)) return undefined;
   if (held === undefined) return classifyForeignLegacy(row, label, ctx);
   if (!isRecord(held)) return undefined;
   if (held.kind === "local") return classifyLocal(row, label, held, ctx, !ctx.isForeign(row));

@@ -361,6 +361,28 @@ const handledCases: Case[] = [
     ),
     env: handedOff,
   })),
+  {
+    name: "same-repo suffixed PR select-receipt row is ignored as Python does",
+    ledger: lines(
+      receipt(),
+      entry("select-receipt", {
+        ref: "github.com-o-r#12-ab1c",
+        ref_identity: prId("o/r", "12-ab1c"),
+      }),
+    ),
+    env: handedOff,
+  },
+  ...["12-" + "a".repeat(60), "12-" + "a".repeat(43)].map((itemId): Case => {
+    const label = `github.com-o-r#${itemId}`.slice(0, 64);
+    return {
+      name: `same-repo ${label.length}-character suffixed PR slice label is ignored as Python does`,
+      ledger: lines(
+        receipt(),
+        entry("select-receipt", { ref: label, ref_identity: prId("o/r", itemId) }),
+      ),
+      env: handedOff,
+    };
+  }),
 ];
 
 await runCases(handledCases);

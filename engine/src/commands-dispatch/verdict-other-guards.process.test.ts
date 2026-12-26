@@ -1,5 +1,6 @@
 import { cleanRef } from "../projection/clean-ref.ts";
 import {
+  flags,
   identity,
   lines,
   receipt,
@@ -296,6 +297,184 @@ const deferGuards: Case[] = [
     defers: true,
     env: handedOff,
   })),
+  ...[
+    ["github.com-o-r#12", "12-"],
+    ["github.com-o-r#12-", "12-"],
+    ["github.com/o/r#12-", "12-"],
+    [`o/r/pull/12#12-${"a".repeat(49)}`, `12-${"a".repeat(49)}`],
+    [`o/r/pull/12#12-${"a".repeat(50)}`, `12-${"a".repeat(50)}`],
+  ].map(([label = "", item = ""]): Case => ({
+    name: `${label.length}-character label ${label.slice(0, 24)} with item ${item.slice(0, 8)} defers`,
+    ledger: lines(
+      receipt(),
+      entry("select-receipt", { ref: label, ref_identity: prId("o/r", item) }),
+    ),
+    defers: true,
+    env: handedOff,
+  })),
+  ...[
+    "o/r/pull/12#12-ab1c",
+    "o/r/pulls/12#12-ab1c",
+    "o/r/pull-requests/12#12-ab1c",
+    "o/r/merge_requests/12#12-ab1c",
+    "x/issues/12#12-ab1c",
+    "github.com/o/r/pull/12/files#12-ab1c",
+  ].map((label): Case => ({
+    name: `suffixed PR select-receipt labelled ${label} defers`,
+    ledger: lines(
+      receipt(),
+      entry("select-receipt", { ref: label, ref_identity: prId("o/r", "12-ab1c") }),
+    ),
+    defers: true,
+    env: handedOff,
+  })),
+  ...[
+    `github.com-o-r#12-${"b".repeat(60)}`.slice(0, 64),
+    `o/r/pull/12#12-${"a".repeat(60)}`.slice(0, 64),
+  ].map((label): Case => ({
+    name: `64-character label that is not the written cut ${label.slice(0, 20)} defers`,
+    ledger: lines(
+      receipt(),
+      entry("select-receipt", {
+        ref: label,
+        ref_identity: prId("o/r", `12-${"a".repeat(60)}`),
+      }),
+    ),
+    defers: true,
+    env: handedOff,
+  })),
+  {
+    name: "suffixed PR select-receipt under other repo defers",
+    ledger: lines(
+      receipt(),
+      entry("select-receipt", {
+        repo: "other",
+        ref: "github.com-o-r#12-ab1c",
+        ref_identity: prId("o/r", "12-ab1c"),
+      }),
+    ),
+    defers: true,
+    env: handedOff,
+  },
+  {
+    name: "suffixed PR select-receipt with other repo_path defers",
+    ledger: lines(
+      receipt(),
+      entry("select-receipt", {
+        ref: "github.com-o-other#12-ab1c",
+        ref_identity: prId("o/other", "12-ab1c"),
+      }),
+    ),
+    defers: true,
+    env: handedOff,
+  },
+  {
+    name: "suffixed PR non-selection event defers",
+    ledger: lines(
+      receipt(),
+      round({
+        ref: "github.com-o-r#12-ab1c",
+        ref_identity: prId("o/r", "12-ab1c"),
+      }),
+    ),
+    defers: true,
+    env: handedOff,
+  },
+  ...(
+    [
+      ["pin", true],
+      ["pinned", true],
+      ["disputed_authorship", true],
+      ["author_conflict", true],
+      ["cap_decision", "final-review"],
+    ] as const
+  ).map(([field, value]): Case => ({
+    name: `suffixed PR select-receipt with control ${field} defers`,
+    ledger: lines(
+      receipt(),
+      entry("select-receipt", {
+        ref: "github.com-o-r#12-ab1c",
+        [field]: value,
+        ref_identity: prId("o/r", "12-ab1c"),
+      }),
+    ),
+    defers: true,
+    env: handedOff,
+  })),
+  ...(
+    [
+      ["amendment_of", "deadbeef"],
+      ["amends", "deadbeef"],
+      ["parent_digest", "deadbeef"],
+      ["parent_row_id", "deadbeef"],
+      ["parent_conflict", true],
+    ] as const
+  ).map(([field, value]): Case => ({
+    name: `suffixed PR select-receipt with parent link ${field} defers`,
+    ledger: lines(
+      receipt(),
+      entry("select-receipt", {
+        ref: "github.com-o-r#12-ab1c",
+        [field]: value,
+        ref_identity: prId("o/r", "12-ab1c"),
+      }),
+    ),
+    defers: true,
+    env: handedOff,
+  })),
+  {
+    name: "suffixed PR select-receipt with numeric item_id defers",
+    ledger: lines(
+      receipt(),
+      entry("select-receipt", {
+        ref: "github.com-o-r#012",
+        ref_identity: prId("o/r", "012"),
+      }),
+    ),
+    defers: true,
+    env: handedOff,
+  },
+  {
+    name: "suffixed PR select-receipt with item_id different from ref tail defers",
+    ledger: lines(
+      receipt(),
+      entry("select-receipt", {
+        ref: "github.com-o-r#12-ab1c",
+        ref_identity: prId("o/r", "12-zzzz"),
+      }),
+    ),
+    defers: true,
+    env: handedOff,
+  },
+  {
+    name: "suffixed PR select-receipt labelled with 68 characters is ignored as Python does",
+    ledger: lines(
+      receipt(),
+      entry("select-receipt", {
+        ref: `github.com-o-r#12-${"a".repeat(50)}`,
+        ref_identity: prId("o/r", `12-${"a".repeat(50)}`),
+      }),
+    ),
+    env: handedOff,
+  },
+  (() => {
+    const longPath = `o/${"r".repeat(50)}`;
+    const longRef = `github.com/${longPath}#12`;
+    return {
+      name: "suffixed PR select-receipt with subject ref of 64+ characters defers",
+      remote: `https://github.com/${longPath}.git`,
+      args: flags({ "--ref": longRef }),
+      ledger: lines(
+        receipt({ ref: cleanRef(longRef), ref_identity: prId(longPath, "12") }),
+        entry("select-receipt", {
+          ref: "github.com-o-r#12-ab1c",
+          ref_identity: prId(longPath, "12-ab1c"),
+        }),
+      ),
+      defers: true,
+      env: handedOff,
+    };
+  })(),
 ];
 
 await runCases(deferGuards);
