@@ -1,4 +1,0 @@
----
-bump: patch
----
-- Preload `LedgerSnapshot` outside `reviews.lock.sqlite` and validate the lock-entry delta fail-closed via `refresh_locked_scope(core, inv)` and `LedgerSnapshot.advance_if_unaffected(store, inv)` in `review-round`.
