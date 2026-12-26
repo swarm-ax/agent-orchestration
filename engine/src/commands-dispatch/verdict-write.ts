@@ -105,7 +105,10 @@ function commitLocked(
     else if (next.plan.run === "") box.out = missingTurn(next.plan);
     else {
       const write = makeWriter(next.accepted, real, env);
-      if (!appendBound(write, next)) throw new Error("tail changed");
+      // An already-bound call appends nothing here, so it verifies on its own.
+      const current =
+        next.plan.bound !== undefined ? verifyJournal(next) : appendBound(write, next);
+      if (!current) throw new Error("tail changed");
       box.out = { status: "done", current: next, write };
     }
   });
