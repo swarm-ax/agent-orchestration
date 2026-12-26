@@ -7,6 +7,10 @@ import * as f from "./forge/entry.ts";
 
 export { repoOf };
 
+function rejectSpecial(name: string, key: string): void {
+  if (name === "__proto__") defer(key);
+}
+
 export function retroField(key: string, raw: string, hasLanes: boolean): Json {
   if (key === "Retro land" && !hasLanes) return raw;
   try {
@@ -21,6 +25,7 @@ export function retroField(key: string, raw: string, hasLanes: boolean): Json {
     if (!f.isDict(value)) return defer(key);
     const result: Record<string, Json> = {};
     for (const [name, item] of value) {
+      rejectSpecial(name, key);
       if (item instanceof f.PyFloat && Number.isFinite(item.value)) result[name] = item.value;
       else if (
         item === null ||

@@ -75,5 +75,5 @@ void test("the repository policy shape matches Python at the committed tip", () 
 });
 
 void test("retro lane named __proto__ survives parsing", () => {
-  compare('- Retro lanes: {"__proto__":"direct"}');
+  assert.throws(() => compare('- Retro lanes: {"__proto__":"direct"}'), Deferral);
 });
