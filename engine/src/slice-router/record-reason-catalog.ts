@@ -265,6 +265,7 @@ export const STATIC_REASON_JSON = String.raw`[
   "observed settings need Python: option entry", "observed settings need Python: option id",
   "observed settings need Python: options shape", "observed settings need Python: pool policy",
   "observed settings need Python: raw transcript payload", "observed settings need Python: root not object",
+  "observed settings need Python: standard input",
   "observed settings need Python: structuredContent not object", "observed settings need Python: t3_tier_option",
   "observed settings need Python: value text", "observed value", "old_base", "old_head", "on_cap", "on_cap needs Python",
   "only a manual single-run capture is decided here", "only a manual single-run capture is decided without a sessions folder",

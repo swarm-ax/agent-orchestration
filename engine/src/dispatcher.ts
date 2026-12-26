@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { daemonReply, isRpcResponse } from "./contracts.ts";
 import { exitStatus } from "./exit-status.ts";
 import { skillFile } from "./skill-dir.ts";
+import { feedStdin, stdinTaken } from "./stdin-handover.ts";
 
 export const bridge = fileURLToPath(new URL("../bridge.py", import.meta.url));
 
@@ -158,7 +159,7 @@ function launch(
     try {
       child = spawn("python3", args, {
         env: process.env,
-        stdio: [input ? "pipe" : "inherit", rpc ? "pipe" : "inherit", "inherit"],
+        stdio: [input || stdinTaken() ? "pipe" : "inherit", rpc ? "pipe" : "inherit", "inherit"],
       });
     } catch (error) {
       cleanup();
@@ -166,12 +167,11 @@ function launch(
       settled(1);
       return;
     }
-    if (input) {
-      child.stdin?.on("error", () => {
-        /* Child exit determines the command status. */
-      });
-      child.stdin?.end(input);
-    }
+    child.stdin?.on("error", () => {
+      /* Child exit determines the command status. */
+    });
+    if (input) child.stdin?.end(input);
+    else if (stdinTaken()) feedStdin(child);
     readChild(child, rpc, cleanup, settled);
   };
   setImmediate(() => setImmediate(start));

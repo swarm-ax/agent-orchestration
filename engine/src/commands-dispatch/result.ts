@@ -66,7 +66,7 @@ type Parsed = { flags: Map<string, string | true>; positionals: string[] };
 /**
  * Strict reader for `--flag value`, `--flag=value` and switches. Anything argparse could treat
  * differently defers: unknown or abbreviated flags, repeats, `--`, values or positionals with a
- * leading `-`, and a missing value.
+ * leading `-` (but `--observed -`, standard input), and a missing value.
  */
 export function readArgs(
   argv: readonly string[],
@@ -88,7 +88,8 @@ export function readArgs(
       flags.set(name, true);
     } else if (valued.includes(name)) {
       const value = cut < 0 ? argv[++at] : token.slice(cut + 1);
-      if (value === undefined || value.startsWith("-")) deferNow("flag value");
+      const stdin = value === "-" && name === "--observed";
+      if (value === undefined || (value.startsWith("-") && !stdin)) deferNow("flag value");
       flags.set(name, value);
     } else deferNow("flag needs argparse");
   }

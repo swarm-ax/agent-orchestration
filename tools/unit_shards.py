@@ -244,7 +244,7 @@ ENGINE_INPUTS = {
     "src/parity/regex.ts": CLI_TESTS | PROJECTION_TESTS | {"test_slice3b2_lineage_ratchet"},
     **{f"src/{name}.ts": CLI_TESTS for name in (
         "cli", "cli-routes", "contracts", "dispatcher", "encode-page", "encoding",
-        "exit-status", "main", "review-projection", "reviews",
+        "exit-status", "main", "review-projection", "reviews", "stdin-handover",
     )},
     **{f"src/{name}.ts": DAEMON_TESTS for name in (
         "daemon", "daemon-checkout", "daemon-client", "daemon-events", "daemon-frames", "daemon-group",

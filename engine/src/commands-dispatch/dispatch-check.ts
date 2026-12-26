@@ -88,7 +88,7 @@ function selectionRefusal(
     let found: ReturnType<typeof readReceipt>;
     let file: ReturnType<typeof normalizeObserved>;
     try {
-      const journal = openDispatchJournal(prepared, checkout, rawObs);
+      const journal = openDispatchJournal(prepared, checkout, rawObs === "-" ? undefined : rawObs);
       const assets = receiptAssets(checkout, prepared.assetsPath);
       file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath);
       found = readReceipt(input, prepared, assets, journal, checkout, insideLock, hooks);
