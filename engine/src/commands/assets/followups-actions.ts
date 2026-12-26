@@ -186,7 +186,7 @@ function dumpAscii(v: YamlValue | undefined): string {
   if (keys.some((k) => Array.from(k).length !== k.length)) deferNow("astral JSON key");
   return `{${keys.map((k) => `${dumpAscii(k)}:${dumpAscii(v.get(k))}`).join(",")}}`;
 }
-function followupSelectors(entries: readonly YamlMap[]): [string, YamlMap][] {
+export function followupSelectors(entries: readonly YamlMap[]): [string, YamlMap][] {
   const hashes = entries.map((e) =>
     createHash("sha256").update(dumpAscii(e)).digest("hex").slice(0, 16),
   );
@@ -209,7 +209,7 @@ function pyOriginStr(v: YamlValue | undefined): string {
     ? String(v)
     : deferNow("non-scalar followup origin field");
 }
-const followupOrigin = (e: YamlMap) =>
+export const followupOrigin = (e: YamlMap): string =>
   `thread ${shown(pyOriginStr(e.get("thread")), 100)}, recorded at ${shown(pyOriginStr(e.get("recorded_at")), 50)}`;
 
 function editCmd(

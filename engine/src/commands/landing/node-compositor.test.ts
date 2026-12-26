@@ -593,32 +593,3 @@ for (const [branch, tip, expected, dual = false] of [
     });
   });
 }
-
-void test("low-risk precheck ignores queued review followups for a local landing", () => {
-  withTmp((dir) => {
-    const { env } = makeEnv(dir, { exec: makeRangeDiffExec(dir) });
-    const assets = join(dir, "assets.yaml");
-    writeFileSync(
-      assets,
-      "followups:\n  - {kind: preferred-review, ref: item-1, needs: '!alpha/T2'}\n",
-    );
-    const result = landCheckCmd(
-      [
-        "--ref",
-        "item-1",
-        "--risk",
-        "low",
-        "--repo-dir",
-        dir,
-        "--base",
-        SHA_A,
-        "--head",
-        SHA_B,
-        "--assets",
-        assets,
-      ],
-      env,
-    );
-    assert.equal(result.status, "handled", JSON.stringify(result));
-  });
-});

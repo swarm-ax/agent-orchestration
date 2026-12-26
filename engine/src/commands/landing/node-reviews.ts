@@ -10,6 +10,7 @@ import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
 import { authorRuns, receiptFor, ledgerRefKey, scopeRows } from "./review-authors.ts";
 export { governanceSnapshot, watchInputs } from "./governance.ts";
+export { planFollowups } from "./entry-p8b.ts";
 
 type Row = rev.Row;
 type Emit = (l: string) => void;
@@ -29,12 +30,15 @@ const UN2 = [...UN, "candidate_manifest_sha256", "unexecuted", "resolves"];
 const SCOPE = new Set<unknown>(["implementation", "select", "scope"]);
 const AUTH_EV = new Set<unknown>("select implementation complete self-review".split(" "));
 const LEG_EV = new Set<unknown>([...AUTH_EV, "review-round", "review-cap"]);
-const FU0 = { exposed: [], holdHours: 24, allFollowups: [], followups: [], hold: null };
-const nowOf = (d: Date) => ({ ms: d.getTime(), offsetMinutes: -d.getTimezoneOffset() });
+export const nowOf = (d: Date): { ms: number; offsetMinutes: number } => ({
+  ms: d.getTime(),
+  offsetMinutes: -d.getTimezoneOffset(),
+});
 const chainOf = (ev: RevEv) => (Object.keys(ev.chain).length > 0 ? ev.chain : null);
-const loadCat = (p: PreSlice) => loadCatalog(rev.catalogFile(p.catalogPath), p.assetsPath);
-const hasFu = (as: Assets, u = as.get("followups")) =>
-  u !== undefined && u !== null && (!Array.isArray(u) || u.length > 0);
+export function loadCat(p: PreSlice, exists?: (path: string) => boolean): Catalog {
+  const path = rev.catalogFile(p.catalogPath);
+  return exists && !exists(path) ? new Map() : loadCatalog(path, p.assetsPath);
+}
 const g = (m: unknown, k: string): unknown => (m instanceof Map ? m.get(k) : undefined);
 const chainAdv = (m: Assets) => g(g(g(m, "preferences"), "review"), "chain_plan") === "advisory";
 const hasStore = (e?: Env) => ((e ?? process.env)["AO_DAEMON_STATE_STORE"] ?? "").trim() !== "";
@@ -78,6 +82,7 @@ export type GateLike = {
   inputs?: Ns;
   landingDecision: unknown;
   deferReminder: (fn: () => string | readonly string[] | null, prefix?: string) => void;
+  followupBlockers?: readonly f.PyObject[];
   hold: (r: string, act?: Str, rec?: boolean, em?: Emit) => number;
   recordPassed: () => void;
 };
@@ -93,6 +98,7 @@ export type PreSlice = Record<"repoDir" | "assetsPath" | "catalogPath" | "ledger
   assets: Assets;
   grants: Map<string, f.PyJson>;
   gateInputs: Ns;
+  followups?: { plan?: p8b.FollowupPlan };
 };
 export type PolSlice = { ledgerPath: string; lp: ld.LandingPolicy; parsed: JO };
 export type RC = {
@@ -132,7 +138,6 @@ function matchRange(rc: RC, rows: readonly Row[], allow: boolean) {
 function precheckPolicy(a: Ns, pol: LP, git?: G, env?: Env, cl?: boolean) {
   if ((cl !== true && hasStore(env)) || badRef(a, pol.ref)) defer("store-or-ref");
   if (ld.optStr(a, "clear_followup") !== undefined) defer("--clear-followup");
-  if ((a["risk"] === "high" || pol.required) && hasFu(pol.approvalAssets)) defer("followups");
   if (pol.signal !== "none" || chainAdv(pol.approvalAssets)) defer("signal-or-advisory");
   const [bArg, hArg] = [ld.optStr(a, "base")?.toLowerCase(), ld.optStr(a, "head")?.toLowerCase()];
   if (bArg === undefined || !rev.isCommitSha(bArg)) return defer("non-full --base");
@@ -336,7 +341,7 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
   const [{ o, a, pre }, { lp: p, ledgerPath: lp, parsed }] = [rc, rc.pol];
   const [files, clock] = [f.nodeStateFiles(o.cwd), () => p9a.nodeClock(o).monotonic()];
   const { replay, repoDir, clearing, prepared, assets, li, gate } = pre;
-  const [chain, badFu] = [chainOf(ev), hasFu(assets) || hasFu(p.approvalAssets)];
+  const [chain, fu] = [chainOf(ev), pre.followups?.plan];
   if (clearing || (chain !== null && Object.hasOwn(chain, "__proto__"))) defer("clr-proto");
   const [m, tr] = [chain?.["merges"], rc.chainTracker ?? p9a.createRevalidatedChainState(a)];
   if (m !== undefined && !(Array.isArray(m) && m.every((x) => typeof x === "string"))) defer("m");
@@ -365,7 +370,7 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
     onRevalidatedChainState: tr.onRevalidatedChainState,
     revalidatedChainState: readRev,
     mergeChain: p9a.nodeMergeChainPorts(o, rc.appendMC, mcO),
-    followupInputs: (catalog) => (badFu ? defer("landing followups") : { catalog, ...FU0 }),
+    ...p8b.followupPorts(fu, gate, pre.gateInputs, em),
     checkTarget: (head, capRecovery, capFinal) => {
       if (li.targetTip === null) return undefined;
       const t1 = { a, replay, repoDir, tip: li.targetTip, localRemote: li.localRemote, head };

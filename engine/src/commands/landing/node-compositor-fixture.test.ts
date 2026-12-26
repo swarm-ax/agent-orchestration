@@ -68,7 +68,11 @@ export function makeRepoFixture(policyMd?: string): RepoFixture {
   return { dir, repo, assets, base, head, env };
 }
 
-export function runPy(args: readonly string[], cwd: string, env: Readonly<Record<string, string>>) {
+export function runPy(
+  args: readonly string[],
+  cwd: string,
+  env: Readonly<Record<string, string>>,
+): { exitCode: number; stdout: string; stderr: string } {
   const res = spawnSync("python3", [ORCH, "land-check", ...args], {
     cwd,
     encoding: "utf8",
@@ -81,7 +85,12 @@ export function appendRow(ledger: string, row: Record<string, unknown>): void {
   writeFileSync(ledger, JSON.stringify(row) + "\n", { flag: "a" });
 }
 
-export function cleanRow(ref: string, base: string, head: string, runId: string) {
+export function cleanRow(
+  ref: string,
+  base: string,
+  head: string,
+  runId: string,
+): Record<string, unknown> {
   return {
     event: "review-round",
     repo: "demo",

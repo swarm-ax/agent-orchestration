@@ -185,7 +185,7 @@ function buildPolicy(fx: Fixture, assetsPath: string, ledger: string, a: ld.Land
   return { lp, li, assets, envO, git: nodeCheckoutGit(envO, fx.repo) };
 }
 
-void test("F1 differential: high-risk preferred-review followup and --clear-followup hold in Python and Defer pre-lock in TS", () => {
+void test("F1: followups pass the read-only ledger precheck while clear-followup defers", () => {
   const fx = makeFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
   try {
     const assetsPath = join(fx.dir, "state/assets-f1.yaml");
@@ -232,7 +232,7 @@ void test("F1 differential: high-risk preferred-review followup and --clear-foll
       ledger: tsL,
     };
     const builtHi = buildPolicy(fx, assetsPath, tsL, aHi);
-    assert.throws(() => precheckEntries(tsL, aHi, builtHi.lp, builtHi.git), Defer);
+    precheckEntries(tsL, aHi, builtHi.lp, builtHi.git);
     assert.deepEqual(readdirSync(tsDir), ["ledger.jsonl"]);
 
     assert.equal(

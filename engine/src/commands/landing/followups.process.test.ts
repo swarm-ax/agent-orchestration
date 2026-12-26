@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { pythonRegex } from "../../parity/regex.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
 import { cleanRow, makeRepoFixture, runPy } from "./node-compositor-fixture.test.ts";
 
@@ -28,16 +29,23 @@ void test("landing followups match Python decisions and record the same hold rea
         rows: [entry, entry],
         discovery: true,
         code: 3,
-        output: /usable now.*×2/,
+        output: pythonRegex("usable now.*×2"),
       },
-      { name: "soon", rows: [entry], discovery: true, reset: "14", code: 3, output: /14:02:00/ },
+      {
+        name: "soon",
+        rows: [entry],
+        discovery: true,
+        reset: "14",
+        code: 3,
+        output: pythonRegex("14:02:00"),
+      },
       {
         name: "later",
         rows: [{ ...entry, kind: "resume", after: "2026-12-27T12:00:00Z" }],
         discovery: true,
         reset: "17",
         code: 0,
-        output: /17:02:00/,
+        output: pythonRegex("17:02:00"),
       },
       {
         name: "unknown",
@@ -45,28 +53,45 @@ void test("landing followups match Python decisions and record the same hold rea
         discovery: true,
         reset: "",
         code: 0,
-        output: /renews unknown/,
+        output: pythonRegex("renews unknown"),
       },
-      { name: "no matching model", rows: [entry], code: 0, output: /no matching model offered/ },
+      {
+        name: "no matching model",
+        rows: [entry],
+        code: 0,
+        output: pythonRegex("no matching model offered"),
+      },
       {
         name: "unscoped",
         rows: [{ ...entry, ref: "current-task" }],
         code: 3,
-        output: /clear and retry/,
+        output: pythonRegex("clear and retry"),
+      },
+      {
+        name: "discovered alias",
+        rows: [entry],
+        discovery: true,
+        alias: true,
+        code: 3,
+        output: pythonRegex("usable now"),
       },
       { name: "non-high local", rows: [entry], discovery: true, risk: "low", code: 0 },
     ];
     for (const c of cases) {
-      const pool = c.discovery
-        ? [
-            {
-              id: "pool-a",
-              family: "beta",
-              status: c.reset === undefined ? "ok" : "exhausted",
-              ...(c.reset ? { exhausted_until: `2026-12-26T${c.reset}:00:00+00:00` } : {}),
-            },
-          ]
-        : [];
+      const pool =
+        c.discovery === true
+          ? [
+              {
+                id: "pool-a",
+                family: "beta",
+                ...(c.alias === true ? { aliases: ["pool-alias"] } : {}),
+                status: c.reset === undefined ? "ok" : "exhausted",
+                ...(c.reset !== undefined && c.reset !== ""
+                  ? { exhausted_until: `2026-12-26T${c.reset}:00:00+00:00` }
+                  : {}),
+              },
+            ]
+          : [];
       writeFileSync(
         fx.assets,
         JSON.stringify({
@@ -94,8 +119,11 @@ void test("landing followups match Python decisions and record the same hold rea
         catalog,
         "--ledger",
         ledger,
-        ...(c.discovery ? ["--available", "pool-a:model-x"] : []),
+        ...(c.discovery === true
+          ? ["--available", c.alias === true ? "pool-alias:model-x" : "pool-a:model-x"]
+          : []),
       ];
+      rmSync(ledger + ".gates.json", { force: true });
       const baseline = JSON.stringify(cleanRow("item-1", fx.base, fx.head, "rev-1")) + "\n";
       const gates = () =>
         readFileSync(ledger, "utf8")
@@ -109,11 +137,27 @@ void test("landing followups match Python decisions and record the same hold rea
       assert.equal(py.exitCode, c.code, `${c.name}: ${JSON.stringify(py)}`);
       if (c.output) assert.match(py.stdout, c.output, c.name);
       const expected = gates();
+      const index = ledger + ".gates.json";
+      const indexText = () => {
+        try {
+          return readFileSync(index, "utf8");
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+          return "{}";
+        }
+      };
+      const pythonIndex = JSON.parse(indexText()) as Record<string, { followups: string[] }>;
       rmSync(ledger + ".gates.json", { force: true });
       writeFileSync(ledger, baseline);
       const ts = landCheckCmd(args, { cwd: fx.repo, env: fx.env });
       assert.deepEqual(ts, { status: "handled", ...py }, c.name);
       assert.deepEqual(gates(), expected, c.name);
+      const nativeIndex = JSON.parse(indexText()) as typeof pythonIndex;
+      assert.deepEqual(
+        Object.values(nativeIndex).map((g) => g.followups),
+        Object.values(pythonIndex).map((g) => g.followups),
+        c.name,
+      );
     }
   } finally {
     rmSync(fx.dir, { recursive: true, force: true });
@@ -151,6 +195,96 @@ void test("clear-followup defers before creating ledger state or editing assets"
     assert.equal(ts.status, "defer", JSON.stringify(ts));
     assert.deepEqual(readdirSync(state), before);
     assert.equal(readFileSync(fx.assets, "utf8"), body);
+  } finally {
+    rmSync(fx.dir, { recursive: true, force: true });
+  }
+});
+
+void test("forge followups distinguish a different item, an unscoped ref, and an owner association", () => {
+  const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
+  try {
+    const target = "github.com/org/demo#7";
+    const adapter = join(fx.dir, "adapter");
+    const ledger = join(fx.dir, "state/forge.jsonl");
+    const receipt = join(fx.dir, "receipt.json");
+    const catalog = join(fx.dir, "catalog.yaml");
+    const forgeState = {
+      repo: "github.com/org/demo",
+      target,
+      base: fx.base,
+      head: fx.head,
+      base_ref: "main",
+      draft: false,
+      merge_queue: false,
+    };
+    writeFileSync(adapter, `#!/bin/sh\ncat >/dev/null\necho '${JSON.stringify(forgeState)}'\n`);
+    chmodSync(adapter, 0o755);
+    writeFileSync(catalog, "models:\n  - id: model-x\n    family: beta\n    scores: {high: 90}\n");
+    const label = "demo-task";
+    const cases = [
+      { ref: "github.com/org/demo#8", code: 0, phrase: pythonRegex("action: pass the receipt") },
+      {
+        ref: "https://github.com/org/demo/pull/7",
+        code: 3,
+        phrase: pythonRegex("legacy_item_refs"),
+      },
+      { ref: label, code: 3, phrase: pythonRegex("legacy_item_refs") },
+      { ref: label, associated: true, code: 3, phrase: pythonRegex("usable now") },
+      { ref: target, code: 3, phrase: pythonRegex("usable now") },
+    ];
+    for (const c of cases) {
+      const legacy =
+        c.associated === true
+          ? { legacy_item_refs: { [target]: { repo: "demo", ref: label } } }
+          : {};
+      writeFileSync(
+        fx.assets,
+        JSON.stringify({
+          preferences: { review: { cross_family_high_risk: false, ...legacy } },
+          providers: [{ id: "pool-a", family: "beta" }],
+          followups: [{ kind: "preferred-review", ref: c.ref, needs: "!alpha/T2" }],
+        }),
+      );
+      const args = [
+        "--ref",
+        target,
+        "--risk",
+        "high",
+        "--repo-dir",
+        fx.repo,
+        "--adapter",
+        adapter,
+        "--target",
+        target,
+        "--write-receipt",
+        receipt,
+        "--assets",
+        fx.assets,
+        "--ledger",
+        ledger,
+        "--catalog",
+        catalog,
+        "--available",
+        "pool-a:model-x",
+      ];
+      const seed = () => {
+        rmSync(ledger + ".gates.json", { force: true });
+        rmSync(receipt, { force: true });
+        writeFileSync(
+          ledger,
+          JSON.stringify(
+            cleanRow(c.associated === true ? label : target, fx.base, fx.head, "review-1"),
+          ) + "\n",
+        );
+      };
+      seed();
+      const py = runPy(args, fx.repo, fx.env);
+      assert.equal(py.exitCode, c.code, py.stdout + py.stderr);
+      assert.match(py.stdout, c.phrase);
+      seed();
+      const ts = landCheckCmd(args, { cwd: fx.repo, env: fx.env });
+      assert.deepEqual(ts, { status: "handled", ...py }, c.ref);
+    }
   } finally {
     rmSync(fx.dir, { recursive: true, force: true });
   }
