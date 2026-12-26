@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import process from "node:process";
 
-import { BRACKETS } from "../commands/ledger/reader.ts";
+import { BRACKETS, hasBareCarriageReturn } from "../commands/ledger/reader.ts";
 import { parseJson } from "../commands/selection/io.ts";
 import { strip as pyStrip } from "../core/yaml.ts";
 import type { Row } from "./ledger.ts";
@@ -304,12 +304,12 @@ function scanArchiveLines(
     const cut = read === 0 ? end : buffer.subarray(0, end).lastIndexOf(0x0a) + 1;
     if (cut > 0) {
       const block = buffer.subarray(0, cut);
-      if (block.includes(0x0d)) throw new Error("ledger has carriage returns");
+      if (hasBareCarriageReturn(block)) throw new Error("ledger has carriage returns");
       if (!isUtf8(block)) throw new Error("the ledger is not UTF-8");
       for (let from = 0; from < block.length;) {
         const nl = block.indexOf(0x0a, from);
         const to = nl < 0 ? block.length : nl;
-        onLine(block, from, to);
+        onLine(block, from, block[to - 1] === 0x0d ? to - 1 : to);
         from = to + 1;
       }
       buffer.copyWithin(0, cut, end);

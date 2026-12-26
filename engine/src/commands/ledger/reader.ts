@@ -176,7 +176,7 @@ function wanted(block: Buffer, { events, refs }: ReadRequest) {
 }
 
 /** Python also splits on bare CR, which the LF-based ledger readers defer. */
-function hasBareCarriageReturn(block: Buffer): boolean {
+export function hasBareCarriageReturn(block: Buffer): boolean {
   for (let at = block.indexOf(0x0d); at >= 0; at = block.indexOf(0x0d, at + 2))
     if (block[at + 1] !== 0x0a) return true;
   return false;
