@@ -3,8 +3,6 @@
 // inferProbe / seedDefaultProviders / formatProbeOutput: pool inference, seeding, CAP=10 output.
 // runLiveProbeCommand: missing-assets unsaved mode, --init create, pluggable ProbeSamplers + ledger sink,
 // Check #62 defer-before-mkdir/lock/write, Check #65 under-lock fail-closed, durability + single lock.
-// Remaining for AC-16d3b: concrete probeCodex/probeClaude/probeAntigravity samplers, appendQuotaSamples,
-// --available/--low-threshold/--exhausted-threshold/--catalog flags, missing --provider fallback.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -198,19 +196,20 @@ void test("Check #62: defer paths perform zero mkdirp, lockfile, or write operat
     env: makeEnv(home),
     home,
     ops: spyOps,
+    samplers: {},
     hasAgy: () => false,
   });
   assert.equal(r2.status, "defer");
   assert.deepEqual(touched, []);
 
-  // 3. --init with registered sampler returning a sample but no quota-sample sink (saved mode)
+  // 3. --now without an explicit ledger location must defer before creating assets.
   const samplers: ProbeSamplers = {
     codex: () => ({
       ok: true,
       result: { used_percent: 20, window: "5h", resets_at: "2026-12-25T17:00:00+00:00" },
     }),
   };
-  const r3 = runLiveProbeCommand(["--init", "--assets", nested, "--now", NOW], {
+  const r3 = runLiveProbeCommand(["--init", "--now", NOW], {
     env: makeEnv(home),
     home,
     ops: spyOps,

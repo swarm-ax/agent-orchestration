@@ -1,0 +1,150 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import * as fs from "node:fs";
+import { join, resolve } from "node:path";
+import { test, type TestContext } from "node:test";
+
+import { runLiveProbeCommand } from "./entry-probe-live.ts";
+import * as assets from "./entry.ts";
+
+const ORCH = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
+const NOW = "2026-12-25T12:00:00+00:00";
+const RESET = "2026-12-25T15:00:00+00:00";
+const EMPTY = "version: 1\nproviders:\n";
+const LIVE = EMPTY + "  - id: codex\n  - id: antigravity\n  - id: claude\n";
+
+function fixture(t: TestContext, yaml = LIVE) {
+  const home = fs.mkdtempSync("/tmp/ao-probe-wiring-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const file = join(home, "assets.yaml");
+  const ledger = join(home, "ledger.jsonl");
+  fs.writeFileSync(file, yaml);
+  const env = {
+    HOME: home,
+    PATH: home + ":/usr/bin:/bin",
+    TMPDIR: home,
+    TZ: "UTC",
+    AO_NATIVE: "0",
+    AO_LEDGER_CACHE: "0",
+    AO_HOST_ID: "probe-test",
+    AO_REQUIRE_ENGINE_SANDBOX: "1",
+    CODEX_HOME: join(home, "cx"),
+    CLAUDE_CONFIG_DIR: join(home, "cl"),
+  };
+  const args = ["--assets", file, "--now", NOW];
+  return { home, file, ledger, env, args };
+}
+
+function seed({ home, env }: ReturnType<typeof fixture>) {
+  const sessions = join(env.CODEX_HOME, "sessions/2026/12/25");
+  fs.mkdirSync(sessions, { recursive: true });
+  const primary = { used_percent: 99, window_minutes: 300, resets_at: RESET };
+  fs.writeFileSync(
+    join(sessions, "rollout-test.jsonl"),
+    JSON.stringify({
+      timestamp: NOW,
+      payload: { type: "token_count", rate_limits: { primary } },
+    }) + "\n",
+  );
+  const groups = [
+    {
+      name: "A",
+      models: ["sample"],
+      buckets: [{ remaining_fraction: 0.75, reset_time: RESET, window: "weekly" }],
+    },
+  ];
+  fs.writeFileSync(join(home, "agy"), `#!/bin/sh\necho '${JSON.stringify({ groups })}'\n`, {
+    mode: 0o700,
+  });
+  fs.mkdirSync(env.CLAUDE_CONFIG_DIR);
+  fs.writeFileSync(join(env.CLAUDE_CONFIG_DIR, ".credentials.json"), '{"accessToken":"fixture"}');
+  const key = createHash("sha256").update(env.CLAUDE_CONFIG_DIR).digest("hex").slice(0, 16);
+  const window = { used_percent: 42, window: "5h", resets_at: RESET };
+  fs.mkdirSync(join(home, "usage-cache"));
+  fs.writeFileSync(
+    join(home, "usage-cache", `claude-${key}.json`),
+    JSON.stringify({
+      fetched_at: Date.parse(NOW) / 1000,
+      result: { ...window, windows: [window] },
+    }),
+  );
+}
+
+function oracle({ args, env }: ReturnType<typeof fixture>) {
+  const py = spawnSync("python3", ["-I", "-B", ORCH, "probe", ...args], {
+    env,
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  assert.ifError(py.error);
+  assert.equal(py.signal, null);
+  return { status: "handled", exitCode: py.status, stdout: py.stdout, stderr: py.stderr };
+}
+
+function rows(path: string) {
+  return fs
+    .readFileSync(path, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => {
+      const row = JSON.parse(line) as Record<string, unknown>;
+      assert.equal(typeof row.idempotency_key, "string");
+      delete row.idempotency_key;
+      return row;
+    });
+}
+
+void test("default samplers and throttled ledger match two Python probe runs", (t) => {
+  const py = fixture(t);
+  const ts = fixture(t);
+  seed(py);
+  seed(ts);
+  for (let i = 0; i < 2; i++) {
+    const expected = oracle(py);
+    assert.equal(expected.exitCode, 4, expected.stderr + expected.stdout);
+    assert.deepEqual(
+      rows(py.ledger).map((r) => r.provider),
+      ["codex", "antigravity", "claude"],
+    );
+    const result = i === 0 ? runLiveProbeCommand(ts.args, ts) : assets.runProbeCommand(ts.args, ts);
+    assert.deepEqual(result, expected);
+    assert.deepEqual(fs.readFileSync(ts.file), fs.readFileSync(py.file));
+    assert.deepEqual(rows(ts.ledger), rows(py.ledger));
+  }
+});
+
+void test("command dispatches --capabilities with Python output and no writes", (t) => {
+  const py = fixture(t, EMPTY);
+  const ts = fixture(t, EMPTY);
+  for (const f of [py, ts]) {
+    f.args.push("--capabilities");
+    const row = {
+      event: "failure",
+      ts: NOW,
+      harness: "h",
+      provider_instance: "a",
+      field: "effort",
+    };
+    fs.writeFileSync(f.ledger, (JSON.stringify(row) + "\n").repeat(12));
+  }
+  const expected = oracle(py);
+  assert.match(expected.stdout, /advisory/);
+  const before = snapshot(ts.home);
+  assert.deepEqual(assets.runProbeCommand(ts.args, ts), expected);
+  assert.deepEqual(snapshot(ts.home), before);
+});
+
+function snapshot(home: string) {
+  return fs.readdirSync(home).map((name) => [name, fs.readFileSync(join(home, name))]);
+}
+
+void test("live capability targets and unsupported flags defer before either lock", (t) => {
+  const ts = fixture(t);
+  fs.writeFileSync(ts.ledger, "{}\n");
+  const before = snapshot(ts.home);
+  for (const flags of [["--capabilities"], ["--ledger", ""], ["--provider", "missing"]]) {
+    assert.equal(assets.runProbeCommand([...ts.args, ...flags], ts).status, "defer");
+    assert.deepEqual(snapshot(ts.home), before);
+  }
+});
