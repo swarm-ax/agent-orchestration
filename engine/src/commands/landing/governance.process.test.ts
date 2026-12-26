@@ -454,3 +454,30 @@ for (const key of ["GIT_DIR", "GIT_COMMON_DIR", "GIT_CONFIG_COUNT", "GIT_CONFIG_
     assert.equal(fs.existsSync(path + ".reviews.lock.sqlite"), false);
   });
 }
+
+for (const state of ["state.json", "~/state.json"]) {
+  void test(`recovery preserves --forge-state ${state}`, (t) => {
+    const { cwd, dir, args, row, path, run } = repo(t);
+    const target = "github.com/org/demo#7";
+    args[1] = target;
+    args.splice(args.indexOf("--base"), 4, "--target", target, "--forge-state", state);
+    args.push("--operation", "merge", "--clear-followup", "some-id");
+    fs.writeFileSync(path, json({ ...row, ref: target }));
+    fs.writeFileSync(
+      join(state.startsWith("~") ? dir : cwd, "state.json"),
+      json({
+        repo: "github.com/org/demo",
+        target,
+        base: row.base,
+        base_ref: "main",
+        head: row.head,
+        draft: false,
+        merge_queue: false,
+      }),
+    );
+    const result = run();
+    const expected = state.startsWith("~") ? "'~/state.json'" : state;
+    assert.ok(result.status === "handled" && result.exitCode === 3);
+    assert.ok(result.stdout.includes(`--forge-state ${expected} --target `), result.stdout);
+  });
+}
