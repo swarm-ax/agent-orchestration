@@ -363,6 +363,14 @@ const wireCases: WireCase[] = [
       symlinkSync("catalog.local.yaml", join(cwd, "catalog.link"));
     },
   },
+  {
+    name: "catalog parser stack exhaustion",
+    setup: (cwd) =>
+      writeFileSync(
+        join(cwd, "catalog.local.yaml"),
+        `models: ${"[".repeat(7000)}0${"]".repeat(7000)}\n`,
+      ),
+  },
   { name: "unreadable catalog", setup: (cwd) => chmodSync(join(cwd, "catalog.local.yaml"), 0) },
   ...["prior_weight", "half_life_days", "scale_per_pct"].map((key): WireCase => ({
     name: `overflowing calibration ${key}`,
