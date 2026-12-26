@@ -5,11 +5,11 @@ import { dirname, resolve } from "node:path";
 
 import { preference } from "../../core/assets.ts";
 import { openAssets } from "../../host/assets.ts";
-import { openPolicy } from "../../host/policy.ts";
 import { utf8Io } from "../../host/text.ts";
-import { checkoutRoot } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
 import { THREAD_ID_MAX, type Parsed } from "./args.ts";
+import { checkoutPolicy } from "./child-health.ts";
+import { boundChildHealth } from "./health.ts";
 import { absent, type BoardEnv } from "./sandbox.ts";
 import { checkCaller, type TickHost } from "./state.ts";
 
@@ -55,11 +55,13 @@ export function tickHost(env: BoardEnv, parsed: Parsed): TickHost {
     deferNow("tick or worktree preferences need Python");
   const zone = pref("board.nudge_timezone");
   if (zone !== undefined && zone !== "UTC") deferNow("board.nudge_timezone needs Python");
-  const policy = openPolicy(checkoutRoot(env.cwd, env.env));
+  const policy = checkoutPolicy(env.cwd, env.env);
   if (OVERRIDES.some((field) => policy.fields.has(field)))
     deferNow("repository policy overrides tick options");
+  const check = boundChildHealth(env, assets, policy, parsed.flags.has("--full"));
   return {
     assets,
+    children: (records, mine, now) => check(records, mine, assets?.board.folded, now),
     dir: dirname(path),
     quality: pref("ledger.usage_enabled") === true,
     flagFast: pref("usage.flag_unapproved_fast") !== false,

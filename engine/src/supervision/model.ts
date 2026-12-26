@@ -76,6 +76,8 @@ export interface EvaluatorInput {
   claimed?: Readonly<Record<string, string>>;
   /** `tick --mine <owner>`. */
   mine?: string | null;
+  /** The child-health action of `tick --mine`, decided after the pause holds. */
+  advice?: string | null;
   /** `tick --full`: no cap on owners and blocks. */
   full?: boolean;
   stall: StallLimits;

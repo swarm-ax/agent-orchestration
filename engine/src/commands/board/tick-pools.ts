@@ -5,9 +5,9 @@ import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
 import type { YamlMap } from "../../core/yaml.ts";
+import { inferProbe, UNPROVEN } from "../../host/quirks.ts";
 import type { AssetsView } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { truthy } from "../../reviewer-selection/catalog.ts";
 import { deferNow } from "../selection/types.ts";
 
 type Source = "codex" | "claude";
@@ -16,7 +16,6 @@ const HOMES = {
   codex: ["codex_home", "CODEX_HOME", "~/.codex", "config.toml"],
   claude: ["config_dir", "CLAUDE_CONFIG_DIR", "~/.claude", "settings.json"],
 } as const;
-const NATIVE = new Set(["antigravity", "claude", "codex"]);
 const MAX = 1 << 20;
 // Every Codex line that may name a tier must assign one the pool keeps standard: then the root and
 // every profile Python could select read as standard, or the file fails to parse and Python skips it.
@@ -27,22 +26,9 @@ const TIER_LINE = pythonRegex(
 
 /** `infer_probe`: the probe Python reads for a pool, or undefined where it reads none. */
 export function probeOf(pool: YamlMap, id: string): YamlMap | undefined {
-  if (pool.get("policy") === "avoid") return undefined;
-  const probe = pool.get("probe");
-  if (probe instanceof Map && truthy(probe.get("kind"))) {
-    const named = probe.get("kind");
-    // `_provider_quirk` looks the kind up as a dict key, which a list or a mapping cannot be.
-    if (Array.isArray(named) || named instanceof Map) deferNow("probe kind needs Python");
-    return probe;
-  }
-  // `group_policy` reads a policy that is not a string as avoid, and no group can lift it.
-  if (
-    truthy(pool.get("pay_per_use")) ||
-    (pool.has("policy") && typeof pool.get("policy") !== "string")
-  )
-    return undefined;
-  const kind = id.toLowerCase();
-  return NATIVE.has(kind) ? new Map([["kind", kind]]) : undefined;
+  const probe = inferProbe(pool, id);
+  if (probe === UNPROVEN) deferNow("probe kind needs Python");
+  return probe;
 }
 
 /** `os.path.expanduser` of the caller's own home. */

@@ -13,7 +13,8 @@ import {
 } from "./ledger-scan.ts";
 
 export const DEFAULT_JOURNAL_MAX_FILE_BYTES = 8 * 1024 * 1024;
-const [RACY_NS, BIG] = [2_000_000_000n, { bigint: true } as const];
+export const RACY_NS = 2_000_000_000n;
+const BIG = { bigint: true } as const;
 const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = fs.constants;
 
 export type JournalFileRead =

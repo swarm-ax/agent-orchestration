@@ -1,5 +1,5 @@
 // The recovery blocks of an all-plans tick: `_conversation_steps` and `_print_conversation_groups`
-// in skills/agent-orchestration/scripts/orch_tick.py, without `--mine` (which defers).
+// in skills/agent-orchestration/scripts/orch_tick.py, with `--mine`'s own-thread filter.
 import { join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
@@ -211,9 +211,11 @@ export function recoveryLines(
   claimed: Readonly<Record<string, string>>,
   day: string,
   full = false,
+  mine?: string,
 ): string[] {
   const pending = new Map<string | null, Set<string>>();
   for (const alert of alerts) {
+    if (filled(mine) && alert.owning_thread !== mine) continue;
     const key = claimKey(alert);
     if (Object.hasOwn(claimed, key) && claimed[key] === day) continue;
     const keys = pending.get(alert.owning_thread) ?? new Set<string>();
@@ -229,9 +231,11 @@ export function recoveryLines(
     const overflow = (pending.get(owner)?.size ?? 0) - blocks.length;
     if (overflow > 0) lines.push("  " + more(overflow));
     lines.push(
-      filled(owner)
-        ? `  action: send these steps to ${shellQuote(owner)}`
-        : "  action: add Owner thread: <id> to each listed plan with its orchestrator's ID and rerun tick",
+      filled(mine)
+        ? "  action: follow these recovery steps"
+        : filled(owner)
+          ? `  action: send these steps to ${shellQuote(owner)}`
+          : "  action: add Owner thread: <id> to each listed plan with its orchestrator's ID and rerun tick",
     );
   }
   if (pending.size > owners.length) lines.push(more(pending.size - owners.length));

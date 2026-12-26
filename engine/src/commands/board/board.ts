@@ -6,7 +6,7 @@ import { lexical, parseArgs, pathFlag } from "./args.ts";
 import { noAlerts } from "./board-alerts.ts";
 import { planBoard } from "./board-view.ts";
 import { requirePortedSections } from "./extras.ts";
-import { healthNote } from "./health.ts";
+import { boardChildHealth, healthNote } from "./health.ts";
 import { refusal, requireRealHost } from "./refusals.ts";
 import {
   absent,
@@ -101,6 +101,7 @@ function decide(argv: readonly string[], env: BoardEnv): SelectionResult {
       },
       advisory,
       owner,
+      owner && boardChildHealth(env, assets, owner.mine, parsed.flags.has("--full")),
     );
   }
   return handled(0, [summary, ...note, "ok: 0 item(s) across 0 plan(s); none needs the owner"]);

@@ -33,8 +33,6 @@ export interface OrdinaryBudget {
   readonly capped: boolean;
 }
 
-const includes = (list: readonly string[], value: unknown): boolean =>
-  typeof value === "string" && list.includes(value);
 /** Python `==` with 0 or 1, where `False == 0` and `True == 1`. */
 const equals = (value: unknown, number: 0 | 1): boolean =>
   value === number || value === (number === 1);
@@ -108,7 +106,7 @@ export function validFindingClasses(counts: unknown): counts is Record<string, n
     entries.length > 0 &&
     entries.every(
       ([kind, count]) =>
-        includes(REVIEW_FINDING_CLASSES, kind) &&
+        REVIEW_FINDING_CLASSES.some((known) => known === kind) &&
         Number.isInteger(count) &&
         Number(count) >= 1 &&
         Number(count) <= 2 ** 31 - 1,
@@ -118,7 +116,10 @@ export function validFindingClasses(counts: unknown): counts is Record<string, n
 
 /** The rules after the verdict-level ones: classify an empty capped round, else weigh the classes. */
 function classified(record: Row, counts: unknown, atCap: boolean, options: ReviewOptions) {
-  if (!includes(REVIEW_RESULTS, record.result) || !Object.hasOwn(record, "finding_classes"))
+  if (
+    !REVIEW_RESULTS.some((known) => known === record.result) ||
+    !Object.hasOwn(record, "finding_classes")
+  )
     return undefined;
   if (atCap && (counts === null || counts === undefined || (isMap(counts) && !truthy(counts))))
     return "classify";
@@ -127,7 +128,9 @@ function classified(record: Row, counts: unknown, atCap: boolean, options: Revie
     options.after_cap_blocking.some((kind) => Object.hasOwn(counts, kind))
   )
     return undefined;
-  const followUps = Object.keys(counts).every((kind) => includes(REVIEW_NONBLOCKING_CLASSES, kind));
+  const followUps = Object.keys(counts).every((kind) =>
+    REVIEW_NONBLOCKING_CLASSES.some((known) => known === kind),
+  );
   const early =
     record.result === "findings" && options.block_followups_before_cap !== true && followUps;
   return atCap || early ? "nonblocking" : undefined;

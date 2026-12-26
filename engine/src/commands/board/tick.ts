@@ -103,7 +103,7 @@ function refusal(parsed: Parsed, ask: Request): SelectionResult | undefined {
  * `orch.py tick`: the argument refusals on any host `tickHost` reads, the unreadable-input errors,
  * and the batch tick of an existing plans folder with its recovery blocks (`claim`, including
  * `--full` and Codex recovery steps). The single snapshot tick needs a host with no assets or
- * ledger. `--mine` and anything that reads children's health still defer.
+ * ledger. `--mine` filters to the owner and adds its child plans' health (`child-health.ts`).
  */
 export function runTickCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
   const parsed = parseArgs(argv, VALUED, SWITCHES, PATHS);

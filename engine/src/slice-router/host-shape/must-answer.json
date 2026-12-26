@@ -1057,7 +1057,7 @@
   },
   {
     "args": ["tick", "--from", "t3", "page.json", "--mine", "t-1"],
-    "expect": "deferred: child health and legacy owners need Python",
+    "expect": "handled",
     "stage": 3
   },
   {

@@ -18,10 +18,11 @@ const STALL_MINUTES = 60;
 // `_batch_tick`: a thread in these classes is no longer at work (`self-assigned` is #498).
 const DONE = new Set(["finished-unreported", "self-assigned", "not open", "cancelled"]);
 
+type PlanRecords = Parameters<TickHost["children"]>[0];
+
 /** `_conversation_observations`' plans: the board's reader in tick use, as Python reads both. */
-function tickPlans(env: BoardEnv, pdir: string, labels: Map<string, string>): PlanInput[] {
-  const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env };
-  return (openPlans(input, undefined, pdir, "tick").plans ?? []).map((plan): PlanInput => ({
+function toPlanInputs(planRecords: PlanRecords, labels: Map<string, string>): PlanInput[] {
+  return planRecords.map((plan): PlanInput => ({
     slug: plan.slug,
     owner: plan.owner,
     holds: plan.holds,
@@ -44,8 +45,8 @@ function tickPlans(env: BoardEnv, pdir: string, labels: Map<string, string>): Pl
 
 /**
  * `_batch_tick`: the conversations in progress in the folder's plans, their recovery blocks and
- * what the oracle decides about them. A plan the board's reader cannot take and anything that
- * reads children's health or legacy owners defers. `when.claim` evaluates against
+ * what the oracle decides about them. A plan the board's reader cannot take, child health that is
+ * not modelled and legacy owners defer. `when.claim` evaluates against
  * the claimed days and rewrites the returned lines, so the run under the lock decides the output.
  */
 export function report(
@@ -62,9 +63,19 @@ export function report(
   const { threads, notes } = conversation(input.rows());
   const listing = notes.length > 0 && input.listing.coverage === "open" ? {} : input.listing;
   const planned = names.some(planFile);
-  if (planned && (parsed.flags.has("--mine") || names.some(legacySnapshot)))
-    deferNow("child health and legacy owners need Python");
-  const plans = planned ? tickPlans(env, pdir, itemLabels) : [];
+  if (planned && names.some(legacySnapshot)) deferNow("legacy thread snapshots need Python");
+  const rawMine = parsed.flags.get("--mine");
+  const mine = typeof rawMine === "string" ? rawMine : undefined;
+  const planRecords = planned
+    ? (openPlans(
+        { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env },
+        undefined,
+        pdir,
+        "tick",
+      ).plans ?? [])
+    : [];
+  const health = host.children(planRecords, mine, when.stamp);
+  const plans = toPlanInputs(planRecords, itemLabels);
   const full = parsed.flags.has("--full");
   const ids = new Set(threads.map((row) => (row as { id: string }).id));
   const lines: string[] = [];
@@ -77,8 +88,10 @@ export function report(
       threads: threads as unknown as ConversationRow[],
       listing,
       claimed,
+      mine: mine ?? null,
       full,
       stall: { minutes: STALL_MINUTES },
+      advice: health.action,
       ...(host.assets === undefined ? {} : { statePrefixes: host.assets.board.folded }),
     });
     const kinds = new Map<string, number>();
@@ -91,12 +104,14 @@ export function report(
     lines.push(
       "conversations: " + (counts.length > 0 ? counts.join(", ") : "no in-progress items"),
       ...notes.map((note) => "note: " + note),
-      ...recoveryLines(pdir, found.selected, found.alerts, claimed, when.day, full),
+      ...recoveryLines(pdir, found.selected, found.alerts, claimed, when.day, full, mine),
+      ...health.lines,
       ...(advisory === undefined ? [] : ["note: " + advisory]),
       action(found.decisions.join("; ") || "none"),
     );
     const stalled = found.alerts.some(
       (alert) =>
+        (mine === undefined || alert.owning_thread === mine) &&
         alert.classification === "stalled" &&
         (Object.hasOwn(claimed, claimKey(alert)) ? claimed[claimKey(alert)] : undefined) !==
           when.day,
@@ -113,8 +128,12 @@ export function report(
   // Every alert, claimed or not, must be one the blocks can print, and the tier actions must have
   // nothing to say: decided before the lock.
   const first = when.claim({});
-  requireRecoverable(first.alerts, pdir);
-  beforeTierActions?.(first.alerts.some((alert) => alert.classification === "stalled"));
+  const scopedAlerts =
+    mine === undefined
+      ? first.alerts
+      : first.alerts.filter((alert) => alert.owning_thread === mine);
+  requireRecoverable(scopedAlerts, pdir);
+  beforeTierActions?.(scopedAlerts.some((alert) => alert.classification === "stalled"));
   requireNoTierActions(env, host, first.active);
   advisory = worktreeSummary(env, host);
   return lines;

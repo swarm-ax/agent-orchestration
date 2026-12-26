@@ -335,7 +335,7 @@ const cases: Case[] = [
 
     ticked({ p: one([active]) }, [{ ...thread("t-1", "idle"), last_run_outcome: "cancelled" }]),
   ),
-  run("an owner", deferred(ticked({ p: one([active]) }, [thread("t-1")])), ["--mine", "owner-1"]),
+  run("an owner", ticked({ p: one([active]) }, [thread("t-1")]), ["--mine", "owner-1"]),
   run(
     "a legacy snapshot beside a plan",
     deferred(

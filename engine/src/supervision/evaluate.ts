@@ -133,6 +133,7 @@ export function evaluate(input: EvaluatorInput): Evaluation {
     ...new Set(
       [...holds].filter(([owner]) => mine === null || owner === mine).flatMap(([, texts]) => texts),
     ),
+    ...(filled(input.advice) ? [input.advice] : []),
     ...blockDecisions(selected, mine),
   ];
   if (remaining) decisions.push("rerun with --full to claim the remaining blocks and steps");

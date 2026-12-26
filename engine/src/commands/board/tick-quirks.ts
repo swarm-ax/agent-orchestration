@@ -3,51 +3,16 @@
 // standard here only where that is proven; a shape this does not model reads as fast, and the
 // caller defers.
 import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
+import { providerQuirk, UNPROVEN } from "../../host/quirks.ts";
 import { PROVIDER_ID } from "../../host/text.ts";
 import type { AssetsView } from "../../host/types.ts";
-import { pythonRegex } from "../../parity/regex.ts";
-import { truthy } from "../../reviewer-selection/catalog.ts";
 import { isAscii } from "../review/report-text.ts";
 import { deferNow } from "../selection/types.ts";
-import { nativePools, probeOf, requireStandardSettings } from "./tick-pools.ts";
+import { nativePools, requireStandardSettings } from "./tick-pools.ts";
 
 const FIELD = "standard_service_tiers";
 const TRIPLE = ["default", "standard", "auto"];
 const STANDARD = new Set(TRIPLE);
-// A quirk key the engine models. Python's loader (`parse_assets_yaml`) reads every key as a string,
-// so it answers on any other key too: deferring there is only conservative.
-const PLAIN_KEY = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9._/-]*\Z`);
-const WORDS = new Set(
-  ["yes", "no", "true", "false", "on", "off", "null"].flatMap((word) => [
-    word,
-    word.charAt(0).toUpperCase() + word.slice(1),
-    word.toUpperCase(),
-  ]),
-);
-/** A key this cannot spell as Python would. */
-const UNPROVEN = Symbol("unproven");
-type Key = string | null | typeof UNPROVEN;
-
-/** `str(value or "").lower()` for a string or a falsy value; anything else is unproven. */
-function lowered(value: YamlValue | undefined): string | typeof UNPROVEN {
-  if (!truthy(value)) return "";
-  return typeof value === "string" && isAscii(value) ? value.toLowerCase() : UNPROVEN;
-}
-
-/** `_provider_inferred_family(pool)`. */
-function inferredFamily(pool: YamlMap): Key {
-  const family = pool.get("family");
-  if (truthy(family))
-    return typeof family === "string" && isAscii(family) ? strip(family).toLowerCase() : UNPROVEN;
-  const probe = pool.get("probe");
-  const kind = lowered(probe instanceof Map ? probe.get("kind") : undefined);
-  const id = lowered(pool.get("id"));
-  if (kind === UNPROVEN || id === UNPROVEN) return UNPROVEN;
-  if (kind === "claude" || id.includes("claude") || id.includes("anthropic")) return "anthropic";
-  if (kind === "codex" || id.includes("codex") || id.includes("openai")) return "openai";
-  if (kind === "antigravity" || id.includes("gemini") || id.includes("google")) return "google";
-  return null;
-}
 
 /** `_provider_config(assets, provider)`, undefined where it is `{}`. */
 function configOf(
@@ -75,32 +40,8 @@ function quirk(
 ): YamlValue | undefined | typeof UNPROVEN {
   const config = configOf(view, provider);
   if (config === UNPROVEN) return UNPROVEN;
-  const pool = config ?? new Map([["id", provider]]);
-  const id = pool.get("id");
-  const driver = truthy(backend)
-    ? backend
-    : typeof id === "string"
-      ? probeOf(pool, id)?.get("kind")
-      : undefined;
-  // A kind that is not a string matches no plain key, and names no family.
-  const named = typeof driver === "string" && driver !== "" ? driver : null;
-  const keys: Key[] = [
-    provider,
-    view?.canonicalProvider(provider) ?? provider,
-    named,
-    named === null ? null : inferredFamily(new Map([["id", named]])),
-    inferredFamily(pool),
-  ];
-  const quirks = catalog.get("quirks");
-  if (!(quirks instanceof Map)) return undefined;
-  for (const key of quirks.keys()) if (!PLAIN_KEY.test(key) || WORDS.has(key)) return UNPROVEN;
-  for (const key of keys) {
-    if (key === UNPROVEN) return UNPROVEN;
-    // Every quirk key is a string to Python, so a `None` key, as the run's family is here, matches none.
-    const values = key === null ? undefined : quirks.get(key);
-    if (values instanceof Map && values.has(FIELD)) return values.get(FIELD);
-  }
-  return undefined;
+  const canonical = view?.canonicalProvider(provider) ?? provider;
+  return providerQuirk(catalog, config, provider, canonical, FIELD, backend);
 }
 
 /** `not _is_fast_tier(...)`, where it is proven: the tier is blank or one of the pool's standard ones. */

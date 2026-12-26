@@ -137,6 +137,8 @@ function tree(dir: string, base = dir): Record<string, string> {
     found[dir.slice(base.length) + "/"] = "unreadable";
   }
   for (const name of names) {
+    // Python's derived ledger read cache; the port writes none.
+    if (name.endsWith(".backlog-cache.json")) continue;
     const path = join(dir, name);
     const info = lstatSync(path);
     const key = path.slice(base.length);

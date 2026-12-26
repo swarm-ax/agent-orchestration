@@ -33,6 +33,20 @@ export type SelectHold = {
 
 const ON_CAP = new Set<unknown>(["final-review", "close-and-redesign", "ask"]);
 
+// scanItem admits only raw and cleaned spellings for a verified PR. Preserve the last label
+// for capAction and leave repeated or missing runs to Python's history reconciliation.
+function budgetRows(rounds: Scan["rounds"], ref: string): Scan["rounds"] {
+  if (!ref.startsWith("github.com/") || new Set(rounds.map((row) => row.get("ref"))).size < 2)
+    return rounds;
+  const seen = new Set<string>();
+  for (const row of rounds) {
+    const run = row.get("run_id");
+    if (typeof run !== "string" || run === "" || seen.has(run)) return rounds;
+    seen.add(run);
+  }
+  return rounds.map((row) => new Map(row).set("ref", ref));
+}
+
 /** The action line when the ref's rounds use up its cap; `own` reads the repository's policy. */
 function capHold(
   rounds: Scan["rounds"],
@@ -65,7 +79,7 @@ function capHold(
     if (read.kind === "dangling") return deferNow("dangling policy");
     return read.kind === "file" ? read.bytes : undefined;
   });
-  const reached = capped(rounds, { repo, ref }, options);
+  const reached = capped(budgetRows(rounds, ref), { repo, ref }, options);
   if (caps.length > 0) return capAction({ ref }, ref, repo, { on_cap: "final-review" }, checkout);
   if (!reached) return undefined;
   if (!ON_CAP.has(options.on_cap)) deferNow("on_cap needs Python");
@@ -112,6 +126,7 @@ export function heldItem(
     inside ? { ...where, cwd: root } : where,
     host.assets,
     () => tip,
+    host.journal,
   );
   host.journal.addCheck(ancestors.unchanged);
   const item = itemOf(ref, repo, host.assets, where, env, ancestors.evidence);

@@ -15,6 +15,8 @@ type YamlOptions = {
   plain?: (text: string) => void;
   /** Sees each unquoted numeric literal before conversion. */
   number?: (raw: string) => void;
+  /** Identifies a slot written as a decimal literal whose numeric value is an integer. */
+  wholeDecimal?: (parent: object, key: string, decimal: boolean) => void;
   /** A repeated key overwrites a value, or the root ended before the last line. */
   discarded?: () => void;
 };
@@ -175,6 +177,19 @@ function flowPair(raw: string, options: YamlOptions): [string, string] | undefin
     : undefined;
 }
 
+function slotted(raw: string, options: YamlOptions, parent: object, key: string): YamlValue {
+  const item = value(raw, options);
+  if (options.wholeDecimal) {
+    const pattern = options.pythonNumerals === true ? unicodeDecimal : decimal;
+    options.wholeDecimal(
+      parent,
+      key,
+      typeof item === "number" && Number.isInteger(item) && pattern.test(strip(raw)),
+    );
+  }
+  return item;
+}
+
 function value(raw: string, options: YamlOptions): YamlValue {
   const text = strip(raw).replace(flowNodePrefix, "");
   if (text.startsWith("{") && text.endsWith("}")) {
@@ -183,15 +198,22 @@ function value(raw: string, options: YamlOptions): YamlValue {
       const [key, item] = splitKey(part);
       const name = flowKey(key, options);
       if (map.has(name)) options.discarded?.();
-      map.set(name, value(item, options));
+      map.set(name, slotted(item, options, map, name));
     }
     return map;
   }
   if (text.startsWith("[") && text.endsWith("]")) {
-    return splitFlow(text.slice(1, -1)).map((part) => {
+    const items: YamlValue[] = [];
+    for (const part of splitFlow(text.slice(1, -1))) {
       const pair = flowPair(part, options);
-      return pair ? new Map([[pair[0], value(pair[1], options)]]) : value(part, options);
-    });
+      if (pair === undefined) items.push(slotted(part, options, items, String(items.length)));
+      else {
+        const map: YamlMap = new Map();
+        map.set(pair[0], slotted(pair[1], options, map, pair[0]));
+        items.push(map);
+      }
+    }
+    return items;
   }
   return scalar(text, options);
 }
@@ -311,7 +333,7 @@ function blockList(
       items.push(item);
       i = next;
     } else {
-      items.push(value(body, options));
+      items.push(slotted(body, options, items, String(items.length)));
       i++;
     }
   }
@@ -337,12 +359,14 @@ function block(
     const text = strip(rawValue);
     const next = lines[++i];
     if (text !== "") {
-      map.set(key, value(text, options));
+      map.set(key, slotted(text, options, map, key));
     } else if (next && (next[0] > indent || (next[0] === indent && next[1].startsWith("- ")))) {
       const [child, after] = block(lines, i, next[0], options);
+      options.wholeDecimal?.(map, key, false);
       map.set(key, child);
       i = after;
     } else {
+      options.wholeDecimal?.(map, key, false);
       map.set(key, null);
     }
   }

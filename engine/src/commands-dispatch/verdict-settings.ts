@@ -190,12 +190,17 @@ function approvedModel(
 }
 
 /** `_dispatch_observation_advisory` filtered through `_valid_reminder`. */
-export function observationAdvisory(settings: VerifiedSettings, run: string): string {
+export function observationAdvisory(
+  settings: VerifiedSettings,
+  run: string,
+  worker?: string,
+): string {
   const entries: [string, string][] = DISPATCH_FIELDS.map((field) => [
     field,
     settings.reported[field] ?? `<observed ${field}>`,
   ]);
   if (run !== "") entries.push(["childRunId", run]);
+  if (worker !== undefined) entries.push(["childThreadId", worker]);
   if (settings.executed !== null) entries.push(["executed_model", settings.executed]);
   const placeholders = settings.missing.map((field) => `<observed ${field}>`);
   const payload = `{${entries.map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(", ")}}`;

@@ -1,7 +1,10 @@
+import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { catalogModels, loadCatalog, truthy } from "../../reviewer-selection/entry.ts";
 import { repoOf } from "../ledger/log-repo.ts";
 import { Defer, defer } from "../review/node-round-helpers.ts";
-import { parseField } from "../selection/policy-fields.ts";
+import { catalogFile } from "../review/review-identity.ts";
+import { parseField, splitItems } from "../selection/policy-fields.ts";
 import type { Json } from "./entry.ts";
 import * as f from "./forge/entry.ts";
 
@@ -41,4 +44,48 @@ export function retroField(key: string, raw: string, hasLanes: boolean): Json {
     if (error instanceof Defer) throw error;
     return defer(key);
   }
+}
+
+export type TipCatalog = { readonly catalogPath?: string; readonly assetsPath: string };
+
+export function tipFamilies(options: TipCatalog): ReadonlySet<string> {
+  const families = new Set<string>();
+  for (const model of catalogModels(
+    loadCatalog(catalogFile(options.catalogPath), options.assetsPath),
+  )) {
+    const family = model.get("family");
+    if (!truthy(family)) continue;
+    if (typeof family !== "string") return defer("tip Models");
+    families.add(family.toLowerCase());
+  }
+  return families;
+}
+
+const MODEL_ARROW = pythonRegex(String.raw`^(.*?)\s*(?:→|->)\s*(.+)$`);
+const MODEL_FAMILY = pythonRegex(String.raw`^family:([A-Za-z0-9_-]+)\s*(.*)$`);
+
+function balanced(note: string): boolean {
+  let depth = 0;
+  for (const c of note) {
+    if (c === "(") depth++;
+    if (c === ")" && --depth < 0) return false;
+  }
+  return depth === 0;
+}
+
+export function modelsField(raw: string, families: ReadonlySet<string>): Json {
+  return splitItems(raw).map((item) => {
+    const arrow = MODEL_ARROW.exec(item);
+    const task = strip(arrow?.[1] ?? "");
+    const target = MODEL_FAMILY.exec(strip(arrow?.[2] ?? ""));
+    const family = target?.[1]?.toLowerCase();
+    if (task === "" || family === undefined || (families.size > 0 && !families.has(family)))
+      return defer("tip Models");
+    const trailing = strip(target?.[2] ?? "");
+    if (trailing === "") return { task, family, note: null };
+    const note = trailing.slice(1, -1);
+    if (!trailing.startsWith("(") || !trailing.endsWith(")") || !balanced(note))
+      return defer("tip Models");
+    return { task, family, note: strip(note) };
+  });
 }

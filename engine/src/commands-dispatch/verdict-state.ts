@@ -261,6 +261,11 @@ function hasReviewHistory(rounds: PyObject[], selecting: boolean, caps?: PyObjec
   return rounds.length > 0 || (selecting && (caps?.length ?? 0) > 0);
 }
 
+// Selection compares both events through Python's cap reader, which reports one mismatch.
+function advisoryEvent(event: unknown, selecting: boolean): unknown {
+  return selecting && event === "review-cap" ? "review-round" : event;
+}
+
 /** Python answers for a bad line, a binding, a cap decision, a capped history, another ref or
  * identity of the number, and another repository's row that could stand for this one. A `run`
  * no row can hold, such as `false`, looks for no binding. */
@@ -285,10 +290,10 @@ export function scanItem(
     corrected ||= row.event === "identity-correction";
     if (signal(row)) continue;
     if (!spelled(row, subject.names)) continue;
-    const advised = subject.elsewhere(row);
+    const advised = subject.elsewhere(row, selecting);
     if (advised !== undefined) {
       skipped = true;
-      if (advised) passed.add(row.event);
+      if (advised) passed.add(advisoryEvent(row.event, selecting));
       continue;
     }
     const history = selecting ? selectionHistory(row, subject, source, rounds) : undefined;

@@ -23,16 +23,15 @@ const THREADS_HEAD =
 
 const cases: Spec[] = [
   {
-    name: "F1: child plan with Reports to header defers",
+    name: "F1: child plan with Reports to header is summarized",
     args: ["--mine", "owner-1"],
     plans: {
       "parent.md": plan([row("p1", "pending", "#1")], "Owner thread: owner-1"),
       "kid.md": plan([row("k1", "pending", "#2")], "Owner thread: owner-2\nReports to: owner-1"),
     },
-    defers: "child health needs Python",
   },
   {
-    name: "F1: child plan delegated in unfinished row Threads column defers",
+    name: "F1: child plan delegated in unfinished row Threads column is summarized",
     args: ["--mine", "owner-1"],
     plans: {
       "parent.md": plan(
@@ -42,7 +41,6 @@ const cases: Spec[] = [
       ),
       "kid.md": plan([row("k1", "pending", "#2")], "Owner thread: owner-2"),
     },
-    defers: "child health needs Python",
   },
   {
     name: "F1: plan of another owner listed only on done row does not defer",
@@ -131,7 +129,7 @@ const cases: Spec[] = [
     defers: "repository policy overrides Priority options",
   },
   {
-    name: "B1: closed plan of mine delegating to owner-2 with open kid plan defers",
+    name: "B1: closed plan of mine delegating to owner-2 with open kid plan is summarized",
     args: ["--mine", "owner-1"],
     plans: {
       "closed-parent.md": plan(
@@ -141,7 +139,6 @@ const cases: Spec[] = [
       ),
       "kid.md": plan([row("k1", "pending", "#2")], "Owner thread: owner-2"),
     },
-    defers: "child health needs Python",
   },
   {
     name: "B2: plain board without --mine in repo with Priority policy is handled",

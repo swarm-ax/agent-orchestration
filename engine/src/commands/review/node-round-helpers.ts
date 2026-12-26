@@ -74,8 +74,8 @@ export const deferUnsupportedFlags = (a: Row): void => {
   if (a.land === true) defer("--land is not ported");
   if (!isSet(a.self_review) && isSet(a.resolves)) defer("--resolves is not ported");
 };
-export const readAssetsFile = (path: string): RoundAssets => {
+export const readAssetsFile = (path: string, trackDecimals = false): RoundAssets => {
   const text = existsSync(path) ? readFileSync(path, "utf8") : "";
-  const loaded = parseAssets(text, path);
+  const loaded = parseAssets(text, path, undefined, trackDecimals);
   return loaded.ok ? { map: loaded.assets, text } : defer("assets could not be parsed");
 };

@@ -1,6 +1,12 @@
 // The item a reviewer `select` is for, as the holds see it: the rows that could name it, and the
 // local plans that could move their rounds to it.
-import { numbered, PULL, subjectOf, type Subject } from "../commands-dispatch/verdict-subject.ts";
+import {
+  parseGithubRemote,
+  numbered,
+  PULL,
+  subjectOf,
+  type Subject,
+} from "../commands-dispatch/verdict-subject.ts";
 import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
 import { portedRef, refIdentity } from "../commands/ledger/attempt.ts";
 import { git } from "../commands/ledger/log-repo.ts";
@@ -21,6 +27,20 @@ const ODD = pythonRegex(String.raw`^(?:pr[0-9]|#?0|item\Z)`, "i");
 type Where = Parameters<typeof git>[0];
 
 export type Item = Subject & { number: string | undefined };
+
+function checkoutRemotes(where: Where): ReadonlySet<string> | undefined {
+  const listed = git(where, ["remote"]);
+  if (listed.code !== 0) return;
+  const remotes = new Set<string>();
+  for (const name of listed.stdout.split("\n")) {
+    if (name === "") continue;
+    const result = git(where, ["remote", "get-url", "--", name]);
+    const endpoint = parseGithubRemote(result.stdout.trim());
+    if (result.code !== 0 || endpoint === undefined) return;
+    remotes.add(endpoint);
+  }
+  return remotes;
+}
 
 /** A pull request a remote proves, or a local ref of a ported form. */
 export function itemOf(
@@ -45,7 +65,9 @@ export function itemOf(
   const aliases = repoAliases(assets);
   const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
   if (number !== undefined) {
-    const elsewhere = otherItems({ repo, number, alias, where, evidence });
+    let remotes: ReadonlySet<string> | undefined;
+    const selectRemotes = () => (remotes ??= checkoutRemotes(where));
+    const elsewhere = otherItems({ repo, number, alias, where, evidence, selectRemotes });
     return { ref, repo, number, identity, elsewhere, names: numbered(number) };
   }
   const label = ref.toLowerCase();

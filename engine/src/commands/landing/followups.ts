@@ -1,4 +1,4 @@
-import { preference } from "../../core/assets.ts";
+import { isWholeDecimal, preference } from "../../core/assets.ts";
 import { strip, type YamlMap } from "../../core/yaml.ts";
 import * as models from "../../reviewer-selection/entry.ts";
 import { more, shellQuote } from "../../supervision/text.ts";
@@ -74,8 +74,13 @@ export function planFollowups(ctx: FollowupContext): FollowupPlan {
   return plan;
 }
 const match = (row: Row): Match => [row, followups.scalarText(row.get("ref") ?? "")];
+function followupScalar(parent: object, key: string, value: unknown): unknown {
+  if (isWholeDecimal(parent, key))
+    throw new models.Defer("a followup contains an integral decimal");
+  return value;
+}
 const receiptFollowup = ([row, ref]: Match): FollowupTuple => [
-  ld.yamlToPlain(row) as Record<string, unknown>,
+  ld.yamlToPlain(row, followupScalar) as Record<string, unknown>,
   ref,
 ];
 function block(plan: FollowupPlan, row: Row, reset: string | null): void {

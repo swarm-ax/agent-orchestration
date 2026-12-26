@@ -152,12 +152,15 @@ await compare(
       skip("risk: [high]", plain + "    policy: avoid\n") +
         "followups:\n  - {kind: resume, ref: other, needs: T2}\n",
     ),
-    row(
-      "all offers excluded",
-      "action: all candidates refused seed",
-      [...item, "--exclude-provider", "codex"],
-      sol,
-    ),
+    {
+      reason: "all excluded item may write a gate",
+      ...row(
+        "all offers excluded",
+        "action: all candidates refused seed",
+        [...item, "--exclude-provider", "codex"],
+        sol,
+      ),
+    },
     {
       ...row(
         "pause before discovery",

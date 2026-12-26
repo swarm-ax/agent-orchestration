@@ -1,5 +1,4 @@
 import { partitions } from "../../commands-routing/reviewer-pacing.ts";
-import { preference } from "../../core/assets.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { matches, textOf } from "../../outcomes/need-match.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -67,11 +66,9 @@ export function scanFollowupQuota(
   available: readonly string[] | undefined,
   now: m.Now,
 ): { check: (need: string, low: boolean) => Readiness; exposed: readonly YamlMap[] | undefined } {
-  if (m.truthy(preference(assets, "approved_emergency")))
-    throw new m.Defer("followup emergency approvals");
   const resolve = m.resolver(catalog);
   const avoid = m.avoidMatch(assets, resolve);
-  const emergency = m.emergencyEfforts(catalog);
+  const emergencyAccess = m.standingEmergencyAccess(assets, catalog, now);
   const offers: readonly { pair: string; group?: YamlMap }[] =
     available?.map((pair) => ({ pair })) ?? readiness.assetOffers(assets, catalog, false);
   const rows = pools(assets);
@@ -84,11 +81,12 @@ export function scanFollowupQuota(
     const model = offer.group ? resolve(mid, false, true)[0] : offerModel(resolve, mid, pool);
     if (model) exposed?.push(model);
     if (!model || m.truthy(pool.get("pay_per_use"))) return [];
-    if (model.get("cost") === "emergency" || model.get("rating") === "unrated") return [];
+    const access = emergencyAccess(model, provider, canonical);
+    if (!access.allowed || model.get("rating") === "unrated") return [];
     const group = offer.group ?? m.modelGroup(pool, mid, model);
     const name = group && readiness.realGroup(group) ? group.get("name") : undefined;
     const groupName = m.truthy(name) ? textOf(name, "a group name") : undefined;
-    const blocked = m.instanceBlocked(pool, emergency, mid, model, resolve);
+    const blocked = m.instanceBlocked(pool, access.blocked, mid, model, resolve);
     const option = { model, blocked, provider: id, group: groupName };
     const policy = m.modelPolicy(pool, mid, model, group, avoid);
     const usablePolicy =

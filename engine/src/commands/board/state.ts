@@ -5,6 +5,7 @@ import type { Observation, SelectedBlock } from "../../supervision/entry.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { lexical, pathFlag, type Parsed } from "./args.ts";
+import type { ChildCheck } from "./child-health.ts";
 import { dump, isMap, own } from "./listing.ts";
 import { readJson } from "./read.ts";
 
@@ -33,6 +34,7 @@ type Claim = (claimed: Days) => {
 /** What `tickHost` read of the host for the batch tick. */
 export type TickHost = {
   assets: AssetsView | undefined;
+  children: ChildCheck;
   /** The assets folder: the ledger, the local catalog and the worktree summaries. */
   dir: string;
   /** `_quality_claim_ledger`: a claimed stalled block appends quality rows. */

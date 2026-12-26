@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout } from "node:timers/promises";
 
 import { pythonRegex } from "../parity/regex.ts";
 import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
@@ -31,7 +40,24 @@ const ARGS = [
   "size=1,uncertainty=1,deps=0,consequences=1,verification=1,coordination=0",
 ];
 const FOREIGN = { event: "review-round", repo: "grove", ref: "#7", round: 1, result: "clean" };
-const SHADOW = "cross-repo shadow depends on git state read before the lock";
+const STORE = "unstable or unsupported Git object store";
+const OTHER = "other rows name the pull request";
+const MISSING = { ...FOREIGN, head: "f".repeat(40) };
+const IMPLEMENTATION = {
+  event: "implementation",
+  repo: "grove",
+  ref: "#7",
+  base: "a".repeat(40),
+  head: "b".repeat(40),
+  ref_identity: {
+    version: 1,
+    authority: "github.com",
+    repo_path: "acme/grove",
+    kind: "pr",
+    item_id: "7",
+    proof: { fetch: "github.com/acme/grove" },
+  },
+};
 const ANCESTRY = "shallow or grafted Git ancestry";
 const mask = (text: string) =>
   text
@@ -40,12 +66,29 @@ const mask = (text: string) =>
 
 type Case = {
   name: string;
-  shape?: "shallow" | "grafts" | "linked" | "linked-grafts" | "tip" | "partial" | "subdirectory";
+  shape?:
+    | "linked-shallow"
+    | "shared"
+    | "private-grafts"
+    | "shallow"
+    | "grafts"
+    | "linked"
+    | "linked-grafts"
+    | "tip"
+    | "partial"
+    | "subdirectory";
   dangling?: "shallow" | "info/grafts";
   row?: Record<string, unknown>;
   defer?: string;
   beforeWrite?: "shallow" | "info/grafts";
   oracleHold?: true;
+  implementation?: true;
+  packCount?: number;
+  count?: number;
+  present?: "base" | "head";
+  mutation?: "unshallow" | "loose" | "pack";
+  override?: string;
+  config?: string;
 };
 
 function fixture(root: string, spec: Case) {
@@ -86,11 +129,15 @@ function fixture(root: string, spec: Case) {
   mkdirSync(home, { recursive: true });
   writeFileSync(env.AGENT_ORCHESTRATION_ASSETS, ASSETS);
   const ledger = join(home, "ledger.jsonl");
-  const initial = spec.row === undefined ? "" : JSON.stringify(spec.row) + "\n";
-  writeFileSync(ledger, initial);
 
   git(root, "init", "-q", "-b", "main", original);
   const cap = spec.oracleHold ? '- Review-options: {"max_rounds": 1}\n' : "";
+  const shallow = spec.shape === "shallow" || spec.shape === "linked-shallow";
+  if (shallow) {
+    writeFileSync(join(original, "AGENTS.md"), policy("grove") + cap);
+    git(original, "add", ".");
+    git(original, "commit", "-qm", "old name");
+  }
   writeFileSync(join(original, "AGENTS.md"), policy("orchard") + cap);
   if (spec.shape === "subdirectory") {
     mkdirSync(join(original, "sub"));
@@ -104,13 +151,19 @@ function fixture(root: string, spec: Case) {
   git(original, "worktree", "add", "-qb", "side", side, "HEAD^");
   writeFileSync(join(side, "AGENTS.md"), policy("grove"));
   git(side, "commit", "-qam", "foreign name");
-  const common = spec.shape === "shallow" ? work : original;
-  if (spec.shape === "shallow") git(root, "clone", "-q", "--depth=1", `file://${original}`, work);
-  else git(original, "worktree", "add", "-q", "--detach", work, head);
+  const common =
+    spec.shape === "linked-shallow"
+      ? join(root, "clone")
+      : shallow || spec.shape === "shared"
+        ? work
+        : original;
+  if (shallow) git(root, "clone", "-q", "--depth=1", `file://${original}`, common);
+  if (spec.shape === "shared") git(root, "clone", "-q", "--shared", original, work);
+  if (common !== work) git(common, "worktree", "add", "-q", "--detach", work, head);
   git(
     work,
     "remote",
-    ...(spec.shape === "shallow" ? ["set-url", "origin"] : ["add", "origin"]),
+    ...(common !== original ? ["set-url", "origin"] : ["add", "origin"]),
     "https://github.com/acme/orchard.git",
   );
   if (spec.shape === "tip") {
@@ -124,18 +177,99 @@ function fixture(root: string, spec: Case) {
     symlinkSync(join(root, "absent"), join(common, ".git", spec.dangling));
   const repoRoot = spec.shape === "grafts" ? original : work;
   const cwd = spec.shape === "subdirectory" ? join(repoRoot, "sub") : repoRoot;
-  const beforeLock = () => {
+  return {
+    cwd,
+    repoRoot,
+    env,
+    ...objectFixture(spec, { common, work, side, original, git, env, ledger, head }),
+  };
+}
+
+function objectFixture(
+  spec: Case,
+  {
+    common,
+    work,
+    side,
+    original,
+    git,
+    env,
+    ledger,
+    head,
+  }: {
+    common: string;
+    work: string;
+    side: string;
+    original: string;
+    git: (cwd: string, ...args: string[]) => string;
+    env: NodeJS.ProcessEnv;
+    ledger: string;
+    head: string;
+  },
+) {
+  const objects = join(common, ".git/objects");
+  if (spec.config !== undefined) git(work, "config", spec.config, "blob:none");
+  if (spec.override !== undefined)
+    Object.assign(env, {
+      [spec.override]: spec.override === "GIT_OBJECT_DIRECTORY" ? objects : "",
+    });
+  if (spec.shape === "private-grafts") {
+    const info = join(git(work, "rev-parse", "--absolute-git-dir"), "info");
+    mkdirSync(info, { recursive: true });
+    writeFileSync(join(info, "grafts"), head + "\n");
+  }
+  if (spec.packCount !== undefined)
+    for (let i = 0; i < spec.packCount; i++) writeFileSync(join(objects, "pack", String(i)), "");
+  const rows: Record<string, unknown>[] = spec.row ? [{ ...spec.row }] : [];
+  if (spec.implementation) rows.push(IMPLEMENTATION);
+  if (spec.present)
+    rows.push({ event: "implementation", repo: "grove", ref: "#7", [spec.present]: head });
+  if (spec.count === 32) rows.push({ ...FOREIGN, head: "1".padStart(40, "0") });
+  if (spec.count !== undefined)
+    for (let i = 1; i <= spec.count; i++)
+      rows.push({ ...FOREIGN, head: String(i).padStart(40, "0") });
+  const arriving = git(side, "rev-parse", "HEAD");
+  if (spec.mutation === "loose" || spec.mutation === "pack") {
+    rows.push({ ...FOREIGN, head: arriving });
+  }
+  const initial = rows.map((row) => JSON.stringify(row) + "\n").join("");
+  writeFileSync(ledger, initial);
+  const beforeLock = (attempt: number) => {
+    if (attempt !== 0) return;
+    if (spec.mutation === "unshallow") git(work, "fetch", "-q", "--unshallow", original, "main");
+    if (spec.mutation === "loose") {
+      const body = execFileSync("git", ["cat-file", "commit", arriving], { cwd: side, env });
+      execFileSync("git", ["hash-object", "-t", "commit", "-w", "--stdin"], {
+        cwd: work,
+        env,
+        input: body,
+      });
+    }
+    if (spec.mutation === "pack")
+      execFileSync("git", ["pack-objects", join(objects, "pack", "pack")], {
+        cwd: side,
+        env,
+        input: arriving + "\n",
+      });
     if (spec.beforeWrite !== undefined)
       writeFileSync(join(common, ".git", spec.beforeWrite), head + "\n");
   };
-  return { cwd, repoRoot, env, ledger, initial, beforeLock };
+  return { ledger, initial, beforeLock, pack: join(objects, "pack") };
 }
 
-function compare(spec: Case): void {
+// The object journal excludes pack directories in the filesystem timestamp race window.
+async function stablePack(path: string): Promise<void> {
+  const ready = lstatSync(path).ctimeMs + 2001;
+  for (let i = 0; i < 25 && Date.now() < ready; i++) await setTimeout(100);
+}
+
+async function compare(spec: Case): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "select-ancestors-"));
   try {
     const oracle = fixture(join(root, "python"), spec);
     const native = fixture(join(root, "native"), spec);
+    if (spec.mutation) oracle.beforeLock(0);
+
     const expected = spawnSync("python3", ["-IB", ORCH, "select", ...ARGS], {
       cwd: oracle.cwd,
       env: oracle.env,
@@ -145,14 +279,29 @@ function compare(spec: Case): void {
     assert.ifError(expected.error);
     assert.equal(expected.status, spec.oracleHold ? 3 : 0, expected.stderr + expected.stdout);
     if (spec.oracleHold) assert.equal(readFileSync(oracle.ledger, "utf8"), oracle.initial);
+    if (
+      spec.implementation ||
+      spec.count !== undefined ||
+      spec.present ||
+      spec.mutation ||
+      spec.row === MISSING
+    )
+      await stablePack(native.pack);
     resetWrite();
+    let reloads = 0;
     const result = runSelect(ARGS, {
       cwd: native.cwd,
       repoRoot: native.repoRoot,
       assetsPath: native.env.AGENT_ORCHESTRATION_ASSETS,
       env: native.env,
-      selectHooks: { beforeLock: native.beforeLock },
+      selectHooks: {
+        beforeLock: native.beforeLock,
+        onReload: () => {
+          reloads++;
+        },
+      },
     });
+    if (spec.mutation) assert.equal(reloads, 1);
     const after = readFileSync(native.ledger, "utf8");
     if (spec.defer !== undefined) {
       assert.deepEqual(result, { kind: "defer", reason: spec.defer });
@@ -193,14 +342,14 @@ const cases: Case[] = [
     name: `a dangling ${dangling} symlink in a linked worktree's common directory`,
     dangling,
     row: FOREIGN,
-    defer: ANCESTRY,
+    defer: dangling === "shallow" ? "symbolic Git shallow file" : ANCESTRY,
   })),
   { name: "a shallow clone without an ancestor walk", shape: "shallow" },
   {
     name: "a shallow clone requiring an ancestor walk",
     shape: "shallow",
     row: FOREIGN,
-    defer: ANCESTRY,
+    implementation: true,
   },
   { name: "grafts without an ancestor walk", shape: "grafts" },
   { name: "grafts before an ancestor walk", shape: "grafts", row: FOREIGN, defer: ANCESTRY },
@@ -230,8 +379,7 @@ const cases: Case[] = [
   },
   {
     name: "object presence outside the captured refs",
-    row: { ...FOREIGN, head: "f".repeat(40) },
-    defer: SHADOW,
+    row: MISSING,
   },
   {
     name: "grafts created between ranking and the receipt lock",
@@ -243,7 +391,64 @@ const cases: Case[] = [
     name: "common shallow file created between ranking and the receipt lock",
     row: FOREIGN,
     beforeWrite: "shallow",
-    defer: ANCESTRY,
+  },
+  {
+    name: "linked shallow clone with a hidden old name",
+    shape: "linked-shallow",
+    row: FOREIGN,
+    implementation: true,
+  },
+  { name: "full checkout with a foreign implementation", row: FOREIGN, implementation: true },
+  { name: "private worktree grafts", shape: "private-grafts", row: FOREIGN, defer: ANCESTRY },
+  { name: "shared clone", shape: "shared", row: MISSING, defer: STORE },
+  ...["GIT_GRAFT_FILE", "GIT_SHALLOW_FILE"].map((override) => ({
+    name: override,
+    override,
+    row: FOREIGN,
+    defer: "GIT_* variables need Python",
+  })),
+  ...["GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"].map((override) => ({
+    name: override,
+    override,
+    row: MISSING,
+    defer: "GIT_* variables need Python",
+  })),
+  ...["remote.origin.partialclonefilter", "extensions.partialclone"].map((config) => ({
+    name: config,
+    config,
+    row: FOREIGN,
+    defer: "partial or unreadable Git configuration",
+  })),
+  { name: "32 distinct misses and 64 pack entries", count: 32, packCount: 64, row: FOREIGN },
+  { name: "33 distinct misses", count: 33, row: FOREIGN, defer: "too many missing Git objects" },
+  { name: "65 pack entries", packCount: 65, row: MISSING, defer: STORE },
+  ...(["base", "head"] as const).map((present) => ({
+    name: `present ${present}`,
+    present,
+    oracleHold: true as const,
+    defer: OTHER,
+  })),
+  {
+    name: "unshallow restores a local name",
+    shape: "shallow",
+    mutation: "unshallow",
+    row: FOREIGN,
+    oracleHold: true,
+    defer: OTHER,
+  },
+  {
+    name: "loose commit arrives",
+    shape: "shallow",
+    mutation: "loose",
+    oracleHold: true,
+    defer: OTHER,
+  },
+  {
+    name: "packed commit arrives",
+    shape: "shallow",
+    mutation: "pack",
+    oracleHold: true,
+    defer: STORE,
   },
 ];
 for (const spec of cases) await test(spec.name, () => compare(spec));

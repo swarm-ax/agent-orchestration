@@ -144,10 +144,14 @@ export function reviewOptions(assets: RoundAssets, policy: Row): ReviewOptions &
     on_cap: option("on_cap", "final-review", oneOf("final-review", "close-and-redesign", "ask")),
     stop_on_regression: option("stop_on_regression", true, flag) as boolean,
     block_followups_before_cap: option("block_followups_before_cap", false, flag),
-    after_cap_blocking: option("after_cap_blocking", [...REVIEW_BLOCKING_CLASSES], blocking),
+    after_cap_blocking: option(
+      "after_cap_blocking",
+      REVIEW_BLOCKING_CLASSES.map((name): string => name),
+      blocking,
+    ),
     after_cap_nonblocking: option(
       "after_cap_nonblocking",
-      [...REVIEW_NONBLOCKING_CLASSES],
+      REVIEW_NONBLOCKING_CLASSES.map((name): string => name),
       nonblocking,
     ),
     max_self_passes: option("max_self_passes", 2, retries),

@@ -427,11 +427,17 @@ const specs: Spec[] = [
       wrote: '"observed_at": "2026-03-04T05:06:07+00:00"',
     },
   ),
-  dfr(
-    "tick --mine over a plan",
-    "child health and legacy owners need Python",
+  mut(
+    "tick --mine over a plan with a child plan",
     [["tick", "--from", "t3", "l.json", ...words("--now 2026-03-04T05:06:07Z --mine owner-1")]],
-    { work: L, home: { "plans/p.md": plan() } },
+    {
+      work: L,
+      home: {
+        "plans/p.md": plan("Owner thread: owner-1"),
+        "plans/c.md": plan("Owner thread: child-1", "Reports to: owner-1"),
+      },
+      wrote: '"observed_at": "2026-03-04T05:06:07+00:00"',
+    },
   ),
   ro("board --all without --models", [["board", "--all"]]),
   ro("board --nudge with --publish", [["board", "--publish", "b.md", "--nudge"]]),
