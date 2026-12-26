@@ -28,6 +28,7 @@ export const PULL = pythonRegex(
 );
 
 export type Subject = {
+  trackedImplementer?: true;
   ref: string;
   repo: string;
   /** Whether a row's label could name the item. */

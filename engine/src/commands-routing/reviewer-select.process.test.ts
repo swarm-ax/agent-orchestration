@@ -561,6 +561,6 @@ for (const spec of deferred)
       assert.equal(oracle.ledger.includes("ref_shadow"), true);
     }
     assert.equal(marked, false);
-    assert.equal(result.kind === "defer" ? result.reason : "handled", spec.reason);
+    assert.deepEqual(result, { kind: "defer", reason: spec.reason });
     assert.equal(after, before);
   });
