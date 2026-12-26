@@ -206,7 +206,9 @@ export function dueRows(
 ): Due | undefined {
   const taken = occupied(state.filings, closed, now);
   const rows = state.rows.filter((row) => !taken.has(row.line));
-  const urgent = rows.filter((row) => config.urgent.some((own) => own === row.severity)).length;
+  const urgent = rows.filter(
+    ({ severity }) => typeof severity === "string" && config.urgent.includes(severity),
+  ).length;
   return rows.length < MIN_ROWS && urgent === 0 ? undefined : { rows, urgent };
 }
 
