@@ -77,10 +77,18 @@ function fixture(t: TestContext, options: string) {
     const read = () =>
       existsSync(receipt) ? (JSON.parse(readFileSync(receipt, "utf8")) as Row) : null;
     const saved = read();
+    const written = readFileSync(ledger, "utf8").slice(before.length);
     rmSync(receipt, { force: true });
     writeFileSync(ledger, before);
     const py = runPy(args, repo, env);
-    return { actual, py, saved, expected: read() };
+    return {
+      actual,
+      py,
+      saved,
+      expected: read(),
+      written,
+      oracle: readFileSync(ledger, "utf8").slice(before.length),
+    };
   }
   function parity(rows: Row[], code: number, b = base, pattern?: string) {
     const { actual, py, saved, expected } = run(rows, b);
