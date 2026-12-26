@@ -24,6 +24,7 @@ export type ReviewerCall = {
   explicit: boolean;
   trackedImplementer?: true;
   available: readonly string[];
+  discovery?: readonly string[];
   inputs: SelectInputs;
   implementer: string;
   complexity: string;

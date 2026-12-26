@@ -28,6 +28,7 @@ type Model = models.CatalogModel;
 
 export type RankCall = {
   available: readonly string[];
+  discovery?: readonly string[];
   implementer: string;
   complexity: string;
   risk: string;
@@ -332,7 +333,11 @@ function rank(call: RankCall, host: SelectHost): Pick {
     const row = sorted.find((one) => stageOf(author, one.model) === stage);
     if (row === undefined) continue;
     if (row.key[4] === POLICIES.indexOf("preserve")) deferNow("a reserve pick");
-    const exposed = models.exposedModels(catalog, assets, call.available.map(shared));
+    const exposed = models.exposedModels(
+      catalog,
+      assets,
+      (call.discovery ?? call.available).map(shared),
+    );
     const native = models.families(exposed).size === 1;
     const rated = [row, ...meet].map((one) => {
       const capability = one.rated.find((pair) => pair[0] === one.effort)?.[1] ?? 0;
