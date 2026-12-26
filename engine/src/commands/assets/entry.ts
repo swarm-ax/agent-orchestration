@@ -19,3 +19,5 @@ export { runStatusCommand } from "./status.ts";
 export type { StatusCommandOptions } from "./status.ts";
 export { runProbeCapabilities } from "./probe-capabilities.ts";
 export type { ProbeCapabilitiesOptions } from "./probe-capabilities.ts";
+export { appendQuotaSamples } from "./probe-sample-sink.ts";
+export { probeClaude } from "./probe-sampler-claude.ts";
