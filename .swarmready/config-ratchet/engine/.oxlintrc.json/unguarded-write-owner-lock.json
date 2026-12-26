@@ -1,0 +1,12 @@
+{
+  "change": [
+    "override",
+    "parity/no-unguarded-write",
+    "off",
+    [
+      "src/commands/board/owner-lock.ts"
+    ],
+    []
+  ],
+  "reason": "casWrite is a shared POSIX flock compare-and-swap write helper: it calls markWrite before spawning flock to replace the target."
+}

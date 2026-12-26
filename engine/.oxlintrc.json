@@ -134,6 +134,7 @@
         "src/commands-*/**/*.test.ts",
         "src/plan-catalog/**/*.test.ts",
         "src/commands/assets/transaction.ts",
+        "src/commands/board/owner-lock.ts",
         "src/commands/board/snapshot.ts",
         "src/commands/landing/forge/merged-result-node.ts",
         "src/commands/landing/forge/state-files.ts",

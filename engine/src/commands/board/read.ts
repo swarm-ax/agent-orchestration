@@ -10,6 +10,8 @@ const exactInteger = pythonRegex(String.raw`^-?[0-9]{1,15}$`);
 const NUMBER_CHARS = "0123456789+-.eE";
 const MAX_DEPTH = 100;
 
+export type RawState = { exists: boolean; bytes: Buffer; text: string };
+
 /**
  * Python tells `1` from `1.0`, and keeps big integers exact, so a number token that is not a plain
  * integer of up to 15 digits defers, and so does an input nested deeper than Python reads
@@ -42,12 +44,13 @@ function exactNumbers(text: string): void {
  * no-follow so a FIFO cannot hang the open and a swapped link is refused, and only a regular file
  * below the size cap is read. The descriptor is always closed.
  */
-export function readText(path: string, missing?: string): string {
+export function readState(path: string, missing?: string): RawState {
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   } catch (error) {
-    if (missing !== undefined && (error as NodeJS.ErrnoException).code === "ENOENT") return missing;
+    if (missing !== undefined && (error as NodeJS.ErrnoException).code === "ENOENT")
+      return { exists: false, bytes: Buffer.alloc(0), text: missing };
     return deferNow("input cannot be opened");
   }
   try {
@@ -57,7 +60,8 @@ export function readText(path: string, missing?: string): string {
     for (let got = 1; got > 0 && size < buffer.length; size += got)
       got = readSync(fd, buffer, size, buffer.length - size, size);
     if (size > READ_MAX) return deferNow("input is too large");
-    return utf8.decode(buffer.subarray(0, size));
+    const bytes = buffer.subarray(0, size);
+    return { exists: true, bytes: Buffer.from(bytes), text: utf8.decode(bytes) };
   } catch (error) {
     if (error instanceof TypeError || (error as NodeJS.ErrnoException).code !== undefined)
       return deferNow("input is not readable UTF-8");
@@ -67,12 +71,13 @@ export function readText(path: string, missing?: string): string {
   }
 }
 
-/**
- * Plain UTF-8 JSON that Python's `json.load` would read the same way; anything else defers. A
- * file that is not there reads as the `missing` text, decided by the open itself.
- */
-export function readJson(path: string, missing?: string): unknown {
-  const text = readText(path, missing);
+/** Same file read as `readState`, returning only the decoded UTF-8 text. */
+export function readText(path: string, missing?: string): string {
+  return readState(path, missing).text;
+}
+
+/** Plain UTF-8 JSON parsed with the same exact-integer and nesting guards as `readJson`. */
+export function parseJson(text: string): unknown {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -82,4 +87,12 @@ export function readJson(path: string, missing?: string): unknown {
   }
   exactNumbers(text);
   return parsed;
+}
+
+/**
+ * Plain UTF-8 JSON that Python's `json.load` would read the same way; anything else defers. A
+ * file that is not there reads as the `missing` text, decided by the open itself.
+ */
+export function readJson(path: string, missing?: string): unknown {
+  return parseJson(readState(path, missing).text);
 }

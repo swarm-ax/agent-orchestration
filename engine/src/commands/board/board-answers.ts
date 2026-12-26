@@ -17,9 +17,11 @@ import type { Plan, Row } from "./board-plans.ts";
 
 /** `_decide_action` of the board: the command that reuses a recorded answer. */
 function decideCommand(parsed: Parsed, path: string, row: Row, answer: Answer): string {
+  const mine = parsed.flags.get("--mine");
+  const source = typeof mine === "string" ? ["--source", mine] : [];
   const given = parsed.flags.get("--plans-dir");
   const preserved = typeof given === "string" ? ["--plans-dir", given] : [];
-  const flags = ["--reuse", answer.key, ...preserved];
+  const flags = [...source, "--reuse", answer.key, ...preserved];
   const target = [path, row.id, answer.text];
   const words = answer.text.startsWith("-") ? [...flags, "--", ...target] : [...target, ...flags];
   return ["orch.py", "decide", ...words].map(shellQuote).join(" ");

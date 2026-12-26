@@ -59,6 +59,9 @@ const LAUNCHER: Readonly<Record<string, (value: string) => boolean>> = {
   // It only locates the health record, and Python runs no command that opens an editor.
   AO_BIN_CACHE_DIR: () => true,
   GIT_EDITOR: () => true,
+  // Native binary build stamps; Python's board and snapshot read neither.
+  AO_BUILD_ENGINE_VERSION: () => true,
+  AO_BUILD_SOURCE_TREE: () => true,
 };
 
 /** `checkCaller` for `board`, without the variables that steer nothing there. */
