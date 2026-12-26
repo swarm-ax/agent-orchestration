@@ -129,12 +129,8 @@ function selectCommand(a: ld.LandArgs) {
   const args = ["--role", "reviewer", "--ref", String(a["ref"])];
   args.push("--complexity", "<complexity>", "--risk", String(a["risk"]));
   const offered = ld.optStr(a, "available") ?? "";
-  args.push(
-    "--implementer",
-    "<implementer-model>",
-    "--available",
-    offered === "" ? "<available>" : offered,
-  );
+  const discovery = offered === "" ? "<available>" : offered;
+  args.push("--implementer", "<implementer-model>", "--available", discovery);
   const hint = offered === "" ? " # fill <available> with discovered provider:model pairs" : "";
   return `run: ${ld.orchCommand(a, "select", args, ["assets", "catalog"])}${hint}`;
 }

@@ -241,17 +241,13 @@ export function nodeCompositorPorts(
       if (ld.named(a, "clear_followup")) rh.defer("--clear-followup");
       if (pol.lp.signal !== "none") rh.defer("live attestation");
       if (a["risk"] === "high" || (pre.prepared && pol.lp.required)) {
+        const { assets, item, prepared, followups } = pre;
         const catalog = () => nr.loadCat(pre, existsSync);
-        const context = {
-          a,
-          assets: pre.assets,
-          catalog,
-          policy: pol.lp,
-          now: nr.nowOf(pol.lp.now),
-        };
-        const linked = pre.prepared?.state.linked_issues ?? [];
-        if (pre.followups)
-          pre.followups.plan = nr.planFollowups({ ...context, linked, item: pre.item });
+        const linked = ld.oneCall(a) ? (prepared?.state.linked_issues ?? []) : [];
+        const policy = pol.lp,
+          now = nr.nowOf(policy.now);
+        if (followups)
+          followups.plan = nr.planFollowups({ a, assets, catalog, policy, now, linked, item });
       }
       writer(pol.ledgerPath, pre).check();
       const git = nf.nodeCheckoutGit(envO, pre.repoDir);

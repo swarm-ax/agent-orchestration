@@ -8,11 +8,15 @@ import * as ld from "./entry.ts";
 import type { FollowupContext } from "./followups.ts";
 type Id = ld.ForgeItem;
 const key = (ref: string) => norm(cleanRef(strip(ref)) ?? "");
+const routes = "(pull-requests|pulls?|merge_requests|issues)";
+const suffix = "(files|changes|diffs|checks|overview|conversation)";
 const web = pythonRegex(
-  String.raw`^(https?)://([^?#]+?)/(?:-/)?(pull|pulls|pull-requests|merge-requests|issues)/([1-9][0-9]*)(?:/(?:files|commits|checks|conversation|changes))?/?(?:[?#]\S*)?\Z`,
+  String.raw`^(https?)://([^/?#@\s]+/.+?)(?:/-)?/${routes}/([1-9][0-9]*)(?:/(?:${suffix}|commits(?:/[a-f0-9]+)?))?/?(?:\?[^#\s]*)?(?:#[^\s]*)?\Z`,
   "i",
 );
-const flatRoute = pythonRegex("-(pull|pulls|pull-requests|merge-requests|issues)-([0-9]+)");
+const flatSuffix = `(?:${suffix}|commits(?:-[a-f0-9]+)?)`;
+const flatRoute = pythonRegex(String.raw`(-${routes}-[1-9][0-9]*)(?:-${flatSuffix})?\Z`);
+const authority = pythonRegex(String.raw`^(?:localhost|[^/#]*[.:][^/#]*)/[^/#]+/`);
 const numbered = pythonRegex(String.raw`^(?:.*#|pr[-_ #]+)([0-9]+)\Z`);
 const digits = pythonRegex(String.raw`^[0-9]+\Z`);
 function webRef(ref: string) {
@@ -44,7 +48,6 @@ function linkedScope(item: Id, label: string, linked: readonly string[]) {
     if (spelling === ld.forgeRef(issue) || flattened) return "canonical";
     if (url?.route === "issues" && url.key === ld.policyKey(issue)) return "possible";
   }
-  return undefined;
 }
 function alternateScope(item: Id, label: string) {
   const repo = item.repo.toLowerCase(),
@@ -56,16 +59,18 @@ function alternateScope(item: Id, label: string) {
     const url = webRef(ref);
     return url?.key === target && (url.route !== "issues" || host === "github.com");
   }
-  const parsed = ld.parseForgeItem(ref) ?? ld.parseForgeItem(`${host}/${ref}`);
+  const parsed = ld.parseForgeItem(authority.test(ref) ? ref : `${host}/${ref}`);
   if (ref.includes("/") && parsed) return ld.policyKey(parsed) === target;
   const flat = flatRoute.exec(ref);
   if (flat) {
-    const prefix = ref.slice(0, flat.index + flat[0].length);
-    return spellings(repo, flat[1] ?? "", id).includes(prefix);
+    const route = flat[2] ?? "";
+    const base = ref.slice(0, flat.index + (flat[1]?.length ?? 0));
+    const supported = route !== "issues" || host === "github.com";
+    return supported && spellings(repo, route, id).includes(base);
   }
   const num = numbered.exec(ref)?.[1];
   if (num !== undefined && (num.startsWith("0") || (digits.test(id) && num !== id))) return false;
-  const prefix = ref.slice(0, ref.lastIndexOf("#"));
+  const prefix = ref.split("#").slice(0, -1).join("#");
   return !prefix.includes(".") || prefix === cleanRef(repo);
 }
 export function matching(ctx: FollowupContext, ref: string): (stored: string) => boolean {
