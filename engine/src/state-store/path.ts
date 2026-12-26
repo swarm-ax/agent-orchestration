@@ -1,5 +1,5 @@
 // Default lineage.db path resolution (#617 S1a): co-localizes beside ledger/assets, guards against
-// host-store leaks via realpathSync + os.userInfo().homedir, avoids orchd's state.db, rejects unsafe dirs.
+// host-store leaks via POSIX traversal and os.userInfo().homedir, avoids orchd's state.db.
 import * as fs from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, sep } from "node:path";
@@ -64,28 +64,63 @@ const rawJoin = (raw: string, cwd: string, home?: string): string => {
 };
 const statD = (p: string) =>
   safe(() => fs.statSync(p, { throwIfNoEntry: false }) ?? null, false as const);
-// Native realpath preserves the kernel's ordering of symlink traversal and parent segments.
-function realParent(parent: string): string {
-  const missing: string[] = [];
-  for (let dir = parent; ; dir = dirname(dir)) {
-    try {
-      const real = fs.realpathSync.native(dir);
-      if (!fs.statSync(real).isDirectory())
-        throw Object.assign(new Error("Invalid store directory"), { code: "ENOTDIR" });
-      return join(real, ...missing.reverse());
-    } catch (error) {
-      const part = basename(dir);
-      if (
-        (error as NodeJS.ErrnoException).code !== "ENOENT" ||
-        !part ||
-        part === "." ||
-        part === ".." ||
-        fs.lstatSync(dir, { throwIfNoEntry: false })
-      )
-        throw error;
-      missing.push(part);
+const segments = (path: string) => path.split(sep).filter(Boolean);
+const invalid = (code: string): never => {
+  throw Object.assign(new Error("Invalid store path: " + code), { code });
+};
+// join would erase the search permission check before "..".
+function step(cur: string, seg: string, dirs?: ReadonlySet<string>) {
+  if (dirs?.has(cur) !== true && !fs.statSync(rawJoin(seg, cur)).isDirectory()) invalid("ENOTDIR");
+  return seg === ".." ? dirname(cur) : cur;
+}
+// Only profile probes see the plain directories the writer would create.
+// The leading symRemain segments still belong to a symlink's target.
+function walkPath(abs: string, isDir = true, createdDirs?: ReadonlySet<string>): string {
+  let cur: string = sep;
+  let hops = 0,
+    symRemain = 0,
+    trailing = abs.endsWith(sep);
+  const q = segments(abs);
+  const allowTail = (fromSym: boolean) =>
+    (!fromSym || !!createdDirs) && !q.includes(".") && !q.includes("..") && (isDir || !trailing);
+  const linkTarget = (next: string) => {
+    if (++hops > 40) invalid("ELOOP");
+    const target = fs.readlinkSync(next);
+    if (!target || target.includes("\0")) invalid("ENOENT");
+    return target;
+  };
+  while (q.length) {
+    const seg = q.shift() as string;
+    const fromSym = symRemain > 0;
+    if (fromSym) symRemain--;
+    if (seg === "." || seg === "..") {
+      cur = step(cur, seg, createdDirs);
+      continue;
+    }
+    const next = join(cur, seg);
+    if (createdDirs?.has(next) === true) {
+      cur = next;
+      continue;
+    }
+    const st = fs.lstatSync(next, { throwIfNoEntry: false });
+    const leaf = !q.length && !trailing && !isDir;
+    if (!st) {
+      if (!leaf && !allowTail(fromSym)) invalid("ENOENT");
+      return join(next, ...q);
+    }
+    if (st.isSymbolicLink()) {
+      const target = linkTarget(next);
+      if (isAbsolute(target)) cur = sep;
+      if (!q.length && target.endsWith(sep)) trailing = true;
+      const parts = segments(target);
+      q.unshift(...parts);
+      symRemain += parts.length;
+    } else {
+      if (!leaf && !st.isDirectory()) invalid("ENOTDIR");
+      cur = next;
     }
   }
+  return cur;
 }
 export function resolveStrictPath(
   raw: string,
@@ -104,20 +139,8 @@ export function resolveStrictPath(
   const abs = rawJoin(raw, cwd, home);
   const leaf = basename(abs);
   if (leaf === "." || leaf === "..") throw new Error("Expected a database filename");
-  const path = join(realParent(dirname(abs)), leaf);
-  if (!followLeaf || fs.lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() !== true)
-    return path;
-  try {
-    return fs.realpathSync.native(path);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    // A dangling leaf can still point into the protected profile.
-    const target = rawJoin(fs.readlinkSync(path), dirname(path));
-    if (target.endsWith("/") || [".", ".."].includes(basename(target))) throw error;
-    const resolved = join(realParent(dirname(target)), basename(target));
-    if (fs.lstatSync(resolved, { throwIfNoEntry: false })) throw error;
-    return resolved;
-  }
+  const path = join(walkPath(dirname(abs)), leaf);
+  return followLeaf ? walkPath(path, false) : path;
 }
 export function canonicalPath(raw: string, cwd: string, home?: string): string {
   return resolveStrictPath(raw, cwd, home, { followLeaf: true });
@@ -144,7 +167,7 @@ function asDerived(path: string, warning?: string): LineagePathResult {
   return { kind: "path", path, derived: true, ...(warning === undefined ? {} : { warning }) };
 }
 function derive(input: LineagePathInput, env: Env, cwd: string, home?: string): string | undefined {
-  const directory = (p: string) => realParent(rawJoin(p, cwd, home));
+  const directory = (p: string) => walkPath(rawJoin(p, cwd, home));
   if (hasStr(input.storeRoot)) return join(directory(input.storeRoot), DB);
   if (hasStr(input.ledgerPath)) {
     const full = canonicalPath(input.ledgerPath, cwd, home);
@@ -152,7 +175,7 @@ function derive(input: LineagePathInput, env: Env, cwd: string, home?: string): 
     return join(dirname(full), n === "ledger.jsonl" ? DB : `${n}.${DB}`);
   }
   const hasHome = home !== undefined && isAbsolute(home);
-  const dirOf = (p: string) => join(realParent(dirname(rawJoin(p, cwd, home))), DB);
+  const dirOf = (p: string) => join(walkPath(dirname(rawJoin(p, cwd, home))), DB);
   if (hasStr(input.assetsPath)) return dirOf(input.assetsPath);
   return hasHome || hasStr(env.AGENT_ORCHESTRATION_ASSETS)
     ? dirOf(assetsPath(env, hasHome ? home : ""))
@@ -169,6 +192,24 @@ export function resolveLineageStorePath(input: LineagePathInput = {}): LineagePa
       throw error;
     return { kind: "unsafe-dir", path: "", ...UNSAFE };
   }
+}
+function probeProfiles(aoReal: string, homes: (string | undefined)[], pDirs: string[]) {
+  const createdDirs = new Set<string>();
+  for (let d = dirname(aoReal); !fs.lstatSync(d, { throwIfNoEntry: false }); d = dirname(d))
+    createdDirs.add(d);
+  for (const h of new Set(homes)) {
+    if (!validHome(h)) continue;
+    try {
+      const dir = walkPath(dirname(rawJoin(DEFAULT_ASSETS, h)), true, createdDirs);
+      pDirs.push(dir);
+      if (walkPath(join(dir, "state.db"), false, createdDirs) === aoReal) return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (!["EACCES", "ENOTDIR", "ELOOP", "ENAMETOOLONG", "ENOENT"].includes(String(code)))
+        throw error;
+    }
+  }
+  return false;
 }
 function resolvePath(input: LineagePathInput): LineagePathResult {
   const [env, cwd] = [input.env ?? process.env, input.cwd ?? process.cwd()];
@@ -189,28 +230,21 @@ function resolvePath(input: LineagePathInput): LineagePathResult {
       path: resolveStrictPath(input.stateDb, cwd, home, { followLeaf: false }),
       derived: false,
     };
+  const aoReal = hasStr(ao) ? canonicalPath(ao, cwd, home) : undefined;
+  const pDirs: string[] = [];
+  let collision = false;
+  if (aoReal !== undefined) {
+    const osHome = safe(() => (input.osHomedir ?? (() => userInfo().homedir))(), undefined);
+    collision = probeProfiles(aoReal, [home, osHome], pDirs);
+    if (!collision && !pDirs.some((d) => inside(aoReal, d)))
+      return { kind: "path", path: aoReal, derived: false };
+  }
   const derived = derive(input, env, cwd, home);
   const fb = (w?: string): LineagePathResult =>
     derived !== undefined
       ? asDerived(derived, w)
       : { kind: "off", reason: "no-state-store", explicit: false };
-  if (!hasStr(ao)) return fb();
-  const osHome = safe(() => (input.osHomedir ?? (() => userInfo().homedir))(), undefined);
-  const toDir = (h: string) => realParent(dirname(rawJoin(DEFAULT_ASSETS, h)));
-  const aoReal = canonicalPath(ao, cwd, home);
-  const pDirs = validHome(home) ? [toDir(home)] : [];
-  const isState = (d: string) => aoReal === canonicalPath(join(d, "state.db"), cwd, home);
-  if (pDirs.some(isState)) return fb();
-  if (validHome(osHome) && osHome !== home) {
-    try {
-      const dir = toDir(osHome);
-      pDirs.push(dir);
-      if (isState(dir)) return fb();
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (inside(aoReal, osHome) || !["EACCES", "ENOTDIR"].includes(String(code))) throw error;
-    }
-  }
+  if (aoReal === undefined || collision) return fb();
   const leaked = pDirs.some(
     (d) => inside(aoReal, d) && (derived === undefined || !inside(dirname(derived), d)),
   );
