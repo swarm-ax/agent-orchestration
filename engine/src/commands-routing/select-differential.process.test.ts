@@ -56,7 +56,13 @@ function compare(
     n.kind === "handled"
       ? taken(b, before, { exit: n.exitCode, stdout: n.stdout, stderr: n.stderr })
       : undefined;
-  const p = pythonSelect(b, args);
+  // Omitted discovery is supplied to Python by the bridge.
+  const p = pythonSelect(
+    b,
+    args.includes("--available")
+      ? args
+      : [...args, "--available", "claude:" + author + "," + sibling + "," + cross],
+  );
   if (unsupported) {
     assert.deepEqual(n, { kind: "defer", reason: "the assets file needs the full check" });
     assert.equal(p.status, expected === "dispatch" ? 0 : 3, p.stdout + p.stderr);
@@ -147,6 +153,29 @@ await test("no item, no C6", () =>
     assert.equal(p.status, 0, p.stdout + p.stderr);
     assert.ok(p.stdout.includes("action: dispatch reviewer claude/claude-sonnet-5-5 @ "), p.stdout);
   }));
+for (const [name, args] of Object.entries(forms))
+  await test("excluded cross-family offer still counts for reviewer advice " + name, () =>
+    fixture((b) => {
+      writeFileSync(join(b.work, "offers"), sibling + "," + cross);
+      compare(
+        b,
+        [...args, "@offers", "--exclude-provider=codex", "--exclude-provider", "other"],
+        "dispatch",
+        sibling,
+      );
+    }),
+  );
+await test("cache preserves discovery for reviewer advice after exclusion", () =>
+  fixture((b) =>
+    compare(b, [...review.slice(0, -1), "--exclude-provider=codex"], "dispatch", sibling),
+  ));
+await test("unrelated exclusions preserve the C6 hold", () =>
+  fixture((b) => compare(b, [...review, sibling, "--exclude-provider=other"], "c6", sibling)));
+await test("cap before partial exclusion and C6", () =>
+  fixture(
+    (b) => compare(b, [...review, sibling + "," + cross, "--exclude-provider=codex"], "cap"),
+    true,
+  ));
 const otherModels = new Map<string, string[]>([
   ["same family", [author]],
   ["unknown", ["unknown"]],

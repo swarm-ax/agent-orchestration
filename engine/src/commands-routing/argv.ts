@@ -72,7 +72,11 @@ function checkedValue(spec: Spec, name: string, value: string): string {
  * Strict `--flag value` / `--flag=value` reader. Abbreviations, `--help`, positionals, unknown
  * flags and values that start with `-` all defer to argparse; only exact flags are read.
  */
-export function parseFlags(spec: Spec, argv: readonly string[]): Flags {
+export function parseFlags(
+  spec: Spec,
+  argv: readonly string[],
+  append?: ReadonlyMap<string, string[]>,
+): Flags {
   // Python prints an advisory before parsing when it strips credentials, a query or a fragment from
   // a `--ref` URL. `select` defers every `--ref`, so there a URL with none of those parts changes nothing.
   const urls = argv.filter((token) => token.includes("://"));
@@ -96,7 +100,9 @@ export function parseFlags(spec: Spec, argv: readonly string[]): Flags {
     if (value.startsWith("-")) deferNow("flag value needs argparse");
     // Python refuses a blank path where it reads it, before any later argument error.
     if (name === "--repo-dir" && !printable.test(value)) deferNow("an empty path needs Python");
-    found.set(name, checkedValue(spec, name, value));
+    const checked = checkedValue(spec, name, value);
+    append?.get(name)?.push(checked);
+    found.set(name, checked);
   }
   const missing = spec.required.filter((name) => !found.has(name));
   if (missing.length > 0)

@@ -50,6 +50,11 @@ export function trackedCases(assets: string): {
   const base = { without: "--implementer", args };
   return [
     { ...base, name: "tracked implementer receipt" },
+    ...["codex", "claude", "codex,claude"].map((provider) => ({
+      ...base,
+      name: "tracked implementer excluding " + provider,
+      args: [...args, "--exclude-provider", provider],
+    })),
     ...["low", "medium"].map((risk) => ({
       ...base,
       name: "grant preview at " + risk + " risk",
@@ -366,11 +371,7 @@ export function trackedDefers(assets: string, paused: string): (Case & { reason:
       plan: 'Repo: acme/orchard\n## Current state\n| ID | State | Ref | Needs owner | Decisions |\n| A | pending | github.com/acme/orchard#7 | yes: Ship? | [{"at":"2026-01-01T12:00:00Z","question":"Ship?","text":"yes","source":"peer"}] |\n',
       reason: "an owner decision may be open for this ref",
     },
-    ...[
-      ["--full"],
-      ["--exclude-provider", "codex,claude"],
-      ["--override", "codex:gpt-6-2-sol"],
-    ].map((flags) => ({
+    ...[["--full"], ["--override", "codex:gpt-6-2-sol"]].map((flags) => ({
       ...base,
       name: "tracked " + flags[0],
       args: [...args, ...flags],
