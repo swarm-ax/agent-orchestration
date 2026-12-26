@@ -401,7 +401,7 @@ jobs:
         id: hash-toolchain-cache
         if: steps.hash-cache-paths.outcome == 'success' && steps.probe-python.outputs.python-version != ''
         continue-on-error: true
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ runner.temp }}/native-venv
@@ -462,7 +462,7 @@ jobs:
       - &restore-toolchain
         name: Restore Linux toolchain cache
         id: toolchain-cache
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: &toolchain-paths |
             ${{ runner.temp }}/native-venv
@@ -471,7 +471,7 @@ jobs:
       - &restore-compiler
         name: Restore native compiler caches
         id: compiler-cache
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: &compiler-paths |
             ${{ env.SCRIPTC_CACHE_DIR }}
@@ -517,7 +517,7 @@ jobs:
           echo "digest=$(sha256sum "$manifest" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - name: Restore sandbox tool packages
         id: apt-cache
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/native-apt
           key: native-apt-ubuntu-22.04-${{ runner.arch }}-${{ steps.apt-packages.outputs.digest }}
