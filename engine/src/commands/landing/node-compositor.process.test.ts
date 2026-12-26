@@ -146,6 +146,24 @@ void test("differential: local preflight hold (no review) and pass (clean review
       "--assets",
       fx.assets,
     ];
+    const aliasLedger = join(fx.dir, "state/alias.jsonl");
+    const aliasAssets = join(fx.dir, "state/alias.yaml");
+    writeFileSync(
+      aliasAssets,
+      "preferences:\n  ledger:\n    repo_aliases:\n      demo: canonical\n",
+    );
+    const invalid = [
+      ...args.slice(0, -1),
+      aliasAssets,
+      "--entry",
+      "invalid",
+      "--ledger",
+      aliasLedger,
+    ];
+    const early = landCheckCmd(invalid, { cwd: fx.repo, env: fx.env });
+    assert.equal(early.status, "handled");
+    assert.equal(early.exitCode, 3);
+    assert.ok(readFileSync(aliasLedger + ".gates.json", "utf8").includes("canonical/"));
     const pyHold = runPy([...args, "--ledger", pyL], fx.repo, fx.env);
     const tsHold = landCheckCmd([...args, "--ledger", tsL], { cwd: fx.repo, env: fx.env });
     const normF = (s: string) => s.replaceAll("ts-f", "F").replaceAll("py-f", "F");
@@ -197,7 +215,6 @@ void test("differential: --write-receipt, --receipt --operation merge, and one-c
     const row = cleanRow(target, fx.base, fx.head, "rev-7");
     const [pyL, tsL] = [join(fx.dir, "state/py-r.jsonl"), join(fx.dir, "state/ts-r.jsonl")];
     appendRow(pyL, row);
-    appendRow(tsL, row);
     const [pyR, tsR] = [join(fx.dir, "py-r.json"), join(fx.dir, "ts-r.json")];
     const base = [
       "--ref",
@@ -214,6 +231,12 @@ void test("differential: --write-receipt, --receipt --operation merge, and one-c
       fx.assets,
     ];
 
+    const writeArgs = [...base, "--write-receipt", tsR, "--ledger", tsL];
+    const noReview = landCheckCmd(writeArgs, { cwd: fx.repo, env: fx.env });
+    assert.equal(noReview.status, "handled");
+    assert.equal(noReview.exitCode, 3);
+    assert.ok(existsSync(tsL + ".gates.json"));
+    appendRow(tsL, row);
     const pyW = runPy([...base, "--write-receipt", pyR, "--ledger", pyL], fx.repo, fx.env);
     const tsW = landCheckCmd([...base, "--write-receipt", tsR, "--ledger", tsL], {
       cwd: fx.repo,
@@ -222,6 +245,7 @@ void test("differential: --write-receipt, --receipt --operation merge, and one-c
     assert.equal(tsW.status, "handled");
     assert.equal(tsW.exitCode, 0);
     assert.equal(pyW.exitCode, 0);
+    assert.ok(readFileSync(tsL, "utf8").includes("resolved-changed"));
     const pyRec = JSON.parse(readFileSync(pyR, "utf8")) as Record<string, unknown>;
     const tsRec = JSON.parse(readFileSync(tsR, "utf8")) as Record<string, unknown>;
     assert.equal(tsRec.decision, pyRec.decision);

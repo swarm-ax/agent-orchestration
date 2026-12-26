@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import type { Exec, ExecOutcome } from "../../core/entry.ts";
+import { Defer } from "../review/report-text.ts";
 import { landCheckCmd, nodeCompositorPorts, type NodeLandingEnv } from "./entry-p9b.ts";
+import { nodePreflightFacts, stopHold, type GateLike } from "./entry-p9b1.ts";
 
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
@@ -257,4 +259,52 @@ void test("nodeCompositorPorts enforces P8b F1/F2 and exposes full CompositorPor
     assert.equal(typeof ports.queueStatus, "function");
     assert.equal(typeof ports.withSnapshot, "function");
   });
+});
+
+void test("a backtick cannot hide an unbalanced High risk glob", () => {
+  withTmp((dir) => {
+    const { env } = makeEnv(dir);
+    writeFileSync(join(dir, "AGENTS.md"), "## Orchestration\n- High risk: src/`[`\n");
+    const facts = nodePreflightFacts(env, {
+      repoDir: dir,
+      assets: new Map(),
+      ledgerPath: join(dir, "ledger.jsonl"),
+      emit: env.out,
+    });
+    assert.throws(() => facts.identityPolicy(null), Defer);
+  });
+});
+
+function gateProbe(events: string[]): GateLike {
+  return {
+    landingDecision: null,
+    inputs: { head: SHA_A },
+    deferReminder: () => undefined,
+    hold: (reason) => {
+      events.push(reason);
+      return 3;
+    },
+    recordPassed: () => void events.push("passed"),
+  };
+}
+void test("merged receipt reconciliation passes and emits its action without a preflight hold", () => {
+  const events: string[] = [];
+  const stop = { rc: 0, passed: true as const, action: "merged", recorded: null, lastReason: null };
+  assert.equal(
+    stopHold({}, gateProbe(events), stop, "preflight", (l) => void events.push(l)),
+    0,
+  );
+  assert.deepEqual(events, ["passed", "action: merged"]);
+});
+void test("receipt holds without inputs clear the previous gate digest", () => {
+  const gate = gateProbe([]);
+  const stop = {
+    rc: 3,
+    action: null,
+    recorded: "receipt",
+    lastReason: "receipt",
+    withoutInputs: true as const,
+  };
+  assert.equal(stopHold({}, gate, stop, "landing"), 3);
+  assert.equal(gate.inputs, undefined);
 });
