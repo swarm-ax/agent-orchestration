@@ -583,7 +583,7 @@ void test("retries GraphQL snapshot on changing totalCount with fresh state, and
   assert.deepEqual(posts, []);
 });
 
-void test("runCancelObsoleteMergeGroups fails closed at 20-page cap (kills M12) and on errors/truncation", () => {
+void test("runCancelObsoleteMergeGroups fails closed on queue errors, incomplete snapshots, and the queue page cap (M12)", () => {
   const mkDeps = (overrides: Partial<CancelDeps>, posts: string[]): CancelDeps => ({
     readFile: readMergeGroupEvent,
     nowMs: () => NOW,
@@ -643,15 +643,111 @@ void test("runCancelObsoleteMergeGroups fails closed at 20-page cap (kills M12) 
     },
   });
   assert.equal(pagesFetched, 20);
-  // Truncated REST page.
-  assertFailClosed({
+});
+
+void test("a short runs page preserves live runs and still sweeps the next status", () => {
+  const posts: string[] = [];
+  const logs: string[] = [];
+  const plan = runCancelObsoleteMergeGroups(baseEnv, {
+    readFile: readMergeGroupEvent,
+    nowMs: () => NOW,
+    ghGraphql: () => queuePage([{ headCommit: { oid: SHA_IN_QUEUE } }], 1),
     ghRest: (method, path) => {
-      if (method === "POST") throw new Error(`unexpected cancel POST: ${path}`);
-      return path.endsWith("&page=1")
-        ? { total_count: 105, workflow_runs: [makeRawRun(10, SHA_OLD_A, 600_000, "queued")] }
-        : { total_count: 105, workflow_runs: [] };
+      if (method === "POST") {
+        posts.push(path);
+        return {};
+      }
+      if (path.includes("status=queued&")) {
+        return {
+          total_count: 3,
+          workflow_runs: path.endsWith("&page=1")
+            ? [
+                makeRawRun(10, SHA_OLD_A, 600_000, "queued"),
+                makeRawRun(11, SHA_IN_QUEUE, 600_000, "queued"),
+              ]
+            : [],
+        };
+      }
+      if (path.includes("status=in_progress&"))
+        return { total_count: 1, workflow_runs: [makeRawRun(12, SHA_OLD_B, 600_000)] };
+      return { total_count: 0, workflow_runs: [] };
     },
+    log: (line) => logs.push(line),
   });
+  assert.equal(plan.failedClosed, false);
+  assert.deepEqual(plan.cancelIds, [10, 12]);
+  assert.deepEqual(posts, [
+    "repos/swarm-ax/agent-orchestration/actions/runs/10/cancel",
+    "repos/swarm-ax/agent-orchestration/actions/runs/12/cancel",
+  ]);
+  assert.equal(logs[0], "::notice::incomplete workflow runs page (queued): truncated at 2/3");
+});
+
+void test("a capped runs listing still sweeps the candidates read", () => {
+  const posts: string[] = [];
+  const logs: string[] = [];
+  let pagesFetched = 0;
+  const plan = runCancelObsoleteMergeGroups(baseEnv, {
+    readFile: readMergeGroupEvent,
+    nowMs: () => NOW,
+    ghGraphql: () => queuePage([{ headCommit: { oid: SHA_IN_QUEUE } }], 1),
+    ghRest: (method, path) => {
+      if (method === "POST") {
+        posts.push(path);
+        return {};
+      }
+      if (path.includes("status=in_progress&")) {
+        pagesFetched++;
+        return {
+          total_count: 21,
+          workflow_runs: [
+            makeRawRun(300 + pagesFetched, pagesFetched === 20 ? SHA_OLD_A : SHA_IN_QUEUE, 600_000),
+          ],
+        };
+      }
+      return { total_count: 0, workflow_runs: [] };
+    },
+    log: (line) => logs.push(line),
+  });
+  assert.equal(pagesFetched, 20);
+  assert.equal(plan.failedClosed, false);
+  assert.deepEqual(plan.cancelIds, [320]);
+  assert.deepEqual(posts, ["repos/swarm-ax/agent-orchestration/actions/runs/320/cancel"]);
+  assert.equal(
+    logs[0],
+    "::notice::incomplete workflow runs page (in_progress): exceeded 20 pages at 20/21",
+  );
+});
+
+void test("malformed REST pages fail closed even after an earlier status supplied candidates", () => {
+  for (const malformedPage of [
+    () => ({ total_count: 1, workflow_runs: {} }),
+    () => JSON.parse("{") as unknown,
+  ]) {
+    const posts: string[] = [];
+    const plan = runCancelObsoleteMergeGroups(baseEnv, {
+      readFile: readMergeGroupEvent,
+      nowMs: () => NOW,
+      ghGraphql: () => queuePage([], 0),
+      ghRest: (method, path) => {
+        if (method === "POST") {
+          posts.push(path);
+          return {};
+        }
+        if (path.includes("status=queued&"))
+          return {
+            total_count: 1,
+            workflow_runs: [makeRawRun(10, SHA_OLD_A, 600_000, "queued")],
+          };
+        return malformedPage();
+      },
+      log: () => {},
+    });
+    assert.equal(plan.failedClosed, true);
+    assert.equal(plan.reason, "malformed workflow runs response");
+    assert.deepEqual(plan.cancelIds, []);
+    assert.deepEqual(posts, []);
+  }
 });
 
 void test("runCancelObsoleteMergeGroups tolerates individual POST cancel errors and cleans empty queue", () => {
