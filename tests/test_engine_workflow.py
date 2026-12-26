@@ -357,7 +357,9 @@ class ValidationReuseWiring(unittest.TestCase):
         for job, selection in ((host, "run_host"), (cross, "run_cross")):
             self.assertIn("needs: native-selection", job)
             self.assertIn(f"needs.native-selection.outputs.{selection} == 'true'", job)
-        self.assertIn("target: [linux-x64-musl, linux-arm64-gnu, linux-arm64-musl, darwin-arm64]", cross)
+        self.assertNotIn("matrix:", cross)
+        for target in ("linux-x64-musl", "linux-arm64-gnu", "linux-arm64-musl", "darwin-arm64"):
+            self.assertIn(target, cross)
         self.assertIn("NATIVE_TARGET: linux-x64-gnu", host)
         self.assertIn("name: Native engine (ubuntu-22.04)", aggregate)
         self.assertIn("needs: [native-selection, native-linux-host, native-linux-cross]", aggregate)
@@ -367,7 +369,7 @@ class ValidationReuseWiring(unittest.TestCase):
         steps = workflow.split("\n      - ")
         restores = [step for step in steps if "uses: actions/cache/restore@" in step]
         saves = [step for step in steps if "uses: actions/cache/save@" in step]
-        self.assertEqual(len(restores), 3)
+        self.assertEqual(len(restores), 4)
         self.assertEqual(len(saves), 3)
         self.assertNotIn("uses: actions/cache@", workflow)
         self.assertNotIn("restore-keys:", workflow)

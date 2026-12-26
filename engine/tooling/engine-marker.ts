@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { join, resolve } from "node:path";
 import process from "node:process";
@@ -6,12 +5,12 @@ import { parseArgs } from "node:util";
 
 import * as hashMod from "./engine-source-hash.ts";
 
+export { readGitBlobs } from "./engine-source-hash.ts";
+
 const MARKER_DIR = "skills/agent-orchestration/engine-changes";
 const DIR_PARTS = ["skills", "skills/agent-orchestration", MARKER_DIR] as const;
 const MARKER_NAME = /^[0-9a-f]{12,64}$/u;
 const ZERO_SHA = /^0+$/u;
-const PREFETCH_RE = /^(?:engine\/(?:src|tooling\/(?:guard|cross))\/|(?!engine\/))/u;
-const TEST_RE = /\.test\.[^/]+$/u;
 const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW, R_OK } = fs.constants;
 const CREATE_FLAGS = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
 
@@ -29,68 +28,6 @@ export type MarkerOptions = {
   check?: boolean | undefined;
 };
 export type MarkerRunResult = { exitCode: number; output: string };
-
-function runGit(root: string, args: readonly string[]): string {
-  const res = spawnSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
-  if (res.error !== undefined) throw res.error;
-  if (res.status !== 0) throw new Error(`git ${args[0] ?? ""} failed: ${res.stderr.trim()}`);
-  return res.stdout;
-}
-
-export function readGitBlobs(
-  root: string,
-  shas: readonly string[],
-  cache: Map<string, string>,
-): void {
-  const missing = [...new Set(shas)].filter((s) => !cache.has(s));
-  if (missing.length === 0) return;
-  const opts = { cwd: root, input: `${missing.join("\n")}\n`, maxBuffer: 64 * 1024 * 1024 };
-  const res = spawnSync("git", ["cat-file", "--batch"], opts);
-  if (res.error !== undefined) throw res.error;
-  if (res.status !== 0) throw new Error(`git cat-file: ${res.stderr.toString("utf8").trim()}`);
-  let off = 0;
-  for (const sha of missing) {
-    const nl = res.stdout.indexOf(0x0a, off);
-    if (nl < 0) throw new Error(`unexpected EOF reading git blob ${sha}`);
-    const [, kind, rawLen] = res.stdout.subarray(off, nl).toString("utf8").split(" ");
-    off = nl + 1;
-    if (kind !== "blob") throw new Error(`missing or non-blob git object ${sha}`);
-    const len = Number(rawLen);
-    if (!Number.isSafeInteger(len) || len < 0) throw new Error(`invalid blob length: ${sha}`);
-    cache.set(sha, res.stdout.subarray(off, off + len).toString("utf8"));
-    off += len + 1;
-  }
-}
-
-function snapshotAtCommit(
-  root: string,
-  rev: string,
-  cache: Map<string, string>,
-  specs: readonly string[],
-  fixed: ReadonlySet<string>,
-): hashMod.RepoSnapshot {
-  const tree = new Map<string, string>();
-  const shas: string[] = [];
-  for (const entry of runGit(root, ["ls-tree", "-r", "-z", rev, "--", ...specs]).split("\0")) {
-    const tab = entry.indexOf("\t");
-    if (tab < 0) continue;
-    const [, kind, sha] = entry.slice(0, tab).split(" ");
-    const p = entry.slice(tab + 1);
-    if (kind !== "blob" || sha === undefined) continue;
-    tree.set(p, sha);
-    if (!cache.has(sha) && (fixed.has(p) || (PREFETCH_RE.test(p) && !TEST_RE.test(p))))
-      shas.push(sha);
-  }
-  readGitBlobs(root, shas, cache);
-  const files = new Map<string, () => string>();
-  for (const [p, sha] of tree) {
-    files.set(p, () => {
-      if (!cache.has(sha)) readGitBlobs(root, [sha], cache);
-      return cache.get(sha) ?? "";
-    });
-  }
-  return { files };
-}
 
 function lstatOpt(path: string): fs.Stats | undefined {
   try {
@@ -131,9 +68,9 @@ function readMarkers(root: string, rev: string | undefined): Set<string> {
     }
     return markers;
   }
-  for (const entry of runGit(root, ["ls-tree", "-l", "-z", rev, "--", `${MARKER_DIR}/`]).split(
-    "\0",
-  )) {
+  for (const entry of hashMod
+    .runGit(root, ["ls-tree", "-l", "-z", rev, "--", `${MARKER_DIR}/`])
+    .split("\0")) {
     const tab = entry.indexOf("\t");
     if (tab < 0) continue;
     const meta = entry.slice(0, tab).trim().split(/\s+/u);
@@ -149,13 +86,13 @@ export function evaluateMarker(root: string, options: MarkerOptions = {}): Marke
   const headRef = options.headRef ?? "HEAD";
   const rawBase = options.baseRef ?? process.env.CANDIDATE_BASE ?? "";
   const baseRef = rawBase === "" || ZERO_SHA.test(rawBase) ? "origin/main" : rawBase;
-  const mergeBase = runGit(root, ["merge-base", baseRef, headRef]).trim();
+  const mergeBase = hashMod.runGit(root, ["merge-base", baseRef, headRef]).trim();
   const cache = new Map<string, string>();
   const selected = hashMod.sourceInputSelectionPaths();
   const specs = ["engine", ...selected.filter((p) => !p.startsWith("engine/"))];
   const fixed = new Set(selected);
   const hashOf = (rev: string) =>
-    hashMod.computeSourceHash(snapshotAtCommit(root, rev, cache, specs, fixed));
+    hashMod.computeSourceHash(hashMod.snapshotAtCommit(root, rev, cache, specs, fixed));
   const head = hashOf(headRef);
   const base = hashOf(mergeBase);
   const markerPath = `${MARKER_DIR}/${head.hash}`;
@@ -182,7 +119,7 @@ export function runEngineMarker(root: string, options: MarkerOptions = {}): Mark
       options.check !== true &&
       (options.headRef ?? "HEAD") === "HEAD" &&
       inputs.length > 0 &&
-      runGit(root, ["diff", "--name-only", "-z", "HEAD", "--", ...inputs]) !== "";
+      hashMod.runGit(root, ["diff", "--name-only", "-z", "HEAD", "--", ...inputs]) !== "";
     const msg = dirty ? "commit first, then run pnpm -C engine engine:marker again" : "";
     return { exitCode: 0, output: msg };
   }

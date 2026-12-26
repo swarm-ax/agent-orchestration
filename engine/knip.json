@@ -21,6 +21,7 @@
     "src/commands/assets/transaction.ts!",
     "tooling/guard/pre-tool-use.mjs!",
     "tooling/ci-edit-reuse.ts",
+    "tooling/native-source-selection.ts",
     "tooling/no-python-bundle-smoke.ts",
     "tooling/parity/installed-dispatch.ts",
     "tooling/projection-parity.ts",
