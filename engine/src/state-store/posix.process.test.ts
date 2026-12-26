@@ -1,0 +1,259 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test, { type TestContext } from "node:test";
+
+const limit = { timeout: 30000 };
+const fixture = (t: TestContext) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "posix-store-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
+const refused = { errcode: 5, message: /action:/ };
+function child(code: string, path: string) {
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", code, path], {
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.trim();
+}
+void test("C1 worker exits without opening any disk entry point", limit, (t) => {
+  const dir = fixture(t);
+  const entry = new URL("./entry.ts", import.meta.url).href;
+  const snapshot = new URL("./snapshot.ts", import.meta.url).href;
+  const code = `
+ const {Worker}=await import("node:worker_threads");
+ const {once}=await import("node:events");
+ const worker=new Worker(\`
+ (async()=>{
+ const api={...await import("${entry}"),...await import("${snapshot}")};
+ const {workerData,parentPort}=await import("node:worker_threads");
+ for(const name of ["openStateStore","openOrCreateLineageStore","openStateReader","openStateSnapshot","validateSnapshotFiles","openExistingStore","openSafeLineageReader"]){
+ try{api[name](workerData)}catch(e){if(e.errcode===5&&e.message.includes("action:"))parentPort.postMessage(name)}
+ }
+ process.exit(7);
+ })()
+ \`,{eval:true,workerData:process.argv[1]});
+ const calls=new Set();
+ worker.on("message",name=>calls.add(name));
+ const [exit]=await once(worker,"exit");
+ const {readdirSync}=await import("node:fs");
+ const {dirname}=await import("node:path");
+ console.log(exit,calls.size,readdirSync(dirname(process.argv[1])).length);
+ const api=await import("${entry}");
+ api.openStateStore(process.argv[1]).close();
+ `;
+  assert.equal(child(code, join(dir, "db")), "7 7 0");
+});
+async function api() {
+  return { ...(await import("./entry.ts")), ...(await import("./snapshot.ts")) };
+}
+async function setup(t: TestContext) {
+  const dir = fixture(t);
+  mkdirSync(join(dir, "alt", "inner"), { recursive: true });
+  symlinkSync("alt/inner", join(dir, "link"));
+  const path = join(dir, "alt", "db");
+  const a = await api();
+  const store = a.openStateStore(relative(process.cwd(), path));
+  t.after(() => store.close());
+  return { dir, path, a, store };
+}
+function nested(a: Awaited<ReturnType<typeof api>>, path: string) {
+  for (const open of [
+    a.validateSnapshotFiles,
+    a.openSafeLineageReader,
+    a.openStateSnapshot,
+    a.openOrCreateLineageStore,
+    a.openExistingStore,
+  ])
+    assert.throws(() => open(path), refused);
+}
+void test("C2 relative, symlink traversal and hard link share identity", limit, async (t) => {
+  const { dir, path, a } = await setup(t);
+  const hard = join(dir, "hard.db");
+  linkSync(path, hard);
+  for (const p of [relative(process.cwd(), path), dir + "/link/../db", hard]) nested(a, p);
+  unlinkSync(hard);
+});
+const attempt = (path: string) =>
+  child(
+    `
+ const {DatabaseSync}=await import("node:sqlite");
+ const db=new DatabaseSync(process.argv[1]);
+ try{db.exec("BEGIN IMMEDIATE; INSERT INTO events VALUES ('b'); COMMIT");console.log("ok")}
+ catch(e){console.log(e.errcode)}finally{db.close()}
+`,
+    path,
+  );
+for (const sidecars of [true, false]) {
+  void test(
+    sidecars
+      ? "C3 sidecar aliases preserve the writer lock"
+      : "C4 nested opens preserve the writer lock",
+    limit,
+    async (t) => {
+      const { dir, path, a, store } = await setup(t);
+      store.db.exec("CREATE TABLE events(id TEXT)");
+      store.tx((db) => {
+        db.exec("INSERT INTO events VALUES ('a')");
+        if (sidecars) {
+          const hard = join(dir, "alias.sqlite"),
+            sym = join(dir, "sym");
+          linkSync(path + "-shm", hard);
+          symlinkSync(path + "-shm", sym);
+          for (const p of [
+            hard,
+            sym,
+            path + "-shm",
+            path + "-SHM",
+            path + "-wal",
+            path + "-journal",
+          ])
+            for (const open of [a.openStateStore, a.openStateReader, a.openOrCreateLineageStore])
+              assert.throws(() => open(p), refused);
+          unlinkSync(hard);
+        } else nested(a, path);
+        assert.equal(attempt(path), "5");
+        db.exec("INSERT INTO events VALUES ('c')");
+      });
+      store.close();
+      const rows = () => {
+        const reader = a.openStateReader(path);
+        try {
+          return reader.db
+            .prepare("SELECT id FROM events ORDER BY id")
+            .all()
+            .map((r) => r.id);
+        } finally {
+          reader.close();
+        }
+      };
+      assert.deepEqual(rows(), ["a", "c"]);
+      assert.equal(attempt(path), "ok");
+      assert.deepEqual(rows(), ["a", "b", "c"]);
+    },
+  );
+}
+void test("C5 invalid paths never redirect or create files", limit, async (t) => {
+  const d = fixture(t),
+    a = await api();
+  symlinkSync("loop", join(d, "loop"));
+  mkdirSync(join(d, "dir"));
+  for (let i = 0; i < 41; i++) symlinkSync(i === 40 ? "dir" : String(i + 1), join(d, String(i)));
+  const before = readdirSync(d);
+  for (const p of [
+    d + "/loop/../db",
+    d + "/0/../db",
+    d + "/missing/../db",
+    "file:" + d + "/db",
+    d + "/db\0x",
+    d + "/dir/",
+    "",
+    ":memory:",
+  ]) {
+    assert.throws(() => a.resolveLineageStorePath({ env: {}, stateDb: p }));
+    for (const open of [
+      a.openStateStore,
+      a.openStateReader,
+      a.openOrCreateLineageStore,
+      a.openSafeLineageReader,
+      a.openExistingStore,
+      a.openStateSnapshot,
+      a.validateSnapshotFiles,
+    ])
+      assert.throws(() => open(p));
+    assert.deepEqual(readdirSync(d), before);
+  }
+});
+void test("C6 isolation checks and returns the kernel path", limit, async (t) => {
+  const home = fixture(t),
+    a = await api();
+  const cfg = join(home, ".config", "agent-orchestration");
+  const alt = join(home, "alt");
+  mkdirSync(cfg, { recursive: true });
+  mkdirSync(join(alt, "inner"), { recursive: true });
+  symlinkSync(join(alt, "inner"), join(cfg, "link"));
+  const raw = cfg + "/link/../state.db";
+  const resolve = () =>
+    a.resolveLineageStorePath({
+      env: { HOME: home, AO_DAEMON_STATE_STORE: raw },
+      osHomedir: () => home,
+    });
+  assert.deepEqual(resolve(), { kind: "path", path: join(alt, "state.db"), derived: false });
+  symlinkSync(join(alt, "state.db"), join(cfg, "state.db"));
+  assert.deepEqual(resolve(), { kind: "path", path: join(cfg, "lineage.db"), derived: true });
+});
+void test("C7 foreign DELETE databases retain every byte", limit, async (t) => {
+  const d = fixture(t),
+    a = await api();
+  const view = "CREATE VIEW v AS SELECT 1";
+  for (const [i, sql] of [
+    "CREATE TABLE foreign_tbl(x)",
+    view,
+    "CREATE TABLE x(id INTEGER PRIMARY KEY AUTOINCREMENT); DROP TABLE x",
+    "PRAGMA user_version=9",
+    "PRAGMA application_id=42",
+    view + "; CREATE TRIGGER tr INSTEAD OF DELETE ON v BEGIN SELECT 1; END",
+  ].entries()) {
+    const p = join(d, String(i)),
+      db = new DatabaseSync(p);
+    db.exec("PRAGMA journal_mode=DELETE; " + sql);
+    db.close();
+    chmodSync(p, 0o600);
+    const before = readFileSync(p);
+    const result = a.openOrCreateLineageStore(p);
+    if (result.kind === "ok") result.store.close();
+    assert.equal(result.kind, "error");
+    assert.equal(result.reason, "state-store-unavailable");
+    assert.deepEqual(readFileSync(p), before);
+  }
+});
+void test(
+  "C8 failed opens, rollback and repeated close release only their own handle",
+  limit,
+  async (t) => {
+    const d = fixture(t),
+      a = await api(),
+      p = join(d, "db");
+    const first = a.openStateStore(p);
+    first.db.exec("UPDATE meta SET schema_version=5");
+    first.close();
+    for (const open of [a.openExistingStore, a.openStateStore]) assert.throws(() => open(p));
+    writeFileSync(p, "corrupt");
+    for (const open of [a.openExistingStore, a.openStateStore]) assert.throws(() => open(p));
+    writeFileSync(p, "");
+    const store = a.openStateStore(p);
+    assert.throws(
+      () =>
+        store.tx(() => {
+          throw new Error("abort");
+        }),
+      /abort/,
+    );
+    store.close();
+    chmodSync(p, 0o644);
+    assert.equal(a.openOrCreateLineageStore(p).kind, "error");
+    chmodSync(p, 0o600);
+    const next = a.openExistingStore(p);
+    store.close();
+    nested(a, p);
+    next.close();
+    a.openExistingStore(p).close();
+  },
+);
