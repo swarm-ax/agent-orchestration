@@ -597,7 +597,7 @@ install_pin() {
 }
 
 # Commands the engine answers for everyone; delete one here to give it back to Python.
-RELEASED='check item log dispatch-check'
+RELEASED='check item log'
 # Commands only the engine has: never handed to Python.
 ENGINE_ONLY='discover'
 

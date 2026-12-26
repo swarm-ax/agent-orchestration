@@ -226,7 +226,7 @@ class DirectCall(unittest.TestCase):
         launcher_sh = self.scripts / "orch-launcher.sh"
         original = launcher_sh.read_text(encoding="utf-8")
         with self.subTest("deleting words from RELEASED stops hand-off for removed commands and empty argv"):
-            launcher_sh.write_text(original.replace("RELEASED='check item log dispatch-check'", "RELEASED=''"), encoding="utf-8")
+            launcher_sh.write_text(original.replace("RELEASED='check item log'", "RELEASED=''"), encoding="utf-8")
             self.log.unlink(missing_ok=True)
             for command in ("check", "item", "log", "dispatch-check"):
                 self.assertEqual(self.orch(command, "--help").stdout, f"py {command} --help\n".encode())
