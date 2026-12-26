@@ -318,7 +318,7 @@ providers:
     const hybArgs = [...BASE_REV, "--ref", "item-hyb", "--repo", "demo"];
     const rHyb = runEntry(CLI, hybArgs, dir, { ...tsEnv, AO_ENGINE: "hybrid" });
     assert.equal(rHyb.status, 1, `${rHyb.stdout}\n${rHyb.stderr}`);
-    assert.match(rHyb.stdout, /partial --available forces same-family review/);
+    assert.ok(rHyb.stdout.includes("partial --available forces same-family review"), rHyb.stdout);
 
     // 2. Delegated calls in ts (below-floor hard/high, --full, --phase, no --ref) match Python
     const delegated: readonly (readonly [string, readonly string[]])[] = [
