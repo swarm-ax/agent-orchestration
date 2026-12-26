@@ -3,6 +3,8 @@
 // publishing or an unported reader defer.
 import { join, resolve } from "node:path";
 
+import { openPolicy } from "../../host/policy.ts";
+import type { AssetsView } from "../../host/types.ts";
 import {
   CAP,
   filled,
@@ -12,11 +14,13 @@ import {
   shown,
   width,
 } from "../../supervision/text.ts";
+import { checkoutRoot } from "../selection/io.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
 import { answersOf, type Asked } from "./board-answers.ts";
 import { itemDecisions } from "./board-decisions.ts";
 import { seconds, stateKind, type Plan, type Row, type StatePrefixes } from "./board-plans.ts";
+import { childHealth } from "./child-health.ts";
 import {
   hasQualifiedRef,
   prepareDelivery,
@@ -135,6 +139,7 @@ export function planBoard(
   read: () => readonly Plan[],
   advisory?: string,
   owner?: OwnerOpts,
+  assets?: AssetsView,
 ): SelectionResult {
   const vars = env.env ?? process.env;
   checkBoardCaller(vars, parsed);
@@ -154,19 +159,8 @@ export function planBoard(
   if (views.some((view) => view.stale && view.plan.owner !== null))
     deferNow("nudge offers need Python");
   if (owner !== undefined) {
-    const delegated = new Set(
-      all
-        .filter((p) => p.span && p.owner === owner.mine)
-        .flatMap((p) => (p.rows ?? []).filter((r) => r.group !== "done").flatMap((r) => r.threads)),
-    );
-    const hasChild = all.some(
-      (p) =>
-        p.span &&
-        p.owner !== null &&
-        p.owner !== owner.mine &&
-        (p.reportsTo === owner.mine || delegated.has(p.owner)),
-    );
-    if (hasChild) deferNow("child health needs Python");
+    const policy = assets === undefined ? undefined : openPolicy(checkoutRoot(env.cwd, env.env));
+    childHealth(all, owner.mine, { assets, policy, folded });
   }
   if (owner?.priorityEnabled === true && views.some((v) => hasQualifiedRef(v.rows)))
     deferNow("backlog ranking needs Python");

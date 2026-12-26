@@ -60,6 +60,7 @@ export function tickHost(env: BoardEnv, parsed: Parsed): TickHost {
     deferNow("repository policy overrides tick options");
   return {
     assets,
+    policy,
     dir: dirname(path),
     quality: pref("ledger.usage_enabled") === true,
     flagFast: pref("usage.flag_unapproved_fast") !== false,

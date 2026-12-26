@@ -1,3 +1,4 @@
+import type { Policy } from "../../core/policy.ts";
 import type { PendingReducedWrite } from "../../host/ledger-cache.ts";
 import type { AssetsView } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -33,6 +34,7 @@ type Claim = (claimed: Days) => {
 /** What `tickHost` read of the host for the batch tick. */
 export type TickHost = {
   assets: AssetsView | undefined;
+  policy?: Policy;
   /** The assets folder: the ledger, the local catalog and the worktree summaries. */
   dir: string;
   /** `_quality_claim_ledger`: a claimed stalled block appends quality rows. */

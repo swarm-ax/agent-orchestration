@@ -101,6 +101,7 @@ function decide(argv: readonly string[], env: BoardEnv): SelectionResult {
       },
       advisory,
       owner,
+      assets,
     );
   }
   return handled(0, [summary, ...note, "ok: 0 item(s) across 0 plan(s); none needs the owner"]);
