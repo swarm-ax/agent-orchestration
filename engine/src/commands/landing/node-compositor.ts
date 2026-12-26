@@ -35,25 +35,42 @@ const GATE_RECORD_WARNING =
 const G0 = { lastReason: null, landingDecision: null, protocolReminder: null };
 
 function watchInputs(assets: string, repo: string): () => void {
-  const paths = [
-    assets,
-    ...["AGENTS.md", ".agents/orchestration.md", ".git/HEAD", ".git/config"].map((name) =>
-      f.pyJoin(repo, name),
-    ),
-  ];
-  const stamps = () =>
-    paths.map((path) => {
-      try {
-        const s = statSync(path, { bigint: true, throwIfNoEntry: false });
-        return s ? [s.dev, s.ino, s.size, s.ctimeNs, s.mtimeNs] : null;
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === "ENOTDIR") return null;
-        return rh.defer("landing input inaccessible");
-      }
-    });
-  const initial = stamps();
+  const stamp = (path: string) => {
+    try {
+      const s = statSync(path, { bigint: true, throwIfNoEntry: false });
+      if (s && !s.isFile()) return rh.defer("non-file input");
+      return s ? [s.dev, s.ino, s.size, s.ctimeNs, s.mtimeNs] : null;
+    } catch {
+      return rh.defer("landing input inaccessible");
+    }
+  };
+  const paths = new Map<string, ReturnType<typeof stamp>>();
+  const watch = (path: string) => paths.set(path, stamp(path));
+  const read = (path: string) => {
+    watch(path);
+    return paths.get(path) ? readFileSync(path, "utf8").trim() : "";
+  };
+  try {
+    watch(assets);
+    for (const name of ["AGENTS.md", ".agents/orchestration.md"]) watch(f.pyJoin(repo, name));
+    const dot = f.pyJoin(repo, ".git");
+    const ptr = statSync(dot, { throwIfNoEntry: false })?.isFile() === true ? read(dot) : "";
+    if (ptr !== "" && !ptr.startsWith("gitdir: ")) rh.defer("invalid gitdir");
+    const dir = ptr === "" ? dot : f.pyJoin(repo, ptr.slice(8));
+    const common = f.pyJoin(dir, read(f.pyJoin(dir, "commondir")) || ".");
+    watch(f.pyJoin(dir, "config.worktree"));
+    for (const name of ["config", "packed-refs"]) watch(f.pyJoin(common, name));
+    for (const path of [f.pyJoin(dir, "HEAD"), f.pyJoin(common, "refs/remotes/origin/HEAD")]) {
+      const ref = read(path);
+      if (ref.startsWith("ref: refs/") && !ref.includes(".."))
+        watch(f.pyJoin(common, ref.slice(5)));
+    }
+  } catch {
+    return rh.defer("landing input inaccessible");
+  }
   return () => {
-    if (!f.sameRevision(initial, stamps())) rh.defer("landing inputs changed");
+    for (const [path, initial] of paths)
+      if (!f.sameRevision(initial, stamp(path))) rh.defer("landing inputs changed");
   };
 }
 
@@ -169,7 +186,9 @@ export function nodeCompositorPorts(
     withSnapshot: (path, work) => {
       activeLedger = path;
       snap = nr.governanceSnapshot(path, o.env);
-      return work(snap);
+      const result = work(snap);
+      snap.persist();
+      return result;
     },
     reportGithubCi(_r, pr, dl) {
       const ev = (it: ld.ForgeItem, h: string, d: number | undefined) =>

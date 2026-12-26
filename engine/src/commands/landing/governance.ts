@@ -15,7 +15,8 @@ type Entry = readonly [number, f.PyObject];
 type Env = Readonly<Record<string, string | undefined>>;
 type Ns = Record<string, unknown>;
 type Rev = guard.LedgerRevision;
-type View = { entries: Entry[]; revision: Rev; invalidates: guard.TailInvalidates };
+type Batch = { entries: Entry[]; pending: guard.GovernanceArchiveBatch["pending"] };
+type View = Batch & { revision: Rev; invalidates: guard.TailInvalidates };
 const fail = (_kind: string, reason: string): never => defer(reason);
 
 function revision(path: string): Rev {
@@ -69,7 +70,7 @@ function archivedValue(value: unknown): f.PyJson {
   return new Map(Object.entries(obj).map(([k, v]) => [k, archivedValue(v)]));
 }
 
-function readGovernanceLedger(rev: Rev, env: Env): Entry[] {
+function readGovernanceLedger(rev: Rev, env: Env): Batch {
   const archives = rev.slice(0, -1).map(([name]) => name);
   const batch = guard.loadGovernanceArchives(archives, env, { stopOnInvalid: true });
   if (batch.firstMalformed !== null) return defer("malformed ledger row");
@@ -80,8 +81,7 @@ function readGovernanceLedger(rev: Rev, env: Env): Entry[] {
   });
   const seen = { pos: batch.lineCount };
   scanLive(rev.at(-1)?.[0] ?? defer("missing ledger path"), entries, seen);
-  guard.persistGovernanceSummaries(batch.pending, env);
-  return entries;
+  return { entries, pending: batch.pending };
 }
 
 type CheckRow = (row: guard.TailRow) => void;
@@ -137,6 +137,7 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
 }
 
 type Snapshot = {
+  persist: () => void;
   invalidate: () => void;
   ensureLoaded: () => void;
   configure: (scope: Scope) => void;
@@ -156,17 +157,18 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
     invalidate();
     // A concurrent append must remain visible to the next lock-side comparison.
     const before = revision(path);
-    let entries: Entry[];
+    let batch: Batch;
     try {
-      entries = readGovernanceLedger(before, env);
+      batch = readGovernanceLedger(before, env);
     } catch (e) {
       if (e instanceof Error && ("code" in e || e.constructor === Error || e instanceof RangeError))
         return defer("unreadable governance ledger");
       throw e;
     }
+    const { entries } = batch;
     if (scope) scope.checkNames(entries);
     view = {
-      entries,
+      ...batch,
       revision: before,
       invalidates: scope ? predicate(scope, entries) : () => true,
     };
@@ -193,6 +195,9 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
   };
   const refreshIfChanged = () => !!view && !f.sameRevision(revision(path), view.revision);
   return {
+    persist: () => {
+      if (view && scope) guard.persistGovernanceSummaries(view.pending, env);
+    },
     invalidate,
     ensureLoaded,
     configure,
