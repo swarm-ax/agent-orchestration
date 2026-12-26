@@ -485,3 +485,46 @@ void test("nodeReviewEvidence, nodeReviewApproval, and nodeApprovedLanding enfor
     assert.equal(h2[0]?.r, "why");
   });
 });
+
+void test("tipFields retains typed landing policy and defers malformed fields", () => {
+  withTmp((dir) => {
+    const { env } = makeEnv(dir);
+    const facts = nodePreflightFacts(env, {
+      repoDir: dir,
+      assets: EMPTY_ASSETS,
+      ledgerPath: join(dir, "ledger.jsonl"),
+      emit: env.out,
+    });
+    const read = (body: string) => {
+      writeFileSync(join(dir, "AGENTS.md"), "## Orchestration\n" + body + "\n");
+      return facts.identityPolicy(null);
+    };
+    const fields = {
+      "High risk": "src/**; class:auto-activating",
+      "Review-options": { max_rounds: 4 },
+      "Skill-version": ">=0.1.0",
+      "Merged-result check": ["make", "test"],
+      "Publish-mode": "ready+hold",
+      Worktrees: { retire: "advise" },
+      "Owner-language": "en",
+      Ledger: { usage_enabled: true },
+    };
+    const body = Object.entries(fields)
+      .map(([k, v]) => `- ${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
+      .join("\n");
+    assert.deepEqual(read(body), {
+      ...fields,
+      "High risk": [
+        { kind: "glob", value: "src/**" },
+        { kind: "class", value: "auto-activating" },
+      ],
+    });
+    for (const line of [
+      'Merged-result check: [""]',
+      'Review-options: {"max_rounds":0}',
+      "Skill-version: >=999999.0.0",
+      "Publish-mode: invalid",
+    ])
+      assert.throws(() => read("- " + line), Defer);
+  });
+});
