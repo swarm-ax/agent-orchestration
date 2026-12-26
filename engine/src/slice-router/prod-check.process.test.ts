@@ -85,7 +85,8 @@ function scenario(
     const entries = () =>
       Object.fromEntries(
         readdirSync(cwd, { recursive: true, withFileTypes: true })
-          .filter((entry) => entry.isFile())
+          // Git's background maintenance removes its lock while the tree is being read.
+          .filter((entry) => entry.isFile() && entry.name !== "maintenance.lock")
           .map(({ parentPath, name }) => {
             const file = join(parentPath, name);
             return [file, readFileSync(file)];
