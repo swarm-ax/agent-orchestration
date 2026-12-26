@@ -480,6 +480,8 @@ void test("one-call merge reports the preflight reason and retry together", () =
     );
     assert.equal(result.status, "handled");
     assert.equal(result.exitCode, 3);
-    assert.match(result.stdout, /^held: use --entry with --clear-followup; action: .*--plan.*\n$/u);
+    const prefix = "held: use --entry with --clear-followup; action: orch.py land-check --plan";
+    assert.ok(result.stdout.startsWith(prefix), result.stdout);
+    assert.equal(result.stdout.trimEnd().split("\n").length, 1);
   });
 });

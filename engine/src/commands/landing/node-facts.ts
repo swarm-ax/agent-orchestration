@@ -122,14 +122,9 @@ function skillRequirement(raw: string): string {
   const valid = parts.every(
     (x) => Number.isSafeInteger(Number(x)) && Number(x) >= 0 && String(Number(x)) === x,
   );
+  if (!raw.startsWith(">=") || parts.length !== 3 || !valid) return defer("Skill-version");
   const diff = parts.findIndex((x, i) => x !== actual[i]);
-  if (
-    raw.startsWith(">=") &&
-    parts.length === 3 &&
-    valid &&
-    (diff < 0 || Number(parts[diff]) < Number(actual[diff]))
-  )
-    return raw;
+  if (diff < 0 || Number(parts[diff]) < Number(actual[diff])) return raw;
   return defer("Skill-version");
 }
 
@@ -161,9 +156,10 @@ function extendedField(k: string, raw: string): ld.Json {
 }
 function tipFields(p: ReturnType<typeof rev.policyAtCommit>): ld.TipPolicy {
   if (!p.found) return ET;
+  if (p.invalidFields.has("Skill-version")) defer("Skill-version");
   const parsed: Record<string, ld.Json> = {};
   for (const [k, raw] of p.fields) {
-    const sig = k === "Review-signal" && (raw === "none" || raw.startsWith("status:"));
+    const sig = k === "Review-signal" && ld.reviewSignal(raw) !== undefined;
     if (PLAIN.has(k) || sig || CH[k]?.split(" ").includes(raw) === true) parsed[k] = raw;
     else parsed[k] = extendedField(k, raw);
   }

@@ -59,9 +59,9 @@ export function nodeCompositorPorts(
     const sa = { map: pre.assets, text: pre.decidedAssets.decided };
     return rio.reviewWriter(lp, sa, { env: o.env, skillVersion: rh.installedVersion() });
   };
-  const makeGate = (a: Ns, lp: string, as: rh.RoundAssets, root: () => string) => {
+  const makeGate = (a: Ns, lp: string, as: rh.RoundAssets, root: () => string, out: Env["out"]) => {
     const grants = new Map<string, rio.forge.PyJson>();
-    const [{ id, ref }, ports] = [ld.gateKey(a), rio.nodeGatePorts(lp, as, o.env, o.cwd, o.out)];
+    const [{ id, ref }, ports] = [ld.gateKey(a), rio.nodeGatePorts(lp, as, o.env, o.cwd, out)];
     const record = (result: Parameters<typeof rio.recordGate>[2], rec = true) => {
       gate.lastReason = result?.reason ?? null;
       if (!rec || (result && a["_revalidate_only"] === true)) return;
@@ -82,7 +82,7 @@ export function nodeCompositorPorts(
         ports.print(GATE_RECORD_WARNING);
       }
     };
-    const hold = (reason: string, action?: string | null, rec = true, emit = o.out): number => {
+    const hold = (reason: string, action?: string | null, rec = true, emit = out): number => {
       const act = action !== undefined && action !== null && action !== "";
       record(act ? { reason, action } : { reason }, rec);
       if (act) emit(`action: ${action}`);
@@ -131,10 +131,10 @@ export function nodeCompositorPorts(
       const refreshIfChanged = () => snap !== null && !f.sameRevision(revOf(path), snapRev);
       return work({ invalidate: () => void (snap = null), ensureLoaded, refreshIfChanged });
     },
-    reportGithubCi: (_r, pr, dl) => {
+    reportGithubCi(_r, pr, dl) {
       const ev = (it: ld.ForgeItem, h: string, d: number | undefined) =>
         f.githubCheckEvidence(p9a.nodeGhContext(envO), it, h, d);
-      f.reportGithubLandingCi(ev, ghCache, pr.item, pr.state.head, dl, o.out);
+      f.reportGithubLandingCi(ev, ghCache, pr.item, pr.state.head, dl, this.out);
     },
     prepareReviewsLockDir: (p) => files.makedirs(f.pySplit(lockPath(p))[0]),
     refreshLockedScope: () => false,
@@ -142,7 +142,9 @@ export function nodeCompositorPorts(
     readReviewEntries: (p) => snap ?? nr.readLedger(p),
     protocolReminder: () => () => null,
     capLandingRecovery: () => ({ stopped: null, recovery: null, final: null }),
-    landingInputs: (a) => {
+    landingInputs(a) {
+      const emit = this.out;
+      const env = { ...envO, out: emit };
       if (rh.isSet(a["idempotency_key"])) rh.defer("--idempotency-key");
       if (ld.optStr(a, "current_harness") !== undefined) rh.defer("--harness");
       const [ap, lp] = [apOf(a), ledgerOf(a)];
@@ -151,20 +153,20 @@ export function nodeCompositorPorts(
       let repoDir = exp(ld.optStr(a, "repo") ?? ".");
       const read = (x: ld.LandArgs) => (existsSync(apOf(x)) ? readFileSync(apOf(x), "utf8") : "");
       const decided = { decided: as.text, read };
-      const { gate, grants } = makeGate(a, lp, as, () => repoDir);
+      const { gate, grants } = makeGate(a, lp, as, () => repoDir, emit);
       const dirOk = statSync(repoDir, { throwIfNoEntry: false })?.isDirectory() === true;
       const argStop = ld.preflightArgumentsStop(a, lr, dirOk);
-      if (argStop !== undefined) return nr.stopHold(a, gate, argStop, "preflight");
+      if (argStop !== undefined) return nr.stopHold(a, gate, argStop, "preflight", emit);
       repoDir = dirOf(a);
       let pfObj: rio.forge.LandingPreflight | null = null;
-      const closing = opts.closing ?? nr.defaultClosing(envO, lp, repoDir, true);
+      const closing = opts.closing ?? nr.defaultClosing(env, lp, repoDir, true);
       const onPrepared = (pf: rio.forge.LandingPreflight) => void (pfObj = pf);
-      const f1 = { repoDir, assets: as.map, emit: o.out, ledgerPath: lp, full: a["full"] === true };
+      const f1 = { repoDir, assets: as.map, emit, ledgerPath: lp, full: a["full"] === true };
       const ports = { ...f1, decidedAssets: decided, closing, onPrepared };
-      const facts = nf.nodePreflightFacts(envO, ports);
-      const lIn = { a, repoDir, ledgerRealpath: lr, assets: as.map, readJson, emit: o.out, facts };
+      const facts = nf.nodePreflightFacts(env, ports);
+      const lIn = { a, repoDir, ledgerRealpath: lr, assets: as.map, readJson, emit, facts };
       const res = ld.landingInputs(lIn);
-      if ("rc" in res) return nr.stopHold(a, gate, res, "preflight", o.out);
+      if ("rc" in res) return nr.stopHold(a, gate, res, "preflight", emit);
       Object.assign(a, res.a);
       const prepared = res.prepared ? { ...res.prepared, saved: res.saved } : null;
       const [clearing, item] = [ld.named(a, "clear_followup"), res.prepared?.item ?? null];
@@ -173,17 +175,18 @@ export function nodeCompositorPorts(
       const m2 = { assetsPath: ap, catalogPath, ledgerPath: lp, assets, decidedAssets: decided };
       return { ...m1, ...m2, closing, landingPreflight: pfObj, grants, gateInputs: {} };
     },
-    landingPolicy: (a, basePre) => {
-      const pre = basePre as NodePre;
+    landingPolicy(a, basePre) {
+      const [pre, emit] = [basePre as NodePre, this.out];
+      const env = { ...envO, out: emit };
       const { replay, repoDir, assets, li, prepared, ledgerPath } = pre;
       const [policy, rawAssets] = [li.loaded.parsed, assets];
-      const adapter = prepared ? p9a.nodeLandingAdapter(envO, a) : null;
+      const adapter = prepared ? p9a.nodeLandingAdapter(env, a) : null;
       const pfO = { a, repoDir, assets, rawAssets, targetPolicy: policy, ledgerPath };
-      const facts = nf.nodePolicyFacts(envO, pfO);
-      const p1 = { a, replay, assets, rawAssets, policy, prepared, adapter, readJson, emit: o.out };
+      const facts = nf.nodePolicyFacts(env, pfO);
+      const p1 = { a, replay, assets, rawAssets, policy, prepared, adapter, readJson, emit };
       const p2 = { receiptMode: li.receiptMode, localTip: li.localTip, loaded: li.loaded, facts };
       const res = ld.landingPolicy({ ...p1, ...p2 });
-      if ("rc" in res) return nr.stopHold(a, pre.gate, res, "policy");
+      if ("rc" in res) return nr.stopHold(a, pre.gate, res, "policy", emit);
       pre.gate.repo = res.repo;
       return { assets, repo: res.repo, ledgerPath, lp: res, parsed: policy } satisfies NodePol;
     },
