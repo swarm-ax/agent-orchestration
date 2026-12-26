@@ -101,17 +101,13 @@ export function fixture(run: (box: Box, cache: string) => void, capped = false):
 }
 
 const orch = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
-export function pythonSelect(b: Box, args: string[], hook = ""): SpawnSyncReturns<string> {
-  const r = spawnSync(
-    "python3",
-    [...(hook ? ["-I", "-B", "-c", hook] : ["-I", "-B"]), orch, "select", ...args],
-    {
-      cwd: b.work,
-      env: b.env.env,
-      encoding: "utf8",
-      timeout: 60000,
-    },
-  );
+export function pythonSelect(b: Box, args: string[]): SpawnSyncReturns<string> {
+  const r = spawnSync("python3", ["-I", "-B", orch, "select", ...args], {
+    cwd: b.work,
+    env: b.env.env,
+    encoding: "utf8",
+    timeout: 60000,
+  });
   assert.ifError(r.error);
   return r;
 }

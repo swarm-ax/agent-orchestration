@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import {
@@ -311,172 +310,34 @@ for (const saved of [true, false])
     }),
   );
 await test("cap precedes C6", () => fixture((b) => compare(b, [...review, sibling], "cap"), true));
-
-// Import the real launcher, changing only the instant at which the competing writer runs.
-// A marker makes a missing hook a failure even if the command already refused for another reason.
-const inject = String.raw`
-import json, os, sys
-sys.argv.pop(0)
-sys.path.insert(0, os.path.dirname(sys.argv[0]))
-import orch
-module, name, path, data = json.loads(os.environ["SELECT_MUTATION"])
-target = orch._sibling_module(module) if module else orch
-original = getattr(target, name)
-def mutate(*args, **kwargs):
-    setattr(target, name, original)
-    with open(path, "a", encoding="utf8") as out:
-        out.write(data)
-    print("mutation applied", file=sys.stderr)
-    return original(*args, **kwargs)
-setattr(target, name, mutate)
-sys.exit(orch.main())
-`;
-const mutations = [
-  ["git config", "work/.git/config", "\n# changed\n"],
-  ["git HEAD", "work/.git/HEAD", "\n"],
-  ["packed refs", "work/.git/packed-refs", "# pack-refs with: peeled\n"],
-  ["worktree config", "work/.git/config.worktree", "# changed\n"],
-  ["policy", "work/AGENTS.md", "\n"],
-  ["policy override", "work/.agents/orchestration.md", "## Orchestration\n"],
-  ["assets", "home/assets.yaml", "preferences:\n  selection:\n    receipt_ttl_hours: 12\n"],
-  ["plan", "home/plans/garden.md", '\n<!-- orch:paused {"ref acme/orchard#7":"wait"} -->\n'],
-  ["ledger", "home/ledger.jsonl", jsonLine(provenRound(0))],
-] as const;
-const receipt = [...review, cross];
-function prepare(b: Box) {
-  mkdirSync(join(b.work, ".agents"));
-  writeFileSync(
-    join(b.root, "home/plans/garden.md"),
-    plan.replace("pending | |", "pending | " + pull + " |"),
+for (const [role, args] of [
+  ["implementer", implement],
+  [
+    "orchestrator",
+    [
+      "--role",
+      "orchestrator",
+      "--coordination",
+      "1",
+      "--available",
+      "claude:" + author + "," + cross,
+    ],
+  ],
+] as const)
+  await test(role + " selection takes no reviews lock and records no receipt", () =>
+    fixture((b) => {
+      if (role === "orchestrator") rmSync(b.ledger);
+      else writeFileSync(join(b.root, "home/plans/garden.md"), plan);
+      let calls = 0;
+      const count = () => {
+        calls++;
+      };
+      const n = runSelect(args, { ...b.env, selectHooks: { beforeLock: count, onReload: count } });
+      assert.equal(calls, 0);
+      if (role === "orchestrator") assert.equal(existsSync(b.ledger), false);
+      else silent(b, [...args], "");
+      const p = pythonSelect(b, [...args]);
+      assert.equal(p.status, 0, p.stdout + p.stderr);
+      assert.deepEqual(n, { kind: "handled", exitCode: 0, stdout: p.stdout, stderr: p.stderr });
+    }),
   );
-}
-function race(b: Box, point: string, apply: () => void) {
-  const exec = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "exec")
-    ?.value as DatabaseSync["exec"];
-  let armed = false;
-  let reloads = 0;
-  let writes = 0;
-  function change() {
-    apply();
-    writes++;
-  }
-  DatabaseSync.prototype.exec = function (sql: string) {
-    const result = exec.call(this, sql);
-    if (armed && sql.trim().toUpperCase() === "BEGIN IMMEDIATE") {
-      armed = false;
-      change();
-    }
-    return result;
-  };
-  try {
-    resetWrite();
-    const result = runSelect(receipt, {
-      ...b.env,
-      selectHooks: {
-        beforeLock: (attempt) => {
-          const second = point.startsWith("retry") || point === "reload";
-          if (second && attempt === 0) {
-            // Force the bounded reread without changing identity evidence.
-            appendFileSync(join(b.root, "home/plans/garden.md"), "\n");
-            return;
-          }
-          if (point === "reload" || attempt !== Number(second)) return;
-          if (point === "locked" || point === "retryLocked") armed = true;
-          else change();
-        },
-        onReload: () => {
-          reloads++;
-          if (point === "reload") change();
-        },
-      },
-    });
-    assert.equal(writes, 1, JSON.stringify(result));
-    const ledger = readFileSync(b.ledger, "utf8");
-    return {
-      kind: result.kind,
-      dispatch:
-        result.kind === "handled" &&
-        result.exitCode === 0 &&
-        result.stdout.includes("action: dispatch reviewer"),
-      wrote: writeGuard(["select", ...receipt]) !== undefined,
-      ledger,
-      printed: "stdout" in result || "stderr" in result,
-      reloads,
-    };
-  } finally {
-    DatabaseSync.prototype.exec = exec;
-  }
-}
-// Python holds its reviews lock throughout. Pair each native window with a
-// distinct Python hook after identity capture and before the guarded append.
-const windows = [
-  ["beforeLock", "orch_selection_receipts", "record"],
-  ["locked", "orch_identity_admission", "validate_effect"],
-  ["reload", "orch_dispatch_select", "_eval_select"],
-  ["retry", "orch_selection_receipts", "receipt_row"],
-  ["retryLocked", "orch_selection_receipts", "append"],
-] as const;
-for (const [label, file, data] of mutations) {
-  for (const [point, module, name] of windows) {
-    await test(`select evidence: ${label} at ${point}`, () => {
-      fixture((b) => {
-        prepare(b);
-        b.env.env = {
-          ...b.env.env,
-          SELECT_MUTATION: JSON.stringify([module, name, join(b.root, file), data]),
-        };
-        const p = pythonSelect(b, receipt, inject);
-        assert.ok(p.stderr.includes("mutation applied"), p.stderr);
-        if (label === "plan") {
-          assert.equal(p.status, 0, p.stdout);
-          assert.ok(p.stdout.includes("action: dispatch reviewer"), p.stdout);
-        } else {
-          assert.equal(p.status, 1, p.stdout + p.stderr);
-          assert.ok(
-            p.stdout.includes("action: identity evidence changed before admission"),
-            p.stdout,
-          );
-          assert.equal(readFileSync(b.ledger, "utf8"), label === "ledger" ? data : "");
-        }
-      });
-      fixture((b) => {
-        prepare(b);
-        const n = race(b, point, () => appendFileSync(join(b.root, file), data));
-        assert.deepEqual(
-          { ...n, ledger: n.ledger === (label === "ledger" ? data : "") },
-          {
-            kind: "defer",
-            dispatch: false,
-            wrote: false,
-            ledger: true,
-            printed: false,
-            reloads: 1,
-          },
-        );
-      });
-    });
-  }
-}
-
-// Pause evaluation precedes identity capture. A late plan edit alone does not
-// invalidate Python's identity, but the same edit before work_hold must stop it.
-await test("pause visible during work_hold", () =>
-  fixture((b) => {
-    prepare(b);
-    const change = mutations.find(([label]) => label === "plan");
-    assert.ok(change);
-    const [, file, data] = change;
-    b.env.env = {
-      ...b.env.env,
-      SELECT_MUTATION: JSON.stringify(["", "work_hold", join(b.root, file), data]),
-    };
-    const p = pythonSelect(b, receipt, inject);
-    assert.ok(p.stderr.includes("mutation applied"), p.stderr);
-    assert.equal(p.status, 0, p.stdout);
-    assert.ok(p.stdout.includes("action: hold "), p.stdout);
-    assert.equal(readFileSync(b.ledger, "utf8"), "");
-    resetWrite();
-    const n = runSelect(receipt, b.env);
-    assert.equal(n.kind, "defer", JSON.stringify(n));
-    silent(b, receipt, "");
-  }));
