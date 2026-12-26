@@ -40,6 +40,12 @@ def drop_dispatch_binding(source):
 
 
 class GateFuzzTests(unittest.TestCase):
+    def test_worker_limit_preserves_ci_and_caps_local_quota(self):
+        for ci, quota, expected in (("true", 1, 4), ("", 8, 2), ("", 1, 1)):
+            with (self.subTest(ci=ci, quota=quota), patch.dict(os.environ, {"CI": ci}),
+                  patch.object(gate_fuzz, "cgroup_cpus", return_value=quota)):
+                self.assertEqual(gate_fuzz.fuzz_workers(), expected)
+
     def test_pairwise_covers_every_value_pair(self):
         domains = (("short", "url", "linked"), ("raw", "encoded", "reused"),
                    ("first", "late"), (1, 2))
@@ -192,7 +198,7 @@ class GateFuzzTests(unittest.TestCase):
             Path(report).write_text(f"scripts/orch_{kwargs['cwd'].name}.py\n")
 
         with (patch.object(gate_fuzz, "replay_prefixes", side_effect=replay),
-              patch.object(gate_diff.behaviour, "call_orch", side_effect=profile)):
+              patch.object(gate_fuzz, "call_worker", side_effect=profile)):
             cache, reached = gate_fuzz.seed_profiles(root, (old, new))
         key = json.dumps(story, sort_keys=True)
         self.assertEqual(cache, {(old, key): [{"action": "base"}], (new, key): [{"action": "branch"}]})
@@ -358,6 +364,7 @@ class GateFuzzIntegration(unittest.TestCase):
             return archive(root, ref, destination, paths=paths)
 
         with (patch.dict(os.environ),
+              patch.object(gate_fuzz, "call_worker", invoke),
               patch.object(gate_diff.behaviour, "call_orch", invoke),
               patch.object(gate_diff, "archive", archive_seed),
               patch.object(gate_fuzz, "variants", return_value=cases)):

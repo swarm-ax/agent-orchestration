@@ -18,6 +18,8 @@ import tempfile
 import zipfile
 
 from . import gate_diff as gates
+from .performance_workers import worker_python_args
+from .suite_weights import cgroup_cpus
 
 REF = "ref"
 RUN = "run"
@@ -210,9 +212,20 @@ class Divergence:
         return 1 if self.field == REPLAY_ERROR else 2
 
 
+def fuzz_workers():
+    return 4 if os.environ.get("CI") else min(cgroup_cpus(), 2)
+
+
+def call_worker(script, *args, **kwargs):
+    argv = worker_python_args("-I", str(script), *args)
+    if os.environ.get("CI"):
+        return gates.behaviour.call_orch(script, *args, **kwargs)
+    return subprocess.run([sys.executable, *argv], **kwargs)
+
+
 def replay_prefixes(root, tree, story, *, invoke=None):
     try:
-        return gates.replay_story(root, tree, story, invoke=invoke)
+        return gates.replay_story(root, tree, story, invoke=invoke or call_worker)
     except gates.ReplayError as exc:
         return [*exc.rows, {REPLAY_ERROR: exc.detail}]
 
@@ -230,7 +243,7 @@ def seed_profiles(root, trees):
         def invoke(script, *args, cwd, **kwargs):
             report = cwd / "gate-profile.txt"
             report.unlink(missing_ok=True)
-            result = gates.behaviour.call_orch(PROFILE, str(script), str(report), *args, cwd=cwd, **kwargs)
+            result = call_worker(PROFILE, str(script), str(report), *args, cwd=cwd, **kwargs)
             for line in report.read_text().splitlines():
                 path = Path(line)
                 if path.parent == Path("scripts") and path.match("orch*.py"):
@@ -240,7 +253,7 @@ def seed_profiles(root, trees):
         rows = replay_prefixes(root, tree, story, invoke=invoke)
         return (tree, json.dumps(story, sort_keys=True)), name, rows, modules
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=fuzz_workers()) as pool:
         results = list(pool.map(profile, product(trees, seeds.items())))
     cache, reached = {}, {}
     for key, name, rows, modules in results:
@@ -344,7 +357,7 @@ def evaluate_variants(root, base, temp, diagnostics):
         return tuple(cache[(tree, key)] if (tree, key) in cache else replay_prefixes(root, tree, story)
                      for tree in (old, new))
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=fuzz_workers()) as pool:
         replays = list(pool.map(compare, (story for _, _, story in cases)))
     complete, stopped, failure = 0, [], None
     for case, (before, after) in zip(cases, replays, strict=True):

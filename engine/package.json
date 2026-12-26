@@ -8,7 +8,7 @@
     "check:runtime": "node tooling/check-runtime.ts",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
-    "lint": "oxlint --deny-warnings . && node tooling/max-lines.ts && node tooling/line-headroom.ts && node tooling/js-allowlist.ts && node tooling/function-limits.ts && node tooling/test-timing/lint.ts && node tooling/oracle-pin-guard.ts",
+    "lint": "node tooling/run-tests.ts --lint && node tooling/max-lines.ts && node tooling/line-headroom.ts && node tooling/js-allowlist.ts && node tooling/function-limits.ts && node tooling/test-timing/lint.ts && node tooling/oracle-pin-guard.ts",
     "knip": "knip",
     "knip:production": "knip --production",
     "baseline": "node tooling/max-lines.ts --write",

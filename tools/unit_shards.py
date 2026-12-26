@@ -14,6 +14,7 @@ import subprocess
 import sys
 
 from . import suite_weights
+from .performance_workers import worker_python_args
 from .repo_common import VERSIONS_PATH, engine_marker_inert
 from .suite_weights import CPU_BUDGET, FRAGMENT_TESTS
 
@@ -480,9 +481,13 @@ def board_consumers(root, sources):
 
 
 def select_shards(root, changed, estimates, count, *, ruff_ids=()):
+    return shard_selection(root, changed, estimates, count, ruff_ids=ruff_ids)[0]
+
+
+def shard_selection(root, changed, estimates, count, *, ruff_ids=()):
     """Keep broad coverage for data and code with no statically mapped tests."""
     if any(map(shared_unit_path, changed)):
-        return matrix(count)
+        return matrix(count), None
     code = {path for path in changed if test_file(path) or source_module(path)}
     folders = {".swarmready"} if any(path.startswith(".swarmready/") for path in changed) else set()
     selectors = {name for path in changed for name in mapped_tests(path) or ()}
@@ -503,10 +508,10 @@ def select_shards(root, changed, estimates, count, *, ruff_ids=()):
             consumers.update(board_consumers(root, sources))
         tests = affected_tests(root, code - leaves, sources, consumers | leaves)
         if tests is None:
-            return matrix(count)
+            return matrix(count), None
         selectors.update(module_names(path)[-1] for path in tests)
     if not selectors:
-        return []
+        return [], []
     settings = suite_weights.read_policy(root / VERSIONS_PATH)
     assignments, _ = suite_weights.partition(
         estimates, count, ruff_ids=ruff_ids, target_seconds=suite_weights.shard_target(settings))
@@ -519,8 +524,8 @@ def select_shards(root, changed, estimates, count, *, ruff_ids=()):
                 matched.add(name)
             name = name.rpartition(".")[0]
     if matched != selectors:
-        return matrix(count)
-    return [f"{index + 1}/{count}" for index in sorted(selected)]
+        return matrix(count), None
+    return [f"{index + 1}/{count}" for index in sorted(selected)], sorted(selectors)
 
 
 def run_selection(root, base, *, run=False, with_count=False, with_ruff=False):
@@ -534,6 +539,7 @@ def run_selection(root, base, *, run=False, with_count=False, with_ruff=False):
         print(f"::warning::{detail}, then {rerun}", file=sys.stderr)
 
     ruff_free = []
+    selectors = None
     try:
         estimates, count, ruff_ids = read_plan(root, warn=warn)
     except (ArithmeticError, OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
@@ -545,7 +551,7 @@ def run_selection(root, base, *, run=False, with_count=False, with_ruff=False):
         shards = matrix(count)
         if base is not None:
             try:
-                shards = select_shards(root, changed_unit_paths(root, base), estimates, count, ruff_ids=ruff_ids)
+                shards, selectors = shard_selection(root, changed_unit_paths(root, base), estimates, count, ruff_ids=ruff_ids)
             except (ArithmeticError, ImportError, OSError, SyntaxError, ValueError, subprocess.SubprocessError) as exc:
                 warn(f"Unit shard selection failed ({exc!r}); running all shards. Verify the Git base and test discovery")
         if with_ruff:
@@ -556,6 +562,10 @@ def run_selection(root, base, *, run=False, with_count=False, with_ruff=False):
     print(json.dumps(output, separators=(",", ":")), flush=True)
     if not run:
         return 0
+    if selectors and shards != matrix(count) and not os.environ.get("CI"):
+        env = {**os.environ, "PYTHONPATH": str(root / "tests")}
+        argv = worker_python_args("-m", "unittest", *selectors)
+        return subprocess.call([sys.executable, *argv], cwd=root, env=env)
     failed = False
     for shard in shards:
         failed |= bool(subprocess.call(

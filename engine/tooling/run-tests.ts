@@ -1,5 +1,6 @@
+import { spawnSync } from "node:child_process";
 import { globSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { availableParallelism } from "node:os";
+import { availableParallelism, getPriority, setPriority } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { finished } from "node:stream/promises";
 import { run } from "node:test";
@@ -37,10 +38,13 @@ function quotaConcurrency(available: number): number {
   }
 }
 
-function testConcurrency(override: string | undefined): number {
-  if (override === undefined || override === "") return quotaConcurrency(availableParallelism());
-  const count = Number(override);
-  if (!/^\d+$/u.test(override) || !Number.isSafeInteger(count) || count < 1) {
+function testConcurrency(setting: string): number {
+  if (setting === "") {
+    const quota = quotaConcurrency(availableParallelism());
+    return local ? Math.min(quota, 4) : quota;
+  }
+  const count = Number(setting);
+  if (!/^\d+$/u.test(setting) || !Number.isSafeInteger(count) || count < 1) {
     throw new Error("AO_ENGINE_TEST_CONCURRENCY must be a positive integer");
   }
   return count;
@@ -216,101 +220,125 @@ function processShard(paths: string[], shard: string | undefined): string[] {
   return buckets[index - 1]?.paths ?? [];
 }
 
-const files = globSync("**/*.test.ts", { exclude: ["**/node_modules/**"] }).sort();
-const processTests = files.filter((file) => file.endsWith(".process.test.ts"));
-const exclusiveTests = processTests.filter((file) => EXCLUSIVE_TESTS.has(file));
-const nativeTests = processTests.filter((file) => NATIVE_TESTS.has(file));
-const parallelProcessTests = processTests.filter((file) => !EXCLUSIVE_TESTS.has(file));
-const unitTests = files.filter((file) => !file.endsWith(".process.test.ts"));
-const { values } = parseArgs({ options: { group: { type: "string" }, shard: { type: "string" } } });
-const group = values.group;
-if (group !== "process" && values.shard !== undefined) {
-  throw new Error("--shard requires --group process");
-}
-const override = process.env.AO_ENGINE_TEST_CONCURRENCY;
-const concurrency = testConcurrency(override);
-const processConcurrency =
-  override !== undefined && override !== "" ? concurrency : Math.min(concurrency, 4);
-const groups: [string, string[], number][] = [
-  ["unit", unitTests, concurrency],
-  [
-    "process",
-    group === "process"
-      ? processShard(
-          parallelProcessTests.filter((file) => !NATIVE_TESTS.has(file)),
-          values.shard,
-        )
-      : parallelProcessTests,
-    processConcurrency,
-  ],
-  ["exclusive", exclusiveTests, 1],
-  ["native", nativeTests, 1],
-  [
-    "references",
-    referenceReaders(files.filter((file) => !EXCLUSIVE_TESTS.has(file))),
-    processConcurrency,
-  ],
-  ["references-exclusive", referenceReaders(exclusiveTests), 1],
-];
-const selected =
-  group === undefined
-    ? groups.slice(0, 3)
-    : groups.filter(
-        ([label]) =>
-          label === group || (group === "references" && label === "references-exclusive"),
-      );
-if (selected.length === 0 || (group !== undefined && selected[0]?.[1].length === 0)) {
-  throw new Error(`No tests selected for --group ${group}`);
-}
-const scratch = mkdtempSync(join(scratchRoot(), "ao-engine-"));
-const env = {
-  ...process.env,
-  // A harness may export its own engine choice; a test names the engine it needs.
-  AO_ENGINE: undefined,
-  AO_NATIVE: undefined,
-  AO_OFFLINE: "1",
-  TMPDIR: scratch,
-  TMP: scratch,
-  TEMP: scratch,
-  AO_TEST_TMPDIR: scratch,
-};
-const controller = new AbortController();
-function interrupt(signal: NodeJS.Signals) {
-  process.exitCode = signal === "SIGINT" ? 130 : 143;
-  controller.abort();
+async function runTests() {
+  const files = globSync("**/*.test.ts", { exclude: ["**/node_modules/**"] }).sort();
+  const processTests = files.filter((file) => file.endsWith(".process.test.ts"));
+  const exclusiveTests = processTests.filter((file) => EXCLUSIVE_TESTS.has(file));
+  const nativeTests = processTests.filter((file) => NATIVE_TESTS.has(file));
+  const parallelProcessTests = processTests.filter((file) => !EXCLUSIVE_TESTS.has(file));
+  const unitTests = files.filter((file) => !file.endsWith(".process.test.ts"));
+  const group = values.group;
+  if (group !== "process" && values.shard !== undefined) {
+    throw new Error("--shard requires --group process");
+  }
+  const concurrency = testConcurrency(override);
+  const processConcurrency = override !== "" ? concurrency : Math.min(concurrency, local ? 2 : 4);
+  const groups: [string, string[], number][] = [
+    ["unit", unitTests, concurrency],
+    [
+      "process",
+      group === "process"
+        ? processShard(
+            parallelProcessTests.filter((file) => !NATIVE_TESTS.has(file)),
+            values.shard,
+          )
+        : parallelProcessTests,
+      processConcurrency,
+    ],
+    ["exclusive", exclusiveTests, 1],
+    ["native", nativeTests, 1],
+    [
+      "references",
+      referenceReaders(files.filter((file) => !EXCLUSIVE_TESTS.has(file))),
+      processConcurrency,
+    ],
+    ["references-exclusive", referenceReaders(exclusiveTests), 1],
+  ];
+  const selected =
+    group === undefined
+      ? groups.slice(0, 3)
+      : groups.filter(
+          ([label]) =>
+            label === group || (group === "references" && label === "references-exclusive"),
+        );
+  if (selected.length === 0 || (group !== undefined && selected[0]?.[1].length === 0)) {
+    throw new Error(`No tests selected for --group ${group}`);
+  }
+  const scratch = mkdtempSync(join(scratchRoot(), "ao-engine-"));
+  const env = {
+    ...process.env,
+    // A harness may export its own engine choice; a test names the engine it needs.
+    AO_ENGINE: undefined,
+    AO_NATIVE: undefined,
+    AO_OFFLINE: "1",
+    TMPDIR: scratch,
+    TMP: scratch,
+    TEMP: scratch,
+    AO_TEST_TMPDIR: scratch,
+  };
+  const controller = new AbortController();
+  function interrupt(signal: NodeJS.Signals) {
+    process.exitCode = signal === "SIGINT" ? 130 : 143;
+    controller.abort();
+  }
+
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", interrupt);
+  try {
+    for (const [label, paths, limit] of selected) {
+      if (controller.signal.aborted) break;
+      if (paths.length === 0) continue;
+      console.log(`Running ${label} tests (${paths.length} files, concurrency ${limit})`);
+      const started = Date.now();
+      const tests = run({ files: paths, concurrency: limit, signal: controller.signal, env });
+      if (label === "process" && group === "process") {
+        tests.on("test:summary", (summary) => {
+          if (typeof summary.file === "string") {
+            console.log(
+              `process-file-duration ${relative(process.cwd(), summary.file)} ${Math.round(summary.duration_ms)}ms`,
+            );
+          }
+        });
+      }
+      tests.on("test:fail", () => {
+        process.exitCode ??= 1;
+      });
+      const report = tests.compose(spec);
+      report.pipe(process.stdout, { end: false });
+      await finished(report);
+      if (label === "process" && group === "process" && Date.now() - started >= 420_000) {
+        console.warn(
+          "warning: process shard exceeded 420s; refresh processWeights in engine/tooling/run-tests.ts using: gh run view <run-id> --log | rg process-file-duration",
+        );
+      }
+      if (process.exitCode !== undefined) break;
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
-process.on("SIGINT", interrupt);
-process.on("SIGTERM", interrupt);
-try {
-  for (const [label, paths, limit] of selected) {
-    if (controller.signal.aborted) break;
-    if (paths.length === 0) continue;
-    console.log(`Running ${label} tests (${paths.length} files, concurrency ${limit})`);
-    const started = Date.now();
-    const tests = run({ files: paths, concurrency: limit, signal: controller.signal, env });
-    if (label === "process" && group === "process") {
-      tests.on("test:summary", (summary) => {
-        if (typeof summary.file === "string") {
-          console.log(
-            `process-file-duration ${relative(process.cwd(), summary.file)} ${Math.round(summary.duration_ms)}ms`,
-          );
-        }
-      });
-    }
-    tests.on("test:fail", () => {
-      process.exitCode ??= 1;
-    });
-    const report = tests.compose(spec);
-    report.pipe(process.stdout, { end: false });
-    await finished(report);
-    if (label === "process" && group === "process" && Date.now() - started >= 420_000) {
-      console.warn(
-        "warning: process shard exceeded 420s; refresh processWeights in engine/tooling/run-tests.ts using: gh run view <run-id> --log | rg process-file-duration",
-      );
-    }
-    if (process.exitCode !== undefined) break;
+const local = (process.env.CI ?? "") === "";
+const override = process.env.AO_ENGINE_TEST_CONCURRENCY ?? "";
+const { values } = parseArgs({
+  options: { group: { type: "string" }, shard: { type: "string" }, lint: { type: "boolean" } },
+});
+
+if (local && (values.lint === true || override === "")) {
+  try {
+    setPriority(0, Math.max(10, getPriority()));
+  } catch {
+    // Priority changes may be unavailable in the host environment.
   }
-} finally {
-  rmSync(scratch, { recursive: true, force: true });
+}
+if (values.lint === true) {
+  const args = ["--deny-warnings", ...(local ? ["--threads=4"] : []), "."];
+  const result = spawnSync("oxlint", args, {
+    stdio: "inherit",
+    shell: process.platform === "win32",
+  });
+  if (result.error) throw result.error;
+  process.exitCode = result.status ?? 1;
+} else {
+  await runTests();
 }
