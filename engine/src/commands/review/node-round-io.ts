@@ -127,12 +127,14 @@ export function deferUnsupportedRef(
   const isLocal = portedLocalRef(raw, clean) !== undefined;
   const parsedForge = isLocal ? undefined : portedForgeRef(raw, pyStrip);
   if (!isLocal && parsedForge === undefined) return h.defer("non-local ref_identity needs Python");
+  if (parsedForge !== undefined && !h.isSet(a.repo_dir))
+    return h.defer("forge ref without --repo-dir needs Python");
   if (parsedForge !== undefined && a.full === true)
     return h.defer("--full forge ref advisory needs Python");
-  if (precheck !== undefined) {
+  if (precheck !== undefined && parsedForge !== undefined) {
     // Validate alias closure and fetch remotes before any adapter port runs (F2a/F2b).
     repoAliases(h.readAssetsFile(precheck.ap()).map);
-    if (parsedForge !== undefined && precheck.root !== undefined)
+    if (precheck.root !== undefined)
       h.fetchedRepositories({ cwd: precheck.root, env: precheck.env });
   }
 }

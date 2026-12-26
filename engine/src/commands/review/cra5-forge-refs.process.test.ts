@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -91,8 +92,6 @@ const PORT_CASES: readonly Case[] = [
   { name: "gh-whitespace-wrap", ref: "  github.com/acme/widget#42  " },
   { name: "owner-repo-match", ref: "acme/widget#42" },
   { name: "owner-repo-with-repo-flag", ref: "acme/widget#42", extra: ["--repo", "other-proj"] },
-  { name: "owner-repo-no-dir", ref: "acme/widget#42", omitRepoDir: true },
-  { name: "gh-no-dir", ref: "github.com/acme/widget#42", omitRepoDir: true },
   { name: "hash-n", ref: "#42" },
   { name: "hash-n-repo", ref: "#42", extra: ["--repo", "other-proj"] },
   { name: "hash-n-alias", ref: "#42", extra: ["--repo", "old-w"], assets: ALIAS_REPO },
@@ -123,17 +122,42 @@ const DEFER_CASES: readonly Case[] = [
   { name: "unicode", ref: "github.com/acme/w\u00e9b#42" },
   { name: "ctrl-char", ref: "github.com/acme/widget#42\x07" },
   { name: "gh-astral-alias", ref: "github.com/acme/widget#42", assets: ALIAS_ASTRAL },
+  { name: "gh-no-dir", ref: "github.com/acme/widget#42", omitRepoDir: true },
+  { name: "owner-repo-no-dir", ref: "acme/widget#42", omitRepoDir: true },
   {
     name: "owner-repo-non-ascii-remote-self",
     ref: "Acme/widget#42",
     remote: "https://github.com/acme/w\u00e9b.git",
   },
   {
+    name: "owner-repo-non-ascii-remote-self-no-dir",
+    ref: "Acme/widget#42",
+    remote: "https://github.com/acme/w\u00e9b.git",
+    omitRepoDir: true,
+  },
+  {
     name: "owner-repo-non-ascii-remote-cap",
     ref: "Acme/widget#42",
     remote: "https://github.com/acme/w\u00e9b.git",
     assets: ALIAS_CAP_ASK,
-    extra: ["--cap", "ask"],
+    extra: ["--cap"],
+    seedRows: [
+      {
+        event: "review-round",
+        repo: "widget",
+        ref: "Acme-widget#42",
+        run_id: "r0",
+        result: "findings",
+      },
+    ],
+  },
+  {
+    name: "owner-repo-non-ascii-remote-cap-no-dir",
+    ref: "Acme/widget#42",
+    remote: "https://github.com/acme/w\u00e9b.git",
+    assets: ALIAS_CAP_ASK,
+    omitRepoDir: true,
+    extra: ["--cap"],
     seedRows: [
       {
         event: "review-round",
@@ -181,8 +205,29 @@ function makeRepo(remote = "https://github.com/acme/widget.git"): string {
 }
 
 let boxSeq = 0;
+function makeGitSpy(dir: string): { pathEnv: string; readCalls: () => string[] } {
+  const realGit = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+  const binDir = join(dir, "spy-bin");
+  const logFile = join(dir, "git.log");
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(logFile, "");
+  const wrapper = join(binDir, "git");
+  writeFileSync(
+    wrapper,
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(logFile)}\nexec ${JSON.stringify(realGit)} "$@"\n`,
+  );
+  chmodSync(wrapper, 0o755);
+  return {
+    pathEnv: `${binDir}:${BASE_ENV.PATH}`,
+    readCalls: () =>
+      readFileSync(logFile, "utf8")
+        .split("\n")
+        .filter((l) => l !== ""),
+  };
+}
 function sandbox(assetsText = "", seedRows: readonly Row[] = []) {
-  const home = join(TEMP, `box-${boxSeq++}`, "home");
+  const box = join(TEMP, `box-${boxSeq++}`);
+  const home = join(box, "home");
   const cfg = join(home, ".config/agent-orchestration");
   mkdirSync(cfg, { recursive: true });
   const [assets, pyLedger, tsLedger] = [
@@ -194,8 +239,10 @@ function sandbox(assetsText = "", seedRows: readonly Row[] = []) {
   const seed = seedRows.map((r) => `${JSON.stringify(r)}\n`).join("");
   writeFileSync(pyLedger, seed);
   writeFileSync(tsLedger, seed);
+  const spy = makeGitSpy(box);
   const env: Record<string, string> = {
     ...BASE_ENV,
+    PATH: spy.pathEnv,
     HOME: home,
     XDG_STATE_HOME: join(home, "state"),
     AGENT_ORCHESTRATION_ASSETS: assets,
@@ -204,7 +251,7 @@ function sandbox(assetsText = "", seedRows: readonly Row[] = []) {
     AO_NO_DAEMON: "1",
     PYTHONDONTWRITEBYTECODE: "1",
   };
-  return { env, pyLedger, tsLedger, seed };
+  return { env, pyLedger, tsLedger, seed, gitCalls: spy.readCalls };
 }
 
 const readRows = (p: string): Row[] =>
@@ -343,19 +390,47 @@ for (const c of PORT_CASES) {
 }
 
 for (const c of DEFER_CASES) {
-  void test(`defer: ${c.name} defers before adapters on nodeRoundPorts, nodeRoundCapPorts, and CLI`, () => {
+  void test(`defer: ${c.name} defers before adapters and rev-parse on nodeRoundPorts, nodeRoundCapPorts, and CLI`, () => {
     const cwd = makeRepo(c.remote);
+    const allowRemoteSpy = c.remote !== undefined && c.omitRepoDir !== true;
+    const assertGit = (label: string, calls: readonly string[]) => {
+      if (allowRemoteSpy) {
+        assert.ok(
+          calls.every((line) => !line.includes("rev-parse")),
+          `unexpected rev-parse for ${label}: ${calls.join(" | ")}`,
+        );
+      } else {
+        assert.deepEqual(
+          calls,
+          [],
+          `expected zero git spawns for ${label}, got ${calls.join(" | ")}`,
+        );
+      }
+    };
+    if (c.extra?.includes("--cap") === true) {
+      const { env, tsLedger } = sandbox(c.assets, c.seedRows);
+      const parsed = parseReviewRound(["review-round", ...baseArgv(c, cwd, tsLedger)], {
+        cwd,
+        home: env.HOME,
+      });
+      assert.equal(
+        parsed.status,
+        "ok",
+        `expected --cap case ${c.name} to parse, got ${parsed.status}`,
+      );
+    }
     for (const [label, factory] of [
       ["nodeRoundPorts", nodeRoundPorts],
       ["nodeRoundCapPorts", nodeRoundCapPorts],
     ] as const) {
-      const { env, tsLedger, seed } = sandbox(c.assets, c.seedRows);
+      const { env, tsLedger, seed, gitCalls } = sandbox(c.assets, c.seedRows);
       const argv = baseArgv(c, cwd, tsLedger);
       const argvBefore = [...argv];
       const ts = runEngine(cwd, argv, env, factory);
       assertDeferredClean(`${c.name} (${label})`, ts, argv, argvBefore, tsLedger, seed);
+      assertGit(`${c.name} (${label})`, gitCalls());
     }
-    const { env, tsLedger, seed } = sandbox(c.assets, c.seedRows);
+    const { env, tsLedger, seed, gitCalls } = sandbox(c.assets, c.seedRows);
     const argv = baseArgv(c, cwd, tsLedger);
     const argvBefore = [...argv];
     const cli = runReviewRoundCommand(argv, { cwd, env, home: env.HOME });
@@ -363,8 +438,87 @@ for (const c of DEFER_CASES) {
     assert.deepEqual(argv, argvBefore, `CLI mutated argv for ${c.name}`);
     assert.equal(readFileSync(tsLedger, "utf8"), seed, `CLI changed ledger for ${c.name}`);
     assert.equal(existsSync(`${tsLedger}.reviews.lock.sqlite`), false);
+    assertGit(`${c.name} (CLI)`, gitCalls());
   });
 }
+
+void test("hang: FIFO --assets with missing --run-id validates args instead of blocking", () => {
+  const cwd = makeRepo();
+  const { env, tsLedger, gitCalls } = sandbox();
+  const fifo = join(TEMP, `assets-local-${boxSeq++}.fifo`);
+  assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+  const res = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { runReviewRoundCommand } from ${JSON.stringify(join(ROOT, "engine/src/commands/review/review-round-cli.ts"))};
+       const out = runReviewRoundCommand(JSON.parse(process.argv[1]), { cwd: process.argv[2], env: process.env, home: process.env.HOME });
+       console.log(JSON.stringify(out));`,
+      JSON.stringify([
+        "--ref",
+        "feat-x",
+        "--self",
+        "--repo-dir",
+        cwd,
+        "--assets",
+        fifo,
+        "--ledger",
+        tsLedger,
+      ]),
+      cwd,
+    ],
+    { env, encoding: "utf8", timeout: 5_000 },
+  );
+  assert.equal(res.signal, null, "FIFO --assets hung until timeout");
+  assert.equal(res.status, 0, res.stderr);
+  const got = JSON.parse(res.stdout.trim()) as {
+    status: string;
+    exitCode?: number;
+    stdout?: string;
+  };
+  assert.equal(got.status, "handled");
+  assert.equal(got.exitCode, 1);
+  assert.ok((got.stdout ?? "").includes("--run-id"), `expected --run-id prompt, got ${got.stdout}`);
+  assert.deepEqual(gitCalls(), []);
+});
+
+void test("hang: FIFO --assets with forge ref defers immediately without blocking or spawning git", () => {
+  const cwd = makeRepo();
+  const { env, tsLedger, gitCalls } = sandbox();
+  const fifo = join(TEMP, `assets-forge-${boxSeq++}.fifo`);
+  assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+  const res = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { runReviewRoundCommand } from ${JSON.stringify(join(ROOT, "engine/src/commands/review/review-round-cli.ts"))};
+       const out = runReviewRoundCommand(JSON.parse(process.argv[1]), { cwd: process.argv[2], env: process.env, home: process.env.HOME });
+       console.log(JSON.stringify(out));`,
+      JSON.stringify([
+        "--ref",
+        "github.com/acme/widget#42",
+        "--self",
+        "--run-id",
+        "r1",
+        "--repo-dir",
+        cwd,
+        "--assets",
+        fifo,
+        "--ledger",
+        tsLedger,
+      ]),
+      cwd,
+    ],
+    { env, encoding: "utf8", timeout: 5_000 },
+  );
+  assert.equal(res.signal, null, "FIFO --assets hung until timeout");
+  assert.equal(res.status, 0, res.stderr);
+  const got = JSON.parse(res.stdout.trim()) as { status: string };
+  assert.equal(got.status, "defer");
+  assert.deepEqual(gitCalls(), []);
+});
 
 void test("meta: assertDeferredClean rejects non-empty stdout, port calls, and argv mutation", () => {
   const { tsLedger, seed } = sandbox();

@@ -1,5 +1,13 @@
 // #617 B7a P4c: Node round helpers, strict clock, evidence_store probe, and pre-write Defer guards.
-import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
+import {
+  accessSync,
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
 import { join } from "node:path";
 
 import { parseAssets, preference } from "../../core/entry.ts";
@@ -81,7 +89,22 @@ export const deferUnsupportedFlags = (a: Row): void => {
   if (!isSet(a.self_review) && isSet(a.resolves)) defer("--resolves is not ported");
 };
 export const readAssetsFile = (path: string): RoundAssets => {
-  const text = existsSync(path) ? readFileSync(path, "utf8") : "";
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+      return defer("assets could not be read");
+    const loaded = parseAssets("", path);
+    return loaded.ok ? { map: loaded.assets, text: "" } : defer("assets could not be parsed");
+  }
+  let text: string;
+  try {
+    if (!fstatSync(fd).isFile()) return defer("assets file is not a regular file");
+    text = readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
   const loaded = parseAssets(text, path);
   return loaded.ok ? { map: loaded.assets, text } : defer("assets could not be parsed");
 };
