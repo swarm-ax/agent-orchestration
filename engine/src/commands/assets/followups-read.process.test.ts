@@ -387,3 +387,23 @@ await test("R3 F4: competing holds are checked in plan stem order", (t) => {
     },
   );
 });
+
+for (const [id, kind] of [
+  ["antigravity", undefined],
+  ["antigravity", "antigravity"],
+  ["gemini-pro", undefined],
+] as const) {
+  await test(`successor R1 F1: infer Google readiness from ${id} with probe ${kind ?? "absent"}`, (t) => {
+    const pool = `providers:\n  - id: ${id}\n    status: ok\n`;
+    const probe = kind === undefined ? "" : `    probe:\n      kind: ${kind}\n`;
+    const unprobed =
+      "    groups:\n      - name: candidate\n        unprobed: true\n        models: [gemini-pro]\n";
+    const assets = heading.replace(provider, pool + probe + unprobed) + active + recorded;
+    compare(t, ["--due"], assets, undefined, (home) => {
+      writeFileSync(
+        join(home, "catalog.yaml"),
+        "models:\n  - id: gemini-pro\n    family: google\n    rating: rated\n",
+      );
+    });
+  });
+}
