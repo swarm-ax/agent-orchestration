@@ -203,25 +203,42 @@ const previewAssets = (setting: string) =>
     "",
   ].join("\n");
 
-export const grantPreviews = Object.entries({
-  provider: "status: exhausted",
-  group: group + "status: exhausted",
-  model: group + "exhausted_models: {claude-fable-5-2: '2099-01-01T00:00:00+00:00'}",
-  avoid: "policy: avoid",
-  metered: "pay_per_use: true",
-}).map(([name, setting]) => ({
-  name: "grant preview for " + name,
-  without: "--implementer",
-  args: [...previewArgs, "--risk", "high"],
-  assets: previewAssets(setting),
-  oracle: "grant" as const,
-  reason:
-    name === "metered"
-      ? "the assets file needs the full check"
-      : "reviewer preview may add grant notes",
-}));
-
 const resetAvoid = previewAssets("manual_reset: true\n    policy: avoid");
+const highPreview = { without: "--implementer", args: [...previewArgs, "--risk", "high"] };
+const skipped = "note: grant for claude-fable-5-2 skipped:";
+export const grantPreviews: Case[] = [
+  ...Object.entries({
+    provider: "status: exhausted",
+    group: group + "status: exhausted",
+    model: group + "exhausted_models: {claude-fable-5-2: '2099-01-01T00:00:00+00:00'}",
+    avoid: "policy: avoid",
+  }).map(([name, setting]) => ({
+    ...highPreview,
+    name: "grant preview for " + name,
+    assets: previewAssets(setting),
+    expected: skipped,
+  })),
+  {
+    ...highPreview,
+    name: "tracked reset before avoid at high",
+    assets: resetAvoid,
+    expected: skipped,
+  },
+  {
+    ...highPreview,
+    name: "grant preview with a reviewer at the floor",
+    assets: previewAssets("status: exhausted") + "  tier_floors: {T4: 54}\n",
+  },
+  {
+    ...highPreview,
+    name: "grant preview after the available model's note",
+    assets: previewAssets("status: exhausted").replace(
+      "approved_emergency: [",
+      "approved_emergency: [{target: gemini-4-hydrogen, when: {risk: [low]}}, ",
+    ),
+    expected: skipped,
+  },
+];
 export function trackedNotes(
   assets: string,
   stale: string,
@@ -277,11 +294,17 @@ export function trackedDefers(assets: string, paused: string): (Case & { reason:
     })),
     {
       ...base,
-      name: "tracked reset before avoid at high",
-      assets: resetAvoid,
-      args: [...previewArgs, "--risk", "high"],
+      name: "grant preview for metered",
+      assets: previewAssets("pay_per_use: true"),
+      args: highPreview.args,
       oracle: "grant" as const,
-      reason: "reviewer preview may add grant notes",
+      reason: "the assets file needs the full check",
+    },
+    {
+      ...highPreview,
+      name: "grant preview below the implementer floor",
+      assets: previewAssets("status: exhausted") + "  tier_floors: {T4: 49}\n",
+      reason: "reviewer preview below the implementer floor",
     },
     { ...base, name: "tracked pause", plan: paused, reason: "a plan may pause this ref" },
     {

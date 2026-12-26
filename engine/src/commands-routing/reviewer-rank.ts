@@ -73,7 +73,7 @@ type Ranking = {
   context: Context;
   author?: Model | undefined;
   highRisk: boolean;
-  previewGrants?: boolean;
+  previewGrants?: PreviewGrant[] | undefined;
   grants: ReturnType<typeof requireDefaults>;
   shared: View["shared"];
 };
@@ -146,12 +146,12 @@ type Eligible = NonNullable<ReturnType<typeof quota>> & {
   emergency: ReadonlySet<string | null>;
 };
 
+type PreviewGrant = { model: Model; notes: string[] };
+
 function grantNotes(ranking: Ranking, found: Model | undefined, excluded: boolean): string[] {
   if (found === undefined) return [];
   const notes = ranking.grants.skipped(found.get("id") as string);
-  // Python's high-risk reviewer fallback checks grants before excluding exhausted offers.
-  if (excluded && ranking.previewGrants === true && notes.length > 0)
-    deferNow("reviewer preview may add grant notes");
+  if (excluded && notes.length > 0) ranking.previewGrants?.push({ model: found, notes });
   return notes;
 }
 
@@ -286,11 +286,12 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   if (author !== undefined)
     for (const line of grants.skipped(author.get("id") as string)) granted.add(line);
   const scan: Scanned = { rows: [], notes: [], excluded: new Map(), surplus: [], granted };
+  const previewGrants: PreviewGrant[] = [];
   const ranking = {
     context,
     author,
     highRisk: call.risk === "high" || rt === "T4",
-    previewGrants: implementing && call.risk === "high",
+    previewGrants: implementing && call.risk === "high" ? previewGrants : undefined,
     grants,
     shared,
   };
@@ -299,7 +300,19 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   const meet = [...scan.rows];
   if (new Set(meet.map((row) => `${row.provider}\n${row.id}`)).size !== meet.length)
     deferNow("two routes to one model");
-  return { author, shared, poolId, grants, assets, rt, hasCooldown, scan, meet };
+  return {
+    author,
+    shared,
+    poolId,
+    grants,
+    assets,
+    rt,
+    hasCooldown,
+    scan,
+    meet,
+    previewGrants,
+    floor,
+  };
 }
 
 export function implementerOffers(

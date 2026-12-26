@@ -4,6 +4,7 @@ import { dueFollowups } from "../outcomes/entry.ts";
 import { pausedFollowups } from "./followup-pauses.ts";
 import { calibrated, capabilityLine, type Evidence } from "./history.ts";
 import { dispatchRef, noteLines, pickable } from "./rank.ts";
+import { previewNotes } from "./reviewer-preview.ts";
 import {
   implementerOffers,
   orderOffers,
@@ -41,7 +42,8 @@ function ranked(scan: Scanned, evidence: Evidence, env: RoutingEnv) {
 function offers(call: RankCall, host: SelectHost) {
   const { catalog, resolve, now } = host;
   requireImplementerDefaults(host.assets);
-  const { scan, assets, grants, shared, poolId, hasCooldown } = implementerOffers(call, host);
+  const rankedOffers = implementerOffers(call, host);
+  const { assets, shared } = rankedOffers;
   if (call.available.some((pair) => shared(pair) !== pair))
     deferNow("a harness alias needs resolution");
   const evidence = {
@@ -53,7 +55,7 @@ function offers(call: RankCall, host: SelectHost) {
     complexity: call.complexity,
     risk: call.risk,
   };
-  return { scan, evidence, grants, poolId, hasCooldown };
+  return { rankedOffers, evidence };
 }
 
 type TrackedPick = Omit<Pick, "stage" | "pair" | "catalogId" | "effort" | "followup"> & {
@@ -62,8 +64,10 @@ type TrackedPick = Omit<Pick, "stage" | "pair" | "catalogId" | "effort" | "follo
 };
 
 export function rankTracked(call: RankCall, host: SelectHost, env: RoutingEnv): TrackedPick {
-  const { scan, evidence, grants, poolId, hasCooldown } = offers(call, host);
+  const { rankedOffers, evidence } = offers(call, host);
+  const { scan, grants, poolId, hasCooldown } = rankedOffers;
   const { row, rows, measured, notes } = ranked(scan, evidence, env);
+  previewNotes(rankedOffers, row, call, host.catalog);
   const due = dueFollowups(
     host.catalog,
     evidence.assets,
