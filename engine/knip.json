@@ -15,6 +15,7 @@
     "src/commands/landing/review-waiver.ts!",
     "src/commands/review/identity-witnesses.ts!",
     "src/native.ts!",
+    "src/backlog/distinct.ts!",
     "src/index-store/fixture.ts",
     "src/supervision/fixtures/bench.ts",
     "src/lifecycle-hook-cli.ts!",

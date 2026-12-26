@@ -292,7 +292,7 @@ ENGINE_STANDALONE = {
     ".oxfmtrc.json", ".oxlintrc.json", "README.md", "knip.json",
     "tooling/discovery-post-tool-use.ts", "tooling/guard/", "tooling/parity/",
     *{f"src/{name}/" for name in (
-        "circuit", "commands", "commands-dispatch", "commands-ledger", "commands-plans", "commands-retro",
+        "backlog", "circuit", "commands", "commands-dispatch", "commands-ledger", "commands-plans", "commands-retro",
         "commands-routing", "core", "decision-projection", "escrow", "fleet", "forge-auth", "host",
         "installer", "leases", "mcp", "outcomes", "pipe", "plan-catalog", "replay", "review-budget",
         "review-pack", "reviewer-selection", "routing", "rule-cards", "schedule",
@@ -307,7 +307,7 @@ ENGINE_STANDALONE = {
         "tools-cli-spec",
     )},
     *{f"tooling/{name}.ts" for name in (
-        "added-comments", "build-identity", "build-node-bundle", "cancel-obsolete-merge-groups",
+        "added-comments", "backlog-b1a-probe", "build-identity", "build-node-bundle", "cancel-obsolete-merge-groups",
         "check-runtime", "clone-guard", "compiler-compare", "compiler-compare-inputs", "compiler-compare-run",
         "daemon-client-benchmark", "daemon-client-probe", "daemon-fixture", "daemon-perf-bench", "decode-envelope",
         "engine-marker", "engine-source-hash", "expect-rule-cases", "fast-gates", "forge-call-guard",
