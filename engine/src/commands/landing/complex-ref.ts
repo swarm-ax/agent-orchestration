@@ -157,8 +157,6 @@ export function possiblePlan(r: Row, p: ld.LandingPolicy, base: string): boolean
   if (typeof r.base !== "string" || r.base.toLowerCase() !== base || !rev.truthy(r.head))
     return false;
   if (r.ref === p.ref || r.ref === p.legacyItem?.ref || typeof r.ref !== "string") return false;
-  const repo = ld.aliasRepo(r.repo, p.aliases);
-  if (repo !== null && !p.names.has(repo)) return false;
   const id = r.ref_identity;
   return id === undefined
     ? discover(r.ref, {}).shape === "local"
