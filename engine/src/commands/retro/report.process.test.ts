@@ -32,6 +32,9 @@ import {
   type Case,
 } from "./report-harness.process.test.ts";
 
+/** After the closing row of `DONE`. */
+const NEWER = "2026-01-08T02:00:01Z";
+
 await answers([
   ["an empty ledger beside assets", APP, withAssets("version: 1\n"), QUIET],
   ["plans without a ledger", APP, { home: { "plans/road.md": "# Road\n" } }, QUIET],
@@ -363,7 +366,7 @@ await answers([
   [
     "a finished thread newer than the retro",
     APP,
-    planned(snapshot({ updated_at: "2026-01-08T02:00:01Z" }, { state: "done" }), DONE),
+    planned(snapshot({ updated_at: NEWER }, { state: "done" }), DONE),
     "delegation(s)",
   ],
   [
@@ -378,6 +381,26 @@ await answers([
     ),
     QUIET,
   ],
+  // Python takes the snapshot's stamp in place of a false progress, and reads no date in the text of
+  // an object, a list or a boolean.
+  ...(
+    [
+      [{ a: 1 }, undefined, QUIET],
+      [[{ a: 1 }], undefined, QUIET],
+      ["", { a: 1 }, QUIET],
+      ["", [{ a: 1 }], QUIET],
+      [{ a: 1 }, NEWER, QUIET],
+      [["x"], NEWER, QUIET],
+      [true, NEWER, QUIET],
+      ["soon", NEWER, QUIET],
+      ...["", null, false, 0, [], {}].map((stamp) => [stamp, NEWER, "delegation(s)"] as const),
+    ] as const
+  ).map(([own, all, expected]): Case => [
+    `a progress of ${JSON.stringify(own)} in a snapshot of ${JSON.stringify(all)}`,
+    APP,
+    planned(snapshot({ updated_at: all }, { state: "done", progress_at: own }), DONE),
+    expected,
+  ]),
   ["a finished thread without a stamp", APP, planned(snapshot({}, { state: "done" }), DONE), QUIET],
   [
     "an open thread older than the retro",
@@ -399,8 +422,8 @@ await answers([
   ...[undefined, null, 1, true].map((event): Case => [
     `a row whose event is ${event}`,
     APP,
-    ledger(line({ event }), DONE),
-    QUIET,
+    ledger(DONE, line({ event, repo: "wt-7" })),
+    "row(s) with unaliased suspicious repo\n",
   ]),
   ["a row without an event in a running retro", APP, ledger(line({}), LIVE, line({})), RUNNING],
   [
