@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { type TestContext } from "node:test";
+import type { TestContext } from "node:test";
 
 import { landCheckCmd } from "./entry-p9b.ts";
 import { cleanRow, makeRepoFixture, runPy } from "./node-compositor-fixture.test.ts";
@@ -9,7 +9,10 @@ export { ref, findings, setup };
 const ref = "github.com/org/demo#7";
 type Row = Record<string, unknown>;
 const findings = { result: "findings", finding_classes: { "false-pass": 1 } };
-function setup(t: TestContext, options = "") {
+function setup(t: TestContext, options = ""): ReturnType<typeof fixture> {
+  return fixture(t, options);
+}
+function fixture(t: TestContext, options: string) {
   const fx = makeRepoFixture(
     "## Orchestration\n- Repo-name: demo\n- Land: squash merge\n" + options,
   );

@@ -95,21 +95,13 @@ function matcher(git: Git, paths: string[], automaticAllowed: boolean) {
       old.base === next.base &&
       ancestor(git, old.head, next.head) &&
       !outside(git, paths, old.head, next.head).length;
-    return text
-      ? "text-only delta"
-      : automaticAllowed && automatic(git, old, next)
-        ? "automatic merge"
-        : preserves(git, old, next)
-          ? "equivalent patch"
-          : "";
+    if (text) return "text-only delta";
+    if (automaticAllowed && automatic(git, old, next)) return "automatic merge";
+    return preserves(git, old, next) ? "equivalent patch" : "";
   };
 }
-function fix(
-  rc: RC,
-  current: Pick<Row, "base" | "head">,
-  rows: Rows,
-  delta: string | null = null,
-): string {
+type Span = Pick<Row, "base" | "head">;
+function fix(rc: RC, current: Span, rows: Rows, delta: string | null = null): string {
   const { repo, ref } = rc.pol.lp;
   const resolves = [...new Set(rows.map((r) => String(r.run_id)))];
   if (delta !== null) resolves.sort();
@@ -117,10 +109,15 @@ function fix(
   const a = { ...rc.a, cmd: "review-round" };
   return rev.reviewFixCommand(a, { ...sp, rebase: null, resolves });
 }
+function requireLinear(git: Git, prior: string, head: string) {
+  const merges = git(["rev-list", "--merges", "-1", prior + ".." + head]);
+  if (merges.code !== 0 || merges.text.trim()) defer("merge chain");
+}
 function stale(rc: RC, rows: Rows, target: Range, paths: string[], open: Row[]) {
   const { base, head } = target;
   const numbered = rows.map((r, i) => [i + 1, r] as const);
   const heads = rows
+    .filter((r) => r.base === base)
     .map((r) => String(r.head))
     .reverse()
     .filter((h) => rev.reviewCommit(rc.git, h) !== undefined && hasFullCoverage(numbered, base, h));
@@ -128,6 +125,7 @@ function stale(rc: RC, rows: Rows, target: Range, paths: string[], open: Row[]) 
   if (prior === undefined) return defer("prior reviewed base");
   const pending = open.filter((r) => r.base === base && r.head === prior);
   if (pending.length !== open.length) defer("intermediate findings");
+  if (pending.length) requireLinear(rc.git, prior, head);
   const cmd = fix(rc, target, pending, prior);
   const bad = outside(rc.git, paths, prior, head);
   const details = bad.length
@@ -194,8 +192,12 @@ export function fullRanges(rc: RC, rows: Rows, base: string, head: string): Matc
   if (!first) return stale(rc, rows, target, paths, open);
   const pending = open.filter((x) => !reviews.some(([n]) => n === x._position));
   const exactClean = (r: Row) => r.base === base && r.head === head && r.result === "clean";
+  const receipt = rc.entries?.some(
+    ([, r]) =>
+      r.get("event") === "implementation" && r.get("base") === base && r.get("head") === head,
+  );
   if (
-    (rc.pol.lp.required || rc.a.risk === "high") &&
+    (rc.pol.lp.required || rc.a.risk === "high" || receipt === true) &&
     pending.some((x) => rows.slice(Number(x._position)).some(exactClean))
   )
     defer("review qualification");
@@ -231,12 +233,11 @@ export function checkRanges(context: () => RC, rows: Row[], a: Row): void {
     (rows.some((r) => r.base !== base) || rev.uniqueMergeBase(rc.git, base, head) !== base)
   )
     defer("local review base");
-  if (rc.pol.lp.options["chain_automatic_merges"] !== false)
-    for (const r of rows) {
-      if (r.head === head) continue;
-      const merges = rc.git(["rev-list", "--merges", "-1", String(r.head) + ".." + head]);
-      if (merges.code !== 0 || merges.text.trim()) defer("merge chain");
-    }
+  if (rc.pol.lp.options["chain_automatic_merges"] !== false) {
+    const shallow = rc.git(["rev-parse", "--is-shallow-repository"]);
+    if (shallow.code !== 0 || shallow.text.trim() !== "false") defer("shallow history");
+    for (const r of rows) if (r.head !== head) requireLinear(rc.git, String(r.head), head);
+  }
   try {
     fullRanges(rc, rows, base, head);
   } catch (e) {
@@ -248,18 +249,17 @@ export function recoveryCommands(rc: RC, q: { rows: Rows; fix: boolean }): { tex
   const isOk = (r: Row) => rev.truthy(r.base) && typeof r.run_id === "string" && r.run_id !== "";
   const groups = new Map<string, Row[]>();
   for (const r of q.rows.filter(isOk)) {
+    const target = r._landing_target;
+    if (!q.fix && Array.isArray(target) && target[0] !== r.base)
+      return [{ text: fix(rc, { base: String(target[0]), head: String(target[1]) }, []) }];
     const key = label(range(r));
     groups.set(key, [...(groups.get(key) ?? []), r]);
   }
-  return [...groups.values()].flatMap((group) => commandFor(rc, group, q.fix));
-}
-function commandFor(rc: RC, rs: Row[], fixing: boolean) {
-  if (rs[0] === undefined) return [];
-  const r0 = rs[0];
-  const target = r0._landing_target;
-  if (!fixing && Array.isArray(target) && target[0] !== r0.base)
-    return [{ text: fix(rc, { base: String(target[0]), head: String(target[1]) }, []) }];
-  const to: unknown = Array.isArray(target) ? target[1] : null;
-  const current = { base: r0.base, head: fixing ? null : to };
-  return [{ text: fix(rc, current, rs, String(r0.head)) }];
+  return [...groups.values()].flatMap((group) => {
+    const r = group[0];
+    if (!r) return [];
+    const to = r._landing_target;
+    const head: unknown = !q.fix && Array.isArray(to) ? to[1] : null;
+    return [{ text: fix(rc, { base: r.base, head }, group, String(r.head)) }];
+  });
 }
