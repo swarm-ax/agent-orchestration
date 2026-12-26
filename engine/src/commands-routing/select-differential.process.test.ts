@@ -1,0 +1,356 @@
+import assert from "node:assert/strict";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+
+import {
+  fixture,
+  pythonSelect,
+  provenRound,
+  jsonLine,
+  taken,
+  type Box,
+} from "../../tooling/parity/select-journal-fixture.ts";
+import { tryLoadAssetsMap } from "../host/discovery-guard.ts";
+import { readDiscoveryCache, writeDiscoveryCache, buildDiscoveryCache } from "../host/discovery.ts";
+import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
+import { runSelect } from "./entry.ts";
+
+const pull = "github.com/acme/orchard#7";
+const author = "claude-opus-5-5";
+const sibling = "claude:claude-sonnet-5-5";
+const cross = "codex:gpt-6-2-sol";
+const review = [
+  "--role",
+  "reviewer",
+  "--implementer",
+  author,
+  "--complexity",
+  "standard",
+  "--risk",
+  "low",
+  "--ref",
+  pull,
+  "--run-id",
+  "turn-1",
+  "--available",
+];
+
+function silent(b: Box, args: string[], before: string) {
+  assert.equal(readFileSync(b.ledger, "utf8"), before);
+  assert.equal(writeGuard(["select", ...args]), undefined);
+}
+function compare(
+  b: Box,
+  args: string[],
+  expected: "dispatch" | "cap" | "defer" | "c6",
+  offer = cross,
+  omitted = "codex",
+  unsupported = false,
+) {
+  const before = readFileSync(b.ledger, "utf8");
+  resetWrite();
+  const n = runSelect(args, b.env);
+  if (unsupported || expected !== "dispatch") silent(b, args, before);
+  const native =
+    n.kind === "handled"
+      ? taken(b, before, { exit: n.exitCode, stdout: n.stdout, stderr: n.stderr })
+      : undefined;
+  const p = pythonSelect(b, args);
+  if (unsupported) {
+    assert.deepEqual(n, { kind: "defer", reason: "the assets file needs the full check" });
+    assert.equal(p.status, expected === "dispatch" ? 0 : 3, p.stdout + p.stderr);
+    assert.ok(
+      p.stdout.includes(
+        expected === "dispatch" ? "action: dispatch " : "action: run orch.py review-round --cap ",
+      ),
+      p.stdout,
+    );
+    if (expected !== "dispatch")
+      assert.equal(
+        p.stdout.includes("report it to the user"),
+        readFileSync(b.env.assetsPath, "utf8").includes("on_cap: ask"),
+      );
+    return;
+  }
+  if (expected === "cap" || expected === "defer") {
+    assert.equal(p.status, 3, p.stdout + p.stderr);
+    assert.ok(p.stdout.includes("action: run orch.py review-round --cap "), p.stdout);
+    if (expected === "defer") {
+      assert.deepEqual(n, { kind: "defer", reason: "plan item review hold or advisory" });
+    } else
+      assert.deepEqual(n, { kind: "handled", exitCode: 3, stdout: p.stdout, stderr: p.stderr });
+    return;
+  }
+  assert.equal(p.status, 0, p.stdout + p.stderr);
+  assert.ok(p.stdout.includes("action: dispatch "), p.stdout);
+  assert.ok(p.stdout.includes(offer.replace(":", "/")), p.stdout);
+  assert.equal(n.kind, "handled", JSON.stringify(n));
+  if (expected === "c6") {
+    assert.ok(
+      p.stdout.includes("action: dispatch reviewer " + offer.replace(":", "/") + " @ "),
+      p.stdout,
+    );
+    assert.ok(p.stdout.includes("use a fresh review context"), p.stdout);
+    assert.equal(p.stdout.includes("bind its run"), args.includes("--run-id"));
+    assert.equal(
+      p.stdout.includes("same-model, fresh context"),
+      offer.endsWith(args[args.indexOf("--implementer") + 1] ?? ""),
+    );
+    assert.deepEqual(n, {
+      kind: "handled",
+      exitCode: 1,
+      stderr: "",
+      stdout:
+        `error: partial --available forces same-family review while fresh t3 discovery has runnable cross-family pool(s): ${omitted}\n` +
+        `action: rerun select without --available to use full t3 discovery (or include ${omitted} in --available, or pass --exclude-provider <id> to narrow)\n`,
+    });
+  } else {
+    const fresh = taken(b, before, { exit: p.status, stdout: p.stdout, stderr: p.stderr });
+    // Only a reviewer call records its pick.
+    assert.equal(fresh.rows.length, args.includes("--implementer") ? 1 : 0);
+    assert.deepEqual(native, fresh);
+  }
+}
+const floor = [...review.slice(0, -3), "--available"];
+const forms = {
+  receipt: review,
+  floor,
+  implicitReceipt: review.slice(2),
+  implicitFloor: floor.slice(2),
+};
+for (const offer of [sibling, "claude:" + author])
+  for (const file of [false, true])
+    for (const [form, args] of Object.entries(forms))
+      await test(`C6 ${offer} ${file ? "file" : "inline"} ${form}`, () =>
+        fixture((b) => {
+          if (file) writeFileSync(join(b.work, "offers"), offer);
+          compare(b, [...args, file ? "@offers" : offer], "c6", offer);
+        }));
+
+await test("C6 with the other family as author", () =>
+  fixture((b) => {
+    compare(
+      b,
+      [...review.map((x) => (x === author ? "gpt-6-2-sol" : x)), cross],
+      "c6",
+      cross,
+      "claude",
+    );
+  }));
+await test("no item, no C6", () =>
+  fixture((b) => {
+    const args = [...review.slice(0, 8), "--available", sibling];
+    assert.deepEqual(runSelect(args, b.env), { kind: "defer", reason: "no offer meets the tier" });
+    silent(b, args, "");
+    const p = pythonSelect(b, args);
+    assert.equal(p.status, 0, p.stdout + p.stderr);
+    assert.ok(p.stdout.includes("action: dispatch reviewer claude/claude-sonnet-5-5 @ "), p.stdout);
+  }));
+const otherModels = new Map<string, string[]>([
+  ["same family", [author]],
+  ["unknown", ["unknown"]],
+  ["unrated", ["gpt-6-2-astra"]],
+  ["emergency", ["gpt-6-3-astra"]],
+  ["below floor", ["gpt-oss-120b"]],
+  ["coordinator", ["gemini-pro-orchestrator-neon"]],
+  ["empty", []],
+  ["one avoided model", ["gpt-6-2-sol", "gpt-6-1-terra"]],
+]);
+for (const edge of [
+  "cross offered",
+  "stale",
+  "manual",
+  "disabled",
+  "same family",
+  "unknown",
+  "unrated",
+  "emergency",
+  "below floor",
+  "coordinator",
+  "empty",
+  "multiple",
+  "avoid",
+  "avoided model",
+  "one avoided model",
+  "exhausted",
+  "explicitly unavailable",
+]) {
+  await test("C6 boundary: " + edge, () =>
+    fixture((b, path) => {
+      const cached = readDiscoveryCache(path);
+      assert.ok(cached);
+      const other = cached.providers.find((p) => p.id === "codex");
+      assert.ok(other);
+      other.models = otherModels.get(edge) ?? other.models;
+      let offer = sibling;
+      if (edge === "cross offered") offer += "," + cross;
+      if (edge === "disabled") other.canRunChildTask = false;
+      if (edge === "multiple") cached.providers.push({ ...other, id: "other" });
+      if (edge.endsWith("avoided model"))
+        appendFileSync(b.env.assetsPath, "preferences:\n  models:\n    avoid: [gpt-6-2-sol]\n");
+      if (edge === "avoid" || edge === "exhausted") {
+        const config = edge === "avoid" ? "policy: avoid" : "status: exhausted";
+        const assets = b.env.assetsPath;
+        writeFileSync(
+          assets,
+          readFileSync(assets, "utf8").replace("codex\n    status: ok", "codex\n    " + config),
+        );
+      }
+      if (edge === "explicitly unavailable") {
+        writeFileSync(
+          join(b.work, "offers"),
+          JSON.stringify({
+            providers: [
+              {
+                providerInstanceId: "claude",
+                canRunChildTask: true,
+                models: ["claude-sonnet-5-5"],
+              },
+              { providerInstanceId: "codex", canRunChildTask: false, models: ["gpt-6-2-sol"] },
+            ],
+          }),
+        );
+        offer = "@offers";
+      }
+      writeDiscoveryCache(
+        path,
+        buildDiscoveryCache({
+          harness: "t3",
+          source: edge === "manual" ? "manual" : "file",
+          providers: cached.providers,
+          assets: tryLoadAssetsMap(b.env.env, b.work, b.env.assetsPath),
+          now: edge === "stale" ? new Date(0) : new Date(),
+        }),
+      );
+      compare(
+        b,
+        [...review, offer],
+        edge === "multiple" || edge === "one avoided model" ? "c6" : "dispatch",
+        edge === "cross offered" ? cross : sibling,
+        edge === "multiple" ? "codex, other" : "codex",
+      );
+    }),
+  );
+}
+const plan = `# Garden
+
+## Current state
+
+### Items
+
+| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| seed | Seed | pending | | no | | | | |
+`;
+const implement = [
+  "--complexity",
+  "standard",
+  "--risk",
+  "low",
+  "--plan",
+  "garden",
+  "--role",
+  "implementer",
+  "--ref",
+  "seed",
+  "--available",
+  cross,
+];
+for (const role of ["reviewer", "implementer"])
+  for (const policy of ["ask", "close-and-redesign", "default"])
+    for (const count of [1, 2, 3])
+      await test(`cap ${role} ${policy} ${count}/2`, () =>
+        fixture((b) => {
+          const impl = role === "implementer";
+          if (impl) writeFileSync(join(b.root, "home/plans/garden.md"), plan);
+          appendFileSync(join(b.work, "AGENTS.md"), `- Review-options: {"max_rounds":2}\n`);
+          if (policy !== "default")
+            appendFileSync(b.env.assetsPath, `preferences:\n  review:\n    on_cap: ${policy}\n`);
+          const identity = impl
+            ? {
+                ref: "seed",
+                ref_identity: { version: 1, kind: "local", namespace: "orchard", local_id: "seed" },
+              }
+            : {};
+          for (let i = 0; i < count; i++)
+            appendFileSync(b.ledger, jsonLine(provenRound(i, 7, undefined, identity)));
+          compare(
+            b,
+            impl ? implement : [...review, cross],
+            count < 2 ? "dispatch" : impl ? "defer" : "cap",
+            cross,
+            "codex",
+            policy !== "default",
+          );
+        }));
+for (const counting of ["patch", "review"])
+  await test("two reviews of one patch: " + counting, () =>
+    fixture((b) => {
+      appendFileSync(join(b.work, "AGENTS.md"), `- Review-options: {"max_rounds":2}\n`);
+      if (counting === "review")
+        appendFileSync(b.env.assetsPath, "preferences:\n  review:\n    round_counting: review\n");
+      for (const i of [0, 1])
+        appendFileSync(
+          b.ledger,
+          jsonLine(provenRound(i, 7, undefined, { patch_id: "a".repeat(40) })),
+        );
+      compare(
+        b,
+        [...review, cross],
+        counting === "patch" ? "dispatch" : "cap",
+        cross,
+        "codex",
+        counting === "review",
+      );
+    }),
+  );
+for (const saved of [true, false])
+  await test("final-review binds only if saved for this PR: " + saved, () =>
+    fixture((b) => {
+      const { ref, ref_identity } = provenRound(0, saved ? 7 : 8);
+      appendFileSync(
+        b.ledger,
+        jsonLine({
+          event: "review-cap",
+          repo: "orchard",
+          ref,
+          ref_identity,
+          decision: "final-review",
+        }),
+      );
+      compare(b, [...review, cross], saved ? "cap" : "dispatch");
+    }),
+  );
+await test("cap precedes C6", () => fixture((b) => compare(b, [...review, sibling], "cap"), true));
+for (const [role, args] of [
+  ["implementer", implement],
+  [
+    "orchestrator",
+    [
+      "--role",
+      "orchestrator",
+      "--coordination",
+      "1",
+      "--available",
+      "claude:" + author + "," + cross,
+    ],
+  ],
+] as const)
+  await test(role + " selection takes no reviews lock and records no receipt", () =>
+    fixture((b) => {
+      if (role === "orchestrator") rmSync(b.ledger);
+      else writeFileSync(join(b.root, "home/plans/garden.md"), plan);
+      let calls = 0;
+      const count = () => {
+        calls++;
+      };
+      const n = runSelect(args, { ...b.env, selectHooks: { beforeLock: count, onReload: count } });
+      assert.equal(calls, 0);
+      if (role === "orchestrator") assert.equal(existsSync(b.ledger), false);
+      else silent(b, [...args], "");
+      const p = pythonSelect(b, [...args]);
+      assert.equal(p.status, 0, p.stdout + p.stderr);
+      assert.deepEqual(n, { kind: "handled", exitCode: 0, stdout: p.stdout, stderr: p.stderr });
+    }),
+  );
