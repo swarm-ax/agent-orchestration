@@ -56,17 +56,27 @@ class LocalCheck(unittest.TestCase):
         rc, calls, output = self.verify()
         self.assertEqual((rc, calls), (0, (0, 0)))
         self.assertIn("self-test skipped (no tools/ changes)", output)
-        self.assertIn("behaviour skipped (no skills/, tools/behaviour.py or tests/fixtures/ changes)", output)
+        self.assertIn("behaviour skipped (no replay input changes)", output)
         self.assertIn("python3 tools/repo.py check --self-test", output)
         self.assertIn("python3 tools/repo.py behaviour", output)
         self.assertTrue(output.endswith("ok: repository rules\n"))
 
     def test_real_check_paths_select_affected_checks(self):
         for path, expected in (
-            ("tools/repo.py", (1, 0)),
+            ("tools/gate_fuzz.py", (1, 0)),
             ("skills/agent-orchestration/scripts/orch_dispatch_check.py", (0, 1)),
             ("tests/fixtures/gate-stories/queue-in-queue-checks.json", (0, 1)),
             ("tools/behaviour.py", (1, 1)),
+            ("tools/gate_diff.py", (1, 1)),
+            ("tools/gate_diff_worker.py", (1, 1)),
+            ("tools/gate_observations.py", (1, 1)),
+            ("tools/happy-path-budgets.json", (1, 1)),
+            ("tools/npm_bootstrap.py", (1, 1)),
+            ("tools/npm_manifest.py", (1, 1)),
+            ("tools/npm_publish.py", (1, 1)),
+            ("tools/repo_self_test.py", (1, 1)),
+            (".github/swarmready/ci-recovery/contract.test.mjs", (0, 1)),
+            ("engine/npm/packages.json", (0, 1)),
         ):
             with self.subTest(path=path):
                 _git(self.root, "reset", "--hard", "origin/main")
@@ -103,7 +113,7 @@ class LocalCheck(unittest.TestCase):
         self.assertEqual(self.verify(check_args=("behaviour",), base=None)[:2], (0, (0, 1)))
 
     def test_self_test_failure_fails_combined_check(self):
-        self.change("tools/repo.py")
+        self.change("tools/gate_fuzz.py")
         rc, calls, output = self.verify(self_rc=1)
         self.assertEqual((rc, calls), (1, (1, 0)))
         decisions = [line for line in output.splitlines() if line.startswith(("ok: ", "error: "))]

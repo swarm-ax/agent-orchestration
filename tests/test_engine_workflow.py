@@ -171,7 +171,7 @@ class EngineUnitInputs(unittest.TestCase):
         )
 
     def test_python_engine_paths_are_classified(self):
-        # These references are directory existence checks or synthetic diff paths.
+        # These references are directory existence checks or inputs to diff selection.
         probes = {
             (str(SCRIPTS / "orch_check.py"), "src"),
             ("tests/test_engine_settings.py", "src"),
@@ -194,6 +194,7 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_unit_shards.py", "src/parity/regex.ts"),
             ("tests/test_unit_shards.py", "tooling/projection-parity.ts"),
             ("tests/test_repo_local_check.py", "src/p3-selection-probe.ts"),
+            ("tests/test_repo_local_check.py", "npm/packages.json"),
             ("tests/test_engine_workflow.py", "src/daemon-http.ts"),
             ("tests/test_engine_workflow.py", "src/new-module/config.json"),
             ("tests/test_engine_workflow.py", "other/settings.json"),
@@ -205,6 +206,7 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_validation_key.py", "src/changed.ts"),
             ("tests/test_slice3b2_lineage_ratchet.py", "src"),
             ("tools/repo_checks.py", "src"),
+            ("tools/repo.py", "npm/packages.json"),
             ("tools/repo_self_test.py", "src/sample.process.test.ts"),
             ("tools/repo_self_test.py", "src/sample.test.ts"),
         }
