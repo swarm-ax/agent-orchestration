@@ -556,7 +556,7 @@ for (const [branch, tip, expected] of [
       ];
       const result = landCheckCmd(args, { cwd, env });
       assert.equal(result.status, expected, JSON.stringify(result));
-      if (expected === "defer") {
+      if (result.status === "defer") {
         assert.equal(readFileSync(ledger, "utf8"), row);
         assert.equal(existsSync(ledger + ".gates.json"), false);
       } else assert.equal(result.exitCode, 0, JSON.stringify(result));

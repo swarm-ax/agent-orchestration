@@ -12,7 +12,7 @@ import * as f from "./forge/entry.ts";
 import { defaultClosing } from "./node-reviews.ts";
 type Env = p9a.NodeLandingEnv;
 type Emit = (l: string) => void;
-const PL = "Repo-name Land Implement Review PR Evidence Verification Checkpoints Conversations";
+const PL = "Land Implement Review PR Evidence Verification Checkpoints Conversations";
 const PLAIN = new Set(PL.split(" "));
 const CH: Record<string, string> = { "Merge-queue": "on off" };
 CH["Merge-queue-checks"] = "auto before-enqueue in-queue";
@@ -99,8 +99,7 @@ function standalone(value: string): boolean {
 }
 
 function riskRules(raw: string): ld.Json {
-  const k = "High risk";
-  const rules = rev.highRiskRules(raw);
+  const [k, rules] = ["High risk", rev.highRiskRules(raw)];
   for (const { kind, value } of rules) {
     if (!value || !standalone(value)) return defer(k);
     if (kind === "class") continue;
@@ -117,8 +116,7 @@ function riskRules(raw: string): ld.Json {
 }
 
 function skillRequirement(raw: string): string {
-  const parts = raw.slice(2).split(".");
-  const actual = installedVersion().split(".");
+  const [parts, actual] = [raw.slice(2).split("."), installedVersion().split(".")];
   const valid = parts.every(
     (x) => Number.isSafeInteger(Number(x)) && Number(x) >= 0 && String(Number(x)) === x,
   );
@@ -129,6 +127,7 @@ function skillRequirement(raw: string): string {
 }
 
 function extendedField(k: string, raw: string): ld.Json {
+  if (k === "Repo-name") return ld.validRepoName(raw) ? raw : defer(k);
   if (k === "High risk") return riskRules(raw);
   if (k === "Owner-language") return p9a.OWNER_LANGUAGE.test(raw) ? raw : defer(k);
   if (k === "Skill-version") return skillRequirement(raw);
