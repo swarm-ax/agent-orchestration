@@ -31,15 +31,6 @@ const isObj = (v: unknown): v is Record<string, unknown> =>
 const isBool = (v: unknown): boolean => typeof v === "boolean";
 const isPos = (v: unknown): boolean => isInt(v, 1, MAX_INT);
 
-export function expandUser(path: string, home: string | undefined): string {
-  if (!path.startsWith("~")) return path;
-  if ((path.length > 1 && path[1] !== "/") || home === undefined)
-    return deferNow("expanduser needs the password database");
-  let user = home;
-  while (user.endsWith("/")) user = user.slice(0, -1);
-  return `${user}${path.slice(1)}` || "/";
-}
-
 type Split = { buf: string; p: number; b: number; t: boolean; rx: boolean; s: boolean };
 
 // The whole state type: a narrower parameter is a copy in a native build.

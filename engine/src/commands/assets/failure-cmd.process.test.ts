@@ -495,10 +495,6 @@ await test("defer-before-write emits zero output, no lockfile, unmutated ledger,
     ledgerBody?: string;
   }[] = [
     {
-      name: "select",
-      argv: ["boom", "--ref", "d1", "--role", "implementer", "--select", "--available claude:opus"],
-    },
-    {
       name: "catalog",
       argv: ["boom", "--ref", "d2", "--role", "implementer", "--catalog", "/tmp/cat.yaml"],
     },

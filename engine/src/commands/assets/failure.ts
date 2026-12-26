@@ -119,6 +119,7 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
       clsRes.cls === "refusal" ||
       fl.refusalRecorded(target.real, id.repo, ref, id.role, p.runId)
     ) {
+      const { readOriginalSelect } = p;
       return prependSkip(
         handleRefusalFailure({
           ledgerReal: target.real,
@@ -141,7 +142,7 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
           full: p.full,
           unreadable: bad,
           assetsPath: dispAssets,
-          hasSelect: false,
+          ...(readOriginalSelect === undefined ? {} : { readOriginalSelect }),
         }),
         skipNote,
       );

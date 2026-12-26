@@ -139,7 +139,8 @@ export type RefusalFailureInput = {
   readonly full: boolean;
   readonly unreadable: boolean;
   readonly assetsPath: string;
-  readonly hasSelect: boolean;
+  readonly hasSelect?: boolean;
+  readonly readOriginalSelect?: () => string[] | string;
   readonly lockOpts?: RefusalsLockOptions;
 };
 
@@ -148,14 +149,20 @@ const refusalAction = (
   step: "stop" | "switch" | "retry",
   refused: ReadonlySet<string>,
   count: number,
+  original: readonly string[] | undefined,
 ): string => {
   if (step === "stop")
     return `action: stop this task and report the refusals from ${count} families to the owner with each provider and excerpt; do not switch providers again`;
   if (step === "retry")
     return `action: retry on the same provider instance ${i.longRunning ? "in a fresh child with a short brief, not in the blocked thread" : "in the same thread"}: ${i.reword ? "reword the brief to state the task's real, legitimate purpose plainly, describing the same work accurately without hiding or changing it" : "repeat the same brief"}; use the new attempt's --run-id if it refuses${i.capped ? `; ${RESERVE_RETRY}` : ""}`;
   const names = [...refused].sort();
-  let rerun = `rerun the original orch.py select for this item with the same inputs plus --role ${i.role}${names.map((p) => ` --exclude-provider ${shellQuote(p)}`).join("")}`;
-  if (!i.full && rerun.length > REFUSAL_COMMAND_CHARS)
+  const excludes = names.map((p) => ` --exclude-provider ${shellQuote(p)}`).join("");
+  const command =
+    original === undefined
+      ? `rerun the original orch.py select for this item with the same inputs plus --role ${i.role}`
+      : "run orch.py " + ["select", ...original, "--role", i.role].map(shellQuote).join(" ");
+  let rerun = command + excludes;
+  if (!i.full && Array.from(rerun).length > REFUSAL_COMMAND_CHARS)
     rerun = `rerun this failure call with the same --run-id and --full to print the select command excluding ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` \u2026 ${names.length - 3} more (rerun with --full)` : ""}`;
   return `action: ${rerun}${i.capped ? " and log its new selection with orch.py log --event select" : ""}, then follow its action line to dispatch the candidate${i.longRunning ? " in a fresh child with a short brief" : ""} with the same accurate brief; use the new attempt's --provider and --run-id if it refuses`;
 };
@@ -167,6 +174,7 @@ const formatRefusalLines = (
   refused: ReadonlySet<string>,
   count: number,
   unattributed: number,
+  original: readonly string[] | undefined,
 ): string[] => [
   ...(i.unreadable && i.provider !== undefined
     ? [
@@ -179,7 +187,7 @@ const formatRefusalLines = (
         `class: refusal; earlier refusals on this instance: ${attempts}/${i.retries}; families refused: ${count}/${i.maxFamilies}${unattributed > 0 ? `; unattributed refusals: ${unattributed}` : ""}`,
       ]
     : []),
-  refusalAction(i, step, refused, count),
+  refusalAction(i, step, refused, count, original),
 ];
 
 function refusalRow(
@@ -222,7 +230,14 @@ export function handleRefusalFailure(i: RefusalFailureInput): CommandResult {
       return handled(1, [
         "action: rerun failure with the target --repo, provider instance, and valid --run-id",
       ]);
-    if (i.hasSelect) deferNow("--select needs Python");
+    if (i.hasSelect === true && i.readOriginalSelect === undefined)
+      deferNow("--select needs Python");
+    const original = i.readOriginalSelect?.();
+    if (typeof original === "string")
+      return handled(1, [
+        `error: ${original}`,
+        "action: rerun failure with --select set to the arguments of the original select call",
+      ]);
     const pre = scanRefusals(i.ledgerReal, i.repo, i.ref, i.role, runId);
     if (pre.replay === undefined && i.writeFriction) preflightAppend(i.ledgerReal, i.env);
     try {
@@ -256,7 +271,7 @@ export function handleRefusalFailure(i: RefusalFailureInput): CommandResult {
             appendRow(i.ledgerReal, refusalRow(i, step, hasFam), i.env, i.ledgerLimit, false);
           return handled(
             0,
-            formatRefusalLines(i, step, st.attempts, st.refused, count, st.unattributed),
+            formatRefusalLines(i, step, st.attempts, st.refused, count, st.unattributed, original),
           );
         },
         { ...i.lockOpts, argv: i.lockOpts?.argv ?? i.argv },
