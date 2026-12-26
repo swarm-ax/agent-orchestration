@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -21,6 +22,8 @@ import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
 import { runSelect, type RoutingEnv } from "./entry.ts";
 import {
   type Case,
+  foreignAnswers,
+  foreignDefers,
   ownerAnswers,
   ownerDefers,
   otherAnswers,
@@ -123,6 +126,18 @@ function sandbox(spec: Case): Sandbox {
   writeFileSync(join(home, "assets.yaml"), spec.assets ?? ASSETS);
   const env = environment(home);
   spawnSync("git", ["init", "-q"], { cwd: work, env });
+  if (spec.historicalName !== undefined) {
+    writeFileSync(
+      join(work, "AGENTS.md"),
+      "## Orchestration\n\n- Repo-name: " + spec.historicalName + "\n",
+    );
+    spawnSync("git", ["add", "AGENTS.md"], { cwd: work, env });
+    spawnSync(
+      "git",
+      ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "old"],
+      { cwd: work, env },
+    );
+  }
   const commits = spec.moved === true ? movedPast(work, env, spec.forked === true) : {};
   const tipped = (text: string): string =>
     Object.entries(commits).reduce((out, [name, sha]) => out.replaceAll(name, sha), text);
@@ -134,14 +149,10 @@ function sandbox(spec: Case): Sandbox {
   if (spec.plan !== undefined) writeFileSync(join(home, "plans/p.md"), spec.plan);
   for (const [name, content] of Object.entries(spec.home ?? {}))
     writeFileSync(join(home, name), content);
-  spawnSync(
-    "git",
-    ["remote", "add", "origin", `https://github.com/${spec.remotePath ?? "acme/orchard"}.git`],
-    {
-      cwd: work,
-      env,
-    },
-  );
+  if (spec.remotePath !== "") {
+    const url = `https://github.com/${spec.remotePath ?? "acme/orchard"}.git`;
+    spawnSync("git", ["remote", "add", "origin", url], { cwd: work, env });
+  }
   const policy = `## Orchestration\n\n- Repo-name: orchard\n${spec.policy ?? ""}`;
   writeFileSync(join(work, "AGENTS.md"), policy);
   if (spec.locked === true) {
@@ -176,6 +187,8 @@ function movedPast(
     git("symbolic-ref", "refs/remotes/fork/HEAD", "refs/remotes/fork/main");
   }
   const side = git("commit-tree", `${tip}^{tree}`, "-p", tip, "-m", "side");
+  // Keep both copies loose-only. A freshly copied empty pack directory trips the journal's race guard.
+  rmdirSync(join(cwd, ".git/objects/pack"));
   return { $TIP: tip, $HEAD: head, $SIDE: side };
 }
 
@@ -285,6 +298,7 @@ const planned = (head: string, base: string): Row => {
 
 const PREFIXES = "preferences:\n  board:\n    state_prefixes:\n      needs-owner: [decide]\n";
 export const answered: readonly Case[] = [
+  ...foreignAnswers,
   ...ownerAnswers,
   ...grantPreviews,
   { name: "a question for the owner", plan: planOf("yes: ship it?", "pending") },
@@ -449,6 +463,7 @@ for (const spec of answered)
 const python = "--ref needs Python";
 
 const deferred: ReadonlyArray<Case & { reason: string }> = [
+  ...foreignDefers(ASSETS),
   ...otherDefers(proven),
   ...ownerDefers,
   ...trackedDefers(ASSETS, planOf("no", "pending", '<!-- orch:paused {"item A": "hold"} -->')),
@@ -559,6 +574,10 @@ for (const spec of deferred)
         assert.ok(!output.includes("owner answer:") && !output.includes("note: earlier decision"));
       else assert.ok(output.includes(spec.expected), output);
       if (spec.expected === "owner answer:") assert.equal(oracle.ledger, before);
+    }
+    if (spec.oracle === "unmarked") {
+      assert.equal(oracle.code, 0);
+      assert.ok(!oracle.stdout.includes("advisory:") && !oracle.ledger.includes("ref_shadow"));
     }
     if (spec.oracle === "grant") {
       assert.equal(oracle.code, 0);
