@@ -104,6 +104,27 @@ void test("the 22 Slice C commands are unique, ported and disjoint from Slice A"
   }
 });
 
+void test("status resolves a relative --assets path from the dispatch cwd", () => {
+  withSandbox((dir, ctx) => {
+    const working = join(dir, "work");
+    mkdirSync(working);
+    const previous = process.cwd();
+    try {
+      process.chdir(dir);
+      const result = dispatchSliceC(
+        "status",
+        [...ARGV.status, "--assets", "status.yaml"],
+        ctx({ cwd: working }),
+      );
+      assert.equal(result.status, "handled");
+      assert.equal(existsSync(join(dir, "status.yaml")), false, "wrote into the process cwd");
+      assert.ok(readFileSync(join(working, "status.yaml"), "utf8").includes("status: low"));
+    } finally {
+      process.chdir(previous);
+    }
+  });
+});
+
 void test("the default python engine routes every command to the bridge and runs no handler", () => {
   const names = [...SLICE_C_COMMANDS];
   const bridged = routeCommands(names, route({ assets: {} })).routes;
