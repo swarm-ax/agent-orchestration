@@ -482,13 +482,21 @@ class ValidationReuseWiring(unittest.TestCase):
     def test_typescript_shards_and_marker_contract(self):
         workflow = self.workflow("typescript")
         jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", workflow.split("jobs:\n")[1]))
-        shards = [f"ts-process-{index}" for index in range(1, 5)]
-        for index, name in enumerate(shards, 1):
-            self.assertIn(f"AO_PROCESS_SHARD: {index}/4", jobs[name])
-            self.assertIn("if: ${{ needs.ts-selection.outputs.run_suite != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}", jobs[name])
-        self.assertIn('run: pnpm exec node tooling/run-tests.ts --group process --shard "$AO_PROCESS_SHARD"', jobs[shards[0]])
-        for name in shards[1:]:
-            self.assertIn("steps: *process-steps", jobs[name])
+        for index in range(1, 5):
+            self.assertNotIn(f"ts-process-{index}", jobs)
+        process = jobs["ts-process"]
+        process_deps = re.search(r"needs: \[(.+)\]", process)[1].split(", ")
+        self.assertCountEqual(process_deps, ["ts-selection", "ts-unit-and-gates"])
+        self.assertIn(
+            "if: ${{ needs.ts-selection.outputs.run_suite != 'false' && needs.ts-unit-and-gates.result == 'success'"
+            " && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
+            process,
+        )
+        self.assertIn("timeout-minutes: 15\n", process)
+        self.assertIn("    strategy:\n      fail-fast: true\n      matrix:\n        shard: [1, 2, 3, 4]\n", process)
+        self.assertIn("AO_PROCESS_SHARD: ${{ matrix.shard }}/4", process)
+        self.assertIn('AO_REQUIRE_ENGINE_SANDBOX: "1"', process)
+        self.assertIn('run: pnpm exec node tooling/run-tests.ts --group process --shard "$AO_PROCESS_SHARD"', process)
         self.assertIn("run: pnpm exec node tooling/run-tests.ts --group exclusive", jobs["ts-bridge"])
         self.assertIn('export PATH="$PWD/node_modules/.bin:$PATH"\n          cd ..', jobs["ts-bridge"])
         self.assertIn("run: pnpm exec node tooling/run-tests.ts --group unit", jobs["ts-unit-and-gates"])
@@ -498,7 +506,7 @@ class ValidationReuseWiring(unittest.TestCase):
         self.assertIn("--group native", native_smoke.split("- name:", 1)[0])
         self.assertIn("if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}", jobs["typescript"])
         deps = re.search(r"needs: \[(.+)\]", jobs["typescript"])[1].split(", ")
-        self.assertCountEqual(deps, ["ts-selection", "ts-references", "ts-unit-and-gates", "ts-bridge", *shards])
+        self.assertCountEqual(deps, ["ts-selection", "ts-references", "ts-unit-and-gates", "ts-bridge", "ts-process"])
         self.assertIn("if: ${{ needs.ts-selection.outputs.run_references == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}", jobs["ts-references"])
         self.assertIn("run: pnpm exec node tooling/run-tests.ts --group references\n", jobs["ts-references"])
         for step in ("Check vendored CI recovery", "Ratchet Oxlint configuration", "Check runtime pin",
@@ -512,7 +520,8 @@ class ValidationReuseWiring(unittest.TestCase):
         workflow = self.workflow("typescript").split("\n  typescript:\n", 1)[1]
         command = workflow.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0]
         script = textwrap.dedent(command)
-        suite_jobs = ("ts-unit-and-gates", "ts-bridge", *(f"ts-process-{index}" for index in range(1, 5)))
+        suite_jobs = ("ts-unit-and-gates", "ts-bridge", "ts-process")
+        cases = []
         for selection, references, suite, refs in (
             ("true", "false", "success", "skipped"),
             ("false", "false", "skipped", "skipped"),
@@ -520,18 +529,35 @@ class ValidationReuseWiring(unittest.TestCase):
         ):
             complete = {"ts-selection": {"result": "success"}, "ts-references": {"result": refs},
                         **{name: {"result": suite} for name in suite_jobs}}
-            cases = [(selection, references, complete, True), ("", references, complete, False),
-                     (selection, "", complete, False)]
+            cases.extend([(selection, references, complete, True), ("", references, complete, False),
+                          (selection, "", complete, False)])
             for name in complete:
                 cases.append((selection, references, {key: value for key, value in complete.items() if key != name}, False))
                 for bad in {"success", "skipped", "failure", "cancelled"} - {complete[name]["result"]}:
                     cases.append((selection, references, {**complete, name: {"result": bad}}, False))
-            for decision, run_references, results, expected in cases:
-                with self.subTest(decision=decision, references=run_references, results=results):
-                    env = {**os.environ, "RUN_SUITE": decision, "RUN_REFERENCES": run_references,
-                           "RESULTS": json.dumps(results)}
-                    checked = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, timeout=5)
-                    self.assertEqual(checked.returncode == 0, expected, checked.stderr)
+        cascades = (
+            ("failure", "success", "skipped"), ("failure", "failure", "skipped"),
+            ("failure", "cancelled", "skipped"), ("cancelled", "success", "skipped"),
+            ("cancelled", "cancelled", "skipped"), ("skipped", "success", "skipped"),
+            ("success", "success", "skipped"), ("success", "success", "failure"),
+            ("success", "success", "cancelled"), ("success", "failure", "success"),
+            ("success", "cancelled", "success"),
+        )
+        for unit, bridge, process in cascades:
+            results = {"ts-selection": {"result": "success"}, "ts-references": {"result": "skipped"},
+                       "ts-unit-and-gates": {"result": unit}, "ts-bridge": {"result": bridge},
+                       "ts-process": {"result": process}}
+            cases.append(("true", "false", results, False))
+        for selection_result in ("failure", "cancelled", "skipped"):
+            results = {"ts-selection": {"result": selection_result}, "ts-references": {"result": "skipped"},
+                       **{name: {"result": "skipped"} for name in suite_jobs}}
+            cases.append(("", "", results, False))
+        for decision, run_references, results, expected in cases:
+            with self.subTest(decision=decision, references=run_references, results=results):
+                env = {**os.environ, "RUN_SUITE": decision, "RUN_REFERENCES": run_references,
+                       "RESULTS": json.dumps(results)}
+                checked = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, timeout=5)
+                self.assertEqual(checked.returncode == 0, expected, checked.stderr)
 
     @unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "requires git and bash from the workflow runner")
     def test_typescript_selection_runs_references_tests_for_skill_file_changes(self):
