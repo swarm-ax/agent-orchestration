@@ -27,7 +27,7 @@ const CAS_RETRIES = 16;
 const CAS_SCRIPT =
   'if [ "$3" = "absent" ]; then [ ! -e "$1" ] && [ ! -L "$1" ] || exit 42; ' +
   'else [ -f "$1" ] && [ ! -L "$1" ] && cmp -s -- "$4" "$1" || exit 42; fi; ' +
-  'mv -f -- "$2" "$1" || exit 43';
+  '[ -z "$2" ] || mv -f -- "$2" "$1" || exit 43';
 const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
 const UNPRINTABLE = pythonRegex(String.raw`[^\x20-\x7e]`);
 const INDEX_KEY = pythonRegex(String.raw`^(?:0|[1-9][0-9]*)\Z`);
@@ -93,13 +93,13 @@ export function casWrite(
   flock: string,
   path: string,
   raw: RawState,
-  text: string,
+  text?: string,
 ): "ok" | "retry" | "err" | "defer" {
   const dir = dirname(path);
   let temp: string | undefined;
   let expected: string | undefined;
   try {
-    temp = writeTemp(dir, Buffer.from(text, "utf8"));
+    if (text !== undefined) temp = writeTemp(dir, Buffer.from(text, "utf8"));
     if (raw.exists) expected = writeTemp(dir, raw.bytes);
     const args = [
       "-x",
@@ -110,22 +110,18 @@ export function casWrite(
       CAS_SCRIPT,
       "sh",
       path,
-      temp,
+      temp ?? "",
       raw.exists ? "match" : "absent",
       expected ?? "",
     ];
+    const mark = (out: "ok" | "err") => (text !== undefined && markWrite(path), out);
     const end = Date.now() + 30_000;
     for (;;) {
       const res = spawnSync(flock, args, { stdio: "pipe", shell: false, timeout: 5_000 });
       if (res.status === 42) return "retry";
-      if (res.status === 0) {
-        markWrite(path);
-        return "ok";
-      }
-      if (res.error !== undefined || res.status === null || res.status === 43 || res.status > 128) {
-        markWrite(path);
-        return "err";
-      }
+      if (res.status === 0) return mark("ok");
+      if (res.error !== undefined || res.status === null || res.status === 43 || res.status > 128)
+        return mark("err");
       if (res.status !== 1 || res.stderr.toString("utf8").trim() !== "" || Date.now() >= end)
         return "defer";
       Atomics.wait(SLEEPER, 0, 0, 20);
@@ -158,7 +154,6 @@ export function casCommit(
     const cur = i === 0 ? loaded : parseJson(curRaw.text);
     if (!isMap(cur)) return errMsg;
     const body = build(cur);
-    if (body === undefined) return undefined;
     const out = casWrite(flock, path, curRaw, body);
     if (out === "ok") return undefined;
     if (out === "defer") return deferNow("owner lock or write failed before replace");
