@@ -171,7 +171,15 @@ function readDiscoveryInput(
   return { source, providers: parsed.providers };
 }
 
-export function runDiscover(argv: readonly string[], opts: DiscoverOptions): DiscoverResult {
+export type PreparedDiscovery = { cachePath: string; candidate: disc.DiscoveryCache };
+
+/** One select invocation can hand its capture attempt to the Python bridge. */
+export type SelectCapture = { attempt?: { prepared: PreparedDiscovery | undefined } };
+
+export function prepareDiscovery(
+  argv: readonly string[],
+  opts: DiscoverOptions,
+): PreparedDiscovery | DiscoverResult {
   const args = parseDiscoverArgs(argv, opts.env);
   if (!args.ok) return args.res;
   const envId = extractFlag(argv, "--environment-id") ?? opts.env.T3_ENVIRONMENT_ID;
@@ -224,6 +232,17 @@ export function runDiscover(argv: readonly string[], opts: DiscoverOptions): Dis
   });
   if (!integrity.ok)
     return { exitCode: 1, stdout: formatIntegrityIssues(integrity.issues, "discover"), stderr: "" };
+  return { cachePath, candidate };
+}
+
+export function runDiscover(argv: readonly string[], opts: DiscoverOptions): DiscoverResult {
+  const prepared = prepareDiscovery(argv, opts);
+  if ("exitCode" in prepared) return prepared;
+  return saveDiscovery(prepared);
+}
+
+export function saveDiscovery(prepared: PreparedDiscovery): DiscoverResult {
+  const { cachePath, candidate } = prepared;
   try {
     disc.writeDiscoveryCache(cachePath, candidate);
   } catch (err) {
@@ -234,7 +253,7 @@ export function runDiscover(argv: readonly string[], opts: DiscoverOptions): Dis
   }
   return {
     exitCode: 0,
-    stdout: `ok: saved ${args.harness} discovery (${candidate.providers.length} providers, ${candidate.pairs.length} pairs) to ${cachePath}\n`,
+    stdout: `ok: saved ${candidate.harness} discovery (${candidate.providers.length} providers, ${candidate.pairs.length} pairs) to ${cachePath}\n`,
     stderr: "",
   };
 }

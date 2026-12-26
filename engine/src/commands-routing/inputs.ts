@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { parseAvailableFileContent } from "../host/discovery.ts";
 export { admitDiscovery } from "../host/discovery-guard.ts";
+export { stageSelectDiscovery, commitSelectDiscovery } from "./select-capture.ts";
 export type { CrossFamilyC6Context } from "../host/discovery-c6.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow, finish, handled, type RoutingEnv } from "./types.ts";
@@ -130,9 +131,13 @@ export function offeredPairs(raw: string, env?: RoutingEnv, command?: string): s
     (e.CODEX_THREAD_ID ?? "").trim() !== ""
   )
     deferNow("capabilities JSON implies harness t3 over CODEX_THREAD_ID");
-  if (parsed.pairs.some((pair) => pair.includes(",") || nonAscii.test(pair)))
+  return checkedDiscoveryPairs(parsed.pairs);
+}
+
+export function checkedDiscoveryPairs(pairs: string[]): string[] {
+  if (pairs.some((pair) => pair.includes(",") || nonAscii.test(pair)))
     deferNow("discovery pair contains control characters or comma");
-  return parsed.pairs;
+  return pairs;
 }
 
 /**

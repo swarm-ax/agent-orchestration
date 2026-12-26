@@ -496,6 +496,7 @@ function makeCtx(opts: {
   assetsFile?: string | undefined;
   read?: ReadBytes | undefined;
   now?: Date | undefined;
+  stagedCache?: { cachePath: string; candidate: disc.DiscoveryCache } | undefined;
 }) {
   const { command: cmd, argv, env, cwd } = opts;
   const sessionH = disc.detectDiscoveryHarness(env, opts.globalHarness);
@@ -514,7 +515,13 @@ function makeCtx(opts: {
     h !== undefined || (!cross && nonEmpty(env.AO_DISCOVERY_FILE) !== undefined)
       ? safePath({ harness: h ?? "harness", environmentId: envId, env, cwd })
       : undefined;
-  const ex = path !== undefined ? disc.readDiscoveryCache(path) : undefined;
+  const staged = opts.stagedCache;
+  const ex =
+    staged !== undefined && staged.cachePath === path
+      ? staged.candidate
+      : path !== undefined
+        ? disc.readDiscoveryCache(path)
+        : undefined;
   const canon = canonicalProviderResolver(assets, h);
   const excl = scanFlag(argv, "--exclude-provider").values;
   const now = opts.now ?? new Date();

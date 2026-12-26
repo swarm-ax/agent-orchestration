@@ -136,7 +136,13 @@ export function resolveEnv(ctx: SliceAContext, needsRepo: boolean): SliceAEnv | 
     if (top === undefined) return "git unavailable for the checkout root";
     repoRoot = top;
   }
-  return { cwd: ctx.cwd, assetsPath: assets, repoRoot, env: ctx.route.env };
+  return {
+    cwd: ctx.cwd,
+    assetsPath: assets,
+    repoRoot,
+    env: ctx.route.env,
+    selectCapture: ctx.route.selectCapture,
+  };
 }
 
 /** The shared result shape of the three command groups (`kind` for A1/A3, `status` for A4). */
