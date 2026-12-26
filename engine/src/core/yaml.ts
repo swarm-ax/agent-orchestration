@@ -117,28 +117,29 @@ function asciiDigit(char: string): string {
 const unicodeNumber = (text: string): number =>
   Number(Array.from(text, (char) => (anyDigit.test(char) ? asciiDigit(char) : char)).join(""));
 
+function yamlNumber<T extends object>(
+  text: string,
+  options: YamlOptions<T>,
+): number | T | undefined {
+  const unicode = options.pythonNumerals === true;
+  if ((unicode ? unicodeInteger : integer).test(text)) {
+    options.number?.(text);
+    return unicode ? unicodeNumber(text) || 0 : Number(text);
+  }
+  if (!(unicode ? unicodeDecimal : decimal).test(text)) return undefined;
+  options.number?.(text);
+  const numeric = unicode ? unicodeNumber(text) : Number(text);
+  return options.decimal?.(numeric) ?? numeric;
+}
+
 function scalar<T extends object>(raw: string, options: YamlOptions<T>): YamlValue<T> {
   const text = strip(raw);
   if (text === "" || text === "null" || text === "~") return null;
   const first = text[0] ?? "";
   if (`"'`.includes(first) && text.endsWith(first) && text.length > 1) return text.slice(1, -1);
   if (text === "true" || text === "false") return text === "true";
-  if (options.pythonNumerals === true) {
-    if (unicodeInteger.test(text)) {
-      options.number?.(text);
-      return unicodeNumber(text) || 0;
-    }
-    if (unicodeDecimal.test(text)) {
-      options.number?.(text);
-      const decimalValue = unicodeNumber(text);
-      return options.decimal?.(decimalValue) ?? decimalValue;
-    }
-  }
-  if (integer.test(text) || decimal.test(text)) {
-    options.number?.(text);
-    const numeric = Number(text);
-    return text.includes(".") ? (options.decimal?.(numeric) ?? numeric) : numeric;
-  }
+  const numeric = yamlNumber(text, options);
+  if (numeric !== undefined) return numeric;
   options.plain?.(text);
   return text;
 }
