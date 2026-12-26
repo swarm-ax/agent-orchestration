@@ -106,3 +106,114 @@ void test("cache signature ownership follows source issue order, even for numeri
   );
   assert.deepEqual(cache.activeSignatures.get("a:b:c"), ["example/widget", 20]);
 });
+
+void test("ordered sidecars stop backlog collection based on presence alone", () => {
+  const raw = utf8.encode('{"_ledger_order":2,"event":"gate"}\n');
+  for (const [suffix, contents] of [
+    [".usage.jsonl", '{"_ledger_order":1,"event":"usage"}\n'],
+    [".usage.jsonl", ""],
+    [".usage.jsonl", "  \n"],
+    [".order", ""],
+    [".order", " \n"],
+  ] as const) {
+    assert.throws(
+      () =>
+        readBacklogLedger(
+          ledger(
+            new Map([
+              ["", raw],
+              [suffix, utf8.encode(contents)],
+            ]),
+          ),
+        ),
+      UnsupportedBacklog,
+      suffix,
+    );
+  }
+  const standalone = readBacklogLedger(
+    ledger(
+      new Map([
+        ["", raw],
+        [".usage.jsonl.archive-0000000000000001", utf8.encode('{"event":"usage"}\n')],
+      ]),
+    ),
+  );
+  assert.deepEqual(
+    standalone.map(({ line, row }) => [line, row._ledger_order]),
+    [[1, 2]],
+  );
+  const files = new Map<string, Uint8Array>([["", raw]]);
+  const changing = ledger(files);
+  assert.throws(
+    () =>
+      readBacklogLedger({
+        inventory: () => changing.inventory(),
+        read(suffix) {
+          files.set(".usage.jsonl", utf8.encode(""));
+          return changing.read(suffix);
+        },
+      }),
+    UnsupportedBacklog,
+  );
+});
+
+void test("timestamp offsets are applied before microsecond arithmetic at the safe limits", () => {
+  const future = "2255-06-06T00:00:00.000001+01:00";
+  const now = 9007196400000000;
+  assert.equal(backlogMicros(future), now + 1);
+  for (const at of ["2255-06-06T00:47:34.740991+01:00", "2255-06-05T22:47:34.740991-01:00"])
+    assert.equal(backlogMicros(at), Number.MAX_SAFE_INTEGER);
+  for (const at of ["1684-07-28T01:12:25.259009+01:00", "1684-07-27T23:12:25.259009-01:00"])
+    assert.equal(backlogMicros(at), Number.MIN_SAFE_INTEGER);
+  for (const at of ["2255-06-06T00:47:34.740992+01:00", "1684-07-27T23:12:25.259008-01:00"])
+    assert.throws(() => backlogMicros(at), UnsupportedBacklog);
+  assert.equal(backlogMicros("1969-12-31 23:59:59,9999999Z"), -1);
+  assert.equal(backlogMicros("1970-01-01T00:00:00.000001-00:00"), 1);
+  const rows = readBacklogLedger(
+    ledger(new Map([["", utf8.encode(`{"event":"gate","ts":"${future}"}`)]])),
+  );
+  assert.deepEqual(datedBacklog(rows, now), []);
+  const cache = utf8.encode(
+    `{"example/widget":{"8":{"state":"open","ts":"${future}"},"9":{"state":"closed","ts":"${future}"}}}`,
+  );
+  assert.deepEqual(
+    decodeForgeCache(cache, now, 1800).states.map(({ number, fresh }) => [number, fresh]),
+    [[9, false]],
+  );
+});
+
+void test("unsafe JSON integers cannot become retained evidence or cache observations", () => {
+  for (const integer of ["9007199254740993", "-9007199254740993", "9".repeat(4301)]) {
+    const evidence = utf8.encode(`{"event":"gate","value":${integer}}\n`);
+    assert.throws(() => readBacklogLedger(ledger(new Map([["", evidence]]))), UnsupportedBacklog);
+    const cache = utf8.encode(`{"example/widget":{"8":{"state":"closed","value":${integer}}}}`);
+    assert.throws(() => decodeForgeCache(cache, source.nowMicros, 1800), UnsupportedBacklog);
+  }
+});
+
+void test("safe integer boundaries and finite Python float tokens remain readable", () => {
+  const label = "9".repeat(4301) + ' "Infinity" [-9007199254740993]';
+  const raw = `{"event":"gate","integers":[9007199254740991,-9007199254740991,-0],"floats":[9.007199254740993e15,1e20,-0.0,1e-400],"label":${JSON.stringify(label)}}`;
+  const entries = readBacklogLedger(ledger(new Map([["", utf8.encode(raw)]])));
+  assert.deepEqual(entries, [
+    {
+      line: 1,
+      source: raw,
+      row: {
+        event: "gate",
+        integers: [Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER, 0],
+        floats: [9007199254740992, 1e20, -0, 0],
+        label,
+      },
+    },
+  ]);
+  const malformed = '{"event":"gate","x":--0}';
+  assert.deepEqual(readBacklogLedger(ledger(new Map([["", utf8.encode(malformed)]]))), []);
+});
+
+void test("nonfinite JSON floats and excessive nesting defer before keeping evidence", () => {
+  for (const value of ["1e309", "[".repeat(1100) + "0" + "]".repeat(1100)]) {
+    const raw = utf8.encode(`{"event":"gate","value":${value}}`);
+    assert.throws(() => readBacklogLedger(ledger(new Map([["", raw]]))), UnsupportedBacklog);
+  }
+});

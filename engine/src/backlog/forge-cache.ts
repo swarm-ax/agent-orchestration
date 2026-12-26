@@ -94,6 +94,30 @@ function indexSignatures(
   }
 }
 
+function observe(
+  repo: string,
+  rawNumber: string,
+  entry: Row,
+  now: number,
+  ttl: number,
+): ForgeState | null {
+  const state = entry.state;
+  if ((state !== "open" && state !== "closed" && state !== "merged") || !number.test(rawNumber))
+    return null;
+  const stamp = backlogMicros(entry.ts, true);
+  const age = stamp === null ? null : ageMicros(now, stamp);
+  if (state === "open" && (age === null || age < 0)) return null;
+  const created = state === "open" ? backlogMicros(entry.created_at, true) : null;
+  return {
+    repo,
+    number: Number(rawNumber),
+    state,
+    fresh: age !== null && age >= 0 && age / 1e6 < ttl,
+    opened: created !== null && ageMicros(now, created) >= 0 ? created : null,
+    priorityFields: mapping(entry.priority_fields) ?? {},
+  };
+}
+
 export function decodeForgeCache(
   bytes: Uint8Array | undefined,
   now: number,
@@ -115,28 +139,12 @@ export function decodeForgeCache(
     if (repo === null || entries === null) continue;
     for (const rawNumber of order.get(name) ?? []) {
       const entry = mapping(entries[rawNumber]);
-      const state = entry?.state;
-      if (
-        entry === null ||
-        (state !== "open" && state !== "closed" && state !== "merged") ||
-        !number.test(rawNumber)
-      )
-        continue;
-      const stamp = backlogMicros(entry.ts, true);
-      const age = stamp === null ? null : ageMicros(now, stamp);
-      if (state === "open" && (age === null || age < 0)) continue;
-      const created = state === "open" ? backlogMicros(entry.created_at, true) : null;
+      if (entry === null) continue;
+      const observation = observe(repo, rawNumber, entry, now, ttl);
+      if (observation === null) continue;
       const key = repo + "#" + rawNumber;
       if (seen.has(key)) throw new UnsupportedBacklog("repeated normalized forge observation");
       seen.add(key);
-      const observation: ForgeState = {
-        repo,
-        number: Number(rawNumber),
-        state,
-        fresh: age !== null && age >= 0 && age / 1e6 < ttl,
-        opened: created !== null && ageMicros(now, created) >= 0 ? created : null,
-        priorityFields: mapping(entry.priority_fields) ?? {},
-      };
       cache.states.push(observation);
       indexSignatures(cache, entry, observation, now);
     }

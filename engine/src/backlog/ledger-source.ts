@@ -35,8 +35,8 @@ type Segment = { suffix: string; revision: string };
 type Entry = { line: number; row: Row; source: string };
 
 export type LedgerSource = {
-  // The adapter fingerprints each file generation and change, including the rollup index.
-  // A hosted ledger with a separate order index needs its own ordered reader.
+  // Include presence-only .order and .usage.jsonl files. Fingerprint each file generation
+  // and change, including the rollup index.
   inventory(): readonly Segment[];
   read(suffix: string): Uint8Array;
 };
@@ -44,7 +44,8 @@ export type LedgerSource = {
 function inventory(source: LedgerSource): Map<string, string> {
   const files = new Map<string, string>();
   for (const { suffix, revision } of source.inventory()) {
-    if (suffix === ".order") throw new UnsupportedBacklog("separate ledger order index");
+    if (suffix === ".order" || suffix === ".usage.jsonl")
+      throw new UnsupportedBacklog("ledger requires the ordered two-stream reader");
     if (files.has(suffix)) throw new UnsupportedBacklog("duplicate ledger inventory entries");
     files.set(suffix, revision);
   }
@@ -60,7 +61,7 @@ function ordered(source: LedgerSource, files: ReadonlyMap<string, string>): stri
   const index = sourceJson(raw);
   const through = index?.through;
   if (
-    index?.version !== 1 ||
+    (index?.version !== 1 && index?.version !== true) ||
     typeof through !== "string" ||
     !sequence.test(through) ||
     mapping(index.sources) === null
@@ -88,6 +89,8 @@ function collect(source: LedgerSource, files: ReadonlyMap<string, string>): Entr
     for (const raw of lines) {
       line++;
       if (!raw.includes("\\u") && !encodedEvents.some((event) => raw.includes(event))) continue;
+      if (raw[0] === "\0" || raw[1] === "\0")
+        throw new UnsupportedBacklog("ledger row could use Python's alternate JSON encoding");
       // Python's bytes JSON reader recognizes a leading UTF-8 BOM on the individual row.
       const row = sourceJson(raw.startsWith("\uFEFF") ? raw.slice(1) : raw);
       if (row !== null && typeof row.event === "string" && events.has(row.event))

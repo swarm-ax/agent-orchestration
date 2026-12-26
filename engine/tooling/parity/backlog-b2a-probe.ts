@@ -1,4 +1,5 @@
 import { decodeForgeCache } from "../../src/backlog/forge-cache.ts";
+import { UnsupportedBacklog } from "../../src/backlog/identity.ts";
 import {
   datedBacklog,
   readBacklogLedger,
@@ -39,3 +40,19 @@ if (
   dated[0][1].event !== "gate"
 )
   throw new Error(JSON.stringify({ ledger, dated, states: cache.states }));
+
+if (
+  backlogMicros("2255-06-06T00:00:00.000001+01:00") !== 9007196400000001 ||
+  backlogMicros("1684-07-27T23:12:25.259009-01:00") !== Number.MIN_SAFE_INTEGER
+)
+  throw new Error("offset lost microsecond precision");
+try {
+  decodeForgeCache(
+    utf8.encode('{"example/widget":{"2":{"state":"closed","value":9007199254740993}}}'),
+    now,
+    1800,
+  );
+  throw new Error("rounded cache integer admitted");
+} catch (error) {
+  if (!(error instanceof UnsupportedBacklog)) throw error;
+}
