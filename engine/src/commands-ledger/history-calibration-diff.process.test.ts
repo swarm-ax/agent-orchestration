@@ -163,6 +163,16 @@ function clockCases(): Case[] {
   return result;
 }
 
+const versioned = (i: number, day: string, version: string) =>
+  turn(i, "model-a", "ok", day).map((row) => ({ ...row, executed_model: `model-a-${version}` }));
+const timeline = [
+  ...versioned(1, "01", "20261001"),
+  ...turn(2, "model-b", "failed", "02"),
+  ...versioned(3, "03", "20261101"),
+  ...turn(4, "model-a", "failed", "04"),
+  of("revert", "04T10:00:00", { ref: "item-1" }),
+  ...turn(5, "model-a", "ok", "05"),
+];
 const cases: Case[] = [
   ...clockCases(),
   {
@@ -214,6 +224,94 @@ const cases: Case[] = [
     extra: { "assets.yaml": "preferences:\n  selection:\n    calibration_half_life_days: 1\n" },
     defer: "calibration rounding boundary needs Python",
   })),
+  {
+    name: "custom ledger and catalog",
+    flags: [...check, "--ledger", "other.jsonl", "--catalog", "catalog.yaml"],
+    extra: {
+      "other.jsonl": mixed.map((row) => JSON.stringify(row) + "\n").join(""),
+      "catalog.yaml": LOCAL,
+    },
+    match: pythonRegex("4 predictions; Brier"),
+  },
+  {
+    name: "numeric settings and exclusions",
+    rows: [...mixed, receipt(false, "05")],
+    extra: {
+      "catalog.local.yaml": LOCAL,
+      "assets.yaml":
+        "preferences:\n  selection:\n    calibration_prior_weight: 0.5\n    calibration_half_life_days: 0.75\n    calibration_scale_per_pct: 2\n    calibration_exclude: [model-a]\n  select:\n    tie_margin: 2\n",
+    },
+  },
+  {
+    name: "independent harness settings",
+    rows: mixed,
+    extra: {
+      "assets.yaml": "harnesses:\n  example:\n    preferences:\n      board: {language: en}\n",
+    },
+  },
+
+  {
+    name: "snapshot changes, reverts and ties",
+    rows: timeline,
+    match: pythonRegex("snapshot discount: pool-a:model-a 1 attempt"),
+  },
+  {
+    name: "catalog epoch at a prediction cutoff",
+    rows: mixed.concat(turn(9, "model-b", "ok", "04")),
+    extra: { "catalog.local.yaml": LOCAL + '    prior_epoch: "2026-12-03"\n' },
+    match: pythonRegex("snapshot discount: pool-a:model-b"),
+  },
+  {
+    name: "revert supplies previously unknown quality",
+    rows: timeline,
+    extra: {
+      "assets.yaml": "preferences:\n  selection:\n    calibration_unreviewed_ok_weight: 0\n",
+    },
+  },
+  {
+    name: "reanchor after 256 half lives",
+    rows: [
+      ...turn(1, "model-a", "failed").map((row) => ({
+        ...row,
+        ts: String(row.ts).replace("2026", "2022"),
+      })),
+      ...mixed,
+    ],
+    extra: { "assets.yaml": "preferences:\n  selection:\n    calibration_half_life_days: 1\n" },
+  },
+
+  ...[1, 48].map((hours): Case => ({
+    name: `alias and continuation ${hours}`,
+    rows: [
+      of("select", "01T10:00:00", {
+        repo: "old",
+        role: "implementer",
+        provider: "pool-a",
+        model: "model-a",
+        effort: "high",
+        complexity: "standard",
+        risk: "low",
+      }),
+      of("complete", "02T11:00:00", { role: "implementer", outcome: "ok" }),
+    ],
+    extra: {
+      "assets.yaml": `preferences:
+  ledger:
+    repo_aliases: {old: orchard}
+  history:
+    continuation_hours: ${hours}
+providers:
+  - id: pool-a
+    aliases: [example]
+`,
+    },
+  })),
+
+  {
+    name: "walk-forward above 2048 samples",
+    rows: Array.from({ length: 2108 }, (_, i) => turn(i)).flat(),
+    match: pythonRegex("2108 predictions; Brier"),
+  },
   {
     name: "implicit clock cannot resolve evidence inside the current millisecond",
     implicit: true,
@@ -333,8 +431,7 @@ const cases: Case[] = [
     extra: { "assets.yaml": "preferences:\n  ledger:\n    layout: split\n" },
   },
   {
-    name: "revised samples stay with Python",
-    defer: "calibration revisions or snapshots need Python",
+    name: "revised samples score as severe",
     rows: [...turn(1), of("revert", "02T10:00:00", { ref: "item-1" })],
   },
   {
@@ -480,14 +577,6 @@ await test("history calibration defers before opening files for unsupported opti
     }),
     { status: "defer", reason: "invalid choice" },
   );
-  assert.deepEqual(
-    runLedgerCommand("history", [...check, "--now", NOW], { cwd, assetsPath, env: {} }),
-    { status: "defer", reason: "calibration cache needs Python" },
-  );
-  assert.deepEqual(runLedgerCommand("history", check, { cwd, assetsPath, env: {} }), {
-    status: "defer",
-    reason: "calibration cache needs Python",
-  });
 });
 
 type WireCase = {

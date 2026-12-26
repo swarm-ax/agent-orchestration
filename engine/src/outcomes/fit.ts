@@ -199,6 +199,33 @@ export class Evidence {
     cellOf(cells, stratum).add(sample, weight);
   }
 
+  replace(old: Sample, oldWeight: number, sample: Sample, weight: number, discount: boolean): void {
+    const { model, effort, complexity, risk } = sample;
+    if (old.state === null && sample.state !== null) this.coverage.quality++;
+    if (![model, effort, complexity, risk].every(Boolean) || sample.state === null) return;
+    const stratum: Stratum = [complexity, risk];
+    const rung = JSON.stringify([model, effort]);
+    const cells = this.rungs.get(rung) ?? new Map<string, Cell>();
+    this.rungs.set(rung, cells);
+    const targets = [this.total, cellOf(this.strata, stratum), cellOf(cells, stratum)];
+    if (discount) {
+      const key = discountKey(sample.provider, model);
+      this.discounts.set(key, (this.discounts.get(key) ?? 0) + 1);
+    }
+    if (old.state === null) {
+      for (const counts of targets) counts.add(sample, weight);
+      return;
+    }
+    const before = new Counts(),
+      after = new Counts();
+    before.add(old, oldWeight);
+    after.add(sample, weight);
+    for (const counts of targets) {
+      for (const field of ["weight", "clean", "severe", "roundWeight", "rounds"] as const)
+        counts[field] = Math.max(0, counts[field] - before[field] + after[field]);
+    }
+  }
+
   private baseline(stratum: Stratum): Rates {
     const counts = this.strata.get(JSON.stringify(stratum))?.counts ?? new Counts();
     return counts.rates(this.total.rates([0, 0, 0]), BASELINE_WEIGHT / this.scale);

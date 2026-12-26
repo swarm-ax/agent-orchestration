@@ -1,19 +1,25 @@
+import { repoAliases } from "../commands/landing/identity.ts";
 import { requirePlainProviders } from "../commands/ledger/history-host.ts";
 import { logAssets, namedLedger, type LogAssets } from "../commands/ledger/log-assets.ts";
-import { ledgerLines } from "../commands/ledger/reader.ts";
 import { preference } from "../core/entry.ts";
 import { openCatalog } from "../host/catalog.ts";
-import { parseEntryLine, retention } from "../host/ledger.ts";
 import { calibrationSettings, outcomeRow, type Canonical, type Row } from "../outcomes/entry.ts";
-import { catalogModels, norm, resolver } from "../reviewer-selection/entry.ts";
+import { norm, resolver } from "../reviewer-selection/entry.ts";
+import { historyRows } from "./history-archives.ts";
 import { compareStamp } from "./history-compare-evidence.ts";
 import { deferNow, type LedgerEnv } from "./types.ts";
 
-type Source = Pick<LogAssets, "assets"> & { file: string; env: NonNullable<LedgerEnv["env"]> };
+type Source = Pick<LogAssets, "assets"> & {
+  file: string;
+  continuationHours: number;
+  env: NonNullable<LedgerEnv["env"]>;
+};
 type Inputs = {
+  ledger: string | undefined;
   settings: ReturnType<typeof calibrationSettings>;
   catalog: ReturnType<typeof openCatalog>;
   canonical: Canonical;
+  aliases: ReturnType<typeof repoAliases>;
 };
 
 function printableName(name: unknown): boolean {
@@ -36,28 +42,56 @@ function checkModels(value: unknown): void {
 export function calibrationAssets({ cwd, assetsPath, env }: LedgerEnv): Source {
   if (env === undefined) return deferNow("calibration environment needs Python");
   const file = namedLedger(assetsPath, cwd) ?? deferNow("assets path needs Python");
-  const { assets, text } = logAssets(cwd, file, env);
-  if (assets.has("harnesses") || preference(assets, "history.continuation_hours") !== undefined)
+  const { assets, text } = logAssets(cwd, file, env, true);
+  const scopes = assets.get("harnesses");
+  if (scopes instanceof Map)
+    for (const scope of scopes.values()) {
+      const prefs: unknown = scope instanceof Map ? scope.get("preferences") : undefined;
+      if (
+        !(scope instanceof Map) ||
+        scope.size > Number(scope.has("preferences")) ||
+        (prefs instanceof Map &&
+          ["history", "selection", "select", "models"].some((key) => prefs.has(key)))
+      )
+        deferNow("calibration preferences need Python");
+    }
+  const continuationHours = preference(assets, "history.continuation_hours") ?? 24;
+  if (
+    typeof continuationHours !== "number" ||
+    !Number.isSafeInteger(continuationHours) ||
+    continuationHours < 1 ||
+    (continuationHours !== 24 &&
+      (text.split("continuation_hours").length !== 2 ||
+        !text
+          .split("\n")
+          .some((line) => line.trim() === `continuation_hours: ${continuationHours}`)))
+  )
     deferNow("calibration preferences need Python");
   checkModels(preference(assets, "models"));
-  requirePlainProviders(assets, text, false);
-  return { file, assets, env };
+  requirePlainProviders(assets, text, true);
+  return { file, assets, env, continuationHours };
 }
 
-export function calibrationInputs(input: LedgerEnv, source: Source): Inputs {
+export function calibrationInputs(
+  input: LedgerEnv,
+  source: Source,
+  catalogPath: string,
+  ledgerPath: string,
+): Inputs {
   const { assets, file, env } = source;
   const settings = calibrationSettings(assets);
   if (
-    settings.prior < 1 ||
-    settings.halfLife < 1 ||
-    settings.scale > 1 ||
-    settings.exclude.length > 0 ||
-    preference(assets, "select.tie_margin") !== undefined
+    settings.prior < 0.001 ||
+    settings.halfLife < 0.001 ||
+    settings.scale > 1000 ||
+    settings.exclude.some((name) => !printableName(name))
   )
     deferNow("calibration numeric settings need Python");
-  const catalog = openCatalog({ cwd: input.cwd, assetsPath: file, env });
-  if (catalogModels(catalog).some((model) => model.has("prior_epoch")))
-    deferNow("catalog epochs need Python");
+  const ledger = namedLedger(ledgerPath, input.cwd);
+  const catalog = openCatalog(
+    { cwd: input.cwd, assetsPath: file, env },
+    namedLedger(catalogPath, input.cwd),
+  );
   const lookup = resolver(catalog);
   const canonical: Canonical = (raw) => {
     if (raw === null) return null;
@@ -65,18 +99,19 @@ export function calibrationInputs(input: LedgerEnv, source: Source): Inputs {
     if (typeof id === "string" && id !== norm(id)) deferNow("catalog model spelling needs Python");
     return typeof id === "string" ? id : norm(raw) || null;
   };
-  return { settings, catalog, canonical };
+  return { ledger, settings, catalog, canonical, aliases: repoAliases(assets) };
 }
 
-export function calibrationRows(path: string, wallClock?: number): Row[] {
+export function calibrationRows(
+  path: string,
+  env: Source["env"],
+  wallClock?: number,
+): { rows: Row[]; persist: () => void } {
   const rows: Row[] = [];
-  const retain = retention();
-  for (const line of ledgerLines(path, { stable: true })) {
-    const row = parseEntryLine(line.text, "skipMalformed");
-    if (row === undefined) continue;
-    if (outcomeRow(row) === undefined) continue;
+  const persist = historyRows(path, env, (row) => {
+    if (outcomeRow(row) === undefined) return false;
     const stamp = compareStamp(row.ts);
-    if (stamp === undefined) continue;
+    if (stamp === undefined) return false;
     if (wallClock !== undefined) {
       for (const time of [stamp, compareStamp(row.binding_ts)]) {
         if (time !== undefined && time > wallClock && time < wallClock + 1000)
@@ -84,8 +119,8 @@ export function calibrationRows(path: string, wallClock?: number): Row[] {
       }
     }
     if (Object.hasOwn(row.finding_classes ?? {}, "\0float")) deferNow("non-mapping findings");
-    retain(line.text.length);
     rows.push(row);
-  }
-  return rows;
+    return true;
+  });
+  return { rows, persist };
 }

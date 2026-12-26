@@ -46,10 +46,11 @@ export function parseEntryLine(
   line: string,
   strict: boolean | "skipMalformed",
   keeps?: (event: unknown) => boolean,
+  allowNulValues = false,
 ): Row | undefined {
   if (keeps !== undefined && skipped(line, keeps)) return undefined;
   if (pyStrip(line) === "") return undefined;
-  const value = parseJson(line);
+  const value = parseJson(line, allowNulValues);
   if (value === undefined && strict !== "skipMalformed") deferNow("ledger row needs Python");
   if (value !== null && typeof value === "object" && !Array.isArray(value)) return value as Row;
   if (strict === true) deferNow("ledger row needs Python");
