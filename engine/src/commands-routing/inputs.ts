@@ -126,6 +126,7 @@ export function offeredPairs(
   env?: RoutingEnv,
   command?: string,
   read?: (file: string) => Buffer | undefined,
+  source?: { capabilities?: boolean },
 ): string[] {
   if (nonAscii.test(raw)) deferNow("non-ASCII text");
   if (!raw.startsWith("@"))
@@ -152,6 +153,7 @@ export function offeredPairs(
     (e.CODEX_THREAD_ID ?? "").trim() !== ""
   )
     deferNow("capabilities JSON implies harness t3 over CODEX_THREAD_ID");
+  if (source !== undefined) source.capabilities = parsed.capabilities;
   return checkedDiscoveryPairs(parsed.pairs);
 }
 

@@ -30,6 +30,7 @@ function write(
   const where = { cwd: resolve(env.cwd, call.repoDir ?? ""), env: env.env };
   if ((call.repoDir ?? "") !== "") requireRoot(where);
   const named = repoNamer(host.assets, where);
+  if (env.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");
   // record_floor only applies to reviewers. An unbound implementer still passes its gate.
   if (call.trackedImplementer && runId === undefined) {
     const pass = planGate(host, call.ref, named(""));
@@ -38,7 +39,6 @@ function write(
     return { action: pick.action };
   }
   const repo = named(call.repo ?? "");
-  if (env.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");
   const identity = identityOf(call.ref, repo, host.assets, { ...env, cwd: where.cwd });
   const now = localStamp(new Date(host.now.ms));
   const stamp = { now, repo, identity, shadowed: pick.shadowed === true };

@@ -232,7 +232,7 @@ function resolveSelectOffers(
       "the following arguments are required: --available (or --override P:M@E --reason TEXT)",
     );
   const discovery = explicit
-    ? offeredPairs(text(flags, "--available"), env, "select", offerReader(inputs))
+    ? offeredPairs(text(flags, "--available"), env, "select", offerReader(inputs), inputs)
     : admitted.kind === "admitted" && admitted.pairs !== undefined
       ? checkedDiscoveryPairs(admitted.pairs)
       : [];
