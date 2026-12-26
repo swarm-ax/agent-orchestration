@@ -314,6 +314,38 @@ const reviewCases = [
     "ledger attribution event needs Python",
   ],
   [
+    "F2 model event linked by issue",
+    {
+      ...fresh,
+      "plans/example.md": pending(active),
+      "ledger.jsonl": lines({ ...friction, event: "model-open", thread: "extra" }),
+    },
+    repo,
+    now,
+    0,
+    "#8: 1 repo(s), 1 thread(s)\naction: dispatch #8 next\n",
+    "ledger attribution event needs Python",
+  ],
+  [
+    "F2 model event linked by ref",
+    {
+      ...fresh,
+      "plans/example.md": pending(active),
+      "ledger.jsonl": lines({
+        ...friction,
+        event: "effort-promotion",
+        issue: undefined,
+        ref: "#8",
+        thread: "extra",
+      }),
+    },
+    repo,
+    now,
+    0,
+    "#8: 1 repo(s), 1 thread(s)\naction: dispatch #8 next\n",
+    "ledger attribution event needs Python",
+  ],
+  [
     "F3 historical issue",
     {
       ...fresh,
@@ -404,3 +436,20 @@ for (const [name, files, target, at, status, stdout, reason] of reviewCases) {
     });
   });
 }
+
+await test("an unlinked model event leaves plan reach alone", () => {
+  matches(
+    {
+      ...fresh,
+      "plans/example.md": pending(active),
+      "ledger.jsonl": lines({
+        ...friction,
+        event: "model-open",
+        issue: undefined,
+        ref: "provider/model",
+      }),
+    },
+    [],
+    "#8: 1 repo(s), 0 thread(s)\naction: dispatch #8 next\n",
+  );
+});

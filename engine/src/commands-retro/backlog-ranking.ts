@@ -5,7 +5,7 @@ import { get, truthy, type Row } from "../commands/retro/ledger.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow } from "./types.ts";
 const ATTRIBUTION = pythonRegex(
-  String.raw`^(filing|retro-upstream|select|review-round|review-cap|gate|escalate|dispatch(-hold|-exempt)?)\Z`,
+  String.raw`^(?:filing|retro-upstream|select|review-round|review-cap|gate|escalate|dispatch(?:-hold|-exempt)?|(?<model>model-(?:open|rollback|snapshot|drift)|capability-quarantine|effort-promotion))\Z`,
 );
 const DAY = 86400;
 const VERIFY = "add issue refs to a plan and run orch.py board --reconcile";
@@ -112,13 +112,10 @@ function rankedIssue(item: Candidate, now: number): RankedIssue {
     .sort(([a], [b]) => b - a)
     .slice(0, 3);
   const quiet = item.opened !== undefined && !item.recent && now - item.opened >= 7 * DAY;
-  const line = `#${item.issue.number}: ${item.stale ? "unverified, " : ""}${quiet ? "quiet, " : ""}${reasons.map(([, reason]) => reason).join(", ") || "no ranking signals"}`;
-  return {
-    number: item.issue.number,
-    score,
-    line,
-    dispatchable: !item.stale && (!item.ready.length || item.ready.includes(true)),
-  };
+  const { number } = item.issue;
+  const line = `#${number}: ${item.stale ? "unverified, " : ""}${quiet ? "quiet, " : ""}${reasons.map(([, reason]) => reason).join(", ") || "no ranking signals"}`;
+  const dispatchable = !item.stale && (!item.ready.length || item.ready.includes(true));
+  return { number, score, line, dispatchable };
 }
 const freshClosure = (obs?: Observation): boolean => obs?.fresh === true && obs.state !== "open";
 function updateObservation(item: Candidate, obs: Observation, plan: boolean): void {
@@ -127,7 +124,12 @@ function updateObservation(item: Candidate, obs: Observation, plan: boolean): vo
   item.opened = obs.opened;
 }
 function recurrence(row: Row, event: string): boolean {
-  if (ATTRIBUTION.test(event)) deferNow("ledger attribution event needs Python");
+  const attribution = ATTRIBUTION.exec(event);
+  const model = attribution?.groups?.model !== undefined;
+  const ref = get(row, "ref");
+  const linked = model && typeof ref === "string" && pythonRegex("#|^http", "i").test(ref.trim());
+  if (attribution && (!model || truthy(get(row, "issue")) || linked))
+    deferNow("ledger attribution event needs Python");
   const outcome = get(row, "outcome");
   const failed =
     typeof outcome === "string" && ["failed", "quota", "stall", "rework"].includes(outcome);
@@ -269,15 +271,13 @@ export function rankBacklog(input: RankingInput): BacklogRanking {
     closed && `${closed} closed`,
     unknown && `${unknown} without a forge observation`,
   ];
-  const note = [
-    skipped.length ? "backlog: skipped " + descriptions.filter(Boolean).join(", ") : "",
-    unknown > 0 || [...evidence.items.values()].some((item) => item.stale) ? VERIFY : "",
-  ]
-    .filter(Boolean)
-    .join("; ");
+  const notes = skipped.length
+    ? ["backlog: skipped " + descriptions.filter(Boolean).join(", ")]
+    : [];
+  if (unknown > 0 || [...evidence.items.values()].some((item) => item.stale)) notes.push(VERIFY);
   const missing: string[] = [],
     unidentified: string[] = [];
   for (const [number, ref] of [...evidence.missing].sort(([a], [b]) => a - b))
     (ref ? missing : unidentified).push(`${ref}#${number}`);
-  return { issues, note, missing, unidentified };
+  return { issues, note: notes.join("; "), missing, unidentified };
 }
