@@ -18,7 +18,7 @@ import { tickHost } from "./tick-host.ts";
 import { requirePlainInput } from "./tick-recovery.ts";
 
 const VALUED = ["--mine", "--from", "--snapshot", "--plans-dir", "--now"];
-const SWITCHES = ["--managed"];
+const SWITCHES = ["--managed", "--full"];
 const PATHS = ["--snapshot", "--plans-dir"];
 const HARNESSES = ["t3", "codex"];
 const SNAPSHOT_SUFFIX = ".threads.json";
@@ -100,10 +100,10 @@ function refusal(parsed: Parsed, ask: Request): SelectionResult | undefined {
 }
 
 /**
- * `orch.py tick`: the argument refusals, the unreadable-input errors, and the batch tick of an
- * existing plans folder with its recovery blocks (`claim`) on the host `tickHost` reads. The single
- * snapshot tick needs a host with no assets or ledger.
- * `--mine`, `--full` and anything that reads children's health still defer.
+ * `orch.py tick`: the argument refusals on any host `tickHost` reads, the unreadable-input errors,
+ * and the batch tick of an existing plans folder with its recovery blocks (`claim`, including
+ * `--full` and Codex recovery steps). The single snapshot tick needs a host with no assets or
+ * ledger. `--mine` and anything that reads children's health still defer.
  */
 export function runTickCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
   const parsed = parseArgs(argv, VALUED, SWITCHES, PATHS);
@@ -125,15 +125,15 @@ export function runTickCommand(argv: readonly string[], env: BoardEnv): Selectio
     snapshot: pathFlag(parsed, "--snapshot"),
   };
   const refused = refusal(parsed, ask);
-  const host = batched ? tickHost(env, parsed) : undefined;
-  if (host === undefined) requireQuietHost(env);
+  const host = batched || refused !== undefined ? tickHost(env, parsed) : undefined;
   if (refused !== undefined) return refused;
-  if (host !== undefined) {
-    const pendingCache: PendingReducedWrite[] = [];
-    const result = batch(env, parsed, ask.harness, { ...host, pendingCache });
-    if (result.kind === "handled" && result.exitCode === 0)
-      persistReducedWrites(pendingCache, env.env ?? process.env);
-    return result;
+  if (host === undefined) {
+    requireQuietHost(env);
+    return single(env, parsed.positionals[0] ?? "");
   }
-  return single(env, parsed.positionals[0] ?? "");
+  const pendingCache: PendingReducedWrite[] = [];
+  const result = batch(env, parsed, ask.harness, { ...host, pendingCache });
+  if (result.kind === "handled" && result.exitCode === 0)
+    persistReducedWrites(pendingCache, env.env ?? process.env);
+  return result;
 }

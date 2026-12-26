@@ -161,7 +161,7 @@ const cases: Case[] = [
     "codex recovery",
     one([row("a-1", "t-1")]),
     [thread("t-1", "unknown")],
-    { defers: true },
+    {},
     {
       harness: "codex",
     },
