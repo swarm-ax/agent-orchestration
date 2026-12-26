@@ -1,0 +1,302 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { dispatchSliceC } from "./slice-c.ts";
+
+const orch = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
+  .pathname;
+
+function scenario(
+  flags: string[],
+  {
+    policy = "",
+    ledger,
+    index,
+    assets,
+    reason,
+    action,
+    git = "",
+  }: {
+    policy?: string;
+    ledger?: string;
+    index?: string;
+    assets?: string | undefined;
+    reason?: string;
+    action?: string;
+    git?: "on-default" | "ahead" | "no-default" | "no-remote" | "";
+  } = {},
+): void {
+  const cwd = mkdtempSync(join(tmpdir(), "prod-check-"));
+  try {
+    mkdirSync(join(cwd, ".agents"));
+    writeFileSync(join(cwd, ".agents/orchestration.md"), policy);
+    if (ledger !== undefined) writeFileSync(join(cwd, "ledger.jsonl"), ledger);
+    if (index !== undefined) writeFileSync(join(cwd, "ledger.jsonl.gates.json"), index);
+    if (assets !== undefined) writeFileSync(join(cwd, "assets.yaml"), assets);
+    const env = {
+      HOME: cwd,
+      PATH: process.env.PATH,
+      AGENT_ORCHESTRATION_ASSETS: join(cwd, "assets.yaml"),
+      PYTHONDONTWRITEBYTECODE: "1",
+      LANG: "C.UTF-8",
+      TZ: "UTC",
+    };
+    if (git !== "") {
+      const run = (...argv: string[]) => {
+        const result = spawnSync("git", argv, { cwd, env, encoding: "utf8", timeout: 5_000 });
+        assert.equal(result.status, 0, result.stderr);
+      };
+      run("init", "-q", "-b", "main");
+      run(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "Base",
+      );
+      if (git !== "no-remote") run("remote", "add", "upstream", "./unreachable");
+      run("update-ref", "refs/remotes/upstream/main", "HEAD");
+      run(
+        "symbolic-ref",
+        "refs/remotes/upstream/HEAD",
+        git === "no-default" ? "refs/heads/main" : "refs/remotes/upstream/main",
+      );
+      if (git === "ahead")
+        run(
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.invalid",
+          "commit",
+          "--allow-empty",
+          "-qm",
+          "Ahead",
+        );
+    }
+    const entries = () =>
+      Object.fromEntries(
+        readdirSync(cwd, { recursive: true, withFileTypes: true })
+          .filter((entry) => entry.isFile())
+          .map(({ parentPath, name }) => {
+            const file = join(parentPath, name);
+            return [file, readFileSync(file)];
+          }),
+      );
+    const before = entries();
+    const args = [...flags];
+    const actual = dispatchSliceC("prod-check", args, {
+      cwd,
+      route: {
+        assets: { preferences: { runtime: { engine: "ts" } } },
+        env,
+        nativeAvailable: true,
+        nodeAvailable: true,
+      },
+    });
+    assert.deepEqual(args, flags);
+    assert.deepEqual(entries(), before);
+    const oracle = spawnSync("python3", [orch, "prod-check", ...flags], {
+      cwd,
+      env,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.ifError(oracle.error);
+    assert.notEqual(oracle.status, null);
+    if (action !== undefined)
+      assert.ok((oracle.stdout + oracle.stderr).includes(action), oracle.stdout + oracle.stderr);
+    assert.deepEqual(
+      actual,
+      reason === undefined
+        ? {
+            status: "handled",
+            exitCode: oracle.status,
+            stdout: oracle.stdout,
+            stderr: oracle.stderr,
+          }
+        : { status: "defer", reason },
+    );
+  } finally {
+    rmSync(cwd, { force: true, recursive: true });
+  }
+}
+
+const prod = "- Prod: host-a; deploy/live/*\n";
+const target = ["--repo-dir", ".", "--target", "host-a"];
+const now = ["--now", "2026-12-20T12:00:00Z"];
+
+for (const checkout of ["--repo", "--repo-dir"]) {
+  for (const name of ["host-a", "HOST-A.", "deploy/live/app/backend", "deploy/test/app"]) {
+    for (const exception of [false, true]) {
+      const production = !name.startsWith("deploy/test");
+      const flags = [checkout, ".", "--target", name, ...(exception ? ["--plan-exception"] : [])];
+      void test(`generated ${checkout} ${name} exception=${exception}`, () => {
+        scenario(flags, {
+          policy: prod,
+          ...(production && !exception
+            ? {
+                reason: "prod-check pending-land writes gate telemetry",
+                action: "wait for the carrying PR",
+              }
+            : {}),
+        });
+      });
+    }
+  }
+}
+
+void test("real-shape checkout with no Prod and absent ledger", () => scenario(target));
+void test("real-shape checkout with plain ledger", () =>
+  scenario(target, { ledger: '{"event":"usage"}\n' }));
+void test("real-shape checkout with malformed ledger", () => scenario(target, { ledger: "{\n" }));
+void test("real-shape checkout with an existing malformed gate index", () =>
+  scenario(target, {
+    index: "{\n",
+    reason: "prod-check gate index requires Python",
+    action: "invalid gate index",
+  }));
+void test("real-shape explicit ledger is rejected by the checkout oracle", () =>
+  scenario([...target, "--ledger", "ledger.jsonl"], {
+    reason: "prod-check --ledger needs argparse",
+    action: "unrecognized arguments",
+  }));
+void test("real-shape missing required target", () => scenario([]));
+void test("real-shape missing checkout falls back to argparse", () =>
+  scenario(["--repo-dir", "does-not-exist", "--target", "host-a"], {
+    reason: "prod-check checkout needs argparse",
+    action: "is not a directory",
+  }));
+void test("real-shape empty incident", () => scenario([...target, "--active-incident", " "]));
+void test("real-shape malformed observation", () =>
+  scenario([...target, "--observation-until", "tomorrow"]));
+void test("real-shape observation needs an offset", () =>
+  scenario([...target, "--observation-until", "2026-12-21T12:00:00"]));
+void test("real-shape malformed policy", () =>
+  scenario(target, {
+    policy: prod + "- Prod: repeated\n",
+    reason: "prod-check prod-policy writes gate telemetry",
+    action: "repair repo policy",
+  }));
+void test("real-shape landed verification", () =>
+  scenario([...target, "--landed"], {
+    policy: prod,
+    reason: "prod-check landed verification may write gate telemetry",
+    action: "pass a Git checkout",
+  }));
+void test("real-shape landed flag is ignored for an unmatched target", () =>
+  scenario([...target, "--landed"]));
+void test("real-shape active incident can act directly", () =>
+  scenario([...target, "--active-incident", " incident 123 "], {
+    policy: prod + "- Prod-changes: direct-on-incident\n",
+  }));
+void test("real-shape plan exception with a past observation", () =>
+  scenario(
+    [...target, ...now, "--plan-exception", "--observation-until", "2026-12-20T06:59:59-05:00"],
+    { policy: prod },
+  ));
+void test("real-shape incident remains subject to an observation window", () =>
+  scenario(
+    [
+      ...target,
+      ...now,
+      "--active-incident",
+      "INC-123",
+      "--observation-until",
+      "2026-12-20T07:00:01-05:00",
+    ],
+    {
+      policy: prod,
+      reason: "prod-check observation-window writes gate telemetry",
+      action: "observe until 2026-12-20T07:00:01-05:00",
+    },
+  ));
+void test("real-shape explicit observation approval", () =>
+  scenario(
+    [
+      ...target,
+      ...now,
+      "--plan-exception",
+      "--window-approved",
+      "--observation-until",
+      "2026-12-20T07:00:01-05:00",
+    ],
+    { policy: prod },
+  ));
+void test("real-shape production approval needed after plan exception", () =>
+  scenario([...target, "--plan-exception"], {
+    policy: prod + "- Prod-changes: ask\n",
+    reason: "prod-check prod-approval writes gate telemetry",
+    action: "authorize the production change",
+  }));
+void test("real-shape production change approved", () =>
+  scenario([...target, "--plan-exception", "--change-approved"], {
+    policy: prod + "- Prod-changes: ask\n",
+  }));
+void test("real-shape preferences allow a window override", () =>
+  scenario(
+    [...target, ...now, "--plan-exception", "--observation-until", "2026-12-20T07:00:01-05:00"],
+    { policy: prod, assets: "preferences:\n  prod_window_override: allow\n" },
+  ));
+
+const landed = [...target, "--landed"];
+const unverified = "prod-check landed verification may write gate telemetry";
+for (const [source, policy, assets, flags] of [
+  ["flag", prod + "- Prod-remote: origin\n", undefined, ["--remote", "upstream"]],
+  ["policy", prod + "- Prod-remote: upstream\n", "preferences:\n  prod_remote: origin\n", []],
+  ["asset", prod, "preferences:\n  prod_remote: upstream\n", []],
+] as const) {
+  void test(`real-shape landed commit uses remote from ${source}`, () =>
+    scenario([...landed, ...flags], { policy, assets, git: "on-default" }));
+}
+for (const [git, action] of [
+  ["ahead", "run git fetch upstream"],
+  ["no-default", "run git remote set-head upstream --auto"],
+  ["no-remote", "remote 'upstream' unavailable"],
+] as const) {
+  void test(`real-shape landed proof cannot pass with ${git}`, () =>
+    scenario([...landed, "--remote", "upstream"], {
+      policy: prod,
+      git,
+      reason: unverified,
+      action,
+    }));
+}
+void test("real-shape landed shorthand revision is refused by the oracle", () =>
+  scenario([...landed, "--remote", "upstream", "--revision", "main"], {
+    policy: prod,
+    git: "on-default",
+    reason: unverified,
+    action: "run git fetch upstream",
+  }));
+
+void test("real-shape non-ASCII assets defer even with an ASCII preference", () =>
+  scenario([...target, "--plan-exception"], {
+    policy: prod,
+    assets: "# café\npreferences:\n  prod_changes: delegate\n",
+    reason: "assets need plain ASCII",
+  }));
+void test("real-shape valid bracket pattern is left to Python fnmatch", () =>
+  scenario([...target, "--plan-exception"], {
+    policy: "- Prod: host-[ab]\n",
+    reason: "prod-check complex Prod pattern",
+  }));
+void test("real-shape path separator and question mark matching", () =>
+  scenario(["--repo-dir", ".", "--target", "deploy\\live\\new\\app"], {
+    policy: "- Prod: deploy/live/old/../?ew/*\n",
+    reason: "prod-check pending-land writes gate telemetry",
+    action: "wait for the carrying PR",
+  }));
+void test("real-shape exact end of the observation window passes", () =>
+  scenario(
+    [...target, ...now, "--plan-exception", "--observation-until", "2026-12-20T07:00:00-05:00"],
+    {
+      policy: prod,
+    },
+  ));

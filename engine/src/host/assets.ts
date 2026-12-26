@@ -8,6 +8,7 @@ import { strip, type YamlValue } from "../core/yaml.ts";
 import { casefold, defaultStatePrefixes, fold } from "../plan-catalog/states.ts";
 import {
   admit,
+  ASCII,
   assetsText,
   HARNESS_ID,
   interpreted,
@@ -125,11 +126,13 @@ function canonical(
   return [...found][0] ?? own ?? provider;
 }
 
-export function openAssets(input: HostInput): AssetsView {
+export function openAssets(input: HostInput, asciiOnly = false): AssetsView {
   const path = resolve(input.cwd, input.assetsPath);
   const info = lstatSync(path);
   if (!info.isFile() || info.size > MAX_BYTES) deferNow("assets file is a link or special file");
-  const loaded = parseAssets(assetsText(readFileSync(path)), path, plainNode);
+  const text = assetsText(readFileSync(path));
+  if (asciiOnly && !ASCII.test(text)) deferNow("assets need plain ASCII");
+  const loaded = parseAssets(text, path, plainNode);
   if (!loaded.ok) return deferNow("assets are not a mapping");
   const { assets } = loaded;
   if (![...assets.keys()].every((key) => SECTIONS.has(key)))
