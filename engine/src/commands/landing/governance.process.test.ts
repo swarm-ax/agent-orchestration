@@ -351,12 +351,58 @@ for (const reason of ["cap-or-scope", "non-full --base"]) {
 }
 
 for (const linked of [false, true]) {
-  for (const mutation of ["none", "config", "branch", "packed-refs", "remote"]) {
+  for (const mutation of [
+    "none",
+    "config",
+    "branch",
+    "packed-refs",
+    "remote",
+    "upstream",
+    "upstream-stable",
+    "release",
+    "state",
+    "state-stable",
+    "state-home",
+  ]) {
     void test(`landing input change: linked=${linked}, mutation=${mutation}`, (t) => {
       const { dir, cwd, git, args, path, row, env } = repo(t);
       const root = linked ? join(dir, "linked") : cwd;
       if (linked) git("worktree", "add", "-q", "-b", "linked", root);
       args[args.indexOf("--repo-dir") + 1] = root;
+      if (mutation.startsWith("upstream") || mutation === "release") {
+        git("remote", "rename", "origin", "upstream");
+        git("update-ref", "refs/remotes/upstream/release", row.base);
+      }
+      const receipt = join(dir, "receipt.json");
+      const target = "github.com/org/demo#7";
+      const state = mutation === "state-home" ? join(dir, "state.json") : join(root, "state.json");
+      const range = {
+        repo: "github.com/org/demo",
+        target,
+        base: row.base,
+        base_ref: "main",
+        head: row.head,
+        draft: false,
+        merge_queue: false,
+      };
+      if (mutation.startsWith("state")) {
+        const original = process.cwd();
+        process.chdir(root);
+        t.after(() => process.chdir(original));
+        fs.writeFileSync(state, json(range));
+        args.splice(
+          args.indexOf("--base"),
+          4,
+          "--target",
+          target,
+          "--forge-state",
+          mutation === "state-home" ? "~/state.json" : "state.json",
+          "--write-receipt",
+          receipt,
+        );
+        args[1] = target;
+        row.ref = target;
+      }
       fs.writeFileSync(path, json(row));
       let injected = false;
       const open = fs.openSync;
@@ -367,6 +413,14 @@ for (const linked of [false, true]) {
       t.mock.method(fs, "openSync", (...params: Parameters<typeof open>) => {
         if (!injected && params[0] === path + ".reviews.lock.sqlite") {
           injected = true;
+          if (mutation === "upstream" || mutation === "release")
+            git(
+              "update-ref",
+              "refs/remotes/upstream/" + (mutation === "release" ? "release" : "main"),
+              row.head,
+            );
+          if (mutation === "state" || mutation === "state-home")
+            fs.writeFileSync(state, json({ ...range, base: row.head }));
           if (mutation === "config")
             git("remote", "set-url", "origin", "https://github.com/org/other.git");
           if (mutation === "branch")
@@ -379,7 +433,9 @@ for (const linked of [false, true]) {
       syncBuiltinESMExports();
       const result = landCheckCmd(args, { cwd: root, env });
       assert.ok(injected, JSON.stringify(result));
-      if (mutation === "none")
+      if (mutation.startsWith("state"))
+        assert.equal(fs.existsSync(receipt), mutation === "state-stable", JSON.stringify(result));
+      if (mutation === "none" || mutation.endsWith("-stable"))
         assert.ok(result.status === "handled" && result.exitCode === 0, JSON.stringify(result));
       else assert.deepEqual(result, { status: "defer", reason: "landing inputs changed" });
     });
