@@ -15,6 +15,8 @@ type YamlOptions = {
   plain?: (text: string) => void;
   /** Sees each unquoted numeric literal before conversion. */
   number?: (raw: string) => void;
+  /** A repeated key overwrites a value, or the root ended before the last line. */
+  discarded?: () => void;
 };
 type Line = [indent: number, content: string];
 
@@ -179,7 +181,9 @@ function value(raw: string, options: YamlOptions): YamlValue {
     const map: YamlMap = new Map();
     for (const part of splitFlow(text.slice(1, -1))) {
       const [key, item] = splitKey(part);
-      map.set(flowKey(key, options), value(item, options));
+      const name = flowKey(key, options);
+      if (map.has(name)) options.discarded?.();
+      map.set(name, value(item, options));
     }
     return map;
   }
@@ -329,6 +333,7 @@ function block(
   for (let line = lines[i]; line?.[0] === indent && !line[1].startsWith("- "); line = lines[i]) {
     const [rawKey, rawValue] = splitKey(line[1]);
     const key = unquoteKey(rawKey, options);
+    if (map.has(key)) options.discarded?.();
     const text = strip(rawValue);
     const next = lines[++i];
     if (text !== "") {
@@ -358,7 +363,10 @@ export function parseYaml(text: string, options: YamlOptions = {}): YamlValue {
   const [indent, first] = lines[0] ?? [0, ""];
   if (lines.length === 0) return new Map();
   if (opensFlow(first) || (!first.startsWith("- ") && splitKey(first)[0] === first)) {
+    if (lines.length > 1) options.discarded?.();
     return value(first, options);
   }
-  return block(lines, 0, indent, options)[0];
+  const [result, end] = block(lines, 0, indent, options);
+  if (end < lines.length) options.discarded?.();
+  return result;
 }

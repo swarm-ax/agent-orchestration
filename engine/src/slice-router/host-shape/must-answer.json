@@ -68,7 +68,7 @@
       "--risk",
       "low"
     ],
-    "expect": "deferred: assets text form",
+    "expect": "deferred: assets shape",
     "stage": 3
   },
   {

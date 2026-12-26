@@ -63,6 +63,45 @@ const local = [
 
 const ranked: Case[] = [
   {
+    name: "fractional floor printed in the ladder",
+    args: ["--available", offers, "--role", "orchestrator", "--coordination", "1"],
+    assets: plain + "preferences: {tier_floors: {T2: 40.5}}\n",
+  },
+  {
+    name: "fractional floor for implementer",
+    args: work("standard", "low"),
+    assets: plain + "preferences: {tier_floors: {T2: 40.5}}\n",
+  },
+  {
+    name: "UTF-8 BOM and CRLF",
+    args: work("standard", "low"),
+    assets: "\ufeff" + plain.replaceAll("\n", "\r\n"),
+  },
+  {
+    name: "Unicode comments and indicators",
+    args: work("standard", "low"),
+    assets: plain.replace("version: 1", "version: 1 # café. ! & * > | ? % version: 2.0"),
+  },
+  {
+    name: "quoted indicators and literal hash",
+    args: work("standard", "low"),
+    assets: plain + `updated: "!50% # café > | & * ?"\n`,
+  },
+  {
+    name: "single quoted model names",
+    args: work("standard", "low"),
+    assets: plain + "preferences: {models: {avoid: ['!unused', 'café', '50%']}}\n",
+  },
+  {
+    name: "string keys in effort map",
+    args: work("standard", "low"),
+    assets: assets(
+      pool("claude", "model_efforts: {on: [high], ~: [low], 10: [medium]}"),
+      pool("codex"),
+    ),
+  },
+  { name: "document markers", args: work("standard", "low"), assets: "---\n" + plain + "...\n" },
+  {
     name: "split ledger part",
     args: work("standard", "low"),
     assets: plain,
@@ -202,6 +241,55 @@ const ranked: Case[] = [
 ];
 
 const deferred: Case[] = [
+  {
+    name: "floor printed with an exponent by Python",
+    python: "action: dispatch",
+    args: work("standard", "low"),
+    assets: plain + "preferences: {tier_floors: {T2: 0.00001}}\n",
+    reason: "assets text form",
+  },
+  {
+    name: "overwritten string key in flow map",
+    python: "action: dispatch",
+    args: work("standard", "low"),
+    assets: assets(pool("claude", "model_efforts: {~: [low], '~': [high]}")),
+    reason: "assets key form",
+  },
+  {
+    name: "ignored block after flow root",
+    python: "action: dispatch",
+    args: work("standard", "low"),
+    assets: "{version: 1}\n" + plain,
+    reason: "assets key form",
+  },
+  {
+    name: "unquoted tag",
+    python: "action: dispatch",
+    args: work("standard", "low"),
+    assets: plain + "updated: !tag value\n",
+    reason: "assets text form",
+  },
+  {
+    name: "decimal floor",
+    python: "action: dispatch",
+    args: work("standard", "low"),
+    assets: plain + "preferences: {tier_floors: {T2: 1.0}}\n",
+    reason: "assets text form",
+  },
+  {
+    name: "invalid UTF-8 comment",
+    python: "restore read access",
+    args: work("standard", "low"),
+    assets: null,
+    home: { "assets.yaml": Buffer.concat([Buffer.from(plain + "# "), Buffer.from([255])]) },
+  },
+  {
+    name: "null scalar in avoid",
+    python: "expected a list of non-empty strings",
+    args: work("standard", "low"),
+    assets: plain + "preferences: {models: {avoid: [~]}}\n",
+    reason: "assets shape",
+  },
   ...["", " ", "\t", "\u00a0"].map((blank) => ({
     name: `blank avoided model ${JSON.stringify(blank)}`,
     args: work("standard", "low"),
@@ -329,8 +417,6 @@ const deferred: Case[] = [
     assets: assets(pool("claude", "efforts: [low, low]")),
   },
   { name: "anchor", args: work("standard", "low"), assets: "version: &v 1\n" },
-  { name: "carriage return", args: work("standard", "low"), assets: "version: 1\r\n" },
-  { name: "non-ASCII comment", args: work("standard", "low"), assets: plain + "# caf\u00e9\n" },
   { name: "decimal version", args: work("standard", "low"), assets: "version: 1.0\n" },
   {
     name: "floor past the integer cap",
