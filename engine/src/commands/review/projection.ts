@@ -1,6 +1,8 @@
 // The finding counts a recorded review round stands for after ITEMS and orchestrator adjudications:
 // projected in orch_review_adjudicate.py. Every review outcome reads counts through it.
 
+import { PyFloat } from "../landing/forge/py-json.ts";
+
 /** A parsed ledger row; every value keeps its JSON type. */
 export type Row = Readonly<Record<string, unknown>>;
 interface Item {
@@ -17,12 +19,12 @@ export const isMap = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Python truthiness for JSON values. */
-export const truthy = (value: unknown): boolean =>
-  Array.isArray(value)
-    ? value.length > 0
-    : isMap(value)
-      ? Object.keys(value).length > 0
-      : Boolean(value);
+export function truthy(value: unknown): boolean {
+  if (value instanceof PyFloat) return value.value !== 0;
+  if (Array.isArray(value)) return value.length > 0;
+  if (isMap(value)) return Object.keys(value).length > 0;
+  return Boolean(value);
+}
 
 function lineageRatchet(row: Row): boolean {
   const depth = row.lineage_depth;

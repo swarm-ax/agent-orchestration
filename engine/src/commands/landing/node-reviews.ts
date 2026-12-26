@@ -232,7 +232,7 @@ export function precheckEntries(l: string, a: Ns, p: LP, git?: G, env?: Env, cl?
     if (e instanceof rev.MalformedRowError) return defer("malformed ledger row");
     throw e;
   }
-  for (const [, raw] of entries) check(rev.reviewRow(raw));
+  for (const [, raw] of entries) check(rev.reviewRow(raw, { allowFloat: true }));
 }
 
 export const readLedger = (p: string): readonly rev.Entry[] =>
@@ -303,7 +303,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
       landingReview: (rows, allow) => {
         if (prepared && (rows.length > 0 || allow)) {
           const check = entryCheck(a, p, rc.git, rc.o.env);
-          for (const [, raw] of entries()) check(rev.reviewRow(raw));
+          for (const [, raw] of entries()) check(rev.reviewRow(raw, { allowFloat: true }));
         }
         return matchRange(rc, rows, allow);
       },

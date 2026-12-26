@@ -1,8 +1,8 @@
 import { pythonRegex } from "../../parity/regex.ts";
 // A decoded review row as the ported round rules read it (cases.md, the HARD REQUIREMENT for B4f):
 // every field they read has its canonical JSON type or is null, else the row defers, so they never
-// see `1.0` for `1`, a bool or string count, or NaN. A float anywhere defers too, since JS would write
-// it back as an int, and so does an integer-like key, which a JS object would move to the front.
+// see `1.0` for `1`, a bool or string count, or NaN. An integer-like key always defers because
+// a JS object would move it to the front.
 import { isDict, isList, PyFloat } from "../landing/forge/py-json.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { put } from "./projection.ts";
@@ -45,25 +45,24 @@ const INDEX = pythonRegex(String.raw`^(?:0|[1-9][0-9]*)\Z`);
 /** A key a JS object lists before the others (an array index), unlike Python's insertion order. */
 export const indexKey = (key: string): boolean => INDEX.test(key) && Number(key) < 2 ** 32 - 1;
 
-/** The JSON value as plain data; a float or an integer-like key defers. */
-function plain(value: PyJson): unknown {
-  if (value instanceof PyFloat) throw new Defer("a review row holds a float");
-  if (isList(value)) return value.map(plain);
+function plain(value: PyJson, allowFloat: boolean): unknown {
+  if (!allowFloat && value instanceof PyFloat) throw new Defer("a review row holds a float");
+  if (isList(value)) return value.map((item) => plain(item, allowFloat));
   if (!isDict(value)) return value;
   const out: Record<string, unknown> = {};
   for (const [key, item] of value) {
     if (indexKey(key)) throw new Defer("a review row holds an integer-like key");
-    put(out, key, plain(item));
+    put(out, key, plain(item, allowFloat));
   }
   return out;
 }
 
-/** The row with canonical field types, or `Defer`. */
-export function reviewRow(row: PyObject): Row {
+/** Canonical fields or `Defer`. Only read-only checks may opt in to preserving extra PyFloats. */
+export function reviewRow(row: PyObject, { allowFloat = false } = {}): Row {
   for (const [key, check] of FIELDS) {
     const value = row.get(key);
     if (value !== undefined && value !== null && !check(value))
       throw new Defer(`review row field ${key} is not canonical`);
   }
-  return plain(row) as Row;
+  return plain(row, allowFloat) as Row;
 }
