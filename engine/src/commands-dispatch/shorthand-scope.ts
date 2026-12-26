@@ -176,9 +176,9 @@ function checkShorthandScope(
 }
 
 export function matchesRepoName(raw: string, repo: unknown, assets: YamlMap): boolean {
-  const aliases = repoAliases(assets);
-  const key = repoKey(raw);
-  return (aliasRepo(key, aliases) ?? key) === repo;
+  // Python compares the name as given, so anything path-shaped is left to it.
+  const name = raw.trim();
+  return repoKey(name) === name && aliasRepo(name, repoAliases(assets)) === repo;
 }
 
 export function shorthandScope(
