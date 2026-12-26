@@ -20,6 +20,7 @@ WORKFLOWS = {
                                   "Check runtime pin", "Run fast gates", "Check production dependencies",
                                   "Run pnpm test")),
     "native-engine": ("Native engine (ubuntu-22.04)", ("Check native suite results",)),
+    "native-engine-host": ("native-linux-host", ("Answer must-answer rows natively",)),
 }
 PRODUCER = "tools/validation_key.py"
 UPLOAD = "Upload validation marker"
@@ -42,7 +43,7 @@ QUEUE_JOBS = {
 
 
 def workflow_path(workflow):
-    return f".github/workflows/{workflow}.yml"
+    return f".github/workflows/{'native-engine' if workflow == 'native-engine-host' else workflow}.yml"
 
 
 def validation_command(*args, timeout=5):
@@ -156,7 +157,7 @@ def compute(workflow, base, env):
             head_inputs = (head_inputs, policy)
     if not all(runtime):
         raise ValueError("unknown runtime")
-    return validation_key(head_inputs, base_inputs, runner, runtime, workflow_source, producer)
+    return validation_key(head_inputs, base_inputs, runner, runtime, workflow_source + workflow.encode(), producer)
 
 
 def producer_unchanged(comparison, paths, base):
@@ -302,7 +303,7 @@ def probe_validation(api, repo_id, workflow, event, head, base, key, now):
             return True
     # The engine workflows skip their full checkout only when the queue's
     # probe verified a marker. Recheck a full PR marker under the push key too.
-    return (event == "push" and workflow != "validate" and bool(artifacts)
+    return (event == "push" and workflow not in ("validate", "native-engine-host") and bool(artifacts)
             and verified_queue_reuse(api, repo_id, workflow, head, now) and any(
                 verified_run(api, repo_id, workflow, "pull_request", head, base, marker, artifact, now)
                 for artifact in artifacts

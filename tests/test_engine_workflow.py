@@ -345,15 +345,15 @@ class ValidationReuseWiring(unittest.TestCase):
         workflow = self.workflow("native-engine")
         jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", workflow.split("jobs:\n")[1]))
         host, cross, aggregate = (jobs[name] for name in ("native-linux-host", "native-linux-cross", "native"))
-        for job in (host, cross):
+        for job, selection in ((host, "run_host"), (cross, "run_cross")):
             self.assertIn("needs: native-selection", job)
-            self.assertIn("if: ${{ needs.native-selection.outputs.run_suite == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}", job)
+            self.assertIn(f"needs.native-selection.outputs.{selection} == 'true'", job)
         self.assertIn("target: [linux-x64-musl, linux-arm64-gnu, linux-arm64-musl, darwin-arm64]", cross)
         self.assertIn("NATIVE_TARGET: linux-x64-gnu", host)
         self.assertIn("name: Native engine (ubuntu-22.04)", aggregate)
         self.assertIn("needs: [native-selection, native-linux-host, native-linux-cross]", aggregate)
         self.assertIn("if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}", aggregate)
-        self.assertEqual(workflow.count("name: Upload validation marker"), 1)
+        self.assertEqual(workflow.count("name: Upload validation marker"), 2)
         self.assertIn("steps.results.outcome == 'success'", aggregate.split("- name: Upload validation marker")[1])
         steps = workflow.split("\n      - ")
         restores = [step for step in steps if "uses: actions/cache/restore@" in step]
@@ -378,9 +378,13 @@ class ValidationReuseWiring(unittest.TestCase):
         aggregate = self.workflow("native-engine").split("\n  native:\n")[1]
         command = aggregate.split("        run: |\n", 1)[1].split("\n      - ", 1)[0]
         script = textwrap.dedent(command)
-        for decision, expected in (("true", "success"), ("false", "skipped"), ("", "success")):
-            complete = {"RUN_SUITE": decision, "SELECTION": "success", "HOST": expected, "CROSS": expected}
-            outcomes = [(complete, bool(decision))]
+        for host, cross, suite in (("true", "true", "true"), ("false", "true", "true"),
+                                   ("true", "false", "false"), ("false", "false", "false")):
+            complete = {"RUN_SUITE": suite, "RUN_HOST": host, "RUN_CROSS": cross, "SELECTION": "success",
+                        "HOST": "success" if host == "true" else "skipped",
+                        "CROSS": "success" if cross == "true" else "skipped"}
+            outcomes = [(complete, True), (complete | {"RUN_HOST": ""}, False),
+                        (complete | {"RUN_CROSS": ""}, False), (complete | {"RUN_SUITE": ""}, False)]
             for name in ("SELECTION", "HOST", "CROSS"):
                 for bad in {"", "success", "skipped", "failure", "cancelled"} - {complete[name]}:
                     outcomes.append((complete | {name: bad}, False))
@@ -679,7 +683,7 @@ class NativePullRequestSelection(unittest.TestCase):
         listed = re.search(r"(?s)\bnative_build=\(\n(.*?)\n *\)\n", cls.script)
         cls.native_build = shlex.split(listed[1]) if listed else []
 
-    def select(self, event, path, base=True):
+    def select(self, event, path, base=True, prior_host="", details=False):
         with tempfile.TemporaryDirectory() as scratch:
             repo, output = Path(scratch, "repo"), Path(scratch, "output")
             env = {"PATH": os.environ["PATH"], "HOME": scratch, "GIT_CONFIG_NOSYSTEM": "1",
@@ -699,10 +703,12 @@ class NativePullRequestSelection(unittest.TestCase):
             git("add", "-A")
             git("commit", "-q", "-m", "change")
             env |= {"GITHUB_EVENT_NAME": event, "GITHUB_OUTPUT": str(output), "PRIOR": "",
-                    "CANDIDATE_BASE": candidate_base if base else ""}
+                    "CANDIDATE_BASE": candidate_base if base else "", "PRIOR_HOST": prior_host}
             checked = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", self.script], cwd=repo, env=env,
                                      capture_output=True, text=True, timeout=10)
             self.assertEqual(checked.returncode, 0, checked.stderr)
+            if details:
+                return dict(line.split("=", 1) for line in output.read_text().splitlines())
             return re.findall(r"(?m)^run_suite=(.*)$", output.read_text())
 
     def test_pull_request_runs_suite_only_for_native_build_changes(self):
@@ -721,6 +727,19 @@ class NativePullRequestSelection(unittest.TestCase):
         ):
             with self.subTest(event=event, path=path, base=base):
                 self.assertEqual(self.select(event, path, base), [expected])
+
+    def test_host_only_inputs_and_reuse_do_not_add_cross_builds_to_prs(self):
+        paths = ("engine/src/slice-router/host-shape/must-answer.json",
+                 "engine/src/slice-router/host-shape/native-gaps.json",
+                 "engine/src/native.ts", "engine/src/slice-router/router.ts")
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertEqual(self.select("pull_request", path, details=True),
+                                 {"run_suite": "false", "run_host": "true", "run_cross": "false"})
+                self.assertEqual(self.select("merge_group", path, prior_host="true", details=True),
+                                 {"run_suite": "true", "run_host": "false", "run_cross": "true"})
+        self.assertEqual(self.select("pull_request", "engine/src/config.ts", details=True),
+                         {"run_suite": "false", "run_host": "false", "run_cross": "false"})
 
     def test_every_native_build_entry_names_tracked_files_that_run_the_pull_request_suite(self):
         self.assertIn(".github/workflows/native-engine.yml", self.native_build)
