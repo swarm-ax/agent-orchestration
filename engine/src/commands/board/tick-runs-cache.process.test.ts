@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -13,13 +14,13 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { cachePathForArchive, ledgerCacheDir } from "../../host/ledger-cache.ts";
 import { runTick } from "./entry.ts";
 import { requireNoFastRuns } from "./tick-runs.ts";
 
-const repoRoot = fileURLToPath(new URL("../../../..", import.meta.url));
+const repoRoot = resolve(import.meta.dirname, "../../../..");
 const oracle = join(repoRoot, "skills/agent-orchestration/scripts/orch.py");
 const NOW = ["--now", "2026-03-04T05:06:07Z"];
 const PLAN = [
@@ -273,11 +274,52 @@ void test("requireNoFastRuns defers on rotation in afterRead and does not record
   }
 });
 
-void test("tick --from codex defers before loading invalid assets", () => {
+void test("tick --from codex defers on an unmodelled assets section without effects", () => {
   const box = makeSandbox({ "assets.yaml": ": : : invalid yaml [\n" });
   try {
-    const result = runTick(["--from", "codex", resolve(box.cwd, "s.json"), ...NOW], box.env);
-    assert.deepEqual(result, { status: "defer", reason: "input adapter needs Python" });
+    const args = ["--from", "codex", resolve(box.cwd, "s.json"), ...NOW];
+    const py = runPython(box, args);
+    assert.equal(py.status, 1);
+    assert.equal(
+      py.stdout,
+      "error: 1 problem(s); action: provide readable Codex rollouts with session metadata, or use App Server status in tick --snapshot\n",
+    );
+    assert.equal(py.stderr, "");
+    const tree = () =>
+      readdirSync(box.root, { recursive: true, withFileTypes: true })
+        .map((entry) => {
+          const path = join(entry.parentPath, entry.name);
+          return [
+            path.slice(box.root.length),
+            entry.isFile() ? readFileSync(path, "hex") : "directory",
+          ];
+        })
+        .sort(([a], [b]) => String(a).localeCompare(String(b)));
+    const before = tree();
+    const result = guardDefer(args, () => runTick(args, box.env));
+    assert.deepEqual(result, {
+      status: "defer",
+      reason: "assets hold a section that is not modelled",
+    });
+    assert.deepEqual(tree(), before);
+    const script =
+      "const {runTick} = await import(process.argv[1]); process.stdout.write(JSON.stringify(runTick(JSON.parse(process.argv[2]), JSON.parse(process.argv[3]))));";
+    const child = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        script,
+        new URL("./entry.ts", import.meta.url).href,
+        JSON.stringify(args),
+        JSON.stringify(box.env),
+      ],
+      { cwd: box.cwd, env: box.env.env, encoding: "utf8" },
+    );
+    assert.equal(child.status, 0);
+    assert.equal(child.stdout, JSON.stringify(result));
+    assert.equal(child.stderr, "");
+    assert.deepEqual(tree(), before);
     const dir = ledgerCacheDir(box.env.env);
     assert.equal(dir !== undefined && existsSync(dir) ? readdirSync(dir).length : 0, 0);
   } finally {

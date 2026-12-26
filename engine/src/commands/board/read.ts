@@ -42,7 +42,7 @@ function exactNumbers(text: string): void {
  * no-follow so a FIFO cannot hang the open and a swapped link is refused, and only a regular file
  * below the size cap is read. The descriptor is always closed.
  */
-function readText(path: string, missing?: string): string {
+export function readText(path: string, missing?: string): string {
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);

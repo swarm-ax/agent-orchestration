@@ -2,11 +2,18 @@ import { resolve } from "node:path";
 
 import { persistReducedWrites, type PendingReducedWrite } from "../../host/ledger-cache.ts";
 import { action, deferNow, handled, type SelectionResult } from "../selection/types.ts";
-import { isThreadId, parseArgs, pathArg, pathFlag, type Parsed } from "./args.ts";
+import { isThreadId, lexical, parseArgs, pathArg, pathFlag, type Parsed } from "./args.ts";
 import { claim } from "./claim.ts";
-import { listingInput, snapshotInput } from "./input.ts";
-import { absent, plansDir, plansEntries, requireQuietHost, type BoardEnv } from "./sandbox.ts";
-import { failed, RESTORE, type TickHost } from "./state.ts";
+import { codexInput, listingInput, snapshotInput } from "./input.ts";
+import {
+  absent,
+  planFile,
+  plansDir,
+  plansEntries,
+  requireQuietHost,
+  type BoardEnv,
+} from "./sandbox.ts";
+import { clock, failed, RESTORE, type TickHost } from "./state.ts";
 import { tickHost } from "./tick-host.ts";
 import { requirePlainInput } from "./tick-recovery.ts";
 
@@ -30,12 +37,25 @@ function batch(
 ): SelectionResult {
   const pdir = plansDir(env, pathFlag(parsed, "--plans-dir"));
   const snapshot = pathFlag(parsed, "--snapshot");
-  if (harness === "codex" || (harness === undefined && snapshot === undefined))
+  if (harness === undefined && snapshot === undefined)
     return deferNow("input adapter needs Python");
+  if (harness === "codex") {
+    clock(parsed, env.env ?? process.env);
+    const names = plansEntries(pdir);
+    if (names === undefined) return failed("provide readable conversation snapshot JSON");
+    if (names.some(planFile)) deferNow("Codex active plan selection needs Python");
+  }
+  if (harness === "codex" && parsed.positionals.some((path) => lexical.test(path)))
+    deferNow("Codex input path form needs Python");
   const files = (harness === undefined ? [snapshot ?? ""] : parsed.positionals).map((file) =>
     resolve(env.cwd, pathArg(file)),
   );
-  const input = harness === undefined ? snapshotInput(files[0] ?? "") : listingInput(files);
+  const input =
+    harness === undefined
+      ? snapshotInput(files[0] ?? "")
+      : harness === "codex"
+        ? codexInput(files)
+        : listingInput(files);
   if ("fault" in input) return failed(input.fault);
   const names = plansEntries(pdir);
   if (names === undefined) return failed(RESTORE);
@@ -88,7 +108,12 @@ function refusal(parsed: Parsed, ask: Request): SelectionResult | undefined {
 export function runTickCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
   const parsed = parseArgs(argv, VALUED, SWITCHES, PATHS);
   const from = parsed.flags.get("--from");
-  if (from === "codex" && !parsed.flags.has("--snapshot") && parsed.positionals.length > 0)
+  if (
+    from === "codex" &&
+    parsed.flags.has("--mine") &&
+    !parsed.flags.has("--snapshot") &&
+    parsed.positionals.length > 0
+  )
     return deferNow("input adapter needs Python");
   const batched = parsed.flags.has("--from") || parsed.flags.has("--snapshot");
   const mine = parsed.flags.get("--mine");

@@ -51,3 +51,5 @@ export function listingInput(files: readonly string[]): Input {
     plain,
   };
 }
+
+export { codexInput } from "./codex-input.ts";

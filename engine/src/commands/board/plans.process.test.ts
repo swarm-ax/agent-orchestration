@@ -349,7 +349,7 @@ const cases: Case[] = [
     homeLinks: { plans: "gone" },
     defers: true,
   }),
-  tick("a codex listing", ["--from", "codex", "s.json", ...NOW], defers()),
+  tick("a codex listing", ["--from", "codex", "s.json", ...NOW], claim()),
   tick("rows the port cannot read", ["--snapshot", "s.json", ...NOW], {
     ...defers({
       files: {

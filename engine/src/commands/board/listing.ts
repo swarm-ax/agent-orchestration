@@ -161,7 +161,13 @@ export function conversation(rows: readonly unknown[]): { threads: Json[]; notes
       invalid++;
       continue;
     }
-    if (own(row, "harness") === "codex") deferNow("Codex session IDs need Python");
+    if (
+      own(row, "harness") === "codex" &&
+      !pythonRegex(
+        String.raw`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z`,
+      ).test(id)
+    )
+      deferNow("Codex session IDs need Python");
     if (seen.has(id)) {
       duplicates.add(id);
       threads.delete(id);
