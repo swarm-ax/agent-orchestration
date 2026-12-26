@@ -151,8 +151,9 @@ function outsideScope(row: ad.PyObject) {
   return skill || event === "gate" || event === "usage" || event === "quota-sample";
 }
 
+const parentPointers = "parent_row_id amendment_of amends parent_digest".split(" ");
 const linked = (
-  "parent_row_id amendment_of amends parent_digest parent_conflict disputed_authorship " +
+  "parent_conflict disputed_authorship " +
   "author_conflict obligation obligations disappearing_obligation"
 ).split(" ");
 function planIndex(aliases: ad.Aliases) {
@@ -197,6 +198,7 @@ function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, al
   const projects = new Set<string | null>();
   const visit = (row: ad.PyObject) => {
     if (outsideScope(row)) return;
+    if (parentPointers.some((key) => row.has(key))) h.defer("unported review history");
     const label = row.get("ref");
     if (typeof label !== "string") {
       if (row.has("ref_identity")) h.defer("unported review history");
