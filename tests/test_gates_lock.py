@@ -37,7 +37,7 @@ class GatesLockPaths(unittest.TestCase):
         self.addCleanup(__import__("shutil").rmtree, self.root)
 
     def lock(self, ledger):
-        return MODULE._gate_lock_path(orch, os.path.realpath(ledger) + ".gates.json")
+        return orch._landing_base.sqlite_lock_path(os.path.realpath(ledger) + ".gates.json", "gates")
 
     def hashed(self, ledger):
         return f"gates.{sha256(os.fsencode(os.path.realpath(ledger) + '.gates.json')).hexdigest()}.lock.sqlite"

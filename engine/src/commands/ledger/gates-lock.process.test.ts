@@ -28,7 +28,7 @@ const PATHS = `import sys
 sys.path.insert(0, sys.argv[1])
 import orch
 for index in sys.argv[2:]:
-    print(orch._gate_state_module._gate_lock_path(orch, index))`;
+    print(orch._landing_base.sqlite_lock_path(index, "gates"))`;
 const HOLD = `import sys
 sys.path.insert(0, sys.argv[1])
 import orch_ledger
