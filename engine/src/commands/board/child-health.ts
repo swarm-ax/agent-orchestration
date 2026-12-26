@@ -65,6 +65,10 @@ function projectChildHealth(policy: Policy | undefined): unknown {
     deferNow("Supervision policy needs Python");
   }
   if (!isPlainRecord(parsed)) deferNow("Supervision policy needs Python");
+  // Python drops the whole field, `child_health` included, when another known option is invalid.
+  const progress = parsed.report_progress;
+  if (progress !== undefined && progress !== "on-state-change" && progress !== "always")
+    deferNow("Supervision policy needs Python");
   return parsed.child_health;
 }
 

@@ -215,6 +215,31 @@ const cases: Case[] = [
     childByHeader,
     { defers: true },
   ),
+  batch(
+    "tick --mine defers when an invalid report_progress drops child_health off",
+    ["--mine", "owner-1"],
+    childByHeader,
+    [thread("t-1", "completed")],
+    {
+      files: {
+        [POLICY]:
+          '# Policy\n\n- Supervision: {"child_health": "off", "report_progress": "bogus"}\n',
+      },
+      defers: true,
+    },
+  ),
+  boardCase(
+    "board --mine defers when an invalid report_progress drops child_health off",
+    ["--mine", "owner-1"],
+    childByHeader,
+    {
+      files: {
+        [POLICY]:
+          '# Policy\n\n- Supervision: {"child_health": "off", "report_progress": "bogus"}\n',
+      },
+      defers: true,
+    },
+  ),
 ];
 
 void runCases(cases);
