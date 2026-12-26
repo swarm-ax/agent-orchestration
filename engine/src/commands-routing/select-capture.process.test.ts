@@ -160,3 +160,34 @@ ${adapter}`,
     assert.deepEqual(readDiscoveryCache(box.cache)?.pairs, ["codex:gpt-6-2-sol"]);
   });
 }
+
+for (const location of ["default path", "environment override"]) {
+  void test(`native select captures once with no assets file at the ${location}`, (t) => {
+    const box = sandbox(
+      t,
+      `printf 'attempt\\n' >> attempts
+${adapter}`,
+    );
+    rmSync(box.assetsFile);
+    const options = {
+      ...box.options,
+      env: {
+        ...box.options.env,
+        AGENT_ORCHESTRATION_ASSETS: location === "default path" ? "" : box.assetsFile,
+      },
+    };
+    const selectArgs = ["select", "--role", "reviewer"];
+    const actual = runNative(selectArgs, options);
+    assert.equal(readFileSync(join(options.cwd, "attempts"), "utf8"), "attempt\n");
+    assert.deepEqual(readDiscoveryCache(box.cache)?.pairs, ["codex:gpt-6-2-sol"]);
+    const expected = spawnSync(
+      "python3",
+      ["-I", oracle.pathname, ...selectArgs, "--available", `@${box.cache}`],
+      options,
+    );
+    assert.deepEqual(
+      [actual.status, actual.stdout, actual.stderr],
+      [expected.status, expected.stdout, expected.stderr],
+    );
+  });
+}

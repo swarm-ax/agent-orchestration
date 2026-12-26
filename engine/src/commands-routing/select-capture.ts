@@ -1,4 +1,5 @@
 import { prepareDiscovery, type PreparedDiscovery } from "../commands/ops/discover.ts";
+import { assetsPath as defaultAssetsPath } from "../core/assets.ts";
 import { MAX_DISCOVERY_BYTES } from "../host/discovery-capture.ts";
 import { tryLoadAssetsMap } from "../host/discovery-guard.ts";
 import { detectDiscoveryHarness, writeDiscoveryCache } from "../host/discovery.ts";
@@ -12,14 +13,14 @@ export function stageSelectDiscovery({
 }: RoutingEnv): PreparedDiscovery | undefined {
   const harness = detectDiscoveryHarness(env);
   if (harness === undefined) return undefined;
-  const assets = tryLoadAssetsMap(env, cwd, assetsPath);
+  const explicit = assetsPath === defaultAssetsPath(env, env.HOME ?? "") ? undefined : assetsPath;
+  const assets = tryLoadAssetsMap(env, cwd, explicit);
   if (assets === undefined) return undefined;
   if (selectCapture !== undefined) selectCapture.attempt = { prepared: undefined };
-  const prepared = prepareDiscovery(["--capture", "--harness", harness, "--assets", assetsPath], {
-    env,
-    cwd,
-    loadedAssets: assets,
-  });
+  const prepared = prepareDiscovery(
+    ["--capture", "--harness", harness, ...(explicit === undefined ? [] : ["--assets", explicit])],
+    { env, cwd, loadedAssets: assets },
+  );
   const captured = "exitCode" in prepared ? undefined : prepared;
   if (selectCapture !== undefined) selectCapture.attempt = { prepared: captured };
   if (captured === undefined) return undefined;
