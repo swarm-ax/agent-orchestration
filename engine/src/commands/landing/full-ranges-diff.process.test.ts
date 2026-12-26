@@ -108,9 +108,22 @@ function buildWorld(t: TestContext, kind: number, policy: PolicyOpts): World {
     }),
   );
   const args = [
-    "--target", REF, "--ref", REF, "--repo-dir", fx.repo, "--risk", "low",
-    "--forge-state", state, "--ledger", ledger, "--assets", fx.assets,
-    "--write-receipt", receipt,
+    "--target",
+    REF,
+    "--ref",
+    REF,
+    "--repo-dir",
+    fx.repo,
+    "--risk",
+    "low",
+    "--forge-state",
+    state,
+    "--ledger",
+    ledger,
+    "--assets",
+    fx.assets,
+    "--write-receipt",
+    receipt,
   ];
   return { dir: fx.dir, repo: fx.repo, ledger, receipt, state, args, env: fx.env, target, ranges };
 }
@@ -181,7 +194,11 @@ function checkCase(world: World, rows: Row[], label: string): { deferred: boolea
   writeFileSync(world.ledger, before);
   const py = runPy(world.args, world.repo, world.env);
   if (py.exitCode === 3) {
-    assert.notEqual(actual.exitCode, 0, `${label}: FALSE-PASS!\nPY:\n${py.stdout}\nTS:\n${actual.stdout}`);
+    assert.notEqual(
+      actual.exitCode,
+      0,
+      `${label}: FALSE-PASS!\nPY:\n${py.stdout}\nTS:\n${actual.stdout}`,
+    );
   }
   assert.deepEqual(actual, { status: "handled", ...py }, `${label}: DIVERGED`);
   if (py.exitCode === 0) assert.deepEqual(saved, read(), `${label}: receipt mismatch`);
@@ -193,10 +210,34 @@ void test("seeded differential sweep matches Python and never false-passes or lo
   const total = Number(process.env.AO_L2B_DIFF_COUNT ?? "20");
   const next = rng(seed);
   const policyGrid: PolicyOpts[] = [
-    { max_rounds: 2, block_followups_before_cap: true, round_counting: "patch", chain_automatic_merges: false, text_only_paths: ["README.md"] },
-    { max_rounds: 3, block_followups_before_cap: true, round_counting: "patch", chain_automatic_merges: true, text_only_paths: ["README.md"] },
-    { max_rounds: 3, block_followups_before_cap: false, round_counting: "review", chain_automatic_merges: false, text_only_paths: [] },
-    { max_rounds: 4, block_followups_before_cap: true, round_counting: "review", chain_automatic_merges: true, text_only_paths: ["README.md"] },
+    {
+      max_rounds: 2,
+      block_followups_before_cap: true,
+      round_counting: "patch",
+      chain_automatic_merges: false,
+      text_only_paths: ["README.md"],
+    },
+    {
+      max_rounds: 3,
+      block_followups_before_cap: true,
+      round_counting: "patch",
+      chain_automatic_merges: true,
+      text_only_paths: ["README.md"],
+    },
+    {
+      max_rounds: 3,
+      block_followups_before_cap: false,
+      round_counting: "review",
+      chain_automatic_merges: false,
+      text_only_paths: [],
+    },
+    {
+      max_rounds: 4,
+      block_followups_before_cap: true,
+      round_counting: "review",
+      chain_automatic_merges: true,
+      text_only_paths: ["README.md"],
+    },
   ];
   const worlds = policyGrid.map((pol, i) => buildWorld(t, i, pol));
   let handled = 0;

@@ -26,12 +26,7 @@ for (const mode of ["role", "authorRuns"] as const) {
       mode === "authorRuns"
         ? [{ event: "select", ref, repo: "demo", role: "implementer", run_id: "fu" }]
         : [];
-    const { actual, py } = run([
-      ...authorRow,
-      { ...first, ...findings },
-      wide,
-      cleanFu,
-    ]);
+    const { actual, py } = run([...authorRow, { ...first, ...findings }, wide, cleanFu]);
     assert.equal(py.exitCode, 3, py.stdout + py.stderr);
     assert.deepEqual(actual, { status: "defer", reason: "clean contained finding" });
   });
@@ -107,9 +102,7 @@ for (const variant of ["same-patch", "hygiene-delta"] as const) {
     const h2 = git("rev-parse", "HEAD");
     commit("README.md");
     const extra =
-      variant === "same-patch"
-        ? { patch_id: "same-p1" }
-        : { hygiene_delta: true, charge_v1: 0 };
+      variant === "same-patch" ? { patch_id: "same-p1" } : { hygiene_delta: true, charge_v1: 0 };
     const r1 = { ...first, run_id: "r1", ...(variant === "same-patch" ? extra : {}) };
     const r2 = {
       ...first,
@@ -154,10 +147,7 @@ for (const withFix of [false, true]) {
 // Front matter parity: CRLF, CR, Unicode keys, and deleted text-only file.
 for (const eol of ["\r\n", "\r"] as const) {
   void test(`front matter ${eol === "\r\n" ? "CRLF" : "CR"} + Unicode key matches Python`, (t) => {
-    const { repo, git, base, parity } = setup(
-      t,
-      opts({ text_only_paths: ["README.md"] }),
-    );
+    const { repo, git, base, parity } = setup(t, opts({ text_only_paths: ["README.md"] }));
     const write = (val: string) => {
       writeFileSync(repo + "/README.md", `---${eol}título: ${val}${eol}---${eol}body${eol}`);
       git("commit", "-qam", "fm");
@@ -170,10 +160,7 @@ for (const eol of ["\r\n", "\r"] as const) {
 }
 
 void test("deleted file in text_only_paths is outside allowance and matches Python", (t) => {
-  const { repo, git, base, first, parity } = setup(
-    t,
-    opts({ text_only_paths: ["README.md"] }),
-  );
+  const { repo, git, base, first, parity } = setup(t, opts({ text_only_paths: ["README.md"] }));
   git("rm", "-q", "README.md");
   git("commit", "-qm", "delete readme");
   assert.ok(repo.length > 0);

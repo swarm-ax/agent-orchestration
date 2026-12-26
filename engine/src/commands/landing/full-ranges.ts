@@ -17,6 +17,12 @@ const range = (r: Row): Range => ({ base: String(r.base), head: String(r.head) }
 const label = (r: Range) => r.base + ".." + r.head;
 const ancestor = (git: Git, a: string, b: string) =>
   git(["merge-base", "--is-ancestor", a, b]).code === 0;
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const NON_CLEAN = new Set<unknown>(["findings", "regression", "design-gap"]);
+const SPLIT_LINES = pythonRegex(
+  String.raw`[^\n\v\f\x1c-\x1e\x85\u2028\u2029]*[\n\v\f\x1c-\x1e\x85\u2028\u2029]|[^\n\v\f\x1c-\x1e\x85\u2028\u2029]+`,
+  "g",
+);
 
 function preserves(git: Git, old: Range, next: Range) {
   const a = rev.uniqueMergeBase(git, old.base, old.head);
@@ -45,14 +51,19 @@ function automatic(git: Git, old: Range, next: Range) {
   const diff = git(["show", ...flags.split(" "), "--format=", next.head, "--"]);
   return diff.code === 0 && !diff.text.trim();
 }
-function front(git: Git, oid: string) {
+function front(git: Git, oid: string): string[] {
   const out = git(["cat-file", "blob", oid]);
-  if (out.code !== 0 || out.text.includes("\uFFFD")) return defer("unreadable front matter");
+  if (out.code !== 0) return defer("unreadable front matter");
+  try {
+    utf8.decode(out.stdoutBytes);
+  } catch {
+    return defer("unreadable front matter");
+  }
   const text = out.text.startsWith("\uFEFF") ? out.text.slice(1) : out.text;
-  if (text !== "---" && !text.startsWith("---\n")) return "";
-  const lines = text.split("\n");
-  const end = lines.indexOf("---", 1);
-  return end < 0 ? text : lines.slice(0, end + 1).join("\n") + (end + 1 < lines.length ? "\n" : "");
+  const lines = text.match(SPLIT_LINES) ?? [];
+  if (lines[0] !== "---\n" && lines[0] !== "---") return [];
+  const end = lines.findIndex((line, i) => i > 0 && (line === "---\n" || line === "---"));
+  return end < 0 ? lines : lines.slice(0, end + 1);
 }
 function outside(git: Git, paths: readonly string[], from: string, to: string) {
   if (!paths.length) return [];
@@ -76,11 +87,9 @@ function outside(git: Git, paths: readonly string[], from: string, to: string) {
     else if (a !== "000000" && !binary.includes(path)) {
       const left = front(git, String(before)),
         right = front(git, String(after));
-      if (left === right) continue;
-      const lines = (s: string) =>
-        new Set(s.match(pythonRegex(String.raw`[^\n]*\n|[^\n]+`, "g")) ?? []);
-      const beforeLines = lines(left),
-        afterLines = lines(right);
+      if (left.length === right.length && left.every((line, idx) => line === right[idx])) continue;
+      const beforeLines = new Set(left),
+        afterLines = new Set(right);
       const keys = new Set<string>();
       for (const line of [...beforeLines, ...afterLines]) {
         const k = pythonRegex(String.raw`^([\w.-]+):`).exec(line)?.[1];
@@ -98,6 +107,7 @@ function matcher(git: Git, paths: string[], automaticAllowed: boolean) {
     const text =
       paths.length > 0 &&
       old.base === next.base &&
+      old.head !== next.head &&
       ancestor(git, old.head, next.head) &&
       !outside(git, paths, old.head, next.head).length;
     if (text) return "text-only delta";
@@ -114,9 +124,9 @@ function fix(rc: RC, current: Span, rows: Rows, delta: string | null = null): st
   const a = { ...rc.a, cmd: "review-round" };
   return rev.reviewFixCommand(a, { ...sp, rebase: null, resolves });
 }
-function requireLinear(git: Git, prior: string, head: string) {
+function requireLinear(git: Git, prior: string, head: string, reason = "merge chain") {
   const merges = git(["rev-list", "--merges", "-1", prior + ".." + head]);
-  if (merges.code !== 0 || merges.text.trim()) defer("merge chain");
+  if (merges.code !== 0 || merges.text.trim()) defer(reason);
 }
 function stale(rc: RC, rows: Rows, target: Range, paths: string[], open: Row[]) {
   const { base, head } = target;
@@ -130,7 +140,20 @@ function stale(rc: RC, rows: Rows, target: Range, paths: string[], open: Row[]) 
   if (prior === undefined) return defer("prior reviewed base");
   const pending = open.filter((r) => r.base === base && r.head === prior);
   if (pending.length !== open.length) defer("intermediate findings");
-  if (pending.length) requireLinear(rc.git, prior, head);
+  if (pending.length) {
+    requireLinear(rc.git, prior, head);
+    const diff = rc.git([
+      "diff",
+      "--quiet",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--ignore-submodules=none",
+      prior,
+      head,
+      "--",
+    ]);
+    if (diff.code !== 1) defer("empty stale delta");
+  }
   const cmd = fix(rc, target, pending, prior);
   const bad = outside(rc.git, paths, prior, head);
   const outsidePaths = bad.map(pyRepr).join(", ");
@@ -193,17 +216,21 @@ export function fullRanges(rc: RC, rows: Rows, base: string, head: string): Matc
     });
   const first = reviews[0];
   if (!first) return stale(rc, rows, target, paths, open);
-  const pending = open.filter(
-    (x) => x.result !== "clean" && !reviews.some(([n]) => n === x._position),
-  );
+  const hasFindings = rows.some((r) => NON_CLEAN.has(r.result));
+  const outsideReviews = open.filter((x) => !reviews.some(([n]) => n === x._position));
+  if (hasFindings && outsideReviews.some((x) => x.result === "clean"))
+    defer("clean contained finding");
+  const pending = hasFindings ? outsideReviews : [];
   const exactClean = (r: Row) => r.base === base && r.head === head && r.result === "clean";
-  const receipt = rc.entries?.some(
-    ([, r]) =>
-      r.get("event") === "implementation" && r.get("base") === base && r.get("head") === head,
-  );
+  const receipt =
+    rc.entries === undefined ||
+    rc.entries.some(
+      ([, r]) =>
+        r.get("event") === "implementation" && r.get("base") === base && r.get("head") === head,
+    );
   const unqualified = (r: Row) =>
     exactClean(r) &&
-    (rc.pol.lp.required || rc.a.risk === "high" || receipt === true || r.role !== "reviewer");
+    (rc.pol.lp.required || rc.a.risk === "high" || receipt || r.role !== "reviewer");
   if (pending.some((x) => rows.slice(Number(x._position)).some(unqualified)))
     defer("review qualification");
   const last = reviews.findLast(
@@ -233,23 +260,36 @@ export function rebased(rc: RC, [base, head]: readonly [string, string], rows: R
 
 function classify(rc: RC & { catalog: Catalog }, rows: Rows) {
   const p = rc.pol.lp,
-    cap = rev.truthy(rc.a.cap_source);
+    cap = rev.truthy(rc.a.cap_source),
+    options = p.options as unknown as rev.ReviewOptions;
   const authors = authorRuns(p, () => rc.entries ?? []);
   const runs = authors(p.ref, true, cap);
   if (p.legacyItem) for (const id of authors(p.legacyItem.ref, true, cap)) runs.add(id);
   for (const id of rev.disqualifiedRuns(rows, () => rc.catalog)) runs.add(id);
-  const excluded = (r: Row) => runs.has(rev.runKey(r.run_id) ?? "");
-  return rows.map((r) => ({ ...r, _implementer_run: excluded(r) }));
+  const counts = rev.numberedRounds(rows, options);
+  const excluded = (r: Row) => typeof r.run_id === "string" && runs.has(rev.runKey(r.run_id) ?? "");
+  return rows.map((r, i) => ({
+    ...r,
+    _cap_round: counts[i] ?? 0,
+    _implementer_run: excluded(r),
+  }));
 }
-function checkRecovery(rc: RC, reviews: Match["reviews"], target: Range) {
+function checkRecovery(rc: RC, reviews: Match["reviews"], inheritedRows: Rows, target: Range) {
   const options = rc.pol.lp.options as unknown as rev.ReviewOptions;
-  for (const row of reviewDecisions(reviews, options).blocked) {
+  const { blocked } = reviewDecisions(reviews, options);
+  for (const row of blocked) {
     if (row.base === target.base) continue;
     const old = range(row);
     if (preserves(rc.git, old, target) || preserves(rc.git, target, old)) continue;
     if (rc.pol.lp.options["chain_automatic_merges"] === false && automatic(rc.git, old, target))
       continue;
     defer("indirect review recovery");
+  }
+  if (blocked.length > 0) return;
+  for (const row of inheritedRows) {
+    if (row.base === target.base || row.head === target.head || !rev.resolutionTarget(row))
+      continue;
+    requireLinear(rc.git, String(row.head), target.head, "inherited merge recovery");
   }
 }
 
@@ -260,7 +300,12 @@ export function checkRanges(context: () => RC & { catalog: Catalog }, input: Row
   const rows = [...latest.values()];
   if (rows.every((r) => r.base === a.base && r.head === a.head)) return;
   const rc = context();
-  if (rows.some((r) => r.ref !== rc.pol.lp.ref || r.base === r.head)) defer("invalid cross-range");
+  if (rows.some((r) => rev.truthy(r.cap_decision))) defer("cap decision");
+  if (rows.some((r) => r.ref !== rc.pol.lp.ref || r.base === r.head || !rev.reviewRowShape(r)))
+    defer("invalid cross-range");
+  const { names, trustedNames } = rc.pol.lp;
+  if (names.size !== trustedNames.size || [...names].some((n) => !trustedNames.has(n)))
+    defer("untrusted repo cross-range");
   const base = rev.reviewCommit(rc.git, a.base),
     head = rev.reviewCommit(rc.git, a.head ?? "HEAD");
   if (base === undefined || head === undefined) return defer("unresolvable range");
@@ -275,8 +320,8 @@ export function checkRanges(context: () => RC & { catalog: Catalog }, input: Row
     for (const r of rows) if (r.head !== head) requireLinear(rc.git, String(r.head), head);
   }
   try {
-    const { reviews } = fullRanges(rc, classify(rc, rows), base, head);
-    checkRecovery(rc, reviews, { base, head });
+    const { reviews, inheritedFindings } = fullRanges(rc, classify(rc, rows), base, head);
+    checkRecovery(rc, reviews, inheritedFindings, { base, head });
   } catch (e) {
     if (!(e instanceof LandingAdviceError)) throw e;
   }
@@ -287,7 +332,11 @@ export function recoveryCommands(rc: RC, q: { rows: Rows; fix: boolean }): { tex
   const groups = new Map<string, Row[]>();
   for (const r of q.rows.filter(isOk)) {
     const target = r._landing_target;
-    if (!q.fix && Array.isArray(target) && target[0] !== r.base)
+    if (
+      !q.fix &&
+      Array.isArray(target) &&
+      (target[0] !== r.base || target[1] === r.head || r.dirty !== false)
+    )
       return [{ text: fix(rc, { base: String(target[0]), head: String(target[1]) }, []) }];
     const key = label(range(r));
     groups.set(key, [...(groups.get(key) ?? []), r]);
