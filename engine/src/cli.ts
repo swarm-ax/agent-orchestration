@@ -17,6 +17,15 @@ async function nodeMain(): Promise<number | undefined> {
     const { runCtxCli } = await import("./ctx-cli.ts");
     return runCtxCli(command, args);
   }
+  if (command === "land-check" && args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+    const { landCheckCmd } = await import("./commands/landing/node-compositor.ts");
+    const result = landCheckCmd(args, { cwd: process.cwd(), env: process.env });
+    if (result.status === "handled") {
+      process.stdout.write(result.stdout);
+      process.stderr.write(result.stderr);
+      return result.exitCode;
+    }
+  }
   const routed = await runRoute(command, args);
   if (routed !== undefined) return routed;
   if (command === "reviewers") {

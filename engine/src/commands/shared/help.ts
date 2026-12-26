@@ -133,6 +133,32 @@ options:
 
 example: python3 scripts/orch.py item queue.md "Check dependency" --state pending --repo-dir .
 `,
+  "land-check": `usage: orch.py land-check [options]
+options:
+  -h, --help                            show this help message and exit
+  --full                                print every detail line and remove the list caps
+  --assets ASSETS
+  --now NOW
+  --catalog CATALOG
+  --plan                                preview the next review commands without approving landing
+  --repo-name NAME                      repository name or alias used in the review ledger
+  --ref REF                             (required) item or PR label
+  --risk {low,medium,high}              (required) task risk level
+  --available AVAILABLE                 comma-separated provider:model pairs (or @file)
+  --repo, --repo-dir DIR                checkout governing the landing policy
+  --base SHA                            current merge-base for review evidence
+  --head SHA                            current PR head (range check defaults to checkout HEAD)
+  --attestation FILE                    review signal evidence from the forge (JSON)
+  --adapter EXECUTABLE                  github (gh CLI), or a forge adapter executable (JSON over stdin)
+  --forge-state FILE                    live forge range JSON from the repository integration
+  --target TARGET                       canonical forge item (HOST/REPO-PATH#ITEM)
+  --write-receipt FILE                  write the approved landing decision as JSON
+  --receipt FILE                        validate a previous decision before --operation
+  --operation {queue,merge}             merge runs preflight and lands; --receipt uses a prior decision
+  --status                              read the queue outcome for --receipt without writing
+  --merge-method {squash,merge,rebase}  GitHub direct merge method (default: squash)
+example: python3 scripts/orch.py land-check --ref PR-42 --risk high --available claude:claude-opus-5-5,antigravity:gemini-4-neon
+`,
   tick: `usage: orch.py tick [options]
 
 positional arguments:

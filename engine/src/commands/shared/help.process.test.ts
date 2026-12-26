@@ -181,3 +181,22 @@ void test("item help beside another flag, or that Python may colour, defers", ()
   assert.equal(engine("item", ["p", "--help"], { FORCE_COLOR: "1" }).status, "defer");
   assert.equal(engine("item", ["p", "a", "--help"], {}, true).status, "defer", "terminal");
 });
+
+void test("land-check accepts its command prefix and defers a harness prefix", () => {
+  assert.deepEqual(engine("land-check", ["land-check", "-h"]), python("land-check", ["-h"], {}));
+  assert.equal(engine("land-check", ["--harness", "t3", "land-check", "--help"]).status, "defer");
+});
+
+void test("CLI routes land-check help to the native handler", () => {
+  for (const flag of ["--help", "-h"]) {
+    const run = spawnSync(process.execPath, [`${root}engine/src/cli.ts`, "land-check", flag], {
+      cwd: box,
+      env: { HOME: box, PATH: "" },
+      encoding: "utf8",
+    });
+    assert.deepEqual(
+      { status: "handled", exitCode: run.status, stdout: run.stdout, stderr: run.stderr },
+      python("land-check", [flag], {}),
+    );
+  }
+});
