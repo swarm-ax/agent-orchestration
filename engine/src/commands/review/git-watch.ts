@@ -62,28 +62,21 @@ function readPlain(journal: ReadJournal, path: string): Buffer | undefined {
   return read.bytes;
 }
 
-function topology(journal: ReadJournal, root: string, env: EnvMap) {
-  const rootReal = watchDir(journal, root, true);
+function gitDirs(journal: ReadJournal, rootReal: string): [string, string] {
   const dot = join(rootReal, ".git");
-  let gitDir = dot;
-  let commonDir = dot;
-  if (lstat(dot)?.isDirectory() !== true) {
-    const pointer = utf8.decode(readPlain(journal, dot) ?? unsupported());
-    const path = GITFILE.exec(pointer)?.[1] ?? unsupported();
-    gitDir = watchDir(journal, resolve(rootReal, path));
-    const common = utf8.decode(readPlain(journal, join(gitDir, "commondir")) ?? unsupported());
-    commonDir = resolve(gitDir, COMMONDIR.exec(common)?.[1] ?? unsupported());
-    if (gitDir === commonDir) unsupported();
-    watchAbsent(journal, join(gitDir, "config"));
-  }
-  watchDir(journal, commonDir);
-  watchDir(journal, join(commonDir, "objects"));
-  watchDir(journal, join(commonDir, "refs"));
-  watchAbsent(journal, join(commonDir, "commondir"));
-  for (const dir of gitDir === commonDir ? [commonDir] : [gitDir, commonDir])
-    for (const name of ["reftable", "remotes", "branches"]) watchAbsent(journal, join(dir, name));
-  const head = readPlain(journal, join(gitDir, "HEAD")) ?? unsupported();
-  const configs = [join(commonDir, "config"), join(gitDir, "config.worktree")];
+  if (lstat(dot)?.isDirectory() === true) return [dot, dot];
+  const pointer = utf8.decode(readPlain(journal, dot) ?? unsupported());
+  const path = GITFILE.exec(pointer)?.[1] ?? unsupported();
+  const gitDir = watchDir(journal, resolve(rootReal, path));
+  const common = utf8.decode(readPlain(journal, join(gitDir, "commondir")) ?? unsupported());
+  const commonDir = resolve(gitDir, COMMONDIR.exec(common)?.[1] ?? unsupported());
+  if (gitDir === commonDir) unsupported();
+  watchAbsent(journal, join(gitDir, "config"));
+  return [gitDir, commonDir];
+}
+
+function sealConfigs(journal: ReadJournal, paths: string[], env: EnvMap): Set<string> {
+  const configs = [...paths];
   if (env.XDG_CONFIG_HOME !== undefined && env.XDG_CONFIG_HOME !== "")
     configs.push(join(env.XDG_CONFIG_HOME, "git", "config"));
   if (env.HOME !== undefined && env.HOME !== "")
@@ -95,6 +88,21 @@ function topology(journal: ReadJournal, root: string, env: EnvMap) {
     if (read.kind === "dangling") unsupported();
     if (read.kind === "file") origins.add(read.real);
   }
+  return origins;
+}
+
+function topology(journal: ReadJournal, root: string, env: EnvMap) {
+  const rootReal = watchDir(journal, root, true);
+  const [gitDir, commonDir] = gitDirs(journal, rootReal);
+  watchDir(journal, commonDir);
+  watchDir(journal, join(commonDir, "objects"));
+  watchDir(journal, join(commonDir, "refs"));
+  watchAbsent(journal, join(commonDir, "commondir"));
+  for (const dir of gitDir === commonDir ? [commonDir] : [gitDir, commonDir])
+    for (const name of ["reftable", "remotes", "branches"]) watchAbsent(journal, join(dir, name));
+  const head = readPlain(journal, join(gitDir, "HEAD")) ?? unsupported();
+  const local = [join(commonDir, "config"), join(gitDir, "config.worktree")];
+  const origins = sealConfigs(journal, local, env);
   return { rootReal, gitDir, commonDir, head, origins };
 }
 
@@ -184,6 +192,41 @@ function watchRemotes(journal: ReadJournal, commonDir: string, limit: number): v
   }
 }
 
+type Sealed = ReturnType<typeof topology>;
+
+// Real git must agree with the sealed layout and read only sealed config files.
+function askGit(exec: Exec, env: EnvMap, sealed: Sealed): void {
+  const { rootReal, gitDir, commonDir } = sealed;
+  const options = { cwd: rootReal, env, keepEnv: GIT_ENV };
+  const rev = runGit(
+    exec,
+    [
+      "rev-parse",
+      "--show-toplevel",
+      "--git-dir",
+      "--git-common-dir",
+      "--is-bare-repository",
+      "--is-inside-work-tree",
+    ],
+    options,
+  );
+  if (rev.code !== 0) unsupported();
+  const [top, gd, cd, bare, inside, end, ...extra] = utf8.decode(rev.stdoutBytes).split("\n");
+  if (bare !== "false" || inside !== "true" || end !== "" || extra.length !== 0) unsupported();
+  const answers: [string | undefined, string][] = [
+    [gd, gitDir],
+    [cd, commonDir],
+  ];
+  for (const [answer, expected] of answers) {
+    if (answer === undefined || answer === "") return unsupported();
+    if (realpath(resolve(rootReal, answer)) !== expected) unsupported();
+  }
+  if (top === undefined || !isAbsolute(top) || realpath(top) !== rootReal) unsupported();
+  const config = runGit(exec, ["config", "--list", "--show-origin", "--null"], options);
+  if (config.code !== 0) unsupported();
+  validateConfig(utf8.decode(config.stdoutBytes), rootReal, sealed.origins);
+}
+
 export function watchPlainGit(
   journal: ReadJournal,
   root: string,
@@ -198,43 +241,8 @@ export function watchPlainGit(
     const gate = createReadJournal();
     const sealed = topology(gate, root, snapshot);
     gate.addCheck(sameEnv);
-    const { rootReal, gitDir, commonDir } = sealed;
-    const exec = opts?.exec ?? spawnTextExec;
-    const options = { cwd: rootReal, env: snapshot, keepEnv: GIT_ENV };
-    const rev = runGit(
-      exec,
-      [
-        "rev-parse",
-        "--show-toplevel",
-        "--git-dir",
-        "--git-common-dir",
-        "--is-bare-repository",
-        "--is-inside-work-tree",
-      ],
-      options,
-    );
-    const [top, gd, cd, bare, inside, end, ...extra] = utf8.decode(rev.stdoutBytes).split("\n");
-    if (
-      rev.code !== 0 ||
-      top === undefined ||
-      top === "" ||
-      gd === undefined ||
-      gd === "" ||
-      cd === undefined ||
-      cd === "" ||
-      bare !== "false" ||
-      inside !== "true" ||
-      end !== "" ||
-      extra.length !== 0 ||
-      !isAbsolute(top) ||
-      realpath(top) !== rootReal ||
-      realpath(resolve(rootReal, gd)) !== gitDir ||
-      realpath(resolve(rootReal, cd)) !== commonDir
-    )
-      unsupported();
-    const config = runGit(exec, ["config", "--list", "--show-origin", "--null"], options);
-    if (config.code !== 0) unsupported();
-    validateConfig(utf8.decode(config.stdoutBytes), rootReal, sealed.origins);
+    const { gitDir, commonDir } = sealed;
+    askGit(opts?.exec ?? spawnTextExec, snapshot, sealed);
 
     const watched = topology(journal, root, snapshot);
     journal.addCheck(sameEnv);
