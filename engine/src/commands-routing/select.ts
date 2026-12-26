@@ -1,5 +1,5 @@
 import { helpText } from "../commands/shared/help.ts";
-import { parseFlags, text, usageError, type Flags, type Spec } from "./argv.ts";
+import { reviewRangeFlags, parseFlags, text, usageError, type Flags, type Spec } from "./argv.ts";
 import {
   assetsPresent,
   plainAssets,
@@ -42,6 +42,8 @@ const SELECT: Spec = {
   command: "select",
   usage: "usage: orch.py select [options] [--repo-dir DIR]",
   valued: {
+    "--base": null,
+    "--head": null,
     "--available": null,
     "--exclude-provider": null,
     "--plan": null,
@@ -69,7 +71,9 @@ const SELECT: Spec = {
     "--repo-dir": null,
     "--run-id": null,
   },
-  switches: ["--ui"],
+  switches: ["--ui", "--final-review"],
+  prefixes:
+    "--help --full --base --head --final-review --fallback --below-tier --fail-on-low".split(" "),
   required: [],
 };
 
@@ -112,10 +116,14 @@ function roleRefusal(flags: Flags, effective: string): [string, string] | undefi
 }
 
 /** The flags of a tracked item call, when nothing in them is for Python to refuse or rank another way. */
-function itemCall(flags: Flags, { pairs, discovery, inputs }: Offers): ReviewerCall | undefined {
+function itemCall(
+  flags: Flags,
+  { pairs, discovery, inputs, range }: Offers,
+): ReviewerCall | undefined {
   const role = text(flags, "--role");
   const ref = text(flags, "--ref");
   const call = {
+    range,
     explicit: role !== "",
     available: pairs,
     discovery,
@@ -194,6 +202,7 @@ function eligiblePairs(discovery: string[], excluded: readonly string[]): string
 }
 
 type Offers = {
+  range: ReviewerCall["range"];
   pairs: string[];
   discovery: string[];
   inputs: SelectInputs | undefined;
@@ -231,6 +240,7 @@ function resolveSelectOffers(
       SELECT,
       "the following arguments are required: --available (or --override P:M@E --reason TEXT)",
     );
+  const range = reviewRangeFlags(flags);
   const discovery = explicit
     ? offeredPairs(text(flags, "--available"), env, "select", offerReader(inputs))
     : admitted.kind === "admitted" && admitted.pairs !== undefined
@@ -247,6 +257,7 @@ function resolveSelectOffers(
       : undefined;
   return {
     pairs,
+    range,
     discovery,
     inputs,
     offlineNote: admitted.kind === "admitted" ? (admitted.offlineNote ?? "") : "",

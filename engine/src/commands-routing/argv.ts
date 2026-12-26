@@ -1,3 +1,4 @@
+import { isCommitSha } from "../commands/review/refs.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow, finish, handled } from "./types.ts";
 
@@ -15,6 +16,8 @@ export type Spec = {
   valued: Readonly<Record<string, Choices>>;
   switches: readonly string[];
   required: readonly string[];
+  /** In argparse declaration order, including competing spellings we leave to Python. */
+  prefixes?: readonly string[];
 };
 
 export type Flags = ReadonlyMap<string, string | true>;
@@ -68,17 +71,32 @@ function checkedValue(spec: Spec, name: string, value: string): string {
   return value;
 }
 
-/**
- * Strict `--flag value` / `--flag=value` reader. Abbreviations, `--help`, positionals, unknown
- * flags and values that start with `-` all defer to argparse; only exact flags are read.
- */
+function optionName(spec: Spec, token: string, cut: number): string {
+  const name = cut < 0 ? token : token.slice(0, cut);
+  if (!spec.prefixes || !name.startsWith("--") || name.length < 3) return name;
+  const matches = spec.prefixes.filter((flag) => flag.startsWith(name));
+  if (matches.length > 1)
+    usageError(spec, `ambiguous option: ${token} could match ${matches.join(", ")}`);
+  return matches[0] ?? name;
+}
+
+function flagValue(spec: Spec, name: string, value: string | undefined, attached: boolean): string {
+  const range = spec.command === "select" && (name === "--base" || name === "--head");
+  if (value === undefined || (range && !attached && value.startsWith("--") && !value.includes(" ")))
+    usageError(spec, `argument ${name}: expected one argument`);
+  if (value.startsWith("-") && !(range && (attached || value === "-")))
+    deferNow("flag value needs argparse");
+  if (name === "--repo-dir" && !printable.test(value)) deferNow("an empty path needs Python");
+  return checkedValue(spec, name, value);
+}
+
 export function parseFlags(
   spec: Spec,
   argv: readonly string[],
   append?: ReadonlyMap<string, string[]>,
 ): Flags {
   // Python prints an advisory before parsing when it strips credentials, a query or a fragment from
-  // a `--ref` URL. `select` defers every `--ref`, so there a URL with none of those parts changes nothing.
+  // a `--ref` URL. Plain select URLs need no such advisory.
   const urls = argv.filter((token) => token.includes("://"));
   if (
     urls.some((token) => spec.command !== "select" || !bareUrl.test(token) || urlPart.test(token))
@@ -88,19 +106,19 @@ export function parseFlags(
   for (let at = 0; at < argv.length; at++) {
     const token = argv[at] ?? "";
     const cut = token.indexOf("=");
-    const name = cut < 0 ? token : token.slice(0, cut);
-    if (spec.switches.includes(name) && cut < 0) {
+    const name = optionName(spec, token, cut);
+    if (spec.switches.includes(name)) {
+      if (cut >= 0) {
+        const explicit = token.slice(cut + 1);
+        if (name !== "--final-review" || !plainWord.test(explicit)) deferNow("flag needs argparse");
+        usageError(spec, `argument ${name}: ignored explicit argument '${explicit}'`);
+      }
       found.set(name, true);
       continue;
     }
     if (!Object.hasOwn(spec.valued, name)) deferNow("flag needs argparse");
     const value = cut < 0 ? argv[++at] : token.slice(cut + 1);
-    // Only a flag that ends the line is certain to be argparse's "expected one argument".
-    if (value === undefined) usageError(spec, `argument ${name}: expected one argument`);
-    if (value.startsWith("-")) deferNow("flag value needs argparse");
-    // Python refuses a blank path where it reads it, before any later argument error.
-    if (name === "--repo-dir" && !printable.test(value)) deferNow("an empty path needs Python");
-    const checked = checkedValue(spec, name, value);
+    const checked = flagValue(spec, name, value, cut >= 0);
     append?.get(name)?.push(checked);
     found.set(name, checked);
   }
@@ -114,4 +132,29 @@ export function parseFlags(
 export function text(flags: Flags, name: string): string {
   const value = flags.get(name);
   return typeof value === "string" ? value : "";
+}
+
+export type ReviewRange = {
+  base: string;
+  head: string;
+  final: boolean;
+  families?: string[];
+  usable?: string[];
+};
+
+export function reviewRangeFlags(flags: Flags): ReviewRange | undefined {
+  const base = text(flags, "--base");
+  const head = text(flags, "--head");
+  const final = flags.has("--final-review");
+  if (!base && !head && !final) return undefined;
+  if (
+    !isCommitSha(base) ||
+    !isCommitSha(head) ||
+    !text(flags, "--ref") ||
+    !text(flags, "--implementer") ||
+    !["", "reviewer"].includes(text(flags, "--role")) ||
+    ["--surface-rule", "--prefer-family", "--plan"].some((name) => flags.has(name))
+  )
+    return deferNow("select review target needs Python");
+  return { base, head, final };
 }

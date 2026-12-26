@@ -141,12 +141,19 @@ for (const command of commands) {
       ["--help", "--full"],
       ...(command === "item" ? [] : [["--help", "extra"]]),
       ["--help", "--help"],
-      ["--he"],
+      ...(command === "select" ? [] : [["--he"]]),
       ["--help=1"],
     ])
       assert.equal(engine(command, argv).status, "defer", argv.join(" "));
   });
 }
+
+void test("select --he is ambiguous between --help and --head", () => {
+  const argv = ["--he"];
+  const expected = python("select", argv, {});
+  assert.equal(expected.exitCode, 2);
+  assert.deepEqual(engine("select", argv), expected);
+});
 
 // `item` takes two positionals: argparse prints the help once it reaches the flag, whatever plain
 // words come before or after it.

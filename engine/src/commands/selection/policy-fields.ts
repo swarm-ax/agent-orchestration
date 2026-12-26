@@ -80,8 +80,12 @@ function riskItem(item: string, dir: string): [string, string] {
   return valid ? [kind, value] : deferNow("High risk diagnostics");
 }
 
+export function highRiskItems(value: string, dir: string): [string, string][] {
+  return splitItems(value).map((item) => riskItem(item, dir));
+}
+
 function highRisk(value: string, dir: string): Field {
-  const items = splitItems(value).map((item) => riskItem(item, dir));
+  const items = highRiskItems(value, dir);
   return {
     errors: [],
     list: [

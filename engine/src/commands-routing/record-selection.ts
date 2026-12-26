@@ -62,9 +62,10 @@ function write(
     hooks: env.selectHooks,
     attempt: c?.attempt,
   };
+  const action = runId === undefined ? pick.action : boundAction(pick.action, runId, call);
   if (!append(target, row, runId))
     return { action: "restore ledger access and rerun select", failed: true };
-  return { action: runId === undefined ? pick.action : boundAction(pick.action, runId) };
+  return { action };
 }
 
 /** `receipts.record` with a run ID, else `record_floor`. */

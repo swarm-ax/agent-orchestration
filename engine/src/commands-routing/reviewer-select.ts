@@ -7,7 +7,13 @@ import { REPORT_CONTRACT } from "./rank.ts";
 import { recordSelection } from "./record-selection.ts";
 import { runInputs } from "./record-state.ts";
 import { rankReviewer, reviewerItemC6, type CrossFamilyC6Context } from "./reviewer-rank.ts";
-import { loadHeldHost, selectHold, type SelectInputs } from "./select-early.ts";
+import {
+  prepareRange,
+  type ReviewRange,
+  loadHeldHost,
+  selectHold,
+  type SelectInputs,
+} from "./select-early.ts";
 import { saveArchiveCache } from "./select-ledger.ts";
 import { rankTracked } from "./tracked-rank.ts";
 import {
@@ -20,6 +26,7 @@ import {
 } from "./types.ts";
 
 export type ReviewerCall = {
+  range?: ReviewRange | undefined;
   /** An explicit reviewer role adds the report contract. */
   explicit: boolean;
   trackedImplementer?: true;
@@ -37,15 +44,23 @@ export type ReviewerCall = {
   c6?: CrossFamilyC6Context | undefined;
 };
 
-function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): RoutingResult {
-  const { host, at } = loadHeldHost(call, env);
-  const held = selectHold(call, host, env, at);
+function reviewInputs(initial: ReviewerCall, env: RoutingEnv) {
+  const { host, at } = loadHeldHost(initial, env);
+  const prepared = prepareRange(initial, host, at?.root ?? env.repoRoot, env);
+  const held = selectHold(prepared.call, host, env, at);
+  held.advisories.unshift(...prepared.lines);
+  return { host, at, prepared, held };
+}
+
+function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number): RoutingResult {
+  const { host, at, prepared, held } = reviewInputs(initial, env);
   // The cap is the one hold the port answers, and it exits 3.
   if (held.hold !== undefined) {
     if (!host.journal.directoryUnchanged(host.plansDir)) deferNow("plan changed");
     if (host.pendingDefer === undefined) saveArchiveCache(host.pending, env.env);
     return handled(3, [...held.advisories, action(held.hold)]);
   }
+  const call = prepared.filter();
   runInputs(call, host);
   const pick = call.trackedImplementer ? rankTracked(call, host, env) : rankReviewer(call, host);
   if (pick.stage !== undefined && pick.stage > 1 && call.c6 !== undefined) {
