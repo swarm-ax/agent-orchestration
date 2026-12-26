@@ -15,7 +15,7 @@ import sys
 
 from . import suite_weights
 from .performance_workers import worker_python_args
-from .repo_common import VERSIONS_PATH, engine_marker_inert
+from .repo_common import ENGINE_MARKER, VERSIONS_PATH, engine_marker_inert
 from .suite_weights import CPU_BUDGET, FRAGMENT_TESTS
 
 FALLBACK_COUNT = 10
@@ -428,6 +428,8 @@ def mapped_tests(path):
         if relative.name.startswith(("input-", "target-")):
             tests.update({"test_gate_target.PrintedRetries", "test_gate_target.Consumers"})
         return tests
+    if ENGINE_MARKER.fullmatch(path) is not None:
+        return {"test_engine_markers"}
     if fragment_path(path):
         return FRAGMENT_TESTS
     return None
@@ -486,6 +488,7 @@ def select_shards(root, changed, estimates, count, *, ruff_ids=()):
 
 def shard_selection(root, changed, estimates, count, *, ruff_ids=()):
     """Keep broad coverage for data and code with no statically mapped tests."""
+    root = Path(root)
     if any(map(shared_unit_path, changed)):
         return matrix(count), None
     code = {path for path in changed if test_file(path) or source_module(path)}

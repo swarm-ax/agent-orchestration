@@ -109,6 +109,58 @@ class ValidateMatrix(unittest.TestCase):
         self.assertEqual(json.loads(values["shards"]), [f"{i}/10" for i in range(1, 11)])
         self.assertEqual(json.loads(values["ruff_free"]), [])
 
+    def test_merge_group_selection_excludes_only_valid_engine_markers_from_force_all(self):
+        selection = WORKFLOW.read_text(encoding="utf-8").split("\n  unit_selection:\n", 1)[1].split("\n  unit:\n", 1)[0]
+        script = dedent(selection.split("        run: |\n", 1)[1])
+        stub = (
+            "import json, sys\n"
+            "with open('.args.json', 'w', encoding='utf-8') as fh:\n"
+            "    json.dump(sys.argv[1:], fh)\n"
+            "print(json.dumps({'count': 10, 'shards': ['1/10'], 'ruff_free': []}))\n"
+        )
+        cases = (
+            ("valid marker only", ("skills/agent-orchestration/engine-changes/0123456789abcdef",), "--base"),
+            ("valid marker + engine source",
+             ("skills/agent-orchestration/engine-changes/0123456789abcdef", "engine/src/pipe/entry.ts"), "--base"),
+            ("valid marker + SKILL.md",
+             ("skills/agent-orchestration/engine-changes/0123456789abcdef", "skills/agent-orchestration/SKILL.md"), "--all"),
+            ("non-hex engine-changes file", ("skills/agent-orchestration/engine-changes/notes.md",), "--all"),
+            ("short hex engine-changes file", ("skills/agent-orchestration/engine-changes/deadbeef",), "--all"),
+            ("nested engine-changes file", ("skills/agent-orchestration/engine-changes/0123456789abcdef/a",), "--all"),
+            ("other skills path", ("skills/agent-orchestration/references/review.md",), "--all"),
+        )
+        git_env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                   "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                   "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+
+        def git(root, *args):
+            return subprocess.run(["git", "-C", root, *args], env=git_env, check=True,
+                                  capture_output=True, text=True, timeout=10).stdout.strip()
+
+        for label, paths, expected_mode in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                git(root, "init", "-q")
+                (root / "tools").mkdir()
+                (root / "tools/repo.py").write_text(stub, encoding="utf-8")
+                git(root, "add", "-A")
+                git(root, "commit", "-qm", "base")
+                base = git(root, "rev-parse", "HEAD")
+                for rel in paths:
+                    target = root / rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text("", encoding="utf-8")
+                git(root, "add", "-A")
+                git(root, "commit", "-qm", "change")
+                output = root / "github-output"
+                result = subprocess.run(
+                    ["bash", "-e", "-c", script], cwd=root, capture_output=True, text=True,
+                    env={**git_env, "AO_EVENT": "merge_group", "AO_BASE": base, "GITHUB_OUTPUT": str(output)},
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                argv = json.loads((root / ".args.json").read_text(encoding="utf-8"))
+                self.assertEqual(argv[:2], ["unit-shards", expected_mode], (label, argv))
+
 class RuffDependency(unittest.TestCase):
     def test_missing_ruff_fails_the_marked_test_without_running_it(self):
         class RequiresRuff(unittest.TestCase):
@@ -174,6 +226,34 @@ class UnitShards(unittest.TestCase):
             with self.subTest(path=other):
                 self.assertEqual(self.selected(other), self.all_shards)
         self.assertEqual(self.selected(path, "unknown.data"), self.all_shards)
+
+    def test_engine_change_markers_select_only_marker_tests(self):
+        self.ids = ["test_engine_markers.EngineMarkers.test_empty_marker_is_inert", "test_beta.Beta.test_second"]
+        self.write("tools/suite-weights.json", json.dumps({self.ids[0]: 2, self.ids[1]: 1}))
+        marker = "skills/agent-orchestration/engine-changes/0123456789ab"
+        marker_16 = "skills/agent-orchestration/engine-changes/05f9d551d6c2b7bb"
+        self.assertEqual(unit_shards.mapped_tests(marker), {"test_engine_markers"})
+        self.assertEqual(self.selected(marker), ["1/3"])
+        self.assertEqual(self.selected(marker_16), ["1/3"])
+        self.assertEqual(self.selected(marker, "tests/test_beta.py"), ["1/3", "2/3"])
+        for other_skill in (
+            "skills/agent-orchestration/SKILL.md",
+            "skills/agent-orchestration/references/review.md",
+            "skills/agent-orchestration/scripts/orch_core.py",
+        ):
+            with self.subTest(other_skill=other_skill):
+                self.assertEqual(self.selected(marker, other_skill), self.selected(other_skill))
+                self.assertEqual(self.selected(marker, other_skill), self.all_shards)
+        for invalid in (
+            "skills/agent-orchestration/engine-changes/notes.md",
+            "skills/agent-orchestration/engine-changes/deadbeef",
+            "skills/agent-orchestration/engine-changes/0123456789ab/nested",
+            "skills/agent-orchestration/engine-changes-extra/0123456789ab",
+            "skills/agent-orchestration/unknown.txt",
+        ):
+            with self.subTest(path=invalid):
+                self.assertEqual(self.selected(invalid), self.all_shards)
+        self.assertEqual(self.selected(marker, "unknown.data"), self.all_shards)
 
     def test_count_increases_when_weight_crosses_a_target_multiple(self):
         self.assertEqual(self.full_matrix(), (self.all_shards, ""))

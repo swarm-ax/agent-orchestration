@@ -57,6 +57,11 @@ jobs:
                 force_all=0
                 while IFS= read -r -d '' path; do
                   case "$path" in
+                    skills/agent-orchestration/engine-changes/*)
+                      if [[ ! "$path" =~ ^skills/agent-orchestration/engine-changes/[0-9a-f]{12,64}$ ]]; then
+                        force_all=1; break
+                      fi
+                      ;;
                     skills/*|tools/*|tests/*|.github/*) force_all=1; break ;;
                   esac
                 done <"$diff_file"
