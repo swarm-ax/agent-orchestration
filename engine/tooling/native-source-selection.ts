@@ -125,8 +125,10 @@ function readSetLiteralStrings(init: unknown, filename: string): string[] {
 
 export function extractNativeTests(source: string, filename = RUN_TESTS_PATH): string[] {
   const { program } = parseAst(source, filename);
-  const body = Array.isArray(program.body) ? program.body : [];
-  for (const stmt of body) {
+  const body: readonly unknown[] = Array.isArray(program.body) ? program.body : [];
+  for (const rawStmt of body) {
+    const stmt: unknown =
+      isNode(rawStmt) && rawStmt.type === "ExportNamedDeclaration" ? rawStmt.declaration : rawStmt;
     if (!isNode(stmt) || stmt.type !== "VariableDeclaration" || !Array.isArray(stmt.declarations))
       continue;
     for (const decl of stmt.declarations) {

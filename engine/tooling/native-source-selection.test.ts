@@ -277,6 +277,13 @@ void test("extractNativeTests parses the real run-tests.ts and fails closed on i
     assert.ok(file.startsWith("engine/"), file);
     assert.ok(existsSync(resolve(repoRoot, file)), `missing ${file}`);
   }
+  assert.deepEqual(extractNativeTests('const NATIVE_TESTS = new Set(["src/a.process.test.ts"]);'), [
+    "engine/src/a.process.test.ts",
+  ]);
+  assert.deepEqual(
+    extractNativeTests('export const NATIVE_TESTS = new Set(["src/b.process.test.ts"]);'),
+    ["engine/src/b.process.test.ts"],
+  );
   for (const bad of [
     "const OTHER = new Set(['a']);",
     "const NATIVE_TESTS = new Set([]);",
