@@ -521,4 +521,28 @@ void test("contract: prints update table hint when engine-node.txt pin is unknow
   }
 });
 
+void test("contract: native answer on xfail row triggers XPASS and update-table hint only for unknown pin", () => {
+  const dir = makeTmp("ao-xpass-");
+  const launcher = makeFakeLauncher(
+    dir,
+    `if [ "$1" = "dispatch-check" ]; then echo "action: proceed" >&2; exit 1; fi\nexec sh "${defaultLauncher}" "$@"`,
+  );
+  fs.writeFileSync(join(dir, "engine-node.txt"), "9.9.9 node deadbeef\n");
+  const unknown = runSmoke({ launcher });
+  fs.writeFileSync(join(dir, "engine-node.txt"), "0.146.0 node deadbeef\n");
+  const known = runSmoke({ launcher });
+  try {
+    assert.equal(unknown.res.status, 1, unknown.out);
+    assert.match(unknown.out, /XPASS dispatch-check: update table/u);
+    assert.match(unknown.out, /update table for engine 9\.9\.9/u);
+    assert.equal(known.res.status, 1, known.out);
+    assert.match(known.out, /XPASS dispatch-check: update table/u);
+    assert.doesNotMatch(known.out, /update table for engine 0\.146\.0/u);
+  } finally {
+    cleanup(unknown.root);
+    cleanup(known.root);
+    cleanup(dir);
+  }
+});
+
 assert.ok(defaultBundle.endsWith("engine.mjs"));
