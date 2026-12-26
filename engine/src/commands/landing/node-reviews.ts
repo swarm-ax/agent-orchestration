@@ -1,7 +1,6 @@
 // B7a P9b: P6b review-evidence, P7a review-approval, and P8b approved-landing adapters (#617).
 import { loadCatalog, type Catalog } from "../../reviewer-selection/entry.ts";
 import * as rev from "../review/entry.ts";
-import { ledgerRefKey } from "../review/ledger-fields.ts";
 import { defer } from "../review/node-round-helpers.ts";
 import * as p6b from "./entry-p6b.ts";
 import * as p7a from "./entry-p7a.ts";
@@ -9,6 +8,8 @@ import * as p8b from "./entry-p8b.ts";
 import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
+import { entryRole, ledgerRefKey } from "./governance.ts";
+export { governanceSnapshot, watchInputs } from "./governance.ts";
 
 type Row = rev.Row;
 type Emit = (l: string) => void;
@@ -101,6 +102,7 @@ export type RC = {
   exec: NonNullable<p9a.NodeLandingEnv["exec"]>;
   recheck: f.RecheckPorts;
   appendMC: (lp: string, entry: Row, keys: readonly string[]) => void;
+  entries?: readonly rev.Entry[];
   chainTracker?: p9a.RevalidatedChainTracker;
 };
 
@@ -160,11 +162,38 @@ function checkEntry(r: Row, p: LP, pNum: Str, bArg: string, hSha?: string): void
   if (same) checkRow(r, p.ref, sC, bArg, hSha);
 }
 
+// refRows' checkout-name projection, using the exact entries the decision will see.
+export function ledgerNames(entries: readonly rev.Entry[], ref: string, git: G): string[] {
+  const rk = ledgerRefKey(ref);
+  const candidates = new Map<string, string[]>();
+  for (const [, row] of entries) {
+    const repo = row.get("repo");
+    if (typeof repo !== "string" || ledgerRefKey(row.get("ref")) !== rk) continue;
+    for (const key of ["base", "head", "delta_from", "old_base", "old_head"]) {
+      const sha = row.get(key);
+      if (typeof sha !== "string" || !rev.isCommitSha(sha)) continue;
+      const names = candidates.get(sha) ?? [];
+      names.push(ld.repoKey(repo));
+      candidates.set(sha, names);
+    }
+  }
+  if (!candidates.size) return [];
+  const input = Buffer.from([...candidates.keys()].join("\n") + "\n");
+  const out = git(["cat-file", "--batch-check=%(objectname) %(objecttype)"], input);
+  const names = new Set<string>();
+  for (const line of out.stdout.split("\n"))
+    if (line.endsWith(" commit"))
+      for (const name of candidates.get(line.slice(0, -7)) ?? []) names.add(name);
+  return [...names];
+}
+
+export function entryCheck(a: Ns, p: LP, git?: G, env?: Env, cl?: boolean): (r: Row) => void {
+  const [base, head] = precheckPolicy(a, p, git, env, cl);
+  const num = prNum(ld.parseForgeItem(p.ref)?.itemId ?? p.ref);
+  return (r) => checkEntry(r, p, num, base, head);
+}
 export function precheckEntries(l: string, a: Ns, p: LP, git?: G, env?: Env, cl?: boolean): void {
-  const [bArg, hSha, pNum] = [
-    ...precheckPolicy(a, p, git, env, cl),
-    prNum(ld.parseForgeItem(p.ref)?.itemId ?? p.ref),
-  ];
+  const check = entryCheck(a, p, git, env, cl);
   let entries: readonly rev.Entry[];
   try {
     entries = rev.ledgerEntries(l, { strict: false, validate: true });
@@ -172,7 +201,7 @@ export function precheckEntries(l: string, a: Ns, p: LP, git?: G, env?: Env, cl?
     if (e instanceof rev.MalformedRowError) return defer("malformed ledger row");
     throw e;
   }
-  for (const [, raw] of entries) checkEntry(rev.reviewRow(raw), p, pNum, bArg, hSha);
+  for (const [, raw] of entries) check(rev.reviewRow(raw));
 }
 
 export const readLedger = (p: string): readonly rev.Entry[] =>
@@ -209,7 +238,22 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
   const auth = (ref: string, strict: boolean, cap: boolean) => {
     const ko = cap ? { key: (x: unknown) => rev.capRefKey(x) ?? null } : {};
     const ao = { strict, roles: ["implementer", "orchestrator"], ...ko };
-    return rev.reviewAuthorRuns(lp, ref, p.names, p.aliases, ao);
+    if (!rc.entries) return rev.reviewAuthorRuns(lp, ref, p.names, p.aliases, ao);
+    const key = ao.key ?? ledgerRefKey;
+    const runs = new Set<string>();
+    for (const [, r] of rc.entries) {
+      const ev = r.get("event");
+      if (ev !== "self-review" && ev !== "select" && ev !== "complete") continue;
+      if (ev !== "self-review" && !ao.roles.includes(String(entryRole({ role: r.get("role") }))))
+        continue;
+      const name = ld.aliasRepo(r.get("repo"), p.aliases);
+      if (name === null || !p.names.has(name) || key(r.get("ref")) !== key(ref)) continue;
+      for (const k of ["run_id", "worker_run"]) {
+        const run = rev.runKey(r.get(k));
+        if (run !== undefined) runs.add(run);
+      }
+    }
+    return runs;
   };
   const { repoDir, assetsPath: defaultAssets, clearing, prepared, assets, li } = pre;
   const h = { a, repoDir, defaultAssets, itemRef: prepared ? ld.forgeRef(prepared.item) : null };
@@ -218,7 +262,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
   const res = p6b.landingReviewEvidence({
     ...i2,
     ports: {
-      readEntries: (strict, validate) => rev.ledgerEntries(lp, { strict, validate }),
+      readEntries: (strict, validate) => rc.entries ?? rev.ledgerEntries(lp, { strict, validate }),
       authorRuns: (s, c) => auth(p.ref, s, c),
       authorRunsForRef: auth,
       disqualifiedRuns: (rows, cat) => rev.disqualifiedRuns(rows, cat as () => Catalog),
@@ -248,7 +292,12 @@ export function nodeReviewApproval(rc: RC, ev: RevEv, cr: Str, em: Emit): RevApp
   const policy = { ...p, parsed, assets, now: nowOf(p.now) };
   const i1 = { a, replay, repoDir, clearing, item: prepared?.item ?? null, gateInputs };
   const io1 = { loadCatalog: () => loadCat(pre), implementationReceipt: () => ({}) };
-  const io2 = { ...io1, scopeRows: () => [], ledgerAttempt: () => defer("live"), emit: em };
+  const io2: p7a.ApprovalPorts = {
+    ...io1,
+    scopeRows: () => [],
+    ledgerAttempt: () => defer("live"),
+    emit: em,
+  };
   const out = p7a.landingReviewApproval({ ...i1, policy, evidence, capRecovery: cr }, io2);
   if (!("rc" in out)) return out;
   if (out.recovery !== undefined) a["_landing_recovery"] = out.recovery;
@@ -283,7 +332,8 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
     realpath: (x) => files.realpath(f.expandUser(x, o.env)),
     setGrant: (k, d) => void pre.grants.set(k, d),
     setLandingDecision: (d) => void (gate.landingDecision = d),
-    setEvidenceRevision: (r) => void (a["_landing_evidence_revision"] = r),
+    setEvidenceRevision: (r) =>
+      void (a["_landing_evidence_revision"] = rc.entries ? rc.recheck.revision() : r),
     onRevalidatedChainState: tr.onRevalidatedChainState,
     revalidatedChainState: readRev,
     mergeChain: p9a.nodeMergeChainPorts(o, rc.appendMC, mcO),
