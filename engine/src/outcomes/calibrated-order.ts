@@ -1,5 +1,6 @@
 // The calibration step of the implementer ranking: `_apply_calibration`, `_finish_ranking` without
 // measured cost, and `_calibration_note` of orch_ranking.py.
+import { deferNow } from "../commands/shared/result.ts";
 import { shown } from "../supervision/text.ts";
 import { discountKey, quality, roundHalfEven, VERSION_WEIGHT } from "./fit.ts";
 import type { Estimate, Fit } from "./fit.ts";
@@ -136,6 +137,13 @@ function orderGroup<T extends Candidate>(
   margin: number,
   emergency: number,
 ): Trial<T>[] {
+  if (group[0]?.row.demoted !== undefined)
+    for (const [index, left] of group.entries())
+      for (const right of group.slice(index + 1)) {
+        const gap = Math.abs(left.total - right.total);
+        if ([margin, emergency].some((edge) => Math.abs(gap - edge) < 1e-8))
+          deferNow("calibration replay band boundary needs Python");
+      }
   return banded(group, margin, emergency).flatMap((band) =>
     band.toSorted((a, b) => compare(a.secondary, b.secondary) || compare(tail(a), tail(b))),
   );

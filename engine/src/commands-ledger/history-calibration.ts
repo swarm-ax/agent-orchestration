@@ -87,6 +87,8 @@ export function calibrationView(argv: readonly string[], input: LedgerEnv): Ledg
     { now, canonical, aliases: new Map(), continuationHours: 24 },
     settings.unreviewedOkWeight,
   );
+  if (dataset.samples.some(([, reverted]) => reverted !== null))
+    deferNow("calibration revisions need Python");
   const fit = calibrationFit(dataset, catalog, settings, now);
   const lines = report(fit, settings.minItems, flags.has("--full"));
   if (!flags.has("--check"))

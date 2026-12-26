@@ -96,6 +96,7 @@ function receipts(data: Inputs, rows: Row[], now: number) {
     )
       continue;
     const scores = mapping(row.score_breakdown);
+    if (Array.isArray(candidates) && candidates.length > 64) deferNow("large receipt needs Python");
     const offers = Array.isArray(candidates)
       ? candidates.map((raw) => offer(raw, scores, data, models))
       : [];
@@ -141,10 +142,9 @@ const logLoss = (actual: number, raw: number): number => {
 function strictFolds(data: Inputs, dataset: Dataset) {
   if (
     dataset.snapshots.length > 0 ||
-    dataset.samples.some(([, reverted]) => reverted !== null) ||
     [...modelsById(data.catalog).values()].some((model) => model.has("prior_epoch"))
   )
-    deferNow("walk-forward revisions or epochs need Python");
+    deferNow("walk-forward snapshots or epochs need Python");
   const samples = dataset.samples.toSorted(([a], [b]) => a.observed - b.observed);
   const evidence = new Evidence(data.catalog, data.settings);
   let ref: number | undefined;
