@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 
 import { requireNoPlanTransfer } from "../commands-routing/select-subject.ts";
-import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
+import { aliasRepo, repoAliases, repoKey } from "../commands/landing/identity.ts";
 import { repoOf, toplevel } from "../commands/ledger/log-repo.ts";
 import { hasDroppedGitStateEnv, preference, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -173,6 +173,12 @@ function checkShorthandScope(
   return repoOf("", where, alias) === row.repo
     ? { status: "allow" }
     : { status: "refuse", message: SCOPE_REFUSAL };
+}
+
+export function matchesRepoName(raw: string, repo: unknown, assets: YamlMap): boolean {
+  // Python compares the name as given, so anything path-shaped is left to it.
+  const name = raw.trim();
+  return repoKey(name) === name && aliasRepo(name, repoAliases(assets)) === repo;
 }
 
 export function shorthandScope(
