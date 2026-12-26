@@ -4,6 +4,7 @@ import { deferralReason } from "../shared/result.ts";
 import { nodeRoundCapPorts } from "./node-cap-ports.ts";
 import { Defer } from "./report-text.ts";
 import { runReviewRound } from "./review-round.ts";
+import { classifyRef } from "./round-decide.ts";
 import type { ScopeCommandContext, ScopeCommandResult } from "./scope-cli.ts";
 
 /** Runs `review-round` over real P4c/P5 Node ports, deferring unported routes silently. */
@@ -18,6 +19,8 @@ export function runReviewRoundCommand(
   if (parsed.status !== "ok") return parsed;
   const [out, err] = [[] as string[], [] as string[]];
   try {
+    const decision = classifyRef(parsed.namespace);
+    if (decision.kind === "defer") return { status: "defer", reason: decision.reason };
     const ports = nodeRoundCapPorts(parsed.namespace, {
       env: ctx.env,
       cwd: ctx.cwd,

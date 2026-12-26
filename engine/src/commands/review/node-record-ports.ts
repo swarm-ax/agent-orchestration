@@ -107,9 +107,10 @@ export function nodeRecordPorts(
     cwd: string;
     print: h.Print;
     retry: (r: h.Row, runs: readonly string[]) => string;
+    fetched?: ReadonlySet<string> | undefined;
   },
 ): RecordPorts {
-  const { a, repoDir: dir, repo, assets, env, cwd, print, retry } = o;
+  const { a, repoDir: dir, repo, assets, env, cwd, print, retry, fetched } = o;
   const [git, files] = [io.checkoutGit({ cwd: dir, env }), io.forge.nodeStateFiles(cwd)];
   let seen = new Set<string>([repo]);
   const ev: RecordPorts["tail"]["evidence"] = (eff, t, v) =>
@@ -184,7 +185,7 @@ export function nodeRecordPorts(
     cap: nodeCapHooks(a, dir, repo, inp, env, retry),
     tail,
     redesignRounds: () => h.defer("redesign rounds are handled in P5"),
-    decorate: (row) => io.decorateLocal(row, a.ref),
+    decorate: (row) => io.decorateLocal(row, a.ref, io.forgeCtxOf(a, fetched)),
     admit: () => undefined,
     write: io.reviewWriter(inp.path, assets, { env, skillVersion: h.installedVersion() }),
   };

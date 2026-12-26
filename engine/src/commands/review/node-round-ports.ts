@@ -7,6 +7,7 @@ import { nodeRecordPorts, runNodeRecord } from "./node-record-ports.ts";
 import * as ad from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
+import { classifyRef, loadSnapshot, type RoundSnapshot } from "./round-decide.ts";
 
 export { nodeGatePorts, nodeTarget } from "./node-round-io.ts";
 export { nodeRecordPorts, runNodeRecord };
@@ -17,22 +18,46 @@ export interface NodeRoundOptions {
   readonly print: h.Print;
   readonly warn?: h.Print;
 }
-export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<io.Gate> {
+export function createNodeRoundPorts(
+  a: h.Row,
+  opts: NodeRoundOptions,
+): { ports: ad.RoundPorts<io.Gate>; fetched: () => ReadonlySet<string> | undefined } {
   const { env, cwd, print } = opts;
   const alias = (s: h.RoundAssets) => (n: string) => io.aliasRepo(n, io.repoAliases(s.map)) ?? n;
   const ledgerFor = (ap: string) => join(dirname(resolve(cwd, ap)), "ledger.jsonl");
   const ap = () => h.named(a.assets) ?? assetsPath(env, env.HOME ?? "");
   const ledger = () => h.named(a.ledger) ?? ledgerFor(ap());
   let last: h.RoundAssets = { map: new Map(), text: "" };
-  return {
+  let snapshot: RoundSnapshot | undefined;
+  const cachedAssets = (p: string): h.RoundAssets => {
+    if (snapshot?.assets.kind === "ok") return (last = snapshot.assets.assets);
+    return (last = h.readAssetsFile(p));
+  };
+  const fetched = (): ReadonlySet<string> | undefined =>
+    snapshot?.remotes.kind === "ok" ? snapshot.remotes.fetched : undefined;
+  const ensureSnapshot = (root: string): void => {
+    const loaded = loadSnapshot(a, ap, root, env);
+    if (loaded.decision.kind === "defer") h.defer(loaded.decision.reason);
+    snapshot = loaded.snapshot;
+    if (loaded.snapshot.assets.kind === "ok") last = loaded.snapshot.assets.assets;
+  };
+  const ports: ad.RoundPorts<io.Gate> = {
     print,
     home: env.HOME,
     defaultAssets: ap,
     defaultLedger: ledgerFor,
     isDir: (p) => statSync(p, { throwIfNoEntry: false })?.isDirectory() === true,
+    precheck: () => {
+      const ref = classifyRef(a);
+      if (ref.kind === "defer") h.defer(ref.reason);
+    },
     defaultRepoDir: () => h.wrapDefer(() => ad.toplevel({ cwd, env }) ?? cwd),
-    compatibility: (root) => (h.deferUnsupportedFlags(a), ad.compatibility(root)),
-    assets: (p) => (last = h.readAssetsFile(p)),
+    compatibility: (root) => (
+      h.deferUnsupportedFlags(a),
+      ensureSnapshot(root),
+      ad.compatibility(root)
+    ),
+    assets: cachedAssets,
     target: (root, s, out) => io.nodeTarget(a, root, s, env, out ?? print),
     range: ad.checkoutRange(env),
     logRepo: (root, s) =>
@@ -104,6 +129,7 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
         cwd,
         print,
         retry: ctx.retry,
+        fetched: fetched(),
       });
       return runNodeRecord(
         input,
@@ -136,9 +162,12 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     selection: () => ({
       ap: ap(),
       ledger: ledger(),
-      assets: () => (last = h.readAssetsFile(ap())).map,
+      assets: () => cachedAssets(ap()).map,
       now: () => io.parseStamp(h.nowIso(a.now)).micros,
       identity: () => false,
     }),
   };
+  return { ports, fetched };
 }
+export const nodeRoundPorts = (a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<io.Gate> =>
+  createNodeRoundPorts(a, opts).ports;
