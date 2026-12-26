@@ -37,7 +37,7 @@ function identity(row: Row): [string, string] | null {
   return null;
 }
 
-function unlinked(value: unknown): boolean {
+export function rowTruthy(value: unknown): boolean {
   if (Array.isArray(value)) return value.length !== 0;
   if (value instanceof Map) return value.size !== 0;
   if (typeof value === "object" && value !== null) return Object.keys(value).length !== 0;
@@ -54,7 +54,7 @@ export function distinctOccurrences(
   const occurrences = new Map<number, string | null>();
   for (const [line, row, stamp] of [...rows].sort((a, b) => a[2] - b[2] || a[0] - b[0])) {
     const sig = row.signature;
-    if (row.event !== "friction" || !validSignature(sig) || unlinked(row.unlinked)) continue;
+    if (row.event !== "friction" || !validSignature(sig) || rowTruthy(row.unlinked)) continue;
     const [kind = "", gate = "", reason = ""] = sig.split(":");
     const ref = identity(row);
     if (ref === null || (gateKinds.includes(kind) && gateKind(gate, reason) !== kind)) {

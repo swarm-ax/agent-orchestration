@@ -1,0 +1,145 @@
+{
+  "cache": {
+    "example/widget": {
+      "8": {
+        "state": "open",
+        "ts": "2026-12-26T12:00:00Z"
+      },
+      "9": {
+        "state": "open",
+        "ts": "2026-12-26T12:00:00Z"
+      }
+    }
+  },
+  "now": "2026-12-26T12:00:00Z",
+  "cases": [
+    {
+      "rows": [
+        {
+          "event": "friction",
+          "ts": "2026-12-25T12:00:00Z",
+          "repo": "widget",
+          "issue": "other/widget#8"
+        },
+        {
+          "event": "friction",
+          "ts": "2026-12-25T12:00:00Z",
+          "repo": "widget",
+          "issue": "example/widget#8"
+        },
+        {
+          "event": "friction",
+          "ts": "2026-12-25T12:00:00Z",
+          "repo": "widget",
+          "issue": "#9",
+          "thread": "t-9"
+        }
+      ],
+      "status": 0,
+      "stdout": "#8: 2 occurrence(s), decay 1.81, 1 repo(s), 0 thread(s)\n#9: 1 occurrence(s), decay 0.91, 1 repo(s), 1 thread(s)\naction: dispatch #8 next\n",
+      "stderr": "",
+      "identity": [
+        {
+          "key": ["widget", 8],
+          "forge": "other/widget",
+          "observation": [null, false]
+        },
+        {
+          "key": ["widget", 8],
+          "forge": "example/widget",
+          "observation": ["open", true]
+        },
+        {
+          "key": ["widget", 9],
+          "forge": null,
+          "observation": ["open", true]
+        }
+      ],
+      "ranked": [
+        {
+          "key": ["widget", 8],
+          "qualified": "example/widget",
+          "occurrences": 2,
+          "score": 3.2171709927917203,
+          "decay": 1.8114473285278134,
+          "reasons": ["2 occurrence(s), decay 1.81", "1 repo(s), 0 thread(s)"],
+          "dispatch": true
+        },
+        {
+          "key": ["widget", 9],
+          "qualified": "example/widget",
+          "occurrences": 1,
+          "score": 2.35858549639586,
+          "decay": 0.9057236642639067,
+          "reasons": ["1 occurrence(s), decay 0.91", "1 repo(s), 1 thread(s)"],
+          "dispatch": true
+        }
+      ],
+      "missing": []
+    },
+    {
+      "rows": [
+        {
+          "event": "friction",
+          "ts": "2026-12-25T12:00:00Z",
+          "repo": "widget",
+          "issue": "example/widget#8"
+        },
+        {
+          "event": "friction",
+          "ts": "2026-12-25T12:00:00Z",
+          "repo": "widget",
+          "issue": "other/widget#8"
+        },
+        {
+          "event": "friction",
+          "ts": "2026-12-25T12:00:00Z",
+          "repo": "widget",
+          "issue": "#9",
+          "thread": "t-9"
+        }
+      ],
+      "status": 0,
+      "stdout": "note: missing forge observation for other/widget#8; run orch.py board --reconcile --assets assets.yaml --ledger ledger.jsonl --plans-dir plans --now 2026-12-26T12:00:00Z\n#8: 2 occurrence(s), decay 1.81, 1 repo(s), 0 thread(s)\n#9: 1 occurrence(s), decay 0.91, 1 repo(s), 1 thread(s)\naction: dispatch #8 next\n",
+      "stderr": "",
+      "identity": [
+        {
+          "key": ["widget", 8],
+          "forge": "example/widget",
+          "observation": ["open", true]
+        },
+        {
+          "key": ["widget", 8],
+          "forge": "other/widget",
+          "observation": [null, false]
+        },
+        {
+          "key": ["widget", 9],
+          "forge": null,
+          "observation": ["open", true]
+        }
+      ],
+      "ranked": [
+        {
+          "key": ["widget", 8],
+          "qualified": "other/widget",
+          "occurrences": 2,
+          "score": 3.2171709927917203,
+          "decay": 1.8114473285278134,
+          "reasons": ["2 occurrence(s), decay 1.81", "1 repo(s), 0 thread(s)"],
+          "dispatch": true
+        },
+        {
+          "key": ["widget", 9],
+          "qualified": "example/widget",
+          "occurrences": 1,
+          "score": 2.35858549639586,
+          "decay": 0.9057236642639067,
+          "reasons": ["1 occurrence(s), decay 0.91", "1 repo(s), 1 thread(s)"],
+          "dispatch": true
+        }
+      ],
+      "missing": [[["widget", 8], "other/widget"]]
+    }
+  ]
+}
