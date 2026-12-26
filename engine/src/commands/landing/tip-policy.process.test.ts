@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -16,13 +16,17 @@ catalog = orch.load_catalog_with_local(sys.argv[3], sys.argv[4]) if len(sys.argv
 p=orch._load_repo_policy(sys.argv[2], catalog=catalog, check_fs=False, base_tip='HEAD')
 print(json.dumps(dict(parsed=p['parsed'], errors=p['errors'], warnings=p['warnings'])))`;
 
-function compare(lines: string, models?: "valid" | "invalid"): void {
+function compare(lines: string, models?: "valid" | "invalid" | "warning"): void {
   const dir = mkdtempSync(join(tmpdir(), "tip-policy-"));
   try {
     writeFileSync(join(dir, "AGENTS.md"), `## Orchestration\n${lines}\n`);
+    if (models === "warning") {
+      mkdirSync(join(dir, ".agents"));
+      writeFileSync(join(dir, ".agents", "orchestration.md"), lines + "\n");
+    }
     for (const args of [
       ["init", "-q"],
-      ["add", "AGENTS.md"],
+      ["add", "."],
       ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "policy"],
     ]) {
       const git = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
@@ -55,8 +59,8 @@ function compare(lines: string, models?: "valid" | "invalid"): void {
       errors: string[];
       warnings: string[];
     };
-    if (models === "invalid") {
-      assert.ok(expected.errors.length + expected.warnings.length > 0, py.stdout);
+    if (models === "invalid" || models === "warning") {
+      assert.ok((models === "invalid" ? expected.errors : expected.warnings).length > 0, py.stdout);
       assert.throws(() => facts.identityPolicy("HEAD"), Deferral);
     } else assert.deepEqual(facts.identityPolicy("HEAD"), expected.parsed);
   } finally {
@@ -117,3 +121,7 @@ for (const raw of [
     compare("- Models: " + raw, "invalid");
   });
 }
+
+void test("tip Models defers when Python warns about competing policy files", () => {
+  compare("- Models: interface → family:anthropic", "warning");
+});
