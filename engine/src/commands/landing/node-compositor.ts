@@ -192,12 +192,11 @@ export function nodeCompositorPorts(
       const lIn = { a, repoDir, ledgerRealpath: lr, assets: as.map, readJson, emit, facts };
       const res = ld.landingInputs(lIn);
       if ("rc" in res) return nr.stopHold(a, gate, res, "preflight", emit);
-      const replay = { ...res.replay };
       Object.assign(a, res.a);
       const prepared = res.prepared ? { ...res.prepared, saved: res.saved } : null;
       const [clearing, item] = [ld.named(a, "clear_followup"), res.prepared?.item ?? null];
       const [catalogPath, assets] = [ld.optStr(a, "catalog") ?? "", as.map];
-      const m1 = { gate, replay, clearing, item, prepared, li: res, repoDir };
+      const m1 = { gate, replay: res.replay, clearing, item, prepared, li: res, repoDir };
       const m2 = { assetsPath: ap, catalogPath, ledgerPath: lp, assets, decidedAssets: decided };
       const result: NodePre = {
         ...m1,
@@ -242,10 +241,15 @@ export function nodeCompositorPorts(
       if (ld.named(a, "clear_followup")) rh.defer("--clear-followup");
       if (pol.lp.signal !== "none") rh.defer("live attestation");
       if (a["risk"] === "high" || (pre.prepared && pol.lp.required)) {
-        const { replay, assets, prepared } = pre;
         const catalog = () => nr.loadCat(pre, existsSync);
-        const context = { a, replay, assets, catalog, policy: pol.lp, now: nr.nowOf(pol.lp.now) };
-        const linked = prepared?.state.linked_issues ?? [];
+        const context = {
+          a,
+          assets: pre.assets,
+          catalog,
+          policy: pol.lp,
+          now: nr.nowOf(pol.lp.now),
+        };
+        const linked = pre.prepared?.state.linked_issues ?? [];
         if (pre.followups)
           pre.followups.plan = nr.planFollowups({ ...context, linked, item: pre.item });
       }

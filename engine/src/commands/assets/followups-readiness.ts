@@ -33,11 +33,8 @@ export function assetOffers(assets: YamlMap, catalog: YamlMap, listing = true): 
       return real.flatMap((group) => {
         const mids = group.get("models");
         if (!Array.isArray(mids)) return [];
-        if (
-          listing &&
-          models.modelPolicy(pool, undefined, undefined, group, () => false) === "avoid"
-        )
-          return [];
+        const policy = () => models.modelPolicy(pool, undefined, undefined, group, () => false);
+        if (listing && policy() === "avoid") return [];
         return mids.map((value) => {
           const mid = scalarText(value);
           if (listing && models.modelGroup(pool, mid, offerModel(resolve, mid, pool)) !== group)
@@ -113,3 +110,4 @@ export function readiness(
     return { matched, usable: [...labels].join(", ") };
   };
 }
+export { resolvePoolIdForHarness } from "./followups-actions.ts";

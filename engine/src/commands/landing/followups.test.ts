@@ -18,7 +18,6 @@ providers:
   const a = { ref, risk: "high" };
   const plan = planFollowups({
     a,
-    replay: a,
     assets,
     catalog: () => catalog,
     item: null,
@@ -27,6 +26,6 @@ providers:
     now: { ms: Date.parse("2026-12-26T11:00:00Z"), offsetMinutes: 0 },
   });
   assert.equal(plan.reason, "review-followup-reset");
-  assert.equal(plan.blockingInputs[0]?.[1], "2026-12-26T08:00:00-05:00");
+  assert.equal(plan.blockers[0]?.reset, "2026-12-26T08:00:00-05:00");
   assert.equal(plan.action?.includes("08:02:00-05:00"), true);
 });

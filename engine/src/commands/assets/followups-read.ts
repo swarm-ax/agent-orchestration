@@ -117,8 +117,7 @@ export function needLabel(
 ): string {
   if (available === undefined) return need;
   if (need.startsWith("!")) {
-    const [other, ...parts] = need.slice(1).split("/");
-    const tier = parts.join("/");
+    const [other, tier = ""] = need.slice(1).split("/");
     if (exposed?.some((m) => models.family(m) === other) !== true)
       return `another family at ${tier}`;
   }
@@ -139,8 +138,7 @@ export function rejectUnknown(unknown: string[]): never {
   const stderr = `usage: orch.py [-h] <command> ...\norch.py: error: unrecognized arguments: ${unknown.join(" ")}\nsee python3 ${skillFile("scripts/orch.py")} followups --help for supported flags\n`;
   return finish(handled(2, [], stderr));
 }
-
-export { followupOrigin, followupSelectors } from "./followups-actions.ts";
+export { followupOrigin } from "./followups-actions.ts";
 export { cap, scalarText } from "./followups-render.ts";
 export type { PyObject } from "./followups-gate-io.ts";
 export { toGatePy } from "./followups-gates.ts";

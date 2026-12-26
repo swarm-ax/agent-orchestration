@@ -63,6 +63,7 @@ void test("landing followups match Python decisions and record the same hold rea
       },
       {
         name: "unscoped",
+        defer: true,
         rows: [{ ...entry, ref: "current-task" }],
         code: 3,
         output: pythonRegex("clear and retry"),
@@ -149,7 +150,19 @@ void test("landing followups match Python decisions and record the same hold rea
       const pythonIndex = JSON.parse(indexText()) as Record<string, { followups: string[] }>;
       rmSync(ledger + ".gates.json", { force: true });
       writeFileSync(ledger, baseline);
+      const state = join(fx.dir, "state");
+      const before = readdirSync(state);
+      const ledgerBefore = readFileSync(ledger);
+      const assetsBefore = readFileSync(fx.assets);
       const ts = landCheckCmd(args, { cwd: fx.repo, env: fx.env });
+      if (c.defer === true) {
+        assert.deepEqual(ts, { status: "defer", reason: "followup-association" });
+        assert.deepEqual(readdirSync(state), before);
+        assert.deepEqual(readFileSync(ledger), ledgerBefore);
+        assert.deepEqual(readFileSync(fx.assets), assetsBefore);
+        continue;
+      }
+
       assert.deepEqual(ts, { status: "handled", ...py }, c.name);
       assert.deepEqual(gates(), expected, c.name);
       const nativeIndex = JSON.parse(indexText()) as typeof pythonIndex;
@@ -225,10 +238,11 @@ void test("forge followups distinguish a different item, an unscoped ref, and an
       { ref: "github.com/org/demo#8", code: 0, phrase: pythonRegex("action: pass the receipt") },
       {
         ref: "https://github.com/org/demo/pull/7",
+        defer: true,
         code: 3,
         phrase: pythonRegex("legacy_item_refs"),
       },
-      { ref: label, code: 3, phrase: pythonRegex("legacy_item_refs") },
+      { ref: label, defer: true, code: 3, phrase: pythonRegex("legacy_item_refs") },
       { ref: label, associated: true, code: 3, phrase: pythonRegex("usable now") },
       { ref: target, code: 3, phrase: pythonRegex("usable now") },
     ];
@@ -282,7 +296,19 @@ void test("forge followups distinguish a different item, an unscoped ref, and an
       assert.equal(py.exitCode, c.code, py.stdout + py.stderr);
       assert.match(py.stdout, c.phrase);
       seed();
+      const state = join(fx.dir, "state");
+      const before = readdirSync(state);
+      const ledgerBefore = readFileSync(ledger);
+      const assetsBefore = readFileSync(fx.assets);
       const ts = landCheckCmd(args, { cwd: fx.repo, env: fx.env });
+      if (c.defer === true) {
+        assert.deepEqual(ts, { status: "defer", reason: "followup-association" });
+        assert.deepEqual(readdirSync(state), before);
+        assert.deepEqual(readFileSync(ledger), ledgerBefore);
+        assert.deepEqual(readFileSync(fx.assets), assetsBefore);
+        continue;
+      }
+
       assert.deepEqual(ts, { status: "handled", ...py }, c.ref);
     }
   } finally {
