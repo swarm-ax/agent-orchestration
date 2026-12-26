@@ -19,12 +19,9 @@ type Offer = Candidate & { rung: string };
 const unsafeInt = (v: unknown): boolean => typeof v === "number" && !Number.isSafeInteger(v);
 type Receipt = { offers: Offer[]; complexity: string; risk: string };
 
-export function digits(value: number, places: number, decay = 1): string {
+export function digits(value: number, places: number): string {
   const scaled = value * 10 ** places;
-  if (
-    !Number.isFinite(value) ||
-    Math.abs(scaled - Math.floor(scaled) - 0.5) < Math.max(1e-4, scaled * (1 - decay))
-  )
+  if (!Number.isFinite(value) || Math.abs(scaled - Math.floor(scaled) - 0.5) < 1e-4)
     return deferNow("calibration rounding boundary needs Python");
   return value.toFixed(places);
 }
