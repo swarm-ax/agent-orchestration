@@ -264,6 +264,14 @@ await test("F3: final-review policy commit on another branch (without touching H
     (box) => box.repo.git("symbolic-ref", "-d", "refs/remotes/origin/HEAD"),
     { final: true },
   );
+  // R3-1 (#2055): symref repointed outside the remote's refs under the lock triggers reload & defer
+  runDiff(
+    { name: "r3-1-symref-outside-remote", ledger: "", env: handedOff },
+    flags(),
+    "insideLock",
+    (box) => box.repo.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/master"),
+    { final: true },
+  );
 });
 
 await test("F3: linked worktree final-review remote HEAD deletion is caught via git query replay", () => {
