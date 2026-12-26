@@ -9,7 +9,6 @@ import { parseArgs } from "node:util";
 import { availableParallelism, localWorkerCap, lowerPriorityLocally } from "./local-priority.ts";
 import { referenceReaders } from "./reference-readers.ts";
 import { scratchRoot } from "./scratch-root.ts";
-import processWeightSeconds from "./test-timing/process-weights.json" with { type: "json" };
 
 function readText(path: string): string {
   try {
@@ -68,6 +67,9 @@ export const EXCLUSIVE_TESTS = new Set([
 
 // Hosted CI duration estimates in seconds, keyed by engine-relative test path.
 export const DEFAULT_PROCESS_WEIGHT = 4;
+const processWeightSeconds = JSON.parse(
+  readFileSync(new URL("./test-timing/process-weights.json", import.meta.url), "utf8"),
+) as Record<string, number>;
 export const processWeights = new Map(Object.entries(processWeightSeconds));
 
 export function processShard(paths: string[], shard: string | undefined): string[] {

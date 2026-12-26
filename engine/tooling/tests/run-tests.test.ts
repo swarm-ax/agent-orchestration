@@ -23,8 +23,8 @@ void test("the four process shards cover every eligible test once with measured 
   const shards = ["1/4", "2/4", "3/4", "4/4"].map((shard) => processShard(eligible, shard));
   assert.deepEqual(shards.flat().sort(), eligible);
 
-  const sums = shards.map((files) =>
-    files.reduce((sum, file) => sum + (processWeights.get(file) ?? 0), 0),
+  const sums = shards.map((shardFiles) =>
+    shardFiles.reduce((sum, file) => sum + (processWeights.get(file) ?? 0), 0),
   );
   assert.ok(
     Math.max(...sums) - Math.min(...sums) < 60,
