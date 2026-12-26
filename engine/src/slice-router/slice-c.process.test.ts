@@ -497,9 +497,13 @@ const specs: Spec[] = [
     [["retro-check", ...ROUTE]],
     { home: { "ledger.jsonl": BOUND, "assets.yaml": "{}\n" } },
   ),
-  dfr("retro-check with a ledger", "not an upstream route", [["retro-check", "--repo", "r"]], {
-    home: LEDGER,
-  }),
+  ro("retro-check of a ledger", [["retro-check", "--repo", "r"]], { home: LEDGER }),
+  dfr(
+    "retro-check of a ledger with friction",
+    "backlog advice needs the ranking",
+    [["retro-check", "--repo", "r"]],
+    { home: { "ledger.jsonl": '{"event":"friction","repo":"r"}\n' } },
+  ),
   dfr("backlog with a ledger", "plans or ledger present", [["backlog", "--repo", "r"]], {
     home: LEDGER,
   }),

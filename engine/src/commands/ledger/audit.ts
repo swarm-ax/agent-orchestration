@@ -7,13 +7,14 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { deferNow } from "../shared/result.ts";
 import { createReceiptScan, receiptTtlHours, rowStampUs } from "./audit-receipts.ts";
+import { scopedName, type AuditScope, type Named } from "./audit-scope.ts";
 import { snapshotAttempts } from "./audit-snapshots.ts";
 import { flagStamp } from "./clock.ts";
 
 export { receiptTtlHours };
 
 /** `REPO_OPTIONAL_EVENTS`: rows no audit looks at. */
-const REPO_OPTIONAL =
+export const REPO_OPTIONAL =
   "gate usage quota-sample runtime-evidence capacity identity-correction stalled-tick board-nudge".split(
     " ",
   );
@@ -41,6 +42,11 @@ function repoOf(row: Row): string | undefined {
   return PLAIN_REPO.test(row.repo) ? row.repo : deferNow("repository name needs Python");
 }
 
+const plainName = (row: Row, repoKey: (name: string) => string): Named => {
+  const name = repoOf(row);
+  return { name, mapped: name === undefined ? undefined : repoKey(name) };
+};
+
 const roleOf = ({ role }: Row): string =>
   typeof role === "string" && ROLES.includes(role) ? role : "implementer";
 
@@ -64,6 +70,7 @@ function gapScan(
   keep: Keep,
   repoKey: (name: string) => string,
   plansDir: string | undefined,
+  scope?: AuditScope,
 ) {
   const opens = new Map<string, { label: string; rows: number[] }>();
   const selections = new Set<string>();
@@ -76,27 +83,40 @@ function gapScan(
     keep(detail.length);
     found.shown.push(detail);
   };
+  const lastRow = scope?.lastRow ?? -1;
+  /** The row's repository under the aliases; `tell` hears of a suspicious name. */
+  const mappedOf = (row: Row, at: string, tell: typeof note): string | undefined => {
+    const { name: repo, mapped } = scope ? scopedName(row.repo, repoKey) : plainName(row, repoKey);
+    // A name is judged as stored; only its label was cut.
+    if (suspicious(scope && repo !== undefined ? String(row.repo) : repo)) {
+      const detail = `${at}: ${repo ?? "<missing or path>"}`;
+      if (scope === undefined || mapped === scope.repo) tell("row(s) with suspicious repo", detail);
+      else if (suspicious(mapped)) tell("row(s) with unaliased suspicious repo", detail);
+    }
+    return mapped;
+  };
   const add = (pos: number, row: Row): void => {
     const at = `row ${pos + 1}`;
-    const repo = repoOf(row);
-    const mapped = repo === undefined ? undefined : repoKey(repo);
-    if (suspicious(repo))
-      note("row(s) with suspicious repo", `${at}: ${repo ?? "<missing or path>"}`);
+    const fresh = pos > lastRow;
+    const tell = fresh ? note : () => undefined;
+    const mapped = mappedOf(row, at, tell);
+    if (scope !== undefined && mapped !== scope.repo) return;
     const { event, ref } = row;
     if (event !== "select" && event !== "complete") return;
     const role = roleOf(row);
     const name = typeof ref === "string" ? (cleanRef(ref) ?? "item") : "unreferenced item";
     const missing = row.select_missing === true;
     if (missing && event === "complete")
-      note("complete(s) without a select", `${at}: ${name} (${role})`);
+      tell("complete(s) without a select", `${at}: ${name} (${role})`);
     if (typeof ref !== "string" || pyStrip(ref) === "") {
-      if (event === "select") note("select(s) without item ref", at);
+      if (event === "select") tell("select(s) without item ref", at);
       return;
     }
     const key = JSON.stringify([mapped, name, role]);
     if (event === "select") {
       keep(key.length);
       selections.add(key);
+      if (!fresh) return;
     }
     let open = opens.get(key);
     if (open === undefined) {
@@ -114,7 +134,7 @@ function gapScan(
     const active =
       plansDir === undefined
         ? new Map<string, number>()
-        : snapshotAttempts(plansDir, selections, repoKey, note);
+        : snapshotAttempts(plansDir, selections, repoKey, note, scope);
     for (const [key, { label, rows }] of opens) {
       const orphaned = Math.max(0, rows.length - (active.get(key) ?? 0));
       for (let i = 0; i < orphaned; i++) {
@@ -133,13 +153,14 @@ const clockUs = (at: Date, us: bigint): bigint =>
   (((us % 1_000_000n) + 1_000_000n) % 1_000_000n);
 
 /** `_ledger_daily` in the local zone: today's rows against yesterday's up to the same time. */
-function dropScan(now: Date, keep: Keep, repoKey: (name: string) => string) {
+function dropScan(now: Date, keep: Keep, repoKey: (name: string) => string, scope?: AuditScope) {
   const nowUs = BigInt(now.getTime()) * 1000n;
   const nowClock = clockUs(now, nowUs);
   const today = dayOf(now);
   const counts = new Map<string, { total: number[]; friction: number[] }>();
   const add = (row: Row): void => {
     if (row.ts === undefined) return;
+    if (scope !== undefined && scopedName(row.repo, repoKey).mapped !== scope.repo) return;
     if (typeof row.ts !== "string") deferNow("row stamp needs Python");
     const parsed = rowStampUs(row.ts);
     if (parsed === undefined) return;
@@ -147,10 +168,10 @@ function dropScan(now: Date, keep: Keep, repoKey: (name: string) => string) {
     const age = Math.round((today - dayOf(at)) / 86_400_000);
     if (us > nowUs || age > 1 || clockUs(at, us) > nowClock) return;
     const day = age === 0 ? 1 : 0;
-    const raw = repoOf(row);
-    const repo = raw === undefined ? undefined : repoKey(raw);
+    const repo = scope?.repo ?? plainName(row, repoKey).mapped;
     checkLabel(repo, 80);
-    for (const key of repo === undefined || suspicious(repo) ? [""] : ["", repo]) {
+    const shared = repo === undefined || suspicious(repo) ? [""] : ["", repo];
+    for (const key of scope ? [scope.repo] : shared) {
       let count = counts.get(key);
       if (count === undefined) {
         keep(key.length);
@@ -190,6 +211,38 @@ export type AuditOptions = {
   plansDir?: string;
 };
 
+type Rows = Iterable<readonly [pos: number, row: Row]>;
+type RowsOptions = AuditOptions & { scope?: AuditScope; keep?: Keep };
+type Audit = { lines: string[]; actions: string[] };
+
+/** The gaps and daily drops of `rows`, and the actions they need; of one repository in a `scope`. */
+export function auditRows(rows: Rows, now: Date, full: boolean, options: RowsOptions): Audit {
+  const { repoKey = (name) => name, plansDir, scope, keep = retention() } = options;
+  const gaps = gapScan(full, keep, repoKey, plansDir, scope);
+  const daily = dropScan(now, keep, repoKey, scope);
+  for (const [pos, row] of rows) {
+    gaps.add(pos, row);
+    daily.add(row);
+  }
+  const findings = [...gaps.done()];
+  const drops = daily.done();
+  const lines = findings.flatMap(([reason, { count, shown }]) => [
+    `ledger: ${count} ${reason}`,
+    ...(full || count <= 1 ? shown : [...shown, `… ${count - 1} more (rerun with --full)`]).map(
+      (row) => `  ${row}`,
+    ),
+  ]);
+  lines.push(...capped(drops, 10, full).map((drop) => `ledger: ${drop}`));
+  const count = findings.reduce((sum, [, found]) => sum + found.count, 0);
+  const actions: string[] = [];
+  if (count > 0)
+    actions.push(
+      `backfill ${count} ledger gap(s) and map suspicious names via preferences.ledger.repo_aliases`,
+    );
+  if (drops.length > 0) actions.push(`investigate ${drops.length} daily ledger drop(s)`);
+  return { lines, actions };
+}
+
 /** The lines `ledger-check` prints for the ledger in `folder`. */
 export function auditLines(
   folder: string,
@@ -198,35 +251,17 @@ export function auditLines(
   options: AuditOptions = {},
 ): string[] {
   const keep = retention();
-  const repoKey = options.repoKey ?? ((name) => name);
-  const gaps = gapScan(full, keep, repoKey, options.plansDir);
-  const daily = dropScan(now, keep, repoKey);
   const receipts = createReceiptScan(now, options.ttlHours ?? 24, keep);
-  for (const [pos, row] of entriesOf(folder)) {
-    receipts.add(pos, row);
-    const { event } = row;
-    if (typeof event === "string" && REPO_OPTIONAL.includes(event)) continue;
-    gaps.add(pos, row);
-    daily.add(row);
+  function* audited(): Generator<readonly [pos: number, row: Row]> {
+    for (const [pos, row] of entriesOf(folder)) {
+      receipts.add(pos, row);
+      const { event } = row;
+      if (typeof event !== "string" || !REPO_OPTIONAL.includes(event)) yield [pos, row];
+    }
   }
-  const findings = [...gaps.done()];
-  const drops = daily.done();
+  const { lines, actions } = auditRows(audited(), now, full, { ...options, keep });
   const receiptFindings = receipts.done();
-  const lines = findings.flatMap(([reason, { count, shown }]) => [
-    `ledger: ${count} ${reason}`,
-    ...(full || count <= 1 ? shown : [...shown, `… ${count - 1} more (rerun with --full)`]).map(
-      (row) => `  ${row}`,
-    ),
-  ]);
-  lines.push(...capped(drops, 10, full).map((drop) => `ledger: ${drop}`));
   lines.push(...capped(receiptFindings, 10, full).map((finding) => `ledger: ${finding}`));
-  const count = findings.reduce((sum, [, found]) => sum + found.count, 0);
-  const actions: string[] = [];
-  if (count > 0)
-    actions.push(
-      `backfill ${count} ledger gap(s) and map suspicious names via preferences.ledger.repo_aliases`,
-    );
-  if (drops.length > 0) actions.push(`investigate ${drops.length} daily ledger drop(s)`);
   if (receiptFindings.length > 0)
     actions.push(
       "inspect the listed ledger rows and rerun select with a fresh --run-id for any pending dispatch",

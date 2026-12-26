@@ -6,12 +6,10 @@ import { openPolicy } from "../../host/policy.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { PyFloat, type PyJson } from "../landing/forge/py-json.ts";
 import type { LogAssets } from "../ledger/log-assets.ts";
-import { repoOf, toplevel } from "../ledger/log-repo.ts";
+import { repoOf, toplevel, type Where } from "../ledger/log-repo.ts";
 import { compatibility, typed } from "../review/round-policy.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
-
-type Where = { cwd: string; env: Readonly<Record<string, string | undefined>> };
 
 /** `RETRO_BYPASS`: how many of P0..P3 count as urgent. */
 const BYPASS: Readonly<Record<string, number>> = {
@@ -37,7 +35,7 @@ const bypass = (value: unknown): boolean =>
   typeof value === "string" && Object.hasOwn(BYPASS, value);
 
 /** The `Retro` policy checks of `_PROCESS_MAPS`: one invalid value drops the whole field. */
-const CHECKS: Readonly<Record<string, (value: unknown) => boolean>> = {
+export const CHECKS: Readonly<Record<string, (value: unknown) => boolean>> = {
   advise_on_land: flag,
   advise_on_item_done: flag,
   gate_manual_clear_ratio: ratio,
@@ -53,8 +51,8 @@ const CHECKS: Readonly<Record<string, (value: unknown) => boolean>> = {
 export type Config = { gap: number; urgent: readonly string[] };
 
 /** The `Retro` options a repository policy sets, each checked as `_PROCESS_MAPS` checks it. */
-function retroOptions(policy: Policy): ReadonlyMap<string, PyJson> {
-  const raw = policy.fields.get("Retro");
+export function retroOptions(policy: Policy | undefined): ReadonlyMap<string, PyJson> {
+  const raw = policy?.fields.get("Retro");
   const options = raw === undefined ? undefined : typed("Retro", raw)?.[0];
   if (options === undefined) {
     if (raw !== undefined) deferNow("an unreadable Retro policy");
@@ -69,20 +67,26 @@ function retroOptions(policy: Policy): ReadonlyMap<string, PyJson> {
 export const retroOptionsAt = (root: string): ReadonlyMap<string, PyJson> =>
   retroOptions(openPolicy(root));
 
-/** `_retro_policy`: the checkout's `Retro` options, only when the checkout is `repo`'s own. */
-function retroPolicy(env: Where, assets: LogAssets, repo: string): ReadonlyMap<string, PyJson> {
+/** `_retro_policy`: the policy of an `explicit` checkout, or of one that is `repo`'s own. */
+export function projectPolicy(
+  env: Where,
+  assets: LogAssets,
+  repo: string,
+  explicit = false,
+): Policy | undefined {
   const root = toplevel(env) ?? env.cwd;
   if ([".agents/orchestration.md", "AGENTS.md"].every((file) => isAbsent(join(root, file))))
-    return new Map();
+    return undefined;
   const policy = openPolicy(root);
-  if (!policy.found || repoOf("", env, assets.repoKey) !== repo) return new Map();
+  if (!policy.found) return undefined;
+  if (!explicit && repoOf("", env, assets.repoKey) !== repo) return undefined;
   compatibility(root);
-  return retroOptions(policy);
+  return policy;
 }
 
 /** `_retro_options`, for the gap and the severity that `--if-due` reads. */
 export const configOf = (env: Where, assets: LogAssets, repo: string): Config =>
-  configWith(assets, () => retroPolicy(env, assets, repo));
+  configWith(assets, () => retroOptions(projectPolicy(env, assets, repo)));
 
 /** `_retro_options` over the `Retro` options `project` reads, for the gap and the urgent rows. */
 export function configWith(assets: LogAssets, project: () => ReadonlyMap<string, PyJson>): Config {
