@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { parseLandCheck } from "../shared/namespace.ts";
@@ -27,14 +26,14 @@ function setup(t: TestContext, options = "") {
       encoding: "utf8",
     }).trim();
   const commit = (file: string) => {
-    writeFileSync(join(repo, file), "new content\n");
+    writeFileSync(repo + "/" + file, "new content\n");
     git("add", file);
     git("commit", "-qm", "change");
     return git("rev-parse", "HEAD");
   };
-  const ledger = join(dir, "ledger.jsonl"),
-    receipt = join(dir, "receipt"),
-    state = join(dir, "forge");
+  const ledger = dir + "/ledger.jsonl",
+    receipt = dir + "/receipt",
+    state = dir + "/forge";
   const args = [
     "--target",
     ref,
@@ -375,7 +374,7 @@ void test("R1 F4 invalid UTF-8 text change", (t) => {
     t,
     '- Review-options: {"text_only_paths":["README.md"]}\n',
   );
-  writeFileSync(join(repo, "README.md"), Buffer.from([255, 10]));
+  writeFileSync(repo + "/README.md", Buffer.from([255, 10]));
   git("commit", "-qam", "invalid");
   const { actual, py } = run([first]);
   assert.ok(py.stdout.includes("unreadable front matter"), py.stdout);
@@ -419,6 +418,34 @@ void test("R1 F6 inferred local tip with a different reviewed base", (t) => {
     "low",
     ...args.slice(10, 14),
   );
-  const { actual } = run([{ ...first, ref: "local", base: head, head: tip }, { ...first, ref:"local",head:tip,run_id:"later" }]);
+  const { actual } = run([
+    { ...first, ref: "local", base: head, head: tip },
+    { ...first, ref: "local", head: tip, run_id: "later" },
+  ]);
+  assert.equal(actual.status, "defer");
+});
+void test("R1 F6 explicit local base resolves to the reviewed merge base", (t) => {
+  const { run, first, head, base, git, commit, args, repo } = setup(t);
+  git("checkout", "-q", "--detach", base);
+  const upstream = commit("upstream");
+  git("checkout", "-q", "feat");
+  args.splice(
+    0,
+    args.length,
+    "--ref",
+    "local",
+    "--repo-dir",
+    repo,
+    "--base",
+    upstream,
+    "--head",
+    head,
+    "--risk",
+    "low",
+    ...args.slice(10, 14),
+  );
+  const { actual, py } = run([{ ...first, ref: "local" }], upstream);
+  assert.equal(py.exitCode, 3, py.stdout + py.stderr);
+  assert.match(py.stdout, /target moved since the branch base/);
   assert.equal(actual.status, "defer");
 });
