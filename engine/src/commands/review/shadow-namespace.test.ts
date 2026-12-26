@@ -14,12 +14,20 @@ for (const project of [undefined, "command-project"]) {
       try {
         const path = join(dir, "ledger.jsonl");
         const row = {
-          event: "self-review", repo: "foreign", ref: "PR-12", run_id: "foreign-run",
+          event: "self-review",
+          repo: "foreign",
+          ref: "PR-12",
+          run_id: "foreign-run",
           head: "a".repeat(40),
         };
         writeFileSync(path, `${JSON.stringify(row)}\n`);
         let selected: unknown;
-        const shadowMatch = (_row: unknown, _admitted: boolean, _reader: string, namespace?: unknown) => {
+        const shadowMatch = (
+          _row: unknown,
+          _admitted: boolean,
+          _reader: string,
+          namespace?: unknown,
+        ) => {
           selected = project ?? namespace;
           return false;
         };

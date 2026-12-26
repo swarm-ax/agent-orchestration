@@ -9,7 +9,7 @@ import { reviewEntries, type Entry } from "./ledger-read.ts";
 import { isCommitSha, reviewGit, type Git } from "./refs.ts";
 
 type RowMap = Readonly<Record<string, unknown>>;
-export type ReaderShadowMatch = (r: RowMap, ok: boolean, reader: string, repo?: unknown) => boolean;
+export type ReaderShadowMatch = (r: RowMap, ok: boolean, reader: string) => boolean;
 export type RefRowsOptions = {
   events?: readonly string[] | null;
   strict?: boolean;
@@ -44,7 +44,7 @@ export function refRows(
     const [repo, rf, event] = [row.get("repo"), row.get("ref"), row.get("event")];
     const ok =
       found.length > 0 &&
-      shadowMatch({ repo, ref: rf, event }, ledgerRefKey(rf) === rk, "checkout", repo);
+      shadowMatch({ repo, ref: rf, event }, ledgerRefKey(rf) === rk, "checkout");
     if (!ok) continue;
     rows.push([pos, row]);
     for (const s of found) ids.add(s);

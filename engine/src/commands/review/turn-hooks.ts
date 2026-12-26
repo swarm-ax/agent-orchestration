@@ -56,7 +56,7 @@ export function reviewAuthorRuns(
       ((ev === "complete" || ev === "select") && roles.includes(String(entryRole({ role }))));
     const name = aliasRepo(repo, aliases);
     const hit = name !== null && names.has(name) && key(rf) === rk;
-    if (!ok || !shadowMatch({ event: ev, repo, ref: rf, role }, hit, "author", repo)) continue;
+    if (!ok || !shadowMatch({ event: ev, repo, ref: rf, role }, hit, "author")) continue;
     for (const id of [runKey(r.get("run_id")), runKey(r.get("worker_run"))])
       if (id !== undefined) runs.add(id);
   }
