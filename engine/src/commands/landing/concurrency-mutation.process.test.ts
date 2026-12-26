@@ -91,19 +91,35 @@ function expectResult(
   assert.equal(result.exitCode, code, result.stdout);
   return result.stdout;
 }
-for (const noise of ["providers", "AGENTS.md", "branch"]) {
-  void test("wait-checks ignores " + noise, (t) => {
-    const f = fixture(t);
-    if (noise === "branch") f.git("branch", "--track", "sibling", "origin/main");
-    const result = waiting(f, () => {
-      if (noise === "providers")
-        fs.appendFileSync(f.assets, "providers:\n  example:\n    quota: 0\n");
-      if (noise === "AGENTS.md") fs.appendFileSync(join(f.repo, noise), "\nLocal notes\n");
-      if (noise === "branch") f.git("branch", "-D", "sibling");
-      return {};
-    });
-    expectResult(f, result, 0);
+function atEnqueue(f: Fixture, change: () => void) {
+  let injected = false;
+  const result = github(f, (n) => {
+    if (n === 3) {
+      injected = true;
+      change();
+    }
+    return {};
   });
+  assert.ok(injected, JSON.stringify(result));
+  return result;
+}
+
+for (const noise of ["providers", "AGENTS.md", "branch"]) {
+  for (const phase of ["wait-checks", "beforeMutate"]) {
+    void test(phase + " ignores " + noise, (t) => {
+      const f = fixture(t);
+      if (noise === "branch") f.git("branch", "--track", "sibling", "origin/main");
+      const change = () => {
+        if (noise === "providers")
+          fs.appendFileSync(f.assets, "providers:\n  example:\n    quota: 0\n");
+        if (noise === "AGENTS.md") fs.appendFileSync(join(f.repo, noise), "\nLocal notes\n");
+        if (noise === "branch") f.git("branch", "-D", "sibling");
+        return {};
+      };
+      const result = phase === "wait-checks" ? waiting(f, change) : atEnqueue(f, change);
+      expectResult(f, result, 0);
+    });
+  }
 }
 
 function github(
@@ -224,18 +240,21 @@ for (const [key, value] of Object.entries({
   repo_aliases: "  ledger:\n    repo_aliases: {demo: other}",
   harnesses: "harnesses: {sample: {enabled: true}}",
 })) {
-  void test("landing identity during wait: " + key, (t) => {
-    const f = fixture(t);
-    const result = waiting(f, () => {
-      fs.appendFileSync(f.assets, value + "\n");
-      return {};
+  for (const phase of ["wait-checks", "beforeMutate"]) {
+    void test("landing identity at " + phase + ": " + key, (t) => {
+      const f = fixture(t);
+      const change = () => {
+        fs.appendFileSync(f.assets, value + "\n");
+        return {};
+      };
+      const result = phase === "wait-checks" ? waiting(f, change) : atEnqueue(f, change);
+      assert.ok(expectResult(f, result, 3).includes(identity), JSON.stringify(result));
+      assert.deepEqual(
+        fs.readdirSync(join(f.dir, "state")).filter((name) => name.startsWith("land-attempt.")),
+        [],
+      );
     });
-    assert.ok(expectResult(f, result, 3).includes(identity), JSON.stringify(result));
-    assert.deepEqual(
-      fs.readdirSync(join(f.dir, "state")).filter((name) => name.startsWith("land-attempt.")),
-      [],
-    );
-  });
+  }
 }
 
 // Observe real lock acquisitions and full ledger scans, excluding positional journal reads.
@@ -360,17 +379,4 @@ void test("definitive enqueue rejection holds without a second attempt", (t) => 
   const f = fixture(t);
   const result = github(f, () => ({}), "rejected");
   assert.ok(expectResult(f, result, 3, 1).includes("queue disabled"));
-});
-void test("local change at the last GitHub snapshot cannot invalidate beforeMutate", (t) => {
-  const f = fixture(t);
-  let injected = false;
-  const result = github(f, (n) => {
-    if (n === 3) {
-      injected = true;
-      fs.appendFileSync(join(f.repo, "AGENTS.md"), "Local notes\n");
-    }
-    return {};
-  });
-  assert.ok(injected);
-  expectResult(f, result, 0);
 });
