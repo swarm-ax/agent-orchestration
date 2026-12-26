@@ -76,33 +76,27 @@ export function parsedLine(
 type State = Map<string, PyJson>; // every value passed `validEntry`
 function withState(ports: GatePorts, create: boolean, work: (state: State | null) => void): void {
   const { files } = ports;
+  const index = `${files.realpath(ports.ledger)}.gates.json`;
+  if (create) files.makedirs(pySplit(index)[0]);
+  else if (!files.exists(index)) return work(null);
   const deadline = ports.clock.monotonic() + LOCK_WAIT_SECONDS;
-  for (;;) {
-    const index = `${files.realpath(ports.ledger)}.gates.json`;
-    if (create) files.makedirs(pySplit(index)[0]);
-    else if (!files.exists(index)) return work(null);
-    const changed = boundedLock(ports.locks, ports.clock, gatesLockPath(index), deadline, () => {
-      // Re-resolve under the lock so a repointed symlink releases and rebuilds on the current target.
-      if (`${files.realpath(ports.ledger)}.gates.json` !== index) return true;
-      const loaded = load(index);
-      const state = new Map<string, PyJson>();
-      if (isDict(loaded))
-        for (const [key, entry] of loaded) if (validEntry(key, entry)) state.set(key, entry);
-      if (!isDict(loaded) || state.size !== loaded.size)
-        ports.print("note: invalid gate index entries ignored");
-      work(state);
-      if (state.size === 0) {
-        try {
-          files.unlink(index);
-        } catch (error) {
-          if (!(error instanceof PyFileNotFoundError)) throw error;
-        }
-      } else if (!sameItem(state, loaded)) files.atomicText(index, `${compact(state)}\n`);
-      return false;
-    });
-    if (!changed) return;
-    if (ports.clock.monotonic() >= deadline) throw new PyOSError("gate target kept changing");
-  }
+  boundedLock(ports.locks, ports.clock, gatesLockPath(index), deadline, () => {
+    const loaded = load(index);
+    const state = new Map<string, PyJson>();
+    if (isDict(loaded))
+      for (const [key, entry] of loaded) if (validEntry(key, entry)) state.set(key, entry);
+    if (!isDict(loaded) || state.size !== loaded.size)
+      ports.print("note: invalid gate index entries ignored");
+    work(state);
+    if (state.size === 0) {
+      try {
+        files.unlink(index);
+      } catch (error) {
+        if (!(error instanceof PyFileNotFoundError)) throw error;
+      }
+    } else if (!sameItem(state, loaded)) files.atomicText(index, `${compact(state)}\n`);
+    return true;
+  });
 }
 
 function previousInputs(previous: PyObject): PyJson {
@@ -162,13 +156,10 @@ export function recordGate(ports: GatePorts, gate: Gate, hold: Hold | null): voi
       const previous = state.get(key) as PyObject | undefined;
       if (hold === null && previous === undefined) return;
       const now = gate.now();
-      const digest =
-        gate.inputDigest ??
-        (() => {
-          const inputs = gate.inputs();
-          return inputs === null ? null : gateDigest(inputs);
-        })();
+      const inputs = gate.inputDigest === undefined ? gate.inputs() : null;
+      const digest = gate.inputDigest ?? (inputs === null ? null : gateDigest(inputs));
       if (hold !== null) {
+        const followups = sortedText((hold.followups ?? []).map(gateFollowup));
         state.set(
           key,
           new Map<string, PyJson>([
@@ -178,10 +169,7 @@ export function recordGate(ports: GatePorts, gate: Gate, hold: Hold | null): voi
             ["inputs", digest],
             ["grants", gate.grants],
             ["retry_after", gate.retryAfter],
-            [
-              "followups",
-              sortedText((hold.followups ?? []).map(gateFollowup)).map((s): PyJson => s),
-            ],
+            ["followups", followups.map((s): PyJson => s)],
           ]),
         );
         const before = previous === undefined ? undefined : previousInputs(previous);

@@ -167,9 +167,9 @@ for (const [label, flag, value] of spacedPaths) {
   });
 }
 
-await test("--ledger symlink repointed while waiting for lock writes to new target only", () => {
-  const box = sandbox();
-  try {
+await test("--ledger symlink repointed while waiting for lock matches Python (writes old target A)", () => {
+  const [pyBox, tsBox] = [sandbox(), sandbox()];
+  const setup = (box: Box) => {
     const [dirA, dirB] = [join(box.base, "a"), join(box.base, "b")];
     mkdirSync(dirA);
     mkdirSync(dirB);
@@ -181,15 +181,50 @@ await test("--ledger symlink repointed while waiting for lock writes to new targ
     writeFileSync(targetA, "");
     writeFileSync(targetB, "");
     symlinkSync(targetA, link);
+    return { targetA, targetB, link };
+  };
+  try {
+    const py = setup(pyBox);
+    const pyScript = `
+import contextlib, os, sys
+from types import SimpleNamespace
+sys.path.insert(0, ${JSON.stringify(join(root, "skills/agent-orchestration/scripts"))})
+import orch_core as core, orch_gate_state as gs
+from datetime import datetime, timezone
+assets, link, target_b = sys.argv[1], sys.argv[2], sys.argv[3]
+orig_lock = core._sqlite_lock
+@contextlib.contextmanager
+def repointing_lock(path):
+    os.unlink(link)
+    os.symlink(target_b, link)
+    with orig_lock(path):
+        yield
+core._sqlite_lock = repointing_lock
+args = SimpleNamespace(assets=assets, ledger=link, ref="PR-7", now=None)
+gs._Gate(core, args, "defer", repo="demo", now=datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc))._record("usable-selection")
+`;
+    const pyRun = spawnSync("python3", ["-c", pyScript, pyBox.assetsPath, py.link, py.targetB], {
+      cwd: pyBox.work,
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        HOME: pyBox.home,
+        XDG_STATE_HOME: pyBox.xdg,
+        AO_HOST_ID: "test-host",
+        PYTHONDONTWRITEBYTECODE: "1",
+      },
+    });
+    assert.equal(pyRun.status, 0, pyRun.stdout + pyRun.stderr);
 
-    const files = nodeStateFiles(box.work);
+    const ts = setup(tsBox);
+    const files = nodeStateFiles(tsBox.work);
     const realLocks = nodeLocks({ sleep: () => undefined });
     const rows: Record<string, string>[] = [];
     const notes: string[] = [];
     let tries = 0;
     let repointed = false;
     let time = 0;
-    const lockA = gatesLockPath(`${targetA}.gates.json`);
+    const lockA = gatesLockPath(`${ts.targetA}.gates.json`);
     const ports: GatePorts = {
       files,
       locks: {
@@ -197,9 +232,9 @@ await test("--ledger symlink repointed while waiting for lock writes to new targ
         tryLock<T>(path: string, work: () => T) {
           if (path === lockA && tries === 0) {
             tries += 1;
-            // Simulate waiting while another process repoints the symlink to targetB.
-            unlinkSync(link);
-            symlinkSync(targetB, link);
+            // Repoint while waiting for targetA's lock; parity with orch_gate_state.py:68-93 keeps targetA.
+            unlinkSync(ts.link);
+            symlinkSync(ts.targetB, ts.link);
             repointed = true;
             return undefined;
           }
@@ -212,7 +247,7 @@ await test("--ledger symlink repointed while waiting for lock writes to new targ
           time += s;
         },
       },
-      ledger: link,
+      ledger: ts.link,
       append: (row) => rows.push(row),
       print: (line) => notes.push(line),
     };
@@ -234,10 +269,15 @@ await test("--ledger symlink repointed while waiting for lock writes to new targ
     assert.equal(repointed, true);
     assert.deepEqual(notes, []);
     assert.equal(rows.length, 1);
-    assert.equal(existsSync(`${targetA}.gates.json`), false, "old target must stay untouched");
-    assert.equal(existsSync(`${targetB}.gates.json`), true, "new target must receive gates file");
+    assert.deepEqual(
+      [existsSync(`${ts.targetA}.gates.json`), existsSync(`${ts.targetB}.gates.json`)],
+      [existsSync(`${py.targetA}.gates.json`), existsSync(`${py.targetB}.gates.json`)],
+    );
+    assert.equal(existsSync(`${ts.targetA}.gates.json`), true, "Python writes old target A");
+    assert.equal(existsSync(`${ts.targetB}.gates.json`), false, "Python leaves new target B empty");
   } finally {
-    rmSync(box.base, { recursive: true, force: true });
+    rmSync(pyBox.base, { recursive: true, force: true });
+    rmSync(tsBox.base, { recursive: true, force: true });
   }
 });
 
