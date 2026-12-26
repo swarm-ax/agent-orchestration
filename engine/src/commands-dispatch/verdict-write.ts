@@ -30,7 +30,7 @@ export type ReadyAttempt = {
 export type PreparedAttempt = ReadyAttempt | DispatchResult;
 type LoopOutcome = DispatchResult | { status: "done"; current: ReadyAttempt; write: ReviewWrite };
 
-const adviceOf = (p: Plan): string[] =>
+export const adviceOf = (p: Pick<Plan, "shadowed" | "subject">): string[] =>
   p.shadowed ? [`advisory: ${p.subject.ref} (cap) current=distinct shadow=unresolved`] : [];
 
 const missingTurn = (p: Plan): DispatchResult =>

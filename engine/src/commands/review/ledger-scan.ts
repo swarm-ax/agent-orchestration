@@ -4,7 +4,6 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
-import { parseEntryLine } from "../../host/ledger.ts";
 import { suffixesOf } from "../ledger/reader.ts";
 import { deferNow } from "../shared/result.ts";
 import {
@@ -140,9 +139,7 @@ function verifyTail(fd: number, off: bigint, delta: bigint, st: fs.BigIntStats, 
   if (st2.size !== st.size || st2.mtimeNs !== st.mtimeNs || st2.ctimeNs !== st.ctimeNs)
     return false;
   const rows = parseDeltaRows(chunk);
-  if (rows === null) return false;
-  for (const line of chunk.toString("utf8").slice(0, -1).split("\n")) parseEntryLine(line, true);
-  return !rows.some((row) => inv(row));
+  return rows !== null && !rows.some((row) => inv(row));
 }
 function verifyOpenFd(fd: number, e: ActiveSnap, nowSt: Stamp, delta: bigint, inv: Inv): boolean {
   const st = fs.fstatSync(fd, BIG);

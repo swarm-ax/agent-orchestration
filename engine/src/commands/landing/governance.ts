@@ -1,6 +1,7 @@
 // A command-local governance view. Only journal verification runs under reviews.lock.
 import { preference } from "../../core/assets.ts";
 import { strip } from "../../core/yaml.ts";
+import { streamLedgerLines } from "../ledger/reader.ts";
 import * as guard from "../review/entry-e1.ts";
 import { defer, wrapDefer } from "../review/node-round-helpers.ts";
 import { reviewRow } from "../review/row-types.ts";
@@ -13,23 +14,9 @@ type Env = Readonly<Record<string, string | undefined>>;
 type Ns = Record<string, unknown>;
 type Batch = { entries: Entry[]; pending: guard.GovernanceArchiveBatch["pending"] };
 type View = Batch & { journal: guard.ReadJournal; invalidates: guard.TailInvalidates };
-function* liveLines(scan: guard.LedgerScan): Generator<string> {
-  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  let pending = "";
-  for (const chunk of scan.readActiveChunks()) {
-    if (chunk.includes(13)) defer("ledger has carriage returns");
-    const lines = decoder.decode(chunk, { stream: true }).split("\n");
-    lines[0] = pending + lines[0];
-    pending = lines.pop() ?? "";
-    yield* lines;
-  }
-  pending += decoder.decode();
-  if (pending !== "") yield pending;
-}
-
 function scanLive(scan: guard.LedgerScan, entries: Entry[], seen: { pos: number }): void {
   try {
-    for (const text of liveLines(scan)) {
+    for (const text of streamLedgerLines(scan.readActiveChunks(), defer)) {
       const pos = seen.pos++;
       if (strip(text) === "") continue;
       const row = f.pyJsonLoads(text, true);

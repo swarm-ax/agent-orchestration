@@ -251,14 +251,14 @@ const earlyDefers: EarlyCase[] = [
   {
     name: "invalid --observed JSON defers before reading a split ledger",
     args: ["--ref", ref, "--selection", "sel-1", "--now", NOW, "--observed", "seen.json"],
-    reason: "observed settings need Python",
+    reason: "observed settings need Python: invalid json",
     home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
     work: { "seen.json": "{" },
   },
   {
     name: "mixed --observed and settings flags defer before reading a split ledger",
     args: ["--ref", ref, "--selection", "sel-1", "--observed", "seen.json", "--model", "model"],
-    reason: "observed settings need Python",
+    reason: "observed settings need Python: exclusive flags",
     home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
   },
   {

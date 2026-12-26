@@ -433,7 +433,9 @@ void test("reviewer brief requests structured ITEMS line and trusts exact-SHA gr
   assert.ok(verified.includes("ITEMS: F1:security:real F2:accepted-risk:contrived"));
   assert.ok(verified.includes("When VERDICT is not clean"));
   assert.ok(
-    verified.includes("VERDICT: Include one value from clean|findings|regression|design-gap."),
+    verified.includes(
+      "VERDICT: clean|findings|regression|design-gap (use findings + regression-vs-base on round 1 or vs base; regression only after a prior fix).",
+    ),
   );
   assert.ok(verified.includes("FINDINGS: CLASS=COUNT"));
 
@@ -548,4 +550,17 @@ void test("omitting nowMs decays stale antibodies against compile time", () => {
   assert.ok(compiled.includes("recent-1"));
   assert.ok(compiled.includes("recent-2"));
   assert.ok(compiled.includes("recent-3"));
+});
+
+void test("reviewer verdict choices distinguish the first reviewed range from later rounds", () => {
+  const clarification =
+    "(use findings + regression-vs-base on round 1 or vs base; regression only after a prior fix)";
+  for (const [rounds, choices] of [
+    [[], "clean|findings|design-gap"],
+    [review.rounds, "clean|findings|regression|design-gap"],
+  ] as const) {
+    const { brief } = compileBrief({ ...fixture, role: "reviewer", review: { ...review, rounds } });
+    const line = brief.split("\n").find((value) => value.startsWith("VERDICT:"));
+    assert.ok(line !== undefined && line.includes(`VERDICT: ${choices} ${clarification}`), line);
+  }
 });

@@ -331,7 +331,7 @@ void test("Branch B: cross-repo ref_shadow (#N), moved_review (run_id), retro, a
 void test("unaffectedTail: identical revision, monotonic irrelevant append, and relevant append", () => {
   withDir((dir) => {
     const active = join(dir, "ledger.jsonl");
-    writeFileSync(active, '{"event":"review-round","repo":"my-repo","ref":"#42"}\n');
+    writeFileSync(active, '{"event":"review-round","repo":"my-repo","ref":"#42"}\r\n');
     const rev0 = captureLedgerRevision(active);
     assert.equal(unaffectedTail(rev0, rev0, active, inv), true);
 
@@ -344,13 +344,13 @@ void test("unaffectedTail: identical revision, monotonic irrelevant append, and 
         '{"event":"gate","gate":"land-check","result":"pass"}',
         '{"event":"review-round","repo":"other","ref":"#999","run_id":"r-other"}',
         "",
-      ].join("\n"),
+      ].join("\r\n"),
     );
     const rev1 = captureLedgerRevision(active);
     assert.equal(unaffectedTail(rev0, rev1, active, inv), true);
 
     // Append relevant row for same PR -> false
-    appendFileSync(active, '{"event":"review-cap","repo":"my-repo","ref":"#42"}\n');
+    appendFileSync(active, '{"event":"review-cap","repo":"my-repo","ref":"#42"}\r\n');
     const rev2 = captureLedgerRevision(active);
     assert.equal(unaffectedTail(rev1, rev2, active, inv), false);
   });
@@ -464,9 +464,24 @@ void test("unaffectedTail: strict boundary, CR, UTF-8, malformed JSON, non-objec
       append: Buffer.from('{"event":"usage"}'),
     },
     {
-      name: "carriage return CRLF",
-      initial: Buffer.from('{"event":"usage"}\n'),
-      append: Buffer.from('{"event":"usage"}\r\n'),
+      name: "bare carriage return inside JSON whitespace",
+      initial: Buffer.from('{"event":"usage"}\r\n'),
+      append: Buffer.from('{"event":\r"usage"}\r\n'),
+    },
+    {
+      name: "BOM before a CRLF line",
+      initial: Buffer.from(""),
+      append: Buffer.from('\ufeff{"event":"usage"}\r\n'),
+    },
+    {
+      name: "4301-digit integer",
+      initial: Buffer.from('{"event":"usage"}\r\n'),
+      append: Buffer.from(`{"event":"usage","n":${"9".repeat(4301)}}\r\n`),
+    },
+    {
+      name: "escaped NUL",
+      initial: Buffer.from('{"event":"usage"}\r\n'),
+      append: Buffer.from('{"event":"usage","s":"a\\u0000b"}\r\n'),
     },
     {
       name: "invalid UTF-8 bytes",
