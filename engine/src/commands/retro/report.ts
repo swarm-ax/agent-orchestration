@@ -59,8 +59,10 @@ function quietReport(
   { repo, now, full, assets, config, plansDir }: Request,
 ): string[] {
   const closed = timeOf(state.cutoff.ts)?.ms ?? Infinity;
+  // Python finds no date in the text of an object, a list or a boolean.
   const after = (stamp: unknown): boolean =>
-    (timeOf(stamp as PyJson | undefined)?.ms ?? -Infinity) > closed;
+    (typeof stamp === "string" || typeof stamp === "number") &&
+    (timeOf(stamp)?.ms ?? -Infinity) > closed;
   const scope = { repo, lastRow: state.cutoff.pos, after };
   const audited = rows.filter((kept) => kept[1]["event"] !== "gate" && unsigned(kept));
   const audit = auditRows(audited, now, full, { repoKey: assets.repoKey, plansDir, scope });
@@ -102,11 +104,9 @@ function report(request: Request, events?: readonly string[]): string[] | undefi
   const exempt = exemptCount(dispatched, now.getTime());
   if (exempt > 0) lines.push(`exempt dispatches: ${exempt} in the last 24 h`);
   const live = liveStart(state, now.getTime());
-  if (live !== undefined)
-    return [...lines, `action: retro already running (started ${live.stamp})`];
+  if (live) return [...lines, `action: retro already running (started ${live.stamp})`];
   if (state.rows.length + dispatched.length > 0) deferNow("backlog advice needs the ranking");
-  if (events !== undefined) return undefined;
-  return [...lines, ...quietReport(rows, state, flagged, request)];
+  return events ? undefined : [...lines, ...quietReport(rows, state, flagged, request)];
 }
 
 export function runReport(argv: readonly string[], env: RetroEnv): RetroCommandResult {

@@ -30,6 +30,8 @@ const plainPlan = (n: string): string =>
 const okOpt = (o: Record<string, unknown>, k: string, fn: (v: unknown) => boolean): boolean =>
   !Object.hasOwn(o, k) || fn(o[k]);
 
+/** The JSON of what Python passes over for the snapshot's own stamp. */
+const FALSE = S('"" false 0 [] {}');
 type SnapThread = { id: string; ref: string; state: string; role: string; seen: unknown };
 
 function parseThread(raw: unknown): SnapThread | undefined {
@@ -111,7 +113,7 @@ const counts = ({ state, seen }: SnapThread, updated: unknown, scope?: AuditScop
   !scope ||
   OPEN.has(state) ||
   scope.lastRow < 0 ||
-  scope.after((seen ?? "") === "" ? updated : seen);
+  scope.after(FALSE.has(JSON.stringify(seen ?? "")) ? updated : seen);
 
 export function snapshotAttempts(
   plansDir: string,
