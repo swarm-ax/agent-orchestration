@@ -1,7 +1,7 @@
 // B7a P9a: Node GhContext, F1 gh retry, minimal IdentityRouter, LandingAdapter, LocalGit (#617).
 import { readFileSync } from "node:fs";
 
-import { preference, spawnExec } from "../../core/entry.ts";
+import { preference, preferenceBoolean, spawnExec } from "../../core/entry.ts";
 import type { Exec, ExecOutcome, ExecRequest } from "../../core/git-exec.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { Defer } from "../review/report-text.ts";
@@ -18,6 +18,7 @@ export type NodeGhOptions = { readonly cwd: string; readonly env: Env } & Partia
   readonly declared: (reason: string) => void;
 }>;
 export type NodeLandingEnv = NodeGhOptions & { readonly out: (line: string) => void } & Partial<{
+    readonly assets: YamlMap;
     readonly sleep: (seconds: number) => void;
     readonly gitDeadline: () => number | null;
   }>;
@@ -103,20 +104,29 @@ export const nodeForgeCall = (
   a: ld.LandArgs,
   op: string,
   cur: f.PyObject | null,
-  co: f.ForgeCallOptions = {},
+  co: f.ForgeCallOptions & { deferAllSkippedChecks?: boolean } = {},
 ): f.PyJson =>
   runWithGhRetry(o, (gh, mark) => {
+    const allow = preferenceBoolean(
+      o.assets ?? new Map(),
+      "landing.allow_all_skipped_required_checks",
+      false,
+    );
+    const options = { ...co, allowAllSkippedRequiredChecks: allow };
     const bm = co.beforeMutate;
     const w: f.ForgeCallOptions = bm
       ? {
-          ...co,
+          ...options,
           beforeMutate: () => {
             mark();
             bm();
           },
         }
-      : co;
-    return f.landingForgeCall(nodeForgePorts(o, gh), a, op, cur, w);
+      : options;
+    const answer = f.landingForgeCall(nodeForgePorts(o, gh), a, op, cur, w);
+    if (op === "read" && co.deferAllSkippedChecks !== true && f.isDict(answer))
+      f.checkAdapterAllSkipped(answer, allow);
+    return answer;
   });
 
 export function nodeLandingAdapter(o: NodeLandingEnv, a: ld.LandArgs): ld.LandingAdapter {

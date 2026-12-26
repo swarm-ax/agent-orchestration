@@ -140,16 +140,39 @@ export function nodeQueuePorts(
 
 export const nodeStatusPorts = (
   o: nf.NodeLandingEnv,
-  _a: LandArgs,
+  a: LandArgs,
   closing: f.ClosingPorts,
-): f.StatusPorts => ({
-  ...io(o),
-  ...adv(o),
-  locks: f.nodeLocks(nf.nodeClock(o)),
-  forge: (args, cur) => nf.nodeForgeCall(o, args, "status", cur),
-  hasForgeRepo: hasForgeRepo(o),
-  closing,
-});
+  assetsFile = optStr(a, "assets") ?? assetsPath(o.env, o.env["HOME"] ?? ""),
+): f.StatusPorts => {
+  const advice = nodeAdvicePorts(o);
+  let assets = o.assets;
+  const statusAssets = () => {
+    if (assets !== undefined) return assets;
+    const message = "supply a readable, valid assets.yaml before checking queue status";
+    let text: string;
+    try {
+      text = readFileSync(assetsFile, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new f.PyValueError(message);
+      return (assets = new Map());
+    }
+    const parsed = parseAssets(text, assetsFile);
+    if (!parsed.ok) throw new f.PyValueError(message);
+    return (assets = parsed.assets);
+  };
+  return {
+    ...io(o),
+    ...adv(o),
+    advicePlan: (args) => {
+      const decided = statusAssets();
+      return f.advicePlan({ ...advice, assets: () => decided }, args);
+    },
+    locks: f.nodeLocks(nf.nodeClock(o)),
+    forge: (args, cur) => nf.nodeForgeCall({ ...o, assets: statusAssets() }, args, "status", cur),
+    hasForgeRepo: hasForgeRepo(o),
+    closing,
+  };
+};
 
 export function nodeOneCallPorts(
   o: nf.NodeLandingEnv,

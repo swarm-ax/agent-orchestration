@@ -24,21 +24,19 @@ import {
   UnknownRequiredChecks,
 } from "./errors.ts";
 import { commandError } from "./forge-text.ts";
-import { graphql } from "./gh.ts";
-import type { GhContext, GhOptions } from "./gh.ts";
-import { githubStatus } from "./github-status.ts";
-import type { QueueStatus } from "./github-status.ts";
-import { isDict, isList, PyFloat } from "./py-json.ts";
-import type { PyJson, PyObject } from "./py-json.ts";
+import { graphql, type GhContext, type GhOptions } from "./gh.ts";
+import { githubStatus, type QueueStatus, type StatusOptions } from "./github-status.ts";
+import { isDict, isList, PyFloat, type PyJson, type PyObject } from "./py-json.ts";
 import { at, iterate, pyEq, pyStr, pyTruthy, sameItem } from "./py-value.ts";
-import { manualCheckRoute } from "./required-checks.ts";
+import { allSkippedRequiredHold, manualCheckRoute } from "./required-checks.ts";
 
 const ENQUEUE =
   "mutation($id:ID!, $head:GitObjectID!) { " +
   "enqueuePullRequest(input:{pullRequestId:$id, expectedHeadOid:$head}) { mergeQueueEntry { id enqueuedAt } } }";
 export const CHANGED = "forge range changed before execution";
 
-export interface LandingOptions extends GhOptions {
+export interface LandingOptions
+  extends GhOptions, Pick<StatusOptions, "allowAllSkippedRequiredChecks"> {
   /** `verify_base(base, blob)`: the caller's check of the live base tip and policy blob. */
   verifyBase?: ((base: PyJson, blob: PyJson) => void) | undefined;
   /** `before_mutate()`: the caller's last hold before the enqueue mutation. */
@@ -175,7 +173,8 @@ export function enqueue(
   try {
     // `expected_base_ref` equals the live branch here, so Python's policy ref is that text.
     const unadmitted = new Map(request).set("admitted", false);
-    const read = { timeout: options.timeout, deadline: options.deadline, policyRef: branch };
+    const { timeout, deadline, allowAllSkippedRequiredChecks } = options;
+    const read = { timeout, deadline, policyRef: branch, allowAllSkippedRequiredChecks };
     status = githubStatus(ctx, host, slug, number, unadmitted, read);
   } catch (error) {
     if (error instanceof UnknownRequiredChecks) {
@@ -191,5 +190,10 @@ export function enqueue(
     throw new LandingRetry(`GitHub enqueue pre-check failed (read required checks): ${reason}`);
   }
   checkLive(status, request, options.verifyBase);
+  if (status.get("all_required_checks_skipped") === true)
+    throw allSkippedRequiredHold(
+      headText(at(request, "expected_head")),
+      named(status, "pending_checks"),
+    );
   return enqueueAt(ctx, host, request, nodeId, status, options);
 }

@@ -14,6 +14,53 @@ import { get, isDict, isList } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import { byCodePoint } from "./py-value.ts";
 
+export const ALL_SKIPPED_CHECKS_GUIDANCE =
+  "Wait a few seconds if the PR was just marked ready and rerun land-check, or set " +
+  "preferences.landing.allow_all_skipped_required_checks: true if the diff legitimately skips every required check.";
+
+type CheckEvidence = { required?: unknown; status?: unknown; name?: unknown };
+
+export function allSkippedRequiredChecks(
+  checks: readonly CheckEvidence[],
+  allowAllSkippedRequiredChecks: boolean | undefined,
+): string[] {
+  if (allowAllSkippedRequiredChecks === true) return [];
+  const required = checks.filter((check) => check.required === true);
+  if (!required.every(({ status }) => status === "skipped" || status === "neutral")) return [];
+  const names = required.map(({ name }) =>
+    typeof name === "string" && strip(name) !== "" && printableAnswer(name, true) === true
+      ? name
+      : "required check",
+  );
+  return [...new Set(names)].sort(byCodePoint);
+}
+
+export function allSkippedRequiredHold(
+  head: string,
+  names: readonly string[],
+): PendingRequiredChecks {
+  return new PendingRequiredChecks(
+    head,
+    names,
+    `required checks are unverified on ${head} (all skipped: ${names.join(", ")}). ${ALL_SKIPPED_CHECKS_GUIDANCE}`,
+  );
+}
+
+export function checkAdapterAllSkipped(
+  current: PyObject,
+  allowAllSkippedRequiredChecks: boolean,
+): void {
+  const checks = get(current, "checks");
+  if (allowAllSkippedRequiredChecks || !isList(checks)) return;
+  const evidence = checks.filter(isDict).map((check) => ({
+    required: get(check, "required"),
+    name: get(check, "name"),
+    status: casefold(get(check, "status")),
+  }));
+  const names = allSkippedRequiredChecks(evidence, allowAllSkippedRequiredChecks);
+  if (names.length > 0) throw allSkippedRequiredHold(headOf(current), names);
+}
+
 const FAILED = ["failed", "failure", "error", "cancelled", "timed_out"];
 
 /** `status.casefold()` as far as the statuses go: the only non-ASCII characters whose casefold is

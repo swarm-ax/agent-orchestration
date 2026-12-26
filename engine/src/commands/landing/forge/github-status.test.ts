@@ -368,6 +368,20 @@ void test("_queue_status: the required checks on every page, at one range (F4.13
   assert.deepEqual(status(pull({ commits: more("c1") }), request(), pages(pull(META))).length, 4);
 });
 
+void test("the all-skipped decision waits for the complete required rollup", () => {
+  const first = pull({
+    commits: commits([check("CI", "SKIPPED")], { hasNextPage: true, endCursor: "next" }),
+  });
+  const next = (conclusion: string) =>
+    pages(pull({ commits: commits([check("Lint", conclusion)]) }));
+  const skipped = queueStatus(py(first), request(), next("NEUTRAL"));
+  assert.deepEqual(skipped.get("pending_checks"), ["CI", "Lint"]);
+  assert.deepEqual(queueStatus(py(first), request(), next("SUCCESS")).get("pending_checks"), []);
+  const pending = queueStatus(py(first), request(), next("PENDING"));
+  assert.deepEqual(pending.get("pending_checks"), ["Lint"]);
+  assert.equal(pending.has("checks_guidance"), false);
+});
+
 void test("_queue_status: an admitted PR without an entry was removed (F4.14, Q13)", () => {
   const removed = (reason: unknown) => entries({ status: "removed", reason });
   const fallback = "no queue entry and GitHub supplied no reason";

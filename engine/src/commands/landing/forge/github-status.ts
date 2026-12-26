@@ -13,8 +13,7 @@ import {
 } from "./errors.ts";
 import { commandError, forgeMessage } from "./forge-text.ts";
 import type { GhContext, GhOptions } from "./gh.ts";
-import { isDict, isList } from "./py-json.ts";
-import type { PyJson, PyObject } from "./py-json.ts";
+import { isDict, isList, type PyJson, type PyObject } from "./py-json.ts";
 import {
   at,
   dictGet,
@@ -26,7 +25,11 @@ import {
   sameItem,
   textAbove,
 } from "./py-value.ts";
-import { manualCheckRoute } from "./required-checks.ts";
+import {
+  ALL_SKIPPED_CHECKS_GUIDANCE,
+  allSkippedRequiredChecks,
+  manualCheckRoute,
+} from "./required-checks.ts";
 import { checkContexts, statusSnapshot } from "./snapshot.ts";
 
 /** A status dict, in Python's key order. */
@@ -91,6 +94,7 @@ function notAdmitted(
   nextPage: NextPage,
   requireCommits: boolean,
   meta: QueueStatus,
+  allowAllSkippedRequiredChecks: boolean,
 ): QueueStatus {
   const nodes: PyJson[] = [];
   const cursors: PyJson[] = [];
@@ -112,7 +116,7 @@ function notAdmitted(
         "forge base, policy blob, or linked issues changed while reading required checks",
       );
     if (pyTruthy(at(other, "merged")) || pyTruthy(at(other, "mergeQueueEntry")))
-      return queueStatus(other, request, nextPage);
+      return queueStatus(other, request, nextPage, requireCommits, allowAllSkippedRequiredChecks);
     contexts = checkContexts(other);
     if (contexts === null) throw new PyValueError(incomplete);
   }
@@ -120,13 +124,19 @@ function notAdmitted(
   const checks = normalizeChecks(nodes, requireCommits);
   const named = (status: string) =>
     checks.filter((check) => check.required === true && check.status === status).map((c) => c.name);
-  return new Map([
+  const skipped = allSkippedRequiredChecks(checks, allowAllSkippedRequiredChecks);
+  const result: QueueStatus = new Map([
     ["status", "not admitted"],
     ["reason", `no queue entry (merge state ${mergeState(pull)})`],
-    ["pending_checks", named("pending")],
+    ["pending_checks", skipped.length > 0 ? skipped : named("pending")],
     ["failed_checks", named("failed")],
     ...meta,
   ]);
+  if (skipped.length > 0) {
+    result.set("all_required_checks_skipped", true);
+    result.set("checks_guidance", ALL_SKIPPED_CHECKS_GUIDANCE);
+  }
+  return result;
 }
 
 /** The removal reason when `events[-1]["createdAt"] > enqueued_at`, for truthy `events` (a str's
@@ -145,6 +155,7 @@ export function queueStatus(
   request: PyObject,
   nextPage: NextPage,
   requireCommits = true,
+  allowAllSkippedRequiredChecks = false,
 ): QueueStatus {
   const meta = statusBlobMeta(pull);
   if (
@@ -162,7 +173,14 @@ export function queueStatus(
       ...meta,
     ]);
   if (!pyTruthy(at(request, "admitted")))
-    return notAdmitted(pull, request, nextPage, requireCommits, meta);
+    return notAdmitted(
+      pull,
+      request,
+      nextPage,
+      requireCommits,
+      meta,
+      allowAllSkippedRequiredChecks,
+    );
   const events = at(at(pull, "timelineItems"), "nodes");
   const admitted = request.get("enqueued_at");
   const reason =
@@ -175,6 +193,7 @@ export function queueStatus(
 }
 
 export interface StatusOptions extends GhOptions {
+  allowAllSkippedRequiredChecks?: boolean | undefined;
   /** On a `ValueError` or failed gh run, read the status without checks and name the error. */
   allowStatusFallback?: boolean;
   policyRef?: string | null | undefined;
@@ -194,7 +213,7 @@ export function githubStatus(
   const snapshot = (cursor: PyJson = null) =>
     statusSnapshot(ctx, host, slug, number, { ...read, cursor });
   try {
-    return queueStatus(snapshot(), request, snapshot);
+    return queueStatus(snapshot(), request, snapshot, true, options.allowAllSkippedRequiredChecks);
   } catch (error) {
     const fallback = error instanceof PyValueError || error instanceof CalledProcessError;
     if (!fallback || options.allowStatusFallback !== true) throw error;

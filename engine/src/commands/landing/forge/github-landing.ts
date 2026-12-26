@@ -1,8 +1,7 @@
 // The GitHub landing adapter's operations (orch_landing `github_landing`): read the live range,
 // read the queue status, refuse a direct merge, or check the range before the enqueue. Each
 // failure raises the class and text Python raises, named after the read in flight.
-import { CHANGED, enqueue } from "./enqueue.ts";
-import type { LandingOptions } from "./enqueue.ts";
+import { CHANGED, enqueue, type LandingOptions } from "./enqueue.ts";
 import {
   LandingRetry,
   PyAttributeError,
@@ -11,11 +10,9 @@ import {
   PyValueError,
 } from "./errors.ts";
 import { commandError } from "./forge-text.ts";
-import { gh } from "./gh.ts";
-import type { GhContext } from "./gh.ts";
+import { gh, type GhContext } from "./gh.ts";
 import { githubStatus } from "./github-status.ts";
-import { isDict, isList } from "./py-json.ts";
-import type { PyJson, PyObject } from "./py-json.ts";
+import { isDict, isList, type PyJson, type PyObject } from "./py-json.ts";
 import { at, pyEq, pyStr, pyTruthy } from "./py-value.ts";
 import { TARGET, unreadable } from "./snapshot.ts";
 
@@ -139,7 +136,8 @@ export function githubLanding(
   const step = { name: "read the pull request" };
   try {
     if (operation === "status") {
-      const read = { timeout: options.timeout, deadline: options.deadline };
+      const { timeout, deadline, allowAllSkippedRequiredChecks } = options;
+      const read = { timeout, deadline, allowAllSkippedRequiredChecks };
       return githubStatus(ctx, host, slug, number, request, { ...read, allowStatusFallback: true });
     }
     return landing(ctx, { host, slug, number, target }, operation, request, options, step);

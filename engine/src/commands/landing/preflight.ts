@@ -4,8 +4,15 @@
 import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { correctionEnabled } from "../review/outcome.ts";
-import { given, landCheckCommand, named, optStr, usesLandingForge } from "./command.ts";
-import type { LandArgs } from "./command.ts";
+import {
+  given,
+  landCheckCommand,
+  named,
+  optStr,
+  usesLandingForge,
+  type LandArgs,
+} from "./command.ts";
+import { PendingRequiredChecks } from "./forge/errors.ts";
 import { scopedLegacyRefs } from "./legacy-item-refs.ts";
 import type { JsonObject, PreflightFacts, Prepared, ReadJson, Target } from "./ports.ts";
 import { prepareLanding } from "./preflight-args.ts";
@@ -173,6 +180,10 @@ export function landingInputs(input: PreflightInput): LandingInputs | LandingSto
   try {
     return inputs(input);
   } catch (error) {
+    if (error instanceof PendingRequiredChecks) {
+      const held = hold("checks-pending", HOLD + error.message);
+      return error.recovery === undefined ? held : { ...held, recovery: error.recovery };
+    }
     if (error instanceof LandingTimeout)
       return hold("checks-pending", HOLD + "wait-checks budget expired");
     if (!(error instanceof LandingError)) throw error;

@@ -4,15 +4,13 @@
 import type { LandArgs } from "../command.ts";
 import type { JsonObject, Prepared } from "../ports.ts";
 import { LandingError } from "../stop.ts";
-import { PyValueError } from "./errors.ts";
+import { PendingRequiredChecks, PyValueError } from "./errors.ts";
 import type { LandingPreflight } from "./finish-ports.ts";
 import { rangeOf, toPy } from "./landing-adapter.ts";
-import { prepareRange } from "./prepare.ts";
-import type { PreparePorts } from "./prepare.ts";
+import { prepareRange, type PreparePorts } from "./prepare.ts";
 import type { PyObject } from "./py-json.ts";
 import { freshReceipt } from "./queue-text.ts";
-import { readLandingRange } from "./range-read.ts";
-import type { RangeReadPorts } from "./range-read.ts";
+import { readLandingRange, type RangeReadPorts } from "./range-read.ts";
 
 /** The range read's ports, P10's, and the checkout. */
 export interface PrepareFactsPorts {
@@ -46,7 +44,7 @@ export function preparedLanding(
       preflight: { item, current, coordinates, saved: receipt },
     };
   } catch (error) {
-    if (!(error instanceof PyValueError)) throw error;
+    if (error instanceof PendingRequiredChecks || !(error instanceof PyValueError)) throw error;
     const recovery = draft["_landing_recovery"];
     throw new LandingError(error.message, typeof recovery === "string" ? recovery : undefined);
   }
