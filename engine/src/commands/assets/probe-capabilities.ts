@@ -28,6 +28,7 @@ const exists = (path: string): boolean => lstatSync(path, { throwIfNoEntry: fals
 const nonempty = (value: string | undefined): string | undefined =>
   value === "" ? undefined : value;
 const TIME_WHITESPACE = pythonRegex(String.raw`^[\x09-\x0d ]*([^\r\n]*?)[\x09-\x0d ]*\Z`);
+const BLANK_PATH = pythonRegex(String.raw`^\s*\Z`);
 
 const DATE = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
 const TIME = pythonRegex(
@@ -49,6 +50,8 @@ function parseFlags(argv: readonly string[]): Map<string, string> {
     const value = cut < 0 ? argv[++i] : token.slice(cut + 1);
     if (value === undefined || (cut < 0 && value.startsWith("-")))
       deferNow("probe value needs argparse");
+    if ((name === "--assets" || name === "--ledger") && BLANK_PATH.test(value))
+      deferNow("empty path option");
     flags.set(name, value);
   }
   if (!flags.has("--capabilities")) deferNow("probe needs --capabilities");
@@ -79,6 +82,30 @@ function fileArg(cwd: string, given: string): string {
   if (given.split("/").includes("..") || given === "." || given.endsWith("/."))
     deferNow("probe path needs Python path resolution");
   return isAbsolute(given) ? given : `${cwd}/${given}`;
+}
+
+function checkFastTierConfig(
+  cwd: string,
+  home: string | undefined,
+  env: NonNullable<ProbeCapabilitiesOptions["env"]>,
+): void {
+  for (const [override, defaultDir, file] of [
+    [env.CODEX_HOME, ".codex", "config.toml"],
+    [env.CLAUDE_CONFIG_DIR, ".claude", "settings.json"],
+  ] as const) {
+    const configured = nonempty(override);
+    if (configured === undefined && home === undefined) deferNow("fast-tier config needs HOME");
+    const dir = configured ?? `${home ?? ""}/${defaultDir}`;
+    if (dir.startsWith("~")) deferNow("fast-tier config path needs expansion");
+    const path = `${isAbsolute(dir) ? dir : `${cwd}/${dir}`}/${file}`;
+    let present: boolean;
+    try {
+      present = exists(path);
+    } catch {
+      deferNow("fast-tier config access needs Python");
+    }
+    if (present) deferNow("fast-tier config needs Python");
+  }
 }
 
 function checkManualProviders(assets: YamlMap): void {
@@ -184,14 +211,14 @@ export function runProbeCapabilities(
     const flags = parseFlags(argv);
     const now = Date.now();
     const asOf = cutoff(flags.get("--now"), env, now);
-    const home = options?.home ?? env.HOME;
-    const givenAssets = nonempty(flags.get("--assets")) ?? nonempty(env.AGENT_ORCHESTRATION_ASSETS);
-    if (givenAssets === undefined && nonempty(home) === undefined)
-      deferNow("default assets need HOME");
+    const home = nonempty(options?.home ?? env.HOME);
+    const givenAssets = flags.get("--assets") ?? nonempty(env.AGENT_ORCHESTRATION_ASSETS);
+    if (givenAssets === undefined && home === undefined) deferNow("default assets need HOME");
+    checkFastTierConfig(cwd, home, env);
     const assets = fileArg(cwd, givenAssets ?? assetsPath(env, home ?? ""));
     const beside = dirname(resolve(assets));
     checkAssets(assets, beside);
-    const givenLedger = nonempty(flags.get("--ledger"));
+    const givenLedger = flags.get("--ledger");
     const ledger =
       givenLedger === undefined ? join(beside, "ledger.jsonl") : fileArg(cwd, givenLedger);
     const rows = readEvidence(
