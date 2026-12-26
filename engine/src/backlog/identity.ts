@@ -39,7 +39,7 @@ function fold(text: string): string {
   return text.toLowerCase();
 }
 
-function forgeRepo(raw: string | null): string | null {
+export function forgeRepo(raw: string | null): string | null {
   if (raw === null) return null;
   const text = fold(raw);
   return forgeName.test(text) && !text.endsWith("/.") && !text.endsWith("/..") ? text : null;

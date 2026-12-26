@@ -15,6 +15,10 @@ const ignored = [
   "target-tip-unknown",
 ];
 
+export function validSignature(value: unknown): value is string {
+  return typeof value === "string" && signature.test(value);
+}
+
 function gateKind(gate: string, reason: string): string | undefined {
   if (gate === "review-round") {
     if (reason === "redesign") return "stop-and-redesign";
@@ -50,13 +54,7 @@ export function distinctOccurrences(
   const occurrences = new Map<number, string | null>();
   for (const [line, row, stamp] of [...rows].sort((a, b) => a[2] - b[2] || a[0] - b[0])) {
     const sig = row.signature;
-    if (
-      row.event !== "friction" ||
-      typeof sig !== "string" ||
-      !signature.test(sig) ||
-      unlinked(row.unlinked)
-    )
-      continue;
+    if (row.event !== "friction" || !validSignature(sig) || unlinked(row.unlinked)) continue;
     const [kind = "", gate = "", reason = ""] = sig.split(":");
     const ref = identity(row);
     if (ref === null || (gateKinds.includes(kind) && gateKind(gate, reason) !== kind)) {

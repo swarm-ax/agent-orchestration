@@ -1,0 +1,129 @@
+import { pythonRegex } from "../parity/regex.ts";
+import type { DatedRow } from "./distinct.ts";
+import { UnsupportedBacklog, type Row } from "./identity.ts";
+import { mapping, sourceJson, strictUtf8 } from "./source-json.ts";
+import { ageMicros, backlogMicros } from "./timestamp.ts";
+
+const events = new Set([
+  "friction",
+  "failure",
+  "complete",
+  "select",
+  "filing",
+  "retro-upstream",
+  "review-round",
+  "review-cap",
+  "escalate",
+  "gate",
+  "dispatch",
+  "dispatch-exempt",
+  "dispatch-hold",
+  "model-open",
+  "model-rollback",
+  "model-snapshot",
+  "model-drift",
+  "capability-quarantine",
+  "effort-promotion",
+]);
+const encodedEvents = [...events].map((event) => JSON.stringify(event));
+const archive = pythonRegex(String.raw`^\.archive-[0-9]{16}\Z`);
+const sequence = pythonRegex(String.raw`^[0-9]{16}\Z`);
+const breaks = pythonRegex("\r\n|\r|\n");
+const nonAscii = pythonRegex(String.raw`[^\x00-\x7f]`);
+
+type Segment = { suffix: string; revision: string };
+type Entry = { line: number; row: Row; source: string };
+
+export type LedgerSource = {
+  // The adapter fingerprints each file generation and change, including the rollup index.
+  // A hosted ledger with a separate order index needs its own ordered reader.
+  inventory(): readonly Segment[];
+  read(suffix: string): Uint8Array;
+};
+
+function inventory(source: LedgerSource): Map<string, string> {
+  const files = new Map<string, string>();
+  for (const { suffix, revision } of source.inventory()) {
+    if (suffix === ".order") throw new UnsupportedBacklog("separate ledger order index");
+    if (files.has(suffix)) throw new UnsupportedBacklog("duplicate ledger inventory entries");
+    files.set(suffix, revision);
+  }
+  return files;
+}
+
+function ordered(source: LedgerSource, files: ReadonlyMap<string, string>): string[] {
+  const archives = [...files.keys()].filter((name) => archive.test(name)).sort();
+  if (files.has("")) archives.push("");
+  if (!files.has(".rollup")) return archives;
+  const raw = decode(source.read(".rollup"));
+  if (nonAscii.test(raw)) throw new UnsupportedBacklog("ledger rollup index is not ASCII");
+  const index = sourceJson(raw);
+  const through = index?.through;
+  if (
+    index?.version !== 1 ||
+    typeof through !== "string" ||
+    !sequence.test(through) ||
+    mapping(index.sources) === null
+  )
+    throw new UnsupportedBacklog("invalid ledger rollup index");
+  const bundle = ".rollup-" + through;
+  if (!files.has(bundle)) throw new UnsupportedBacklog("published ledger rollup is missing");
+  return [bundle, ...archives.filter((name) => name === "" || name.slice(-16) > through)];
+}
+
+function decode(bytes: Uint8Array): string {
+  try {
+    return strictUtf8(bytes);
+  } catch {
+    throw new UnsupportedBacklog("ledger is not strict UTF-8");
+  }
+}
+
+function collect(source: LedgerSource, files: ReadonlyMap<string, string>): Entry[] {
+  const entries: Entry[] = [];
+  let line = 0;
+  for (const suffix of ordered(source, files)) {
+    const lines = decode(source.read(suffix)).split(breaks);
+    if (lines.at(-1) === "") lines.pop();
+    for (const raw of lines) {
+      line++;
+      if (!raw.includes("\\u") && !encodedEvents.some((event) => raw.includes(event))) continue;
+      // Python's bytes JSON reader recognizes a leading UTF-8 BOM on the individual row.
+      const row = sourceJson(raw.startsWith("\uFEFF") ? raw.slice(1) : raw);
+      if (row !== null && typeof row.event === "string" && events.has(row.event))
+        entries.push({ line, row, source: raw });
+    }
+  }
+  return entries;
+}
+
+function stable(before: ReadonlyMap<string, string>, after: ReadonlyMap<string, string>): boolean {
+  if (before.size !== after.size) return false;
+  for (const [name, rev] of before) if (after.get(name) !== rev) return false;
+  return true;
+}
+
+/** Retry rotations before returning any evidence. Neither the source nor its caches are written. */
+export function readBacklogLedger(source: LedgerSource): Entry[] {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const before = inventory(source);
+    let entries: Entry[];
+    try {
+      entries = collect(source, before);
+    } catch (error) {
+      if (stable(before, inventory(source))) throw error;
+      continue;
+    }
+    if (stable(before, inventory(source))) return entries;
+  }
+  throw new UnsupportedBacklog("ledger changed during the snapshot");
+}
+
+export function datedBacklog(rows: readonly Entry[], now: number): DatedRow[] {
+  const dated: DatedRow[] = [];
+  for (const { line, row } of rows) {
+    const stamp = backlogMicros(row.ts);
+    if (stamp !== null && ageMicros(now, stamp) >= 0) dated.push([line, row, stamp]);
+  }
+  return dated;
+}
