@@ -299,20 +299,15 @@ await test("blank ledger lines do not prevent a selection", () => {
 await test("an explicit empty offer list is refused without writing", () => {
   const root = fixture(YAML);
   try {
-    for (const available of [",,", "   ", ""]) {
+    const cases = [
+      ...[",,", "   ", ""].map((offers) => [...WORKER, "--available", offers]),
+      ["--self", "--coordination", "0", "--available", ",,"],
+      ["--role", "orchestrator", "--coordination", "0", "--available", ",,"],
+    ];
+    for (const flags of cases) {
       resetWrite();
       const result = runExhaust(
-        [
-          "claude",
-          "resets in 1h",
-          ...WORKER,
-          "--available",
-          available,
-          "--now",
-          NOW,
-          "--repo",
-          "demo",
-        ],
+        ["claude", "resets in 1h", ...flags, "--now", NOW, "--repo", "demo"],
         {
           ...root,
           skillVersion: VERSION,

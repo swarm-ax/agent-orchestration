@@ -103,6 +103,10 @@ export function selectionFlags(vals: Flags): boolean {
 }
 
 const error = (why: string, next: string) => [`error: ${why}`, `action: ${next}`];
+const missingOffers = error(
+  "exhaust selection arguments require --complexity, --risk, and --available",
+  "rerun exhaust with --complexity, --risk, and --available (or omit all selection flags to only record the lockout)",
+);
 function validateRole(vals: Flags, available: boolean): string[] | undefined {
   const coord = vals.has("--coordination");
   const self = vals.has("--self");
@@ -129,11 +133,7 @@ function validateRole(vals: Flags, available: boolean): string[] | undefined {
     (role === "implementer" && value(vals, "--implementer") !== "")
   )
     deferNow("worker role arguments need Python");
-  if (!value(vals, "--complexity") || !value(vals, "--risk") || !available)
-    return error(
-      "exhaust selection arguments require --complexity, --risk, and --available",
-      "rerun exhaust with --complexity, --risk, and --available (or omit all selection flags to only record the lockout)",
-    );
+  if (!value(vals, "--complexity") || !value(vals, "--risk") || !available) return missingOffers;
   return undefined;
 }
 
@@ -145,6 +145,7 @@ export function validateSelection(vals: Flags): string[] | undefined {
   if (value(vals, "--available").trimStart().startsWith("@"))
     deferNow("--available @file needs Python");
   const pairs = pairsOf(vals);
+  if (vals.has("--available") && pairs.length === 0) return missingOffers;
   const invalid = validateRole(vals, pairs.length > 0);
   if (invalid !== undefined) return invalid;
   if (pairs.some((pair) => NON_ASCII.test(pair))) deferNow("available display text needs Python");
