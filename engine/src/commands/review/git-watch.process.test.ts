@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
@@ -82,15 +81,15 @@ void test("G2: the sandwich catches config and HEAD mutations during the oracle"
   for (const [file, command] of [
     ["config", "rev-parse"],
     ["HEAD", "config"],
-  ]) {
-    await t.test(file!, (sub) => {
+  ] as const) {
+    await t.test(file, (sub) => {
       const { dot, watch } = fixture(sub);
       defers(() =>
         watch({
           exec(request) {
             const result = spawnTextExec(request);
             if (request.args[0] === command) {
-              const path = join(dot, file!);
+              const path = join(dot, file);
               const original = readFileSync(path);
               appendFileSync(path, "\n");
               writeFileSync(path, original);
@@ -213,8 +212,8 @@ void test("G6: all used configs are sealed and unsealed Git origins defer", asyn
               ? {
                   kind: "exit",
                   status: 0,
-                  stdout: Buffer.from(origin + "\0remote.origin.url\nfixture\0"),
-                  stderr: Buffer.alloc(0),
+                  stdout: new TextEncoder().encode(origin + "\0remote.origin.url\nfixture\0"),
+                  stderr: new Uint8Array(),
                 }
               : spawnTextExec(request);
           },
@@ -280,6 +279,7 @@ void test("G9: internal symlinks defer, and checkout symlink retargeting invalid
       const root = path === "gitDir" ? linked : repo;
       const file =
         path === "gitDir" ? gitDir : path === "commonDir" ? join(repo, ".git") : join(repo, path);
+      if (path === ".git/refs/remotes") mkdirSync(file);
       const journal = watch({}, path === "commonDir" ? linked : root);
       const moved = file + "-moved";
       renameSync(file, moved);
@@ -446,8 +446,9 @@ void test("G16: an ignored worktree config becomes relevant when enabled", (t) =
 });
 
 void test("G17: unrelated worktree, object and branch activity preserves both modes", (t) => {
-  const { dot, git, repo, worktree, watch } = fixture(t);
+  const { dot, git, repo, worktree, watch, commit } = fixture(t);
   const { linked, gitDir } = worktree();
+  commit();
   for (const mode of modes) {
     const journal = watch({ mode });
     git(repo, "status", "--porcelain");
@@ -456,10 +457,14 @@ void test("G17: unrelated worktree, object and branch activity preserves both mo
     git(repo, "hash-object", "-w", file);
     rmSync(file);
     git(repo, "branch", "unrelated");
-    git(repo, "update-ref", "refs/heads/unrelated", "HEAD");
-    git(repo, "branch", "-D", "unrelated");
+    git(repo, "update-ref", "refs/heads/unrelated", "HEAD^");
+    git(repo, "update-ref", "-d", "refs/heads/unrelated");
     git(linked, "checkout", "--detach");
     assert.equal(journal.verify(), true);
+    git(repo, "branch", "unrelated");
+    const deleted = watch({ mode });
+    git(repo, "branch", "-D", "unrelated");
+    assert.equal(deleted.verify(), false);
     writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/linked\n");
     assert.equal(readFileSync(join(dot, "HEAD"), "utf8"), "ref: refs/heads/main\n");
   }
