@@ -290,17 +290,23 @@ function classifyFullRun(run: Run, jobs: readonly Job[], ctx: PrContext): Verdic
   return { kind: "full_unverified", reason: "run conclusion inconsistent with jobs" };
 }
 
-function evaluateRun(run: Run, ctx: PrContext, deps: ReuseDeps): Verdict | "cancelled" | "active" {
+function evaluateRun(run: Run, ctx: PrContext, deps: ReuseDeps): Verdict | "ignored" | "active" {
   if (ACTIVE.has(run.status)) return "active";
   if (run.status !== "completed")
     return { kind: "doubt", reason: `unexpected status: ${run.status}` };
-  if (run.conclusion === "cancelled") return "cancelled";
-  if ((run.conclusion !== "success" && run.conclusion !== "failure") || run.runAttempt !== 1)
+  if (run.conclusion === "cancelled") return "ignored";
+  const conclusion = run.conclusion;
+  if (
+    (conclusion !== "success" && conclusion !== "failure" && conclusion !== "skipped") ||
+    run.runAttempt !== 1
+  )
     return { kind: "doubt", reason: "unverifiable completed run" };
   const jobs = fetchRunJobs(run.id, ctx, deps);
-  return jobs
-    ? classifyFullRun(run, jobs, ctx)
-    : { kind: "doubt", reason: "incomplete jobs payload" };
+  if (!jobs) return { kind: "doubt", reason: "incomplete jobs payload" };
+  if (conclusion !== "failure" && jobs.length > 0 && jobs.every((j) => okJob(j, "skipped")))
+    return "ignored";
+  if (conclusion === "skipped") return { kind: "doubt", reason: "unverifiable completed run" };
+  return classifyFullRun(run, jobs, ctx);
 }
 
 export function decideEditReuse(
@@ -318,7 +324,7 @@ export function decideEditReuse(
     for (const run of runs) {
       const v = evaluateRun(run, ctx, deps);
       if (v === "active") return fail("active run in progress");
-      if (v === "cancelled") continue;
+      if (v === "ignored") continue;
       if (v.kind === "doubt" || v.kind === "full_unverified") return fail(v.reason);
       if (v.kind === "metadata_only" && v.rulesFailed) allRulesOk = false;
       if (v.kind === "full_verified") {

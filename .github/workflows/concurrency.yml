@@ -2,6 +2,7 @@ name: Python concurrency contract
 
 on:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
   workflow_dispatch:
     inputs:
       tier:
@@ -22,6 +23,7 @@ permissions:
 
 jobs:
   concurrency:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 50
     env:

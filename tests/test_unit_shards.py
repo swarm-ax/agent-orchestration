@@ -42,7 +42,7 @@ class ValidateMatrix(unittest.TestCase):
                 self.assertIn(job, re.search(r"needs: \[(.*)\]", sections["validate"])[1].split(", "))
                 self.assertIn(f"{env}: ${{{{ needs.{job}.result }}}}", sections["validate"])
         self.assertIn("github.event_name == 'pull_request'", sections["gate-fuzz"])
-        self.assertIn("if: ${{ !cancelled() }}", sections["validate"])
+        self.assertIn("if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}", sections["validate"])
 
     def test_metadata_requires_body_check_and_explicit_reuse(self):
         options = dict(event="pull_request", suite="skipped", selection="skipped", fuzz="skipped", metadata="true")

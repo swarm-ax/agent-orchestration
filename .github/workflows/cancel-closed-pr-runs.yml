@@ -1,0 +1,52 @@
+name: Cancel closed PR runs
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cancel:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Cancel active runs for the closed PR head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          CLOSED_AT: ${{ github.event.pull_request.closed_at }}
+        run: |
+          set -o pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          result=0
+          for workflow in validate typescript native-engine concurrency native-engine-macos actionlint maintenance; do
+            if ! ids=$(timeout 15s gh api --paginate -X GET "$api/workflows/$workflow.yml/runs" \
+              -f event=pull_request -f head_sha="$HEAD_SHA" -f branch="$HEAD_REF" -f per_page=100 |
+              jq -r --arg sha "$HEAD_SHA" --arg ref "$HEAD_REF" --arg repo "$GITHUB_REPOSITORY" \
+                --argjson pr "$PR_NUMBER" --arg closed_at "$CLOSED_AT" '
+                .workflow_runs[] | select(.event == "pull_request" and .head_sha == $sha
+                  and .head_branch == $ref and .head_repository.full_name == $repo
+                  and (.created_at | type == "string") and .created_at <= $closed_at
+                  and IN(.status; "queued", "in_progress", "waiting", "pending", "requested")
+                  # GitHub can omit the PR association after closure.
+                  and ((.pull_requests | length) == 0 or any(.pull_requests[]?; .number == $pr))) | .id'); then
+              echo "::warning::Could not list runs for $workflow.yml"
+              result=1
+              continue
+            fi
+            while IFS= read -r id; do
+              [[ "$id" =~ ^[0-9]+$ ]] || continue
+              if timeout 8s gh api -X POST "$api/runs/$id/cancel" >/dev/null; then
+                echo "Cancelled run $id"
+              elif [[ "$(timeout 8s gh api "$api/runs/$id" --jq .status)" != completed ]]; then
+                echo "::warning::Could not cancel run $id"
+                result=1
+              fi
+            done <<< "$ids"
+          done
+          exit "$result"

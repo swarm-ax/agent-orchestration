@@ -347,12 +347,12 @@ class ValidationReuseWiring(unittest.TestCase):
         host, cross, aggregate = (jobs[name] for name in ("native-linux-host", "native-linux-cross", "native"))
         for job in (host, cross):
             self.assertIn("needs: native-selection", job)
-            self.assertIn("if: needs.native-selection.outputs.run_suite == 'true'", job)
+            self.assertIn("if: ${{ needs.native-selection.outputs.run_suite == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}", job)
         self.assertIn("target: [linux-x64-musl, linux-arm64-gnu, linux-arm64-musl, darwin-arm64]", cross)
         self.assertIn("NATIVE_TARGET: linux-x64-gnu", host)
         self.assertIn("name: Native engine (ubuntu-22.04)", aggregate)
         self.assertIn("needs: [native-selection, native-linux-host, native-linux-cross]", aggregate)
-        self.assertIn("if: ${{ !cancelled() }}", aggregate)
+        self.assertIn("if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}", aggregate)
         self.assertEqual(workflow.count("name: Upload validation marker"), 1)
         self.assertIn("steps.results.outcome == 'success'", aggregate.split("- name: Upload validation marker")[1])
         steps = workflow.split("\n      - ")
@@ -473,7 +473,7 @@ class ValidationReuseWiring(unittest.TestCase):
         shards = [f"ts-process-{index}" for index in range(1, 5)]
         for index, name in enumerate(shards, 1):
             self.assertIn(f"AO_PROCESS_SHARD: {index}/4", jobs[name])
-            self.assertIn("if: needs.ts-selection.outputs.run_suite != 'false'", jobs[name])
+            self.assertIn("if: ${{ needs.ts-selection.outputs.run_suite != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}", jobs[name])
         self.assertIn('run: pnpm exec node tooling/run-tests.ts --group process --shard "$AO_PROCESS_SHARD"', jobs[shards[0]])
         for name in shards[1:]:
             self.assertIn("steps: *process-steps", jobs[name])
@@ -484,10 +484,10 @@ class ValidationReuseWiring(unittest.TestCase):
         native_smoke = self.workflow("native-engine").split("- name: Build and smoke native executable", 1)[1]
         self.assertIn("command -v clang\n", native_smoke.split("- name:", 1)[0])
         self.assertIn("--group native", native_smoke.split("- name:", 1)[0])
-        self.assertIn("if: ${{ !cancelled() }}", jobs["typescript"])
+        self.assertIn("if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}", jobs["typescript"])
         deps = re.search(r"needs: \[(.+)\]", jobs["typescript"])[1].split(", ")
         self.assertCountEqual(deps, ["ts-selection", "ts-references", "ts-unit-and-gates", "ts-bridge", *shards])
-        self.assertIn("if: needs.ts-selection.outputs.run_references == 'true'", jobs["ts-references"])
+        self.assertIn("if: ${{ needs.ts-selection.outputs.run_references == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}", jobs["ts-references"])
         self.assertIn("run: pnpm exec node tooling/run-tests.ts --group references\n", jobs["ts-references"])
         for step in ("Check vendored CI recovery", "Ratchet Oxlint configuration", "Check runtime pin",
                      "Run fast gates", "Check production dependencies", "Check added comments"):
@@ -643,9 +643,7 @@ class ValidationReuseWiring(unittest.TestCase):
         self.assertEqual(
             concurrency,
             "  group: ${{ github.workflow }}-${{ github.event_name }}-"
-            "${{ github.event.pull_request.number || github.ref }}-"
-            "${{ ((github.event.action == 'edited' && github.event.changes.base == null) || "
-            "github.event.action == 'ready_for_review') && 'metadata' || 'code' }}\n"
+            "${{ github.event.pull_request.number || github.ref }}\n"
             "  cancel-in-progress: true",
         )
         rules = workflow.split("\n  repo-rules-check:\n", 1)[1].split("\n  gate-fuzz:", 1)[0]

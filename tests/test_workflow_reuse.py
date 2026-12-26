@@ -53,9 +53,7 @@ class ValidateRouting(unittest.TestCase):
         self.assertEqual(
             concurrency,
             "  group: ${{ github.workflow }}-${{ github.event_name }}-"
-            "${{ github.event.pull_request.number || github.ref }}-"
-            "${{ ((github.event.action == 'edited' && github.event.changes.base == null) || "
-            "github.event.action == 'ready_for_review') && 'metadata' || 'code' }}\n"
+            "${{ github.event.pull_request.number || github.ref }}\n"
             "  cancel-in-progress: true",
         )
         selection = text.split("\n  unit_selection:\n", 1)[1].split("\n  unit:\n", 1)[0]
@@ -127,135 +125,137 @@ class Reuse(unittest.TestCase):
             self.assertEqual(output.read_text(encoding="utf-8"), f"sha256={expected}\ntree={tree}\n")
 
 
-def cancel_job():
-    return workflow("validate").split("\n  cancel-older-heads:\n", 1)[1].split("\n  unit_selection:\n", 1)[0]
+WORKFLOWS = ("validate", "typescript", "native-engine", "concurrency", "native-engine-macos", "actionlint", "maintenance")
+DRAFT_GUARD = "github.event_name != 'pull_request' || !github.event.pull_request.draft"
 
 
-class CancelOlderHeadsRouting(unittest.TestCase):
-    def test_only_code_runs_of_same_repo_heads_hold_the_write_token_without_pr_code(self):
-        text, job = workflow("validate"), cancel_job()
-        self.assertIn(
-            "    if: github.event_name == 'pull_request' && !((github.event.action == 'edited' && "
-            "github.event.changes.base == null) || github.event.action == 'ready_for_review') && "
-            "github.event.pull_request.head.repo.full_name == github.repository\n",
-            job)
-        self.assertIn("    continue-on-error: true\n    permissions:\n      actions: write\n      pull-requests: read\n"
-                      "    steps:\n", job)
-        self.assertEqual(text.count("actions: write"), 1)
-        for code in ("uses:", "checkout", "tools/", "python", "${{"):
-            self.assertNotIn(code, job.split("        run: |\n", 1)[1])
-        self.assertNotIn("uses:", job)
-        needs = re.findall(r"(?m)^    needs: (.+)$", text)
-        self.assertTrue(needs)
-        self.assertFalse([line for line in needs if "cancel-older-heads" in line or "cancel-obsolete-merge-groups" in line])
-        self.assertNotIn("\n  cancel-obsolete-merge-groups:\n", text)
+class PullRequestLifecycle(unittest.TestCase):
+    def test_drafts_start_no_jobs_and_ready_runs_required_checks(self):
+        required = {}
+        for name in WORKFLOWS:
+            with self.subTest(workflow=name):
+                triggers, jobs = workflow(name).split("\njobs:\n", 1)
+                types = re.search(r"(?m)^    types: \[([^\]]+)\]", triggers)[1].split(", ")
+                self.assertEqual(set(types), {"opened", "reopened", "synchronize", "ready_for_review"}
+                                 | ({"edited"} if name == "validate" else set()))
+                jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", jobs))
+                for job, body in jobs.items():
+                    guard = re.search(r"(?m)^    if: (.+)$", body)[1]
+                    self.assertTrue(
+                        DRAFT_GUARD in guard
+                        or "github.event_name != 'pull_request'" == guard
+                        or "github.event_name == 'schedule'" in guard
+                        or ("github.event_name == 'pull_request'" in guard
+                            and guard.endswith("&& !github.event.pull_request.draft }}")),
+                        (name, job, guard),
+                    )
+                if name in ("validate", "typescript", "native-engine"):
+                    self.assertRegex(triggers, r"(?m)^  merge_group:$")
+                    self.assertNotIn("\n    paths:", triggers)
+                    job = name if name != "native-engine" else "native"
+                    aggregate = jobs[job]
+                    self.assertIn("if: ${{ !cancelled() && (" + DRAFT_GUARD + ") }}", aggregate)
+                    check = re.search(r"(?m)^    name: (.+)$", aggregate)
+                    required[name] = check[1] if check else job
+
+        ruleset = ROOT.parent / "rulesets/main-merge-queue.json"
+        config = json.loads(ruleset.read_text())
+        self.assertEqual(config["enforcement"], "active")
+        self.assertIn("refs/heads/main", config["conditions"]["ref_name"]["include"])
+        rules = {rule["type"]: rule["parameters"] for rule in config["rules"]}
+        self.assertEqual(rules["merge_queue"]["grouping_strategy"], "ALLGREEN")
+        self.assertCountEqual(required.values(), [
+            check["context"] for check in rules["required_status_checks"]["required_status_checks"]
+        ])
+
+    def test_no_write_token_in_validate_and_close_runs_without_candidate_code(self):
+        validate = workflow("validate")
+        self.assertNotIn("cancel-older-heads", validate)
+        self.assertNotIn("cancel-obsolete-merge-groups", validate)
+        self.assertNotIn("actions: write", validate)
+
+        close = workflow("cancel-closed-pr-runs")
+        self.assertEqual(close.split("\non:\n", 1)[1].split("\n\n", 1)[0],
+                         "  pull_request:\n    types: [closed]")
+        self.assertIn("permissions:\n  actions: write\n  contents: read\n", close)
+        self.assertIn("if: github.event.pull_request.head.repo.full_name == github.repository\n", close)
+        for code in ("uses:", "checkout", "tools/"):
+            self.assertNotIn(code, close)
+        self.assertNotIn("${{", close.split("        run: |\n", 1)[1])
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("timeout"), "requires Actions runner utilities")
-class CancelOlderHeads(unittest.TestCase):
-    """Run the job's script with a fake gh: head X has run number OWN; head Y is newer."""
-
-    OWN = 50
-    X, Y, OLD = SHA, "e" * 40, "c" * 40
-
+class CancelClosedRuns(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         gh = self.root / "gh"
-        gh.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> calls\n'
-                      'case "$2" in */pulls/*) printf "%s" "$PULL"; exit "$PULL_STATUS";; esac\n'
-                      'if [ "$3" = GET ]; then cat runs; exit "$LIST_STATUS"; fi\nexit "$CANCEL_STATUS"\n')
+        gh.write_text(
+            '#!/bin/bash\nprintf "%s\\n" "$*" >> calls\n'
+            'case "$5" in */workflows/*)\n'
+            '  if [[ "$5" = */workflows/validate.yml/runs ]]; then cat runs; exit "$LIST_STATUS"; fi\n'
+            '  printf \'{"workflow_runs":[]}\\n\'; exit 0;;\n'
+            'esac\n'
+            'if [ "$3" = POST ]; then exit "$CANCEL_STATUS"; fi\n'
+            'printf "%s\\n" "$LIVE_STATUS"\n'
+        )
         gh.chmod(0o755)
-        self.pr = dict(number=7, head=dict(sha=self.X, ref="feature/x", repo=dict(id=11)))
 
-    def run_script(self, runs, *, current=None, pull_status=0, list_status=0, cancel_status=0, run_number=None):
-        script = dedent(cancel_job().split("        run: |\n", 1)[1])
-        (self.root / "runs").write_text(runs if isinstance(runs, str) else json.dumps(dict(workflow_runs=runs)))
-        (self.root / "event").write_text(json.dumps(dict(action="synchronize", pull_request=self.pr)))
+    def run_script(self, *pages, list_status=0, cancel_status=0, live_status="in_progress"):
+        script = dedent(workflow("cancel-closed-pr-runs").split("        run: |\n", 1)[1])
+        (self.root / "runs").write_text("".join(json.dumps(dict(workflow_runs=page)) + "\n" for page in pages))
         (self.root / "calls").write_text("")
-        result = subprocess.run(["bash", "-e", "-c", script], cwd=self.root, text=True, capture_output=True,
-                                env=dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", GITHUB_EVENT_PATH="event",
-                                         GITHUB_REPOSITORY=REPO, HEAD_REF="feature/x",
-                                         GITHUB_RUN_NUMBER=str(self.OWN) if run_number is None else run_number,
-                                         PULL=f"7 {self.X}" if current is None else current,
-                                         PULL_STATUS=str(pull_status), LIST_STATUS=str(list_status),
-                                         CANCEL_STATUS=str(cancel_status)))
-        self.assertEqual(result.returncode, 0, result.stderr)
+        result = subprocess.run(
+            ["bash", "-e", "-c", script], cwd=self.root, text=True, capture_output=True,
+            env=dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", GITHUB_REPOSITORY=REPO,
+                     HEAD_SHA=SHA, HEAD_REF="feature/x", PR_NUMBER="7", CLOSED_AT="2026-01-01T00:00:02Z",
+                     LIST_STATUS=str(list_status),
+                     CANCEL_STATUS=str(cancel_status), LIVE_STATUS=live_status),
+        )
         calls = (self.root / "calls").read_text().splitlines()
-        return calls, [call.split()[-1] for call in calls if "-X POST" in call], result.stdout
-
-    def cancelled(self, runs, **options):
-        return self.run_script(runs, **options)[1]
+        cancelled = [call.split()[-1] for call in calls if " -X POST " in call]
+        return result, calls, cancelled
 
     def run_data(self, run_id, **overrides):
-        data = dict(id=run_id, run_number=self.OWN - 1, status="in_progress", head_sha=self.OLD,
-                    head_repository=dict(id=11), pull_requests=[dict(number=7)])
-        return dict(data, **overrides)
+        return dict(dict(id=run_id, status="in_progress", head_sha=SHA, head_branch="feature/x", event="pull_request",
+                         head_repository=dict(full_name=REPO), pull_requests=[dict(number=7)],
+                         created_at="2026-01-01T00:00:01Z"), **overrides)
 
-    def cancel_url(self, *ids):
+    def cancel_urls(self, *ids):
         return [f"repos/{REPO}/actions/runs/{run_id}/cancel" for run_id in ids]
 
-    def test_cancels_only_unfinished_earlier_runs_of_older_heads_of_the_same_pull_request(self):
-        runs = [self.run_data(1), self.run_data(2, status="queued", run_number=3),
-                self.run_data(3, head_sha=self.X), self.run_data(4, run_number=self.OWN + 1),
-                self.run_data(5, run_number=self.OWN, head_sha=self.X), self.run_data(6, status="completed"),
-                self.run_data(7, pull_requests=[dict(number=8)]), self.run_data(8, head_repository=dict(id=12)),
-                self.run_data(9, pull_requests=[]), self.run_data(10, run_number=self.OWN)]
-        calls, cancelled, stdout = self.run_script(runs)
-        self.assertEqual(calls[:2], [
-            f"api repos/{REPO}/pulls/7 --jq \"\\(.number) \\(.head.sha)\"",
-            f"api -X GET repos/{REPO}/actions/workflows/validate.yml/runs "
-            "-f event=pull_request -f branch=feature/x -f per_page=100"])
-        self.assertEqual(cancelled, self.cancel_url(1, 2))
-        self.assertEqual(stdout, "Cancelled run 1\nCancelled run 2\n")
+    def test_cancels_all_active_runs_on_every_page_for_only_the_closed_pr_head(self):
+        result, calls, cancelled = self.run_script(
+            [self.run_data(1), self.run_data(2, status="queued"), self.run_data(3, status="completed"),
+             self.run_data(4, head_sha="b" * 40), self.run_data(5, event="merge_group")],
+            [self.run_data(6, status="waiting"), self.run_data(7, pull_requests=[dict(number=8)]),
+             self.run_data(8, head_repository=dict(full_name="fork/repo")), self.run_data(9, pull_requests=[]),
+             self.run_data(10, head_sha=None), self.run_data("bad-id"), self.run_data(11, status=None),
+             self.run_data(12, head_branch="feature/other", pull_requests=[]),
+             self.run_data(13, status="pending"), self.run_data(14, status="requested")],
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([call for call in calls if " -X GET " in call], [
+            f"api --paginate -X GET repos/{REPO}/actions/workflows/{name}.yml/runs "
+            f"-f event=pull_request -f head_sha={SHA} -f branch=feature/x -f per_page=100" for name in WORKFLOWS
+        ])
+        self.assertEqual(cancelled, self.cancel_urls(1, 2, 6, 9, 13, 14))
 
-    def test_a_late_canceller_of_head_x_never_cancels_runs_of_newer_head_y(self):
-        newer = [self.run_data(61, run_number=self.OWN + 1, head_sha=self.Y),
-                 self.run_data(62, run_number=self.OWN + 2, head_sha=self.Y, status="queued")]
-        # Y was pushed before X's canceller started: X is no longer the PR's head, so it does nothing at all.
-        calls, cancelled, _ = self.run_script(newer + [self.run_data(1)], current=f"7 {self.Y}")
-        self.assertEqual((len(calls), cancelled), (1, []))
-        # Y was pushed after the head check: Y's runs were created after X's run, so their numbers are higher.
-        self.assertEqual(self.cancelled(newer + [self.run_data(1)]), self.cancel_url(1))
-        # Y's own canceller does cancel X's run.
-        self.pr["head"]["sha"] = self.Y
-        mine = self.run_data(50, run_number=self.OWN, head_sha=self.X)
-        self.assertEqual(self.cancelled([mine], current=f"7 {self.Y}", run_number=str(self.OWN + 1)),
-                         self.cancel_url(50))
+    def test_delayed_cancellation_leaves_new_runs_on_a_reopened_head_alone(self):
+        result, _, cancelled = self.run_script([
+            self.run_data(1, created_at="2026-01-01T00:00:02Z"),
+            self.run_data(2, created_at="2026-01-01T00:00:03Z"),
+            self.run_data(3, created_at=None),
+        ])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(cancelled, self.cancel_urls(1))
 
-    def test_does_nothing_when_it_cannot_tell_which_head_is_older(self):
-        older = [self.run_data(1)]
-        for options in (dict(run_number=""), dict(run_number="5O"), dict(run_number="50 51"),
-                        dict(current=""), dict(current=f"7 {self.Y}"), dict(current=f"8 {self.X}"),
-                        dict(pull_status=1, current='{"message": "Not Found"}')):
-            with self.subTest(**options):
-                calls, cancelled, _ = self.run_script(older, **options)
-                self.assertEqual(cancelled, [])
-                self.assertFalse([call for call in calls if "/actions/" in call])
-        for event_head in ("", "a" * 39, None):
-            with self.subTest(event_head=event_head):
-                self.pr["head"]["sha"] = event_head
-                calls, cancelled, _ = self.run_script(older, current=f"7 {event_head}")
-                self.assertEqual((calls, cancelled), ([], []))
-        self.pr["head"]["sha"] = self.X
-        for field, values in (("run_number", (None, "49", 49.5, [49])), ("head_sha", (None, "", "C" * 40, 1)),
-                              ("status", (None, "", "completed", "cancelled")), ("pull_requests", (None,))):
-            for value in values:
-                with self.subTest(field=field, value=value):
-                    self.assertEqual(self.cancelled([self.run_data(1, **{field: value})]), [])
-            with self.subTest(field=field, missing=True):
-                run = self.run_data(1)
-                del run[field]
-                self.assertEqual(self.cancelled([run]), [])
-        malformed = [self.run_data(1, pull_requests=None), self.run_data(2, run_number=None),
-                     self.run_data(3, head_sha=None), self.run_data(4, status=None), self.run_data(5)]
-        self.assertEqual(self.cancelled(malformed), self.cancel_url(5))
-
-    def test_api_errors_and_read_only_tokens_never_fail_the_job(self):
-        calls, cancelled, stdout = self.run_script('{"message": "Resource not accessible by integration"}',
-                                                   list_status=1)
-        self.assertEqual((len(calls), cancelled, stdout), (2, [], ""))
-        calls, cancelled, stdout = self.run_script([self.run_data(1)], cancel_status=1)
-        self.assertEqual(cancelled, self.cancel_url(1))
-        self.assertEqual(stdout, "::notice::Could not cancel run 1\n")
+    def test_surfaces_api_errors_but_tolerates_runs_finishing_before_cancellation(self):
+        result, calls, cancelled = self.run_script([self.run_data(1)], list_status=1)
+        self.assertEqual((result.returncode, len(calls), cancelled), (1, len(WORKFLOWS), []))
+        for status, code in (("completed", 0), ("in_progress", 1)):
+            with self.subTest(status=status):
+                result, _, cancelled = self.run_script([self.run_data(1)], cancel_status=1, live_status=status)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(cancelled, self.cancel_urls(1))

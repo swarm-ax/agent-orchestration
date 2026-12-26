@@ -62,7 +62,7 @@ class NativeCoverageOnPullRequests(unittest.TestCase):
     def test_step_runs_on_pull_requests_in_an_existing_job(self):
         self.assertIn("if: github.event_name == 'pull_request'\n", self.step)
         self.assertIn("CANDIDATE_BASE: ${{ steps.diff-base.outputs.sha }}\n", self.step)
-        self.assertIn("if: needs.ts-selection.outputs.run_suite != 'false'", self.job)
+        self.assertIn("if: ${{ needs.ts-selection.outputs.run_suite != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}", self.job)
         self.assertNotIn("continue-on-error", self.step)
         self.assertIn("pnpm exec node tooling/native-build.ts --coverage-only\n", self.script)
 

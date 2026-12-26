@@ -2,6 +2,7 @@ name: Native engine
 on:
   merge_group:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
   push:
     branches: [main]
 
@@ -20,6 +21,7 @@ env:
 
 jobs:
   native-selection:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     outputs:
@@ -335,7 +337,7 @@ jobs:
 
   native-linux-host:
     needs: native-selection
-    if: needs.native-selection.outputs.run_suite == 'true'
+    if: ${{ needs.native-selection.outputs.run_suite == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     env:
@@ -526,7 +528,7 @@ jobs:
   native-linux-cross:
     name: Native cross-build (${{ matrix.target }})
     needs: native-selection
-    if: needs.native-selection.outputs.run_suite == 'true'
+    if: ${{ needs.native-selection.outputs.run_suite == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     strategy:
@@ -564,7 +566,7 @@ jobs:
   native:
     name: Native engine (ubuntu-22.04)
     needs: [native-selection, native-linux-host, native-linux-cross]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
