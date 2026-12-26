@@ -443,9 +443,13 @@ await test("a managed folder is reused without another level", limit, (t) => {
   // A sibling whose name only starts like the managed folder is not inside it.
   const sibling = `${managed}-x`;
   mkdirSync(sibling);
-  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script(sibling)], {
-    encoding: "utf8",
-    env: { ...process.env, AO_TEST_TMPDIR: sibling, AO_SCRATCH_MANAGED_DIR: managed },
-  });
-  assert.equal(result.stdout.startsWith(join(sibling, user, "t-")), true, result.stdout);
+  // An empty variable is not the working directory.
+  for (const AO_SCRATCH_MANAGED_DIR of [managed, ""]) {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script(sibling)], {
+      cwd: folder,
+      encoding: "utf8",
+      env: { ...process.env, AO_TEST_TMPDIR: sibling, AO_SCRATCH_MANAGED_DIR },
+    });
+    assert.equal(result.stdout.startsWith(join(sibling, user, "t-")), true, result.stdout);
+  }
 });

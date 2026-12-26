@@ -179,9 +179,14 @@ except SystemExit:
             # Not inside the managed folder: only its name starts alike.
             sibling = Path(root) / "managed-x"
             sibling.mkdir()
-            with patch.dict(os.environ, TMPDIR=str(sibling), AO_SCRATCH_MANAGED_DIR=str(Path(root) / "managed")):
-                with test_scratch.test_scratch():
-                    self.assertEqual(Path(os.environ["TMPDIR"]).parent, sibling / self.user)
+            # An empty variable is not the working directory.
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(root)
+            for managed in (str(Path(root) / "managed"), ""):
+                with self.subTest(managed=managed), \
+                        patch.dict(os.environ, TMPDIR=str(sibling), AO_SCRATCH_MANAGED_DIR=managed):
+                    with test_scratch.test_scratch():
+                        self.assertEqual(Path(os.environ["TMPDIR"]).parent, sibling / self.user)
 
     def test_a_managed_folder_replaces_a_cached_temporary_folder(self):
         with tempfile.TemporaryDirectory() as managed, tempfile.TemporaryDirectory() as cached, \
