@@ -16,7 +16,7 @@ import {
   type Stats,
 } from "node:fs";
 import type { Socket } from "node:net";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { cgroupMemory, readText } from "./cgroup.ts";
@@ -181,11 +181,13 @@ function freeBytes(root: string): number | undefined {
   }
 }
 
-function realPath(root: string): string {
+/** The path without links, also when its last levels do not exist yet, as in Python. */
+function realPath(path: string): string {
   try {
-    return realpathSync(root);
+    return realpathSync(path);
   } catch {
-    return root;
+    const parent = dirname(path);
+    return parent === path ? path : join(realPath(parent), basename(path));
   }
 }
 

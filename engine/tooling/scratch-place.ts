@@ -89,9 +89,6 @@ function findRoot(estimate: number, small: boolean, host: ScratchHost): string {
   if (!disks.slice(0, 1).some(hasRoom)) host.prune();
   const disk = disks.find(hasRoom);
   if (disk !== undefined) return disk;
-  const nothingElse = inherited === "" && first === undefined && disks.length === 0;
-  const last = [SHARED_MEMORY].filter((root) => usable(root) && inRam(root) && hasRoom(root));
-  if (nothingElse && small && last[0] !== undefined) return last[0];
   const states = checked.map((root) => {
     if (!usable(root)) return `${root}: not usable`;
     const free = Math.floor((host.free(root) ?? 0) / MIB);

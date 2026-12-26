@@ -62,6 +62,24 @@ class ScratchPlaceTests(unittest.TestCase):
             f"tmpfs {path} tmpfs rw 0 0\n" for path in (SHM, RUN) if path in free)))
         self.enterContext(patch.object(test_scratch, "cgroup_memory", return_value=memory))
 
+    def test_missing_folders_count_by_the_links_above_them(self):
+        with tempfile.TemporaryDirectory() as folder:
+            outer = Path(folder).resolve()
+            for name in ("ram", "disk"):
+                (outer / name).mkdir()
+            for link, target in (("link", "ram"), ("again", "link"), ("disk/inner", "ram"), ("ram/out", "disk")):
+                (outer / link).symlink_to(outer / target)
+            mounts = patch.object(test_scratch, "read_text", return_value="".join(
+                f"tmpfs {outer}/{point} tmpfs rw 0 0\n" for point in ("ram", "disk/hidden")))
+            for case in TABLE["paths"]:
+                root = os.environ["AO_TEST_TMPDIR"] = str(outer / case["path"])
+                with self.subTest(case=case["name"]), mounts:
+                    if case["ram"]:
+                        with self.assertRaisesRegex(ScratchError, "needs 3072 MiB, more than the limit of 2048 MiB in RAM"):
+                            test_scratch._root_for(3 * 2**30)
+                    else:
+                        self.assertEqual(test_scratch._root_for(3 * 2**30), root)
+
     def test_only_a_github_hosted_runner_uses_shared_memory(self):
         self.host({SHM: 9000, "/var/tmp": 90000}, memory=(0, 0))
         os.environ.update(CI="true", GITHUB_ACTIONS="true")

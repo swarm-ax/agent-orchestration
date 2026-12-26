@@ -6,6 +6,7 @@ import { test, type TestContext } from "node:test";
 
 import { rootFor, withScratchDir } from "../scratch-dir.ts";
 import { placeScratch } from "../scratch-place.ts";
+import { scratchRoot } from "../scratch-root.ts";
 
 type Sizes = Record<string, number>;
 type State = { free: Sizes; memory: [number, number] };
@@ -27,7 +28,11 @@ const table = JSON.parse(
     join(import.meta.dirname, "../../../tests/fixtures/scratch-placement.json"),
     "utf8",
   ),
-) as { mounts: Record<string, string>; cases: Case[] };
+) as {
+  mounts: Record<string, string>;
+  paths: { name: string; path: string; ram: boolean }[];
+  cases: Case[];
+};
 
 for (const item of table.cases)
   void test(`placement: ${item.name}`, () => {
@@ -149,6 +154,38 @@ void test("the host's memory, links and permissions decide too", { skip }, (t) =
     assert.equal(rootFor(2 ** 29 + 1), "/tmp");
     files["/sys/fs/cgroup/memory.current"] = "70";
     assert.equal(rootFor(2 ** 29), "/tmp");
+  }
+});
+
+void test("missing folders count by the links above them", { skip }, (t) => {
+  const outer = fs.realpathSync(fs.mkdtempSync(join(scratchRoot(), "scratch-place-")));
+  const { AO_TEST_TMPDIR } = process.env;
+  const read = fs.readFileSync;
+  t.after(() => {
+    fs.readFileSync = read;
+    syncBuiltinESMExports();
+    if (AO_TEST_TMPDIR === undefined) Reflect.deleteProperty(process.env, "AO_TEST_TMPDIR");
+    else process.env["AO_TEST_TMPDIR"] = AO_TEST_TMPDIR;
+    fs.rmSync(outer, { recursive: true });
+  });
+  for (const name of ["ram", "disk"]) fs.mkdirSync(join(outer, name));
+  for (const [link, target] of [
+    ["link", "ram"],
+    ["again", "link"],
+    ["disk/inner", "ram"],
+    ["ram/out", "disk"],
+  ] as const)
+    fs.symlinkSync(join(outer, target), join(outer, link));
+  const mounts = ["ram", "disk/hidden"].map((point) => `tmpfs ${outer}/${point} tmpfs rw 0 0\n`);
+  fs.readFileSync = (() => mounts.join("")) as unknown as typeof read;
+  syncBuiltinESMExports();
+  for (const { name, path, ram } of table.paths) {
+    const root = join(outer, path);
+    process.env["AO_TEST_TMPDIR"] = root;
+    const place = () => rootFor(3 * 2 ** 30);
+    const limit = /needs 3072 MiB, more than the limit of 2048 MiB in RAM/u;
+    if (ram) assert.throws(place, limit, name);
+    else assert.equal(place(), root, name);
   }
 });
 

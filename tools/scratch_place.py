@@ -68,9 +68,6 @@ def _find_root(estimate, small, *, env, in_ram, usable, free, memory, prune):
     disk = next(filter(has_room, disks), None)
     if disk is not None:
         return disk
-    nothing_else = not inherited and first is None and not disks
-    if nothing_else and small and usable(SHARED_MEMORY) and in_ram(SHARED_MEMORY) and has_room(SHARED_MEMORY):
-        return SHARED_MEMORY
     states = ", ".join(f"{root}: " + ("not usable" if not usable(root) else "in RAM" if in_ram(root)
                                       else f"{(free(root) or 0) // MIB} MiB free") for root in checked)
     needed = f"{math.ceil(room / MIB)} MiB free"
