@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -110,4 +110,20 @@ export function pythonSelect(b: Box, args: string[]): SpawnSyncReturns<string> {
   });
   assert.ifError(r.error);
   return r;
+}
+
+export type Answer = { exit: number | null; stdout: string; stderr: string; rows: unknown[] };
+/** What a call answered and appended to `start`; the ledger goes back to `start`. */
+export function taken(b: Box, start: string, r: Omit<Answer, "rows">): Answer {
+  const text = readFileSync(b.ledger, "utf8");
+  assert.ok(text.startsWith(start), text);
+  writeFileSync(b.ledger, start);
+  const lines = text.slice(start.length).split("\n").filter(Boolean);
+  const rows = lines.map((line) => {
+    const { ts, idempotency_key, ...row } = JSON.parse(line) as Record<string, unknown>;
+    assert.equal(typeof ts, "string", line);
+    assert.equal(typeof idempotency_key, "string", line);
+    return row;
+  });
+  return { exit: r.exit, stdout: r.stdout, stderr: r.stderr, rows };
 }

@@ -12,6 +12,8 @@ import {
   jsonLine,
   provenRound,
   pythonSelect,
+  taken,
+  type Answer,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
 import { resetWrite } from "../slice-router/wrote.ts";
@@ -149,14 +151,16 @@ const correct: Change = (b) => {
   add(ledger, jsonLine({ ...row, row_digest, identity: ref_identity }))(b);
 };
 
+/** Native defers for exactly `reason`. Python then exits with `exit`: 0 is a dispatch, or a hold
+ * of a paused plan. */
+type PythonOnly = { reason: string; exit: number; paused?: true };
 type Case = {
   name: string;
   change: Change;
   before?: Change;
   offer?: string;
-  /** `answer`: native answers as Python does. `refuse`: Python exits non-zero. `pause`: Python
-   * holds with exit 0. `defer`: Python dispatches, and native leaves this input to it. */
-  expect: "answer" | "refuse" | "pause" | "defer";
+  /** `answer`: native dispatches as Python does. `hold`: it holds as Python does, with exit 3. */
+  expect: "answer" | "hold" | PythonOnly;
   /** Native does not depend on the changed input, so it does not reread. */
   ignored?: true;
 };
@@ -180,7 +184,7 @@ const cases: Case[] = [
   {
     name: "assets",
     change: add(assets, "preferences:\n  selection:\n    receipt_ttl_hours: 12\n"),
-    expect: "defer",
+    expect: { reason: "a selection preference", exit: 0 },
   },
   { name: "assets comment", change: add(assets, "# note\n"), expect: "answer" },
   { name: "plan text", change: add(garden, "\nA note.\n"), expect: "answer" },
@@ -211,8 +215,16 @@ const cases: Case[] = [
     expect: "answer",
   },
   // HEAD.
-  { name: "HEAD blank line", change: add(head, "\n"), expect: "defer" },
-  { name: "HEAD garbage", change: put(head, "garbage\n"), expect: "defer" },
+  {
+    name: "HEAD blank line",
+    change: add(head, "\n"),
+    expect: { reason: "unsupported or changed Git checkout", exit: 0 },
+  },
+  {
+    name: "HEAD garbage",
+    change: put(head, "garbage\n"),
+    expect: { reason: "repository name needs the derivation rules", exit: 0 },
+  },
   { name: "HEAD unborn branch", change: put(head, "ref: refs/heads/older\n"), expect: "answer" },
   {
     name: "HEAD older branch",
@@ -241,7 +253,7 @@ const cases: Case[] = [
       git(b, "checkout", "-q", "--detach", "older");
     }),
     change: put(head, "ref: refs/heads/newer\n"),
-    expect: "refuse",
+    expect: { reason: "a local plan may move its rounds here", exit: 3 },
   },
   {
     name: "packed refs name the plan's base",
@@ -250,15 +262,24 @@ const cases: Case[] = [
       const line = git(b, "rev-parse", "older") + " refs/remotes/origin/main\n";
       put("work/.git/packed-refs", "# pack-refs with: peeled fully-peeled sorted \n" + line)(b);
     },
-    expect: "refuse",
+    expect: { reason: "a local plan may move its rounds here", exit: 3 },
   },
-  { name: "another remote", change: otherRemote, expect: "defer" },
-  { name: "another remote, one round", before: rounds(1), change: otherRemote, expect: "defer" },
+  {
+    name: "another remote",
+    change: otherRemote,
+    expect: { reason: "no remote proves the ref", exit: 0 },
+  },
+  {
+    name: "another remote, one round",
+    before: rounds(1),
+    change: otherRemote,
+    expect: { reason: "no remote proves the ref", exit: 0 },
+  },
   // The providers of the assets file.
   {
     name: "avoided provider, no other",
     change: codexRow("ok\n    policy: avoid"),
-    expect: "refuse",
+    expect: { reason: "no reviewer meets the tier", exit: 3 },
   },
   {
     name: "avoided provider, other offer",
@@ -266,7 +287,11 @@ const cases: Case[] = [
     offer: both,
     expect: "answer",
   },
-  { name: "exhausted provider, no other", change: codexRow("exhausted"), expect: "refuse" },
+  {
+    name: "exhausted provider, no other",
+    change: codexRow("exhausted"),
+    expect: { reason: "no reviewer meets the tier", exit: 4 },
+  },
   {
     name: "exhausted provider, other offer",
     change: codexRow("exhausted"),
@@ -276,14 +301,18 @@ const cases: Case[] = [
   {
     name: "invalid provider policy",
     change: codexRow("ok\n    policy: conserve"),
-    expect: "refuse",
+    expect: { reason: "the assets file needs the full check", exit: 1 },
   },
   {
     name: "avoided model",
     change: add(assets, "preferences:\n  models:\n    avoid: [gpt-6-2-sol]\n"),
-    expect: "refuse",
+    expect: { reason: "no reviewer meets the tier", exit: 3 },
   },
-  { name: "invalid assets", change: add(assets, "providers: 3\n"), expect: "refuse" },
+  {
+    name: "invalid assets",
+    change: add(assets, "providers: 3\n"),
+    expect: { reason: "YAML needs Python", exit: 1 },
+  },
   // A finished run of the same pull request.
   { name: "complete", change: done(), expect: "answer" },
   { name: "complete rework", change: done({ outcome: "rework" }), expect: "answer" },
@@ -302,75 +331,60 @@ const cases: Case[] = [
     offer: both,
     expect: "answer",
   },
-  { name: "complete without identity", change: done({ ref_identity: undefined }), expect: "defer" },
+  {
+    name: "complete without identity",
+    change: done({ ref_identity: undefined }),
+    expect: { reason: "other rows name the pull request", exit: 0 },
+  },
   // The review cap, by each input that can reach it.
-  { name: "cap by rounds", before: rounds(1), change: rounds(3), expect: "refuse" },
-  { name: "cap by policy", before: rounds(1), change: add(policy, oneRound), expect: "refuse" },
+  { name: "cap by rounds", before: rounds(1), change: rounds(3), expect: "hold" },
+  { name: "cap by policy", before: rounds(1), change: add(policy, oneRound), expect: "hold" },
   {
     name: "cap by policy override",
     before: rounds(1),
     change: put(override, "## Orchestration\n\n- Repo-name: orchard\n" + oneRound),
-    expect: "refuse",
+    expect: "hold",
   },
   {
     name: "cap by assets",
     before: rounds(1),
     change: add(assets, "preferences:\n  review:\n    max_rounds: 1\n"),
-    expect: "refuse",
+    expect: { reason: "the assets file needs the full check", exit: 3 },
   },
   {
     name: "cap by a saved decision",
     change: add(ledger, own({ event: "review-cap", decision: "final-review" })),
-    expect: "refuse",
+    expect: "hold",
   },
   {
     name: "cap by an identity correction",
     before: all(add(policy, oneRound), add(ledger, misfiled)),
     change: correct,
-    expect: "refuse",
+    expect: { reason: "identity corrections need Python", exit: 3 },
   },
   {
     name: "another project name",
     before: rounds(1),
     change: swap(policy, "orchard", "grove"),
-    expect: "refuse",
+    expect: { reason: "other rows name the pull request", exit: 3 },
   },
   {
     name: "run ID taken",
     change: add(ledger, own({ event: "select-receipt", role: "reviewer", run_id: "turn-1" })),
-    expect: "refuse",
+    expect: { reason: "the run ID is refused", exit: 1 },
   },
   {
     name: "broken ledger row",
     change: add(ledger, '{"event":"review-round",\n'),
-    expect: "refuse",
+    expect: { reason: "ledger row needs Python", exit: 3 },
   },
   {
     name: "plan pause",
     change: add(garden, '\n<!-- orch:paused {"ref acme/orchard#7":"wait"} -->\n'),
-    expect: "pause",
+    expect: { reason: "a plan may pause this ref", exit: 0, paused: true },
   },
 ];
 
-type Answer = { exit: number | null; stdout: string; stderr: string; rows: unknown[] };
-/** What a call answered and appended to `start`; the ledger goes back to `start`. */
-function taken(
-  b: Box,
-  start: string,
-  r: { exit: number | null; stdout: string; stderr: string },
-): Answer {
-  const text = readFileSync(b.ledger, "utf8");
-  assert.ok(text.startsWith(start), text);
-  writeFileSync(b.ledger, start);
-  const lines = text.slice(start.length).split("\n").filter(Boolean);
-  const rows = lines.map((line) => {
-    const row = JSON.parse(line) as Record<string, unknown>;
-    delete row.ts;
-    delete row.idempotency_key;
-    return row;
-  });
-  return { ...r, rows };
-}
 type Native = { reason: string; answer?: Answer };
 function native(b: Box, start: () => string, result: ReturnType<typeof runSelect>): Native {
   if (result.kind === "handled") {
@@ -390,11 +404,16 @@ function race(b: Box, args: string[], point: Point, change: Change) {
     ?.value as DatabaseSync["exec"];
   const second = point.startsWith("retry");
   let armed = false;
-  let start = "";
+  // The state after the change is the known ledger plus what the change appends to it, so a row
+  // the call itself wrote before that never counts as expected.
+  const known = readFileSync(b.ledger, "utf8");
+  let start = known;
+  let found = known;
   let [changes, reloads] = [0, 0];
   const apply = () => {
+    found = readFileSync(b.ledger, "utf8");
     change(b);
-    start = readFileSync(b.ledger, "utf8");
+    start = known + readFileSync(b.ledger, "utf8").slice(found.length);
     changes++;
   };
   DatabaseSync.prototype.exec = function (sql: string) {
@@ -424,23 +443,29 @@ function race(b: Box, args: string[], point: Point, change: Change) {
     });
     // The first attempt reached its write, so the inputs before the change admit the call.
     assert.equal(changes, 1, JSON.stringify(result));
+    assert.equal(found, known, "the call wrote before the change");
     return { reloads, result: native(b, () => start, result), start };
   } finally {
     DatabaseSync.prototype.exec = exec;
   }
 }
-function requireFresh(kind: Case["expect"], result: Native, fresh: Answer): void {
-  if (result.answer !== undefined) assert.deepEqual(result.answer, fresh);
-  if (kind === "refuse") {
-    assert.notEqual(fresh.exit, 0, fresh.stdout);
-    assert.deepEqual(result.answer?.rows ?? [], []);
+function requireFresh(expect: Case["expect"], result: Native, fresh: Answer): void {
+  if (typeof expect !== "string") {
+    assert.deepEqual(result, { reason: expect.reason });
+    assert.equal(fresh.exit, expect.exit, fresh.stdout + fresh.stderr);
+    if (expect.exit !== 0) return;
+  } else assert.deepEqual(result, { reason: "", answer: fresh });
+  if (expect === "hold") {
+    assert.equal(fresh.exit, 3, fresh.stdout + fresh.stderr);
+    assert.ok(fresh.stdout.includes("action: run orch.py review-round --cap "), fresh.stdout);
+    assert.deepEqual(fresh.rows, []);
     return;
   }
+  const paused = typeof expect !== "string" && expect.paused === true;
   assert.equal(fresh.exit, 0, fresh.stdout + fresh.stderr);
-  const verb = kind === "pause" ? "action: hold " : "action: dispatch reviewer ";
+  const verb = paused ? "action: hold " : "action: dispatch reviewer ";
   assert.ok(fresh.stdout.includes(verb), fresh.stdout);
-  assert.equal(fresh.rows.length, kind === "pause" ? 0 : 1);
-  assert.equal(result.answer !== undefined, kind === "answer", result.reason);
+  assert.equal(fresh.rows.length, paused ? 0 : 1);
 }
 for (const { name, change, before, offer, expect, ignored } of cases)
   for (const point of points)

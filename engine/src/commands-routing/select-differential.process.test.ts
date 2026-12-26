@@ -8,6 +8,7 @@ import {
   pythonSelect,
   provenRound,
   jsonLine,
+  taken,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
 import { tryLoadAssetsMap } from "../host/discovery-guard.ts";
@@ -31,7 +32,7 @@ const review = [
   "--ref",
   pull,
   "--run-id",
-  "auto",
+  "turn-1",
   "--available",
 ];
 
@@ -51,7 +52,10 @@ function compare(
   resetWrite();
   const n = runSelect(args, b.env);
   if (unsupported || expected !== "dispatch") silent(b, args, before);
-  else writeFileSync(b.ledger, before);
+  const native =
+    n.kind === "handled"
+      ? taken(b, before, { exit: n.exitCode, stdout: n.stdout, stderr: n.stderr })
+      : undefined;
   const p = pythonSelect(b, args);
   if (unsupported) {
     assert.deepEqual(n, { kind: "defer", reason: "the assets file needs the full check" });
@@ -102,9 +106,10 @@ function compare(
         `action: rerun select without --available to use full t3 discovery (or include ${omitted} in --available, or pass --exclude-provider <id> to narrow)\n`,
     });
   } else {
-    assert.equal(n.exitCode, 0, n.stdout);
-    const normalize = (s: string) => s.split("--selection ")[0];
-    assert.equal(normalize(n.stdout), normalize(p.stdout));
+    const fresh = taken(b, before, { exit: p.status, stdout: p.stdout, stderr: p.stderr });
+    // Only a reviewer call records its pick.
+    assert.equal(fresh.rows.length, args.includes("--implementer") ? 1 : 0);
+    assert.deepEqual(native, fresh);
   }
 }
 const floor = [...review.slice(0, -3), "--available"];
@@ -142,6 +147,16 @@ await test("no item, no C6", () =>
     assert.equal(p.status, 0, p.stdout + p.stderr);
     assert.ok(p.stdout.includes("action: dispatch reviewer claude/claude-sonnet-5-5 @ "), p.stdout);
   }));
+const otherModels = new Map<string, string[]>([
+  ["same family", [author]],
+  ["unknown", ["unknown"]],
+  ["unrated", ["gpt-6-2-astra"]],
+  ["emergency", ["gpt-6-3-astra"]],
+  ["below floor", ["gpt-oss-120b"]],
+  ["coordinator", ["gemini-pro-orchestrator-neon"]],
+  ["empty", []],
+  ["one avoided model", ["gpt-6-2-sol", "gpt-6-1-terra"]],
+]);
 for (const edge of [
   "cross offered",
   "stale",
@@ -156,6 +171,8 @@ for (const edge of [
   "empty",
   "multiple",
   "avoid",
+  "avoided model",
+  "one avoided model",
   "exhausted",
   "explicitly unavailable",
 ]) {
@@ -165,17 +182,13 @@ for (const edge of [
       assert.ok(cached);
       const other = cached.providers.find((p) => p.id === "codex");
       assert.ok(other);
+      other.models = otherModels.get(edge) ?? other.models;
       let offer = sibling;
       if (edge === "cross offered") offer += "," + cross;
-      if (edge === "same family") other.models = [author];
-      if (edge === "unknown") other.models = ["unknown"];
-      if (edge === "unrated") other.models = ["gpt-6-2-astra"];
-      if (edge === "emergency") other.models = ["gpt-6-3-astra"];
-      if (edge === "below floor") other.models = ["gpt-oss-120b"];
-      if (edge === "coordinator") other.models = ["gemini-pro-orchestrator-neon"];
-      if (edge === "empty") other.models = [];
       if (edge === "disabled") other.canRunChildTask = false;
       if (edge === "multiple") cached.providers.push({ ...other, id: "other" });
+      if (edge.endsWith("avoided model"))
+        appendFileSync(b.env.assetsPath, "preferences:\n  models:\n    avoid: [gpt-6-2-sol]\n");
       if (edge === "avoid" || edge === "exhausted") {
         const config = edge === "avoid" ? "policy: avoid" : "status: exhausted";
         const assets = b.env.assetsPath;
@@ -213,9 +226,9 @@ for (const edge of [
       compare(
         b,
         [...review, offer],
-        edge === "multiple" ? "c6" : "dispatch",
+        edge === "multiple" || edge === "one avoided model" ? "c6" : "dispatch",
         edge === "cross offered" ? cross : sibling,
-        "codex, other",
+        edge === "multiple" ? "codex, other" : "codex",
       );
     }),
   );
