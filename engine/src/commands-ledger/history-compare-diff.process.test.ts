@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,9 +8,9 @@ import test from "node:test";
 
 import type { Row } from "../outcomes/entry.ts";
 import { ledger, of, write } from "../outcomes/synthetic.test.ts";
-import { skillFile } from "../skill-dir.ts";
 import { runLedgerCommand } from "./entry.ts";
 
+const ORCH = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
 const NOW = "2026-12-10T00:00:00Z";
 const PAIR = "model-a,model-b";
 const rung = (model: string, effort = "high") => ({
@@ -50,6 +51,33 @@ const reviewed = [
   of("complete", "01T10:03:00", { ...rung("model-a"), outcome: "ok" }),
   ...turn(11, "model-b"),
 ];
+const usage = (run: string, source: string, observed: string, input: number, output: number): Row =>
+  of("usage", observed, {
+    role: "implementer",
+    source,
+    run_key: createHash("sha256").update(`["${source}", "${run}"]`).digest("hex"),
+    usage: {
+      input_tokens: { value: input, provenance: "observed" },
+      output_tokens: { value: output, provenance: "observed" },
+    },
+  });
+const measured = [
+  ...turn(1, "model-a"),
+  ...turn(2, "model-a"),
+  ...turn(3, "model-b", {}, "01T10:00:07.499999"),
+  usage("run-1", "manual", "01T10:03:00", 102, 7),
+  usage("run-1", "t3", "01T10:03:00", 999, 9),
+  usage("run-1", "manual", "01T09:59:59", 999, 9),
+  usage("run-1", "manual", "11T10:03:00", 999, 9),
+  usage("run-2", "manual", "01T10:03:00", 105, 7),
+];
+const many = ["trivial", "standard", "hard", "frontier"].flatMap((complexity, index) =>
+  ["low", "medium", "high"].flatMap((risk, offset) =>
+    [0, 1].flatMap((arm) =>
+      turn(10 * index + 2 * offset + arm, arm ? "model-b" : "model-a", { complexity, risk }),
+    ),
+  ),
+);
 type Case = [name: string, selector: string, rows: Row[], flags?: string[], code?: number];
 const cases: Case[] = [
   ["empty", PAIR, []],
@@ -73,6 +101,28 @@ const cases: Case[] = [
   ["empty filter", PAIR, shared, ["--complexity", "trivial"]],
   ["weighted strata, ties and coverage", PAIR, shared],
   ["multiple review rounds", PAIR, reviewed],
+  [
+    "distinct providers",
+    "pool-a:model-a,pool-b:model-a",
+    [...shared, ...turn(9, "model-a", { provider: "pool-b" })],
+  ],
+  ["qualified overlap is case sensitive for providers", "POOL-A:model-a,pool-a:model-a", shared],
+  ["capped stratum details", PAIR, many],
+  ["token coverage and half-cent wall ties", PAIR, measured],
+  [
+    "stalled wall bounds",
+    PAIR,
+    [
+      ...turn(1, "model-a").slice(0, 1),
+      of("complete", "01T10:01:00", {
+        ...rung("model-a"),
+        ref: "item-1",
+        run_id: "run-1",
+        outcome: "stall",
+      }),
+    ],
+  ],
+
   ...[1, 2, 3, 4, 5, 6].map((seed): Case => [
     `generated ${seed}`,
     "other model,missing",
@@ -105,7 +155,7 @@ function inBox(rows: Row[], run: (folder: string, env: Record<string, string>) =
 }
 
 function oracle(folder: string, env: Record<string, string>, args: string[]) {
-  return spawnSync("python3", ["-I", skillFile("scripts/orch.py"), "history", ...args], {
+  return spawnSync("python3", ["-I", decodeURIComponent(ORCH.pathname), "history", ...args], {
     cwd: folder,
     env,
     encoding: "utf8",
@@ -177,5 +227,39 @@ await test("history comparison leaves corrupt text and Python's compare cache un
       assert.equal(runLedgerCommand("history", args, { cwd, assetsPath, env }).status, "defer");
       assert.deepEqual(snapshot(cwd), damaged);
     }
+  });
+});
+
+await test("history comparison joins aliases from a local catalog and reviews across an archive", () => {
+  inBox(reviewed.slice(2), (cwd, env) => {
+    const archived =
+      reviewed
+        .slice(0, 2)
+        .map((row) => JSON.stringify(row))
+        .join("\n") + "\n";
+    writeFileSync(join(cwd, "ledger.jsonl.archive-0000000000000001"), archived);
+    writeFileSync(
+      join(cwd, "catalog.local.yaml"),
+      "models:\n  - id: model-a\n    aliases: [first-model]\n",
+    );
+    const args = ["--compare=first-model,model-b", "--now", NOW];
+    const before = snapshot(cwd);
+    const expected = oracle(cwd, env, args);
+    assert.equal(expected.status, 0, expected.stderr);
+    assert.ok(expected.stdout.includes("unknown first-model: recorded 1"));
+    assert.deepEqual(
+      runLedgerCommand("history", args, {
+        cwd,
+        assetsPath: env.AGENT_ORCHESTRATION_ASSETS ?? "",
+        env,
+      }),
+      {
+        status: "handled",
+        exitCode: 0,
+        stdout: expected.stdout,
+        stderr: expected.stderr,
+      },
+    );
+    assert.deepEqual(snapshot(cwd), before);
   });
 });

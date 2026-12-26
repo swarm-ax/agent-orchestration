@@ -41,7 +41,7 @@ const SEVERE_FAILURES: readonly unknown[] = ["regression", "design-gap", "contex
 const REVERT_WINDOW = 14 * 86_400_000_000;
 
 /** `_blocking`: the blocking findings of a round, or null when the row does not count them. */
-function blocking(row: Row): number | null {
+export function blocking(row: Row): number | null {
   const counts = row.finding_classes ?? null;
   const map =
     counts !== null && typeof counts === "object" && !Array.isArray(counts)
@@ -54,7 +54,7 @@ function blocking(row: Row): number | null {
 }
 
 /** `_first_round_clean`. */
-function firstRoundClean(first: readonly Row[]): boolean | null {
+export function firstRoundClean(first: readonly Row[]): boolean | null {
   if (first.some((row) => RESULTS.includes(row.result) && row.result !== "clean")) return false;
   if (first.every((row) => row.result === "clean"))
     return first.every((row) => blocking(row) === 0);
@@ -91,7 +91,7 @@ function classify(attempt: Attempt, finished: Finished, weight: number): number 
 type Entry = { item: Item; finish: number; sample: Sample };
 
 /** `outcome_time`: when an attempt with an outcome ended. */
-function outcomeTime(attempt: Attempt): number | null {
+export function outcomeTime(attempt: Attempt): number | null {
   const ended =
     attempt.complete !== null || attempt.reviews.size > 0 || attempt.closeReason === "stall";
   return ended ? (attempt.closed ?? attempt.activity) : null;
