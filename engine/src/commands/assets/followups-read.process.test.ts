@@ -253,3 +253,70 @@ for (const { name, mode = [], assets = heading + active, setup, reason } of defe
     assert.equal(bytes(en, "assets.yaml")?.toString(), assets);
   });
 }
+
+await test("R2 F1: a model shadowed by a lock carrier defers before observation", (t) => {
+  const groups =
+    "    groups:\n      - name: locks\n        models: [gpt-5.4]\n        exhausted_models: {gpt-5.4: 2027-01-01T00:00:00+00:00}\n      - name: quota\n        window: 5h\n        models: [gpt-5.4]\n";
+  const assets = heading.replace(provider, provider + groups) + active;
+  const home = seed(t, assets);
+  assert.deepEqual(runFollowups(args(home, []), { home }), {
+    status: "defer",
+    reason: "partitioned model shadowed by earlier group",
+  });
+  assert.equal(bytes(home, "assets.yaml")?.toString(), assets);
+});
+
+await test("R2 F1: catalog aliases cannot borrow an earlier partition", (t) => {
+  const groups =
+    "    groups:\n      - name: first\n        window: 5h\n        models: [gpt-5.4]\n      - name: later\n        window: 5h\n        models: [alias-54]\n";
+  const assets = heading.replace(provider, provider + groups) + active;
+  const home = seed(t, assets);
+  writeFileSync(join(home, "catalog.yaml"), catalog + "    aliases: [alias-54]\n");
+  assert.deepEqual(runFollowups(args(home, []), { home }), {
+    status: "defer",
+    reason: "partitioned model shadowed by earlier group",
+  });
+  assert.equal(bytes(home, "assets.yaml")?.toString(), assets);
+});
+
+function pauseTable(home: string, record: string) {
+  mkdirSync(join(home, "plans"));
+  writeFileSync(
+    join(home, "plans", "p.md"),
+    [
+      "## Current state",
+      `<!-- orch:paused ${record} -->`,
+      "| ID | Item | State | Needs owner | Ref |",
+      "| --- | --- | --- | --- | --- |",
+      "| first | First | pending | no | - |",
+      "| second | Second | pending | no | - |",
+      "| third | Third | pending | no | |",
+      "",
+    ].join("\n"),
+  );
+}
+for (const [name, ref, record] of [
+  ["trims refs", "' second '", '{"item second": "waiting"}'],
+  ["checks later matching rows", "-", '{"item second": "waiting"}'],
+  ["ignores empty refs", "''", '{"plan": "waiting"}'],
+] as const) {
+  await test(`R2 F2: ${name}`, (t) => {
+    compare(t, [], heading + active.replace("pending-ref", ref) + recorded, undefined, (home) =>
+      pauseTable(home, record),
+    );
+  });
+}
+
+for (const scan of ["directory", "file"]) {
+  await test(`R2 F3: unreadable plan ${scan} defers with a specific reason`, (t) => {
+    const home = seed(t, heading + active);
+    const plans = join(home, "plans");
+    if (scan === "directory") writeFileSync(plans, "");
+    else mkdirSync(join(plans, "p.md"), { recursive: true });
+    assert.deepEqual(runFollowups(args(home, []), { home }), {
+      status: "defer",
+      reason: "unreadable pause state needs Python",
+    });
+    assert.equal(bytes(home, "assets.yaml")?.toString(), heading + active);
+  });
+}
