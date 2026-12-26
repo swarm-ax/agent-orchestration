@@ -13,6 +13,8 @@ import {
 import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 
+import { pythonRegex } from "../../parity/regex.ts";
+
 const SCRIPTS = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
 const ISO = "2026-12-25T00:15:00+02:00";
 const NOW = { ms: Date.parse(ISO), offsetMinutes: 120 };
@@ -24,7 +26,6 @@ from urllib.error import HTTPError
 
 sys.path.insert(0, sys.argv[1])
 import orch_core as core
-import orch_ledger as ledger
 import orch_probe
 import orch_quota_probes as probes
 
@@ -33,7 +34,7 @@ now = core.datetime.fromisoformat(iso)
 if cmd == "ledger":
     for path, result, delay, interval in data:
         rows = list(orch_probe._quota_samples(core, "demo", result))
-        ledger.append_quota_samples(core, path, rows, now + core.timedelta(seconds=delay), interval)
+        core._ledger.append_quota_samples(core, path, rows, now + core.timedelta(seconds=delay), interval)
     output = None
 else:
     cfg, status, body, retry = data
@@ -153,7 +154,8 @@ void test("Claude matches cache reuse, fresh checks, backoff and stale notes", a
     );
     assert.equal(JSON.stringify(got), expected);
     const [file] = readdirSync(tsCache);
-    assert.ok(file);
+    assert.notEqual(file, undefined);
+    if (file === undefined) return;
     assert.deepEqual(readdirSync(pyCache), [file]);
     const raw = readFileSync(join(tsCache, file), "utf8");
     assert.equal(
@@ -211,7 +213,7 @@ void test("the quota sink matches Python row order, timestamp, scope, and decima
   const result = (used_percent: number, resets_at = FUTURE) => ({
     groups: [
       {
-        name: "é",
+        name: "é 🌿",
         windows: [
           { window: "5h", used_percent, resets_at },
           { window: "5h", used_percent, resets_at },
@@ -238,8 +240,8 @@ void test("the quota sink matches Python row order, timestamp, scope, and decima
     appendQuotaSamples(tsPath, quotaSamples("demo", sample), stamp, interval, env);
   }
   const stable = (file: string) =>
-    readFileSync(file, "utf8").replace(
-      /"idempotency_key":"[a-f0-9]{32}"/g,
+    readFileSync(file, "utf8").replaceAll(
+      pythonRegex('"idempotency_key":"[a-f0-9]{32}"', "g"),
       '"idempotency_key":"fixture"',
     );
   assert.equal(stable(tsPath), stable(pyPath));
@@ -270,4 +272,46 @@ void test("the quota sink leaves empty batches and unsupported split ledgers unt
     ),
   );
   assert.deepEqual(readdirSync(join(env.HOME, "state")), ["ledger.jsonl.usage.jsonl"]);
+});
+
+void test("the real Claude transport keeps the token on stdin and reads Retry-After", async (t) => {
+  const env = sandbox(t);
+  const { probeClaude } = await import("./probe-sampler-claude.ts");
+  credentials(env.CLAUDE_CONFIG_DIR, { accessToken: "fixture" });
+  const bin = join(env.HOME, "bin");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "curl"),
+    `#!/bin/sh
+[ "$1" = "-qs" ] && [ "$5" = "@-" ] && [ "$8" = "https://api.anthropic.com/api/oauth/usage" ] || exit 1
+for arg do
+  [ "$arg" != "Bearer fixture" ] || exit 1
+done
+IFS= read -r auth && [ "$auth" = "Authorization: Bearer fixture" ] || exit 1
+IFS= read -r beta && [ "$beta" = "anthropic-beta: oauth-2025-04-20" ] || exit 1
+IFS= read -r accept && [ "$accept" = "Accept: application/json" ] || exit 1
+printf '%s\n%s' 'unread error body' '429 {"retry-after":["90"]}'
+`,
+    { mode: 0o700 },
+  );
+  const got = probeClaude(
+    {},
+    NOW,
+    { cacheDir: "", fresh: true, cacheTtl: 0 },
+    {
+      env: { ...env, PATH: `:${bin}:` },
+    },
+  );
+  assert.equal(JSON.stringify(got), oracle(env, "claude", [{}, 429, null, "90"]));
+});
+
+void test("Claude matches Python's Retry-After fallback and one-day cap", async (t) => {
+  const env = sandbox(t);
+  const { probeClaude } = await import("./probe-sampler-claude.ts");
+  credentials(env.CLAUDE_CONFIG_DIR, { accessToken: "fixture" });
+  const ctx = { cacheDir: "", cacheTtl: 300, fresh: true };
+  for (const retryAfter of ["1.5", "99999999999999999999", "Fri, 25 Dec 2026 03:00:00 -0000"]) {
+    const got = probeClaude({}, NOW, ctx, { env, request: () => ({ status: 429, retryAfter }) });
+    assert.equal(JSON.stringify(got), oracle(env, "claude", [{}, 429, null, retryAfter]));
+  }
 });
