@@ -306,6 +306,13 @@ const cases: Case[] = [
     files: policy("- Implement: héllo → wörld"),
   }),
   surface("hold records a ledger row", ["--phases", "3"], { defers: true }),
+  surface("declared same repo", ["--repo", "demo"], { files: policy("- Repo-name: demo") }),
+  surface("declared other repo", ["--repo=other", "--approved"], { files: policy("- Repo-name: demo") }),
+  surface("declared repo case insensitive", ["--repo", "DEMO", "--stacked", "--approved"], { files: policy("- Repo-name: demo") }),
+  surface("invalid repo name", ["--repo", "bad/name"]),
+  ...["demo", "other"].flatMap((repo) => [0, 3].flatMap((phases) => [false, true].map((no) =>
+    surface(`repo matrix ${repo} ${phases} ${no}`, ["--repo", repo, "--phases", String(phases), "--approved", ...(no ? ["--no-conversations"] : [])], { files: policy("- Repo-name: demo") })
+  ))),
   surface("repo comparison", ["--repo", "other", "--approved"], { defers: true }),
   surface("conversations denied by policy", ["--phases", "3", "--approved"], {
     files: policy("- Conversations: ask"),
