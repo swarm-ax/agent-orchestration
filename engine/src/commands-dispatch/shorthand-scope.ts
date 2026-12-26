@@ -1,10 +1,10 @@
 import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 
 import { requireNoPlanTransfer } from "../commands-routing/select-subject.ts";
 import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
 import { repoOf, toplevel } from "../commands/ledger/log-repo.ts";
-import { preference, type YamlMap } from "../core/entry.ts";
+import { hasDroppedGitStateEnv, preference, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import type { DispatchLedgerView } from "./dispatch-ledger.ts";
@@ -136,6 +136,13 @@ function scanScopeLedger(
   return implementations;
 }
 
+function requirePlainGitEnv(vars: Readonly<Record<string, string | undefined>>): void {
+  if (hasDroppedGitStateEnv(vars)) defer("git environment needs Python");
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE"])
+    if (vars[name] !== undefined && !isAbsolute(vars[name]))
+      defer("relative Git selectors need Python");
+}
+
 function checkShorthandScope(
   ref: string,
   accepted: ScopeReceipt,
@@ -148,8 +155,7 @@ function checkShorthandScope(
   if (row.role === "orchestrator") defer("orchestrator receipt");
   if (preference(assets, "review.repo_transfers") !== undefined) defer("repository transfers");
   const vars = env.env ?? defer("no environment");
-  if (Object.keys(vars).some((name) => name.startsWith("GIT_")))
-    defer("git environment needs Python");
+  requirePlainGitEnv(vars);
   if (hasDoubtfulTrimPath(env.cwd) || hasDoubtfulTrimPath(env.repoRoot))
     defer("checkout path needs Python");
   const where = { cwd: env.cwd, env: vars };

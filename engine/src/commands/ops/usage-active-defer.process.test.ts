@@ -124,7 +124,7 @@ const deferred: Case[] = [
     links: { "work/AGENTS.md": "real" },
   }),
   no("a policy that is a FIFO", U(), { fifos: ["work/AGENTS.md"] }),
-  no("a GIT variable", U(), { env: { GIT_DIR: "/nonexistent" } }),
+  no("a dropped GIT state variable", U(), { env: { GIT_COMMON_DIR: "/nonexistent" } }),
   no("another time zone than this process", ID, { env: { TZ: "Asia/Tokyo" } }),
   ...each(["", "2026-12-21T10:00:00", "2026-12-21", "2026-12-21T10:00:00.5Z", "x"], (now) =>
     no(`--now ${JSON.stringify(now)}`, [...ID, "--now", now]),

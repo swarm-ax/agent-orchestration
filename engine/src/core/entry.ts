@@ -25,6 +25,8 @@ export {
   GIT_TIMEOUT_MS,
   decodeOutput,
   gitEnv,
+  hasDroppedGitStateEnv,
+  isGitStateEnv,
   runGit,
 } from "./git-exec.ts";
 export type { Exec, ExecOutcome, ExecRequest, GitOptions, GitResult } from "./git-exec.ts";

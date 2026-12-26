@@ -2,7 +2,7 @@
 // from a file whose providers `_provider_choice_errors` cannot warn about.
 import { dirname, join } from "node:path";
 
-import { gitEnv, preference, type YamlMap } from "../../core/entry.ts";
+import { hasDroppedGitStateEnv, preference, type YamlMap } from "../../core/entry.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { repoKey } from "../landing/identity.ts";
 import { fromCwd } from "../ops/files.ts";
@@ -63,10 +63,8 @@ export function historyAssets(
   if (assets.has("harnesses")) deferNow("harness overlays need Python");
   requirePlainProviders(assets, text, view !== undefined);
   // Python holds the listing when the checkout's repository policy cannot be read. Its Git gets
-  // the whole environment: a `GIT_*` variable the engine drops can move the checkout root.
-  const passed = gitEnv(env);
-  if (Object.keys(env).some((name) => name.startsWith("GIT_") && !(name in passed)))
-    deferNow("GIT_* variables need Python");
+  // the whole environment: a Git state variable the engine drops can move the checkout root.
+  if (hasDroppedGitStateEnv(env)) deferNow("GIT_* variables need Python");
   const root = checkoutRoot(cwd, env);
   for (const file of [".agents/orchestration.md", "AGENTS.md"]) guard(join(root, file));
   const { errors } = readPolicy(root, () => [], true);

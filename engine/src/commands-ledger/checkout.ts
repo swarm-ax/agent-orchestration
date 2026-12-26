@@ -3,7 +3,13 @@ import { isAbsolute, join } from "node:path";
 
 import { landingRemoteRepo } from "../commands/landing/forge/remotes.ts";
 import { readIfPresent } from "../commands/ops/files.ts";
-import { gitEnv, loadPolicy, runGit, spawnTextExec, type PolicyFile } from "../core/entry.ts";
+import {
+  hasDroppedGitStateEnv,
+  loadPolicy,
+  runGit,
+  spawnTextExec,
+  type PolicyFile,
+} from "../core/entry.ts";
 import { strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow, type LedgerEnv } from "./types.ts";
@@ -22,10 +28,8 @@ export function gitAnswer(
   args: readonly string[],
 ): string | undefined {
   const caller = env.env ?? deferNow("the caller's environment is unknown");
-  // Python hands Git the whole environment; defer on a `GIT_*` variable the engine would drop.
-  const passed = gitEnv(caller);
-  if (Object.keys(caller).some((name) => name.startsWith("GIT_") && !(name in passed)))
-    deferNow("GIT_* variables need Python");
+  // Python hands Git the whole environment; defer on a Git state variable the engine would drop.
+  if (hasDroppedGitStateEnv(caller)) deferNow("GIT_* variables need Python");
   // A relative selector names another repository once Python moves to the checkout root.
   for (const name of ["GIT_DIR", "GIT_WORK_TREE"])
     if (caller[name] !== undefined && !isAbsolute(caller[name]))

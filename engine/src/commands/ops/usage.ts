@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 
 import {
   ASSETS_ENV,
+  hasDroppedGitStateEnv,
   loadAssets,
   loadPolicy,
   preference,
@@ -110,8 +111,7 @@ function usageFields(estimate: readonly [string, number] | undefined): Record<st
 
 /** `_usage_project_policy`: a checkout that declares a policy may switch usage off or cap rows. */
 function requireNoPolicy(ctx: OpsContext): void {
-  if (Object.keys(ctx.env).some((name) => name.startsWith("GIT_")))
-    deferNow("GIT_* variables need Python");
+  if (hasDroppedGitStateEnv(ctx.env)) deferNow("GIT_* variables need Python");
   const top = runGit(spawnTextExec, ["rev-parse", "--show-toplevel"], {
     cwd: ctx.cwd,
     env: ctx.env,

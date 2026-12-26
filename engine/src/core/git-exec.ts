@@ -24,6 +24,54 @@ export const GIT_KEEP_ENV: readonly string[] = [
   "GIT_ALLOW_PROTOCOL",
 ];
 /**
+ * `GIT_*` variables that alter repository topology, configuration loading, refs, objects,
+ * pathspecs, index, or attributes. Benign harness/shell variables (`GIT_EDITOR`, `GIT_PAGER`,
+ * `GIT_OPTIONAL_LOCKS`, `GIT_AUTHOR_*`, etc.) are excluded.
+ */
+const GIT_STATE_ENV = new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_CEILING_DIRECTORIES",
+  "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+  "GIT_NAMESPACE",
+  "GIT_CONFIG",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_SYSTEM",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_GRAFT_FILE",
+  "GIT_SHALLOW_FILE",
+  "GIT_REPLACE_REF_BASE",
+  "GIT_NO_REPLACE_OBJECTS",
+  "GIT_QUARANTINE_PATH",
+  "GIT_EXEC_PATH",
+  "GIT_INDEX_FILE",
+  "GIT_LITERAL_PATHSPECS",
+  "GIT_GLOB_PATHSPECS",
+  "GIT_NOGLOB_PATHSPECS",
+  "GIT_ICASE_PATHSPECS",
+  "GIT_ATTR_NOSYSTEM",
+]);
+
+export const isGitStateEnv = (name: string): boolean =>
+  GIT_STATE_ENV.has(name) ||
+  name.startsWith("GIT_CONFIG_KEY_") ||
+  name.startsWith("GIT_CONFIG_VALUE_");
+
+/** True only when `env` sets a Git state variable that `gitEnv(env, keep)` drops. */
+export function hasDroppedGitStateEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  keep: readonly string[] = GIT_KEEP_ENV,
+): boolean {
+  const kept = gitEnv(env, keep);
+  return Object.entries(env).some(
+    ([name, value]) => value !== undefined && isGitStateEnv(name) && !(name in kept),
+  );
+}
+/**
  * Always set, so git never prompts, runs an askpass helper (GIT_ASKPASS, core.askPass or
  * SSH_ASKPASS), opens an editor or starts a pager. Callers cannot override these.
  */
