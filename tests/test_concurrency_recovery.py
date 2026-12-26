@@ -244,7 +244,7 @@ class TestConcurrencyRecovery(unittest.TestCase):
         files = {"ledger": ("ledger.jsonl.write.lock.sqlite", self.fixture.root),
                  "usage": ("ledger.jsonl.usage.jsonl.write.lock.sqlite", self.fixture.root),
                  "plan": ("fixture-0.md.items.lock.sqlite", self.fixture.plans),
-                 "assets": ("assets.yaml.lock", self.fixture.root)}
+                 "assets": ("assets.yaml.lock.sqlite", self.fixture.root)}
         for resource, (name, directory) in files.items():
             with self.subTest(resource=resource):
                 first, second = self.run_competing_writers(resource, directory / name)
