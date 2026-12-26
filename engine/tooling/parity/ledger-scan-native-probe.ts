@@ -17,7 +17,7 @@ import {
 import { join } from "node:path";
 import process from "node:process";
 
-import { runSelect } from "../src/commands-routing/select.ts";
+import { runSelect } from "../../src/commands-routing/select.ts";
 import {
   captureLedgerRevision,
   createInvalidates,
@@ -26,7 +26,7 @@ import {
   sameStamp,
   segmentStamp,
   unaffectedTail,
-} from "../src/commands/review/entry-e1.ts";
+} from "../../src/commands/review/entry-e1.ts";
 
 const ASSETS = [
   "version: 1",
