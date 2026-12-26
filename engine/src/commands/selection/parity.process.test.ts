@@ -35,6 +35,8 @@ type Case = {
   assets?: string;
   /** Extra files next to assets.yaml. */
   home?: Record<string, string>;
+  /** Symbolic links below the temporary HOME: path -> target. */
+  homeLinks?: Record<string, string>;
   /** Symbolic links below the working directory: path -> target. */
   links?: Record<string, string>;
   defers?: boolean;
@@ -306,6 +308,62 @@ const cases: Case[] = [
     files: policy("- Implement: héllo → wörld"),
   }),
   surface("hold records a ledger row", ["--phases", "3"], { defers: true }),
+  surface("declared same repo", ["--repo", "demo"], { files: policy("- Repo-name: demo") }),
+  surface("declared other repo", ["--repo=other", "--approved"], {
+    files: policy("- Repo-name: demo"),
+  }),
+  surface("declared repo case insensitive", ["--repo", "DEMO", "--stacked", "--approved"], {
+    files: policy("- Repo-name: demo"),
+  }),
+  surface("invalid repo name", ["--repo", "bad/name"]),
+  ...["demo", "other"].flatMap((repo) =>
+    [0, 3].flatMap((phases) =>
+      [false, true].map((no) =>
+        surface(
+          `repo matrix ${repo} ${phases} ${no}`,
+          [
+            "--repo",
+            repo,
+            "--phases",
+            String(phases),
+            "--approved",
+            ...(no ? ["--no-conversations"] : []),
+          ],
+          { files: policy("- Repo-name: demo") },
+        ),
+      ),
+    ),
+  ),
+  surface("other repo disabled in preferences", ["--repo", "other"], {
+    files: policy("- Repo-name: demo"),
+    assets: prefs("surface:", "  orchestrator_on_other_repo: false"),
+  }),
+  surface("other repo disabled by policy", ["--repo", "other"], {
+    files: policy("- Repo-name: demo", '- Surface: {"orchestrator_on_other_repo": false}'),
+  }),
+  surface("repo owner precedence", ["--repo", "other", "--owner-steers", "--approved", "--full"], {
+    files: policy("- Repo-name: demo"),
+  }),
+  surface("repo aliases defer", ["--repo", "old", "--approved"], {
+    files: policy("- Repo-name: demo"),
+    assets: prefs("ledger:", "  repo_aliases:", "    old: demo"),
+    defers: true,
+  }),
+  surface("repo hold defers", ["--repo", "other"], {
+    files: policy("- Repo-name: demo"),
+    defers: true,
+  }),
+  surface("repo ledger symlink defers", ["--repo", "demo"], {
+    files: policy("- Repo-name: demo"),
+    homeLinks: { "ledger.jsonl": "other-ledger" },
+    home: { "other-ledger.gates.json": "{}" },
+    defers: true,
+  }),
+  surface("repo gate index defers", ["--repo", "demo"], {
+    files: policy("- Repo-name: demo"),
+    home: { "ledger.jsonl.gates.json": "{}" },
+    defers: true,
+  }),
   surface("repo comparison", ["--repo", "other", "--approved"], { defers: true }),
   surface("conversations denied by policy", ["--phases", "3", "--approved"], {
     files: policy("- Conversations: ask"),
@@ -644,6 +702,10 @@ for (const spec of cases) {
       lay(work, spec.files ?? {});
       if (spec.name.includes("subdirectory"))
         assert.equal(spawnSync("git", ["init", "-q"], { cwd: work }).status, 0);
+      for (const [path, target] of Object.entries(spec.homeLinks ?? {})) {
+        mkdirSync(dirname(join(home, path)), { recursive: true });
+        symlinkSync(target, join(home, path));
+      }
       for (const [path, target] of Object.entries(spec.links ?? {})) {
         mkdirSync(dirname(join(work, path)), { recursive: true });
         symlinkSync(target, join(work, path));
