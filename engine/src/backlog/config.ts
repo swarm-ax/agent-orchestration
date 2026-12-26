@@ -181,14 +181,17 @@ function setPriority(cfg: PriorityConfig, source: YamlMap): boolean {
 
 /** Accept original assets YAML and the Priority field's original JSON to preserve numerals. */
 export function priorityConfig(assetsText = "", priorityJson = ""): PriorityConfig {
+  return configuredPriority(configuration(assetsText), configuration(priorityJson, true));
+}
+
+function configuredPriority(assets: YamlMap | null, project: YamlMap | null): PriorityConfig {
   const cfg: PriorityConfig = {
     enabled: true,
     defaultReach: "repo",
     skillReach: 2,
     thresholds: { ...bands },
   };
-  const local = preference(configuration(assetsText) ?? new Map(), "priority");
-  const project = configuration(priorityJson, true);
+  const local = preference(assets ?? new Map(), "priority");
   const validLocal = !(local instanceof Map) || setPriority(cfg, local);
   const validProject = project !== null && validRawPriority(project) && setPriority(cfg, project);
   const { P0, P1, P2 } = cfg.thresholds;
@@ -232,7 +235,23 @@ function preferredInt(
 
 /** Accept original assets YAML so integer-only preferences retain their scalar type. */
 export function backlogPreferences(assetsText = ""): Preferences {
+  return preferencesFrom(configuration(assetsText) ?? new Map());
+}
+
+export function promotionConfig(assetsText = "", priorityJson = "") {
   const assets = configuration(assetsText) ?? new Map();
+  const project = configuration(priorityJson, true);
+  const rawReach = project?.get("default_reach");
+  // Python promotion reports an explicit null but skips it as a priority override.
+  if (rawReach === null) project?.delete("default_reach");
+  return {
+    config: configuredPriority(assets, project),
+    prefs: preferencesFrom(assets),
+    reach: rawReach === null || rawReach === "skill" ? rawReach : "repo",
+  };
+}
+
+function preferencesFrom(assets: YamlMap): Preferences {
   const backlog = preference(assets, "backlog");
   const board = preference(assets, "board");
   const weights = { ...defaults },

@@ -1,5 +1,4 @@
-import type { YamlMap } from "../core/yaml.ts";
-import { backlogPreferences, priorityConfig, type PriorityConfig, type Weights } from "./config.ts";
+import { promotionConfig, type PriorityConfig, type Weights } from "./config.ts";
 import { distinctOccurrences, rowTruthy } from "./distinct.ts";
 import { ageDays, countOccurrence, Decay, label } from "./evidence-item.ts";
 import { latestFilings, requireIntegerSpelling } from "./filing.ts";
@@ -21,9 +20,9 @@ type Options = {
   ref: string;
   severity: string;
   dispatch?: string;
-  assets?: YamlMap;
+  assets?: string;
   aliases?: ReadonlyMap<string, string>;
-  priority?: YamlMap;
+  priority?: string;
   policyRepo?: string | null;
   policyForge?: string | null;
 };
@@ -86,12 +85,12 @@ function scopedPriority(
   model: BacklogIdentity,
   options: Options,
   qualified: string | null,
-): YamlMap {
+): string | undefined {
   const own = options.policyRepo ?? "";
   const foreignRepo =
     own !== "" && model.repositoryAlias(own) !== model.repositoryAlias(options.repo);
   const foreignForge = forgeRepo(qualified) !== null && qualified !== options.policyForge;
-  return foreignRepo || foreignForge ? new Map() : (options.priority ?? new Map());
+  return foreignRepo || foreignForge ? undefined : options.priority;
 }
 
 function promotionDecay(
@@ -100,7 +99,7 @@ function promotionDecay(
   target: IssueKey,
   allowed: ReadonlySet<string>,
   now: number,
-  prefs: ReturnType<typeof backlogPreferences>,
+  prefs: ReturnType<typeof promotionConfig>["prefs"],
 ): Decay {
   const rows = distinctOccurrences(datedBacklog(relevant, now), model, prefs.signalDedupHours);
   const decay = new Decay();
@@ -137,8 +136,7 @@ export function evaluatePromotion(
   if (priority <= 0 || parsed === null) return null;
   const model = new BacklogIdentity(repo, options.aliases ?? new Map(), []);
   const policy = scopedPriority(model, options, parsed[0]);
-  const assets = options.assets ?? new Map();
-  const config = priorityConfig(assets, policy);
+  const { config, prefs, reach } = promotionConfig(options.assets, policy);
   if (!config.enabled) return null;
   const target = model.key(raw, model.target, true);
   if (target === null) return null;
@@ -147,11 +145,8 @@ export function evaluatePromotion(
   const relevant = entries.filter(
     ({ line, row }) => reservation.lines.has(line) && row.event === "friction",
   );
-  const prefs = backlogPreferences(assets);
   const decay = promotionDecay(relevant, model, target, reservation.allowed, now, prefs);
   if (decay.occurrences === 0) return null;
-  const rawReach = policy.get("default_reach");
-  const reach = rawReach === null || rawReach === "skill" ? rawReach : "repo";
   const reachScore = reach === "skill" ? config.skillReach : 1;
   const score = weightedEvidence(prefs.weights, decay.recurrence, 0, priority, reachScore) / 2;
   if (!Number.isFinite(score))
