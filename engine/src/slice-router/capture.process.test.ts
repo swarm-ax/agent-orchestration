@@ -14,11 +14,14 @@ import {
   writeFileSync,
   symlinkSync,
   truncateSync,
+  utimesSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout } from "node:timers/promises";
+
+import { signalGroup } from "../lifecycle-supervisor.ts";
 
 const root = new URL("../../../", import.meta.url).pathname;
 const cli = join(root, "engine/src/main.ts");
@@ -277,4 +280,139 @@ void test("concurrent records remain complete", async (t) => {
     assert.deepEqual(result, [0, null]);
   const inputs = records().map((line) => (JSON.parse(line) as { argv: string[] }).argv[1]);
   assert.equal(new Set(inputs).size, children.length);
+});
+
+/** Reads its input, says so in the file `ready` and stays until a signal. */
+const waiting = `import os, sys, time
+sys.stdin.buffer.read(int(sys.argv[-1]))
+open("ready", "w").close()
+time.sleep(30)
+`;
+
+void test("a signal ends a call with staged stdin as it ends Python", async (t) => {
+  const { home, env, launcher, oracle, probe, marker } = box(t);
+  probe(captureEngine);
+  marker();
+  writeFileSync(oracle, waiting);
+  const ready = join(home, "ready");
+  // "all": the input ended, so Python replaced the supervisor. "part": it is Python's parent.
+  for (const [feed, group, signal] of [
+    ["all", false, "SIGTERM"],
+    ["part", false, "SIGTERM"],
+    ["part", false, "SIGINT"],
+    ["part", false, "SIGHUP"],
+    ["part", true, "SIGTERM"],
+    ["part", true, "SIGINT"],
+  ] as const) {
+    rmSync(ready, { force: true });
+    const child = spawn(launcher, ["dispatch-check", "--observed", "-", "3"], {
+      cwd: home,
+      env,
+      detached: true,
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    const { pid } = child;
+    assert.ok(pid !== undefined);
+    const closed = once(child, "close", { signal: AbortSignal.timeout(20_000) });
+    child.stdin.write("abc");
+    if (feed === "all") child.stdin.end();
+    try {
+      for (let at = 0; at < 1000 && !existsSync(ready); at++) await setTimeout(10);
+      assert.ok(existsSync(ready));
+      assert.ok(group ? signalGroup(pid, signal) : process.kill(pid, signal));
+      assert.deepEqual(await closed, [null, signal], `${feed} ${group} ${signal}`);
+    } finally {
+      signalGroup(pid, "SIGKILL");
+    }
+  }
+});
+
+void test("a call Python ends with a signal reports that signal", (t) => {
+  const { home, env, launcher, oracle, probe, marker } = box(t);
+  probe(captureEngine);
+  marker();
+  const input = Buffer.alloc(256 * 1024 + 1);
+  for (const name of ["SIGKILL", "SIGTERM"] as const) {
+    writeFileSync(oracle, `import os, signal\nos.kill(os.getpid(), signal.${name})\n`);
+    const { status, signal, stderr } = spawnSync(launcher, ["dispatch-check", "--observed", "-"], {
+      cwd: home,
+      env,
+      input,
+      timeout: 20_000,
+    });
+    assert.deepEqual([status, signal, stderr.toString()], [null, name, ""]);
+  }
+});
+
+const nonblocking = `import os, subprocess, sys, time
+read, write = os.pipe()
+os.set_blocking(read, False)
+child = subprocess.Popen([sys.argv[1], "dispatch-check", "--observed", "-"], stdin=read, stdout=subprocess.PIPE)
+for part, pause in ((b"one", 1.5), (b"two", 0.5), (b"three", 0)):
+    os.write(write, part)
+    time.sleep(pause)
+os.close(write)
+sys.stdout.buffer.write(child.communicate()[0])
+sys.exit(child.returncode)
+`;
+
+void test("a non-blocking pipe loses no byte, and an unusable TMPDIR says nothing", (t) => {
+  const { env, launcher, oracle, probe, marker, run } = box(t);
+  probe(captureEngine);
+  marker();
+  writeFileSync(oracle, "import sys\nsys.stdout.buffer.write(sys.stdin.buffer.read())\n");
+  assert.deepEqual(run(["-c", nonblocking, launcher], undefined, "/usr/bin/python3"), [
+    0,
+    Buffer.from("onetwothree"),
+    Buffer.alloc(0),
+  ]);
+  env.TMPDIR = join(env.HOME, "absent");
+  const input = Buffer.from("abc");
+  assert.deepEqual(run(["dispatch-check", "--from=-"], input), [0, input, Buffer.alloc(0)]);
+});
+
+void test("the caller's descriptor 3 reaches Python with or without the binary", (t) => {
+  const { home, env, launcher, oracle, probe, marker } = box(t);
+  marker();
+  writeFileSync(oracle, "import os\nprint(os.read(3, 9).decode(), end='')\n");
+  const call = (...args: string[]) => {
+    const result = spawnSync("/bin/sh", ["-c", '"$@" 3<given', "sh", launcher, ...args], {
+      cwd: home,
+      env,
+      input: "x",
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    assert.deepEqual([result.status, result.stdout, result.stderr], [0, "given", ""]);
+  };
+  writeFileSync(join(home, "given"), "given");
+  call("dispatch-check");
+  probe(captureEngine);
+  call("dispatch-check");
+  call("dispatch-check", "--from=-");
+});
+
+void test("an inherited capture mark does not silence the engine's own commands", (t) => {
+  const { home, env, probe, run } = box(t);
+  probe('#!/bin/sh\nprintf "%s" "${_AO_CAPTURE-unset}"\n');
+  Object.assign(env, { _AO_CAPTURE: "1" });
+  for (const args of [["log"], ["discover"]])
+    assert.equal(run(args)[1].toString(), "unset", `${args[0]} in ${home}`);
+});
+
+void test("an abandoned lock and a readable state folder do not stop the record", (t) => {
+  const { dir, probe, marker, run, records } = box(t);
+  probe(captureEngine);
+  marker();
+  chmodSync(dir, 0o755);
+  run(["dispatch-check", "--help"]);
+  assert.equal(records().length, 1);
+  const day = readdirSync(dir).find((name) => name.endsWith(".jsonl")) ?? "";
+  const lock = join(dir, `${day}.lock`);
+  mkdirSync(lock);
+  run(["dispatch-check", "--help"]);
+  assert.equal(records().length, 1);
+  utimesSync(lock, new Date(0), new Date(Date.now() - 60_000));
+  run(["dispatch-check", "--help"]);
+  assert.equal(records().length, 2);
 });

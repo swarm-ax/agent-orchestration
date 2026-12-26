@@ -17,7 +17,7 @@ import process from "node:process";
 
 import { pythonRegex } from "../parity/regex.ts";
 import { readStdin } from "../stdin-handover.ts";
-import { ownDir, recordDir } from "./record.ts";
+import { recordDir } from "./record.ts";
 
 const DAY = 86_400_000;
 const LIMIT = 8 * 1024 * 1024;
@@ -74,6 +74,9 @@ function append(dir: string, now: Date, line: string): void {
         performance.now() >= deadline
       )
         return;
+      // A holder killed at the launcher's limit leaves the folder; a live one holds it for milliseconds.
+      const held = lstatSync(lock, { throwIfNoEntry: false });
+      if (held !== undefined && now.getTime() - held.mtimeMs > 10_000) rmdirSync(lock);
       Atomics.wait(pause, 0, 0, 2);
     }
   }
@@ -127,7 +130,10 @@ export function captureCall([command, ...argv]: readonly string[]): void {
       )
         return;
     }
-    if (!ownDir(dir)) return;
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // Other commands create this folder under the umask; the day file itself is always 0600.
+    const info = lstatSync(dir);
+    if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o002) !== 0) return;
     const now = new Date();
     const stdin = takesStdin(argv) ? readStdin(256 * 1024)?.toString("base64") : undefined;
     append(

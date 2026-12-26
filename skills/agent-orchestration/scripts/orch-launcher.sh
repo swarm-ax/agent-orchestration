@@ -315,8 +315,9 @@ capture_enabled() {
   esac
 }
 
-# A successful sample replaces stdin with the private copy. On timeout, an oversized
-# input or a failed write, a pipe gives Python the bytes already removed and then fd 0.
+# Runs only before the call: every path ends in Python's own answer. A successful sample
+# replaces stdin with the private copy. On timeout, an oversized input or a failed write, a
+# pipe gives Python the bytes already removed and then fd 0.
 capture_then_python() {
   command -v timeout >/dev/null 2>&1 || python_cli "$@"
   capture_stdin=false
@@ -332,26 +333,24 @@ capture_then_python() {
     esac
   done
   if ! "$capture_stdin"; then
-    # Python closes high inherited descriptors as well as the shell's portable range.
-    python3 -I -S -c 'import os, subprocess, sys
+    # Python closes every descriptor above 2 for the sample. The outer redirect hides what
+    # the shell itself says about a sample killed by a signal.
+    { python3 -I -S -c 'import os, subprocess, sys
 subprocess.run(["timeout", "-k", "1", "2", *sys.argv[1:]], env=dict(os.environ, _AO_CAPTURE="1"))' \
-      "$native" "$@" </dev/null >/dev/null 2>&1 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&- || :
+      "$native" "$@" </dev/null >/dev/null 2>&1 || :; } 2>/dev/null
     python_cli "$@"
   fi
   [ ! -t 0 ] || python_cli "$@"
-  capture_tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/ao-capture.XXXXXXXX") || python_cli "$@"
-  trap 'rm -f -- "$capture_tmp"' EXIT
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  python3 -I -S -c '
-import os, signal, subprocess, sys, threading
+  unset _AO_CAPTURE
+  # exec keeps the PID that the caller signals and that _AO_LAUNCHER_PID names.
+  exec python3 -I -S -c '
+import os, select, signal, subprocess, sys, tempfile, threading
 
-binary, oracle, path, *args = sys.argv[1:]
+binary, oracle, *args = sys.argv[1:]
 command = ["python3", oracle, *args]
-os.environ.pop("_AO_CAPTURE", None)
-os.environ["_AO_LAUNCHER_PID"] = str(os.getpid())
-prefix = bytearray()
+prefix = b""
+if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
 
 def answer():
     os.execvp(command[0], command)
@@ -371,7 +370,10 @@ while limit and not stopped:
     remaining = deadline - time.monotonic()
     if remaining <= 0 or not select.select([0], [], [], remaining)[0] or stopped:
         break
-    chunk = os.read(0, min(65536, limit))
+    try:
+        chunk = os.read(0, min(65536, limit))
+    except (BlockingIOError, InterruptedError):
+        continue
     if not chunk:
         sys.exit(0)
     limit -= len(chunk)
@@ -382,12 +384,9 @@ sys.exit(1)
 """
 
 try:
-    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
-    with os.fdopen(fd, "r+b", buffering=0) as sample:
-        entry = os.fstat(fd)
-        if entry.st_uid != os.getuid() or entry.st_mode & 0o177777 != 0o100600 or entry.st_nlink != 1:
-            answer()
-        os.unlink(path)
+    os.fstat(0)
+    # Private and already unlinked: nothing is left behind, whatever ends this process.
+    with tempfile.TemporaryFile(buffering=0) as sample:
         staged = subprocess.run(["timeout", "1", "python3", "-I", "-S", "-c", reader],
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         prefix = staged.stdout
@@ -408,9 +407,21 @@ except OSError:
 if not prefix:
     answer()
 
-child = subprocess.Popen(command, stdin=subprocess.PIPE, bufsize=0, close_fds=False)
+child = None
+early = []
+
+def forward(received, _frame):
+    if child is None:
+        early.append(received)
+    else:
+        child.send_signal(received)
+
 for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
-    signal.signal(sig, lambda received, _: child.send_signal(received))
+    if signal.getsignal(sig) != signal.SIG_IGN:
+        signal.signal(sig, forward)
+child = subprocess.Popen(command, stdin=subprocess.PIPE, bufsize=0, close_fds=False)
+for sig in early:
+    child.send_signal(sig)
 
 def pump():
     with child.stdin:
@@ -420,15 +431,26 @@ def pump():
                 view = memoryview(chunk)
                 while view:
                     view = view[os.write(child.stdin.fileno(), view):]
-                chunk = os.read(0, 65536)
+                while True:
+                    select.select([0], [], [])
+                    try:
+                        chunk = os.read(0, 65536)
+                        break
+                    except (BlockingIOError, InterruptedError):
+                        pass
         except OSError:
             pass
 
 threading.Thread(target=pump, daemon=True).start()
 status = child.wait()
+if status < 0:
+    try:
+        signal.signal(-status, signal.SIG_DFL)
+    except OSError:
+        pass  # SIGKILL has no handler to reset.
+    os.kill(os.getpid(), -status)
 sys.exit(status if status >= 0 else 128 - status)
-' "$native" "$scripts/orch.py" "$capture_tmp" "$@"
-  exit "$?"
+' "$native" "$scripts/orch.py" "$@"
 }
 
 python_cli() {
@@ -760,7 +782,7 @@ skill_main() {
 skill_dispatch() {
   # exec keeps $$: orch.py is this process or the engine's child, never asked to hand off again.
   export AO_PYTHON_CLI="$scripts/orch.py" _AO_LAUNCHER_PID=$$
-  unset _AO_NODE_REASON
+  unset _AO_NODE_REASON _AO_CAPTURE
   held=false
   background=false
   probe=false
@@ -809,6 +831,7 @@ skill_dispatch() {
   required=false
   install=false
   capture_only=false
+  capture_ready=false
   if [ "${1:-}" = install ]; then
     install=true
     [ "${2:-}" != --background ] || background=true
@@ -854,8 +877,8 @@ skill_dispatch() {
         install_pin
       fi
       if "$capture_only"; then
-        if has_python && verified 2>/dev/null; then capture_then_python "$@" 3<&-; fi
-        python_cli "$@"
+        ! verified 2>/dev/null || capture_ready=true
+        break
       fi
       verified 2>/dev/null && run_native "$native" "$@" 3<&-
       if [ -e "$native" ] || [ -h "$native" ]; then
@@ -882,6 +905,11 @@ skill_dispatch() {
       fi
       break
     done 3<"$scripts/engine.txt"
+  fi
+  # Outside the loop, so that Python gets the caller's descriptor 3 and not the pin file.
+  if "$capture_only"; then
+    if "$capture_ready" && has_python; then capture_then_python "$@"; fi
+    python_cli "$@"
   fi
   [ "$install" = false ] || manual 'no engine pin for this host'
   [ "$required" = false ] || manual 'AO_NATIVE=require needs a verified engine'

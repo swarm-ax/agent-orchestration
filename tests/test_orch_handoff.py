@@ -86,6 +86,33 @@ class DirectCall(unittest.TestCase):
         self.assertEqual(hook.returncode, 0, hook.stderr)
         self.assertEqual(self.launches(), [])
 
+    def test_capture_hands_off_only_what_it_records(self):
+        self.fake(ECHO)
+        capture = {"AO_CAPTURE_CALLS": "1"}
+        self.assertEqual(self.orch("dispatch-check", **capture).stdout, b"[1][dispatch-check]\n")
+        self.assertEqual(self.launches(), ["dispatch-check"])
+        for args in ((), ("install",), ("discover",), ("operator-turn",)):
+            with self.subTest(args=args):
+                self.log.unlink(missing_ok=True)
+                python, captured = (self.orch(*args, **env) for env in ({"AO_ENGINE": "python"}, capture))
+                self.assertEqual((captured.stdout, captured.stderr, captured.returncode),
+                                 (python.stdout, python.stderr, python.returncode))
+                self.assertEqual(self.launches(), [])
+
+    def test_the_capture_marker_is_read_only_below_an_absolute_folder(self):
+        self.fake(ECHO)
+        marker = self.root / ".local/state/agent-orchestration/capture-calls.enabled"
+        marker.parent.mkdir(parents=True)
+        marker.touch(0o600)
+        self.assertEqual(self.orch("--help").stdout, b"[1][--help]\n")
+        self.log.unlink()
+        old = os.getcwd()
+        self.addCleanup(os.chdir, old)
+        os.chdir(self.root)
+        for home in (".", ""):
+            with self.subTest(home=home):
+                self.assert_python(self.orch("--help", HOME=home))
+
     def test_a_missing_or_unusable_launcher_keeps_python_without_an_error(self):
         empty = self.root / "empty"
         empty.mkdir()
