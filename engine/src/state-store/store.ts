@@ -1,5 +1,6 @@
 import { constants, DatabaseSync } from "node:sqlite";
 
+import { openWithJournalRetry } from "../projection/sqlite.ts";
 import { guardedPath, registerHandle } from "./handle-guard.ts";
 import {
   STATE_STORE_SCHEMA_DDL,
@@ -242,12 +243,15 @@ export function openStateStore(raw: string, options: StateStoreOptions = {}): St
   const path = guardedPath(raw, "shared");
   const busyTimeoutMs = assertBusyTimeoutMs(options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS);
   const nowMs = assertNonNegativeInt(options.nowMs ?? 0, "nowMs");
-  const db = new DatabaseSync(path);
+  const db = openWithJournalRetry(path, busyTimeoutMs, (connection) => {
+    assertSqliteVersion(connection);
+    connection.exec("PRAGMA journal_mode=WAL");
+    return connection;
+  });
   const close = registerHandle(db);
   try {
-    assertSqliteVersion(db);
     db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`);
-    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON");
+    db.exec("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON");
     const journalMode = db.prepare("PRAGMA journal_mode").get()?.journal_mode;
     const synchronous = db.prepare("PRAGMA synchronous").get()?.synchronous;
     const foreignKeys = db.prepare("PRAGMA foreign_keys").get()?.foreign_keys;

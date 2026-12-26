@@ -1,5 +1,6 @@
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 
+import { openWithJournalRetry } from "../projection/sqlite.ts";
 import { assertBusyTimeoutMs, readInt } from "../state-store/entry.ts";
 
 const schemaVersion = 1;
@@ -34,10 +35,13 @@ export function transaction<T>(db: DatabaseSync, work: () => T): T {
 
 export function openCatalog(path: string, root: string, busyTimeoutMs: number): DatabaseSync {
   assertBusyTimeoutMs(busyTimeoutMs);
-  const db = new DatabaseSync(path);
+  const db = openWithJournalRetry(path, busyTimeoutMs, (connection) => {
+    connection.exec("PRAGMA journal_mode=WAL");
+    return connection;
+  });
   try {
     db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`);
-    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL");
+    db.exec("PRAGMA synchronous=NORMAL");
     if (
       db.prepare("PRAGMA journal_mode").get()?.journal_mode !== "wal" ||
       db.prepare("PRAGMA synchronous").get()?.synchronous !== 1
