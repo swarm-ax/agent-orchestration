@@ -320,3 +320,42 @@ void test("declines evidence outside the native reader's supported representatio
   writeFileSync(join(cached.cwd, "ledger.jsonl.selection-cache.json"), "{}");
   assert.equal(native(args, cached).status, "defer");
 });
+
+for (const [variable, defaultDir, file, content] of [
+  ["CODEX_HOME", ".codex", "config.toml", 'service_tier = "fast"\n'],
+  ["CLAUDE_CONFIG_DIR", ".claude", "settings.json", '{"fastMode":true}\n'],
+] as const) {
+  void test(`defers fast-tier advice from ${variable} or its default directory`, (t) => {
+    const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
+    for (const override of [false, true]) {
+      const setup = (): Fixture => {
+        const input = fixture(t, EMPTY_ASSETS);
+        const dir = override ? "custom-config" : defaultDir;
+        if (override) input.env[variable] = dir;
+        mkdirSync(join(input.cwd, dir));
+        writeFileSync(join(input.cwd, dir, file), content);
+        return input;
+      };
+      const expected = python(args, setup());
+      assert.equal(expected.exitCode, 0, expected.stderr);
+      assert.ok(expected.stdout.includes("restore "));
+      assert.ok(expected.stdout.includes(file));
+      assert.equal(native(args, setup()).status, "defer");
+    }
+  });
+}
+
+for (const flag of ["--assets", "--ledger"]) {
+  for (const value of ["", "   ", "\u0085"]) {
+    void test(`defers ${flag} with blank value of length ${value.length}`, (t) => {
+      const input = fixture(t, EMPTY_ASSETS);
+      input.env.AGENT_ORCHESTRATION_ASSETS = "assets.yaml";
+      if (flag === "--assets" && value !== "") writeFileSync(join(input.cwd, value), EMPTY_ASSETS);
+      const args = ["--capabilities", "--now", NOW, flag, value];
+      const expected = python(args, input);
+      assert.equal(expected.exitCode, 1, expected.stderr);
+      assert.ok(expected.stdout.includes(`${flag} requires a non-empty path`));
+      assert.equal(native(args, input).status, "defer");
+    });
+  }
+}
