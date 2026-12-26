@@ -41,24 +41,27 @@ export function requireDefaults(
   untracked = false,
   handbacks = false,
 ): ReturnType<typeof emergencyGrants> {
-  for (const name of untracked
-    ? ["quota", "select"]
-    : ["quota", "select", "selection", "below_tier"]) {
+  for (const name of ["quota", "select"]) {
     const value = preference(assets, name);
-    if (value === undefined) continue;
+    const allowed =
+      name === "quota"
+        ? ["pacing", "reading_max_age_minutes", "high_risk_reserve_percent"]
+        : ["pace_aware", "pace_margin_pct", "tie_margin"];
+    if (handbacks && name === "select")
+      allowed.push("early_handback_limit", "early_handback_window_hours", "count_design_blocks");
     if (
-      name === "select" &&
-      handbacks &&
-      value instanceof Map &&
-      [...value.keys()].every((key) =>
-        ["early_handback_limit", "early_handback_window_hours", "count_design_blocks"].includes(
-          key,
-        ),
-      )
+      value !== undefined &&
+      (!(value instanceof Map) || [...value.keys()].some((key) => !allowed.includes(key)))
     )
-      continue;
-    deferNow(`a ${name} preference`);
+      deferNow(`a ${name} preference`);
   }
+  for (const name of untracked ? [] : ["selection", "below_tier"])
+    if (preference(assets, name) !== undefined) deferNow(`a ${name} preference`);
+  if (
+    preference(assets, "quota.pacing") === "on" &&
+    preference(assets, "selection.total_max_points") !== undefined
+  )
+    deferNow("a selection preference");
   const pools = assets.get("providers");
   for (const pool of Array.isArray(pools) ? pools : [])
     if (pool instanceof Map && pool.has("max_concurrent")) deferNow("instance caps");

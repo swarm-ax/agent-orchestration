@@ -165,13 +165,14 @@ export function breakdown(
       detail.set("measured_cost", values);
     }
     const hard: PyJson[] = [Number(row.demoted === true)];
-    for (const n of row.key.slice(0, 5)) hard.push(n);
+    for (const [i, n] of row.key.slice(0, 5).entries())
+      hard.push(i === 2 && row.pace?.floatPenalty === true ? new PyFloat(n) : n);
     detail.set(
       "calibration_replay",
       new Map<string, PyJson>([
         ["hard", hard],
         ["tail", tail.indexOf(row)],
-        ["pacing", new PyFloat(0)],
+        ["pacing", new PyFloat(row.surplus)],
         ["emergency", row.emergency],
       ]),
     );

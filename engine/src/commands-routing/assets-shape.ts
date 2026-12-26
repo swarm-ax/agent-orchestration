@@ -130,8 +130,30 @@ export function requireClosedAssets(assets: YamlMap): void {
   if (!ASSETS(assets)) deferNow("assets shape");
 }
 
+function requireReading(item: YamlValue): void {
+  if (!(item instanceof Map)) return;
+  const used = item.get("used_percent");
+  if (used !== undefined && (typeof used !== "number" || used < 0 || used > 100))
+    deferNow("assets shape");
+  if (item.has("observed_at") && typeof item.get("observed_at") !== "string")
+    deferNow("assets shape");
+}
+
+// Project only for check: ranking still sees the unmodified pool and its metered policy.
+function checkedPool(pool: YamlValue): YamlValue {
+  if (!(pool instanceof Map)) return pool;
+  if (pool.get("manual_reset") === true) deferNow("assets shape");
+  const projected = new Map(pool);
+  if (typeof pool.get("unprobed") === "boolean") projected.delete("unprobed");
+  if (pool.get("pay_per_use") === true && !pool.has("policy")) projected.set("policy", "avoid");
+  return projected;
+}
+
 function requireGroup(item: YamlValue): void {
   if (!(item instanceof Map)) return;
+  requireReading(item);
+  const windows = item.get("windows");
+  if (Array.isArray(windows)) windows.forEach(requireReading);
   const until = item.get("exhausted_until");
   if (typeof until === "string" && !until.includes("T")) deferNow("assets shape");
   if (item.has("name") && !text(item.get("name") ?? null)) deferNow("assets shape");
@@ -154,7 +176,7 @@ export function requireRankScalars(assets: YamlMap): YamlMap {
       requireGroup(item);
     }
   }
-  return assets;
+  return Array.isArray(pools) ? new Map(assets).set("providers", pools.map(checkedPool)) : assets;
 }
 
 /** Whether assets.yaml exists in any form; only a clean ENOENT proves it does not. */

@@ -32,10 +32,10 @@ for case in job["pools"]:
     plain,_=quota._quota_pace(orch,p,g,now)
     options=pacing.settings(orch,None)
     windows=pacing.projections(orch,p,g,now,options)
-    reserve=pacing.reserve_penalty(options,windows,case["policy"],high_risk=case["highRisk"])
+    reserve=max(pacing.reserve_penalty(options,windows,case["policy"],high_risk=case["highRisk"]),pacing.budget_penalty(windows))
     surplus=pacing.surplus(windows,cost_class="normal",effort="high",emergency_efforts=set(),service_tier="default",pool=p)
     reset=orch.candidate_next_reset(p,g,now)
-    out["pools"].append({"over":bool(over),"plain":plain is not None,"reserve":bool(reserve),"surplus":surplus,
+    out["pools"].append({"over":bool(over),"plain":plain is not None,"reserve":reserve,"surplus":surplus,
         "reset":reset.timestamp()*1000 if reset else None})
 author=job["author"]
 for model in job["models"]:
@@ -95,6 +95,17 @@ const MONTHLY: PoolCase[] = [
 
 const POOLS: PoolCase[] = [
   ...MONTHLY,
+  {
+    name: "metered budget projection",
+    pool: {
+      id: "a",
+      pay_per_use: true,
+      budget_usd: 100,
+      budget_window: "5h",
+      windows: [{ ...window(5, 2), spent_usd: 75 }],
+    },
+  },
+
   { name: "idle pool", pool: { id: "a" } },
   { name: "well within its window", pool: { id: "a", windows: [window(10, 2)] } },
   { name: "over the elapsed share", pool: { id: "a", windows: [window(90, 4)] } },
@@ -194,7 +205,7 @@ function python(): {
   pools: {
     over: boolean;
     plain: boolean;
-    reserve: boolean;
+    reserve: number;
     surplus: number;
     reset: number | null;
   }[];
@@ -235,10 +246,11 @@ for (const [at, one] of POOLS.entries())
       return handled(0, []);
     });
     const reason = run.kind === "defer" ? run.reason : "";
-    // A reading that would reorder the ranking defers; the rest is returned.
-    const expected = want.over ? "over pace" : want.reserve ? "quota reserve" : "";
-    assert.equal(reason, expected);
-    if (got !== undefined) assert.deepEqual(got, { over: want.plain, surplus: want.surplus });
+    assert.equal(reason, "");
+    assert.equal(Boolean(got?.aware), want.over);
+    assert.equal(Boolean(got?.flat), want.plain);
+    assert.equal(got?.penalty, want.reserve);
+    assert.equal(got.surplus, want.surplus);
     const ending = pool.get("policy") === "ending";
     const reset = nextReset(pool, group, ending, now);
     assert.equal(reset, want.reset ?? Infinity);
