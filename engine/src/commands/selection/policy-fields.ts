@@ -186,7 +186,9 @@ const CHOICES = new Map<string, Check>([
   ["Owner-language", matches(re(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`))],
   ["Repo-name", (value) => matches(word)(value) && value !== "." && value !== ".."],
 ]);
-const PLAIN = "Implement|Review|PR|Land|Evidence|Verification|Checkpoints|Conversations".split("|");
+/** Free text; `--check` verifies the links of these. */
+export const PLAIN =
+  "Implement|Review|PR|Land|Evidence|Verification|Checkpoints|Conversations".split("|");
 const jsonKey = re(String.raw`("(?:[^"\\]|\\.)*")(?=\s*:)`);
 
 /** Python refuses duplicate keys in the retro fields. */

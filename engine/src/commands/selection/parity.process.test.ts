@@ -141,7 +141,6 @@ const unsure: [string, string][] = [
   ["auto-activating risk", "- High risk: class:auto-activating"],
   ["negated glob", "- High risk: a[!b]/**"],
   ["python-only regex", "- Known failures: /(?P<x>a)/ => rerun"],
-  ["invalid publish mode", "- Publish-mode: now"],
   ["invalid retro", '- Retro: {"max_groups_per_day": 0}'],
   ["duplicate retro key", '- Retro: {"max_groups_per_day": 1, "max_groups_per_day": 2}'],
   ["unported option map", '- Board: {"stale_hours": 2}'],
@@ -659,8 +658,8 @@ const cases: Case[] = [
   policyCase("check without policy", undefined, { args: ["--repo", ".", "--check"] }),
   policyCase("check with a link", policy("- Implement: [x](missing.md)"), {
     args: ["--repo", ".", "--check"],
-    defers: true,
   }),
+  policyCase("invalid publish mode", policy("- Publish-mode: now")),
   policyCase("context tokens", policy("- Land: queue"), {
     args: ["--repo", ".", "--context-tokens", "5"],
   }),

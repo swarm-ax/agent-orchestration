@@ -1,0 +1,420 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { runPolicy } from "./entry.ts";
+
+// `policy --check` against the real orch.py on the same files. A handled case must match stdout,
+// stderr and exit code byte for byte; a `defers` case pins why the engine hands over to Python.
+const root = new URL("../../../../", import.meta.url).pathname;
+const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
+
+type Case = {
+  name: string;
+  /** Lines of `.agents/orchestration.md`. */
+  policy?: string[];
+  assets?: string;
+  harness?: string;
+  /** Files below the working directory. */
+  files?: Record<string, string>;
+  links?: Record<string, string>;
+  args?: string[];
+  /** The reason the engine must give, for a case it hands over. */
+  defers?: string;
+  /** Text Python must print, so a case cannot pass on an unrelated answer. */
+  says?: string;
+};
+
+const MARKUP = "assets markup needs Python";
+const STRUCTURE = "assets structure needs Python";
+const KEYS = "retro key spelling needs Python";
+const LINK = "link target needs Python";
+
+const prefs = (...lines: string[]): string =>
+  ["preferences:", ...lines.map((line) => "  " + line), ""].join("\n");
+const overlay = (...lines: string[]): string =>
+  ["harnesses:", "  codex:", ...lines.map((line) => "    " + line), ""].join("\n");
+const codex = (name: string, assets: string, rest: Partial<Case> = {}): Case => ({
+  name: "overlay: " + name,
+  assets: "providers:\n  - id: openai\n" + assets,
+  harness: "codex",
+  policy: ["- Implement: a"],
+  ...rest,
+});
+const link = (name: string, text: string, rest: Partial<Case> = {}): Case => ({
+  name: "link: " + name,
+  policy: ["- Implement: " + text],
+  files: { "docs/guide.md": "x\n", "docs/SKILL.md": "x\n", "a b.md": "x\n", "ñ.md": "x\n" },
+  ...rest,
+});
+
+const HOST = [
+  "version: 1",
+  "updated: 2026-11-20T09:00:00+00:00",
+  "preferences:",
+  "  tick: {interval_minutes: 10}",
+  "  retro:",
+  "    cap_exempt_severity: high",
+  "    upstream_auto: [example/widgets]",
+  "  models: {avoid: [some-model]}",
+  "providers:",
+  "  - id: openai",
+  "    status: ok",
+  "    aliases: {t3: [second-account]}",
+  "    groups:",
+  "      - {name: main, models: [m-1], used_percent: 10}",
+  "followups:",
+  "  - kind: resume",
+  '    note: "x: y"',
+  "",
+].join("\n");
+const HOST_POLICY = [
+  "- Implement: follow [AGENTS.md](../AGENTS.md), see [docs](https://example.com/x).",
+  "  Second line with [the guide](docs/guide.md#part) and `[code](nowhere.md)`.",
+  "- Merge-queue: on",
+  '- Retro lanes: {"default": "reviewed-pr", "tools/**": "owner-decision"}',
+  '- Retro: {"max_groups_per_day": 8}',
+  "- Retro land: `tool land --ref X`",
+  "- High risk: tools/**; class:release publishing",
+];
+const HOST_FILES = { "AGENTS.md": "# Agents\n", "docs/guide.md": "x\n" };
+
+const cases: Case[] = [
+  { name: "host shape", assets: HOST, policy: HOST_POLICY, files: HOST_FILES, says: "ok: " },
+  {
+    name: "host shape --full",
+    assets: HOST,
+    policy: HOST_POLICY,
+    files: HOST_FILES,
+    args: ["--full"],
+  },
+  { name: "host shape without a policy", assets: HOST, says: "no policy found" },
+  {
+    name: "host shape inside a harness",
+    assets: HOST + "harnesses:\n  codex:\n    preferences: {retro: {default_lane: direct}}\n",
+    harness: "codex",
+    policy: HOST_POLICY,
+    files: HOST_FILES,
+    says: "ok: ",
+  },
+  {
+    name: "a policy in AGENTS.md",
+    files: {
+      "AGENTS.md": "## Orchestration\n- PR: [a](docs/a.md) [b](../docs/a.md)\n",
+      "docs/a.md": "",
+    },
+    says: "PR: broken link '../docs/a.md'",
+  },
+  { name: "no assets file", policy: ["- Implement: a"] },
+
+  link("missing", "[x](missing.md) and [y](../gone/z.md)", { says: "broken link 'missing.md'" }),
+  link("relative to the policy file", "[x](../docs/guide.md) [y](guide.md)", {
+    says: "broken link 'guide.md'",
+  }),
+  link("image with a title and angle brackets", '![x](<docs/none.md> "t") [y]( docs/guide.md )', {
+    says: "'docs/none.md'",
+  }),
+  link("schemes, hosts and fragments", "[a](mailto:x) [b](//h/x) [c](#top) [d](x-y+z.1:q)"),
+  link("from the repository root", "[a](/docs/guide.md) [b](//docs/x) [c](/nope)", {
+    says: "'/nope'",
+  }),
+  link("percent escapes", "[a](a%20b.md) [b](%C3%B1.md) [c](no%20file.md)", {
+    says: "'no%20file.md'",
+  }),
+  link("bad percent escape", "[a](100%.md)", { defers: LINK }),
+  link("escaped NUL", "[a](a%00.md)", { defers: LINK }),
+  link("in a code span", "`[a](none.md)` [b](docs/guide.md)", { says: "ok: " }),
+  link("trailing slash", "[a](docs/) [b](docs/guide.md/) [c](/docs/guide.md/)"),
+  link("a quote in the target", "[a](it's.md)", { says: `"it's.md"` }),
+  link("the repository itself", "[a](..) [b](.)"),
+  link("SKILL.md that is a file", "[a](docs/SKILL.md)", { says: "ok: " }),
+  link("SKILL.md that is a directory", "[a](d/SKILL.md)", {
+    files: { "d/SKILL.md/x": "" },
+    says: "linked SKILL.md does not exist: 'd/SKILL.md'",
+  }),
+  link("a symlink that leaves the repository", "[a](out) [b](in)", {
+    links: { out: "/bin/sh", in: "docs" },
+    files: { "docs/guide.md": "x\n" },
+    says: "broken link 'out'",
+  }),
+  link("a dangling and a looping symlink", "[a](gone) [b](loop)", {
+    links: { gone: "nowhere", loop: "loop" },
+    says: "'loop'",
+  }),
+  link("a path below a file", "[a](docs/guide.md/x)", { says: "'docs/guide.md/x'" }),
+  {
+    name: "link: errors keep the field order",
+    policy: ["- PR: [a](n1)", "- Rebalance: never", "- Land: [b](n2)", "- Merge-queue: [c](n3)"],
+    says: "PR: broken link 'n1' (not found in repo)\nerror: Rebalance",
+  },
+  {
+    name: "link: more than ten",
+    policy: ["- PR: " + Array.from({ length: 12 }, (_, at) => `[a](n${at})`).join(" ")],
+    says: "more (rerun with --full)",
+  },
+  {
+    name: "link: plain policy does not check links",
+    policy: ["- PR: [a](n1)"],
+    args: ["--no-check"],
+    says: "ok: ",
+  },
+
+  ...(
+    [
+      ["empty", prefs("retro:"), "ok: "],
+      ["not a map", prefs("retro: high"), "write preferences.retro as a map"],
+      ["a list", prefs("retro: [a]"), "write preferences.retro as a map"],
+      ["unknown keys", prefs("retro: {zz: 1, cap: 2, it's: 3}"), "unknown keys"],
+      ["severity", prefs("retro: {cap_exempt_severity: medium}"), "expected off, critical, high"],
+      ["null severity", prefs("retro: {cap_exempt_severity: }"), "to one of"],
+      ["lane", prefs("retro: {default_lane: fast}"), "fix preferences.retro.default_lane"],
+      ["null lane", prefs("retro: {default_lane: null}"), "default_lane"],
+      ["values it leaves alone", prefs("retro: {max_groups_per_day: 0}"), "ok: "],
+    ] as const
+  ).map(([name, assets, says]) => ({
+    name: "retro preferences: " + name,
+    assets,
+    says,
+    policy: ["- Implement: [x](gone.md)".replace("gone.md", says === "ok: " ? "#a" : "gone.md")],
+  })),
+  {
+    name: "retro preferences: quoted assets path",
+    args: ["--assets", "my assets/it's.yaml"],
+    files: { "my assets/it's.yaml": prefs("retro: 1") },
+    says: "--assets 'my assets/it'\"'\"'s.yaml'",
+  },
+  {
+    name: "retro preferences: non-ASCII unknown key",
+    assets: prefs("retro: {ñ: 1}"),
+    defers: KEYS,
+  },
+
+  codex("clean", overlay("preferences: {retro: {cap_exempt_severity: off}}"), { says: "ok: " }),
+  codex("severity", overlay("preferences: {retro: {cap_exempt_severity: low}}"), {
+    says: "harnesses.codex.preferences.retro.cap_exempt_severity",
+  }),
+  codex("unknown key", overlay("preferences:", "  retro:", "    cap: 1"), {
+    says: "in harnesses.codex.preferences.retro (valid",
+  }),
+  codex("base before overlay", prefs("retro: 1") + overlay("preferences: {retro: 2}"), {
+    says: "write preferences.retro as a map",
+  }),
+  codex("retro preferences of another harness", overlay("preferences: {retro: 2}"), {
+    harness: "t3",
+    says: "ok: ",
+  }),
+  codex("no harness detected", overlay("preferences: {retro: 2}", "bogus: 1"), {
+    harness: "",
+    says: "ok: ",
+  }),
+  codex(
+    "every known section",
+    overlay(
+      "providers: {openai: {service_tier: fast, effort_key: effort}}",
+      'preferences: {review: {cross_family_high_risk: "strict"}}',
+      "routines:",
+      "  tick:",
+      "    interval_minutes: 5",
+      "adapters: {snapshot: codex, dispatch: t3}",
+      "discovery_command: x",
+      "discovery_profile: y",
+    ),
+    { says: "ok: " },
+  ),
+  codex("a provider named like the harness", "harnesses: {t3: {providers: {codex: {}}}}\n", {
+    says: "ok: ",
+  }),
+  codex("no overlays at all", "harnesses:\n", { says: "ok: " }),
+
+  // Structures Python repairs, one per rule. Only Python words these.
+  ...(
+    [
+      ["harnesses as a list", "harnesses: [codex]\n", "write harnesses as a map"],
+      ["prefixed harness", "harnesses: {harnesses.codex: {}}\n", "drop the harnesses. prefix"],
+      ["dotted harness", "harnesses: {codex.retro: {}}\n", "move dotted harness key"],
+      ["harness at the top level", "codex: {}\nharnesses: {}\n", "place codex directly"],
+      ["harness in a harness", "harnesses: {t3: {codex: {}}}\n", "place codex directly"],
+      [
+        "nested harness with retro",
+        "harnesses: {t3: {providers: {codex: {retro: 1}}}}\n",
+        "place codex directly",
+      ],
+      [
+        "nested dotted harness",
+        "harnesses: {t3: {providers: [{codex.x: 1}]}}\n",
+        "place codex directly",
+      ],
+      ["harnesses.preferences", "harnesses: {preferences: {retro: {}}}\n", "under a harness"],
+      ["overlay that is not a map", "harnesses: {codex: 1}\n", "write harnesses.codex as a map"],
+      ["overlay preference", overlay("preference: {}"), "rename harnesses.codex.preference"],
+      ["overlay retro", overlay("retro: {}"), "move or rename harnesses.codex.retro"],
+      ["overlay preferences list", overlay("preferences: [a]"), "codex.preferences as a map"],
+      ["overlay null preferences", overlay("preferences:"), "preferences: must be a map"],
+      ["unknown overlay key", overlay("bogus: 1"), "unknown key 'bogus'"],
+      ["null providers", overlay("providers:"), "providers: must be a map"],
+      ["unknown provider", overlay("providers: {other: {}}"), "not a canonical provider"],
+      ["provider that is not a map", overlay("providers: {openai: 1}"), "must be a map"],
+      ["provider key", overlay("providers: {openai: {x: 1}}"), "unknown key 'x'"],
+      ["provider tier", overlay("providers: {openai: {service_tier: slow}}"), "service_tier"],
+      ["provider effort", overlay('providers: {openai: {effort_key: " "}}'), "effort_key"],
+      ["overlay models", overlay("preferences: {models: {}}"), "move it to base preferences"],
+      ["overlay approvals", overlay("preferences: {approved_fast: []}"), "shared approvals"],
+      ["overlay review", overlay("preferences: {review: 1}"), "review: must be a map"],
+      [
+        "overlay cross family",
+        overlay("preferences: {review: {cross_family_high_risk: maybe}}"),
+        "cross_family_high_risk",
+      ],
+      ["routine", overlay("routines: {tock: {}}"), "unknown key 'tock'"],
+      ["routine key", overlay("routines: {tick: {x: 1}}"), "unknown key 'x'"],
+      ["routine value", overlay("routines: {tick: {interval_minutes: 0}}"), "positive integer"],
+      ["routine float", overlay("routines: {tick: {interval_minutes: 5.0}}"), "positive integer"],
+      ["adapter", overlay("adapters: {x: t3}"), "unknown key 'x'"],
+      ["adapter value", overlay("adapters: {snapshot: claude}"), "adapters.snapshot"],
+      ["top-level retro", "retro: {}\n", "move or rename retro to preferences.retro"],
+      ["top-level dotted retro", "retro.cap: 1\n", "move the dotted key"],
+      ["preference", "preference: {}\n", "rename preference to preferences"],
+      ["preferences list", "preferences: [a]\n", "write preferences as a map"],
+      ["loose severity", prefs("cap_exempt_severity: high"), "retro.cap_exempt_severity"],
+      ["preferences.retros", prefs("retros: {}"), "move or rename preferences.retros"],
+    ] as const
+  ).map(([name, assets, says]) => codex("repairs " + name, assets, { says, defers: STRUCTURE })),
+  codex("a harness name Python refuses", "harnesses: {a b: {}}\n", {
+    harness: "a b",
+    says: "expected a harness ID",
+    defers: STRUCTURE,
+  }),
+
+  // Text the YAML reader of either side drops or that only Python diagnoses.
+  ...(
+    [
+      ["duplicate key", "preferences:\npreferences: {}\n", "duplicate key"],
+      ["duplicate flow key", prefs("retro: {default_lane: direct, default_lane: x}"), "duplicate"],
+      ["discarded lines", "a: 1\n    retro: 2\n", "invalid indentation"],
+      ["tab indentation", "preferences:\n\tretro: {}\n", "invalid indentation"],
+      ["own-line flow map", "preferences:\n  {retro: {}}\n", "unsupported flow map"],
+      ["tagged flow map", "preferences:\n  !x {retro: {}}\n", "unsupported flow map"],
+    ] as const
+  ).map(([name, assets, says]) => ({ name: "markup: " + name, assets, says, defers: MARKUP })),
+
+  codex("split key", "harnesses:\n  codex\n  : {}\n", {
+    says: "invalid indentation",
+    defers: MARKUP,
+  }),
+  codex("a float elsewhere", "low: 5.0\n" + overlay("routines: {tick: {interval_minutes: 6}}"), {
+    says: "ok: ",
+  }),
+  {
+    name: "publish mode repair",
+    policy: ["- Publish-mode: now", "- PR: [a](n1)"],
+    says: "run orch.py policy --check --repo '/",
+  },
+  {
+    name: "duplicate publish mode repair",
+    policy: ["- Publish-mode: draft+hold", "- Publish-mode: ready+hold"],
+    says: "remove duplicate Publish-mode",
+  },
+  {
+    name: "retro repair",
+    policy: ["- Retro:"],
+    says: "fix the retro policy",
+    defers: "repair line names orch.py",
+  },
+];
+
+function lay(dir: string, files: Record<string, string>): void {
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  }
+}
+
+const listing = (dir: string): string[] => readdirSync(dir, { recursive: true }).map(String).sort();
+
+function check(spec: Case, sandbox: string): void {
+  // A quoted directory name keeps the repair commands honest.
+  const work = join(sandbox, "work dir");
+  const assets = join(sandbox, "assets.yaml");
+  mkdirSync(work);
+  if (spec.assets !== undefined) writeFileSync(assets, spec.assets);
+  const lines = spec.policy === undefined ? {} : { ".agents/orchestration.md": spec.policy };
+  lay(work, { ...spec.files, ...(spec.policy && { ".agents/orchestration.md": "" }) });
+  for (const [name, text] of Object.entries(lines)) lay(work, { [name]: text.join("\n") + "\n" });
+  for (const [name, target] of Object.entries(spec.links ?? {}))
+    symlinkSync(target, join(work, name));
+  const extra = spec.args ?? [];
+  const mode = extra.includes("--no-check") ? [] : ["--check"];
+  const argv = ["--repo", ".", ...mode, ...extra.filter((arg) => arg !== "--no-check")];
+  const env = {
+    PATH: process.env.PATH,
+    HOME: sandbox,
+    AGENT_ORCHESTRATION_ASSETS: assets,
+    AGENT_ORCHESTRATION_HARNESS: spec.harness ?? "",
+    LANG: "C.UTF-8",
+    PYTHONDONTWRITEBYTECODE: "1",
+  };
+  const before = listing(sandbox);
+  const given = [...argv];
+  const actual = guardDefer(["policy", ...argv], () =>
+    runPolicy(argv, { cwd: work, assetsPath: assets, env }),
+  );
+  assert.deepEqual(argv, given, "the engine leaves the arguments intact");
+  assert.deepEqual(listing(sandbox), before, "the engine writes nothing");
+  const python = spawnSync("python3", ["-I", orch, "policy", ...argv], {
+    cwd: work,
+    encoding: "utf8",
+    env,
+  });
+  assert.ok(python.stdout.includes(spec.says ?? ""), python.stdout + python.stderr);
+  if (spec.defers !== undefined) {
+    assert.deepEqual(actual, { kind: "defer", reason: spec.defers });
+    return;
+  }
+  const { status: exitCode, stdout, stderr } = python;
+  assert.deepEqual(actual, { kind: "handled", exitCode, stdout, stderr });
+}
+
+for (const spec of cases)
+  void test("policy --check " + spec.name, () => {
+    const sandbox = realpathSync(mkdtempSync(join(tmpdir(), "policy-check-")));
+    try {
+      check(spec, sandbox);
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+void test("policy --check of this repository", () => {
+  const policy = join(root, ".agents/orchestration.md");
+  assert.ok(readFileSync(policy, "utf8").includes("](../AGENTS.md)"));
+  const sandbox = mkdtempSync(join(tmpdir(), "policy-check-"));
+  try {
+    const assets = join(sandbox, "assets.yaml");
+    writeFileSync(assets, HOST);
+    const env = { PATH: process.env.PATH, HOME: sandbox, AGENT_ORCHESTRATION_ASSETS: assets };
+    const argv = ["--repo", root, "--check"];
+    const actual = runPolicy(argv, { cwd: sandbox, assetsPath: assets, env });
+    const python = spawnSync("python3", ["-I", orch, "policy", ...argv], {
+      cwd: sandbox,
+      encoding: "utf8",
+      env: { ...env, LANG: "C.UTF-8", PYTHONDONTWRITEBYTECODE: "1" },
+    });
+    const { status: exitCode, stdout, stderr } = python;
+    assert.deepEqual(actual, { kind: "handled", exitCode, stdout, stderr });
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});

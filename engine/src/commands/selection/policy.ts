@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import {
@@ -6,14 +6,13 @@ import {
   preference,
   type FieldCheck,
   type Policy,
-  type YamlMap,
   type YamlValue,
 } from "../../core/entry.ts";
-import { splitLines } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { Defer, loadCatalog, resolveImplementer } from "../../reviewer-selection/entry.ts";
 import { checkoutRoot, parseJson, readAssets, readPolicy, skillFile } from "./io.ts";
-import { parseField } from "./policy-fields.ts";
+import { linkErrors, orchCommand, plainValue, retroPreferences } from "./policy-check.ts";
+import { parseField, PLAIN } from "./policy-fields.ts";
 import { assetsFile, harnessView, regularFile } from "./severity.ts";
 import {
   action,
@@ -60,11 +59,10 @@ function fieldLines(key: string, raw: string, dir: string, full: boolean): strin
 }
 
 /** `_report_policy_result`: warnings, errors and the final line. */
-function report(policy: Policy, full: boolean): [number, string[]] {
-  // Those repairs name an orch.py command line, which only Python knows.
-  if (["Publish-mode", "Retro"].some((key) => policy.invalidFields.has(key)))
-    deferNow("repair line names orch.py");
-  const decision = policyDecision(policy, "");
+function report(policy: Policy, dir: string, full: boolean): [number, string[]] {
+  // Python words an invalid `Retro.cap_exempt_severity` apart from the other Retro repairs.
+  if (policy.invalidFields.has("Retro")) deferNow("repair line names orch.py");
+  const decision = policyDecision(policy, orchCommand("policy", "--check", "--repo", dir));
   const lines = [
     ...capped(
       policy.warnings.map((text) => "warn: " + text),
@@ -79,7 +77,12 @@ function report(policy: Policy, full: boolean): [number, string[]] {
   return [decision.ok ? 0 : 1, lines];
 }
 
-function publishMode(policy: Policy, requirement: string, full: boolean): SelectionResult {
+function publishMode(
+  policy: Policy,
+  dir: string,
+  requirement: string,
+  full: boolean,
+): SelectionResult {
   if (policy.invalidFields.has("Publish-mode")) deferNow("repair line names orch.py");
   const fallback = requirement === "yes" ? "ready+hold" : "queue-on-publish";
   let mode = policy.fields.get("Publish-mode") ?? fallback;
@@ -92,14 +95,15 @@ function publishMode(policy: Policy, requirement: string, full: boolean): Select
   }
   lines.push(`PUBLISH_MODE: ${mode}`);
   if (policy.errors.length === 0) return handled(0, lines);
-  const [code, rest] = report(policy, full);
+  const [code, rest] = report(policy, dir, full);
   return handled(code, [...lines, ...rest]);
 }
 
 /** `_selected_repo_policy`: the directory's policy, else the checkout root's. */
-function selectedPolicy(dir: string, full: boolean): [string, Policy] {
+function selectedPolicy(dir: string, full: boolean, links = false): [string, Policy] {
   const load = (at: string): Policy => {
-    const check: FieldCheck = (key, value) => parseField(key, value, at).errors;
+    const check: FieldCheck = (key, value) =>
+      links && PLAIN.includes(key) ? linkErrors(key, value, at) : parseField(key, value, at).errors;
     return readPolicy(at, check, false, full);
   };
   let selected = dir;
@@ -114,20 +118,6 @@ function selectedPolicy(dir: string, full: boolean): [string, Policy] {
 }
 
 const REFRESH = ["refresh_tokens", "refresh_percent"] as const;
-
-/**
- * The YAML reader folds `2.0` into the integer 2, which Python refuses. Every line naming `key`
- * must therefore spell a plain integer or word (or nothing, when the value is not a number).
- */
-function plainValue(path: string, key: string, value: unknown): void {
-  if (value === undefined) return;
-  const optional = typeof value === "number" ? "" : "?";
-  const plain = pythonRegex(
-    String.raw`^[ \t]*(?:- )?${key}:(?:[ \t]+(?:[0-9]+|[A-Za-z]+))${optional}[ \t]*(?:#.*)?\Z`,
-  );
-  const lines = splitLines(readFileSync(path, "utf8"));
-  if (lines.some((line) => line.includes(key) && !plain.test(line))) deferNow("number spelling");
-}
 
 const positive = (value: unknown): value is number => Number.isInteger(value) && Number(value) > 0;
 
@@ -235,14 +225,6 @@ function steeringInputs(flags: ReturnType<typeof readFlags>, env: SelectionEnv):
   if (String(flags.get("--repo") ?? "").startsWith("-")) deferNow("option-like value");
 }
 
-/** `--check` also verifies links and retro preferences; both stay Python's when present. */
-function checkOnly(policy: Policy, assets: YamlMap): void {
-  const preferences = assets.get("preferences");
-  const retro = preferences instanceof Map ? preferences.has("retro") : preferences !== undefined;
-  const linked = [...policy.fields.values()].some((value) => value.includes("]("));
-  if (retro || linked || assets.has("harnesses")) deferNow("check verification");
-}
-
 /** `orch.py policy`; a field or repair the port cannot reproduce exactly defers. */
 export function runPolicy(argv: readonly string[], env: SelectionEnv): SelectionResult {
   return guarded(() => {
@@ -275,13 +257,19 @@ export function runPolicy(argv: readonly string[], env: SelectionEnv): Selection
     if (flags.has("--context-window") || flags.has("--context-model"))
       return handled(1, [action("use --context-window or --context-model with --context-tokens")]);
     const full = flags.has("--full");
-    const assets = readAssets(assetsFile(flags, env));
-    const [dir, policy] = selectedPolicy(start, full);
-    if (flags.has("--check")) checkOnly(policy, assets);
-    if (typeof requirement === "string") return publishMode(policy, requirement, full);
+    const path = assetsFile(flags, env);
+    const assets = readAssets(path);
+    const check = flags.has("--check");
+    if (check) {
+      const written = flagText(flags, "--assets", env.assetsPath);
+      const lines = retroPreferences(assets, path, written, env);
+      if (lines.length > 0) return handled(1, lines);
+    }
+    const [dir, policy] = selectedPolicy(start, full, check);
+    if (typeof requirement === "string") return publishMode(policy, dir, requirement, full);
     if (!policy.found) return handled(0, [policyDecision(policy, "").line]);
     const fields = [...policy.fields].flatMap(([key, raw]) => fieldLines(key, raw, dir, full));
-    const [code, rest] = report(policy, full);
+    const [code, rest] = report(policy, dir, full);
     return handled(code, [`policy: ${policy.source}`, ...fields, ...rest]);
   });
 }
