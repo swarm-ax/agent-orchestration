@@ -82,11 +82,12 @@ function scenario(
           "Ahead",
         );
     }
+    // Git's background maintenance removes this lock while the tree is being read.
+    const gitLock = join(cwd, ".git", "objects", "maintenance.lock");
     const entries = () =>
       Object.fromEntries(
         readdirSync(cwd, { recursive: true, withFileTypes: true })
-          // Git's background maintenance removes its lock while the tree is being read.
-          .filter((entry) => entry.isFile() && entry.name !== "maintenance.lock")
+          .filter((entry) => entry.isFile() && join(entry.parentPath, entry.name) !== gitLock)
           .map(({ parentPath, name }) => {
             const file = join(parentPath, name);
             return [file, readFileSync(file)];
