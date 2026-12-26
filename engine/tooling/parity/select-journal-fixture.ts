@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -98,4 +98,20 @@ export function fixture(run: (box: Box, cache: string) => void, capped = false):
   } finally {
     rmSync(b.root, { recursive: true, force: true });
   }
+}
+
+const orch = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
+export function pythonSelect(b: Box, args: string[], hook = ""): SpawnSyncReturns<string> {
+  const r = spawnSync(
+    "python3",
+    [...(hook ? ["-I", "-B", "-c", hook] : ["-I", "-B"]), orch, "select", ...args],
+    {
+      cwd: b.work,
+      env: b.env.env,
+      encoding: "utf8",
+      timeout: 60000,
+    },
+  );
+  assert.ifError(r.error);
+  return r;
 }
