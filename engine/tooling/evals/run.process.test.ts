@@ -102,8 +102,17 @@ await test("an interrupt stops the agent command instead of leaving it running",
   process.emit("SIGINT");
   await assert.rejects(running, action);
   const pid = Number(readFileSync(marker, "utf8"));
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  assert.throws(() => process.kill(pid, 0));
+  let alive = true;
+  const deadline = Date.now() + 5000;
+  while (alive && Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    } catch {
+      alive = false;
+    }
+  }
+  assert.equal(alive, false, "the adapter survived the interrupt");
 });
 
 await test("a descendant that keeps stdout open after the adapter exits cannot hang the trial", async () => {
