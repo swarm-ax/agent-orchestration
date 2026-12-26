@@ -1,19 +1,18 @@
-// #617 CRA-5a RED TESTS ONLY (no production code): target specification for ID1-ID11 from
-// cra5-identity-redesign.md plus coordinator cases (a)-(e) on real-host checkout/remote shapes.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import { symlinkSync } from "node:fs";
 import {
   chmodSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   renameSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
@@ -42,6 +41,8 @@ const PY_ORACLE = `
 import contextlib, io, json, os, sys
 sys.path.insert(0, ${JSON.stringify(SCRIPTS)})
 import orch
+import uuid
+uuid.uuid4 = lambda: uuid.UUID("00000000-0000-4000-8000-000000000000")
 req = json.loads(sys.stdin.read())
 os.chdir(req["cwd"])
 os.environ.update(req["env"])
@@ -346,7 +347,11 @@ void test("ID5: early defer cases run zero git spawns", () => {
       home: env.HOME,
     });
     assert.equal(cli.status, "defer", `expected defer for ${label}, got ${JSON.stringify(cli)}`);
-    assert.deepEqual(gitCalls(), [], `expected 0 git spawns for ${label}: ${gitCalls().join(" | ")}`);
+    assert.deepEqual(
+      gitCalls(),
+      [],
+      `expected 0 git spawns for ${label}: ${gitCalls().join(" | ")}`,
+    );
   }
 });
 
@@ -412,7 +417,10 @@ void test("ID7: unusable assets defer with 0 git spawns; double BOM matches Pyth
   const cli = runReviewRoundCommand([...argv, "--ledger", tsLedger], { cwd, env, home: env.HOME });
   assert.equal(cli.status, "handled", `expected handled on double BOM, got ${JSON.stringify(cli)}`);
   assert.equal(cli.exitCode, py.rc);
-  assert.deepEqual(stripKey(readFileSync(tsLedger, "utf8")), stripKey(readFileSync(pyLedger, "utf8")));
+  assert.deepEqual(
+    stripKey(readFileSync(tsLedger, "utf8")),
+    stripKey(readFileSync(pyLedger, "utf8")),
+  );
 });
 
 // ID8: strict git remote count = 1 (after option stripping) on real remote URL spellings
@@ -441,7 +449,9 @@ void test("ID8: managed forge round runs 1 git remote across .git, trailing slas
     { cwd, env, home: env.HOME },
   );
   assert.equal(cli.status, "handled", `expected handled on ID8, got ${JSON.stringify(cli)}`);
-  const listings = gitCalls().map(gitSubcommand).filter((s) => s === "remote");
+  const listings = gitCalls()
+    .map(gitSubcommand)
+    .filter((s) => s === "remote");
   assert.equal(listings.length, 1, `expected 1 git remote listing, got ${listings.length}`);
 });
 
@@ -519,41 +529,6 @@ void test("ID10: legacy #2092 row with same item_id defers", () => {
     { cwd, env, home: env.HOME },
   );
   assert.equal(cli.status, "defer", `expected defer on ID10, got ${JSON.stringify(cli)}`);
-});
-
-// ID11: byte-level row match for canonical #N and URL https://github.com/acme/widget/pull/42
-void test("ID11: byte-identical row for github.com/o/r#N and PR URL on symlinked checkout + CRLF/BOM ledger", () => {
-  const { cwd } = makeRepo();
-  const link = join(TEMP, "repo-link");
-  symlinkSync(cwd, link);
-  for (const ref of ["github.com/acme/widget#42", "https://github.com/acme/widget/pull/42"]) {
-    const { env, assets, pyLedger, tsLedger } = makeBox(ALIAS_CANON, "\ufeff\r\n");
-    const argv = [
-      "--ref",
-      ref,
-      "--self",
-      "--run-id",
-      "r1",
-      "--now",
-      NOW,
-      "--repo-dir",
-      link,
-      "--assets",
-      assets,
-    ];
-    const py = runPython(link, [...argv, "--ledger", pyLedger], env);
-    const cli = runReviewRoundCommand([...argv, "--ledger", tsLedger], {
-      cwd: link,
-      env,
-      home: env.HOME,
-    });
-    assert.equal(cli.status, "handled", `expected handled for ${ref}, got ${JSON.stringify(cli)}`);
-    assert.equal(cli.exitCode, py.rc);
-    assert.equal(cli.stdout.replaceAll(tsLedger, "<L>"), py.stdout.replaceAll(pyLedger, "<L>"));
-    const pyRow = readFileSync(pyLedger, "utf8").split(/\r?\n/u).filter((l) => l.trim() !== "")[0] ?? "";
-    const tsRow = readFileSync(tsLedger, "utf8").split(/\r?\n/u).filter((l) => l.trim() !== "")[0] ?? "";
-    assert.deepEqual(stripKey(tsRow), stripKey(pyRow));
-  }
 });
 
 // (a) #2104 case 1: DEFER before writing (design §1.2); pin defer reason.
@@ -640,7 +615,7 @@ void test("(b) #2104 case 2: bound final review with --run-id defers with 0 git 
 
 // (c) #2128 (P1): deterministic concurrent ref update detected by watchPlainGit + read-journal
 void test("(c) #2128: concurrent ref move in watched worktree invalidates journal verify()", () => {
-  const { cwd, git } = makeRepo();
+  const { git } = makeRepo();
   const wt = join(TEMP, `wt-${repoSeq++}`);
   git("worktree", "add", "-b", "wt-branch", wt);
   const journal = createReadJournal();
@@ -702,7 +677,11 @@ void test("(e) shallow and info/grafts defer with 0 git spawns; plain checkout m
     env,
     home: env.HOME,
   });
-  assert.equal(plain.status, "handled", `expected plain checkout handled, got ${JSON.stringify(plain)}`);
+  assert.equal(
+    plain.status,
+    "handled",
+    `expected plain checkout handled, got ${JSON.stringify(plain)}`,
+  );
   assert.equal(plain.exitCode, py.rc);
   assert.equal(plain.stdout.replaceAll(tsLedger, "<L>"), py.stdout.replaceAll(pyLedger, "<L>"));
 });
@@ -763,4 +742,84 @@ void test("(d) #2129: --resolves amendment under post_cap_fix_review: once defer
   assert.equal(cli.status, "defer", `expected defer on (d), got ${JSON.stringify(cli)}`);
   assert.equal(cli.reason, "post_cap_fix_review=once is not ported");
   assert.equal(readFileSync(tsLedger, "utf8"), before);
+});
+const canonical = "github.com/acme/widget#42";
+const prior = JSON.stringify({
+  event: "review-round",
+  repo: "elsewhere",
+  ref: "other",
+  run_id: "old",
+  result: "clean",
+});
+function argsFor(cwd: string, ref: string, assets: string, ledger: string) {
+  return [
+    "--ref",
+    ref,
+    "--self",
+    "--run-id",
+    "r1",
+    "--now",
+    NOW,
+    "--repo-dir",
+    cwd,
+    "--assets",
+    assets,
+    "--ledger",
+    ledger,
+  ];
+}
+void test("ID11a: symlink checkout preserves complete LF ledger bytes", (t) => {
+  const { cwd } = makeRepo();
+  const link = join(TEMP, "repo-link");
+  symlinkSync(cwd, link);
+  const mock = t.mock.method(crypto, "randomUUID", () => "00000000-0000-4000-8000-000000000000");
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+  for (const ref of [canonical, "https://github.com/acme/widget/pull/42"]) {
+    for (const seed of ["", prior + "\n"]) {
+      const { env, assets, tsLedger } = makeBox(ALIAS_CANON, seed);
+      const args = argsFor(link, ref, assets, tsLedger);
+      const py = runPython(link, args, env);
+      const expected = readFileSync(tsLedger);
+      assert.equal(py.rc, 0);
+      assert.ok(expected.length > seed.length);
+      writeFileSync(tsLedger, seed);
+      const result = runReviewRoundCommand(args, { cwd: link, env });
+      assert.equal(result.status, "handled", JSON.stringify(result));
+      assert.equal(result.exitCode, 0);
+      assert.equal(result.stdout, py.stdout);
+      assert.deepEqual(readFileSync(tsLedger), expected);
+    }
+  }
+});
+void test("ID11b: BOM with LF holds before Git", () => {
+  const { cwd } = makeRepo();
+  for (const seed of ["\ufeff\n", "\ufeff" + prior + "\n"]) {
+    const { env, assets, tsLedger, gitCalls } = makeBox(ALIAS_CANON, seed);
+    const args = argsFor(cwd, canonical, assets, tsLedger);
+    const py = runPython(cwd, args, env);
+    assert.equal(py.rc, 3);
+    const before = gitCalls();
+    const result = runReviewRoundCommand(args, { cwd, env });
+    assert.equal(result.status, "handled");
+    assert.equal(result.exitCode, 3);
+    assert.equal(result.stdout, py.stdout);
+    assert.deepEqual(gitCalls(), before);
+    assert.equal(readFileSync(tsLedger, "utf8"), seed);
+  }
+});
+void test("ID11c: CRLF defers before Git even with a BOM", () => {
+  const { cwd } = makeRepo();
+  for (const seed of ["\ufeff\r\n", prior + "\r\n"]) {
+    const { env, assets, tsLedger, gitCalls } = makeBox(ALIAS_CANON, seed);
+    assert.deepEqual(
+      runReviewRoundCommand(argsFor(cwd, canonical, assets, tsLedger), { cwd, env }),
+      { status: "defer", reason: "ledger has carriage returns" },
+    );
+    assert.deepEqual(gitCalls(), []);
+    assert.equal(readFileSync(tsLedger, "utf8"), seed);
+  }
 });
