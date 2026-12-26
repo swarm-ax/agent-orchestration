@@ -21,6 +21,7 @@ import * as f from "./forge/entry.ts";
 import { authorRuns, receiptFor, ledgerRefKey, scopeRows } from "./review-authors.ts";
 export { governanceSnapshot, watchInputs } from "./governance.ts";
 export { planFollowups } from "./entry-p8b.ts";
+export { checkRanges } from "./entry-p6b.ts";
 export { protocolReminder, protocolSelectionCheck } from "./protocol-advisories.ts";
 type Row = rev.Row;
 type Emit = (l: string) => void;
@@ -103,18 +104,14 @@ export type RC = {
 
 function matchRange(rc: RC, rows: readonly Row[], allow: boolean) {
   const [bArg, hArg, p] = [ld.optStr(rc.a, "base"), ld.optStr(rc.a, "head"), rc.pol.lp];
-  const empty = { inheritedFindings: [] as Row[], lines: [] as string[] };
   if (bArg === undefined || !rev.isCommitSha(bArg.toLowerCase())) return defer("non-full --base");
   const [base, head] = [rev.reviewCommit(rc.git, bArg), rev.reviewCommit(rc.git, hArg ?? "HEAD")];
   if (base === undefined || head === undefined) return defer("unresolvable range");
-  if (allow && rows.length === 0) return { reviews: [] as const, head, ...empty };
+  if (allow && rows.length === 0) return { reviews: [], head, lines: [], inheritedFindings: [] };
   const badLeg = (r: Row) => r.ref === p.legacyItem?.ref && (r.base !== base || r.head !== head);
   if (p.legacyItem && rows.some(badLeg))
     throw new ld.LandingError("record a full independent review of the exact landing range");
-  const num = rows.map((r, i) => [i + 1, r] as const);
-  const exact = num.filter(([, r]) => r.base === base && r.head === head);
-  if (exact.length > 0) return { reviews: exact, head, ...empty };
-  if (rows.some((r) => r.base === base && r.head !== head)) defer("prior reviewed head");
+  if (rows.length) return p6b.fullRanges(rc, rows, base, head);
   const fix = p9a.landingReviewFix(rc.a, rc.pre.repoDir, p.repo, p.ref, base, head);
   const al = `ask the owner to decide whether to map that name to ${p.repo} in preferences.ledger.repo_aliases`;
   const t = ` for ledger repository ${p.repo}; if already recorded under another name, ${al}`;
@@ -137,7 +134,11 @@ function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void
   if (r.event !== "review-round") return;
   if (r.ref !== ref || !rev.truthy(r.base) || r.dirty !== false) defer("alt-unbound-dirty");
   if (UN2.some((k) => Object.hasOwn(r, k)) || rev.truthy(r.adjudication_ids)) defer("row");
-  if (r.base !== b || h === undefined || r.head !== h) defer("cross-range");
+  if (
+    (r.base !== b || r.head !== h) &&
+    (!rev.reviewRowShape(r) || rev.runKey(r.run_id) === undefined)
+  )
+    defer("cross-range");
 }
 function skipEntry(r: Row, p: LP): boolean {
   if (r.event === "identity-correction") defer("identity-correction");
@@ -218,8 +219,7 @@ export function entryCheck(
         if (same || namesSubject(r, p.ref)) defer("complex ref");
       }
       if (alt && AUTH_EV.has(r.event)) return;
-      if (r.event === "review-round" && (alt || other || r.base !== base || r.head !== head))
-        return;
+      if (r.event === "review-round" && (alt || other)) return;
     }
     checkEntry(r, p, num, linked, base, head);
   };
@@ -251,17 +251,6 @@ export const defaultClosing = (
   const ev = { events: ["review-round"], strict: false };
   return { reviewRows: () => rev.ledgerEntries(lp, ev).map(([, r]) => rev.reviewRow(r)), recorder };
 };
-
-function rec(rc: RC, q: { rows: readonly Row[]; fix: boolean }) {
-  const isOk = (r: Row) => rev.truthy(r.base) && typeof r.run_id === "string" && r.run_id !== "";
-  const rs = q.rows.filter(isOk);
-  if (rs[0] === undefined) return [];
-  const ids = [...new Set(rs.map((r) => String(r.run_id)))].sort();
-  const [a, p, r0] = [{ ...rc.a, cmd: "review-round" }, rc.pol.lp, rs[0]];
-  const [base, head, delta] = q.fix ? [r0.base, null, r0.head] : [r0.base, r0.head, null];
-  const sp = { repoDir: rc.pre.repoDir, repo: p.repo ?? "", ref: p.ref, base, head, delta };
-  return [{ text: rev.reviewFixCommand(a, { ...sp, rebase: null, resolves: ids }) }];
-}
 
 export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
   const [{ lp: p, ledgerPath: lp }, pre, { a }] = [rc.pol, rc.pre, rc];
@@ -309,7 +298,10 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
         return matchRange(rc, rows, allow);
       },
       verify: { qualifies: () => false, coversGap: () => false, checkoutRef: () => p.ref },
-      findings: { rebasedResolutionAction: () => defer("r"), recoveryCommands: (q) => rec(rc, q) },
+      findings: {
+        rebasedResolutionAction: (cur, rows) => p6b.rebased(rc, cur, rows),
+        recoveryCommands: (q) => p6b.recoveryCommands(rc, q),
+      },
     },
   });
   pre.gate.inputs = pre.gateInputs = res.gateInputs;

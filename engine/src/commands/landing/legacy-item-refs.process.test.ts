@@ -118,12 +118,11 @@ void test("H6 H7: no verified, malformed or contradictory identity", (t) => {
     held([{ ...row, ref_identity }]);
 });
 void test("H8 H11: exact clean range, row shape, evidence and raw provenance required", (t) => {
-  const { held, row } = fixture(t);
+  const { held, row, invoke } = fixture(t);
+  for (const change of [{ head: row.base }, { base: row.head }, { base: null }])
+    assert.equal(invoke([{ ...row, ...change }]).status, "defer");
   for (const change of [
     { dirty: true },
-    { head: row.base },
-    { base: row.head },
-    { base: null },
     { evidence: [] },
     { evidence: undefined },
     { report: "bad report" },
