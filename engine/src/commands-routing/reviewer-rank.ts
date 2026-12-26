@@ -268,7 +268,8 @@ function rank(call: RankCall, host: SelectHost): Pick {
     avoid: models.avoidMatch(assets, resolve),
     author,
   };
-  const granted = new Set(grants.skipped(author.get("id") as string));
+  const granted = grants.resetNotes(call.available, shared, resolve);
+  for (const line of grants.skipped(author.get("id") as string)) granted.add(line);
   const scan: Scanned = { rows: [], notes: [], excluded: new Map(), surplus: [], granted };
   const ranking = {
     context,
