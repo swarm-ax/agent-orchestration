@@ -53,7 +53,7 @@ const VFLAGS = new Set([
   "--select",
 ]);
 const BFLAGS = new Set(["--dry-run", "--long-running", "--full"]);
-const OPTIONS = [...VFLAGS, ...BFLAGS, "--repo-dir", "--help"];
+const OPTIONS = [...VFLAGS, ...BFLAGS, "--repo-dir", "--help", "--idempotency-key"];
 const PROMPTISH = pythonRegex(
   String.raw`\b(?:system |user |assistant )?prompt\s*[:=].*$|\b(?:system|user|assistant)\s*:\s.*$`,
   "ig",
@@ -78,7 +78,11 @@ function guardSpecial(tok: string): void {
 
 function selectValueIsPositional(value: string): boolean {
   const flag = value.split("=", 1)[0] ?? "";
-  return value.includes(" ") && !OPTIONS.some((option) => option.startsWith(flag));
+  return (
+    !value.startsWith("-h") &&
+    value.includes(" ") &&
+    !OPTIONS.some((option) => option.startsWith(flag))
+  );
 }
 
 function storeValue(

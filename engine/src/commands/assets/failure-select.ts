@@ -1,4 +1,4 @@
-import { pyStrip } from "../../commands-dispatch/pycompat.ts";
+import { isAscii, pyStrip } from "../../commands-dispatch/pycompat.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
 
@@ -7,7 +7,7 @@ const SHELL_SPACE = " \t\r\n";
 
 // The select parser's option grammar. Failure validates the original command without
 // running selection, looking up offers, or writing a new selection receipt.
-const SWITCHES = ["--full", "--ui", "--fail-on-low", "--final-review"];
+const SWITCHES = ["--help", "--full", "--ui", "--fail-on-low", "--final-review"];
 const CHOICES = new Map<string, readonly string[]>([
   ["--role", ["implementer", "reviewer", "orchestrator"]],
   ["--complexity", ["trivial", "standard", "hard", "frontier"]],
@@ -39,7 +39,6 @@ const PATHS = [
   "--paths",
 ];
 const OPTIONS = [
-  "--help",
   ...SWITCHES,
   ...CHOICES.keys(),
   ...PATHS,
@@ -99,24 +98,30 @@ function optionName(name: string): string {
 
 const NEGATIVE = pythonRegex("^-(?:\\d+|\\d*\\.\\d+)\\Z");
 const INTEGER = pythonRegex("^[+-]?[0-9](?:_?[0-9])*\\Z");
-const DECIMAL_DIGIT = pythonRegex("\\d");
-const ASCII_DIGIT = pythonRegex("[0-9]", "g");
 const SIGN = pythonRegex("^[+-]");
 
 function canTakeValue(word: string | undefined): word is string {
   if (word === undefined) return false;
   if (!word.startsWith("-") || word === "-" || NEGATIVE.test(word)) return true;
-  return word.includes(" ") && optionName(word.split("=", 1)[0] ?? "") === "";
+  const flag = word.split("=", 1)[0] ?? "";
+  return (
+    !word.startsWith("-h") &&
+    word.includes(" ") &&
+    !(flag.startsWith("--") && OPTIONS.some((option) => option.startsWith(flag)))
+  );
 }
 
 function validValue(name: string, value: string): boolean {
-  if (PATHS.includes(name) && pyStrip(value) === "") deferNow("blank --select path needs Python");
+  if (name === "--ref" && value.includes("://")) deferNow("--select --ref URL needs Python");
+  if (PATHS.includes(name)) {
+    if (!isAscii(value)) deferNow("Unicode --select path needs Python");
+    if (pyStrip(value) === "") deferNow("blank --select path needs Python");
+  }
   const choices = CHOICES.get(name);
   if (choices !== undefined) return choices.includes(value);
   if (name !== "--coordination") return true;
+  if (!isAscii(value)) deferNow("Unicode --select coordination needs Python");
   const trimmed = pyStrip(value);
-  if (DECIMAL_DIGIT.test(trimmed.replaceAll(ASCII_DIGIT, "")))
-    deferNow("Unicode --select coordination needs Python");
   if (!INTEGER.test(trimmed)) return false;
   const digits = trimmed.replaceAll("_", "");
   if (digits.replace(SIGN, "").length > 4300) return false;
@@ -124,33 +129,42 @@ function validValue(name: string, value: string): boolean {
   return score === 0 || score === 1 || score === 2;
 }
 
+function lastPathIndex(words: readonly string[], at: number): number {
+  let end = at + 1;
+  let path = words[end];
+  while (canTakeValue(path)) {
+    validValue("--paths", path);
+    end += 1;
+    path = words[end];
+  }
+  return end - 1;
+}
+
 function validSelection(words: readonly string[]): boolean {
   let available = false;
+  let extras = false;
   for (let at = 0; at < words.length; at += 1) {
     const word = words[at] ?? "";
     const cut = word.indexOf("=");
     const name = optionName(cut < 0 ? word : word.slice(0, cut));
-    if (name === "") return false;
-    if (name === "--help" || SWITCHES.includes(name)) {
+    if (name === "") {
+      // Argparse validates later options before reporting unrecognized arguments.
+      if (word === "--") return false;
+      extras = true;
+      continue;
+    }
+    if (SWITCHES.includes(name)) {
       if (cut >= 0) return false;
-      if (name === "--help") deferNow("--select help needs Python");
       continue;
     }
     const next = words[at + 1];
     const value = cut >= 0 ? word.slice(cut + 1) : canTakeValue(next) ? next : undefined;
     if (value === undefined || !validValue(name, value)) return false;
     if (cut < 0) at += 1;
-    if (name === "--paths" && cut < 0) {
-      let path = words[at + 1];
-      while (canTakeValue(path)) {
-        validValue(name, path);
-        at += 1;
-        path = words[at + 1];
-      }
-    }
+    if (name === "--paths" && cut < 0) at = lastPathIndex(words, at);
     if (name === "--available" || name === "--override" || name === "--reason") available = true;
   }
-  return available;
+  return available && !extras;
 }
 
 /** Returns the preserved arguments or the error Python prints before taking the refusal lock. */
@@ -161,6 +175,7 @@ export function originalSelect(raw: string): string[] | string {
   const select = words.indexOf("select");
   const args = select >= 0 && (head < 0 || select < head) ? words.slice(select + 1) : words;
   // argparse can print help even after an unknown positional or option.
-  if (args.some((word) => optionName(word) === "--help")) deferNow("--select help needs Python");
+  if (args.some((word) => word.startsWith("-h") || optionName(word) === "--help"))
+    deferNow("--select help needs Python");
   return validSelection(args) ? args : INVALID_SELECT;
 }
