@@ -1,28 +1,41 @@
-// The `ok` verdict of a reviewer dispatch checked against its receipt: the guards of
-// `_check_receipt_dispatch`. Every doubt defers here, before the first byte.
+// The `ok` verdict of a worker dispatch checked against its receipt: heavy ledger and git reads
+// run outside `reviews.lock.sqlite` under the shared read journal, verified inside the lock.
 import { preference } from "../core/entry.ts";
+import { type TailInvalidates, watchDispatchGit, watchGatesIndex } from "./dispatch-ledger.ts";
 import type { Accepted } from "./receipt-lookup.ts";
 import {
   deferNow,
   type DispatchEnv,
+  type DispatchHooks,
   type DispatchResult,
   flagValue,
   type readArgs,
 } from "./result.ts";
 import { finalSlot, shadowOf } from "./verdict-final.ts";
 import { budgetOptions, requireNoHold } from "./verdict-holds.ts";
-import type { Plan } from "./verdict-rows.ts";
 import { type FileObservation, observationAdvisory, verified } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
-import { checkRetro, requireWorker } from "./verdict-state.ts";
-import { record } from "./verdict-write.ts";
+import { buildDispatchInvalidates, checkRetroEntries, requireWorker } from "./verdict-state.ts";
+import { record, type PreparedAttempt, type ReadyAttempt } from "./verdict-write.ts";
 
 type Args = ReturnType<typeof readArgs>;
 
-function decide(args: Args, accepted: Accepted, env: DispatchEnv, file?: FileObservation): Plan {
+export type LoadedAttempt = {
+  args: Args;
+  accepted: Accepted;
+  file?: FileObservation | undefined;
+};
+
+function decide(
+  args: Args,
+  accepted: Accepted,
+  env: DispatchEnv,
+  file?: FileObservation,
+): ReadyAttempt {
   const vars = env.env ?? deferNow("no environment");
+  watchDispatchGit(accepted.journal, env.cwd, env.repoRoot, vars);
   const checked = requireWorker(args, accepted, env);
-  const { assets, assetsPath, row, ledger } = accepted;
+  const { assets, assetsPath, row, view, journal } = accepted;
   if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
   const observed = {
     provider: flagValue(args, "--provider"),
@@ -35,38 +48,74 @@ function decide(args: Args, accepted: Accepted, env: DispatchEnv, file?: FileObs
   const budget = budgetOptions(assets, env);
   const slot = finalSlot(args, checked.run, assets, env, checked.ancestryTip);
   if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
-  requireNoHold(ledger, checked.subject);
+  watchGatesIndex(journal, view.real);
+  requireNoHold(view.real, checked.subject);
   const { now, harness } = stampAndHarness(args, vars, env.cwd, assetsPath);
-  const shadowed = shadowOf(ledger, row.run_id, checked.subject, budget, slot, now, checked.bound);
+  if (view.malformed !== 0) deferNow("ledger line needs Python");
+  const { shadowed, rounds, claim } = shadowOf(
+    view.entries.map(({ row: r, text }) => ({ row: r, text })),
+    row.run_id,
+    checked.subject,
+    budget,
+    slot,
+    now,
+    checked.bound,
+  );
+  if (checked.ancestry.readObjects())
+    deferNow("cross-repo shadow depends on git state read before the lock");
+  journal.addCheck(checked.ancestry.unchanged);
   if (checked.bound !== undefined && shadowed) deferNow("receipt shadow needs Python");
   if (checked.role === "implementer")
-    checkRetro(ledger, checked.subject.repo, checked.subject.ref, assets);
+    checkRetroEntries(view.entries, view.real, checked.subject.repo, checked.subject.ref, assets);
   const advisory =
     harness === "t3" && settings.missing.length > 0
       ? observationAdvisory(settings, checked.run)
       : undefined;
   const worker = file?.worker;
-  return {
-    ...checked,
-    ...(worker === undefined ? {} : { worker }),
+  const plan: ReadyAttempt["plan"] = {
+    role: checked.role,
     now,
+    subject: checked.subject,
+    receipt: checked.receipt,
     settings,
+    run: checked.run,
+    ...(worker === undefined ? {} : { worker }),
     harness,
     budget,
     shadowed,
     slot,
+    ...(claim === undefined ? {} : { claim }),
+    ...(checked.bound === undefined ? {} : { bound: checked.bound }),
     ...(advisory === undefined ? {} : { advisory }),
   };
+  const invalidates: TailInvalidates = buildDispatchInvalidates(
+    assets,
+    row,
+    checked.subject.repo,
+    checked.subject.ref,
+    [row.run_id, checked.run, checked.bound?.workerRun],
+    rounds,
+  );
+  return { plan, accepted, invalidates };
 }
 
 export function runVerdict(
-  args: Args,
-  accepted: Accepted,
+  first: LoadedAttempt,
   env: DispatchEnv,
-  file?: FileObservation,
+  reload: (insideLock: boolean) => LoadedAttempt | DispatchResult,
+  hooks?: DispatchHooks,
 ): DispatchResult {
   try {
-    return record(decide(args, accepted, env, file), accepted, env);
+    const initial = decide(first.args, first.accepted, env, first.file);
+    return record(
+      initial,
+      (insideLock): PreparedAttempt => {
+        const next = reload(insideLock);
+        return "status" in next ? next : decide(next.args, next.accepted, env, next.file);
+      },
+      env,
+      hooks,
+    );
   } catch (error) {
     return deferNow(error instanceof Error ? error.message : "the verdict needs Python");
   }

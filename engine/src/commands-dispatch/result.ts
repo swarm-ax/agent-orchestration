@@ -1,3 +1,13 @@
+import { deferralReason } from "../commands/shared/result.ts";
+
+/** Optional instrumentation hooks for tests (no CLI flags or user-facing behavior). */
+export type DispatchHooks = {
+  beforeLock?: (attempt: number) => void;
+  insideLock?: (attempt: number) => void;
+  onReload?: (attempt: number, serialized: boolean) => void;
+  onLedgerRead?: (insideLock: boolean) => void;
+};
+
 /** Inputs the caller resolves once; nothing here reads the process environment. */
 export { Defer } from "../commands/review/report-text.ts";
 export type DispatchEnv = {
@@ -17,10 +27,14 @@ export type DispatchResult =
 
 class Deferral extends Error {}
 
-export const isDeferral = (error: unknown): boolean => error instanceof Deferral;
-
 export function deferNow(reason: string): never {
   throw new Deferral(reason);
+}
+
+/** Defers with the reason of a deferral thrown here or by a shared module, else `fallback`. */
+export function deferKeepingReason(error: unknown, fallback: string): never {
+  if (error instanceof Deferral) throw error;
+  return deferNow(deferralReason(error) ?? fallback);
 }
 
 export function guarded(run: () => DispatchResult): DispatchResult {

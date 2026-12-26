@@ -11,7 +11,7 @@ import { requireNoCorrection } from "./verdict-correction.ts";
 import { type BudgetOptions, capped } from "./verdict-holds.ts";
 import { finalRange, type Slot } from "./verdict-range.ts";
 import { markShadow } from "./verdict-rows.ts";
-import { fileRows, requireFreshPull, scanItem, type BoundGuard } from "./verdict-state.ts";
+import { requireFreshPull, scanItem, type BoundGuard, type Source } from "./verdict-state.ts";
 
 type Subject = Parameters<typeof scanItem>[2];
 
@@ -23,18 +23,18 @@ const CAP_FIELDS = (
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 
-/** The `review-cap` row that claims the final review, read from the ledger as it is now. Its
+/** The `review-cap` row that claims the final review, evaluated on preloaded entries. Its
  * decision must be unbound and pin this range, and no round may have used it or the turn. */
-export function claimSlot(
-  ledger: string,
+function claimSlot(
+  entries: Iterable<Source>,
   run: unknown,
   subject: Subject,
   budget: BudgetOptions,
   slot: Slot,
   now: string,
-): { claim: Row; shadowed: boolean } {
+): { claim: Row; shadowed: boolean; rounds: PyObject[] } {
   const caps: PyObject[] = [];
-  const { rounds, round } = scanItem(fileRows(ledger, {}), run, subject, caps, true);
+  const { rounds, round } = scanItem(entries, run, subject, caps, true);
   // Python validates the rounds whatever their count; the decision, not the count, admits.
   capped(rounds, { repo: subject.repo, ref: subject.ref }, budget);
   const used = (row: PyObject): boolean => {
@@ -63,7 +63,7 @@ export function claimSlot(
   };
   for (const [key, value] of Object.entries(bound)) claim.set(key, value);
   if (round) markShadow(claim);
-  return { claim: claim as unknown as Row, shadowed: round };
+  return { claim: claim as unknown as Row, shadowed: round, rounds };
 }
 
 /** The final review a dispatch of `run` would claim, once the correction cycle is ruled out. */
@@ -81,16 +81,18 @@ export function finalSlot(
   return { ...range, run, selection: flagValue(args, "--selection") ?? "" };
 }
 
-/** The admission before the first byte: whether another repository's round shares the number. */
+/** The admission before the first byte: whether another repository's round shares the number,
+ * plus any observed rounds and final-review claim computed on the preloaded view. */
 export function shadowOf(
-  ledger: string,
+  entries: Iterable<Source>,
   run: unknown,
   subject: Subject,
   budget: BudgetOptions,
   slot: Slot | undefined,
   now: string,
   bound?: BoundGuard,
-): boolean {
-  if (slot === undefined) return requireFreshPull(ledger, run, subject, budget, {}, bound);
-  return claimSlot(ledger, run, subject, budget, slot, now).shadowed;
+): { shadowed: boolean; rounds: PyObject[]; claim?: Row } {
+  if (slot !== undefined) return claimSlot(entries, run, subject, budget, slot, now);
+  const { rounds, round } = requireFreshPull(entries, run, subject, budget, bound);
+  return { shadowed: round, rounds };
 }
