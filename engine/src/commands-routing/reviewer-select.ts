@@ -32,6 +32,7 @@ export type ReviewerCall = {
   explicit: boolean;
   trackedImplementer?: true;
   context: SelectContext;
+  plan?: string | undefined;
   available: readonly string[];
   discovery?: readonly string[];
   inputs: SelectInputs;

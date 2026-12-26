@@ -267,6 +267,7 @@ for (const [what, record] of [
   ["a list", mark("[]")],
   ["a bad key", mark('{"other": "x"}')],
   ["a non-string reason", mark('{"plan": 1}')],
+  ["a repeated key with an oversized int", mark(`{"plan": ${"9".repeat(5000)}, "plan": "x"}`)],
   ["a record without its end", "<!-- orch:paused {}"],
 ] as const)
   cases.push(

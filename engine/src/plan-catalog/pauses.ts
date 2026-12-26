@@ -1,3 +1,4 @@
+import { isDict, pyJsonLoads, type PyJson } from "../commands/landing/forge/py-json.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import type { PlanState } from "./crdt.ts";
 import { extractPlanRepo, scanFieldValues, trimNoBom } from "./queries.ts";
@@ -119,21 +120,20 @@ function readRecords(plain: string[], span: [number, number]): Records {
   const fail = () => new Error("Invalid pause state: repair the plan's orch:paused record");
   const line = found[0] ?? "";
   if (found.length > 1 || !line.endsWith(markerEnd)) throw fail();
-  let parsed: unknown;
+  let parsed: PyJson;
   try {
-    parsed = JSON.parse(line.slice(marker.length, line.length - markerEnd.length));
+    parsed = pyJsonLoads(line.slice(marker.length, -markerEnd.length), false, true);
   } catch {
     throw fail();
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw fail();
-  const entries = Object.entries(parsed);
-  const valid = entries.every(
-    ([key, reason]) =>
-      (key === "plan" || key.startsWith("item ") || key.startsWith("ref ")) &&
-      typeof reason === "string",
-  );
-  if (!valid) throw fail();
-  return Object.fromEntries<string>(entries as [string, string][]);
+  if (!isDict(parsed)) throw fail();
+  const records: Records = {};
+  for (const [key, reason] of parsed) {
+    const scoped = key === "plan" || key.startsWith("item ") || key.startsWith("ref ");
+    if (!scoped || typeof reason !== "string") throw fail();
+    records[key] = reason;
+  }
+  return records;
 }
 
 /** `_forge_matches`: markdown links read as their targets, then every ref. */

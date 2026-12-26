@@ -3,6 +3,7 @@ import { basename } from "node:path";
 
 import { pyPrintable, utf8 } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { isDict, pyJsonLoads, type PyJson } from "../landing/forge/py-json.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 import { rstrip, type Plan } from "./plan-file.ts";
@@ -41,16 +42,15 @@ export function readRecords(plan: Plan): { index: number | undefined; records: R
   const first = found[0];
   if (first === undefined) return { index: undefined, records: new Map() };
   if (found.length > 1 || !first[1].endsWith(END)) deferNow("invalid pause record");
-  let parsed: unknown;
+  let parsed: PyJson;
   try {
-    parsed = JSON.parse(first[1].slice(MARKER.length, first[1].length - END.length));
+    parsed = pyJsonLoads(first[1].slice(MARKER.length, -END.length), false, true);
   } catch {
     return deferNow("invalid pause record");
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
-    deferNow("invalid pause record");
+  if (!isDict(parsed)) deferNow("invalid pause record");
   const records: Records = new Map();
-  for (const [key, reason] of Object.entries(parsed)) {
+  for (const [key, reason] of parsed) {
     const scoped = key === "plan" || key.startsWith("item ") || key.startsWith("ref ");
     if (!scoped || typeof reason !== "string") deferNow("invalid pause record");
     pyPrintable(key); // a `\\u` escape can name text the plan's bytes did not
@@ -123,27 +123,26 @@ const RETIRED = ["item closed", "no child found"];
 
 export type Request = { key: string; item: string; step: string };
 
-function request(key: string, record: unknown): Request | undefined {
-  const map = typeof record === "object" && record !== null && !Array.isArray(record);
-  const fields = new Map<string, unknown>(map ? Object.entries(record) : []);
+function request(key: string, fields: PyJson): Request | undefined {
+  if (!isDict(fields)) deferNow("dispatch receipt needs Python");
   const [item, step, applied, retired] = ["item", "step", "applied", "retired"].map((name) =>
     fields.get(name),
   );
   const optional = ["thread", "harness", "run", "repo"].filter((name) => fields.has(name));
   const needed = key.startsWith("complete-") ? ["target", "thread"] : [];
-  const texts = ["item", "step", "state", ...optional, ...needed].map((name) => fields.get(name));
+  const texts = ["state", ...optional, ...needed].map((name) => fields.get(name));
   if (
     !REQUEST_KEY.test(key) ||
     !texts.every((value) => typeof value === "string") ||
-    !pyPrintable(String(item)) ||
-    !pyPrintable(String(step)) ||
+    typeof item !== "string" ||
+    !pyPrintable(item) ||
+    typeof step !== "string" ||
+    !pyPrintable(step) ||
     (fields.has("applied") && typeof applied !== "boolean") ||
     (fields.has("retired") && (typeof retired !== "string" || !RETIRED.includes(retired)))
   )
     return deferNow("dispatch receipt needs Python");
-  return fields.has("thread") || fields.has("retired")
-    ? undefined
-    : { key, item: String(item), step: String(step) };
+  return fields.has("thread") || fields.has("retired") ? undefined : { key, item, step };
 }
 
 /** The requests of `<plan>.dispatch.json` that no thread or retirement has settled. */
@@ -152,13 +151,17 @@ export function openRequests(plan: string): Request[] {
   if (isAbsent(path)) return [];
   const info = lstatSync(path);
   if (!info.isFile() || info.size > MAX_BYTES) deferNow("dispatch receipts are not a plain file");
-  let parsed: unknown;
+  return parseRequests(readFileSync(path));
+}
+
+export function parseRequests(bytes: Buffer): Request[] {
+  if (bytes.length > MAX_BYTES) deferNow("dispatch receipts are not a plain file");
+  let parsed: PyJson;
   try {
-    parsed = JSON.parse(utf8.decode(readFileSync(path)));
+    parsed = pyJsonLoads(utf8.decode(bytes));
   } catch {
     return deferNow("dispatch receipts need Python");
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
-    deferNow("invalid dispatch receipts");
-  return Object.entries(parsed).flatMap(([key, record]) => request(key, record) ?? []);
+  if (!isDict(parsed)) deferNow("invalid dispatch receipts");
+  return [...parsed].flatMap(([key, record]) => request(key, record) ?? []);
 }
