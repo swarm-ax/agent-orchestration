@@ -5,8 +5,11 @@ import {
   admitDiscovery,
   badPairs,
   badPairsNote,
+  checkedDiscoveryPairs,
+  commitSelectDiscovery,
   offeredPairs,
   requireEmptySandbox,
+  stageSelectDiscovery,
   type CrossFamilyC6Context,
 } from "./inputs.ts";
 import { selectLadder } from "./ladder.ts";
@@ -160,8 +163,9 @@ function resolveSelectOffers(
   flags: Flags,
   argv: readonly string[],
   env: RoutingEnv,
+  stagedCache?: Parameters<typeof admitDiscovery>[0]["stagedCache"],
 ):
-  | { held: RoutingResult }
+  | { held: RoutingResult; missingCache: boolean }
   | { pairs: string[]; offlineNote: string; c6?: CrossFamilyC6Context | undefined } {
   const admitted = admitDiscovery({
     command: "select",
@@ -169,10 +173,12 @@ function resolveSelectOffers(
     env: env.env,
     cwd: env.cwd,
     assetsFile: env.assetsPath,
+    stagedCache,
   });
   if (admitted.kind === "held")
     return {
       held: { kind: "handled", exitCode: 1, stdout: admitted.stdout, stderr: admitted.stderr },
+      missingCache: admitted.event === "hold_missing_cache",
     };
   if (!flags.has("--available") && (admitted.kind !== "admitted" || admitted.pairs === undefined))
     usageError(
@@ -182,7 +188,7 @@ function resolveSelectOffers(
   const pairs = flags.has("--available")
     ? offeredPairs(text(flags, "--available"), env, "select")
     : admitted.kind === "admitted" && admitted.pairs !== undefined
-      ? admitted.pairs
+      ? checkedDiscoveryPairs(admitted.pairs)
       : [];
   const c6 =
     flags.has("--available") && admitted.kind === "admitted" && admitted.freshCache !== undefined
@@ -226,71 +232,93 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
     if (help !== undefined) return { kind: "handled", exitCode: 0, stdout: help, stderr: "" };
     const flags = parseFlags(SELECT, argv);
     const resolved = resolveSelectOffers(flags, argv, env);
-    if ("held" in resolved) return resolved.held;
-    const { pairs, offlineNote } = resolved;
-    const phased = ["--phase", "--current"].some((key) => flags.has(key));
-    if (IMPLEMENTER.some((key) => flags.has(key)))
-      return withOfflineNote(implementerForm(flags, pairs, env), offlineNote);
-    if (flags.has("--ui")) deferNow("--ui needs Python");
-    const item = ITEM.find((name) => flags.has(name));
-    if (item !== undefined) return selectItem(item, flags, argv, resolved, env);
-    // Python reads the rubric before any of these, and refuses a bad one first.
-    if (flags.has("--rubric")) deferNow("a rubric needs Python");
-    // With an assets.yaml Python validates it and the host around it before any of these.
-    const present = assetsPresent(env);
-    if (!present) {
-      requireEmptySandbox(env);
-      // Python asks to repair an unreadable policy before it refuses, with or without assets.
-      // Without git, Python too reads the policy of the working directory.
-      requireReadablePolicy(env.repoRoot || env.cwd);
-    }
-    const decided = (rc: number, ...lines: string[]): RoutingResult => {
-      if (present) requireRefusalHost(env, pairs, { select: true });
-      return handled(rc, lines);
-    };
-    const stop = (rc: number, line: string, next: string) => decided(rc, line, action(next));
-    if (pairs.length === 0) return decided(2, NO_OFFERS);
-    const bad = badPairs(pairs);
-    if (bad.length > 0)
-      return stop(
-        1,
-        "note: --available entries are not provider:model: " + badPairsNote(bad),
-        "fix --available (comma-separated <provider>:<model-id> pairs as discovery lists them) and rerun select; dispatch only the model its action line names",
-      );
-    const role = text(flags, "--role");
-    const implementer = text(flags, "--implementer");
-    const effective = role || (implementer !== "" ? "reviewer" : "implementer");
-    const refused = roleRefusal(flags, effective);
-    if (refused !== undefined) return stop(1, ...refused);
-    if (role === "orchestrator") {
-      if (!present || phased) return deferNow("ranking needs assets alone");
-      return withOfflineNote(
-        selectLadder(
-          {
-            coordination: text(flags, "--coordination"),
-            ignored: ["--complexity", "--risk"].filter((name) => text(flags, name) !== ""),
-            pairs,
-          },
-          env,
-        ),
-        offlineNote,
-      );
-    }
-    if (!present || phased || flags.has("--coordination"))
-      return deferNow("ranking needs assets alone");
+    if (!("held" in resolved)) return selectWithOffers(flags, argv, resolved, env);
+    if (!resolved.missingCache || flags.has("--available") || env.env.AO_OFFLINE === "1")
+      return resolved.held;
+    const staged = stageSelectDiscovery(env);
+    if (staged === undefined) return resolved.held;
+    // Item selection can write a receipt. Let the bridge refresh before that transaction.
+    if (ITEM.some((name) => flags.has(name))) deferNow("item selection needs discovery refresh");
+    const refreshed = resolveSelectOffers(flags, argv, env, staged);
+    if ("held" in refreshed) return deferNow("captured discovery cannot be admitted");
+    const result = selectWithOffers(flags, argv, refreshed, env);
+    if (result.kind === "defer") return result;
+    if (!("held" in resolveSelectOffers(flags, argv, env)))
+      return deferNow("discovery was refreshed concurrently");
+    commitSelectDiscovery(staged);
+    return result;
+  });
+}
+
+function selectWithOffers(
+  flags: Flags,
+  argv: readonly string[],
+  resolved: Exclude<ReturnType<typeof resolveSelectOffers>, { held: RoutingResult }>,
+  env: RoutingEnv,
+): RoutingResult {
+  const { pairs, offlineNote } = resolved;
+  const phased = ["--phase", "--current"].some((key) => flags.has(key));
+  if (IMPLEMENTER.some((key) => flags.has(key)))
+    return withOfflineNote(implementerForm(flags, pairs, env), offlineNote);
+  if (flags.has("--ui")) deferNow("--ui needs Python");
+  const item = ITEM.find((name) => flags.has(name));
+  if (item !== undefined) return selectItem(item, flags, argv, resolved, env);
+  // Python reads the rubric before any of these, and refuses a bad one first.
+  if (flags.has("--rubric")) deferNow("a rubric needs Python");
+  // With an assets.yaml Python validates it and the host around it before any of these.
+  const present = assetsPresent(env);
+  if (!present) {
+    requireEmptySandbox(env);
+    // Python asks to repair an unreadable policy before it refuses, with or without assets.
+    // Without git, Python too reads the policy of the working directory.
+    requireReadablePolicy(env.repoRoot || env.cwd);
+  }
+  const decided = (rc: number, ...lines: string[]): RoutingResult => {
+    if (present) requireRefusalHost(env, pairs, { select: true });
+    return handled(rc, lines);
+  };
+  const stop = (rc: number, line: string, next: string) => decided(rc, line, action(next));
+  if (pairs.length === 0) return decided(2, NO_OFFERS);
+  const bad = badPairs(pairs);
+  if (bad.length > 0)
+    return stop(
+      1,
+      "note: --available entries are not provider:model: " + badPairsNote(bad),
+      "fix --available (comma-separated <provider>:<model-id> pairs as discovery lists them) and rerun select; dispatch only the model its action line names",
+    );
+  const role = text(flags, "--role");
+  const implementer = text(flags, "--implementer");
+  const effective = role || (implementer !== "" ? "reviewer" : "implementer");
+  const refused = roleRefusal(flags, effective);
+  if (refused !== undefined) return stop(1, ...refused);
+  if (role === "orchestrator") {
+    if (!present || phased) return deferNow("ranking needs assets alone");
     return withOfflineNote(
-      selectRanked(
+      selectLadder(
         {
-          role: effective,
-          explicit: role !== "",
-          implementer,
-          complexity: text(flags, "--complexity"),
-          risk: text(flags, "--risk"),
+          coordination: text(flags, "--coordination"),
+          ignored: ["--complexity", "--risk"].filter((name) => text(flags, name) !== ""),
           pairs,
         },
         env,
       ),
       offlineNote,
     );
-  });
+  }
+  if (!present || phased || flags.has("--coordination"))
+    return deferNow("ranking needs assets alone");
+  return withOfflineNote(
+    selectRanked(
+      {
+        role: effective,
+        explicit: role !== "",
+        implementer,
+        complexity: text(flags, "--complexity"),
+        risk: text(flags, "--risk"),
+        pairs,
+      },
+      env,
+    ),
+    offlineNote,
+  );
 }

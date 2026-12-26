@@ -3,6 +3,7 @@
  * the environment and the probed runtime availability; nothing here reads
  * files or spawns processes. Settings, defaults and overrides: README.md.
  */
+import type { SelectCapture } from "../commands/ops/discover.ts";
 import { isMap, resolveSlices, type SliceDecision } from "./resolve.ts";
 
 export type Runtime = "native" | "node" | "python-bridge";
@@ -57,6 +58,7 @@ export interface RouteContext {
   /** Parsed assets document; only `preferences.runtime.*` is read. */
   assets: unknown;
   env: Env;
+  selectCapture?: SelectCapture | undefined;
   /** A working, parity-green native target exists for this host. */
   nativeAvailable: boolean;
   /** The pinned Node (Active LTS, major >= 26) and TypeScript source exist. */

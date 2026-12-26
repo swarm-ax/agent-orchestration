@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import process from "node:process";
 
 import { shellQuote } from "../commands-dispatch/pycompat.ts";
-import { runDiscover } from "../commands/ops/discover.ts";
+import { runDiscover, saveDiscovery, type SelectCapture } from "../commands/ops/discover.ts";
 import type { ReadBytes, YamlValue } from "../core/entry.ts";
 import { lossy, lossyEnvironment } from "../dispatcher.ts";
 import {
@@ -13,7 +13,7 @@ import {
   tryLoadAssetsMap,
   type DiscoveryEnv,
 } from "../host/discovery-guard.ts";
-import { detectDiscoveryHarness } from "../host/discovery.ts";
+import { detectDiscoveryHarness, readAssetsBytes } from "../host/discovery.ts";
 import { hasProvenArgparseError, looksLikeOption } from "./bridge-argparse.ts";
 import { runtimeSettings } from "./router.ts";
 
@@ -26,6 +26,7 @@ export type BridgeArgvResult =
       afterSuccess?: (() => void) | undefined;
     };
 export type BridgeOptions = {
+  selectCapture?: SelectCapture | undefined;
   env?: DiscoveryEnv | undefined;
   cwd?: string | undefined;
   read?: ReadBytes | undefined;
@@ -40,7 +41,6 @@ type Ctx = {
   globalHarness: string | undefined;
   assetsArg: string | undefined;
 };
-const MAX_ASSETS_BYTES = 1024 * 1024;
 const BRIDGE = new Set(
   "check select launch escalate defer exhaust rebalance land-check followups probe pause board report review-round".split(
     " ",
@@ -54,22 +54,6 @@ function toPlain(v: YamlValue): unknown {
     return Object.fromEntries(out);
   }
   return Array.isArray(v) ? v.map(toPlain) : v;
-}
-/** Regular-file reader matching `wire.ts`: `undefined` on ENOENT, throws on dirs/FIFOs/unreadable. */
-function readAssetsBytes(full: string): Uint8Array | undefined {
-  const ok = (s: fs.Stats) => s.isFile() && s.size <= MAX_ASSETS_BYTES;
-  let fd: number | undefined;
-  try {
-    if (!ok(fs.statSync(full))) throw new Error("assets path is not readable");
-    fd = fs.openSync(full, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
-    if (!ok(fs.fstatSync(fd))) throw new Error("assets path is not readable");
-    return fs.readFileSync(fd);
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
-    throw error;
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
-  }
 }
 function splitLeadingHarness(argv: readonly string[]) {
   let i = 0;
@@ -179,9 +163,10 @@ function applyAdmitted(
 function refreshOmitted(
   opts: Parameters<typeof admitDiscovery>[0],
   flag: string | null | undefined,
+  selectCapture?: SelectCapture,
 ): ReturnType<typeof admitDiscovery> {
   const admitted = admitDiscovery(opts);
-  const { assets, command, argv, env, cwd, globalHarness } = opts;
+  const { assets, command, argv } = opts;
   const refresh =
     (admitted.kind === "held" && admitted.event === "hold_missing_cache") ||
     (command === "escalate" && admitted.kind === "passthrough") ||
@@ -196,8 +181,19 @@ function refreshOmitted(
     hasProvenArgparseError(command, argv, true)
   )
     return admitted;
+  return captureOmitted(opts, flag, selectCapture) ? admitDiscovery(opts) : admitted;
+}
+
+function captureOmitted(
+  { assets, command, argv, env, cwd, globalHarness }: Parameters<typeof admitDiscovery>[0],
+  flag: string | null | undefined,
+  selectCapture: SelectCapture | undefined,
+): boolean {
+  const attempted = command === "select" ? selectCapture?.attempt : undefined;
+  if (attempted !== undefined)
+    return attempted.prepared !== undefined && saveDiscovery(attempted.prepared).exitCode === 0;
   const harness = detectDiscoveryHarness(env, globalHarness);
-  if (harness === undefined) return admitted;
+  if (harness === undefined || assets === undefined) return false;
   const envId = extractFlag(argv, "--environment-id");
   const captured = runDiscover(
     [
@@ -209,7 +205,7 @@ function refreshOmitted(
     ],
     { env, cwd, loadedAssets: assets },
   );
-  return captured.exitCode === 0 ? admitDiscovery(opts) : admitted;
+  return captured.exitCode === 0;
 }
 
 function runBridge(argv: readonly string[], opts: Opts): BridgeArgvResult {
@@ -249,7 +245,7 @@ function runBridge(argv: readonly string[], opts: Opts): BridgeArgvResult {
       },
     };
   }
-  const admitted = refreshOmitted(admitOpts, flag);
+  const admitted = refreshOmitted(admitOpts, flag, opts.selectCapture);
   return applyAdmitted(
     { argv, subArgv, cmd, globalHarness, assetsArg: flag ?? undefined },
     admitted,

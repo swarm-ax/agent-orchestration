@@ -81,6 +81,7 @@ export interface WireOptions extends Hosting {
   /** Release exclusions: commands whose native build has a compiler gap. Defaults to `NODE_SLICES`. */
   nodeSlices?: readonly string[];
   beforeRun?: BridgeHook;
+  selectCapture?: RouteContext["selectCapture"];
 }
 
 const ported = new Set<string>(PORTED_COMMANDS);
@@ -404,6 +405,7 @@ export async function runPorted(
     const route: RouteContext = {
       assets: loaded.assets,
       env,
+      ...(options.selectCapture === undefined ? {} : { selectCapture: options.selectCapture }),
       nativeAvailable: options.native,
       nodeAvailable: options.node,
       nodeSlices: options.nodeSlices ?? NODE_SLICES,

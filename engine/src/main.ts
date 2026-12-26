@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer";
 import { readSync } from "node:fs";
 import process from "node:process";
 
+import type { SelectCapture } from "./commands/ops/discover.ts";
 import { dispatch, dispatchAndWait } from "./dispatcher.ts";
 import { contractStream } from "./encoding.ts";
 import { reviewStream } from "./reviews.ts";
@@ -102,12 +103,15 @@ function useDaemonClient(): boolean {
 
 async function runCommand(
   argv: string[],
-  ported: ((argv: string[]) => Promise<number | undefined>) | undefined,
+  ported:
+    | ((argv: string[], selectCapture?: SelectCapture) => Promise<number | undefined>)
+    | undefined,
   native: boolean | undefined,
 ): Promise<number | undefined> {
-  const done = await ported?.(argv);
+  const selectCapture = argv[0] === "select" ? {} : undefined;
+  const done = await ported?.(argv, selectCapture);
   if (done !== undefined) return done;
-  const prepared = prepareBridgeArgv(argv);
+  const prepared = prepareBridgeArgv(argv, { selectCapture });
   if (prepared.status === "exit") return prepared.code;
   if (prepared.afterSuccess !== undefined) {
     const code = await dispatchAndWait(prepared.argv, native);
@@ -125,7 +129,7 @@ async function runCommand(
 
 /** `ported` runs a command in TypeScript when the settings opt in (`slice-router/wire.ts`). */
 export async function main(
-  ported?: (argv: string[]) => Promise<number | undefined>,
+  ported?: (argv: string[], selectCapture?: SelectCapture) => Promise<number | undefined>,
   native?: boolean,
 ): Promise<number | undefined> {
   if (process.platform === "win32") {

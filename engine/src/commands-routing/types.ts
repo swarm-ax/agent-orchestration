@@ -1,3 +1,5 @@
+import type { SelectCapture } from "../commands/ops/discover.ts";
+
 type SelectHooks = {
   beforeLock?: (attempt: number) => void;
   onReload?: () => void;
@@ -15,6 +17,7 @@ export type RoutingEnv = {
   env: Readonly<Record<string, string | undefined>>;
   /** Optional lifecycle hooks for concurrency tests and lock measurements. */
   selectHooks?: SelectHooks;
+  selectCapture?: SelectCapture | undefined;
 };
 
 /** `defer` means: run the Python oracle (fail closed, never a guess). */
