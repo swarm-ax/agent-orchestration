@@ -8,7 +8,7 @@ import { toplevel } from "../ledger/log-repo.ts";
 import { readBounded, textOf } from "../ops/files.ts";
 import { handoffText } from "../plans/handoff-text.ts";
 import { deferNow } from "../shared/result.ts";
-import { expandUser } from "./failure-config.ts";
+import { originalSelect } from "./failure-select.ts";
 
 export type FailureEnv = {
   cwd: string;
@@ -31,7 +31,7 @@ export type Parsed = {
   runId: string | undefined;
   now: string | undefined;
   known: string[];
-  select: string | undefined;
+  readOriginalSelect: (() => string[] | string) | undefined;
   dryRun: boolean;
   longRunning: boolean;
   full: boolean;
@@ -127,6 +127,7 @@ export function parseArgs(argv: readonly string[]): Parsed {
   if ((vals.get("--ref") ?? "") === "") deferNow("missing --ref needs Python");
   const role = vals.get("--role");
   if (role !== undefined && !ROLES.has(role)) deferNow(`invalid --role ${role}`);
+  const select = vals.get("--select");
   return {
     message: pos[0] ?? "",
     ref: vals.get("--ref"),
@@ -139,7 +140,7 @@ export function parseArgs(argv: readonly string[]): Parsed {
     runId: vals.get("--run-id"),
     now: vals.get("--now"),
     known,
-    select: vals.get("--select"),
+    readOriginalSelect: select === undefined ? undefined : () => originalSelect(select),
     dryRun: flags.has("--dry-run"),
     longRunning: flags.has("--long-running"),
     full: flags.has("--full"),
@@ -168,6 +169,15 @@ export function checkLocalCat(assetsPath: string): void {
   if (!info.isFile() || info.size > 1024 * 1024) deferNow("catalog.local.yaml needs Python");
   if (textOf(readBounded(path, 1024 * 1024), 1024 * 1024) === undefined)
     deferNow("catalog.local.yaml needs Python");
+}
+
+function expandUser(path: string, home: string | undefined): string {
+  if (!path.startsWith("~")) return path;
+  if ((path.length > 1 && path[1] !== "/") || home === undefined)
+    return deferNow("expanduser needs the password database");
+  let user = home;
+  while (user.endsWith("/")) user = user.slice(0, -1);
+  return `${user}${path.slice(1)}` || "/";
 }
 
 export function resolveRepoDir(
