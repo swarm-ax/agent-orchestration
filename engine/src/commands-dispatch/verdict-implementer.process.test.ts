@@ -235,10 +235,9 @@ const cases: Case[] = [
     env: handedOff,
   },
   {
-    name: "implementer with mismatched role flag defers",
+    name: "implementer with mismatched role flag refuses natively",
     ledger: lines(imp()),
     args: flags({ "--role": "reviewer" }),
-    defers: true,
     refused: true,
     env: handedOff,
   },

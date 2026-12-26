@@ -7,7 +7,7 @@ def review_report_contract(core):
     policy = core._review_rounds
     return (
         "REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.",
-        "VERDICT: " + "|".join(policy.REVIEW_RESULTS),
+        "VERDICT: " + "|".join(policy.REVIEW_RESULTS) + " (use findings + regression-vs-base on round 1 or vs base; regression only after a prior fix)",
         "FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for "
         + " or ".join(policy.REVIEW_NONBLOCKING_CLASSES)
         + "); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)",

@@ -155,23 +155,60 @@ function inspect(db: DatabaseSync, wal: boolean): Probe {
   if (isLegacy(version)) return "legacy";
   return version > STATE_STORE_SCHEMA_VERSION ? "future" : "foreign";
 }
-function header(path: string, main: fs.BigIntStats): boolean | undefined {
+function prefix(path: string, main: fs.BigIntStats, size: number) {
   const fd = fs.openSync(path, fs.constants.O_RDONLY | O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
-    const b = new Uint8Array(100);
-    if (
-      stamp(fs.fstatSync(fd, { bigint: true })) !== stamp(main) ||
-      fs.readSync(fd, b, 0, 100, 0) !== 100 ||
-      String.fromCharCode(...b.subarray(0, 16)) !== "SQLite format 3\0" ||
-      b[18] !== b[19] ||
-      (b[19] !== 1 && b[19] !== 2)
-    )
-      return undefined;
-    const size = new DataView(b.buffer).getUint16(16);
-    if (size !== 1 && (size < 512 || !Number.isInteger(Math.log2(size)))) return undefined;
-    return b[18] === 2 && b[19] === 2;
+    const b = new Uint8Array(size);
+    return stamp(fs.fstatSync(fd, { bigint: true })) === stamp(main) &&
+      fs.readSync(fd, b, 0, size, 0) === size
+      ? b
+      : undefined;
   } finally {
     fs.closeSync(fd);
+  }
+}
+function header(path: string, main: fs.BigIntStats): boolean | undefined {
+  const b = prefix(path, main, 100);
+  if (
+    !b ||
+    String.fromCharCode(...b.subarray(0, 16)) !== "SQLite format 3\0" ||
+    b[18] !== b[19] ||
+    (b[19] !== 1 && b[19] !== 2)
+  )
+    return undefined;
+  const size = new DataView(b.buffer).getUint16(16);
+  if (size !== 1 && (size < 512 || !Number.isInteger(Math.log2(size)))) return undefined;
+  return b[18] === 2 && b[19] === 2;
+}
+function lockedRead(path: string, deadline: number, inspectDelete = false): Probe {
+  using db = new DatabaseSync(path, { readOnly: true });
+  db.exec(`PRAGMA busy_timeout=${Math.max(0, deadline - Date.now())}`);
+  if (inspectDelete) return inspect(db, false);
+  db.prepare("SELECT 1 FROM sqlite_master LIMIT 1").get();
+  return "retry";
+}
+function transition(path: string, journal: fs.BigIntStats, rw: "r" | "w", deadline: number): Probe {
+  const bytes = prefix(path + "-journal", journal, 28);
+  if (!bytes) return "foreign";
+  const h = new DataView(bytes.buffer);
+  if (h.getBigUint64(0) !== 0xd9d505f920a163d7n) return "foreign";
+  using main = immutable(path);
+  const kind = inspect(main, true);
+  if (kind === "foreign" || kind === "future") return kind;
+  try {
+    return lockedRead(path, deadline);
+  } catch (error) {
+    // SQLITE_READONLY_ROLLBACK: only a new database has no pages to restore.
+    if (!(error instanceof Error && "errcode" in error && error.errcode === 776)) throw error;
+    const sector = h.getUint32(20);
+    return rw === "w" &&
+      kind === "empty-wal" &&
+      sector >= 512 &&
+      BigInt(sector) === journal.size &&
+      h.getUint32(8) === 0 &&
+      h.getUint32(16) === 0
+      ? "empty-wal"
+      : "foreign";
   }
 }
 function immutable(path: string): DatabaseSync {
@@ -195,9 +232,14 @@ function probeOnce(
   path: string,
   main: fs.BigIntStats,
   log: bigint,
-  journal: bigint,
+  journal: fs.BigIntStats | undefined,
+  rw: "r" | "w",
   deadline: number,
 ): Probe {
+  if (main.size === 0n && rw === "r") {
+    lockedRead(path, deadline);
+    return "foreign";
+  }
   const wal = header(path, main);
   if (wal === undefined) return "foreign";
   if (log >= 32n) {
@@ -209,13 +251,9 @@ function probeOnce(
     db.deserialize(image);
     return inspect(db, wal);
   }
+  if (wal && journal && journal.size > 0n) return transition(path, journal, rw, deadline);
   // BEGIN EXCLUSIVE can lock a DELETE database before the first journal write.
-  if (!wal || journal > 0n) {
-    if (wal) return "foreign";
-    using db = new DatabaseSync(path, { readOnly: true });
-    db.exec(`PRAGMA busy_timeout=${Math.max(0, deadline - Date.now())}`);
-    return inspect(db, false);
-  }
+  if (!wal) return lockedRead(path, deadline, true);
   using db = immutable(path);
   return inspect(db, wal);
 }
@@ -224,6 +262,7 @@ function probeExistingFile(path: string, rw: "r" | "w", deadline: number): Probe
     ["", "-wal", "-journal"].map((s) =>
       fs.lstatSync(path + s, { bigint: true, throwIfNoEntry: false }),
     );
+  let pause = 5;
   do {
     guardedPath(path);
     if (checkStore(path, rw) !== "ok") return "foreign";
@@ -232,7 +271,9 @@ function probeExistingFile(path: string, rw: "r" | "w", deadline: number): Probe
     if (!main) return "foreign";
     let result: Probe;
     try {
-      result = probeOnce(path, main, wal?.size ?? 0n, journal?.size ?? 0n, deadline);
+      result = probeOnce(path, main, wal?.size ?? 0n, journal, rw, deadline);
+      if (rw === "r" && result === "empty-wal" && (wal || fs.existsSync(path + "-shm")))
+        result = "retry";
     } catch (error) {
       result = error instanceof SnapshotChanged ? "retry" : isBusy(error) ? "busy" : "foreign";
     }
@@ -244,6 +285,8 @@ function probeExistingFile(path: string, rw: "r" | "w", deadline: number): Probe
       })
     )
       return result;
+    Atomics.wait(SLEEPER, 0, 0, Math.min(pause, deadline - Date.now()));
+    pause = Math.min(25, pause * 2);
   } while (Date.now() < deadline);
   return "busy";
 }
@@ -294,7 +337,7 @@ function openBackoff(path: string, busy: number, now: number): SafeWriterResult 
     if (typeof p !== "string") return p;
     const current = p === "v4-wal" || p === "v4-non-wal";
     if (!current && p !== "legacy" && p !== "empty-wal") return refusal(p);
-    const sl = current ? busy : Math.max(1, Math.min(deadline - Date.now(), Math.ceil(busy / 3)));
+    const sl = Math.max(1, Math.min(deadline - Date.now(), current ? busy : Math.ceil(busy / 3)));
     try {
       const store = current
         ? openExistingStore(path, { busyTimeoutMs: sl })
