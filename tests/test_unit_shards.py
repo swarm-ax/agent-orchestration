@@ -425,6 +425,46 @@ class UnitShards(unittest.TestCase):
                 self.assertEqual(selected, sorted({daemon_shard, lineage_shard}, key=lambda s: int(s.split("/")[0])))
         self.assertNotEqual(lineage_shards[0], lineage_shards[1])
 
+    def test_regex_parity_change_selects_lineage_ratchet_across_weight_tables(self):
+        base_ids = {
+            sel: (sel if "." in sel else f"{sel}.Synthetic.test_one")
+            for sel in sorted(unit_shards.CLI_TESTS | unit_shards.PROJECTION_TESTS)
+        }
+        lineage_id = "test_slice3b2_lineage_ratchet.LineageRatchetTests.test_deps_fingerprint_matches_typescript_parity"
+        filler_id = "test_alpha.Alpha.test_first"
+        self.ids = [*base_ids.values(), lineage_id, filler_id]
+        self.policy(target_seconds=8, min_count=3, max_count=8)
+        base_weights = dict.fromkeys(base_ids.values(), 0.1)
+        tables = (
+            {**base_weights, lineage_id: 10.0, filler_id: 11.0},
+            {**base_weights, lineage_id: 11.0, filler_id: 10.0},
+        )
+        self.assertIn("test_slice3b2_lineage_ratchet", unit_shards.ENGINE_INPUTS["src/parity/regex.ts"])
+        lineage_shards = []
+        for weights in tables:
+            with self.subTest(weights=weights):
+                self.write("tools/suite-weights.json", json.dumps(weights))
+                with (patch.object(unit_shards, "git_paths", return_value=self.sources),
+                      patch.object(unit_shards, "discover_markers", return_value=dict.fromkeys(self.ids, False))):
+                    estimates, count, ruff_ids = unit_shards.read_plan(self.root)
+                    settings = unit_shards.suite_weights.read_policy(self.root / unit_shards.VERSIONS_PATH)
+                    assignments, _ = unit_shards.suite_weights.partition(
+                        estimates, count, ruff_ids=ruff_ids,
+                        target_seconds=unit_shards.suite_weights.shard_target(settings),
+                    )
+                    selected = unit_shards.select_shards(
+                        self.root, {"engine/src/parity/regex.ts"}, estimates, count, ruff_ids=ruff_ids,
+                    )
+                lineage_shard = f"{assignments[lineage_id] + 1}/{count}"
+                expected = sorted(
+                    {f"{assignments[tid] + 1}/{count}" for tid in (*base_ids.values(), lineage_id)},
+                    key=lambda s: int(s.split("/")[0]),
+                )
+                lineage_shards.append(lineage_shard)
+                self.assertNotEqual(selected, unit_shards.matrix(count))
+                self.assertEqual(selected, expected)
+        self.assertNotEqual(lineage_shards[0], lineage_shards[1])
+
     def test_policy_and_data_markdown_run_all_shards(self):
         for path in (".agents/orchestration.md", "AGENTS.md"):
             with self.subTest(path=path):
