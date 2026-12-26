@@ -472,13 +472,17 @@ function fetchQueueSnapshot(
   return { status: "error", reason: TOTAL_COUNT_CHANGED_REASON };
 }
 
+type RunsRead = { readonly runs: MergeGroupRun[]; readonly notice?: string };
+
+// The REST listing supplies candidates. Only the complete queue snapshot establishes liveness.
 function fetchRunsForStatus(
   ctx: CancelContext,
   status: (typeof QUERIED_STATUSES)[number],
   ghRest: CancelDeps["ghRest"],
-): MergeGroupRun[] | string {
+): RunsRead | string {
   const collected: MergeGroupRun[] = [];
   let rawCount = 0;
+  let totalCount: number | undefined;
   for (let page = 1; page <= MAX_PAGES; page++) {
     const raw = ghRest(
       "GET",
@@ -487,16 +491,22 @@ function fetchRunsForStatus(
     const list = rec(raw)?.workflow_runs;
     const parsed = parseWorkflowRunsResponse(raw);
     if (!Array.isArray(list) || parsed === undefined) return "malformed workflow runs response";
-    const totalCount = nonNegInt(rec(raw)?.total_count);
+    totalCount = nonNegInt(rec(raw)?.total_count);
     rawCount += list.length;
     collected.push(...parsed);
     if (totalCount !== undefined) {
-      if (rawCount >= totalCount) return collected;
+      if (rawCount >= totalCount) return { runs: collected };
       if (list.length === 0)
-        return `incomplete workflow runs page (${status}): truncated at ${rawCount}/${totalCount}`;
-    } else if (list.length < 100) return collected;
+        return {
+          runs: collected,
+          notice: `incomplete workflow runs page (${status}): truncated at ${rawCount}/${totalCount}`,
+        };
+    } else if (list.length < 100) return { runs: collected };
   }
-  return `incomplete workflow runs page (${status}): exceeded ${MAX_PAGES} pages`;
+  return {
+    runs: collected,
+    notice: `incomplete workflow runs page (${status}): exceeded ${MAX_PAGES} pages at ${rawCount}/${totalCount ?? "unknown"}`,
+  };
 }
 
 export function runCancelObsoleteMergeGroups(
@@ -525,14 +535,16 @@ export function runCancelObsoleteMergeGroups(
   if (!queue.complete) return failedPlan("queue snapshot incomplete");
   const runs: MergeGroupRun[] = [];
   for (const status of QUERIED_STATUSES) {
-    let result: MergeGroupRun[] | string;
+    let result: RunsRead | string;
     try {
       result = fetchRunsForStatus(ctx, status, deps.ghRest);
-    } catch {
+    } catch (error) {
+      if (error instanceof SyntaxError) return failedPlan("malformed workflow runs response");
       return failedPlan(`workflow runs read failed (${status})`);
     }
     if (typeof result === "string") return failedPlan(result);
-    runs.push(...result);
+    if (result.notice !== undefined) deps.log(`::notice::${result.notice}`);
+    runs.push(...result.runs);
   }
   const plan = planObsoleteMergeGroupCancellations({
     queue,
