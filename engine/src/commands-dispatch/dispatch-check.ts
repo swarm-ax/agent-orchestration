@@ -1,6 +1,11 @@
 import { blankPathOption } from "../commands/shared/blank-path.ts";
 import { helpText } from "../commands/shared/help.ts";
-import { expectedRefusal, pristine } from "./expected-refusal.ts";
+import {
+  checkContextChoices,
+  contextFlags,
+  expectedRefusal,
+  pristine,
+} from "./expected-refusal.ts";
 import { exclusiveObservation, normalizeObserved } from "./observed.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import {
@@ -66,6 +71,7 @@ function selectionRefusal(
   if (observation.some((name) => flagValue(args, name) === "")) deferNow("empty value");
   const role = flagValue(args, "--role");
   if (role !== undefined && !roles.includes(role)) deferNow("argparse choice");
+  checkContextChoices(args);
   earlyArgDefers(args, ref);
   exclusiveObservation(args);
   const input = {
@@ -113,7 +119,15 @@ export function runDispatchCheck(
   const help = helpText("dispatch-check", argv);
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
   return guarded(() => {
-    const valued = ["--ref", "--expected", "--selection", "--ledger", "--now", ...observation];
+    const valued = [
+      "--ref",
+      "--expected",
+      "--selection",
+      "--ledger",
+      "--now",
+      ...observation,
+      ...contextFlags,
+    ];
     const args = readArgs(argv, [...valued, ...finalFlags], ["--resumed", "--final-review"]);
     if (args.flags.has("--selection")) return selectionRefusal(args, env, hooks);
     if ([...args.flags.keys()].some((name) => name !== "--ref" && name !== "--expected"))

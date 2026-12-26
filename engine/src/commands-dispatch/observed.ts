@@ -20,7 +20,7 @@ const tierOptions = ["serviceTier", "fastMode"];
 function text(value: PyJson | undefined): string | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== "string" || !isAscii(value) || !isPrintable(value))
-    deferNow("observed settings need Python");
+    deferNow("observed settings need Python: value text");
   return value;
 }
 
@@ -39,7 +39,7 @@ function object(value: PyJson | undefined): PyObject | undefined {
 function required(value: PyJson | undefined): string {
   const clean = pyStrip(text(value) ?? "");
   if (["", "unknown", "unverified"].includes(clean.toLowerCase()))
-    deferNow("observed settings need Python");
+    deferNow("observed settings need Python: missing required field");
   return clean;
 }
 
@@ -51,23 +51,25 @@ function fileObject(path: string, cwd: string): PyObject {
   try {
     parsed = pyJsonLoads(data, true);
   } catch {
-    return deferNow("observed settings need Python");
+    return deferNow("observed settings need Python: invalid json");
   }
-  const raw = object(parsed) ?? deferNow("observed settings need Python");
+  const raw = object(parsed) ?? deferNow("observed settings need Python: root not object");
   return raw.has("structuredContent")
-    ? (object(raw.get("structuredContent")) ?? deferNow("observed settings need Python"))
+    ? (object(raw.get("structuredContent")) ??
+        deferNow("observed settings need Python: structuredContent not object"))
     : raw;
 }
 
 function optionsOf(value: PyJson | undefined): PyObject {
   if (value === undefined || value === null) return new Map();
   if (value instanceof Map) return value;
-  if (!Array.isArray(value)) deferNow("observed settings need Python");
+  if (!Array.isArray(value)) deferNow("observed settings need Python: options shape");
   const options = new Map<string, PyJson>();
   for (const entry of value as PyJson[]) {
-    const option = object(entry) ?? deferNow("observed settings need Python");
+    const option = object(entry) ?? deferNow("observed settings need Python: option entry");
     const id = option.get("id");
-    if (typeof id !== "string" || options.has(id)) deferNow("observed settings need Python");
+    if (typeof id !== "string" || options.has(id))
+      deferNow("observed settings need Python: option id");
     options.set(id, option.get("value") ?? null);
   }
   return options;
@@ -75,7 +77,7 @@ function optionsOf(value: PyJson | undefined): PyObject {
 
 function oneOption(options: PyObject, keys: string[]): string | undefined {
   const found = keys.filter((key) => options.has(key));
-  if (found.length > 1) deferNow("observed settings need Python");
+  if (found.length > 1) deferNow("observed settings need Python: multiple options");
   return found[0];
 }
 
@@ -110,7 +112,7 @@ function quirks(provider: string, canonical: string, pool: YamlMap | undefined, 
     (pool?.get("policy") ?? "normal") === "avoid" ||
     pool?.get("pay_per_use") === true
   )
-    deferNow("observed settings need Python");
+    deferNow("observed settings need Python: pool policy");
   const poolId = (pool === undefined ? provider : canonical).toLowerCase();
   const backend = ["claude", "codex", "antigravity"].includes(poolId) ? poolId : undefined;
   const table = catalog.get("quirks");
@@ -136,7 +138,7 @@ function defaultTier(value: PyJson | undefined, quirk: (field: string) => unknow
   const configured = quirk("standard_service_tiers");
   const standard = Array.isArray(configured) ? configured : ["default", "standard", "auto"];
   if (!standard.some((name: unknown) => typeof name === "string" && name.toLowerCase() === tier))
-    deferNow("observed settings need Python");
+    deferNow("observed settings need Python: non-standard tier");
   return "default";
 }
 
@@ -161,7 +163,7 @@ function tierValue(
     configured !== "" &&
     (typeof configured !== "string" || !tierOptions.includes(configured))
   )
-    deferNow("observed settings need Python");
+    deferNow("observed settings need Python: t3_tier_option");
   const speed =
     typeof configured === "string" && configured !== ""
       ? configured
@@ -228,17 +230,17 @@ export function normalizeObserved(
 ): FileObservation | undefined {
   const file = flagValue(args, "--observed");
   if (file === undefined) return undefined;
-  const vars = env.env ?? deferNow("observed settings need Python");
+  const vars = env.env ?? deferNow("observed settings need Python: no environment");
   const named = flagValue(args, "--harness") ?? vars.AGENT_ORCHESTRATION_HARNESS;
   if (named !== undefined && (pyStrip(named) !== named || !isRunId(named)))
-    deferNow("observed settings need Python");
+    deferNow("observed settings need Python: harness name");
   const harness = named ?? openThread({ env: vars, cwd: env.cwd, assetsPath: path }).harness;
   const raw = fileObject(file, env.cwd);
   if (
     (harness === "codex" && raw.get("type") === "turn_context") ||
     (harness === "claude" && raw.get("type") === "assistant")
   )
-    deferNow("observed settings need Python");
+    deferNow("observed settings need Python: raw transcript payload");
   const catalog = readDispatchCatalog(path);
   const seen = harness === "t3" ? t3(raw, assets, catalog) : raw;
   const { run, worker } = observationBinding(args, seen);
@@ -261,5 +263,5 @@ export function normalizeObserved(
 
 export function exclusiveObservation(args: Args): void {
   if (args.flags.has("--observed") && settingsFlags.some((name) => args.flags.has(name)))
-    deferNow("observed settings need Python");
+    deferNow("observed settings need Python: exclusive flags");
 }
