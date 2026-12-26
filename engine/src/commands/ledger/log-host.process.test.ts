@@ -7,6 +7,7 @@ import {
   args,
   ASSETS,
   c,
+  checkCli,
   checkout,
   d,
   fin,
@@ -62,6 +63,26 @@ const underivable = (name: string, url: string): Case =>
   d(name, [sel({ repo: null })], { setup: origin(url) });
 
 const UNICODE_CAP = "providers:\n  - id: openai\n    max_concurrent: \u0662\n";
+
+for (const [bits, lock] of [
+  [0o300, true],
+  [0o100, false],
+  [0o100, true],
+  [0o000, false],
+] as const) {
+  const name = `log with ledger directory mode ${bits.toString(8)}${lock ? " and a lock" : ""}`;
+  await checkCli(
+    d(name, [sel()], {
+      assetsAt: "config/assets.yaml",
+      home: {
+        "config/assets.yaml": POOLS,
+        "config/ledger.jsonl": "",
+        ...(lock ? { "config/ledger.jsonl.write.lock.sqlite": "" } : {}),
+      },
+    }),
+    { mode: { dir: "config", bits } },
+  );
+}
 /** A ledger that has rotated: an absent active file beside its older segments; a rollup defers. */
 const rotated = (name: string, run: string[], setup?: (box: Box) => void): Case[] =>
   ["archive-0000000000000001", "rollup", "rollup-0000000000000001"].map((segment) =>

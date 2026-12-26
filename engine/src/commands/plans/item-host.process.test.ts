@@ -1,3 +1,4 @@
+import { checkCli, d } from "../ledger/harness.process.test.ts";
 import { type Case, NOW, plan, runCases } from "./item-harness.process.test.ts";
 
 // Differential parity for `item` on a host with an assets file (see item-harness.process.test.ts).
@@ -38,6 +39,33 @@ const unread = (body: string): Partial<Case> => ({
 });
 const defers = (name: string, args: string[], extra: Partial<Case>): Case =>
   item(name, args, { defers: true, ...extra });
+
+for (const bits of [0o300, 0o100, 0o000]) {
+  await checkCli(
+    d(
+      `item with assets directory mode ${bits.toString(8)}`,
+      [["item", "p", "a", "--state", "done", ...NOW]],
+      {
+        assetsAt: "config/assets.yaml",
+        home: { "config/assets.yaml": "providers: []\n", "config/plans/p.md": plan([free]) },
+      },
+    ),
+    { mode: { dir: "config", bits } },
+  );
+}
+await checkCli(
+  d(
+    "item edits a plan in a write-and-search-only directory",
+    [["item", "p", "a", "--state", "done", ...NOW]],
+    {
+      home: {
+        "assets.yaml": "providers: []\n",
+        "plans/p.md": plan(["| a | First | pending |  | no |  |  |  |  |"]),
+      },
+    },
+  ),
+  { mode: { dir: "plans", bits: 0o300 }, pythonExit: 0 },
+);
 
 const cases: Case[] = [
   item("a thread assignment", ["--thread", "t-2"], assets(HOST)),
