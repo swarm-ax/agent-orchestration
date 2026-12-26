@@ -18,7 +18,6 @@ type Inputs = ReturnType<typeof calibrationInputs>;
 type Offer = Candidate & { rung: string };
 const unsafeInt = (v: unknown): boolean => typeof v === "number" && !Number.isSafeInteger(v);
 type Receipt = { offers: Offer[]; complexity: string; risk: string };
-const DAY = 86_400_000_000;
 
 export function digits(value: number, places: number): string {
   const scaled = value * 10 ** places;
@@ -129,7 +128,7 @@ function strictFolds(data: Inputs, dataset: Dataset) {
   let pos = 0;
   return (stamp: number): Fit => {
     ref ??= stamp;
-    const elapsed = (stamp - ref) / DAY / data.settings.halfLife;
+    const elapsed = (stamp - ref) / 86_400_000_000 / data.settings.halfLife;
     if (elapsed > 256) deferNow("walk-forward reanchor needs Python");
     for (; pos < samples.length; pos++) {
       const sample = samples[pos]?.[0];
@@ -213,19 +212,16 @@ export function checkCalibration(
   lines.push(
     `flip rate: ${flip}; ${skipped} receipt(s) without replay inputs; invariant violations: ${violations}`,
   );
-  if (violations)
-    return handled(1, [
-      ...lines,
-      "action: inspect calibration ledger evidence before enabling calibration",
-    ]);
+  if (violations) {
+    lines.push("action: inspect calibration ledger evidence before enabling calibration");
+    return handled(1, lines);
+  }
   const eligible = n >= 30 && rungs.size >= 2 && covered && rate > 0 && rate <= 0.4;
   const brierGain = baseBrier / total - brier / total;
   const lossGain = baseLoss / total - loss / total;
   if (eligible && (Math.abs(brierGain - 0.005) < 1e-8 || Math.abs(lossGain) < 1e-8))
     deferNow("calibration evidence gate boundary needs Python");
   const ready = eligible && brierGain >= 0.005 && lossGain > 0;
-  return handled(0, [
-    ...lines,
-    `ok: calibration walk-forward check; evidence gates ${ready ? "passed" : "pending"}`,
-  ]);
+  lines.push(`ok: calibration walk-forward check; evidence gates ${ready ? "passed" : "pending"}`);
+  return handled(0, lines);
 }

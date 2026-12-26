@@ -14,13 +14,14 @@ export function openCatalog(input: HostInput): Catalog {
   const assets = resolve(input.cwd, input.assetsPath);
   const local = resolve(dirname(assets), "catalog.local.yaml");
   // A pipe or device would block or be consumed: only a plain file is opened.
-  const info = statSync(local, { throwIfNoEntry: false });
-  if (info !== undefined && (!info.isFile() || info.size > MAX_BYTES))
-    deferNow("local catalog is not a plain file");
   try {
+    const info = statSync(local, { throwIfNoEntry: false });
+    if (info !== undefined && (!info.isFile() || info.size > MAX_BYTES))
+      deferNow("local catalog is not a plain file");
     return loadCatalog(skillFile("catalog.yaml"), assets);
   } catch (error) {
     if (error instanceof Defer) return deferNow(error.message);
+    if (error instanceof Error && "code" in error) deferNow("local catalog cannot be inspected");
     throw error;
   }
 }

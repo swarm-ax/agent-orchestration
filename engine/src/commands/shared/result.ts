@@ -5,7 +5,7 @@ export type CommandResult =
   | { status: "handled"; exitCode: number; stdout: string; stderr: string }
   | { status: "defer"; reason: string };
 
-class Deferral extends Error {}
+export class Deferral extends Error {}
 
 class Finished extends Error {
   result: CommandResult;

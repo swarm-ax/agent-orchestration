@@ -29,7 +29,6 @@ const cmp = (a: string, b: string): number => (a < b ? -1 : Number(a > b));
 const cap = (lines: string[], full: boolean): string[] =>
   full || lines.length <= CAP ? lines : [...lines.slice(0, CAP), more(lines.length - CAP)];
 const percent = (value: number): string => digits(value * 100, 0) + "%";
-
 function report(fit: ReturnType<typeof calibrationFit>, minItems: number, full: boolean): string[] {
   const { totalItems, knownItems, coverage } = fit;
   const title = `coverage: complexity ${coverage.complexity}/${totalItems}; risk ${coverage.risk}/${totalItems}; effort ${coverage.effort}/${totalItems}; quality ${coverage.quality}/${totalItems}; joint context ${knownItems}/${totalItems}`;
@@ -56,11 +55,8 @@ function report(fit: ReturnType<typeof calibrationFit>, minItems: number, full: 
     for (const [level, { weight, n }] of tiers)
       if (weight >= minItems) efforts.push(`${label} ${level} (${n} escalated)`);
   }
-  return [
-    title,
-    ...cap(details, full),
-    "effort-evidence coverage: " + (cap(efforts, full).join("; ") || "none"),
-  ];
+  const evidence = cap(efforts, full).join("; ") || "none";
+  return [title, ...cap(details, full), `effort-evidence coverage: ${evidence}`];
 }
 
 export function calibrationView(argv: readonly string[], input: LedgerEnv): LedgerCommandResult {
