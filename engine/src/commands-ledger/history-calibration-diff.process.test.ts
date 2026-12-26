@@ -1,0 +1,211 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import type { Row } from "../outcomes/entry.ts";
+import { of, write } from "../outcomes/synthetic.test.ts";
+import { runLedgerCommand } from "./entry.ts";
+
+const ORCH = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
+const NOW = "2026-12-10T00:00:00Z";
+const LOCAL = `models:
+  - id: model-a
+    cost: flat
+  - id: model-b
+    cost: flat
+`;
+
+function turn(index: number, model = "model-a", outcome = "ok", day = "01"): Row[] {
+  const fields = {
+    ref: `item-${index}`,
+    role: "implementer",
+    provider: "pool-a",
+    model,
+    effort: "high",
+    complexity: "standard",
+    risk: "low",
+  };
+  return [
+    of("select", `${day}T10:00:00`, fields),
+    of("complete", `${day}T11:00:00`, { ...fields, outcome }),
+  ];
+}
+
+function receipt(inverted = false): Row {
+  const candidates = ["pool-a:model-a@high", "pool-a:model-b@high"];
+  return of("select-receipt", "01T09:00:00", {
+    role: "implementer",
+    complexity: "standard",
+    risk: "low",
+    candidates,
+    rung: candidates[0],
+    score_breakdown: Object.fromEntries(
+      candidates.map((rung, i) => [
+        rung,
+        {
+          calibration_replay: {
+            hard: [0, inverted ? 1 - i : 0, 0, 0, 0, 0],
+            tail: i,
+            pacing: 0,
+            emergency: false,
+          },
+        },
+      ]),
+    ),
+  });
+}
+
+const mixed = [
+  ...turn(1),
+  ...turn(2, "model-b", "failed"),
+  ...turn(3, "model-a", "ok", "02"),
+  ...turn(4, "módelo-模型", "failed", "03"),
+];
+const threshold = Array.from({ length: 5 }, (_, i) => turn(i, "model-a", "failed")).flat();
+const report = ["--calibration"];
+const check = [...report, "--check"];
+type Case = {
+  name: string;
+  rows?: Row[];
+  flags?: string[];
+  extra?: Record<string, string>;
+  code?: number;
+  defer?: true;
+  match?: RegExp;
+};
+
+const cases: Case[] = [
+  { name: "empty check", match: /0 predictions; Brier n\/a/ },
+  { name: "one sample", rows: turn(1), match: /1 predictions; Brier/ },
+  {
+    name: "exactly five same-time samples",
+    rows: threshold,
+    match: /effort-evidence coverage: model-a@high standard \(0 escalated\)/,
+    extra: {},
+    flags: [...check, "--now", "2026-12-01T11:00:00Z"],
+  },
+  {
+    name: "multiple models, ties, Unicode, first and last folds",
+    rows: mixed,
+    match: /4 predictions; Brier/,
+  },
+  {
+    name: "valid receipt",
+    rows: [receipt(), ...mixed],
+    extra: { "catalog.local.yaml": LOCAL },
+    match:
+      /flip rate: 0\.0% \(0\/1\); 0 receipt\(s\) without replay inputs; invariant violations: 0/,
+  },
+  {
+    name: "inverted hard precedence",
+    rows: [receipt(true)],
+    extra: { "catalog.local.yaml": LOCAL },
+    code: 1,
+    match: /invariant violations: 1/,
+  },
+  {
+    name: "missing replay inputs",
+    rows: [
+      of("select-receipt", "01T09:00:00", {
+        role: "implementer",
+        complexity: "standard",
+        risk: "low",
+      }),
+    ],
+    match: /1 receipt\(s\) without replay inputs/,
+  },
+  { name: "check alone", flags: ["--check"], code: 1, match: /pass --calibration with --check/ },
+  {
+    name: "accepted unused filters",
+    rows: mixed,
+    flags: [...check, "--since", "invalid", "--complexity", "trivial", "--risk", "high"],
+    match: /4 predictions; Brier/,
+  },
+  { name: "argparse option error", flags: [...check, "--risk", "invalid"], code: 2, defer: true },
+  { name: "argparse exclusivity", flags: [...check, "--models"], code: 2, defer: true },
+  {
+    name: "invalid clock",
+    flags: [...check, "--now", "2026-12-01"],
+    code: 1,
+    match: /pass an ISO timestamp/,
+  },
+  {
+    name: "another role",
+    flags: [...check, "--role", "reviewer"],
+    match: /unavailable for reviewer/,
+  },
+  {
+    name: "archive, malformed JSON and an unknown event",
+    extra: {
+      "ledger.jsonl.archive-0000000000000001":
+        turn(1)
+          .map((r) => JSON.stringify(r))
+          .join("\n") + "\n",
+      "ledger.jsonl": 'invalid JSON\n{"event":"future-event","ts":"2026-12-01T00:00:00Z"}\n',
+    },
+    match: /1 predictions; Brier/,
+  },
+  ...["off", "advisory", "on", "auto"].map((mode): Case => ({
+    name: `report for ${mode}`,
+    rows: mixed,
+    flags: report,
+    extra: { "assets.yaml": `preferences:\n  selection:\n    calibration: ${mode}\n` },
+    match: new RegExp(`ok: calibration ${mode}; 4 finished attempts`),
+  })),
+];
+
+function snapshot(folder: string): string[] {
+  return readdirSync(folder)
+    .sort()
+    .map((file) => `${file}:${readFileSync(join(folder, file), "base64")}`);
+}
+
+for (const item of cases) {
+  await test(`history calibration matches Python: ${item.name}`, () => {
+    const base = mkdtempSync(join(tmpdir(), "history-calibration-"));
+    try {
+      const folder = write(base, 0, item.rows ?? []);
+      for (const [file, data] of Object.entries(item.extra ?? {}))
+        writeFileSync(join(folder, file), data);
+      const assetsPath = join(folder, "assets.yaml");
+      const env = {
+        HOME: folder,
+        LANG: "C.UTF-8",
+        PATH: process.env.PATH ?? "",
+        AO_LEDGER_CACHE: "0",
+        AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      };
+      const args = [...(item.flags ?? check)];
+      if (!args.includes("--now")) args.push("--now", NOW);
+      const before = snapshot(folder);
+      const expected = spawnSync("python3", ["-I", ORCH.pathname, "history", ...args], {
+        cwd: folder,
+        env,
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      assert.equal(expected.status, item.code ?? 0, expected.stdout + expected.stderr);
+      if (item.match !== undefined) assert.match(expected.stdout, item.match);
+      assert.deepEqual(snapshot(folder), before);
+      const actual = runLedgerCommand("history", Object.freeze(args), {
+        cwd: folder,
+        assetsPath,
+        env,
+      });
+      if (item.defer === true) assert.equal(actual.status, "defer");
+      else
+        assert.deepEqual(actual, {
+          status: "handled",
+          exitCode: expected.status,
+          stdout: expected.stdout,
+          stderr: expected.stderr,
+        });
+      assert.deepEqual(snapshot(folder), before);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+}
