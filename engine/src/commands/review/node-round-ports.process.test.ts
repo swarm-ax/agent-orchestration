@@ -26,6 +26,8 @@ import {
   type Row,
 } from "./entry.ts";
 import { Defer } from "./report-text.ts";
+import { runReviewRoundCommand } from "./review-round-cli.ts";
+import { BOUND, ledger, NOW, RECEIPT, SEL } from "./selection-harness.process.test.ts";
 
 const join = (...parts: string[]) => parts.join("/").replaceAll("//", "/");
 const TEMP = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-p4c-unit-")));
@@ -55,7 +57,7 @@ const readRows = (p: string): Row[] =>
           return rest;
         });
 
-function makeRepo(name: string) {
+function makeRepo(name: string, source = "policy") {
   const cwd = join(TEMP, name);
   mkdirSync(cwd, { recursive: true });
   const git = (...args: string[]) => {
@@ -64,7 +66,9 @@ function makeRepo(name: string) {
     return res.stdout.trim();
   };
   git("init", "-b", "main");
-  writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n- Repo-name: demo\n");
+  if (source === "policy")
+    writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n- Repo-name: demo\n");
+  if (source === "origin") git("remote", "add", "origin", "https://example.invalid/owner/demo.git");
   writeFileSync(join(cwd, "app.ts"), "export const v = 1;\n");
   git("add", ".");
   git("commit", "-m", "base");
@@ -105,6 +109,79 @@ const parsedNs = (argv: readonly string[], cwd: string, home: string): Row => {
   assert.equal(res.status, "ok", JSON.stringify(res));
   return res.namespace;
 };
+
+for (const [label, source, boundRepo, explicit, aliases, accepts] of [
+  ["foreign without flag", "policy", "foreign", [], "", false],
+  ["foreign with matching flag", "policy", "foreign", ["--repo-name", "foreign"], "", false],
+  ["foreign with checkout flag", "policy", "foreign", ["--repo-name", "demo"], "", false],
+  ["checkout receipt with foreign flag", "policy", "demo", ["--repo-name", "foreign"], "", false],
+  ["missing checkout identity", "missing", "demo", [], "", false],
+  ["origin with foreign receipt", "origin", "foreign", [], "", false],
+  ["same repo without flag", "policy", "demo", [], "", true],
+  ["same repo with flag", "policy", "demo", ["--repo-name", "demo"], "", true],
+  ["origin with same receipt", "origin", "demo", [], "", true],
+  [
+    "configured repository alias",
+    "policy",
+    "old-demo",
+    ["--repo-name", "old-demo"],
+    "preferences:\n  ledger:\n    repo_aliases:\n      old-demo: demo\n",
+    true,
+  ],
+] as const) {
+  void test(`review-round selection: ${label}`, () => {
+    const repo = makeRepo(label, source);
+    const sb = makeSandbox(label, aliases);
+    const catalog = join(sb.dir, "catalog.yaml");
+    writeFileSync(
+      catalog,
+      "models:\n  - {id: gpt-6-3-astra, family: f1}\n  - {id: impl-x, family: f2}\n",
+    );
+    const range =
+      source === "origin" ? { head: repo.head2 } : { base: repo.base, head: repo.head2 };
+    const before = ledger(
+      { ...RECEIPT, ...range, repo: boundRepo },
+      { ...BOUND, ...range, repo: boundRepo },
+    );
+    writeFileSync(sb.ledger, before);
+    const result = runReviewRoundCommand(
+      [
+        "--ref",
+        "v1",
+        ...(range.base === undefined ? [] : ["--base", range.base]),
+        "--head",
+        range.head,
+        ...(range.base === undefined ? [] : ["--evidence", SEL]),
+        "--selection",
+        SEL,
+        "--implementer",
+        "impl-x",
+        "--catalog",
+        catalog,
+        "--result",
+        "clean",
+        "--now",
+        NOW,
+        ...explicit,
+      ],
+      { cwd: repo.cwd, env: sb.env },
+    );
+    assert.equal(result.status, "handled", JSON.stringify(result));
+    if (!accepts) {
+      assert.equal(result.exitCode, 1, result.stdout);
+      assert.match(result.stdout, /action: .*selection.*repository/u);
+      assert.equal(readFileSync(sb.ledger, "utf8"), before);
+      assert.equal(existsSync(`${sb.ledger}.reviews.lock.sqlite`), false);
+    } else {
+      assert.equal(result.exitCode, 0, result.stdout);
+      const rounds = readRows(sb.ledger).filter((r) => r.event === "review-round");
+      assert.deepEqual(
+        rounds.map((r) => [r.repo, r.run_id]),
+        [["demo", "w-1"]],
+      );
+    }
+  });
+}
 
 void test("nodeGatePorts writes gate index and appends hold/resolution rows over gate-state.ts", () => {
   const sb = makeSandbox("gate-ports");
