@@ -386,9 +386,6 @@ for (const linked of [false, true]) {
         merge_queue: false,
       };
       if (mutation.startsWith("state")) {
-        const original = process.cwd();
-        process.chdir(root);
-        t.after(() => process.chdir(original));
         fs.writeFileSync(state, json(range));
         args.splice(
           args.indexOf("--base"),
@@ -440,4 +437,20 @@ for (const linked of [false, true]) {
       else assert.deepEqual(result, { status: "defer", reason: "landing inputs changed" });
     });
   }
+}
+
+for (const key of ["GIT_DIR", "GIT_COMMON_DIR", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL"]) {
+  void test(`unsupported ${key} defers before creating a reviews lock`, (t) => {
+    const { cwd, args, path, row, env } = repo(t);
+    fs.writeFileSync(path, json(row));
+    const value =
+      key === "GIT_CONFIG_COUNT"
+        ? "0"
+        : key === "GIT_CONFIG_GLOBAL"
+          ? join(cwd, "unset")
+          : join(cwd, ".git");
+    const result = landCheckCmd(args, { cwd, env: { ...env, [key]: value } });
+    assert.equal(result.status, "defer", JSON.stringify(result));
+    assert.equal(fs.existsSync(path + ".reviews.lock.sqlite"), false);
+  });
 }

@@ -9,7 +9,7 @@ import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
 import { entryRole, ledgerRefKey } from "./governance.ts";
-export { governanceSnapshot } from "./governance.ts";
+export { governanceSnapshot, watchInputs } from "./governance.ts";
 
 type Row = rev.Row;
 type Emit = (l: string) => void;

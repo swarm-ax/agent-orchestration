@@ -208,3 +208,31 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
     entries: () => view?.entries,
   };
 }
+
+export function watchInputs(root: string, inputs: string[], env: Env): () => void {
+  const journal = guard.createReadJournal();
+  for (const path of [
+    ...inputs,
+    f.pyJoin(root, "AGENTS.md"),
+    f.pyJoin(root, ".agents/orchestration.md"),
+  ])
+    journal.readFile(path);
+  try {
+    // A disabled global config is safe only when Git's default files are also absent.
+    if (env["GIT_CONFIG_GLOBAL"] === "/dev/null") {
+      const home = env["HOME"] ?? defer("missing home");
+      const xdg = env["XDG_CONFIG_HOME"] ?? f.pyJoin(home, ".config");
+      for (const path of [f.pyJoin(home, ".gitconfig"), f.pyJoin(xdg, "git/config")])
+        if (journal.readFile(path).kind !== "absent") defer("global Git configuration");
+      const clean = { ...env };
+      delete clean["GIT_CONFIG_GLOBAL"];
+      guard.watchPlainGit(journal, root, clean);
+    } else guard.watchPlainGit(journal, root, env);
+  } catch {
+    // Earlier argument and policy errors still take precedence over the lock check.
+    return () => defer("unsupported Git checkout");
+  }
+  return () => {
+    if (!journal.verify()) defer("landing inputs changed");
+  };
+}

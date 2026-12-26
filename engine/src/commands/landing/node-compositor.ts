@@ -34,46 +34,6 @@ const GATE_RECORD_WARNING =
   "note: gate telemetry could not be recorded; restore the local ledger and gate index";
 const G0 = { lastReason: null, landingDecision: null, protocolReminder: null };
 
-function watchInputs(assets: string, repo: string): () => void {
-  const stamp = (path: string) => {
-    try {
-      const s = statSync(path, { bigint: true, throwIfNoEntry: false });
-      if (s && !s.isFile()) return rh.defer("non-file input");
-      return s ? [s.dev, s.ino, s.size, s.ctimeNs, s.mtimeNs] : null;
-    } catch {
-      return rh.defer("landing input inaccessible");
-    }
-  };
-  const paths = new Map<string, ReturnType<typeof stamp>>();
-  const watch = (path: string) => paths.set(path, stamp(path));
-  const read = (path: string) => {
-    watch(path);
-    return paths.get(path) ? readFileSync(path, "utf8").trim() : "";
-  };
-  try {
-    watch(assets);
-    for (const name of ["AGENTS.md", ".agents/orchestration.md"]) watch(f.pyJoin(repo, name));
-    const dot = f.pyJoin(repo, ".git");
-    const ptr = statSync(dot, { throwIfNoEntry: false })?.isFile() === true ? read(dot) : "";
-    if (ptr !== "" && !ptr.startsWith("gitdir: ")) rh.defer("invalid gitdir");
-    const dir = ptr === "" ? dot : f.pyJoin(repo, ptr.slice(8));
-    const common = f.pyJoin(dir, read(f.pyJoin(dir, "commondir")) || ".");
-    watch(f.pyJoin(dir, "config.worktree"));
-    for (const name of ["config", "packed-refs"]) watch(f.pyJoin(common, name));
-    for (const path of [f.pyJoin(dir, "HEAD"), f.pyJoin(common, "refs/remotes/origin/HEAD")]) {
-      const ref = read(path);
-      if (ref.startsWith("ref: refs/") && !ref.includes(".."))
-        watch(f.pyJoin(common, ref.slice(5)));
-    }
-  } catch {
-    return rh.defer("landing input inaccessible");
-  }
-  return () => {
-    for (const [path, initial] of paths)
-      if (!f.sameRevision(initial, stamp(path))) rh.defer("landing inputs changed");
-  };
-}
-
 export function nodeCompositorPorts(
   o: Env,
   opts: NodeCompositorOptions = {},
@@ -207,7 +167,14 @@ export function nodeCompositorPorts(
       if (rh.isSet(a["idempotency_key"])) rh.defer("--idempotency-key");
       if (ld.optStr(a, "current_harness") !== undefined) rh.defer("--harness");
       const [ap, lp] = [apOf(a), ledgerOf(a)];
-      verifyInputs = watchInputs(ap, dirOf(a));
+      const state = ld.optStr(a, "forge_state");
+      const inputs = [ap];
+      if (state !== undefined) {
+        const file = exp(state);
+        inputs.push(file);
+        a["forge_state"] = file;
+      }
+      verifyInputs = nr.watchInputs(dirOf(a), inputs, o.env);
       const [as, lr] = [rh.readAssetsFile(ap), files.realpath(lp)];
       nf.p9a.minimalIdentityRouter(as.map, null);
       let repoDir = exp(ld.optStr(a, "repo") ?? ".");
@@ -279,6 +246,7 @@ export function nodeCompositorPorts(
       writer(pol.ledgerPath, pre).check();
       const git = nf.nodeCheckoutGit(envO, pre.repoDir);
       const check = nr.entryCheck(a, pol.lp, git, o.env, true);
+      verifyInputs();
       snap.configure({
         a,
         p: pol.lp,
