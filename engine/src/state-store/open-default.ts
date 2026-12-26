@@ -5,6 +5,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { openExistingStore } from "./existing-store.ts";
+import { guardedPath } from "./handle-guard.ts";
 import { isPrivateExistingDir } from "./path.ts";
 import { STATE_STORE_SCHEMA_VERSION } from "./schema.ts";
 import * as st from "./store.ts";
@@ -13,7 +14,7 @@ export const DEFAULT_LINEAGE_BUSY_TIMEOUT_MS = 750;
 const BACKOFF = [25, 50, 100] as const;
 const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
 const EMPTY_META = "State-store metadata row is missing (tables: )";
-const { O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_RDWR } = fs.constants;
+const { O_CREAT, O_EXCL, O_NOFOLLOW, O_RDWR } = fs.constants;
 export const LINEAGE_ACTIONS = {
   unreadable:
     "inspect or move lineage.db, lineage.db-wal and lineage.db-shm aside so the next write recreates a clean v4 store",
@@ -77,36 +78,33 @@ function entryOk(s: fs.BigIntStats, rw: "r" | "w"): boolean {
   if (!owned(s)) return false;
   if (process.getuid === undefined) return true;
   const p = Number(s.mode & 0o7777n);
-  return rw === "w" ? (p & 0o7677) === 0o600 : p === 0o400 || p === 0o600;
+  return rw === "w" ? p === 0o600 : p === 0o400 || p === 0o600;
 }
 function checkStore(path: string, rw: "r" | "w"): "missing" | "ok" | "unsafe" {
-  for (const s of ["", "-wal", "-shm"]) {
-    const [p, b] = [`${path}${s}`, statP(`${path}${s}`, true)];
+  for (const s of ["-wal", "-shm", "-journal", ""]) {
+    const b = statP(`${path}${s}`, true);
     if (b === false) return "unsafe";
     if (b === null) {
       if (s === "") return "missing";
       continue;
     }
     if (!entryOk(b, rw)) return "unsafe";
-    let fd: number;
-    try {
-      fd = fs.openSync(p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    } catch (e) {
-      const noEnt = (e as NodeJS.ErrnoException).code === "ENOENT";
-      if (noEnt && s !== "") continue;
-      return noEnt ? "missing" : "unsafe";
-    }
-    try {
-      const f = fs.fstatSync(fd, { bigint: true });
-      if (!entryOk(f, rw) || f.dev !== b.dev || f.ino !== b.ino) return "unsafe";
-    } finally {
-      fs.closeSync(fd);
-    }
   }
   return "ok";
 }
+function lineagePath(raw: string): string | undefined {
+  try {
+    return guardedPath(raw);
+  } catch (error) {
+    if (["ENOTDIR", "EACCES", "ENAMETOOLONG"].includes((error as NodeJS.ErrnoException).code ?? ""))
+      return undefined;
+    throw error;
+  }
+}
 /** Pre-validates a derived store and sidecars before review-pack takes an in-memory snapshot. */
-export function validateSnapshotFiles(path: string): "missing" | "ok" | "unsafe" {
+export function validateSnapshotFiles(raw: string): "missing" | "ok" | "unsafe" {
+  const path = lineagePath(raw);
+  if (path === undefined) return "unsafe";
   const s = statP(path, true);
   if (s === null) return "missing";
   return s !== false && isPrivateExistingDir(dirname(path)) ? checkStore(path, "r") : "unsafe";
@@ -227,9 +225,11 @@ function openBackoff(path: string, busy: number, now: number): SafeWriterResult 
 }
 /** Opens an existing v4 lineage.db on the WAL-free fast path, or creates/migrates it at 0600. */
 export function openOrCreateLineageStore(
-  path: string,
+  raw: string,
   opts: OpenLineageOptions = {},
 ): SafeWriterResult {
+  const path = lineagePath(raw);
+  if (path === undefined) return E_BAD;
   const [busy, now] = [
     opts.busyTimeoutMs ?? DEFAULT_LINEAGE_BUSY_TIMEOUT_MS,
     opts.nowMs ?? Date.now(),
@@ -252,7 +252,7 @@ export function openOrCreateLineageStore(
     if (ex !== null && ex.size > 0n) return tryFast();
     if (!ensureDir(dirname(path))) return E_DIR;
     const cr = ex === null ? createZero(path) : "exists";
-    if (cr === "bad") return E_BAD;
+    if (cr === "bad" || (cr === "ok" && checkStore(path, "w") !== "ok")) return E_BAD;
     if (cr === "exists") {
       const s2 = statP(path, true);
       if (s2 !== null && s2 !== false && s2.size > 0n) return tryFast();
@@ -264,9 +264,11 @@ export function openOrCreateLineageStore(
 }
 /** Hardened reader: short-circuits ENOENT with 0 sidecars, rejects symlinks/FIFOs/hard-links/0644. */
 export function openSafeLineageReader(
-  path: string,
+  raw: string,
   opts: Pick<OpenLineageOptions, "busyTimeoutMs"> = {},
 ): SafeReaderResult {
+  const path = lineagePath(raw);
+  if (path === undefined) return E_BAD;
   const s = statP(path, true);
   if (s === null || s === false) return s === null ? { kind: "missing" } : E_BAD;
   if (!isPrivateExistingDir(dirname(path))) return E_DIR;

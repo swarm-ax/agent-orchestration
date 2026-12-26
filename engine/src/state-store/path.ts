@@ -2,7 +2,7 @@
 // host-store leaks via realpathSync + os.userInfo().homedir, avoids orchd's state.db, rejects unsafe dirs.
 import * as fs from "node:fs";
 import { userInfo } from "node:os";
-import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, sep } from "node:path";
 
 import { assetsPath, DEFAULT_ASSETS } from "../core/entry.ts";
 
@@ -57,7 +57,6 @@ const validHome = (h: string | undefined): h is string =>
   hasStr(h) && isAbsolute(h) && h !== parse(h).root;
 const inside = (p: string, d: string) =>
   p === d || p.startsWith(d.endsWith(sep) ? d : `${d}${sep}`);
-const segs = (s: string) => s.split(sep).filter((p) => p !== "" && p !== ".");
 const rawJoin = (raw: string, cwd: string, home?: string): string => {
   if (home !== undefined && isAbsolute(home) && (raw === "~" || raw.startsWith("~/")))
     return raw === "~" ? home : `${home}${sep}${raw.slice(2)}`;
@@ -65,27 +64,63 @@ const rawJoin = (raw: string, cwd: string, home?: string): string => {
 };
 const statD = (p: string) =>
   safe(() => fs.statSync(p, { throwIfNoEntry: false }) ?? null, false as const);
-/** Expands `~` for absolute HOME and resolves symlinks left-to-right before applying `..` segments. */
-export function canonicalPath(raw: string, cwd: string, home?: string): string {
-  const start = rawJoin(raw, cwd, home);
-  let cur = parse(start).root || sep;
-  const q = segs(start.slice(cur.length));
-  for (let hops = 0; q.length > 0;) {
-    const seg = q.shift() as string;
-    if (seg === "..") cur = dirname(cur);
-    else {
-      const next = join(cur, seg);
-      const getLk = () => (fs.lstatSync(next).isSymbolicLink() ? fs.readlinkSync(next) : null);
-      const lk = hops < 40 ? safe(getLk, null) : null;
-      if (lk === null) cur = next;
-      else {
-        hops++;
-        if (isAbsolute(lk)) cur = parse(lk).root || sep;
-        q.unshift(...segs(isAbsolute(lk) ? lk.slice(cur.length) : lk));
-      }
+// Native realpath preserves the kernel's ordering of symlink traversal and parent segments.
+function realParent(parent: string): string {
+  const missing: string[] = [];
+  for (let dir = parent; ; dir = dirname(dir)) {
+    try {
+      const real = fs.realpathSync.native(dir);
+      if (!fs.statSync(real).isDirectory())
+        throw Object.assign(new Error("Invalid store directory"), { code: "ENOTDIR" });
+      return join(real, ...missing.reverse());
+    } catch (error) {
+      const part = basename(dir);
+      if (
+        (error as NodeJS.ErrnoException).code !== "ENOENT" ||
+        !part ||
+        part === "." ||
+        part === ".." ||
+        fs.lstatSync(dir, { throwIfNoEntry: false })
+      )
+        throw error;
+      missing.push(part);
     }
   }
-  return cur;
+}
+export function resolveStrictPath(
+  raw: string,
+  cwd: string,
+  home: string | undefined,
+  { followLeaf }: { followLeaf: boolean },
+): string {
+  if (
+    !raw ||
+    raw === ":memory:" ||
+    raw.includes("\0") ||
+    raw.endsWith("/") ||
+    raw.startsWith("file:")
+  )
+    throw new Error("Invalid state store path; action: supply a local database filename");
+  const abs = rawJoin(raw, cwd, home);
+  const leaf = basename(abs);
+  if (leaf === "." || leaf === "..") throw new Error("Expected a database filename");
+  const path = join(realParent(dirname(abs)), leaf);
+  if (!followLeaf || fs.lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() !== true)
+    return path;
+  try {
+    return fs.realpathSync.native(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    // A dangling leaf can still point into the protected profile.
+    const target = rawJoin(fs.readlinkSync(path), dirname(path));
+    if (target.endsWith("/") || [".", ".."].includes(basename(target))) throw error;
+    const resolved = join(realParent(dirname(target)), basename(target));
+    if (fs.lstatSync(resolved, { throwIfNoEntry: false })) throw error;
+    return resolved;
+  }
+}
+export function canonicalPath(raw: string, cwd: string, home?: string): string {
+  return resolveStrictPath(raw, cwd, home, { followLeaf: true });
 }
 /** True when an existing dir is owned by current uid and not world-writable (accepts 0775/0755/0700). */
 export function isPrivateExistingDir(dir: string): boolean {
@@ -125,6 +160,17 @@ function derive(input: LineagePathInput, env: Env, cwd: string, home?: string): 
 }
 /** Resolves the lineage SQLite path under §1.1 precedence and §1.2 isolation/anti-leak guards. */
 export function resolveLineageStorePath(input: LineagePathInput = {}): LineagePathResult {
+  try {
+    return resolvePath(input);
+  } catch (error) {
+    if (
+      !["ENOTDIR", "EACCES", "ENAMETOOLONG"].includes((error as NodeJS.ErrnoException).code ?? "")
+    )
+      throw error;
+    return { kind: "unsafe-dir", path: "", ...UNSAFE };
+  }
+}
+function resolvePath(input: LineagePathInput): LineagePathResult {
   const [env, cwd] = [input.env ?? process.env, input.cwd ?? process.cwd()];
   const [home, sw, ao] = [
     env.HOME,
@@ -137,7 +183,12 @@ export function resolveLineageStorePath(input: LineagePathInput = {}): LineagePa
     (ao !== undefined && STORE_OFF.has(ao.trim().toLowerCase()))
   )
     return { kind: "off", reason: "no-state-store", explicit: true };
-  if (hasStr(input.stateDb)) return { kind: "path", path: input.stateDb, derived: false };
+  if (input.stateDb !== undefined)
+    return {
+      kind: "path",
+      path: resolveStrictPath(input.stateDb, cwd, home, { followLeaf: false }),
+      derived: false,
+    };
   const osHome = safe(() => (input.osHomedir ?? (() => userInfo().homedir))(), undefined);
   const toDir = (h: string) => canonicalPath(dirname(join(h, DEFAULT_ASSETS)), cwd, home);
   const pDirs = [...new Set([home, osHome].filter(validHome).map(toDir))];
@@ -153,5 +204,5 @@ export function resolveLineageStorePath(input: LineagePathInput = {}): LineagePa
     (d) => inside(aoReal, d) && (derived === undefined || !inside(dirname(derived), d)),
   );
   if (leaked) return fb(LEAK_WARN);
-  return { kind: "path", path: resolve(rawJoin(ao, cwd, home)), derived: false };
+  return { kind: "path", path: aoReal, derived: false };
 }

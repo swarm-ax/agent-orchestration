@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   chmodSync,
   linkSync,
@@ -24,8 +25,12 @@ const fixture = (t: TestContext) => {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 };
-const refused = { errcode: 5, message: /action:/ };
-function child(code: string, path: string) {
+const refused = (error: unknown) =>
+  error instanceof Error &&
+  "errcode" in error &&
+  error.errcode === 5 &&
+  error.message.includes("action:");
+function runChild(code: string, path: string) {
   const r = spawnSync(process.execPath, ["--input-type=module", "-e", code, path], {
     encoding: "utf8",
     timeout: 15000,
@@ -59,7 +64,7 @@ void test("C1 worker exits without opening any disk entry point", limit, (t) => 
  const api=await import("${entry}");
  api.openStateStore(process.argv[1]).close();
  `;
-  assert.equal(child(code, join(dir, "db")), "7 7 0");
+  assert.equal(runChild(code, join(dir, "db")), "7 7 0");
 });
 async function api() {
   return { ...(await import("./entry.ts")), ...(await import("./snapshot.ts")) };
@@ -92,7 +97,7 @@ void test("C2 relative, symlink traversal and hard link share identity", limit, 
   unlinkSync(hard);
 });
 const attempt = (path: string) =>
-  child(
+  runChild(
     `
  const {DatabaseSync}=await import("node:sqlite");
  const db=new DatabaseSync(process.argv[1]);
@@ -244,7 +249,7 @@ void test(
         store.tx(() => {
           throw new Error("abort");
         }),
-      /abort/,
+      { message: "abort" },
     );
     store.close();
     chmodSync(p, 0o644);
@@ -255,5 +260,71 @@ void test(
     nested(a, p);
     next.close();
     a.openExistingStore(p).close();
+  },
+);
+
+void test(
+  "simultaneous WAL writers increment both versions and record a conflict",
+  { timeout: 30000 },
+  async (t) => {
+    const { store, path, a: apiModule } = await setup(t);
+    const input = {
+      repo: "example/project",
+      refKey: "pr:1",
+      roundRunId: "round",
+      findingId: "finding",
+      originalClass: "regression-vs-base",
+      adjudicatedClass: "accepted-risk",
+      reasonCode: "unreachable_guard",
+      note: "Guard cannot be reached.",
+      actorRole: "orchestrator",
+      actorRunId: "coordinator-1",
+      implementerRuns: new Set(["implementer"]),
+      fencingToken: 0,
+      nowMs: 100,
+    } as const;
+
+    const entry = new URL("./entry.ts", import.meta.url).href;
+    const actions = (["follow-up", "blocking"] as const).map((adjudicatedClass) => {
+      const code = `
+ const {openStateStore,upsertAdjudication}=await import(${JSON.stringify(entry)});
+ const store=openStateStore(process.argv[1]);
+ process.once("message",(decision)=>{
+ try{upsertAdjudication(store,decision)}
+ finally{store.close(); process.disconnect()}
+ });
+ process.send("ready");
+ `;
+      const child = spawn(process.execPath, ["--input-type=module", "-e", code, path], {
+        serialization: "advanced",
+        stdio: ["ignore", "ignore", "inherit", "ipc"],
+        timeout: 20000,
+      });
+      t.after(() => {
+        if (child.exitCode === null) child.kill();
+      });
+      const finished = once(child, "exit").then(([status]) => {
+        assert.equal(status, 0);
+      });
+      const ready = Promise.race([
+        once(child, "message"),
+        finished.then(() => {
+          throw new Error("Writer exited before ready");
+        }),
+      ]);
+      return { child, ready, finished, adjudicatedClass };
+    });
+    await Promise.all(actions.map((a) => a.ready));
+    for (const a of actions)
+      a.child.send({
+        ...input,
+        adjudicatedClass: a.adjudicatedClass,
+        actorRunId: a.adjudicatedClass,
+      });
+    await Promise.all(actions.map((a) => a.finished));
+    const result = apiModule.getAdjudication(store, input);
+    assert.equal(result?.adjudicatedClass, "blocking");
+    assert.equal(result.version, 2);
+    assert.equal(result.conflictFlag, true);
   },
 );

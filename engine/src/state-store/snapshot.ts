@@ -5,6 +5,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "
 import type { BigIntStats } from "node:fs";
 import { basename } from "node:path";
 
+import { guardedPath } from "./handle-guard.ts";
 import { openStateImage, type StateReader } from "./store.ts";
 
 /** The most bytes a snapshot reads from the main file, from the WAL, or builds as the image. */
@@ -120,7 +121,8 @@ function replay(main: Buffer, wal: Buffer): Buffer {
 }
 
 /** Opens the state store at the real path `path` as an in-memory snapshot of its last commit. */
-export function openStateSnapshot(path: string): StateReader {
+export function openStateSnapshot(raw: string): StateReader {
+  const path = guardedPath(raw);
   const main = openEntry(path);
   if (main === undefined) throw new Error(`${basename(path)} does not exist`);
   let wal: Opened | undefined;

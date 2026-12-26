@@ -240,7 +240,7 @@ void test("F1 (path): ENOTDIR, EACCES, and ENAMETOOLONG return typed results wit
     env: { HOME: home, AO_DAEMON_STATE_STORE: join(regularFile, "x.db") },
     cwd: base,
   });
-  assert.equal(enotdirAo.kind, "path");
+  assert.equal(enotdirAo.kind, "unsafe-dir");
 
   // ENAMETOOLONG on --ledger component -> unsafe-dir (never throws).
   const tooLong = resolveLineageStorePath({
@@ -264,7 +264,7 @@ void test("F1 (path): ENOTDIR, EACCES, and ENAMETOOLONG return typed results wit
       env: { HOME: home, AO_DAEMON_STATE_STORE: join(denied, "sub", "x.db") },
       cwd: base,
     });
-    assert.equal(accAo.kind, "path");
+    assert.equal(accAo.kind, "unsafe-dir");
   } finally {
     chmodSync(denied, 0o700);
   }
