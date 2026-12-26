@@ -1,11 +1,11 @@
 // Whether Python could take the writers' lock of a ledger, decided without opening the lock in this
 // process: closing any descriptor of it here would drop the POSIX locks of a writer in this process.
-import { lstatSync, readdirSync, statSync, type Stats } from "node:fs";
+import { lstatSync, statSync, type Stats } from "node:fs";
 import { join } from "node:path";
 
 import { spawnTextExec } from "../../core/entry.ts";
 import { deferNow } from "../shared/result.ts";
-import { isAbsent } from "../shared/sandbox.ts";
+import { isAbsent, listed, orElse } from "../shared/sandbox.ts";
 
 const PROBE_MS = 5_000;
 /**
@@ -37,9 +37,9 @@ if (intact) console.log("intact");
 
 /** Defers unless the lock at `path` is the plain private file, without sidecars, Python accepts. */
 export function requirePlainLock(path: string): void {
-  const info = lstatSync(path);
+  const info = orElse(() => lstatSync(path), undefined);
   if (
-    !info.isFile() ||
+    info?.isFile() !== true ||
     (info.mode & 0o677) !== 0o600 ||
     info.nlink !== 1 ||
     info.uid !== process.getuid?.() ||
@@ -56,7 +56,7 @@ const inode = (info: Stats): string => `${info.dev}:${info.ino}`;
  */
 export function databaseGuard(folder: string): (file: string) => void {
   const databases = new Set(
-    readdirSync(folder)
+    listed(folder, "the ledger folder cannot be listed")
       .filter((name) => name.includes(".sqlite"))
       .flatMap((name) => {
         const info = statSync(join(folder, name), { throwIfNoEntry: false });

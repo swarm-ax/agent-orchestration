@@ -33,7 +33,7 @@ const KEYS = (
 const UNCHECKED = KEYS.slice(0, 4);
 const VALID: typeof CHECKS = {
   ...CHECKS,
-  default_lane: (value) => ["direct", "reviewed-pr", "owner-decision"].includes(value as string),
+  default_lane: (value) => ["direct", "reviewed-pr", "owner-decision"].some((x) => x === value),
   upstream_auto: (value) =>
     Array.isArray(value) &&
     value.every((repo) => typeof repo === "string" && forgeRepo(repo) !== undefined),

@@ -396,6 +396,24 @@ await answers([
     QUIET,
   ],
   // The ledger itself
+  ...[undefined, null, 1, true].map((event): Case => [
+    `a row whose event is ${event}`,
+    APP,
+    ledger(line({ event }), DONE),
+    QUIET,
+  ]),
+  ["a row without an event in a running retro", APP, ledger(line({}), LIVE, line({})), RUNNING],
+  [
+    "select and complete rows with values that are no text",
+    APP,
+    ledger(
+      ...[null, 1, true, ["x"], { a: 1 }].map((role) =>
+        line({ event: "complete", ref: "#5", role }),
+      ),
+      DONE,
+    ),
+    QUIET,
+  ],
   ["blank, broken and scalar lines", APP, ledger("\n", "{\n", "7\n", "[]\n", LIVE), RUNNING],
   ["CRLF line ends", APP, ledger(LIVE.replace("\n", "\r\n")), RUNNING],
   ["an unterminated last line", APP, ledger(LIVE, '{"event":'), RUNNING],

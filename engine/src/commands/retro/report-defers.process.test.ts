@@ -65,6 +65,22 @@ await defers([
   ],
   ["an unknown retro key", APP, withAssets(retro("gap: 1"), LIVE), SETTING],
   ["an invalid gate count", APP, withAssets(retro("gate_min_resolved: 0"), LIVE), SETTING],
+  ...["cap_exempt_severity", "default_lane"].flatMap((key) =>
+    ["null", "1", "true", "1.5", "[x]", "{a: 1}"].map((value): Case => [
+      `${key}: ${value}`,
+      APP,
+      withAssets(retro(`${key}: ${value}`), LIVE),
+      SETTING,
+    ]),
+  ),
+  ...["cap_exempt_severity", "bypass_severity"].flatMap((key) =>
+    ["1", "true", '["high"]'].map((value): Case => [
+      `a policy with ${key}: ${value}`,
+      APP,
+      policy(`- Retro: {"${key}": ${value}}`, undefined, ledger(LIVE)),
+      "an invalid Retro policy value",
+    ]),
+  ),
   // The repository policy has this key; assets.yaml does not (`PREFERENCE_KEYS`).
   ["a key only a policy has", APP, withAssets(retro("hold_dedupe_minutes: 5"), LIVE), SETTING],
   ["a count with a fraction", APP, withAssets(retro("gate_min_resolved: 2.0"), LIVE), ODD_ASSETS],
@@ -206,6 +222,7 @@ await defers([
     ledger(`{"event":"note","n":${"[".repeat(250)}${"]".repeat(250)}}\n`),
     "ledger row needs Python",
   ],
+  ["an event that is a fraction", APP, ledger(line({ event: 1.5 })), "ledger row needs Python"],
   ["an event that is no text", APP, ledger(line({ event: ["note"] })), "ledger row needs Python"],
   [
     "a ledger that is a link",
