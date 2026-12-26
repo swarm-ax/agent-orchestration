@@ -102,18 +102,10 @@ export function calibrated<T extends Candidate>(
 
 export function capabilityLine(
   evidence: Evidence,
-  env: RoutingEnv,
   providers: string[],
   winnerProvider: string,
+  harness: string,
 ): string | undefined {
-  const explicit = (env.env.AGENT_ORCHESTRATION_HARNESS ?? "").trim();
-  const harness =
-    explicit ||
-    ((env.env.T3CODE_THREAD_ID ?? "").trim() !== ""
-      ? "t3"
-      : (env.env.CODEX_THREAD_ID ?? "").trim() !== ""
-        ? "codex"
-        : "");
   return selectCapabilityAdvisory(evidence.rows, {
     harness,
     providers,

@@ -1,14 +1,15 @@
 import * as fs from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { PULL } from "../commands-dispatch/verdict-subject.ts";
+import type { DiscoveryAdmission } from "../host/discovery-guard.ts";
 import { parseAvailableFileContent } from "../host/discovery.ts";
+import type { SelectInputs } from "./select-journal.ts";
 export { selectJournal, type SelectInputs } from "./select-journal.ts";
 export { admitDiscovery } from "../host/discovery-guard.ts";
 export { stageSelectDiscovery, commitSelectDiscovery } from "./select-capture.ts";
 export type { CrossFamilyC6Context } from "../host/discovery-c6.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { deferNow, finish, handled, type RoutingEnv } from "./types.ts";
+import { deferNow, finish, handled, type RoutingEnv, type SelectContext } from "./types.ts";
 
 const nonAscii = pythonRegex(String.raw`[^\x20-\x7e]`);
 const fileNonAscii = pythonRegex(String.raw`[^\t\r\n\x20-\x7e]`);
@@ -127,6 +128,7 @@ export function offeredPairs(
   env?: RoutingEnv,
   command?: string,
   read?: (file: string) => Buffer | undefined,
+  source?: { capabilities: boolean },
 ): string[] {
   if (nonAscii.test(raw)) deferNow("non-ASCII text");
   if (!raw.startsWith("@"))
@@ -153,6 +155,7 @@ export function offeredPairs(
     (e.CODEX_THREAD_ID ?? "").trim() !== ""
   )
     deferNow("capabilities JSON implies harness t3 over CODEX_THREAD_ID");
+  if (source !== undefined) source.capabilities = parsed.capabilities;
   return checkedDiscoveryPairs(parsed.pairs);
 }
 
@@ -209,24 +212,52 @@ export function badPairsNote(bad: readonly string[]): string {
   return shown.join(", ");
 }
 
-export function trackedForm(
-  flags: ReadonlyMap<string, string | true>,
-  call: {
-    ref: string;
-    repoDir: string;
-    runId: string | undefined;
-  },
-): boolean {
-  const availableRaw = flags.get("--available");
+/** Item identity, checkout and run ID validation belong to the shared holds and receipt path. */
+export function trackedForm(flags: ReadonlyMap<string, string | true>): boolean {
   return (
-    flags.get("--role") === "implementer" &&
-    !flags.has("--implementer") &&
-    call.runId === "auto" &&
-    typeof availableRaw === "string" &&
-    !availableRaw.startsWith("@") &&
-    call.repoDir !== "" &&
-    PULL.test(call.ref) &&
-    !flags.has("--repo") &&
-    !flags.has("--rubric")
+    flags.get("--role") === "implementer" && !flags.has("--implementer") && !flags.has("--rubric")
   );
 }
+
+// An injected @cache is a capabilities file. Only the bridge's global --harness
+// argument gets repeated by _orch_command, never an environment override.
+export function selectContext(
+  admitted: DiscoveryAdmission,
+  capabilities: boolean,
+  env: RoutingEnv["env"],
+): SelectContext {
+  const explicit = (env.AGENT_ORCHESTRATION_HARNESS ?? "").trim();
+  const cache =
+    admitted.kind === "admitted" &&
+    admitted.event === "admit_cache" &&
+    admitted.cachePath !== undefined
+      ? admitted.harness
+      : undefined;
+  const actionHarness = !explicit && cache !== "t3" ? (cache ?? "") : "";
+  const t3 = capabilities || cache !== undefined || (env.T3CODE_THREAD_ID ?? "").trim() !== "";
+  const harness =
+    explicit || actionHarness || (t3 ? "t3" : (env.CODEX_THREAD_ID ?? "").trim() ? "codex" : "");
+  return {
+    harness,
+    actionHarness,
+    note: admitted.kind === "admitted" ? (admitted.offlineNote ?? "") : "",
+  };
+}
+
+/** Python validates the whole discovery list and filters by exact dispatch spelling. */
+export function eligiblePairs(discovery: string[], excluded: readonly string[]): string[] {
+  if (!excluded.length || badPairs(discovery).length) return discovery;
+  const skipped = new Set(excluded);
+  return discovery.filter((pair) => !skipped.has(pair.slice(0, pair.indexOf(":"))));
+}
+
+export const offerReader = (
+  inputs: SelectInputs | undefined,
+): ((file: string) => Buffer | undefined) | undefined =>
+  inputs === undefined
+    ? undefined
+    : (file: string): Buffer | undefined => {
+        const bytes = inputs.bytes(file);
+        inputs.check();
+        return bytes;
+      };

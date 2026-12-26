@@ -10,6 +10,7 @@ import type { ReadJournal } from "../commands/review/entry-e1.ts";
 import { runKey, sameRun } from "../commands/review/resolutions.ts";
 import { type RecordedCall, rubricOf } from "./record-rows.ts";
 import type { SelectHost } from "./select-host.ts";
+export type { SelectHost };
 import { deferNow } from "./types.ts";
 
 const SELECTION_EVENTS = ["select", "select-receipt", "dispatch-check"];

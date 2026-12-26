@@ -85,7 +85,7 @@
       "--ref",
       "item-7"
     ],
-    "expect": "deferred: --ref needs Python",
+    "expect": "deferred: YAML needs Python",
     "stage": 3
   },
   {
@@ -104,7 +104,7 @@
       "--run-id",
       "auto"
     ],
-    "expect": "deferred: --ref needs Python",
+    "expect": "deferred: YAML needs Python",
     "stage": 3
   },
   {

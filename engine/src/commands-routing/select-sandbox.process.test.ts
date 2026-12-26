@@ -14,6 +14,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
@@ -76,7 +77,7 @@ function inSandbox(
   spec: Case,
   run: (cwd: string, env: Record<string, string | undefined>, sandbox: string) => void,
 ): void {
-  const sandbox = mkdtempSync("/tmp/select-parity-");
+  const sandbox = mkdtempSync(join(tmpdir(), "select-parity-"));
   try {
     const home = join(sandbox, "home");
     const cwd = join(sandbox, "work");

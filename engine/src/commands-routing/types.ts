@@ -1,6 +1,9 @@
 import type { SelectCapture } from "../commands/ops/discover.ts";
 import { Deferral as CommandDeferral } from "../commands/shared/result.ts";
 
+/** What the discovery bridge would pass to Python and print before its answer. */
+export type SelectContext = { harness: string; actionHarness: string; note: string };
+
 type SelectHooks = {
   beforeLock?: (attempt: number) => void;
   onReload?: () => void;
