@@ -100,5 +100,5 @@ export function buildLadder(
           ? `; ask the user before the phase-boundary provider switch to ${ref(other.rung)}`
           : "");
   const act = `launch the orchestrator on ${dispatchRef(start)}; ${body}; log it with --role orchestrator --rubric <rubric>`;
-  return { lines: [...lines, ...notes], act };
+  return { lines: [...lines, ...(scan.advice ?? []), ...notes], act };
 }

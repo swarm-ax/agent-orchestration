@@ -45,7 +45,30 @@ const tinyScores = (top: string, other: string) => ({
   ),
 });
 
+const stamp = (minutes: number) =>
+  new Date(Date.now() + minutes * 60_000).toISOString().slice(0, 19) + "+00:00";
+const spare = assets(
+  pool(
+    "first",
+    "aliases: [alt]",
+    `windows: [{window: 7d, used_percent: 20, resets_at: ${stamp(60)}, observed_at: ${stamp(-5)}}]`,
+  ),
+  pool("second"),
+);
+
 const ranked: Case[] = [
+  {
+    name: "spare quota precedes a candidate note",
+    args: ladder("1", "alt:claude-opus-5-5,second:unknown-x"),
+    assets: spare,
+    python: "advisory: quota pacing projects spare quota",
+  },
+  {
+    name: "spare quota follows the provider switch and ignored flags",
+    args: ladder("1", "alt:claude-opus-5-5,second:gpt-6-2-sol,second:unknown-x", "--risk", "low"),
+    assets: spare,
+    python: "advisory: quota pacing projects spare quota",
+  },
   {
     name: "ledger",
     args: ladder("1"),

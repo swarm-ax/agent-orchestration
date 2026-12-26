@@ -29,9 +29,10 @@ corpus and asserts equal results; a case Python rejects must raise `Defer`.
 
 `reviewerFloor` takes the ledger rows the scope yields (`scope.rows`) instead of reading the ledger: the
 `_scope_receipts` read belongs to the ledger adapter, and these functions only choose among the rows.
-`exposedModels` takes the effective assets map and raises `Defer` for a provider with an `aliases` key
-or two pools whose IDs match case-insensitively, the two cases where Python's harness view changes
-or rejects the pools.
+`exposedModels` and `usableModels` resolve global provider alias lists to the shared pool before
+evaluating offers. They raise `Defer` for `harnesses`, per-harness alias maps, invalid or duplicate
+aliases, aliases that collide with a pool ID, and duplicate pool IDs. Alias and ID comparisons
+are case-insensitive.
 
 Building blocks of `usableModels` (ported first, called by the later slices):
 
@@ -54,7 +55,7 @@ coordinator and unrated models, emergency cost, and an effort that reaches the f
 retries without a floor). Which effort is picked does not change the list, so only whether one exists is
 computed. Pacing, service tiers and reset times only describe an offer and are not computed. `Defer` (the
 caller leaves the call to Python): non-empty `approved_emergency`, a pool with `service_tier: fast`, and the
-cases the earlier slices defer (provider aliases, duplicate pool ids, non-ASCII text, unusual timestamps). It runs the whole ranking engine (`_candidate_offers`, quota,
+cases the earlier slices defer (unsupported aliases, duplicate pool IDs, non-ASCII text, unusual timestamps). It runs the whole ranking engine (`_candidate_offers`, quota,
 service tiers, pacing), so it needs its own port.
 
 Accepted limits:

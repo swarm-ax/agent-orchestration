@@ -59,7 +59,7 @@ export type Row = {
   key: number[];
 };
 
-export type Scan = { rows: Row[]; notes: [string, string][] };
+export type Scan = { advice?: string[]; rows: Row[]; notes: [string, string][] };
 
 function independent(author: Model, model: Model): boolean {
   const [mine, theirs] = [models.family(author), models.family(model)];

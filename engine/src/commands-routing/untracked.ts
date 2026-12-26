@@ -62,7 +62,14 @@ export function selectLadder(given: Ladder, env: RoutingEnv): RoutingResult {
     );
     if (scan.granted.size) deferNow("a pending grant");
     orderOffers(host.catalog, scan.rows);
-    const { lines, act } = buildLadder(given.coordination, floor, scan, env, given.ignored);
-    return handled(0, [...lines, ...spareAdvisory(scan), ...ledgerLines(host), action(act)]);
+    const advice = spareAdvisory(scan);
+    const { lines, act } = buildLadder(
+      given.coordination,
+      floor,
+      { ...scan, advice },
+      env,
+      given.ignored,
+    );
+    return handled(0, [...lines, ...ledgerLines(host), action(act)]);
   });
 }
