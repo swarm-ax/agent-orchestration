@@ -232,16 +232,35 @@ void test("a file read short of the size it shows gives no bytes, as one cut whi
   scratch((root) => assert.deepEqual(capped(join(root, "a.json")), Buffer.from("{}\n")));
 });
 
-void test("a name not in UTF-8 is an entry of its own, never read, beside names read alike", () => {
+void test("a folder holding a name not in UTF-8 is unread, as no path names it; others read as before", () => {
   scratch((root) => {
-    // U+FFFD, which a lossy reading of 0xFF gives, and the name 0xFF's own key would reach.
+    // U+FFFD, which a lossy reading of 0xFF gives, 0xFF and U+FFFD, and a name led by U+FEFF.
     writeFileSync(join(root, "d", "\uFFFD"), "a");
     writeFileSync(join(root, "d", "\xFF\uFFFD"), "b");
-    writeFileSync(Buffer.from(join(root, "d", "\xFF"), "latin1"), "c");
-    const names = [...snapshot(root)].filter(([path]) => /^d\/[^b]/u.test(path));
+    writeFileSync(join(root, "\uFEFFbom"), "c");
+    const read = snapshot(root);
     assert.deepEqual(
-      names.map(([, { digest }]) => digest).sort(),
-      [sha256("a"), sha256("b"), UNREAD].sort(),
+      ["d/\uFFFD", "d/\xFF\uFFFD", "\uFEFFbom"].map((path) => read.get(path)?.digest),
+      [sha256("a"), sha256("b"), sha256("c")],
+    );
+    writeFileSync(Buffer.from(join(root, "d", "\xFF"), "latin1"), "d");
+    const tree = snapshot(root);
+    assert.deepEqual(
+      [tree.get("d")?.digest, [...tree.keys()].filter((path) => path.startsWith("d/"))],
+      [UNREAD, []],
+    );
+  });
+});
+
+void test("a link's target is hashed as its bytes", () => {
+  scratch((root) => {
+    // The byte 0xFF, which a lossy reading makes U+FFFD, and U+FFFD itself.
+    symlinkSync(Buffer.from("\xFF", "latin1"), join(root, "raw"));
+    symlinkSync("\uFFFD", join(root, "rep"));
+    const tree = snapshot(root);
+    assert.deepEqual(
+      [tree.get("raw")?.digest, tree.get("rep")?.digest],
+      [sha256(Buffer.from([0xff])), sha256("\uFFFD")],
     );
   });
 });

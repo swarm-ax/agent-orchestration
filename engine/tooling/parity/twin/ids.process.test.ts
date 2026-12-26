@@ -5,8 +5,10 @@
 // is kept where no scan finds it, without its dashes, so only the rule under test can find it. A
 // path is walked as a process walks it: a link is read before a later `..`, on any ancestor too.
 // What the engine leaves before it hands a call over on a chain counts though Python then undoes it.
-// An entry unread from the start leaves no call equal, though the first call removes it. A relative
-// path is walked from the cwd as walked, with links of its own. A name not in UTF-8 is never read.
+// An entry unread from the start leaves no call equal, though the first call removes it, in a copy
+// or in a TMPDIR. A relative path is walked from the cwd as walked, as Python's `realpath` walks it:
+// past 40 links, each link once, past a loop. A name not in UTF-8 is never read. Bytes stay bytes:
+// a link's target, a name on a walked path and what a run prints are compared or walked as they are.
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -50,6 +52,14 @@ const [UP, SIBLING, ANCESTOR, LOST] = [
   "2a6acfce-136b-4e1d-a352-bbce121fb255",
   "c555af3e-8630-439c-929e-85662f9bb43b",
 ];
+const [WIDE, DEEP, AGAIN, BYTE, SKILL, LOOP] = [
+  "6c7729af-dcdd-4630-85bf-8a3aa4312521",
+  "41c25ce8-f89b-4241-accd-6e28bede3077",
+  "6cbe642d-d3ac-474c-a9f8-bb9725adf96c",
+  "8eee608b-f819-43e7-af63-d512a702b45e",
+  "bd209e3e-2b11-4101-896d-9f45e06447b7",
+  "230567f9-b6f6-4f11-aae0-4483b6a8d324",
+];
 const [FAR, BIGID, BADID, ODD] = [
   "257fcb81-2a5d-4961-965e-d7df2bceace3",
   "8bbe9d60-f3bb-426f-ac80-f36f1f0edc61",
@@ -70,8 +80,10 @@ const BIG = 600 * 2 ** 20;
 // engine left in its TMPDIR (`t`) or config folder (`c`), keeping a `tid` or `cid` id without its
 // dashes. It shows the id at the start of a config file and removes it for `drop` or empties it
 // for `shrink`, the file named `bad` and 0xFF for `drop bad`. For `both` it writes a file named
-// U+FFFD and one named 0xFF that holds `ODD`, which `odd` shows. It shows a new id for any other
-// command but `noop`, `same`, `stash`, `tover`, `thuge`, `tlock`, `tname` and `trm`.
+// U+FFFD and one named 0xFF that holds `ODD`, which `odd` shows. It makes a config link to the byte
+// 0xFF for `lnk` and a config file named 126 times é and 0xFF for `long`, and prints the byte 0xFF
+// for `raw` and é for `uni`. It shows a new id for any other command but `noop`, `same`, `stash`,
+// `tover`, `thuge`, `tlock`, `tname` and `trm`.
 const PYTHON = `import os, sys, time, uuid
 if os.environ.get("_AO_HANDED_OFF") != "1":
     sys.exit("not handed off")
@@ -126,6 +138,16 @@ elif command == "both":
     print(command)
 elif command == "odd":
     print("${ODD}")
+elif command == "lnk":
+    os.symlink(b"\\xff", home.encode() + b"lnk")
+    print(command)
+elif command == "long":
+    open(home.encode() + "é".encode() * 126 + b"\\xff", "w")
+    print(command)
+elif command == "raw":
+    sys.stdout.buffer.write(b"\\xff\\n")
+elif command == "uni":
+    print("é")
 elif command in ("punstash", "tail"):
     print("${PSTASH}" if command == "punstash" else "${EDGE}")
 elif command in ("big", "half", "flip"):
@@ -142,11 +164,12 @@ elif command != "noop":
 // bytes for `big` and `half` and none for `flip`, one byte over `CAP` in its TMPDIR for `tover`,
 // removed for `trm`, and 3 GiB for `thuge`, a file it cannot read for `tlock` and one whose name is
 // not UTF-8 for `tname`. It removes or empties the config file `drop` or `shrink` names, and
-// writes only the file named U+FFFD for `both`.
+// writes only the file named U+FFFD for `both`. It makes a config link to U+FFFD for `lnk`, and
+// prints U+FFFD for `raw` and é for `uni`.
 // It leaves a new id (`tid`, `cid`) or one byte over `CAP` (`tbig`, `cbig`) in its TMPDIR or config
 // folder and hands those over, hands `noop` over, and shows a new id for the rest.
 const ENGINE = `import { randomUUID } from "node:crypto";
-import { readFileSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 const [command, arg] = JSON.parse(process.argv[2]);
 const home = process.env.HOME + "/.config/agent-orchestration/";
 const answer = (stdout) => ({ deferred: false, exit: 0, stdout, stderr: "" });
@@ -172,6 +195,7 @@ const file = Buffer.from(home + (arg === "bad" ? "bad\xff" : arg), "latin1");
 if (command === "drop") unlinkSync(file);
 if (command === "shrink") truncateSync(file, 0);
 if (command === "both") writeFileSync(home + "\ufffd", "a");
+if (command === "lnk") symlinkSync("\ufffd", home + "lnk");
 const shown = {
   kept: () => readFileSync(home + "kept", "utf8").replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-") + "\\n",
   unstash: () => readFileSync(stashed, "utf8") + "\\n",
@@ -187,6 +211,10 @@ const shown = {
   tname: () => "tname\\n",
   trm: () => "trm\\n",
   both: () => "both\\n",
+  lnk: () => "lnk\\n",
+  long: () => "long\\n",
+  raw: () => "\ufffd\\n",
+  uni: () => "é\\n",
   big: () => "",
   half: () => "",
   flip: () => "",
@@ -196,10 +224,11 @@ const out = ["noop", "defer", "tid", "cid", "tbig", "cbig"].includes(command) ? 
 process.stdout.write(JSON.stringify(out));
 `;
 // A native binary that keeps a new id and shows it, then exits 97 for `loud` or hangs for `slow`,
-// shows the id it kept for `kept`, and hands the rest over.
+// shows the id it kept for `kept`, shows the id at the start of `big.bin` in its copy of the skill
+// folder and removes it for `skill`, and hands the rest over.
 const NATIVE = `#!${process.execPath}
 const { randomUUID } = require("node:crypto");
-const { readFileSync, writeFileSync } = require("node:fs");
+const { openSync, readFileSync, readSync, unlinkSync, writeFileSync } = require("node:fs");
 const [command] = process.argv.slice(2);
 const home = process.env.HOME + "/.config/agent-orchestration/";
 if (command === "loud" || command === "slow") {
@@ -209,6 +238,13 @@ if (command === "loud" || command === "slow") {
   if (command === "slow") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000);
 } else if (command === "kept") {
   process.stdout.write(readFileSync(home + "kept", "utf8").replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-") + "\\n");
+  process.exit(0);
+} else if (command === "skill") {
+  const file = process.env.AO_PYTHON_CLI.replace(/scripts\\/orch\\.py$/, "big.bin");
+  const bytes = Buffer.alloc(36);
+  readSync(openSync(file, "r"), bytes, 0, 36, 0);
+  unlinkSync(file);
+  process.stdout.write(bytes.toString() + "\\n");
   process.exit(0);
 }
 process.exit(97);
@@ -366,16 +402,88 @@ void test("a link before a `..`, on an ancestor, past the real cwd or dangling t
     }
   }));
 
-void test("a relative argument is walked from the cwd as walked, with 40 links of its own", () =>
+void test("a relative argument is walked from the cwd as walked, past 40 links in all", () =>
   inFakeHome((options, top) => {
-    // The cwd leads through 25 links and the argument from there through 20 more: 45 in all.
+    // The cwd leads through 15 links and the argument from there through 30 more: 45 in all. No
+    // path the kernel resolves whole passes 20 links: a lookup it retries counts its links again,
+    // so on a busy host one of 21 to 40 links fails now and then.
     mkdirSync(join(top, "cw", `target_${FAR}`), { recursive: true });
-    for (let at = 1; at <= 25; at++)
-      symlinkSync(at < 25 ? `c${at + 1}` : "cw", join(top, `c${at}`));
-    for (let at = 1; at <= 20; at++)
-      symlinkSync(at < 20 ? `a${at + 1}` : `target_${FAR}`, join(top, "cw", `a${at}`));
+    for (let at = 1; at <= 15; at++)
+      symlinkSync(at < 15 ? `c${at + 1}` : "cw", join(top, `c${at}`));
+    for (let at = 1; at <= 30; at++)
+      symlinkSync(at < 30 ? `a${at + 1}` : `target_${FAR}`, join(top, "cw", `a${at}`));
     for (const chain of [false, true])
       assert.deepEqual(verdicts(options, join(top, "c1"), ["at --to=a1"], chain), ["at diverged"]);
+  }));
+
+void test("a walk goes as far as Python's realpath: past 40 links, each link once, and on bytes", () =>
+  inFakeHome((options, top, work) => {
+    // An argument through exactly 40 links, the most the kernel follows, then a name below where
+    // they lead: the kernel refuses that path whole (41 links), retried or not.
+    mkdirSync(join(top, "nd"));
+    for (let at = 1; at <= 40; at++)
+      symlinkSync(at < 40 ? `n${at + 1}` : "nd", join(top, `n${at}`));
+    symlinkSync(`target_${WIDE}`, join(top, "nd", "x"));
+    // An argument through 45 links, which the kernel refuses and Python's realpath follows.
+    for (let at = 1; at <= 45; at++)
+      symlinkSync(at < 45 ? `m${at + 1}` : `target_${DEEP}`, join(top, `m${at}`));
+    // A link passed twice on one path in a folder named in UTF-8 past ASCII, then `..` from where
+    // it led; a loop, which Python's realpath leaves as it stands; a target not in UTF-8.
+    mkdirSync(join(top, "dé", "ld", "in"), { recursive: true });
+    symlinkSync("ld/in", join(top, "dé", "l"));
+    symlinkSync(`target_${AGAIN}`, join(top, "dé", "ld", "x"));
+    symlinkSync("lb", join(top, "la"));
+    symlinkSync("la", join(top, "lb"));
+    symlinkSync(`target_${LOOP}`, join(top, "z"));
+    mkdirSync(Buffer.from(join(top, "x\xff"), "latin1"));
+    symlinkSync(`target_${BYTE}`, Buffer.from(join(top, "x\xff", "y"), "latin1"));
+    symlinkSync(Buffer.from("x\xff/y", "latin1"), join(top, "nl"));
+    const calls: [string, string][] = [
+      [work, `at --to=${top}/n1/x`],
+      [work, "noop"],
+      [work, `at --to=${join(top, "m1")}`],
+      [work, "noop"],
+      [work, `at --to=${top}/dé/l/../../l/../x`],
+      [work, "noop"],
+      [work, `at --to=${top}/la/../z`],
+      [work, "noop"],
+      [work, `at --to=${join(top, "nl")}`],
+    ];
+    // Python shows the id at the walk's end, the engine a new one, with a chain and without.
+    for (const chain of [false, true]) {
+      const rows = replay(
+        calls.map(([cwd, line]) => ({ argv: line.split(" "), cwd })),
+        { ...options, chain },
+      );
+      assert.deepEqual(
+        rows.map((row) => `${row.command} ${row.verdict}`),
+        ["at", "at", "at", "at", "at"].flatMap((command, at) => [
+          ...(at > 0 ? [turn(chain)] : []),
+          `${command} diverged`,
+        ]),
+      );
+    }
+  }));
+
+void test("a link's target, a name too long once made up and what a run prints count as bytes", () =>
+  inFakeHome((options, top, work) => {
+    // A config link to the byte 0xFF where the engine's leads to U+FFFD; a file named 126 times é
+    // and 0xFF, 253 bytes.
+    for (const chain of [false, true]) {
+      assert.deepEqual(verdicts(options, work, ["lnk"], chain), ["lnk diverged"]);
+      assert.deepEqual(verdicts(options, work, ["long", "same"], chain), [
+        "long diverged",
+        "same diverged",
+      ]);
+    }
+    // Python prints the byte 0xFF where the engine prints U+FFFD; both print é. A cwd named with é
+    // still runs.
+    assert.deepEqual(verdicts(options, work, ["raw", "uni"], false), [
+      "raw diverged",
+      "uni answered equal",
+    ]);
+    mkdirSync(join(top, "wé"));
+    assert.deepEqual(verdicts(options, join(top, "wé"), ["same"], false), ["same answered equal"]);
   }));
 
 void test("on a chain an id a run printed counts though the run gave no answer", () =>
@@ -539,6 +647,24 @@ void test("an entry unread from the start leaves no call equal, though the first
       rmSync(big, { force: true });
       rmSync(bad, { force: true });
     }
+  }));
+
+void test("what the native engine's TMPDIR holds from the start counts, over the cap or not", () =>
+  inFakeHome((options, top, work) => {
+    const native = join(top, "native.cjs");
+    writeFileSync(native, NATIVE);
+    chmodSync(native, 0o755);
+    // In the skill folder the engine's TMPDIR gets a copy of: an id, or an id one byte over the cap.
+    const big = join(top, "skill", "big.bin");
+    for (const size of [36, CAP + 1])
+      for (const chain of [false, true]) {
+        writeFileSync(big, SKILL);
+        truncateSync(big, size);
+        assert.deepEqual(verdicts({ ...options, native }, work, ["skill"], chain), [
+          "skill diverged",
+        ]);
+      }
+    rmSync(big);
   }));
 
 void test("a name not in UTF-8 beside U+FFFD, which a lossy reading gives it, is never read", () =>
