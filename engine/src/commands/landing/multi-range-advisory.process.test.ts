@@ -4,7 +4,9 @@ import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "no
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { landCheckCmd } from "./entry-p9b.ts";
+import { parseLandCheck } from "../shared/namespace.ts";
+import { landCheckCmd as decide } from "./entry-p8.ts";
+import { landCheckCmd, nodeCompositorPorts } from "./entry-p9b.ts";
 import { pyJsonLoads, type PyObject } from "./forge/entry.ts";
 import { cleanRow, makeRepoFixture, runPy } from "./node-compositor-fixture.test.ts";
 import { protocolReminder } from "./protocol-advisories.ts";
@@ -92,7 +94,19 @@ function setup(t: TestContext, options = "") {
       assert.deepEqual(saved, expected);
     }
   }
-  return { run, parity, git, commit, base, head, first: cleanRow(ref, base, head, "one") };
+  return {
+    args,
+    repo,
+    env,
+    ledger,
+    run,
+    parity,
+    git,
+    commit,
+    base,
+    head,
+    first: cleanRow(ref, base, head, "one"),
+  };
 }
 for (const rebase of [false, true])
   for (const blocked of [false, true]) {
@@ -281,4 +295,130 @@ void test("open findings on two matching heads get distinct recovery commands", 
     base,
     "; then orch.py review-round",
   );
+});
+
+const four = '- Review-options: {"max_rounds":4}\n';
+void test("R1 F1 capped clean rounds cannot authorize carried evidence", (t) => {
+  const { run, git, first } = setup(t, '- Review-options: {"max_rounds":2}\n');
+  git("commit", "--allow-empty", "-qm", "carry");
+  const { actual, py } = run([first, { ...first, run_id: "two" }]);
+  assert.equal(py.exitCode, 3, py.stdout);
+  assert.equal(actual.status, "defer");
+});
+for (const high of [false, true])
+  void test("R1 F2 unqualified full review high=" + String(high), (t) => {
+    const { run, first, base, commit, args } = setup(t, four);
+    const h = commit("new.ts");
+    const wide = cleanRow(ref, base, h, "wide");
+    if (high) args[args.indexOf("low")] = "high";
+    const { actual, py } = run([
+      wide,
+      { ...first, ...findings, run_id: "inner" },
+      { ...wide, run_id: "late", role: "implementer" },
+    ]);
+    assert.equal(py.exitCode, 3, py.stdout);
+    assert.ok(py.stdout.includes("review findings: inner"), py.stdout);
+    if (high) assert.equal(actual.status, "defer");
+    else assert.deepEqual(actual, { status: "handled", ...py });
+  });
+for (const lateral of [false, true])
+  void test("R1 F3 merge history lateral=" + String(lateral), (t) => {
+    const { run, first, base, git, commit, head } = setup(t);
+    git("checkout", "-q", "--detach", lateral ? head : base);
+    const tip = commit("side");
+    git("checkout", "-q", "feat");
+    git("merge", "-q", "--no-ff", tip, "-m", "merged");
+    const { actual, py } = run([first], lateral ? base : tip);
+    if (!lateral) assert.ok(py.stdout.includes("chained merge"), py.stdout);
+    assert.equal(actual.status, "defer");
+  });
+void test("R1 F4 stale evidence with an intermediate finding", (t) => {
+  const { run, first, base, commit } = setup(t);
+  const mid = commit("mid");
+  commit("new");
+  const { actual } = run([{ ...cleanRow(ref, base, mid, "mid"), ...findings }, first]);
+  assert.equal(actual.status, "defer");
+});
+void test("R1 F4 contained finding on another base requires a full review", (t) => {
+  const { parity, head, base, commit } = setup(t);
+  const mid = commit("mid"),
+    tip = commit("new");
+  parity(
+    [cleanRow(ref, base, tip, "wide"), { ...cleanRow(ref, head, mid, "inner"), ...findings }],
+    3,
+    base,
+    "review findings: inner",
+  );
+});
+void test("R1 F4 intermediate full coverage after a contained finding", (t) => {
+  const { run, first, base, commit } = setup(t, four);
+  const mid = commit("mid"),
+    tip = commit("new");
+  assert.equal(
+    run([
+      cleanRow(ref, base, tip, "wide"),
+      { ...first, ...findings },
+      cleanRow(ref, base, mid, "middle"),
+    ]).actual.status,
+    "defer",
+  );
+});
+for (const empty of [true, false])
+  void test("R1 F4/F5 invalid cross range empty run=" + String(empty), (t) => {
+    const { run, first, base, commit } = setup(t);
+    const tip = commit("new");
+    const row = empty ? { ...first, run_id: "" } : { ...first, head: base };
+    assert.equal(run([row, cleanRow(ref, base, tip, "wide")]).actual.status, "defer");
+  });
+void test("R1 F4 invalid UTF-8 text change", (t) => {
+  const { repo, git, first, run } = setup(
+    t,
+    '- Review-options: {"text_only_paths":["README.md"]}\n',
+  );
+  writeFileSync(join(repo, "README.md"), Buffer.from([255, 10]));
+  git("commit", "-qam", "invalid");
+  const { actual, py } = run([first]);
+  assert.ok(py.stdout.includes("unreadable front matter"), py.stdout);
+  assert.equal(actual.status, "defer");
+});
+void test("R1 F5 protocol reminder reads refreshed entries", (t) => {
+  const { run, first, repo, env, args } = setup(t);
+  run([first]);
+  const lines: string[] = [];
+  const ports = nodeCompositorPorts({ cwd: repo, env, out: (l) => void lines.push(l) });
+  const read = ports.readReviewEntries;
+  const changed = { ...first, ...findings, result: "design-gap" };
+  const parsed = parseLandCheck(["land-check", ...args], { cwd: repo, home: env.HOME });
+  assert.equal(parsed.status, "ok");
+  decide(
+    { ...parsed.namespace },
+    {
+      ...ports,
+      readReviewEntries: (path) => [
+        ...read(path),
+        [10, pyJsonLoads(JSON.stringify(changed)) as PyObject],
+      ],
+    },
+  );
+  assert.ok(
+    lines.some((l) => l.startsWith("advisory: redesign")),
+    lines.join("\n"),
+  );
+});
+void test("R1 F6 inferred local tip with a different reviewed base", (t) => {
+  const { run, first, head, commit, args, repo } = setup(t);
+  const tip = commit("new");
+  args.splice(
+    0,
+    args.length,
+    "--ref",
+    "local",
+    "--repo-dir",
+    repo,
+    "--risk",
+    "low",
+    ...args.slice(10, 14),
+  );
+  const { actual } = run([{ ...first, ref: "local", base: head, head: tip }]);
+  assert.equal(actual.status, "defer");
 });
