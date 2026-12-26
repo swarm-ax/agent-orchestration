@@ -112,7 +112,21 @@ function qualityEvent(
   return [stamp, idOf(row.thread_key), canonRepo(idOf(row.repo), aliases), ref, group[0], matches];
 }
 
-export function readEvidence(folder: string, assets: YamlMap, wanted: string): Evidence {
+function appendUsage(rows: UsageRow[], usage: UsageRow, last: number | undefined, oldest: number) {
+  if (last === undefined || rows.length < last) {
+    rows.push(usage);
+    return oldest;
+  }
+  rows[oldest] = usage;
+  return (oldest + 1) % last;
+}
+
+export function readEvidence(
+  folder: string,
+  assets: YamlMap,
+  wanted: string,
+  last?: number,
+): Evidence {
   let aliases: Aliases;
   try {
     aliases = repoAliases(assets);
@@ -121,6 +135,7 @@ export function readEvidence(folder: string, assets: YamlMap, wanted: string): E
     throw error;
   }
   const found: Evidence = { rows: [], events: [], refRepos: new Map() };
+  let oldest = 0;
   for (const [, row] of entriesOf(folder, undefined, true)) {
     const label =
       typeof row.ref === "string" && pyStrip(row.ref) !== "" ? (cleanRef(row.ref) ?? "item") : null;
@@ -133,13 +148,14 @@ export function readEvidence(folder: string, assets: YamlMap, wanted: string): E
     const event = idOf(row.event);
     if (event === "runtime-evidence") deferNow("runtime evidence needs Python");
     if (event === "usage") {
-      if (row.role === "orchestrator" && (wanted === "" || label === wanted))
-        found.rows.push(projectUsage(row, ref, aliases));
+      if (row.role !== "orchestrator" || (wanted !== "" && label !== wanted)) continue;
+      oldest = appendUsage(found.rows, projectUsage(row, ref, aliases), last, oldest);
       continue;
     }
     const q = qualityEvent(event, row, ref, aliases);
     if (q !== undefined) found.events.push(q);
   }
+  if (oldest !== 0) found.rows = found.rows.slice(oldest).concat(found.rows.slice(0, oldest));
   return found;
 }
 

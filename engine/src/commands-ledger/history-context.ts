@@ -190,8 +190,7 @@ export function contextView(
     refuse("use a positive --last and use --by model only with history --usage");
   if (preference(source.assets, "history.quality_signals") !== undefined)
     deferNow("quality preferences need Python");
-  const evidence = ev.readEvidence(source.folder, source.assets, text(flags, "--ref"));
-  if (last !== undefined) evidence.rows = evidence.rows.slice(-last);
+  const evidence = ev.readEvidence(source.folder, source.assets, text(flags, "--ref"), last);
   if (evidence.rows.length === 0) return handled(0, ["ok: no matching usage rows"]);
   if (DEFAULTED.some((key) => preference(source.assets, key) !== undefined))
     deferNow("quality preferences need Python");

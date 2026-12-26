@@ -16,6 +16,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { runLedgerCommand } from "./entry.ts";
+import { readEvidence } from "./history-context-evidence.ts";
 
 // Differential parity for `history --context` and `--quality-events`: orch.py and the port read
 // the same synthetic temp HOME and config. Handled cases match stdout, stderr, exit code and leave
@@ -375,6 +376,38 @@ void test("parity: empty ledger, refusals, archives, buckets, repo aliases, loca
     ["--role", "orchestrator", "--context", "--quality-events", "--now", now],
     "defer",
   );
+});
+
+void test("context keeps the last matching rows in ledger order across tied timestamps", () => {
+  const args = [
+    "--role",
+    "orchestrator",
+    "--context",
+    "--now",
+    "2026-12-01T14:00:00+00:00",
+    "--ref",
+    "item-1",
+    "--last",
+  ];
+  const archive = usageRow({ model: "a" }) + usageRow({ model: "b" }) + usageRow({ model: "c" });
+  const active =
+    usageRow({ model: "d" }) +
+    usageRow({ role: "reviewer" }) +
+    usageRow({ model: "e" }) +
+    usageRow({ ref: "other" });
+  const files = { "ledger.jsonl.archive-0000000000000001": archive, "ledger.jsonl": active };
+  withBox({ files }, ({ assets }) => {
+    const evidence = readEvidence(dirname(assets), new Map(), "item-1", 2);
+    assert.deepEqual(
+      evidence.rows.map((r) => r.model),
+      ["d", "e"],
+    );
+    assert.equal(evidence.refRepos.get("other"), "orchard");
+  });
+  for (const n of ["1", "2", "3", "5", "6", "2147483647"]) {
+    checkParity({ files }, [...args, n], "handled");
+  }
+  checkParity({ files: { "ledger.jsonl": "{bad json\n" + active } }, [...args, "1"], "defer");
 });
 
 void test("parity: corrupt lines, odd values, and deferrals", () => {
