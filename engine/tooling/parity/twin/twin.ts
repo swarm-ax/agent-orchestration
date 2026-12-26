@@ -7,7 +7,7 @@
 // file this user can run, the engine side is that native binary and the report says so. With
 // `--chain` the copies are chained. stderr gets progress by phase every 25 calls and at the end.
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, statSync } from "node:fs";
+import { accessSync, constants, globSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
@@ -111,7 +111,10 @@ export function run(flags: readonly string[], env: NodeJS.ProcessEnv, orch = ORC
     return 1;
   }
   const since = Date.now() - hours * 3_600_000;
-  const roots = [join(home, ".claude", "projects"), join(home, ".codex", "sessions")];
+  const agy = globSync(".t3/userdata/providers/antigravity*/*/antigravity-acp/brain", {
+    cwd: home,
+  }).map((p) => join(home, p));
+  const roots = [join(home, ".claude", "projects"), join(home, ".codex", "sessions"), ...agy];
   let found, rows;
   try {
     found = extract(roots, since, home);
@@ -139,9 +142,7 @@ export function run(flags: readonly string[], env: NodeJS.ProcessEnv, orch = ORC
     return row === undefined ? [] : [{ argv, count, row }];
   });
   const forms = tally({ real, generated: [], skipped }, known);
-  const unscannedHarnesses = [join(home, ".gemini", "antigravity")].filter((p) =>
-    existsSync(p),
-  ).length;
+  const unscannedHarnesses = 0;
   const engine = native === undefined ? "node" : "native";
   const meta = { ...found, unscannedHarnesses };
   process.stdout.write(`${report(forms, min, engine, meta, chain, minNativeRate).join("\n")}\n`);

@@ -370,3 +370,60 @@ void test("a Codex cell's call runs in the workdir of its own object", () => {
     rmSync(top, { recursive: true, force: true });
   }
 });
+
+void test("Antigravity transcripts, static VAR/cd resolution, and --observed - stdin recovery", () => {
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-agy-"));
+  try {
+    const since = Date.parse("2026-12-24T00:00:00Z");
+    const at = new Date(since + 3_600_000).toISOString();
+    const agyRow = (CommandLine: string, Cwd = "/repo") =>
+      JSON.stringify({
+        created_at: at,
+        tool_calls: [{ name: "run_command", args: { CommandLine, Cwd } }],
+      });
+    writeFileSync(
+      join(top, "transcript_full.jsonl"),
+      [
+        // 1. Static VAR=value, export, $VAR, ${VAR}, and cd
+        agyRow(
+          'REPO=/w/sub; export NAME="foo"; cd "$REPO" && scripts/orch.py item --name "$NAME" --ref ${NAME}',
+        ),
+        // 2. Unresolvable variable stays skipped
+        agyRow('scripts/orch.py item --ref "$UNKNOWN"'),
+        // 3. --observed - with literal heredoc
+        agyRow("scripts/orch.py dispatch-check --observed - <<'EOF'\n{\"ok\":true}\nEOF"),
+        // 4. --observed - with literal echo pipe
+        agyRow("echo '{\"a\":1}' | scripts/orch.py dispatch-check --observed -"),
+        // 5. --observed - with literal printf pipe
+        agyRow("printf '%s' '{\"b\":2}' | scripts/orch.py dispatch-check --observed -"),
+        // 6. --observed - with cat <<'EOF' pipe
+        agyRow("cat <<'EOF' | scripts/orch.py dispatch-check --observed -\n{\"c\":3}\nEOF"),
+        // 7. --observed - with unrecoverable pipe stays skipped as variable
+        agyRow("jq . /tmp/x | scripts/orch.py dispatch-check --observed -"),
+      ].join("\n"),
+    );
+    // transcript.jsonl alongside transcript_full.jsonl is ignored to prevent double-counting
+    writeFileSync(join(top, "transcript.jsonl"), agyRow("scripts/orch.py policy"));
+
+    const found = extract([top], since, HOME);
+    assert.deepEqual(
+      found.calls.map(({ argv, cwd, stdin }) => [argv.join(" "), cwd, stdin ?? null]),
+      [
+        ["item --name foo --ref foo", "/w/sub", null],
+        ["dispatch-check --observed -", "/repo", '{"ok":true}\n'],
+        ["dispatch-check --observed -", "/repo", '{"a":1}\n'],
+        ["dispatch-check --observed -", "/repo", '{"b":2}'],
+        ["dispatch-check --observed -", "/repo", '{"c":3}\n'],
+      ],
+    );
+    assert.deepEqual(
+      found.skipped.map(({ argv, skip }) => [argv.join(" "), skip]),
+      [
+        ["item --ref", "variable"],
+        ["dispatch-check --observed -", "variable"],
+      ],
+    );
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+});

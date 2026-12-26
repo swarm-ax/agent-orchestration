@@ -34,6 +34,7 @@ import { same, snapshot, touched, type Tree } from "./tree.ts";
 export interface Call {
   readonly argv: readonly string[];
   readonly cwd: string;
+  readonly stdin?: string;
 }
 
 export type Verdict =
@@ -256,7 +257,7 @@ function secondRun(state: State, onPython: OnPython, argv: readonly string[], co
 }
 
 /** One call's row; it leaves the copies ready for the next call. */
-function replayCall(state: State, { argv: words, cwd }: Call): Row {
+function replayCall(state: State, { argv: words, cwd, stdin }: Call): Row {
   const { options, work, ids } = state;
   const command = words[0] ?? "";
   const gone = {
@@ -272,7 +273,13 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
   // What every run of the call printed, Python's too, even one cut or with no answer.
   const heard: string[] = [];
   const run: Runner = (copy, line, env = state.env) => {
-    const call = { cwd, env: { ...env, AO_NO_DAEMON: "1" }, command: line, words };
+    const file = join(copy.tmp, ".ao-stdin");
+    if (stdin !== undefined) writeFileSync(file, stdin);
+    const cmd =
+      stdin === undefined
+        ? line
+        : ["/bin/sh", "-c", 'f="$1"; shift; exec "$@" < "$f"', "_", file, ...line];
+    const call = { cwd, env: { ...env, AO_NO_DAEMON: "1" }, command: cmd, words };
     const ran = inBox(copy, state.real, call, options.timeoutMs ?? 60_000);
     heard.push(ran.stdout, ran.stderr);
     if (ran.overflowed) state.skipped.push(UNHEARD);
