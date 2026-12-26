@@ -7,7 +7,7 @@ import { makeRepo, makeBox, NOW, runPython, pinUuid } from "./cra5a-fixtures.pro
 import { runReviewRoundCommand } from "./review-round-cli.ts";
 
 const forge = "github.com/acme/widget#1";
-const local = ["--ref", "item", "--self", "--run-id", "r1"];
+const local = ["--ref", "topic", "--self", "--run-id", "r1"];
 function setup(cwd: string, assets = "", ledger = "") {
   const box = makeBox(assets, ledger);
   const flags = ["--now", NOW, "--assets", box.assets, "--ledger", box.tsLedger];
@@ -112,7 +112,7 @@ for (const kind of ["padding", "overlay", "policy"]) {
       );
     const { run, gitCalls, tsLedger } = setup(cwd, kind === "overlay" ? "harnesses: {}\n" : "");
     const result = run([
-      ...local.map((v) => (kind === "padding" && v === "item" ? " item " : v)),
+      ...local.map((v) => (kind === "padding" && v === "topic" ? " topic " : v)),
       "--repo-dir",
       cwd,
     ]);
@@ -190,16 +190,16 @@ void test("unrelated checkout policy does not apply to a named project", () => {
     '## Orchestration\n- Repo-name: widget\n- Review-options: {"post_cap_fix_review":"once"}\n',
   );
   const { compare } = setup(cwd);
-  assert.equal(compare(["--ref", "item", "--repo-name", "other", "--cap"]), 3);
+  assert.equal(compare(["--ref", "topic", "--repo-name", "other", "--cap"]), 3);
 });
 void test("review round tagged as a skill component needs Python cap history", () => {
   const row = {
     event: "review-round",
     repo: "widget",
-    ref: "item",
+    ref: "topic",
     run_id: "previous",
     result: "clean",
     component: "skill:agent-orchestration",
   };
-  checkDefer(JSON.stringify(row) + "\n", ["--ref", "item", "--cap"], 3, "0/3");
+  checkDefer(JSON.stringify(row) + "\n", ["--ref", "topic", "--cap"], 3, "0/3");
 });

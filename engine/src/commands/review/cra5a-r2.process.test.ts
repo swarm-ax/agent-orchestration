@@ -92,9 +92,9 @@ void test("a follow-up self-review ignores the previous round's gate", (t) => {
   ).parity();
 });
 void test("invalid repo name precedes cross-project admission", () => {
-  const t = trial({ event: "self-review", repo: "widget", ref: "item", run_id: "prior" }, [
+  const t = trial({ event: "self-review", repo: "widget", ref: "topic", run_id: "prior" }, [
     "--ref",
-    "item",
+    "topic",
     "--repo-name",
     "acme/widget",
     ...self,

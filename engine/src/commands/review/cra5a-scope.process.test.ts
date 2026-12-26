@@ -93,7 +93,7 @@ for (const kind of ["fork", "rename"]) {
     );
   });
 }
-for (const mode of ["self", "cap", "range", "unrelated"]) {
+for (const mode of ["self", "cap", "range", "unrelated", "PR-1", "#1", "1"]) {
   void test("ID15 local plan " + mode, (t) => {
     pinUuid(t);
     const { git, base, head, tsLedger, compare } = setup();
@@ -115,6 +115,14 @@ for (const mode of ["self", "cap", "range", "unrelated"]) {
       json({ ...common, event: "implementation", run_id: "i1" }) +
         json({ ...common, event: "review-round", run_id: "r1", result: "clean" }),
     );
+    if (["PR-1", "#1", "1"].includes(mode)) {
+      for (const flags of [self, ["--cap"]]) {
+        const py = compare(mode, flags, "unported review history");
+        assert.equal(py.rc, 3, py.stdout);
+        assert.ok(py.stdout.includes("local plan plan-x overlaps"), py.stdout);
+      }
+      return;
+    }
     const args =
       mode === "range"
         ? ["--cap", "--base", base, "--head", tip]

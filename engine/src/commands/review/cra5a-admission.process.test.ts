@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -10,7 +10,7 @@ const forge = "github.com/acme/widget#42";
 const self = ["--self", "--run-id", "s1"];
 const json = (row: object) => JSON.stringify(row) + "\n";
 function fixture(seed = "") {
-  const { cwd, base, head } = makeRepo();
+  const { cwd, base, head, git } = makeRepo();
   const { tsLedger, assets, env, gitCalls } = makeBox(
     "preferences:\n  review:\n    max_rounds: 1\n    on_cap: ask\n",
     seed,
@@ -27,7 +27,7 @@ function fixture(seed = "") {
     "--evidence",
     "ev",
   ];
-  function probe(ref: string, mode: string[], dir = cwd) {
+  function probe(ref: string, mode: string[], dir = cwd, workDir = cwd) {
     const argv = [
       "--ref",
       ref,
@@ -42,11 +42,11 @@ function fixture(seed = "") {
       NOW,
     ];
     const before = readFileSync(tsLedger);
-    const py = runPython(cwd, argv, env);
+    const py = runPython(workDir, argv, env);
     const bytes = readFileSync(tsLedger);
     writeFileSync(tsLedger, before);
     const calls = gitCalls();
-    const result = runReviewRoundCommand(argv, { cwd, env });
+    const result = runReviewRoundCommand(argv, { cwd: workDir, env });
     const after = readFileSync(tsLedger);
     const spawned = gitCalls();
     const parity = () => {
@@ -66,7 +66,7 @@ function fixture(seed = "") {
     };
     return { py, bytes, before, parity, defer };
   }
-  return { cwd, probe, round, tsLedger };
+  return { cwd, probe, round, tsLedger, git };
 }
 for (const kind of [
   "missing run",
@@ -109,30 +109,40 @@ for (const kind of [
 const routes = ["pull", "pulls", "pull-requests", "issues", "merge_requests"];
 for (const ref of [
   "item",
+  "item-",
+  "a/PULL/1",
+  "a/pull/./1",
+  "a-pull-1",
+  "a/pull-x",
+  "a/pull-1",
+  "fix pull 1",
+  "a" + " ".repeat(62) + "b",
+  "A/PULL/1",
+  "A/PULL/./1",
+  "fix/handle-issues-12",
+  "feature/auto-pull-requests-5",
+  "a/b-pull-1",
+  "x/y-merge_requests-3",
+  "docs/fix-pull-1-files",
+  "fix/x-pull-abc",
+  "github.com/acme/widget-pull-1",
   ...routes.map((r) => "a/" + r + "/1"),
   "foo/pull",
   "foo/pull/",
   "foo@bar",
   "foo?bar",
 ]) {
-  void test("ambiguous local history: " + ref, (t) => {
-    pinUuid(t);
-    const { probe, round, tsLedger } = fixture();
+  void test("ID18 excluded " + ref, () => {
+    const { probe, tsLedger } = fixture();
     const first = probe(ref, self);
-    assert.equal(first.py.rc, 0, first.py.stdout);
-    first.parity();
-    const second = probe(ref, ["--self", "--run-id", "s2"]);
-    assert.ok(second.py.stdout.includes("1/2"), second.py.stdout);
-    assert.ok(second.bytes.length > second.before.length);
-    writeFileSync(tsLedger, "");
-    const prior = probe(ref, round);
-    assert.equal(prior.py.rc, 0, prior.py.stdout);
-    writeFileSync(tsLedger, prior.bytes);
-    const cap = probe(ref, ["--cap"]);
-    assert.equal(cap.py.rc, 3, cap.py.stdout);
-    assert.deepEqual(cap.bytes, cap.before);
-    second.defer("local ref collision");
-    cap.defer("local ref collision");
+    first.defer("unsupported review ref");
+    writeFileSync(tsLedger, first.bytes);
+    probe(ref, ["--self", "--run-id", "s2"]).defer("unsupported review ref");
+    writeFileSync(
+      tsLedger,
+      json({ event: "review-round", repo: "widget", ref: "1", run_id: "old", result: "clean" }),
+    );
+    probe(ref, ["--cap"]).defer("unsupported review ref");
   });
 }
 for (const tail of [
@@ -217,4 +227,84 @@ void test("a pull URL cannot inherit another proof route", () => {
     }),
   );
   probe("https://github.com/acme/widget/pull/42", self).defer("unverified review history");
+});
+for (const prior of ["acme/widget#feat-x", "a-pull-feat-x", "a/pull/feat-x"]) {
+  void test("ID19 prior " + prior, () => {
+    const { probe } = fixture(
+      json({ event: "review-round", ref: prior, repo: "widget", run_id: "old", result: "clean" }),
+    );
+    for (const mode of [self, ["--cap"]]) {
+      const p = probe("feat-x", mode);
+      assert.equal(p.py.rc, 3, p.py.stdout);
+      assert.ok(p.py.stdout.includes("inspect identity"), p.py.stdout);
+      p.defer("mixed review ref spellings");
+    }
+  });
+}
+for (const field of ["item_id", "local_id"]) {
+  void test("ID19 witness " + field, () => {
+    const { probe } = fixture(
+      json({
+        event: "self-review",
+        ref: "other",
+        repo: "widget",
+        ref_identity: { [field]: "feat-x" },
+      }),
+    );
+    probe("feat-x", self).defer("mixed review ref spellings");
+  });
+}
+for (const ref of [
+  "feat-x",
+  "feat/x",
+  "fix login",
+  "item-7",
+  "fix/x-pulls",
+  "fix/x-issue-12",
+  "Feature-X",
+  "a-pull",
+  "pull-1",
+  "ITEM",
+]) {
+  void test("ID18 native " + ref, (t) => {
+    pinUuid(t);
+    const { probe, round, tsLedger } = fixture();
+    for (const mode of [self, ["--self", "--run-id", "s2"], ["--cap"]]) {
+      if (mode[0] === "--cap") {
+        writeFileSync(tsLedger, "");
+        const seed = probe(ref, round);
+        assert.equal(seed.py.rc, 0, seed.py.stdout);
+        writeFileSync(tsLedger, seed.bytes);
+      }
+      const p = probe(ref, mode);
+      assert.equal(p.py.rc, 0, p.py.stdout);
+      assert.ok(!p.py.stdout.includes("advisory:") && !p.bytes.includes("ref_shadow"));
+      p.parity();
+    }
+  });
+}
+for (const ref of ["a-PULL-42", "a/pull/./42", "a/PULL/42", "a/pull/17/issues/42"]) {
+  void test("route marker in prior label: " + ref, () => {
+    const { probe } = fixture(json({ event: "self-review", repo: "widget", ref, run_id: "old" }));
+    probe(forge, self).defer("mixed review ref spellings");
+  });
+}
+void test("non-ASCII local label defers before Git", () => {
+  fixture().probe("café", self).defer("non-ASCII review ref");
+});
+void test("cap bypasses target inspection before a malformed ledger hold", () => {
+  const { probe, round } = fixture("\ufeff\n");
+  const p = probe("topic", ["--cap", ...round.slice(4, 8)]);
+  assert.equal(p.py.rc, 3, p.py.stdout);
+  p.parity();
+});
+void test("invalid policy name cannot supply a held repository", () => {
+  const { cwd, probe, git } = fixture("\ufeff\n");
+  git("remote", "remove", "origin");
+  writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n- Repo-name: bad/repo\n");
+  const dir = join(cwd, "..", "wt-topic");
+  renameSync(cwd, dir);
+  const p = probe("topic", self, dir, dir);
+  assert.equal(p.py.rc, 1, p.py.stdout);
+  p.defer("Repo-name needs Python");
 });
