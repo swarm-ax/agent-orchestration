@@ -1,0 +1,298 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+
+import { spawnExec, type Exec, type ExecOutcome } from "../../core/entry.ts";
+import { tryLockDb } from "../shared/lock-db.ts";
+import { landCheckCmd, nodeCompositorPorts } from "./entry-p9b.ts";
+import { recheckLedger } from "./forge/entry.ts";
+
+const json = (r: unknown) => JSON.stringify(r) + "\n";
+const usage = json({ event: "usage" });
+const archive = (p: string) => p + ".archive-0000000000000001";
+function scratch(t: TestContext) {
+  const dir = fs.mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "landing-tail-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return { dir, path: join(dir, "ledger.jsonl"), env: { HOME: dir, PATH: process.env.PATH } };
+}
+
+for (const host of ["github.com", "gitlab.com"]) {
+  void test(`physical positions across sparse archives and live rows on ${host}`, (t) => {
+    const { dir, path, env } = scratch(t);
+    const row = json({ event: "review-round", ref: host + "/org/demo#7" });
+    fs.writeFileSync(archive(path), usage + "\n" + row + usage + row + usage);
+    fs.writeFileSync(path, usage + row + usage + row + usage);
+    const ports = nodeCompositorPorts({ cwd: dir, env, out: () => undefined });
+    ports.withSnapshot(path, (s) => {
+      s.ensureLoaded();
+      const entries = ports.readReviewEntries(path);
+      assert.ok(entries.every(([, r]) => r.get("ref") === host + "/org/demo#7"));
+      assert.deepEqual(
+        entries.map(([pos]) => pos),
+        [2, 4, 7, 9],
+      );
+    });
+  });
+}
+for (const archived of [true, false]) {
+  void test(`malformed initial row never becomes evidence (archive=${archived})`, (t) => {
+    const { dir, path, env } = scratch(t);
+    fs.writeFileSync(path, usage);
+    fs.writeFileSync(archived ? archive(path) : path, "[]\n");
+    const ports = nodeCompositorPorts({ cwd: dir, env, out: () => undefined });
+    ports.withSnapshot(path, (s) => {
+      assert.throws(() => s.ensureLoaded(), /malformed/);
+      fs.appendFileSync(path, usage);
+      assert.throws(() => s.ensureLoaded(), /malformed/);
+    });
+  });
+}
+
+void test("execution recheck advances irrelevant tails and releases before reload", () => {
+  for (const relevant of [true, false]) {
+    const calls: string[] = [];
+    const a = {
+      _landing_evidence_revision: 1,
+      _revalidate_ledger_decision: () => {
+        calls.push("validate");
+        return null;
+      },
+    };
+    const ports = {
+      lock: <T>(_d: number | undefined, work: () => T) => {
+        calls.push("lock");
+        try {
+          return work();
+        } finally {
+          calls.push("release");
+        }
+      },
+      revision: () => 2,
+      refreshLocked: () => calls.push("invalidate"),
+      advanceIfUnaffected: () => !relevant,
+      reloadUnlocked: () => {
+        calls.push("reload");
+        return 2;
+      },
+    };
+    assert.equal(
+      recheckLedger(a, ports, undefined, () => calls.push("run")),
+      null,
+    );
+    assert.equal(a._landing_evidence_revision, 2);
+    assert.deepEqual(calls, [
+      ...(relevant ? ["lock", "release", "reload", "validate"] : []),
+      "lock",
+      "run",
+      "release",
+    ]);
+  }
+});
+
+function repo(t: TestContext) {
+  const { dir, path, env } = scratch(t);
+  const cwd = join(dir, "checkout");
+  fs.mkdirSync(cwd);
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.org", ...args], {
+      cwd,
+      env,
+      encoding: "utf8",
+    }).trim();
+  git("init", "-q", "-b", "main");
+  fs.writeFileSync(
+    join(cwd, "AGENTS.md"),
+    "## Orchestration\n- Repo-name: demo\n- Land: squash merge\n",
+  );
+  git("add", ".");
+  git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD");
+  git("remote", "add", "origin", "https://github.com/org/demo.git");
+  git("update-ref", "refs/remotes/origin/main", base);
+  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  git("checkout", "-qb", "feat");
+  fs.writeFileSync(join(cwd, "change"), "change");
+  git("add", ".");
+  git("commit", "-qm", "change");
+  const head = git("rev-parse", "HEAD");
+  const assets = join(dir, "assets.yaml");
+  fs.writeFileSync(assets, "preferences: {}\n");
+  const row = {
+    event: "review-round",
+    repo: "demo",
+    ref: "#7",
+    base,
+    head,
+    result: "clean",
+    dirty: false,
+    run_id: "rev",
+    evidence: ["diff-ok"],
+    ts: "2026-12-25T10:00:00Z",
+  };
+  const args = [
+    "--ref",
+    row.ref,
+    "--risk",
+    "low",
+    "--repo-dir",
+    cwd,
+    "--base",
+    base,
+    "--head",
+    head,
+    "--assets",
+    assets,
+    "--ledger",
+    path,
+  ];
+  const cache = new Map<string, ExecOutcome>();
+  const exec: Exec = (req) => {
+    const key = JSON.stringify(req.args);
+    const result = cache.get(key) ?? spawnExec(req);
+    cache.set(key, result);
+    return result;
+  };
+  return { path, row, run: () => landCheckCmd(args, { cwd, env, exec }) };
+}
+
+void test("landCheckCmd: concurrent tail equals a cold read, including actions and ledger", (t) => {
+  const { path, row, run } = repo(t);
+  const other = { repo: "other", ref: "#99", run_id: "other" };
+  const changes: [string, boolean, () => void][] = [];
+  const append = (name: string, reload: boolean, value: string) =>
+    changes.push([name, reload, () => fs.appendFileSync(path, value)]);
+  for (const event of [
+    "usage",
+    "gate",
+    "quota-sample",
+    "stalled-tick",
+    "board-nudge",
+    "runtime-evidence",
+  ])
+    append(event, false, json({ event }));
+  for (const event of [
+    "review-round",
+    "select",
+    "select-receipt",
+    "complete",
+    "failure",
+    "friction",
+    "dispatch-check",
+  ])
+    append(event, false, json({ ...other, event }));
+  append("same repo", false, json({ ...other, repo: "demo", event: "review-round" }));
+  for (const event of [
+    "review-cap",
+    "complete",
+    "self-review",
+    "scope",
+    "identity-correction",
+    "ReviewFindingAdjudicated",
+    "future",
+  ])
+    append(event, true, json({ event, repo: "demo", ref: "#7" }));
+  append(
+    "finding",
+    true,
+    json({ ...row, result: "findings", run_id: "bad", findings: { correctness: 1 } }),
+  );
+  append("shadow", true, json({ ...other, event: "review-round", ref: "#7" }));
+  append("moved", true, json({ ...other, event: "complete", run_id: "rev" }));
+  append("linked", true, json({ ...other, event: "review-round", linked_issues: ["#7"] }));
+  for (const raw of [
+    "{\n",
+    "[]\n",
+    "123\n",
+    usage.trim(),
+    usage.replace("\n", "\r\n"),
+    " ".repeat(262145) + usage,
+  ])
+    append("physical " + raw.length, true, raw);
+  changes.push(
+    ["truncate", true, () => fs.truncateSync(path)],
+    [
+      "rotate",
+      true,
+      () => {
+        fs.renameSync(path, path + ".archive-0000000000000002");
+        fs.writeFileSync(path, usage);
+      },
+    ],
+  );
+  const lock = path + ".reviews.lock.sqlite";
+  let inject: (() => void) | undefined;
+  let scans = 0;
+  let active = -1;
+  let persisted = 0;
+  let violations = 0;
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now + 60000);
+  const unlocked = () => {
+    if (!fs.existsSync(lock)) return;
+    const handle = tryLockDb(lock);
+    if (!handle) return void violations++;
+    handle.release();
+  };
+  const rename = fs.renameSync;
+  t.mock.method(fs, "renameSync", (...args: Parameters<typeof rename>) => {
+    if (String(args[1]).includes("ledger-summary")) {
+      unlocked();
+      persisted++;
+    }
+    rename(...args);
+  });
+  const open = fs.openSync;
+  const read = fs.readSync;
+  const restore = () => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  };
+  t.after(restore);
+  t.mock.method(fs, "openSync", (...args: Parameters<typeof open>) => {
+    if (args[0] === lock && inject) {
+      const change = inject;
+      inject = undefined;
+      change();
+    }
+    if (args[0] === archive(path)) unlocked();
+    const fd = open(...args);
+    if (args[0] === path) active = fd;
+    return fd;
+  });
+  t.mock.method(fs, "readSync", (fd: number, ...args: unknown[]) => {
+    if (args[3] === null && fd === active) {
+      unlocked();
+      active = -1;
+      scans++;
+    }
+    return Reflect.apply(read, fs, [fd, ...args]);
+  });
+  syncBuiltinESMExports();
+  for (const [name, reload, change] of changes) {
+    const attempt = (fast: boolean) => {
+      for (const f of fs.readdirSync(join(path, "..")))
+        if (f.startsWith("ledger.")) fs.rmSync(join(path, "..", f), { force: true });
+      fs.writeFileSync(archive(path), usage);
+      fs.writeFileSync(path, json(row));
+      if (fast) inject = change;
+      else change();
+      scans = 0;
+      const result = run();
+      const count = scans;
+      assert.equal(inject, undefined, JSON.stringify(result));
+      const ledger = fs.readFileSync(path, "utf8");
+      return { out: { result, ledger }, count };
+    };
+    const fast = attempt(true);
+    const fresh = attempt(false);
+    assert.deepEqual(fast.out, fresh.out, name);
+    if (name === "usage")
+      assert.equal(fast.out.result.status === "handled" && fast.out.result.exitCode, 0);
+    assert.equal(fast.count > fresh.count, reload, name + " " + fast.count + "/" + fresh.count);
+    assert.equal(violations, 0, "full ledger IO inside reviews lock");
+    assert.ok(persisted > 0);
+  }
+});
