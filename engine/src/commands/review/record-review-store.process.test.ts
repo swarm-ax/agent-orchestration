@@ -284,6 +284,7 @@ void test("a turn the port does not record defers inside the lock and writes not
       "adjudicated rounds need the adjudication records",
     ],
     [{ ...round, note: 0.5 }, {}, "a review row holds a float or an integer past 2**53"],
+    [{ ...round, note: -0 }, {}, "a review row holds a float or an integer past 2**53"],
     [{ ...round, ref: 7 }, {}, "a turn key that is not a string"],
   ];
   for (const [record, overrides, message] of cases) {

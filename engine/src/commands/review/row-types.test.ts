@@ -3,8 +3,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { pyJsonLoads } from "../landing/forge/py-json.ts";
+import { pyJsonLoads, PyFloat } from "../landing/forge/py-json.ts";
 import type { PyObject } from "../landing/forge/py-json.ts";
+import { pyTruthy } from "../landing/forge/py-value.ts";
+import { truthy } from "./projection.ts";
 import { Defer } from "./report-text.ts";
 import { reviewRow } from "./row-types.ts";
 
@@ -98,4 +100,25 @@ void test("keys keep Python's order; an integer-like key defers; __proto__ stays
   assert.ok(Object.hasOwn(proto, "__proto__"));
   assert.equal(Object.getPrototypeOf(proto), Object.prototype);
   assert.equal(({} as Record<string, unknown>).polluted, undefined);
+});
+
+void test("decoded floats use Python truthiness", () => {
+  for (const [value, expected] of [
+    [0, false],
+    [-0, false],
+    [1.5, true],
+  ] as const) {
+    const decoded = new PyFloat(value);
+    assert.equal(pyTruthy(decoded), expected);
+    assert.equal(truthy(decoded), expected);
+  }
+});
+
+void test("read-only decoding keeps Python floats through nested extras", () => {
+  const text = with_(`"extra":{"scores":[1.0,1e-05,-0.0,0.0]}`);
+  const decoded = reviewRow(pyJsonLoads(text) as PyObject, { allowFloat: true });
+  const scores = (decoded.extra as { scores: unknown[] }).scores;
+  assert.ok(scores.every((value) => value instanceof PyFloat));
+  assert.deepEqual(scores.map(String), ["1.0", "1e-05", "-0.0", "0.0"]);
+  assert.throws(() => row(text), { message: "a review row holds a float" });
 });
