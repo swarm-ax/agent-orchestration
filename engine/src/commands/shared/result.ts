@@ -1,3 +1,5 @@
+import { Defer } from "../review/report-text.ts";
+
 /** `defer` means: run the Python oracle (fail closed, never a guess). */
 export type CommandResult =
   | { status: "handled"; exitCode: number; stdout: string; stderr: string }
@@ -30,7 +32,8 @@ export function guarded(run: () => CommandResult): CommandResult {
   try {
     return run();
   } catch (error) {
-    if (error instanceof Deferral) return { status: "defer", reason: error.message };
+    if (error instanceof Deferral || error instanceof Defer)
+      return { status: "defer", reason: error.message };
     if (error instanceof Finished) return error.result;
     const cause = error instanceof Error ? error.message : String(error);
     // The shadow record buckets on the colon.

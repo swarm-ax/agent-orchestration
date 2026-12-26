@@ -22,6 +22,8 @@ export function calibrationAssets({ cwd, assetsPath, env }: LedgerEnv): Source {
   const { assets, text } = logAssets(cwd, file, env);
   if (assets.has("harnesses") || preference(assets, "history.continuation_hours") !== undefined)
     deferNow("calibration preferences need Python");
+  if (preference(assets, "models") !== undefined)
+    deferNow("calibration model preferences need Python");
   requirePlainProviders(assets, text, false);
   return { file, assets, env };
 }

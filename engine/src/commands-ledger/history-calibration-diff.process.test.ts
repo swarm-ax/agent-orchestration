@@ -36,8 +36,9 @@ function turn(index: number, model = "model-a", outcome = "ok", day = "01"): Row
   ];
 }
 
-function receipt(inverted = false, day = "01"): Row {
+function receipt(inverted = false, day = "01", reverse = false): Row {
   const candidates = ["pool-a:model-a@high", "pool-a:model-b@high"];
+  if (reverse) candidates.reverse();
   return of("select-receipt", `${day}T09:00:00`, {
     role: "implementer",
     complexity: "standard",
@@ -106,6 +107,26 @@ const cases: Case[] = [
     name: "replacement lineage",
     rows: [...turn(1, "model-a", "failed"), ...turn(2, "model-b")],
     extra: { "catalog.local.yaml": LOCAL + "    replaces: model-a\n" },
+  },
+  {
+    name: "walk-forward evidence gates pass",
+    rows: [
+      ...Array.from({ length: 8 }, (_, batch) =>
+        Array.from({ length: 6 }, (_, i) =>
+          turn(
+            batch * 6 + i,
+            i < 3 ? "model-a" : "model-b",
+            i < 3 ? "failed" : "ok",
+            String(batch + 1).padStart(2, "0"),
+          ),
+        ).flat(),
+      ).flat(),
+      receipt(false, "09"),
+      receipt(false, "09", true),
+      receipt(false, "09", true),
+    ],
+    extra: { "catalog.local.yaml": LOCAL },
+    match: pythonRegex("evidence gates passed"),
   },
   { name: "empty check", match: pythonRegex(String.raw`0 predictions; Brier n/a`) },
   { name: "one sample", rows: turn(1), match: pythonRegex(String.raw`1 predictions; Brier`) },

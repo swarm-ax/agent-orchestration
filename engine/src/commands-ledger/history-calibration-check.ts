@@ -131,11 +131,10 @@ function strictFolds(data: Inputs, dataset: Dataset) {
     ref ??= stamp;
     const elapsed = (stamp - ref) / DAY / data.settings.halfLife;
     if (elapsed > 256) deferNow("walk-forward reanchor needs Python");
-    while (pos < samples.length) {
+    for (; pos < samples.length; pos++) {
       const sample = samples[pos]?.[0];
       if (sample === undefined || sample.observed >= stamp) break;
       evidence.add(sample, stamp, undefined, ref);
-      pos++;
     }
     evidence.scale = 2 ** -elapsed;
     return evidence;

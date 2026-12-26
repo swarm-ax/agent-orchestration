@@ -1,9 +1,8 @@
 import { dirname, join } from "node:path";
 
-import { parseFlagsWith, type Spec } from "../commands/shared/argv.ts";
 import { calibrationDataset, calibrationFit, quality } from "../outcomes/entry.ts";
 import { CAP, more, shown } from "../supervision/text.ts";
-import { text } from "./argv.ts";
+import { parseFlags, text, type Spec } from "./argv.ts";
 import { checkCalibration, digits } from "./history-calibration-check.ts";
 import {
   calibrationAssets,
@@ -36,8 +35,11 @@ function report(fit: ReturnType<typeof calibrationFit>, minItems: number, full: 
   const title = `coverage: complexity ${coverage.complexity}/${totalItems}; risk ${coverage.risk}/${totalItems}; effort ${coverage.effort}/${totalItems}; quality ${coverage.quality}/${totalItems}; joint context ${knownItems}/${totalItems}`;
   const details: string[] = [];
   const efforts: string[] = [];
-  for (const [key, cells] of [...fit.rungs].sort(([a], [b]) => cmp(a, b))) {
-    const [model = "", effort = ""] = JSON.parse(key) as string[];
+  const sorted = [...fit.rungs].map(
+    ([key, cells]) => [JSON.parse(key) as [string, string], cells] as const,
+  );
+  sorted.sort(([[a, b]], [[c, d]]) => cmp(a, c) || cmp(b, d));
+  for (const [[model, effort], cells] of sorted) {
     const label = `${shown(model, 80)}@${shown(effort, 24)}`;
     const tiers = new Map<string, { weight: number; n: number }>();
     for (const [, { stratum, counts }] of [...cells].sort(([a], [b]) => cmp(a, b))) {
@@ -62,11 +64,7 @@ function report(fit: ReturnType<typeof calibrationFit>, minItems: number, full: 
 }
 
 export function calibrationView(argv: readonly string[], input: LedgerEnv): LedgerCommandResult {
-  const flags = parseFlagsWith(
-    { token: () => {}, value: (arg) => arg !== "" && arg.isWellFormed() && !arg.includes("\0") },
-    SPEC,
-    argv,
-  );
+  const flags = parseFlags(SPEC, argv);
   const role = text(flags, "--role") || "implementer";
   if (!flags.has("--now")) return deferNow("calibration wall clock needs Python");
   if (input.env?.AO_LEDGER_CACHE !== "0" && role === "implementer")
@@ -90,10 +88,7 @@ export function calibrationView(argv: readonly string[], input: LedgerEnv): Ledg
     deferNow("calibration revisions or snapshots need Python");
   const fit = calibrationFit(dataset, catalog, settings, now);
   const lines = report(fit, settings.minItems, flags.has("--full"));
-  if (!flags.has("--check"))
-    return handled(0, [
-      ...lines,
-      `ok: calibration ${settings.mode}; ${fit.totalItems} finished attempts`,
-    ]);
-  return checkCalibration(data, dataset, rows, now, fit.covered, lines);
+  if (flags.has("--check")) return checkCalibration(data, dataset, rows, now, fit.covered, lines);
+  lines.push(`ok: calibration ${settings.mode}; ${fit.totalItems} finished attempts`);
+  return handled(0, lines);
 }
