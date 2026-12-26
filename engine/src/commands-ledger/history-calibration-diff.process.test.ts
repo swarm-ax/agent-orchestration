@@ -8,6 +8,7 @@ import test from "node:test";
 import type { Row } from "../outcomes/entry.ts";
 import { of, write } from "../outcomes/synthetic.test.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { runNodePorted } from "../slice-router/wire-node.ts";
 import { runLedgerCommand } from "./entry.ts";
 
 const ORCH = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
@@ -74,11 +75,38 @@ type Case = {
   flags?: string[];
   extra?: Record<string, string>;
   code?: number;
-  defer?: true;
+  defer?: string;
   match?: RegExp;
 };
 
 const cases: Case[] = [
+  {
+    name: "invalid model preferences",
+    extra: { "assets.yaml": "preferences:\n  models: bad\n" },
+    defer: "calibration model preferences need Python",
+    code: 1,
+  },
+  ...[
+    ["high", "high!"],
+    ['a"b', "a[b"],
+    ["a", "a "],
+  ].map((efforts): Case => ({
+    name: `tuple order for ${JSON.stringify(efforts)}`,
+    rows: efforts.flatMap((effort, index) =>
+      turn(index, "model-a", "failed").map((row) => ({ ...row, effort })),
+    ),
+  })),
+  ...[false, true].map((full): Case => ({
+    name: full ? "full reports all rungs" : "default report caps rungs",
+    rows: Array.from({ length: 11 }, (_, index) => turn(index, `model-${index}`, "failed")).flat(),
+    flags: full ? [...report, "--full"] : report,
+    match: full ? pythonRegex("model-9@high") : pythonRegex("1 more"),
+  })),
+  {
+    name: "replacement lineage",
+    rows: [...turn(1, "model-a", "failed"), ...turn(2, "model-b")],
+    extra: { "catalog.local.yaml": LOCAL + "    replaces: model-a\n" },
+  },
   { name: "empty check", match: pythonRegex(String.raw`0 predictions; Brier n/a`) },
   { name: "one sample", rows: turn(1), match: pythonRegex(String.raw`1 predictions; Brier`) },
   {
@@ -113,12 +141,12 @@ const cases: Case[] = [
   },
   {
     name: "split storage stays with Python",
-    defer: true,
+    defer: "ledger.layout needs Python",
     extra: { "assets.yaml": "preferences:\n  ledger:\n    layout: split\n" },
   },
   {
     name: "revised samples stay with Python",
-    defer: true,
+    defer: "calibration revisions or snapshots need Python",
     rows: [...turn(1), of("revert", "02T10:00:00", { ref: "item-1" })],
   },
   {
@@ -151,8 +179,18 @@ const cases: Case[] = [
     flags: [...check, "--since", "invalid", "--complexity", "trivial", "--risk", "high"],
     match: pythonRegex(String.raw`4 predictions; Brier`),
   },
-  { name: "argparse option error", flags: [...check, "--risk", "invalid"], code: 2, defer: true },
-  { name: "argparse exclusivity", flags: [...check, "--models"], code: 2, defer: true },
+  {
+    name: "argparse option error",
+    flags: [...check, "--risk", "invalid"],
+    code: 2,
+    defer: "invalid choice",
+  },
+  {
+    name: "argparse exclusivity",
+    flags: [...check, "--models"],
+    code: 2,
+    defer: "flag needs argparse",
+  },
   {
     name: "invalid clock",
     flags: [...check, "--now", "2026-12-01"],
@@ -222,7 +260,8 @@ for (const item of cases) {
         assetsPath,
         env,
       });
-      if (item.defer === true) assert.equal(actual.status, "defer");
+      if (item.defer !== undefined)
+        assert.deepEqual(actual, { status: "defer", reason: item.defer });
       else
         assert.deepEqual(actual, {
           status: "handled",
@@ -258,3 +297,46 @@ await test("history calibration defers before opening files for unsupported opti
     reason: "calibration wall clock needs Python",
   });
 });
+
+const unusualRung = "pool-a:módelo@high";
+for (const [name, rows, assets] of [
+  ["effective rung", turn(0).map((row) => ({ ...row, effective: unusualRung })), LOCAL],
+  ["receipt rung", [{ ...receipt(), candidates: [unusualRung, "pool-a:model-b@high"] }], LOCAL],
+  [
+    "escalation rung",
+    [...turn(0), of("escalate", "01T10:30:00", { ref: "item-0", to: unusualRung })],
+    LOCAL,
+  ],
+  ["model text", turn(0, "model-\u088f"), LOCAL],
+  ["effort text", turn(0).map((row) => ({ ...row, effort: "high-\u088f" })), LOCAL],
+  ["exclusion text", [], "preferences:\n  selection:\n    calibration_exclude: ['\u088f']\n"],
+] as const) {
+  await test(`history calibration defers silently through the wire: ${name}`, async () => {
+    const base = mkdtempSync(join(tmpdir(), "calibration-wire-"));
+    try {
+      const cwd = write(base, 0, [...rows]);
+      const assetsPath = join(cwd, "assets.yaml");
+      writeFileSync(assetsPath, assets === LOCAL ? "" : assets);
+      writeFileSync(join(cwd, "catalog.local.yaml"), LOCAL);
+      const env = {
+        HOME: cwd,
+        AGENT_ORCHESTRATION_ASSETS: assetsPath,
+        AO_ENGINE: "ts",
+        AO_LEDGER_CACHE: "0",
+      };
+      const args = Object.freeze(["history", ...check, "--now", NOW]);
+      const before = snapshot(cwd);
+      const streams: string[] = [];
+      const collect = (value: string | Buffer): void => {
+        streams.push(String(value));
+      };
+      const code = await runNodePorted(args, { env, cwd, stdout: collect, stderr: collect });
+      assert.equal(code, undefined);
+      assert.deepEqual(streams, []);
+      assert.deepEqual(snapshot(cwd), before);
+      assert.deepEqual(args, ["history", ...check, "--now", NOW]);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+}
