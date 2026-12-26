@@ -130,7 +130,6 @@ export function selectAncestors(
   };
   const within = (older: string, newer: string): boolean => {
     guard();
-    readObjects = true;
     return git(["merge-base", "--is-ancestor", older, newer]).code === 0;
   };
   return { evidence, unchanged, within, readObjects: (): boolean => readObjects };

@@ -7,7 +7,7 @@ import { REPORT_CONTRACT } from "./rank.ts";
 import { recordSelection } from "./record-selection.ts";
 import { runInputs } from "./record-state.ts";
 import { rankReviewer, reviewerItemC6, type CrossFamilyC6Context } from "./reviewer-rank.ts";
-import { loadHeldHost } from "./select-early.ts";
+import { loadHeldHost, type SelectInputs } from "./select-early.ts";
 import { selectHold } from "./select-holds.ts";
 import { saveArchiveCache } from "./select-ledger.ts";
 import {
@@ -23,7 +23,7 @@ export type ReviewerCall = {
   /** `--role reviewer` was named; Python then prints the report contract. */
   explicit: boolean;
   available: readonly string[];
-  availableRaw?: string | undefined;
+  inputs: SelectInputs;
   implementer: string;
   complexity: string;
   risk: string;
@@ -38,12 +38,9 @@ export type ReviewerCall = {
 function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): RoutingResult {
   const { host, at } = loadHeldHost(call, env);
   const held = selectHold(call, host, env, at);
-  // Object presence may change without a ref moving, so a receipt cannot rely on it.
-  if (at?.ancestors.readObjects() === true && call.runId !== undefined)
-    deferNow("cross-repo shadow depends on git state read before the lock");
   // The cap is the one hold the port answers, and it exits 3.
   if (held.hold !== undefined) {
-    saveArchiveCache(host.pending, env.env);
+    if (host.pendingDefer === undefined) saveArchiveCache(host.pending, env.env);
     return handled(3, [...held.advisories, action(held.hold)]);
   }
   runInputs(call, host);
@@ -52,6 +49,10 @@ function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): Ro
     const c6Hold = reviewerItemC6(call.c6, host, call);
     if (c6Hold !== undefined) return handled(1, [...held.advisories, ...c6Hold]);
   }
+  // Object presence may change without a ref moving, so a receipt cannot rely on it.
+  if (at?.ancestors.readObjects() === true)
+    deferNow("cross-repo shadow depends on git state read before the lock");
+  if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
   const selection = ledgerLines(host);
   // Natively a map of a narrower value type does not lift into a row's.
   const scores = new Map<string, PyJson>();
@@ -70,11 +71,7 @@ function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): Ro
     followup: pick.followup,
     shadowed: held.shadowed === true,
   };
-  const guardedHost = {
-    ...host,
-    inputsUnchanged: () => host.inputsUnchanged() && (at?.ancestors.unchanged() ?? true),
-  };
-  const recorded = recordSelection(call, guardedHost, chosen, env, {
+  const recorded = recordSelection(call, host, chosen, env, {
     item: at?.item,
     tip: at?.tip,
     observedRuns: held.roundRuns,

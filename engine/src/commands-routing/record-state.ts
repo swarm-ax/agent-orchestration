@@ -1,11 +1,12 @@
 // What a reviewer `select` reads before it records a pick: the run ID and rubric of the call
 // (`selection_inputs`) and whether the pick would resolve a pending gate.
 import { randomUUID } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { pyJsonLoads, type PyObject } from "../commands/landing/forge/py-json.ts";
 import { gateLabel, gateRepoLabel, validEntry } from "../commands/ledger/gate-rows.ts";
+import type { ReadJournal } from "../commands/review/entry-e1.ts";
 import { runKey, sameRun } from "../commands/review/resolutions.ts";
 import { type RecordedCall, rubricOf } from "./record-rows.ts";
 import type { SelectHost } from "./select-host.ts";
@@ -39,17 +40,19 @@ export function runInputs(
 
 /** Python's `gate.passed()` after a pick writes only when the index holds this gate. */
 export function requireNoPendingGate(
+  journal: ReadJournal,
   ledger: string,
   ref: string,
   repo: () => string,
   keepIndex = false,
 ): void {
-  const index = `${realpathSync.native(ledger)}.gates.json`;
-  if (statSync(index, { throwIfNoEntry: false }) === undefined) return;
-  const loaded = pyJsonLoads(readFileSync(index, "utf8"));
+  const entry = journal.readFile(realpathSync.native(ledger) + ".gates.json");
+  if (entry.kind === "dangling") deferNow("dangling gate index");
+  if (entry.kind === "absent") return;
+  const loaded = pyJsonLoads(entry.bytes.toString("utf8"));
   if (!(loaded instanceof Map)) deferNow("the gate index needs Python");
   const entries = [...(loaded as PyObject)];
-  if (!entries.every(([key, entry]) => validEntry(key, entry)))
+  if (!entries.every(([key, value]) => validEntry(key, value)))
     deferNow("the gate index holds an invalid entry");
   if (entries.length === 0 && keepIndex) deferNow("empty gate index would be removed");
   if (entries.length === 0) return;

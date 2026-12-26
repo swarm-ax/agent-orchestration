@@ -304,15 +304,25 @@ const validCacheShape = (r: Record<string, unknown>): boolean =>
   typeof r.assets_providers_hash === "string";
 
 /** Read a discovery cache file without following symlinks or opening special files (FIFOs). */
-export function readDiscoveryCache(path: string): DiscoveryCache | undefined {
+export function readDiscoveryCache(
+  path: string,
+  read?: (path: string, noFollow: boolean) => Buffer | undefined,
+): DiscoveryCache | undefined {
   let fd: number | undefined;
   try {
-    const info = fs.lstatSync(path);
-    if (!info.isFile() || info.size > MAX_BYTES) return undefined;
-    fd = fs.openSync(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    const fInfo = fs.fstatSync(fd);
-    if (!fInfo.isFile() || fInfo.size > MAX_BYTES) return undefined;
-    const raw: unknown = JSON.parse(fs.readFileSync(fd, "utf8"));
+    let raw: unknown;
+    if (read !== undefined) {
+      const bytes = read(path, true);
+      if (bytes === undefined || bytes.length > MAX_BYTES) return undefined;
+      raw = JSON.parse(bytes.toString("utf8"));
+    } else {
+      const info = fs.lstatSync(path);
+      if (!info.isFile() || info.size > MAX_BYTES) return undefined;
+      fd = fs.openSync(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+      const fInfo = fs.fstatSync(fd);
+      if (!fInfo.isFile() || fInfo.size > MAX_BYTES) return undefined;
+      raw = JSON.parse(fs.readFileSync(fd, "utf8"));
+    }
     if (!isRec(raw) || !validCacheShape(raw)) return undefined;
     const { providers, pairs } = extractDiscoveryProviders(raw);
     const envId =

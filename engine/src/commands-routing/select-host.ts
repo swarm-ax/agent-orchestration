@@ -7,10 +7,16 @@ import { checkedAssets } from "../commands/ops/check.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
-import { assetsPresent, requireReadablePolicy } from "./assets-shape.ts";
-import { captureInputs, markOf, type Mark } from "./ledger-mark.ts";
+import { assetsPresent } from "./assets-shape.ts";
+import {
+  checkSelectPolicies,
+  selectJournal,
+  watchSelectCheckouts,
+  watchSelectPlans,
+  type SelectInputs,
+} from "./select-journal.ts";
 import { loadSelectLedger, type PendingArchiveWrite, type Row } from "./select-ledger.ts";
-import { deferNow, type RoutingEnv } from "./types.ts";
+import { conflictDefer, deferNow, type RoutingEnv } from "./types.ts";
 
 export type SelectHost = {
   /** The file as written: the ledger's cooldowns are not laid onto it yet. */
@@ -26,12 +32,8 @@ export type SelectHost = {
   unranked: readonly Row[];
   /** Unsaved archive summaries; persisted only when the final answer is native. */
   pending: readonly PendingArchiveWrite[];
-  /** Where the read of `rows` began: what was appended since is read under the reviews lock. */
-  mark: Mark;
-  /** The checkouts the call reads and their `inputsOf`, taken before anything is read. */
-  roots: readonly string[];
-  inputs: string;
-  inputsUnchanged: () => boolean;
+  journal: ReturnType<typeof selectJournal>["journal"];
+  pendingDefer?: string | undefined;
 };
 
 /** Python writes a date onto a follow-up that has none. */
@@ -44,24 +46,15 @@ function dated(followups: YamlValue | undefined): boolean {
   );
 }
 
-/** Python stops on a policy it cannot read, under `--repo-dir` too and with no round there. */
-function requireReadable(roots: readonly string[]): void {
-  try {
-    for (const root of roots) requireReadablePolicy(root);
-  } catch {
-    deferNow("repository policy cannot be read");
-  }
-}
-
 /** A stop the call can decide before the ledger is read, which costs most of the load. */
-export type Early = (host: Pick<SelectHost, "assets" | "plansDir">) => void;
+export type Early = (host: Pick<SelectHost, "assets" | "plansDir" | "journal">) => void;
 
 function read(
   env: RoutingEnv,
   repoDir: string,
   early: Early | undefined,
   afterRead: (() => void) | undefined,
-  extraFiles: readonly string[],
+  captured: SelectInputs | undefined,
   project?: (assets: YamlMap) => YamlMap,
 ): SelectHost {
   const given = env.assetsPath;
@@ -73,25 +66,22 @@ function read(
   const roots = [env.repoRoot, repoDir === "" ? "" : absolute(env.cwd, repoDir)].filter(
     (root) => root !== "",
   );
-  requireReadable(roots);
-  const { snapshot: inputs, unchanged: inputsUnchanged } = captureInputs(
-    path,
-    roots,
-    env.env,
-    env.cwd,
-    extraFiles,
-  );
+  const inputs = captured ?? selectJournal();
+  checkSelectPolicies(inputs.journal, roots, captured === undefined ? undefined : env.repoRoot);
+  const { journal } = inputs;
   // Time zero: Python's `select` says nothing about a stale catalog index, which `check` does.
-  const { assets, local } = checkedAssets(path, 0, false, project);
+  const { assets, local } = checkedAssets(path, 0, false, project, inputs.read);
+  const watchDefer = project === undefined ? watchSelectCheckouts(journal, roots, env) : undefined;
   if (!dated(assets.get("followups"))) deferNow("an undated follow-up would be written");
   // `check` reads the pinned file unmarked; the loader marks which entries the user vouches for.
   const catalog =
     local?.catalog ?? models.loadCatalog(skillFile("catalog.yaml"), path, () => undefined);
   const folder = dirname(path);
   const plansDir = join(folder, "plans");
-  early?.({ assets, plansDir });
-  const mark = markOf(join(folder, "ledger.jsonl"));
-  const ledger = loadSelectLedger(folder, env.env, afterRead);
+  const plansDefer = watchSelectPlans(journal, plansDir);
+  early?.({ assets, plansDir, journal });
+  const ledger = loadSelectLedger(folder, env.env, journal, afterRead);
+  const pendingDefer = watchDefer ?? plansDefer ?? ledger.pendingDefer;
   return {
     assets,
     catalog,
@@ -101,10 +91,8 @@ function read(
     rows: ledger.rows,
     unranked: ledger.unranked,
     pending: ledger.pending,
-    mark,
-    roots,
-    inputs,
-    inputsUnchanged,
+    journal,
+    ...(pendingDefer === undefined ? {} : { pendingDefer }),
   };
 }
 
@@ -115,20 +103,23 @@ export function loadSelectHost(
   options?: {
     project?: (assets: YamlMap) => YamlMap;
     readonly afterRead?: () => void;
-    readonly extraFiles?: readonly string[];
+    readonly inputs?: SelectInputs;
   },
 ): SelectHost {
   try {
-    return read(
-      env,
-      repoDir,
-      early,
-      options?.afterRead,
-      options?.extraFiles ?? [],
-      options?.project,
-    );
+    return read(env, repoDir, early, options?.afterRead, options?.inputs, options?.project);
   } catch (error) {
     // The readers throw their own defers, and a failed read is Python's to report.
-    return deferNow(error instanceof Error ? error.message : "state Python cannot read");
+    const reason = error instanceof Error ? error.message : "state Python cannot read";
+    if (
+      reason === "ledger changed" ||
+      reason === "ledger changed before scan" ||
+      reason === "ledger layout changed during scan" ||
+      reason === "ledger rewritten during scan" ||
+      reason === "archive changed during scan" ||
+      reason === "ledger rotated while reading"
+    )
+      conflictDefer(reason);
+    return deferNow(reason);
   }
 }

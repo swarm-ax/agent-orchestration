@@ -1,6 +1,7 @@
-import { realpathSync, statSync } from "node:fs";
+import { realpathSync } from "node:fs";
 
 import { gatesLockPath } from "../commands/landing/forge/state-files.ts";
+import { createReadJournal } from "../commands/review/entry-e1.ts";
 import { boundedLock } from "../commands/review/reviews-lock.ts";
 import { ledgerOf, requireNoPendingGate } from "./record-state.ts";
 import type { SelectHost } from "./select-host.ts";
@@ -11,13 +12,16 @@ import { deferNow } from "./types.ts";
 export function planGate(host: SelectHost, ref: string, repo: string): () => void {
   const ledger = ledgerOf(host);
   const index = ledger + ".gates.json";
-  if (!statSync(index, { throwIfNoEntry: false })) return () => undefined;
+  const journal = createReadJournal();
+  const verify = () => {
+    if (!journal.verify()) deferNow("the plan gate index changed");
+  };
+  if (journal.readFile(index).kind === "absent") return verify;
   if (realpathSync.native(ledger) !== ledger) deferNow("redirected plan ledger");
-  const check = () => requireNoPendingGate(ledger, ref, () => repo, true);
-  check();
+  requireNoPendingGate(journal, ledger, ref, () => repo, true);
   return () => {
     boundedLock(30).lock(gatesLockPath(index), () => {
-      check();
+      verify();
       return true;
     });
   };

@@ -3,6 +3,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { checkedAssets } from "../commands/ops/check.ts";
+import { createReadJournal, type ReadJournal } from "../commands/review/entry-e1.ts";
 import type { YamlMap } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
@@ -23,6 +24,7 @@ export function loadDeferHost(
   catalog: models.Catalog;
   loaded: Pick<ReturnType<typeof loadSelectLedger>, "rows" | "pending">;
   plansDir: string;
+  journal: ReadJournal;
 } {
   const assetsFull = resolve(env.cwd, env.assetsPath);
   const folder = dirname(assetsFull);
@@ -34,6 +36,15 @@ export function loadDeferHost(
   const catalog =
     checked?.local?.catalog ??
     models.loadCatalog(skillFile("catalog.yaml"), assetsFull, () => undefined);
-  const loaded = present ? loadSelectLedger(folder, env.env) : { rows: [], pending: [] };
-  return { folder, assetsMap, assetsText, catalog, loaded, plansDir: join(folder, "plans") };
+  const journal = createReadJournal();
+  const loaded = present ? loadSelectLedger(folder, env.env, journal) : { rows: [], pending: [] };
+  return {
+    journal,
+    folder,
+    assetsMap,
+    assetsText,
+    catalog,
+    loaded,
+    plansDir: join(folder, "plans"),
+  };
 }

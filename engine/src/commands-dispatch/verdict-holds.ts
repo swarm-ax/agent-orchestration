@@ -8,7 +8,7 @@ import { ordinaryBudget } from "../commands/review/outcome.ts";
 import { reviewRows } from "../commands/review/review-rows.ts";
 import { readPolicy } from "../commands/selection/io.ts";
 import { parseField } from "../commands/selection/policy-fields.ts";
-import { preference, type YamlMap } from "../core/entry.ts";
+import { loadPolicy, preference, type PolicyRead, type YamlMap } from "../core/entry.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 import type { Subject } from "./verdict-subject.ts";
 
@@ -22,9 +22,13 @@ export function budgetOptions(
   assets: YamlMap,
   env: DispatchEnv,
   project = true,
+  read?: PolicyRead,
 ): { max_rounds: number; round_counting: "patch" | "review"; on_cap: unknown } {
   const check = (key: string, value: string) => parseField(key, value, env.repoRoot).errors;
-  const policy = readPolicy(env.repoRoot, check, false);
+  const policy =
+    read === undefined
+      ? readPolicy(env.repoRoot, check, false)
+      : loadPolicy(env.repoRoot, read, check);
   if (policy.errors.length > 0) deferNow("repository policy needs Python");
   const written = policy.fields.get("Review-options");
   const review: unknown = written === undefined || !project ? {} : JSON.parse(written);
