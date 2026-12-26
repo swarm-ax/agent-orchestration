@@ -5,7 +5,7 @@ import type { DiscoveryEnv } from "./discovery-guard.ts";
 import { detectDiscoveryHarness, discoveryCachePath } from "./discovery.ts";
 
 const UNAVAILABLE_DISCOVERY = pythonRegex(
-  "\\b(?:(?:unknown|unsupported|unavailable)[ _-]+(?:model|provider)(?:[ _-]+instance)?|(?:model|provider)(?:[ _-]+instance)?[ _-]+(?:not[ _-]+(?:found|available|supported)|unavailable|disabled)|(?:model|provider)(?: instance)? ['\"`][^'\"`\\r\\n]{1,128}['\"`] (?:was |is )?(?:not found|not available|unavailable|disabled|does not exist))\\b",
+  "\\b(?:(?:unknown|unsupported|unavailable)[ _-]+(?:model|provider)(?:[ _-]+instance)?|(?:model|provider)(?:[ _-]+instance)?[ _-]+(?:(?:is[ _-]+|was[ _-]+)?(?:not[ _-]+(?:found|available|supported)|unavailable|disabled)|does not exist)|(?:model|provider)(?: instance)? ['\"`][^'\"`\\r\\n]{1,128}['\"`] (?:was |is )?(?:not found|not available|unavailable|disabled|does not exist))\\b",
   "i",
 );
 

@@ -8,11 +8,11 @@ import {
 } from "../shared/result.ts";
 import {
   admitAssetsMapping,
-  assetsChangedAction,
   parseExhaustArgs,
   prepareExhaustLines,
   resolvePoolId,
   restoreSamples,
+  shellQuote,
   type ExhaustArgs,
 } from "./exhaust-assets.ts";
 import { runCapacity } from "./exhaust-capacity.ts";
@@ -22,13 +22,11 @@ import * as R from "./exhaust-reset.ts";
 import { AssetsContentionError, AssetsTargetError } from "./lock.ts";
 import * as P from "./provider-edit.ts";
 import { editAssetsTransaction, nodeAssetsFileOps, type AssetsFileOps } from "./transaction.ts";
-
 export type ExhaustEnv = L.LedgerEnvIn;
 export type ExhaustOptions = { ops?: Partial<AssetsFileOps> };
 type Plan =
   | { ok: false; lines: string[] }
   | { ok: true; fields: P.ProviderFields; clear: string[]; out: string; scope: string };
-
 const ACT =
   "action: run select (or defer) with the exhausted model removed and follow its action: line";
 const LOCK_K = ["status", "used_percent", "window", "windows", "exhausted_until", "resets_at"];
@@ -338,7 +336,10 @@ export function runExhaust(
       editAssetsTransaction(ap, tx, txOpts);
     } catch (e) {
       if (e instanceof AssetsContentionError) return handled(1, [e.actionLine]);
-      if (deferralReason(e) !== undefined) return handled(1, [assetsChangedAction(rerunArgv)]);
+      if (deferralReason(e) !== undefined)
+        return handled(1, [
+          `action: assets changed during write; rerun ${rerunArgv.map(shellQuote).join(" ")}`,
+        ]);
       if (e instanceof AssetsTargetError) deferNow(e.message);
       throw e;
     }

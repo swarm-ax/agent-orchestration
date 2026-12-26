@@ -184,6 +184,7 @@ function refreshOmitted(
   const { assets, command, argv, env, cwd, globalHarness } = opts;
   const refresh =
     (admitted.kind === "held" && admitted.event === "hold_missing_cache") ||
+    (command === "escalate" && admitted.kind === "passthrough") ||
     (command === "probe" &&
       !hasFlag(argv, "--init") &&
       (admitted.kind === "passthrough" || hasFlag(argv, "--fresh")));

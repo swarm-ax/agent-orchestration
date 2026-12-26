@@ -2,8 +2,9 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
 import { prepareAssetsLines } from "./provider-edit.ts";
 
+export { shellQuote } from "../../commands-dispatch/pycompat.ts";
 export { admitAssetsMapping, resolvePoolId } from "./admit.ts";
-export { assetsChangedAction, parseExhaustArgs, type ExhaustArgs } from "./exhaust-args.ts";
+export { parseExhaustArgs, type ExhaustArgs } from "./exhaust-args.ts";
 
 const FLOAT = pythonRegex(
   String.raw`^( +(?:- )?used_percent:[ \t]*)(-?[0-9]+\.0+)([ \t]*(?:#.*)?)\Z`,

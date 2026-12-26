@@ -52,6 +52,7 @@ const writeRow = (
   lines: string[],
   skipNote: string | undefined,
   argv: readonly string[],
+  message: string,
 ): res.CommandResult => {
   fl.preflightAppend(target.real, env);
   const lock = { held: false };
@@ -59,7 +60,7 @@ const writeRow = (
     fl.appendRow(target.real, row, env, target.rotateAt, true, () => {
       lock.held = true;
     });
-    invalidateUnavailableDiscovery(argv[1] ?? "", env.env, env.cwd);
+    invalidateUnavailableDiscovery(message, env.env, env.cwd);
   } catch (e) {
     // Before the guard nothing was made, so the defer stands; past it, this run answers for itself.
     if (res.deferralReason(e) !== undefined) {
@@ -165,6 +166,7 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
           lines,
           skipNote,
           ["failure", ...argv],
+          text,
         )
       : res.handled(0, lines);
   });

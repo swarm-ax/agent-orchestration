@@ -11,18 +11,6 @@
           }
         ]
       }
-    ],
-    "PostToolUse": [
-      {
-        "matcher": "^mcp__.+__orchestrator_capabilities$",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"${CLAUDE_PROJECT_DIR:-}\" ] || exit 0; root=\"$CLAUDE_PROJECT_DIR\"; node \"$root/engine/tooling/discovery-post-tool-use.ts\" \"$root/skills/agent-orchestration/scripts/orch\" >/dev/null 2>&1 || :",
-            "timeout": 8
-          }
-        ]
-      }
     ]
   }
 }

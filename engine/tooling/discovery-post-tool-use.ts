@@ -1,5 +1,6 @@
-import { spawnSync } from "node:child_process";
 import process from "node:process";
+
+import { captureProcess } from "../src/host/discovery-process.ts";
 
 const LIMIT = 1024 * 1024;
 const ENV_KEYS =
@@ -39,13 +40,9 @@ async function capture(launcher: string): Promise<void> {
       return;
     const scope = id === undefined ? [] : ["--environment-id", id];
     const env = Object.fromEntries(ENV_KEYS.split(" ").map((key) => [key, process.env[key]]));
-    spawnSync("sh", [launcher, "discover", "--from", "-", "--source", "hook", ...scope], {
+    captureProcess("sh", [launcher, "discover", "--from", "-", "--source", "hook", ...scope], {
       input: JSON.stringify(event.tool_response),
-      stdio: ["pipe", "ignore", "ignore"],
       env: { ...env, AO_ENGINE_INSTALL: "off" },
-      shell: false,
-      timeout: 3_000,
-      killSignal: "SIGKILL",
     });
   } catch {
     // Capture is advisory. The harness always keeps the original tool response.

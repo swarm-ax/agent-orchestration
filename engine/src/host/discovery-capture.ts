@@ -1,16 +1,16 @@
-import { spawnSync } from "node:child_process";
 import { isAbsolute, resolve } from "node:path";
 
+import { probeOf } from "../commands/board/tick-pools.ts";
 import { assetsPath, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { catalogModels, loadCatalog } from "../reviewer-selection/catalog.ts";
 import { skillFile } from "../skill-dir.ts";
 import type { DiscoveryEnv } from "./discovery-guard.ts";
+import { captureProcess } from "./discovery-process.ts";
 
 const EXECUTABLE = pythonRegex(String.raw`^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z`);
 
-export const MAX_DISCOVERY_BYTES = 1024 * 1024;
-
+export { MAX_DISCOVERY_BYTES } from "./discovery-process.ts";
 type Capture = {
   harness: string;
   env: DiscoveryEnv;
@@ -25,7 +25,6 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-/** Accept the structured MCP result or one complete JSON text block. */
 export function hookResponse(text: string): string {
   const decoded: unknown = JSON.parse(text);
   const result = record(decoded);
@@ -44,7 +43,6 @@ export function hookResponse(text: string): string {
 function captureCommand(argv: string[], { env, cwd }: Capture): string | undefined {
   const [file, ...args] = argv;
   if (file === undefined || (!isAbsolute(file) && !EXECUTABLE.test(file))) return undefined;
-  // Forward only paths needed for local CLI discovery, never the parent environment wholesale.
   const childEnv = {
     PATH: env.PATH,
     HOME: env.HOME,
@@ -53,17 +51,7 @@ function captureCommand(argv: string[], { env, cwd }: Capture): string | undefin
     XDG_STATE_HOME: env.XDG_STATE_HOME,
     CODEX_HOME: env.CODEX_HOME,
   };
-  const result = spawnSync(file, args, {
-    cwd,
-    env: childEnv,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "ignore"],
-    shell: false,
-    timeout: 2_000,
-    killSignal: "SIGKILL",
-    maxBuffer: MAX_DISCOVERY_BYTES,
-  });
-  return result.error === undefined && result.status === 0 ? result.stdout : undefined;
+  return captureProcess(file, args, { cwd, env: { ...childEnv } });
 }
 
 function codexModels(text: string): string[] {
@@ -106,16 +94,33 @@ function configuredCapture(command: unknown, opts: Capture): string | undefined 
   return captureCommand(argv, opts);
 }
 
-type CaptureResult = { source: "cli" | "declared"; text: string } | undefined;
+function localCodexPool(assets: YamlMap | undefined): string | undefined {
+  const rows = assets?.get("providers");
+  if (!Array.isArray(rows)) return "codex";
+  const pools = rows.flatMap((row) => {
+    const id = row instanceof Map ? row.get("id") : undefined;
+    return row instanceof Map && typeof id === "string" && probeOf(row, id)?.get("kind") === "codex"
+      ? [id]
+      : [];
+  });
+  return pools.length === 0 ? "codex" : pools.length === 1 ? pools[0] : undefined;
+}
 
+type CaptureResult = { source: "cli" | "declared"; text: string } | undefined;
 function captureProfile(opts: Capture, profile: YamlMap | undefined): CaptureResult {
   const configured = profile?.get("providers");
   const pool =
     configured instanceof Map && configured.size === 1 ? [...configured.keys()][0] : undefined;
-  if (opts.harness === "codex" && (configured === undefined || pool !== undefined)) {
+  const codexPool =
+    opts.harness !== "codex"
+      ? undefined
+      : configured === undefined
+        ? localCodexPool(opts.assets)
+        : pool;
+  if (codexPool !== undefined) {
     const text = captureCommand(["codex", "debug", "models"], opts);
     const models = text === undefined ? [] : codexModels(text);
-    if (models.length > 0) return { source: "cli", text: singlePool(pool ?? "codex", models) };
+    if (models.length > 0) return { source: "cli", text: singlePool(codexPool, models) };
   }
   const family = profile?.get("discovery_profile");
   if (pool !== undefined && typeof family === "string") {

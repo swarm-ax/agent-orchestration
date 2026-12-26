@@ -49,6 +49,12 @@ printf '%s' '{"models":[{"slug":"m1","visibility":"list","ignored":"discard-me"}
   assert.equal(cache.ttl_seconds, 300);
   assert.deepEqual(cache.pairs, ["codex:m1"]);
   assert.equal(readFileSync(box.cache, "utf8").includes("discard-me"), false);
+  writeFileSync(box.assets, "providers: [{id: codex_work, probe: {kind: codex}}]\n");
+  assert.equal(runDiscover(["--capture"], { ...box, env }).exitCode, 0);
+  assert.deepEqual(readDiscoveryCache(box.cache)?.pairs, ["codex_work:m1"]);
+  writeFileSync(box.assets, "providers: [{id: codex_work, probe: {kind: codex}}, {id: codex}]\n");
+  assert.equal(runDiscover(["--capture"], { ...box, env }).exitCode, 1);
+  assert.deepEqual(readDiscoveryCache(box.cache)?.pairs, ["codex_work:m1"]);
 });
 
 void test("omitted bridge input captures configured argv literally and reuses the fresh cache", (t) => {
@@ -75,6 +81,25 @@ harnesses:
   const expected = { status: "run", argv: [...argv, "--available", `@${box.cache}`] };
   assert.deepEqual(prepareBridgeArgv(argv, opts), expected);
   assert.equal(readDiscoveryCache(box.cache)?.providers.length, 2);
+  rmSync(box.cache);
+  const escalate = [
+    "escalate",
+    "--role",
+    "implementer",
+    "--ref",
+    "item",
+    "--current",
+    "pool:m1",
+    "--cause",
+    "rework",
+  ];
+  assert.deepEqual(
+    prepareBridgeArgv(escalate, {
+      ...opts,
+      env: { ...opts.env, AO_ENGINE: "hybrid" },
+    }),
+    { status: "run", argv: [...escalate, "--available", `@${box.cache}`] },
+  );
   rmSync(adapter);
   assert.deepEqual(prepareBridgeArgv(argv, opts), expected);
 });
@@ -194,4 +219,64 @@ void test("an overlong, failing, or stalled command leaves the established cache
     assert.equal(result.stdout.includes("ignored"), false);
     assert.deepEqual(readDiscoveryCache(box.cache), cache);
   }
+});
+
+void test("discovery hook installation is opt-in", () => {
+  for (const config of [".claude/settings.json", ".codex/config.toml"]) {
+    const file = new URL(`../../../${config}`, import.meta.url);
+    assert.equal(readFileSync(file, "utf8").includes("discovery-post-tool-use"), false);
+  }
+});
+
+void test("check accepts discovery overlay keys", (t) => {
+  const box = sandbox(t);
+  writeFileSync(
+    box.assets,
+    "providers: [{id: codex}]\nharnesses: {codex: {providers: {codex: {}}, discovery_command: [adapter], discovery_profile: openai}}\n",
+  );
+  const script = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
+  const checked = spawnSync("python3", [script.pathname, "check", "--assets", box.assets], {
+    env: { ...box.env, _AO_HANDED_OFF: "1" },
+    encoding: "utf8",
+  });
+  assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+});
+
+void test("timed-out adapter and hook reap their descendant processes", (t) => {
+  const box = sandbox(t);
+  const fake = join(box.cwd, "adapter");
+  const pidFile = join(box.cwd, "child");
+  writeFileSync(
+    fake,
+    `#!/bin/sh\n/bin/sleep 8 </dev/null >/dev/null 2>&1 &\necho "$!" > ${JSON.stringify(pidFile)}\nwait\n`,
+    { mode: 0o700 },
+  );
+  writeFileSync(
+    box.assets,
+    `harnesses: {fixture: {discovery_command: [${JSON.stringify(fake)}]}}\n`,
+  );
+  const check = () => {
+    const child = readFileSync(pidFile, "utf8").trim();
+    const state = spawnSync("ps", ["-o", "stat=", "-p", child], { encoding: "utf8" }).stdout.trim();
+    if (state !== "" && !state.startsWith("Z")) process.kill(Number(child), "SIGKILL");
+    assert.ok(state === "" || state.startsWith("Z"), "descendant still running");
+  };
+  const captured = runDiscover(["--capture", "--harness", "fixture"], box);
+  assert.equal(captured.exitCode, 1);
+  check();
+  rmSync(pidFile);
+  const result = spawnSync(
+    process.execPath,
+    [new URL("../../tooling/discovery-post-tool-use.ts", import.meta.url).pathname, fake],
+    {
+      env: box.env,
+      input: JSON.stringify({
+        hook_event_name: "PostToolUse",
+        tool_name: "orchestrator_capabilities",
+        tool_response: {},
+      }),
+    },
+  );
+  assert.equal(result.status, 0);
+  check();
 });

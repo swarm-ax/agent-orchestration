@@ -56,7 +56,6 @@ void test("native failure and exhaust invalidate discovery only on provider/mode
   const failure = (message: string, ...args: string[]) =>
     runFailureCommand(
       [
-        message,
         "--ref",
         "fixture-item",
         "--role",
@@ -66,6 +65,7 @@ void test("native failure and exhaust invalidate discovery only on provider/mode
         "--now",
         now,
         ...args,
+        message,
       ],
       ctx,
     );
@@ -77,6 +77,15 @@ void test("native failure and exhaust invalidate discovery only on provider/mode
   const failed = failure("model_not_found");
   assert.equal(failed.status, "handled");
   assert.equal(readDiscoveryCache(box.cache), undefined);
+  for (const message of [
+    "Provider instance is disabled.",
+    "Model was not available.",
+    "Model does not exist.",
+  ]) {
+    seed();
+    assert.equal(failure(message).status, "handled");
+    assert.equal(readDiscoveryCache(box.cache), undefined);
+  }
   seed();
   const exhausted = runExhaust(["pool", "provider unavailable", "--now", now], ctx);
   assert.equal(exhausted.status, "handled", exhausted.status === "defer" ? exhausted.reason : "");
