@@ -437,9 +437,25 @@ const specs: Spec[] = [
   ro("board --nudge with --publish", [["board", "--publish", "b.md", "--nudge"]]),
   dfr("board --publish", "board publish writes a file", [["board", "--publish", "b.md"]]),
   dfr("board --json", "flag needs argparse", [["board", "--json"]]),
-  dfr("snapshot --from codex", "Codex rollouts", [["snapshot", "--from", "codex", "l.json"]], {
-    work: { "l.json": "{}\n" },
-  }),
+  ro(
+    "snapshot --from codex without session metadata",
+    [["snapshot", "--from", "codex", "l.json"]],
+    {
+      work: { "l.json": "{}\n" },
+    },
+  ),
+  dfr(
+    "snapshot --from codex with an explicit dot segment",
+    "path form needs Python",
+    [["snapshot", "--from", "codex", "./rollout.jsonl", "--out", "s.json"]],
+    {
+      work: {
+        "rollout.jsonl":
+          '{"type":"session_meta","payload":{"id":"00000000-0000-4000-8000-000000000001"}}\n',
+        "s.json": "unchanged\n",
+      },
+    },
+  ),
   ro("prod-check outside production", [["prod-check", "--repo-dir", ".", "--target", "dev"]]),
   // Retro: only the empty-sandbox answers; ledgers, plans, reservations and upstream filing defer.
   ro("retro-check without --repo", [["retro-check"]]),

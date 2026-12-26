@@ -403,7 +403,7 @@ const cases: Case[] = [
     ...files(listing([thread("a", "idle", "2026-12-01Z10:00:00+00:00")])),
     defers: true,
   }),
-  snap("a Codex row", ["--from", "codex", "l.json"], { ...files(one), defers: true }),
+  snap("a T3 listing passed as a Codex rollout", ["--from", "codex", "l.json"], files(one)),
   snap("a listing above the size cap", ["--from", "t3", "l.json"], {
     ...files(pad(one, 1_100_000)),
     defers: true,
