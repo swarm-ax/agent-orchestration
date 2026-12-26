@@ -5,13 +5,12 @@
 // catalog defers here) and the providers of the round's assets. A same-model review defers: Python
 // refuses it from the harness's own thread, which the port does not read. Text outside ASCII defers;
 // a rule Python raises ValueError on raises PyValueError, the round's action.
-import { fileURLToPath } from "node:url";
-
 import { isAscii, pyStrip, shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { pyRepr } from "../../core/policy-text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { family, loadCatalog, resolveImplementer } from "../../reviewer-selection/entry.ts";
 import type { Catalog, CatalogModel } from "../../reviewer-selection/entry.ts";
+import { skillFile } from "../../skill-dir.ts";
 import { orchCommand } from "../landing/command.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
 import { EFFORTS, parsePme, type Pme } from "./ledger-fields.ts";
@@ -36,12 +35,11 @@ const COMMIT_SHA = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
 /** `POOL_ID` (orch_assets): a provider pool id. */
 export const POOL_ID = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
 const REPORT = pythonRegex(String.raw`^[a-z][a-z0-9+.-]*://\S+\Z`);
-const CATALOG = new URL("../../../../skills/agent-orchestration/catalog.yaml", import.meta.url);
 const DIFFERENT = "run select --role reviewer with a different model and rerun review-round";
 
 /** `_opt_str(a, "catalog") or DEF_CATALOG`: the catalog file the models are read from. */
 export const catalogFile = (value: unknown): string =>
-  typeof value === "string" && value !== "" ? value : fileURLToPath(CATALOG);
+  typeof value === "string" && value !== "" ? value : skillFile("catalog.yaml");
 
 /** What the identity reads around the command's arguments. */
 export interface IdentityPorts {

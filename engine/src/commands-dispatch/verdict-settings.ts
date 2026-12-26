@@ -1,16 +1,14 @@
 // `_check_dispatch` for settings that are the receipt's and need no approval; else Python answers.
-import { fileURLToPath } from "node:url";
-
 import { preference, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { loadCatalog } from "../reviewer-selection/catalog.ts";
 import { avoidMatch, modelPolicy } from "../reviewer-selection/policy.ts";
 import { resolver } from "../reviewer-selection/resolve.ts";
 import { modelSnapshotBase } from "../reviewer-selection/text.ts";
+import { skillFile } from "../skill-dir.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import { deferNow } from "./result.ts";
 
-const CATALOG = new URL("../../../skills/agent-orchestration/catalog.yaml", import.meta.url);
 const RUNG = pythonRegex(
   String.raw`^([A-Za-z0-9._-]+):([^@\s]+)@(none|low|medium|high|xhigh|max|ultra)\Z`,
 );
@@ -151,7 +149,7 @@ function approvedModel(
   assetsPath: string,
   context: Readonly<Record<string, unknown>>,
 ): { canonical: string; reportedModel: string | null } {
-  const catalog = loadCatalog(fileURLToPath(CATALOG), assetsPath);
+  const catalog = loadCatalog(skillFile("catalog.yaml"), assetsPath);
   const resolve = resolver(catalog);
   const resolveSnapshot: typeof resolve = (name, allowPrefixes, allowFuzzy) => {
     const [model, ambiguous] = resolve(name, allowPrefixes, allowFuzzy);
