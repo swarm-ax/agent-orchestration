@@ -101,7 +101,7 @@ void test("only boolean true opts out of the all-skipped hold", () => {
   assert.ok(state instanceof Map);
   assert.deepEqual(state.get("pending_checks"), []);
   assert.equal(allowed.queue(), ENTRY.enqueuedAt);
-  for (const value of ["false", '"yes"', "1", "null"]) {
+  for (const value of ["false", '"yes"', '"true"', "1", "null", "{}"]) {
     const run = forge(checks, value);
     assert.throws(run.queue, PendingRequiredChecks);
     assert.equal(run.calls.length, 3);
