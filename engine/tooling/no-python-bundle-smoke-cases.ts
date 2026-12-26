@@ -68,6 +68,8 @@ export const COMMANDS: readonly CommandCase[] = [
     args: ["--ref", "smoke-1"],
     expectedExit: 1,
     expectOutput: "action:",
+    // Out of RELEASED for now: ask for the engine so the case still covers it.
+    env: { AO_ENGINE: "ts" },
     xfail: DISPATCH_XF,
   },
   {

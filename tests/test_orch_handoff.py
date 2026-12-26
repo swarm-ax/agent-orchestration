@@ -194,7 +194,7 @@ class DirectCall(unittest.TestCase):
     def test_empty_engine_hands_off_only_released_commands_and_fails_open(self):
         self.fake(ECHO + "exit 7\n")
         (self.scripts / "orch_core.py").write_text("import sys\ndef main():\n    print('py', *sys.argv[1:])\n    return 0\n")
-        for command in ("check", "item", "log", "dispatch-check"):
+        for command in ("check", "item", "log"):
             for env in ({}, {"AO_ENGINE": ""}):
                 with self.subTest("released command hands off", command=command, env=env):
                     self.log.unlink(missing_ok=True)
@@ -203,7 +203,7 @@ class DirectCall(unittest.TestCase):
                         (result.stdout, result.stderr, result.returncode),
                         (f"[1][{command}][--full]\n".encode(), b"", 7),
                     )
-        for command, env in (("select", {}), ("history", {}), ("board", {}), ("select", {"AO_ENGINE": ""})):
+        for command, env in (("select", {}), ("history", {}), ("board", {}), ("dispatch-check", {}), ("select", {"AO_ENGINE": ""})):
             with self.subTest("unreleased command stays in Python", command=command, env=env):
                 self.log.unlink(missing_ok=True)
                 result = self.orch(command, "--help", **env)
@@ -226,7 +226,7 @@ class DirectCall(unittest.TestCase):
         launcher_sh = self.scripts / "orch-launcher.sh"
         original = launcher_sh.read_text(encoding="utf-8")
         with self.subTest("deleting words from RELEASED stops hand-off for removed commands and empty argv"):
-            launcher_sh.write_text(original.replace("RELEASED='check item log dispatch-check'", "RELEASED=''"), encoding="utf-8")
+            launcher_sh.write_text(original.replace("RELEASED='check item log'", "RELEASED=''"), encoding="utf-8")
             self.log.unlink(missing_ok=True)
             for command in ("check", "item", "log", "dispatch-check"):
                 self.assertEqual(self.orch(command, "--help").stdout, f"py {command} --help\n".encode())
