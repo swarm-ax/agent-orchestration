@@ -4,6 +4,7 @@
 import { readlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 
+import type { Binds } from "./box.ts";
 import type { Side } from "./compare.ts";
 import { capped, snapshot, touched, UNREAD, type Tree } from "./tree.ts";
 
@@ -13,12 +14,29 @@ const FOUND = /[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}/giu;
 export const found = (text: string): string[] =>
   [...text.matchAll(FOUND)].map(([id]) => id.toLowerCase());
 
+/** Errors of a read that say no link is there. */
+const NONE = new Set(["EINVAL", "ENOENT", "ENOTDIR"]);
+
+/** The target of the link at `link`, named `name`, as a box with `binds` (in Latin-1) shows it, in
+ *  the copy the last bind over it mounts: null where no link is, as for a name over 255 bytes or a
+ *  path of 4096, which the kernel refuses in the box too; undefined when the read failed otherwise. */
+function readIn(link: string, name: string, binds: Binds): string | null | undefined {
+  if (name.length > 255 || link.length >= 4096) return null;
+  const [at, from] = binds.findLast(([to]) => link === to || link.startsWith(`${to}/`)) ?? ["", ""];
+  try {
+    return readlinkSync(Buffer.from(from + link.slice(at.length), "latin1"), "latin1");
+  } catch (error) {
+    return NONE.has(String((error as { code?: unknown }).code)) ? null : undefined;
+  }
+}
+
 /** Each link's target along `path`, a dangling one too, and where the walk ends, as Python's
- *  `realpath` walks it, which follows every link the kernel does and more: name by name from `/`,
- *  or from `from` if relative, a link read before a later `..` applies, each link once, a loop left
- *  as it stands. A path is its bytes as Latin-1, so a target not in UTF-8 is walked as it is. Each
- *  name of where the walk ends is in `from`, `path` or a target. */
-function leadsTo(path: string, from = "/"): [string[], string] {
+ *  `realpath` walks it in a box with `binds`, which follows every link the kernel does and more:
+ *  name by name from `/`, or from `from` if relative, a link read before a later `..` applies, each
+ *  link once, a loop left as it stands. A path is its bytes as Latin-1, so a target not in UTF-8 is
+ *  walked as it is. Each name of where the walk ends is in `from`, `path` or a target. Undefined
+ *  when a read failed. */
+function leadsTo(path: string, binds: Binds, from = "/"): [string[], string] | undefined {
   const rest: (string | null)[] = Buffer.from(path).toString("latin1").split("/").reverse();
   const [targets, seen] = [[] as string[], new Map<string, string | null>()];
   let at = path.startsWith("/") ? "/" : from;
@@ -29,29 +47,40 @@ function leadsTo(path: string, from = "/"): [string[], string] {
     if (name === null || name === "" || name === "." || name === "..") continue;
     const link = join(at, name);
     // A link met again leads where it led; one met while it is walked is a loop, left as it is.
-    if (seen.has(link)) at = seen.get(link) ?? link;
-    else
-      try {
-        const to = readlinkSync(Buffer.from(link, "latin1"), "latin1");
-        targets.push(to);
-        seen.set(link, null);
-        rest.push(link, null, ...to.split("/").reverse());
-        if (to.startsWith("/")) at = "/";
-      } catch {
-        at = link;
-      }
+    const to = seen.has(link) ? null : readIn(link, name, binds);
+    if (to === undefined) return undefined;
+    if (to === null) at = seen.get(link) ?? link;
+    else {
+      targets.push(to);
+      seen.set(link, null);
+      rest.push(link, null, ...to.split("/").reverse());
+      if (to.startsWith("/")) at = "/";
+    }
   }
   return [targets, at];
 }
 
 /** Each of `texts`, and after its `=`, as given and with each link's target along the path it
- *  names; a relative one from where `cwd` leads, with 40 links of its own, as the kernel walks it. */
-export function named(texts: readonly string[], cwd: string): string {
-  const [, real] = leadsTo(cwd);
-  return texts
-    .flatMap((text) => [text, text.slice(text.indexOf("=") + 1)])
-    .flatMap((text) => [text, ...leadsTo(text, real)[0]])
-    .join("\n");
+ *  names in each box of `views`; a relative one from where `cwd` leads there. Undefined when a walk
+ *  failed. */
+export function named(
+  texts: readonly string[],
+  cwd: string,
+  views: readonly Binds[],
+): string | undefined {
+  const words = texts.flatMap((text) => [text, text.slice(text.indexOf("=") + 1)]);
+  const [shown, latin1] = [[...words], (at: string) => Buffer.from(at).toString("latin1")];
+  for (const view of views) {
+    const binds = view.map(([at, from]) => [latin1(at), latin1(from)] as const);
+    const real = leadsTo(cwd, binds)?.[1];
+    if (real === undefined) return undefined;
+    for (const word of words) {
+      const walked = leadsTo(word, binds, real);
+      if (walked === undefined) return undefined;
+      shown.push(...walked[0]);
+    }
+  }
+  return shown.join("\n");
 }
 
 /** Adds the UUIDs at `paths` of `tree` to `ids`: in each name, file read and link's target. */

@@ -14,13 +14,16 @@
 // Both sides name the default assets file, so a ledger write `--now` alone would skip happens on
 // the copies. On a chain the engine's copy is never made Python's again: Python runs on it every
 // other call, where an equal answer is equal on Python's turn, and after each call the engine hands
-// over; what either side showed or wrote is found (`ids.ts`). Each call reports time and cut runs.
+// over; what either side showed or wrote is found (`ids.ts`), and what a call names is walked in
+// each copy as its box shows it. An entry not read or a walk that failed leaves every verdict from
+// then on unknown, so diverged. Each call reports time and cut runs.
 import { cpSync, existsSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import process from "node:process";
 
 import { isWriteGuardOutput } from "../write-guard.ts";
-import { bwrapWorks, inBox, REFUSAL, type Copy, type Ran, type Real } from "./box.ts";
+import { bound, bwrapWorks, inBox, REFUSAL } from "./box.ts";
+import type { Binds, Copy, Ran, Real } from "./box.ts";
 import { compareCall, type Difference, type Side } from "./compare.ts";
 import { removeWorkdir, resync, workdir, type Workdir } from "./copies.ts";
 import { ENGINE_CALL } from "./engine-call.ts";
@@ -125,22 +128,22 @@ export function pinNow(argv: readonly string[], takes: boolean, now: string): st
   return takes && !given ? [...argv, "--now", now] : [...argv];
 }
 
-/** The verdict from the engine's output, whether its copy stayed as it was, and the comparison. */
+/** The verdict from the engine's output, whether its copy stayed as it was, and the comparison;
+ *  past a failure seen, diverged on what is `unknown` when anything is. */
 export function verdictOf(
   engine: EngineOutput | undefined,
   unchanged: boolean,
   compared: (answered: EngineOutput) => readonly Difference[],
   handed?: "deferred" | "turn", // On a chain, why the output is Python's on the engine's copy.
+  unknown: readonly Difference[] = [],
 ): { verdict: Verdict; differences: readonly Difference[] } {
-  if (handed === "deferred" && !unchanged)
-    return { verdict: "deferred but wrote", differences: [] };
+  const wrote = { verdict: "deferred but wrote", differences: [] } as const;
+  if (handed === "deferred" && !unchanged) return wrote;
   if (engine === undefined) return { verdict: "diverged", differences: [{ where: "exit" }] };
-  if (isWriteGuardOutput(engine.stderr)) return { verdict: "deferred but wrote", differences: [] };
-  if (engine.deferred)
-    return {
-      verdict: unchanged ? "deferred without writing" : "deferred but wrote",
-      differences: [],
-    };
+  if (isWriteGuardOutput(engine.stderr) || (engine.deferred && !unchanged)) return wrote;
+  // An entry not read or a walk that failed may hide a difference, so no other verdict holds.
+  if (unknown.length > 0) return { verdict: "diverged", differences: unknown };
+  if (engine.deferred) return { verdict: "deferred without writing", differences: [] };
   const differences = compared(engine);
   const equal = { deferred: "deferred without writing", turn: "equal on Python's turn" } as const;
   const verdict = differences.length > 0 ? "diverged" : handed ? equal[handed] : "answered equal";
@@ -148,6 +151,7 @@ export function verdictOf(
 }
 
 const unread = (path: string): Difference => ({ where: "tree", path, what: "content" });
+const UNWALKED = "(a path a call names, its walk failed)";
 
 interface State {
   readonly options: ReplayOptions;
@@ -156,6 +160,8 @@ interface State {
   readonly env: Readonly<Record<string, string>>;
   readonly stub: string;
   readonly ids: Set<string>;
+  /** Each copy's binds, Python's then the engine's, where the paths a call names are walked. */
+  readonly views: readonly Binds[];
   readonly takes: Map<string, boolean>;
   readonly spent: Record<Phase, number>;
   /** Each side's TMPDIR as last scanned, and the entries no scan read, from the start on. */
@@ -177,6 +183,13 @@ function timed<T>(state: State, phase: Phase, work: () => T): T {
   } finally {
     state.spent[phase] += performance.now() - start;
   }
+}
+
+/** Adds the ids `texts` name, walked from `cwd`; a walk that failed is an entry not read. */
+function walk(state: State, texts: readonly string[], cwd: string): void {
+  const shown = named(texts, cwd, state.views);
+  if (shown === undefined) state.skipped.push(UNWALKED);
+  else for (const id of found(shown)) state.ids.add(id);
 }
 
 /** The engine side's answer in its box: `engine-call.ts`'s, or the native binary's. */
@@ -250,7 +263,7 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
   const pinned = state.takes.get(command) ?? probe();
   state.takes.set(command, pinned);
   const argv = pinNow(words, pinned, options.now);
-  for (const id of found(named([cwd, ...argv], cwd))) ids.add(id);
+  walk(state, [cwd, ...argv], cwd);
   const start = Date.now();
   const ran = timed(state, "python", () => onPython(work.python, argv));
   // A box that never started Python (its folder is not in the box) leaves nothing to compare.
@@ -267,9 +280,8 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
   const ours = { root: work.python.root, before: state.python, after: pythonAfter, ...ran };
   const at = { root: work.engine.root, before: state.engine, after: engineAfter };
   const theirs = (out: EngineOutput): Side => ({ ...at, ...out, exit: out.exit ?? -1 });
-  const compared = (answered: EngineOutput) =>
-    blind.length > 0 ? blind : compareCall(ours, theirs(answered), window, ids);
-  let result = verdictOf(output, unchanged, compared, handed);
+  const compared = (answered: EngineOutput) => compareCall(ours, theirs(answered), window, ids);
+  let result = verdictOf(output, unchanged, compared, handed, blind);
   let again: string[] = [];
   // A first run cut tells nothing about what Python repeats, so its divergence stands; nor does a
   // run nothing is compared with.
@@ -322,7 +334,8 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       work,
       env,
       stub,
-      ids: new Set(found(named(given, "/"))),
+      ids: new Set(),
+      views: [work.python, work.engine].map((copy) => bound(copy, real)),
       takes: new Map(),
       spent: { python: 0, engine: 0, again: 0, rest: 0 },
       tmps,
@@ -332,6 +345,7 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       turns: 0,
       cut: 0,
     };
+    walk(state, given, "/");
     addIds(state.ids, work.python.root, python, [...python.keys()]);
     for (const [tmp, tree] of tmps) addIds(state.ids, tmp, tree, [...tree.keys()]);
     const rows: Row[] = [];

@@ -24,6 +24,15 @@ export interface Real {
   readonly state: string;
 }
 
+/** Each real folder a box binds a copy's folder over, with that folder, in the order bwrap mounts
+ *  them. */
+export type Binds = readonly (readonly [string, string])[];
+
+export const bound = (copy: Copy, real: Real): Binds => [
+  [real.config, join(copy.root, "config")],
+  [real.state, join(copy.root, "state")],
+];
+
 export interface Boxed {
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
@@ -59,8 +68,7 @@ export function boxArgs(copy: Copy, real: Real, call: Boxed): string[] {
     ["--ro-bind", "/", "/", "--dev", "/dev", "--ro-bind-try", "/dev/shm", "/dev/shm"],
     ["--proc", "/proc", "--tmpfs", "/tmp", ...shown],
     existsSync(runtime) ? ["--tmpfs", runtime] : [],
-    ["--bind", join(copy.root, "config"), real.config],
-    ["--bind", join(copy.root, "state"), real.state],
+    bound(copy, real).flatMap(([at, from]) => ["--bind", from, at]),
     ["--bind", copy.tmp, copy.tmp, "--chdir", call.cwd, ...env],
     ["--unshare-net", "--unshare-pid", "--new-session", "--die-with-parent"],
   ].flat();
