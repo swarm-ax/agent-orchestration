@@ -285,7 +285,8 @@ await test("read-only ledger defers before lock K", () => {
 });
 
 await test("routing deferral under the assets lock returns an explicit retry", () => {
-  const sb = makeSandbox(BASIC);
+  const yaml = BASIC.replace("    aliases: [cx]\n", "");
+  const sb = makeSandbox(yaml);
   try {
     const base = nodeAssetsFileOps();
     const ops = {
@@ -321,7 +322,7 @@ await test("routing deferral under the assets lock returns an explicit retry", (
     assert.equal(result.exitCode, 1);
     assert.equal(result.stdout.startsWith("action: assets changed during write"), true);
     assert.equal(guard, undefined);
-    assert.equal(readFileSync(sb.assets, "utf8"), BASIC);
+    assert.equal(readFileSync(sb.assets, "utf8"), yaml);
     assert.equal(existsSync(sb.ledger), false);
   } finally {
     sb.cleanup();

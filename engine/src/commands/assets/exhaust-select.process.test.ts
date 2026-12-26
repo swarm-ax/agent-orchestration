@@ -106,18 +106,6 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
       untouched: true,
     },
     {
-      name: "comma-only available",
-      flags: [...WORKER, "--available", ",,"],
-      rc: 1,
-      untouched: true,
-    },
-    {
-      name: "whitespace-only available",
-      flags: [...WORKER, "--available", "   "],
-      rc: 1,
-      untouched: true,
-    },
-    {
       name: "resume retains the reset timestamp offset",
       flags: [...WORKER, "--available", "codex:gpt-6-2-sol"],
       yaml: YAML.replace(
@@ -292,6 +280,46 @@ await test("blank ledger lines do not prevent a selection", () => {
     );
     assert.equal(result.status, "handled", JSON.stringify(result));
     assert.equal(result.exitCode, 0);
+  } finally {
+    rmSync(root.cwd, { recursive: true, force: true });
+  }
+});
+
+await test("an explicit empty offer list is refused without writing", () => {
+  const root = fixture(YAML);
+  try {
+    for (const available of [",,", "   ", ""]) {
+      resetWrite();
+      const result = runExhaust(
+        [
+          "claude",
+          "resets in 1h",
+          ...WORKER,
+          "--available",
+          available,
+          "--now",
+          NOW,
+          "--repo",
+          "demo",
+        ],
+        {
+          ...root,
+          skillVersion: VERSION,
+          durable: false,
+        },
+      );
+      assert.equal(result.status, "handled", JSON.stringify(result));
+      assert.equal(result.exitCode, 1);
+      assert.equal(
+        result.stdout.startsWith(
+          "error: exhaust selection arguments require --complexity, --risk, and --available\n",
+        ),
+        true,
+      );
+      assert.equal(writeGuard(["exhaust"]), undefined);
+      assert.deepEqual(snapshot(root), { assets: YAML, rows: [] });
+      assert.equal(existsSync(assetsLockPath(root.assetsPath)), false);
+    }
   } finally {
     rmSync(root.cwd, { recursive: true, force: true });
   }
