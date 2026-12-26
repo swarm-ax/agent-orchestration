@@ -23,6 +23,7 @@ import {
   type PyObject,
   pyTruthy,
   fetchRepositories,
+  type Aliases,
   aliasRepo,
   repoAliases,
   validRepoName,
@@ -34,6 +35,7 @@ import {
 const number = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?0*([0-9]+)\Z`, "i");
 const suffix = pythonRegex(String.raw`(?:#|-pull-)0*([0-9]+)\Z`);
 const github = pythonRegex(String.raw`^github\.com/[a-z0-9._-]+/[a-z0-9._-]+\Z`);
+type RoundRef = ReturnType<typeof classify>;
 function classify(a: h.Row) {
   const raw = strip(h.named(a.ref) ?? "");
   if (raw !== "" && raw !== a.ref) h.defer("unsupported review ref");
@@ -143,11 +145,7 @@ function verifiedRepo(id: ReturnType<PyObject["get"]>, item: string | undefined)
     : undefined;
 }
 
-function validateIdentity(
-  ref: ReturnType<typeof classify>,
-  row: PyObject,
-  aliases: ReturnType<typeof repoAliases>,
-) {
+function validateIdentity(ref: RoundRef, row: PyObject, aliases: Aliases) {
   const id = row.get("ref_identity");
   if (ref.forge) {
     if (verifiedRepo(id, ref.item) !== ref.forge.name) h.defer("unverified review history");
@@ -182,7 +180,7 @@ function outsideScope(row: PyObject) {
 }
 
 const digits = pythonRegex(String.raw`^0*([0-9]+)\Z`);
-function planIndex(aliases: ReturnType<typeof repoAliases>) {
+function planIndex(aliases: Aliases) {
   const implementations = new Set<string>();
   const bases = new Set<string>();
   function visit(row: PyObject, label: string) {
@@ -214,14 +212,7 @@ function checkPlanTips(git: Git, bases: Set<string>) {
     h.defer("unported review history");
 }
 
-function history(
-  journal: ReadJournal,
-  path: string,
-  a: h.Row,
-  ref: ReturnType<typeof classify>,
-  assets: h.RoundAssets,
-) {
-  const aliases = repoAliases(assets.map);
+function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, aliases: Aliases) {
   const plans = planIndex(aliases);
   function deferMixed(): never {
     if (ref.forge?.route !== undefined) h.defer("--ref URL needs argparse");
@@ -298,7 +289,8 @@ export function admitRound(a: h.Row, cwd: string, env: h.Env): Admission {
   const assets = load(journal, ap);
   if (statSync(dirname(path), { throwIfNoEntry: false })?.isDirectory() !== true)
     h.defer("missing review ledger directory");
-  const { admissionHold, bases } = history(journal, path, a, ref, assets);
+  const aliases = repoAliases(assets.map);
+  const { admissionHold, bases } = history(journal, path, a, ref, aliases);
   const root = h.isStr(a.repo_dir)
     ? resolve(cwd, expandUser(a.repo_dir, env.HOME))
     : (toplevel({ cwd, env }) ?? cwd);
@@ -307,7 +299,6 @@ export function admitRound(a: h.Row, cwd: string, env: h.Env): Admission {
     return read.kind === "file" ? read.bytes : undefined;
   });
   const options = policy.fields.get("Review-options");
-  const aliases = repoAliases(assets.map);
   const checkout = policy.fields.get("Repo-name");
   const applies =
     h.isStr(a.repo_dir) ||
