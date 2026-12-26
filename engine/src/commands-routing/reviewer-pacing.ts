@@ -1,7 +1,6 @@
-// The quota readings behind a reviewer offer: `_pacing_windows` and what orch_quota_pacing.py and
-// `window_pace_state` derive from them. Whatever would change the order or add a pace line defers;
-// only the spare-capacity projection, which prints an advisory, is answered.
+import { preferenceBoolean, preferenceNumber, preferenceString } from "../core/entry.ts";
 import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
+import { roundHalfEven } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { deferNow } from "./types.ts";
@@ -75,6 +74,8 @@ function length(label: string, resets: YamlValue | undefined): number | undefine
 }
 
 type Reading = {
+  label: string;
+  budget: boolean;
   used: number;
   duration: number;
   /** Milliseconds. */
@@ -84,20 +85,47 @@ type Reading = {
   unprobed: boolean;
 };
 
-function reading(scope: YamlMap, window: YamlMap, now: models.Now): Reading | undefined {
-  const used = window.get("used_percent");
+function usage(pool: YamlMap, window: YamlMap, budget: boolean, label: string): number | undefined {
+  let used = window.get("used_percent");
+  const limit = pool.get("budget_usd");
+  if (budget) {
+    const period = pool.get("budget_window");
+    if (typeof limit !== "number" || limit <= 0 || typeof period !== "string") return undefined;
+    const name = strip(period).toLowerCase();
+    if ((ALIASES.get(name) ?? name) !== label) return undefined;
+    const spent = window.get("spent_usd");
+    if (spent !== undefined) {
+      if (typeof spent !== "number" || spent < 0) return undefined;
+      used = 100 * (spent / limit);
+    }
+  }
+  if (typeof used !== "number" || used < 0 || (used > 100 && !(budget && window.has("spent_usd"))))
+    return undefined;
+  return used;
+}
+
+function reading(
+  pool: YamlMap,
+  scope: YamlMap,
+  window: YamlMap,
+  now: models.Now,
+): Reading | undefined {
   if (models.truthy(window.get("informational"))) return undefined;
-  if (typeof used !== "number" || used < 0 || used > 100) return undefined;
-  const given = window.get("window");
-  const raw = typeof given === "string" ? strip(given).toLowerCase() : "";
+
+  const budget = pool.get("pay_per_use") === true;
+  const given = window.get("window") ?? (budget ? pool.get("budget_window") : undefined);
+  if (typeof given !== "string") return undefined;
+  const raw = strip(given).toLowerCase();
   const label = ALIASES.get(raw) ?? raw;
+  const used = usage(pool, window, budget, label);
+  if (used === undefined) return undefined;
   const reset = models.parseTime(window.get("resets_at"), now);
   const at = window.has("observed_at") ? window.get("observed_at") : scope.get("observed_at");
   const observed = models.parseTime(at, now);
   const duration = length(label, window.get("resets_at"));
   if (reset === undefined || observed === undefined || duration === undefined) return undefined;
   const unprobed = models.truthy(scope.get("unprobed"));
-  return { used, duration, reset, observed, unprobed };
+  return { label: given, budget, used, duration, reset, observed, unprobed };
 }
 
 /** `_pacing_windows`: the windows that bind an offer, a scope without any counting as one. */
@@ -112,58 +140,115 @@ function readings(pool: YamlMap, group: YamlMap | undefined, now: models.Now): R
     if (scope.size === 0) continue;
     const sampled = windowsOf(scope);
     for (const window of sampled.length > 0 ? sampled : [scope]) {
-      const one = reading(scope, window, now);
+      const one = reading(pool, scope, window, now);
       if (one !== undefined) found.push(one);
     }
   }
   return found;
 }
 
-type Pacing = {
-  /** Over the plain elapsed-share margin of 1.5, which penalises a normal or preserve rung. */
-  over: boolean;
-  /** `quota_surplus`: capacity projected to expire unused near a reset. */
+type Excess = { excess: number; detail: string };
+export type Pacing = {
+  down?: { effort: string; key: number[] };
+  flat?: Excess;
+  aware?: Excess;
+  valid: boolean;
+  penalty: number;
   surplus: number;
+  applied: boolean;
 };
 
-/** The pace readings of a window observed inside itself; the pace-aware margin reorders, so it defers. */
-function plain(one: Reading, now: models.Now, result: Pacing): void {
-  const { used, duration, reset, observed } = one;
-  if (!(reset - duration <= observed && observed <= now.ms)) return;
-  const elapsed = (100 * (duration - (reset - now.ms))) / duration;
-  if (!one.unprobed && used - elapsed > 10) deferNow("over pace");
-  if (used >= 25 && used - 1.5 * elapsed > 0) result.over = true;
+function settings(assets: YamlMap) {
+  return {
+    mode: preferenceString(assets, "quota.pacing", "advisory"),
+    age: preferenceNumber(assets, "quota.reading_max_age_minutes", 120),
+    reserve: preferenceNumber(assets, "quota.high_risk_reserve_percent", 15),
+    aware: preferenceBoolean(assets, "select.pace_aware", true),
+    margin: preferenceNumber(assets, "select.pace_margin_pct", 10),
+  };
+}
+type Options = ReturnType<typeof settings>;
+type Offer = { highRisk: boolean; policy: string; spends: boolean };
+
+function describe(used: number, label: string, elapsed: number, options: Options): string {
+  if (
+    !pythonRegex(String.raw`^[a-zA-Z0-9_]+\Z`).test(label) ||
+    (used * 10) % 1 === 0.5 ||
+    Number(options.margin.toPrecision(6)) !== options.margin ||
+    (options.margin > 0 && options.margin < 0.0001)
+  )
+    deferNow("over pace");
+  return (
+    Number(used.toFixed(1)) + "% used, " + roundHalfEven(elapsed) + "% of " + label + " elapsed"
+  );
 }
 
-/** `quota_pacing.projections` on a recent reading: the high-risk reserve and the spare capacity. */
-function project(one: Reading, now: models.Now, offer: Offer, result: Pacing): void {
+function plain(one: Reading, now: models.Now, result: Pacing, options: Options): void {
+  const { used, duration, reset, observed, label } = one;
+  if (one.budget || !(reset - duration <= observed && observed <= now.ms)) return;
+  const elapsed = (100 * (duration / 1000 - (reset / 1000 - now.ms / 1000))) / (duration / 1000);
+  const flat = used - 1.5 * elapsed;
+  const excess = used - elapsed;
+  const valid = options.aware && !one.unprobed;
+  result.valid ||= valid;
+  if (!(used >= 25 && flat > 0) && !(valid && excess > options.margin)) return;
+  const detail = describe(used, label, elapsed, options);
+  if (
+    used >= 25 &&
+    flat > 0 &&
+    (!result.flat ||
+      flat > result.flat.excess ||
+      (flat === result.flat.excess && detail > result.flat.detail))
+  )
+    result.flat = { excess: flat, detail };
+  if (valid && excess > options.margin && (!result.aware || excess > result.aware.excess))
+    result.aware = { excess, detail: detail + ", margin " + options.margin + "%" };
+}
+
+function project(
+  one: Reading,
+  now: models.Now,
+  offer: Offer,
+  result: Pacing,
+  options: Options,
+): void {
   const { used, duration, reset, observed } = one;
-  const elapsed = duration - (reset - observed);
+  const elapsed = duration / 1000 - (reset - observed) / 1000;
   const age = (now.ms - observed) / 60_000;
-  if (!(age >= 0 && age < 120) || elapsed <= 0) return;
-  const projected = used * (duration / elapsed);
-  const eligible = elapsed >= duration * 0.1 && used >= 25;
+  if (!(age >= 0 && age < options.age) || elapsed <= 0) return;
+  const projected = used * (duration / 1000 / elapsed);
+  if (!Number.isFinite(projected)) return;
+  const eligible = elapsed >= (duration / 1000) * 0.1 && (one.budget || used >= 25);
   const reserved = !offer.highRisk && offer.policy !== "ending" && offer.policy !== "spend-first";
-  if (reserved && eligible && projected >= 85) deferNow("quota reserve");
+  const threshold = 100 - options.reserve;
+  if (one.budget) {
+    if (eligible && projected >= 100)
+      result.penalty = Math.max(result.penalty, 1 + Math.min(1, (projected - 100) / 100));
+    return;
+  }
+  if (reserved && eligible && options.reserve > 0 && projected >= threshold)
+    result.penalty = Math.max(
+      result.penalty,
+      1 + (Math.min(projected, 100) - threshold) / options.reserve,
+    );
   if (offer.spends && (100 * (reset - now.ms)) / duration <= 15)
     result.surplus = Math.max(result.surplus, 2.5 * Math.max(0, 1 - projected / 100));
 }
 
-type Offer = { highRisk: boolean; policy: string; spends: boolean };
-
-/** What `select` reads off one offer's windows under the default `quota` and `select` preferences. */
 export function pacing(
   pool: YamlMap,
   group: YamlMap | undefined,
   now: models.Now,
   offer: Offer,
+  assets: YamlMap = new Map(),
 ): Pacing {
-  const result: Pacing = { over: false, surplus: 0 };
+  const options = settings(assets);
+  const result: Pacing = { valid: false, penalty: 0, surplus: 0, applied: options.mode === "on" };
   if (pool.get("manual_reset") === true) return result;
   for (const one of readings(pool, group, now)) {
     if (one.reset <= now.ms) continue;
-    plain(one, now, result);
-    if (!one.unprobed) project(one, now, offer, result);
+    plain(one, now, result, options);
+    if (!one.unprobed && options.mode !== "legacy") project(one, now, offer, result, options);
   }
   return result;
 }

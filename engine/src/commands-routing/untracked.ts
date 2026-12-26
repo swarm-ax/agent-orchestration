@@ -2,7 +2,8 @@ import { preference } from "../core/entry.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { buildLadder, type Ladder } from "./ladder.ts";
 import { ledgerLines } from "./ledger-lines.ts";
-import { REPORT_CONTRACT, type Selection } from "./rank.ts";
+import { bands, paceAdvice } from "./pace-order.ts";
+import { before, REPORT_CONTRACT, type Selection } from "./rank.ts";
 import {
   rankReviewer,
   implementerOffers,
@@ -57,7 +58,7 @@ export function selectLadder(given: Ladder, env: RoutingEnv): RoutingResult {
       emergency.some((entry) => entry instanceof Map && entry.has("when"))
     )
       deferNow("a pending grant");
-    const { scan, floor } = implementerOffers(
+    const { scan, floor, assets } = implementerOffers(
       {
         available: given.pairs,
         implementer: "",
@@ -69,8 +70,13 @@ export function selectLadder(given: Ladder, env: RoutingEnv): RoutingResult {
       host,
     );
     if (scan.granted.size) deferNow("a pending grant");
-    orderOffers(host.catalog, scan.rows);
-    const advice = spareAdvisory(scan);
+    const order = (rows: typeof scan.rows) => {
+      orderOffers(host.catalog, rows);
+      bands(rows, assets, before);
+      return rows[0];
+    };
+    const original = [...scan.rows];
+    const advice = spareAdvisory(scan, paceAdvice(original, order(scan.rows), order));
     const { lines, act } = buildLadder(
       given.coordination,
       floor,

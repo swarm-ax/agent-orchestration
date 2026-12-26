@@ -2,6 +2,7 @@ import { strip, type YamlMap } from "../core/yaml.ts";
 import { capacityNote } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
+import type { PaceOffer } from "./pace-order.ts";
 import { deferNow } from "./types.ts";
 
 type Model = models.CatalogModel;
@@ -40,6 +41,7 @@ export type Context = {
   author?: Model | undefined;
   floor: number;
   paced: boolean;
+  taskFloor?: number;
   /** The orchestrator's `max_effort`; set only for its ladder, which also excludes coordinators. */
   ladderCap?: string;
 };
@@ -57,6 +59,7 @@ export type Row = {
   /** Rated efforts the pool offers up to the cap, lowest effort first. */
   rated: [string, number][];
   key: number[];
+  pace?: PaceOffer;
 };
 
 export type Scan = { advice?: string[]; rows: Row[]; notes: [string, string][] };

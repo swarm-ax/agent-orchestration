@@ -1,12 +1,14 @@
+import { attach, bands, paceAdvice, penalize, spareAdvisory } from "./pace-order.ts";
+export { spareAdvisory, paceAdvice, bands };
 // Cut 3 of the reviewer `select`: the pick over the real pools `loadSelectHost` reads, when a
 // reviewer meets the tier. Everything Python would answer otherwise defers by name. Reads only.
 
 import { strip, type YamlMap } from "../core/yaml.ts";
-import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { cooled } from "./history.ts";
 import {
   before,
+  noteLines,
   bestEffort,
   catalogSkip,
   COSTS,
@@ -33,6 +35,7 @@ export type RankCall = {
   complexity: string;
   risk: string;
   coordination?: string;
+  taskFloor?: number;
   untracked?: boolean;
 };
 
@@ -60,14 +63,13 @@ export type Pick = {
   hasCooldown?: boolean;
 };
 
-const QUOTABLE = pythonRegex(String.raw`^[A-Za-z0-9_-]{1,40}\Z`);
 /** `selection_exclusions` lists every reason, counted or not. */
 export const REASONS = ["exhausted", "capacity", "capped", "over_pace"];
 const COMPLEXITY = ["trivial", "standard", "hard", "frontier"];
 
 export type Scanned = Scan & {
   excluded: Map<string, Set<string>>;
-  surplus: { pair: string; provider: string; surplus: number }[];
+
   /** Skipped-grant notes, in the order Python first reads each. */
   granted: Set<string>;
 };
@@ -219,9 +221,7 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   const policy = models.modelPolicy(pool, mid, found, group, context.avoid);
   const nearFloor = best.top < context.floor + 3;
   const spends = spare && found.get("cost") !== "emergency" && !context.emergency.has(best.effort);
-  const read = pacing(pool, group, context.now, { highRisk, policy, spends });
-  if (read.over && context.paced && (policy === "normal" || policy === "preserve"))
-    deferNow("over pace");
+  const read = pacing(pool, group, context.now, { highRisk, policy, spends }, context.assets);
   const key = precedence(context, found, pool, { group, policy, state, nearFloor, cost, best });
   const id = found.get("id") as string;
   const { effort, rated } = best;
@@ -230,23 +230,16 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
     surplus: 0,
     emergency: found.get("cost") === "emergency" || context.emergency.has(effort),
   };
-  scan.rows.push({ pair, provider, model: found, id, ...calibration, effort, rated, key });
-  scan.surplus.push({ pair, provider, surplus: read.surplus });
-}
-
-/** `quota_pacing.advisory`: the offer with the most spare capacity, when that is a lot. */
-export function spareAdvisory(scan: Scanned): string[] {
-  let best: Scanned["surplus"][number] | undefined;
-  for (const one of scan.surplus) {
-    const more = best === undefined || one.surplus > best.surplus;
-    if (more || (one.surplus === best?.surplus && one.pair > best.pair)) best = one;
-  }
-  if (best === undefined || best.surplus < 1.25) return [];
-  if (!QUOTABLE.test(best.provider)) deferNow("a provider name to quote");
-  return [
-    `advisory: quota pacing projects spare quota in ${best.provider} near reset. ` +
-      "Consider an owner-approved temporary grant before using premium capacity.",
-  ];
+  attach(
+    scan,
+    { pair, provider, model: found, id, ...calibration, effort, rated, key },
+    read,
+    state,
+    policy,
+    context.paced,
+    context.taskFloor ?? context.floor,
+    () => exclude(scan, "over_pace", { pool, provider, mid, found, reason: "over pace" }),
+  );
 }
 
 export const rungOf = (row: Row): string =>
@@ -290,6 +283,7 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
     ...(call.coordination !== undefined ? { ladderCap: "high" } : {}),
     assets,
     floor,
+    taskFloor: call.taskFloor ?? floor,
     paced: floor >= Number(floors.get("T3")),
     resolve,
     now,
@@ -300,8 +294,8 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   const granted = grants.resetNotes(call.available, shared, resolve);
   if (author !== undefined)
     for (const line of grants.skipped(author.get("id") as string)) granted.add(line);
-  const scan: Scanned = { rows: [], notes: [], excluded: new Map(), surplus: [], granted };
   const previewGrants: PreviewGrant[] = [];
+  const scan: Scanned = { rows: [], notes: [], excluded: new Map(), granted };
   const ranking = {
     context,
     author,
@@ -313,6 +307,7 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   };
   for (const pair of call.available) consider(ranking, scan, pair);
   if (scan.granted.size > 10) deferNow("a capped note list");
+  penalize(scan.rows);
   const meet = [...scan.rows];
   if (new Set(meet.map((row) => `${row.provider}\n${row.id}`)).size !== meet.length)
     deferNow("two routes to one model");
@@ -343,8 +338,13 @@ function rank(call: RankCall, host: SelectHost): Pick {
   const { catalog, now } = host;
   const { author, shared, assets, rt, hasCooldown, scan, meet } = scanItemOffers(call, host, false);
   if (author === undefined) return deferNow("unknown implementer");
-  supersede(catalog, meet);
-  const sorted = [...meet].sort((a, b) => before(a.key, b.key));
+  const sorted = [...meet];
+  const order = (rows: Row[]) => {
+    orderOffers(catalog, rows);
+    bands(rows, assets, before);
+    return rows[0];
+  };
+  const winner = order(sorted);
   for (const stage of [1, 2, 3] as const) {
     const row = sorted.find((one) => stageOf(author, one.model) === stage);
     if (row === undefined) continue;
@@ -377,7 +377,12 @@ function rank(call: RankCall, host: SelectHost): Pick {
       scoreBreakdown,
       provisional: false,
       quotaReasonMask: mask,
-      notes: [...spareAdvisory(scan), ...sameFamily(stage, native, rt), ...scan.granted],
+      notes: [
+        ...spareAdvisory(scan, winner?.pair === row.pair ? paceAdvice(meet, row, order) : []),
+        ...noteLines(scan.notes.filter(([, why]) => why.startsWith("over pace: "))),
+        ...sameFamily(stage, native, rt),
+        ...scan.granted,
+      ],
       action: `dispatch reviewer ${dispatchRef(row)} now${fresh}`,
       ...(hasCooldown ? { hasCooldown } : {}),
     };

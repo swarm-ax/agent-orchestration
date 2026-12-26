@@ -3,10 +3,12 @@
 import { dueFollowups } from "../outcomes/entry.ts";
 import { pausedFollowups } from "./followup-pauses.ts";
 import { calibrated, capabilityLine, type Evidence } from "./history.ts";
-import { dispatchRef, noteLines, pickable } from "./rank.ts";
+import { before, dispatchRef, noteLines, pickable } from "./rank.ts";
 import { previewNotes } from "./reviewer-preview.ts";
 import {
   implementerOffers,
+  paceAdvice,
+  bands,
   orderOffers,
   REASONS,
   rungOf,
@@ -22,7 +24,12 @@ import { deferNow, type RoutingEnv } from "./types.ts";
 
 function ranked(scan: Scanned, evidence: Evidence, env: RoutingEnv) {
   checkHandbacks(evidence);
-  orderOffers(evidence.catalog, scan.rows);
+  const original = [...scan.rows];
+  const sort = (rows: typeof original) => {
+    orderOffers(evidence.catalog, rows);
+    bands(rows, evidence.assets, before);
+  };
+  sort(scan.rows);
   const { order, measured } = measuredOrder(scan.rows, evidence);
   const result = calibrated(scan.rows, evidence, order);
   const row = pickable({ ...scan, rows: [...result.rows] });
@@ -34,7 +41,16 @@ function ranked(scan: Scanned, evidence: Evidence, env: RoutingEnv) {
   );
   const notes = [...result.lines];
   if (advisory !== undefined) notes.push(advisory);
-  notes.push(...spareAdvisory(scan), ...noteLines(scan.notes));
+  notes.push(
+    ...spareAdvisory(
+      scan,
+      paceAdvice(original, row, (prior) => {
+        sort(prior);
+        return calibrated(prior, evidence, measuredOrder(prior, evidence).order).rows[0];
+      }),
+    ),
+    ...noteLines(scan.notes),
+  );
   if (result.applied) measured.clear();
   return { row, rows: result.rows, measured, notes };
 }
