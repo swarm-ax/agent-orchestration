@@ -440,6 +440,7 @@ const specs: Spec[] = [
   dfr("snapshot --from codex", "Codex rollouts", [["snapshot", "--from", "codex", "l.json"]], {
     work: { "l.json": "{}\n" },
   }),
+  ro("prod-check outside production", [["prod-check", "--repo-dir", ".", "--target", "dev"]]),
   // Retro: only the empty-sandbox answers; ledgers, plans, reservations and upstream filing defer.
   ro("retro-check without --repo", [["retro-check"]]),
   ro("backlog without --repo", [["backlog"]]),

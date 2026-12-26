@@ -19,6 +19,7 @@ function scenario(
     assets,
     reason,
     action,
+    exitCode,
     git = "",
   }: {
     policy?: string;
@@ -27,6 +28,7 @@ function scenario(
     assets?: string | undefined;
     reason?: string;
     action?: string;
+    exitCode?: number;
     git?: "on-default" | "ahead" | "no-default" | "no-remote" | "";
   } = {},
 ): void {
@@ -110,6 +112,7 @@ function scenario(
     });
     assert.ifError(oracle.error);
     assert.notEqual(oracle.status, null);
+    if (exitCode !== undefined) assert.equal(oracle.status, exitCode);
     if (action !== undefined)
       assert.ok((oracle.stdout + oracle.stderr).includes(action), oracle.stdout + oracle.stderr);
     assert.deepEqual(
@@ -150,6 +153,33 @@ for (const checkout of ["--repo", "--repo-dir"]) {
       });
     }
   }
+}
+
+const emptyPath = {
+  reason: "prod-check empty path option needs argparse",
+  action: "requires a non-empty path",
+  exitCode: 1,
+};
+
+for (const option of ["--target", "--assets", "--repo", "--repo-dir"]) {
+  for (const value of ["", "   ", "\t"]) {
+    const flags = [option, value, ...(option === "--target" ? [] : ["--target", "host-a"])];
+    void test(`generated empty path ${option} ${JSON.stringify(value)}`, () => {
+      scenario(flags, emptyPath);
+    });
+    void test(`generated empty path ${option} ${JSON.stringify(value)} with plan exception`, () => {
+      scenario([...flags, "--plan-exception"], { ...emptyPath, policy: prod });
+    });
+  }
+}
+
+for (const [flag, value] of [
+  ["--active-incident", " "],
+  ["--observation-until", "tomorrow"],
+] as const) {
+  void test(`generated empty path is rejected before ${flag}`, () => {
+    scenario([...target, "--assets", "", flag, value], emptyPath);
+  });
 }
 
 void test("real-shape checkout with no Prod and absent ledger", () => scenario(target));

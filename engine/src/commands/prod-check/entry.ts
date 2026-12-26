@@ -59,6 +59,14 @@ function text(flags: Flags, name: string): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+function checkPathOptions(flags: Flags): void {
+  for (const name of ["--target", "--assets", "--repo", "--repo-dir"]) {
+    const value = text(flags, name);
+    if (value !== undefined && strip(value) === "")
+      deferNow("prod-check empty path option needs argparse");
+  }
+}
+
 function checkObservation(rawNow: string | undefined, until: Instant): void {
   const hasNow = rawNow !== undefined && rawNow !== "";
   const explicit = hasNow ? timestamp(rawNow) : undefined;
@@ -119,6 +127,7 @@ export function runProdCheck(argv: readonly string[], scope: Scope): CommandResu
       value: (value: string) => printable.test(value),
     };
     const flags = parseFlagsWith(rules, spec, argv);
+    checkPathOptions(flags);
     if (Object.keys(scope.env).some((name) => name.startsWith("GIT_TRACE")))
       return deferNow("prod-check Git tracing may write files");
     const selected = text(flags, "--repo-dir") ?? text(flags, "--repo");
@@ -141,8 +150,7 @@ export function runProdCheck(argv: readonly string[], scope: Scope): CommandResu
       }
     }
     if (policy.errors.length > 0) return hold("prod-policy");
-    const givenAssets = text(flags, "--assets");
-    const assets = givenAssets === undefined || givenAssets === "" ? scope.assetsPath : givenAssets;
+    const assets = text(flags, "--assets") ?? scope.assetsPath;
     const path = assetPath(cwd, assets);
     const target = text(flags, "--target") ?? "";
     if (!patterns(policy.fields.get("Prod") ?? "").some((glob) => targetMatches(target, glob))) {
