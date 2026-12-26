@@ -46,6 +46,7 @@ def history(core, path, repo, ref, assets, entries=None, *, snapshots=None):
     ref_key = cap_ref_key(core, ref)
     reader = core._sibling_module("orch_selection_history")
     rows = reader.ranking_rows(core, path, strict=True) if entries is None else entries
+    bundle = core._sibling_module("orch_identity_shadow_router").ensure_bundle(core, reader="cap", path=path, repo=repo)
     scoped = [(pos, row) for pos, row in rows if row.get("event") in ("review-round", "review-cap")
               and core._refs.shadow_match(row, core._repo_identity.matches_row(core, row, {repo}, aliases)
                                           and cap_ref_key(core, row.get("ref")) == ref_key, "cap", repo, aliases=aliases)]
@@ -64,7 +65,6 @@ def history(core, path, repo, ref, assets, entries=None, *, snapshots=None):
         final = next((row for row in rounds if row.get("cap_decision")
                       and core._runs.same(row.get("run_id"), decision.get("worker_run"))), {})
     core._sibling_module("orch_identity_shadow_router").observe_rows(core, "cap", rounds, path=path, repo=repo, ref=ref)
-    bundle = core._sibling_module("orch_identity_shadow_router").ensure_bundle(core, reader="cap", path=path, repo=repo)
     if bundle and any(it.reason_code == "verified_transfer" for it in bundle.snapshot.same_items):
         rounds = [dict(row, _transferred=bundle.snapshot.request.raw_ref) for row in rounds]
     return rounds, decision, final
@@ -200,7 +200,7 @@ def refresh_locked_scope(core, invalidates=None):
             core._sibling_module("orch_ledger_snapshot").invalidate_active(ledger)
             state.context.pop("shadow_rows", None)
             core._refs.current_change().source_requests.clear()
-            router.configure_context(core, force_refresh=True)
+            router.configure_context(core, force_refresh=True, repo_name=state.bundle.snapshot.request.project)
             return True
     return False
 
