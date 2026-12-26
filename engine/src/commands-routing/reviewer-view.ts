@@ -35,9 +35,14 @@ function writtenAsDecimal(value: number, plansDir: string): boolean {
 
 /** The configuration Python reads here: defaults only, and the emergency approvals of this call. */
 export function requireDefaults(
-  ...[assets, catalog, call]: Parameters<typeof emergencyGrants>
+  assets: YamlMap,
+  catalog: Parameters<typeof emergencyGrants>[1],
+  call: Parameters<typeof emergencyGrants>[2],
+  untracked = false,
 ): ReturnType<typeof emergencyGrants> {
-  for (const name of ["quota", "select", "selection", "below_tier"])
+  for (const name of untracked
+    ? ["quota", "select"]
+    : ["quota", "select", "selection", "below_tier"])
     if (preference(assets, name) !== undefined) deferNow(`a ${name} preference`);
   const pools = assets.get("providers");
   for (const pool of Array.isArray(pools) ? pools : [])

@@ -104,7 +104,7 @@ const ASSETS = shaped(
   ]),
 );
 
-function parsePlainAssets(source: string): YamlMap {
+export function assetsDocument(source: string): YamlMap {
   for (const raw of splitLines(source.startsWith("\ufeff") ? source.slice(1) : source)) {
     const line = stripComment(raw);
     if (unsupported.test(line) || unquoted(line).some((i) => "\\&*!|>%?".includes(line[i] ?? "")))
@@ -122,7 +122,38 @@ function parsePlainAssets(source: string): YamlMap {
     },
     discarded: () => deferNow("assets key form"),
   });
-  if (!(assets instanceof Map) || !ASSETS(assets)) deferNow("assets shape");
+  if (!(assets instanceof Map)) deferNow("assets shape");
+  return assets;
+}
+
+export function requireClosedAssets(assets: YamlMap): void {
+  if (!ASSETS(assets)) deferNow("assets shape");
+}
+
+function requireGroup(item: YamlValue): void {
+  if (!(item instanceof Map)) return;
+  const until = item.get("exhausted_until");
+  if (typeof until === "string" && !until.includes("T")) deferNow("assets shape");
+  if (item.has("name") && !text(item.get("name") ?? null)) deferNow("assets shape");
+  if (item.has("models") && !listOf(text)(item.get("models") ?? null)) deferNow("assets shape");
+}
+
+export function requireRankScalars(assets: YamlMap): YamlMap {
+  const prefs = assets.get("preferences");
+  const floors = prefs instanceof Map ? prefs.get("tier_floors") : undefined;
+  if (floors instanceof Map)
+    for (const value of floors.values()) {
+      if (!floor(value)) deferNow("assets shape");
+      if (typeof value === "number" && value > 0 && value < 0.0001) deferNow("assets text form");
+    }
+  const pools = assets.get("providers");
+  for (const pool of Array.isArray(pools) ? pools : []) {
+    if (!(pool instanceof Map)) continue;
+    const groups = pool.get("groups");
+    for (const item of [pool, ...(Array.isArray(groups) ? groups : [])]) {
+      requireGroup(item);
+    }
+  }
   return assets;
 }
 
@@ -159,7 +190,8 @@ function readAssets(path: string): YamlMap {
     return deferNow("assets cannot be read");
   }
   if (source === undefined) return deferNow("assets cannot be read");
-  const assets = parsePlainAssets(source);
+  const assets = assetsDocument(source);
+  requireClosedAssets(assets);
   if (!journal.verify()) deferNow("assets changed during the probe");
   return assets;
 }
@@ -173,13 +205,6 @@ export function plainAssets(env: RoutingEnv, readsLedger = false): YamlMap {
   // A `..` after a symlink makes the textual cwd name another directory than Python's.
   if (env.cwd.split("/").includes("..")) deferNow("working directory form");
   return readAssets(resolve(env.cwd, given));
-}
-
-/** `plainAssets` for a ranking, which also reads the checkout's policy. */
-export function rankingAssets(env: RoutingEnv, readsLedger = false): YamlMap {
-  if (env.repoRoot === "") deferNow("checkout root");
-  requireReadablePolicy(env.repoRoot);
-  return plainAssets(env, readsLedger);
 }
 
 /** Python reads the policy of the working directory's checkout even under `--repo-dir`: one it
