@@ -15,13 +15,18 @@ import {
   type RankingInput,
 } from "./backlog-ranking.ts";
 import { deferNow, type RetroEnv } from "./types.ts";
-
 function checkCheckout(cwd: string): void {
   for (let dir = realpathSync.native(cwd); ; dir = dirname(dir)) {
     if (
       ["AGENTS.md", ".agents/orchestration.md", "HEAD"].some((name) => !isAbsent(join(dir, name)))
     )
       deferNow("checkout policy or bare repository present");
+    const git = join(dir, ".git");
+    if (
+      lstatSync(git, { throwIfNoEntry: false })?.isDirectory() === false ||
+      pythonRegex("worktree|include", "i").test(readLedger(join(git, "config")) ?? "")
+    )
+      deferNow("checkout root configuration needs Python");
     if (dir === dirname(dir)) break;
   }
 }

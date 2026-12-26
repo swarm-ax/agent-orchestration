@@ -5,7 +5,7 @@ import { get, truthy, type Row } from "../commands/retro/ledger.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow } from "./types.ts";
 const ATTRIBUTION = pythonRegex(
-  String.raw`^(filing|retro-upstream|select|review-round|gate|escalate|dispatch(-hold|-exempt)?)\Z`,
+  String.raw`^(filing|retro-upstream|select|review-round|review-cap|gate|escalate|dispatch(-hold|-exempt)?)\Z`,
 );
 const DAY = 86400;
 const VERIFY = "add issue refs to a plan and run orch.py board --reconcile";
@@ -13,7 +13,6 @@ const FORGE = pythonRegex(String.raw`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+\Z`, "i");
 const ISSUE = pythonRegex(String.raw`^(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#|#)([1-9][0-9]{0,9})\Z`);
 export const forgeRepo = (raw: string): string | undefined =>
   FORGE.test(raw) && !pythonRegex(String.raw`/\.{1,2}\Z`).test(raw) ? raw.toLowerCase() : undefined;
-
 function repoKey(raw: string): string {
   const path = posix.normalize(raw.trim().replace(pythonRegex(String.raw`[/\\]+\Z`), ""));
   const key = path.split(pythonRegex(String.raw`[/\\]`)).at(-1) ?? "";
@@ -39,7 +38,6 @@ export function repoAliases(values: ReadonlyMap<unknown, unknown>): Map<string, 
     }
   return aliases;
 }
-
 export type Observation = { state: string; fresh: boolean; opened?: number };
 export type RankingInput = {
   repo: string;
@@ -58,8 +56,7 @@ export type BacklogRanking = {
 };
 type Issue = { ref: string; number: number };
 class Candidate {
-  readonly number: number;
-  readonly ref: string;
+  readonly issue: Issue;
   stale = false;
   opened: number | undefined;
   ready: boolean[] = [];
@@ -73,9 +70,8 @@ class Candidate {
   severity = 0;
   effort = 0;
   risk = 0;
-  constructor(number: number, ref: string) {
-    this.number = number;
-    this.ref = ref;
+  constructor(identity: Issue) {
+    this.issue = identity;
   }
 }
 function issue(raw: unknown, stored = false): Issue | undefined {
@@ -83,10 +79,9 @@ function issue(raw: unknown, stored = false): Issue | undefined {
   const text =
     stored && pythonRegex("^[1-9]").test(raw) && !raw.includes("/") ? "#" + raw : raw.trim();
   const match = ISSUE.exec(text);
-  if (!match)
-    return pythonRegex(String.raw`[#/\\]`).test(raw)
-      ? deferNow("issue reference needs Python")
-      : undefined;
+  if (!match && pythonRegex(String.raw`[#/\\]|^https:-github\.com-`, "i").test(text))
+    deferNow("issue reference needs Python");
+  if (!match) return undefined;
   const ref = match[1] === undefined ? "" : forgeRepo(match[1]);
   const number = Number(match[2]);
   return ref !== undefined && number < 2 ** 31 ? { ref, number } : undefined;
@@ -100,7 +95,7 @@ function metadata(item: Candidate, row: Row): void {
   item.risk = Math.max(item.risk, levels.indexOf(get(row, "risk")));
 }
 function rankedIssue(item: Candidate, now: number): RankedIssue {
-  const { number, blocked, owners, repos, threads, decay, severity } = item;
+  const { blocked, owners, repos, threads, decay, severity } = item;
   const fixed = ((decay * 8) % 2 === 1 ? Math.round(decay * 50) / 50 : decay).toFixed(2);
   const signals: [number, string][] = [
     [4 * blocked.size, `blocks ${blocked.size} item(s)/PR(s)`],
@@ -117,14 +112,15 @@ function rankedIssue(item: Candidate, now: number): RankedIssue {
     .sort(([a], [b]) => b - a)
     .slice(0, 3);
   const quiet = item.opened !== undefined && !item.recent && now - item.opened >= 7 * DAY;
-  const line = `#${number}: ${item.stale ? "unverified, " : ""}${quiet ? "quiet, " : ""}${reasons.map(([, reason]) => reason).join(", ") || "no ranking signals"}`;
+  const line = `#${item.issue.number}: ${item.stale ? "unverified, " : ""}${quiet ? "quiet, " : ""}${reasons.map(([, reason]) => reason).join(", ") || "no ranking signals"}`;
   return {
-    number,
+    number: item.issue.number,
     score,
     line,
     dispatchable: !item.stale && (!item.ready.length || item.ready.includes(true)),
   };
 }
+const freshClosure = (obs?: Observation): boolean => obs?.fresh === true && obs.state !== "open";
 function updateObservation(item: Candidate, obs: Observation, plan: boolean): void {
   if (obs.state !== "open") deferNow("stale plan closure needs Python");
   item.stale = !plan && !obs.fresh && !item.ready.length;
@@ -137,6 +133,7 @@ function recurrence(row: Row, event: string): boolean {
     typeof outcome === "string" && ["failed", "quota", "stall", "rework"].includes(outcome);
   const failure =
     event === "failure" || (event === "complete" && (failed || truthy(get(row, "failure_class"))));
+  if (event === "complete" && !failure) deferNow("ledger attribution event needs Python");
   return failure || event === "friction";
 }
 class Evidence {
@@ -164,7 +161,7 @@ class Evidence {
   qualified(ref: string, number: number, plan: boolean): string {
     const found = ref !== "" ? ref : plan ? undefined : this.forge;
     const matches =
-      found !== undefined
+      found !== undefined && this.forge !== undefined
         ? []
         : [...this.input.observations.keys()].filter(
             (key) => key.endsWith(`#${number}`) && this.repo(key.split("#")[0]) === this.target,
@@ -178,17 +175,17 @@ class Evidence {
     if (!obs) this.missing.set(number, qualified);
     else this.missing.delete(number);
     let item = this.items.get(number);
-    const closed = this.closed.has(number) || (obs?.fresh === true && obs.state !== "open");
+    const closed = this.closed.has(number) || freshClosure(obs);
     if (closed) this.items.delete(number);
     if (closed || (!item && !plan && obs?.state !== "open")) {
       if (!plan) this.skipped.set(number, closed || obs !== undefined ? "closed" : "unknown");
       return undefined;
     }
     if (!item) {
-      item = new Candidate(number, qualified);
+      item = new Candidate({ number, ref: qualified });
       this.items.set(number, item);
     }
-    if (item.ref !== qualified) deferNow("mixed forge identity needs Python");
+    if (item.issue.ref !== qualified) deferNow("mixed forge identity needs Python");
     if (obs !== undefined) updateObservation(item, obs, plan);
     this.skipped.delete(number);
     return item;
@@ -214,6 +211,8 @@ class Evidence {
     for (const next of plan.rows ?? [])
       if (next.id !== row.id && next.group !== "done" && next.after.includes(row.id))
         item.blocked.add(`${plan.slug}/${next.id}`);
+    if (item.blocked.size && [...this.input.observations.values()].some(freshClosure))
+      deferNow("closed plan dependencies need Python");
     if (row.needs === true || row.group === "needs-owner")
       item.owners.add(`${plan.slug}/${row.id}`);
     item.repos.add(this.repo(plan.repo) ?? this.target ?? "");
@@ -237,7 +236,8 @@ class Evidence {
     if (!parsed || !this.relevant(parsed.ref, local)) return;
     const item = this.observe(parsed, false);
     if (!item) return;
-    if (typeof ref === "string" && ref.includes("/")) deferNow("ledger context needs Python");
+    if (typeof ref === "string" && pythonRegex(String.raw`/|^https:-github\.com-`, "i").test(ref))
+      deferNow("ledger context needs Python");
     metadata(item, row);
     if (local !== undefined) item.repos.add(local);
     const thread = get(row, "thread");
@@ -251,6 +251,7 @@ class Evidence {
 export function timestamp(raw: unknown): number | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== "string") deferNow("timestamp form needs Python");
+  if (raw.includes(".") || raw.includes(",")) deferNow("fractional backlog timestamp needs Python");
   return seconds(raw);
 }
 /** Pure ranking over decoded local evidence. Throws a deferral when evidence needs the oracle. */
@@ -262,17 +263,14 @@ export function rankBacklog(input: RankingInput): BacklogRanking {
     .map((item) => rankedIssue(item, input.now))
     .sort((a, b) => b.score - a.score || a.number - b.number);
   const skipped = [...evidence.skipped.values()];
-  const counts = ["closed", "unknown"].map(
-    (state) => skipped.filter((value) => value === state).length,
-  );
-  const [closed = 0, unknown = 0] = counts;
+  const closed = skipped.filter((state) => state === "closed").length;
+  const unknown = skipped.length - closed;
   const descriptions = [
     closed && `${closed} closed`,
     unknown && `${unknown} without a forge observation`,
-  ].filter(Boolean);
-
+  ];
   const note = [
-    descriptions.length ? "backlog: skipped " + descriptions.join(", ") : "",
+    skipped.length ? "backlog: skipped " + descriptions.filter(Boolean).join(", ") : "",
     unknown > 0 || [...evidence.items.values()].some((item) => item.stale) ? VERIFY : "",
   ]
     .filter(Boolean)

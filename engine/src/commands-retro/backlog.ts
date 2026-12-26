@@ -31,17 +31,17 @@ const RANKING: Spec = {
   valued: { "--repo": null, "--now": null },
   switches: ["--full"],
 };
-
 function ranking(argv: readonly string[], env: RetroEnv): RetroCommandResult {
   const flags = parseFlags(RANKING, argv);
   const now = flagText(flags, "--now");
+  const clock = now === undefined ? "" : " --now " + quote(now);
   const { issues, note, missing, unidentified } = rankBacklog(
     readBacklog(env, flagText(flags, "--repo") ?? "", now),
   );
   const notes = note ? [note] : [];
   if (missing.length)
     notes.push(
-      `missing forge observation for ${missing.join(", ")}; run orch.py board --reconcile${now === undefined ? "" : " --now " + quote(now)}`,
+      `missing forge observation for ${missing.join(", ")}; run orch.py board --reconcile${clock}`,
     );
   if (unidentified.length)
     notes.push(

@@ -267,3 +267,140 @@ for (const [name, files, args, reason] of deferrals) {
     });
   });
 }
+
+const pending = (rows: string) => heading + table + rows;
+const fresh = { ".forge-states.json": cache({ 8: observe() }) };
+const distant = "2500-01-15T12:00:00Z";
+const oldPull = "https:-github.com-other-repo-pull-5";
+const active = "| a | Fix | pending | #8 | no | |\n";
+
+const reviewCases = [
+  [
+    "F1 closed dependent",
+    {
+      ".forge-states.json": cache({ 8: observe(), 9: observe("closed") }),
+      "plans/example.md": pending(active + "| b | Follow | pending | #9 | no | a |\n"),
+    },
+    repo,
+    now,
+    0,
+    "#8: 1 repo(s), 0 thread(s)\naction: dispatch #8 next\n",
+    "closed plan dependencies need Python",
+  ],
+  [
+    "F2 successful completion reach",
+    {
+      ...fresh,
+      "plans/example.md": pending(active),
+      "ledger.jsonl": lines({ ...friction, event: "complete", outcome: "ok", thread: "extra" }),
+    },
+    repo,
+    now,
+    0,
+    "#8: 1 repo(s), 1 thread(s)\naction: dispatch #8 next\n",
+    "ledger attribution event needs Python",
+  ],
+  [
+    "F2 review-cap reach",
+    {
+      ...fresh,
+      "plans/example.md": pending(active),
+      "ledger.jsonl": lines({ ...friction, event: "review-cap", thread: "extra" }),
+    },
+    repo,
+    now,
+    0,
+    "#8: 1 repo(s), 1 thread(s)\naction: dispatch #8 next\n",
+    "ledger attribution event needs Python",
+  ],
+  [
+    "F3 historical issue",
+    {
+      ...fresh,
+      "ledger.jsonl": lines({ ...friction, issue: "https:-github.com-example-widget-issues-8" }),
+    },
+    repo,
+    now,
+    0,
+    "#8: P1, 1 occurrence(s), decay 0.91, 1 repo(s), 1 thread(s)\naction: dispatch #8 next\n",
+    "issue reference needs Python",
+  ],
+  [
+    "F4 ambiguous basename",
+    {
+      ".forge-states.json": JSON.stringify({
+        [repo]: { 8: observe("closed") },
+        "other/widget": { 8: observe() },
+      }),
+      "ledger.jsonl": lines(
+        { ...friction, issue: `${repo}#8` },
+        { ...friction, issue: "other/widget#8" },
+      ),
+    },
+    "widget",
+    now,
+    0,
+    "action: none\n",
+    "ambiguous forge observations need Python",
+  ],
+  [
+    "F5 historical PR context",
+    {
+      ...fresh,
+      "ledger.jsonl": lines({ ...friction, ref: oldPull }, { ...friction, ref: undefined }),
+    },
+    repo,
+    now,
+    0,
+    "#8: P1, 2 occurrence(s), decay 1.81, 2 repo(s), 1 thread(s)\naction: dispatch #8 next\n",
+    "ledger context needs Python",
+  ],
+  [
+    "F6 future microsecond",
+    {
+      ".forge-states.json": cache({ 8: observe("open", distant) }),
+      "ledger.jsonl": lines({ ...friction, ts: distant.replace("Z", ".000001Z") }),
+    },
+    repo,
+    distant,
+    0,
+    "action: none\n",
+    "fractional backlog timestamp needs Python",
+  ],
+  [
+    "F7 configured checkout root",
+    {
+      "work/.git/HEAD": "ref: refs/heads/main\n",
+      "work/.git/refs/heads/.keep": "",
+      "work/.git/objects/.keep": "",
+      "work/.git/config": "[core]\nrepositoryformatversion = 0\nworktree = ../../alternate\n",
+      "work/../alternate/.agents/orchestration.md/.keep": "",
+    },
+    repo,
+    now,
+    1,
+    "note: unable to read backlog evidence; check access to the assets, plans and ledger\naction: none\n",
+    "checkout root configuration needs Python",
+  ],
+] as const;
+
+for (const [name, files, target, at, status, stdout, reason] of reviewCases) {
+  await test(`review ${name}`, () => {
+    fixture(files, (box) => {
+      const argv = ["--repo", target, "--now", at];
+      const expected = spawnSync("python3", [oracle, "backlog", ...argv], {
+        ...box,
+        timeout: 10_000,
+      });
+      assert.ifError(expected.error);
+      assert.deepEqual(
+        [expected.status, expected.stdout, expected.stderr],
+        [status, Buffer.from(stdout), Buffer.alloc(0)],
+      );
+      assert.deepEqual(
+        guardDefer(argv, () => runBacklog(argv, box)),
+        { status: "defer", reason },
+      );
+    });
+  });
+}
