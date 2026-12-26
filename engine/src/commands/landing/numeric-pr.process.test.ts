@@ -470,3 +470,60 @@ void test("cleaned selection receipts raise the reviewer floor for a same-family
     }
   }
 });
+
+void test("Python retains redesign advisories and noncanonical target telemetry", (t) => {
+  const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
+  t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
+  const { repo, base, head, env, assets } = fx;
+  const endpoint = "github.com/org/demo";
+  const state = join(fx.dir, "state.json"),
+    ledger = join(fx.dir, "ledger.jsonl"),
+    receipt = join(fx.dir, "receipt");
+  for (const ref of [endpoint + "#7", "https:-github.com-org-demo-pull-7"]) {
+    writeFileSync(
+      state,
+      JSON.stringify({
+        repo: endpoint,
+        target: ref,
+        base,
+        head,
+        base_ref: "main",
+        draft: false,
+        merge_queue: false,
+      }),
+    );
+    const row = {
+      ...cleanRow(ref, base, head, "review"),
+      result: "regression",
+      finding_classes: { "regression-vs-base": 1 },
+    };
+    const before = JSON.stringify(row) + "\n";
+    writeFileSync(ledger, before);
+    const args = [
+      "--ref",
+      ref,
+      "--target",
+      ref,
+      "--risk",
+      "medium",
+      "--repo-dir",
+      repo,
+      "--forge-state",
+      state,
+      "--assets",
+      assets,
+      "--ledger",
+      ledger,
+      "--write-receipt",
+      receipt,
+    ];
+    const py = runPy(args, repo, env);
+    assert.equal(py.exitCode, 3, py.stdout);
+    assert.ok(py.stdout.includes(ref.includes("#") ? "redesign" : "canonical target"), py.stdout);
+    writeFileSync(ledger, before);
+    const result = landCheckCmd(args, { cwd: repo, env });
+    assert.equal(result.status, "defer", JSON.stringify(result));
+    assert.equal(readFileSync(ledger, "utf8"), before);
+    assert.ok(!existsSync(receipt));
+  }
+});
