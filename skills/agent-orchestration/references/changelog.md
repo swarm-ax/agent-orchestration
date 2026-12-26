@@ -1,5 +1,35 @@
 # Orchestrator changelog
 
+## 0.146.4
+
+- Let owners associate an unverified review with a forge item in base assets. TypeScript land-check checks both labels for blockers and reviewer independence without rewriting reviews (Part of #2092).
+- Prevent review ledger candidate repositories from becoming shadow-match namespaces.
+- Preserve shared deferral reasons across command handlers and allow Git reference watchers to require complete history before reading a checkout (Part of #2174).
+- Hold TypeScript landing when every required check on the PR head is skipped or neutral. Repositories that intentionally skip all required checks can set `preferences.landing.allow_all_skipped_required_checks: true` (Part of #617).
+- Clarify reviewer verdicts for first-round and base regressions in briefs and report contracts (Part of #617).
+- Recheck landing evidence against the scanned ledger prefix and recent archives, and defer to Python when Git configuration is overridden.
+- Load Node landing evidence before taking the reviews lock and reuse it across unrelated ledger appends. Revalidate relevant changes after releasing the lock (Part of #617).
+- Record released engine calls when the state directory already exists (#618).
+- `check` and `board` warn when a released command defers too often in 24 h.
+- Add `node engine/tooling/shadow-counts.ts --released`.
+- Move heavy ledger and git reads in TypeScript `dispatch-check` outside `reviews.lock.sqlite` onto the shared fail-closed read journal (`createReadJournal`, `scanLedger`, `watchPlainGit`, and `selectAncestors`) with up to 3 optimistic retries outside the lock plus 1 serialized fallback (Part of #618 / #617).
+- Persist governance archive summaries only outside locks after committing to a handled verdict, never on defer, and defer pre-lock when cross-repo shadow checks inspect git object presence (`cat-file -e`).
+- Read the final review's target policy at its selected tip and scope checkout identity history to the checkout's ancestors.
+- Report implementer calibration and chronological walk-forward metrics in the TypeScript engine for admitted read-only ledgers with a pinned clock (Part of #618).
+- Unify Git state environment variable classification in `engine/src/core/git-exec.ts` (`isGitStateEnv`, `hasDroppedGitStateEnv`), reuse it in `git-watch.ts`, and move `log-repo.ts`, `checkout.ts`, `history-assets.ts`, `shorthand-scope.ts`, and `usage.ts` to it so benign harness `GIT_*` variables no longer trigger unnecessary Python defers (Part of #618).
+- Support `--repo-dir` without `--final-review`, add `--complexity`/`--risk` context matching helpers, and split `observed.ts` defer reasons into distinct static suffixes for `dispatch-check --selection` (#618, slice J2e).
+- Ignore same-repo selection rows with non-numeric suffixed PR `item_id`s in native `dispatch-check --selection` when their shape matches Python's `NO_CANDIDATE` classification (Part of #618).
+- Admit benign `GIT_*` harness variables, symlinked parent directories, macOS system gitconfigs, and packed or unborn slash-named branches in the shared read journal (`read-journal.ts` and `git-watch.ts`).
+- Read CRLF rows and check CRLF appends natively through the shared ledger readers, governance and selection scans of active and rotated ledgers, and review tail guards. Preserve UTF-8 BOM validation and defer bare carriage returns to Python.
+- Let native `select` continue past unanswered owner questions when no matching decision can change the output. Recheck plans before returning a review cap or a same-family hold.
+- Refresh missing or expired discovery snapshots when native select uses implicit availability.
+- Honor a recorded final-review decision when native select checks a verified pull request.
+- Pin the verified engine 0.146.3 binaries and Node 26 bundle.
+- Keep the initial `BEGIN IMMEDIATE` transaction open through `initLockGuard` in `engine/src/index-store/locks.ts` and commit the guard schema on `release()` with `PRAGMA busy_timeout=100` and a `ROLLBACK` fallback, eliminating both the `DELETE`-mode 0-winner initialization race and the lock-drop window between `COMMIT` and `BEGIN IMMEDIATE` (Part of #2180).
+- Default `acquireLockDb` to `journalMode: "delete"` across all `.lock.sqlite` files and retry `openProjectionWithMode` (`engine/src/projection/sqlite.ts`) with a fresh handle and 1–5 ms jitter within `openBusyTimeout` on `SQLITE_BUSY`/`SQLITE_LOCKED` so concurrent 0-byte `WAL` opens and `WAL` -> `DELETE` migrations do not fail or deadlock on retained `-shm`/`DMS` locks (Part of #2180).
+- Wait for concurrent lineage store creation and WAL migration within the configured busy timeout. Only writers can recover an interrupted switch from an empty database.
+- Verify reviewer `select` inputs with the shared read journal and defer unsupported checkout watches only before recording so caps and C6 guards still evaluate.
+
 ## 0.146.3
 
 - Keep earlier reviews and findings in scope when Git refs change while a review waits for the lock and the ledger starts with another project's row. Receipt checks also use the command's project (#2128).
