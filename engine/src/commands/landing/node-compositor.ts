@@ -166,7 +166,7 @@ export function nodeCompositorPorts(
     refreshLockedScope: () => false,
     admissionHold: (r) => nf.p9a.minimalIdentityRouter(new Map(), r).admissionHold(r),
     readReviewEntries: (p) => snap.entries() ?? nr.readLedger(p),
-    protocolReminder: () => () => null,
+    protocolReminder: (a, pol, entries) => nr.protocolReminder(a, pol as NodePol, entries),
     capLandingRecovery: () => ({ stopped: null, recovery: null, final: null }),
     landingInputs(a) {
       const emit = this.out;

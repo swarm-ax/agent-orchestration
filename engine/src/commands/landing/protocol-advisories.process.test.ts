@@ -108,7 +108,8 @@ for (const stop of [false, true]) {
 
 void test("landing reports the findings escalation", (t) => {
   const { first, parity } = fixture(t);
-  assert.match(parity([{ ...first, ...finding }], 3), /advisory: one for .*orch\.py escalate/);
+  const stdout = parity([{ ...first, ...finding }], 3);
+  assert.ok(stdout.includes(`advisory: one for ${ref}; run: orch.py escalate`), stdout);
 });
 
 for (const count of [2, 3]) {
@@ -119,7 +120,7 @@ for (const count of [2, 3]) {
     assert.deepEqual(native(), { status: "defer", reason: "ordinary review cap" });
     assert.equal(existsSync(ledger + ".reviews.lock.sqlite"), false);
     const py = python();
-    assert.equal(py.exitCode, 3, py.stdout + py.stderr);
+    assert.equal(py.exitCode, count === 2 ? 0 : 3, py.stdout + py.stderr);
     assert.equal(py.stdout.includes("advisory: PR-7: 3 review rounds exceed cap 2"), count > 2);
   });
 }
@@ -154,7 +155,7 @@ void test("a ledger reload before locking refreshes the advisory snapshot", (t) 
   const expected = python();
   assert.equal(code, 3);
   assert.equal(expected.exitCode, code);
-  assert.match(expected.stdout, /advisory: redesign one:/);
+  assert.ok(expected.stdout.includes("advisory: redesign one:"), expected.stdout);
   assert.equal(lines.join("\n") + "\n", expected.stdout);
 });
 
@@ -227,10 +228,10 @@ void test("patch numbering, a slash model and a selection supply the escalation 
     ...["a", "b", "c"].map((run) => round(run, { ...finding, patch_id: "same" })),
   ];
   const lines = compareProtocol(t, rows, { max_rounds: 2, round_counting: "patch" });
-  assert.match(
-    lines[0] ?? "",
-    /^c for .*--current pool:org\/worker@high .*--findings 9 --complexity complex --risk medium/,
-  );
+  const [line = ""] = lines;
+  assert.ok(line.startsWith(`c for ${ref}; run: orch.py escalate`), line);
+  assert.ok(line.includes("--current pool:org/worker@high"), line);
+  assert.ok(line.includes("--findings 9 --complexity complex --risk medium"), line);
 });
 
 void test("a corrected run keeps its first position before the escalation", (t) => {
@@ -241,7 +242,9 @@ void test("a corrected run keeps its first position before the escalation", (t) 
 
 void test("findings on a new run start a fresh total after escalation", (t) => {
   const lines = compareProtocol(t, [select, round("a", finding), reset, round("b", finding)]);
-  assert.match(lines[0] ?? "", /^b for .*--findings 3 /);
+  const [line = ""] = lines;
+  assert.ok(line.startsWith(`b for ${ref}; run: orch.py escalate`), line);
+  assert.ok(line.includes("--findings 3 "), line);
 });
 
 for (const full of [false, true]) {
@@ -249,7 +252,8 @@ for (const full of [false, true]) {
     const rows = Array.from({ length: 12 }, (_, i) => round("gap" + String(i), redesign));
     const lines = compareProtocol(t, rows, { max_rounds: 13 }, { full });
     assert.equal(lines.length, full ? 12 : 11);
-    assert.match(lines.at(-1) ?? "", full ? /^redesign gap11:/ : /^… 2 more /);
+    const last = lines.at(-1) ?? "";
+    assert.ok(last.startsWith(full ? "redesign gap11:" : "… 2 more "), last);
   });
 }
 
@@ -262,10 +266,12 @@ for (const decision of ["land", "close-and-redesign"]) {
     ];
     const lines = compareProtocol(t, rows);
     if (decision === "land") assert.deepEqual(lines, []);
-    else
-      assert.match(
-        lines[0] ?? "",
-        /^PR-7: review cap close-and-redesign; run orch\.py review-round --cap /,
+    else {
+      const [line = ""] = lines;
+      assert.ok(
+        line.startsWith("PR-7: review cap close-and-redesign; run orch.py review-round --cap "),
+        line,
       );
+    }
   });
 }

@@ -471,7 +471,7 @@ void test("cleaned selection receipts raise the reviewer floor for a same-family
   }
 });
 
-void test("Python retains redesign advisories and noncanonical target telemetry", (t) => {
+void test("canonical targets report redesign advisories and noncanonical targets defer", (t) => {
   const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
   t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
   const { repo, base, head, env, assets } = fx;
@@ -522,7 +522,8 @@ void test("Python retains redesign advisories and noncanonical target telemetry"
     assert.ok(py.stdout.includes(ref.includes("#") ? "redesign" : "canonical target"), py.stdout);
     writeFileSync(ledger, before);
     const result = landCheckCmd(args, { cwd: repo, env });
-    assert.equal(result.status, "defer", JSON.stringify(result));
+    if (ref.includes("#")) assert.deepEqual(result, { status: "handled", ...py });
+    else assert.equal(result.status, "defer", JSON.stringify(result));
     assert.equal(readFileSync(ledger, "utf8"), before);
     assert.ok(!existsSync(receipt));
   }
