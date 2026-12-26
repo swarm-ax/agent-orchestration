@@ -213,16 +213,18 @@ void test("clear-followup defers before creating ledger state or editing assets"
   }
 });
 
-void test("forge followups distinguish a different item, an unscoped ref, and an owner association", () => {
-  const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
+void test("forge followup associations match the Python hold boundary", async (t) => {
+  const repo = "github.com/org/demo";
+  const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n", repo);
   try {
-    const target = "github.com/org/demo#7";
+    const target = `${repo}#7`;
     const adapter = join(fx.dir, "adapter");
     const ledger = join(fx.dir, "state/forge.jsonl");
     const receipt = join(fx.dir, "receipt.json");
     const catalog = join(fx.dir, "catalog.yaml");
     const forgeState = {
-      repo: "github.com/org/demo",
+      repo,
+      linked_issues: [`${repo}#9`],
       target,
       base: fx.base,
       head: fx.head,
@@ -234,8 +236,24 @@ void test("forge followups distinguish a different item, an unscoped ref, and an
     chmodSync(adapter, 0o755);
     writeFileSync(catalog, "models:\n  - id: model-x\n    family: beta\n    scores: {high: 90}\n");
     const label = "demo-task";
+    const unscoped = (ref: string) => ({
+      ref,
+      defer: true,
+      code: 3,
+      phrase: pythonRegex("associate pending review"),
+    });
     const cases = [
-      { ref: "github.com/org/demo#8", code: 0, phrase: pythonRegex("action: pass the receipt") },
+      ...["v1.0-task", "release-1.0", "org/demo#7", "Org/Demo#7", "org/demo.git#7"].map(unscoped),
+      ...["commits/abcdef1234", "diffs", "overview", "commits/deadbeef?foo=bar"].map((path) =>
+        unscoped(`https://${repo}/pull/7/${path}`),
+      ),
+      { ref: `${repo}#9`, code: 0, phrase: pythonRegex("action: pass the receipt") },
+      unscoped("https:-github.com-org-demo-pull-7-commits-abcdef1234"),
+      {
+        ref: "github.com/org/demo#8",
+        code: 0,
+        phrase: pythonRegex("action: pass the receipt"),
+      },
       {
         ref: "https://github.com/org/demo/pull/7",
         defer: true,
@@ -247,69 +265,71 @@ void test("forge followups distinguish a different item, an unscoped ref, and an
       { ref: target, code: 3, phrase: pythonRegex("usable now") },
     ];
     for (const c of cases) {
-      const legacy =
-        c.associated === true
-          ? { legacy_item_refs: { [target]: { repo: "demo", ref: label } } }
-          : {};
-      writeFileSync(
-        fx.assets,
-        JSON.stringify({
-          preferences: { review: { cross_family_high_risk: false, ...legacy } },
-          providers: [{ id: "pool-a", family: "beta" }],
-          followups: [{ kind: "preferred-review", ref: c.ref, needs: "!alpha/T2" }],
-        }),
-      );
-      const args = [
-        "--ref",
-        target,
-        "--risk",
-        "high",
-        "--repo-dir",
-        fx.repo,
-        "--adapter",
-        adapter,
-        "--target",
-        target,
-        "--write-receipt",
-        receipt,
-        "--assets",
-        fx.assets,
-        "--ledger",
-        ledger,
-        "--catalog",
-        catalog,
-        "--available",
-        "pool-a:model-x",
-      ];
-      const seed = () => {
-        rmSync(ledger + ".gates.json", { force: true });
-        rmSync(receipt, { force: true });
+      await t.test(c.ref, () => {
+        const legacy =
+          c.associated === true
+            ? { legacy_item_refs: { [target]: { repo: "demo", ref: label } } }
+            : {};
         writeFileSync(
-          ledger,
-          JSON.stringify(
-            cleanRow(c.associated === true ? label : target, fx.base, fx.head, "review-1"),
-          ) + "\n",
+          fx.assets,
+          JSON.stringify({
+            preferences: { review: { cross_family_high_risk: false, ...legacy } },
+            providers: [{ id: "pool-a", family: "beta" }],
+            followups: [{ kind: "preferred-review", ref: c.ref, needs: "!alpha/T2" }],
+          }),
         );
-      };
-      seed();
-      const py = runPy(args, fx.repo, fx.env);
-      assert.equal(py.exitCode, c.code, py.stdout + py.stderr);
-      assert.match(py.stdout, c.phrase);
-      seed();
-      const state = join(fx.dir, "state");
-      const before = readdirSync(state);
-      const ledgerBefore = readFileSync(ledger);
-      const assetsBefore = readFileSync(fx.assets);
-      const ts = landCheckCmd(args, { cwd: fx.repo, env: fx.env });
-      if (c.defer === true) {
-        assert.deepEqual(ts, { status: "defer", reason: "followup-association" });
-        assert.deepEqual(readdirSync(state), before);
-        assert.deepEqual(readFileSync(ledger), ledgerBefore);
-        assert.deepEqual(readFileSync(fx.assets), assetsBefore);
-        continue;
-      }
+        const args = [
+          "--ref",
+          target,
+          "--risk",
+          "high",
+          "--repo-dir",
+          fx.repo,
+          "--adapter",
+          adapter,
+          "--target",
+          target,
+          "--write-receipt",
+          receipt,
+          "--assets",
+          fx.assets,
+          "--ledger",
+          ledger,
+          "--catalog",
+          catalog,
+          "--available",
+          "pool-a:model-x",
+        ];
+        const seed = () => {
+          rmSync(ledger + ".gates.json", { force: true });
+          rmSync(receipt, { force: true });
+          writeFileSync(
+            ledger,
+            JSON.stringify(
+              cleanRow(c.associated === true ? label : target, fx.base, fx.head, "review-1"),
+            ) + "\n",
+          );
+        };
+        seed();
+        const py = runPy(args, fx.repo, fx.env);
+        assert.equal(py.exitCode, c.code, py.stdout + py.stderr);
+        assert.match(py.stdout, c.phrase);
+        seed();
+        const state = join(fx.dir, "state");
+        const before = readdirSync(state);
+        const ledgerBefore = readFileSync(ledger);
+        const assetsBefore = readFileSync(fx.assets);
+        const ts = landCheckCmd(args, { cwd: fx.repo, env: fx.env });
+        if (c.defer === true) {
+          assert.deepEqual(ts, { status: "defer", reason: "followup-association" });
+          assert.deepEqual(readdirSync(state), before);
+          assert.deepEqual(readFileSync(ledger), ledgerBefore);
+          assert.deepEqual(readFileSync(fx.assets), assetsBefore);
+          return;
+        }
 
-      assert.deepEqual(ts, { status: "handled", ...py }, c.ref);
+        assert.deepEqual(ts, { status: "handled", ...py }, c.ref);
+      });
     }
   } finally {
     rmSync(fx.dir, { recursive: true, force: true });

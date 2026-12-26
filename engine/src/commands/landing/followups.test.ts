@@ -29,3 +29,31 @@ providers:
   assert.equal(plan.blockers[0]?.reset, "2026-12-26T08:00:00-05:00");
   assert.equal(plan.action?.includes("08:02:00-05:00"), true);
 });
+
+void test("GitLab merge request spellings need association, while issues are unrelated", () => {
+  const target = "gitlab.com/Org/Demo#7";
+  const cases = [
+    ["https://gitlab.com/Org/Demo/-/merge_requests/7", true],
+    ["https:-gitlab.com-Org-Demo-merge_requests-7-overview", true],
+    ["https://gitlab.com/Org/Demo/issues/7", false],
+    ["https:-gitlab.com-Org-Demo-issues-7-overview", false],
+  ] as const;
+  for (const [ref, defer] of cases) {
+    const assets = parseYaml(
+      `followups:\n  - {kind: preferred-review, ref: "${ref}", needs: "!alpha/T2"}\n`,
+    );
+    assert.ok(assets instanceof Map);
+    const plan = () =>
+      planFollowups({
+        a: { ref: target, risk: "high" },
+        assets,
+        catalog: () => new Map(),
+        item: null,
+        linked: [],
+        policy: { repo: "demo", aliases: new Map() },
+        now: { ms: 0, offsetMinutes: 0 },
+      });
+    if (defer) assert.throws(plan, { message: "followup-association" }, ref);
+    else assert.deepEqual(plan().followups, [], ref);
+  }
+});
