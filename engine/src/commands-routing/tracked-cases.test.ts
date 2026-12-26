@@ -32,6 +32,7 @@ export function trackedCases(assets: string): {
   without: string;
   assets?: string;
   rows?: Record<string, unknown>[];
+  plan?: string;
 }[] {
   const root = "github.com/acme/orchard";
   const identity = {
@@ -106,6 +107,72 @@ export function trackedCases(assets: string): {
       assets:
         assets +
         "preferences:\n  approved_emergency: [claude-fable-5-2]\nfollowups:\n  - kind: resume\n    ref: garden\n    needs: T2\n    recorded_at: '" +
+        ts +
+        "'\n",
+    },
+    {
+      ...base,
+      name: "tracked implementer with paused PR follow-ups across ref spellings",
+      plan:
+        "# P\n\n## Current state\n" +
+        '<!-- orch:paused {"ref acme/orchard#99": "owner hold"} -->\n' +
+        "| ID | Item | PR/issue | State | Needs owner | Note | After | Updated |\n" +
+        "| --- | --- | --- | --- | --- | --- | --- | --- |\n" +
+        "| A | other | #42 | pending | no | | | |\n",
+      assets:
+        assets +
+        "followups:\n" +
+        "  - kind: resume\n    ref: '#99'\n    needs: T2\n    recorded_at: '" +
+        ts +
+        "'\n" +
+        "  - kind: resume\n    ref: acme/orchard#99\n    needs: T2\n    recorded_at: '" +
+        ts +
+        "'\n" +
+        "  - kind: resume\n    ref: https://github.com/acme/orchard/pull/99\n    needs: T2\n    recorded_at: '" +
+        ts +
+        "'\n" +
+        "  - kind: resume\n    ref: garden\n    needs: T2\n    recorded_at: '" +
+        ts +
+        "'\n",
+    },
+    {
+      ...base,
+      name: "tracked implementer with thread-paused follow-up",
+      plan:
+        "# P\n\n## Current state\n" +
+        '<!-- orch:paused {"item A": "owner hold"} -->\n' +
+        "| ID | Item | PR/issue | State | Needs owner | Note | After | Updated | Threads |\n" +
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n" +
+        "| A | work | #99 | in progress | no | | | | thread-paused |\n" +
+        "| B | other | #42 | in progress | no | | | | thread-live |\n",
+      assets:
+        assets +
+        "followups:\n" +
+        "  - kind: resume\n    ref: garden\n    thread: thread-paused\n    needs: T2\n    recorded_at: '" +
+        ts +
+        "'\n" +
+        "  - kind: resume\n    ref: meadow\n    thread: thread-live\n    needs: T2\n    recorded_at: '" +
+        ts +
+        "'\n",
+    },
+    {
+      ...base,
+      name: "tracked implementer with aliased provider follow-up need",
+      assets:
+        assets.replace(
+          "  - id: codex\n    status: ok\n",
+          "  - id: codex\n    status: ok\n    aliases: [cx]\n",
+        ) +
+        "followups:\n  - kind: resume\n    ref: garden\n    needs: provider:cx/T2\n    recorded_at: '" +
+        ts +
+        "'\n",
+    },
+    {
+      ...base,
+      name: "tracked implementer with uppercase emergency wildcard for follow-up",
+      assets:
+        assets +
+        'preferences:\n  approved_emergency: ["CODEX:*"]\nfollowups:\n  - kind: resume\n    ref: garden\n    needs: provider:codex/T4\n    recorded_at: \'' +
         ts +
         "'\n",
     },

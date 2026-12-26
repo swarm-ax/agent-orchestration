@@ -1,12 +1,15 @@
 import { pythonRegex } from "../parity/regex.ts";
 import type { PlanState } from "./crdt.ts";
-import { extractPlanRepo, trimNoBom } from "./queries.ts";
+import { extractPlanRepo, scanFieldValues, trimNoBom } from "./queries.ts";
 import { stripUrlCredentials } from "./ref-credentials.ts";
 import { isSpace } from "./ref-scan.ts";
 
 const marker = "<!-- orch:paused ";
 const markerEnd = " -->";
 const repo = String.raw`[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+`;
+const forgeRepoRe = pythonRegex(String.raw`^${repo}\Z`, "i");
+const digits = pythonRegex(String.raw`^[0-9]+\Z`);
+const ownerThreadAliases = new Set(["owner thread"]);
 const newline = pythonRegex(String.raw`\r\n|\r|\n`);
 const fenceOpen = pythonRegex("^\\s{0,3}(`{3,}|~{3,})", "u");
 const heading = pythonRegex(String.raw`^(#{1,6})\s+(.*?)\s*#*\s*$`, "u");
@@ -148,9 +151,29 @@ function canonical(hit: Hit, fallback: string | undefined): string {
   return `${(url ?? name ?? fallback ?? "").toLowerCase()}#${first ?? ""}`;
 }
 
-function pauseRepo(plain: string[], text: string): string | undefined {
-  const planRepo = extractPlanRepo(text);
-  if (planRepo !== undefined) return planRepo;
+function stripTicks(value: string): string {
+  let a = 0;
+  let b = value.length;
+  while (a < b && value[a] === "`") a += 1;
+  while (b > a && value[b - 1] === "`") b -= 1;
+  return value.slice(a, b);
+}
+
+function forgeRepo(value: string): string | undefined {
+  if (!forgeRepoRe.test(value)) return undefined;
+  const second = value.split("/")[1];
+  return second !== "." && second !== ".." ? value.toLowerCase() : undefined;
+}
+
+export function pauseRepoOf(
+  plain: readonly string[],
+  span: readonly [number, number] | undefined,
+): string | undefined {
+  if (span !== undefined) {
+    const raw = scanFieldValues(plain.slice(0, span[1])).at(-1);
+    const explicit = raw === undefined ? undefined : forgeRepo(stripTicks(raw));
+    if (explicit !== undefined) return explicit;
+  }
   const content = plain.filter((line) => !line.startsWith(marker)).join("\n");
   const repos = new Set(scan(githubUrl, content).map((hit) => (hit.m[1] ?? "").toLowerCase()));
   for (const { m } of forgeMatches(shorthand(content)).hits) {
@@ -159,7 +182,23 @@ function pauseRepo(plain: string[], text: string): string | undefined {
   return repos.size === 1 ? [...repos][0] : undefined;
 }
 
-function refKey(value: string, inferred: string | undefined): string {
+export function ownerThreadOf(
+  plain: readonly string[],
+  span: readonly [number, number],
+): string | undefined {
+  const values = scanFieldValues(plain.slice(0, span[1]), ownerThreadAliases).map(stripTicks);
+  if (values.length !== 1) return undefined;
+  const only = values[0] ?? "";
+  return only === "" || only === "<owning-thread-id>" ? undefined : only;
+}
+
+function pauseRepo(plain: string[], text: string): string | undefined {
+  const planRepo = extractPlanRepo(text);
+  if (planRepo !== undefined) return planRepo;
+  return pauseRepoOf(plain, undefined);
+}
+
+export function refKey(value: string, inferred: string | undefined): string {
   let text = trimNoBom(value);
   try {
     text = stripUrlCredentials(text);
@@ -174,7 +213,22 @@ function refKey(value: string, inferred: string | undefined): string {
     : text;
 }
 
-function labels(id: string, cell: string, inferred: string | undefined): Set<string> {
+/** `_same_ref` without repository aliases (as `partition_paused_work` calls it). */
+export function sameRef(query: string, candidate: string): boolean {
+  if (query === candidate) return true;
+  const qAt = query.indexOf("#");
+  const cAt = candidate.indexOf("#");
+  if (qAt < 0 || cAt < 0) return false;
+  const scope = query.slice(0, qAt);
+  const number = query.slice(qAt + 1);
+  const repoName = candidate.slice(0, cAt);
+  const other = candidate.slice(cAt + 1);
+  return (
+    number === other && digits.test(number) && forgeRepo(repoName) !== undefined && scope === ""
+  );
+}
+
+export function labels(id: string, cell: string, inferred: string | undefined): Set<string> {
   const raw = trimNoBom(cell);
   const found = new Set([refKey(id, inferred)]);
   for (const label of [raw, ...raw.split(separator)]) {

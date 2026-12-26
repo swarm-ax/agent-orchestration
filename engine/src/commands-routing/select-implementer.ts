@@ -15,7 +15,7 @@ function ranked(
   surface: string,
 ): RoutingResult {
   const { catalog, resolve, now } = host;
-  const { assets: given, shared, rows } = viewed(host.assets, host.rows);
+  const { assets: given, shared, poolId, rows } = viewed(host.assets, host.rows);
   models.checkView(given);
   if (rows.some((row, index) => row !== host.rows[index]))
     deferNow("a ledger provider alias needs resolution");
@@ -41,7 +41,8 @@ function ranked(
     surplus: [],
     excluded: new Map(),
   };
-  for (const pair of pairs) consider({ context, grants, shared, highRisk: false }, scan, pair);
+  for (const pair of pairs)
+    consider({ context, grants, shared, poolId, highRisk: false }, scan, pair);
   if (scan.notes.length || scan.granted.size) deferNow("skipped implementer offers");
   if (new Set(scan.rows.map((row) => row.provider + "\n" + row.id)).size !== scan.rows.length)
     deferNow("two routes to one model");

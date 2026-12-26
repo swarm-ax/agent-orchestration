@@ -18,6 +18,7 @@ export type GrantAccess = (
 ) => { allowed: boolean; blocked: ReadonlySet<string | null> };
 type Scan = {
   access?: GrantAccess | undefined;
+  poolId?: ((provider: string) => string) | undefined;
   catalog: Catalog;
   assets: YamlMap;
   now: Now;
@@ -25,9 +26,9 @@ type Scan = {
 };
 
 /** The offer's pool and model when both are open to a follow-up. */
-function open(scan: Scan, provider: string, mid: string, closed: readonly string[]) {
+function open(scan: Scan, canon: string, provider: string, mid: string, closed: readonly string[]) {
   const { assets, now, resolve } = scan;
-  const { pool, status } = providerState(assets, provider, now);
+  const { pool, status } = providerState(assets, canon, now);
   const model = offerModel(resolve, mid, pool);
   if (model === undefined) return undefined;
   const grant = scan.access?.(model, provider);
@@ -42,6 +43,8 @@ function open(scan: Scan, provider: string, mid: string, closed: readonly string
 const carriesLocks = (group: YamlMap): boolean =>
   truthy(group.get("exhausted_models")) && !POOL_DATA.some((key) => group.has(key));
 
+const canonOf = (scan: Scan, provider: string): string => scan.poolId?.(provider) ?? provider;
+
 /** The label of the pool that can serve `need` through this offer, else undefined. */
 export function usableThrough(
   scan: Scan,
@@ -53,8 +56,9 @@ export function usableThrough(
   const colon = pair.indexOf(":");
   const provider = colon < 0 ? pair : pair.slice(0, colon);
   const mid = colon < 0 ? "" : pair.slice(colon + 1);
+  const canon = canonOf(scan, provider);
   const closed = failOnLow ? ["exhausted", "low"] : ["exhausted"];
-  const found = open(scan, provider, mid, closed);
+  const found = open(scan, canon, provider, mid, closed);
   if (found === undefined) return undefined;
   const { pool, model } = found;
   const group = modelGroup(pool, mid, model);
@@ -68,7 +72,7 @@ export function usableThrough(
     model,
     resolve,
   );
-  const offer = { model, blocked, provider, group: groupName };
+  const offer = { model, blocked, provider: canon, group: groupName };
   if (!matches(need, offer, tierFloors(assets))) return undefined;
   if (group === undefined) return provider;
   const lock = modelLock(group, mid, model, now);

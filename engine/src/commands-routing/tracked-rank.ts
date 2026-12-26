@@ -1,7 +1,7 @@
-import { requireNoPause } from "../commands-dispatch/pause-check.ts";
 // The explicit implementer item form. Use the same holds, run binding and locked
 // write as a reviewer, with implementer ranking and receipt details.
 import { dueFollowups } from "../outcomes/entry.ts";
+import { pausedFollowups } from "./followup-pauses.ts";
 import { calibrated, capabilityLine, type Evidence } from "./history.ts";
 import { dispatchRef, noteLines, pickable } from "./rank.ts";
 import {
@@ -41,7 +41,7 @@ function ranked(scan: Scanned, evidence: Evidence, env: RoutingEnv) {
 function offers(call: RankCall, host: SelectHost) {
   const { catalog, resolve, now } = host;
   requireImplementerDefaults(host.assets);
-  const { scan, assets, grants, shared, hasCooldown } = implementerOffers(call, host);
+  const { scan, assets, grants, shared, poolId, hasCooldown } = implementerOffers(call, host);
   if (call.available.some((pair) => shared(pair) !== pair))
     deferNow("a harness alias needs resolution");
   const evidence = {
@@ -53,7 +53,7 @@ function offers(call: RankCall, host: SelectHost) {
     complexity: call.complexity,
     risk: call.risk,
   };
-  return { scan, evidence, grants, shared, hasCooldown };
+  return { scan, evidence, grants, poolId, hasCooldown };
 }
 
 type TrackedPick = Omit<Pick, "stage" | "pair" | "catalogId" | "effort" | "followup"> & {
@@ -62,7 +62,7 @@ type TrackedPick = Omit<Pick, "stage" | "pair" | "catalogId" | "effort" | "follo
 };
 
 export function rankTracked(call: RankCall, host: SelectHost, env: RoutingEnv): TrackedPick {
-  const { scan, evidence, grants, shared, hasCooldown } = offers(call, host);
+  const { scan, evidence, grants, poolId, hasCooldown } = offers(call, host);
   const { row, rows, measured, notes } = ranked(scan, evidence, env);
   const due = dueFollowups(
     host.catalog,
@@ -71,16 +71,13 @@ export function rankTracked(call: RankCall, host: SelectHost, env: RoutingEnv): 
     host.now,
     (model, provider) => {
       for (const line of grants.skipped(model.get("id") as string)) scan.granted.add(line);
-      return grants.access(model, provider, (name) => shared(name + ":").slice(0, -1));
+      return grants.access(model, provider, poolId);
     },
+    poolId,
   );
-  for (const entry of due.entries) {
-    const ref = entry.get("ref");
-    if (typeof ref !== "string" || !ref) deferNow("a follow-up may be due");
-    requireNoPause(host.plansDir, ref, undefined, ref, undefined, host.journal);
-  }
+  const held = pausedFollowups(host.plansDir, due.entries, host.journal);
   if (scan.granted.size > 10) deferNow("a capped note list");
-  notes.push(...due.lines(), ...scan.granted);
+  notes.push(...due.lines(held), ...scan.granted);
   const scoreBreakdown = breakdown(rows, measured, host.plansDir);
   const quotaReasonMask = new Map<string, number>();
   for (const reason of REASONS) quotaReasonMask.set(reason, scan.excluded.get(reason)?.size ?? 0);
