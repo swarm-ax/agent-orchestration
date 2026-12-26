@@ -96,7 +96,8 @@ function checkFastTierConfig(
     const configured = nonempty(override);
     if (configured === undefined && home === undefined) deferNow("fast-tier config needs HOME");
     const dir = configured ?? `${home ?? ""}/${defaultDir}`;
-    if (dir.startsWith("~")) deferNow("fast-tier config path needs expansion");
+    if (dir.startsWith("~") || dir.split("/").includes(".."))
+      deferNow("fast-tier config path needs Python resolution");
     const path = `${isAbsolute(dir) ? dir : `${cwd}/${dir}`}/${file}`;
     let present: boolean;
     try {
