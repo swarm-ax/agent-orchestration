@@ -85,6 +85,9 @@ export function ledgerRefKey(raw: unknown): string | null {
   return label.replaceAll(refChars, "-").replaceAll(refEdges, "").slice(0, 64) || "item";
 }
 
+export const storedIssue = (raw: unknown): unknown =>
+  typeof raw === "string" && bare.test(raw) ? "#" + raw : raw;
+
 export class BacklogIdentity {
   readonly target: string | null;
   readonly forgeTarget: string | null;
@@ -149,7 +152,7 @@ export class BacklogIdentity {
     return matches?.length === 1 ? (matches[0] ?? null) : null;
   }
 
-  private observation(ref: string | null, key: IssueKey): Observation {
+  observation(ref: string | null, key: IssueKey): Observation {
     const name = ref ?? this.observedRepo(key);
     const cached = this.states.get(JSON.stringify([name, key[1]]));
     return [cached?.[0] ?? null, cached?.[1] ?? false];
@@ -159,7 +162,7 @@ export class BacklogIdentity {
     raw: unknown,
     repo: unknown,
   ): { key: IssueKey; forge: string | null; observation: Observation } | null {
-    const stored = typeof raw === "string" && bare.test(raw) ? "#" + raw : raw;
+    const stored = storedIssue(raw);
     const key = this.key(stored, this.repository(repo), true);
     if (key === null) return null;
     const forge =

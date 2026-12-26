@@ -1,0 +1,417 @@
+{
+  "cache": {
+    "example/widget": {
+      "8": {
+        "state": "open",
+        "ts": "2026-12-26T12:00:00Z",
+        "signatures": ["report:scope:active"],
+        "priority_fields": {
+          "Priority": "P3",
+          "Reach": "skill"
+        }
+      },
+      "9": {
+        "state": "open",
+        "ts": "2026-12-26T12:00:00Z"
+      },
+      "11": {
+        "state": "closed",
+        "ts": "2026-12-26T12:00:00Z",
+        "closed_at": "2026-12-26T10:00:00Z",
+        "signatures": ["report:scope:closed"]
+      },
+      "12": {
+        "state": "open",
+        "ts": "2026-12-26T12:00:00Z"
+      },
+      "13": {
+        "state": "closed",
+        "ts": "2026-12-26T12:00:00Z"
+      }
+    }
+  },
+  "now": "2026-12-26T12:00:00Z",
+  "cases": [
+    {
+      "name": "filing precedence and link order",
+      "closed": [],
+      "rows": [
+        {
+          "event": "complete",
+          "ref": "early",
+          "ts": "2026-12-26T11:00:00Z",
+          "repo": "widget",
+          "outcome": "failed",
+          "category": "build",
+          "component": "project"
+        },
+        {
+          "event": "friction",
+          "ref": "direct",
+          "ts": "2026-12-26T11:00:00Z",
+          "repo": "widget",
+          "issue": "8",
+          "category": "build",
+          "component": "project"
+        },
+        {
+          "event": "complete",
+          "ref": "late",
+          "ts": "2026-12-26T11:00:00Z",
+          "repo": "widget",
+          "outcome": "quota",
+          "category": "build",
+          "component": "project",
+          "thread": "inferred"
+        },
+        {
+          "event": "friction",
+          "ref": "ambiguous",
+          "ts": "2026-12-26T11:00:00Z",
+          "repo": "widget",
+          "thread": "ignored"
+        },
+        {
+          "event": "friction",
+          "ref": "tracking",
+          "ts": "2026-12-26T11:00:00Z",
+          "repo": "widget",
+          "thread": "ref-filing"
+        },
+        {
+          "event": "friction",
+          "ref": "source",
+          "ts": "2026-12-26T11:00:00Z",
+          "repo": "widget",
+          "unlinked": true,
+          "thread": "line-filing"
+        },
+        {
+          "event": "complete",
+          "ref": "direct",
+          "ts": "2026-12-26T11:00:00Z",
+          "repo": "widget",
+          "outcome": "ok",
+          "thread": "ok-via-ref",
+          "issue": "#8"
+        },
+        {
+          "event": "complete",
+          "ref": "#8",
+          "ts": "2026-12-26T11:00:00Z",
+          "repo": "widget",
+          "outcome": "failed",
+          "unlinked": true,
+          "thread": "ignored-unlinked"
+        },
+        {
+          "event": "complete",
+          "ref": "bad",
+          "ts": "2026-12-26T11:00:00Z",
+          "repo": "widget",
+          "outcome": "ok",
+          "failure_class": "timeout",
+          "issue": "#9",
+          "thread": "classified"
+        },
+        {
+          "event": "select",
+          "ref": "#8",
+          "ts": "2026-12-26T11:00:00Z",
+          "repo": "widget",
+          "effort": "high",
+          "risk": "medium"
+        },
+        {
+          "event": "filing",
+          "ref": "tracking",
+          "ts": "2026-12-26T11:00:00Z",
+          "repo": "widget",
+          "issue": "#8",
+          "rows": [4, 6]
+        },
+        {
+          "event": "filing",
+          "ref": "collision",
+          "ts": "2026-12-26T11:00:00Z",
+          "repo": "widget",
+          "issue": "#9",
+          "rows": [4]
+        },
+        {
+          "event": "filing",
+          "ref": "released",
+          "ts": "2026-12-26T11:00:00Z",
+          "repo": "widget",
+          "issue": "#12",
+          "rows": [3]
+        },
+        {
+          "event": "filing",
+          "ref": "released",
+          "ts": "2026-12-26T11:00:00Z",
+          "repo": "widget",
+          "released": true
+        },
+        {
+          "event": "friction",
+          "ref": "future",
+          "ts": "2026-12-26T12:00:00.000001Z",
+          "repo": "widget",
+          "issue": "#8",
+          "thread": "ignored-future"
+        }
+      ],
+      "items": [
+        {
+          "ref": ["widget", 8],
+          "qualified": "example/widget",
+          "occurrences": 4,
+          "decay": 3.9835304946331895,
+          "threads": ["inferred", "line-filing", "ok-via-ref", "ref-filing"],
+          "repos": ["widget"],
+          "blocked": [],
+          "held": false,
+          "dispatched": false,
+          "escalation": 0,
+          "effort": 0,
+          "risk": 2,
+          "priority": 1,
+          "skillReach": 2,
+          "reviews": [],
+          "signatures": ["report:scope:active"],
+          "stale": ""
+        },
+        {
+          "ref": ["widget", 9],
+          "qualified": "example/widget",
+          "occurrences": 1,
+          "decay": 0.9958826236582974,
+          "threads": ["classified"],
+          "repos": ["widget"],
+          "blocked": [],
+          "held": false,
+          "dispatched": false,
+          "escalation": 0,
+          "effort": 0,
+          "risk": 0,
+          "priority": 0,
+          "skillReach": 0,
+          "reviews": [],
+          "signatures": [],
+          "stale": ""
+        }
+      ],
+      "signals": [],
+      "excluded": []
+    },
+    {
+      "name": "signature suppression, reviews, holds and affected issue closure",
+      "closed": ["#12"],
+      "rows": [
+        {
+          "event": "review-round",
+          "ref": "PR-11",
+          "ts": "2026-12-26T10:00:00Z",
+          "repo": "widget",
+          "run_id": "baseline"
+        },
+        {
+          "event": "friction",
+          "ref": "PR-11",
+          "ts": "2026-12-26T11:00:00Z",
+          "repo": "widget",
+          "signature": "report:scope:active"
+        },
+        {
+          "event": "friction",
+          "ref": "PR-11",
+          "ts": "2026-12-26T12:00:00Z",
+          "repo": "widget",
+          "signature": "report:scope:active",
+          "thread": "latest"
+        },
+        {
+          "event": "failure",
+          "ref": "#9",
+          "ts": "2026-12-26T11:00:00Z",
+          "repo": "widget",
+          "issue": "#9",
+          "friction_signature": "report:scope:active",
+          "thread": "ignored-suppressed"
+        },
+        {
+          "event": "friction",
+          "ref": "#12",
+          "ts": "2026-12-26T11:00:00Z",
+          "repo": "widget",
+          "issue": "#8"
+        },
+        {
+          "event": "friction",
+          "ref": "#13",
+          "ts": "2026-12-26T11:00:00Z",
+          "repo": "widget",
+          "issue": "#8"
+        },
+        {
+          "event": "friction",
+          "ref": "PR-14",
+          "ts": "2026-12-26T11:00:00Z",
+          "repo": "widget",
+          "issue": "#8"
+        },
+        {
+          "event": "gate",
+          "ref": "widget/#11",
+          "ts": "2026-12-26T12:00:00Z",
+          "repo": "widget",
+          "gate": "land-check-a"
+        },
+        {
+          "event": "gate",
+          "ref": "widget/#12",
+          "ts": "2026-12-26T12:00:00Z",
+          "repo": "widget",
+          "gate": "land-check-a"
+        },
+        {
+          "event": "gate",
+          "ref": "widget/#13",
+          "ts": "2026-12-26T12:00:00Z",
+          "repo": "widget",
+          "gate": "land-check-a"
+        },
+        {
+          "event": "gate",
+          "ref": "widget/#14",
+          "ts": "2026-12-26T12:00:00Z",
+          "repo": "widget",
+          "gate": "land-check-a"
+        },
+        {
+          "event": "gate",
+          "ref": "widget/#14",
+          "ts": "2026-12-26T12:00:00Z",
+          "repo": "widget",
+          "gate": "land-check-a",
+          "reason": "resolved-ready"
+        },
+        {
+          "event": "gate",
+          "ref": "widget/#14",
+          "ts": "2026-12-26T12:00:00Z",
+          "repo": "widget",
+          "gate": "land-check-b"
+        },
+        {
+          "event": "review-round",
+          "ref": "PR-11",
+          "ts": "2026-12-26T12:00:00Z",
+          "repo": "widget",
+          "run_id": "full"
+        },
+        {
+          "event": "review-round",
+          "ref": "PR-11",
+          "ts": "2026-12-26T12:00:00Z",
+          "repo": "widget",
+          "run_id": "full",
+          "delta_from": "other"
+        },
+        {
+          "event": "review-round",
+          "ref": "PR-11",
+          "ts": "2026-12-26T12:00:00Z",
+          "repo": "widget",
+          "run_id": "delta",
+          "delta_from": "full"
+        },
+        {
+          "event": "escalate",
+          "ref": "PR-11",
+          "ts": "2026-12-26T12:00:00Z",
+          "repo": "widget"
+        },
+        {
+          "event": "dispatch-hold",
+          "ref": "#8",
+          "ts": "2026-12-25T11:30:00Z",
+          "repo": "widget",
+          "needs_owner": true,
+          "hold_dedupe_minutes": 60
+        },
+        {
+          "event": "dispatch-hold",
+          "ref": "#9",
+          "ts": "2026-12-25T11:30:00Z",
+          "repo": "widget",
+          "needs_owner": true,
+          "hold_dedupe_minutes": 0
+        },
+        {
+          "event": "friction",
+          "ref": "PR-15",
+          "ts": "2026-12-26T10:00:00Z",
+          "repo": "widget",
+          "signature": "report:scope:closed"
+        },
+        {
+          "event": "friction",
+          "ref": "PR-16",
+          "ts": "2026-12-26T11:00:00Z",
+          "repo": "widget",
+          "signature": "report:scope:closed"
+        }
+      ],
+      "items": [
+        {
+          "ref": ["widget", 9],
+          "qualified": "example/widget",
+          "occurrences": 0,
+          "decay": 0,
+          "threads": [],
+          "repos": ["widget"],
+          "blocked": [],
+          "held": false,
+          "dispatched": false,
+          "escalation": 0,
+          "effort": 0,
+          "risk": 0,
+          "priority": 0,
+          "skillReach": 0,
+          "reviews": [],
+          "signatures": [],
+          "stale": ""
+        },
+        {
+          "ref": ["widget", 8],
+          "qualified": "example/widget",
+          "occurrences": 4,
+          "decay": 3.987647870974892,
+          "threads": ["latest"],
+          "repos": ["widget"],
+          "blocked": [["widget", "#14"]],
+          "held": true,
+          "dispatched": false,
+          "escalation": 1,
+          "effort": 0,
+          "risk": 0,
+          "priority": 1,
+          "skillReach": 2,
+          "reviews": [
+            [
+              [1798279200000000, 1, false, true],
+              [1798286400000000, 14, true, true],
+              [1798286400000000, 16, true, false]
+            ]
+          ],
+          "signatures": ["report:scope:active"],
+          "stale": ""
+        }
+      ],
+      "signals": [["report:scope:closed", "https://github.com/example/widget/issues/11", 1]],
+      "excluded": []
+    }
+  ]
+}
