@@ -206,7 +206,25 @@ void test("disabled global Git config requires explicit ref watching", (t) => {
     assert.throws(() => watch(options, repo, disabled), {
       message: "unsupported or changed Git checkout",
     });
-  assert.equal(watch({ mode: "refs" }, repo, disabled).verify(), true);
+  const seen: (string | undefined)[] = [];
+  const journal = watch(
+    {
+      mode: "refs",
+      exec(request) {
+        seen.push(request.env.GIT_CONFIG_GLOBAL);
+        return spawnTextExec(request);
+      },
+    },
+    repo,
+    disabled,
+  );
+  assert.deepEqual(seen, ["/dev/null", "/dev/null"]);
+  assert.equal(journal.verify(), true);
+  disabled.GIT_CONFIG_GLOBAL = join(env.HOME, "other");
+  assert.equal(journal.verify(), false);
+  assert.throws(() => watch({ mode: "refs" }, repo, disabled), {
+    message: "unsupported or changed Git checkout",
+  });
 });
 
 void test("#2128: a concurrent commit in a linked worktree invalidates the watched branch", (t) => {
@@ -220,7 +238,10 @@ void test("#2128: a concurrent commit in a linked worktree invalidates the watch
 for (const path of ["shallow", "info/grafts"]) {
   void test("full history rejects " + path + " before Git runs", (t) => {
     const { dot, watch } = fixture(t);
+    const journal = watch({ mode: "refs", requireFullHistory: true });
+    assert.equal(journal.verify(), true);
     writeFileSync(join(dot, path), "");
+    assert.equal(journal.verify(), false);
     let calls = 0;
     assert.throws(
       () =>
@@ -235,5 +256,20 @@ for (const path of ["shallow", "info/grafts"]) {
       { message: "unsupported or changed Git checkout" },
     );
     assert.equal(calls, 0);
+  });
+}
+
+for (const [key, value] of [
+  ["extensions.partialclone", "origin"],
+  ["remote.origin.promisor", "true"],
+  ["remote.up.stream.partialclonefilter", "blob:none"],
+] as const) {
+  void test("full history rejects " + key, (t) => {
+    const { repo, git, watch } = fixture(t);
+    git(repo, "config", key, value);
+    assert.equal(watch({ mode: "refs" }).verify(), true);
+    assert.throws(() => watch({ mode: "refs", requireFullHistory: true }), {
+      message: "unsupported or changed Git checkout",
+    });
   });
 }

@@ -79,3 +79,5 @@ export const readAssetsFile = (path: string, trackDecimals = false): RoundAssets
   const loaded = parseAssets(text, path, undefined, trackDecimals);
   return loaded.ok ? { map: loaded.assets, text } : defer("assets could not be parsed");
 };
+export class Changed extends Defer {}
+export type { Admission } from "./round-admission.ts";

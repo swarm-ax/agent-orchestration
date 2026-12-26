@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { Defer, pyInt } from "./report-text.ts";
+import { deferNow } from "../shared/result.ts";
+import { Defer, direct, held, pyInt } from "./report-text.ts";
 
 void test("pyInt strips only the spaces int() strips: \\x1c to \\x1f are a ValueError", () => {
   assert.equal(pyInt(" \t\n\v\f\r12\r\f\v\n\t "), 12);
@@ -18,4 +19,24 @@ void test("pyInt defers past the 4,300 digits int() reads by default", () => {
   assert.equal(pyInt(`+${"0".repeat(4299)}1`), 1);
   assert.throws(() => pyInt(`${"0".repeat(4300)}1`), Defer);
   assert.throws(() => pyInt(` +${"0_".repeat(4300)}1 `), Defer);
+});
+
+void test("held drops queued output and writes on a shared deferral", () => {
+  const lines: string[] = [];
+  let writes = 0;
+  assert.throws(
+    () =>
+      held(
+        direct((line) => lines.push(line)),
+        (out) => {
+          out.print("queued");
+          out.write(() => {
+            writes++;
+          });
+          deferNow("changed inputs");
+        },
+      ),
+    { message: "changed inputs" },
+  );
+  assert.deepEqual({ lines, writes }, { lines: [], writes: 0 });
 });

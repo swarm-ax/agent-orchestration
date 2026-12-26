@@ -55,7 +55,7 @@ export function held<T>(out: Out, work: (held: Held) => T): T {
   try {
     result = work({ print: push, write: push, commit });
   } catch (error) {
-    if (error instanceof Defer) queue.length = 0;
+    if (error instanceof CommandDeferral) queue.length = 0;
     else commit();
     throw error;
   }
