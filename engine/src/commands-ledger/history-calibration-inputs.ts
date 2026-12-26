@@ -43,6 +43,7 @@ export function calibrationInputs(input: LedgerEnv, source: Source): Inputs {
   const canonical: Canonical = (raw) => {
     if (raw === null) return null;
     const id = lookup(raw, true, true)[0]?.get("id");
+    if (typeof id === "string" && id !== norm(id)) deferNow("catalog model spelling needs Python");
     return typeof id === "string" ? id : norm(raw) || null;
   };
   return { settings, catalog, canonical };
