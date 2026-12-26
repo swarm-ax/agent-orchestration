@@ -21,7 +21,7 @@ interface Case {
   readonly nonGit?: boolean;
   readonly assets?: string;
   readonly recordedRepo?: string;
-  readonly expected?: "refuse" | "defer";
+  readonly expected?: "refuse" | "defer" | "Repo-name needs Python";
 }
 const origins = {
   "HTTPS origin": "https://example.invalid/owner/demo.git",
@@ -33,6 +33,14 @@ const origins = {
   "HTTP origin": "http://example.invalid/owner/demo.git",
   "file URL origin": "file:///srv/git/demo.git",
   "local path origin": "/srv/git/demo.git",
+};
+const chained = {
+  policy: "demo",
+  boundRepo: "previous-demo",
+  receiptRepo: "old-demo",
+  recordedRepo: "demo",
+  assets:
+    "preferences:\n  ledger:\n    repo_aliases:\n      old-demo: previous-demo\n      previous-demo: demo\n",
 };
 const cases: Readonly<Record<string, Case>> = {
   "foreign receipt without explicit name": {
@@ -57,16 +65,17 @@ const cases: Readonly<Record<string, Case>> = {
     origin: "https://example.invalid/owner/invalid%XY.git",
     boundRepo: ".demo",
   },
-  "padded explicit name": { policy: "demo", explicit: " demo " },
-  "padded explicit alias and chained aliases": {
+  "padded explicit name": {
     policy: "demo",
-    explicit: " old-demo ",
-    boundRepo: "previous-demo",
-    receiptRepo: "old-demo",
-    recordedRepo: "demo",
-    assets:
-      "preferences:\n  ledger:\n    repo_aliases:\n      old-demo: previous-demo\n      previous-demo: demo\n",
+    explicit: " demo ",
+    expected: "Repo-name needs Python",
   },
+  "padded explicit alias and chained aliases": {
+    ...chained,
+    explicit: " old-demo ",
+    expected: "Repo-name needs Python",
+  },
+  "explicit alias and chained aliases": { ...chained, explicit: "old-demo" },
   "git state override defers": {
     policy: "demo",
     receiptRepo: "foreign",
@@ -224,7 +233,9 @@ for (const [label, scenario] of [...Object.entries(cases), ...originCases]) {
         env: scenario.gitIndex === true ? { ...env, GIT_INDEX_FILE: join(dir, "index") } : env,
       },
     );
-    if (scenario.expected === "defer") {
+    if (scenario.expected === "Repo-name needs Python") {
+      assert.deepEqual(result, { status: "defer", reason: scenario.expected });
+    } else if (scenario.expected === "defer") {
       assert.equal(result.status, "defer", JSON.stringify(result));
     } else {
       assert.equal(result.status, "handled", JSON.stringify(result));
