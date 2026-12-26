@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -148,15 +149,10 @@ function sandbox(spec: Case): Sandbox {
   if (spec.plan !== undefined) writeFileSync(join(home, "plans/p.md"), spec.plan);
   for (const [name, content] of Object.entries(spec.home ?? {}))
     writeFileSync(join(home, name), content);
-  if (spec.remotePath !== "")
-    spawnSync(
-      "git",
-      ["remote", "add", "origin", `https://github.com/${spec.remotePath ?? "acme/orchard"}.git`],
-      {
-        cwd: work,
-        env,
-      },
-    );
+  if (spec.remotePath !== "") {
+    const url = `https://github.com/${spec.remotePath ?? "acme/orchard"}.git`;
+    spawnSync("git", ["remote", "add", "origin", url], { cwd: work, env });
+  }
   const policy = `## Orchestration\n\n- Repo-name: orchard\n${spec.policy ?? ""}`;
   writeFileSync(join(work, "AGENTS.md"), policy);
   if (spec.locked === true) {
@@ -191,6 +187,8 @@ function movedPast(
     git("symbolic-ref", "refs/remotes/fork/HEAD", "refs/remotes/fork/main");
   }
   const side = git("commit-tree", `${tip}^{tree}`, "-p", tip, "-m", "side");
+  // Keep both copies loose-only. A freshly copied empty pack directory trips the journal's race guard.
+  rmdirSync(join(cwd, ".git/objects/pack"));
   return { $TIP: tip, $HEAD: head, $SIDE: side };
 }
 
