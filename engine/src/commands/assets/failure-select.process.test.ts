@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -13,12 +13,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
+import { pythonRegex } from "../../parity/regex.ts";
 import { runFailureCommand } from "./entry-failure-cmd.ts";
 
 const SKILL = join(import.meta.dirname, "../../../../skills/agent-orchestration");
 const ORCH = join(SKILL, "scripts/orch.py");
 const VERSION =
-  /^  version: "([^"]+)"/m.exec(readFileSync(join(SKILL, "SKILL.md"), "utf8"))?.[1] ?? "";
+  pythonRegex(String.raw`^  version: "([^"]+)"`, "m").exec(
+    readFileSync(join(SKILL, "SKILL.md"), "utf8"),
+  )?.[1] ?? "";
 const ASSETS = [
   "version: 1",
   "preferences:",
@@ -44,6 +47,9 @@ function fixture(root: string) {
   const ledger = join(home, "ledger.jsonl");
   mkdirSync(state, { recursive: true });
   mkdirSync(join(repo, ".agents"), { recursive: true });
+  execFileSync("git", ["init", "-q", repo], {
+    env: { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" },
+  });
   writeFileSync(join(state, "host-id"), "0123456789abcdef0123456789abcdef\n", { mode: 0o600 });
   writeFileSync(
     join(repo, ".agents/orchestration.md"),
@@ -73,13 +79,19 @@ type Case = {
   replay?: boolean;
 };
 
+const ROW_KEY = pythonRegex("^[0-9a-f]{32}\\Z");
+
 function snapshot(path: string): unknown[] {
   if (!existsSync(path)) return [];
   return readFileSync(path, "utf8")
     .trim()
     .split("\n")
     .filter(Boolean)
-    .map((line) => JSON.parse(line));
+    .map((line) => {
+      const { idempotency_key: key, ...row } = JSON.parse(line) as Record<string, unknown>;
+      assert.match(String(key), ROW_KEY);
+      return row;
+    });
 }
 
 function compare(t: TestContext, c: Case): void {
@@ -103,7 +115,7 @@ function compare(t: TestContext, c: Case): void {
     "--run-id",
     "run-1",
     ...c.args,
-    ...(c.dryRun ? ["--dry-run"] : []),
+    ...(c.dryRun === true ? ["--dry-run"] : []),
   ];
   const check = (message: string) => {
     const oracle = spawnSync("python3", ["-I", "-B", ORCH, "failure", ...args(py, message)], {
@@ -124,9 +136,13 @@ function compare(t: TestContext, c: Case): void {
     assert.deepEqual(snapshot(ts.ledger), snapshot(py.ledger));
   };
   check(c.message ?? REFUSAL);
-  if (c.replay) check("different failure text");
-  assert.equal(snapshot(ts.ledger).length, c.code === 1 || c.dryRun ? 0 : 1);
-  if (c.code === 1 || c.dryRun)
+  if (c.replay === true) {
+    const before = [readFileSync(ts.ledger), readFileSync(py.ledger)];
+    check("different failure text");
+    assert.deepEqual([readFileSync(ts.ledger), readFileSync(py.ledger)], before);
+  }
+  assert.equal(snapshot(ts.ledger).length, c.code === 1 || (c.dryRun === true) === true ? 0 : 1);
+  if (c.code === 1 || c.dryRun === true)
     assert.deepEqual(
       readdirSync(ts.home).filter((name) => name.includes(".lock")),
       [],
@@ -136,8 +152,9 @@ function compare(t: TestContext, c: Case): void {
 const cases: Record<string, Case> = {
   "switch prints the original arguments and excludes the failed provider": {
     args: ["--select=" + SELECT],
-    result:
-      /action: run orch.py select --available sample:model --role implementer --exclude-provider sample/,
+    result: pythonRegex(
+      String.raw`action: run orch.py select --available sample:model --role implementer --exclude-provider sample`,
+    ),
     replay: true,
   },
   "prefix, quoted words, existing exclusions, and roles survive a dry run": {
@@ -149,40 +166,56 @@ const cases: Record<string, Case> = {
       "--full",
       "--long-running",
     ],
-    result:
-      /--role reviewer --exclude-provider other --reason 'it'"'"'s deliberate' --paths 'two words' 'src file' --role implementer --exclude-provider sample, then follow its action line to dispatch the candidate in a fresh child/,
+    result: pythonRegex(
+      String.raw`--role reviewer --exclude-provider other --reason 'it'"'"'s deliberate' --paths 'two words' 'src file' --role implementer --exclude-provider sample, then follow its action line to dispatch the candidate in a fresh child`,
+    ),
     dryRun: true,
   },
   "long selection is shortened in compact output": {
     args: ["--select", SELECT + " --reason '" + "🌱".repeat(140) + "'"],
-    result:
-      /rerun this failure call with the same --run-id and --full to print the select command excluding sample/,
+    result: pythonRegex(
+      String.raw`rerun this failure call with the same --run-id and --full to print the select command excluding sample`,
+    ),
+    dryRun: true,
+  },
+  "compact limit counts Unicode code points": {
+    args: ["--select", SELECT + " --reason '" + "🌱".repeat(85) + "'"],
+    result: pythonRegex("action: run orch.py select"),
+    dryRun: true,
+  },
+  "select accepts abbreviated options and preserves an override receipt key": {
+    args: ["--select=--over sample:model@high --reas manual --idempotency-key retry"],
+    result: pythonRegex(
+      "action: run orch.py select --over sample:model@high --reas manual --idempotency-key retry",
+    ),
     dryRun: true,
   },
   "missing required arguments is an error before any write": {
     args: ["--select=--role reviewer"],
-    result: /error: --select must hold the original select arguments, including --available/,
+    result: pythonRegex(
+      String.raw`error: --select must hold the original select arguments, including --available`,
+    ),
     code: 1,
   },
   "unterminated quotes are reported before any write": {
     args: ["--select", SELECT + " --reason '"],
-    result: /error: --select: No closing quotation/,
+    result: pythonRegex(String.raw`error: --select: No closing quotation`),
     code: 1,
   },
   "dangling escapes are reported before any write": {
     args: ["--select", SELECT + " \\"],
-    result: /error: --select: No escaped character/,
+    result: pythonRegex(String.raw`error: --select: No escaped character`),
     code: 1,
   },
   "non-refusal ignores malformed original arguments": {
     args: ["--select", "'"],
     message: "worker crashed",
-    result: /^log: /m,
+    result: pythonRegex(String.raw`^log: `, "m"),
   },
   "the checkout alias is accepted on the refusal path": {
     args: ["--select=" + SELECT],
     repoFlag: "--repo-dir",
-    result: /action: run orch.py select/,
+    result: pythonRegex(String.raw`action: run orch.py select`),
   },
 };
 

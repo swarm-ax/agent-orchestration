@@ -31,6 +31,7 @@ export type Parsed = {
   runId: string | undefined;
   now: string | undefined;
   known: string[];
+  select: string | undefined;
   dryRun: boolean;
   longRunning: boolean;
   full: boolean;
@@ -52,6 +53,7 @@ const VFLAGS = new Set([
   "--select",
 ]);
 const BFLAGS = new Set(["--dry-run", "--long-running", "--full"]);
+const OPTIONS = [...VFLAGS, ...BFLAGS, "--repo-dir", "--help"];
 const PROMPTISH = pythonRegex(
   String.raw`\b(?:system |user |assistant )?prompt\s*[:=].*$|\b(?:system|user|assistant)\s*:\s.*$`,
   "ig",
@@ -69,10 +71,14 @@ const INVISIBLE = pythonRegex(
 const NON_SPACE_CZ = pythonRegex(String.raw`[\p{C}\p{Z}]`);
 
 function guardSpecial(tok: string): void {
-  if (tok === "--select" || tok.startsWith("--select=")) deferNow("--select needs Python");
   if (tok === "--catalog" || tok.startsWith("--catalog="))
     deferNow("custom --catalog needs Python");
   if (tok === "--help" || tok === "-h") deferNow("help needs Python");
+}
+
+function selectValueIsPositional(value: string): boolean {
+  const flag = value.split("=", 1)[0] ?? "";
+  return value.includes(" ") && !OPTIONS.some((option) => option.startsWith(flag));
 }
 
 function storeValue(
@@ -80,11 +86,14 @@ function storeValue(
   val: string | undefined,
   vals: Map<string, string>,
   known: string[],
+  attached: boolean,
 ): void {
-  if (val === undefined || val.startsWith("-")) deferNow(`flag ${name} needs Python`);
+  if (val === undefined) deferNow(`flag ${name} needs Python`);
+  if (val.startsWith("-") && !(name === "--select" && (attached || selectValueIsPositional(val))))
+    deferNow(`flag ${name} needs Python`);
   if (val.includes("\ufffd")) deferNow("non-UTF-8 argument needs Python");
   if (name === "--known") known.push(val);
-  else if (vals.has(name)) deferNow(`repeated flag ${name}`);
+  else if (name !== "--select" && vals.has(name)) deferNow(`repeated flag ${name}`);
   else vals.set(name, val);
 }
 
@@ -100,9 +109,11 @@ export function parseArgs(argv: readonly string[]): Parsed {
       continue;
     }
     const eq = tok.indexOf("=");
-    const name = eq >= 0 ? tok.slice(0, eq) : tok;
+    const flag = eq >= 0 ? tok.slice(0, eq) : tok;
+    const name = flag === "--repo-dir" ? "--repo" : flag;
     if (VFLAGS.has(name)) {
-      storeValue(name, eq >= 0 ? tok.slice(eq + 1) : argv[++i], vals, known);
+      const val = eq >= 0 ? tok.slice(eq + 1) : argv[++i];
+      storeValue(name, val, vals, known, eq >= 0);
       continue;
     }
     if (tok.startsWith("-")) deferNow(`unsupported flag ${tok}`);
@@ -124,6 +135,7 @@ export function parseArgs(argv: readonly string[]): Parsed {
     runId: vals.get("--run-id"),
     now: vals.get("--now"),
     known,
+    select: vals.get("--select"),
     dryRun: flags.has("--dry-run"),
     longRunning: flags.has("--long-running"),
     full: flags.has("--full"),
