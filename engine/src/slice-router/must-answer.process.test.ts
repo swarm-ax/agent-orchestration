@@ -135,7 +135,12 @@ function python(command: string, argv: string[]): Run {
 const derived = (name: string): boolean =>
   name.includes("/ledger.jsonl") && name.endsWith("-cache.json");
 
-function comparable({ outcome, files, ran }: Run): Pick<Run, "outcome" | "files"> {
+// Status uses SQLite for its lock, while the oracle leaves an empty advisory lock file.
+const statusLock = (command: string, name: string): boolean =>
+  command === "status" &&
+  (name === "home/status-assets.yaml.lock" || name === "home/status-assets.yaml.lock.sqlite");
+
+function comparable({ outcome, files, ran }: Run, command: string): Pick<Run, "outcome" | "files"> {
   return {
     outcome: {
       ...outcome,
@@ -144,7 +149,7 @@ function comparable({ outcome, files, ran }: Run): Pick<Run, "outcome" | "files"
     },
     files: Object.fromEntries(
       Object.entries(files)
-        .filter(([name]) => !derived(name))
+        .filter(([name]) => !derived(name) && !statusLock(command, name))
         .map(([name, text]) => [name, comparableFile(name, text, ran)]),
     ),
   };
@@ -220,7 +225,7 @@ for (const { args, expect, stage } of forms) {
     }
     const actual = refusal(engine.outcome) ? "handled: refusal" : "handled";
     assert.equal(expect, actual, "the engine's answer changed kind; flip its row");
-    assert.deepEqual(comparable(engine), comparable(python(command, argv)));
+    assert.deepEqual(comparable(engine, command), comparable(python(command, argv), command));
   });
 }
 
