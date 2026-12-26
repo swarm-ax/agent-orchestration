@@ -23,6 +23,7 @@ const PRUNE_LOCK = ".prune.lock.sqlite";
 const SHARED_ROOTS = ["/run/agent-test-tmp", "/var/tmp", "/tmp", "/dev/shm"];
 const PRUNE_INTERVAL_MS = 60_000;
 const UNLOCKED_AGE_MS = 6 * 60 * 60_000;
+const ATTEMPTS = 50;
 const SQLITE_BUSY = 5;
 // Tests leave read-only folders behind. Only real folders change mode: a file may share its mode
 // with a hard link outside the scratch folder, and `find` does not follow symbolic links.
@@ -76,19 +77,27 @@ function remove(path: string): void {
   spawnSync("/bin/sh", ["-c", REMOVE, path], { stdio: "ignore" });
 }
 
-/** A detached shell that removes `path` once this process ends, however it ends. */
-function watcher(path: string): Socket {
+/** Starts a detached shell that removes `path` once this process ends; returns what ends it earlier. */
+function watcher(path: string): () => Promise<void> {
   const shell = spawn("/bin/sh", ["-c", `read -r line; ${REMOVE}`, path], {
     cwd: "/",
     detached: true,
     stdio: ["pipe", "ignore", "ignore"],
   });
-  shell.on("error", () => undefined);
+  const ended = new Promise<void>((done) => {
+    shell.once("error", () => done()).once("exit", () => done());
+  });
   shell.unref();
   const input = shell.stdin as Socket;
   input.on("error", () => undefined);
   input.unref();
-  return input;
+  return () => {
+    // The pipe closes only when the event loop turns. Without this wait, folders that are made in a
+    // row would each leave a shell until then.
+    shell.ref();
+    input.end();
+    return ended;
+  };
 }
 
 function pruneEntry(folder: string, name: string, now: number): void {
@@ -165,7 +174,9 @@ export function pruneRoots(root: string): string[] {
   return (process.env["AO_TEST_TMPDIR"] ?? "") === "" ? [root, ...SHARED_ROOTS] : [root];
 }
 
-function openScratchDir(prefix: string): { path: string; close(): void } {
+async function openScratchDir(
+  prefix: string,
+): Promise<{ path: string; close(): void | Promise<void> }> {
   const root = scratchRoot();
   const managed = process.env["AO_SCRATCH_MANAGED_DIR"] ?? "";
   if (managed !== "" && `${root}/`.startsWith(`${resolve(managed)}/`)) {
@@ -175,27 +186,30 @@ function openScratchDir(prefix: string): { path: string; close(): void } {
   }
   const folder = createUserFolder(root);
   pruneScratch(pruneRoots(root));
-  for (;;) {
+  for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     const path = mkdtempSync(join(folder, prefix));
-    const watching = watcher(path);
+    const endWatcher = watcher(path);
     const owner = join(path, OWNER_LOCK);
     let lock: DatabaseSync | undefined;
     const close = () => {
       remove(path);
       lock?.close();
-      watching.end();
+      return endWatcher();
     };
     try {
       lock = tryLock(owner);
     } catch (error) {
       if (existsSync(path)) {
-        close();
+        await close();
         throw error;
       }
     }
     if (lock !== undefined && existsSync(owner)) return { path, close };
-    close();
+    await close();
   }
+  throw new Error(
+    `${folder}: another process took ${ATTEMPTS} new folders in a row; set AO_TEST_TMPDIR to another folder`,
+  );
 }
 
 /**
@@ -206,10 +220,10 @@ export async function withScratchDir<T>(
   prefix: string,
   work: (path: string) => T | Promise<T>,
 ): Promise<T> {
-  const scratch = openScratchDir(prefix);
+  const scratch = await openScratchDir(prefix);
   try {
     return await work(scratch.path);
   } finally {
-    scratch.close();
+    await scratch.close();
   }
 }

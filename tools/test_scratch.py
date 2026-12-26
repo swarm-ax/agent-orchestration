@@ -20,6 +20,7 @@ PRUNE_LOCK = ".prune.lock.sqlite"
 SHARED_ROOTS = (FAST_TEMP_ROOT, "/var/tmp", "/tmp", SHM_ROOT)
 PRUNE_INTERVAL_SECONDS = 60
 UNLOCKED_AGE_SECONDS = 6 * 60 * 60
+ATTEMPTS = 50
 REMOVE = r'find "$0" -user "$(id -u)" -type d ! -perm -700 -exec chmod u+rwx {} \; ; rm -rf -- "$0"'
 
 
@@ -161,8 +162,8 @@ def scratch_dir(prefix, root):
     """Yield a private folder in `root` that disappears with this process, even after SIGKILL."""
     folder = _create_user_folder(root)
     prune_scratch([root] if os.environ.get("AO_TEST_TMPDIR") else [root, *SHARED_ROOTS])
-    lock = None
-    while lock is None:
+    for _attempt in range(ATTEMPTS):
+        lock = None
         path = Path(tempfile.mkdtemp(prefix=prefix, dir=folder))
         with _watcher(path):  # Leaving this block removes the folder and waits for that.
             try:
@@ -173,12 +174,14 @@ def scratch_dir(prefix, root):
                         raise
                 if lock is not None and (path / OWNER_LOCK).exists():
                     yield str(path)
-                elif lock is not None:
-                    lock.close()
-                    lock = None
+                    return
             finally:
                 if lock is not None:
                     lock.close()
+    raise RuntimeError(
+        f"{folder}: another process took {ATTEMPTS} new folders in a row; "
+        "set AO_TEST_TMPDIR to another folder"
+    )
 
 
 def _exit_on_sigterm(signum, _frame):

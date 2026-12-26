@@ -216,6 +216,37 @@ except SystemExit:
             self.assert_empty(root)
             self.assertEqual([shell.returncode for shell in shells], [0])
 
+    def count_shells(self):
+        """Count the shells of this process that wait to remove a scratch folder."""
+        found = subprocess.run(["pgrep", "-P", str(os.getpid()), "-f", "read -r line"], capture_output=True, text=True)
+        self.assertIn(found.returncode, (0, 1), found.stderr)
+        return len(found.stdout.split())
+
+    def test_folders_in_sequence_keep_one_shell_at_a_time(self):
+        with tempfile.TemporaryDirectory() as root:
+            for _ in range(5):
+                with test_scratch.scratch_dir("t-", root):
+                    self.assertEqual(self.count_shells(), 1)
+            self.assertEqual(self.count_shells(), 0)
+            self.assert_empty(root)
+
+    def test_locks_that_stay_busy_end_in_an_error(self):
+        real, busy = test_scratch.try_lock, []
+
+        def lock(path):
+            if Path(path).name != test_scratch.OWNER_LOCK:
+                return real(path)
+            busy.append(path)
+            self.assertLess(len(busy), 200, "a retry must give up")
+
+        with tempfile.TemporaryDirectory() as root, patch.object(test_scratch, "try_lock", lock):
+            with self.assertRaisesRegex(RuntimeError, "another process took 50 new folders in a row; set AO_TEST_TMPDIR"), \
+                    test_scratch.scratch_dir("t-", root):
+                self.fail("the work must not run")
+            self.assertEqual(len(busy), 50)
+            self.assertEqual(self.count_shells(), 0)
+            self.assert_empty(root)
+
     def test_shared_roots_are_pruned_only_without_an_explicit_root(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as shared:
             dead = Path(shared) / self.user / "dead"
