@@ -1,0 +1,273 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { join, resolve } from "node:path";
+import test, { type TestContext } from "node:test";
+
+const SCRIPTS = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
+const ISO = "2026-12-25T00:15:00+02:00";
+const NOW = { ms: Date.parse(ISO), offsetMinutes: 120 };
+const FUTURE = "2026-12-25T01:00:00Z";
+const DRIVER = String.raw`
+import json, sys
+import urllib.request
+from urllib.error import HTTPError
+
+sys.path.insert(0, sys.argv[1])
+import orch_core as core
+import orch_ledger as ledger
+import orch_probe
+import orch_quota_probes as probes
+
+cmd, iso, data = json.load(sys.stdin)
+now = core.datetime.fromisoformat(iso)
+if cmd == "ledger":
+    for path, result, delay, interval in data:
+        rows = list(orch_probe._quota_samples(core, "demo", result))
+        ledger.append_quota_samples(core, path, rows, now + core.timedelta(seconds=delay), interval)
+    output = None
+else:
+    cfg, status, body, retry = data
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def read(self): return json.dumps(body).encode()
+    def request(req, timeout):
+        assert req.full_url == probes.ANTHROPIC_USAGE_URL and timeout == 15
+        assert req.get_header("Authorization") == "Bearer fixture"
+        assert req.get_header("Anthropic-beta") == "oauth-2025-04-20"
+        assert req.get_header("Accept") == "application/json"
+        if status == 0:
+            raise OSError("mock transport failure")
+        if status >= 400:
+            raise HTTPError(req.full_url, status, "", {"Retry-After": retry}, None)
+        return Response()
+    urllib.request.urlopen = request
+    result, error = probes.probe_claude(core, cfg, now)
+    output = {"ok": False, "error": error} if error else {"ok": True, "result": result}
+print(json.dumps(output))
+`;
+
+function sandbox(t: TestContext) {
+  const HOME = mkdtempSync(join(process.env.TMPDIR ?? "/dev/shm", "ao-claude-"));
+  t.after(() => rmSync(HOME, { recursive: true, force: true }));
+  return { HOME, CLAUDE_CONFIG_DIR: join(HOME, "account"), AO_HOST_ID: "fixture-host" };
+}
+
+function oracle(env: ReturnType<typeof sandbox>, cmd: string, data: unknown, iso = ISO): string {
+  const run = spawnSync("/usr/bin/env", ["python3", "-c", DRIVER, SCRIPTS], {
+    env: { ...env, PATH: process.env.PATH, PYTHONDONTWRITEBYTECODE: "1" },
+    input: JSON.stringify([cmd, iso, data]),
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 0, run.stderr);
+  return JSON.stringify(JSON.parse(run.stdout));
+}
+
+function credentials(dir: string, contents: unknown) {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, ".credentials.json"), JSON.stringify(contents));
+}
+
+void test("Claude matches the Python OAuth request, window order, rounding and spend details", async (t) => {
+  const env = sandbox(t);
+  const { probeClaude } = await import("./probe-sampler-claude.ts");
+  const context = { cacheDir: "", fresh: false, cacheTtl: 300 };
+  const cfg = { config_dir: "~/custom" };
+  const body = {
+    five_hour: { utilization: "81.25", resets_at: FUTURE },
+    seven_day: { utilization: 81.24, resets_at: "2026-12-30" },
+    extra_usage: {
+      is_enabled: true,
+      spend_limit_reached: true,
+      daily: { utilization: 3.456 },
+      weekly: { spend_limit_reached: true },
+      currency: "USD",
+      monthly_limit: 1234,
+      decimal_places: 2,
+    },
+    spend: { used: { amount_minor: 155, exponent: 2 } },
+  };
+  const request = (url: string, headers: Record<string, string>) => {
+    assert.equal(url, "https://api.anthropic.com/api/oauth/usage");
+    assert.deepEqual(headers, {
+      Authorization: "Bearer fixture",
+      "anthropic-beta": "oauth-2025-04-20",
+      Accept: "application/json",
+    });
+    return { status: 200, body };
+  };
+  const compare = () => {
+    const expected = oracle(env, "claude", [cfg, 200, body, null]);
+    assert.equal(JSON.stringify(probeClaude(cfg, NOW, context, { env, request })), expected);
+  };
+  compare();
+  for (const entry of [
+    { claudeAiOauth: { accessToken: "fixture" }, oauth: { accessToken: "ignored" } },
+    { claudeAiOauth: {}, oauth: { accessToken: "fixture" } },
+    { claudeAiOauth: { unrelated: true }, accessToken: "fixture" },
+    { claudeAiOauth: { accessToken: "" }, accessToken: "fixture" },
+  ]) {
+    credentials(join(env.HOME, "custom"), entry);
+    compare();
+  }
+});
+
+void test("Claude matches cache reuse, fresh checks, backoff and stale notes", async (t) => {
+  const env = sandbox(t);
+  const { probeClaude } = await import("./probe-sampler-claude.ts");
+  credentials(env.CLAUDE_CONFIG_DIR, { accessToken: "fixture" });
+  const pyCache = join(env.HOME, "python-cache");
+  const tsCache = join(env.HOME, "native-cache");
+  const body = { five_hour: { utilization: 23.44, resets_at: FUTURE } };
+  for (const [status, fresh, retryAfter] of [
+    [200, false, ""],
+    [500, false, ""],
+    [503, true, ""],
+    [429, true, "Fri, 25 Dec 2026 00:20:00 +0200"],
+    [200, true, ""],
+  ] as const) {
+    const expected = oracle(env, "claude", [
+      { _cache_dir: pyCache, _fresh: fresh },
+      status,
+      body,
+      retryAfter,
+    ]);
+    const got = probeClaude(
+      {},
+      NOW,
+      { cacheDir: tsCache, fresh, cacheTtl: 300 },
+      {
+        env,
+        request: () => ({ status, body, retryAfter }),
+      },
+    );
+    assert.equal(JSON.stringify(got), expected);
+    const [file] = readdirSync(tsCache);
+    assert.ok(file);
+    assert.deepEqual(readdirSync(pyCache), [file]);
+    const raw = readFileSync(join(tsCache, file), "utf8");
+    assert.equal(
+      JSON.stringify(JSON.parse(raw)),
+      JSON.stringify(JSON.parse(readFileSync(join(pyCache, file), "utf8"))),
+    );
+    assert.equal(statSync(join(tsCache, file)).mode & 0o777, 0o600);
+    assert.equal(raw.includes("fixture"), false);
+  }
+});
+
+void test("Claude skips overflowed resets and defers unsupported response shapes before caching", async (t) => {
+  const env = sandbox(t);
+  const { probeClaude } = await import("./probe-sampler-claude.ts");
+  const { deferralReason } = await import("../shared/result.ts");
+  credentials(env.CLAUDE_CONFIG_DIR, { accessToken: "fixture" });
+  const body = {
+    five_hour: { utilization: 99, resets_at: "9999-12-31T23:30:00-01:00" },
+    seven_day: { utilization: 80, resets_at: "2026-12-24T12:00:00Z" },
+    extra_usage: { is_enabled: true, utilization: 50 },
+  };
+  const context = { cacheDir: join(env.HOME, "cache"), fresh: false, cacheTtl: 300 };
+  assert.equal(
+    JSON.stringify(probeClaude({}, NOW, context, { env, request: () => ({ status: 200, body }) })),
+    oracle(env, "claude", [{}, 200, body, null]),
+  );
+  assert.throws(
+    () => probeClaude({}, NOW, context, { env, request: () => ({ status: 200, body: [] }) }),
+    (err) => deferralReason(err) !== undefined,
+  );
+  assert.equal(existsSync(context.cacheDir), false);
+});
+
+void test("Claude never starts a relative curl found through an empty or relative PATH entry", async (t) => {
+  const env = sandbox(t);
+  const { probeClaude } = await import("./probe-sampler-claude.ts");
+  const { deferralReason } = await import("../shared/result.ts");
+  credentials(env.CLAUDE_CONFIG_DIR, { accessToken: "fixture" });
+  const context = { cacheDir: join(env.HOME, "cache"), fresh: false, cacheTtl: 300 };
+  for (const PATH of ["", ":", ".:relative:"]) {
+    assert.throws(
+      () => probeClaude({}, NOW, context, { env: { ...env, PATH } }),
+      (err) => deferralReason(err) !== undefined,
+    );
+  }
+  assert.equal(existsSync(context.cacheDir), false);
+});
+
+void test("the quota sink matches Python row order, timestamp, scope, and decimal deduplication", async (t) => {
+  const env = sandbox(t);
+  const { appendQuotaSamples } = await import("./probe-sample-sink.ts");
+  const { quotaSamples } = await import("./probe-sample-helpers.ts");
+  const tsPath = join(env.HOME, "native", "ledger.jsonl");
+  const pyPath = join(env.HOME, "python", "ledger.jsonl");
+  const result = (used_percent: number, resets_at = FUTURE) => ({
+    groups: [
+      {
+        name: "é",
+        windows: [
+          { window: "5h", used_percent, resets_at },
+          { window: "5h", used_percent, resets_at },
+          { window: "5h", used_percent, resets_at, informational: true as const },
+        ],
+      },
+    ],
+  });
+  const cases = [
+    [result(0.3), 0, 15],
+    [result(2.2999999999999998, "2026-12-25T01:01:00Z"), 10, 15],
+    [result(2.3), 20, 15],
+    [result(2.3, "2026-12-25T01:01:01Z"), 30, 15],
+    [result(2.3, "2026-12-25T01:01:01Z"), 930, 15],
+    [result(2.3), 931, 0],
+  ] as const;
+  oracle(
+    env,
+    "ledger",
+    cases.map(([sample, delay, interval]) => [pyPath, sample, delay, interval]),
+  );
+  for (const [sample, delay, interval] of cases) {
+    const stamp = new Date(NOW.ms + (delay + 7200) * 1000).toISOString().slice(0, 19) + "+02:00";
+    appendQuotaSamples(tsPath, quotaSamples("demo", sample), stamp, interval, env);
+  }
+  const stable = (file: string) =>
+    readFileSync(file, "utf8").replace(
+      /"idempotency_key":"[a-f0-9]{32}"/g,
+      '"idempotency_key":"fixture"',
+    );
+  assert.equal(stable(tsPath), stable(pyPath));
+});
+
+void test("the quota sink leaves empty batches and unsupported split ledgers untouched", async (t) => {
+  const env = sandbox(t);
+  const { appendQuotaSamples } = await import("./probe-sample-sink.ts");
+  const path = join(env.HOME, "state", "ledger.jsonl");
+  appendQuotaSamples(path, [], ISO, 15, env);
+  assert.equal(existsSync(join(env.HOME, "state")), false);
+  mkdirSync(join(env.HOME, "state"));
+  writeFileSync(path + ".usage.jsonl", "");
+  assert.throws(() =>
+    appendQuotaSamples(
+      path,
+      [
+        {
+          provider: "demo",
+          window: "5h",
+          used_percent: 25,
+          resets_at: FUTURE,
+        },
+      ],
+      ISO,
+      15,
+      env,
+    ),
+  );
+  assert.deepEqual(readdirSync(join(env.HOME, "state")), ["ledger.jsonl.usage.jsonl"]);
+});
