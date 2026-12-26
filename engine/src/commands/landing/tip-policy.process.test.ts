@@ -12,10 +12,11 @@ const root = resolve(import.meta.dirname, "../../../..");
 const script = `import json,sys
 sys.path.insert(0, sys.argv[1] + '/skills/agent-orchestration/scripts')
 import orch
-p=orch._load_repo_policy(sys.argv[2], check_fs=False, base_tip='HEAD')
-print(json.dumps(p['parsed']))`;
+catalog = orch.load_catalog_with_local(sys.argv[3], sys.argv[4]) if len(sys.argv) > 3 else None
+p=orch._load_repo_policy(sys.argv[2], catalog=catalog, check_fs=False, base_tip='HEAD')
+print(json.dumps(dict(parsed=p['parsed'], errors=p['errors'], warnings=p['warnings'])))`;
 
-function compare(lines: string): void {
+function compare(lines: string, models?: "valid" | "invalid"): void {
   const dir = mkdtempSync(join(tmpdir(), "tip-policy-"));
   try {
     writeFileSync(join(dir, "AGENTS.md"), `## Orchestration\n${lines}\n`);
@@ -27,16 +28,27 @@ function compare(lines: string): void {
       const git = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
       assert.equal(git.status, 0, git.stderr);
     }
-    const py = spawnSync("python3", ["-c", script, root, dir], {
+    const catalogPath = join(dir, "catalog.yaml");
+    const assetsPath = join(dir, "assets.yaml");
+    writeFileSync(catalogPath, "models: [{id: demo, family: anthropic}, {id: second, family: openai}]");
+    const catalog = models === undefined ? [] : [catalogPath, assetsPath];
+    const py = spawnSync("python3", ["-c", script, root, dir, ...catalog], {
       encoding: "utf8",
       env: { ...process.env, AO_ENGINE: "python" },
     });
     assert.equal(py.status, 0, py.stderr);
     const facts = nodePreflightFacts(
       { env: process.env, cwd: dir, out: () => {} },
-      { repoDir: dir, assets: new Map(), emit: () => {}, ledgerPath: join(dir, "ledger") },
+      {
+        repoDir: dir, assets: new Map(), emit: () => {}, ledgerPath: join(dir, "ledger"),
+        ...Object.assign({}, models === undefined ? {} : { catalog: { catalogPath, assetsPath } }),
+      },
     );
-    assert.deepEqual(facts.identityPolicy("HEAD"), JSON.parse(py.stdout));
+    const expected = JSON.parse(py.stdout) as { parsed: unknown; errors: string[]; warnings: string[] };
+    if (models === "invalid") {
+      assert.ok(expected.errors.length + expected.warnings.length > 0, py.stdout);
+      assert.throws(() => facts.identityPolicy("HEAD"), Deferral);
+    } else assert.deepEqual(facts.identityPolicy("HEAD"), expected.parsed);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -77,3 +89,14 @@ void test("the repository policy shape matches Python at the committed tip", () 
 void test("retro lane named __proto__ survives parsing", () => {
   assert.throws(() => compare('- Retro lanes: {"__proto__":"direct"}'), Deferral);
 });
+
+
+void test("typed tip Models matches Python with both arrows and unchecked note links", () => {
+  compare("- Models: interface → family:Anthropic (details (nested; note)); automation -> family:openai ([guide](absent.md))", "valid");
+});
+
+for (const raw of ["→ family:anthropic", "interface → family:anthropic stray", "describe models in prose", "interface → family:unknown"]) {
+  void test(`tip Models defers Python's diagnostic for ${raw}`, () => {
+    compare("- Models: " + raw, "invalid");
+  });
+}
