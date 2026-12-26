@@ -173,9 +173,10 @@ export function localCatalog(
   now: number,
   full: boolean,
   max: number,
+  read = readIfPresent,
 ): LocalCatalog | undefined {
   const absolute = resolve(assets);
-  const text = readIfPresent(resolve(absolute, "../catalog.local.yaml"), max);
+  const text = read(resolve(absolute, "../catalog.local.yaml"), max);
   if (text === undefined) return undefined;
   const local = plainMapping(text, true);
   if (![...local.keys()].every((key) => KEYS.has(key))) deferNow("local catalog keys need Python");

@@ -33,16 +33,18 @@ export function checkedAssets(
   now: number,
   every: boolean,
   project?: (assets: Yaml) => Yaml,
+  read?: (path: string, max: number) => string | undefined,
 ): Checked {
   const assets = mapping(
     full,
     "catalog and assets checks need Python",
     MAX_LIST,
     project !== undefined,
+    read,
   );
   const checked = project?.(assets) ?? assets;
   const shipped = pinned("catalog.yaml", CATALOG_SHA, MAX_LIST);
-  const local = localCatalog(full, now, every, MAX_LIST);
+  const local = localCatalog(full, now, every, MAX_LIST, read);
   const catalog = local?.catalog ?? shipped;
   const example = pinned("assets/assets.example.yaml", EXAMPLE_SHA, MAX_LIST);
   if (!plainAssets(checked, example, catalog)) deferNow("the assets file needs the full check");

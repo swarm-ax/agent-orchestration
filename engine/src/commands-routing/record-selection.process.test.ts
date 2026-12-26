@@ -494,7 +494,7 @@ const appendedSince: readonly [string, (ledger: string) => void, string | undefi
       [
         "a policy path turning into a dangling link",
         (home) => {
-          mkdirSync(join(home, "../other"));
+          renameSync(join(home, "../other/AGENTS.md"), join(home, "../other/old"));
           symlinkSync("nowhere", join(home, "../other/AGENTS.md"));
         },
       ],
@@ -510,12 +510,15 @@ const appendedSince: readonly [string, (ledger: string) => void, string | undefi
 await test("record after the host's read: a ledger whose last line was not ended", () => {
   const box = sandbox({ name: "open", home: { "ledger.jsonl": '{"event":"usage"}' } });
   try {
-    const host = loadSelectHost(box.env);
     const result = guarded(() => {
+      const host = loadSelectHost(box.env);
       recordSelection({ ...BASE, runId: "run-1" }, host, PICK, box.env);
       return handled(0, []);
     });
-    assert.equal(result.kind === "defer" ? result.reason : "handled", TAIL_CHANGED);
+    assert.equal(
+      result.kind === "defer" ? result.reason : "handled",
+      "the ledger lacks a final newline",
+    );
     assert.equal(readFileSync(join(box.root, "home/ledger.jsonl"), "utf8"), '{"event":"usage"}');
   } finally {
     rmSync(box.root, { recursive: true, force: true });
@@ -524,7 +527,11 @@ await test("record after the host's read: a ledger whose last line was not ended
 
 for (const [name, change, reason] of appendedSince)
   await test(`record after the host's read: ${name}`, () => {
-    const box = sandbox({ name, home: { "ledger.jsonl": line({ event: "usage" }) } });
+    const box = sandbox({
+      name,
+      other: "other",
+      home: { "ledger.jsonl": line({ event: "usage" }) },
+    });
     try {
       // The second checkout is one the writer's own policy check never reads.
       const host = loadSelectHost(box.env, "../other");

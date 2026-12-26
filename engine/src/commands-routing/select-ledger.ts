@@ -1,22 +1,15 @@
-// Ledger reading and archive-summary cache persistence for reviewer `select`.
 import { closeSync } from "node:fs";
 import { join } from "node:path";
 
-import {
-  archivesOf,
-  linesOf,
-  located,
-  named,
-  openSegment,
-  type ReadFailure,
-} from "../commands/ledger/reader.ts";
+import { linesOf, openSegment, type ReadFailure } from "../commands/ledger/reader.ts";
+import type { ReadJournal, LedgerScan } from "../commands/review/entry-e1.ts";
 import {
   loadArchiveSummaries,
   persistArchiveSummaries,
   type LedgerSummarySpec,
   type PendingArchiveWrite,
 } from "../host/ledger-cache.ts";
-import { entriesOf, parseEntryLine, RETAINED, retention, type Row } from "../host/ledger.ts";
+import { parseEntryLine, RETAINED, retention, type Row } from "../host/ledger.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 export type { PendingArchiveWrite, Row };
@@ -78,41 +71,42 @@ export type LoadedLedger = {
   pending: readonly PendingArchiveWrite[];
 };
 
-function ledgerRowsDirect(folder: string, env: RoutingEnv["env"]): LoadedLedger {
-  const hold = retention();
-  const [rows, unranked]: [Row[], Row[]] = [[], []];
-  // Every line is parsed: one Python cannot read holds the call.
-  // Under another integer limit Python may refuse a row `JSON.parse` takes: read every row whole.
-  const keeps =
-    env["PYTHONINTMAXSTRDIGITS"] === undefined
-      ? (event: unknown): boolean => KEPT.has(event) || ASIDE.has(event)
-      : undefined;
-  for (const [, row, chars] of entriesOf(folder, undefined, true, keeps)) {
-    const event = row["event"];
-    if (!KEPT.has(event) && !ASIDE.has(event)) continue;
-    hold(chars);
-    (KEPT.has(event) ? rows : unranked).push(row);
+function* archiveLines(archives: readonly string[]) {
+  const seen = { pos: 0 };
+  for (const path of archives) {
+    const segment = openSegment(path, failDefer) ?? deferNow("missing archive");
+    try {
+      for (const line of linesOf(segment.fd, path, { fail: failDefer }, seen)) yield line.text;
+    } finally {
+      closeSync(segment.fd);
+    }
   }
-  return { rows, unranked, pending: [] };
+}
+
+function* activeLines(scan: LedgerScan) {
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  let rest = "";
+  for (const chunk of scan.readActiveChunks()) {
+    if (chunk.includes(13)) deferNow("ledger has carriage returns");
+    const lines = decoder.decode(chunk, { stream: true }).split("\n");
+    lines[0] = rest + lines[0];
+    rest = lines.pop() ?? "";
+    yield* lines;
+  }
+  rest += decoder.decode();
+  if (rest !== "") deferNow("the ledger lacks a final newline");
 }
 
 export function loadSelectLedger(
   folder: string,
   env: RoutingEnv["env"],
+  journal: ReadJournal,
   afterRead?: () => void,
 ): LoadedLedger {
-  if (env["PYTHONINTMAXSTRDIGITS"] !== undefined) return ledgerRowsDirect(folder, env);
-  const real = located(join(folder, "ledger.jsonl"), failDefer);
-  if (real === undefined) return { rows: [], unranked: [], pending: [] };
-  const active = openSegment(real, failDefer);
-  try {
-    const listed = archivesOf(real, failDefer);
-    const current = (): boolean => {
-      const now = named(real, failDefer);
-      return now?.ino === active?.stat.ino && now?.dev === active?.stat.dev;
-    };
-    if (!current()) deferNow("ledger rotated while reading");
-    const batch = loadArchiveSummaries(listed, SUMMARY_SPEC, env, {
+  const ledger = join(folder, "ledger.jsonl");
+  return journal.scanLedger(ledger, (scan) => {
+    const direct = env["PYTHONINTMAXSTRDIGITS"] !== undefined;
+    const batch = loadArchiveSummaries(direct ? [] : scan.archives, SUMMARY_SPEC, env, {
       stopOnInvalid: true,
       maxRetainedChars: RETAINED,
     });
@@ -122,25 +116,21 @@ export function loadSelectLedger(
     hold(batch.retained_chars);
     const { rows, unranked } = batch;
     const keeps = (event: unknown): boolean => KEPT.has(event) || ASIDE.has(event);
-    if (active !== undefined) {
-      const seen = { pos: batch.line_count };
-      for (const { text } of linesOf(active.fd, real, { fail: failDefer }, seen)) {
-        const row = parseEntryLine(text, true, keeps);
+    const consume = (lines: Iterable<string>) => {
+      for (const text of lines) {
+        const row = parseEntryLine(text, true, direct ? undefined : keeps);
         if (row === undefined) continue;
         const event = row["event"];
-        if (!KEPT.has(event) && !ASIDE.has(event)) continue;
+        if (!keeps(event)) continue;
         hold(text.length);
         (KEPT.has(event) ? rows : unranked).push(row);
       }
-    }
+    };
+    if (direct) consume(archiveLines(scan.archives));
+    consume(activeLines(scan));
     afterRead?.();
-    const after = archivesOf(real, failDefer);
-    if (!current() || after.join("\n") !== listed.join("\n"))
-      deferNow("ledger rotated while reading");
     return { rows, unranked, pending: batch.pending };
-  } finally {
-    if (active !== undefined) closeSync(active.fd);
-  }
+  });
 }
 
 export function saveArchiveCache(

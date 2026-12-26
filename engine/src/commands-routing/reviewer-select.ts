@@ -70,11 +70,7 @@ function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): Ro
     followup: pick.followup,
     shadowed: held.shadowed === true,
   };
-  const guardedHost = {
-    ...host,
-    inputsUnchanged: () => host.inputsUnchanged() && (at?.ancestors.unchanged() ?? true),
-  };
-  const recorded = recordSelection(call, guardedHost, chosen, env, {
+  const recorded = recordSelection(call, host, chosen, env, {
     item: at?.item,
     tip: at?.tip,
     observedRuns: held.roundRuns,

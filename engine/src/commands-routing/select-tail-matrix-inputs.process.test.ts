@@ -243,13 +243,14 @@ type Cell = {
   argv?: (box: Box) => string[];
   mutate: (box: Box) => void;
   expectReloads: 0 | 1;
+  admission?: boolean;
 };
 const cell = (
   name: string,
   ref: string,
   expectReloads: 0 | 1,
   mutate: (box: Box) => void,
-  extra?: { setup?: Setup; argv?: (box: Box) => string[] },
+  extra?: { admission?: boolean; setup?: Setup; argv?: (box: Box) => string[] },
 ): Cell => ({ name, ref, expectReloads, mutate, ...extra });
 
 const FOREIGN_GROVE = {
@@ -274,9 +275,9 @@ const makeAltGit = (b: Box, name: string): string => {
 
 const MATRIX: readonly Cell[] = [
   cell(
-    "F1: local branch added concurrently invalidates",
+    "F1: unrelated local branch does not affect refs mode",
     PULL,
-    1,
+    0,
     (b) =>
       void gitRun(
         b.work,
@@ -285,12 +286,12 @@ const MATRIX: readonly Cell[] = [
         "refs/heads/old-history",
         createPolicyCommit(b, "grove"),
       ),
-    { setup: { initialCommit: true } },
+    { admission: true, setup: { initialCommit: true } },
   ),
   cell(
-    "F1: local tag added concurrently invalidates",
+    "F1: unrelated tag does not affect refs mode",
     PULL,
-    1,
+    0,
     (b) =>
       void gitRun(
         b.work,
@@ -299,12 +300,12 @@ const MATRIX: readonly Cell[] = [
         "refs/tags/v0-grove",
         createPolicyCommit(b, "grove"),
       ),
-    { setup: { initialCommit: true } },
+    { admission: true, setup: { initialCommit: true } },
   ),
   cell(
-    "D3: symlinked refs/heads subdir branch added concurrently invalidates",
+    "D3: symlinked refs/heads defers before admission",
     PULL,
-    1,
+    0,
     (b) =>
       void gitRun(
         b.work,
@@ -313,7 +314,7 @@ const MATRIX: readonly Cell[] = [
         "refs/heads/sub/old-history",
         createPolicyCommit(b, "grove"),
       ),
-    { setup: { initialCommit: true, symlinkHeads: true } },
+    { admission: false, setup: { initialCommit: true, symlinkHeads: true } },
   ),
   cell(
     "R3: a foreign same-number round reloads after concurrent HEAD movement",
@@ -340,21 +341,24 @@ const MATRIX: readonly Cell[] = [
     { setup: { initialCommit: true, worktree: true } },
   ),
   cell(
-    "D4: deleting an existing loose branch invalidates via dir mtime/ctime",
+    "D4: deleting an unrelated loose branch needs no reload",
     PULL,
-    1,
+    0,
     (b) => void gitRun(b.work, b.env.env, "update-ref", "-d", "refs/heads/temp-branch"),
-    { setup: { initialCommit: true, extraBranch: "temp-branch" } },
+    { admission: true, setup: { initialCommit: true, extraBranch: "temp-branch" } },
   ),
   cell("F2: global ~/.gitconfig created concurrently rewrites remote URL", PULL, 1, (b) =>
     writeFileSync(join(b.home, ".gitconfig"), REWRITE),
   ),
   cell(
-    "F2: included git config edited concurrently rewrites remote URL",
+    "F2: included git config defers before admission",
     PULL,
-    1,
+    0,
     (b) => appendFileSync(join(b.work, ".git", "extra.cfg"), REWRITE),
-    { setup: { includeFile: "[x]\n\ty = 1\n", gitConfigExtra: "[include]\n\tpath = extra.cfg\n" } },
+    {
+      admission: false,
+      setup: { includeFile: "[x]\n\ty = 1\n", gitConfigExtra: "[include]\n\tpath = extra.cfg\n" },
+    },
   ),
   cell(
     "F2: main-checkout .git/config.worktree created concurrently rewrites remote URL",
@@ -508,7 +512,11 @@ for (const entry of MATRIX) {
         },
       };
       const fast = normalize(runSelect(argvOf(fastBox), fastEnv));
-      if (entry.expectReloads === 1)
+      if (entry.admission === false) {
+        assert.equal(state.mutated, false);
+        assert.equal(fast.kind, "defer");
+      }
+      if (entry.expectReloads === 1 || entry.admission === true)
         assert.equal(state.mutated, true, `cell never reached beforeLock: ${entry.name}`);
       if (!state.mutated) entry.mutate(fastBox);
       entry.mutate(freshBox);

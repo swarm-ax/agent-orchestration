@@ -33,10 +33,12 @@ function ranged(text: string, number: number, limit: number): boolean {
 
 function mayBeOpen(
   path: string,
+  text: string,
   folded: StatePrefixes,
   spelled: (text: string) => boolean,
 ): boolean {
   const plan = scanPlan(realpathSync.native(path));
+  if (plan.base.bytes.toString("utf8") !== text) return true;
   if (isClosed(plan)) return false;
   return (itemsLayout(plan)?.rows ?? []).some((row) => {
     if (!spelled(plan.plain[row.line] ?? "")) return false;
@@ -48,7 +50,7 @@ function mayBeOpen(
 }
 
 export function requireNoOwnerDecision(
-  host: Pick<SelectHost, "assets" | "plansDir">,
+  host: Pick<SelectHost, "assets" | "plansDir" | "journal">,
   ref: string,
   selected?: string,
 ): void {
@@ -65,7 +67,7 @@ export function requireNoOwnerDecision(
     number === undefined
       ? text.toLowerCase().includes(wanted.toLowerCase())
       : named.test(text) || ranged(text, Number(number), limit);
-  const plans = planTexts(host.plansDir);
+  const plans = planTexts(host.plansDir, host.journal);
   if (selected !== undefined && !plans.some((plan) => plan.path === selected))
     deferNow("plan outside the scanned folder");
   for (const { path, text } of plans) {
@@ -73,7 +75,7 @@ export function requireNoOwnerDecision(
     if (!text.split("\n").some((line) => line.includes("|") && spelled(line))) continue;
     let open: boolean;
     try {
-      open = mayBeOpen(path, folded, spelled);
+      open = mayBeOpen(path, text, folded, spelled);
     } catch {
       return deferNow("a plan that names this ref needs Python");
     }

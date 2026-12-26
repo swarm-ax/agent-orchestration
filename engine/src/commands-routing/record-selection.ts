@@ -35,14 +35,13 @@ function write(
   const now = localStamp(new Date(host.now.ms));
   const stamp = { now, repo, identity, shadowed: pick.shadowed === true };
   const ledger = ledgerOf(host);
-  const ungated = () => requireNoPendingGate(ledger, call.ref, () => named(""));
-  ungated();
+  requireNoPendingGate(host.journal, ledger, call.ref, () => named(""));
   const row =
     runId === undefined
       ? floorRow(call, stamp)
       : receiptRow(call, pick, stamp, { run: runId, rubric });
   const assetsPath = resolve(env.cwd, env.assetsPath);
-  const { assets, mark, roots, inputs, inputsUnchanged } = host;
+  const { assets, journal } = host;
   const runIds = [...(c?.observedRuns ?? []), ...(runId === undefined ? [] : [runId])];
   const invalidates = selectInvalidates({
     ...c,
@@ -57,11 +56,7 @@ function write(
     assetsPath,
     assets,
     env: env.env,
-    mark,
-    roots,
-    inputs,
-    inputsUnchanged,
-    ungated,
+    journal,
     invalidates,
     hooks: env.selectHooks,
     attempt: c?.attempt,
