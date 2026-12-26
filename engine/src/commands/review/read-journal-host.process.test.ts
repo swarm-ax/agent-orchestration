@@ -198,7 +198,6 @@ void test("L21(b,d): post-verify reads/addCheck defer, addCheck failure fails cl
         // drain
       }
     });
-    assertDefers(() => jA.scanLedger(ledger, () => undefined));
     let ok = true;
     jA.addCheck(() => ok);
     assert.equal(jA.verify(), true);
@@ -208,6 +207,15 @@ void test("L21(b,d): post-verify reads/addCheck defer, addCheck failure fails cl
     assertDefers(() => jA.readDir(plans));
     assertDefers(() => jA.scanLedger(ledger, () => undefined));
     assertDefers(() => jA.addCheck(() => true));
+
+    const jDup = createReadJournal();
+    jDup.scanLedger(ledger, (v) => {
+      for (const _ of v.readActiveChunks()) {
+        // drain
+      }
+    });
+    assertDefers(() => jDup.scanLedger(ledger, () => undefined));
+    assert.equal(jDup.verify(), false);
 
     const jD = createReadJournal();
     const f1 = jD.readFile(file);
