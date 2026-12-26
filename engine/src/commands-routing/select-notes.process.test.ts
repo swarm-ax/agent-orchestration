@@ -152,6 +152,49 @@ await compare(
       skip("risk: [high]", plain + "    policy: avoid\n") +
         "followups:\n  - {kind: resume, ref: other, needs: T2}\n",
     ),
+    row(
+      "all offers excluded",
+      "action: all candidates refused seed",
+      [...item, "--exclude-provider", "codex"],
+      sol,
+    ),
+    {
+      ...row(
+        "pause before discovery",
+        "action: hold ref sample/seed until the owner resumes it",
+        item,
+        "@missing",
+      ),
+      home: { "plans/sample.md": header + '<!-- orch:paused {"ref seed":"Later"} -->\n' },
+    },
+    {
+      ...row(
+        "unreadable implicit pause",
+        "note: unreadable pause state in ~/plans/sample.md",
+        item,
+        "@missing",
+      ),
+      home: { "plans/sample.md": new Uint8Array([255]) },
+    },
+    {
+      ...row(
+        "invalid explicit pause",
+        "error: cannot check owner pause scope",
+        [...item, "--plan", "sample"],
+        "@missing",
+      ),
+      home: { "plans/sample.md": new Uint8Array([255]) },
+    },
+    {
+      ...row(
+        "due pause scan without a ref",
+        "note: unreadable pause state in ~/plans/sample.md",
+        [],
+        both,
+        plain + "followups:\n  - {kind: resume, ref: earlier, needs: T2}\n",
+      ),
+      home: { "plans/sample.md": new Uint8Array([255]) },
+    },
     owner("seed", "owner answer: Later"),
     owner("other", "note: earlier decision"),
     {
@@ -167,7 +210,13 @@ await compare(
           header + question.replace("yes: When?", "no") + "| other | Other | pending | no | | |\n",
       },
     },
-    row("schedule", "SCHEDULE_RESUME:", [...item, "--full"], sol, exhausted),
+    row(
+      "schedule",
+      "SCHEDULE_RESUME: all usable T2 candidates exhausted",
+      [...item, "--full"],
+      sol,
+      exhausted,
+    ),
     row("stage details", "phase 2 (risky change", [...item, "--full"], weak + "," + sol, exhausted),
     row("candidate cap", "rerun with --full", item, sol + "," + skipped),
     row(
@@ -246,17 +295,22 @@ await compare(
     row("full reviewer", "implementer (given)", [...review, "--full"]),
     row("full implementer", "reviewer (T2", ["--full"]),
     row("no candidate", "NO CANDIDATE:", ["--full"], "other:unknown"),
-    row("no reviewer", "NO REVIEWER:", [...review, "--full"], "other:unknown"),
+    row(
+      "no reviewer",
+      "NO REVIEWER: no non-excluded model remains",
+      [...review, "--full"],
+      "other:unknown",
+    ),
     row(
       "degraded reviewer",
       "[note] reviewer degraded",
       [...review, ...high],
       weak + ",codex:gpt-oss-120b",
     ),
-    row("stage", "followup recorded:", item, weak + "," + sol, exhausted),
+    row("stage", "action: stage: dispatch Phase 1", item, weak + "," + sol, exhausted),
     row(
       "proceed",
-      "[provisional]",
+      "[provisional] (below_tier=proceed)",
       [...item, "--below-tier", "proceed", "--full"],
       weak + "," + sol,
       exhausted,
@@ -275,7 +329,13 @@ await compare(
       "workload",
     ]),
     row("role mismatch", grant + "role", item, both, skip("role: [reviewer]")),
-    row("unknown usage", grant + "min_headroom", item, both, skip("min_headroom: 20")),
+    row(
+      "unknown usage",
+      grant + "min_headroom 20% requires known quota usage",
+      item,
+      both,
+      skip("min_headroom: 20"),
+    ),
     row(
       "known usage",
       grant + "min_headroom 10%",
@@ -362,13 +422,40 @@ await compare(
         plain + "    aliases: [route]\n    manual_reset: true\n    policy: avoid\n",
       ),
     ),
-    row("wait", "followup recorded:", item, sol, exhausted),
+    row("wait", "action: hold until the earliest reset", item, sol, exhausted),
     row(
       "reviewer wait",
-      "followup recorded:",
+      "NO REVIEWER: high-risk work under below_tier=stage takes a reviewer meeting T3",
+      [...review, "--ref", "seed", ...high, "--complexity", "trivial", "--full"],
+      sol,
+      exhausted,
+    ),
+    row(
+      "reviewer any-tier reset",
+      "followup recorded: [resume] seed (needs any)",
       [...review, "--ref", "seed", ...high],
       sol,
       exhausted,
+    ),
+    // The exhausted current rung skips normal grant reads. Only phase effort reads it.
+    row(
+      "phase approval",
+      "phase effort: plan -> codex/gpt-6-2-sol @ low\n" + grant,
+      [
+        "--role",
+        "orchestrator",
+        "--coordination",
+        "1",
+        "--phase",
+        "plan",
+        "--current",
+        sol + "@low",
+      ],
+      both,
+      skip("risk: [high]", exhausted).replace(
+        "preferences:",
+        "preferences:\n  orchestrator: {phase_effort: on}",
+      ),
     ),
     row("phase", "note: phase effort is off", [
       "--role",
