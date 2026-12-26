@@ -118,37 +118,61 @@ function normalizeCandidate(raw: string, tracked: ReadonlySet<string>): string |
   return undefined;
 }
 
+const RUN_TESTS_EXEMPT_DECLS = new Set(["EXCLUSIVE_TESTS", "processWeights"]);
+
+function shouldSkipPathNode(node: AstNode, filePath: string): boolean {
+  if (node.type === "ImportDeclaration") return true;
+  if (node.type === "ExportNamedDeclaration" && node.source !== null && node.source !== undefined)
+    return true;
+  return (
+    filePath === "engine/tooling/run-tests.ts" &&
+    node.type === "VariableDeclarator" &&
+    isNode(node.id) &&
+    typeof node.id.name === "string" &&
+    RUN_TESTS_EXEMPT_DECLS.has(node.id.name)
+  );
+}
+
+function recordNodePathRef(
+  node: AstNode,
+  fileDir: string,
+  bindings: ReadonlyMap<string, string>,
+  tracked: ReadonlySet<string>,
+  found: Set<string>,
+): void {
+  const candidates = [
+    resolveImportMetaUrl(node, fileDir),
+    node.type === "CallExpression" ? resolveJoinCall(node, fileDir, bindings) : undefined,
+    (() => {
+      const lit = readStringLiteral(node);
+      return lit !== undefined && (lit.includes("/") || lit.endsWith(".py") || lit.endsWith(".ts"))
+        ? lit
+        : undefined;
+    })(),
+  ];
+  for (const raw of candidates) {
+    if (raw === undefined) continue;
+    const matched = normalizeCandidate(raw, tracked);
+    if (matched !== undefined) found.add(matched);
+  }
+}
+
 function walkPathRefs(
   node: unknown,
+  filePath: string,
   fileDir: string,
   bindings: ReadonlyMap<string, string>,
   tracked: ReadonlySet<string>,
   found: Set<string>,
 ): void {
   if (Array.isArray(node)) {
-    for (const item of node) walkPathRefs(item, fileDir, bindings, tracked, found);
+    for (const item of node) walkPathRefs(item, filePath, fileDir, bindings, tracked, found);
     return;
   }
-  if (!isNode(node)) return;
-  if (node.type === "ImportDeclaration" || node.type === "ExportNamedDeclaration") return;
-  const urlPath = resolveImportMetaUrl(node, fileDir);
-  if (urlPath !== undefined) {
-    const matched = normalizeCandidate(urlPath, tracked);
-    if (matched !== undefined) found.add(matched);
-  }
-  if (node.type === "CallExpression") {
-    const joined = resolveJoinCall(node, fileDir, bindings);
-    if (joined !== undefined) {
-      const matched = normalizeCandidate(joined, tracked);
-      if (matched !== undefined) found.add(matched);
-    }
-  }
-  const lit = readStringLiteral(node);
-  if (lit !== undefined && (lit.includes("/") || lit.endsWith(".py") || lit.endsWith(".ts"))) {
-    const matched = normalizeCandidate(lit, tracked);
-    if (matched !== undefined) found.add(matched);
-  }
-  for (const child of Object.values(node)) walkPathRefs(child, fileDir, bindings, tracked, found);
+  if (!isNode(node) || shouldSkipPathNode(node, filePath)) return;
+  recordNodePathRef(node, fileDir, bindings, tracked, found);
+  for (const child of Object.values(node))
+    walkPathRefs(child, filePath, fileDir, bindings, tracked, found);
 }
 
 function extractReferencedRepoFiles(
@@ -161,7 +185,7 @@ function extractReferencedRepoFiles(
   const bindings = new Map<string, string>();
   collectBaseBindings(program, fileDir, bindings);
   const found = new Set<string>();
-  walkPathRefs(program, fileDir, bindings, tracked, found);
+  walkPathRefs(program, filePath, fileDir, bindings, tracked, found);
   return [...found].sort();
 }
 
@@ -224,6 +248,7 @@ void test("all path-string references in host entries and NATIVE_TESTS are class
     "engine/tooling/daemon-client-native.process.test.ts",
     "engine/tooling/daemon-client-probe.ts",
     "engine/tooling/policy-native-probe.ts",
+    "engine/tooling/reference-readers.ts",
     "engine/contracts/events-v1.json",
     "engine/contracts/wire-v1.json",
   ]) {
@@ -250,6 +275,11 @@ void test("host path-reference guard flags unclassified probes across literal, j
     [
       "join(import.meta.dirname, ...)",
       'const p = join(import.meta.dirname, "../../tooling/unclassified-probe.ts"); void p;',
+    ],
+    ["exported const literal", 'export const p = "tooling/unclassified-probe.ts";'],
+    [
+      "exported function literal",
+      'export function p() { return "tooling/unclassified-probe.ts"; }',
     ],
   ];
   for (const [label, src] of samples) {

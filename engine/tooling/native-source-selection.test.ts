@@ -263,6 +263,7 @@ void test("decideNativeSelection covers every HOST_TEST_EXACT entry and HOST_TES
     "engine/tooling/parity/ledger-scan-native-probe.ts",
     "engine/tooling/parity/record-reason-native-probe.ts",
     "engine/src/daemon.ts",
+    "engine/tooling/run-tests.ts",
   ];
   assert.deepEqual([...HOST_CLOSURE_ENTRIES].sort(), [...requiredClosures].sort());
 });
@@ -341,8 +342,9 @@ function createSyntheticRepo(t: TestContext): {
     "engine/tooling/policy-native-probe.ts": "export const p = 1;\n",
     "engine/contracts/events-v1.json": "[]\n",
     "engine/contracts/wire-v1.json": "{}\n",
+    "engine/tooling/reference-readers.ts": "export const readers = () => [];\n",
     "engine/tooling/run-tests.ts":
-      'const NATIVE_TESTS = new Set(["src/core/policy-native.process.test.ts"]);\nvoid NATIVE_TESTS;\n',
+      'import { readers } from "./reference-readers.ts";\nconst NATIVE_TESTS = new Set(["src/core/policy-native.process.test.ts"]);\nvoid NATIVE_TESTS;\nvoid readers;\n',
     "engine/src/core/policy-native.process.test.ts":
       'import { h } from "./policy-test-helper.ts";\nexport const t = h;\n',
     "engine/src/core/policy-test-helper.ts": "export const h = 1;\n",
@@ -405,6 +407,7 @@ void test("selectNativeJobs and CLI handle equal, host-only, different, parse-er
     "engine/tooling/daemon-client-probe.ts",
     "engine/tooling/policy-native-probe.ts",
     "engine/tooling/daemon-client-benchmark.ts",
+    "engine/tooling/reference-readers.ts",
     "engine/contracts/events-v1.json",
     "engine/contracts/wire-v1.json",
     "engine/src/core/policy-test-helper.ts",
