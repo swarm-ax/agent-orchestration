@@ -283,7 +283,7 @@ export function nodeCompositorPorts(
         check,
         checkNames,
         checkRanges: (rows, entries) => {
-          nr.checkRanges(() => ({ ...ctxOf(ctx), entries }), rows, a);
+          nr.checkRanges(() => ({ ...ctxOf(ctx), entries, catalog }), rows, a);
           nr.protocolReminder(a, pol, entries);
         },
       });

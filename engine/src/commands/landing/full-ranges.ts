@@ -1,9 +1,11 @@
 import { pyRepr } from "../../core/policy-text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import type { Catalog } from "../../reviewer-selection/entry.ts";
 import { hasFullCoverage } from "../review/coverage.ts";
 import * as rev from "../review/entry.ts";
 import { defer } from "./complex-ref.ts";
 import type { RC } from "./node-reviews.ts";
+import { authorRuns } from "./review-authors.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
 
 type Range = { base: string; head: string };
@@ -128,9 +130,8 @@ function stale(rc: RC, rows: Rows, target: Range, paths: string[], open: Row[]) 
   if (pending.length) requireLinear(rc.git, prior, head);
   const cmd = fix(rc, target, pending, prior);
   const bad = outside(rc.git, paths, prior, head);
-  const details = bad.length
-    ? bad.map(pyRepr).join(", ") + " outside the text-only allowance; "
-    : "";
+  const outsidePaths = bad.map(pyRepr).join(", ");
+  const details = bad.length ? outsidePaths + " outside the text-only allowance; " : "";
   const message =
     details + "re-review the delta " + prior + ".." + head + " and record with " + cmd;
   throw new LandingAdviceError(message, [cmd], ["review evidence: stale " + base + ".." + prior]);
@@ -157,9 +158,8 @@ function inherited(git: Git, rows: Rows, target: Range, start: number, open: Row
 type Match = ReturnType<import("./review-evidence.ts").LandingReviewEvidencePorts["landingReview"]>;
 export function fullRanges(rc: RC, rows: Rows, base: string, head: string): Match {
   const target = { base, head };
-  const options = rc.pol.lp.options as unknown as rev.ReviewOptions & {
-    text_only_paths?: string[];
-  };
+  type Options = rev.ReviewOptions & { text_only_paths?: string[] };
+  const options = rc.pol.lp.options as unknown as Options;
   const paths = options.text_only_paths ?? [];
   const match = matcher(rc.git, paths, rc.pol.lp.options["chain_automatic_merges"] === false);
   const open = rev.openFindings(
@@ -220,9 +220,19 @@ export function rebased(rc: RC, [base, head]: readonly [string, string], rows: R
   return `review the full range ${base}..${head} and record with ${cmd}`;
 }
 
+function classify(rc: RC & { catalog: Catalog }, rows: Rows) {
+  const p = rc.pol.lp,
+    cap = rev.truthy(rc.a.cap_source);
+  const authors = authorRuns(p, () => rc.entries ?? []);
+  const runs = authors(p.ref, true, cap);
+  if (p.legacyItem) for (const id of authors(p.legacyItem.ref, true, cap)) runs.add(id);
+  for (const id of rev.disqualifiedRuns(rows, () => rc.catalog)) runs.add(id);
+  const excluded = (r: Row) => runs.has(rev.runKey(r.run_id) ?? "");
+  return rows.map((r) => ({ ...r, _implementer_run: excluded(r) }));
+}
 // A stale rebase without a matching review still needs Python. Decide before reviews.lock.
-export function checkRanges(context: () => RC, rows: Row[], a: Row): void {
-  if (!rows.length || rows.every((r) => r.base === a.base && r.head === a.head)) return;
+export function checkRanges(context: () => RC & { catalog: Catalog }, rows: Row[], a: Row): void {
+  if (rows.every((r) => r.base === a.base && r.head === a.head)) return;
   const rc = context();
   if (rows.some((r) => r.ref !== rc.pol.lp.ref || r.base === r.head)) defer("invalid cross-range");
   const base = rev.reviewCommit(rc.git, a.base),
@@ -239,7 +249,7 @@ export function checkRanges(context: () => RC, rows: Row[], a: Row): void {
     for (const r of rows) if (r.head !== head) requireLinear(rc.git, String(r.head), head);
   }
   try {
-    fullRanges(rc, rows, base, head);
+    fullRanges(rc, classify(rc, rows), base, head);
   } catch (e) {
     if (!(e instanceof LandingAdviceError)) throw e;
   }
