@@ -145,14 +145,34 @@ void test("slice 1: released commands (check, item, log, dispatch-check) never p
     const { binDir } = makeShim(dir, 0);
     const env = isoEnv(dir, assets, binDir, {
       T3CODE_THREAD_ID: "t-rel",
+      AO_HARNESS_DISCOVERY_FILE: undefined,
+      AO_DISCOVERY_FILE: undefined,
+      CLAUDE_CONFIG_DIR: undefined,
       _AO_RELEASED: "1",
     });
     for (const [label, entry] of [
       ["cli.ts", CLI],
       ["native.ts", NATIVE],
     ] as const) {
+      const check = () =>
+        spawnSync(process.execPath, [entry, "check"], {
+          cwd: dir,
+          encoding: "utf8",
+          env: { ...env, XDG_STATE_HOME: join(dir, label + "-state") },
+        });
+      const first = check();
+      const repeat = check();
+      assert.equal(first.status, 0, first.stderr);
+      assert.equal(repeat.status, 0, repeat.stderr);
+      assert.equal(first.stdout, repeat.stdout);
+      assert.ok(!first.stdout.includes("discover"));
+      const note = first.stderr
+        .split("\n")
+        .find((line) => line.startsWith("note: set AO_HARNESS_DISCOVERY_FILE "));
+      assert.ok(note !== undefined && note.endsWith(" discover --hook"));
+      assert.ok(!repeat.stderr.includes("discover"));
+      assert.equal(first.stderr.replace(note + "\n", ""), repeat.stderr);
       for (const args of [
-        ["check"],
         ["item", "missing.md", "a"],
         ["log", "--event", "select"],
         ["dispatch-check"],
