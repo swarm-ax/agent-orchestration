@@ -2045,7 +2045,7 @@
   },
   {
     "args": ["review-round", "--ref", "item-7", "--selection", "sel-fixture-1"],
-    "expect": "deferred: reviewer selection: provider aliases need the harness view",
+    "expect": "deferred: provider aliases by harness",
     "stage": 4
   },
   {
