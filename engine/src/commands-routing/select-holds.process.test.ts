@@ -155,7 +155,7 @@ function python(box: Sandbox, call: HeldCall): { said: string[]; held: boolean }
   const level = ["--complexity", "standard", "--risk", "low"];
   const done = spawnSync("python3", [orch, "select", ...who, ...level, ...args], {
     cwd: box.env.cwd,
-    env: box.env.env,
+    env: { ...box.env.env, _AO_HANDED_OFF: "1" },
     encoding: "utf8",
     timeout: 60_000,
   });

@@ -96,7 +96,7 @@ void test("select without --available reads cache and matches Python @cache diff
         "--risk",
         "low",
       ],
-      { cwd: dir, env, encoding: "utf8" },
+      { cwd: dir, env: { ...env, _AO_HANDED_OFF: "1" }, encoding: "utf8" },
     );
     assert.equal(tsRes.status, pyRes.status, tsRes.stderr);
     assert.equal(tsRes.stdout, pyRes.stdout);
@@ -205,7 +205,11 @@ void test("clean sandbox with inline --available matches Python identically", ()
       "low",
     ];
     const tsRes = spawnSync(process.execPath, [CLI, ...args], { cwd: dir, env, encoding: "utf8" });
-    const pyRes = spawnSync("python3", [PY_ORCH, ...args], { cwd: dir, env, encoding: "utf8" });
+    const pyRes = spawnSync("python3", [PY_ORCH, ...args], {
+      cwd: dir,
+      env: { ...env, _AO_HANDED_OFF: "1" },
+      encoding: "utf8",
+    });
     assert.equal(tsRes.status, pyRes.status, tsRes.stderr);
     assert.equal(tsRes.stdout, pyRes.stdout);
   });

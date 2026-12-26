@@ -223,10 +223,11 @@ await test("_AO_RELEASED=1 answers proven check without comparison, while explic
     ["item", "p.md", "a"],
     ["log", "--event", "select"],
     ["dispatch-check", "--help"],
+    ["select", "--complexity", "standard", "--risk", "low"],
   ]) {
     assert.equal(await runPorted(argv, ordinary.options), 0, argv.join(" "));
   }
-  assert.deepEqual([ordinary.log.out, pythonRuns], ["ok: engine\n".repeat(4), 0]);
+  assert.deepEqual([ordinary.log.out, pythonRuns], ["ok: engine\n".repeat(5), 0]);
 
   const older = harness({
     read: () => undefined,

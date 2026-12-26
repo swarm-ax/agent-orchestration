@@ -161,7 +161,7 @@ function cloneSandbox(src: Sandbox, cache = join(`${src.root}-copy`, "xdg-cache"
 function runPy(box: Sandbox, args: readonly string[]) {
   const done = spawnSync("python3", ["-I", orch, "select", ...args], {
     cwd: box.work,
-    env: { ...box.env.env, AO_LEDGER_CACHE: "0" },
+    env: { ...box.env.env, AO_LEDGER_CACHE: "0", _AO_HANDED_OFF: "1" },
     encoding: "utf8",
     timeout: 60_000,
   });

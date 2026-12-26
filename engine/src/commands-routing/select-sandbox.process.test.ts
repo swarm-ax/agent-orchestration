@@ -128,7 +128,7 @@ const oracle = (spec: Case, cwd: string, env: Record<string, string | undefined>
   spawnSync("python3", ["-I", orch, spec.command ?? "select", ...spec.args], {
     cwd,
     encoding: "utf8",
-    env,
+    env: { ...env, _AO_HANDED_OFF: "1" },
   });
 
 export async function compare(ranked: readonly Case[], deferred: readonly Case[]): Promise<void> {

@@ -1,7 +1,7 @@
 # Native engine installer
 
 The bundled skill and `bin/orch` default to Python except for the commands listed in `RELEASED`
-(`check`, `item`, `log`, `dispatch-check` in `orch-launcher.sh`), which the engine answers by
+(`check`, `item`, `log`, `dispatch-check`, `select` in `orch-launcher.sh`), which the engine answers by
 default when `AO_ENGINE` is empty (roll back by deleting the word from `RELEASED`, setting
 `preferences.runtime.slice_overrides: {<command>: python}` on one host—including `AO_ENGINE=hybrid`
 hosts—or setting `AO_ENGINE=python` for all commands). Run `sh scripts/orch install` from the skill

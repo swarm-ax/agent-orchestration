@@ -9,7 +9,7 @@ const fixture = new URL("./host-shape/must-answer.json", import.meta.url);
 
 await test("hybrid approves exactly stage 1 and released commands", () => {
   const forms = JSON.parse(readFileSync(fixture, "utf8")) as Form[];
-  const released = new Set(["check", "item", "log", "dispatch-check"]);
+  const released = new Set(["check", "item", "log", "dispatch-check", "select"]);
   for (const { args, stage } of forms)
     assert.equal(approved(args), stage === 1 || released.has(args[0] ?? ""), args.join(" "));
   for (const args of [
@@ -19,9 +19,10 @@ await test("hybrid approves exactly stage 1 and released commands", () => {
     ["log", "--event", "select"],
     ["dispatch-check", "--help"],
     ["dispatch-check", "--ref", "github.com/o/r#1", "--selection", "sel-1", "--final-review"],
+    ["select", "--complexity", "standard", "--risk", "low"],
   ])
     assert.equal(approved(args), true, args.join(" "));
-  assert.deepEqual([...PROVEN], ["check", "item", "log", "dispatch-check"]);
+  assert.deepEqual([...PROVEN], ["check", "item", "log", "dispatch-check", "select"]);
 });
 
 await test("an unknown command or form is not approved", () => {

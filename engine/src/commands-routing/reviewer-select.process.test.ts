@@ -230,7 +230,7 @@ function both(spec: Case) {
       for (const copy of [box, port]) chmodSync(join(copy.root, "other/AGENTS.md"), 0);
     const done = spawnSync("python3", ["-I", orch, "select", ...args], {
       cwd: box.env.cwd,
-      env: box.env.env,
+      env: { ...box.env.env, _AO_HANDED_OFF: "1" },
       encoding: "utf8",
       timeout: 60_000,
     });

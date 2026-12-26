@@ -133,8 +133,8 @@ class BridgeChecks(unittest.TestCase):
                         entry = [sys.executable, "-I", "-c", AUDITED_ENTRY, SCRIPT]
                         status, _, errors = self.invoke(entry, args, 0)
                         self.assertEqual(status, 0, errors)
-                        ported = args in (["severity"], ["check"], ["history"]) or (args in (ranking, ladder) and not pin)
-                        children = 0 if (ported and engine == "ts") or (args == ["check"] and engine == "hybrid") else 1
+                        released = args == ["check"] or (args in (ranking, ladder) and not pin)
+                        children = 0 if (released and engine in ("hybrid", "ts")) or (args in (["severity"], ["history"]) and engine == "ts") else 1
                         self.assertEqual(self.invoke(ENTRY, args, children)[0], status)
 
     def test_hot_path_file_access(self):

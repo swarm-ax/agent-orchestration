@@ -369,7 +369,7 @@ class EngineOnlyDiscover(unittest.TestCase):
                 self.assertEqual((disc.returncode, disc.stdout), (0, b"engine|released=|engine=|discover\n"))
                 pin = self.run_sh("discover", AO_ENGINE="python")
                 self.assertEqual((pin.returncode, pin.stdout, pin.stderr), (1, b"", ROW_PIN))
-                for word in ("select", "disc", "discoverfoo", "foo discover", "discover ", " discover"):
+                for word in ("disc", "discoverfoo", "foo discover", "discover ", " discover"):
                     self.py_log.unlink(missing_ok=True)
                     other = self.run_sh(word)
                     self.assertEqual(other.returncode, 97, f"{word!r} should stay in Python")
