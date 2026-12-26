@@ -224,7 +224,7 @@ void test("forge followup associations match the Python hold boundary", async (t
     const catalog = join(fx.dir, "catalog.yaml");
     const forgeState = {
       repo,
-      linked_issues: [`${repo}#9`],
+      linked_issues: ["github.com/Org/Demo#9"],
       target,
       base: fx.base,
       head: fx.head,
@@ -232,7 +232,17 @@ void test("forge followup associations match the Python hold boundary", async (t
       draft: false,
       merge_queue: false,
     };
-    writeFileSync(adapter, `#!/bin/sh\ncat >/dev/null\necho '${JSON.stringify(forgeState)}'\n`);
+    writeFileSync(
+      adapter,
+      `#!/usr/bin/env python3
+import json, sys
+op = json.load(sys.stdin)["operation"]
+if op == "read": print(${JSON.stringify(JSON.stringify(forgeState))})
+elif op == "status": print('{"status":"not admitted"}')
+elif op == "merge": print(json.dumps({"status":"merged","sha":"${fx.head}"}))
+else: sys.exit(2)
+`,
+    );
     chmodSync(adapter, 0o755);
     writeFileSync(catalog, "models:\n  - id: model-x\n    family: beta\n    scores: {high: 90}\n");
     const label = "demo-task";
@@ -246,9 +256,17 @@ void test("forge followup associations match the Python hold boundary", async (t
       ref: string;
       defer?: boolean;
       associated?: boolean;
+      oneCall?: boolean;
       code: number;
       phrase: RegExp;
     }[] = [
+      { ...unscoped(`https://${repo}/ISSUES/9`), oneCall: true },
+      ...[`${repo}#9`, "https:-github.com-org-demo-issues-9"].map((ref) => ({
+        ref,
+        oneCall: true,
+        code: 3,
+        phrase: pythonRegex("usable now"),
+      })),
       ...["v1.0-task", "release-1.0", "org/demo#7", "Org/Demo#7", "org/demo.git#7"].map(unscoped),
       ...["commits/abcdef1234", "diffs", "overview", "commits/deadbeef?foo=bar"].map((path) =>
         unscoped(`https://${repo}/pull/7/${path}`),
@@ -295,8 +313,7 @@ void test("forge followup associations match the Python hold boundary", async (t
           adapter,
           "--target",
           target,
-          "--write-receipt",
-          receipt,
+          ...(c.oneCall ? ["--operation", "merge"] : ["--write-receipt", receipt]),
           "--assets",
           fx.assets,
           "--ledger",
