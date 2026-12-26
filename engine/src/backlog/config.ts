@@ -197,19 +197,17 @@ function setPriority(cfg: PriorityConfig, source: YamlMap): boolean {
 
 /** Accept original assets YAML and the Priority field's original JSON to preserve numerals. */
 export function priorityConfig(assetsText = "", priorityJson = ""): PriorityConfig {
-  return readPriority(
-    preference(configuration(assetsText) ?? new Map(), "priority"),
-    configuration(priorityJson, true),
-  );
+  return configuredPriority(configuration(assetsText), configuration(priorityJson, true));
 }
 
-function readPriority(local: YamlValue | undefined, project: YamlMap | null): PriorityConfig {
+function configuredPriority(assets: YamlMap | null, project: YamlMap | null): PriorityConfig {
   const cfg: PriorityConfig = {
     enabled: true,
     defaultReach: "repo",
     skillReach: 2,
     thresholds: { ...bands },
   };
+  const local = preference(assets ?? new Map(), "priority");
   const validLocal = !(local instanceof Map) || setPriority(cfg, local);
   const validProject = project !== null && validRawPriority(project) && setPriority(cfg, project);
   const { P0, P1, P2 } = cfg.thresholds;
@@ -253,10 +251,28 @@ function preferredInt(
 
 /** Accept original assets YAML so integer-only preferences retain their scalar type. */
 export function backlogPreferences(assetsText = ""): Preferences {
-  return readPreferences(configuration(assetsText) ?? new Map());
+  return preferencesFrom(configuration(assetsText) ?? new Map());
 }
 
-function readPreferences(assets: YamlMap): Preferences {
+export function promotionConfig(
+  assetsText = "",
+  priorityJson = "",
+): { config: PriorityConfig; prefs: Preferences; reach: "repo" | "skill" | null } {
+  const assets = configuration(assetsText) ?? new Map();
+  const project = configuration(priorityJson, true);
+  const rawReach = project?.get("default_reach");
+  // Python skips null overrides but reports an explicit null reach.
+  for (const key of ["enabled", "default_reach", "skill_reach", "thresholds"]) {
+    if (project?.get(key) === null) project.delete(key);
+  }
+  return {
+    config: configuredPriority(assets, project),
+    prefs: preferencesFrom(assets),
+    reach: rawReach === null || rawReach === "skill" ? rawReach : "repo",
+  };
+}
+
+function preferencesFrom(assets: YamlMap): Preferences {
   const backlog = preference(assets, "backlog");
   const board = preference(assets, "board");
   const weights = { ...defaults },
@@ -325,16 +341,15 @@ export function admitBacklogConfig(assetsText: string): {
       keys,
     );
   }
-  const local = preference(assets, "priority");
   const aliases = repoAliases(assets);
   if ([...aliases.keys()].some((key) => nonAscii.test(key)))
     throw new UnsupportedBacklog("unmodeled repository alias");
   return {
     aliases,
     routes: configuredRoutes(preference(assets, "retro.upstream_auto"), aliases),
-    prefs: readPreferences(assets),
-    global: readPriority(local, new Map()),
-    project: (source: string) => readPriority(local, projectPriority(source, true)),
+    prefs: preferencesFrom(assets),
+    global: configuredPriority(assets, new Map()),
+    project: (source: string) => configuredPriority(assets, projectPriority(source, true)),
   };
 }
 

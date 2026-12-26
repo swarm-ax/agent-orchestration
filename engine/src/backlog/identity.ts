@@ -51,7 +51,7 @@ export function forgeRepo(raw: string | null): string | null {
   return forgeName.test(text) && !text.endsWith("/.") && !text.endsWith("/..") ? text : null;
 }
 
-function issueRef(raw: unknown, legacy = false): IssueKey | null {
+export function issueRef(raw: unknown, legacy = false): IssueKey | null {
   if (typeof raw !== "string") return null;
   const text = strip(raw);
   requirePortableCase(text);
@@ -115,8 +115,12 @@ export class BacklogIdentity {
 
   repository(raw: unknown): string | null {
     if (typeof raw !== "string" || raw === "") return null;
+    return fold(this.repositoryAlias(raw));
+  }
+
+  repositoryAlias(raw: string): string {
     const key = repoKey(raw);
-    return fold(this.aliases.get(repoKey(key)) ?? key);
+    return this.aliases.get(repoKey(key)) ?? key;
   }
 
   private issueRepo(qualified: string | null, repo: string | null): string | null {

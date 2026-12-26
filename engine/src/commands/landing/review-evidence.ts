@@ -33,9 +33,11 @@ const mkHold = (stop: ld.LandingStop, lines: string[], gateInputs: Obj, ig?: Fin
 
 export class LandingAdviceError extends ld.LandingError {
   readonly steps: readonly string[];
-  constructor(message: string, steps: readonly string[] = []) {
+  readonly lines: readonly string[];
+  constructor(message: string, steps: readonly string[] = [], lines: readonly string[] = []) {
     super(message);
     this.steps = steps;
+    this.lines = lines;
   }
 }
 type ProjKeys = "unresolvedItems" | "sameItems" | "hasCapDecision";
@@ -97,6 +99,7 @@ function handleError(err: unknown, i: Input, gi: Obj, lines: string[]): HoldRes 
     return mkHold(s, lines, gi);
   }
   if (!(err instanceof ld.LandingError) && !(err instanceof MalformedRowError)) throw err;
+  if (err instanceof LandingAdviceError) lines.push(...err.lines);
   const [cap, steps] = [i.capRecovery, err instanceof LandingAdviceError ? err.steps : []];
   const hasCap = cap !== null && cap !== "";
   const adv = i.a.plan === true || preference(i.policy.assets, "review.chain_plan") === "advisory";
