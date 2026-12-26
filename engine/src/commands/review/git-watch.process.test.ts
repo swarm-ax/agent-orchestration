@@ -149,16 +149,34 @@ void test("G4: config and topology environment overrides defer before any Git ca
     throw new Error("Git was invoked");
   };
   for (const [key, value] of Object.entries({
-    GIT_CONFIG_COUNT: "1",
-    GIT_CONFIG_PARAMETERS: "'a.b=c'",
-    GIT_CONFIG_GLOBAL: "/other",
-    GIT_CONFIG_SYSTEM: "/other",
-    GIT_CONFIG_NOSYSTEM: "yes",
     GIT_DIR: ".git",
     GIT_WORK_TREE: ".",
     GIT_COMMON_DIR: ".git",
+    GIT_CEILING_DIRECTORIES: "/tmp",
+    GIT_DISCOVERY_ACROSS_FILESYSTEM: "1",
+    GIT_NAMESPACE: "ns",
+    GIT_CONFIG: "/other",
+    GIT_CONFIG_PARAMETERS: "'a.b=c'",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_GLOBAL: "/other",
+    GIT_CONFIG_SYSTEM: "/other",
+    GIT_CONFIG_KEY_0: "user.name",
+    GIT_CONFIG_VALUE_0: "x",
     GIT_OBJECT_DIRECTORY: "objects",
     GIT_ALTERNATE_OBJECT_DIRECTORIES: "objects",
+    GIT_GRAFT_FILE: "/other",
+    GIT_SHALLOW_FILE: "/other",
+    GIT_REPLACE_REF_BASE: "refs/replace/",
+    GIT_NO_REPLACE_OBJECTS: "1",
+    GIT_QUARANTINE_PATH: "/other",
+    GIT_EXEC_PATH: "/other",
+    GIT_INDEX_FILE: "/other",
+    GIT_LITERAL_PATHSPECS: "1",
+    GIT_GLOB_PATHSPECS: "1",
+    GIT_NOGLOB_PATHSPECS: "1",
+    GIT_ICASE_PATHSPECS: "1",
+    GIT_ATTR_NOSYSTEM: "1",
+    GIT_CONFIG_NOSYSTEM: "yes",
     HOME: "rel",
     XDG_CONFIG_HOME: "rel",
   }))
@@ -476,4 +494,107 @@ void test("G18: an unborn branch is valid until its first commit", (t) => {
   const journal = watch();
   commit();
   assert.equal(journal.verify(), false);
+});
+
+void test("G19: benign harness GIT_* variables are admitted and dropped before git sees them", (t) => {
+  const { env, repo, watch } = fixture(t);
+  const harnessVars = {
+    ...env,
+    GIT_EDITOR: "true",
+    GIT_PAGER: "cat",
+    GIT_ASKPASS: "",
+    GIT_SEQUENCE_EDITOR: ":",
+    GIT_MERGE_AUTOEDIT: "no",
+    GIT_SSH_COMMAND: "ssh",
+    GIT_AUTHOR_NAME: "a",
+    GIT_COMMITTER_EMAIL: "a@b",
+    GIT_PS1_SHOWDIRTYSTATE: "1",
+    GIT_OPTIONAL_LOCKS: "0",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_CONFIG_NOSYSTEM: "true",
+  };
+  for (const mode of modes) {
+    const seenEnvs: Readonly<Record<string, string>>[] = [];
+    const journal = watch(
+      {
+        mode,
+        exec(request) {
+          seenEnvs.push(request.env);
+          return spawnTextExec(request);
+        },
+      },
+      repo,
+      harnessVars,
+    );
+    assert.equal(journal.verify(), true);
+    assert.equal(seenEnvs.length, 2);
+    for (const gitProcessEnv of seenEnvs) {
+      assert.equal("GIT_AUTHOR_NAME" in gitProcessEnv, false);
+      assert.equal("GIT_COMMITTER_EMAIL" in gitProcessEnv, false);
+      assert.equal("GIT_PS1_SHOWDIRTYSTATE" in gitProcessEnv, false);
+      assert.equal("GIT_OPTIONAL_LOCKS" in gitProcessEnv, false);
+      assert.equal("GIT_SSH_COMMAND" in gitProcessEnv, false);
+      assert.equal(gitProcessEnv.GIT_EDITOR, ":");
+      assert.equal(gitProcessEnv.GIT_PAGER, "cat");
+    }
+  }
+});
+
+void test("G20b: linked worktree through a symlinked parent directory is admitted and detects retargeting", (t) => {
+  const { home, worktree, watch } = fixture(t);
+  const { linked, gitDir } = worktree();
+  const linkParent = join(home, "link-parent");
+  const otherParent = join(home, "other-parent");
+  mkdirSync(otherParent);
+  symlinkSync(home, linkParent);
+  const relGitDir = gitDir.slice(home.length + 1);
+  writeFileSync(join(linked, ".git"), `gitdir: ${join(linkParent, relGitDir)}\n`);
+
+  const journal = watch({}, linked);
+  assert.equal(journal.verify(), true);
+
+  const retargeted = watch({}, linked);
+  rmSync(linkParent);
+  symlinkSync(otherParent, linkParent);
+  assert.equal(retargeted.verify(), false);
+});
+
+void test("G21: macOS system gitconfig paths are sealed when GIT_CONFIG_NOSYSTEM is not enabled", (t) => {
+  const { env, repo } = fixture(t);
+  const macPaths = [
+    "/Library/Developer/CommandLineTools/usr/share/git-core/gitconfig",
+    "/Applications/Xcode.app/Contents/Developer/usr/share/git-core/gitconfig",
+    "/opt/homebrew/etc/gitconfig",
+    "/usr/local/etc/gitconfig",
+  ];
+  const probed: string[] = [];
+  const journal = createReadJournal();
+  const origReadFile = journal.readFile.bind(journal);
+  journal.readFile = (abs: string) => {
+    probed.push(abs);
+    return origReadFile(abs);
+  };
+  const noSysOff = { ...env, GIT_CONFIG_NOSYSTEM: "false" };
+  watchPlainGit(journal, repo, noSysOff, { mode: "identity", platform: "darwin" });
+  for (const path of macPaths) {
+    assert.equal(probed.includes(path), true, `expected ${path} to be sealed on darwin`);
+  }
+  assert.equal(journal.verify(), true);
+
+  const probedNosys: string[] = [];
+  const jNosys = createReadJournal();
+  const origReadFile2 = jNosys.readFile.bind(jNosys);
+  jNosys.readFile = (abs: string) => {
+    probedNosys.push(abs);
+    return origReadFile2(abs);
+  };
+  watchPlainGit(jNosys, repo, { ...env, GIT_CONFIG_NOSYSTEM: "TRUE" }, {
+    mode: "identity",
+    platform: "darwin",
+  });
+  for (const path of macPaths) {
+    assert.equal(probedNosys.includes(path), false, `expected ${path} skipped when NOSYSTEM=TRUE`);
+  }
+  assert.equal(jNosys.verify(), true);
 });
