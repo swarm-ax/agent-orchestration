@@ -13,19 +13,26 @@ export function isAbsent(path: string): boolean {
   }
 }
 
+/** `run()`, or `other` when it throws, as for a file or folder that cannot be read. */
+export function orElse<T>(run: () => T, other: T): T {
+  try {
+    return run();
+  } catch {
+    return other;
+  }
+}
+
+/** The names in the assets folder, which must be listed. */
+export const listed = (home: string): string[] =>
+  orElse(() => readdirSync(home), undefined) ?? deferNow("assets directory unreadable");
+
 /** Assets file, plans directory and ledger (and its segments) must all be absent; else defer. */
 export function requireNoAssetsOrLedger(assets: string): void {
   if (!isAbsent(assets)) deferNow("assets present or unreadable");
   const home = dirname(assets);
   if (isAbsent(home)) return;
   if (!lstatSync(home).isDirectory()) deferNow("assets directory is a link or file");
-  let names: string[];
-  try {
-    names = readdirSync(home);
-  } catch {
-    return deferNow("assets directory unreadable");
-  }
-  if (names.some((name) => name === "plans" || name.startsWith("ledger")))
+  if (listed(home).some((name) => name === "plans" || name.startsWith("ledger")))
     deferNow("plans or ledger present");
 }
 

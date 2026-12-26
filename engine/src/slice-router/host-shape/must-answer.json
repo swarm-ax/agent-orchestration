@@ -1072,7 +1072,7 @@
   },
   {
     "args": ["retro-check", "--repo", "orchard"],
-    "expect": "deferred: not an upstream route",
+    "expect": "handled",
     "stage": 3
   },
   {

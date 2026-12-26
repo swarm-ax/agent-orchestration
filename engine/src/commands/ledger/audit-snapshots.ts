@@ -7,6 +7,8 @@ import { strip as pyStrip } from "../../core/yaml.ts";
 import { pythonRegex as re } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { deferNow } from "../shared/result.ts";
+import { orElse } from "../shared/sandbox.ts";
+import { scopedName, type AuditScope } from "./audit-scope.ts";
 
 const SUFFIX = ".threads.json";
 const S = (s: string) => new Set(s.split(" "));
@@ -28,11 +30,11 @@ const plainPlan = (n: string): string =>
 const okOpt = (o: Record<string, unknown>, k: string, fn: (v: unknown) => boolean): boolean =>
   !Object.hasOwn(o, k) || fn(o[k]);
 
-type SnapThread = { id: string; ref: string; state: string; role: string };
+type SnapThread = { id: string; ref: string; state: string; role: string; seen: unknown };
 
 function parseThread(raw: unknown): SnapThread | undefined {
   if (!isObj(raw)) return undefined;
-  const { id, ref, state, role } = raw;
+  const { id, ref, state, role, progress_at: seen } = raw;
   const valid =
     [id, ref, state].every((v) => str(v) && pyStrip(v) !== "") &&
     str(role) &&
@@ -41,7 +43,9 @@ function parseThread(raw: unknown): SnapThread | undefined {
     okOpt(raw, "work_type", (v) => str(v) && WORK_TYPE.test(v)) &&
     okOpt(raw, "wait_kind", (v) => str(v) && WAIT_KINDS.has(v)) &&
     ["notifies", "pending_work"].every((k) => okOpt(raw, k, (v) => typeof v === "boolean"));
-  return valid ? { id: id as string, ref: ref as string, state: state as string, role } : undefined;
+  return valid
+    ? { id: id as string, ref: ref as string, state: state as string, role, seen }
+    : undefined;
 }
 
 function parseSnapshot(value: unknown): { repo: string; threads: SnapThread[] } | undefined {
@@ -95,21 +99,31 @@ function readNames(dir: string): string[] {
       .map((raw) => (isUtf8(raw) ? raw.toString("utf8") : deferNow("non-UTF-8 snapshot name")))
       .sort();
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return [];
+    if (code === undefined) throw error;
+    return deferNow("unreadable plans folder");
   }
 }
+
+/** A finished thread only counts when it moved after the last closed retro. */
+const counts = ({ state, seen }: SnapThread, updated: unknown, scope?: AuditScope): boolean =>
+  !scope ||
+  OPEN.has(state) ||
+  scope.lastRow < 0 ||
+  scope.after((seen ?? "") === "" ? updated : seen);
 
 export function snapshotAttempts(
   plansDir: string,
   selections: ReadonlySet<string>,
   repoKey: (name: string) => string,
   note: (reason: string, detail: string) => void,
+  scope?: AuditScope,
 ): Map<string, number> {
   const active = new Map<string, number>();
   for (const name of readNames(plansDir)) {
-    const plan = plainPlan(name.slice(0, -SUFFIX.length));
-    const bytes = readFileSync(join(plansDir, name));
+    // Python treats a snapshot it cannot read as one that is no JSON.
+    const bytes = orElse(() => readFileSync(join(plansDir, name)), Buffer.alloc(0));
     const text = isUtf8(bytes) ? bytes.toString("utf8") : deferNow("snapshot encoding");
     if (LONG_INT.test(text) || deepJson(text)) deferNow("snapshot JSON limits");
     let data: unknown = null;
@@ -118,6 +132,10 @@ export function snapshotAttempts(
     } catch {
       if (NAN_INF.test(text)) deferNow("snapshot constant");
     }
+    // A scoped audit skips a snapshot that does not name its repository, also one it cannot read.
+    if (scope && !(isObj(data) && scopedName(data["repo"], repoKey).mapped === scope.repo))
+      continue;
+    const plan = plainPlan(name.slice(0, -SUFFIX.length));
     const snap = parseSnapshot(data);
     if (snap === undefined) {
       note("unreadable thread snapshot(s)", plan);
@@ -128,7 +146,8 @@ export function snapshotAttempts(
       const ref = cleanRef(t.ref) ?? "item";
       const key = JSON.stringify([repo, ref, t.role]);
       if (OPEN.has(t.state)) active.set(key, (active.get(key) ?? 0) + 1);
-      if (t.state !== "queued" && !selections.has(key))
+      const { updated_at: updated } = data as Record<string, unknown>;
+      if (t.state !== "queued" && !selections.has(key) && counts(t, updated, scope))
         note("delegation(s) without a select", `${plan}: ${ref} (${t.role})`);
     }
   }

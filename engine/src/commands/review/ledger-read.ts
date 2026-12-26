@@ -79,7 +79,7 @@ function escaped(error: unknown, fail: NonNullable<ReadRequest["fail"]>): never 
 }
 
 /** More than `BRACKETS` opening brackets, inside strings too. */
-function deep(text: string): boolean {
+export function deep(text: string): boolean {
   let count = 0;
   for (const bracket of ["{", "["])
     for (let at = text.indexOf(bracket); at >= 0; at = text.indexOf(bracket, at + 1))
