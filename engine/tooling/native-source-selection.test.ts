@@ -1,0 +1,342 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import test, { type TestContext } from "node:test";
+
+import {
+  decideNativeSelection,
+  extractNativeTests,
+  selectNativeJobs,
+} from "./native-source-selection.ts";
+
+const NATIVE_TESTS_FIXTURE = new Set(["engine/src/core/policy-native.process.test.ts"]);
+const HOST_CLOSURE_FIXTURE = new Set([
+  "engine/tooling/projection-parity.ts",
+  "engine/tooling/projection-queries.ts",
+  "engine/tooling/daemon-fixture.ts",
+]);
+
+void test("decideNativeSelection table covers equal, different, host inputs, workflow paths, and fail-closed errors", () => {
+  const cases: readonly [
+    string,
+    Parameters<typeof decideNativeSelection>[0],
+    { run_suite: "true" | "false"; run_host: "true" | "false"; run_cross: "true" | "false" },
+  ][] = [
+    [
+      "equal S and unrelated engine test/docs skips both",
+      {
+        baseHash: "aaa",
+        headHash: "aaa",
+        changedPaths: [
+          "engine/README.md",
+          "engine/src/commands/review/other.process.test.ts",
+          "skills/agent-orchestration/engine-changes/0123456789abcdef",
+          "skills/agent-orchestration/references/review.md",
+        ],
+        priorHost: false,
+        nativeTests: NATIVE_TESTS_FIXTURE,
+        hostClosure: HOST_CLOSURE_FIXTURE,
+      },
+      { run_suite: "false", run_host: "false", run_cross: "false" },
+    ],
+    [
+      "different S runs host and cross",
+      {
+        baseHash: "aaa",
+        headHash: "bbb",
+        changedPaths: ["engine/src/native.ts"],
+        priorHost: false,
+        nativeTests: NATIVE_TESTS_FIXTURE,
+        hostClosure: HOST_CLOSURE_FIXTURE,
+      },
+      { run_suite: "true", run_host: "true", run_cross: "true" },
+    ],
+    [
+      "different S with priorHost skips host only",
+      {
+        baseHash: "aaa",
+        headHash: "bbb",
+        changedPaths: ["engine/src/native.ts"],
+        priorHost: true,
+        nativeTests: NATIVE_TESTS_FIXTURE,
+        hostClosure: HOST_CLOSURE_FIXTURE,
+      },
+      { run_suite: "true", run_host: "false", run_cross: "true" },
+    ],
+    [
+      "equal S with workflow edit still runs host and cross",
+      {
+        baseHash: "aaa",
+        headHash: "aaa",
+        changedPaths: [".github/workflows/native-engine.yml"],
+        priorHost: false,
+        nativeTests: NATIVE_TESTS_FIXTURE,
+        hostClosure: HOST_CLOSURE_FIXTURE,
+      },
+      { run_suite: "true", run_host: "true", run_cross: "true" },
+    ],
+    [
+      "equal S with selector edit still runs host and cross",
+      {
+        baseHash: "aaa",
+        headHash: "aaa",
+        changedPaths: ["engine/tooling/native-source-selection.ts"],
+        priorHost: false,
+        nativeTests: NATIVE_TESTS_FIXTURE,
+        hostClosure: HOST_CLOSURE_FIXTURE,
+      },
+      { run_suite: "true", run_host: "true", run_cross: "true" },
+    ],
+    [
+      "missing baseHash fails closed even with priorHost",
+      {
+        baseHash: undefined,
+        headHash: "aaa",
+        changedPaths: [],
+        priorHost: true,
+        nativeTests: NATIVE_TESTS_FIXTURE,
+        hostClosure: HOST_CLOSURE_FIXTURE,
+      },
+      { run_suite: "true", run_host: "true", run_cross: "true" },
+    ],
+    [
+      "missing headHash fails closed",
+      {
+        baseHash: "aaa",
+        headHash: "",
+        changedPaths: [],
+        priorHost: false,
+        nativeTests: NATIVE_TESTS_FIXTURE,
+        hostClosure: HOST_CLOSURE_FIXTURE,
+      },
+      { run_suite: "true", run_host: "true", run_cross: "true" },
+    ],
+    [
+      "missing changedPaths fails closed",
+      {
+        baseHash: "aaa",
+        headHash: "aaa",
+        changedPaths: undefined,
+        priorHost: false,
+        nativeTests: NATIVE_TESTS_FIXTURE,
+        hostClosure: HOST_CLOSURE_FIXTURE,
+      },
+      { run_suite: "true", run_host: "true", run_cross: "true" },
+    ],
+  ];
+  for (const [label, input, expected] of cases) {
+    const actual = decideNativeSelection(input);
+    assert.deepEqual(
+      { run_suite: actual.run_suite, run_host: actual.run_host, run_cross: actual.run_cross },
+      expected,
+      label,
+    );
+  }
+});
+
+void test("decideNativeSelection keeps run_host=true for every host/skill test input when S is unchanged", () => {
+  const hostInputs = [
+    "tests/test_engine_oracle.py",
+    "tests/test_review_shadow.py",
+    "tests/test_projection_vectors.py",
+    "tests/test_index_settings.py",
+    "tests/test_command_api.py",
+    "engine/tooling/bridge_checks.py",
+    "engine/tooling/parity/must-native.ts",
+    "engine/src/core/policy-native.process.test.ts",
+    "engine/tooling/projection-queries.ts",
+    "engine/tooling/daemon-fixture.ts",
+    "skills/agent-orchestration/SKILL.md",
+    "skills/agent-orchestration/catalog.yaml",
+    "skills/agent-orchestration/assets/assets.example.yaml",
+    "skills/agent-orchestration/scripts/orch_core.py",
+  ];
+  for (const path of hostInputs) {
+    const actual = decideNativeSelection({
+      baseHash: "same",
+      headHash: "same",
+      changedPaths: [path],
+      priorHost: false,
+      nativeTests: NATIVE_TESTS_FIXTURE,
+      hostClosure: HOST_CLOSURE_FIXTURE,
+    });
+    assert.deepEqual(
+      { run_suite: actual.run_suite, run_host: actual.run_host, run_cross: actual.run_cross },
+      { run_suite: "false", run_host: "true", run_cross: "false" },
+      path,
+    );
+    const reused = decideNativeSelection({
+      baseHash: "same",
+      headHash: "same",
+      changedPaths: [path],
+      priorHost: true,
+      nativeTests: NATIVE_TESTS_FIXTURE,
+      hostClosure: HOST_CLOSURE_FIXTURE,
+    });
+    assert.deepEqual(
+      { run_suite: reused.run_suite, run_host: reused.run_host, run_cross: reused.run_cross },
+      { run_suite: "false", run_host: "false", run_cross: "false" },
+      `${path} with priorHost`,
+    );
+  }
+});
+
+void test("extractNativeTests parses the real run-tests.ts and fails closed on invalid definitions", () => {
+  const repoRoot = resolve(import.meta.dirname, "../..");
+  const runTestsSrc = readFileSync(resolve(repoRoot, "engine/tooling/run-tests.ts"), "utf8");
+  const parsed = extractNativeTests(runTestsSrc);
+  assert.ok(parsed.length >= 7, `expected at least 7 NATIVE_TESTS, got ${parsed.length}`);
+  for (const file of parsed) {
+    assert.ok(file.startsWith("engine/"), file);
+    assert.ok(existsSync(resolve(repoRoot, file)), `missing ${file}`);
+  }
+  for (const bad of [
+    "const OTHER = new Set(['a']);",
+    "const NATIVE_TESTS = new Set([]);",
+    "const NATIVE_TESTS = new Set([dynamicVar]);",
+    "const NATIVE_TESTS = (",
+  ]) {
+    assert.throws(() => extractNativeTests(bad), bad);
+  }
+});
+
+function createSyntheticRepo(t: TestContext): {
+  root: string;
+  baseSha: string;
+  commit: (files: Record<string, string>) => string;
+} {
+  const root = mkdtempSync(join(tmpdir(), "native-source-select-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const gitEnv = {
+    PATH: process.env.PATH ?? "",
+    HOME: root,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@example.invalid",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@example.invalid",
+  };
+  const git = (...args: string[]) => {
+    const res = spawnSync("git", args, { cwd: root, env: gitEnv, encoding: "utf8" });
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout.trim();
+  };
+  const writeFiles = (files: Record<string, string>) => {
+    for (const [rel, content] of Object.entries(files)) {
+      const full = join(root, rel);
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, content);
+    }
+  };
+  git("init", "-q");
+  writeFiles({
+    ".nvmrc": "26.15.0\n",
+    ".github/workflows/native-engine.yml": "name: Native engine\n",
+    ".github/workflows/engine-release.yml": "name: Engine release\n",
+    "engine/package.json": '{"name":"engine"}\n',
+    "engine/pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+    "engine/pnpm-workspace.yaml": "engineStrict: true\n",
+    "engine/tsconfig.json": "{}\n",
+    "engine/src/native.ts": 'import { leaf } from "./leaf.ts";\nexport const x = leaf;\n',
+    "engine/src/leaf.ts": "export const leaf = 1;\n",
+    "engine/tooling/native-build.ts": "export const b = 1;\n",
+    "engine/tooling/build-node-bundle.ts": "export const n = 1;\n",
+    "engine/tooling/cross/package.json": "{}\n",
+    "engine/tooling/projection-parity.ts":
+      'import { q } from "./projection-queries.ts";\nexport const p = q;\n',
+    "engine/tooling/projection-queries.ts": "export const q = 1;\n",
+    "engine/tooling/run-tests.ts":
+      'const NATIVE_TESTS = new Set(["src/core/policy-native.process.test.ts"]);\nvoid NATIVE_TESTS;\n',
+    "engine/src/core/policy-native.process.test.ts": "export const t = 1;\n",
+    "engine/README.md": "readme\n",
+    "skills/agent-orchestration/SKILL.md": "skill\n",
+  });
+  git("add", "-A");
+  git("commit", "-qm", "base");
+  const baseSha = git("rev-parse", "HEAD");
+  const commit = (files: Record<string, string>) => {
+    git("checkout", "-q", baseSha);
+    writeFiles(files);
+    git("add", "-A");
+    git("commit", "-qm", "candidate");
+    return git("rev-parse", "HEAD");
+  };
+  return { root, baseSha, commit };
+}
+
+void test("selectNativeJobs and CLI handle equal, host-only, different, parse-error, and missing-base commits", (t) => {
+  const { root, baseSha, commit } = createSyntheticRepo(t);
+  const cli = resolve(import.meta.dirname, "native-source-selection.ts");
+
+  const unrelated = commit({
+    "engine/README.md": "updated\n",
+    "skills/agent-orchestration/engine-changes/0123456789abcdef": "",
+  });
+  const skipBoth = selectNativeJobs(root, { baseRef: baseSha, headRef: unrelated });
+  assert.deepEqual(
+    { run_suite: skipBoth.run_suite, run_host: skipBoth.run_host, run_cross: skipBoth.run_cross },
+    { run_suite: "false", run_host: "false", run_cross: "false" },
+  );
+
+  const hostOnly = commit({ "engine/tooling/projection-queries.ts": "export const q = 2;\n" });
+  const runHost = selectNativeJobs(root, { baseRef: baseSha, headRef: hostOnly });
+  assert.deepEqual(
+    { run_suite: runHost.run_suite, run_host: runHost.run_host, run_cross: runHost.run_cross },
+    { run_suite: "false", run_host: "true", run_cross: "false" },
+  );
+
+  const nativeTestOnly = commit({
+    "engine/src/core/policy-native.process.test.ts": "export const t = 2;\n",
+  });
+  const runNativeTest = selectNativeJobs(root, { baseRef: baseSha, headRef: nativeTestOnly });
+  assert.deepEqual(
+    {
+      run_suite: runNativeTest.run_suite,
+      run_host: runNativeTest.run_host,
+      run_cross: runNativeTest.run_cross,
+    },
+    { run_suite: "false", run_host: "true", run_cross: "false" },
+  );
+
+  const sourceChanged = commit({ "engine/src/leaf.ts": "export const leaf = 2;\n" });
+  const runAll = selectNativeJobs(root, { baseRef: baseSha, headRef: sourceChanged });
+  assert.deepEqual(
+    { run_suite: runAll.run_suite, run_host: runAll.run_host, run_cross: runAll.run_cross },
+    { run_suite: "true", run_host: "true", run_cross: "true" },
+  );
+
+  const syntaxErr = commit({ "engine/src/leaf.ts": "export const leaf = (;\n" });
+  const failedClosed = selectNativeJobs(root, { baseRef: baseSha, headRef: syntaxErr });
+  assert.deepEqual(
+    {
+      run_suite: failedClosed.run_suite,
+      run_host: failedClosed.run_host,
+      run_cross: failedClosed.run_cross,
+    },
+    { run_suite: "true", run_host: "true", run_cross: "true" },
+  );
+
+  for (const badBase of ["", "0".repeat(40), "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"]) {
+    const res = selectNativeJobs(root, { baseRef: badBase, headRef: unrelated });
+    assert.deepEqual(
+      { run_suite: res.run_suite, run_host: res.run_host, run_cross: res.run_cross },
+      { run_suite: "true", run_host: "true", run_cross: "true" },
+      `bad base ${badBase}`,
+    );
+  }
+
+  const output = join(root, "github-output.txt");
+  const proc = spawnSync(
+    process.execPath,
+    [cli, "--root", root, "--base", baseSha, "--head", unrelated],
+    {
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_OUTPUT: output },
+    },
+  );
+  assert.equal(proc.status, 0, proc.stderr);
+  assert.equal(readFileSync(output, "utf8"), "run_suite=false\nrun_host=false\nrun_cross=false\n");
+});

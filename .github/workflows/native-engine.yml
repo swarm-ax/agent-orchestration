@@ -25,9 +25,9 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     outputs:
-      run_suite: ${{ steps.changes.outputs.run_suite }}
-      run_host: ${{ steps.changes.outputs.run_host }}
-      run_cross: ${{ steps.changes.outputs.run_cross }}
+      run_suite: ${{ steps.source-hash.outputs.run_suite || steps.changes.outputs.run_suite }}
+      run_host: ${{ steps.source-hash.outputs.run_host || steps.changes.outputs.run_host }}
+      run_cross: ${{ steps.source-hash.outputs.run_cross || steps.changes.outputs.run_cross }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: validation-source
@@ -375,6 +375,52 @@ jobs:
             echo "::warning::Could not compare candidate paths (git diff exited $status); running the full suite."
           fi
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        id: hash-node
+        if: >-
+          steps.changes.outputs.run_suite == 'true' &&
+          (github.event_name == 'merge_group' || github.event_name == 'push') &&
+          steps.diff-base.outputs.sha != ''
+        continue-on-error: true
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        id: hash-pnpm
+        if: steps.hash-node.outcome == 'success'
+        continue-on-error: true
+        with:
+          package_json_file: engine/package.json
+      - name: Locate selection pnpm store
+        id: hash-cache-paths
+        if: steps.hash-pnpm.outcome == 'success'
+        continue-on-error: true
+        working-directory: engine
+        run: echo "pnpm-store=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+      - name: Restore Linux toolchain cache for selection
+        id: hash-toolchain-cache
+        if: steps.hash-cache-paths.outcome == 'success' && steps.probe-python.outputs.python-version != ''
+        continue-on-error: true
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            ${{ runner.temp }}/native-venv
+            ${{ steps.hash-cache-paths.outputs.pnpm-store }}
+          key: native-toolchain-ubuntu-22.04-${{ runner.arch }}-python-${{ steps.probe-python.outputs.python-version }}-ziglang-0.16.0-${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', '.nvmrc') }}
+      - name: Install engine dependencies for source hash
+        id: hash-deps
+        if: steps.hash-pnpm.outcome == 'success'
+        continue-on-error: true
+        run: bash scripts/worktree-setup.sh
+      - name: Refine selection with engine source hash
+        id: source-hash
+        if: steps.hash-deps.outcome == 'success'
+        continue-on-error: true
+        env:
+          CANDIDATE_BASE: ${{ steps.diff-base.outputs.sha }}
+          PRIOR_HOST: ${{ steps.prior-host.outputs.verified }}
+        run: node engine/tooling/native-source-selection.ts
+
   native-linux-host:
     needs: native-selection
     if: ${{ needs.native-selection.outputs.run_host == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
@@ -587,17 +633,13 @@ jobs:
           if-no-files-found: error
 
   native-linux-cross:
-    name: Native cross-build (${{ matrix.target }})
+    name: Native cross-build
     needs: native-selection
     if: ${{ needs.native-selection.outputs.run_cross == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [linux-x64-musl, linux-arm64-gnu, linux-arm64-musl, darwin-arm64]
+    timeout-minutes: 15
     env:
-      NATIVE_TARGET: ${{ matrix.target }}
+      NATIVE_TARGET: cross
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -612,7 +654,7 @@ jobs:
       - *install-zig
       - name: Install pinned cross-target runtime packs
         run: pnpm -C engine setup:cross
-      - name: Cross-build and verify executable
+      - name: Cross-build and verify executables
         shell: bash
         working-directory: engine
         run: |
@@ -621,7 +663,13 @@ jobs:
           trap 'rm -rf -- "$scratch"' EXIT
           export HOME="$scratch"
           zig version
-          node tooling/native-build.ts "$NATIVE_TARGET" "$scratch/orch"
+          coverage="$scratch/native-coverage.digest"
+          node tooling/native-build.ts linux-x64-musl "$scratch/orch-linux-x64-musl" \
+            --coverage-out "$coverage"
+          for target in linux-arm64-gnu linux-arm64-musl darwin-arm64; do
+            node tooling/native-build.ts "$target" "$scratch/orch-$target" \
+              --skip-coverage "$coverage"
+          done
       - *save-compiler
 
   native:

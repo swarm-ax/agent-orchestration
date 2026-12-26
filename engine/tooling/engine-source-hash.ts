@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -67,8 +68,79 @@ type OxcResult = {
 type ParseSyncFn = (file: string, src: string) => OxcResult;
 
 const SOURCE_EXT = /\.(?:[cm]?ts|[cm]?js|tsx|jsx)$/u;
+const PREFETCH_RE = /^(?:engine\/(?:src|tooling\/(?:guard|cross))\/|(?!engine\/))/u;
+const TEST_RE = /\.test\.[^/]+$/u;
 const knipPkg = realpathSync(join(import.meta.dirname, "../node_modules/knip/package.json"));
 const { parseSync } = createRequire(knipPkg)("oxc-parser") as { parseSync: ParseSyncFn };
+
+export function parseAst(source: string, filename = "file.ts"): OxcResult {
+  const parsed = parseSync(filename, source);
+  if (parsed.errors.length > 0)
+    throw new Error(`parse error in ${filename}: ${parsed.errors[0]?.message ?? ""}`);
+  return parsed;
+}
+
+export function runGit(root: string, args: readonly string[]): string {
+  const res = spawnSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+  if (res.error !== undefined) throw res.error;
+  if (res.status !== 0) throw new Error(`git ${args[0] ?? ""} failed: ${res.stderr.trim()}`);
+  return res.stdout;
+}
+
+export function readGitBlobs(
+  root: string,
+  shas: readonly string[],
+  cache: Map<string, string>,
+): void {
+  const missing = [...new Set(shas)].filter((s) => !cache.has(s));
+  if (missing.length === 0) return;
+  const opts = { cwd: root, input: `${missing.join("\n")}\n`, maxBuffer: 64 * 1024 * 1024 };
+  const res = spawnSync("git", ["cat-file", "--batch"], opts);
+  if (res.error !== undefined) throw res.error;
+  if (res.status !== 0) throw new Error(`git cat-file: ${res.stderr.toString("utf8").trim()}`);
+  let off = 0;
+  for (const sha of missing) {
+    const nl = res.stdout.indexOf(0x0a, off);
+    if (nl < 0) throw new Error(`unexpected EOF reading git blob ${sha}`);
+    const [, kind, rawLen] = res.stdout.subarray(off, nl).toString("utf8").split(" ");
+    off = nl + 1;
+    if (kind !== "blob") throw new Error(`missing or non-blob git object ${sha}`);
+    const len = Number(rawLen);
+    if (!Number.isSafeInteger(len) || len < 0) throw new Error(`invalid blob length: ${sha}`);
+    cache.set(sha, res.stdout.subarray(off, off + len).toString("utf8"));
+    off += len + 1;
+  }
+}
+
+export function snapshotAtCommit(
+  root: string,
+  rev: string,
+  cache: Map<string, string>,
+  specs: readonly string[],
+  fixed: ReadonlySet<string>,
+): RepoSnapshot {
+  const tree = new Map<string, string>();
+  const shas: string[] = [];
+  for (const entry of runGit(root, ["ls-tree", "-r", "-z", rev, "--", ...specs]).split("\0")) {
+    const tab = entry.indexOf("\t");
+    if (tab < 0) continue;
+    const [, kind, sha] = entry.slice(0, tab).split(" ");
+    const p = entry.slice(tab + 1);
+    if (kind !== "blob" || sha === undefined) continue;
+    tree.set(p, sha);
+    if (!cache.has(sha) && (fixed.has(p) || (PREFETCH_RE.test(p) && !TEST_RE.test(p))))
+      shas.push(sha);
+  }
+  readGitBlobs(root, shas, cache);
+  const files = new Map<string, () => string>();
+  for (const [p, sha] of tree) {
+    files.set(p, () => {
+      if (!cache.has(sha)) readGitBlobs(root, [sha], cache);
+      return cache.get(sha) ?? "";
+    });
+  }
+  return { files };
+}
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const isRel = (s: string | undefined): s is string =>
   s !== undefined && (s.startsWith("./") || s.startsWith("../"));
@@ -100,8 +172,7 @@ function walkDynamic(v: unknown, specs: string[]): void {
 }
 
 export function extractRelativeImports(source: string, filename = "file.ts"): string[] {
-  const { program, module: mod, errors } = parseSync(filename, source);
-  if (errors.length > 0) throw new Error(`parse error in ${filename}: ${errors[0]?.message ?? ""}`);
+  const { program, module: mod } = parseAst(source, filename);
   const specs: string[] = [];
   for (const imp of mod.staticImports)
     if (isRel(imp.moduleRequest.value)) specs.push(imp.moduleRequest.value);
@@ -133,7 +204,7 @@ export function extractWorkflowPins(
   });
 }
 
-function walkClosure(entry: string, snapshot: RepoSnapshot, collected: Set<string>): void {
+export function walkClosure(entry: string, snapshot: RepoSnapshot, collected: Set<string>): void {
   const queue = snapshot.files.has(entry) ? [entry] : [];
   while (queue.length > 0) {
     const cur = queue.pop();

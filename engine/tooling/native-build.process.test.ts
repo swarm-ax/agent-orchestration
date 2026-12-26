@@ -245,3 +245,70 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"coverage","
     /in src\/index-store\/entry\.ts; repeat locally: cd engine && pnpm exec node tooling\/native-build\.ts --coverage-only/u,
   );
 });
+
+await test("cross targets can write and reuse a coverage receipt while host builds cannot skip coverage", (t) => {
+  const box = checkout(t, '  version: "1.2.3"');
+  const calls = join(box.root, "calls");
+  for (const target of ["linux-x64-musl", "darwin-arm64"]) {
+    const packDir = join(
+      box.root,
+      "engine",
+      "tooling",
+      "cross",
+      "node_modules",
+      "@scriptc",
+      `runtime-${target}`,
+    );
+    mkdirSync(packDir, { recursive: true });
+    writeFileSync(join(packDir, "runtime-pack.json"), "{}\n");
+  }
+  writeFileSync(
+    box.compiler,
+    `#!/bin/sh
+set -eu
+printf '%s %s\\n' "$1" "\${SCRIPTC_TARGET:-host}" >> '${calls}'
+if [ "$1" = build ]; then
+  out=""
+  prev=""
+  for arg; do
+    if [ "$prev" = -o ]; then out="$arg"; fi
+    prev="$arg"
+  done
+  if [ "\${SCRIPTC_TARGET:-}" = aarch64-macos ]; then
+    printf '\\317\\372\\355\\376\\014\\000\\000\\001\\000\\000\\000\\000\\002\\000\\000\\000' > "$out"
+  else
+    printf '\\177ELF\\002\\001\\001\\000\\000\\000\\000\\000\\000\\000\\000\\000\\002\\000\\076\\000' > "$out"
+    dd if=/dev/zero bs=1 count=44 >> "$out" 2>/dev/null
+  fi
+fi
+printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","success":true,"diagnostics":[]}' "$1"
+`,
+  );
+  const run = (argv: string[]) =>
+    spawnSync(process.execPath, ["tooling/native-build.ts", ...argv], {
+      cwd: join(box.root, "engine"),
+      encoding: "utf8",
+      env: { PATH: `${dirname(box.compiler)}:/usr/bin:/bin`, HOME: box.root, TMPDIR: box.root },
+    });
+  const receipt = join(box.root, "coverage.digest");
+  const first = run(["linux-x64-musl", join(box.root, "orch-musl"), "--coverage-out", receipt]);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(existsSync(receipt), true);
+
+  const second = run(["darwin-arm64", join(box.root, "orch-darwin"), "--skip-coverage", receipt]);
+  assert.equal(second.status, 0, second.stderr);
+  assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n"), [
+    "coverage host",
+    "build x86_64-linux-musl",
+    "build aarch64-macos",
+  ]);
+
+  const hostSkip = run(["native", join(box.root, "orch-host"), "--skip-coverage", receipt]);
+  assert.equal(hostSkip.status, 1);
+  assert.match(hostSkip.stderr, /Only cross-builds can reuse coverage receipts\./u);
+
+  writeFileSync(join(box.root, "engine", "package.json"), '{"changed":true}');
+  const stale = run(["darwin-arm64", join(box.root, "orch-stale"), "--skip-coverage", receipt]);
+  assert.equal(stale.status, 1);
+  assert.match(stale.stderr, /Native coverage receipt does not match the current inputs/u);
+});

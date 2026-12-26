@@ -186,13 +186,8 @@ function buildOptions(args: string[], host: Target) {
       `Unsupported native target ${target}; choose from ${Object.keys(targets).join(", ")}`,
     );
   }
-  if (
-    (flag === "--coverage-out" && target !== host) ||
-    (flag === "--skip-coverage" && target === host)
-  ) {
-    throw new Error(
-      "Only host builds can write coverage receipts and only cross-builds can reuse them.",
-    );
+  if (flag === "--skip-coverage" && target === host) {
+    throw new Error("Only cross-builds can reuse coverage receipts.");
   }
   if (receipt !== undefined && output !== undefined && resolve(receipt) === resolve(output)) {
     throw new Error("The coverage receipt and executable must have different paths.");
