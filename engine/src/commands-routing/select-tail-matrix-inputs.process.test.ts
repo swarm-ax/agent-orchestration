@@ -316,17 +316,10 @@ const MATRIX: readonly Cell[] = [
     { setup: { initialCommit: true, symlinkHeads: true } },
   ),
   cell(
-    "R3: foreign same-number round in initial snapshot defers before lock consistently",
+    "R3: a foreign same-number round reloads after concurrent HEAD movement",
     PULL,
-    0,
-    (b) =>
-      void gitRun(
-        b.work,
-        b.env.env,
-        "update-ref",
-        "refs/heads/old-history",
-        createPolicyCommit(b, "grove"),
-      ),
+    1,
+    (b) => void gitRun(b.work, b.env.env, "update-ref", "HEAD", createPolicyCommit(b, "grove")),
     { setup: { rows: [FOREIGN_GROVE], initialCommit: true } },
   ),
   cell(

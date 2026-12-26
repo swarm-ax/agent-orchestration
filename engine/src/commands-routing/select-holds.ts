@@ -7,6 +7,7 @@ import { budgetOptions, capped } from "../commands-dispatch/verdict-holds.ts";
 import { type Scan, scanItem } from "../commands-dispatch/verdict-state.ts";
 import { capAction } from "../commands/review/report-lines.ts";
 import { repoNamer, requireRoot } from "./record-identity.ts";
+import { selectAncestors } from "./select-ancestors.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferPlanChain, type Item, itemOf, transferTip } from "./select-subject.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
@@ -20,8 +21,6 @@ export type SelectHold = {
   advisories: string[];
   /** The rows of the pick carry the advisory's mark. */
   shadowed?: true | undefined;
-  /** At least one foreign same-number row was classified via `otherItems` (git history/objects). */
-  usedElsewhere?: true | undefined;
   roundRuns?: readonly string[];
   linkedIssues?: readonly string[];
 };
@@ -65,8 +64,7 @@ export type HeldItem = {
   item: Item;
   /** `transferTip` of the call's checkout, for an item with a number. */
   tip: string | undefined;
-  /** Where git answers about that tip. */
-  where: Parameters<typeof transferTip>[0];
+  ancestors: ReturnType<typeof selectAncestors>;
   /** Python reads the repository policy only for its own repository or a named checkout. */
   own: boolean;
 };
@@ -84,12 +82,14 @@ export function heldItem(
   const root = inside ? requireRoot(where) : env.repoRoot;
   const named = repoNamer(host.assets, where);
   const repo = named(call.repo ?? "");
-  const item = itemOf(ref, repo, host.assets, where, env);
+  let tip: string | undefined;
+  const ancestors = selectAncestors({ ...where, cwd: root }, host.assets, () => tip);
+  const item = itemOf(ref, repo, host.assets, where, env, ancestors.evidence);
   const label = item.number === undefined ? ref : undefined;
   requireNoPause(host.plansDir, ref, item.number, label, call.checkedPlan);
-  const tip = item.number === undefined ? undefined : transferTip(where);
+  tip = item.number === undefined ? undefined : transferTip(where);
   const own = inside || (call.repo ?? "") === "" || repo === named("");
-  return { root, repo, item, tip, where, own };
+  return { root, repo, item, tip, ancestors, own };
 }
 
 function itemLinkedIssues(rows: readonly SelectHost["rows"][number][], item: Item): string[] {
@@ -104,18 +104,11 @@ function held(call: HeldCall, host: SelectHost, env: RoutingEnv, at: HeldItem): 
   const { ref } = call;
   const inside = (call.repoDir ?? "") !== "";
   const { root, repo, item, own } = at;
-  deferPlanChain(host.rows, at.tip, at.where);
+  deferPlanChain(host.rows, at.tip, at.ancestors.within);
   // No order matters between the two: only `rows` holds rounds.
   const rows = [...host.rows, ...host.unranked].map((row) => ({ row }));
-  const hit = (ev: string) =>
-    host.rows.some((r) => r["event"] === ev && String(r["base"]).trim().toLowerCase() === at.tip);
-  const seen = { elsewhere: at.tip !== undefined && hit("implementation") && hit("review-round") };
-  const elsewhere: Item["elsewhere"] = (row) => {
-    const out = item.elsewhere(row);
-    if (out !== undefined) seen.elsewhere = true;
-    return out;
-  };
-  const { rounds, round, other } = scanItem(rows, false, { ...item, elsewhere });
+  const { rounds, round, other } = scanItem(rows, false, item);
+  if (!at.ancestors.unchanged()) deferNow("Git ancestry changed during select");
   const { kind, external } = item.identity;
   requireSayableRounds(rounds.length > 0, kind, other);
   const advisories = round ? [`advisory: ${ref} (cap) current=distinct shadow=unresolved`] : [];
@@ -134,7 +127,6 @@ function held(call: HeldCall, host: SelectHost, env: RoutingEnv, at: HeldItem): 
     shadowed,
     roundRuns,
     linkedIssues,
-    ...(seen.elsewhere ? { usedElsewhere: true } : {}),
   };
 }
 

@@ -4,7 +4,6 @@ import { basename, dirname, resolve } from "node:path";
 
 import type { GitResult } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { checkoutGit } from "../../review-pack/hermetic-git.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
 import { aliasRepo, repoKey, type Aliases } from "../landing/identity.ts";
 import { projectRepoName, repoNameAtCommit } from "./policy-at-commit.ts";
@@ -28,8 +27,10 @@ export const repoNameLog = (git: Git, revs: readonly string[]): GitResult =>
 
 const pct = (r: string) =>
   lossy.decode(
-    Uint8Array.from({ length: r.length / 3 }, (_, i) =>
-      Number.parseInt(r.slice(i * 3 + 1, i * 3 + 3), 16),
+    new Uint8Array(
+      Array.from({ length: r.length / 3 }, (_, i) =>
+        Number.parseInt(r.slice(i * 3 + 1, i * 3 + 3), 16),
+      ),
     ),
   );
 function remotePath(raw: string): string {
@@ -61,9 +62,8 @@ function collectInferred(dir: string, git: Git, aliases: Aliases, out: Set<strin
 export function checkoutIdentity(
   dir: string,
   opts: CheckoutIdentityOptions,
-  given?: Git,
+  git: Git,
 ): { names: Set<string>; inferred: Set<string> } {
-  const git = given ?? checkoutGit({ cwd: dir, env: process.env });
   const { aliases, baseTip, includeInferred = false, revision = "HEAD" } = opts;
   const [names, inferred] = [new Set<string>(), new Set<string>()];
   const add = (n: string | undefined) =>

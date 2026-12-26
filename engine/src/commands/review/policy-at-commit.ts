@@ -1,6 +1,5 @@
 // #617 P4b: `_load_repo_policy(base_tip=commit)` over Git objects, exported for P3 (`scope`).
 import { loadPolicy, type Policy, type PolicyFile } from "../../core/policy.ts";
-import { checkoutGit } from "../../review-pack/hermetic-git.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
 import { validRepoName } from "../landing/identity.ts";
 import type { Git } from "./refs.ts";
@@ -55,8 +54,7 @@ function readBlob(git: Git, root: Map<string, Entry>, file: PolicyFile): Uint8Ar
 }
 
 /** `_load_repo_policy(repo_dir, check_fs=False, base_tip=commit)` over Git objects only. */
-export function policyAtCommit(repoDir: string, commit: string, given?: Git): Policy {
-  const git = given ?? checkoutGit({ cwd: repoDir, env: process.env });
+export function policyAtCommit(repoDir: string, commit: string, git: Git): Policy {
   if (latin1.decode(readObj(git, ["cat-file", "-t", commit])) !== "commit\n")
     throw new PyValueError("fetch the exact live base commit from the trusted remote");
   const root = tree(git, commit, [".agents", "AGENTS.md"]);
@@ -82,8 +80,8 @@ const repoNameOf = (p: Policy) => {
   const raw = p.fields.get("Repo-name");
   return raw !== undefined && validRepoName(raw) ? raw : undefined;
 };
-export const repoNameAtCommit = (dir: string, commit: string, given?: Git): string | undefined =>
-  repoNameOf(policyAtCommit(dir, commit, given));
+export const repoNameAtCommit = (dir: string, commit: string, git: Git): string | undefined =>
+  repoNameOf(policyAtCommit(dir, commit, git));
 export function projectRepoName(root: string): string | undefined {
   const [, p] = selectedPolicy(root, true);
   return p.errors.some((e) => e.startsWith("cannot read ")) ? undefined : repoNameOf(p);

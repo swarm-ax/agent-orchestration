@@ -6,7 +6,7 @@ import { portedRef, refIdentity } from "../commands/ledger/attempt.ts";
 import { git } from "../commands/ledger/log-repo.ts";
 import { preference } from "../core/entry.ts";
 import { strip, type YamlMap } from "../core/yaml.ts";
-import { otherItems } from "../host/other-items.ts";
+import { otherItems, type OtherItemEvidence } from "../host/other-items.ts";
 import type { Row } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
@@ -29,12 +29,13 @@ export function itemOf(
   assets: YamlMap,
   where: Where,
   env: RoutingEnv,
+  evidence: OtherItemEvidence,
 ): Item {
   // A transfer lets another repository's rows count for this one.
   if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
   const pull = PULL.exec(ref);
   if (pull !== null) {
-    const subject = subjectOf(ref, repo, assets, { ...env, cwd: where.cwd });
+    const subject = subjectOf(ref, repo, assets, { ...env, cwd: where.cwd }, evidence);
     return { ...subject, number: pull[2] };
   }
   if (!portedRef(ref)) deferNow("ref form needs the claim rules");
@@ -44,7 +45,7 @@ export function itemOf(
   const aliases = repoAliases(assets);
   const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
   if (number !== undefined) {
-    const elsewhere = otherItems({ repo, number, alias, where });
+    const elsewhere = otherItems({ repo, number, alias, where, evidence });
     return { ref, repo, number, identity, elsewhere, names: numbered(number) };
   }
   const label = ref.toLowerCase();
@@ -93,12 +94,14 @@ function headsFrom(rows: readonly Row[], event: string, tip: string): string[] {
 /** `evaluate_plan_refsw` moves a plan's rounds here only when its implementation head and then a
  * reviewed one, both based on the remote's tip, are in this checkout's history. Which plan each row
  * names stays Python's, so any such pair defers. */
-export function deferPlanChain(rows: readonly Row[], tip: string | undefined, where: Where): void {
+export function deferPlanChain(
+  rows: readonly Row[],
+  tip: string | undefined,
+  within: (older: string, newer: string) => boolean,
+): void {
   if (tip === undefined) return;
   const implemented = headsFrom(rows, "implementation", tip);
   if (implemented.length === 0) return;
-  const within = (older: string, newer: string): boolean =>
-    git(where, ["--no-replace-objects", "merge-base", "--is-ancestor", older, newer]).code === 0;
   const reviewed = headsFrom(rows, "review-round", tip).filter((head) => within(head, "HEAD"));
   if (reviewed.some((head) => implemented.some((first) => within(first, head))))
     deferNow(PLAN_MOVES);
