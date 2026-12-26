@@ -129,7 +129,7 @@ void test("command dispatches --capabilities with Python output and no writes", 
     fs.writeFileSync(f.ledger, (JSON.stringify(row) + "\n").repeat(12));
   }
   const expected = oracle(py);
-  assert.match(expected.stdout, /advisory/);
+  assert.ok(expected.stdout.includes("advisory"));
   const before = snapshot(ts.home);
   assert.deepEqual(assets.runProbeCommand(ts.args, ts), expected);
   assert.deepEqual(snapshot(ts.home), before);
@@ -147,4 +147,16 @@ void test("live capability targets and unsupported flags defer before either loc
     assert.equal(assets.runProbeCommand([...ts.args, ...flags], ts).status, "defer");
     assert.deepEqual(snapshot(ts.home), before);
   }
+});
+
+void test("unsupported quota history defers before committing live samples or taking locks", (t) => {
+  const ts = fixture(t);
+  seed(ts);
+  fs.writeFileSync(ts.ledger, "{}\n");
+  fs.writeFileSync(ts.ledger + ".rollup", "fixture\n");
+  const names = fs.readdirSync(ts.home);
+  assert.equal(assets.runProbeCommand(ts.args, ts).status, "defer");
+  assert.equal(fs.readFileSync(ts.file, "utf8"), LIVE);
+  assert.equal(fs.readFileSync(ts.ledger, "utf8"), "{}\n");
+  assert.deepEqual(fs.readdirSync(ts.home), names);
 });
