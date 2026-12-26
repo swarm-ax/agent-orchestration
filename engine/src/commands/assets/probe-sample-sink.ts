@@ -102,14 +102,13 @@ function eventLine(event: object): string {
   return ascii;
 }
 
-export function appendQuotaSamples(
+function prepareSamples(
   ledger: string,
   samples: readonly QuotaSampleRow[],
   iso: string,
   min: number,
   env: s.Env = process.env,
-): void {
-  if (samples.length === 0) return;
+) {
   const [stamp, zone] = [timestamp(iso), ZONE.exec(iso)];
   if (stamp === undefined || Number.isNaN(stamp) || zone === null)
     deferNow("quota sample clock needs Python");
@@ -130,13 +129,12 @@ export function appendQuotaSamples(
     (process.env.PATH ?? "/bin:/usr/bin").split(":").some((dir) => !dir.startsWith("/"))
   )
     deferNow("quota history host identity needs an absolute PATH");
-  store.prepareLedgerDir(real);
-  const linesOf = () => {
+  const pending = () => {
     store.ledgerPath(real, true);
     const seen = min
       ? priorReadings(real, new Set(samples.map(scope)))
       : new Map<string, Reading>();
-    const rows = samples.filter((sample) => {
+    return samples.filter((sample) => {
       const key = scope(sample);
       const previous = seen.get(key);
       const age = stamp - (previous?.stamp ?? Infinity);
@@ -150,6 +148,32 @@ export function appendQuotaSamples(
       seen.set(key, { stamp, used: sample.used_percent, reset: sample.resets_at });
       return true;
     });
+  };
+  return { real, pending, host, version, ts };
+}
+
+export function preflightQuotaSamples(
+  ledger: string,
+  samples: readonly QuotaSampleRow[],
+  iso: string,
+  min: number,
+  env: s.Env,
+): void {
+  prepareSamples(ledger, samples, iso, min, env).pending();
+}
+
+export function appendQuotaSamples(
+  ledger: string,
+  samples: readonly QuotaSampleRow[],
+  iso: string,
+  min: number,
+  env: s.Env = process.env,
+): void {
+  if (samples.length === 0) return;
+  const { real, pending, host, version, ts } = prepareSamples(ledger, samples, iso, min, env);
+  store.prepareLedgerDir(real);
+  const linesOf = () => {
+    const rows = pending();
     const [host_id, skill_version] = [host.ensure(), version];
     return rows.map((sample) => {
       const seal = { host_id, idempotency_key: randomUUID().replaceAll("-", ""), skill_version };

@@ -164,7 +164,14 @@ void test("unsupported quota history defers before committing live samples or ta
 
 const configured = (setting: string) => LIVE + "preferences:\n  ledger:\n    " + setting + "\n";
 
-for (const setting of ["layout: split", "rotate_bytes: 100", "rotate_bytes: 0", "layout: single"]) {
+for (const setting of [
+  "layout: split",
+  "rotate_bytes: 100",
+  "rotate_bytes: 0",
+  "rotate_bytes: 2097152",
+  "rotate_bytes: 2097152.0",
+  "layout: single",
+]) {
   void test(`live quota history checks ${setting} before locking`, (t) => {
     const yaml = configured(setting);
     const py = fixture(t, yaml);
@@ -175,7 +182,7 @@ for (const setting of ["layout: split", "rotate_bytes: 100", "rotate_bytes: 0", 
     assert.equal(expected.exitCode, 4, expected.stderr);
     const before = fs.readdirSync(ts.home);
     const result = assets.runProbeCommand(ts.args, ts);
-    if (setting === "layout: single") {
+    if (setting === "layout: single" || setting === "rotate_bytes: 2097152") {
       assert.deepEqual(result, expected);
       assert.deepEqual(rows(ts.ledger), rows(py.ledger));
     } else {
@@ -240,3 +247,16 @@ for (const setting of ["layout: split", "rotate_bytes: 100"]) {
     assert.equal(fs.existsSync(ts.ledger), false);
   });
 }
+
+void test("history changed after assets commit reports a rerun without deferring", (t) => {
+  const ts = fixture(t);
+  seed(ts);
+  const result = assets.runProbeCommand(ts.args, {
+    env: ts.env,
+    hooks: { afterRename: () => fs.writeFileSync(ts.ledger + ".rollup", "fixture\n") },
+  });
+  assert.equal(result.status, "handled");
+  assert.equal(result.exitCode, 1);
+  assert.ok(result.stdout.includes("assets saved but quota history changed; rerun"));
+  assert.equal(fs.existsSync(ts.ledger), false);
+});

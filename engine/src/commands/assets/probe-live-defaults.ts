@@ -1,15 +1,16 @@
 import { accessSync, constants, existsSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
+import { pythonRegex } from "../../parity/regex.ts";
 import { loadCatalog } from "../../reviewer-selection/catalog.ts";
 import { skillFile } from "../../skill-dir.ts";
-import * as store from "../ledger/store.ts";
+import { ROTATE_BYTES } from "../ledger/store.ts";
 import { yamlToPlain, type Env, type EnvProbes, type ProbeSamplers } from "./probe-live-args.ts";
 import { probeAntigravity } from "./probe-sampler-antigravity.ts";
 import { probeClaude } from "./probe-sampler-claude.ts";
 import { probeCodex } from "./probe-sampler-codex.ts";
 
-export { appendQuotaSamples } from "./probe-sample-sink.ts";
+export { appendQuotaSamples, preflightQuotaSamples } from "./probe-sample-sink.ts";
 
 export function environmentProbes(env: Env): EnvProbes {
   const stat = (path: string) => statSync(path, { throwIfNoEntry: false });
@@ -45,16 +46,11 @@ export function defaultSamplers(env: Env, assets: string, saved: boolean): Probe
   };
 }
 
-// Repeat the sink's read-only checks before taking the assets lock. The sink
-// checks again at append time, when a failure can only produce an advisory.
-export function canAppendSamples(ledger: string, env: Env): boolean {
-  const real = store.ledgerPath(ledger, true);
-  store.appendPreflight(real);
-  if (existsSync(dirname(real)) && (store.rolledUp(real) || store.hasOddArchive(real)))
-    return false;
-  const host = store.prepareHostId(env);
-  return (
-    host.value !== undefined ||
-    (process.env.PATH ?? "/bin:/usr/bin").split(":").every((dir) => dir.startsWith("/"))
-  );
+// YAML decoding alone cannot distinguish an integer from an integral float.
+const ODD_ROTATE = pythonRegex(
+  String.raw`^[^#\n]*rotate_bytes(?!["']?[ \t]*:[ \t]*[0-9]+[ \t]*(?=[#,}\r\n]|$))`,
+  "m",
+);
+export function supportsRotation(value: unknown, text: string): boolean {
+  return value === undefined || (value === ROTATE_BYTES && !ODD_ROTATE.test(text));
 }
