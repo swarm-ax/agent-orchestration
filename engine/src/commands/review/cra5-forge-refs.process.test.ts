@@ -422,20 +422,35 @@ const baseArgv = (c: Case, cwd: string, ledger: string, assets?: string): string
   ];
 };
 
+function gitSubcommand(line: string): string {
+  const parts = line.trim().split(" ");
+  let i = 0;
+  while (i < parts.length) {
+    const p = parts[i] ?? "";
+    if (p === "-c" || p === "-C") i += 2;
+    else if (p.startsWith("--no-") || p.startsWith("--git-dir=") || p.startsWith("--work-tree="))
+      i += 1;
+    else return parts.slice(i).join(" ");
+  }
+  return "";
+}
 for (const c of PORT_CASES) {
   void test(`port: ${c.name} matches Python stdout, exit code, and ledger row (<=1 git remote)`, () => {
     const cwd = makeRepo(c.remote);
     const { env, assets, pyLedger, tsLedger, gitCalls } = sandbox(c);
-    const py = runPython(cwd, baseArgv(c, cwd, pyLedger, assets), { ...env, PATH: BASE_ENV.PATH });
+    const py = runPython(cwd, baseArgv(c, cwd, pyLedger, assets), {
+      ...env,
+      PATH: BASE_ENV.PATH ?? "/usr/bin:/bin",
+    });
     const ts = runEngine(cwd, baseArgv(c, cwd, tsLedger, assets), env, nodeRoundCapPorts);
     assert.equal(ts.deferred, false, `engine deferred (${ts.reason})`);
     assert.equal(ts.rc, py.rc);
     assert.equal(ts.stdout.replaceAll(tsLedger, "<L>"), py.stdout.replaceAll(pyLedger, "<L>"));
     assert.deepEqual(readRows(tsLedger), readRows(pyLedger));
-    const remoteListings = gitCalls().filter((line) => line === "remote");
+    const remoteListings = gitCalls().filter((line) => gitSubcommand(line) === "remote");
     assert.ok(
       remoteListings.length <= 1,
-      `expected <=1 git remote call, got ${remoteListings.length}`,
+      `expected <=1 git remote call, got ${remoteListings.length}: ${gitCalls().join(" | ")}`,
     );
   });
 }
@@ -542,11 +557,11 @@ void test("snapshot: forge ref opens --assets exactly once (no reopen/TOCTOU) an
   assert.equal(got.out.status, "handled");
   assert.equal(got.out.exitCode, 0);
   assert.equal(got.opens, 1, `expected --assets opened exactly once, got ${got.opens}`);
-  const remoteListings = gitCalls().filter((line) => line === "remote");
+  const remoteListings = gitCalls().filter((line) => gitSubcommand(line) === "remote");
   assert.equal(
     remoteListings.length,
     1,
-    `expected exactly 1 git remote call, got ${remoteListings.length}`,
+    `expected exactly 1 git remote call, got ${remoteListings.length}: ${gitCalls().join(" | ")}`,
   );
 });
 

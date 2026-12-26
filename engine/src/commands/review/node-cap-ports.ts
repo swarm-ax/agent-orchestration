@@ -73,9 +73,13 @@ function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, io: st.CapIo): void {
     st.pinRange(t, ref, d, hc.env);
 }
 
-export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
+export function nodeCapDecideHooks(
+  t: rev.CapTurn,
+  o: Opts,
+  fetched?: ReadonlySet<string>,
+): rev.DecideHooks {
   const hc = { a: t.a, root: t.root, repo: t.repo, env: o.env, conf: o.conflictConfined };
-  const io = st.capIo(t, o.cwd, o.env);
+  const io = st.capIo(t, o.cwd, o.env, fetched);
   let dry = false;
   const closed: { row: rev.Row; rounds: readonly rev.Row[] }[] = [];
   const runDry = <T>(w: () => T) => {
@@ -89,7 +93,7 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
     }
   };
   const checkLine = (r: rev.Row) =>
-    void reviewLine(decorateLocal(r, t.a.ref, forgeCtxOf(t.a)), {
+    void reviewLine(decorateLocal(r, t.a.ref, forgeCtxOf(t.a, fetched)), {
       host: "dry",
       key: "0".repeat(32),
       version: h.installedVersion(),
@@ -221,11 +225,11 @@ function capFlow(hc: st.HoldCtx, inp: RI, retry: rev.Retry, names: SSet): rev.Ca
 
 /** Real `RoundPorts<Gate>` with P5 `--cap`, `--resolves` / `#1117`, and linked-issue support. */
 export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
-  const { ports: base, fetched } = createNodeRoundPorts(a, o);
+  const { ports: base, fetched, ensureSnapshot } = createNodeRoundPorts(a, o);
   return {
     ...base,
-    compatibility: (root, out) => (deferCapFlags(a), base.compatibility(root, out)),
-    cap: (turn) => rev.capTurn(turn, nodeCapDecideHooks(turn, o)),
+    compatibility: (root) => (deferCapFlags(a), ensureSnapshot(root), rev.compatibility(root)),
+    cap: (turn) => rev.capTurn(turn, nodeCapDecideHooks(turn, o, fetched())),
     record: (inp, ctx) => {
       const repo = h.isStr(inp.record.repo) ? inp.record.repo : "";
       const hc = { a, root: ctx.repoDir, repo, env: o.env, conf: o.conflictConfined };

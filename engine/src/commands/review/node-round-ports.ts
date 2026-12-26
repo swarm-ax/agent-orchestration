@@ -7,7 +7,14 @@ import { nodeRecordPorts, runNodeRecord } from "./node-record-ports.ts";
 import * as ad from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
-import { classifyRef, loadSnapshot, type RoundSnapshot } from "./round-decide.ts";
+import {
+  classifyRef,
+  loadSnapshot,
+  readAssetsOnce,
+  resolveCheckoutRef,
+  type AssetsSnapshot,
+  type RoundSnapshot,
+} from "./round-decide.ts";
 
 export { nodeGatePorts, nodeTarget } from "./node-round-io.ts";
 export { nodeRecordPorts, runNodeRecord };
@@ -21,22 +28,36 @@ export interface NodeRoundOptions {
 export function createNodeRoundPorts(
   a: h.Row,
   opts: NodeRoundOptions,
-): { ports: ad.RoundPorts<io.Gate>; fetched: () => ReadonlySet<string> | undefined } {
+): {
+  ports: ad.RoundPorts<io.Gate>;
+  fetched: () => ReadonlySet<string> | undefined;
+  ensureSnapshot: (root: string) => void;
+} {
   const { env, cwd, print } = opts;
   const alias = (s: h.RoundAssets) => (n: string) => io.aliasRepo(n, io.repoAliases(s.map)) ?? n;
   const ledgerFor = (ap: string) => join(dirname(resolve(cwd, ap)), "ledger.jsonl");
   const ap = () => h.named(a.assets) ?? assetsPath(env, env.HOME ?? "");
   const ledger = () => h.named(a.ledger) ?? ledgerFor(ap());
   let last: h.RoundAssets = { map: new Map(), text: "" };
+  let assetsSnap: AssetsSnapshot | undefined;
   let snapshot: RoundSnapshot | undefined;
   const cachedAssets = (p: string): h.RoundAssets => {
     if (snapshot?.assets.kind === "ok") return (last = snapshot.assets.assets);
+    if (assetsSnap?.kind === "ok") return (last = assetsSnap.assets);
     return (last = h.readAssetsFile(p));
   };
   const fetched = (): ReadonlySet<string> | undefined =>
     snapshot?.remotes.kind === "ok" ? snapshot.remotes.fetched : undefined;
+  const ensureAssets = (): AssetsSnapshot => {
+    if (assetsSnap !== undefined) return assetsSnap;
+    const got = readAssetsOnce(ap());
+    if (got.kind === "unusable") h.defer(got.reason);
+    assetsSnap = got;
+    if (got.kind === "ok") last = got.assets;
+    return got;
+  };
   const ensureSnapshot = (root: string): void => {
-    const loaded = loadSnapshot(a, ap, root, env);
+    const loaded = loadSnapshot(a, ap, root, env, assetsSnap);
     if (loaded.decision.kind === "defer") h.defer(loaded.decision.reason);
     snapshot = loaded.snapshot;
     if (loaded.snapshot.assets.kind === "ok") last = loaded.snapshot.assets.assets;
@@ -50,6 +71,7 @@ export function createNodeRoundPorts(
     precheck: () => {
       const ref = classifyRef(a);
       if (ref.kind === "defer") h.defer(ref.reason);
+      ensureAssets();
     },
     defaultRepoDir: () => h.wrapDefer(() => ad.toplevel({ cwd, env }) ?? cwd),
     compatibility: (root) => (
@@ -116,7 +138,12 @@ export function createNodeRoundPorts(
       io.recordGate(io.nodeGatePorts(ledger(), last, env, cwd, print), gate, { reason }),
     projectOptions: ad.projectOptions,
     reviewOptions: ad.reviewOptions,
-    checkoutRef: (root, ref) => ad.reviewCheckoutRef(io.checkoutGit({ cwd: root, env }), ref),
+    checkoutRef: (root, ref) => {
+      const got = fetched();
+      return got !== undefined
+        ? resolveCheckoutRef(ref, got)
+        : ad.reviewCheckoutRef(io.checkoutGit({ cwd: root, env }), ref);
+    },
     fixCommand: (spec) => ad.reviewFixCommand(a, spec),
     record: (input, ctx) => {
       const repo = typeof input.record.repo === "string" ? input.record.repo : "";
@@ -167,7 +194,7 @@ export function createNodeRoundPorts(
       identity: () => false,
     }),
   };
-  return { ports, fetched };
+  return { ports, fetched, ensureSnapshot };
 }
 export const nodeRoundPorts = (a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<io.Gate> =>
   createNodeRoundPorts(a, opts).ports;

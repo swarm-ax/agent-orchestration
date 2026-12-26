@@ -6,6 +6,7 @@ import { parseAssets } from "../../core/entry.ts";
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
+import { forgeRepoIdentity, parseForgeItem } from "../landing/forge-item.ts";
 import { repoAliases, type Aliases } from "../landing/identity.ts";
 import { plainLabel, portedRef, refIdentity } from "../ledger/attempt.ts";
 import {
@@ -22,15 +23,15 @@ import {
   isSet,
   isStr,
   type Env,
+  type RoundAssets,
   type Row,
 } from "./node-round-helpers.ts";
-import type { RoundAssets } from "./round-inputs.ts";
 
 // Local refs Python's `_claim` classifies as numbered (`#N`, `N`, `PR-N`), so `--full` prints
 // `advisory: unresolved input;` on them.
 const UNVERIFIED_LOCAL_FULL = pythonRegex(String.raw`^(?:#?[0-9]+|pr-[1-9][0-9]*)\Z`, "i");
 
-type AssetsSnapshot =
+export type AssetsSnapshot =
   | { readonly kind: "ok"; readonly assets: RoundAssets; readonly aliases: Aliases }
   | { readonly kind: "unusable"; readonly reason: string };
 
@@ -93,8 +94,8 @@ export function classifyRef(a: Row): RoundDecision {
   return { kind: "defer", reason: "non-local ref_identity needs Python" };
 }
 
-/** Reads `--assets` ONCE with O_NONBLOCK + fstat regular-file check. Missing parses as empty. */
-function readAssetsOnce(path: string): AssetsSnapshot {
+/** Reads `--assets` ONCE with O_NONBLOCK + fstat regular-file check and strict UTF-8 decode. */
+export function readAssetsOnce(path: string): AssetsSnapshot {
   let fd: number | undefined;
   let text = "";
   try {
@@ -107,7 +108,7 @@ function readAssetsOnce(path: string): AssetsSnapshot {
     try {
       if (!fstatSync(fd).isFile())
         return { kind: "unusable", reason: "assets file is not a regular file" };
-      text = readFileSync(fd, "utf8");
+      text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(fd));
     } catch {
       return { kind: "unusable", reason: "assets could not be read" };
     } finally {
@@ -149,11 +150,22 @@ function decideRound(args: Row, snapshot: RoundSnapshot): RoundDecision {
   return ref;
 }
 
+/** Resolves `_review_checkout_ref` from a pre-read fetch-remote snapshot (no extra git spawn). */
+export function resolveCheckoutRef(ref: string, fetched: ReadonlySet<string>): string {
+  const label = strip(ref);
+  const item = parseForgeItem(label);
+  if (item !== undefined && fetched.has(forgeRepoIdentity(item.repo))) return label;
+  const clean = cleanRef(label);
+  if (clean === null) throw new Defer("the ref has no ledger key");
+  return clean;
+}
+
 export function loadSnapshot(
   args: Row,
   ap: () => string,
   root: string,
   env: Env,
+  preloadedAssets?: AssetsSnapshot,
 ): { decision: RoundDecision; snapshot: RoundSnapshot } {
   const ref = classifyRef(args);
   if (ref.kind === "defer") {
@@ -163,7 +175,7 @@ export function loadSnapshot(
     };
     return { decision: ref, snapshot };
   }
-  const assets = readAssetsOnce(ap());
+  const assets = preloadedAssets ?? readAssetsOnce(ap());
   if (assets.kind === "unusable") {
     const snapshot: RoundSnapshot = { assets, remotes: { kind: "skipped" } };
     return { decision: { kind: "defer", reason: assets.reason }, snapshot };

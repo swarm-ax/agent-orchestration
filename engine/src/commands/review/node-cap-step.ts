@@ -146,11 +146,20 @@ export function runCapLock<T>(path: string, rp: (p: string) => string, fn: () =>
   return underReviewsLock(rp(path), undefined, fn);
 }
 
-export function capIo(t: rev.CapTurn, cwd: string, env: h.Env): CapIo {
+export function capIo(
+  t: rev.CapTurn,
+  cwd: string,
+  env: h.Env,
+  fetched?: ReadonlySet<string>,
+): CapIo {
   const [al, f] = [io.repoAliases(t.assets.map), io.forge.nodeStateFiles(cwd)];
   const w = io.reviewWriter(t.path, t.assets, { env, skillVersion: h.installedVersion() });
   const append = (row: rev.Row, ready: () => void): void => {
-    const held = w(io.decorateLocal(row, t.a.ref), () => undefined, ready);
+    const held = w(
+      io.decorateLocal(row, t.a.ref, io.forgeCtxOf(t.a, fetched)),
+      () => undefined,
+      ready,
+    );
     if (held !== undefined) throw new io.forge.PyValueError(held);
   };
   return { al, check: w.check, rp: (p) => f.realpath(p), append };
