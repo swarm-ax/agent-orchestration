@@ -11,8 +11,8 @@ import { ranked } from "./score.ts";
 import { backlogMicros } from "./timestamp.ts";
 
 const now = backlogMicros(oracle.now) ?? 0;
-const prefs = backlogPreferences(new Map());
-const global = priorityConfig(new Map());
+const prefs = backlogPreferences();
+const global = priorityConfig();
 const cache = decodeForgeCache(new TextEncoder().encode(JSON.stringify(oracle.cache)), now, 1800);
 
 for (const [index, expected] of oracle.cases.entries()) {

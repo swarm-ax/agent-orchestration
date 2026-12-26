@@ -21,8 +21,8 @@ const rows = readBacklogLedger({
         `{"event":"filing","issue":"#8","repo":"widget","ref":"tracking","rows":[1],"ts":"${ts}"}\n`,
     ),
 });
-const prefs = backlogPreferences(new Map());
-const global = priorityConfig(new Map());
+const prefs = backlogPreferences();
+const global = priorityConfig();
 const { items } = attributeBacklog(rows, { repo: "widget", now, cache, prefs, global });
 const first = items.at(0);
 if (first?.occurrences !== 1 || first.blocked !== 1 || first.ref[1] !== 8)
