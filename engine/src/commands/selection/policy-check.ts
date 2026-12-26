@@ -1,9 +1,7 @@
 // What `orch.py policy --check` verifies beyond a plain `policy`: the retro preferences of
-// assets.yaml (`report_retro_cap_preferences`) and the links of free-text fields
-// (`_check_policy_links`). Every repair of the assets structure keeps Python's wording: the port
+// assets.yaml (`report_retro_cap_preferences`), and the links in policy-links.ts. Every repair of the assets structure keeps Python's wording: the port
 // only proves that Python has none, and defers otherwise.
-import { readFileSync, realpathSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { readFileSync } from "node:fs";
 
 import { parseYaml, pyRepr, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { splitLines } from "../../core/yaml.ts";
@@ -13,58 +11,9 @@ import { shellQuote } from "../../supervision/text.ts";
 import { asMap, regularFile } from "./severity.ts";
 import { action, deferNow, type SelectionEnv } from "./types.ts";
 
+export { linkErrors, stableText } from "./policy-links.ts";
+
 const re = (source: string, flags = "") => pythonRegex(source, flags);
-const link = re(String.raw`!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)`, "g");
-const codeSpan = re("`[^`\n]*`", "g");
-const elsewhere = re(String.raw`^(?:[A-Za-z][A-Za-z0-9+.-]*:|//)`);
-
-/** The link's file part, percent-decoded as `urllib.parse.unquote` does. */
-function linkedPath(target: string): string {
-  const path = target.split("#", 1).join("");
-  try {
-    const decoded = path.includes("%") ? decodeURIComponent(path) : path;
-    if (!decoded.includes("\0")) return decoded;
-  } catch {
-    // Python keeps or replaces what is not a valid UTF-8 escape.
-  }
-  return deferNow("link target needs Python");
-}
-
-/** `file` or `other` for a path that exists inside `root` once its symlinks are followed. */
-function insideKind(path: string, root: string): "file" | "other" | undefined {
-  try {
-    const kind = statSync(path).isFile() ? "file" : "other";
-    return relative(root, realpathSync(path)).startsWith("..") ? undefined : kind;
-  } catch {
-    return undefined;
-  }
-}
-
-/** The broken links of one free-text field of the policy of `dir`. */
-export function linkErrors(key: string, text: string, dir: string): string[] {
-  const root = realpathSync(dir);
-  // A relative link starts at the policy file: `.agents/orchestration.md` wins over AGENTS.md.
-  const agents = join(dir, ".agents");
-  const own = statSync(join(agents, "orchestration.md"), { throwIfNoEntry: false });
-  const base = own === undefined ? dir : agents;
-  const errors: string[] = [];
-  for (const match of text.replaceAll(codeSpan, "").matchAll(link)) {
-    const target = match[1] ?? "";
-    if (elsewhere.test(target)) continue;
-    const path = linkedPath(target);
-    const places = path.startsWith("/")
-      ? [resolve(root, "." + path)]
-      : [resolve(base, path), resolve(root, path)];
-    // `resolve` drops a trailing slash, as Python's `normpath` does.
-    const found = places.map((place) => insideKind(place, root));
-    if (found.every((kind) => kind === undefined))
-      errors.push(`${key}: broken link ${pyRepr(target)} (not found in repo)`);
-    else if (path.split("/").at(-1) === "SKILL.md" && !found.includes("file"))
-      errors.push(`${key}: linked SKILL.md does not exist: ${pyRepr(target)}`);
-  }
-  return errors;
-}
-
 export const orchCommand = (...words: string[]): string =>
   ["orch.py", ...words].map(shellQuote).join(" ");
 
@@ -203,7 +152,9 @@ function plainStructure(
   if ([...others.values()].some((scope) => holdsHarness(scope, harness, true))) return false;
   if (own === undefined) return true;
   const pools = assets.get("providers");
-  const ids = (Array.isArray(pools) ? pools : []).map((pool) => asMap(pool).get("id") ?? null);
+  const ids = (Array.isArray(pools) ? pools : [])
+    .map((pool) => asMap(pool).get("id") ?? null)
+    .filter((id) => id !== "");
   return harnessId.test(harness) && isMap(own) && plainScope(own) && plainOverlay(ids, floats)(own);
 }
 
@@ -266,10 +217,11 @@ export function retroPreferences(
     harness = openThread({ cwd: env.cwd, assetsPath: env.assetsPath, env: env.env }).harness;
   }
   if (!plainStructure(assets, harness, floats)) deferNow("assets structure needs Python");
-  const own = asMap(asMap(assets.get("harnesses")).get(harness ?? ""));
-  const base = retroRepair(assets, "preferences.retro");
-  const lines =
-    base.length > 0 ? base : retroRepair(own, `harnesses.${harness ?? ""}.preferences.retro`);
+  const lines = retroRepair(assets, "preferences.retro");
+  if (lines.length === 0 && harness !== undefined) {
+    const own = asMap(asMap(assets.get("harnesses")).get(harness));
+    lines.push(...retroRepair(own, `harnesses.${harness}.preferences.retro`));
+  }
   const repair = lines.pop();
   if (repair === undefined) return [];
   const rerun = orchCommand("check", "--assets", written);

@@ -111,6 +111,7 @@ const REASONS: ReadonlySet<string> = new Set([
   // The handlers of the approved stages.
   "--now form needs Python",
   "--repo is not a directory",
+  "--repo spelling needs Python",
   "High risk diagnostics",
   "Known failures diagnostics or Python re",
   "a parent segment needs Python's realpath",
@@ -128,7 +129,9 @@ const REASONS: ReadonlySet<string> = new Set([
   "flag value",
   "lease JSON needs Python",
   "link target needs Python",
+  "local catalog needs Python",
   "lock path needs Python",
+  "non-ASCII diagnostic",
   "non-ASCII output",
   "non-ASCII text",
   "non-finite JSON number",

@@ -1,0 +1,369 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test, { mock } from "node:test";
+
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { recordCall } from "../../slice-router/record.ts";
+import { runPolicy, type SelectionResult } from "./entry.ts";
+
+// What `policy` must not answer from a file, a path or a character it does not read as Python does:
+// each case is either byte for byte what the real orch.py prints, or a defer with a pinned reason.
+const root = new URL("../../../../", import.meta.url).pathname;
+const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
+
+type Text = string | Uint8Array;
+type Case = {
+  name: string;
+  /** Files below the working directory. */
+  files?: Record<string, Text>;
+  assets?: string;
+  /** `catalog.local.yaml`, beside assets.yaml. */
+  catalog?: Text;
+  harness?: string;
+  args?: string[];
+  /** Changes the sandbox after its files are written. */
+  arrange?: (work: string, sandbox: string) => void;
+  defers?: string | undefined;
+  /** Text and exit code Python must give, so a case cannot pass on an unrelated answer. */
+  says: string;
+  exits: number;
+};
+const CATALOG = "local catalog needs Python";
+const REPO = "--repo spelling needs Python";
+const TEXT = "non-ASCII diagnostic";
+const LINK = "link target needs Python";
+const STRUCTURE = "assets structure needs Python";
+const REASONS = [
+  CATALOG,
+  REPO,
+  TEXT,
+  LINK,
+  STRUCTURE,
+  "assets markup needs Python",
+  "retro key spelling needs Python",
+];
+
+const policy = (...lines: string[]): Record<string, Text> => ({
+  ".agents/orchestration.md": lines.join("\n") + "\n",
+});
+const LINKED = { ...policy("- Review: [doc](guide.md)"), "guide.md": "x\n" };
+const invalid = Uint8Array.from([35, 32, 255, 10]);
+const catalog = (name: string, text: Text, rest: Partial<Case> = {}): Case => ({
+  name: "catalog: " + name,
+  files: LINKED,
+  catalog: text,
+  says: "",
+  exits: 1,
+  defers: CATALOG,
+  ...rest,
+});
+const VALID = "ok: policy valid (1 field)";
+const denied = (_work: string, sandbox: string) => {
+  fs.chmodSync(join(sandbox, "catalog.local.yaml"), 0);
+};
+
+const cases: Case[] = [
+  catalog("readable", "models:\n  - id: local-1\n    family: other\n", {
+    says: VALID,
+    exits: 0,
+    defers: undefined,
+  }),
+  catalog("empty", "", { says: VALID, exits: 0, defers: undefined }),
+  // Root reads a file of any mode, so only another user can see the refusal.
+  ...(process.getuid?.() === 0 ? [] : [catalog("unreadable", "", { arrange: denied })]),
+  catalog("not UTF-8", invalid),
+  catalog("not UTF-8, plain policy with a bad publish mode", invalid, {
+    files: policy("- Publish-mode: bad"),
+    args: ["--repo", "."],
+  }),
+  catalog("not UTF-8 without a policy", invalid, { files: {} }),
+  catalog("not UTF-8 with --review-required", invalid, {
+    args: ["--repo", ".", "--review-required", "yes"],
+  }),
+  catalog("a model without an ID", "models:\n  - family: other\n"),
+  catalog("an integer Python refuses", `quirks: {x: ${"9".repeat(5000)}}\n`),
+  catalog("a directory", "", {
+    arrange: (_work, sandbox) => {
+      fs.rmSync(join(sandbox, "catalog.local.yaml"));
+      fs.mkdirSync(join(sandbox, "catalog.local.yaml"));
+    },
+  }),
+  catalog("a dangling link", "", {
+    arrange: (_work, sandbox) => {
+      fs.rmSync(join(sandbox, "catalog.local.yaml"));
+      fs.symlinkSync("nowhere", join(sandbox, "catalog.local.yaml"));
+    },
+    says: VALID,
+    exits: 0,
+    defers: undefined,
+  }),
+  catalog("a retro repair comes first", invalid, {
+    assets: "preferences: {retro: 1}\n",
+    says: "write preferences.retro as a map",
+    defers: undefined,
+  }),
+
+  {
+    name: "link: a target name that is not UTF-8",
+    files: { ...policy("- Review: [doc](byte-in)"), "docs/x": "" },
+    arrange: (work) => {
+      const odd = Buffer.concat([Buffer.from("docs/byte-"), Buffer.from([255])]);
+      fs.writeFileSync(Buffer.concat([Buffer.from(work + "/"), odd]), "x\n");
+      fs.symlinkSync(odd, join(work, "byte-in"));
+    },
+    says: VALID,
+    exits: 0,
+    defers: LINK,
+  },
+  {
+    name: "link: chains, parents and repeated links",
+    files: {
+      ...policy(
+        "- Review: [a](one) [b](up/x.md) [c](deep/two/x.md) [d](self/a/x.md) [e](x/../one)",
+      ),
+      "a/x.md": "",
+      "deep/x": "",
+    },
+    arrange: (work) => {
+      fs.symlinkSync("two", join(work, "one"));
+      fs.symlinkSync("./a//x.md", join(work, "two"));
+      fs.symlinkSync("deep/../a", join(work, "up"));
+      fs.symlinkSync("../up", join(work, "deep/two"));
+      fs.symlinkSync(work, join(work, "self"));
+    },
+    says: VALID,
+    exits: 0,
+  },
+  {
+    name: "link: out of the checkout and back",
+    files: policy("- Review: [a](back/x.md) [b](away) [c](ring/x) [d](blocked/x)"),
+    arrange: (work, sandbox) => {
+      fs.writeFileSync(join(work, "x.md"), "");
+      fs.symlinkSync("../work", join(work, "back"));
+      fs.symlinkSync("../away", join(work, "away"));
+      fs.symlinkSync("ring", join(work, "ring"));
+      fs.symlinkSync("x.md", join(work, "blocked"));
+      fs.writeFileSync(join(sandbox, "away"), "");
+    },
+    says: "error: Review: broken link 'away' (not found in repo)\nerror: Review: broken link 'ring/x'",
+    exits: 1,
+  },
+
+  {
+    name: "harness: an empty name and none detected",
+    files: policy("- Implement: a"),
+    assets: 'harnesses: {"": {preferences: {retro: false}}}\n',
+    says: VALID,
+    exits: 0,
+  },
+  {
+    name: "harness: a provider without an ID",
+    files: policy("- Implement: a"),
+    assets:
+      "providers: [{id: ''}]\nharnesses: {codex: {providers: {'': {service_tier: default}}}}\n",
+    harness: "codex",
+    says: "'' is not a canonical provider ID",
+    exits: 1,
+    defers: STRUCTURE,
+  },
+
+  {
+    name: "repo: ~ beside a directory of that name",
+    files: { "~/.agents/orchestration.md": "- Land: b\n" },
+    args: ["--repo", "~"],
+    says: "no policy found",
+    exits: 0,
+    defers: REPO,
+  },
+  {
+    name: "repo: ~/ with =",
+    files: { "~/work/x": "" },
+    args: ["--repo=~/work"],
+    says: "no policy found",
+    exits: 0,
+    defers: REPO,
+  },
+  {
+    name: "repo: two leading slashes",
+    files: policy("- Publish-mode: bad"),
+    args: ["--repo", "/SANDBOX/work"],
+    says: "--repo //",
+    exits: 1,
+    defers: REPO,
+  },
+  {
+    name: "repo: .. after a missing directory",
+    files: LINKED,
+    args: ["--repo", "gone/.."],
+    says: "",
+    exits: 0,
+    defers: "--repo is not a directory",
+  },
+  {
+    name: "repo: .. after a directory",
+    files: { ...policy("- Publish-mode: bad"), "sub/x": "" },
+    args: ["--repo", "sub/.."],
+    says: "then run orch.py policy --check --repo /",
+    exits: 1,
+  },
+
+  ...(
+    [
+      // The oracle's own Unicode version decides how it prints these, so nothing is pinned.
+      ["new in Unicode 17", "- Publish-mode: \u{1faea}", "Publish-mode", TEXT],
+      ["unassigned until Unicode 18", "- Publish-mode: \u0558", "Publish-mode", TEXT],
+      ["in an unknown key", "- \u{1faea}: a", "unknown policy key", TEXT],
+      ["in a broken link", "- Land: [a](\u{1faea}.md)", "broken link", TEXT],
+      ["stable letters", "- Publish-mode: a\u00f1o \u914d\u7f6e", "a\u00f1o", undefined],
+      ["never printable", "- Publish-mode: a\u200bb", "a\\u200bb", undefined],
+    ] as const
+  ).map(([name, line, says, defers]) => ({
+    name: "text: " + name,
+    files: policy(line),
+    args: ["--repo", ".", ...(line.includes("](") ? ["--check"] : [])],
+    says,
+    exits: 1,
+    defers,
+  })),
+];
+
+type Box = { sandbox: string; work: string; env: Record<string, string | undefined> };
+function boxed(spec: Partial<Case>, use: (box: Box) => void): void {
+  const sandbox = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "policy-defer-")));
+  const work = join(sandbox, "work");
+  try {
+    const files = Object.entries(spec.files ?? {}).map(([name, text]) => [join(work, name), text]);
+    if (spec.assets !== undefined) files.push([join(sandbox, "assets.yaml"), spec.assets]);
+    if (spec.catalog !== undefined) files.push([join(sandbox, "catalog.local.yaml"), spec.catalog]);
+    fs.mkdirSync(work);
+    for (const [path, text] of files as [string, Text][]) {
+      fs.mkdirSync(dirname(path), { recursive: true });
+      fs.writeFileSync(path, text);
+    }
+    spec.arrange?.(work, sandbox);
+    const env = {
+      PATH: process.env.PATH,
+      HOME: sandbox,
+      AGENT_ORCHESTRATION_ASSETS: join(sandbox, "assets.yaml"),
+      AGENT_ORCHESTRATION_HARNESS: spec.harness ?? "",
+      LANG: "C.UTF-8",
+      PYTHONDONTWRITEBYTECODE: "1",
+    };
+    use({ sandbox, work, env });
+  } finally {
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  }
+}
+
+const engine = (argv: string[], { sandbox, work, env }: Box): SelectionResult =>
+  runPolicy(argv, { cwd: work, assetsPath: join(sandbox, "assets.yaml"), env });
+function python(argv: string[], { work, env }: Box): SelectionResult {
+  const options = { cwd: work, encoding: "utf8", env } as const;
+  const run = spawnSync("python3", ["-I", orch, "policy", ...argv], options);
+  return { kind: "handled", exitCode: run.status ?? -1, stdout: run.stdout, stderr: run.stderr };
+}
+
+for (const spec of cases)
+  void test("policy " + spec.name, () => {
+    boxed(spec, (box) => {
+      const argv = (spec.args ?? ["--repo", ".", "--check"]).map((arg) =>
+        arg.replace("/SANDBOX", "/" + box.sandbox),
+      );
+      const actual = guardDefer(["policy", ...argv], () => engine(argv, box));
+      const expected = python(argv, box);
+      assert.ok(expected.kind === "handled");
+      assert.equal(expected.exitCode, spec.exits, expected.stdout + expected.stderr);
+      assert.ok(expected.stdout.includes(spec.says), expected.stdout + expected.stderr);
+      const pinned = { kind: "defer", reason: spec.defers };
+      assert.deepEqual(actual, spec.defers === undefined ? expected : pinned);
+    });
+  });
+
+type Call = (...args: unknown[]) => unknown;
+/** Runs `body` while `seen` observes each call of one `node:fs` function, after its real answer. */
+function observing(
+  name: "statSync" | "readFileSync",
+  seen: (path: string) => void,
+  body: () => void,
+) {
+  const host = fs as unknown as Record<string, Call>;
+  const original = host[name] as Call;
+  mock.method(host, name, (...args: unknown[]) => {
+    try {
+      return original(...args);
+    } finally {
+      seen(String(args[0]));
+    }
+  });
+  syncBuiltinESMExports();
+  try {
+    body();
+  } finally {
+    mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+}
+
+const CHECK = ["--repo", ".", "--check"];
+
+void test("policy --check stats no link target outside the checkout", () => {
+  const files = { ...policy("- Review: [a](out) [b](../../x) [c](guide.md)"), "guide.md": "" };
+  boxed({ files }, (box) => {
+    fs.writeFileSync(join(box.sandbox, "x"), "");
+    fs.symlinkSync("../x", join(box.work, "out"));
+    const expected = python(CHECK, box);
+    const stats: string[] = [];
+    observing(
+      "statSync",
+      (path) => void stats.push(path),
+      () => {
+        assert.deepEqual(engine(CHECK, box), expected);
+      },
+    );
+    assert.ok(stats.includes(join(box.work, "guide.md")), "the probe sees the link checks");
+    assert.ok(!stats.includes(join(box.work, "out")), "a link out of the checkout");
+    assert.ok(!stats.includes(join(box.sandbox, "x")), "a path out of the checkout");
+  });
+});
+
+void test("policy --check keeps the source it read when another policy file appears", () => {
+  const files = {
+    "AGENTS.md": "## Orchestration\n- Review: [doc](guide.md)\n",
+    ".agents/guide.md": "",
+  };
+  boxed({ files }, (box) => {
+    const expected = python(CHECK, box);
+    assert.ok(expected.kind === "handled" && expected.stdout.includes("broken link 'guide.md'"));
+    let created = 0;
+    observing(
+      "readFileSync",
+      (path) => {
+        if (!path.endsWith("/AGENTS.md")) return;
+        fs.writeFileSync(join(box.work, ".agents/orchestration.md"), "- Land: b\n");
+        created++;
+      },
+      () => {
+        assert.deepEqual(engine(CHECK, box), expected);
+      },
+    );
+    assert.equal(created, 1);
+  });
+});
+
+void test("every reason policy --check pins is recorded by name", () => {
+  boxed({}, ({ sandbox }) => {
+    const state = join(sandbox, "state");
+    for (const defer of REASONS)
+      recordCall({ XDG_STATE_HOME: state }, ["policy", "--check"], Date.now(), { defer });
+    const dir = join(state, "agent-orchestration/engine-calls");
+    const rows = fs
+      .readdirSync(dir)
+      .flatMap((name) => fs.readFileSync(join(dir, name), "utf8").trim().split("\n"))
+      .map((line) => (JSON.parse(line) as { defer: string }).defer);
+    assert.deepEqual(rows, REASONS);
+  });
+});

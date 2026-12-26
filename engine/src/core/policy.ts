@@ -25,8 +25,8 @@ const LIST_CAP = 10;
 export type PolicyFile = ".agents/orchestration.md" | "AGENTS.md";
 /** Returns the file bytes, `undefined` when absent, and throws an Error whose message explains an unreadable file. */
 export type PolicyRead = (file: PolicyFile) => Uint8Array | undefined;
-/** Typed grammar for one field: the error messages for `value`, empty when valid. */
-export type FieldCheck = (key: string, value: string) => readonly string[];
+/** Typed grammar for one field of `source`: the error messages for `value`, empty when valid. */
+export type FieldCheck = (key: string, value: string, source: PolicyFile) => readonly string[];
 export interface Policy {
   found: boolean;
   source?: PolicyFile;
@@ -257,7 +257,7 @@ export function loadPolicy(
   // A native build throws when a loop runs over `check ? policy.fields : []`.
   if (check !== undefined)
     for (const [key, value] of policy.fields) {
-      const errors = check(key, value);
+      const errors = check(key, value, policy.source ?? "AGENTS.md");
       policy.errors.push(...errors);
       if (errors.length > 0) policy.invalidFields.add(key);
     }

@@ -1,4 +1,4 @@
-import { realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import {
@@ -11,7 +11,13 @@ import {
 import { pythonRegex } from "../../parity/regex.ts";
 import { Defer, loadCatalog, resolveImplementer } from "../../reviewer-selection/entry.ts";
 import { checkoutRoot, parseJson, readAssets, readPolicy, skillFile } from "./io.ts";
-import { linkErrors, orchCommand, plainValue, retroPreferences } from "./policy-check.ts";
+import {
+  linkErrors,
+  orchCommand,
+  plainValue,
+  retroPreferences,
+  stableText,
+} from "./policy-check.ts";
 import { parseField, PLAIN } from "./policy-fields.ts";
 import { assetsFile, harnessView, regularFile } from "./severity.ts";
 import {
@@ -62,6 +68,7 @@ function fieldLines(key: string, raw: string, dir: string, full: boolean): strin
 function report(policy: Policy, dir: string, full: boolean): [number, string[]] {
   // Python words an invalid `Retro.cap_exempt_severity` apart from the other Retro repairs.
   if (policy.invalidFields.has("Retro")) deferNow("repair line names orch.py");
+  stableText(policy.errors);
   const decision = policyDecision(policy, orchCommand("policy", "--check", "--repo", dir));
   const lines = [
     ...capped(
@@ -102,8 +109,10 @@ function publishMode(
 /** `_selected_repo_policy`: the directory's policy, else the checkout root's. */
 function selectedPolicy(dir: string, full: boolean, links = false): [string, Policy] {
   const load = (at: string): Policy => {
-    const check: FieldCheck = (key, value) =>
-      links && PLAIN.includes(key) ? linkErrors(key, value, at) : parseField(key, value, at).errors;
+    const check: FieldCheck = (key, value, source) =>
+      links && PLAIN.includes(key)
+        ? linkErrors(key, value, at, source)
+        : parseField(key, value, at).errors;
     return readPolicy(at, check, false, full);
   };
   let selected = dir;
@@ -218,6 +227,29 @@ const HARMLESS_GIT = pythonRegex(
   String.raw`^GIT_(?:EDITOR|SEQUENCE_EDITOR|PAGER|ASKPASS|TERMINAL_PROMPT|MERGE_AUTOEDIT|AUTHOR_\w+|COMMITTER_\w+)\Z`,
 );
 
+// Python refuses an integer of thousands of digits; 640 is the lowest limit it can be given.
+const longNumber = pythonRegex("[0-9]{640}");
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/** Python loads `catalog.local.yaml` before the policy, so one it may refuse is Python's. */
+function requireCatalog(assetsPath: string): void {
+  if (!existsSync(join(dirname(assetsPath), "catalog.local.yaml"))) return;
+  const unproven = () => deferNow("local catalog needs Python");
+  try {
+    loadCatalog(skillFile("catalog.yaml"), assetsPath, (path) => {
+      if (!statSync(path).isFile()) unproven();
+      const text = utf8.decode(readFileSync(path));
+      return longNumber.test(text) ? unproven() : text;
+    });
+  } catch {
+    unproven();
+  }
+}
+
+const isDirectory = (path: string): boolean =>
+  statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+const oddRepo = pythonRegex(String.raw`^(?:~|//)`);
+
 /** Inputs that can steer Python to another repository than the engine's. */
 function steeringInputs(flags: ReturnType<typeof readFlags>, env: SelectionEnv): void {
   const steering = (name: string) => name.startsWith("GIT_") && !HARMLESS_GIT.test(name);
@@ -250,9 +282,11 @@ export function runPolicy(argv: readonly string[], env: SelectionEnv): Selection
     contextFlags(flags, argv);
     steeringInputs(flags, env);
     const given = flagText(flags, "--repo", "");
+    // Python expands `~`, keeps a leading `//` and rebuilds a path whose `..` crosses a missing part.
+    if (oddRepo.test(given)) deferNow("--repo spelling needs Python");
     const start = given === "" ? checkoutRoot(env.cwd) : resolve(env.cwd, given);
-    if (statSync(start, { throwIfNoEntry: false })?.isDirectory() !== true)
-      deferNow("--repo is not a directory");
+    const spelled = given.startsWith("/") ? given : `${env.cwd}/${given}`;
+    if ([start, spelled].some((at) => !isDirectory(at))) deferNow("--repo is not a directory");
     if (flags.has("--context-tokens")) return contextRefresh(flags, start, env);
     if (flags.has("--context-window") || flags.has("--context-model"))
       return handled(1, [action("use --context-window or --context-model with --context-tokens")]);
@@ -265,6 +299,7 @@ export function runPolicy(argv: readonly string[], env: SelectionEnv): Selection
       const lines = retroPreferences(assets, path, written, env);
       if (lines.length > 0) return handled(1, lines);
     }
+    requireCatalog(path);
     const [dir, policy] = selectedPolicy(start, full, check);
     if (typeof requirement === "string") return publishMode(policy, dir, requirement, full);
     if (!policy.found) return handled(0, [policyDecision(policy, "").line]);
