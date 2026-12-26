@@ -166,7 +166,9 @@ def worker_batches(tests, weights):
         override = int(os.environ.get("AO_SUITE_WORKERS", "0"))
     except ValueError:
         override = 0
-    available = override if override > 0 else max(1, cgroup_cpus() // 2)
+    available = override if override > 0 else (
+        max(1, cgroup_cpus() // 2) if os.environ.get("CI") else min(cgroup_cpus(), 2)
+    )
     slots = min(4, available, len(ordered))
     assignments, _ = partition(ordered, slots)
     batches = [[] for _ in range(slots)]

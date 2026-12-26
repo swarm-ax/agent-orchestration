@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tools import suite_weights, unit_shards
+from tools import performance_workers, suite_weights, unit_shards
 
 
 class SuiteWeights(unittest.TestCase):
@@ -70,10 +70,20 @@ class SuiteWeights(unittest.TestCase):
                                                 (4, "abc", 2), (6, "0", 3)):
             with (self.subTest(available=available, override=override),
                   patch.object(suite_weights, "cgroup_cpus", return_value=available, create=True),
-                  patch.dict(os.environ, {"AO_SUITE_WORKERS": override})):
+                  patch.dict(os.environ, {"CI": "true", "AO_SUITE_WORKERS": override})):
                 batches = suite_weights.worker_batches(cases, weights)
                 self.assertEqual(len(batches), expected)
                 self.assertCountEqual([name for batch in batches for name in batch], ids)
                 for first, second in zip(ids[::2], ids[1::2]):
                     batch = next(batch for batch in batches if first in batch)
                     self.assertEqual(batch[batch.index(first) + 1], second)
+        for quota, override, expected in ((8, "", 2), (3, "", 2), (1, "", 1), (1, "3", 3)):
+            with (self.subTest(quota=quota, override=override),
+                  patch.object(suite_weights, "cgroup_cpus", return_value=quota),
+                  patch.dict(os.environ, {"CI": "", "AO_SUITE_WORKERS": override})):
+                self.assertEqual(len(suite_weights.worker_batches(cases, weights)), expected)
+
+    def test_ci_worker_command_is_unchanged(self):
+        args = ("-I", "performance.py", "--suite-worker")
+        with patch.dict(os.environ, {"CI": "true"}):
+            self.assertEqual(performance_workers.worker_python_args(*args), args)
