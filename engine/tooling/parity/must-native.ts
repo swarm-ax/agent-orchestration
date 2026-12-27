@@ -11,41 +11,47 @@
 // native-vs-Node comparison is provisional: its permanent home is
 // https://github.com/swarm-ax/swarmready/issues/775.
 //
+// Rows marked launcher use the installed skill's default route. Deliberate deferrals must
+// reach the stub silently and leave the host unchanged.
+//
 //   node tooling/parity/must-native.ts <binary> [--row '<args as JSON>']
-import { spawnSync } from "node:child_process";
-import {
-  accessSync,
-  chmodSync,
-  constants,
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { accessSync, constants, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import {
-  buildHost,
   comparable,
-  observe,
+  newHostId,
   refusal,
   type Outcome,
   type Run,
 } from "../../src/slice-router/host-shape/tree.ts";
-import { scratchRoot } from "../scratch-root.ts";
+import {
+  installCandidate,
+  launch,
+  prepareHost,
+  releasedEnv,
+  seen,
+  setUp,
+  type Done,
+  type Engine,
+  type Host,
+} from "./must-native-host.ts";
 import { isWriteGuardOutput } from "./write-guard.ts";
 
-export type Row = { args: string[]; expect: string; stage?: number };
+export type Row = {
+  args: string[];
+  expect: string;
+  stage?: number;
+  launcher?: true | "handled";
+  freshHost?: true;
+};
 export type Gap = { args: string[]; reason: string; owner: string };
-type Ran = Outcome & { row: Row; failure: string | undefined; now: string; run: Run };
-export type Engine = { file: string; lead: string[] };
+type Ran = Outcome & { row: Row; failure: string | undefined; run: Run };
+export type { Engine } from "./must-native-host.ts";
 
 const shape = fileURLToPath(new URL("../../src/slice-router/host-shape/", import.meta.url));
-const skill = fileURLToPath(new URL("../../../skills/agent-orchestration/", import.meta.url));
 const NODE: Engine = {
   file: process.execPath,
   lead: [fileURLToPath(new URL("../../src/cli.ts", import.meta.url))],
@@ -61,98 +67,53 @@ export function readGaps(): Gap[] {
   return JSON.parse(readFileSync(join(shape, "native-gaps.json"), "utf8")) as Gap[];
 }
 
-/** A scratch folder with a `gh` that always fails and a skill copy whose orch.py exits 97. */
-function setUp(): { root: string; env: Record<string, string> } {
-  const root = mkdtempSync(join(scratchRoot(), "must-native-"));
-  const home = join(root, "box/home");
-  mkdirSync(join(root, "bin"));
-  writeFileSync(join(root, "bin/gh"), "#!/bin/sh\nexit 1\n");
-  chmodSync(join(root, "bin/gh"), 0o755);
-  // No Python at all: a fall to it exits 97 on the binary and on Node, never an answer to compare.
-  writeFileSync(join(root, "bin/python3"), "#!/bin/sh\nexit 97\n");
-  chmodSync(join(root, "bin/python3"), 0o755);
-  cpSync(skill, join(root, "skill"), { recursive: true });
-  writeFileSync(join(root, "skill/scripts/orch.py"), "import sys\nsys.exit(97)\n");
-  const env = {
-    PATH: `${join(root, "bin")}:${process.env.PATH ?? ""}`,
-    HOME: home,
-    XDG_STATE_HOME: join(home, ".local/state"),
-    LANG: "C.UTF-8",
-    CLAUDECODE: "1",
-    GIT_EDITOR: "true",
-    CLAUDE_CODE_SESSION_ID: "00000000-0000-4000-8000-000000000001",
-    T3CODE_THREAD_ID: "t-1",
-    AO_ENGINE: "ts",
-    AO_PYTHON_CLI: join(root, "skill/scripts/orch.py"),
-    // Node compiles each module once for its many runs; the binary ignores it. Outside the box.
-    NODE_COMPILE_CACHE: join(root, "node-cache"),
-  };
-  return { root, env };
-}
+// CLI-level help can answer before the dispatcher that must-answer.process.test.ts calls.
+const expected = (row: Row): string => (row.launcher === "handled" ? "handled" : row.expect);
+const expectsFallback = (row: Row): boolean => expected(row).startsWith("deferred: ");
+const covered = (row: Row): boolean =>
+  expected(row).startsWith("handled") || row.launcher !== undefined;
 
 /** Why the binary did not answer `row` itself, or undefined when it did. */
-function failure(
-  row: Row,
-  done: ReturnType<typeof spawnSync>,
-  outcome: Outcome,
-): string | undefined {
+function failure(row: Row, done: Done, outcome: Outcome): string | undefined {
   if (done.error !== undefined) return `binary error: ${done.error.message}`;
   if (done.status === null) return `binary error: killed by ${done.signal ?? "a signal"}`;
-  if (done.status === 97) return "fell to Python (exit 97)";
   if (isWriteGuardOutput(outcome.stderr)) return "write guard tripped (deferred after write)";
+  if (row.launcher !== undefined && expectsFallback(row)) {
+    if (done.status !== 97) return `expected Python fallback (exit 97), got ${done.status}`;
+    return outcome.stdout === "" && outcome.stderr === ""
+      ? undefined
+      : "Python fallback printed output";
+  }
+  if (done.status === 97) return "fell to Python (exit 97)";
   const allowed =
-    row.expect === "handled: refusal" ? [1, 2] : row.args[0] === "defer" ? [0, 5] : [0];
+    expected(row) === "handled: refusal" ? [1, 2] : row.args[0] === "defer" ? [0, 5] : [0];
   if (!allowed.includes(done.status))
     return `binary error: exit ${done.status}, not ${allowed.join(" or ")}`;
-  if (row.expect === "handled: refusal" && !refusal(outcome))
+  if (expected(row) === "handled: refusal" && !refusal(outcome))
     return `binary error: exit ${done.status} with lines a refusal does not print`;
   return undefined;
 }
 
-/** One engine's run of `args` in `cwd`; a spawn error leaves both streams null. */
-function launch(engine: Engine, args: string[], cwd: string, env: Record<string, string>) {
-  return spawnSync(engine.file, [...engine.lead, ...args], {
-    cwd,
-    env,
-    input: "",
-    encoding: "utf8",
-    timeout: 30_000,
+function runRow(engine: Engine, row: Row, host: Host, env: Record<string, string>): Ran {
+  const { run, done, changed } = host(engine, row.args, env, {
+    fallback: row.launcher !== undefined && expectsFallback(row),
+    fresh: row.freshHost === true,
   });
-}
-
-type Done = ReturnType<typeof launch>;
-
-/** What `act` printed and left in `box`, with the process result it came from. */
-function seen(
-  box: string,
-  path: string,
-  args: string[],
-  act: () => Done,
-): { run: Run; done: Done } {
-  let last: Done | undefined;
-  const run = observe(box, join(box, "orchard"), path, args, () => {
-    last = act();
-    const streams: { stdout: string | null; stderr: string | null } = last;
-    return { code: last.status, stdout: streams.stdout ?? "", stderr: streams.stderr ?? "" };
-  });
-  if (last === undefined) throw new Error("observe did not run the engine");
-  return { run, done: last };
-}
-
-/** `engine` on a fresh copy of the host built for `now`. */
-function onHost(engine: Engine, row: Row, root: string, env: Record<string, string>, now: string) {
-  const box = join(root, "box");
-  const shas = buildHost(box, now, env.PATH ?? "");
-  const args = row.args.map((arg) =>
-    arg.replaceAll("{base}", shas.base).replaceAll("{head}", shas.head).replaceAll("{box}", box),
-  );
-  return seen(box, env.PATH ?? "", args, () => launch(engine, args, join(box, "orchard"), env));
-}
-
-function runRow(binary: string, row: Row, root: string, env: Record<string, string>): Ran {
-  const now = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
-  const { run, done } = onHost({ file: resolve(binary), lead: [] }, row, root, env, now);
-  return { row, now, run, failure: failure(row, done, run.outcome), ...run.outcome };
+  const id = row.freshHost === true ? newHostId(run) : undefined;
+  const missingId =
+    row.freshHost === true &&
+    (id === undefined ||
+      !Object.entries(run.files).some(
+        ([name, text]) => name.endsWith("/ledger.jsonl") && text.includes(`"host_id":"${id}"`),
+      ));
+  const why =
+    failure(row, done, run.outcome) ??
+    (changed
+      ? "Python fallback changed the host"
+      : missingId
+        ? "log did not record a new host id"
+        : undefined);
+  return { row, run, failure: why, ...run.outcome };
 }
 
 function firstDiff(binary: string, node: string): string | undefined {
@@ -181,11 +142,15 @@ export function differs(native: Run, node: Run): string | undefined {
 function againstNode(
   binary: string,
   ran: Ran,
-  root: string,
+  host: Host,
   env: Record<string, string>,
   node: Engine,
 ) {
-  const found = differs(ran.run, onHost(node, ran.row, root, env, ran.now).run);
+  if (ran.code === 97) return undefined;
+  const found = differs(
+    ran.run,
+    host(node, ran.row.args, env, { fresh: ran.row.freshHost === true }).run,
+  );
   if (found === undefined) return undefined;
   const hint = "see vercel-labs/scriptc#5798; pin the command in NODE_SLICES until it is fixed";
   return named(binary, { ...ran, failure: `differs from Node: ${found}` }, hint);
@@ -201,19 +166,26 @@ export function check(
   const { root, env } = setUp();
   try {
     const probe = rows.find((row) => row.expect === "retired");
-    const handled = rows.filter((row) => row.expect.startsWith("handled"));
+    const handled = rows.filter(covered);
+    const host = prepareHost(root, env.PATH);
+    const native = { file: resolve(binary), lead: [] };
+    const launcher = handled.some((row) => row.launcher !== undefined)
+      ? installCandidate(binary, root, env)
+      : undefined;
     const problems: string[] = [];
-    if (probe !== undefined && runRow(binary, probe, root, env).code !== 97)
+    if (probe !== undefined && runRow(native, probe, host, env).code !== 97)
       problems.push(
         `${probe.args.join(" ")}: a retired row did not reach the Python stub (exit 97)`,
       );
     const listed = new Map(gaps.map((gap) => [key(gap.args), gap]));
     for (const row of handled) {
-      // Node runs right after the binary, so the pinned clock is as old on both sides.
-      const ran = runRow(binary, row, root, env);
+      const engine = row.launcher !== undefined ? (launcher ?? native) : native;
+      const vars = row.launcher !== undefined ? releasedEnv(env, root, row.args[0], false) : env;
+      const nodeEnv = row.launcher !== undefined ? releasedEnv(env, root, row.args[0], true) : env;
+      const ran = runRow(engine, row, host, vars);
       const found =
         verdict(binary, ran, listed.has(key(ran.row.args))) ??
-        (ran.failure === undefined ? againstNode(binary, ran, root, env, node) : undefined);
+        (ran.failure === undefined ? againstNode(binary, ran, host, nodeEnv, node) : undefined);
       listed.delete(key(ran.row.args));
       if (found !== undefined) problems.push(found);
     }
@@ -233,6 +205,8 @@ function verdict(binary: string, ran: Ran, listed: boolean): string | undefined 
     return listed
       ? `${ran.row.args.join(" ")}: answers natively now; remove it from ${GAPS}`
       : undefined;
+  if (ran.row.launcher !== undefined)
+    return named(binary, ran, "inspect the installed launcher route and its expected result");
   if (!listed) return named(binary, ran, `or list it in ${GAPS} with a reason and an owner`);
   // The list holds a known fall to Python; a crash or another exit there is a new failure.
   if (ran.code !== 97)
@@ -243,7 +217,7 @@ function verdict(binary: string, ran: Ran, listed: boolean): string | undefined 
 function named(binary: string, { row, failure: why, stderr }: Ran, hint: string): string {
   const head = stderr.trim().split("\n").slice(0, 3).join(" ~ ").slice(0, 300);
   return [
-    `${row.args.join(" ")} [${row.expect}, stage ${row.stage ?? "?"}]: ${why}`,
+    `${row.args.join(" ")} [${expected(row)}, stage ${row.stage ?? "?"}]: ${why}`,
     `  stderr: ${head === "" ? "(empty)" : head}`,
     `  repeat: cd engine && node tooling/parity/must-native.ts ${binary} --row '${key(row.args)}'`,
     `  ${hint}`,
@@ -254,9 +228,19 @@ function named(binary: string, { row, failure: why, stderr }: Ran, hint: string)
 function repeat(binary: string, row: Row): number {
   const { root, env } = setUp();
   try {
-    const ran = runRow(binary, row, root, env);
-    const other = ran.failure === undefined ? againstNode(binary, ran, root, env, NODE) : undefined;
-    process.stdout.write(`exit ${ran.code}: ${ran.failure ?? "answered natively"}\n`);
+    const host = prepareHost(root, env.PATH);
+    const vars = row.launcher !== undefined ? releasedEnv(env, root, row.args[0], false) : env;
+    const nodeEnv = row.launcher !== undefined ? releasedEnv(env, root, row.args[0], true) : env;
+    const engine =
+      row.launcher !== undefined
+        ? installCandidate(binary, root, env)
+        : { file: resolve(binary), lead: [] };
+    const ran = runRow(engine, row, host, vars);
+    const other =
+      ran.failure === undefined ? againstNode(binary, ran, host, nodeEnv, NODE) : undefined;
+    process.stdout.write(
+      `exit ${ran.code}: ${ran.failure ?? (ran.code === 97 ? "reached Python stub" : "answered natively")}\n`,
+    );
     process.stdout.write(`${ran.stdout}${ran.stderr}${other ?? ""}\n`);
     return ran.failure === undefined && other === undefined ? 0 : 1;
   } finally {
@@ -339,7 +323,7 @@ function uncachedLedger(binary: string, node: Engine = NODE): string[] {
         writeFileSync(join(dir, "assets.yaml"), "version: 1\n");
         writeFileSync(join(dir, "ledger.jsonl"), ledger);
         const vars = { ...env, AO_LEDGER_CACHE: "0" };
-        return seen(box, env.PATH ?? "", args, () => launch(engine, args, root, vars));
+        return seen(box, env.PATH, args, () => launch(engine, args, root, vars));
       };
       const native = side({ file: binary, lead: [] });
       const label = `AO_LEDGER_CACHE=0 ${args.join(" ")}`;
@@ -373,12 +357,10 @@ function main([path = "", flag, only]: string[]): number {
   }
   const start = Date.now();
   const problems = [...check(binary, rows, readGaps()), ...uncachedLedger(binary)];
-  const handled = rows.filter((row) => row.expect.startsWith("handled")).length;
+  const exercised = rows.filter(covered).length;
   const took = `${((Date.now() - start) / 1000).toFixed(1)} s`;
   process.stdout.write(problems.map((line) => `${line}\n`).join(""));
-  process.stdout.write(
-    `must-native: ${handled} handled rows, ${problems.length} problems, ${took}\n`,
-  );
+  process.stdout.write(`must-native: ${exercised} rows, ${problems.length} problems, ${took}\n`);
   return problems.length === 0 ? 0 : 1;
 }
 

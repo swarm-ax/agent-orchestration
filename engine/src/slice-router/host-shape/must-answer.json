@@ -1016,7 +1016,8 @@
   {
     "args": ["item", "ready", "harvest"],
     "expect": "handled",
-    "stage": 2
+    "stage": 2,
+    "launcher": true
   },
   {
     "args": ["item", "handoff", "harvest"],
@@ -1659,7 +1660,8 @@
   {
     "args": ["item", "--help"],
     "expect": "handled",
-    "stage": 2
+    "stage": 2,
+    "launcher": true
   },
   {
     "args": ["item", "harvest", "--help"],
@@ -1709,7 +1711,8 @@
   {
     "args": ["log", "--help"],
     "expect": "handled",
-    "stage": 3
+    "stage": 3,
+    "launcher": true
   },
   {
     "args": [
@@ -2381,5 +2384,434 @@
     "args": ["item", "ready", "compost"],
     "expect": "handled",
     "stage": 3
+  },
+  {
+    "args": ["snapshot", "--from", "t3", "released-page.json"],
+    "expect": "handled",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": ["snapshot", "--from", "t3", "released-page.json", "--out", "released-snapshot.json"],
+    "expect": "handled",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": [
+      "snapshot",
+      "--from",
+      "t3",
+      "released-page.json",
+      "released-page-2.json",
+      "--now",
+      "2026-12-05T06:00:00Z"
+    ],
+    "expect": "deferred: flag needs argparse",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": ["snapshot", "--from", "t3", "released-page.json", "--full"],
+    "expect": "deferred: flag needs argparse",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": ["snapshot", "--from", "t3", "released-page.json", "--repo-dir", "."],
+    "expect": "handled",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": ["snapshot", "--from", "t3", "missing-listing.json"],
+    "expect": "handled: refusal",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": ["snapshot"],
+    "expect": "handled: refusal",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": ["snapshot", "--help"],
+    "expect": "handled",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": ["snapshot", "--from", "codex", "missing-rollout.jsonl"],
+    "expect": "handled: refusal",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": ["snapshot", "--from", "t3", "released-page.json", "released-page-2.json"],
+    "expect": "handled",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": [
+      "log",
+      "--provider",
+      "claude",
+      "--model",
+      "claude-opus-5-5",
+      "--effort",
+      "high",
+      "--role",
+      "implementer",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--ref",
+      "sample-pruning",
+      "--repo-dir",
+      "."
+    ],
+    "expect": "handled",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": [
+      "log",
+      "--provider",
+      "claude",
+      "--model",
+      "claude-opus-5-5",
+      "--effort",
+      "high",
+      "--role",
+      "implementer",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--ref",
+      "sample-pruning",
+      "--repo-dir",
+      "missing-checkout"
+    ],
+    "expect": "handled: refusal",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": [
+      "log",
+      "--provider",
+      "claude",
+      "--model",
+      "claude-opus-5-5",
+      "--effort",
+      "high",
+      "--role",
+      "implementer",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--ref",
+      "sample-pruning",
+      "--repo-dir",
+      ".",
+      "--note",
+      "café — «riego» 2.75"
+    ],
+    "expect": "handled",
+    "stage": 3,
+    "launcher": true,
+    "freshHost": true
+  },
+  {
+    "args": ["log", "--event", "friction", "--repo-dir", ".", "--note", "water", "--unlinked"],
+    "expect": "handled: refusal",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": [
+      "log",
+      "--event",
+      "friction",
+      "--repo-dir",
+      ".",
+      "--category",
+      "tooling",
+      "--severity",
+      "P2",
+      "--note",
+      "water",
+      "--surface",
+      "cli"
+    ],
+    "expect": "deferred: invalid choice",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": [
+      "log",
+      "--event",
+      "friction",
+      "--category",
+      "navigation",
+      "--severity",
+      "P9",
+      "--note",
+      "water"
+    ],
+    "expect": "handled: refusal",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": [
+      "log",
+      "--provider",
+      "claude",
+      "--model",
+      "claude-opus-5-5",
+      "--effort",
+      "high",
+      "--role",
+      "implementer",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--ref",
+      "sample-pruning"
+    ],
+    "expect": "handled",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": ["log"],
+    "expect": "handled: refusal",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": [
+      "log",
+      "--provider",
+      "claude",
+      "--model",
+      "claude-opus-5-5",
+      "--effort",
+      "high",
+      "--role",
+      "implementer",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--ref",
+      "sample-pruning",
+      "--repo",
+      "orchard"
+    ],
+    "expect": "handled",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": [
+      "log",
+      "--provider",
+      "claude",
+      "--model",
+      "claude-opus-5-5",
+      "--effort",
+      "high",
+      "--role",
+      "implementer",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--ref",
+      "sample-pruning",
+      "--event",
+      "complete",
+      "--outcome",
+      "ok"
+    ],
+    "expect": "handled",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": [
+      "log",
+      "--event",
+      "friction",
+      "--category",
+      "tooling",
+      "--severity",
+      "P3",
+      "--note",
+      "café \"rain\"",
+      "--unlinked"
+    ],
+    "expect": "handled: refusal",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": [
+      "log",
+      "--provider",
+      "claude",
+      "--model",
+      "claude-opus-5-5",
+      "--effort",
+      "high",
+      "--role",
+      "implementer",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--ref",
+      "sample-pruning",
+      "--nope"
+    ],
+    "expect": "deferred: flag needs argparse",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": ["check"],
+    "expect": "deferred: YAML needs Python",
+    "stage": 2,
+    "launcher": true
+  },
+  {
+    "args": ["check", "--full"],
+    "expect": "deferred: YAML needs Python",
+    "stage": 2,
+    "launcher": true
+  },
+  {
+    "args": ["check", "--help"],
+    "expect": "deferred: flag needs argparse",
+    "stage": 2,
+    "launcher": "handled"
+  },
+  {
+    "args": ["check", "--nope"],
+    "expect": "deferred: flag needs argparse",
+    "stage": 2,
+    "launcher": true
+  },
+  {
+    "args": ["check", "--assets", "released-check/assets.yaml"],
+    "expect": "handled",
+    "stage": 2,
+    "launcher": true
+  },
+  {
+    "args": ["check", "--assets", "released-check/assets.yaml", "--full"],
+    "expect": "handled",
+    "stage": 2,
+    "launcher": true
+  },
+  {
+    "args": ["item", "harvest", "item-7", "--note", "Water tomorrow"],
+    "expect": "handled",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": ["item", "harvest", "item-7", "--state", "blocked", "--note", "water | then prune"],
+    "expect": "handled",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": ["item", "harvest", "item-7", "--state", "imaginary"],
+    "expect": "handled: refusal",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": ["item", "harvest", "i-00000001", "--note", "Water tomorrow"],
+    "expect": "handled: refusal",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": [
+      "item",
+      "harvest",
+      "Mulch the plum tree",
+      "--new",
+      "--state",
+      "pendiente",
+      "--ref",
+      "#14"
+    ],
+    "expect": "handled",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": ["item", "missing-plan.md", "item-7", "--note", "Water tomorrow"],
+    "expect": "handled: refusal",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": ["item", "{box}/orchard/harvest.md", "item-7", "--note", "Water tomorrow", "--json"],
+    "expect": "handled",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": [
+      "log",
+      "--event",
+      "friction",
+      "--ref",
+      "sample-pruning",
+      "--repo-dir",
+      ".",
+      "--category",
+      "navigation",
+      "--severity",
+      "P3",
+      "--note",
+      "café \"rain\"",
+      "--unlinked"
+    ],
+    "expect": "handled",
+    "stage": 3,
+    "launcher": true
+  },
+  {
+    "args": [
+      "log",
+      "--event",
+      "friction",
+      "--ref",
+      "sample-pruning",
+      "--category",
+      "navigation",
+      "--severity",
+      "P9",
+      "--note",
+      "Check the path"
+    ],
+    "expect": "handled",
+    "stage": 3,
+    "launcher": true
   }
 ]

@@ -19,6 +19,7 @@ import { documentedForms, formWords } from "./host-shape/documented.ts";
 import {
   buildHost,
   comparable,
+  fixtureHostId,
   guardDefer,
   observe,
   refusal,
@@ -48,7 +49,7 @@ const orch =
     ? { file: oracle, lead: [] as string[] }
     : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
 
-type Form = { args: string[]; expect: string; stage?: number; retired?: string };
+type Form = { args: string[]; expect: string; stage?: number; retired?: string; freshHost?: true };
 const forms = JSON.parse(readFileSync(join(here, "host-shape/must-answer.json"), "utf8")) as Form[];
 
 const base = mkdtempSync(join(tmpdir(), "must-answer-"));
@@ -85,7 +86,11 @@ Object.assign(process.env, env);
 const now = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
 
 /** A fresh copy of the host, and the two commits of its checkout. */
-const build = (): { base: string; head: string } => buildHost(box, now, env.PATH ?? "");
+function build(freshHost: boolean) {
+  const shas = buildHost(box, now, env.PATH ?? "");
+  if (freshHost) rmSync(join(box, fixtureHostId));
+  return shas;
+}
 
 const within = (names: readonly string[], name: string): boolean => names.includes(name);
 
@@ -104,8 +109,8 @@ function port(command: string, argv: string[]): SliceCResult {
   return guardDefer([command, ...argv], () => dispatch(command, argv, { cwd: work, route }));
 }
 
-function python(command: string, argv: string[]): Run {
-  build();
+function python(command: string, argv: string[], freshHost: boolean): Run {
+  build(freshHost);
   return observe(box, work, env.PATH ?? "", argv, () => {
     const done = spawnSync(orch.file, [...orch.lead, command, ...argv], {
       cwd: work,
@@ -156,9 +161,9 @@ void test("the list covers every dispatcher command and every documented form", 
     );
 });
 
-for (const { args, expect, stage } of forms) {
+for (const { args, expect, stage, freshHost = false } of forms) {
   void test(args.join(" "), () => {
-    const shas = build();
+    const shas = build(freshHost);
     const [command = "", ...argv] = args.map((arg) =>
       arg.replaceAll("{base}", shas.base).replaceAll("{head}", shas.head).replaceAll("{box}", box),
     );
@@ -188,7 +193,7 @@ for (const { args, expect, stage } of forms) {
     }
     const actual = refusal(engine.outcome) ? "handled: refusal" : "handled";
     assert.equal(expect, actual, "the engine's answer changed kind; flip its row");
-    assert.deepEqual(comparable(engine, true), comparable(python(command, argv), true));
+    assert.deepEqual(comparable(engine, true), comparable(python(command, argv, freshHost), true));
   });
 }
 

@@ -1,0 +1,5 @@
+{
+  "threads": [{ "threadId": "manzano", "status": "waiting", "updatedAt": "2026-12-04T11:00:00Z" }],
+  "nextCursor": null,
+  "total": 3
+}
