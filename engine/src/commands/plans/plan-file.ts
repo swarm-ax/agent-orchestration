@@ -95,15 +95,6 @@ function planAt(full: string, opaqueEnv?: PlansEnv["env"]): string | undefined {
   return path;
 }
 
-/**
- * The real path of the existing plan file the oracle would open for `--plan <name>`, or `undefined`
- * when nothing exists there (the refusal for a missing plan belongs to the caller). Any other
- * spelling than plain segments is left to the caller too.
- */
-export function locate(env: PlansEnv, name: string): string | undefined {
-  return SPELLING.test(name) ? planAt(resolve(env.cwd, name)) : undefined;
-}
-
 /** A name of plain segments, which `realpath` and `expanduser` read only one way. */
 export const plainName = (name: string): boolean => SPELLING.test(name);
 
