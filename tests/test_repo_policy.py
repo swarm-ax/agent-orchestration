@@ -5,6 +5,7 @@ the recorded answers (tests/fixtures/oracle/repo_policy.json) keep that comparis
 """
 
 import ast
+import importlib.util
 import os
 from pathlib import Path
 import random
@@ -19,7 +20,7 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 from tests._isolation import isolate_module  # noqa: E402
 from tests._oracle import ABSENT, Oracle  # noqa: E402
-from tools import repo_checks, repo_markdown, repo_policy  # noqa: E402
+from tools import repo_checks, repo_policy  # noqa: E402
 from tools.repo_common import Report  # noqa: E402
 from tools.repo_terms import installed_version, minimum_version  # noqa: E402
 
@@ -118,7 +119,12 @@ def option_line(rng):
 class TestMatchesTheScripts(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.orch = repo_markdown.load_orch() if (SCRIPTS / "orch.py").is_file() else None
+        path = SCRIPTS / "orch.py"
+        cls.orch = None
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location("orch_for_policy_oracle", path)
+            cls.orch = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(cls.orch)
         cls.oracle = Oracle("repo_policy")
 
     @classmethod
@@ -136,6 +142,7 @@ class TestMatchesTheScripts(unittest.TestCase):
             old_check(root, old_report, old)
             old_answer = (seen(old), old_report.render())
         self.oracle.check(self, self._testMethodName, label, answer, old_answer, frozen=frozen)
+        return answer
 
     def policy_in(self, tmp, name, text, *, dot=False):
         root = Path(tmp, name)
@@ -266,8 +273,14 @@ class TestMatchesTheScripts(unittest.TestCase):
                     path.parent.mkdir(exist_ok=True)
                     path.write_text(("## Orchestration\n" if name == "agents" else "") + option, encoding="utf-8")
                     path.chmod(mode)
-                    self.compare(root, f"{rel} mode {mode:o}", frozen=os.geteuid() != 0)
+                    label = f"{rel} mode {mode:o}"
+                    privileged = os.geteuid() == 0
+                    answer = self.compare(root, label, frozen=not privileged)
                     path.chmod(0o644)
+                    if privileged:
+                        readable = self.compare(root, f"{rel} readable as root", frozen=False)
+                        self.assertEqual(answer, readable, label)
+                        self.assertIn("Review-options.post_cap_fix_review requires 0.124.0", "\n".join(answer[1]))
             root = make("agents-dir")
             (root / "AGENTS.md").mkdir()
             self.compare(root, "AGENTS.md directory")
@@ -284,15 +297,13 @@ class TestMatchesTheScripts(unittest.TestCase):
 
 class TestWorksWithoutTheScripts(unittest.TestCase):
     def test_the_check_runs_with_the_script_loader_unavailable(self):
-        def refuse(name):
-            raise AssertionError(f"imported the skill script {name}")
-
-        with tempfile.TemporaryDirectory() as tmp, patch.object(repo_markdown, "load_skill_script", refuse):
+        with tempfile.TemporaryDirectory() as tmp, patch("importlib.util.spec_from_file_location") as loader:
             root = Path(tmp)
             (root / "AGENTS.md").write_text('## Orchestration\n- Review-options: {"post_cap_fix_review": "once"}\n', encoding="utf-8")
             report = Report()
             repo_checks.check_skill_version_policy(root, report)
             self.assertIn("Review-options.post_cap_fix_review requires 0.124.0", "\n".join(report.render()))
+            loader.assert_not_called()
 
     def test_the_module_imports_only_the_standard_library_and_the_version_helper(self):
         tree = ast.parse(Path(REPO_ROOT, "tools/repo_policy.py").read_text(encoding="utf-8"))

@@ -93,7 +93,7 @@ class TestFileLock(unittest.TestCase):
             raise RuntimeError("body")
 
         new = self.same("raising", blocking=False, body=boom)
-        self.assertEqual(new[0], [True, ("RuntimeError", None)])
+        self.assertEqual(new, ([True, ("RuntimeError", None)], "0o640"))
         for lock in self.locks:
             path = self.path("after-error")
             outcome(lock, path, blocking=False, body=boom)
@@ -140,9 +140,10 @@ class TestFileLock(unittest.TestCase):
                 expected = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
                 self.assertEqual(modes, [expected] * len(self.locks), (code, blocking))
                 if code in (errno.EACCES, errno.EAGAIN, errno.EDEADLK) and not blocking:
-                    self.assertEqual(new[0], [False], (code, blocking))
+                    self.assertEqual(new, ([False], "0o640"), (code, blocking))
                 else:
-                    self.assertEqual([item[1] for item in new[0]], [code], (code, blocking))
+                    error_type = type(OSError(code, "x")).__name__
+                    self.assertEqual(new, ([(error_type, code)], "0o640"), (code, blocking))
 
     def test_a_file_replaced_after_the_lock_is_taken_is_noticed_with_the_real_stat_check(self):
         real_flock = fcntl.flock
