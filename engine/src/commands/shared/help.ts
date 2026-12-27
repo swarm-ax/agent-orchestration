@@ -3,9 +3,11 @@
  * texts are argparse's output at its fixed width, copied from Python; `help.process.test.ts`
  * fails when `orch_cli.py` or `orch_cli_options.py` changes one.
  */
-import { utf8Output } from "../../host/text.ts";
+import { printable, utf8Output } from "../../host/text.ts";
+import { selectionHelp } from "./selection-help.ts";
 
-const TEXTS = {
+const TEXTS: Readonly<Record<string, string>> = {
+  ...selectionHelp,
   select: `usage: orch.py select [options] [--repo-dir DIR]
 options:
   -h, --help                                     show this help message and exit
@@ -227,11 +229,17 @@ const lone = (command: string, argv: readonly string[]): readonly string[] =>
  * Python may colour or write in another encoding than UTF-8 is `undefined` too.
  */
 export function helpText(
-  command: keyof typeof TEXTS,
+  command: string,
   argv: readonly string[],
   env: Vars = host.env,
 ): string | undefined {
   const [flag, ...rest] = lone(command, argv);
   if (rest.length > 0 || (flag !== "--help" && flag !== "-h")) return undefined;
-  return mayColourUsage(env) || !utf8Output(env) ? undefined : TEXTS[command];
+  if (!Object.hasOwn(TEXTS, command) || mayColourUsage(env) || !utf8Output(env)) return undefined;
+  const text = TEXTS[command];
+  try {
+    return text === undefined ? undefined : printable(text, env);
+  } catch {
+    return undefined;
+  }
 }
