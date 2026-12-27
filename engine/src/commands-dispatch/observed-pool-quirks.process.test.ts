@@ -441,6 +441,44 @@ providers:
     defers: true,
     refused: true,
   },
+  {
+    name: "an executed model suffixed with the receipt effort names the same model",
+    args: args(),
+    ledger: poolReceipt("claude"),
+    files: { "assets.yaml": assets },
+    prepare: observed("claude", { executedModel: "claude-opus-5-5-high" }),
+  },
+  {
+    name: "a suffix in place of a reported effort stays with Python",
+    args: args(),
+    ledger: poolReceipt("claude"),
+    files: { "assets.yaml": assets },
+    prepare: observed("claude", { executedModel: "claude-opus-5-5-high" }, [
+      { id: "fastMode", value: false },
+    ]),
+    defers: true,
+  },
+  {
+    name: "an executed model suffixed with another effort stays with Python",
+    args: args(),
+    ledger: poolReceipt("claude"),
+    files: { "assets.yaml": assets },
+    prepare: observed("claude", { executedModel: "claude-opus-5-5-medium" }),
+    defers: true,
+    refused: true,
+  },
+  {
+    name: "a matching suffix does not override another reported effort",
+    args: args(),
+    ledger: poolReceipt("claude"),
+    files: { "assets.yaml": assets },
+    prepare: observed("claude", { executedModel: "claude-opus-5-5-high" }, [
+      { id: "effort", value: "medium" },
+      { id: "fastMode", value: false },
+    ]),
+    defers: true,
+    refused: true,
+  },
 ];
 
 await runCases(cases);
