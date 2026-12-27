@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   extractFlag,
   hasHelpFlag,
+  hookRejectionNote,
   setupNote,
   staleAdvice,
   tryLoadAssetsMap,
@@ -72,7 +73,11 @@ export function discoveryOutput(
   exitCode: number,
   stderr: string,
 ): string {
-  if (argv[0] === "select") return staleAdvice(env, stderr);
+  if (argv[0] === "select") {
+    const note =
+      hasHelpFlag(argv) || stderr.startsWith("usage:") ? "" : hookRejectionNote(env, cwd);
+    return note + staleAdvice(env, stderr);
+  }
   if (argv[0] !== "check" || exitCode !== 0 || hasHelpFlag(argv)) return stderr;
   const assets = tryLoadAssetsMap(env, cwd, extractFlag(argv, "--assets"));
   return stderr + setupNote(env, cwd, assets);

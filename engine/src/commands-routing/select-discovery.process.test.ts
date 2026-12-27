@@ -427,3 +427,41 @@ void test("check never creates discovery markers in cwd without an absolute stat
     }
   });
 });
+
+void test("select only reports hook rejections on admitted engine routes", () => {
+  withTemp((dir, assets) => {
+    const { binDir } = makeShim(dir);
+    const env = isoEnv(dir, assets, binDir, {
+      AO_ENGINE: "ts",
+      AO_OFFLINE: "1",
+      CODEX_HOME: join(dir, "codex"),
+      T3CODE_THREAD_ID: "fixture",
+    });
+    const cache = discoveryCachePath({ harness: "t3", env });
+    mkdirSync(join(cache, ".."), { recursive: true });
+    writeFileSync(cache + ".hook-rejection", "payload\n");
+    const call = (args: string[], runEnv = env) =>
+      spawnSync(process.execPath, [CLI, "select", ...args], {
+        cwd: dir,
+        encoding: "utf8",
+        env: runEnv,
+      });
+    const args = ["--complexity", "standard", "--risk", "low"];
+    const note = "note: discovery hook rejected capture:";
+    assert.ok(call(args).stderr.includes(note));
+    const bridge = spawnSync(process.execPath, [CLI, "--harness", "t3", "select", ...args], {
+      cwd: dir,
+      encoding: "utf8",
+      env,
+    });
+    assert.ok(bridge.stderr.includes(note));
+    assert.ok(!call(args, { ...env, AO_ENGINE: "python" }).stderr.includes(note));
+    assert.ok(!call([...args, "--bogus"]).stderr.includes(note));
+    assert.ok(!call([...args, "--ui", "--available", "codex:gpt-6-2-sol"]).stderr.includes(note));
+    writeFileSync(
+      assets,
+      ASSETS_UNPINNED + "\npreferences: {runtime: {slice_overrides: {select: python}}}\n",
+    );
+    assert.ok(!call(args).stderr.includes(note));
+  });
+});

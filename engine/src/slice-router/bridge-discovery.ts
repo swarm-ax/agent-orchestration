@@ -11,6 +11,7 @@ import {
   extractFlag,
   hasFlag,
   hasHelpFlag,
+  hookRejectionNote,
   tryLoadAssetsMap,
   type DiscoveryEnv,
 } from "../host/discovery-guard.ts";
@@ -114,6 +115,12 @@ const emit = (fn: ((t: string) => void) | undefined, fd: 1 | 2, s: string): void
     }
   }
 };
+function reportSelectHookRejection(argv: readonly string[], opts: Opts): void {
+  const { cmd, subArgv, globalHarness } = splitLeadingHarness(argv);
+  if (cmd !== "select" || hasHelpFlag(subArgv)) return;
+  const note = hookRejectionNote(opts.env, opts.cwd, globalHarness);
+  if (note) emit(opts.stderr, 2, note);
+}
 function withAssetsFlag(stdout: string, assetsArg: string | undefined): string {
   if (assetsArg === undefined) return stdout;
   const opt = ` --assets ${shellQuote(assetsArg)}`;
@@ -136,6 +143,7 @@ function applyAdmitted(
 ): BridgeArgvResult {
   if (admitted.kind === "held") {
     if (hasProvenArgparseError(ctx.cmd, ctx.subArgv, false)) return run(ctx.argv);
+    reportSelectHookRejection(ctx.argv, opts);
     emit(opts.stdout, 1, withAssetsFlag(admitted.stdout, ctx.assetsArg));
     emit(opts.stderr, 2, admitted.stderr);
     return { status: "exit", code: admitted.exitCode };
@@ -277,6 +285,9 @@ export function prepareBridgeArgv(
     ? (lastWire as NonNullable<typeof lastWire>).res
     : runBridge(argv, { ...opts, env, cwd });
   lastWire = undefined;
+  // Only a rewritten select is bridged with cached discovery.
+  if (res.status === "run" && res.argv.length > argv.length)
+    reportSelectHookRejection(argv, { ...opts, env, cwd });
   return res.status === "run" && res.pythonPrefix !== undefined
     ? { status: "run", argv: [...res.pythonPrefix, ...res.argv] }
     : res;
