@@ -197,6 +197,19 @@ for (const { args, expect, stage, freshHost = false } of forms) {
   });
 }
 
+void test("a checkout change is visible even with a saved fixture index", () => {
+  build(false);
+  const path = env.PATH ?? "";
+  const idle = () => ({ code: 0, stdout: "", stderr: "" });
+  const seed = observe(box, work, path, [], idle);
+  assert.deepEqual(observe(box, work, path, [], idle, seed).files, seed.files);
+
+  writeFileSync(join(work, "untracked-fixture.txt"), "fixture\n");
+  const live = observe(box, work, path, [], idle);
+  assert.notEqual(live.files["orchard/.git/index"], seed.files["orchard/.git/index"]);
+  assert.deepEqual(observe(box, work, path, [], idle, seed).files, live.files);
+});
+
 void test("totals by soak stage", (t) => {
   const toPort = forms.filter((row) => row.retired === undefined);
   const count = (label: string, rows: Form[]): void => {

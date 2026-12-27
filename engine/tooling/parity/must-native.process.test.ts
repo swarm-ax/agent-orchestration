@@ -6,15 +6,8 @@ import { join } from "node:path";
 import test, { after } from "node:test";
 
 import type { Run } from "../../src/slice-router/host-shape/tree.ts";
-import {
-  check,
-  differs,
-  readGaps,
-  readRows,
-  type Engine,
-  type Gap,
-  type Row,
-} from "./must-native.ts";
+import { differs, hideSource, setUp, type Engine } from "./must-native-host.ts";
+import { check, readGaps, readRows, type Gap, type Row } from "./must-native.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "must-native-test-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -249,7 +242,49 @@ log) ${fallsBack} ;;`,
     { args: ["log"], expect: "deferred: flag needs argparse", launcher: true },
   ];
   assert.deepEqual(check(installed, releaseRows, [], same(installed)), []);
+  const unexpectedFallback = binary("unexpected-fallback", `snapshot) ${fallsBack} ;;`);
+  const [routingProblem] = check(unexpectedFallback, releaseRows.slice(0, 1), [], same(installed));
+  assert.match(routingProblem ?? "", /fell to Python \(exit 97\)/u);
+  assert.match(
+    routingProblem ?? "",
+    /RELEASED in orch-launcher\.sh.*update the row in must-answer\.json/u,
+  );
   const writesThenDefers = binary("writes-before-defer", `log) touch unwanted; ${fallsBack} ;;`);
   const [problem] = check(writesThenDefers, releaseRows.slice(1), [], same(installed));
   assert.match(problem ?? "", /Python fallback changed the host/u);
+});
+
+void test("the sandbox hides the checkout and runs the requested entry point", () => {
+  const boxed = hideSource({ file: "candidate", lead: ["--example"] }, dir);
+  const mask = boxed.lead.lastIndexOf("--tmpfs");
+  assert.equal(boxed.file, "bwrap");
+  assert.ok(mask >= 0);
+  assert.deepEqual(boxed.lead.slice(mask + 1), [
+    join(import.meta.dirname, "../../.."),
+    "--",
+    "candidate",
+    "--example",
+  ]);
+});
+
+void test("the sandbox gives a cache under /tmp a trusted parent before binding it", () => {
+  const root = "/tmp/fixture";
+  const boxed = hideSource({ file: "candidate", lead: [] }, root);
+  const bind = boxed.lead.indexOf("--bind");
+  assert.ok(bind >= 2);
+  assert.deepEqual(boxed.lead.slice(bind - 2, bind + 3), ["--tmpfs", "/tmp", "--bind", root, root]);
+});
+
+void test("sandbox setup gives launcher fixtures a trusted parent regardless of TMPDIR", (t) => {
+  if (process.platform !== "linux") return t.skip("the launcher sandbox uses Linux namespaces");
+  const outside = "/var/tmp";
+  const previous = process.env.TMPDIR;
+  process.env.TMPDIR = outside;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+  });
+  const { root } = setUp(hideSource);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  assert.match(root, /^\/tmp\/must-native-/u);
 });

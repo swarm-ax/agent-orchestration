@@ -46,6 +46,32 @@ class NativeCrossJobAndSourceSelection(unittest.TestCase):
             cross,
         )
 
+    def test_cross_job_executes_the_linux_release_before_building_other_targets(self):
+        cross = self.jobs["native-linux-cross"]
+        build = cross.index("node tooling/native-build.ts linux-x64-musl")
+        stamp = cross.index('env -i "$scratch/orch-linux-x64-musl" --self-check')
+        parity = cross.index(
+            'node tooling/parity/must-native.ts "$scratch/orch-linux-x64-musl" --no-hide-source'
+        )
+        self.assertLess(build, stamp)
+        self.assertLess(stamp, parity)
+        self.assertLess(parity, cross.index("for target in linux-arm64-gnu"))
+
+    def test_unwrapped_musl_replay_uses_a_trusted_temporary_ancestor(self):
+        cross = self.jobs["native-linux-cross"]
+        self.assertIn("TMPDIR=/tmp node tooling/parity/must-native.ts", cross)
+
+    def test_launcher_paths_trigger_native_host_parity(self):
+        selection = self.jobs["native-selection"]
+        paths = selection.split('if git diff --quiet --no-renames "$CANDIDATE_BASE" HEAD -- engine/src/slice-router/host-shape/must-answer.json', 1)[1].split("; then", 1)[0]
+        for path in (
+            "engine/tooling/parity/must-native-host.ts",
+            "skills/agent-orchestration/scripts/orch",
+            "skills/agent-orchestration/scripts/orch-launcher.sh",
+            "skills/agent-orchestration/scripts/orch.py",
+        ):
+            self.assertIn(path, paths.split())
+
     def test_no_workflow_or_test_references_old_cross_matrix_job_names(self):
         old_names = ("native-linux-cross (", "Native cross-build (")
         for directory in (ROOT / ".github/workflows", ROOT / "tests"):
