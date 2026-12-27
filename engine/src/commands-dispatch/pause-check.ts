@@ -19,6 +19,8 @@ const CANONICAL = pythonRegex(
   String.raw`^ref (?:[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+)?#([1-9][0-9]*)\Z`,
 );
 // Python reads the digits around these as one number: a link's end, or a tab a URL parser drops.
+const SIMPLE_LABEL = pythonRegex(String.raw`^[a-z][a-z0-9_-]*\Z`);
+const GENERATED_ID = pythonRegex(String.raw`^i-[0-9a-f]{8}(?:-[0-9]+)?\Z`);
 const JOINS = pythonRegex(String.raw`\)[0-9]|[0-9]\t+[0-9]`);
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -68,6 +70,7 @@ function mayHold(
   keys: readonly string[],
   number: string | undefined,
   local: boolean,
+  simpleLabel: boolean,
   spelled: (text: string) => boolean,
 ): boolean {
   let lines: readonly string[];
@@ -97,7 +100,8 @@ function mayHold(
     if (!key.startsWith("ref ")) return spelled(key) || rows.length > 0;
     const other = CANONICAL.exec(key)?.[1];
     // A row carries a ref record when it spells the record's number too.
-    return other === undefined || other === number || rows.some((row) => spells(other).test(row));
+    if (other === undefined) return !simpleLabel || spelled(key) || rows.length > 0;
+    return other === number || rows.some((row) => spells(other).test(row));
   });
 }
 
@@ -113,6 +117,11 @@ export function requireNoPause(
 ): void {
   const named = number === undefined ? undefined : spells(number);
   const wanted = label?.toLowerCase();
+  const simpleLabel =
+    number === undefined &&
+    wanted !== undefined &&
+    SIMPLE_LABEL.test(wanted) &&
+    !GENERATED_ID.test(wanted);
   const spelled = (text: string): boolean =>
     named?.test(text) ?? (wanted !== undefined && text.toLowerCase().includes(wanted));
   for (const { name, path, text } of planTexts(folder, journal)) {
@@ -136,7 +145,15 @@ export function requireNoPause(
     if (
       own ||
       (named ?? wanted) === undefined ||
-      mayHold(path, text, keys, number, number === undefined && wanted !== undefined, spelled)
+      mayHold(
+        path,
+        text,
+        keys,
+        number,
+        number === undefined && wanted !== undefined,
+        simpleLabel,
+        spelled,
+      )
     )
       deferNow("a plan may pause this ref");
   }

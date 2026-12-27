@@ -22,6 +22,11 @@ const complexities = ["trivial", "standard", "hard", "frontier"];
 const risks = ["low", "medium", "high"];
 const rubricKeys = ["size", "uncertainty", "deps", "consequences", "verification", "coordination"];
 
+const PULL_URL = pythonRegex(
+  String.raw`^https://github\.com/[a-z0-9-]+/[a-z0-9_.-]+/pull/([1-9][0-9]{0,8})\Z`,
+);
+const SIMPLE_LABEL = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9_-]*\Z`);
+const GENERATED_ID = pythonRegex(String.raw`^i-[0-9a-f]{8}(?:-[0-9]+)?\Z`, "i");
 const PLAIN_RUN = pythonRegex(String.raw`^[A-Za-z0-9._:/-]+\Z`);
 const ESCAPE = pythonRegex(String.raw`%([0-9a-fA-F]{2})`);
 const STAMP = pythonRegex(
@@ -287,7 +292,9 @@ export function readReceipt(
   hooks?: DispatchHooks,
 ): string | Accepted {
   const { assetsPath, home, ledger, now } = prepared;
-  requireNoPause(`${home}/plans`, input.ref);
+  const urlNumber = PULL_URL.exec(input.ref)?.[1];
+  const plain = SIMPLE_LABEL.test(input.ref) && !GENERATED_ID.test(input.ref);
+  requireNoPause(`${home}/plans`, input.ref, urlNumber, plain ? input.ref : undefined);
   hooks?.onLedgerRead?.(insideLock);
   const view = loadDispatchLedger(journal, ledger, env.env);
   if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return badRef;

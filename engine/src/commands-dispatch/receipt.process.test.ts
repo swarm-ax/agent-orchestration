@@ -80,6 +80,7 @@ type Case = {
   work?: Record<string, string>;
   ref?: string;
   git?: boolean;
+  environment?: boolean;
   defers?: boolean;
   tz?: string;
   oracleSays?: string;
@@ -312,6 +313,91 @@ const cases: Case[] = [
     args: ["--ref", "x", "--selection", "bad id"],
     home: { "ledger.jsonl": " ".repeat(1024 * 1024 + 1) },
   },
+  {
+    name: "an observed worker and unrelated paused task",
+    environment: true,
+    ref: "task-beta",
+    extra: ["--worker-run", "run-1", "--observed", "observed.json", "--harness", "t3"],
+    work: {
+      "observed.json": JSON.stringify({
+        structuredContent: {
+          childRunId: "run-1",
+          childThreadId: "worker",
+          modelSelection: {
+            providerInstanceId: "claude",
+            model: "claude-opus-5-5",
+            options: [
+              { id: "effort", value: "high" },
+              { id: "fastMode", value: false },
+            ],
+          },
+        },
+      }),
+    },
+    home: paused({ "item 12": "wait" }),
+  },
+  {
+    name: "an unrelated plain task beside an item pause",
+    ref: "task-beta",
+    home: paused({ "item 12": "wait" }),
+  },
+  {
+    name: "an unrelated plain task beside a whole plan pause",
+    ref: "task-beta",
+    home: paused({ plan: "wait" }),
+  },
+  {
+    name: "an unrelated pull URL beside an item pause",
+    ref: "https://github.com/o/r/pull/7",
+    home: paused({ "item 12": "wait" }),
+  },
+  {
+    name: "an unrelated task beside a different ref pause",
+    ref: "task-beta",
+    home: paused({ "ref task-alpha": "wait" }),
+  },
+  {
+    name: "a matching ref pause still defers",
+    ref: "task-beta",
+    home: paused({ "ref task-beta": "wait" }),
+    defers: true,
+    oracleSays: "hold ref p/task-beta until the owner resumes it",
+  },
+  {
+    name: "a matching pull URL still defers",
+    ref: "https://github.com/o/r/pull/12",
+    home: paused({ "item 12": "wait" }),
+    defers: true,
+    oracleSays: "hold item p/12 until the owner resumes it",
+  },
+  {
+    name: "a generated item identifier remains ambiguous",
+    ref: "i-79403a38",
+    home: paused({ "item i-79403a38": "wait" }, [
+      "| Item | State | Needs owner |",
+      "| --- | --- | --- |",
+      "| Prune | pending | |",
+    ]),
+    defers: true,
+    oracleSays: "hold item p/i-79403a38 until the owner resumes it",
+  },
+  {
+    name: "a matching plain task still defers",
+    ref: "task-beta",
+    home: paused({ "item 12": "wait" }, [
+      "| ID | Item | State | PR / issue | Needs owner |",
+      "| --- | --- | --- | --- | --- |",
+      "| 12 | Prune | pending | task-beta | |",
+    ]),
+    defers: true,
+    oracleSays: "hold item p/12 until the owner resumes it",
+  },
+  {
+    name: "an unrelated task with a sidecar still defers",
+    ref: "task-beta",
+    home: { ...paused({ plan: "wait" }), "plans/p.threads.json": "{}" },
+    defers: true,
+  },
   { name: "plans without a pause", home: { "plans/p.md": "# plan\n" } },
   {
     name: "linked and dangling plans",
@@ -436,6 +522,7 @@ for (const spec of cases) {
         cwd: work,
         assetsPath: env.AGENT_ORCHESTRATION_ASSETS,
         repoRoot: work,
+        env: spec.environment === true ? env : undefined,
       });
       assert.deepEqual([tree(home), tree(work)], before, "the port must not write");
       const python = () =>
