@@ -10,7 +10,6 @@ const QUOTA_CODES = new Set([
   "project_spend_limit_exceeded",
   "organization_spend_limit_exceeded",
 ]);
-export const casefoldTrap = pythonRegex("[İıſK]", "g");
 const numericKey = pythonRegex(String.raw`^[0-9]+\Z`);
 const quotaMessage = pythonRegex(
   String.raw`\b(?:usage limit|rate limit|quota)\s+(?:reached|exceeded)\b|\b(?:hit|exceeded) your usage limit\b`,
@@ -73,15 +72,10 @@ export function codexError(error: Json, stamp: Instant | undefined): [string | n
   if (code === "thread_rollback_failed" || code === "active_turn_not_steerable") return [null];
   const raw = own(error, "message");
   const message = typeof raw === "string" ? raw : "";
-  const specialFold = message.search(casefoldTrap) >= 0;
-  if (!QUOTA_CODES.has(code ?? "")) {
-    if (specialFold) deferNow("casefold needs Python");
-    if (!quotaMessage.test(message)) return ["failed"];
-  }
+  if (!QUOTA_CODES.has(code ?? "") && !quotaMessage.test(message)) return ["failed"];
   const explicit = codexStamp(own(error, "reset_at"));
   if (explicit !== undefined) return ["quota", explicit.iso];
   if (stamp === undefined) return ["quota"];
-  if (specialFold) deferNow("casefold needs Python");
   const reset = relativeReset(message, stamp);
   if (reset !== undefined) return ["quota", reset];
   const match = zonedReset.exec(message);

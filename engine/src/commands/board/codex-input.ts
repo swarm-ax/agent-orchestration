@@ -1,10 +1,9 @@
 import { lstatSync, readdirSync } from "node:fs";
 
-import { opaqueText, pyPrintable } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { parseInstant } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
-import { casefoldTrap, codexError, codexStamp } from "./codex-reset.ts";
+import { codexError, codexStamp } from "./codex-reset.ts";
 import type { Input } from "./input.ts";
 import { isMap, own } from "./listing.ts";
 import { readText } from "./read.ts";
@@ -119,6 +118,10 @@ function record(value: unknown, state: State, snapshot: boolean): void {
 }
 
 const nonAscii = pythonRegex(String.raw`[^\x09\x0a\x0d\x20-\x7e]`);
+const escapedNonAscii = pythonRegex(
+  String.raw`\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[89a-f][0-9a-f])`,
+  "i",
+);
 const quoted = pythonRegex(String.raw`"(?:[^"\\]|\\.)*"`, "g");
 
 function checkDepth(line: string): void {
@@ -128,26 +131,12 @@ function checkDepth(line: string): void {
     if (char === "}" || char === "]") depth--;
     if (depth > 100) deferNow("input is nested too deeply");
   }
-  for (const match of line.matchAll(quoted)) {
-    const token = match[0];
-    if (!token.includes("\\u")) continue;
-    const decoded = JSON.parse(token) as string;
-    if (!decoded.isWellFormed()) deferNow("lone surrogate");
-    pyPrintable(decoded.replaceAll(casefoldTrap, "X"));
-  }
 }
 
 export function rollout(path: string, snapshot = false): Record<string, unknown> | undefined {
   const text = readText(path);
-  if (snapshot) {
-    // The original characters still reach the record parser. Only the ignore-case search needs
-    // a separate guard for Python's special folds.
-    try {
-      opaqueText(Buffer.from(text.replaceAll(casefoldTrap, "X")), "Codex rollout");
-    } catch {
-      return deferNow("Codex rollout encoding needs Python");
-    }
-  } else if (nonAscii.test(text)) deferNow("Codex rollout encoding needs Python");
+  if (nonAscii.test(text) || (snapshot && escapedNonAscii.test(text)))
+    deferNow("Codex rollout encoding needs Python");
   const state: State = {
     id: undefined,
     activity: undefined,

@@ -201,44 +201,12 @@ await runCases([
   snap("Codex output write failure is reported", [...file, "--out", "missing/out.json"], {
     files: { "rollout.jsonl": meta(0) },
   }),
-  single(
-    "admits raw Unicode in quota errors",
-    meta(0) +
-      start +
-      event("error", { message: "áéíóúñ—«» Quota reached. Try again in 5m. OK" }) +
-      end,
-  ),
-  snap("Codex writes escaped Unicode quota input", [...file, "--out", "out.json"], {
-    files: {
-      "rollout.jsonl":
-        meta(0) +
-        start +
-        `{"timestamp":"${stamp}","type":"event_msg","payload":{"type":"error","turn_id":"a","message":"\\u00e1\\u00e9\\u00ed\\u00f3\\u00fa\\u00f1\\u2014\\u00ab\\u00bb quota reached. Try again in 5m."}}\n`,
-      "out.json": "keep\n",
-    },
-    vars: { LC_ALL: "C", PYTHONUTF8: "0" },
-    mutates: true,
-  }),
-  single("admits casefold letters in ignored fields", meta(0) + event("other", { text: "İıſKK" })),
-  single(
-    "ignores casefold letters when a known quota has an explicit reset",
-    meta(0) + start + event("error", { ...quota, message: "İıſKK", reset_at: stamp }),
-  ),
   unsupported(
-    "casefold-sensitive quota message",
-    meta(0) + start + event("error", { message: "Usage lİmit reached" }),
-    "casefold needs Python",
-  ),
-  unsupported(
-    "opaque Unicode outside the supported ranges",
-    meta(0) + '"🫠"\n',
+    "non-ASCII bytes",
+    meta(0) + event("other", { message: "café" }),
     "Codex rollout encoding needs Python",
   ),
-  unsupported(
-    "escaped Unicode outside the supported ranges",
-    meta(0) + '"\\ud83e\\udee0"\n',
-    "a value holds text Python may read differently",
-  ),
+  unsupported("escaped non-ASCII", meta(0) + '"\\u00e9"\n', "Codex rollout encoding needs Python"),
   unsupported(
     "timestamp forms outside the supported range",
     meta(0, "0000-12-01T10:00:00Z"),
