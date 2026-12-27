@@ -58,23 +58,14 @@ const retention = pythonRegex(String.raw`^[1-9][0-9]{0,5}\Z`);
 const hint = "use a new --idempotency-key after addressing this result";
 function parse(command: string, argv: string[], caller: Caller) {
   const spec = forms[command];
-  if (!spec || !Object.hasOwn(forms, command)) return;
-  const ns: Record<string, unknown> = {
-    cmd: command,
-    current_harness: null,
-    full: false,
-    assets: null,
-    now: null,
-  };
-  for (const name of spec.nulls.split(" ")) ns[name] = null;
+  if (!Object.hasOwn(forms, command) || spec === undefined) return;
+  const ns: Record<string, unknown> = { cmd: command, full: false };
+  for (const name of ("current_harness assets now " + spec.nulls).split(" ")) ns[name] = null;
   for (const name of spec.booleans.split(" ")) ns[name] = false;
   const args = [...argv];
   if (command === "item") {
-    const plan = args.shift(),
-      item = args.shift();
+    const [plan = "", item = ""] = args.splice(0, 2);
     if (
-      plan === undefined ||
-      item === undefined ||
       !slug.test(plan) ||
       !slug.test(item) ||
       ["sync", "ready", "lifecycle", "handoff"].includes(plan)
@@ -86,6 +77,26 @@ function parse(command: string, argv: string[], caller: Caller) {
     if (args.shift() !== "acquire") return;
     Object.assign(ns, { verb: "acquire", outcome: "ok" });
   }
+  const clean = readFlags(argv, args, ns, spec, caller);
+  if (clean === undefined) return;
+  if (!validForm(command, ns)) return;
+  return { ns, clean };
+}
+function validForm(command: string, ns: Record<string, unknown>) {
+  if (command === "item") return ns.state !== null;
+  if (command === "operator-turn") return ![ns.owner, ns.operation, ns.resource].includes(null);
+  return (
+    ns.event === "friction" &&
+    [ns.ref, ns.repo].every((v) => v === null || (typeof v === "string" && slug.test(v)))
+  );
+}
+function readFlags(
+  argv: string[],
+  args: string[],
+  ns: Record<string, unknown>,
+  spec: Form,
+  caller: Caller,
+) {
   const clean = argv.slice(0, argv.length - args.length);
   while (args.length) {
     const token = args.shift() ?? "";
@@ -105,19 +116,7 @@ function parse(command: string, argv: string[], caller: Caller) {
     ns[name] = value;
     if (name !== "assets") clean.push("--" + name, value);
   }
-  if (command === "item" && ns.state === null) return;
-  if (
-    command === "log" &&
-    (ns.event !== "friction" ||
-      [ns.ref, ns.repo].some((v) => v !== null && (typeof v !== "string" || !slug.test(v))))
-  )
-    return;
-  if (
-    command === "operator-turn" &&
-    (ns.owner === null || ns.operation === null || ns.resource === null)
-  )
-    return;
-  return { ns, clean };
+  return clean;
 }
 function capture(command: string, args: string[], caller: Caller): Output {
   if (command === "operator-turn")
@@ -157,7 +156,7 @@ function physical(path: string): string {
   const parent = dirname(path);
   return parent === path ? path : join(physical(parent), path.slice(parent.length));
 }
-export function prepareKey(
+function prepareKey(
   command: string,
   argv: string[],
   caller: Caller,
@@ -211,4 +210,43 @@ export function prepareKey(
   } catch {
     return undefined;
   }
+}
+
+export const validKey = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,128}\Z`);
+
+export function unsupportedOptions(argv: string[], harness: string | null): boolean {
+  if (harness?.startsWith("-") === true) return true;
+  return (
+    (harness !== null || argv.includes("--help") || argv.includes("-h")) &&
+    argv.some((arg) => arg.split("=")[0] === "--idempotency-key")
+  );
+}
+type Reply = { jsonrpc: string; id: unknown; result?: unknown; error?: unknown };
+export function keyedAction(
+  command: string,
+  argv: string[],
+  caller: Caller,
+  id: unknown,
+  index: number,
+  key: string | undefined,
+  encode: (v: unknown) => string,
+): Reply | (() => Reply) | undefined {
+  const separate = argv[index] === "--idempotency-key";
+  if (key === undefined || (separate && key.startsWith("-"))) return;
+  const run = prepareKey(command, argv.toSpliced(index, separate ? 2 : 1), caller, key, encode);
+  if (!run) return;
+  const refused = {
+    jsonrpc: "2.0",
+    id,
+    error: { code: -32000, message: "Command could not complete; check inputs and local state" },
+  };
+  if (!validKey.test(key)) return refused;
+  const execute = () => {
+    try {
+      return { jsonrpc: "2.0", id, result: run() };
+    } catch {
+      return refused;
+    }
+  };
+  return Object.assign(execute, { keyed: true });
 }

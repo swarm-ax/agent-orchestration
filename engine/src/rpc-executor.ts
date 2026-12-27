@@ -5,7 +5,7 @@ import { helpText } from "./commands/shared/help.ts";
 import { parseScope } from "./commands/shared/namespace.ts";
 import { record } from "./contracts.ts";
 import { pythonRegex } from "./parity/regex.ts";
-import { directory, prepareKey } from "./rpc-idempotency.ts";
+import { directory, keyedAction, unsupportedOptions, validKey } from "./rpc-idempotency.ts";
 import {
   dispatchSliceA,
   SLICE_A_COMMANDS,
@@ -15,7 +15,6 @@ import {
 import { resetWrite, writeGuard } from "./slice-router/wrote.ts";
 
 const sliceA = new Set<string>(SLICE_A_COMMANDS);
-const validKey = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,128}\Z`);
 const floating = pythonRegex("[.eE]");
 const tokens = pythonRegex(
   String.raw`"(?:[^"\x5c]|\x5c.)*"|-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?`,
@@ -169,10 +168,8 @@ function prepare(
       id,
       "usage: orch.py [-h] <command> ...\norch.py: error: argument --harness: expected one argument\n",
     );
-  if (harness !== null && harness.startsWith("-")) return defer;
   if (batch && command === "surface") return defer;
-  if (harness !== null && argv.some((arg) => arg.split("=")[0] === "--idempotency-key"))
-    return defer;
+  if (unsupportedOptions(argv, harness)) return defer;
   return commandAction(command, argv, method, id, withHarness(caller, harness));
 }
 
@@ -235,6 +232,10 @@ function parserReply(
   return command === "snapshot" ? snapshotPathError(argv, id) : undefined;
 }
 
+function keyValue(argv: string[], index: number) {
+  const flag = argv[index];
+  return flag === "--idempotency-key" ? argv[index + 1] : flag?.slice("--idempotency-key=".length);
+}
 function commandAction(
   command: string,
   argv: string[],
@@ -242,11 +243,6 @@ function commandAction(
   id: unknown,
   caller: Caller,
 ): Action {
-  if (
-    (argv.includes("--help") || argv.includes("-h")) &&
-    argv.some((a) => a.split("=")[0] === "--idempotency-key")
-  )
-    return defer;
   const answer = parserReply(command, argv, id, caller);
   if (answer !== undefined) return answer;
   const index = argv.findIndex(
@@ -254,8 +250,7 @@ function commandAction(
   );
   const keyed = index !== -1;
   const flag = argv[index];
-  const key =
-    flag === "--idempotency-key" ? argv[index + 1] : flag?.slice("--idempotency-key=".length);
+  const key = keyValue(argv, index);
   if (
     keyed &&
     key === undefined &&
@@ -278,24 +273,7 @@ function commandAction(
     !validKey.test(key)
   )
     return error(id, -32000, "Command could not complete; check inputs and local state");
-  if (keyed) {
-    if (key === undefined || (flag === "--idempotency-key" && key.startsWith("-"))) return defer;
-    const args = argv.toSpliced(index, flag === "--idempotency-key" ? 2 : 1);
-    const run = prepareKey(command, args, caller, key, encode);
-    if (!run) return defer;
-    const refused = error(id, -32000, "Command could not complete; check inputs and local state");
-    if (!validKey.test(key)) return refused;
-    return Object.assign(
-      () => {
-        try {
-          return { jsonrpc: "2.0", id, result: run() };
-        } catch {
-          return refused;
-        }
-      },
-      { keyed: true },
-    );
-  }
+  if (keyed) return keyedAction(command, argv, caller, id, index, key, encode) ?? defer;
   // Even a surface query can record a gate when an index exists.
   if (command === "surface" || !supported.has(command)) return defer;
   return () => invoke(command, argv, id, caller);
