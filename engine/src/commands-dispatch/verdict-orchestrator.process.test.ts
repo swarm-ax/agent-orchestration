@@ -15,6 +15,22 @@ const ledger = lines(selection);
 
 await runCases([
   {
+    name: "exact shorthand orchestrator with an auto-activating policy and cache disabled",
+    ledger,
+    args: flags({ "--ref": ref }),
+    policy: "High risk: class:auto-activating; db/migrations/**",
+    env: { AO_LEDGER_CACHE: "0" },
+    strictState: true,
+  },
+  {
+    name: "exact shorthand orchestrator with an auto-activating policy and cache enabled",
+    ledger,
+    args: flags({ "--ref": ref }),
+    policy: "High risk: class:auto-activating; db/migrations/**",
+    defers: true,
+    strictState: true,
+  },
+  {
     name: "exact shorthand orchestrator binds a verified turn",
     ledger,
     args: flags({

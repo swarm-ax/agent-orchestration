@@ -7,7 +7,7 @@ import { gateLabel, gateRepoLabel, validEntry } from "../commands/ledger/gate-ro
 import { ordinaryBudget } from "../commands/review/outcome.ts";
 import { reviewRows } from "../commands/review/review-rows.ts";
 import { readPolicy } from "../commands/selection/io.ts";
-import { parseField } from "../commands/selection/policy-fields.ts";
+import { dispatchPolicyField, parseField } from "../commands/selection/policy-fields.ts";
 import { loadPolicy, preference, type PolicyRead, type YamlMap } from "../core/entry.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 import type { Subject } from "./verdict-subject.ts";
@@ -17,14 +17,18 @@ const positive = (value: unknown): number | undefined =>
 
 export type BudgetOptions = ReturnType<typeof budgetOptions>;
 
-/** `project: false` leaves the repository policy out, as Python does for another repository. */
+/** Select supplies its own journal reader and uses the selection grammar. */
 export function budgetOptions(
   assets: YamlMap,
   env: DispatchEnv,
   project = true,
   read?: PolicyRead,
 ): { max_rounds: number; round_counting: "patch" | "review"; on_cap: unknown } {
-  const check = (key: string, value: string) => parseField(key, value, env.repoRoot).errors;
+  // Python's cap history can write its selection cache. Extend the worker verdict only
+  // when that cache is disabled, since dispatch does not reproduce the file.
+  const field =
+    read === undefined && env.env?.AO_LEDGER_CACHE === "0" ? dispatchPolicyField : parseField;
+  const check = (key: string, value: string) => field(key, value, env.repoRoot).errors;
   const policy =
     read === undefined
       ? readPolicy(env.repoRoot, check, false)
