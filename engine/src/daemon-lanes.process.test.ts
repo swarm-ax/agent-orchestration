@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { writeFileSync } from "node:fs";
+import { cpSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type AddressInfo } from "node:net";
 import process from "node:process";
 import test from "node:test";
@@ -500,4 +500,77 @@ await test("missing python3 spawn ENOENT does not trigger an unhandled rejection
   } finally {
     process.env.PATH = prevPath;
   }
+});
+
+await test("R3/F7: three sequential same-context probe deferrals with worker cap 1 reuse the same Python worker", async (t) => {
+  const { dir } = isolate(t);
+  cpSync("contracts", dir + "/engine/contracts", { recursive: true });
+  writeFileSync(
+    dir + "/assets.yaml",
+    "preferences:\n  daemon:\n    mode: on\n    idle_exit_seconds: 60\n",
+  );
+  process.env.AO_LANE2_MAX_WORKERS = "1";
+  process.env.AO_LANE2_TIMEOUT_MS = "5000";
+  writeFileSync(
+    dir + "/engine/bridge.py",
+    `import json, os, sys
+for line in sys.stdin.buffer:
+    _, raw = line.split(b"\\t", 1)
+    req = json.loads(raw.decode("utf-8"))
+    cmd = (req.get("params") or {}).get("command")
+    print(json.dumps({"jsonrpc": "2.0", "id": req.get("id"), "result": {"status": 0, "stdout": f"py:{os.getpid()}:{cmd}", "stderr": ""}}, separators=(",", ":")), flush=True)
+`,
+  );
+  const code = `import { daemon } from ${JSON.stringify(dir + "/engine/src/daemon.ts")}; process.exitCode = await daemon("60", undefined, "ts");`;
+  const child = Object.assign(
+    spawn(process.execPath, ["--input-type=module", "-e", code], {
+      stdio: ["ignore", "pipe", "pipe"],
+    }),
+    { errors: "" },
+  );
+  child.stderr.on("data", (chunk) => {
+    child.errors += String(chunk);
+  });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+      child.kill();
+      await closed;
+    }
+  });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  const { remote } = await client(dir);
+
+  const health0 = JSON.parse(
+    (await remote('{"jsonrpc":"2.0","id":1,"method":"daemon.health"}')) ?? "{}",
+  ) as { result?: { worker_pid?: number } };
+  assert.equal(health0.result?.worker_pid, child.pid);
+
+  const probePids = new Set<string>();
+  for (const id of [40, 41, 42]) {
+    const reply = await remote(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method: "mutate",
+        params: { command: "probe", argv: [`--idempotency-key=k-r3-${id}`] },
+      }),
+      undefined,
+      10_000,
+    );
+    const parsed = JSON.parse(reply ?? "{}") as { result?: { stdout?: string } };
+    const stdout = parsed.result?.stdout ?? "";
+    assert.equal(stdout.endsWith(":probe"), true, String(reply));
+    probePids.add(stdout.split(":")[1] ?? "");
+    const health = JSON.parse(
+      (await remote(JSON.stringify({ jsonrpc: "2.0", id: 50 + id, method: "daemon.health" }))) ??
+        "{}",
+    ) as { result?: { lane2_workers?: number } };
+    assert.ok((health.result?.lane2_workers ?? 0) <= 1, JSON.stringify(health));
+  }
+  assert.equal(
+    probePids.size,
+    1,
+    `expected cap-1 Python worker reuse across 3 probe defers, saw PIDs: ${[...probePids].join(",")}`,
+  );
 });

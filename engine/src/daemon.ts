@@ -8,6 +8,7 @@ import {
   socketPath,
   runtimePath,
   scriptsId,
+  scriptsPath,
   scriptsRoot,
   engineId,
   engineRoot,
@@ -21,16 +22,23 @@ import {
   frame,
   matchesCaller,
   parseDaemonLimits,
+  rpcErrorReply,
   settings,
   shouldSplitLaneBatch,
   type Frame,
 } from "./daemon-lanes.ts";
 import { DaemonLedgerSessions, handleLedgerRpc, isLedgerRpc } from "./daemon-ledger-rpc.ts";
+import { interpreter } from "./daemon-path.ts";
 import { handleServiceRpc, isServiceRpc } from "./daemon-services-rpc.ts";
-import { workerProcess } from "./daemon-worker.ts";
+import { workerProcess, type DaemonBackend } from "./daemon-worker.ts";
 
 type RuntimeServices = import("./daemon-runtime-services.ts").DaemonRuntimeServices;
 type EventBus = import("./daemon-events.ts").EventBus;
+
+const noPython = "Python unavailable for deferred RPC; action: install python3";
+type Caller = { cwd: string | undefined; py: string | null | undefined; assets: string };
+type PythonState = { python?: string | undefined; required: boolean; scriptsId?: string };
+type Dispatch = (l: string, b: unknown, sig?: AbortSignal, c?: Caller) => Promise<string>;
 
 type Respond = (
   line: string,
@@ -39,7 +47,7 @@ type Respond = (
   request?: Frame,
   signal?: AbortSignal,
   budget?: number,
-  socketCwd?: string,
+  caller?: Caller,
 ) => Promise<string>;
 function splitBatch(items: unknown[]) {
   return shouldSplitLaneBatch(items) || items.some(isServiceRpc) || items.some(isLedgerRpc);
@@ -47,13 +55,15 @@ function splitBatch(items: unknown[]) {
 
 function responder(
   path: string,
-  worker: ReturnType<typeof workerProcess>,
+  worker: Awaited<ReturnType<typeof workerProcess>>,
   lanePool: LanePool,
   timer: NodeJS.Timeout,
   { events, services }: Pick<ListenArgs, "events" | "services">,
-  dispatch: (line: string, batch: unknown, signal?: AbortSignal) => Promise<string>,
+  dispatch: Dispatch,
 ): Respond {
-  return async (line, context, skew = false, request = frame(line), signal, budget, socketCwd) => {
+  const workerPid = () => worker.child?.pid ?? process.pid;
+  const resolveCwd = (req: Frame, c?: Caller) => (df.validCwd(req.cwd) ? req.cwd : c?.cwd);
+  return async (line, context, skew = false, request = frame(line), signal, budget, caller) => {
     const header = { jsonrpc: "2.0", id: request.id ?? null };
     if (skew)
       return JSON.stringify({ ...header, error: { code: -32001, message: "VERSION_SKEW" } });
@@ -63,8 +73,8 @@ function responder(
         line,
         request,
         context,
-        socketCwd,
-        (itemLine, item) => dispatch(itemLine, item, signal),
+        caller?.cwd,
+        (itemLine, item) => dispatch(itemLine, item, signal, caller),
         splitBatch(request),
       );
       events.committed(request, reply);
@@ -90,7 +100,7 @@ function responder(
         scripts_id: scriptsId,
         engine_root: engineRoot,
         pid: process.pid,
-        worker_pid: worker.child.pid,
+        worker_pid: workerPid(),
         worker_alive: worker.alive(),
         lane2_workers: lanePool.workerCount,
         services: request.method === "daemon.health" ? services.status() : undefined,
@@ -103,8 +113,8 @@ function responder(
       };
       return "id" in request ? JSON.stringify({ ...header, result }) : "";
     }
-    const callerCwd = df.validCwd(request.cwd) ? request.cwd : socketCwd;
-    const reply = await dispatch(df.withCwd(context, callerCwd) + "\t" + line, request, signal);
+    const cwd = resolveCwd(request, caller);
+    const reply = await dispatch(df.withCwd(context, cwd) + "\t" + line, request, signal, caller);
     events.committed(request, reply);
     return reply;
   };
@@ -188,12 +198,12 @@ function closing(server: Server): Promise<void> {
 
 async function serve(
   socket: Socket,
-  python: string | undefined,
+  pythonState: PythonState,
   currentEngine: () => boolean,
   respond: Respond,
 ) {
   let context: string | undefined;
-  let socketCwd: string | undefined;
+  let caller: Caller | undefined;
   let acknowledge = false;
   const closed = new AbortController();
   socket.once("close", () => closed.abort());
@@ -201,21 +211,30 @@ async function serve(
     const request = frame(line);
     if (context === undefined || request.method === "daemon.hello") {
       if (!currentEngine()) return;
-      if (!matchesCaller(request, python)) {
+      if (!matchesCaller(request, pythonState.python, pythonState.required)) {
         socket.end((await respond(line, "null", true, request)) + "\n");
         return;
       }
       context = JSON.stringify(request.context ?? null);
-      socketCwd = df.validCwd(request.cwd) ? request.cwd : undefined;
+      const py = typeof request.python === "string" ? request.python : null;
+      caller = {
+        cwd: df.validCwd(request.cwd) ? request.cwd : undefined,
+        py: request.context === undefined ? undefined : py,
+        assets: typeof request.assets === "string" ? request.assets : "",
+      };
     }
     const control = controlFrame(request);
     if (control) acknowledge = request.cwd !== undefined;
-    const reply = await respond(line, context, false, request, closed.signal, undefined, socketCwd);
+    const reply = await respond(line, context, false, request, closed.signal, undefined, caller);
     if (reply || (acknowledge && !control)) socket.write(reply + "\n");
   }
 }
 
-export async function daemon(seconds?: string, httpPort?: string): Promise<number> {
+export async function daemon(
+  seconds?: string,
+  httpPort?: string,
+  backend?: DaemonBackend,
+): Promise<number> {
   const config = await settings(true);
   const { idle, port, lane2MaxWorkers, lane2TimeoutMs } = parseDaemonLimits(
     config,
@@ -259,6 +278,8 @@ export async function daemon(seconds?: string, httpPort?: string): Promise<numbe
       services: new DaemonRuntimeServices(undefined, process.env.AO_DAEMON_STATE_STORE),
       ledger: new DaemonLedgerSessions(),
       config,
+      backend: backend ?? "python",
+      pythonState: { required: false },
       port,
       lane2MaxWorkers,
       lane2TimeoutMs,
@@ -295,9 +316,13 @@ function watchFailure(path: string, error: unknown) {
   return new Error(`${JSON.stringify(path)}: ${reason}`, { cause: error });
 }
 
-function watchSources(signal: AbortSignal, stop: () => void) {
-  const paths = [engineRoot + "/src", scriptsRoot, engineRoot + "/bridge.py"];
-  const snapshots = new Map<string, string>();
+function watchSources(
+  paths: string[],
+  signal: AbortSignal,
+  stop: () => void,
+  snapshots: Map<string, string>,
+) {
+  const checkStartup = snapshots.size === 0;
   function snapshot(path: string) {
     const stat = lstatSync(path, { throwIfNoEntry: false });
     if (stat === undefined) return;
@@ -330,6 +355,7 @@ function watchSources(signal: AbortSignal, stop: () => void) {
       throw watchFailure(path, error);
     }
   }
+  if (!checkStartup) return;
   for (const path of paths) {
     const source = changedDuringStartup(path);
     if (source !== undefined) {
@@ -347,16 +373,27 @@ type ListenArgs = {
   services: RuntimeServices;
   ledger: DaemonLedgerSessions;
   config: { delay: number; durable: boolean };
+  backend: DaemonBackend;
+  pythonState: PythonState;
   port?: number | undefined;
   lane2MaxWorkers: number;
   lane2TimeoutMs: number;
 };
 async function listen(args: ListenArgs): Promise<number> {
-  const { config } = args;
+  const { config, backend, pythonState } = args;
+  const snapshots = new Map<string, string>();
   const lanePool = new LanePool({
     maxWorkers: args.lane2MaxWorkers,
     timeoutMs: args.lane2TimeoutMs,
     durable: config.durable,
+    backend,
+    onSpawnPython: () => {
+      if (pythonState.scriptsId !== undefined) return;
+      watchSources([scriptsRoot, engineRoot + "/bridge.py"], sources.signal, stop, snapshots);
+      pythonState.scriptsId = directoryId(scriptsRoot);
+      pythonState.required = true;
+      pythonState.python = interpreter()?.id;
+    },
   });
   const clients = new Map<number, () => void>();
   const server = createServer();
@@ -392,15 +429,20 @@ async function listen(args: ListenArgs): Promise<number> {
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
   try {
-    watchSources(sources.signal, stop);
-    const dispatcher = workerProcess(stop, config);
+    const dispatcher = await workerProcess(stop, config, backend);
     try {
+      const pyBacked = dispatcher.child !== undefined;
+      pythonState.python = dispatcher.python;
+      pythonState.required = pyBacked;
+      const pyPaths = pyBacked ? [scriptsRoot, engineRoot + "/bridge.py"] : [];
+      watchSources([engineRoot + "/src", ...pyPaths], sources.signal, stop, snapshots);
+      if (pyBacked) pythonState.scriptsId = directoryId(scriptsRoot);
       await runServer(server, dispatcher, lanePool, clients, stop, sources.signal, args);
     } finally {
       dispatcher.close();
       await Promise.all([
         lanePool.close(),
-        dispatcher.alive() ? exited(dispatcher.child) : Promise.resolve(),
+        dispatcher.child && dispatcher.alive() ? exited(dispatcher.child) : Promise.resolve(),
       ]);
     }
   } finally {
@@ -417,20 +459,20 @@ async function listen(args: ListenArgs): Promise<number> {
 
 async function runServer(
   server: ReturnType<typeof createServer>,
-  dispatcher: ReturnType<typeof workerProcess>,
+  dispatcher: Awaited<ReturnType<typeof workerProcess>>,
   lanePool: LanePool,
   clients: Map<number, () => void>,
   stop: () => void,
   signal: AbortSignal,
   args: ListenArgs,
 ) {
-  const { path, idle, runtime, port } = args;
+  const { path, idle, runtime, port, pythonState } = args;
   let pending = 0;
   let accepted = 0;
   const timer = setTimeout(() => {
     if (pending === 0) stop();
   }, idle * 1000);
-  async function dispatch(line: string, batch: unknown, reqSignal?: AbortSignal) {
+  async function dispatch(line: string, batch: unknown, reqSignal?: AbortSignal, caller?: Caller) {
     // A reconcile stops when its client disconnects or the daemon stops (#1515 review F1).
     const rpcSignal = reqSignal === undefined ? signal : AbortSignal.any([reqSignal, signal]);
     const serviceReply = handleServiceRpc(args.services, batch, rpcSignal);
@@ -440,16 +482,28 @@ async function runServer(
     pending++; // An async service reply (daemon.fleet.reconcile) also holds the idle timer.
     try {
       if (reply !== undefined) return await reply;
-      return classifyLane(batch) === "slow-io"
-        ? await lanePool.dispatch(line, batch, reqSignal)
-        : await dispatcher.dispatch(line, batch);
+      if (classifyLane(batch) === "slow-io")
+        return await lanePool.dispatch(line, batch, reqSignal, {
+          key: `slow-io|${caller?.py ?? ""}|${caller?.assets ?? ""}`,
+          guard: () =>
+            caller?.py !== undefined && caller.py !== (pythonState.python ?? interpreter()?.id)
+              ? rpcErrorReply(batch, line, -32001, "VERSION_SKEW")
+              : undefined,
+        });
+      return (
+        (await dispatcher.dispatch(line, batch)) ?? rpcErrorReply(batch, line, -32000, noPython)
+      );
     } finally {
       if (--pending === 0) timer.refresh();
     }
   }
   function currentEngine() {
     try {
-      if (directoryId(engineRoot) === engineId && directoryId(scriptsRoot) === scriptsId)
+      if (
+        directoryId(engineRoot) === engineId &&
+        directoryId(scriptsPath) === scriptsId &&
+        (pythonState.scriptsId === undefined || directoryId(scriptsRoot) === pythonState.scriptsId)
+      )
         return true;
     } catch {
       // A missing checkout is stale too.
@@ -465,14 +519,14 @@ async function runServer(
     });
     socket.once("close", () => clients.delete(id));
 
-    void serve(socket, dispatcher.python, currentEngine, respond).catch((error: unknown) => {
+    void serve(socket, pythonState, currentEngine, respond).catch((error: unknown) => {
       if (error instanceof df.FrameOverflow) {
         socket.end(df.oversizeReply);
       } else socket.destroy();
     });
   });
   try {
-    await spawned(dispatcher.child);
+    if (dispatcher.child) await spawned(dispatcher.child);
     server.listen(path);
     await df.listening(server);
     chmodSync(path, 0o600);

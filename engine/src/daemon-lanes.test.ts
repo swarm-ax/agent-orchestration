@@ -469,3 +469,189 @@ await test("LanePool evicts an idle worker that exits externally when maxWorkers
   assert.equal(pool.workerCount, 1);
   await pool.close();
 });
+
+await test("F7: LanePool reuses TS and Python fallback workers in the same context without cross-context reuse", async () => {
+  const spawns: { durable: boolean; kind: string; key: string }[] = [];
+  const created: (ReturnType<typeof fakeWorker> & { kind: string; key: string })[] = [];
+  const pool = new LanePool({
+    maxWorkers: 2,
+    timeoutMs: 5000,
+    durable: false,
+    backend: "ts",
+    canUsePython: () => true,
+    spawnWorker: (durable, kind, key) => {
+      spawns.push({ durable, kind, key });
+      const idx = created.length;
+      const fw = fakeWorker((frame) => {
+        if (kind === "ts") return Promise.resolve('{"status":"defer"}');
+        const req = JSON.parse(frame.slice(frame.indexOf("\t") + 1)) as { id: number };
+        return Promise.resolve(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: req.id,
+            result: { status: 0, stdout: `${kind}:${idx}:${key}`, stderr: "" },
+          }),
+        );
+      }, idx);
+      const entry = { ...fw, kind, key };
+      created.push(entry);
+      return fw.worker;
+    },
+  });
+
+  for (const id of [1, 2, 3]) {
+    const req = { jsonrpc: "2.0", id, method: "query", params: { command: "probe" } };
+    const reply = await pool.dispatch(rpcLine(req), req, undefined, { key: "ctx-a" });
+    assert.ok(reply.includes('"stdout":"python:1:ctx-a"'), reply);
+  }
+  assert.deepEqual(spawns, [
+    { durable: false, kind: "ts", key: "ctx-a" },
+    { durable: false, kind: "python", key: "ctx-a" },
+  ]);
+  assert.deepEqual(created[0]?.kills, []);
+  assert.deepEqual(created[1]?.kills, []);
+
+  // An incompatible context must never reuse the ctx-a Python worker.
+  const reqOther = { jsonrpc: "2.0", id: 4, method: "query", params: { command: "probe" } };
+  const otherReply = await pool.dispatch(rpcLine(reqOther), reqOther, undefined, {
+    python: true,
+    key: "ctx-b",
+  });
+  assert.ok(otherReply.includes('"stdout":"python:2:ctx-b"'), otherReply);
+  assert.equal(spawns.length, 3);
+  assert.equal(pool.workerCount, 2);
+
+  await pool.close();
+  assert.equal(pool.workerCount, 0);
+});
+
+await test("R3/F7: LanePool with maxWorkers=1 reuses the eligible Python worker across three sequential probe deferrals", async () => {
+  const spawns: { kind: string; key: string }[] = [];
+  const pool = new LanePool({
+    maxWorkers: 1,
+    timeoutMs: 5000,
+    durable: false,
+    backend: "ts",
+    canUsePython: () => true,
+    spawnWorker: (_durable, kind, key) => {
+      const idx = spawns.length;
+      spawns.push({ kind, key });
+      return fakeWorker((frame) => {
+        const req = JSON.parse(frame.slice(frame.indexOf("\t") + 1)) as {
+          id: number;
+          params?: { argv?: string[] };
+        };
+        if (kind === "ts") {
+          if (req.params?.argv?.includes("--help") === true)
+            return Promise.resolve(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: req.id,
+                result: { status: 0, stdout: "ts-help", stderr: "" },
+              }),
+            );
+          return Promise.resolve('{"status":"defer"}');
+        }
+        return Promise.resolve(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: req.id,
+            result: { status: 0, stdout: `py:${idx}:${key}`, stderr: "" },
+          }),
+        );
+      }, idx).worker;
+    },
+  });
+
+  for (const id of [1, 2, 3]) {
+    const req = {
+      jsonrpc: "2.0",
+      id,
+      method: "mutate",
+      params: { command: "probe", argv: [`--idempotency-key=k-${id}`] },
+    };
+    const reply = await pool.dispatch(rpcLine(req), req, undefined, { key: "ctx-a" });
+    assert.ok(reply.includes('"stdout":"py:1:ctx-a"'), reply);
+    assert.ok(pool.workerCount <= 1);
+  }
+  assert.deepEqual(spawns, [
+    { kind: "ts", key: "ctx-a" },
+    { kind: "python", key: "ctx-a" },
+  ]);
+
+  // Distinct flag shape (--help) still tries TS rather than blindly skipping to Python.
+  const helpReq = {
+    jsonrpc: "2.0",
+    id: 4,
+    method: "query",
+    params: { command: "probe", argv: ["--help"] },
+  };
+  const helpReply = await pool.dispatch(rpcLine(helpReq), helpReq, undefined, { key: "ctx-a" });
+  assert.ok(helpReply.includes('"stdout":"ts-help"'), helpReply);
+  assert.equal(pool.workerCount, 1);
+
+  await pool.close();
+});
+
+await test("F3/F7: LanePool blocks Python fallback when unavailable or identity-mismatched and keeps TS crashes terminal", async () => {
+  const spawns: string[] = [];
+  const pool = new LanePool({
+    maxWorkers: 2,
+    timeoutMs: 5000,
+    durable: false,
+    backend: "ts",
+    canUsePython: () => false,
+    spawnWorker: (_durable, kind) => {
+      spawns.push(kind);
+      return fakeWorker(() => Promise.resolve('{"status":"defer"}'), spawns.length).worker;
+    },
+  });
+  const req1 = { jsonrpc: "2.0", id: 1, method: "query", params: { command: "probe" } };
+  const unavailable = await pool.dispatch(rpcLine(req1), req1);
+  assert.ok(unavailable.includes("-32000") && unavailable.includes("Python"), unavailable);
+  assert.deepEqual(spawns, ["ts"]);
+  await pool.close();
+
+  const skewSpawns: string[] = [];
+  const skewPool = new LanePool({
+    maxWorkers: 2,
+    timeoutMs: 5000,
+    durable: false,
+    backend: "ts",
+    canUsePython: () => true,
+    spawnWorker: (_durable, kind) => {
+      skewSpawns.push(kind);
+      return fakeWorker(() => {
+        if (skewSpawns.length === 2) return Promise.reject(new Error("worker crashed"));
+        return Promise.resolve('{"status":"defer"}');
+      }, skewSpawns.length).worker;
+    },
+  });
+  const req2 = { jsonrpc: "2.0", id: 2, method: "query", params: { command: "probe" } };
+  const skewReply = await skewPool.dispatch(rpcLine(req2), req2, undefined, {
+    guard: () => '{"jsonrpc":"2.0","id":2,"error":{"code":-32001,"message":"VERSION_SKEW"}}',
+  });
+  assert.ok(skewReply.includes("VERSION_SKEW"), skewReply);
+  assert.deepEqual(skewSpawns, ["ts"]);
+
+  const req3 = { jsonrpc: "2.0", id: 3, method: "query", params: { command: "probe" } };
+  const crashPool = new LanePool({
+    maxWorkers: 1,
+    timeoutMs: 5000,
+    durable: false,
+    backend: "ts",
+    canUsePython: () => true,
+    spawnWorker: (_durable, kind) => {
+      return fakeWorker(() => {
+        if (kind === "ts") return Promise.reject(new Error("partial crash"));
+        return Promise.resolve(
+          '{"jsonrpc":"2.0","id":3,"result":{"status":0,"stdout":"wrong","stderr":""}}',
+        );
+      }, 0).worker;
+    },
+  });
+  const crashReply = await crashPool.dispatch(rpcLine(req3), req3);
+  assert.ok(crashReply.includes("Lane 2 worker exited"), crashReply);
+  await skewPool.close();
+  await crashPool.close();
+});
