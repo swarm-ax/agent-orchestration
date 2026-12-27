@@ -42,7 +42,7 @@ export function tree(dir: string): Tree {
  * its entry holds instead what Git reads from it: version, entries with their flags, resolve-undo
  * records and status. The bytes of every other file stay.
  */
-export function written(box: string, checkout: string, path: string): Tree {
+function written(box: string, checkout: string, path: string): Tree {
   const found = tree(box);
   const index = join(checkout, ".git/index").slice(box.length + 1);
   const raw = found[index];
@@ -88,7 +88,7 @@ export type Ran = {
  * Masks the values a run made itself: an id its input does not hold, and a time that is also inside
  * the run (whole seconds). A row whose command derives a later time pins `--now`.
  */
-export function scrub(text: string, { start, end, input }: Ran): string {
+function scrub(text: string, { start, end, input }: Ran): string {
   const own = (value: string): boolean => {
     const then = Date.parse(value);
     return then >= start && then <= end;
@@ -149,6 +149,54 @@ export function comparableFile(name: string, text: string, ran: Ran): string {
   const version = Buffer.from(text.slice(start + 96, start + 100), "latin1");
   if (version.length !== 4 || Math.floor(version.readUInt32BE() / 1_000_000) !== 3) return text;
   return `${text.slice(0, start + 96)}<library>${text.slice(start + 100)}`;
+}
+
+export type Run = { outcome: Outcome; files: Tree; ran: Ran };
+
+/** Runs `act` on the host built in `box`, and keeps what it left and when it ran. */
+export function observe(
+  box: string,
+  checkout: string,
+  path: string,
+  args: string[],
+  act: () => Outcome,
+): Run {
+  const previous = tree(box);
+  const input = [...args, ...Object.values(previous)].join("\n");
+  const exactStart = Date.now();
+  const start = Math.floor(exactStart / 1000) * 1000;
+  const outcome = act();
+  const ran = { start, exactStart, end: Date.now(), input, previous };
+  return { outcome, files: written(box, checkout, path), ran };
+}
+
+// Python rebuilds these from the ledger; the engine reads and writes none (#1708, decision 2).
+const derived = (name: string): boolean =>
+  name.includes("/ledger.jsonl") && name.endsWith("-cache.json");
+
+/**
+ * A run with the ids and times it made itself masked, ready to compare with another engine's.
+ * `againstPython` also drops the caches Python writes and the engine does not; between two
+ * engines that is off, so a file only one of them wrote shows. The native-vs-Node comparison that
+ * uses it (tooling/parity/must-native.ts, vercel-labs/scriptc#5798) is provisional; its permanent
+ * home is https://github.com/swarm-ax/swarmready/issues/775.
+ */
+export function comparable(
+  { outcome, files, ran }: Run,
+  againstPython: boolean,
+): Pick<Run, "outcome" | "files"> {
+  return {
+    outcome: {
+      ...outcome,
+      stdout: scrub(outcome.stdout, ran),
+      stderr: scrub(outcome.stderr, ran),
+    },
+    files: Object.fromEntries(
+      Object.entries(files)
+        .filter(([name]) => !(againstPython && derived(name)))
+        .map(([name, text]) => [name, comparableFile(name, text, ran)]),
+    ),
+  };
 }
 
 const REFUSAL_LINES = ["error:", "action:", "note:", "usage:"];
