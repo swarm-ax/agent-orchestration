@@ -9,7 +9,12 @@ import { observedText } from "./observed-input.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import { isRunId } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
-import { canonicalPool, type FileObservation, readDispatchCatalog } from "./verdict-settings.ts";
+import {
+  canonicalPool,
+  type FileObservation,
+  isStandardTier,
+  readDispatchCatalog,
+} from "./verdict-settings.ts";
 
 type Args = ReturnType<typeof readArgs>;
 
@@ -109,8 +114,7 @@ function defaultTier(
   if (["", "unknown", "unverified"].includes(clean.toLowerCase())) return undefined;
   const tier = clean.toLowerCase();
   const configured = quirk("standard_service_tiers");
-  const standard = Array.isArray(configured) ? configured : ["default", "standard", "auto"];
-  if (!standard.some((name: unknown) => typeof name === "string" && name.toLowerCase() === tier))
+  if (!isStandardTier(tier, configured))
     deferNow("observed settings need Python: non-standard tier");
   return "default";
 }
@@ -121,6 +125,9 @@ function tierValue(
   instance: string | undefined,
   quirk: (field: string) => unknown,
 ) {
+  const configured = quirk("t3_tier_option");
+  if (Array.isArray(configured) || configured instanceof Map)
+    deferNow("observed settings need Python: t3_tier_option");
   const usage = object(raw.get("usage"));
   const direct = firstText(
     raw.get("effectiveServiceTier"),
@@ -129,13 +136,7 @@ function tierValue(
     raw.get("service_tier"),
   );
   if (direct !== undefined) return direct;
-  const configured = quirk("t3_tier_option");
-  if (
-    configured !== undefined &&
-    configured !== null &&
-    configured !== "" &&
-    (typeof configured !== "string" || !tierOptions.includes(configured))
-  )
+  if (configured !== undefined && configured !== null && typeof configured !== "string")
     deferNow("observed settings need Python: t3_tier_option");
   const speed =
     typeof configured === "string" && configured !== ""
