@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
-import { fileURLToPath } from "node:url";
 
 import { tree } from "../../slice-router/host-shape/tree.ts";
 import { dispatchSliceB } from "../../slice-router/slice-b.ts";
 
 // Differential parity for `scope` against real Python orch.py (>= 3,000 ops).
 // Runs in a temp dir with temp HOME only; never touches ~/.config.
-const root = resolve(fileURLToPath(new URL("../../../../", import.meta.url)));
+const root = resolve(import.meta.dirname, "../../../..");
 const box = mkdtempSync(join(tmpdir(), "ao-scope-diff-"));
 const home = join(box, "home");
 mkdirSync(join(home, ".config/agent-orchestration"), { recursive: true });
@@ -20,6 +19,7 @@ after(() => rmSync(box, { recursive: true, force: true }));
 const gitEnv = {
   PATH: process.env.PATH ?? "",
   HOME: home,
+  AO_HOST_ID: "fixture",
   XDG_STATE_HOME: join(home, ".local/state"),
   LANG: "C.UTF-8",
   GIT_CONFIG_GLOBAL: "/dev/null",
@@ -175,18 +175,6 @@ function deferredCase(rng: () => number): Case {
     },
     {
       cwd: cleanRepo.dir,
-      argv: ["scope", "--base", cleanRepo.base, "--author", "claude:claude-opus-5-5"],
-      validReadOnly: false,
-      expectDefer: true,
-    },
-    {
-      cwd: cleanRepo.dir,
-      argv: ["scope", "--base", cleanRepo.base, "--ref", "item-7"],
-      validReadOnly: false,
-      expectDefer: true,
-    },
-    {
-      cwd: cleanRepo.dir,
       argv: ["scope", "--base", cleanRepo.base, "--ledger", join(box, "ledger.jsonl")],
       validReadOnly: false,
       expectDefer: true,
@@ -294,24 +282,7 @@ void test("differential parity across >= 3,000 scope ops against real Python", (
         "--risk",
         "low",
       ],
-      validReadOnly: false,
-      expectDefer: true,
-    },
-    {
-      cwd: cleanRepo.dir,
-      argv: [
-        "scope",
-        "--base",
-        cleanRepo.base,
-        "--ref",
-        "item-7",
-        "--author",
-        "claude:claude-opus-5-5",
-        "--author-role",
-        "implementer",
-      ],
-      validReadOnly: false,
-      expectDefer: true,
+      validReadOnly: true,
     },
     {
       cwd: unknownPolicyRepo.dir,
@@ -362,7 +333,7 @@ void test("differential parity across >= 3,000 scope ops against real Python", (
       input: JSON.stringify(cases.map(({ cwd, argv }) => ({ cwd, argv }))),
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
-      env: { ...gitEnv, PYTHONDONTWRITEBYTECODE: "1", NO_COLOR: "1" },
+      env: { ...gitEnv, AO_ENGINE: "python", PYTHONDONTWRITEBYTECODE: "1", NO_COLOR: "1" },
     },
   );
   assert.equal(pyRes.status, 0, pyRes.stderr);
@@ -404,4 +375,181 @@ void test("differential parity across >= 3,000 scope ops against real Python", (
   assert.deepEqual(tree(box), before, "scope differential run must not touch the host");
   assert.ok(cases.length >= 3000, `expected >= 3000 ops, got ${cases.length}`);
   assert.ok(validDeferred / validTotal < 0.05, `deferred ${validDeferred}/${validTotal} >= 5%`);
+});
+
+const routeScope = (args: string[], cwd = cleanRepo.dir) =>
+  dispatchSliceB("scope", args, {
+    cwd,
+    home,
+    route: {
+      env: gitEnv,
+      nativeAvailable: true,
+      nodeAvailable: true,
+      assets: { preferences: { runtime: { engine: "ts" } } },
+    },
+  });
+
+function compareScope(cases: string[][], cwd = cleanRepo.dir) {
+  const py = spawnSync(
+    "python3",
+    ["-c", DRIVER, join(root, "skills/agent-orchestration/scripts")],
+    {
+      input: JSON.stringify(cases.map((args) => ({ cwd, argv: ["scope", ...args] }))),
+      env: { ...gitEnv, AO_ENGINE: "python" },
+      encoding: "utf8",
+    },
+  );
+  assert.equal(py.status, 0, py.stderr);
+  const expected = JSON.parse(py.stdout) as [number, string, string][];
+  for (const [index, args] of cases.entries()) {
+    const got = routeScope(args, cwd);
+    assert.equal(got.status, "handled", JSON.stringify(got));
+    assert.deepEqual([got.exitCode, got.stdout, got.stderr], expected[index], args.join(" "));
+  }
+}
+
+void test("scope task routing covers the role, task, risk and brief matrix", () => {
+  const cases: string[][] = [];
+  for (const role of ["orchestrator", "reviewer", "implementer"])
+    for (const task of ["implementation", "confirmation"])
+      for (const risk of ["low", "medium", "high"])
+        for (const brief of [
+          [],
+          ["--outcome", "done", "--stop", "blocked"],
+          ["--outcome", " ", "--stop", "bad\nline"],
+        ])
+          cases.push(["--base", "HEAD", "--task", task, "--role", role, "--risk", risk, ...brief]);
+  compareScope(cases);
+  for (const extra of [
+    ["--task", "bad"],
+    ["--role", "bad"],
+    ["--risk", "bad"],
+    ["--task", "implementation", "--risk", "low"],
+    ["--task", "implementation", "--role", "reviewer"],
+    ["--outcome"],
+    ["--stop"],
+  ])
+    assert.equal(routeScope(["--base", "HEAD", ...extra]).status, "defer");
+});
+
+const authorFlags = [
+  "--ref",
+  "item-7",
+  "--author",
+  "claude:claude-opus-5-5@high",
+  "--author-role",
+  "implementer",
+];
+void test("scope receipt errors and pre-lock deferrals leave no ledger or locks", () => {
+  const before = tree(home);
+  const blob = execFileSync("git", ["rev-parse", "HEAD:docs/guide.md"], {
+    cwd: cleanRepo.dir,
+    encoding: "utf8",
+  }).trim();
+  compareScope([
+    ["--base", blob, ...authorFlags],
+    ["--base", "HEAD", "--head", blob, ...authorFlags],
+    ["--base", "HEAD", "--ref", "item-7"],
+    ...["bad", "claude:claude-opus-5-5", "example:absent@high"].map((author) => [
+      "--base",
+      "HEAD",
+      ...authorFlags.with(3, author),
+    ]),
+  ]);
+  compareScope([["--base", "HEAD", ...authorFlags]], dirtyRepo.dir);
+  for (const ref of ["https://u:pass@host/path?token=synthetic#part", "a/b"]) {
+    const result = routeScope(["--base", "HEAD", ...authorFlags.with(1, ref)]);
+    assert.equal(result.status, "defer");
+    for (const secret of ["pass", "synthetic"]) assert.ok(!JSON.stringify(result).includes(secret));
+  }
+  assert.deepEqual(tree(home), before);
+});
+
+void test("scope writes the Python implementation row once and refuses a different author", () => {
+  const path = join(home, ".config/agent-orchestration/ledger.jsonl");
+  const args = [
+    "--base",
+    cleanRepo.base,
+    "--head",
+    cleanRepo.head,
+    "--now",
+    "2026-12-01T00:00:00Z",
+    ...authorFlags,
+  ];
+  const first = routeScope(args);
+  assert.equal(first.status, "handled");
+  const row = readFileSync(path, "utf8");
+  assert.deepEqual(routeScope(args), first);
+  const conflict = routeScope(args.with(-3, "claude:claude-opus-5-5@low"));
+  assert.equal(readFileSync(path, "utf8"), row);
+  rmSync(path);
+  const key = (JSON.parse(row) as { idempotency_key: string }).idempotency_key;
+  const driver = DRIVER.replace(
+    "sys.path.insert",
+    "import uuid\nuuid.uuid4 = lambda key=sys.argv[2]: uuid.UUID(hex=key)\nsys.path.insert",
+  );
+  const py = spawnSync(
+    "python3",
+    ["-c", driver, join(root, "skills/agent-orchestration/scripts"), key],
+    {
+      input: JSON.stringify(
+        [args, args, args.with(-3, "claude:claude-opus-5-5@low")].map((flags) => ({
+          cwd: cleanRepo.dir,
+          argv: ["scope", ...flags],
+        })),
+      ),
+      encoding: "utf8",
+      env: { ...gitEnv, AO_ENGINE: "python" },
+    },
+  );
+  assert.equal(py.status, 0, py.stderr);
+  assert.equal(readFileSync(path, "utf8"), row);
+  assert.deepEqual(
+    [first, first, conflict].map((got) =>
+      got.status === "handled" ? [got.exitCode, got.stdout, got.stderr] : got,
+    ),
+    JSON.parse(py.stdout),
+  );
+});
+
+void test("delegated high risk validates the brief before Git and honors policy text", () => {
+  const repo = makeFixture("delegated", {
+    policy:
+      '# Orchestration policy\n\n- Surface: {"delegate_high_risk": true}\n- Implement: test first\n- Review: check the diff\n',
+  });
+  const args = [
+    "--base",
+    "absent",
+    "--task",
+    "implementation",
+    "--role",
+    "orchestrator",
+    "--risk",
+    "high",
+  ];
+  compareScope(
+    [
+      [],
+      ["--outcome", "done"],
+      ["--stop", "blocked"],
+      ["--outcome", " ", "--stop", "ok"],
+      ["--outcome", "ok", "--stop", "bad\nline"],
+      ["--outcome", " done ", "--stop", " blocked "],
+    ].map((flags) => [...args, ...flags]),
+    repo.dir,
+  );
+});
+
+void test("scope preflights ambiguous identity and malformed ledgers before locking", () => {
+  for (const [index, data] of [
+    '{"event":"implementation","repo":"other","ref":"item-7"}\n',
+    "{bad\n",
+  ].entries()) {
+    const path = join(home, `ambiguous-${index}.jsonl`);
+    writeFileSync(path, data);
+    const before = tree(home);
+    const result = routeScope(["--base", "HEAD", "--ledger", path, ...authorFlags]);
+    assert.equal(result.status, "defer");
+    assert.deepEqual(tree(home), before);
+  }
 });

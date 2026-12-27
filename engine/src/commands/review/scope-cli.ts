@@ -1,6 +1,3 @@
-// Real Git, file-read, and compatibility ports for `orch.py scope`, wired through Slice B.
-// `--task`, `--author`/`--author-role`/`--ref` implementation receipts, and policy compatibility
-// warnings stay silent Defer (zero output, zero writes, unmutated argv, no lockfile).
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -9,6 +6,8 @@ import { parseScope } from "../shared/namespace.ts";
 import { globRegExp } from "./glob.ts";
 import { isSafeRef, reviewGit } from "./refs.ts";
 import { compatibility } from "./round-policy.ts";
+import { scopeReceipt } from "./scope-receipt.ts";
+import { routeTask } from "./scope-task.ts";
 import { runScope, type ScopeRequest } from "./scope.ts";
 
 export interface ScopeCommandContext {
@@ -46,12 +45,26 @@ function readExpect(value: unknown): string[] | undefined {
 }
 
 function deferReason(ns: Readonly<Record<string, unknown>>): string | undefined {
-  if (ns.task !== null) return "scope --task needs Python";
   if (ns.idempotency_key !== undefined) return "scope --idempotency-key needs Python";
-  if (ns.author !== null || ns.author_role !== null || ns.ref !== null || ns.ledger !== null) {
+  if (ns.author === null && ns.author_role === null && ns.ref === null && ns.ledger !== null) {
     return "scope implementation receipt needs Python";
   }
   return undefined;
+}
+
+function scopeRequest(
+  ns: Readonly<Record<string, unknown>>,
+  base: string,
+  expect: string[],
+): ScopeRequest {
+  return {
+    base,
+    head: typeof ns.head === "string" ? ns.head : undefined,
+    maxFiles: typeof ns.max_files === "number" ? ns.max_files : undefined,
+    maxLines: typeof ns.max_lines === "number" ? ns.max_lines : undefined,
+    expect,
+    full: ns.full === true,
+  };
 }
 
 /** Runs `scope` over real git and filesystem ports, deferring unported routes silently. */
@@ -74,23 +87,31 @@ export function runScopeCommand(
   } catch {
     return defer("scope compatibility warning needs Python");
   }
-  const request: ScopeRequest = {
-    base,
-    head: typeof ns.head === "string" ? ns.head : undefined,
-    maxFiles: typeof ns.max_files === "number" ? ns.max_files : undefined,
-    maxLines: typeof ns.max_lines === "number" ? ns.max_lines : undefined,
-    expect,
-    full: ns.full === true,
-  };
+  const task = routeTask(ns, root, ctx);
+  if (task !== undefined) return task;
+  const receipt = ns.author !== null || ns.author_role !== null || ns.ref !== null;
+  const request = scopeRequest(ns, base, expect);
   const git = reviewGit(ctx.exec ?? spawnTextExec, {
     cwd: root,
-    env: ctx.env,
+    env: receipt ? { ...ctx.env, GIT_OPTIONAL_LOCKS: "0" } : ctx.env,
     keepEnv: ["GIT_*"],
   });
   try {
-    const outcome = runScope(git, (path) => readUntracked(root, path), request);
+    let range: { base: string; head: string } | undefined;
+    const outcome = runScope(
+      git,
+      (path) => readUntracked(root, path),
+      request,
+      (from, to) => {
+        range = { base: from, head: to };
+      },
+    );
     if (outcome.lines[0]?.includes("(criss-cross history)") === true) {
       return defer("scope criss-cross history needs Python");
+    }
+    if (receipt && range !== undefined) {
+      if (outcome.code !== 0) return defer("scope receipt diff failed");
+      return scopeReceipt(ns, ctx, root, git, range, outcome.lines);
     }
     return {
       status: "handled",

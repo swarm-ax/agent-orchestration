@@ -1,6 +1,5 @@
 // The diff budget of `orch.py scope`, matching scope_cmd and _report_scope in orch_scope.py, except
-// that several merge bases fail instead of picking one. Not ported: the --task route, policy
-// compatibility warnings, implementation receipts (--author/--ref) and the projection compare.
+// that several merge bases fail instead of picking one. The CLI supplies task routing and receipt IO.
 import type { GitResult } from "../../core/entry.ts";
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -141,7 +140,12 @@ export function scopeReport(input: ScopeReportInput): string[] {
 }
 
 /** Runs the scope diff in the repository `git` is bound to; untracked files count unless `head` is set. */
-export function runScope(git: Git, read: ReadFile, request: ScopeRequest): ScopeOutcome {
+export function runScope(
+  git: Git,
+  read: ReadFile,
+  request: ScopeRequest,
+  range?: (base: string, head: string) => void,
+): ScopeOutcome {
   const probe = git(["rev-parse", "--is-inside-work-tree"]);
   if (probe.code !== 0 || strip(probe.text) !== "true")
     return { code: 1, lines: [...(probe.code === 127 ? NO_GIT : NOT_REPO)] };
@@ -155,13 +159,24 @@ export function runScope(git: Git, read: ReadFile, request: ScopeRequest): Scope
   if (bases.length > 1) return failure(`${many} (criss-cross history)`, CHOOSE + bases.join(", "));
   if (mergeBase === undefined)
     return failure(`cannot find a merge-base with ${request.base} ${FETCH}`);
+  if (head !== undefined) range?.(mergeBase, head);
   const committed = selected !== undefined && head !== undefined ? [head] : [];
+  return reportDiff(git, read, request, mergeBase, committed);
+}
+
+function reportDiff(
+  git: Git,
+  read: ReadFile,
+  request: ScopeRequest,
+  mergeBase: string,
+  committed: string[],
+): ScopeOutcome {
   const diff = git(["diff", "--numstat", "-z", "-M", mergeBase, ...committed, "--"]);
   const numstatText = utf8Stdout(diff);
   if (diff.code !== 0)
     return failure(`git diff against merge-base ${mergeBase.slice(0, 7)} failed: ${output(diff)}`);
   let untracked: string[] = [];
-  if (selected === undefined) {
+  if (request.head === undefined) {
     const others = git(["ls-files", "--others", "--exclude-standard", "-z"]);
     const othersText = utf8Stdout(others);
     if (others.code !== 0) return failure(`git ls-files failed: ${output(others)}`);

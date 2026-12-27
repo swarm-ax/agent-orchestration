@@ -2091,7 +2091,7 @@
       "--stop",
       "blocked"
     ],
-    "expect": "deferred: scope --task needs Python",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -2280,7 +2280,7 @@
       "--author-role",
       "implementer"
     ],
-    "expect": "deferred: scope implementation receipt needs Python",
+    "expect": "handled: refusal",
     "stage": 4
   },
   {
