@@ -1,6 +1,6 @@
 import type { YamlMap } from "../../core/yaml.ts";
 import { admitAssetsMapping } from "./admit.ts";
-import { detectHarness, scopedProviders } from "./followups-actions.ts";
+import { detectHarness, scopedProviders } from "./provider-aliases.ts";
 
 /** Resolve aliases in a view of the snapshot, leaving all scopes in the source lines. */
 export function statusAssetsReader(
