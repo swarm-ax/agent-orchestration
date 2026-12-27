@@ -32,6 +32,10 @@ const GLOBAL_INPUT_FILES = new Set(
   ).split(" "),
 );
 
+const TEST_RUNNER = "tooling/run-tests.ts";
+const BUILD_ENTRIES = ["tooling/native-build.ts", "tooling/build-node-bundle.ts"];
+const BUILD_LIST_TEST = "tooling/engine-source-hash-selection.process.test.ts";
+
 const IGNORED_FILES = new Set(
   (
     "README.md AGENTS.md CODING_STANDARDS.md LICENSE .gitignore ruff.toml skills-lock.json " +
@@ -256,7 +260,7 @@ function collectSelectedTests(
   engineChanged: readonly string[],
   candidates: readonly string[],
   reverse: ReadonlyMap<string, ReadonlySet<string>>,
-): string[] {
+): string[] | undefined {
   const candidateSet = new Set(candidates);
   const selected = new Set<string>();
   const visited = new Set<string>(engineChanged);
@@ -272,6 +276,9 @@ function collectSelectedTests(
       }
     }
   }
+  if (visited.has(TEST_RUNNER)) return undefined;
+  if (candidateSet.has(BUILD_LIST_TEST) && BUILD_ENTRIES.some((entry) => visited.has(entry)))
+    selected.add(BUILD_LIST_TEST);
   for (const rel of engineChanged) {
     for (const file of subtreeTests(rel, candidates)) selected.add(file);
     const touchesCommandsOrRouter =
@@ -310,6 +317,7 @@ export function selectProcessTests(options: ProcessSelectionOptions): ProcessSel
     return failClosed(`import graph failed: ${String(error)}`);
   }
   const files = collectSelectedTests(classified.engineChanged, candidates, reverse);
+  if (files === undefined) return failClosed(`input of ${TEST_RUNNER}`);
   const full = candidates.length > 0 && files.length === candidates.length;
   return buildResult(
     files,

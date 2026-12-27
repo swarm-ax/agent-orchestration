@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { globSync, readFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import test from "node:test";
 
@@ -593,5 +593,83 @@ void test("real-repo property: selected set contains every real process test who
         assert.ok(selected.has(procTest), `${procTest} directly imports ${probe}`);
       }
     }
+  }
+});
+
+const engineSources = () =>
+  new Set(
+    globSync("{src,tooling}/**/*.{ts,mts,cts,tsx,js,mjs,cjs,jsx}", {
+      cwd: ENGINE_ROOT,
+      exclude: ["**/node_modules/**"],
+    }),
+  );
+
+function selectWith(sources: ReadonlyMap<string, string>, files: Iterable<string>) {
+  const allFiles = [...new Set([...sources.keys(), ...files])].sort();
+  const readSource = (path: string) =>
+    sources.get(path) ??
+    (path.endsWith(".test.ts") ? "" : readFileSync(join(ENGINE_ROOT, path), "utf8"));
+  return (changed: string) =>
+    selectProcessTests({ event: "pull_request", changedPaths: [changed], allFiles, readSource });
+}
+
+void test("a change to any input of the test runner selects every process test", () => {
+  const runner = "tooling/run-tests.ts";
+  const every = selectProcessTests({ event: "merge_group", repoRoot: REPO_ROOT }).files;
+  const inputs = forwardReachable(runner, engineSources(), (path) =>
+    readFileSync(join(ENGINE_ROOT, path), "utf8"),
+  );
+  inputs.delete(runner);
+  assert.ok(inputs.size > 0);
+
+  const outsiders = new Map([
+    ["tooling/synthetic-importer.ts", 'import "./run-tests.ts";\n'],
+    ["tooling/run-tests-synthetic.ts", ""],
+    ["src/commands/synthetic/leaf.ts", ""],
+  ]);
+  const select = selectWith(outsiders, [runner, ...inputs, ...every]);
+  const partial = [...inputs].filter((path) => {
+    const { full, files, shards, reason } = select(`engine/${path}`);
+    return !(
+      full &&
+      files.length === every.length &&
+      shards.length === 4 &&
+      reason === `input of ${runner}`
+    );
+  });
+  assert.deepEqual(partial, []);
+  for (const path of outsiders.keys()) assert.equal(select(`engine/${path}`).full, false, path);
+  assert.deepEqual(select("docs/synthetic.md").files, []);
+});
+
+void test("a change to any input of the native build selects the test of the native_build list", () => {
+  const listTest = "tooling/engine-source-hash-selection.process.test.ts";
+  const every = selectProcessTests({ event: "merge_group", repoRoot: REPO_ROOT }).files;
+  assert.ok(every.includes(listTest));
+
+  const leaf = "src/commands/synthetic/leaf.ts";
+  const leafTest = "src/commands/synthetic/leaf.process.test.ts";
+  const added = "tooling/synthetic/added.ts";
+  const outside = new Map([
+    [leaf, ""],
+    [leafTest, ""],
+    [added, ""],
+  ]);
+  const sources = engineSources();
+  const read = (path: string) => readFileSync(join(ENGINE_ROOT, path), "utf8");
+  for (const entry of ["tooling/native-build.ts", "tooling/build-node-bundle.ts"]) {
+    const inputs = forwardReachable(entry, sources, read);
+    assert.ok(inputs.size > 1, entry);
+    const select = selectWith(outside, [listTest, ...inputs]);
+    for (const input of inputs) {
+      const { full, files } = select(`engine/${input}`);
+      assert.deepEqual({ full, files }, { full: false, files: [listTest] }, input);
+    }
+    assert.deepEqual(select(`engine/${added}`).files, []);
+    assert.deepEqual(select(`engine/${leaf}`).files, [leafTest]);
+
+    const importing = new Map([...outside, [entry, 'import "./synthetic/added.ts";\n']]);
+    assert.deepEqual(selectWith(importing, [listTest])(`engine/${added}`).files, [listTest]);
+    assert.deepEqual(selectWith(importing, [])(`engine/${added}`).files, []);
   }
 });
