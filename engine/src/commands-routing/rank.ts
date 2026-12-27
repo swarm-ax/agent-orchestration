@@ -14,8 +14,13 @@ export const POLICIES = ["ending", "spend-first", "normal", "preserve"];
 const BY_PROVIDER = [
   "provider exhausted",
   "pay-per-use/avoid, skipped",
+  "unreadable groups; run check --assets <path> to repair",
+  "unreadable policy; run check --assets <path> to repair",
   "previous exhaustion expired -> treating provider as ok",
+  "provider low (blocked by pre-flight threshold)",
 ];
+const NOTE_CAP = 10;
+const PACING_PREFIX = "advisory: quota pacing ";
 export const REPORT_CONTRACT = [
   "REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.",
   "VERDICT: clean|findings|regression|design-gap (use findings + regression-vs-base on round 1 or vs base; regression only after a prior fix)",
@@ -221,25 +226,48 @@ export function rank(context: Context, pairs: readonly string[]): Scan {
   const routes = scan.rows.map((row) => `${row.provider}\n${row.id}`);
   if (new Set(routes).size !== routes.length) deferNow("two routes to one model");
   scan.rows.sort((a, b) => before(a.key, b.key));
+  // Exhaust derives its no-match action from the displayed notes, while Python reads the raw notes.
+  const research = "research-unrated.md";
+  if (
+    scan.rows.length === 0 &&
+    scan.notes.length > NOTE_CAP &&
+    scan.notes.some(([pair, reason]) => pair.includes(research) || reason.includes(research)) &&
+    !noteLines(scan.notes).some((line) => line.includes(research))
+  )
+    deferNow("selection fallback needs Python");
   return scan;
 }
 
-export function noteLines(notes: Scan["notes"]): string[] {
+function capNotes(items: string[]): string[] {
+  return items.length <= NOTE_CAP
+    ? items
+    : [...items.slice(0, NOTE_CAP), `… ${items.length - NOTE_CAP} more (rerun with --full)`];
+}
+
+export function noteLines(notes: Scan["notes"], extra: string[] = []): string[] {
+  const advisories: string[] = [];
   const groups = new Map<string, Map<string, number>>();
-  for (const [offered, why] of notes) {
+  for (const text of [...notes.map(([pair, reason]) => `${pair}: ${reason}`), ...extra]) {
+    if (text.startsWith(PACING_PREFIX)) {
+      advisories.push(text);
+      continue;
+    }
     // Python splits the joined note at its first ": ", which an offer may itself contain.
-    const [pair = "", ...rest] = `${offered}: ${why}`.split(": ");
-    const reason = rest.join(": ");
+    const sep = text.indexOf(": ");
+    const pair = sep === -1 ? "" : text.slice(0, sep);
+    const reason = sep === -1 ? text : text.slice(sep + 2);
     const label = BY_PROVIDER.includes(reason) ? (pair.split(":")[0] ?? "") : pair;
     const counts = groups.get(reason) ?? new Map<string, number>();
     counts.set(label, (counts.get(label) ?? 0) + 1);
     groups.set(reason, counts);
   }
-  if (notes.length > 10) deferNow("capped notes");
-  return [...groups].map(([reason, counts]) => {
-    const items = [...counts].map(([label, n]) => (n > 1 ? `${label} (${n})` : label));
-    return `note: ${reason}: ${items.join(", ")}`;
+  const lines = [...groups].map(([reason, counts]) => {
+    const items = [...counts]
+      .filter(([label]) => label !== "")
+      .map(([label, n]) => (n > 1 ? `${label} (${n})` : label));
+    return `note: ${reason}` + (items.length ? `: ${capNotes(items).join(", ")}` : "");
   });
+  return [...advisories, ...capNotes(lines)];
 }
 
 const harnessMid = (row: Row): string => strip(row.pair.slice(row.pair.indexOf(":") + 1));

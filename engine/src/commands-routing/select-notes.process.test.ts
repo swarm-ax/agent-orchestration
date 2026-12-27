@@ -92,6 +92,11 @@ await compare(
     { ...row("unreadable discovery", "error: --available file", [], "@missing"), assets: null },
     row("bad offer", "note: --available entries", [], "invalid"),
     row("candidate skip", "not in catalog", [], sol + ",other:unknown"),
+    {
+      ...row("candidate cap", "… 1 more (rerun with --full)", item, sol + "," + skipped),
+      git: true,
+      files: { "AGENTS.md": "## Orchestration\n\n- Repo-name: demo\n" },
+    },
     row("surface", "surface: conversation", ["--surface-rule", "stacked"]),
     row("family preference", "[note] preferred option unavailable", [
       "--ui",
@@ -221,7 +226,6 @@ await compare(
       exhausted,
     ),
     row("stage details", "phase 2 (risky change", [...item, "--full"], weak + "," + sol, exhausted),
-    row("candidate cap", "rerun with --full", item, sol + "," + skipped),
     row(
       "same family",
       "[note] same-family review:",
