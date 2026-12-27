@@ -204,7 +204,7 @@ preferences:
       cap_closures: 2
       repeat_friction: 2
       escalations: 2
-  # release: {notify: active-only}  # legacy setting, defaults to active-only
+  # release: {notify:active-only}  # legacy setting, defaults to active-only
   followups:
     expire_after_days: 7  # days after the later of recording or scheduled date (0 disables)
   plans:
