@@ -29,6 +29,7 @@ const git = (b: Box, ...args: string[]) =>
 type Example = {
   name: string;
   policy?: string;
+  foreign?: "review-round" | "review-cap";
   emergency?: { target: string; provider: string };
   path?: string;
   final?: "open" | "reserved" | "absent";
@@ -163,7 +164,17 @@ function initialLedger(spec: Example, base: string, head: string, fork: string) 
             ),
           )
           .join("");
-  return rounds + (spec.final && spec.final !== "absent" ? jsonLine(cap) : "");
+  const foreign = spec.foreign
+    ? jsonLine({
+        event: spec.foreign,
+        repo: "grove",
+        ref: "#7",
+        ...(spec.foreign === "review-round"
+          ? { round: 1, result: "clean" }
+          : { decision: "final-review" }),
+      })
+    : "";
+  return foreign + rounds + (spec.final && spec.final !== "absent" ? jsonLine(cap) : "");
 }
 function argumentsFor(b: Box, spec: Example, base: string, head: string) {
   const grant = spec.emergency;
@@ -221,6 +232,17 @@ function checkAnswer(b: Box, spec: Example, args: string[], head: string, start:
   const bytes = stableLedger(b, start);
   const expected = taken(b, start, { exit: p.status, stdout: p.stdout, stderr: p.stderr });
   checkEmergency(spec, expected);
+  if (spec.foreign) {
+    const marks = (spec.foreign === "review-round" ? ["cap", "scope"] : ["cap"]).map((reader) => ({
+      reader,
+      current: "distinct",
+      shadow: "unresolved",
+    }));
+    assert.deepEqual(
+      expected.rows.map((row) => (row as Record<string, unknown>)["ref_shadow"]),
+      [marks, marks],
+    );
+  }
 
   if (spec.race === true)
     b.env.selectHooks = {
@@ -257,6 +279,15 @@ const correction = '- Review-options: {"post_cap_fix_review":"once"}\n';
 const scoped =
   '- High risk: src/**\n- Review-options: {"by_harness":{"t3":{"cross_family_high_risk":true}}}\n';
 const examples: Example[] = [
+  ...(["review-round", "review-cap"] as const).map((foreign): Example => ({
+    name: "correction with unverified foreign " + foreign,
+    foreign,
+    policy: correction,
+    rounds: "fix",
+    final: "absent",
+    exit: 0,
+    ...(foreign === "review-round" ? { reason: "final review correction policy" } : {}),
+  })),
   {
     name: "malformed reservation version",
     policy: correction,

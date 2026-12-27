@@ -51,6 +51,20 @@ function reviewInputs(initial: ReviewerCall, env: RoutingEnv) {
   const { host, at } = loadHeldHost(initial, env);
   const prepared = prepareRange(initial, host, at?.root ?? env.repoRoot, env);
   const held = selectHold(prepared.call, host, env, at, prepared.correction);
+  // The cap advisory combines foreign caps and rounds. Only rounds also mark both
+  // reservation rows through Python's scope reader, before the pair is appended.
+  if (held.shadowed && prepared.call.range?.reservation) {
+    if (
+      !at ||
+      host.rows.some(
+        (row) =>
+          row["event"] === "review-round" &&
+          row["repo"] !== at.repo &&
+          at.item.elsewhere(row, true) === true,
+      )
+    )
+      deferNow("final review correction policy");
+  }
   held.advisories.unshift(...prepared.lines);
   return { host, at, prepared, held };
 }
