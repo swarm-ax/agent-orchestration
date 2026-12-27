@@ -1,9 +1,9 @@
 import { isAscii, pyStrip } from "../../commands-dispatch/pycompat.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
+import { shellWords } from "../shared/shell-words.ts";
 
 const INVALID_SELECT = "--select must hold the original select arguments, including --available";
-const SHELL_SPACE = " \t\r\n";
 
 // The select parser's option grammar. Failure validates the original command without
 // running selection, looking up offers, or writing a new selection receipt.
@@ -59,34 +59,6 @@ const OPTIONS = [
   "--exclude-provider",
   "--idempotency-key",
 ];
-
-function shellWords(text: string): string[] | string {
-  const words: string[] = [];
-  let word = "";
-  let quote = "";
-  let started = false;
-  for (let at = 0; at < text.length; at += 1) {
-    const c = text[at] ?? "";
-    if (quote === "" && SHELL_SPACE.includes(c)) {
-      if (started) words.push(word);
-      word = "";
-      started = false;
-      continue;
-    }
-    started = true;
-    if (c === quote) quote = "";
-    else if (quote === "" && (c === "'" || c === '"')) quote = c;
-    else if (c === "\\" && quote !== "'") {
-      const next = text[++at];
-      if (next === undefined) return "--select: No escaped character";
-      // shlex preserves backslashes inside double quotes except before a quote or backslash.
-      word += quote === '"' && next !== '"' && next !== "\\" ? "\\" + next : next;
-    } else word += c;
-  }
-  if (quote !== "") return "--select: No closing quotation";
-  if (started) words.push(word);
-  return words;
-}
 
 function optionName(name: string): string {
   if (name === "-h") return "--help";
@@ -170,7 +142,7 @@ function validSelection(words: readonly string[]): boolean {
 /** Returns the preserved arguments or the error Python prints before taking the refusal lock. */
 export function originalSelect(raw: string): string[] | string {
   const words = shellWords(raw);
-  if (typeof words === "string") return words;
+  if (typeof words === "string") return "--select: " + words;
   const head = words.findIndex((word) => word.startsWith("-"));
   const select = words.indexOf("select");
   const args = select >= 0 && (head < 0 || select < head) ? words.slice(select + 1) : words;

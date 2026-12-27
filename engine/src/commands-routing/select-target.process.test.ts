@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import {
@@ -39,6 +39,7 @@ type Example = {
   reason?: string;
   marker?: string;
   race?: boolean;
+  noLock?: boolean;
   implicit?: boolean;
   named?: boolean;
   cached?: boolean;
@@ -56,6 +57,7 @@ function checkout(b: Box, spec: Example) {
   git(b, "checkout", "-qb", "feature");
   writeFileSync(join(b.work, "AGENTS.md"), policy);
   mkdirSync(join(b.work, "src"));
+  if (spec.path !== undefined) mkdirSync(dirname(join(b.work, spec.path)), { recursive: true });
   const fork = commit("other", "work");
   const head = commit(spec.path ?? "src/code", "change");
   git(b, "checkout", "-q", "--detach", first);
@@ -147,6 +149,8 @@ function exercise(b: Box, spec: Example) {
     b.env.selectHooks = {
       beforeLock: () => git(b, "update-ref", "refs/remotes/origin/main", head),
     };
+  if (spec.noLock === true)
+    b.env.selectHooks = { beforeLock: () => assert.fail("defer took a lock") };
   const result = runSelect(args, b.env);
   if (spec.reason !== undefined) {
     assert.deepEqual(result, { kind: "defer", reason: spec.reason });
@@ -258,6 +262,75 @@ const examples: Example[] = [
 ];
 for (const spec of examples)
   await test("select target " + spec.name, () => fixture((b) => exercise(b, spec)));
+
+const lanes = '- Retro lanes: {"default":"reviewed-pr"}\n';
+const policyForms: Example[] = [
+  { name: "quoted retro command", policy: lanes + `- Retro land: tool "two words" 'arg'\n` },
+  {
+    name: "outer backticks and escapes in retro command",
+    policy: lanes + '- Retro land: `  tool two\\ words "one\\"two"  `\n',
+  },
+  {
+    name: "empty retro executable",
+    policy: lanes + `- Retro land: '' tool\n`,
+    marker: "the target policy is invalid",
+    reason: "unresolved review target",
+  },
+  {
+    name: "unclosed retro quote",
+    policy: lanes + `- Retro land: tool "oops\n`,
+    marker: "the target policy is invalid",
+    reason: "unresolved review target",
+  },
+  {
+    name: "trailing retro escape",
+    policy: lanes + "- Retro land: tool " + "\\" + "\n",
+    marker: "the target policy is invalid",
+    reason: "unresolved review target",
+  },
+  {
+    name: "nonprintable retro argument",
+    policy: lanes + "- Retro land: tool a\tb\n",
+    marker: "the target policy is invalid",
+    reason: "unresolved review target",
+  },
+  {
+    name: "auto-activating high risk promotes workflow change",
+    policy: high.replace("src/**", "class:auto-activating"),
+    path: ".github/workflows/job.yml",
+    marker: "risk promoted",
+  },
+  {
+    name: "auto-activating alias leaves risk unchanged",
+    policy: high.replace("src/**", "class: auto_activation"),
+  },
+  {
+    name: "high risk character class promotes",
+    policy: lanes + high.replace("src/**", "src/[a-z]*"),
+    marker: "risk promoted",
+  },
+  {
+    name: "high risk leading dot promotes",
+    policy: lanes + high.replace("src/**", "./src/**"),
+    marker: "risk promoted",
+  },
+  {
+    name: "invalid high risk class range with retro lanes",
+    policy: lanes + high.replace("src/**", "src/[z-a]*"),
+    marker: "the target policy is invalid",
+    reason: "unresolved review target",
+  },
+  {
+    name: "invalid high risk item alongside valid rules",
+    policy: high.replace("src/**", "src/**; class:; ../escape"),
+    marker: "the target policy is invalid",
+    reason: "unresolved review target",
+  },
+];
+for (const spec of policyForms)
+  await test("select target " + spec.name, () =>
+    fixture((b) => exercise(b, { ...spec, noLock: spec.reason !== undefined })),
+  );
 
 for (const target of ["route", "codex"])
   for (const provider of ["route", "codex"])

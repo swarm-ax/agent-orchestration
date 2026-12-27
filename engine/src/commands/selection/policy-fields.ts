@@ -4,7 +4,10 @@ import { realpathSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
 import { pyRepr } from "../../core/entry.ts";
+import { pyPrintable } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { globRegExp } from "../review/glob.ts";
+import { shellWords } from "../shared/shell-words.ts";
 import { parseJson } from "./io.ts";
 import { deferNow } from "./types.ts";
 
@@ -55,8 +58,15 @@ const prefixed = pythonRegex(String.raw`^(source|class):(.*)$`, "s");
 const outsidePath = re(String.raw`[\\*?]|^[/~]|(^|/)\.\.(/|$)`);
 const autoActivating = pythonRegex(String.raw`auto[-_ ]*activat`, "i");
 const trailingSlashes = re(String.raw`/+\Z`);
-const words = String.raw` *[\w./=:{}-][\w ./=:{}-]*`;
-const safeCommand = re(`^(?:${words}|\`${words}\`)$`);
+const outerTicks = re("^`([^`]+)`\\Z");
+
+function retroLandCommand(raw: string): boolean {
+  const inner = outerTicks.exec(raw)?.[1];
+  const command = inner === undefined ? raw : strip(inner);
+  if (command === "" || command.includes("`") || !pyPrintable(command)) return false;
+  const argv = shellWords(command);
+  return Array.isArray(argv) && (argv[0] ?? "") !== "";
+}
 
 function sourceFile(path: string, dir: string): boolean {
   const target = join(dir, path);
@@ -82,12 +92,34 @@ function riskItem(item: string, dir: string, allowAutoActivating = false): [stri
   return valid ? [kind, value] : deferNow("High risk diagnostics");
 }
 
+// A class with ASCII letters, digits and ranges compiles alike in both engines.
+const simpleClass = pythonRegex(String.raw`\[[!^]?(?:[a-zA-Z0-9](?:-[a-zA-Z0-9])?)+\]`, "g");
+const invalidTargetGlob = re(String.raw`[\s,{}:\[\]]|\*\*\*|^[/~]|(^|/)\.\.(/|$)`);
+
+function targetGlob(glob: string): boolean {
+  if (link.test(glob) || invalidTargetGlob.test(glob.replaceAll(simpleClass, "x"))) return false;
+  try {
+    globRegExp(glob.startsWith("./") ? glob.slice(2) : glob);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Rules from a committed target. Policy lint warnings are advisory for select. */
 export function highRiskItems(value: string, dir: string): [string, string][] {
-  return splitItems(value).map((item) => riskItem(item, dir));
+  return splitItems(value).map((item) => {
+    if (item.startsWith("source:")) return riskItem(item, dir);
+    const [, kind = "glob", rest = item] = prefixed.exec(item) ?? [];
+    const text = strip(rest);
+    if (kind === "class" ? text !== "" : targetGlob(item)) return [kind, text];
+    // Parser errors invalidate the entire target; Python owns its fallback and warning order.
+    return deferNow("High risk diagnostics");
+  });
 }
 
 function highRisk(value: string, dir: string): Field {
-  const items = highRiskItems(value, dir);
+  const items = splitItems(value).map((item) => riskItem(item, dir));
   return {
     errors: [],
     list: [
@@ -241,7 +273,7 @@ export function parseField(key: string, value: string, dir: string): Field {
   if (key === "Known failures") return knownFailures(value);
   if (key === "Retro lanes") return lanes(value, dir);
   if (key === "Retro land") {
-    if (!safeCommand.test(value)) deferNow("retro land command");
+    if (link.test(value) || !retroLandCommand(value)) deferNow("retro land command");
     return { errors: [] };
   }
   const spec = MAPS.get(key);
