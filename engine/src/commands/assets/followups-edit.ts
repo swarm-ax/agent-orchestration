@@ -16,7 +16,7 @@ import {
 import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { deferralReason } from "../shared/result.ts";
-import { finalizeAssetsText, formatYamlField } from "./provider-edit.ts";
+import { finalizeAssetsText, formatYamlField, toFieldValue } from "./provider-edit.ts";
 
 export type EditFollowupsResult =
   | { status: "ok"; changed: boolean; lines: string[]; text: string }
@@ -347,7 +347,7 @@ function applySectionEdit(
 ): void {
   updateTopUpdated(lines, nowIso);
   const span = followupsSpan(lines);
-  const rendered = followups.length > 0 ? formatYamlField(0, "followups", followups) : [];
+  const rendered = followups.length ? formatYamlField(0, "followups", toFieldValue(followups)) : [];
   if (span === undefined) {
     if (rendered.length > 0) lines.push(...rendered);
     return;
@@ -359,12 +359,8 @@ function applySectionEdit(
     if (rendered.length === 0) rendered.push("followups: []");
     rendered[0] = (rendered[0] ?? "") + suffix;
   }
-  const replacement = applyFollowupComments(
-    lines.slice(fstart + 1, fend),
-    previous,
-    followups,
-    rendered,
-  );
+  const body = lines.slice(fstart + 1, fend);
+  const replacement = applyFollowupComments(body, previous, followups, rendered);
   lines.splice(fstart, fend - fstart, ...replacement);
 }
 

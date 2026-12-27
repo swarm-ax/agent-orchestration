@@ -96,6 +96,7 @@ function storeValue(
   if (val.startsWith("-") && !(name === "--select" && (attached || selectValueIsPositional(val))))
     deferNow(`flag ${name} needs Python`);
   if (val.includes("\ufffd")) deferNow("non-UTF-8 argument needs Python");
+  if (name === "--ref" && val.includes("://")) deferNow("--ref URL needs Python");
   if (name === "--known") known.push(val);
   else if (name !== "--select" && vals.has(name)) deferNow(`repeated flag ${name}`);
   else vals.set(name, val);

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
+import { briefMatchPaths } from "./brief-paths.ts";
 import { pythonRegex } from "./parity/regex.ts";
 import { receiptFields, receiptInstructions } from "./receipt.ts";
 import { type PathAntibody, selectPathAntibodies } from "./review-pack/antibodies.ts";
@@ -333,6 +334,7 @@ function adjudicatedBlock(items?: readonly string[]): string[] {
 }
 
 function compileBrief(req: BriefRequest): { brief: string; brief_sha: string } {
+  const matchPaths = briefMatchPaths(req.paths);
   const verification = req.policy.Verification?.trim() ?? "";
   const inputs = authoredSections(req, verification || undefined);
   const workspace = inputs.filter(({ name }) => name === "WORKSPACE");
@@ -341,7 +343,7 @@ function compileBrief(req: BriefRequest): { brief: string; brief_sha: string } {
   const review = selfReview(req);
   const antibodies =
     req.antibodies !== undefined && req.antibodies.length > 0
-      ? selectPathAntibodies(req.antibodies, req.paths, req.nowMs ?? Date.now())
+      ? selectPathAntibodies(req.antibodies, matchPaths, req.nowMs ?? Date.now())
       : "";
   const phase =
     req.phase === "prepare"

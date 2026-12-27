@@ -239,6 +239,7 @@ ENGINE_INPUTS = {
     "tooling/projection-queries.ts": {"test_projection_vectors", "test_runtime_evidence"},
     "src/projection/": PROJECTION_TESTS | DAEMON_TESTS,
     "src/index-store/": PROJECTION_TESTS | DAEMON_TESTS | {"test_index_settings"},
+    "src/brief-paths.ts": BRIEF_TESTS,
     "src/brief.ts": BRIEF_TESTS,
     "src/native.ts": CLI_TESTS | DAEMON_TESTS | {"test_engine_oracle"},
     "src/assets-path.ts": DAEMON_TESTS,

@@ -1,0 +1,305 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { dispatchSliceC } from "./slice-c.ts";
+
+const oracle = new URL("../../../skills/agent-orchestration/scripts/", import.meta.url).pathname;
+const now = "2026-12-25T12:00:00+00:00";
+const plan = `# Test plan
+
+Owner thread: t-1
+
+## Current state
+
+### Items
+
+| ID | Item | State | PR / issue | Needs owner | Note | After | Updated |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| a | Test item | pending | | yes: proceed? | | | |
+`;
+
+const holdLock = `
+import os, sqlite3, sys, time
+db = sqlite3.connect(sys.argv[1])
+os.chmod(sys.argv[1], 0o600)
+db.execute('BEGIN IMMEDIATE')
+open(sys.argv[2], 'w').close()
+time.sleep(0.4)
+os.replace(sys.argv[3] + ".next", sys.argv[3])
+db.rollback()
+`;
+
+const python = `
+import sys, types, uuid
+sys.path.insert(0, sys.argv[1])
+import orch
+keys = iter(sys.argv[2].split(','))
+uuid.uuid4 = lambda: types.SimpleNamespace(hex=next(keys))
+sys.argv = ['orch.py', *sys.argv[3:]]
+raise SystemExit(orch.main())
+`;
+
+type Case = {
+  name: string;
+  args: string[];
+  state: string | ((file: string) => string);
+  noAssets?: boolean;
+  repo?: string;
+  origin?: boolean;
+  gitEnv?: Record<string, string>;
+  unreadable?: boolean;
+  noOwner?: boolean;
+  /** Extra plan header lines. */
+  header?: string;
+  busy?: boolean;
+  defers?: boolean;
+  link?: boolean;
+};
+
+function pending(gate: string, item: string): string {
+  const ref = `demo/${item}`;
+  return JSON.stringify({
+    [`${gate}:${ref}`]: {
+      gate,
+      ref,
+      reason: "pending-land",
+      inputs: "original",
+      grants: {},
+      retry_after: null,
+      followups: [],
+    },
+  });
+}
+
+const surfacePending = pending("surface", "unreferenced");
+const itemHash = (text: string) =>
+  `item-${createHash("sha256").update(JSON.stringify(text)).digest("hex").slice(0, 24)}`;
+function decidePending(file: string, repo = "demo"): string {
+  const scope = createHash("sha256")
+    .update(JSON.stringify([file, null]))
+    .digest("hex")
+    .slice(0, 12);
+  return pending("decide", itemHash(`${scope}:${itemHash("a")}`)).replaceAll("demo/", `${repo}/`);
+}
+
+const nowFlag = ["--now", now];
+const decide = ["decide", "p.md", "a", "yes", ...nowFlag];
+const cases: Case[] = [
+  {
+    name: "decide resolves its pending gate under the Python lock",
+    args: decide,
+    state: surfacePending,
+    busy: true,
+  },
+  ...["", "/", "\\"].map((suffix): Case => ({
+    name: `decide without assets resolves the widget gate (Repo suffix ${JSON.stringify(suffix)})`,
+    args: decide,
+    noAssets: true,
+    header: `Repo: acme/widget${suffix}\n`,
+    // Python's forge grammar rejects a trailing separator and uses checkout identity in that case.
+    repo: suffix === "" ? "demo" : "widget",
+    state: (file) => decidePending(file, "widget"),
+  })),
+  {
+    name: "decide defers a checkout-derived repo with significant trailing whitespace",
+    args: decide,
+    noAssets: true,
+    origin: true,
+    defers: true,
+    state: (file) =>
+      JSON.stringify({
+        ...JSON.parse(decidePending(file, "widget")),
+        ...JSON.parse(decidePending(file, itemHash("widget"))),
+      }),
+  },
+  ...["GIT_COMMON_DIR", "GIT_WORK_TREE"].map((key): Case => ({
+    name: `decide defers ${key} before policy`,
+    args: decide,
+    gitEnv: { [key]: "" },
+    defers: true,
+    state: decidePending,
+  })),
+  {
+    name: "decide defers a hold without an owner",
+    args: decide,
+    noOwner: true,
+    defers: true,
+    state: decidePending,
+  },
+  {
+    name: "decide defers an unsupported retry_after without writing",
+    args: decide,
+    state: (file) => decidePending(file).replace('"retry_after":null', '"retry_after":"x"'),
+    defers: true,
+  },
+  {
+    name: "item edits beside a pending gate",
+    args: ["item", "p.md", "a", "--note", "updated", ...nowFlag],
+    noAssets: true,
+    state: surfacePending,
+  },
+  ...["decide", "item"].flatMap((command) =>
+    [{ link: true }, { unreadable: true }].map((index): Case => ({
+      name: `${command} defers a ${index.link === true ? "symlinked" : "mode-000"} index`,
+      args: command === "decide" ? decide : ["item", "p.md", "a", "--note", "updated", ...nowFlag],
+      state: surfacePending,
+      ...index,
+    })),
+  ),
+];
+
+const expectsDefer = (entry: Case): boolean =>
+  entry.defers === true || entry.link === true || entry.unreadable === true;
+
+function verifyDeferred(
+  entry: Case,
+  actual: ReturnType<typeof dispatchSliceC>,
+  state: (string | null)[],
+  before: (string | null)[],
+  { lock, planPath, index, ledger }: Record<"lock" | "planPath" | "index" | "ledger", string>,
+  oracleRun: (keys: string) => ReturnType<typeof spawnSync>,
+): void {
+  assert.deepEqual(Object.keys(actual).sort(), ["reason", "status"]);
+  assert.equal(actual.status, "defer");
+  if (entry.gitEnv !== undefined) assert.ok(actual.reason.includes("Git state variables"));
+  assert.deepEqual(state, before);
+  assert.equal(existsSync(lock), false);
+  assert.equal(existsSync(planPath + ".items.lock.sqlite"), false);
+  if (entry.origin === true) {
+    const expected = oracleRun("a".repeat(32));
+    assert.equal(expected.status, 0, String(expected.stderr));
+    assert.equal(readFileSync(index, "utf8"), decidePending(planPath, "widget") + "\n");
+    assert.ok(readFileSync(ledger, "utf8").includes(`"ref":"${itemHash("widget")}/`));
+  }
+}
+
+for (const entry of cases) {
+  await test(entry.name, async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "gate-writer-"));
+    try {
+      const assetsPath = join(cwd, "assets.yaml");
+      const ledger = join(cwd, "ledger.jsonl");
+      const index = ledger + ".gates.json";
+      const indexFile = entry.link === true ? join(cwd, "linked.json") : index;
+      const planPath = join(cwd, "p.md");
+      const lock = index + ".lock.sqlite";
+      const ready = join(cwd, "ready");
+      const env = {
+        HOME: cwd,
+        PATH: process.env.PATH,
+        AGENT_ORCHESTRATION_ASSETS: assetsPath,
+        PYTHONDONTWRITEBYTECODE: "1",
+        _AO_HANDED_OFF: "1",
+        AO_HOST_ID: "test-host",
+        TZ: "UTC",
+        LANG: "C.UTF-8",
+      };
+      if (entry.noAssets !== true) writeFileSync(assetsPath, "version: 1\n");
+      if (entry.origin === true) {
+        for (const args of [
+          ["init", "-q"],
+          ["remote", "add", "origin", "https://example.test/acme/widget%20.git"],
+        ]) {
+          const git = spawnSync("git", args, { cwd, env, encoding: "utf8", timeout: 10_000 });
+          assert.equal(git.status, 0, git.stderr);
+        }
+      } else {
+        writeFileSync(
+          join(cwd, "AGENTS.md"),
+          `## Orchestration\n- Repo-name: ${entry.repo ?? "demo"}\n`,
+        );
+      }
+      if (entry.link === true) symlinkSync(indexFile, index);
+      const setup = () => {
+        const body = entry.noOwner === true ? plan.replace("Owner thread: t-1\n", "") : plan;
+        writeFileSync(planPath, body.replace("\n\n", `\n\n${entry.header ?? ""}`));
+        writeFileSync(
+          indexFile,
+          typeof entry.state === "string" ? entry.state : entry.state(planPath),
+        );
+        if (existsSync(ledger)) unlinkSync(ledger);
+      };
+      const snapshot = () =>
+        [ledger, indexFile, planPath].map((file) =>
+          existsSync(file) ? readFileSync(file, "utf8") : null,
+        );
+      setup();
+      const before = snapshot();
+      let finished: Promise<number | null> | undefined;
+      if (entry.busy === true) {
+        writeFileSync(index + ".next", decidePending(planPath));
+        const child = spawn("python3", ["-c", holdLock, lock, ready, index], { cwd, env });
+        finished = new Promise<number | null>((done) => child.once("exit", done));
+        for (let i = 0; !existsSync(ready) && i < 100; i++)
+          await new Promise((done) => setTimeout(done, 5));
+        assert.ok(existsSync(ready));
+      }
+      const [command = "", ...args] = entry.args;
+      const context = {
+        cwd,
+        assetsPath,
+        route: {
+          assets: { preferences: { runtime: { engine: "ts" } } },
+          env: { ...env, ...entry.gitEnv },
+          nativeAvailable: true,
+          nodeAvailable: true,
+        },
+      };
+      if (entry.unreadable === true) chmodSync(indexFile, 0);
+      const actual = dispatchSliceC(command, args, context);
+      if (entry.unreadable === true) chmodSync(indexFile, 0o600);
+      if (finished !== undefined) assert.equal(await finished, 0);
+      const state = snapshot();
+      const oracleRun = (keys: string) =>
+        spawnSync("python3", ["-c", python, oracle, keys, ...entry.args], {
+          cwd,
+          env,
+          encoding: "utf8",
+          timeout: 10_000,
+        });
+      if (expectsDefer(entry)) {
+        verifyDeferred(entry, actual, state, before, { lock, planPath, index, ledger }, oracleRun);
+        return;
+      }
+      assert.equal(actual.status, "handled", JSON.stringify(actual));
+      // Use the native row's random seal for the oracle so the ledger comparison is exact.
+      const keys = (state[0] ?? "")
+        .trim()
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => (JSON.parse(line) as { idempotency_key: string }).idempotency_key)
+        .join(",");
+      if (command === "decide") {
+        assert.ok(state[0]?.includes('"reason":"resolved-changed"') === true);
+        assert.equal(state[1], null);
+      }
+      setup();
+      if (entry.busy === true) writeFileSync(index, decidePending(planPath));
+      const expected = oracleRun(keys);
+      assert.ifError(expected.error);
+      assert.deepEqual(actual, {
+        status: "handled",
+        exitCode: expected.status,
+        stdout: expected.stdout,
+        stderr: expected.stderr,
+      });
+      assert.deepEqual(state, snapshot());
+    } finally {
+      rmSync(cwd, { force: true, recursive: true });
+    }
+  });
+}

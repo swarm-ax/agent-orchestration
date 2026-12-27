@@ -13,8 +13,8 @@ export function isAbsent(path: string): boolean {
   }
 }
 
-/** Assets file, plans directory and ledger (and its segments) must all be absent; else defer. */
-export function requireNoAssetsOrLedger(assets: string): void {
+/** Assets file, plans directory must be absent, as must the ledger unless its index was admitted. */
+export function requireNoAssetsOrLedger(assets: string, indexed = false): void {
   if (!isAbsent(assets)) deferNow("assets present or unreadable");
   const home = dirname(assets);
   if (isAbsent(home)) return;
@@ -25,7 +25,7 @@ export function requireNoAssetsOrLedger(assets: string): void {
   } catch {
     return deferNow("assets directory unreadable");
   }
-  if (names.some((name) => name === "plans" || name.startsWith("ledger")))
+  if (names.some((name) => name === "plans" || (!indexed && name.startsWith("ledger"))))
     deferNow("plans or ledger present");
 }
 

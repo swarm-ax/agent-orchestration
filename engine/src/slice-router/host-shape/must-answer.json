@@ -20,12 +20,12 @@
   },
   {
     "args": ["surface"],
-    "expect": "deferred: a gate index exists; recording it needs the ledger writer",
+    "expect": "handled",
     "stage": 3
   },
   {
     "args": ["surface", "--phases", "3", "--approved"],
-    "expect": "deferred: a gate index exists; recording it needs the ledger writer",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -986,7 +986,7 @@
   },
   {
     "args": ["decide", "harvest", "item-8", "go ahead"],
-    "expect": "deferred: gate index present",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1117,12 +1117,17 @@
   },
   {
     "args": ["probe", "--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol"],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: probe --available needs discovery",
+    "stage": 4
+  },
+  {
+    "args": ["probe", "--capabilities"],
+    "expect": "deferred: invalid or scoped provider aliases",
     "stage": 4
   },
   {
     "args": ["probe", "--init"],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: live probe cwd",
     "stage": 4
   },
   {
@@ -1137,7 +1142,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: invalid or scoped provider aliases",
     "stage": 4
   },
   {
@@ -1167,22 +1172,22 @@
       ".",
       "--dry-run"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: repo aliases need Python",
     "stage": 4
   },
   {
     "args": ["followups"],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: reviewer selection: provider aliases need the harness view",
     "stage": 4
   },
   {
     "args": ["followups", "--due", "--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol"],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: reviewer selection: provider aliases need the harness view",
     "stage": 4
   },
   {
     "args": ["followups", "--done", "item-7"],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -1600,7 +1605,7 @@
   },
   {
     "args": ["decide", "harvest", "item-8", "approved", "--source", "t-1"],
-    "expect": "deferred: gate index present",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1859,17 +1864,17 @@
   },
   {
     "args": ["probe", "--provider", "codex"],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: live probe cwd",
     "stage": 4
   },
   {
     "args": ["probe", "--provider", "bramble-account"],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: live probe cwd",
     "stage": 4
   },
   {
     "args": ["failure", "boom", "--ref", "item-7", "--role", "implementer", "--repo", "."],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: repo aliases need Python",
     "stage": 4
   },
   {
@@ -1886,7 +1891,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: invalid or scoped provider aliases",
     "stage": 4
   },
   {
@@ -1902,7 +1907,7 @@
       "--ref",
       "orchestrator-self-t-1"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: invalid or scoped provider aliases",
     "stage": 4
   },
   {
@@ -1920,7 +1925,7 @@
       "--schedule",
       "wake-1"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: invalid or scoped provider aliases",
     "stage": 4
   },
   {
@@ -1937,22 +1942,22 @@
       "2027-01-05T00:00:00+00:00",
       "--on-recovery"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
     "args": ["followups", "--stale"],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
     "args": ["followups", "--rekey", "item-6", "--ref", "item-7"],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
     "args": ["followups", "--done", "orchestrator-self-t-1"],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -2238,7 +2243,7 @@
   },
   {
     "args": ["decide", "harvest", "item-9", "no"],
-    "expect": "deferred: gate index present",
+    "expect": "handled",
     "stage": 3
   },
   {

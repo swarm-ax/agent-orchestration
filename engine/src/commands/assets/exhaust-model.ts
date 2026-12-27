@@ -18,7 +18,7 @@ import {
 import { skillFile } from "../../skill-dir.ts";
 import { deferNow } from "../shared/result.ts";
 import * as R from "./exhaust-reset.ts";
-import type * as P from "./provider-edit.ts";
+import * as P from "./provider-edit.ts";
 
 export type { Catalog };
 export type FvMap = Map<string, P.YamlFieldValue>;
@@ -52,7 +52,7 @@ export const maps = (v: YamlValue | undefined): YamlMap[] => {
 };
 // Exhaust handles a boolean manual reset after selection. Keep it on the original assets.
 export function requireExhaustSelectionAssets(assets: YamlMap, path: string): void {
-  const providers = maps(assets.get("providers")).map((pool) => {
+  const providers = maps(assets.get("providers")).map((pool): YamlValue => {
     if (typeof pool.get("manual_reset") !== "boolean") return pool;
     const copy = new Map(pool);
     copy.delete("manual_reset");
@@ -62,12 +62,7 @@ export function requireExhaustSelectionAssets(assets: YamlMap, path: string): vo
 }
 export const truthy = (v: unknown): boolean =>
   v !== undefined && v !== null && v !== false && v !== 0 && v !== "";
-export const toFv = (v: YamlValue): P.YamlFieldValue => {
-  if (!(v instanceof Map)) return Array.isArray(v) ? v.map(toFv) : v;
-  const o: FvMap = new Map();
-  v.forEach((x, k) => o.set(k, toFv(x)));
-  return o;
-};
+export const toFv = P.toFieldValue;
 
 export const loadExhaustCatalog = (ap: string, catalog?: string): Catalog => {
   const p = catalog ?? skillFile("catalog.yaml");

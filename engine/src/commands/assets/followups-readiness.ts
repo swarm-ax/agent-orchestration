@@ -35,7 +35,7 @@ export function assetOffers(assets: YamlMap, catalog: YamlMap, listing = true): 
         if (!Array.isArray(mids)) return [];
         const policy = () => models.modelPolicy(pool, undefined, undefined, group, () => false);
         if (listing && policy() === "avoid") return [];
-        return mids.map((value) => {
+        return mids.map((value): PoolOffer => {
           const mid = scalarText(value);
           if (listing && models.modelGroup(pool, mid, offerModel(resolve, mid, pool)) !== group)
             deferNow("partitioned model shadowed by earlier group");
@@ -59,7 +59,10 @@ export function assetOffers(assets: YamlMap, catalog: YamlMap, listing = true): 
           .filter(
             (m): m is YamlMap => m instanceof Map && field(m, "family", "").toLowerCase() === own,
           )
-          .map((m) => ({ pair: `${id}:${field(m, "id", "")}`, partitioned: false }));
+          .map((m): PoolOffer => ({
+            pair: `${id}:${field(m, "id", "")}`,
+            partitioned: false,
+          }));
   });
 }
 export function readiness(
@@ -73,7 +76,8 @@ export function readiness(
     deferNow("followup emergency approvals");
   const scan = { assets, catalog, now, resolve: models.resolver(catalog) };
   const candidates =
-    available?.map((pair) => ({ pair, partitioned: true })) ?? assetOffers(assets, catalog);
+    available?.map((pair): PoolOffer => ({ pair, partitioned: true })) ??
+    assetOffers(assets, catalog);
   const avoid = models.avoidMatch(assets, scan.resolve);
   const floors = models.tierFloors(assets);
   const emergency = models.emergencyEfforts(catalog);

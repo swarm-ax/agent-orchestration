@@ -15,7 +15,18 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-import { guardDefer } from "../../tooling/parity/write-guard.ts";
+import {
+  guardDefer,
+  type Spec,
+  ro,
+  mut,
+  dfr,
+  words,
+  plan,
+  P,
+  LEDGER,
+  planCases,
+} from "../../tooling/parity/slice-c-plan-cases.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import {
   SLICE_C_COMMANDS,
@@ -45,81 +56,13 @@ const MINTED = rx`^[A-Za-z0-9_-]{32}\Z`;
 const TOKEN_LINE = pythonRegex(String.raw`^token: (\S+)$`, "m");
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 
-type Step = readonly [SliceCCommand, ...string[]];
-type Spec = {
-  name: string;
-  kind: "read-only" | "mutating" | "defer";
-  steps: Step[];
-  /** `defer` cases: what the reason of every deferred step contains. */
-  why?: string;
-  /** Files below the working directory and below HOME (which also holds assets.yaml). */
-  work?: Record<string, string>;
-  home?: Record<string, string>;
-  /** Working directory below `work`; `git` runs `git init` in `work` first (`commit` adds a commit). */
-  cwd?: string;
-  git?: boolean | "commit";
-  /** Lay the host identity the ledger writer needs. */
-  host?: boolean;
-  route?: Partial<RouteContext>;
-  /** Text the written tree must contain, so a case cannot pass by recording the wrong thing. */
-  wrote?: string;
-  /** A `defer` case whose oracle really changes the sandbox, so the hand-over is not just caution. */
-  oracleWrites?: boolean;
-};
-type Extra = Partial<Omit<Spec, "name" | "kind" | "steps" | "why">>;
 type Outcome = { code: number | null; stdout: string; stderr: string };
 type Tree = Record<string, string>;
 type Box = { home: string; work: string; env: Record<string, string> };
 
-const make =
-  (kind: Spec["kind"]) =>
-  (name: string, steps: Step[], extra: Extra = {}): Spec => ({ ...extra, name, kind, steps });
-const [ro, mut] = [make("read-only"), make("mutating")];
-const dfr = (name: string, why: string, steps: Step[], extra: Extra = {}): Spec => ({
-  ...make("defer")(name, steps, extra),
-  why,
-});
-
 const engine = (runtime: Record<string, unknown>): unknown => ({ preferences: { runtime } });
 const HOST = "0123456789abcdef0123456789abcdef\n";
 const TELEMETRY_ON = { "assets.yaml": "preferences:\n  ledger:\n    usage_enabled: true\n" };
-const words = (text: string): string[] => text.split(" ");
-const plan = (...state: string[]): string =>
-  [
-    "# Plan\n\n## Current state",
-    ...state,
-    "\n| ID | Item | State | Needs owner |\n| --- | --- | --- | --- |",
-    "| a | First | pending | no |\n\n## History\n\n- started\n",
-  ].join("\n");
-const HEAD = "| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |";
-const SEP = "| --- | --- | --- | --- | --- | --- | --- | --- | --- |";
-/** A plan with the nine standard Items columns, the only table `plan close` rewrites natively. */
-const wide = (...items: string[]): string =>
-  [
-    "# Plan\n\n## Current state\nOwner thread: t-1\n",
-    HEAD,
-    SEP,
-    ...items,
-    "\n## History\n- x\n",
-  ].join("\n");
-const OPEN = "| a | First | pending | #1 | no |  | wait |  |  |";
-const NO_ID_PLAN = [
-  "# Plan\n\n## Current state\nOwner thread: t-1\n",
-  "| Item | State | Needs owner |",
-  "| --- | --- | --- |",
-  "| First | pending | no |",
-].join("\n");
-const NESTED_OWNER_PLAN = [
-  "# Plan\n\n## Current state\nOwner thread: t-1\n  - nested\n",
-  HEAD,
-  SEP,
-  OPEN,
-].join("\n");
-const ITEM_NOW = words("--now 2026-02-03T04:05:06Z");
-const SHIPPED = "| b | Second | done | #2 | no |  | ok |  | 2026-01-01T00:00:00+00:00 |";
-const CLOSE = words("--note wrap-up --now 2026-02-03T04:05:06+02:00");
-const paused = plan('<!-- orch:paused {"plan": "waiting"} -->');
-const closed = plan("<!-- orch:closed 2026-01-02T03:04:05+00:00 -->");
 const SELECT = words(
   "--event select --repo r --complexity trivial --risk low --provider openai --model gpt " +
     "--effort low --role reviewer --now 2026-01-01T00:00:00+00:00",
@@ -138,7 +81,6 @@ const listing = JSON.stringify({
   nextCursor: null,
   total: 1,
 });
-const row = JSON.stringify({ ts: "2025-01-01T00:00:00+00:00", event: "select", repo: "r" }) + "\n";
 const TURN = words("--resource ci-runners --now 2026-12-21T10:00:00+01:00");
 const HELD = words("--token-file %T");
 const LEASE = ["--owner", "me", "--operation", "restart pool"];
@@ -154,143 +96,18 @@ const ROUTE = words(
   `--repo demo-app --claim c1 --upstream https://github.com/team/demo-app/issues/12 ` +
     `--target-repo ${TARGET} --now 2026-12-21T11:00:00+00:00`,
 );
-const P = { "p.md": plan() };
 const L = { "l.json": listing };
-const LEDGER = { "ledger.jsonl": row };
 const HYBRID = engine({ engine: "hybrid" });
 
 const specs: Spec[] = [
-  // Plans: plan-check is read-only; pause, resume and plan reopen rewrite the plan file.
-  ro("plan-check reads a plan", [["plan-check", "p.md"]], { work: P }),
-  ro("plan-check --full", [["plan-check", "p.md", "--full"]], { work: P }),
-  ro("plan-check of a missing plan", [["plan-check", "gone.md"]]),
-  ro("plan-check --max-lines", [["plan-check", "p.md", "--max-lines", "5"]], { work: P }),
-  mut("pause", [["pause", "--plan", "p.md", "--reason", "because"]], { work: P }),
-  mut("resume", [["resume", "--plan", "p.md"]], { work: { "p.md": paused } }),
-  mut(
-    "pause then resume",
-    [
-      ["pause", "--plan", "p.md", "--reason", "r"],
-      ["resume", "--plan", "p.md"],
-    ],
-    { work: P },
-  ),
-  mut("plan reopen", [["plan", "reopen", "p.md"]], { work: { "p.md": closed } }),
-  mut("plan reopen in a git subdirectory", [["plan", "reopen", "p.md"]], {
-    work: { "sub/p.md": closed },
-    cwd: "sub",
+  ...planCases,
+  ro("failure missing role", [["failure", "boom", "--ref", "x", "--now", "2026-01-02T12:00:00Z"]], {
     git: true,
+    work: { ".agents/orchestration.md": "# Orchestration\n\n- Repo-name: orchard\n" },
   }),
-  ro("pause of a plan that is not there", [["pause", "--plan", "gone.md", "--reason", "x"]]),
-  ro("resume of a plan that is not there", [["resume", "--plan", "gone.md"]]),
-  ro("plan close of a plan that is not there", [["plan", "close", "gone", "--note", "done"]]),
-  ro("plan reopen of a plan that is not there", [["plan", "reopen", "gone"]]),
-  ro("item of a plan that is not there", [["item", "gone", "a"]]),
-  ro("decide --reject of a plan that is not there", [["decide", "gone", "a", "--reject"]]),
-  dfr("pause of one item of a missing plan", "flag needs argparse", [
-    ["pause", "--plan", "gone.md", "--item", "a", "--reason", "x"],
-  ]),
-  dfr("item lifecycle mode", "item mode", [["item", "lifecycle", "x"]]),
-  dfr("decide that records a decision", "records a gate", [["decide", "gone", "a", "go"]]),
-  mut("plan close retires the open rows", [["plan", "close", "p.md", ...CLOSE]], {
-    work: { "p.md": wide(OPEN, SHIPPED) },
-    wrote: "orch:closed 2026-02-03T02:05:06+00:00",
-  }),
-  mut(
-    "plan close --outcome dropped",
-    [["plan", "close", "p.md", ...CLOSE, "--outcome", "dropped"]],
-    { work: { "p.md": wide(OPEN, SHIPPED) }, wrote: "dropped" },
-  ),
-  dfr(
-    "plan close of a table without the nine columns",
-    "flag needs argparse",
-    [["plan", "close", "p.md", ...CLOSE]],
-    { work: P },
-  ),
-  dfr(
-    "plan close with dispatch receipts beside the plan",
-    "dispatch receipts or the forge cache present",
-    [["plan", "close", "p.md", ...CLOSE]],
-    { work: { "p.md": wide(OPEN), "p.md.dispatch.json": "{}\n" } },
-  ),
-  dfr(
-    "plan close with a --now without an offset",
-    "--now needs the oracle",
-    [["plan", "close", "p.md", "--note", "x", "--now", "2026-02-03T04:05:06"]],
-    { work: { "p.md": wide(OPEN) } },
-  ),
-  mut(
-    "item updates a plan row",
-    [["item", "p.md", "a", "--state", "in-progress", "--note", "working", ...ITEM_NOW]],
-    { work: { "p.md": wide(OPEN) }, wrote: "working" },
-  ),
-  mut(
-    "decide appends and routes message",
-    [["decide", "p.md", "a", "ship it", "--source", "t-2", ...ITEM_NOW]],
-    { work: { "p.md": wide(OPEN) }, wrote: "ship it" },
-  ),
-  mut(
-    "decide from owner continues",
-    [["decide", "p.md", "a", "proceed", "--source", "t-1", ...ITEM_NOW]],
-    { work: { "p.md": wide(OPEN) }, wrote: "proceed" },
-  ),
-  mut("item --new adds a plan row", [["item", "p.md", "Brand new thing", "--new", ...ITEM_NOW]], {
-    work: { "p.md": wide(OPEN) },
-    wrote: "Brand new thing",
-  }),
-  // Python refuses a generated ID even with --new, once it holds the plan's lock database.
-  mut(
-    "item --new with a generated-looking ID",
-    [["item", "p.md", "i-0123abcd", "--new", ...ITEM_NOW]],
-    { work: { "p.md": wide(OPEN) }, wrote: "lock database" },
-  ),
-  mut(
-    "item --ref with a URL",
-    [["item", "p.md", "a", "--ref", "https://u:p@example.com/pr/1", ...ITEM_NOW]],
-    { work: { "p.md": wide(OPEN) }, wrote: "| https://example.com/pr/1 |" },
-  ),
-  dfr(
-    "decide --reject on a plan",
-    "plan is not a bare name that is absent",
-    [["decide", "p.md", "a", "--reject"]],
-    { work: { "p.md": wide(OPEN) } },
-  ),
-  dfr(
-    "item on a table without ID column",
-    "unsupported Items table",
-    [["item", "p.md", "a", "--state", "done"]],
-    { work: { "p.md": NO_ID_PLAN } },
-  ),
-  dfr(
-    "decide with nested Owner thread bullet",
-    "nested Owner thread bullet",
-    [["decide", "p.md", "a", "go"]],
-    { work: { "p.md": NESTED_OWNER_PLAN } },
-  ),
-  dfr(
-    "pause of one item",
-    "flag needs argparse",
-    [["pause", "--plan", "p.md", "--item", "a", "--reason", "x"]],
-    { work: P },
-  ),
-  dfr(
-    "pause of a plan with child threads",
-    "a pause lists child threads",
-    [["pause", "--plan", "p.md", "--reason", "x"]],
-    { work: { "p.md": plan("| 1 | thread t-1 |") } },
-  ),
-  dfr(
-    "plan reopen under a checkout policy",
-    "repository policy present",
-    [["plan", "reopen", "p.md"]],
-    { work: { "AGENTS.md": "# a\n", "sub/p.md": closed }, cwd: "sub", git: true },
-  ),
-  dfr(
-    "pause beside a ledger",
-    "plans or ledger present",
-    [["pause", "--plan", "p.md", "--reason", "x"]],
-    { work: P, home: LEDGER },
-  ),
+  ro("followups missing ref", [["followups", "--add"]]),
+  dfr("exhaust unported flag", "flag --unknown", [["exhaust", "alpha", "limit", "--unknown"]]),
+  dfr("probe discovery", "probe --available needs discovery", [["probe", "--available", "alpha"]]),
   // Ledger: log --event select|complete appends a row; the rest decides refusals and empty views.
   mut("log --event select", [["log", ...SELECT]], { host: true }),
   mut(

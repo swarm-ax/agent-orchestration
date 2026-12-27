@@ -1,0 +1,51 @@
+import { lstatSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+import type { RoutingEnv } from "../../commands-routing/types.ts";
+import type { YamlMap, YamlValue } from "../../core/yaml.ts";
+import { openAssets } from "../../host/assets.ts";
+import { nodeStateFiles } from "../landing/forge/state-files.ts";
+import { repoAliases, repoKey } from "../landing/identity.ts";
+import { deferNow } from "../shared/result.ts";
+import { checkPlainGateIndex } from "./gate-state.ts";
+import { logCheckoutRepo } from "./log-repo.ts";
+
+type Scope = Pick<RoutingEnv, "cwd" | "assetsPath" | "env">;
+
+export function indexedLedger(scope: Scope): string | undefined {
+  const ledger = join(dirname(scope.assetsPath), "ledger.jsonl");
+  if (lstatSync(ledger, { throwIfNoEntry: false })?.isSymbolicLink() === true)
+    return deferNow("ledger symlink needs gate index resolution");
+  const index = nodeStateFiles(scope.cwd).realpath(ledger) + ".gates.json";
+  if (lstatSync(index, { throwIfNoEntry: false }) === undefined) return undefined;
+  try {
+    checkPlainGateIndex(index);
+  } catch (error) {
+    if (typeof (error as NodeJS.ErrnoException).code !== "string") throw error;
+    return deferNow("gate index is not a readable plain file");
+  }
+  return ledger;
+}
+
+type Context = { assets: { map: YamlMap; text: string }; env: RoutingEnv; repo: string };
+
+export function gateContext(scope: Scope, root: string, named?: string): Context {
+  const missing = lstatSync(scope.assetsPath, { throwIfNoEntry: false }) === undefined;
+  const assets = {
+    map: missing ? new Map<string, YamlValue>() : openAssets(scope).raw,
+    text: missing ? "" : readFileSync(scope.assetsPath, "utf8"),
+  };
+  const aliases = repoAliases(assets.map);
+  // The checkout helper supplies the alias key. Applying repoKey again could change the scope.
+  const lookup = (name: string) => aliases.get(name) ?? name;
+  const repo =
+    named === undefined
+      ? logCheckoutRepo({ cwd: root, env: scope.env }, lookup)
+      : lookup(repoKey(named));
+  if (repo === undefined) return deferNow("repo name");
+  return {
+    assets,
+    env: { cwd: scope.cwd, assetsPath: scope.assetsPath, repoRoot: root, env: scope.env },
+    repo,
+  };
+}
