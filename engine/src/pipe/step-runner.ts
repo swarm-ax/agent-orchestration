@@ -3,6 +3,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import cli from "../../contracts/cli-v1.json" with { type: "json" };
+import { blankPathOption } from "../commands/shared/blank-path.ts";
 import { isRpcResponse } from "../contracts.ts";
 import { bridge } from "../dispatcher.ts";
 import { exitStatus } from "../exit-status.ts";
@@ -42,6 +43,20 @@ function workerOutput(child: import("node:child_process").SpawnSyncReturns<strin
   };
 }
 
+function canDispatch(command: string | undefined, args: readonly string[]): boolean {
+  // RPC drops CLI diagnostics for unknown commands, keyed refusals and blank
+  // snapshot paths. Decide before dispatch because a worker may commit a write.
+  return (
+    command !== undefined &&
+    Object.hasOwn(cli.orch, command) &&
+    !args.includes("--json") &&
+    !args.some((arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key=")) &&
+    !(
+      command === "snapshot" && blankPathOption(args, ["--out", "--assets", "--repo", "--repo-dir"])
+    )
+  );
+}
+
 export function defaultRunner(
   argv: string[],
   env: NodeJS.ProcessEnv = process.env,
@@ -50,14 +65,8 @@ export function defaultRunner(
 ): RawStepOutput {
   if (argv.some(lossy) || lossyEnvironment())
     return { exitCode: 2, stdout: "", stderr: "action: use UTF-8 arguments without U+FFFD" };
-  // RPC rejects unknown commands without argparse text and projects --json into an
-  // object. Keep both on the CLI path before dispatch so the original bytes survive.
   const [command, ...args] = argv;
-  const ts =
-    backend === "ts" &&
-    command !== undefined &&
-    Object.hasOwn(cli.orch, command) &&
-    !args.includes("--json");
+  const ts = backend === "ts" && canDispatch(command, args);
   const params = { command, argv: args };
   const deadline = performance.now() + timeoutMs;
   const child = spawnSync(

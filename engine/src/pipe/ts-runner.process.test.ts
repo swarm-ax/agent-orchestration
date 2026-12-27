@@ -29,7 +29,7 @@ void test("unknown pipe command preserves Python argparse streams and stops down
   assert.deepEqual(candidate, python);
 });
 
-void test("internal TS pipe runs help without Python and preserves explicit defer", (t) => {
+void test("internal TS pipe runs help without Python and keeps keyed help on Python", (t) => {
   const home = mkdtempSync(join(tmpdir(), "pipe-ts-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const env = { HOME: home, PATH: process.env.PATH };
