@@ -41,7 +41,7 @@ export function readAssetsText(path: string): string | undefined {
 }
 export function cloneMap(src: YamlMap): YamlMap {
   const out: YamlMap = new Map();
-  for (const [k, v] of Array.from(src)) out.set(k, v);
+  src.forEach((v, k) => out.set(k, v));
   return out;
 }
 function localIso(d: Date): string {

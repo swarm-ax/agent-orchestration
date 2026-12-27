@@ -165,7 +165,7 @@ export function scopedProviders(assets: YamlMap, harness?: string): YamlMap {
   const idx = buildAliasIndex(rows);
   validateAliasIndex(idx, harness);
   const names = new Map<string, YamlValue[]>();
-  for (const [scope, aliases] of idx.targets) {
+  for (const [scope, aliases] of Array.from(idx.targets)) {
     if (scope !== undefined && harness !== undefined && scope !== harness) continue;
     for (const key of aliases.keys()) {
       if (idx.byFold.has(key)) continue;
