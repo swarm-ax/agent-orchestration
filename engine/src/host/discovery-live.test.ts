@@ -177,6 +177,26 @@ void test("successful discovery clears a rejection, and an older sidecar is igno
   utimesSync(reason, 0, 0);
   assert.equal(hookRejectionNote(box.env, box.cwd), "");
 });
+void test("a fresh discovery snapshot suppresses a newer rejection until it expires", (t) => {
+  const box = fixture(t);
+  const reason = box.cache + ".hook-rejection";
+  const note = "note: discovery hook rejected capture: expected usable provider capabilities\n";
+  assert.equal(
+    runDiscover(["--from", "-", "--source", "hook"], { ...box, stdin: data }).exitCode,
+    0,
+  );
+  utimesSync(box.cache, 0, 0);
+  writeFileSync(reason, "payload\n");
+  const saved = readDiscoveryCache(box.cache);
+  assert.ok(saved);
+  assert.equal(hookRejectionNote(box.env, box.cwd), "");
+  writeFileSync(box.cache, JSON.stringify({ ...saved, captured_at: new Date(0).toISOString() }));
+  utimesSync(box.cache, 0, 0);
+  assert.equal(hookRejectionNote(box.env, box.cwd), note);
+  writeFileSync(box.cache, "invalid");
+  utimesSync(box.cache, 0, 0);
+  assert.equal(hookRejectionNote(box.env, box.cwd), note);
+});
 void test("a shell with no harness does not see the T3 rejection", (t) => {
   const box = fixture(t);
   writeFileSync(box.cache + ".hook-rejection", "payload\n");

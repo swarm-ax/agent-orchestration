@@ -10,6 +10,7 @@ import {
   detectDiscoveryHarness,
   discoveryCachePath,
   discoveryRejectionPath,
+  isDiscoveryCacheFresh,
   readDiscoveryCache,
   trimOpt,
   writeDiscoveryText,
@@ -203,7 +204,11 @@ export function hookRejectionNote(env: DiscoveryEnv, cwd: string, explicit?: str
     const rejected = fs.lstatSync(sidecar, { throwIfNoEntry: false });
     if (rejected?.isFile() !== true) return "";
     const saved = fs.lstatSync(cachePath, { throwIfNoEntry: false });
-    if (saved?.isFile() === true && saved.mtimeMs > rejected.mtimeMs) return "";
+    if (saved?.isFile() === true) {
+      if (saved.mtimeMs > rejected.mtimeMs) return "";
+      const cache = readDiscoveryCache(cachePath);
+      if (cache !== undefined && cache.pairs.length > 0 && isDiscoveryCacheFresh(cache)) return "";
+    }
     const reason = readExport(sidecar, cwd)?.trim();
     // Treat the sidecar as untrusted and render only predefined messages.
     if (reason !== undefined && Object.hasOwn(messages, reason))

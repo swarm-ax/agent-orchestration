@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -429,7 +430,7 @@ void test("check never creates discovery markers in cwd without an absolute stat
 });
 
 void test("select only reports hook rejections on admitted engine routes", () => {
-  withTemp((dir, assets) => {
+  withTemp((dir, assets, assetsMap) => {
     const { binDir } = makeShim(dir);
     const env = isoEnv(dir, assets, binDir, {
       AO_ENGINE: "ts",
@@ -462,6 +463,20 @@ void test("select only reports hook rejections on admitted engine routes", () =>
       assets,
       ASSETS_UNPINNED + "\npreferences: {runtime: {slice_overrides: {select: python}}}\n",
     );
+    assert.ok(!call(args).stderr.includes(note));
+
+    writeFileSync(assets, ASSETS_UNPINNED);
+    writeDiscoveryCache(
+      cache,
+      buildDiscoveryCache({
+        harness: "t3",
+        source: "hook",
+        assets: assetsMap,
+        providers: [{ id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] }],
+      }),
+    );
+    utimesSync(cache, 0, 0);
+    writeFileSync(cache + ".hook-rejection", "payload\n");
     assert.ok(!call(args).stderr.includes(note));
   });
 });
