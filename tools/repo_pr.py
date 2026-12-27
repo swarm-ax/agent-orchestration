@@ -33,6 +33,7 @@ LOAD_ROUTES = "tools/workflow-load.json"
 
 
 ORCH_LINE_WARNING = 250
+PR_SIZE_TARGET = 300
 PR_SECTIONS = ("Generality", "Configurability", "Determinism", "Verification", "Not verified")
 
 
@@ -286,6 +287,11 @@ def cmd_check_pr(root, base, body_file, out=print, run=sh, orch_line_warning=ORC
                 if path.startswith(ORCH_SCRIPTS) and path.endswith(".py") and added.isdecimal() and removed.isdecimal())
     warning = f" (warning: exceeds +{orch_line_warning}; explain the growth in the PR)" if delta > orch_line_warning else ""
     out(f"scripts line delta (all Python modules): {delta:+d}{warning}")
+    size = sum(int(added) for path, (added, _removed) in changes.items() if added.isdecimal() and (
+        path.startswith(ORCH_SCRIPTS) and path.endswith(".py")
+        or path.startswith("engine/src/") and path.endswith(".ts") and not path.endswith(".test.ts")))
+    if size > PR_SIZE_TARGET:
+        out(f"advisory: {size} added production lines; aim for 250-{PR_SIZE_TARGET} and keep within 450: split the PR")
     try:
         load_deltas = pr_load_deltas(root, base, run)
     except ValueError as exc:

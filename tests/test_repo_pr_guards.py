@@ -502,6 +502,18 @@ class TestBaseGuard(unittest.TestCase):
                 self.assertLessEqual(len(lines[-1]), 350)
                 self.assertEqual(len(lines), 3 if root.startswith("/long path/") else 2)
 
+    def test_check_pr_advises_splitting_a_large_change(self):
+        def report(rows):
+            lines = []
+            repo.cmd_check_pr("/repo", "topic", "body.md", out=lines.append,
+                              run=lambda args, _root: (0, rows) if "--numstat" in args else (1, ""))
+            return [line for line in lines if "added production lines" in line]
+
+        rows = "200\t0\tengine/src/a.ts\x00101\t9\tskills/agent-orchestration/scripts/orch_a.py\x00"
+        self.assertEqual(report(rows), ["advisory: 301 added production lines; aim for 250-300 and keep within 450: "
+                                        "split the PR"])
+        self.assertEqual(report("300\t0\tengine/src/a.ts\x00900\t0\tengine/src/a.test.ts\x00"), [])
+
     def test_check_pr_retry_keeps_quoted_arguments(self):
         lines = []
         self.assertEqual(repo.cmd_check_pr("/repo path", "topic", "my body.md", out=lines.append,

@@ -2,7 +2,7 @@
 
 ## Compile and dispatch
 
-Give each child one outcome. Set `brief_inputs` to a file relative to the launch spec. Cite prior reports by path/ID/ref plus a one-line mandate. Name only tools the worker's role and harness expose. Pair investigation with implementation; scout separately only when findings decide the split.
+Give each child one outcome. Aim each PR at 250–300 added production lines and keep it within 450, unless the repo sets its own limit. Set `brief_inputs` to a file relative to the launch spec. Cite prior reports by path/ID/ref plus a one-line mandate. Name only tools the worker's role and harness expose. Pair investigation with implementation; scout separately only when findings decide the split.
 
 ```text
 GOAL: <one outcome and its scope>
