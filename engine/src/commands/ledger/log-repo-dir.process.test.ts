@@ -234,6 +234,20 @@ await runCases([
   d("an unported named-user expansion", [rub({}, "--repo-dir", "~fixture-user/checkout")], {
     state: false,
   }),
+  d(
+    "a bad findings count beats a missing checkout",
+    [close({ findings: "abc" }, "--repo-dir", "no")],
+    {
+      state: false,
+    },
+  ),
+  d(
+    "a bad unflagged count beats a missing checkout",
+    [close({ unflagged: "1.5" }, "--repo-dir", "no")],
+    {
+      state: false,
+    },
+  ),
 ]);
 
 await checkCli(

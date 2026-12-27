@@ -9,7 +9,6 @@ import {
   writeWithHost,
   type LedgerMutationEnv,
 } from "./common.ts";
-import type { ForgeRef } from "./forge-ref.ts";
 import { logFriction, logRevert } from "./friction.ts";
 import { logAssets, namedLedger, providerInstance, type LogAssets } from "./log-assets.ts";
 import {
@@ -218,8 +217,6 @@ function rowOf(
 /** Everything about the flags that Python would answer differently or read more state for. */
 function precheck(flags: Flags, ref: string): void {
   const role = text(flags, "--role") || "implementer";
-  count(text(flags, "--findings"));
-  count(text(flags, "--unflagged"));
   if (role === "orchestrator" && MANAGED.test(ref)) deferNow("managed phase refs need Python");
 }
 
@@ -317,6 +314,8 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
     const outcome = text(flags, "--outcome");
     const event = text(flags, "--event") || (outcome === "" ? "select" : "complete");
     checkEventFlags(flags, env, event);
+    // argparse rejects a bad integer before Python looks at the checkout.
+    for (const name of ["--findings", "--unflagged"]) count(text(flags, name));
     const checked = logCheckout(text(flags, "--repo-dir"), env);
     const ref = text(flags, "--ref");
     if (event === "friction") return logFriction(flags, env, checked, refForm(flags, event, ref));
@@ -336,7 +335,7 @@ function logAttempt(
   checked: LogCheckout,
   event: string,
   ref: string,
-  forge: ForgeRef | undefined,
+  forge: ReturnType<typeof refForm>,
 ): CommandResult {
   const checkout = checked.root;
   precheck(flags, ref);
