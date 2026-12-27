@@ -189,16 +189,15 @@ void test("a client that disconnects frees its read for the next client", async 
 });
 
 // #1515 review F1: SIGTERM stops an in-flight reconcile, so the daemon exits without waiting
-// for the reconcile's 4.5 s deadline.
+// for the caller's reconcile deadline.
 void test("SIGTERM ends an in-flight reconcile at once", async (t) => {
   const { child, reconcile, seen } = await daemonWith(t, {});
-  void reconcile("o/a", 4_500);
+  void reconcile("o/a", 60_000);
   await until(() => seen().sent > 0, 5_000, "no forge read within 5 s: check the daemon's errors");
-  const killedAt = Date.now();
   const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) });
   child.kill("SIGTERM");
   await closed;
-  assert.ok(Date.now() - killedAt < 2_000, `exited ${Date.now() - killedAt} ms after SIGTERM`);
+  assert.equal(child.exitCode, 0, child.errors);
   assert.deepEqual(seen(), { sent: 1, aborted: 1 });
 });
 

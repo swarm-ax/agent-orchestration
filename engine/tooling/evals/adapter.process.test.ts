@@ -257,10 +257,8 @@ await test("a harness that exits leaves no descendant running", async () => {
   const child = adapterGroup();
   let err = "";
   child.stderr?.on("data", (chunk: Buffer) => (err += String(chunk)));
-  const started = Date.now();
   const [code] = (await once(child, "exit")) as [number | null];
   assert.equal(code, 0, err);
-  assert.ok(Date.now() - started < 10_000, "the adapter waited for a helper that holds stdout");
   const [cwd = "", , helper = ""] = (await waitFor(ready)).split(" ");
   assert.equal(existsSync(cwd), false);
   assert.equal(await gone(helper), true);
@@ -302,21 +300,28 @@ await test("the recording proxy exits when its server exits, with the client sti
   assert.equal(code, 2);
 });
 
-await test("a helper in another session that holds stdout does not keep the adapter alive", async () => {
+await test("a helper in another session that holds stdout does not keep the adapter alive", async (t) => {
   const script = join(scratch, "detached-helper.mjs");
+  const ready = join(scratch, "detached-helper.pid");
   writeFileSync(
     script,
     `import { spawn } from "node:child_process";
-spawn("sleep", ["4"], { detached: true, stdio: ["ignore", "inherit", "ignore"] }).unref();
+import { writeFileSync } from "node:fs";
+const helper = spawn("sleep", ["60"], { detached: true, stdio: ["ignore", "inherit", "ignore"] });
+writeFileSync(${JSON.stringify(ready)}, String(helper.pid));
+helper.unref();
 process.exit(0);
 `,
   );
   process.env.AO_EVALS_HARNESS = `${process.execPath} ${script}`;
   const child = adapterGroup();
-  const started = Date.now();
-  const [code] = (await once(child, "exit")) as [number | null];
-  assert.equal(code, 0);
-  assert.ok(Date.now() - started < 3000, "the adapter waited for the helper's stdout");
+  const exited = once(child, "exit", { signal: AbortSignal.timeout(10_000) });
+  const pid = await waitFor(ready);
+  t.after(() => {
+    if (alive(pid)) process.kill(Number(pid));
+  });
+  assert.equal((await exited)[0], 0);
+  assert.ok(alive(pid), "the adapter returned while the helper still held stdout");
 });
 
 await test("a missing ps does not stop the sandbox from being removed", async () => {

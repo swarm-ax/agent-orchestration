@@ -230,8 +230,10 @@ function check(args: string[], setup: Setup, answers: boolean): void {
     const start = performance.now();
     const actual = runLedgerCommand("ledger-check", args, { cwd: work, assetsPath, env });
     const elapsed = performance.now() - start;
-    if (setup.maxMs !== undefined)
+    if (setup.maxMs !== undefined) {
+      // timing-exception: no-wall-clock-assertions #2036 Guard against quadratic parsing of oversized integers.
       assert.ok(elapsed < setup.maxMs, `took ${elapsed.toFixed(0)}ms (limit ${setup.maxMs}ms)`);
+    }
     assert.deepEqual(tree(box), before, "the port must never write");
     assert.deepEqual(times(box), stamps, "the port must not touch a file or folder");
     assert.equal(actual.status, answers ? "handled" : "defer", JSON.stringify(actual));

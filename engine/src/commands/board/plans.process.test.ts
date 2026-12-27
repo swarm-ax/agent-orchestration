@@ -429,18 +429,23 @@ const sandbox = (): {
   return { dir, vars, env };
 };
 
-await test("the claim waits for a lock another process holds, then releases its own", async () => {
+await test("the claim waits for a lock another process holds, then releases its own", async (t) => {
   const { dir, env } = sandbox();
   const lock = join(dir, "home/plans", LOCK);
-  const holder = spawn("python3", ["-B", "-c", holding("time.sleep(1.2)"), lock], {
-    stdio: ["ignore", "pipe", "inherit"],
+  const holder = spawn("python3", ["-B", "-c", holding("sys.stdin.read()"), lock], {
+    stdio: ["pipe", "pipe", "inherit"],
   });
   try {
     await new Promise((done) => holder.stdout.once("data", done));
-    const started = Date.now();
+    const wait = Atomics.wait;
+    let released = false;
+    const retry = t.mock.method(Atomics, "wait", (...args: Parameters<typeof wait>) => {
+      if (!released) released = holder.kill("SIGTERM");
+      return wait(...args);
+    });
     const result = runTick(["--snapshot", "s.json", ...NOW], env);
     assert.equal(result.status, "handled");
-    assert.ok(Date.now() - started >= 1000, "the claim must wait for the held lock");
+    assert.ok(retry.mock.calls.length > 0, "the claim must retry under the held lock");
     assert.ok(existsSync(join(dir, "home/plans", STATE)));
     const free = spawnSync("python3", ["-B", "-c", holding("pass"), lock]);
     assert.equal(free.status, 0, "the claim must release the lock");

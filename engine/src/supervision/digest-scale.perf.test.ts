@@ -38,6 +38,7 @@ void test("F5: --full over 100 repos x 8000 rows builds in at most 1 s", () => {
     const started = performance.now();
     const built = buildDigest({ ...input, maxTokens });
     const elapsed = performance.now() - started;
+    // timing-exception: no-wall-clock-assertions #615 Guard digest building at 8,000 rows against quadratic scaling.
     assert.ok(elapsed <= 1000, `${maxTokens}: ${Math.round(elapsed)} ms`);
     assert.equal(built.shown.length + built.omitted.length, 8000);
     assert.ok(built.tokens <= 4000);

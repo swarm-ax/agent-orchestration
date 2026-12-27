@@ -258,24 +258,31 @@ if (process.argv[2] === "writer") {
     }
   });
 
-  await test("a TypeScript append waits for a Python writer that holds the ledger lock", async () => {
+  await test("a TypeScript append waits for a Python writer that holds the ledger lock", async (t) => {
     const dir = fresh("held");
     try {
       const scripts = new URL("../../../../skills/agent-orchestration/scripts", import.meta.url);
-      const hold = `import sys, time; sys.path.insert(0, sys.argv[1]); import orch_ledger
+      const hold = `import sys; sys.path.insert(0, sys.argv[1]); import orch_ledger
 with orch_ledger._sqlite_lock(sys.argv[2]):
-    print("held", flush=True); time.sleep(0.4)`;
+    print("held", flush=True); sys.stdin.read()`;
       const lock = join(dir, "ledger.jsonl.write.lock.sqlite");
       const holder = spawn("python3", ["-B", "-c", hold, scripts.pathname, lock], {
-        stdio: ["ignore", "pipe", "inherit"],
+        stdio: ["pipe", "pipe", "inherit"],
+      });
+      t.after(() => {
+        holder.kill();
       });
       const closed = new Promise<void>((resolve) => holder.on("close", () => resolve()));
       await new Promise<void>((resolve) => holder.stdout.once("data", () => resolve()));
-      const start = performance.now();
+      const wait = Atomics.wait;
+      let released = false;
+      const retry = t.mock.method(Atomics, "wait", (...args: Parameters<typeof wait>) => {
+        if (!released) released = holder.kill("SIGTERM");
+        return wait(...args);
+      });
       const result = runLedgerMutation("log", argvFor(0), environment(dir));
-      const waited = performance.now() - start;
       assert.equal(result.status, "handled");
-      assert.ok(waited >= 250, `appended after ${waited} ms while the lock was held`);
+      assert.ok(retry.mock.calls.length > 0, "the append must retry under the held lock");
       verify(dir, 1);
       await closed;
     } finally {

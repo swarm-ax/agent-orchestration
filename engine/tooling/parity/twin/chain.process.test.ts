@@ -339,7 +339,7 @@ void test("an id next to `_` in the call's argument, environment or cwd is found
     );
   }));
 
-void test("each call reports how many are done, the time spent so far by phase, and runs cut", () =>
+void test("each call reports how many are done, the time spent so far by phase, and runs cut", (t) =>
   inFakeHome((options, top, work) => {
     const [orch, engine] = [join(top, "chain.py"), join(top, "chain.mjs")];
     writeFileSync(orch, PYTHON);
@@ -347,7 +347,8 @@ void test("each call reports how many are done, the time spent so far by phase, 
     const told: [number, Record<Phase, number>, number][] = [];
     const lines = ["add 1", "skew 2", "show", "hang", "show"];
     const calls = lines.map((line) => ({ argv: line.split(" "), cwd: work }));
-    const began = performance.now();
+    let ticks = 0;
+    t.mock.method(performance, "now", () => ticks++);
     replay([...calls, { argv: ["show"], cwd: join(top, "gone") }], {
       ...options,
       orch,
@@ -355,7 +356,7 @@ void test("each call reports how many are done, the time spent so far by phase, 
       timeoutMs: 3000,
       progress: (done, spent, cut) => told.push([done, { ...spent }, cut]),
     });
-    const took = performance.now() - began;
+
     assert.deepEqual(
       told.map(([done, , cut]) => [done, cut]),
       [
@@ -381,5 +382,5 @@ void test("each call reports how many are done, the time spent so far by phase, 
       for (const phase of phases)
         assert.ok(each[phase] >= (spent[at - 1]?.[phase] ?? 0), `${phase} after call ${at + 1}`);
     const total = phases.reduce((sum, phase) => sum + (last?.[phase] ?? 0), 0);
-    assert.ok(total <= took, "the phases share no more time than the replay took");
+    assert.equal(total, ticks - 1, "each clock tick is accounted for exactly once");
   }));

@@ -308,15 +308,18 @@ await test("a row without --now carries the local clock like the oracle", () => 
   const spec = c("clock", [sel({ now: null })]);
   try {
     const stamps = [true, false].map((port) => {
+      const firstSecond = Math.floor(Date.now() / 1000) * 1000;
       const ran = play(spec, box, port);
+      const finishedAt = Date.now();
       assert.equal(ran.results[0]?.code, 0, JSON.stringify(ran.results));
-      return (JSON.parse(readFileSync(join(box, "home/ledger.jsonl"), "utf8")) as { ts: string })
-        .ts;
-    });
-    for (const stamp of stamps) {
+      const { ts: stamp } = JSON.parse(readFileSync(join(box, "home/ledger.jsonl"), "utf8")) as {
+        ts: string;
+      };
       assert.match(stamp, rx`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\Z`);
-      assert.ok(Math.abs(Date.parse(stamp) - Date.now()) < 120_000, stamp);
-    }
+      const ms = Date.parse(stamp);
+      assert.ok(ms >= firstSecond && ms <= finishedAt, stamp);
+      return stamp;
+    });
     assert.equal(stamps[0]?.slice(19), stamps[1]?.slice(19), "same UTC offset");
   } finally {
     rmSync(base, { recursive: true, force: true });

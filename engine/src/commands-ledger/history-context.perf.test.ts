@@ -141,11 +141,9 @@ void test("red-1: local catalog FIFO and symlink to FIFO defer without opening o
   withBox(
     { files: { "ledger.jsonl": ledger }, fifos: ["catalog.local.yaml"] },
     ({ home, env, assets }) => {
-      const started = Date.now();
       const res = runLedgerCommand("history", baseArgs, { cwd: home, assetsPath: assets, env });
       assert.equal(res.status, "defer");
       assert.equal(res.reason, "local catalog is not a plain file");
-      assert.ok(Date.now() - started < 2000, "must not block on FIFO");
     },
   );
   // Symlink to FIFO
@@ -156,11 +154,9 @@ void test("red-1: local catalog FIFO and symlink to FIFO defer without opening o
       links: { "catalog.local.yaml": "pipe.yaml" },
     },
     ({ home, env, assets }) => {
-      const started = Date.now();
       const res = runLedgerCommand("history", baseArgs, { cwd: home, assetsPath: assets, env });
       assert.equal(res.status, "defer");
       assert.equal(res.reason, "local catalog is not a plain file");
-      assert.ok(Date.now() - started < 2000, "must not block on symlink to FIFO");
     },
   );
 });
@@ -211,6 +207,7 @@ void test("red-3: 50k usage+complete pairs join non-quadratically and match Pyth
     const res = runLedgerCommand("history", argv, { cwd: home, assetsPath: assets, env });
     const elapsed = performance.now() - t0;
     assert.equal(res.status, "handled", JSON.stringify(res));
+    // timing-exception: no-wall-clock-assertions #1912 Guard the 50,000-pair history join against quadratic scaling.
     assert.ok(elapsed < 5000, `expected <5000ms for 50k pairs, took ${elapsed.toFixed(0)}ms`);
     const py = spawnSync("python3", [orch, "history", ...argv], {
       cwd: home,

@@ -396,6 +396,7 @@ for (const days of [7, 2]) {
       assert.equal(effects(), 2);
       assert.ok(existsSync(receipt("old")));
       age(stamp, 3700);
+      const beforeSweep = Date.now();
       const release = hold(lock("busy"));
       try {
         assert.equal(run(false, frame(log(), cwd, extra)), first);
@@ -404,7 +405,8 @@ for (const days of [7, 2]) {
       }
       assert.equal(existsSync(receipt("old")), false);
       for (const k of ["busy", "pending", "bad", "young"]) assert.ok(existsSync(receipt(k)), k);
-      assert.ok(statSync(stamp).mtimeMs > Date.now() - 60000);
+      const sweepStamp = statSync(stamp).mtimeMs;
+      assert.ok(sweepStamp >= Math.floor(beforeSweep / 1000) * 1000 && sweepStamp <= Date.now());
       assert.equal(effects(), 2);
     },
   );

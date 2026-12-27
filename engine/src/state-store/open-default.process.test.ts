@@ -18,7 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 
 import {
   classifyLineageOpenError,
@@ -337,9 +337,8 @@ void test("T16: fast-path open runs neither journal_mode=WAL nor BEGIN IMMEDIATE
   }
 
   // 2. Under BEGIN EXCLUSIVE held by another process: WAL open succeeds immediately (no EXCLUSIVE
-  // lock on open), tx times out at ~750ms (< 2s) and classifyLineageOpenError maps the real SQLite
-  // error to state-store-locked; on a DELETE-mode locked store, openOrCreateLineageStore itself
-  // returns state-store-locked within 2s.
+  // lock on open), the tx uses the default SQLite busy budget and the real error classifies as
+  // state-store-locked. A DELETE-mode store reports the lock during open using that same budget.
   const holderScript = `
     import { DatabaseSync } from "node:sqlite";
     const db = new DatabaseSync(process.argv[1]);
@@ -364,11 +363,11 @@ void test("T16: fast-path open runs neither journal_mode=WAL nor BEGIN IMMEDIATE
     }
   };
   await runWithHolder(dbPath, () => {
-    const startedAt = Date.now();
     const res = openOrCreateLineageStore(dbPath, { nowMs: 3 });
     assert.equal(res.kind, "ok");
     let caught: unknown;
     try {
+      assert.equal(res.store.db.prepare("PRAGMA busy_timeout").get()?.timeout, 750);
       res.store.tx((db) => {
         db.prepare("UPDATE meta SET updated_at_ms = 3 WHERE singleton = 1").run();
       });
@@ -377,7 +376,6 @@ void test("T16: fast-path open runs neither journal_mode=WAL nor BEGIN IMMEDIATE
     } finally {
       res.store.close();
     }
-    const elapsed = Date.now() - startedAt;
     assert.ok(caught !== undefined, "expected SQLITE_BUSY from tx under held EXCLUSIVE lock");
     const classified = classifyLineageOpenError(caught);
     assert.deepEqual(classified, {
@@ -386,7 +384,6 @@ void test("T16: fast-path open runs neither journal_mode=WAL nor BEGIN IMMEDIATE
       cause: "the state store is locked",
       action: LINEAGE_ACTIONS.locked,
     });
-    assert.ok(elapsed >= 500 && elapsed < 2000, `expected ~750ms busy timeout, got ${elapsed}ms`);
   });
 
   // Also drive openOrCreateLineageStore itself hitting SQLITE_BUSY (DELETE-mode locked store).
@@ -397,16 +394,25 @@ void test("T16: fast-path open runs neither journal_mode=WAL nor BEGIN IMMEDIATE
   delSeed.close();
   chmodSync(lockedDel, 0o600);
   await runWithHolder(lockedDel, () => {
-    const startedAt = Date.now();
-    const res = openOrCreateLineageStore(lockedDel, { nowMs: 3 });
-    const elapsed = Date.now() - startedAt;
+    const clock = mock.method(Date, "now", () => 3);
+    const sql = mock.method(DatabaseSync.prototype, "exec");
+    let res;
+    try {
+      res = openOrCreateLineageStore(lockedDel, { nowMs: 3 });
+    } finally {
+      sql.mock.restore();
+      clock.mock.restore();
+    }
+    const budgets = sql.mock.calls
+      .map(({ arguments: [statement] }) => statement)
+      .filter((statement) => statement.startsWith("PRAGMA busy_timeout="));
+    assert.deepEqual(budgets, ["PRAGMA busy_timeout=750"]);
     assert.deepEqual(res, {
       kind: "error",
       reason: "state-store-locked",
       cause: "the state store is locked",
       action: LINEAGE_ACTIONS.locked,
     });
-    assert.ok(elapsed >= 500 && elapsed < 2000, `expected ~750ms busy timeout, got ${elapsed}ms`);
   });
 });
 

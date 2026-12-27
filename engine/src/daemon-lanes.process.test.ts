@@ -21,9 +21,11 @@ def _terminate_own_group(number, frame):
             pass
     os._exit(128 + number)
 
-def notify(port, payload):
+def notify(port, payload, wait=False):
     with socket.create_connection(("127.0.0.1", int(port)), timeout=5) as sock:
         sock.sendall((json.dumps(payload) + "\\n").encode("utf-8"))
+        if wait and sock.recv(1) != b"g":
+            raise RuntimeError("overlap test did not release the worker")
 
 def handle(req):
     if isinstance(req, list):
@@ -47,7 +49,7 @@ def handle(req):
             child_pid = child.pid
         if "--ready-port" in argv:
             port = argv[argv.index("--ready-port") + 1]
-            notify(port, {"pid": os.getpid(), "child_pid": child_pid, "id": rid})
+            notify(port, {"pid": os.getpid(), "child_pid": child_pid, "id": rid, "held": "--hold" in argv}, "--hold" in argv)
         if "--sleep" in argv:
             time.sleep(float(argv[argv.index("--sleep") + 1]))
         res = {"jsonrpc": "2.0", "id": rid, "result": {"status": 0, "stdout": f"pid={os.getpid()}", "stderr": ""}}
@@ -81,7 +83,7 @@ function setupFake(t: test.TestContext) {
   return ctx;
 }
 
-type ReadyEvent = { pid: number; child_pid: number | null; id: unknown };
+type ReadyEvent = { pid: number; child_pid: number | null; id: unknown; release?: () => void };
 
 async function startReadyServer(t: test.TestContext): Promise<{
   port: number;
@@ -95,12 +97,16 @@ async function startReadyServer(t: test.TestContext): Promise<{
       data += String(chunk);
       const newline = data.indexOf("\n");
       if (newline < 0) return;
-      const event = JSON.parse(data.slice(0, newline)) as ReadyEvent;
+      const event = JSON.parse(data.slice(0, newline)) as ReadyEvent & { held?: boolean };
+      if (event.held === true)
+        event.release = () => {
+          socket.end("g");
+        };
       data = data.slice(newline + 1);
       const waiter = waiters.shift();
       if (waiter !== undefined) waiter(event);
       else events.push(event);
-      socket.end();
+      if (event.release === undefined) socket.end();
     });
   });
   server.listen(0, "127.0.0.1");
@@ -258,7 +264,7 @@ await test("Lane 2 readiness-verified overlap leaves Lane 0/1 unblocked and pres
       method: "mutate",
       params: {
         command: "land-check",
-        argv: ["--ready-port", String(ready.port), "--sleep", "2"],
+        argv: ["--ready-port", String(ready.port), "--hold"],
       },
     }),
     undefined,
@@ -266,17 +272,20 @@ await test("Lane 2 readiness-verified overlap leaves Lane 0/1 unblocked and pres
   );
   const entered = await ready.next();
   assert.equal(entered.id, 5);
-  const fastStart = performance.now();
-  const [concurrentQ, concurrentM] = await Promise.all([
-    remote('{"jsonrpc":"2.0","id":6,"method":"query","params":{"command":"severity"}}'),
-    remote(
-      '{"jsonrpc":"2.0","id":7,"method":"mutate","params":{"command":"log","argv":["--idempotency-key","k2"]}}',
-    ),
-  ]);
-  const fastElapsed = performance.now() - fastStart;
-  assert.ok(fastElapsed < 500, `Lane 0/1 blocked by Lane 2: ${fastElapsed}ms`);
-  assert.ok((concurrentQ ?? "").includes("fast:severity"), concurrentQ);
-  assert.ok((concurrentM ?? "").includes("fast:log"), concurrentM);
+  assert.ok(entered.release);
+  try {
+    const [concurrentQ, concurrentM] = await Promise.all([
+      remote('{"jsonrpc":"2.0","id":6,"method":"query","params":{"command":"severity"}}'),
+      remote(
+        '{"jsonrpc":"2.0","id":7,"method":"mutate","params":{"command":"log","argv":["--idempotency-key","k2"]}}',
+      ),
+    ]);
+
+    assert.ok((concurrentQ ?? "").includes("fast:severity"), concurrentQ);
+    assert.ok((concurrentM ?? "").includes("fast:log"), concurrentM);
+  } finally {
+    entered.release();
+  }
   assert.ok(((await slowPromise) ?? "").includes('"status":0'));
 
   const mixed = await remote(

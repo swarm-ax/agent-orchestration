@@ -578,10 +578,8 @@ await test("the port never blocks on a FIFO or /dev/zero", { timeout: 5000 }, ()
       repoRoot: box.work,
       env: { PATH: process.env.PATH },
     };
-    const started = Date.now();
     for (const plan of ["p.md", "/dev/zero"])
       assert.equal(runPlansPause(["--plan", plan, "--reason", "r"], env).status, "defer");
-    assert.ok(Date.now() - started < 1000);
   } finally {
     release(box.dir);
   }

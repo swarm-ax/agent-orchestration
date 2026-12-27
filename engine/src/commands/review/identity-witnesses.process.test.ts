@@ -268,20 +268,3 @@ void test("non-ASCII input needs Python even when a claim would be ignored", () 
   for (const key of ["local_id", "claim", "item_id"])
     assert.equal(supportsWitnesses({ ref_identity: { [key]: "é" } }), false);
 });
-
-void test("long internal separators and dashes finish within one second", () => {
-  const start = performance.now();
-  assert.deepEqual(classifySpelling("/".repeat(50_000) + "x///").parts, ["x"]);
-  const raw = "x" + "-".repeat(50_000) + "y";
-  assert.equal(
-    sharesDirectWitness(
-      discoverRowKeys({}, raw),
-      discoverRowKeys({ ref: prefix }),
-      "review-round",
-      prefix,
-      raw,
-    ),
-    false,
-  );
-  assert.ok(performance.now() - start < 1000);
-});

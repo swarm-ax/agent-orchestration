@@ -37,10 +37,13 @@ await test("an unreadable record or a hung agent fails with the next action", as
   );
 });
 
-await test("a command that cannot start fails at once and leaves no timer behind", async () => {
-  const started = Date.now();
-  await assert.rejects(processAgent(["/nonexistent-adapter-binary"], 600_000)(request));
-  assert.ok(Date.now() - started < 5000);
+await test("a command that cannot start fails at once and leaves no timer behind", async (t) => {
+  const armed = t.mock.method(globalThis, "setTimeout");
+  const cleared = t.mock.method(globalThis, "clearTimeout");
+  await assert.rejects(processAgent(["/nonexistent-adapter-binary"], 600_000)(request), action);
+  const watchdog = armed.mock.calls.find(({ arguments: args }) => args[1] === 600_000);
+  assert.ok(watchdog?.result);
+  assert.ok(cleared.mock.calls.some(({ arguments: args }) => args[0] === watchdog.result));
 });
 
 await test("an adapter that exits non-zero is rejected even with a valid record", async () => {
@@ -123,15 +126,27 @@ await test("an interrupt stops the agent command instead of leaving it running",
   }
 });
 
-await test("a descendant that keeps stdout open after the adapter exits cannot hang the trial", async () => {
-  const command = script(
-    'import { spawn } from "node:child_process";spawn("sleep",["3"],{detached:true,stdio:["ignore",1,"ignore"]}).unref();console.log(JSON.stringify({calls:[]}))',
-  );
-  const started = Date.now();
-  const answer = await processAgent(command, 20_000)(request);
-  assert.deepEqual(answer.calls, []);
-  assert.ok(Date.now() - started < 2500);
-  // The adapter finished well inside its limit, so a pipe held open afterwards is not a timeout.
-  const short = await processAgent(command, 500)(request);
-  assert.deepEqual(short.calls, []);
-});
+await test(
+  "a descendant that keeps stdout open after the adapter exits cannot hang the trial",
+  { timeout: 10_000 },
+  async (t) => {
+    const command = script(`
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+const helper = spawn("sleep", ["60"], { detached: true, stdio: ["ignore", 1, "ignore"] });
+writeFileSync(process.argv[1] + ".pid", String(helper.pid));
+helper.unref();
+console.log(JSON.stringify({ calls: [] }));
+`);
+    const marker = command[1] + ".pid";
+    t.after(() => {
+      if (existsSync(marker)) process.kill(Number(readFileSync(marker, "utf8")));
+    });
+    const answer = await processAgent(command, 20_000)(request);
+    assert.deepEqual(answer.calls, []);
+    assert.doesNotThrow(
+      () => process.kill(Number(readFileSync(marker, "utf8")), 0),
+      "the trial returned while the descendant still held stdout",
+    );
+  },
+);

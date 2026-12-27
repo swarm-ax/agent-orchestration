@@ -25,9 +25,12 @@ function session(messages: unknown[], env: NodeJS.ProcessEnv = {}) {
   const run = spawnSync(process.execPath, [entry], {
     input,
     encoding: "utf8",
+    timeout: 10_000,
+    killSignal: "SIGKILL",
     cwd: repository,
     env: { ...process.env, ...env },
   });
+  assert.ifError(run.error);
   const results = new Map<unknown, Json>();
   for (const line of run.stdout.split("\n").filter((row) => row !== "")) {
     const reply = json(JSON.parse(line));
@@ -96,7 +99,6 @@ await test("an invalid setting stops startup with the next action", () => {
 
 await test("a call past the timeout fails with the next action and the server keeps answering", () => {
   const fake = mkdtempSync(join(tmpdir(), "mcp-slow-"));
-  const started = Date.now();
   try {
     writeFileSync(join(fake, "python3"), "#!/bin/sh\nsleep 30\n", { mode: 0o755 });
     const { results, status } = session(
@@ -111,7 +113,6 @@ await test("a call past the timeout fails with the next action and the server ke
       ),
     );
     assert.deepEqual(results.get(2), {});
-    assert.ok(Date.now() - started < 10_000);
   } finally {
     rmSync(fake, { recursive: true, force: true });
   }

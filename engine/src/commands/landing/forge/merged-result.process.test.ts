@@ -268,14 +268,12 @@ void test("node's check runner keeps the output's tail, kills at the timeout and
     assert.deepEqual(seek.outcome, { kind: "exit", status: 1 });
     assert.ok(Buffer.from(seek.output).toString().endsWith("OSError: [Errno 29] Illegal seek\n"));
     assert.equal(Buffer.from(long.output).toString("latin1"), `${"x".repeat(8189)}end`);
-    const started = performance.now();
     // SIGKILL: a check that ignores SIGTERM still dies at the timeout.
     const slow = nodeRunCheck(
-      request("sh", ["-c", "trap '' TERM; echo before; exec sleep 30"], 300),
+      request("sh", ["-c", "trap '' TERM; echo before; exec sleep infinity"], 300),
     );
     assert.deepEqual(slow.outcome, { kind: "timeout" });
     assert.equal(Buffer.from(slow.output).toString(), "before\n");
-    assert.ok(performance.now() - started < 10_000);
     const signal = nodeRunCheck(request("sh", ["-c", "kill -TERM $$"]));
     assert.deepEqual(signal.outcome, { kind: "exit", status: -15 });
     const empty = nodeRunCheck(request("", []));
@@ -315,14 +313,12 @@ void test("node's pump bounds a writer that outlives the check, as `_pump_check`
   });
   const pids: number[] = [];
   try {
-    const started = performance.now();
     // `yes` still fills the pipe when the check exits.
     const flood = nodeRunCheck(request("yes & sleep 0.2; exit 0", "flood"));
     pids.push(...flood.holders().map((holder) => holder.pid));
     assert.deepEqual(flood.outcome, { kind: "exit", status: 0 });
     assert.equal(flood.output.length, 8192);
     assert.equal(Buffer.from(flood.output).toString().replaceAll("y\n", "").length < 2, true);
-    assert.ok(performance.now() - started < 5000);
     assert.deepEqual(open(), []);
     // More than the pipe holds: the pump drains it while the check runs.
     const big = nodeRunCheck(request("head -c 200000 /dev/zero | tr '\\000' z; exit 3", "big"));
