@@ -1,4 +1,4 @@
-import { attach, bands, paceAdvice, penalize, spareAdvisory } from "./pace-order.ts";
+import { attach, bands, compareOffers, paceAdvice, penalize, spareAdvisory } from "./pace-order.ts";
 export { spareAdvisory, paceAdvice, bands };
 // Cut 3 of the reviewer `select`: the pick over the real pools `loadSelectHost` reads, when a
 // reviewer meets the tier. Everything Python would answer otherwise defers by name. Reads only.
@@ -7,7 +7,6 @@ import { strip, type YamlMap } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { cooled } from "./history.ts";
 import {
-  before,
   noteLines,
   bestEffort,
   catalogSkip,
@@ -326,7 +325,7 @@ function rank(call: RankCall, host: SelectHost): Pick {
   const sorted = [...meet];
   const order = (rows: Row[]) => {
     orderOffers(catalog, rows);
-    bands(rows, assets, before);
+    bands(rows, assets);
     return rows[0];
   };
   const winner = order(sorted);
@@ -384,7 +383,5 @@ export function rankReviewer(call: RankCall, host: SelectHost): Pick {
 
 export function orderOffers(catalog: models.Catalog, rows: Row[]): void {
   supersede(catalog, rows);
-  rows.sort(
-    (a, b) => Number(a.demoted === true) - Number(b.demoted === true) || before(a.key, b.key),
-  );
+  rows.sort(compareOffers);
 }

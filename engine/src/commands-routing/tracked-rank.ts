@@ -3,7 +3,7 @@
 import { dueFollowups } from "../outcomes/entry.ts";
 import { pausedFollowups } from "./followup-pauses.ts";
 import { markHandbacks, calibrated, capabilityLine, type Evidence } from "./history.ts";
-import { before, dispatchRef, noteLines, pickable } from "./rank.ts";
+import { dispatchRef, noteLines, pickable } from "./rank.ts";
 import { previewNotes } from "./reviewer-preview.ts";
 import {
   implementerOffers,
@@ -27,7 +27,7 @@ function ranked(scan: Scanned, evidence: Evidence, harness: string) {
   const original = [...scan.rows];
   const sort = (rows: typeof original) => {
     orderOffers(evidence.catalog, rows);
-    bands(rows, evidence.assets, before);
+    bands(rows, evidence.assets);
   };
   sort(scan.rows);
   const { order, measured } = measuredOrder(scan.rows, evidence);

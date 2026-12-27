@@ -3,7 +3,7 @@ import * as models from "../reviewer-selection/entry.ts";
 import { buildLadder, type Ladder } from "./ladder.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { bands, paceAdvice } from "./pace-order.ts";
-import { before, REPORT_CONTRACT, type Selection } from "./rank.ts";
+import { REPORT_CONTRACT, type Selection } from "./rank.ts";
 import {
   rankReviewer,
   implementerOffers,
@@ -73,7 +73,7 @@ export function selectLadder(given: Ladder, env: RoutingEnv): RoutingResult {
     if (scan.granted.size) deferNow("a pending grant");
     const order = (rows: typeof scan.rows) => {
       orderOffers(host.catalog, rows);
-      bands(rows, assets, before);
+      bands(rows, assets);
       return rows[0];
     };
     const original = [...scan.rows];

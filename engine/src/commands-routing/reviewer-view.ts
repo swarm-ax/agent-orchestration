@@ -33,14 +33,7 @@ function writtenAsDecimal(value: number, plansDir: string): boolean {
   return files.some((file) => existsSync(file) && literal.test(readFileSync(file, "utf8")));
 }
 
-/** The configuration Python reads here: defaults only, and the emergency approvals of this call. */
-export function requireDefaults(
-  assets: YamlMap,
-  catalog: Parameters<typeof emergencyGrants>[1],
-  call: Parameters<typeof emergencyGrants>[2],
-  untracked = false,
-  handbacks = false,
-): ReturnType<typeof emergencyGrants> {
+function requireRankingPreferences(assets: YamlMap, handbacks: boolean): void {
   for (const name of ["quota", "select"]) {
     const value = preference(assets, name);
     const allowed =
@@ -55,6 +48,17 @@ export function requireDefaults(
     )
       deferNow(`a ${name} preference`);
   }
+}
+
+/** The configuration Python reads here: supported ranking preferences and the emergency approvals of this call. */
+export function requireDefaults(
+  assets: YamlMap,
+  catalog: Parameters<typeof emergencyGrants>[1],
+  call: Parameters<typeof emergencyGrants>[2],
+  untracked = false,
+  handbacks = false,
+): ReturnType<typeof emergencyGrants> {
+  requireRankingPreferences(assets, handbacks);
   for (const name of untracked ? [] : ["selection", "below_tier"])
     if (preference(assets, name) !== undefined) deferNow(`a ${name} preference`);
   if (

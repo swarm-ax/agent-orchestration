@@ -1,6 +1,6 @@
 import { preferenceNumber, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { EFFORTS } from "./rank.ts";
+import { before, EFFORTS } from "./rank.ts";
 import type { Row, Scan } from "./rank.ts";
 import type { Pacing } from "./reviewer-pacing.ts";
 import { deferNow } from "./types.ts";
@@ -69,19 +69,19 @@ export function penalize(rows: Row[]): void {
   }
 }
 
+export function compareOffers(a: Row, b: Row): number {
+  return Number(a.demoted === true) - Number(b.demoted === true) || before(a.key, b.key);
+}
+
 // Anchor each band to its highest adjustment, not to the previous member.
-export function bands(
-  rows: Row[],
-  assets: YamlMap,
-  compare: (a: number[], b: number[]) => number,
-): void {
+export function bands(rows: Row[], assets: YamlMap): void {
   if (!rows.some((row) => row.surplus > 0)) return;
   const margin = preferenceNumber(assets, "select.tie_margin", 0.5);
   let prefix = "",
     anchor = 0,
     band = 0;
   for (const row of rows) {
-    const next = row.key.slice(0, 5).join();
+    const next = [Number(row.demoted === true), ...row.key.slice(0, 5)].join();
     if (prefix !== next || anchor - row.surplus > margin) {
       band = prefix === next ? band + 1 : 1;
       prefix = next;
@@ -89,7 +89,7 @@ export function bands(
     }
     row.key[5] = band;
   }
-  rows.sort((a, b) => compare(a.key, b.key));
+  rows.sort(compareOffers);
 }
 
 export function paceAdvice(

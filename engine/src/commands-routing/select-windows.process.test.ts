@@ -37,7 +37,32 @@ const work = (
 });
 const over = sample(75);
 const peer = sample(5, 220);
+const surplus = work(
+  "surplus wins without handbacks",
+  [peer],
+  [sample(12, 25)],
+  "{quota: {pacing: on}, select: {tie_margin: 0.25, early_handback_limit: 1}}",
+);
 const cases = [
+  { ...surplus, python: "dispatch b/" },
+  {
+    ...surplus,
+    name: "early handback outweighs spare quota",
+    env: { AO_LEDGER_CACHE: "0" },
+    python: "note: demoted b:claude-opus-5-5@medium",
+    home: {
+      "ledger.jsonl":
+        JSON.stringify({
+          event: "complete",
+          ts: stamp(-20),
+          ref: "item-1",
+          run_id: "run-1",
+          role: "implementer",
+          effective: "b:claude-opus-5-5@medium",
+          outcome: "incomplete",
+        }) + "\n",
+    },
+  },
   ...["0", "1", "2"].flatMap((coordination) =>
     ["high", "medium", "low", ""].map((risk) => ({
       name: `orchestrator coordination ${coordination}, risk ${risk || "omitted"}`,

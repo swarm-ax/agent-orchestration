@@ -4,7 +4,7 @@ import { text, type Flags } from "./argv.ts";
 import { calibrated, cooled, markHandbacks } from "./history.ts";
 import { implementerHost } from "./implementer-host.ts";
 import { penalize, paceAdvice, bands } from "./pace-order.ts";
-import { before, dispatchRef, pickable, POLICIES, type Row } from "./rank.ts";
+import { dispatchRef, pickable, POLICIES, type Row } from "./rank.ts";
 import { consider, orderOffers, spareAdvisory, type Scanned } from "./reviewer-rank.ts";
 import { requireDefaults, viewed } from "./reviewer-view.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
@@ -39,7 +39,6 @@ function ranked(
     rows: [],
     notes: [],
     granted: new Set(),
-
     excluded: new Map(),
   };
   for (const pair of pairs)
@@ -69,7 +68,7 @@ function ranked(
   const original = [...scan.rows];
   const sort = (offers: Row[]) => {
     orderOffers(catalog, offers);
-    bands(offers, assets, before);
+    bands(offers, assets);
     return offers[0];
   };
   sort(scan.rows);
