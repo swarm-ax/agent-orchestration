@@ -14,8 +14,10 @@ import {
   readArgs,
 } from "./result.ts";
 
-// Compiling a SPEC requires the launch plan/hold, offer and identity admission sequence.
-// Only the usage refusals and the standalone brief check can answer before those gates.
+// `launch` resolves a model, reads the catalog and assets, and writes gates, ledger rows and payload
+// files. The port answers only what Python answers before any of that: the usage refusals and
+// `--check-brief`, which is the same `briefStream` check Python already calls. Compiling a brief
+// (`--print-brief SPEC`) and every real launch defer.
 const roles = ["implementer", "reviewer", "orchestrator"];
 const missingSpec = "pass SPEC to launch or use launch --check-brief FILE";
 const execution = ["--out", "--run-id", "--resume", "--codex-profile", "--run-resume"];
@@ -91,6 +93,6 @@ export function runLaunch(argv: readonly string[], env: DispatchEnv): DispatchRe
     if (printing && used.length > 0) {
       return say("use --print-brief without --out, --run-id, or Codex execution options");
     }
-    return deferNow("launch SPEC needs Python plan, offer and repository identity admission");
+    return deferNow("a launch resolves models and writes state");
   });
 }

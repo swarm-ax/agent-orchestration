@@ -191,7 +191,7 @@ void test("Slice A preflights SPEC before launch admission", () => {
     };
     assert.deepEqual(dispatchSliceA("launch", [spec, "--print-brief"], context), {
       status: "defer",
-      reason: "launch SPEC needs Python plan, offer and repository identity admission",
+      reason: "a launch resolves models and writes state",
     });
     assert.equal(
       dispatchSliceA("launch", [spec, "--print-brief", "--paths", "src"], context).status,
