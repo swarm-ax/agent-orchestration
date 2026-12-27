@@ -11,7 +11,7 @@ import { readAssets } from "./io.ts";
 import {
   deferNow,
   flagText,
-  guarded,
+  guardedUtf8,
   handled,
   readFlags,
   type SelectionEnv,
@@ -137,7 +137,7 @@ export function severityText(assets: YamlMap, text: string, env: SelectionEnv): 
 }
 
 export function runSeverity(argv: readonly string[], env: SelectionEnv): SelectionResult {
-  return guarded(() => {
+  return guardedUtf8(env, () => {
     const flags = readFlags(argv, ["--assets"], ["--full"]);
     const names = argv.filter((t) => t.startsWith("--")).map((t) => t.split("=", 1).join(""));
     if (new Set(names).size !== names.length) deferNow("repeated flag");
