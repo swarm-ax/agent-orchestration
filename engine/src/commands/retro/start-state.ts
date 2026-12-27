@@ -92,7 +92,7 @@ export const stateOf = (ledger: string, repo: string, routes: ReadonlyMap<string
 
 /** `_retro_state` and `_retro_events` over the ledger's `retro`, `friction` and `filing` rows. */
 export function stateFrom(
-  entries: Iterable<Entry>,
+  entries: IterableIterator<Entry>,
   repo: string,
   routes: ReadonlyMap<string, string>,
 ): State {

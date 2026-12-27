@@ -66,7 +66,7 @@ function quietReport(
     return Number(rowStampUs(stamp)?.us ?? 0n) > (timeOf(state.cutoff.ts)?.ms ?? Infinity) * 1000;
   };
   const scope = { repo, lastRow: state.cutoff.pos, after };
-  const audited = rows.filter((kept) => kept[1]["event"] !== "gate" && unsigned(kept));
+  const audited = rows.filter((kept) => kept[1]["event"] !== "gate" && unsigned(kept)).values();
   const audit = auditRows(audited, now, full, { repoKey: assets.repoKey, plansDir, scope });
   const since = state.since ?? "";
   if (typeof since !== "string") deferNow("a retro time needs Python");
@@ -95,7 +95,7 @@ function report(request: Request, events?: readonly string[]): string[] | undefi
   const { repo, now, config, assets } = request;
   const rows = readRows(request.ledger, events);
   const routes = routesOf(assets);
-  const state = stateFrom(retroRows(rows), repo, routes);
+  const state = stateFrom(retroRows(rows).values(), repo, routes);
   const lines: string[] = [];
   const last = timeOf(state.since);
   const plain = rows.map(([, row]) => row);

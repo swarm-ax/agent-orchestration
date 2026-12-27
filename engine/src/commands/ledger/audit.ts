@@ -212,7 +212,7 @@ export type AuditOptions = {
   plansDir?: string;
 };
 
-type Rows = Iterable<readonly [pos: number, row: Row]>;
+type Rows = IterableIterator<readonly [pos: number, row: Row]>;
 type RowsOptions = AuditOptions & { scope?: AuditScope; keep?: Keep };
 type Audit = { lines: string[]; actions: string[] };
 

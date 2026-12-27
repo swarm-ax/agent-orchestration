@@ -57,8 +57,8 @@ export function requirePlainRetro({ assets, text }: LogAssets): void {
   if (names.some((key) => MISPLACED.test(key))) deferNow("misplaced retro settings need Python");
   const retro = preferences.get("retro") ?? none;
   if (!(retro instanceof Map)) return deferNow("retro settings need Python");
-  for (const [key, value] of retro)
-    if (!KEYS.includes(key) || (!UNCHECKED.includes(key) && VALID[key]?.(value) !== true))
+  for (const key of retro.keys())
+    if (!KEYS.includes(key) || (!UNCHECKED.includes(key) && VALID[key]?.(retro.get(key)) !== true))
       deferNow("a retro setting needs Python");
 }
 
