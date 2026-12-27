@@ -37,13 +37,8 @@ const ID = pythonRegex(String.raw`^[A-Za-z0-9._-]{1,128}\Z`);
 const ARCHIVE = pythonRegex(String.raw`^\.archive-[0-9]{16}\Z`);
 const WRITABLE = constants.R_OK | constants.W_OK;
 
-/** Open once, never through a link and never blocking; modes follow the umask as Python's `a+`. */
-const OPEN =
-  constants.O_RDWR |
-  constants.O_APPEND |
-  constants.O_CREAT |
-  constants.O_NOFOLLOW |
-  constants.O_NONBLOCK;
+/** Open without following a link and never blocking; modes follow the umask as Python's `a+`. */
+const OPEN = constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
 type Env = Readonly<Record<string, string | undefined>>;
 /** The permanent lock database Python's writers hold beside the ledger they append to. The index
@@ -198,14 +193,17 @@ export function appendPreflight(real: string): void {
   ledgerPath(real, true);
 }
 
-/** Opens `path` once and keeps it only if that very descriptor is a regular file. */
-function openPlain(path: string): number {
+/** Only ENOENT permits a marked create. Check the returned descriptor in either case. */
+function openPlain(path: string, flags = OPEN): number {
   let fd = -1;
   try {
-    fd = openSync(path, OPEN, 0o666);
+    fd = openSync(path, flags, 0o666);
     if (fstatSync(fd).isFile()) return fd;
-  } catch {
-    // ELOOP, ENXIO, EISDIR, EACCES, ...: all end in the deferral below
+  } catch (error) {
+    if (fd < 0 && flags === OPEN && (error as NodeJS.ErrnoException).code === "ENOENT") {
+      markWrite(path);
+      return openPlain(path, OPEN | constants.O_CREAT);
+    }
   }
   if (fd >= 0) closeSync(fd);
   return deferNow("ledger path is not a plain file");
@@ -244,8 +242,8 @@ function syncDirectory(folder: string): void {
 
 /**
  * `_rotate_locked`: the full ledger `fd` becomes the next numbered archive and an empty one takes its
- * name. The caller holds the writers' lock. A failure defers: no row is written yet, and Python goes
- * on from either side of the rename.
+ * name. The caller holds the writers' lock. A failure can defer internally, but the write guard
+ * blocks fallback once the rename is attempted.
  */
 function rotate(real: string, fd: number): number {
   const last = Number(archivesOf(real).at(-1)?.slice(-16) ?? 0);
@@ -303,7 +301,7 @@ const release = (fd: number): void => {
  * One row appended as `_ledger_writer` does under the writers' lock. `durable` adds the fsync
  * Python's direct path leaves out; it runs after the lock is released, so concurrent writers share
  * the journal commit while each still returns only once its own row is on stable storage. Before
- * the first byte every failure defers; after it, `AppendFailed` is thrown instead. `guard` runs
+ * the first byte a failure can defer, but a marked create or rename blocks fallback. `guard` runs
  * under the lock before the ledger is opened (Python's `validate_effect` in `commit`); what it
  * throws leaves the ledger untouched. `ready` runs once the ledger is open, after every check that
  * defers and right before the first byte. A ledger of `rotateAt` bytes or more is archived first (0

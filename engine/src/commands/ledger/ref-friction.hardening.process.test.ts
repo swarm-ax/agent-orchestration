@@ -152,21 +152,24 @@ function loud(result: CommandResult): { exitCode: number; stderr: string } {
 }
 
 for (const route of ROUTES) {
-  await test(`${route.name}: a plain ledger and lock are opened once for the write`, () => {
+  await test(`${route.name}: one lock open and creation only after a missing ledger`, () => {
     const box = sandbox(route);
     try {
-      const opened: string[] = [];
+      const opened: unknown[] = [];
       wrapped(
         "openSync",
-        (original, file, ...rest) => {
-          if (file === box.ledger || file === box.lock) opened.push(String(file));
-          return original(file, ...rest);
+        (original, file, flags, ...rest) => {
+          if (file === box.lock) opened.push("lock");
+          if (file === box.ledger) opened.push(flags);
+          return original(file, flags, ...rest);
         },
         () => assert.equal(run(box, route).status, "handled"),
       );
-      // a complete reads the ledger once before it takes the lock, without ever creating it
-      const reads = route.event === "complete" ? [box.ledger] : [];
-      assert.deepEqual(opened, [...reads, box.lock, box.ledger]);
+      const plain = constants.O_NOFOLLOW | constants.O_NONBLOCK;
+      const append = plain | constants.O_RDWR | constants.O_APPEND;
+      const reads = route.event === "complete" ? [plain | constants.O_RDONLY] : [];
+      const create = route.seed === "" ? [append | constants.O_CREAT] : [];
+      assert.deepEqual(opened, [...reads, "lock", append, ...create]);
       assert.equal(rows(box).length, route.seed === "" ? 1 : 2);
     } finally {
       rmSync(box.dir, { recursive: true, force: true });

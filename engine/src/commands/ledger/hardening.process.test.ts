@@ -143,6 +143,7 @@ for (const swapped of ["ledger", "lock"] as const)
 await test("F1: a plain ledger and lock are still opened once and written", () => {
   const box = sandbox();
   try {
+    writeFileSync(box.ledger, "");
     const opened: string[] = [];
     wrapped(
       "openSync",
@@ -226,9 +227,10 @@ await test("F2: a directory the writer cannot read defers before anything is cre
   }
 });
 
-await test("F2: a directory sync that fails before the first byte defers and a rerun adds one row", () => {
+await test("F2: a failed directory sync on an existing empty ledger defers and a rerun adds one row", () => {
   const box = sandbox();
   try {
+    writeFileSync(box.ledger, "");
     const result = wrapped(
       "fsyncSync",
       (original, fd) => {
@@ -241,6 +243,28 @@ await test("F2: a directory sync that fails before the first byte defers and a r
     assert.equal(readFileSync(box.ledger, "utf8"), "", "nothing was written");
     assert.equal(run(box).status, "handled");
     assert.equal(rows(box).length, 1);
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+await test("a non-ENOENT open failure defers without marking or creating a ledger", () => {
+  const box = sandbox();
+  try {
+    const flags: unknown[] = [];
+    const result = wrapped(
+      "openSync",
+      (original, file, mode, ...rest) => {
+        if (file !== box.ledger) return original(file, mode, ...rest);
+        flags.push(mode);
+        throw eio();
+      },
+      () => run(box),
+    );
+    assert.equal(result.status, "defer");
+    assert.equal(flags.length, 1);
+    assert.equal(Number(flags[0]) & constants.O_CREAT, 0);
+    assert.ok(!fs.existsSync(box.ledger));
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }
