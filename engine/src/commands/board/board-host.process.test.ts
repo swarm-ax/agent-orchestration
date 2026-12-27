@@ -58,6 +58,17 @@ const answers: Spec[] = [
   { name: "launcher variables without assets", assets: null, plans: PLANS, env: LAUNCHER },
   { name: "python engine pin", plans: PLANS, env: { AO_ENGINE: "python" } },
   {
+    name: "future backlog events",
+    plans: { "simple.md": plan([row("a1", "running")], "Owner thread: owner-1") },
+    home: {
+      "ledger.jsonl": ledger(
+        at("friction", { issue: "acme/widgets#12" }, "2030-01-01T00:00:00Z"),
+        at("failure", { issue: "acme/widgets#12" }, "2030-01-01T00:00:01Z"),
+        at("complete", { outcome: "failed" }, "2030-01-01T00:00:02Z"),
+      ),
+    },
+  },
+  {
     name: "ledger without friction",
     plans: PLANS,
     home: {
@@ -115,6 +126,27 @@ const two = ledger(
 const BACKLOG = "backlog ranking needs Python";
 const EVENT = "model events need Python";
 const adversarial: Spec[] = [
+  {
+    name: "current backlog event remains deferred",
+    plans: PLANS,
+    home: {
+      "ledger.jsonl": ledger(at("friction", { issue: "acme/widgets#12" }, "2026-03-04T05:06:07Z")),
+    },
+    defers: BACKLOG,
+  },
+  {
+    name: "ambiguous backlog event remains deferred",
+    plans: PLANS,
+    home: { "ledger.jsonl": ledger(at("friction", { issue: "acme/widgets#12" }, "not-a-date")) },
+    defers: BACKLOG,
+  },
+  ...[["--json"], ["--json", "--exceptions"]].map((args): Spec => ({
+    name: `future events with ${args.join(" ")} remain deferred`,
+    args,
+    plans: PLANS,
+    home: { "ledger.jsonl": ledger(at("friction", {}, "2030-01-01T00:00:00Z")) },
+    defers: "board JSON ledger advisories need Python",
+  })),
   {
     name: "friction rows rank an issue",
     plans: PLANS,

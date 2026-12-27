@@ -24,6 +24,7 @@ const MAYBE = pythonRegex(
 );
 /** What `json.loads` may read and `JSON.parse` rejects. */
 const UNLIKE = pythonRegex(String.raw`NaN|Infinity|\x00|^\ufeff`);
+const FUTURE_FORM = pythonRegex(String.raw`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$`);
 const DAY = 86_400;
 
 type Row = Record<string, unknown>;
@@ -61,9 +62,18 @@ function sight(sightings: Map<string, Sighting>, row: Row, now: number): void {
   sightings.set(key, seen);
 }
 
+// Future events cannot contribute to backlog ranking or child-health windows.
+function futureBacklog(row: Row, now: number): boolean {
+  if (row.event !== "friction" && row.event !== "failure" && row.event !== "complete") return false;
+  if (typeof row.ts !== "string" || !FUTURE_FORM.test(row.ts)) return false;
+  const stamp = seconds(row.ts);
+  return stamp !== undefined && stamp > now;
+}
+
 function inspect(row: Row, sightings: Map<string, Sighting>, now: number): void {
   const { event } = row;
   const failure = row.failure_class;
+  if (futureBacklog(row, now)) return;
   if (event === "friction" || event === "failure") deferNow("backlog ranking needs Python");
   if (
     event === "complete" &&
