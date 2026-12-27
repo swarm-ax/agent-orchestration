@@ -17,8 +17,9 @@ export function environmentProbes(env: Env, cwd = process.cwd()): EnvProbes {
   return {
     dirExists: (path) => stat(path)?.isDirectory() === true,
     fileExists: (path) => stat(path)?.isFile() === true,
-    hasAgy: () =>
-      (env.PATH ?? "/bin:/usr/bin").split(":").some((dir) => {
+    hasAgy: () => {
+      if (env.PATH === "") return false;
+      return (env.PATH ?? "/bin:/usr/bin").split(":").some((dir) => {
         const path = resolve(cwd, dir, "agy");
         try {
           accessSync(path, constants.X_OK);
@@ -26,7 +27,8 @@ export function environmentProbes(env: Env, cwd = process.cwd()): EnvProbes {
         } catch {
           return false;
         }
-      }),
+      });
+    },
   };
 }
 

@@ -88,9 +88,11 @@ export function parseLiveProbeNow(raw: string | undefined, env: Env): { iso: str
 }
 
 export function expandUser(raw: string, home: string): string {
-  if (raw === "~") return home;
-  if (raw.startsWith("~/")) return join(home, raw.slice(2));
-  return raw.startsWith("~") ? deferNow("tilde") : raw;
+  if (!raw.startsWith("~")) return raw;
+  if (raw !== "~" && !raw.startsWith("~/")) deferNow("tilde");
+  let base = home;
+  while (base.endsWith("/")) base = base.slice(0, -1);
+  return `${base}${raw.slice(1)}` || "/";
 }
 
 export function yamlToPlain(v: YamlValue | undefined): unknown {

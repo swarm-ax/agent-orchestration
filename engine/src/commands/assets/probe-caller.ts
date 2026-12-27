@@ -2,7 +2,7 @@
 import { accessSync, constants, lstatSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
-import type { YamlMap } from "../../core/yaml.ts";
+import { strip, type YamlMap } from "../../core/yaml.ts";
 import { parseTime } from "../../reviewer-selection/quota.ts";
 import { deferNow } from "../shared/result.ts";
 import { admitAssetsMapping } from "./admit.ts";
@@ -28,9 +28,14 @@ export function checkFollowups(a: YamlMap, harness: string | undefined): void {
   if (!Array.isArray(items)) deferNow("probe follow-ups need Python");
   for (const item of items) {
     if (harness === undefined || !(item instanceof Map)) deferNow("probe follow-ups need Python");
-    const dated = ["recorded_at", "after", "seen_at"].some(
-      (key) => parseTime(item.get(key), { ms: 0, offsetMinutes: 0 }) !== undefined,
-    );
+    const dated = ["recorded_at", "after", "seen_at"].some((key) => {
+      const raw = item.get(key);
+      return (
+        typeof raw === "string" &&
+        raw === strip(raw) &&
+        parseTime(raw, { ms: 0, offsetMinutes: 0 }) !== undefined
+      );
+    });
     if (!dated) deferNow("probe follow-ups need Python");
   }
 }

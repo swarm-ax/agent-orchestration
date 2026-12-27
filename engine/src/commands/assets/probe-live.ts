@@ -51,22 +51,27 @@ function checkDefer(a: YamlMap, ps: readonly YamlMap[], r: Pre, existed: boolean
     h.isMap(pr) && (arrLen(pr.get("approved_emergency")) || arrLen(pr.get("approved_fast")));
   if (hasApp || (!r.targeted && arrLen(a.get("followups")))) res.deferNow("defer");
   h.checkFollowups(a, r.harness);
+  const extra: string[] = [];
   if (existed) {
-    for (const p of ps) {
-      const [c, gs] = [p.get("probe"), p.get("groups")];
+    for (const p of listP(a)) {
+      const c = p.get("probe");
       if (h.isMap(c) && c.has("config_dir")) res.deferNow("probe home");
       if (h.isMap(c) && c.has("codex_home")) {
         const dir = c.get("codex_home");
         if (!r.targeted || typeof dir !== "string") res.deferNow("probe home");
-        h.callerPath(r.cwd, h.expandUser(dir, r.home));
+        if (h.has(dir))
+          extra.push(join(h.callerPath(r.cwd, h.expandUser(dir, r.home)), "config.toml"));
       }
+    }
+    for (const p of ps) {
+      const gs = p.get("groups");
       if (Array.isArray(gs) && gs.some(badGroup)) res.deferNow("bad group");
     }
   }
-  checkFastTier(r);
+  checkFastTier(r, extra);
 }
 
-function checkFastTier(r: Pre) {
+function checkFastTier(r: Pre, extra: readonly string[]) {
   const cx = h.expandUser(h.has(r.env.CODEX_HOME) ? r.env.CODEX_HOME : "~/.codex", r.home);
   const cl = h.expandUser(
     h.has(r.env.CLAUDE_CONFIG_DIR) ? r.env.CLAUDE_CONFIG_DIR : "~/.claude",
@@ -75,6 +80,7 @@ function checkFastTier(r: Pre) {
   for (const f of [
     join(h.callerPath(r.cwd, cx), "config.toml"),
     join(h.callerPath(r.cwd, cl), "settings.json"),
+    ...extra,
   ]) {
     try {
       if (r.ops.lstat(f) !== undefined) res.deferNow("fast-tier");
