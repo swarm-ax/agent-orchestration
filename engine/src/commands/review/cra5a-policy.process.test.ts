@@ -83,7 +83,7 @@ process.exitCode = (await runNodePorted(${JSON.stringify(["review-round", ...arg
         } else {
           if (source !== "checkout") {
             assert.equal(py.rc, 1, py.stdout);
-            assert.match(py.stdout, /post_cap_fix_review/u);
+            assert.ok(py.stdout.includes(field));
             assert.equal(expected, "");
           }
           assert.equal(result.status, "defer", JSON.stringify({ py, result }));
@@ -92,4 +92,29 @@ process.exitCode = (await runNodePorted(${JSON.stringify(["review-round", ...arg
       }
     });
   }
+}
+
+for (const hours of ["1.0", "2147483648"]) {
+  void test("unrepresentable continuation window " + hours, () => {
+    const { cwd } = makeRepo();
+    const { env, assets, tsLedger } = makeBox(
+      "preferences:\n  history:\n    continuation_hours: " + hours + "\n",
+    );
+    const args = [
+      "--ref",
+      "github.com/acme/widget#42",
+      "--run-id",
+      "r9",
+      "--repo-dir",
+      cwd,
+      "--assets",
+      assets,
+      "--ledger",
+      tsLedger,
+      "--now",
+      NOW,
+    ];
+    assert.equal(runReviewRoundCommand(args, { cwd, env }).status, "defer");
+    assert.equal(readFileSync(tsLedger, "utf8"), "");
+  });
 }

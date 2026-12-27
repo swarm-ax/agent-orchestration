@@ -72,6 +72,7 @@ export function nodeTarget(
     snapshotTip: net,
     ports,
   });
+  if (t.error.includes("post_cap_fix_review")) h.defer("post_cap_fix_review");
   for (const w of t.warnings) emit(`warning: ${w}`);
   if (t.rangeError !== "")
     emit(`warning: target policy unused: ${t.rangeError}, so the checkout policy applies`);

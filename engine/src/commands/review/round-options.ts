@@ -89,7 +89,7 @@ export const REVIEW_OPTION_CHECKS: Readonly<Record<string, Check>> = {
 
 /** The YAML reader folds `3.0` or `0o3` into an integer Python keeps apart: plain digits only. */
 const ODD_NUMBER = pythonRegex(
-  String.raw`(?:max_rounds|max_self_passes)(?!["']?[ \t]*:[ \t]*(?:0|[1-9][0-9]*)[ \t]*(?=[#,}\r\n]|$))`,
+  String.raw`(?:max_rounds|max_self_passes|continuation_hours)(?!["']?[ \t]*:[ \t]*(?:0|[1-9][0-9]*)[ \t]*(?=[#,}\r\n]|$))`,
 );
 
 const map = (value: unknown): Row => (isMap(value) ? value : {});
@@ -116,6 +116,9 @@ export function reviewOptions(assets: RoundAssets, policy: Row): ReviewOptions &
       throw new Defer("a review count past 2**53 or a double's range");
     return value === undefined ? fallback : value;
   };
+  const hours = preference(assets.map, "history.continuation_hours");
+  if (typeof hours === "number" && !positive(hours))
+    throw new Defer("a review count the YAML reader folds");
   const project = map(policy["Review-options"]);
   /** `project.get(key, fallback)`. */
   const own = (key: string, fallback: unknown): unknown =>

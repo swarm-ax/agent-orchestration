@@ -12,3 +12,4 @@ export { rejectMalformed } from "./ledger-read.ts";
 export { reviewOptionsField } from "./round-policy.ts";
 export { inspectsTarget } from "./review-round.ts";
 export { watchPlainGit } from "./git-watch.ts";
+export { policyAtCommit } from "./policy-at-commit.ts";
