@@ -1,0 +1,200 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { promisify } from "node:util";
+
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { runPlansItem } from "./entry.ts";
+import {
+  build,
+  envOf,
+  oracleRun,
+  tree,
+  NOW,
+  plan,
+  row,
+  runCases,
+  type Case,
+} from "./item-harness.process.test.ts";
+
+const args = ["p.md", "a", "--dispatch", "review:1", ...NOW];
+const active = row("a", "First", "in progress revisión");
+const files = { "p.md": plan([active]) };
+const receipt = "p.md.dispatch.json";
+const request = "launch-" + "3".repeat(32);
+const prior = { item: "b", step: "old", state: "pending 🚀𠀀" };
+const base = { env: { AO_HOST_ID: "fixture" }, args, files, name: "dispatch" };
+await runCases([
+  ...[
+    [
+      "--thread",
+      "child",
+      "--thread-harness",
+      "test",
+      "--worker-run",
+      "r",
+      "--selection",
+      "s",
+      "--observed",
+      "o",
+      "--state",
+      "in progress",
+    ],
+    ["--abandon-dispatch"],
+  ].map((extra) => ({
+    ...base,
+    name: "defer " + extra[0],
+    args: [...args, ...extra],
+    defers: true,
+  })),
+  {
+    ...base,
+    name: "unknown receipt",
+    files: { ...files, [receipt]: JSON.stringify({ [request]: { ...prior, extra: 1 } }) },
+    defers: true,
+  },
+  { ...base, name: "dispatch receipt directory", dir: receipt, defers: true },
+  {
+    ...base,
+    name: "remote workspace",
+    files: { "p.md": plan([active], ["Repo: org/project"]) },
+    defers: true,
+  },
+  { ...base, name: "missing dispatch item", files: { "p.md": plan([row("b", "Other")]) } },
+  {
+    ...base,
+    name: "paused dispatch",
+    files: { "p.md": plan([active], ['<!-- orch:paused {"item a":"wait"} -->']) },
+  },
+]);
+
+// Request and gate digests include the absolute path. Replay both writers in the same sandbox.
+async function compare(c: Case, retry = false) {
+  await test(c.name, { timeout: 15000 }, () => {
+    const box = build(c);
+    try {
+      const run = () => {
+        const py = oracleRun(c, box);
+        return {
+          exitCode: py.status,
+          stdout: py.stdout,
+          stderr: py.stderr,
+          files: snapshot(box.dir),
+        };
+      };
+      const expected = run();
+      const again = retry ? run() : undefined;
+      for (const dir of [box.work, box.home])
+        for (const name of readdirSync(dir))
+          if (name !== ".git") rmSync(join(dir, name), { recursive: true, force: true });
+      for (const [name, data] of Object.entries(c.files ?? {}))
+        writeFileSync(join(box.work, name), data);
+      for (const [name, data] of Object.entries(c.home ?? {}))
+        writeFileSync(join(box.home, name), data);
+      for (const check of again ? [expected, again] : [expected]) {
+        const result = guardDefer(["item", ...c.args], () => runPlansItem(c.args, envOf(box, c)));
+        assert.deepEqual({ ...result, files: snapshot(box.dir) }, { status: "handled", ...check });
+      }
+    } finally {
+      rmSync(box.dir, { recursive: true, force: true });
+    }
+  });
+}
+await compare(
+  {
+    ...base,
+    name: "reserve then reconcile",
+    files: { ...files, [receipt]: JSON.stringify({ [request]: prior }) },
+  },
+  true,
+);
+await compare({ ...base, name: "reserve without explicit clock", args: args.slice(0, 4) });
+await compare({
+  ...base,
+  name: "blocked dispatch",
+  files: { "p.md": plan([row("a", "First", "blocked")]) },
+});
+await compare({
+  ...base,
+  name: "checkout matches target",
+  git: "https://github.com/org/project.git",
+  files: { "p.md": plan([active], ["Repo: org/project"]) },
+});
+
+function snapshot(dir: string) {
+  const snap = tree(dir);
+  const ledger = snap["home/ledger.jsonl"];
+  if (ledger !== undefined)
+    snap["home/ledger.jsonl"] = ledger.replaceAll(
+      pythonRegex('"idempotency_key":"[a-f0-9]{32}"', "g"),
+      '"idempotency_key":"random"',
+    );
+  return snap;
+}
+
+void test("mixed writers issue one reservation for competing steps", async () => {
+  const box = build(base);
+  const cwd = box.work;
+  const env = {
+    HOME: box.home,
+    PATH: process.env.PATH,
+    AO_HOST_ID: "fixture",
+    AGENT_ORCHESTRATION_ASSETS: join(box.home, "assets.yaml"),
+    _AO_HANDED_OFF: "1",
+  };
+  const oracle = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
+    .pathname;
+  const entry = new URL("./entry.ts", import.meta.url).href;
+  const script = `import {runPlansItem} from ${JSON.stringify(entry)};
+ const cwd=process.cwd();
+ const result=runPlansItem(process.argv.slice(1),{cwd,home:process.env.HOME,repoRoot:cwd,assetsPath:process.env.AGENT_ORCHESTRATION_ASSETS,env:process.env});
+ if(result.status!=="handled"||result.exitCode!==0)throw new Error(JSON.stringify(result));
+ process.stdout.write(result.stdout);`;
+  try {
+    const results = await Promise.allSettled([
+      promisify(execFile)("python3", [oracle, "item", ...args], { cwd, env, timeout: 15000 }),
+      promisify(execFile)(
+        process.execPath,
+        ["--input-type=module", "-e", script, ...args.map((a) => (a === "review:1" ? "next" : a))],
+        { cwd, env, timeout: 15000 },
+      ),
+    ]);
+    const output = results
+      .map((r) => {
+        if (r.status === "rejected") throw r.reason;
+        return r.value.stdout;
+      })
+      .join("");
+    const keys = Object.keys(JSON.parse(readFileSync(join(cwd, receipt), "utf8")) as object);
+    assert.equal(keys.length, 1);
+    assert.equal(output.split("request: " + keys[0]).length, 3);
+    assert.equal(output.split("action: dispatch with").length, 2);
+    assert.equal(output.split("action: reconcile").length, 2);
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+await compare({
+  ...base,
+  name: "invalid gate entries are reported before the new request",
+  home: { "assets.yaml": "{}\n", "ledger.jsonl.gates.json": '{"invalid":{}}' },
+});
+await compare({
+  ...base,
+  name: "reconcile a different pending step",
+  files: { ...files, [receipt]: JSON.stringify({ [request]: { ...prior, item: "a" } }) },
+});
+await runCases([
+  {
+    ...base,
+    name: "possible overlap needs Python before locking",
+    git: "https://github.com/org/project.git",
+    files: { "p.md": plan([active, row("b", "Another")], ["Repo: org/project"]) },
+    defers: true,
+    reason: "overlap",
+  },
+]);
