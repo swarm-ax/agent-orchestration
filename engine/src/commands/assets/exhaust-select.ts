@@ -1,3 +1,4 @@
+import { calibrated, cooled } from "../../commands-routing/history.ts";
 import {
   candRef,
   dispatchRef,
@@ -8,7 +9,6 @@ import {
   type Scan,
 } from "../../commands-routing/rank.ts";
 import type { YamlMap, YamlValue } from "../../core/entry.ts";
-import { capacityOverlay, type Row } from "../../outcomes/entry.ts";
 import * as models from "../../reviewer-selection/entry.ts";
 import { ledgerLines } from "../ledger/reader.ts";
 import { deferNow } from "../shared/result.ts";
@@ -18,6 +18,7 @@ import { fmtOff, parseWinTime, type Now } from "./exhaust-reset.ts";
 import { editFollowups } from "./followups-edit.ts";
 
 type Flags = ReadonlyMap<string, string>;
+type Row = Record<string, unknown>;
 const value = (flags: Flags, key: string): string => flags.get(key) ?? "";
 export const COMPLEXITY = ["trivial", "standard", "hard", "frontier"];
 export const pairsOf = (vals: Flags): string[] =>
@@ -47,8 +48,16 @@ const INERT = new Set([
   "retro",
 ]);
 
-function selectionHistory(path: string, single: boolean, capacity?: Row): Row[] {
+const emptyList = (v: unknown): boolean =>
+  v === undefined || v === null || (Array.isArray(v) && v.length === 0);
+
+function selectionHistory(
+  path: string,
+  single: boolean,
+  capacity?: Row,
+): { capacity: Row[]; all: Row[] } {
   const rows: Row[] = [];
+  const all: Row[] = [];
   for (const { text } of ledgerLines(path)) {
     if (text.trim() === "") continue;
     let row: Row | null;
@@ -57,20 +66,25 @@ function selectionHistory(path: string, single: boolean, capacity?: Row): Row[] 
     } catch {
       deferNow("selection history needs Python");
     }
-    if (row?.event === "capacity") rows.push(row);
+    if (!row || typeof row !== "object" || Array.isArray(row))
+      deferNow("selection history needs Python");
+    all.push(row);
+    if (row.event === "capacity") rows.push(row);
     else if (
       single &&
-      row &&
       (INERT.has(String(row.event)) ||
         (row.event === "complete" && row.outcome === "ok" && row.findings === 0) ||
-        (row.event === "dispatch-check" && row.result === "match"))
+        (row.event === "dispatch-check" &&
+          row.result === "match" &&
+          emptyList(row.mismatches) &&
+          emptyList(row.missing)))
     )
       continue;
-    else if (row?.event !== "friction" && row?.event !== "capacity-success")
+    else if (row.event !== "friction" && row.event !== "capacity-success")
       deferNow("selection history needs Python");
   }
   if (capacity !== undefined) rows.push(capacity);
-  return rows;
+  return { capacity: rows, all };
 }
 
 function finish(run: Run, rc: number, lines: string[], action: string, text: string): Redirect {
@@ -178,20 +192,20 @@ function selectionContext(input: Selection, assets: YamlMap, single: boolean, ca
   const resolve = models.resolver(catalog);
   const clock = { ms: now.ms, offsetMinutes: now.off };
   const history = selectionHistory(ledger, single, capacity);
-  const view = models.viewed(assets, history);
-  const cooled = capacityOverlay(view.assets, view.rows, resolve, clock);
+  const view = models.viewed(assets, history.capacity);
+  const adjusted = cooled(view.assets, view.rows, resolve, clock);
   const context: Context = {
-    assets: cooled,
+    assets: adjusted,
     floor,
     now: clock,
     resolve,
     author,
     emergency: models.emergencyEfforts(catalog),
-    avoid: models.avoidMatch(cooled, resolve),
+    avoid: models.avoidMatch(adjusted, resolve),
     paced: floor >= Number(floors.get("T3")),
     ...(orchestrator ? { ladderCap: "high" } : {}),
   };
-  return { context, tier };
+  return { context, tier, history: history.all, poolId: view.poolId };
 }
 
 function unsupportedGroup(group: YamlMap, single: boolean): boolean {
@@ -215,6 +229,7 @@ function unsupportedGroup(group: YamlMap, single: boolean): boolean {
         typeof group.get("used_percent") === "number" &&
         typeof group.get("window") === "string"
       )) ||
+    group.has("observed_at") ||
     group.has("windows")
   );
 }
@@ -223,8 +238,8 @@ function checkOptions(assets: YamlMap, single: boolean): void {
   const unsupported = (p: YamlMap) =>
     (p.has("service_tier") && p.get("service_tier") !== "default") ||
     (p.get("status") === "exhausted" && single
-      ? ["resets_at", "renews", "windows"]
-      : ["resets_at", "resets", "renews", "windows"]
+      ? ["resets_at", "renews", "windows", "observed_at"]
+      : ["resets_at", "resets", "renews", "windows", "observed_at"]
     ).some((key) => p.has(key)) ||
     (p.has("pay_per_use") && typeof p.get("pay_per_use") !== "boolean") ||
     maps(p.get("groups")).some((g) => unsupportedGroup(g, single));
@@ -270,7 +285,7 @@ function ranking(input: Selection, assets: YamlMap, capacity?: Row) {
     open.length === 1 && open.length < pairs.length && !vals.has("--implementer") && !capacity;
   checkOptions(assets, single);
   requireExhaustSelectionAssets(assets, input.path);
-  const { context, tier } = selectionContext(input, assets, single, capacity);
+  const { context, tier, history, poolId } = selectionContext(input, assets, single, capacity);
   const routes = new Map<string, YamlMap>();
   for (const pair of pairs) {
     const route = pair.split(":")[0] ?? "";
@@ -278,7 +293,7 @@ function ranking(input: Selection, assets: YamlMap, capacity?: Row) {
     const shared = models.providerState(context.assets, pool(pair), context.now).pool;
     routes.set(route.toLowerCase(), new Map(shared).set("id", route));
   }
-  if (!routes.size) return { context, tier, pairs, aliased: false };
+  if (!routes.size) return { context, tier, pairs, aliased: false, history, poolId };
   const providers: YamlValue[] = [];
   for (const row of maps(context.assets.get("providers"))) providers.push(row);
   for (const row of routes.values()) providers.push(row);
@@ -286,13 +301,36 @@ function ranking(input: Selection, assets: YamlMap, capacity?: Row) {
     ...context,
     assets: new Map(context.assets).set("providers", providers),
   };
-  return { context: routed, tier, pairs, aliased: true };
+  return { context: routed, tier, pairs, aliased: true, history, poolId };
+}
+
+function checkCalibration(
+  input: Selection,
+  context: Context,
+  scan: Scan,
+  history: readonly Row[],
+  poolId: (provider: string) => string,
+): void {
+  if (context.author || history.length === 0) return;
+  const cal = calibrated(
+    scan.rows.map((row) => ({ ...row, pool: poolId(row.provider) })),
+    {
+      rows: history,
+      assets: context.assets,
+      catalog: input.catalog,
+      resolve: context.resolve,
+      now: input.now.ms,
+      complexity: value(input.vals, "--complexity"),
+      risk: value(input.vals, "--risk"),
+    },
+  );
+  if (cal.applied || cal.lines.length > 0) deferNow("selection calibration needs Python");
 }
 
 function select(input: Selection, run: Run, assets: YamlMap, text: string, capacity?: Row) {
   const { vals } = input;
   if (vals.has("--full") || vals.has("--ui")) deferNow("selection output needs Python");
-  const { context, tier, pairs, aliased } = ranking(input, assets, capacity);
+  const { context, tier, pairs, aliased, history, poolId } = ranking(input, assets, capacity);
   const scan = rank(context, pairs);
   const notes = noteLines(scan.notes);
 
@@ -317,6 +355,7 @@ function select(input: Selection, run: Run, assets: YamlMap, text: string, capac
     const selected = ladder(scan, tier, context.floor, coord, self);
     return finish(run, 0, selected.lines, selected.action, text);
   }
+  checkCalibration(input, context, scan, history, poolId);
   const pending = context.assets.get("followups");
   if (
     !context.author &&

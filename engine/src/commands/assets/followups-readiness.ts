@@ -2,7 +2,7 @@ import { partitions } from "../../commands-routing/reviewer-pacing.ts";
 import { preference } from "../../core/assets.ts";
 import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { matches } from "../../outcomes/need-match.ts";
-import { usableThrough } from "../../outcomes/need-offer.ts";
+import { poolNeed, usableThrough } from "../../outcomes/need-offer.ts";
 import * as models from "../../reviewer-selection/entry.ts";
 import { checkView, pools, providerConfig } from "../../reviewer-selection/exposed.ts";
 import { offerModel } from "../../reviewer-selection/offers.ts";
@@ -95,7 +95,8 @@ export function readiness(
     return matches(need, { model, blocked, provider, group: groupName }, floors);
   }
   return (entry: YamlMap) => {
-    const need = models.truthy(entry.get("needs")) ? scalarText(entry.get("needs")) : "";
+    const rawNeed = models.truthy(entry.get("needs")) ? scalarText(entry.get("needs")) : "";
+    const need = rawNeed ? poolNeed(rawNeed, poolId) : "";
     const after = entry.get("after");
     const waiting =
       entry.get("kind") === "resume" &&

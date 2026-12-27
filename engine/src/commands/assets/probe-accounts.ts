@@ -12,11 +12,16 @@ import { hasInvalidGroupValues } from "./probe-write.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
+const hasLocks = (group: YamlMap): boolean => {
+  const locks = group.get("exhausted_models");
+  return locks instanceof Map ? locks.size > 0 : locks !== undefined && locks !== null;
+};
+
 function checkGroups(pool: YamlMap): void {
   const groups = pool.get("groups") ?? [];
   if (
     !Array.isArray(groups) ||
-    groups.some((g) => !(g instanceof Map) || g.get("status") !== "ok") ||
+    groups.some((g) => !(g instanceof Map) || g.get("status") !== "ok" || hasLocks(g)) ||
     hasInvalidGroupValues([pool])
   )
     deferNow("provider quota refresh needs Python");
