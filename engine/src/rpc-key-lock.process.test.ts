@@ -286,7 +286,7 @@ for (const kind of ["board", "alias", "link", "url", "timezone"]) {
             read(plan)
               .split("\n")
               .find((row) => row.startsWith("| item-7 |"))
-              ?.includes("in progress"),
+              ?.includes("in progress") === true,
           );
         const final = tree(home);
         assert.equal(run(true, input), fallback);

@@ -276,7 +276,7 @@ void test("a key cannot supply a missing item or acquire argument", () => {
     (call) => {
       const argv = [...call.params.argv];
       const keyFlag = argv.pop();
-      assert.ok(keyFlag);
+      assert.ok(keyFlag !== undefined && keyFlag !== "");
       argv.splice(argv.length - 1, 0, keyFlag);
       return frame({ ...call, params: { ...call.params, argv } });
     },
