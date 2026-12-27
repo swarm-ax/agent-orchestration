@@ -307,6 +307,8 @@ void test("merged receipt reconciliation passes and emits its action without a p
 });
 void test("receipt holds without inputs clear the previous gate digest", () => {
   const gate = gateProbe([]);
+  const cleared: unknown[] = [];
+  gate.setInputs = (value) => void cleared.push(value);
   const stop = {
     rc: 3,
     action: null,
@@ -316,6 +318,7 @@ void test("receipt holds without inputs clear the previous gate digest", () => {
   };
   assert.equal(stopHold({}, gate, stop, "landing"), 3);
   assert.equal(gate.inputs, undefined);
+  assert.deepEqual(cleared, [undefined]);
 });
 
 void test("a failed forge operation stays held when its retry detail cannot be recorded", () => {

@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { claimDay } from "./settings.ts";
 
-void test("claimDay resolves UTC, fixed offsets, and invalid zones without Intl", () => {
+void test("claimDay resolves fixed offsets and falls back to UTC for invalid zones", () => {
   const ms = Date.parse("2026-07-15T02:30:00Z");
   assert.equal(claimDay(ms, "UTC"), "2026-07-15");
   assert.equal(claimDay(ms, "Etc/UTC"), "2026-07-15");

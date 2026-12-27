@@ -158,7 +158,11 @@ function completeApproved(inp: In, ports: Ports, ctx: readonly [Dec, Pay, string
     if (p.queue) for (const l of pay.qLines) ports.emit(l);
     const tail = action.startsWith("land now") ? action.slice(8) : action;
     const act = p.queue ? "use the queue commands above" + tail : action;
-    return { stop: { ...okStop(dec.exitCode, act), passed: true }, manualLand, decision: dec };
+    return {
+      stop: Object.assign({}, okStop(dec.exitCode, act), { passed: true as const }),
+      manualLand,
+      decision: dec,
+    };
   }
   const fA = { a, prepared: pf.prepared, repo: p.repo, action };
   const fB = { adapterAttestation: p.adapterAttestation, decision: dec };
@@ -173,13 +177,15 @@ export function approvedLanding(inp: In, ports: Ports): Res {
   if (block !== null) {
     const src = pf.prepared === null ? "supply --adapter or --forge-state to read it and " : "";
     const msg = `${ld.HOLD}add the Orchestrator adjudications block above to the PR body and ${src}rerun ${ld.landCheckCommand(a)}`;
-    return (ports.emit(block), { stop: ld.hold("adjudications", msg) });
+    ports.emit(block);
+    return { stop: ld.hold("adjudications", msg) };
   }
   const checkFu = a["risk"] === "high" || (pf.prepared !== null && p.required);
   const q = app.qualifying;
   const grant = q !== null && "exception" in q ? ld.fingerprint(q.exception as ld.Json) : undefined;
   if (grant !== undefined) ports.setGrant?.("exception", grant);
-  const wrap = (r: Res): Res => (grant === undefined ? r : { ...r, exceptionGrant: grant });
+  const wrap = (r: Res): Res =>
+    grant === undefined ? r : Object.assign({}, r, { exceptionGrant: grant });
   let [catalog, fuMeta]: [ar.Cat, FuMeta] = [app.catalog, null];
 
   const approve = (action = "land now"): Res => {

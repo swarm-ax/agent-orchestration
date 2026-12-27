@@ -182,13 +182,17 @@ export function landingInputs(input: PreflightInput): LandingInputs | LandingSto
   } catch (error) {
     if (error instanceof PendingRequiredChecks) {
       const held = hold("checks-pending", HOLD + error.message);
-      return error.recovery === undefined ? held : { ...held, recovery: error.recovery };
+      return error.recovery === undefined
+        ? held
+        : Object.assign({}, held, { recovery: error.recovery });
     }
     if (error instanceof LandingTimeout)
       return hold("checks-pending", HOLD + "wait-checks budget expired");
     if (!(error instanceof LandingError)) throw error;
     const quiet = UNRECORDED.some((prefix) => error.message.startsWith(prefix));
     const held = hold("preflight", HOLD + error.message, !quiet);
-    return error.recovery === undefined ? held : { ...held, recovery: error.recovery };
+    return error.recovery === undefined
+      ? held
+      : Object.assign({}, held, { recovery: error.recovery });
   }
 }

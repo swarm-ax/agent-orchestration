@@ -2,10 +2,8 @@
 // and a `--receipt` run checks the saved one, then confirms, queues or merges. Its OSError and
 // ValueError holds drop the gate's input digest. One-call landing runs `executeOneCall`
 // (once-execute.ts).
-import { landCheckCommand, named, oneCall } from "../command.ts";
-import type { LandArgs } from "../command.ts";
-import { HOLD, hold, stop } from "../stop.ts";
-import type { LandingStop } from "../stop.ts";
+import { landCheckCommand, named, oneCall, type LandArgs } from "../command.ts";
+import { HOLD, hold, stop, type LandingStop } from "../stop.ts";
 import { LandingRetry, PendingRequiredChecks, PyOSError, PyValueError } from "./errors.ts";
 import { executeQueueOrMerge } from "./finish-execute.ts";
 import { finishPlan } from "./finish-plan.ts";
@@ -16,20 +14,23 @@ import { executeOneCall } from "./once-execute.ts";
 import { freshReceipt, landingRetry, statusCommand } from "./queue-text.ts";
 
 /** `gate.passed()` and `core._action(action)`. */
-const passed = (action: string): LandingStop => ({ ...stop(action, 0), passed: true });
+const passed = (action: string): LandingStop =>
+  Object.assign({}, stop(action, 0), { passed: true as const });
 
 /** The `except OSError` and `except ValueError` holds, after `gate.inputs = None`. */
 function landingHold(a: LandArgs, error: unknown): LandingStop {
   if (error instanceof PyOSError) {
     const unusable = error instanceof LandingLockUnusable;
     const text = unusable ? error.message : "make the landing receipt path writable";
-    return { ...hold("receipt-unwritable", HOLD + text), withoutInputs: true };
+    return Object.assign({}, hold("receipt-unwritable", HOLD + text), {
+      withoutInputs: true as const,
+    });
   }
   if (!(error instanceof PyValueError)) throw error;
   const retry = landingRetry(a, error);
   const reason = error instanceof PendingRequiredChecks ? "checks-pending" : "receipt-or-forge";
   const action = HOLD + error.message + (retry === null ? "" : "; retry with " + retry);
-  return { ...hold(reason, action), withoutInputs: true };
+  return Object.assign({}, hold(reason, action), { withoutInputs: true as const });
 }
 
 /** `_finish_landing(core, a, prepared, repo, inputs, evidence, action, adapter_attestation, gate)`. */

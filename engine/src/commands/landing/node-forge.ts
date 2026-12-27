@@ -105,7 +105,7 @@ export const nodeForgeCall = (
   a: ld.LandArgs,
   op: string,
   cur: f.PyObject | null,
-  co: f.ForgeCallOptions & { deferAllSkippedChecks?: boolean } = {},
+  co: f.ForgeCallOptions = {},
 ): f.PyJson =>
   runWithGhRetry({ ...o }, (gh, mark) => {
     const allow = preferenceBoolean(
@@ -113,17 +113,32 @@ export const nodeForgeCall = (
       "landing.allow_all_skipped_required_checks",
       false,
     );
-    const options = { ...co, allowAllSkippedRequiredChecks: allow };
-    const bm = co.beforeMutate;
-    const w: f.ForgeCallOptions = bm
-      ? {
-          ...options,
-          beforeMutate: () => {
+    const {
+      attestation,
+      mergeQueueChecks,
+      recoverQueue,
+      pendingChecks,
+      timeout,
+      deadline,
+      verifyBase,
+      beforeMutate,
+    } = co;
+    const w: f.ForgeCallOptions = {
+      attestation,
+      mergeQueueChecks,
+      ...(recoverQueue === undefined ? {} : { recoverQueue }),
+      ...(pendingChecks === undefined ? {} : { pendingChecks }),
+      timeout,
+      deadline,
+      allowAllSkippedRequiredChecks: allow,
+      verifyBase,
+      beforeMutate: beforeMutate
+        ? () => {
             mark();
-            bm();
-          },
-        }
-      : { ...options };
+            beforeMutate();
+          }
+        : undefined,
+    };
     const answer = f.landingForgeCall(nodeForgePorts({ ...o }, gh), a, op, cur, w);
     if (op === "read" && co.deferAllSkippedChecks !== true && f.isDict(answer))
       f.checkAdapterAllSkipped(answer, allow);

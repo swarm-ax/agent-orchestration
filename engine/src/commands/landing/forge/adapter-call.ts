@@ -1,17 +1,13 @@
 // `orch_landing_preflight._landing_forge_call`: one forge operation through `--forge-state`, the
 // GitHub adapter or an executable adapter, and the shape checks a live range read must pass.
 import { Defer, expandUser } from "../../review/report-text.ts";
-import { given, oneCall } from "../command.ts";
-import type { LandArgs } from "../command.ts";
+import { given, oneCall, type LandArgs } from "../command.ts";
 import type { LandingOptions } from "./enqueue.ts";
 import { PyOSError, PyValueError } from "./errors.ts";
-import { runExecutableAdapter } from "./executable.ts";
-import type { AdapterOptions } from "./executable.ts";
-import { checkArgv, decode } from "./gh.ts";
-import type { GhContext } from "./gh.ts";
+import { runExecutableAdapter, type AdapterOptions } from "./executable.ts";
+import { checkArgv, decode, type GhContext } from "./gh.ts";
 import { githubLanding } from "./github-landing.ts";
-import { pyJsonLoads } from "./py-json.ts";
-import type { PyJson, PyObject } from "./py-json.ts";
+import { pyJsonLoads, type PyJson, type PyObject } from "./py-json.ts";
 import { at, iterate, pyEq, pyTruthy, sortedText } from "./py-value.ts";
 import { checkedRead } from "./range-check.ts";
 
@@ -34,6 +30,8 @@ export interface ForgeCallOptions extends AdapterOptions, LandingOptions {
   /** A dict the trusted adapter must return unchanged; undefined or null is Python's `None`. */
   attestation?: PyJson | undefined;
   mergeQueueChecks?: PyJson | undefined;
+  /** The Node one-call preflight delays this check until the wait loop. */
+  deferAllSkippedChecks?: boolean;
 }
 
 /** `canonical_linked_issues`: the nonempty str refs, deduplicated and sorted. */

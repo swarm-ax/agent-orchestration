@@ -8,8 +8,14 @@ import { saveAdmission } from "./admission.ts";
 import { isBaseInvariant } from "./base-invariant.ts";
 import { LandingRetry, PyValueError, QueueOutcomeUnknown } from "./errors.ts";
 import { clearAttemptMarker } from "./markers.ts";
-import { checkDeadline, markAdmitted, RecheckHold, settled, writeMarker } from "./once-run.ts";
-import type { OneCallRun } from "./once-run.ts";
+import {
+  checkDeadline,
+  markAdmitted,
+  RecheckHold,
+  settled,
+  writeMarker,
+  type OneCallRun,
+} from "./once-run.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import { pyTruthy } from "./py-value.ts";
 
@@ -82,11 +88,11 @@ export function mutate(
   try {
     ports.forge(a, run.operation, live, {
       attestation: run.attestation,
-      recoverQueue: true,
-      verifyBase: advance ? (base, blob) => verifyBase(run, base, blob) : undefined,
       mergeQueueChecks: run.useQueue ? regime : null,
+      recoverQueue: true,
       pendingChecks: pending,
       deadline: run.deadline,
+      verifyBase: advance ? (base, blob) => verifyBase(run, base, blob) : undefined,
       beforeMutate: github ? beforeMutate : undefined,
     });
   } catch (error) {

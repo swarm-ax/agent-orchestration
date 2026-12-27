@@ -220,7 +220,8 @@ export function nodeTargetReader(
   const git = ld.faithfulGit(nodeCheckoutGit(o, root), root);
   const rem = f.remotePorts({ exec: o.exec ?? spawnUtf8Exec, git, root, env: o.env });
   const tipPolicy = (t: string) => readTip(root, t, git, true, families);
-  const ports = { ...rem, readState: nodeReadJson(o.env, o.cwd), tipPolicy };
+  const { lsRemote, forgeRemotes } = rem;
+  const ports = { lsRemote, tipPolicy, readState: nodeReadJson(o.env, o.cwd), forgeRemotes };
   return ld.targetReader({ git, root, assets: as, emit, ports });
 }
 
@@ -255,8 +256,8 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
     const ad = { raw: a, ledgerRealpath: files.realpath(lp) };
     const opt = { deadline: typeof dl === "number" ? dl : undefined };
     const readOptions = {
-      ...opt,
       deferAllSkippedChecks: ld.oneCall(a) && a["wait_checks"] === true,
+      deadline: opt.deadline,
     };
     return {
       read: (x) => p9a.nodeForgeCall(o, x, "read", null, { ...readOptions }) as f.PyObject,

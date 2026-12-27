@@ -32,7 +32,6 @@ const txt = (v: unknown, w: string): string => {
   return v;
 };
 const ok = (v: unknown): boolean => v !== undefined && v !== null && v !== false && v !== "";
-const decl = (o: nf.NodeLandingEnv) => (o.declared !== undefined ? { declared: o.declared } : {});
 
 export const defaultRepoDir = (dir: string, env: nf.Env, cwd: string = process.cwd()): string => {
   const base = cwd.startsWith("/") ? cwd : f.pyJoin(process.cwd(), cwd);
@@ -115,7 +114,7 @@ export const nodeAdmissionPorts = (
   d: f.DecidedAssets,
 ): f.AdmissionPorts => ({
   ...io(o),
-  forge: (args, op, cur, co) => nf.nodeForgeCall(o, args, op, cur, { ...co }),
+  forge: (args, op, cur, co) => nf.nodeForgeCall(o, args, op, cur, co),
   validateEffect: f.effectGuard(a, d),
   landingState: (t, so) => nf.runWithGhRetry({ ...o }, (gh) => f.githubLandingState(gh, t, so)),
   closingIssues: f1ClosingIssues(o),
@@ -128,15 +127,19 @@ export function nodeQueuePorts(
   d: f.DecidedAssets,
 ): f.QueuePorts {
   const git = nf.nodeLocalGit(o);
+  const { files, context, out, repoDir } = io(o);
   return {
-    ...io(o),
-    ...decl(o),
+    files,
     locks: f.nodeLocks({ ...nf.nodeClock({ ...o }) }),
-    forge: (op, cur, co) => nf.nodeForgeCall(o, a, op, cur, { ...co }),
+    context,
+    out,
+    forge: (op, cur, co) => nf.nodeForgeCall(o, a, op, cur, co),
+    repoDir,
     isBaseInvariant: (c) => f.isBaseInvariant(git, c),
     verifyLiveRange: (dir, cur, live, c) =>
       f.verifyLiveRange(git, dir, cur, live, { ...c, useQueue: true, retry: f.LandingRetry }),
     validateEffect: f.effectGuard(a, d),
+    ...(o.declared === undefined ? {} : { declared: o.declared }),
   };
 }
 
@@ -172,7 +175,8 @@ export const nodeStatusPorts = (
       return f.advicePlan({ ...advice, assets: () => decided }, args);
     },
     locks: f.nodeLocks({ ...nf.nodeClock({ ...o }) }),
-    forge: (args, cur) => nf.nodeForgeCall({ ...o, assets: statusAssets() }, args, "status", cur),
+    forge: (args, cur) =>
+      nf.nodeForgeCall(Object.assign({}, o, { assets: statusAssets() }), args, "status", cur),
     hasForgeRepo: hasForgeRepo(o),
     closing,
   };
@@ -197,13 +201,35 @@ export function nodeOneCallPorts(
   rc?: f.RecheckPorts,
 ): f.OneCallPorts {
   const clock = nf.nodeClock({ ...o });
+  const {
+    files,
+    context,
+    out,
+    forge,
+    repoDir,
+    validateEffect,
+    landingState,
+    closingIssues,
+    reviewFix,
+  } = nodeAdmissionPorts(o, a, d);
+  const { git, advicePlan, landingAdvice } = adv(o);
   return {
-    ...nodeAdmissionPorts(o, a, d),
-    ...adv(o),
-    ...decl(o),
+    files,
+    context,
+    out,
+    forge,
+    repoDir,
+    validateEffect,
+    landingState,
     locks: f.nodeLocks({ ...clock }),
+    ...(o.declared === undefined ? {} : { declared: o.declared }),
     clock,
+    git,
     recheck: executionRecheck(a, d, rc),
+    advicePlan,
+    landingAdvice,
+    closingIssues,
+    reviewFix,
   };
 }
 

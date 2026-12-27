@@ -95,30 +95,31 @@ export function classifyVersion(
   if (now.tag === "unavailable") return unknown(now);
   const sameBase = old.base === now.base;
   const sameHead = old.head === now.head;
-  const facts: VersionComparison = {
-    kind: "patch-changed",
+  const facts = (
+    kind: VersionComparison["kind"],
+    proof: VersionReplay | null = null,
+    error: Unavailable | null = null,
+  ): VersionComparison => ({
+    kind,
     exact: sameBase && sameHead,
     headMoved: !sameHead,
     targetMoved: !sameTarget(old.target, now.target),
     samePatch: samePatch(old.patch ?? "", now.patch ?? ""),
-    replay: null,
-    error: null,
-  };
+    replay: proof,
+    error,
+  });
   const ends = [old.base, old.head, now.base, now.head];
   const recovery = "restore the reviewed objects and retry review-round";
-  const problem = (missing: string): VersionComparison => ({
-    ...facts,
-    kind: "unknown",
-    error: unavailable(missing, ends, recovery),
-  });
+  const problem = (missing: string): VersionComparison =>
+    facts("unknown", null, unavailable(missing, ends, recovery));
   if (old.subject !== now.subject || (sameHead && old.tree !== now.tree))
     return problem("consistent version evidence");
-  if (sameBase) return old.tree === now.tree ? { ...facts, kind: "identical" } : facts;
-  if (retargeted(old, now)) return facts;
-  if (replay?.tag === "unavailable") return { ...facts, kind: "unknown", error: replay };
+  if (sameBase) return facts(old.tree === now.tree ? "identical" : "patch-changed");
+  if (retargeted(old, now)) return facts("patch-changed");
+  if (replay?.tag === "unavailable") return facts("unknown", null, replay);
   if (replay === null || !decided(replay)) return problem("verified replay");
   const preserved = replay.forward && replay.tree === now.tree;
-  return { ...facts, kind: preserved ? "base-update-preserving-patch" : "patch-changed", replay };
+  return facts(preserved ? "base-update-preserving-patch" : "patch-changed", replay);
 }
 
 export class VersionObservation {

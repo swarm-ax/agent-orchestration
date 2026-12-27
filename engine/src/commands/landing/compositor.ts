@@ -25,6 +25,7 @@ type CapPair = readonly [Str, Range];
 
 export type CompositorGate = cr.CheckedReviewsGate & {
   lastReason: Str;
+  setInputs?: (inputs: Ns | undefined) => void;
   hold: (reason: string, action?: Str, record?: boolean) => number;
 };
 export type CompositorPreflight = {
@@ -53,10 +54,15 @@ export type CompositorPorts<E = unknown, A = unknown> = {
   readonly recheck: RecheckPorts;
   readonly withGitDeadline?: <T>(dl: number | undefined, work: () => T) => T;
   readonly withSnapshot: <T>(path: string, work: (snap: SnapshotHandle) => T) => T;
-  readonly landingInputs: (a: Ns) => Pre | number;
-  readonly landingPolicy: (a: Ns, pre: Pre) => Pol | number;
+  readonly landingInputs: (a: Ns, emit?: Emit) => Pre | number;
+  readonly landingPolicy: (a: Ns, pre: Pre, emit?: Emit) => Pol | number;
   readonly precheck?: (ctx: Ctx) => void;
-  readonly reportGithubCi?: (replay: ld.LandArgs, prep: Prep, dl: number | undefined) => void;
+  readonly reportGithubCi?: (
+    replay: ld.LandArgs,
+    prep: Prep,
+    dl: number | undefined,
+    emit?: Emit,
+  ) => void;
   readonly prepareReviewsLockDir?: (path: string) => void;
   readonly refreshLockedScope: () => boolean;
   readonly admissionHold: (repo: Str, path: string) => Str;
@@ -133,8 +139,12 @@ export function revalidateLedgerDecision<E, A>(
 
 function precheckDefer<E, A>(ctx: Ctx, p: Ports<E, A>): void {
   const [a, pre, pol] = ctx;
-  const gate: CompositorGate = { ...pre.gate, deferReminder: () => undefined, hold: () => 3 };
-  const probe: Ctx = [{ ...a }, { ...pre, gate }, pol];
+  const gate: CompositorGate = Object.assign({}, pre.gate, {
+    deferReminder: () => undefined,
+    hold: () => 3,
+    setInputs: () => undefined,
+  });
+  const probe: Ctx = [{ ...a }, Object.assign({}, pre, { gate }), pol];
   p.precheck?.(probe);
   try {
     const entries = p.readReviewEntries(pol.ledgerPath);
@@ -207,9 +217,9 @@ export function checkLanding<E, A>(a: Ns, p: Ports<E, A>): number {
   const dl = typeof wdl === "number" ? wdl : undefined;
   const run = (): number =>
     p.withSnapshot(path, (snap) => {
-      const pre = p.landingInputs(work);
+      const pre = p.landingInputs(work, p.out);
       if (typeof pre === "number") return cr.projectLanding(pre).exitCode;
-      const pol = p.landingPolicy(work, pre);
+      const pol = p.landingPolicy(work, pre, p.out);
       if (typeof pol === "number")
         return noteHold(work, pre.gate.lastReason, cr.projectLanding(pol).exitCode);
       const ctx: Ctx = [work, pre, pol];
@@ -217,7 +227,7 @@ export function checkLanding<E, A>(a: Ns, p: Ports<E, A>): number {
       const gh =
         pre.prepared !== null && work["adapter"] === "github" && !ld.given(work, "forge_state");
       if (gh && preference(pol.assets, "landing.github_check_evidence") === true)
-        p.reportGithubCi?.(pre.replay, pre.prepared, dl);
+        p.reportGithubCi?.(pre.replay, pre.prepared, dl, p.out);
       if (!pre.clearing) {
         const hold = lockSnap(ctx, snap, p, dl);
         if (hold !== null) return hold;
@@ -241,7 +251,10 @@ export function checkLanding<E, A>(a: Ns, p: Ports<E, A>): number {
 /** `orch_landing_check.land_check_cmd`: top-level `land-check` dispatch (`--plan` defers silently). */
 export function landCheckCmd<E, A>(a: Ns, p: Ports<E, A>): number {
   const qc = ld.queueConfirmationStop(a);
-  if (qc !== undefined) return (qc.action !== null && p.out(`action: ${qc.action}`), qc.rc);
+  if (qc !== undefined) {
+    if (qc.action !== null) p.out(`action: ${qc.action}`);
+    return qc.rc;
+  }
   if (a["status"] === true) return p.queueStatus(a);
   if (a["plan"] === true) throw new Defer("land-check --plan is not ported");
   if (ld.oneCall(a))

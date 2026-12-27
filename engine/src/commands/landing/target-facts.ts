@@ -5,8 +5,7 @@
 import { GIT_TIMEOUT_CODE } from "../../core/entry.ts";
 import { splitLines, strip } from "../../core/yaml.ts";
 import { shown } from "../../supervision/text.ts";
-import { isCommitSha, reviewCommit, uniqueMergeBase } from "../review/refs.ts";
-import type { Git } from "../review/refs.ts";
+import { isCommitSha, reviewCommit, uniqueMergeBase, type Git } from "../review/refs.ts";
 import { Defer, isAscii } from "../review/report-text.ts";
 import { isReadError } from "./forge/errors.ts";
 import type { Target, TargetPorts, TipPolicy } from "./ports.ts";
@@ -246,5 +245,10 @@ export function unreadableTarget(error: Error): Target {
     ? `target facts timed out (${detail})`
     : `target facts are unreadable (${error.name}: ${detail})`;
   const warnings = [`target unknown: ${reason}, so the checkout policy applies`];
-  return { ...blankTarget(null, null, null), kind: "unreadable", reason, warnings, timedOut };
+  return Object.assign({}, blankTarget(null, null, null), {
+    kind: "unreadable",
+    reason,
+    warnings,
+    timedOut,
+  });
 }

@@ -1,22 +1,16 @@
 import {
   discountKey,
   epochOf,
-  SEVERE,
   VERSION_WEIGHT,
   type Sample,
   type Dataset,
   type Fit,
 } from "../outcomes/entry.ts";
-import { Evidence, modelsById } from "../outcomes/fit.ts";
+import { Evidence, modelsById, severe } from "../outcomes/fit.ts";
 import { append } from "../supervision/text.ts";
 import type { calibrationInputs } from "./history-calibration-inputs.ts";
 
-export const severe = (sample: Sample): Sample => ({
-  ...sample,
-  state: SEVERE,
-  weightFactor: 1,
-  softValue: null,
-});
+export { severe };
 
 type Entry = { sample: Sample; weight: number; discounted: boolean; added: boolean };
 type Change = { entry: Entry; at: number; order: number };

@@ -25,8 +25,7 @@ import {
   saveQueuedReceipt,
   writeAttemptMarker,
 } from "./markers.ts";
-import { isDict } from "./py-json.ts";
-import type { PyJson, PyObject } from "./py-json.ts";
+import { isDict, type PyJson, type PyObject } from "./py-json.ts";
 import { at, pyTruthy, sameItem } from "./py-value.ts";
 import type { QueueOptions, QueuePorts } from "./queue-ports.ts";
 import { forgeQueueCheck, manualQueue, manualQueueCheck, statusCommand } from "./queue-text.ts";
@@ -214,9 +213,9 @@ export function queueWithGithub(
   try {
     enqueuedAt = ports.forge("queue", live, {
       attestation,
-      verifyBase,
       mergeQueueChecks: regime,
       pendingChecks: pending,
+      verifyBase,
       beforeMutate: markPending,
     });
   } catch (caught) {
