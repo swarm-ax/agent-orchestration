@@ -244,7 +244,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "deferred: catalog.local.yaml digest needs Python",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -263,7 +263,7 @@
       "--pool-cap",
       "2"
     ],
-    "expect": "deferred: pool caps need Python",
+    "expect": "handled",
     "stage": 3
   },
   {

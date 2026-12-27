@@ -60,11 +60,12 @@ export function precheckGate(t: Target, stamp: string): { stamp: string; micros:
   return now;
 }
 
-export function recordDeferRefusal(
+export function recordDeferVerdict(
   t: Target,
   now: { stamp: string; micros: number },
   digest: string,
   notes: string[],
+  queued: boolean,
 ): void {
   const ports = deferGatePorts(t.ledger, t.assets, t.env, notes);
   const gate = (name: string): Gate => ({
@@ -77,8 +78,10 @@ export function recordDeferRefusal(
     retryAfter: null,
     grants: new Map(),
   });
-  recordGate(ports, gate("defer-work"), null);
-  recordGate(ports, gate("defer"), { reason: "usable-selection" });
+  const pass = gate(queued ? "defer" : "defer-work");
+  const hold = gate(queued ? "defer-work" : "defer");
+  recordGate(ports, pass, null);
+  recordGate(ports, hold, { reason: queued ? "pool-cap" : "usable-selection" });
 }
 
 export const isSharedDefer = (e: unknown): string | undefined =>

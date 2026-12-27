@@ -14,7 +14,7 @@ import {
   rungOf,
   spareAdvisory,
   type RankCall,
-  type Pick,
+  type Pick as ReviewPick,
   type Scanned,
 } from "./reviewer-rank.ts";
 import { requireImplementerDefaults } from "./reviewer-view.ts";
@@ -75,14 +75,22 @@ function offers(call: RankCall, host: SelectHost) {
   return { rankedOffers, evidence };
 }
 
-type TrackedPick = Omit<Pick, "stage" | "pair" | "catalogId" | "effort" | "followup"> & {
+type TrackedPick = Omit<ReviewPick, "stage" | "pair" | "catalogId" | "effort" | "followup"> & {
   stage: undefined;
   followup: undefined;
 };
 
-export function rankTracked(call: RankCall, host: SelectHost, harness: string): TrackedPick {
+type ImplementerRank = ReturnType<typeof ranked> &
+  Pick<ReturnType<typeof implementerOffers>, "poolId" | "scan" | "hasCooldown">;
+
+export function rankImplementer(
+  call: RankCall,
+  host: SelectHost,
+  harness: string,
+): ImplementerRank | undefined {
   const { rankedOffers, evidence } = offers(call, host);
   const { scan, grants, poolId, hasCooldown } = rankedOffers;
+  if (scan.rows.length === 0) return undefined;
   const { row, rows, measured, notes } = ranked(scan, evidence, harness);
   previewNotes(rankedOffers, row, call, host.catalog);
   const due = dueFollowups(
@@ -99,6 +107,12 @@ export function rankTracked(call: RankCall, host: SelectHost, harness: string): 
   const held = pausedFollowups(host.plansDir, due.entries, host.journal);
   if (scan.granted.size > 10) deferNow("a capped note list");
   notes.push(...due.lines(held), ...scan.granted);
+  return { row, rows, measured, notes, poolId, scan, hasCooldown };
+}
+
+export function rankTracked(call: RankCall, host: SelectHost, harness: string): TrackedPick {
+  const { row, rows, measured, notes, poolId, scan, hasCooldown } =
+    rankImplementer(call, host, harness) ?? deferNow("no offer meets the tier");
   const scoreBreakdown = breakdown(rows, measured, host.plansDir);
   const quotaReasonMask = new Map<string, number>();
   for (const reason of REASONS) quotaReasonMask.set(reason, scan.excluded.get(reason)?.size ?? 0);
