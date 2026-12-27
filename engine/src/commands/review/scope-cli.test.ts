@@ -70,37 +70,18 @@ void test("missing --base returns argparse usage exit 2", () => {
   assert.ok(result.stderr.includes("the following arguments are required: --base"), result.stderr);
 });
 
-void test("--task silently defers without mutating argv", () => {
-  const repo = makeRepo("task");
-  for (const args of [
-    ["--base", repo.base, "--task", "implementation", "--role", "orchestrator", "--risk", "low"],
-    ["--base", repo.base, "--task", "implementation", "--role", "orchestrator", "--risk", "high"],
+void test("unsupported scope flags and incomplete tasks defer without mutating argv", () => {
+  const repo = makeRepo("incomplete");
+  expectDefer(
     ["--base", repo.base, "--task", "confirmation"],
-  ]) {
-    expectDefer(args, repo.dir, "scope --task needs Python");
-  }
-});
-
-void test("--author, --author-role, --ref, and --ledger silently defer without mutating argv", () => {
-  const repo = makeRepo("receipt");
-  for (const args of [
-    ["--base", repo.base, "--author", "claude:claude-opus-5-5"],
-    ["--base", repo.base, "--author-role", "implementer"],
-    ["--base", repo.base, "--ref", "item-7"],
+    repo.dir,
+    "scope --task needs Python",
+  );
+  expectDefer(
     ["--base", repo.base, "--ledger", "ledger.jsonl"],
-    [
-      "--base",
-      repo.base,
-      "--ref",
-      "item-7",
-      "--author",
-      "codex:gpt-6-2-sol",
-      "--author-role",
-      "implementer",
-    ],
-  ]) {
-    expectDefer(args, repo.dir, "scope implementation receipt needs Python");
-  }
+    repo.dir,
+    "scope implementation receipt needs Python",
+  );
   expectDefer(
     ["--base", repo.base, "--idempotency-key", "key-1"],
     repo.dir,
