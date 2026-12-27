@@ -18,7 +18,12 @@ import { dirname, join, relative, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
-import { inputDigest, resolveBuildStamp } from "./build-identity.ts";
+import {
+  inputDigest,
+  resolveBuildStamp,
+  verifySourceHash,
+  type BuildStamp,
+} from "./build-identity.ts";
 import { guardMapIterators } from "./parity/scriptc-map-iter-guard.ts";
 import { scratchRoot } from "./scratch-root.ts";
 
@@ -161,11 +166,15 @@ function compile(
   console.log(`scriptc ${command} ${entry}: 0 error diagnostics`);
 }
 
-function stampDefines(fallbackTree: string): string[] {
-  const { engineVersion, sourceTree } = resolveBuildStamp(fallbackTree);
+function stampDefines({
+  engineVersion = "",
+  sourceTree = "",
+  sourceHash = "",
+}: BuildStamp): string[] {
   return [
     `--define=process.env.AO_BUILD_ENGINE_VERSION=${JSON.stringify(engineVersion)}`,
     `--define=process.env.AO_BUILD_SOURCE_TREE=${JSON.stringify(sourceTree)}`,
+    `--define=process.env.COMPILED_ENGINE_SOURCE_HASH=${JSON.stringify(sourceHash)}`,
   ];
 }
 
@@ -271,10 +280,12 @@ async function main(): Promise<void> {
         Object.assign(env, { SCRIPTC_TARGET: targets[target], SCRIPTC_RUNTIME_PACK: pack });
       }
       const binary = join(state, "orch");
-      compile("build", [...stampDefines(before), "--strip", "--no-keep-llvm", "-o", binary], env);
+      const stamp = resolveBuildStamp(before);
+      compile("build", [...stampDefines(stamp), "--strip", "--no-keep-llvm", "-o", binary], env);
       verifyHeader(binary, target);
       if (inputDigest() !== before)
         throw new Error("Native build inputs changed; rerun the build.");
+      if (stamp.sourceHash !== undefined) verifySourceHash(stamp.sourceHash);
       copyFileSync(binary, resolve(output));
       chmodSync(resolve(output), 0o755);
       if (coverageOut !== undefined) writeFileSync(coverageOut, before + "\n", { flag: "wx" });

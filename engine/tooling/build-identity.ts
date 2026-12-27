@@ -5,6 +5,13 @@ import { dirname, join, relative } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+import {
+  computeSourceHash,
+  runGit,
+  snapshotAtCommit,
+  sourceInputSelectionPaths,
+} from "./engine-source-hash.ts";
+
 const ENGINE_INPUT_ROOTS = ["src", "tooling/guard"] as const;
 export const ENGINE_INPUT_FILES = [
   "package.json",
@@ -13,6 +20,7 @@ export const ENGINE_INPUT_FILES = [
   "tsconfig.json",
   "tooling/cross/pnpm-lock.yaml",
   "tooling/build-identity.ts",
+  "tooling/engine-source-hash.ts",
   "tooling/build-node-bundle.ts",
   "tooling/native-build.ts",
   "tooling/parity/scriptc-map-iter-guard.ts",
@@ -61,10 +69,38 @@ function commitTree(repoRoot: string, env: NodeJS.ProcessEnv): string {
   );
 }
 
-export type BuildStamp = {
-  engineVersion: string;
-  sourceTree: string;
-};
+export type BuildStamp =
+  | { engineVersion: string; sourceTree: string; sourceHash?: never }
+  | { sourceHash: string; engineVersion?: never; sourceTree?: never };
+
+function headSourceHash(root: string): string {
+  const selected = sourceInputSelectionPaths();
+  const specs = ["engine", ...selected.filter((p) => !p.startsWith("engine/"))];
+  const head = snapshotAtCommit(root, "HEAD", new Map(), specs, new Set(selected));
+  return computeSourceHash(head).fullHash;
+}
+
+// Re-read selected inputs before publishing the output, including pins outside inputDigest.
+export function verifySourceHash(expected: string, engineRoot = defaultEngineRoot): void {
+  const root = dirname(engineRoot);
+  const paths = runGit(root, ["ls-files", "-co", "--exclude-standard", "-z"]).split("\0");
+  const files = new Map(
+    paths.map((path) => [
+      path,
+      () => {
+        const file = join(root, path);
+        if (!lstatSync(file).isFile()) throw new Error(`Expected a regular source file: ${path}`);
+        return readFileSync(file, "utf8");
+      },
+    ]),
+  );
+  if (computeSourceHash({ files }).fullHash !== expected)
+    throw new Error(
+      "Engine sources differ from AO_BUILD_SOURCE_HASH; rebuild from a clean checkout.",
+    );
+}
+
+if (import.meta.main) console.log(headSourceHash(dirname(defaultEngineRoot)));
 
 export function resolveBuildStamp(
   fallbackTree: string,
@@ -72,6 +108,13 @@ export function resolveBuildStamp(
   env: NodeJS.ProcessEnv = process.env,
 ): BuildStamp {
   const repoRoot = dirname(engineRoot);
+  const sourceHash = env.AO_BUILD_SOURCE_HASH;
+  if (sourceHash !== undefined) {
+    if (!/^[0-9a-f]{64}$/u.test(sourceHash) || sourceHash !== headSourceHash(repoRoot))
+      throw new Error("Invalid AO_BUILD_SOURCE_HASH; run node tooling/build-identity.ts at HEAD.");
+    verifySourceHash(sourceHash, engineRoot);
+    return { sourceHash };
+  }
   const rawVersion = env.AO_BUILD_ENGINE_VERSION;
   const skillPath = join(repoRoot, "skills", "agent-orchestration", "SKILL.md");
   const frontMatter =

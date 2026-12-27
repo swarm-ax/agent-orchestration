@@ -106,8 +106,11 @@ async function verifyBinary(binary: string, { manifest, options }: Job): Promise
     if (error instanceof InstallError) throw error;
     throw new InstallError("skew", `${binary} --self-check failed: ${messageOf(error)}`);
   }
-  const { version, sourceTree, provenance } = manifest;
-  if (built?.source_tree !== sourceTree || built.engine_version !== version)
+  const { version, sourceTree, sourceHash, provenance } = manifest;
+  if (sourceHash !== undefined) {
+    if (built?.schema !== 2 || built.source_hash !== sourceHash)
+      throw new InstallError("skew", `The binary does not match source_hash ${sourceHash}`);
+  } else if (built?.source_tree !== sourceTree || built?.engine_version !== version)
     throw new InstallError("skew", `The binary is not ${version} from source_tree ${sourceTree}`);
   try {
     if (options.verifyProvenance !== undefined) {
@@ -133,11 +136,13 @@ function isVerified(binary: string, digest: string): boolean {
 }
 
 async function place(dir: string, binary: string, job: Job): Promise<void> {
-  for (const stale of [binary + ".verified", binary]) fs.rmSync(stale, { force: true });
+  if (job.manifest.sourceHash === undefined)
+    for (const stale of [binary + ".verified", binary]) fs.rmSync(stale, { force: true });
   const staged = stagePath(dir);
   try {
     writeStaged(staged, await download(job), 0o755);
     await verifyBinary(staged, job);
+    if (job.manifest.sourceHash !== undefined) fs.rmSync(binary + ".verified", { force: true });
     fs.renameSync(staged, binary);
     syncDir(dir);
     replaceFile(dir, "orch.verified", job.sha256 + "\n");

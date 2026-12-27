@@ -401,3 +401,30 @@ process.stdin.once("data", async () => {
   assert.equal(readFileSync(log, "utf8"), "x");
   assert.equal(readFileSync(join(cache, "current", "orch"), "utf8"), "binary");
 });
+
+await test("a content seal is verified before activating or reusing an executable", async (t) => {
+  const { cache } = sandbox(t);
+  const source_hash = "a".repeat(64);
+  const body = `#!/bin/sh\necho '${JSON.stringify({ schema: 2, source_hash })}'\n`;
+  const { manifest, options } = release(cache, body);
+  const sealed = { ...manifest, source_tree: undefined, schema: 2, source_hash };
+  const first = await install(sealed, options);
+  assert.equal(first.status, "installed", JSON.stringify(first));
+  const current = join(cache, "current");
+  const before = readlinkSync(current);
+  for (const expected of ["b".repeat(64), source_hash.slice(0, 16), source_hash + "\n", null]) {
+    const result = await install({ ...sealed, source_hash: expected }, options);
+    assert.equal(result.reason, expected === "b".repeat(64) ? "skew" : "error");
+    assert.equal(readlinkSync(current), before);
+  }
+  const other = release(cache, body + "# other\n");
+  const candidate = { ...sealed, assets: other.manifest.assets };
+  assert.equal((await install(candidate, options)).reason, "sha_mismatch");
+  assert.equal(
+    (await install({ ...candidate, source_hash: "b".repeat(64) }, other.options)).reason,
+    "skew",
+  );
+  assert.equal((await install({ ...manifest, source_hash }, options)).reason, "error");
+  assert.equal(readlinkSync(current), before);
+  assert.equal(readFileSync(first.path, "utf8"), body);
+});

@@ -33,10 +33,12 @@ function checkout(t: TestContext, version: string) {
     "native-build.ts",
     "scratch-root.ts",
     "build-identity.ts",
+    "engine-source-hash.ts",
     "build-node-bundle.ts",
   ])
     copyFileSync(new URL(`./${file}`, import.meta.url), join(engine, "tooling", file));
   writeFileSync(join(skill, "SKILL.md"), `---\nname: x\nmetadata:\n${version}\n---\n`);
+  symlinkSync(new URL("../node_modules", import.meta.url), join(engine, "node_modules"));
   const guards = join(root, "guards");
   // The guard's own test runs the real scriptc; here it only records the entries it was given.
   writeFileSync(

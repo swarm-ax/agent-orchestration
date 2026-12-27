@@ -76,6 +76,19 @@ async function preToolUseHook(): Promise<number> {
 }
 
 function selfCheck(): number {
+  // scriptc exposes defines to commands. AO_* names would steer board, tick and snapshot to Python.
+  const sourceHash = process.env.COMPILED_ENGINE_SOURCE_HASH ?? "";
+  if (sourceHash !== "") {
+    console.log(
+      JSON.stringify({
+        schema: 2,
+        source_hash: sourceHash,
+        platform: process.platform,
+        arch: process.arch,
+      }),
+    );
+    return 0;
+  }
   const engineVersion = process.env.AO_BUILD_ENGINE_VERSION ?? "";
   const sourceTree = process.env.AO_BUILD_SOURCE_TREE ?? "";
   if (engineVersion === "" || sourceTree === "") {

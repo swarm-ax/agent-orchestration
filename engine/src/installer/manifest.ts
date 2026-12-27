@@ -7,7 +7,8 @@ export type Host = { platform: string; arch: string; glibc?: string | undefined 
 export type Asset = { url: string; sha256: string; bytes: number };
 export type Manifest = {
   version: string;
-  sourceTree: string;
+  sourceTree: string | undefined;
+  sourceHash: string | undefined;
   provenance: string | undefined;
   assets: ReadonlyMap<string, Asset>;
 };
@@ -47,10 +48,15 @@ export function parseManifest(value: unknown): Manifest {
     if (!TARGETS.includes(target)) return invalid(`assets.${target}`);
     assets.set(target, parseAsset(asset, `assets.${target}`));
   }
-  const sourceTree = text(raw.source_tree, "source_tree", GIT_TREE);
+  const sealed = raw.schema === 2;
+  if (!sealed && raw.schema !== undefined && raw.schema !== 1) return invalid("schema");
+  if (sealed && raw.source_tree !== undefined) return invalid("source_tree");
+  if (!sealed && raw.source_hash !== undefined) return invalid("source_hash");
+  const sourceHash = sealed ? text(raw.source_hash, "source_hash", SHA256) : undefined;
+  const sourceTree = sealed ? undefined : text(raw.source_tree, "source_tree", GIT_TREE);
   const provenance =
     raw.provenance === undefined ? undefined : text(raw.provenance, "provenance", PROVENANCE);
-  return { version, sourceTree, provenance, assets };
+  return { version, sourceTree, sourceHash, provenance, assets };
 }
 
 /** `https`, or `http` on a loopback host where the caller allows it; never with credentials. */
