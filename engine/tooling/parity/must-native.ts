@@ -7,7 +7,9 @@
 //
 // A row the binary answers also runs on Node (src/cli.ts) on its own fresh copy of the host with the
 // same clock, and the two must agree on exit code, stdout, stderr and written files: the optimizer
-// can miscompile arithmetic into a wrong number with exit 0 (vercel-labs/scriptc#5798).
+// can miscompile arithmetic into a wrong number with exit 0 (vercel-labs/scriptc#5798). This
+// native-vs-Node comparison is provisional: its permanent home is
+// https://github.com/swarm-ax/swarmready/issues/775.
 //
 //   node tooling/parity/must-native.ts <binary> [--row '<args as JSON>']
 import { spawnSync } from "node:child_process";

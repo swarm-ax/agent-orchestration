@@ -177,7 +177,9 @@ const derived = (name: string): boolean =>
 /**
  * A run with the ids and times it made itself masked, ready to compare with another engine's.
  * `againstPython` also drops the caches Python writes and the engine does not; between two
- * engines that is off, so a file only one of them wrote shows.
+ * engines that is off, so a file only one of them wrote shows. The native-vs-Node comparison that
+ * uses it (tooling/parity/must-native.ts, vercel-labs/scriptc#5798) is provisional; its permanent
+ * home is https://github.com/swarm-ax/swarmready/issues/775.
  */
 export function comparable(
   { outcome, files, ran }: Run,
