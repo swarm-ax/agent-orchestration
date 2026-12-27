@@ -110,7 +110,9 @@ export function formatBacklog(
   command: (repo?: string) => string,
 ): string[] {
   const { identity, plan, priorityEnabled: enabled, prefs, global, evidence } = backlog;
-  const result = ranked(evidence.items, prefs, global, identity.target, plan);
+  // A literal, not a narrowing: scriptc would copy the wider record implicitly.
+  const scoring = { threshold: prefs.threshold, weights: prefs.weights };
+  const result = ranked(evidence.items, scoring, global, identity.target, plan);
   if (result.status === "unsupported") throw new UnsupportedBacklog(result.reason);
   const items = result.items;
   const state = stateNote(backlog, items);
