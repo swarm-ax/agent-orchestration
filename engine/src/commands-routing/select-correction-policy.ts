@@ -10,17 +10,18 @@ import { deferNow, type RoutingEnv } from "./types.ts";
 
 export const unsupported = (): never => deferNow("final review correction policy");
 
-export type CorrectionInput = {
+export type Replay = {
   range: NonNullable<ReviewerCall["range"]>;
   host: SelectHost;
   env: RoutingEnv;
   call: ReviewerCall;
+  root: string;
 };
 
 /** The target controls the correction budget. The checkout still controls the legacy cap. */
 export function correctionBudget(
   target: Target,
-  input: CorrectionInput,
+  input: Replay,
 ): { max_rounds: number; round_counting: "patch" | "review" } | undefined {
   const { range, host, env, call } = input;
   if (!range.final) return undefined;

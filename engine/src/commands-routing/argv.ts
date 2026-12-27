@@ -1,3 +1,4 @@
+import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { isCommitSha } from "../commands/review/refs.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow, finish, handled } from "./types.ts";
@@ -142,6 +143,7 @@ export type ReviewRange = {
   base: string;
   head: string;
   final: boolean;
+  reservation?: Map<string, PyJson>;
   families?: string[];
   usable?: string[];
 };

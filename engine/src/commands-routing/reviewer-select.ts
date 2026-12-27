@@ -47,10 +47,32 @@ export type ReviewerCall = {
   c6?: CrossFamilyC6Context | undefined;
 };
 
+const SCOPE_EVENTS = new Set<unknown>([
+  "implementation",
+  "review-round",
+  "select",
+  "complete",
+  "self-review",
+]);
+
 function reviewInputs(initial: ReviewerCall, env: RoutingEnv) {
   const { host, at } = loadHeldHost(initial, env);
   const prepared = prepareRange(initial, host, at?.root ?? env.repoRoot, env);
   const held = selectHold(prepared.call, host, env, at, prepared.correction);
+  // Python's orch_cap_update.authors() scans all 5 legacy scope events via
+  // orch_scope._scope_receipts(), adding a scope mark to ref_shadow on both rows.
+  if (prepared.call.range?.reservation) {
+    if (
+      !at ||
+      host.rows.some(
+        (row) =>
+          SCOPE_EVENTS.has(row["event"]) &&
+          row["repo"] !== at.repo &&
+          at.item.elsewhere(row, false) === true,
+      )
+    )
+      deferNow("final review correction policy");
+  }
   held.advisories.unshift(...prepared.lines);
   return { host, at, prepared, held };
 }
@@ -59,6 +81,8 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
   const { host, at, prepared, held } = reviewInputs(initial, env);
   // The cap is the one hold the port answers, and it exits 3.
   if (held.hold !== undefined) {
+    if (prepared.call.range && !host.journal.verify())
+      deferNow("review inputs changed during select");
     if (!host.journal.directoryUnchanged(host.plansDir)) deferNow("plan changed");
     if (host.pendingDefer === undefined) saveArchiveCache(host.pending, env.env);
     return handled(3, [...held.advisories, action(held.hold)]);
