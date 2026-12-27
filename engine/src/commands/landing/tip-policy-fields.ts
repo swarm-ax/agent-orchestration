@@ -27,7 +27,8 @@ export function retroField(key: string, raw: string, hasLanes: boolean): Json {
     const value = f.pyJsonLoads(raw, key === "Retro" || key === "Retro lanes");
     if (!f.isDict(value)) return defer(key);
     const result: Record<string, Json> = {};
-    for (const [name, item] of value) {
+    for (const name of value.keys()) {
+      const item = value.get(name);
       rejectSpecial(name, key);
       if (item instanceof f.PyFloat && Number.isFinite(item.value)) result[name] = item.value;
       else if (

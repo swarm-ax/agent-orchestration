@@ -136,7 +136,7 @@ function prepare(input: PreflightInput): Prepare | LandingStop {
     const reconciled = facts.reconcileMergedReceipt(a);
     if (reconciled !== null) return reconciled;
   }
-  const done = prepareLanding(input);
+  const done = prepareLanding({ ...input });
   facts.reportForgeCi(done.prepared.state);
   return done;
 }

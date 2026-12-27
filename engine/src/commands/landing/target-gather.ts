@@ -6,12 +6,13 @@ import type { YamlMap } from "../../core/yaml.ts";
 import { truthy } from "../review/projection.ts";
 import { isCommitSha, reviewCommit } from "../review/refs.ts";
 import { Defer } from "../review/report-text.ts";
-import { optStr } from "./command.ts";
-import type { LandArgs } from "./command.ts";
+import { optStr, type LandArgs } from "./command.ts";
 import { parseForgeItem } from "./forge-item.ts";
 import type { Target } from "./ports.ts";
 import {
   faithfulGit,
+  type FactReader,
+  type ForgeState,
   gatherFacts,
   headShape,
   rangeError,
@@ -19,9 +20,7 @@ import {
   reviewState,
   unreadableTarget,
 } from "./target-facts.ts";
-import type { FactReader, ForgeState } from "./target-facts.ts";
-import { projectRemote } from "./target-project.ts";
-import type { TargetFacts } from "./target-project.ts";
+import { projectRemote, type TargetFacts } from "./target-project.ts";
 
 export type GatherInput = FactReader & {
   readonly a: LandArgs;
@@ -86,7 +85,7 @@ function resolveTarget(input: GatherInput): Target {
   const remotes = { names, preferred, matches, facts, head, root, repo, unresolved };
   let decision = projectRemote(remotes);
   while (typeof decision === "string") {
-    facts.set(decision, gatherFacts(input, decision, gather));
+    facts.set(decision, gatherFacts({ ...input }, decision, gather));
     decision = projectRemote(remotes);
   }
   const observed = decision.remote === null ? undefined : facts.get(decision.remote);
@@ -94,7 +93,7 @@ function resolveTarget(input: GatherInput): Target {
     decision = { ...decision, capPolicy: observed.policy };
   // An explicit --base that Git cannot relate to --head is not an omitted one.
   const error =
-    supplied !== undefined && head !== null ? rangeError(input, supplied, base, head) : "";
+    supplied !== undefined && head !== null ? rangeError({ ...input }, supplied, base, head) : "";
   return error === "" ? decision : { ...decision, rangeError: error };
 }
 

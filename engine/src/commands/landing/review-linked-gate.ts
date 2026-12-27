@@ -21,7 +21,7 @@ export function sanitizeValue(v: unknown, d = 0): unknown {
   if (d > 64) throw new Defer("deep input");
   if (v instanceof Map) {
     const out: Record<string, unknown> = {};
-    for (const [k, val] of v) {
+    for (const [k, val] of Array.from(v)) {
       if (typeof k !== "string" || k === "__proto__") throw new Defer("bad map key");
       out[k] = sanitizeValue(val, d + 1);
     }
@@ -47,7 +47,7 @@ export function reviewDiscovery(a: ld.LandArgs): string[] | null {
 export function landingFixCommand(a: ld.LandArgs, s: FixArgs): string {
   sanitizeValue(a);
   const spec = { ...s, delta: null, rebase: null, resolves: s.resolves ?? [] };
-  return reviewFixCommand({ ...a, cmd: undefined }, spec);
+  return reviewFixCommand({ ...a, cmd: undefined }, { ...spec });
 }
 
 const isIssueBlocking = (r: Row): boolean =>
@@ -98,7 +98,8 @@ export function evaluateLinkedFindings(
   const base = ld.optStr(i.a, "base") ?? null;
   const mkFix = (rs: readonly string[]) => landingFixCommand(i.a, { ...i, base, resolves: rs });
   const landing = { base: base?.toLowerCase() ?? null, head: i.head };
-  const ind = i.independence === undefined ? {} : { independence: i.independence };
+  const ind: Pick<LinkedGateInput, "independence"> =
+    i.independence === undefined ? {} : { independence: i.independence };
   const req = { pr: i.pr, issues: i.issues, landing, options: i.options, ...ind };
   const { holds: rawH, ignored: ignoredLinked } = linkedFindings(req, i.foreign);
   const prRefs = new Set([i.ref, ...i.pr.map((r) => r.ref)]);

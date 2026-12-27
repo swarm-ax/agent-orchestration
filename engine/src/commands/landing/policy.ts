@@ -118,13 +118,20 @@ function admitted(
   try {
     const required = truthy(options["cross_family_high_risk"]) && input.facts.highRisk();
     reason = "merge-queue";
-    const queue = !given(input.a, "_observed_landing") && queueEnabled(input);
+    const queue = !given(input.a, "_observed_landing") && queueEnabled({ ...input });
     const { expected, ...identity } = found;
     const approvalAssets = input.prepared === null ? input.assets : input.rawAssets;
     const legacyItem = owner?.row ?? null;
     return {
-      ...signal,
-      ...identity,
+      signal: signal.signal,
+      attestation: signal.attestation,
+      adapterAttestation: signal.adapterAttestation,
+      ref: identity.ref,
+      now: identity.now,
+      aliases: identity.aliases,
+      repo: identity.repo,
+      names: identity.names,
+      trustedNames: identity.trustedNames,
       fixedRepo: expected !== null,
       legacyItem,
       approvalAssets,
@@ -149,7 +156,7 @@ export function landingPolicy(input: PolicyInput): LandingPolicy | LandingStop {
       "association-scope",
       HOLD + "put preferences.review.legacy_item_refs in base assets.yaml",
     );
-  const signal = liveSignal(input);
+  const signal = liveSignal({ ...input });
   if ("rc" in signal) return signal;
   const found = repoIdentity(input, signal);
   return "rc" in found ? found : admitted(input, signal, found);

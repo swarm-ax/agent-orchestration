@@ -28,7 +28,8 @@ export function yamlToPlain(v: unknown, scalar?: ScalarOf, depth?: number): unkn
   if (!(v instanceof Map)) return v;
   if (v.has("__proto__")) throw new Defer("__proto__ key");
   const out: Record<string, unknown> = {};
-  for (const [k, val] of v as ReadonlyMap<string, unknown>) out[k] = child(v, k, val);
+  const map: ReadonlyMap<string, unknown> = v;
+  for (const k of map.keys()) out[k] = child(v, k, map.get(k));
   return out;
 }
 export function validPolicyRef(ref: string): boolean {

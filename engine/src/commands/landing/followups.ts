@@ -145,17 +145,24 @@ function details(counts: Map<string, number>, ready: boolean, full: boolean) {
     return [`${lines.find((line) => line.includes(" — usable now ("))}; ${more(lines.length - 1)}`];
   return followups.cap(lines, full);
 }
-const FU0 = { exposed: [], holdHours: 4, allFollowups: [], followups: [], hold: null };
-export function followupPorts(
+export function followupPorts<
+  G extends { followupBlockers?: readonly followups.PyObject[]; hold: (reason: string) => number },
+>(
   fu: FollowupPlan | undefined,
-  gate: { followupBlockers?: readonly followups.PyObject[]; hold: (reason: string) => number },
+  gate: G,
   inputs: Record<string, unknown>,
   emit: (line: string) => void,
 ): Pick<ApprovedLandingPorts, "followupInputs" | "followupDecision"> {
   return {
     followupInputs: (catalog) => {
-      const input = { ...FU0, ...fu };
-      return { ...input, catalog: catalog ?? fu?.catalog, hold: fu?.reason };
+      return {
+        exposed: [],
+        hold: fu?.reason,
+        catalog: catalog ?? fu?.catalog,
+        holdHours: fu?.holdHours ?? 4,
+        allFollowups: [],
+        followups: fu?.followups ?? [],
+      };
     },
     followupDecision: ({ approve }) => {
       if (fu?.reason) {

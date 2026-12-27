@@ -158,7 +158,7 @@ function completeApproved(inp: In, ports: Ports, ctx: readonly [Dec, Pay, string
     if (p.queue) for (const l of pay.qLines) ports.emit(l);
     const tail = action.startsWith("land now") ? action.slice(8) : action;
     const act = p.queue ? "use the queue commands above" + tail : action;
-    return { stop: { ...okStop(dec.exitCode, act), passed: true }, decision: dec, manualLand };
+    return { stop: { ...okStop(dec.exitCode, act), passed: true }, manualLand, decision: dec };
   }
   const fA = { a, prepared: pf.prepared, repo: p.repo, action };
   const fB = { adapterAttestation: p.adapterAttestation, decision: dec };
@@ -210,5 +210,14 @@ export function approvedLanding(inp: In, ports: Ports): Res {
   ];
   if (fu.followups.length === 0 && (fu.hold === null || fu.hold === undefined)) return approve();
   if (!ports.followupDecision) throw new Defer("missing followupDecision port");
-  return ports.followupDecision({ ...fu, approve });
+  const { exposed, hold, holdHours, allFollowups, followups } = fu;
+  return ports.followupDecision({
+    exposed,
+    hold,
+    catalog: fu.catalog,
+    holdHours,
+    allFollowups,
+    followups,
+    approve,
+  });
 }

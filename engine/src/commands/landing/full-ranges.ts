@@ -138,7 +138,7 @@ function requireLinear(git: Git, prior: string, head: string, reason = "merge ch
 }
 function stale(rc: RC, rows: Rows, target: Range, paths: string[], open: Row[]) {
   const { base, head } = target;
-  const numbered = rows.map((r, i) => [i + 1, r] as const);
+  const numbered = rows.map((r, i): [unknown, rev.Row] => [i + 1, r]);
   const heads = rows
     .filter((r) => r.base === base)
     .map((r) => String(r.head))
@@ -199,7 +199,7 @@ export function fullRanges(rawRc: RC, rows: Rows, base: string, head: string): M
   const match = matcher(rc.git, paths, rc.pol.lp.options["chain_automatic_merges"] === false);
   const open = rev.openFindings(
     rows.map((r, i) => ({ ...r, _position: i + 1 })),
-    options,
+    { ...options },
   );
   const carried = new Set<Row>();
   let cursor = target;
@@ -358,10 +358,10 @@ export function checkRanges(context: () => RC & { catalog: Catalog }, rows: Row[
   const base = rev.reviewCommit(rc.git, a.base),
     head = rev.reviewCommit(rc.git, a.head ?? "HEAD");
   if (base === undefined || head === undefined) return defer("unresolvable range");
-  checkRangeObjects(rc, rows, base, head);
+  checkRangeObjects({ ...rc }, rows, base, head);
   try {
-    const { reviews, inheritedFindings } = fullRanges(rc, classify(rc, rows), base, head);
-    checkRecovery(rc, reviews, inheritedFindings, { base, head });
+    const { reviews, inheritedFindings } = fullRanges({ ...rc }, classify(rc, rows), base, head);
+    checkRecovery({ ...rc }, reviews, inheritedFindings, { base, head });
   } catch (e) {
     if (!(e instanceof LandingAdviceError)) throw e;
   }

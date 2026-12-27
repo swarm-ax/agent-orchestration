@@ -89,7 +89,9 @@ export const hasForgeRepo =
 export const f1ClosingIssues =
   (o: nf.NodeLandingEnv) =>
   (t: string, h: f.PyJson, br: f.PyJson): readonly f.PyJson[] =>
-    nf.runWithGhRetry(o, (gh) => f.githubClosingIssues(gh, t, h, br));
+    nf.runWithGhRetry({ ...o }, (gh) =>
+      f.githubClosingIssues(gh, t, h, br).map((s): f.PyJson => s),
+    );
 
 const io = (o: nf.NodeLandingEnv) => ({
   files: f.nodeStateFiles(o.cwd),
@@ -113,9 +115,9 @@ export const nodeAdmissionPorts = (
   d: f.DecidedAssets,
 ): f.AdmissionPorts => ({
   ...io(o),
-  forge: (args, op, cur, co) => nf.nodeForgeCall(o, args, op, cur, co),
+  forge: (args, op, cur, co) => nf.nodeForgeCall(o, args, op, cur, { ...co }),
   validateEffect: f.effectGuard(a, d),
-  landingState: (t, so) => nf.runWithGhRetry(o, (gh) => f.githubLandingState(gh, t, so)),
+  landingState: (t, so) => nf.runWithGhRetry({ ...o }, (gh) => f.githubLandingState(gh, t, so)),
   closingIssues: f1ClosingIssues(o),
   reviewFix: landingReviewFix,
 });
@@ -129,8 +131,8 @@ export function nodeQueuePorts(
   return {
     ...io(o),
     ...decl(o),
-    locks: f.nodeLocks(nf.nodeClock(o)),
-    forge: (op, cur, co) => nf.nodeForgeCall(o, a, op, cur, co),
+    locks: f.nodeLocks({ ...nf.nodeClock({ ...o }) }),
+    forge: (op, cur, co) => nf.nodeForgeCall(o, a, op, cur, { ...co }),
     isBaseInvariant: (c) => f.isBaseInvariant(git, c),
     verifyLiveRange: (dir, cur, live, c) =>
       f.verifyLiveRange(git, dir, cur, live, { ...c, useQueue: true, retry: f.LandingRetry }),
@@ -169,7 +171,7 @@ export const nodeStatusPorts = (
       const decided = statusAssets();
       return f.advicePlan({ ...advice, assets: () => decided }, args);
     },
-    locks: f.nodeLocks(nf.nodeClock(o)),
+    locks: f.nodeLocks({ ...nf.nodeClock({ ...o }) }),
     forge: (args, cur) => nf.nodeForgeCall({ ...o, assets: statusAssets() }, args, "status", cur),
     hasForgeRepo: hasForgeRepo(o),
     closing,
@@ -194,12 +196,12 @@ export function nodeOneCallPorts(
   d: f.DecidedAssets,
   rc?: f.RecheckPorts,
 ): f.OneCallPorts {
-  const clock = nf.nodeClock(o);
+  const clock = nf.nodeClock({ ...o });
   return {
     ...nodeAdmissionPorts(o, a, d),
     ...adv(o),
     ...decl(o),
-    locks: f.nodeLocks(clock),
+    locks: f.nodeLocks({ ...clock }),
     clock,
     recheck: executionRecheck(a, d, rc),
   };

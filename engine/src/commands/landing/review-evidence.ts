@@ -127,12 +127,35 @@ function runPass(passRows: Row[], i: Input, ctx: Ctx, run: Run) {
   const allow = (p.required || i.localTip !== null) && p.signal === "none";
   const lr = ports.landingReview(classified, allow, errs, run.chain, ctx);
   run.lines.push(...lr.lines);
-  const { accepted, blocked } = rg.reviewDecisions(lr.reviews, p.options);
+  const { accepted, blocked } = rg.reviewDecisions(lr.reviews, { ...p.options });
   let { rows, ready } = rg.budgetReady(passRows, accepted, run.limitRun, i.capRecovery);
-  const shared = { ...i, ...p, repo: p.repo ?? "" };
+  const { repoDir, defaultAssets, itemRef, clearing, capRecovery, full } = i;
+  const { ref, aliases, options, approvalAssets } = p;
   if (classified.some((r) => Object.hasOwn(r, "unexecuted"))) {
     const leg = p.legacyItem?.ref ?? null;
-    const vA = { ...shared, ...ports.verify, legacyItemRef: leg, rows: classified, accepted };
+    const { qualifies, coversGap, checkoutRef, fixCommand, scopeCommand, shadowMatch } =
+      ports.verify;
+    const vA = {
+      qualifies,
+      coversGap,
+      checkoutRef,
+      fixCommand,
+      scopeCommand,
+      shadowMatch,
+      a,
+      repoDir,
+      repo: p.repo ?? "",
+      ref,
+      defaultAssets,
+      itemRef,
+      clearing,
+      aliases,
+      options,
+      approvalAssets,
+      legacyItemRef: leg,
+      rows: classified,
+      accepted,
+    };
     const vB = { head: lr.head, rebaseErrors: errs, authorFor: ctx.authorFor };
     const v = vg.checkLandingVerification({ ...vA, ...vB });
     if (v.kind === "hold") return mkHold(v.stop, [...run.lines, ...v.lines], run.gi);
@@ -146,8 +169,24 @@ function runPass(passRows: Row[], i: Input, ctx: Ctx, run: Run) {
     const verified = classified.filter((_, idx) => !errs.has(idx + 1));
     const current: readonly [Str, string] = [ld.optStr(a, "base") ?? null, lr.head];
     const chainPlan = preference(p.assets, "review.chain_plan");
-    const fBase = { ...shared, ...ports.findings, current, verified, chainPlan, blocked };
-    const h = rf.holdReviewFindings({ ...fBase, inherited: lr.inheritedFindings });
+    const { rebasedResolutionAction, recoveryCommands, reviewAdvisory } = ports.findings;
+    const fBase = {
+      a,
+      capRecovery,
+      full,
+      rebasedResolutionAction,
+      recoveryCommands,
+      ...(reviewAdvisory ? { reviewAdvisory } : {}),
+      current,
+      verified,
+      chainPlan,
+      blocked,
+    };
+    const h = rf.holdReviewFindings({
+      ...fBase,
+      options: { ...p.options },
+      inherited: lr.inheritedFindings,
+    });
     return mkHold(h.stop, [...run.lines, ...h.lines], run.gi);
   }
   return { rows, classified, reviews: lr.reviews, ready, head: lr.head, errs, authors };
@@ -175,12 +214,12 @@ function runLinked(i: Input, entries: readonly Entry[], st: PassOut, ctx: Ctx, r
   const col =
     cfg.pr !== undefined && cfg.issues !== undefined
       ? { pr: [...cfg.pr], issues: [...cfg.issues] }
-      : lg.collectLinkedRounds(entries, p, cfg.issueRefs ?? [], i.itemRef === null);
+      : lg.collectLinkedRounds(entries, { ...p }, cfg.issueRefs ?? [], i.itemRef === null);
   if (col.issues.length === 0) return { ignored: [] as Findings };
   const authors = cfg.independence === undefined ? linkedAuthors(i, col, st, ctx, run) : st.authors;
   const ind = cfg.independence ?? { authors, verifies: i.ports.verify.qualifies };
   const lIn = { ...i, ...p, ...cfg, repo: p.repo ?? "", head: st.head, ...col, independence: ind };
-  const r = lg.evaluateLinkedFindings(lIn);
+  const r = lg.evaluateLinkedFindings({ ...lIn, options: { ...p.options } });
   if (r.kind === "clear") return { ignored: r.ignoredLinked };
   const stop = mkHold(r.stop, [...run.lines, ...r.lines], run.gi, r.ignoredLinked);
   return { ignored: r.ignoredLinked ?? [], hold: stop };
@@ -284,7 +323,15 @@ export function landingReviewEvidence(i: Input): LandingReviewEvidenceResult {
   let [st, ignoredLinked]: [PassOut | undefined, Findings] = [undefined, []];
   try {
     const entries = ports.readEntries(strict, p.required);
-    const r0 = { ...p, entries, validate: p.required, legacy: i.itemRef === null };
+    const options: rg.LandingRowsInput["options"] = { ...p.options };
+    const r0 = {
+      ...p,
+      options,
+      legacyItem: p.legacyItem ? { ref: p.legacyItem.ref } : null,
+      entries,
+      validate: p.required,
+      legacy: i.itemRef === null,
+    };
     const read = (names: StrSet, holdOnly: boolean) => rg.landingRows({ ...r0, names, holdOnly });
     const [trusted, all] = [read(p.trustedNames, false), read(p.names, true)];
     run.hasPr = all.length > 0;

@@ -227,7 +227,7 @@ export function capLandingRecovery(rc: RC, emit: Emit): Outcome {
       ![spend.base, spend.head, spend.implementer].every(truthy)
     )
       return cap.hold("post-cap-correction-invalid", ld.HOLD + LOST_SPEND, false);
-    const result = recoverCycle(cap, spend, current);
+    const result = recoverCycle({ ...cap }, spend, current);
     if (result.reason !== null) return cap.hold(result.reason, ld.HOLD + result.action, false);
     final = result.final;
   } else if (truthy(decision.cap_v1))

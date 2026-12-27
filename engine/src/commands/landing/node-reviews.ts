@@ -1,5 +1,4 @@
 // B7a P9b: P6b review-evidence, P7a review-approval, and P8b approved-landing adapters (#617).
-import { loadCatalog, type Catalog } from "../../reviewer-selection/entry.ts";
 import * as rev from "../review/entry.ts";
 import {
   defer,
@@ -20,6 +19,8 @@ import * as p8b from "./entry-p8b.ts";
 import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
+import { loadCat, nowOf, stopHold, type Catalog, type RC } from "./node-review-context.ts";
+export * from "./node-review-context.ts";
 import { authorRuns, receiptFor, ledgerRefKey, scopeRows } from "./review-authors.ts";
 export { governanceSnapshot, watchInputs } from "./governance.ts";
 export { planFollowups } from "./entry-p8b.ts";
@@ -50,67 +51,10 @@ const deferredFields = [
 const SCOPE = new Set<unknown>(["implementation", "select", "scope"]);
 const AUTH_EV = new Set<unknown>("select implementation complete self-review".split(" "));
 const LEG_EV = new Set<unknown>([...AUTH_EV, "review-round", "review-cap"]);
-export const nowOf = (d: Date): { ms: number; offsetMinutes: number } => ({
-  ms: d.getTime(),
-  offsetMinutes: -d.getTimezoneOffset(),
-});
 const chainOf = (ev: RevEv) => (Object.keys(ev.chain).length > 0 ? ev.chain : null);
-export function loadCat(p: PreSlice, exists?: (path: string) => boolean): Catalog {
-  const path = rev.catalogFile(p.catalogPath);
-  return exists && !exists(path) ? new Map() : loadCatalog(path, p.assetsPath);
-}
 const g = (m: unknown, k: string): unknown => (m instanceof Map ? m.get(k) : undefined);
 const chainAdv = (m: Assets) => g(g(g(m, "preferences"), "review"), "chain_plan") === "advisory";
 const hasStore = (e?: Env) => ((e ?? process.env)["AO_DAEMON_STATE_STORE"] ?? "").trim() !== "";
-export function stopHold(a: Ns, gt: GateLike, s: ld.LandingStop, fb: string, em?: Emit): number {
-  if (s.recovery !== undefined) a["_landing_recovery"] = s.recovery;
-  if (s.withoutInputs) delete gt.inputs;
-  if (s.gate) gt.repo = s.gate.repo;
-  if (s.passed) {
-    gt.recordPassed();
-    if (s.action !== null) em?.(`action: ${s.action}`);
-    return s.rc;
-  }
-  return gt.hold(s.lastReason ?? fb, s.action, s.recorded !== null, em);
-}
-
-export type GateLike = {
-  repo?: Str;
-  inputs?: Ns;
-  landingDecision: unknown;
-  deferReminder: (fn: () => string | readonly string[] | null, prefix?: string) => void;
-  followupBlockers?: readonly f.PyObject[];
-  hold: (r: string, act?: Str, rec?: boolean, em?: Emit, detail?: string) => number;
-  recordPassed: () => void;
-};
-export type PreSlice = Record<"repoDir" | "assetsPath" | "catalogPath" | "ledgerPath", string> & {
-  closing?: f.ClosingPorts;
-  gate: GateLike;
-  replay: ld.LandArgs;
-  clearing: boolean;
-  li: ld.LandingInputs;
-  prepared: (ld.Prepared & { saved?: JO | null }) | null;
-  landingPreflight: f.LandingPreflight | null;
-  decidedAssets: f.DecidedAssets;
-  assets: Assets;
-  grants: Map<string, f.PyJson>;
-  gateInputs: Ns;
-  followups?: { plan?: p8b.FollowupPlan };
-};
-export type PolSlice = { ledgerPath: string; lp: ld.LandingPolicy; parsed: JO };
-export type RC = {
-  o: p9a.NodeLandingEnv;
-  a: Ns;
-  pre: PreSlice;
-  pol: PolSlice;
-  git: rev.Git;
-  exec: NonNullable<p9a.NodeLandingEnv["exec"]>;
-  recheck: f.RecheckPorts;
-  appendMC: (lp: string, entry: Row, keys: readonly string[]) => void;
-  entries?: readonly rev.Entry[];
-  chainTracker?: p9a.RevalidatedChainTracker;
-};
-
 function matchRange(rc: RC, rows: readonly Row[], allow: boolean) {
   const [bArg, hArg, p] = [ld.optStr(rc.a, "base"), ld.optStr(rc.a, "head"), rc.pol.lp];
   if (bArg === undefined || !rev.isCommitSha(bArg.toLowerCase())) return defer("non-full --base");
@@ -266,7 +210,7 @@ export const defaultClosing = (
 export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
   const [{ lp: p, ledgerPath: lp }, pre, { a }] = [rc.pol, rc.pre, rc];
   if (chainAdv(pre.assets) || chainAdv(p.approvalAssets)) defer("chain_plan advisory");
-  const opts = p.options as unknown as rev.ReviewOptions;
+  const opts = p.options as unknown as p6b.VerificationOptions;
   let snapshot = rc.entries;
   const entries = (strict = true, validate = p.required) =>
     (snapshot ??= rev.ledgerEntries(lp, { strict, validate }));
@@ -275,7 +219,33 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
   const { repoDir, assetsPath: defaultAssets, clearing, prepared, assets, li } = pre;
   const h = { a, repoDir, defaultAssets, itemRef: prepared ? ld.forgeRef(prepared.item) : null };
   const i1 = { ...h, clearing, localTip: li.localTip, capRecovery: cr, prepared };
-  const i2 = { ...i1, full: a["full"] === true, policy: { ...p, assets, options: opts } };
+  const {
+    ref,
+    names,
+    trustedNames,
+    aliases,
+    approvalAssets,
+    repo,
+    required,
+    signal,
+    attestation,
+    legacyItem,
+  } = p;
+  const policy = {
+    ref,
+    names,
+    trustedNames,
+    aliases,
+    options: opts,
+    approvalAssets,
+    assets,
+    repo,
+    required,
+    signal,
+    attestation,
+    legacyItem,
+  };
+  const i2 = { ...i1, full: a["full"] === true, policy };
   const res = p6b.landingReviewEvidence({
     ...i2,
     ports: {
@@ -283,7 +253,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
       authorRuns: (s, c) => auth(p.ref, s, c),
       authorRunsForRef: auth,
       disqualifiedRuns: (rows, cat) => rev.disqualifiedRuns(rows, cat as () => Catalog),
-      classifyResolutions: (rows, au) => p6b.classifyRows(rc.git, rows, opts, au),
+      classifyResolutions: (rows, au) => p6b.classifyRows(rc.git, rows, { ...opts }, au),
       loadCatalog: () => loadCat(pre),
       authorReceipts: () => {
         const receipt = receiptFor(p, entries());
@@ -308,7 +278,10 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
       verify: { qualifies: () => false, coversGap: () => false, checkoutRef: () => p.ref },
       findings: {
         rebasedResolutionAction: (cur, rows) => p6b.rebased(rc, cur, rows),
-        recoveryCommands: (q) => p6b.recoveryCommands(rc, q),
+        recoveryCommands: (q) =>
+          p6b
+            .recoveryCommands(rc, { ...q })
+            .map(({ text }): { text: string; steps?: string[] } => ({ text })),
       },
     },
   });
@@ -332,7 +305,10 @@ export function nodeReviewApproval(rc: RC, ev: RevEv, cr: Str, em: Emit): RevApp
     ledgerAttempt: () => defer("live"),
     emit: em,
   };
-  const out = p7a.landingReviewApproval({ ...i1, policy, evidence, capRecovery: cr }, io2);
+  const out = p7a.landingReviewApproval(
+    { ...i1, policy: { ...policy }, evidence, capRecovery: cr },
+    io2,
+  );
   if (!("rc" in out)) return out;
   if (out.recovery !== undefined) a["_landing_recovery"] = out.recovery;
   return pre.gate.hold(out.reason, out.action, true, em);
@@ -340,7 +316,7 @@ export function nodeReviewApproval(rc: RC, ev: RevEv, cr: Str, em: Emit): RevApp
 
 export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em: Emit): number {
   const [{ o, a, pre }, { lp: p, ledgerPath: lp, parsed }] = [rc, rc.pol];
-  const [files, clock] = [f.nodeStateFiles(o.cwd), () => p9a.nodeClock(o).monotonic()];
+  const [files, clock] = [f.nodeStateFiles(o.cwd), () => p9a.nodeClock({ ...o }).monotonic()];
   const { replay, repoDir, clearing, prepared, assets, li, gate } = pre;
   const [chain, fu] = [chainOf(ev), pre.followups?.plan];
   if (clearing || (chain !== null && Object.hasOwn(chain, "__proto__"))) defer("clr-proto");
@@ -353,9 +329,29 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
   const mr = f.mergedResult({ ...m0, env: o.env, cwd: o.cwd, probe: o.probe ?? f.probeGh });
   const p0 = { ...p, parsed, assets, harness: ld.optStr(a, "current_harness") ?? null };
   const policy = { ...p0, ledgerPath: lp, now: nowOf(p.now), targetPolicy: parsed };
-  const evidence = { ...ev, catalog: ev.catalog ?? null, chain };
-  const preflight = { clearing, prepared, policySource: null };
-  const i1 = { a, preflight, policy, evidence, approval: app };
+  const { rows, ready, available, disclosureRows } = ev;
+  const evidence = {
+    rows,
+    ready,
+    chain,
+    available,
+    catalog: ev.catalog ?? null,
+    disclosureRows,
+    head: ev.head,
+  };
+  const preflight = {
+    clearing,
+    prepared: prepared ? { item: prepared.item, state: prepared.state } : null,
+    policySource: null,
+  };
+  const { qualifying, ready: approved, attested, catalog } = app;
+  const approval: p8b.ApprovedLandingInput["approval"] = {
+    qualifying,
+    ready: approved,
+    attested,
+    catalog,
+  };
+  const i1 = { a, preflight, policy, evidence, approval };
   const i2 = { waivedVerification: pre.gateInputs.waived_verification, capRecovery: cap[0] };
   const inp = { ...i1, ...i2, evidenceRevision: a["_landing_evidence_revision"], capFinal: cap[1] };
   const df = (r: ld.Reminder) => gate.deferReminder(() => r.produce(), r.prefix);
@@ -377,7 +373,7 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
       const t1 = { a, replay, repoDir, tip: li.targetTip, localRemote: li.localRemote, head };
       const t2 = { ...t1, queue: p.queue, targetPolicy: parsed, ref: p.ref, assets, git: rc.git };
       const t3 = { ...t2, capRecovery, capFinal, clock, mergedResult: mr, defer: df };
-      return ld.checkLandingTarget(t3);
+      return ld.checkLandingTarget({ ...t3 });
     },
     finishLanding: (c) => {
       const pf = pre.landingPreflight ?? defer("missing landingPreflight");
