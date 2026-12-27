@@ -100,6 +100,14 @@ export function utf8Io(env: Env): void {
 const localeOf = (env: Env): string =>
   [env.LC_ALL, env.LC_CTYPE, env.LANG].find((v) => v !== undefined && v !== "") ?? "C";
 
+// A variable that Python may take, but for those read below and those that change neither its start
+// nor its output. `PYTHON` itself is not one of Python's.
+const LOUD_PYTHON = pythonRegex(
+  String.raw`^PYTHON(?!(?:UTF8|IOENCODING|COERCECLOCALE|DONTWRITEBYTECODE|UNBUFFERED|HASHSEED|NOUSERSITE|PYCACHEPREFIX|PATH|SAFEPATH)?\Z)`,
+);
+// Python stops at a number over 2^32 - 1 and at most other text.
+const HASH_SEED = pythonRegex(String.raw`^(?:random|[0-9]{0,9})\Z`);
+
 /**
  * Whether a Python (3.10 on) started with `env` surely reads files, paths, arguments and Git in
  * UTF-8, writes UTF-8 and prints no notice of its own. Pure, and to be asked before any read.
@@ -109,9 +117,13 @@ const localeOf = (env: Env): string =>
  *   the host has installed, so they are false. Any other value of `PYTHONUTF8` stops Python.
  * - `PYTHONIOENCODING` may name UTF-8, a known error handler, which valid text never reaches, or both.
  * - `PYTHONCOERCECLOCALE=warn` may print a notice; its other values change nothing here.
+ * - Any other variable of Python, even an empty one, may print a diagnostic or stop Python, unless
+ *   it is known not to.
  */
 export function pythonOutputIsUtf8(env: Env): boolean {
   const mode = env.PYTHONUTF8 ?? "";
+  if (Object.keys(env).some((name) => LOUD_PYTHON.test(name))) return false;
+  if (!HASH_SEED.test(env.PYTHONHASHSEED ?? "")) return false;
   if (!UTF8_CODEC.test(env.PYTHONIOENCODING ?? "") || env.PYTHONCOERCECLOCALE === "warn")
     return false;
   return mode === "1" || (mode === "" && UTF8_LOCALE.test(localeOf(env)));

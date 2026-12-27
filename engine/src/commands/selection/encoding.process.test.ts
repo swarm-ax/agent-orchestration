@@ -45,7 +45,7 @@ for (const io of ["utf-8", "UTF_8", "utf8", "utf-8:replace", ":replace", "latin-
     [{ LANG: "C.UTF-8", PYTHONUTF8: "0" }, false],
   ] as [Vars, boolean][])
     ROWS.push([{ ...vars, PYTHONIOENCODING: io }, utf8 && !["latin-1", "utf-8-sig"].includes(io)]);
-// In development mode, Python stops at an error handler it does not know, whose name is exact.
+// Python knows an error handler only by its exact name.
 const HANDLERS = ["strict", "ignore", "replace", "backslashreplace", "xmlcharrefreplace"].concat(
   ["namereplace", "surrogateescape", "surrogatepass", ""],
   ["replcae", "Replace", "replace ", " replace", "replace:x", ":replace", "surrogate_escape"],
@@ -53,10 +53,40 @@ const HANDLERS = ["strict", "ignore", "replace", "backslashreplace", "xmlcharref
 for (const [at, handler] of HANDLERS.entries())
   for (const codec of ["UTF_8", ""])
     ROWS.push([
-      { LC_ALL: "C.UTF-8", PYTHONDEVMODE: "1", PYTHONIOENCODING: `${codec}:${handler}` },
+      { LC_ALL: "C.UTF-8", PYTHONIOENCODING: `${codec}:${handler}` },
       at <= HANDLERS.indexOf(""),
     ]);
-ROWS.push([{ LC_ALL: "C.UTF-8", PYTHONIOENCODING: "utf-8:replcae" }, false]);
+// Variables with which Python 3.10 and 3.14 print and answer the same as without them. Any other may
+// print a diagnostic or stop Python, so the command never answers with one, even if it is empty.
+for (const [name, ...values] of [
+  ["PYTHONDONTWRITEBYTECODE", "", "x"],
+  ["PYTHONUNBUFFERED", "", "1"],
+  ["PYTHONHASHSEED", "", "0", "random", "999999999"],
+  ["PYTHONNOUSERSITE", "", "1"],
+  ["PYTHONPYCACHEPREFIX", "", "/nonexistent/pyc"],
+  ["PYTHONPATH", "", "/nonexistent/lib:."],
+  ["PYTHONSAFEPATH", "", "1"],
+  // Not Python's: node-gyp takes its interpreter from it.
+  ["PYTHON", "/usr/bin/python3"],
+] as [string, ...string[]][])
+  for (const value of values) ROWS.push([{ LANG: "C.UTF-8", [name]: value }, true]);
+for (const [name, value] of [
+  ["PYTHONPROFILEIMPORTTIME", "1"],
+  ["PYTHONPROFILEIMPORTTIME", ""],
+  ["PYTHONVERBOSE", "1"],
+  ["PYTHONWARNINGS", "error"],
+  ["PYTHONDEVMODE", "1"],
+  ["PYTHONFOO", "1"],
+  ["PYTHONPATHS", "1"],
+  ["PYTHON_COLORS", "1"],
+  // Python stops at these.
+  ["PYTHONHOME", "/nonexistent"],
+  ["PYTHONHASHSEED", "-1"],
+  ["PYTHONHASHSEED", "abc"],
+  ["PYTHONHASHSEED", "1x"],
+  ["PYTHONHASHSEED", "4294967296"],
+] as [string, string][])
+  ROWS.push([{ LANG: "C.UTF-8", PYTHONUTF8: "1", [name]: value }, false]);
 // The first of LC_ALL, LC_CTYPE and LANG that is not empty names the locale.
 ROWS.push(
   [{ LC_ALL: LATIN, LC_CTYPE: "C.UTF-8", LANG: "C.UTF-8" }, false],
