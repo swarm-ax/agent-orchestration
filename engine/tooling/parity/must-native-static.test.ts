@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { NODE_SLICES } from "../../src/slice-router/router.ts";
+import { isSliceBNative } from "../../src/slice-router/slice-b-native.ts";
 
 type Row = { args: string[]; expect: string };
 type Gap = { args: string[]; reason: string; owner: string };
@@ -23,7 +24,7 @@ const wire = src("slice-router/wire-native.ts");
 assert.match(native, /main\(runNativePorted, true\)/u);
 assert.match(native, /process\.argv\[2\] === "discover"/u);
 assert.match(wire, /a\.isSliceA\(command\)/u);
-assert.match(wire, /b\.isSliceBNative\(command\)/u);
+assert.match(wire, /b\.isSliceBNative\(command, argv\)/u);
 assert.match(wire, /c\.isSliceCNative\(command\)/u);
 assert.match(src("slice-router/slice-c-native.ts"), /isSliceC as isSliceCNative/u);
 for (const [file, name] of [
@@ -36,14 +37,9 @@ for (const [file, name] of [
     ),
   );
 }
-const b = /isSliceBNative = \(command: string\): boolean => command === "([^"]+)"/u.exec(
-  src("slice-router/slice-b-native.ts"),
-);
-assert.ok(b, "inspect the native Slice B wiring");
 const wiredCommands = new Set([
   "discover",
   "hook",
-  b[1],
   ...commands("slice-router/slice-a.ts", "SLICE_A_COMMANDS"),
   ...commands("slice-router/slice-c.ts", "SLICE_C_COMMANDS"),
 ]);
@@ -56,10 +52,10 @@ function problems(rows: readonly Row[], gaps: readonly Gap[]): string[] {
   const missing = handled
     .filter(({ args }) => {
       const command = args[0] ?? "";
-      return (
-        (!wiredCommands.has(command) || NODE_SLICES.includes(command)) &&
-        !listed.has(JSON.stringify(args))
-      );
+      const wired =
+        isSliceBNative(command, args.slice(1)) ||
+        (wiredCommands.has(command) && !NODE_SLICES.includes(command));
+      return !wired && !listed.has(JSON.stringify(args));
     })
     .map((row) => `missing gap: ${JSON.stringify(row.args)}`);
   return [

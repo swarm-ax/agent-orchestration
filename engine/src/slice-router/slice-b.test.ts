@@ -76,6 +76,49 @@ void test("SLICE_B_COMMANDS contains scope and review-round and PORTED_COMMANDS 
   });
 });
 
+void test("native review-round only answers a plain text inspection and respects runtime pins", () => {
+  const command = "review-round";
+  const native = ctx({ nodeAvailable: false });
+  const forms = [
+    ["--ref", "PR-1", "--text-only"],
+    ["--text-only", "--ref", "PR-1"],
+    ["--ref=PR-1", "--text-only"],
+  ];
+  for (const argv of forms) {
+    assert.equal(isSliceBNative(command, argv), true);
+    assert.deepEqual(dispatchSliceBNative(command, argv, native), {
+      status: "handled",
+      exitCode: 0,
+      stdout: "action: diff-check the text and record the result in the PR\n",
+      stderr: "",
+    });
+  }
+  for (const argv of [
+    ["--ref", "--text-only", "PR-1"],
+    ["--ref", "PR-1", "--text-only", "--head", repo.base],
+    ["--ref", "PR-1", "--text-only", "--selection", "selection-1"],
+    ["--ref", "PR-1", "--text-only", "--run-id", "review-1"],
+  ]) {
+    assert.equal(isSliceBNative(command, argv), false);
+    assert.equal(dispatchSliceBNative(command, argv, native).status, "defer");
+  }
+  for (const pin of ["python", "node"]) {
+    const pinned = ctx({
+      assets: {
+        preferences: { runtime: { engine: "ts", slice_overrides: { [command]: pin } } },
+      },
+    });
+    assert.deepEqual(dispatchSliceBNative(command, forms[0] ?? [], pinned), {
+      status: "defer",
+      reason: "explicit override",
+    });
+  }
+  assert.equal(
+    dispatchSliceBNative(command, forms[0] ?? [], ctx({}, { cwd: join(box, "missing") })).status,
+    "defer",
+  );
+});
+
 void test("dispatcher respects router engine, overrides, and command membership", () => {
   assert.deepEqual(dispatchSliceB("scope", ["--base", repo.base], ctx({ assets: {} })), {
     status: "defer",
