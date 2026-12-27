@@ -205,6 +205,33 @@ harnesses:
 ];
 
 const deferred: Scenario[] = [
+  ...(
+    [
+      ["without a ledger", {}],
+      ["with a split usage stream", { [`${LEDGER}.usage.jsonl`]: "" }],
+      ["with a ledger directory", { [`${LEDGER}/placeholder`]: "" }],
+      ["with a ledger parent that is a file", { "work/blocked": "" }],
+    ] as const
+  ).map(([name, files]) => ({
+    name: `conflicting bulk flags ${name}`,
+    files: { "work/sessions/notes.txt": "", ...files },
+    args: [
+      ...BASE,
+      "--sessions",
+      "sessions",
+      "--role",
+      "reviewer",
+      ...(name === "with a ledger parent that is a file" ? ["--ledger", "blocked/ledger"] : []),
+    ],
+  })),
+  ...[
+    ["a long integer", "1".repeat(5000)],
+    ["deeply nested arrays", "[".repeat(200_000) + "0" + "]".repeat(200_000)],
+  ].map(([name, value]) => ({
+    name: `a T3 export with ${name}`,
+    files: { "work/export.json": `{"threads":[],"extra":${value}}` },
+    args: ["--from", "t3", "--input", "export.json"],
+  })),
   ...[["--since", "2026-12-01T00:00:00Z"], ["--skip-incomplete"], ["--map-from", "x"]].map(
     (args) => ({ name: args.join(" "), files: session(request("a")), args: [...BASE, ...args] }),
   ),

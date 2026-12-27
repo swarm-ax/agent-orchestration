@@ -5,7 +5,7 @@ import { preference, type YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, type Parsed, type Spec } from "./argv.ts";
-import { finish, opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
+import { opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
 import {
   boundOf,
   checkUsageLedger,
@@ -127,12 +127,6 @@ const BULK_CONFLICT = words(
   "--run-id --role --ref --model --estimate --quality --refresh --refresh-from",
 );
 
-function bulkRefusal(): never {
-  return finish(1, [
-    "action: omit --run-id, --role, --ref, --model, --estimate, --quality and refresh flags for bulk capture",
-  ]);
-}
-
 function recordSessions(
   parsed: Parsed,
   ctx: OpsContext,
@@ -142,11 +136,9 @@ function recordSessions(
 ): SelectionResult {
   const { flags, on } = parsed;
   if (on.has("--skip-incomplete") || flags.has("--since")) deferNow("session options need Python");
-  if ([...flags.keys(), ...on].some((name) => BULK_CONFLICT.includes(name))) {
-    if (flags.has("--ref") || flags.has("--input")) deferNow("bulk options need Python");
-    workspace(flags, ctx, assetsArg, false);
-    bulkRefusal();
-  }
+  // Python reaches this refusal through the ledger write path, which can fail or create files.
+  if ([...flags.keys(), ...on].some((name) => BULK_CONFLICT.includes(name)))
+    deferNow("bulk options need Python");
   const allowed = source === "t3" ? [...BULK, "--input"] : BULK;
   if ([...flags.keys(), ...on].some((name) => !allowed.includes(name)))
     deferNow("only a plain bulk session capture is decided here");

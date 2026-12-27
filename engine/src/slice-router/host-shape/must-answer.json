@@ -1900,7 +1900,7 @@
   },
   {
     "args": ["usage", "--from", "claude", "--refresh-from", "claude:s-1", "--sessions", "sessions"],
-    "expect": "handled: refusal",
+    "expect": "deferred: bulk options need Python",
     "stage": 3
   },
   {

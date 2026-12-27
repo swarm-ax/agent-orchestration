@@ -122,7 +122,8 @@ export function checkUsageLedger(raw: YamlMap, assets: YamlMap, bulk: boolean): 
 
 /** Only T3 exports without terminal runs can skip the observation and attribution readers. */
 export function emptyExport(cwd: string, input: string, limit: number): void {
-  const bytes = readPlain(fromCwd(cwd, input), Math.min(limit, 1 << 20));
+  // This byte cap keeps JSON below Python’s integer digit and recursion limits.
+  const bytes = readPlain(fromCwd(cwd, input), Math.min(limit, 512));
   if (bytes === undefined) deferNow("T3 export is missing");
   const root = map(JSON.parse(strictText.decode(bytes)));
   const payload = map(Object.hasOwn(root, "structuredContent") ? root.structuredContent : root);

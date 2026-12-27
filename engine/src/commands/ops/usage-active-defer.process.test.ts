@@ -145,7 +145,7 @@ const deferred: Case[] = [
   ...each([["--map-from", "t3", "x"], ["--idempotency-key", "k"], ["extra"]], (flags) =>
     no(`unsupported ${flags.join(" ")}`, U(...flags)),
   ),
-  ...each(["codex", "t3"], (from) =>
+  ...each(["claude", "codex", "t3"], (from) =>
     no(`source ${from}`, ["--from", from, "--run-id", "r1", "--role", "reviewer", ...NOW]),
   ),
   no("no run id", ["--from", "manual", "--role", "reviewer", ...NOW]),
