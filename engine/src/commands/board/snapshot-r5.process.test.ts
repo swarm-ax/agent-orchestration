@@ -86,6 +86,13 @@ await runCases([
     ["--help"],
     ["-h"],
   ].map((args) => snap(`CLI ${args.join(" ")}`, args, { files })),
+  ...["-draft file.json", "-1e2"].map((value) =>
+    snap(`CLI defers hyphen-led output ${value}`, [...t3, "--out", value], {
+      files: { ...files, [value]: "keep\n" },
+      defers: true,
+      reason: "flag value needs argparse",
+    }),
+  ),
   snap("CLI defers an ambiguous abbreviation even after help", ["--help", "--f"], {
     defers: true,
     reason: "flag needs argparse",

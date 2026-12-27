@@ -85,6 +85,8 @@ function optionError(
   env: NodeJS.ProcessEnv,
   plain: boolean,
 ): SelectionResult | undefined {
+  if (cut < 0 && value !== undefined && !isValue(value) && !OPTIONS.includes(value))
+    return deferNow("flag value needs argparse");
   if (value === undefined || (cut < 0 && !isValue(value)))
     return plain
       ? usage(`argument ${name === "--repo" ? "--repo/--repo-dir" : name}: expected one argument`)
