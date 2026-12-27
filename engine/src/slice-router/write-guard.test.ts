@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { SKILL_COMMAND } from "../skill-dir.ts";
 import { runPorted, type Dispatch, type WireOptions } from "./wire.ts";
-import { markWrite, resetWrite, writeGuard } from "./wrote.ts";
+import { markWrite, resetWrite, withBeforeWrite, writeGuard } from "./wrote.ts";
 
 const enc = new TextEncoder();
 const tsAssets = () => enc.encode("preferences:\n  runtime:\n    engine: ts\n");
@@ -272,4 +272,35 @@ await test("write guard after an assets write: the default assets path names the
     else process.env.HOME = saved.home;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+await test("the reservation hook survives guard resets and is scoped to one invocation", () => {
+  let calls = 0;
+  const hook = () => {
+    calls++;
+  };
+  withBeforeWrite(hook, () => {
+    resetWrite();
+    markWrite();
+    assert.equal(calls, 1);
+    resetWrite();
+    markWrite();
+  });
+  const abort = new Error("abort");
+  withBeforeWrite(
+    () => {
+      calls++;
+      throw abort;
+    },
+    () => {
+      resetWrite();
+      assert.throws(markWrite, abort);
+      assert.throws(markWrite, abort);
+      assert.equal(writeGuard([]), undefined);
+    },
+  );
+  withBeforeWrite(hook, () => undefined);
+  markWrite();
+  assert.equal(calls, 2);
+  resetWrite();
 });
