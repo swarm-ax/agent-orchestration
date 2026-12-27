@@ -23,7 +23,7 @@ function checkout(t: TestContext, version: string) {
   const root = join(outer, "repo");
   const engine = join(root, "engine");
   const skill = join(root, "skills", "agent-orchestration");
-  for (const dir of ["src", "tooling/guard", "tooling/cross"])
+  for (const dir of ["src", "tooling/guard", "tooling/cross", "tooling/parity"])
     mkdirSync(join(engine, dir), { recursive: true });
   mkdirSync(skill, { recursive: true });
   for (const name of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.json"])
@@ -37,6 +37,12 @@ function checkout(t: TestContext, version: string) {
   ])
     copyFileSync(new URL(`./${file}`, import.meta.url), join(engine, "tooling", file));
   writeFileSync(join(skill, "SKILL.md"), `---\nname: x\nmetadata:\n${version}\n---\n`);
+  const guards = join(root, "guards");
+  // The guard's own test runs the real scriptc; here it only records the entries it was given.
+  writeFileSync(
+    join(engine, "tooling", "parity", "scriptc-map-iter-guard.ts"),
+    `import { appendFileSync } from "node:fs";\nexport async function guardMapIterators(entries: string[]) {\n  appendFileSync(${JSON.stringify(guards)}, entries.join(" ") + "\\n");\n}\n`,
+  );
   const bin = join(root, "bin");
   mkdirSync(bin);
   const log = join(root, "defines");
@@ -64,6 +70,7 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","succes
     build: () => run(args),
     check: (override: NodeJS.ProcessEnv) => run(args.slice(0, 1), override),
     defines: () => (existsSync(log) ? readFileSync(log, "utf8") : ""),
+    guards: () => (existsSync(guards) ? readFileSync(guards, "utf8") : ""),
   };
 }
 
@@ -235,6 +242,8 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"coverage","
     `coverage tooling/projection-parity.ts ${flags}`,
     `coverage src/index-store/entry.ts ${flags}`,
   ]);
+  const entries = "src/native.ts tooling/projection-parity.ts src/index-store/entry.ts";
+  assert.equal(box.guards(), `${entries}\n${entries}\n`);
   assert.match(run.stderr, /\/engine\/src\/a,b\.ts:97:16: SC1031: 100% unsupported\n/u);
   assert.match(
     run.stdout,
@@ -302,6 +311,7 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","succes
     "build x86_64-linux-musl",
     "build aarch64-macos",
   ]);
+  assert.equal(box.guards().split("\n").length, 2, "only the covered build runs the IR guard");
 
   const hostSkip = run(["native", join(box.root, "orch-host"), "--skip-coverage", receipt]);
   assert.equal(hostSkip.status, 1);
@@ -311,4 +321,17 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","succes
   const stale = run(["darwin-arm64", join(box.root, "orch-stale"), "--skip-coverage", receipt]);
   assert.equal(stale.status, 1);
   assert.match(stale.stderr, /Native coverage receipt does not match the current inputs/u);
+});
+
+await test("a failing scriptc#5798 IR guard stops the build before it writes the executable", (t) => {
+  const box = checkout(t, '  version: "1.2.3"');
+  writeFileSync(
+    join(box.root, "engine", "tooling", "parity", "scriptc-map-iter-guard.ts"),
+    'export async function guardMapIterators() {\n  throw new Error("1 Map entries-iterator loop(s)");\n}\n',
+  );
+  const result = box.build();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /^1 Map entries-iterator loop\(s\)$/mu);
+  assert.equal(existsSync(join(box.root, "out")), false);
+  assert.equal(box.defines(), "");
 });

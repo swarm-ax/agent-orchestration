@@ -62,6 +62,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 from types import ModuleType
@@ -388,9 +389,6 @@ def build_parser():
     r = add("release", "plan or publish a release from pending fragments", "release  # dry run before authorized --publish")
     r.add_argument("--replay-summary", metavar="PATH", help="append a replay parity report to release notes")
     r.add_argument("--cut", metavar="SHA", help="pin a PR release to a commit on the remote default branch")
-    landed = r.add_mutually_exclusive_group()
-    landed.add_argument("--accept-landed", metavar="SHA", help="accept shipped drift for this exact held release commit")
-    landed.add_argument("--skip-landed", metavar="SHA", help="cut the next release after rejecting this exact landed commit")
     r.add_argument("--publish", action="store_true",
                    help="publish the release; on GitHub merge-queue branches also enqueue, wait and tag (default: dry run)")
     r.add_argument("--wait-seconds", type=int, default=repo_release.DEFAULT_RELEASE_WAIT, metavar="N",
@@ -465,19 +463,34 @@ BEHAVIOUR_INPUT_PREFIXES = ("tools/", "skills/", "tests/fixtures/", ".github/swa
 def local_check_plan(root, base):
     try:
         start = git_output(root, sh, "merge-base", "--", base, "HEAD").strip()
-        paths = changed_paths(root, start, "HEAD", sh) | changed_paths(root, start, None, sh)
+        committed = changed_paths(root, start, "HEAD", sh)
+        paths = committed | changed_paths(root, start, None, sh)
         paths.update(git_output(root, sh, "diff", "--cached", "--name-only", "--no-renames", "-z", start).split("\0"))
         paths.update(git_output(root, sh, "ls-files", "--others", "--exclude-standard", "-z").split("\0"))
     except ValueError:
-        return True, True
+        return True, True, False
     return (
         any(path.startswith("tools/") for path in paths),
         any(path.startswith(BEHAVIOUR_INPUT_PREFIXES) or path == "engine/npm/packages.json" for path in paths),
+        any(path.startswith("engine/") or path in {".nvmrc", ".github/workflows/native-engine.yml",
+                                                   ".github/workflows/engine-release.yml"} for path in committed),
     )
 
 
 def run_local_checks(args, root, parser):
-    self_test, behaviour = local_check_plan(root, args.base)
+    self_test, behaviour, marker = local_check_plan(root, args.base)
+    if marker and Path(root, "engine/node_modules/knip/package.json").is_file():
+        node = Path(root, "engine/node_modules/.bin/node")
+        head_rc, head = sh(["git", "rev-parse", "--verify", "HEAD"], root)
+        if head_rc == 0:
+            code, output = sh([str(node) if node.is_file() else "node", "engine/tooling/engine-marker.ts",
+                               "--check", "--base", args.base, "--head", head.strip()], root, timeout=10)
+            missing = re.fullmatch(r"add (skills/agent-orchestration/engine-changes/[0-9a-f]{12,64}): "
+                                   r"run pnpm -C engine engine:marker\n?", output)
+            if code == 1 and missing:
+                command = f"pnpm -C engine engine:marker --base={shlex.quote(args.base)}"
+                print(f"warning: an engine build input changed and a marker is missing — "
+                      f"run {command} and commit {missing[1]}")
     failed = 0
     if self_test:
         failed |= cmd_self_test(out=lambda line: print(f"self-test: {line}"), full=args.full)
@@ -563,8 +576,7 @@ def _main(a, parser):
     if a.wait_seconds < 0:
         parser.error("--wait-seconds must be non-negative")
     return cmd_release(os.path.abspath(a.root), a.publish, full=a.full, perf_runs=a.perf_runs,
-                       wait_seconds=a.wait_seconds, replay_summary_path=a.replay_summary, cut=a.cut,
-                       accept_landed=a.accept_landed, skip_landed=a.skip_landed)
+                       wait_seconds=a.wait_seconds, replay_summary_path=a.replay_summary, cut=a.cut)
 
 
 if __name__ == "__main__":

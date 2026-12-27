@@ -96,7 +96,7 @@ function committedFrames(wal: Buffer) {
     pending.set(wal.readUInt32BE(at), at);
     if (wal.readUInt32BE(at + 4) === 0) continue;
     pages = wal.readUInt32BE(at + 4);
-    for (const [page, frame] of pending) committed.set(page, frame);
+    pending.forEach((frame, page) => committed.set(page, frame));
     pending.clear();
   }
   return { committed, size, pages };
@@ -117,8 +117,9 @@ function replay(main: Buffer, wal: Buffer): Buffer {
     throw new Error("the WAL does not match the state store or exceeds 128 MiB");
   const image = Buffer.alloc(length);
   main.copy(image, 0, 0, Math.min(main.length, length));
-  for (const [page, frame] of committed)
+  committed.forEach((frame, page) => {
     if (page <= pages) wal.copy(image, (page - 1) * size, frame + 24, frame + 24 + size);
+  });
   return image;
 }
 

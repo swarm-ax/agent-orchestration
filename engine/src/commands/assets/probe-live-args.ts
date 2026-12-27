@@ -95,7 +95,7 @@ export function yamlToPlain(v: YamlValue | undefined): unknown {
   if (v === undefined || v === null || typeof v !== "object") return v;
   if (Array.isArray(v)) return v.map(yamlToPlain);
   const out: Record<string, unknown> = {};
-  for (const [k, val] of v) out[k] = yamlToPlain(val);
+  for (const [k, val] of Array.from(v)) out[k] = yamlToPlain(val);
   return out;
 }
 

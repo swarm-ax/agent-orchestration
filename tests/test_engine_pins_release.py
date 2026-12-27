@@ -124,18 +124,6 @@ class EnginePins(unittest.TestCase):
     def publish(self):
         repo.repo_release.publish_engine(self.root, self.run_command, self.state, "1.0.1", self.sha)
 
-    def land_release(self):
-        cut = self.sha
-        version, replacements, fragments = repo.release_plan(self.root, cut)
-        for path, content in replacements.items():
-            write(self.root, path, content)
-        for fragment in fragments:
-            Path(self.root, fragment).unlink()
-        git(self.root, "add", "-A")
-        git(self.root, "commit", "-qm", f"Release v{version}", "-m", f"Release-Cut: {cut}")
-        git(self.root, "push", "-q", "origin", "trunk")
-        self.sha = git(self.root, "rev-parse", "HEAD").strip()
-
     def test_dry_run_lists_build_and_current_hashes_without_writes(self):
         with patch.object(repo.repo_release, "release_performance_lines", return_value=[]):
             rc, lines, calls = self.run_release(self.root, False, stub=lambda argv, cwd: (1, "404") if argv[0] == "gh" else None)
@@ -331,23 +319,11 @@ class EnginePins(unittest.TestCase):
 
     def test_queued_release_publishes_engine_before_skill_tag(self):
         release = repo.repo_release
-        self.land_release()
-        with patch.object(release, "release_tag_steps", return_value=[["git", "status"]]):
+        with (patch.object(release, "pending_release_commit", return_value=(self.sha, "1.0.1")),
+              patch.object(release, "release_tag_steps", return_value=[["git", "status"]])):
             release.publish_landed_release(self.root, self.run_command, self.state, "1.0.1", self.sha, self.sha)
         self.assertTrue(self.queued)
         self.assertEqual(self.calls[-1], ["git", "status"])
-
-    def test_landed_hold_builds_resume_for_direct_callers(self):
-        release = repo.repo_release
-        with (patch.object(release, "pending_release_commit", return_value=(self.sha, "1.0.1")),
-              patch.object(release, "release_tag_steps", return_value=[["git", "status"]]),
-              self.assertRaises(release.ReleaseCutError) as caught):
-            release.publish_landed_release(self.root, self.run_command, self.state, "1.0.1", self.sha, self.sha)
-        message = str(caught.exception)
-        self.assertIn("--wait-seconds 0", message)
-        self.assertIn("--root", message)
-        self.assertIn(f"--accept-landed {self.sha}", message)
-        self.assertIn(f"--skip-landed {self.sha}", message)
 
     def test_wait_for_draft_to_be_published(self):
         self.state["wait_seconds"] = 60
@@ -379,8 +355,7 @@ class EnginePins(unittest.TestCase):
 
     def test_pending_build_reports_success_and_resume(self):
         release = repo.repo_release
-        self.land_release()
-        state = dict(self.state, mode="pr", version="1.0.1", steps=[["git", "status"]], notes=[], problems=[],
+        state = dict(self.state, version="1.0.1", steps=[["git", "status"]], notes=[], problems=[],
                      head=self.sha, candidate_commit=self.sha, plan=None)
         self.ready = False
         for queue in (False, True):

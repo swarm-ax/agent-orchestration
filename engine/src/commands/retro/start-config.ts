@@ -61,7 +61,7 @@ function retroOptions(policy: Policy): ReadonlyMap<string, PyJson> {
     if (raw !== undefined) deferNow("an unreadable Retro policy");
     return new Map();
   }
-  for (const [name, value] of options)
+  for (const [name, value] of Array.from(options))
     if (CHECKS[name]?.(value) !== true) deferNow("an invalid Retro policy value");
   return options;
 }

@@ -53,7 +53,7 @@ const run = (argv: readonly string[]): BridgeArgvResult => ({ status: "run", arg
 function toPlain(v: YamlValue): unknown {
   if (v instanceof Map) {
     const out: [string, unknown][] = [];
-    for (const [k, x] of v) out.push([k, toPlain(x)]);
+    v.forEach((x, k) => out.push([k, toPlain(x)]));
     return Object.fromEntries(out);
   }
   return Array.isArray(v) ? v.map(toPlain) : v;

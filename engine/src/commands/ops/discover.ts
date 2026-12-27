@@ -18,10 +18,10 @@ import {
   tryLoadAssetsMap,
   type DiscoveryEnv,
 } from "../../host/discovery-guard.ts";
+import { readHookCapture, validHookEnvironmentId } from "../../host/discovery-hook.ts";
 import { checkDiscoveryIntegrity } from "../../host/discovery-integrity.ts";
 import { profileFor, recordHookRejection, type HookRejection } from "../../host/discovery-live.ts";
 import * as disc from "../../host/discovery.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 
 const STDIN_WAIT_MS = 5_000;
 const SOURCES: ReadonlySet<string> = new Set("cli hook file declared manual".split(" "));
@@ -254,23 +254,11 @@ export function prepareDiscovery(
 function receiveHook(opts: DiscoverOptions, scope: readonly string[]): DiscoverResult {
   const silent = { exitCode: 0, stdout: "", stderr: "" };
   try {
-    const event = JSON.parse(opts.stdin ?? readStdinBounded() ?? "") as {
-      hook_event_name?: unknown;
-      tool_name?: unknown;
-      tool_input?: { search?: unknown; environmentId?: unknown };
-      tool_response?: unknown;
-    };
-    if (
-      event.hook_event_name !== "PostToolUse" ||
-      typeof event.tool_name !== "string" ||
-      !pythonRegex(String.raw`^(?:mcp__.+__|mcp_[^_].*_)?orchestrator_capabilities$`).test(
-        event.tool_name,
-      )
-    )
-      return silent;
-    const search = event.tool_input?.search;
+    const capture = readHookCapture(opts.stdin ?? readStdinBounded() ?? "");
+    if (capture === undefined) return silent;
+    const search = capture.input?.search;
     if (search !== undefined && (typeof search !== "string" || search.trim())) return silent;
-    saveHookCapture(opts, scope, event.tool_input?.environmentId, event.tool_response);
+    saveHookCapture(opts, scope, capture.input?.environmentId, capture.response);
   } catch {
     /* A hook must never interfere with the tool response. */
   }
@@ -284,14 +272,10 @@ function saveHookCapture(
   response: unknown,
 ): void {
   const harness = disc.detectDiscoveryHarness(opts.env) ?? "t3";
-  const invalidId =
-    id !== undefined &&
-    (typeof id !== "string" ||
-      id.includes("..") ||
-      !pythonRegex(String.raw`^[a-z0-9][a-z0-9_.-]*$`, "i").test(id));
-  const environmentId = typeof id === "string" && !invalidId ? id : opts.env.T3_ENVIRONMENT_ID;
+  const validId = validHookEnvironmentId(id);
+  const environmentId = validId ? id : opts.env.T3_ENVIRONMENT_ID;
   const cachePath = disc.discoveryCachePath({ ...opts, harness, environmentId });
-  if (invalidId) {
+  if (id !== undefined && !validId) {
     recordHookRejection(cachePath, "environment");
     return;
   }

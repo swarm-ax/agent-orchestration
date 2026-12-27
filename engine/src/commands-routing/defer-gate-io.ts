@@ -51,7 +51,7 @@ export function precheckGate(t: Target, stamp: string): { stamp: string; micros:
     return now;
   }
   if (!isDict(loaded as never)) return now;
-  for (const [k, v] of loaded as Map<string, unknown>) {
+  for (const [k, v] of Array.from(loaded as Map<string, unknown>)) {
     if (!validEntry(k, v as never)) continue;
     const retry = (v as Map<string, unknown>).get("retry_after") ?? null;
     if (retry !== null && typeof retry !== "string") deferNow("retry_after needs str()");

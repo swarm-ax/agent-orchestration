@@ -19,6 +19,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import { inputDigest, resolveBuildStamp } from "./build-identity.ts";
+import { guardMapIterators } from "./parity/scriptc-map-iter-guard.ts";
 import { scratchRoot } from "./scratch-root.ts";
 
 const targets = {
@@ -219,7 +220,7 @@ function cacheDirectory(configured: string | undefined, fallback: string): strin
   return fallback;
 }
 
-function main(): void {
+async function main(): Promise<void> {
   if (process.platform === "win32") {
     throw new Error("Windows is not supported; supported platforms are Linux and macOS");
   }
@@ -251,10 +252,17 @@ function main(): void {
           "Native coverage receipt does not match the current inputs; rebuild the host.",
         );
     } else {
-      compile("coverage", ["--fail-on", "divergences"], env);
-      if (coverageOnly)
-        for (const entry of extraEntries)
-          compile("coverage", ["--fail-on", "divergences"], env, entry);
+      // scriptc#5798 guard (see parity/scriptc-map-iter-guard.ts); delete with that file.
+      const guard = guardMapIterators(["src/native.ts", ...extraEntries], env, state);
+      try {
+        compile("coverage", ["--fail-on", "divergences"], env);
+        if (coverageOnly)
+          for (const entry of extraEntries)
+            compile("coverage", ["--fail-on", "divergences"], env, entry);
+      } finally {
+        await guard.catch(() => undefined);
+      }
+      await guard;
     }
     if (output !== undefined) {
       if (target !== host) {
@@ -279,9 +287,7 @@ function main(): void {
   }
 }
 
-try {
-  main();
-} catch (error) {
+await main().catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;
-}
+});

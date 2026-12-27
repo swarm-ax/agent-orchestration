@@ -72,7 +72,7 @@ function applyCleared(
   nowIso: string,
   append: (row: Record<string, string>) => void,
 ): void {
-  for (const [key, value] of state) {
+  for (const [key, value] of Array.from(state)) {
     const prev = value as PyObject;
     const rawHeld = prev.get("followups");
     if (!isList(rawHeld)) continue;
@@ -118,7 +118,8 @@ export function updateGateIndexFile(
   boundedLock(locks, clock, gatesLockPath(index), clock.monotonic() + 30, () => {
     const loaded = loadGateJson(index, onError);
     const state = new Map<string, PyJson>();
-    if (isDict(loaded)) for (const [k, v] of loaded) if (validEntry(k, v)) state.set(k, v);
+    if (isDict(loaded))
+      for (const [k, v] of Array.from(loaded)) if (validEntry(k, v)) state.set(k, v);
     if (!isDict(loaded) || state.size !== loaded.size)
       lines.push("note: invalid gate index entries ignored");
     applyCleared(state, cleared, reason, nowIso, append);

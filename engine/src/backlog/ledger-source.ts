@@ -102,7 +102,7 @@ function collect(source: LedgerSource, files: ReadonlyMap<string, string>): Entr
 
 function stable(before: ReadonlyMap<string, string>, after: ReadonlyMap<string, string>): boolean {
   if (before.size !== after.size) return false;
-  for (const [name, rev] of before) if (after.get(name) !== rev) return false;
+  for (const [name, rev] of Array.from(before)) if (after.get(name) !== rev) return false;
   return true;
 }
 

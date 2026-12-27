@@ -12,7 +12,7 @@ export function targetPolicy(root: string, tip: string, git: Git): TipPolicy {
   if (policy.errors.length || policyCompatibility(policy) !== undefined)
     deferNow("invalid target policy");
   const parsed: Record<string, Json> = {};
-  for (const [key, raw] of policy.fields) {
+  for (const [key, raw] of Array.from(policy.fields)) {
     if (key === "Skill-version") continue;
     if (key === "Review-options") {
       const result = typed(key, raw);

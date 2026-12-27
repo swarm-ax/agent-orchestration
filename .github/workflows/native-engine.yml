@@ -338,6 +338,7 @@ jobs:
               'engine/tooling/build-node-bundle.ts'
               'engine/tooling/cross/'
               'engine/tooling/native-build*'
+              'engine/tooling/parity/scriptc-map-iter-guard.ts'
               'engine/tooling/scratch-root.ts'
               'scripts/worktree-setup.sh'
               'tools/validation_key.py'

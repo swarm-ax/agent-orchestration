@@ -224,7 +224,8 @@ BRIEF_TESTS = {"test_launch_brief", "test_behaviour", BRIEF_WORKFLOW}
 RECEIPT_TESTS = BRIEF_TESTS | {"test_receipt_cli", RECEIPT_WORKFLOW}
 CLI_TESTS = RECEIPT_TESTS | {"test_engine_settings", "test_review_shadow", "test_daemon_durability", "test_index_handoff", "test_plans_state", "test_plan_overlap",
              "test_plan_structured"}
-NODE_TESTS = CLI_TESTS | PROJECTION_TESTS | {"test_ci_recovery", "test_index_settings"}
+MARKER_TESTS = {"test_repo_local_check"}
+NODE_TESTS = CLI_TESTS | PROJECTION_TESTS | MARKER_TESTS | {"test_ci_recovery", "test_index_settings"}
 ENGINE_INPUTS = {
     "contracts/knobs-v1.json": {"test_repo", "test_repo_pr_guards"},
     "bridge.py": {"test_daemon_durability", "test_landing_adapter", "test_engine_oracle", "test_engine_workflow"},
@@ -234,6 +235,8 @@ ENGINE_INPUTS = {
     "node_modules/": NODE_TESTS,
     "tooling/bridge_checks.py": {"test_engine_workflow", "test_engine_oracle"},
     "tooling/ci-edit-reuse.ts": {"test_workflow_reuse"},
+    "tooling/engine-marker.ts": MARKER_TESTS,
+    "tooling/engine-source-hash.ts": MARKER_TESTS,
     "tooling/native-source-selection.ts": {"test_native_cross_job"},
     "tooling/projection-parity.ts": {"test_projection_vectors", "test_runtime_evidence"},
     "tooling/projection-queries.ts": {"test_projection_vectors", "test_runtime_evidence"},
@@ -289,6 +292,7 @@ ENGINE_ENTRY_READERS = {
     "tools/npm_bootstrap.py": {"npm/": {"test_npm_bootstrap", "test_repo_output_contract"}},
     "tools/npm_stage.py": {"npm/": {"test_npm_stage"}},
     "tools/repo_knobs.py": {"contracts/knobs-v1.json": {"test_repo", "test_repo_pr_guards"}},
+    "tools/repo.py": {"node_modules/": MARKER_TESTS, "tooling/engine-marker.ts": MARKER_TESTS},
     "tools/repo_markdown.py": {"contracts/": {"test_repo_cli_spec"}},
     "tools/repo_self_test.py": {"contracts/": {"test_repo_cli_spec"}},
     "tools/performance.py": {"node_modules/": set(), "src/cli.ts": set()},
@@ -316,7 +320,7 @@ ENGINE_STANDALONE = {
         "added-comments", "backlog-b1a-probe", "build-identity", "build-node-bundle", "cancel-obsolete-merge-groups",
         "check-runtime", "clone-guard", "compiler-compare", "compiler-compare-inputs", "compiler-compare-run",
         "daemon-client-benchmark", "daemon-client-probe", "daemon-fixture", "daemon-perf-bench", "decode-envelope",
-        "engine-marker", "engine-source-hash", "expect-rule-cases", "fast-gates", "forge-call-guard",
+        "expect-rule-cases", "fast-gates", "forge-call-guard",
         "function-limits", "js-allowlist", "ledger-bench", "line-headroom", "local-priority", "max-lines",
         "merge-group-unit-replay", "native-build", "no-python-bundle-smoke", "no-python-bundle-smoke-cases",
         "oracle-pin-guard", "oxlint-config-guard",
@@ -327,6 +331,8 @@ ENGINE_STANDALONE = {
     )},
     "tooling/cross/", "tooling/evals/", "tooling/release/", "tooling/test-timing/", "tooling/tests/",
     "tooling/function-limits.json",
+    "src/idempotency-store.ts", "src/rpc-idempotency.ts",
+    "src/rpc-key-lock.process.test.ts", "src/rpc-key.process.test.ts",
     "src/rpc-executor-parity.process.test.ts", "src/rpc-executor.test.ts", "src/rpc-executor.ts", "src/rpc-worker.ts",
     *{f"src/{name}.test.ts" for name in (
         "brief", "brief.process", "cli.process", "contracts", "ctx-cli", "ctx-cli-plan-pauses.process",

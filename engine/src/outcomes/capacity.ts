@@ -60,7 +60,7 @@ function latestLive(rows: readonly Row[], resolve: Resolve, now: Now): Map<strin
 /** The spellings of the cooling models, by pool. */
 function spellingsOf(live: ReadonlyMap<string, Lock>, resolve: Resolve) {
   const spellings = new Map<string, Set<string>>();
-  for (const [key, lock] of live) {
+  for (const [key, lock] of Array.from(live)) {
     const [pool] = JSON.parse(key) as [string, string];
     const model = String(lock.row.model);
     const keys = spellings.get(pool) ?? new Set<string>();
@@ -97,7 +97,7 @@ const copy = (value: YamlValue): YamlValue => {
   if (Array.isArray(value)) return value.map(copy);
   if (!(value instanceof Map)) return value;
   const map: YamlMap = new Map();
-  for (const [key, item] of value) map.set(key, copy(item));
+  value.forEach((item, key) => map.set(key, copy(item)));
   return map;
 };
 
@@ -183,7 +183,8 @@ export function capacityNote(
   const ends = group?.get("_capacity_models");
   if (!(ends instanceof Map)) return undefined;
   const keys = modelKeys(mid, model);
-  for (const [key, value] of ends) {
+  for (const key of ends.keys()) {
+    const value = ends.get(key);
     const end = keys.has(norm(key)) ? parseTime(value, now) : undefined;
     if (end !== undefined && end > now.ms)
       return `capacity backoff (${Math.floor((Math.floor((end - now.ms) / 1000) + 59) / 60)}m remaining)`;

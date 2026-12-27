@@ -1,5 +1,3 @@
-import { accessSync, constants, realpathSync, statSync } from "node:fs";
-
 import cli from "../contracts/cli-v1.json" with { type: "json" };
 import { floatRepr } from "./commands/landing/forge/py-json.ts";
 import { blankPathOption } from "./commands/shared/blank-path.ts";
@@ -7,6 +5,14 @@ import { helpText } from "./commands/shared/help.ts";
 import { parseScope } from "./commands/shared/namespace.ts";
 import { record } from "./contracts.ts";
 import { pythonRegex } from "./parity/regex.ts";
+import {
+  directory,
+  encode,
+  deferOptions,
+  keyedCommands,
+  keyedMutation,
+  validKey,
+} from "./rpc-idempotency.ts";
 import {
   dispatchSliceA,
   SLICE_A_COMMANDS,
@@ -16,7 +22,6 @@ import {
 import { resetWrite, writeGuard } from "./slice-router/wrote.ts";
 
 const sliceA = new Set<string>(SLICE_A_COMMANDS);
-const validKey = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,128}\Z`);
 const floating = pythonRegex("[.eE]");
 const tokens = pythonRegex(
   String.raw`"(?:[^"\x5c]|\x5c.)*"|-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?`,
@@ -37,16 +42,6 @@ type Action = Reply | typeof defer | (() => Reply | typeof defer);
 const invalid = () => error(null, -32600, "Invalid Request");
 const failure = (id: unknown) => error(id, -32603, "Internal error");
 const paramsError = (id: unknown, data?: string) => error(id, -32602, "Invalid params", data);
-
-function encode(value: unknown): string {
-  const text = JSON.stringify(value);
-  let ascii = "";
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    ascii += code < 127 ? text[i] : "\\u" + code.toString(16).padStart(4, "0");
-  }
-  return ascii;
-}
 
 // Count overflow even behind duplicate keys. Python discards only overflows that
 // survive decoding as the immediate id of a top-level request.
@@ -78,18 +73,6 @@ function overflow(token: string): boolean {
   return floating.test(token)
     ? !Number.isFinite(Number(token))
     : token.length > 4300 + Number(token.startsWith("-"));
-}
-
-function directory(cwd: unknown): string | undefined {
-  if (cwd === undefined || cwd === null) return process.cwd();
-  if (typeof cwd !== "string" || !cwd || !cwd.isWellFormed()) return undefined;
-  try {
-    accessSync(cwd, constants.X_OK);
-    if (statSync(cwd).isDirectory()) return realpathSync.native(cwd);
-  } catch {
-    return undefined;
-  }
-  return undefined;
 }
 
 function admit(
@@ -182,7 +165,7 @@ function prepare(
       id,
       "usage: orch.py [-h] <command> ...\norch.py: error: argument --harness: expected one argument\n",
     );
-  if (harness !== null && harness.startsWith("-")) return defer;
+  if (deferOptions(argv, harness, method)) return defer;
   if (batch && command === "surface") return defer;
   return commandAction(command, argv, method, id, withHarness(caller, harness));
 }
@@ -246,6 +229,35 @@ function parserReply(
   return command === "snapshot" ? snapshotPathError(argv, id) : undefined;
 }
 
+function keyedAction(
+  command: string,
+  argv: string[],
+  caller: Caller,
+  id: unknown,
+  index: number,
+  key: string | undefined,
+): Action {
+  if (!keyedCommands.has(command)) return defer;
+  const previous = argv[index - 1] ?? "";
+  if (command === "log" && previous.startsWith("--") && !previous.includes("=")) {
+    if (previous !== "--note") return defer;
+    const usage = helpText("log", ["--help"], caller.env)?.split("\n")[0];
+    if (usage === undefined) return defer;
+    const reason = "orch.py log: error: argument --note: expected one argument";
+    return paramsError(id, usage + "\n" + reason + "\n");
+  }
+  const separate = argv[index] === "--idempotency-key";
+  if (key === undefined || (separate && key.startsWith("-"))) return defer;
+  return () => {
+    const reply = keyedMutation(command, argv.toSpliced(index, separate ? 2 : 1), caller, key);
+    if (!reply) return defer;
+    if ("result" in reply) return { jsonrpc: "2.0", id, result: reply.result };
+    return reply.code === -32603
+      ? failure(id)
+      : error(id, -32000, "Command could not complete; check inputs and local state");
+  };
+}
+
 function commandAction(
   command: string,
   argv: string[],
@@ -284,8 +296,9 @@ function commandAction(
     !validKey.test(key)
   )
     return error(id, -32000, "Command could not complete; check inputs and local state");
+  if (keyed) return keyedAction(command, argv, caller, id, index, key);
   // Even a surface query can record a gate when an index exists.
-  if (command === "surface" || keyed || !supported.has(command)) return defer;
+  if (command === "surface" || !supported.has(command)) return defer;
   return () => invoke(command, argv, id, caller);
 }
 
@@ -303,7 +316,7 @@ function step(item: unknown, caller: Caller | undefined, batch: boolean): Step {
     action,
     notify: !Object.hasOwn(item, "id"),
     id,
-    mutation: method === "mutate" && typeof action === "function",
+    mutation: method === "mutate",
   };
 }
 

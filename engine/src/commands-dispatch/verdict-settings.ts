@@ -105,7 +105,7 @@ function requirePlainChecks(assets: YamlMap): void {
 }
 
 function validWhen(when: YamlMap, context: Readonly<Record<string, unknown>>): boolean {
-  for (const [key, allowed] of when) {
+  for (const [key, allowed] of Array.from(when)) {
     const choices = WHEN_CHOICES[key];
     if (choices === undefined || !Array.isArray(allowed) || allowed.length === 0) return false;
     if (allowed.some((item) => typeof item !== "string" || !choices.includes(item))) return false;

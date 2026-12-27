@@ -47,7 +47,7 @@ const repo = pythonRegex(String.raw`^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z`);
 const aliases: Rule = (value) => {
   if (value === null) return true;
   if (!(value instanceof Map)) return false;
-  for (const [old, name] of value)
+  for (const [old, name] of Array.from(value))
     if (!repo.test(old) || typeof name !== "string" || !repo.test(name) || name === "unknown")
       return false;
   return [...value.keys()].every((start) => {

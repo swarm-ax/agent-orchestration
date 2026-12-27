@@ -7,6 +7,7 @@ import { flagStamp, localStamp } from "../ledger/clock.ts";
 import {
   hostLine,
   LEDGER_LOCK,
+  needsCreateCheck,
   prepareHostId,
   prepareLedgerDir,
   resolveLedgerDir,
@@ -51,11 +52,15 @@ function openPlain(path: string, flags: number, mode = 0): number | undefined {
   }
   let plain = false;
   try {
-    plain = fs.fstatSync(fd).isFile();
+    const info = fs.fstatSync(fd);
+    if (!info.isFile()) return deferNow("a ledger path is not a plain file");
+    if (flags === (O_WRONLY | O_APPEND) && needsCreateCheck(path, info.uid))
+      deferNow("ledger needs Python create check");
+    plain = true;
   } finally {
     if (!plain) closeQuietly(fd);
   }
-  return plain ? fd : deferNow("a ledger path is not a plain file");
+  return fd;
 }
 
 /** The bytes of a plain file, `undefined` when it is absent; anything else defers. */
@@ -195,8 +200,12 @@ function writeAll(fd: number, text: string): void {
 
 /** The row goes in with one append; from the first write on every failure is final and loud. */
 function appendRow(path: string, makeLine: () => string, fresh: boolean): void {
-  const fd =
-    openPlain(path, O_WRONLY | O_APPEND | O_CREAT, 0o666) ?? deferNow("directory vanished");
+  const flags = O_WRONLY | O_APPEND;
+  let fd = openPlain(path, flags);
+  if (fd === undefined) {
+    markWrite(path);
+    fd = openPlain(path, flags | O_CREAT, 0o666) ?? deferNow("directory vanished");
+  }
   try {
     markWrite(path);
     writeAll(fd, makeLine());

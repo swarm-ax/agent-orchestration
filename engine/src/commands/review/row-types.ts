@@ -50,16 +50,16 @@ function plain(value: PyJson, allowFloat: boolean): unknown {
   if (isList(value)) return value.map((item) => plain(item, allowFloat));
   if (!isDict(value)) return value;
   const out: Record<string, unknown> = {};
-  for (const [key, item] of value) {
+  value.forEach((item, key) => {
     if (indexKey(key)) throw new Defer("a review row holds an integer-like key");
     put(out, key, plain(item, allowFloat));
-  }
+  });
   return out;
 }
 
 /** Canonical fields or `Defer`. Only read-only checks may opt in to preserving extra PyFloats. */
 export function reviewRow(row: PyObject, { allowFloat = false } = {}): Row {
-  for (const [key, check] of FIELDS) {
+  for (const [key, check] of Array.from(FIELDS)) {
     const value = row.get(key);
     if (value !== undefined && value !== null && !check(value))
       throw new Defer(`review row field ${key} is not canonical`);

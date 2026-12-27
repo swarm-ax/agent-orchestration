@@ -177,7 +177,7 @@ export function effortsEntry(
     const [matched] = resolve(raw, true, true);
     if (matched === model) return { key: raw, offered: overrides.get(raw) };
   }
-  for (const [key, offered] of overrides) {
+  for (const [key, offered] of Array.from(overrides)) {
     const [matched] = resolve(key, true, true);
     if (matched === model) return { key, offered };
   }
