@@ -107,6 +107,8 @@ const typedPolicies: [string, string[]][] = [
       '- Surface: {"orchestrator_min_hours": 2}',
       '- Refusal: {"retries": 0, "reword_first": true}',
       '- Context: {"refresh_tokens": null, "refresh_percent": 50}',
+      '- Usage: {"flag_unapproved_fast": false}',
+      '- Board: {"stale_hours": 2}',
     ],
   ],
   ["bad maps", ['- Refusal: {"retries": 1.0}', "- Context: [1]"]],
@@ -124,7 +126,6 @@ const typedPolicies: [string, string[]][] = [
 
 const unsure: [string, string][] = [
   ["production patterns", "- Prod: deploy* prod/*"],
-  ["usage map", '- Usage: {"flag_unapproved_fast": false}'],
   ["missing source", "- High risk: source:src/missing.ts"],
   ["known failures free text", "- Known failures: flaky things"],
   [
@@ -143,7 +144,7 @@ const unsure: [string, string][] = [
   ["python-only regex", "- Known failures: /(?P<x>a)/ => rerun"],
   ["invalid retro", '- Retro: {"max_groups_per_day": 0}'],
   ["duplicate retro key", '- Retro: {"max_groups_per_day": 1, "max_groups_per_day": 2}'],
-  ["unported option map", '- Board: {"stale_hours": 2}'],
+  ["unported option map", '- Supervision: {"child_health": {"enabled": true}}'],
 ];
 
 const cases: Case[] = [
