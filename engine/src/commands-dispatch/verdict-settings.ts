@@ -231,11 +231,11 @@ export function isStandardTier(tier: string, configured: unknown): boolean {
 
 function requireReceiptDefaultTier(
   catalog: Catalog | undefined,
-  pool: YamlMap | undefined,
+  config: YamlMap | undefined,
   provider: string,
 ): void {
   if (catalog === undefined) return;
-  const tiers = providerQuirk(catalog, pool, provider, provider, "standard_service_tiers");
+  const tiers = providerQuirk(catalog, config, provider, provider, "standard_service_tiers");
   if (tiers === UNPROVEN || !isStandardTier("default", tiers))
     deferNow("observed settings need Python: pool policy");
 }
