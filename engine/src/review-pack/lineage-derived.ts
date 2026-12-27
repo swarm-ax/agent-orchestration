@@ -32,7 +32,7 @@ export function readDerivedLineage(
   const ck = ss.validateSnapshotFiles(res.path);
   if (ck === "missing" && res.derived) {
     const unsafeCount = packPaths
-      ? new Set(packPaths.filter((p) => !ss.isSafeRelativePath(p))).size
+      ? new Set(packPaths.filter((p): boolean => !ss.isSafeRelativePath(p))).size
       : 0;
     const leftOut = unsafeCount > 0 ? [{ files: unsafeCount, reason: carryRule }] : [];
     const hasFiles = (packPaths?.length ?? 0) > 0;

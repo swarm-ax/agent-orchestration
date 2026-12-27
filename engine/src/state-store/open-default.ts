@@ -67,7 +67,10 @@ const safe = <T, F = T>(fn: () => T, fb: F): T | F => {
 const isBusy = (e: unknown) => safe(() => st.sqliteCode(e) === 5 || st.sqliteCode(e) === 6, false);
 const statP = (p: string, l: boolean) =>
   safe(
-    () => (l ? fs.lstatSync : fs.statSync)(p, { bigint: true, throwIfNoEntry: false }) ?? null,
+    () =>
+      (l
+        ? fs.lstatSync(p, { bigint: true, throwIfNoEntry: false })
+        : fs.statSync(p, { bigint: true, throwIfNoEntry: false })) ?? null,
     false as const,
   );
 const owned = (s: fs.BigIntStats, uid = process.getuid?.()) =>

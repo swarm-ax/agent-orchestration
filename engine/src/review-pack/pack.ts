@@ -141,10 +141,18 @@ function isHighRisk(path: string, globs: readonly string[]): boolean {
 }
 
 function collapse(
-  { hunks: _hunks, ...file }: ReviewFile,
+  { path, similarity, previousPath }: ReviewFile,
   reason: CollapsedFile["reason"],
+  certifiedBy?: CollapsedFile["certifiedBy"],
 ): CollapsedFile {
-  return { ...file, highRisk: false, reason };
+  return {
+    path,
+    ...(similarity === undefined ? {} : { similarity }),
+    ...(previousPath === undefined ? {} : { previousPath }),
+    highRisk: false,
+    reason,
+    ...(certifiedBy === undefined ? {} : { certifiedBy }),
+  };
 }
 
 function partition({ files, highRiskGlobs: globs = [], certified = [] }: PackInput): PackSections {
@@ -154,7 +162,14 @@ function partition({ files, highRiskGlobs: globs = [], certified = [] }: PackInp
     const highRisk =
       isHighRisk(file.path, globs) ||
       (file.previousPath !== undefined && isHighRisk(file.previousPath, globs));
-    const packed = { ...file, highRisk };
+    const { path, hunks, similarity, previousPath } = file;
+    const packed = {
+      path,
+      ...(hunks === undefined ? {} : { hunks }),
+      ...(similarity === undefined ? {} : { similarity }),
+      ...(previousPath === undefined ? {} : { previousPath }),
+      highRisk,
+    };
     // A certified high-risk file stays expanded: certification never hides one.
     const donor = highRisk ? undefined : donors.get(file.path);
     if (!highRisk && file.previousPath !== undefined && file.similarity === 100) {
@@ -163,7 +178,7 @@ function partition({ files, highRiskGlobs: globs = [], certified = [] }: PackInp
       sections.collapsed.push(collapse(file, "lockfile"));
     } else if (donor !== undefined) {
       const certifiedBy = { prRef: donor.donorPrRef, headSha: donor.verifiedHeadSha };
-      sections.collapsed.push({ ...collapse(file, "certified"), certifiedBy });
+      sections.collapsed.push(collapse(file, "certified", certifiedBy));
     } else {
       sections[reviewPathKind(file.path)].push(packed);
     }
@@ -237,7 +252,7 @@ function collapsedWhy({ reason, certifiedBy }: CollapsedFile): string {
   return `certified in PR ${oneLine(certifiedBy.prRef)} at ${oneLine(certifiedBy.headSha)}`;
 }
 
-function fileName(file: ReviewFile): string {
+function fileName(file: PackedFile | CollapsedFile): string {
   if (file.previousPath === undefined) return JSON.stringify(file.path);
   return `${JSON.stringify(file.previousPath)} → ${JSON.stringify(file.path)}`;
 }

@@ -599,9 +599,18 @@ install_pin() {
 # Commands the engine answers for everyone; delete one here to give it back to Python.
 RELEASED='check item log snapshot'
 # Commands only the engine has: never handed to Python.
-ENGINE_ONLY='discover'
+ENGINE_ONLY='discover review-pack'
 
 engine_only_fail() {
+  if [ "$engine_command" = review-pack ]; then
+    case $1 in
+      pin) action=${edit:-'remove the python pin'} ;;
+      disabled) action='enable the native engine or install the Node 26 bundle' ;;
+      miss) action="run sh \"$scripts/orch\" install" ;;
+    esac
+    printf 'note: review-pack requires the TypeScript engine\naction: %s and rerun\n' "$action" >&2
+    exit 1
+  fi
   case $1 in
     pin)
       if [ -n "${what:-}" ]; then
@@ -641,6 +650,7 @@ skill_dispatch() {
   fi
   if "$engine_only"; then
     unset _AO_RELEASED
+    engine_command=$1
     what=
     if [ "${AO_ENGINE:-}" = python ] || python_pinned; then engine_only_fail pin; fi
   fi

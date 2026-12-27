@@ -63,7 +63,9 @@ function escapeRegExp(value: string): string {
 const globWildcard = pythonRegex(String.raw`(\*\*/|\*\*|[*?])`);
 const literal = (ch: string): string | RegExp => pythonRegex(`^${escapeRegExp(ch)}$`, "i");
 const globTokens = (glob: string) =>
-  glob.split(globWildcard).flatMap((part, i) => (i % 2 === 1 ? part : Array.from(part, literal)));
+  glob
+    .split(globWildcard)
+    .flatMap((part, i) => (i % 2 === 1 ? part : Array.from(part).map(literal)));
 
 // Dynamic programming over (token, code point), linear where the regex could backtrack: `*` and
 // `?` stay in a segment, `**` and a `**/` before its "/" (`inner`) on one line; `$` allows "\n".

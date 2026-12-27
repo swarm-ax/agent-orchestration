@@ -79,10 +79,14 @@ void test("review-pack reads a Git range and propagates a blocker exit status", 
   const binary = process.env.AO_TEST_NATIVE_BIN;
   const native = fileURLToPath(new URL("./native.ts", import.meta.url));
   const args = ["review-pack", "--base", base, "--head", head, "--sieve-only", "--json"];
-  const other = spawnSync(binary ?? process.execPath, binary ? args : [native, ...args], {
-    cwd,
-    encoding: "utf8",
-  });
+  const other = spawnSync(
+    binary ?? process.execPath,
+    binary !== undefined ? args : [native, ...args],
+    {
+      cwd,
+      encoding: "utf8",
+    },
+  );
   assert.equal(other.status, result.status, other.stderr);
   assert.equal(other.stdout, result.stdout);
 });

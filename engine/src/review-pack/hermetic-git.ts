@@ -7,9 +7,10 @@
 // `checkoutGit` is the second context, for checkout facts (#617): it keeps the caller's config as
 // Python's `core._git` does and pins only what could fetch, lock, run a program or swap objects.
 import { Buffer } from "node:buffer";
+import { spawnSync } from "node:child_process";
 import { isAbsolute, resolve } from "node:path";
 
-import { runGit, spawnExec, type GitResult } from "../core/entry.ts";
+import { runGit, spawnOutcome, type Exec, type GitResult } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 
 /** Where git runs; tests pass hostile environments. */
@@ -93,6 +94,26 @@ function command(args: readonly string[], context: GitContext) {
   }
   return { args: [...PREFIX, ...args], cwd: context.cwd, env, keepEnv: Object.keys(env) };
 }
+
+// The only stdin here consists of UTF-8 revision names and object IDs. Keep stdout binary.
+const spawnExec: Exec = (request) => {
+  try {
+    return spawnOutcome(
+      spawnSync(request.file, request.args, {
+        cwd: request.cwd,
+        env: request.env,
+        input: Buffer.from(request.input).toString("utf8"),
+        timeout: request.timeoutMs,
+        killSignal: "SIGKILL",
+        maxBuffer: Number.POSITIVE_INFINITY,
+        stdio: "pipe",
+        shell: false,
+      }),
+    );
+  } catch (error) {
+    return { kind: "error", message: error instanceof Error ? error.message : String(error) };
+  }
+};
 
 function git(
   context: GitContext,

@@ -8,7 +8,7 @@ import {
 } from "./selection/entry.ts";
 import type { DeltaRotationInput, ReviewerCandidate, SelectionStratum } from "./selection/entry.ts";
 import type { ReviewerCalibration } from "./state-store/calibration-rollups.ts";
-import { readFile } from "./tools-cli.ts";
+import { readFile } from "./tools-cli-input.ts";
 
 const usage = [
   "Usage: reviewers <table|rank|rotation|abuse> --input FILE [--json]",
