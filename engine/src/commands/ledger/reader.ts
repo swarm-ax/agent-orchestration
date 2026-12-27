@@ -245,7 +245,7 @@ export function* linesOf(
 /** Decode a journal stream without changing the bytes it hashes. */
 export function* streamLedgerLines(
   chunks: Iterable<Buffer>,
-  defer: (reason: string) => never = deferNow,
+  fail: Fail = defers,
   onUnterminated?: () => void,
 ): Generator<string> {
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -253,7 +253,7 @@ export function* streamLedgerLines(
     try {
       return chunk === undefined ? decoder.decode() : decoder.decode(chunk, { stream: true });
     } catch (error) {
-      if (error instanceof TypeError) return defer("the ledger is not UTF-8");
+      if (error instanceof TypeError) return fail("encoding", "the ledger is not UTF-8");
       throw error;
     }
   };
@@ -264,12 +264,12 @@ export function* streamLedgerLines(
     pending = lines.pop() ?? "";
     for (const raw of lines) {
       const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-      if (line.includes("\r")) defer("ledger has carriage returns");
+      if (line.includes("\r")) fail("defer", "ledger has carriage returns");
       yield line;
     }
   }
   pending += decode();
-  if (pending.includes("\r")) defer("ledger has carriage returns");
+  if (pending.includes("\r")) fail("defer", "ledger has carriage returns");
   if (pending !== "") {
     onUnterminated?.();
     yield pending;

@@ -74,7 +74,7 @@ function* readLines(scan: LedgerScan): Generator<LedgerLine> {
     }
   }
   let number = 0;
-  for (const text of streamLedgerLines(scan.readActiveChunks()))
+  for (const text of streamLedgerLines(scan.readActiveChunks(), fail))
     yield { pos: seen.pos++, segment: scan.real, number: ++number, text };
 }
 

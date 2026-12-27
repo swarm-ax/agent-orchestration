@@ -17,7 +17,9 @@ type Batch = { entries: Entry[]; pending: guard.GovernanceArchiveBatch["pending"
 type View = Batch & { journal: guard.ReadJournal; invalidates: guard.TailInvalidates };
 function scanLive(scan: guard.LedgerScan, entries: Entry[], seen: { pos: number }): void {
   try {
-    for (const text of streamLedgerLines(scan.readActiveChunks(), defer)) {
+    for (const text of streamLedgerLines(scan.readActiveChunks(), (_kind, reason) =>
+      defer(reason),
+    )) {
       const pos = seen.pos++;
       if (strip(text) === "") continue;
       const row = f.pyJsonLoads(text, true);
