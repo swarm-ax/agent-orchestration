@@ -116,7 +116,7 @@ export function isBaseInvariant(
   const [oldTip = "", newTip = "", head = "", reviewed = ""] = lowered(range);
   if (pyTruthy(expected) && live !== null && !pyEq(live, expected)) return [false, POLICY_CHANGED];
   const commits = [oldTip, newTip, head] as const;
-  ensureCommitsLocal(ports, repoDir, check.item, commits, {
+  ensureCommitsLocal(ports, repoDir, check.item, [oldTip, newTip, head], {
     prHead: head,
     adapter: check.adapter,
     timeout,

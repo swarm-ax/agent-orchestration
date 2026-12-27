@@ -228,19 +228,25 @@ export function loadPolicy(
   const typed = check !== undefined;
   const dot = readLines(read, ".agents/orchestration.md");
   const failed = (source: PolicyFile, error: string): Policy => ({
-    ...none,
     found: true,
     source,
+    fields: new Map(),
+    warnings: [],
     errors: [error],
+    invalidFields: new Set(),
     typed,
   });
   if (dot.error !== undefined)
     return failed(".agents/orchestration.md", `cannot read .agents/orchestration.md: ${dot.error}`);
   const agents = readLines(read, "AGENTS.md");
   const section = agents.error === undefined ? agentsSection(agents.lines ?? []) : [];
+  const parsed = (lines: readonly string[], source: PolicyFile): Policy => {
+    const { found, fields, warnings, errors, invalidFields } = parsePolicyLines(lines, full);
+    return { found, source, fields, warnings, errors, invalidFields, typed };
+  };
   let policy: Policy;
   if (dot.lines) {
-    policy = { ...parsePolicyLines(dot.lines, full), source: ".agents/orchestration.md" };
+    policy = parsed(dot.lines, ".agents/orchestration.md");
     if (section?.some(isKeyedBullet) === true) {
       policy.warnings.push(
         "both .agents/orchestration.md and AGENTS.md ## Orchestration exist; ignoring AGENTS.md section",
@@ -250,7 +256,7 @@ export function loadPolicy(
     const label = repoDir === "" || repoDir.endsWith("/") ? repoDir : `${repoDir}/`;
     return failed("AGENTS.md", `cannot read ${label}AGENTS.md: ${agents.error}`);
   } else if (section) {
-    policy = { ...parsePolicyLines(section, full), source: "AGENTS.md" };
+    policy = parsed(section, "AGENTS.md");
   } else {
     return none;
   }
@@ -261,7 +267,7 @@ export function loadPolicy(
       policy.errors.push(...errors);
       if (errors.length > 0) policy.invalidFields.add(key);
     }
-  return { ...policy, typed };
+  return policy;
 }
 
 function repairLine(policy: Policy, rerun: string): string | undefined {

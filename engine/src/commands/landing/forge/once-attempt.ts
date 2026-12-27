@@ -4,7 +4,7 @@
 // (`observe_landing_execution`) belongs to the retired identity layer and is not ported.
 import { Defer } from "../../review/report-text.ts";
 import type { LandingStop } from "../stop.ts";
-import { adapterAdmission, githubOneCallState } from "./admission-state.ts";
+import { adapterAdmission, githubOneCallState, issueValue } from "./admission-state.ts";
 import { LandingRetry } from "./errors.ts";
 import { verifyLiveRange } from "./live-range.ts";
 import { mutate } from "./once-mutate.ts";
@@ -18,7 +18,7 @@ import { adapterRequiredChecks, checkAdapterPending } from "./required-checks.ts
 function liveRange(run: OneCallRun): PyObject {
   const { ports, a, current } = run;
   const options = { attestation: run.status ? null : run.attestation, deadline: run.deadline };
-  let live = ports.forge(a, "read", null, options);
+  let live = ports.forge(a, "read", null, { ...options });
   if (a["adapter"] === "github") {
     // The forge call returns a validated dict.
     if (!isDict(live)) throw new Defer("a live range that is not a dict");
@@ -44,14 +44,14 @@ export function attemptOnce(run: OneCallRun, regime: string): PyObject | Landing
   a["_confirmed_retry_removed"] = null;
   const options = { reviewed: current, deadline: run.deadline };
   if (a["adapter"] === "github") {
-    const state = settled(run, () => githubOneCallState(ports, a, run.admission, options));
+    const state = settled(run, () => githubOneCallState({ ...ports }, a, run.admission, options));
     const [head, branch, issues] = state;
     const range = [run.head, current.get("base_ref") ?? null, a["_linked_issues"] as PyJson];
-    if (!sameItem([head, branch, issues], range)) throw new LandingRetry(DRIFT);
+    if (!sameItem([head, branch, issueValue(issues)], range)) throw new LandingRetry(DRIFT);
   }
   const live = liveRange(run);
   if (a["adapter"] !== "github")
-    settled(run, () => adapterAdmission(ports, a, run.admission, live, options));
+    settled(run, () => adapterAdmission({ ...ports }, a, run.admission, live, options));
   const stop = ports.recheck(a, run.ledger, run.deadline);
   if (stop !== null) return stop;
   ports.validateEffect(live);

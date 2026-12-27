@@ -107,11 +107,21 @@ function enqueueError(error: unknown, oneCall: boolean, wait: () => Error, pendi
   if (error instanceof QueueOutcomeUnknown)
     return new QueueOutcomeUnknown(`GitHub enqueuePullRequest failed: ${error.message}`);
   if (error instanceof GraphQLRejection)
-    return error.single && isPendingChecksRejection(error, pending)
+    return error.single &&
+      isPendingChecksRejection(
+        error,
+        pending.map((s): unknown => s),
+      )
       ? wait()
       : new LandingRetry(refused(error));
   if (error instanceof CalledProcessError) {
-    if (isPendingChecksRejection(error, pending)) return wait();
+    if (
+      isPendingChecksRejection(
+        error,
+        pending.map((s): unknown => s),
+      )
+    )
+      return wait();
     const unknown = oneCall && !adapterQueueRejected(error);
     return unknown ? new QueueOutcomeUnknown(refused(error)) : new LandingRetry(refused(error));
   }

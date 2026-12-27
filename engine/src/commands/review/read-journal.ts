@@ -223,7 +223,7 @@ export class ReadJournal {
 
   constructor(opts?: ReadJournalOptions) {
     this.#maxFile = opts?.maxFileBytes ?? DEFAULT_JOURNAL_MAX_FILE_BYTES;
-    this.#ledgers = createLedgerRecorder(opts);
+    this.#ledgers = createLedgerRecorder({ ...opts });
   }
   #guardPath(p: string): void {
     // lstat follows a symlink before a trailing "/", "." or "..".

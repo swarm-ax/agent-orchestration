@@ -112,7 +112,11 @@ export function githubLandingState(
   const [, host = "", slug = "", number = ""] = TARGET.exec(target) ?? [];
   if (host === "") throw new PyValueError("pass a GitHub target as HOST/OWNER/REPO#NUMBER");
   const [owner = "", name = ""] = slug.split("/");
-  const variables: Variables = Object.entries({ owner, name, number: intOf(number) });
+  const variables: Variables = [
+    ["owner", owner],
+    ["name", name],
+    ["number", intOf(number)],
+  ];
   const timing = { timeout: options.timeout, deadline: options.deadline };
   const paging: Paging = { cursor: null, matched: null, first: null, issues: [], cursors: [] };
   try {
@@ -146,7 +150,11 @@ export function githubQueue(
   deadline?: number,
 ): boolean | null {
   const [host, owner, name] = repoParts(item);
-  const variables = Object.entries({ owner, name, branch });
+  const variables: Variables = [
+    ["owner", owner],
+    ["name", name],
+    ["branch", branch],
+  ];
   try {
     const data = graphql(ctx, host, GITHUB_QUEUE_QUERY, variables, { deadline });
     const queue = at(at(data, "repository"), "mergeQueue");

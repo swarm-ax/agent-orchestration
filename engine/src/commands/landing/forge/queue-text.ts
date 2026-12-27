@@ -128,9 +128,9 @@ export function notAdmittedReason(
   const names: readonly PyJson[] = isList(pending)
     ? pending
     : typeof pending === "string"
-      ? Array.from(pending)
+      ? Array.from(pending).map((s): PyJson => s)
       : isDict(pending)
-        ? [...pending.keys()]
+        ? [...pending.keys()].map((s): PyJson => s)
         : [null];
   const texts: string[] = [];
   for (const name of names) {

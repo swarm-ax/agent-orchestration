@@ -129,7 +129,9 @@ function qualifies(row: Row, input: UpdateInput, ports: UpdatePorts): boolean {
   const named = family(author);
   const explicit = explicitCrossFamily(input.parsed);
   const same = sameFamilyAllowed(input.required, input.options, explicit, offered, named, usable);
-  const sameFamilyRange = same ? ([input.base, input.head] as const) : undefined;
+  const sameFamilyRange: readonly [unknown, unknown] | undefined = same
+    ? [input.base, input.head]
+    : undefined;
   const found = qualifyingReview([row], [row], catalog, { model: author.get("id") }, named, {
     sameFamilyRange,
   });

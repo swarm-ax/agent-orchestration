@@ -28,8 +28,8 @@ export function dictGet(value: Value, key: string): Value {
 /** `for x in value`: a list's items, a str's characters or a dict's keys, else `TypeError`. */
 export function iterate(value: Value): readonly PyJson[] {
   if (isList(value)) return value;
-  if (typeof value === "string") return Array.from(value);
-  if (isDict(value)) return [...value.keys()];
+  if (typeof value === "string") return Array.from(value).map((s): PyJson => s);
+  if (isDict(value)) return [...value.keys()].map((s): PyJson => s);
   throw new PyTypeError("object is not iterable");
 }
 
@@ -111,7 +111,7 @@ export function sameItem(left: Value, right: Value): boolean {
 }
 
 /** `value in seen`, for the values a set holds; a list or dict is unhashable. */
-export function seenIn(value: Value, seen: readonly Value[]): boolean {
+export function seenIn(value: Value, seen: readonly PyJson[]): boolean {
   if (isList(value) || isDict(value)) throw new PyTypeError("unhashable type");
   return seen.some((earlier) => sameItem(earlier, value));
 }

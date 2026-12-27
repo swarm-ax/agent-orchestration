@@ -20,6 +20,16 @@ export const parseStamp = (iso: string): { stamp: string; micros: number } => {
   const p = h.wrapDefer(() => instant(iso));
   return p ? { stamp: iso, micros: p.micros } : h.defer("cannot parse gate timestamp");
 };
+function gateFiles(cwd: string): GatePorts["files"] {
+  const files = forge.nodeStateFiles(cwd);
+  return {
+    atomicText: (path, text) => files.atomicText(path, text),
+    unlink: (path) => files.unlink(path),
+    exists: (path) => files.exists(path),
+    realpath: (path) => files.realpath(path),
+    makedirs: (path) => files.makedirs(path),
+  };
+}
 export const nodeGatePorts = (
   ledger: string,
   assets: h.RoundAssets,
@@ -27,7 +37,7 @@ export const nodeGatePorts = (
   cwd: string,
   print: h.Print,
 ): GatePorts => ({
-  files: forge.nodeStateFiles(cwd),
+  files: gateFiles(cwd),
   locks: forge.nodeLocks({ sleep }),
   ledger,
   print,

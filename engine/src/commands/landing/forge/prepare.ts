@@ -52,7 +52,10 @@ function field(current: PyObject, key: string): string {
 
 /** `_effect_coordinates(current)`: the range fields, then the queue, issue and draft facts. */
 export function effectCoordinates(current: PyObject): PyObject {
-  const range: [string, PyJson][] = RANGE_FIELDS.map((key) => [key, field(current, key)]);
+  const range: [string, PyJson][] = RANGE_FIELDS.map((key): [string, PyJson] => [
+    key,
+    field(current, key),
+  ]);
   return new Map([
     ...range,
     ...EFFECT_FIELDS.map((key): [string, PyJson] => [key, current.get(key) ?? null]),

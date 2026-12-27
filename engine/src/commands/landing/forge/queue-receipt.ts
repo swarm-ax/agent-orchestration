@@ -149,7 +149,7 @@ function baseCheck(
 }
 
 const postQueueFiles = (ports: QueuePorts): QueuePorts["files"] => ({
-  ...ports.files,
+  readJson: (p) => ports.files.readJson(p),
   atomicText: (p, b) => {
     try {
       ports.files.atomicText(p, b);
@@ -159,6 +159,11 @@ const postQueueFiles = (ports: QueuePorts): QueuePorts["files"] => ({
       throw new PyOSError(e.message);
     }
   },
+  unlink: (p) => ports.files.unlink(p),
+  exists: (p) => ports.files.exists(p),
+  realpath: (p) => ports.files.realpath(p),
+  abspath: (p) => ports.files.abspath(p),
+  makedirs: (p) => ports.files.makedirs(p),
 });
 
 /** `queue_with_github`: "queued" or "merged". A pending marker beside the ledger spans the

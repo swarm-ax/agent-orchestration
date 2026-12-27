@@ -156,7 +156,7 @@ function read(ports: StatusPorts, seen: Seen, item: ForgeItem): string {
   const repo = optStr(seen.a, "repo") ?? "";
   const root = ports.repoDir(markers.expandUser(repo === "" ? "." : repo, context.env));
   // Python changes `a.adapter` before the checkout check, so a failing check names the real path.
-  seen.a = validateAdapter(ports, seen.a, root);
+  seen.a = validateAdapter({ ...ports }, seen.a, root);
   if (!ports.hasForgeRepo(root, item.repo))
     throw new PyValueError(
       "choose a checkout remote whose effective fetch URL matches the canonical forge repository",

@@ -681,7 +681,7 @@ export function loadGovernanceArchives(
   let [lineCount, retainedChars, hits, misses, retainedExceeded] = [0, 0, 0, 0, false];
   let firstMalformed: { readonly archivePath: string; readonly line: number } | null = null;
   for (const archivePath of archivePaths) {
-    const { hit, pending: item, summary } = loadGovernanceArchive(archivePath, env, options);
+    const { hit, pending: item, summary } = loadGovernanceArchive(archivePath, env, { ...options });
     hits += Number(hit);
     misses += Number(!hit);
     if (item !== undefined) pending.push(item);

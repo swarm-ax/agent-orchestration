@@ -60,22 +60,16 @@ function queue(
       const held = { ...ports.queue, out };
       if (a["adapter"] !== "github")
         return (
-          ports.queueExecutable(held, a, run.current, run.saved, decision, attestation, options) +
-          suffix
+          ports.queueExecutable(held, a, run.current, run.saved, decision, attestation, {
+            ...options,
+          }) + suffix
         );
       // Python prints the status line, then fails on `inputs["land"]`.
       if (plan.land === undefined) throw new PyKeyError("'land'");
       const { live } = run;
-      const outcome = ports.queueGithub(
-        held,
-        a,
-        live,
-        live,
-        decision,
-        attestation,
-        plan.land,
-        options,
-      );
+      const outcome = ports.queueGithub(held, a, live, live, decision, attestation, plan.land, {
+        ...options,
+      });
       return `${outcome === "" ? "queued" : outcome}; run the status command above${suffix}`;
     });
   } catch (error) {

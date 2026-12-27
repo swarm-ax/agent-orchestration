@@ -79,8 +79,8 @@ export function runLocalGit(
   timeout: number | null = null,
 ): GitResult {
   const left = timeout ?? (ports.gitDeadline === null ? null : ports.gitDeadline - ports.clock());
-  const limit = left === null ? {} : { timeoutMs: left * 1000 };
-  const options = { cwd: root, env: ports.env, keepEnv: INHERITED, ...limit };
+  const limit: Pick<GitOptions, "timeoutMs"> = left === null ? {} : { timeoutMs: left * 1000 };
+  const options: GitOptions = { cwd: root, env: ports.env, keepEnv: INHERITED, ...limit };
   return decoded(runGit(ports.exec, args, options));
 }
 
