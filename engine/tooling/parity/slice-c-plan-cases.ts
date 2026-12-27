@@ -121,10 +121,17 @@ export const planCases: Spec[] = [
     { work: P },
   ),
   dfr(
-    "plan close with dispatch receipts beside the plan",
+    "plan close with an unsettled dispatch receipt beside the plan",
     "dispatch receipts or the forge cache present",
     [["plan", "close", "p.md", ...CLOSE]],
-    { work: { "p.md": wide(OPEN), "p.md.dispatch.json": "{}\n" } },
+    {
+      work: {
+        "p.md": wide(OPEN),
+        "p.md.dispatch.json": JSON.stringify({
+          [`launch-${"0".repeat(32)}`]: { item: "a", step: "review", state: "pending" },
+        }),
+      },
+    },
   ),
   dfr(
     "plan close with a --now without an offset",

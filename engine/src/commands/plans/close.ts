@@ -1,20 +1,12 @@
-import { dirname, isAbsolute, join, resolve } from "node:path";
-
 import { runPlan } from "../../commands-plans/entry.ts";
-import { absent, pyStrip } from "../../commands-plans/types.ts";
+import { pyStrip } from "../../commands-plans/types.ts";
 import { opaqueArgument, pyPrintable, utf8Io } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { parseFlagsWith, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
+import { closeOptions, requireQuiet } from "./close-host.ts";
 import { quoted } from "./hold.ts";
-import {
-  editPlan,
-  locate,
-  requireSandbox,
-  type Edit,
-  type Plan,
-  type PlansEnv,
-} from "./plan-file.ts";
+import { editPlan, locateNamed, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
 import {
   isClosed,
   itemsLayout,
@@ -69,28 +61,26 @@ function stampOf(text: string | true | undefined): string {
   return `${new Date(date.getTime() - shift).toISOString().slice(0, 19)}+00:00`;
 }
 
-/** What the oracle would also read or run around a close: receipts, the forge cache, an evidence store. */
-function requireQuiet(env: PlansEnv, plan: Plan): void {
-  const cache = join(dirname(resolve(env.cwd, env.assetsPath)), ".forge-states.json");
-  if (!absent(`${plan.path}.dispatch.json`) || !absent(cache))
-    deferNow("dispatch receipts or the forge cache present");
-  const dirs = (env.env.PATH ?? "").split(":");
-  if (dirs.some((dir) => !isAbsolute(dir) || !absent(join(dir, "swarmready"))))
-    deferNow("an evidence store may be on PATH");
-}
-
 const list = (ids: readonly string[]): string =>
   ids.slice(0, 3).join(", ") + (ids.length > 3 ? ` (+${ids.length - 3} more)` : "");
 
-function closing(env: PlansEnv, name: string, note: string, outcome: string, stamp: string) {
+function closing(
+  env: PlansEnv,
+  options: ReturnType<typeof closeOptions>,
+  name: string,
+  note: string,
+  outcome: string,
+  stamp: string,
+) {
   return (plan: Plan): Edit => {
     const layout = itemsLayout(plan);
     if (layout === undefined || layout.rows.some((row) => !row.wide))
       return { result: handled(1, ["action: repair the Items table before closing this plan"]) };
-    requireQuiet(env, plan);
+    requireQuiet(env, plan, new Set(layout.rows.map((row) => row.id)));
     if (isClosed(plan)) return { result: handled(0, ["action: none; plan closed"]) };
     const advice: string[] = [];
-    const open = layout.rows.filter((row) => stateKind(row.state) !== "done");
+    const kindOf = (row: Row): string | undefined => stateKind(row.state, options.folded);
+    const open = layout.rows.filter((row) => kindOf(row) !== "done");
     if (open.length > 0 && outcome !== "dropped") {
       const first = quoted(open[0]?.id ?? "");
       advice.push(
@@ -101,16 +91,20 @@ function closing(env: PlansEnv, name: string, note: string, outcome: string, sta
     }
     const changed = new Map<Row, Changes>();
     for (const row of layout.rows) {
-      const kind = stateKind(row.state);
+      const kind = kindOf(row);
       if (kind === "done" && row.owner === "no") continue;
       const changes = new Map([
         ["owner", "no"],
         ["note", [row.note, note].filter(Boolean).join(" | ")],
       ]);
-      if (kind !== "done") changes.set("state", outcome === "dropped" ? "dropped" : "done");
+      if (kind !== "done")
+        changes.set(
+          "state",
+          outcome === "dropped" ? "dropped" : (options.prefixes.done?.[0] ?? "done"),
+        );
       changed.set(row, changes);
     }
-    const lines = render(plan, layout, changed, stamp, note);
+    const lines = render(plan, layout, changed, stamp, note, options);
     return { result: handled(0, [...advice, "action: none; plan closed"]), lines };
   };
 }
@@ -140,13 +134,13 @@ export function runPlansClose(argv: readonly string[], env: PlansEnv): CommandRe
     const note = pyStrip(String(flags.get("--note") ?? ""));
     const outcome = String(flags.get("--outcome") ?? "done");
     const stamp = stampOf(flags.get("--now"));
-    requireSandbox(env, true);
+    const options = closeOptions(env);
     if (note === "" || !pyPrintable(note))
       return handled(1, ["action: give --note a single-line closing reason"]);
-    const path = locate(env, name);
+    const path = locateNamed(env, name);
     if (path === undefined) return runPlan(argv, env);
     try {
-      return editPlan(env, path, closing(env, name, note, outcome, stamp));
+      return editPlan(env, path, closing(env, options, name, note, outcome, stamp));
     } catch (error) {
       if (error instanceof Unsupported) return runPlan(argv, env);
       throw error;

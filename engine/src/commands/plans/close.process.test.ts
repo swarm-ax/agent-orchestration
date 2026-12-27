@@ -1,50 +1,12 @@
-import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import {
-  chmodSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  readlinkSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  truncateSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, symlinkSync, truncateSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 
-import { guardDefer } from "../../../tooling/parity/write-guard.ts";
-import { pythonRegex } from "../../parity/regex.ts";
-import { comparable, putFile } from "../shared/lock-files.process.test.ts";
-import { runPlansReopen, type PlansEnv } from "./entry.ts";
+import { compare, type Case } from "./close-harness.process.test.ts";
 
-// Differential parity for `plan close`: each case lays the same files into two sandboxes, runs the
-// real orch.py in one and the TypeScript port in the other, and compares exit code, stdout,
-// stderr and the whole file tree (kind, mode, bytes). A `defers` case must hand over to Python,
-// write nothing and leak no descriptor; the oracle is not run for it.
-const root = new URL("../../../../", import.meta.url).pathname;
-const oracle = process.env.ORCH_BIN ?? "";
-const orch =
-  oracle !== ""
-    ? { file: oracle, lead: [] as string[] }
-    : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
-const python = dirname(execFileSync("which", ["python3"], { encoding: "utf8" }).trim());
-const PATH = `${python}:/bin`;
 const NOW = ["--now", "2026-02-03T04:05:06+02:00"];
 
-type Case = {
-  name: string;
-  args: string[];
-  files?: Record<string, string | Buffer>;
-  home?: Record<string, string>;
-  setup?: (work: string, home: string) => void;
-  path?: string;
-  defers?: boolean;
-};
 const HEAD = "| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |";
 const SEP = "| --- | --- | --- | --- | --- | --- | --- | --- | --- |";
 const table = (rows: string[], head = HEAD, sep = SEP): string[] => [head, sep, ...rows];
@@ -72,6 +34,38 @@ const crlf = (text: string): string => text.replaceAll("\n", "\r\n");
 
 const cases: Case[] = [
   close("open rows"),
+  close("configured plan by slug", [], {
+    args: ["close", "harvest", "--note", "término", ...NOW],
+    files: { ".agents/orchestration.md": "# Orchestration policy\n\n- Land: queue\n" },
+    home: {
+      "assets.yaml":
+        "preferences:\n  board:\n    state_prefixes:\n      done: [hecho, done]\n      blocked: [en pausa]\n",
+      "ledger.jsonl": "",
+      "plans/harvest.md": base.replace("blocked", "en pausa"),
+    },
+  }),
+  close("configured plan with unblock markers disabled", [], {
+    home: {
+      "assets.yaml": "preferences:\n  plans:\n    warn_blocked_without_friction: false\n",
+    },
+  }),
+  close("an empty dispatch receipt file", [], {
+    files: { "p.md": base, "p.md.dispatch.json": "{}" },
+  }),
+  close("settled and unrelated dispatch receipts", [], {
+    files: {
+      "p.md": base,
+      "p.md.dispatch.json": JSON.stringify({
+        [`launch-${"0".repeat(32)}`]: {
+          item: "b",
+          step: "review",
+          state: "pending",
+          thread: "t-1",
+        },
+        [`launch-${"1".repeat(32)}`]: { item: "other", step: "review", state: "pending" },
+      }),
+    },
+  }),
   close("dropped", ["--outcome", "dropped"]),
   close("done outcome", ["--outcome=done"]),
   close("= form flags", [], { args: ["close", "p.md", "--note=wrap up", `--now=${NOW[1]}`] }),
@@ -359,11 +353,23 @@ for (const args of [
   cases.push(close(`args ${JSON.stringify(args)}`, [], { args, defers: true }));
 // State the oracle also reads or runs: the port hands over before it creates anything.
 const unusable: Array<[string, Partial<Case>]> = [
-  ["an assets file", { home: { "assets.yaml": "providers: []\n" } }],
+  ["structured plans", { home: { "assets.yaml": "preferences: {plans: {state: structured}}\n" } }],
+  [
+    "an explicit evidence store",
+    { home: { "assets.yaml": "preferences: {evidence_store: {command: store}}\n" } },
+  ],
   ["a plans directory", { home: { "plans/other.md": "x\n" } }],
   ["a ledger", { home: { "ledger.jsonl": "" } }],
   ["a forge cache", { home: { ".forge-states.json": "{}" } }],
-  ["a dispatch receipt file", { files: { "p.md": base, "p.md.dispatch.json": "{}" } }],
+  [
+    "an unsettled dispatch receipt",
+    {
+      files: {
+        "p.md": base,
+        "p.md.dispatch.json": `{"launch-${"0".repeat(32)}":{"item":"b","step":"review","state":"pending"}}`,
+      },
+    },
+  ],
   ["a repository policy", { files: { "p.md": base, "AGENTS.md": "# rules\n" } }],
   ["an orchestration policy", { files: { "p.md": base, ".agents/orchestration.md": "x\n" } }],
   ["a dangling assets.yaml", { setup: (_, home) => symlinkSync("x", join(home, "assets.yaml")) }],
@@ -460,122 +466,6 @@ cases.push(
   at("a parent segment", "d/../p.md", { "p.md": base, "d/x": "" }, true),
   at("a current-directory segment", "./p.md", { "p.md": base }, true),
 );
-
-type Tree = Record<string, string>;
-const content = (path: string): string => {
-  try {
-    return comparable(path, readFileSync(path).toString("latin1"));
-  } catch {
-    return "<unreadable>";
-  }
-};
-/** Every entry below `dir`: kind, mode and content (or link target), so any stray write shows. */
-function tree(dir: string): Tree {
-  const taken: Tree = {};
-  for (const name of readdirSync(dir, { recursive: true }).map(String).sort()) {
-    const info = lstatSync(join(dir, name));
-    const mode = (info.mode & 0o7777).toString(8);
-    if (info.isSymbolicLink()) taken[name] = `link ${readlinkSync(join(dir, name))}`;
-    else if (info.isDirectory()) taken[name] = `dir ${mode}`;
-    else if (info.isFile()) taken[name] = `file ${mode} ${content(join(dir, name))}`;
-    else taken[name] = "special";
-  }
-  return taken;
-}
-function build(spec: Pick<Case, "files" | "home" | "setup">): {
-  dir: string;
-  home: string;
-  work: string;
-} {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "plans-close-")));
-  const [home, work] = [join(dir, "home"), join(dir, "work")];
-  mkdirSync(home);
-  mkdirSync(work);
-  for (const [parent, files] of [
-    [home, spec.home ?? {}],
-    [work, spec.files ?? {}],
-  ] as const)
-    for (const [name, body] of Object.entries(files)) {
-      mkdirSync(dirname(join(parent, name)), { recursive: true });
-      putFile(join(parent, name), body);
-    }
-  spec.setup?.(work, home);
-  return { dir, home, work };
-}
-function release(dir: string): void {
-  for (const name of [...readdirSync(dir, { recursive: true }).map(String), ""]) {
-    try {
-      chmodSync(join(dir, name), 0o755);
-    } catch {
-      // Links and special files cannot change mode; removal below decides.
-    }
-  }
-  rmSync(dir, { recursive: true, force: true });
-}
-const envOf = (box: { work: string; home: string }, path: string | undefined = PATH): PlansEnv => ({
-  cwd: box.work,
-  assetsPath: join(box.home, "assets.yaml"),
-  home: box.home,
-  repoRoot: box.work,
-  env: { PATH: path },
-});
-const openFds = (): number => readdirSync("/proc/self/fd").length;
-const SECOND = pythonRegex(String.raw`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00`);
-const stamps = (text: string): string => text.split(SECOND).join("<stamp>");
-const SPAWN = { encoding: "utf8", timeout: 20000 } as const;
-
-type Variant = { umask?: number; tz?: string };
-function runOracle(box: { work: string; home: string }, args: string[], variant: Variant = {}) {
-  const env = {
-    PATH,
-    HOME: box.home,
-    AGENT_ORCHESTRATION_ASSETS: join(box.home, "assets.yaml"),
-    LANG: "C.UTF-8",
-    PYTHONDONTWRITEBYTECODE: "1",
-    ...(variant.tz === undefined ? {} : { TZ: variant.tz }),
-  };
-  const mask = (variant.umask ?? 0o022).toString(8);
-  const lead = ["-c", `umask ${mask}; exec "$@"`, "sh", orch.file, ...orch.lead, "plan"];
-  return spawnSync("sh", [...lead, ...args], { ...SPAWN, cwd: box.work, env });
-}
-/** Runs the case on both sides; the variant sets the oracle's umask and zone (the port reads neither). */
-function compare(spec: Case, variant: Variant = {}): void {
-  const [mine, theirs] = [build(spec), build(spec)];
-  const before = process.umask(variant.umask ?? 0o022);
-  try {
-    const sub = (box: { work: string }): string[] =>
-      spec.args.map((arg) => arg.replaceAll("<work>", box.work));
-    const [fds, snapshot] = [openFds(), [tree(mine.home), tree(mine.work)]];
-    const args = sub(mine);
-    const actual = guardDefer(["plan", ...args], () => runPlansReopen(args, envOf(mine)));
-    assert.equal(openFds(), fds, "must not leak a descriptor");
-    if (spec.defers === true) {
-      assert.equal(actual.status, "defer", JSON.stringify(actual));
-      assert.deepEqual([tree(mine.home), tree(mine.work)], snapshot, "a deferral must not write");
-      return;
-    }
-    assert.equal(actual.status, "handled", JSON.stringify(actual));
-    const expected = runOracle(theirs, sub(theirs), variant);
-    // Without --now both read their own clock: only the seconds they stamp may differ.
-    const clock = !spec.args.some((arg) => arg.startsWith("--now"));
-    const same = (text: string, box: { dir: string }): string => {
-      const shown = text.replaceAll(box.dir, "<sandbox>");
-      return clock ? stamps(shown) : shown;
-    };
-    assert.equal(same(actual.stdout, mine), same(expected.stdout, theirs));
-    assert.equal(actual.stderr, expected.stderr);
-    assert.equal(actual.exitCode, expected.status);
-    const [left, right] = [tree(mine.work), tree(theirs.work)];
-    const norm = (found: Tree): Tree =>
-      Object.fromEntries(Object.entries(found).map(([key, text]) => [key, same(text, mine)]));
-    assert.deepEqual(norm(left), norm(right));
-    assert.deepEqual(tree(mine.home), tree(theirs.home));
-  } finally {
-    process.umask(before);
-    release(mine.dir);
-    release(theirs.dir);
-  }
-}
 
 for (const spec of cases) await test(spec.name, { timeout: 20000 }, () => compare(spec));
 

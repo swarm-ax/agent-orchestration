@@ -1,10 +1,11 @@
-import { realpathSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { resolve } from "node:path";
 
+import { hasDroppedGitStateEnv } from "../../core/git-exec.ts";
 import { openPolicy } from "../../host/policy.ts";
 import { defaultStatePrefixes, fold, type StatePrefixes } from "../../plan-catalog/states.ts";
+import { indexedLedger } from "../ledger/gate-context.ts";
 import { deferNow } from "../shared/result.ts";
-import { isAbsent, requireNoAssetsOrLedger } from "../shared/sandbox.ts";
+import { requireNoAssetsOrLedger } from "../shared/sandbox.ts";
 import type { PlansEnv } from "./plan-file.ts";
 
 /** The settings of a host that has an assets file: what `_board_options` gives the plan commands. */
@@ -27,18 +28,15 @@ export type Host = {
 
 export const FORGE_DEFAULTS = { defaultRepo: undefined, forgeBatch: 100 } as const;
 
+export function itemGateLedger(env: PlansEnv, assetsPath: string): string | undefined {
+  if (hasDroppedGitStateEnv(env.env, []))
+    deferNow("Git state variables need Python before selecting repository policy");
+  return indexedLedger({ ...env, assetsPath });
+}
+
 export function checkPolicy(env: PlansEnv): void {
   if (openPolicy(env.repoRoot).fields.has("Board"))
     deferNow("repository policy overrides Board options");
-}
-
-/** `os.path.realpath(ledger) + ".gates.json"`, the ledger being `ledger.jsonl` beside the assets file. */
-export function gateIndexExists(env: PlansEnv): boolean {
-  const dir = dirname(resolve(env.cwd, env.assetsPath));
-  if (isAbsent(dir)) return false;
-  const ledger = join(realpathSync.native(dir), "ledger.jsonl");
-  const real = isAbsent(ledger) ? ledger : realpathSync.native(ledger);
-  return !isAbsent(`${real}.gates.json`);
 }
 
 /**
@@ -46,10 +44,17 @@ export function gateIndexExists(env: PlansEnv): boolean {
  * policy without `Board` overrides when `policy` is set. A host with an assets file is read through
  * the host layer (`read-host.ts`).
  */
-export function requireHost(env: PlansEnv, opts: { policy: boolean }): Host {
-  requireNoAssetsOrLedger(resolve(env.cwd, env.assetsPath));
+export function requireHost(env: PlansEnv, opts: { policy: boolean; indexed?: boolean }): Host {
+  requireNoAssetsOrLedger(resolve(env.cwd, env.assetsPath), opts.indexed);
   if (opts.policy) checkPolicy(env);
   const prefixes = defaultStatePrefixes;
   const folded = fold(prefixes);
-  return { prefixes, folded, unblocks: true, assets: false, ledger: false, ...FORGE_DEFAULTS };
+  return {
+    prefixes,
+    folded,
+    unblocks: true,
+    assets: false,
+    ledger: opts.indexed === true,
+    ...FORGE_DEFAULTS,
+  };
 }

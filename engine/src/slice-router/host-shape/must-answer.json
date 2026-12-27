@@ -986,7 +986,7 @@
   },
   {
     "args": ["decide", "harvest", "item-8", "go ahead"],
-    "expect": "deferred: gate index present",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1001,7 +1001,12 @@
   },
   {
     "args": ["plan", "close", "harvest", "--note", "done"],
-    "expect": "deferred: assets present or unreadable",
+    "expect": "deferred: dispatch receipts or the forge cache present",
+    "stage": 3
+  },
+  {
+    "args": ["plan", "close", "compost", "--note", "done"],
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1605,7 +1610,7 @@
   },
   {
     "args": ["decide", "harvest", "item-8", "approved", "--source", "t-1"],
-    "expect": "deferred: gate index present",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -2243,7 +2248,7 @@
   },
   {
     "args": ["decide", "harvest", "item-9", "no"],
-    "expect": "deferred: gate index present",
+    "expect": "handled",
     "stage": 3
   },
   {

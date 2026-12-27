@@ -312,10 +312,13 @@ const cases: Case[] = [
   }),
   item("--needs-owner outside a checkout", ["p.md", "a", "--needs-owner", "pick", ...NOW]),
   item("--json without a change reads the row", ["p.md", "a", "--json", ...NOW]),
-  decide("gate index beside the ledger defers", ["p.md", "b", "yes", "--source", "t-9", ...NOW], {
-    defers: true,
-    home: { "assets.yaml": HOST, "ledger.jsonl.gates.json": "{}" },
-  }),
+  decide(
+    "clears an empty gate index beside the ledger",
+    ["p.md", "b", "yes", "--source", "t-9", ...NOW],
+    {
+      home: { "assets.yaml": HOST, "ledger.jsonl.gates.json": "{}" },
+    },
+  ),
   decide("host: blocked word after an answer", ["p.md", "c", "yes", "--source", "t-9", ...NOW], {
     home: { "assets.yaml": HOST },
     files: { "p.md": plan([needOwnerRow.replace("needs owner", "te necesita")]) },
@@ -429,7 +432,7 @@ const envOf = (box: Box, extra?: Record<string, string | undefined>): PlansEnv =
   assetsPath: join(box.home, "assets.yaml"),
   home: box.home,
   repoRoot: box.work,
-  env: extra ?? { PATH },
+  env: { HOME: box.home, PATH, ...extra },
 });
 const invoke = (cmd: Cmd, args: string[], env: PlansEnv) =>
   guardDefer([cmd, ...args], () =>

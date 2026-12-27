@@ -95,15 +95,6 @@ function planAt(full: string, opaqueEnv?: PlansEnv["env"]): string | undefined {
   return path;
 }
 
-/**
- * The real path of the existing plan file the oracle would open for `--plan <name>`, or `undefined`
- * when nothing exists there (the refusal for a missing plan belongs to the caller). Any other
- * spelling than plain segments is left to the caller too.
- */
-export function locate(env: PlansEnv, name: string): string | undefined {
-  return SPELLING.test(name) ? planAt(resolve(env.cwd, name)) : undefined;
-}
-
 /** A name of plain segments, which `realpath` and `expanduser` read only one way. */
 export const plainName = (name: string): boolean => SPELLING.test(name);
 
@@ -224,7 +215,11 @@ export function readPlan(
 }
 
 /** What a plan edit decided: the command's result and, when the plan changes, its new lines. */
-export type Edit = { result: CommandResult; lines?: readonly string[] | undefined };
+export type Edit = {
+  result: CommandResult;
+  lines?: readonly string[] | undefined;
+  commit?: ((write: () => CommandResult) => CommandResult) | undefined;
+};
 
 /**
  * Preflights `work` on an unlocked read before opening the plan lock.
@@ -262,23 +257,28 @@ export function editPlan(
   try {
     const plan = viewPlan(path, env.env);
     const edit = decided(plan);
-    if (edit.lines !== undefined) {
-      const bytes = Buffer.from(edit.lines.join(""), "utf8");
-      try {
-        writePlan(plan, edit.lines);
-      } catch (error) {
-        // A failure once the new plan is in place must not defer: Python would redo an edit that landed.
-        if (bytes.equals(plan.base.bytes) || !isWritten(path, bytes)) throw error;
-        return handled(1, [
-          `error: ${basename(path)} was updated but the update could not be confirmed`,
-          "action: read the plan and rerun the command only if the change is missing",
-        ]);
-      }
-    }
-    return edit.result;
+    const write = () => saveEdit(plan, edit);
+    return edit.commit === undefined ? write() : edit.commit(write);
   } finally {
     release();
   }
+}
+
+function saveEdit(plan: Plan, edit: Edit): CommandResult {
+  if (edit.lines !== undefined) {
+    const bytes = Buffer.from(edit.lines.join(""), "utf8");
+    try {
+      writePlan(plan, edit.lines);
+    } catch (error) {
+      // A failure once the new plan is in place must not defer: Python would redo an edit that landed.
+      if (bytes.equals(plan.base.bytes) || !isWritten(plan.path, bytes)) throw error;
+      return handled(1, [
+        `error: ${basename(plan.path)} was updated but the update could not be confirmed`,
+        "action: read the plan and rerun the command only if the change is missing",
+      ]);
+    }
+  }
+  return edit.result;
 }
 
 function isWritten(path: string, bytes: Buffer): boolean {

@@ -5,13 +5,15 @@ import { deferNow } from "../shared/result.ts";
 import { flagStamp, localStamp } from "./clock.ts";
 import { gateContext } from "./gate-context.ts";
 import { gateDigest, gateLabel, gateRepoLabel, instant } from "./gate-rows.ts";
-import { recordGate, type Gate, type Hold } from "./gate-state.ts";
+import { GATE_RECORD_WARNING, recordGate, type Gate, type Hold } from "./gate-state.ts";
 
 type Decision = Pick<Gate, "gate" | "label" | "manual"> & {
   inputs: PyJson;
   now: string;
   root: string;
   hold?: Hold;
+  repo?: string;
+  preciseNow?: string;
 };
 
 function gateTime(explicit: string): { stamp: string; micros: number } {
@@ -21,28 +23,59 @@ function gateTime(explicit: string): { stamp: string; micros: number } {
   return { stamp, micros: micros + (explicit === "" ? at.getMilliseconds() * 1000 : 0) };
 }
 
-export function writeCommandGate(scope: HostInput, ledger: string, decision: Decision): string[] {
-  const { assets, env, repo } = gateContext(scope, decision.root);
+export function prepareCommandGate(
+  scope: HostInput,
+  ledger: string,
+  decision: Decision,
+): (commit?: () => boolean) => string[] {
+  const { assets, env, repo } = gateContext(scope, decision.root, decision.repo);
+  const precise = decision.preciseNow;
+  const now =
+    precise === undefined
+      ? () => gateTime(decision.now)
+      : () => ({
+          stamp: precise.slice(0, 19) + precise.slice(-6),
+          micros: instant(precise)?.micros ?? deferNow("cannot parse gate timestamp"),
+        });
   gateLabel(decision.label);
   gateRepoLabel(repo);
-  gateTime(decision.now);
+  now();
   checkDeferWriter(ledger, assets, env);
   const inputDigest = gateDigest(decision.inputs);
-  const notes: string[] = [];
-  recordGate(
-    { ...deferGatePorts(ledger, assets, env, notes), plainIndex: true },
-    {
-      gate: decision.gate,
-      label: decision.label,
-      repo: () => repo,
-      now: () => gateTime(decision.now),
-      inputs: () => null,
-      inputDigest,
-      retryAfter: null,
-      grants: new Map(),
-      ...(decision.manual === undefined ? {} : { manual: decision.manual }),
-    },
-    decision.hold ?? null,
-  );
-  return notes;
+  return (commit) => {
+    const notes: string[] = [];
+    const state = { completed: false };
+    try {
+      recordGate(
+        { ...deferGatePorts(ledger, assets, env, notes), plainIndex: true },
+        {
+          gate: decision.gate,
+          label: decision.label,
+          repo: () => repo,
+          now,
+          inputs: () => null,
+          inputDigest,
+          retryAfter: null,
+          grants: new Map(),
+          ...(decision.manual === undefined ? {} : { manual: decision.manual }),
+        },
+        decision.hold ?? null,
+        commit === undefined
+          ? undefined
+          : () => {
+              const record = commit();
+              state.completed = true;
+              return record;
+            },
+      );
+    } catch (error) {
+      if (!state.completed) throw error;
+      notes.push(GATE_RECORD_WARNING);
+    }
+    return notes;
+  };
+}
+
+export function writeCommandGate(scope: HostInput, ledger: string, decision: Decision): string[] {
+  return prepareCommandGate(scope, ledger, decision)();
 }
