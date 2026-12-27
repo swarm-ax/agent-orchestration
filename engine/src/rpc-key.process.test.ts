@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -16,6 +18,8 @@ import {
   parse,
   fingerprint,
   assets,
+  bridge,
+  options,
   cwd,
   diagnostic,
   effects,
@@ -63,6 +67,69 @@ function finalized(k: string, reply: string) {
   assert.equal(mode(root), 0o700);
   for (const path of [receipt(k), lock(k), join(root, ".sweep")]) assert.equal(mode(path), 0o600);
 }
+function followInstruction(reply: string) {
+  const action = result(reply).stdout.split("and run orch.py item ")[1];
+  assert.ok(action !== undefined);
+  const args = action.replace("<id>", "next-worker").replace("<harness>", "t3");
+  const script =
+    "import os,shlex,sys; os.execv(sys.executable,[sys.executable,'-IB',sys.argv[1],'--cli','item',*shlex.split(sys.argv[2])])";
+  const child = spawnSync("python3", ["-IB", "-c", script, bridge, args], {
+    ...options,
+    encoding: "utf8",
+  });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stdout + child.stderr);
+}
+
+for (const alternate of [true, false]) {
+  for (const python of [true, false]) {
+    void test(
+      "follow-up targets the selected plan, alternate=" +
+        String(alternate) +
+        ", Python first=" +
+        String(python),
+      () => {
+        const other = join(home, "second team's plans");
+        const main = join(state, "plans", "harvest.md");
+        unlinkSync(main + ".dispatch.json");
+        writeFileSync(main, read(main).replace("| t-1     |", "|         |"));
+        cpSync(state, other, { recursive: true });
+        const copy = join(other, "plans", "harvest.md");
+        const target = alternate ? copy : main;
+        const untouchedPlan = alternate ? main : copy;
+        const original = read(untouchedPlan);
+        const before = tree(home);
+        const input = frame(
+          request("item", [
+            "harvest",
+            "item-7",
+            "--state",
+            "in progress",
+            "--assets",
+            alternate ? join(other, "assets.yaml") : assets,
+          ]),
+        );
+        const first = run(python, input);
+        if (first === deferred) assert.deepEqual(tree(home), before);
+        const initial = first === deferred ? run(true, input) : first;
+        const inode = statSync(target).ino;
+        const saved = tree(home);
+        const retry = run(!python, input);
+        assert.equal(retry === deferred ? run(true, input) : retry, initial);
+        assert.deepEqual(tree(home), saved);
+        assert.equal(statSync(target).ino, inode);
+        assert.equal(read(untouchedPlan), original);
+        assert.ok(read(target).includes("in progress"));
+        followInstruction(initial);
+        assert.equal(result(initial).stdout.includes(" --assets "), alternate);
+        assert.equal(read(untouchedPlan), original, result(initial).stdout);
+        assert.ok(read(target).includes("next-worker"), result(initial).stdout);
+        assert.equal(first === deferred || retry === deferred, alternate);
+      },
+    );
+  }
+}
+
 for (const python of [true, false]) {
   const order = python ? "Python then TS" : "TS then Python";
   void test(order + " shares log result across argument ordering and key spelling", () => {

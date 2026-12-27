@@ -93,6 +93,9 @@ export function keyedMutation(
     const fallback = resolve(caller.cwd, raw);
     const assets =
       typeof parsed.ns.assets === "string" ? resolve(caller.cwd, parsed.ns.assets) : fallback;
+    // The item handler sees the selected assets as its default and cannot carry
+    // a different --assets path into the follow-up command saved in the receipt.
+    if (command === "item" && assets !== fallback) return;
     for (const path of new Set([assets, fallback])) {
       if (!fs.existsSync(path)) continue;
       const info = fs.statSync(path);
