@@ -856,7 +856,7 @@
   },
   {
     "args": ["history", "--calibration", "--check"],
-    "expect": "deferred: calibration wall clock needs Python",
+    "expect": "deferred: calibration cache needs Python",
     "stage": 2
   },
   {
@@ -1359,7 +1359,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "deferred: ledger history needs Python",
+    "expect": "deferred: assets shape",
     "stage": 3
   },
   {

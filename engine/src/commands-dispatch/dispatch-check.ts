@@ -102,7 +102,11 @@ function selectionRefusal(
     }
     if (typeof found === "string")
       return repoName === undefined ? handled(1, [action(found)]) : deferNow("repo name");
-    if (found.row.role === "orchestrator") deferNow("orchestrator receipt");
+    if (
+      found.row.role === "orchestrator" &&
+      (found.row.exact_shorthand !== true || attemptArgs.flags.has("--final-review"))
+    )
+      deferNow("orchestrator receipt");
     if (repoName !== undefined) {
       if (found.row.exact_shorthand === true) deferNow("a shorthand receipt");
       if (!matchesRepoName(repoName, found.row.repo, assets))

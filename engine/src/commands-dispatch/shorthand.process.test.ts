@@ -90,6 +90,11 @@ const refused: Case[] = [
   { name: "a non-ASCII receipt ref", receipt: { ref: "#5\u00e9" } },
   { name: "a reviewer shorthand mismatch", ref: "#6", receipt: { role: "reviewer" } },
   {
+    name: "an orchestrator shorthand mismatch",
+    ref: "#6",
+    receipt: { role: "orchestrator", complexity: null, risk: null, rubric: null },
+  },
+  {
     name: "the origin of another repository",
     repoName: "",
     origin: "https://github.com/acme/app.git",
@@ -359,11 +364,6 @@ const deferred: Case[] = [
     name: "a paused plan beside a ref mismatch",
     ref: "#6",
     plans: { "p.md": '# P\n\n## Current state\n<!-- orch:paused {"plan":"wait"} -->\n' },
-  },
-  {
-    name: "an orchestrator receipt",
-    ref: "#6",
-    receipt: { role: "orchestrator", complexity: null, risk: null, rubric: null },
   },
   {
     name: "a reviewed range",

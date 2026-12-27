@@ -12,6 +12,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import {
   build,
   c,
+  checkCli,
   checkout,
   d,
   git,
@@ -74,6 +75,23 @@ const policy = (settings: string, name = "r", ...lines: string[]): Partial<Case>
 });
 
 const recent = opened("2026-01-10T07:00:00+00:00");
+for (const value of [null, 123, true, [], {}]) {
+  const label = JSON.stringify(value);
+  await checkCli(
+    d(
+      `invalid cap exemption ${label}`,
+      [start()],
+      policy(`- Retro: {"cap_exempt_severity":${label}}`),
+    ),
+    { pythonExit: 0 },
+  );
+}
+for (const severity of [undefined, null, 123, true, [], {}]) {
+  const label = severity === undefined ? "missing" : JSON.stringify(severity);
+  await checkCli(c(`non-urgent severity ${label}`, [due()], ledger(friction("P0", { severity }))), {
+    pythonExit: 0,
+  });
+}
 const cases: Case[] = [
   c("an empty ledger opens a retro", [start()], { has: rx`"phase":"start","claim":"` }),
   c("a second start finds it running", [start(), start()]),

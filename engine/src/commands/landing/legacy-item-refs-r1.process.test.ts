@@ -90,15 +90,23 @@ void test("F3: overlay rejection is recorded as association-scope", (t) => {
     ["association-scope"],
   );
 });
-for (const variant of ["older", "disqualified"]) {
-  void test("F4: offer recovery beside a canonical review that is " + variant, (t) => {
-    const { row, held } = fixture(t);
-    const extra =
-      variant === "older" ? { head: row.base } : { model: "unknown", implementer: "alpha-one" };
-    const out = held([{ ...row, ref: target, run_id: "prior", ...extra }, row], {});
-    assert.ok(out.includes("legacy review: rev"), out);
-  });
-}
+void test("F4: defer an empty canonical range before offering legacy recovery", (t) => {
+  const { row, invoke } = fixture(t);
+  const prior = { ...row, ref: target, run_id: "prior", head: row.base };
+  assert.equal(invoke([prior, row], {}).status, "defer");
+});
+void test("F4: offer recovery beside a disqualified canonical review", (t) => {
+  const { row, held } = fixture(t);
+  const prior = {
+    ...row,
+    ref: target,
+    run_id: "prior",
+    model: "unknown",
+    implementer: "alpha-one",
+  };
+  const out = held([prior, row], {});
+  assert.ok(out.includes("legacy review: rev"), out);
+});
 
 void test("F4: uppercase arguments match lowercase review object IDs", () => {
   const base = "a".repeat(40),

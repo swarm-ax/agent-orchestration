@@ -63,6 +63,25 @@ const local = [
 
 const ranked: Case[] = [
   {
+    name: "provider aliases",
+    args: work("standard", "low"),
+    assets: assets(pool("claude", "aliases: [c]")),
+  },
+
+  {
+    name: "quota windows",
+    args: work("standard", "low"),
+    assets: assets(pool("claude", `resets_at: ${future}`)),
+  },
+
+  {
+    name: "local successor breaks a tie",
+    args: offering("codex:gpt-6-2-sol,codex:local-next"),
+    assets: plain,
+    home: { "catalog.local.yaml": local },
+  },
+
+  {
     name: "fractional floor printed in the ladder",
     args: ["--available", offers, "--role", "orchestrator", "--coordination", "1"],
     assets: plain + "preferences: {tier_floors: {T2: 40.5}}\n",
@@ -380,12 +399,6 @@ const deferred: Case[] = [
     python: "x/local-b @ low",
   },
   {
-    name: "local successor breaks a tie",
-    args: offering("codex:gpt-6-2-sol,codex:local-next"),
-    assets: plain,
-    home: { "catalog.local.yaml": local },
-  },
-  {
     name: "reserve pool is noted as unpaced",
     args: work("trivial", "low"),
     assets: assets(pool("claude", "policy: preserve"), pool("codex", "policy: preserve")),
@@ -432,16 +445,6 @@ const deferred: Case[] = [
     assets: plain,
   },
   { name: "unknown key", args: work("standard", "low"), assets: plain + "harnesses: {}\n" },
-  {
-    name: "quota windows",
-    args: work("standard", "low"),
-    assets: assets(pool("claude", `resets_at: ${future}`)),
-  },
-  {
-    name: "provider aliases",
-    args: work("standard", "low"),
-    assets: assets(pool("claude", "aliases: [c]")),
-  },
   { name: "repeated key", args: work("standard", "low"), assets: plain + "version: 1\n" },
   {
     name: "repeated flow key",

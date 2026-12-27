@@ -14,6 +14,7 @@ import { cleanRef } from "../projection/clean-ref.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 
 export { sameIdentity, parseGithubRemote };
+export { unverified } from "../commands/ledger/attempt.ts";
 export { selectHistoryRow } from "../host/select-history.ts";
 export { selectAncestors } from "../commands-routing/select-ancestors.ts";
 

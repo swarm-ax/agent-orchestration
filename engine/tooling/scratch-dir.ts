@@ -1,20 +1,26 @@
 import { spawn, spawnSync } from "node:child_process";
 import {
+  accessSync,
   chmodSync,
+  constants,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   renameSync,
+  statfsSync,
   utimesSync,
   writeFileSync,
   type Stats,
 } from "node:fs";
 import type { Socket } from "node:net";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { cgroupMemory, readText } from "./cgroup.ts";
+import { placeScratch } from "./scratch-place.ts";
 import { scratchRoot } from "./scratch-root.ts";
 
 // tools/test_scratch.py mirrors this module; keep the file names, variables and limits equal.
@@ -177,14 +183,50 @@ export function pruneRoots(root: string): string[] {
   return (process.env["AO_TEST_TMPDIR"] ?? "") === "" ? [root, ...SHARED_ROOTS] : [root];
 }
 
-async function openScratchDir(prefix: string): Promise<{ path: string; close(): Promise<void> }> {
-  const root = scratchRoot();
+function freeBytes(root: string): number | undefined {
+  try {
+    accessSync(root, constants.W_OK | constants.X_OK);
+    const { bavail, bsize } = statfsSync(root);
+    return bavail * bsize;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The path without links, also when its last levels do not exist yet, as in Python. */
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    const parent = dirname(path);
+    return parent === path ? path : join(realPath(parent), basename(path));
+  }
+}
+
+/** The root for a new folder on this host. */
+export function rootFor(estimatedBytes: number): string {
+  return placeScratch(estimatedBytes, {
+    env: process.env,
+    mounts: readText("/proc/self/mounts"),
+    real: realPath,
+    free: freeBytes,
+    memory: cgroupMemory,
+    prune: () => pruneScratch(pruneRoots(scratchRoot()), true),
+  });
+}
+
+async function openScratchDir(
+  prefix: string,
+  estimatedBytes: number,
+): Promise<{ path: string; close(): Promise<void> }> {
+  const inherited = scratchRoot();
   const managed = process.env["AO_SCRATCH_MANAGED_DIR"] ?? "";
-  if (managed !== "" && `${root}/`.startsWith(`${resolve(managed)}/`)) {
-    mkdirSync(root, { recursive: true });
-    const path = mkdtempSync(join(root, prefix));
+  if (managed !== "" && `${inherited}/`.startsWith(`${resolve(managed)}/`)) {
+    mkdirSync(inherited, { recursive: true });
+    const path = mkdtempSync(join(inherited, prefix));
     return { path, close: () => Promise.resolve(remove(path)) };
   }
+  const root = rootFor(estimatedBytes);
   const folder = createUserFolder(root);
   pruneScratch(pruneRoots(root));
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
@@ -220,12 +262,14 @@ async function openScratchDir(prefix: string): Promise<{ path: string; close(): 
 /**
  * Runs `work` in a private folder that disappears with this process, even after SIGKILL. Export the
  * folder to children as both TMPDIR and AO_SCRATCH_MANAGED_DIR so that they work inside it.
+ * `estimatedBytes` is the most that the work will hold at once; it decides between RAM and disk.
  */
 export async function withScratchDir<T>(
   prefix: string,
+  estimatedBytes: number,
   work: (path: string) => T | Promise<T>,
 ): Promise<T> {
-  const scratch = await openScratchDir(prefix);
+  const scratch = await openScratchDir(prefix, estimatedBytes);
   let result: T;
   try {
     result = await work(scratch.path);

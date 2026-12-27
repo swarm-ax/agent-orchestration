@@ -16,7 +16,7 @@ import {
   type DispatchResult,
   handled,
 } from "./result.ts";
-import { boundRow, checkRow, type Plan } from "./verdict-rows.ts";
+import { boundRow, checkRow, shadowMark, type Plan } from "./verdict-rows.ts";
 import { underRetroLock } from "./verdict-state.ts";
 
 const MAX_ATTEMPTS = 3;
@@ -30,8 +30,13 @@ export type ReadyAttempt = {
 export type PreparedAttempt = ReadyAttempt | DispatchResult;
 type LoopOutcome = DispatchResult | { status: "done"; current: ReadyAttempt; write: ReviewWrite };
 
-export const adviceOf = (p: Pick<Plan, "shadowed" | "subject">): string[] =>
-  p.shadowed ? [`advisory: ${p.subject.ref} (cap) current=distinct shadow=unresolved`] : [];
+export function adviceOf({ shadow, subject }: Pick<Plan, "shadow" | "subject">): string[] {
+  if (shadow === undefined) return [];
+  const mark = shadowMark(shadow);
+  return [
+    `advisory: ${subject.ref} (${mark.reader}) current=${mark.current} shadow=${mark.shadow}`,
+  ];
+}
 
 const missingTurn = (p: Plan): DispatchResult =>
   handled(1, [

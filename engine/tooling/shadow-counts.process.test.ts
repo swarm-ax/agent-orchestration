@@ -139,6 +139,41 @@ await test("--since drops older records, so they neither count nor block", () =>
   }
 });
 
+await test("--released reports handler failures independently of the rate threshold", async (t) => {
+  for (const scenario of [
+    { name: "one handler failure", answered: 0, defers: 0, failures: 1, status: 1 },
+    { name: "one answer", answered: 1, defers: 0, failures: 0, status: 0 },
+    { name: "low native rate at 19 calls", answered: 15, defers: 4, failures: 0, status: 0 },
+  ]) {
+    await t.test(scenario.name, () => {
+      const state = mkdtempSync(join(base, "released-"));
+      const folder = join(state, "agent-orchestration/engine-calls");
+      mkdirSync(folder, { recursive: true });
+      const at = new Date().toISOString();
+      writeFileSync(
+        join(folder, `engine-calls-${at.slice(0, 10)}.jsonl`),
+        line("check", { at, exit: 0 }).repeat(scenario.answered) +
+          line("check", { at, defer: "repeated flag" }).repeat(scenario.defers) +
+          line("check", { at, defer: "handler failed" }).repeat(scenario.failures),
+      );
+      const done = spawnSync(process.execPath, [script, "--released"], {
+        encoding: "utf8",
+        env: { HOME: base, XDG_STATE_HOME: state },
+        timeout: 120_000,
+      });
+      assert.equal(done.status, scenario.status, done.stderr);
+      const row = done.stdout.split("\n").find((entry) => entry.startsWith("check "));
+      assert.ok(row !== undefined);
+      const total = scenario.answered + scenario.defers + scenario.failures;
+      assert.ok(row.includes(`native=${scenario.answered}/${total} `));
+      assert.ok(row.includes(`total=${total} `));
+      assert.equal(row.includes("informational"), total < 5);
+      assert.ok(row.includes(`failed=${scenario.failures} `));
+      assert.equal(row.includes("HANDLER_FAILED"), scenario.failures > 0);
+    });
+  }
+});
+
 const host = join(base, "host");
 const home = join(host, "home");
 const work = join(host, "work");

@@ -48,7 +48,7 @@ function failLocks(t: TestContext, failure: Error): { count: number; most: numbe
 await test("node: a failed lock leaves neither a folder nor a shell", limit, async (t) => {
   const names = useRoot(t);
   const locks = failLocks(t, new Error("disk I/O error"));
-  const work = withScratchDir("t-", () => assert.fail("the work must not run"));
+  const work = withScratchDir("t-", 0, () => assert.fail("the work must not run"));
   await assert.rejects(work, /disk I\/O error/u);
   assert.deepEqual(locks, { count: 1, most: 1 });
   assert.deepEqual(names(), [".prune.lock.sqlite"]);
@@ -58,7 +58,7 @@ await test("node: a failed lock leaves neither a folder nor a shell", limit, asy
 await test("node: locks that stay busy end in an error, one shell at a time", limit, async (t) => {
   const names = useRoot(t);
   const locks = failLocks(t, Object.assign(new Error("database is locked"), { errcode: 5 }));
-  const work = withScratchDir("t-", () => assert.fail("the work must not run"));
+  const work = withScratchDir("t-", 0, () => assert.fail("the work must not run"));
   await assert.rejects(work, /another process took 50 new folders in a row; set AO_TEST_TMPDIR/u);
   assert.deepEqual(locks, { count: 50, most: 1 });
   assert.deepEqual(names(), [".prune.lock.sqlite"]);
@@ -70,7 +70,7 @@ await test("node: folders in sequence keep one shell at a time", limit, async (t
   const seen: number[] = [];
   const files = readdirSync("/dev/fd").length;
   // Work without real waits gives the event loop no turn of its own.
-  for (let i = 0; i < 20; i++) await withScratchDir("t-", () => seen.push(watchers()));
+  for (let i = 0; i < 20; i++) await withScratchDir("t-", 0, () => seen.push(watchers()));
   assert.deepEqual(new Set(seen), new Set([1]));
   assert.equal(watchers(), 0);
   assert.ok(readdirSync("/dev/fd").length < files + 10, "every lock file is closed");
@@ -88,7 +88,7 @@ await test("node: a shell that cannot start does not block the work", limit, asy
     spawned.mock.restore();
     syncBuiltinESMExports();
   });
-  assert.equal(await withScratchDir("t-", () => names().length), 2);
+  assert.equal(await withScratchDir("t-", 0, () => names().length), 2);
   assert.equal(spawned.mock.callCount(), 1);
   assert.deepEqual(names(), [".prune.lock.sqlite"]);
 });
@@ -97,7 +97,7 @@ await test("node: a shell does not keep a process alive", limit, (t) => {
   const names = useRoot(t);
   const url = JSON.stringify(new URL("../scratch-dir.ts", import.meta.url).href);
   const end = (work: string) => {
-    const code = `import { withScratchDir } from ${url}; await withScratchDir("t-", ${work});`;
+    const code = `import { withScratchDir } from ${url}; await withScratchDir("t-", 0, ${work});`;
     const args = ["--input-type=module", "--eval", code];
     return spawnSync(process.execPath, args, { timeout: 9_000 }).status;
   };
@@ -112,7 +112,7 @@ await test("node: a shell that stops is killed after 10 s", limit, async (t) => 
   t.after(() => shells().forEach((pid) => process.kill(pid, "SIGKILL")));
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let ended = false;
-  const work = withScratchDir("t-", () => shells().map((pid) => process.kill(pid, "SIGSTOP")));
+  const work = withScratchDir("t-", 0, () => shells().map((pid) => process.kill(pid, "SIGSTOP")));
   const done = work.then((sent) => {
     ended = true;
     return sent;
@@ -141,7 +141,7 @@ await test("node: a lock that cannot close leaves no shell", limit, async (t) =>
     if (closed === 2) throw new Error("close failed"); // The pruner's lock is the first.
   });
   await assert.rejects(
-    withScratchDir("t-", () => undefined),
+    withScratchDir("t-", 0, () => undefined),
     /close failed/u,
   );
   assert.deepEqual([watchers(), names()], [0, [".prune.lock.sqlite"]]);
@@ -156,9 +156,9 @@ await test("node: a folder that stays is an error", { ...limit, skip: root }, as
   );
   try {
     const keep = () => chmodSync(user, 0o500);
-    await assert.rejects(withScratchDir("t-", keep), /t-\w+ could not be removed/u);
+    await assert.rejects(withScratchDir("t-", 0, keep), /t-\w+ could not be removed/u);
     assert.deepEqual([watchers(), names().length], [0, 2]);
-    const work = withScratchDir("t-", () => {
+    const work = withScratchDir("t-", 0, () => {
       keep();
       throw new Error("work failed");
     });
@@ -168,7 +168,7 @@ await test("node: a folder that stays is an error", { ...limit, skip: root }, as
       keep();
       throw new Error("disk I/O error");
     });
-    await assert.rejects(withScratchDir("t-", keep), /disk I\/O error/u);
+    await assert.rejects(withScratchDir("t-", 0, keep), /disk I\/O error/u);
     assert.deepEqual([watchers(), names().length], [0, 4]);
   } finally {
     chmodSync(user, 0o700);
