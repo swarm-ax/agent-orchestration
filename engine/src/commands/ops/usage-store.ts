@@ -3,7 +3,7 @@ import { basename, dirname, join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { markWrite } from "../../slice-router/wrote.ts";
-import { flagStamp, localStamp } from "../ledger/clock.ts";
+import { archivesOf, suffixesOf } from "../ledger/reader.ts";
 import {
   hostLine,
   LEDGER_LOCK,
@@ -16,7 +16,6 @@ import {
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
 import { skillFile, textOf } from "./files.ts";
-import type { OpsContext } from "./result.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -87,14 +86,6 @@ export function physical(path: string): string {
   }
 }
 
-/** `get_now(--now).isoformat(timespec="seconds")`; the wall clock needs the zone Python would use. */
-export function stampOf(flags: ReadonlyMap<string, string>, ctx: OpsContext): string {
-  const given = flags.get("--now");
-  if (given !== undefined) return flagStamp(given);
-  if (ctx.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");
-  return localStamp(new Date(ctx.now?.() ?? Date.now()));
-}
-
 /** `installed_skill_version`: the `version` line of the SKILL.md front matter of the installed skill. */
 export function skillVersion(): string {
   let text = "";
@@ -113,7 +104,7 @@ export function skillVersion(): string {
 }
 
 /** `os.listdir(plans)`: absent is quiet; a plan or snapshot file would attribute threads. */
-export function requireQuietPlans(dir: string): void {
+export function requireQuietPlans(dir: string, attributes = true): void {
   let names: string[] = [];
   try {
     names = fs.readdirSync(dir);
@@ -122,7 +113,7 @@ export function requireQuietPlans(dir: string): void {
   }
   const plan = (name: string): boolean =>
     (name.endsWith(".md") && !name.endsWith(".log.md")) || name.endsWith(".threads.json");
-  if (names.some(plan)) deferNow("plan files attribute threads");
+  if (attributes && names.some(plan)) deferNow("plan files attribute threads");
 }
 
 function isRecorded(line: string, key: string): boolean {
@@ -159,7 +150,9 @@ function scan(path: string, key: string): { found: boolean; fresh: boolean } | u
 }
 
 /** The ledger path Python's store uses (`realpath`), when the directory holds no other layout. */
-function resolveLedger(ledger: string): { real: string; locked: boolean; missing: boolean } {
+type Target = { real: string; locked: boolean; missing: boolean; archives: string[] };
+
+function resolveLedger(ledger: string): Target {
   const name = basename(ledger);
   if (name === "" || name === "." || name === "..") return deferNow("ledger name needs Python");
   let folder = "";
@@ -171,22 +164,45 @@ function resolveLedger(ledger: string): { real: string; locked: boolean; missing
   } catch {
     return deferNow("the ledger directory is missing or unreadable");
   }
-  if (missing) return { real: join(folder, name), locked: false, missing: true };
-  let names: string[] = [];
-  try {
-    names = fs.readdirSync(folder);
-  } catch {
-    return deferNow("the ledger directory is missing or unreadable");
+  const real = join(folder, name);
+  if (missing) return { real, locked: false, missing: true, archives: [] };
+  const suffixes = suffixesOf(real);
+  const archives = archivesOf(real);
+  const allowed = [
+    ".lock",
+    LEDGER_LOCK,
+    LEDGER_LOCK + "-journal",
+    ".usage.jsonl.lock",
+    ".usage.jsonl" + LEDGER_LOCK,
+    ".usage.jsonl" + LEDGER_LOCK + "-journal",
+    ".gates.json",
+    ".receipts",
+    ...archives.map((path) => path.slice(real.length)),
+  ];
+  if (suffixes.some((entry) => !allowed.includes(entry)))
+    deferNow("split, ordered or rotated ledger");
+  return { real, locked: suffixes.includes(LEDGER_LOCK), missing: false, archives };
+}
+
+/** Bound archive evidence before the lock, then check it again under the writer's lock. */
+function archiveLines(archives: readonly string[]): string[] {
+  let remaining = MAX_BYTES;
+  const lines: string[][] = [];
+  for (const archive of archives) {
+    const bytes = readPlain(archive, remaining) ?? deferNow("archive disappeared");
+    remaining -= bytes.length;
+    const text = textOf(bytes, bytes.length) ?? deferNow("archive is not UTF-8");
+    if (text.includes("\r") || !text.endsWith("\n")) deferNow("archive lines need Python");
+    lines.push(text.slice(0, -1).split("\n"));
   }
-  // Python also takes the usage stream's lock on a single ledger, when its optimistic attempts run
-  // out, so that lock says nothing about the layout. `.lock` is the lock file of earlier releases;
-  // a journal exists while a first writer makes the lock.
-  const own = [name, `${name}.usage.jsonl`].flatMap((stream) =>
-    [".lock", LEDGER_LOCK, `${LEDGER_LOCK}-journal`].map((suffix) => stream + suffix),
-  );
-  if (names.some((entry) => entry.startsWith(`${name}.`) && !own.includes(entry)))
-    return deferNow("split, ordered or rotated ledger");
-  return { real: join(folder, name), locked: names.includes(name + LEDGER_LOCK), missing: false };
+  return lines.flat();
+}
+
+function checkManualArchives(archives: readonly string[], key: string): void {
+  const lines = archiveLines(archives);
+  // A single run uses the fast key scan in Python while the active line count is below the cap.
+  if (lines.length > MAX_LINES || lines.some((line) => isRecorded(line, key)))
+    deferNow("a manual run needs Python to check archived usage");
 }
 
 function writeAll(fd: number, text: string): void {
@@ -236,7 +252,8 @@ export function appendUsage(
   key: string,
   makeLine: (host: string) => string,
 ): boolean {
-  const { real, missing } = resolveLedger(ledger);
+  const { real, missing, archives } = resolveLedger(ledger);
+  checkManualArchives(archives, key);
   const prepared = hostLine(env, makeLine);
   // A writer makes the lock before it appends, so a partial row beside a lock may be one in progress.
   if (!missing && scan(real, key) === undefined && !resolveLedger(ledger).locked) deferNow(PARTIAL);
@@ -246,7 +263,7 @@ export function appendUsage(
   }
   if (missing) prepareLedgerDir(real);
   return withLedgerLock(real, () => {
-    resolveLedger(real); // the layout may have changed while this writer waited
+    checkManualArchives(resolveLedger(real).archives, key);
     const seen = scan(real, key) ?? deferNow(PARTIAL);
     if (seen.found) {
       prepareHostId(env).ensure();
@@ -263,7 +280,12 @@ export type BulkRow = { key: string; line: (host: string) => string };
 type Batch = { added: string[]; fresh: boolean };
 
 /** `_usage_batch` over a strict read of the whole ledger: which rows are new, and do they fit. */
-function batch(path: string, rows: readonly BulkRow[], host: string, limit: number): Batch {
+function batch(
+  { real: path, archives }: Target,
+  rows: readonly BulkRow[],
+  host: string,
+  limit: number,
+): Batch {
   const bytes = readPlain(path, ROTATE_BYTES) ?? Buffer.alloc(0);
   if (bytes.length > 0 && bytes[bytes.length - 1] !== 0x0a) deferNow(PARTIAL);
   // `textOf` keeps a leading BOM: Python skips such a row as invalid JSON.
@@ -271,7 +293,9 @@ function batch(path: string, rows: readonly BulkRow[], host: string, limit: numb
   if (text.includes("\r")) return deferNow("the ledger needs Python");
   const recorded = new Set<unknown>();
   let count = 0;
-  for (const line of text.split("\n").filter((each) => each !== "")) {
+  for (const line of [...archiveLines(archives), ...text.split("\n")].filter(
+    (each) => each !== "",
+  )) {
     const row = parseJson(line);
     if (typeof row !== "object" || row === null || Array.isArray(row))
       return deferNow("a ledger row needs Python");
@@ -299,18 +323,18 @@ export function appendBulk(
   rows: readonly BulkRow[],
   limit: number,
 ): number {
-  const { real, missing } = resolveLedger(ledger);
+  const target = resolveLedger(ledger);
+  const { real, missing } = target;
   const host = prepareHostId(env);
   const marker = host.value ?? crypto.randomUUID().replaceAll("-", "");
-  batch(real, rows, marker, limit); // everything that defers does so before the lock exists
+  batch(target, rows, marker, limit); // everything that defers does so before the lock exists
   if (!missing) {
     const writable = openPlain(real, O_WRONLY | O_APPEND);
     if (writable !== undefined) closeQuietly(writable);
   }
   if (missing) prepareLedgerDir(real);
   return withLedgerLock(real, () => {
-    resolveLedger(real);
-    const { added, fresh } = batch(real, rows, marker, limit);
+    const { added, fresh } = batch(resolveLedger(real), rows, marker, limit);
     if (added.length > 0)
       appendRow(
         real,

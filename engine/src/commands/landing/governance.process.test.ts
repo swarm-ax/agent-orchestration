@@ -123,7 +123,7 @@ function repo(t: TestContext) {
   const row = {
     event: "review-round",
     repo: "demo",
-    ref: "#7",
+    ref: "task-7",
     base,
     head,
     result: "clean",
@@ -183,7 +183,8 @@ void test("landCheckCmd: concurrent tail equals a cold read, including actions a
     "dispatch-check",
   ])
     append(event, false, json({ ...other, event }));
-  append("same repo", false, json({ ...other, repo: "demo", event: "review-round" }));
+  // A local task cannot use the numeric-item shortcut for same-repository rows.
+  append("same repo", true, json({ ...other, repo: "demo", event: "review-round" }));
   for (const event of [
     "review-cap",
     "complete",
@@ -193,7 +194,7 @@ void test("landCheckCmd: concurrent tail equals a cold read, including actions a
     "ReviewFindingAdjudicated",
     "future",
   ])
-    append(event, true, json({ event, repo: "demo", ref: "#7" }));
+    append(event, true, json({ event, repo: "demo", ref: "task-7" }));
   append(
     "finding",
     true,
@@ -205,13 +206,13 @@ void test("landCheckCmd: concurrent tail equals a cold read, including actions a
     json({ ...other, event: "select", repo: "demo", ref: "github.com/org/demo#99" }),
   );
   append("bad role", true, json({ ...other, event: "select", role: 42 }));
-  append("missing repo", true, json({ event: "runtime-evidence", ref: "#7" }));
+  append("missing repo", true, json({ event: "runtime-evidence", ref: "task-7" }));
   append("identity", true, json({ ...other, event: "review-round", ref_identity: { item_id: 7 } }));
   append("parent", true, json({ ...other, event: "review-round", parent_row_id: "parent" }));
   append("worker", true, json({ ...other, event: "complete", worker_run: "rev" }));
-  append("shadow", true, json({ ...other, event: "review-round", ref: "#7" }));
+  append("shadow", true, json({ ...other, event: "review-round", ref: "task-7" }));
   append("moved", true, json({ ...other, event: "complete", run_id: "rev" }));
-  append("linked", true, json({ ...other, event: "review-round", linked_issues: ["#7"] }));
+  append("linked", true, json({ ...other, event: "review-round", linked_issues: ["task-7"] }));
   append("CRLF usage", false, usage.replace("\n", "\r\n"));
   for (const raw of [
     "{\n",
@@ -339,9 +340,19 @@ for (const reason of ["review-cap label", "non-full --base"]) {
     fs.writeFileSync(archive(path), usage);
     const now = Date.now();
     t.mock.method(Date, "now", () => now + 60000);
-    if (reason === "review-cap label")
+    if (reason === "review-cap label") {
+      const target = "github.com/org/demo#7";
+      const state = join(dir, "state.json");
+      const range = { repo: "github.com/org/demo", target, base: row.base, head: row.head };
+      fs.writeFileSync(
+        state,
+        json({ ...range, base_ref: "main", draft: false, merge_queue: false }),
+      );
+      args.splice(args.indexOf("--base"), 4, "--target", target, "--forge-state", state);
+      args.push("--write-receipt", join(dir, "receipt"));
+      args[1] = target;
       fs.writeFileSync(path, json({ ...row, event: "review-cap", ref: "PR-7" }));
-    else {
+    } else {
       fs.writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n- Land: squash merge\n");
       args[args.indexOf("--base") + 1] = "HEAD~1";
     }
@@ -545,7 +556,7 @@ for (const name of [...mutations, ...tails.keys()]) {
       if (name.startsWith("L3"))
         return fs.writeFileSync(path, usage.padStart(prefix.length, " ") + usage);
       const replacement =
-        target === path ? prefix.replace('"#7"', '"#8"') : usage.replace("usage", "other");
+        target === path ? prefix.replace('"task-7"', '"task-8"') : usage.replace("usage", "other");
       fs.writeFileSync(target, replacement, { flag: "r+" });
       if (name.startsWith("L6")) fs.appendFileSync(path, usage);
       if (name.startsWith("L5") || target !== path) fs.utimesSync(target, time, time);

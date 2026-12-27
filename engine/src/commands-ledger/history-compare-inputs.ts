@@ -22,8 +22,8 @@ export function compareInputs(flags: Flags, { cwd, assetsPath, env }: LedgerEnv)
   const now = compareStamp(text(flags, "--now"), true);
   const since = flags.has("--since") ? compareStamp(text(flags, "--since"), true) : -Infinity;
   const assetsFile = namedLedger(assetsPath, cwd) ?? deferNow("assets path needs Python");
-  const { assets, text: source } = logAssets(cwd, assetsFile, env);
-  if (assets.has("harnesses") || preference(assets, "history.continuation_hours") !== undefined)
+  const { assets, text: source } = logAssets(cwd, assetsFile, env, false, true);
+  if (preference(assets, "history.continuation_hours") !== undefined)
     deferNow("comparison preferences need Python");
   requirePlainProviders(assets, source, false);
   const lookup = resolver(openCatalog({ cwd, assetsPath: assetsFile, env }));

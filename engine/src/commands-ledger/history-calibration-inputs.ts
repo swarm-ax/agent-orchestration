@@ -44,19 +44,7 @@ function checkModels(value: unknown): void {
 export function calibrationAssets({ cwd, assetsPath, env }: LedgerEnv): Source {
   if (env === undefined) return deferNow("calibration environment needs Python");
   const file = namedLedger(assetsPath, cwd) ?? deferNow("assets path needs Python");
-  const { assets, text, pool } = logAssets(cwd, file, env, true);
-  const scopes = assets.get("harnesses");
-  if (scopes instanceof Map)
-    for (const scope of scopes.values()) {
-      const prefs: unknown = scope instanceof Map ? scope.get("preferences") : undefined;
-      if (
-        !(scope instanceof Map) ||
-        scope.size > Number(scope.has("preferences")) ||
-        (prefs instanceof Map &&
-          ["history", "selection", "select", "models"].some((key) => prefs.has(key)))
-      )
-        deferNow("calibration preferences need Python");
-    }
+  const { assets, text, pool } = logAssets(cwd, file, env, true, true);
   const continuationHours = preference(assets, "history.continuation_hours") ?? 24;
   if (
     typeof continuationHours !== "number" ||

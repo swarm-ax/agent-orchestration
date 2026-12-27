@@ -240,7 +240,6 @@ ${margin === null ? "" : "  select:\n    tie_margin: " + margin}
       "assets.yaml":
         "harnesses:\n  test:\n    preferences:\n      ledger:\n        repo_aliases: {old: orchard}\n",
     },
-    defer: "harness preferences need Python",
   });
   cases.push({
     name: "receipt replay unknown pool",

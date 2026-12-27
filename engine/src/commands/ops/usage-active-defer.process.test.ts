@@ -98,14 +98,6 @@ const deferred: Case[] = [
   ...each(["layout: single", "layout: split", "rotate_bytes: 100", "usage_max_rows: 1"], (line) =>
     no(`ledger preference ${line}`, U(), files({ [`${CFG}assets.yaml`]: limits(`    ${line}`) })),
   ),
-  no(
-    "repo aliases",
-    U(),
-    files({ [`${CFG}assets.yaml`]: limits("    repo_aliases:", "      a: b") }),
-  ),
-  no("a plan file", U(), files({ [`${CFG}plans/a.md`]: "# x\n" })),
-  no("a thread snapshot", U(), files({ [`${CFG}plans/a.threads.json`]: "{}" })),
-  no("a plans option that is a plan", U("--plans-dir", "p"), files({ "work/p/a.md": "" })),
   no("a plans option that is a file", U("--plans-dir", "p"), files({ "work/p": "" })),
   no("a plans option under ~", U("--plans-dir", "~/p")),
   no("an assets option with two leading slashes", U("--assets", "/%S/work/e/assets.yaml"), {

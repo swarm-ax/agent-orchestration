@@ -4,9 +4,15 @@
 // which takes repo aliases as they are.
 import { resolve } from "node:path";
 
-import { parseYaml, preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
-import { openAssets } from "../../host/assets.ts";
-import type { HostInput } from "../../host/types.ts";
+import {
+  parseAssets,
+  parseYaml,
+  preference,
+  type YamlMap,
+  type YamlValue,
+} from "../../core/entry.ts";
+import { assetView, effectivePreferences, openAssets } from "../../host/assets.ts";
+import { plainNode } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { aliasRepo, repoAliases } from "../landing/identity.ts";
 import { fromCwd, readBounded, textOf } from "../ops/files.ts";
@@ -110,6 +116,7 @@ function checkProviders(assets: YamlMap, reader: boolean): void {
   }
 }
 
+type HostInput = Parameters<typeof openAssets>[0];
 type Names = Pick<LogAssets, "repoKey" | "pool">;
 
 const named = (value: YamlValue | undefined): boolean =>
@@ -126,12 +133,12 @@ function plainKey(name: string, key: string): string {
 }
 
 /** Aliases are read through the host layer, which models both kinds. */
-function namesOf(input: HostInput, assets: YamlMap): Names {
+function namesOf(input: HostInput, assets: YamlMap, scoped = false): Names {
   const aliased = named(preference(assets, "ledger.repo_aliases"));
   if (!aliased && pools(assets).every(([, pool]) => !pool.has("aliases")))
     return { repoKey: (name) => name, pool: (id) => ownPool(assets, id) };
   if (input.assetsPath.split("/").includes("..")) deferNow("assets path needs Python");
-  const view = openAssets(input);
+  const view = scoped ? assetView(input, assets) : openAssets(input);
   return {
     repoKey: (name) => plainKey(name, view.repoKey(name)),
     pool: (id) => view.canonicalProvider(id),
@@ -153,6 +160,18 @@ export function namedLedger(given: string, cwd: string): string | undefined {
   return path;
 }
 
+function readLogMapping(content: string, path: string, scoped: boolean): YamlMap {
+  const loaded = scoped ? parseAssets(content, path, undefined, false, true) : undefined;
+  const raw =
+    loaded === undefined
+      ? parseYaml(content, { pythonNumerals: true })
+      : loaded.ok
+        ? loaded.assets
+        : undefined;
+  if (!(raw instanceof Map)) deferNow("assets are not a mapping");
+  return raw;
+}
+
 /**
  * The assets file next to the ledger: absent reads as empty, any surprise defers. Like Python, it
  * opens the name as given (a `..` follows the link before it) and puts the ledger beside `path`,
@@ -164,9 +183,11 @@ export function logAssets(
   given: string,
   env: Readonly<Record<string, string | undefined>>,
   reader = false,
+  scoped = false,
 ): LogAssets {
-  const view = readStorage(cwd, given, env, reader);
-  return { ...view, ...namesOf({ cwd, assetsPath: given, env }, view.assets) };
+  const input = { cwd, assetsPath: given, env };
+  const view = readStorage(input, reader, scoped);
+  return { ...view, ...namesOf(input, view.assets, scoped) };
 }
 
 export function failureAssets(
@@ -175,21 +196,22 @@ export function failureAssets(
   env: Readonly<Record<string, string | undefined>>,
   provider: string | undefined,
 ): LogAssets & { aliases: ReadonlyMap<string, string> } {
-  const view = readStorage(cwd, given, env, true);
+  const input = { cwd, assetsPath: given, env };
+  const view = readStorage(input, true, false);
   const aliases = repoAliases(view.assets);
   const pool =
     provider !== undefined && pools(view.assets).some(([, p]) => p.has("aliases"))
-      ? namesOf({ cwd, assetsPath: given, env }, view.assets).pool
+      ? namesOf(input, view.assets, false).pool
       : (id: string) => ownPool(view.assets, id);
   return { ...view, aliases, pool, repoKey: (name: string) => aliasRepo(name, aliases) ?? name };
 }
 
 function readStorage(
-  cwd: string,
-  given: string,
-  env: Readonly<Record<string, string | undefined>>,
+  input: HostInput,
   reader: boolean,
+  scoped: boolean,
 ): Omit<LogAssets, "repoKey" | "pool"> {
+  const { cwd, assetsPath: given, env } = input;
   const path = resolve(cwd, given);
   if (given.startsWith("~") || given.startsWith("//")) deferNow("assets path needs Python");
   if (!["", "0", "1"].includes(env.AO_LEDGER_INDEX ?? "")) deferNow("AO_LEDGER_INDEX is invalid");
@@ -200,12 +222,21 @@ function readStorage(
   }
   const content = textOf(readBounded(opened, MAX_BYTES), MAX_BYTES);
   if (content === undefined || oddStorageText(content)) deferNow("assets need Python to read");
-  const assets = parseYaml(content, { pythonNumerals: true });
-  if (!(assets instanceof Map)) deferNow("assets are not a mapping");
-  checkLedger(assets, reader);
-  checkOverlays(assets);
+  const raw = readLogMapping(content, opened, scoped);
+  checkLedger(raw, reader);
+  if (!scoped) checkOverlays(raw);
+  const assets = scoped ? new Map(effectivePreferences(raw, input)) : raw;
+  if (scoped) assets.delete("harnesses");
+  if (!reader && scoped) checkLedger(assets, reader);
   checkProviders(assets, reader);
-  return { path, present: true, assets, text: content, rotateAt: rotateAt(assets) };
+  if (
+    scoped &&
+    (named(preference(assets, "ledger.repo_aliases")) ||
+      pools(assets).some(([, pool]) => pool.has("aliases")))
+  ) {
+    parseAssets(content, opened, plainNode, false, true);
+  }
+  return { path, present: true, assets, text: content, rotateAt: rotateAt(raw) };
 }
 
 /** `canonicalize_receipt`: the `provider_instance` a select carries, if any. */

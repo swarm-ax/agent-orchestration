@@ -103,6 +103,7 @@ print(json.dumps([[al.get(orch._repo_key(r),orch._repo_key(r)) for r in q["repos
 void test("assets outside the modelled shape defer", () => {
   const assetsPath = join(base, "bad.yaml");
   for (const text of [
+    ASSETS + "harnesses: {}\n",
     "harnesses: {t3: {}}\n",
     "extra: 1\n",
     "preferences: 1\n",

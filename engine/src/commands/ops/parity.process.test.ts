@@ -351,9 +351,20 @@ const cases: Case[] = [
   }),
   usage("providers overlay", ["--from", "manual"], {
     files: { "home/.config/agent-orchestration/assets.yaml": "providers:\n  - id: a\n" },
-    defers: true,
   }),
-  usage("harness overlay", ["--from", "manual"], { env: { CODEX_THREAD_ID: "t" }, defers: true }),
+  usage("harness signal without overlay", ["--from", "manual"], { env: { CODEX_THREAD_ID: "t" } }),
+  usage("the active harness disables telemetry", ["--from", "manual"], {
+    env: { T3CODE_THREAD_ID: "thread", CODEX_THREAD_ID: "another-thread" },
+    files: assets(`preferences: {ledger: {usage_enabled: true}}
+harnesses:
+  t3: {preferences: {ledger: {usage_enabled: false}}}
+  codex: {preferences: {ledger: {usage_enabled: true}}}
+`),
+  }),
+  usage("linked assets", ["--from", "manual"], {
+    files: { "home/.config/agent-orchestration/settings.yaml": "preferences: {}\n" },
+    links: { "home/.config/agent-orchestration/assets.yaml": "settings.yaml" },
+  }),
   usage("assets broken symlink", ["--from", "manual"], {
     links: { "home/.config/agent-orchestration/assets.yaml": "gone" },
     defers: true,
