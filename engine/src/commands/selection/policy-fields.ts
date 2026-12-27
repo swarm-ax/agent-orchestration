@@ -69,14 +69,15 @@ function sourceFile(path: string, dir: string): boolean {
 }
 
 /** One `High risk` item as `[kind, value]`; anything with a diagnostic defers. */
-function riskItem(item: string, dir: string): [string, string] {
+function riskItem(item: string, dir: string, allowAutoActivating = false): [string, string] {
   const [, kind = "glob", rest = item] = prefixed.exec(item) ?? [];
   const value = strip(rest);
   const valid =
     kind === "source"
       ? sourceFile(value, dir)
       : kind === "class"
-        ? value !== "" && !autoActivating.test(value)
+        ? (allowAutoActivating && value === "auto-activating") ||
+          (value !== "" && !autoActivating.test(value))
         : cleanGlob(value);
   return valid ? [kind, value] : deferNow("High risk diagnostics");
 }
@@ -253,4 +254,35 @@ export function parseField(key: string, value: string, dir: string): Field {
       errors: [`Publish-mode: invalid value ${pyRepr(value)} (see references/repo-policy.md)`],
     };
   return { errors: [`${key}: invalid value (see references/repo-policy.md)`] };
+}
+
+// Without character classes, Python's glob compiler only emits escaped literals and fixed
+// wildcard fragments. The exclusions must also round-trip as a single High risk glob.
+const printableGlob = re(String.raw`^[!-~]+\Z`);
+const exclusionGlobs: Check = (value) =>
+  Array.isArray(value) &&
+  value.every(
+    (glob) =>
+      typeof glob === "string" &&
+      printableGlob.test(glob) &&
+      !glob.includes("\\") &&
+      cleanGlob(glob) &&
+      splitItems(glob)[0] === glob,
+  );
+
+const dispatchReviewOptions = {
+  ...MAPS.get("Review-options"),
+  auto_activating_exclude: exclusionGlobs,
+  cross_family_high_risk: (value: unknown) => flag(value) || value === "strict",
+};
+
+/** Dispatch validates these fields for compatibility and cap reads. It neither matches landing
+ * risk paths nor selects reviewers, so the activation and exclusion rules need no evaluation. */
+export function dispatchPolicyField(key: string, value: string, dir: string): Field {
+  if (key === "High risk") {
+    for (const item of splitItems(value)) riskItem(item, dir, true);
+    return { errors: [] };
+  }
+  if (key === "Review-options") return mapField(key, value, dispatchReviewOptions);
+  return parseField(key, value, dir);
 }

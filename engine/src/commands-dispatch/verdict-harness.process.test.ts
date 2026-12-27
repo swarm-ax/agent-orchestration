@@ -129,6 +129,10 @@ export type Case = {
   files?: Record<string, string>;
   remote?: string;
   defers?: boolean;
+  /** Compare all files, normalizing only random row keys and the SQLite library version. */
+  strictState?: boolean;
+  /** Derived file that Python writes and the native path already omits. */
+  oracleOnlyCache?: "selection" | "identity";
   /** orch.py, run on the same sandbox, does not pass the call either. */
   refused?: boolean;
   env?: Record<string, string>;
@@ -237,20 +241,25 @@ export function sandbox(spec: Case, base: string): Sandbox {
     spawnSync("python3", call, { cwd: work, env, timeout: 60_000 });
     assert.ok(readFileSync(join(home, "ledger.jsonl"), "utf8").includes('"event":"gate"'));
   };
-  /** Every file under the home and the checkout, without the writers' random keys and Python's
-   * derived caches, which the engine neither reads nor writes. */
+  const strictState = spec.strictState === true;
+  const contents = (path: string): string => {
+    if (!path.endsWith(".sqlite"))
+      return readFileSync(path, strictState ? "latin1" : "utf8").replaceAll(KEY, "K");
+    if (!strictState) return "";
+    // Bytes 96–99 record the last writer's SQLite library version.
+    return readFileSync(path).fill(0, 96, 100).toString("latin1");
+  };
   const state = () =>
     Object.fromEntries(
       [home, work].flatMap((folder) =>
         readdirSync(folder, { recursive: true, withFileTypes: true })
           .filter((entry) => entry.isFile())
           .map((entry) => join(entry.parentPath, entry.name))
-          .filter((path) => !path.includes("/.git/") && !path.endsWith("-cache.json"))
+          .filter(
+            (path) => strictState || (!path.includes("/.git/") && !path.endsWith("-cache.json")),
+          )
           .sort()
-          .map((path) => [
-            relative(base, path),
-            path.endsWith(".sqlite") ? "" : readFileSync(path, "utf8").replaceAll(KEY, "K"),
-          ]),
+          .map((path) => [relative(base, path), contents(path)]),
       ),
     );
   return { home, cwd, repo, work, env, python, review, state };
@@ -298,8 +307,17 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
         );
         assert.equal(actual.stdout, expected.stdout, expected.stderr);
         assert.equal(actual.exitCode, expected.status);
+        assert.equal(actual.stderr, expected.stderr);
         assert.equal(expected.stderr, "");
-        assert.deepEqual(engine.state(), oracle.state());
+        const engineState = engine.state();
+        const oracleState = oracle.state();
+        if (spec.oracleOnlyCache !== undefined) {
+          const cache = `home/ledger.jsonl.${spec.oracleOnlyCache}-cache.json`;
+          assert.equal(Object.hasOwn(engineState, cache), false);
+          assert.equal(Object.hasOwn(oracleState, cache), true);
+          delete oracleState[cache];
+        }
+        assert.deepEqual(engineState, oracleState);
       } finally {
         rmSync(base, { recursive: true, force: true });
       }

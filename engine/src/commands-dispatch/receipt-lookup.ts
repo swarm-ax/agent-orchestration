@@ -2,7 +2,7 @@ import { dirname } from "node:path";
 
 import { get, readLedger } from "../commands/retro/ledger.ts";
 import { parseJson, readAssets, readPolicy } from "../commands/selection/io.ts";
-import { parseField } from "../commands/selection/policy-fields.ts";
+import { dispatchPolicyField } from "../commands/selection/policy-fields.ts";
 import { preference, type FieldCheck, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import {
@@ -142,7 +142,7 @@ function literal(cwd: string, path: string): string {
 }
 
 function requireQuietPolicy(root: string): void {
-  const check: FieldCheck = (key, value) => parseField(key, value, root).errors;
+  const check: FieldCheck = (key, value) => dispatchPolicyField(key, value, root).errors;
   const policy = readPolicy(root, check, false);
   if (
     policy.warnings.length > 0 ||
