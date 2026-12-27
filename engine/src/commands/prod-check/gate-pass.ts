@@ -73,7 +73,7 @@ export function gatePass(
   )
     return deferNow("the time zone needs Python");
   const { iso, micros } = clock();
-  const inputs = new Map<string, PyJson>([["policy", patterns]]);
+  const inputs = new Map<string, PyJson>([["policy", patterns.map<PyJson>((pattern) => pattern)]]);
   const grants = new Map<string, PyJson>();
   if (prod !== undefined) {
     const { mode, windowMode, incident, until } = prod;
