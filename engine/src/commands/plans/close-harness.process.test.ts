@@ -51,14 +51,17 @@ const content = (path: string): string => {
 /** Every entry below `dir`: kind, mode and content (or link target), so any stray write shows. */
 function tree(dir: string): Tree {
   const taken: Tree = {};
-  for (const name of readdirSync(dir, { recursive: true }).map(String).sort()) {
+  const visit = (name: string): void => {
     const info = lstatSync(join(dir, name));
     const mode = (info.mode & 0o7777).toString(8);
     if (info.isSymbolicLink()) taken[name] = `link ${readlinkSync(join(dir, name))}`;
-    else if (info.isDirectory()) taken[name] = `dir ${mode}`;
-    else if (info.isFile()) taken[name] = `file ${mode} ${content(join(dir, name))}`;
+    else if (info.isDirectory()) {
+      taken[name] = `dir ${mode}`;
+      for (const entry of readdirSync(join(dir, name)).sort()) visit(join(name, entry));
+    } else if (info.isFile()) taken[name] = `file ${mode} ${content(join(dir, name))}`;
     else taken[name] = "special";
-  }
+  };
+  for (const name of readdirSync(dir).sort()) visit(name);
   return taken;
 }
 function build(spec: Pick<Case, "files" | "home" | "setup">): {
@@ -82,13 +85,9 @@ function build(spec: Pick<Case, "files" | "home" | "setup">): {
   return { dir, home, work };
 }
 function release(dir: string): void {
-  for (const name of [...readdirSync(dir, { recursive: true }).map(String), ""]) {
-    try {
-      chmodSync(join(dir, name), 0o755);
-    } catch {
-      // Links and special files cannot change mode; removal below decides.
-    }
-  }
+  chmodSync(dir, 0o755);
+  for (const entry of readdirSync(dir, { withFileTypes: true }))
+    if (entry.isDirectory()) release(join(dir, entry.name));
   rmSync(dir, { recursive: true, force: true });
 }
 const envOf = (box: { work: string; home: string }, path: string | undefined = PATH): PlansEnv => ({
