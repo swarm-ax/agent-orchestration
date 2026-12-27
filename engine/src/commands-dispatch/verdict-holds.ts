@@ -45,9 +45,17 @@ export function budgetOptions(
 /** Whether these rounds of one ref use up its review cap. */
 export function capped(
   rounds: readonly PyObject[],
-  { repo, ref }: { repo: string; ref: string },
+  subject: { repo: string; ref: string },
   options: BudgetOptions,
 ): boolean {
+  return ordinaryBudget(budgetHistory(rounds, subject), options).capped;
+}
+
+/** Reconcile repeated runs before locating the receipt that exhausted the budget. */
+export function budgetHistory(
+  rounds: readonly PyObject[],
+  { repo, ref }: { repo: string; ref: string },
+): readonly import("../commands/review/projection.ts").Row[] {
   // `history` groups the rounds of one pull request under one key; this pass keys them as written.
   if (new Set(rounds.map((row) => row.get("ref"))).size > 1) deferNow("two spellings of the ref");
   const found = reviewRows([...rounds.entries()], {
@@ -60,7 +68,7 @@ export function capped(
     shadowMatch: () => true,
   });
   if (found.kind !== "rows") return deferNow("a malformed review round");
-  return ordinaryBudget(found.rows, options).capped;
+  return found.rows;
 }
 
 /** Defers unless Python would let one more reviewer dispatch after these rounds of one ref. */

@@ -27,7 +27,7 @@ function independent(
     models.usableModels(catalog, assets, discovery, now, floor, poolId),
   );
   const same = sameFamilyAllowed(
-    options.cross_family_high_risk,
+    call.risk === "high" && options.cross_family_high_risk,
     options,
     explicitCrossFamily(target.policy),
     exposed,
@@ -61,11 +61,9 @@ export function prepareRange(
   const range = { ...call.range };
   const { target, matched, lines } = readTarget(call, range, host, root, env);
   const policy = target.fresh ? target.policy : {};
-  const review = policy["Review-options"];
-  if (review !== null && typeof review === "object" && Object.hasOwn(review, "by_harness"))
-    deferNow("scoped target review options");
-  const options = reviewOptions({ map: host.assets, text: "" }, policy);
-  const correction = selectCorrection(range, target, host, env);
+  const harness = call.context.harness;
+  const options = reviewOptions({ map: host.assets, text: "", harness }, policy);
+  const correction = selectCorrection(target, { range, host, env, call });
   const promoted = { ...call, range, risk: matched ? "high" : call.risk };
   return {
     call: promoted,

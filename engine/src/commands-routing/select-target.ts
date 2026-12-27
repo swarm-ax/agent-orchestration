@@ -41,19 +41,21 @@ export function readTarget(
     target.error ||
     target.rangeError ||
     target.skillHold !== null ||
-    target.head !== range.head ||
-    target.base !== range.base ||
+    target.head === null ||
+    target.base === null ||
+    (range.base !== "HEAD" && target.base !== range.base.toLowerCase()) ||
+    (range.head !== "HEAD" && target.head !== range.head.toLowerCase()) ||
     (!target.fresh && target.kind !== "stale")
   )
     return deferNow("unresolved review target");
-  const base = uniqueMergeBase(git, range.base, range.head) ?? deferNow("ambiguous review base");
+  const base = uniqueMergeBase(git, target.base, target.head) ?? deferNow("ambiguous review base");
   const lines = target.warnings.map((w) => "warning: " + w);
   // The target can promote even stale ranges. An already high risk still needs the diff.
-  const matched = landingHighRisk({ base, head: range.head }, git, target.policy);
+  const matched = landingHighRisk({ base, head: target.head }, git, target.policy);
   if (matched && call.risk !== "high")
     lines.push("risk promoted to high by target High risk rules");
-  if (range.final && target.fresh && base !== range.base) {
-    lines.push("review base: " + range.base + " -> " + base + " (merge-base)");
+  if (range.final && target.fresh && base !== target.base) {
+    lines.push("review base: " + target.base + " -> " + base + " (merge-base)");
     range.base = base;
   }
   return { target, lines, matched };
