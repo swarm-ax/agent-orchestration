@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -8,6 +17,7 @@ import test from "node:test";
 import { checkLimits } from "./function-limits.ts";
 import { checkJavaScript } from "./js-allowlist.ts";
 import { headroom } from "./line-headroom.ts";
+import { neverNames, sourceNeverNames } from "./scriptc-never-names.ts";
 
 void test("JavaScript requires a reasoned exception", (t) => {
   const root = mkdtempSync(join(tmpdir(), "js-allowlist-"));
@@ -113,6 +123,10 @@ void test("scriptc loop rule reports only nested loop-head patterns with a never
   cpSync(".oxlintrc.json", join(dir, ".oxlintrc.json"));
   symlinkSync(join(process.cwd(), "node_modules"), join(dir, "node_modules"));
   mkdirSync(join(dir, "src"));
+  writeFileSync(
+    join(dir, "src", "helpers.ts"),
+    "export const stopNow = (m: string): never => { throw new Error(m); };\nexport const split = (): never => { throw new Error('x'); };\n",
+  );
   const prelude = `
 declare function deferNow(message: string): never;
 declare function deferKeepingReason(error: unknown, fallback: string): never;
@@ -120,7 +134,9 @@ declare function log(...values: unknown[]): void;
 const labels = ["label"];
 const pairs: [string, { a: string }][] = [["key", { a: "reason" }]];
 const map = new Map(pairs);
+const tiers = new Map<string, [number, number]>();
 `;
+  const head = "for (const [k, { a }] of map)";
   const cases = [
     [
       "map",
@@ -129,6 +145,16 @@ const map = new Map(pairs);
     ],
     ["let-array", "for (let [k, { a }] of pairs) if (a) deferNow(k);", 1],
     ["entries", "for (const [k, { a }] of map.entries()) if (a) deferKeepingReason(k, a);", 1],
+    [
+      "nested-array",
+      "for (const [level, [weight, n]] of tiers) if (weight > n) deferNow(level);",
+      1,
+    ],
+    [
+      "flat-array",
+      "for (const [level, wn] of tiers) { const [weight, n] = wn; if (weight > n) deferNow(level); }",
+      0,
+    ],
     ["flat", "for (const [k, info] of map) { const { a } = info; if (a) deferNow(k); }", 0],
     ["no-call", "for (const [k, { a }] of map) if (a) throw new Error(k);", 0],
     [
@@ -141,6 +167,27 @@ const map = new Map(pairs);
       "for (const [k, { a }] of map.set(deferNow('x'), { a: 'reason' })) log(k, a);",
       0,
     ],
+    [
+      "local-helper",
+      `function bail(m: string): never { throw new Error(m); }\n${head} if (a) bail(k);`,
+      1,
+    ],
+    [
+      "member-call",
+      `const holder = { fail(reason: string): never { throw new Error(reason); } };\n${head} if (a) holder.fail(k);`,
+      1,
+    ],
+    ["alias", `const d = deferNow;\n${head} if (a) d(k);`, 1],
+    [
+      "local-arrow",
+      `const d = (m: string): never => { throw new Error(m); };\n${head} if (a) d(k);`,
+      1,
+    ],
+    ["imported-helper", `import { stopNow } from "./helpers.ts";\n${head} if (a) stopNow(k);`, 1],
+    ["namespace-member", `import * as h from "./helpers.ts";\n${head} if (a) h.stopNow(k);`, 1],
+    ["other-member", `${head} log(a.split(","));`, 0],
+    ["local-returning", `const stopNow = (m: string) => m.length;\n${head} log(stopNow(k));`, 0],
+    ["returning-alias", `const d = log;\n${head} d(k);`, 0],
   ] as const;
   const files = cases.map(([name, source]) => {
     const file = join("src", name + ".ts");
@@ -168,4 +215,31 @@ const map = new Map(pairs);
       assert.ok(item.message.includes("https://github.com/vercel-labs/scriptc/issues/5798"));
     }
   }
+});
+
+void test("scriptc loop rule reads every never-returning name declared in src", () => {
+  const found = sourceNeverNames(join(process.cwd(), "src"));
+  const expected = (
+    "conflictDefer defer deferKeepingReason deferNow fail finish refuse rejectUnknown " +
+    "removedFromQueue usageError stale hold unavailable noNetwork lockBusy usage unreadable " +
+    "deferProbe missing escaped reject unread invalid unsupported once readFailure failLedger " +
+    "split onError busy"
+  ).split(" ");
+  assert.deepEqual(
+    expected.filter((name) => !found.all.has(name)),
+    [],
+  );
+  assert.ok(found.members.has("fail") && !found.members.has("deferNow"));
+  assert.ok(!found.all.has("valueOf") && !found.all.has("return"));
+  assert.deepEqual([...neverNames("const f = (a: string): never => g(a);").all], ["f"]);
+  const walk = (dir: string): string[] =>
+    readdirSync(dir, { recursive: true, encoding: "utf8" }).map((entry) => join(dir, entry));
+  const unread = walk(join(process.cwd(), "src")).filter(
+    (file) =>
+      file.endsWith(".ts") &&
+      !file.endsWith(".test.ts") &&
+      /\)\s*:\s*never\b|=>\s*never\b/u.test(readFileSync(file, "utf8")) &&
+      neverNames(readFileSync(file, "utf8")).all.size === 0,
+  );
+  assert.deepEqual(unread, []);
 });

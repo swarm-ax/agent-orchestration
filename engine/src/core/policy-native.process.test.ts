@@ -59,14 +59,16 @@ function report(minItems: number, decay: number): string[] {
 console.log(report(5, 1));
 `;
 
+// scriptc exits through SIGSEGV today; a variant of the repro ended with SIGTRAP (status 133 under a shell).
+const CRASH_STATUSES = [132, 133, 134, 135, 139];
+
 void test(
-  "scriptc release builds crash on the nested loop destructuring repro",
+  "scriptc release and speed builds crash on the nested loop destructuring repro",
   { skip: !CLANG && "clang is not on PATH, so scriptc cannot build the native probe here" },
   (t) => {
     const root = mkdtempSync(join(tmpdir(), "orch-scriptc-loop-native-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const source = join(root, "repro.ts");
-    const binary = join(root, "repro");
     writeFileSync(source, loopRepro);
     const env = {
       ...process.env,
@@ -75,31 +77,36 @@ void test(
       SCRIPTC_STATE_DIR: join(root, "scriptc-state"),
       SCRIPTC_CACHE_DIR: join(root, "scriptc-cache"),
     };
-    const build = spawnSync(
-      scriptc,
-      [
-        "build",
-        source,
-        "--optimization",
-        "release",
-        "--node-islands",
-        "off",
-        "--strip",
-        "--no-keep-llvm",
-        "-o",
-        binary,
-      ],
-      { encoding: "utf8", env, cwd: root, timeout: 90_000 },
-    );
-    assert.ifError(build.error);
-    assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
-    const native = spawnSync(binary, [], { cwd: root, encoding: "utf8", timeout: 20_000 });
-    assert.ifError(native.error);
-    if (native.status === 0) {
-      assert.fail("scriptc fixed #5798: delete the lint rule, its fixtures and this test");
+    const fixed: string[] = [];
+    for (const level of ["release", "speed"]) {
+      const binary = join(root, `repro-${level}`);
+      const build = spawnSync(
+        scriptc,
+        ["build", source, "--optimization", level, "--node-islands", "off"].concat([
+          "--strip",
+          "--no-keep-llvm",
+          "-o",
+          binary,
+        ]),
+        { encoding: "utf8", env, cwd: root, timeout: 90_000 },
+      );
+      assert.ifError(build.error);
+      assert.equal(build.status, 0, `${level}: ${build.stdout}${build.stderr}`);
+      const native = spawnSync(binary, [], { cwd: root, encoding: "utf8", timeout: 20_000 });
+      assert.ifError(native.error);
+      if (native.status === 0) fixed.push(level);
+      else {
+        const crashed = native.signal !== null || CRASH_STATUSES.includes(native.status ?? 0);
+        const detail = `signal ${native.signal}, status ${native.status}, stderr ${native.stderr.slice(0, 300)}`;
+        assert.ok(crashed, `${level}: the repro no longer ends abnormally (${detail})`);
+      }
     }
-    assert.equal(native.signal, "SIGSEGV", native.stderr);
-    assert.equal(native.stdout, "");
-    assert.equal(native.stderr, "");
+    assert.deepEqual(
+      fixed,
+      [],
+      fixed.length === 2
+        ? "scriptc fixed #5798 under release and speed: delete the lint rule, its fixtures and this test"
+        : `scriptc no longer crashes under ${fixed.join(", ")} (#5798, https://github.com/vercel-labs/scriptc/issues/5798): the other level still does, so keep the rule and narrow this test; delete the rule only once BOTH release and speed run the repro without crashing`,
+    );
   },
 );

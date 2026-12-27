@@ -113,7 +113,17 @@
     {
       "files": ["src/**/*.ts"],
       "rules": {
-        "parity/no-raw-regex": "error",
+        "parity/no-raw-regex": "error"
+      }
+    },
+    {
+      "files": [
+        "src/**/*.ts",
+        "tooling/policy-native-probe.ts",
+        "tooling/projection-parity.ts",
+        "tooling/projection-queries.ts"
+      ],
+      "rules": {
         "scriptc/no-loop-destructuring-with-never": "error"
       }
     },
