@@ -144,23 +144,19 @@ const retired = [
   "release.notify",
 ] as const;
 
-// Removing these from the example would change command routing for a new install.
-const shippedLegacy = new Set<string>([
-  "evidence_store",
-  "ledger.usage_rotate_bytes",
-  "ledger.session_export_skip_ratio",
-  "review.repo_transfers",
-]);
-
 /** Called only after the assets pass validation. */
 export function retirementWarnings(assets: YamlMap, example: YamlMap): string[] {
-  const unchangedExample = isDeepStrictEqual(assets, example);
-  return retired
-    .filter((key) => preference(assets, key) !== undefined)
-    .filter((key) => !unchangedExample || !shippedLegacy.has(key))
-    .map(
-      (key) =>
-        `warning: preferences.${key} is retired, will stop applying. ` +
-        `Remove preferences.${key} from the assets YAML and delete any parent mapping it empties.`,
-    );
+  return (
+    retired
+      // A key the example still ships still acts: warn once the host's value differs from it.
+      .filter((key) => {
+        const value = preference(assets, key);
+        return value !== undefined && !isDeepStrictEqual(value, preference(example, key));
+      })
+      .map(
+        (key) =>
+          `warning: preferences.${key} is retired and will stop applying. ` +
+          `Remove preferences.${key} from the assets YAML and delete any parent mapping it empties.`,
+      )
+  );
 }

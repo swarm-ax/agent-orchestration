@@ -88,11 +88,11 @@ function differential(cases: Case[]): void {
       const [exitCode, stdout, stderr] = answers[at] ?? [-1, "", ""];
       if (spec.accepted) {
         assert.equal(exitCode, 0, spec.name);
-        assert.ok(!stdout.includes("retired, will stop applying"), spec.name);
+        assert.ok(!stdout.includes("retired and will stop applying"), spec.name);
         const warnings = (spec.retired ?? [])
           .map(
             (key) =>
-              `warning: preferences.${key} is retired, will stop applying. Remove preferences.${key} from the assets YAML and delete any parent mapping it empties.\n`,
+              `warning: preferences.${key} is retired and will stop applying. Remove preferences.${key} from the assets YAML and delete any parent mapping it empties.\n`,
           )
           .join("");
         assert.deepEqual(
@@ -238,15 +238,15 @@ await test("every own preference is Python's at its bounds", () => {
 
 await test("only validated legacy settings add retirement warnings to Python's report", () => {
   const evidence =
-    "  evidence_store:\n    enabled: auto\n    command: swarmready evidence\n" +
+    "  evidence_store:\n    enabled: false\n    command: swarmready evidence\n" +
     "    producer: agent-orchestration\n    repo: null\n    timeout_seconds: 2\n";
   differential([
     {
-      name: "all nine, alongside Python's existing warning",
+      name: "every key that can differ from the example, alongside Python's existing warning",
       body:
         "preferences:\n" +
         evidence +
-        "  ledger: {layout: single, usage_rotate_bytes: 0, retention_enabled: false, retention_days: 90, session_export_skip_ratio: 0.1}\n" +
+        "  ledger: {layout: single, usage_rotate_bytes: 0, retention_enabled: false, retention_days: 90, session_export_skip_ratio: 0.2}\n" +
         "  review: {repo_transfers: {}}\n  rebalance: off\n  release: {notify: none}\n" +
         "  models: {avoid: [no-such-model]}\n",
       accepted: true,
@@ -257,7 +257,6 @@ await test("only validated legacy settings add retirement warnings to Python's r
         "ledger.retention_enabled",
         "ledger.retention_days",
         "ledger.session_export_skip_ratio",
-        "review.repo_transfers",
         "rebalance",
         "release.notify",
       ],
@@ -280,24 +279,15 @@ await test("only validated legacy settings add retirement warnings to Python's r
   ]);
 });
 
-await test("the shipped legacy values are quiet only in a fresh copy of the example", () => {
+await test("legacy values the example still ships are quiet in any copy of it", () => {
   const body = readFileSync(join(scripts, "../assets/assets.example.yaml"), "utf8");
+  const edited = body
+    .split("\n")
+    .filter((line) => !line.startsWith("updated:"))
+    .join("\n");
   differential([
     { name: "fresh copy", body, accepted: true },
-    {
-      name: "edited copy",
-      body: body
-        .split("\n")
-        .filter((line) => !line.startsWith("updated:"))
-        .join("\n"),
-      accepted: true,
-      retired: [
-        "evidence_store",
-        "ledger.usage_rotate_bytes",
-        "ledger.session_export_skip_ratio",
-        "review.repo_transfers",
-      ],
-    },
+    { name: "edited copy", body: edited, accepted: true },
   ]);
 });
 
