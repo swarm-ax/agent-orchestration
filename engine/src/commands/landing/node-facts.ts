@@ -330,3 +330,21 @@ export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.Policy
 export { p9a };
 
 export { admissionReader, replayObjects } from "./admission-io.ts";
+
+// Legacy association holds inspect harness overlays first.
+export function checkGlobalPools(assets: YamlMap): void {
+  const providers = assets.get("providers");
+  if (providers === undefined) return;
+  if (!Array.isArray(providers)) defer("providers is not a list");
+  ld.checkedView(new Map([["providers", providers]]));
+}
+
+export function landingPaths(o: Env, files: ReturnType<typeof f.nodeStateFiles>) {
+  const exp = (p: string) => f.pyJoin(o.cwd, f.expandUser(p, o.env));
+  const apOf = (a: ld.LandArgs) =>
+    exp(ld.optStr(a, "assets") ?? assetsPath(o.env, o.env["HOME"] ?? ""));
+  const ledgerOf = (a: ld.LandArgs) =>
+    exp(ld.optStr(a, "ledger") ?? f.pyJoin(f.pySplit(files.abspath(apOf(a)))[0], "ledger.jsonl"));
+  const lockPath = (p: string) => f.reviewsLockPath(files.realpath(p));
+  return { exp, apOf, ledgerOf, lockPath };
+}

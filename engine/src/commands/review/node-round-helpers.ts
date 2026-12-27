@@ -8,11 +8,11 @@ import { flagStamp, localStamp } from "../ledger/clock.ts";
 import { skillVersion } from "../ops/usage-store.ts";
 import { deferralReason } from "../shared/result.ts";
 import type { Row } from "./projection.ts";
-import { Defer } from "./report-text.ts";
+import { Defer, isAscii } from "./report-text.ts";
 import type { RoundAssets } from "./round-inputs.ts";
 
 export { nodeTailHooks, reviewAuthorRuns, validateReviewEvidence } from "./turn-hooks.ts";
-export { Defer, deferralReason, preference };
+export { Defer, deferralReason, isAscii, preference };
 export type { RoundAssets, Row };
 export type Env = Readonly<Record<string, string | undefined>>;
 export type Print = (line: string) => void;
