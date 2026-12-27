@@ -374,8 +374,8 @@ for (const name of ["Route", "CODEX", "unknown", "cx"]) {
       });
       assert.equal(readFileSync(ts.assets, "utf8"), expected.assetsBytes);
       assert.deepEqual(
-        normRow(JSON.parse(readFileSync(ts.ledger, "utf8"))),
-        normRow(expected.ledgerRows[0]!),
+        normRow(JSON.parse(readFileSync(ts.ledger, "utf8")) as Record<string, unknown>),
+        normRow(expected.ledgerRows[0] ?? {}),
       );
     } finally {
       py.cleanup();
@@ -398,5 +398,28 @@ await test("exhaust refuses an ambiguous scope before locking", () => {
     assert.equal(existsSync(sb.ledger), false);
   } finally {
     sb.cleanup();
+  }
+});
+
+await test("a route shared across scopes needs a harness before exhaust can write", () => {
+  const yaml = BASIC.replace(
+    "    note_keep:",
+    "    aliases: {other: route}\n    note_keep:",
+  ).replace("[cx]", "{t3: Route}");
+  const py = makeSandbox(yaml);
+  const ts = makeSandbox(yaml);
+  try {
+    const argv = ["route", "limit", "--run-id", "scope", "--repo", "demo"];
+    const oracle = runPython(py, argv);
+    assert.equal(oracle.exitCode, 1);
+    assert.ok(oracle.stdout.includes("--harness"));
+    const result = runExhaust([...argv, "--now", NOW], makeEnv(ts));
+    assert.deepEqual(result, { status: "defer", reason: "unscoped provider alias" });
+    assert.equal(readFileSync(ts.assets, "utf8"), yaml);
+    assert.equal(hasLock(join(ts.home, ".config/agent-orchestration")), false);
+    assert.equal(existsSync(ts.ledger), false);
+  } finally {
+    py.cleanup();
+    ts.cleanup();
   }
 });

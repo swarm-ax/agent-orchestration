@@ -7,7 +7,7 @@ import {
   type Context,
   type Scan,
 } from "../../commands-routing/rank.ts";
-import type { YamlMap } from "../../core/entry.ts";
+import type { YamlMap, YamlValue } from "../../core/entry.ts";
 import { capacityOverlay, type Row } from "../../outcomes/entry.ts";
 import * as models from "../../reviewer-selection/entry.ts";
 import { ledgerLines } from "../ledger/reader.ts";
@@ -37,7 +37,17 @@ type Selection = {
 };
 type Run = { provider: string; scoped: boolean; manual: boolean };
 
-function selectionHistory(path: string, capacity?: Row): Row[] {
+const INERT = new Set([
+  "select",
+  "select-receipt",
+  "review-round",
+  "gate",
+  "usage",
+  "handback-receipt",
+  "retro",
+]);
+
+function selectionHistory(path: string, single: boolean, capacity?: Row): Row[] {
   const rows: Row[] = [];
   for (const { text } of ledgerLines(path)) {
     if (text.trim() === "") continue;
@@ -48,6 +58,14 @@ function selectionHistory(path: string, capacity?: Row): Row[] {
       deferNow("selection history needs Python");
     }
     if (row?.event === "capacity") rows.push(row);
+    else if (
+      single &&
+      row &&
+      (INERT.has(String(row.event)) ||
+        (row.event === "complete" && row.outcome === "ok" && row.findings === 0) ||
+        (row.event === "dispatch-check" && row.result === "match"))
+    )
+      continue;
     else if (row?.event !== "friction" && row?.event !== "capacity-success")
       deferNow("selection history needs Python");
   }
@@ -147,7 +165,7 @@ function ladder(scan: Scan, tier: string, floor: number, coordination: string, s
   return { lines, action: action + "; log it with --role orchestrator --rubric <rubric>" };
 }
 
-function selectionContext(input: Selection, assets: YamlMap, capacity?: Row) {
+function selectionContext(input: Selection, assets: YamlMap, single: boolean, capacity?: Row) {
   const { vals, catalog, now, ledger } = input;
   const orchestrator = vals.has("--self") || vals.get("--role") === "orchestrator";
   const impl = value(vals, "--implementer");
@@ -159,7 +177,9 @@ function selectionContext(input: Selection, assets: YamlMap, capacity?: Row) {
   const floor = Number(floors.get(tier));
   const resolve = models.resolver(catalog);
   const clock = { ms: now.ms, offsetMinutes: now.off };
-  const cooled = capacityOverlay(assets, selectionHistory(ledger, capacity), resolve, clock);
+  const history = selectionHistory(ledger, single, capacity);
+  const view = models.viewed(assets, history);
+  const cooled = capacityOverlay(view.assets, view.rows, resolve, clock);
   const context: Context = {
     assets: cooled,
     floor,
@@ -174,7 +194,7 @@ function selectionContext(input: Selection, assets: YamlMap, capacity?: Row) {
   return { context, tier };
 }
 
-function unsupportedGroup(group: YamlMap): boolean {
+function unsupportedGroup(group: YamlMap, single: boolean): boolean {
   const name = group.get("name");
   const offered = group.get("models");
   const locks = group.get("exhausted_models");
@@ -188,32 +208,96 @@ function unsupportedGroup(group: YamlMap): boolean {
       [...locks.values()].some(
         (stamp) => typeof stamp !== "string" || !(stamp.endsWith("+00:00") || stamp.endsWith("Z")),
       )) ||
-    group.has("resets_at") ||
+    (group.has("resets_at") &&
+      !(
+        single &&
+        group.get("status") === "ok" &&
+        typeof group.get("used_percent") === "number" &&
+        typeof group.get("window") === "string"
+      )) ||
     group.has("windows")
   );
+}
+
+function checkOptions(assets: YamlMap, single: boolean): void {
+  const unsupported = (p: YamlMap) =>
+    (p.has("service_tier") && p.get("service_tier") !== "default") ||
+    (p.get("status") === "exhausted" && single
+      ? ["resets_at", "renews", "windows"]
+      : ["resets_at", "resets", "renews", "windows"]
+    ).some((key) => p.has(key)) ||
+    (p.has("pay_per_use") && typeof p.get("pay_per_use") !== "boolean") ||
+    maps(p.get("groups")).some((g) => unsupportedGroup(g, single));
+  if (maps(assets.get("providers")).some(unsupported))
+    deferNow("selection provider options need Python");
+  const prefs = assets.get("preferences");
+  const supported =
+    "tier_floors models capacity quota_reset_timezone relative_reset_lag_minutes below_tier" +
+    (single ? " board ledger selection pay_per_use" : "");
+  if (prefs instanceof Map && single) {
+    for (const [section, keys] of [
+      ["ledger", ["usage_enabled", "repo_aliases"]],
+      ["selection", ["receipt_ttl_hours"]],
+    ] as const) {
+      const values = prefs.get(section);
+      if (
+        values !== undefined &&
+        (!(values instanceof Map) || [...values.keys()].some((key) => !keys.some((k) => k === key)))
+      )
+        deferNow("selection preferences need Python");
+    }
+    if (prefs.has("pay_per_use") && prefs.get("pay_per_use") !== "never")
+      deferNow("selection billing needs Python");
+  }
+  if (prefs instanceof Map && [...prefs.keys()].some((key) => !supported.split(" ").includes(key)))
+    deferNow("selection preferences need Python");
+}
+
+// With only one open offer, reset ordering and successful past selections cannot break a tie.
+function ranking(input: Selection, assets: YamlMap, capacity?: Row) {
+  const { vals } = input;
+  const pairs = pairsOf(vals);
+  const view = models.checkedView(assets);
+  const pool = (pair: string) => view.poolId(pair.split(":")[0] ?? "");
+  const open = pairs.filter(
+    (pair) =>
+      models.providerState(view.assets, pool(pair), {
+        ms: input.now.ms,
+        offsetMinutes: input.now.off,
+      }).status !== "exhausted",
+  );
+  const single =
+    open.length === 1 && open.length < pairs.length && !vals.has("--implementer") && !capacity;
+  checkOptions(assets, single);
+  requireExhaustSelectionAssets(assets, input.path);
+  const { context, tier } = selectionContext(input, assets, single, capacity);
+  const routes = new Map<string, YamlMap>();
+  for (const pair of pairs) {
+    const route = pair.split(":")[0] ?? "";
+    if (route.toLowerCase() === pool(pair).toLowerCase()) continue;
+    const shared = models.providerState(context.assets, pool(pair), context.now).pool;
+    routes.set(route.toLowerCase(), new Map(shared).set("id", route));
+  }
+  if (!routes.size) return { context, tier, pairs, aliased: false };
+  const providers: YamlValue[] = [];
+  for (const row of maps(context.assets.get("providers"))) providers.push(row);
+  for (const row of routes.values()) providers.push(row);
+  const routed: Context = {
+    ...context,
+    assets: new Map(context.assets).set("providers", providers),
+  };
+  return { context: routed, tier, pairs, aliased: true };
 }
 
 function select(input: Selection, run: Run, assets: YamlMap, text: string, capacity?: Row) {
   const { vals } = input;
   if (vals.has("--full") || vals.has("--ui")) deferNow("selection output needs Python");
-  const unsupported = (p: YamlMap) =>
-    (p.has("service_tier") && p.get("service_tier") !== "default") ||
-    ["resets_at", "resets", "renews", "windows"].some((key) => p.has(key)) ||
-    (p.has("pay_per_use") && typeof p.get("pay_per_use") !== "boolean") ||
-    maps(p.get("groups")).some(unsupportedGroup);
-  if (maps(assets.get("providers")).some(unsupported))
-    deferNow("selection provider options need Python");
-  const prefs = assets.get("preferences");
-  const supported =
-    "tier_floors models capacity quota_reset_timezone relative_reset_lag_minutes below_tier";
-  if (prefs instanceof Map && [...prefs.keys()].some((key) => !supported.split(" ").includes(key)))
-    deferNow("selection preferences need Python");
-  requireExhaustSelectionAssets(assets, input.path);
-  const { context, tier } = selectionContext(input, assets, capacity);
-  const pairs = pairsOf(vals);
+  const { context, tier, pairs, aliased } = ranking(input, assets, capacity);
   const scan = rank(context, pairs);
   const notes = noteLines(scan.notes);
+
   if (scan.rows.length === 0) {
+    if (aliased) deferNow("alias hold needs Python");
     if (
       scan.notes.some(
         ([, reason]) => reason.includes("exhausted") || reason.startsWith("capacity backoff"),
@@ -233,7 +317,21 @@ function select(input: Selection, run: Run, assets: YamlMap, text: string, capac
     const selected = ladder(scan, tier, context.floor, coord, self);
     return finish(run, 0, selected.lines, selected.action, text);
   }
-  if (!context.author && context.assets.get("followups") !== undefined)
+  const pending = context.assets.get("followups");
+  if (
+    !context.author &&
+    pending !== undefined &&
+    !(
+      Array.isArray(pending) &&
+      pending.every(
+        (f) =>
+          f instanceof Map &&
+          f.get("kind") === "resume" &&
+          !models.truthy(f.get("on_recovery")) &&
+          (models.parseTime(f.get("after"), context.now) ?? 0) > context.now.ms,
+      )
+    )
+  )
     deferNow("due follow-ups need Python");
   const pick = dispatchRef(pickable(scan));
   const action = context.author

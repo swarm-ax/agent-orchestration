@@ -1,14 +1,14 @@
 import { accessSync, closeSync, constants, lstatSync, readSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
-import { assetsPath, preference, type YamlMap } from "../../core/entry.ts";
+import { assetsPath, preference } from "../../core/entry.ts";
 import { parseEntryLine, retention, type Row } from "../../host/ledger.ts";
 import { capabilityFailure, probeCapabilityLines } from "../../outcomes/capabilities.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { parseInstant } from "../../supervision/text.ts";
 import { ledgerLines, openSegment, type ReadFailure } from "../ledger/reader.ts";
 import { deferNow, finish, guarded, handled, type CommandResult } from "../shared/result.ts";
-import { admitAssetsMapping } from "./admit.ts";
+import { capabilityAssets, lockMissingAccounts } from "./probe-accounts.ts";
 
 export type ProbeCapabilitiesOptions = {
   readonly cwd?: string;
@@ -21,7 +21,7 @@ const LEDGER_ADVISORY =
   "advisory: restore read access to the ledger and rerun probe --capabilities";
 const SWITCHES = new Set(["--capabilities", "--full"]);
 const VALUES = new Set(["--assets", "--ledger", "--now"]);
-const LIVE_IDS = new Set(["antigravity", "claude", "codex"]);
+
 const MAX_ASSETS_BYTES = 1024 * 1024;
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const exists = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
@@ -109,19 +109,6 @@ function checkFastTierConfig(
   }
 }
 
-function checkManualProviders(assets: YamlMap): void {
-  const providers = assets.get("providers");
-  if (!Array.isArray(providers)) return;
-  for (const pool of providers) {
-    if (!(pool instanceof Map)) deferNow("provider layout needs Python");
-    const id = pool.get("id");
-    if (typeof id !== "string" || LIVE_IDS.has(id.toLowerCase()) || pool.has("probe"))
-      deferNow("provider sampling needs Python");
-    if (pool.has("groups") || pool.get("status") === "exhausted")
-      deferNow("provider quota refresh needs Python");
-  }
-}
-
 function readAssets(path: string): string {
   const segment = openSegment(path, (_kind, reason) => deferNow(reason));
   if (segment === undefined) deferNow("probe needs an existing plain assets file");
@@ -140,28 +127,33 @@ function readAssets(path: string): string {
 const hasEntries = (value: unknown): boolean =>
   value !== undefined && value !== null && !(Array.isArray(value) && value.length === 0);
 
-function checkAssets(path: string, beside: string): void {
+function checkAssets(
+  path: string,
+  env: NonNullable<ProbeCapabilitiesOptions["env"]>,
+  home?: string,
+): string[] {
   const text = readAssets(path);
-  const assets = admitAssetsMapping(text);
+  const { assets, notices } = capabilityAssets(text, path, env, home);
   if (!text.split("\n").some((line) => line.startsWith("providers:")))
     deferNow("initializing probe assets needs Python");
-  checkManualProviders(assets);
+
   if (
-    hasEntries(assets.get("followups")) ||
     hasEntries(preference(assets, "approved_fast")) ||
     hasEntries(preference(assets, "approved_emergency"))
   )
     deferNow("probe follow-ups or approvals need Python");
   const layout = preference(assets, "ledger.layout");
   if (layout !== undefined && layout !== "single") deferNow("ledger layout needs Python");
-  if (exists(join(beside, "catalog.local.yaml"))) deferNow("local catalog needs Python");
+
   const lock = path + ".lock";
   const lockInfo = lstatSync(lock, { throwIfNoEntry: false });
   if (lockInfo !== undefined && !lockInfo.isFile()) deferNow("assets lock needs Python");
   accessSync(lockInfo === undefined ? dirname(path) : lock, constants.W_OK);
+  return notices;
 }
 
-function failLedger(kind: ReadFailure, reason: string): never {
+function failLedger(kind: ReadFailure, reason: string, sampling: boolean): never {
+  if (sampling) deferNow(reason);
   if (kind === "encoding" || kind === "access" || kind === "unreachable")
     return finish(handled(0, [LEDGER_ADVISORY, ACTION]));
   return deferNow(reason);
@@ -178,7 +170,12 @@ function checkEvidenceTime(row: Row, wallClockMs: number | undefined): void {
     deferNow("ledger evidence is within the wall clock's current millisecond");
 }
 
-function readEvidence(ledger: string, useCache: boolean, wallClockMs?: number): Row[] {
+function readEvidence(
+  ledger: string,
+  useCache: boolean,
+  sampling: boolean,
+  wallClockMs?: number,
+): Row[] {
   if (
     useCache &&
     (exists(ledger + ".selection-cache.json") || exists(ledger + ".archives.selection-cache.json"))
@@ -186,7 +183,10 @@ function readEvidence(ledger: string, useCache: boolean, wallClockMs?: number): 
     deferNow("cached capability evidence needs Python");
   const keep = retention();
   const rows: Row[] = [];
-  for (const { text } of ledgerLines(ledger, { stable: true, fail: failLedger })) {
+  for (const { text } of ledgerLines(ledger, {
+    stable: true,
+    fail: (kind, reason) => failLedger(kind, reason, sampling),
+  })) {
     const row = parseEntryLine(text, true);
     if (row === undefined) continue;
     if (row.event !== "dispatch-check") {
@@ -201,7 +201,7 @@ function readEvidence(ledger: string, useCache: boolean, wallClockMs?: number): 
   return rows;
 }
 
-/** Read-only probe runner for the scope where the Python command has no provider or assets updates. */
+/** Capability evidence and provably missing accounts, without sampling or editing assets. */
 export function runProbeCapabilities(
   argv: readonly string[],
   options?: ProbeCapabilitiesOptions,
@@ -218,19 +218,23 @@ export function runProbeCapabilities(
     checkFastTierConfig(cwd, home, env);
     const assets = fileArg(cwd, givenAssets ?? assetsPath(env, home ?? ""));
     const beside = dirname(resolve(assets));
-    checkAssets(assets, beside);
+    const notices = checkAssets(assets, env, home);
     const givenLedger = flags.get("--ledger");
     const ledger =
       givenLedger === undefined ? join(beside, "ledger.jsonl") : fileArg(cwd, givenLedger);
     const rows = readEvidence(
       ledger,
       env.AO_LEDGER_CACHE !== "0",
+      notices.length > 0,
       asOf === undefined ? now : undefined,
     );
     const lines = probeCapabilityLines(rows, {
       asOf: asOf ?? now * 1000,
       full: flags.has("--full"),
     });
-    return handled(0, [...lines, ACTION]);
+    if (!notices.length) return handled(0, [...lines, ACTION]);
+    const n = notices.length;
+    const action = `action: probed ${n} provider(s) (${n} unverified); run select to apply them`;
+    return lockMissingAccounts(assets, handled(0, [...notices, ...lines, action]));
   });
 }

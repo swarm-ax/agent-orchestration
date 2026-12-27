@@ -64,14 +64,17 @@ export function prepareLedger(
 
 export function writeLedgerNote(p: LP, sig: string, out: string[]): void {
   try {
+    const { run_id, ...base } = p.base;
     const line = hostLine(p.env, (host) =>
       rowLine({
-        ...p.base,
+        event: "friction",
+        signature: sig,
+        ...base,
+        note: sig,
+        run_id,
         host_id: host,
         idempotency_key: p.seal.key,
         skill_version: p.seal.version,
-        signature: sig,
-        note: sig,
       }),
     );
     appendLine(p.real, line, p.dur, undefined, undefined, p.at);

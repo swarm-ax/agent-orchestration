@@ -108,13 +108,14 @@ function validateProviders(value: YamlValue | undefined): void {
 }
 
 /** Admit text and parse assets mapping, rejecting unmodelled overlays and layout errors. */
-export function admitAssetsMapping(text: string): YamlMap {
+export function admitAssetsMapping(text: string, project?: (assets: YamlMap) => YamlMap): YamlMap {
   admitAssetsText(text);
   const loaded = parseAssets(text, "<assets>", plainNode);
   if (!loaded.ok) deferNow("assets are not a mapping");
   if (loaded.assets.has("harnesses")) deferNow("harnesses overlay");
-  validateProviders(loaded.assets.get("providers"));
-  return loaded.assets;
+  const assets = project?.(loaded.assets) ?? loaded.assets;
+  validateProviders(assets.get("providers"));
+  return assets;
 }
 
 /** Match Python `_pool_id(view, pid)` for files without a `harnesses:` overlay. */

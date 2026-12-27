@@ -70,11 +70,12 @@ export function readiness(
   catalog: YamlMap,
   available: string[] | undefined,
   now: models.Now,
+  poolId: (id: string) => string,
 ): (entry: YamlMap) => { matched: boolean; usable: string } {
   checkView(assets);
   if (models.truthy(preference(assets, "approved_emergency")))
     deferNow("followup emergency approvals");
-  const scan = { assets, catalog, now, resolve: models.resolver(catalog) };
+  const scan = { assets, catalog, now, poolId, resolve: models.resolver(catalog) };
   const candidates =
     available?.map((pair): PoolOffer => ({ pair, partitioned: true })) ??
     assetOffers(assets, catalog);
@@ -109,7 +110,7 @@ export function readiness(
         const label = usableThrough(scan, pair, need, entry.get("fail_on_low") === true);
         if (label !== undefined) labels.add(partitioned ? label : provider);
       }
-      if (available !== undefined && !matched) matched = matchesOffer(provider, mid, need);
+      if (available !== undefined && !matched) matched = matchesOffer(poolId(provider), mid, need);
     }
     return { matched, usable: [...labels].join(", ") };
   };

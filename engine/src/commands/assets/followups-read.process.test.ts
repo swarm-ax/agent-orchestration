@@ -239,9 +239,11 @@ const defers = [
     assets: heading.replace(provider, provider + duplicateGroups) + active,
   },
   {
-    name: "F7 reviewer-selection deferral",
-    assets: heading.replace(provider, provider + "    aliases: [alternate]\n") + active,
-    reason: "reviewer selection: provider aliases need the harness view",
+    name: "F7 ambiguous alias",
+    assets:
+      heading.replace(provider, provider + "    aliases: [alternate]\n  - id: alternate\n") +
+      active,
+    reason: "ambiguous provider alias",
   },
 ];
 for (const { name, mode = [], assets = heading + active, setup, reason } of defers) {
@@ -255,7 +257,11 @@ for (const { name, mode = [], assets = heading + active, setup, reason } of defe
       encoding: "utf8",
       env: { ...env, PATH: process.env.PATH, HOME: py, AGENT_ORCHESTRATION_ENGINE: "python" },
     });
-    assert.equal(oracle.status, mode.length > 0 ? 1 : 0, oracle.stdout + oracle.stderr);
+    assert.equal(
+      oracle.status,
+      mode.length > 0 || reason !== undefined ? 1 : 0,
+      oracle.stdout + oracle.stderr,
+    );
     const before = readdirSync(en);
     const result = runFollowups(args(en, mode), { home: en, env: { ...env, HOME: en } });
     assert.equal(result.status, "defer", JSON.stringify(result));
@@ -444,6 +450,17 @@ void test("ambiguous listing never stamps or locks assets", (t) => {
   const home = seed(t, yaml);
   const before = readdirSync(home);
   assert.equal(runFollowups(args(home, []), { home, env: { HOME: home } }).status, "defer");
+  assert.deepEqual(readdirSync(home), before);
+  assert.equal(readFileSync(join(home, "assets.yaml"), "utf8"), yaml);
+});
+
+void test("a URL ref with aliases defers without echoing or persisting it", (t) => {
+  const yaml = heading.replace("    status:", "    aliases: {t3: route}\n    status:") + active;
+  const home = seed(t, yaml);
+  const before = readdirSync(home);
+  const argv = args(home, ["--add", "--ref", "https://example.invalid/task?private=marker"]);
+  const result = runFollowups(argv, { home, env: { HOME: home, T3CODE_THREAD_ID: "test" } });
+  assert.deepEqual(result, { status: "defer", reason: "--ref URL needs Python" });
   assert.deepEqual(readdirSync(home), before);
   assert.equal(readFileSync(join(home, "assets.yaml"), "utf8"), yaml);
 });

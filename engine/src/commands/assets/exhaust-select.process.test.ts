@@ -34,7 +34,13 @@ function fixture(yaml: string) {
   const assetsPath = join(cwd, "assets.yaml");
   const ledger = join(cwd, "ledger.jsonl");
   writeFileSync(assetsPath, yaml);
-  const env = { HOME: cwd, TZ: "UTC", AO_HOST_ID: HOST, PATH: process.env.PATH };
+  const env = {
+    AO_ENGINE: "python",
+    HOME: cwd,
+    TZ: "UTC",
+    AO_HOST_ID: HOST,
+    PATH: process.env.PATH,
+  };
   return { cwd, assetsPath, ledger, env };
 }
 
@@ -176,6 +182,15 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
       name: "capacity fallback and replay",
       flags: [...SELECT, "--model", "claude-sonnet-5-5"],
       message: "503 Service Unavailable",
+      rc: 0,
+    },
+    {
+      name: "unique unscoped aliases debit the pool and retain the offered route",
+      flags: [...WORKER, "--available", "Edge:claude-sonnet-5-5,Alt:gpt-6-2-sol"],
+      provider: "EDGE",
+      yaml:
+        YAML.replace("id: claude", "id: claude\n    aliases: {remote: [edge]}") +
+        "    aliases: [alt]\n",
       rc: 0,
     },
     { name: "no catalog match", flags: [...WORKER, "--available", "codex:unknown"], rc: 2 },

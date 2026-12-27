@@ -1,13 +1,22 @@
 import { badPairs, badPairsNote } from "../../commands-routing/inputs.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
+import { admitAssetsMapping } from "./admit.ts";
 import { withSelection } from "./exhaust-model.ts";
 import { COMPLEXITY, pairsOf } from "./exhaust-select.ts";
+import { detectHarness, scopedProviders } from "./followups-actions.ts";
 import { prepareAssetsLines } from "./provider-edit.ts";
 
 export { capacityRedirect, redirect } from "./exhaust-select.ts";
 export { shellQuote } from "../../commands-dispatch/pycompat.ts";
-export { admitAssetsMapping, resolvePoolId } from "./admit.ts";
+export function exhaustReader(
+  env: Readonly<Record<string, string | undefined>>,
+): (lines: readonly string[]) => ReturnType<typeof admitAssetsMapping> {
+  const harness = detectHarness(env);
+  return (lines: readonly string[]) =>
+    admitAssetsMapping(lines.join("\n"), (a) => scopedProviders(a, harness));
+}
+export { resolvePoolId } from "./admit.ts";
 export { parseExhaustArgs, type ExhaustArgs } from "./exhaust-args.ts";
 
 const FLOAT = pythonRegex(
