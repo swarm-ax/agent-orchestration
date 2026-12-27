@@ -29,7 +29,7 @@ import {
 type Vars = Record<string, string>;
 const NOT_UTF8 = "Python output is not UTF-8";
 const LATIN = "en_US.iso88591";
-const UTF8 = { LANG: "C.UTF-8" };
+const UTF8 = { LANG: "C.UTF-8", TZ: "UTC" };
 
 /** One row for each rule of the predicate; the harness itself sets `LANG=C.UTF-8`. */
 const ANSWERED: Vars[] = [

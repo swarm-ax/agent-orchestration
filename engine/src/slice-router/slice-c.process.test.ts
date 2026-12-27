@@ -45,6 +45,8 @@ import {
 // table in README.md lists the same rows.
 const root = new URL("../../../", import.meta.url).pathname;
 const oracle = process.env.ORCH_BIN ?? "";
+// The retro report counts days in UTC only.
+process.env.TZ = "UTC";
 const orch =
   oracle !== ""
     ? { file: oracle, lead: [] as string[] }
@@ -440,7 +442,7 @@ function build(spec: Spec, base: string): Box {
       git("commit", "-q", "-m", "one");
     }
   }
-  const env = { PATH: path, HOME: home, LANG: "C.UTF-8" };
+  const env = { PATH: path, HOME: home, LANG: "C.UTF-8", TZ: "UTC" };
   return { home, work, env: { ...env, AGENT_ORCHESTRATION_ASSETS: join(home, "assets.yaml") } };
 }
 

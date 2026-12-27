@@ -130,8 +130,12 @@ for (const zone of [
 ])
   await inZone(zone, () => defers([[`daily counts in TZ=${zone}`, FULL, DAYS, ZONED]]));
 
-/** Runs `body` without `TZ` on a system whose `/etc/localtime` is the file `real`, or is missing. */
-async function onSystem(real: string | undefined, body: () => Promise<void>): Promise<void> {
+/** Runs `body` without `TZ`, or in `zone`, on a system whose `/etc/localtime` is the file `real`, or is missing. */
+async function onSystem(
+  real: string | undefined,
+  body: () => Promise<void>,
+  zone?: string,
+): Promise<void> {
   const { existsSync, realpathSync } = fs;
   const own = (path: unknown): boolean => path === "/etc/localtime";
   mock.method(fs, "existsSync", (path: string) =>
@@ -142,7 +146,7 @@ async function onSystem(real: string | undefined, body: () => Promise<void>): Pr
   );
   syncBuiltinESMExports();
   try {
-    await inZone(undefined, body);
+    await inZone(zone, body);
   } finally {
     mock.restoreAll();
     syncBuiltinESMExports();
@@ -155,6 +159,12 @@ if (binary === "") {
     await onSystem(`/usr/share/zoneinfo/${zone}`, () =>
       answers([[`the system zone ${zone}`, APP, ledger(LIVE), RUNNING]]),
     );
+  // A `TZ` that is set but empty is no unset one.
+  await onSystem(
+    "/usr/share/zoneinfo/UTC",
+    () => defers([["an empty TZ on a system in UTC", APP, ledger(LIVE), ZONED]]),
+    "",
+  );
   for (const real of [
     "/usr/share/zoneinfo/America/Havana",
     "/usr/share/zoneinfo/right/UTC",
