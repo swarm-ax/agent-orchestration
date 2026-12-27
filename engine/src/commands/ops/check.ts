@@ -3,7 +3,7 @@ import { parseArgs, type Parsed, type Spec } from "./argv.ts";
 import { plainAssets, rejected } from "./check-data.ts";
 import { currentGh, plainAccounts, plainPolicy, recentInstall } from "./check-host.ts";
 import { localCatalog, type LocalCatalog } from "./check-local.ts";
-import { plainCatalog, preferenceWarnings } from "./check-notes.ts";
+import { plainCatalog, preferenceWarnings, retirementWarnings } from "./check-notes.ts";
 import { alternateCheckAssets, runtimeNotes, type RuntimeOptions } from "./check-runtime.ts";
 import { mapping, pinned } from "./check-yaml.ts";
 import { assetsFile, fromCwd, readBounded, textOf } from "./files.ts";
@@ -19,10 +19,10 @@ const SPEC: Spec = {
 const MAX_LIST = 1 << 20;
 // Update with the files; the date is the oldest catalog index plus the days before it draws a note.
 const CATALOG_SHA = "82e0c58e3ac6274372b791fc672017bd47925f5fd754a3d979f05dfd7d96184c";
-const EXAMPLE_SHA = "1b60b4247ad5f9de13fd9c8418fd965d42261a93bfd4328e212095a39204d427";
+const EXAMPLE_SHA = "d133b7d3a0a8cc4ca9fd31f7a2d94643aedbfb570946a93137308aacbee20f4b";
 const FRESH_UNTIL = Date.parse("2026-11-20T00:00:00Z") + 89 * 86_400_000;
 type Yaml = ReturnType<typeof mapping>;
-type Checked = { assets: Yaml; catalog: Yaml; local: LocalCatalog | undefined };
+type Checked = { assets: Yaml; catalog: Yaml; example: Yaml; local: LocalCatalog | undefined };
 type CheckContext = OpsContext & { runtimeOptions?: RuntimeOptions };
 
 /**
@@ -47,7 +47,7 @@ export function checkedAssets(
   const example = pinned("assets/assets.example.yaml", EXAMPLE_SHA, MAX_LIST);
   if (!plainAssets(checked, example, catalog)) deferNow("the assets file needs the full check");
   if (local === undefined && now >= FRESH_UNTIL) deferNow("a catalog index is stale");
-  return { assets, catalog, local };
+  return { assets, catalog, example, local };
 }
 
 function cleanCheck({ flags, on }: Parsed, ctx: CheckContext, preloaded?: Yaml): SelectionResult {
@@ -55,7 +55,7 @@ function cleanCheck({ flags, on }: Parsed, ctx: CheckContext, preloaded?: Yaml):
   const now = ctx.now?.() ?? Date.now();
   const path = assetsFile(ctx, flags.get("--assets"));
   const full = fromCwd(ctx.cwd, path);
-  const { assets, catalog, local } = checkedAssets(
+  const { assets, catalog, example, local } = checkedAssets(
     full,
     now,
     on.has("--full"),
@@ -71,7 +71,13 @@ function cleanCheck({ flags, on }: Parsed, ctx: CheckContext, preloaded?: Yaml):
     recentInstall(ctx, flags.get("--lockfile"), now) &&
     currentGh(ctx);
   const ok = "ok: catalog and assets valid";
-  const lines = [...(local?.lines ?? []), ...warnings, ok, ...notes];
+  const lines = [
+    ...(local?.lines ?? []),
+    ...warnings,
+    ...retirementWarnings(assets, example),
+    ok,
+    ...notes,
+  ];
   return quiet ? handled(0, lines) : deferNow("host report");
 }
 

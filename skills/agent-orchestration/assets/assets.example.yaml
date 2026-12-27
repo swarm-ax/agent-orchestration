@@ -138,9 +138,9 @@ preferences:
     context_unknown_window_ratio: 0.5  # warn when the missing-window share exceeds this fraction
     quota_sample_min_minutes: 15  # minimum interval for similar quota readings (0 disables throttling)
     # These storage settings apply across harnesses.
-    layout: single  # split routes usage and quota samples to a separate stream
-    retention_enabled: false  # enable lossless archive consolidation on ledger-check in split mode
-    retention_days: 90  # minimum age of closed segments in days (positive integer)
+    # layout: single  # legacy setting, defaults to single
+    # retention_enabled: false  # legacy setting, defaults to false
+    # retention_days: 90  # legacy setting, defaults to 90 days
     rotate_bytes: 2097152  # 0 disables rotation of the main stream
     usage_rotate_bytes: 33554432  # 0 disables rotation of the usage stream
     # Index settings may differ per process. Indexing needs hybrid/TS and a trusted native entry
@@ -204,8 +204,7 @@ preferences:
       cap_closures: 2
       repeat_friction: 2
       escalations: 2
-  release:
-    notify: active-only  # active-only | all | none
+  # release: {notify:active-only}  # legacy setting, defaults to active-only
   followups:
     expire_after_days: 7  # days after the later of recording or scheduled date (0 disables)
   plans:
@@ -270,7 +269,7 @@ preferences:
     max_families: 2
     patterns: {}  # additional whole-value regexes by instance, backend, family, or "*"
     text_patterns: {}  # additional case-insensitive message regexes by the same selectors
-  rebalance: suggest
+  # rebalance: suggest  # legacy setting, defaults to suggest
   worker_self_review: cheap
   prod_changes: delegate  # delegate | direct-on-incident | ask
   prod_remote: null  # target Git remote for prod-check; null uses origin
