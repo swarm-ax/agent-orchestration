@@ -198,3 +198,15 @@ await runCases([
     reason: "overlap",
   },
 ]);
+
+for (const [name, file, value] of [
+  ["invalid gate index", "ledger.jsonl.gates.json", '{"invalid":{}}'],
+  ["unusable gate lock", "ledger.jsonl.gates.json.lock.sqlite", "not a database"],
+] as const) {
+  await compare({
+    ...base,
+    name: "reconcile prints gate notes before the request for an " + name,
+    files: { ...files, [receipt]: JSON.stringify({ [request]: { ...prior, item: "a" } }) },
+    home: { "assets.yaml": "{}\n", [file]: value },
+  });
+}

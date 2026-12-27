@@ -4,7 +4,7 @@ import type { PyJson } from "../landing/forge/py-json.ts";
 import { prepareCommandGate } from "../ledger/command-gate.ts";
 import { gateDigest, gateLabel } from "../ledger/gate-rows.ts";
 import { GATE_RECORD_WARNING } from "../ledger/gate-state.ts";
-import { handled } from "../shared/result.ts";
+import { Deferral, handled } from "../shared/result.ts";
 import { save } from "./completion-receipts.ts";
 import type { Target, Edit } from "./dispatch-context.ts";
 import { planRepo } from "./plan-fields.ts";
@@ -50,11 +50,7 @@ export function outcome(
   data?: string,
 ): Edit {
   const code = reason === "dispatch-guard" ? 1 : 0;
-  const result = (notes: string[]) =>
-    handled(code, [
-      ...(data === undefined ? [...lines, ...notes] : [...notes, ...lines]),
-      "action: " + action,
-    ]);
+  const result = (notes: string[]) => handled(code, [...notes, ...lines, "action: " + action]);
   const record =
     reason === undefined && t.host.gateLedger === undefined ? undefined : gate(t, reason);
   return {
@@ -65,7 +61,8 @@ export function outcome(
       if (done.status !== "handled" || done.exitCode !== code || !record) return done;
       try {
         return result(record());
-      } catch {
+      } catch (error) {
+        if (data === undefined && error instanceof Deferral) throw error;
         return result([GATE_RECORD_WARNING]);
       }
     },
