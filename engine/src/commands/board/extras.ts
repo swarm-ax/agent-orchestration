@@ -12,6 +12,8 @@ import { checkPriorityPolicy, validReminderHours, worktreeSummary } from "./extr
 import { absent, type BoardEnv } from "./sandbox.ts";
 import { clock } from "./state.ts";
 
+export { noAlerts } from "./board-alerts.ts";
+
 /** Board settings the report uses as fixed values, or that add a section: the values it models. */
 const BOARD_SETTINGS: readonly (readonly [string, readonly unknown[]])[] = [
   ["stale_hours", [24]],

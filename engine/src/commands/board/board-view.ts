@@ -1,5 +1,5 @@
 // The text report of `board_cmd` over a plans folder that holds plans, including `--mine` and
-// `--ack-version`. Nudge offers, issue flow, JSON and whatever needs the ledger, the forge,
+// `--ack-version`. Nudge offers, issue flow and whatever needs the ledger, the forge,
 // publishing or an unported reader defer.
 import { join, resolve } from "node:path";
 
@@ -29,15 +29,27 @@ import { checkBoardCaller, clock } from "./state.ts";
 const STALE_HOURS = 24;
 const CLOSE_AFTER_DAYS = 2;
 
-type Status = { plan: Plan; rows: Row[]; path: string; age: number; stale: boolean };
+export type BoardStatus = { plan: Plan; rows: Row[]; path: string; age: number; stale: boolean };
+export type BoardProjection = {
+  views: readonly BoardStatus[];
+  skipped: number;
+  needsOwner: number;
+  asked: ReadonlyMap<Row, Asked>;
+  close: string[];
+  decision: string;
+  advisory: string | undefined;
+  backlog: readonly string[];
+};
+type RenderPage = (projection: BoardProjection) => SelectionResult;
 type Ctx = {
   now: number;
   nowIso: string;
   parsed: Parsed;
   full: boolean;
   folded: StatePrefixes | undefined;
+  page: RenderPage | undefined;
 };
-type Line = { view: Status; row: Row; held: boolean };
+type Line = { view: BoardStatus; row: Row; held: boolean };
 
 const capped = <T>(ctx: { full: boolean }, items: T[]): (T | string)[] =>
   ctx.full || items.length <= CAP ? items : [...items.slice(0, CAP), more(items.length - CAP)];
@@ -48,7 +60,7 @@ function half(value: number): string {
   return tie ? ((even % 2 === 0 ? even : even + 1) / 100).toFixed(2) : value.toFixed(2);
 }
 
-function status(ctx: Ctx, plan: Plan, path: string): Status {
+function status(ctx: Ctx, plan: Plan, path: string): BoardStatus {
   const rows = plan.rows ?? [];
   const age = Math.max(0, ctx.now - plan.mtime);
   const open = (row: Row) =>
@@ -58,7 +70,7 @@ function status(ctx: Ctx, plan: Plan, path: string): Status {
   return { plan, rows, path, age: Number(half(age / 3600)), stale };
 }
 
-function closeDue(ctx: Ctx, view: Status): boolean {
+function closeDue(ctx: Ctx, view: BoardStatus): boolean {
   if (view.rows.length === 0 || view.plan.holds.length > 0) return false;
   const done = (row: Row) => stateKind(row.state, ctx.folded) === "done";
   if (!view.rows.every((row) => row.needs === false && done(row))) return false;
@@ -70,7 +82,13 @@ const cellOf = (full: boolean) => (value: string | null) =>
   filled(value) ? (full ? value : shown(value, 50)) : "-";
 
 /** The route, the earlier decision and the other rows of a row that waits on the owner. */
-function ownerLine(full: boolean, view: Status, row: Row, asked: Asked, start: string): string {
+function ownerLine(
+  full: boolean,
+  view: BoardStatus,
+  row: Row,
+  asked: Asked,
+  start: string,
+): string {
   const cell = cellOf(full);
   let line = start;
   let route = ` | plan ${shellQuote(view.path)} | item ${row.id}`;
@@ -136,6 +154,7 @@ export function planBoard(
   advisory?: string,
   owner?: OwnerOpts,
   children?: Children,
+  page?: RenderPage,
 ): SelectionResult {
   const vars = env.env ?? process.env;
   checkBoardCaller(vars, parsed);
@@ -144,7 +163,14 @@ export function planBoard(
   if (!absent(forge)) deferNow("forge cache needs Python");
   const nowIso = clock(parsed, vars).stamp;
   const now = seconds(nowIso) ?? deferNow("time needs Python");
-  const ctx: Ctx = { now, nowIso, parsed, full: parsed.flags.has("--full"), folded };
+  const ctx: Ctx = {
+    now,
+    nowIso,
+    parsed,
+    full: parsed.flags.has("--full"),
+    folded,
+    page,
+  };
   const all = read();
   const views = all
     .filter(
@@ -176,11 +202,11 @@ export type Children = (
   now: string,
 ) => Health;
 
-const lacksTable = (view: Status): boolean =>
+const lacksTable = (view: BoardStatus): boolean =>
   view.plan.rows === undefined && view.plan.holds.length === 0;
 
 /** `_board_decision`: the one `action:` or `ok:` line. */
-function decision(ctx: Ctx, views: readonly Status[], lines: readonly Line[], counts: Counts) {
+function decision(ctx: Ctx, views: readonly BoardStatus[], lines: readonly Line[], counts: Counts) {
   const due = views.filter((view) => closeDue(ctx, view)).length;
   const noTable = views.filter(lacksTable).length;
   const bad = lines.filter(({ row }) => row.needs === null).length;
@@ -242,7 +268,7 @@ function report(
   pdir: string,
   vars: NodeJS.ProcessEnv,
   all: readonly Plan[],
-  views: readonly Status[],
+  views: readonly BoardStatus[],
   advisory: string | undefined,
   owner: OwnerOpts | undefined,
   health: Health,
@@ -258,6 +284,26 @@ function report(
     views,
     pending.map(({ view, row }) => ({ view, row })),
   );
+  const nOwner = pending.length - commands.size;
+  const closing = views.filter((view) => closeDue(ctx, view)).map((view) => view.plan.slug);
+  if (ctx.page !== undefined)
+    return ctx.page({
+      views,
+      skipped: all.filter((plan) => !plan.span).length,
+      needsOwner: nOwner,
+      asked,
+      close: closing,
+      decision: decision(ctx, views, rows, {
+        due: nOwner,
+        unchanged: 0,
+        reuse: commands.size > 0,
+        acknowledged: false,
+        acked: false,
+        advice: health.action,
+      }),
+      advisory,
+      backlog: health.lines,
+    });
   const cell = cellOf(ctx.full);
   const ageLines = views
     .filter((view) => ctx.full || view.stale)
@@ -266,8 +312,6 @@ function report(
         `${view.stale ? "stale" : "plan"}: ${cell(view.plan.slug)} | updated ${view.age < 1e4 ? view.age : deferNow("age form needs Python")}h ago` +
         ` | 0 lagging | owner: ${cell(view.plan.owner)}`,
     );
-  const nOwner = pending.length - commands.size;
-  const closing = views.filter((view) => closeDue(ctx, view)).map((view) => view.plan.slug);
   for (const { row } of rows) if (row.group !== "needs-owner") itemDecisions(row);
   const ov = ownerSection(ctx, vars, pdir, owner, views.length > 0, needsOwner, commands);
   if (ov !== undefined && "exit" in ov) return ov.exit;

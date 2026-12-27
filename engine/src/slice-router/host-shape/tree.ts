@@ -8,6 +8,7 @@ import {
   readlinkSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -257,6 +258,10 @@ export function buildHost(box: string, now: string, path: string): { base: strin
   rmSync(box, { recursive: true, force: true });
   cpSync(join(shape, "home"), home, { recursive: true });
   cpSync(join(shape, "work"), work, { recursive: true });
+  // JSON emits the plan mtime itself. Keep it identical across fresh copies.
+  const boardPlan = join(home, "board-json/plans/garden.md");
+  const boardMtime = 1_796_083_200;
+  utimesSync(boardPlan, boardMtime, boardMtime);
   const state = join(home, ".config/agent-orchestration");
   // Made here: the compiler comparison rejects a committed link among the engine sources.
   symlinkSync("../../../notes/shared-plan.md", join(state, "plans/irrigation.md"));

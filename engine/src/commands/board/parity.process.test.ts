@@ -14,6 +14,8 @@ const OWNED =
   "## Current state\n\n| ID | Item | State | PR / issue | Needs owner | Asked at | Rejected decisions |\n" +
   "|-|-|-|-|-|-|-|\n" +
   '| q1 | Q | pending | #4 | yes: which? | 2026-03-01T00:00:00+00:00 | ["0f"] |\n';
+const jsonTime = ["--now", "2026-03-01T03:30:00+00:00"];
+const planMtime = Date.parse("2026-03-01T00:00:00+00:00") / 1000;
 
 const cases: Case[] = [
   board("no arguments", []),
@@ -45,7 +47,53 @@ const cases: Case[] = [
     "board.json",
   ]),
 
-  board("json", ["--json"], { defers: true }),
+  board("json without a plans folder", ["--json"]),
+  board("json refusal for a malformed owner ID defers", ["--json", "--mine", "bad id"], {
+    defers: true,
+  }),
+  board("json refusal for an empty owner ID defers", ["--json", "--mine="], {
+    defers: true,
+  }),
+  board("json with owner questions", ["--json", "--mine", "owner-1", ...jsonTime], {
+    home: { "plans/asked.md": "Owner thread: owner-1\n\n" + OWNED, "plans/note.md": "# Brief\n" },
+    planMtime,
+  }),
+  board("json exceptions", ["--json", "--exceptions", ...jsonTime], {
+    home: {
+      "plans/asked.md": '<!-- orch:paused {"item q1":"waiting"} -->\n' + OWNED,
+      "plans/empty.md": "## Current state\n",
+      "plans/ready.md": OWNED.replace("yes: which?", "no"),
+    },
+    planMtime,
+  }),
+  board("json requires Python before a paginated response", ["--json", ...jsonTime], {
+    home: { "plans/wide.md": OWNED.replace("which?", "x".repeat(17_000)) },
+    planMtime,
+    defers: true,
+    reason: "board JSON pagination needs Python",
+  }),
+  board("json reserves cursor space at the page limit", ["--json", ...jsonTime], {
+    home: {
+      "plans/wide.md":
+        "## Current state\n\n| ID | Item | State | Needs owner | Note |\n" +
+        "| --- | --- | --- | --- | --- |\n" +
+        `| a1 | A | pending | no | ${"x".repeat(15_599)} |\n`,
+    },
+    planMtime,
+    defers: true,
+    reason: "board JSON pagination needs Python",
+  }),
+  board("json with a configured language", ["--json"], {
+    home: { "assets.yaml": "preferences: {board: {language: fr-CA}}\n" },
+  }),
+  board(
+    "json defers before owner acknowledgement",
+    ["--json", "--mine", "owner-1", "--ack-version", "1.0.0"],
+    {
+      home: { "plans/asked.md": OWNED },
+      defers: true,
+    },
+  ),
   board("full", ["--full"]),
   board("models", ["--models"], { defers: true }),
   board("version acknowledgement without a plans folder", [

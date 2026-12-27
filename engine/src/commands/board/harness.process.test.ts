@@ -10,6 +10,7 @@ import {
   readlinkSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -60,6 +61,8 @@ export type Case = {
   vars?: Record<string, string | undefined>;
   /** The case reads the wall clock: the stamp it writes differs by the clock, so only its form is compared. */
   clock?: boolean;
+  /** Fix the mtime for Markdown files in these fixtures. */
+  planMtime?: number;
   /** The case writes files: the port and the oracle must leave the same tree. */
   mutates?: boolean;
   /** Process umask for both runs. */
@@ -155,10 +158,12 @@ function tree(dir: string, base = dir): Record<string, string> {
   return found;
 }
 
-function lay(dir: string, files: Record<string, string>): void {
+function lay(dir: string, files: Record<string, string>, planMtime?: number): void {
   for (const [name, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(dir, name)), { recursive: true });
-    writeFileSync(join(dir, name), text);
+    const path = join(dir, name);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    if (planMtime !== undefined && name.endsWith(".md")) utimesSync(path, planMtime, planMtime);
   }
 }
 
@@ -178,8 +183,8 @@ function build(spec: Case): Sandbox {
   mkdirSync(home);
   mkdirSync(work);
   for (const dir of spec.homeDirs ?? []) mkdirSync(join(home, dir), { recursive: true });
-  lay(home, spec.home ?? {});
-  lay(work, spec.files ?? {});
+  lay(home, spec.home ?? {}, spec.planMtime);
+  lay(work, spec.files ?? {}, spec.planMtime);
   for (const dir of spec.dirs ?? []) mkdirSync(join(work, dir), { recursive: true });
   link(home, spec.homeLinks ?? {});
   link(work, spec.links ?? {});
@@ -197,6 +202,8 @@ function build(spec: Case): Sandbox {
   const env = {
     PATH: process.env.PATH,
     HOME: home,
+    XDG_STATE_HOME: join(home, ".local/state"),
+    XDG_CONFIG_HOME: join(home, ".config"),
     LANG: "C.UTF-8",
     TZ: process.env.TZ,
     ...spec.vars,

@@ -9,7 +9,15 @@ import { checkoutRoot } from "../selection/io.ts";
 import { action, deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { isThreadId, lexical, pathFlag, THREAD_ID_MAX, type Parsed } from "./args.ts";
 import type { BoardEnv } from "./sandbox.ts";
-import { checkBoardCaller } from "./state.ts";
+import { checkBoardCaller, clock } from "./state.ts";
+
+export function checkJsonArgs(parsed: Parsed, vars: NodeJS.ProcessEnv): void {
+  if (["--ack-version", "--all", "--nudge", "--publish"].some((flag) => parsed.flags.has(flag)))
+    deferNow("board JSON flag combination needs Python");
+  utf8Io(vars);
+  checkBoardCaller(vars, parsed);
+  clock(parsed, vars);
+}
 
 /** What `board_cmd` reads before its first refusal: assets, then the repository policy. */
 export function requireRealHost(env: BoardEnv, parsed: Parsed): AssetsView {

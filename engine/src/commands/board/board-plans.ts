@@ -85,17 +85,15 @@ export type Row = {
   readiness: string;
   blockers: string[];
   threads: string[];
-  /** The raw Decisions, Asked at and Rejected decisions cells. */
   decisions: string;
   asked: string;
   rejected: string;
-  /** Whether the Decisions and Asked at columns are present in the table header. */
   decisionsCol: boolean;
   askedCol: boolean;
   /** `thread_harnesses`: the valid tag of each of the row's threads that has one. */
   harnesses: Record<string, string>;
 };
-export type Use = "board" | "tick" | "backlog";
+export type Use = "board" | "board-json" | "tick" | "backlog";
 export type Plan = {
   slug: string;
   span: boolean;
@@ -160,7 +158,8 @@ function harnessesOf(raw: string, threads: readonly string[]): Record<string, st
 function rowOf(values: readonly string[], columns: ReadonlyMap<string, number>, use: Use): Row {
   const cell = (key: string): string =>
     (values[columns.get(key) ?? -1] ?? "").split(ESCAPED).join("");
-  if (use === "board" && cell("updated").includes("W")) deferNow("week date needs Python");
+  if ((use === "board" || use === "board-json") && cell("updated").includes("W"))
+    deferNow("week date needs Python");
   const owned = OWNER_CELL.exec(cell("owner"));
   const id = cell("id");
   const threads = list(cell("threads"));
@@ -184,7 +183,8 @@ function rowOf(values: readonly string[], columns: ReadonlyMap<string, number>, 
     decisionsCol: columns.has("decisions"),
     askedCol: columns.has("asked"),
     threads,
-    harnesses: use === "tick" ? harnessesOf(cell("harnesses"), threads) : {},
+    harnesses:
+      use === "tick" || use === "board-json" ? harnessesOf(cell("harnesses"), threads) : {},
   };
 }
 

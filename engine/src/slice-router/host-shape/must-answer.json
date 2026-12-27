@@ -925,12 +925,37 @@
   },
   {
     "args": ["board", "--json"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "deferred: backlog ranking needs Python",
     "stage": 2
   },
   {
     "args": ["board", "--json", "--exceptions"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "deferred: backlog ranking needs Python",
+    "stage": 2
+  },
+  {
+    "args": [
+      "board",
+      "--json",
+      "--assets",
+      "{box}/home/board-json/assets.yaml",
+      "--now",
+      "2026-12-01T03:30:00Z"
+    ],
+    "expect": "handled",
+    "stage": 2
+  },
+  {
+    "args": [
+      "board",
+      "--json",
+      "--exceptions",
+      "--assets",
+      "{box}/home/board-json/assets.yaml",
+      "--now",
+      "2026-12-01T03:30:00Z"
+    ],
+    "expect": "handled",
     "stage": 2
   },
   {
