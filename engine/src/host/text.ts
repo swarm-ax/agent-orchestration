@@ -66,7 +66,7 @@ export function plainNode(text: string): void {
 /** Every key and every matched value of the assets is interpreted text. */
 export function admit(value: YamlValue, shown = false): void {
   if (value instanceof Map) {
-    for (const [key, item] of value) {
+    for (const [key, item] of Array.from(value)) {
       interpreted(key);
       admit(item, SHOWN.has(key));
     }

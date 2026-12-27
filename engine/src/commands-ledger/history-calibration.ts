@@ -77,7 +77,7 @@ function report(fit: ReturnType<typeof calibrationFit>, minItems: number, full: 
         `${label} ${level}/${stratum[1]}: n=${n}, weight ${digits(weight, 1)}; shrunk clean ${digits(clean * 100, 0)}%/severe ${digits(severe * 100, 0)}%; score ${digits(estimate.score * 100, 0)}% vs stratum ${digits(quality(estimate.baseline) * 100, 0)}%`,
       );
     }
-    for (const [level, { weight, n }] of tiers)
+    for (const [level, { weight, n }] of Array.from(tiers))
       if (weight >= minItems) efforts.push(`${label} ${level} (${n} escalated)`);
   }
   const evidence = cap(efforts, full).join("; ") || "none";

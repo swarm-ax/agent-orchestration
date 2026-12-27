@@ -42,7 +42,7 @@ export function pyDumps(value: PyJson): string {
   if (isList(value)) return `[${value.map(pyDumps).join(", ")}]`;
   if (isDict(value)) {
     const members: string[] = [];
-    for (const [key, item] of value) members.push(`${pyDumps(key)}: ${pyDumps(item)}`);
+    value.forEach((item, key) => members.push(`${pyDumps(key)}: ${pyDumps(item)}`));
     return `{${members.join(", ")}}`;
   }
   const text = JSON.stringify(value);
@@ -59,7 +59,7 @@ export function pyDumpsCompact(value: PyJson): string {
   if (isList(value)) return `[${value.map(pyDumpsCompact).join(",")}]`;
   if (!isDict(value)) return pyDumps(value);
   const members: string[] = [];
-  for (const [key, item] of value) members.push(`${pyDumps(key)}:${pyDumpsCompact(item)}`);
+  value.forEach((item, key) => members.push(`${pyDumps(key)}:${pyDumpsCompact(item)}`));
   return `{${members.join(",")}}`;
 }
 

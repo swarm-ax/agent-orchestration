@@ -18,6 +18,7 @@ function commits(rc: RC, row: Row) {
   const range = String(row.base) + ".." + String(row.head);
   const result = rc.git(["--no-replace-objects", "rev-list", "--parents", range, "--"]);
   if (result.code !== 0) throw new Defer("cap author history");
+  if (result.text.trim() === "") return new Map<string, number>();
   return new Map(
     result.text
       .trim()
@@ -36,7 +37,7 @@ const primaryAuthor = (row: Row, slot: Row) =>
   row.head === slot.head &&
   rev.truthy(row.model) &&
   roles.includes(String(row.role));
-function authors(rc: RC, spend: Row, slot: Row) {
+export function authors(rc: RC, spend: Row, slot: Row): { names: Set<unknown>; primary: string } {
   const original = commits(rc, spend);
   const current = commits(rc, slot);
   const names = new Set([spend.implementer]);
@@ -67,33 +68,101 @@ function authors(rc: RC, spend: Row, slot: Row) {
   return { names, primary: String(primary?.model ?? spend.implementer) };
 }
 
+function rangeImplementer(rc: RC, spend: Row, slot: Row) {
+  const { primary } = authors(rc, spend, slot);
+  const id = models.resolveImplementer(loadCat(rc.pre), primary)?.get("id");
+  return typeof id === "string" ? id : primary;
+}
+
+function nextSelection(rc: RC, head: string) {
+  const used = new Set<string | undefined>();
+  for (const [, row] of rc.entries ?? []) {
+    const event = row.get("event");
+    if (event === "select") {
+      const role = row.get("role");
+      if (
+        !(role === "reviewer" && rev.truthy(row.get("base"))) &&
+        entryRole({ role }) !== "implementer"
+      )
+        continue;
+    } else if (event !== "select-receipt" && event !== "dispatch-check") continue;
+    used.add(rev.runKey(row.get("run_id")));
+  }
+  let n = 1;
+  while (used.has(`review-${head}-${n}`)) n++;
+  return `review-${head}-${n}`;
+}
+
+export function updatedRangeAction(
+  rc: RC,
+  ref: string,
+  spend: Row,
+  base: string,
+  head: string,
+  only = false,
+): string {
+  const { a, pre, pol } = rc;
+  const root = pre.repoDir;
+  const repo = pol.lp.repo ?? "";
+  const implementer = rangeImplementer(rc, spend, { base, head });
+  const offers = (ld.optStr(a, "available") ?? "") || "@available-models.txt";
+  const setup = offers.startsWith("@")
+    ? "save current provider:model offers in available-models.txt; "
+    : "";
+
+  const files = ["assets", "catalog", "ledger"];
+  const risk = (ld.optStr(a, "risk") ?? "") || "high";
+  const selection = nextSelection(rc, head);
+  const range = ["--base", base, "--head", head];
+  const common = ["--ref", ref, "--repo-dir", root, ...range];
+  const args = ["--role", "reviewer", "--final-review", "--repo", repo, ...common];
+  args.push("--implementer", implementer, "--complexity", "hard");
+  args.push(
+    "--risk",
+    !only && pol.lp.required ? "high" : risk,
+    "--available",
+    offers,
+    "--run-id",
+    selection,
+  );
+  const select = setup + "run " + ld.orchCommand(a, "select", args, files);
+  if (only) return select;
+  const selected = [...common, "--selection", selection];
+  const dispatch = ld.orchCommand(
+    a,
+    "dispatch-check",
+    ["--final-review", ...selected, "--observed", selection + ".json"],
+    files,
+  );
+  const record = ld.orchCommand(
+    a,
+    "review-round",
+    [
+      "--repo-name",
+      repo,
+      ...selected,
+      "--implementer",
+      implementer,
+      "--from-report",
+      selection + ".md",
+      "--evidence",
+      selection,
+    ],
+    files,
+  );
+  const retry = ["--repo", root, "--repo-name", repo, "--ref", ref, "--risk", risk, ...range];
+  const land = ld.landCheckCommand(a, retry, ["repo", "repo_name", "ref", "risk", "base", "head"]);
+  const available = setup ? " --available @available-models.txt" : "";
+  return `${select}; dispatch the selected reviewer for ${base}..${head} (full), save the observation in ${selection}.json and the verdict in ${selection}.md; run ${dispatch}; run ${record}; run ${land}${available}`;
+}
+
 export function pending(rc: RC, ref: string, spend: Row, slot: Row): string {
   const { a, pre, pol } = rc;
   const root = pre.repoDir;
   const repo = pol.lp.repo ?? "";
-  const implementer = () => {
-    const { primary } = authors(rc, spend, slot);
-    const id = models.resolveImplementer(loadCat(pre), primary)?.get("id");
-    return typeof id === "string" ? id : primary;
-  };
-  const select = (base: string, head: string) => {
-    const used = new Set<string | undefined>();
-    for (const [, row] of rc.entries ?? [])
-      if (["select-receipt", "dispatch-check", "select"].some((e) => e === row.get("event")))
-        used.add(rev.runKey(row.get("run_id")));
-    let n = 1;
-    while (used.has(`review-${head}-${n}`)) n++;
-    const offers = ld.optStr(a, "available") ?? "@available-models.txt";
-    const setup = offers.startsWith("@")
-      ? "save current provider:model offers in available-models.txt; "
-      : "";
-    const args = ["--role", "reviewer", "--final-review", "--repo", repo];
-    args.push("--ref", ref, "--repo-dir", root, "--base", base, "--head", head);
-    args.push("--implementer", implementer(), "--complexity", "hard");
-    args.push("--risk", ld.optStr(a, "risk") ?? "high");
-    args.push("--available", offers, "--run-id", `review-${head}-${n}`);
-    return setup + "run " + ld.orchCommand(a, "select", args, ["assets", "catalog", "ledger"]);
-  };
+  const implementer = () => rangeImplementer(rc, spend, slot);
+  const select = (base: string, head: string) =>
+    updatedRangeAction(rc, ref, spend, base, head, true);
   const action = (selection: unknown) =>
     rev.truthy(slot.worker_run) ? "review" : rev.truthy(selection) ? "dispatch" : "recover";
   return rev.pendingCorrection({ a, root, repo, ref, slot, action, select, implementer });

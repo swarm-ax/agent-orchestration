@@ -71,7 +71,7 @@ export function assetsFile(flags: ReturnType<typeof readFlags>, env: SelectionEn
 /** `_merge`: maps merge key by key, anything else replaces. */
 function merge(base: YamlValue | undefined, over: YamlMap): YamlMap {
   const out = new Map(asMap(base));
-  for (const [key, value] of over)
+  for (const [key, value] of Array.from(over))
     out.set(key, value instanceof Map ? merge(out.get(key), value) : value);
   return out;
 }

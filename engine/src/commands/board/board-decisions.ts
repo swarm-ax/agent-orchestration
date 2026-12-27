@@ -63,8 +63,9 @@ export function decisionIndex(plans: readonly Plan[]): Index {
 export function decisionMatches(index: Index, plan: Plan, row: Row): Peer[] {
   const matches = new Map<string, Peer>();
   for (const key of keysOf(row.ref, plan.repo))
-    for (const [location, peer] of index.get(key) ?? [])
+    index.get(key)?.forEach((peer, location) => {
       if (peer.plan !== plan || peer.row.id !== row.id) matches.set(location, peer);
+    });
   return [...matches.values()];
 }
 

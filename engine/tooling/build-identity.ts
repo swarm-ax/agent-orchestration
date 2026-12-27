@@ -15,6 +15,7 @@ export const ENGINE_INPUT_FILES = [
   "tooling/build-identity.ts",
   "tooling/build-node-bundle.ts",
   "tooling/native-build.ts",
+  "tooling/parity/scriptc-map-iter-guard.ts",
 ] as const;
 
 const defaultEngineRoot = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/u, "");

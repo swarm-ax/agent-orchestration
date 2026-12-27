@@ -182,7 +182,7 @@ function readLenientRows(visible: string[], first: number, end: number, columns:
     if (row.length !== columns.length) skipped += 1;
     else if (itemId.test(id) && !rows.has(id)) rows.set(id, row);
   }
-  for (const [id, count] of counts) if (count > 1) rows.delete(id);
+  for (const [id, count] of Array.from(counts)) if (count > 1) rows.delete(id);
   return { rows, skipped };
 }
 

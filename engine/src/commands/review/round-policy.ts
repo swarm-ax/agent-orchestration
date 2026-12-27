@@ -77,7 +77,7 @@ function projected(field: string, option: string, value: PyJson): [PyJson, boole
   if (field !== "Review-options" || option !== "by_harness") return [value, false];
   const result = new Map<string, PyJson>();
   let dropped = false;
-  for (const [name, options] of value) {
+  for (const [name, options] of Array.from(value)) {
     if (!isDict(options)) {
       result.set(name, options);
       continue;
@@ -97,7 +97,7 @@ export function typed(key: string, raw: string): [Map<string, PyJson>, boolean] 
   const known = words(PROCESS_MAPS[key]);
   let unknown = [...value.keys()].some((name) => !known.includes(name));
   const kept = new Map<string, PyJson>();
-  for (const [name, item] of value) {
+  for (const [name, item] of Array.from(value)) {
     if (!known.includes(name)) continue;
     const [option, lost] = projected(key, name, item);
     unknown ||= lost;
@@ -195,7 +195,7 @@ export function compatibility(root: string, env?: NodeJS.ProcessEnv): string | u
 
 export function policyCompatibility(policy: Policy): string | undefined {
   if (!policy.found) return undefined;
-  for (const [key, raw] of policy.fields)
+  for (const [key, raw] of Array.from(policy.fields))
     if (Object.hasOwn(PROCESS_MAPS, key) && typed(key, raw)?.[1] === true)
       throw new Defer("an unknown policy key warns with the install's update command");
   const declared = policy.fields.get("Skill-version");

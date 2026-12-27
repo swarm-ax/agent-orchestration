@@ -69,8 +69,8 @@ const PROVIDER: Record<string, Rule> = {
 
 function shaped(value: YamlValue, rules: Record<string, Rule>): boolean {
   if (!(value instanceof Map)) return false;
-  for (const [key, item] of value)
-    if (!Object.hasOwn(rules, key) || rules[key]?.(item) !== true) return false;
+  for (const key of value.keys())
+    if (!Object.hasOwn(rules, key) || rules[key]?.(value.get(key) ?? null) !== true) return false;
   return true;
 }
 

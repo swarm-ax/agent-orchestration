@@ -70,13 +70,14 @@ const selections = new Set<unknown>(["select-floor", "select-receipt", "select"]
 export function scopeRows(
   p: LandingPolicy,
   entries: readonly Entry[],
+  cap = false,
 ): LandingPolicy["approvalAssets"][] {
   const rows: LandingPolicy["approvalAssets"][] = [];
   for (const [, r] of entries) {
     if (
       !selections.has(r.get("event")) ||
       aliasRepo(r.get("repo"), p.aliases) !== p.repo ||
-      !matches(p, r.get("ref"), true)
+      (cap ? capRefKey(r.get("ref")) !== capRefKey(p.ref) : !matches(p, r.get("ref"), true))
     )
       continue;
     const row: LandingPolicy["approvalAssets"] = new Map();

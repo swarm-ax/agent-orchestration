@@ -24,7 +24,7 @@ export function pyJsonDumps(value: YamlValue): string {
   if (typeof value === "string") return escapeStr(value);
   if (Array.isArray(value)) return `[${value.map((item) => pyJsonDumps(item)).join(", ")}]`;
   const parts: string[] = [];
-  for (const [k, v] of value) parts.push(`${escapeStr(k)}: ${pyJsonDumps(v)}`);
+  value.forEach((v, k) => parts.push(`${escapeStr(k)}: ${pyJsonDumps(v)}`));
   return `{${parts.join(", ")}}`;
 }
 

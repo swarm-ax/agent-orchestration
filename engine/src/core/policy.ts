@@ -256,7 +256,7 @@ export function loadPolicy(
   }
   // A native build throws when a loop runs over `check ? policy.fields : []`.
   if (check !== undefined)
-    for (const [key, value] of policy.fields) {
+    for (const [key, value] of Array.from(policy.fields)) {
       const errors = check(key, value);
       policy.errors.push(...errors);
       if (errors.length > 0) policy.invalidFields.add(key);

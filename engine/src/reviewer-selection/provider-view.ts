@@ -73,7 +73,7 @@ export function viewed(assets: YamlMap, rows: readonly Row[]): View {
   const bare = pools.map((pool) => {
     if (!(pool instanceof Map)) return pool;
     const copy: YamlMap = new Map();
-    for (const [key, value] of pool) if (key !== "aliases") copy.set(key, value);
+    for (const [key, value] of Array.from(pool)) if (key !== "aliases") copy.set(key, value);
     return copy;
   });
   const shared = (pair: string) => {

@@ -44,7 +44,7 @@ export function detectHarness(env: Env): string | undefined {
 }
 function mergeMaps(base: YamlMap, overlay: YamlMap): YamlMap {
   const out: YamlMap = new Map(base);
-  for (const [k, v] of overlay) {
+  for (const [k, v] of Array.from(overlay)) {
     const cur = out.get(k);
     out.set(k, v instanceof Map ? mergeMaps(cur instanceof Map ? cur : new Map(), v) : v);
   }
@@ -102,7 +102,7 @@ function buildAliasIndex(providers: readonly YamlValue[]): AliasIndex {
     if (aliases === undefined) continue;
     if (!(aliases instanceof Map)) addAlias(targets, undefined, aliases, id);
     else
-      for (const [scope, raw] of aliases) {
+      for (const [scope, raw] of Array.from(aliases)) {
         if (!HARNESS_ID_RE.test(scope)) deferNow("invalid provider alias scope");
         addAlias(targets, scope, typeof raw === "string" ? [raw] : raw, id);
       }
@@ -110,9 +110,9 @@ function buildAliasIndex(providers: readonly YamlValue[]): AliasIndex {
   return { targets, byFold };
 }
 function validateAliasIndex(idx: AliasIndex, harness: string | undefined): void {
-  for (const [scope, byAlias] of idx.targets) {
+  for (const [scope, byAlias] of Array.from(idx.targets)) {
     const active = scope === undefined || scope === harness;
-    for (const [aliasKey, owners] of byAlias) {
+    for (const [aliasKey, owners] of Array.from(byAlias)) {
       if (owners.size > 1) deferNow("ambiguous provider alias");
       if (
         active &&

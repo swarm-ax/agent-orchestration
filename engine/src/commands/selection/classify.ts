@@ -22,10 +22,10 @@ function orchestratorTier(assets: YamlMap, coordination: number): string {
   const tiers = preference(assets, "orchestrator.tiers");
   let tier = ["T1", "T2", "T3"][coordination] ?? "";
   if (!(tiers instanceof Map)) return tier;
-  for (const [key, value] of tiers) {
+  tiers.forEach((value, key) => {
     const named = typeof value === "string" && ["T1", "T2", "T3", "T4"].includes(value);
     if (named && key.trim() === String(coordination)) tier = value;
-  }
+  });
   return tier;
 }
 

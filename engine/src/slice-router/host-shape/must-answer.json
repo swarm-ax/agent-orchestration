@@ -887,12 +887,30 @@
   },
   {
     "args": ["report", "--event", "ev-1", "--kind", "update"],
-    "expect": "deferred: assets present or unreadable",
+    "expect": "deferred: a report appends to the ledger and only Python holds its report lock",
     "stage": 3
   },
   {
     "args": ["report", "--event", "ev-1", "--kind", "ack"],
-    "expect": "deferred: assets present or unreadable",
+    "expect": "deferred: a report appends to the ledger and only Python holds its report lock",
+    "stage": 3
+  },
+  {
+    "args": [
+      "report",
+      "--event",
+      "ev-1",
+      "--kind",
+      "update",
+      "--ledger",
+      "{box}/home/reports.jsonl"
+    ],
+    "expect": "handled",
+    "stage": 3
+  },
+  {
+    "args": ["report", "--event", "ev-1", "--kind", "ack", "--ledger", "{box}/home/reports.jsonl"],
+    "expect": "handled",
     "stage": 3
   },
   {

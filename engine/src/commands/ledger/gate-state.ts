@@ -83,7 +83,7 @@ const simpleRetry = pythonRegex(
 
 function checkRetryDates(loaded: PyJson): void {
   if (!isDict(loaded)) return;
-  for (const [key, entry] of loaded) {
+  for (const [key, entry] of Array.from(loaded)) {
     if (!validEntry(key, entry)) continue;
     const retry = entry.get("retry_after") ?? null;
     if (retry === null) continue;
@@ -127,7 +127,8 @@ function withState(
     if (ports.plainIndex === true) checkRetryDates(loaded);
     const state = new Map<string, PyJson>();
     if (isDict(loaded))
-      for (const [key, entry] of loaded) if (validEntry(key, entry)) state.set(key, entry);
+      for (const [key, entry] of Array.from(loaded))
+        if (validEntry(key, entry)) state.set(key, entry);
     if (commit !== undefined && !commit()) return false;
     if (!isDict(loaded) || state.size !== loaded.size)
       ports.print("note: invalid gate index entries ignored");

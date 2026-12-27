@@ -21,7 +21,7 @@ const tsOf = (v: YamlValue | undefined, now: Now): number => parseTime(v, now) ?
 
 export function cloneMap(source: YamlMap): YamlMap {
   const out: YamlMap = new Map();
-  for (const [k, v] of source) out.set(k, v);
+  for (const [k, v] of Array.from(source)) out.set(k, v);
   return out;
 }
 
@@ -29,7 +29,7 @@ function toField(v: YamlValue): YamlFieldValue {
   if (v === null || typeof v !== "object") return v;
   if (Array.isArray(v)) return v.map(toField);
   const out = new Map<string, YamlFieldValue>();
-  for (const [k, val] of v) out.set(k, toField(val));
+  v.forEach((val, k) => out.set(k, toField(val)));
   return out;
 }
 
@@ -81,7 +81,7 @@ function clearLocks(g: YamlMap, now: Now, clearedLocks: string[]): boolean {
   if (!isMap(locks) || locks.size === 0) return true;
   const carrier = isCarrier(g);
   const live: YamlMap = new Map();
-  for (const [k, v] of locks) {
+  for (const [k, v] of Array.from(locks)) {
     if ((parseTime(v, now) ?? now.ms) > now.ms) live.set(k, v);
     else clearedLocks.push(k);
   }
