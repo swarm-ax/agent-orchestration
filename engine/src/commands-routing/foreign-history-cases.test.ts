@@ -85,6 +85,29 @@ const legacyWork = [
 const implementation = { event: "implementation", repo: "grove", ref: "PR-42" };
 
 export const foreignAnswers: Case[] = [
+  ...["select", "complete", "friction"].flatMap((event) => [
+    {
+      name: "slice 2: bare number with foreign legacy " + event,
+      args: bare,
+      rows: [{ event, repo: "grove", ref: "#42" }],
+    },
+    {
+      name: "slice 2: verified PR with foreign unverified " + event,
+      args: verified,
+      rows: [own(0), { event, repo: "grove", ref: "PR-42", ref_identity: unverified }],
+    },
+    {
+      name: "slice 2: verified PR with foreign flattened " + event,
+      args: verified,
+      rows: [own(0), { event, repo: "grove", ref: "github.com-acme-grove#42" }],
+    },
+  ]),
+  {
+    name: "slice 2: bare number with foreign legacy work and a foreign round",
+    args: bare,
+    rows: [foreign, { event: "complete", repo: "grove", ref: "#42" }],
+    expected: "advisory: 42 (cap) current=distinct shadow=unresolved",
+  },
   ...["reviewer", "implementer"].flatMap((role) =>
     [false, true].map((withCap) => ({
       name: role + " with legacy work and " + (withCap ? "one cap advisory" : "no advisory"),
@@ -172,6 +195,12 @@ export function foreignDefers(assets: string): Deferred[] {
     reason,
   });
   return [
+    ...["parent_digest", "pin", "linked_issues"].map((field) => ({
+      name: "slice 2: bare number with foreign legacy work carrying " + field,
+      args: bare,
+      rows: [{ event: "select", repo: "grove", ref: "#42", [field]: ["x"] }],
+      reason: "another repository's row has an advisory of its own",
+    })),
     ...["reviewer", "orchestrator", "unknown"].flatMap((role) => [
       {
         ...decision("legacy cap filtered by role " + role, { ...datedCap, role }),

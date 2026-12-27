@@ -26,6 +26,7 @@ import {
 
 export { contextMismatch } from "./expected-context.ts";
 export { buildDispatchInvalidates, checkRetroEntries, deferOnUnsafeLocks, underRetroLock };
+export { selectAncestors };
 export type DispatchRole = "reviewer" | "implementer" | "orchestrator";
 export type BoundGuard = { workerRun: string };
 
@@ -192,6 +193,8 @@ function differs(row: Record<string, unknown>, { repo, ref, identity }: Subject)
   return !sameIdentity(row.ref_identity, identity);
 }
 
+type CapMatcher = (row: Record<string, unknown>) => boolean;
+
 /** Keeps a round of the item, or its `review-cap` row for a caller that reads them. */
 function keep(
   row: Record<string, unknown>,
@@ -200,9 +203,12 @@ function keep(
   rounds: PyObject[],
   caps: PyObject[] | undefined,
   allowSameOther: boolean,
+  acceptsCap: CapMatcher | undefined,
 ): boolean {
   const cap = row.event === "review-cap";
-  if ((cap && caps === undefined) || differs(row, subject)) {
+  if (cap && caps !== undefined && acceptsCap !== undefined) {
+    if (!acceptsCap(row)) deferNow("other rows name the pull request");
+  } else if ((cap && caps === undefined) || differs(row, subject)) {
     if (allowSameOther && subject.sameRow?.(row) === true) return false;
     if (allowSameOther && caps === undefined && subject.unverifiedReceipt?.(row) === true)
       return true;
@@ -304,6 +310,7 @@ export function scanItem(
   caps?: PyObject[],
   allowSameOther = false,
   bound?: BoundGuard,
+  acceptsCap?: CapMatcher,
 ): Scan {
   const rounds: PyObject[] = [];
   // An identity correction can make another repository's row stand for this pull request.
@@ -330,7 +337,7 @@ export function scanItem(
       uncertain ||= history;
       continue;
     }
-    const plain = keep(row, source, subject, rounds, caps, allowSameOther);
+    const plain = keep(row, source, subject, rounds, caps, allowSameOther, acceptsCap);
     uncertain ||= plain;
   }
   if (bound !== undefined && boundSeen !== 1) deferNow("receipt bound");

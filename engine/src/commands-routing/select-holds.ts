@@ -4,10 +4,10 @@ import { join, resolve } from "node:path";
 
 import { requireNoPause } from "../commands-dispatch/pause-check.ts";
 import { budgetOptions, capped } from "../commands-dispatch/verdict-holds.ts";
-import { type Scan, scanItem } from "../commands-dispatch/verdict-state.ts";
+import { type Scan, scanItem, selectAncestors } from "../commands-dispatch/verdict-state.ts";
 import { capAction } from "../commands/review/report-lines.ts";
+import { sameSelectionCap } from "../host/other-items.ts";
 import { repoNamer, requireRoot } from "./record-identity.ts";
-import { selectAncestors } from "./select-ancestors.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferPlanChain, type Item, itemOf, transferTip } from "./select-subject.ts";
 import { deferNow, type RoutingEnv, type SelectContext } from "./types.ts";
@@ -64,6 +64,12 @@ function unclaimed(caps: Scan["rounds"]): boolean {
   return false;
 }
 
+function recordedCap(caps: Scan["rounds"]): Scan["rounds"][number] | undefined {
+  const versioned = caps.findLast((row) => row.has("cap_v1"));
+  if (versioned === undefined) return caps.at(-1);
+  return caps.find((row) => row.get("decision") === "close-and-redesign") ?? versioned;
+}
+
 function requireLegacyRange(
   range: HeldCall["range"],
   caps: Scan["rounds"],
@@ -105,8 +111,9 @@ function capHold(
   if (
     caps.some(
       (row) =>
-        row.get("decision") !== "final-review" ||
-        row.get("ref") !== ref ||
+        !ON_CAP.has(row.get("decision")) ||
+        (range !== undefined &&
+          (row.get("decision") !== "final-review" || row.get("ref") !== ref)) ||
         row.has("ref_shadow") ||
         row.has("amends") ||
         row.has("parent_digest"),
@@ -123,8 +130,15 @@ function capHold(
   if (corrected !== undefined) return corrected;
   const reached = capped(budget, { repo, ref }, options);
   if (range?.final === true && unclaimed(caps)) return undefined;
-  if (caps.length > 0)
-    return capAction({ ref, current_harness }, ref, repo, { on_cap: "final-review" }, checkout);
+  const decision = recordedCap(caps);
+  if (decision !== undefined)
+    return capAction(
+      { ref, current_harness },
+      decision.get("ref"),
+      repo,
+      { on_cap: decision.get("decision") },
+      checkout,
+    );
   if (!reached && range?.final !== true) return undefined;
   if (!ON_CAP.has(options.on_cap)) deferNow("on_cap needs Python");
   const canonical = rounds.at(-1)?.get("ref") ?? ref;
@@ -208,6 +222,10 @@ function held(
     false,
     call.trackedImplementer ? { ...item, trackedImplementer: true } : item,
     item.identity.kind === "pr" ? caps : undefined,
+    false,
+    undefined,
+    (row) =>
+      sameSelectionCap(row, { repo, ref, identity: item.identity }, call.range === undefined),
   );
   if (!at.ancestors.unchanged()) deferNow("Git ancestry changed during select");
   const { kind, external } = item.identity;
