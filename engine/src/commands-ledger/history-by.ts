@@ -8,15 +8,8 @@ import { parseEntryLine, retention, type Row } from "../host/ledger.ts";
 import { roundHalfEven } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { norm, resolver, type Resolve } from "../reviewer-selection/entry.ts";
-import { parseFlags, text, type Spec } from "./argv.ts";
 import { deferNow, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
-const BY: Spec = {
-  command: "history",
-  valued: { "--role": ["implementer"], "--by": ["model,effort"] },
-  switches: ["--full"],
-  required: [],
-};
 const EVENTS = ["select", "complete", "escalate", "usage"];
 const PLAIN_NAME = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
 const CAP = 10;
@@ -144,10 +137,7 @@ function grouping(ledger: string, lookup: Resolve): Group[] {
   );
 }
 
-export function historyBy(argv: readonly string[], input: LedgerEnv): LedgerCommandResult {
-  const flags = parseFlags(BY, argv);
-  if (text(flags, "--role") !== "implementer" || text(flags, "--by") !== "model,effort")
-    deferNow("flag needs argparse");
+export function historyBy(input: LedgerEnv, full: boolean): LedgerCommandResult {
   const { cwd, assetsPath, env } = input;
   if (env === undefined || env.PYTHONINTMAXSTRDIGITS !== undefined)
     deferNow("grouping needs Python");
@@ -155,7 +145,7 @@ export function historyBy(argv: readonly string[], input: LedgerEnv): LedgerComm
   const lookup = resolver(openCatalog({ cwd, assetsPath, env }));
   const groups = grouping(join(folder, "ledger.jsonl"), lookup);
   const lines = groups.map((group) => render(group, lookup));
-  if (!flags.has("--full") && lines.length > CAP) {
+  if (!full && lines.length > CAP) {
     lines.length = CAP;
     lines.push(`… ${groups.length - CAP} more (rerun with --full)`);
   }
