@@ -146,17 +146,15 @@ const retired = [
 
 /** Called only after the assets pass validation. */
 export function retirementWarnings(assets: YamlMap, example: YamlMap): string[] {
-  return (
-    retired
-      // A key the example still ships still acts: warn once the host's value differs from it.
-      .filter((key) => {
-        const value = preference(assets, key);
-        return value !== undefined && !isDeepStrictEqual(value, preference(example, key));
-      })
-      .map(
-        (key) =>
-          `warning: preferences.${key} is retired and will stop applying. ` +
-          `Remove preferences.${key} from the assets YAML and delete any parent mapping it empties.`,
-      )
-  );
+  // A key the example still ships still acts: warn once the host's value differs from it.
+  const keys = retired.filter((key) => {
+    const value = preference(assets, key);
+    return value !== undefined && !isDeepStrictEqual(value, preference(example, key));
+  });
+  if (keys.length === 0) return [];
+  const names = keys.map((key) => `preferences.${key}`).join(", ");
+  return [
+    "warning: retired keys will stop applying; remove from the assets YAML " +
+      `(and any mapping left empty): ${names}`,
+  ];
 }
