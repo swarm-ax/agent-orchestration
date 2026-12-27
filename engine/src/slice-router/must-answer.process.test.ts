@@ -18,15 +18,12 @@ import {
 import { documentedForms, formWords } from "./host-shape/documented.ts";
 import {
   buildHost,
-  comparableFile,
+  comparable,
   guardDefer,
+  observe,
   refusal,
-  scrub,
   tree,
-  written,
-  type Outcome,
-  type Ran,
-  type Tree,
+  type Run,
 } from "./host-shape/tree.ts";
 
 // The definition of done for a host without the Python bridge (#618): every command form in
@@ -106,22 +103,9 @@ function port(command: string, argv: string[]): SliceCResult {
   return guardDefer([command, ...argv], () => dispatch(command, argv, { cwd: work, route }));
 }
 
-type Run = { outcome: Outcome; files: Tree; ran: Ran };
-
-/** Runs `act` on the built host, and keeps what it left and when it ran. */
-function observe(args: string[], act: () => Outcome): Run {
-  const previous = tree(box);
-  const input = [...args, ...Object.values(previous)].join("\n");
-  const exactStart = Date.now();
-  const start = Math.floor(exactStart / 1000) * 1000;
-  const outcome = act();
-  const ran = { start, exactStart, end: Date.now(), input, previous };
-  return { outcome, files: written(box, work, env.PATH ?? ""), ran };
-}
-
 function python(command: string, argv: string[]): Run {
   build();
-  return observe(argv, () => {
+  return observe(box, work, env.PATH ?? "", argv, () => {
     const done = spawnSync(orch.file, [...orch.lead, command, ...argv], {
       cwd: work,
       encoding: "utf8",
@@ -131,25 +115,6 @@ function python(command: string, argv: string[]): Run {
     });
     return { code: done.status, stdout: done.stdout, stderr: done.stderr };
   });
-}
-
-// Python rebuilds these from the ledger; the engine reads and writes none (#1708, decision 2).
-const derived = (name: string): boolean =>
-  name.includes("/ledger.jsonl") && name.endsWith("-cache.json");
-
-function comparable({ outcome, files, ran }: Run): Pick<Run, "outcome" | "files"> {
-  return {
-    outcome: {
-      ...outcome,
-      stdout: scrub(outcome.stdout, ran),
-      stderr: scrub(outcome.stderr, ran),
-    },
-    files: Object.fromEntries(
-      Object.entries(files)
-        .filter(([name]) => !derived(name))
-        .map(([name, text]) => [name, comparableFile(name, text, ran)]),
-    ),
-  };
 }
 
 void test("the list covers every dispatcher command and every documented form", () => {
@@ -198,7 +163,7 @@ for (const { args, expect, stage } of forms) {
     );
     const initial = tree(box);
     let result: SliceCResult | undefined;
-    const engine = observe(argv, () => {
+    const engine = observe(box, work, env.PATH ?? "", argv, () => {
       result = port(command, argv);
       const done = result.status === "defer" ? undefined : result;
       return {

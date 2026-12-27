@@ -5,6 +5,10 @@
 // code its kind does not allow, or refuses with other lines fails the step. host-shape/native-gaps.json
 // excuses only a listed row that still falls to Python, and a listed row that answers must leave it.
 //
+// A row the binary answers also runs on Node (src/cli.ts) on its own fresh copy of the host with the
+// same clock, and the two must agree on exit code, stdout, stderr and written files: the optimizer
+// can miscompile arithmetic into a wrong number with exit 0 (vercel-labs/scriptc#5798).
+//
 //   node tooling/parity/must-native.ts <binary> [--row '<args as JSON>']
 import { spawnSync } from "node:child_process";
 import {
@@ -22,16 +26,28 @@ import { join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
-import { buildHost, refusal, type Outcome } from "../../src/slice-router/host-shape/tree.ts";
+import {
+  buildHost,
+  comparable,
+  observe,
+  refusal,
+  type Outcome,
+  type Run,
+} from "../../src/slice-router/host-shape/tree.ts";
 import { scratchRoot } from "../scratch-root.ts";
 import { isWriteGuardOutput } from "./write-guard.ts";
 
 export type Row = { args: string[]; expect: string; stage?: number };
 export type Gap = { args: string[]; reason: string; owner: string };
-type Ran = Outcome & { row: Row; failure: string | undefined };
+type Ran = Outcome & { row: Row; failure: string | undefined; now: string; run: Run };
+export type Engine = { file: string; lead: string[] };
 
 const shape = fileURLToPath(new URL("../../src/slice-router/host-shape/", import.meta.url));
 const skill = fileURLToPath(new URL("../../../skills/agent-orchestration/", import.meta.url));
+const NODE: Engine = {
+  file: process.execPath,
+  lead: [fileURLToPath(new URL("../../src/cli.ts", import.meta.url))],
+};
 const GAPS = "src/slice-router/host-shape/native-gaps.json";
 const key = (args: readonly string[]): string => JSON.stringify(args);
 
@@ -63,6 +79,8 @@ function setUp(): { root: string; env: Record<string, string> } {
     T3CODE_THREAD_ID: "t-1",
     AO_ENGINE: "ts",
     AO_PYTHON_CLI: join(root, "skill/scripts/orch.py"),
+    // Node compiles each module once for its many runs; the binary ignores it. Outside the box.
+    NODE_COMPILE_CACHE: join(root, "node-cache"),
   };
   return { root, env };
 }
@@ -85,28 +103,95 @@ function failure(
   return undefined;
 }
 
-function runRow(binary: string, row: Row, root: string, env: Record<string, string>): Ran {
-  const box = join(root, "box");
-  const now = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
-  const shas = buildHost(box, now, env.PATH ?? "");
-  const args = row.args.map((arg) =>
-    arg.replaceAll("{base}", shas.base).replaceAll("{head}", shas.head).replaceAll("{box}", box),
-  );
-  const done = spawnSync(resolve(binary), args, {
-    cwd: join(box, "orchard"),
+/** One engine's run of `args` in `cwd`; a spawn error leaves both streams null. */
+function launch(engine: Engine, args: string[], cwd: string, env: Record<string, string>) {
+  return spawnSync(engine.file, [...engine.lead, ...args], {
+    cwd,
     env,
     input: "",
     encoding: "utf8",
     timeout: 30_000,
   });
-  // A spawn error leaves both streams null, though Node's types say string.
-  const streams: { stdout: string | null; stderr: string | null } = done;
-  const outcome = { code: done.status, stdout: streams.stdout ?? "", stderr: streams.stderr ?? "" };
-  return { row, failure: failure(row, done, outcome), ...outcome };
+}
+
+type Done = ReturnType<typeof launch>;
+
+/** What `act` printed and left in `box`, with the process result it came from. */
+function seen(
+  box: string,
+  path: string,
+  args: string[],
+  act: () => Done,
+): { run: Run; done: Done } {
+  let last: Done | undefined;
+  const run = observe(box, join(box, "orchard"), path, args, () => {
+    last = act();
+    const streams: { stdout: string | null; stderr: string | null } = last;
+    return { code: last.status, stdout: streams.stdout ?? "", stderr: streams.stderr ?? "" };
+  });
+  if (last === undefined) throw new Error("observe did not run the engine");
+  return { run, done: last };
+}
+
+/** `engine` on a fresh copy of the host built for `now`. */
+function onHost(engine: Engine, row: Row, root: string, env: Record<string, string>, now: string) {
+  const box = join(root, "box");
+  const shas = buildHost(box, now, env.PATH ?? "");
+  const args = row.args.map((arg) =>
+    arg.replaceAll("{base}", shas.base).replaceAll("{head}", shas.head).replaceAll("{box}", box),
+  );
+  return seen(box, env.PATH ?? "", args, () => launch(engine, args, join(box, "orchard"), env));
+}
+
+function runRow(binary: string, row: Row, root: string, env: Record<string, string>): Ran {
+  const now = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
+  const { run, done } = onHost({ file: resolve(binary), lead: [] }, row, root, env, now);
+  return { row, now, run, failure: failure(row, done, run.outcome), ...run.outcome };
+}
+
+function firstDiff(binary: string, node: string): string | undefined {
+  if (binary === node) return undefined;
+  const [a, b] = [binary.split("\n"), node.split("\n")];
+  let at = 0;
+  while (a[at] === b[at]) at++;
+  return `line ${at + 1}: binary ${JSON.stringify(a[at] ?? "")} vs node ${JSON.stringify(b[at] ?? "")}`;
+}
+
+/** The first difference in exit code, stdout, stderr or written files; undefined when they match. */
+export function differs(native: Run, node: Run): string | undefined {
+  const [a, b] = [comparable(native), comparable(node)];
+  if (a.outcome.code !== b.outcome.code)
+    return `exit ${a.outcome.code} (binary) vs ${b.outcome.code} (node)`;
+  for (const stream of ["stdout", "stderr"] as const) {
+    const found = firstDiff(a.outcome[stream], b.outcome[stream]);
+    if (found !== undefined) return `${stream} ${found}`;
+  }
+  const names = Object.keys({ ...a.files, ...b.files });
+  const file = names.find((name) => a.files[name] !== b.files[name]);
+  return file === undefined ? undefined : `written file ${file} differs`;
+}
+
+/** Runs a row the binary answered on Node too, on a fresh host with the same clock. */
+function againstNode(
+  binary: string,
+  ran: Ran,
+  root: string,
+  env: Record<string, string>,
+  node: Engine,
+) {
+  const found = differs(ran.run, onHost(node, ran.row, root, env, ran.now).run);
+  if (found === undefined) return undefined;
+  const hint = "see vercel-labs/scriptc#5798; pin the command in NODE_SLICES until it is fixed";
+  return named(binary, { ...ran, failure: `differs from Node: ${found}` }, hint);
 }
 
 /** Lines naming each problem; empty when the binary answers every row the gaps list does not name. */
-export function check(binary: string, rows: readonly Row[], gaps: readonly Gap[]): string[] {
+export function check(
+  binary: string,
+  rows: readonly Row[],
+  gaps: readonly Gap[],
+  node: Engine = NODE,
+): string[] {
   const { root, env } = setUp();
   try {
     const probe = rows.find((row) => row.expect === "retired");
@@ -117,8 +202,12 @@ export function check(binary: string, rows: readonly Row[], gaps: readonly Gap[]
         `${probe.args.join(" ")}: a retired row did not reach the Python stub (exit 97)`,
       );
     const listed = new Map(gaps.map((gap) => [key(gap.args), gap]));
-    for (const ran of handled.map((row) => runRow(binary, row, root, env))) {
-      const found = verdict(binary, ran, listed.has(key(ran.row.args)));
+    for (const row of handled) {
+      // Node runs right after the binary, so the pinned clock is as old on both sides.
+      const ran = runRow(binary, row, root, env);
+      const found =
+        verdict(binary, ran, listed.has(key(ran.row.args))) ??
+        (ran.failure === undefined ? againstNode(binary, ran, root, env, node) : undefined);
       listed.delete(key(ran.row.args));
       if (found !== undefined) problems.push(found);
     }
@@ -160,59 +249,101 @@ function repeat(binary: string, row: Row): number {
   const { root, env } = setUp();
   try {
     const ran = runRow(binary, row, root, env);
+    const other = ran.failure === undefined ? againstNode(binary, ran, root, env, NODE) : undefined;
     process.stdout.write(`exit ${ran.code}: ${ran.failure ?? "answered natively"}\n`);
-    process.stdout.write(`${ran.stdout}${ran.stderr}`);
-    return ran.failure === undefined ? 0 : 1;
+    process.stdout.write(`${ran.stdout}${ran.stderr}${other ?? ""}\n`);
+    return ran.failure === undefined && other === undefined ? 0 : 1;
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
 
-// The ordinary host may defer calibration to the Python cache before reaching the native formatter.
-function uncachedCalibration(binary: string): string[] {
+type Case = { ledger: string; args: string[]; want: string };
+const ITEM = { repo: "orchard", role: "implementer", provider: "pool-a", effort: "high" };
+
+/** The select and complete lines of one attempt. */
+function attempt(
+  n: number,
+  model: string,
+  times: string[],
+  outcome: string,
+  strata = "standard/low",
+) {
+  const [complexity, risk] = strata.split("/");
+  const item = { ...ITEM, model, ref: `item-${n}`, run_id: `run-${n}`, complexity, risk };
+  return [
+    { event: "select", ts: times[0], ...item },
+    { event: "complete", ts: times[1], ...item, outcome },
+  ].map((row) => JSON.stringify(row));
+}
+
+function ledgerCases(): Case[] {
+  // Keep the evidence age stable for both clocks and away from rounding boundaries.
+  const now = Date.now();
+  const ago = (hours: number): string => new Date(now - hours * 3_600_000).toISOString();
+  const aged = Array.from({ length: 6 }, (_, i) =>
+    attempt(i, "model-a", [ago(25), ago(24)], "failed"),
+  );
+  // Wall times of 7.5 s and 22.5 s, strata of unequal size and one failure make every figure a
+  // fraction: the arithmetic a miscompiled sum turns into a wrong number.
+  const at = (seconds: string): string[] => [
+    "2026-12-01T10:00:00+00:00",
+    `2026-12-01T10:00:${seconds}+00:00`,
+  ];
+  const [short, long] = [at("07.500000"), at("22.500000")];
+  const decimal = [
+    attempt(1, "model-b", short, "ok", "standard/high"),
+    attempt(2, "model-a", long, "ok", "standard/high"),
+    attempt(3, "model-a", short, "failed", "standard/high"),
+    attempt(4, "model-b", long, "ok", "hard/medium"),
+    attempt(5, "model-a", short, "ok", "hard/medium"),
+    attempt(6, "model-b", short, "ok", "frontier/low"),
+    attempt(7, "model-a", long, "ok", "frontier/low"),
+  ];
+  const text = (rows: string[][]): string => rows.flat().join("\n") + "\n";
+  const pinned = ["--now", "2026-12-10T00:00:00+00:00"];
+  const cases: Case[] = [];
+  for (const clock of [[], ["--now", new Date(now).toISOString()]])
+    for (const withCheck of [false, true])
+      cases.push({
+        ledger: text(aged),
+        args: ["history", "--calibration", ...(withCheck ? ["--check"] : []), ...clock],
+        want: withCheck ? "6 predictions" : "6 finished attempts",
+      });
+  const [calibration, compare] = [["--calibration"], ["--compare", "model-a,model-b"]];
+  return [
+    ...cases,
+    { ledger: text(decimal), args: ["history", ...calibration, ...pinned], want: "7 finished" },
+    { ledger: text(decimal), args: ["history", ...compare, ...pinned], want: "model-a" },
+  ];
+}
+
+// The ordinary host may defer calibration and comparison to the Python cache before reaching the
+// native formatter; each case runs without it, on the binary and on Node.
+function uncachedLedger(binary: string, node: Engine = NODE): string[] {
   const { root, env } = setUp();
   try {
-    const dir = join(root, "box/home/.config/agent-orchestration");
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "assets.yaml"), "version: 1\n");
-    // Keep the evidence age stable for both clocks and away from rounding boundaries.
-    const now = Date.now();
-    const rows = Array.from({ length: 6 }, (_, i) =>
-      ["select", "complete"].map((event, index) =>
-        JSON.stringify({
-          event,
-          ts: new Date(now - (25 - index) * 3_600_000).toISOString(),
-          repo: "orchard",
-          ref: `item-${i}`,
-          role: "implementer",
-          provider: "pool-a",
-          model: "model-a",
-          effort: "high",
-          complexity: "standard",
-          risk: "low",
-          ...(index === 1 ? { outcome: "failed" } : {}),
-        }),
-      ),
-    );
-    writeFileSync(join(dir, "ledger.jsonl"), rows.flat().join("\n") + "\n");
+    const box = join(root, "box");
+    const dir = join(box, "home/.config/agent-orchestration");
     const problems: string[] = [];
-    for (const clock of [[], ["--now", new Date(now).toISOString()]]) {
-      for (const withCheck of [false, true]) {
-        const args = ["history", "--calibration", ...(withCheck ? ["--check"] : []), ...clock];
-        const done = spawnSync(binary, args, {
-          cwd: root,
-          env: { ...env, AO_LEDGER_CACHE: "0" },
-          encoding: "utf8",
-          timeout: 30_000,
-        });
-        if (
-          done.status !== 0 ||
-          !done.stdout.includes(withCheck ? "6 predictions" : "6 finished attempts")
-        )
-          problems.push(
-            `AO_LEDGER_CACHE=0 ${args.join(" ")}: ${done.signal ?? done.error?.message ?? "unexpected output or exit " + done.status}`,
-          );
+    for (const { ledger, args, want } of ledgerCases()) {
+      const side = (engine: Engine) => {
+        rmSync(box, { recursive: true, force: true });
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "assets.yaml"), "version: 1\n");
+        writeFileSync(join(dir, "ledger.jsonl"), ledger);
+        const vars = { ...env, AO_LEDGER_CACHE: "0" };
+        return seen(box, env.PATH ?? "", args, () => launch(engine, args, root, vars));
+      };
+      const native = side({ file: binary, lead: [] });
+      const label = `AO_LEDGER_CACHE=0 ${args.join(" ")}`;
+      if (native.done.status !== 0 || !native.run.outcome.stdout.includes(want)) {
+        const why = native.done.signal ?? native.done.error?.message;
+        problems.push(`${label}: ${why ?? "unexpected output or exit " + native.done.status}`);
+        continue;
       }
+      const found = differs(native.run, side(node).run);
+      if (found !== undefined) problems.push(`${label}: differs from Node: ${found}`);
     }
     return problems;
   } finally {
@@ -235,7 +366,7 @@ function main([path = "", flag, only]: string[]): number {
     return repeat(binary, row);
   }
   const start = Date.now();
-  const problems = [...check(binary, rows, readGaps()), ...uncachedCalibration(binary)];
+  const problems = [...check(binary, rows, readGaps()), ...uncachedLedger(binary)];
   const handled = rows.filter((row) => row.expect.startsWith("handled")).length;
   const took = `${((Date.now() - start) / 1000).toFixed(1)} s`;
   process.stdout.write(problems.map((line) => `${line}\n`).join(""));
