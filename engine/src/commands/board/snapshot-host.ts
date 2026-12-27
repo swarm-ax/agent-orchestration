@@ -9,6 +9,7 @@ import { absent, requireQuietHost, type BoardEnv } from "./sandbox.ts";
 import { nonAscii, snapshotLimit, snapshotPolicy } from "./snapshot-options.ts";
 import { checkBoardCaller } from "./state.ts";
 
+export { printable } from "../../host/text.ts";
 export { nonAscii } from "./snapshot-options.ts";
 export type { BoardEnv } from "./sandbox.ts";
 

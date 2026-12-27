@@ -9,6 +9,7 @@ import { conversation, dump, UNREADABLE, type Json } from "./listing.ts";
 import { snapshotArgs } from "./snapshot-args.ts";
 import {
   nonAscii,
+  printable,
   requireSnapshotHost,
   requireUnicodeStdout,
   type BoardEnv,
@@ -84,11 +85,10 @@ function emitSnapshot(
   if (reach !== undefined && (reach !== "open" || notes.length === 0))
     data.listing = { harness, coverage: reach };
   const payload = dump(data) + "\n";
-  if (nonAscii(payload)) {
-    if (!t3) return deferNow("non-ASCII text needs Python");
-    if (out === undefined) requireUnicodeStdout(env.env ?? process.env);
-  }
   if (out === undefined) {
+    const vars = env.env ?? process.env;
+    if (!t3) printable(payload, vars);
+    else if (nonAscii(payload)) requireUnicodeStdout(vars);
     const lines = [
       ...notes.map((note) => "note: " + note),
       action("use the normalized JSON with tick --snapshot"),
