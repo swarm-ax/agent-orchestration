@@ -297,3 +297,59 @@ await test("lost mixed batch cannot retry a write and keeps raw ids and notifica
   assert.equal(result.split("outcome unknown").length, 3);
   assert.equal(calls().length, 1);
 });
+
+await test("invalid headers match Python through the daemon and direct Node executor", async (t) => {
+  const { remote } = await fixture(t);
+  const { executeRpc } = await import("./rpc-executor.ts");
+  const { validReply } = await import("./daemon-client.ts");
+  const write = deferred(7);
+  const inputs = [
+    { ...write, jsonrpc: "1.0" },
+    { ...write, jsonrpc: undefined },
+    { ...write, method: undefined },
+    { ...write, method: 1 },
+    { ...write, id: true },
+    { ...write, id: {} },
+    { ...write, id: [] },
+    { ...write, jsonrpc: "1.0", id: undefined },
+  ].map((item) => JSON.stringify(item));
+  const oracle = spawnSync("python3", ["-I", "bridge.py", "--serve"], {
+    input: inputs.map((raw) => "null\t" + raw + "\n").join(""),
+    encoding: "utf8",
+    timeout: 10000,
+  });
+  assert.equal(oracle.status, 0, oracle.stderr);
+  const expected = oracle.stdout
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as unknown);
+  const results = [];
+  for (const raw of inputs) {
+    results.push(JSON.parse((await remote(raw)) ?? "null") as unknown);
+  }
+  assert.deepEqual(results, expected);
+  for (const [i, raw] of inputs.entries()) {
+    assert.deepEqual(JSON.parse(executeRpc(Buffer.from(raw)) ?? "null"), expected[i]);
+    assert.equal(validReply(raw, ""), false);
+  }
+  assert.equal(validReply(JSON.stringify(write), JSON.stringify(expected[0])), false);
+});
+
+await test("lost batch reply only reports uncertainty for well-formed calls", async (t) => {
+  const { remote, ready, calls } = await fixture(t);
+  const entered = ready();
+  const raw = JSON.stringify([deferred(91), { ...deferred(4), id: true }]);
+  const pending = remote(raw, undefined, 1000);
+  const [connection] = await entered;
+  const result = await pending;
+  connection.end();
+  assert.equal(calls().length, 1);
+  assert.ok(result !== undefined);
+  const replies = JSON.parse(result) as unknown[];
+  assert.ok(JSON.stringify(replies[0]).includes("outcome unknown"));
+  assert.deepEqual(replies[1], {
+    jsonrpc: "2.0",
+    id: null,
+    error: { code: -32600, message: "Invalid Request" },
+  });
+});

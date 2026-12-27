@@ -17,7 +17,13 @@ import process from "node:process";
 
 import { assets } from "./assets-path.ts";
 import { daemonReply, record, isRpcResponse } from "./contracts.ts";
-import { batchError, extractRawId, maxRequest, FrameOverflow } from "./daemon-frames.ts";
+import {
+  batchError,
+  extractRawId,
+  hasRpcHeader,
+  maxRequest,
+  FrameOverflow,
+} from "./daemon-frames.ts";
 import { interpreter, socketPath } from "./daemon-path.ts";
 import { isServiceRpc } from "./daemon-services-rpc.ts";
 
@@ -115,16 +121,21 @@ export function validReply(raw: string, line: string): boolean {
   const request: unknown = JSON.parse(raw);
   if (line === "")
     return Array.isArray(request)
-      ? request.length > 0 && request.every((item: unknown) => record(item) && !("id" in item))
-      : record(request) && !("id" in request);
+      ? request.length > 0 &&
+          request.every((item: unknown) => hasRpcHeader(item) && !("id" in item))
+      : hasRpcHeader(request) && !("id" in request);
   const reply: unknown = JSON.parse(line);
   if (Array.isArray(request) && request.length > 0) return validBatchReply(request, reply);
+  if (!hasRpcHeader(request))
+    return (
+      isRpcResponse(reply) && reply.id === null && "error" in reply && reply.error.code === -32600
+    );
   return (
     record(reply) &&
     (isRpcResponse(reply) ||
       daemonReply(reply) ||
       (isServiceRpc(request) && serviceReply(reply))) &&
-    reply.id === (record(request) ? (request.id ?? null) : null)
+    reply.id === (request.id ?? null)
   );
 }
 
@@ -153,7 +164,7 @@ function checkHandshake(line: string, identity: Identity): boolean {
 function mutationFailure(raw: string): string | undefined {
   const request: unknown = JSON.parse(raw);
   const items: unknown[] = Array.isArray(request) ? request : [request];
-  if (!items.some((item) => record(item) && item.method === "mutate")) return undefined;
+  if (!items.some((item) => hasRpcHeader(item) && item.method === "mutate")) return undefined;
   const message =
     "Mutation outcome unknown after lost daemon reply; action: inspect state before retrying";
   const id = extractRawId(raw);
