@@ -1,4 +1,7 @@
 // review-pack CLI flags for the sieve and the read-only lineage section, plus the command flow.
+import { lstatSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, sep } from "node:path";
+
 import { pythonRegex } from "../parity/regex.ts";
 import type { HermeticRange } from "./hermetic-git.ts";
 import {
@@ -19,6 +22,7 @@ export const reviewPackFlags = {
   "parity-pairs": many,
   "concurrency-layers": many,
   "state-db": many,
+  out: many,
   repo: many,
   pr: many,
   "linked-issue": many,
@@ -26,7 +30,7 @@ export const reviewPackFlags = {
 
 type FlagValues = { readonly [Flag in keyof typeof reviewPackFlags]?: string[] };
 type SieveFlags = Pick<SieveInput, "generatedGlobs" | "parityPairs" | "concurrencyLayers">;
-type ReviewPackFlags = { sieve: SieveFlags; lineage?: LineageRequest };
+type ReviewPackFlags = { out: string | undefined; sieve: SieveFlags; lineage?: LineageRequest };
 type RunOptions = {
   readonly json: boolean;
   readonly sieveOnly: boolean;
@@ -110,7 +114,7 @@ function concurrencyLayers(values: readonly string[]): Record<string, string[]> 
   return Object.fromEntries(layers);
 }
 
-function once(values: FlagValues, flag: "repo" | "pr" | "state-db"): string | undefined {
+function once(values: FlagValues, flag: "repo" | "pr" | "state-db" | "out"): string | undefined {
   const given = values[flag];
   if (given !== undefined && given.length > 1) throw new Error(`--${flag} takes one value`);
   return given?.[0];
@@ -148,6 +152,7 @@ export function parseReviewPackFlags(values: FlagValues): ReviewPackFlags {
   const pairs = values["parity-pairs"]?.map(parityPair);
   const layers = values["concurrency-layers"];
   return {
+    out: once(values, "out"),
     sieve: {
       ...(generated === undefined ? {} : { generatedGlobs: generated }),
       ...(pairs === undefined ? {} : { parityPairs: pairs }),
@@ -163,11 +168,8 @@ function render(
   lineage: LineageSection | undefined,
   json: boolean,
 ): string {
-  const section = lineage === undefined ? {} : { lineage };
   if (json)
-    return JSON.stringify(
-      pack === undefined ? { ...sieve, ...section } : { sieve, pack, ...section },
-    );
+    return JSON.stringify(pack === undefined ? { ...sieve, lineage } : { sieve, pack, lineage });
   return [
     sieve.pass ? "Review sieve passed." : "Review sieve found blockers.",
     ...[...sieve.blockers, ...sieve.warnings].map((finding) =>
@@ -194,14 +196,37 @@ export function runReviewPack(
   const paths = options.sieveOnly ? undefined : files.map((file) => file.path);
   const lineage = readLineage(flags.lineage, range, paths);
   const carry = lineage?.status === "inferred" ? lineage.carry : null;
-  const certified = carry?.status === "checked" ? { certified: carry.certified } : {};
+  const certified = carry?.status === "checked" ? carry.certified : [];
   const lines = options.sieveOnly ? undefined : options.rangeDiff?.();
   const pack = options.sieveOnly
     ? undefined
     : buildReviewPack({
         ...input,
-        ...certified,
+        certified,
         ...(lines === undefined ? {} : { rangeDiffLines: lines }),
       });
   return { output: render(sieve, pack, lineage, options.json), status: sieve.pass ? 0 : 1 };
+}
+
+export function writePack(path: string, output: string): void {
+  try {
+    const segments = path.split(sep);
+    if (!path || segments.includes("..") || path.endsWith(sep) || segments.at(-1) === ".")
+      throw new Error("invalid path");
+    const parent = realpathSync(dirname(path));
+    const target = join(parent, basename(path));
+    const existing = lstatSync(target, { throwIfNoEntry: false });
+    if (existing !== undefined && !existing.isFile()) throw new Error("unsafe target");
+
+    const staging = mkdtempSync(join(parent, ".review-pack-"));
+    try {
+      const file = join(staging, "output");
+      writeFileSync(file, output + "\n", { flag: "wx", mode: 0o600 });
+      renameSync(file, target);
+    } finally {
+      rmSync(staging, { recursive: true, force: true });
+    }
+  } catch {
+    throw new Error("--out: use a writable regular file without a symlink target or '..' segments");
+  }
 }

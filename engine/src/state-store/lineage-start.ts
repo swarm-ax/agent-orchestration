@@ -189,7 +189,8 @@ export function precedes(candidate: SQLOutputValue | undefined, own: Row | undef
  * It is dropped before returning; on a throw, the caller's rollback drops it.
  */
 function inferAdmitted(db: DatabaseSync, path: string, input: InferLineageInput, own?: Row) {
-  const view = inTransaction(db, path);
+  const read = runInline.bind(undefined, db) as StateReader["read"];
+  const view: StateReader = { db, path, read, close: () => undefined };
   if (own === undefined) return inferLineage(view, input);
   db.prepare(ADMITTED).run(readCount(own.seq, "rowid"));
   const inferred = inferLineage(view, input);

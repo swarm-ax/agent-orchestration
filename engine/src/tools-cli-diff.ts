@@ -150,7 +150,7 @@ export function parseUnifiedDiff(patch: string): ReviewFile[] {
   }
   if (incomplete(cursor)) throw new Error("Truncated unified diff hunk");
   if (patch.trim() && files.length === 0) throw new Error("Expected a unified diff");
-  return files;
+  return files.map((parsed): ReviewFile => ({ ...parsed }));
 }
 
 /** One pinned range for --base/--head: the patch and the lineage read the same two commits. */

@@ -1,9 +1,8 @@
-import { closeSync, constants, fstatSync, openSync, readdirSync, readSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import { pythonRegex } from "./parity/regex.ts";
 import {
   DEFAULT_MAX_BATCH_BYTES,
   DEFAULT_MAX_BATCH_LINE_BYTES,
@@ -15,7 +14,6 @@ import {
   validatePipe,
   type DagObject,
 } from "./pipe/executor.ts";
-import { parseReviewPackFlags, reviewPackFlags, runReviewPack } from "./review-pack/cli.ts";
 import {
   compareSemver,
   compileRuleCards,
@@ -23,14 +21,13 @@ import {
   formatRuleCard,
   lookupRuleCard,
 } from "./rule-cards/entry.ts";
-import { gitRange, parseUnifiedDiff } from "./tools-cli-diff.ts";
+import { integer, readBounded, readFile } from "./tools-cli-input.ts";
+import { reviewPackUsage, runReviewPackCli } from "./tools-cli-pack.ts";
 import { readDagSpec } from "./tools-cli-spec.ts";
 
 const refsDir = fileURLToPath(
   new URL("../../skills/agent-orchestration/references/", import.meta.url),
 );
-const MAX_INPUT_BYTES = 32 * 1024 * 1024;
-const inputTooLarge = "Input exceeds the 32 MiB limit";
 const string = { type: "string" } as const;
 const boolean = { type: "boolean" } as const;
 const common = { json: boolean, help: { ...boolean, short: "h" } } as const;
@@ -41,14 +38,7 @@ const usage = {
     "       rule diff-version <from>..<to> [--changelog FILE] [--max-tokens N] [--json]",
     "Defaults to the bundled references and changelog. No matching cards exits 0.",
   ].join("\n"),
-  "review-pack": [
-    "Usage: review-pack (--diff FILE | --base SHA --head SHA) [--range-diff FILE]",
-    "                   [--high-risk GLOB]... [--max-bytes N] [--sieve-only] [--json]",
-    "                   [--generated-globs GLOB]... [--parity-pairs .py:.ts]...",
-    "                   [--concurrency-layers NAME=KW[,KW]]... (custom layers replace the defaults)",
-    "                   [--repo R --pr REF [--linked-issue ID]... [--state-db PATH]]",
-    "Exits 1 on sieve blockers and 2 on invalid input. Lineage is read-only and never sets the exit.",
-  ].join("\n"),
+  "review-pack": reviewPackUsage,
   pipe: [
     "Usage: pipe <@post-impl|@batch-dispatch|@post-review|spec.json> [--dry-run]",
     "            [--params JSON] [--idempotency-key KEY] [--state-db PATH]",
@@ -61,52 +51,6 @@ const usage = {
     "complexity,risk; @post-review ref,risk,result; @batch-dispatch items [{spec}] (launch specs).",
   ].join("\n"),
 };
-
-function readBounded(fd: number): string {
-  const chunk = new Uint8Array(64 * 1024);
-  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
-  const parts: string[] = [];
-  let remaining = MAX_INPUT_BYTES;
-  let length: number;
-  do {
-    length = readSync(fd, chunk, 0, Math.min(chunk.length, remaining + 1), null);
-    if (length === 0) break;
-    if (length > remaining) throw new Error(inputTooLarge);
-    remaining -= length;
-    parts.push(decoder.decode(chunk.subarray(0, length), { stream: true }));
-  } while (length > 0);
-  parts.push(decoder.decode());
-  return parts.join("");
-}
-
-export function readFile(path: string, flag: string): string {
-  try {
-    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const info = fstatSync(fd);
-      if (!info.isFile()) throw new Error("Expected a regular file");
-      if (info.size > MAX_INPUT_BYTES) throw new Error(inputTooLarge);
-      return readBounded(fd);
-    } finally {
-      closeSync(fd);
-    }
-  } catch (error) {
-    throw new Error(`${flag}: use a readable regular file (${String(error)})`);
-  }
-}
-
-function integer<Flag extends string>(
-  flag: Flag,
-  value: string | undefined,
-): Partial<Record<Flag, number>> {
-  if (value === undefined) return {};
-  const number = Number(value);
-  if (!pythonRegex("^[0-9]+$").test(value) || !Number.isSafeInteger(number))
-    throw new Error(
-      `--${flag.split(pythonRegex("(?=[A-Z])")).join("-").toLowerCase()} expects a non-negative safe integer`,
-    );
-  return { [flag]: number } as Record<Flag, number>;
-}
 
 function operand(positionals: string[], name: string): string {
   const [value] = positionals;
@@ -172,64 +116,6 @@ function rule(args: string[]): number {
       : cards.map(formatRuleCard).join("\n\n") || "No matching rule cards.",
   );
   return 0;
-}
-
-function readDiff(file: string | undefined, base: string | undefined, head: string | undefined) {
-  if (file !== undefined && base === undefined && head === undefined) {
-    const patch = readFile(file, "--diff");
-    return { patch, base: "patch-base", head: "patch-head", range: undefined };
-  }
-  if (file !== undefined || base === undefined || head === undefined)
-    throw new Error("Pass either --diff FILE or both --base SHA and --head SHA");
-  const range = gitRange(base, head);
-  return { patch: range.patch(), base, head, range };
-}
-
-function reviewPack(args: string[]): number {
-  const { values } = parseArgs({
-    args,
-    options: {
-      ...common,
-      diff: string,
-      base: string,
-      head: string,
-      "range-diff": string,
-      "high-risk": { ...string, multiple: true },
-      "max-bytes": string,
-      "sieve-only": boolean,
-      ...reviewPackFlags,
-    },
-  });
-  if (values.help === true) {
-    console.log(usage["review-pack"]);
-    return 0;
-  }
-  const budget = integer("maxBytes", values["max-bytes"]);
-  const flags = parseReviewPackFlags(values);
-  const { patch, base, head, range: git } = readDiff(values.diff, values.base, values.head);
-  const range = values["range-diff"];
-  const { output, status } = runReviewPack(
-    {
-      base,
-      head,
-      files: parseUnifiedDiff(patch),
-      ...budget,
-      highRiskGlobs: values["high-risk"] ?? [],
-    },
-    flags,
-    {
-      json: values.json === true,
-      sieveOnly: values["sieve-only"] === true,
-      gitRange: git,
-      ...(range === undefined
-        ? {}
-        : {
-            rangeDiff: () => readFile(range, "--range-diff").split(pythonRegex(String.raw`\r?\n`)),
-          }),
-    },
-  );
-  console.log(output);
-  return status;
 }
 
 function pipeBatch(args: string[]): number {
@@ -345,7 +231,7 @@ function pipe(args: string[]): number {
 export function runToolsCli(command: keyof typeof usage, args: string[]): number {
   try {
     if (command === "rule") return rule(args);
-    if (command === "review-pack") return reviewPack(args);
+    if (command === "review-pack") return runReviewPackCli(args);
     return pipe(args);
   } catch (error) {
     const message = (error instanceof Error ? error.message : String(error))

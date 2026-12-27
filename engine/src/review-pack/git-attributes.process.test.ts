@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -13,8 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
-import type { TestContext } from "node:test";
+import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { pythonRegex } from "../parity/regex.ts";
@@ -251,3 +251,22 @@ void test("review-pack names the Git it needs instead of Git's unknown-option er
   const message = String.raw`review-pack --base/--head needs git >= 2\.41 \(found 2\.39\.5\); upgrade git or pass --diff FILE`;
   assert.match(result.stderr, pythonRegex(message));
 });
+
+void test(
+  "review-pack refuses a non-UTF-8 path with a local diff driver",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const { cwd, git, review } = fixture(t);
+    const name = Buffer.from("bad\xff.txt", "latin1");
+    writeFileSync(Buffer.concat([Buffer.from(cwd + "/"), name]), "changed\n");
+    git("add", "-A");
+    git("commit", "-qm", "binary path");
+    writeFileSync(
+      join(cwd, ".git/info/attributes"),
+      Buffer.concat([name, Buffer.from(" diff=custom\n")]),
+    );
+    const result = review(git("rev-parse", "HEAD"));
+    assert.equal(result.status, 2, result.stderr);
+    assert.ok(result.stderr.includes("sets diff"), result.stderr);
+  },
+);

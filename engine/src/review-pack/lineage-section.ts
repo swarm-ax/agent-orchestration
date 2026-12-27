@@ -217,7 +217,12 @@ function infer(
     const tracked = metrics.prodFiles.length > 0 ? metrics.prodFiles : metrics.allFiles;
     return {
       status: "inferred",
-      ...lineage,
+      lineageId: lineage.lineageId,
+      depth: lineage.depth,
+      epoch: lineage.epoch,
+      version: lineage.version,
+      round: lineage.round,
+      scopeRatchet: lineage.scopeRatchet,
       parentPrRef: parent?.prRef ?? null,
       parentProdLoc: parentProdLoc ?? null,
       metrics,

@@ -7,9 +7,10 @@
 // `checkoutGit` is the second context, for checkout facts (#617): it keeps the caller's config as
 // Python's `core._git` does and pins only what could fetch, lock, run a program or swap objects.
 import { Buffer } from "node:buffer";
+import { spawnSync } from "node:child_process";
 import { isAbsolute, resolve } from "node:path";
 
-import { runGit, spawnExec, type GitResult } from "../core/entry.ts";
+import { runGit, spawnOutcome, type Exec, type GitResult } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 
 /** Where git runs; tests pass hostile environments. */
@@ -83,7 +84,7 @@ const objectId = pythonRegex(String.raw`^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z`);
 
 /** The argv and environment of every decision-feeding git call. */
 function command(args: readonly string[], context: GitContext) {
-  const env: Record<string, string> = { ...FIXED_ENV };
+  const env: Record<string, string | undefined> = { ...FIXED_ENV };
   for (const name of KEEP) {
     const value = context.env[name];
     // Absolute, so `-C <cdup>` cannot move a relative GIT_DIR or GIT_WORK_TREE.
@@ -93,6 +94,26 @@ function command(args: readonly string[], context: GitContext) {
   }
   return { args: [...PREFIX, ...args], cwd: context.cwd, env, keepEnv: Object.keys(env) };
 }
+
+// Native spawn accepts text stdin. Git quotes non-UTF-8 path bytes before they reach this adapter.
+const spawnExec: Exec = (request) => {
+  try {
+    return spawnOutcome(
+      spawnSync(request.file, request.args, {
+        cwd: request.cwd,
+        env: request.env,
+        input: Buffer.from(request.input).toString("utf8"),
+        timeout: request.timeoutMs,
+        killSignal: "SIGKILL",
+        maxBuffer: Number.POSITIVE_INFINITY,
+        stdio: "pipe",
+        shell: false,
+      }),
+    );
+  } catch (error) {
+    return { kind: "error", message: error instanceof Error ? error.message : String(error) };
+  }
+};
 
 function git(
   context: GitContext,
@@ -142,15 +163,22 @@ export function hermeticRange(
   const [from = "", to = ""] = commits(context, [base, head]);
   const merge = git(context, ["merge-base", from, to], undefined, "no merge base").stdout.trim();
   const attrs = `--attr-source=${EMPTY_TREE[merge.length === 64 ? "sha256" : "sha1"]}`;
-  const names = [attrs, ...DIFF, "-z", "--name-only", "--no-renames", "--ignore-submodules=none"];
+  // With core.quotePath=true, diff-tree emits ASCII C-quoted paths and check-attr --stdin
+  // unquotes them back to the original bytes, even for names that are not valid UTF-8.
+  const names = [attrs, ...DIFF, "--name-only", "--no-renames", "--ignore-submodules=none"];
   const changed = git(context, [...names, merge, to]).stdoutBytes;
   const top = cdup === "" || isAbsolute(cdup) ? [] : ["-C", cdup];
-  const check = [...top, attrs, "check-attr", "-z", "--stdin", "--all"];
-  const fields = git(context, check, changed).stdout.split("\0");
-  // Only $GIT_DIR/info/attributes is left; any diff tuple (even "unspecified") can change the diff.
-  for (let at = 0; at + 2 < fields.length; at += 3)
-    if (fields[at + 1] === "diff")
-      throw new Error(`$GIT_DIR/info/attributes sets diff for ${fields[at]}`);
+  const check = [...top, attrs, "check-attr", "--stdin", "--all"];
+  const fields = git(context, check, changed).stdout.split("\n");
+  // Only $GIT_DIR/info/attributes remains. Match the attribute after the exact quoted name,
+  // since a filename may itself contain ": diff: ".
+  const paths = new Set(Buffer.from(changed).toString("ascii").split("\n"));
+  for (const field of fields) {
+    for (let at = field.indexOf(": diff: "); at >= 0; at = field.indexOf(": diff: ", at + 1)) {
+      const path = field.slice(0, at);
+      if (paths.has(path)) throw new Error(`$GIT_DIR/info/attributes sets diff for ${path}`);
+    }
+  }
   const diff = (extra: readonly string[]) =>
     git(context, [attrs, ...DIFF, ...LINES, ...extra, merge, to]).stdoutBytes;
   return {

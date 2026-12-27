@@ -106,6 +106,32 @@ class EngineOnlyDiscover(unittest.TestCase):
     def assert_never_called_python(self):
         self.assertFalse(self.py_log.exists(), f"orch.py was called: {self.py_log.read_text() if self.py_log.exists() else ''}")
 
+    def test_review_pack_never_calls_python(self):
+        self.install_binary()
+        for args in (("--help",), ("--diff", "a file", "--sieve-only", "--json")):
+            res = self.run_sh("review-pack", *args)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stdout, f"engine|released=|engine=|review-pack {' '.join(args)}\n".encode())
+            self.enable_bundle()
+            res = self.run_sh("review-pack", *args, AO_NATIVE="0")
+            self.assertEqual(res.stdout, self.expected_bundle("review-pack " + " ".join(args)))
+        pinned = self.run_sh("review-pack", "--help", AO_ENGINE="python")
+        self.assertEqual(pinned.returncode, 1)
+        self.assertIn(b"review-pack requires", pinned.stderr)
+        self.assert_never_called_python()
+
+    def test_review_pack_pin_uses_only_the_relevant_action(self):
+        for source in ("environment", "assets"):
+            with self.subTest(source=source):
+                if source == "assets":
+                    self.assets.write_text(RUNTIME + "    engine: python\n")
+                env = {"AO_ENGINE": "python"} if source == "environment" else {}
+                res = self.run_sh("review-pack", "--help", edit="INJECTED", **env)
+                self.assertEqual(res.returncode, 1)
+                self.assertIn(b"action: remove the python pin and rerun", res.stderr)
+                self.assertNotIn(b"INJECTED", res.stderr)
+        self.assert_never_called_python()
+
     def test_python_pin_env_and_assets_refuse_without_starting_anything(self):
         self.install_binary()
         self.enable_bundle()

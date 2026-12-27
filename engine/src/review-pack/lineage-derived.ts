@@ -32,7 +32,7 @@ export function readDerivedLineage(
   const ck = ss.validateSnapshotFiles(res.path);
   if (ck === "missing" && res.derived) {
     const unsafeCount = packPaths
-      ? new Set(packPaths.filter((p) => !ss.isSafeRelativePath(p))).size
+      ? new Set(packPaths.filter((p): boolean => !ss.isSafeRelativePath(p))).size
       : 0;
     const leftOut = unsafeCount > 0 ? [{ files: unsafeCount, reason: carryRule }] : [];
     const hasFiles = (packPaths?.length ?? 0) > 0;
@@ -40,6 +40,7 @@ export function readDerivedLineage(
     const guard = ss.evaluateLineageGuard({ depth: 0, prodLoc: metrics.effectiveLoc });
     return {
       status: "inferred",
+      lineageId: `${req.repo}#${req.prRef}`,
       depth: 0,
       epoch: 0,
       version: 1,
@@ -47,11 +48,10 @@ export function readDerivedLineage(
       scopeRatchet: false,
       parentPrRef: null,
       parentProdLoc: null,
-      convergence: null,
-      split: null,
-      lineageId: `${req.repo}#${req.prRef}`,
       metrics,
       guard,
+      convergence: null,
+      split: null,
       carry,
     };
   }
