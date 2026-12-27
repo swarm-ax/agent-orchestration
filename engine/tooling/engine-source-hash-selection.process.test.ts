@@ -31,12 +31,20 @@ function parseSelectionPaths(workflowText: string, workflowFile: string): string
 function parseNativeBuildPaths(workflowText: string): string[] {
   const match = /\bnative_build=\(\n([\s\S]*?)\n *\)\n/u.exec(workflowText);
   assert.ok(match, "expected native_build=(...) array in .github/workflows/native-engine.yml");
-  return (match[1] ?? "")
-    .split("\n")
-    .map((line) => /^\s*'([^']+)'\s*$/u.exec(line)?.[1] ?? "")
-    .filter((entry) => entry !== "");
+  const entries = (match[1] ?? "").split("\n").flatMap((line) => {
+    if (/^\s*(?:#.*)?$/u.test(line)) return [];
+    const entry = /^\s*'((?::\(glob\))?[\w./*-]+)'\s*$/u.exec(line)?.[1];
+    assert.ok(entry !== undefined, `cannot read native_build entry: ${line.trim()}`);
+    return [entry];
+  });
+  assert.ok(entries.length > 0, "native_build is empty");
+  return entries;
 }
 
+// Git's `*` also crosses `/`; this one does not. For native_build, git decides whether the list selects each
+// build input, because a miss there skips a needed build. This matcher finds listed files that are not build
+// inputs. It stays narrow so that an unrelated file under `native-build-notes/` does not fail its PR: a file
+// that only git matches costs one extra build.
 function matchesSelection(path: string, specs: readonly string[]): boolean {
   const normalized = path.replace(/\/$/u, "");
   return specs.some((spec) => {
@@ -48,15 +56,12 @@ function matchesSelection(path: string, specs: readonly string[]): boolean {
         .replaceAll("*", "[^/]*");
       return new RegExp(`^${pattern}$`, "u").test(normalized);
     }
-    if (spec.endsWith("/")) {
-      const prefix = spec.slice(0, -1);
-      return normalized === prefix || normalized.startsWith(`${prefix}/`);
-    }
     if (spec.includes("*")) {
       const pattern = spec.replaceAll(/[.+^${}()|[\]\\]/gu, "\\$&").replaceAll("*", "[^/]*");
       return new RegExp(`^${pattern}$`, "u").test(normalized);
     }
-    return normalized === spec;
+    const folder = spec.replace(/\/$/u, "");
+    return normalized === folder || normalized.startsWith(`${folder}/`);
   });
 }
 
@@ -145,6 +150,8 @@ void test("selection coverage fails when an S input is missing from ts-selection
     ".github/workflows/engine-release.yml",
   ];
   assertSelectionCoverage(sInputs, covered, sInputs, fullSpecs, fullSpecs, buildSpecs);
+  const withoutSlash = buildSpecs.map((spec) => spec.replace(/\/$/u, ""));
+  assertSelectionCoverage(sInputs, covered, sInputs, fullSpecs, fullSpecs, withoutSlash);
   for (const drop of [".nvmrc", "engine/tooling/scratch-root.ts", "engine/tooling/cross/"]) {
     const shrunk = fullSpecs.filter((s) => s !== drop);
     assert.throws(
@@ -212,6 +219,41 @@ void test("selection coverage fails when an S input is missing from ts-selection
   );
 });
 
+void test("the native_build parser stops at an entry that it cannot read", () => {
+  const parse = (...lines: string[]) =>
+    parseNativeBuildPaths(`  native_build=(\n${lines.join("\n")}\n  )\n`);
+  const read = [
+    "'engine/a.ts'",
+    "",
+    "  # why",
+    "  ':(glob)engine/**/b.yaml'",
+    "'engine/c*'",
+    "'d/'",
+  ];
+  assert.deepEqual(parse(...read), ["engine/a.ts", ":(glob)engine/**/b.yaml", "engine/c*", "d/"]);
+  for (const line of [
+    '":(exclude)engine/a.ts"',
+    "':(exclude)engine/a.ts'",
+    "':!engine/a.ts'",
+    "':^engine/a.ts'",
+    "':(glob,exclude)engine/a.ts'",
+    '"engine/b.ts"',
+    "engine/b.ts",
+    "'engine/b.ts' 'engine/c.ts'",
+    "'engine/[ab].ts'",
+    '"${more[@]}"',
+  ])
+    assert.throws(() => parse("'engine/a.ts'", line), /cannot read native_build entry/u, line);
+  assert.throws(() => parse("  # nothing"), /native_build is empty/u);
+});
+
+void test("a wildcard in native_build does not claim unrelated files in a subfolder", () => {
+  const check = (path: string) =>
+    assertSelectionCoverage([], new Set(), [path], [], [], ["engine/tooling/native-build*"]);
+  check("engine/tooling/native-build-notes/plan.md");
+  assert.throws(() => check("engine/tooling/native-build-extra.ts"), /not covered/u);
+});
+
 void test("SOURCE_HASH_INPUTS, ts-selection, and native-selection agree on all S inputs and native build paths", () => {
   const repoRoot = resolve(import.meta.dirname, "../..");
   const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: repoRoot, encoding: "utf8" })
@@ -264,20 +306,33 @@ void test("native_build selects every file that native-build.ts imports, also fr
   const entry = "engine/tooling/native-build.ts";
   const read = (path: string) => readFileSync(resolve(repoRoot, path), "utf8");
   const files = new Map(listed().map((path) => [path, () => read(path)]));
-  const missing = (specs: readonly string[], source = read(entry)) => {
+  const inputsOf = (source: string) => {
     const closure = new Set<string>();
     walkClosure(entry, { files: new Map(files).set(entry, () => source) }, closure);
+    return closure;
+  };
+  const buildInputs = inputsOf(read(entry));
+  const missing = (specs: readonly string[], inputs = buildInputs) => {
     const selected = new Set(listed(...specs));
-    return [...closure].filter((path) => !selected.has(path)).sort();
+    return [...inputs].filter((path) => !selected.has(path)).sort();
   };
 
   const specs = parseNativeBuildPaths(read(".github/workflows/native-engine.yml"));
   assert.deepEqual(missing(specs), []);
   const identity = "engine/tooling/build-identity.ts";
-  const shrunk = specs.filter((spec) => spec !== identity);
-  assert.equal(shrunk.length, specs.length - 1);
-  assert.deepEqual(missing(shrunk), [identity]);
-  assert.deepEqual(missing(["engine/tooling/"], 'import "./local-priority.ts";\n'), [
+  const withoutIdentity = (entries: readonly string[]) =>
+    entries.filter((spec) => !listed(spec).includes(identity));
+  const others = withoutIdentity(specs);
+  for (const equivalent of [
+    specs,
+    specs.toReversed(),
+    [...others, `:(glob)${identity}`],
+    [...others, "engine/tooling/"],
+  ]) {
+    assert.deepEqual(missing(equivalent), []);
+    assert.ok(missing(withoutIdentity(equivalent)).includes(identity), equivalent.join(" "));
+  }
+  assert.deepEqual(missing(["engine/tooling/"], inputsOf('import "./local-priority.ts";\n')), [
     "engine/src/lifecycle-supervisor.ts",
   ]);
 });

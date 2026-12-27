@@ -628,3 +628,32 @@ void test("a change to any input of the test runner selects every process test",
   for (const path of [...others, "tooling/run-tests-extra.ts"])
     assert.equal(select(path).full, false, path);
 });
+
+void test("a change to any input of the native build selects the test of the native_build list", () => {
+  const listTest = "tooling/engine-source-hash-selection.process.test.ts";
+  const guard = "tooling/parity/scriptc-map-iter-guard.ts";
+  const added = "tooling/parity/added.ts";
+  const leaf = "src/commands/review/read-journal.ts";
+  const unrelated = "src/commands/review/other.process.test.ts";
+  const select = (path: string, allFiles: string[], importer?: string) =>
+    selectProcessTests({
+      event: "pull_request",
+      changedPaths: [`engine/${path}`],
+      allFiles,
+      readSource: (file) => {
+        if (file === importer) return 'import "./parity/added.ts";\n';
+        return file.endsWith(".test.ts") || file === added
+          ? ""
+          : readFileSync(join(ENGINE_ROOT, file), "utf8");
+      },
+    });
+  const build = ["tooling/build-node-bundle.ts", "tooling/native-build.ts"];
+  const files = [...build, guard, added, leaf, listTest, unrelated];
+
+  assert.deepEqual(select(guard, files).files, [listTest]);
+  for (const entry of build) assert.deepEqual(select(added, files, entry).files, [listTest], entry);
+  assert.deepEqual(select(added, files).files, []);
+  assert.deepEqual(select(leaf, files).files, [unrelated]);
+  const withoutListTest = files.filter((file) => file !== listTest);
+  assert.deepEqual(select(guard, withoutListTest).files, []);
+});

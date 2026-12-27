@@ -33,6 +33,8 @@ const GLOBAL_INPUT_FILES = new Set(
 );
 
 const TEST_RUNNER = "tooling/run-tests.ts";
+const BUILD_ENTRIES = ["tooling/native-build.ts", "tooling/build-node-bundle.ts"];
+const BUILD_LIST_TEST = "tooling/engine-source-hash-selection.process.test.ts";
 
 const IGNORED_FILES = new Set(
   (
@@ -275,6 +277,8 @@ function collectSelectedTests(
     }
   }
   if (visited.has(TEST_RUNNER)) return undefined;
+  if (candidateSet.has(BUILD_LIST_TEST) && BUILD_ENTRIES.some((entry) => visited.has(entry)))
+    selected.add(BUILD_LIST_TEST);
   for (const rel of engineChanged) {
     for (const file of subtreeTests(rel, candidates)) selected.add(file);
     const touchesCommandsOrRouter =
