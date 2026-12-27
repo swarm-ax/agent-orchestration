@@ -15,11 +15,33 @@ import { loadSelectHost, type SelectHost } from "./select-host.ts";
 import { rankTracked } from "./tracked-rank.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
-function untracked(env: RoutingEnv, run: (host: SelectHost) => RoutingResult): RoutingResult {
+/** On this host there are no low pools to omit or exhausted pools to wait for. */
+function requireFailOnLowInert(host: SelectHost): void {
+  const pools = host.assets.get("providers") ?? [];
+  if (
+    host.rows.length !== 0 ||
+    [...host.assets.keys()].some((key) => !["version", "providers", "updated"].includes(key)) ||
+    !Array.isArray(pools) ||
+    pools.some(
+      (pool) =>
+        !(pool instanceof Map) ||
+        pool.get("status") !== "ok" ||
+        [...pool.keys()].some((key) => key !== "id" && key !== "status"),
+    )
+  )
+    deferNow("flag needs argparse");
+}
+
+function untracked(
+  env: RoutingEnv,
+  failOnLow: boolean,
+  run: (host: SelectHost) => RoutingResult,
+): RoutingResult {
   if (env.repoRoot === "") deferNow("checkout root");
   try {
     const host = loadSelectHost(env, "", undefined, { untracked: true });
     if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
+    if (failOnLow) requireFailOnLowInert(host);
     const result = run(host);
     if (!host.journal.verify()) deferNow("the host changed meanwhile");
     return result;
@@ -30,8 +52,13 @@ function untracked(env: RoutingEnv, run: (host: SelectHost) => RoutingResult): R
   }
 }
 
-export function selectRanked(given: Selection, env: RoutingEnv, harness: string): RoutingResult {
-  return untracked(env, (host) => {
+export function selectRanked(
+  given: Selection,
+  env: RoutingEnv,
+  harness: string,
+  failOnLow = false,
+): RoutingResult {
+  return untracked(env, failOnLow, (host) => {
     const call: RankCall = { ...given, available: given.pairs, untracked: true };
     if (given.role === "reviewer") {
       const pick = rankReviewer(call, host);
@@ -48,8 +75,8 @@ export function selectRanked(given: Selection, env: RoutingEnv, harness: string)
   });
 }
 
-export function selectLadder(given: Ladder, env: RoutingEnv): RoutingResult {
-  return untracked(env, (host) => {
+export function selectLadder(given: Ladder, env: RoutingEnv, failOnLow = false): RoutingResult {
+  return untracked(env, failOnLow, (host) => {
     if (preference(host.assets, "orchestrator") !== undefined) deferNow("orchestrator preferences");
     // Python suppresses the ignored-flags note for any conditional approval, even
     // when its target is absent from the offers. requireDefaults checks approved_fast.

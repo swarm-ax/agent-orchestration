@@ -1,5 +1,5 @@
 import { helpText } from "../commands/shared/help.ts";
-import { reviewRangeFlags, parseFlags, text, usageError, type Flags, type Spec } from "./argv.ts";
+import { reviewRangeFlags, text, usageError, type Flags } from "./argv.ts";
 import {
   assetsPresent,
   plainAssets,
@@ -27,6 +27,7 @@ import {
 import { requireRefusalHost } from "./real-host.ts";
 import { selectReviewer, type ReviewerCall } from "./reviewer-select.ts";
 import { selectImplementer } from "./select-implementer.ts";
+import { ITEM, SELECT, parseSelectOptions, selectOverrideRefusal } from "./select-options.ts";
 import {
   action,
   deferNow,
@@ -38,50 +39,7 @@ import {
 } from "./types.ts";
 import { selectLadder, selectRanked } from "./untracked.ts";
 
-const ROLES: readonly string[] = ["implementer", "reviewer", "orchestrator"];
 export const NO_OFFERS = action("discover a model in a pool exposed by this harness and rerun");
-
-const SELECT: Spec = {
-  command: "select",
-  usage: "usage: orch.py select [options] [--repo-dir DIR]",
-  valued: {
-    "--base": null,
-    "--head": null,
-    "--available": null,
-    "--exclude-provider": null,
-    "--plan": null,
-    "--surface-rule": [
-      "owner-steers",
-      "other-repo",
-      "stacked",
-      "phases",
-      "children",
-      "hours",
-      "bounded-work",
-      "harness",
-    ],
-    "--prefer-family": null,
-    "--role": ROLES,
-    "--complexity": ["trivial", "standard", "hard", "frontier"],
-    "--risk": ["low", "medium", "high"],
-    "--coordination": "coordination",
-    "--implementer": null,
-    "--phase": ["plan", "review", "supervise"],
-    "--current": null,
-    "--rubric": null,
-    "--ref": null,
-    "--repo": null,
-    "--repo-dir": null,
-    "--run-id": null,
-  },
-  switches: ["--ui", "--final-review"],
-  prefixes:
-    "--help --full --base --head --final-review --fallback --below-tier --fail-on-low".split(" "),
-  required: [],
-};
-
-/** Flags that require item history, checkout validation or receipts. */
-const ITEM = ["--ref", "--repo", "--repo-dir", "--run-id"];
 
 /** The role's own refusals, in `_eval_selection`'s order: the error line and the next step. */
 function roleRefusal(flags: Flags, effective: string): [string, string] | undefined {
@@ -282,8 +240,8 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
   return guarded(() => {
     const help = helpText("select", argv, env.env);
     if (help !== undefined) return { kind: "handled", exitCode: 0, stdout: help, stderr: "" };
-    const excluded: string[] = [];
-    const flags = parseFlags(SELECT, argv, new Map([["--exclude-provider", excluded]]));
+    const { flags, excluded } = parseSelectOptions(argv);
+    if (flags.has("--override") || flags.has("--reason")) return selectOverrideRefusal(flags, env);
     const request = { argv, excluded };
     const resolved = resolveSelectOffers(flags, request, env);
     if (!("held" in resolved)) return selectWithOffers(flags, request, resolved, env);
@@ -320,15 +278,20 @@ function evaluateSelection(
   env: RoutingEnv,
 ): RoutingResult {
   const { pairs } = resolved;
-  const phased = ["--phase", "--current"].some((key) => flags.has(key));
   if (specialImplementer(flags)) return implementerForm(flags, pairs, env);
   if (flags.has("--ui")) deferNow("--ui needs Python");
   const item = itemFlag(flags, env);
   if (item !== undefined) return selectItem(item, flags, request, resolved, env);
+  return evaluateUntracked(flags, resolved, env);
+}
+
+function evaluateUntracked(flags: Flags, resolved: Offers, env: RoutingEnv): RoutingResult {
+  const { pairs } = resolved;
   // Python reads the rubric before any of these, and refuses a bad one first.
   if (flags.has("--rubric")) deferNow("a rubric needs Python");
   // With an assets.yaml Python validates it and the host around it before any of these.
   const present = assetsPresent(env);
+  const full = flags.has("--full");
   if (!present) {
     requireEmptySandbox(env);
     // Python asks to repair an unreadable policy before it refuses, with or without assets.
@@ -341,6 +304,8 @@ function evaluateSelection(
   };
   const stop = (rc: number, line: string, next: string) => decided(rc, line, action(next));
   if (!resolved.discovery.length) return decided(2, NO_OFFERS);
+  // Python includes a defaults detail line with --full when assets are absent.
+  if (full && !present) deferNow("flag needs argparse");
   if (!pairs.length) {
     if (present) plainAssets(env);
     return decided(
@@ -354,7 +319,8 @@ function evaluateSelection(
   if (bad.length > 0)
     return stop(
       1,
-      "note: --available entries are not provider:model: " + badPairsNote(bad),
+      "note: --available entries are not provider:model: " +
+        (full ? bad.join(", ") : badPairsNote(bad)),
       "fix --available (comma-separated <provider>:<model-id> pairs as discovery lists them) and rerun select; dispatch only the model its action line names",
     );
   const role = text(flags, "--role");
@@ -362,6 +328,24 @@ function evaluateSelection(
   const effective = role || (implementer !== "" ? "reviewer" : "implementer");
   const refused = roleRefusal(flags, effective);
   if (refused !== undefined) return stop(1, ...refused);
+  return rankSelection(flags, resolved, env, present, effective);
+}
+
+function rankSelection(
+  flags: Flags,
+  { pairs, context }: Offers,
+  env: RoutingEnv,
+  present: boolean,
+  effective: string,
+): RoutingResult {
+  const role = text(flags, "--role");
+  const implementer = text(flags, "--implementer");
+  const phased = flags.has("--phase") || flags.has("--current");
+  if (flags.has("--full")) deferNow("flag needs argparse");
+  const failOnLow = flags.has("--fail-on-low");
+  // High-risk reviewer fallback depends on the requested below-tier policy.
+  if (flags.has("--below-tier") && text(flags, "--risk") === "high" && role !== "orchestrator")
+    deferNow("flag needs argparse");
   if (role === "orchestrator") {
     if (!present || phased) return deferNow("ranking needs assets alone");
     return selectLadder(
@@ -372,6 +356,7 @@ function evaluateSelection(
         pairs,
       },
       env,
+      failOnLow,
     );
   }
   if (!present || phased || flags.has("--coordination"))
@@ -386,6 +371,7 @@ function evaluateSelection(
       pairs,
     },
     env,
-    resolved.context.harness,
+    context.harness,
+    failOnLow,
   );
 }

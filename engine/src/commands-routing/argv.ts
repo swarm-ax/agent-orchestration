@@ -16,6 +16,8 @@ export type Spec = {
   valued: Readonly<Record<string, Choices>>;
   switches: readonly string[];
   required: readonly string[];
+  /** Only exact options and valid values are admitted. Python owns all parse errors. */
+  strict?: true;
   /** In argparse declaration order, including competing spellings we leave to Python. */
   prefixes?: readonly string[];
 };
@@ -24,6 +26,7 @@ export type Flags = ReadonlyMap<string, string | true>;
 
 /** The argparse error exit: usage and message on stderr, status 2. */
 export function usageError(spec: Spec, message: string): never {
+  if (spec.strict === true) deferNow("flag needs argparse");
   return finish(handled(2, [], `${spec.usage}\norch.py ${spec.command}: error: ${message}\n`));
 }
 
@@ -73,7 +76,8 @@ function checkedValue(spec: Spec, name: string, value: string): string {
 
 function optionName(spec: Spec, token: string, cut: number): string {
   const name = cut < 0 ? token : token.slice(0, cut);
-  if (!spec.prefixes || !name.startsWith("--") || name.length < 3) return name;
+  if (spec.strict === true || !spec.prefixes || !name.startsWith("--") || name.length < 3)
+    return name;
   const matches = spec.prefixes.filter((flag) => flag.startsWith(name));
   if (matches.length > 1)
     usageError(spec, `ambiguous option: ${token} could match ${matches.join(", ")}`);
