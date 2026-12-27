@@ -24,8 +24,14 @@ def python_paths(directory):
 def skill_python_paths(root):
     paths = python_paths(Path(root, ORCH_SCRIPTS))
     status, output = sh(["git", "ls-files", "--cached", "-z", "--", ORCH_SCRIPTS], root, timeout=10)
-    if status and os.path.lexists(Path(root, ".git")):
-        raise OSError(f"cannot verify the Git index for Python skill sources: {output.strip()}")
+    if os.path.lexists(Path(root, ".git")):
+        if status:
+            raise OSError(f"cannot verify the Git index for Python skill sources: {output.strip()}")
+        if not paths and not output:
+            index_status, index_path = sh(["git", "rev-parse", "--git-path", "index"], root, timeout=10)
+            if index_status or not Path(root, index_path.rstrip("\n")).is_file():
+                raise OSError("cannot verify absence of Python skill sources without a readable Git index; "
+                              "restore the index or use an intact checkout")
     if status == 0:
         found = {path.relative_to(root).as_posix() for path in paths}
         missing = sorted({rel for rel in output.split("\0") if rel.endswith(".py")} - found)

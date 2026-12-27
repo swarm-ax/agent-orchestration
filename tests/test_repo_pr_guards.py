@@ -125,6 +125,28 @@ class TestKnobCoverage(unittest.TestCase):
         self.assertTrue(any("missing tracked Python skill sources" in error for error in errors), errors)
         git(root, "add", "-u")
         self.assertEqual(repo.run_checks(root).errors, [])
+        git(root, "commit", "-qm", "Remove the Python skill")
+        self.assertEqual(repo.run_checks(root).errors, [])
+
+    def test_missing_or_corrupt_index_cannot_hide_tracked_python(self):
+        for linked in (False, True):
+            with self.subTest(linked=linked):
+                root = git_fixture(self)
+                if linked:
+                    checkout = Path(root, "linked")
+                    git(root, "worktree", "add", "--detach", str(checkout))
+                    root = checkout
+                index = Path(git(root, "rev-parse", "--absolute-git-dir").strip(), "index")
+                self.remove_python_skill(root)
+                for corrupt in (False, True):
+                    with self.subTest(corrupt=corrupt):
+                        if corrupt:
+                            index.write_bytes(b"not a Git index\n")
+                        else:
+                            index.unlink()
+                        errors = repo.run_checks(root).errors
+                        self.assertTrue(any(error.startswith("read:") and "Git index" in error
+                                            for error in errors), errors)
 
     def test_check_names_preference_errors_in_new_script_modules(self):
         root = fixture_dir(self)
