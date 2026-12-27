@@ -134,7 +134,8 @@ class BridgeChecks(unittest.TestCase):
                         expected = self.invoke(entry, args, 0)
                         self.assertEqual(expected[0], 0, expected[2])
                         ported = args in (["severity"], ["check"], ["history"], ranking, ladder)
-                        children = 0 if (ported and engine == "ts") or (args == ["check"] and engine == "hybrid") else 1
+                        hybrid = args in (["check"], ranking, ladder)
+                        children = 0 if (ported and engine == "ts") or (hybrid and engine == "hybrid") else 1
                         actual = self.invoke(ENTRY, args, children)
                         if args in (ranking, ladder):
                             self.assertEqual(actual, expected)

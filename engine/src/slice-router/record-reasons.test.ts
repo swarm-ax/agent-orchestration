@@ -25,6 +25,8 @@ if (!process.argv.includes("--refresh"))
         "observed or resumed",
         "harness overlays",
         "plan implementer arguments",
+        "tracked or phased selection",
+        "final review correction policy",
         "repository name needs the derivation rules",
         "flag needs argparse",
         "reviewer selection: cannot read /private/path",
@@ -47,6 +49,8 @@ if (!process.argv.includes("--refresh"))
           "observed or resumed",
           "harness overlays",
           "plan implementer arguments",
+          "tracked or phased selection",
+          "final review correction policy",
           "repository name needs the derivation rules",
           "flag needs argparse",
           "catalog-unreadable",
@@ -68,11 +72,7 @@ if (!process.argv.includes("--refresh")) {
     ["wrapper around a subclass", ["the host changed meanwhile"]],
     [
       "renderer exception converted to a defer result",
-      [
-        "unsupported nested followup value",
-        "unhashable followup key field",
-        "inline comment on non-mapping followup entry",
-      ],
+      ["unhashable followup key field", "inline comment on non-mapping followup entry"],
     ],
     ["wrapper forwarding its second argument", ["realpath of a missing directory"]],
   ] as const;
@@ -329,11 +329,11 @@ function catches(modules: Map<string, Module>, module: Module, handler: Ast): bo
     node.type === "MemberExpression" &&
     identifier(node.object) === parameter &&
     identifier(node.property) === "message";
-  const names = new Set<string>();
+  const names = new Map<string, Ast>();
   visit(handler.body, (node) => {
     if (node.type !== "VariableDeclarator" || !ast(node.init)) return;
     const name = identifier(node.id);
-    if (name !== undefined && arms(node.init).some(isMessage)) names.add(name);
+    if (name !== undefined && arms(node.init).some(isMessage)) names.set(name, node.init);
   });
   const forwards = (reason: Ast) => {
     const name = identifier(reason);
@@ -356,9 +356,13 @@ function catches(modules: Map<string, Module>, module: Module, handler: Ast): bo
         if (sinks(modules, module, branch).some(forwards)) recordClass(node.test);
       });
     }
-    for (const why of sinks(modules, module, node))
+    for (const reason of sinks(modules, module, node)) {
+      // A catch can assign the conditional message to a local before returning it.
+      const name = identifier(reason);
+      const why = (name === undefined ? undefined : names.get(name)) ?? reason;
       if (why.type === "ConditionalExpression" && ast(why.consequent) && forwards(why.consequent))
         recordClass(why.test);
+    }
   });
   let changed = false;
   for (const value of classes) {
