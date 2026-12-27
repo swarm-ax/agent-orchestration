@@ -34,7 +34,7 @@ import {
   root,
   run,
   state,
-} from "./rpc-key-fixture.ts";
+} from "../tooling/tests/rpc-key-fixture.ts";
 import { tree } from "./slice-router/host-shape/tree.ts";
 
 const item = request(

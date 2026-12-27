@@ -33,8 +33,8 @@ export const env = {
   LANG: "C.UTF-8",
   TMPDIR: home,
 };
-export const bridge = fileURLToPath(new URL("../bridge.py", import.meta.url));
-const cli = fileURLToPath(new URL("./cli.ts", import.meta.url));
+export const bridge = fileURLToPath(new URL("../../bridge.py", import.meta.url));
+const cli = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
 const preload = new URL("./rpc-key-preload.ts", import.meta.url).href;
 export const nodeArgs = (hook = false): string[] => [
   ...(hook ? ["--import", preload] : []),
@@ -70,7 +70,9 @@ let initial = 0;
 after(() => rmSync(home, { recursive: true, force: true }));
 beforeEach(() => {
   rmSync(home, { recursive: true, force: true });
-  cpSync(new URL("./slice-router/host-shape/home/", import.meta.url), home, { recursive: true });
+  cpSync(new URL("../../src/slice-router/host-shape/home/", import.meta.url), home, {
+    recursive: true,
+  });
   mkdirSync(cwd);
   writeFileSync(join(home, "gh"), '#!/bin/sh\necho called >> "$HOME/adapter"\nexit 1\n', {
     mode: 0o700,

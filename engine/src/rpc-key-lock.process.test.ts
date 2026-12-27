@@ -25,7 +25,7 @@ import {
   result,
   root,
   run,
-} from "./rpc-key-fixture.ts";
+} from "../tooling/tests/rpc-key-fixture.ts";
 
 function worker(python: boolean, args: string[], extra = {}) {
   const child = spawn(python ? "python3" : process.execPath, args, {
