@@ -70,18 +70,27 @@ type ParseSyncFn = (file: string, src: string) => OxcResult;
 const SOURCE_EXT = /\.(?:[cm]?ts|[cm]?js|tsx|jsx)$/u;
 const PREFETCH_RE = /^(?:engine\/(?:src|tooling\/(?:guard|cross))\/|(?!engine\/))/u;
 const TEST_RE = /\.test\.[^/]+$/u;
-const knipPkg = realpathSync(join(import.meta.dirname, "../node_modules/knip/package.json"));
-const { parseSync } = createRequire(knipPkg)("oxc-parser") as { parseSync: ParseSyncFn };
+let parseSync: ParseSyncFn | undefined;
 
 export function parseAst(source: string, filename = "file.ts"): OxcResult {
+  parseSync ??= (
+    createRequire(realpathSync(join(import.meta.dirname, "../node_modules/knip/package.json")))(
+      "oxc-parser",
+    ) as { parseSync: ParseSyncFn }
+  ).parseSync;
   const parsed = parseSync(filename, source);
   if (parsed.errors.length > 0)
     throw new Error(`parse error in ${filename}: ${parsed.errors[0]?.message ?? ""}`);
   return parsed;
 }
 
-export function runGit(root: string, args: readonly string[]): string {
-  const res = spawnSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+export function runGit(root: string, args: readonly string[], env?: NodeJS.ProcessEnv): string {
+  const res = spawnSync("git", args, {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+    env,
+  });
   if (res.error !== undefined) throw res.error;
   if (res.status !== 0) throw new Error(`git ${args[0] ?? ""} failed: ${res.stderr.trim()}`);
   return res.stdout;
@@ -91,10 +100,11 @@ export function readGitBlobs(
   root: string,
   shas: readonly string[],
   cache: Map<string, string>,
+  env?: NodeJS.ProcessEnv,
 ): void {
   const missing = [...new Set(shas)].filter((s) => !cache.has(s));
   if (missing.length === 0) return;
-  const opts = { cwd: root, input: `${missing.join("\n")}\n`, maxBuffer: 64 * 1024 * 1024 };
+  const opts = { cwd: root, input: `${missing.join("\n")}\n`, maxBuffer: 64 * 1024 * 1024, env };
   const res = spawnSync("git", ["cat-file", "--batch"], opts);
   if (res.error !== undefined) throw res.error;
   if (res.status !== 0) throw new Error(`git cat-file: ${res.stderr.toString("utf8").trim()}`);
@@ -118,10 +128,11 @@ export function snapshotAtCommit(
   cache: Map<string, string>,
   specs: readonly string[],
   fixed: ReadonlySet<string>,
+  env?: NodeJS.ProcessEnv,
 ): RepoSnapshot {
   const tree = new Map<string, string>();
   const shas: string[] = [];
-  for (const entry of runGit(root, ["ls-tree", "-r", "-z", rev, "--", ...specs]).split("\0")) {
+  for (const entry of runGit(root, ["ls-tree", "-r", "-z", rev, "--", ...specs], env).split("\0")) {
     const tab = entry.indexOf("\t");
     if (tab < 0) continue;
     const [, kind, sha] = entry.slice(0, tab).split(" ");
@@ -131,11 +142,11 @@ export function snapshotAtCommit(
     if (!cache.has(sha) && (fixed.has(p) || (PREFETCH_RE.test(p) && !TEST_RE.test(p))))
       shas.push(sha);
   }
-  readGitBlobs(root, shas, cache);
+  readGitBlobs(root, shas, cache, env);
   const files = new Map<string, () => string>();
   for (const [p, sha] of tree) {
     files.set(p, () => {
-      if (!cache.has(sha)) readGitBlobs(root, [sha], cache);
+      if (!cache.has(sha)) readGitBlobs(root, [sha], cache, env);
       return cache.get(sha) ?? "";
     });
   }

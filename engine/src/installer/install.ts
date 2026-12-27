@@ -106,8 +106,11 @@ async function verifyBinary(binary: string, { manifest, options }: Job): Promise
     if (error instanceof InstallError) throw error;
     throw new InstallError("skew", `${binary} --self-check failed: ${messageOf(error)}`);
   }
-  const { version, sourceTree, provenance } = manifest;
-  if (built?.source_tree !== sourceTree || built.engine_version !== version)
+  const { version, sourceTree, sourceHash, provenance } = manifest;
+  if (sourceHash !== undefined) {
+    if (built?.schema !== 2 || built.source_hash !== sourceHash)
+      throw new InstallError("skew", `The binary does not match source_hash ${sourceHash}`);
+  } else if (built?.source_tree !== sourceTree || built?.engine_version !== version)
     throw new InstallError("skew", `The binary is not ${version} from source_tree ${sourceTree}`);
   try {
     if (options.verifyProvenance !== undefined) {

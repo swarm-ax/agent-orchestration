@@ -21,13 +21,13 @@ const MAX_BYTES = 256 * 1024 * 1024;
 
 type Release = {
   version: string;
-  sourceTree: string;
+
   /** Where the assets are published; ends in `/engine-v<version>`, as `AO_RELEASE_BASE_URL` expects. */
   baseUrl: string;
   /** The built executable of every published target. */
   binaries: ReadonlyMap<string, string>;
   node?: string | undefined;
-};
+} & ({ sourceTree: string; sourceHash?: never } | { sourceHash: string; sourceTree?: never });
 
 function assetEntry(
   label: string,
@@ -44,7 +44,14 @@ function assetEntry(
 }
 
 /** The `manifest.json` and `engine.txt` of a release, checked with the parsers of the installer. */
-export function releaseFiles({ version, sourceTree, baseUrl, binaries, node }: Release): {
+export function releaseFiles({
+  version,
+  sourceTree,
+  sourceHash,
+  baseUrl,
+  binaries,
+  node,
+}: Release): {
   manifest: string;
   pins: string;
 } {
@@ -74,7 +81,9 @@ export function releaseFiles({ version, sourceTree, baseUrl, binaries, node }: R
   const document = {
     engine_version: version,
     release_tag: tag,
-    source_tree: sourceTree,
+    ...(sourceHash === undefined
+      ? { source_tree: sourceTree }
+      : { schema: 2, source_hash: sourceHash }),
     assets,
     ...(nodeAsset === undefined ? {} : { node: nodeAsset }),
   };
@@ -107,7 +116,13 @@ function main(args: string[]): void {
     binaries.set(target, item.slice(split + 1));
   }
   if (out === "" || binaries.size === 0) throw new Error(USAGE);
-  const { manifest, pins } = releaseFiles({ version, sourceTree, baseUrl, binaries, node });
+  const { manifest, pins } = releaseFiles({
+    version,
+    sourceTree,
+    baseUrl,
+    binaries,
+    node,
+  });
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, "manifest.json"), manifest);
   writeFileSync(join(out, "engine.txt"), pins);

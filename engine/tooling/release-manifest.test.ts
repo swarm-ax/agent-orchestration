@@ -98,3 +98,14 @@ await test("an optional node bundle goes into manifest.json while engine.txt sta
     /not a unique, plain asset name/u,
   );
 });
+
+await test("content manifests retain release pins but replace the tree with the full seal", (t) => {
+  const { binaries, options } = release(t);
+  const sealed = { version: VERSION, baseUrl: BASE, binaries, sourceHash: "a".repeat(64) };
+  const { manifest, pins } = releaseFiles(sealed);
+  const parsed = parseManifest(JSON.parse(manifest));
+  assert.equal(parsed.sourceTree, undefined);
+  assert.equal(parsed.sourceHash, sealed.sourceHash);
+  assert.equal(pins, releaseFiles(options).pins);
+  assert.throws(() => releaseFiles({ ...sealed, sourceHash: "abc" }), /source_hash/u);
+});

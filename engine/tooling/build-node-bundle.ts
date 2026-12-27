@@ -7,7 +7,12 @@ import { fileURLToPath } from "node:url";
 
 import { build, type BuildOptions, type Plugin } from "esbuild";
 
-import { inputDigest, resolveBuildStamp } from "./build-identity.ts";
+import {
+  inputDigest,
+  resolveBuildStamp,
+  verifySourceHash,
+  type BuildStamp,
+} from "./build-identity.ts";
 
 const defaultEngineRoot = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/u, "");
 const USAGE = "Usage: node tooling/build-node-bundle.ts <output>";
@@ -25,16 +30,17 @@ export const BUNDLE_OPTIONS = {
   charset: "utf8",
 } as const satisfies BuildOptions;
 
-type BundleResult = {
+type BundleResult = BuildStamp & {
   output: string;
   bytes: number;
   sha256: string;
-  engineVersion: string;
-  sourceTree: string;
   inputDigest: string;
 };
 
-function stampPlugin(mainPath: string, engineVersion: string, sourceTree: string): Plugin {
+function stampPlugin(
+  mainPath: string,
+  { engineVersion = "", sourceTree = "", sourceHash = "" }: BuildStamp,
+): Plugin {
   return {
     name: "ao-build-stamp",
     setup(pluginBuild) {
@@ -46,6 +52,7 @@ function stampPlugin(mainPath: string, engineVersion: string, sourceTree: string
         const replacements: [string, string][] = [
           ["process.env.AO_BUILD_ENGINE_VERSION", JSON.stringify(engineVersion)],
           ["process.env.AO_BUILD_SOURCE_TREE", JSON.stringify(sourceTree)],
+          ["process.env.COMPILED_ENGINE_SOURCE_HASH", JSON.stringify(sourceHash)],
         ];
         for (const [token, literal] of replacements) {
           if (!contents.includes(token)) {
@@ -95,7 +102,7 @@ async function buildNodeBundle(
   }
   const normalizedEngine = resolve(engineRoot);
   const before = inputDigest(normalizedEngine);
-  const { engineVersion, sourceTree } = resolveBuildStamp(before, normalizedEngine, env);
+  const stamp = resolveBuildStamp(before, normalizedEngine, env);
   const mainPath = join(normalizedEngine, "src", "main.ts");
   const built = await build({
     ...BUNDLE_OPTIONS,
@@ -103,7 +110,7 @@ async function buildNodeBundle(
     external: [...BUNDLE_OPTIONS.external],
     absWorkingDir: normalizedEngine,
     write: false,
-    plugins: [stampPlugin(mainPath, engineVersion, sourceTree)],
+    plugins: [stampPlugin(mainPath, stamp)],
     define: {
       "import.meta.main": "false",
     },
@@ -119,6 +126,7 @@ async function buildNodeBundle(
   if (inputDigest(normalizedEngine) !== before) {
     throw new Error("Node bundle build inputs changed; rerun the build.");
   }
+  if (stamp.sourceHash !== undefined) verifySourceHash(stamp.sourceHash, normalizedEngine, env);
   const resolvedOutput = resolve(output);
   const parent = dirname(resolvedOutput);
   mkdirSync(parent, { recursive: true });
@@ -130,8 +138,7 @@ async function buildNodeBundle(
     output: resolvedOutput,
     bytes: file.contents.length,
     sha256,
-    engineVersion,
-    sourceTree,
+    ...stamp,
     inputDigest: before,
   };
 }
