@@ -180,9 +180,17 @@ function planIndex(aliases: ad.Aliases) {
 }
 
 function checkTips(git: Git, root: string, bases?: Set<string>) {
-  const listing = git(["for-each-ref", "--format=%(objectname)", "refs/remotes/**/HEAD"]);
-  if (listing.code !== 0) unported();
-  const tips = new Set(listing.stdout.split("\n").filter(Boolean));
+  const reason = "target tip requires network or unported policy";
+  const tips = new Set<string>();
+  for (const remote of ad.remoteNames(git)) {
+    const prefix = `refs/remotes/${remote}/`;
+    const sym = git(["symbolic-ref", "--quiet", prefix + "HEAD"]);
+    const branch = ad.strip(decoder().decode(sym.stdoutBytes));
+    if (sym.code !== 0 || !branch.startsWith(prefix)) h.defer(reason);
+    const tip = git(["rev-parse", "--verify", "--quiet", branch + "^{commit}"]);
+    if (tip.code !== 0 || !io.isCommitSha(ad.strip(tip.text))) h.defer(reason);
+    tips.add(ad.strip(tip.text));
+  }
   for (const tip of tips) {
     if (tips.size === 1 && bases?.has(tip) === true) unported();
     checkOptions(ad.policyAtCommit(root, tip, git).fields.get("Review-options"));
@@ -259,12 +267,10 @@ function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, al
   return { hold, admissionHold, bases };
 }
 
-function verifyForge(forge: NonNullable<RoundRef["forge"]>, read: Git) {
-  const listing = read(["remote"]);
-  const git: Git = (args) => (args.length === 1 && args[0] === "remote" ? listing : read(args));
+function verifyForge(forge: NonNullable<RoundRef["forge"]>, git: Git) {
   const fetched = new Set(ad.fetchRepositories(git, ad.remoteNames(git)).map(([, repo]) => repo));
   if (!fetched.has(forge.name)) h.defer("unmatched review ref");
-  return { git, identity: ad.forgeIdentity(forge, fetched, false) };
+  return ad.forgeIdentity(forge, fetched, false);
 }
 function validProject(a: h.Row, checkout: string | undefined, hold: string | undefined) {
   const project = h.named(a.repo) ?? checkout;
@@ -275,7 +281,7 @@ function validProject(a: h.Row, checkout: string | undefined, hold: string | und
   return undefined;
 }
 
-export function admitRound(a: h.Row, cwd: string, env: h.Env): Admission {
+function inspectRound(a: h.Row, cwd: string, env: h.Env) {
   const ref = classify(a);
   if (h.isSet(a.now)) h.nowIso(a.now);
   const journal = createReadJournal();
@@ -303,29 +309,23 @@ export function admitRound(a: h.Row, cwd: string, env: h.Env): Admission {
   if (!h.isSet(a.selection) && project !== undefined)
     admissionHold(ad.aliasRepo(project, aliases) ?? project);
   const read = ad.checkoutGit({ cwd: root, env });
-  const forge = hold === undefined ? ref.forge : undefined;
-  function inspect() {
-    if (hold !== undefined || (!forge && a.self_review === true)) return;
+  let listing: ReturnType<Git> | undefined;
+  const git: Git = (args) =>
+    args.length === 1 && args[0] === "remote" ? (listing ??= read(args)) : read(args);
+  function inspectGit() {
+    if (hold !== undefined || (!ref.forge && a.self_review === true)) return undefined;
     const top = existsSync(join(root, ".git")) ? root : io.toplevel({ cwd: root, env });
     if (top === undefined) return h.defer("unsupported review inputs");
     ad.watchPlainGit(journal, top, env, { mode: "refs", requireFullHistory: true });
-    if (a.self_review !== true || (bases?.size ?? 0) > 0) checkTips(read, root, bases);
+    if (a.self_review !== true || (bases?.size ?? 0) > 0) checkTips(git, root, bases);
+    return ref.forge ? verifyForge(ref.forge, git) : undefined;
   }
-  inspect();
-  const { git, identity } = forge ? verifyForge(forge, read) : { git: read, identity: undefined };
+  const identity = inspectGit();
   const verify = (): undefined => {
     if (!journal.verify({ invalidates: () => true })) throw new h.Changed("review inputs changed");
   };
   const heldRepo = hold === undefined ? undefined : project;
   return { root, assets, admissionHold, git, identity, verify, label: ref.label, heldRepo };
 }
-export interface Admission {
-  root: string;
-  assets: h.RoundAssets;
-  heldRepo: string | undefined;
-  admissionHold: (repo: string) => string | undefined;
-  git: Git;
-  identity: h.Row | undefined;
-  verify: () => undefined;
-  label: string;
-}
+export type Admission = ReturnType<typeof inspectRound>;
+export const admitRound: typeof inspectRound = inspectRound;

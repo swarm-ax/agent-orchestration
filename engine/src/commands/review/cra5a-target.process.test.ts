@@ -19,13 +19,14 @@ const shapes = [
   "local",
   "advertised",
   "tracking",
+  "state",
 ];
 
 for (const shape of shapes) {
   for (const value of shape === "missing" ? ["Once", "once ", 1, true, null] : ["Once"]) {
     for (const mode of [["--run-id", "r9"], ["--cap"]]) {
       void test(`${mode[0]} without a usable remote HEAD: ${shape} ${JSON.stringify(value)}`, () => {
-        const { cwd, git, head } = makeRepo({ remote: source });
+        const { cwd, git, head } = makeRepo({ remote: source, noRemoteHead: true });
         const { box, env, assets, tsLedger, pyLedger, gitCalls } = makeBox();
         const remote = shape === "fork" ? "upstream" : "origin";
         if (shape === "fork") {
@@ -62,7 +63,20 @@ for (const shape of shapes) {
         writeFileSync(ssh, '#!/bin/sh\nexec git upload-pack "$TARGET"\n', { mode: 0o755 });
         const ref = shape === "local" ? "item-7" : "github.com/acme/widget#42";
 
+        const state = join(box, "forge.json");
+        if (shape === "state") {
+          writeFileSync(
+            state,
+            JSON.stringify({
+              target: ref,
+              head: git("rev-parse", "HEAD"),
+              base_ref: "main",
+              base: git("rev-parse", prefix + "main"),
+            }),
+          );
+        }
         const args = [
+          ...(shape === "state" ? ["--forge-state", state] : []),
           "--ref",
           ref,
           ...mode,
@@ -81,7 +95,9 @@ for (const shape of shapes) {
           TARGET: bare,
         });
         assert.equal(py.rc, 1, py.stdout);
-        assert.match(py.stdout, /Review-options.post_cap_fix_review/);
+        if (shape === "state" && mode[0] === "--cap")
+          assert.ok(py.stdout.includes("action: run orch.py review-round --cap"));
+        else assert.ok(py.stdout.includes("Review-options.post_cap_fix_review"));
         assert.equal(readFileSync(pyLedger, "utf8"), "");
         const before = gitCalls().length;
         const argv = [...args, tsLedger];
@@ -98,6 +114,8 @@ process.exitCode = (await runNodePorted(${JSON.stringify(["review-round", ...arg
         assert.deepEqual([cli.status, cli.stdout, cli.stderr], [97, "", ""]);
         const result = runReviewRoundCommand(argv, { cwd, env });
         assert.equal(result.status, "defer");
+        if (shape !== "state")
+          assert.equal(result.reason, "target tip requires network or unported policy");
         assert.equal(readFileSync(tsLedger, "utf8"), "");
         assert.ok(
           !gitCalls()

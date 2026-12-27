@@ -65,7 +65,11 @@ export function gitSubcommand(line: string): string {
 }
 
 let repoSeq = 0;
-export function makeRepo(opts?: { remote?: string; extraRemotes?: readonly [string, string][] }): {
+export function makeRepo(opts?: {
+  noRemoteHead?: boolean;
+  remote?: string;
+  extraRemotes?: readonly [string, string][];
+}): {
   cwd: string;
   base: string;
   head: string;
@@ -90,6 +94,10 @@ export function makeRepo(opts?: { remote?: string; extraRemotes?: readonly [stri
   git("add", ".");
   git("commit", "-m", "head");
   const head = git("rev-parse", "HEAD");
+  if (opts?.noRemoteHead !== true) {
+    git("update-ref", "refs/remotes/origin/main", base);
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  }
   return { cwd, base, head, git };
 }
 

@@ -183,7 +183,6 @@ for (const [label, scenario] of [...Object.entries(cases), ...originCases]) {
     let head = "a".repeat(40);
     if (scenario.nonGit !== true) {
       git("init", "-b", "main");
-      if (scenario.origin !== undefined) git("remote", "add", "origin", scenario.origin);
       if (scenario.policy !== undefined)
         writeFileSync(
           join(repoDir, "AGENTS.md"),
@@ -192,6 +191,11 @@ for (const [label, scenario] of [...Object.entries(cases), ...originCases]) {
       git("add", ".");
       git("commit", "--allow-empty", "-m", "fixture");
       head = git("rev-parse", "HEAD");
+      if (scenario.origin !== undefined) {
+        git("remote", "add", "origin", scenario.origin);
+        git("update-ref", "refs/remotes/origin/main", head);
+        git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      }
     }
     if (scenario.unreadablePolicy === true) mkdirSync(join(cwd, "AGENTS.md"));
     const boundRepo = scenario.boundRepo ?? "demo";
