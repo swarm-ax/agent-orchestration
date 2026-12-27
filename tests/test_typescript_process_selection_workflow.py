@@ -95,7 +95,9 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             queue_process,
         )
         self.assertIn("run: pnpm exec node tooling/run-tests.ts --group exclusive", jobs["ts-bridge"])
-        self.assertIn('export PATH="$PWD/node_modules/.bin:$PATH"\n          cd ..', jobs["ts-bridge"])
+        bridge_step = jobs["ts-bridge"].split("- name: Run Python bridge tests\n", 1)[1].split("- name:", 1)[0]
+        self.assertIn("run: |\n          cd ..\n          python3 -m unittest ", bridge_step)
+        self.assertNotIn("node_modules/.bin", bridge_step)
         self.assertIn("run: pnpm exec node tooling/run-tests.ts --group unit", unit_job)
         self.assertNotIn("--group native", self.workflow_text)
         native_smoke = (ROOT / ".github/workflows/native-engine.yml").read_text().split("- name: Build and smoke native executable", 1)[1]
