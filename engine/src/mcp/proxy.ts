@@ -17,7 +17,7 @@ export function transportSend(timeoutMs: number, env = process.env): Send {
   };
 }
 
-export function pythonSend(timeoutMs: number): Send {
+function pythonSend(timeoutMs: number): Send {
   return async (request) => JSON.parse(await send(timeoutMs, false)(request)) as unknown;
 }
 
