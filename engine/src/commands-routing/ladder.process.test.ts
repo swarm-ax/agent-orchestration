@@ -45,6 +45,9 @@ const tinyScores = (top: string, other: string) => ({
   ),
 });
 
+const rejected = Array.from({ length: 11 }, (_, i) => `pool${i}:unknown`);
+const blockedPools = Array.from({ length: 10 }, (_, i) => `blocked${i}`);
+
 const stamp = (minutes: number) =>
   new Date(Date.now() + minutes * 60_000).toISOString().slice(0, 19) + "+00:00";
 const spare = assets(
@@ -79,6 +82,34 @@ const ranked: Case[] = [
 
   { name: "coordination of 4300 digits", args: ladder("0".repeat(4300)), assets: plain },
   { name: "smallest decimal score in the note", ...tinyScores("60.5", "0.0001") },
+  {
+    name: "candidate cap without a provider switch",
+    args: ladder("1", ["claude:claude-sonnet-5-5", ...rejected].join(",")),
+    assets: plain,
+    python: "… 1 more (rerun with --full)",
+  },
+  {
+    name: "candidate cap before a non-escalating provider switch note",
+    ...tinyScores("60.5", "45.5"),
+    args: ladder("1", ["a:local-top", "b:local-low", ...rejected].join(",")),
+    python: "… 1 more (rerun with --full)\nnote: provider switch is not an escalation",
+  },
+  {
+    name: "a non-escalating provider switch note counts toward the line cap",
+    ...tinyScores("60.5", "45.5"),
+    args: ladder(
+      "1",
+      ["a:local-top", "b:local-low", ...blockedPools.map((id) => `${id}:local-top`)].join(","),
+    ),
+    assets:
+      assets(
+        ...blockedPools.map((id) =>
+          pool(id, `groups: [{name: ${id}, models: [local-top], status: exhausted}]`),
+        ),
+      ) + "preferences:\n  tier_floors: {T2: 0}\n",
+    python:
+      "note: group blocked9 exhausted: blocked9:local-top\n… 1 more (rerun with --full)\naction:",
+  },
   ...["0", "1", "2"].map((coordination) => ({
     name: `coordination ${coordination}`,
     args: ladder(coordination),
@@ -204,6 +235,12 @@ const ranked: Case[] = [
 ];
 
 const deferred: Case[] = [
+  {
+    name: "full candidate notes",
+    args: ladder("1", ["claude:claude-sonnet-5-5", ...rejected].join(","), "--full"),
+    assets: plain,
+    python: "  note: pool10:unknown: not in catalog",
+  },
   ...(
     [
       ["matching risk", "risk: [high]", "a:gpt-6-3-astra,b:claude-opus-5-5"],

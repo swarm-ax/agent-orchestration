@@ -28,6 +28,10 @@ providers:
 const PAIRS = "claude:claude-sonnet-5-5,codex:gpt-6-2-sol";
 const WORKER = ["--complexity", "trivial", "--risk", "low"];
 const SELECT = [...WORKER, "--available", PAIRS];
+const ORCHESTRATOR = ["--role", "orchestrator", "--coordination", "0", "--available"];
+const expiredGroups = Array.from({ length: 10 }, (_, i) => `pool${i}`);
+const coordinator = "gemini-pro-orchestrator-neon";
+const expiredOffers = expiredGroups.map((id) => `${id}:${coordinator}`).join(",");
 
 function fixture(yaml: string) {
   const cwd = mkdtempSync(join(tmpdir(), "exhaust-select-"));
@@ -71,6 +75,7 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
     untouched?: boolean;
     oracleError?: string;
     oracleNeeds?: string;
+    action?: string;
     defer?: boolean;
     now?: string;
   }[] = [
@@ -168,8 +173,22 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
     },
     {
       name: "orchestrator ladder",
-      flags: ["--role", "orchestrator", "--coordination", "0", "--available", PAIRS],
+      flags: [...ORCHESTRATOR, PAIRS],
       rc: 0,
+    },
+    {
+      name: "a capped note can hide the research action when no offer meets the tier",
+      flags: [...ORCHESTRATOR, expiredOffers + ",codex:unknown"],
+      yaml:
+        YAML +
+        expiredGroups
+          .map(
+            (id) =>
+              `  - id: ${id}\n    status: ok\n    groups: [{name: ${id}, models: [${coordinator}], status: exhausted, exhausted_until: '2026-12-25T09:00:00+00:00'}]\n`,
+          )
+          .join(""),
+      defer: true,
+      action: "no tier match: run references/research-unrated.md or ask the user",
     },
     { name: "self switch", flags: ["--self", "--coordination", "0", "--available", PAIRS], rc: 0 },
     {
@@ -287,6 +306,7 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
             assert.equal(oracle.status, entry.rc, oracle.stdout + oracle.stderr);
           if (entry.oracleNeeds !== undefined)
             assert.equal(snapshot(py).assets.includes(`needs: ${entry.oracleNeeds}\n`), true);
+          if (entry.action !== undefined) assert.ok(oracle.stdout.includes(entry.action));
           resetWrite();
           const result = runExhaust([...argv, "--assets", ts.assetsPath], {
             ...ts,

@@ -51,7 +51,7 @@ function providerSwitch(others: readonly Row[], top: number): { rung?: Rung; not
   // Highest score, then the earlier offer and the lower effort, as `max` picks in Python.
   const best = others.flatMap(rungs).sort((a, b) => b.score - a.score)[0];
   if (best === undefined) return {};
-  const note = `note: provider switch is not an escalation (score ${shown(best.score)} <= ladder top ${shown(top)})`;
+  const note = `provider switch is not an escalation (score ${shown(best.score)} <= ladder top ${shown(top)})`;
   return { rung: best, note };
 }
 
@@ -90,8 +90,7 @@ export function buildLadder(
     lines.push(`provider switch (phase boundary, ask the user first): ${ref(other.rung)}`);
   if (ignored.length > 0)
     lines.push(`note: ignored for --role orchestrator: ${ignored.join(", ")}`);
-  const notes = [...noteLines(scan.notes), ...(other.note === undefined ? [] : [other.note])];
-  if (notes.length > 10) deferNow("capped notes");
+  const notes = noteLines(scan.notes, other.note === undefined ? [] : [other.note]);
   const body =
     deferRef === undefined
       ? "climb the ladder only on an escalation trigger (references/escalation.md)" +
