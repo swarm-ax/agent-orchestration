@@ -1,16 +1,5 @@
-// `orch_identity_admission.validate_effect` (B7): the guard every landing write passes right before
-// its effect. Python's body is the identity admission layer the retire table retires (§4 no. 4):
-// the change's shadow-router state, the bundle it rebuilds and the file stamps it took at
-// admission. The port keeps its pure drift check, a `--head` the live range does not carry, and
-// its policy check over the assets land-check reads: those values, read again right before the
-// effect, must equal the ones it decided from, a file it cannot read holds, and so does a changed
-// file whose values land-check reads hold a number, which the engine cannot tell an int from a
-// float in. A live range that
-// moved, closed, went draft or changed its linked issue set holds before this guard, in
-// `verify_live_range` or the read itself (B6f2). Not detected: a change in `.git`, the checkout's
-// `AGENTS.md` or `.agents/orchestration.md`, assets values land-check does not read, or the
-// ledger's identity evidence.
-import { parseYaml, preference } from "../../../core/entry.ts";
+// Revalidate the admitted policy and checkout before each landing effect.
+import { parseYaml } from "../../../core/entry.ts";
 import type { YamlMap, YamlValue } from "../../../core/entry.ts";
 import { optStr } from "../command.ts";
 import type { LandArgs } from "../command.ts";
@@ -27,16 +16,6 @@ export interface DecidedAssets {
   /** Reads the file's text as land-check read it; throws when it cannot. */
   readonly read: (a: LandArgs) => string;
 }
-
-/** The `preferences` subtrees land-check reads; any change within one holds. */
-const READ = [
-  "review",
-  "landing",
-  "land_hold_hours",
-  "worktrees",
-  "prod_remote",
-  "ledger.repo_aliases",
-];
 
 /** One text per value, equal only for equal values: mappings by sorted key, as `sort_keys`;
  * `numbers` learns whether one was a number. */
@@ -65,11 +44,14 @@ function landingView(text: string): { view: string; numbers: boolean } | undefin
   let map: YamlMap = new Map();
   if (assets instanceof Map) map = assets;
   const numbers = { seen: false };
-  const values = [...READ.map((key) => preference(map, key)), map.get("harnesses") ?? undefined];
-  return {
-    view: values.map((value) => canonical(value, numbers)).join("\n"),
-    numbers: numbers.seen,
-  };
+  const policy: YamlMap = new Map();
+  for (const key of map.keys()) {
+    const value = map.get(key);
+    if (key !== "updated" && key !== "followups" && value !== null && value !== undefined)
+      policy.set(key, value);
+  }
+  const view = canonical(policy, numbers);
+  return { view, numbers: numbers.seen };
 }
 
 const text = (a: LandArgs, name: string): string => optStr(a, name) ?? "";

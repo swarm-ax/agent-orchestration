@@ -170,6 +170,7 @@ type Snapshot = {
   ensureLoaded: () => void;
   configure: (scope: Scope) => void;
   refreshIfChanged: () => boolean;
+  precheckChanges: () => void;
   advanceIfUnaffected: (current: unknown) => boolean;
   reloadUnlocked: () => number;
   revision: () => number;
@@ -216,6 +217,17 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
     view !== undefined && view.journal.verify({ invalidates: view.invalidates });
   const refreshIfChanged = () => view !== undefined && !advanceIfUnaffected();
   return {
+    // Run pre-lock checks without advancing the approved revision. The locked
+    // comparison must still force a new decision on any relevant ledger change.
+    precheckChanges: () => {
+      if (!refreshIfChanged()) return;
+      const approved = view;
+      try {
+        reloadUnlocked();
+      } finally {
+        view = approved;
+      }
+    },
     persist: () => {
       if (view && scope) guard.persistGovernanceSummaries(view.pending, env);
     },

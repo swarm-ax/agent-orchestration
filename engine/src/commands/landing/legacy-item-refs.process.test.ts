@@ -279,6 +279,7 @@ void test("E2: a legacy blocker appended after reading the snapshot invalidates 
   syncBuiltinESMExports();
   const result = invoke([row]);
   assert.ok(appended);
+  assert.ok(!fs.existsSync(path + ".reviews.lock.sqlite"));
   assert.deepEqual(result, { status: "defer", reason: "cap legacy association" });
 });
 

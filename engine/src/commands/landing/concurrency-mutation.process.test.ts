@@ -104,12 +104,16 @@ function atEnqueue(f: Fixture, change: () => void) {
   return result;
 }
 
-for (const noise of ["providers", "AGENTS.md", "branch"]) {
+const identity = "identity evidence changed before admission";
+for (const noise of ["providers", "AGENTS.md", "branch", "updated", "followups"]) {
+  const ignored = noise === "updated" || noise === "followups";
   for (const phase of ["wait-checks", "beforeMutate"]) {
-    void test(phase + " ignores " + noise, (t) => {
+    void test(phase + (ignored ? " ignores " : " holds on ") + noise, (t) => {
       const f = fixture(t);
       if (noise === "branch") f.git("branch", "--track", "sibling", "origin/main");
       const change = () => {
+        if (noise === "updated") fs.appendFileSync(f.assets, "updated: 2026-12-25\n");
+        if (noise === "followups") fs.appendFileSync(f.assets, "followups: []\n");
         if (noise === "providers")
           fs.appendFileSync(f.assets, "providers:\n  example:\n    quota: 0\n");
         if (noise === "AGENTS.md") fs.appendFileSync(join(f.repo, noise), "\nLocal notes\n");
@@ -117,7 +121,8 @@ for (const noise of ["providers", "AGENTS.md", "branch"]) {
         return {};
       };
       const result = phase === "wait-checks" ? waiting(f, change) : atEnqueue(f, change);
-      expectResult(f, result, 0);
+      if (ignored) expectResult(f, result, 0);
+      else assert.ok(expectResult(f, result, 3).includes(identity));
     });
   }
 }
@@ -185,9 +190,9 @@ void test("github stable", (t) => {
   );
 });
 
-void test("provider write before first execution recheck never defers", (t) => {
+void test("provider write before first execution recheck holds", (t) => {
   const f = fixture(t);
-  expectResult(
+  const stdout = expectResult(
     f,
     waiting(
       f,
@@ -197,8 +202,9 @@ void test("provider write before first execution recheck never defers", (t) => {
       },
       false,
     ),
-    0,
+    3,
   );
+  assert.ok(stdout.includes(identity));
 });
 
 for (const [key, value] of Object.entries({
@@ -230,7 +236,6 @@ for (const move of ["policy", "fast-forward", "contains head"]) {
   });
 }
 
-const identity = "identity evidence changed before admission";
 for (const [key, value] of Object.entries({
   review: "    max_rounds: 2",
   landing: "  landing: {github_check_evidence: true}",

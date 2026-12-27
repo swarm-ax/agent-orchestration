@@ -151,7 +151,7 @@ const DECIDED = `preferences:
   landing:
     merge_queue: true
   context:
-    refresh_percent: 80
+    refresh_percent: "80"
   ledger:
     path: /ledger
 models:
@@ -168,6 +168,9 @@ const edited = (old: string | null, line: string): string =>
 void test("B7: assets landing reads that changed or cannot be read after the decision hold every effect, queued or merged", () => {
   const rows: [string, string | Error][] = [
     ["cross_family_high_risk turned on", edited("false", "true")],
+    ["models", edited("  - name: m", "  - name: n")],
+    ["context", edited('refresh_percent: "80"', "refresh_percent: 90")],
+    ["ledger path", edited("path: /ledger", "path: /other")],
     ["merge queue off", edited("merge_queue: true", "merge_queue: false")],
     ["review rule added", edited("    signal: label", "    signal: label\n    max_rounds: 2")],
     ["worktrees", edited(null, "  worktrees:\n    retire: off")],
@@ -200,14 +203,11 @@ void test("B7: assets landing reads that changed or cannot be read after the dec
     }
 });
 
-void test("B7: assets landing does not read, a reorder or an empty harnesses key reach the effect", () => {
+void test("B7: unhashed metadata, a reorder or an empty harnesses key reach the effect", () => {
   const rows: [string, string][] = [
     ["same", DECIDED],
-    ["models", edited("  - name: m", "  - name: n")],
     ["followups", edited("followups: []", "followups:\n  - github.com/o/r#9")],
     ["updated", edited("updated: 2026-12-23", "updated: 2026-12-24")],
-    ["context", edited("refresh_percent: 80", "refresh_percent: 90")],
-    ["ledger path", edited("path: /ledger", "path: /other")],
     [
       "reordered",
       edited(
@@ -321,4 +321,9 @@ void test("B7: a landing list compares its items, so a mapping or a number insid
   for (const [name, text, again, held] of rows)
     for (const range of [live(), null])
       assert.equal(holds(A, range, decided(text, again)), held, name);
+});
+
+void test("policy numbers outside landing preferences hold on int to float drift", () => {
+  const before = "preferences:\n  context:\n    refresh_percent: 80\n";
+  assert.equal(holds(A, live(), decided(before, before.replace("80", "80.0"))), true);
 });

@@ -42,7 +42,8 @@ export function nodeCompositorPorts(
   let [gitDl, activeLedger]: [number | null, string] = [null, ""];
   const envO: Env = Object.assign({}, o, { gitDeadline: () => gitDl ?? o.gitDeadline?.() ?? null });
   const [files, clock] = [f.nodeStateFiles(o.cwd), nf.p9a.nodeClock({ ...envO })];
-  const [locks, readJson] = [f.nodeLocks({ ...clock }), nf.nodeReadJson(o.env, o.cwd)];
+  const readJson = nf.nodeReadJson(o.env, o.cwd);
+  let locks = f.nodeLocks({ ...clock });
   const ghCache: f.RollupCache = {};
   const exp = (p: string) => f.pyJoin(o.cwd, f.expandUser(p, o.env));
   const apOf = (a: ld.LandArgs) =>
@@ -146,8 +147,7 @@ export function nodeCompositorPorts(
       return f.receiptQueueStatus(status, a);
     },
     reviewFix: (a, h) => nf.p9a.landingReviewFix(a, dirOf(a), a["repo_name"], a["target"], null, h),
-    // Only lockSnap needs the local preflight files. Execution uses the live forge
-    // range and landing preferences alongside the ledger recheck in ctxOf.
+    // Only lockSnap needs the local preflight files.
     recheck: {
       ...recheck,
       revision: () => {
@@ -202,7 +202,9 @@ export function nodeCompositorPorts(
       const owners = nr.validatedOwners(as.map);
       nf.p9a.minimalIdentityRouter(as.map, null);
       let repoDir = exp(ld.optStr(a, "repo") ?? ".");
-      const read = (x: ld.LandArgs) => (existsSync(apOf(x)) ? readFileSync(apOf(x), "utf8") : "");
+      const read = nf.admissionReader(dirOf(a), () =>
+        existsSync(ap) ? readFileSync(ap, "utf8") : "",
+      );
       const decided = { decided: as.text, read };
       const { gate, grants } = makeGate(a, lp, as, () => repoDir, emit);
       const dirOk = statSync(repoDir, { throwIfNoEntry: false })?.isDirectory() === true;
@@ -332,6 +334,7 @@ export function nodeCompositorPorts(
       const checkSelection = nr.protocolSelectionCheck(pol.lp);
       const checkLegacy = nr.legacyCheck(pol.lp);
       verifyInputs();
+      if (pol.lp.legacyItem) locks = f.nodeLocks({ ...clock }, snap.precheckChanges);
       snap.configure({
         a,
         p: pol.lp,
@@ -388,7 +391,8 @@ export function landCheckCmd(
   const lines: string[] = [];
   const co: NodeCompositorOptions = opts.closing ? { closing: opts.closing } : {};
   const env: Env = Object.assign({}, opts, { out: (l: string) => void lines.push(l) });
-  const ports = nodeCompositorPorts(env, co);
+  const replay = nf.replayObjects(opts.exec ?? spawnUtf8Exec);
+  const ports = nodeCompositorPorts({ ...env, exec: replay.exec }, co);
   try {
     const exitCode = p8.landCheckCmd({ ...p.namespace }, ports);
     return { status: "handled", exitCode, stdout: lines.map((l) => `${l}\n`).join(""), stderr: "" };
@@ -396,5 +400,7 @@ export function landCheckCmd(
     const why = e instanceof rh.Defer ? e.message : rh.deferralReason(e);
     if (why !== undefined) return { status: "defer", reason: why };
     throw e;
+  } finally {
+    replay.close();
   }
 }

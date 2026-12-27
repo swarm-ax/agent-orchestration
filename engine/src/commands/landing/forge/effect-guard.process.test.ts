@@ -152,13 +152,25 @@ type Tree = { [key: string]: Value };
 type Value = null | boolean | number | string | string[] | Raw | Tree;
 const ABSENT = Symbol("absent");
 type Choice = Value | typeof ABSENT;
-/** Where a slot sits, what it may hold, and whether land-check reads it. */
-type Slot = readonly [path: readonly string[], pool: readonly Choice[], read: boolean];
+/** Where a slot sits, what it may hold. */
+type Slot = readonly [path: readonly string[], pool: readonly Choice[]];
 const SLOTS: readonly Slot[] = [
-  [["preferences", "review", "cross_family_high_risk"], [ABSENT, true, false], true],
-  [["preferences", "review", "signal"], [ABSENT, "label", "comment"], true],
-  [["preferences", "review", "max_rounds"], [ABSENT, 2, 3, new Raw("2.0", "float 2.0")], true],
-  [["preferences", "landing", "merge_queue"], [ABSENT, true, false], true],
+  [
+    ["preferences", "review", "cross_family_high_risk"],
+    [ABSENT, true, false],
+  ],
+  [
+    ["preferences", "review", "signal"],
+    [ABSENT, "label", "comment"],
+  ],
+  [
+    ["preferences", "review", "max_rounds"],
+    [ABSENT, 2, 3, new Raw("2.0", "float 2.0")],
+  ],
+  [
+    ["preferences", "landing", "merge_queue"],
+    [ABSENT, true, false],
+  ],
   [
     ["preferences", "land_hold_hours"],
     [
@@ -171,11 +183,19 @@ const SLOTS: readonly Slot[] = [
       new Raw("\u0664", "int 4"),
       new Raw('"\u0664"', "str \u0664"),
     ],
-    true,
   ],
-  [["preferences", "worktrees", "retire"], [ABSENT, "advise", "off"], true],
-  [["preferences", "prod_remote"], [ABSENT, "origin", "upstream"], true],
-  [["preferences", "ledger", "repo_aliases"], [ABSENT, { "o/r": "o/s" }, { "o/r": "o/t" }], true],
+  [
+    ["preferences", "worktrees", "retire"],
+    [ABSENT, "advise", "off"],
+  ],
+  [
+    ["preferences", "prod_remote"],
+    [ABSENT, "origin", "upstream"],
+  ],
+  [
+    ["preferences", "ledger", "repo_aliases"],
+    [ABSENT, { "o/r": "o/s" }, { "o/r": "o/t" }],
+  ],
   [
     ["harnesses"],
     [
@@ -184,15 +204,23 @@ const SLOTS: readonly Slot[] = [
       { codex: { preferences: { review: { signal: "comment" } } } },
       { claude: { preferences: { landing: { merge_queue: false } } } },
     ],
-    true,
   ],
-  [["preferences", "context", "refresh_percent"], [ABSENT, 80, 90], false],
-  [["preferences", "ledger", "path"], [ABSENT, "/a", "/b"], false],
-  [["preferences", "new_conversations"], [ABSENT, true, false], false],
-  [["models"], [ABSENT, ["m"], ["m", "n"]], false],
+  [
+    ["preferences", "context", "refresh_percent"],
+    [ABSENT, 80, 90, new Raw("80.0", "float 80.0")],
+  ],
+  [
+    ["preferences", "ledger", "path"],
+    [ABSENT, "/a", "/b"],
+  ],
+  [
+    ["preferences", "new_conversations"],
+    [ABSENT, true, false],
+  ],
+  [["models"], [ABSENT, ["m"], ["m", "n"]]],
   // `policy_revision` leaves these two out.
-  [["followups"], [ABSENT, [], ["github.com/o/r#9"]], false],
-  [["updated"], [ABSENT, null, "2026-12-23", "2026-12-24"], false],
+  [["followups"], [ABSENT, [], ["github.com/o/r#9"]]],
+  [["updated"], [ABSENT, null, "2026-12-23", "2026-12-24"]],
 ];
 const UNHASHED = new Set(["followups", "updated"]);
 
@@ -244,7 +272,7 @@ function same([path]: Slot, x: Choice, y: Choice): boolean {
 const numeric = (choice: Choice): boolean =>
   typeof choice === "number" || (choice instanceof Raw && !choice.python.startsWith("str"));
 
-void test("3,000 seeded assets pairs: the guard holds every change landing reads, and only where policy_revision holds (B7)", (t) => {
+void test("3,000 seeded assets pairs: the guard holds every policy_revision change (B7)", (t) => {
   const gen = generator(617_8);
   const rows = Array.from({ length: 3000 }, () => {
     const decided = SLOTS.map(([, pool]) => gen.pick(pool));
@@ -255,8 +283,9 @@ void test("3,000 seeded assets pairs: the guard holds every change landing reads
       (slot, index) => !same(slot, decided[index] as Choice, current[index] as Choice),
     );
     const numbers = SLOTS.some(
-      ([, , read], index) =>
-        read && (numeric(decided[index] as Choice) || numeric(current[index] as Choice)),
+      ([path], index) =>
+        !UNHASHED.has(path[0] as string) &&
+        (numeric(decided[index] as Choice) || numeric(current[index] as Choice)),
     );
     // One key order for both, so the text changes only where a value does; unit rows reorder it.
     const seed = Math.floor(gen.next() * 2 ** 31);
@@ -269,7 +298,6 @@ void test("3,000 seeded assets pairs: the guard holds every change landing reads
   );
   const seen = new Map<string, number>();
   rows.forEach(({ pair: [decided, current], changed, numbers }, index) => {
-    const landing = changed.some(([, , read]) => read);
     const hashed = changed.some(([path]) => !UNHASHED.has(path[0] as string));
     let ours = false;
     try {
@@ -279,26 +307,22 @@ void test("3,000 seeded assets pairs: the guard holds every change landing reads
       ours = true;
     }
     const label = JSON.stringify([decided, current]);
-    // Python holds every hashed change. The guard holds every change landing reads, and holds where
-    // Python admits only when the text changed and landing reads a number: the engine reads `2` and
+    // Python holds every hashed change. The guard holds every policy change, and holds where
+    // Python admits only when the text changed and the policy contains a number: the engine reads `2` and
     // `2.0` alike, Python's loader an int and a float.
     assert.equal(held[index], hashed, label);
-    if (landing) assert.ok(ours, label);
+    if (hashed) assert.ok(ours, label);
     else if (ours) assert.ok(numbers && decided !== current, label);
     const key = ours
       ? held[index] === true
         ? "both hold"
         : "the guard holds a number"
-      : held[index] === true
-        ? "python holds, not read by landing"
-        : "both admit";
+      : "both admit";
     seen.set(key, (seen.get(key) ?? 0) + 1);
   });
-  // A change landing does not read holds anyway when landing reads a number, so that bucket is small.
   for (const [key, least] of [
     ["both hold", 300],
     ["both admit", 300],
-    ["python holds, not read by landing", 30],
     ["the guard holds a number", 30],
   ] as const)
     assert.ok((seen.get(key) ?? 0) > least, JSON.stringify([...seen]));

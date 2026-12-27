@@ -328,3 +328,5 @@ export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.Policy
 }
 
 export { p9a };
+
+export { admissionReader, replayObjects } from "./admission-io.ts";
