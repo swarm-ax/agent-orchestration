@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { record } from "./contracts.ts";
 import { scriptsRoot } from "./daemon-checkout.ts";
 import {
+  batchError,
   extractRawId,
   frames,
   invalidRequestReply,
@@ -35,6 +36,7 @@ function requestSig(key: string, req: unknown): string | undefined {
 }
 
 function rpcErrorReply(request: unknown, line: string, code: number, message: string): string {
+  if (Array.isArray(request)) return batchError(line.slice(line.indexOf("\t") + 1), code, message);
   if (!record(request) || isInvalidRequestHeader(request)) return invalidRequestReply;
   if (!("id" in request)) return "";
   const tab = line.indexOf("\t");

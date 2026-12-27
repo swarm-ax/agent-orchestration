@@ -17,7 +17,7 @@ import process from "node:process";
 
 import { assets } from "./assets-path.ts";
 import { daemonReply, record, isRpcResponse } from "./contracts.ts";
-import { maxRequest, FrameOverflow } from "./daemon-frames.ts";
+import { batchError, extractRawId, maxRequest, FrameOverflow } from "./daemon-frames.ts";
 import { interpreter, socketPath } from "./daemon-path.ts";
 import { isServiceRpc } from "./daemon-services-rpc.ts";
 
@@ -134,7 +134,7 @@ export function singleLine(raw: string): string {
 
 export const deadlineMs = 5000;
 
-function checkHandshake(line: string, identity: Identity): void {
+function checkHandshake(line: string, identity: Identity): boolean {
   const handshake: unknown = JSON.parse(line);
   if (
     !record(handshake) ||
@@ -147,6 +147,22 @@ function checkHandshake(line: string, identity: Identity): void {
     handshake.result.engine_root !== identity.engine_root
   )
     throw new Error("Handshake failed");
+  return handshake.result.ts_backend === true;
+}
+
+function mutationFailure(raw: string): string | undefined {
+  const request: unknown = JSON.parse(raw);
+  const items: unknown[] = Array.isArray(request) ? request : [request];
+  if (!items.some((item) => record(item) && item.method === "mutate")) return undefined;
+  const message =
+    "Mutation outcome unknown after lost daemon reply; action: inspect state before retrying";
+  const id = extractRawId(raw);
+  const error = Array.isArray(request)
+    ? batchError(raw, -32000, message)
+    : id === undefined
+      ? ""
+      : `{"jsonrpc":"2.0","id":${id},"error":${JSON.stringify({ code: -32000, message })}}`;
+  return error === "" ? "" : error + "\n";
 }
 
 function receive(
@@ -157,10 +173,14 @@ function receive(
   timeout: number,
 ): Promise<string | undefined> {
   return new Promise((resolve) => {
+    // Wait for the backend identity before sending writes. A failed hello is
+    // still safe to recover locally, even when the daemon never replies.
+    const failure = mutationFailure(raw);
+    let uncertain: string | undefined;
     const timer = setTimeout(() => finish(undefined), timeout);
     function finish(reply: string | undefined): void {
       clearTimeout(timer);
-      resolve(reply);
+      resolve(reply ?? uncertain);
     }
     const parts: Buffer[] = [];
     let greeted = false;
@@ -178,7 +198,11 @@ function receive(
             finish(validReply(raw, line) ? (line === "" ? "" : line + "\n") : undefined);
             return;
           }
-          checkHandshake(line, identity);
+          const ts = checkHandshake(line, identity);
+          if (failure !== undefined) {
+            if (ts) uncertain = failure;
+            client.write(singleLine(raw) + "\n");
+          }
           greeted = true;
           start = end + 1;
         }
@@ -190,7 +214,7 @@ function receive(
     client.on("end", () => finish(undefined));
     client.on("close", () => finish(undefined));
     try {
-      client.write(greeting + "\n" + singleLine(raw) + "\n");
+      client.write(greeting + "\n" + (failure === undefined ? singleLine(raw) + "\n" : ""));
     } catch {
       finish(undefined);
     }
