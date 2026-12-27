@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import {
   faithfulGit,
   gatherTarget,
+  gitFix,
   type Json,
   type Target,
   type TipPolicy,
@@ -12,6 +13,7 @@ import {
 import { handled, type CommandResult } from "../shared/result.ts";
 import * as rev from "./entry.ts";
 import { defer, isSet, named, nowIso, type Row } from "./node-round-helpers.ts";
+import type { Git } from "./refs.ts";
 import { expandUser } from "./report-text.ts";
 import { preference, pythonRegex } from "./round-adapters.ts";
 import { admitRound, type Admission } from "./round-admission.ts";
@@ -23,6 +25,7 @@ const OPTIONS = new Set([
   "repo_dir",
   "assets",
   "ledger",
+  "base",
   "head",
   "now",
   "cmd",
@@ -96,6 +99,72 @@ function suiteSetting(admission: Admission, target: Target, local: boolean): boo
   return (configured ?? preference(assets.map, "review.reviewer_runs_ci_suites")) === true;
 }
 
+function candidateRange(git: Git, base: string | undefined, head: string) {
+  if (!rev.isCommitSha(head) || base === undefined || base === "HEAD")
+    return defer("brief candidate needs an explicit commit base and tree head");
+  const type = git(["cat-file", "-t", head]);
+  if (type.code !== 0 || type.text !== "tree\n") return defer("brief head is unavailable");
+  const commit = rev.reviewCommit(git, base);
+  if (commit === undefined) return defer("brief candidate base is unavailable");
+  return [commit, head] as const;
+}
+
+function briefOutput(
+  a: Row,
+  checkout: { repo: string; repoDir: string; ref: string; git: Git },
+  rerun: boolean,
+): { code: number; lines: string[] } {
+  const { repo, repoDir, ref, git } = checkout;
+  const revision = named(a.head) ?? "HEAD";
+  const base = named(a.base);
+  const head = rev.reviewCommit(git, revision);
+  if (head !== undefined && base !== undefined) {
+    const label = rev.reviewCheckoutRef(git, ref);
+    const retry = rev.reviewFixCommand(a, {
+      repo,
+      repoDir,
+      ref: label,
+      base: null,
+      head: null,
+      delta: null,
+      rebase: null,
+      resolves: [],
+    });
+    return {
+      code: 1,
+      lines: [`action: --brief cannot record a review for ${label}; run ${retry}`],
+    };
+  }
+  const candidate =
+    head === undefined ? candidateRange(git, base, revision.toLowerCase()) : undefined;
+  const lines = [
+    `review head: ${head ?? revision.toLowerCase()}`,
+    `reviewer_runs_ci_suites: ${rerun}`,
+    ...rev.reviewReportContract(),
+  ];
+  if (candidate !== undefined) {
+    const diff = gitFix(repoDir, [
+      "--no-replace-objects",
+      "diff",
+      ...candidate,
+      "--no-ext-diff",
+      "--no-textconv",
+      "--ignore-submodules=none",
+      "--",
+    ]);
+    lines.push(
+      `candidate review: ${diff}`,
+      "action: include the full candidate diff and run the suites in VERIFICATION before committing",
+    );
+  } else {
+    lines.push(
+      `advisory: CI read unavailable (non-GitHub PR ref ${ref})`,
+      "action: have the reviewer run the suites in VERIFICATION; include the reviewed head in the brief",
+    );
+  }
+  return { code: 0, lines };
+}
+
 export function runReviewRoundBrief(
   a: Row,
   ctx: Pick<rev.NodeRoundOptions, "cwd" | "env">,
@@ -106,6 +175,7 @@ export function runReviewRoundBrief(
   const directory = expandUser(repoDir ?? ctx.cwd, ctx.env.HOME);
   if (a.repo_dir === "" || directory.split("/").includes("..") || a.head === "")
     return defer("brief checkout or head needs Python");
+  if (a.base === "") return defer("empty brief base needs Python");
   // Simple local labels cannot name a forge item. The admission reader verifies their identity.
   const ref = named(a.ref);
   if (ref === undefined || !LOCAL.test(ref)) return defer("brief ref requires Python");
@@ -144,14 +214,6 @@ export function runReviewRoundBrief(
     named(a.repo) === undefined ||
     pre.repo === ports.checkoutRepo(root, assets);
   const rerun = suiteSetting(admission, read(), local);
-  const head = rev.reviewCommit(faithfulGit(admission.git, root), named(a.head) ?? "HEAD");
-  if (head === undefined) return defer("brief head is unavailable");
-  return finish(0, [
-    ...lines,
-    `review head: ${head}`,
-    `reviewer_runs_ci_suites: ${rerun}`,
-    ...rev.reviewReportContract(),
-    `advisory: CI read unavailable (non-GitHub PR ref ${ref})`,
-    "action: have the reviewer run the suites in VERIFICATION; include the reviewed head in the brief",
-  ]);
+  const output = briefOutput(a, { ...pre, ref, git: faithfulGit(admission.git, root) }, rerun);
+  return finish(output.code, [...lines, ...output.lines]);
 }

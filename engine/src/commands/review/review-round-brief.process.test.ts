@@ -12,7 +12,7 @@ const oracle = new URL("../../../../skills/agent-orchestration/scripts/orch.py",
   .pathname;
 
 function fixture(t: test.TestContext) {
-  const box = mkdtempSync(join(tmpdir(), "ao-round-brief-"));
+  const box = mkdtempSync(join(tmpdir(), "ao brief's checkout-"));
   t.after(() => rmSync(box, { recursive: true, force: true }));
   const cwd = join(box, "orchard");
   const env = {
@@ -28,10 +28,30 @@ function fixture(t: test.TestContext) {
     PYTHONDONTWRITEBYTECODE: "1",
     _AO_HANDED_OFF: "1",
   };
-  const { head } = buildHost(box, "2026-12-01T00:00:00+00:00", env.PATH);
+  const { base, head } = buildHost(box, "2026-12-01T00:00:00+00:00", env.PATH);
   const git = (...args: string[]) => execFileSync("git", args, { cwd, env });
   const args = ["--brief", "--ref", "item-7", "--repo-dir", "."];
-  return { box, cwd, env, git, args, head };
+  return { box, cwd, env, git, args, base, head };
+}
+
+function assertBriefParity(f: ReturnType<typeof fixture>, args: string[], code: number) {
+  const before = tree(f.box);
+  const expected = spawnSync("python3", [oracle, "review-round", ...args], {
+    cwd: f.cwd,
+    env: f.env,
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  assert.equal(expected.status, code, expected.stderr);
+  assert.deepEqual(tree(f.box), before);
+  assert.deepEqual(runReviewRoundCommand(args, f), {
+    status: "handled",
+    exitCode: expected.status,
+    stdout: expected.stdout,
+    stderr: expected.stderr,
+  });
+  assert.deepEqual(tree(f.box), before);
+  return expected.stdout;
 }
 
 void test("brief uses the committed target option, resolves HEAD, and writes nothing", (t) => {
@@ -43,22 +63,41 @@ void test("brief uses the committed target option, resolves HEAD, and writes not
   f.git("update-ref", "refs/remotes/origin/main", "HEAD");
   f.git("commit", "--allow-empty", "-qm", "reviewed head");
   writeFileSync(join(f.cwd, policy), '- Review-options: {"reviewer_runs_ci_suites":false}\n');
+  assert.ok(assertBriefParity(f, f.args, 0).split("\n").includes("reviewer_runs_ci_suites: true"));
+});
+
+void test("brief with a commit range prints the recording action and writes nothing", (t) => {
+  const f = fixture(t);
+  const args = [...f.args, "--base", f.base, "--head", f.head];
+  assert.ok(
+    assertBriefParity(f, args, 1).startsWith("action: --brief cannot record a review for item-7;"),
+  );
+});
+
+void test("brief with a tree head and a commit base prints the candidate diff command", (t) => {
+  const f = fixture(t);
+  const head = f.git("rev-parse", "HEAD^{tree}").toString().trim();
+  const args = [
+    "--brief",
+    "--ref",
+    "item-7",
+    "--repo-dir",
+    f.cwd,
+    "--base",
+    f.base,
+    "--head",
+    head,
+  ];
+  const lines = assertBriefParity(f, args, 0).split("\n");
+  const diff = lines.find((line) => line.startsWith("candidate review: git -C "));
+  assert.equal(diff?.includes(` --no-replace-objects diff ${f.base} ${head} `), true);
+});
+
+void test("brief defers an unresolved base without writing anything", (t) => {
+  const f = fixture(t);
   const before = tree(f.box);
-  const expected = spawnSync("python3", [oracle, "review-round", ...f.args], {
-    cwd: f.cwd,
-    env: f.env,
-    encoding: "utf8",
-    timeout: 10_000,
-  });
-  assert.equal(expected.status, 0, expected.stderr);
-  assert.ok(expected.stdout.split("\n").includes("reviewer_runs_ci_suites: true"));
-  assert.deepEqual(tree(f.box), before);
-  assert.deepEqual(runReviewRoundCommand(f.args, f), {
-    status: "handled",
-    exitCode: expected.status,
-    stdout: expected.stdout,
-    stderr: expected.stderr,
-  });
+  const args = [...f.args, "--base", "missing", "--head", f.head];
+  assert.equal(runReviewRoundCommand(args, f).status, "defer");
   assert.deepEqual(tree(f.box), before);
 });
 

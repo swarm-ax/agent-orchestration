@@ -2065,7 +2065,7 @@
       "--head",
       "{head}"
     ],
-    "expect": "deferred: brief is not ported",
+    "expect": "handled: refusal",
     "stage": 4
   },
   {
