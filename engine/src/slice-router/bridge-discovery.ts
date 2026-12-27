@@ -16,10 +16,9 @@ import {
   type DiscoveryEnv,
 } from "../host/discovery-guard.ts";
 import { detectDiscoveryHarness, readAssetsBytes } from "../host/discovery.ts";
-import { pythonOutputIsUtf8 } from "../host/text.ts";
-import { lossy, lossyEnvironment } from "../rpc-wire.ts";
 import { hasProvenArgparseError, looksLikeOption } from "./bridge-argparse.ts";
 import { runtimeSettings } from "./router.ts";
+import { encodingProblem } from "./wire-assets.ts";
 
 export type BridgeArgvResult =
   | { status: "exit"; code: number }
@@ -95,9 +94,7 @@ function bridgeGate(argv: readonly string[], cmd: string | undefined, opts: Opts
     cmd === undefined ||
     !BRIDGE.has(cmd) ||
     opts.env.AO_ENGINE === "python" ||
-    argv.some(lossy) ||
-    lossyEnvironment() ||
-    !pythonOutputIsUtf8(opts.env)
+    encodingProblem(argv, opts.env) !== undefined
   )
     return undefined;
   const assets = tryLoadAssetsMap(opts.env, opts.cwd, undefined, read);
