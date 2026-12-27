@@ -1,7 +1,7 @@
 """Unit and property tests for shadow scope projection, CountView, PermissionView, and closed-template mismatches."""
 
 import ast
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 import itertools
 from pathlib import Path
 import random
@@ -342,6 +342,37 @@ class CohortClassificationCostTests(unittest.TestCase):
         self.assertGreaterEqual(len([it for it in snap.items if it.candidate]), 30)
         self.assertLessEqual(classify.call_count, 5 * len(stream))
 
+    def test_only_rows_naming_the_requested_item_reach_the_cohort(self):
+        with patch.object(kind_mod, "_cohort_candidate", wraps=kind_mod._cohort_candidate) as joins:
+            self._project(f"{REPO_A}#41", self._stream())
+        facts = [call.args[0] for call in joins.call_args_list]
+        self.assertTrue(facts)
+        self.assertEqual([f.item for f in facts if f.item != "41" and "41" not in f.discovered_items], [])
+
+    def _renamed(self):
+        req_row = derive_row(f"{REPO_REN}#41", project="alpha", stored="input", remotes={REPO_REN})
+        request = scope_mod.ScopeRequest(req_row, f"{REPO_REN}#41", project="alpha")
+        return request, scope_mod.ScopeOptions(transfers=moves_mod.validate_repo_transfers({REPO_A: REPO_REN}))
+
+    def test_a_verified_transfer_classifies_its_cohort_once(self):
+        stream, (request, options) = self._stream(), self._renamed()
+        with patch.object(kind_mod, "classify_row", wraps=kind_mod.classify_row) as classify:
+            snap = scope_mod.project_scope(MODULES, request, stream, options)
+        self.assertGreaterEqual(len([it for it in snap.items if it.reason_code == "verified_transfer"]), 30)
+        self.assertLessEqual(classify.call_count, 7 * len(stream))
+
+    def test_transfer_and_split_domain_cohorts_decide_like_the_whole_stream(self):
+        stream, (request, options) = self._stream(), self._renamed()
+        remapped = tuple(scope_mod._remap_row_for_transfer(c, e.row, *REPO_REN.split("/", 1)) for e in stream)
+        classify_pair = kind_mod.classify_pair
+        split = replace(options, proven_domain=kind_mod.NumberingDomain.SPLIT)
+        for opts in (options, split):
+            with self.subTest(domain=opts.proven_domain):
+                with patch.object(kind_mod, "classify_pair", side_effect=lambda *a, **k: classify_pair(*a, **{**k, "cohort": remapped})):
+                    expected = scope_mod.project_scope(MODULES, request, stream, opts)
+                actual = scope_mod.project_scope(MODULES, request, stream, opts)
+                self.assertEqual(actual.items, expected.items)
+
     def test_prefiltered_cohort_decides_like_the_whole_stream(self):
         stream = self._stream()
         rows = tuple(e.row for e in stream)
@@ -355,10 +386,7 @@ class CohortClassificationCostTests(unittest.TestCase):
                 with patch.object(kind_mod, "classify_pair", side_effect=whole_stream):
                     expected = self._project(ref, stream)
                 actual = self._project(ref, stream)
-                self.assertEqual(
-                    [(it.outcome, it.identity, it.reason_code) for it in actual.items],
-                    [(it.outcome, it.identity, it.reason_code) for it in expected.items],
-                )
+                self.assertEqual(actual.items, expected.items)
 
 
 class MandatoryB4LocalityMoveInteractionTests(unittest.TestCase):
