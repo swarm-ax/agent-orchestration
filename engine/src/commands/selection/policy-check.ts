@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 
 import { parseYaml, pyRepr, type YamlMap, type YamlValue } from "../../core/entry.ts";
-import { splitLines } from "../../core/yaml.ts";
+import { ownLineFlow, splitLines, stripComment, type YamlOptions } from "../../core/yaml.ts";
 import { HARNESS_ID, modelledText } from "../../host/text.ts";
 import { openThread } from "../../host/thread.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -31,22 +31,34 @@ export function plainValue(path: string, key: string, value: unknown): void {
   if (lines.some((line) => line.includes(key) && !plain.test(line))) deferNow("number spelling");
 }
 
-// A line that opens with a flow map, tag or anchor, or the `:` of a split key: with a repeated key
-// or a dropped line, all that Python's reader diagnoses in modelled text.
-const oddMarkup = pythonRegex(String.raw`^ *(?:(?:- +)*[:&!]|\{)`);
+// Python repairs only the diagnostics about these words, or about `preferences` itself.
+const repairable = pythonRegex("retro|cap_exempt_severity|harnesses|preference(?!s)");
 
-/** Proves that Python's reader has no diagnostic, and lists the floats with an integral value. */
-function plainMarkup(path: string): number[] {
+/**
+ * Proves that no diagnostic of Python's reader asks for a repair, and lists the floats with an
+ * integral value. In modelled text, a repeated key, a dropped line and an odd block are all of them.
+ */
+function plainMarkup(path: string, assets: YamlMap): number[] {
   const floats: number[] = [];
   if (!regularFile(path)) return floats;
   const text = readFileSync(path, "utf8");
   modelledText(text.replaceAll(commentLine, ""));
-  const markup = () => deferNow("assets markup needs Python");
-  if (splitLines(text).some((line) => oddMarkup.test(line))) markup();
+  const markup = () => {
+    const words = splitLines(text).map(stripComment).join("\n");
+    // One that the parsed map does not have is on a dropped line, and two may be one key twice.
+    const seen = words.split("preferences").length - 1;
+    if (repairable.test(words) || seen > Number(assets.has("preferences")))
+      deferNow("assets markup needs Python");
+  };
   const number = (raw: string) => {
     if (raw.includes(".")) floats.push(Number(raw));
   };
-  parseYaml(text, { discarded: markup, number });
+  // Python diagnoses a block that is a flow map or, over two lines, one split key.
+  const block: YamlOptions["block"] = (content, below, indent) => {
+    const split = below !== undefined && below[0] >= indent && below[1].startsWith(":");
+    if (ownLineFlow(content, "{") || (split && !content.includes(":"))) markup();
+  };
+  parseYaml(text, { block, discarded: markup, number });
   return floats;
 }
 
@@ -198,7 +210,7 @@ export function retroPreferences(
   written: string,
   env: SelectionEnv,
 ): string[] {
-  const floats = plainMarkup(file);
+  const floats = plainMarkup(file, assets);
   let harness: string | undefined;
   if (assets.has("harnesses")) {
     if (env.env === undefined) deferNow("harness preference overlays");

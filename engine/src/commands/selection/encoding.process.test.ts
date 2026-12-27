@@ -201,6 +201,7 @@ function calls(body: () => void): string[] {
 void test("policy and severity read nothing before they defer another encoding", () => {
   const forms: [Command[2], string[]][] = [
     [runSeverity, []],
+    [runSeverity, ["--full"]],
     [runPolicy, ["--check"]],
     [runPolicy, ["--repo", "..", "--review-required", "yes"]],
     [runPolicy, ["--context-tokens", "5", "--context-window", "9"]],

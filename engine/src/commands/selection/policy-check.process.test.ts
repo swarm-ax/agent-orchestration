@@ -305,9 +305,25 @@ const cases: Case[] = [
       ["duplicate flow key", prefs("retro: {default_lane: direct, default_lane: x}"), "duplicate"],
       ["discarded lines", "a: 1\n    retro: 2\n", "invalid indentation"],
       ["own-line flow map", "preferences:\n  {retro: {}}\n", "unsupported flow map"],
+      ["dropped preferences", "  a: 1\npreferences: {}\n", "invalid indentation at preferences"],
+      ["preferences after {}", "{}\npreferences: {}\n", "invalid indentation at preferences"],
+      ["repeated flow preferences", "{preferences: {}, preferences: {}}\n", "duplicate key"],
+      ["retro after {}", "{}\nretro: 1\n", "invalid indentation at retro"],
+      ["a dropped severity", "  a: 1\ncap_exempt_severity: off\n", "at cap_exempt_severity"],
+      ["dropped harnesses", "  a: 1\nharnesses: {}\n", "invalid indentation at harnesses"],
+      ["a dropped preference", "  a: 1\npreference: {}\n", "invalid indentation at preference"],
       ["tagged flow map", "preferences:\n  !x {retro: {}}\n", "unsupported flow map"],
     ] as const
   ).map(([name, assets, says]) => ({ name: "markup: " + name, assets, says, defers: MARKUP })),
+  // Nearly the same text, which Python takes without a diagnostic that asks for a repair.
+  ...(
+    [
+      ["a comment about retro", "# retro\nfoo: 1\nfoo: 2 # retro\n"],
+      ["a colon line under a key", prefs("retro: {}") + "a:\n  b: 1\n  : 2\n"],
+      ["a colon line further left", prefs("retro: {}") + "a:\n  b\n: 2\n"],
+      ["a word above a key", prefs("retro: {}") + "a:\n  b\n  c: 1\n"],
+    ] as const
+  ).map(([name, assets]) => ({ name: "markup: " + name, assets, says: "ok: " })),
   {
     name: "markup: tab indentation",
     assets: "preferences:\n\tretro: {}\n",

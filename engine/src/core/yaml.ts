@@ -9,7 +9,7 @@ export type YamlMap = Map<string, YamlValue>;
  * `pythonNumerals` reads unquoted numbers as Python does: any Unicode decimal digit, and no
  * negative integer zero. Off by default: ported commands defer to Python on such spellings.
  */
-type YamlOptions = {
+export type YamlOptions = {
   pythonNumerals?: boolean;
   /** Sees each unquoted string key and scalar, which a caller cannot tell apart afterwards. */
   plain?: (text: string) => void;
@@ -19,6 +19,8 @@ type YamlOptions = {
   wholeDecimal?: (parent: object, key: string, decimal: boolean) => void;
   /** A repeated key overwrites a value, or the root ended before the last line. */
   discarded?: () => void;
+  /** Every nested or root block: its first line, the line below and its indentation. */
+  block?: (content: string, below: Line | undefined, indent: number) => void;
 };
 type Line = [indent: number, content: string];
 
@@ -224,7 +226,7 @@ function flowValue(content: string): string {
   return opensFlow(candidate) ? candidate : strip(splitKey(body)[1]).replace(nodePrefix, "");
 }
 
-function ownLineFlow(content: string, opening: string): boolean {
+export function ownLineFlow(content: string, opening: string): boolean {
   const head = stripSides(content, true, false);
   return (
     (head.startsWith(opening) || head.startsWith("&") || head.startsWith("!")) &&
@@ -347,6 +349,7 @@ function block(
   options: YamlOptions,
 ): [YamlValue, number] {
   const content = lines[start]?.[1] ?? "";
+  options.block?.(content, lines[start + 1], indent);
   if (ownLineFlow(content, "[") || ownLineFlow(content, "{"))
     return [value(content, options), start + 1];
   if (content.startsWith("- ")) return blockList(lines, start, indent, options);
