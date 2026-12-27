@@ -1685,7 +1685,7 @@
       "--failure-stage",
       "dispatch"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
