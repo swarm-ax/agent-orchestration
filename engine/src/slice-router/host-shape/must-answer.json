@@ -2049,7 +2049,7 @@
   },
   {
     "args": ["review-round", "--brief", "--ref", "item-7", "--repo-dir", ".", "--head", "{head}"],
-    "expect": "deferred: brief is not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
