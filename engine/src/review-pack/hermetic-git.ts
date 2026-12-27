@@ -84,7 +84,7 @@ const objectId = pythonRegex(String.raw`^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z`);
 
 /** The argv and environment of every decision-feeding git call. */
 function command(args: readonly string[], context: GitContext) {
-  const env: Record<string, string> = { ...FIXED_ENV };
+  const env: Record<string, string | undefined> = { ...FIXED_ENV };
   for (const name of KEEP) {
     const value = context.env[name];
     // Absolute, so `-C <cdup>` cannot move a relative GIT_DIR or GIT_WORK_TREE.

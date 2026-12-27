@@ -43,11 +43,11 @@ export interface SieveInput extends ReviewDiff {
 }
 
 export interface SieveFinding {
-  file?: string;
-  line?: number;
   rule: string;
   message: string;
   severity: "blocker" | "warning";
+  file?: string;
+  line?: number;
 }
 
 export type SieveCheck = (input: Readonly<SieveInput>) => readonly SieveFinding[];
@@ -222,7 +222,9 @@ function debugFindings(file: string, lines: readonly ReviewLine[]): SieveFinding
     for (const { name, pattern } of debugPatterns) {
       if ((name !== "console.log(" || !cli) && pattern.test(code)) {
         findings.push({
-          ...blocker("debug-leftover", `Remove debug code (${name}).`),
+          rule: "debug-leftover",
+          message: `Remove debug code (${name}).`,
+          severity: "blocker",
           file,
           line: line.line,
         });
@@ -242,7 +244,9 @@ function conflictFindings(file: string, lines: readonly ReviewLine[]): SieveFind
     const end = markerEnd.test(text);
     if (line.kind === "add" && (start || end || (insideConflict && markerMiddle.test(text)))) {
       findings.push({
-        ...blocker("conflict-marker", "Resolve the Git conflict marker."),
+        rule: "conflict-marker",
+        message: "Resolve the Git conflict marker.",
+        severity: "blocker",
         file,
         line: line.line,
       });
@@ -270,7 +274,12 @@ export function runReviewSieve(input: SieveInput): SieveResult {
     }
   }
   for (const file of input.mergeTreeConflicts ?? []) {
-    findings.push({ ...blocker("merge-tree-conflict", "Resolve the merge-tree conflict."), file });
+    findings.push({
+      rule: "merge-tree-conflict",
+      message: "Resolve the merge-tree conflict.",
+      severity: "blocker",
+      file,
+    });
   }
   const receiptError = input.receiptError?.trim() ?? "";
   if (input.receiptPresent === false || receiptError !== "") {

@@ -168,11 +168,8 @@ function render(
   lineage: LineageSection | undefined,
   json: boolean,
 ): string {
-  const section = lineage === undefined ? {} : { lineage };
   if (json)
-    return JSON.stringify(
-      pack === undefined ? { ...sieve, ...section } : { sieve, pack, ...section },
-    );
+    return JSON.stringify(pack === undefined ? { ...sieve, lineage } : { sieve, pack, lineage });
   return [
     sieve.pass ? "Review sieve passed." : "Review sieve found blockers.",
     ...[...sieve.blockers, ...sieve.warnings].map((finding) =>
@@ -199,13 +196,13 @@ export function runReviewPack(
   const paths = options.sieveOnly ? undefined : files.map((file) => file.path);
   const lineage = readLineage(flags.lineage, range, paths);
   const carry = lineage?.status === "inferred" ? lineage.carry : null;
-  const certified = carry?.status === "checked" ? { certified: carry.certified } : {};
+  const certified = carry?.status === "checked" ? carry.certified : [];
   const lines = options.sieveOnly ? undefined : options.rangeDiff?.();
   const pack = options.sieveOnly
     ? undefined
     : buildReviewPack({
         ...input,
-        ...certified,
+        certified,
         ...(lines === undefined ? {} : { rangeDiffLines: lines }),
       });
   return { output: render(sieve, pack, lineage, options.json), status: sieve.pass ? 0 : 1 };

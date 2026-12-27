@@ -197,8 +197,7 @@ function probeProfiles(aoReal: string, homes: (string | undefined)[], pDirs: str
   const createdDirs = new Set<string>();
   for (let d = dirname(aoReal); !fs.lstatSync(d, { throwIfNoEntry: false }); d = dirname(d))
     createdDirs.add(d);
-  for (const h of new Set(homes)) {
-    if (!validHome(h)) continue;
+  for (const h of new Set(homes.filter(validHome))) {
     try {
       const dir = walkPath(dirname(rawJoin(DEFAULT_ASSETS, h)), true, createdDirs);
       pDirs.push(dir);

@@ -305,7 +305,12 @@ export function inferLineage(store: StateReader, input: InferLineageInput): Line
     };
   }
   const winningId = best.entry.lineageId;
-  const { parent, epoch } = selectEpochParent(candidates, matches, winningId, best.entry);
+  const { parent, epoch } = selectEpochParent(
+    candidates,
+    matches.map(({ entry }) => ({ entry })),
+    winningId,
+    best.entry,
+  );
   const resetBySimplification = parent.prodLoc > 0 && prodLoc <= simplifyRatio * parent.prodLoc;
   return {
     lineageId: winningId,

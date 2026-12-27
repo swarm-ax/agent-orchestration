@@ -47,5 +47,7 @@ export function integer<Flag extends string>(
     throw new Error(
       `--${flag.split(pythonRegex("(?=[A-Z])")).join("-").toLowerCase()} expects a non-negative safe integer`,
     );
-  return { [flag]: number } as Record<Flag, number>;
+  const result: Partial<Record<Flag, number>> = {};
+  result[flag] = number;
+  return result;
 }
