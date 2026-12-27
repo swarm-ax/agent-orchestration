@@ -57,6 +57,7 @@ export function loadBacklog(
     identity,
     config.planDefaults,
     config.prefs.forgeBatchSize,
+    query.env,
   );
   const context = policyContext(
     absolute(query.cwd, query.repoDir ?? query.cwd),

@@ -2,7 +2,7 @@ import { formatBacklog } from "../backlog/format.ts";
 import { loadBacklog } from "../backlog/host.ts";
 import { mayColourUsage } from "../commands/shared/help.ts";
 import { finish } from "../commands/shared/result.ts";
-import { utf8Output } from "../host/text.ts";
+import { printable, pyPrintable, utf8Io } from "../host/text.ts";
 import { shellQuote } from "../supervision/text.ts";
 import { flagText, parseFlags, type Flags, type Spec } from "./argv.ts";
 import { requireNoSteering } from "./sandbox.ts";
@@ -53,15 +53,28 @@ function commandWithFlags(command: string[], flags: Flags, preserve: readonly st
 export function runBacklog(argv: readonly string[], env: RetroEnv): RetroCommandResult {
   return guarded(() => {
     requireNoSteering(env.env);
+    const locale = env.env ?? {};
+    utf8Io(locale);
     if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
-      if (mayColourUsage(env.env) || !utf8Output(env.env ?? {})) deferNow("help needs Python");
+      if (mayColourUsage(env.env)) deferNow("help needs Python");
       return handled(0, help);
     }
-    const flags = parseFlags(BACKLOG, argv);
+    const flags = parseFlags(BACKLOG, argv, (value, name) => {
+      if (
+        (name !== "--plan" && name !== "--plans-dir") ||
+        value === "" ||
+        value.startsWith(" ") ||
+        value.endsWith(" ") ||
+        !pyPrintable(value)
+      )
+        return false;
+      printable(value, locale);
+      return true;
+    });
     const repo = flagText(flags, "--repo") ?? "";
     const query = {
       cwd: env.cwd,
-      env: env.env ?? {},
+      env: locale,
       repo,
       assets: flagText(flags, "--assets") ?? env.assetsPath,
       repoDir: flagText(flags, "--repo-dir"),
@@ -87,7 +100,7 @@ export function runBacklog(argv: readonly string[], env: RetroEnv): RetroCommand
         handled(1, [`action: restore access to plan ${shellQuote(error.message)}; rerun ${retry}`]),
       );
     });
-    return handled(
+    const result = handled(
       0,
       formatBacklog(backlog, flags.has("--full"), (forge) =>
         commandWithFlags(
@@ -102,5 +115,7 @@ export function runBacklog(argv: readonly string[], env: RetroEnv): RetroCommand
         ),
       ),
     );
+    if (result.status === "handled") printable(result.stdout, locale);
+    return result;
   }, "backlog ranking needs Python");
 }

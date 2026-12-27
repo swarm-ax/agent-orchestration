@@ -1,16 +1,15 @@
-import { basename, join } from "node:path";
-
-import { readBoardPlan, type Plan, type Row } from "../commands/board/board-plans.ts";
-import { planFile, plansEntries } from "../commands/board/sandbox.ts";
+import type { Plan, Row } from "../commands/board/board-plans.ts";
 import { decisionKeys } from "../commands/plans/plan-fields.ts";
 import { deferNow } from "../commands/shared/result.ts";
-import { isAbsent, planTarget, realPathOf } from "../commands/shared/sandbox.ts";
+import { printable, pyPrintable } from "../host/text.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { forgeMatches } from "../plan-catalog/pauses.ts";
-import { absolute } from "./host-files.ts";
 import { forgeRepo, type BacklogIdentity, type IssueKey } from "./identity.ts";
+import { discoverPlans, PlanReadError } from "./plan-files.ts";
 
-type PlanInput = { path: string; plan: Plan };
+export { PlanReadError };
+
+type Locale = Readonly<Record<string, string | undefined>>;
 type Ref = [qualified: string | null, number: number];
 export type Candidate = {
   key: IssueKey;
@@ -22,8 +21,6 @@ export type Candidate = {
   ready: boolean;
 };
 
-export class PlanReadError extends Error {}
-
 export type PlanEvidence = {
   name: string | undefined;
   items: Candidate[];
@@ -32,8 +29,7 @@ export type PlanEvidence = {
   owners: Map<string, Set<string>>;
 };
 
-const printable = pythonRegex(String.raw`^[\x20-\x7e]+\Z`);
-const refText = pythonRegex(String.raw`^[\x09-\x0d\x20-\x7e]*\Z`);
+const refWhitespace = pythonRegex(String.raw`[\x09-\x0d]`, "g");
 const severity = pythonRegex(String.raw`\bP[0-3]\b`, "i");
 const costs = pythonRegex(String.raw`\b(effort|risk)\s*[:=]\s*(low|medium|high)\b`, "ig");
 
@@ -44,67 +40,16 @@ export function planMetadata(note: string): Record<string, string> {
   return fields;
 }
 
-function readPlan(full: string, spelling: string, named: boolean): PlanInput | undefined {
-  try {
-    const path = planTarget(full);
-    if (path !== undefined) {
-      if (!printable.test(path)) deferNow("plan path needs Python");
-      const name = basename(named ? path : full);
-      return {
-        path,
-        plan: readBoardPlan(path, name.endsWith(".md") ? name.slice(0, -3) : name, "backlog"),
-      };
-    }
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" && !named) return undefined;
-    if (code === "ERR_ENCODING_INVALID_ENCODED_DATA" || code === "EACCES" || code === "ENOENT")
-      throw new PlanReadError(spelling);
-    throw error;
-  }
-  if (named) throw new PlanReadError(spelling);
-  return undefined;
-}
-
-function explicitPlan(cwd: string, folder: string, named: string): PlanInput | undefined {
-  const direct = absolute(cwd, named);
-  const path =
-    named.includes("/") || !isAbsent(direct)
-      ? direct
-      : join(folder, named.endsWith(".md") ? named : named + ".md");
-  const spelling = realPathOf(path);
-  if (!printable.test(spelling)) deferNow("plan path needs Python");
-  return readPlan(path, spelling, true);
-}
-
-function discover(cwd: string, dir: string, named: string | undefined) {
-  const folder = absolute(cwd, dir);
-  const extra = named === undefined ? undefined : explicitPlan(cwd, folder, named);
-  const inventory = new Set(plansEntries(folder) ?? []);
-  const plans = new Map<string, PlanInput>();
-  for (const slug of [...inventory]
-    .filter(planFile)
-    .map((file) => file.slice(0, -3))
-    .sort()) {
-    const file = slug + ".md";
-    if (!printable.test(file)) deferNow("plan name needs Python");
-    const found = readPlan(join(folder, file), dir === "/" ? "/" + file : dir + "/" + file, false);
-    if (found === undefined) continue;
-    if (inventory.has(found.plan.slug + ".threads.json")) deferNow("plan snapshots need Python");
-    plans.set(found.plan.slug, found);
-  }
-  if (extra !== undefined && plans.get(extra.plan.slug)?.path !== extra.path)
-    plans.set(extra.plan.slug, extra);
-  return { name: extra?.plan.slug, plans };
-}
-
 function references(
   text: string,
   fallback: string | null,
   identity: BacklogIdentity,
   batch: number,
+  locale: Locale,
 ) {
-  if (!refText.test(text)) deferNow("plan forge reference needs Python");
+  // Pause reasons are JSON strings, so they can contain characters escaped in the plan.
+  if (!pyPrintable(text.replace(refWhitespace, ""))) deferNow("plan forge reference needs Python");
+  printable(text, locale);
   const issues: Ref[] = [];
   const all: Ref[] = [];
   let complete = true;
@@ -144,6 +89,7 @@ function addPlan(
   identity: BacklogIdentity,
   fallback: string | null,
   batch: number,
+  locale: Locale,
 ): void {
   const scope = plan.slug;
   const defaultRepo = plan.repo ?? fallback;
@@ -156,7 +102,7 @@ function addPlan(
   const deps = new Map<string, Set<string>>();
   const pending: { row: Row; issues: Ref[] }[] = [];
   for (const row of plan.rows ?? []) {
-    const { issues, all, complete } = references(row.ref, defaultRepo, identity, batch);
+    const { issues, all, complete } = references(row.ref, defaultRepo, identity, batch, locale);
     if (plan.closed || row.group === "done") {
       for (const ref of issues) evidence.closed.add(JSON.stringify(keyOf(ref)));
       continue;
@@ -169,7 +115,7 @@ function addPlan(
     const target = JSON.stringify([scope, row.id]);
     for (const dep of row.after) add(deps, dep, target);
     const refsOf = (source: string): Ref[] =>
-      references(source, defaultRepo, identity, batch).issues;
+      references(source, defaultRepo, identity, batch, locale).issues;
     recordBlockers(evidence, row, plan.pauseReasons?.get(row.id), issues, refsOf, keyOf, target);
     pending.push({ row, issues });
   }
@@ -213,10 +159,11 @@ export function loadPlanEvidence(
   identity: BacklogIdentity,
   defaults: { repo: string | null; customStates: boolean },
   batch: number,
+  locale: Locale,
 ): PlanEvidence | PlanReadError {
-  let discovered: ReturnType<typeof discover>;
+  let discovered: ReturnType<typeof discoverPlans>;
   try {
-    discovered = discover(cwd, dir, named);
+    discovered = discoverPlans(cwd, dir, named, locale);
   } catch (error) {
     if (error instanceof PlanReadError) return error;
     throw error;
@@ -232,7 +179,8 @@ export function loadPlanEvidence(
   if (plans.size > 0) {
     if (defaults.customStates) deferNow("custom plan states need Python");
     const fallback = forgeRepo(defaults.repo);
-    for (const { plan } of plans.values()) addPlan(evidence, plan, identity, fallback, batch);
+    for (const { plan } of plans.values())
+      addPlan(evidence, plan, identity, fallback, batch, locale);
   }
   return evidence;
 }

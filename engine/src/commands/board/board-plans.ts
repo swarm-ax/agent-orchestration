@@ -1,8 +1,7 @@
 // `orch.py board`'s reading of one plan (`_read_plan`, `_items_layout`, `_project_items`), and the
 // batch tick's (`read_pause_plan`, `_item_rows`, `plan_holds`). It takes the common table shape
 // only: anything Python would read in a way not ported here defers.
-import { closeSync, constants, fstatSync, openSync } from "node:fs";
-
+import { printable, pyPrintable, utf8 } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { heldItems, itemPauseReasons, pauseView } from "../../plan-catalog/pauses.ts";
 import { scanFieldValues, trimNoBom } from "../../plan-catalog/queries.ts";
@@ -13,10 +12,10 @@ import {
   type StatePrefixes,
 } from "../../plan-catalog/states.ts";
 import { hold, owner, refsState, trimTicks } from "../../supervision/plan-fields.ts";
-import { readBounded } from "../../supervision/plans.ts";
 import { parseInstant } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
 import { THREAD_ID_MAX } from "./args.ts";
+import { planSnapshot } from "./sandbox.ts";
 
 const HARNESS = pythonRegex(String.raw`^[a-z0-9][a-z0-9._-]*\Z`);
 const REPO_FIELDS = new Set(["repo", "forge repo", "repository"]);
@@ -31,7 +30,12 @@ const INSTANT = pythonRegex(
 );
 /** `fromisoformat` needs a leading year, so only these may parse outside `INSTANT`. */
 const YEARED = pythonRegex(String.raw`^[0-9]{4}`);
-const BACKLOG_TEXT = pythonRegex(String.raw`^[\t\r\n\x20-\x7e]*\Z`);
+const PLAN_LAYOUT = pythonRegex(String.raw`[\t\r\n]`, "g");
+// Pause labels can reach urlsplit, whose NFKC authority validation is not in the port.
+const PAUSE_HOST = pythonRegex(
+  String.raw`(?:^|[,\s])[a-z][a-z0-9+.-]*://[^/?#\s]*[^\x00-\x7f]`,
+  "i",
+);
 const MAX_BYTES = 1024 * 1024;
 /** `forge_batch_size`: the longest ref range `_forge_refs` expands. */
 export const BATCH = 100;
@@ -295,19 +299,6 @@ function project(rows: readonly Row[], folded: StatePrefixes): void {
   for (const row of rows) addDependencyBlockers(row, ids, finished);
 }
 
-/** Content and modification time (seconds) from one descriptor, never a link or FIFO. */
-function snapshotOf(path: string): { bytes: Buffer; mtime: number } {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const info = fstatSync(fd);
-    const bytes = info.isFile() ? readBounded(fd, MAX_BYTES) : undefined;
-    if (bytes === undefined) return deferNow("plan is not a small regular file");
-    return { bytes, mtime: info.mtimeMs / 1000 };
-  } finally {
-    closeSync(fd);
-  }
-}
-
 /** `_records`: a pause record `orch_pause.py` would reject is the tick's unreadable note. */
 function tickView(text: string): ReturnType<typeof pauseView> {
   try {
@@ -342,9 +333,11 @@ function holdsOf(plan: Plan, text: string, keys: readonly string[], use: Use): v
     keys.some((key) => BLANK_REF.test(key)) || [...refs.keys()].some((id) => !ITEM_ID.test(id));
   if (use !== "tick" && odd()) deferNow("pause records over this plan need Python");
   const state = refsState([...refs]);
-  if (use === "backlog")
+  if (use === "backlog") {
+    const labels = [...keys, ...(plan.rows ?? []).map((row) => row.ref)];
+    if (labels.some((label) => PAUSE_HOST.test(label))) deferNow("plan pause URL needs Python");
     plan.pauseReasons = itemPauseReasons(text, state, [...refs.keys()], plan.repo);
-  else plan.held = heldItems(text, state, [...refs.keys()]);
+  } else plan.held = heldItems(text, state, [...refs.keys()]);
 }
 
 /** `read_pause_plan` of one regular file; a link itself and odd bytes defer. */
@@ -353,11 +346,19 @@ export function readBoardPlan(
   slug: string,
   use: Use = "board",
   folded: StatePrefixes = DEFAULT,
+  locale: Readonly<Record<string, string | undefined>> = {},
 ): Plan {
-  const { bytes, mtime } = snapshotOf(path);
-  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  if (use === "backlog" && !BACKLOG_TEXT.test(text)) deferNow("plan text needs Python");
+  const { bytes, mtime } = planSnapshot(path, MAX_BYTES);
+  const text = utf8.decode(bytes);
+  if (use === "backlog") {
+    // The opaque set adds no whitespace. Of the ASCII controls, the reader models tab, CR and LF.
+    if (!pyPrintable(text.replace(PLAN_LAYOUT, ""))) deferNow("plan text needs Python");
+    printable(text, locale);
+  }
   const view = use === "tick" ? tickView(text) : pauseView(text);
+  // JSON decoding can introduce characters absent from the plan's literal text.
+  if (use === "backlog" && view.keys.some((key) => !pyPrintable(printable(key, locale))))
+    deferNow("plan text needs Python");
   const plan: Plan = {
     slug,
     span: false,
