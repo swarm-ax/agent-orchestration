@@ -267,6 +267,6 @@ void test(
     );
     const result = review(git("rev-parse", "HEAD"));
     assert.equal(result.status, 2, result.stderr);
-    assert.ok(result.stderr.includes("UTF-8") || result.stderr.includes("sets diff"));
+    assert.ok(result.stderr.includes("sets diff"), result.stderr);
   },
 );
