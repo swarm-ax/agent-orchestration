@@ -52,6 +52,11 @@ const emergency = (name: string, grant: string, defers: boolean): Case => {
 const held = flags({ "--effort": "low" });
 const cases: Case[] = [
   { name: "plain verdict" },
+  {
+    name: "unsafe reviews WAL without a lock database",
+    files: { "ledger.jsonl.reviews.lock.sqlite-wal": "unsafe WAL" },
+    defers: true,
+  },
   ...[
     ["an emergency model granted", "claude-fable-5-2", false],
     [
