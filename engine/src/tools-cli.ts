@@ -1,5 +1,6 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
+import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -118,6 +119,10 @@ function rule(args: string[]): number {
   return 0;
 }
 
+function pipeBackend(): "python" | "ts" {
+  return process.env.AO_ENGINE === "ts" ? "ts" : "python";
+}
+
 function pipeBatch(args: string[]): number {
   const { values } = parseArgs({
     args,
@@ -144,6 +149,7 @@ function pipeBatch(args: string[]): number {
     maxLineBytes: maxLineBytes ?? DEFAULT_MAX_BATCH_LINE_BYTES,
   });
   const result = executeBatch(steps, {
+    backend: pipeBackend(),
     ...(values["idempotency-key"] === undefined
       ? {}
       : { idempotencyKey: values["idempotency-key"] }),
@@ -218,6 +224,7 @@ function pipe(args: string[]): number {
       values.json === true,
     );
   const result = executePipe(spec, {
+    backend: pipeBackend(),
     ...(values["idempotency-key"] === undefined
       ? {}
       : { idempotencyKey: values["idempotency-key"] }),
