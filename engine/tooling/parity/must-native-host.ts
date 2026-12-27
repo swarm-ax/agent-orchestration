@@ -109,6 +109,8 @@ export function setUp(wrap: Wrap = unwrapped): {
     HOME: home,
     XDG_STATE_HOME: join(home, ".local/state"),
     LANG: "C.UTF-8",
+    // `retro-check` counts days only in UTC, whatever zone this host has.
+    TZ: "UTC",
     CLAUDECODE: "1",
     GIT_EDITOR: "true",
     CLAUDE_CODE_SESSION_ID: "00000000-0000-4000-8000-000000000001",

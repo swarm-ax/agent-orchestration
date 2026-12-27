@@ -1,11 +1,11 @@
 // What `retro-check` may not answer because of its caller's terminal or time zone, and a row whose
-// repository is an empty name. Python 3.14 colours argparse's refusals, and Node reads a POSIX rule
-// in `TZ` in its own way.
+// repository is an empty name. Python 3.14 colours argparse's refusals, and Node has zone rules of
+// its own, so days are counted in UTC only.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import test from "node:test";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import test, { mock } from "node:test";
 
-import { pythonRegex } from "../../parity/regex.ts";
 import { runRetroUpstream } from "./entry.ts";
 import {
   answers,
@@ -88,14 +88,13 @@ if (binary === "")
       }
     });
 
-/** Twenty rows, of the day before `now` and earlier in it only in a zone five hours behind UTC. */
+/** Twenty rows the day before `now` in UTC, at an earlier clock time; in Havana two days before. */
 const DAYS: Host = {
-  ...ledger(line({ event: "complete", ts: "2026-05-16T05:15:00Z" }).repeat(20)),
-  now: "2026-05-18T04:30:00Z",
+  ...ledger(line({ event: "note", ts: "2027-01-14T04:30:00Z" }).repeat(20)),
+  now: "2027-01-15T05:15:00Z",
 };
 const DROP = "ledger: daily total drop for app: 20 -> 0 at the same cutoff";
-const NONE = pythonRegex("^friction: ");
-/** Runs `body` in a process of zone `zone`, as the caller's; without one, `TZ` is unset. */
+/** Runs `body` in a process whose `TZ` is `zone`, as the caller's; without one, `TZ` is unset. */
 async function inZone(zone: string | undefined, body: () => Promise<void>): Promise<void> {
   const own = process.env.TZ;
   const set = (value: string | undefined): void => {
@@ -109,36 +108,62 @@ async function inZone(zone: string | undefined, body: () => Promise<void>): Prom
     set(own);
   }
 }
-const installed = (zone: string): boolean =>
-  spawnSync("test", ["-e", `/usr/share/zoneinfo/${zone}`]).status === 0;
 
-for (const [zone, text] of [
-  // This host's own zone: either answer.
-  [undefined, pythonRegex("^(?:ledger|friction): ")],
-  ["UTC", NONE],
-  ["America/New_York", NONE],
-  ["America/Bogota", DROP],
-  ["America/Argentina/Buenos_Aires", NONE],
-  ["Etc/GMT+5", DROP],
-  // A folder of zones is no zone to either: UTC.
-  ["America/Argentina", NONE],
-] as const)
-  if (zone === undefined || installed(zone))
-    await inZone(zone, () => answers([[`daily counts in ${zone ?? "no TZ"}`, FULL, DAYS, text]]));
+for (const zone of ["UTC", "Etc/UTC", "Etc/UCT", "Etc/Universal", "Etc/Zulu"])
+  await inZone(zone, () => answers([[`daily counts in TZ=${zone}`, FULL, DAYS, DROP]]));
 for (const zone of [
-  "EST5EDT,M3.2.0,M11.1.0",
-  "CET-1CEST",
-  "<+03>-3",
-  "EST5",
-  "",
-  ":America/New_York",
-  "/usr/share/zoneinfo/America/New_York",
-  "right/America/New_York",
-  // One word but `UTC`: Node keeps summer time all year in this one.
-  "Eire",
-  // Its rules changed in tzdata 2026f, which Node 26.15 does not have.
+  "America/Bogota",
   "America/Havana",
-  // No such zone is installed, so Python counts in UTC.
-  "America/Nowhere",
+  "America//Havana",
+  "EST5EDT,M3.2.0,M11.1.0",
+  "GMT",
+  // Only the exact spelling of a name of UTC counts.
+  "",
+  "utc",
+  "UTC/",
+  "UTC0",
+  ":UTC",
+  "./UTC",
+  "Etc//UTC",
+  "right/UTC",
+  "/usr/share/zoneinfo/UTC",
 ])
   await inZone(zone, () => defers([[`daily counts in TZ=${zone}`, FULL, DAYS, ZONED]]));
+
+/** Runs `body` without `TZ` on a system whose `/etc/localtime` is the file `real`, or is missing. */
+async function onSystem(real: string | undefined, body: () => Promise<void>): Promise<void> {
+  const { existsSync, realpathSync } = fs;
+  const own = (path: unknown): boolean => path === "/etc/localtime";
+  mock.method(fs, "existsSync", (path: string) =>
+    own(path) ? real !== undefined : existsSync(path),
+  );
+  mock.method(fs, "realpathSync", (path: string, ...rest: []) =>
+    own(path) ? real : realpathSync(path, ...rest),
+  );
+  syncBuiltinESMExports();
+  try {
+    await inZone(undefined, body);
+  } finally {
+    mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+}
+
+// A running retro counts no days, so Python answers alike in this host's own zone.
+if (binary === "") {
+  for (const zone of ["UTC", "Etc/UTC"])
+    await onSystem(`/usr/share/zoneinfo/${zone}`, () =>
+      answers([[`the system zone ${zone}`, APP, ledger(LIVE), RUNNING]]),
+    );
+  for (const real of [
+    "/usr/share/zoneinfo/America/Havana",
+    "/usr/share/zoneinfo/right/UTC",
+    "/opt/zoneinfo/UTC",
+    // A copy of a zone's file has no name.
+    "/etc/localtime",
+    undefined,
+  ])
+    await onSystem(real, () =>
+      defers([[`the system zone of ${real ?? "no file"}`, APP, ledger(LIVE), ZONED]]),
+    );
+}

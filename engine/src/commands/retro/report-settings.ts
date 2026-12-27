@@ -1,6 +1,6 @@
 // What the `retro-check` report takes from assets.yaml and the checkout's policy: the settings Python
 // validates before it reads the ledger. Whatever it would refuse, repair or warn about defers.
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 
 import { deferNow } from "../../commands-retro/types.ts";
 import { parseYaml, preferenceNumber, type YamlMap } from "../../core/entry.ts";
@@ -62,14 +62,12 @@ export function requirePlainRetro({ assets, text }: LogAssets): void {
   }
 }
 
-/**
- * A zone by its place: Node reads a POSIX rule, a path and some old names in its own way. Havana's
- * rules changed in tzdata 2026f, so Node and the host may count its days apart.
- */
-const PLACE = pythonRegex(String.raw`^(?!America/Havana\Z)[A-Z][A-Za-z]+/[A-Za-z0-9_+/-]+\Z`);
-/** Whether Python and Node read `TZ` alike; Python counts in UTC without the zone's file. */
-const sharedZone = (name = "UTC"): boolean =>
-  name === "UTC" || (PLACE.test(name) && existsSync(`/usr/share/zoneinfo/${name}`));
+const LOCAL = "/etc/localtime";
+/** UTC by the names no zone data can change. Node carries rules of its own for any other zone. */
+const UTC = new Set("UTC Etc/UTC Etc/UCT Etc/Universal Etc/Zulu".split(" "));
+/** The name of the system's zone, or none Python and Node are sure to read alike. */
+const systemZone = (): string =>
+  existsSync(LOCAL) ? realpathSync(LOCAL).replace("/usr/share/zoneinfo/", "") : "";
 
 /** `_retro_options` for the report, once the settings and the policy need no word from Python. */
 export function reportConfig(
@@ -79,7 +77,7 @@ export function reportConfig(
   explicit: boolean,
 ): ReportConfig {
   requireDailyDefaults(assets.assets);
-  if (!sharedZone(where.env.TZ)) deferNow("TZ needs Python's zone rules");
+  if (!UTC.has(where.env.TZ ?? systemZone())) deferNow("TZ needs Python's zone rules");
   const policy = projectPolicy(where, assets, repo, explicit);
   // Its daily thresholds change what the audit reports.
   if (policy?.fields.has("Ledger") === true) deferNow("daily thresholds need Python");

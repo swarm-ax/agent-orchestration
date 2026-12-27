@@ -21,6 +21,9 @@ import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { git, root, tree } from "../ledger/harness.process.test.ts";
 import { runRetroUpstream, type RetroCommandResult } from "./entry.ts";
 
+// The report counts days in UTC only, so the cases run in it whatever zone this host has.
+process.env.TZ = "UTC";
+
 export const NOW = "2026-01-10T12:00:00+00:00";
 export const ARCHIVE = "ledger.jsonl.archive-000000000000000";
 export type Host = {
