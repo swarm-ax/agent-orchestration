@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 
 import { capFixture, type Row } from "./cap-landing-fixture.test.ts";
+import { landCheckCmd } from "./entry-p9b.ts";
 import { ref } from "./full-range-fixture.process.test.ts";
+import { cleanRow, makeRepoFixture, runPy } from "./node-compositor-fixture.test.ts";
 
 // Python compares every row with the landed pull request, whatever its event.
 const REPO = "github.com/org/demo";
@@ -139,7 +143,7 @@ void test("an alternate row does not change a landing without a review", (t) => 
   assert.equal(py.exitCode, 3);
 });
 
-void test("a foreign complex review linked to the target needs Python before locking", (t) => {
+void test("a foreign complex review for a different item stays native", (t) => {
   const fx = capFixture(t);
   const foreign = {
     ...fx.first,
@@ -148,21 +152,57 @@ void test("a foreign complex review linked to the target needs Python before loc
     ref: OTHER + "#8",
     linked_issues: [ref],
   };
-  const { actual, py } = fx.run([foreign, ...fx.rounds(1)]);
-  assert.equal(py.exitCode, 0, py.stdout);
-  assert.equal(actual.status, "defer");
+  fx.parity([foreign, ...fx.rounds(1)], 0);
 });
 
-void test("a local PR number at the review cap leaves Python's hold intact", (t) => {
-  const fx = capFixture(t);
-  const assets = fx.args[fx.args.indexOf("--assets") + 1] as string;
-  fx.args.splice(
-    0,
-    fx.args.length,
+for (const label of ["PR-7", "#7", "7", "007", "#007"])
+  for (const count of [1, 3])
+    void test(`local numeric ref ${label} with ${count} clean rounds leaves the decision to Python`, (t) => {
+      const fx = capFixture(t);
+      const assets = fx.args[fx.args.indexOf("--assets") + 1] as string;
+      fx.args.splice(
+        0,
+        fx.args.length,
+        "--ref",
+        label,
+        "--repo",
+        fx.repo,
+        "--base",
+        fx.base,
+        "--head",
+        fx.head,
+        "--risk",
+        "low",
+        "--ledger",
+        fx.ledger,
+        "--assets",
+        assets,
+      );
+      const { actual, py } = fx.run(fx.rounds(count, { ref: label }));
+      assert.equal(py.exitCode, count === 3 ? 3 : 0, py.stdout);
+      assert.ok(
+        py.stdout.includes(count === 3 ? "review-round --cap" : "advisory: " + label),
+        py.stdout,
+      );
+      assert.equal(actual.status, "defer");
+    });
+
+void test("an inferred checkout rejects a second repository sharing the same commits", (t) => {
+  const fx = makeRepoFixture("## Orchestration\n- Land: squash merge\n");
+  t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
+  const cwd = join(fx.dir, "demo");
+  renameSync(fx.repo, cwd);
+  const ledger = join(fx.dir, "ledger.jsonl");
+  const own = cleanRow("task", fx.base, fx.head, "own");
+  const rows = [own, { ...own, run_id: "foreign", repo: "other" }];
+  const before = rows.map((row) => JSON.stringify(row) + "\n").join("");
+  writeFileSync(ledger, before);
+  const files = readdirSync(fx.dir);
+  const args = [
     "--ref",
-    "PR-7",
+    "task",
     "--repo",
-    fx.repo,
+    cwd,
     "--base",
     fx.base,
     "--head",
@@ -170,14 +210,20 @@ void test("a local PR number at the review cap leaves Python's hold intact", (t)
     "--risk",
     "low",
     "--ledger",
-    fx.ledger,
+    ledger,
     "--assets",
-    assets,
-  );
-  const { actual, py } = fx.run(fx.rounds(3, { ref: "PR-7" }));
+    fx.assets,
+  ];
+  const actual = landCheckCmd(args, { cwd, env: fx.env });
+  const after = readdirSync(fx.dir);
+  const contents = readFileSync(ledger, "utf8");
+  writeFileSync(ledger, before);
+  const py = runPy(args, cwd, fx.env);
   assert.equal(py.exitCode, 3, py.stdout);
-  assert.ok(py.stdout.includes("review-round --cap"), py.stdout);
-  assert.equal(actual.status, "defer");
+  assert.ok(py.stdout.includes("name the canonical project"), py.stdout);
+  assert.equal(actual.status, "defer", JSON.stringify(actual));
+  assert.deepEqual(after, files);
+  assert.equal(contents, before);
 });
 
 for (const field of ["delta_from", "resolves"])
