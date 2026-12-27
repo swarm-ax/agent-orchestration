@@ -190,7 +190,7 @@ function checkTailReads<T>(path: string, offset: number, work: () => T): T {
 }
 
 /** The ports over the op's own ledger, with hooks that record into one call list as Python does. */
-function ports(path: string, state: RecordState, calls: unknown[][]): RecordPorts {
+export function ports(path: string, state: RecordState, calls: unknown[][]): RecordPorts {
   const note = (call: unknown[]) => calls.push(json(call)) - 1;
   let waiting = state.concurrent;
   let locked = false;

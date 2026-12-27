@@ -1,4 +1,6 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import fs, { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 // Differential test for one recorded turn against the real _record_review on a real ledger: the
@@ -6,8 +8,8 @@ import { join, resolve } from "node:path";
 // the store's keys and the final newline) must match Python's, or the port defers.
 import { after, test } from "node:test";
 
-import type { Row } from "./entry.ts";
-import { body, caseArb, localRecord, KEYS } from "./record-harness.process.test.ts";
+import { recordReview, type Row } from "./entry.ts";
+import { body, caseArb, localRecord, KEYS, ports } from "./record-harness.process.test.ts";
 import type { Case, RecordState } from "./record-harness.process.test.ts";
 import { A, B, C, compare, sample } from "./turn-harness.process.test.ts";
 import type { Op } from "./turn-harness.process.test.ts";
@@ -176,4 +178,95 @@ void test("a recorded turn and its ledger bytes match _record_review", () => {
     '["recorded",1,{"event":"self-review"',
     "self-review",
   ]);
+});
+
+const self = { ...record, event: "self-review" };
+function race(
+  name: string,
+  before: (path: string, attempt: number) => void,
+  seedLines?: (path: string) => void,
+) {
+  const path = join(temp, name + ".jsonl");
+  writeFileSync(path, '{"event":"usage"}\n');
+  seedLines?.(path);
+  let locks = 0;
+  const base = ports(path, STATE, []);
+  const result = recordReview(
+    {
+      path,
+      record: self,
+      now: "2026-01-01T12:30:45",
+      selfLimit: 2,
+      aliases: new Map(),
+      options: OPTIONS,
+      adjudicate: false,
+      coordinates: STATE.coordinates,
+    },
+    {
+      ...base,
+      locks: {
+        lock: (_lock, work) => {
+          before(path, ++locks);
+          return work();
+        },
+      },
+    },
+  );
+  assert.ok(result.kind === "recorded");
+  return { locks, written: result.written };
+}
+
+void test("usage rows exceeding 64 MiB do not consume the snapshot budget", () => {
+  const block = (JSON.stringify({ event: "usage", data: "x".repeat(65536) }) + "\n").repeat(16);
+  const result = race(
+    "large",
+    () => undefined,
+    (path) => {
+      for (let i = 0; i < 64; i++) fs.appendFileSync(path, block);
+    },
+  );
+  assert.deepEqual(result, { locks: 1, written: true });
+});
+
+void test("unrelated appends do not invalidate the turn", () => {
+  for (const row of [
+    { event: "usage" },
+    { ...self, repo: "other", ref: "elsewhere", run_id: "other" },
+  ]) {
+    const result = race(row.event, (file) => fs.appendFileSync(file, JSON.stringify(row) + "\n"));
+    assert.deepEqual(result, { locks: 1, written: true });
+  }
+});
+
+void test("three relevant races rebuild under the fourth lock and observe the duplicate", () => {
+  const result = race("busy", (path, attempt) => {
+    const row = attempt < 4 ? { ...self, run_id: "other" } : self;
+    fs.appendFileSync(path, JSON.stringify(row) + "\n");
+  });
+  assert.deepEqual(result, { locks: 4, written: false });
+});
+
+void test("an append during the scan retries before taking the first lock", () => {
+  const original = fs.readSync;
+  const path = join(temp, "during.jsonl");
+  let appended = false;
+  fs.readSync = (fd: number, ...args: unknown[]) => {
+    const n = (original as (...values: unknown[]) => number)(fd, ...args);
+    if (!appended && fs.fstatSync(fd).ino === fs.statSync(path).ino) {
+      appended = true;
+      fs.appendFileSync(path, JSON.stringify(self) + "\n");
+    }
+    return n;
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(
+      race("during", () => undefined),
+      { locks: 1, written: false },
+    );
+    assert.ok(appended);
+  } finally {
+    fs.readSync = original;
+    syncBuiltinESMExports();
+  }
 });
