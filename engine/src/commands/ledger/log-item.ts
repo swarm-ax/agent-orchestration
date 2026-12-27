@@ -11,6 +11,7 @@ import {
   unverified,
   type Attempt,
 } from "./attempt.ts";
+import { sealParts, type LedgerMutationEnv } from "./common.ts";
 import {
   cleanLabel,
   fetchedRepositories,
@@ -19,6 +20,7 @@ import {
   type ForgeRef,
 } from "./forge-ref.ts";
 import type { Where } from "./log-repo.ts";
+import { rowLine } from "./note.ts";
 
 export type { Attempt, Row, Seen } from "./attempt.ts";
 
@@ -124,4 +126,39 @@ export function itemOf(
   return forge === undefined
     ? plainItem(repo, ref, flags)
     : forgeItem(forge, checkout, input, flags);
+}
+
+type FailureSignal = { signature: string; line: (host: string) => string };
+
+/** The skill friction row Python appends in the same write as the failed attempt. */
+export function failureSignal(
+  flags: Flags,
+  env: LedgerMutationEnv,
+  ts: string,
+  repo: string,
+  ref: string,
+): FailureSignal | undefined {
+  const stage = text(flags, "--failure-stage");
+  if (stage === "") return undefined;
+  const signature = `failure:${stage}:${text(flags, "--failure-class") || "unknown"}`;
+  const seal = sealParts(env);
+  return {
+    signature,
+    line: (host) =>
+      rowLine({
+        event: "friction",
+        signature,
+        source: "log",
+        ts,
+        repo: repo || "unknown",
+        ref: ref === "" ? "log" : cleanLabel(ref) || "item",
+        category: "unknown",
+        severity: "P3",
+        component: "skill:agent-orchestration",
+        note: signature,
+        host_id: host,
+        idempotency_key: seal.key,
+        skill_version: seal.version,
+      }),
+  };
 }

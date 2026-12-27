@@ -13,6 +13,7 @@ import { logFriction, logRevert } from "./friction.ts";
 import { logAssets, namedLedger, providerInstance, type LogAssets } from "./log-assets.ts";
 import {
   attemptFor,
+  failureSignal,
   itemOf,
   refForm,
   type Attempt,
@@ -69,6 +70,7 @@ const LOG: Spec = {
       "tool",
       "unknown",
     ],
+    "--failure-stage": ["dispatch", "delegate"],
     "--now": null,
     "--run-id": null,
     "--rubric": null,
@@ -247,7 +249,8 @@ function identityOf(
 ): Record<string, unknown> {
   const rubric = own ?? rubricOf(prior);
   const head = role === "implementer" ? checkoutHead(env) : undefined;
-  const instance = instanceOf(assets, flags, event);
+  const instance =
+    event === "select" ? providerInstance(assets, text(flags, "--provider")) : undefined;
   const run = text(flags, "--run-id");
   return {
     role,
@@ -296,23 +299,14 @@ function warningsOf(attempt: Attempt, ref: string, role: string): string[] {
 const plainAttempt = (flags: Flags, event: string, ref: string): boolean =>
   flags.has("--repo") && !(event === "complete" && ref !== "");
 
-/** Only a select is stamped with the pool its provider belongs to. */
-const instanceOf = (assets: LogAssets, flags: Flags, event: string): string | undefined =>
-  event === "select" ? providerInstance(assets, text(flags, "--provider")) : undefined;
-
-/**
- * `orch.py log --event select|complete|friction|revert`: one row appended to the ledger beside
- * the assets file, which is only read. A `--ref` is taken only as a plain item name or a number
- * (`#N`, `N`, `pr-N`), or on `complete` and `friction` a forge item (`forge-ref.ts`); Python strips
- * URL credentials and resolves every other spelling. A `complete` reads its select
- * back from the ledger. Split or rotated layouts, aliases, host identity setup and anything else
- * the port does not mirror defer before writing.
- */
+/** Append an attempt or note to the ledger. A failed completion with a stage appends its signal in the same write. */
 export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv): CommandResult {
   return guarded(() => {
     const flags = parseLog(LOG, argv, env.env);
     const outcome = text(flags, "--outcome");
     const event = text(flags, "--event") || (outcome === "" ? "select" : "complete");
+    if (flags.has("--failure-stage") && (event !== "complete" || outcome !== "failed"))
+      deferNow("flag needs argparse");
     checkEventFlags(flags, env, event);
     // argparse rejects a bad integer before Python looks at the checkout.
     for (const name of ["--findings", "--unflagged"]) count(text(flags, name));
@@ -374,11 +368,13 @@ function logAttempt(
     text(flags, "--role") ||
     (event === "complete" && prior === undefined ? "unknown" : "implementer");
   const failure = failureOf(flags, item.ref, role);
+  const signal = failureSignal(flags, env, ts, repo, item.ref);
   const tail = {
     ...identityOf(flags, checkout, assets, event, role, prior, receipt),
     service_tier: receipt.tier,
     quota_multiplier: receipt.multiplier,
     ...failure.inferred,
+    ...(signal === undefined ? {} : { friction_signature: signal.signature }),
     ...(ref !== "" && prior === undefined ? { ref_identity: item.own } : {}),
   };
   const seal = sealParts(env);
@@ -391,7 +387,7 @@ function logAttempt(
         host_id: host,
         idempotency_key: seal.key,
         skill_version: seal.version,
-      }),
+      }) + (signal?.line(host) ?? ""),
     env,
   );
   const logged = `logged ${event} (${repo}) -> ${text(flags, "--ledger") || target.ledger}`;
