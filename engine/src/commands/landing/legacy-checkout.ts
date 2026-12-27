@@ -1,5 +1,6 @@
 // _repo_identity.ref_rows compares old item claims before association validation.
 // A diagnostic is not permission to use the row as evidence.
+import { pythonRegex } from "../../parity/regex.ts";
 import * as rev from "../review/entry.ts";
 import { ledgerRefKey } from "../review/ledger-fields.ts";
 import { Defer } from "../review/report-text.ts";
@@ -9,6 +10,7 @@ import { legacyPrUrlKey } from "./forge/ref-key.ts";
 import { legacyLabel } from "./legacy-item-refs.ts";
 import { validLegacy } from "./review-rows-gate.ts";
 
+const short = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const commits = ["base", "head", "delta_from", "old_base", "old_head"];
 function qualified(label: string): boolean {
   const parts = label.split("/");
@@ -26,6 +28,7 @@ function claim(label: string, item: ForgeItem): "external" | "local" | null {
       throw new Defer("legacy URL identity");
     return null;
   }
+  if (short.exec(label)?.[1] === item.itemId) return "local";
   if (!label.endsWith("#" + item.itemId)) return null;
   if (qualified(label)) {
     const slash = label.indexOf("/");
@@ -112,15 +115,22 @@ export function legacyCheck(p: LandingPolicy): (row: rev.Row) => void {
     if (row.ref !== owner?.ref) {
       if (label !== null && legacyLabel(item, row.ref) === label)
         throw new Defer("normalized legacy owner");
-      if (candidate === "external") throw new Defer("complex ref");
-      if (candidate === "local" && row.result === "findings")
-        throw new Defer(row.ref.includes("/") ? "unresolved legacy findings" : "complex ref");
+      if (candidate === "local") checkSharedCap(row, p.ref);
+      if (candidate !== null) throw new Defer("complex ref");
       return;
     }
     if (!validLegacy(row, item, p.aliases) && !Object.hasOwn(row, "_adjudications"))
       throw new Defer("legacy review provenance");
     checkAmendment(row, seen);
   };
+}
+
+// Preserve specific cap recovery reasons before returning the broader identity defer.
+function checkSharedCap(row: rev.Row, ref: string): void {
+  if (rev.capRefKey(row.ref) !== rev.capRefKey(ref)) return;
+  if (rev.truthy(row.adjudication_ids)) throw new Defer("cap adjudication history");
+  if (rev.truthy(row.candidate_sha256) || rev.truthy(row.candidate_manifest_sha256))
+    throw new Defer("cap candidate");
 }
 
 function checkAmendment(row: rev.Row, seen: Map<string, string>): void {

@@ -30,21 +30,20 @@ for (const repo of ["old", "demo"]) {
   });
 }
 void test("a legacy label without an association follows the Python recovery path", (t) => {
-  const { row, compare } = fixture(t);
-  assert.equal(compare([row], {}).exitCode, 3);
+  const { row, deferred } = fixture(t);
+  deferred([row], {});
 });
 void test("H1: unassociated reviews follow the identity recovery path", (t) => {
   const { row, held, invoke, deferred } = fixture(t);
   const selection = { event: "select", role: "implementer", ...owner, run_id: "author" };
-  const out = held([selection, row], {});
+  deferred([selection, row], {});
   for (const ref_identity of [unverified, null])
     assert.deepEqual(invoke([selection, { ...row, ref_identity }], {}), UNPROVED);
-  assert.ok(!held([{ ...selection, run_id: "rev" }, row], {}).includes("legacy review:"));
-  assert.match(out, pythonRegex("record a full review"));
+  deferred([{ ...selection, run_id: "rev" }, row], {});
   deferred([{ ...row, repo: "other" }], {});
   deferred([{ ...row, result: "findings" }], {});
   const cleanFixture = fixture(t);
-  cleanFixture.held([cleanFixture.row], {});
+  cleanFixture.deferred([cleanFixture.row], {});
   assert.equal(cleanFixture.compare([cleanFixture.row]).exitCode, 0);
   deferred(
     [
@@ -58,14 +57,14 @@ void test("H1: unassociated reviews follow the identity recovery path", (t) => {
     { dirty: true },
     { base: row.head },
     { head: row.base },
-    { ref: "#8" },
     { run_id: "x\ny" },
     { evidence: [] },
   ])
-    assert.doesNotMatch(
-      held([{ ...row, ...change }], {}),
-      pythonRegex("legacy_item_refs|legacy review:"),
-    );
+    deferred([{ ...row, ...change }], {});
+  assert.doesNotMatch(
+    held([{ ...row, ref: "#8" }], {}),
+    pythonRegex("legacy_item_refs|legacy review:"),
+  );
   assert.doesNotMatch(held([], {}), pythonRegex("legacy_item_refs"));
 });
 void test("H2: only base assets can grant an association", (t) => {
@@ -263,8 +262,8 @@ for (const ref of ["org/demo#7", "https://github.com/org/demo/pull/7"]) {
 }
 for (const ref of ["org/demo#7", "foo/bar#7"]) {
   void test("unassociated checkout claim " + ref, (t) => {
-    const { row, compare, deferred } = fixture(t);
-    assert.equal(compare([{ ...row, ref }], {}).exitCode, 3);
+    const { row, deferred } = fixture(t);
+    deferred([{ ...row, ref }], {});
     deferred([{ ...row, ref, repo: "other" }], {});
     deferred([{ ...row, ref, result: "findings" }], {});
   });
