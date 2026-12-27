@@ -13,13 +13,14 @@ jobs:
     outputs:
       already_published: ${{ steps.release.outputs.already_published }}
       merge_group_run_id: ${{ steps.queue.outputs.run_id }}
-      verified: ${{ steps.assets.outputs.verified }}
+      verified: ${{ steps.assets.outputs.verified || steps.queue.outputs.verified }}
       manifest_sha256: ${{ steps.assets.outputs.manifest_sha256 }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - &node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -56,7 +57,24 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
+          if [[ "$GITHUB_EVENT_NAME" == push && "$BEFORE_SHA" =~ ^[0-9a-f]{40}$ && ! "$BEFORE_SHA" =~ ^0+$ ]]; then
+            previous=$(node --input-type=module <<'JS'
+          import { computeSourceHash, snapshotAtCommit, sourceInputSelectionPaths } from "./engine/tooling/engine-source-hash.ts";
+          const selected = sourceInputSelectionPaths();
+          const specs = ["engine", ...selected.filter(path => !path.startsWith("engine/"))];
+          const before = snapshotAtCommit(".", process.env.BEFORE_SHA + "^{commit}", new Map(), specs, new Set(selected));
+          console.log(computeSourceHash(before).fullHash);
+          JS
+            )
+            [[ "$previous" =~ ^[0-9a-f]{64}$ ]]
+            if [[ "$SOURCE_HASH" == "$previous" ]]; then
+              echo "Engine source hash unchanged ($SOURCE_HASH). Skipping queue verification." >> "$GITHUB_STEP_SUMMARY"
+              echo "verified=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/native-engine.yml/runs?event=merge_group&head_sha=$GITHUB_SHA&status=success")
           run_id=$(jq -r --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" '
             first(.workflow_runs[] | select(
@@ -72,7 +90,7 @@ jobs:
       - &verify-assets
         name: Download, verify and summarize the six queue assets
         id: assets
-        if: steps.release.outputs.already_published == 'false'
+        if: steps.release.outputs.already_published == 'false' && env.RUN_ID != ''
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

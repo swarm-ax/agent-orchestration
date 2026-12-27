@@ -10,6 +10,11 @@ import tempfile
 import textwrap
 import unittest
 
+try:
+    import yaml
+except ModuleNotFoundError:
+    yaml = None
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github/workflows"
 
@@ -19,6 +24,12 @@ class EnginePublish(unittest.TestCase):
     def setUpClass(cls):
         cls.workflow = (WORKFLOWS / "engine-publish.yml").read_text()
         cls.verify, cls.publish = cls.workflow.split("\n  publish:\n")
+
+        cls.queue = textwrap.dedent(
+            cls.verify.split("id: queue", 1)[1]
+            .split("run: |\n", 1)[1]
+            .split("      - &verify-assets", 1)[0]
+        )
 
     def test_permissions_and_gate(self):
         self.assertIn("permissions: { contents: read, actions: read }", self.verify)
@@ -38,8 +49,16 @@ class EnginePublish(unittest.TestCase):
         for action in re.findall(r"uses: (\S+)", self.workflow):
             self.assertRegex(action, r"@[0-9a-f]{40}$")
             self.assertIn(action, pins)
-        for script in re.findall(r"run: (.*(?:\n          .*)*)", self.workflow):
-            self.assertNotIn("${{", script)
+        if yaml is not None:
+            for job in yaml.safe_load(self.workflow)["jobs"].values():
+                for step in job["steps"]:
+                    if "run" in step:
+                        self.assertNotIn("${{", step["run"])
+        else:
+            for script in re.findall(
+                r"(?m)^        run: (.*(?:\n(?:          .*|$))*)", self.workflow
+            ):
+                self.assertNotIn("${{", script)
 
     def test_queue_and_provenance(self):
         self.assertEqual(self.verify.count("native-engine.yml/runs"), 1)
@@ -66,12 +85,63 @@ class EnginePublish(unittest.TestCase):
         )
 
     @unittest.skipUnless(shutil.which("jq"), "requires jq")
-    def test_queue_rejects_other_runs(self):
-        script = (
-            self.verify.split("id: queue", 1)[1]
-            .split("run: |\n", 1)[1]
-            .split("      - &verify-assets", 1)[0]
+    def test_only_unchanged_push_skips_queue(self):
+        stubs = """
+gh() { echo '{"workflow_runs":[]}'; }
+node() { echo "$PREVIOUS"; return "$GIT_STATUS"; }
+"""
+        before = "c" * 40
+        current = "a" * 64
+        for event, sha, previous, status, skip in (
+            ("push", before, current, 0, True),
+            ("push", before, "d" * 64, 0, False),
+            ("workflow_dispatch", before, current, 0, False),
+            ("push", "0" * 40, current, 0, False),
+            ("push", "", current, 0, False),
+            ("push", before, current, 1, False),
+        ):
+            with (
+                self.subTest(event=event, sha=sha, previous=previous, status=status),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                output = Path(tmp) / "out"
+                summary = Path(tmp) / "summary"
+                result = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", stubs + self.queue],
+                    env=dict(
+                        os.environ,
+                        GITHUB_EVENT_NAME=event,
+                        BEFORE_SHA=sha,
+                        PREVIOUS=previous,
+                        GIT_STATUS=str(status),
+                        SOURCE_HASH=current,
+                        GITHUB_REPOSITORY="example/repo",
+                        GITHUB_SHA="b" * 40,
+                        GITHUB_STEP_SUMMARY=str(summary),
+                        GITHUB_OUTPUT=str(output),
+                    ),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                if skip:
+                    self.assertEqual(
+                        result.returncode, 0, result.stdout + result.stderr
+                    )
+                    self.assertEqual(output.read_text(), "verified=false\n")
+                    self.assertIn("unchanged", summary.read_text())
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(output.exists())
+                    if not status:
+                        self.assertIn("Missing successful", result.stdout)
+        self.assertIn(
+            "steps.assets.outputs.verified || steps.queue.outputs.verified", self.verify
         )
+        self.assertIn("&& env.RUN_ID != ''", self.verify)
+
+    @unittest.skipUnless(shutil.which("jq"), "requires jq")
+    def test_queue_rejects_other_runs(self):
         repo = {"full_name": "example/repo"}
         valid = dict(
             id=42,
@@ -100,10 +170,11 @@ class EnginePublish(unittest.TestCase):
                         "-euo",
                         "pipefail",
                         "-c",
-                        'gh() { echo "$RUNS"; }\n' + textwrap.dedent(script),
+                        'gh() { echo "$RUNS"; }\n' + self.queue,
                     ],
                     env=dict(
                         os.environ,
+                        GITHUB_EVENT_NAME="workflow_dispatch",
                         RUNS=json.dumps({"workflow_runs": runs}),
                         GITHUB_REPOSITORY=repo["full_name"],
                         GITHUB_SHA=valid["head_sha"],
@@ -124,6 +195,33 @@ class EnginePublish(unittest.TestCase):
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(output.read_text(), "run_id=42\n")
+
+    def test_missing_queue_artifact_fails(self):
+        script = self.verify.split("&verify-assets", 1)[1].split("run: |\n", 1)[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(
+                [
+                    "bash",
+                    "-euo",
+                    "pipefail",
+                    "-c",
+                    "gh() { return 1; }\n" + textwrap.dedent(script),
+                ],
+                env=dict(
+                    os.environ,
+                    RUNNER_TEMP=tmp,
+                    GITHUB_REPOSITORY="example/repo",
+                    GITHUB_SHA="b" * 40,
+                    RUN_ID="42",
+                ),
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(
+                "Missing or unreadable artifact engine-linux-x64-gnu-", result.stdout
+            )
 
     def test_immutable(self):
         self.assertIn('gh release view "$tag"', self.verify)
