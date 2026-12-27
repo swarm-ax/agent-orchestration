@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { globSync, mkdtempSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import { availableParallelism, localWorkerCap, lowerPriorityLocally } from "./local-priority.ts";
@@ -186,12 +186,23 @@ function selectTestGroups(values: GroupArgs): [string, string[], number][] {
   return selected;
 }
 
+function testPath(group: string | undefined, path: string | undefined): string | undefined {
+  if (group !== undefined && group !== "process" && group !== "references") return path;
+  // pnpm exposes the optional evidence store CLI with the engine's test dependencies.
+  const engineBin = resolve(import.meta.dirname, "../node_modules/.bin");
+  return path
+    ?.split(delimiter)
+    .filter((entry) => resolve(entry) !== engineBin)
+    .join(delimiter);
+}
+
 async function runTests(values: GroupArgs) {
   const selected = selectTestGroups(values);
   const { group } = values;
   const scratch = mkdtempSync(join(scratchRoot(), "ao-engine-"));
   const env = {
     ...process.env,
+    PATH: testPath(group, process.env.PATH),
     // A harness may export its own engine choice; a test names the engine it needs.
     AO_ENGINE: undefined,
     AO_NATIVE: undefined,
