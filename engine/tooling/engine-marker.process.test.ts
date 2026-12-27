@@ -44,7 +44,7 @@ function initFixtureRepo(t: test.TestContext): string {
       "      - run: pip install ziglang==0.16.0\n          node-version-file: .nvmrc\n",
     ".github/workflows/engine-release.yml":
       "      - run: pip install ziglang==0.16.0\n          node-version-file: .nvmrc\n",
-    "engine/package.json": '{"name":"agent-orchestration-engine"}\n',
+    "engine/package.json": '{"name":"agent-orchestration-engine","type":"module"}\n',
     "engine/pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
     "engine/pnpm-workspace.yaml": "engineStrict: true\n",
     "engine/tsconfig.json": '{"compilerOptions":{"strict":true}}\n',
