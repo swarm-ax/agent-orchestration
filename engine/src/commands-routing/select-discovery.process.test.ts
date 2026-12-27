@@ -485,7 +485,12 @@ for (const route of ["native", "bridge"]) {
   void test(`${route} select reports rejections unless the snapshot is fresh and admissible`, () => {
     withTemp((dir, assets) => {
       const { binDir, logFile } = makeShim(dir);
-      const env = isoEnv(dir, assets, binDir, { AO_ENGINE: "ts", T3CODE_THREAD_ID: "fixture" });
+      // The process runner sets AO_OFFLINE=1, which admits expired verified snapshots.
+      const env = isoEnv(dir, assets, binDir, {
+        AO_ENGINE: "ts",
+        AO_OFFLINE: undefined,
+        T3CODE_THREAD_ID: "fixture",
+      });
       const alternate = join(dir, "explicit.yaml");
       const yaml = "version: 1\nproviders: [{id: codex, status: ok}, {id: claude, status: ok}]\n";
       const cache = discoveryCachePath({ harness: "t3", env });
