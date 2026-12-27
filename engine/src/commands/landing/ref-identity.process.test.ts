@@ -138,3 +138,54 @@ void test("an alternate row does not change a landing without a review", (t) => 
   const { py } = fx.compare([row(fx, "select", { ref: REPO + "#8", linked_issues: [ref] })]);
   assert.equal(py.exitCode, 3);
 });
+
+void test("a foreign complex review linked to the target needs Python before locking", (t) => {
+  const fx = capFixture(t);
+  const foreign = {
+    ...fx.first,
+    run_id: "foreign",
+    repo: "other",
+    ref: OTHER + "#8",
+    linked_issues: [ref],
+  };
+  const { actual, py } = fx.run([foreign, ...fx.rounds(1)]);
+  assert.equal(py.exitCode, 0, py.stdout);
+  assert.equal(actual.status, "defer");
+});
+
+void test("a local PR number at the review cap leaves Python's hold intact", (t) => {
+  const fx = capFixture(t);
+  const assets = fx.args[fx.args.indexOf("--assets") + 1] as string;
+  fx.args.splice(
+    0,
+    fx.args.length,
+    "--ref",
+    "PR-7",
+    "--repo",
+    fx.repo,
+    "--base",
+    fx.base,
+    "--head",
+    fx.head,
+    "--risk",
+    "low",
+    "--ledger",
+    fx.ledger,
+    "--assets",
+    assets,
+  );
+  const { actual, py } = fx.run(fx.rounds(3, { ref: "PR-7" }));
+  assert.equal(py.exitCode, 3, py.stdout);
+  assert.ok(py.stdout.includes("review-round --cap"), py.stdout);
+  assert.equal(actual.status, "defer");
+});
+
+for (const field of ["delta_from", "resolves"])
+  void test("an unmapped legacy review defers before locking with " + field, (t) => {
+    const fx = capFixture(t);
+    const legacy = { ...fx.first, ref: "org-Demo#7", run_id: "legacy" };
+    const canonical = { ...fx.first, [field]: field === "delta_from" ? fx.base : ["legacy"] };
+    const { actual, py } = fx.run([legacy, canonical]);
+    assert.equal(py.exitCode, field === "delta_from" ? 3 : 0, py.stdout);
+    assert.equal(actual.status, "defer");
+  });

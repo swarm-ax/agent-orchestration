@@ -185,3 +185,28 @@ void test("own cleaned history requires integer version even in read-only prefli
   for (const event of ["review-cap", "select", "select-floor", "select-receipt"])
     assert.throws(() => check()({ ...own, event, ref_identity }), Defer);
 });
+
+void test("entryCheck rejects unmapped legacy evidence in either ledger order", () => {
+  const row = {
+    event: "review-round",
+    repo: "demo",
+    base: "a".repeat(40),
+    head: "b".repeat(40),
+    run_id: "review",
+    result: "clean",
+    dirty: false,
+    evidence: ["diff-ok"],
+  };
+  const legacy = { ...row, ref: "org-Demo#7", run_id: "legacy" };
+  for (const evidence of [{ delta_from: row.base }, { resolves: ["legacy"] }]) {
+    const canonical = { ...row, ref: target, ...evidence };
+    for (const [first, second] of [
+      [legacy, canonical],
+      [canonical, legacy],
+    ] as const) {
+      const inspect = check(target, {}, { head: row.head }, true);
+      assert.doesNotThrow(() => inspect(first));
+      assert.throws(() => inspect(second), Defer);
+    }
+  }
+});
