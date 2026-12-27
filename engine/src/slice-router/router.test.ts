@@ -43,7 +43,7 @@ void test("land-check honors a native override", () => {
   const settings = assets({ engine: "ts", slice_overrides: { "land-check": "native" } });
   const route = routeCommand("land-check", ctx({ assets: settings }));
   assert.equal(route.runtime, "native");
-  assert.equal(route.reason, "explicit");
+  assert.equal(route.reason, "explicit override");
 });
 
 void test("precedence table", () => {

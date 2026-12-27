@@ -6,6 +6,7 @@ import { runStatusCommand, statusLockTimeoutMs } from "../commands/assets/status
 import { ASSETS_ENV } from "../core/entry.ts";
 import { defer, type Handler } from "./slice-c-base.ts";
 
+export { landCheckCmd } from "../commands/landing/entry-p9b.ts";
 export { runWorktrees } from "../commands/worktrees/entry.ts";
 export { ops, runProdCheck } from "./slice-ops.ts";
 

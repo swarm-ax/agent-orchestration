@@ -52,10 +52,10 @@ const DISPATCHED_COMMANDS: readonly string[] = [
   "followups",
   "probe",
   "worktrees",
+  "land-check",
 ];
 
-// Hybrid records land-check while both dispatchers still leave its answer to Python.
-export const PORTED_COMMANDS: readonly string[] = [...DISPATCHED_COMMANDS, "land-check"];
+export const PORTED_COMMANDS: readonly string[] = DISPATCHED_COMMANDS;
 
 /** Release exclusions: ported commands kept on Node until their native compiler gaps clear. */
 export const NODE_SLICES: readonly string[] = ["review-round"];

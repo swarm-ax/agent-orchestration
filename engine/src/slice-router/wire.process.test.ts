@@ -15,6 +15,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { buildHost } from "./host-shape/tree.ts";
+
 // The real entry point (`node src/cli.ts`) next to the real orch.py (`ORCH_BIN` when set). The
 // child's PATH holds no Python, so a command the TypeScript engine handled prints the oracle's exact
 // bytes; for a bridged command the PATH holds a recording `python3` that shows the exact
@@ -359,22 +361,31 @@ await test("land-check handles a GitHub hold only in ts before stage approval", 
       "--operation",
       "merge",
     ];
-    const ts = viaCli(args, dir, { AO_ENGINE: "ts" });
-    const py = viaCli(args, dir, { AO_ENGINE: "python", PATH: process.env.PATH });
+    const path = process.env.PATH ?? "";
+    const box = join(dir.cwd, "box");
+    mkdirSync(join(dir.cwd, "forge"));
+    writeFileSync(join(dir.cwd, "forge", "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const host = { cwd: join(box, "orchard"), home: join(box, "home") };
+    const runEngine = (mode: string) => {
+      buildHost(box, new Date().toISOString(), path);
+      return viaCli(args, host, {
+        AO_ENGINE: mode,
+        AO_ENGINE_SHADOW: "0",
+        PATH: join(dir.cwd, "forge") + ":" + (mode === "python" ? path : dir.bin + ":" + path),
+        RECORD: join(dir.cwd, "record"),
+      });
+    };
+    const ts = runEngine("ts");
+    const py = runEngine("python");
     assert.equal(ts.status, 3, ts.stderr);
     assert.deepEqual([ts.status, ts.stdout, ts.stderr], [py.status, py.stdout, py.stderr]);
-    const hybrid = viaCli(args, dir, {
-      AO_ENGINE: "hybrid",
-      AO_ENGINE_SHADOW: "0",
-      PATH: dir.bin,
-      RECORD: join(dir.cwd, "record"),
-    });
+    const hybrid = runEngine("hybrid");
     assert.equal(hybrid.stdout, "bridge-ran\n", hybrid.stderr);
-    const folder = join(dir.home, ".local/state/agent-orchestration/engine-calls");
+    const folder = join(host.home, ".local/state/agent-orchestration/engine-calls");
     const calls = readdirSync(folder)
       .map((file) => readFileSync(join(folder, file), "utf8"))
       .join("");
-    assert.match(calls, /"defer":"stage not approved"/);
+    assert.ok(calls.includes('"defer":"stage not approved"'), calls);
   } finally {
     dir.done();
   }
