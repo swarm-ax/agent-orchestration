@@ -249,3 +249,19 @@ void test("E2: a legacy blocker appended after reading the snapshot invalidates 
   assert.ok(appended);
   assert.deepEqual(result, { status: "defer", reason: "cap legacy association" });
 });
+
+for (const ref of ["org/demo#7", "https://github.com/org/demo/pull/7"]) {
+  void test("checkout comparison for mapped " + ref, (t) => {
+    const { row, compare } = fixture(t);
+    const result = compare([{ ...row, ref }], { [target]: { ...owner, ref } });
+    assert.equal(result.exitCode, 0);
+  });
+}
+for (const ref of ["org/demo#7", "foo/bar#7"]) {
+  void test("unassociated checkout claim " + ref, (t) => {
+    const { row, compare, deferred } = fixture(t);
+    assert.equal(compare([{ ...row, ref }], {}).exitCode, 3);
+    deferred([{ ...row, ref, repo: "other" }], {});
+    deferred([{ ...row, ref, result: "findings" }], {});
+  });
+}

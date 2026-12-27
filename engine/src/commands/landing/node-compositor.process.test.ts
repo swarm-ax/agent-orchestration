@@ -318,6 +318,16 @@ void test("differential: --operation queue and --status match Python", () => {
         ...expected,
       });
     }
+    makeAdapter(adapter, `print('{"status":"merged","sha":"${fx.head}"}')`);
+    for (const invalid of ["- invalid\n", "just-a-string\n", null]) {
+      rmSync(fx.assets);
+      if (invalid === null) mkdirSync(fx.assets);
+      else writeFileSync(fx.assets, invalid);
+      const args = [...stArgs, "--receipt", tsR];
+      const expected = runPy(args, fx.repo, fx.env);
+      assert.equal(expected.exitCode, 1, JSON.stringify(expected));
+      assert.equal(landCheckCmd(args, { cwd: fx.repo, env: fx.env }).status, "defer");
+    }
   } finally {
     rmSync(fx.dir, { recursive: true, force: true });
   }
