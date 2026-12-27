@@ -1,5 +1,19 @@
 # Orchestrator changelog
 
+## 0.147.1
+
+- Enable native `select` for hosts that opt into the hybrid engine. Default hosts continue to use Python.
+- Add internal TypeScript-only routing options and explicit Python migration diagnostics while preserving the active Python defaults.
+- Preserve the first argument error in the internal RPC worker when an idempotency key interrupts a friction log's note. Part of #618.
+- Share receipts for simple keyed plan edits in the internal TypeScript RPC worker. Validate keyed operator turn requests before refusing to issue a token. Part of #618.
+- Apply harness preferences to native usage capture and history reports and handle additional manual and empty bulk captures in the native engine.
+- `severity` goes to Python before it reads anything when the locale, `PYTHONUTF8`, `PYTHONIOENCODING` or `PYTHONCOERCECLOCALE` may keep Python from reading and writing UTF-8, or when another variable of Python such as `PYTHONPROFILEIMPORTTIME` may make it print a diagnostic or stop (Part of #618).
+- Pin the verified engine 0.147.0 binaries and Node 26 bundle.
+- Answer default board JSON and exception pages natively where the plan projection and all advisories are available.
+- Answer eligible `defer` calls with local catalogs and provider-wide batch caps, preserving Python's gate records and queue decisions.
+- Answer plan and item pauses natively when the engine can determine which follow-ups need cancellation.
+- `select` and `defer` with `--plan` no longer crash when more independent items are ready than the output cap; the list is capped with its "more" line. Fixes #2367.
+
 ## 0.147.0
 
 - Decide review caps natively in `land-check`: a reached limit, a recorded cap decision and a final review of the landing range. Landings inside the post-cap correction cycle still use Python.
