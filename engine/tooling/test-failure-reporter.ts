@@ -7,12 +7,16 @@ export type FailureEvent =
 
 function isAbortSignalTimeout(reason: unknown): boolean {
   if (!(reason instanceof Error)) return false;
+  const message = "The operation was aborted due to timeout";
+  if (reason.name === "TimeoutError" && reason.message === message) return true;
+  // Node's isolated runner serializes the DOMException as an Error with only a stack.
+  // Undici can omit the stack frames, leaving just the original exception header.
   if (
-    reason.name === "TimeoutError" &&
-    reason.message === "The operation was aborted due to timeout"
+    reason.name === "Error" &&
+    reason.message === "" &&
+    reason.stack === `TimeoutError: ${message}`
   )
     return true;
-  // Node's isolated runner serializes the DOMException as an Error with only a stack.
   return /^TimeoutError: The operation was aborted due to timeout\n +at new DOMException \(node:internal\/per_context\/domexception:\d+:\d+\)\n +at Timeout\._onTimeout \(node:internal\/abort_controller:\d+:\d+\)/u.test(
     reason.stack ?? "",
   );
