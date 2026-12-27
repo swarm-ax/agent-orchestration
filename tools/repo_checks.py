@@ -10,7 +10,7 @@ import os
 import re
 import shlex
 from pathlib import Path
-from .repo_common import ORCH_SCRIPTS, REPO_ROOT, SKILL_PATH, Report, list_md, sh
+from .repo_common import ORCH_ENTRY, ORCH_SCRIPTS, SKILL_PATH, Report, list_md, sh
 from .repo_markdown import (
     check_budgets,
     check_changelog_pointers,
@@ -29,6 +29,7 @@ from .engine_pin_check import check_engine_pins
 from .repo_added_comments import check_added_comments
 from .repo_gate_imports import check_gate_imports, has_gate_sources
 from .repo_identity_boundary import check_identity_boundary
+from .repo_knobs import python_paths, skill_python_paths
 from .repo_hot_path import check_hot_path
 from .repo_policy import load_repo_policy
 from .repo_lint import LIMITS, limits_for, line_count, load_config
@@ -138,8 +139,9 @@ def check_python_floor_declarations(root, texts, cli_description, report):
     declarations = {
         skill: compatibility[1] if compatibility else "",
         "README.md": texts.get("README.md", ""),
-        _ORCH_CLI: cli_description,
     }
+    if cli_description is not None:
+        declarations[_ORCH_CLI] = cli_description
     for path, text in declarations.items():
         versions = set(re.findall(r"\bPython (\d+\.\d+\+?)", text))
         if versions != {_PYTHON_FLOOR_TEXT}:
@@ -270,6 +272,41 @@ def check_launcher(root, report):
         report.error("launcher", "action: cp skills/agent-orchestration/scripts/orch bin/orch")
 
 
+def check_python_sources(root, report):
+    """Check Python syntax and return the sources for the remaining skill guards."""
+    project = Path(root)
+    scripts = project / ORCH_SCRIPTS
+    sources, gate_sources = {}, {}
+    try:
+        skill_paths = skill_python_paths(project)
+        tool_paths = python_paths(project / "tools")
+    except OSError as exc:
+        report.error("read", f"{exc}; action: restore the Python source tree and rerun python3 tools/repo.py check")
+        return sources, gate_sources
+    if skill_paths:
+        for rel in (ORCH_ENTRY, _ORCH_CLI):
+            if project / rel not in skill_paths:
+                report.error("read", f"{rel} is missing from the Python skill; action: restore the file")
+    scan_imports = has_gate_sources(scripts, skill_paths)
+    for path in (*skill_paths, *tool_paths):
+        rel = path.relative_to(project).as_posix()
+        try:
+            source = path.read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=str(path), feature_version=PYTHON_FLOOR)
+        except SyntaxError as exc:
+            report.error("python-floor", f"{rel}:{exc.lineno}: use Python {_PYTHON_FLOOR_TEXT} syntax ({exc.msg})")
+        except (OSError, UnicodeDecodeError) as exc:
+            report.error("read", f"{rel}: {exc}; action: restore read access and valid UTF-8")
+        else:
+            if path.is_relative_to(scripts):
+                sources[rel] = tree
+                if scan_imports:
+                    gate_sources[path.relative_to(scripts)] = source
+                check_identity_boundary(tree, path.stem, report)
+                check_run_comparisons(tree, rel, report, source)
+    return sources, gate_sources
+
+
 def run_checks(root, base=None, run=sh, terms_file=None, *, merge_group=False):
     report = Report()
     check_launcher(root, report)
@@ -281,38 +318,12 @@ def run_checks(root, base=None, run=sh, terms_file=None, *, merge_group=False):
                 texts[rel] = fh.read()
         except (OSError, UnicodeDecodeError) as exc:
             report.error("read", f"{rel}: {exc}; action: restore read access and valid UTF-8")
-    # These sources are read or imported by later rules. Decode them first so
-    # Python's import machinery cannot turn invalid UTF-8 into a SyntaxError.
-    cli_description = ""
-    target_root = os.path.realpath(root)
-    gate_sources = {}
-    for source_root in dict.fromkeys((target_root, os.path.realpath(REPO_ROOT))):
-        scripts = Path(source_root) / ORCH_SCRIPTS
-        paths = list(scripts.rglob("*.py"))
-        scan_imports = source_root == target_root and has_gate_sources(scripts, paths)
-        paths.append(Path(source_root) / "tools/repo.py")
-        for path in sorted(paths):
-            try:
-                source = path.read_text(encoding="utf-8")
-                if source_root == target_root and path.is_relative_to(scripts):
-                    tree = ast.parse(source, filename=str(path), feature_version=PYTHON_FLOOR)
-                    if scan_imports:
-                        gate_sources[path.relative_to(scripts)] = source
-                    check_identity_boundary(tree, path.stem, report)
-                    check_run_comparisons(tree, path.relative_to(source_root).as_posix(), report, source)
-                    if path.relative_to(source_root).as_posix() == _ORCH_CLI:
-                        cli_description = _cli_description(tree)
-            except FileNotFoundError:
-                continue  # The CLI rule reports missing entry points.
-            except SyntaxError as exc:
-                report.error("python-floor", f"{path.relative_to(source_root)}:{exc.lineno}: "
-                             f"use Python {_PYTHON_FLOOR_TEXT} syntax ({exc.msg})")
-            except (OSError, UnicodeDecodeError) as exc:
-                name = path.relative_to(source_root) if source_root == target_root else path
-                report.error("read", f"{name}: {exc}; action: restore read access and valid UTF-8")
+    skill_sources, gate_sources = check_python_sources(root, report)
     if report.errors:
         return report
-    check_gate_imports(gate_sources, report, feature_version=PYTHON_FLOOR)
+    if gate_sources:
+        check_gate_imports(gate_sources, report, feature_version=PYTHON_FLOOR)
+    cli_description = _cli_description(skill_sources[_ORCH_CLI]) if skill_sources else None
     check_python_floor_declarations(root, texts, cli_description, report)
     _, current_version = check_versions(root, report)
     check_test_skill_version(root, current_version, report)
@@ -334,10 +345,11 @@ def run_checks(root, base=None, run=sh, terms_file=None, *, merge_group=False):
     check_private_terms(root, report, run, terms_file)
     check_models(root, report, md_files, texts)
     check_pinned(root, report)
-    check_knobs(root, report)
+    check_knobs(root, report, skill_sources)
     check_cli(root, report, md_files, texts)
     check_done_when(root, report, texts)
-    check_hot_path(root, report)
+    if skill_sources:
+        check_hot_path(root, report)
     return report
 
 

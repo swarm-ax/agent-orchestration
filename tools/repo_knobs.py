@@ -1,17 +1,61 @@
-"""Inspect how the skill's Python sources access registered preferences."""
+"""Load the knob contract and inspect the legacy Python consumers."""
 
 import ast
+import json
+import os
 from pathlib import Path
 
+from .repo_common import ORCH_SCRIPTS, sh
 
-def load_sources(root, scripts):
-    project = Path(root)
-    sources = {}
-    for path in sorted((project / scripts).rglob("*.py")):
-        if path.is_file():
-            relative = path.relative_to(project).as_posix()
-            sources[relative] = ast.parse(path.read_text(encoding="utf-8"), filename=relative)
-    return sources
+
+KNOB_CONTRACT = "engine/contracts/knobs-v1.json"
+REGISTRIES = ("PREFERENCE_KEYS", "POLICY_KEYS")
+
+
+def python_paths(directory):
+    """Enumerate Python files without treating a failed scan as an empty tree."""
+    def fail(error):
+        raise error
+
+    return sorted(Path(folder, name) for folder, dirs, files in os.walk(directory, onerror=fail)
+                  for name in dirs + files if name.endswith(".py"))
+
+
+def skill_python_paths(root):
+    paths = python_paths(Path(root, ORCH_SCRIPTS))
+    status, output = sh(["git", "ls-files", "--cached", "-z", "--", ORCH_SCRIPTS], root, timeout=10)
+    if status and os.path.lexists(Path(root, ".git")):
+        raise OSError(f"cannot verify the Git index for Python skill sources: {output.strip()}")
+    if status == 0:
+        found = {path.relative_to(root).as_posix() for path in paths}
+        missing = sorted({rel for rel in output.split("\0") if rel.endswith(".py")} - found)
+        if missing:
+            raise FileNotFoundError(f"missing tracked Python skill sources: {', '.join(missing)}")
+    return paths
+
+
+def _valid_keys(keys):
+    return (isinstance(keys, (tuple, list)) and bool(keys)
+            and all(isinstance(key, str) and key.strip() for key in keys) and len(keys) == len(set(keys)))
+
+
+def load_registries(root, sources):
+    contract = json.loads(Path(root, KNOB_CONTRACT).read_text(encoding="utf-8"))
+    if not isinstance(contract, dict) or contract.keys() != set(REGISTRIES):
+        raise ValueError(f"{KNOB_CONTRACT} must contain {', '.join(REGISTRIES)}")
+    for name in REGISTRIES:
+        keys = contract[name]
+        if not _valid_keys(keys):
+            raise ValueError(f"{KNOB_CONTRACT}: {name} must list unique non-empty strings")
+        frozen = contract[name] = set(keys)
+        if sources:
+            live = knob_registry(sources, ORCH_SCRIPTS, name)
+            if live != frozen:
+                raise ValueError(
+                    f"{KNOB_CONTRACT}: {name} differs from the Python registry "
+                    f"(missing: {sorted(live - frozen)}, extra: {sorted(frozen - live)})"
+                )
+    return contract["PREFERENCE_KEYS"], contract["POLICY_KEYS"]
 
 
 def module_assignments(statements, nested=False):
@@ -49,8 +93,7 @@ def knob_registry(sources, scripts, name):
         keys = ast.literal_eval(node.value)
     except (ValueError, SyntaxError) as exc:
         raise ValueError(f"{source}:{node.lineno}: {name} must list unique literal keys") from exc
-    if (not isinstance(keys, (list, tuple)) or not keys
-            or not all(isinstance(key, str) and key for key in keys) or len(keys) != len(set(keys))):
+    if not _valid_keys(keys):
         raise ValueError(f"{source}:{node.lineno}: {name} must list unique literal keys")
     return set(keys)
 
