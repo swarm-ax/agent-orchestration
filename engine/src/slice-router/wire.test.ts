@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { runNodePorted } from "./wire-node.ts";
 import { runPorted, type Dispatch, type Follow, type WireOptions } from "./wire.ts";
 
 const enc = new TextEncoder();
@@ -267,4 +268,102 @@ await test("_AO_RELEASED=1 answers proven check without comparison, while explic
     assert.equal(await runPorted(["check"], blocked.options), undefined);
     assert.equal(blocked.log.loads, 0);
   }
+});
+
+const cutover = {
+  defaultEngine: "ts",
+  allowPython: false,
+  lastPython: { tag: "v0.0.0-fixture", migrationReference: "references/no-python.md" },
+} as const;
+
+await test("TypeScript-only wiring handles absent assets and missing HOME", async () => {
+  for (const over of [
+    { read: () => undefined },
+    { env: {}, read: () => assert.fail("no assets path") },
+    { env: { AGENT_ORCHESTRATION_ASSETS: "/explicit" }, read: assets("") },
+    { env: { ...env, AO_ENGINE: "hybrid" }, read: assets("") },
+  ]) {
+    const { log, options } = harness({ ...cutover, ...over });
+    options.beforeRun = () => assert.fail("bridge hook ran");
+    options.python = () => assert.fail("shadow ran");
+    options.random = () => assert.fail("sampling ran");
+    assert.equal(await runPorted(["classify"], options), 3);
+    assert.equal(log.loads, 1);
+  }
+});
+
+await test("the Node dispatcher can classify from empty assets with HOME unset", async () => {
+  let stdout = "";
+  const argv = [
+    "size",
+    "uncertainty",
+    "deps",
+    "consequences",
+    "verification",
+    "coordination",
+  ].flatMap((key) => [`--${key}`, "0"]);
+  const code = await runNodePorted(["classify", ...argv], {
+    ...cutover,
+    env: {},
+    read: () => assert.fail("no assets path"),
+    stdout: (text) => (stdout += text),
+    stderr: (text) => assert.fail(text),
+  });
+  assert.equal(code, 0);
+  assert.ok(stdout.includes("action:"));
+});
+
+await test("TypeScript-only wiring prints the asset error directly", async () => {
+  const cases = [
+    { read: assets("- a\n"), expected: "expected a top-level mapping" },
+    { read: assets("{a: 1\n"), expected: "expected a top-level mapping" },
+    {
+      read: () => {
+        throw new Error("denied");
+      },
+      expected: "restore read access",
+    },
+  ];
+  for (const { read, expected } of cases) {
+    const { log, options } = harness({ ...cutover, read });
+    assert.equal(await runPorted(["classify"], options), 1);
+    assert.ok(log.err.includes(expected), log.err);
+    assert.equal(log.loads, 0);
+  }
+});
+
+await test("TypeScript-only wiring refuses each explicit Python pin with one migration action", async () => {
+  const cases = [
+    { env: { AO_ENGINE: "python" }, read: () => assert.fail("read despite env pin") },
+    { read: engine("python"), env: { ...env, AO_ENGINE: "ts" } },
+    { read: assets("preferences: {runtime: {slice_overrides: {classify: python}}}") },
+  ];
+  for (const over of cases) {
+    const { log, options } = harness({ ...cutover, ...over });
+    assert.equal(await runPorted(["classify"], options), 1);
+    assert.equal(log.loads, 0);
+    const actions = log.err.split("\n").filter((line) => line.startsWith("action:"));
+    assert.equal(actions.length, 1);
+    assert.equal(
+      actions[0],
+      "action: install the last Python release with npx skills add " +
+        "swarm-ax/agent-orchestration@v0.0.0-fixture or see references/no-python.md",
+    );
+  }
+});
+
+await test("TypeScript-only wiring refuses unavailable forms without following Python", async () => {
+  const follow: Follow = () => assert.fail("Python follow ran");
+  const { log, options } = harness({
+    ...cutover,
+    read: assets(""),
+    follow: new Map([["select", follow]]),
+  });
+  assert.equal(await runPorted(["select"], options), 1);
+  assert.ok(log.err.includes("test"), log.err);
+  assert.equal(await runPorted(["unknown"], options), 1);
+  assert.equal(await runPorted([], options), 1);
+  assert.equal(await runPorted(["classify", "\uFFFD"], options), 1);
+  assert.equal(await runPorted(["classify"], { ...options, native: false }), 1);
+  assert.equal(log.loads, 1);
 });

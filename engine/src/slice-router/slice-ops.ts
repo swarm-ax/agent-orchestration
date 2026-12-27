@@ -1,6 +1,6 @@
 import { runOpsCommand, type OpsCommandResult } from "../commands/ops/entry.ts";
 import { ASSETS_ENV } from "../core/entry.ts";
-import type { Env } from "./router.ts";
+import type { Env, RouteContext } from "./router.ts";
 
 export { runProdCheck } from "../commands/prod-check/entry.ts";
 
@@ -14,10 +14,13 @@ export const ops =
   (
     argv: readonly string[],
     scope: { cwd: string; env: Env; assetsPath: string },
-    ctx: { assetsPath?: string },
-  ): OpsCommandResult =>
-    runOpsCommand(command, argv, {
+    ctx: { assetsPath?: string; route: RouteContext },
+  ): OpsCommandResult => {
+    const input = {
       cwd: scope.cwd,
       env:
         ctx.assetsPath === undefined ? scope.env : { ...scope.env, [ASSETS_ENV]: scope.assetsPath },
-    });
+      runtimeOptions: ctx.route,
+    };
+    return runOpsCommand(command, argv, input);
+  };

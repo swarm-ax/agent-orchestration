@@ -1,0 +1,95 @@
+import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs";
+
+import { guardedUtf8, handled } from "../commands/selection/types.ts";
+import {
+  ASSETS_ENV,
+  assetsPath,
+  loadAssets,
+  type ReadBytes,
+  type YamlValue,
+} from "../core/entry.ts";
+import { lossy, lossyEnvironment } from "../rpc-wire.ts";
+import { runtimeSettings, type Env, type RuntimeOptions, type RuntimeSettings } from "./router.ts";
+
+export function readFile(path: string): Uint8Array | undefined {
+  let fd = -1;
+  try {
+    // Only a regular file is read here: a pipe or device (`/dev/stdin`, a FIFO) is the bridge's to
+    // consume. The descriptor is checked again after a non-blocking open, in case the path changed.
+    // The path is checked first and never opened when it is not a regular file: opening a FIFO, even
+    // without blocking, would release a waiting writer before the bridge could read it.
+    if (!statSync(path).isFile()) throw new Error("the assets path is not a regular file");
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    const info = fstatSync(fd);
+    if (!info.isFile()) throw new Error("the assets path is not a regular file");
+    const bytes = Buffer.alloc(info.size);
+    let size = 0;
+    for (let got = 1; got > 0 && size < bytes.length; size += got)
+      got = readSync(fd, bytes, size, bytes.length - size, size);
+    return bytes.subarray(0, size);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  } finally {
+    if (fd !== -1) closeSync(fd);
+  }
+}
+
+export function knownAssetsPath(env: Env): string | undefined {
+  const home = env.HOME ?? "";
+  return home === "" && (env[ASSETS_ENV] ?? "") === "" ? undefined : assetsPath(env, home);
+}
+
+export function wireAssets(
+  path: string | undefined,
+  read: ReadBytes,
+): { assets: unknown } | { error: string } {
+  if (path === undefined) return { assets: {} };
+  try {
+    const loaded = loadAssets(path, read);
+    return loaded.ok ? { assets: plain(loaded.assets) } : { error: loaded.message };
+  } catch {
+    return { error: `${path}: could not parse assets YAML` };
+  }
+}
+
+export function encodingProblem(
+  argv: readonly string[],
+  env: Env,
+  cwd: string,
+): string | undefined {
+  if (argv.some(lossy) || lossyEnvironment()) return "argv or environment is not UTF-8";
+  const result = guardedUtf8({ env, cwd, assetsPath: "" }, () => handled(0, []));
+  return result.kind === "defer" ? result.reason : undefined;
+}
+
+/** The router reads plain objects; YAML mappings are Maps (own keys such as `__proto__` survive). */
+function plain(value: YamlValue): unknown {
+  if (value instanceof Map) {
+    const entries: [string, unknown][] = [];
+    value.forEach((item, key) => entries.push([key, plain(item)]));
+    return Object.fromEntries(entries);
+  }
+  return Array.isArray(value) ? value.map(plain) : value;
+}
+
+/** The assets and engine when the settings opt in to the TypeScript engine; else the bridge. */
+export function optedIn(
+  argv: readonly string[],
+  env: Env,
+  read: ReadBytes,
+  options: RuntimeOptions,
+): { assets: unknown; engine: RuntimeSettings["engine"]; released: boolean } | undefined {
+  if (argv.some(lossy) || lossyEnvironment()) return undefined; // the bridge refuses with its message
+  const path = knownAssetsPath(env);
+  if (path === undefined) return undefined;
+  const loaded = wireAssets(path, read);
+  if ("error" in loaded) return undefined;
+  const settings = runtimeSettings(loaded.assets, env, options);
+  if (settings.error !== null || settings.engine === "python") return undefined;
+  const released =
+    env._AO_RELEASED === "1" &&
+    runtimeSettings(loaded.assets, { ...env, _AO_RELEASED: undefined }, options).engine ===
+      "python";
+  return { assets: loaded.assets, engine: settings.engine, released };
+}
