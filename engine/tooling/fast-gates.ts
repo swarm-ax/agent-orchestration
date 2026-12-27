@@ -13,11 +13,10 @@ const defaultGates = new Map([
   ["node-pin-check", "node tooling/parity/node-pin-check.ts"],
   ["engine:marker", "node tooling/engine-marker.ts --check"],
 ]);
-const defaultWarningGates = new Set(["engine:marker"]);
 
 export async function runGates(
   gates: ReadonlyMap<string, string> = defaultGates,
-  warningGates: ReadonlySet<string> = defaultWarningGates,
+  warningGates: ReadonlySet<string> = new Set(),
   logger: Logger = console,
 ): Promise<number> {
   const setting =
