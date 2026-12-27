@@ -2,7 +2,7 @@
  * `orch.py retro-check --repo R [--repo-dir DIR] [--full] [--now T]` on a real host: the read-only
  * report (`show` in orch_retro_report.py) beside assets, plans and a ledger with archives. A running
  * retro is answered for any repository. Past that, a repository with friction or with dispatch or
- * filing rows also gets the backlog's advice, whose ranking only Python has, so it defers.
+ * filing rows also gets the backlog's advice, whose ranking this command does not reach yet, so it defers.
  */
 import {
   deferNow,

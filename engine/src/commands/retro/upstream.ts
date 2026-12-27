@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import {
   guarded,
   handled,
+  printed,
   type RetroCommandResult,
   type RetroEnv,
 } from "../../commands-retro/types.ts";
@@ -58,7 +59,7 @@ export function runUpstream(argv: readonly string[], env: RetroEnv): RetroComman
     const spot = quietSpot(env);
     const request = requestOf(flags);
     const vars = env.env ?? {};
-    decided(spot, request, vars);
-    return writeThenDecide(spot, request, vars);
+    const preview = printed(decided(spot, request, vars), vars);
+    return preview.status === "defer" ? preview : writeThenDecide(spot, request, vars);
   });
 }

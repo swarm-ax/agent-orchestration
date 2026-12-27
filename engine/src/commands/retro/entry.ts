@@ -9,6 +9,7 @@ import {
   type RetroCommandResult,
   type RetroEnv,
 } from "../../commands-retro/entry.ts";
+import { printed } from "../../commands-retro/types.ts";
 import { runReport } from "./report.ts";
 import { runUpstream } from "./upstream.ts";
 
@@ -20,8 +21,8 @@ export function runRetroUpstream(
   env: RetroEnv,
 ): RetroCommandResult {
   const first = runRetroCommand(command, argv, env);
-  if (command !== "retro-check" || first.status !== "defer") return first;
-  const report = runReport(argv, env);
+  if (command !== "retro-check") return first;
+  const report = printed(first.status === "defer" ? runReport(argv, env) : first, env.env);
   // Only the report's own flags reach a reason past its flags; the rest may route upstream.
   return report.status === "defer" && report.reason === "flag needs argparse"
     ? runUpstream(argv, env)
