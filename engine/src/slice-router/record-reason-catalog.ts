@@ -285,6 +285,7 @@ export const STATIC_REASON_JSON = String.raw`[
   "malformed adjudication", "malformed final round shape", "malformed implementer offers", "malformed ledger row",
   "malformed trailing review-cap row", "malformed version receipt", "managed phase refs need Python", "manual reset pool without an id",
   "max_rounds", "max_rounds is not a number", "max_rounds is not a safe integer", "max_self_passes is not a number",
+  "model caches need Python", "model evidence needs Python", "model spelling needs Python",
   "measured cost needs Python", "merge-resolution resolution history is not ported", "merge-tree --merge-base unsupported", "merges",
   "metered history pacing needs Python", "metered pool", "metric differs between Python sum versions", "min_gap_hours",
   "missing --provider fallback defers to Python", "missing --ref needs Python", "missing --repo directory needs Python",

@@ -832,12 +832,30 @@
   },
   {
     "args": ["history", "--models"],
-    "expect": "deferred: assets present or unreadable",
+    "expect": "deferred: model caches need Python",
     "stage": 2
   },
   {
     "args": ["history", "--models", "--json"],
-    "expect": "deferred: assets present or unreadable",
+    "expect": "deferred: wall clock stamp",
+    "stage": 2
+  },
+  {
+    "args": ["history", "--models", "--assets", "{box}/home/models/assets.yaml"],
+    "expect": "handled",
+    "stage": 2
+  },
+  {
+    "args": [
+      "history",
+      "--models",
+      "--json",
+      "--now",
+      "2026-12-01T03:30:00Z",
+      "--assets",
+      "{box}/home/models/assets.yaml"
+    ],
+    "expect": "handled",
     "stage": 2
   },
   {

@@ -1,35 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import {
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  readlinkSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 
+import {
+  environment,
+  inBox,
+  orch,
+  testHistory,
+  type Setup,
+} from "../../tooling/parity/history-fixture.ts";
 import { runLedgerCommand } from "./entry.ts";
-
-// Differential parity for the `history` listing: orch.py and the port read the same files. A
-// handled case matches stdout, stderr and the exit code and neither side changes the tree; a
-// deferred case hands over to Python and the port changes nothing.
-const root = new URL("../../../", import.meta.url).pathname;
-const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
-
-type Setup = {
-  harness?: string;
-  home?: Record<string, string | Buffer>;
-  links?: Record<string, string>;
-  /** assets.yaml as the caller names it, below the assets directory. */
-  assetsAt?: string;
-};
 
 const line = (row: Record<string, unknown>): string => JSON.stringify(row) + "\n";
 const select = (ref: string | null, extra: Record<string, unknown> = {}): string =>
@@ -355,11 +337,6 @@ const handled: [string, string[], Setup][] = [
   ["grouping across archives with capping", BY_MODEL, GROUPED],
   ["full grouping", [...BY_MODEL, "--full"], GROUPED],
   ["empty grouping", BY_MODEL, {}],
-  ["models", ["--models"], {}],
-  ["models ignores ref", ["--models", "--ref", "x", "--last", "1", "--risk", "low"], {}],
-  ["models role refusal", ["--models", "--role", "reviewer"], {}],
-  ["models json", ["--models", "--json", "--now", "2026-01-02T03:04:05+05:30"], {}],
-  ["models json zulu", ["--models", "--json", "--now=2026-01-01T00:00:00Z"], {}],
   ["positive limits", [], pool("tpm_limit: 5\n    max_concurrent: 2 # two")],
   ["over the rotation size", [], ledger(select("a").repeat(16_000))],
   ["archives only", [], { home: { [`${ARCHIVE}1`]: RICH } }],
@@ -436,14 +413,6 @@ const deferred: [string, string[], Setup][] = [
     ledger(line({ event: "usage", ref: "old", role: "implementer", service_tier: "fast" })),
   ],
   ["json", ["--json"], rich],
-  ["models with a ledger", ["--models"], ledger(RICH)],
-  ["models with an empty ledger", ["--models"], ledger("")],
-  ["models with assets", ["--models"], { home: { "assets.yaml": FOLLOWUPS } }],
-  ["models with a local catalog", ["--models"], { home: { "catalog.local.yaml": "" } }],
-  ["models with quality events", ["--models", "--quality-events"], {}],
-  ["models all", ["--models", "--all"], {}],
-  ["models json without now", ["--models", "--json"], {}],
-  ["models json refusal", ["--models", "--json", "--role", "reviewer"], {}],
   ["split usage", [], { home: { "ledger.jsonl": many, "ledger.jsonl.usage.jsonl": "" } }],
   ["ordered", [], { home: { "ledger.jsonl": many, "ledger.jsonl.order": "" } }],
   ["rollup", [], { home: { "ledger.jsonl.rollup.json": "{}" } }],
@@ -466,9 +435,6 @@ const deferred: [string, string[], Setup][] = [
   ["text tpm_limit", [], pool('tpm_limit: "5"')],
   ["float max_concurrent", [], pool("max_concurrent: &n 2.0")],
   ["zero max_concurrent", [], pool("max_concurrent: 0")],
-  // The UTC instant is in year 10000, where Python raises OverflowError.
-  ["models past year 9999", ["--models", "--now", "9999-12-31T23:59:59-00:01"], {}],
-  ["models json past year 9999", ["--models", "--json", "--now=9999-12-31T23:59:59-00:01"], {}],
   ["float findings", [], ledger('{"event":"complete","ref":"a","findings":2.0,"outcome":"ok"}\n')],
   ["text findings", [], ledger(complete("a", { findings: "3" }))],
   ["lone surrogate", [], ledger('{"event":"select","model":"\\ud800","ref":"a"}\n')],
@@ -488,81 +454,7 @@ const deferred: [string, string[], Setup][] = [
   ["huge last", ["--last", "2147483648"], rich],
 ];
 
-/** Every entry below `dir` with its bytes or link target. */
-function tree(dir: string): string[] {
-  return readdirSync(dir, { recursive: true })
-    .map(String)
-    .sort()
-    .map((name) => {
-      const path = join(dir, name);
-      const info = lstatSync(path);
-      if (info.isSymbolicLink()) return `${name} -> ${readlinkSync(path)}`;
-      return info.isFile() ? `${name}: ${readFileSync(path, "base64")}` : name;
-    });
-}
-
-function inBox(setup: Setup, run: (home: string, work: string, assets: string) => void): void {
-  const box = mkdtempSync(join(tmpdir(), "history-port-"));
-  try {
-    const home = join(box, "home");
-    const work = join(box, "work");
-    mkdirSync(home);
-    mkdirSync(work);
-    for (const [name, body] of Object.entries(setup.home ?? {})) {
-      mkdirSync(dirname(join(home, name)), { recursive: true });
-      writeFileSync(join(home, name), body);
-    }
-    for (const [name, target] of Object.entries(setup.links ?? {}))
-      symlinkSync(target, join(home, name));
-    run(home, work, `${home}/${setup.assetsAt ?? "assets.yaml"}`);
-  } finally {
-    rmSync(box, { recursive: true, force: true });
-  }
-}
-
-const environment = (home: string, assets: string): Record<string, string> => ({
-  PATH: process.env.PATH ?? "",
-  HOME: home,
-  AGENT_ORCHESTRATION_ASSETS: assets,
-  LANG: "C.UTF-8",
-  PYTHONDONTWRITEBYTECODE: "1",
-});
-
-for (const [name, args, setup] of handled) {
-  await test(`history answers: ${name}`, () => {
-    inBox(setup, (home, work, assetsPath) => {
-      const env = environment(home, assetsPath);
-      if (setup.harness !== undefined) env.AGENT_ORCHESTRATION_HARNESS = setup.harness;
-      const before = tree(home);
-      const actual = runLedgerCommand("history", args, { cwd: work, assetsPath, env });
-      assert.equal(actual.status, "handled", JSON.stringify(actual));
-      const expected = spawnSync("python3", ["-I", orch, "history", ...args], {
-        cwd: work,
-        env,
-        encoding: "utf8",
-      });
-      assert.deepEqual(
-        [actual.exitCode, actual.stdout, actual.stderr],
-        [expected.status, expected.stdout, expected.stderr],
-      );
-      assert.deepEqual(tree(home), before);
-      assert.deepEqual(tree(work), []);
-    });
-  });
-}
-
-for (const [name, args, setup] of deferred) {
-  await test(`history defers: ${name}`, () => {
-    inBox(setup, (home, work, assetsPath) => {
-      const before = tree(home);
-      const env = environment(home, assetsPath);
-      const actual = runLedgerCommand("history", args, { cwd: work, assetsPath, env });
-      assert.equal(actual.status, "defer", JSON.stringify(actual));
-      assert.deepEqual(tree(home), before);
-      assert.deepEqual(tree(work), []);
-    });
-  });
-}
+await testHistory(handled, deferred);
 
 await test("history reads no data without the caller's environment", () => {
   inBox(rich, (_home, work, assetsPath) => {
