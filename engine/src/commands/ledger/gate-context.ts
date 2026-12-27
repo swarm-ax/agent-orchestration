@@ -42,7 +42,7 @@ export function gateContext(scope: Scope, root: string): Context {
   if (repo === undefined) return deferNow("repo name");
   return {
     assets,
-    env: { ...scope, repoRoot: root },
+    env: { cwd: scope.cwd, assetsPath: scope.assetsPath, repoRoot: root, env: scope.env },
     repo,
   };
 }
