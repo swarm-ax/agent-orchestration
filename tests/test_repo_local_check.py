@@ -72,6 +72,7 @@ class LocalCheck(unittest.TestCase):
         self.change("engine/src/native.ts", commit=False)
         self.assertNotIn("warning:", self.verify()[2])
         self.assertFalse(probe.exists())
+        _git(self.root, "branch", "stack-base")
         self.change("engine/src/native.ts")
         for options in ({"ci": "true"}, {"base": None},
                         {"check_args": ("check-pr", "--body-file", str(probe))}):
@@ -85,11 +86,23 @@ class LocalCheck(unittest.TestCase):
                 rc, _, output = self.verify()
                 self.assertEqual(rc, 0)
                 warnings = [line for line in output.splitlines() if line.startswith("warning:")]
-                expected = f"warning: an engine build input changed and a marker is missing — {missing}"
+                expected = ("warning: an engine build input changed and a marker is missing — "
+                            "run pnpm -C engine engine:marker --base=origin/main and commit "
+                            "skills/agent-orchestration/engine-changes/0123456789abcdef")
                 self.assertEqual(warnings, [expected] if code == 1 and message == missing else [])
                 self.assertEqual(probe.read_text().splitlines(),
-                                 ["engine/tooling/engine-marker.ts", "--check", "--base", "origin/main"])
+                                 ["engine/tooling/engine-marker.ts", "--check", "--base", "origin/main",
+                                  "--head", _git(self.root, "rev-parse", "HEAD")])
                 self.assertTrue(output.endswith("ok: repository rules\n"))
+
+        marker_cli(1, missing)
+        self.change("skills/agent-orchestration/engine-changes/0123456789abcdef", commit=False)
+        with self.subTest("a working-tree marker is not part of the committed candidate"):
+            self.verify()
+            self.assertEqual(probe.read_text().splitlines()[-2:],
+                             ["--head", _git(self.root, "rev-parse", "HEAD")])
+        with self.subTest("the creation command uses the stacked branch base"):
+            self.assertIn("pnpm -C engine engine:marker --base=stack-base", self.verify(base="stack-base")[2])
 
         node.write_text("#!/missing/node\n")
         probe.unlink(missing_ok=True)

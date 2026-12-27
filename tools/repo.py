@@ -62,6 +62,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 from types import ModuleType
@@ -482,13 +483,17 @@ def local_check_plan(root, base):
 def run_local_checks(args, root, parser):
     self_test, behaviour, marker = local_check_plan(root, args.base)
     if marker and Path(root, "engine/node_modules/knip/package.json").is_file():
-        # Run the package script directly so pnpm cannot provision its pinned tools.
         node = Path(root, "engine/node_modules/.bin/node")
-        code, output = sh([str(node) if node.is_file() else "node", "engine/tooling/engine-marker.ts",
-                           "--check", "--base", args.base], root, timeout=10)
-        if code == 1 and re.fullmatch(r"add skills/agent-orchestration/engine-changes/[0-9a-f]{12,64}: "
-                                      r"run pnpm -C engine engine:marker\n?", output):
-            print(f"warning: an engine build input changed and a marker is missing — {output.rstrip()}")
+        head_rc, head = sh(["git", "rev-parse", "--verify", "HEAD"], root)
+        if head_rc == 0:
+            code, output = sh([str(node) if node.is_file() else "node", "engine/tooling/engine-marker.ts",
+                               "--check", "--base", args.base, "--head", head.strip()], root, timeout=10)
+            missing = re.fullmatch(r"add (skills/agent-orchestration/engine-changes/[0-9a-f]{12,64}): "
+                                   r"run pnpm -C engine engine:marker\n?", output)
+            if code == 1 and missing:
+                command = f"pnpm -C engine engine:marker --base={shlex.quote(args.base)}"
+                print(f"warning: an engine build input changed and a marker is missing — "
+                      f"run {command} and commit {missing[1]}")
     failed = 0
     if self_test:
         failed |= cmd_self_test(out=lambda line: print(f"self-test: {line}"), full=args.full)
