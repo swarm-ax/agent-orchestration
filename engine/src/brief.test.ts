@@ -432,6 +432,10 @@ void test("reviewer brief requests structured ITEMS line and trusts exact-SHA gr
   assert.ok(verified.includes("ITEMS: <id>:<class>:<real|ci|contrived>"));
   assert.ok(verified.includes("ITEMS: F1:security:real F2:accepted-risk:contrived"));
   assert.ok(verified.includes("When VERDICT is not clean"));
+  assert.ok(verified.includes("A fallback to a slower or older path"));
+  assert.ok(verified.includes("never a regression verdict (use findings, or design-gap)"));
+  assert.ok(verified.includes("every security and integrity guarantee"));
+  assert.ok(verified.includes("reach contrived only to follow-up or accepted-risk"));
   assert.ok(
     verified.includes(
       "VERDICT: clean|findings|regression|design-gap (use findings + regression-vs-base on round 1 or vs base; regression only after a prior fix).",
