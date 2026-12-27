@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   openSync,
   unlinkSync,
@@ -34,7 +35,7 @@ type Identity = {
   engine_version: string;
 };
 
-export function checkoutIdentity(root: string): Identity {
+export function checkoutIdentity(root: string, requireScripts = true): Identity {
   const engine_root = realpathSync(root);
   const scriptsRoot = join(engine_root, "../skills/agent-orchestration/scripts");
   const engine_version = readFileSync(join(scriptsRoot, "../SKILL.md"), "utf8")
@@ -45,7 +46,9 @@ export function checkoutIdentity(root: string): Identity {
   return {
     engine_root,
     engine_id: directoryId(engine_root),
-    scripts_id: directoryId(scriptsRoot),
+    scripts_id: directoryId(
+      requireScripts || existsSync(scriptsRoot) ? scriptsRoot : dirname(scriptsRoot),
+    ),
     engine_version,
   };
 }

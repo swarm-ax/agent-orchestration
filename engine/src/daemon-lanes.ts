@@ -5,7 +5,7 @@ import { engineId, engineRoot, engineVersion, scriptsId } from "./daemon-checkou
 import * as df from "./daemon-frames.ts";
 import { assets, settings } from "./daemon-rpc.ts";
 
-export { LanePool } from "./daemon-pool.ts";
+export { LanePool, rpcErrorReply } from "./daemon-pool.ts";
 export { settings };
 
 export type Lane = "query-fast" | "mutate-fast" | "slow-io";
@@ -130,7 +130,7 @@ function sameStartup(context: unknown): boolean {
   );
 }
 
-export function matchesCaller(request: Frame, python: string | undefined): boolean {
+export function matchesCaller(request: Frame, python?: string, requirePy = true): boolean {
   return (
     request.engine_version === engineVersion &&
     request.engine_id === engineId &&
@@ -138,8 +138,7 @@ export function matchesCaller(request: Frame, python: string | undefined): boole
     request.engine_root === engineRoot &&
     (request.context === undefined ||
       (request.assets !== undefined &&
-        python !== undefined &&
-        request.python === python &&
+        (!requirePy || (python !== undefined && request.python === python)) &&
         sameStartup(request.context))) &&
     (request.cwd === undefined || df.validCwd(request.cwd)) &&
     (request.assets === undefined || request.assets === assets())
