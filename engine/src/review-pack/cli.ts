@@ -1,6 +1,6 @@
 // review-pack CLI flags for the sieve and the read-only lineage section, plus the command flow.
-import { lstatSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { lstatSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, sep } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
 import type { HermeticRange } from "./hermetic-git.ts";
@@ -213,12 +213,8 @@ export function writePack(path: string, output: string): void {
     const segments = path.split(sep);
     if (!path || segments.includes("..") || path.endsWith(sep) || segments.at(-1) === ".")
       throw new Error("invalid path");
-    const target = resolve(path);
-    const parent = dirname(target);
-    for (let dir = parent; ; dir = dirname(dir)) {
-      if (!lstatSync(dir).isDirectory()) throw new Error("unsafe parent");
-      if (dir === dirname(dir)) break;
-    }
+    const parent = realpathSync(dirname(path));
+    const target = join(parent, basename(path));
     const existing = lstatSync(target, { throwIfNoEntry: false });
     if (existing !== undefined && !existing.isFile()) throw new Error("unsafe target");
 
@@ -231,6 +227,6 @@ export function writePack(path: string, output: string): void {
       rmSync(staging, { recursive: true, force: true });
     }
   } catch {
-    throw new Error("--out: use a writable regular file without symlinks or '..' segments");
+    throw new Error("--out: use a writable regular file without a symlink target or '..' segments");
   }
 }

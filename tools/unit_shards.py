@@ -307,7 +307,7 @@ ENGINE_STANDALONE = {
         "lifecycle-hook-cli", "lifecycle-install", "lifecycle-install-command", "lifecycle-install-diff",
         "lifecycle-projection",
         "lifecycle-sanitize", "lifecycle-stdin", "lifecycle-supervisor", "tools-cli", "tools-cli-diff", "tools-cli-reviewers",
-        "tools-cli-spec",
+        "tools-cli-input", "tools-cli-pack", "tools-cli-spec",
     )},
     *{f"tooling/{name}.ts" for name in (
         "added-comments", "backlog-b1a-probe", "build-identity", "build-node-bundle", "cancel-obsolete-merge-groups",
@@ -337,7 +337,7 @@ ENGINE_STANDALONE = {
         "lifecycle-hook-cli", "lifecycle-hook-cli.process", "lifecycle-hook-entry.process", "lifecycle-install",
         "lifecycle-install.process", "lifecycle-projection", "lifecycle-supervisor.process", "main", "receipt",
         "reviews", "rpc-wire", "skill-only.process", "tools-cli", "tools-cli-diff.process", "tools-cli.process",
-        "tools-cli-reviewers.process",
+        "review-pack-native.process", "tools-cli-reviewers.process",
     )},
     *{f"tooling/{name}.test.ts" for name in (
         "added-comments-refactor", "added-comments.process", "ao-guards.process",

@@ -195,6 +195,16 @@ function mutateAdd(
   c.set("recorded_at", nowIso);
   fus.push(c);
 }
+function outcome(args: Args, { scheduled, existed, affected, restored, rekeyed }: RunState) {
+  return formatOutcome(
+    args.op,
+    args.vals,
+    { scheduled, existed, affected, restored, rekeyed },
+    args.flags,
+    listing.shQuote,
+  );
+}
+
 function runTransform(ctx: Ctx, text: string) {
   if (ctx.args.op === "list") listing.rejectFlowListing(text);
   const { args, archivePath, env, harness, ledgerPath, nowIso, nowMs } = ctx;
@@ -241,7 +251,7 @@ function runTransform(ctx: Ctx, text: string) {
       for (const item of st.affected) gone.add(item);
       fus.splice(0, fus.length, ...fus.filter((f) => !gone.has(f)));
     }
-    st.output = formatOutcome(args.op, args.vals, st, args.flags, listing.shQuote);
+    st.output = outcome(args, st);
   });
   return { st, res };
 }
@@ -331,7 +341,7 @@ function commitFollowups(
     const why = args.op === "rekey" ? "resolved-association" : "resolved-followups-done";
     clearGateFollowups(ledgerPath, st.affected, nowIso, why, env, st.gateRotate, gateLines);
   }
-  const out = st.output ?? formatOutcome(args.op, args.vals, st, args.flags, listing.shQuote);
+  const out = st.output ?? outcome(args, st);
   return handled(out.exitCode, [...gateLines, ...out.lines]);
 }
 function execFollowups(argv: readonly string[], options?: FollowupsOptions): CommandResult {

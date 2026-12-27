@@ -95,7 +95,7 @@ function command(args: readonly string[], context: GitContext) {
   return { args: [...PREFIX, ...args], cwd: context.cwd, env, keepEnv: Object.keys(env) };
 }
 
-// The only stdin here consists of UTF-8 revision names and object IDs. Keep stdout binary.
+// Native spawn accepts text stdin. Reject changed paths that cannot round-trip before check-attr.
 const spawnExec: Exec = (request) => {
   try {
     return spawnOutcome(
@@ -165,6 +165,9 @@ export function hermeticRange(
   const attrs = `--attr-source=${EMPTY_TREE[merge.length === 64 ? "sha256" : "sha1"]}`;
   const names = [attrs, ...DIFF, "-z", "--name-only", "--no-renames", "--ignore-submodules=none"];
   const changed = git(context, [...names, merge, to]).stdoutBytes;
+  const pathBytes = Buffer.from(changed);
+  if (!pathBytes.equals(Buffer.from(pathBytes.toString("utf8"))))
+    throw new Error("Cannot check diff attributes for a non-UTF-8 path");
   const top = cdup === "" || isAbsolute(cdup) ? [] : ["-C", cdup];
   const check = [...top, attrs, "check-attr", "-z", "--stdin", "--all"];
   const fields = git(context, check, changed).stdout.split("\0");

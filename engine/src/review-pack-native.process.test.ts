@@ -56,7 +56,8 @@ void test("review-pack preserves Node output and exits on both engine entries", 
 void test("review-pack refuses unsafe output paths without changing the target", (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "pack-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  writeFileSync(join(cwd, "diff"), "");
+  const patch = "--- a/a.ts\n+++ b/a.ts\n@@ -0,0 +1 @@\n+export const a = 1;\n";
+  writeFileSync(join(cwd, "diff"), patch);
   symlinkSync("diff", join(cwd, "link"));
   symlinkSync(".", join(cwd, "parent"), "dir");
   for (const entry of [node, native]) {
@@ -73,6 +74,6 @@ void test("review-pack refuses unsafe output paths without changing the target",
     assert.equal(expected.status, 2);
     assert.ok(expected.stderr.includes("--out"));
     assert.deepEqual(run(native, cwd, args), expected);
-    assert.equal(readFileSync(join(cwd, "diff"), "utf8"), "");
+    assert.equal(readFileSync(join(cwd, "diff"), "utf8"), patch);
   }
 });

@@ -604,7 +604,9 @@ ENGINE_ONLY='discover review-pack'
 engine_only_fail() {
   if [ "$engine_command" = review-pack ]; then
     case $1 in
-      pin) action=${edit:-'remove the python pin'} ;;
+      pin)
+        action='remove the python pin'
+        if [ -n "${what:-}" ]; then action=$edit; fi ;;
       disabled) action='enable the native engine or install the Node 26 bundle' ;;
       miss) action="run sh \"$scripts/orch\" install" ;;
     esac
@@ -651,6 +653,7 @@ skill_dispatch() {
   if "$engine_only"; then
     unset _AO_RELEASED
     engine_command=$1
+    edit=
     what=
     if [ "${AO_ENGINE:-}" = python ] || python_pinned; then engine_only_fail pin; fi
   fi
