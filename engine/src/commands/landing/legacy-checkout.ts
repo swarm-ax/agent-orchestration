@@ -10,23 +10,31 @@ import { legacyLabel } from "./legacy-item-refs.ts";
 import { validLegacy } from "./review-rows-gate.ts";
 
 const commits = ["base", "head", "delta_from", "old_base", "old_head"];
+function qualified(label: string): boolean {
+  const parts = label.split("/");
+  const host = parts[0] ?? "";
+  return parts.length > 2 && (host.includes(".") || host.includes(":") || host === "localhost");
+}
+
+function matchingClaim(item: ForgeItem): "same" | "unresolved" {
+  return item.repo.startsWith("github.com/") ? "same" : "unresolved";
+}
+
 // _claim and _decode distinguish a repository spelling from a qualified
 // host/path. A slash alone does not prove the host of a historical claim.
 function claim(label: string, item: ForgeItem): "same" | "unresolved" | null {
   if (label.includes("://")) {
     const url = legacyPrUrlKey(label);
-    if (url !== null) return url === policyKey(item) ? "same" : null;
+    if (url !== null) return url === policyKey(item) ? matchingClaim(item) : null;
     if (label.split("?")[0]?.split("#")[0]?.split("/").includes(item.itemId) === true)
       throw new Defer("legacy URL identity");
     return null;
   }
   if (!label.endsWith("#" + item.itemId)) return null;
-  const parts = label.split("/");
-  const host = parts[0] ?? "";
-  if (parts.length > 2 && (host.includes(".") || host.includes(":") || host === "localhost")) {
+  if (qualified(label)) {
     const parsed = parseForgeItem(label);
     if (!parsed) throw new Defer("qualified legacy identity");
-    return policyKey(parsed) === policyKey(item) ? "same" : null;
+    return policyKey(parsed) === policyKey(item) ? matchingClaim(item) : null;
   }
   return "unresolved";
 }
@@ -110,10 +118,17 @@ export function legacyCheck(p: LandingPolicy): (row: rev.Row) => void {
         throw new Defer(row.ref.includes("/") ? "unresolved legacy findings" : "complex ref");
       return;
     }
-    if (!validLegacy(row, item, p.aliases) && !Object.hasOwn(row, "_adjudications"))
-      throw new Defer("legacy review provenance");
+    checkOwner(row, row.ref, item, p);
     checkAmendment(row, seen);
   };
+}
+
+function checkOwner(row: rev.Row, ref: string, item: ForgeItem, p: LandingPolicy): void {
+  // Policy lookup strips .git, but that spelling cannot prove a review match.
+  if (ref.endsWith(".git#" + item.itemId) && qualified(ref))
+    throw new Defer("qualified .git legacy owner");
+  if (!validLegacy(row, item, p.aliases) && !Object.hasOwn(row, "_adjudications"))
+    throw new Defer("legacy review provenance");
 }
 
 function checkAmendment(row: rev.Row, seen: Map<string, string>): void {
