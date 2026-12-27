@@ -49,7 +49,7 @@ const oracleSnapshot = (cwd: string, env: NodeJS.ProcessEnv, args: readonly stri
     [join(root, "skills/agent-orchestration/scripts/orch.py"), "snapshot", ...args],
     {
       cwd,
-      env: { ...env, PYTHONDONTWRITEBYTECODE: "1", _AO_LAUNCHER_PID: String(process.pid) },
+      env: { ...env, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
       timeout: 20_000,
     },
   );
@@ -97,7 +97,6 @@ async function byteParity(
         LANG: "C.UTF-8",
         AGENT_ORCHESTRATION_ASSETS: assetsPath,
         PYTHONDONTWRITEBYTECODE: "1",
-        _AO_LAUNCHER_PID: String(process.pid),
         ...vars,
       };
       const result = dispatch(cwd, env, args);
