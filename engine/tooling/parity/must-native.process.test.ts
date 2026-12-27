@@ -200,19 +200,18 @@ void test("the comparison names the first difference in exit code, streams or wr
 });
 
 void test("a row Node itself defers is a problem even when the binary and Python agree", () => {
-  // The scriptc#5798 gate must never take Python's answer as the Node reference: `history --usage`
-  // is a form the engine hands to Python, and this stand-in binary is Python itself.
+  // Use a view with a microsecond wall-clock stamp, which Node leaves to Python.
   const real = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], {
     encoding: "utf8",
   }).stdout.trim();
   const orch = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
   const python = binary("python", `*) _AO_HANDED_OFF=1 exec ${real} -I ${orch.pathname} "$@" ;;`);
-  const usage: Row[] = [{ args: ["history", "--usage"], expect: "handled", stage: 2 }];
-  const [problem = "", ...rest] = check(python, usage, []);
+  const models: Row = { args: ["history", "--models", "--json"], expect: "handled", stage: 2 };
+  const [problem = "", ...rest] = check(python, [models], []);
   assert.deepEqual(rest, []);
   assert.match(
     problem,
-    /^history --usage .*: differs from Node: exit 0 \(binary\) vs 97 \(node\): /u,
+    /^history --models --json .*: differs from Node: exit 0 \(binary\) vs 97 \(node\): /u,
   );
   assert.match(problem, /Node fell to Python, so there is no reference answer/u);
 });

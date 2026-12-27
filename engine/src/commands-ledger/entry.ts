@@ -7,14 +7,11 @@
  */
 import { runDigest } from "./digest.ts";
 import { runHandback } from "./handback.ts";
-import { calibrationView } from "./history-calibration.ts";
-import { compareView } from "./history-compare.ts";
-import { pacingHistory } from "./history-pacing.ts";
-import { runHistory } from "./history.ts";
+import { routeHistory } from "./history-route.ts";
 import { runLedgerCheck } from "./ledger-check.ts";
 import { runLog } from "./log.ts";
 import { runReport } from "./report.ts";
-import { guarded, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
+import type { LedgerCommandResult, LedgerEnv } from "./types.ts";
 
 export const LEDGER_COMMANDS = [
   "log",
@@ -31,7 +28,7 @@ const HANDLERS: Record<
   (argv: readonly string[], env: LedgerEnv) => LedgerCommandResult
 > = {
   log: runLog,
-  history: runHistory,
+  history: routeHistory,
   report: runReport,
   "ledger-check": runLedgerCheck,
   handback: runHandback,
@@ -43,12 +40,6 @@ export function runLedgerCommand(
   argv: readonly string[],
   env: LedgerEnv,
 ): LedgerCommandResult {
-  if (command === "history" && argv.some((arg) => arg.split("=", 1)[0] === "--compare"))
-    return guarded(() => compareView(argv, env));
-  if (command === "history" && argv.some((arg) => arg.split("=", 1)[0] === "--calibration"))
-    return guarded(() => calibrationView(argv, env), "calibration input needs Python");
-  if (command === "history" && argv.some((arg) => arg.split("=", 1)[0] === "--pacing"))
-    return guarded(() => pacingHistory(argv, env));
   if (!Object.hasOwn(HANDLERS, command)) return { status: "defer", reason: "not a ledger command" };
   return HANDLERS[command as LedgerCommand](argv, env);
 }

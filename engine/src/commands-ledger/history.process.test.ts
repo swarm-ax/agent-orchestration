@@ -97,6 +97,30 @@ followups:
 
 const many = Array.from({ length: 14 }, (_, at) => select(`item-${at}`)).join("");
 const ledger = (body: string | Buffer): Setup => ({ home: { "ledger.jsonl": body } });
+const BY_MODEL = ["--by", "model,effort", "--role", "implementer"];
+const GROUPED: Setup = {
+  home: {
+    "catalog.local.yaml": "models:\n  - id: trial-model\n    aliases: [trial]\n    cost: flat\n",
+    "ledger.jsonl.archive-0000000000000001": [
+      select("old", { model: "trial" }),
+      complete("old", { findings: 9 }),
+      complete("old", { findings: 1, outcome: "rework" }),
+      select("again", { model: "trial-model" }),
+    ].join(""),
+    "ledger.jsonl": [
+      complete("again"),
+      select("again", { model: "trial-model" }),
+      complete("again"),
+      select("fourth", { model: "trial-model" }),
+      complete("fourth"),
+      line({ event: "escalate", ref: "old", from: "Claude:trial@HIGH" }),
+      line({ event: "escalate", ref: "old", from: "codex:other@low" }),
+      select("review", { model: "unrelated", role: "reviewer" }),
+      ...Array.from({ length: 10 }, (_, i) => select(`extra-${i}`, { model: `model-${i}` })),
+    ].join(""),
+  },
+};
+
 const rich: Setup = { home: { "ledger.jsonl": RICH, "assets.yaml": FOLLOWUPS } };
 
 const ARCHIVE = "ledger.jsonl.archive-000000000000000";
@@ -328,6 +352,9 @@ const handled: [string, string[], Setup][] = [
     { home: { "assets.yaml": "followups: &f []\nx: *f\n", "ledger.jsonl": many } },
   ],
   ["plans beside", [], { home: { "plans/p.md": "x", "ledger.jsonl": many } }],
+  ["grouping across archives with capping", BY_MODEL, GROUPED],
+  ["full grouping", [...BY_MODEL, "--full"], GROUPED],
+  ["empty grouping", BY_MODEL, {}],
   ["models", ["--models"], {}],
   ["models ignores ref", ["--models", "--ref", "x", "--last", "1", "--risk", "low"], {}],
   ["models role refusal", ["--models", "--role", "reviewer"], {}],
@@ -402,7 +429,12 @@ const deferred: [string, string[], Setup][] = [
   ],
   ["context", ["--context", "--role", "orchestrator"], rich],
   ["usage", ["--usage"], rich],
-  ["by", ["--by", "model,effort", "--role", "implementer"], rich],
+  ["grouping with legacy incomplete model fields", BY_MODEL, rich],
+  [
+    "grouping with tiered implementer usage",
+    BY_MODEL,
+    ledger(line({ event: "usage", ref: "old", role: "implementer", service_tier: "fast" })),
+  ],
   ["json", ["--json"], rich],
   ["models with a ledger", ["--models"], ledger(RICH)],
   ["models with an empty ledger", ["--models"], ledger("")],
