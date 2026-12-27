@@ -3,8 +3,8 @@ import { resolve } from "node:path";
 
 import { validPrefixes } from "../commands/plans/state-prefixes.ts";
 import { deferNow } from "../commands/shared/result.ts";
-import { parseAssets, preference } from "../core/assets.ts";
-import { strip, type YamlValue } from "../core/yaml.ts";
+import { mergePreferences, parseAssets, preference } from "../core/assets.ts";
+import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { casefold, defaultStatePrefixes, fold } from "../plan-catalog/states.ts";
 import {
   admit,
@@ -62,7 +62,7 @@ function repoAliases(value: YamlValue | undefined): Map<string, string> {
 type Pool = { id: string; aliases: YamlValue | undefined };
 
 /** The pools with an ID; a repeated one makes `effective_asset_view` raise. */
-function poolsOf(value: YamlValue | undefined): Pool[] {
+export function poolsOf(value: YamlValue | undefined): Pool[] {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value)) return deferNow("providers is not a list");
   const pools = value.map((pool) => {
@@ -134,8 +134,17 @@ export function openAssets(input: HostInput, asciiOnly = false, trackDecimals = 
   if (asciiOnly && !ASCII.test(text)) deferNow("assets need plain ASCII");
   const loaded = parseAssets(text, path, plainNode, trackDecimals);
   if (!loaded.ok) return deferNow("assets are not a mapping");
-  const { assets } = loaded;
-  if (![...assets.keys()].every((key) => SECTIONS.has(key)))
+  return assetView(input, loaded.assets);
+}
+
+export function assetView(input: HostInput, assets: YamlMap): AssetsView {
+  const scopes = assets.get("harnesses");
+  if (
+    ![...assets.keys()].every(
+      (key) =>
+        SECTIONS.has(key) || (key === "harnesses" && scopes instanceof Map && scopes.size === 0),
+    )
+  )
     deferNow("assets hold a section that is not modelled");
   admit(assets);
   if (assets.has("preferences") && !(assets.get("preferences") instanceof Map))
@@ -166,4 +175,25 @@ export function openAssets(input: HostInput, asciiOnly = false, trackDecimals = 
     },
     canonicalProvider: (id) => canonical(pools, targets, input, id),
   };
+}
+
+// Harness preferences affect commands. Storage uses the unscoped file.
+export function effectivePreferences(raw: YamlMap, input: HostInput): YamlMap {
+  const { harness } = openThread(input);
+  const scopes = raw.get("harnesses");
+  const scope = harness !== undefined && scopes instanceof Map ? scopes.get(harness) : undefined;
+  if (!(scope instanceof Map)) return raw;
+  const providers = scope.get("providers");
+  if (providers instanceof Map && providers.size > 0)
+    deferNow("harness provider overrides need Python");
+  const overlay = scope.get("preferences");
+  if (!(overlay instanceof Map) || overlay.size === 0) return raw;
+  const preferences = new Map(overlay);
+  // Python keeps these approvals and the model avoid list shared across harnesses.
+  for (const key of ["models", "approved_emergency", "approved_fast"]) preferences.delete(key);
+  if (preferences.get("retro") === null) preferences.delete("retro");
+  if (!(preferences.get("review") instanceof Map)) preferences.delete("review");
+  const result = new Map(raw);
+  result.set("preferences", mergePreferences(raw.get("preferences"), preferences));
+  return result;
 }

@@ -24,6 +24,7 @@ const root = new URL("../../../", import.meta.url).pathname;
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
 
 type Setup = {
+  harness?: string;
   home?: Record<string, string | Buffer>;
   links?: Record<string, string>;
   /** assets.yaml as the caller names it, below the assets directory. */
@@ -224,6 +225,31 @@ const STANDARD = usage("default") + usage(" Standard ") + usage("auto") + usage(
 
 const handled: [string, string[], Setup][] = [
   [
+    "active harness adds repo aliases to gates without changing storage",
+    ["--gates", "--repo", "old"],
+    {
+      harness: "fixture",
+      home: {
+        "assets.yaml": `harnesses:
+  fixture: {preferences: {ledger: {repo_aliases: {old: demo}, layout: split}}}
+  other: {preferences: {ledger: {repo_aliases: {old: missing}}}}
+`,
+        "ledger.jsonl": GATES,
+      },
+    },
+  ],
+  ["empty harnesses", [], { home: { "assets.yaml": "harnesses: {}\n" } }],
+  [
+    "empty harnesses with repo aliases",
+    ["--gates", "--repo", "old"],
+    {
+      home: {
+        "assets.yaml": "harnesses: {}\npreferences:\n  ledger:\n    repo_aliases: {old: demo}\n",
+        "ledger.jsonl": GATES,
+      },
+    },
+  ],
+  [
     "an ambiguous provider alias",
     [],
     {
@@ -416,7 +442,6 @@ const deferred: [string, string[], Setup][] = [
   ["lone surrogate", [], ledger('{"event":"select","model":"\\ud800","ref":"a"}\n')],
   ["non-string model", [], ledger(select("a", { model: 5 }))],
   ["split layout", [], { home: { "assets.yaml": "preferences:\n  ledger:\n    layout: split\n" } }],
-  ["harness overlay", [], { home: { "assets.yaml": "harnesses:\n  t3: {}\n" } }],
   ["bad policy", [], { home: { "assets.yaml": "providers:\n  - id: a\n    policy: sometimes\n" } }],
   ["bad efforts", [], { home: { "assets.yaml": "providers:\n  - id: a\n    efforts: []\n" } }],
   ["numeric followup", [], { home: { "assets.yaml": "followups:\n  - ref: 12\n" } }],
@@ -475,6 +500,7 @@ for (const [name, args, setup] of handled) {
   await test(`history answers: ${name}`, () => {
     inBox(setup, (home, work, assetsPath) => {
       const env = environment(home, assetsPath);
+      if (setup.harness !== undefined) env.AGENT_ORCHESTRATION_HARNESS = setup.harness;
       const before = tree(home);
       const actual = runLedgerCommand("history", args, { cwd: work, assetsPath, env });
       assert.equal(actual.status, "handled", JSON.stringify(actual));

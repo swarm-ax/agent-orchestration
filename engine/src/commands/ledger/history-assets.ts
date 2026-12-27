@@ -2,7 +2,8 @@
 // from a file whose providers `_provider_choice_errors` cannot warn about.
 import { dirname, join } from "node:path";
 
-import { hasDroppedGitStateEnv, preference, type YamlMap } from "../../core/entry.ts";
+import { hasDroppedGitStateEnv, parseAssets, preference, type YamlMap } from "../../core/entry.ts";
+import { plainNode } from "../../host/text.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { repoKey } from "../landing/identity.ts";
 import { fromCwd } from "../ops/files.ts";
@@ -10,6 +11,7 @@ import { checkoutRoot, readPolicy } from "../selection/io.ts";
 import { deferNow } from "../shared/result.ts";
 import {
   aliased,
+  assetView,
   openAssets,
   requirePlainProviders,
   requireStandardTiers,
@@ -54,12 +56,14 @@ export function historyAssets(
   env: Env,
   guard: (file: string) => void = () => {},
   aliases = false,
+  scoped = false,
 ): HistoryAssets & Pick<LogAssets, "assets" | "rotateAt"> & { text?: string } {
   if (given.endsWith("/") || given.split("/").includes("..")) deferNow("assets path needs Python");
   guard(fromCwd(cwd, given));
-  const { path, present, assets, text, rotateAt } = logAssets(cwd, given, env, aliases);
+  const { path, present, assets, text, rotateAt } = logAssets(cwd, given, env, aliases, scoped);
   const host = { cwd, assetsPath: given, env };
-  const view = aliases && aliased(assets) ? openAssets(host) : undefined;
+  const view =
+    aliases && aliased(assets) ? (scoped ? assetView(host, assets) : openAssets(host)) : undefined;
   if (assets.has("harnesses")) deferNow("harness overlays need Python");
   requirePlainProviders(assets, text, view !== undefined);
   // Python holds the listing when the checkout's repository policy cannot be read. Its Git gets
@@ -74,7 +78,12 @@ export function historyAssets(
     if (errors.length > 0) deferNow("policy errors may warn");
     const flag = preference(assets, "usage.flag_unapproved_fast");
     if (flag !== undefined && typeof flag !== "boolean") deferNow("usage.flag_unapproved_fast");
-    if (present) openAssets(host);
+    if (present) {
+      if (scoped) {
+        parseAssets(text, path, plainNode, false, true);
+        assetView(host, assets);
+      } else openAssets(host);
+    }
     requireStandardTiers(host);
   };
   return {

@@ -75,7 +75,7 @@ function modelView(flags: Flags, env: LedgerEnv): LedgerCommandResult {
 /** Without the caller's environment only a sandbox with nothing to read is decided. */
 function sourceOf(env: LedgerEnv): ReturnType<typeof historyAssets> {
   if (env.env !== undefined)
-    return historyAssets(env.cwd, env.assetsPath, env.env, undefined, true);
+    return historyAssets(env.cwd, env.assetsPath, env.env, undefined, true, true);
   requireEmptySandbox(env);
   const folder = dirname(resolve(env.cwd, env.assetsPath));
   return {

@@ -1,6 +1,6 @@
 // Assets lookup and tolerant loading, matching def_assets and _read_assets (without
 // validation) in skills/agent-orchestration/scripts/orch_assets.py. I/O is injected.
-import { markDecimal } from "./yaml-decimals.ts";
+import { isWholeDecimal, markDecimal } from "./yaml-decimals.ts";
 import { parseYaml, strip } from "./yaml.ts";
 import type { YamlMap, YamlValue } from "./yaml.ts";
 
@@ -36,8 +36,10 @@ export function parseAssets(
   path: string,
   plain?: (text: string) => void,
   trackDecimals = false,
+  pythonNumerals = false,
 ): AssetsLoad {
   const options = {
+    pythonNumerals,
     ...(plain === undefined ? {} : { plain }),
     ...(trackDecimals ? { wholeDecimal: markDecimal } : {}),
   };
@@ -47,7 +49,7 @@ export function parseAssets(
   return { ok: false, reason: "not-a-mapping", message: `${path}: expected a top-level mapping` };
 }
 
-export function loadAssets(path: string, read: ReadBytes): AssetsLoad {
+export function loadAssets(path: string, read: ReadBytes, trackDecimals = false): AssetsLoad {
   let text: string;
   try {
     const bytes = read(path);
@@ -60,7 +62,7 @@ export function loadAssets(path: string, read: ReadBytes): AssetsLoad {
       message: "restore read access to assets.yaml and rerun",
     };
   }
-  return parseAssets(text, path);
+  return parseAssets(text, path, undefined, trackDecimals);
 }
 
 /**
@@ -100,4 +102,16 @@ export function preferenceStrings(
   const value = preference(assets, key);
   if (!Array.isArray(value)) return fallback;
   return value.filter((entry): entry is string => typeof entry === "string" && strip(entry) !== "");
+}
+
+/** Merge preference maps recursively and preserve the spelling of numeric leaves. */
+export function mergePreferences(base: YamlValue | undefined, overlay: YamlMap): YamlMap {
+  const result = base instanceof Map ? new Map(base) : new Map<string, YamlValue>();
+  if (base instanceof Map)
+    for (const key of base.keys()) markDecimal(result, key, isWholeDecimal(base, key));
+  for (const [key, value] of Array.from(overlay)) {
+    result.set(key, value instanceof Map ? mergePreferences(result.get(key), value) : value);
+    markDecimal(result, key, isWholeDecimal(overlay, key));
+  }
+  return result;
 }

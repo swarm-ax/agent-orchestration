@@ -98,14 +98,6 @@ const deferred: Case[] = [
   ...each(["layout: single", "layout: split", "rotate_bytes: 100", "usage_max_rows: 1"], (line) =>
     no(`ledger preference ${line}`, U(), files({ [`${CFG}assets.yaml`]: limits(`    ${line}`) })),
   ),
-  no(
-    "repo aliases",
-    U(),
-    files({ [`${CFG}assets.yaml`]: limits("    repo_aliases:", "      a: b") }),
-  ),
-  no("a plan file", U(), files({ [`${CFG}plans/a.md`]: "# x\n" })),
-  no("a thread snapshot", U(), files({ [`${CFG}plans/a.threads.json`]: "{}" })),
-  no("a plans option that is a plan", U("--plans-dir", "p"), files({ "work/p/a.md": "" })),
   no("a plans option that is a file", U("--plans-dir", "p"), files({ "work/p": "" })),
   no("a plans option under ~", U("--plans-dir", "~/p")),
   no("an assets option with two leading slashes", U("--assets", "/%S/work/e/assets.yaml"), {
@@ -153,7 +145,7 @@ const deferred: Case[] = [
   ...each([["--map-from", "t3", "x"], ["--idempotency-key", "k"], ["extra"]], (flags) =>
     no(`unsupported ${flags.join(" ")}`, U(...flags)),
   ),
-  ...each(["claude", "codex", "t3"], (from) =>
+  ...each(["codex", "t3"], (from) =>
     no(`source ${from}`, ["--from", from, "--run-id", "r1", "--role", "reviewer", ...NOW]),
   ),
   no("no run id", ["--from", "manual", "--role", "reviewer", ...NOW]),

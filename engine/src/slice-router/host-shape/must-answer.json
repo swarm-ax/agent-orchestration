@@ -1149,7 +1149,7 @@
       "--role",
       "orchestrator"
     ],
-    "expect": "deferred: harness overlay can change the preferences",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1866,7 +1866,7 @@
   },
   {
     "args": ["usage", "--from", "claude", "--sessions", "sessions"],
-    "expect": "deferred: provider layout overlays the preferences",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1885,22 +1885,22 @@
   },
   {
     "args": ["usage", "--from", "codex", "--sessions", "sessions"],
-    "expect": "deferred: provider layout overlays the preferences",
+    "expect": "handled",
     "stage": 3
   },
   {
     "args": ["usage", "--from", "manual", "--run-id", "run-fixture-1", "--role", "implementer"],
-    "expect": "deferred: harness overlay can change the preferences",
+    "expect": "handled",
     "stage": 3
   },
   {
     "args": ["usage", "--from", "t3", "--input", "export.json"],
-    "expect": "deferred: harness overlay can change the preferences",
+    "expect": "handled",
     "stage": 3
   },
   {
     "args": ["usage", "--from", "claude", "--refresh-from", "claude:s-1", "--sessions", "sessions"],
-    "expect": "deferred: provider layout overlays the preferences",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {
@@ -2174,7 +2174,7 @@
       "--role",
       "orchestrator"
     ],
-    "expect": "deferred: harness overlay can change the preferences",
+    "expect": "handled",
     "stage": 3
   },
   {
