@@ -90,11 +90,11 @@ function resolveTarget(input: GatherInput): Target {
   }
   const observed = decision.remote === null ? undefined : facts.get(decision.remote);
   if (decision.kind === "head" && observed !== undefined && observed.error === "")
-    decision = { ...decision, capPolicy: observed.policy };
+    decision = Object.assign({}, decision, { capPolicy: observed.policy });
   // An explicit --base that Git cannot relate to --head is not an omitted one.
   const error =
     supplied !== undefined && head !== null ? rangeError({ ...input }, supplied, base, head) : "";
-  return error === "" ? decision : { ...decision, rangeError: error };
+  return error === "" ? decision : Object.assign({}, decision, { rangeError: error });
 }
 
 /** `gather`: the target; a failure becomes an unknown target with a warning. */

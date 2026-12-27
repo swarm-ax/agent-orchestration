@@ -101,7 +101,7 @@ const BLOBS = ["--no-renames", "--raw", "--no-abbrev", "--format=", "--", ...FIL
 type Where = Parameters<typeof git>[0];
 
 /** Git on the objects already here: a partial clone is never fetched into. */
-function local(where: Where, argv: readonly string[]): { code: number; stdout: string } {
+function local(where: Where, argv: readonly string[]): ReturnType<typeof runGit> {
   const env = { ...where.env, GIT_NO_LAZY_FETCH: "1" };
   return runGit(spawnTextExec, ["--no-replace-objects", ...argv], { cwd: where.cwd, env });
 }

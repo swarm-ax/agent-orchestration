@@ -145,6 +145,9 @@ export type Fit = {
 export const discountKey = (provider: string | null, model: string | null): string =>
   JSON.stringify([provider, model]);
 
+export const severe = (sample: Sample): Sample =>
+  Object.assign({}, sample, { state: SEVERE, weightFactor: 1, softValue: null });
+
 export class Evidence {
   readonly discounts = new Map<string, number>();
   private readonly total = new Counts();
@@ -311,7 +314,7 @@ export function calibrationFit(
   for (const [sample, reverted] of dataset.samples) {
     if (sample.observed > now) continue;
     const taken = reverted !== null && reverted <= now;
-    const seen = taken ? { ...sample, state: SEVERE, weightFactor: 1, softValue: null } : sample;
+    const seen = taken ? severe(sample) : sample;
     evidence.add(seen, now, boundaries.get(discountKey(sample.provider, sample.model)));
   }
   evidence.decay(factor);

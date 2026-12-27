@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { parseYaml } from "../../core/yaml.ts";
-import { planFollowups } from "./followups.ts";
+import { followupPorts, planFollowups } from "./followups.ts";
+import { yamlToPlain } from "./review-exceptions.ts";
 
 void test("a reset on the configured cutoff blocks landing and tracks its exact timestamp", () => {
   const ref = "task-1";
@@ -28,6 +29,24 @@ providers:
   assert.equal(plan.reason, "review-followup-reset");
   assert.equal(plan.blockers[0]?.reset, "2026-12-26T08:00:00-05:00");
   assert.equal(plan.action?.includes("08:02:00-05:00"), true);
+  const seen: unknown[] = [];
+  const recorder = {
+    hold: (
+      _reason: string,
+      _action?: unknown,
+      _record?: boolean,
+      _emit?: unknown,
+      _detail?: string,
+      blockers?: unknown,
+    ) => {
+      seen.push(blockers);
+      return 3;
+    },
+  };
+  const ports = followupPorts(plan, { ...recorder }, {}, () => undefined);
+  assert.ok(ports.followupInputs && ports.followupDecision);
+  ports.followupDecision({ ...ports.followupInputs(catalog), approve: () => assert.fail() });
+  assert.deepEqual(seen, [plan.blockers.map((b) => b.entry)]);
 });
 
 void test("GitLab merge request spellings need association, while issues are unrelated", () => {
@@ -83,3 +102,13 @@ for (const [repo, linkedRepo, label, defer] of [
     else assert.equal(plan().followups[0]?.[1], label);
   });
 }
+
+void test("landing YAML preserves nested followup and review mappings", () => {
+  const data = parseYaml(
+    "followups: [{kind: preferred-review}]\nreview: {authorized_exceptions: [{ref: task}]}",
+  );
+  assert.deepEqual(yamlToPlain(data), {
+    followups: [{ kind: "preferred-review" }],
+    review: { authorized_exceptions: [{ ref: "task" }] },
+  });
+});

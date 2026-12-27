@@ -114,7 +114,7 @@ function handleError(err: unknown, i: Input, gi: Obj, lines: string[]): HoldRes 
   const rec = !hasCap && steps.length > 0 ? steps.join(" && ") : undefined;
   const msg = ld.HOLD + (hasCap ? cap : err.message);
   const stop = ld.hold("review-evidence", msg, !isUnrecorded(i, hasCap));
-  return mkHold(rec !== undefined ? { ...stop, recovery: rec } : stop, lines, gi);
+  return mkHold(rec !== undefined ? Object.assign({}, stop, { recovery: rec }) : stop, lines, gi);
 }
 
 function runPass(passRows: Row[], i: Input, ctx: Ctx, run: Run) {

@@ -3,8 +3,7 @@
 // and holds what it prints until it ends, so a deferred call changes and prints nothing.
 import { Defer } from "../../review/report-text.ts";
 import { given } from "../command.ts";
-import { HOLD, hold } from "../stop.ts";
-import type { LandingStop } from "../stop.ts";
+import { HOLD, hold, type LandingStop } from "../stop.ts";
 import {
   LandingRetry,
   PendingRequiredChecks,
@@ -30,9 +29,11 @@ function valueHold(a: Record<string, unknown>, error: PyValueError): LandingStop
   if (error instanceof UnknownRequiredChecks) a["_landing_recovery"] = error.command;
   if (!given(a, "_landing_recovery")) a["_landing_recovery"] = landingRetry(a, error);
   const reason = error instanceof PendingRequiredChecks ? "checks-pending" : "receipt-or-forge";
-  const stop: LandingStop = { ...hold(reason, HOLD + error.message), withoutInputs: true };
+  const stop: LandingStop = Object.assign({}, hold(reason, HOLD + error.message), {
+    withoutInputs: true as const,
+  });
   const recovery = a["_landing_recovery"];
-  return typeof recovery === "string" ? { ...stop, recovery } : stop;
+  return typeof recovery === "string" ? Object.assign({}, stop, { recovery }) : stop;
 }
 
 function execute(
@@ -49,7 +50,9 @@ function execute(
     done = attempts(ports, a, input, plan);
   } catch (error) {
     if (error instanceof LandingLockUnusable)
-      return { ...hold("receipt-unwritable", HOLD + error.message), withoutInputs: true };
+      return Object.assign({}, hold("receipt-unwritable", HOLD + error.message), {
+        withoutInputs: true as const,
+      });
     if (error instanceof PyValueError) return valueHold(a, error);
     throw error;
   }

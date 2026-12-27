@@ -224,7 +224,10 @@ function softened(entries: readonly Entry[], revisions: ReadonlyMap<number, numb
     for (const at of batch) {
       const [sample, reverted] = result[at] as Revised;
       if (sample.softValue === null) continue;
-      result[at] = [{ ...sample, softValue: 0.5 + 0.5 * rates.of(sample) }, reverted];
+      result[at] = [
+        Object.assign({}, sample, { softValue: 0.5 + 0.5 * rates.of(sample) }),
+        reverted,
+      ];
     }
     for (const at of batch)
       if (entries[at]?.sample.softValue === null) rates.learn(result[at] as Revised);

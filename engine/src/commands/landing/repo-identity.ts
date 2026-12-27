@@ -1,10 +1,8 @@
 // The repository a landing records under: `_landing_repo_identity` and the identity steps of
 // `_landing_policy_body` up to the repository identity hold (cases L3.3-L3.9, L3.N1-L3.N5).
-import { strip } from "../../core/yaml.ts";
-import type { YamlMap } from "../../core/yaml.ts";
+import { strip, type YamlMap } from "../../core/yaml.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { optStr } from "./command.ts";
-import type { LandArgs } from "./command.ts";
+import { optStr, type LandArgs } from "./command.ts";
 import { forgeRef } from "./forge-item.ts";
 import { aliasRepo, repoAliases, repoKey, validRepoName } from "./identity.ts";
 import type { Aliases } from "./identity.ts";
@@ -113,7 +111,9 @@ export function repoIdentity(input: PolicyInput, signal: Signal): RepoIdentity |
   if ("rc" in known) return known;
   if (requested !== null && !blank(expected) && requested !== expected) {
     const action = `ask the owner to decide whether to map ${strip(explicit ?? "")} to ${expected ?? ""} in preferences.ledger.repo_aliases`;
-    return { ...hold("repo-identity", action), gate: { repo: expected, now, grants: {} } };
+    return Object.assign({}, hold("repo-identity", action), {
+      gate: { repo: expected, now, grants: {} },
+    });
   }
   const declared = aliasRepo(input.loaded.identity["Repo-name"], aliases);
   const repo =

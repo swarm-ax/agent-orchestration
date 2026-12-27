@@ -145,9 +145,7 @@ function details(counts: Map<string, number>, ready: boolean, full: boolean) {
     return [`${lines.find((line) => line.includes(" — usable now ("))}; ${more(lines.length - 1)}`];
   return followups.cap(lines, full);
 }
-export function followupPorts<
-  G extends { followupBlockers?: readonly followups.PyObject[]; hold: (reason: string) => number },
->(
+export function followupPorts<G extends Pick<import("./node-review-context.ts").GateLike, "hold">>(
   fu: FollowupPlan | undefined,
   gate: G,
   inputs: Record<string, unknown>,
@@ -167,9 +165,14 @@ export function followupPorts<
     followupDecision: ({ approve }) => {
       if (fu?.reason) {
         inputs["blocking_followups"] = fu.blockers.map((b) => [b.fingerprint, b.reset]);
-        gate.followupBlockers = fu.blockers.map((b) => b.entry);
-        gate.hold(fu.reason);
-        delete gate.followupBlockers;
+        gate.hold(
+          fu.reason,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          fu.blockers.map((b) => b.entry),
+        );
         fu.lines.forEach(emit);
         return { stop: ld.hold(fu.reason, fu.action ?? null, false) };
       }

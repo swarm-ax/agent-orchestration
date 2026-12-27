@@ -99,10 +99,8 @@ function admitted(
 ): LandingPolicy | LandingStop {
   const grants: Record<string, string> = {};
   const gate = { repo: found.repo, now: found.now, grants };
-  const gated = (result: LandingStop): LandingStop => ({
-    ...result,
-    gate: { ...gate, grants: { ...grants } },
-  });
+  const gated = (result: LandingStop): LandingStop =>
+    Object.assign({}, result, { gate: { repo: gate.repo, now: gate.now, grants: { ...grants } } });
   const owner = association(input, found);
   if (owner !== null && "rc" in owner) return gated(owner);
   if (owner !== null) grants["association"] = fingerprint(owner.row);
@@ -143,7 +141,9 @@ function admitted(
   } catch (error) {
     if (!(error instanceof LandingError)) throw error;
     const held = gated(hold(reason, HOLD + error.message));
-    return error.recovery === undefined ? held : { ...held, recovery: error.recovery };
+    return error.recovery === undefined
+      ? held
+      : Object.assign({}, held, { recovery: error.recovery });
   }
 }
 

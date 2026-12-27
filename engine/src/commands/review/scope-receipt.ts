@@ -1,6 +1,6 @@
 import { dirname, join, resolve } from "node:path";
 
-import { assetsPath, preference } from "../../core/entry.ts";
+import { assetsPath, preference, type GitResult } from "../../core/entry.ts";
 import { family, loadCatalog, resolveImplementer } from "../../reviewer-selection/entry.ts";
 import { repoAliases } from "../landing/identity.ts";
 import { reviewCheckoutRepo } from "../ledger/log-repo.ts";
@@ -27,7 +27,7 @@ export function scopeReceipt(
   a: h.Row,
   ctx: Context,
   root: string,
-  git: (args: string[]) => { code: number; text: string },
+  git: (args: string[]) => GitResult,
   range: { base: string; head: string },
   lines: string[],
 ): CommandResult {

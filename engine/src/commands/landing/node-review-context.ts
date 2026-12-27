@@ -28,7 +28,10 @@ export function stopHold<G extends GateLike>(
   em?: Emit,
 ): number {
   if (s.recovery !== undefined) a["_landing_recovery"] = s.recovery;
-  if (s.withoutInputs) delete gt.inputs;
+  if (s.withoutInputs) {
+    delete gt.inputs;
+    gt.setInputs?.(undefined);
+  }
   if (s.gate) gt.repo = s.gate.repo;
   if (s.passed) {
     gt.recordPassed();
@@ -41,10 +44,17 @@ export function stopHold<G extends GateLike>(
 export type GateLike = {
   repo?: Str;
   inputs?: Ns;
+  setInputs?: (inputs: Ns | undefined) => void;
   landingDecision: unknown;
   deferReminder: (fn: () => string | readonly string[] | null, prefix?: string) => void;
-  followupBlockers?: readonly f.PyObject[];
-  hold: (r: string, act?: Str, rec?: boolean, em?: Emit, detail?: string) => number;
+  hold: (
+    r: string,
+    act?: Str,
+    rec?: boolean,
+    em?: Emit,
+    detail?: string,
+    followups?: readonly f.PyObject[],
+  ) => number;
   recordPassed: () => void;
 };
 export type PreSlice = Record<"repoDir" | "assetsPath" | "catalogPath" | "ledgerPath", string> & {

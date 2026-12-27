@@ -57,7 +57,19 @@ function queue(
   try {
     return heldOutput(ports.queue.out, (out) => {
       out("status: " + status);
-      const held = { ...ports.queue, out };
+      const q = ports.queue;
+      const held: FinishPorts["queue"] = {
+        files: q.files,
+        locks: q.locks,
+        context: q.context,
+        out,
+        forge: q.forge,
+        repoDir: q.repoDir,
+        isBaseInvariant: q.isBaseInvariant,
+        verifyLiveRange: q.verifyLiveRange,
+        validateEffect: q.validateEffect,
+        ...(q.declared === undefined ? {} : { declared: q.declared }),
+      };
       if (a["adapter"] !== "github")
         return (
           ports.queueExecutable(held, a, run.current, run.saved, decision, attestation, {

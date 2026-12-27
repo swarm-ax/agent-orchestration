@@ -498,3 +498,19 @@ void test("checkedReviews, validReminder, runIsolatedAdvisories, formatReminders
   assert.deepEqual(deferLines, []);
   assert.equal(deferArgs["target"], undefined);
 });
+
+void test("the pre-lock probe cannot replace the recorder's review inputs", () => {
+  const seen: unknown[] = [];
+  const gate = makeGate(() => undefined);
+  gate.setInputs = (inputs) => void seen.push(inputs);
+  const ports = makePorts([], {
+    landingInputs: (a) => makePreflight(a, () => undefined, { gate }),
+    precheck: ([, pre]) => pre.gate.setInputs?.({ probe: true }),
+    reviewEvidence: ([, pre]) => {
+      pre.gate.setInputs?.({ reviewed: true });
+      return { head: ONCE_H };
+    },
+  });
+  assert.equal(landCheckCmd({ ref: "item-1", risk: "low" }, ports), 0);
+  assert.deepEqual(seen, [{ reviewed: true }]);
+});

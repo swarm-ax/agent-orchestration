@@ -86,44 +86,65 @@ export function remoteChoice(
   return [names.length === 1 ? (names[0] ?? null) : null, true];
 }
 
+// Copy onto a fresh object to preserve the target field order across dynamic projections in scriptc.
 function containedHead(target: Target, facts: TargetFacts, fetch: string, root: string): Target {
   const reason = `head already in target ${facts.branch ?? ""} of ${facts.remote}`;
-  const head = { ...target, kind: "head", reason };
-  if (target.moved) return { ...head, fix: fetch, warnings: [`${reason}; run ${fetch}`] };
+  const head = Object.assign({}, target, { kind: "head", reason });
+  if (target.moved)
+    return Object.assign({}, head, { fix: fetch, warnings: [`${reason}; run ${fetch}`] });
   if (facts.named) {
     const hint = "rerun with --adapter github to read the live base branch";
-    return { ...head, adapter: true, warnings: [`${reason}; ${hint}`] };
+    return Object.assign({}, head, { adapter: true, warnings: [`${reason}; ${hint}`] });
   }
   const setHead = gitFix(root, ["remote", "set-head", facts.remote, "--auto"]);
   const fix = `${gitFix(root, ["fetch", facts.remote])} && ${setHead}`;
   const warning = `${reason}; run ${fix}, or rerun with --adapter github`;
-  return { ...head, fix, adapter: true, warnings: [warning] };
+  return Object.assign({}, head, { fix, adapter: true, warnings: [warning] });
 }
 
 function readTip(target: Target, facts: TargetFacts, ref: string, fetch: string): Target {
   const errors = facts.error === "" ? [] : [facts.error];
   const warnings = [...facts.compatibilityWarnings, ...errors];
-  const read = { ...target, tip: facts.tip, policy: facts.policy, error: facts.error, warnings };
+  const read = Object.assign({}, target, {
+    tip: facts.tip,
+    policy: facts.policy,
+    error: facts.error,
+    warnings,
+  });
   if (!facts.containsBase) {
     const reason = `target ${ref} does not contain the review base`;
     const note = facts.baseOnHead
       ? `${reason}; run ${fetch}`
       : `${reason}, which is not an ancestor of --head either, so the checkout policy applies`;
-    return { ...read, kind: "stale", reason, fix: fetch, warnings: [...warnings, note] };
+    return Object.assign({}, read, {
+      kind: "stale",
+      reason,
+      fix: fetch,
+      warnings: [...warnings, note],
+    });
   }
-  if (!target.moved) return { ...read, fresh: true };
+  if (!target.moved) return Object.assign({}, read, { fresh: true });
   const tip = (facts.authority ?? "").slice(0, 12);
   const reason = truthy(facts.local)
     ? `local ${ref} differs from the target tip ${tip}`
     : `target ${ref} is not fetched`;
   const note = `${reason}; run ${fetch}`;
-  return { ...read, fresh: true, kind: "moved", reason, fix: fetch, warnings: [...warnings, note] };
+  return Object.assign({}, read, {
+    fresh: true,
+    kind: "moved",
+    reason,
+    fix: fetch,
+    warnings: [...warnings, note],
+  });
 }
 
 /** `project_target`: whether one remote's facts name a fresh target; other branches never count. */
 export function projectTarget(facts: TargetFacts, head: string | null, root: string): Target {
   const { remote, branch } = facts;
-  const target = { ...blankTarget(remote, head, facts.base), branch, moved: factsMoved(facts) };
+  const target = Object.assign({}, blankTarget(remote, head, facts.base), {
+    branch,
+    moved: factsMoved(facts),
+  });
   if (branch === null || branch === "") {
     const setHead = gitFix(root, ["remote", "set-head", remote, "--auto"]);
     const fix = `${gitFix(root, ["fetch", remote])} && ${setHead}`;
@@ -131,27 +152,31 @@ export function projectTarget(facts: TargetFacts, head: string | null, root: str
     const setup = `cd ${dir} && git fetch ${name} && git remote set-head ${name} --auto`;
     const reason = `default branch of ${remote} is unknown`;
     const warnings = [`target ${reason}; run ${fix}`];
-    return { ...target, kind: "default", reason, fix, setup, warnings };
+    return Object.assign({}, target, { kind: "default", reason, fix, setup, warnings });
   }
   const ref = `${remote}/${branch}`;
   const fetch = gitFix(root, ["fetch", remote, branch]);
   if (!truthy(facts.tip)) {
     const reason = `target ${ref} is not fetched`;
-    return {
-      ...target,
+    return Object.assign({}, target, {
       kind: "fetch",
       reason,
       fix: fetch,
       setup: fetch,
       warnings: [`${reason}; run ${fetch}`],
-    };
+    });
   }
-  const tipped = { ...target, skillHold: facts.skillHold };
+  const tipped = Object.assign({}, target, { skillHold: facts.skillHold });
   if (facts.containsHead) return containedHead(tipped, facts, fetch, root);
   if (facts.refetch !== "") {
     const reason = `cannot read the policy of target ${ref}: its objects are missing from this checkout`;
     const warning = `target unknown: ${reason}, so the checkout policy applies; run ${facts.refetch}`;
-    return { ...tipped, kind: "unreadable", reason, fix: facts.refetch, warnings: [warning] };
+    return Object.assign({}, tipped, {
+      kind: "unreadable",
+      reason,
+      fix: facts.refetch,
+      warnings: [warning],
+    });
   }
   return readTip(tipped, facts, ref, fetch);
 }
@@ -163,20 +188,25 @@ export function projectHead(remote: string, root: string, value: string, shape: 
   else if (shape === "tree" || shape === "blob")
     reason = `--head ${value} is a ${shape}, not a commit`;
   const warnings = [`target unknown: ${reason}, so the checkout policy applies`];
-  const target = { ...blankTarget(remote, null, null), kind: "unresolved", reason, warnings };
+  const target = Object.assign({}, blankTarget(remote, null, null), {
+    kind: "unresolved",
+    reason,
+    warnings,
+  });
   if (shape === "tree") {
     const commit = gitFix(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
     const tree = `${gitFix(root, ["rev-parse", "--verify"])} "$commit^{tree}"`;
     const test = `test "$(${tree})" = ${shellQuote(value)}`;
     const resolve = `REVIEW_HEAD=$(commit=$(${commit}) && ${test} && echo "$commit")`;
-    return { ...target, ask: "commit that tree", resolve };
+    return Object.assign({}, target, { ask: "commit that tree", resolve });
   }
-  if (shape === "absent") return { ...target, fix: gitFix(root, ["fetch", remote, value]) };
+  if (shape === "absent")
+    return Object.assign({}, target, { fix: gitFix(root, ["fetch", remote, value]) });
   if (shape === "other") {
     const commit = gitFix(root, ["rev-parse", "--verify", "--end-of-options", `${value}^{commit}`]);
-    return { ...target, resolve: `REVIEW_HEAD=$(${commit})` };
+    return Object.assign({}, target, { resolve: `REVIEW_HEAD=$(${commit})` });
   }
-  return { ...target, ask: "set REVIEW_HEAD to the reviewed commit SHA" };
+  return Object.assign({}, target, { ask: "set REVIEW_HEAD to the reviewed commit SHA" });
 }
 
 /** `_follow`: take the redirected projection, but keep what the anchor's facts established. */
@@ -184,15 +214,20 @@ export function follow(anchor: Target, chosen: Target, other: string): Target {
   const where = `${anchor.remote ?? "None"}/${anchor.branch ?? "None"}`;
   const labelled = anchor.error === "" ? "" : `${anchor.error} at ${where}`;
   const carried = anchor.warnings.map((warning) => (warning === anchor.error ? labelled : warning));
-  const result = {
-    ...chosen,
+  const result = Object.assign({}, chosen, {
     warnings: [...carried, ...chosen.warnings],
     error: chosen.error === "" ? labelled : chosen.error,
     skillHold: truthy(chosen.skillHold) ? chosen.skillHold : anchor.skillHold,
-  };
+  });
   if (!anchor.moved && anchor.kind !== "stale") return result;
   const reason = `${anchor.reason} (its Prod-remote chose ${other})`;
-  return { ...result, kind: "moved", moved: true, adapter: false, fix: anchor.fix, reason };
+  return Object.assign({}, result, {
+    kind: "moved",
+    moved: true,
+    adapter: false,
+    fix: anchor.fix,
+    reason,
+  });
 }
 
 /** The inputs of `project_remote`; `facts` holds the remotes gathered so far. */
@@ -218,25 +253,20 @@ function noRemote(input: RemoteInput, warnings: readonly string[]): Target {
     "target unknown: the checkout has no remote, so the checkout policy applies; " +
     "add the target repository as a remote or use a forge adapter";
   const reason = "determine the target tip: add a matching remote or use a forge adapter";
-  return {
-    ...blankTarget(null, input.head, null),
+  return Object.assign({}, blankTarget(null, input.head, null), {
     warnings: [...warnings, unknown],
     setup,
     kind: "no-remote",
     reason,
-  };
+  });
 }
 
-const unknownRemote = (
-  head: string | null,
-  reason: string,
-  warnings: readonly string[],
-): Target => ({
-  ...blankTarget(null, head, null),
-  kind: "remote",
-  reason,
-  warnings: [...warnings, `target remote unknown; ${reason}`],
-});
+const unknownRemote = (head: string | null, reason: string, warnings: readonly string[]): Target =>
+  Object.assign({}, blankTarget(null, head, null), {
+    kind: "remote",
+    reason,
+    warnings: [...warnings, `target remote unknown; ${reason}`],
+  });
 
 function prodRemote(target: Target): string | null {
   const value = target.policy["Prod-remote"];
@@ -251,7 +281,7 @@ function redirect(input: RemoteInput, remote: string, result: Target): Target | 
   if (other === null || other === "" || other === remote) return result;
   if (!input.names.includes(other)) {
     const warning = `Prod-remote ${other} is absent, using ${remote}`;
-    return { ...result, warnings: [warning, ...result.warnings] };
+    return Object.assign({}, result, { warnings: [warning, ...result.warnings] });
   }
   const facts = input.facts.get(other);
   if (facts === undefined) return other;
@@ -287,5 +317,5 @@ export function projectRemote(input: RemoteInput): Target | string {
   const projected = projectTarget(facts, head, input.root);
   const result = anchored ? redirect(input, remote, projected) : projected;
   if (typeof result === "string") return result;
-  return { ...result, warnings: [...warnings, ...result.warnings] };
+  return Object.assign({}, result, { warnings: [...warnings, ...result.warnings] });
 }

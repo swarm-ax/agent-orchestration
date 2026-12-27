@@ -286,6 +286,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
     },
   });
   pre.gate.inputs = pre.gateInputs = res.gateInputs;
+  pre.gate.setInputs?.(res.gateInputs);
   for (const l of res.lines) em(l);
   return res.kind !== "hold" ? res.evidence : stopHold(a, pre.gate, res.stop, "review", em);
 }
@@ -379,7 +380,7 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
       const pf = pre.landingPreflight ?? defer("missing landingPreflight");
       const admission = { raw: replay, ledgerRealpath: files.realpath(lp) };
       const fp = p9a.nodeFinishPorts(
-        { ...o, out: em },
+        Object.assign({}, o, { out: em }),
         c.a,
         pre.decidedAssets,
         rc.recheck,
