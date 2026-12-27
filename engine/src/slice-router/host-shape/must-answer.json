@@ -1217,7 +1217,12 @@
   },
   {
     "args": ["status", "claude", "low"],
-    "expect": "deferred: invalid or scoped provider aliases",
+    "expect": "handled",
+    "stage": 4
+  },
+  {
+    "args": ["status", "sorrel-account", "ok", "--now", "2026-12-27T12:00:00+00:00"],
+    "expect": "handled",
     "stage": 4
   },
   {

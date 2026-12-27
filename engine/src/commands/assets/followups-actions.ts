@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 
 import { preference } from "../../core/assets.ts";
-import { splitLines, stripComment, type YamlMap, type YamlValue } from "../../core/yaml.ts";
+import { splitLines, strip, stripComment, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { shown } from "../../supervision/text.ts";
@@ -35,12 +35,12 @@ const ESC: Readonly<Record<string, string>> = {
 };
 
 export function detectHarness(env: Env): string | undefined {
-  const explicit = env.AGENT_ORCHESTRATION_HARNESS?.trim();
-  if (explicit !== undefined && explicit !== "") return explicit;
-  const t3 = env.T3CODE_THREAD_ID?.trim();
-  if (t3 !== undefined && t3 !== "") return "t3";
-  const codex = env.CODEX_THREAD_ID?.trim();
-  return codex !== undefined && codex !== "" ? "codex" : undefined;
+  const explicit = strip(env.AGENT_ORCHESTRATION_HARNESS ?? "");
+  if (explicit !== "") return explicit;
+  const t3 = strip(env.T3CODE_THREAD_ID ?? "");
+  if (t3 !== "") return "t3";
+  const codex = strip(env.CODEX_THREAD_ID ?? "");
+  return codex !== "" ? "codex" : undefined;
 }
 function mergeMaps(base: YamlMap, overlay: YamlMap): YamlMap {
   const out: YamlMap = new Map(base);

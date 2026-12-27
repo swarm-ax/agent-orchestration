@@ -13,9 +13,9 @@ import {
   handled,
   type CommandResult,
 } from "../shared/result.ts";
-import { admitAssetsMapping } from "./admit.ts";
 import { AssetsContentionError, AssetsTargetError, quoteSingleLine } from "./lock.ts";
 import { editProviderLines, finalizeAssetsText, prepareAssetsLines } from "./provider-edit.ts";
+import { statusAssetsReader } from "./status-assets.ts";
 import {
   editAssetsTransaction,
   nodeAssetsFileOps,
@@ -190,9 +190,10 @@ function applyStatusTransform(
   exists: boolean,
   parsed: ParsedStatus,
   nowIso: string,
-): Buffer | undefined {
+  readAssets: ReturnType<typeof statusAssetsReader>,
+): { next: Buffer | undefined; durability: boolean } {
   const originalText = exists ? decodeUtf8(bytes) : undefined;
-  if (originalText !== undefined) admitAssetsMapping(originalText);
+  const assets = readAssets(originalText ?? "");
   const original = originalText === undefined ? [] : splitLines(originalText);
   const base = prepareAssetsLines(originalText, nowIso);
   const clearKeys = parsed.state === "ok" ? CLEAR_ON_OK : NO_CLEAR;
@@ -202,9 +203,13 @@ function applyStatusTransform(
     { status: parsed.state },
     nowIso,
     clearKeys,
+    assets,
   );
   const rendered = finalizeAssetsText(original, next);
-  return rendered === undefined ? undefined : Buffer.from(rendered, "utf8");
+  return {
+    next: rendered === undefined ? undefined : Buffer.from(rendered, "utf8"),
+    durability: preference(assets, "daemon.durability") === "on",
+  };
 }
 
 function preflightTarget(
@@ -212,6 +217,7 @@ function preflightTarget(
   parsed: ParsedStatus,
   nowIso: string,
   ops: AssetsFileOps,
+  readAssets: ReturnType<typeof statusAssetsReader>,
 ): boolean {
   let realPath: string;
   try {
@@ -225,14 +231,13 @@ function preflightTarget(
   } catch {
     deferNow("assets target unreadable");
   }
-  if (snapshot === undefined) {
-    applyStatusTransform(Buffer.alloc(0), false, parsed, nowIso);
-    return false;
-  }
-  const assets = admitAssetsMapping(decodeUtf8(snapshot.bytes));
-  const durability = preference(assets, "daemon.durability") === "on";
-  applyStatusTransform(snapshot.bytes, true, parsed, nowIso);
-  return durability;
+  return applyStatusTransform(
+    snapshot?.bytes ?? Buffer.alloc(0),
+    snapshot !== undefined,
+    parsed,
+    nowIso,
+    readAssets,
+  ).durability;
 }
 
 /** A writer's answer once it may no longer defer: it already holds lock K. */
@@ -258,12 +263,13 @@ export function runStatusCommand(
     const nowIso = formatStatusNow(parsed.now, env);
     const ops: AssetsFileOps = { ...nodeAssetsFileOps(), ...options?.ops };
     const targetArg = parsed.assets ?? assetsPath(env, home);
-    const durability = preflightTarget(targetArg, parsed, nowIso, ops);
+    const readAssets = statusAssetsReader(env);
+    const durability = preflightTarget(targetArg, parsed, nowIso, ops, readAssets);
     const rerunArgv = options?.rerunArgv ?? ["orch.py", "status", ...argv];
     try {
       editAssetsTransaction(
         targetArg,
-        ({ bytes, exists }) => applyStatusTransform(bytes, exists, parsed, nowIso),
+        ({ bytes, exists }) => applyStatusTransform(bytes, exists, parsed, nowIso, readAssets).next,
         {
           argv: rerunArgv,
           create: true,
