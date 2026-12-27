@@ -270,7 +270,13 @@ function verdict(binary: string, ran: Ran, listed: boolean): string | undefined 
       ? `${ran.row.args.join(" ")}: answers natively now; remove it from ${GAPS}`
       : undefined;
   if (ran.row.launcher !== undefined)
-    return named(binary, ran, "inspect the installed launcher route and its expected result");
+    return named(
+      binary,
+      ran,
+      ran.code === 97 && !expectsFallback(ran.row)
+        ? "check RELEASED in orch-launcher.sh; if the command was removed, update the row in must-answer.json"
+        : "inspect the installed launcher route and its expected result",
+    );
   if (!listed) return named(binary, ran, `or list it in ${GAPS} with a reason and an owner`);
   // The list holds a known fall to Python; a crash or another exit there is a new failure.
   if (ran.code !== 97)

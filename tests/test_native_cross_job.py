@@ -63,6 +63,16 @@ class NativeCrossJobAndSourceSelection(unittest.TestCase):
         cross = self.jobs["native-linux-cross"]
         self.assertIn("TMPDIR=/tmp node tooling/parity/must-native.ts", cross)
 
+    def test_launcher_paths_trigger_native_host_parity(self):
+        selection = self.jobs["native-selection"]
+        paths = selection.split('if git diff --quiet --no-renames "$CANDIDATE_BASE" HEAD -- engine/src/slice-router/host-shape/must-answer.json', 1)[1].split("; then", 1)[0]
+        for path in (
+            "engine/tooling/parity/must-native-host.ts",
+            "skills/agent-orchestration/scripts/orch",
+            "skills/agent-orchestration/scripts/orch-launcher.sh",
+        ):
+            self.assertIn(path, paths.split())
+
     def test_no_workflow_or_test_references_old_cross_matrix_job_names(self):
         old_names = ("native-linux-cross (", "Native cross-build (")
         for directory in (ROOT / ".github/workflows", ROOT / "tests"):

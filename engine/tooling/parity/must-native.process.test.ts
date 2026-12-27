@@ -242,6 +242,13 @@ log) ${fallsBack} ;;`,
     { args: ["log"], expect: "deferred: flag needs argparse", launcher: true },
   ];
   assert.deepEqual(check(installed, releaseRows, [], same(installed)), []);
+  const unexpectedFallback = binary("unexpected-fallback", `snapshot) ${fallsBack} ;;`);
+  const [routingProblem] = check(unexpectedFallback, releaseRows.slice(0, 1), [], same(installed));
+  assert.match(routingProblem ?? "", /fell to Python \(exit 97\)/u);
+  assert.match(
+    routingProblem ?? "",
+    /RELEASED in orch-launcher\.sh.*update the row in must-answer\.json/u,
+  );
   const writesThenDefers = binary("writes-before-defer", `log) touch unwanted; ${fallsBack} ;;`);
   const [problem] = check(writesThenDefers, releaseRows.slice(1), [], same(installed));
   assert.match(problem ?? "", /Python fallback changed the host/u);

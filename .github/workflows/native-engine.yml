@@ -358,6 +358,8 @@ jobs:
                 engine/tooling/parity/must-native-static.test.ts engine/tooling/parity/write-guard.ts \
                 skills/agent-orchestration/SKILL.md \
                 skills/agent-orchestration/catalog.yaml \
+                skills/agent-orchestration/scripts/orch \
+                skills/agent-orchestration/scripts/orch-launcher.sh \
                 skills/agent-orchestration/assets/; then
                 echo 'run_host=false' >> "$GITHUB_OUTPUT"
               else
