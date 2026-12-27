@@ -15,6 +15,34 @@ type Env = Readonly<Record<string, string | undefined>>;
 type Ns = Record<string, unknown>;
 type Batch = { entries: Entry[]; pending: guard.GovernanceArchiveBatch["pending"] };
 type View = Batch & { journal: guard.ReadJournal; invalidates: guard.TailInvalidates };
+
+// Only canonical JSON round-trips byte for byte. Duplicate keys (even escaped
+// ones) disappear on re-encoding, so they still reach the strict Python codec.
+function safeLive(value: unknown, depth: number): boolean {
+  if (typeof value === "number")
+    return Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER;
+  if (value === null || typeof value !== "object") return true;
+  if (depth >= 64) return false;
+  return Object.values(value).every((child) => safeLive(child, depth + 1));
+}
+
+function liveRow(text: string): f.PyJson | undefined {
+  if (text.startsWith("{") && !text.includes("\\u0000")) {
+    try {
+      const parsed = JSON.parse(text) as Ns;
+      if (safeLive(parsed, 0) && JSON.stringify(parsed) === text) {
+        const event = parsed["event"];
+        if (typeof event === "string" && guard.ALWAYS_IRRELEVANT_EVENTS.has(event))
+          return undefined;
+        return projectedValue(parsed, true);
+      }
+    } catch {
+      // The original reader owns malformed rows and all numeric/depth deferrals.
+    }
+  }
+  return f.pyJsonLoads(text, true);
+}
+
 function scanLive(scan: guard.LedgerScan, entries: Entry[], seen: { pos: number }): void {
   try {
     for (const text of streamLedgerLines(scan.readActiveChunks(), (_kind, reason) =>
@@ -22,7 +50,8 @@ function scanLive(scan: guard.LedgerScan, entries: Entry[], seen: { pos: number 
     )) {
       const pos = seen.pos++;
       if (strip(text) === "") continue;
-      const row = f.pyJsonLoads(text, true);
+      const row = liveRow(text);
+      if (row === undefined) continue;
       if (!f.isDict(row)) return defer("malformed ledger row");
       const event = row.get("event");
       if (typeof event !== "string" || !guard.ALWAYS_IRRELEVANT_EVENTS.has(event))
@@ -36,22 +65,25 @@ function scanLive(scan: guard.LedgerScan, entries: Entry[], seen: { pos: number 
 }
 
 // The archive codec marks Python floats, including integral ones, with a reserved key.
-function archivedValue(value: unknown): f.PyJson {
+// Live decimals round-trip only when non-integral. A spelling like 1.0 or 1e0
+// changes on re-encoding and therefore goes through pyJsonLoads instead.
+function projectedValue(value: unknown, live = false): f.PyJson {
   if (value === null || typeof value === "boolean" || typeof value === "string") return value;
   if (typeof value === "number" && Number.isSafeInteger(value)) return value;
-  if (Array.isArray(value)) return value.map(archivedValue);
+  if (live && typeof value === "number") return new f.PyFloat(value);
+  if (Array.isArray(value)) return value.map((item) => projectedValue(item, live));
   if (typeof value !== "object") return defer("unsupported archive number");
   const obj = value as Ns;
   const marked = obj["\0float"];
   if (typeof marked === "number" && Object.keys(obj).length === 1) return new f.PyFloat(marked);
-  return new Map(Object.entries(obj).map(([k, v]) => [k, archivedValue(v)]));
+  return new Map(Object.entries(obj).map(([k, v]) => [k, projectedValue(v, live)]));
 }
 
 function readGovernanceLedger(scan: guard.LedgerScan, env: Env): Batch {
   const batch = guard.loadGovernanceArchives(scan.archives, env, { stopOnInvalid: true });
   if (batch.firstMalformed !== null) return defer("malformed ledger row");
   const entries: Entry[] = batch.entries.map(([pos, row]) => {
-    const value = archivedValue(row);
+    const value = projectedValue(row);
     if (!f.isDict(value)) return defer("malformed ledger row");
     return [pos, value];
   });
@@ -124,7 +156,7 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
     if (invalidates(row) || sharesCap(p, row)) return true;
     // A structurally disjoint ref can still require Python in the Node preflight.
     if (!guard.ALWAYS_IRRELEVANT_EVENTS.has(String(row.event))) {
-      const value = archivedValue(row);
+      const value = projectedValue(row);
       if (!f.isDict(value)) return true;
       check(reviewRow(value, { allowFloat: true }));
     }

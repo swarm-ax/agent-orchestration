@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { nodeCompositorPorts } from "./entry-p9b.ts";
+import { pyJsonLoads } from "./forge/entry.ts";
 
 function scratch(t: TestContext) {
   const dir = fs.mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "landing-live-"));
@@ -58,4 +59,28 @@ void test("the live reader preserves the original deferral for unsafe or malform
   assert.throws(() => read('{"event":"usage","count":9007199254740992}'), {
     message: "JSON integer beyond 2**53",
   });
+});
+
+void test("live projection keeps positions, nested mappings, floats and reserved keys", (t) => {
+  const read = scratch(t);
+  const lines = [
+    '{"event":"select","data":[true,{"n":-123,"k":null}],"text":"é"}',
+    '{"event":"select","data":{"\\u0000float":2}}',
+    '{"event":"select","metrics":[1.25,-0.125,1e-7]}',
+    '{"event":"select","cost":1.0,"small":1e-7,"delta":-0}',
+    '{"event":"select","data":{"__proto__":"value","constructor":1}}',
+    '{"event":"select","data":{"2":2,"1":1}}',
+    '{"event":"select","data":' + "[".repeat(65) + "0" + "]".repeat(65) + "}",
+  ];
+  const separator = '\n{"event":"gate"}\n{"event":"quota-sample"}\n\n';
+  assert.deepEqual(
+    read(lines.join(separator)),
+    lines.map((line, i) => [4 * i, pyJsonLoads(line, true)]),
+  );
+  assert.throws(
+    () => read('{"event":"usage","data":' + "[".repeat(200) + "0" + "]".repeat(200) + "}"),
+    {
+      message: "JSON nests too deep to decide Python's RecursionError",
+    },
+  );
 });
