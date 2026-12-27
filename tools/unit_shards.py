@@ -252,10 +252,10 @@ ENGINE_INPUTS = {
     "src/parity/regex.ts": CLI_TESTS | PROJECTION_TESTS | {"test_slice3b2_lineage_ratchet"},
     **{f"src/{name}.ts": CLI_TESTS for name in (
         "cli", "cli-routes", "contracts", "dispatcher", "encode-page", "encoding",
-        "exit-status", "main", "review-projection", "reviews", "rpc-wire", "stdin-handover",
+        "exit-status", "main", "review-projection", "reviews", "rpc-backend", "rpc-wire", "stdin-handover",
     )},
     **{f"src/{name}.ts": DAEMON_TESTS for name in (
-        "daemon", "daemon-checkout", "daemon-client", "daemon-events", "daemon-frames", "daemon-group",
+        "daemon", "daemon-checkout", "daemon-client", "daemon-error", "daemon-events", "daemon-frames", "daemon-group",
         "daemon-http", "daemon-lanes", "daemon-ledger-rpc", "daemon-ledger-session", "daemon-ledger-tail",
         "daemon-path", "daemon-pool", "daemon-rpc", "daemon-runtime-services",
         "daemon-services-rpc", "daemon-settings", "daemon-worker", "rpc-shape", "skill-dir",
@@ -341,11 +341,11 @@ ENGINE_STANDALONE = {
         "daemon-group", "daemon-group.process", "daemon-http.process", "daemon-keepalive.process",
         "daemon-lanes", "daemon-lanes.process", "daemon-ledger-rpc", "daemon-ledger-rpc.process",
         "daemon-parity.process", "daemon-services",
-        "daemon-services-rpc", "daemon-settings", "daemon.process", "dispatcher", "dispatcher.process",
+        "daemon-services-rpc", "daemon-settings", "daemon-ts-backend.process", "daemon.process", "dispatcher", "dispatcher.process",
         "doctor-cli", "lifecycle-commands", "lifecycle-events",
         "lifecycle-hook-cli", "lifecycle-hook-cli.process", "lifecycle-hook-entry.process", "lifecycle-install",
         "lifecycle-install.process", "lifecycle-projection", "lifecycle-supervisor.process", "main", "receipt",
-        "reviews", "rpc-wire", "skill-only.process", "tools-cli", "tools-cli-diff.process", "tools-cli.process",
+        "reviews", "rpc-transport.process", "rpc-wire", "skill-only.process", "tools-cli", "tools-cli-diff.process", "tools-cli.process",
         "review-pack-native.process", "tools-cli-reviewers.process",
     )},
     *{f"tooling/{name}.test.ts" for name in (

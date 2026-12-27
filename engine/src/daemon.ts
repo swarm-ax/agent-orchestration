@@ -18,7 +18,7 @@ import { rpcErrorReply } from "./daemon-error.ts";
 import * as df from "./daemon-frames.ts";
 import {
   LanePool,
-  isolated,
+  classifyLane,
   controlFrame,
   frame,
   matchesCaller,
@@ -49,6 +49,13 @@ function splitBatch(items: unknown[]) {
     items.some(isServiceRpc) ||
     items.some(isLedgerRpc)
   );
+}
+
+function isolated(request: unknown, ts: boolean): boolean {
+  if (Array.isArray(request))
+    return ts && request.some((item: unknown) => !Array.isArray(item) && isolated(item, ts));
+  const lane = classifyLane(request);
+  return lane === "slow-io" || (ts && lane === "mutate-fast");
 }
 
 function splitRefusal(request: (Frame | null)[], line: string) {

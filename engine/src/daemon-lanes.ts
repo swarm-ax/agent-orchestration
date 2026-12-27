@@ -249,13 +249,6 @@ export function classifyLane(request: unknown): Lane {
   return method === "mutate" ? "mutate-fast" : "query-fast";
 }
 
-export function isolated(request: unknown, ts: boolean): boolean {
-  if (Array.isArray(request))
-    return ts && request.some((item: unknown) => !Array.isArray(item) && isolated(item, ts));
-  const lane = classifyLane(request);
-  return lane === "slow-io" || (ts && lane === "mutate-fast");
-}
-
 export function shouldSplitLaneBatch(items: unknown[]): boolean {
   return items.some((item) => classifyLane(item) === "slow-io");
 }
