@@ -21,6 +21,7 @@ export function receiptFor(
 ): (base: unknown, head: unknown) => Row {
   return (base: unknown, head: unknown): Row => {
     let found: Row | undefined;
+    let evidence: Row | undefined;
     for (const [, raw] of entries) {
       if (
         raw.get("event") !== "implementation" ||
@@ -30,11 +31,15 @@ export function receiptFor(
         !matches(p, raw.get("ref"), parseForgeItem(p.ref) !== undefined)
       )
         continue;
-      const { ref_identity: _identity, ref_shadow: _shadow, ...row } = reviewRow(raw);
-      const next = { ...row, ref: p.ref };
-      if (found && !pyEquals(found, next))
+      // _unique_scope_receipt ignores identity metadata only for equality. The
+      // first full receipt, including that metadata, is hashed as evidence.
+      const row = reviewRow(raw);
+      const { ref_identity: _identity, ref_shadow: _shadow, ...rest } = row;
+      const next = { ...rest, ref: p.ref };
+      if (evidence && !pyEquals(evidence, next))
         throw new PyValueError("reconcile conflicting scope author receipts for the current range");
-      found = next;
+      evidence = next;
+      found ??= { ...row, ref: p.ref };
     }
     return found ?? {};
   };
@@ -49,8 +54,7 @@ export function authorRuns(
     const runs = new Set<string>();
     for (const [, r] of entries(strict)) {
       const ev = r.get("event");
-      if (ev !== "self-review" && ev !== "select" && ev !== "complete" && ev !== "implementation")
-        continue;
+      if (ev !== "self-review" && ev !== "select" && ev !== "complete") continue;
       if (
         ev !== "self-review" &&
         !["implementer", "orchestrator"].includes(String(entryRole({ role: r.get("role") })))

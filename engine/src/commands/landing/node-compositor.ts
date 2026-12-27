@@ -20,7 +20,8 @@ import * as nr from "./node-reviews.ts";
 type Env = nf.p9a.NodeLandingEnv;
 type Ns = Record<string, unknown>;
 type NodeGate = p8.CompositorGate & nr.GateLike;
-type NodePre = p8.CompositorPreflight & nr.PreSlice & { gate: NodeGate };
+type NodePre = p8.CompositorPreflight &
+  nr.PreSlice & { gate: NodeGate; owners: readonly ld.LegacyOwner[] };
 type NodePol = p8.CompositorPolicy & nr.PolSlice;
 type Ctx = readonly [Ns, p8.CompositorPreflight, p8.CompositorPolicy];
 export type NodeCompositorOptions = Partial<{
@@ -195,6 +196,7 @@ export function nodeCompositorPorts(
       verifyInputs = nr.watchInputs(dirOf(a), inputs, o.env, ld.named(a, "target"));
       const [as, lr] = [rh.readAssetsFile(ap, true), files.realpath(lp)];
       const env: Env = Object.assign({}, envO, { out: emit, assets: as.map });
+      const owners = nr.validatedOwners(as.map);
       nf.p9a.minimalIdentityRouter(as.map, null);
       let repoDir = exp(ld.optStr(a, "repo") ?? ".");
       const read = (x: ld.LandArgs) => (existsSync(apOf(x)) ? readFileSync(apOf(x), "utf8") : "");
@@ -224,7 +226,7 @@ export function nodeCompositorPorts(
         : null;
       const [clearing, item] = [ld.named(a, "clear_followup"), res.prepared?.item ?? null];
       const assets = as.map;
-      const m1 = { gate, replay: res.replay, clearing, item, prepared, li: res, repoDir };
+      const m1 = { owners, gate, replay: res.replay, clearing, item, prepared, li: res, repoDir };
       const m2 = { assetsPath: ap, catalogPath, ledgerPath: lp, assets, decidedAssets: decided };
       const result: NodePre = {
         ...m1,
@@ -248,7 +250,7 @@ export function nodeCompositorPorts(
       const ledgerRepos = (ref: string) => {
         snap.ensureLoaded();
         const git = nf.nodeCheckoutGit(env, repoDir);
-        const names = nr.ledgerNames(snap.entries() ?? [], ref, git);
+        const names = nr.ledgerNames(snap.entries() ?? [], ref, git, emit);
         checkNames = (entries) => {
           const prior = names.filter((n) => n !== pre.gate.repo);
           const next = nr.ledgerNames(entries, ref, git).filter((n) => n !== pre.gate.repo);
@@ -256,7 +258,11 @@ export function nodeCompositorPorts(
         };
         return names;
       };
-      const facts: ld.PolicyFacts = { ...nf.nodePolicyFacts(env, pfO), ledgerRepos };
+      const facts: ld.PolicyFacts = {
+        ...nf.nodePolicyFacts(env, pfO),
+        ledgerRepos,
+        legacyItemRefs: () => pre.owners,
+      };
       const p1 = {
         a,
         replay,
@@ -322,6 +328,7 @@ export function nodeCompositorPorts(
       const issues = pre.prepared?.state.linked_issues ?? [];
       const check = nr.entryCheck(a, pol.lp, git, o.env, true, issues, later);
       const checkSelection = nr.protocolSelectionCheck(pol.lp);
+      const checkLegacy = nr.legacyCheck(pol.lp);
       verifyInputs();
       snap.configure({
         a,
@@ -329,6 +336,7 @@ export function nodeCompositorPorts(
         issues,
         check: (row) => {
           checkSelection(row);
+          checkLegacy(row);
           check(row);
         },
         checkNames,

@@ -45,7 +45,7 @@ function mappedRow(input: LandingRowsInput, raw: Entry[1]): boolean {
   );
 }
 
-function validLegacy(
+export function validLegacy(
   row: Row,
   item: Parameters<typeof legacy.legacyIdentity>[1],
   aliases: legacy.Aliases,
