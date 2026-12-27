@@ -10,7 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
+import { createConnection, createServer, type AddressInfo, type Socket } from "node:net";
 import test from "node:test";
 
 import fc from "fast-check";
@@ -104,6 +104,7 @@ const call = (id: number, command: string, argv: string[] = [], method = "mutate
   params: { command, argv },
 });
 const fast = call(2, "surface", [], "query");
+const fixtureDeadlineMs = 30_000;
 const deferred = (id: number) =>
   call(id, "decide", [
     "plan.md",
@@ -116,17 +117,25 @@ const deferred = (id: number) =>
 
 async function fixture(t: test.TestContext, durable = false) {
   let cleanup: (() => Promise<void>) | undefined;
-  t.after(() => cleanup?.());
+  const connections = new Set<Socket>();
+  t.after(async () => {
+    for (const socket of connections) socket.destroy();
+    await cleanup?.();
+  });
   const { dir } = isolate(t);
   cpSync("contracts", dir + "/engine/contracts", { recursive: true });
   process.env.XDG_CONFIG_HOME = dir + "/.config";
   process.env.AO_LANE2_MAX_WORKERS = "1";
-  process.env.AO_LANE2_TIMEOUT_MS = "3000";
+  process.env.AO_LANE2_TIMEOUT_MS = "12000";
   writeFileSync(
     dir + "/assets.yaml",
     "preferences:\n  daemon:\n    mode: on\n    durability: " + (durable ? "on" : "off") + "\n",
   );
-  const gate = createServer();
+  const gate = createServer((socket) => {
+    connections.add(socket);
+    socket.once("close", () => connections.delete(socket));
+    socket.resume();
+  });
   gate.listen(0, "127.0.0.1");
   await once(gate, "listening");
   t.after(() => {
@@ -140,7 +149,7 @@ assert ("--durable" in sys.argv) == ${durable ? "True" : "False"}
 def handle(req):
     cmd = req["params"]["command"]
     if cmd == "land-check" or req["id"] >= 90:
-        with socket.create_connection(("127.0.0.1",${(gate.address() as AddressInfo).port}),timeout=7) as gate:
+        with socket.create_connection(("127.0.0.1",${(gate.address() as AddressInfo).port})) as gate:
             gate.recv(1)
     return dict(jsonrpc="2.0",id=req["id"],result=dict(status=0,stdout=f"py:{cmd}:{os.getpid()}",stderr=""))
 for line in sys.stdin:
@@ -161,18 +170,42 @@ for line in sys.stdin:
     child.kill();
     await done;
   };
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  const [startup] = (await once(child.stdout, "data", {
+    signal: AbortSignal.timeout(fixtureDeadlineMs),
+  })) as [Buffer];
+  assert.ok(startup.toString().startsWith("listening "), startup.toString());
   const { remote } = await client(dir);
   const ready = async () =>
-    (await once(gate, "connection", { signal: AbortSignal.timeout(5000) })) as [
-      import("node:net").Socket,
+    (await once(gate, "connection", { signal: AbortSignal.timeout(fixtureDeadlineMs) })) as [
+      Socket,
     ];
+  async function dropReply(raw: string) {
+    const entered = ready();
+    const controller = new AbortController();
+    const pending = remote(
+      raw,
+      (path) => createConnection({ path, signal: controller.signal }),
+      fixtureDeadlineMs,
+    );
+    let connection: Socket | undefined;
+    try {
+      [connection] = await Promise.race([
+        entered,
+        pending.then(() => assert.fail("RPC finished before the worker entered the gate")),
+      ]);
+      controller.abort();
+      return await pending;
+    } finally {
+      if (connection === undefined) controller.abort();
+      else connection.destroy();
+    }
+  }
   const calls = () =>
     readFileSync(log, "utf8")
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line) as unknown);
-  return { dir, remote, ready, calls };
+  return { dir, remote, ready, dropReply, calls };
 }
 
 for (const durable of [true, false]) {
@@ -187,11 +220,20 @@ for (const durable of [true, false]) {
           fast,
         ]),
         undefined,
-        10000,
+        fixtureDeadlineMs,
       );
-      await entered;
-      const concurrent = await remote(JSON.stringify(fast), undefined, 1500);
-      assert.ok(concurrent?.includes("py:surface") === true);
+      const [connection] = await Promise.race([
+        entered,
+        batch.then(() => assert.fail("Batch finished before the slow worker entered the gate")),
+      ]);
+      const concurrent = await Promise.race([
+        remote(JSON.stringify({ ...fast, id: 3 }), undefined, fixtureDeadlineMs),
+        once(connection, "end").then(() =>
+          assert.fail("Slow worker left the gate before the concurrent query replied"),
+        ),
+        batch.then(() => assert.fail("Batch finished before the concurrent query replied")),
+      ]);
+      assert.ok(concurrent?.includes("py:surface:") === true, concurrent);
       const replies = JSON.parse((await batch) ?? "null") as {
         id: number;
         error?: { message: string };
@@ -256,7 +298,7 @@ await test("defer one list before keyed log effects and split distinct working d
 
 for (const input of [{ ...fast, id: 90 }, deferred(91)]) {
   await test("MCP lost reply after dispatch of " + input.method, async (t) => {
-    const { remote, ready, calls } = await fixture(t, true);
+    const { dropReply, calls } = await fixture(t, true);
     let local = 0;
     const send = daemonSend(
       () => {
@@ -267,14 +309,10 @@ for (const input of [{ ...fast, id: 90 }, deferred(91)]) {
         Promise.resolve({
           enabled: () => Promise.resolve(true),
           keyed: () => true,
-          remote: (raw) => remote(raw, undefined, 1000),
+          remote: dropReply,
         }),
     );
-    const entered = ready();
-    const pending = send(input);
-    const [connection] = await entered;
-    const result = await pending;
-    connection.end();
+    const result = await send(input);
     assert.equal(calls().length, 1);
     assert.equal(local, input.method === "query" ? 1 : 0);
     if (input.method === "query") assert.deepEqual(result, { result: "local" });
@@ -283,16 +321,12 @@ for (const input of [{ ...fast, id: 90 }, deferred(91)]) {
 }
 
 await test("lost mixed batch cannot retry a write and keeps raw ids and notifications", async (t) => {
-  const { remote, ready, calls } = await fixture(t);
-  const entered = ready();
+  const { dropReply, calls } = await fixture(t);
   const raw = JSON.stringify([deferred(91), fast, { ...fast, id: undefined }]).replace(
     '"id":91',
     '"id":91000000000000001',
   );
-  const pending = remote(raw, undefined, 1000);
-  const [connection] = await entered;
-  const result = await pending;
-  connection.end();
+  const result = await dropReply(raw);
   assert.ok(result !== undefined && result.includes('"id":91000000000000001'));
   assert.equal(result.split("outcome unknown").length, 3);
   assert.equal(calls().length, 1);
