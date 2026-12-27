@@ -5,7 +5,7 @@ import type { RoutingEnv } from "../../commands-routing/types.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { openAssets } from "../../host/assets.ts";
 import { nodeStateFiles } from "../landing/forge/state-files.ts";
-import { repoAliases } from "../landing/identity.ts";
+import { repoAliases, repoKey } from "../landing/identity.ts";
 import { deferNow } from "../shared/result.ts";
 import { checkPlainGateIndex } from "./gate-state.ts";
 import { logCheckoutRepo } from "./log-repo.ts";
@@ -29,7 +29,7 @@ export function indexedLedger(scope: Scope): string | undefined {
 
 type Context = { assets: { map: YamlMap; text: string }; env: RoutingEnv; repo: string };
 
-export function gateContext(scope: Scope, root: string): Context {
+export function gateContext(scope: Scope, root: string, named?: string): Context {
   const missing = lstatSync(scope.assetsPath, { throwIfNoEntry: false }) === undefined;
   const assets = {
     map: missing ? new Map<string, YamlValue>() : openAssets(scope).raw,
@@ -38,7 +38,10 @@ export function gateContext(scope: Scope, root: string): Context {
   const aliases = repoAliases(assets.map);
   // The checkout helper supplies the alias key. Applying repoKey again could change the scope.
   const lookup = (name: string) => aliases.get(name) ?? name;
-  const repo = logCheckoutRepo({ cwd: root, env: scope.env }, lookup);
+  const repo =
+    named === undefined
+      ? logCheckoutRepo({ cwd: root, env: scope.env }, lookup)
+      : lookup(repoKey(named));
   if (repo === undefined) return deferNow("repo name");
   return {
     assets,

@@ -6,7 +6,7 @@ import { openAssets } from "../../host/assets.ts";
 import { printable, utf8Io } from "../../host/text.ts";
 import { deferNow, type CommandResult } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
-import { checkPolicy, FORGE_DEFAULTS, gateIndexExists, requireHost, type Host } from "./host.ts";
+import { checkPolicy, FORGE_DEFAULTS, itemGateLedger, requireHost, type Host } from "./host.ts";
 import { forgeRepo } from "./plan-fields.ts";
 import { requireSandbox, type PlansEnv } from "./plan-file.ts";
 
@@ -40,10 +40,12 @@ function hasLedger(dir: string): boolean {
 }
 
 /** The host of a plan row edit: `readHost`, plus what only a write depends on. */
-export function itemHost(env: PlansEnv): Host {
+export function itemHost(env: PlansEnv): Host & { gateLedger: string | undefined } {
   utf8Io(env.env);
   const path = resolve(env.cwd, env.assetsPath);
-  if (isAbsent(path)) return requireHost(env, { policy: true });
+  const gateLedger = itemGateLedger(env, path);
+  if (isAbsent(path))
+    return { ...requireHost(env, { policy: true, indexed: gateLedger !== undefined }), gateLedger };
   const { board, raw } = openAssets(env);
   checkPolicy(env);
   if (board.threadIdMax !== undefined && board.threadIdMax !== 200)
@@ -53,6 +55,7 @@ export function itemHost(env: PlansEnv): Host {
   const batch = preference(raw, "board.forge_batch_size");
   return {
     ...board,
+    gateLedger,
     assets: true,
     ledger: hasLedger(dirname(path)),
     defaultRepo: typeof named === "string" ? forgeRepo(named) : undefined,
@@ -61,13 +64,6 @@ export function itemHost(env: PlansEnv): Host {
 }
 
 export type { Host };
-
-/** `itemHost` for `decide`: a gate pass reads and writes `<ledger>.gates.json` under a lock, which is not ported. */
-export function decideHost(env: PlansEnv): Host {
-  const host = itemHost(env);
-  if (gateIndexExists(env)) deferNow("gate index present");
-  return host;
-}
 
 /**
  * The host of a whole-plan hold or reopen. Python reads nothing but the assets (and, for `policy`,
