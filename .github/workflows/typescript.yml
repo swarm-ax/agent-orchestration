@@ -426,7 +426,6 @@ jobs:
         run: pnpm exec node tooling/run-tests.ts --group exclusive
       - name: Run Python bridge tests
         run: |
-          export PATH="$PWD/node_modules/.bin:$PATH"
           cd ..
           python3 -m unittest tests.test_projection_vectors tests.test_projection_recovery tests.test_plan_structured
       # The merge queue builds the native engine; engine pull requests check its compiler coverage first.
