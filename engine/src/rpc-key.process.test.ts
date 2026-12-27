@@ -25,6 +25,7 @@ import {
   home,
   key,
   ledger,
+  limitedWrite,
   lock,
   log,
   read,
@@ -370,3 +371,52 @@ for (const phase of ["defer", "throw"]) {
     },
   );
 }
+
+void test("a key cannot bridge a missing log option value", () => {
+  const before = tree(home);
+  for (const option of [["--idempotency-key=K"], ["--idempotency-key", "K"]]) {
+    const call = log("K");
+    call.params.argv = flags.toSpliced(5, 0, ...option);
+    const input = frame(call);
+    const oracle = run(true, input);
+    assert.equal(parse(oracle).error?.code, -32602);
+    const actual = run(false, input);
+    assert.deepEqual(tree(home), before);
+    assert.equal(actual, oracle);
+  }
+  const call = log("K");
+  call.params.argv = flags.toSpliced(4, 0, "--idempotency-key=K");
+  const first = run(false, frame(call));
+  result(first);
+  call.params.argv = flags.toSpliced(6, 0, "--idempotency-key", "K");
+  assert.equal(run(true, frame(call)), first);
+  assert.equal(run(false, frame(call)), first);
+  assert.equal(effects(), 1);
+});
+
+for (const python of [true, false]) {
+  void test("partial ledger append keeps a pending receipt, Python=" + String(python), () => {
+    // Allow SQLite to initialize its lock, but only twelve bytes of the new ledger row.
+    writeFileSync(ledger, read(ledger).repeat(8));
+    const limit = statSync(ledger).size + 12;
+    const input = frame(log());
+    const answer = limitedWrite(python, input, limit);
+    assert.equal(statSync(ledger).size, limit);
+    const partial = readFileSync(ledger);
+    const pending = read(receipt());
+    assert.equal(parse(answer).error?.code, python ? -32000 : -32603, answer);
+    assert.equal(parse(pending).result, undefined);
+    assert.equal(parse(run(true, input)).error?.code, -32000);
+    assert.equal(parse(run(false, input)).error?.code, -32000);
+    assert.equal(read(receipt()), pending);
+    assert.deepEqual(readFileSync(ledger), partial);
+  });
+}
+void test("unkeyed partial ledger append keeps its diagnostic", () => {
+  writeFileSync(ledger, read(ledger).repeat(8));
+  const call = log();
+  call.params.argv = flags;
+  const answer = limitedWrite(false, frame(call), statSync(ledger).size + 12);
+  assert.ok(result(answer, 1).stderr.includes("writing the row failed"));
+  assert.equal(existsSync(root), false);
+});

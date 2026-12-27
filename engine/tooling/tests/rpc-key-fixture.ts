@@ -79,6 +79,21 @@ beforeEach(() => {
   });
   initial = read(ledger).trimEnd().split("\n").length;
 });
+export function limitedWrite(python: boolean, input: string, limit: number): string {
+  const setup =
+    "import os,resource,sys;" +
+    `resource.setrlimit(resource.RLIMIT_FSIZE,(${limit},${limit}));` +
+    "os.execvp(sys.argv[1],sys.argv[1:])";
+  const worker = python ? ["python3", ...pythonArgs] : [process.execPath, ...nodeArgs()];
+  const r = spawnSync("python3", ["-IB", "-c", setup, ...worker], {
+    ...options,
+    input,
+    encoding: "utf8",
+  });
+  assert.ifError(r.error);
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout;
+}
 export function run(python: boolean, input: string, noFlock = false): string {
   const r = spawnSync(
     python ? "python3" : process.execPath,

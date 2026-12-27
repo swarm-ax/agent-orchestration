@@ -11,18 +11,14 @@ type Output = { status: number; stdout: string; stderr: string };
 type Reservation = { fingerprint: string; ledger: string };
 type Receipt = { fingerprint: string; result?: Output };
 type Outcome = { result: Output } | { code: -32000 | -32603 } | undefined;
+type TrackedFile = { path: string; transient: boolean };
+type Completion = { result: Output; streams: string[]; files: TrackedFile[] };
 type IdempotencyBackend = (
   root: string,
   key: string,
   days: number,
   reservation: Reservation,
-  invoke: () =>
-    | undefined
-    | {
-        result: Output;
-        streams: string[];
-        files: { path: string; transient: boolean }[];
-      },
+  invoke: () => Completion | undefined,
 ) => Outcome;
 
 const flock = "/usr/bin/flock";

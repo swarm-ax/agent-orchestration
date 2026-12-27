@@ -8,7 +8,7 @@ import { opaqueArgument } from "./host/text.ts";
 import { encode, fileFlock } from "./idempotency-store.ts";
 import { pythonRegex } from "./parity/regex.ts";
 import { dispatchSliceC } from "./slice-router/entry.ts";
-import { resetWrite } from "./slice-router/wrote.ts";
+import { resetWrite, writeGuard } from "./slice-router/wrote.ts";
 
 export { encode };
 
@@ -72,6 +72,7 @@ function capture(command: string, args: string[], caller: Caller, ledger: string
     if (answer.status === "defer") return;
     const { exitCode: status, stdout, stderr } = answer;
     if (status === 0) return { result: { status, stdout, stderr }, streams: [ledger], files: [] };
+    if (writeGuard([command, ...args]) !== undefined) return;
     const lines = stdout.replaceAll(pythonRegex(String.raw`\n+\Z`, "g"), "").split("\n");
     const last = lines.at(-1) ?? "";
     const text =

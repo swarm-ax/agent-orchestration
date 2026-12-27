@@ -238,6 +238,14 @@ function keyedAction(
   key: string | undefined,
 ): Action {
   if (!keyedCommands.has(command)) return defer;
+  const previous = argv[index - 1] ?? "";
+  if (command === "log" && previous.startsWith("--") && !previous.includes("=")) {
+    if (previous !== "--note") return defer;
+    const usage = helpText("log", ["--help"], caller.env)?.split("\n")[0];
+    if (usage === undefined) return defer;
+    const reason = "orch.py log: error: argument --note: expected one argument";
+    return paramsError(id, usage + "\n" + reason + "\n");
+  }
   const separate = argv[index] === "--idempotency-key";
   if (key === undefined || (separate && key.startsWith("-"))) return defer;
   return () => {
