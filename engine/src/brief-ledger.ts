@@ -4,6 +4,7 @@ import { activeBriefLines, LedgerAccess } from "./commands-dispatch/brief-ledger
 import { JsonDecodeError } from "./commands/landing/forge/errors.ts";
 import {
   isDict,
+  isList,
   PyFloat,
   PyInt,
   pyJsonLoads,
@@ -46,8 +47,9 @@ function weightOf(raw: PyJson | undefined): number {
 }
 
 function pathsOf(row: PyObject): readonly PyJson[] | undefined {
-  const raw = row.get("paths");
-  return Array.isArray(raw) && raw.length > 0 ? raw : undefined;
+  const raw = row.get("paths") ?? null;
+  if (!isList(raw) || raw.length === 0) return undefined;
+  return raw;
 }
 
 function project(
