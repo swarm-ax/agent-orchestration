@@ -82,17 +82,13 @@ class TestMatchesTheScripts(unittest.TestCase):
         shorten = (lambda value: canon(value).replace(tmp, "<tmp>")) if tmp else canon
         self.oracle.check(self, self._testMethodName, label, shorten(answer), old if old is ABSENT else shorten(old), frozen=frozen)
 
-    def test_tracked_yaml_matches_the_live_script(self):
-        path = SCRIPTS / "orch_assets_yaml.py"
-        if not path.is_file():
-            self.skipTest("tracked YAML changes with the checkout and requires the live parser")
-        old = script("orch_assets_yaml").parse_assets_yaml
+    def check_tracked_yaml(self, old):
         texts = [Path(REPO_ROOT, rel).read_text(encoding="utf-8") for rel in tracked("*.yaml", "*.yml")]
         self.assertTrue(texts)
         for text in texts + yaml_mutations(texts):
             self.agree(text[:200], parse_yaml(repo_yaml.parse_assets_yaml, text), parse_yaml(old, text), frozen=False)
 
-    def test_yaml_parses_the_fixed_corpus_and_its_mutations(self):
+    def test_yaml_parses_the_fixed_corpus_and_every_tracked_file_as_the_script_does(self):
         old = script("orch_assets_yaml").parse_assets_yaml if (SCRIPTS / "orch_assets_yaml.py").is_file() else None
         texts = ["", "\ufeffa: 1", "a: 1\na: 2", "a: [1, 2", "- a\n- b", "a:\n  - b: 1\n    c: 2", "a: |\n  x", "%YAML 1.2\n---\na: 1\n..."]
         scalars = ["+10", "-10", "10", "0", "-0", "+0", "010", "1_0", "0x10", "0o7", "1.5", "-1.5", "1e3", ".5", "5.", "true", "True", "false",
@@ -103,6 +99,10 @@ class TestMatchesTheScripts(unittest.TestCase):
         self.assertGreater(len(texts), 100)
         for text in texts + yaml_mutations(texts):
             self.agree(text[:200], parse_yaml(repo_yaml.parse_assets_yaml, text), parse_yaml(old, text) if old else ABSENT)
+        with self.subTest(corpus="tracked YAML"):
+            if old is None:
+                self.skipTest("tracked YAML changes with the checkout and requires the live parser")
+            self.check_tracked_yaml(old)
 
     def test_terms_are_read_and_matched_as_the_script_does(self):
         old = script("orch_private_terms") if (SCRIPTS / "orch_private_terms.py").is_file() else None

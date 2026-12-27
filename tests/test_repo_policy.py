@@ -278,7 +278,6 @@ class TestMatchesTheScripts(unittest.TestCase):
                     answer = self.compare(root, label, frozen=not privileged)
                     path.chmod(0o644)
                     if privileged:
-                        # Root can read the restrictive modes, unlike the fixture recorder.
                         readable = self.compare(root, f"{rel} readable as root", frozen=False)
                         self.assertEqual(answer, readable, label)
                         self.assertIn("Review-options.post_cap_fix_review requires 0.124.0", "\n".join(answer[1]))
