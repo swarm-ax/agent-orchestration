@@ -13,6 +13,7 @@ import { deferNow, finish, handled, type RoutingEnv, type SelectContext } from "
 
 const nonAscii = pythonRegex(String.raw`[^\x20-\x7e]`);
 const fileNonAscii = pythonRegex(String.raw`[^\t\r\n\x20-\x7e]`);
+const escapedSurrogate = pythonRegex(String.raw`\\u[dD][89a-fA-F][0-9a-fA-F]{2}`);
 const spaced = pythonRegex(String.raw`\s`);
 const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
 const MAX_AVAILABLE_BYTES = 1024 * 1024;
@@ -107,12 +108,42 @@ function readAvailableFile(
     try {
       text = utf8.decode(bytes);
     } catch {
-      failAvailableFile(filePath, env, command);
+      deferNow("discovery file is not valid UTF-8");
     }
-    if (fileNonAscii.test(text)) deferNow("discovery file holds non-ASCII text");
+    if (escapedSurrogate.test(text)) deferNow("discovery file contains escaped surrogates");
+    if (fileNonAscii.test(text) && !unicodeCapabilities(text))
+      deferNow("discovery file holds non-ASCII text");
     return text;
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+function unicodeCapabilities(text: string): boolean {
+  try {
+    const data: unknown = JSON.parse(text);
+    if (typeof data !== "object" || data === null) return false;
+    const providers: unknown = Reflect.get(data, "providers");
+    if (!Array.isArray(providers)) return false;
+    for (const entry of providers) {
+      if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
+      const identifiers: unknown[] = [
+        Reflect.get(entry, "providerInstanceId"),
+        Reflect.get(entry, "id"),
+      ];
+      const models: unknown = Reflect.get(entry, "models");
+      if (Array.isArray(models))
+        identifiers.push(
+          ...(models as unknown[]).map((m: unknown): unknown =>
+            typeof m === "object" && m !== null ? (Reflect.get(m, "id") as unknown) : m,
+          ),
+        );
+      if (identifiers.some((id) => typeof id === "string" && nonAscii.test(id))) return false;
+    }
+    const parsed = parseAvailableFileContent("", text);
+    return parsed.ok && parsed.capabilities;
+  } catch {
+    return false;
   }
 }
 
