@@ -352,7 +352,9 @@ function rankSelection(
       {
         coordination: text(flags, "--coordination"),
         risk: text(flags, "--risk"),
-        ignored: ["--complexity", "--risk"].filter((name) => text(flags, name) !== ""),
+        ignored: ["--complexity", "--risk", "--fallback", "--below-tier"].filter(
+          (name) => text(flags, name) !== "",
+        ),
         pairs,
       },
       env,

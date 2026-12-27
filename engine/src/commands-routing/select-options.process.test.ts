@@ -8,6 +8,7 @@ import { compare, plain, type Case } from "./select-sandbox.process.test.ts";
 
 const offer = "codex:gpt-6-2-sol";
 const work = ["--role", "implementer", "--complexity", "standard", "--risk", "low"];
+const orchestrator = ["--role", "orchestrator", "--coordination", "1"];
 const rung = ["--override", offer + "@high"];
 const reason = ["--reason", "Use the reviewed alternative"];
 const row = (name: string, options: string[], python?: string): Case => ({
@@ -33,6 +34,21 @@ await compare(
     ),
     ...["stage", "wait", "proceed"].map((mode) =>
       row("below-tier " + mode, [...work, "--below-tier", mode], "action: dispatch "),
+    ),
+    row(
+      "orchestrator ignores fallback",
+      [...orchestrator, "--fallback=ask"],
+      "note: ignored for --role orchestrator: --fallback\n",
+    ),
+    row(
+      "orchestrator ignores below-tier",
+      [...orchestrator, "--below-tier=wait"],
+      "note: ignored for --role orchestrator: --below-tier\n",
+    ),
+    row(
+      "orchestrator reports ignored options in declaration order",
+      [...orchestrator, "--below-tier=wait", "--fallback=ask", "--risk=high", "--complexity=hard"],
+      "note: ignored for --role orchestrator: --complexity, --risk, --fallback, --below-tier\n",
     ),
     row("override without reason", [...work, ...rung], "with both --override"),
     row("reason without override", [...work, ...reason], "with both --override"),
