@@ -161,6 +161,8 @@ void test("parameter and query admission runs before any handler", () => {
     request("severity", ["--idempotency-key", "bad key"]),
     request("severity", ["--idempotency-key"]),
     request("severity", ["--idempotency-key", "key"], "query"),
+    request("surface", ["--idempotency-key=review"], "query"),
+    [{ ...call, params: { command: "surface", argv: [null] } }, call],
   ];
   compare(Buffer.from(cases.map((c) => frame(c)).join("")));
 });
@@ -199,8 +201,14 @@ void test("surface defers before an indexed query or notification can write", ()
   const surface = request("surface", ["--phases", "3"], "query");
   const notice = { jsonrpc: "2.0", method: "query", params: surface.params };
   const late = request("severity", ["--now=bad"], "query");
+  const keyed = request("surface", ["--idempotency-key=review"], "query");
+  const severity = request("severity", [], "query");
   const lines = [
     [surface, late],
+    [keyed],
+    [keyed, severity],
+    [severity, keyed],
+    [severity, { ...notice, params: keyed.params }],
     [notice, late],
     [request("severity", [], "query"), notice],
     notice,

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -94,4 +95,27 @@ void test("board JSON, unrecognized options and abbreviated keys defer before ef
     );
   }
   assert.equal(existsSync(join(root, "unknown")), false);
+});
+
+void test("keyed surface batches defer before severity reads assets in either order", (t) => {
+  const query = { jsonrpc: "2.0", method: "query" };
+  const keyed = { ...query, params: { command: "surface", argv: ["--idempotency-key=review"] } };
+  const severity = { ...query, params: { command: "severity" } };
+  const reads = t.mock.method(fs, "readFileSync");
+  syncBuiltinESMExports();
+  try {
+    assert.equal(run({ ...severity, id: 1 })?.includes('"result"'), true);
+    assert.ok(reads.mock.callCount() > 0);
+    reads.mock.resetCalls();
+    for (const first of [{ ...keyed, id: 1 }, keyed]) {
+      for (const second of [{ ...severity, id: 2 }, severity]) {
+        assert.equal(run([first, second]), undefined);
+        assert.equal(run([second, first]), undefined);
+      }
+    }
+    assert.equal(reads.mock.callCount(), 0);
+  } finally {
+    reads.mock.restore();
+    syncBuiltinESMExports();
+  }
 });

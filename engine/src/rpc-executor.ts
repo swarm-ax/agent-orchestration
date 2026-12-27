@@ -154,7 +154,13 @@ function invoke(
   }
 }
 
-function prepare(method: string, params: unknown, id: unknown, caller: Caller): Action {
+function prepare(
+  method: string,
+  params: unknown,
+  id: unknown,
+  caller: Caller,
+  batch: boolean,
+): Action {
   if (method !== "query" && method !== "mutate") return error(id, -32601, "Method not found");
   if (
     !record(params) ||
@@ -177,18 +183,13 @@ function prepare(method: string, params: unknown, id: unknown, caller: Caller): 
       "usage: orch.py [-h] <command> ...\norch.py: error: argument --harness: expected one argument\n",
     );
   if (harness !== null && harness.startsWith("-")) return defer;
-  return commandAction(
-    command,
-    argv,
-    method,
-    id,
-    harness === null || harness.trim() === ""
-      ? caller
-      : {
-          cwd: caller.cwd,
-          env: { ...caller.env, AGENT_ORCHESTRATION_HARNESS: harness },
-        },
-  );
+  if (batch && command === "surface") return defer;
+  return commandAction(command, argv, method, id, withHarness(caller, harness));
+}
+
+function withHarness(caller: Caller, harness: string | null): Caller {
+  if (harness === null || harness.trim() === "") return caller;
+  return { cwd: caller.cwd, env: { ...caller.env, AGENT_ORCHESTRATION_HARNESS: harness } };
 }
 
 function snapshotPathError(argv: string[], id: unknown): Reply | typeof defer | undefined {
@@ -289,13 +290,15 @@ function commandAction(
 }
 
 type Step = { action: Action; notify: boolean; id: unknown; mutation: boolean };
-function step(item: unknown, caller: Caller | undefined): Step {
+function step(item: unknown, caller: Caller | undefined, batch: boolean): Step {
   const bad = { action: invalid(), notify: false, id: null, mutation: false };
   if (!record(item) || item.jsonrpc !== "2.0" || typeof item.method !== "string") return bad;
   const { id = null, method, params = {} } = item;
   if (id !== null && typeof id !== "string" && !JSON.isRawJSON(id)) return bad;
   if (!caller && !method) return bad;
-  const action = caller ? prepare(method, params, id, caller) : error(id, -32602, "Invalid cwd");
+  const action = caller
+    ? prepare(method, params, id, caller, batch)
+    : error(id, -32602, "Invalid cwd");
   return {
     action,
     notify: !Object.hasOwn(item, "id"),
@@ -308,7 +311,7 @@ function step(item: unknown, caller: Caller | undefined): Step {
 // be preflighted, never start a mutation alongside another batch item.
 function execute(request: unknown, caller: Caller | undefined): string | undefined {
   const batch = Array.isArray(request) && request.length > 0;
-  const steps = (batch ? request : [request]).map((item: unknown) => step(item, caller));
+  const steps = (batch ? request : [request]).map((item: unknown) => step(item, caller, batch));
   if (steps.some((entry) => entry.action === defer || (steps.length > 1 && entry.mutation)))
     return undefined;
   const replies: Reply[] = [];
