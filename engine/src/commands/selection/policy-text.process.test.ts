@@ -14,6 +14,7 @@ import { runPolicy, type SelectionResult } from "./entry.ts";
 const root = new URL("../../../../", import.meta.url).pathname;
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
 const TEXT = "text needs Python";
+const NOT_UTF8 = "Python output is not UTF-8";
 const CATALOG = "local catalog needs Python";
 const STRUCTURE = "assets structure needs Python";
 const COMMAND = "retro land command";
@@ -69,8 +70,7 @@ const pool =
   (c) =>
     `providers: [{id: p}]\nharnesses: {codex: {providers: {p: {${entry(c)}}}}}\n`;
 /** What the assets reader says of a CR inside a line, before the text check. */
-const early = (c: string): Setup =>
-  c === "\r" ? { odd: "restore read access to assets.yaml and rerun" } : {};
+const early = (c: string): Setup => (c === "\r" ? { odd: "assets need Python to read" } : {});
 /** The JSON escape of `c`. */
 const escaped = (c: string): string =>
   Array.from(
@@ -158,7 +158,7 @@ const FILE_SLOTS: Record<string, Slot> = {
     policy: OK,
     assets: `preferences${c}:\n  retro:\n    default_lane: bad\n`,
     ...early(c),
-    ...(c === "\x85" && { odd: "SANDBOX/assets.yaml: expected a top-level mapping" }),
+    ...(c === "\x85" && { odd: "assets are not a mapping" }),
   }),
   "an unknown retro key": a((c) => `preferences:\n  retro:\n    zz${c}: 1\n`),
   "an assets scalar": a((c) => `${RETRO}direct${c}\n`, { odd: TEXT }),
@@ -210,6 +210,17 @@ const HOST_SLOTS: Record<string, Slot> = {
   }),
   "--repo": (c) => ({ policy: MODE, dir: `wo${c}rk`, args: ["--repo", `../wo${c}rk`, "--check"] }),
   "the working directory": (c) => ({ policy: MODE, dir: `wo${c}rk`, args: ["--check"] }),
+  "the directory of a retro repair": (c) => ({
+    policy: OK,
+    assets: RETRO + "bad\n",
+    dir: `wo${c}rk`,
+    args: ["--check"],
+  }),
+  "the directory of a flag repair": (c) => ({ dir: `wo${c}rk`, args: ["--context-window", "5"] }),
+  "a working directory outside --repo": (c) => ({
+    dir: `wo${c}rk`,
+    args: ["--repo", "SANDBOX", "--check"],
+  }),
   "the Git root's end": (c) => ({ policy: MODE, dir: `work${c}`, sub: "in", args: ["--check"] }),
   "a Git root behind a link": (c) => ({
     policy: MODE,
@@ -279,7 +290,7 @@ const engine: Run = (argv, cwd, vars) =>
   );
 const python: Run = (argv, cwd, vars) => {
   const options = { cwd, encoding: "utf8", env: vars } as const;
-  const run = spawnSync("python3", ["-I", orch, "policy", ...argv], options);
+  const run = spawnSync("python3", [orch, "policy", ...argv], options);
   return { kind: "handled", exitCode: run.status ?? -1, stdout: run.stdout, stderr: run.stderr };
 };
 
@@ -287,7 +298,7 @@ const python: Run = (argv, cwd, vars) => {
 const outcome = (spec: Setup): string =>
   boxed(spec, (argv, cwd, vars) => {
     const actual = engine(argv, cwd, vars);
-    if (actual.kind === "defer") return actual.reason.replace(vars.HOME ?? "", "SANDBOX");
+    if (actual.kind === "defer") return actual.reason;
     assert.deepEqual(actual, python(argv, cwd, vars));
     return ANSWERS;
   });
@@ -350,6 +361,7 @@ for (const [label, char, expected] of [
   ["a letter outside the set", "\u03a9", ANSWERS],
   ["a letter new in Unicode 17", "\u088f", ANSWERS],
   ["an emoji", "\u{1f680}", ANSWERS],
+  ["a digit outside ASCII", "\u0663", ANSWERS],
   ["U+0085", "\x85", TEXT],
   ["U+2028", "\u2028", TEXT],
   ["U+001C", "\x1c", TEXT],
@@ -363,6 +375,43 @@ for (const [label, char, expected] of [
       `${RETRO}bad\n    # a${char}cap_exempt_severity: bad`,
     ])
       assert.equal(outcome({ policy: OK, assets }), expected, assets);
+  });
+
+// Outside UTF-8, Python prints, or fails to print, other bytes than the engine.
+const LOCALE = "non-ASCII output outside a UTF-8 locale";
+const LINKED = { policy: "- Land: [café](guide.md)\n", files: ["guide.md"] };
+const LATIN = { LC_ALL: "en_US.iso88591", PYTHONUTF8: "0" };
+const SOURCE = { policy: "- High risk: source:docs/ñ.md\n", files: ["docs/ñ.md"] };
+const FAR = `- Land: ${"a ".repeat(120)}[d](café.md)\n`;
+for (const [name, spec, expected] of [
+  ["a link label", { ...LINKED, env: LATIN }, LOCALE],
+  ["a link label with --full", { ...LINKED, env: LATIN, args: ["--full", "--check"] }, LOCALE],
+  ["a link label without --check", { ...LINKED, env: LATIN, args: ["--repo", "."] }, LOCALE],
+  ["a broken link", { policy: "- Land: [d](café.md)\n", env: LATIN }, LOCALE],
+  ["a quoted value", { policy: "- Publish-mode: café\n", env: LATIN }, LOCALE],
+  ["a retro key", { policy: OK, assets: "preferences: {retro: {ñ: 1}}\n", env: LATIN }, LOCALE],
+  ["a repository path", { policy: MODE, dir: "señal", env: LATIN }, LOCALE],
+  ["the mark of a cut value", { policy: `- Land: ${"a".repeat(230)}\n`, env: LATIN }, LOCALE],
+  ["a link past the cut", { policy: FAR, files: ["café.md"], env: LATIN }, LOCALE],
+  ["a link in a failed C locale", { ...LINKED, env: { LC_ALL: "C", PYTHONUTF8: "0" } }, LOCALE],
+  ["another output encoding", { policy: OK, env: { PYTHONIOENCODING: "utf-16" } }, NOT_UTF8],
+  [
+    "a source that --review-required does not print",
+    { ...SOURCE, env: LATIN, args: ["--repo", ".", "--review-required", "yes"] },
+    LOCALE,
+  ],
+  ["a Git root", { policy: OK, dir: "señal", sub: "in", args: ["--check"], env: LATIN }, LOCALE],
+  [
+    "a Git root behind a retro repair",
+    { assets: RETRO + "bad\n", dir: "señal", sub: "in", args: ["--check"], env: LATIN },
+    LOCALE,
+  ],
+  ["ASCII alone", { policy: OK, env: LATIN }, ANSWERS],
+  ["UTF-8", LINKED, ANSWERS],
+  ["UTF-8 mode", { ...LINKED, env: { LC_ALL: "C", PYTHONUTF8: "1" } }, ANSWERS],
+] as [string, Setup, string][])
+  void test(`policy --check in another encoding: ${name}`, () => {
+    assert.equal(outcome(spec), expected);
   });
 
 // Python wants a command that is not blank, bare or in one pair of backticks.

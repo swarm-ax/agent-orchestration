@@ -21,11 +21,13 @@ import {
   guarded,
   handled,
   modelledText,
+  printable,
   readFlags,
   wholeNumber,
   type SelectionEnv,
   type SelectionResult,
   utf8,
+  utf8Io,
 } from "./types.ts";
 
 const LIST_CAP = 10;
@@ -102,7 +104,12 @@ function publishMode(
 }
 
 /** `_selected_repo_policy`: the directory's policy, else the checkout root's. */
-function selectedPolicy(dir: string, full: boolean, links = false): [string, Policy] {
+function selectedPolicy(
+  dir: string,
+  env: SelectionEnv,
+  full: boolean,
+  links = false,
+): [string, Policy] {
   const load = (at: string): Policy => {
     const texts = [at];
     // A JSON escape can spell any character, so it counts as one outside the set.
@@ -116,6 +123,8 @@ function selectedPolicy(dir: string, full: boolean, links = false): [string, Pol
     const policy = readPolicy(at, check, false, full, seen);
     // Again, for a file without fields.
     modelledText(...texts);
+    // Outside UTF-8, Python also looks for other file names than the policy spells.
+    printable(texts.join(""), env.env ?? process.env);
     return policy;
   };
   let selected = dir;
@@ -185,7 +194,7 @@ function contextRefresh(
     return handled(1, [
       action("pass a non-negative input-token count and a positive context-window size"),
     ]);
-  const [, policy] = selectedPolicy(dir, false);
+  const [, policy] = selectedPolicy(dir, env, false);
   const path = assetsFile(flags, env);
   const [layers, warnings] = thresholds(policy, path, env);
   const [key, value] = layers
@@ -256,7 +265,11 @@ const HARNESS_VARS = ["AGENT_ORCHESTRATION_HARNESS", "T3CODE_THREAD_ID", "CODEX_
 function steeringInputs(flags: ReturnType<typeof readFlags>, env: SelectionEnv): void {
   const host = env.env ?? process.env;
   const harness = HARNESS_VARS.map((name) => host[name] ?? "");
-  modelledText(env.assetsPath, ...harness, ...[...flags.values()].map(String));
+  // The start directory is made of the working directory and `--repo`, both checked here.
+  const inputs = [env.cwd, env.assetsPath, ...harness, ...[...flags.values()].map(String)];
+  modelledText(...inputs);
+  // Outside UTF-8, Python may fail to read the root that Git prints.
+  printable(inputs.join(""), host);
   const steering = (name: string) => name.startsWith("GIT_") && !HARMLESS_GIT.test(name);
   if (Object.keys(host).some(steering)) deferNow("GIT_* variables set");
   if (String(flags.get("--repo") ?? "").startsWith("-")) deferNow("option-like value");
@@ -264,6 +277,15 @@ function steeringInputs(flags: ReturnType<typeof readFlags>, env: SelectionEnv):
 
 /** `orch.py policy`; a field or repair the port cannot reproduce exactly defers. */
 export function runPolicy(argv: readonly string[], env: SelectionEnv): SelectionResult {
+  return guarded(() => {
+    utf8Io(env.env ?? process.env);
+    const result = decide(argv, env);
+    if (result.kind === "handled") printable(result.stdout, env.env ?? process.env);
+    return result;
+  });
+}
+
+function decide(argv: readonly string[], env: SelectionEnv): SelectionResult {
   return guarded(() => {
     const flags = readFlags(
       argv,
@@ -306,7 +328,7 @@ export function runPolicy(argv: readonly string[], env: SelectionEnv): Selection
       if (lines.length > 0) return handled(1, lines);
     }
     requireCatalog(path);
-    const [dir, policy] = selectedPolicy(start, full, check);
+    const [dir, policy] = selectedPolicy(start, env, full, check);
     if (typeof requirement === "string") return publishMode(policy, dir, requirement, full);
     if (!policy.found) return handled(0, [policyDecision(policy, "").line]);
     const fields = [...policy.fields].flatMap(([key, raw]) => fieldLines(key, raw, dir, full));

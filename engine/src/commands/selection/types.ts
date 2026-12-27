@@ -2,7 +2,7 @@ import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { Deferral as CommandDeferral } from "../shared/result.ts";
 
-export { modelledText, utf8 } from "../../host/text.ts";
+export { modelledText, printable, utf8, utf8Io } from "../../host/text.ts";
 
 /** Inputs the caller resolves once; nothing here reads the process environment. */
 export type SelectionEnv = {

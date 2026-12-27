@@ -9,7 +9,7 @@ import { HARNESS_ID, modelledText } from "../../host/text.ts";
 import { openThread } from "../../host/thread.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { shellQuote } from "../../supervision/text.ts";
-import { asMap, regularFile } from "./severity.ts";
+import { asMap, commentLine, regularFile } from "./severity.ts";
 import { action, deferNow, type SelectionEnv } from "./types.ts";
 
 export { kindOf, linkErrors } from "./policy-links.ts";
@@ -35,16 +35,12 @@ export function plainValue(path: string, key: string, value: unknown): void {
 // or a dropped line, all that Python's reader diagnoses in modelled text.
 const oddMarkup = pythonRegex(String.raw`^ *(?:(?:- +)*[:&!]|\{)`);
 
-// Both readers drop a line that is only a comment, so its text may be anything. A control character
-// or line break of Python's ends the match, so that what follows it is still checked.
-const comment = pythonRegex(String.raw`^ *#[^\x00-\x1f\x85\u2028\u2029]*`, "gm");
-
 /** Proves that Python's reader has no diagnostic, and lists the floats with an integral value. */
 function plainMarkup(path: string): number[] {
   const floats: number[] = [];
   if (!regularFile(path)) return floats;
   const text = readFileSync(path, "utf8");
-  modelledText(text.replaceAll(comment, ""));
+  modelledText(text.replaceAll(commentLine, ""));
   const markup = () => deferNow("assets markup needs Python");
   if (splitLines(text).some((line) => oddMarkup.test(line))) markup();
   const number = (raw: string) => {

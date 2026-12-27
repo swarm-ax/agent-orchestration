@@ -51,7 +51,11 @@ export function readAssets(path: string): YamlMap {
       throw error;
     }
   });
-  if (!load.ok) return deferNow(load.message);
+  // Python's own message names the path, which the call record must not hold.
+  if (!load.ok)
+    return deferNow(
+      load.reason === "unreadable" ? "assets need Python to read" : "assets are not a mapping",
+    );
   requireDistinctPools(load.assets.get("providers"));
   return load.assets;
 }

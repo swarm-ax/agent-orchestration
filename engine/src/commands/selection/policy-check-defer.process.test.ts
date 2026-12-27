@@ -40,8 +40,9 @@ const REPO = "--repo spelling needs Python";
 const TEXT = "text needs Python";
 const LINK = "link target needs Python";
 const STRUCTURE = "assets structure needs Python";
+const MAPPING = "assets are not a mapping";
 const MARKUP = "assets markup needs Python";
-const REASONS = [CATALOG, REPO, TEXT, LINK, STRUCTURE, MARKUP];
+const REASONS = [CATALOG, REPO, TEXT, LINK, STRUCTURE, MAPPING, MARKUP];
 
 const policy = (...lines: string[]): Record<string, Text> => ({
   ".agents/orchestration.md": lines.join("\n") + "\n",
@@ -177,6 +178,15 @@ const cases: Case[] = [
     says: "'' is not a canonical provider ID",
     exits: 1,
     defers: STRUCTURE,
+  },
+
+  {
+    name: "assets: a list",
+    files: policy("- Implement: a"),
+    assets: "[]\n",
+    says: "expected a top-level mapping",
+    exits: 1,
+    defers: MAPPING,
   },
 
   // Python drops one byte order mark, then takes any Unicode whitespace as the indent.
