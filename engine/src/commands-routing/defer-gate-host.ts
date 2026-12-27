@@ -1,50 +1,67 @@
 // Read-only host state loader for plain `orch.py defer` (no writes before verdict).
-import { lstatSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { checkedAssets } from "../commands/ops/check.ts";
-import { createReadJournal, type ReadJournal } from "../commands/review/entry-e1.ts";
+import { requireNoPause } from "../commands-dispatch/pause-check.ts";
 import type { YamlMap } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
-import { loadSelectLedger, saveArchiveCache } from "./select-ledger.ts";
+import { projectSelectionAssets } from "./implementer-host.ts";
+import { loadSelectHost, type SelectHost } from "./select-host.ts";
+import { selectJournal } from "./select-journal.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
-export { saveArchiveCache };
-
-export type { YamlMap };
+function copyMapping(source: YamlMap): YamlMap {
+  const copy: YamlMap = new Map();
+  for (const [key, value] of Array.from(source)) copy.set(key, value);
+  return copy;
+}
 
 export function loadDeferHost(
   present: boolean,
   env: RoutingEnv,
-): {
-  folder: string;
-  assetsMap: YamlMap | null;
-  assetsText: string;
-  catalog: models.Catalog;
-  loaded: Pick<ReturnType<typeof loadSelectLedger>, "rows" | "pending">;
-  plansDir: string;
-  journal: ReadJournal;
-} {
+  ref: string,
+  now: SelectHost["now"],
+): SelectHost & { folder: string; assetsMap: YamlMap | null; assetsText: string } {
   const assetsFull = resolve(env.cwd, env.assetsPath);
   const folder = dirname(assetsFull);
-  if (lstatSync(join(folder, "catalog.local.yaml"), { throwIfNoEntry: false }) !== undefined)
-    deferNow("catalog.local.yaml digest needs Python");
-  const checked = present ? checkedAssets(assetsFull, 0, false) : undefined;
-  const assetsMap = checked?.assets ?? null;
-  const assetsText = present ? readFileSync(assetsFull, "utf8") : "";
-  const catalog =
-    checked?.local?.catalog ??
-    models.loadCatalog(skillFile("catalog.yaml"), assetsFull, () => undefined);
-  const journal = createReadJournal();
-  const loaded = present ? loadSelectLedger(folder, env.env, journal) : { rows: [], pending: [] };
+  const inputs = selectJournal();
+  if (present) {
+    let original: YamlMap | null = null;
+    const host = loadSelectHost(env, "", undefined, {
+      inputs,
+      project: (assets) => {
+        // The check projection flattens aliases and drops receipt preferences. The digest
+        // and gate writer use the original YAML, including fields that do not affect ranking.
+        original = copyMapping(assets);
+        const prefs = assets.get("preferences");
+        const pools = assets.get("providers");
+        if (prefs instanceof Map) original.set("preferences", copyMapping(prefs));
+        if (Array.isArray(pools))
+          original.set(
+            "providers",
+            pools.map((pool) => (pool instanceof Map ? copyMapping(pool) : pool)),
+          );
+        return projectSelectionAssets(assets);
+      },
+    });
+    if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
+    requireNoPause(host.plansDir, ref, undefined, ref, undefined, host.journal);
+    const assetsText = inputs.read(assetsFull, 1 << 20) ?? deferNow("state Python cannot read");
+    return { ...host, now, folder, assetsMap: original, assetsText };
+  }
+  const catalog = models.loadCatalog(skillFile("catalog.yaml"), assetsFull, () => undefined);
   return {
-    journal,
+    assets: new Map(),
+    assetsMap: null,
+    assetsText: "",
+    resolve: models.resolver(catalog),
+    now,
+    journal: inputs.journal,
     folder,
-    assetsMap,
-    assetsText,
     catalog,
-    loaded,
+    rows: [],
+    unranked: [],
+    pending: [],
     plansDir: join(folder, "plans"),
   };
 }

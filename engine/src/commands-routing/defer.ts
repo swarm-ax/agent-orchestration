@@ -88,7 +88,7 @@ function workerRefusal(given: Given, effective: string): RoutingResult | null {
   return null;
 }
 
-type Busy = { key: string; group: boolean };
+type Busy = { key: string; group: boolean; running: bigint };
 
 const BUSY_NEXT = "rerun defer with --pool-busy <provider>=<N>[,<provider>/<group>=<N>]";
 const nonAscii = pythonRegex(String.raw`[^\x20-\x7e]`);
@@ -110,25 +110,25 @@ function busyEntries(raw: string): Busy[] | RoutingResult {
     if (running.length > 4300) deferNow("integer text");
     const slash = key.indexOf("/");
     if (slash < 0) {
-      entries.push({ key, group: false });
+      entries.push({ key, group: false, running: BigInt(running) });
       continue;
     }
     const provider = key.slice(0, slash).trim();
     if (provider === "" || key.slice(slash + 1).trim() === "")
       return invalid("<provider>/<group>=<N>");
-    entries.push({ key: provider, group: true });
+    entries.push({ key: provider, group: true, running: BigInt(running) });
   }
   return entries.length > 0
     ? entries
     : refuse("--pool-busy must list at least one <provider>=<N> entry", BUSY_NEXT);
 }
 
-/** `_defer_pool_limits`, then `_pool_cap_filter` up to its first provider that no offer names. */
-function poolRefusal(
+/** Validate busy entries and collect provider-wide caps. Group and instance caps stay with Python. */
+function poolLimits(
   flags: Flags,
   pairs: readonly string[],
   host: ReturnType<typeof requireRefusalHost> | undefined,
-): RoutingResult | null {
+): RoutingResult | Map<string, bigint> {
   if (flags.get("--pool-busy") === "") deferNow("an empty pool flag");
   const cap = flags.get("--pool-cap");
   if (typeof cap === "string" && BigInt(cap) < 1n)
@@ -137,22 +137,26 @@ function poolRefusal(
       "rerun defer with --pool-cap >= 1",
     );
   const raw = flags.get("--pool-busy");
-  if (typeof raw !== "string") return null;
+  const capped = new Map<string, bigint>();
+  if (typeof raw !== "string") return capped;
   const busy = busyEntries(raw);
   if (!Array.isArray(busy)) return busy;
-  if (host !== undefined && badPairs(pairs).length === 0) {
-    const pool = (id: string): string => norm(host.canonicalProvider(id));
+  if (badPairs(pairs).length === 0) {
+    const pool = (id: string): string => norm(host?.canonicalProvider(id) ?? id);
     const offered = new Set(pairs.map((pair) => pool(pair.slice(0, pair.indexOf(":")))));
-    for (const { key, group } of busy) {
+    for (const { key, group, running } of busy) {
       if (!offered.has(pool(key)))
         return refuse(
           `--pool-busy provider ${pyRepr(key)} has no entry in --available`,
           "rerun defer with valid --pool-busy <provider>=<N>[,<provider>/<group>=<N>] matching --available and assets.yaml",
         );
       if (group) deferNow("a quota group needs the catalog match");
+      const id = pool(key);
+      if (running >= BigInt(typeof cap === "string" ? cap : 2) && running > (capped.get(id) ?? 0n))
+        capped.set(id, running);
     }
   }
-  return deferNow("pool caps need Python");
+  return capped;
 }
 
 const badPath = pythonRegex(String.raw`^~|^\.\Z|/\Z|/\.\Z|(?:^|/)\.\.(?:/|\Z)`);
@@ -162,6 +166,17 @@ function pathFlag(flags: Flags, name: string): string | undefined {
   return badPath.test(v)
     ? deferNow(name === "--assets" ? "assets path form" : "ledger path form")
     : v;
+}
+
+function ownerHoldFlagRefusal(flags: Flags): RoutingResult | null {
+  return text(flags, "--needs") !== "" ||
+    text(flags, "--after") !== "" ||
+    flags.has("--on-recovery")
+    ? refuse(
+        "--needs, --after, and --on-recovery require --user-hold",
+        "rerun defer with --user-hold (or omit --needs/--after/--on-recovery)",
+      )
+    : null;
 }
 
 /**
@@ -185,15 +200,8 @@ export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResul
     const available = pairs.join(",");
     if (text(flags, "--ref") === "")
       return refuse("defer requires --ref <item>", "rerun defer with --ref <item>");
-    if (
-      text(flags, "--needs") !== "" ||
-      text(flags, "--after") !== "" ||
-      flags.has("--on-recovery")
-    )
-      return refuse(
-        "--needs, --after, and --on-recovery require --user-hold",
-        "rerun defer with --user-hold (or omit --needs/--after/--on-recovery)",
-      );
+    const holdFlags = ownerHoldFlagRefusal(flags);
+    if (holdFlags !== null) return holdFlags;
     const given: Given = {
       role: text(flags, "--role"),
       implementer: text(flags, "--implementer"),
@@ -206,8 +214,8 @@ export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResul
     const refusal =
       effective === "orchestrator" ? orchestratorRefusal(given) : workerRefusal(given, effective);
     if (refusal !== null) return refusal;
-    const pooled = poolRefusal(flags, pairs, host);
-    if (pooled !== null) return pooled;
+    const capped = poolLimits(flags, pairs, host);
+    if (!(capped instanceof Map)) return capped;
     const bad = badPairs(pairs);
     if (bad.length > 0)
       return handled(1, [
@@ -222,6 +230,8 @@ export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResul
       deferNow("pool cap past 2**53");
     const call = {
       ...given,
+      poolBusy: text(flags, "--pool-busy") || null,
+      capped,
       ref: text(flags, "--ref"),
       effective,
       ledger: ledgerFlag,

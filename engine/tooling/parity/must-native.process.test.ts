@@ -47,6 +47,11 @@ void test("a binary that answers every handled row passes, and deferred rows are
   assert.deepEqual(check(native, rows, [], same(native)), []);
 });
 
+void test("defer exit 5 is a handled gate verdict", () => {
+  const verdict = binary("defer-verdict", "defer) echo 'action: dispatch now'; exit 5 ;;");
+  assert.deepEqual(check(verdict, [{ args: ["defer"], expect: "handled" }], [], same(verdict)), []);
+});
+
 void test("an unlisted row that falls to Python is named with its repeat command", () => {
   const partial = binary("partial", `policy) echo answered ;;\n*) ${fallsBack} ;;`);
   const [problem = "", ...rest] = check(partial, rows, [], same(partial));

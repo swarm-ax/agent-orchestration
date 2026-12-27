@@ -100,7 +100,8 @@ function failure(
   if (done.status === null) return `binary error: killed by ${done.signal ?? "a signal"}`;
   if (done.status === 97) return "fell to Python (exit 97)";
   if (isWriteGuardOutput(outcome.stderr)) return "write guard tripped (deferred after write)";
-  const allowed = row.expect === "handled: refusal" ? [1, 2] : [0];
+  const allowed =
+    row.expect === "handled: refusal" ? [1, 2] : row.args[0] === "defer" ? [0, 5] : [0];
   if (!allowed.includes(done.status))
     return `binary error: exit ${done.status}, not ${allowed.join(" or ")}`;
   if (row.expect === "handled: refusal" && !refusal(outcome))

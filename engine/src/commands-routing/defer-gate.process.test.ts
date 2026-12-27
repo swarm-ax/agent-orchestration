@@ -1,157 +1,113 @@
 // Differential parity of plain `defer` gate verdict against real `orch.py`.
-// Every test runs in a fresh temporary HOME/XDG_STATE_HOME; deferred calls write nothing.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 
-import { pythonRegex } from "../parity/regex.ts";
-import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
-import { runDefer } from "./entry.ts";
-import type { RoutingEnv, RoutingResult } from "./types.ts";
+import { comparable, observe, tree } from "../slice-router/host-shape/tree.ts";
+import {
+  ASSETS,
+  KNOWN,
+  LOCAL,
+  NOW,
+  PAIR_CLAUDE,
+  PAIR_CODEX,
+  PAIR_SONNET,
+  WORKER,
+  makeSandbox,
+  orch,
+  readGates,
+  readLedger,
+  runPy,
+  runTs,
+  type Case,
+} from "./defer-gate-fixture.process.test.ts";
 
-const root = join(import.meta.dirname, "../../..");
-const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
-const NOW = "2026-12-25T12:00:00+00:00";
-const KNOWN = "claude:claude-opus-5-5,codex:gpt-6-2-sol";
-const PAIR_CLAUDE = "claude:claude-opus-5-5";
-const PAIR_CODEX = "codex:gpt-6-2-sol";
-const PAIR_SONNET = "claude:claude-sonnet-5-5";
-const WORKER = ["--complexity", "standard", "--risk", "low"];
-const HEX_32 = pythonRegex(String.raw`^[0-9a-f]{32}\Z`);
-const ASSETS =
-  "version: 1\nproviders:\n  - id: claude\n    status: ok\n  - id: codex\n    status: ok\n";
-
-type Row = Record<string, unknown>;
-type Case = {
-  name: string;
-  args: readonly string[];
-  assets?: string | null;
-  files?: Record<string, string>;
-  home?: Record<string, string>;
-  env?: Record<string, string>;
-  rows?: readonly Row[];
-  defers?: boolean;
-  exit?: number;
-  withNow?: boolean;
-  withAssetsFlag?: boolean;
-  withLedgerFlag?: boolean;
-  steps?: readonly { args: readonly string[]; exit?: number; pythonOnly?: boolean }[];
-};
-
-const listing = (dir: string) =>
-  existsSync(dir) ? readdirSync(dir, { recursive: true }).map(String).sort() : [];
-function writeFiles(base: string, files: Record<string, string>): void {
-  for (const [rel, body] of Object.entries(files)) {
-    mkdirSync(dirname(join(base, rel)), { recursive: true });
-    writeFileSync(join(base, rel), body);
-  }
-}
-function normalizeRow(row: Row): Row {
-  const out: Row = {};
-  for (const [k, v] of Object.entries(row)) {
-    if (k === "idempotency_key") {
-      assert.ok(HEX_32.test(String(v)));
-      continue;
-    }
-    if (k === "host_id") {
-      assert.equal(typeof v, "string");
-      assert.notEqual(v, "");
-      continue;
-    }
-    out[k] = v;
-  }
-  return out;
-}
-const readLedger = (p: string): Row[] =>
-  !existsSync(p) || readFileSync(p, "utf8") === ""
-    ? []
-    : readFileSync(p, "utf8")
-        .trimEnd()
-        .split("\n")
-        .map((l) => normalizeRow(JSON.parse(l) as Row));
-const readGates = (ledger: string): Record<string, unknown> | null =>
-  existsSync(`${ledger}.gates.json`)
-    ? (JSON.parse(readFileSync(`${ledger}.gates.json`, "utf8")) as Record<string, unknown>)
-    : null;
-
-function makeSandbox(spec: Pick<Case, "assets" | "files" | "home" | "rows">) {
-  const base = mkdtempSync(join(tmpdir(), "defer-gate-"));
-  const [home, xdg, work] = [join(base, "home"), join(base, "state"), join(base, "work")];
-  const assetsDir = join(home, ".config/agent-orchestration");
-  mkdirSync(assetsDir, { recursive: true });
-  mkdirSync(xdg, { recursive: true });
-  mkdirSync(work, { recursive: true });
-  const [assetsPath, ledgerPath] = [
-    join(assetsDir, "assets.yaml"),
-    join(assetsDir, "ledger.jsonl"),
-  ];
-  if (spec.assets !== null) writeFileSync(assetsPath, spec.assets ?? ASSETS);
-  if (spec.rows !== undefined)
-    writeFileSync(
-      ledgerPath,
-      spec.rows.length === 0 ? "" : `${spec.rows.map((r) => JSON.stringify(r)).join("\n")}\n`,
-    );
-  writeFiles(assetsDir, spec.home ?? {});
-  writeFiles(work, spec.files ?? {});
-  return { base, home, xdg, work, assetsDir, assetsPath, ledgerPath };
-}
-type Box = ReturnType<typeof makeSandbox>;
-const runPy = (box: Box, args: readonly string[], extra: Record<string, string> = {}) =>
-  spawnSync("python3", [orch, "defer", ...args], {
-    cwd: box.work,
-    encoding: "utf8",
-    env: {
-      PATH: process.env.PATH,
-      HOME: box.home,
-      XDG_STATE_HOME: box.xdg,
-      AGENT_ORCHESTRATION_ASSETS: box.assetsPath,
-      AO_HOST_ID: "test-host",
-      LANG: "C.UTF-8",
-      PYTHONDONTWRITEBYTECODE: "1",
-      ...extra,
-    },
-  });
-function runTs(
-  box: Box,
-  args: readonly string[],
-  extra: Record<string, string> = {},
-): RoutingResult {
-  const env: RoutingEnv = {
-    cwd: box.work,
-    assetsPath: box.assetsPath,
-    repoRoot: box.work,
-    env: {
-      PATH: process.env.PATH,
-      HOME: box.home,
-      XDG_STATE_HOME: box.xdg,
-      AGENT_ORCHESTRATION_ASSETS: box.assetsPath,
-      AO_HOST_ID: "test-host",
-      LANG: "C.UTF-8",
-      ...extra,
-    },
-  };
-  resetWrite();
-  try {
-    const res = runDefer(args, env);
-    if (res.kind === "defer") assert.equal(writeGuard(["defer", ...args]), undefined);
-    return res;
-  } finally {
-    resetWrite();
-  }
-}
+const FOLLOWUP_ASSETS = `${ASSETS}followups:\n  - kind: resume\n    ref: old-item\n    needs: provider:codex/T3\n    recorded_at: 2026-12-20T00:00:00+00:00\n`;
 
 const cases: Case[] = [
+  {
+    name: "local catalog contributes its rated offer and integral decimal to the gate digest",
+    args: ["--ref", "local", ...WORKER, "--available", "codex:local-quartz"],
+    home: { "catalog.local.yaml": LOCAL, "plans/open.md": "# Open plan\n" },
+    exit: 5,
+  },
+  {
+    name: "pool cap replaces the selected offer with an equally eligible offer",
+    args: ["--ref", "local", ...WORKER, "--available", KNOWN, "--pool-busy", "codex=2"],
+    home: { "catalog.local.yaml": LOCAL },
+    exit: 5,
+  },
+  {
+    name: "pool busy below cap keeps exact digest and original selection",
+    args: [
+      "--ref",
+      "local",
+      ...WORKER,
+      "--available",
+      ` ${PAIR_CLAUDE}, ${PAIR_CODEX} `,
+      "--pool-busy",
+      " codex=1 ",
+    ],
+    exit: 5,
+  },
+  {
+    name: "capped provider queues after selection notes and before the action",
+    args: [
+      "--ref",
+      "local",
+      ...WORKER,
+      "--available",
+      `${PAIR_CODEX},claude:unknown`,
+      "--pool-busy",
+      "codex=2,codex=3,codex=1",
+    ],
+    home: { "ledger.jsonl.gates.json": '{"bad":{"not":"valid"}}\n' },
+    exit: 0,
+    compareFiles: true,
+  },
+  {
+    name: "reviewer pool cap defers before comparing fallback stages",
+    args: [
+      "--ref",
+      "local",
+      "--role",
+      "reviewer",
+      "--implementer",
+      "claude-opus-5-5",
+      ...WORKER,
+      "--available",
+      KNOWN,
+      "--pool-busy",
+      "codex=2",
+    ],
+    defers: true,
+    pythonSays: "queue local",
+  },
+  {
+    name: "local unrated entry cannot be offered in place of the bundled rated one",
+    args: ["--ref", "local", ...WORKER, "--available", PAIR_CODEX],
+    home: {
+      "catalog.local.yaml": LOCAL.replace("local-quartz", "gpt-6-2-sol").replace(
+        "estimated",
+        "unrated",
+      ),
+    },
+    defers: true,
+    pythonSays: "unrated",
+  },
+  {
+    name: "a paused row reached through its alternate ref falls back before writing",
+    args: ["--ref", "alias-item", ...WORKER, "--available", KNOWN, "--pool-busy", "codex=2"],
+    home: {
+      "catalog.local.yaml": LOCAL,
+      "plans/open.md":
+        '# Open plan\n\n## Current state\n\n### Items\n\n| ID | Item | State | PR / issue | Needs owner |\n| --- | --- | --- | --- | --- |\n| local | Title | pending | alias-item | no |\n\n<!-- orch:paused {"item local": "waiting"} -->\n',
+    },
+    defers: true,
+    pythonSays: "until the owner resumes",
+  },
   {
     name: "implementer default role dispatches and records defer hold",
     args: ["--ref", "PR-10", ...WORKER, "--available", KNOWN],
@@ -267,14 +223,13 @@ const cases: Case[] = [
     ],
   },
   {
-    name: "exit 5 -> Python pool-cap exit 0 -> native exit 5 resolves and re-holds",
+    name: "exit 5 -> pool-cap exit 0 -> exit 5 resolves and re-holds",
     args: [],
     steps: [
       { args: ["--ref", "PR-51", ...WORKER, "--available", PAIR_CLAUDE], exit: 5 },
       {
         args: ["--ref", "PR-51", ...WORKER, "--available", PAIR_CLAUDE, "--pool-busy", "claude=2"],
         exit: 0,
-        pythonOnly: true,
       },
       { args: ["--ref", "PR-51", ...WORKER, "--available", PAIR_CLAUDE], exit: 5 },
     ],
@@ -344,11 +299,6 @@ const cases: Case[] = [
     defers: true,
   },
   {
-    name: "--pool-busy defers",
-    args: ["--ref", "PR-62b", ...WORKER, "--available", PAIR_CLAUDE, "--pool-busy", "claude=2"],
-    defers: true,
-  },
-  {
     name: "--ui defers",
     args: ["--ref", "PR-63", "--ui", ...WORKER, "--available", KNOWN],
     defers: true,
@@ -387,10 +337,43 @@ const cases: Case[] = [
     defers: true,
   },
   {
-    name: "assets with followups defers",
+    name: "assets with a due followup print Python's due line",
     args: ["--ref", "PR-70", ...WORKER, "--available", KNOWN],
-    assets: `${ASSETS}followups:\n  - kind: resume\n    ref: old-item\n    needs: provider:codex/T3\n    recorded_at: 2026-12-20T00:00:00+00:00\n`,
+    assets: FOLLOWUP_ASSETS,
+    exit: 5,
+  },
+  {
+    name: "reviewer with assets followups defers before writing",
+    args: [
+      "--ref",
+      "PR-70",
+      "--role",
+      "reviewer",
+      "--implementer",
+      "claude-opus-5-5",
+      ...WORKER,
+      "--available",
+      KNOWN,
+    ],
+    assets: FOLLOWUP_ASSETS,
     defers: true,
+    pythonSays: "dispatch reviewer",
+  },
+  {
+    name: "orchestrator with assets followups defers before writing",
+    args: [
+      "--ref",
+      "PR-70",
+      "--role",
+      "orchestrator",
+      "--coordination",
+      "1",
+      "--available",
+      PAIR_CLAUDE,
+    ],
+    assets: FOLLOWUP_ASSETS,
+    defers: true,
+    pythonSays: "launch the orchestrator",
   },
   {
     name: "assets with float field defers",
@@ -453,10 +436,9 @@ for (const spec of cases) {
       const steps: readonly {
         args: readonly string[];
         exit?: number | undefined;
-        pythonOnly?: boolean;
       }[] = spec.steps ?? [{ args: spec.args, exit: spec.exit }];
       if (spec.defers === true) {
-        const before = [listing(tsBox.home), listing(tsBox.work)];
+        const before = tree(tsBox.base);
         const first = steps[0];
         assert.ok(first !== undefined);
         const actual = runTs(
@@ -465,11 +447,11 @@ for (const spec of cases) {
           spec.env,
         );
         assert.equal(actual.kind, "defer", JSON.stringify(actual));
-        assert.deepEqual(
-          [listing(tsBox.home), listing(tsBox.work)],
-          before,
-          "deferred call must not write",
-        );
+        assert.deepEqual(tree(tsBox.base), before, "deferred call must not write");
+        if (spec.pythonSays !== undefined) {
+          const expected = runPy(pyBox, [...first.args, "--now", NOW], spec.env);
+          assert.ok(expected.stdout.includes(spec.pythonSays), expected.stdout + expected.stderr);
+        }
         return;
       }
       for (const step of steps) {
@@ -484,18 +466,20 @@ for (const spec of cases) {
           ...(spec.withAssetsFlag === true ? ["--assets", tsBox.assetsPath] : []),
           ...(spec.withLedgerFlag === true ? ["--ledger", tsBox.ledgerPath] : []),
         ];
-        if (step.pythonOnly === true) {
-          assert.equal(runPy(tsBox, [...step.args, ...tsExtra], spec.env).status, step.exit);
-          assert.equal(runPy(pyBox, [...step.args, ...pyExtra], spec.env).status, step.exit);
-          continue;
-        }
-        const actual = runTs(tsBox, [...step.args, ...tsExtra], spec.env);
-        const expected = runPy(pyBox, [...step.args, ...pyExtra], spec.env);
-        assert.equal(actual.kind, "handled", JSON.stringify(actual));
-        if (step.exit !== undefined) assert.equal(actual.exitCode, step.exit);
-        assert.equal(actual.exitCode, expected.status);
-        assert.equal(actual.stdout, expected.stdout);
-        assert.equal(actual.stderr, expected.stderr);
+        const path = process.env.PATH ?? "";
+        const ts = observe(tsBox.base, tsBox.work, path, [...step.args, ...tsExtra], () => {
+          const actual = runTs(tsBox, [...step.args, ...tsExtra], spec.env);
+          assert.equal(actual.kind, "handled", JSON.stringify(actual));
+          return { code: actual.exitCode, stdout: actual.stdout, stderr: actual.stderr };
+        });
+        const py = observe(pyBox.base, pyBox.work, path, [...step.args, ...pyExtra], () => {
+          const expected = runPy(pyBox, [...step.args, ...pyExtra], spec.env);
+          return { code: expected.status, stdout: expected.stdout, stderr: expected.stderr };
+        });
+        if (step.exit !== undefined) assert.equal(ts.outcome.code, step.exit);
+        assert.deepEqual(ts.outcome, py.outcome);
+        if (spec.compareFiles === true)
+          assert.deepEqual(comparable(ts, true), comparable(py, true));
         assert.deepEqual(readGates(tsBox.ledgerPath), readGates(pyBox.ledgerPath));
         assert.deepEqual(readLedger(tsBox.ledgerPath), readLedger(pyBox.ledgerPath));
       }
@@ -526,18 +510,13 @@ await test("concurrent native and Python defer writers preserve every .gates.jso
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
-    const tsResult = runTs(box, [
-      "--ref",
-      "PR-102",
-      ...WORKER,
-      "--available",
-      PAIR_CODEX,
-      "--now",
-      NOW,
-    ]);
+    const args = ["--ref", "PR-102", ...WORKER, "--available", PAIR_CODEX, "--now", NOW];
+    const first = runTs(box, args);
+    assert.equal(await new Promise<number | null>((r) => pyChild.once("close", r)), 5);
+    if (first.kind === "defer") assert.equal(first.reason, "the host changed meanwhile");
+    const tsResult = first.kind === "defer" ? runTs(box, args) : first;
     assert.equal(tsResult.kind, "handled", JSON.stringify(tsResult));
     assert.equal(tsResult.exitCode, 5);
-    assert.equal(await new Promise<number | null>((r) => pyChild.once("close", r)), 5);
     const gates = readGates(box.ledgerPath);
     assert.ok(gates !== null);
     assert.ok(Object.hasOwn(gates, "defer:work/PR-102"));
