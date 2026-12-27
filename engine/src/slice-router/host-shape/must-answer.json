@@ -1117,12 +1117,17 @@
   },
   {
     "args": ["probe", "--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol"],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
+    "stage": 4
+  },
+  {
+    "args": ["probe", "--capabilities"],
+    "expect": "handled",
     "stage": 4
   },
   {
     "args": ["probe", "--init"],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -1137,7 +1142,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -1167,22 +1172,22 @@
       ".",
       "--dry-run"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
     "args": ["followups"],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
     "args": ["followups", "--due", "--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol"],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
     "args": ["followups", "--done", "item-7"],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -1859,17 +1864,17 @@
   },
   {
     "args": ["probe", "--provider", "codex"],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
     "args": ["probe", "--provider", "bramble-account"],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
     "args": ["failure", "boom", "--ref", "item-7", "--role", "implementer", "--repo", "."],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -1886,7 +1891,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -1902,7 +1907,7 @@
       "--ref",
       "orchestrator-self-t-1"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -1920,7 +1925,7 @@
       "--schedule",
       "wake-1"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -1937,22 +1942,22 @@
       "2027-01-05T00:00:00+00:00",
       "--on-recovery"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
     "args": ["followups", "--stale"],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
     "args": ["followups", "--rekey", "item-6", "--ref", "item-7"],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
     "args": ["followups", "--done", "orchestrator-self-t-1"],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
