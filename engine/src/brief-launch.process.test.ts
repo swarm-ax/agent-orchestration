@@ -2,15 +2,15 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
 import { recentPathAntibodies } from "./brief-ledger.ts";
 import { briefStream } from "./brief.ts";
+import { pythonRegex } from "./parity/regex.ts";
 import { dispatchSliceA } from "./slice-router/slice-a.ts";
 
-const root = fileURLToPath(new URL("../..", import.meta.url));
+const root = resolve(import.meta.dirname, "../..");
 const cli = join(root, "engine/src/cli.ts");
 const ts = "2026-12-25T12:34:56.789999Z";
 const nowMs = Date.parse(ts.replace("789999", "789"));
@@ -137,12 +137,13 @@ void test("authorized launch source matches the Python path and active-ledger pr
     );
     assert.equal(oracle.status, 0, oracle.stderr);
     const [projected, ...expected] = oracle.stdout.trimEnd().split("\n");
-    assert.ok(projected);
+    assert.ok(projected !== undefined && projected !== "");
     assert.deepEqual(recentPathAntibodies(ledger), JSON.parse(projected));
     assert.equal(expected.length, cases.length);
     for (const [index, paths] of cases.entries()) {
       const reply = briefStream(JSON.stringify(request), { paths, ledger });
-      const line = expected[index]!;
+      const line = expected[index];
+      assert.ok(line !== undefined);
       if (line === "refuse") {
         assert.deepEqual(reply, { error: "pass normalized repo-relative globs in paths" });
         continue;
@@ -151,9 +152,11 @@ void test("authorized launch source matches the Python path and active-ledger pr
       if (index === 0 && "brief" in reply) {
         assert.match(
           reply.brief,
-          /PATH ANTIBODIES: Avoid security regression \(from ALPHA\) \| Avoid security regression \(from beta\) \| Avoid data-loss regression \(from gamma\)/,
+          pythonRegex(
+            String.raw`PATH ANTIBODIES: Avoid security regression \(from ALPHA\) \| Avoid security regression \(from beta\) \| Avoid data-loss regression \(from gamma\)`,
+          ),
         );
-        assert.doesNotMatch(reply.brief, /foreign|private|archive-only|evicted|stale/);
+        assert.doesNotMatch(reply.brief, pythonRegex("foreign|private|archive-only|evicted|stale"));
       }
     }
   } finally {

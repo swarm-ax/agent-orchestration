@@ -344,8 +344,9 @@ function pathAntibodies(
   source?: LaunchSource,
 ): string {
   if (source === undefined) {
-    return req.antibodies?.length
-      ? selectPathAntibodies(req.antibodies, matchPaths, req.nowMs ?? Date.now())
+    const records = req.antibodies ?? [];
+    return records.length > 0
+      ? selectPathAntibodies(records, matchPaths, req.nowMs ?? Date.now())
       : "";
   }
   if (matchPaths.length === 0) return "";

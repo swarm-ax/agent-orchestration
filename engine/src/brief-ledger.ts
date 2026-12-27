@@ -104,7 +104,7 @@ function fail(kind: ReadFailure): never {
 /** The bridge reads the active JSONL only. Scope rows before using either their paths or findings. */
 export function recentPathAntibodies(ledger: BriefLedger): PathAntibody[] {
   const repo = aliasRepo(ledger.repo, ledger.aliases);
-  if (!repo || !ledger.file) return [];
+  if (repo === null || repo === "" || ledger.file === "") return [];
   const selected = new Map<string, { paths: readonly PyJson[]; size: number }>();
   const retain = retention();
   const items: PathAntibody[] = [];
