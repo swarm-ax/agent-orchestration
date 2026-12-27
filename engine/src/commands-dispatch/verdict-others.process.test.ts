@@ -104,7 +104,6 @@ await runCases([
   })),
   {
     name: "another repository's round over commits this checkout does not hold",
-    defers: true,
     history: [],
     ledger: lines(
       receipt(),

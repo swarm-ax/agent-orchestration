@@ -46,6 +46,7 @@ function checkDispatchHistory(
   env: DispatchEnv,
   now: string,
   slot: ReturnType<typeof finalSlot>,
+  insideLock: boolean,
 ): ReturnType<typeof shadowOf> {
   if (checked.workerScope === undefined) return { shadowed: false, rounds: [] };
   const { assets, row, view, journal } = accepted;
@@ -58,8 +59,9 @@ function checkDispatchHistory(
     now,
     checked.bound,
   );
-  if (checked.ancestry.readObjects())
-    deferNow("cross-repo shadow depends on git state read before the lock");
+  // Object lookups have no journal in dispatch. Rebuild under the lock instead of
+  // allowing an optimistic decision to cross it with unverified object reads.
+  if (checked.ancestry.readObjects() && !insideLock) journal.addCheck(() => false);
   journal.addCheck(checked.ancestry.unchanged);
   requireUnshadowed(args, checked.bound, history.shadowed);
   if (checked.role === "implementer")
@@ -72,6 +74,7 @@ function decide(
   accepted: Accepted,
   env: DispatchEnv,
   file?: FileObservation,
+  insideLock = false,
 ): PreparedAttempt {
   const vars = env.env ?? deferNow("no environment");
   if (accepted.row.role !== "orchestrator")
@@ -93,7 +96,15 @@ function decide(
   requireNoHold(view.real, { repo: checked.subject.repo, ref: checked.subject.ref });
   const { now, harness } = stampAndHarness(args, vars, env.cwd, assetsPath);
   if (view.malformed !== 0) deferNow("ledger line needs Python");
-  const { shadowed, rounds, claim } = checkDispatchHistory(args, accepted, checked, env, now, slot);
+  const { shadowed, rounds, claim } = checkDispatchHistory(
+    args,
+    accepted,
+    checked,
+    env,
+    now,
+    slot,
+    insideLock,
+  );
   const shadow = checked.role === "orchestrator" ? "dispatch" : shadowed ? "cap" : undefined;
   const mismatch = contextMismatch(args, row);
   // Python reports identity differences before comparing the context flags.
@@ -147,7 +158,9 @@ export function runVerdict(
       initial,
       (insideLock): PreparedAttempt => {
         const next = reload(insideLock);
-        return "status" in next ? next : decide(next.args, next.accepted, env, next.file);
+        return "status" in next
+          ? next
+          : decide(next.args, next.accepted, env, next.file, insideLock);
       },
       env,
       hooks,
