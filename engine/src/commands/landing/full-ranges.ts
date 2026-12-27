@@ -223,6 +223,18 @@ export function fullRanges(rawRc: RC, rows: Rows, base: string, head: string): M
       else equiv.set(label(old), kind || "equivalent patch");
       return true;
     });
+  const outsideReviews = open.filter((x) => !reviews.some(([n]) => n === x._position));
+  // _after_final_review keeps the last identified verdict and subsequent reviews.
+  const final = reviews.findLastIndex(
+    ([, r]) =>
+      r.cap_decision === "land" &&
+      !Object.hasOwn(r, "unexecuted") &&
+      r.base === base &&
+      r.head === head &&
+      !rev.truthy(r._implementer_run) &&
+      rev.identifiedReviewRun(r),
+  );
+  if (final > 0) reviews.splice(0, final);
   if (rows.some((r) => r.ref !== rc.pol.lp.legacyItem?.ref && deltas.hasEvidence(r))) {
     const lines = reports(text, equiv, target, rc);
     return deltas.landing(rc, rows, reviews, target, lines);
@@ -230,7 +242,6 @@ export function fullRanges(rawRc: RC, rows: Rows, base: string, head: string): M
   const first = reviews[0];
   if (!first) return stale(rc, rows, target, paths, open);
   const hasFindings = rows.some((r) => NON_CLEAN.has(r.result));
-  const outsideReviews = open.filter((x) => !reviews.some(([n]) => n === x._position));
   if (hasFindings && outsideReviews.some((x) => x.result === "clean"))
     defer("clean contained finding");
   const pending = hasFindings ? outsideReviews : [];
@@ -324,13 +335,15 @@ function checkRangeObjects(rc: RC, rows: Rows, base: string, head: string): void
 // A stale rebase without a matching review still needs Python. Decide before reviews.lock.
 export function checkRanges(context: () => RC & { catalog: Catalog }, rows: Row[], a: Row): void {
   const exact = rows.every((r) => r.base === a.base && r.head === a.head);
-  if (exact && !rows.some(deltas.hasEvidence)) return;
+  if (exact && !rows.some(deltas.hasEvidence)) {
+    for (const r of rows) if (r.cap_decision === "land") rev.identifiedReviewRun(r);
+    return;
+  }
   const rawRc = context();
   // landingRows rejects legacy deltas and nonempty or malformed resolutions before classification.
   const legacy = rawRc.pol.lp.legacyItem;
   if (exact && legacy && rows.every((r) => r.ref === legacy.ref || !deltas.hasEvidence(r))) return;
   const rc = { ...rawRc, git: deltas.strict(rawRc.git) };
-  // A clean final review that lands counts as any other clean review of its range.
   if (
     rows.some(
       (r) => rev.truthy(r.cap_decision) && !(r.cap_decision === "land" && r.result === "clean"),
