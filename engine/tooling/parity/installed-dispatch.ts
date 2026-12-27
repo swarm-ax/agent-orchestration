@@ -4,6 +4,7 @@ import {
   chmodSync,
   copyFileSync,
   cpSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -123,11 +124,13 @@ const ledgerRows = (ledger: string): string =>
     '"idempotency_key":"K"',
   );
 
-const ledgerFiles = (home: string) =>
-  readdirSync(home)
-    .filter((name) => name.startsWith("ledger.jsonl"))
-    .sort()
-    .map((name) => [name, readFileSync(join(home, name))]);
+const ledgerDirectory = (home: string) =>
+  readdirSync(home, { encoding: "utf8", recursive: true })
+    .sort((left, right) => left.localeCompare(right))
+    .map((name) => {
+      const path = join(home, name);
+      return [name, lstatSync(path).isDirectory() ? null : readFileSync(path)];
+    });
 
 function check(binary: string): void {
   const root = mkdtempSync(join(scratchRoot(), "installed-dispatch-"));
@@ -289,13 +292,13 @@ function check(binary: string): void {
     writeFileSync(lock + "-wal", "unsafe WAL");
     chmodSync(lock + "-wal", 0o644);
     writeFileSync(ledger, reviewSeed);
-    const before = ledgerFiles(home);
+    const before = ledgerDirectory(home);
     const deferred = call(repo, [installed, ...args], true);
     assert.equal(deferred.code, 97, deferred.out + deferred.err);
     assert.deepEqual(
-      ledgerFiles(home),
+      ledgerDirectory(home),
       before,
-      "deferring leaves every ledger file byte-identical",
+      "deferring leaves the ledger directory byte-identical",
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
