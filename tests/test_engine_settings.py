@@ -250,7 +250,8 @@ class EngineSettings(TestCase):
         with patch.object(orch._check_module, "__file__", str(scripts / "orch_check.py")):
             self.assertFalse(orch._check_module.source_available())
             source = root / "engine/src"
-            sources = [source / name for name in orch._check_module.ENGINE_CLI_SOURCES]
+            names = dict.fromkeys((*orch._check_module.ENGINE_CLI_SOURCES, "rpc-wire.ts"))
+            sources = [source / name for name in names]
             (root / ".nvmrc").write_text("26.15.0")
             for dependency in sources:
                 dependency.parent.mkdir(parents=True, exist_ok=True)

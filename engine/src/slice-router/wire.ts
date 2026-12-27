@@ -9,7 +9,6 @@
  * an uncompared call gets the engine's answer only for a proven form (`stages.ts`).
  */
 import { closeSync, constants, fstatSync, openSync, readSync, statSync, writeSync } from "node:fs";
-import process from "node:process";
 
 import {
   ASSETS_ENV,
@@ -18,7 +17,8 @@ import {
   type ReadBytes,
   type YamlValue,
 } from "../core/entry.ts";
-import { captureDispatch, lossy, lossyEnvironment, type Captured } from "../dispatcher.ts";
+import { captureDispatch, type Captured } from "../dispatcher.ts";
+import { lossy, lossyEnvironment } from "../rpc-wire.ts";
 import { deferHealthNote, failureNote, discoveryOutput } from "./failure-note.ts";
 import { recordCall, recordStateExists, type Outcome } from "./record.ts";
 import {

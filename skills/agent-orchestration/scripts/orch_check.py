@@ -16,7 +16,7 @@ ENGINE_CLI_SOURCES = (
     "main.ts",
     "parity/regex.ts",
     "review-projection.ts",
-    "reviews.ts",
+    "reviews.ts", "rpc-wire.ts",
 )
 
 

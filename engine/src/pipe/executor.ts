@@ -1,11 +1,11 @@
-import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import process from "node:process";
 import { isDeepStrictEqual } from "node:util";
 
-import { bridge, lossy, lossyEnvironment } from "../dispatcher.ts";
+import { bridge } from "../dispatcher.ts";
 import { exitStatus } from "../exit-status.ts";
+import { lossy, lossyEnvironment } from "../rpc-wire.ts";
 import {
   IdempotencyConflictError,
   lookupReceipt,

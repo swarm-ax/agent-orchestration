@@ -4,7 +4,6 @@ import process from "node:process";
 import { shellQuote } from "../commands-dispatch/pycompat.ts";
 import { runDiscover, saveDiscovery, type SelectCapture } from "../commands/ops/discover.ts";
 import type { ReadBytes, YamlValue } from "../core/entry.ts";
-import { lossy, lossyEnvironment } from "../dispatcher.ts";
 import {
   admitDiscovery,
   setupNote,
@@ -16,6 +15,7 @@ import {
   type DiscoveryEnv,
 } from "../host/discovery-guard.ts";
 import { detectDiscoveryHarness, readAssetsBytes } from "../host/discovery.ts";
+import { lossy, lossyEnvironment } from "../rpc-wire.ts";
 import { hasProvenArgparseError, looksLikeOption } from "./bridge-argparse.ts";
 import { runtimeSettings } from "./router.ts";
 

@@ -5,7 +5,8 @@ import process from "node:process";
 import { assets } from "./assets-path.ts";
 import { record } from "./contracts.ts";
 import type { Settings } from "./daemon-settings.ts";
-import { dispatch, emitReply, engineDir, lossy, lossyEnvironment } from "./dispatcher.ts";
+import { dispatch } from "./dispatcher.ts";
+import { emitReply, engineDir, lossy, lossyEnvironment } from "./rpc-wire.ts";
 
 export { assets };
 

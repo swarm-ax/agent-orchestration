@@ -6,9 +6,12 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
-import test from "node:test";
+import test, { after } from "node:test";
 
 import { pythonRegex } from "./parity/regex.ts";
+
+const home = mkdtempSync(join(tmpdir(), "orch-main-home-"));
+after(() => rmSync(home, { recursive: true, force: true }));
 
 const mainUrl = new URL("./main.ts", import.meta.url).href;
 const sampleTree = "a".repeat(40);
@@ -37,7 +40,7 @@ function runMain(
   return spawnSync(process.execPath, ["--input-type=module", "--eval", source], {
     encoding: "utf8",
     input,
-    env: { PATH: process.env.PATH ?? "", ...env },
+    env: { HOME: home, PATH: process.env.PATH ?? "", AO_NO_DAEMON: "1", ...env },
   });
 }
 
@@ -91,7 +94,7 @@ await test("native fallback uses the launcher checkout bridge", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "orch-bridge-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, "bridge.py"), 'print("checkout bridge")\n');
-  const result = runMain(["board"], { AO_ENGINE_DIR: dir, AO_NO_DAEMON: "1" }, undefined, true);
+  const result = runMain(["board"], { AO_ENGINE_DIR: dir }, undefined, true);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, "checkout bridge\n");
 });
@@ -132,7 +135,7 @@ await test("native engine directory is normalized like the bridge path", async (
     for (const raw of [`${dir}/missing/../engine`, `${engine}/`, `${engine}//`]) {
       process.env.AO_ENGINE_DIR = raw;
       assert.equal(engineDir(true), engine);
-      const result = runMain(["board"], { AO_ENGINE_DIR: raw, AO_NO_DAEMON: "1" }, undefined, true);
+      const result = runMain(["board"], { AO_ENGINE_DIR: raw }, undefined, true);
       assert.equal(result.stdout, "normalized bridge\n", result.stderr);
     }
     process.env.AO_ENGINE_DIR = "/";

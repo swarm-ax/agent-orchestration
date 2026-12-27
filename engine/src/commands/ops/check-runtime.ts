@@ -1,15 +1,15 @@
 import { accessSync, constants, readFileSync, statSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { engineDir } from "../../rpc-wire.ts";
 import { deferNow } from "../selection/types.ts";
 import type { OpsContext } from "./result.ts";
 
 // Python's `ENGINE_CLI_SOURCES`.
 const SOURCES =
   "cli-routes.ts cli.ts contracts.ts dispatcher.ts encode-page.ts encoding.ts exit-status.ts " +
-  "main.ts parity/regex.ts review-projection.ts reviews.ts";
+  "main.ts parity/regex.ts review-projection.ts reviews.ts rpc-wire.ts";
 const VERSION = pythonRegex(String.raw`^(\d+)\.\d+\.\d+\Z`);
 const TS_NOTE =
   "note: Node source hooks can exceed the latency budget. Use AO_ENGINE=python only on the hook command";
@@ -44,7 +44,7 @@ const noteless = (requested: string, env: OpsContext["env"]): boolean =>
 export function runtimeNotes(
   preferences: YamlValue | undefined,
   env: OpsContext["env"],
-  engine = fileURLToPath(new URL("../../../", import.meta.url)),
+  engine = engineDir(),
 ): string[] {
   const runtime = preferences instanceof Map ? preferences.get("runtime") : undefined;
   const own: YamlMap = runtime instanceof Map ? runtime : new Map();

@@ -172,7 +172,7 @@ run_node_exec() {
   export _AO_NODE_REASON="$1"
   [ "$1" != disabled ] || unset AO_NATIVE
   shift
-  if [ -f "$root/engine/bridge.py" ]; then
+  if [ -f "$root/engine/bridge.py" ] || [ -f "$root/engine/src/cli.ts" ]; then
     AO_ENGINE_DIR=$root/engine
     export AO_ENGINE_DIR
   else

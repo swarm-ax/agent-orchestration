@@ -1,70 +1,22 @@
 import { Buffer } from "node:buffer";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { dirname, isAbsolute, join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
-import { daemonReply, isRpcResponse } from "./contracts.ts";
 import { exitStatus } from "./exit-status.ts";
+import { emitReply, lossy, lossyEnvironment } from "./rpc-wire.ts";
 import { skillFile } from "./skill-dir.ts";
 import { feedStdin, stdinTaken } from "./stdin-handover.ts";
+
+/** @public Compatibility exports for existing dispatcher callers. */
+export { emitReply, engineDir, lossy, lossyEnvironment } from "./rpc-wire.ts";
 
 export const bridge = fileURLToPath(new URL("../bridge.py", import.meta.url));
 
 function bridgePath(native?: boolean): string {
   const dir = process.env.AO_ENGINE_DIR ?? "";
   return native === true && isAbsolute(dir) ? join(dir, "bridge.py") : bridge;
-}
-
-/** The directory of the bridge in use, normalized the same way. */
-export function engineDir(native?: boolean): string {
-  return dirname(bridgePath(native));
-}
-
-function recoverId(reply: unknown): string | number | null {
-  if (typeof reply !== "object" || reply === null || !("id" in reply)) return null;
-  const id = reply.id;
-  if (typeof id === "string") return id;
-  return typeof id === "number" && Number.isFinite(id) && Math.abs(id) <= Number.MAX_SAFE_INTEGER
-    ? id
-    : null;
-}
-
-export function emitReply(raw: string, daemon = false): void {
-  if (raw === "") return;
-  let reply: unknown = null;
-  try {
-    reply = JSON.parse(raw);
-    if (
-      Array.isArray(reply)
-        ? reply.length > 0 && reply.every(isRpcResponse)
-        : isRpcResponse(reply) || (daemon && daemonReply(reply))
-    ) {
-      process.stdout.write(raw);
-      return;
-    }
-  } catch {
-    reply = null;
-  }
-  const error = {
-    code: -32603,
-    message: "Invalid dispatcher reply. The command may have run. Check history before retrying.",
-  };
-  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: recoverId(reply), error }) + "\n");
-  process.exitCode = 1;
-}
-
-export function lossy(value: string): boolean {
-  return value.includes("\uFFFD") || Buffer.from(value, "utf8").toString("utf8") !== value;
-}
-
-export function lossyEnvironment(): boolean {
-  return (
-    Object.getOwnPropertyNames(process.env).some(lossy) ||
-    Object.entries(process.env).some(
-      ([key, value]) => lossy(key) || value === undefined || lossy(value),
-    )
-  );
 }
 
 export function dispatch(argv: string[], input?: Buffer, native?: boolean): number | undefined {

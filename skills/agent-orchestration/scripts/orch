@@ -51,7 +51,7 @@ case $self in */*) here=${self%/*} ;; *) here=. ;; esac
 case $here in /*/scripts) ;; *) here=$(CDPATH='' cd -P -- "$here" && pwd -P) || exit 1 ;; esac
 root=${here%/*}
 run_native() {
-  if [ -f "$root/engine/bridge.py" ]; then
+  if [ -f "$root/engine/bridge.py" ] || [ -f "$root/engine/src/cli.ts" ]; then
     AO_ENGINE_DIR=$root/engine
     export AO_ENGINE_DIR
   else
