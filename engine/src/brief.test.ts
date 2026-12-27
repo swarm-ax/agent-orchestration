@@ -531,6 +531,58 @@ void test("PATH ANTIBODIES is injected in Zone B only when matching and stays wi
   assert.deepEqual(checkBrief(capped, "implementer"), []);
 });
 
+void test("compile refuses unsupported paths without disclosing their values", () => {
+  const privateName = "private-a2-fixture";
+  for (const paths of [
+    null,
+    privateName,
+    [1],
+    [""],
+    [`/${privateName}`],
+    [`./${privateName}/../src`],
+    [`./~${privateName}`],
+    [`C:/${privateName}`],
+    [`src\\${privateName}`],
+    [`src//${privateName}`],
+    [`src/./${privateName}`],
+    [`!${privateName}/**`],
+    [`${privateName}/[!x]`],
+    [`${privateName}/[^x]`],
+    [`${privateName}\nPATHS: injected`],
+    [`${privateName}\x00`],
+    ["src", `/${privateName}`],
+  ]) {
+    assert.deepEqual(briefStream(JSON.stringify({ ...fixture, paths })), {
+      error: "pass normalized repo-relative globs in paths",
+    });
+  }
+  const unsupportedText = briefStream(
+    JSON.stringify({ ...fixture, paths: [`${privateName}/\ud800`] }),
+  );
+  assert.ok("error" in unsupportedText);
+  assert.ok(!unsupportedText.error.includes(privateName));
+});
+
+void test("compile preserves authorized path display and matches canonical ordered prefixes", () => {
+  const name = "áéíóúñ—«»";
+  const paths = [`./src/${name}/`, "src/wild/*", "docs/build[ab].md", `src/${name}`];
+  const antibodies = [
+    { path: "ledger-only-private-fixture", invariant: "unrelated", weight: 100 },
+    { path: "src/wild/file", invariant: "no glob expansion", weight: 100 },
+    { path: "docs/builda.md", invariant: "no character class expansion", weight: 100 },
+    { path: `src/${name}x`, invariant: "no partial prefix", weight: 100 },
+    { path: `src/${name}`, invariant: "exact first", weight: 2 },
+    { path: "src", invariant: "prefix second", weight: 2 },
+  ].map((record) => ({ ...record, recordedAtMs: 100 }));
+  const { brief } = compileBrief({ ...fixture, paths, antibodies, nowMs: 100 });
+  assert.ok(
+    brief.includes(
+      `PATHS: ${JSON.stringify(paths)}\n\nPATH ANTIBODIES: exact first | prefix second\n`,
+    ),
+  );
+  assert.ok(!brief.includes("ledger-only-private-fixture"));
+});
+
 void test("omitting nowMs decays stale antibodies against compile time", () => {
   const now = Date.now();
   const staleMs = now - 120 * 86_400_000;
