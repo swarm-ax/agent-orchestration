@@ -173,9 +173,9 @@ function turnToken(call: Call): string {
   return token;
 }
 
-function turnText(call: Call, name: string, required: true): string;
-function turnText(call: Call, name: string): string | undefined;
-function turnText(call: Call, name: string, required = false): string | undefined {
+function turnText(call: Pick<Call, "flags">, name: string, required: true): string;
+function turnText(call: Pick<Call, "flags">, name: string): string | undefined;
+function turnText(call: Pick<Call, "flags">, name: string, required = false): string | undefined {
   const text = call.flags.get(`--${name}`);
   if (text === undefined && !required) return undefined;
   if (text === undefined || !LINE.test(text) || text.trim() === "")
@@ -183,7 +183,7 @@ function turnText(call: Call, name: string, required = false): string | undefine
   return text;
 }
 
-function turnTtl(call: Call): number {
+function turnTtl(call: Pick<Call, "flags">): number {
   const ttl = Number(call.flags.get("--ttl-seconds") ?? 900);
   if (!(ttl >= 1 && ttl <= 86400)) usage("--ttl-seconds must be 1..86400");
   return ttl;
@@ -282,12 +282,37 @@ function mintToken(draw: (size: number) => Buffer): string {
   }
 }
 
-function acquire(call: Call): Outcome {
-  const { resource, now } = call;
+function resourceName(flags: Flags): string {
+  const resource = flags.get("--resource") ?? "";
+  if (!RESOURCE.test(resource) || resource.includes(".."))
+    usage("--resource must match [A-Za-z0-9._:/-]{1,128} without '..'");
+  return resource;
+}
+
+function acquireFields(call: Pick<Call, "flags">) {
   const owner = turnText(call, "owner", true);
   const operation = turnText(call, "operation", true);
   const fingerprint = turnText(call, "fingerprint") ?? null;
   const ttl = turnTtl(call);
+  return { owner, operation, fingerprint, ttl };
+}
+
+// Keyed acquire must never enter the lease lock or mint a token.
+export function refuseKeyedAcquire(flags: Flags): OpsCommandResult {
+  return opsResult(() =>
+    render(false, () => {
+      resourceName(flags);
+      acquireFields({ flags });
+      return usage(
+        "acquire prints the token once; run it without --idempotency-key (receipts would store it)",
+      );
+    }),
+  );
+}
+
+function acquire(call: Call): Outcome {
+  const { resource, now } = call;
+  const { owner, operation, fingerprint, ttl } = acquireFields(call);
   return turned(call, (turn) => {
     const old = readLease(call);
     if (old !== undefined && old.expiry > now)
@@ -459,9 +484,7 @@ export function runOperatorTurn(argv: readonly string[], ctx: OpsContext): OpsCo
     const ttl = flags.get("--ttl-seconds");
     if (ttl !== undefined && !TTL.test(ttl)) deferNow("ttl form needs argparse");
     return render(on.has("--json"), () => {
-      const resource = flags.get("--resource") ?? "";
-      if (!RESOURCE.test(resource) || resource.includes(".."))
-        usage("--resource must match [A-Za-z0-9._:/-]{1,128} without '..'");
+      const resource = resourceName(flags);
       const base = { flags, ctx, resource, ...clockOf(flags, ctx) };
       const call: Call = { ...base, state: statePath(base) };
       return (Object.hasOwn(VERBS, verb) ? VERBS[verb] : undefined)?.(call) ?? deferNow(verb);

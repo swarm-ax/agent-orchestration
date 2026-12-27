@@ -14,8 +14,17 @@ const ABORT = new Error("abort before write");
 
 function domain(box: string) {
   const files = tree(box);
+  // The irrigation plan links to this fixture outside the plans directory.
+  delete files["home/notes/shared-plan.md.items.lock.sqlite"];
   for (const suffix of ["write", "retro", "gates.json"])
     delete files["home/.config/agent-orchestration/ledger.jsonl." + suffix + ".lock.sqlite"];
+  for (const file of Object.keys(files)) {
+    if (
+      file.startsWith("home/.config/agent-orchestration/plans/") &&
+      file.endsWith(".md.items.lock.sqlite")
+    )
+      delete files[file];
+  }
   return files;
 }
 

@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { SKILL_COMMAND } from "../skill-dir.ts";
 import { runPorted, type Dispatch, type WireOptions } from "./wire.ts";
-import { markWrite, resetWrite, withBeforeWrite, writeGuard } from "./wrote.ts";
+import { markWrite, resetWrite, withBeforeWrite, writeGuard, writeTarget } from "./wrote.ts";
 
 const enc = new TextEncoder();
 const tsAssets = () => enc.encode("preferences:\n  runtime:\n    engine: ts\n");
@@ -303,4 +303,29 @@ await test("the reservation hook survives guard resets and is scoped to one invo
   markWrite();
   assert.equal(calls, 2);
   resetWrite();
+});
+
+await test("a named target is visible only after reservation and until reset", () => {
+  resetWrite();
+  const path = "/plans/harvest.md";
+  assert.equal(writeTarget(), undefined);
+  withBeforeWrite(
+    () => assert.equal(writeTarget(), undefined),
+    () => markWrite(path),
+  );
+  assert.equal(writeTarget(), path);
+  resetWrite();
+  assert.equal(writeTarget(), undefined);
+  const abort = new Error("abort");
+  assert.throws(
+    () =>
+      withBeforeWrite(
+        () => {
+          throw abort;
+        },
+        () => markWrite(path),
+      ),
+    abort,
+  );
+  assert.equal(writeTarget(), undefined);
 });

@@ -3,12 +3,14 @@ import fs from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { admitAssetsMapping } from "./commands/assets/admit.ts";
+import { refuseKeyedAcquire } from "./commands/ops/operator-turn.ts";
+import { MODES } from "./commands/plans/item-threads.ts";
 import { assetsPath, preference } from "./core/assets.ts";
 import { opaqueArgument } from "./host/text.ts";
 import { encode, fileFlock } from "./idempotency-store.ts";
 import { pythonRegex } from "./parity/regex.ts";
 import { dispatchSliceC } from "./slice-router/entry.ts";
-import { resetWrite, writeGuard } from "./slice-router/wrote.ts";
+import { resetWrite, writeGuard, writeTarget } from "./slice-router/wrote.ts";
 
 export { encode };
 
@@ -25,41 +27,104 @@ export function directory(cwd: unknown): string | undefined {
 }
 
 type Caller = { cwd: string; env: NodeJS.ProcessEnv };
-export const keyedCommands: ReadonlySet<string> = new Set(["log"]);
+export const keyedCommands: ReadonlySet<string> = new Set(["log", "item"]);
 export const validKey = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,128}\Z`);
-const flags = new Set(["event", "ref", "note", "repo", "category", "severity", "assets"]);
-const nulls =
-  "current_harness assets now surface_rule ledger catalog event failure_stage pr_head revert_sha phase claim repo_dir defer_rows closed_issue complexity risk surface provider model effort service_tier reviewer outcome run_id findings unflagged repo ref failure_class role rubric requested effective category severity note component issue";
+const logFlags = new Set(["event", "ref", "note", "repo", "category", "severity", "assets"]);
+const logNulls =
+  "surface_rule ledger catalog event failure_stage pr_head revert_sha phase claim repo_dir defer_rows closed_issue complexity risk surface provider model effort service_tier reviewer outcome run_id findings unflagged repo ref failure_class role rubric requested effective category severity note component issue";
 const retention = pythonRegex(String.raw`^[1-9][0-9]{0,5}\Z`);
 const hint = "use a new --idempotency-key after addressing this result";
+const slug = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9_-]{0,62}\Z`);
+const ascii = pythonRegex(String.raw`^[\x01-\x7f]*\Z`);
+const integer = pythonRegex(String.raw`^[+-]?[0-9]{1,15}\Z`);
+const itemFlags = new Set(["state", "note", "assets"]);
+const turnFlags = new Set([
+  "resource",
+  "owner",
+  "operation",
+  "fingerprint",
+  "ttl-seconds",
+  "assets",
+]);
+
 function parse(command: string, argv: string[], caller: Caller) {
   const ns: Record<string, unknown> = { cmd: command, full: false };
-  for (const name of nulls.split(" ")) ns[name] = null;
-  for (const name of "if_due ui handback provisional unlinked".split(" ")) ns[name] = false;
-  const clean: string[] = [];
   const args = [...argv];
-  while (args.length) {
-    const token = args.shift() ?? "";
-    if (!token.startsWith("--")) return;
-    const cut = token.indexOf("=");
-    const name = token.slice(2, cut < 0 ? undefined : cut);
-    const value = cut < 0 ? args.shift() : token.slice(cut + 1);
-    if (
-      !flags.has(name) ||
-      ns[name] !== null ||
-      value === undefined ||
-      value.startsWith("-") ||
-      !value.trim()
-    )
-      return;
-    opaqueArgument(value, caller.env);
-    ns[name] = value;
-    if (name !== "assets") clean.push("--" + name, value);
+  let nulls = logNulls;
+  let booleans = "if_due ui handback provisional unlinked";
+  let flags = logFlags;
+  if (command === "item") {
+    const [plan = "", item = ""] = args.splice(0, 2);
+    if (!slug.test(plan) || !slug.test(item) || MODES.has(plan)) return;
+    Object.assign(ns, { plan, item, skip: [] });
+    nulls =
+      "repo plans_dir state note ref needs_owner after thread owner_thread thread_harness replace_thread event_file snapshot worker_run only dispatch catalog selection expected observed ledger role complexity risk provider model effort service_tier executed_model complete_event relayed_from source failure_class by_ref fields limit";
+    booleans =
+      "new no_needs_owner json apply receipt pay_per_use_approved abandon_dispatch multi_item check_plan";
+    flags = itemFlags;
+  } else if (command === "operator-turn") {
+    if (args.shift() !== "acquire") return;
+    Object.assign(ns, { verb: "acquire", outcome: "ok" });
+    nulls =
+      "resource owner operation ttl_seconds token token_file fingerprint reason actor state_dir";
+    booleans = "json";
+    flags = turnFlags;
   }
-  if (ns.event === "friction") return { ns, clean };
+  for (const name of ("current_harness assets now " + nulls).split(" ")) ns[name] = null;
+  for (const name of booleans.split(" ")) ns[name] = false;
+  const clean = argv.slice(0, argv.length - args.length);
+  const turn = readFlags(args, flags, ns, clean, caller);
+  if (!turn) return;
+  if (command === "operator-turn") {
+    if (ns.resource === null) return;
+    return { ns, clean, refusal: refuseKeyedAcquire(turn) };
+  }
+  if (ns.event === "friction" || ns.state === "in progress") return { ns, clean };
   return;
 }
-function capture(command: string, args: string[], caller: Caller, ledger: string) {
+
+function turnValue(value: string, cut: number): boolean {
+  return ascii.test(value) && (cut >= 0 || !value.startsWith("-") || integer.test(value));
+}
+
+function readFlags(
+  args: string[],
+  flags: Set<string>,
+  ns: Record<string, unknown>,
+  clean: string[],
+  caller: Caller,
+) {
+  const turn = new Map<string, string>();
+  while (args.length) {
+    const token = args.shift();
+    if (token?.startsWith("--") !== true) return;
+    const cut = token.indexOf("=");
+    const name = token.slice(2, cut < 0 ? undefined : cut);
+    const field = name.replaceAll("-", "_");
+    const value = cut < 0 ? args.shift() : token.slice(cut + 1);
+    if (!flags.has(name) || ns[field] !== null || value === undefined) return;
+    if (flags === turnFlags && name !== "assets") {
+      if (!turnValue(value, cut)) return;
+      if (name === "ttl-seconds" && !integer.test(value)) return;
+      turn.set("--" + name, value);
+      ns[field] = name === "ttl-seconds" ? Number(value) : value;
+    } else {
+      if (value.startsWith("-") || !value.trim()) return;
+      opaqueArgument(value, caller.env);
+      ns[field] = value;
+    }
+    if (name !== "assets") clean.push("--" + name, value);
+  }
+  return turn;
+}
+
+function capture(
+  command: string,
+  parsed: NonNullable<ReturnType<typeof parse>>,
+  caller: Caller,
+  ledger: string,
+) {
+  const args = parsed.clean;
   resetWrite();
   try {
     const route = {
@@ -68,9 +133,18 @@ function capture(command: string, args: string[], caller: Caller, ledger: string
       nativeAvailable: false,
       nodeAvailable: true,
     };
-    const answer = dispatchSliceC(command, args, { cwd: caller.cwd, route });
+    const answer = parsed.refusal ?? dispatchSliceC(command, args, { cwd: caller.cwd, route });
     if (answer.status === "defer") return;
     const { exitCode: status, stdout, stderr } = answer;
+    if (status === 0 && command === "item") {
+      const path = writeTarget();
+      if (path === undefined) return;
+      return {
+        result: { status, stdout, stderr },
+        streams: [],
+        files: [{ path, transient: false }],
+      };
+    }
     if (status === 0) return { result: { status, stdout, stderr }, streams: [ledger], files: [] };
     if (writeGuard([command, ...args]) !== undefined) return;
     const lines = stdout.replaceAll(pythonRegex(String.raw`\n+\Z`, "g"), "").split("\n");
@@ -135,7 +209,7 @@ export function keyedMutation(
     const env = { ...caller.env, AGENT_ORCHESTRATION_ASSETS: assets };
     if (!retention.test(days)) return { code: -32000 };
     return fileFlock(root, key, Number(days), { ledger, fingerprint }, () =>
-      capture(command, parsed.clean, { ...caller, env }, ledger),
+      capture(command, parsed, { ...caller, env }, ledger),
     );
   } catch {
     return undefined;
