@@ -15,6 +15,30 @@ const withReview = (options: Record<string, unknown>): string =>
   `${risk}\n- Review-options: ${JSON.stringify(options)}`;
 
 const cases: Case[] = [
+  ...[
+    'Usage: {"flag_unapproved_fast":true}',
+    'Worktrees: {"retire":"auto"}',
+    'Release: {"notify":"all"}',
+    'Supervision: {"report_progress":"always"}',
+    'Tick: {"interval_minutes":2}',
+    'Ledger: {"usage_enabled":true}',
+    'Board: {"stale_hours":3}',
+    "Prod-remote: origin",
+    'Merged-result check: ["npm","test"]',
+    'Merged-result env: ["FOO"]',
+  ].map((policy) => ({ name: `typed field ${policy}`, policy })),
+  ...[
+    'Usage: {"flag_unapproved_fast":"yes"}',
+    'Worktrees: {"min_idle_hours":-1}',
+    'Release: {"notify":"sometimes"}',
+    'Supervision: {"report_progress":"never"}',
+    'Tick: {"interval_minutes":0}',
+    'Ledger: {"usage_enabled":1}',
+    'Board: {"stale_hours":0}',
+    "Prod-remote: bad..name",
+    "Merged-result check: []",
+    'Merged-result env: ["not-valid"]',
+  ].map((policy) => ({ name: `invalid typed field ${policy}`, policy, defers: true })),
   { name: "auto-activating high risk and explicit globs", policy: risk },
   {
     name: "auto-activating class with padding on an implementer receipt",

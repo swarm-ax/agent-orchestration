@@ -151,6 +151,7 @@ const flag: Check = (value) => typeof value === "boolean";
 const whole: Check = (value) => Number.isInteger(value) && Number(value) >= 0;
 const count: Check = (value) =>
   Number.isInteger(value) && Number(value) > 0 && Number(value) <= 2 ** 31 - 1;
+const nonnegative: Check = (value) => whole(value) && Number(value) <= 2 ** 31 - 1;
 const percent: Check = (value) => value === null || (count(value) && Number(value) <= 100);
 const oneOf =
   (...choices: string[]): Check =>
@@ -193,6 +194,54 @@ const MAPS = new Map<string, Record<string, Check>>([
     },
   ],
   ["Surface", SURFACE],
+  ["Usage", { flag_unapproved_fast: flag }],
+  [
+    "Worktrees",
+    {
+      retire: oneOf("advise", "auto", "off"),
+      min_idle_hours: nonnegative,
+      advise_over: nonnegative,
+    },
+  ],
+  ["Release", { notify: oneOf("active-only", "all", "none") }],
+  ["Supervision", { report_progress: oneOf("on-state-change", "always") }],
+  [
+    "Tick",
+    {
+      interval_minutes: count,
+      jitter_seconds: nonnegative,
+      stall_minutes: count,
+      max_quiet_ticks: count,
+      pr_hold_hours: count,
+      signal_timeout_seconds: count,
+      signals: (value) => Array.isArray(value) && value.every(matches(word)),
+    },
+  ],
+  [
+    "Ledger",
+    {
+      daily_min_ratio: ratio,
+      daily_min_baseline_rows: count,
+      usage_enabled: flag,
+      usage_source_bytes: count,
+      usage_max_rows: count,
+    },
+  ],
+  [
+    "Board",
+    {
+      language: matches(re(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`)),
+      stale_hours: count,
+      owner_question_reminder_hours: count,
+      reconcile: flag,
+      forge_cache_ttl_seconds: nonnegative,
+      forge_batch_size: count,
+      forge_timeout_seconds: count,
+      issue_growth_days: count,
+      close_after_days: nonnegative,
+      thread_id_max_chars: count,
+    },
+  ],
   [
     "Review-options",
     {
@@ -212,6 +261,13 @@ const MAPS = new Map<string, Record<string, Check>>([
   ],
 ]);
 const CHOICES = new Map<string, Check>([
+  [
+    "Prod-remote",
+    (value) =>
+      matches(re(String.raw`^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z`))(value) &&
+      !String(value).includes("..") &&
+      !String(value).endsWith("."),
+  ],
   ["Merge-queue", oneOf("on", "off")],
   ["Merge-queue-checks", oneOf("auto", "before-enqueue", "in-queue")],
   ["Rebalance", oneOf("auto", "suggest", "off")],
@@ -276,14 +332,28 @@ export function parseField(key: string, value: string, dir: string): Field {
     if (link.test(value) || !retroLandCommand(value)) deferNow("retro land command");
     return { errors: [] };
   }
+  if (key === "Merged-result check" || key === "Merged-result env") {
+    const parsed = parseJson(value);
+    const valid =
+      Array.isArray(parsed) &&
+      (key === "Merged-result env" || parsed.length > 0) &&
+      parsed.every(
+        (item: unknown) =>
+          typeof item === "string" &&
+          (key === "Merged-result env"
+            ? re(String.raw`^[A-Za-z_][A-Za-z0-9_]*\Z`).test(item)
+            : item !== "" && !item.includes("\0")),
+      );
+    return { errors: valid ? [] : [`${key}: invalid value (see references/repo-policy.md)`] };
+  }
   const spec = MAPS.get(key);
   if (spec) return mapField(key, value, spec);
   const check = CHOICES.get(key);
   if (check === undefined) return deferNow("typed policy field");
   if (check(value)) return { errors: [] };
-  if (key === "Publish-mode")
+  if (key === "Publish-mode" || key === "Prod-remote")
     return {
-      errors: [`Publish-mode: invalid value ${pyRepr(value)} (see references/repo-policy.md)`],
+      errors: [`${key}: invalid value ${pyRepr(value)} (see references/repo-policy.md)`],
     };
   return { errors: [`${key}: invalid value (see references/repo-policy.md)`] };
 }

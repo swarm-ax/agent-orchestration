@@ -93,6 +93,38 @@ const HOST_POLICY = [
 const HOST_FILES = { "AGENTS.md": "# Agents\n", "docs/guide.md": "x\n" };
 
 const cases: Case[] = [
+  ...(
+    [
+      ["Usage", '{"flag_unapproved_fast":true}', '{"flag_unapproved_fast":"yes"}'],
+      [
+        "Worktrees",
+        '{"retire":"auto","min_idle_hours":0,"advise_over":3}',
+        '{"min_idle_hours":-1}',
+      ],
+      ["Release", '{"notify":"active-only"}', '{"notify":"sometimes"}'],
+      ["Supervision", '{"report_progress":"always"}', '{"report_progress":"never"}'],
+      [
+        "Tick",
+        '{"interval_minutes":2,"jitter_seconds":0,"signals":["abc","x-y"]}',
+        '{"interval_minutes":0}',
+      ],
+      ["Ledger", '{"daily_min_ratio":0.5,"usage_enabled":true}', '{"usage_enabled":1}'],
+      ["Board", '{"language":"en-US","stale_hours":3,"reconcile":false}', '{"stale_hours":0}'],
+      ["Prod-remote", "origin-1", "bad..name"],
+      ["Merged-result check", '["npm","test"]', "[]"],
+      ["Merged-result env", '["FOO","_BAR2"]', '["not-valid"]'],
+    ] as const
+  ).flatMap(([key, valid, invalid]) =>
+    [valid, invalid].map((value) => ({
+      name: `typed ${key}: ${value}`,
+      policy: [`- ${key}: ${value}`],
+    })),
+  ),
+  {
+    name: "unmodelled Tick option",
+    policy: ['- Tick: {"stall_minutes_by_work_type":{}}'],
+    defers: "unknown policy option",
+  },
   { name: "host shape", assets: HOST, policy: HOST_POLICY, files: HOST_FILES, says: "ok: " },
   {
     name: "host shape --full",
