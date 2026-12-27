@@ -279,6 +279,31 @@ await test("only validated legacy settings add retirement warnings to Python's r
   ]);
 });
 
+await test("every evidence_store field is Python's at its bounds", () => {
+  const fields = [
+    ["enabled", ["true", "false", "auto"], ["yes", "'true'"]],
+    ["command", ["swarmready evidence"], ["other put"]],
+    ["producer", ["a-b1"], ["Bad", "a-", '"a\\n"']],
+    ["repo", ["null"], ["owner/repo"]],
+    ["timeout_seconds", ["0.001", "60"], ["0", "60.5", "true", ".nan"]],
+  ] as const;
+  differential(
+    fields.flatMap(([field, good, bad]) => [
+      ...good.map((value) => ({
+        name: `${field}: ${value}`,
+        body: preference(`evidence_store.${field}`, value),
+        accepted: true,
+        retired: ["evidence_store"],
+      })),
+      ...bad.map((value) => ({
+        name: `refused ${field}: ${value}`,
+        body: preference(`evidence_store.${field}`, value),
+        accepted: false,
+      })),
+    ]),
+  );
+});
+
 await test("legacy values the example still ships are quiet in any copy of it", () => {
   const body = readFileSync(join(scripts, "../assets/assets.example.yaml"), "utf8");
   const edited = body
