@@ -4,6 +4,17 @@ import { test } from "node:test";
 import { capFixture, type Row } from "./cap-landing-fixture.test.ts";
 import { findings } from "./full-range-fixture.process.test.ts";
 
+const VERIFIED = {
+  version: 1,
+  kind: "pr",
+  authority: "github.com",
+  repo_path: "org/demo",
+  item_id: "7",
+  proof: { fetch: "github.com/org/demo" },
+};
+const OTHER = { ...VERIFIED, item_id: "8" };
+const UNVERIFIED = { version: 1, kind: "unverified", item_kind: "pr", item_id: "7", claim: "" };
+
 void test("seeded cap histories agree with Python including receipts and ledger", (t) => {
   let state = Number(process.env.AO_L4_DIFF_SEED ?? 617);
   const next = () => {
@@ -57,6 +68,12 @@ void test("seeded cap histories agree with Python including receipts and ledger"
       }
       if (next() < 0.2) rows.push({ ...fx.first, head, run_id: "after", implementer: "alpha" });
     }
+    const stored = next() < 0.7;
+    const altered = next() < 0.2 ? Math.floor(next() * rows.length) : -1;
+    const evidence = rows.map((row, at) => {
+      if (at === altered) return { ...row, ref_identity: pick([OTHER, UNVERIFIED]) };
+      return stored ? { ...row, ref_identity: VERIFIED } : row;
+    });
     const moved = next();
     if (moved < 0.12) fx.commit("late");
     let base = fx.base;
@@ -65,7 +82,7 @@ void test("seeded cap histories agree with Python including receipts and ledger"
       base = fx.commit("upstream");
       fx.git("cherry-pick", fx.base + ".." + head);
     }
-    const { reason, py } = fx.compare(rows, base);
+    const { reason, py } = fx.compare(evidence, base);
     const outcome = reason ?? "exit " + String(py.exitCode);
     outcomes.set(outcome, (outcomes.get(outcome) ?? 0) + 1);
     if (reason === null) handled++;
