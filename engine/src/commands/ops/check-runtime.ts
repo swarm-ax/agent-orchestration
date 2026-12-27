@@ -1,10 +1,33 @@
 import { accessSync, constants, readFileSync, statSync } from "node:fs";
 
+import { parseAssets, preference } from "../../core/assets.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { engineDir } from "../../rpc-wire.ts";
+import { DEFAULT_ENGINE, pythonRefusal, type RuntimeOptions } from "../../slice-router/router.ts";
 import { deferNow } from "../selection/types.ts";
-import type { OpsContext } from "./result.ts";
+import { plainMapping } from "./check-yaml.ts";
+import { readIfPresent } from "./files.ts";
+import { finish, type OpsContext } from "./result.ts";
+
+export type { RuntimeOptions } from "../../slice-router/router.ts";
+
+export function alternateCheckAssets(path: string, max: number, options: RuntimeOptions): YamlMap {
+  const text = readIfPresent(path, max);
+  if (text === undefined) return deferNow("catalog and assets checks need Python");
+  let assets: YamlMap;
+  try {
+    assets = plainMapping(text);
+  } catch (error) {
+    const loaded = parseAssets(text, path);
+    // The permissive reader is only used to resolve a pin when the check gate refuses the file.
+    if (!loaded.ok || preference(loaded.assets, "runtime.engine") !== "python") throw error;
+    assets = loaded.assets;
+  }
+  if (preference(assets, "runtime.engine") === "python")
+    finish(1, [], `error: ${pythonRefusal(options)}\n`);
+  return assets;
+}
 
 // Python's `ENGINE_CLI_SOURCES`.
 const SOURCES =
@@ -37,6 +60,21 @@ function sourceAvailable(engine: string): boolean {
 const noteless = (requested: string, env: OpsContext["env"]): boolean =>
   requested === "python" || (env.AO_PYTHON_CLI ?? "") !== "";
 
+function runtimeProblem(
+  pin: YamlValue | undefined,
+  native: YamlValue | undefined,
+  env: OpsContext["env"],
+) {
+  const override = env.AO_ENGINE ?? "";
+  const nativeOverride = env.AO_NATIVE ?? "";
+  if (!["", "python", "hybrid", "ts"].includes(override)) return "AO_ENGINE needs a repair";
+  if (!["", "0", "1"].includes(nativeOverride)) return "AO_NATIVE needs a repair";
+  if (pin !== undefined && override !== "" && pin !== override) return "AO_ENGINE conflicts";
+  if (native !== undefined && nativeOverride !== "" && native !== (nativeOverride === "1"))
+    return "AO_NATIVE conflicts";
+  return undefined;
+}
+
 /**
  * `_check_runtime` for settings that draw no repair or conflict line: the notes it prints after the
  * verdict. The values themselves are already validated as preferences.
@@ -45,18 +83,20 @@ export function runtimeNotes(
   preferences: YamlValue | undefined,
   env: OpsContext["env"],
   engine = engineDir(),
+  options: RuntimeOptions = {},
 ): string[] {
   const runtime = preferences instanceof Map ? preferences.get("runtime") : undefined;
   const own: YamlMap = runtime instanceof Map ? runtime : new Map();
   const [pin, native] = [own.get("engine"), own.get("native")];
+  const { defaultEngine = DEFAULT_ENGINE, allowPython = true } = options;
   const override = env.AO_ENGINE ?? "";
-  const nativeOverride = env.AO_NATIVE ?? "";
-  if (!["", "python", "hybrid", "ts"].includes(override)) deferNow("AO_ENGINE needs a repair");
-  if (!["", "0", "1"].includes(nativeOverride)) deferNow("AO_NATIVE needs a repair");
-  if (pin !== undefined && override !== "" && pin !== override) deferNow("AO_ENGINE conflicts");
-  if (native !== undefined && nativeOverride !== "" && native !== (nativeOverride === "1"))
-    deferNow("AO_NATIVE conflicts");
-  const requested = override || (typeof pin === "string" ? pin : "python");
+  const requested = override || (typeof pin === "string" ? pin : defaultEngine);
+  const refuse = (reason: string): never =>
+    allowPython ? deferNow(reason) : finish(1, [], `error: ${reason}\n`);
+  if (!allowPython && (pin === "python" || requested === "python")) refuse(pythonRefusal(options));
+  const problem = runtimeProblem(pin, native, env);
+  if (problem !== undefined) refuse(problem);
+  if (!allowPython) return [];
   if (noteless(requested, env)) return [];
   if (!sourceAvailable(engine)) deferNow("the engine sources need Python's note");
   return requested === "ts" ? [TS_NOTE] : [];

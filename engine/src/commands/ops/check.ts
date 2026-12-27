@@ -4,7 +4,7 @@ import { plainAssets, rejected } from "./check-data.ts";
 import { currentGh, plainAccounts, plainPolicy, recentInstall } from "./check-host.ts";
 import { localCatalog, type LocalCatalog } from "./check-local.ts";
 import { plainCatalog, preferenceWarnings } from "./check-notes.ts";
-import { runtimeNotes } from "./check-runtime.ts";
+import { alternateCheckAssets, runtimeNotes, type RuntimeOptions } from "./check-runtime.ts";
 import { mapping, pinned } from "./check-yaml.ts";
 import { assetsFile, fromCwd, readBounded, textOf } from "./files.ts";
 import { opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
@@ -23,6 +23,7 @@ const EXAMPLE_SHA = "1b60b4247ad5f9de13fd9c8418fd965d42261a93bfd4328e212095a3920
 const FRESH_UNTIL = Date.parse("2026-11-20T00:00:00Z") + 89 * 86_400_000;
 type Yaml = ReturnType<typeof mapping>;
 type Checked = { assets: Yaml; catalog: Yaml; local: LocalCatalog | undefined };
+type CheckContext = OpsContext & { runtimeOptions?: RuntimeOptions };
 
 /**
  * The assets and merged catalog `check` reads, for an assets file it finds nothing to say about;
@@ -34,14 +35,11 @@ export function checkedAssets(
   every: boolean,
   project?: (assets: Yaml) => Yaml,
   read?: (path: string, max: number) => string | undefined,
+  preloaded?: Yaml,
 ): Checked {
-  const assets = mapping(
-    full,
-    "catalog and assets checks need Python",
-    MAX_LIST,
-    project !== undefined,
-    read,
-  );
+  const assets =
+    preloaded ??
+    mapping(full, "catalog and assets checks need Python", MAX_LIST, project !== undefined, read);
   const checked = project?.(assets) ?? assets;
   const shipped = pinned("catalog.yaml", CATALOG_SHA, MAX_LIST);
   const local = localCatalog(full, now, every, MAX_LIST, read);
@@ -52,14 +50,21 @@ export function checkedAssets(
   return { assets, catalog, local };
 }
 
-function cleanCheck({ flags, on }: Parsed, ctx: OpsContext): SelectionResult {
+function cleanCheck({ flags, on }: Parsed, ctx: CheckContext, preloaded?: Yaml): SelectionResult {
   if (flags.has("--now") || flags.has("--catalog")) deferNow("these flags need Python");
   const now = ctx.now?.() ?? Date.now();
   const path = assetsFile(ctx, flags.get("--assets"));
   const full = fromCwd(ctx.cwd, path);
-  const { assets, catalog, local } = checkedAssets(full, now, on.has("--full"));
+  const { assets, catalog, local } = checkedAssets(
+    full,
+    now,
+    on.has("--full"),
+    undefined,
+    undefined,
+    preloaded,
+  );
   const warnings = preferenceWarnings(assets, catalog, path, on.has("--full"));
-  const notes = runtimeNotes(assets.get("preferences"), ctx.env);
+  const notes = runtimeNotes(assets.get("preferences"), ctx.env, undefined, ctx.runtimeOptions);
   const quiet =
     plainPolicy(ctx) &&
     plainAccounts(ctx, assets.get("providers") ?? []) &&
@@ -70,13 +75,19 @@ function cleanCheck({ flags, on }: Parsed, ctx: OpsContext): SelectionResult {
   return quiet ? handled(0, lines) : deferNow("host report");
 }
 
-export function runCheck(argv: readonly string[], ctx: OpsContext): OpsCommandResult {
+export function runCheck(argv: readonly string[], ctx: CheckContext): OpsCommandResult {
   return opsResult(() => {
     const parsed = parseArgs(SPEC, argv);
+    const alternate = parsed.flags.get("--assets");
+    const { runtimeOptions } = ctx;
+    const preloaded =
+      alternate !== undefined && runtimeOptions?.allowPython === false
+        ? alternateCheckAssets(fromCwd(ctx.cwd, alternate), MAX_LIST, runtimeOptions)
+        : undefined;
     const available = parsed.flags.get("--available");
     const previous = parsed.flags.get("--previous-discovery");
     if (available === undefined && previous === undefined)
-      return plainCatalog(() => cleanCheck(parsed, ctx));
+      return plainCatalog(() => cleanCheck(parsed, ctx, preloaded));
     if (available === undefined || !available.startsWith("@")) {
       if (previous === undefined) return deferNow("--available pairs need Python");
       return rejected("--previous-discovery", `${previous} (requires --available @discovery.json)`);

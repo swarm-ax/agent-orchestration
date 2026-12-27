@@ -6,7 +6,7 @@
 import type { SelectCapture } from "../commands/ops/discover.ts";
 import { isMap, resolveSlices, type SliceDecision } from "./resolve.ts";
 
-export type Runtime = "native" | "node" | "python-bridge";
+export type Runtime = "native" | "node" | "python-bridge" | "unavailable";
 
 /**
  * Commands with a TypeScript implementation. Slice PRs add their commands
@@ -62,7 +62,24 @@ export const NODE_SLICES: readonly string[] = ["review-round"];
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
-export interface RouteContext {
+/** Caller-selected engine default and bridge admission. Migration metadata must fit on one line. */
+export interface RuntimeOptions {
+  defaultEngine?: "python" | "ts";
+  allowPython?: boolean;
+  lastPython?: { tag: string; migrationReference: string };
+}
+
+export const DEFAULT_ENGINE = "python";
+
+export function pythonRefusal({ lastPython }: RuntimeOptions): string {
+  const reason = "Python is unavailable in this release";
+  if (lastPython === undefined) return reason;
+  const { tag, migrationReference } = lastPython;
+  const command = `npx skills add swarm-ax/agent-orchestration@${tag}`;
+  return `${reason}\naction: install the last Python release with ${command} or see ${migrationReference}`;
+}
+
+export interface RouteContext extends RuntimeOptions {
   /** Parsed assets document; only `preferences.runtime.*` is read. */
   assets: unknown;
   env: Env;
@@ -109,7 +126,11 @@ function preference(assets: unknown, path: string): unknown {
 }
 
 /** Port of `orch_check.runtime_settings`: an explicit python pin always wins. */
-export function runtimeSettings(assets: unknown, env: Env): RuntimeSettings {
+export function runtimeSettings(
+  assets: unknown,
+  env: Env,
+  options: RuntimeOptions = {},
+): RuntimeSettings {
   const errors: string[] = [];
   const engine = preference(assets, "runtime.engine");
   const native = preference(assets, "runtime.native");
@@ -123,19 +144,36 @@ export function runtimeSettings(assets: unknown, env: Env): RuntimeSettings {
   const nativeOverride = env.AO_NATIVE;
   if (nativeOverride !== undefined && !["", "0", "1"].includes(nativeOverride))
     errors.push("unset AO_NATIVE or use 0 or 1");
+  return chooseEngine(engine, native, override, env, options, errors);
+}
+
+function chooseEngine(
+  engine: unknown,
+  native: unknown,
+  override: string | undefined,
+  env: Env,
+  options: RuntimeOptions,
+  errors: readonly string[],
+): RuntimeSettings {
+  const { defaultEngine = DEFAULT_ENGINE, allowPython = true } = options;
+  const python = engine === "python" || override === "python";
+  if (!allowPython && python)
+    return { engine: defaultEngine, native: false, error: pythonRefusal(options) };
   if (errors.length > 0)
     return {
-      engine: "python",
+      engine: defaultEngine,
       native: false,
-      error: errors.join("; ") + " and rerun orch.py check",
+      error:
+        errors.join("; ") + (allowPython ? " and rerun orch.py check" : " and rerun orch check"),
     };
   const pin = isEngine(engine) ? engine : undefined;
   const exported = isEngine(override) ? override : undefined;
-  const requested =
-    pin === "python" || exported === "python"
-      ? "python"
-      : (exported ?? pin ?? (env._AO_RELEASED === "1" ? "hybrid" : "python"));
-  return { engine: requested, native: native !== false && nativeOverride !== "0", error: null };
+  const fallback =
+    defaultEngine === "python" && allowPython && env._AO_RELEASED === "1"
+      ? "hybrid"
+      : defaultEngine;
+  const requested = python ? "python" : (exported ?? pin ?? fallback);
+  return { engine: requested, native: native !== false && env.AO_NATIVE !== "0", error: null };
 }
 
 interface OverrideSplit {
@@ -181,7 +219,7 @@ function sliceRoute(decision: SliceDecision, settings: RuntimeSettings, ctx: Rou
 export function routeCommands(commands: readonly string[], ctx: RouteContext): Routes {
   const registry = ctx.registry ?? DISPATCHED_COMMANDS;
   const known = new Set(registry);
-  const settings = runtimeSettings(ctx.assets, ctx.env);
+  const settings = runtimeSettings(ctx.assets, ctx.env, ctx);
   const split = splitOverrides(preference(ctx.assets, "runtime.slice_overrides"), known);
   const nativeOn = settings.native && ctx.nativeAvailable;
   const sliced = resolveSlices(split.rest, ctx.nodeSlices ?? NODE_SLICES, nativeOn, registry);
@@ -202,6 +240,14 @@ export function routeCommands(commands: readonly string[], ctx: RouteContext): R
     else if (split.invalid === "all" || split.invalid.has(command))
       route = { runtime: "python-bridge", reason: "invalid override" };
     else route = sliceRoute(decision, settings, ctx);
+    if (ctx.allowPython === false && route.runtime === "python-bridge") {
+      const reason =
+        settings.error ??
+        (settings.engine === "python" || split.pins.has(command)
+          ? pythonRefusal(ctx)
+          : route.reason);
+      route = { runtime: "unavailable", reason };
+    }
     routes[command] = { ...route, daemonAllowed };
   }
   return { routes, warnings };

@@ -1,6 +1,6 @@
 /**
  * The CLI end of the slice router: runs a Slice A or Slice C command in TypeScript when the
- * settings opt in, and returns `undefined` (run the Python bridge) in every other case. The default
+ * settings opt in, and returns `undefined` to hand work to an enabled Python bridge. The default
  * engine is `python`, so a host without `preferences.runtime.engine` or `AO_ENGINE` changes nothing:
  * nothing past the assets file is read, no handler module is loaded and nothing is written. A
  * followed command (`review-round` on Node, #617) stays Python's: its hook runs Python itself and
@@ -8,29 +8,30 @@
  * Under `hybrid`, a sampled call of a write-free form is answered by Python and compared (`shadow.ts`);
  * an uncompared call gets the engine's answer only for a proven form (`stages.ts`).
  */
-import { closeSync, constants, fstatSync, openSync, readSync, statSync, writeSync } from "node:fs";
+import { writeSync } from "node:fs";
 
-import {
-  ASSETS_ENV,
-  assetsPath,
-  loadAssets,
-  type ReadBytes,
-  type YamlValue,
-} from "../core/entry.ts";
+import type { ReadBytes } from "../core/entry.ts";
 import { captureDispatch, type Captured } from "../dispatcher.ts";
-import { lossy, lossyEnvironment } from "../rpc-wire.ts";
 import { deferHealthNote, failureNote, discoveryOutput } from "./failure-note.ts";
 import { recordCall, recordStateExists, type Outcome } from "./record.ts";
 import {
-  NODE_SLICES,
   PORTED_COMMANDS,
-  runtimeSettings,
+  pythonRefusal,
+  routeCommand,
   type Env,
   type RouteContext,
-  type RuntimeSettings,
+  type RuntimeOptions,
 } from "./router.ts";
 import { compare, countRun, due, type Comparison } from "./shadow.ts";
 import { approved, PROVEN } from "./stages.ts";
+import {
+  encodingProblem,
+  knownAssetsPath,
+  optedIn,
+  readFile,
+  routeContext,
+  wireAssets,
+} from "./wire-assets.ts";
 import { resetWrite, writeGuard } from "./wrote.ts";
 
 /** What the running executable is: the native binary has no Node, the Node source has no native. */
@@ -46,7 +47,7 @@ type Dispatched =
 export type Dispatch = (
   command: string,
   argv: readonly string[],
-  ctx: { route: RouteContext; cwd: string },
+  ctx: { route: RouteContext; cwd: string; assetsPath?: string },
 ) => Dispatched;
 /** A followed command's hook: Python's exit code once it ran, or `undefined` before it runs. */
 export type Follow = (
@@ -61,8 +62,8 @@ type BridgeHook = (
   | { status: "exit"; code: number }
   | { status: "run"; argv: string[]; pythonPrefix?: readonly string[] | undefined };
 
-export interface WireOptions extends Hosting {
-  /** Loads the handlers once the settings opt in; the default engine never calls it. */
+export interface WireOptions extends Hosting, RuntimeOptions {
+  /** Loads the handlers when TypeScript can answer. */
   load: () => Promise<Dispatch>;
   /** Commands Python runs and a hook follows, once the settings opt in. */
   follow?: ReadonlyMap<string, Follow>;
@@ -85,50 +86,6 @@ export interface WireOptions extends Hosting {
 }
 
 const ported = new Set<string>(PORTED_COMMANDS);
-
-function readFile(path: string): Uint8Array | undefined {
-  let fd = -1;
-  try {
-    // Only a regular file is read here: a pipe or device (`/dev/stdin`, a FIFO) is the bridge's to
-    // consume. The descriptor is checked again after a non-blocking open, in case the path changed.
-    // The path is checked first and never opened when it is not a regular file: opening a FIFO, even
-    // without blocking, would release a waiting writer before the bridge could read it.
-    if (!statSync(path).isFile()) throw new Error("the assets path is not a regular file");
-    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
-    const info = fstatSync(fd);
-    if (!info.isFile()) throw new Error("the assets path is not a regular file");
-    const bytes = Buffer.alloc(info.size);
-    let size = 0;
-    for (let got = 1; got > 0 && size < bytes.length; size += got)
-      got = readSync(fd, bytes, size, bytes.length - size, size);
-    return bytes.subarray(0, size);
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
-    throw error;
-  } finally {
-    if (fd !== -1) closeSync(fd);
-  }
-}
-
-/** The assets as plain objects, or `undefined` when they cannot be parsed at all (the bridge decides). */
-function tryLoad(path: string, read: ReadBytes): { assets: unknown } | undefined {
-  try {
-    const loaded = loadAssets(path, read);
-    return loaded.ok ? { assets: plain(loaded.assets) } : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** The router reads plain objects; YAML mappings are Maps (own keys such as `__proto__` survive). */
-function plain(value: YamlValue): unknown {
-  if (value instanceof Map) {
-    const entries: [string, unknown][] = [];
-    value.forEach((item, key) => entries.push([key, plain(item)]));
-    return Object.fromEntries(entries);
-  }
-  return Array.isArray(value) ? value.map(plain) : value;
-}
 
 function write(
   sink: ((text: string) => void) | undefined,
@@ -168,30 +125,12 @@ function note(text: string): void {
   for (let at = 0; at < bytes.length;) at += writeSync(2, bytes, at);
 }
 
-/** The assets and engine when the settings opt in to the TypeScript engine; else the bridge. */
-function optedIn(
-  argv: readonly string[],
-  env: Env,
-  read: ReadBytes,
-): { assets: unknown; engine: RuntimeSettings["engine"]; released: boolean } | undefined {
-  if (argv.some(lossy) || lossyEnvironment()) return undefined; // the bridge refuses with its message
-  const home = env.HOME ?? "";
-  if (home === "" && (env[ASSETS_ENV] ?? "") === "") return undefined;
-  const loaded = tryLoad(assetsPath(env, home), read);
-  if (loaded === undefined) return undefined;
-  const settings = runtimeSettings(loaded.assets, env);
-  if (settings.error !== null || settings.engine === "python") return undefined;
-  const released =
-    env._AO_RELEASED === "1" &&
-    runtimeSettings(loaded.assets, { ...env, _AO_RELEASED: undefined }).engine === "python";
-  return { assets: loaded.assets, engine: settings.engine, released };
-}
-
 /** What one call knows once routed: whether the engine answers it and whether it is compared. */
 interface Call {
   route: RouteContext;
   env: Env;
   cwd: string;
+  assetsPath?: string;
   answers: boolean;
   shadow: boolean;
   /** Why the call is Python's when the engine may not answer it. */
@@ -204,12 +143,13 @@ interface Call {
 async function timed(
   options: WireOptions,
   [command = "", ...argv]: readonly string[],
-  { route, cwd, answers }: Call,
+  { route, cwd, assetsPath, answers }: Call,
 ): Promise<{ result: Dispatched; ms: number } | undefined> {
   try {
     const dispatch = await options.load();
     const before = Date.now();
-    const result = dispatch(command, argv, { route, cwd });
+    const context = assetsPath === undefined ? { route, cwd } : { route, cwd, assetsPath };
+    const result = dispatch(command, argv, context);
     return { result, ms: Date.now() - before };
   } catch (error) {
     // A form the engine only compares must not fail with it.
@@ -255,6 +195,11 @@ function stopAfterWrite(
   return 1;
 }
 
+function refuse(options: WireOptions, reason: string): number {
+  write(options.stderr, process.stderr, `error: ${reason}\n`);
+  return 1;
+}
+
 function noteFailure(options: WireOptions, env: Env, command: string): void {
   const message = failureNote(env, command);
   if (message === undefined) return;
@@ -289,6 +234,7 @@ async function answer(
     } catch (error) {
       const blocked = writeGuard(argv);
       if (blocked !== undefined) return stopAfterWrite(options, record, blocked);
+      if (options.allowPython === false) return refuse(options, String(error));
       throw error;
     }
     const blocked = writeGuard(argv);
@@ -301,6 +247,7 @@ async function answer(
     const { result, ms } = run;
     if (result.status === "defer") {
       if (blocked !== undefined) return stopAfterWrite(options, record, blocked);
+      if (options.allowPython === false) return refuse(options, result.reason);
       if (result.reason.startsWith("handler failed:")) noteFailure(options, env, command);
       if (call.shadow) countRun(env, command, ms, 0);
       record({ defer: result.reason });
@@ -325,7 +272,7 @@ async function answer(
       process.stderr,
       discoveryOutput(argv, env, cwd, result.exitCode, result.stderr),
     );
-    healthAdvice(options, env, command);
+    if (options.allowPython !== false) healthAdvice(options, env, command);
     record({ exit: result.exitCode });
     return result.exitCode;
   } finally {
@@ -380,6 +327,32 @@ function bridgeCall(
   return options.beforeRun(argv, { ...ctx, stdout: options.stdout, stderr: options.stderr });
 }
 
+async function withoutPython(argv: readonly string[], options: WireOptions): Promise<number> {
+  const env = options.env ?? process.env;
+  const cwd = options.cwd ?? process.cwd();
+  const encoding = encodingProblem(argv, env, cwd);
+  if (encoding !== undefined) return refuse(options, encoding);
+  if (env.AO_ENGINE === "python") return refuse(options, pythonRefusal(options));
+  const path = knownAssetsPath(env);
+  const loaded = wireAssets(path, options.read ?? readFile);
+  if ("error" in loaded) return refuse(options, loaded.error);
+  const route = routeContext(loaded.assets, env, options);
+  const chosen = routeCommand(argv[0] ?? "", route);
+  if (chosen.runtime === "unavailable") return refuse(options, chosen.reason);
+  const result = await answer(argv, options, {
+    route,
+    env,
+    cwd,
+    answers: true,
+    shadow: false,
+    held: "",
+    record: () => {},
+    // Existing handlers can read this path as absent because its parent is an executable file.
+    ...(path === undefined ? { assetsPath: `${process.execPath}/assets.yaml` } : {}),
+  });
+  return result ?? refuse(options, "TypeScript did not answer the command");
+}
+
 /**
  * The exit code of a command the TypeScript engine handled (its output is already written), or
  * `undefined` when the Python bridge must run it.
@@ -388,13 +361,14 @@ export async function runPorted(
   argv: readonly string[],
   options: WireOptions,
 ): Promise<number | undefined> {
+  if (options.allowPython === false) return withoutPython(argv, options);
   const command = argv[0];
   const started = Date.now();
   const env = options.env ?? process.env;
   const follow = command === undefined ? undefined : options.follow?.get(command);
   if (command === undefined || (!ported.has(command) && follow === undefined)) return undefined;
   const read = options.read ?? readFile;
-  const loaded = optedIn(argv, env, read);
+  const loaded = optedIn(argv, env, read, options);
   if (loaded === undefined) return undefined;
   const hybrid = loaded.engine === "hybrid";
   const cwd = options.cwd ?? process.cwd();
@@ -416,14 +390,7 @@ export async function runPorted(
   if (bridged.status === "exit") return bridged.code;
   const { argv: runArgv, pythonPrefix: py } = bridged;
   if (ported.has(command)) {
-    const route: RouteContext = {
-      assets: loaded.assets,
-      env,
-      ...(options.selectCapture === undefined ? {} : { selectCapture: options.selectCapture }),
-      nativeAvailable: options.native,
-      nodeAvailable: options.node,
-      nodeSlices: options.nodeSlices ?? NODE_SLICES,
-    };
+    const route = routeContext(loaded.assets, env, options);
     const handled = await answer(runArgv, options, { route, env, cwd, py, ...call });
     if (handled !== undefined) return handled;
   }

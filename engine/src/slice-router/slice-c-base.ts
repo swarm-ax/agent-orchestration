@@ -47,7 +47,7 @@ export function dispatchWith(
   ctx: SliceCContext,
 ): SliceCResult {
   const route = routeCommand(command, ctx.route);
-  if (route.runtime === "python-bridge") return defer(route.reason);
+  if (route.runtime !== "native" && route.runtime !== "node") return defer(route.reason);
   const handler = Object.hasOwn(handlers, command) ? handlers[command] : undefined;
   if (handler === undefined) return defer("not a Slice C command");
   try {

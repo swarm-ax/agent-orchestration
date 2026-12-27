@@ -228,3 +228,19 @@ void test("warning keys use Python repr quoting", () => {
   assert.equal(pyRepr(`a'"b`), `'a\\'"b'`);
   assert.equal(pyRepr("a\\b\n\u0001"), "'a\\\\b\\n\\x01'");
 });
+
+void test("the caller can select TypeScript and disallow bridge routes", () => {
+  const strict = ctx({ assets: {}, defaultEngine: "ts", allowPython: false });
+  assert.equal(routeCommand(HOOK, strict).runtime, "native");
+  assert.equal(routeCommand(HOOK, { ...strict, env: { _AO_RELEASED: "1" } }).runtime, "native");
+  for (const over of [
+    { env: { AO_ENGINE: "python" } },
+    { env: { AO_NATIVE: "invalid" } },
+    { assets: assets({ engine: "python" }) },
+    { assets: assets({ slice_overrides: { [HOOK]: "python" } }) },
+    { nativeAvailable: false, nodeAvailable: false },
+  ]) {
+    assert.equal(routeCommand(HOOK, { ...strict, ...over }).runtime, "unavailable");
+  }
+  assert.equal(routeCommand("unknown", strict).runtime, "unavailable");
+});

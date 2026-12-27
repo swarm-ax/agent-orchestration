@@ -32,7 +32,7 @@ export function dispatchSliceB(
   ctx: SliceBContext,
 ): SliceBResult {
   const route = routeCommand(command, ctx.route);
-  if (route.runtime === "python-bridge") return defer(route.reason);
+  if (route.runtime !== "native" && route.runtime !== "node") return defer(route.reason);
   if (!isSliceB(command)) return defer("not a Slice B command");
   try {
     const base = { cwd: ctx.cwd, env: ctx.route.env, home: ctx.home ?? ctx.route.env.HOME };

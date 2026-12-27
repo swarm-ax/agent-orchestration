@@ -432,3 +432,115 @@ await test("a FIFO with a writer waiting is left for Python, which still reads i
     dir.done();
   }
 });
+
+const cutoverScript = `
+import { runNodePorted } from ${JSON.stringify(new URL("./wire-node.ts", import.meta.url).href)};
+process.exitCode = (await runNodePorted(process.argv.slice(1), {
+  defaultEngine: "ts",
+  allowPython: false,
+  lastPython: { tag: "v0.0.0-fixture", migrationReference: "references/no-python.md" },
+})) ?? 99;
+`;
+
+const viaCutover = (args: string[], dir: ReturnType<typeof sandbox>, env = {}) =>
+  run(process.execPath, ["--input-type=module", "-e", cutoverScript, ...args], dir, {
+    PATH: "",
+    ...env,
+  });
+
+await test("TypeScript-only Node uses the Python assets reader's root and flow semantics", () => {
+  for (const body of [
+    "{}\n",
+    "null\n",
+    "---\nversion: 1\n",
+    "foo: [a,, b]\n",
+    "foo: [,a]\n",
+    "foo: [a, b]]\n",
+  ]) {
+    const dir = sandbox(body);
+    try {
+      const args = ["classify", ...rubric];
+      const expected = run(orch.file, [...orch.lead, ...args], dir, {
+        PATH: process.env.PATH ?? "",
+        _AO_HANDED_OFF: "1",
+      });
+      assert.equal(expected.status, 0, expected.stderr);
+      const actual = viaCutover(args, dir);
+      assert.deepEqual(
+        [actual.status, actual.stdout, actual.stderr],
+        [expected.status, expected.stdout, expected.stderr],
+        body,
+      );
+    } finally {
+      dir.done();
+    }
+  }
+});
+
+await test("TypeScript-only check refuses an alternate Python pin before unrelated checks", () => {
+  const dir = sandbox();
+  try {
+    const path = join(dir.cwd, "alternate.yaml");
+    const body = `version: 1\n${engine("python")}harnesses: {codex: {}}\n`;
+    for (const [source, flags] of [
+      [body, ["--assets", path]],
+      [`---\n${body}`, [`--assets=${path}`, "--available", "@missing.json"]],
+    ] as const) {
+      writeFileSync(path, source);
+      const result = viaCutover(["check", ...flags], dir);
+      assert.deepEqual(
+        [result.status, result.stdout, result.stderr],
+        [
+          1,
+          "",
+          "error: Python is unavailable in this release\naction: install the last Python release with npx skills add " +
+            "swarm-ax/agent-orchestration@v0.0.0-fixture or see references/no-python.md\n",
+        ],
+      );
+    }
+  } finally {
+    dir.done();
+  }
+});
+
+await test("TypeScript-only Node checks the Python UTF-8 environment before reading assets", () => {
+  const dir = sandbox("- not-a-mapping\n");
+  try {
+    const actual = viaCutover(["classify", ...rubric], dir, { PYTHONIOENCODING: "ascii" });
+    assert.deepEqual(
+      [actual.status, actual.stdout, actual.stderr],
+      [1, "", "error: Python output is not UTF-8\n"],
+    );
+  } finally {
+    dir.done();
+  }
+});
+
+await test("TypeScript-only check retains Python's numeric validation for alternate assets", () => {
+  const dir = sandbox();
+  try {
+    const path = join(dir.cwd, "alternate.yaml");
+    const args = ["check", "--assets", path];
+    for (const [limit, status] of [
+      ["1", 0],
+      ["1.0", 1],
+    ] as const) {
+      writeFileSync(path, `version: 1\nproviders: [{id: a, max_concurrent: ${limit}}]\n`);
+      const expected = run(orch.file, [...orch.lead, ...args], dir, {
+        PATH: process.env.PATH ?? "",
+        _AO_HANDED_OFF: "1",
+      });
+      assert.equal(expected.status, status, expected.stdout + expected.stderr);
+      const actual = viaCutover(args, dir);
+      assert.equal(actual.status, expected.status, limit);
+      if (status === 0)
+        assert.deepEqual([actual.stdout, actual.stderr], [expected.stdout, expected.stderr]);
+      else {
+        assert.equal(actual.stdout, "");
+        assert.equal(actual.stderr, "error: YAML needs Python\n");
+      }
+    }
+  } finally {
+    dir.done();
+  }
+});

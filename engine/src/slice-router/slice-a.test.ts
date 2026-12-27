@@ -222,3 +222,14 @@ void test("the assets path honors the override, then HOME, and defers when neith
     assert.equal(dispatchSliceA("classify", rubric, viaHome).status, "handled");
   });
 });
+
+void test("Slice A defers an unavailable route before classifying", () => {
+  withSandbox((_, ctx) => {
+    const blocked = route({ assets: settings({ engine: "python" }), allowPython: false });
+    assert.deepEqual(dispatchSliceA("classify", rubric, ctx({ route: blocked })), {
+      status: "defer",
+      reason: "Python is unavailable in this release",
+    });
+    assert.equal(dispatchSliceA("classify", rubric, ctx()).status, "handled");
+  });
+});

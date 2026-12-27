@@ -15,7 +15,8 @@ export function dispatchSliceBNative(
   ctx: SliceBContext,
 ): SliceBResult {
   const route = routeCommand(command, ctx.route);
-  if (route.runtime === "python-bridge") return { status: "defer", reason: route.reason };
+  if (route.runtime !== "native" && route.runtime !== "node")
+    return { status: "defer", reason: route.reason };
   if (command !== "scope") return { status: "defer", reason: "not carried by the native binary" };
   try {
     return runScopeCommand(argv, {
