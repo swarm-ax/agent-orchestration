@@ -164,6 +164,32 @@ for (const [name, assets, catalog] of [
   });
 }
 
+for (const [name, assets, available] of [
+  ["non-array providers", "providers: 123\n", "pool:reviewer"],
+  ["non-ASCII discovery", "", "póol:reviewer"],
+] as const) {
+  void test(`${name} reaches Python before any native review state writes`, (t) => {
+    const fx = fixture(t);
+    writeFileSync(fx.assets, assets);
+    const options = [
+      "--adapter",
+      fx.adapter,
+      "--available",
+      available,
+      "--write-receipt",
+      fx.receipt,
+    ];
+    const files = () => readdirSync(join(fx.dir, "state")).sort();
+    const before = files();
+    const result = fx.node(options);
+    assert.deepEqual(files(), before);
+    assert.equal(readFileSync(fx.ledger, "utf8"), fx.row);
+    assert.deepEqual(result, { exitCode: 77, stdout: "", stderr: "" });
+    const py = fx.python(options);
+    assert.equal(py.exitCode, 0, py.stdout + py.stderr);
+  });
+}
+
 for (const [name, assets] of [
   ["hold hours", "preferences: {land_hold_hours: 4.0}"],
   [

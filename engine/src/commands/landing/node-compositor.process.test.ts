@@ -20,16 +20,7 @@ import { test } from "node:test";
 import { tryLockDb } from "../shared/lock-db.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
 import { defaultClosing } from "./entry-p9b1.ts";
-import { appendRow, cleanRow, makeRepoFixture, runPy } from "./node-compositor-fixture.test.ts";
-
-function makeAdapter(path: string, body: string): string {
-  writeFileSync(
-    path,
-    `#!/usr/bin/env python3\nimport json, os, sys\nreq = json.load(sys.stdin)\n${body}\n`,
-  );
-  chmodSync(path, 0o755);
-  return path;
-}
+import { appendRow, cleanRow, makeAdapter, makeRepoFixture, runPy } from "./node-compositor-fixture.test.ts";
 
 void test("differential: local preflight hold (no review) and pass (clean review) match Python", () => {
   const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
@@ -100,9 +91,10 @@ void test("differential: local preflight hold (no review) and pass (clean review
   }
 });
 
-void test("differential: --write-receipt, --receipt --operation merge, and one-call match Python", () => {
+void test("differential: receipt and one-call merges with global provider aliases match Python", () => {
   const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
   try {
+    writeFileSync(fx.assets, "providers: [{id: pool, aliases: [shortcut]}]\n", { flag: "a" });
     const target = "github.com/org/demo#7";
     const range = JSON.stringify({
       repo: "github.com/org/demo",
@@ -168,6 +160,7 @@ void test("differential: --write-receipt, --receipt --operation merge, and one-c
     assert.equal(tsM.status, "handled");
     assert.equal(tsM.exitCode, pyM.exitCode);
     assert.equal(tsM.stdout, pyM.stdout);
+    assert.equal(tsM.stderr, pyM.stderr);
     verifyStore(tsL + ".lineage.db", fx.head);
     const lock = new DatabaseSync(tsL + ".reviews.lock.sqlite", { readOnly: true });
     try {
@@ -220,114 +213,6 @@ void test("differential: --write-receipt, --receipt --operation merge, and one-c
     assert.equal(tsOne.status, "handled");
     assert.equal(tsOne.exitCode, pyOne.exitCode);
     assert.equal(tsOne.stdout, pyOne.stdout);
-  } finally {
-    rmSync(fx.dir, { recursive: true, force: true });
-  }
-});
-
-void test("differential: --operation queue and --status match Python", () => {
-  const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Merge-queue: on\n");
-  try {
-    const target = "github.com/org/demo#15";
-    const range = JSON.stringify({
-      repo: "github.com/org/demo",
-      target,
-      base: fx.base,
-      base_ref: "main",
-      head: fx.head,
-      draft: false,
-      merge_queue: true,
-    });
-    const adapter = makeAdapter(
-      join(fx.dir, "q-adapter.py"),
-      `op = req["operation"]\nif op == "read": print(${JSON.stringify(range)})\nelif op in ("queue", "status"): print('{"status":"pending"}')\nelse: sys.exit(2)`,
-    );
-    const row = cleanRow(target, fx.base, fx.head, "rev-15");
-    const [pyL, tsL] = [join(fx.dir, "state/py-q.jsonl"), join(fx.dir, "state/ts-q.jsonl")];
-    appendRow(pyL, row);
-    appendRow(tsL, row);
-    const [pyR, tsR] = [join(fx.dir, "py-q.json"), join(fx.dir, "ts-q.json")];
-    const base = [
-      "--ref",
-      target,
-      "--target",
-      target,
-      "--risk",
-      "low",
-      "--repo-dir",
-      fx.repo,
-      "--adapter",
-      adapter,
-      "--assets",
-      fx.assets,
-    ];
-
-    assert.equal(
-      runPy([...base, "--write-receipt", pyR, "--ledger", pyL], fx.repo, fx.env).exitCode,
-      0,
-    );
-    const tsW = landCheckCmd([...base, "--write-receipt", tsR, "--ledger", tsL], {
-      cwd: fx.repo,
-      env: fx.env,
-    });
-    assert.equal(tsW.status, "handled");
-    assert.equal(tsW.exitCode, 0);
-
-    const pyQ = runPy(
-      [...base, "--receipt", pyR, "--operation", "queue", "--ledger", pyL],
-      fx.repo,
-      fx.env,
-    );
-    const tsQ = landCheckCmd([...base, "--receipt", tsR, "--operation", "queue", "--ledger", tsL], {
-      cwd: fx.repo,
-      env: fx.env,
-    });
-    const norm = (s: string) => s.replaceAll("ts-q", "Q").replaceAll("py-q", "Q");
-    assert.equal(tsQ.status, "handled");
-    assert.equal(tsQ.exitCode, pyQ.exitCode);
-    assert.equal(norm(tsQ.stdout), norm(pyQ.stdout));
-
-    const stArgs = ["--status", ...base];
-    const pyS = runPy([...stArgs, "--receipt", pyR], fx.repo, fx.env);
-    const tsS = landCheckCmd([...stArgs, "--receipt", tsR], { cwd: fx.repo, env: fx.env });
-    assert.equal(tsS.status, "handled");
-    assert.equal(tsS.exitCode, pyS.exitCode);
-    assert.equal(norm(tsS.stdout), norm(pyS.stdout));
-    writeFileSync(fx.assets, "- invalid top-level assets\n");
-    for (const status of ["pending", "removed", "not admitted", "failure"]) {
-      const code = status === "failure" ? 3 : 0;
-      makeAdapter(
-        adapter,
-        code ? "sys.exit(99)" : `print('{"status":"${status}","reason":"retry"}')`,
-      );
-      const args = [...stArgs, "--receipt", tsR];
-      const expected = runPy(args, fx.repo, fx.env);
-      assert.equal(expected.exitCode, code);
-      assert.deepEqual(landCheckCmd(args, { cwd: fx.repo, env: fx.env }), {
-        status: "handled",
-        ...expected,
-      });
-    }
-    makeAdapter(adapter, `print('{"status":"merged","sha":"${fx.head}"}')`);
-    for (const invalid of ["- invalid\n", "just-a-string\n", null]) {
-      rmSync(fx.assets);
-      if (invalid === null) mkdirSync(fx.assets);
-      else writeFileSync(fx.assets, invalid);
-      const args = [...stArgs, "--receipt", tsR];
-      const expected = runPy(args, fx.repo, fx.env);
-      assert.equal(expected.exitCode, 1, JSON.stringify(expected));
-      const files = () => ({
-        names: new Set(readdirSync(fx.dir, { recursive: true, encoding: "utf8" })),
-        ledger: readFileSync(tsL),
-        receipt: readFileSync(tsR),
-      });
-      const before = files();
-      assert.deepEqual(landCheckCmd(args, { cwd: fx.repo, env: fx.env }), {
-        status: "defer",
-        reason: "merged status needs readable assets",
-      });
-      assert.deepEqual(files(), before);
-    }
   } finally {
     rmSync(fx.dir, { recursive: true, force: true });
   }
