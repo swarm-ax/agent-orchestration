@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import test from "node:test";
 
 import {
@@ -296,43 +297,80 @@ void test("SOURCE_HASH_INPUTS, ts-selection, and native-selection agree on all S
   );
 });
 
-void test("native_build selects every file that native-build.ts imports, also from engine/src", () => {
-  const repoRoot = resolve(import.meta.dirname, "../..");
+const NATIVE_ENTRY = "engine/tooling/native-build.ts";
+const NATIVE_WORKFLOW = ".github/workflows/native-engine.yml";
+
+function nativeBuildList(repoRoot: string) {
   // The workflow gives the same pathspecs to `git diff`, so git decides here too.
   const listed = (...specs: string[]) =>
     execFileSync("git", ["ls-files", "-z", "--", ...specs], { cwd: repoRoot, encoding: "utf8" })
       .split("\0")
       .filter((path) => path !== "");
-  const entry = "engine/tooling/native-build.ts";
   const read = (path: string) => readFileSync(resolve(repoRoot, path), "utf8");
   const files = new Map(listed().map((path) => [path, () => read(path)]));
   const inputsOf = (source: string) => {
     const closure = new Set<string>();
-    walkClosure(entry, { files: new Map(files).set(entry, () => source) }, closure);
+    const snapshot = { files: new Map(files).set(NATIVE_ENTRY, () => source) };
+    walkClosure(NATIVE_ENTRY, snapshot, closure);
     return closure;
   };
-  const buildInputs = inputsOf(read(entry));
+  const buildInputs = inputsOf(read(NATIVE_ENTRY));
   const missing = (specs: readonly string[], inputs = buildInputs) => {
     const selected = new Set(listed(...specs));
     return [...inputs].filter((path) => !selected.has(path)).sort();
   };
+  return { listed, read, files, inputsOf, buildInputs, missing };
+}
 
-  const specs = parseNativeBuildPaths(read(".github/workflows/native-engine.yml"));
+function assertListCoversBuild(repoRoot: string): ReadonlySet<string> {
+  const { listed, read, buildInputs, missing } = nativeBuildList(repoRoot);
+  const specs = parseNativeBuildPaths(read(NATIVE_WORKFLOW));
   assert.deepEqual(missing(specs), []);
-  const identity = "engine/tooling/build-identity.ts";
-  const withoutIdentity = (entries: readonly string[]) =>
-    entries.filter((spec) => !listed(spec).includes(identity));
-  const others = withoutIdentity(specs);
-  for (const equivalent of [
-    specs,
-    specs.toReversed(),
-    [...others, `:(glob)${identity}`],
-    [...others, "engine/tooling/"],
-  ]) {
-    assert.deepEqual(missing(equivalent), []);
-    assert.ok(missing(withoutIdentity(equivalent)).includes(identity), equivalent.join(" "));
+  assert.deepEqual(missing(specs.toReversed()), []);
+  const selects = new Map(specs.map((spec) => [spec, listed(spec)]));
+  for (const input of buildInputs) {
+    const others = specs.filter((spec) => selects.get(spec)?.includes(input) !== true);
+    const gap = missing(others);
+    assert.ok(gap.includes(input), `the list without ${input} must leave a gap`);
+    assert.deepEqual(missing([...others, ...gap.map((path) => `:(glob)${path}`)]), []);
+    assert.deepEqual(missing([...others, ...gap.map((path) => `${dirname(path)}/`)]), []);
   }
-  assert.deepEqual(missing(["engine/tooling/"], inputsOf('import "./local-priority.ts";\n')), [
-    "engine/src/lifecycle-supervisor.ts",
-  ]);
+  return buildInputs;
+}
+
+void test("native_build selects every file that native-build.ts imports, also from engine/src", () => {
+  const repoRoot = resolve(import.meta.dirname, "../..");
+  assertListCoversBuild(repoRoot);
+  const { files, inputsOf, missing } = nativeBuildList(repoRoot);
+  const outside = [...files.keys()].find((path) =>
+    /^engine\/src\/[^/]+(?<!\.test)\.ts$/u.test(path),
+  );
+  assert.ok(outside !== undefined);
+  const inputs = inputsOf(`import "../src/${basename(outside)}";\n`);
+  assert.ok(missing(["engine/tooling/"], inputs).includes(outside));
+});
+
+void test("native_build still covers the build after git renames one of its inputs", (t) => {
+  const repoRoot = resolve(import.meta.dirname, "../..");
+  const root = mkdtempSync(join(tmpdir(), "native-build-rename-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+  const inputs = [...nativeBuildList(repoRoot).buildInputs];
+  for (const path of [...inputs, NATIVE_WORKFLOW]) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    copyFileSync(join(repoRoot, path), join(root, path));
+  }
+  git("init", "-q");
+  git("add", "-A");
+  for (const input of inputs.filter((path) => path !== NATIVE_ENTRY)) {
+    const renamed = input.replace(/\.[^./]+$/u, "-renamed$&");
+    git("mv", input, renamed);
+    for (const path of git("ls-files").trim().split("\n")) {
+      const text = readFileSync(join(root, path), "utf8");
+      const updated = text.replaceAll(`/${basename(input)}`, `/${basename(renamed)}`);
+      writeFileSync(join(root, path), updated);
+    }
+    const covered = assertListCoversBuild(root);
+    assert.ok(covered.has(renamed) && !covered.has(input), renamed);
+  }
 });
