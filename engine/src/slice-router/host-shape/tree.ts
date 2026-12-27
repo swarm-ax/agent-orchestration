@@ -174,8 +174,15 @@ export function observe(
 const derived = (name: string): boolean =>
   name.includes("/ledger.jsonl") && name.endsWith("-cache.json");
 
-/** A run with the ids and times it made itself masked, ready to compare with another engine's. */
-export function comparable({ outcome, files, ran }: Run): Pick<Run, "outcome" | "files"> {
+/**
+ * A run with the ids and times it made itself masked, ready to compare with another engine's.
+ * `againstPython` also drops the caches Python writes and the engine does not; between two
+ * engines that is off, so a file only one of them wrote shows.
+ */
+export function comparable(
+  { outcome, files, ran }: Run,
+  againstPython: boolean,
+): Pick<Run, "outcome" | "files"> {
   return {
     outcome: {
       ...outcome,
@@ -184,7 +191,7 @@ export function comparable({ outcome, files, ran }: Run): Pick<Run, "outcome" | 
     },
     files: Object.fromEntries(
       Object.entries(files)
-        .filter(([name]) => !derived(name))
+        .filter(([name]) => !(againstPython && derived(name)))
         .map(([name, text]) => [name, comparableFile(name, text, ran)]),
     ),
   };

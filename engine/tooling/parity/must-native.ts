@@ -66,6 +66,9 @@ function setUp(): { root: string; env: Record<string, string> } {
   mkdirSync(join(root, "bin"));
   writeFileSync(join(root, "bin/gh"), "#!/bin/sh\nexit 1\n");
   chmodSync(join(root, "bin/gh"), 0o755);
+  // No Python at all: a fall to it exits 97 on the binary and on Node, never an answer to compare.
+  writeFileSync(join(root, "bin/python3"), "#!/bin/sh\nexit 97\n");
+  chmodSync(join(root, "bin/python3"), 0o755);
   cpSync(skill, join(root, "skill"), { recursive: true });
   writeFileSync(join(root, "skill/scripts/orch.py"), "import sys\nsys.exit(97)\n");
   const env = {
@@ -159,9 +162,9 @@ function firstDiff(binary: string, node: string): string | undefined {
 
 /** The first difference in exit code, stdout, stderr or written files; undefined when they match. */
 export function differs(native: Run, node: Run): string | undefined {
-  const [a, b] = [comparable(native), comparable(node)];
+  const [a, b] = [comparable(native, false), comparable(node, false)];
   if (a.outcome.code !== b.outcome.code)
-    return `exit ${a.outcome.code} (binary) vs ${b.outcome.code} (node)`;
+    return `exit ${a.outcome.code} (binary) vs ${b.outcome.code} (node)${b.outcome.code === 97 ? ": Node fell to Python, so there is no reference answer" : ""}`;
   for (const stream of ["stdout", "stderr"] as const) {
     const found = firstDiff(a.outcome[stream], b.outcome[stream]);
     if (found !== undefined) return `${stream} ${found}`;

@@ -427,7 +427,7 @@ jobs:
     needs: native-selection
     if: ${{ needs.native-selection.outputs.run_host == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       NATIVE_TARGET: linux-x64-gnu
     steps:

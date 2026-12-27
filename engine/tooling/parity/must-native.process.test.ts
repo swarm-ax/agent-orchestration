@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -197,5 +198,37 @@ void test("the comparison names the first difference in exit code, streams or wr
       run(0, "", "", { "box/out": "file 600 5.16" }),
     ),
     "written file box/out differs",
+  );
+});
+
+void test("a row Node itself defers is a problem even when the binary and Python agree", () => {
+  // The scriptc#5798 gate must never take Python's answer as the Node reference: `history --usage`
+  // is a form the engine hands to Python, and this stand-in binary is Python itself.
+  const real = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], {
+    encoding: "utf8",
+  }).stdout.trim();
+  const orch = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
+  const python = binary("python", `*) _AO_HANDED_OFF=1 exec ${real} -I ${orch.pathname} "$@" ;;`);
+  const usage: Row[] = [{ args: ["history", "--usage"], expect: "handled", stage: 2 }];
+  const [problem = "", ...rest] = check(python, usage, []);
+  assert.deepEqual(rest, []);
+  assert.match(
+    problem,
+    /^history --usage .*: differs from Node: exit 0 \(binary\) vs 97 \(node\): /u,
+  );
+  assert.match(problem, /Node fell to Python, so there is no reference answer/u);
+});
+
+void test("a file only one engine wrote fails, whatever its name", () => {
+  const cache = '"$HOME/.config/agent-orchestration/ledger.jsonl.calibration.selection-cache.json"';
+  const wrote = binary(
+    "wrote",
+    `policy) echo answered; echo '{"weight":4}' > ${cache} ;;\n*) ${fallsBack} ;;`,
+  );
+  const [problem = "", ...rest] = check(wrote, rows.slice(0, 1), [], same(native));
+  assert.deepEqual(rest, []);
+  assert.match(
+    problem,
+    /^policy .*: differs from Node: written file .*selection-cache\.json differs\n/u,
   );
 });

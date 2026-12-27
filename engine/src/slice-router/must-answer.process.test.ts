@@ -187,7 +187,7 @@ for (const { args, expect, stage } of forms) {
     }
     const actual = refusal(engine.outcome) ? "handled: refusal" : "handled";
     assert.equal(expect, actual, "the engine's answer changed kind; flip its row");
-    assert.deepEqual(comparable(engine), comparable(python(command, argv)));
+    assert.deepEqual(comparable(engine, true), comparable(python(command, argv), true));
   });
 }
 
