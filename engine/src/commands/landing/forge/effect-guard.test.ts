@@ -322,3 +322,8 @@ void test("B7: a landing list compares its items, so a mapping or a number insid
     for (const range of [live(), null])
       assert.equal(holds(A, range, decided(text, again)), held, name);
 });
+
+void test("policy numbers outside landing preferences hold on int to float drift", () => {
+  const before = "preferences:\n  context:\n    refresh_percent: 80\n";
+  assert.equal(holds(A, live(), decided(before, before.replace("80", "80.0"))), true);
+});
