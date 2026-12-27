@@ -77,11 +77,13 @@ function stepOutputDirectories(event: NativeHookEvent): string[] | undefined {
     return undefined;
 
   const parts = artifactDirectoryPath.slice(1).split("/");
+  const logs = artifactDirectoryPath + "/.system_generated/logs";
   if (
     parts.some((part) => part === "" || part === "." || part === "..") ||
     parts.at(-2) !== "brain" ||
     parts.at(-1) !== conversationId ||
-    transcriptPath !== artifactDirectoryPath + "/.system_generated/logs/transcript.jsonl"
+    (transcriptPath !== logs + "/transcript.jsonl" &&
+      transcriptPath !== logs + "/transcript_full.jsonl")
   )
     return undefined;
   return [...parts, ".system_generated", "steps", String(stepIdx)];
