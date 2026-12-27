@@ -16,6 +16,17 @@ const RW = constants.R_OK | constants.W_OK;
 
 type Env = Readonly<Record<string, string | undefined>>;
 
+/** Python opens with O_CREAT. Leave sticky-directory restrictions to the kernel on that path. */
+export function needsCreateCheck(path: string, uid: number): boolean {
+  if (uid === process.geteuid?.()) return false;
+  try {
+    const mode = statSync(dirname(path)).mode;
+    return (mode & 0o1000) !== 0 && (mode & 0o022) !== 0;
+  } catch {
+    return deferNow("ledger parent is unreadable");
+  }
+}
+
 const allow = (path: string, mode: number): void => {
   try {
     accessSync(path, mode);
