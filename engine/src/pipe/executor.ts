@@ -1,11 +1,7 @@
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import process from "node:process";
 import { isDeepStrictEqual } from "node:util";
 
-import { bridge } from "../dispatcher.ts";
-import { exitStatus } from "../exit-status.ts";
-import { lossy, lossyEnvironment } from "../rpc-wire.ts";
 import {
   IdempotencyConflictError,
   lookupReceipt,
@@ -31,6 +27,7 @@ import {
   holds,
   pickAction,
 } from "./step-io.ts";
+import { defaultRunner } from "./step-runner.ts";
 export { resolveTemplate } from "./entry.ts";
 export type { DagObject } from "./entry.ts";
 
@@ -39,8 +36,6 @@ export const DEFAULT_MAX_BATCH_LINE_BYTES = 64 * 1024;
 const MAX_BATCH_STEPS = 64;
 const DEFAULT_MAX_OUTPUT_BYTES = 16_384;
 const DEFAULT_TTL_MS = 86_400_000;
-const DEFAULT_TIMEOUT_MS = 30_000;
-const DEFAULT_MAX_BUFFER = 1024 * 1024;
 const GATE_OPS = new Set(["land-check", "select", "dispatch-check", "review-round", "scope"]);
 const isGateOp = (op: string): boolean => GATE_OPS.has(op.trim().split(" ")[0] ?? "");
 
@@ -71,6 +66,7 @@ type ExecutionStepResult = StepRef &
 
 type PipeExecuteOptions = {
   executor?: StepExecutor;
+  backend?: "python" | "ts";
   idempotencyKey?: string;
   store?: StateStore;
   nowMs?: () => number;
@@ -99,36 +95,6 @@ const stepKeyOf = (base: string | undefined, id: string, iter?: number) =>
 export function checkPipeKillSwitch(env: NodeJS.ProcessEnv = process.env): void {
   if (env.AO_PIPE === "0")
     throw new Error("Pipeline execution is disabled by AO_PIPE=0; unset AO_PIPE or use --dry-run");
-}
-
-function defaultRunner(
-  argv: string[],
-  env: NodeJS.ProcessEnv = process.env,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
-): RawStepOutput {
-  if (argv.some(lossy) || lossyEnvironment())
-    return { exitCode: 2, stdout: "", stderr: "action: use UTF-8 arguments without U+FFFD" };
-  const child = spawnSync("python3", ["-I", bridge, "--cli", ...argv], {
-    env,
-    encoding: "utf8",
-    timeout: timeoutMs,
-    maxBuffer: DEFAULT_MAX_BUFFER,
-  });
-  if (child.error) {
-    const code = (child.error as NodeJS.ErrnoException).code;
-    if (code === "ETIMEDOUT")
-      return {
-        exitCode: 124,
-        stdout: child.stdout,
-        stderr: `action: step timed out after ${timeoutMs}ms; clear lock or retry`,
-      };
-    return { exitCode: 1, stdout: "", stderr: child.error.message };
-  }
-  return {
-    exitCode: exitStatus(child.status, child.signal),
-    stdout: child.stdout,
-    stderr: child.stderr,
-  };
 }
 
 function parseJsonOut(stdout: string): DagObject {
@@ -179,8 +145,7 @@ function runOne(
   iter?: number,
 ): ExecutionStepResult {
   const exec =
-    opts.executor ??
-    ((argv) => defaultRunner(argv, opts.env, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS));
+    opts.executor ?? ((argv) => defaultRunner(argv, opts.env, opts.timeoutMs, opts.backend));
   const key = stepKeyOf(step.idempotencyKey ?? opts.idempotencyKey, step.id, iter);
   const gate = isGateOp(step.operation);
   const fp = createHash("sha256")
