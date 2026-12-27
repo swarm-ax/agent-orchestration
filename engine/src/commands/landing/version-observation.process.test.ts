@@ -252,6 +252,11 @@ void test("a range is read with its target, known base and recorded hashes", (t)
           const row = g.row(b, h, more);
           agree(g.repo, { op: "read", row, prior: row, at: at && [...at], ...known });
         }
+  // An empty known base is no base, so disjoint histories have none.
+  const island = g.commit({ q: "q\n" });
+  const apart = g.row(island, head);
+  const none = agree(g.repo, { op: "read", row: apart, prior: apart, resolved: "" });
+  assert.equal(none.missing, "unique merge-base");
   // Land-check never records a round, so the two recorder entry points refuse by name.
   const git = reviewGit(spawnExec, { cwd: g.root, env: g.env, keepEnv: Object.keys(g.env) });
   const obs = new VersionObservation(git, g.root, SUBJECT);
@@ -486,7 +491,8 @@ void test("seeded commit graphs compare as in Python", (t) => {
         at: next() < 0.5 ? undefined : ["main", tip, null],
       };
     });
-    for (const [i, { actual, expected }] of answers(repo, calls, repo.env).entries()) {
+    for (const [i, answer] of answers(repo, calls, repo.env).entries()) {
+      const { actual, expected } = answer;
       assert.deepEqual(actual, expected, JSON.stringify(calls[i]));
       const kind = expected?.kind ?? JSON.stringify(expected).slice(0, 8);
       kinds.set(kind, (kinds.get(kind) ?? 0) + 1);

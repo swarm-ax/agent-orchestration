@@ -232,8 +232,10 @@ void test("cap histories fold as in Python", (t) => {
     t,
     entries.map(([, [history]]) => ({ witness, history })),
   );
-  for (const [i, [name, [, expected]]] of entries.entries())
+  for (const [i, entry] of entries.entries()) {
+    const [name, [, expected]] = entry;
     assert.equal(summary(shown[i]), expected, name);
+  }
 });
 
 void test("every phase answers every event and evidence as Python", (t) => {
@@ -268,6 +270,47 @@ void test("a reserved range with a stored binding accepts only that binding", (t
     "ILLEGAL_TRANSITION",
     "ILLEGAL_TRANSITION",
   ]);
+});
+
+void test("the phase and event matrix is the lifecycle contract", (t) => {
+  const phases = [
+    { phase: "SPENT", history: [] },
+    { phase: "RESERVED", history: TO_FIX },
+    { phase: "BOUND", history: TO_BOUND },
+    { phase: "RECORDED", history: TO_LAND },
+  ];
+  const no = "ILLEGAL_TRANSITION";
+  const table: [CapIntent, string[]][] = [
+    [intent("INSPECT"), ["SPENT", "RESERVED", "BOUND", "RECORDED"]],
+    [intent("RESERVE_CURRENT", FIX), [no, "RESERVED", "BOUND", no]],
+    [intent("RESERVE_NEW", REBASE), ["RESERVED", "RESERVED", "RESERVED", no]],
+    [intent("BIND", BOUND), [no, "BOUND", no, no]],
+    [intent("REPLAY_BINDING", BOUND), [no, no, "BOUND", no]],
+    [intent("RECORD", verdict(BOUND)), [no, no, "RECORDED", no]],
+    [intent("REPLAY_VERDICT", verdict(BOUND)), [no, no, no, "RECORDED"]],
+  ];
+  assert.deepEqual(
+    table.map(([{ event }]) => event),
+    EVENTS,
+  );
+  for (const [last, expected] of table) {
+    const cases = phases.map(({ history }) => ({ witness, history, last }));
+    assert.deepEqual(compare(t, cases).map(summary), expected, last.event);
+  }
+});
+
+void test("a verdict that is not a boolean defers where Python raises", (t) => {
+  const clean = "true" as unknown as boolean;
+  const item: Case = {
+    witness,
+    history: [...TO_BOUND, row(3, intent("RECORD", verdict(BOUND, clean)))],
+  };
+  const [python] = oracle(PYTHON, [item], scratch(t).env) as Shown[];
+  assert.equal(python?.raises, "TypeError");
+  assert.deepEqual(
+    attempt(() => fold(item)),
+    { defer: "non-boolean cap verdict" },
+  );
 });
 
 void test("a transition keeps the facts it does not change", () => {

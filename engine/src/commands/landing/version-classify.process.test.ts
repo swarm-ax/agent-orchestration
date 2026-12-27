@@ -73,6 +73,6 @@ out = [attempt(lambda: v.classify_version(*(make(x) for x in case))) for case in
     cases.map(({ old, now, proof }) => [old, now, proof]),
     env,
   ) as unknown[];
-  for (const [i, { old, now, proof }] of cases.entries())
-    assert.deepEqual(plain(classifyVersion(old, now, proof)), python[i]);
+  for (const [i, item] of cases.entries())
+    assert.deepEqual(plain(classifyVersion(item.old, item.now, item.proof)), python[i]);
 });
