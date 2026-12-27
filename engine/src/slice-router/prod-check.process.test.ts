@@ -188,12 +188,6 @@ void test("real-shape checkout with no Prod and absent ledger", () => scenario(t
 void test("real-shape checkout with plain ledger", () =>
   scenario(target, { ledger: '{"event":"usage"}\n' }));
 void test("real-shape checkout with malformed ledger", () => scenario(target, { ledger: "{\n" }));
-void test("real-shape checkout with an existing malformed gate index", () =>
-  scenario(target, {
-    index: "{\n",
-    reason: "prod-check gate index requires Python",
-    action: "invalid gate index",
-  }));
 void test("real-shape explicit ledger is rejected by the checkout oracle", () =>
   scenario([...target, "--ledger", "ledger.jsonl"], {
     reason: "prod-check --ledger needs argparse",

@@ -12,6 +12,7 @@ type Decision = Pick<Gate, "gate" | "label" | "manual"> & {
   now: string;
   root: string;
   hold?: Hold;
+  grants?: Gate["grants"];
   repo?: string;
   preciseNow?: string;
 };
@@ -56,7 +57,7 @@ export function prepareCommandGate(
           inputs: () => null,
           inputDigest,
           retryAfter: null,
-          grants: new Map(),
+          grants: decision.grants ?? new Map(),
           ...(decision.manual === undefined ? {} : { manual: decision.manual }),
         },
         decision.hold ?? null,

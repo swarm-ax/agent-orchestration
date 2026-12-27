@@ -1,14 +1,13 @@
-import { preference, type Policy } from "../../core/entry.ts";
+import { hasDroppedGitStateEnv, preference, type Policy } from "../../core/entry.ts";
 import { strip } from "../../core/yaml.ts";
 import { utf8Io } from "../../host/text.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { parseInstant, type Instant } from "../../supervision/text.ts";
+import type { Instant } from "../../supervision/text.ts";
 import { parseFlagsWith, type Flags } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
+import { gateClock, gatePass, text, timestamp } from "./gate-pass.ts";
 import {
   assetPath,
-  checkGateIndex,
   checkoutPath,
   patterns,
   policyAt,
@@ -38,26 +37,8 @@ const spec = {
   exclusive: [["--repo", "--repo-dir"]],
 };
 
-const iso = pythonRegex(
-  String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?\Z`,
-);
-const startsDate = pythonRegex(String.raw`^[0-9]{4}`);
 const answer = (code: number, action: string) => handled(code, [`action: ${action}`]);
 const hold = (reason: string): never => deferNow(reason);
-function timestamp(raw: string) {
-  if (!startsDate.test(raw)) return undefined;
-  if (!iso.test(raw)) return deferNow("prod-check timestamp needs Python");
-  if (raw.startsWith("0000")) return undefined;
-  const value = parseInstant(raw);
-  if (value !== undefined && !Number.isSafeInteger(value.micros))
-    deferNow("prod-check timestamp outside microsecond range");
-  return value;
-}
-
-function text(flags: Flags, name: string): string | undefined {
-  const value = flags.get(name);
-  return typeof value === "string" ? value : undefined;
-}
 
 function checkPathOptions(flags: Flags): void {
   for (const name of ["--target", "--assets", "--repo", "--repo-dir"]) {
@@ -67,31 +48,29 @@ function checkPathOptions(flags: Flags): void {
   }
 }
 
-function checkObservation(rawNow: string | undefined, until: Instant): void {
-  const hasNow = rawNow !== undefined && rawNow !== "";
-  const explicit = hasNow ? timestamp(rawNow) : undefined;
-  if (hasNow && explicit?.offset !== true) deferNow("prod-check --now needs Python");
-  const now = explicit?.micros ?? Date.now() * 1000;
-  if (now < until.micros) hold("prod-check observation-window writes gate telemetry");
-}
-
 function production(
   flags: Flags,
   scope: Scope,
   policy: Policy,
   repo: string,
-  path: string,
+  prod: string[],
   incident: string,
   until: Instant | undefined,
 ): CommandResult {
   if (!flags.has("--landed") && !flags.has("--plan-exception") && incident === "")
     return hold("prod-check pending-land writes gate telemetry");
 
-  const assets = productionAssets(path, scope);
+  const assets = productionAssets(scope.assetsPath, scope);
   const windowMode =
     policy.fields.get("Prod-window-override") ?? preference(assets, "prod_window_override");
-  if (until !== undefined && windowMode !== "allow" && !flags.has("--window-approved"))
-    checkObservation(text(flags, "--now"), until);
+  const clock = gateClock(flags);
+  if (
+    until !== undefined &&
+    windowMode !== "allow" &&
+    !flags.has("--window-approved") &&
+    clock().micros < until.micros
+  )
+    return hold("prod-check observation-window writes gate telemetry");
   const mode = policy.fields.get("Prod-changes") ?? preference(assets, "prod_changes");
   if (mode === "ask" && !flags.has("--change-approved"))
     return hold("prod-check prod-approval writes gate telemetry");
@@ -99,23 +78,23 @@ function production(
     mode === "direct-on-incident" && incident !== ""
       ? `act directly within incident ${cleanRef(incident)} and log the change`
       : "delegate with production scope, rollback, and required evidence";
-  if (!flags.has("--landed")) {
-    checkGateIndex(path);
-    return answer(0, action);
-  }
-  const proof = verifiedRemote(
-    repo,
-    scope.env,
-    text(flags, "--revision") ?? "HEAD",
-    text(flags, "--remote"),
-    policy.fields.get("Prod-remote"),
-    preference(assets, "prod_remote"),
-  );
-  checkGateIndex(path);
-  return handled(0, [proof, `action: ${action}`]);
+  const proof = flags.has("--landed")
+    ? [
+        verifiedRemote(
+          repo,
+          scope.env,
+          text(flags, "--revision") ?? "HEAD",
+          text(flags, "--remote"),
+          policy.fields.get("Prod-remote"),
+          preference(assets, "prod_remote"),
+        ),
+      ]
+    : [];
+  const notes = gatePass(flags, scope, repo, prod, clock, { mode, windowMode, incident, until });
+  return handled(0, [...proof, ...notes, `action: ${action}`]);
 }
 
-/** Read-only decisions. A hold or a pending gate resolution goes through the oracle's writer. */
+/** Holds stay with the oracle. Passing decisions can resolve a pending gate. */
 export function runProdCheck(argv: readonly string[], scope: Scope): CommandResult {
   return guarded(() => {
     utf8Io(scope.env);
@@ -129,6 +108,8 @@ export function runProdCheck(argv: readonly string[], scope: Scope): CommandResu
     };
     const flags = parseFlagsWith(rules, spec, argv);
     checkPathOptions(flags);
+    if (hasDroppedGitStateEnv(scope.env, []))
+      return deferNow("Git state variables need Python before selecting repository policy");
     if (Object.keys(scope.env).some((name) => name.startsWith("GIT_TRACE")))
       return deferNow("prod-check Git tracing may write files");
     const selected = text(flags, "--repo-dir") ?? text(flags, "--repo");
@@ -152,13 +133,14 @@ export function runProdCheck(argv: readonly string[], scope: Scope): CommandResu
     }
     if (policy.errors.length > 0) return hold("prod-check prod-policy writes gate telemetry");
     const assets = text(flags, "--assets") ?? scope.assetsPath;
-    const path = assetPath(cwd, assets);
+    const gateScope = { ...scope, assetsPath: assetPath(cwd, assets) };
     const target = text(flags, "--target") ?? "";
-    if (!patterns(policy.fields.get("Prod") ?? "").some((glob) => targetMatches(target, glob))) {
-      checkGateIndex(path);
-      return answer(0, "apply the repository workflow for this target");
+    const prod = patterns(policy.fields.get("Prod") ?? "");
+    if (!prod.some((glob) => targetMatches(target, glob))) {
+      const notes = gatePass(flags, gateScope, repo, prod, gateClock(flags));
+      return handled(0, [...notes, "action: apply the repository workflow for this target"]);
     }
 
-    return production(flags, scope, policy, repo, path, incident, until);
+    return production(flags, gateScope, policy, repo, prod, incident, until);
   });
 }

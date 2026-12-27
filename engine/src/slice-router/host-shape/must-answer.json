@@ -1222,7 +1222,7 @@
   },
   {
     "args": ["prod-check", "--target", "host-a"],
-    "expect": "deferred: prod-check gate index requires Python",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -1241,17 +1241,17 @@
       "--remote",
       "origin"
     ],
-    "expect": "deferred: prod-check gate index requires Python",
+    "expect": "handled",
     "stage": 4
   },
   {
     "args": ["prod-check", "--target", "host-a", "--plan-exception"],
-    "expect": "deferred: prod-check gate index requires Python",
+    "expect": "handled",
     "stage": 4
   },
   {
     "args": ["prod-check", "--target", "host-a", "--active-incident", "INC-1"],
-    "expect": "deferred: prod-check gate index requires Python",
+    "expect": "handled",
     "stage": 4
   },
   {

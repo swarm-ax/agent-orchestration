@@ -1,5 +1,5 @@
 import { realpathSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { resolve } from "node:path";
 
 import { strip, type YamlMap } from "../../core/yaml.ts";
 import { openAssets } from "../../host/assets.ts";
@@ -96,12 +96,6 @@ export function productionAssets(path: string, scope: Scope): YamlMap {
   return openAssets({ cwd: scope.cwd, assetsPath: path, env: scope.env }, true).raw;
 }
 
-export function checkGateIndex(path: string): void {
-  const ledger = join(dirname(path), "ledger.jsonl");
-  const real = isAbsent(ledger) ? ledger : realpathSync.native(ledger);
-  if (!isAbsent(`${real}.gates.json`)) deferNow("prod-check gate index requires Python");
-}
-
 export function workingDirectory(scope: Scope): string {
   return realpathSync.native(scope.cwd);
 }
@@ -113,6 +107,7 @@ export function checkoutPath(cwd: string, given: string): string {
 }
 
 export function assetPath(cwd: string, rawPath: string): string {
-  if (rawPath.endsWith("/")) deferNow("prod-check assets path needs Python");
+  if (rawPath.endsWith("/") || rawPath.endsWith("/."))
+    deferNow("prod-check assets path needs Python");
   return resolve(cwd, safePath(rawPath, "prod-check assets path needs Python"));
 }
