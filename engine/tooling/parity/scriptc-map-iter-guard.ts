@@ -19,7 +19,8 @@ const FORMAT = "action: update tooling/parity/scriptc-map-iter-guard.ts to the I
 const EMIT_TIMEOUT_MS = 600_000;
 // Exactly the helpers scriptc emits once per element type for [...map], Array.from(map) and
 // map.forEach: they carry their first caller's location and compile correctly (the guard's test runs
-// them). User code never has this shape: methods are %<Class>.<name>, generic ones %<Class>.<name>%<hash>.
+// them). Each takes the Map first, as `m` or (collection.ingest) `source`. A user method can only match
+// the name with a quoted name in a class named map or collection, and its first parameter is `this`.
 const HELPER = /^%(?:map\.(?:entries|forEach|keys|values)|collection\.ingest)\.[0-9a-f]{12}$/u;
 // A module function and a class method in an imported module, named like the engine's own code.
 const CANARY_LOOPS = [
@@ -49,16 +50,24 @@ function isLoc(value: unknown): value is Loc {
   return typeof loc?.file === "string" && Number.isInteger(loc.start) && Number.isInteger(loc.end);
 }
 
+function isHelper(name: string, params: unknown): boolean {
+  const first = (Array.isArray(params) ? params[0] : undefined) as
+    | { name?: unknown; type?: { kind?: unknown } }
+    | undefined;
+  const map = name.startsWith("%map.") ? "m" : "source";
+  return HELPER.test(name) && first?.name === map && first.type?.kind === "map";
+}
+
 /** The loops whose location emits both iterKey and iterValue in a function of scriptc's IR. */
 export function mapIterLoops(ir: unknown): MapIterLoop[] {
   const functions = (ir as { functions?: unknown } | null)?.functions;
   if (!Array.isArray(functions) || functions.length === 0) throw malformed("has no functions");
   const seen = new Map<string, string>();
   const both = new Map<string, Loc>();
-  for (const fn of functions as { name?: unknown; body?: unknown }[]) {
+  for (const fn of functions as { name?: unknown; params?: unknown; body?: unknown }[]) {
     if (typeof fn.name !== "string") throw malformed("has a function without a name");
     if (!Array.isArray(fn.body)) throw malformed(`function ${fn.name} has no body array`);
-    if (HELPER.test(fn.name)) continue;
+    if (isHelper(fn.name, fn.params)) continue;
     const stack: unknown[] = [fn.body];
     for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
       const item = node as { kind?: unknown; method?: unknown; loc?: unknown };

@@ -104,6 +104,62 @@ await test("the guard flags loops in user classes named like scriptc's Map helpe
   );
 });
 
+// The round-2 review's repro: a quoted method named exactly like a helper. Reading this.bias keeps
+// scriptc from emitting a receiverless copy that would show the loop anyway.
+const REVIEW_REPRO = `class map { bias = 0; "entries.abcdef123456"(f: number) { let s = this.bias; for (const l of ["a","b"]) { const t = new Map<string,{weight:number}>(); t.set(l,{weight:1.29}); for (const [,{weight}] of t) s += weight*f; } return s; } } console.log(new map()["entries.abcdef123456"](2));
+`;
+const QUOTED_HELPER_NAMES = `const t = new Map<string, number>([["a", 1.29]]);
+class map {
+  bias = 0;
+  "forEach.abcdef123456"(f: number): number { let s = this.bias; for (const [, w] of t) s += w * f; return s; }
+  "keys.abcdef123456"(f: number): number { let s = this.bias; for (const [, w] of t) s += w / f; return s; }
+  "values.abcdef123456"(f: number): number { let s = this.bias; for (const [, w] of t) s += w % f; return s; }
+}
+class collection {
+  bias = 0;
+  "ingest.abcdef123456"(source: Map<string, number>): number { let s = this.bias; for (const [, w] of source) s += w * 3; return s; }
+}
+const o = new map();
+console.log(o["forEach.abcdef123456"](2), o["keys.abcdef123456"](2), o["values.abcdef123456"](2), new collection()["ingest.abcdef123456"](t));
+`;
+
+await test("the guard flags quoted user methods named exactly like scriptc's helpers", async (t) => {
+  const { dir, env } = scratch(t);
+  for (const [name, source, lines] of [
+    ["repro.ts", REVIEW_REPRO, [1]],
+    ["quoted.ts", QUOTED_HELPER_NAMES, [4, 5, 6, 10]],
+  ] as const) {
+    const file = join(dir, name);
+    writeFileSync(file, source);
+    const ir = await emitIr(file, join(dir, `${name}.json`), env);
+    assert.deepEqual(
+      mapIterLoops(ir),
+      lines.map((line) => ({ file, line })),
+    );
+  }
+});
+
+await test("the guard skips a helper-named function only when it takes the helper's Map", (t) => {
+  const { dir } = scratch(t);
+  const file = join(dir, "loop.ts");
+  writeFileSync(file, "for (const [k, w] of m) s += w;\n");
+  const loc = { file, start: 0, end: 31 };
+  const body = ["iterKey", "iterValue"].map((method) => ({ kind: "mapIntrinsic", method, loc }));
+  const loops = (name: string, params: unknown[]) =>
+    mapIterLoops({ irVersion: 17, functions: [{ name, params, body }] });
+  const map = (name: string, kind = "map") => ({ name, type: { kind } });
+  assert.deepEqual(loops("%map.entries.abcdef123456", [map("m")]), []);
+  assert.deepEqual(loops("%collection.ingest.abcdef123456", [map("source")]), []);
+  for (const [name, params] of [
+    ["%map.entries.abcdef123456", [map("m", "object")]],
+    ["%map.entries.abcdef123456", [map("this", "object"), map("m")]],
+    ["%map.entries.abcdef123456", [map("source")]],
+    ["%collection.ingest.abcdef123456", [map("m")]],
+    ["%map.forEach.abcdef123456", []],
+  ] as const)
+    assert.deepEqual(loops(name, [...params]), [{ file, line: 1 }], name);
+});
+
 await test("the guard allows values, keys, forEach, copies, arrays, objects and sets", async (t) => {
   const { dir, env } = scratch(t);
   const ir = await emitIr(program(dir, ALLOW), join(dir, "ir.json"), env);
