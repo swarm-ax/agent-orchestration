@@ -90,7 +90,7 @@ function matchExc(ctx: ReceiptCtx, base: string | undefined, io: ReceiptPorts): 
     if (!exc.validWaiver(item)) continue;
     const r = item as Row;
     const refs = Object.hasOwn(r, "verification") && raw !== undefined ? new Set([...br, raw]) : br;
-    if (exc.reviewExceptionMatches(r, [p, refs, base, e.head], io.shadowMatch)) return r;
+    if (exc.reviewExceptionMatches(r, [{ ...p }, refs, base, e.head], io.shadowMatch)) return r;
   }
   return null;
 }
@@ -240,7 +240,9 @@ function checkAttest(inp: ApprovalInput, io: ApprovalPorts, cat: Cat): Map<Row, 
     }
     const okS = sameFamilyAllowed(p.required, p.options, exp, fams, opt(row.author_family), u);
     const sf = okS ? (row.author_family ?? null) : null;
-    const acc = att.validAttestation([p.attestation, row, e.head, sf, inp.item], p, cat, io);
+    const acc = att.validAttestation([p.attestation, row, e.head, sf, inp.item], { ...p }, cat, {
+      ...io,
+    });
     if (acc !== null) out.set(row, acc);
   }
   return out.size > 0 ? out : attestHold(inp, fams);

@@ -77,7 +77,7 @@ export function classifyRows(
   options: Options,
   authors: ReadonlySet<string>,
 ): Row[] {
-  const counts = rev.numberedRounds(rows, options);
+  const counts = rev.numberedRounds(rows, { ...options });
   const targets = new Map<string, Pair>();
   const git = strict(raw);
   return rows.map((rawRow, i) => {
@@ -250,7 +250,13 @@ function evaluate(c: Context, matching: readonly Pair[]) {
       eligible.push(pair);
       continue;
     }
-    if (!hasFullCoverage(c.rows.slice(0, n - 1), r.base, r.delta_from)) {
+    if (
+      !hasFullCoverage(
+        c.rows.slice(0, n - 1).map(([index, row]): [unknown, rev.Row] => [index, row]),
+        r.base,
+        r.delta_from,
+      )
+    ) {
       if (!ready(r, c.options)) defer("blocking delta without coverage");
       pending = { pair, required: null };
       continue;
@@ -306,5 +312,6 @@ export function landing(
       return { reviews: unresolved(matching), inheritedFindings: [], head, lines };
     defer("full review over delta history");
   }
-  return { ...evaluate(c, matching), head, lines };
+  const { reviews, inheritedFindings } = evaluate(c, matching);
+  return { reviews, inheritedFindings, head, lines };
 }

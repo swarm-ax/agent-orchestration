@@ -22,7 +22,7 @@ const REPORT_URL = pythonRegex(String.raw`\A[a-z][a-z0-9+.-]*://\S+\Z`);
 function toPlain(value: unknown): unknown {
   if (value instanceof Map) {
     const out: Record<string, unknown> = {};
-    for (const [k, v] of value.entries()) {
+    for (const [k, v] of Array.from(value)) {
       if (typeof k !== "string" || k === "__proto__") throw new Defer("non-plain waiver key");
       out[k] = toPlain(v);
     }

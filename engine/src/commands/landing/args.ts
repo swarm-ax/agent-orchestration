@@ -132,7 +132,13 @@ export function preflightArgumentsStop(
         ? receiptPreflight(a, ledgerRealpath, options)
         : landCheckCommand(a, options, ["operation", "target"]);
     const held = hold("followup-arguments", HOLD + "clear the follow-up in a separate preflight");
-    return { ...held, recovery };
+    return {
+      rc: held.rc,
+      action: held.action,
+      recorded: held.recorded,
+      lastReason: held.lastReason,
+      recovery,
+    };
   }
   if (clear !== undefined && named(a, "operation"))
     return hold(

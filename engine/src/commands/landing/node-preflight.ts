@@ -78,7 +78,7 @@ export function nodeMergeChainPorts(
     readonly ledgerPath?: string;
   },
 ): MergeChainPorts {
-  const [files, locks] = [f.nodeStateFiles(o.cwd), f.nodeLocks(nf.nodeClock(o))];
+  const [files, locks] = [f.nodeStateFiles(o.cwd), f.nodeLocks({ ...nf.nodeClock({ ...o }) })];
   return {
     realpath: (p) => files.realpath(f.expandUser(p, o.env)),
     makedirs: (d) => files.makedirs(d),

@@ -44,7 +44,9 @@ function resolvedKeys(
     st.fullBase !== null && examined[0] === st.fullBase && examined[1] === landHead;
   const explicit = new Set(Array.isArray(review.resolves) ? review.resolves.map(runKey) : []);
   const resolved: string[] = [];
-  for (const [turnKey, gap] of st.pending) {
+  for (const turnKey of st.pending.keys()) {
+    const gap = st.pending.get(turnKey);
+    if (!gap) continue;
     const same = examined[0] === gap.base && examined[1] === gap.head;
     if (
       (explicit.has(turnKey) && (same || accepted)) ||

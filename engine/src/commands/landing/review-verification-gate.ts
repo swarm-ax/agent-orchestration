@@ -76,7 +76,11 @@ export function checkLandingVerification(i: CheckVerificationInput): Verificatio
   sanitizeValue([i.a, i.options, i.rows, i.approvalAssets]);
   const raw = ld.optStr(i.a, "base");
   const base = raw !== undefined && raw !== "" ? raw.toLowerCase() : (raw ?? null);
-  const { pending, missingScope } = pendingVerification({ ...i, landingRange: [base, i.head] });
+  const { pending, missingScope } = pendingVerification({
+    ...i,
+    options: { ...i.options },
+    landingRange: [base, i.head],
+  });
   if (pending.length === 0) return { kind: "clear" };
   const [ref, items] = [i.itemRef ?? i.checkoutRef(), unexecutedItems(pending)];
   const leg = i.legacyItemRef;

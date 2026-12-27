@@ -2,7 +2,13 @@
 import { readFileSync } from "node:fs";
 
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
-import { assetsPath, GIT_TIMEOUT_CODE, runGit, spawnExec, type YamlMap } from "../../core/entry.ts";
+import {
+  assetsPath,
+  GIT_TIMEOUT_CODE,
+  runGit,
+  spawnUtf8Exec,
+  type YamlMap,
+} from "../../core/entry.ts";
 import * as rev from "../review/entry.ts";
 import { Defer, defer, nowIso, installedVersion } from "../review/node-round-helpers.ts";
 import * as p9a from "./entry-p9a.ts";
@@ -53,10 +59,11 @@ export const nodeReadJson =
   };
 
 export function nodeCheckoutGit(o: Env, cwd: string): rev.Git {
-  const [env, exec] = [{ ...o.env, ...GE, GIT_OPTIONAL_LOCKS: "0" }, o.exec ?? spawnExec];
+  const [env, exec] = [{ ...o.env, ...GE, GIT_OPTIONAL_LOCKS: "0" }, o.exec ?? spawnUtf8Exec];
   return (args, input) => {
     const dl = o.gitDeadline?.() ?? null;
-    const ms = dl === null ? Infinity : Math.max(0, (dl - p9a.nodeClock(o).monotonic()) * 1000);
+    const ms =
+      dl === null ? Infinity : Math.max(0, (dl - p9a.nodeClock({ ...o }).monotonic()) * 1000);
     const go = { cwd, env, keepEnv: Object.keys(env), timeoutMs: ms, ...(input ? { input } : {}) };
     return runGit(exec, [...GP, ...args], go);
   };
@@ -211,7 +218,7 @@ export function nodeTargetReader(
   families: Families = () => tipFamilies(defaultTipCatalog(o)),
 ): ld.TargetReader {
   const git = ld.faithfulGit(nodeCheckoutGit(o, root), root);
-  const rem = f.remotePorts({ exec: o.exec ?? spawnExec, git, root, env: o.env });
+  const rem = f.remotePorts({ exec: o.exec ?? spawnUtf8Exec, git, root, env: o.env });
   const tipPolicy = (t: string) => readTip(root, t, git, true, families);
   const ports = { ...rem, readState: nodeReadJson(o.env, o.cwd), tipPolicy };
   return ld.targetReader({ git, root, assets: as, emit, ports });
@@ -229,9 +236,19 @@ export type NodePreflightFactsOptions = Record<"repoDir" | "ledgerPath", string>
 
 export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.PreflightFacts {
   const { repoDir: d, assets: as, emit: out, ledgerPath: lp } = opts;
-  const [files, clock, git] = [f.nodeStateFiles(o.cwd), p9a.nodeClock(o), nodeCheckoutGit(o, d)];
+  const [files, clock, git] = [
+    f.nodeStateFiles(o.cwd),
+    p9a.nodeClock({ ...o }),
+    nodeCheckoutGit(o, d),
+  ];
   const [dec, env] = [opts.decidedAssets ?? { decided: "", read: () => "" }, o.env];
-  const ci: f.CiPorts = { files, locks: f.nodeLocks(clock), env, full: opts.full === true, out };
+  const ci: f.CiPorts = {
+    files,
+    locks: f.nodeLocks({ ...clock }),
+    env,
+    full: opts.full === true,
+    out,
+  };
   const prepGit: f.PreparePorts = { ...p9a.nodeLocalGit(o), observePreflight: () => undefined };
   const range = (a: ld.LandArgs): f.RangeReadPorts => {
     const [adm, dl] = [p9a.nodeAdmissionPorts(o, a, dec), a["_wait_checks_deadline"]];
@@ -242,11 +259,11 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
       deferAllSkippedChecks: ld.oneCall(a) && a["wait_checks"] === true,
     };
     return {
-      read: (x) => p9a.nodeForgeCall(o, x, "read", null, readOptions) as f.PyObject,
+      read: (x) => p9a.nodeForgeCall(o, x, "read", null, { ...readOptions }) as f.PyObject,
       hasForgeRepo: p9a.hasForgeRepo(o),
       oneCallState: (x) => {
         const [h, b, is] = f.githubOneCallState(adm, x, ad, opt);
-        return [h, b, Array.isArray(is) ? is : []];
+        return [h, b, Array.isArray(is) ? is.map((s: string): f.PyJson => s) : []];
       },
       adapterAdmission: (x, c) => f.adapterAdmission(adm, x, ad, c, opt),
       closingIssues: p9a.f1ClosingIssues(o),

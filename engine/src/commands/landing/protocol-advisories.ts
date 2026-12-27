@@ -115,7 +115,7 @@ function reviewActions(a: Args, policy: Policy, entries: Entries) {
   const { rounds, decision } = h;
   const options = p.options as unknown as rev.ReviewOptions;
   const rows = Array.from(rounds.values(), (x) => x.row);
-  const numbers = rev.numberedRounds(rows, options);
+  const numbers = rev.numberedRounds(rows, { ...options });
   const count = numbers.at(-1) ?? 0;
   const actions: string[] = [];
   const latest = rows.at(-1) ?? {};
@@ -149,7 +149,7 @@ function ordinaryActions(a: Args, policy: Policy, repo: string, h: History, numb
   const actions: string[] = [];
   const totals = new Map<string, Total>();
   let i = 0;
-  for (const [run, { pos, row }] of rounds) {
+  for (const [run, { pos, row }] of Array.from(rounds)) {
     const number = numbers[i++] ?? 0;
     if (typeof run !== "string") continue;
     const ref = String(row.ref);
@@ -173,7 +173,7 @@ function ordinaryActions(a: Args, policy: Policy, repo: string, h: History, numb
       ? escalationPrefs.get("findings")
       : undefined;
   const threshold = typeof limit === "number" && Number.isInteger(limit) && limit >= 1 ? limit : 3;
-  for (const [impl, total] of totals)
+  for (const [impl, total] of Array.from(totals))
     if (total.count >= threshold)
       actions.push(escalation(a, repo, ledger, total, selections.get(impl)));
   return actions;

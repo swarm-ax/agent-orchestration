@@ -1,7 +1,7 @@
 // B7a P9a: Node GhContext, F1 gh retry, minimal IdentityRouter, LandingAdapter, LocalGit (#617).
 import { readFileSync } from "node:fs";
 
-import { preference, preferenceBoolean, spawnExec } from "../../core/entry.ts";
+import { preference, preferenceBoolean, spawnUtf8Exec } from "../../core/entry.ts";
 import type { Exec, ExecOutcome, ExecRequest } from "../../core/git-exec.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { Defer } from "../review/report-text.ts";
@@ -40,13 +40,14 @@ export function minimalIdentityRouter(
   const emptyMap = tr instanceof Map && tr.size === 0;
   if (tr !== undefined && tr !== null && !emptyMap)
     throw new Defer("preferences.review.repo_transfers requires Python");
-  const b = proj !== null && proj !== "" ? { resolvedProject: proj, labelConflict: false } : null;
+  const b: ReturnType<ld.IdentityRouter["bundle"]> =
+    proj !== null && proj !== "" ? { resolvedProject: proj, labelConflict: false } : null;
   return { admissionHold: () => null, bundle: () => b };
 }
 
 /** Real Node `GhContext`; `onGhLaunch` fires strictly after `exec` launches `gh`. */
 export function nodeGhContext(o: NodeGhOptions): f.GhContext {
-  const base = o.exec ?? spawnExec;
+  const base = o.exec ?? spawnUtf8Exec;
   const env = Object.fromEntries(
     Object.entries(o.env).filter((e): e is [string, string] => e[1] !== undefined),
   );
@@ -57,7 +58,7 @@ export function nodeGhContext(o: NodeGhOptions): f.GhContext {
   };
   return {
     exec,
-    clock: o.clock ?? nodeClock(),
+    clock: o.clock ?? { ...nodeClock() },
     probe: o.probe ?? f.probeGh,
     plain: o.plain ?? f.plainFile,
     cwd: o.cwd,
@@ -106,7 +107,7 @@ export const nodeForgeCall = (
   cur: f.PyObject | null,
   co: f.ForgeCallOptions & { deferAllSkippedChecks?: boolean } = {},
 ): f.PyJson =>
-  runWithGhRetry(o, (gh, mark) => {
+  runWithGhRetry({ ...o }, (gh, mark) => {
     const allow = preferenceBoolean(
       o.assets ?? new Map(),
       "landing.allow_all_skipped_required_checks",
@@ -122,33 +123,33 @@ export const nodeForgeCall = (
             bm();
           },
         }
-      : options;
-    const answer = f.landingForgeCall(nodeForgePorts(o, gh), a, op, cur, w);
+      : { ...options };
+    const answer = f.landingForgeCall(nodeForgePorts({ ...o }, gh), a, op, cur, w);
     if (op === "read" && co.deferAllSkippedChecks !== true && f.isDict(answer))
       f.checkAdapterAllSkipped(answer, allow);
     return answer;
   });
 
 export function nodeLandingAdapter(o: NodeLandingEnv, a: ld.LandArgs): ld.LandingAdapter {
-  const mk = (gh: f.GhContext) => f.landingAdapter(nodeForgePorts(o, gh), a);
+  const mk = (gh: f.GhContext) => f.landingAdapter(nodeForgePorts({ ...o }, gh), a);
   return {
-    read: (t, att) => runWithGhRetry(o, (gh) => mk(gh).read(t, att)),
+    read: (t, att) => runWithGhRetry({ ...o }, (gh) => mk(gh).read(t, att)),
     queue: (i, br) => {
       try {
-        return runWithGhRetry(o, (gh) => mk(gh).queue(i, br));
+        return runWithGhRetry({ ...o }, (gh) => mk(gh).queue(i, br));
       } catch (e) {
         if (e instanceof f.LandingRetry) return null;
         throw e;
       }
     },
-    queueRecovery: (i, br) => mk(nodeGhContext(o)).queueRecovery(i, br),
+    queueRecovery: (i, br) => mk(nodeGhContext({ ...o })).queueRecovery(i, br),
   };
 }
 
 export const nodeLocalGit = (o: NodeLandingEnv): f.LocalGitPorts => ({
-  exec: o.exec ?? spawnExec,
+  exec: o.exec ?? spawnUtf8Exec,
   env: o.env,
-  clock: () => nodeClock(o).monotonic(),
+  clock: () => nodeClock({ ...o }).monotonic(),
   get gitDeadline() {
     return o.gitDeadline?.() ?? null;
   },

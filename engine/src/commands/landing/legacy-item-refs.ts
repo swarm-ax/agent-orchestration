@@ -48,7 +48,8 @@ export function legacyItemRefs(
   const owners = [];
   const targets = new Set<string>();
   const labels = new Set<string>();
-  for (const [target, row] of value as ReadonlyMap<unknown, unknown>) {
+  for (const target of value.keys()) {
+    const row: unknown = value.get(target);
     const item = typeof target === "string" ? parseForgeItem(target) : undefined;
     if (!item || targets.has(policyKey(item)) || !(row instanceof Map) || row.size !== 2)
       return null;

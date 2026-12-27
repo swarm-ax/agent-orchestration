@@ -133,7 +133,7 @@ function correction(input: Input, spend: Row, current: Range) {
   const { rc, seen, ref, command } = input;
   const env = rc.o.env;
   const git = rev.reviewGit(rc.exec, { cwd: rc.pre.repoDir, env, keepEnv: Object.keys(env) });
-  const observation = new c.VersionObservation(git, rc.pre.repoDir, ref, rc.pre.li.target);
+  const observation = new c.VersionObservation(git, rc.pre.repoDir, ref, { ...rc.pre.li.target });
   const { facts, slots, slot } = replay(seen.snapshots, spend, observation);
   const cycle = facts.active?.cycle;
   const matches = (r: Row) => rev.sameRun(r.run_id, slot.worker_run);

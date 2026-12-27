@@ -119,7 +119,10 @@ export function scanFollowupQuota(
       matched = true;
       const times = group?.get("exhausted_models");
       const raw = times instanceof Map ? [...times.values()] : [];
-      const lockTime = future(raw, now).find((v) => v.ms === lock?.until);
+      const lockTime = future(
+        raw.map((v): YamlValue | undefined => v),
+        now,
+      ).find((v) => v.ms === lock?.until);
       const reset = blockedUntil(pool, group, now, { ps: status, gs, lock: lockTime, low });
       if (reset) resets.push(reset);
     }
