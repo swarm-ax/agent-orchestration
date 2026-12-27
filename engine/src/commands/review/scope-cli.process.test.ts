@@ -461,7 +461,7 @@ void test("scope receipt errors and pre-lock deferrals leave no ledger or locks"
   for (const ref of ["https://u:pass@host/path?token=synthetic#part", "a/b"]) {
     const result = routeScope(["--base", "HEAD", ...authorFlags.with(1, ref)]);
     assert.equal(result.status, "defer");
-    assert.doesNotMatch(JSON.stringify(result), /pass|synthetic/);
+    for (const secret of ["pass", "synthetic"]) assert.ok(!JSON.stringify(result).includes(secret));
   }
   assert.deepEqual(tree(home), before);
 });
@@ -486,8 +486,8 @@ void test("scope writes the Python implementation row once and refuses a differe
   rmSync(path);
   const key = (JSON.parse(row) as { idempotency_key: string }).idempotency_key;
   const driver = DRIVER.replace(
-    "import orch",
-    "import orch, uuid\nuuid.uuid4 = lambda: uuid.UUID(hex=sys.argv[2])",
+    "sys.path.insert",
+    "import uuid\nuuid.uuid4 = lambda key=sys.argv[2]: uuid.UUID(hex=key)\nsys.path.insert",
   );
   const py = spawnSync(
     "python3",
@@ -511,4 +511,46 @@ void test("scope writes the Python implementation row once and refuses a differe
     ),
     JSON.parse(py.stdout),
   );
+});
+
+void test("delegated high risk validates the brief before Git and honors policy text", () => {
+  const repo = makeFixture("delegated", {
+    policy:
+      '# Orchestration policy\n\n- Surface: {"delegate_high_risk": true}\n- Implement: test first\n- Review: check the diff\n',
+  });
+  const args = [
+    "--base",
+    "absent",
+    "--task",
+    "implementation",
+    "--role",
+    "orchestrator",
+    "--risk",
+    "high",
+  ];
+  compareScope(
+    [
+      [],
+      ["--outcome", "done"],
+      ["--stop", "blocked"],
+      ["--outcome", " ", "--stop", "ok"],
+      ["--outcome", "ok", "--stop", "bad\nline"],
+      ["--outcome", " done ", "--stop", " blocked "],
+    ].map((flags) => [...args, ...flags]),
+    repo.dir,
+  );
+});
+
+void test("scope preflights ambiguous identity and malformed ledgers before locking", () => {
+  for (const [index, data] of [
+    '{"event":"implementation","repo":"other","ref":"item-7"}\n',
+    "{bad\n",
+  ].entries()) {
+    const path = join(home, `ambiguous-${index}.jsonl`);
+    writeFileSync(path, data);
+    const before = tree(home);
+    const result = routeScope(["--base", "HEAD", "--ledger", path, ...authorFlags]);
+    assert.equal(result.status, "defer");
+    assert.deepEqual(tree(home), before);
+  }
 });

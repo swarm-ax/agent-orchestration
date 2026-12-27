@@ -1,0 +1,104 @@
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+
+import { safeRef } from "../ledger/attempt.ts";
+import { appendPreflight, ledgerPath } from "../ledger/store.ts";
+import type { CommandResult } from "../shared/result.ts";
+import { reviewEntries } from "./ledger-read.ts";
+import * as h from "./node-round-helpers.ts";
+import { decorateLocal, reviewLine, reviewWriter } from "./node-round-io.ts";
+import { underReviewsLock } from "./reviews-lock.ts";
+
+type Receipt = Record<string, string> & {
+  repo: string;
+  ref: string;
+  base: string;
+  head: string;
+  role: string;
+  family: string;
+};
+
+function prior(path: string, row: Receipt) {
+  let seen = false;
+  let conflict = false;
+  for (const [, entry] of reviewEntries(path, { strict: true, validate: true })) {
+    if (entry.get("ref") !== row.ref) continue;
+    const id = entry.get("ref_identity");
+    if (
+      entry.get("repo") !== row.repo ||
+      !(id instanceof Map) ||
+      id.get("kind") !== "local" ||
+      id.get("namespace") !== row.repo ||
+      id.get("local_id") !== row.ref ||
+      entry.has("ref_shadow")
+    )
+      return "identity";
+    if (
+      entry.get("event") !== "implementation" ||
+      entry.get("base") !== row.base ||
+      entry.get("head") !== row.head
+    )
+      continue;
+    if (seen) return "multiple";
+    seen = true;
+    conflict = Object.entries(row).some(([key, value]) => entry.get(key) !== value);
+  }
+  return conflict ? "conflict" : seen ? "repeat" : "new";
+}
+
+export function recordScope(
+  path: string,
+  config: h.RoundAssets,
+  env: h.Env,
+  row: Receipt,
+  now: unknown,
+  lines: string[],
+): CommandResult {
+  if (!safeRef(row.ref)) return { status: "defer", reason: "scope non-local ref" };
+  const ok = {
+    status: "handled" as const,
+    exitCode: 0,
+    stderr: "",
+    stdout: [
+      `implementation receipt: ${row.ref} ${row.base}..${row.head}; ${row.role} ${row.family}`,
+      ...lines,
+      "",
+    ].join("\n"),
+  };
+  const error = (message: string) => ({
+    status: "handled" as const,
+    exitCode: 1,
+    stderr: "",
+    stdout: `action: ${message}\n`,
+  });
+  const conflict =
+    "use the original effective author for this range or reconcile its scope receipt";
+  try {
+    const real = ledgerPath(path, true);
+    const state = prior(real, row);
+    if (state === "identity" || state === "multiple")
+      return { status: "defer" as const, reason: `scope receipt ${state}` };
+    const version = h.installedVersion();
+    const write = reviewWriter(real, config, { env, skillVersion: version });
+    const event = decorateLocal({ ...row, ts: h.nowIso(now) }, row.ref);
+    write.check();
+    appendPreflight(real);
+    reviewLine(event, { host: "dry", key: "0".repeat(32), version });
+    try {
+      mkdirSync(dirname(real), { recursive: true });
+      return underReviewsLock(real, undefined, () => {
+        const current = prior(real, row);
+        if (current === "repeat") return ok;
+        if (current === "conflict") return error(conflict);
+        if (current !== "new")
+          return error("reconcile conflicting scope author receipts for the current range");
+        write(event, () => undefined);
+        return ok;
+      });
+    } catch {
+      return error("restore access to the implementation ledger");
+    }
+  } catch {
+    return { status: "defer" as const, reason: "scope ledger preflight" };
+  }
+}
