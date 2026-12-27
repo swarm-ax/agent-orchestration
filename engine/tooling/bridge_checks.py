@@ -133,7 +133,7 @@ class BridgeChecks(unittest.TestCase):
                         entry = [sys.executable, "-I", "-c", AUDITED_ENTRY, SCRIPT]
                         expected = self.invoke(entry, args, 0)
                         self.assertEqual(expected[0], 0, expected[2])
-                        ported = args in (["severity"], ["check"], ["history"], ranking, ladder)
+                        ported = args in (["severity"], ["check"], *views, ranking, ladder)
                         hybrid = args in (["check"], ranking, ladder)
                         children = 0 if (ported and engine == "ts") or (hybrid and engine == "hybrid") else 1
                         actual = self.invoke(ENTRY, args, children)

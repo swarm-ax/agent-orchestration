@@ -3,10 +3,10 @@ import { dirname, join, resolve } from "node:path";
 import { flagStamp } from "../commands/ledger/clock.ts";
 import { historyAssets, repoKey } from "../commands/ledger/history-assets.ts";
 import { listHistory } from "../commands/ledger/history-views.ts";
-import { pythonRegex } from "../parity/regex.ts";
-import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
+import { boundedCount, parseFlags, plainRef, text, type Flags, type Spec } from "./argv.ts";
 import { contextView } from "./history-context.ts";
 import { gateView } from "./history-gates.ts";
+import { usageView } from "./history-usage.ts";
 import { climbs, isAbsent, requireEmptySandbox } from "./sandbox.ts";
 import {
   deferNow,
@@ -28,19 +28,17 @@ const HISTORY: Spec = {
     "--complexity": ["trivial", "standard", "hard", "frontier"],
     "--risk": ["low", "medium", "high"],
     "--now": null,
+    "--by": null,
   },
   switches: (
     "--all --check --context --full --gates --hide-amounts --json --models " +
-    "--quality-events --no-quality-events"
+    "--quality-events --no-quality-events --usage"
   ).split(" "),
   required: [],
 };
 
-/** A ref `_clean_ref` returns unchanged: no path prefix, no stripped or replaced characters. */
-export const plainRef = pythonRegex(
-  String.raw`^[A-Za-z0-9._#:](?:[A-Za-z0-9._#:-]{0,62}[A-Za-z0-9._#:])?\Z`,
-);
-const digits = pythonRegex(String.raw`^[0-9]+\Z`);
+export { plainRef };
+
 /** Flags that change the models view or, like `--gates`, are an argparse error beside it. */
 const BESIDE_MODELS =
   "--all --check --context --gates --since --quality-events --no-quality-events".split(" ");
@@ -103,17 +101,21 @@ function checkCombination(flags: Flags): void {
 
 /**
  * `orch.py history`: the default listing, `--gates` and `--context` over a single-file ledger, the
- * flag-combination refusals and `--models` without evidence. Views that need more (usage, compare,
- * ...) defer. It never writes.
+ * usage summaries, flag-combination refusals and `--models` without evidence. It never writes.
  */
 export function runHistory(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
     const flags = parseFlags(HISTORY, argv);
+    const usage = flags.has("--usage");
+    if (
+      (!usage && flags.has("--by")) ||
+      (usage && ["--context", "--gates", "--models"].some((flag) => flags.has(flag)))
+    )
+      deferNow("flag needs argparse");
     const ref = text(flags, "--ref");
     if (ref !== "" && !plainRef.test(ref)) deferNow("ref needs the cleaning rules");
     const count = text(flags, "--last");
-    if (flags.has("--last") && !(digits.test(count) && Number(count) <= 2 ** 31 - 1))
-      deferNow("integer text");
+    if (flags.has("--last") && !boundedCount(count)) deferNow("integer text");
     if (flags.has("--now")) flagStamp(text(flags, "--now"));
     if (flags.has("--models")) return modelView(flags, env);
     // Python wraps every `--json` answer of this view in an envelope.
@@ -123,6 +125,7 @@ export function runHistory(argv: readonly string[], env: LedgerEnv): LedgerComma
     if (flags.has("--gates")) return gateView(flags, source);
     if (flags.has("--since") || flags.has("--repo"))
       refuse("use --since with history --gates or --compare, and --repo with --gates");
+    if (usage) return usageView(flags, source.folder);
     if (flags.has("--context")) return contextView(flags, source, env);
     if (flags.has("--hide-amounts")) refuse("use --hide-amounts with history --usage or --context");
     const { code, lines } = listHistory(source, {

@@ -847,7 +847,7 @@
   },
   {
     "args": ["history", "--usage"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 2
   },
   {
