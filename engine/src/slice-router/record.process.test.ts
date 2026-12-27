@@ -480,3 +480,25 @@ await test("the real CLI answers the same bytes with recording on, off and in Py
     at.done();
   }
 });
+
+await test("hybrid records land-check but leaves the answer to Python", async () => {
+  const at = box();
+  try {
+    const result = await call(["land-check", "--ref", "PR-7", "--risk", "low"], at.env);
+    assert.deepEqual(result, { code: undefined, out: "" });
+    assert.deepEqual(
+      at.lines().map(({ at: _at, ms: _ms, ...row }) => row),
+      [
+        {
+          v: 1,
+          command: "land-check",
+          flags: ["--ref", "--risk"],
+          stage: null,
+          defer: "stage not approved",
+        },
+      ],
+    );
+  } finally {
+    at.done();
+  }
+});
