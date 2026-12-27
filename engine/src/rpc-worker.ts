@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import process from "node:process";
 
+import { deferred } from "./rpc-backend.ts";
 import { executeRpc } from "./rpc-executor.ts";
 
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -14,7 +15,9 @@ function reply(line: Buffer): string {
       context = false;
     }
   }
-  return (executeRpc(line.subarray(tab + 1), context) ?? '{"status":"defer"}') + "\n";
+  return (
+    (executeRpc(line.subarray(tab + 1), context, process.argv[3] === "--cli") ?? deferred) + "\n"
+  );
 }
 
 export async function rpcWorker(): Promise<number> {

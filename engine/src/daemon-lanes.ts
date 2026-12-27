@@ -1,7 +1,7 @@
 import process from "node:process";
 
 import { record } from "./contracts.ts";
-import { engineId, engineRoot, engineVersion, scriptsId } from "./daemon-checkout.ts";
+import { engineId, engineRoot, engineVersion, scriptsId, tsDaemon } from "./daemon-checkout.ts";
 import * as df from "./daemon-frames.ts";
 import { assets, settings } from "./daemon-rpc.ts";
 
@@ -138,8 +138,7 @@ export function matchesCaller(request: Frame, python: string | undefined): boole
     request.engine_root === engineRoot &&
     (request.context === undefined ||
       (request.assets !== undefined &&
-        python !== undefined &&
-        request.python === python &&
+        (tsDaemon || (python !== undefined && request.python === python)) &&
         sameStartup(request.context))) &&
     (request.cwd === undefined || df.validCwd(request.cwd)) &&
     (request.assets === undefined || request.assets === assets())
@@ -248,6 +247,13 @@ export function classifyLane(request: unknown): Lane {
     if (isSlowCommand(method, params.command, argv)) return "slow-io";
   }
   return method === "mutate" ? "mutate-fast" : "query-fast";
+}
+
+export function isolated(request: unknown, ts: boolean): boolean {
+  if (Array.isArray(request))
+    return ts && request.some((item: unknown) => !Array.isArray(item) && isolated(item, ts));
+  const lane = classifyLane(request);
+  return lane === "slow-io" || (ts && lane === "mutate-fast");
 }
 
 export function shouldSplitLaneBatch(items: unknown[]): boolean {

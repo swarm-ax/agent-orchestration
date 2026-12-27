@@ -12,11 +12,16 @@ import {
 } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { dirname, join } from "node:path";
-import process from "node:process";
 
 import { assets } from "./assets-path.ts";
 import { daemonReply, record, isRpcResponse } from "./contracts.ts";
-import { maxRequest, FrameOverflow } from "./daemon-frames.ts";
+import { rpcErrorReply } from "./daemon-error.ts";
+import {
+  maxRequest,
+  FrameOverflow,
+  invalidRequestReply,
+  isInvalidRequestHeader,
+} from "./daemon-frames.ts";
 import { interpreter, socketPath } from "./daemon-path.ts";
 import { isServiceRpc } from "./daemon-services-rpc.ts";
 
@@ -45,7 +50,9 @@ export function checkoutIdentity(root: string): Identity {
   return {
     engine_root,
     engine_id: directoryId(engine_root),
-    scripts_id: directoryId(scriptsRoot),
+    scripts_id: directoryId(
+      process.env.AO_DAEMON_BACKEND === "ts" ? dirname(scriptsRoot) : scriptsRoot,
+    ),
     engine_version,
   };
 }
@@ -83,7 +90,7 @@ function hello(path: string, identity: Identity): string {
     method: "daemon.hello",
     ...identity,
     cwd: process.cwd(),
-    python: interpreter()?.id,
+    python: process.env.AO_DAEMON_BACKEND === "ts" ? undefined : interpreter()?.id,
     context: { env: process.env, umask: 0o777 ^ creationMode(path) },
     assets: assets(),
   });
@@ -114,6 +121,8 @@ export function validReply(raw: string, line: string): boolean {
     return Array.isArray(request)
       ? request.length > 0 && request.every((item: unknown) => record(item) && !("id" in item))
       : record(request) && !("id" in request);
+  if (process.env.AO_DAEMON_BACKEND === "ts" && record(request) && isInvalidRequestHeader(request))
+    return line === invalidRequestReply;
   const reply: unknown = JSON.parse(line);
   if (Array.isArray(request) && request.length > 0) return validBatchReply(request, reply);
   return (
@@ -153,15 +162,35 @@ function receive(
   identity: Identity,
   timeout: number,
 ): Promise<string | undefined> {
+  const guarded = process.env.AO_DAEMON_BACKEND === "ts" || process.env.AO_ENGINE === "ts";
+  const lost = () => {
+    const reply = rpcErrorReply(
+      JSON.parse(raw),
+      "\t" + raw,
+      -32603,
+      "Lost daemon reply; check history before retrying",
+    );
+    return reply ? reply + "\n" : "";
+  };
   return new Promise((resolve) => {
     const timer = setTimeout(() => finish(undefined), timeout);
     function finish(reply: string | undefined): void {
+      if (done) return;
+      done = true;
       clearTimeout(timer);
-      resolve(reply);
+      if (guarded && greeted && reply === undefined) {
+        try {
+          resolve(lost());
+        } catch {
+          resolve('{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}\n');
+        }
+      } else resolve(reply);
     }
     const parts: Buffer[] = [];
     let greeted = false;
+    let done = false;
     client.on("data", (chunk: Buffer) => {
+      if (done) return;
       try {
         let start = 0;
         while (start < chunk.length) {
@@ -177,6 +206,7 @@ function receive(
           }
           checkHandshake(line, identity);
           greeted = true;
+          if (guarded) client.write(singleLine(raw) + "\n");
           start = end + 1;
         }
       } catch {
@@ -187,7 +217,7 @@ function receive(
     client.on("end", () => finish(undefined));
     client.on("close", () => finish(undefined));
     try {
-      client.write(greeting + "\n" + singleLine(raw) + "\n");
+      client.write(greeting + "\n" + (guarded ? "" : singleLine(raw) + "\n"));
     } catch {
       finish(undefined);
     }

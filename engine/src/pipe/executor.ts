@@ -1,11 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import process from "node:process";
 import { isDeepStrictEqual } from "node:util";
 
-import { bridge } from "../dispatcher.ts";
+import { isRpcResponse } from "../contracts.ts";
+import { bridge, lossy, lossyEnvironment } from "../dispatcher.ts";
 import { exitStatus } from "../exit-status.ts";
-import { lossy, lossyEnvironment } from "../rpc-wire.ts";
+import { deferred, pythonBridge, unavailable, workerArgs, workerFrame } from "../rpc-backend.ts";
 import {
   IdempotencyConflictError,
   lookupReceipt,
@@ -101,19 +101,55 @@ export function checkPipeKillSwitch(env: NodeJS.ProcessEnv = process.env): void 
     throw new Error("Pipeline execution is disabled by AO_PIPE=0; unset AO_PIPE or use --dry-run");
 }
 
+function workerOutput(child: import("node:child_process").SpawnSyncReturns<string>): RawStepOutput {
+  try {
+    if (child.status !== 0 || !child.stdout.endsWith("\n"))
+      throw new Error("Incomplete worker response");
+    const reply: unknown = JSON.parse(child.stdout);
+    if (
+      isRpcResponse(reply) &&
+      "error" in reply &&
+      reply.error.code === -32602 &&
+      typeof reply.error.data === "string"
+    )
+      return { exitCode: 2, stdout: "", stderr: reply.error.data };
+    if (isRpcResponse(reply) && "result" in reply && "stdout" in reply.result)
+      return {
+        exitCode: reply.result.status,
+        stdout: reply.result.stdout,
+        stderr: reply.result.stderr,
+      };
+  } catch {
+    // A damaged reply can follow a committed write.
+  }
+  return {
+    exitCode: 1,
+    stdout: "",
+    stderr: child.stderr || "action: check history before retrying the step",
+  };
+}
+
 function defaultRunner(
   argv: string[],
   env: NodeJS.ProcessEnv = process.env,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  ts = env.AO_ENGINE === "ts",
 ): RawStepOutput {
   if (argv.some(lossy) || lossyEnvironment())
     return { exitCode: 2, stdout: "", stderr: "action: use UTF-8 arguments without U+FFFD" };
-  const child = spawnSync("python3", ["-I", bridge, "--cli", ...argv], {
-    env,
-    encoding: "utf8",
-    timeout: timeoutMs,
-    maxBuffer: DEFAULT_MAX_BUFFER,
-  });
+  const deadline = performance.now() + timeoutMs;
+  const params = { command: argv[0], argv: argv.slice(1) };
+  const child = spawnSync(
+    ts ? process.execPath : "python3",
+    ts ? [...workerArgs, "--cli"] : ["-I", bridge, "--cli", ...argv],
+    {
+      ...(ts ? { input: workerFrame({ jsonrpc: "2.0", method: "mutate", id: 1, params }) } : {}),
+      env,
+      encoding: "utf8",
+      timeout: timeoutMs,
+      maxBuffer: DEFAULT_MAX_BUFFER,
+    },
+  );
   if (child.error) {
     const code = (child.error as NodeJS.ErrnoException).code;
     if (code === "ETIMEDOUT")
@@ -123,6 +159,15 @@ function defaultRunner(
         stderr: `action: step timed out after ${timeoutMs}ms; clear lock or retry`,
       };
     return { exitCode: 1, stdout: "", stderr: child.error.message };
+  }
+  if (ts) {
+    if (child.status === 0 && child.stdout === deferred + "\n") {
+      if (!pythonBridge(env)) return { exitCode: 1, stdout: "", stderr: unavailable };
+      const left = Math.floor(deadline - performance.now());
+      if (left <= 0) return { exitCode: 124, stdout: "", stderr: "action: step timed out" };
+      return defaultRunner(argv, env, left, false);
+    }
+    return workerOutput(child);
   }
   return {
     exitCode: exitStatus(child.status, child.signal),

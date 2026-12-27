@@ -80,7 +80,33 @@ async function nodeMain(): Promise<number | undefined> {
   );
 }
 
+async function start(): Promise<number | undefined> {
+  if (
+    process.platform !== "win32" &&
+    process.argv[2] === "--rpc" &&
+    process.argv.length === 3 &&
+    process.env.AO_ENGINE === "ts"
+  ) {
+    const { rpcDispatch } = await import("./daemon-rpc.ts");
+    const { executeRpc } = await import("./rpc-executor.ts");
+    const { pythonBridge, unavailable } = await import("./rpc-backend.ts");
+    const { emitReply } = await import("./rpc-wire.ts");
+    return rpcDispatch(false, (input) => {
+      const reply = executeRpc(input);
+      if (reply !== undefined) {
+        emitReply(reply === "" ? "" : reply + "\n");
+        return process.exitCode === 1 ? 1 : 0;
+      }
+      if (pythonBridge()) return undefined;
+      console.error(unavailable);
+      return 1;
+    });
+  }
+  return nodeMain();
+}
+
 process.exitCode =
-  process.argv.length === 3 && process.argv[2] === "--rpc-worker"
+  process.argv[2] === "--rpc-worker" &&
+  (process.argv.length === 3 || (process.argv.length === 4 && process.argv[3] === "--cli"))
     ? await (await import("./rpc-worker.ts")).rpcWorker()
-    : await nodeMain();
+    : await start();

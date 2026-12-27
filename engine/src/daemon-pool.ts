@@ -2,30 +2,18 @@ import { spawn, type ChildProcess } from "node:child_process";
 import process from "node:process";
 
 import { record } from "./contracts.ts";
-import {
-  extractRawId,
-  frames,
-  invalidRequestReply,
-  isInvalidRequestHeader,
-} from "./daemon-frames.ts";
+import { rpcErrorReply } from "./daemon-error.ts";
+import { frames, invalidRequestReply, isInvalidRequestHeader } from "./daemon-frames.ts";
 import { interpreter } from "./daemon-path.ts";
 import { bridge } from "./dispatcher.ts";
+import { signalGroup } from "./lifecycle-supervisor.ts";
+import { deferred, pythonBridge, unavailable, workerArgs } from "./rpc-backend.ts";
 
 const maxWorkersLimit = 16;
 const minTimeoutMs = 1_000;
 const maxTimeoutMs = 300_000;
 const defaultMaxQueue = 16;
 const killGraceMs = 250;
-
-function rpcErrorReply(request: unknown, line: string, code: number, message: string): string {
-  if (!record(request) || isInvalidRequestHeader(request)) return invalidRequestReply;
-  if (!("id" in request)) return "";
-  const tab = line.indexOf("\t");
-  const rawId = extractRawId(tab < 0 ? line : line.slice(tab + 1));
-  if (rawId !== undefined)
-    return `{"jsonrpc":"2.0","id":${rawId},"error":{"code":${code},"message":${JSON.stringify(message)}}}`;
-  return JSON.stringify({ jsonrpc: "2.0", id: request.id, error: { code, message } });
-}
 
 type LaneWorker = {
   send: (frame: string) => Promise<string>;
@@ -34,6 +22,7 @@ type LaneWorker = {
   dead: boolean;
   busy: boolean;
   retiring?: boolean;
+  ts?: boolean;
 };
 
 function signalChild(child: ChildProcess, signal: NodeJS.Signals): void {
@@ -45,11 +34,11 @@ function signalChild(child: ChildProcess, signal: NodeJS.Signals): void {
   }
 }
 
-function spawnLaneWorker(durable: boolean): LaneWorker {
-  const python = interpreter();
+function spawnLaneWorker(durable: boolean, ts = false): LaneWorker {
+  const python = ts ? undefined : interpreter();
   const child = spawn(
-    python?.path ?? "python3",
-    ["-I", bridge, "--serve", ...(durable ? ["--durable"] : [])],
+    ts ? process.execPath : (python?.path ?? "python3"),
+    ts ? workerArgs : ["-I", bridge, "--serve", ...(durable ? ["--durable"] : [])],
     {
       stdio: ["pipe", "pipe", "inherit"],
       detached: process.platform !== "win32",
@@ -63,6 +52,7 @@ function spawnLaneWorker(durable: boolean): LaneWorker {
     resolveExit = resolve;
   });
   const worker: LaneWorker = {
+    ts,
     dead: false,
     busy: false,
     exited,
@@ -89,6 +79,14 @@ function spawnLaneWorker(durable: boolean): LaneWorker {
     },
     kill(signal: NodeJS.Signals) {
       worker.dead = true;
+      if (
+        ts &&
+        child.pid !== undefined &&
+        child.exitCode === null &&
+        child.signalCode === null &&
+        signalGroup(child.pid, signal)
+      )
+        return;
       signalChild(child, signal);
     },
   };
@@ -99,6 +97,7 @@ function spawnLaneWorker(durable: boolean): LaneWorker {
     const notify = onExit;
     onExit = undefined;
     notify?.();
+    if (ts && child.pid !== undefined) signalGroup(child.pid, "SIGKILL");
     resolveExit();
   };
   child.stdin.on("error", () => worker.kill("SIGKILL"));
@@ -113,6 +112,7 @@ type PendingJob = {
   signal: AbortSignal | undefined;
   timer: NodeJS.Timeout;
   settled: boolean;
+  python: boolean;
   worker: LaneWorker | undefined;
   onAbort: () => void;
   finish: (reply: string) => void;
@@ -123,7 +123,7 @@ type LanePoolOptions = {
   timeoutMs: number;
   durable: boolean;
   maxQueue?: number;
-  spawnWorker?: (durable: boolean) => LaneWorker;
+  spawnWorker?: (durable: boolean, ts: boolean) => LaneWorker;
 };
 
 export class LanePool {
@@ -131,7 +131,7 @@ export class LanePool {
   readonly timeoutMs: number;
   readonly maxQueue: number;
   private readonly durable: boolean;
-  private readonly spawnWorker: (durable: boolean) => LaneWorker;
+  private readonly spawnWorker: (durable: boolean, ts: boolean) => LaneWorker;
   private readonly workers = new Set<LaneWorker>();
   private readonly exiting = new Map<LaneWorker, Promise<void>>();
   private readonly active = new Set<PendingJob>();
@@ -174,16 +174,21 @@ export class LanePool {
     return this.queue.length;
   }
 
-  private acquire(): LaneWorker | undefined {
+  private acquire(python: boolean): LaneWorker | undefined {
+    const ts = !python && !this.durable && process.env.AO_DAEMON_BACKEND === "ts";
     for (const worker of this.workers) {
       if (worker.dead || worker.retiring === true) continue;
       if (!worker.busy) {
+        if ((worker.ts === true) !== ts) {
+          this.retire(worker, "SIGTERM");
+          continue;
+        }
         worker.busy = true;
         return worker;
       }
     }
     if (this.workers.size >= this.maxWorkers) return undefined;
-    const created = this.spawnWorker(this.durable);
+    const created = this.spawnWorker(this.durable, ts);
     created.busy = true;
     this.workers.add(created);
     void created.exited.finally(() => {
@@ -231,6 +236,16 @@ export class LanePool {
     worker.send(frame).then(
       (reply) => {
         this.active.delete(job);
+        if (!job.settled && worker.ts === true && reply === deferred) {
+          job.worker = undefined;
+          this.retire(worker, "SIGTERM");
+          if (!pythonBridge()) this.failJob(job, -32000, unavailable);
+          else {
+            job.python = true;
+            this.queue.unshift(job);
+          }
+          return;
+        }
         if (worker.dead) this.retire(worker, "SIGKILL");
         else worker.busy = false;
         if (!job.settled) {
@@ -252,7 +267,7 @@ export class LanePool {
   private drain(): void {
     if (this.closing) return;
     while (this.queue.length > 0) {
-      const worker = this.acquire();
+      const worker = this.acquire(this.queue[0]?.python === true);
       if (worker === undefined) return;
       const job = this.queue.shift();
       if (job === undefined) {
@@ -267,14 +282,16 @@ export class LanePool {
     }
   }
 
-  dispatch(line: string, request: unknown, signal?: AbortSignal): Promise<string> {
+  dispatch(line: string, request: unknown, signal?: AbortSignal, python = false): Promise<string> {
     if (record(request) && isInvalidRequestHeader(request))
       return Promise.resolve(invalidRequestReply);
     if (this.closing)
       return Promise.resolve(rpcErrorReply(request, line, -32000, "Server shutting down"));
     if (signal?.aborted === true)
       return Promise.resolve(rpcErrorReply(request, line, -32000, "Request cancelled"));
-    const immediate = this.acquire();
+    if (python && !pythonBridge())
+      return Promise.resolve(rpcErrorReply(request, line, -32000, unavailable));
+    const immediate = this.acquire(python);
     if (immediate === undefined && this.queue.length >= this.maxQueue)
       return Promise.resolve(rpcErrorReply(request, line, -32000, "Server busy"));
     return new Promise<string>((resolve) => {
@@ -283,6 +300,7 @@ export class LanePool {
         request,
         signal,
         settled: false,
+        python,
         worker: undefined,
         onAbort: () => this.failJob(job, -32000, "Request cancelled", "SIGTERM"),
         timer: setTimeout(

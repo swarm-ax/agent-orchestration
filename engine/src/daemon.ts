@@ -7,16 +7,18 @@ import {
   directoryId,
   socketPath,
   runtimePath,
+  tsDaemon,
   scriptsId,
   scriptsRoot,
   engineId,
   engineRoot,
   engineVersion,
 } from "./daemon-checkout.ts";
+import { rpcErrorReply } from "./daemon-error.ts";
 import * as df from "./daemon-frames.ts";
 import {
   LanePool,
-  classifyLane,
+  isolated,
   controlFrame,
   frame,
   matchesCaller,
@@ -42,12 +44,22 @@ type Respond = (
   socketCwd?: string,
 ) => Promise<string>;
 function splitBatch(items: unknown[]) {
-  return shouldSplitLaneBatch(items) || items.some(isServiceRpc) || items.some(isLedgerRpc);
+  return (
+    (!tsDaemon && shouldSplitLaneBatch(items)) ||
+    items.some(isServiceRpc) ||
+    items.some(isLedgerRpc)
+  );
+}
+
+function splitRefusal(request: (Frame | null)[], line: string) {
+  if (!tsDaemon || !request.some((item) => item?.method === "mutate")) return undefined;
+  const message = "Cannot split a mutation batch; action: use one cwd and valid RPC headers";
+  return () => rpcErrorReply(request, "\t" + line, -32000, message);
 }
 
 function responder(
   path: string,
-  worker: ReturnType<typeof workerProcess>,
+  worker: Awaited<ReturnType<typeof workerProcess>>,
   lanePool: LanePool,
   timer: NodeJS.Timeout,
   { events, services }: Pick<ListenArgs, "events" | "services">,
@@ -66,6 +78,7 @@ function responder(
         socketCwd,
         (itemLine, item) => dispatch(itemLine, item, signal),
         splitBatch(request),
+        splitRefusal(request, line),
       );
       events.committed(request, reply);
       return reply;
@@ -90,7 +103,7 @@ function responder(
         scripts_id: scriptsId,
         engine_root: engineRoot,
         pid: process.pid,
-        worker_pid: worker.child.pid,
+        worker_pid: worker.pid,
         worker_alive: worker.alive(),
         lane2_workers: lanePool.workerCount,
         services: request.method === "daemon.health" ? services.status() : undefined,
@@ -296,7 +309,9 @@ function watchFailure(path: string, error: unknown) {
 }
 
 function watchSources(signal: AbortSignal, stop: () => void) {
-  const paths = [engineRoot + "/src", scriptsRoot, engineRoot + "/bridge.py"];
+  const paths = tsDaemon
+    ? [engineRoot + "/src"]
+    : [engineRoot + "/src", scriptsRoot, engineRoot + "/bridge.py"];
   const snapshots = new Map<string, string>();
   function snapshot(path: string) {
     const stat = lstatSync(path, { throwIfNoEntry: false });
@@ -393,14 +408,14 @@ async function listen(args: ListenArgs): Promise<number> {
   process.on("SIGINT", stop);
   try {
     watchSources(sources.signal, stop);
-    const dispatcher = workerProcess(stop, config);
+    const dispatcher = await workerProcess(stop, config, tsDaemon);
     try {
       await runServer(server, dispatcher, lanePool, clients, stop, sources.signal, args);
     } finally {
       dispatcher.close();
       await Promise.all([
         lanePool.close(),
-        dispatcher.alive() ? exited(dispatcher.child) : Promise.resolve(),
+        dispatcher.child && dispatcher.alive() ? exited(dispatcher.child) : Promise.resolve(),
       ]);
     }
   } finally {
@@ -417,7 +432,7 @@ async function listen(args: ListenArgs): Promise<number> {
 
 async function runServer(
   server: ReturnType<typeof createServer>,
-  dispatcher: ReturnType<typeof workerProcess>,
+  dispatcher: Awaited<ReturnType<typeof workerProcess>>,
   lanePool: LanePool,
   clients: Map<number, () => void>,
   stop: () => void,
@@ -440,9 +455,12 @@ async function runServer(
     pending++; // An async service reply (daemon.fleet.reconcile) also holds the idle timer.
     try {
       if (reply !== undefined) return await reply;
-      return classifyLane(batch) === "slow-io"
-        ? await lanePool.dispatch(line, batch, reqSignal)
-        : await dispatcher.dispatch(line, batch);
+      if (isolated(batch, dispatcher.child === undefined))
+        return await lanePool.dispatch(line, batch, reqSignal);
+      return (
+        (await dispatcher.dispatch(line, batch)) ??
+        (await lanePool.dispatch(line, batch, reqSignal, true))
+      );
     } finally {
       if (--pending === 0) timer.refresh();
     }
@@ -472,7 +490,7 @@ async function runServer(
     });
   });
   try {
-    await spawned(dispatcher.child);
+    if (dispatcher.child) await spawned(dispatcher.child);
     server.listen(path);
     await df.listening(server);
     chmodSync(path, 0o600);

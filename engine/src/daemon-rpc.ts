@@ -66,27 +66,34 @@ export function keyed(request: unknown): boolean {
   return record(request) && request.method === "mutate" && retryable(request);
 }
 
-export async function rpcDispatch(native?: boolean): Promise<number | undefined> {
-  if (!(await settings()).enabled || lossyEnvironment())
-    return dispatch(["--rpc"], undefined, native);
+export async function rpcDispatch(
+  native?: boolean,
+  local?: (input: Buffer) => number | undefined,
+): Promise<number | undefined> {
+  const enabled = (await settings()).enabled;
+  if ((!enabled && !local) || lossyEnvironment()) return dispatch(["--rpc"], undefined, native);
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) if (Buffer.isBuffer(chunk)) chunks.push(chunk);
   const input = Buffer.concat(chunks);
+  const direct = () => local?.(input) ?? dispatch(["--rpc"], input, native);
+  if (!enabled) return direct();
   const raw = input.toString("utf8");
   if (!lossy(raw)) {
+    let request: unknown;
     try {
-      if (!retryable(JSON.parse(raw))) return dispatch(["--rpc"], input, native);
+      request = JSON.parse(raw);
     } catch {
-      return dispatch(["--rpc"], input, native);
+      return direct();
     }
+    if (!retryable(request)) return direct();
     let reply: string | undefined;
-    if (native === true) {
+    if (native === true || local !== undefined) {
       const client = await import("./daemon-client.ts");
       let identity: ReturnType<typeof client.checkoutIdentity>;
       try {
-        identity = client.checkoutIdentity(engineDir(true));
+        identity = client.checkoutIdentity(engineDir(native));
       } catch {
-        return dispatch(["--rpc"], input, native);
+        return direct();
       }
       reply = await client.remote(raw, identity);
     } else {
@@ -98,5 +105,5 @@ export async function rpcDispatch(native?: boolean): Promise<number | undefined>
       return process.exitCode === 1 ? 1 : 0;
     }
   }
-  return dispatch(["--rpc"], input, native);
+  return direct();
 }

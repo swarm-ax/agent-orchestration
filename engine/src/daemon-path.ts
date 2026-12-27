@@ -11,8 +11,8 @@ import {
 import { join, resolve } from "node:path";
 import process from "node:process";
 // Keep the path as found: a virtual environment links the binary but loads its own packages.
-export function interpreter(): { path: string; id: string } | undefined {
-  const search = process.env.PATH;
+export function interpreter(env = process.env): { path: string; id: string } | undefined {
+  const search = env.PATH;
   if (search === undefined) return undefined;
   for (const dir of search.split(":")) {
     if (!dir.startsWith("/") || dir.split("/").includes("..")) {

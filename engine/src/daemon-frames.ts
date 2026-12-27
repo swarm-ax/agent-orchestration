@@ -273,7 +273,7 @@ function advanceString(line: string, start: number): number {
 }
 
 // Slice top-level elements of a valid JSON array without re-serializing large integer IDs.
-function splitJsonArray(line: string): string[] | undefined {
+export function splitJsonArray(line: string): string[] | undefined {
   let i = skipWs(line, 0);
   if (line[i] !== "[") return undefined;
   i = skipWs(line, i + 1);
@@ -311,6 +311,7 @@ export async function dispatchBatch(
   socketCwd: string | undefined,
   dispatch: (line: string, batch: unknown) => Promise<string>,
   forceSplit = false,
+  refuseSplit?: () => string,
 ): Promise<string> {
   const cwds: (string | undefined)[] = [];
   let hasSpecial = false;
@@ -332,6 +333,7 @@ export async function dispatchBatch(
   }
   if (!forceSplit && !hasSpecial && !mixed)
     return dispatch(withCwd(context, cwds[0]) + "\t" + line, items);
+  if (refuseSplit) return refuseSplit();
   const rawItems = splitJsonArray(line);
   if (rawItems === undefined || rawItems.length !== items.length)
     return dispatch(withCwd(context, cwds[0]) + "\t" + line, items);

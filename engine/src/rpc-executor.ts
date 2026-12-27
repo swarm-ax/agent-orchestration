@@ -31,7 +31,7 @@ const tokens = pythonRegex(
 const readOnly = new Set(["severity", "classify", "surface", "history", "plan-check", "backlog"]);
 const supported = new Set([...readOnly, "scope", "policy", "check", "item", "log", "snapshot"]);
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-type Caller = { cwd: string; env: NodeJS.ProcessEnv };
+type Caller = { cwd: string; env: NodeJS.ProcessEnv; streams?: boolean };
 type Reply = { jsonrpc: string; id: unknown; result?: unknown; error?: unknown };
 const error = (id: unknown, code: number, message: string, data?: string): Reply => ({
   jsonrpc: "2.0",
@@ -126,7 +126,7 @@ function invoke(
     }
     const { exitCode: status, stdout, stderr } = result;
     if (status === 2 && stderr.startsWith("usage: ")) return paramsError(id, stderr);
-    if (argv.includes("--json"))
+    if (caller.streams !== true && argv.includes("--json"))
       return {
         jsonrpc: "2.0",
         id,
@@ -369,7 +369,11 @@ function resolveCaller(context: unknown): (Caller & { mask?: number }) | undefin
 }
 
 /** Undefined is a pre-effect deferral. An empty string is a completed notification. */
-export function executeRpc(raw: Uint8Array, context: unknown = null): string | undefined {
+export function executeRpc(
+  raw: Uint8Array,
+  context: unknown = null,
+  streams = false,
+): string | undefined {
   let request: unknown;
   try {
     request = decode(raw);
@@ -381,7 +385,7 @@ export function executeRpc(raw: Uint8Array, context: unknown = null): string | u
   const mask = caller?.mask;
   const previous = typeof mask === "number" ? process.umask(mask) : undefined;
   try {
-    return execute(request, caller);
+    return execute(request, caller && streams ? { ...caller, streams } : caller);
   } finally {
     if (previous !== undefined) process.umask(previous);
   }

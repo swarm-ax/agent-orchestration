@@ -7,7 +7,12 @@ import { checkoutIdentity, remote as send } from "./daemon-client.ts";
 const identity = checkoutIdentity(fileURLToPath(new URL("../", import.meta.url)));
 export const engineRoot = identity.engine_root;
 export const engineId = identity.engine_id;
-export const scriptsRoot = join(engineRoot, "../skills/agent-orchestration/scripts");
+export const tsDaemon = process.env.AO_DAEMON_BACKEND === "ts";
+export const scriptsRoot = join(
+  engineRoot,
+  "../skills/agent-orchestration",
+  tsDaemon ? "" : "scripts",
+);
 export const scriptsId = identity.scripts_id;
 export const engineVersion = identity.engine_version;
 

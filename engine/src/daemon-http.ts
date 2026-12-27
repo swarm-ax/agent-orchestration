@@ -147,13 +147,13 @@ async function mcp(
   const closed = new AbortController();
   res.once("close", () => closed.abort());
   const { keyed } = await import("./daemon-rpc.ts");
-  const { pythonSend } = await import("./mcp/proxy.ts");
+  const { transportSend } = await import("./mcp/proxy.ts");
   const send = async (request: unknown): Promise<unknown> => {
     const left = deadline - performance.now();
     if (closed.signal.aborted || left <= 0) throw new Error("closed");
     const safe =
       record(request) && (request.method === "query" || (keyed(request) && hasKey(request)));
-    if (!safe) return pythonSend(left)(request);
+    if (!safe) return transportSend(left)(request);
     const line = JSON.stringify(request);
     const out = await respond(line, "null", false, undefined, closed.signal, left);
     return out === "" ? {} : JSON.parse(out);
