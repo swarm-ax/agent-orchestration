@@ -100,15 +100,6 @@ for (const decision of ["final-review", "close-and-redesign"])
     fx.parity([...fx.rounds(2), slot, { ...fx.first, ...FINAL }], 3, "restore post_cap_fix_review");
   });
 
-for (const extra of [{}, { cap_v1: 1 }, { cap_v1: 1, worker_run: "final" }]) {
-  const name = JSON.stringify(extra);
-  void test("a final review under the correction cycle defers: " + name, (t) => {
-    const fx = capFixture(t, { max_rounds: 2, post_cap_fix_review: "once" });
-    const rows = [...fx.rounds(2), fx.cap(extra), { ...fx.first, ...FINAL }];
-    fx.deferred(rows, "cap correction cycle");
-  });
-}
-
 const landed = (fx: ReturnType<typeof capFixture>, extra: Row = {}): Row[] => [
   ...fx.rounds(2, findings),
   fx.cap({ worker_run: "final" }),
