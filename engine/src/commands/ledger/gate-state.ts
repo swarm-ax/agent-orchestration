@@ -1,6 +1,15 @@
 // `orch_gate_state.py` records and `<ledger>.gates.json`. The index lock is the SQLite lock file Python shares (`gatesLockPath`).
-import { readFileSync, statSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
 
+import { pythonRegex } from "../../parity/regex.ts";
 import { JsonDecodeError, PyOSError } from "../landing/forge/errors.ts";
 import { pyDumpsCompact as compact } from "../landing/forge/executable.ts";
 import { isDict, pyJsonLoads } from "../landing/forge/py-json.ts";
@@ -37,17 +46,31 @@ export type GatePorts = {
   locks: Pick<Locks, "lock" | "tryLock">;
   clock: SleepClock;
   ledger: string;
+  plainIndex?: boolean;
   append: Append;
   print: (line: string) => void;
 };
 
+function readPlainIndex(index: string): Buffer {
+  const fd = openSync(index, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+  try {
+    if (!fstatSync(fd).isFile()) deferNow("gate index is not a plain file");
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** `json.load` of the index: `{}` when missing, `null` when it is not UTF-8 JSON. */
-function load(index: string): PyJson {
+function load(index: string, plain: boolean): PyJson {
   let bytes: Buffer;
   try {
-    const info = statSync(index);
-    if (!info.isFile() && !info.isDirectory()) deferNow("gate index is not a plain file");
-    bytes = readFileSync(index);
+    if (plain) bytes = readPlainIndex(index);
+    else {
+      const info = statSync(index);
+      if (!info.isFile() && !info.isDirectory()) deferNow("gate index is not a plain file");
+      bytes = readFileSync(index);
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Map();
     throw error;
@@ -57,6 +80,33 @@ function load(index: string): PyJson {
   } catch (error) {
     if (error instanceof JsonDecodeError || error instanceof TypeError) return null;
     throw error;
+  }
+}
+
+const simpleRetry = pythonRegex(
+  String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})?\Z`,
+);
+
+/** Read-only admission for the index forms our gate writer understands. */
+export function checkGateIndex(index: string, strict: boolean): void {
+  const info = lstatSync(index, { throwIfNoEntry: false });
+  if (info === undefined) return;
+  if (!info.isFile()) deferNow("gate index is not a plain file");
+  let loaded: PyJson;
+  try {
+    loaded = load(index, strict);
+  } catch (error) {
+    if (strict) throw error;
+    return;
+  }
+  if (!isDict(loaded)) return;
+  for (const [key, entry] of loaded) {
+    if (!validEntry(key, entry)) continue;
+    const retry = entry.get("retry_after") ?? null;
+    if (retry !== null && typeof retry !== "string") deferNow("retry_after needs str()");
+    if (strict && typeof retry === "string" && !simpleRetry.test(retry))
+      deferNow("gate retry timestamp needs Python");
+    instant(retry);
   }
 }
 
@@ -81,7 +131,7 @@ function withState(ports: GatePorts, create: boolean, work: (state: State | null
   else if (!files.exists(index)) return work(null);
   const deadline = ports.clock.monotonic() + LOCK_WAIT_SECONDS;
   boundedLock(ports.locks, ports.clock, gatesLockPath(index), deadline, () => {
-    const loaded = load(index);
+    const loaded = load(index, ports.plainIndex === true);
     const state = new Map<string, PyJson>();
     if (isDict(loaded))
       for (const [key, entry] of loaded) if (validEntry(key, entry)) state.set(key, entry);

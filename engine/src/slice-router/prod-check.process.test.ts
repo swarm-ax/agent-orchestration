@@ -15,7 +15,6 @@ function scenario(
   {
     policy = "",
     ledger,
-    index,
     assets,
     reason,
     action,
@@ -24,7 +23,6 @@ function scenario(
   }: {
     policy?: string;
     ledger?: string;
-    index?: string;
     assets?: string | undefined;
     reason?: string;
     action?: string;
@@ -37,7 +35,6 @@ function scenario(
     mkdirSync(join(cwd, ".agents"));
     writeFileSync(join(cwd, ".agents/orchestration.md"), policy);
     if (ledger !== undefined) writeFileSync(join(cwd, "ledger.jsonl"), ledger);
-    if (index !== undefined) writeFileSync(join(cwd, "ledger.jsonl.gates.json"), index);
     if (assets !== undefined) writeFileSync(join(cwd, "assets.yaml"), assets);
     const env = {
       HOME: cwd,
@@ -188,12 +185,6 @@ void test("real-shape checkout with no Prod and absent ledger", () => scenario(t
 void test("real-shape checkout with plain ledger", () =>
   scenario(target, { ledger: '{"event":"usage"}\n' }));
 void test("real-shape checkout with malformed ledger", () => scenario(target, { ledger: "{\n" }));
-void test("real-shape checkout with an existing malformed gate index", () =>
-  scenario(target, {
-    index: "{\n",
-    reason: "prod-check gate index requires Python",
-    action: "invalid gate index",
-  }));
 void test("real-shape explicit ledger is rejected by the checkout oracle", () =>
   scenario([...target, "--ledger", "ledger.jsonl"], {
     reason: "prod-check --ledger needs argparse",

@@ -1,13 +1,13 @@
 import { basename } from "node:path";
 
 import { runDecide } from "../../commands-plans/entry.ts";
-import { pyStrip } from "../../commands-plans/types.ts";
 import { parseFlagsWith, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
+import { decisionGate } from "./decide-gate.ts";
 import { quoted } from "./hold.ts";
 import * as meta from "./item-meta.ts";
 import { editPlan, locateNamed, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
-import { decideHost, type Host } from "./read-host.ts";
+import { itemHost, type Host } from "./read-host.ts";
 import { isClosed, itemsLayout, OWNER, render, stateKind, Unsupported } from "./table.ts";
 
 const SPEC: Spec = {
@@ -41,6 +41,7 @@ function deciding(
   source: string | undefined,
   stamp: string,
   micro: string,
+  prepare: (plan: Plan, owner: string) => void,
 ) {
   return (plan: Plan): Edit => {
     const file = basename(plan.path);
@@ -82,6 +83,7 @@ function deciding(
         unblocks: host.unblocks,
       });
     }
+    prepare(plan, owner);
     return { result: handled(0, routeLines(file, item, text, source, owner)), lines };
   };
 }
@@ -106,12 +108,12 @@ export function runPlansDecide(argv: readonly string[], env: PlansEnv): CommandR
     const flags = parseFlagsWith(rules, SPEC, rest);
     const sourceRaw = flags.get("--source");
     const source = typeof sourceRaw === "string" ? sourceRaw : undefined;
-    const { stamp, micro } = meta.parseNow(flags.get("--now"), env);
-    const host = decideHost(env);
+    const { stamp, micro, local } = meta.parseNow(flags.get("--now"), env);
+    const host = itemHost(env);
     const path = locateNamed(env, name);
     if (path === undefined) return runDecide(argv, env);
     if (!meta.ITEM_ID.test(item)) return handled(1, ["action: pass an existing item ID"]);
-    const text = pyStrip(dec);
+    const text = meta.pyStrip(dec);
     if (
       text === "" ||
       !meta.pyPrintable(text) ||
@@ -121,7 +123,17 @@ export function runPlansDecide(argv: readonly string[], env: PlansEnv): CommandR
         "action: pass a nonempty single-line decision and a valid source thread ID",
       ]);
     try {
-      return editPlan(env, path, deciding(host, item, text, source, stamp, micro));
+      const gate = decisionGate(env, item, local, host.defaultRepo);
+      const result = editPlan(
+        env,
+        path,
+        deciding(host, item, text, source, stamp, micro, gate.prepare),
+      );
+      if (result.status === "handled" && result.exitCode === 0) {
+        const notes = gate.record();
+        if (notes.length > 0) return { ...result, stdout: notes.join("\n") + "\n" + result.stdout };
+      }
+      return result;
     } catch (error) {
       if (error instanceof Unsupported) return runDecide(argv, env);
       throw error;

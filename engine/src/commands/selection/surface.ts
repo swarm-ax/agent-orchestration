@@ -1,8 +1,10 @@
-import { existsSync, lstatSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { resolve } from "node:path";
 
 import { preference, type Policy, type YamlMap } from "../../core/entry.ts";
+import { utf8Io } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import type { PyJson } from "../landing/forge/py-json.ts";
+import { flagStamp, indexedLedger, prepareCommandGate } from "../ledger/command-gate.ts";
 import { checkoutRoot, parseJson, readAssets, readPolicy } from "./io.ts";
 import { SURFACE } from "./policy-fields.ts";
 import {
@@ -72,8 +74,8 @@ function hoursFrom(expected: string): number {
 }
 
 /** The policy and its `Surface` options, `null` when Python asks to repair them. */
-function surfaceSettings(cwd: string): [Policy, Map<string, number | boolean> | null] {
-  const policy = readPolicy(checkoutRoot(cwd), () => [], true);
+function surfaceSettings(env: SelectionEnv): [Policy, Map<string, number | boolean> | null] {
+  const policy = readPolicy(checkoutRoot(env.cwd, env.env), () => [], true);
   const unreadable = policy.errors.some((error) => error.startsWith("cannot read "));
   const broken = unreadable || policy.invalidFields.has("Surface");
   return [policy, broken ? null : surfacePolicy(policy.fields.get("Surface") ?? "{}")];
@@ -94,39 +96,74 @@ function otherRepository(repo: string | true | undefined, prefs: YamlMap, policy
   return repo.toLowerCase() !== current.toLowerCase();
 }
 
-function surfaceResult(
-  rule: string,
-  assets: string,
-  prefs: YamlMap,
-  policy: Policy,
-  approved: boolean,
-): SelectionResult {
+function surfaceResult(rule: string, ask: boolean, notes: string[]): SelectionResult {
   const conversation = RULES.includes(rule);
   const [mode, role] = conversation ? ["conversation", "orchestrator"] : ["subagent", "worker"];
   const head = [`surface: ${mode}`, `role: ${role}`, `rule: ${rule}`];
-  const ledger = join(dirname(assets), "ledger.jsonl");
-  if (lstatSync(ledger, { throwIfNoEntry: false })?.isSymbolicLink() === true)
-    deferNow("ledger symlink needs gate index resolution");
-  if (existsSync(`${ledger}.gates.json`))
-    deferNow("a gate index exists; recording it needs the ledger writer");
+  head.push(...notes);
   if (!conversation) return handled(0, [...head, action("delegate as subagent")]);
-  const allowed =
-    preference(prefs, "new_conversations") === "allow" &&
-    (policy.fields.get("Conversations") ?? "allow") === "allow" &&
-    !policy.invalidFields.has("Conversations");
-  if (!approved && !allowed) return deferNow("holding records a ledger row");
+  if (ask) return handled(3, [...head, action(APPROVAL)]);
   return handled(0, [
     ...head,
     action("launch orchestrator conversation via orch.py launch <spec>"),
   ]);
 }
 
-/** `orch.py surface`. Holding and existing gate state defer to the ledger writer. */
+const APPROVAL =
+  "ask the owner to authorize a new orchestrator conversation; then rerun surface with --approved";
+
+function conversationsAllowed(prefs: YamlMap, policy: Policy): boolean {
+  return (
+    preference(prefs, "new_conversations") === "allow" &&
+    (policy.fields.get("Conversations") ?? "allow") === "allow" &&
+    !policy.invalidFields.has("Conversations")
+  );
+}
+
+function surfaceGate(
+  env: SelectionEnv,
+  assetsPath: string,
+  prefs: YamlMap,
+  policy: Policy,
+  rule: string,
+  triggers: boolean[],
+  approved: boolean,
+  repo: string | null,
+  rawNow: string,
+): SelectionResult {
+  const conversation = RULES.includes(rule);
+  const ask = conversation && !approved && !conversationsAllowed(prefs, policy);
+  const scope = { cwd: env.cwd, assetsPath, env: env.env ?? process.env };
+  const ledger = indexedLedger(scope);
+  if (ledger === undefined) {
+    if (ask) deferNow("holding records a ledger row");
+    return surfaceResult(rule, ask, []);
+  }
+  utf8Io(scope.env);
+  if (rawNow === "" && scope.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");
+  const pref = preference(prefs, "new_conversations") ?? null;
+  if (pref !== null && typeof pref !== "string") deferNow("surface gate preference needs Python");
+  const gate = prepareCommandGate(scope, ledger, {
+    gate: "surface",
+    label: repo,
+    root: checkoutRoot(env.cwd, scope.env),
+    ...(rawNow === "" ? {} : { now: flagStamp(rawNow) }),
+    inputs: new Map<string, PyJson>([
+      ["rules", triggers],
+      ["preference", pref],
+      ["policy", policy.fields.get("Conversations") ?? null],
+    ]),
+    ...(ask ? { hold: { reason: "conversation-approval" } } : {}),
+    ...(approved && conversation ? { manual: "override" } : {}),
+  });
+  return surfaceResult(rule, ask, gate());
+}
+
 export function runSurface(argv: readonly string[], env: SelectionEnv): SelectionResult {
   return guarded(() => {
     const flags = readFlags(
       argv,
-      ["--phases", "--children", "--expected-hours", "--assets", "--repo"],
+      ["--phases", "--children", "--expected-hours", "--assets", "--repo", "--now"],
       ["--stacked", "--owner-steers", "--no-conversations", "--approved", "--full"],
     );
     const names = argv.filter((t) => t.startsWith("--")).map((t) => t.split("=", 1).join(""));
@@ -145,10 +182,13 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
       if (!validRepo(repo))
         return handled(1, [action("pass a canonical repository name or alias with --repo")]);
     }
-    const assets = resolve(env.cwd, flagText(flags, "--assets", env.assetsPath));
+    const rawAssets = flagText(flags, "--assets", env.assetsPath);
+    if (rawAssets.endsWith("/") || rawAssets.endsWith("/.") || rawAssets.split("/").includes(".."))
+      deferNow("surface assets path needs Python");
+    const assets = resolve(env.cwd, rawAssets);
     const prefs = readAssets(assets);
     if (prefs.has("harnesses")) deferNow("harness preference overlays");
-    const [policy, project] = surfaceSettings(env.cwd);
+    const [policy, project] = surfaceSettings(env);
     if (project === null)
       return handled(1, [action("repair the repository's surface policy and rerun surface")]);
     const otherRepo = otherRepository(repo, prefs, policy);
@@ -164,6 +204,16 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
     const rule = flags.has("--no-conversations")
       ? "harness"
       : (RULES[fires.indexOf(true)] ?? "bounded-work");
-    return surfaceResult(rule, assets, prefs, policy, flags.has("--approved"));
+    return surfaceGate(
+      env,
+      assets,
+      prefs,
+      policy,
+      rule,
+      fires,
+      flags.has("--approved"),
+      typeof repo === "string" ? repo : null,
+      flagText(flags, "--now", ""),
+    );
   });
 }

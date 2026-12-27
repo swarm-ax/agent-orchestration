@@ -36,6 +36,7 @@ export const argumentRules = (env: PlansEnv): Rules => ({
   token: (token) => opaqueArgument(token, env.env),
   value: () => true,
 });
+export { pyStrip };
 export { pyPrintable } from "../../host/text.ts";
 
 type Opt = string | undefined;

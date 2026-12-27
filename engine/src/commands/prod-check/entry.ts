@@ -1,14 +1,13 @@
 import { preference, type Policy } from "../../core/entry.ts";
 import { strip } from "../../core/yaml.ts";
 import { utf8Io } from "../../host/text.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { parseInstant, type Instant } from "../../supervision/text.ts";
+import type { Instant } from "../../supervision/text.ts";
 import { parseFlagsWith, type Flags } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
+import { gatePass, text, timestamp } from "./gate-pass.ts";
 import {
   assetPath,
-  checkGateIndex,
   checkoutPath,
   patterns,
   policyAt,
@@ -38,27 +37,8 @@ const spec = {
   exclusive: [["--repo", "--repo-dir"]],
 };
 
-const iso = pythonRegex(
-  String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?\Z`,
-);
-const startsDate = pythonRegex(String.raw`^[0-9]{4}`);
 const answer = (code: number, action: string) => handled(code, [`action: ${action}`]);
 const hold = (reason: string): never => deferNow(reason);
-function timestamp(raw: string) {
-  if (!startsDate.test(raw)) return undefined;
-  if (!iso.test(raw)) return deferNow("prod-check timestamp needs Python");
-  if (raw.startsWith("0000")) return undefined;
-  const value = parseInstant(raw);
-  if (value !== undefined && !Number.isSafeInteger(value.micros))
-    deferNow("prod-check timestamp outside microsecond range");
-  return value;
-}
-
-function text(flags: Flags, name: string): string | undefined {
-  const value = flags.get(name);
-  return typeof value === "string" ? value : undefined;
-}
-
 function checkPathOptions(flags: Flags): void {
   for (const name of ["--target", "--assets", "--repo", "--repo-dir"]) {
     const value = text(flags, name);
@@ -99,23 +79,29 @@ function production(
     mode === "direct-on-incident" && incident !== ""
       ? `act directly within incident ${cleanRef(incident)} and log the change`
       : "delegate with production scope, rollback, and required evidence";
-  if (!flags.has("--landed")) {
-    checkGateIndex(path);
-    return answer(0, action);
-  }
-  const proof = verifiedRemote(
-    repo,
-    scope.env,
-    text(flags, "--revision") ?? "HEAD",
-    text(flags, "--remote"),
-    policy.fields.get("Prod-remote"),
-    preference(assets, "prod_remote"),
-  );
-  checkGateIndex(path);
-  return handled(0, [proof, `action: ${action}`]);
+  const prod = patterns(policy.fields.get("Prod") ?? "");
+  const notes = gatePass(flags, { ...scope, assetsPath: path }, repo, prod, {
+    mode,
+    windowMode,
+    incident,
+    until,
+  });
+  const proof = !flags.has("--landed")
+    ? []
+    : [
+        verifiedRemote(
+          repo,
+          scope.env,
+          text(flags, "--revision") ?? "HEAD",
+          text(flags, "--remote"),
+          policy.fields.get("Prod-remote"),
+          preference(assets, "prod_remote"),
+        ),
+      ];
+  return handled(0, [...proof, ...notes(), `action: ${action}`]);
 }
 
-/** Read-only decisions. A hold or a pending gate resolution goes through the oracle's writer. */
+/** Production decisions and gate resolutions. Holds go through the oracle. */
 export function runProdCheck(argv: readonly string[], scope: Scope): CommandResult {
   return guarded(() => {
     utf8Io(scope.env);
@@ -154,9 +140,10 @@ export function runProdCheck(argv: readonly string[], scope: Scope): CommandResu
     const assets = text(flags, "--assets") ?? scope.assetsPath;
     const path = assetPath(cwd, assets);
     const target = text(flags, "--target") ?? "";
-    if (!patterns(policy.fields.get("Prod") ?? "").some((glob) => targetMatches(target, glob))) {
-      checkGateIndex(path);
-      return answer(0, "apply the repository workflow for this target");
+    const prod = patterns(policy.fields.get("Prod") ?? "");
+    if (!prod.some((glob) => targetMatches(target, glob))) {
+      const notes = gatePass(flags, { ...scope, assetsPath: path }, repo, prod);
+      return handled(0, [...notes(), "action: apply the repository workflow for this target"]);
     }
 
     return production(flags, scope, policy, repo, path, incident, until);
