@@ -1,5 +1,7 @@
 import { formatBacklog } from "../backlog/format.ts";
 import { loadBacklog } from "../backlog/host.ts";
+import { mayColourUsage } from "../commands/shared/help.ts";
+import { utf8Output } from "../host/text.ts";
 import { shellQuote } from "../supervision/text.ts";
 import { flagText, parseFlags, type Flags, type Spec } from "./argv.ts";
 import { requireNoSteering } from "./sandbox.ts";
@@ -51,7 +53,10 @@ export function runBacklog(argv: readonly string[], env: RetroEnv): RetroCommand
     requireNoSteering(env.env);
     if (argv.some((arg) => arg === "--plan" || arg.startsWith("--plan=")))
       deferNow("backlog plans need Python");
-    if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) return handled(0, help);
+    if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+      if (mayColourUsage(env.env) || !utf8Output(env.env ?? {})) deferNow("help needs Python");
+      return handled(0, help);
+    }
     const flags = parseFlags(BACKLOG, argv);
     const backlog = loadBacklog({
       cwd: env.cwd,

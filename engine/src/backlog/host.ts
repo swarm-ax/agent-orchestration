@@ -20,12 +20,10 @@ type Query = {
   now: string | undefined;
 };
 
-type LoadedBacklog = {
+type LoadedBacklog = Pick<ReturnType<typeof admitBacklogConfig>, "prefs" | "global"> & {
   evidence: ReturnType<typeof attributeBacklog>;
   identity: BacklogIdentity;
   policy: NonNullable<Parameters<typeof attributeBacklog>[1]["policy"]>;
-  prefs: ReturnType<typeof admitBacklogConfig>["prefs"];
-  global: ReturnType<typeof admitBacklogConfig>["global"];
   now: number;
 };
 
@@ -57,16 +55,12 @@ export function loadBacklog(query: Query): LoadedBacklog {
     config.prefs.forgeCacheTtlSeconds,
   );
   const ledger = absolute(query.cwd, query.ledger ?? join(dir, "ledger.jsonl"));
-  const { aliases, routes, prefs, global } = config;
   const evidence = attributeBacklog(backlogRows(ledger), {
-    aliases,
-    routes,
-    prefs,
-    global,
+    ...config,
     repo: query.repo,
     now,
     cache,
     policy,
   });
-  return { evidence, identity, policy, prefs, global, now };
+  return { evidence, identity, policy, prefs: config.prefs, global: config.global, now };
 }
