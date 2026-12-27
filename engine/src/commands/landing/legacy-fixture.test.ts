@@ -120,6 +120,11 @@ function setup(t: TestContext, extra: string, priorRepo: string | undefined, end
     "--write-receipt",
     receipt,
   ];
+  function forgeState() {
+    const state = join(dir, "state.json");
+    fs.writeFileSync(state, JSON.stringify(range));
+    args.splice(args.indexOf("--adapter"), 2, "--forge-state", state);
+  }
   const cache = new Map<string, ExecOutcome>();
   const exec: Exec = (req) => {
     if (req.file !== "git") return spawnExec(req);
@@ -214,6 +219,26 @@ function setup(t: TestContext, extra: string, priorRepo: string | undefined, end
       stdout: expected.stdout.replaceAll(oracle, path),
       status: "handled",
     });
+    if (expected.exitCode === 3) {
+      const original = Buffer.from(rows.map((r) => JSON.stringify(r) + "\n").join(""));
+      const py = fs.readFileSync(oracle);
+      const ts = fs.readFileSync(path);
+      if (py.equals(original)) assert.deepEqual(ts, py);
+      else {
+        // Gate telemetry has per-run timestamps and idempotency keys.
+        const events = (ledger: Buffer) => {
+          assert.deepEqual(ledger.subarray(0, original.length), original);
+          return ledger
+            .subarray(original.length)
+            .toString()
+            .trim()
+            .split("\n")
+            .filter(Boolean)
+            .map((line) => (JSON.parse(line) as Row).event);
+        };
+        assert.deepEqual(events(ts), events(py));
+      }
+    }
     assert.equal(fs.existsSync(receipt), fs.existsSync(receipt + ".py"));
     if (fs.existsSync(receipt)) {
       assert.deepEqual(
@@ -233,5 +258,17 @@ function setup(t: TestContext, extra: string, priorRepo: string | undefined, end
     const expected = runPy([...flags, "--risk", risk], cwd, env);
     return { expected, oracle };
   }
-  return { row, invoke, invokeLocal, run, held, path, receipt, compare, deferred, python };
+  return {
+    row,
+    forgeState,
+    invoke,
+    invokeLocal,
+    run,
+    held,
+    path,
+    receipt,
+    compare,
+    deferred,
+    python,
+  };
 }
