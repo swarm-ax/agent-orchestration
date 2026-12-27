@@ -13,6 +13,12 @@ import { deferNow, type RoutingEnv } from "./types.ts";
 
 export { saveArchiveCache };
 
+function copyMapping(source: YamlMap): YamlMap {
+  const copy: YamlMap = new Map();
+  for (const [key, value] of source) copy.set(key, value);
+  return copy;
+}
+
 export function loadDeferHost(
   present: boolean,
   env: RoutingEnv,
@@ -29,14 +35,14 @@ export function loadDeferHost(
       project: (assets) => {
         // The check projection flattens aliases and drops receipt preferences. The digest
         // and gate writer use the original YAML, including fields that do not affect ranking.
-        original = new Map(assets);
+        original = copyMapping(assets);
         const prefs = assets.get("preferences");
         const pools = assets.get("providers");
-        if (prefs instanceof Map) original.set("preferences", new Map(prefs));
+        if (prefs instanceof Map) original.set("preferences", copyMapping(prefs));
         if (Array.isArray(pools))
           original.set(
             "providers",
-            pools.map((pool) => (pool instanceof Map ? new Map(pool) : pool)),
+            pools.map((pool) => (pool instanceof Map ? copyMapping(pool) : pool)),
           );
         return projectSelectionAssets(assets);
       },

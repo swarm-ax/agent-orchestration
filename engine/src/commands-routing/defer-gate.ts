@@ -1,6 +1,7 @@
 // Plain `orch.py defer` gate verdict: evaluates selection without follow-up writes, pre-checks
 // every write condition, and records the verdict via `defer-gate-io.ts`.
 import { blankPathOption } from "../commands/shared/blank-path.ts";
+import type { YamlMap } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { decideDefer } from "./defer-gate-choice.ts";
 import { deferStamp, inputDigest, requirePlainAssets, stampNow } from "./defer-gate-digest.ts";
@@ -44,9 +45,10 @@ function verdict(call: DeferCall, env: RoutingEnv): RoutingResult {
         ? call.ledger
         : `${env.cwd}/${call.ledger}`;
   const repo = gate.gateRepo(assetsMap, env);
+  const map: YamlMap = assetsMap ?? new Map();
   const target = {
     ledger,
-    assets: { map: assetsMap ?? new Map(), text: assetsText },
+    assets: { map, text: assetsText },
     env,
     ref: call.ref,
     repo,
