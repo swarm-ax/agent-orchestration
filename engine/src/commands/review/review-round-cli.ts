@@ -3,6 +3,7 @@ import { parseReviewRound } from "../shared/namespace.ts";
 import { deferralReason } from "../shared/result.ts";
 import { deferCapFlags, nodeRoundCapPorts } from "./node-cap-ports.ts";
 import { Defer } from "./report-text.ts";
+import { runReviewRoundBrief } from "./review-round-brief.ts";
 import { runReviewRound } from "./review-round.ts";
 import { admitRound } from "./round-admission.ts";
 import type { ScopeCommandContext, ScopeCommandResult } from "./scope-cli.ts";
@@ -19,6 +20,7 @@ export function runReviewRoundCommand(
   if (parsed.status !== "ok") return parsed;
   const [out, err] = [[] as string[], [] as string[]];
   try {
+    if (parsed.namespace.brief === true) return runReviewRoundBrief(parsed.namespace, ctx);
     deferCapFlags(parsed.namespace);
     let admission;
     try {
