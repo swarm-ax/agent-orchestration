@@ -62,8 +62,11 @@ export function requirePlainRetro({ assets, text }: LogAssets): void {
   }
 }
 
-/** A zone by its place: Node reads a POSIX rule, a path and some old names in its own way. */
-const PLACE = pythonRegex(String.raw`^[A-Z][A-Za-z]+/[A-Za-z0-9_+/-]+\Z`);
+/**
+ * A zone by its place: Node reads a POSIX rule, a path and some old names in its own way. Havana's
+ * rules changed in tzdata 2026f, so Node and the host may count its days apart.
+ */
+const PLACE = pythonRegex(String.raw`^(?!America/Havana\Z)[A-Z][A-Za-z]+/[A-Za-z0-9_+/-]+\Z`);
 /** Whether Python and Node read `TZ` alike; Python counts in UTC without the zone's file. */
 const sharedZone = (name = "UTC"): boolean =>
   name === "UTC" || (PLACE.test(name) && existsSync(`/usr/share/zoneinfo/${name}`));

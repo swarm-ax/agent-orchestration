@@ -136,6 +136,8 @@ for (const zone of [
   "right/America/New_York",
   // One word but `UTC`: Node keeps summer time all year in this one.
   "Eire",
+  // Its rules changed in tzdata 2026f, which Node 26.15 does not have.
+  "America/Havana",
   // No such zone is installed, so Python counts in UTC.
   "America/Nowhere",
 ])
