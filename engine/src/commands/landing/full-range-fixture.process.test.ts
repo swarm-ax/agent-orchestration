@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { statSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import type { TestContext } from "node:test";
 
 import { landCheckCmd } from "./entry-p9b.ts";
@@ -70,8 +70,15 @@ function fixture(t: TestContext, options: string) {
     writeFileSync(ledger, before);
     rmSync(receipt, { force: true });
     const files = readdirSync(dir);
+    const objectStamp = () => statSync(repo + "/.git/objects", { bigint: true }).mtimeNs;
+    const beforeObjects = objectStamp();
     const actual = landCheckCmd(args, { cwd: repo, env });
     if (actual.status === "defer") {
+      assert.equal(
+        objectStamp(),
+        beforeObjects,
+        "Git created objects or transient directories before defer",
+      );
       assert.deepEqual(Object.keys(actual).sort(), ["reason", "status"]);
       assert.deepEqual(readdirSync(dir), files);
       assert.equal(readFileSync(ledger, "utf8"), before);
