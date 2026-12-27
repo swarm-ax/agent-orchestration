@@ -13,6 +13,7 @@ from .repo_checks import PYTHON_FLOOR, cmd_check, run_checks
 from .repo_engine_release import TARGETS
 from .repo_common import CAP, CHANGELOG_PATH, ORCH_SCRIPTS, SKILL_PATH, Report, capped, sh
 from .repo_gate_imports import check_gate_imports
+from .repo_knobs import KNOB_CONTRACT
 from .repo_lint import load_config
 from .repo_markdown import AGENTS_MAX_LINES, SKILL_WORD_BUDGET
 from .repo_pr import cmd_check_pr
@@ -73,6 +74,7 @@ FIX_FILES = {
     "skills/agent-orchestration/scripts/orch_cli.py": 'CLI_DESCRIPTION = "Helper requires Python 3.10+."\n',
     "tools/repo.py": FIX_REPO,
     "engine/contracts/cli-v1.json": json.dumps({"orch": {"check": ["--full"], "select": ["--full"]}}),
+    KNOB_CONTRACT: json.dumps({"PREFERENCE_KEYS": ["demo.limit"], "POLICY_KEYS": ["Demo"]}),
     "tools/harnesses.json": '["Alpha", "Beta"]\n',
     "tools/model-id-allowlist.json": "[]\n",
     "tools/versions.json": json.dumps({
@@ -185,6 +187,12 @@ def _edit(root, rel, old, new):
     assert old in text, "fixture edit %r not found in %s" % (old, rel)
     with open(path, "w", encoding="utf-8", newline="") as fh:
         fh.write(text.replace(old, new, 1))
+
+
+def _extend_knob_fixture(root, name, original, extra):
+    _edit(root, ORCH_SCRIPTS + "orch.py", f'{name} = ("{original}",)',
+          f'{name} = ("{original}", "{extra}")')
+    _edit(root, KNOB_CONTRACT, json.dumps([original]), json.dumps([original, extra]))
 
 
 def _write(root, rel, text):
@@ -354,7 +362,7 @@ def self_test_cases():
         ("undocumented preference", "knobs",
          lambda r: _edit(r, SKILL_PATH + "assets/assets.example.yaml", "    limit: 3\n", ""), None),
         ("preference overlaps nested keys", "knobs",
-         lambda r: (_edit(r, SKILL_PATH + "scripts/orch.py", 'PREFERENCE_KEYS = ("demo.limit",)', 'PREFERENCE_KEYS = ("demo", "demo.limit")'),
+         lambda r: (_extend_knob_fixture(r, "PREFERENCE_KEYS", "demo.limit", "demo"),
                     _append(r, SKILL_PATH + "scripts/orch.py", '\ndef lookup(a):\n    return _preference(a, "demo", {})\n')), None),
         ("raw access bypasses preference registry", "knobs",
          lambda r: _append(r, "skills/agent-orchestration/scripts/orch.py", '\ndef defaults(data):\n    return data["preferences"]\n'), None),
@@ -363,10 +371,10 @@ def self_test_cases():
         ("unchecked preference path access", "knobs",
          lambda r: _append(r, "skills/agent-orchestration/scripts/orch.py", '\ndef lookup(data):\n    return _preference_value(data, "demo.anything")\n'), None),
         ("registered preference is unused", "knobs",
-         lambda r: (_edit(r, SKILL_PATH + "scripts/orch.py", 'PREFERENCE_KEYS = ("demo.limit",)', 'PREFERENCE_KEYS = ("demo.limit", "demo.unused")'),
+         lambda r: (_extend_knob_fixture(r, "PREFERENCE_KEYS", "demo.limit", "demo.unused"),
                     _edit(r, SKILL_PATH + "assets/assets.example.yaml", "    limit: 3", "    limit: 3\n    unused: false")), None),
         ("a preference only the launcher reads is used", None,
-         lambda r: (_edit(r, SKILL_PATH + "scripts/orch.py", 'PREFERENCE_KEYS = ("demo.limit",)', 'PREFERENCE_KEYS = ("demo.limit", "demo.unused")'),
+         lambda r: (_extend_knob_fixture(r, "PREFERENCE_KEYS", "demo.limit", "demo.unused"),
                     _edit(r, SKILL_PATH + "assets/assets.example.yaml", "    limit: 3", "    limit: 3\n    unused: false"),
                     _write(r, SKILL_PATH + "scripts/orch-launcher.sh", "# reads preferences.demo.unused\n")), None),
         ("the launcher names an unregistered preference", "knobs",
@@ -380,7 +388,7 @@ def self_test_cases():
         ("policy reference ignores fenced tables", None,
          lambda r: _append(r, "skills/agent-orchestration/references/repo-policy.md", "```md\n| `Unused` | Code sample |\n```\n"), None),
         ("undocumented policy field", "knobs",
-         lambda r: _edit(r, "skills/agent-orchestration/scripts/orch.py", 'POLICY_KEYS = ("Demo",)', 'POLICY_KEYS = ("Demo", "Missing")'), None),
+         lambda r: _extend_knob_fixture(r, "POLICY_KEYS", "Demo", "Missing"), None),
         ("unused documented policy field", "knobs",
          lambda r: _append(r, "skills/agent-orchestration/references/repo-policy.md", "| `Unused` | Example field |\n"), None),
         ("step without a Done when", "done-when",

@@ -9,13 +9,13 @@ from .repo_common import (
     ARCHIVE_PREFIX,
     CHANGELOG_PATH,
     FRAGMENT_PATH,
-    HERE,
     ORCH_SCRIPTS,
     SKILL_PATH,
     load_json,
     read_text,
 )
 from .repo_terms import contains_term, load_terms
+from . import repo_knobs as knobs
 from .repo_yaml import parse_assets_yaml
 
 
@@ -382,14 +382,9 @@ def launcher_preferences(root):
     return {key: SKILL_PATH + "scripts/orch-launcher.sh" for key in re.findall(r"\bpreferences\.([a-z_]+(?:\.[a-z_]+)*)", text)}
 
 
-def check_knobs(root, report):
-    spec = importlib.util.spec_from_file_location("repo_knobs", os.path.join(HERE, "repo_knobs.py"))
-    knobs = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(knobs)
+def check_knobs(root, report, sources):
     try:
-        sources = knobs.load_sources(root, ORCH_SCRIPTS)
-        preferences = knobs.knob_registry(sources, ORCH_SCRIPTS, "PREFERENCE_KEYS")
-        policies = knobs.knob_registry(sources, ORCH_SCRIPTS, "POLICY_KEYS")
+        preferences, policies = knobs.load_registries(root, sources)
         namespaces = {key.rsplit(".", i)[0] for key in preferences for i in range(1, key.count(".") + 1)}
         examples = preference_examples(read_text(root, SKILL_PATH + "assets/assets.example.yaml"), namespaces)
         reference = read_text(root, SKILL_PATH + "references/repo-policy.md")
@@ -401,7 +396,7 @@ def check_knobs(root, report):
     uses = {**launcher_preferences(root), **knobs.preference_uses(sources, ORCH_SCRIPTS, report)}
     for key in sorted(uses.keys() - preferences):
         report.error("knobs", f"{uses[key]}: unregistered preference {key}")
-    for key in sorted(preferences - uses.keys()):
+    for key in sorted(preferences - uses.keys()) if sources else ():
         report.error("knobs", "unused registered preference %s" % key)
     contract = next((b for h, _, b in md_sections(reference) if h == "## Contract"), "")
     fields = set(re.findall(r"(?m)^\|\s*`([^`]+)`\s*\|", contract))

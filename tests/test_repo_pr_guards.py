@@ -3,6 +3,7 @@
 from contextlib import redirect_stdout
 from io import StringIO
 import ast
+import json
 import os
 import shlex
 from pathlib import Path
@@ -12,6 +13,7 @@ from unittest.mock import patch
 
 from tests._isolation import isolate_module
 from tests.test_repo import fixture_dir, git, git_fixture, repo, write
+from tools.repo_knobs import KNOB_CONTRACT, knob_registry
 
 setUpModule = isolate_module
 
@@ -48,6 +50,125 @@ class TestCheckOutput(unittest.TestCase):
 
 
 class TestKnobCoverage(unittest.TestCase):
+    def test_repository_check_passes_with_and_without_the_python_skill(self):
+        root = fixture_dir(self)
+        self.assertEqual(repo.run_checks(root).errors, [])
+        self.remove_python_skill(root)
+        self.assertEqual(repo.run_checks(root).errors, [])
+
+    @staticmethod
+    def remove_python_skill(root):
+        for path in Path(root, repo.ORCH_SCRIPTS).rglob("*.py"):
+            path.unlink()
+
+    def test_python_free_check_still_validates_knob_docs_launcher_and_tools(self):
+        root = fixture_dir(self)
+        self.remove_python_skill(root)
+        write(root, repo.ORCH_SCRIPTS + "orch-launcher.sh", "# reads preferences.demo.missing\n")
+        write(root, repo.SKILL_PATH + "assets/assets.example.yaml", "preferences:\n  demo:\n    typo: 3\n")
+        write(root, repo.SKILL_PATH + "references/repo-policy.md", "## Contract\n\n| `Typo` | Example field |\n")
+        errors = repo.run_checks(root).errors
+        for detail in ("unregistered preference demo.missing", "undocumented preference demo.limit",
+                       "undocumented policy field Demo", "unused documented policy field Typo"):
+            self.assertTrue(any(error.endswith(detail) for error in errors), errors)
+        write(root, "tools/new_helper.py", "def incomplete(\n")
+        self.assertTrue(any(error.startswith("python-floor: tools/new_helper.py:1:")
+                            for error in repo.run_checks(root).errors))
+
+    def test_missing_or_invalid_contract_blocks_python_and_python_free_checks(self):
+        root = fixture_dir(self)
+        contract = Path(root, KNOB_CONTRACT)
+        original = contract.read_text(encoding="utf-8")
+        for python_skill in (True, False):
+            if not python_skill:
+                self.remove_python_skill(root)
+            for value, detail in (
+                (None, "No such file"),
+                ('{"PREFERENCE_KEYS": ["demo.limit"]}', "must contain PREFERENCE_KEYS, POLICY_KEYS"),
+                ('{"PREFERENCE_KEYS": ["demo.limit", "demo.limit"], "POLICY_KEYS": ["Demo"]}',
+                 "must list unique non-empty strings"),
+            ):
+                with self.subTest(python_skill=python_skill, value=value):
+                    if value is None:
+                        contract.unlink()
+                    else:
+                        contract.write_text(value, encoding="utf-8")
+                    errors = repo.run_checks(root).errors
+                    self.assertTrue(any(error.startswith("knobs:") and KNOB_CONTRACT in error
+                                        and detail in error for error in errors), errors)
+            contract.write_text(original, encoding="utf-8")
+
+    def test_both_frozen_registries_require_live_parity(self):
+        root = fixture_dir(self)
+        contract = Path(root, KNOB_CONTRACT)
+        original = json.loads(contract.read_text(encoding="utf-8"))
+        for name in original:
+            with self.subTest(name=name):
+                write(root, KNOB_CONTRACT, json.dumps({**original, name: ["Different"]}))
+                errors = repo.run_checks(root).errors
+                self.assertTrue(any(f"{name} differs from the Python registry" in error for error in errors), errors)
+
+    def test_partial_python_skill_does_not_fall_back_to_frozen_keys(self):
+        root = fixture_dir(self)
+        path = Path(root, repo.ORCH_ENTRY)
+        source = path.read_text(encoding="utf-8")
+        path.write_text(source.replace('PREFERENCE_KEYS = ("demo.limit",)', ''), encoding="utf-8")
+        self.assertTrue(any("missing PREFERENCE_KEYS" in error for error in repo.run_checks(root).errors))
+        path.unlink()
+        self.assertTrue(any(f"{repo.ORCH_ENTRY} is missing from the Python skill" in error
+                            for error in repo.run_checks(root).errors))
+
+    def test_missing_tracked_sources_do_not_count_as_absent(self):
+        root = git_fixture(self)
+        self.remove_python_skill(root)
+        errors = repo.run_checks(root).errors
+        self.assertTrue(any("missing tracked Python skill sources" in error for error in errors), errors)
+        git(root, "add", "-u")
+        self.assertEqual(repo.run_checks(root).errors, [])
+        git(root, "commit", "-qm", "Remove the Python skill")
+        self.assertEqual(repo.run_checks(root).errors, [])
+
+    def test_missing_or_corrupt_index_cannot_hide_tracked_python(self):
+        for linked in (False, True):
+            with self.subTest(linked=linked):
+                root = git_fixture(self)
+                if linked:
+                    checkout = Path(root, "linked")
+                    git(root, "worktree", "add", "--detach", str(checkout))
+                    root = checkout
+                index = Path(git(root, "rev-parse", "--absolute-git-dir").strip(), "index")
+                self.remove_python_skill(root)
+                for corrupt in (False, True):
+                    with self.subTest(corrupt=corrupt):
+                        if corrupt:
+                            index.write_bytes(b"not a Git index\n")
+                        else:
+                            index.unlink()
+                        errors = repo.run_checks(root).errors
+                        self.assertTrue(any(error.startswith("read:") and "Git index" in error
+                                            for error in errors), errors)
+
+    def test_missing_index_cannot_hide_one_tracked_module(self):
+        source = repo.ORCH_SCRIPTS + "extra_helper.py"
+        for linked in (False, True):
+            with self.subTest(linked=linked):
+                root = git_fixture(self)
+                write(root, source, "VALUE = 1\n")
+                git(root, "add", "--", source)
+                git(root, "commit", "-qm", "Add an extra Python helper")
+                if linked:
+                    checkout = Path(root, "linked")
+                    git(root, "worktree", "add", "--detach", str(checkout))
+                    root = checkout
+                Path(root, source).unlink()
+                errors = repo.run_checks(root).errors
+                self.assertTrue(any("missing tracked Python skill sources" in error and source in error
+                                    for error in errors), errors)
+                Path(git(root, "rev-parse", "--absolute-git-dir").strip(), "index").unlink()
+                errors = repo.run_checks(root).errors
+                self.assertTrue(any(error.startswith("read:") and "Git index" in error
+                                    for error in errors), errors)
+
     def test_check_names_preference_errors_in_new_script_modules(self):
         root = fixture_dir(self)
         source = "skills/agent-orchestration/scripts/commands/future.py"
@@ -115,12 +236,11 @@ class TestKnobCoverage(unittest.TestCase):
                 self.assertEqual(repo.run_checks(root).errors, [])
 
     def test_registry_requires_a_top_level_definition(self):
-        knobs = repo.load_repo_tool("repo_knobs")
         for target in ("PREFERENCE_KEYS", "PREFERENCE_KEYS: tuple"):
             with self.subTest(target=target):
                 tree = ast.parse(f'if False:\n    {target} = ("demo.limit",)\n')
                 with self.assertRaisesRegex(ValueError, "is missing PREFERENCE_KEYS"):
-                    knobs.knob_registry({"registry.py": tree}, repo.ORCH_SCRIPTS, "PREFERENCE_KEYS")
+                    knob_registry({"registry.py": tree}, repo.ORCH_SCRIPTS, "PREFERENCE_KEYS")
 
     def test_registry_rejects_module_if_and_qualified_augmentation(self):
         root = fixture_dir(self)

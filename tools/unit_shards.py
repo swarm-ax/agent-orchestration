@@ -226,6 +226,7 @@ CLI_TESTS = RECEIPT_TESTS | {"test_engine_settings", "test_review_shadow", "test
              "test_plan_structured"}
 NODE_TESTS = CLI_TESTS | PROJECTION_TESTS | {"test_ci_recovery", "test_index_settings"}
 ENGINE_INPUTS = {
+    "contracts/knobs-v1.json": {"test_repo", "test_repo_pr_guards"},
     "bridge.py": {"test_daemon_durability", "test_landing_adapter", "test_engine_oracle", "test_engine_workflow"},
     "contracts/": {"test_engine_contracts", "test_orch_sequential", "test_daemon_durability", "test_repo_cli_spec"},
     "npm/": {"test_npm_bootstrap", "test_npm_stage", "test_npm_publish", "test_npm_engine_assets",
@@ -283,6 +284,7 @@ ENGINE_ENTRY_READERS = {
     "tools/behaviour.py": {"node_modules/": {"test_behaviour", BRIEF_WORKFLOW, RECEIPT_WORKFLOW}},
     "tools/npm_bootstrap.py": {"npm/": {"test_npm_bootstrap", "test_repo_output_contract"}},
     "tools/npm_stage.py": {"npm/": {"test_npm_stage"}},
+    "tools/repo_knobs.py": {"contracts/knobs-v1.json": {"test_repo", "test_repo_pr_guards"}},
     "tools/repo_markdown.py": {"contracts/": {"test_repo_cli_spec"}},
     "tools/repo_self_test.py": {"contracts/": {"test_repo_cli_spec"}},
     "tools/performance.py": {"node_modules/": set(), "src/cli.ts": set()},
