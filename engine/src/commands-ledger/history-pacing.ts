@@ -5,6 +5,7 @@ import { preference, type YamlMap } from "../core/entry.ts";
 import { printable, utf8Io } from "../host/text.ts";
 import { truthy } from "../reviewer-selection/entry.ts";
 import { parseFlags, text, type Spec } from "./argv.ts";
+import { checkModels } from "./history-calibration-inputs.ts";
 import { deferNow, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
 const PACING: Spec = {
@@ -65,7 +66,7 @@ function groupRows(
     return deferNow("pacing group name needs Python");
   const label =
     groupName === undefined || groupName === null || groupName === "" ? "group" : groupName;
-  const title = group === undefined ? name : name + "/" + shown(label);
+  const title = group === undefined || group.size === 0 ? name : name + "/" + shown(label);
   const projections = historyProjections(pool, group, { ms: now, offsetMinutes: 0 }, assets);
   if (projections.length === 0) return [title + ": projection unavailable"];
   const offsets = new Map<string, string>();
@@ -90,6 +91,7 @@ export function pacingHistory(argv: readonly string[], env: LedgerEnv): LedgerCo
   const locale = env.env ?? deferNow("pacing environment unavailable");
   utf8Io(locale);
   const { assets } = historyAssets(env.cwd, env.assetsPath, locale, undefined, true, true);
+  checkModels(preference(assets, "models"));
   const stamp = text(flags, "--now");
   const now = flags.has("--now") ? Date.parse(flagStamp(stamp)) : Date.now();
   const mode = preference(assets, "quota.pacing");
