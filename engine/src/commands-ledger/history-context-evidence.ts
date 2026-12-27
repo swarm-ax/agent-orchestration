@@ -252,9 +252,12 @@ function eventLine(
   recorded: ReadonlyMap<string, Recorded[]>,
 ): string {
   const rates = SIGNAL_NAMES.map((name, i) => {
+    const ranges = signals?.[i];
+    if (ranges === undefined) return `${name} n/a`;
     const matched = new Map<number, boolean>();
-    for (const [scope, starts] of signals?.[i] ?? []) {
+    for (const scope of ranges.keys()) {
       const events = recorded.get(scope) ?? [];
+      const starts = ranges.get(scope) ?? [];
       let stop = 0;
       // Each scope's events are visited once across overlapping windows in the bucket.
       for (const start of starts.sort((a, b) => a - b)) {
