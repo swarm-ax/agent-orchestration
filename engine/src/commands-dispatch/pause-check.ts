@@ -67,13 +67,25 @@ function mayHold(
   text: string,
   keys: readonly string[],
   number: string | undefined,
+  local: boolean,
   spelled: (text: string) => boolean,
 ): boolean {
   let lines: readonly string[];
   try {
     const plan = scanPlan(realpathSync.native(path));
     if (utf8.decode(plan.base.bytes) !== text) return true;
-    itemsLayout(plan);
+    const layout = itemsLayout(plan);
+    if (
+      local &&
+      layout?.columns.has("id") === true &&
+      !existsSync(`${path.slice(0, -".md".length)}.threads.json`) &&
+      keys.every((key) => {
+        if (!key.startsWith("item ")) return false;
+        const paused = layout.rows.filter((row) => row.id === key.slice(5));
+        return paused.length === 1 && !spelled(plan.lines[paused[0]?.line ?? -1] ?? "");
+      })
+    )
+      return false;
     lines = plan.plain.filter((line) => !line.startsWith(MARKER));
   } catch {
     return true;
@@ -121,7 +133,11 @@ export function requireNoPause(
       continue;
     // A whole-plan pause also holds a ref that is the plan's own name, whatever its text says.
     const own = ref === name.slice(0, -".md".length);
-    if (own || (named ?? wanted) === undefined || mayHold(path, text, keys, number, spelled))
+    if (
+      own ||
+      (named ?? wanted) === undefined ||
+      mayHold(path, text, keys, number, number === undefined && wanted !== undefined, spelled)
+    )
       deferNow("a plan may pause this ref");
   }
 }

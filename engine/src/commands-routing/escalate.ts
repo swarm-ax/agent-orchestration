@@ -4,6 +4,7 @@ import { strip } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
 import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
+import { runHostedEscalation } from "./escalate-host.ts";
 import {
   badPairs,
   badPairsNote,
@@ -12,7 +13,7 @@ import {
   requireInlineText,
   type Rung,
 } from "./inputs.ts";
-import { requireQuietState } from "./quiet-state.ts";
+import { hasEscalationHost, requireQuietState } from "./quiet-state.ts";
 import { NO_OFFERS } from "./select.ts";
 import {
   action,
@@ -36,6 +37,8 @@ const ESCALATE: Spec = {
     "--risk": ["low", "medium", "high"],
     "--coordination": "coordination",
     "--implementer": null,
+    "--findings": "digits",
+    "--run-id": null,
   },
   switches: ["--dry-run"],
   required: ["--role", "--ref", "--current", "--cause", "--available"],
@@ -58,7 +61,7 @@ function missing(flags: Flags, catalog: models.Catalog): RoutingResult | null {
       "--role, --cause and --ref are required",
       "--role implementer|reviewer|orchestrator, --cause rework|findings|status and --ref ITEM",
     );
-  if (role !== "implementer" && text(flags, "--cause") === "findings")
+  if (role !== "implementer" && text(flags, "--cause") === "findings" && !flags.has("--findings"))
     return fix(
       "--findings N is required for --cause findings",
       "--findings (required for --cause findings)",
@@ -138,12 +141,12 @@ function catalogRefusal(
 }
 
 /**
- * `orch.py escalate`: argparse errors and the input refusals that write nothing. A decision (a
- * rung, a cap, an ask) is logged to the ledger by Python, so it defers.
+ * `orch.py escalate`: input refusals on a quiet host and same-model effort steps on a configured host.
  */
 export function runEscalate(argv: readonly string[], env: RoutingEnv): RoutingResult {
   return guarded(() => {
     const flags = parseFlags(ESCALATE, argv);
+    if (hasEscalationHost(env)) return runHostedEscalation(flags, env);
     requireQuietState(env);
     const pairs = offeredPairs(text(flags, "--available"), env, "escalate");
     if (pairs.length === 0) return handled(2, [NO_OFFERS]);

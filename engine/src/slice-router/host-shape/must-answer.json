@@ -313,9 +313,11 @@
       "--risk",
       "low",
       "--available",
-      "claude:claude-opus-5-5,codex:gpt-6-2-sol"
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+      "--run-id",
+      "escalate-fixture"
     ],
-    "expect": "deferred: plans or a local catalog need Python",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -336,9 +338,11 @@
       "--risk",
       "low",
       "--available",
-      "claude:claude-opus-5-5,codex:gpt-6-2-sol"
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+      "--run-id",
+      "escalate-fixture"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -357,9 +361,11 @@
       "--risk",
       "low",
       "--available",
-      "claude:claude-opus-5-5,codex:gpt-6-2-sol"
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+      "--run-id",
+      "escalate-fixture"
     ],
-    "expect": "deferred: plans or a local catalog need Python",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1465,9 +1471,11 @@
       "--coordination",
       "1",
       "--available",
-      "claude:claude-opus-5-5,codex:gpt-6-2-sol"
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+      "--run-id",
+      "escalate-fixture"
     ],
-    "expect": "deferred: plans or a local catalog need Python",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1488,9 +1496,11 @@
       "--risk",
       "low",
       "--available",
-      "claude:claude-opus-5-5,codex:gpt-6-2-sol"
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+      "--run-id",
+      "escalate-fixture"
     ],
-    "expect": "deferred: plans or a local catalog need Python",
+    "expect": "handled",
     "stage": 3
   },
   {
