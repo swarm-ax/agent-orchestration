@@ -15,6 +15,17 @@ const VERIFIED = {
 const OTHER = { ...VERIFIED, item_id: "8" };
 const UNVERIFIED = { version: 1, kind: "unverified", item_kind: "pr", item_id: "7", claim: "" };
 
+/** Most ledgers store the verified identity on every row; one row sometimes contradicts it. */
+function identified(rows: readonly Row[], next: () => number): Row[] {
+  const stored = next() < 0.7;
+  const altered = next() < 0.2 ? Math.floor(next() * rows.length) : -1;
+  const wrong = next() < 0.5 ? OTHER : UNVERIFIED;
+  return rows.map((row, at) => {
+    if (at === altered) return { ...row, ref_identity: wrong };
+    return stored ? { ...row, ref_identity: VERIFIED } : row;
+  });
+}
+
 void test("seeded cap histories agree with Python including receipts and ledger", (t) => {
   let state = Number(process.env.AO_L4_DIFF_SEED ?? 617);
   const next = () => {
@@ -68,12 +79,7 @@ void test("seeded cap histories agree with Python including receipts and ledger"
       }
       if (next() < 0.2) rows.push({ ...fx.first, head, run_id: "after", implementer: "alpha" });
     }
-    const stored = next() < 0.7;
-    const altered = next() < 0.2 ? Math.floor(next() * rows.length) : -1;
-    const evidence = rows.map((row, at) => {
-      if (at === altered) return { ...row, ref_identity: pick([OTHER, UNVERIFIED]) };
-      return stored ? { ...row, ref_identity: VERIFIED } : row;
-    });
+    const evidence = identified(rows, next);
     const moved = next();
     if (moved < 0.12) fx.commit("late");
     let base = fx.base;

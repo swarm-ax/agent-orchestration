@@ -11,6 +11,7 @@ import {
   badRef,
   prNum,
   isPlainRef,
+  unprovedIdentity,
 } from "./complex-ref.ts";
 import * as p6b from "./entry-p6b.ts";
 import * as p7a from "./entry-p7a.ts";
@@ -216,6 +217,7 @@ export function entryCheck(
   const linked = issues.length ? issues : a["_linked_issues"];
   return (r) => {
     if (possiblePlan(r, p, base)) defer("local plan");
+    if (unprovedIdentity(r, p)) defer("unverified ref identity");
     if (advice) {
       const alt = r.ref !== p.ref && r.ref !== p.legacyItem?.ref;
       const repo = ld.aliasRepo(r.repo, p.aliases);
