@@ -252,11 +252,9 @@ await runCases([
     meta(0) + "[".repeat(101) + "0" + "]".repeat(101) + "\n",
     "input is nested too deeply",
   ),
-  snap("Codex defers symlink paths", file, {
+  snap("Codex follows rollout symlinks", file, {
     links: { "rollout.jsonl": "actual.jsonl" },
     files: { "actual.jsonl": meta(0) },
-    defers: true,
-    reason: "Codex input link needs Python",
   }),
   snap("Codex defers unusual paths", ["--from", "codex", "./rollout.jsonl"], {
     defers: true,

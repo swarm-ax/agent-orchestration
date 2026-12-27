@@ -159,6 +159,22 @@ options:
   --merge-method {squash,merge,rebase}  GitHub direct merge method (default: squash)
 example: python3 scripts/orch.py land-check --ref PR-42 --risk high --available claude:claude-opus-5-5,antigravity:gemini-4-neon
 `,
+  snapshot: `usage: orch.py snapshot [options]
+
+positional arguments:
+  LISTING                 T3 listing pages or Codex rollout files/session directories
+
+options:
+  -h, --help              show this help message and exit
+  --full                  print every detail line and remove the list caps
+  --assets ASSETS
+  --now NOW
+  --from {codex,t3}       normalize saved harness observations
+  --out FILE              write reusable snapshot JSON
+  --repo, --repo-dir DIR  repository policy to use for conversation IDs
+
+example: python3 scripts/orch.py snapshot --from t3 page-1.json page-2.json --out snapshot.json
+`,
   tick: `usage: orch.py tick [options]
 
 positional arguments:

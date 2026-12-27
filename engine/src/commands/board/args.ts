@@ -64,14 +64,14 @@ export function pathArg(value: string): string {
 }
 
 /** `_thread_id` with the default limit. Only the T3 snapshot entry opts into Unicode. */
-export function isThreadId(value: string, t3Snapshot = false): boolean {
+export function isThreadId(value: string, t3Snapshot = false, max = THREAD_ID_MAX): boolean {
   if (t3Snapshot && unicode.test(value)) {
     if (!value.isWellFormed()) deferNow("lone surrogate");
-    if (Array.from(value).length > THREAD_ID_MAX || unfit.test(value)) return false;
+    if (Array.from(value).length > max || unfit.test(value)) return false;
     const printable = printableAnswer(value, true);
     if (printable === undefined) deferNow("non-ASCII conversation ID");
     return printable;
   }
   if (nonAscii.test(value)) deferNow("non-ASCII conversation ID");
-  return value.length > 0 && value.length <= THREAD_ID_MAX && !unfit.test(value);
+  return value.length > 0 && value.length <= max && !unfit.test(value);
 }

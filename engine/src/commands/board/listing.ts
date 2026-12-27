@@ -1,7 +1,7 @@
 import { pythonRegex } from "../../parity/regex.ts";
 import { parseInstant } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
-import { isThreadId } from "./args.ts";
+import { isThreadId, THREAD_ID_MAX } from "./args.ts";
 import { readJson } from "./read.ts";
 import { absent } from "./sandbox.ts";
 
@@ -60,11 +60,13 @@ function stamped(value: unknown, t3Snapshot: boolean) {
 }
 
 /** Reads every T3 listing in order; the first unreadable file or page without `threads` is the fault. */
-export function readPages(paths: readonly string[]): Page[] | Fault {
+export function readPages(paths: readonly string[], read = readJson): Page[] | Fault {
   const pages: Page[] = [];
   for (const path of paths) {
     if (absent(path)) return { fault: UNREADABLE };
-    const data = map(readJson(path));
+    const value = read(path);
+    if (value === undefined) return { fault: UNREADABLE };
+    const data = map(value);
     const listing = map(Object.hasOwn(data, "structuredContent") ? data.structuredContent : data);
     const rows = own(listing, "threads");
     if (!Array.isArray(rows)) return { fault: "provide t3 listing JSON with a threads array" };
@@ -103,13 +105,13 @@ function later(rank: readonly number[], held: readonly number[]): boolean {
 }
 
 /** `_t3_listing_rows`: the freshest observation per conversation, then the rows without a valid ID. */
-export function t3Rows(pages: readonly Page[], t3Snapshot = false): Json[] {
+export function t3Rows(pages: readonly Page[], t3Snapshot = false, max = THREAD_ID_MAX): Json[] {
   const best = new Map<string, { rank: number[]; row: Json }>();
   const invalid: Json[] = [];
   for (const entry of pages.flatMap((page) => page.rows)) {
     const row = adapt(map(entry));
     const id = row.id;
-    if (typeof id !== "string" || !isThreadId(id, t3Snapshot)) {
+    if (typeof id !== "string" || !isThreadId(id, t3Snapshot, max)) {
       invalid.push(row);
       continue;
     }
@@ -171,6 +173,7 @@ function validRow(row: Json, t3Snapshot: boolean): boolean {
 export function conversation(
   rows: readonly unknown[],
   t3Snapshot = false,
+  max = THREAD_ID_MAX,
 ): { threads: Json[]; notes: string[] } {
   const threads = new Map<string, Json>();
   const seen = new Set<string>();
@@ -179,7 +182,7 @@ export function conversation(
   for (const entry of rows) {
     const row = map(entry);
     const id = own(row, "id");
-    if (typeof id !== "string" || !isThreadId(id, t3Snapshot)) {
+    if (typeof id !== "string" || !isThreadId(id, t3Snapshot, max)) {
       invalid++;
       continue;
     }
