@@ -4,6 +4,29 @@ import { basename, join, resolve } from "node:path";
 
 import { SKILL_COMMAND } from "../skill-dir.ts";
 
+let beforeWrite: (() => void) | undefined;
+
+export function withBeforeWrite<T>(hook: () => void, work: () => T): T {
+  const prior = beforeWrite;
+  beforeWrite = () => {
+    try {
+      hook();
+    } catch (error) {
+      // A handler may catch the abort and try another write. Keep that path closed.
+      beforeWrite = () => {
+        throw error;
+      };
+      throw error;
+    }
+    beforeWrite = undefined;
+  };
+  try {
+    return work();
+  } finally {
+    beforeWrite = prior;
+  }
+}
+
 let wrote = false;
 let target = "";
 
@@ -11,6 +34,7 @@ const LEDGER_COMMANDS = new Set(["log", "select", "dispatch-check", "usage", "re
 const CAT_COMMANDS = new Set(["item", "decide", "pause", "resume", "plan", "tick", "snapshot"]);
 
 export function markWrite(path = ""): void {
+  beforeWrite?.();
   wrote = true;
   if (path !== "") target = path;
 }
