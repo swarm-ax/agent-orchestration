@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { runLedgerCommand } from "./entry.ts";
+
+const orch = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
+const cases: [string, string[], { home?: Record<string, string> }][] = [
+  ["pacing without providers", ["--pacing"], {}],
+  [
+    "pacing projects a fresh subscription in legacy mode and preserves its reset offset",
+    ["--pacing", "--now", "2026-03-01T05:30:00Z"],
+    {
+      home: {
+        "assets.yaml": `preferences:
+  quota: {pacing: legacy}
+providers:
+  - id: demo
+    used_percent: 40
+    window: session
+    observed_at: 2026-03-01T00:00:00-05:00
+    resets_at: 2026-03-01T02:00:00-05:00
+`,
+      },
+    },
+  ],
+  [
+    "pacing shows a low-use window near reset and skips a manual reset pool",
+    ["--pacing", "--now", "2026-03-01T06:50:00Z", "--full"],
+    {
+      home: {
+        "assets.yaml": `providers:
+  - id: z-manual
+    manual_reset: true
+    used_percent: 80
+    window: session
+    observed_at: 2026-03-01T06:00:00Z
+    resets_at: 2026-03-01T07:00:00Z
+  - id: a-shared
+    used_percent: 12
+    window: session
+    observed_at: 2026-03-01T06:00:00Z
+    resets_at: 2026-03-01T07:00:00Z
+`,
+      },
+    },
+  ],
+];
+
+for (const [name, args, setup] of cases) {
+  await test(name, () => {
+    const cwd = mkdtempSync(join(tmpdir(), "history-pacing-"));
+    try {
+      const env = {
+        PATH: process.env.PATH,
+        HOME: cwd,
+        XDG_CONFIG_HOME: cwd,
+        XDG_STATE_HOME: cwd,
+        AGENT_ORCHESTRATION_ASSETS: join(cwd, "assets.yaml"),
+        LANG: "C.UTF-8",
+        _AO_HANDED_OFF: "1",
+        PYTHONDONTWRITEBYTECODE: "1",
+      };
+      for (const [file, value] of Object.entries(setup.home ?? {}))
+        writeFileSync(join(cwd, file), value);
+      const files = readdirSync(cwd);
+      const python = spawnSync("python3", [orch.pathname, "history", ...args], {
+        cwd,
+        env,
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      assert.equal(python.status, 0, python.stderr);
+      const port = runLedgerCommand("history", args, {
+        cwd,
+        env,
+        assetsPath: env.AGENT_ORCHESTRATION_ASSETS,
+      });
+      assert.deepEqual(port, {
+        status: "handled",
+        exitCode: 0,
+        stdout: python.stdout,
+        stderr: python.stderr,
+      });
+      assert.deepEqual(readdirSync(cwd), files);
+      for (const [file, value] of Object.entries(setup.home ?? {}))
+        assert.equal(readFileSync(join(cwd, file), "utf8"), value);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+}

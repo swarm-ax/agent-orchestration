@@ -43,6 +43,7 @@ type Example = {
   named?: boolean;
   cached?: boolean;
   exit?: number;
+  rounds?: "missing-spend" | "complete";
 };
 function checkout(b: Box, spec: Example) {
   const commit = (file: string, body: string) => {
@@ -101,7 +102,22 @@ function exercise(b: Box, spec: Example) {
     decision: "final-review",
     ...(spec.final === "reserved" ? { worker_run: "claimed" } : {}),
   };
-  const start = spec.final && spec.final !== "absent" ? jsonLine(cap) : "";
+  const rounds =
+    spec.rounds === undefined
+      ? ""
+      : [0, 1, 2]
+          .map((index) =>
+            jsonLine(
+              provenRound(
+                index,
+                7,
+                undefined,
+                spec.rounds === "complete" ? { base, head, implementer: "claude-opus-5-5" } : {},
+              ),
+            ),
+          )
+          .join("");
+  const start = rounds + (spec.final && spec.final !== "absent" ? jsonLine(cap) : "");
   writeFileSync(b.ledger, start);
   const grant = spec.emergency;
   if (grant)
@@ -221,9 +237,34 @@ const examples: Example[] = [
     reason: "unresolved review target",
   },
   {
-    name: "unsupported correction",
+    name: "correction enabled below the target budget keeps the open legacy slot",
     policy: '- Review-options: {"post_cap_fix_review":"once"}\n',
     final: "open",
+  },
+  {
+    name: "target disables correction with its cap policy",
+    policy: '- Review-options: {"post_cap_fix_review":"once","on_cap":"ask"}\n',
+    final: "open",
+  },
+  {
+    name: "target budget is separate from checkout budget",
+    policy: '- Review-options: {"post_cap_fix_review":"once","max_rounds":4}\n',
+    final: "open",
+    rounds: "missing-spend",
+  },
+  {
+    name: "correction stops when there is no complete spend receipt",
+    policy: '- Review-options: {"post_cap_fix_review":"once","max_rounds":2}\n',
+    final: "absent",
+    rounds: "missing-spend",
+    marker: "restore the ordinary review that exhausted max_rounds",
+  },
+  {
+    name: "correction replay with a complete spend receipt still needs Python",
+    policy: '- Review-options: {"post_cap_fix_review":"once"}\n',
+    final: "absent",
+    rounds: "complete",
+    exit: 0,
     reason: "final review correction policy",
   },
   {

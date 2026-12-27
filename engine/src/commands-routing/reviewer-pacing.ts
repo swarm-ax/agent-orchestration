@@ -75,6 +75,7 @@ function length(label: string, resets: YamlValue | undefined): number | undefine
 
 type Reading = {
   label: string;
+  resetText: YamlValue | undefined;
   budget: boolean;
   used: number;
   duration: number;
@@ -119,13 +120,14 @@ function reading(
   const label = ALIASES.get(raw) ?? raw;
   const used = usage(pool, window, budget, label);
   if (used === undefined) return undefined;
-  const reset = models.parseTime(window.get("resets_at"), now);
+  const resetText = window.get("resets_at");
+  const reset = models.parseTime(resetText, now);
   const at = window.has("observed_at") ? window.get("observed_at") : scope.get("observed_at");
   const observed = models.parseTime(at, now);
-  const duration = length(label, window.get("resets_at"));
+  const duration = length(label, resetText);
   if (reset === undefined || observed === undefined || duration === undefined) return undefined;
   const unprobed = models.truthy(scope.get("unprobed"));
-  return { label: given, budget, used, duration, reset, observed, unprobed };
+  return { label: given, resetText, budget, used, duration, reset, observed, unprobed };
 }
 
 /** `_pacing_windows`: the windows that bind an offer, a scope without any counting as one. */
@@ -205,13 +207,7 @@ function plain(one: Reading, now: models.Now, result: Pacing, options: Options):
     result.aware = { excess, detail: detail + ", margin " + options.margin + "%" };
 }
 
-function project(
-  one: Reading,
-  now: models.Now,
-  offer: Offer,
-  result: Pacing,
-  options: Options,
-): void {
+function projection(one: Reading, now: models.Now, options: Options) {
   const { used, duration, reset, observed } = one;
   const elapsed = duration / 1000 - (reset - observed) / 1000;
   const age = (now.ms - observed) / 60_000;
@@ -219,6 +215,19 @@ function project(
   const projected = used * (duration / 1000 / elapsed);
   if (!Number.isFinite(projected)) return;
   const eligible = elapsed >= (duration / 1000) * 0.1 && (one.budget || used >= 25);
+  return { projected, eligible };
+}
+
+function project(
+  one: Reading,
+  now: models.Now,
+  offer: Offer,
+  result: Pacing,
+  options: Options,
+): void {
+  const value = projection(one, now, options);
+  if (value === undefined) return;
+  const { projected, eligible } = value;
   const reserved = !offer.highRisk && offer.policy !== "ending" && offer.policy !== "spend-first";
   const threshold = 100 - options.reserve;
   if (one.budget) {
@@ -231,8 +240,37 @@ function project(
       result.penalty,
       1 + (Math.min(projected, 100) - threshold) / options.reserve,
     );
-  if (offer.spends && (100 * (reset - now.ms)) / duration <= 15)
+  if (offer.spends && (100 * (one.reset - now.ms)) / one.duration <= 15)
     result.surplus = Math.max(result.surplus, 2.5 * Math.max(0, 1 - projected / 100));
+}
+
+/** History also renders projections in legacy mode, and includes low-use windows near reset. */
+export function historyProjections(
+  pool: YamlMap,
+  group: YamlMap | undefined,
+  now: models.Now,
+  assets: YamlMap,
+): { label: string; reset: number; resetText: YamlValue | undefined; value: number }[] {
+  if (pool.get("manual_reset") === true) return [];
+  const options = settings(assets);
+  return readings(pool, group, now).flatMap((one) => {
+    if (one.unprobed || one.reset <= now.ms) return [];
+    const result = projection(one, now, options);
+    if (
+      result === undefined ||
+      (!result.eligible && (100 * ((one.reset - now.ms) / 1000)) / (one.duration / 1000) > 15)
+    )
+      return [];
+    const raw = strip(one.label).toLowerCase();
+    return [
+      {
+        label: ALIASES.get(raw) ?? raw,
+        reset: one.reset,
+        resetText: one.resetText,
+        value: result.projected,
+      },
+    ];
+  });
 }
 
 export function pacing(
