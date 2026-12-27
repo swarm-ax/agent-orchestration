@@ -33,6 +33,7 @@ Run `scripts/orch select` (`--role implementer|reviewer|orchestrator`) with `--r
 
 ## 4. Brief
 Orchestrators: [route implementation before editing](references/orchestrator.md#route-implementation).
+Before idling on an [external wait](references/supervision.md#external-waits), check for ready independent work.
 
 Give each worker one outcome. [Compile the brief](references/brief-template.md#compile-and-dispatch) when the engine is available, or use the [hand-written fields](references/brief-template.md#hand-written-briefs). Dispatch with the selected instance, model, effort, and service tier. [Verify dispatch](references/harnesses.md#verify-dispatch) from the harness response and follow the action. Retro briefs follow the [dispatch and landing lanes](references/improvement.md#friction-and-the-retro-loop). Persist staged or multi-item state and supervise non-notifying children (`references/supervision.md`). [Completion notices](references/supervision.md#completion-notices): act in the same turn.
 

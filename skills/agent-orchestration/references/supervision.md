@@ -20,6 +20,16 @@ Follow the backlog order unless an owner decision or deadline changes the sequen
 
 *Done when*: every item sits in a batch, overlapping items are ordered across batches, each batch's independent items stay within the pool cap, and items whose `select` pool is at cap with no equally good free pool are queued for the next batch via `defer --pool-busy`.
 
+### External waits
+
+Keep the lane open while CI runs, a merge is queued, or an already-dispatched review is pending.
+Before going idle, dispatch the next ready independent item if quota capacity is available.
+If an item depends on the merge or review, record the prerequisite's item ID under `After:`
+in the Items table. Use `scripts/orch item <plan> <dependent-id> --after <prerequisite-ids>`
+with the full comma-separated list. `item ready` and supervision exclude the dependent item until its prerequisites are done.
+
+*Done when*: prerequisites are recorded and ready independent work is dispatched within available capacity.
+
 ## Owner pause
 
 Use `scripts/orch pause --plan <plan> --reason <reason>` when the owner asks to stop work until they explicitly release it. Scope the pause to the item or ref if the owner singled one out. Follow its cancellation action and verify the child and wakeup states through the harness and scheduler. At any wakeup, check the same plan and ref through `select` before continuing. Run `scripts/orch resume --plan <plan>` with the original scope only when the owner releases it.
