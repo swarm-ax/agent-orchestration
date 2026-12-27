@@ -206,6 +206,91 @@ const cases: Case[] = [
     prepare: observed("work_alias", { serviceTier: "calm" }),
   },
   {
+    name: "a quoted backend key can set the tier option before the driver family",
+    args: [...args(), "--worker-run", "run-1", "--repo-dir", "."],
+    ledger: poolReceipt("work"),
+    files: {
+      "assets.yaml": poolAssets("work", '    probe: {kind: "claude:team"}\n'),
+      "catalog.local.yaml": `quirks:
+  "claude:team": {t3_tier_option: serviceTier, standard_service_tiers: [default, calm]}
+`,
+    },
+    prepare: observed("work", {}, [
+      { id: "effort", value: "high" },
+      { id: "fastMode", value: true },
+      { id: "serviceTier", value: "calm" },
+    ]),
+  },
+  {
+    name: "scalar-looking and unrelated quirk keys are ordinary catalog strings",
+    args: [...args(), "--worker-run", "run-1"],
+    ledger: poolReceipt("9pool"),
+    files: {
+      "assets.yaml": poolAssets("9pool", "    probe: {kind: 'true'}\n"),
+      "catalog.local.yaml": `quirks:
+  true: {t3_tier_option: serviceTier}
+  9pool: {standard_service_tiers: [default, calm]}
+  "*": {standard_service_tiers: [fast]}
+`,
+    },
+    prepare: observed("9pool", {}, [
+      { id: "effort", value: "high" },
+      { id: "serviceTier", value: "calm" },
+    ]),
+  },
+  {
+    name: "a custom tier option is a catalog string",
+    args: args(),
+    ledger: poolReceipt("work"),
+    files: {
+      "assets.yaml": poolAssets("work", "    probe: {kind: claude}\n"),
+      "catalog.local.yaml": `quirks:
+  work: {t3_tier_option: customTier, standard_service_tiers: [default, calm]}
+`,
+    },
+    prepare: observed("work", {}, [
+      { id: "effort", value: "high" },
+      { id: "fastMode", value: true },
+      { id: "customTier", value: "calm" },
+    ]),
+  },
+  {
+    name: "a canonical quirk wins before a pool family that needs Python",
+    args: args(),
+    ledger: poolReceipt("work"),
+    files: {
+      "assets.yaml": poolAssets("work", "    aliases: [worker]\n    family: 'Équipe'\n"),
+      "catalog.local.yaml": `quirks:
+  work: {t3_tier_option: fastMode, standard_service_tiers: [default, calm]}
+`,
+    },
+    prepare: observed("worker", { serviceTier: "calm" }),
+  },
+  {
+    name: "a canonical pool that excludes default still defers",
+    args: args(),
+    ledger: poolReceipt("work"),
+    files: {
+      "assets.yaml": poolAssets("work", "    aliases: [worker]\n    probe: {kind: claude}\n"),
+      "catalog.local.yaml": `quirks:
+  worker: {standard_service_tiers: [default, calm]}
+  work: {standard_service_tiers: [calm]}
+`,
+    },
+    prepare: observed("worker", { serviceTier: "calm" }),
+    defers: true,
+    refused: true,
+  },
+  {
+    name: "a mapping probe kind still defers before a direct observed tier is accepted",
+    args: args(),
+    ledger: poolReceipt("work"),
+    files: { "assets.yaml": poolAssets("work", "    probe: {kind: {backend: claude}}\n") },
+    prepare: observed("work", { serviceTier: "default" }),
+    defers: true,
+    refused: true,
+  },
+  {
     name: "non-standard service tier defers cleanly",
     args: args(),
     ledger: poolReceipt("work"),
@@ -302,6 +387,59 @@ providers:
           childRunId: "run-1",
         }),
       ),
+  },
+  {
+    name: "the flags path answers natively without pool quirks",
+    args: [
+      "--ref",
+      ref,
+      "--selection",
+      "sel-1",
+      "--now",
+      NOW,
+      "--provider",
+      "work",
+      "--model",
+      "claude-opus-5-5",
+      "--effort",
+      "high",
+      "--harness",
+      "t3",
+      "--worker-run",
+      "run-1",
+    ],
+    ledger: poolReceipt("work"),
+    files: {
+      "assets.yaml": poolAssets("work", "    probe:\n      kind: claude\n"),
+    },
+  },
+  {
+    name: "the flags path keeps a pool that excludes default with Python",
+    args: [
+      "--ref",
+      ref,
+      "--selection",
+      "sel-1",
+      "--now",
+      NOW,
+      "--provider",
+      "work",
+      "--model",
+      "claude-opus-5-5",
+      "--effort",
+      "high",
+      "--harness",
+      "t3",
+      "--worker-run",
+      "run-1",
+    ],
+    ledger: poolReceipt("work"),
+    files: {
+      "assets.yaml": poolAssets("work", "    probe:\n      kind: claude\n"),
+      "catalog.local.yaml": "quirks:\n  work:\n    standard_service_tiers: [calm]\n",
+    },
+    defers: true,
+    refused: true,
   },
 ];
 
