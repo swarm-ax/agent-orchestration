@@ -1,4 +1,5 @@
 import { pyPrintable } from "./host/text.ts";
+import { pythonRegex } from "./parity/regex.ts";
 
 const pathError = "pass normalized repo-relative globs in paths";
 
@@ -38,4 +39,33 @@ export function briefMatchPaths(paths: unknown): string[] {
     }
     return canonical;
   });
+}
+
+/** Raw launch paths are converted once, before the compiler validates or displays them. */
+export function launchBriefPaths(paths: readonly string[]): string[] {
+  return paths.map((path) => {
+    const posix = path.replaceAll("\\", "/");
+    return posix.startsWith("./") ? posix.slice(2) : posix;
+  });
+}
+
+// These characters are nonprintable regardless of the Unicode tables used by Python and Node.
+const nonprintable = pythonRegex(String.raw`[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Z}]`);
+
+/** Ledger paths tolerate dot and empty segments but never backslashes or traversal. */
+export function normalizedAntibodyPath(raw: unknown): string {
+  if (
+    typeof raw !== "string" ||
+    !raw ||
+    raw.startsWith("/") ||
+    raw.startsWith("~") ||
+    raw.includes("\\") ||
+    raw.includes(":") ||
+    nonprintable.test(raw.replaceAll(" ", "")) ||
+    !pyPrintable(raw)
+  )
+    return "";
+  const parts = raw.split("/");
+  if (parts.includes("..")) return "";
+  return parts.filter((part) => part !== "" && part !== ".").join("/");
 }
