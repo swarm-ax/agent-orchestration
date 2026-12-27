@@ -1,7 +1,7 @@
 import cli from "../contracts/cli-v1.json" with { type: "json" };
 import { floatRepr } from "./commands/landing/forge/py-json.ts";
 import { blankPathOption } from "./commands/shared/blank-path.ts";
-import { helpText } from "./commands/shared/help.ts";
+import { helpText, mayColourUsage } from "./commands/shared/help.ts";
 import { parseScope } from "./commands/shared/namespace.ts";
 import { record } from "./contracts.ts";
 import { pythonRegex } from "./parity/regex.ts";
@@ -43,6 +43,13 @@ type Action = Reply | typeof defer | (() => Reply | typeof defer);
 const invalid = () => error(null, -32600, "Invalid Request");
 const failure = (id: unknown) => error(id, -32603, "Internal error");
 const paramsError = (id: unknown, data?: string) => error(id, -32602, "Invalid params", data);
+
+function usageError(id: unknown, data: string, caller: Caller): Reply | typeof defer {
+  // The isolated Python worker honours NO_COLOR before FORCE_COLOR.
+  return (caller.env.NO_COLOR ?? "") === "" && mayColourUsage(caller.env)
+    ? defer
+    : paramsError(id, data);
+}
 
 // Count overflow even behind duplicate keys. Python discards only overflows that
 // survive decoding as the immediate id of a top-level request.
@@ -217,15 +224,17 @@ function parserReply(
         : "usage: orch.py plan-check <plan.md> [options]";
     return usage === undefined
       ? defer
-      : paramsError(
+      : usageError(
           id,
           `${usage}\norch.py ${command}: error: the following arguments are required: plan\n`,
+          caller,
         );
   }
   if (command === "snapshot" && argv.length === 0)
-    return paramsError(
+    return usageError(
       id,
       "usage: orch.py snapshot [options]\norch.py snapshot: error: the following arguments are required: LISTING\n",
+      caller,
     );
   return command === "snapshot" ? snapshotPathError(argv, id) : undefined;
 }
@@ -281,9 +290,10 @@ function commandAction(
     key === undefined &&
     ["severity", "policy", "check", "snapshot", "classify"].includes(command)
   )
-    return paramsError(
+    return usageError(
       id,
       `usage: orch.py ${command} [options]\norch.py ${command}: error: argument --idempotency-key: expected one argument\n`,
+      caller,
     );
   if (method === "query") {
     const allowed = admit(command, argv, id, caller);

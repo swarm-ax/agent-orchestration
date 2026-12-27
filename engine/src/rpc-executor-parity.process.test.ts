@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { pythonRegex } from "./parity/regex.ts";
 import { comparableFile, tree } from "./slice-router/host-shape/tree.ts";
 
 const root = mkdtempSync(join(tmpdir(), "rpc-worker-"));
@@ -165,6 +166,39 @@ void test("parameter and query admission runs before any handler", () => {
     [{ ...call, params: { command: "surface", argv: [null] } }, call],
   ];
   compare(Buffer.from(cases.map((c) => frame(c)).join("")));
+});
+void test("usage refusals defer for colour while plain replies match the bridge", () => {
+  const usage = [
+    request("snapshot"),
+    request("plan-check", [], "query"),
+    ...["severity", "policy", "check", "snapshot", "classify"].map((command) =>
+      request(command, ["--idempotency-key"]),
+    ),
+  ];
+  const blank = request("snapshot", ["--from", "t3", "page.json", "--out="]);
+  const plain = run(true, Buffer.from(usage.map((call) => frame(call)).join("")));
+  for (const overrides of [{}, { FORCE_COLOR: "1", NO_COLOR: "1" }]) {
+    const caller = { ...context, env: { ...env, ...overrides } };
+    const input = Buffer.from(usage.map((call) => frame(call, caller)).join(""));
+    assert.deepEqual(run(true, input), plain);
+    assert.deepEqual(run(false, input), plain);
+  }
+  const ansi = pythonRegex(String.raw`\\u001b\[[0-9;]+m`, "g");
+  for (const overrides of [
+    { FORCE_COLOR: "1" },
+    { FORCE_COLOR: "0", NO_COLOR: "" },
+    { FORCE_COLOR: "1", PYTHON_COLORS: "0", TERM: "dumb" },
+  ]) {
+    const caller = { ...context, env: { ...env, ...overrides } };
+    const input = Buffer.from(usage.map((call) => frame(call, caller)).join(""));
+    const oracle = run(true, input);
+    assert.deepEqual({ ...oracle, stdout: oracle.stdout.replaceAll(ansi, "") }, plain);
+    assert.deepEqual(run(false, input), {
+      ...plain,
+      stdout: '{"status":"defer"}\n'.repeat(usage.length),
+    });
+    compare(Buffer.from(frame(blank, caller)));
+  }
 });
 void test("two callers resolve the same relative output separately and restore the worker mask", () => {
   const second = { env: { ...env, HOME: cwd }, cwd: box, umask: 0o077 };
