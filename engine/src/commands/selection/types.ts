@@ -3,6 +3,8 @@ import { pythonOutputIsUtf8 } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { Deferral as CommandDeferral } from "../shared/result.ts";
 
+export { modelledText, utf8 } from "../../host/text.ts";
+
 /** Inputs the caller resolves once. */
 export type SelectionEnv = {
   cwd: string;

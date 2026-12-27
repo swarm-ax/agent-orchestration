@@ -8,9 +8,9 @@ import test, { mock } from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { pythonOutputIsUtf8 } from "../../host/text.ts";
-import { runSeverity, type SelectionResult } from "./entry.ts";
+import { runPolicy, runSeverity, type SelectionResult } from "./entry.ts";
 
-// `severity` answers only where Python reads and writes UTF-8 on every host. The rows
+// `policy` and `severity` answer only where Python reads and writes UTF-8 on every host. The rows
 // come from running Python 3.10 and 3.14 under each combination of these variables.
 const root = new URL("../../../../", import.meta.url).pathname;
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
@@ -103,14 +103,19 @@ ROWS.push(
 );
 
 type Box = { cwd: string; assetsPath: string; env: Vars };
-/** A repository where the root and the assets are beyond ASCII. */
+/** A repository where the root, a link, a `source:` file and the assets are all beyond ASCII. */
 function boxed(vars: Vars, use: (box: Box) => void): void {
   const sandbox = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "selection-encoding-")));
   try {
     const work = join(sandbox, "señal");
     const assetsPath = join(sandbox, "añadidos.yaml");
-    fs.mkdirSync(join(work, "in"), { recursive: true });
+    for (const dir of [".agents", "docs", "in"]) fs.mkdirSync(join(work, dir), { recursive: true });
     assert.equal(spawnSync("git", ["init", "-q", work]).status, 0);
+    fs.writeFileSync(join(work, "docs/ñ.md"), "x\n");
+    fs.writeFileSync(
+      join(work, ".agents/orchestration.md"),
+      "- Land: [café …](../docs/ñ.md) [d](año.md)\n- High risk: source:docs/ñ.md\n",
+    );
     const levels = ["P0", "P1", "P2", "P3", "P4"].map((level) => `    ${level}: é… ${level}\n`);
     fs.writeFileSync(assetsPath, `preferences:\n  severity_scale:\n${levels.join("")}`);
     use({
@@ -129,7 +134,10 @@ function boxed(vars: Vars, use: (box: Box) => void): void {
   }
 }
 
-const COMMANDS = [["severity", [], runSeverity, 0]] as const;
+const COMMANDS = [
+  ["policy", ["--check", "--full"], runPolicy, 1],
+  ["severity", [], runSeverity, 0],
+] as const;
 
 type Command = (typeof COMMANDS)[number];
 function spawned(file: string, args: string[], { cwd, env }: Box, extra: Vars = {}) {
@@ -149,7 +157,7 @@ function sameOnBinary([command, argv]: Command, box: Box, oracle: unknown): void
 }
 
 for (const [vars, utf8] of ROWS)
-  void test(`severity ${utf8 ? "answers" : "defers"} under ${JSON.stringify(vars)}`, () => {
+  void test(`policy and severity ${utf8 ? "answer" : "defer"} under ${JSON.stringify(vars)}`, () => {
     assert.equal(pythonOutputIsUtf8(vars), utf8);
     boxed(vars, (box) => {
       for (const row of COMMANDS) {
@@ -190,10 +198,13 @@ function calls(body: () => void): string[] {
   return seen;
 }
 
-void test("severity reads nothing before it defers another encoding", () => {
+void test("policy and severity read nothing before they defer another encoding", () => {
   const forms: [Command[2], string[]][] = [
     [runSeverity, []],
     [runSeverity, ["--full"]],
+    [runPolicy, ["--check"]],
+    [runPolicy, ["--repo", "..", "--review-required", "yes"]],
+    [runPolicy, ["--context-tokens", "5", "--context-window", "9"]],
   ];
   boxed({}, (box) => {
     const kind = (vars: Vars, [run, argv]: (typeof forms)[number]): string =>
@@ -201,6 +212,7 @@ void test("severity reads nothing before it defers another encoding", () => {
     for (const form of forms) {
       const seen = calls(() => assert.equal(kind({}, form), "handled"));
       assert.ok(seen.includes("readFileSync"), "the probe sees the reads");
+      if (form[1][0] === "--check") assert.ok(seen.includes("spawnSync"), "the probe sees Git");
       for (const [vars, utf8] of ROWS)
         if (!utf8)
           assert.deepEqual(
@@ -217,7 +229,7 @@ void test("without its own variables, a command goes by the process environment"
   boxed({}, ({ cwd, assetsPath }) => {
     try {
       process.env.PYTHONIOENCODING = "latin-1";
-      for (const run of [runSeverity])
+      for (const run of [runPolicy, runSeverity])
         assert.deepEqual(run([], { cwd, assetsPath }), { kind: "defer", reason: NOT_UTF8 });
     } finally {
       if (before === undefined) delete process.env.PYTHONIOENCODING;
