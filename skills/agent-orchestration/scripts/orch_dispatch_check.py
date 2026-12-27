@@ -262,6 +262,8 @@ def _check_dispatch(core, *, a, ap, assets, now, harness, worker=None, run=None,
     reported["model"] = executed or reported["model"]
     if effort := reported["effort"]:
         reported["effort"] = "xhigh" if core.norm(effort) in ("extra-high", "x-high") else effort.casefold()
+    if (cut := (executed or "").rpartition("-"))[2] in core.EFFORT_ORDER and not resolve(executed)[0] and (resolve(cut[0])[0] or {}).get("id") == cut[0]:
+        reported["model"], reported["effort"] = cut[0], cut[2] if reported["effort"] in (None, expected["effort"]) else reported["effort"]
     if tier := reported["service_tier"]:
         provider = reported["provider"] or expected["provider"]
         reported["service_tier"] = ("default" if not core._is_fast_tier(

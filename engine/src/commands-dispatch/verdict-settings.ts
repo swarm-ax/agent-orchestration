@@ -168,7 +168,7 @@ function approvedModel(
   if (observed.model !== null && got?.get("id") !== canonical)
     return deferNow("model differs or is not in the catalog");
   const avoid = avoidMatch(assets, resolveSnapshot);
-  const names = [mid, canonical, observed.model, observed.requested].filter(
+  const names = [mid, canonical, observed.model, observed.requested, observed.executed].filter(
     (name): name is string => name !== null,
   );
   if (names.some(avoid) || modelPolicy(chosen, mid, want, undefined, () => false) === "avoid")
@@ -239,6 +239,18 @@ function requireReceiptDefaultTier(
     deferNow("observed settings need Python: pool policy");
 }
 
+/**
+ * A harness may name the executed model `<id>-<effort>`. Only the receipt's effort passes here; any
+ * other suffix stays unresolved, so Python reports it.
+ */
+function executedModel(executed: string | null, effort: string, catalog: Catalog): string | null {
+  if (executed === null || !executed.endsWith(`-${effort}`)) return executed;
+  const resolve = resolver(catalog);
+  const id = executed.slice(0, -effort.length - 1);
+  const exact = resolve(executed, true, true)[0] === undefined;
+  return exact && resolve(id, true, true)[0]?.get("id") === id ? id : executed;
+}
+
 export function verified(
   receipt: Readonly<Record<string, unknown>>,
   observed: Observed,
@@ -258,8 +270,10 @@ export function verified(
   // Flag values carry no observation file, and the pool tier policy still applies to them.
   const effective = catalog ?? readDispatchCatalog(assetsPath);
   requireReceiptDefaultTier(effective, chosen, provider);
+  const ran = executedModel(executed, effort, effective);
   const rawEffort = optionalValue(observed.effort);
-  const obsEffort = rawEffort === null ? null : rawEffort.toLowerCase();
+  const obsEffort =
+    rawEffort === null ? (ran === executed ? null : effort) : rawEffort.toLowerCase();
   const rawObsProvider = optionalValue(observed.provider);
   const obsProvider = rawObsProvider === null ? null : canonicalPool(assets, rawObsProvider)[0];
   if (
@@ -268,7 +282,7 @@ export function verified(
   )
     deferNow("provider or effort differs or needs approval");
   const rawModel = optionalValue(observed.model);
-  const spoken = { model: executed ?? rawModel, executed, requested: rawModel };
+  const spoken = { model: ran ?? rawModel, executed, requested: rawModel };
   const { canonical, reportedModel } = approvedModel(
     [provider, chosen, mid, effort],
     spoken,
