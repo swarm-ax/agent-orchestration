@@ -72,7 +72,7 @@ function checkStamp(spec: StampSpec): void {
         ...env,
         AGENT_ORCHESTRATION_ASSETS: assetsPath,
         PYTHONDONTWRITEBYTECODE: "1",
-        _AO_LAUNCHER_PID: String(process.pid),
+        _AO_HANDED_OFF: "1",
       },
     });
     assert.equal(actual.status, "handled", JSON.stringify(actual));
