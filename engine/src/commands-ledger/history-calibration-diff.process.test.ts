@@ -414,11 +414,16 @@ providers:
     defer: "model preferences need Python",
     code: 1,
   })),
-  ...["--help", "--pacing"].map((flag): Case => ({
-    name: flag,
-    flags: [flag],
+  {
+    name: "--help",
+    flags: ["--help"],
     defer: "flag needs argparse",
-  })),
+  },
+  {
+    name: "--pacing",
+    flags: ["--pacing"],
+    match: pythonRegex("ok: quota pacing"),
+  },
   {
     name: "filtered listing",
     rows: turn(1),

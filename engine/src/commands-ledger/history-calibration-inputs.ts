@@ -32,7 +32,7 @@ function printableName(name: unknown): boolean {
   );
 }
 
-function checkModels(value: unknown): void {
+export function checkModels(value: unknown): void {
   if (value === undefined) return;
   if (value instanceof Map && value.size === Number(value.has("avoid"))) {
     const avoid: unknown = value.has("avoid") ? value.get("avoid") : [];

@@ -33,6 +33,11 @@ export type SelectHold = {
   linkedIssues?: readonly string[];
 };
 
+export type SelectCorrection = (
+  rounds: Scan["rounds"],
+  subject: { repo: string; ref: string },
+) => string | undefined;
+
 const ON_CAP = new Set<unknown>(["final-review", "close-and-redesign", "ask"]);
 
 // scanItem admits only raw and cleaned spellings for a verified PR. Preserve the last label
@@ -59,6 +64,18 @@ function unclaimed(caps: Scan["rounds"]): boolean {
   return false;
 }
 
+function requireLegacyRange(
+  range: HeldCall["range"],
+  caps: Scan["rounds"],
+  rounds: Scan["rounds"],
+): void {
+  if (
+    range &&
+    (caps.some((row) => row.has("cap_v1")) || rounds.some((row) => row.has("cap_decision")))
+  )
+    deferNow("review correction or range update");
+}
+
 /** The action line when the ref's rounds use up its cap; `own` reads the repository's policy. */
 function capHold(
   rounds: Scan["rounds"],
@@ -72,6 +89,7 @@ function capHold(
     checkout,
     range,
     current_harness,
+    correction,
   }: {
     current_harness: string;
     ref: string;
@@ -79,14 +97,11 @@ function capHold(
     own: boolean;
     checkout: string | undefined;
     range: HeldCall["range"];
+    correction: SelectCorrection | undefined;
   },
 ): string | undefined {
   if (range?.final !== true && caps.length === 0 && rounds.length === 0) return undefined;
-  if (
-    range &&
-    (caps.some((row) => row.has("cap_v1")) || rounds.some((row) => row.has("cap_decision")))
-  )
-    deferNow("review correction or range update");
+  requireLegacyRange(range, caps, rounds);
   if (
     caps.some(
       (row) =>
@@ -103,7 +118,10 @@ function capHold(
     if (read.kind === "dangling") return deferNow("dangling policy");
     return read.kind === "file" ? read.bytes : undefined;
   });
-  const reached = capped(budgetRows(rounds, ref), { repo, ref }, options);
+  const budget = budgetRows(rounds, ref);
+  const corrected = correction?.(budget, { repo, ref });
+  if (corrected !== undefined) return corrected;
+  const reached = capped(budget, { repo, ref }, options);
   if (range?.final === true && unclaimed(caps)) return undefined;
   if (caps.length > 0)
     return capAction({ ref, current_harness }, ref, repo, { on_cap: "final-review" }, checkout);
@@ -171,7 +189,13 @@ function itemLinkedIssues(rows: readonly SelectHost["rows"][number][], item: Ite
   return [...out];
 }
 
-function held(call: HeldCall, host: SelectHost, env: RoutingEnv, at: HeldItem): SelectHold {
+function held(
+  call: HeldCall,
+  host: SelectHost,
+  env: RoutingEnv,
+  at: HeldItem,
+  correction: SelectCorrection | undefined,
+): SelectHold {
   const { ref } = call;
   const inside = (call.repoDir ?? "") !== "";
   const { root, repo, item, own } = at;
@@ -197,6 +221,7 @@ function held(call: HeldCall, host: SelectHost, env: RoutingEnv, at: HeldItem): 
     range: call.range,
     current_harness: call.context?.actionHarness ?? "",
     checkout: inside ? root : undefined,
+    correction,
   };
   const hold = capHold(rounds, caps, host, { ...env, repoRoot: root }, scope);
   // Past the hold, Python stamps `ref_shadow` on the row of a number it cannot verify.
@@ -219,9 +244,10 @@ export function selectHold(
   host: SelectHost,
   env: RoutingEnv,
   at?: HeldItem,
+  correction?: SelectCorrection,
 ): SelectHold {
   try {
-    return held(call, host, env, at ?? heldItem(call, host, env));
+    return held(call, host, env, at ?? heldItem(call, host, env), correction);
   } catch (error) {
     return deferNow(error instanceof Error ? error.message : "the holds need Python");
   }

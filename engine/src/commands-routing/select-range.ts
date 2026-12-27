@@ -1,17 +1,17 @@
 import { explicitCrossFamily, sameFamilyAllowed } from "../commands/review/cap-update.ts";
 import { reviewOptions } from "../commands/review/round-options.ts";
 import * as models from "../reviewer-selection/entry.ts";
-import type { ReviewRange } from "./argv.ts";
 import { stageOf } from "./reviewer-identity.ts";
 import type { ReviewerCall } from "./reviewer-select.ts";
 import { viewed } from "./reviewer-view.ts";
+import { selectCorrection } from "./select-correction.ts";
 import type { SelectHost } from "./select-host.ts";
 import { readTarget } from "./select-target.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 function independent(
   call: ReviewerCall,
-  range: ReviewRange,
+  range: NonNullable<ReviewerCall["range"]>,
   host: SelectHost,
   options: ReturnType<typeof reviewOptions>,
   target: ReturnType<typeof readTarget>["target"],
@@ -51,7 +51,12 @@ export function prepareRange(
   host: SelectHost,
   root: string,
   env: RoutingEnv,
-): { call: ReviewerCall; lines: string[]; filter: () => ReviewerCall } {
+): {
+  call: ReviewerCall;
+  lines: string[];
+  correction?: ReturnType<typeof selectCorrection>;
+  filter: () => ReviewerCall;
+} {
   if (!call.range) return { call, lines: [], filter: (): ReviewerCall => call };
   const range = { ...call.range };
   const { target, matched, lines } = readTarget(call, range, host, root, env);
@@ -60,12 +65,12 @@ export function prepareRange(
   if (review !== null && typeof review === "object" && Object.hasOwn(review, "by_harness"))
     deferNow("scoped target review options");
   const options = reviewOptions({ map: host.assets, text: "" }, policy);
-  if (range.final && options.post_cap_fix_review !== "never")
-    deferNow("final review correction policy");
+  const correction = selectCorrection(range, target, host, env);
   const promoted = { ...call, range, risk: matched ? "high" : call.risk };
   return {
     call: promoted,
     lines,
+    correction,
     filter: (): ReviewerCall =>
       matched && target.fresh ? independent(promoted, range, host, options, target) : promoted,
   };
