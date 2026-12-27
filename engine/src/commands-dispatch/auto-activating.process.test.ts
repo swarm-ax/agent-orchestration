@@ -1,7 +1,10 @@
 import {
+  assets,
   flags,
   lines,
+  NOW,
   receipt,
+  ref,
   rounds,
   runCases,
   type Case,
@@ -62,18 +65,43 @@ const cases: Case[] = [
     policy: withReview({ by_harness: { codex: { cross_family_high_risk: true } } }),
     defers: true,
   },
-  {
-    name: "auto-activating worker verdict with the Python ledger cache enabled",
-    policy: risk,
-    env: { AO_LEDGER_CACHE: "1" },
-    defers: true,
-  },
 ];
 
-await runCases(
-  cases.map((spec) => ({
+await runCases([
+  ...cases.map((spec) => ({
     ...spec,
     strictState: true,
     env: { AO_LEDGER_CACHE: "0", ...spec.env },
   })),
-);
+  ...["High risk: db/migrations/**", risk].map((policy): Case => ({
+    name: `observed worker receipt with default caching and ${policy}`,
+    policy,
+    args: [
+      "--selection",
+      "sel-1",
+      "--observed",
+      "../home/observed.json",
+      "--harness",
+      "t3",
+      "--ref",
+      ref,
+      "--now",
+      NOW,
+    ],
+    files: {
+      "assets.yaml": assets.replace("    models:", "    kind: claude\n    models:"),
+      "observed.json": JSON.stringify({
+        childRunId: "run-1",
+        childThreadId: "worker-1",
+        providerInstanceId: "claude",
+        model: "claude-opus-5-5",
+        options: [
+          { id: "effort", value: "high" },
+          { id: "fastMode", value: false },
+        ],
+      }),
+    },
+    strictState: true,
+    oracleOnlyCache: "selection",
+  })),
+]);

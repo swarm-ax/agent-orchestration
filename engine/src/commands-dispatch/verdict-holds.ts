@@ -24,10 +24,7 @@ export function budgetOptions(
   project = true,
   read?: PolicyRead,
 ): { max_rounds: number; round_counting: "patch" | "review"; on_cap: unknown } {
-  // Python's cap history can write its selection cache. Extend the worker verdict only
-  // when that cache is disabled, since dispatch does not reproduce the file.
-  const field =
-    read === undefined && env.env?.AO_LEDGER_CACHE === "0" ? dispatchPolicyField : parseField;
+  const field = read === undefined ? dispatchPolicyField : parseField;
   const check = (key: string, value: string) => field(key, value, env.repoRoot).errors;
   const policy =
     read === undefined

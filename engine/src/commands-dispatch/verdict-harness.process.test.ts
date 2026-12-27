@@ -131,6 +131,8 @@ export type Case = {
   defers?: boolean;
   /** Compare all files, normalizing only random row keys and the SQLite library version. */
   strictState?: boolean;
+  /** Derived file that Python writes and the native path already omits. */
+  oracleOnlyCache?: "selection" | "identity";
   /** orch.py, run on the same sandbox, does not pass the call either. */
   refused?: boolean;
   env?: Record<string, string>;
@@ -307,7 +309,15 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
         assert.equal(actual.exitCode, expected.status);
         assert.equal(actual.stderr, expected.stderr);
         assert.equal(expected.stderr, "");
-        assert.deepEqual(engine.state(), oracle.state());
+        const engineState = engine.state();
+        const oracleState = oracle.state();
+        if (spec.oracleOnlyCache !== undefined) {
+          const cache = `home/ledger.jsonl.${spec.oracleOnlyCache}-cache.json`;
+          assert.equal(Object.hasOwn(engineState, cache), false);
+          assert.equal(Object.hasOwn(oracleState, cache), true);
+          delete oracleState[cache];
+        }
+        assert.deepEqual(engineState, oracleState);
       } finally {
         rmSync(base, { recursive: true, force: true });
       }

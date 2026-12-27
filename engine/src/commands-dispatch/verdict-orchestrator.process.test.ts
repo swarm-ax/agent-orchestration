@@ -27,12 +27,14 @@ await runCases([
     ledger,
     args: flags({ "--ref": ref }),
     policy: "High risk: class:auto-activating; db/migrations/**",
-    defers: true,
     strictState: true,
+    oracleOnlyCache: "identity",
   },
   {
     name: "exact shorthand orchestrator binds a verified turn",
     ledger,
+    strictState: true,
+    oracleOnlyCache: "identity",
     args: flags({
       "--ref": ref,
       "--role": "orchestrator",

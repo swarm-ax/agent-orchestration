@@ -2,7 +2,7 @@ import { dirname } from "node:path";
 
 import { get, readLedger } from "../commands/retro/ledger.ts";
 import { parseJson, readAssets, readPolicy } from "../commands/selection/io.ts";
-import { dispatchPolicyField, parseField } from "../commands/selection/policy-fields.ts";
+import { dispatchPolicyField } from "../commands/selection/policy-fields.ts";
 import { preference, type FieldCheck, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import {
@@ -141,8 +141,8 @@ function literal(cwd: string, path: string): string {
   return path.startsWith("/") ? path : `${cwd}/${path}`;
 }
 
-function requireQuietPolicy(root: string, field = dispatchPolicyField): void {
-  const check: FieldCheck = (key, value) => field(key, value, root).errors;
+function requireQuietPolicy(root: string): void {
+  const check: FieldCheck = (key, value) => dispatchPolicyField(key, value, root).errors;
   const policy = readPolicy(root, check, false);
   if (
     policy.warnings.length > 0 ||
@@ -294,9 +294,7 @@ export function readReceipt(
   if (!isRunId(input.selection)) return badSelection;
   if (view.malformed === 2) deferNow("ledger line needs Python");
   const found = lookup(view.entries, input.selection, () => ttlHours(assets, assetsPath), now);
-  if (typeof found === "string") return found;
-  // Shorthand orchestrators skip the worker cap check but can write Python's identity cache.
-  if (found.row.role === "orchestrator" && env.env?.AO_LEDGER_CACHE !== "0")
-    requireQuietPolicy(env.repoRoot, parseField);
-  return { ...found, assets, assetsPath, ledger, view, journal };
+  return typeof found === "string"
+    ? found
+    : { ...found, assets, assetsPath, ledger, view, journal };
 }
