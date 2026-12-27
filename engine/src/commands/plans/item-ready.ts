@@ -7,7 +7,7 @@ import { jsonPage, shown } from "./item-meta.ts";
 import { locateNamed, viewPlan, type Plan, type PlansEnv } from "./plan-file.ts";
 import { readHost, show, type ReadHost } from "./read-host.ts";
 import { held, holdOf, itemHolds, openRequests, type Records, type Request } from "./records.ts";
-import { isClosed, itemsLayout, stateKind } from "./table.ts";
+import { isClosed, itemsLayout, stateKind, type Layout } from "./table.ts";
 
 const SPEC: Spec = { command: "item", valued: {}, switches: [], required: [] };
 const CAP = 10;
@@ -45,6 +45,10 @@ export function readQueue(
   const layout = itemsLayout(file);
   if (layout !== undefined && (!layout.columns.has("id") || layout.rows.some((r) => !r.wide)))
     deferNow("unsupported Items table");
+  return { path, file, flags, host, ...projectQueue(file, layout, host, openRequests(path)) };
+}
+
+function projectQueue(file: Plan, layout: Layout | undefined, host: ReadHost, requests: Request[]) {
   const rows = layout === undefined ? [] : graphRows(layout);
   project(rows, host.folded);
   const paused = itemHolds(file, layout);
@@ -53,8 +57,8 @@ export function readQueue(
       .filter((r) => stateKind(r.state, host.folded) === "done" || held(paused, r.id))
       .map((r) => r.id),
   );
-  const pending = openRequests(path).filter((request) => !closed.has(request.item));
-  return { path, file, rows, flags, host, paused, pending };
+  const pending = requests.filter((request) => !closed.has(request.item));
+  return { rows, paused, pending };
 }
 
 /** `orch.py item ready <plan> [--json]`: the ready queue of a plain plan. */
@@ -62,11 +66,7 @@ export function runReady(plan: string, rest: readonly string[], env: PlansEnv): 
   const queue = readQueue(plan, rest, env, ["--json"]);
   if ("status" in queue) return queue;
   const { path, rows, flags, host, paused, pending } = queue;
-  const height = heights(rows);
-  const reserved = new Set(pending.map((request) => request.item));
-  const ready = rows
-    .filter((row) => row.readiness === "ready" && !reserved.has(row.id) && !held(paused, row.id))
-    .sort((a, b) => (height.get(b.id) ?? 0) - (height.get(a.id) ?? 0));
+  const { height, ready } = readyRows(rows, paused, pending);
   if (flags.has("--json")) {
     if (pending.length > 0 || paused.size > 0) deferNow("JSON page of a paused or dispatched plan");
     const data = `{"plan":${compact(path)},"ready":${compact(ready.map((r) => ({ id: r.id, title: r.title, height: height.get(r.id) ?? 0 })))},"pending":[],"state_prefixes":${compact(host.prefixes)},"state_prefixes_folded":${compact(host.folded)}}`;
@@ -74,23 +74,65 @@ export function runReady(plan: string, rest: readonly string[], env: PlansEnv): 
     if (Buffer.byteLength(out + "\n") > JSON_LIMIT) deferNow("JSON page past the byte budget");
     return show(env, [out]);
   }
+  return show(env, queueLines(path, paused, pending, ready.map(readyLine)));
+}
+
+function readyRows(rows: GraphRow[], paused: Records, pending: Request[]) {
+  const height = heights(rows);
+  const reserved = new Set(pending.map((request) => request.item));
+  const ready = rows
+    .filter((row) => row.readiness === "ready" && !reserved.has(row.id) && !held(paused, row.id))
+    .sort((a, b) => (height.get(b.id) ?? 0) - (height.get(a.id) ?? 0));
+  return { height, ready };
+}
+
+const readyLine = (row: GraphRow) => `ready: ${shown(row.id, 60)} ${handoffText(row.title)}`;
+
+export function advance(
+  host: ReadHost,
+  file: Plan,
+  layout: Layout,
+  requests: Request[],
+  reserve: ((row: GraphRow) => string[]) | undefined,
+): string[] {
+  const { rows, paused, pending } = projectQueue(file, layout, host, requests);
+  const { ready } = readyRows(rows, paused, pending);
+  return queueLines(
+    file.path,
+    paused,
+    pending,
+    reserve ? ready.flatMap(reserve) : ready.map(readyLine),
+    reserve !== undefined,
+  );
+}
+
+function queueLines(
+  path: string,
+  paused: Records,
+  pending: Request[],
+  ready: string[],
+  report = false,
+): string[] {
   const lines = [
     ...pending.map(
       (r) => `reconcile: ${shown(r.item, 60)} --dispatch ${shown(r.step, 80)} request ${r.key}`,
     ),
-    ...ready.map((row) => `ready: ${shown(row.id, 60)} ${handoffText(row.title)}`),
+    ...ready,
   ];
   const more = lines.length > CAP ? [`… ${lines.length - CAP} more (rerun with --full)`] : [];
   const scopes = paused.has("plan") ? ["plan"] : [...paused.keys()];
   const decisions = [
     ...scopes.map((key) => holdOf(path, key)),
     ...(pending.length > 0 ? ["reconcile the listed dispatch requests"] : []),
-    ...(ready.length > 0 ? ["select and prepare the next step for each listed ready item"] : []),
+    ...(ready.length > 0
+      ? [
+          report
+            ? "select the next step and run its listed reservation"
+            : "select and prepare the next step for each listed ready item",
+        ]
+      : []),
+    ...(report ? ["run the listed report commands"] : []),
     ...(lines.length > CAP ? ["rerun with --full for remaining items"] : []),
   ];
-  return show(env, [
-    ...lines.slice(0, CAP),
-    ...more,
-    `action: ${decisions.join("; then ") || "none"}`,
-  ]);
+  return [...lines.slice(0, CAP), ...more, `action: ${decisions.join("; then ") || "none"}`];
 }

@@ -141,8 +141,7 @@ export function assignThreads(
   return undefined;
 }
 
-/** What a row moved to in-progress without a thread is told to run. */
-export function inProgressAction(plan: Plan, env: PlansEnv, id: string): string {
+export function itemTarget(plan: Plan, env: PlansEnv): string {
   const raw = env.env.AGENT_ORCHESTRATION_ASSETS;
   const assets =
     raw !== undefined && raw !== ""
@@ -153,7 +152,11 @@ export function inProgressAction(plan: Plan, env: PlansEnv, id: string): string 
   const std = !MODES.has(slug) && !slug.startsWith("-") && namesPlan(env, assets, slug, plan.path);
   const rel = relative(env.cwd, plan.path);
   const target = std ? slug : rel === basename(rel) || rel.startsWith("-") ? `./${rel}` : rel;
-  return `fill <id> and <harness> from the dispatch and run orch.py item ${quoted(target)} ${quoted(id)} '--thread=<id>' '--thread-harness=<harness>'`;
+  return quoted(target);
+}
+
+export function inProgressAction(plan: Plan, env: PlansEnv, id: string): string {
+  return `fill <id> and <harness> from the dispatch and run orch.py item ${itemTarget(plan, env)} ${quoted(id)} '--thread=<id>' '--thread-harness=<harness>'`;
 }
 
 /** Plain words no flag takes as its value (a `valued` flag takes the next): argparse's leftovers. */

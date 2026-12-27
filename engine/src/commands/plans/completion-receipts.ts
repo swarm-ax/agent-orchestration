@@ -1,0 +1,80 @@
+import { createHash } from "node:crypto";
+
+import { pythonRegex } from "../../parity/regex.ts";
+import { writeAtomic } from "../board/snapshot.ts";
+import { deferNow, handled, type CommandResult } from "../shared/result.ts";
+import { pendingRequests, readReceipts } from "./records.ts";
+export type Receipt = {
+  item: string;
+  step: string;
+  state: string;
+  thread?: string;
+  run?: string;
+  target?: string;
+  applied?: boolean;
+  retired?: string;
+};
+export type Book = Record<string, Receipt>;
+const nonAscii = pythonRegex(String.raw`[^\x00-\x7e]`, "g");
+const ascii = (text: string) =>
+  text.replace(nonAscii, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+export const dump = (book: Book): string => ascii(JSON.stringify(book, null, 2)) + "\n";
+
+export function transition(kind: string, ...parts: (string | string[])[]): string {
+  const encode = (list: string[]) => "[" + list.map((v) => JSON.stringify(v)).join(", ") + "]";
+  const body = parts.map((v) => (typeof v === "string" ? JSON.stringify(v) : encode(v))).join(", ");
+  return (
+    kind +
+    "-" +
+    createHash("sha256")
+      .update(ascii("[" + body + "]"))
+      .digest("hex")
+      .slice(0, 32)
+  );
+}
+
+export function receipts(path: string): Book {
+  const raw = readReceipts(path);
+  pendingRequests(raw);
+  // Reject extensions whose numbers or integer keys would change on a JSON round trip.
+  const fields = [
+    "item",
+    "step",
+    "state",
+    "thread",
+    "harness",
+    "run",
+    "repo",
+    "target",
+    "applied",
+    "retired",
+  ];
+  for (const value of Object.values(raw))
+    if (
+      Object.entries(value as Receipt).some(
+        ([k, v]) => !fields.includes(k) || (k === "target" && typeof v !== "string"),
+      )
+    )
+      deferNow("dispatch receipt needs Python");
+  return raw as Book;
+}
+
+export function save(
+  path: string,
+  before: string | undefined,
+  after: string[],
+  write: () => CommandResult,
+): CommandResult {
+  const failed = handled(1, [
+    "action: use a readable plan file and grant write access for item updates",
+  ]);
+  try {
+    if (before !== undefined && !writeAtomic(path, before)) return failed;
+    const result = write();
+    if (result.status !== "handled" || result.exitCode !== 0) return result;
+    for (const data of after) if (!writeAtomic(path, data)) return failed;
+    return result;
+  } catch {
+    return failed;
+  }
+}

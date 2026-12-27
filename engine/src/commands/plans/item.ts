@@ -1,7 +1,6 @@
 import { basename } from "node:path";
 
 import { runItem } from "../../commands-plans/entry.ts";
-import { pyStrip } from "../../commands-plans/types.ts";
 import { parseFlagsWith, type Flags, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
 import {
@@ -12,6 +11,7 @@ import {
   reviseQuestion,
   stripValues,
 } from "./item-changes.ts";
+import { completeEvent } from "./item-complete.ts";
 import * as m from "./item-meta.ts";
 import {
   assignThreads,
@@ -309,7 +309,7 @@ const ADVISORY = "advisory: removed URL credentials or forge query/fragment from
 
 /**
  * `orch.py item <plan> <id-or-title>` mutations on an existing row of a UTF-8 plan file.
- * The modes (`ready` is `item-ready.ts`), `--dispatch`, `--complete-event`, `--from` and
+ * The modes (`ready` is `item-ready.ts`), `--dispatch`, `--from` and
  * `--by-ref` defer. A `--ref` the rewrite changes puts its advisory first on stderr; with
  * `--ref`, the fallback to `runItem` always defers.
  */
@@ -326,6 +326,8 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
       [name, sel].some((s) => s.startsWith("-"))
     )
       return runItem(argv, env);
+    if (rest.some((s) => s === "--complete-event" || s.startsWith("--complete-event=")))
+      return completeEvent(env, name, sel, rest);
     const taken = takeThreads(rules, rest, Object.keys(SPEC.valued));
     const { flags: given, extras } = leftovers(taken.rest, Object.keys(SPEC.valued));
     const [flags, cleaned] = cleanRef(parseFlagsWith(rules, SPEC, given));
@@ -350,7 +352,7 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
     const bad = badValue(changes, threads);
     if (bad !== undefined) return fin(handled(1, [`action: ${bad}`]));
     stripValues(changes);
-    const item = pyStrip(sel);
+    const item = m.pyStrip(sel);
     if (item === "" || !m.pyPrintable(sel))
       return fin(handled(1, ["action: give the item a single-line title or ID"]));
     try {

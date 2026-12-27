@@ -167,10 +167,9 @@ function request(key: string, record: unknown): Request | undefined {
     : { key, item: String(item), step: String(step) };
 }
 
-/** The requests of `<plan>.dispatch.json` that no thread or retirement has settled. */
-export function openRequests(plan: string): Request[] {
+export function readReceipts(plan: string): Record<string, unknown> {
   const path = `${plan}.dispatch.json`;
-  if (isAbsent(path)) return [];
+  if (isAbsent(path)) return {};
   const info = lstatSync(path);
   if (!info.isFile() || info.size > MAX_BYTES) deferNow("dispatch receipts are not a plain file");
   let parsed: unknown;
@@ -181,5 +180,13 @@ export function openRequests(plan: string): Request[] {
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
     deferNow("invalid dispatch receipts");
+  return parsed as Record<string, unknown>;
+}
+
+export function pendingRequests(parsed: Record<string, unknown>): Request[] {
   return Object.entries(parsed).flatMap(([key, record]) => request(key, record) ?? []);
+}
+
+export function openRequests(plan: string): Request[] {
+  return pendingRequests(readReceipts(plan));
 }
