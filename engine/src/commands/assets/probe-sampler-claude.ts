@@ -26,7 +26,7 @@ type Options = {
   env?: s.Env;
   request?: (url: string, headers: Record<string, string>) => Reply;
 };
-type Window = s.UsageWindow & { informational?: true; status?: "exhausted"; observed_at?: string };
+type Window = { -readonly [K in keyof s.ProbeRecord]: s.ProbeRecord[K] };
 
 const dict = (value: unknown): s.ProbeConfig => (s.isRecord(value) ? value : {});
 const finite = (value: unknown): value is number =>
@@ -129,7 +129,11 @@ function retrySeconds(value: string | undefined, now: s.ProbeNow): number {
   return Math.min(Math.max(0, Math.trunc((at - now.ms) / 1000)), 86_400);
 }
 
-function standardWindow(value: unknown, window: string, now: s.ProbeNow): Window | undefined {
+function standardWindow(
+  value: unknown,
+  window: string,
+  now: s.ProbeNow,
+): s.UsageWindow | undefined {
   if (!s.isRecord(value) || value.utilization === undefined || value.utilization === null)
     return undefined;
   const reset = resetTime(value.resets_at, now);

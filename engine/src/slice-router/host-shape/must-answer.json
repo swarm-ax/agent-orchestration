@@ -1117,17 +1117,17 @@
   },
   {
     "args": ["probe", "--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol"],
-    "expect": "handled",
+    "expect": "deferred: probe --available needs discovery",
     "stage": 4
   },
   {
     "args": ["probe", "--capabilities"],
-    "expect": "handled",
+    "expect": "deferred: invalid or scoped provider aliases",
     "stage": 4
   },
   {
     "args": ["probe", "--init"],
-    "expect": "handled",
+    "expect": "deferred: live probe cwd",
     "stage": 4
   },
   {
@@ -1142,7 +1142,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "handled",
+    "expect": "deferred: invalid or scoped provider aliases",
     "stage": 4
   },
   {
@@ -1172,17 +1172,17 @@
       ".",
       "--dry-run"
     ],
-    "expect": "handled",
+    "expect": "deferred: repo aliases need Python",
     "stage": 4
   },
   {
     "args": ["followups"],
-    "expect": "handled",
+    "expect": "deferred: reviewer selection: provider aliases need the harness view",
     "stage": 4
   },
   {
     "args": ["followups", "--due", "--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol"],
-    "expect": "handled",
+    "expect": "deferred: reviewer selection: provider aliases need the harness view",
     "stage": 4
   },
   {
@@ -1864,17 +1864,17 @@
   },
   {
     "args": ["probe", "--provider", "codex"],
-    "expect": "handled",
+    "expect": "deferred: live probe cwd",
     "stage": 4
   },
   {
     "args": ["probe", "--provider", "bramble-account"],
-    "expect": "handled",
+    "expect": "deferred: live probe cwd",
     "stage": 4
   },
   {
     "args": ["failure", "boom", "--ref", "item-7", "--role", "implementer", "--repo", "."],
-    "expect": "handled",
+    "expect": "deferred: repo aliases need Python",
     "stage": 4
   },
   {
@@ -1891,7 +1891,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "handled",
+    "expect": "deferred: invalid or scoped provider aliases",
     "stage": 4
   },
   {
@@ -1907,7 +1907,7 @@
       "--ref",
       "orchestrator-self-t-1"
     ],
-    "expect": "handled",
+    "expect": "deferred: invalid or scoped provider aliases",
     "stage": 4
   },
   {
@@ -1925,7 +1925,7 @@
       "--schedule",
       "wake-1"
     ],
-    "expect": "handled",
+    "expect": "deferred: invalid or scoped provider aliases",
     "stage": 4
   },
   {

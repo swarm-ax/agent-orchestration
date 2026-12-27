@@ -52,7 +52,7 @@ export const maps = (v: YamlValue | undefined): YamlMap[] => {
 };
 // Exhaust handles a boolean manual reset after selection. Keep it on the original assets.
 export function requireExhaustSelectionAssets(assets: YamlMap, path: string): void {
-  const providers = maps(assets.get("providers")).map((pool) => {
+  const providers = maps(assets.get("providers")).map((pool): YamlValue => {
     if (typeof pool.get("manual_reset") !== "boolean") return pool;
     const copy = new Map(pool);
     copy.delete("manual_reset");

@@ -163,7 +163,7 @@ export function scopeState(scope: Scope, nowMs: number, off = 0): ScopeState {
   const lock = parseTime(lockText, off);
   const times = lock === null ? resets : [...resets, lock];
   if (resets.includes(null) || times.length === 0) return { status, expired: false };
-  if (Math.max(...(times as number[])) > nowMs) return { status, expired: false };
+  if (times.some((time) => time !== null && time > nowMs)) return { status, expired: false };
   const open = (w: { resets_at?: string | null }) =>
     (parseTime(w.resets_at, off) ?? Infinity) > nowMs;
   const low = (scope.windows ?? []).some((w) => w.status === "low" && open(w));

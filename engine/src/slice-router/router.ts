@@ -47,6 +47,10 @@ export const PORTED_COMMANDS: readonly string[] = [
   "operator-turn",
   "prod-check",
   "status",
+  "exhaust",
+  "failure",
+  "followups",
+  "probe",
   "worktrees",
 ];
 
