@@ -72,7 +72,7 @@ export function ledgerNames(
   const candidates = new Map<string, string[]>();
   for (const [, row] of entries) {
     const repo = row.get("repo");
-    if (typeof repo !== "string") continue;
+    if (typeof repo !== "string" || row.get("component") === TELEMETRY) continue;
     if (ledgerRefKey(row.get("ref")) !== rk) {
       const shadow = item && !reported ? checkoutClaim(row, item) : null;
       if (emit && shadow !== null) {

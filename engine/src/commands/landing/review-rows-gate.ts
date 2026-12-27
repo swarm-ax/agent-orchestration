@@ -24,6 +24,7 @@ export interface LandingRowsInput {
   readonly holdOnly: boolean;
 }
 
+const TELEMETRY = "skill:agent-orchestration";
 const hasRangeDiff = (r: Row): boolean =>
   Object.hasOwn(r, "scope") || Object.hasOwn(r, "old_base") || Object.hasOwn(r, "old_head");
 function pyRefStr(value: unknown): string {
@@ -74,6 +75,7 @@ export function landingRows(input: LandingRowsInput): Row[] {
   const matched: Positioned<readonly [number, unknown]>[] = [];
   const item = legacy.parseForgeItem(input.ref);
   for (const [pos, raw] of input.entries) {
+    if (raw.get("component") === TELEMETRY) continue;
     if (raw.get("event") !== "review-round" && raw.get("event") !== "review-cap") continue;
     const mapped = mappedRow(input, raw);
     if (mapped && raw.get("event") === "review-cap")
@@ -178,6 +180,7 @@ export function legacyCandidate(
     return null;
   for (const [, raw] of input.entries) {
     if (
+      raw.get("component") === TELEMETRY ||
       raw.get("event") !== "review-round" ||
       raw.get("base") !== base ||
       raw.get("head") !== head ||

@@ -230,7 +230,7 @@ void test("H9: exact implementation receipts on both labels enable only independ
       [true, false],
       [false, true],
       [true, true],
-    ]) {
+    ] as const) {
       const fx = fixture(t);
       const impl = {
         ...author,

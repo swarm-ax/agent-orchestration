@@ -10,6 +10,8 @@ import { entryRole, ledgerRefKey } from "./governance.ts";
 
 export { ledgerRefKey };
 
+const TELEMETRY = "skill:agent-orchestration";
+
 function matches(p: LandingPolicy, ref: unknown, project: boolean) {
   const key = (value: unknown) => (project ? ledgerRefKey(value) : value);
   return key(ref) === key(p.ref) || Boolean(p.legacyItem && key(ref) === key(p.legacyItem.ref));
@@ -24,6 +26,7 @@ export function receiptFor(
     let evidence: Row | undefined;
     for (const [, raw] of entries) {
       if (
+        raw.get("component") === TELEMETRY ||
         raw.get("event") !== "implementation" ||
         raw.get("base") !== base ||
         raw.get("head") !== head ||
@@ -54,7 +57,11 @@ export function authorRuns(
     const runs = new Set<string>();
     for (const [, r] of entries(strict)) {
       const ev = r.get("event");
-      if (ev !== "self-review" && ev !== "select" && ev !== "complete") continue;
+      if (
+        r.get("component") === TELEMETRY ||
+        (ev !== "self-review" && ev !== "select" && ev !== "complete")
+      )
+        continue;
       if (
         ev !== "self-review" &&
         !["implementer", "orchestrator"].includes(String(entryRole({ role: r.get("role") })))
@@ -79,6 +86,7 @@ export function scopeRows(
   const rows: LandingPolicy["approvalAssets"][] = [];
   for (const [, r] of entries) {
     if (
+      r.get("component") === TELEMETRY ||
       !selections.has(r.get("event")) ||
       aliasRepo(r.get("repo"), p.aliases) !== p.repo ||
       (cap ? capRefKey(r.get("ref")) !== capRefKey(p.ref) : !matches(p, r.get("ref"), true))
