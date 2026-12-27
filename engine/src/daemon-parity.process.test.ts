@@ -142,6 +142,32 @@ await test("daemon CLI selects only exact ts at startup, independently of the ca
   }
 });
 
+await test("fast and slow deferred mutations report missing Python before caller skew", async (t) => {
+  const { dir, start } = isolate(t);
+  cpSync("contracts", dir + "/engine/contracts", { recursive: true });
+  writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
+  process.env.PATH = dir;
+  process.env.AO_DAEMON_BACKEND = "ts";
+  const child = start();
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  const { remote } = await client(dir);
+  const requests = [deferred(1), call(2, "probe", ["--idempotency-key=k2"])];
+  const replies = [];
+  for (const mutation of requests)
+    replies.push(JSON.parse((await remote(JSON.stringify(mutation))) ?? "null") as unknown);
+  assert.deepEqual(
+    replies,
+    requests.map(({ id }) => ({
+      jsonrpc: "2.0",
+      id,
+      error: {
+        code: -32000,
+        message: "Python unavailable for deferred RPC; action: install python3",
+      },
+    })),
+  );
+});
+
 await test("Node daemon without Python matches a keyed log and replay where flock is available", async (t) => {
   if (!existsSync("/usr/bin/flock")) return t.skip("keyed writes require flock");
   const { dir, start } = isolate(t);
