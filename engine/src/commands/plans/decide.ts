@@ -1,10 +1,10 @@
 import { basename } from "node:path";
 
 import { runDecide } from "../../commands-plans/entry.ts";
-import { isPrintable, pyStrip } from "../../commands-plans/types.ts";
+import { pyStrip } from "../../commands-plans/types.ts";
 import { parseFlagsWith, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
-import { quoted, RULES } from "./hold.ts";
+import { quoted } from "./hold.ts";
 import * as meta from "./item-meta.ts";
 import { editPlan, locateNamed, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
 import { decideHost, type Host } from "./read-host.ts";
@@ -93,7 +93,8 @@ function deciding(
  */
 export function runPlansDecide(argv: readonly string[], env: PlansEnv): CommandResult {
   return guarded(() => {
-    for (const token of argv) RULES.token(token);
+    const rules = meta.argumentRules(env);
+    for (const token of argv) rules.token(token);
     const [name, item, dec, ...rest] = argv;
     if (
       name === undefined ||
@@ -102,7 +103,7 @@ export function runPlansDecide(argv: readonly string[], env: PlansEnv): CommandR
       [name, item, dec].some((s) => s.startsWith("-"))
     )
       return runDecide(argv, env);
-    const flags = parseFlagsWith(RULES, SPEC, rest);
+    const flags = parseFlagsWith(rules, SPEC, rest);
     const sourceRaw = flags.get("--source");
     const source = typeof sourceRaw === "string" ? sourceRaw : undefined;
     const { stamp, micro } = meta.parseNow(flags.get("--now"), env);
@@ -111,7 +112,11 @@ export function runPlansDecide(argv: readonly string[], env: PlansEnv): CommandR
     if (path === undefined) return runDecide(argv, env);
     if (!meta.ITEM_ID.test(item)) return handled(1, ["action: pass an existing item ID"]);
     const text = pyStrip(dec);
-    if (text === "" || !isPrintable(text) || (source !== undefined && !meta.isThreadId(source)))
+    if (
+      text === "" ||
+      !meta.pyPrintable(text) ||
+      (source !== undefined && !meta.isThreadId(source))
+    )
       return handled(1, [
         "action: pass a nonempty single-line decision and a valid source thread ID",
       ]);

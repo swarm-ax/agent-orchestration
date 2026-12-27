@@ -1,12 +1,12 @@
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { runPlan } from "../../commands-plans/entry.ts";
-import { isPrintable, pyStrip } from "../../commands-plans/types.ts";
+import { absent, pyStrip } from "../../commands-plans/types.ts";
+import { opaqueArgument, pyPrintable, utf8Io } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { parseFlagsWith, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
-import { isAbsent } from "../shared/sandbox.ts";
-import { quoted, RULES } from "./hold.ts";
+import { quoted } from "./hold.ts";
 import {
   editPlan,
   locate,
@@ -72,10 +72,10 @@ function stampOf(text: string | true | undefined): string {
 /** What the oracle would also read or run around a close: receipts, the forge cache, an evidence store. */
 function requireQuiet(env: PlansEnv, plan: Plan): void {
   const cache = join(dirname(resolve(env.cwd, env.assetsPath)), ".forge-states.json");
-  if (!isAbsent(`${plan.path}.dispatch.json`) || !isAbsent(cache))
+  if (!absent(`${plan.path}.dispatch.json`) || !absent(cache))
     deferNow("dispatch receipts or the forge cache present");
   const dirs = (env.env.PATH ?? "").split(":");
-  if (dirs.some((dir) => !isAbsolute(dir) || !isAbsent(join(dir, "swarmready"))))
+  if (dirs.some((dir) => !isAbsolute(dir) || !absent(join(dir, "swarmready"))))
     deferNow("an evidence store may be on PATH");
 }
 
@@ -125,12 +125,23 @@ export function runPlansClose(argv: readonly string[], env: PlansEnv): CommandRe
   return guarded(() => {
     const [, name, ...rest] = argv;
     if (name === undefined || name.startsWith("-") || !SAFE.test(name)) return runPlan(argv, env);
-    const flags = parseFlagsWith(RULES, SPEC, rest);
+    utf8Io(env.env);
+    const flags = parseFlagsWith(
+      {
+        token: (token) => opaqueArgument(token, env.env),
+        value: (value) => {
+          opaqueArgument(value, env.env);
+          return true;
+        },
+      },
+      SPEC,
+      rest,
+    );
     const note = pyStrip(String(flags.get("--note") ?? ""));
     const outcome = String(flags.get("--outcome") ?? "done");
     const stamp = stampOf(flags.get("--now"));
     requireSandbox(env, true);
-    if (note === "" || !isPrintable(note))
+    if (note === "" || !pyPrintable(note))
       return handled(1, ["action: give --note a single-line closing reason"]);
     const path = locate(env, name);
     if (path === undefined) return runPlan(argv, env);

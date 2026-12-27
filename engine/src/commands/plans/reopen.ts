@@ -5,7 +5,6 @@ import { runPlansClose } from "./close.ts";
 import { editPlan, locateNamed, type PlansEnv } from "./plan-file.ts";
 import { holdHost } from "./read-host.ts";
 
-const SAFE = pythonRegex(String.raw`^[\x21-\x7e]+\Z`);
 const CLOSED = pythonRegex(String.raw`^<!-- orch:closed [^ ]+ -->\Z`);
 
 /**
@@ -18,9 +17,9 @@ export function runPlansReopen(argv: readonly string[], env: PlansEnv): CommandR
     const [operation, name] = argv;
     if (operation === "close") return runPlansClose(argv, env);
     const plain = argv.length === 2 && operation === "reopen" && name !== undefined;
-    if (!plain || name.startsWith("-") || !SAFE.test(name)) return runPlan(argv, env);
+    if (!plain || name.startsWith("-")) return runPlan(argv, env);
     holdHost(env, true);
-    const path = locateNamed(env, name);
+    const path = locateNamed(env, name, true);
     if (path === undefined) return runPlan(argv, env);
     return editPlan(env, path, (plan) => {
       if (plan.span === undefined)

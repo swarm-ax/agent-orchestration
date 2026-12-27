@@ -1,5 +1,5 @@
-// `orch_ledger_fields._clean_note`, for the printable ASCII `commands-ledger/argv.ts` admits: there
-// Python's whitespace is the space alone and `\w` and ignore-case agree with Node's.
+// `orch_ledger_fields._clean_note` for printable text in the host's opaque set. Space is
+// the only whitespace, the regex word and case rules agree, and BMP characters take one unit.
 import { pythonRegex } from "../../parity/regex.ts";
 import { redactSecretValues } from "../landing/forge/redact.ts";
 

@@ -123,7 +123,7 @@ const cases: Case[] = [
   c("friction with a cleaned note and no category", [rub({ note: "see /a/b", category: null })]),
   d("friction with a URL in the note", [rub({ note: "see https://me:pw@example.test/a" })]),
   d("friction with a tab in the note", [rub({ note: "a\tb" })]),
-  d("friction with a non-ASCII note", [rub({ note: "caf\u00e9" })]),
+  c("friction with a non-ASCII note", [rub({ note: "caf\u00e9" })]),
   ...["7", "o/r#7", "#0", "#07", "#1234567890", "#-1", "#7 ", "# 7", "issue-7", "#x"].map((issue) =>
     d(`friction --issue ${JSON.stringify(issue)}`, [rub({}, "--issue", issue)]),
   ),
