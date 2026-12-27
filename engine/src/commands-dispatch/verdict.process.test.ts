@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   mkdtempSync,
   readFileSync,
@@ -55,6 +56,9 @@ const cases: Case[] = [
   {
     name: "unsafe reviews WAL without a lock database",
     files: { "ledger.jsonl.reviews.lock.sqlite-wal": "unsafe WAL" },
+    prepare({ work }) {
+      chmodSync(join(work, "../home/ledger.jsonl.reviews.lock.sqlite-wal"), 0o644);
+    },
     defers: true,
   },
   ...[

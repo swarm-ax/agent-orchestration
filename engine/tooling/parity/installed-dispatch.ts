@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   copyFileSync,
   cpSync,
   mkdirSync,
@@ -285,7 +286,8 @@ function check(binary: string): void {
 
     const lock = ledger + ".reviews.lock.sqlite";
     rmSync(lock);
-    writeFileSync(lock + "-wal", "unsafe WAL", { mode: 0o644 });
+    writeFileSync(lock + "-wal", "unsafe WAL");
+    chmodSync(lock + "-wal", 0o644);
     writeFileSync(ledger, reviewSeed);
     const before = ledgerFiles(home);
     const deferred = call(repo, [installed, ...args], true);
