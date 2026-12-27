@@ -114,17 +114,19 @@ function compared(at: Box): void {
     closed,
     updated: Math.floor(mtime),
     rows:
-      rows?.map(({ problem: _problem, harnesses: _harnesses, needs, decision, ...read }) => {
-        const {
-          decisions: _decisions,
-          asked: _asked,
-          rejected: _rejected,
-          decisionsCol: _decisionsCol,
-          askedCol: _askedCol,
-          ...row
-        } = read;
-        return { ...row, needs, decision };
-      }) ?? null,
+      rows?.map(
+        ({ note: _note, problem: _problem, harnesses: _harnesses, needs, decision, ...read }) => {
+          const {
+            decisions: _decisions,
+            asked: _asked,
+            rejected: _rejected,
+            decisionsCol: _decisionsCol,
+            askedCol: _askedCol,
+            ...row
+          } = read;
+          return { ...row, needs, decision };
+        },
+      ) ?? null,
   }));
   assert.deepEqual(mine, JSON.parse(done.stdout));
 }
