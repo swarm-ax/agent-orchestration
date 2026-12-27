@@ -1,7 +1,7 @@
 import { dirname } from "node:path";
 
 import { runPause, runResume } from "../../commands-plans/entry.ts";
-import { pyStrip } from "../../commands-plans/types.ts";
+import { isPrintable, pyStrip } from "../../commands-plans/types.ts";
 import { pyRepr } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { parseFlagsWith, type Rules, type Spec } from "../shared/argv.ts";
@@ -25,7 +25,6 @@ export const RULES: Rules = {
   value: (value) => SAFE.test(value),
 };
 const SHELL_SAFE = pythonRegex(String.raw`^[A-Za-z0-9_@%+=:,./-]+\Z`);
-const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 
 const spec = (command: string, names: string[]): Spec => ({
   command,
@@ -86,7 +85,7 @@ function decide(
     lines = [`resumed: ${key}`, `action: ${remaining}`];
   } else if (command === "pause") {
     const text = pyStrip(reason);
-    if (text === "" || !PRINTABLE.test(reason))
+    if (text === "" || !isPrintable(reason))
       return fail(`invalid reason ${pyRepr(reason)}; use nonempty single-line text`);
     requireNoChildren(plan, plan.span);
     records.set("plan", text);
@@ -128,7 +127,7 @@ export function runPlansHold(
     const name = flags.get("--plan");
     const reason = flags.get("--reason");
     const item = flags.get("--item");
-    if (typeof item === "string" && (!PRINTABLE.test(item) || item === ""))
+    if (typeof item === "string" && (!isPrintable(item) || item === ""))
       return deferNow("item resume needs a printable item ID");
     if (typeof name !== "string" || (command === "pause") !== (typeof reason === "string"))
       return deferNow("argparse decides");

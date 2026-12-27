@@ -1,7 +1,7 @@
 import { text, type Flags } from "../../commands-ledger/argv.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
-import { refIdentity, safeNote } from "./attempt.ts";
+import { refIdentity } from "./attempt.ts";
 import {
   ledgerAt,
   ledgerBeside,
@@ -167,7 +167,6 @@ export function logRevert(flags: Flags, env: LedgerMutationEnv, checkout: Where)
     if (value !== "") shas[key] = SHA.test(value) ? value.toLowerCase() : deferNow("commit SHA");
   }
   const note = text(flags, "--note");
-  if (flags.has("--note") && !safeNote(note)) deferNow("note needs the redaction rules");
   const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
   const { repo, unknown } = noteRepo(flags, checkout, assets);
   append(flags, env, assets, false, (ts) => ({

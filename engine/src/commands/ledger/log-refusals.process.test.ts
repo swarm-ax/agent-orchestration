@@ -94,11 +94,10 @@ const cases: Case[] = [
     "\u2014".repeat(200),
   ].map((note) => c(`friction note ${JSON.stringify(note.slice(0, 20))}`, [rub({ note })])),
   c("friction note with a path and a dash", [rub({ note: "see /a/b\u2014c and token: x\u2014y" })]),
-  ...["caf\u00e9", "half \u00bd", "\u2460 one", "no\u00a0break", "\ud83d\ude00", "bad \ufffd"].map(
-    (note) =>
-      c(`friction note ${JSON.stringify(note)} stays with Python`, [rub({ note })], {
-        defers: true,
-      }),
+  ...["half \u00bd", "\u2460 one", "no\u00a0break", "\ud83d\ude00", "bad \ufffd"].map((note) =>
+    c(`friction note ${JSON.stringify(note)} stays with Python`, [rub({ note })], {
+      defers: true,
+    }),
   ),
   c("a ref with punctuation stays with Python", [rub({ ref: "a\u2014b" })], { defers: true }),
 ];

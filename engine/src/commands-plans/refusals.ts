@@ -1,11 +1,11 @@
 import { pyRepr } from "../core/entry.ts";
+import { opaqueArgument, pyPrintable, utf8Io } from "../host/text.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import {
   deferNow,
   flagValue,
   guarded,
   handled,
-  isAscii,
   isPrintable,
   missingPlan,
   pyStrip,
@@ -25,6 +25,8 @@ const itemId = pythonRegex("^[A-Za-z0-9][A-Za-z0-9._-]*$");
 
 export function runPlan(argv: readonly string[], env: PlansEnv): PlanCommandResult {
   return guarded(() => {
+    const locale = env.env ?? {};
+    utf8Io(locale);
     const args = readArgs(argv, ["--note", "--outcome"], []);
     const [operation, plan, ...extra] = args.positionals;
     const outcome = flagValue(args, "--outcome");
@@ -36,8 +38,9 @@ export function runPlan(argv: readonly string[], env: PlansEnv): PlanCommandResu
     missingPlan(env, plan);
     if (operation === "reopen" && (note !== undefined || outcome !== undefined))
       return refusal("pass --note and --outcome only to plan close");
+    opaqueArgument(note ?? "", locale);
     const text = pyStrip(note ?? "");
-    if (operation === "close" && (text === "" || !isPrintable(text)))
+    if (operation === "close" && (text === "" || !pyPrintable(text)))
       return refusal("give --note a single-line closing reason");
     return refusal("restore read and write access to the plan and its receipts");
   });
@@ -65,10 +68,12 @@ export function runItem(argv: readonly string[], env: PlansEnv): PlanCommandResu
 
 export function runDecide(argv: readonly string[], env: PlansEnv): PlanCommandResult {
   return guarded(() => {
+    const locale = env.env ?? {};
+    utf8Io(locale);
     const args = readArgs(argv, [], ["--reject"]);
     const [plan, item, decision, ...extra] = args.positionals;
     if (plan === undefined || item === undefined || extra.length > 0) deferNow("argparse decides");
-    if (decision !== undefined && !isAscii(decision)) deferNow("non-ASCII decision");
+    opaqueArgument(decision ?? "", locale);
     requirePristine(env);
     missingPlan(env, plan);
     if (!itemId.test(item)) return refusal("pass an existing item ID");
@@ -77,7 +82,7 @@ export function runDecide(argv: readonly string[], env: PlansEnv): PlanCommandRe
       return refusal("plan not found");
     }
     const text = pyStrip(decision ?? "");
-    if (text === "" || !isPrintable(text))
+    if (text === "" || !pyPrintable(text))
       return refusal("pass a nonempty single-line decision and a valid source thread ID");
     return deferNow("a decision records a gate and a ledger row");
   });

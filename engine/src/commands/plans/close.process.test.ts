@@ -352,7 +352,6 @@ for (const args of [
   ["close", "-p"],
   ["close", "~/p.md", "--note", "x"],
   ["close", "p\0.md", "--note", "x"],
-  ["close", "p.md", "--note", "caf\u00e9"],
   ["close", "p.md", "--note", "a\0b"],
   ["close", "../p.md", "--note", "x"],
   ["close", "d//p.md", "--note", "x"],

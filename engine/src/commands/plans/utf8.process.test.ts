@@ -12,10 +12,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import process from "node:process";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { runPlanCheck } from "../../commands-plans/entry.ts";
 import { comparable } from "../shared/lock-files.process.test.ts";
 import {
   runPlansDecide,
@@ -36,6 +36,7 @@ const orch =
     : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
 const PATH = `${dirname(execFileSync("which", ["python3"], { encoding: "utf8" }).trim())}:/bin`;
 const NOW = ["--now", "2026-02-03T04:05:06+02:00"];
+const PROSE = "áéíóúñ—«»";
 
 const plan = (rows: string[], extra: string[] = []): string =>
   [
@@ -68,12 +69,14 @@ const RUN: Readonly<Record<string, Run>> = {
   pause: runPlansPause,
   resume: runPlansResume,
   plan: runPlansReopen,
+  "plan-check": runPlanCheck,
 };
 type Case = {
   name: string;
   command: string;
   args: string[];
   text?: string;
+  file?: string;
   env?: Record<string, string>;
   assets?: string;
   defers?: boolean;
@@ -88,6 +91,30 @@ const defers = (name: string, extra: Partial<Case>, args = ["c", "--note", "x"])
   item(name, args, { defers: true, ...extra });
 
 const cases: Case[] = [
+  {
+    name: "close writes a non-ASCII closing reason",
+    command: "plan",
+    args: ["close", "p.md", "--note", PROSE, ...NOW],
+  },
+  {
+    name: "reopen edits a non-ASCII filename and preserves its closing reason",
+    command: "plan",
+    args: ["reopen", `${PROSE}.md`],
+    file: `${PROSE}.md`,
+    text: plan([], ["<!-- orch:closed 2026-01-02T03:04:05+00:00 -->", `- Closure note: ${PROSE}`]),
+  },
+  {
+    name: "decide writes and prints non-ASCII decision text",
+    command: "decide",
+    args: ["p.md", "b", PROSE, "--source", "t-9", ...NOW],
+  },
+  {
+    name: "plan-check prints a non-ASCII filename and row warning",
+    command: "plan-check",
+    args: [`${PROSE}.md`],
+    file: `${PROSE}.md`,
+    text: plan([`| a | ${PROSE} | pending | | maybe | | | | | |`]),
+  },
   item("an ASCII note", ["a", "--note", "x"]),
   item("a note", ["a", "--note", "se\u00f1al \u2192 \u00ablista\u00bb | \u2705"]),
   item("match by title", ["\u00c1rbol", "--note", "ya"]),
@@ -157,13 +184,49 @@ const cases: Case[] = [
   defers("an undecodable argument", {}, ["a", "--note", "x\ufffd"]),
 ];
 
+for (const value of ["İ", "ı", "ſ", "K", "\u1c89", "\u9ffd", "🌱", "\u00a0"]) {
+  const name = JSON.stringify(value);
+  cases.push(
+    {
+      name: `close defers ${name}`,
+      command: "plan",
+      args: ["close", "p.md", "--note", value, ...NOW],
+      defers: true,
+    },
+    {
+      name: `reopen defers ${name}`,
+      command: "plan",
+      args: ["reopen", "p.md"],
+      text: `${WIDE}${value}\n`,
+      defers: true,
+    },
+    {
+      name: `decide defers ${name}`,
+      command: "decide",
+      args: ["p.md", "b", value, ...NOW],
+      defers: true,
+    },
+    {
+      name: `plan-check defers ${name}`,
+      command: "plan-check",
+      args: ["p.md"],
+      text: `${WIDE}${value}\n`,
+      defers: true,
+    },
+  );
+}
+for (const c of cases.slice(0, 4)) {
+  for (const env of [{ LANG: "en_US.ISO-8859-1" }, { PYTHONIOENCODING: "latin-1" }])
+    cases.push({ ...c, name: `${c.name} defers with ${Object.keys(env)[0]}`, env, defers: true });
+}
+
 type Box = { dir: string; home: string; work: string };
-function build(c: Pick<Case, "text" | "assets">): Box {
+function build(c: Pick<Case, "text" | "assets" | "file">): Box {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "plans-utf8-")));
   const [home, work] = [join(dir, "home"), join(dir, "work")];
   mkdirSync(home);
   mkdirSync(work);
-  writeFileSync(join(work, "p.md"), c.text ?? WIDE);
+  writeFileSync(join(work, c.file ?? "p.md"), c.text ?? WIDE);
   if (c.assets !== undefined) writeFileSync(join(home, "assets.yaml"), c.assets);
   return { dir, home, work };
 }
@@ -178,6 +241,7 @@ const tree = (dir: string): Record<string, string> =>
 const oracleEnv = (box: Box, extra?: Record<string, string>) => ({
   HOME: box.home,
   PATH,
+  LANG: "C.UTF-8",
   AGENT_ORCHESTRATION_ASSETS: join(box.home, "assets.yaml"),
   _AO_HANDED_OFF: "1",
   ...extra,
@@ -187,7 +251,7 @@ const envOf = (box: Box, extra?: Record<string, string>): PlansEnv => ({
   assetsPath: join(box.home, "assets.yaml"),
   home: box.home,
   repoRoot: box.work,
-  env: { PATH, ...extra },
+  env: { PATH, LANG: "C.UTF-8", ...extra },
 });
 
 for (const c of cases) {
@@ -212,6 +276,7 @@ for (const c of cases) {
       assert.equal(actual.stdout, py.stdout);
       assert.equal(actual.stderr, py.stderr);
       assert.equal(actual.exitCode, py.status);
+      assert.deepEqual(tree(mine.home), tree(theirs.home));
       assert.deepEqual(tree(mine.work), tree(theirs.work));
     } finally {
       rmSync(mine.dir, { recursive: true, force: true });
