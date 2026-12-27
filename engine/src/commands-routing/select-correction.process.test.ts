@@ -357,7 +357,7 @@ const reservationCases: Example[] = [
     snapshotExtra: { role: "reviewer" },
     final: "open",
     exit: 0,
-    reason: "final review correction policy",
+    reason: "other rows name the pull request",
   },
   {
     name: "inconsistent reservation with reviewer role defers to Python",
@@ -366,7 +366,7 @@ const reservationCases: Example[] = [
     snapshotExtra: { role: "reviewer" },
     final: "open",
     exit: 0,
-    reason: "final review correction policy",
+    reason: "other rows name the pull request",
   },
   {
     name: "blank cycle validates before spend mismatch",
