@@ -468,6 +468,9 @@ def queued_release(root, run, state, wait_seconds, out, full):
         state["cut"] = active["cut"]
     if active and active.get("held"):
         state["held_release"] = True
+        if pending_release_commit(root, base, run) != (active["merged"], active["version"]):
+            reset = queue_reset_commands(root, run, state, stale=True)
+            raise ReleaseCutError(f"saved landed release {active['merged']} is stale; action: run {reset}")
         require_matching_cut(root, state, active["cut"], pinned=False)
         if active.get("pinned_cut"):
             state["cut"] = active["cut"]
@@ -654,13 +657,13 @@ def publish_queued_release(root, run, state, wait_seconds, out, full):
         return 1
 
 
-def queue_reset_commands(root, run, state):
+def queue_reset_commands(root, run, state, *, stale=False):
     git = ["git"]
     if os.path.abspath(root) != os.getcwd():
         git.extend(("-C", os.path.abspath(root)))
     commands = []
-    target = state.get("reset_target")
-    if not target and (plan := release_plan(root, state["reset_base"], run)):
+    target = None if stale else state.get("reset_target")
+    if not stale and not target and (plan := release_plan(root, state["reset_base"], run)):
         target = "release/v" + plan[0]
     if target:
         if url := state.get("reset_url") or find_open_release_pr(root, run, state, target):
@@ -684,7 +687,7 @@ def cmd_release(root, publish, run=run_release_command, check_fn=run_checks, out
         out(f"error: landed release options require --publish; action: rerun {resume}")
         return 1
     options = {key: value for key, value in (("cut", cut), ("skip_landed", skip_landed)) if value is not None}
-    state = release_state(root, run, check_fn, publish=publish, **options)
+    state = release_state(root, run, check_fn, publish=publish, resume=resume, **options)
     retry = resume
     if state.get("cut"):
         retry += f" --cut {state['cut']}"

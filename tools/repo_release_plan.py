@@ -44,7 +44,9 @@ def resolve_cut(root, run, branch, origin, cut):
 def require_matching_cut(root, state, existing, *, pinned):
     requested = state.get("cut")
     if not os.environ.get("CI") and existing and requested != existing and (requested or pinned):
-        resume = queue_resume_command(root, DEFAULT_RELEASE_WAIT)
+        resume = state.get("resume") or queue_resume_command(root, DEFAULT_RELEASE_WAIT)
+        if (skip := state.get("skip_landed")) is not None:
+            resume += f" --skip-landed {shlex.quote(skip)}"
         raise ReleaseCutError(f"existing release was cut from {existing}; action: run {resume} --cut {existing}")
 
 
@@ -148,8 +150,9 @@ def skip_release_cut(root, run, state, origin, sha):
         if remote_release_tag(root, run, tag := prefix + pending[1]):
             raise ReleaseCutError(f"{tag} exists on origin; action: inspect the existing tag before publishing")
     cut = state.get("cut") or origin
-    if cut == sha or not is_ancestor(root, run, sha, cut) or not release_plan(root, cut, run):
-        raise ReleaseCutError("skipping requires a descendant cut with a pending fragment; "
+    plan = release_plan(root, cut, run) if cut != sha and is_ancestor(root, run, sha, cut) else None
+    if not plan or not (set(plan[2]) - git_files(root, run, sha, "changes").keys()):
+        raise ReleaseCutError("skipping requires a descendant cut with a new pending fragment; "
                               f"action: land a fix PR with a fragment, then rerun {state['resume']} --skip-landed {sha}")
     return cut
 
@@ -204,12 +207,13 @@ def validate_cut_version(root, run, state, origin, committed):
     return cut_version
 
 
-def release_state(root, run=sh, check_fn=run_checks, *, publish=False, cut=None, skip_landed=None):
+def release_state(root, run=sh, check_fn=run_checks, *, publish=False, cut=None, skip_landed=None, resume=None):
     """Plan the next release from a clean checkout of the remote default branch."""
     from .repo_release import fetch_release_base, pending_release_commit, read_queue_release, release_has_queue, release_tag_steps
 
     problems, notes = [], []
-    state = {"repo": None, "steps": [], "notes": notes, "problems": problems, "plan": None}
+    state = {"repo": None, "steps": [], "notes": notes, "problems": problems, "plan": None,
+             "resume": resume, "skip_landed": skip_landed}
     if cut is not None and os.environ.get("CI"):
         command = f"python3 tools/repo.py release --cut {shlex.quote(cut)}"
         state.update(problems=[f"--cut is available outside CI; action: run {command} locally"],

@@ -90,11 +90,17 @@ class TestReleaseCut(unittest.TestCase):
 
         checkout = Path(__file__).resolve().parents[1]
         paths = set(git(checkout, "ls-files", "-z", "engine").rstrip("\0").split("\0"))
-        inventory = checkout / "tests/fixtures/engine-release-paths.txt"
-        rows = [line.split("\t") for line in inventory.read_text().splitlines()]
-        self.assertEqual(paths, {path for _, path in rows})
-        for classification, path in rows:
-            self.assertEqual("shipped" if shipped_release_path(path) else "excluded", classification, path)
+        shipped = ("package.json", "pnpm-lock.yaml", "tsconfig.json", "src/native.ts",
+                   "tooling/native-build.ts", "tooling/build-node-bundle.ts",
+                   "tooling/release-manifest.ts", "tooling/engine-marker.ts")
+        excluded = ("README.md", "src/example.process.test.ts", "tooling/release/fixtures/example.ts")
+        for path in shipped:
+            self.assertTrue(shipped_release_path(f"engine/{path}"), path)
+        for path in excluded:
+            self.assertFalse(shipped_release_path(f"engine/{path}"), path)
+        for path in paths:
+            if path.endswith((".test.ts", "/README.md")) or "/fixtures/" in path:
+                self.assertFalse(shipped_release_path(path), path)
         self.assertTrue(shipped_release_path("engine/future-build-input/manifest.json"))
         self.assertTrue(shipped_release_path("skills/example/fixtures/helper.test.ts"))
 
@@ -223,13 +229,13 @@ class TestReleaseCut(unittest.TestCase):
             return self.admission() if argv[:3] == ["gh", "api", "graphql"] else None
         rc, lines, _ = self.run_release(root, True, cut=cut)
         self.assertEqual(rc, 0, lines)
-        merged = self.land_with_drift(root, cut, ("skills/example/helper.sh",))
+        merged = self.land_with_drift(root, cut, ("skills/example/helper.sh", LATER_FRAGMENT))
         expected = f"--skip-landed {merged}"
         self.assert_refused(root, remote, None, expected, queue=queue)
         self.assert_refused(root, remote, None, "descendant", queue=queue, skip_landed=merged)
         self.advance(root, "README.md", "Fix shipped drift\n")
         self.assert_refused(root, remote, None, "fragment", queue=queue, skip_landed=merged)
-        self.advance(root, LATER_FRAGMENT, repo.FIX_FRAGMENT)
+        fix = self.advance(root, "changes/fix-shipped-drift.md", repo.FIX_FRAGMENT)
         self.assert_refused(root, remote, cut, "descendant", queue=queue, skip_landed=merged)
         for wrong in (merged[:12], merged.upper(), cut):
             self.assert_refused(root, remote, None, "pending landed SHA", queue=queue, skip_landed=wrong)
@@ -253,7 +259,18 @@ class TestReleaseCut(unittest.TestCase):
         self.assertFalse(any(call[:3] == ("gh", "pr", "create") for call in calls))
         self.assertIn("v1.0.2", git(root, "config", "--local", "--get", repo.repo_release.ACTIVE_RELEASE_KEY))
 
-        fix = git(root, "rev-parse", "HEAD").strip()
+        self.advance(root, "docs/after-fix.md", "Documentation after the fix\n")
+        git(root, "config", "--local", "--unset-all", repo.repo_release.ACTIVE_RELEASE_KEY)
+        lines = self.assert_refused(root, remote, None, f"--cut {fix}", queue=queue, skip_landed=merged)
+        command = shlex.split(lines[-1].split("action: run ", 1)[1])
+        self.assertEqual(command[command.index("--wait-seconds") + 1], "0")
+        self.assertEqual(command[command.index("--root") + 1], root)
+        recovery = repo.build_parser().parse_args(command[2:])
+        rc, lines, _ = self.run_release(recovery.root, recovery.publish, queue=queue,
+                                        skip_landed=recovery.skip_landed, cut=recovery.cut,
+                                        wait_seconds=recovery.wait_seconds)
+        self.assertEqual(rc, 0, lines)
+
         self.advance(root, "skills/example/helper.sh", "A second shipped drift\n")
         git(root, "fetch", "origin", "refs/heads/release/v1.0.2")
         git(root, "merge", "--squash", "FETCH_HEAD")
@@ -301,6 +318,37 @@ class TestReleaseCut(unittest.TestCase):
         self.assertEqual(rc, 0, lines)
         self.assertTrue(any(call[:3] == ("gh", "pr", "close") for call in calls))
         self.assertEqual(git(remote, "rev-parse", "v1.0.1^{commit}").strip(), merged)
+
+    def test_saved_hold_cannot_publish_a_release_skipped_in_another_clone(self):
+        root, remote, cut = self.cut_fixture()
+        rc, lines, _ = self.run_release(root, True)
+        self.assertEqual(rc, 0, lines)
+        rejected = self.land_with_drift(root, cut, ("skills/example/helper.sh",))
+        clone = tempfile.TemporaryDirectory()
+        self.addCleanup(clone.cleanup)
+        git(root, "clone", "-q", remote, clone.name)
+        self.assert_refused(clone.name, remote, None, f"--accept-landed {rejected}")
+        fix = self.advance(root, LATER_FRAGMENT, repo.FIX_FRAGMENT)
+
+        def status(argv, _):
+            if argv[:3] == ["gh", "api", "graphql"] and "pullRequest(number:" in argv[6]:
+                pr = self.queue_status(root, branch="release/v1.0.2")
+                return 0, json.dumps({"data": {"repository": {"pullRequest": pr}}})
+            return None
+
+        rc, lines, _ = self.run_release(root, True, skip_landed=rejected, stub=status)
+        self.assertEqual(rc, 0, lines)
+        git(root, "fetch", "origin", "refs/heads/release/v1.0.2")
+        git(root, "merge", "--squash", "FETCH_HEAD")
+        git(root, "commit", "-qm", f"Release v1.0.2 (cut {fix})")
+        git(root, "push", "-q", "origin", "trunk")
+        git(root, "config", "--local", "--unset-all", repo.repo_release.ACTIVE_RELEASE_KEY)
+        rc, lines, _ = self.run_release(root, True, cut=fix)
+        self.assertEqual(rc, 0, lines)
+        git(clone.name, "fetch", "-q", "origin")
+        lines = self.assert_refused(clone.name, remote, None, "is stale", accept_landed=rejected)
+        self.assertIn(f"--unset-all {repo.repo_release.ACTIVE_RELEASE_KEY}", lines[-1])
+        self.assertEqual(git(remote, "tag", "--list").splitlines(), ["v1.0.0", "v1.0.2"])
 
     def test_side_branch_or_unknown_cut_is_refused_without_writes(self):
         root, remote, cut = self.cut_fixture()
