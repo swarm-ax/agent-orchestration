@@ -571,6 +571,40 @@ exec /bin/mv "$@"
             0,
         )
 
+    def test_checkout_engine_dir_with_either_source_marker(self):
+        native = self.bin / "native"
+        native.write_text('#!/bin/sh\nprintf "%s\\n" "${AO_ENGINE_DIR-unset}"\n')
+        native.chmod(0o755)
+        checkout = self.bin / "orch"
+        shutil.copyfile(ROOT / "bin/orch", checkout)
+        node = self.bin / "node"
+        node.write_text(f'#!/bin/sh\nif [ "$1" = --version ]; then echo v26.15.0; else exec "{native}"; fi\n')
+        node.chmod(0o755)
+        (self.scripts / "engine.mjs").write_text("// Node fixture\n")
+        engine = self.root / "engine"
+        cli = engine / "src" / "cli.ts"
+        cli.parent.mkdir(parents=True)
+        bridge = engine / "bridge.py"
+        for marker in (None, bridge, cli):
+            if marker is not None:
+                marker.touch()
+            expected = b"unset\n" if marker is None else f"{engine.resolve()}\n".encode()
+            for entry, env in (
+                (checkout, {"AO_BIN_PATH": str(native)}),
+                (self.launcher, {"AO_NATIVE": "0"}),
+            ):
+                with self.subTest(marker=marker, entry=entry):
+                    result = subprocess.run(
+                        [*self.shell, entry.resolve(), "check"],
+                        env=self.env | {"AO_ENGINE_DIR": "/stale"} | env,
+                        cwd=self.root,
+                        capture_output=True,
+                        timeout=20,
+                    )
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
+            if marker is not None:
+                marker.unlink()
+
     def test_launcher_sync(self):
         from tools.repo_checks import check_launcher
         from tools.repo_common import Report

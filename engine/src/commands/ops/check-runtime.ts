@@ -1,8 +1,8 @@
 import { accessSync, constants, readFileSync, statSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { engineDir } from "../../rpc-wire.ts";
 import { deferNow } from "../selection/types.ts";
 import type { OpsContext } from "./result.ts";
 
@@ -44,7 +44,7 @@ const noteless = (requested: string, env: OpsContext["env"]): boolean =>
 export function runtimeNotes(
   preferences: YamlValue | undefined,
   env: OpsContext["env"],
-  engine = fileURLToPath(new URL("../../../", import.meta.url)),
+  engine = engineDir(),
 ): string[] {
   const runtime = preferences instanceof Map ? preferences.get("runtime") : undefined;
   const own: YamlMap = runtime instanceof Map ? runtime : new Map();
