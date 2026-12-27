@@ -285,8 +285,9 @@ function observe(t: TestContext, f: Fixture, beforeLock: () => void) {
   return () => scans;
 }
 
+const CLOSED = { event: "review-cap", decision: "close-and-redesign" };
 for (const when of ["execution", "beforeMutate"]) {
-  for (const kind of ["irrelevant", "clean", "findings", "continuous", "cap"]) {
+  for (const kind of ["irrelevant", "clean", "findings", "continuous", "cap", "decision"]) {
     void test(when + " ledger recheck: " + kind, (t) => {
       const f = fixture(t);
       // Exercise all eight reloads independently of the ordinary review limit.
@@ -299,6 +300,7 @@ for (const when of ["execution", "beforeMutate"]) {
         changes++;
         const review = { ...f.row, run_id: "next-" + changes };
         if (kind === "irrelevant") appendRow(f.ledger, { event: "usage" });
+        else if (kind === "decision") appendRow(f.ledger, { ...review, ...CLOSED });
         else if (kind === "findings")
           appendRow(f.ledger, { ...review, result: "findings", findings: { correctness: 1 } });
         else appendRow(f.ledger, review);
@@ -307,13 +309,8 @@ for (const when of ["execution", "beforeMutate"]) {
         if (n === (when === "execution" ? 2 : 3)) armed = true;
         return {};
       });
-      if (kind === "cap") {
-        assert.deepEqual(f.mutations, []);
-        assert.equal(changes, 1);
-        assert.deepEqual(result, { status: "defer", reason: "ordinary review cap" });
-        return;
-      }
-      const stdout = expectResult(f, result, kind === "continuous" || kind === "findings" ? 3 : 0);
+      const held = ["continuous", "findings", "decision"].includes(kind);
+      const stdout = expectResult(f, result, held ? 3 : 0);
       assert.equal(changes, kind === "continuous" ? 8 : 1);
       assert.equal(scans(), kind === "irrelevant" ? 1 : 1 + changes);
       if (kind === "continuous") {
@@ -323,7 +320,9 @@ for (const when of ["execution", "beforeMutate"]) {
       // Differential oracle: a new invocation sees the same tail before preflight.
       const fresh = fixture(t);
       const next = { ...fresh.row, run_id: "next-1" };
+      if (kind === "cap") fs.appendFileSync(fresh.assets, "    max_rounds: 2\n");
       if (kind === "irrelevant") appendRow(fresh.ledger, { event: "usage" });
+      else if (kind === "decision") appendRow(fresh.ledger, { ...next, ...CLOSED });
       else if (kind === "findings")
         appendRow(fresh.ledger, { ...next, result: "findings", findings: { correctness: 1 } });
       else appendRow(fresh.ledger, next);

@@ -64,11 +64,11 @@ function fixture(t: TestContext, limit?: number, policy = false) {
       ? { ...clean, result: "findings", finding_classes: { "false-pass": 1 } }
       : clean;
   }
-  function compare(rows: Row[], native = false, overlap?: string) {
+  function compare(rows: Row[], native = false, overlap?: string, code = native ? 0 : 3) {
     const before = rows.map((r) => JSON.stringify(r) + "\n").join("");
     writeFileSync(ledger, before);
     const py = runPy(args, repo, env);
-    assert.equal(py.exitCode, native ? 0 : 3, py.stdout + py.stderr);
+    assert.equal(py.exitCode, code, py.stdout + py.stderr);
     if (overlap !== undefined)
       assert.ok(py.stdout.includes("local plan " + overlap + " overlaps"), py.stdout);
     rmSync(receipt, { force: true });
@@ -125,7 +125,7 @@ for (const limit of [undefined, 2]) {
           results === "all findings" || (results === "last clean" && i < n - 1),
         ),
       );
-      compare([unrelated, ...rows]);
+      compare([unrelated, ...rows], true, undefined, 3);
     });
   }
 }

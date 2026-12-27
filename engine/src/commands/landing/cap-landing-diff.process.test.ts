@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { capFixture, type Row } from "./cap-landing-fixture.test.ts";
+import { findings } from "./full-range-fixture.process.test.ts";
+
+void test("seeded cap histories agree with Python including receipts and ledger", (t) => {
+  let state = Number(process.env.AO_L4_DIFF_SEED ?? 617);
+  const next = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 2 ** 32;
+  };
+  const pick = <T>(values: readonly [T, ...T[]]): T =>
+    values[Math.floor(next() * values.length)] ?? values[0];
+  const total = Number(process.env.AO_L4_DIFF_COUNT ?? 16);
+  const outcomes = new Map<string, number>();
+  let handled = 0;
+  for (let i = 0; i < total; i++) {
+    const max_rounds = pick([1, 2, 3]);
+    const fx = capFixture(t, {
+      max_rounds,
+      round_counting: pick(["patch", "review"]),
+      on_cap: pick(["final-review", "final-review", "ask"]),
+      block_followups_before_cap: next() < 0.5,
+      post_cap_fix_review: pick(["never", "never", "once"]),
+    });
+    const older = fx.head;
+    const head = next() < 0.4 ? fx.commit("fix") : older;
+    const rows = fx.rounds(max_rounds + pick([-1, 0, 0, 1])).map((round, at, all): Row => {
+      const row: Row = { ...round, patch_id: pick(["p", "q", "r"]) };
+      if (at === all.length - 1 || next() < 0.3) row.head = head;
+      if (next() < 0.4) Object.assign(row, findings);
+      else if (next() < 0.2)
+        Object.assign(row, { result: "findings", finding_classes: { "follow-up": 1 } });
+      if (next() < 0.2) Object.assign(row, { hygiene_delta: true, charge_v1: 0 });
+      if (next() < 0.5) row.role = "reviewer";
+      if (next() < 0.1) delete row.implementer;
+      if (row.head !== older && next() < 0.3) row.delta_from = older;
+      if (at > 0 && next() < 0.5) row.resolves = all.slice(0, at).map((r) => r.run_id);
+      return row;
+    });
+    const runs = rows.map((r) => r.run_id);
+    if (rows.length > 0 && next() < 0.25) rows.push({ ...pick(rows as [Row]), patch_id: "z" });
+    if (next() < 0.6) {
+      const decision = pick(["final-review", "final-review", "close-and-redesign", "ask"]);
+      const slot = fx.cap({ head, decision, ...(next() < 0.25 ? { cap_v1: 1 } : {}) });
+      if (next() < 0.7) slot.worker_run = "final";
+      if (next() < 0.1) slot.base = older;
+      rows.push(slot);
+      if (next() < 0.8) {
+        const cap_decision = pick(["land", "land", "land", "close-and-redesign"]);
+        const final: Row = { ...fx.first, head, run_id: "final", implementer: "alpha" };
+        Object.assign(final, { cap_decision, role: "reviewer" });
+        if (cap_decision !== "land") Object.assign(final, findings);
+        if (next() < 0.5) final.resolves = runs;
+        rows.push(final);
+      }
+      if (next() < 0.2) rows.push({ ...fx.first, head, run_id: "after", implementer: "alpha" });
+    }
+    const moved = next();
+    if (moved < 0.12) fx.commit("late");
+    let base = fx.base;
+    if (moved > 0.9) {
+      fx.git("checkout", "-q", "--detach", fx.base);
+      base = fx.commit("upstream");
+      fx.git("cherry-pick", fx.base + ".." + head);
+    }
+    const { reason, py } = fx.compare(rows, base);
+    const outcome = reason ?? "exit " + String(py.exitCode);
+    outcomes.set(outcome, (outcomes.get(outcome) ?? 0) + 1);
+    if (reason === null) handled++;
+  }
+  t.diagnostic(JSON.stringify(Object.fromEntries(outcomes)));
+  assert.ok(handled >= total / 2, JSON.stringify([...outcomes]));
+});
