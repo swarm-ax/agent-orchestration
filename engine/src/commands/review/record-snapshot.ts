@@ -5,6 +5,7 @@ import { dirname, resolve } from "node:path";
 import { RETAINED } from "../../host/ledger.ts";
 import {
   archivesOf,
+  ledgerLines,
   linesOf,
   openSegment,
   streamLedgerLines,
@@ -16,7 +17,14 @@ import { createReadJournal, type LedgerScan } from "./entry-e1.ts";
 import { deferBeforeLock, type ViewPorts } from "./record-view.ts";
 import { Defer } from "./report-text.ts";
 import { underReviewsLock, type ReviewsLock } from "./reviews-lock.ts";
-import { captureLedgerRevision, unaffectedTail } from "./tail-guard.ts";
+import {
+  ALWAYS_IRRELEVANT_EVENTS,
+  captureLedgerRevision,
+  createInvalidates,
+  unaffectedTail,
+  type RelevanceTarget,
+  type TailInvalidates,
+} from "./tail-guard.ts";
 
 export type { ReviewsLock };
 
@@ -27,14 +35,34 @@ type Ports = ViewPorts & {
   readonly refresh: () => void;
 };
 
-function readLines(scan: LedgerScan): LedgerLine[] {
+// Discard telemetry before charging retention. Keep unknown events for refRows and
+// preserve undecodable lines for the strict reader. Positions count all physical lines.
+function retained(source: Iterable<LedgerLine>): LedgerLine[] {
   const lines: LedgerLine[] = [];
   let remaining = RETAINED;
-  function keep(line: LedgerLine) {
+  for (const line of source) {
+    let row: unknown;
+    try {
+      row = JSON.parse(line.text);
+    } catch {
+      row = undefined;
+    }
+    if (
+      typeof row === "object" &&
+      row !== null &&
+      "event" in row &&
+      typeof row.event === "string" &&
+      ALWAYS_IRRELEVANT_EVENTS.has(row.event)
+    )
+      continue;
     remaining -= line.text.length + 64;
     if (remaining < 0) throw new Defer("review snapshot exceeds the ledger retention budget");
     lines.push(line);
   }
+  return lines;
+}
+
+function* readLines(scan: LedgerScan): Generator<LedgerLine> {
   const fail = (_kind: string, reason: string): never => {
     throw new Defer(reason);
   };
@@ -43,48 +71,60 @@ function readLines(scan: LedgerScan): LedgerLine[] {
     const segment = openSegment(path, fail);
     if (!segment) throw new Defer("review archive disappeared");
     try {
-      for (const line of linesOf(segment.fd, path, { fail }, seen)) keep(line);
+      yield* linesOf(segment.fd, path, { fail }, seen);
     } finally {
       closeSync(segment.fd);
     }
   }
   let number = 0;
   for (const text of streamLedgerLines(scan.readActiveChunks()))
-    keep({ pos: seen.pos++, segment: scan.real, number: ++number, text });
-  return lines;
+    yield { pos: seen.pos++, segment: scan.real, number: ++number, text };
 }
 
-function snapshot(path: string, ports: Ports) {
+function snapshot(path: string, ports: Ports, invalidates: TailInvalidates) {
   const journal = createReadJournal();
   const abs = resolve(path);
   const { lines, before } = journal.scanLedger(abs, (scan) => ({
-    lines: readLines(scan),
+    lines: retained(readLines(scan)),
     before: captureLedgerRevision(abs),
   }));
   const use = <T>(work: () => T) => withLedgerSnapshot(path, lines, work);
   const entries = use(() => deferBeforeLock(ports));
   // Journal verification can hash the prefix and recent archives. Do that before locking.
-  if (!journal.verify({ tailMaxBytes: 0 })) return undefined;
+  if (!journal.verify({ invalidates })) return undefined;
   const current = () => {
     // The dry preflight leaves a missing ledger folder absent.
     if (existsSync(dirname(abs))) archivesOf(abs);
-    // Even a non-review row can change checkout identity or history.
-    return unaffectedTail(before, captureLedgerRevision(abs), abs, () => true);
+    return unaffectedTail(before, captureLedgerRevision(abs), abs, invalidates);
   };
   return { use, entries, current };
 }
 
+const scanConflicts = new Set([
+  "ledger changed",
+  "ledger changed before scan",
+  "ledger layout changed during scan",
+  "ledger rewritten during scan",
+  "archive changed during scan",
+  "ledger parent appeared",
+]);
+
 export function withReviewSnapshot<T>(
   path: string,
   ports: Ports,
+  target: RelevanceTarget,
   work: (entries: ReturnType<ViewPorts["entries"]>) => T,
 ): T {
+  const scoped = createInvalidates(target);
+  const invalidates: TailInvalidates = (row) =>
+    !(typeof row.event === "string" && ALWAYS_IRRELEVANT_EVENTS.has(row.event)) && scoped(row);
   for (let attempt = 0; attempt < 3; attempt++) {
     let view;
     try {
-      view = snapshot(path, ports);
+      view = snapshot(path, ports, invalidates);
     } catch (error) {
       const reason = deferralReason(error);
+      if (reason !== undefined && scanConflicts.has(reason)) continue;
       if (reason !== undefined) throw new Defer(reason);
       throw error;
     }
@@ -98,5 +138,13 @@ export function withReviewSnapshot<T>(
     });
     if (result) return result.answer;
   }
-  throw new Defer("review ledger kept changing while waiting for the reviews lock");
+  // Like dispatch-check, serialize one final rebuild only after sustained contention.
+  ports.makedirs(dirname(resolve(path)));
+  const real = ports.realpath(path);
+  return underReviewsLock(real, ports.locks, () => {
+    if (real !== ports.realpath(path)) throw new Defer("review ledger path changed");
+    ports.refresh();
+    const lines = retained(ledgerLines(path, { stable: true }));
+    return withLedgerSnapshot(path, lines, () => work(deferBeforeLock(ports)()));
+  });
 }

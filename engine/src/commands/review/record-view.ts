@@ -15,6 +15,8 @@ import { reviewRow } from "./row-types.ts";
 import { need, PythonRaises } from "./values.ts";
 
 export interface ViewPorts {
+  readonly repoTransfers?: unknown;
+  readonly legacyItemRefs?: unknown;
   /** `checkout_identity(repo_dir, base_tip=None, aliases=..., revision=...)`. */
   readonly checkoutIdentity: (revision: unknown) => Iterable<string>;
   /** The repository keys `ref_rows(path, ref, names, repo_dir, None, strict=True)` adds. */
@@ -63,11 +65,15 @@ function reportRows(entries: readonly Entry[]): Positioned<number>[] {
   return rows;
 }
 
-/** The checkout names, the aliases applied after `ref_rows` as Python does. */
-function checkoutNames(record: Row, aliases: Aliases, ports: ViewPorts): Set<string> {
+/** Python computes the checkout identity before acquiring the reviews lock. */
+export function reviewCheckoutNames(record: Row, ports: ViewPorts): Set<string> {
   const revision = truthy(record._candidate) ? record.base : record.head;
   const names = new Set(ports.checkoutIdentity(truthy(revision) ? revision : "HEAD"));
-  names.add(record.repo as string);
+  if (typeof record.repo === "string") names.add(record.repo);
+  return names;
+}
+
+function checkoutNames(names: Set<string>, aliases: Aliases, ports: ViewPorts): Set<string> {
   for (const name of ports.refRows(names)) names.add(name);
   for (const name of Array.from(names)) {
     const alias = aliasRepo(name, aliases);
@@ -82,6 +88,7 @@ export function reviewView(
   aliases: Aliases,
   ports: ViewPorts,
   entries: readonly Entry[],
+  checkout: Set<string>,
 ): View {
   const [event, run, repo, ref] = ["event", "run_id", "repo", "ref"].map((key) =>
     need(record, key),
@@ -89,7 +96,7 @@ export function reviewView(
   if (Array.isArray(repo) || isMap(repo)) throw new PythonRaises("unhashable repo");
   if ([event, run, repo, ref].some((value) => typeof value !== "string"))
     throw new Defer("a turn key that is not a string");
-  const names = checkoutNames(record, aliases, ports);
+  const names = checkoutNames(checkout, aliases, ports);
   const found = reviewRows(entries, {
     repo: repo as string,
     ref: ref as string,

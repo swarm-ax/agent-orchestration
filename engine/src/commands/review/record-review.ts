@@ -9,7 +9,7 @@ import type { CapHistory, CapHooks, Coordinates } from "./cap-flow.ts";
 import { put, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { withReviewSnapshot, type ReviewsLock } from "./record-snapshot.ts";
-import { reviewView } from "./record-view.ts";
+import { reviewCheckoutNames, reviewView } from "./record-view.ts";
 import type { View, ViewPorts } from "./record-view.ts";
 import { reportInputs } from "./report-inputs.ts";
 import type { ReportInputs } from "./report-inputs.ts";
@@ -208,8 +208,20 @@ function reviewRound(input: RecordInput, view: ReviewView, ports: RecordPorts): 
 /** `_record_review`: one turn under the ledger's reviews lock (`reviewsLockPath`), appended when it changed. */
 export function recordReview(input: RecordInput, ports: RecordPorts): RecordedTurn {
   ports.write.check();
-  return withReviewSnapshot(input.path, ports, (entries) => {
-    const view = reviewView(input.record, input.aliases, ports, entries);
+  const { record, aliases } = input;
+  const names = reviewCheckoutNames(record, ports);
+  const resolves: readonly unknown[] = Array.isArray(record.resolves) ? record.resolves : [];
+  const runs = [record.run_id, ...resolves];
+  const target = {
+    targetRepos: Array.from(names),
+    targetRefs: typeof record.ref === "string" ? [record.ref] : [],
+    targetRunIds: runs.filter((id): id is string => typeof id === "string"),
+    aliases,
+    repoTransfers: ports.repoTransfers,
+    legacyItemRefs: ports.legacyItemRefs,
+  };
+  return withReviewSnapshot(input.path, ports, target, (entries) => {
+    const view = reviewView(input.record, input.aliases, ports, entries, names);
     if (view.kind === "invalid") return invalid(view.message);
     return input.record.event === "review-round"
       ? reviewRound(input, view, ports)

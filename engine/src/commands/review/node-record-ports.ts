@@ -155,6 +155,8 @@ export function nodeRecordPorts(
     sameTarget: () => h.defer("target recheck is not ported"),
   };
   return {
+    repoTransfers: h.preference(assets.map, "review.repo_transfers"),
+    legacyItemRefs: h.preference(assets.map, "review.legacy_item_refs"),
     realpath: (f) => files.realpath(f),
     makedirs: (d) => mkdirSync(d, { recursive: true }),
     refresh: () => undefined,

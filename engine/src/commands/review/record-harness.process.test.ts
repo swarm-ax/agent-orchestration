@@ -125,18 +125,16 @@ def record_op(path, record, rebase, merge, options, adjudicate, self_limit, st):
     # The CLI always sets both coordinates; an absent one reads as None.
     given = st["coordinates"]
     args._coordinates = types.SimpleNamespace(base=given.get("base"), head=given.get("head"))
-    def norm(c):
-        return c[1:3] + c[:1] + c[3:] if len(c) >= 3 and c[0][0] == "checkoutIdentity" and c[1][0] == "lock" and c[2] == ["refresh"] else list(c)
     try:
         n, effective, ci, report, written, fix_round = rounds._record_review(
             core, path, record, datetime.datetime(2026, 1, 1, 12, 30, 45), self_limit, st["aliases"], "/repo",
             rebase_from=rebase, merge_from=merge, catalog=None, assets=None, options=options, command_args=args,
             retry=retry)
     except ValueError as exc:
-        return ["invalid", str(exc), norm(calls), text(path)]
+        return ["invalid", str(exc), list(calls), text(path)]
     snapshot, total, rung = report
     return ["recorded", n, effective, list(ci), [snapshot and list(snapshot), total, rung], written, fix_round,
-            norm(calls), text(path), record]
+            list(calls), text(path), record]
 
 OPS = {"record": record_op}
 `;
@@ -204,7 +202,7 @@ export function ports(path: string, state: RecordState, calls: unknown[][]): Rec
           appendFileSync(path, JSON.stringify(waiting) + "\n");
           waiting = undefined;
         }
-        if (!calls.length) note(["lock", basename(lock)]);
+        if (!calls.some(([step]) => step === "lock")) note(["lock", basename(lock)]);
         locked = true;
         try {
           return offset === undefined ? work() : checkTailReads(path, offset, work);
