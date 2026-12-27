@@ -42,10 +42,75 @@ class LocalCheck(unittest.TestCase):
             args += ["--base", base]
         with patch.dict(os.environ, {"CI": ci}), redirect_stdout(out), \
              patch.object(repo, "cmd_lint", return_value=0), patch.object(repo, "cmd_check", side_effect=check), \
+             patch.object(repo, "cmd_check_pr", side_effect=check), \
              patch.object(repo, "cmd_self_test", side_effect=run_self_test) as self_test, \
              patch.object(repo, "cmd_behaviour", return_value=0) as behaviour:
             rc = repo.main(args)
         return rc, (self_test.call_count, behaviour.call_count), out.getvalue()
+
+    def test_marker_advisory_uses_local_cli_and_only_warns_on_missing(self):
+        self.change("docs/cli-api.md")
+        engine = self.root / "engine"
+        node = engine / "node_modules/.bin/node"
+        node.parent.mkdir(parents=True)
+        knip = engine / "node_modules/knip/package.json"
+        knip.parent.mkdir()
+        knip.write_text("{}")
+        probe = self.root / "marker-args"
+        missing = "add skills/agent-orchestration/engine-changes/0123456789abcdef: run pnpm -C engine engine:marker"
+
+        def marker_cli(code, message):
+            node.write_text(
+                "#!/bin/sh\n"
+                "printf '%s\\n' \"$@\" > marker-args\n"
+                f"printf '%s\\n' '{message}'\n"
+                f"exit {code}\n"
+            )
+            node.chmod(0o755)
+
+        marker_cli(1, missing)
+        self.change("engine/src/native.ts", commit=False)
+        self.assertNotIn("warning:", self.verify()[2])
+        self.assertFalse(probe.exists())
+        _git(self.root, "branch", "stack-base")
+        self.change("engine/src/native.ts")
+        for options in ({"ci": "true"}, {"base": None},
+                        {"check_args": ("check-pr", "--body-file", str(probe))}):
+            self.assertNotIn("warning:", self.verify(**options)[2])
+            self.assertFalse(probe.exists())
+
+        for code, message in ((1, missing), (0, ""), (2, missing), (1, "Node could not load a dependency")):
+            with self.subTest(code=code, message=message):
+                probe.unlink(missing_ok=True)
+                marker_cli(code, message)
+                rc, _, output = self.verify()
+                self.assertEqual(rc, 0)
+                warnings = [line for line in output.splitlines() if line.startswith("warning:")]
+                expected = ("warning: an engine build input changed and a marker is missing — "
+                            "run pnpm -C engine engine:marker --base=origin/main and commit "
+                            "skills/agent-orchestration/engine-changes/0123456789abcdef")
+                self.assertEqual(warnings, [expected] if code == 1 and message == missing else [])
+                self.assertEqual(probe.read_text().splitlines(),
+                                 ["engine/tooling/engine-marker.ts", "--check", "--base", "origin/main",
+                                  "--head", _git(self.root, "rev-parse", "HEAD")])
+                self.assertTrue(output.endswith("ok: repository rules\n"))
+
+        marker_cli(1, missing)
+        self.change("skills/agent-orchestration/engine-changes/0123456789abcdef", commit=False)
+        with self.subTest("a working-tree marker is not part of the committed candidate"):
+            self.verify()
+            self.assertEqual(probe.read_text().splitlines()[-2:],
+                             ["--head", _git(self.root, "rev-parse", "HEAD")])
+        with self.subTest("the creation command uses the stacked branch base"):
+            self.assertIn("pnpm -C engine engine:marker --base=stack-base", self.verify(base="stack-base")[2])
+
+        node.write_text("#!/missing/node\n")
+        probe.unlink(missing_ok=True)
+        self.assertNotIn("warning:", self.verify()[2])
+        marker_cli(1, missing)
+        knip.unlink()
+        self.assertNotIn("warning:", self.verify()[2])
+        self.assertFalse(probe.exists())
 
     def test_engine_only_uses_merge_base_and_names_manual_commands(self):
         _git(self.root, "switch", "-qc", "upstream", "origin/main")
