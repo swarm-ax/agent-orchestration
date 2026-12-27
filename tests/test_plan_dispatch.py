@@ -7,6 +7,7 @@ import subprocess
 import unittest
 
 from tests._isolation import isolate_module, run_cli
+from tests._orch_test_support import orch
 from tests._plan_items_fixture import PlanItemsFixture, HEADER, ORCH
 
 setUpModule = isolate_module
@@ -615,6 +616,17 @@ print(json.dumps"""))
         ready = self.run_orch("item", "ready", "sample", "--skip", api)
         self.assertIn(f"ready: {ui}", ready)
         self.assertNotIn(f"ready: {api}", ready)
+
+    def test_more_independent_items_than_the_output_cap_are_listed_capped(self):
+        api, *others = [json.loads(self.run_orch("item", "sample", f"Task {i}", "--new", "--json"))["data"]["id"]
+                        for i in range(orch.CAP + 3)]
+        hold = ("defer", "--ref", api, "--plan", self.plan, "--user-hold", "--needs", "T2", "--after", "2026-11-21T00:00:00Z")
+        out = self.run_orch(*hold)
+        self.assertEqual(out.count("independent: "), orch.CAP)
+        self.assertIn("2 more", out)
+        self.assertIn("action: hold", out)
+        full = self.run_orch(*hold, "--full")
+        self.assertEqual(full.count("independent: "), len(others))
 
     def test_managed_stage_preserves_reset_and_advances_without_usage_for_other_item(self):
         api, ui = [json.loads(self.run_orch("item", "sample", title, "--new", "--json"))["data"]["id"]
