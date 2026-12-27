@@ -85,15 +85,14 @@ export type Row = {
   readiness: string;
   blockers: string[];
   threads: string[];
-  /** The raw Decisions, Asked at and Rejected decisions cells. */
   decisions: string;
   asked: string;
   rejected: string;
-  /** Whether the Decisions and Asked at columns are present in the table header. */
   decisionsCol: boolean;
   askedCol: boolean;
   /** `thread_harnesses`: the valid tag of each of the row's threads that has one. */
   harnesses: Record<string, string>;
+  rawHarnesses?: string | undefined;
 };
 export type Use = "board" | "tick" | "backlog";
 export type Plan = {
@@ -139,7 +138,7 @@ function cells(line: string): string[] {
 const list = (value: string): string[] => (value === "" ? [] : value.split(",").map(trimNoBom));
 
 /** `_items_layout`'s thread harnesses: a JSON object's valid tags for the row's own threads. */
-function harnessesOf(raw: string, threads: readonly string[]): Record<string, string> {
+export function harnessesOf(raw: string, threads: readonly string[]): Record<string, string> {
   if (raw === "") return {};
   let stored: unknown;
   try {
@@ -185,6 +184,7 @@ function rowOf(values: readonly string[], columns: ReadonlyMap<string, number>, 
     askedCol: columns.has("asked"),
     threads,
     harnesses: use === "tick" ? harnessesOf(cell("harnesses"), threads) : {},
+    rawHarnesses: use === "board" ? cell("harnesses") : undefined,
   };
 }
 

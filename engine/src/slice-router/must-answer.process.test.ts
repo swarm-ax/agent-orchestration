@@ -70,6 +70,7 @@ const env: Record<string, string> = {
   PATH: `${bin}:${process.env.PATH ?? ""}`,
   HOME: home,
   XDG_STATE_HOME: join(home, ".local/state"),
+  XDG_CONFIG_HOME: join(home, ".config"),
   LANG: "C.UTF-8",
   CLAUDECODE: "1",
   GIT_EDITOR: "true",

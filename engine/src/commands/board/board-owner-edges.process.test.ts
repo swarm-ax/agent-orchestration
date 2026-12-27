@@ -174,10 +174,10 @@ const edges: Spec[] = [
     defers: "forge cache needs Python",
   },
   {
-    name: "mine with --json defers before any write",
+    name: "mine with --json returns the questions without delivery",
     args: ["--mine", "owner-1", "--json"],
     plans: OWNED,
-    defers: "flag needs argparse",
+    stdoutIncludes: '"needs_owner":1',
   },
   {
     name: "F3: stored null version acknowledgement acts as no ack",
