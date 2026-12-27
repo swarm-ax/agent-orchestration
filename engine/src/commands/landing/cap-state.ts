@@ -47,12 +47,15 @@ export type CapFailure = "ILLEGAL_TRANSITION" | "CLOSED" | "CONFLICTING_EVIDENCE
 export type CapRejected = Readonly<{ tag: "rejected"; facts: CapFacts; reason: CapFailure }>;
 export type CapResult = CapFacts | CapRejected;
 
-/** `_TRANSITIONS`: the events each phase accepts; `advance` sets the phase that follows. */
-const LEGAL: Readonly<Record<CapPhase, readonly CapEvent[]>> = {
-  SPENT: ["INSPECT", "RESERVE_NEW"],
-  RESERVED: ["INSPECT", "RESERVE_CURRENT", "RESERVE_NEW", "BIND"],
-  BOUND: ["INSPECT", "RESERVE_CURRENT", "RESERVE_NEW", "REPLAY_BINDING", "RECORD"],
-  RECORDED: ["INSPECT", "REPLAY_VERDICT"],
+/** `_TRANSITIONS`: the phase after each event in each phase; null is an illegal transition. */
+const TRANSITIONS: Readonly<Record<CapEvent, Record<CapPhase, CapPhase | null>>> = {
+  INSPECT: { SPENT: "SPENT", RESERVED: "RESERVED", BOUND: "BOUND", RECORDED: "RECORDED" },
+  RESERVE_CURRENT: { SPENT: null, RESERVED: "RESERVED", BOUND: "BOUND", RECORDED: null },
+  RESERVE_NEW: { SPENT: "RESERVED", RESERVED: "RESERVED", BOUND: "RESERVED", RECORDED: null },
+  BIND: { SPENT: null, RESERVED: "BOUND", BOUND: null, RECORDED: null },
+  REPLAY_BINDING: { SPENT: null, RESERVED: null, BOUND: "BOUND", RECORDED: null },
+  RECORD: { SPENT: null, RESERVED: null, BOUND: "RECORDED", RECORDED: null },
+  REPLAY_VERDICT: { SPENT: null, RESERVED: null, BOUND: null, RECORDED: "RECORDED" },
 };
 
 /** Every field of a piece of evidence in a fixed order, so equal lists are equal dataclasses. */
@@ -77,6 +80,8 @@ const sameAction = (a: CapAction, b: CapAction): boolean =>
 /** `IdentityValue`: Python raises on blank text and control characters. */
 function check(texts: readonly string[], action?: CapAction): void {
   const evidence = action?.tag === "intent" ? action.evidence : null;
+  if (evidence?.tag === "verdict" && typeof evidence.clean !== "boolean")
+    defer("non-boolean cap verdict");
   for (const text of [...texts, ...fields(evidence)]) {
     if (!isAscii(text)) defer("non-ASCII cap identity");
     if (text.trim() === "" || !isPrintable(text)) defer("invalid cap identity");
@@ -90,7 +95,11 @@ export function activeCapBinding(facts: CapFacts): CapBinding | null {
   return facts.bindings.find((binding) => same(binding.reservation, active)) ?? null;
 }
 
-function reserveNew(facts: CapFacts, evidence: CapObservation | null): CapFacts | null {
+function reserveNew(
+  facts: CapFacts,
+  evidence: CapObservation | null,
+  phase: CapPhase,
+): CapFacts | null {
   if (evidence?.tag !== "reservation") return null;
   const { active, fixOrigin } = facts;
   if (
@@ -105,10 +114,10 @@ function reserveNew(facts: CapFacts, evidence: CapObservation | null): CapFacts 
   );
   if (reused) return null;
   const origin = fixOrigin ?? (evidence.candidate === "FIX" ? evidence.coordinates : null);
-  return { ...facts, phase: "RESERVED", active: evidence, fixOrigin: origin };
+  return { ...facts, phase, active: evidence, fixOrigin: origin };
 }
 
-function bind(facts: CapFacts, evidence: CapObservation | null): CapFacts | null {
+function bind(facts: CapFacts, evidence: CapObservation | null, phase: CapPhase): CapFacts | null {
   const { active } = facts;
   if (evidence?.tag !== "binding" || active === null) return null;
   if (!same(evidence.reservation, active)) return null;
@@ -122,12 +131,13 @@ function bind(facts: CapFacts, evidence: CapObservation | null): CapFacts | null
   const stored = activeCapBinding(facts);
   if (stored !== null && !same(stored, evidence)) return null;
   const bindings = stored === null ? [...facts.bindings, evidence] : facts.bindings;
-  return { ...facts, phase: "BOUND", bindings };
+  return { ...facts, phase, bindings };
 }
 
 /** The facts after a legal event, or null. */
 function advance(facts: CapFacts, { event, evidence }: CapIntent): CapFacts | null {
-  if (!LEGAL[facts.phase].includes(event)) return null;
+  const phase = TRANSITIONS[event][facts.phase];
+  if (phase === null) return null;
   const matches = (expected: CapObservation | null) =>
     evidence !== null && same(evidence, expected);
   switch (event) {
@@ -136,14 +146,14 @@ function advance(facts: CapFacts, { event, evidence }: CapIntent): CapFacts | nu
     case "RESERVE_CURRENT":
       return matches(facts.active) ? facts : null;
     case "RESERVE_NEW":
-      return reserveNew(facts, evidence);
+      return reserveNew(facts, evidence, phase);
     case "BIND":
-      return bind(facts, evidence);
+      return bind(facts, evidence, phase);
     case "REPLAY_BINDING":
       return matches(activeCapBinding(facts)) ? facts : null;
     case "RECORD":
       return evidence?.tag === "verdict" && same(evidence.binding, activeCapBinding(facts))
-        ? { ...facts, phase: "RECORDED", verdict: evidence }
+        ? { ...facts, phase, verdict: evidence }
         : null;
     case "REPLAY_VERDICT":
       return matches(facts.verdict) ? facts : null;

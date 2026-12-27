@@ -189,14 +189,14 @@ export class VersionObservation {
     row: Row,
     source: VersionSource,
     target: VersionTarget | null = null,
-    resolved?: string,
+    resolved = "",
   ): VersionFacts | Unavailable {
     const start = endpoint(field(row, "base"));
     const head = endpoint(field(row, "head"));
     const lost = (missing: string) => this.unknown(missing, start, head);
     if (!isCommitSha(start) || !isCommitSha(head)) return lost("full commit IDs");
     if (!this.objects.has(start) || !this.objects.has(head)) return lost("reviewed commits");
-    const base = resolved ?? uniqueMergeBase(this.git, start, head);
+    const base = resolved === "" ? uniqueMergeBase(this.git, start, head) : resolved;
     if (base === undefined) return lost("unique merge-base");
     const tree = this.objects.get(head + TREE);
     if (tree === undefined) return lost("root tree");
