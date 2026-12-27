@@ -90,7 +90,17 @@ async function nodeMain(): Promise<number | undefined> {
   );
 }
 
-process.exitCode =
-  process.argv.length === 3 && process.argv[2] === "--rpc-worker"
-    ? await (await import("./rpc-worker.ts")).rpcWorker()
-    : await nodeMain();
+async function entry(): Promise<number | undefined> {
+  if (process.argv.length === 3) {
+    if (process.argv[2] === "--rpc-worker") return (await import("./rpc-worker.ts")).rpcWorker();
+    if (
+      process.platform !== "win32" &&
+      process.argv[2] === "--rpc" &&
+      process.env.AO_ENGINE === "ts"
+    )
+      return (await import("./node-rpc.ts")).nodeRpc();
+  }
+  return nodeMain();
+}
+
+process.exitCode = await entry();
