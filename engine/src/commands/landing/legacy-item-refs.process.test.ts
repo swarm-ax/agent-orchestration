@@ -224,6 +224,35 @@ void test("H9: exact implementation receipts on both labels enable only independ
     "base",
     "high",
   );
+  for (const ref of [target, label]) {
+    const telemetry = { component: "skill:agent-orchestration" };
+    for (const [tagImpl, tagRev] of [
+      [true, false],
+      [false, true],
+      [true, true],
+    ]) {
+      const fx = fixture(t);
+      const impl = {
+        ...author,
+        ref,
+        base: fx.row.base,
+        head: fx.row.head,
+        run_id: "rev",
+        ...(tagImpl ? telemetry : {}),
+      };
+      const rev = {
+        ...review,
+        ref,
+        base: fx.row.base,
+        head: fx.row.head,
+        run_id: "rev",
+        ...(tagRev ? telemetry : {}),
+      };
+      const res = fx.compare([impl, rev], map, "base", "high");
+      assert.equal(res.exitCode, 3, res.stdout);
+      assert.equal(fs.existsSync(fx.receipt), false);
+    }
+  }
 });
 
 void test("H10: replaying the same legacy run cannot hide findings", (t) => {
