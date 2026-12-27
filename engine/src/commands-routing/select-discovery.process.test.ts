@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -429,7 +430,7 @@ void test("check never creates discovery markers in cwd without an absolute stat
 });
 
 void test("select only reports hook rejections on admitted engine routes", () => {
-  withTemp((dir, assets) => {
+  withTemp((dir, assets, assetsMap) => {
     const { binDir } = makeShim(dir);
     const env = isoEnv(dir, assets, binDir, {
       AO_ENGINE: "ts",
@@ -463,5 +464,106 @@ void test("select only reports hook rejections on admitted engine routes", () =>
       ASSETS_UNPINNED + "\npreferences: {runtime: {slice_overrides: {select: python}}}\n",
     );
     assert.ok(!call(args).stderr.includes(note));
+
+    writeFileSync(assets, ASSETS_UNPINNED);
+    writeDiscoveryCache(
+      cache,
+      buildDiscoveryCache({
+        harness: "t3",
+        source: "hook",
+        assets: assetsMap,
+        providers: [{ id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] }],
+      }),
+    );
+    utimesSync(cache, 0, 0);
+    writeFileSync(cache + ".hook-rejection", "payload\n");
+    assert.ok(!call(args).stderr.includes(note));
   });
 });
+
+for (const route of ["native", "bridge"]) {
+  void test(`${route} select reports rejections unless the snapshot is fresh and admissible`, () => {
+    withTemp((dir, assets) => {
+      const { binDir, logFile } = makeShim(dir);
+      // The process runner sets AO_OFFLINE=1, which admits expired verified snapshots.
+      const env = isoEnv(dir, assets, binDir, {
+        AO_ENGINE: "ts",
+        AO_OFFLINE: undefined,
+        T3CODE_THREAD_ID: "fixture",
+      });
+      const alternate = join(dir, "explicit.yaml");
+      const yaml = "version: 1\nproviders: [{id: codex, status: ok}, {id: claude, status: ok}]\n";
+      const cache = discoveryCachePath({ harness: "t3", env });
+      const args = ["select", "--complexity", "standard", "--risk", "low", "--assets", alternate];
+      const wire = new URL("../slice-router/wire-native.ts", import.meta.url);
+      const invocation =
+        route === "native"
+          ? [
+              "--input-type=module",
+              "--eval",
+              `import { runNativePorted } from ${JSON.stringify(wire.href)};
+          process.exitCode = (await runNativePorted(${JSON.stringify(args.slice(0, -2))})) ?? 97;`,
+            ]
+          : [CLI, "--harness", "t3", ...args];
+      writeFileSync(assets, yaml);
+      for (const scenario of [
+        "fresh",
+        "stale",
+        "expired",
+        "corrupt",
+        "hash mismatch",
+        "allowlist",
+      ]) {
+        const selected =
+          scenario === "hash mismatch"
+            ? yaml.replace("id: claude", "id: extra")
+            : scenario === "allowlist"
+              ? yaml + "harnesses: {t3: {providers: {claude: [claude-opus-5-5]}}}\n"
+              : yaml;
+        writeFileSync(alternate, selected);
+        writeDiscoveryCache(
+          cache,
+          buildDiscoveryCache({
+            harness: "t3",
+            source: "hook",
+            assets: parseYaml(yaml) as YamlMap,
+            providers: [{ id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] }],
+            ttlSeconds: 600,
+            now: new Date(
+              Date.now() -
+                (scenario === "stale" ? 3_600_000 : scenario === "expired" ? 700_000_000 : 0),
+            ),
+          }),
+        );
+        if (scenario === "corrupt") writeFileSync(cache, "invalid");
+        utimesSync(cache, 0, 0);
+        writeFileSync(cache + ".hook-rejection", "payload\n");
+        rmSync(logFile, { force: true });
+        const result = spawnSync(process.execPath, invocation, {
+          cwd: dir,
+          encoding: "utf8",
+          env:
+            route === "native"
+              ? {
+                  ...env,
+                  AGENT_ORCHESTRATION_ASSETS: alternate,
+                  AO_OFFLINE: scenario === "allowlist" ? "1" : undefined,
+                }
+              : env,
+        });
+        const admitted = scenario === "fresh" || scenario === "stale";
+        assert.equal(
+          result.status,
+          admitted ? 0 : 1,
+          scenario + ": " + result.stdout + result.stderr,
+        );
+        assert.equal(existsSync(logFile), route === "bridge" && admitted, scenario);
+        assert.equal(
+          result.stderr.includes("note: discovery hook rejected capture:"),
+          scenario !== "fresh",
+          scenario,
+        );
+      }
+    });
+  });
+}

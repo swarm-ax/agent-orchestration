@@ -256,8 +256,6 @@ function receiveHook(opts: DiscoverOptions, scope: readonly string[]): DiscoverR
   try {
     const capture = readHookCapture(opts.stdin ?? readStdinBounded() ?? "");
     if (capture === undefined) return silent;
-    const search = capture.input?.search;
-    if (search !== undefined && (typeof search !== "string" || search.trim())) return silent;
     saveHookCapture(opts, scope, capture.input?.environmentId, capture.response);
   } catch {
     /* A hook must never interfere with the tool response. */

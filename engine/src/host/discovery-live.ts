@@ -186,24 +186,21 @@ export function recordHookRejection(cachePath: string, reason: HookRejection): v
   }
 }
 
-export function hookRejectionNote(env: DiscoveryEnv, cwd: string, explicit?: string): string {
-  const harness = detectDiscoveryHarness(env, explicit);
-  if (harness === undefined) return "";
+export function readHookRejectionNote(
+  cachePath: string,
+  cwd: string,
+  hasFreshOffers: (cache: DiscoveryCache) => boolean,
+): string {
   try {
-    const cachePath = resolve(
-      cwd,
-      discoveryCachePath({
-        env,
-        cwd,
-        harness,
-        environmentId: env.T3_ENVIRONMENT_ID,
-      }),
-    );
     const sidecar = discoveryRejectionPath(cachePath);
     const rejected = fs.lstatSync(sidecar, { throwIfNoEntry: false });
     if (rejected?.isFile() !== true) return "";
     const saved = fs.lstatSync(cachePath, { throwIfNoEntry: false });
-    if (saved?.isFile() === true && saved.mtimeMs > rejected.mtimeMs) return "";
+    if (saved?.isFile() === true) {
+      if (saved.mtimeMs > rejected.mtimeMs) return "";
+      const cache = readDiscoveryCache(cachePath);
+      if (cache !== undefined && hasFreshOffers(cache)) return "";
+    }
     const reason = readExport(sidecar, cwd)?.trim();
     // Treat the sidecar as untrusted and render only predefined messages.
     if (reason !== undefined && Object.hasOwn(messages, reason))
