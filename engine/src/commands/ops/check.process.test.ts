@@ -102,7 +102,7 @@ const cases: Case[] = [
     files: { "work/a.yaml": "", "work/catalog.local.yaml": "models: []\n" },
   }),
   deferred("another catalog", { args: ["--assets", example, "--catalog", "x.yaml"] }),
-  deferred("available pairs", { args: ["--assets", example, "--available", "a:b"] }),
+  handled("available pairs", { args: ["--assets", example, "--available", "a:b"] }),
   deferred("--now", { args: ["--assets", example, "--now", "2030-01-01T00:00:00+00:00"] }),
   deferred("engine override", host({}, { env: { AO_ENGINE: "ts" } })),
   deferred("native override", host({}, { env: { AO_NATIVE: "0" } })),

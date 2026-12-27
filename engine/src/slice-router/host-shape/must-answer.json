@@ -55,7 +55,7 @@
   },
   {
     "args": ["check", "--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol"],
-    "expect": "deferred: --available pairs need Python",
+    "expect": "handled",
     "stage": 2
   },
   {

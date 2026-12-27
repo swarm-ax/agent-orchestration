@@ -165,7 +165,12 @@ function lineageLines(models: readonly YamlMap[], full: boolean): string[] {
   return [`note: catalog lineage: ${[...items.slice(0, CAP), ...more].join(", ")}`];
 }
 
-export type LocalCatalog = { catalog: YamlMap; lines: string[] };
+export type LocalCatalog = {
+  catalog: YamlMap;
+  ids: string[];
+  warnings: string[];
+  lineage: string[];
+};
 
 /** The catalog merged with the file beside `assets`, or undefined when there is none. */
 export function localCatalog(
@@ -174,6 +179,7 @@ export function localCatalog(
   full: boolean,
   max: number,
   read = readIfPresent,
+  hasOffers = false,
 ): LocalCatalog | undefined {
   const absolute = resolve(assets);
   const text = read(resolve(absolute, "../catalog.local.yaml"), max);
@@ -200,10 +206,27 @@ export function localCatalog(
     )
   )
     deferNow("a coordinator override warning");
-  const excluded = mine.filter((model) => model.get("_review_vouched") !== true).length;
+  const excluded = mine.filter((model) => model.get("_review_vouched") !== true);
+  if (
+    hasOffers &&
+    excluded.some(
+      (model) =>
+        model.get("rating") !== "unrated" &&
+        models.some(
+          (other) =>
+            other !== model && other.get("rating") !== "unrated" && family(model) === family(other),
+        ),
+    )
+  )
+    deferNow("availability-dependent same-family vouching needs Python");
   const warning =
-    `warning: ${String(excluded)} local ${excluded === 1 ? "entry" : "entries"} excluded from ` +
-    "same-family review; only the user vouches. Use a different family or run orch.py check " +
-    "--available <provider:model,...>";
-  return { catalog, lines: [...(excluded > 0 ? [warning] : []), ...lineageLines(models, full)] };
+    `warning: ${String(excluded.length)} local ${excluded.length === 1 ? "entry" : "entries"} excluded from ` +
+    "same-family review; only the user vouches. Use a different family" +
+    (hasOffers ? "" : " or run orch.py check --available <provider:model,...>");
+  return {
+    catalog,
+    ids: entries.map((model) => str(model.get("id"))),
+    warnings: excluded.length > 0 ? [warning] : [],
+    lineage: lineageLines(models, full),
+  };
 }

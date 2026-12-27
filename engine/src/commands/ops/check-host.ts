@@ -4,6 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { gitEnv, loadPolicy, runGit } from "../../core/entry.ts";
 import { spawnTextExec } from "../../core/git-text.ts";
 import type { YamlValue } from "../../core/yaml.ts";
+import { inferProbe, UNPROVEN } from "../../host/quirks.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../selection/types.ts";
 import { fromCwd, readIfPresent } from "./files.ts";
@@ -20,7 +21,7 @@ const source = pythonRegex(String.raw`^source: *(.*)\Z`);
 const skip = pythonRegex(String.raw`^[A-Za-z0-9_./ -]+->(.*)\Z`);
 const unbracketed = pythonRegex(String.raw`^[^\[]*\Z`);
 const tier = pythonRegex(String.raw`^\s*service_tier\s*=\s*"(default|standard|flex|auto)"\s*$`);
-const ghVersion = pythonRegex(String.raw`gh version (\d+)\.(\d+)`);
+const ghVersion = pythonRegex(String.raw`gh version (\d+)\.(\d+)(?:\.(\d+))?[^\s]*`);
 
 function fields(value: unknown): Record<string, unknown> | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
@@ -158,17 +159,18 @@ function realPath(path: string): string {
   return parent === path ? path : join(realPath(parent), basename(path));
 }
 
-export function plainAccounts(ctx: OpsContext, providers: YamlValue): boolean {
+export function plainAccounts(ctx: OpsContext, providers: YamlValue, inferred = false): boolean {
   const seen: string[] = [];
   const files = new Map<string, string>();
   for (const [kind, [, variable, home, file]] of Object.entries(ACCOUNTS))
     files.set(`${homePath(ctx, set(ctx.env[variable]) ?? home)}/${file}`, kind);
   for (const provider of Array.isArray(providers) ? providers : []) {
     if (!(provider instanceof Map)) return false;
-    const probe = provider.get("probe");
     const id = str(provider.get("id"));
+    const probe = inferred ? inferProbe(provider, id) : provider.get("probe");
+    if (probe === UNPROVEN) return false;
     if (!(probe instanceof Map)) {
-      if (["claude", "codex", "antigravity"].includes(id.toLowerCase())) return false;
+      if (!inferred && ["claude", "codex", "antigravity"].includes(id.toLowerCase())) return false;
       continue;
     }
     if (provider.get("policy") === "avoid") continue;
@@ -213,7 +215,7 @@ export function recentInstall(ctx: OpsContext, lockfile: string | undefined, now
   });
 }
 
-export function currentGh(ctx: OpsContext): boolean {
+export function ghWarning(ctx: OpsContext): string[] {
   const outcome = spawnTextExec({
     file: "gh",
     args: ["--version"],
@@ -222,7 +224,13 @@ export function currentGh(ctx: OpsContext): boolean {
     timeoutMs: 2000,
     input: new Uint8Array(0),
   });
-  if (outcome.kind !== "exit") return true;
+  if (outcome.kind !== "exit") return [];
   const found = ghVersion.exec(Buffer.from(outcome.stdout).toString("utf8"));
-  return found === null || Number(found[1]) * 1000 + Number(found[2]) >= 2048;
+  if (found === null) return [];
+  const [major, minor] = [Number(found[1]), Number(found[2])];
+  if (!(major < 2 || (major === 2 && minor < 48))) return [];
+  const version = found[0].slice("gh version ".length);
+  return [
+    `warning: gh ${version} is older than required 2.48 (needed for gh api --paginate --slurp); upgrade GitHub CLI (gh) to >= 2.48`,
+  ];
 }

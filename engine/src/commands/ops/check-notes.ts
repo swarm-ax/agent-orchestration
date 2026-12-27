@@ -11,6 +11,8 @@ import { Defer, emergencyEfforts, resolveModel } from "../../reviewer-selection/
 import { deferNow } from "../selection/types.ts";
 import { stamped } from "./check-followups.ts";
 
+export { availabilityLines, availableAssets, availablePairs } from "./check-available.ts";
+
 const CAP = 10;
 const PRINTABLE = pythonRegex(String.raw`^[ -~]*\Z`);
 // The reset labels Python knows without a probe reading; any other window needs one.

@@ -42,7 +42,7 @@ const forgeRepo: Rule = (value) =>
   forge.test(value) &&
   ![".", ".."].includes(value.split("/")[1] ?? "");
 
-const repo = pythonRegex(String.raw`^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z`);
+const repo = pythonRegex(String.raw`^[\p{L}0-9_][\p{L}0-9_.-]*\Z`);
 /** Names that are their own `_repo_key`, and no cycle: Python warns about one. */
 const aliases: Rule = (value) => {
   if (value === null) return true;
