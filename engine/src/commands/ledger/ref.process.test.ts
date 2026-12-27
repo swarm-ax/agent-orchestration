@@ -195,7 +195,9 @@ const cases: Case[] = [
     ]),
     d(`a revert that names ${flags.join(" ")}`, [["log", "--event", "revert", ...flags]]),
   ]),
-  d("friction --issue with a URL", [rub({}, "--issue", "https://github.com/o/r/issues/7")]),
+  c("friction --issue with a URL", [rub({}, "--issue", "https://github.com/o/r/issues/7")], {
+    has: rx`"issue":"o/r#7"`,
+  }),
   d("friction --issue with a credential URL", [
     rub({}, "--issue", "https://u:p@github.com/o/r/issues/7"),
   ]),
