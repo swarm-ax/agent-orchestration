@@ -115,6 +115,8 @@ def pr_recovery_scenario():
 
 def release_queue_scenario():
     """Replay a release after a queued fragment, then inject a release-only edit."""
+    from .repo_release import check_landed_drift
+
     with tempfile.TemporaryDirectory(prefix="ao-release-queue-") as folder:
         root = Path(folder)
         write_fixture(root)
@@ -133,6 +135,7 @@ def release_queue_scenario():
         git("add", "-A")
         git("commit", "-qm", "Release v1.0.1", "-m", f"Release-Cut: {cut}")
         release = git("rev-parse", "HEAD")
+        check_landed_drift(root, sh, {"out": lambda _: None}, "1.0.1", release)
 
         git("switch", "-q", "--detach", cut)
         ahead = "changes/next.md"

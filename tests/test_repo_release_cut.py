@@ -58,7 +58,7 @@ class TestReleaseCut(unittest.TestCase):
         self.assertEqual(git(remote, "show-ref"), remote_refs)
         self.assertEqual(git(root, "show-ref", "--heads", "--tags"), local_refs)
         self.assertFalse(any(call[:2] in (("git", "commit"), ("git", "push"), ("git", "tag"))
-                             or call[:3] in (("gh", "pr", "create"), ("gh", "release", "create"))
+                             or call[:3] in (("gh", "pr", "create"), ("gh", "pr", "close"), ("gh", "release", "create"))
                              or any("mutation(" in arg for arg in call) for call in calls))
         return lines
 
@@ -82,6 +82,108 @@ class TestReleaseCut(unittest.TestCase):
         self.assertEqual(git(remote, "rev-parse", "v1.0.1^{commit}").strip(), merged)
         self.assertTrue(Path(root, LATER_FRAGMENT).is_file())
         self.assertEqual(repo.release_plan(root, "HEAD")[2], [LATER_FRAGMENT])
+
+    def test_every_tracked_engine_path_has_a_classification(self):
+        from tools.repo_release_plan import shipped_release_path
+
+        checkout = Path(__file__).resolve().parents[1]
+        paths = git(checkout, "ls-files", "-z", "engine").rstrip("\0").split("\0")
+        self.assertIn("engine/package.json", paths)
+        for path in paths:
+            expected = not (path.endswith((".test.ts", "/README.md"))
+                            or "/fixtures/" in path)
+            self.assertIs(shipped_release_path(path), expected, path)
+        self.assertTrue(shipped_release_path("engine/future-build-input/manifest.json"))
+        self.assertTrue(shipped_release_path("skills/example/fixtures/helper.test.ts"))
+
+    def land_with_drift(self, root, cut, paths, *, merge=False):
+        for path in paths:
+            self.advance(root, path, repo.FIX_FRAGMENT if path == LATER_FRAGMENT else "Ahead of cut\n")
+        if not merge:
+            return self.land_release(root, cut)
+        git(root, "fetch", "origin", RELEASE_REF)
+        git(root, "merge", "--no-ff", "-qm", f"Release v1.0.1 (cut {cut})", "FETCH_HEAD")
+        git(root, "push", "-q", "origin", "trunk")
+        return git(root, "rev-parse", "HEAD").strip()
+
+    def test_non_shipped_drift_publishes_without_acceptance(self):
+        for paths in ((), ("docs/example.md", "tests/example.py"), ("engine/src/example.process.test.ts",)):
+            with self.subTest(paths=paths):
+                root, remote, cut = self.cut_fixture()
+                rc, lines, _ = self.run_release(root, True)
+                self.assertEqual(rc, 0, lines)
+                merged = self.land_with_drift(root, cut, paths)
+                rc, lines, _ = self.run_release(root, True, queue=lambda _: None)
+                self.assertEqual(rc, 0, lines)
+                self.assertEqual(git(remote, "rev-parse", "v1.0.1^{commit}").strip(), merged)
+                for sha in git(root, "rev-list", "--no-merges", f"{cut}..{merged}^1").splitlines():
+                    self.assertIn(sha, "\n".join(lines))
+
+    def test_shipped_drift_survives_rerun_and_accepts_only_exact_merge_commit(self):
+        for queued, path in ((True, "skills/example/helper.sh"), (False, "engine/new-directory/input.json")):
+            with self.subTest(queued=queued, path=path):
+                self.check_shipped_drift(queued, path)
+
+    def check_shipped_drift(self, queued, path):
+        root, remote, cut = self.cut_fixture()
+        merged = None
+
+        def queue(argv):
+            if argv[:3] == ["gh", "pr", "checks"]:
+                return 0, '[{"bucket": "pass"}]'
+            if argv[:3] == ["gh", "api", "graphql"] and "pullRequest(number:" in argv[6]:
+                pr = self.queue_status(root, state="MERGED" if merged else "OPEN", merged=merged)
+                return 0, json.dumps({"data": {"repository": {"pullRequest": pr}}})
+            return self.admission() if argv[:3] == ["gh", "api", "graphql"] else None
+
+        options = {"queue": queue if queued else None}
+        rc, lines, _ = self.run_release(root, True, cut=cut, **options)
+        self.assertEqual(rc, 0, lines)
+        merged = self.land_with_drift(root, cut, (path, LATER_FRAGMENT), merge=True)
+        expected = f"python3 tools/repo.py release --publish --accept-landed {merged}"
+        with patch.object(repo.repo_release, "publish_engine") as engine:
+            initial = self.assert_refused(root, remote, cut, expected, **options)
+            self.assertIn(path, "\n".join(initial))
+            for sha in git(root, "rev-list", "--no-merges", f"{cut}..{merged}^1").splitlines():
+                self.assertIn(sha, "\n".join(initial))
+            self.advance(root, "docs/after.md", "After the release\n")
+            repeated = self.assert_refused(root, remote, None, expected, **options)
+            self.assertEqual([line for line in initial if "drift" in line or "shipped paths:" in line], repeated)
+            for wrong in (cut, merged[:12]):
+                refused = self.assert_refused(root, remote, None, expected, accept_landed=wrong, **options)
+                self.assertIn("must name the full landed SHA", refused[-1])
+                self.assertEqual(sum("action:" in line for line in refused), 1)
+            engine.assert_not_called()
+            rc, lines, calls = self.run_release(root, True, accept_landed=merged, **options)
+            self.assertEqual(rc, 0, lines)
+            self.assertEqual(engine.call_args.args[-1], merged)
+        self.assertIn("1 fragment(s) landed ahead", lines[-1])
+        self.assertFalse(any(call[:3] == ("gh", "pr", "create") for call in calls))
+        self.assertEqual(git(remote, "rev-parse", "v1.0.1^{commit}").strip(), merged)
+
+    def test_competing_release_holds_before_retiring_obsolete_pr(self):
+        root, remote, cut = self.cut_fixture()
+        competing = False
+
+        def queue(argv):
+            if argv[:3] == ["gh", "pr", "checks"]:
+                return 0, '[{"bucket": "pass"}]'
+            if argv[:3] == ["gh", "api", "graphql"] and "pullRequest(number:" in argv[6]:
+                pr = self.queue_status(root, removal="FAILED_CHECKS" if competing else None)
+                return 0, json.dumps({"data": {"repository": {"pullRequest": pr}}})
+            if argv[:3] == ["gh", "pr", "close"]:
+                return 0, ""
+            return self.admission() if argv[:3] == ["gh", "api", "graphql"] else None
+
+        rc, lines, _ = self.run_release(root, True, queue=queue)
+        self.assertEqual(rc, 0, lines)
+        merged = self.land_with_drift(root, cut, ("skills/example/helper.sh",))
+        competing = True
+        self.assert_refused(root, remote, None, f"--accept-landed {merged}", queue=queue)
+        rc, lines, calls = self.run_release(root, True, accept_landed=merged, queue=queue)
+        self.assertEqual(rc, 0, lines)
+        self.assertTrue(any(call[:3] == ("gh", "pr", "close") for call in calls))
+        self.assertEqual(git(remote, "rev-parse", "v1.0.1^{commit}").strip(), merged)
 
     def test_side_branch_or_unknown_cut_is_refused_without_writes(self):
         root, remote, cut = self.cut_fixture()

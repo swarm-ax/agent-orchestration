@@ -9,7 +9,7 @@ from .repo_checks import run_checks
 from .repo_common import Report, VERSIONS_PATH, sh
 from .repo_release_notices import release_version_at
 from .repo_replay_summary import DEFAULT_RELEASE_WAIT, queue_resume_command
-from .repo_versions import check_versions, commit_parents, git_fetch, git_output, is_ancestor, release_cut, release_plan
+from .repo_versions import changed_paths, check_versions, commit_parents, git_fetch, git_output, is_ancestor, release_cut, release_plan
 
 GITHUB_REMOTE_RE = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
 PINNED_CUT_TRAILER = "Release-Pinned-Cut"
@@ -52,6 +52,37 @@ def release_source(root, run, sha):
 
 def landed_cut(root, run, sha):
     return release_cut(root, run, release_source(root, run, sha))
+
+
+def shipped_release_path(path):
+    """Include engine build and packaging inputs except tests, fixtures and READMEs."""
+    if path == "engine" or path.startswith("engine/"):
+        return not (path.endswith((".test.ts", "/README.md"))
+                    or "fixtures" in path.split("/")[1:-1])
+    return (path == "skills" or path.startswith(("skills/", "bin/", ".claude-plugin/", "tools/npm_"))
+            or path in {".nvmrc", "LICENSE", "scripts/worktree-setup.sh",
+                        ".github/workflows/engine-release.yml", ".github/workflows/native-engine.yml",
+                        ".github/workflows/npm-publish.yml"})
+
+
+def landed_release_drift(root, run, sha, out):
+    """Report drift and return its range when it changes shipped inputs."""
+    cut = landed_cut(root, run, sha)
+    if not cut:
+        return None
+    parent = f"{sha}^1"
+    if not is_ancestor(root, run, cut, parent):
+        raise ReleaseCutError(f"release cut {cut} is outside {parent}; action: inspect git show {sha}")
+    commits = git_output(root, run, "rev-list", "--no-merges", f"{cut}..{parent}").splitlines()
+    if not commits:
+        return None
+    shipped = sorted(path for path in changed_paths(root, cut, parent, run) if shipped_release_path(path))
+    kind = "shipped paths changed" if shipped else "non-shipped changes"
+    out(f"release drift ({kind}): {', '.join(commits)}")
+    if shipped:
+        out("shipped paths: " + ", ".join(map(repr, shipped)))
+        return cut, parent
+    return None
 
 
 def pinned_release(root, run, sha):
@@ -135,20 +166,20 @@ def release_state(root, run=sh, check_fn=run_checks, *, publish=False, cut=None)
             if release_mode(origin_cfg) == "commit":
                 raise ReleaseCutError("--cut requires release.mode=pr; action: run python3 tools/repo.py release without --cut")
             state.update(cut=resolve_cut(root, run, branch, origin, cut), origin=origin, mode="pr")
-        active = read_queue_release(root, run, state) if cut is not None else None
-        if active:
-            require_matching_cut(root, state, active.get("cut"), pinned=active.get("pinned_cut"))
+        try:
+            read_active = publish or cut is not None or (state.get("mode") == "pr" and not os.environ.get("CI"))
+            active = read_queue_release(root, run, state) if read_active and state["repo"] else None
+        except (ValueError, OSError):
+            if cut is not None:
+                raise
+            active = None
+        held = state["held_release"] = bool(publish and active and active.get("held"))
         queued = state["queue"] = (
-            publish and state.get("mode") == "pr" and state["repo"] and release_has_queue(root, run, state)
+            publish and not held and state.get("mode") == "pr" and state["repo"] and release_has_queue(root, run, state)
         )
-        if not os.environ.get("CI") and cut is None and not queued and state.get("mode") == "pr" and state["repo"]:
-            try:
-                active = read_queue_release(root, run, state)
-            except (ValueError, OSError):
-                active = None
-            if active:
-                require_matching_cut(root, state, active.get("cut"), pinned=active.get("pinned_cut"))
-        if head != origin and not ((queued or cut is not None) and is_ancestor(root, run, head, origin)):
+        if active and not held and (cut is not None or (not queued and state.get("mode") == "pr")):
+            require_matching_cut(root, state, active.get("cut"), pinned=active.get("pinned_cut"))
+        if head != origin and not ((held or queued or cut is not None) and is_ancestor(root, run, head, origin)):
             problems.append(f"HEAD is not origin/{branch} (pull first)")
         if head == origin:
             rc, out = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], root)
@@ -166,7 +197,7 @@ def release_state(root, run=sh, check_fn=run_checks, *, publish=False, cut=None)
     except (OSError, UnicodeDecodeError) as exc:
         problems.append(f"check could not read a file: {exc}")
         state["action"] = "restore read access and valid UTF-8"
-    if problems or (state["queue"] and cut is None):
+    if problems or state["held_release"] or (state["queue"] and cut is None):
         return state
 
     try:
