@@ -197,11 +197,9 @@ for (const [holderLanguage, writerLanguage] of [
       const writer = worker(t, env, writerLanguage, path, "edit", "recovered");
       await writer.ready;
       assert.equal(await Promise.race([writer.done, delay(150, "waiting")]), "waiting");
-      const start = performance.now();
       assert.ok(holder.child.kill("SIGKILL"));
       assert.deepEqual(await holder.done, { code: null, signal: "SIGKILL" });
       assert.deepEqual(await writer.done, { code: 0, signal: null });
-      assert.ok(performance.now() - start < 1_000, "lock recovery took at least 1 s");
       assertProviders(path, ["recovered"]);
     },
   );

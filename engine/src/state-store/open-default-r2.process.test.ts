@@ -16,6 +16,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 
 import {
+  DEFAULT_LINEAGE_BUSY_TIMEOUT_MS,
   LINEAGE_ACTIONS,
   openOrCreateLineageStore,
   openSafeLineageReader,
@@ -279,7 +280,7 @@ void test("R2-F2 (security): symlink swap during openBackoff retry is rejected w
   }
 });
 
-void test("R2-F3: openBackoff honours a single overall deadline (< 2s) under held lock on migration & creation", async () => {
+void test("R2-F3: openBackoff honours a single overall deadline under held lock on migration & creation", async (t) => {
   const dir = join(ROOT, "r2-f3-deadline");
   mkdirSync(dir, { recursive: true });
 
@@ -315,16 +316,49 @@ void test("R2-F3: openBackoff honours a single overall deadline (< 2s) under hel
         holder.stdout.once("data", () => resolve());
         holder.once("exit", (code) => reject(new Error(`holder exited early: ${String(code)}`)));
       });
-      const t0 = Date.now();
-      const res = openOrCreateLineageStore(target, { nowMs: 999 });
-      const elapsed = Date.now() - t0;
+      let now = 999;
+      const clock = t.mock.method(Date, "now", () => now);
+      const sleep = t.mock.method(Atomics, "wait", (...args: Parameters<typeof Atomics.wait>) => {
+        now += args[3] ?? 0;
+        return "timed-out";
+      });
+      const exec = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "exec")
+        ?.value as DatabaseSync["exec"];
+      const budgets = new WeakMap<DatabaseSync, number>();
+      // Still contend on the real SQLite lock, but account for its waits on the test clock.
+      const sql = t.mock.method(
+        DatabaseSync.prototype,
+        "exec",
+        function (this: DatabaseSync, text: string) {
+          const prefix = "PRAGMA busy_timeout=";
+          if (text.startsWith(prefix)) {
+            budgets.set(this, Number(text.slice(prefix.length)));
+            return exec.call(this, "PRAGMA busy_timeout=0");
+          }
+          try {
+            exec.call(this, text);
+          } catch (error) {
+            if (error instanceof Error && error.message === "database is locked")
+              now += budgets.get(this) ?? 0;
+            throw error;
+          }
+        },
+      );
+      let res;
+      try {
+        res = openOrCreateLineageStore(target, { nowMs: 999 });
+      } finally {
+        sql.mock.restore();
+        sleep.mock.restore();
+        clock.mock.restore();
+      }
       assert.deepEqual(res, {
         kind: "error",
         reason: "state-store-locked",
         cause: "the state store is locked",
         action: LINEAGE_ACTIONS.locked,
       });
-      assert.ok(elapsed >= 500 && elapsed < 2000, `${target}: expected <2000ms, got ${elapsed}ms`);
+      assert.equal(now - 999, DEFAULT_LINEAGE_BUSY_TIMEOUT_MS, target);
     } finally {
       holder.stdin.end();
       await new Promise<void>((resolve) => holder.once("close", () => resolve()));

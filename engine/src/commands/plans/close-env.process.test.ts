@@ -246,13 +246,14 @@ await test(
   "the clock stamp is the current UTC second",
   { timeout: 10000 },
   withBox({ "p.md": PLAN }, (box) => {
-    const started = Date.now();
+    const firstSecond = Math.floor(Date.now() / 1000) * 1000;
     const result = runPlansReopen(["close", "p.md", "--note", "done"], envOf(box, PATH));
     assert.equal(result.status, "handled", JSON.stringify(result));
+    const finishedAt = Date.now();
     const found = MARK.exec(readFileSync(join(box.work, "p.md"), "utf8"));
     assert.match(found?.[1] ?? "", STAMP);
     const stamped = Date.parse(found?.[1] ?? "");
-    assert.ok(stamped >= started - 1000 && stamped <= Date.now() + 1000, found?.[1]);
+    assert.ok(stamped >= firstSecond && stamped <= finishedAt, found?.[1]);
   }),
 );
 

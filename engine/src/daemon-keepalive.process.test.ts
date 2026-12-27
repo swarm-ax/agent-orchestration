@@ -204,15 +204,9 @@ await test("HTTP/1.1 keep-alive reuses one loopback socket without leaking cwd a
   assert.equal(idle.status, 200);
   assert.equal(idle.connection, "keep-alive");
   assert.equal(idle.keepAlive, "timeout=5");
-  const stopStarted = performance.now();
   const closed = once(child, "close", { signal: AbortSignal.timeout(2000) });
   child.kill("SIGTERM");
   await closed;
-  const elapsedMs = performance.now() - stopStarted;
-  assert.ok(
-    elapsedMs < 2000,
-    `expected shutdown well below 5000ms keepAliveTimeout, got ${elapsedMs}ms`,
-  );
   assert.equal(child.exitCode, 0, child.errors);
   assert.ok(!existsSync(runtimePath(socketPath())));
 });

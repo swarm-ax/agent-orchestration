@@ -59,9 +59,7 @@ const late = () =>
   boxed(async (top, copy, real) => {
     const writer = `(sleep 1; echo late > "$TMPDIR/marker") >/dev/null 2>&1 & wait`;
     const call = { cwd: top, env: { PATH }, command: ["sh", "-c", writer] };
-    const start = Date.now();
     assert.equal(inBox(copy, real, call, 300).exit, -1);
-    assert.ok(Date.now() - start < 5000, "the box died at its time");
     for (let tries = 0; tries < 60 && runningIn(top).length > 0; tries++)
       await new Promise((resolve) => setTimeout(resolve, 50));
     assert.deepEqual(runningIn(top), [], "nothing it started still runs");

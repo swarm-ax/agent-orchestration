@@ -587,10 +587,9 @@ for (const [what, make] of specials) {
         home: dir,
         repoRoot: dir,
       };
-      const [fds, started] = [openFds(), Date.now()];
+      const fds = openFds();
       const actual = runPlanCheck([target], env);
       assert.equal(actual.status, "defer", JSON.stringify(actual));
-      assert.ok(Date.now() - started < 1000, "must not block");
       assert.equal(openFds(), fds, "must not leak a descriptor");
     } finally {
       rmSync(dir, { recursive: true, force: true });

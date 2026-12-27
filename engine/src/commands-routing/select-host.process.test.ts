@@ -138,7 +138,9 @@ for (const [name, files] of Object.entries({
   void test(`loads what Python loads: ${name}`, () => {
     within(files, (home) => {
       const before = snapshot(home);
+      const beforeLoad = Date.now();
       const host = load(home);
+      const afterLoad = Date.now();
       assert.deepEqual(snapshot(home), before);
       const python = oracle(home, host.rows);
       assert.deepEqual(plain(host.assets), python.assets);
@@ -148,7 +150,10 @@ for (const [name, files] of Object.entries({
       assert.equal(host.rows.length > 0, "ledger.jsonl" in files);
       assert.equal(host.resolve("gpt-6-2-sol", true, true)[0]?.get("id"), "gpt-6-2-sol");
       assert.equal(host.now.offsetMinutes, -new Date().getTimezoneOffset());
-      assert.ok(Math.abs(host.now.ms - Date.now()) < 60_000);
+      assert.ok(
+        host.now.ms >= beforeLoad && host.now.ms <= afterLoad,
+        "host reads the current time",
+      );
     });
   });
 

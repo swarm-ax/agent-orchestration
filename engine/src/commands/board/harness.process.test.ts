@@ -113,21 +113,32 @@ const STAMP = pythonRegex(
 );
 
 /** Each wall-clock stamp in `text` must be recent and well formed; it is replaced by `<now>`. */
-function dated(text: string): string {
+function dated(text: string, firstSecond: number, finishedAt: number): string {
   const start = text.indexOf(MARK);
   if (start < 0) return text;
   const from = start + MARK.length;
   const end = text.indexOf('"', from);
   const stamp = text.slice(from, end);
   assert.ok(STAMP.test(stamp), `odd stamp ${stamp}`);
-  assert.ok(Math.abs(Date.parse(stamp) - Date.now()) < 60_000, `stale stamp ${stamp}`);
-  return text.slice(0, from) + "<now>" + dated(text.slice(end));
+  const ms = Date.parse(stamp);
+  assert.ok(ms >= firstSecond && ms <= finishedAt, `stamp outside command execution: ${stamp}`);
+  return text.slice(0, from) + "<now>" + dated(text.slice(end), firstSecond, finishedAt);
 }
 
 /** The stamps a wall-clock run wrote must be recent and well formed; the trees then compare without them. */
-function undated(found: Record<string, string>, spec: Case): Record<string, string> {
+function undated(
+  found: Record<string, string>,
+  spec: Case,
+  startedAt: number,
+  finishedAt: number,
+): Record<string, string> {
   if (spec.clock !== true) return found;
-  return Object.fromEntries(Object.entries(found).map(([key, text]) => [key, dated(text)]));
+  return Object.fromEntries(
+    Object.entries(found).map(([key, text]) => [
+      key,
+      dated(text, Math.floor(startedAt / 1000) * 1000, finishedAt),
+    ]),
+  );
 }
 
 /** Every entry below `dir`: kind, mode, bytes or link target, so a stray write cannot go unnoticed. */
@@ -251,7 +262,9 @@ function check(spec: Case): void {
   try {
     const before = tree(mine.root);
     const descriptors = openFiles();
+    const portStarted = Date.now();
     const actual = port(spec, mine.env);
+    const portFinished = Date.now();
     assert.equal(openFiles(), descriptors, "the port must close every descriptor");
     if (spec.defers === true) {
       assert.equal(actual.status, "defer", spec.name);
@@ -260,7 +273,9 @@ function check(spec: Case): void {
       return;
     }
     assert.equal(actual.status, "handled", JSON.stringify(actual));
+    const oracleStarted = Date.now();
     const expected = oracleRun(spec, theirs);
+    const oracleFinished = Date.now();
     // Recovery commands name the plan by its absolute path, which differs by sandbox.
     assert.equal(
       actual.stdout.replaceAll(mine.root, "<root>"),
@@ -269,8 +284,8 @@ function check(spec: Case): void {
     assert.equal(actual.stderr, expected.stderr);
     assert.equal(actual.exitCode, expected.status);
     assert.deepEqual(
-      undated(tree(mine.root), spec),
-      undated(tree(theirs.root), spec),
+      undated(tree(mine.root), spec, portStarted, portFinished),
+      undated(tree(theirs.root), spec, oracleStarted, oracleFinished),
       "the port and the oracle disagree on disk",
     );
     if (spec.mutates === true) assert.notDeepEqual(tree(mine.root), before, "nothing was written");

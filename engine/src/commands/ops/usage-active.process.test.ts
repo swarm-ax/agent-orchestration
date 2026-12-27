@@ -314,11 +314,13 @@ for (const spec of handled) {
     const wall = !JSON.stringify(spec.steps).includes("--now");
     const old = process.umask(spec.umask ?? 0o022);
     try {
+      const firstSecond = Math.floor(Date.now() / 1000) * 1000;
       for (const args of spec.steps) {
         const expected = python(py, spec, args);
         assert.deepEqual(port(ts, spec, args), expected, args.join(" "));
         assert.deepEqual(snapshot(ts, wall), snapshot(py, wall), `tree after ${args.join(" ")}`);
       }
+      const finishedAt = Date.now();
       const text = readFileSync(join(ts, spec.read ?? LEDGER), "latin1");
       const keys = text
         .split('"idempotency_key":"')
@@ -326,10 +328,11 @@ for (const spec of handled) {
         .map((part) => part.slice(0, 32));
       assert.ok(keys.every((key) => HEX.test(key)) && new Set(keys).size === keys.length);
       const stamp = text.slice(text.indexOf('"ts":"') + 6).slice(0, 25);
-      if (wall)
-        assert.ok(
-          CLOCK.test(stamp.slice(0, 19)) && Math.abs(Date.parse(stamp) - Date.now()) < 120000,
-        );
+      if (wall) {
+        assert.match(stamp.slice(0, 19), CLOCK);
+        const ms = Date.parse(stamp);
+        assert.ok(ms >= firstSecond && ms <= finishedAt, stamp);
+      }
     } finally {
       process.umask(old);
       rmSync(py, { recursive: true, force: true });

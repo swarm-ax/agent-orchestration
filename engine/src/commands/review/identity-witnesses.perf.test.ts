@@ -283,5 +283,6 @@ void test("long internal separators and dashes finish within one second", () => 
     ),
     false,
   );
+  // timing-exception: no-wall-clock-assertions #2231 Guard witness matching on pathological spellings against superlinear work.
   assert.ok(performance.now() - start < 1000);
 });

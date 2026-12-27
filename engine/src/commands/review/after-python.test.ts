@@ -394,7 +394,7 @@ void test("a reviews lock held past the wait prints one note and certifies nothi
   const mark = beforePython(ledger);
   write(round("r1", H1));
   const real = join(realpathSync(root), "ledger.jsonl");
-  const started = Date.now();
+  const sleep = t.mock.method(Atomics, "wait", () => "timed-out");
   underReviewsLock(real, boundedLock(5), () => {
     afterPython(
       ledger,
@@ -403,7 +403,8 @@ void test("a reviews lock held past the wait prints one note and certifies nothi
       { ...ports, locks: boundedLock(0.2) },
     );
   });
-  assert.ok(Date.now() - started < 4000);
+  assert.equal(sleep.mock.calls.length, 4);
+  assert.ok(sleep.mock.calls.every(({ arguments: args }) => args[3] === 50));
   assert.deepEqual([warned, store(stateDb).certs], [[NOTE("the reviews lock stayed busy")], []]);
 });
 
@@ -426,12 +427,12 @@ void test("the production reviews lock gives up after 5 s (l2-r1 F4)", (t) => {
   assert.ok(locks !== undefined);
   const mark = beforePython(ledger);
   write(round("r1", H1));
-  const started = Date.now();
+  const sleep = t.mock.method(Atomics, "wait", () => "timed-out");
   underReviewsLock(join(realpathSync(root), "ledger.jsonl"), boundedLock(30), () => {
     afterPython(ledger, mark, { repo: REPO, ref: REF, runId: "r1" }, production);
   });
-  const waited = Date.now() - started;
-  assert.ok(waited >= 4500 && waited < 15000, String(waited));
+  assert.equal(sleep.mock.calls.length, 100);
+  assert.ok(sleep.mock.calls.every(({ arguments: args }) => args[3] === 50));
   assert.deepEqual([warned, store(stateDb).certs], [[NOTE("the reviews lock stayed busy")], []]);
 });
 

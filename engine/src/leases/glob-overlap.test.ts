@@ -170,13 +170,6 @@ await test("the static prefix prunes a lookup without losing an overlap", () => 
   );
 });
 
-await test("a lookup among 1,000 leases stays cheap", () => {
-  const leases = Array.from({ length: 1000 }, (_, at) => `pkg${at % 50}/src/mod${at}/**`);
-  const started = performance.now();
-  for (let round = 0; round < 20; round++) overlapping("pkg7/src/**/x.ts", leases);
-  assert.ok((performance.now() - started) / 20 < 50);
-});
-
 await test("code points, not UTF-16 units, are the unit of `?`", () => {
   assert.equal(globsMayOverlap("\u{1F600}", "?"), true);
   assert.equal(globsMayOverlap("\u{1F600}x", "?x"), true);

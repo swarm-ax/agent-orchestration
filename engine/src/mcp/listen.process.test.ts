@@ -40,9 +40,9 @@ async function connect(t: TestContext, data: Runtime) {
   });
   await sdk.connect(transport);
   t.after(() => sdk.close());
-  const updates: { uri: string; at: number; meta: unknown }[] = [];
+  const updates: { uri: string; meta: unknown }[] = [];
   sdk.setNotificationHandler("notifications/resources/updated", (note) => {
-    updates.push({ uri: note.params.uri, at: performance.now(), meta: note.params._meta });
+    updates.push({ uri: note.params.uri, meta: note.params._meta });
   });
   return { sdk, updates };
 }
@@ -81,15 +81,17 @@ await test("a committed write invalidates matching URIs on the SDK listen stream
   write.params.argv.push("--repo", "o/r");
   const { remote } = await udsClient(dir);
   const reply = await remote(JSON.stringify(write));
-  const committed = performance.now();
   assert.ok(reply?.includes('"status":0') === true, reply);
   const deadline = Date.now() + 5000;
   while (updates.length < 2 && Date.now() < deadline)
     await new Promise((resolve) => setTimeout(resolve, 5));
   assert.deepEqual(updates.map((update) => update.uri).sort(), [fleet, ours]);
-  for (const update of updates) assert.ok(update.at - committed <= 100);
-  assert.ok(record(updates[0]?.meta));
-  assert.equal(typeof updates[0].meta["orch/seq"], "number");
+  const seq = updates.map(({ meta }) => {
+    assert.ok(record(meta));
+    assert.equal(typeof meta["orch/seq"], "number");
+    return meta["orch/seq"];
+  });
+  assert.equal(seq[0], seq[1], "both invalidations belong to the same committed write");
   await subscription.close();
 });
 
