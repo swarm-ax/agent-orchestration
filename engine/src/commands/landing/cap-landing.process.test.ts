@@ -233,8 +233,8 @@ for (const count of [2, 3])
 void test("seeded post-cap update selections and author exclusions", (t) => {
   let seed = 617;
   const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
-  for (let i = 0; i < Number(process.env.AO_UPDATE_COUNT ?? 12); i++) {
-    const kind = i % 12;
+  for (let i = 0; i < Number(process.env.AO_UPDATE_COUNT ?? 14); i++) {
+    const kind = i % 14;
     const fx = capFixture(t, { max_rounds: 2, cross_family_high_risk: "strict" });
     const catalog = fx.ledger + ".yaml";
     const family = kind === 6 ? "first" : "second";
@@ -245,7 +245,7 @@ void test("seeded post-cap update selections and author exclusions", (t) => {
         "\n    provider: local\n",
     );
     fx.args.push("--catalog", catalog);
-    if (kind === 6) fx.args[fx.args.indexOf("low")] = "high";
+    if (kind === 5 || kind === 6) fx.args[fx.args.indexOf("low")] = "high";
     const rows = landed(fx, { role: "reviewer", model: "beta", provider: "local", effort: "high" });
     fx.git("checkout", "-q", "--detach", fx.base);
     const base = fx.commit("upstream" + String(next()));
@@ -278,31 +278,46 @@ void test("seeded post-cap update selections and author exclusions", (t) => {
       relation: kind === 6 ? "same-family" : "cross-family",
       event: "review-round",
     };
-    if (kind === 1) selected.requested = "wrong";
-    if (kind === 2) selected.worker_run = "other";
-    if (kind === 3) update.implementer = "beta";
-    if (kind === 4)
-      rows.push({
-        ...common,
-        event: "complete",
-        role: "orchestrator",
-        worker_run: worker,
-        model: "alpha",
-      });
-    if (kind === 5) rows.push({ ...common, event: "self-review", model: "beta" });
-    if (kind === 7) rows.unshift(receipt, selected);
-    else rows.push(receipt, selected);
-    if (kind === 8) selected.effort = "low";
-    if (kind === 9)
-      rows.push({
-        ...common,
-        event: "future",
-        ref_identity: { version: 1, kind: "unverified", item_kind: "pr", item_id: "7", claim: "" },
-      });
-    if (kind === 10) Object.assign(rows[3] ?? {}, { head: fx.git("rev-parse", "HEAD^{tree}") });
-    if (kind === 11) fx.commit("changed");
+    const vary = () => {
+      if (kind === 1) selected.requested = "wrong";
+      if (kind === 2) selected.worker_run = "other";
+      if (kind === 3) update.implementer = "beta";
+      if (kind === 4)
+        rows.push({
+          ...common,
+          event: "complete",
+          role: "orchestrator",
+          worker_run: worker,
+          model: "alpha",
+        });
+      if (kind === 5) rows.push({ ...common, event: "self-review", model: "beta" });
+      if (kind === 7) rows.unshift(receipt, selected);
+      else rows.push(receipt, selected);
+      if (kind === 8) selected.effort = "low";
+      if (kind === 9)
+        rows.push({
+          ...common,
+          event: "future",
+          ref_identity: {
+            version: 1,
+            kind: "unverified",
+            item_kind: "pr",
+            item_id: "7",
+            claim: "",
+          },
+        });
+      if (kind === 10) Object.assign(rows[3] ?? {}, { head: fx.git("rev-parse", "HEAD^{tree}") });
+      if (kind === 11) fx.commit("changed");
+      if (kind === 12) rows.push({ ...common, event: "self-review", model: "missing" });
+      if (kind === 13) {
+        fx.args.push("--available", "local:beta");
+        selected.model = "alpha";
+      }
+    };
+    vary();
     rows.push(update);
-    if (kind >= 9)
+    if (kind === 12) fx.parity(rows, 3, "restore model 'missing'", base);
+    else if (kind >= 9 && kind <= 11)
       fx.deferred(rows, kind === 9 ? "unverified ref identity" : "cap patch range", base);
     else fx.parity(rows, kind === 0 ? 0 : 3, kind === 0 ? "" : "review-" + head + "-2", base);
   }
