@@ -22,6 +22,8 @@ import * as f from "./forge/entry.ts";
 import { loadCat, nowOf, stopHold, type Catalog, type RC } from "./node-review-context.ts";
 export * from "./node-review-context.ts";
 import { authorRuns, receiptFor, ledgerRefKey, scopeRows } from "./review-authors.ts";
+export { validatedOwners } from "./legacy-owners.ts";
+export { ledgerNames, legacyCheck } from "./legacy-checkout.ts";
 export { governanceSnapshot, watchInputs } from "./governance.ts";
 export { planFollowups } from "./entry-p8b.ts";
 export { checkRanges } from "./entry-p6b.ts";
@@ -120,31 +122,6 @@ function checkEntry(r: Row, p: LP, pNum: Str, linked: unknown, bArg: string, hSh
   if (repo === null || !p.names.has(repo)) return;
   if (!ok) defer("complex ref");
   if (same) checkRow(r, p.ref, sC, bArg, hSha);
-}
-
-// refRows' checkout-name projection, using the exact entries the decision will see.
-export function ledgerNames(entries: readonly rev.Entry[], ref: string, git: G): string[] {
-  const rk = ledgerRefKey(ref);
-  const candidates = new Map<string, string[]>();
-  for (const [, row] of entries) {
-    const repo = row.get("repo");
-    if (typeof repo !== "string" || ledgerRefKey(row.get("ref")) !== rk) continue;
-    for (const key of ["base", "head", "delta_from", "old_base", "old_head"]) {
-      const sha = row.get(key);
-      if (typeof sha !== "string" || !rev.isCommitSha(sha)) continue;
-      const names = candidates.get(sha) ?? [];
-      names.push(ld.repoKey(repo));
-      candidates.set(sha, names);
-    }
-  }
-  if (!candidates.size) return [];
-  const input = Buffer.from([...candidates.keys()].join("\n") + "\n");
-  const out = git(["cat-file", "--batch-check=%(objectname) %(objecttype)"], input);
-  const names = new Set<string>();
-  for (const line of out.stdout.split("\n"))
-    if (line.endsWith(" commit"))
-      for (const name of candidates.get(line.slice(0, -7)) ?? []) names.add(name);
-  return [...names];
 }
 
 export function entryCheck(
@@ -251,7 +228,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
     ports: {
       readEntries: entries,
       authorRuns: (s, c) => auth(p.ref, s, c),
-      authorRunsForRef: auth,
+      ...(legacyItem ? { authorRunsForRef: auth } : {}),
       disqualifiedRuns: (rows, cat) => rev.disqualifiedRuns(rows, cat as () => Catalog),
       classifyResolutions: (rows, au) => p6b.classifyRows(rc.git, rows, { ...opts }, au),
       loadCatalog: () => loadCat(pre),

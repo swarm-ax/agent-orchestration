@@ -316,7 +316,11 @@ void test("differential: --operation queue and --status match Python", () => {
       const args = [...stArgs, "--receipt", tsR];
       const expected = runPy(args, fx.repo, fx.env);
       assert.equal(expected.exitCode, 1, JSON.stringify(expected));
-      const files = () => readdirSync(fx.dir, { recursive: true }).sort();
+      const files = () => ({
+        names: new Set(readdirSync(fx.dir, { recursive: true, encoding: "utf8" })),
+        ledger: readFileSync(tsL),
+        receipt: readFileSync(tsR),
+      });
       const before = files();
       assert.deepEqual(landCheckCmd(args, { cwd: fx.repo, env: fx.env }), {
         status: "defer",

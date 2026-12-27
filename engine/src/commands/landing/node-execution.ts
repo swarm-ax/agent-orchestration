@@ -150,33 +150,40 @@ export const nodeStatusPorts = (
   assetsFile = optStr(a, "assets") ?? assetsPath(o.env, o.env["HOME"] ?? ""),
 ): f.StatusPorts => {
   const advice = nodeAdvicePorts(o);
+  const worktrees = adv(o);
   let assets = o.assets;
-  const statusAssets = (): YamlMap => {
+  const statusAssets = (): YamlMap | null => {
     if (assets !== undefined) return assets;
-    const message = "supply a readable, valid assets.yaml before checking queue status";
     let text: string;
     try {
       text = readFileSync(assetsFile, "utf8");
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new f.PyValueError(message);
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
       assets = new Map();
       return assets;
     }
     const parsed = parseAssets(text, assetsFile);
-    if (!parsed.ok) throw new f.PyValueError(message);
+    if (!parsed.ok) return null;
     assets = parsed.assets;
     return assets;
   };
   return {
     ...io(o),
-    ...adv(o),
+    ...worktrees,
+    landingAdvice: (args, head, plan) => {
+      // Only a confirmed merge consumes the plan. Python reports the original
+      // assets error before recording lineage, even if the adapter succeeded.
+      if (assets === undefined) throw new Defer("merged status needs readable assets");
+      return worktrees.landingAdvice(args, head, plan);
+    },
     advicePlan: (args) => {
       const decided = statusAssets();
+      if (decided === null) return { text: "" };
       return f.advicePlan({ ...advice, assets: () => decided }, args);
     },
     locks: f.nodeLocks({ ...nf.nodeClock({ ...o }) }),
     forge: (args, cur) =>
-      nf.nodeForgeCall(Object.assign({}, o, { assets: statusAssets() }), args, "status", cur),
+      nf.nodeForgeCall(Object.assign({}, o, { assets: assets ?? new Map() }), args, "status", cur),
     hasForgeRepo: hasForgeRepo(o),
     closing,
   };

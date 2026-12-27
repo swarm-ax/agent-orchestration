@@ -14,7 +14,7 @@ for (const host of ["github.com", "gitlab.com"]) {
     void test("canonical review with conflicting owner " + ref, (t) => {
       const { row, deferred, python } = fixture(t, "", undefined, endpoint);
       const rows = [{ ...row, ref: target }];
-      const refs = { [key]: { ...owner, ref } };
+      const refs = { [target]: owner, [key]: { ...owner, ref } };
       deferred(rows, refs);
       const { expected } = python(rows);
       assert.equal(expected.exitCode, 3, expected.stdout);
