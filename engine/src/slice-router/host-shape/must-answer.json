@@ -1031,7 +1031,20 @@
   },
   {
     "args": ["handback", "--ref", "item-7", "--query", "summary"],
-    "expect": "deferred: assets present or unreadable",
+    "expect": "deferred: handback query may update the ledger projection",
+    "stage": 3
+  },
+  {
+    "args": [
+      "handback",
+      "--ref",
+      "item-7",
+      "--query",
+      "summary",
+      "--assets",
+      "{box}/home/.config/agent-orchestration/assets-scan.yaml"
+    ],
+    "expect": "handled",
     "stage": 3
   },
   {

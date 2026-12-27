@@ -58,7 +58,7 @@ type Intake = {
   designBlock: boolean;
   budget?: unknown;
 };
-type Query = {
+export type Query = {
   mode: "summary" | "errors";
   pointer: Pointer;
   directory: string;
@@ -184,21 +184,21 @@ function reportFields(r: Receipt | null, errorsOnly: boolean) {
 }
 
 function appendField(
-  output: Record<string, unknown>,
+  output: Map<string, unknown>,
   key: string,
   values: unknown[],
-  omitted: Record<string, number>,
+  omitted: Map<string, number>,
   add: (key: string, value: unknown) => boolean,
 ): void {
   const kept: unknown[] = [];
   for (const value of values) {
     kept.push(value);
-    const remaining = omitted[key] ?? 0;
-    omitted[key] = remaining - 1;
+    const remaining = omitted.get(key) ?? 0;
+    omitted.set(key, remaining - 1);
     if (!add(key, kept)) {
       kept.pop();
-      omitted[key] = remaining;
-      if (kept.length) output[key] = kept;
+      omitted.set(key, remaining);
+      if (kept.length) output.set(key, kept);
       break;
     }
   }
@@ -211,33 +211,40 @@ function receiptSummary(input: SummaryInput, budget: unknown, errorsOnly = false
       : 1280;
   const r = input.receipt;
   const fields = reportFields(r, errorsOnly);
-  const omitted = Object.fromEntries(
+  const omitted = new Map<string, number>(
     Object.entries(fields).map(([key, values]) => [key, values.length]),
   );
-  if (r && r.PR !== null) omitted.PR = 1;
-  if (input.pointer) omitted.pointer = 1;
-  if (input.sidecar) omitted.sidecar = 1;
-  const output: Record<string, unknown> = { check: input.check, omitted };
-  if (input.check === "invalid") output.error = "invalid receipt";
-  const fits = () => Buffer.byteLength(JSON.stringify(output)) + 1 <= limit;
+  if (r && r.PR !== null) omitted.set("PR", 1);
+  if (input.pointer) omitted.set("pointer", 1);
+  if (input.sidecar) omitted.set("sidecar", 1);
+  const output = new Map<string, unknown>([
+    ["check", input.check],
+    ["omitted", undefined],
+  ]);
+  if (input.check === "invalid") output.set("error", "invalid receipt");
+  // Keep the insertion order for byte-budget checks, including keys added and removed on a fit.
+  const encoded = (): string => {
+    output.set("omitted", Object.fromEntries(omitted));
+    return JSON.stringify(Object.fromEntries(output));
+  };
   const add = (key: string, value: unknown) => {
-    output[key] = value;
-    if (fits()) return true;
-    delete output[key];
+    output.set(key, value);
+    if (Buffer.byteLength(encoded()) + 1 <= limit) return true;
+    output.delete(key);
     return false;
   };
   if (input.observed !== undefined) add("observed", input.observed);
   if (r) {
     add("STATUS", r.STATUS);
     add("HEAD", r.HEAD);
-    if (add("PR", r.PR)) delete omitted.PR;
+    if (add("PR", r.PR)) omitted.delete("PR");
   }
   for (const key of ["pointer", "sidecar"] as const) {
-    if (input[key] && add(key, input[key])) delete omitted[key];
+    if (input[key] && add(key, input[key])) omitted.delete(key);
   }
   for (const [key, values] of Object.entries(fields))
     appendField(output, key, values, omitted, add);
-  return JSON.stringify(output);
+  return encoded();
 }
 
 function decode(raw: string): string {
@@ -290,7 +297,7 @@ function intake(request: Intake): object {
   };
 }
 
-function query(request: Query): object {
+export function queryReceipt(request: Query): { summary: string } | { failure: true } {
   if (!headChecks.includes(request.check)) return { failure: true };
   const read = (pointer: Pointer) => readReport(request.directory, pointer).toString("utf8");
   const text = read(request.pointer);
@@ -311,7 +318,7 @@ export async function receiptStream(input?: string): Promise<object> {
       const { digest } = await import("./receipt-digest.ts");
       return await digest(request);
     }
-    return request.mode === "intake" ? intake(request) : query(request);
+    return request.mode === "intake" ? intake(request) : queryReceipt(request);
   } catch {
     return { failure: true };
   }
