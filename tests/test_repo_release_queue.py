@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import shlex
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -366,8 +367,7 @@ class TestQueuedRelease(unittest.TestCase):
 
         with (
             patch.object(repo.repo_release, "release_notice_lines", return_value=[]),
-            patch.object(repo.repo_release.time, "monotonic", side_effect=lambda: now[0]),
-            patch.object(repo.repo_release.time, "sleep", side_effect=fake_sleep),
+            patch.object(repo.repo_release, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=fake_sleep)),
         ):
             rc = repo.cmd_release(root, True, run, repo.run_checks, out=lines.append, wait_seconds=wait_seconds)
         return rc, lines, calls
@@ -641,8 +641,9 @@ class TestQueuedRelease(unittest.TestCase):
         rc, lines, _ = self.run_release(root, True, queue=queue)
         self.assertEqual(rc, 0, lines)
         git(root, "fetch", "origin", "refs/heads/release/v1.0.1")
+        cut = git(root, "rev-parse", "HEAD").strip()
         git(root, "merge", "--squash", "FETCH_HEAD")
-        git(root, "commit", "-qm", "A different PR releases v1.0.1")
+        git(root, "commit", "-qm", f"Release v1.0.1 (cut {cut})")
         landed = git(root, "rev-parse", "HEAD").strip()
         git(root, "push", "-q", "origin", "trunk")
         removal = "failed_checks"
