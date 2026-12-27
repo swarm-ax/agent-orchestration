@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import contract from "../../../contracts/cli-v1.json" with { type: "json" };
 import { pythonRegex } from "../../parity/regex.ts";
-import { selectionHelp } from "./selection-help.ts";
+import { standaloneHelp } from "./help.ts";
 
 const cli = fileURLToPath(new URL("../../cli.ts", import.meta.url));
 const skill = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
@@ -33,17 +33,41 @@ function run(file: string, args: string[], vars: NodeJS.ProcessEnv) {
 }
 
 const hidden = {
+  backlog: ["--idempotency-key"],
   check: ["--idempotency-key"],
   classify: ["--idempotency-key"],
   defer: ["--assets", "--catalog", "--idempotency-key", "--ledger", "--now", "--plan"],
+  digest: ["--idempotency-key"],
   escalate: ["--approved", "--idempotency-key"],
   exhaust: ["--assets", "--catalog", "--idempotency-key", "--ledger", "--now"],
   followups: ["--idempotency-key"],
+  handback: ["--idempotency-key"],
+  history: ["--all", "--by-skill-version", "--check", "--idempotency-key", "--json", "--ledger"],
+  launch: [
+    "--brief-role",
+    "--doc-review",
+    "--head",
+    "--idempotency-key",
+    "--ledger",
+    "--no-doc-review",
+    "--parent",
+    "--phase",
+    "--ref",
+    "--review-required",
+    "--run-id",
+    "--run-resume",
+  ],
+  "ledger-check": ["--idempotency-key"],
+  "operator-turn": ["--idempotency-key"],
+  pause: ["--idempotency-key"],
+  "plan-check": ["--assets", "--idempotency-key"],
   probe: ["--idempotency-key"],
+  resume: ["--idempotency-key"],
+  "runtime-evidence": ["--idempotency-key"],
   severity: ["--idempotency-key"],
   status: ["--idempotency-key"],
   surface: ["--idempotency-key"],
-} as const satisfies Record<keyof typeof selectionHelp, readonly string[]>;
+} as const satisfies Record<keyof typeof standaloneHelp, readonly string[]>;
 
 const descriptionGap = pythonRegex(" {2,}");
 const longOptions = pythonRegex("--[a-z-]+", "g");
@@ -53,11 +77,19 @@ function visibleOptions(help: string): string[] {
   return help
     .split("\n")
     .filter((line) => line.startsWith("  -"))
-    .flatMap((line) => line.trim().split(descriptionGap, 1)[0]?.match(longOptions) ?? [])
+    .flatMap((line) => {
+      const declaration = line.trim().split(descriptionGap, 1)[0] ?? "";
+      const flags = declaration.match(longOptions) ?? [];
+      assert.ok(
+        flags.length <= 1 || declaration === flags.join(", "),
+        `argparse formats aliases that take a value differently across Python versions: ${line}`,
+      );
+      return flags;
+    })
     .filter((flag) => flag !== "--help");
 }
 
-for (const command of Object.keys(selectionHelp) as (keyof typeof selectionHelp)[]) {
+for (const command of Object.keys(standaloneHelp) as (keyof typeof standaloneHelp)[]) {
   void test(`${command} help matches the Python bytes and CLI v1 options`, () => {
     const args = [command, "--help"];
     const expected =
