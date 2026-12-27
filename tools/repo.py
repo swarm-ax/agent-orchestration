@@ -387,7 +387,9 @@ def build_parser():
     r = add("release", "plan or publish a release from pending fragments", "release  # dry run before authorized --publish")
     r.add_argument("--replay-summary", metavar="PATH", help="append a replay parity report to release notes")
     r.add_argument("--cut", metavar="SHA", help="pin a PR release to a commit on the remote default branch")
-    r.add_argument("--accept-landed", metavar="SHA", help="accept shipped drift for this exact held release commit")
+    landed = r.add_mutually_exclusive_group()
+    landed.add_argument("--accept-landed", metavar="SHA", help="accept shipped drift for this exact held release commit")
+    landed.add_argument("--skip-landed", metavar="SHA", help="cut the next release after rejecting this exact landed commit")
     r.add_argument("--publish", action="store_true",
                    help="publish the release; on GitHub merge-queue branches also enqueue, wait and tag (default: dry run)")
     r.add_argument("--wait-seconds", type=int, default=repo_release.DEFAULT_RELEASE_WAIT, metavar="N",
@@ -561,7 +563,7 @@ def _main(a, parser):
         parser.error("--wait-seconds must be non-negative")
     return cmd_release(os.path.abspath(a.root), a.publish, full=a.full, perf_runs=a.perf_runs,
                        wait_seconds=a.wait_seconds, replay_summary_path=a.replay_summary, cut=a.cut,
-                       accept_landed=a.accept_landed)
+                       accept_landed=a.accept_landed, skip_landed=a.skip_landed)
 
 
 if __name__ == "__main__":

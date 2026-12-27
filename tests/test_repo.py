@@ -391,7 +391,7 @@ class TestRelease(unittest.TestCase):
         git(root, "add", "-A")
         git(root, "commit", "-qm", "another fragment lands first")
         git(root, "merge", "--squash", release_sha.strip())
-        git(root, "commit", "-qm", "squash merge the release")
+        git(root, "commit", "-qm", f"Release v1.0.1 (cut {original.strip()})")
         squashed = git(root, "rev-parse", "HEAD")
         repo._append(root, "README.md", "\nLater work.\n")
         git(root, "commit", "-qam", "subsequent change")
