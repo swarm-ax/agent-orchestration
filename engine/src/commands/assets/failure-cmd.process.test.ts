@@ -581,3 +581,11 @@ await test("defer-before-write emits zero output, no lockfile, unmutated ledger,
     assert.equal(writeGuard(["failure"]), undefined, `${c.name}: writeGuard tripped`);
   }
 });
+
+await test("failure records the provider alias and canonical instance like Python", (t) => {
+  const assets = BASE_ASSETS + "    aliases: [local-worker]\n";
+  const box = assertMatchesPy(t, ["boom", ...aliasArgs, "--provider", "local-worker"], { assets });
+  const row = readRows(box.ledger).at(-1);
+  assert.equal(row?.provider, "local-worker");
+  assert.equal(row.provider_instance, "claude");
+});
