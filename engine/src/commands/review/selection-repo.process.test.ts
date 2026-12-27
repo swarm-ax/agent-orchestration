@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { runPython } from "./cra5a-fixtures.process.test.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
 import { BOUND, ledger, NOW, RECEIPT, SEL } from "./selection-harness.process.test.ts";
 
@@ -103,7 +104,7 @@ const cases: Readonly<Record<string, Case>> = {
     boundRepo: ".hidden",
     expected: "refuse",
   },
-  "non-Git directory cannot identify a checkout": { nonGit: true, expected: "refuse" },
+  "non-Git directory uses Python’s directory name fallback": { nonGit: true, expected: "defer" },
   "hidden origin falls through": { origin: "https://example.invalid/owner/.hidden.git" },
   "worktree-shaped origin falls through": { origin: "https://example.invalid/owner/wt-123.git" },
   "unknown origin falls through": { origin: "https://example.invalid/owner/unknown.git" },
@@ -204,35 +205,50 @@ for (const [label, scenario] of [...Object.entries(cases), ...originCases]) {
       catalog,
       "models:\n  - {id: gpt-6-3-astra, family: f1}\n  - {id: impl-x, family: f2}\n",
     );
-    const result = runReviewRoundCommand(
-      [
-        "--ref",
-        "v1",
-        "--repo-dir",
-        repoDir,
-        "--assets",
-        assets,
-        "--ledger",
-        path,
-        "--head",
-        head,
-        "--selection",
-        SEL,
-        "--implementer",
-        "impl-x",
-        "--catalog",
-        catalog,
-        "--result",
-        "clean",
-        "--now",
-        NOW,
-        ...(scenario.explicit === undefined ? [] : ["--repo-name", scenario.explicit]),
-      ],
-      {
+    const args = [
+      "--ref",
+      "v1",
+      "--repo-dir",
+      repoDir,
+      "--assets",
+      assets,
+      "--ledger",
+      path,
+      "--head",
+      head,
+      "--selection",
+      SEL,
+      "--implementer",
+      "impl-x",
+      "--catalog",
+      catalog,
+      "--result",
+      "clean",
+      "--now",
+      NOW,
+      ...(scenario.explicit === undefined ? [] : ["--repo-name", scenario.explicit]),
+    ];
+    function checkPythonProject() {
+      if (scenario.nonGit !== true && scenario.subdirectory === undefined) return;
+      const oracle = join(dir, "oracle.jsonl");
+      writeFileSync(oracle, before);
+      const py = runPython(
         cwd,
-        env: scenario.gitIndex === true ? { ...env, GIT_INDEX_FILE: join(dir, "index") } : env,
-      },
-    );
+        args.map((v) => (v === path ? oracle : v)),
+        { ...env, PATH: env.PATH ?? "", TMPDIR: env.TMPDIR ?? tmpdir() },
+      );
+      assert.equal(py.rc, 0, py.stdout);
+      const row = JSON.parse(
+        readFileSync(oracle, "utf8").trimEnd().split("\n").at(-1) ?? "{}",
+      ) as typeof BOUND;
+      assert.equal(row.repo, boundRepo);
+      assert.equal(row.event, "review-round");
+    }
+    checkPythonProject();
+    const result = runReviewRoundCommand(args, {
+      cwd,
+      env: scenario.gitIndex === true ? { ...env, GIT_INDEX_FILE: join(dir, "index") } : env,
+    });
     if (scenario.expected === "Repo-name needs Python") {
       assert.deepEqual(result, { status: "defer", reason: scenario.expected });
     } else if (scenario.expected === "defer") {

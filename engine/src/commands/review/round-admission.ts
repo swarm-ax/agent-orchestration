@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import * as w from "./identity-witnesses.ts";
@@ -36,12 +36,10 @@ function classify(a: h.Row) {
       s.length >= 64 ||
       excluded.test(s) ||
       (!numbered && w.classifySpelling(s).shape !== "local");
-    const full = a.full === true && numbered;
-    if (full || [raw, local].some(unsafe) || portedLocalRef(raw, local) === undefined)
-      h.defer("unsupported review ref");
+    const unsupported = [raw, local].some(unsafe) || portedLocalRef(raw, local) === undefined;
+    if (unsupported || (a.full === true && numbered)) h.defer("unsupported review ref");
   }
-  const label = forge && forge.route === undefined ? raw : local;
-  return { raw, forge, label, item };
+  return { raw, forge, label: forge && forge.route === undefined ? raw : local, item };
 }
 
 function checkPost(value: unknown) {
@@ -306,15 +304,17 @@ export function admitRound(a: h.Row, cwd: string, env: h.Env): Admission {
     admissionHold(ad.aliasRepo(project, aliases) ?? project);
   const read = ad.checkoutGit({ cwd: root, env });
   const forge = hold === undefined ? ref.forge : undefined;
-  const hasPlans = () => forge !== undefined && (bases?.size ?? 0) > 0;
-  const inspect = () => hold === undefined && a.self_review !== true;
-  if (forge || inspect())
-    ad.watchPlainGit(journal, root, env, { mode: "refs", requireFullHistory: true });
-  if (inspect() || hasPlans()) checkTips(read, root, bases);
+  function inspect() {
+    if (hold !== undefined || (!forge && a.self_review === true)) return;
+    const top = existsSync(join(root, ".git")) ? root : io.toplevel({ cwd: root, env });
+    if (top === undefined) return h.defer("unsupported review inputs");
+    ad.watchPlainGit(journal, top, env, { mode: "refs", requireFullHistory: true });
+    if (a.self_review !== true || (bases?.size ?? 0) > 0) checkTips(read, root, bases);
+  }
+  inspect();
   const { git, identity } = forge ? verifyForge(forge, read) : { git: read, identity: undefined };
-  const verify = () => {
+  const verify = (): undefined => {
     if (!journal.verify({ invalidates: () => true })) throw new h.Changed("review inputs changed");
-    return undefined;
   };
   const heldRepo = hold === undefined ? undefined : project;
   return { root, assets, admissionHold, git, identity, verify, label: ref.label, heldRepo };
