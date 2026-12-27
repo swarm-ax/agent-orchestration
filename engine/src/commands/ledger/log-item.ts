@@ -11,7 +11,6 @@ import {
   unverified,
   type Attempt,
 } from "./attempt.ts";
-import type { LedgerMutationEnv } from "./common.ts";
 import {
   cleanLabel,
   fetchedRepositories,
@@ -19,6 +18,7 @@ import {
   forgeRef,
   type ForgeRef,
 } from "./forge-ref.ts";
+import type { Where } from "./log-repo.ts";
 
 export type { Attempt, Row, Seen } from "./attempt.ts";
 
@@ -85,20 +85,26 @@ export function attemptFor(
  */
 function forgeItem(
   forge: ForgeRef,
-  env: LedgerMutationEnv,
+  checkout: Where,
+  input: Where,
   flags: Flags,
 ): { item: Item; keys: Keys } {
-  const fetched = fetchedRepositories(env);
+  const fetched = fetchedRepositories(checkout);
   const kept = parseForgeItem(forge.ref);
   const label =
     kept !== undefined && fetched.has(forgeRepoIdentity(kept.repo))
       ? forge.ref
       : cleanLabel(forge.ref);
   const named = text(flags, "--repo") !== "";
+  const explicit = flags.has("--repo-dir");
   return {
     item: {
       ref: label,
-      own: forgeIdentity(forge, fetched, named),
+      own: forgeIdentity(
+        forge,
+        explicit ? fetchedRepositories(input) : fetched,
+        named && !explicit,
+      ),
       // `inherited_ref` of a forge label proves nothing.
       inherited: () => unverified(""),
     },
@@ -109,10 +115,13 @@ function forgeItem(
 /** The key and identities of the row's `--ref`, before the ledger is read. */
 export function itemOf(
   forge: ForgeRef | undefined,
-  env: LedgerMutationEnv,
+  checkout: Where,
+  input: Where,
   flags: Flags,
   repo: string,
   ref: string,
 ): { item: Item; keys: Keys } {
-  return forge === undefined ? plainItem(repo, ref, flags) : forgeItem(forge, env, flags);
+  return forge === undefined
+    ? plainItem(repo, ref, flags)
+    : forgeItem(forge, checkout, input, flags);
 }

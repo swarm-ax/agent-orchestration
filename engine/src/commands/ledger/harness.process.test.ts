@@ -192,7 +192,7 @@ function environment(spec: Case, box: Box): Record<string, string> {
   return env;
 }
 
-export function tree(dir: string): Record<string, string> {
+export function tree(dir: string, bodyOf = comparable): Record<string, string> {
   const found: Record<string, string> = {};
   const visit = (path: string, name: string): void => {
     const info = lstatSync(path);
@@ -204,7 +204,7 @@ export function tree(dir: string): Record<string, string> {
     else if (info.isFile() && name.endsWith(".git/index")) found[name] = `file ${mode} (stat data)`;
     else if (info.isFile())
       found[name] =
-        `file ${mode} ${info.mode & 0o444 ? comparable(path, readFileSync(path).toString("latin1")) : "(unreadable)"}`;
+        `file ${mode} ${info.mode & 0o444 ? bodyOf(path, readFileSync(path).toString("latin1")) : "(unreadable)"}`;
     else found[name] = `special ${mode}`;
   };
   visit(dir, ".");
@@ -245,13 +245,15 @@ export function play(
   spec: Case,
   base: string,
   port: boolean,
+  options: { python?: () => typeof orch; snapshot?: typeof tree } = {},
 ): { results: Outcome[]; files: ReturnType<typeof tree> } {
   const box = build(spec, base);
   const env = environment(spec, box);
   const results: Outcome[] = [];
   for (const run of spec.runs) {
     if (!port) {
-      const done = spawnSync(orch.file, [...orch.lead, ...run], {
+      const { file, lead } = options.python?.() ?? orch;
+      const done = spawnSync(file, [...lead, ...run], {
         cwd: box.work,
         encoding: "utf8",
         env: { ...env, _AO_HANDED_OFF: "1" },
@@ -272,7 +274,7 @@ export function play(
         : { code: null, stdout: "defer", stderr: result.reason },
     );
   }
-  return { results, files: tree(base) };
+  return { results, files: (options.snapshot ?? tree)(base) };
 }
 
 /** Plays each case twice (Python oracle, TS port) and compares; `defers` cases must not write. */

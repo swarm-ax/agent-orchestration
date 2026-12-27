@@ -7,7 +7,7 @@ import { runKey } from "../shared/run-id.ts";
 import type { LedgerMutationEnv } from "./common.ts";
 import { frictionDefault, type LogAssets } from "./log-assets.ts";
 import { CATEGORIES, closestMatch } from "./log-refusals.ts";
-import { checkoutPolicy } from "./log-repo.ts";
+import { checkoutPolicy, logCheckoutRepo, type Where } from "./log-repo.ts";
 
 const SEVERITIES = ["P0", "P1", "P2", "P3"];
 const ALIASES: Readonly<Record<string, string>> = { instructions: "agents-md" };
@@ -34,29 +34,70 @@ function badSeverity(env: LedgerMutationEnv, assets: LogAssets): string {
   return ["invalid --severity; accepted values: P0 through P3; active scale:", ...lines].join("\n");
 }
 
+function policyDefaults(
+  flags: Flags,
+  checkout: Where | undefined,
+  repo: string,
+  assets: LogAssets,
+): Readonly<Record<string, string>> {
+  if (checkout === undefined) return {};
+  const explicit = flags.has("--repo-dir");
+  if (explicit && logCheckoutRepo(checkout, assets.repoKey) !== repo) return {};
+  const policy = checkoutPolicy(checkout);
+  const raw = policy.fields.get("Ledger");
+  if (policy.invalidFields.has("Ledger")) deferNow("friction defaults come from policy");
+  if (raw === undefined) return {};
+  if (!explicit) deferNow("friction defaults come from policy");
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    deferNow("friction defaults come from policy");
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value))
+    deferNow("friction defaults come from policy");
+  const defaults: Record<string, string> = {};
+  for (const [key, option] of Object.entries(value)) {
+    const choices =
+      key === "friction_default_category"
+        ? CATEGORIES
+        : key === "friction_default_severity"
+          ? SEVERITIES
+          : [];
+    if (typeof option !== "string" || !choices.includes(option))
+      deferNow("friction defaults come from policy");
+    defaults[key] = option;
+  }
+  return defaults;
+}
+
 /** The category and severity of a friction row, and the notes Python prints when it picked one. */
 export function classify(
   flags: Flags,
   env: LedgerMutationEnv,
   assets: LogAssets,
+  checkout: Where | undefined,
+  repo: string,
 ): { category: string; severity: string; notes: string[] } {
   const notes: string[] = [];
   const defaults: string[] = [];
+  const givenCategory = categoryOf(flags);
+  let severity = text(flags, "--severity");
+  const validSeverity = SEVERITIES.includes(severity);
+  const overrides =
+    givenCategory !== "" && validSeverity ? {} : policyDefaults(flags, checkout, repo, assets);
   const pick = (key: "category" | "severity", choices: readonly string[]): string => {
-    const chosen = frictionDefault(assets.assets, key, choices);
+    const chosen =
+      overrides[`friction_default_${key}`] ?? frictionDefault(assets.assets, key, choices);
     defaults.push(`--${key} ${chosen}`);
     return chosen;
   };
-  const category = categoryOf(flags) || pick("category", CATEGORIES);
-  let severity = text(flags, "--severity");
-  if (!SEVERITIES.includes(severity)) {
+  const category = givenCategory || pick("category", CATEGORIES);
+  if (!validSeverity) {
     if (severity !== "") notes.push(badSeverity(env, assets));
     severity = pick("severity", SEVERITIES);
   }
   if (defaults.length === 0) return { category, severity, notes };
-  const policy = checkoutPolicy(env);
-  if (policy.fields.has("Ledger") || policy.invalidFields.has("Ledger"))
-    deferNow("friction defaults come from policy");
   notes.push(`note: used friction defaults for missing or invalid flags: ${defaults.join(", ")}`);
   return { category, severity, notes };
 }
