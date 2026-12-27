@@ -6,7 +6,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
 import type { Asked } from "./board-answers.ts";
-import { harnessesOf, type Row } from "./board-plans.ts";
+import type { Row } from "./board-plans.ts";
 import type { BoardProjection, BoardStatus } from "./board-view.ts";
 import { plansEntries, safePath, type BoardEnv } from "./sandbox.ts";
 
@@ -41,7 +41,7 @@ function item(view: BoardStatus, row: Row, asked: Asked | undefined) {
   if (held && (view.plan.holds.length !== 1 || hold === undefined))
     deferNow("board JSON item hold scope needs Python");
   if (row.decisions !== "") deferNow("board JSON decision history needs Python");
-  const harnesses = harnessesOf(row.rawHarnesses ?? "", row.threads);
+  const { harnesses } = row;
   if (Object.keys(harnesses).some((key) => String(Number(key)) === key))
     deferNow("board JSON thread order needs Python");
   return {
@@ -117,11 +117,17 @@ function page(data: Data, decision: string, warnings: string[], plans: string[],
   });
   const start = head.slice(0, -2) + ',"plans":[';
   const end = ']},"truncated":false,"next_cursor":null}';
+  // Python reserves the cursor before deciding which plans fit, even on the last page.
+  const budgetEnd =
+    plans.length === 0
+      ? end
+      : `]},"truncated":true,"next_cursor":"p${plans.length}-0000000000000000"}`;
   const metadata = start + end;
   const result = start + plans.join(",") + end;
   if (
     Buffer.byteLength(metadata) + 1 > (plans.length === 0 ? DEFAULT_BUDGET : DEFAULT_BUDGET / 2) ||
-    Buffer.byteLength(result) + 1 > DEFAULT_BUDGET
+    Buffer.byteLength(result) + Buffer.byteLength(budgetEnd) - Buffer.byteLength(end) + 1 >
+      DEFAULT_BUDGET
   )
     deferNow("board JSON pagination needs Python");
   return handled(0, [result]);

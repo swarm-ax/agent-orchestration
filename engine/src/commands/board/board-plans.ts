@@ -92,9 +92,8 @@ export type Row = {
   askedCol: boolean;
   /** `thread_harnesses`: the valid tag of each of the row's threads that has one. */
   harnesses: Record<string, string>;
-  rawHarnesses?: string | undefined;
 };
-export type Use = "board" | "tick" | "backlog";
+export type Use = "board" | "board-json" | "tick" | "backlog";
 export type Plan = {
   slug: string;
   span: boolean;
@@ -138,7 +137,7 @@ function cells(line: string): string[] {
 const list = (value: string): string[] => (value === "" ? [] : value.split(",").map(trimNoBom));
 
 /** `_items_layout`'s thread harnesses: a JSON object's valid tags for the row's own threads. */
-export function harnessesOf(raw: string, threads: readonly string[]): Record<string, string> {
+function harnessesOf(raw: string, threads: readonly string[]): Record<string, string> {
   if (raw === "") return {};
   let stored: unknown;
   try {
@@ -159,7 +158,8 @@ export function harnessesOf(raw: string, threads: readonly string[]): Record<str
 function rowOf(values: readonly string[], columns: ReadonlyMap<string, number>, use: Use): Row {
   const cell = (key: string): string =>
     (values[columns.get(key) ?? -1] ?? "").split(ESCAPED).join("");
-  if (use === "board" && cell("updated").includes("W")) deferNow("week date needs Python");
+  if ((use === "board" || use === "board-json") && cell("updated").includes("W"))
+    deferNow("week date needs Python");
   const owned = OWNER_CELL.exec(cell("owner"));
   const id = cell("id");
   const threads = list(cell("threads"));
@@ -183,8 +183,8 @@ function rowOf(values: readonly string[], columns: ReadonlyMap<string, number>, 
     decisionsCol: columns.has("decisions"),
     askedCol: columns.has("asked"),
     threads,
-    harnesses: use === "tick" ? harnessesOf(cell("harnesses"), threads) : {},
-    rawHarnesses: use === "board" ? cell("harnesses") : undefined,
+    harnesses:
+      use === "tick" || use === "board-json" ? harnessesOf(cell("harnesses"), threads) : {},
   };
 }
 

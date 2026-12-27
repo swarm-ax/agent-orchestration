@@ -78,7 +78,10 @@ function decide(argv: readonly string[], defaultEnv: BoardEnv): SelectionResult 
   const assets = real ? requireRealHost(env, parsed) : undefined;
   if (!real) requireQuietHost(env, pdir);
   const refused = refusal(parsed, flag, pdir);
-  if (refused !== undefined) return refused;
+  if (refused !== undefined) {
+    if (parsed.flags.has("--json")) deferNow("board JSON refusals need Python");
+    return refused;
+  }
   // Every section Python would add to the report is absent here, or this defers.
   const extras = assets !== undefined ? requirePortedSections(env, parsed, assets) : undefined;
   if (assets !== undefined) noAlerts(pdir);
@@ -115,7 +118,9 @@ function showBoard(
     () => {
       if (!hasPlans) return [];
       const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env };
-      return openPlans(input, assets, pdir).plans ?? [];
+      return (
+        openPlans(input, assets, pdir, language === undefined ? "board" : "board-json").plans ?? []
+      );
     },
     advisory,
     owner,
