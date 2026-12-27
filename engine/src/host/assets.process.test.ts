@@ -46,23 +46,22 @@ providers:
   - id: both
 `;
 
-for (const scopes of ["", "harnesses: {}\n"]) {
-  void test(`repository and provider aliases resolve as Python does (${scopes.trim() || "base"})`, () => {
-    const assetsPath = join(base, "assets.yaml");
-    writeFileSync(assetsPath, ASSETS + scopes);
-    const repos = ["a", "x/a/", "owner/b", "huerto-añejo", "d", "plain", " spaced "];
-    const providers = [
-      "claude",
-      "CODEX",
-      "other",
-      "bramble",
-      "shared",
-      "sorrel",
-      "thistle",
-      "both",
-      "none",
-    ];
-    const source = `import json,sys
+void test("repository and provider aliases resolve as Python does", () => {
+  const assetsPath = join(base, "assets.yaml");
+  writeFileSync(assetsPath, ASSETS);
+  const repos = ["a", "x/a/", "owner/b", "huerto-añejo", "d", "plain", " spaced "];
+  const providers = [
+    "claude",
+    "CODEX",
+    "other",
+    "bramble",
+    "shared",
+    "sorrel",
+    "thistle",
+    "both",
+    "none",
+  ];
+  const source = `import json,sys
 sys.path.insert(0,sys.argv[1])
 import orch,orch_harness as h,orch_assets_yaml as y
 q=json.load(sys.stdin)
@@ -73,38 +72,38 @@ def pool(p):
   except h.ProviderConfigurationError: return None
 al=orch._repo_aliases(raw)
 print(json.dumps([[al.get(orch._repo_key(r),orch._repo_key(r)) for r in q["repos"]],[pool(p) for p in q["providers"]]]))`;
-    for (const env of [
-      {},
-      { T3CODE_THREAD_ID: "t-1" },
-      { CODEX_THREAD_ID: "c" },
-      { AGENT_ORCHESTRATION_HARNESS: "claude-local" },
-      { AGENT_ORCHESTRATION_HARNESS: " ", T3CODE_THREAD_ID: " " },
-    ]) {
-      const input: HostInput = { cwd: base, assetsPath, env };
-      const view = openAssets(input);
-      const mine = [
-        repos.map((r) => view.repoKey(r)),
-        providers.map((p) => {
-          try {
-            return view.canonicalProvider(p);
-          } catch {
-            return null;
-          }
-        }),
-      ];
-      const harness = openThread(input).harness ?? null;
-      assert.deepEqual(
-        mine,
-        oracle(source, { path: assetsPath, harness, repos, providers }),
-        JSON.stringify(env),
-      );
-    }
-  });
-}
+  for (const env of [
+    {},
+    { T3CODE_THREAD_ID: "t-1" },
+    { CODEX_THREAD_ID: "c" },
+    { AGENT_ORCHESTRATION_HARNESS: "claude-local" },
+    { AGENT_ORCHESTRATION_HARNESS: " ", T3CODE_THREAD_ID: " " },
+  ]) {
+    const input: HostInput = { cwd: base, assetsPath, env };
+    const view = openAssets(input);
+    const mine = [
+      repos.map((r) => view.repoKey(r)),
+      providers.map((p) => {
+        try {
+          return view.canonicalProvider(p);
+        } catch {
+          return null;
+        }
+      }),
+    ];
+    const harness = openThread(input).harness ?? null;
+    assert.deepEqual(
+      mine,
+      oracle(source, { path: assetsPath, harness, repos, providers }),
+      JSON.stringify(env),
+    );
+  }
+});
 
 void test("assets outside the modelled shape defer", () => {
   const assetsPath = join(base, "bad.yaml");
   for (const text of [
+    ASSETS + "harnesses: {}\n",
     "harnesses: {t3: {}}\n",
     "extra: 1\n",
     "preferences: 1\n",

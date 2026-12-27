@@ -138,13 +138,7 @@ export function openAssets(input: HostInput, asciiOnly = false, trackDecimals = 
 }
 
 export function assetView(input: HostInput, assets: YamlMap): AssetsView {
-  const scopes = assets.get("harnesses");
-  if (
-    ![...assets.keys()].every(
-      (key) =>
-        SECTIONS.has(key) || (key === "harnesses" && scopes instanceof Map && scopes.size === 0),
-    )
-  )
+  if (![...assets.keys()].every((key) => SECTIONS.has(key)))
     deferNow("assets hold a section that is not modelled");
   admit(assets);
   if (assets.has("preferences") && !(assets.get("preferences") instanceof Map))
