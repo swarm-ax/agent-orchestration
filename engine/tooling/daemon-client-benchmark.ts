@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
-import { delimiter } from "node:path";
+import { delimiter, join } from "node:path";
 import process from "node:process";
 
 import { query } from "./daemon-fixture.ts";
+import { lowerPriorityLocally, withVerifySlot } from "./local-priority.ts";
+import { scratchChildEnv } from "./scratch-root.ts";
 import { socketTempPrefix } from "./socket-temp.ts";
 
 const root = process.cwd();
@@ -13,16 +15,39 @@ const entry = "tooling/daemon-client-probe.ts";
 const check = process.argv[2] === "check";
 const dir = mkdtempSync(socketTempPrefix("ao-daemon-bench-"));
 const binary = dir + "/client";
-const env = {
-  HOME: dir,
-  XDG_RUNTIME_DIR: dir,
-  PATH: [process.env.PATH, "/usr/bin", "/bin"].filter(Boolean).join(delimiter),
-  PYTHONDONTWRITEBYTECODE: "1",
-};
+const SLOT_KEYS =
+  "CI AO_VERIFY_SLOT AO_VERIFY_SLOT_DIR AO_VERIFY_SLOTS AO_VERIFY_SLOT_HELD AO_NATIVE_BUILD_SLOT_HELD AO_REPLAY_SLOT_HELD AO_VERIFY_MEM_MAX_RATIO AO_VERIFY_MEM_PSI_FULL".split(
+    " ",
+  );
+
+function makeEnv(): NodeJS.ProcessEnv {
+  const inherited = Object.fromEntries(
+    SLOT_KEYS.flatMap((k) => (process.env[k] !== undefined ? [[k, process.env[k]]] : [])),
+  );
+  const xdg = process.env.XDG_RUNTIME_DIR ?? "";
+  if ((inherited.AO_VERIFY_SLOT_DIR ?? "") === "" && xdg !== "")
+    inherited.AO_VERIFY_SLOT_DIR = join(xdg, "agent-verify-slots-v1");
+  return scratchChildEnv(
+    dir,
+    {
+      ...inherited,
+      HOME: dir,
+      XDG_RUNTIME_DIR: dir,
+      PATH: [process.env.PATH, "/usr/bin", "/bin"].filter(Boolean).join(delimiter),
+      PYTHONDONTWRITEBYTECODE: "1",
+    },
+    dir,
+  );
+}
 const raw = query(1);
 
-function run(file: string, args: string[], options: { input?: string; env: NodeJS.ProcessEnv }) {
-  const result = spawnSync(file, args, { ...options, encoding: "utf8", timeout: 30000 });
+function run(file: string, args: string[], env: NodeJS.ProcessEnv, input?: string) {
+  const result = spawnSync(file, args, {
+    env,
+    encoding: "utf8",
+    timeout: 30000,
+    ...(input === undefined ? {} : { input }),
+  });
   if (result.error) throw result.error;
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.equal(result.stderr, "");
@@ -35,8 +60,8 @@ function stats(ns: number[]) {
 }
 
 function measure(label: string, command: string[], runNumber: number, reply: string): void {
-  const invoke = (...args: string[]) =>
-    run("nice", ["-n", "19", ...command, root, ...args], { env });
+  const env = makeEnv();
+  const invoke = (...args: string[]) => run("nice", ["-n", "19", ...command, root, ...args], env);
   const startup: number[] = [];
   const request: number[] = [];
   for (let i = 0; i < 20; i++) {
@@ -67,6 +92,7 @@ function measure(label: string, command: string[], runNumber: number, reply: str
 }
 
 async function benchmark(): Promise<void> {
+  const env = makeEnv();
   let errors = "";
   const worker = spawn(
     "nice",
@@ -84,7 +110,7 @@ async function benchmark(): Promise<void> {
   try {
     const ready = once(worker.stdout, "data", { signal: AbortSignal.timeout(10000) });
     assert.match(String(await Promise.race([ready, closed])), /^listening /u);
-    const reply = run("nice", ["-n", "19", "python3", "-I", "bridge.py"], { input: raw, env });
+    const reply = run("nice", ["-n", "19", "python3", "-I", "bridge.py"], env, raw);
     for (let i = 1; i <= 3; i++) {
       if (check || i % 2 === 0) measure("compiled", [binary], i, reply);
       if (check) continue;
@@ -102,43 +128,45 @@ async function benchmark(): Promise<void> {
 }
 
 try {
-  const start = process.hrtime.bigint();
-  run(
-    "node_modules/.bin/scriptc",
-    [
-      "build",
-      entry,
-      "--node-islands",
-      "off",
-      "--strip",
-      "--no-keep-llvm",
-      "--print",
-      "diagnostics",
-      "-o",
-      binary,
-    ],
-    {
-      env: {
-        ...process.env,
-        HOME: dir,
-        SCRIPTC_CHECKER_SERVER: "0",
-        SCRIPTC_CODEGEN_SERVER: "0",
-      },
-    },
-  );
-  if (check) {
-    const reuse = process.argv[3] === "--orch";
-    const orch = reuse ? process.argv[4] : dir + "/orch";
+  lowerPriorityLocally();
+  const reuse = check && process.argv[3] === "--orch";
+  const orch = reuse ? process.argv[4] : dir + "/orch";
+  if (check)
     assert.ok(orch !== undefined && orch !== "", "--orch requires a native executable path");
+  const start = process.hrtime.bigint();
+  await withVerifySlot("native-build", () => {
+    const buildEnv = scratchChildEnv(
+      dir,
+      { ...process.env, HOME: dir, SCRIPTC_CHECKER_SERVER: "0", SCRIPTC_CODEGEN_SERVER: "0" },
+      dir,
+    );
+    run(
+      "node_modules/.bin/scriptc",
+      [
+        "build",
+        entry,
+        "--node-islands",
+        "off",
+        "--strip",
+        "--no-keep-llvm",
+        "--print",
+        "diagnostics",
+        "-o",
+        binary,
+      ],
+      buildEnv,
+    );
+    if (check && !reuse)
+      run(process.execPath, ["tooling/native-build.ts", "native", orch ?? ""], makeEnv());
+  });
+  if (check) {
+    const env = makeEnv();
     const args = process.argv.slice(reuse ? 5 : 3);
     process.stdout.write(
-      run(process.execPath, [...args, "tooling/daemon-client-native.process.test.ts", binary], {
-        env,
-      }),
+      run(process.execPath, [...args, "tooling/daemon-client-native.process.test.ts", binary], env),
     );
-    if (!reuse) run(process.execPath, ["tooling/native-build.ts", "native", orch], { env });
     process.stdout.write(
-      run(process.execPath, [...args, "tooling/native-rpc.process.test.ts", orch], { env }),
+      run(process.execPath, [...args, "tooling/native-rpc.process.test.ts", orch ?? ""], env),
     );
     if (process.platform === "darwin") await benchmark();
   } else {

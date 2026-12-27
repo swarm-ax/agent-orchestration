@@ -55,8 +55,8 @@ def run_suite(root, index, count, *, full=False):
         base_env = dict(os.environ)
         base_env.pop("AO_SUITE_CI_TIMINGS", None)
         with tempfile.TemporaryDirectory(prefix="ao-suite-", dir=base) as scratch:
+            base_env[WORKER_ROOT_ENV] = base
             env = scratch_mod.scratch_child_env(scratch, base_env, managed=managed)
-            env[WORKER_ROOT_ENV] = base
             result = subprocess.run(argv, cwd=root, capture_output=True, text=True, env=env)
     if result.returncode:
         if full:

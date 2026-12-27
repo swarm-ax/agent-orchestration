@@ -232,8 +232,8 @@ async function main(): Promise<void> {
   const estimate = output !== undefined ? BUILD_SCRATCH_BYTES : CHECK_SCRATCH_BYTES;
   await withVerifySlot("native-build", () =>
     withScratchDir("ao-scriptc-", estimate, (state) => {
-      const env: NodeJS.ProcessEnv = {
-        ...scratchChildEnv(state, process.env, state),
+      const baseEnv: NodeJS.ProcessEnv = {
+        ...process.env,
         SCRIPTC_CHECKER_SERVER: "0",
         SCRIPTC_CODEGEN_SERVER: "0",
         SCRIPTC_STATE_DIR: join(state, "state"),
@@ -241,9 +241,10 @@ async function main(): Promise<void> {
         SCRIPTC_CACHE_MAX_MB: "64",
         ZIG_LOCAL_CACHE_DIR: cacheDirectory(process.env.ZIG_LOCAL_CACHE_DIR, join(state, "zig")),
       };
-      delete env.SCRIPTC_TARGET;
-      delete env.SCRIPTC_RUNTIME_PACK;
-      env.ZIG_GLOBAL_CACHE_DIR ??= join(state, "zig-global");
+      delete baseEnv.SCRIPTC_TARGET;
+      delete baseEnv.SCRIPTC_RUNTIME_PACK;
+      baseEnv.ZIG_GLOBAL_CACHE_DIR ??= join(state, "zig-global");
+      const env = scratchChildEnv(state, baseEnv, state);
       const before = inputDigest();
       if (coverageIn !== undefined) {
         if (readFileSync(coverageIn, "utf8") !== before + "\n")
@@ -257,16 +258,21 @@ async function main(): Promise<void> {
             compile("coverage", ["--fail-on", "divergences"], env, entry);
       }
       if (output !== undefined) {
+        let buildEnv = env;
         if (target !== host) {
           const require = createRequire(new URL("./cross/package.json", import.meta.url));
           const pack = dirname(require.resolve(`@scriptc/runtime-${target}/runtime-pack.json`));
-          Object.assign(env, { SCRIPTC_TARGET: targets[target], SCRIPTC_RUNTIME_PACK: pack });
+          buildEnv = scratchChildEnv(
+            state,
+            { ...env, SCRIPTC_TARGET: targets[target], SCRIPTC_RUNTIME_PACK: pack },
+            state,
+          );
         }
         const binary = join(state, "orch");
         compile(
           "build",
-          [...stampDefines(before, env), "--strip", "--no-keep-llvm", "-o", binary],
-          env,
+          [...stampDefines(before, buildEnv), "--strip", "--no-keep-llvm", "-o", binary],
+          buildEnv,
         );
         verifyHeader(binary, target);
         if (inputDigest() !== before)

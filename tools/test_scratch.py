@@ -248,10 +248,16 @@ def _exported(path, *names):
 SCRATCH_ENV_VARS = ("TMPDIR", "TMP", "TEMP", "AO_TEST_TMPDIR")
 
 
+def _writable_dir(path):
+    return path if path and os.path.isdir(path) and os.access(path, os.W_OK | os.X_OK) else None
+
+
 def scratch_child_env(folder=None, base=None, *, managed=None):
     """Return a child environment with all scratch variables aligned to `folder`."""
     env = dict(os.environ if base is None else base)
-    if target := (folder or env.get("TMPDIR") or env.get("AO_TEST_TMPDIR") or env.get("AO_SCRATCH_MANAGED_DIR")):
+    target = (folder or _writable_dir(env.get("AO_TEST_TMPDIR"))
+              or env.get("TMPDIR") or env.get("AO_SCRATCH_MANAGED_DIR"))
+    if target:
         env.update(dict.fromkeys(SCRATCH_ENV_VARS, target))
     if managed is not None:
         env["AO_SCRATCH_MANAGED_DIR"] = managed

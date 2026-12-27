@@ -144,28 +144,19 @@ function compilePattern(pattern: string | undefined): RegExp[] | undefined {
 
 function resolvePositionalFiles(positionals: readonly string[]): string[] {
   const cwd = process.cwd();
-  const seen = new Set<string>();
-  const resolved: string[] = [];
-  for (const raw of positionals) {
-    const full = resolve(raw);
-    let isFile = false;
-    try {
-      isFile = statSync(full).isFile();
-    } catch {
-      isFile = false;
-    }
-    if (!isFile) throw new Error(`Unknown test file: ${raw}`);
-    if (!full.endsWith(".test.ts")) {
-      throw new Error(`Positional test file must end with .test.ts: ${raw}`);
-    }
-    const rel = relative(cwd, full);
-    const key = rel !== "" && !rel.startsWith("..") ? rel.replaceAll("\\", "/") : full;
-    if (!seen.has(key)) {
-      seen.add(key);
-      resolved.push(key);
-    }
-  }
-  return resolved;
+  return [
+    ...new Set(
+      positionals.map((raw) => {
+        const full = resolve(raw);
+        if (statSync(full, { throwIfNoEntry: false })?.isFile() !== true)
+          throw new Error(`Unknown test file: ${raw}`);
+        if (!full.endsWith(".test.ts"))
+          throw new Error(`Positional test file must end with .test.ts: ${raw}`);
+        const rel = relative(cwd, full);
+        return rel !== "" && !rel.startsWith("..") ? rel.replaceAll("\\", "/") : full;
+      }),
+    ),
+  ];
 }
 
 function selectGroups(
@@ -179,24 +170,21 @@ function selectGroups(
       values.group !== undefined ||
       values.shard !== undefined ||
       values["files-file"] !== undefined
-    ) {
+    )
       throw new Error(
         "Positional test files cannot be combined with --group, --shard, or --files-file",
       );
-    }
     const chosen = resolvePositionalFiles(positionals);
-    const exclusive = chosen.filter((file) => EXCLUSIVE_TESTS.has(file));
-    const proc = chosen.filter(
-      (file) => file.endsWith(".process.test.ts") && !EXCLUSIVE_TESTS.has(file),
-    );
-    const unit = chosen.filter((file) => !file.endsWith(".process.test.ts"));
-    return (
+    const byKind: [string, string[], number][] = [
+      ["unit", chosen.filter((f) => !f.endsWith(".process.test.ts")), concurrency],
       [
-        ["unit", unit, concurrency],
-        ["process", proc, processConcurrency],
-        ["exclusive", exclusive, 1],
-      ] as [string, string[], number][]
-    ).filter(([, paths]) => paths.length > 0);
+        "process",
+        chosen.filter((f) => f.endsWith(".process.test.ts") && !EXCLUSIVE_TESTS.has(f)),
+        processConcurrency,
+      ],
+      ["exclusive", chosen.filter((f) => EXCLUSIVE_TESTS.has(f)), 1],
+    ];
+    return byKind.filter(([, paths]) => paths.length > 0);
   }
   const files = globSync("**/*.test.ts", { exclude: ["**/node_modules/**"] }).sort();
   const processTests = files.filter((file) => file.endsWith(".process.test.ts"));
@@ -249,13 +237,17 @@ async function runTests(values: RunValues, positionals: readonly string[]) {
   const group = values.group;
   await withVerifySlot("verify", () =>
     withScratchDir("ao-engine-", ENGINE_TEST_SCRATCH_BYTES, async (scratch) => {
-      const env = {
-        ...scratchChildEnv(scratch, process.env, scratch),
-        // A harness may export its own engine choice; a test names the engine it needs.
-        AO_ENGINE: undefined,
-        AO_NATIVE: undefined,
-        AO_OFFLINE: "1",
-      };
+      const env = scratchChildEnv(
+        scratch,
+        {
+          ...process.env,
+          // A harness may export its own engine choice; a test names the engine it needs.
+          AO_ENGINE: undefined,
+          AO_NATIVE: undefined,
+          AO_OFFLINE: "1",
+        },
+        scratch,
+      );
       const controller = new AbortController();
       function interrupt(signal: NodeJS.Signals) {
         process.exitCode = signal === "SIGINT" ? 130 : 143;

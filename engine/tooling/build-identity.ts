@@ -50,7 +50,7 @@ export function inputDigest(engineRoot = defaultEngineRoot): string {
 }
 
 function commitTree(repoRoot: string, env: NodeJS.ProcessEnv): string {
-  const gitEnv = { ...scratchChildEnv(undefined, env), GIT_CEILING_DIRECTORIES: dirname(repoRoot) };
+  const gitEnv = scratchChildEnv(undefined, { ...env, GIT_CEILING_DIRECTORIES: dirname(repoRoot) });
   const git = spawnSync("git", ["rev-parse", "HEAD^{tree}"], {
     cwd: repoRoot,
     encoding: "utf8",

@@ -20,6 +20,7 @@ type SupervisedExit = {
   cancelled: boolean;
   pid: number | null;
   error: string | null;
+  errorCode?: string | undefined;
 };
 
 export type SuperviseOptions = {
@@ -97,7 +98,9 @@ export function superviseCommand(
   };
   const done = new Promise<SupervisedExit>((resolve) => {
     child.once("error", (error) => {
-      if (pid === null) resolve({ code: null, signal: null, cancelled, pid, error: error.message });
+      const errorCode = (error as NodeJS.ErrnoException).code;
+      if (pid === null)
+        resolve({ code: null, signal: null, cancelled, pid, error: error.message, errorCode });
     });
     child.once("exit", (code, signal) => {
       exited = true;
@@ -116,5 +119,9 @@ export function superviseCommand(
 export function exitStatus(result: SupervisedExit): number {
   if (result.code !== null) return result.code;
   if (result.signal !== null) return 128 + constants.signals[result.signal];
-  return 127;
+  return result.errorCode === "EACCES" ||
+    result.errorCode === "EISDIR" ||
+    result.errorCode === "ENOEXEC"
+    ? 126
+    : 127;
 }

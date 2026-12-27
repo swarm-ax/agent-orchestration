@@ -438,6 +438,50 @@ with patch.object(test_scratch, "SHARED_ROOTS", ()), \\
                 proc.stdout.close()
             proc.wait(timeout=5)
 
+    def test_ao_test_tmpdir_wins_over_unwritable_tmpdir(self):
+        unwritable = self.root / "locked-tmp"
+        unwritable.mkdir()
+        unwritable.chmod(0o500)
+        self.addCleanup(unwritable.chmod, 0o700)
+        valid_ao = self.root / "valid-ao"
+        valid_ao.mkdir()
+        valid_tmp = self.root / "valid-tmp"
+        valid_tmp.mkdir()
+
+        chosen = test_scratch.scratch_child_env(
+            None,
+            {"PATH": "/usr/bin", "TMPDIR": str(unwritable), "TMP": str(unwritable),
+             "TEMP": str(unwritable), "AO_TEST_TMPDIR": str(valid_ao)},
+        )
+        self.assertEqual(
+            (chosen["TMPDIR"], chosen["TMP"], chosen["TEMP"], chosen["AO_TEST_TMPDIR"]),
+            (str(valid_ao), str(valid_ao), str(valid_ao), str(valid_ao)),
+        )
+        both_valid = test_scratch.scratch_child_env(
+            None, {"TMPDIR": str(valid_tmp), "AO_TEST_TMPDIR": str(valid_ao)},
+        )
+        self.assertEqual(
+            (both_valid["TMPDIR"], both_valid["TMP"], both_valid["TEMP"], both_valid["AO_TEST_TMPDIR"]),
+            (str(valid_ao), str(valid_ao), str(valid_ao), str(valid_ao)),
+        )
+        unset_ao = test_scratch.scratch_child_env(
+            None, {"TMPDIR": str(valid_tmp), "TMP": str(unwritable), "TEMP": str(unwritable)},
+        )
+        self.assertEqual(
+            (unset_ao["TMPDIR"], unset_ao["TMP"], unset_ao["TEMP"], unset_ao["AO_TEST_TMPDIR"]),
+            (str(valid_tmp), str(valid_tmp), str(valid_tmp), str(valid_tmp)),
+        )
+        with patch.dict(os.environ, TMPDIR=str(unwritable), TMP=str(unwritable),
+                        TEMP=str(unwritable), AO_TEST_TMPDIR=str(valid_ao)), \
+                test_scratch.test_scratch():
+            active = Path(os.environ["TMPDIR"])
+            self.assertEqual(active.parent, valid_ao / self.user)
+            self.assertEqual(
+                (os.environ["TMP"], os.environ["TEMP"], os.environ["AO_TEST_TMPDIR"]),
+                (str(active), str(active), str(active)),
+            )
+            (active / "writable-probe").write_text("ok", encoding="utf-8")
+
     def test_tools_subprocess_env_uses_scratch_child_env(self):
         self.assertTrue(hasattr(test_scratch, "scratch_child_env"), "test_scratch.scratch_child_env missing")
         built = test_scratch.scratch_child_env(
@@ -450,6 +494,7 @@ with patch.object(test_scratch, "SHARED_ROOTS", ()), \\
             ("/managed/child", "/managed/child", "/managed/child", "/managed/child", "/managed"),
         )
         allowlist = {
+            ("tools/behaviour.py", "call_orch"): "Unverifiable **kwargs wrapper forwarding synthetic fixture env.",
             ("tools/behaviour.py", "fixture_git"): "Behaviour replay uses synthetic isolated fixture_env per case.",
             ("tools/behaviour.py", "fixture_merge"): "Behaviour replay uses synthetic isolated fixture_env per case.",
             ("tools/behaviour.py", "replay_rows"): "Behaviour replay uses synthetic isolated fixture_env per case.",
@@ -457,6 +502,7 @@ with patch.object(test_scratch, "SHARED_ROOTS", ()), \\
             ("tools/gate_combine.py", "protected_replay"): "Bubblewrap sandbox binds its own /tmp inside container.",
             ("tools/gate_diff_paths.py", "git"): "Read-only git diff helper outside P6a scratch management.",
             ("tools/gate_diff_worker.py", "replay_batch"): "Gate diff worker uses synthetic replay fixture env.",
+            ("tools/gate_fuzz.py", "call_worker"): "Unverifiable **kwargs wrapper invoking fuzz worker in synthetic fixture.",
             ("tools/npm_bootstrap.py", "read"): "Release bootstrap command outside P6a verification runners.",
             ("tools/npm_bootstrap.py", "run_pty"): "Release bootstrap PTY helper outside P6a verification runners.",
             ("tools/npm_publish.py", "release_lock_path"): "Read-only git rev-parse in release script.",
@@ -473,59 +519,158 @@ with patch.object(test_scratch, "SHARED_ROOTS", ()), \\
             self.assertNotIn(rel, required_files)
             self.assertGreater(len(reason.strip()), 10)
 
-        def uses_helper(node):
-            return any(
-                isinstance(sub, ast.Call) and (
-                    (isinstance(sub.func, ast.Name) and sub.func.id == "scratch_child_env")
-                    or (isinstance(sub.func, ast.Attribute) and sub.func.attr == "scratch_child_env")
-                )
-                for sub in ast.walk(node)
-            )
+        subprocess_fns = {"Popen", "run", "call", "check_call", "check_output"}
+        asyncio_fns = {"create_subprocess_exec", "create_subprocess_shell"}
 
-        violations, used = [], set()
+        def is_os_spawn_attr(attr):
+            return attr.startswith(("exec", "spawn", "posix_spawn"))
 
-        class Scanner(ast.NodeVisitor):
-            def __init__(self, rel_path):
-                self.rel_path = rel_path
-                self.stack = [("<module>", set())]
+        def is_os_env_attr(attr):
+            return attr in {"execve", "execvpe", "execle", "execlpe", "spawnve", "spawnvpe",
+                            "spawnle", "spawnlpe", "posix_spawn", "posix_spawnp"}
 
-            def _visit_fn(self, node):
-                self.stack.append((node.name, set(self.stack[-1][1])))
-                self.generic_visit(node)
-                self.stack.pop()
+        def scan_python_source(rel_path, source_text):
+            tree = ast.parse(source_text, filename=rel_path)
+            findings = []
 
-            visit_FunctionDef = _visit_fn
-            visit_AsyncFunctionDef = _visit_fn
+            class Scanner(ast.NodeVisitor):
+                def __init__(self):
+                    self.scopes = [("<module>", {}, {}, set(), set())]
 
-            def visit_Assign(self, node):
-                if uses_helper(node.value):
+                def _push(self, name):
+                    _, mods, fns, helpers, env_vars = self.scopes[-1]
+                    self.scopes.append((name, dict(mods), dict(fns), set(helpers), set(env_vars)))
+
+                def _visit_fn(self, node):
+                    self._push(node.name)
+                    self.generic_visit(node)
+                    self.scopes.pop()
+
+                visit_FunctionDef = _visit_fn
+                visit_AsyncFunctionDef = _visit_fn
+
+                def visit_Import(self, node):
+                    _, mods, _, _, _ = self.scopes[-1]
+                    for alias in node.names:
+                        if alias.name in ("subprocess", "os", "asyncio"):
+                            mods[alias.asname or alias.name] = alias.name
+
+                def visit_ImportFrom(self, node):
+                    _, _, fns, helpers, _ = self.scopes[-1]
+                    mod = node.module or ""
+                    for alias in node.names:
+                        local = alias.asname or alias.name
+                        if mod == "subprocess" and alias.name in subprocess_fns:
+                            fns[local] = ("subprocess", alias.name)
+                        elif mod == "os" and is_os_spawn_attr(alias.name):
+                            fns[local] = ("os", alias.name)
+                        elif mod == "asyncio" and alias.name in asyncio_fns:
+                            fns[local] = ("asyncio", alias.name)
+                        elif mod.endswith("test_scratch") and alias.name == "scratch_child_env":
+                            helpers.add(local)
+
+                def _is_helper_call(self, expr):
+                    if not isinstance(expr, ast.Call):
+                        return False
+                    _, _, _, helpers, _ = self.scopes[-1]
+                    if isinstance(expr.func, ast.Name):
+                        return expr.func.id in helpers or expr.func.id == "scratch_child_env"
+                    return isinstance(expr.func, ast.Attribute) and expr.func.attr == "scratch_child_env"
+
+                def _is_valid_env(self, expr):
+                    _, _, _, _, env_vars = self.scopes[-1]
+                    return self._is_helper_call(expr) or (isinstance(expr, ast.Name) and expr.id in env_vars)
+
+                def visit_Assign(self, node):
+                    _, mods, fns, _, env_vars = self.scopes[-1]
+                    val = node.value
                     for target in node.targets:
                         if isinstance(target, ast.Name):
-                            self.stack[-1][1].add(target.id)
-                self.generic_visit(node)
-
-            def visit_Call(self, node):
-                fn = node.func
-                if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) and fn.value.id == "subprocess":
-                    env_kw = next((kw for kw in node.keywords if kw.arg == "env"), None)
-                    if env_kw is not None:
-                        ok = uses_helper(env_kw.value) or (
-                            isinstance(env_kw.value, ast.Name) and env_kw.value.id in self.stack[-1][1]
-                        )
-                        if not ok:
-                            key = (self.rel_path, self.stack[-1][0])
-                            if key in allowlist:
-                                used.add(key)
+                            if self._is_helper_call(val):
+                                env_vars.add(target.id)
                             else:
-                                violations.append(
-                                    f"{self.rel_path}:{node.lineno} ({self.stack[-1][0]}): "
-                                    f"subprocess.{fn.attr} env= without scratch_child_env"
-                                )
-                self.generic_visit(node)
+                                env_vars.discard(target.id)
+                            if isinstance(val, ast.Attribute) and isinstance(val.value, ast.Name):
+                                resolved_mod = mods.get(val.value.id)
+                                if (resolved_mod == "subprocess" and val.attr in subprocess_fns) or \
+                                   (resolved_mod == "os" and is_os_spawn_attr(val.attr)) or \
+                                   (resolved_mod == "asyncio" and val.attr in asyncio_fns):
+                                    fns[target.id] = (resolved_mod, val.attr)
+                            elif isinstance(val, ast.Name) and val.id in fns:
+                                fns[target.id] = fns[val.id]
+                        elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
+                            env_vars.discard(target.value.id)
+                    self.generic_visit(node)
 
+                def visit_Call(self, node):
+                    fn_name, mods, fns, _, _ = self.scopes[-1]
+                    target = None
+                    if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+                        resolved_mod = mods.get(node.func.value.id)
+                        if (resolved_mod == "subprocess" and node.func.attr in subprocess_fns) or \
+                           (resolved_mod == "os" and is_os_spawn_attr(node.func.attr)) or \
+                           (resolved_mod == "asyncio" and node.func.attr in asyncio_fns):
+                            target = (resolved_mod, node.func.attr)
+                    elif isinstance(node.func, ast.Name) and node.func.id in fns:
+                        target = fns[node.func.id]
+                    if target is not None:
+                        mod_name, attr = target
+                        has_kwargs = any(kw.arg is None for kw in node.keywords)
+                        env_kw = next((kw for kw in node.keywords if kw.arg == "env"), None)
+                        if has_kwargs:
+                            findings.append((fn_name, node.lineno, f"{mod_name}.{attr}", "unverifiable"))
+                        elif env_kw is not None:
+                            if not self._is_valid_env(env_kw.value):
+                                findings.append((fn_name, node.lineno, f"{mod_name}.{attr}", "env without scratch_child_env"))
+                        elif mod_name == "os" and is_os_env_attr(attr):
+                            if any(isinstance(a, ast.Starred) for a in node.args):
+                                findings.append((fn_name, node.lineno, f"{mod_name}.{attr}", "unverifiable"))
+                            else:
+                                idx = 3 if attr in {"spawnve", "spawnvpe"} else (2 if attr in {"execve", "execvpe", "posix_spawn", "posix_spawnp"} else -1)
+                                env_arg = node.args[idx] if (idx == -1 and node.args) or (0 <= idx < len(node.args)) else None
+                                if env_arg is None or not self._is_valid_env(env_arg):
+                                    findings.append((fn_name, node.lineno, f"{mod_name}.{attr}", "env without scratch_child_env"))
+                    self.generic_visit(node)
+
+            Scanner().visit(tree)
+            return findings
+
+        failing_fixtures = [
+            ("subprocess alias", "import subprocess as sp\nsp.run(['echo'], env={})\n", "env without scratch_child_env"),
+            ("from subprocess import Popen as P", "from subprocess import Popen as P\nP(['echo'], env={})\n", "env without scratch_child_env"),
+            ("from subprocess import run", "from subprocess import run\nrun(['echo'], env={})\n", "env without scratch_child_env"),
+            ("from subprocess import call as c", "from subprocess import call as c\nc(['echo'], env={})\n", "env without scratch_child_env"),
+            ("from subprocess import check_call", "from subprocess import check_call\ncheck_call(['echo'], env={})\n", "env without scratch_child_env"),
+            ("from subprocess import check_output as co", "from subprocess import check_output as co\nco(['echo'], env={})\n", "env without scratch_child_env"),
+            ("os alias execve", "import os as _os\n_os.execve('/bin/x', ['x'], {})\n", "env without scratch_child_env"),
+            ("from os import spawnve as sv", "from os import spawnve as sv\nsv(0, '/bin/x', ['x'], {})\n", "env without scratch_child_env"),
+            ("from os import posix_spawn", "from os import posix_spawn\nposix_spawn('/bin/x', ['x'], {})\n", "env without scratch_child_env"),
+            ("asyncio alias create_subprocess_exec", "import asyncio as aio\naio.create_subprocess_exec('x', env={})\n", "env without scratch_child_env"),
+            ("from asyncio import create_subprocess_shell as css", "from asyncio import create_subprocess_shell as css\ncss('x', env={})\n", "env without scratch_child_env"),
+            ("**kwargs unverifiable", "import subprocess\nsubprocess.run(['echo'], **opts)\n", "unverifiable"),
+            ("mutate env after scratch_child_env", "import subprocess\nfrom tools.test_scratch import scratch_child_env\nenv = scratch_child_env('/d')\nenv['TMPDIR'] = '/evil'\nsubprocess.run(['echo'], env=env)\n", "env without scratch_child_env"),
+        ]
+        for label, snippet, expected_kind in failing_fixtures:
+            found = scan_python_source("tools/sample.py", snippet)
+            self.assertEqual(len(found), 1, f"{label}: expected 1 finding, got {found}")
+            self.assertEqual(found[0][3], expected_kind, f"{label}: unexpected kind {found}")
+
+        passing = scan_python_source(
+            "tools/sample.py",
+            "import subprocess as sp\nfrom tools.test_scratch import scratch_child_env as sce\n"
+            "env = sce('/d')\nsp.run(['echo'], env=env)\n",
+        )
+        self.assertEqual(passing, [])
+
+        violations, used = [], set()
         for path in sorted((ROOT / "tools").glob("*.py")):
             rel = path.relative_to(ROOT).as_posix()
-            Scanner(rel).visit(ast.parse(path.read_text(encoding="utf-8"), filename=rel))
+            for fn_name, lineno, call_desc, reason in scan_python_source(rel, path.read_text(encoding="utf-8")):
+                key = (rel, fn_name)
+                if key in allowlist:
+                    used.add(key)
+                else:
+                    violations.append(f"{rel}:{lineno} ({fn_name}): {call_desc}: {reason}")
 
         self.assertEqual(violations, [], "\n".join(violations))
         stale = sorted(set(allowlist) - used)
