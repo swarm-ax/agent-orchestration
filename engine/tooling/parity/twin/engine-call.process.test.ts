@@ -6,6 +6,7 @@
 // code.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -73,9 +74,18 @@ function runner(top: string, extra: Readonly<Record<string, string>>, assets?: s
 }
 
 void test("the engine's twin defers exactly where the CLI runs Python", () => {
-  const forms = (JSON.parse(readFileSync(FORMS, "utf8")) as Form[]).filter(
-    ({ expect }, at) => at % 4 === 0 && expect !== "retired",
+  const checkHelp = JSON.stringify(["check", "--help"]);
+  const forms = (JSON.parse(readFileSync(FORMS, "utf8")) as Form[]).filter(({ args, expect }) => {
+    if (expect === "retired") return false;
+    const key = JSON.stringify(args);
+    const firstByte = createHash("sha256").update(key).digest().readUInt8(0);
+    return key === checkHelp || firstByte % 4 === 0;
+  });
+  assert.ok(
+    forms.some(({ args }) => JSON.stringify(args) === checkHelp),
+    "sample check --help",
   );
+  assert.ok(forms.length >= 70, "keep at least the original sample size");
   const top = mkdtempSync(join(tmpdir(), "ao-twin-cli-"));
   try {
     const run = runner(top, { AO_NO_DAEMON: "1" });
