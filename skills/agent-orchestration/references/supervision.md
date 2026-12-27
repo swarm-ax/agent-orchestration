@@ -24,7 +24,7 @@ Follow the backlog order unless an owner decision or deadline changes the sequen
 
 Keep the lane open while CI runs, a merge is queued, or an already-dispatched review is pending.
 Before going idle, dispatch the next ready independent item if quota capacity is available.
-If an item depends on the merge or review, record the prerequisite's item ID under `After:`
+If an item depends on the merge or review, record the prerequisite's item ID under `After`
 in the Items table. Use `scripts/orch item <plan> <dependent-id> --after <prerequisite-ids>`
 with the full comma-separated list. `item ready` and supervision exclude the dependent item until its prerequisites are done.
 
