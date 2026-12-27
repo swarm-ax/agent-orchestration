@@ -184,10 +184,21 @@ function checkAnswer(b: Box, spec: Example, args: string[], head: string, start:
   }
   assert.equal(result.kind, "handled", JSON.stringify(result));
   assert.equal(stableLedger(b, start), bytes);
-  assert.deepEqual(
-    taken(b, start, { exit: result.exitCode, stdout: result.stdout, stderr: result.stderr }),
-    expected,
-  );
+  const actual = taken(b, start, {
+    exit: result.exitCode,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  });
+  if (expected.rows.length === 2) {
+    for (const answer of [expected, actual]) {
+      const [receipt, cap] = answer.rows as { cycle: string }[];
+      assert.ok(receipt && cap);
+      assert.match(receipt.cycle, pythonRegex(String.raw`^[a-f0-9]{32}\Z`));
+      assert.equal(receipt.cycle, cap.cycle);
+      receipt.cycle = cap.cycle = "generated";
+    }
+  }
+  assert.deepEqual(actual, expected);
 }
 function exercise(b: Box, spec: Example) {
   const { base, head } = checkout(b, spec);
@@ -214,7 +225,10 @@ function exercise(b: Box, spec: Example) {
 function stableLedger(b: Box, start: string) {
   return readFileSync(b.ledger, "utf8")
     .slice(start.length)
-    .replaceAll(pythonRegex(String.raw`"(ts|idempotency_key)":"[^"]*"`, "g"), '"$1":"dynamic"');
+    .replaceAll(
+      pythonRegex(String.raw`"(ts|idempotency_key|cycle)":"[^"]*"`, "g"),
+      '"$1":"dynamic"',
+    );
 }
 const correction = '- Review-options: {"post_cap_fix_review":"once"}\n';
 const scoped =
@@ -283,12 +297,11 @@ const examples: Example[] = [
     marker: "risk promoted",
   },
   {
-    name: "scoped correction defers reservation to Python",
+    name: "scoped correction",
     policy: scoped.replace('{"by_harness"', '{"post_cap_fix_review":"once","by_harness"'),
     rounds: "complete",
     final: "absent",
     exit: 0,
-    reason: "final review correction policy",
     marker: "risk promoted",
   },
   {
@@ -381,12 +394,11 @@ const examples: Example[] = [
     marker: "restore the ordinary review that exhausted max_rounds",
   },
   {
-    name: "correction replay with a complete spend receipt still needs Python",
+    name: "correction replay with a complete spend receipt",
     policy: '- Review-options: {"post_cap_fix_review":"once"}\n',
     final: "absent",
     rounds: "complete",
     exit: 0,
-    reason: "final review correction policy",
   },
   {
     name: "exclusions remove independent review",

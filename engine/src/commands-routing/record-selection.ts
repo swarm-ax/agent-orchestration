@@ -6,7 +6,7 @@ import process from "node:process";
 import { localStamp } from "../commands/ledger/clock.ts";
 import { planGate } from "./plan-gate.ts";
 import { identityOf, repoNamer, requireRoot } from "./record-identity.ts";
-import { boundAction, floorRow, receiptRow } from "./record-rows.ts";
+import { boundAction, floorRow, receiptRow, reservationRow } from "./record-rows.ts";
 import type { RecordedCall, RecordedPick } from "./record-rows.ts";
 import { ledgerOf, requireNoPendingGate, runInputs, type SelectHost } from "./record-state.ts";
 import { append } from "./record-write.ts";
@@ -59,7 +59,9 @@ function write(
     assets,
     runIds,
   });
+  const companion = reservationRow(call, stamp, runId);
   const target = {
+    companion,
     ledger,
     assetsPath,
     assets,

@@ -63,13 +63,15 @@ export function prepareRange(
   const policy = target.fresh ? target.policy : {};
   const harness = call.context.harness;
   const options = reviewOptions({ map: host.assets, text: "", harness }, policy);
-  const correction = selectCorrection(target, { range, host, env, call });
+  const correction = selectCorrection(target, { range, host, env, call, root });
   const promoted = { ...call, range, risk: matched ? "high" : call.risk };
   return {
     call: promoted,
     lines,
     correction,
     filter: (): ReviewerCall =>
-      matched && target.fresh ? independent(promoted, range, host, options, target) : promoted,
+      (matched && target.fresh) || range.reservation !== undefined
+        ? independent(promoted, range, host, options, target)
+        : promoted,
   };
 }

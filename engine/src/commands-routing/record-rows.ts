@@ -123,9 +123,19 @@ export function receiptRow(
       for (const family of call.range.usable) usable.push(family);
       row.set("usable_review_families", usable);
     }
+    if (call.range.reservation) row.set("cycle", call.range.reservation.get("cycle") ?? null);
   }
   row.set("task_shape", new Map<string, PyJson>([["touches_high_risk", risk === "high"]]));
   row.set("quota_reason_mask", pick.quotaReasonMask);
+  return decorated(row, stamp);
+}
+
+export function reservationRow(call: RecordedCall, stamp: Stamp, run?: string): Row | undefined {
+  const slot = call.range?.reservation;
+  if (!slot || run === undefined) return undefined;
+  const row = new Map(slot);
+  row.set("ts", stamp.now);
+  row.set("selection", run);
   return decorated(row, stamp);
 }
 

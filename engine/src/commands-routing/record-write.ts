@@ -11,6 +11,7 @@ import type { SelectHost } from "./select-host.ts";
 import { conflictDefer, type RoutingEnv } from "./types.ts";
 
 export type Target = {
+  companion?: Row | undefined;
   ledger: string;
   assetsPath: string;
   assets: SelectHost["assets"];
@@ -35,10 +36,16 @@ export function append(target: Target, row: Row, run: string | undefined): boole
   const writer = reviewWriter(ledger, assets, { env, skillVersion: skillVersion() });
   writer.check();
   const checkAndWrite = () =>
-    writer(row, () => {
-      if (journal.verify(invalidates === undefined ? {} : { invalidates })) return undefined;
-      return hostVerified ? "the ledger changed meanwhile" : "the host changed meanwhile";
-    });
+    writer(
+      row,
+      () => {
+        if (journal.verify(target.companion || invalidates === undefined ? {} : { invalidates }))
+          return undefined;
+        return hostVerified ? "the ledger changed meanwhile" : "the host changed meanwhile";
+      },
+      undefined,
+      target.companion,
+    );
   try {
     target.hooks?.beforeLock?.(target.attempt ?? 0);
     const held =
