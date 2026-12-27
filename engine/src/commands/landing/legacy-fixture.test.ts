@@ -6,6 +6,7 @@ import type { TestContext } from "node:test";
 
 import { spawnExec, type Exec, type ExecOutcome } from "../../core/entry.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
+import { runPy } from "./node-compositor-fixture.test.ts";
 
 const target = "github.com/org/demo#7";
 const label = "org-Demo#7";
@@ -19,7 +20,7 @@ export function fixture(t: TestContext, extra = "", priorRepo?: string): ReturnT
 function setup(t: TestContext, extra: string, priorRepo?: string) {
   const dir = fs.mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "legacy-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const env = { HOME: dir, PATH: process.env.PATH };
+  const env = { HOME: dir, PATH: process.env.PATH ?? "" };
   const path = join(dir, "ledger.jsonl");
   const cwd = join(dir, "checkout");
   fs.mkdirSync(cwd);
@@ -181,5 +182,21 @@ function setup(t: TestContext, extra: string, priorRepo?: string) {
     ];
     return landCheckCmd(local, { cwd, env, exec });
   }
-  return { row, invoke, invokeLocal, run, held, path, receipt };
+  function compare(rows: Row[], refs: unknown = map) {
+    const actual = run(rows, refs);
+    const oracle = join(dir, "python.jsonl");
+    fs.writeFileSync(oracle, rows.map((r) => JSON.stringify(r) + "\n").join(""));
+    const flags = args.map((arg) =>
+      arg === path ? oracle : arg === receipt ? receipt + ".py" : arg,
+    );
+    const expected = runPy([...flags, "--risk", "low"], cwd, env);
+    assert.deepEqual(actual, {
+      ...expected,
+      stdout: expected.stdout.replaceAll(oracle, path),
+      status: "handled",
+    });
+    assert.equal(fs.existsSync(receipt), fs.existsSync(receipt + ".py"));
+    return actual;
+  }
+  return { row, invoke, invokeLocal, run, held, path, receipt, compare };
 }

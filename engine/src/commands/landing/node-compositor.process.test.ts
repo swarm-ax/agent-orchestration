@@ -307,6 +307,17 @@ void test("differential: --operation queue and --status match Python", () => {
     assert.equal(tsS.status, "handled");
     assert.equal(tsS.exitCode, pyS.exitCode);
     assert.equal(norm(tsS.stdout), norm(pyS.stdout));
+    writeFileSync(fx.assets, "- invalid top-level assets\n");
+    for (const code of [0, 3]) {
+      if (code) makeAdapter(adapter, "sys.exit(99)");
+      const args = [...stArgs, "--receipt", tsR];
+      const expected = runPy(args, fx.repo, fx.env);
+      assert.equal(expected.exitCode, code);
+      assert.deepEqual(landCheckCmd(args, { cwd: fx.repo, env: fx.env }), {
+        status: "handled",
+        ...expected,
+      });
+    }
   } finally {
     rmSync(fx.dir, { recursive: true, force: true });
   }

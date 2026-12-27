@@ -20,7 +20,18 @@ void test("owner association admits pre-identity rounds and defers stored identi
   const res = run([row]);
   assert.equal(res.exitCode, 0, res.stdout);
   assert.ok(fs.existsSync(receipt));
-  assert.equal(run([{ ...row, repo: "old" }], { [target]: { ...owner, repo: "old" } }).exitCode, 0);
+});
+for (const repo of ["old", "demo"]) {
+  void test("legacy association requires the canonical ledger name: " + repo, (t) => {
+    const { row, compare, receipt } = fixture(t);
+    const result = compare([{ ...row, repo }], { [target]: { ...owner, repo } });
+    assert.equal(result.exitCode, repo === "old" ? 3 : 0);
+    assert.equal(fs.existsSync(receipt), repo === "demo");
+  });
+}
+void test("a legacy label without an association follows the Python recovery path", (t) => {
+  const { row, compare } = fixture(t);
+  assert.equal(compare([row], {}).exitCode, 3);
 });
 void test("H1: only eligible legacy reviews offer both recovery routes", (t) => {
   const { row, held, invoke } = fixture(t);
