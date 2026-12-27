@@ -31,7 +31,7 @@ export function text(flags: Flags, name: string): string | undefined {
 type GateTime = Pick<Instant, "iso" | "micros">;
 
 /** Read the clock at most once so the decision and the recorded inputs use the same instant. */
-export function gateClock(flags: Flags, scope: Scope): () => GateTime {
+export function gateClock(flags: Flags): () => GateTime {
   const at = new Date();
   let now: GateTime | undefined;
   return () => {
@@ -42,8 +42,7 @@ export function gateClock(flags: Flags, scope: Scope): () => GateTime {
       if (parsed?.offset !== true) return deferNow("prod-check --now needs Python");
       return (now = parsed);
     }
-    const stamp =
-      scope.env.TZ === "UTC" ? at.toISOString().slice(0, 19) + "+00:00" : localStamp(at);
+    const stamp = localStamp(at);
     const iso = stamp.slice(0, 19) + at.toISOString().slice(19, 23) + stamp.slice(-6);
     return (now = { iso, micros: at.getTime() * 1000 });
   };
@@ -68,8 +67,7 @@ export function gatePass(
   if (ledger === undefined) return [];
   const wallClock = (text(flags, "--now") ?? "") === "";
   const lockedClock = wallClock && prod === undefined;
-  if (wallClock && scope.env.TZ !== process.env.TZ && (lockedClock || scope.env.TZ !== "UTC"))
-    return deferNow("the time zone needs Python");
+  if (wallClock && scope.env.TZ !== process.env.TZ) return deferNow("the time zone needs Python");
   // For a non-production target Python samples the wall clock under the index lock.
   const time = lockedClock ? undefined : clock();
   const inputs = new Map<string, PyJson>([["policy", patterns.map<PyJson>((pattern) => pattern)]]);

@@ -63,7 +63,7 @@ function production(
   const assets = productionAssets(scope.assetsPath, scope);
   const windowMode =
     policy.fields.get("Prod-window-override") ?? preference(assets, "prod_window_override");
-  const clock = gateClock(flags, scope);
+  const clock = gateClock(flags);
   if (
     until !== undefined &&
     windowMode !== "allow" &&
@@ -137,7 +137,7 @@ export function runProdCheck(argv: readonly string[], scope: Scope): CommandResu
     const target = text(flags, "--target") ?? "";
     const prod = patterns(policy.fields.get("Prod") ?? "");
     if (!prod.some((glob) => targetMatches(target, glob))) {
-      const notes = gatePass(flags, gateScope, repo, prod, gateClock(flags, gateScope));
+      const notes = gatePass(flags, gateScope, repo, prod, gateClock(flags));
       return handled(0, [...notes, "action: apply the repository workflow for this target"]);
     }
 
