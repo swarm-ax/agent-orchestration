@@ -71,6 +71,8 @@ function shortRef(ref: unknown): ref is string {
   );
 }
 
+type Target = Readonly<{ path: string; number: string }>;
+const UNSCOPED = new Set<unknown>(["gate", "friction"]);
 function subject(p: ld.LandingPolicy) {
   if (p.repo === null || p.legacyItem || !shortRef(p.ref) || ROUTE.test(p.ref)) return undefined;
   const match = TARGET.exec(p.ref);
@@ -108,27 +110,53 @@ function proved(proof: unknown, endpoint: string, canon: string) {
 export function ownVerifiedNonReviewRow(r: Row, p: ld.LandingPolicy): boolean {
   if (!PICKS.has(r.event) || ld.aliasRepo(r.repo, p.aliases) !== p.repo || !unlinked(r))
     return false;
-  const id = r.ref_identity;
-  if (
-    !record(id) ||
-    Object.keys(id).length !== 6 ||
-    id["version"] !== 1 ||
-    id["kind"] !== "pr" ||
-    id["authority"] !== "github.com"
-  )
-    return false;
   const target = subject(p);
   if (!target || !shortRef(r.ref) || ROUTE.test(r.ref)) return false;
-  const { path, number } = target;
-  const endpoint = "github.com/" + path,
-    canon = endpoint + "#" + number,
-    label = r.ref.toLowerCase();
+  const canon = "github.com/" + target.path + "#" + target.number;
+  const label = r.ref.toLowerCase();
+  return (label === canon || label === cleanRef(canon)) && verified(r.ref_identity, target);
+}
+function verified(id: unknown, { path, number }: Target): boolean {
+  const endpoint = "github.com/" + path;
   return (
-    (label === canon || label === cleanRef(canon)) &&
+    record(id) &&
+    Object.keys(id).length === 6 &&
+    id["version"] === 1 &&
+    id["kind"] === "pr" &&
+    id["authority"] === "github.com" &&
     id["repo_path"] === path &&
     id["item_id"] === number &&
-    proved(id["proof"], endpoint, canon)
+    proved(id["proof"], endpoint, endpoint + "#" + number)
   );
+}
+/**
+ * Python compares each stored identity with the subject and holds or advises when they differ. An own
+ * row stays native only with a verified identity, and review evidence under another label only when its
+ * identity cannot name the subject.
+ */
+export function unprovedIdentity(r: Row, p: ld.LandingPolicy): boolean {
+  const item = ld.parseForgeItem(p.ref);
+  if (item === undefined || !Object.hasOwn(r, "ref_identity") || UNSCOPED.has(r.event))
+    return false;
+  const path = item.repo.slice(item.repo.indexOf("/") + 1).toLowerCase();
+  const target = { path, number: item.itemId };
+  if (r.ref === p.ref) return !(TARGET.test(p.ref) && verified(r.ref_identity, target));
+  if (r.event !== "review-round" && r.event !== "review-cap") return false;
+  // Labels that share the item's number, and the associated one, have their own checks.
+  if (rev.capRefKey(r.ref) === rev.capRefKey(p.ref)) return false;
+  if (p.legacyItem && r.ref === p.legacyItem.ref) return false;
+  const repo = ld.aliasRepo(r.repo, p.aliases);
+  return claims(r, target, p, repo === null || p.names.has(repo));
+}
+/** A number counts under the item's repository names, or anywhere once the item's project is fixed. */
+function claims(r: Row, { path, number }: Target, p: ld.LandingPolicy, named: boolean): boolean {
+  const id = r.ref_identity;
+  if (!record(id)) return false;
+  const near = id["repo_path"] === undefined || id["repo_path"] === path;
+  const counts = named || p.fixedRepo || (id["kind"] !== "local" && near);
+  if (!validIdentity(id)) return counts;
+  const { items, spells } = discover(typeof r.ref === "string" ? r.ref : "", id);
+  return spells.has(p.ref.toLowerCase()) || (items.has(number) && counts);
 }
 function forbidden(ref: string, number: string, linked: unknown) {
   const nums = new Set([number]),

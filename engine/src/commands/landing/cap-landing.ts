@@ -169,6 +169,7 @@ function pendingCommand({ rc, seen, command }: Cap, correcting: boolean): string
   if (correcting) return ranged();
   if (!some(final) && decision.decision === "final-review") {
     const pinned = truthy(decision.worker_run) || !truthy(a.head) || !truthy(a.base);
+    if (!pinned && !Object.hasOwn(decision, "base")) defer("cap final range");
     if (!pinned && a.base !== decision.base) return ranged();
   }
   const { decision: state } = decision;
