@@ -271,12 +271,6 @@ await answers([
     ledger(select("#5"), select("#6"), complete("#6")),
     "  row 1: app/#5 (implementer)\n",
   ],
-  [
-    "a report in ASCII in a Latin-1 locale",
-    APP,
-    { ...ledger(LIVE), env: { LC_ALL: "en_US.iso88591", PYTHONUTF8: "0" } },
-    RUNNING,
-  ],
   ["capped gaps", APP, ledger(select("#5"), select("#6")), "… 1 more (rerun with --full)"],
   ["every gap", FULL, ledger(select("#5"), select("#6")), "row 2: app/#6"],
   [

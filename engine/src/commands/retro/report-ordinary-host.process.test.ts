@@ -279,6 +279,6 @@ await defers([
     "LC_CTYPE=UTF-8, with an ellipsis",
     APP,
     { ...cut, env: { LANG: "", LC_CTYPE: "UTF-8" } },
-    "non-ASCII output outside a UTF-8 locale",
+    "Python output is not UTF-8",
   ],
 ]);

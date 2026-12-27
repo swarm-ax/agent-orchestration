@@ -28,65 +28,6 @@ import {
 
 const SETTING = "a retro setting needs Python";
 
-/** Two gaps, whose second line holds an ellipsis. */
-const GAPS = line({ event: "select", ref: "#5" }) + line({ event: "select", ref: "#6" });
-const LATIN = { LC_ALL: "en_US.iso88591" };
-const LOCALE = "non-ASCII output outside a UTF-8 locale";
-const ENCODING = "Python output is not UTF-8";
-const UPSTREAM = "--claim one --upstream https://github.com/t/s/issues/1 --target-repo t/s".split(
-  " ",
-);
-
-// Python writes its output in the encoding of its environment, or fails to.
-await defers([
-  ["an ellipsis in a Latin-1 locale", APP, { ...ledger(GAPS), env: LATIN }, LOCALE],
-  [
-    "an ellipsis in a Latin-1 locale without UTF-8 mode",
-    APP,
-    { ...ledger(GAPS), env: { ...LATIN, PYTHONUTF8: "0" } },
-    LOCALE,
-  ],
-  [
-    "a cut name in a Latin-1 locale",
-    APP,
-    { ...ledger(line({ event: "note", repo: `${"n".repeat(50)}-0123abcd` })), env: LATIN },
-    LOCALE,
-  ],
-  [
-    "a cut signature in a Latin-1 locale",
-    APP,
-    {
-      ...ledger(
-        ...["x", "y"].map((ref) =>
-          friction({ ref, signature: `a:b:${"c".repeat(140)}`, repo: "b" }),
-        ),
-      ),
-      env: LATIN,
-    },
-    LOCALE,
-  ],
-  [
-    "an ellipsis in a Latin-1 stream",
-    APP,
-    { ...ledger(GAPS), env: { PYTHONIOENCODING: "latin-1" } },
-    ENCODING,
-  ],
-  ["a report in UTF-16", APP, { ...ledger(LIVE), env: { PYTHONIOENCODING: "utf-16" } }, ENCODING],
-  ["an empty host in UTF-16", APP, { env: { PYTHONIOENCODING: "utf-16" }, now: false }, ENCODING],
-  [
-    "a refusal in UTF-16",
-    [...APP, "--repo-dir", "gone"],
-    { ...ledger(LIVE), env: { PYTHONIOENCODING: "utf-16" } },
-    ENCODING,
-  ],
-  [
-    "a routing refusal in UTF-16",
-    [...APP, ...UPSTREAM],
-    { ...ledger(LIVE), env: { PYTHONIOENCODING: "utf-16" } },
-    ENCODING,
-  ],
-] satisfies Case[]);
-
 await defers([
   ["friction", APP, ledger(friction()), RANKING],
   [
@@ -150,6 +91,12 @@ await defers([
     ]),
   ),
   // The repository policy has this key; assets.yaml does not (`PREFERENCE_KEYS`).
+  [
+    "a retro key named as a method of an object",
+    APP,
+    withAssets(retro("propertyIsEnumerable: default_lane"), LIVE),
+    SETTING,
+  ],
   ["a key only a policy has", APP, withAssets(retro("hold_dedupe_minutes: 5"), LIVE), SETTING],
   ["a count with a fraction", APP, withAssets(retro("gate_min_resolved: 2.0"), LIVE), ODD_ASSETS],
   ["an invalid lane", APP, withAssets(retro("default_lane: x"), LIVE), SETTING],

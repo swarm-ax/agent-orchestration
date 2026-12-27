@@ -25,16 +25,13 @@ const FLOAT_COUNT = pythonRegex(
 );
 const TOP = new Set("version updated preferences providers harnesses followups".split(" "));
 const MISPLACED = pythonRegex(String.raw`^(?:retros?|cap_exempt_severity|preference)\Z|^retro\.`);
-/** The `retro.` keys of `PREFERENCE_KEYS`; a policy may have others. */
-const KEYS = (
-  "advise_on_land advise_on_item_done closed_dedup_days upstream_new_cap_per_day default_lane " +
-  "upstream_auto gate_manual_clear_ratio gate_min_resolved bypass_severity cap_exempt_severity " +
-  "max_groups_per_day min_gap_hours reservation_hours"
-).split(" ");
-/** The first of them, which Python registers and does not validate here. */
-const UNCHECKED = KEYS.slice(0, 4);
+/** Settings Python registers and does not validate here. */
+const UNCHECKED =
+  "advise_on_land advise_on_item_done closed_dedup_days upstream_new_cap_per_day".split(" ");
 const VALID: typeof CHECKS = {
   ...CHECKS,
+  // Only a policy may set it.
+  hold_dedupe_minutes: () => false,
   default_lane: (value) => ["direct", "reviewed-pr", "owner-decision"].some((x) => x === value),
   upstream_auto: (value) =>
     Array.isArray(value) &&
@@ -57,9 +54,10 @@ export function requirePlainRetro({ assets, text }: LogAssets): void {
   if (names.some((key) => MISPLACED.test(key))) deferNow("misplaced retro settings need Python");
   const retro = preferences.get("retro") ?? none;
   if (!(retro instanceof Map)) return deferNow("retro settings need Python");
-  for (const key of retro.keys())
-    if (!KEYS.includes(key) || (!UNCHECKED.includes(key) && VALID[key]?.(retro.get(key)) !== true))
-      deferNow("a retro setting needs Python");
+  for (const key of retro.keys()) {
+    const valid = Object.hasOwn(VALID, key) && VALID[key]?.(retro.get(key)) === true;
+    if (!valid && !UNCHECKED.includes(key)) deferNow("a retro setting needs Python");
+  }
 }
 
 /** `_retro_options` for the report, once the settings and the policy need no word from Python. */
@@ -77,9 +75,8 @@ export function reportConfig(
   const setting = (key: string, fallback: number): number => {
     const own = options.get(key);
     if (own instanceof PyFloat) return own.value;
-    return typeof own === "number"
-      ? own
-      : preferenceNumber(assets.assets, `retro.${key}`, fallback);
+    if (typeof own === "number") return own;
+    return preferenceNumber(assets.assets, `retro.${key}`, fallback);
   };
   return {
     ...configWith(assets, () => options),

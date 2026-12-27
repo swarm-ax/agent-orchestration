@@ -1,5 +1,4 @@
-import { finish, guarded, handled, type CommandResult } from "../commands/shared/result.ts";
-import { printable, utf8Io } from "../host/text.ts";
+import { finish, handled, type CommandResult } from "../commands/shared/result.ts";
 
 export { deferNow, guarded, handled } from "../commands/shared/result.ts";
 
@@ -16,12 +15,3 @@ export type RetroCommandResult = CommandResult;
 
 /** A refusal: the oracle prints one `action:` line and exits 1. */
 export const refuse = (action: string): never => finish(handled(1, ["action: " + action]));
-
-/** `result` where Python writes the same bytes; output its encoding changes or refuses defers. */
-export const printed = (result: CommandResult, env: RetroEnv["env"] = {}): CommandResult =>
-  guarded(() => {
-    if (result.status === "defer") return result;
-    utf8Io(env);
-    printable(result.stdout + result.stderr, env);
-    return result;
-  });
