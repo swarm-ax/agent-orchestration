@@ -230,11 +230,10 @@ export function isStandardTier(tier: string, configured: unknown): boolean {
 }
 
 function requireReceiptDefaultTier(
-  catalog: Catalog | undefined,
+  catalog: Catalog,
   config: YamlMap | undefined,
   provider: string,
 ): void {
-  if (catalog === undefined) return;
   const tiers = providerQuirk(catalog, config, provider, provider, "standard_service_tiers");
   if (tiers === UNPROVEN || !isStandardTier("default", tiers))
     deferNow("observed settings need Python: pool policy");
@@ -256,7 +255,9 @@ export function verified(
   const obsTier = rawTier === null ? null : rawTier.toLowerCase();
   if (receipt.service_tier !== "default" || (obsTier !== null && obsTier !== "default"))
     deferNow("a service tier other than default");
-  requireReceiptDefaultTier(catalog, chosen, provider);
+  // Flag values carry no observation file, and the pool tier policy still applies to them.
+  const effective = catalog ?? readDispatchCatalog(assetsPath);
+  requireReceiptDefaultTier(effective, chosen, provider);
   const rawEffort = optionalValue(observed.effort);
   const obsEffort = rawEffort === null ? null : rawEffort.toLowerCase();
   const rawObsProvider = optionalValue(observed.provider);
@@ -272,7 +273,7 @@ export function verified(
     [provider, chosen, mid, effort],
     spoken,
     assets,
-    catalog ?? readDispatchCatalog(assetsPath),
+    effective,
     receipt,
   );
   const reported: Record<DispatchField, string | null> = {
