@@ -99,11 +99,26 @@ function sharedOffers(view: View, available: readonly string[] | undefined) {
   });
 }
 
+/** Python's exposure and eligibility readers share the pool lookup. Only the
+ * reviewer floor reads scope receipts, separately from provider discovery. */
+export function reviewOffers(
+  catalog: Catalog,
+  input: YamlMap,
+  available: readonly string[] | undefined,
+): Pick<View, "assets" | "poolId"> & {
+  offers: readonly string[] | undefined;
+  models: ReturnType<typeof exposed>;
+} {
+  const view = checkedView(input);
+  const offers = sharedOffers(view, available);
+  const models = exposed(catalog, view.assets, offers);
+  return { assets: view.assets, poolId: view.poolId, offers, models };
+}
+
 export function exposedModels(
   catalog: Catalog,
   assets: YamlMap,
   available: readonly string[] | undefined,
 ): ReturnType<typeof exposed> {
-  const view = checkedView(assets);
-  return exposed(catalog, view.assets, sharedOffers(view, available));
+  return reviewOffers(catalog, assets, available).models;
 }

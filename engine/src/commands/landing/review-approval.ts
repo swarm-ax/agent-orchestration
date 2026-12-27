@@ -76,10 +76,10 @@ type Ok = {
 };
 export type Approved = Ok | Stop;
 export type ReceiptCtx = readonly [Row, Pol, ReviewEvidence, Cat, unknown];
-function usableOf(cat: Cat, p: Pol, off: readonly string[] | undefined, u: Usable): S {
+function usableOf(cat: Cat, p: Pol, view: ReturnType<typeof sel.reviewOffers>, u: Usable): S {
   const [risk, auth, b, h, rows] = u;
   const fl = sel.reviewerFloor(cat, p.assets, auth, { risk, base: opt(b), head: opt(h), rows });
-  return sel.families(sel.usableModels(cat, p.assets, off, p.now, fl));
+  return sel.families(sel.usableModels(cat, view.assets, view.offers, p.now, fl, view.poolId));
 }
 function matchExc(ctx: ReceiptCtx, base: string | undefined, io: ReceiptPorts): Row | null {
   const [a, p, e, , app] = ctx;
@@ -171,11 +171,11 @@ export function landingReceipt(ctx: ReceiptCtx, io: ReceiptPorts): ReceiptResult
   const resolved = readAuthor(ctx, rev, io);
   if (resolved === null) return null;
   const [author, fam, hasSrc] = resolved;
-  const off = e.available ?? undefined;
-  const fams = sel.families(sel.exposedModels(cat, p.assets, off));
+  const view = sel.reviewOffers(cat, p.assets, e.available ?? undefined);
+  const fams = sel.families(view.models);
   const risk = p.required ? "high" : (opt(a["risk"]) ?? "");
   const sr = io.scopeRows(rev[0], rev[1], hasSrc);
-  const usable = usableOf(cat, p, off, [risk, author.model, rev[0], rev[1], sr]);
+  const usable = usableOf(cat, p, view, [risk, author.model, rev[0], rev[1], sr]);
   const exp = explicitCrossFamily(p.parsed);
   const same = sameFamilyAllowed(p.required, p.options, exp, fams, fam, usable);
   const qo = { sameFamilyRange: same ? rev : undefined, verifiedTransitions: true };
@@ -225,8 +225,8 @@ function attestHold(inp: ApprovalInput, fams: S): Stop {
 }
 function checkAttest(inp: ApprovalInput, io: ApprovalPorts, cat: Cat): Map<Row, att.Attest> | Stop {
   const [a, p, e] = [inp.a, inp.policy, inp.evidence];
-  const off = e.available ?? undefined;
-  const fams = sel.families(sel.exposedModels(cat, p.assets, off));
+  const view = sel.reviewOffers(cat, p.assets, e.available ?? undefined);
+  const fams = sel.families(view.models);
   const exp = explicitCrossFamily(p.parsed);
   const cache = new Map<string, S>();
   const risk = p.required ? "high" : (cmd.optStr(a, "risk") ?? "");
@@ -236,7 +236,7 @@ function checkAttest(inp: ApprovalInput, io: ApprovalPorts, cat: Cat): Map<Row, 
     let u = cache.get(key);
     if (u === undefined) {
       const sr = io.scopeRows(row.base, row.head, false, row);
-      cache.set(key, (u = usableOf(cat, p, off, [risk, row.implementer, row.base, row.head, sr])));
+      cache.set(key, (u = usableOf(cat, p, view, [risk, row.implementer, row.base, row.head, sr])));
     }
     const okS = sameFamilyAllowed(p.required, p.options, exp, fams, opt(row.author_family), u);
     const sf = okS ? (row.author_family ?? null) : null;

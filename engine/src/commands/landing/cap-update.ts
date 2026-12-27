@@ -91,15 +91,19 @@ function independent(
 ) {
   const { lp } = rc.pol;
   const { required, options } = lp;
-  const { assets } = rc.pre;
-  const offers = models.discovery(discovery(rc.a));
+  const {
+    assets,
+    offers,
+    poolId,
+    models: offered,
+  } = models.reviewOffers(catalog, rc.pre.assets, models.discovery(discovery(rc.a)));
   const risk = required
     ? "high"
     : (ld.optStr(bound, "risk") ?? "") || (ld.optStr(rc.a, "risk") ?? "") || "low";
   const floor = models.authorFloor(catalog, assets, author.get("id"), risk, bound.complexity);
-  const exposed = new Set(models.families(models.exposedModels(catalog, assets, offers)));
+  const exposed = new Set(models.families(offered));
   const usable = new Set(
-    models.families(models.usableModels(catalog, assets, offers, nowOf(lp.now), floor)),
+    models.families(models.usableModels(catalog, assets, offers, nowOf(lp.now), floor, poolId)),
   );
   const families = new Set<string>();
   let excluded = false;
