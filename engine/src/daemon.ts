@@ -35,7 +35,6 @@ import { workerProcess } from "./daemon-worker.ts";
 type RuntimeServices = import("./daemon-runtime-services.ts").DaemonRuntimeServices;
 type EventBus = import("./daemon-events.ts").EventBus;
 
-const noPython = "Python unavailable for deferred RPC; action: install python3";
 type Caller = { cwd: string | undefined; py: string | null | undefined; assets: string };
 type PythonState = { python?: string | undefined; scriptsId?: string };
 type Dispatch = (l: string, b: unknown, sig?: AbortSignal, c?: Caller) => Promise<string>;
@@ -58,9 +57,10 @@ function responder(
   worker: Awaited<ReturnType<typeof workerProcess>>,
   lanePool: LanePool,
   timer: NodeJS.Timeout,
-  { events, services }: Pick<ListenArgs, "events" | "services">,
+  { events, services, backend }: Pick<ListenArgs, "events" | "services" | "backend">,
   dispatch: Dispatch,
 ): Respond {
+  const tsBackend = backend === "ts" || undefined;
   const workerPid = () => worker.child?.pid ?? process.pid;
   const resolveCwd = (req: Frame, c?: Caller) => (df.validCwd(req.cwd) ? req.cwd : c?.cwd);
   return async (line, context, skew = false, request = frame(line), signal, budget, caller) => {
@@ -101,6 +101,7 @@ function responder(
         engine_root: engineRoot,
         pid: process.pid,
         worker_pid: workerPid(),
+        ts_backend: tsBackend,
         worker_alive: worker.alive(),
         lane2_workers: lanePool.workerCount,
         services: request.method === "daemon.health" ? services.status() : undefined,
@@ -380,7 +381,7 @@ type ListenArgs = {
 };
 async function listen(args: ListenArgs): Promise<number> {
   const { config, backend, pythonState } = args;
-  const lanePool = new LanePool({
+  const options = {
     maxWorkers: args.lane2MaxWorkers,
     timeoutMs: args.lane2TimeoutMs,
     durable: config.durable,
@@ -391,13 +392,17 @@ async function listen(args: ListenArgs): Promise<number> {
       pythonState.scriptsId = directoryId(scriptsRoot);
       pythonState.python = interpreter()?.id;
     },
-  });
+  };
+  const lanePool = new LanePool(options);
+  // Fast deferrals must never queue behind a slow call, even at cap one.
+  const fast = new LanePool({ ...options, maxWorkers: 1 });
   const clients = new Map<number, () => void>();
   const server = createServer();
   const sources = new AbortController();
   const stop = () => {
     args.events.close();
     void lanePool.close();
+    void fast.close();
     sources.abort();
     if (!server.listening) return;
     server.close();
@@ -433,11 +438,12 @@ async function listen(args: ListenArgs): Promise<number> {
       const pyPaths = pyBacked ? [scriptsRoot, engineRoot + "/bridge.py"] : [];
       watchSources(sources.signal, stop, [engineRoot + "/src", ...pyPaths]);
       if (pyBacked) pythonState.scriptsId = directoryId(scriptsRoot);
-      await runServer(server, dispatcher, lanePool, clients, stop, sources.signal, args);
+      await runServer(server, dispatcher, lanePool, fast, clients, stop, sources.signal, args);
     } finally {
       dispatcher.close();
       await Promise.all([
         lanePool.close(),
+        fast.close(),
         dispatcher.child && dispatcher.alive() ? exited(dispatcher.child) : Promise.resolve(),
       ]);
     }
@@ -457,6 +463,7 @@ async function runServer(
   server: ReturnType<typeof createServer>,
   dispatcher: Awaited<ReturnType<typeof workerProcess>>,
   lanePool: LanePool,
+  fast: LanePool,
   clients: Map<number, () => void>,
   stop: () => void,
   signal: AbortSignal,
@@ -478,17 +485,19 @@ async function runServer(
     pending++; // An async service reply (daemon.fleet.reconcile) also holds the idle timer.
     try {
       if (reply !== undefined) return await reply;
-      if (classifyLane(batch) === "slow-io")
-        return await lanePool.dispatch(line, batch, reqSignal, {
-          key: `slow-io|${caller?.py ?? ""}|${caller?.assets ?? ""}`,
-          guard: () =>
-            caller?.py !== undefined && caller.py !== (pythonState.python ?? interpreter()?.id)
-              ? rpcErrorReply(batch, line, -32001, "VERSION_SKEW")
-              : undefined,
-        });
-      return (
-        (await dispatcher.dispatch(line, batch)) ?? rpcErrorReply(batch, line, -32000, noPython)
-      );
+      const slow = classifyLane(batch) === "slow-io";
+      if (!slow) {
+        const primary = await dispatcher.dispatch(line, batch);
+        if (primary !== undefined) return primary;
+      }
+      return await (slow ? lanePool : fast).dispatch(line, batch, reqSignal, {
+        python: !slow,
+        key: `${slow ? "slow-io" : "fast"}|${caller?.py ?? ""}|${caller?.assets ?? ""}`,
+        guard: () =>
+          caller?.py !== undefined && caller.py !== (pythonState.python ?? interpreter()?.id)
+            ? rpcErrorReply(batch, line, -32001, "VERSION_SKEW")
+            : undefined,
+      });
     } finally {
       if (--pending === 0) timer.refresh();
     }

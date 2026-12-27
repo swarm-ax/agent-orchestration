@@ -380,3 +380,13 @@ export function listening(server: import("node:net").Server): Promise<void> {
     server.once("error", fail);
   });
 }
+
+export function batchError(raw: string, code: number, message: string): string {
+  const errors: string[] = [];
+  for (const item of splitJsonArray(raw) ?? []) {
+    const id = extractRawId(item);
+    if (id !== undefined)
+      errors.push(`{"jsonrpc":"2.0","id":${id},"error":${JSON.stringify({ code, message })}}`);
+  }
+  return errors.length ? "[" + errors.join(",") + "]" : "";
+}
