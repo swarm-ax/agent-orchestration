@@ -147,14 +147,16 @@ export function reviewRangeFlags(flags: Flags): ReviewRange | undefined {
   const head = text(flags, "--head");
   const final = flags.has("--final-review");
   if (!base && !head && !final) return undefined;
+  const from = !final && !flags.has("--base") ? "HEAD" : base;
+  const to = !final && !flags.has("--head") ? "HEAD" : head;
   if (
-    !isCommitSha(base) ||
-    !isCommitSha(head) ||
+    ((final || from !== "HEAD") && !isCommitSha(from.toLowerCase())) ||
+    (to !== "HEAD" && !isCommitSha(to.toLowerCase())) ||
     !text(flags, "--ref") ||
     !text(flags, "--implementer") ||
     !["", "reviewer"].includes(text(flags, "--role")) ||
-    ["--surface-rule", "--prefer-family", "--plan"].some((name) => flags.has(name))
+    ["--surface-rule", "--prefer-family"].some((name) => flags.has(name))
   )
     return deferNow("select review target needs Python");
-  return { base, head, final };
+  return { base: from, head: to, final };
 }
