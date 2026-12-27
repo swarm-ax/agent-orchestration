@@ -49,6 +49,10 @@ class Fixture(unittest.TestCase):
 
 
 class Handoff(Fixture):
+    def runtime_dir(self):
+        directory = "/tmp" if sys.platform == "darwin" else None
+        return Path(self.enterContext(TemporaryDirectory(dir=directory))).resolve()
+
     def test_node_read_oracle(self):
         if not orch._check_module.source_available():
             self.skipTest("requires pinned Node")
@@ -62,7 +66,7 @@ class Handoff(Fixture):
     def test_daemon_reuse_and_fallback_parity(self):
         if not orch._check_module.source_available():
             self.skipTest("requires pinned Node")
-        runtime = Path(self.enterContext(TemporaryDirectory())).resolve()
+        runtime = self.runtime_dir()
         self.path.write_bytes(b'bad\n{"ref":"./a","event":"select"}\n{"ref":"a","event":"complete"}\n')
         expected = list(ledger.backend(self.path).query_ref("a"))
         with patch.dict(os.environ, XDG_RUNTIME_DIR=str(runtime), AO_NO_DAEMON="1", AO_NATIVE="0"), self.session():
@@ -110,7 +114,7 @@ class Handoff(Fixture):
     def test_daemon_null_hello_falls_back_to_helper(self):
         if not orch._check_module.source_available():
             self.skipTest("requires pinned Node")
-        runtime = Path(self.enterContext(TemporaryDirectory())).resolve()
+        runtime = self.runtime_dir()
         ao_dir = runtime / "ao"
         ao_dir.mkdir(mode=0o700)
         sock_path = ao_dir / "d.sock"
