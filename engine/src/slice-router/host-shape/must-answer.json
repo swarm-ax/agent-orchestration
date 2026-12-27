@@ -1660,7 +1660,7 @@
       "--issue",
       "maintainers/orchard#7"
     ],
-    "expect": "deferred: friction needs the issue rules",
+    "expect": "handled",
     "stage": 3
   },
   {

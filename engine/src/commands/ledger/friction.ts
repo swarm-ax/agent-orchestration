@@ -16,7 +16,13 @@ import { logAssets, namedLedger, type LogAssets } from "./log-assets.ts";
 import { explicitRepo, logCheckoutRepo, repoOf, type LogCheckout, type Where } from "./log-repo.ts";
 import { cleanNote, rowLine } from "./note.ts";
 
-const ISSUE = pythonRegex(String.raw`^#[1-9][0-9]{0,8}\Z`);
+const ISSUE_REPO = String.raw`[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+`;
+const ISSUE_NUMBER = String.raw`[1-9][0-9]{0,9}`;
+const ISSUE = pythonRegex(String.raw`^(${ISSUE_REPO})?#(${ISSUE_NUMBER})\Z`);
+const ISSUE_URL = pythonRegex(
+  String.raw`^https://(?:redirect\.)?github\.com/(${ISSUE_REPO})/issues/(${ISSUE_NUMBER})/?\Z`,
+);
+export const isIssueUrl = (raw: string): boolean => ISSUE_URL.test(raw.trim().toLowerCase());
 const COMPONENT = pythonRegex(String.raw`^(?:project|skill:[a-z0-9][a-z0-9._-]{0,79})\Z`);
 const SHA = pythonRegex(String.raw`^[0-9a-fA-F]{7,64}\Z`);
 /** The only flags each non-attempt event takes here; every other flag defers. */
@@ -65,6 +71,17 @@ const REDACTED =
 const UNKNOWN_REPO =
   "note: set Repo-name or pass --repo with the canonical repo name for future rows";
 
+/** `issue_ref` for the printable ASCII accepted by the log parser. */
+function issueOf(raw: string): string | undefined {
+  const value = raw.trim().toLowerCase();
+  const match = ISSUE.exec(value) ?? ISSUE_URL.exec(value);
+  if (match === null) return undefined;
+  const [, repo = "", number = ""] = match;
+  const project = repo.split("/")[1];
+  if (project === "." || project === ".." || Number(number) >= 2 ** 31) return undefined;
+  return `${repo}#${number}`;
+}
+
 function noteRepo(
   flags: Flags,
   checkout: Where | undefined,
@@ -82,7 +99,7 @@ function noteRepo(
 }
 
 /**
- * `log --event friction`: the note is stored as `_clean_note` leaves it and `--issue` is `#N`.
+ * `log --event friction`: the note is cleaned and the issue link is stored in canonical form.
  * The `--ref` was already checked by the caller.
  */
 export function logFriction(
@@ -102,8 +119,6 @@ export function logFriction(
     ]);
   }
   const written = text(flags, "--note");
-  const issue = text(flags, "--issue");
-  if (issue !== "" && !ISSUE.test(issue)) deferNow("friction needs the issue rules");
   const component = flags.has("--component") ? text(flags, "--component") : "project";
   if (!COMPONENT.test(component)) deferNow("component is refused by Python");
   const ledger = namedLedger(text(flags, "--ledger"), env.cwd);
@@ -120,6 +135,16 @@ export function logFriction(
   }
   const { category, severity, notes } = classify(flags, env, assets, checkout?.root, repo);
   if (unknown) notes.unshift(UNKNOWN_REPO);
+  const plain = flags.has("--repo") && notes.length === 0;
+  if (changed) notes.push(REDACTED);
+  const issue = issueOf(text(flags, "--issue"));
+  if (flags.has("--issue") && issue === undefined) {
+    stampOf(flags, env);
+    return handled(1, [
+      ...notes,
+      "action: pass #N, owner/repo#N or an issue URL with log --event friction --issue",
+    ]);
+  }
   const typed = text(flags, "--ref");
   const ref = cleanLabel(typed);
   // Read before the ledger, so a remote the port cannot read defers with nothing written.
@@ -131,8 +156,6 @@ export function logFriction(
           checkout === undefined ? new Set() : fetchedRepositories(checkout.input),
           text(flags, "--repo") !== "" && !flags.has("--repo-dir"),
         );
-  const plain = flags.has("--repo") && notes.length === 0;
-  if (changed) notes.push(REDACTED);
   const build = (ts: string): Record<string, unknown> => {
     const row: Record<string, unknown> = {
       ts,
@@ -144,7 +167,7 @@ export function logFriction(
       severity,
       note,
     };
-    if (issue !== "") row.issue = issue;
+    if (issue !== undefined) row.issue = issue;
     else if (flags.has("--unlinked")) row.unlinked = true;
     Object.assign(row, runField(flags));
     // The skill's own friction is telemetry: Python derives no item identity for it.
