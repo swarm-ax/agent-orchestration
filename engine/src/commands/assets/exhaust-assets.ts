@@ -93,7 +93,7 @@ function validateRole(vals: Flags, available: boolean): string[] | undefined {
 }
 
 export function validateSelection(vals: Flags): string[] | undefined {
-  for (const [flag, choices] of CHOICES)
+  for (const [flag, choices] of Array.from(CHOICES))
     if (vals.has(flag) && !choices.includes(value(vals, flag))) deferNow(`invalid ${flag}`);
   const coord = vals.get("--coordination");
   if (coord !== undefined && !COORDINATION.test(coord)) deferNow("invalid --coordination");

@@ -169,7 +169,7 @@ export function parsePolicyLedger(raw: string | undefined): {
 
 const mergeMaps = (base: YamlMap, over: YamlMap): YamlMap => {
   const out: YamlMap = new Map(base);
-  for (const [k, v] of over) {
+  for (const [k, v] of Array.from(over)) {
     const prev = base.get(k);
     out.set(k, v instanceof Map ? mergeMaps(prev instanceof Map ? prev : new Map(), v) : v);
   }

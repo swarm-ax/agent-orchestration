@@ -41,7 +41,7 @@ export function readAssetsText(path: string): string | undefined {
 }
 export function cloneMap(src: YamlMap): YamlMap {
   const out: YamlMap = new Map();
-  for (const [k, v] of src) out.set(k, v);
+  for (const [k, v] of Array.from(src)) out.set(k, v);
   return out;
 }
 function localIso(d: Date): string {
@@ -159,7 +159,7 @@ function archiveValue(value: PyJson): YamlValue {
   if (isList(value)) return value.map(archiveValue);
   if (isDict(value)) {
     const out: YamlMap = new Map();
-    for (const [key, child] of value) out.set(key, archiveValue(child));
+    value.forEach((child, key) => out.set(key, archiveValue(child)));
     return out;
   }
   return value;
@@ -180,7 +180,7 @@ export function restoreEntries(
     latest.set(fkey(restored), restored);
   }
   const entries: YamlMap[] = [];
-  for (const [key, entry] of latest) {
+  for (const [key, entry] of Array.from(latest)) {
     if (present.has(key)) continue;
     entry.set("recorded_at", nowIso);
     entry.delete("seen_at");

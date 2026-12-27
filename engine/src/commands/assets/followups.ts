@@ -91,7 +91,7 @@ const joinPath = (d: string, n: string) =>
   `${d === "/" ? "" : d.endsWith("/") ? d.slice(0, -1) : d}/${n}`;
 function stripTimes(m: YamlMap): YamlMap {
   const o: YamlMap = new Map();
-  for (const [k, v] of m) if (k !== "recorded_at" && k !== "seen_at") o.set(k, v);
+  for (const [k, v] of Array.from(m)) if (k !== "recorded_at" && k !== "seen_at") o.set(k, v);
   return o;
 }
 function validateFlagValue(flag: string, val: string): void {

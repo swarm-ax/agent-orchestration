@@ -185,7 +185,7 @@ function pyEqual(a: YamlValue | undefined, b: YamlValue | undefined): boolean {
   }
   if (a instanceof Map && b instanceof Map) {
     if (a.size !== b.size) return false;
-    for (const [key, value] of a) {
+    for (const [key, value] of Array.from(a)) {
       if (!b.has(key) || !pyEqual(value, b.get(key))) return false;
     }
     return true;
@@ -240,7 +240,7 @@ function matchPrevious(
     const prevRow = previous[row];
     if (prevRow instanceof Map) {
       const withRef: YamlMap = new Map();
-      for (const [k, v] of prevRow) withRef.set(k, v);
+      prevRow.forEach((v, k) => withRef.set(k, v));
       withRef.set("ref", entry.get("ref") ?? null);
       if (pyEqual(withRef, entry)) return prevRow;
     }
