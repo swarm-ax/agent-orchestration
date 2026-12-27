@@ -112,7 +112,7 @@ await test("an interrupt stops the agent command instead of leaving it running",
     const pid = Number(readFileSync(marker, "utf8"));
     assert.ok(Number.isSafeInteger(pid) && pid > 0, "expected a complete adapter PID");
     process.emit("SIGINT");
-    await assert.rejects(running, /^Error: action: the run was interrupted/);
+    await assert.rejects(running, /^Error: action: the run was interrupted/u);
     assert.throws(
       () => process.kill(pid, 0),
       { code: "ESRCH" },
