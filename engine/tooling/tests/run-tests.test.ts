@@ -1,21 +1,48 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { globSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import {
   DEFAULT_PROCESS_WEIGHT,
   EXCLUSIVE_TESTS,
+  fileTimeoutMs,
   NATIVE_TESTS,
   processShard,
   processWeights,
+  warnMissingProcessWeights,
 } from "../run-tests.ts";
 import { scratchRoot } from "../scratch-root.ts";
 
 const runner = fileURLToPath(new URL("../run-tests.ts", import.meta.url));
 const engineRoot = fileURLToPath(new URL("../../", import.meta.url));
+
+void test("per-file deadlines use three times the weight with a 180 second minimum", (t) => {
+  const file = "weighted.process.test.ts";
+  t.after(() => processWeights.delete(file));
+  assert.equal(fileTimeoutMs(file), 180_000);
+  processWeights.set(file, 60);
+  assert.equal(fileTimeoutMs(file), 180_000);
+  processWeights.set(file, 75.5);
+  assert.equal(fileTimeoutMs(file), 226_500);
+});
+
+void test("warns once for at least 30 unweighted process files", (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const missing = Array.from({ length: 30 }, (_, index) => `missing-${index}.process.test.ts`);
+  const weighted = [...processWeights.keys()].slice(0, 2);
+  warnMissingProcessWeights([...missing.slice(1), ...weighted]);
+  assert.equal(warn.mock.callCount(), 0);
+  warnMissingProcessWeights([...missing, ...weighted]);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.deepEqual(warn.mock.calls[0]?.arguments, [
+    "warning: 30 process files lack weights in tooling/test-timing/process-weights.json",
+  ]);
+});
 
 void test("the four process shards cover and balance the eligible tests", () => {
   const files = globSync("**/*.process.test.ts", {
@@ -112,3 +139,130 @@ void test("local test and lint defaults preserve CI commands and explicit concur
   assert.equal(run("true", "", "--lint"), "oxlint --deny-warnings .\n");
   assert.equal(run("", "", "--lint"), "nice 10\noxlint --deny-warnings --threads=4 .\n");
 });
+
+const shortenFileTimeout = `
+const schedule = globalThis.setTimeout;
+globalThis.setTimeout = (callback, ms, ...args) =>
+  schedule(callback, ms === 180_000 ? 3_000 : ms, ...args);
+`;
+
+function hangingFile(block: boolean): string {
+  return `
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { test } from "node:test";
+test("hang", async () => {
+  const grandchild = spawn(process.execPath, ["-e", ${JSON.stringify(`
+    process.on("SIGTERM", () => {});
+    console.log("ready");
+    setInterval(() => {}, 1_000);
+  `)}]);
+  await new Promise((ready) => grandchild.stdout.once("data", ready));
+  writeFileSync(import.meta.filename + ".ready", JSON.stringify([process.ppid, process.pid, grandchild.pid]));
+  ${block ? "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);" : ""}
+  await new Promise((done) => grandchild.on("exit", done));
+});
+`;
+}
+
+function stillAlive(pid: number): boolean {
+  // A killed orphan can briefly remain as a zombie while its new parent reaps it.
+  const result = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+  if (result.error !== undefined) throw result.error;
+  return result.status === 0 && !result.stdout.trim().startsWith("Z");
+}
+
+async function startHangingFiles(t: TestContext, files: string[], timeout: boolean) {
+  const cwd = mkdtempSync(join(scratchRoot(), "ao-runner-hang-"));
+  writeFileSync(join(cwd, "package.json"), '{"type":"module"}');
+  for (const file of files) writeFileSync(join(cwd, file), hangingFile(timeout));
+  const args = timeout
+    ? ["--import", `data:text/javascript,${encodeURIComponent(shortenFileTimeout)}`]
+    : [];
+  const child = spawn(process.execPath, [...args, runner, "--group", "process", "--shard", "1/1"], {
+    cwd,
+    env: { ...process.env, NODE_TEST_CONTEXT: undefined, AO_ENGINE_TEST_CONCURRENCY: "2" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let closed = false;
+  const status = new Promise<[number | null, NodeJS.Signals | null]>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code, signal) => {
+      closed = true;
+      resolve([code, signal]);
+    });
+  });
+  let stderr = "";
+  let stdout = "";
+  const markers = files.map((file) => join(cwd, file + ".ready"));
+  const pids = () =>
+    markers.flatMap((path) => {
+      if (!existsSync(path)) return [];
+      const value = readFileSync(path, "utf8");
+      return value.endsWith("]") ? (JSON.parse(value) as number[]) : [];
+    });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    stdout += chunk;
+  });
+  t.after(() => {
+    child.kill("SIGKILL");
+    for (const pid of pids()) if (stillAlive(pid)) process.kill(pid, "SIGKILL");
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  while (pids().length < files.length * 3) {
+    assert.ok(!closed, `Runner exited before fixtures started:\n${stderr}${stdout}`);
+    await delay(20, undefined, { signal: t.signal });
+  }
+  return {
+    child,
+    async result(deadline: AbortSignal, code: number) {
+      const result = await Promise.race([
+        status,
+        once(deadline, "abort").then(() => deadline.throwIfAborted()),
+      ]);
+      assert.deepEqual(result, [code, null], stderr + stdout);
+      while (pids().some(stillAlive)) {
+        await delay(20, undefined, { signal: deadline });
+      }
+      return stderr;
+    },
+  };
+}
+
+const posixTest = { skip: process.platform === "win32", timeout: 12_000 };
+
+void test(
+  "a file timeout reports the hung file and kills its process group",
+  posixTest,
+  async (t) => {
+    const file = "hung.process.test.ts";
+    const fixture = await startHangingFiles(t, [file], true);
+    const stderr = await fixture.result(AbortSignal.timeout(8_000), 1);
+    assert.match(stderr, /test file timed out after 180000ms: hung\.process\.test\.ts/u);
+    assert.match(stderr, /still-running files: \["hung\.process\.test\.ts"\]/u);
+  },
+);
+
+for (const [signal, code] of [
+  ["SIGTERM", 143],
+  ["SIGINT", 130],
+] as const) {
+  void test(
+    `${signal} reports active files and kills both groups within 5 seconds`,
+    posixTest,
+    async (t) => {
+      const files = ["first.process.test.ts", "second.process.test.ts"];
+      const fixture = await startHangingFiles(t, files, false);
+      const deadline = AbortSignal.timeout(5_000);
+      assert.ok(fixture.child.kill(signal));
+      const stderr = await fixture.result(deadline, code);
+      assert.match(
+        stderr,
+        /still-running files: \["first\.process\.test\.ts","second\.process\.test\.ts"\]/u,
+      );
+    },
+  );
+}
