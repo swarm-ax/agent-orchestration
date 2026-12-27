@@ -218,7 +218,8 @@ export class BatchObserver {
   #sweep(now: number): void {
     if (now - this.#sweptAtMs < this.#freshTtlMs) return;
     this.#sweptAtMs = now;
-    for (const [key, { seq, atMs }] of this.#order) {
+    for (const ordered of this.#order) {
+      const [key, { seq, atMs }] = ordered;
       if (now - atMs < this.#freshTtlMs + this.#staleTtlMs) continue;
       this.#unannounced.delete(key);
       if (this.#cache.has(key)) continue; // a present answer keeps its order, as the cache its value

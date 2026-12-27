@@ -62,10 +62,12 @@ function report(fit: ReturnType<typeof calibrationFit>, minItems: number, full: 
     ([key, cells]) => [JSON.parse(key) as [string, string], cells] as const,
   );
   sorted.sort(([[a, b]], [[c, d]]) => cmp(a, c) || cmp(b, d));
-  for (const [[model, effort], cells] of sorted) {
+  for (const rung of sorted) {
+    const [[model, effort], cells] = rung;
     const label = `${shown(model, 80)}@${shown(effort, 24)}`;
     const tiers = new Map<string, { weight: number; n: number }>();
-    for (const [, { stratum, counts }] of [...cells].sort(([a], [b]) => cmp(a, b))) {
+    for (const cell of [...cells].sort(([a], [b]) => cmp(a, b))) {
+      const [, { stratum, counts }] = cell;
       const level = stratum[0] ?? "";
       const estimate = fit.estimate(model, effort, stratum);
       const { n, weight, escalated } = counts;
@@ -76,8 +78,10 @@ function report(fit: ReturnType<typeof calibrationFit>, minItems: number, full: 
         `${label} ${level}/${stratum[1]}: n=${n}, weight ${digits(weight, 1)}; shrunk clean ${digits(clean * 100, 0)}%/severe ${digits(severe * 100, 0)}%; score ${digits(estimate.score * 100, 0)}% vs stratum ${digits(quality(estimate.baseline) * 100, 0)}%`,
       );
     }
-    for (const [level, { weight, n }] of tiers)
+    for (const bucket of tiers) {
+      const [level, { weight, n }] = bucket;
       if (weight >= minItems) efforts.push(`${label} ${level} (${n} escalated)`);
+    }
   }
   const evidence = cap(efforts, full).join("; ") || "none";
   return [title, ...cap(details, full), `effort-evidence coverage: ${evidence}`];

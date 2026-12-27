@@ -57,10 +57,11 @@ export function buildHandoffCapsule(
   let result = "";
   let included = 0;
   let available = maxBytes - reserved;
-  for (const {
-    id,
-    item: { fields },
-  } of entries) {
+  for (const entry of entries) {
+    const {
+      id,
+      item: { fields },
+    } = entry;
     const line =
       `${id} [${fields.state?.value ?? ""}] ${fields.item?.value ?? ""} ${fields.needsOwner?.value ?? ""} ${fields.prIssue?.value ?? ""} ${fields.note?.value ?? ""}`
         .trimEnd()

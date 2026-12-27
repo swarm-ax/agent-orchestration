@@ -149,7 +149,8 @@ function ordinaryActions(a: Args, policy: Policy, repo: string, h: History, numb
   const actions: string[] = [];
   const totals = new Map<string, Total>();
   let i = 0;
-  for (const [run, { pos, row }] of rounds) {
+  for (const round of rounds) {
+    const [run, { pos, row }] = round;
     const number = numbers[i++] ?? 0;
     if (typeof run !== "string") continue;
     const ref = String(row.ref);

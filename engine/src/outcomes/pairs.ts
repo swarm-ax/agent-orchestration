@@ -44,7 +44,8 @@ function pairReceipts(
 ): Map<number, Row | null> {
   const pairs = new Map<number, Row | null>();
   const taken = new Set<string>();
-  for (const [key, { entry, item, worker }] of bindings) {
+  for (const bound of bindings) {
+    const [key, { entry, item, worker }] = bound;
     const receipt = receipts.get(key);
     if (receipt === undefined) continue;
     const ref = ledgerRefKey(receipt.row.ref);

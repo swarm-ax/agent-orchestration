@@ -82,7 +82,8 @@ export function reviewRows(entries: readonly Entry[], input: RoundsInput): Revie
   const { matched, peers } = scan(entries, input, target);
   const rounds = new Map<string, Row>();
   const evidence = { evidence: roundEvidence, candidate: input.candidate };
-  for (const [[pos, ref], row] of historical(matched, evidence)) {
+  for (const slot of historical(matched, evidence)) {
+    const [[pos, ref], row] = slot;
     if ((input.validate === true || ranged(row)) && !reviewRowShape(row))
       return invalid("repair the malformed review round in the review ledger");
     rounds.set(JSON.stringify([pyStr(ref), runKey(row.run_id) ?? pos]), row);

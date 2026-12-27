@@ -59,17 +59,33 @@ function report(minItems: number, decay: number): string[] {
 console.log(report(5, 1));
 `;
 
-// scriptc exits through SIGSEGV today; a variant of the repro ended with SIGTRAP (status 133 under a shell).
-const CRASH_STATUSES = [132, 133, 134, 135, 139];
+// The same form returns a wrong number with exit 0 (Node and dev print 5.16, release prints 4).
+const mulRepro = `
+function total(factor: number): number {
+  let sum = 0;
+  for (const label of ["a", "b"]) {
+    const tiers = new Map<string, { weight: number }>();
+    tiers.set(label, { weight: 1.29 });
+    for (const [, { weight }] of tiers) {
+      sum += weight * factor;
+    }
+  }
+  return sum;
+}
+console.log(total(2));
+`;
+
+const repros = [
+  { name: "crash", source: loopRepro, expected: "[]\n" },
+  { name: "wrong number", source: mulRepro, expected: "5.16\n" },
+];
 
 void test(
-  "scriptc release and speed builds crash on the nested loop destructuring repro",
+  "scriptc release and speed builds fail on the nested loop destructuring repros",
   { skip: !CLANG && "clang is not on PATH, so scriptc cannot build the native probe here" },
   (t) => {
     const root = mkdtempSync(join(tmpdir(), "orch-scriptc-loop-native-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));
-    const source = join(root, "repro.ts");
-    writeFileSync(source, loopRepro);
     const env = {
       ...process.env,
       SCRIPTC_CHECKER_SERVER: "0",
@@ -77,36 +93,39 @@ void test(
       SCRIPTC_STATE_DIR: join(root, "scriptc-state"),
       SCRIPTC_CACHE_DIR: join(root, "scriptc-cache"),
     };
-    const fixed: string[] = [];
-    for (const level of ["release", "speed"]) {
-      const binary = join(root, `repro-${level}`);
-      const build = spawnSync(
-        scriptc,
-        ["build", source, "--optimization", level, "--node-islands", "off"].concat([
-          "--strip",
-          "--no-keep-llvm",
-          "-o",
-          binary,
-        ]),
-        { encoding: "utf8", env, cwd: root, timeout: 90_000 },
-      );
-      assert.ifError(build.error);
-      assert.equal(build.status, 0, `${level}: ${build.stdout}${build.stderr}`);
-      const native = spawnSync(binary, [], { cwd: root, encoding: "utf8", timeout: 20_000 });
-      assert.ifError(native.error);
-      if (native.status === 0) fixed.push(level);
-      else {
-        const crashed = native.signal !== null || CRASH_STATUSES.includes(native.status ?? 0);
-        const detail = `signal ${native.signal}, status ${native.status}, stderr ${native.stderr.slice(0, 300)}`;
-        assert.ok(crashed, `${level}: the repro no longer ends abnormally (${detail})`);
+    const fine: string[] = [];
+    const broken: string[] = [];
+    for (const { name, source, expected } of repros) {
+      const file = join(root, `${name.replaceAll(" ", "-")}.ts`);
+      writeFileSync(file, source);
+      for (const level of ["release", "speed"]) {
+        const binary = `${file.slice(0, -3)}-${level}`;
+        const build = spawnSync(
+          scriptc,
+          ["build", file, "--optimization", level, "--node-islands", "off", "--strip"].concat([
+            "--no-keep-llvm",
+            "-o",
+            binary,
+          ]),
+          { encoding: "utf8", env, cwd: root, timeout: 90_000 },
+        );
+        assert.ifError(build.error);
+        assert.equal(build.status, 0, `${name} ${level}: ${build.stdout}${build.stderr}`);
+        const native = spawnSync(binary, [], { cwd: root, encoding: "utf8", timeout: 20_000 });
+        assert.ifError(native.error);
+        if (native.status === 0 && native.stdout === expected) fine.push(`${name} under ${level}`);
+        else
+          broken.push(
+            `${name} under ${level}: signal ${native.signal}, status ${native.status}, stdout ${JSON.stringify(native.stdout)}, stderr ${native.stderr.slice(0, 200)}`,
+          );
       }
     }
     assert.deepEqual(
-      fixed,
+      fine,
       [],
-      fixed.length === 2
+      fine.length === repros.length * 2
         ? "scriptc fixed #5798 under release and speed: delete the lint rule, its fixtures and this test"
-        : `scriptc no longer crashes under ${fixed.join(", ")} (#5798, https://github.com/vercel-labs/scriptc/issues/5798): the other level still does, so keep the rule and narrow this test; delete the rule only once BOTH release and speed run the repro without crashing`,
+        : `scriptc ran ${fine.join(", ")} correctly (#5798, https://github.com/vercel-labs/scriptc/issues/5798) but still fails: ${broken.join("; ")}. Keep the rule and narrow this test; delete the rule only once BOTH release and speed run every repro with the right exit status and output`,
     );
   },
 );

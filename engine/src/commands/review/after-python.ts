@@ -189,7 +189,8 @@ export function afterPython(
     return read.options;
   };
   const judged: Judged = { ...found, said, options };
-  for (const [index, { row, appended }] of rows.entries()) {
+  for (const indexed of rows.entries()) {
+    const [index, { row, appended }] = indexed;
     const ours =
       row.event === "review-round"
         ? runId !== undefined && sameRun(row.run_id, runId)

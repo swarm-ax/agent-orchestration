@@ -1,4 +1,4 @@
 ---
 bump: patch
 ---
-- Guard the TypeScript engine against a scriptc release-build crash caused by nested loop-head destructuring paired with a helper that returns `never`.
+- Ban nested destructuring in `for...of` and `for...in` heads in the TypeScript engine, which scriptc miscompiles into a binary that crashes, and rewrite the existing loops to destructure in the body.

@@ -262,8 +262,10 @@ export function saveMarks(dirs: ReadonlyMap<string, Dir>, shown: readonly Digest
     const covered = dir.rows.filter((row) => row.n !== null && listed.has(listing(row)));
     const keys = new Set(covered.map(cursorKey));
     let seen = dir.cursor.cursor;
-    for (const [key, { n }] of dir.cursor.keys)
+    for (const tracked of dir.cursor.keys) {
+      const [key, { n }] = tracked;
       if (n > dir.seen && !keys.has(key)) seen = Math.min(seen, n - 1);
+    }
     if (dir.stored?.[0] === dir.seen && dir.stored[1] === seen && !dir.reset) continue;
     const data = { v: 1, epoch: dir.cursor.epoch, base: dir.seen, seen };
     try {

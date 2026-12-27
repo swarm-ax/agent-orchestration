@@ -59,7 +59,8 @@ function matchIssue(r: rev.Row, ks: StrMap, rs: StrSet, al: land.Aliases): strin
 
 function dedup(matched: readonly PosRef[]): rev.Recorded[] {
   const byKey = new Map<string, rev.Recorded>();
-  for (const [[pos, ref], row] of rev.historical(matched, { evidence: rev.roundEvidence })) {
+  for (const slot of rev.historical(matched, { evidence: rev.roundEvidence })) {
+    const [[pos, ref], row] = slot;
     if (Object.hasOwn(row, "_adjudications")) throw new PyValueError(BAD_ADJ);
     if (rev.truthy(row.adjudication_ids)) throw new Defer("adjudicated rounds need history");
     const k = `${ref}\0${rev.runKey(row.run_id) ?? String(pos)}`;

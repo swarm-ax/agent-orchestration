@@ -39,7 +39,8 @@ function importRow(columns: Column[], row: string[], clock: Clock): PlanItem {
   let threads: string[] = [];
   let harnesses: Record<string, unknown> = {};
   const custom: [string, { value: string; clock: Clock }][] = [];
-  for (const [i, { name, key }] of columns.entries()) {
+  for (const indexed of columns.entries()) {
+    const [i, { name, key }] = indexed;
     const raw = row[i] ?? "";
     const value = decode(raw);
     if (key === undefined) custom.push([name, { value: raw, clock }]);

@@ -259,7 +259,8 @@ function pending(
   independence?: Independence,
 ) {
   const gaps = new Map<string, readonly [Row, unknown]>();
-  for (const [index, [row, n]] of checked.entries()) {
+  for (const indexed of checked.entries()) {
+    const [index, [row, n]] = indexed;
     const key = runKey(row.run_id);
     if (Object.hasOwn(row, "unexecuted")) {
       if (key === undefined) throw new Error("repair the malformed required verification");

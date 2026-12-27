@@ -161,8 +161,10 @@ function realPath(path: string): string {
 export function plainAccounts(ctx: OpsContext, providers: YamlValue): boolean {
   const seen: string[] = [];
   const files = new Map<string, string>();
-  for (const [kind, [, variable, home, file]] of Object.entries(ACCOUNTS))
+  for (const account of Object.entries(ACCOUNTS)) {
+    const [kind, [, variable, home, file]] = account;
     files.set(`${homePath(ctx, set(ctx.env[variable]) ?? home)}/${file}`, kind);
+  }
   for (const provider of Array.isArray(providers) ? providers : []) {
     if (!(provider instanceof Map)) return false;
     const probe = provider.get("probe");

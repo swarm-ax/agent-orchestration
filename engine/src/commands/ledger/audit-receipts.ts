@@ -189,8 +189,10 @@ export function createReceiptScan(
     }
   };
   const done = (): string[] => {
-    for (const [id, { pos, row }] of receipts)
+    for (const receipt of receipts) {
+      const [id, { pos, row }] = receipt;
       if (!bindings.has(id) && isStale(row, nowUs, ttlHours)) push(pos, "orphan selection receipt");
+    }
     return findings.sort((a, b) => a[0] - b[0]).map(([pos, reason]) => `row ${pos + 1}: ${reason}`);
   };
   return { add, done };

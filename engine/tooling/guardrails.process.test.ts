@@ -1,15 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import {
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -17,7 +8,6 @@ import test from "node:test";
 import { checkLimits } from "./function-limits.ts";
 import { checkJavaScript } from "./js-allowlist.ts";
 import { headroom } from "./line-headroom.ts";
-import { neverNames, sourceNeverNames } from "./scriptc-never-names.ts";
 
 void test("JavaScript requires a reasoned exception", (t) => {
   const root = mkdtempSync(join(tmpdir(), "js-allowlist-"));
@@ -116,130 +106,90 @@ void test("regex plugin detects literals and constructors", (t) => {
   assert.equal(cleanDiagnostics.filter((item) => item.code === "parity(no-raw-regex)").length, 0);
 });
 
-void test("scriptc loop rule reports only nested loop-head patterns with a never helper in the body", (t) => {
+void test("scriptc loop rule reports nested patterns in for-of and for-in heads", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "scriptc-loop-fixture-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   cpSync(join(process.cwd(), "tooling"), join(dir, "tooling"), { recursive: true });
   cpSync(".oxlintrc.json", join(dir, ".oxlintrc.json"));
   symlinkSync(join(process.cwd(), "node_modules"), join(dir, "node_modules"));
   mkdirSync(join(dir, "src"));
-  writeFileSync(
-    join(dir, "src", "helpers.ts"),
-    "export const stopNow = (m: string): never => { throw new Error(m); };\nexport const split = (): never => { throw new Error('x'); };\n",
-  );
   const prelude = `
-declare function deferNow(message: string): never;
-declare function deferKeepingReason(error: unknown, fallback: string): never;
 declare function log(...values: unknown[]): void;
-const labels = ["label"];
 const pairs: [string, { a: string }][] = [["key", { a: "reason" }]];
 const map = new Map(pairs);
 const tiers = new Map<string, [number, number]>();
+const record: Record<string, { a: string }> = {};
 `;
-  const head = "for (const [k, { a }] of map)";
   const cases = [
+    ["map-object", "for (const [k, { a }] of map) log(k, a);", 1, "src/map-object.ts"],
     [
-      "map",
-      "for (const label of labels) for (const [k, { a }] of map) { if (a) deferNow(label); if (k) deferNow(label); }",
+      "map-array",
+      "for (const [level, [weight, n]] of tiers) log(level, weight, n);",
       1,
+      "src/map-array.ts",
     ],
-    ["let-array", "for (let [k, { a }] of pairs) if (a) deferNow(k);", 1],
-    ["entries", "for (const [k, { a }] of map.entries()) if (a) deferKeepingReason(k, a);", 1],
+    ["let-array", "for (let [k, { a }] of pairs) log(k, a);", 1, "src/let-array.ts"],
+    ["entries", "for (const [k, { a }] of map.entries()) log(k, a);", 1, "src/entries.ts"],
     [
-      "nested-array",
-      "for (const [level, [weight, n]] of tiers) if (weight > n) deferNow(level);",
+      "tuple-head",
+      "for (const [[k, a], row] of [[['x', 'y'], 1]] as const) log(k, a, row);",
       1,
+      "src/tuple-head.ts",
     ],
+    [
+      "object-head",
+      "for (const { id, item: { fields } } of [{ id: 1, item: { fields: 2 } }]) log(id, fields);",
+      1,
+      "src/object-head.ts",
+    ],
+    ["default", "for (const [k, { a } = { a: '' }] of pairs) log(k, a);", 1, "src/default.ts"],
+    ["rest", "for (const [k, ...[first]] of [['x', 'y']]) log(k, first);", 1, "src/rest.ts"],
+    ["for-in", "for (const [k, [first]] in record) log(k, first);", 1, "src/for-in.ts"],
+    ["no-call", "for (const [k, { a }] of map) if (a) throw new Error(k);", 1, "src/no-call.ts"],
     [
       "flat-array",
-      "for (const [level, wn] of tiers) { const [weight, n] = wn; if (weight > n) deferNow(level); }",
+      "for (const [level, wn] of tiers) { const [weight, n] = wn; log(level, weight, n); }",
       0,
+      "src/flat-array.ts",
     ],
-    ["flat", "for (const [k, info] of map) { const { a } = info; if (a) deferNow(k); }", 0],
-    ["no-call", "for (const [k, { a }] of map) if (a) throw new Error(k);", 0],
     [
-      "outside",
-      "for (const label of labels) { for (const [k, { a }] of map) log(k, a); deferNow(label); }",
+      "flat-object",
+      "for (const [k, info] of map) { const { a } = info; log(k, a); }",
       0,
+      "src/flat-object.ts",
     ],
     [
-      "iterable-call",
-      "for (const [k, { a }] of map.set(deferNow('x'), { a: 'reason' })) log(k, a);",
+      "one-level",
+      "for (const [k, v] of map) log(k, v); for (const { a } of map.values()) log(a);",
       0,
+      "src/one-level.ts",
     ],
     [
-      "local-helper",
-      `function bail(m: string): never { throw new Error(m); }\n${head} if (a) bail(k);`,
-      1,
+      "body-nested",
+      "for (const entry of map) { const [k, { a }] = entry; log(k, a); }",
+      0,
+      "src/body-nested.ts",
     ],
-    [
-      "member-call",
-      `const holder = { fail(reason: string): never { throw new Error(reason); } };\n${head} if (a) holder.fail(k);`,
-      1,
-    ],
-    ["alias", `const d = deferNow;\n${head} if (a) d(k);`, 1],
-    [
-      "local-arrow",
-      `const d = (m: string): never => { throw new Error(m); };\n${head} if (a) d(k);`,
-      1,
-    ],
-    ["imported-helper", `import { stopNow } from "./helpers.ts";\n${head} if (a) stopNow(k);`, 1],
-    ["namespace-member", `import * as h from "./helpers.ts";\n${head} if (a) h.stopNow(k);`, 1],
-    ["other-member", `${head} log(a.split(","));`, 0],
-    ["local-returning", `const stopNow = (m: string) => m.length;\n${head} log(stopNow(k));`, 0],
-    ["returning-alias", `const d = log;\n${head} d(k);`, 0],
+    ["test-file", "for (const [k, { a }] of map) log(k, a);", 0, "src/some.test.ts"],
   ] as const;
-  const files = cases.map(([name, source]) => {
-    const file = join("src", name + ".ts");
-    writeFileSync(join(dir, file), prelude + source);
-    return file;
-  });
+  for (const [, source, , file] of cases) writeFileSync(join(dir, file), prelude + source);
   const result = spawnSync(
     process.execPath,
-    ["node_modules/oxlint/bin/oxlint", "-f", "json", ...files],
+    ["node_modules/oxlint/bin/oxlint", "-f", "json", ...cases.map(([, , , file]) => file)],
     { cwd: dir, encoding: "utf8" },
   );
-  assert.equal(result.status, 1, result.stderr);
   const { diagnostics } = JSON.parse(result.stdout) as {
     diagnostics: { code: string; filename: string; message: string }[];
   };
-  for (const [name, , count] of cases) {
+  for (const [name, , count, file] of cases) {
     const matches = diagnostics.filter(
-      (item) =>
-        item.code === "scriptc(no-loop-destructuring-with-never)" &&
-        item.filename === join("src", name + ".ts"),
+      (item) => item.code === "scriptc(no-nested-loop-destructuring)" && item.filename === file,
     );
     assert.equal(matches.length, count, name);
     for (const item of matches) {
-      assert.match(item.message, /Destructure in the loop body instead/u);
+      assert.match(item.message, /destructure it in the loop body/u);
+      assert.match(item.message, /crash or silently return a wrong number/u);
       assert.ok(item.message.includes("https://github.com/vercel-labs/scriptc/issues/5798"));
     }
   }
-});
-
-void test("scriptc loop rule reads every never-returning name declared in src", () => {
-  const found = sourceNeverNames(join(process.cwd(), "src"));
-  const expected = (
-    "conflictDefer defer deferKeepingReason deferNow fail finish refuse rejectUnknown " +
-    "removedFromQueue usageError stale hold unavailable noNetwork lockBusy usage unreadable " +
-    "deferProbe missing escaped reject unread invalid unsupported once readFailure failLedger " +
-    "split onError busy"
-  ).split(" ");
-  assert.deepEqual(
-    expected.filter((name) => !found.all.has(name)),
-    [],
-  );
-  assert.ok(found.members.has("fail") && !found.members.has("deferNow"));
-  assert.ok(!found.all.has("valueOf") && !found.all.has("return"));
-  assert.deepEqual([...neverNames("const f = (a: string): never => g(a);").all], ["f"]);
-  const walk = (dir: string): string[] =>
-    readdirSync(dir, { recursive: true, encoding: "utf8" }).map((entry) => join(dir, entry));
-  const unread = walk(join(process.cwd(), "src")).filter(
-    (file) =>
-      file.endsWith(".ts") &&
-      !file.endsWith(".test.ts") &&
-      /\)\s*:\s*never\b|=>\s*never\b/u.test(readFileSync(file, "utf8")) &&
-      neverNames(readFileSync(file, "utf8")).all.size === 0,
-  );
-  assert.deepEqual(unread, []);
 });

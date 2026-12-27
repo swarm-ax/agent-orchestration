@@ -107,7 +107,8 @@ function validatedRounds(
   input: LandingRowsInput,
 ): Row[] {
   const rounds = new Map<string, Row>();
-  for (const [[pos, rowRef], row] of historical(matched, { evidence: roundEvidence })) {
+  for (const slot of historical(matched, { evidence: roundEvidence })) {
+    const [[pos, rowRef], row] = slot;
     if (!hasRangeDiff(row) && input.validate && !reviewRowShape(row))
       throw new LandingError("repair the malformed review round in the review ledger");
     const key = JSON.stringify([pyRefStr(rowRef), runKey(row.run_id) ?? pos]);

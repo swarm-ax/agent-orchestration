@@ -173,7 +173,8 @@ export function collectGarbage(
     else releases.push({ name, ...found });
   }
   releases.sort((a, b) => b.modified - a.modified);
-  for (const [index, { name, modified, pinned }] of releases.entries()) {
+  for (const indexed of releases.entries()) {
+    const [index, { name, modified, pinned }] = indexed;
     if (pinned || index < RECENT_RELEASES || now - modified < 24 * HOUR_MS) {
       report.kept.push(name);
       continue;

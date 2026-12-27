@@ -124,7 +124,13 @@
         "tooling/projection-queries.ts"
       ],
       "rules": {
-        "scriptc/no-loop-destructuring-with-never": "error"
+        "scriptc/no-nested-loop-destructuring": "error"
+      }
+    },
+    {
+      "files": ["src/**/*.test.ts"],
+      "rules": {
+        "scriptc/no-nested-loop-destructuring": "off"
       }
     },
     {

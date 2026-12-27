@@ -115,7 +115,8 @@ function gapScan(
       plansDir === undefined
         ? new Map<string, number>()
         : snapshotAttempts(plansDir, selections, repoKey, note);
-    for (const [key, { label, rows }] of opens) {
+    for (const open of opens) {
+      const [key, { label, rows }] = open;
       const orphaned = Math.max(0, rows.length - (active.get(key) ?? 0));
       for (let i = 0; i < orphaned; i++) {
         const pos = rows[i];

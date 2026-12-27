@@ -312,7 +312,8 @@ function close(attempt: Attempt, stamp: number, reason: Attempt["closeReason"]):
 /** `_implementation_rounds`: the reviews of each head, leaving out range and rebase checks. */
 export function implementationRounds(reviews: readonly Stamped[]): Row[][] {
   const rounds = new Map<string | number, Row[]>();
-  for (const [at, { row }] of reviews.entries()) {
+  for (const indexed of reviews.entries()) {
+    const [at, { row }] = indexed;
     if (row.scope === "range-diff" || row.scope === "merge-resolution") continue;
     if (row.full_rebase === true) continue;
     const head = text(row, "head") ?? at;

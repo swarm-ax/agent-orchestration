@@ -212,7 +212,8 @@ function softened(entries: readonly Entry[], revisions: ReadonlyMap<number, numb
   const result: Revised[] = entries.map(({ sample }, at) => [sample, revisions.get(at) ?? null]);
   if (!entries.some(({ sample }) => sample.softValue !== null)) return result;
   const byTime = new Map<number, number[]>();
-  for (const [at, { sample }] of entries.entries()) {
+  for (const indexed of entries.entries()) {
+    const [at, { sample }] = indexed;
     const batch = byTime.get(sample.observed);
     if (batch) batch.push(at);
     else byTime.set(sample.observed, [at]);

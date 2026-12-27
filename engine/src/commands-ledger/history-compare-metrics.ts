@@ -81,7 +81,8 @@ function quantile(points: Point[], q: number, standardized: boolean): string {
   points.sort((a, b) => a.value - b.value || a.weight - b.weight);
   const render = (total: number): string => {
     let target = total * q;
-    for (const [index, { weight, value }] of points.entries()) {
+    for (const indexed of points.entries()) {
+      const [index, { weight, value }] = indexed;
       target -= weight;
       const next = points[index + 1];
       if (target > 1e-9 && next !== undefined) continue;

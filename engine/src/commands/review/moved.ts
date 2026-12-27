@@ -88,7 +88,8 @@ export function movedReview(
   const runId = record.run_id;
   const slots = peers.map(([ref, original, row]) => [[ref, original], row] as const);
   const incoming = roundEvidence(record);
-  for (const [[ref, original], row] of historical(slots, { candidate: runId })) {
+  for (const slot of historical(slots, { candidate: runId })) {
+    const [[ref, original], row] = slot;
     if (!sameRun(row.run_id, runId)) continue;
     const stored = roundEvidence(row);
     if (sameRun(original, runId)) {
