@@ -337,7 +337,7 @@ void test("J2e form 2: --repo-dir without --final-review sets checkout natively"
 });
 
 for (const [name, ledger] of Object.entries({ ordinary: lines(receipt()), missing: "" })) {
-  void test(`a range on a ${name} receipt gives Python's refusal before reading the observation`, () => {
+  void test(`a range on the ${name} receipt gives Python's refusal before reading the observation`, () => {
     const path = "a worker's observation.json";
     const options = {
       workFiles: { [path]: "{", "custom ledger.jsonl": ledger },

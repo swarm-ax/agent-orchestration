@@ -78,6 +78,8 @@ type StdinCase = {
   pool?: { id: string; kind: string; model: string };
   /** The engine leaves the call to Python, which must be given every byte. */
   defers?: boolean;
+  /** The engine can answer before it needs to read the observation. */
+  answersBeforeStdin?: boolean;
 };
 
 const claude = { id: "work", kind: "claude", model: "claude-opus-5-5" };
@@ -227,7 +229,7 @@ const cases: StdinCase[] = [
     input: "",
     feed: "open",
     extra: ["--base", "a".repeat(40), "--head", "b".repeat(40)],
-    defers: true,
+    answersBeforeStdin: true,
   },
   {
     name: "another risk with an open writer",
@@ -339,7 +341,9 @@ for (const spec of cases)
       const alone: StdinCase = spec.feed === "closed" ? { ...spec, feed: "null" } : spec;
       const expected = call(oracle, alone, input, [python, orch], {});
       // Only Linux can bound a pipe read, so elsewhere a pipe is Python's, unread.
-      const defers = spec.defers === true || (process.platform !== "linux" && spec.feed !== "file");
+      const defers =
+        spec.defers === true ||
+        (process.platform !== "linux" && spec.feed !== "file" && spec.answersBeforeStdin !== true);
       assert.equal(existsSync(kept), defers, JSON.stringify({ actual, expected }));
       if (defers && !unread)
         assert.ok(readFileSync(kept).equals(Buffer.from(spec.input)), "Python gets the same bytes");
