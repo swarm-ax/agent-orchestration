@@ -16,6 +16,8 @@ export const ASCII = pythonRegex(String.raw`^[\x00-\x7f]*\Z`);
 const UTF8_LOCALE = pythonRegex(String.raw`^(?:C|POSIX|.*\.utf-?8)\Z`, "i");
 // `PYTHONIOENCODING` is `encoding[:errors]`; an empty encoding keeps the default.
 const UTF8_IO = pythonRegex(String.raw`^(?:utf-?8)?(?::.*)?\Z`, "i");
+// With `utf_8` too, another name Python has for the codec.
+const UTF8_CODEC = pythonRegex(String.raw`^(?:utf[-_]?8)?(?::.*)?\Z`, "i");
 // Printable ASCII, then Latin-1 marks, general punctuation, arrows, technical and box symbols without
 // the numeric ones: neither a letter, a digit nor whitespace to Python or Node.
 const SYMBOLS = String.raw`\x20-\x7e\xa1\xa7\xab\xb0\xb1\xb6\xb7\xbb\xbf\xd7\xf7\u2010-\u2027\u2030-\u205e\u2190-\u23ff\u2500-\u2775\u2794-\u27bf`;
@@ -102,11 +104,31 @@ export function utf8Io(env: Env): void {
   if (!utf8Output(env)) deferNow("Python output is not UTF-8");
 }
 
+/** The locale the C library takes from `env`; an empty variable counts as unset. */
+const localeOf = (env: Env): string =>
+  [env.LC_ALL, env.LC_CTYPE, env.LANG].find((v) => v !== undefined && v !== "") ?? "C";
+
+/**
+ * Whether a Python (3.10 on) started with `env` surely reads files, paths, arguments and Git in
+ * UTF-8, writes UTF-8 and prints no notice of its own. Pure, and to be asked before any read.
+ * - `PYTHONUTF8=1` is UTF-8 in every locale; unset, a UTF-8 locale is, and so is C or POSIX, or a
+ *   UTF-8 locale the host lacks, because Python then turns the UTF-8 mode on by itself.
+ * - `PYTHONUTF8=0`, and a locale with another or no encoding in its name, depend on the locales
+ *   the host has installed, so they are false. Any other value of `PYTHONUTF8` stops Python.
+ * - `PYTHONIOENCODING` may name UTF-8 or only an error handler, which valid text never reaches.
+ * - `PYTHONCOERCECLOCALE=warn` may print a notice; its other values change nothing here.
+ */
+export function pythonOutputIsUtf8(env: Env): boolean {
+  const mode = env.PYTHONUTF8 ?? "";
+  if (!UTF8_CODEC.test(env.PYTHONIOENCODING ?? "") || env.PYTHONCOERCECLOCALE === "warn")
+    return false;
+  return mode === "1" || (mode === "" && UTF8_LOCALE.test(localeOf(env)));
+}
+
 /** Non-ASCII output is the oracle's bytes only where Python also writes UTF-8. */
 export function printable(stdout: string, env: Env): string {
   if (ASCII.test(stdout)) return stdout;
-  const locale = [env.LC_ALL, env.LC_CTYPE, env.LANG].find((v) => v !== undefined && v !== "");
-  if (env.PYTHONUTF8 === "0" || !UTF8_LOCALE.test(locale ?? "C"))
+  if (env.PYTHONUTF8 === "0" || !UTF8_LOCALE.test(localeOf(env)))
     deferNow("non-ASCII output outside a UTF-8 locale");
   return stdout;
 }

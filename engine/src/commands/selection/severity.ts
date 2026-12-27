@@ -11,7 +11,7 @@ import { readAssets } from "./io.ts";
 import {
   deferNow,
   flagText,
-  guarded,
+  guardedUtf8,
   handled,
   readFlags,
   type SelectionEnv,
@@ -38,9 +38,9 @@ export const asMap = (value: YamlValue | undefined): YamlMap =>
 // Python reads unquoted digits of any script as numbers; the engine's reader keeps them as text.
 const foreignDigit = pythonRegex(String.raw`(?![0-9])\d`);
 
-// Both readers drop a line that is only a comment, so its text may be anything. A control character
+// Both readers drop a line that is only a comment, after any tab too, so its text may be anything. A control character
 // or line break of Python's ends the match, so that what follows it is still checked.
-export const commentLine = pythonRegex(String.raw`^ *#[^\x00-\x1f\x85\u2028\u2029]*`, "gm");
+export const commentLine = pythonRegex(String.raw`^[ \t]*#[^\x00-\x1f\x85\u2028\u2029]*`, "gm");
 
 /** False for a missing file; anything but a regular file defers, so no open ever blocks. */
 export function regularFile(path: string): boolean {
@@ -144,7 +144,7 @@ export function severityText(assets: YamlMap, text: string, env: SelectionEnv): 
 }
 
 export function runSeverity(argv: readonly string[], env: SelectionEnv): SelectionResult {
-  return guarded(() => {
+  return guardedUtf8(env, () => {
     const flags = readFlags(argv, ["--assets"], ["--full"]);
     const names = argv.filter((t) => t.startsWith("--")).map((t) => t.split("=", 1).join(""));
     if (new Set(names).size !== names.length) deferNow("repeated flag");

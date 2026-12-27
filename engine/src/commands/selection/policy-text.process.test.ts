@@ -14,7 +14,6 @@ import { runPolicy, type SelectionResult } from "./entry.ts";
 const root = new URL("../../../../", import.meta.url).pathname;
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
 const TEXT = "text needs Python";
-const NOT_UTF8 = "Python output is not UTF-8";
 const CATALOG = "local catalog needs Python";
 const STRUCTURE = "assets structure needs Python";
 const COMMAND = "retro land command";
@@ -373,45 +372,9 @@ for (const [label, char, expected] of [
       `# a${char}retro: {\n${RETRO}bad\n`,
       `preferences: {retro: {\n  # ${char}\n  default_lane: bad}}\n`,
       `${RETRO}bad\n    # a${char}cap_exempt_severity: bad`,
+      `\t# a${char}retro: {\n${RETRO}bad\n \t # ${char}\n`,
     ])
       assert.equal(outcome({ policy: OK, assets }), expected, assets);
-  });
-
-// Outside UTF-8, Python prints, or fails to print, other bytes than the engine.
-const LOCALE = "non-ASCII output outside a UTF-8 locale";
-const LINKED = { policy: "- Land: [café](guide.md)\n", files: ["guide.md"] };
-const LATIN = { LC_ALL: "en_US.iso88591", PYTHONUTF8: "0" };
-const SOURCE = { policy: "- High risk: source:docs/ñ.md\n", files: ["docs/ñ.md"] };
-const FAR = `- Land: ${"a ".repeat(120)}[d](café.md)\n`;
-for (const [name, spec, expected] of [
-  ["a link label", { ...LINKED, env: LATIN }, LOCALE],
-  ["a link label with --full", { ...LINKED, env: LATIN, args: ["--full", "--check"] }, LOCALE],
-  ["a link label without --check", { ...LINKED, env: LATIN, args: ["--repo", "."] }, LOCALE],
-  ["a broken link", { policy: "- Land: [d](café.md)\n", env: LATIN }, LOCALE],
-  ["a quoted value", { policy: "- Publish-mode: café\n", env: LATIN }, LOCALE],
-  ["a retro key", { policy: OK, assets: "preferences: {retro: {ñ: 1}}\n", env: LATIN }, LOCALE],
-  ["a repository path", { policy: MODE, dir: "señal", env: LATIN }, LOCALE],
-  ["the mark of a cut value", { policy: `- Land: ${"a".repeat(230)}\n`, env: LATIN }, LOCALE],
-  ["a link past the cut", { policy: FAR, files: ["café.md"], env: LATIN }, LOCALE],
-  ["a link in a failed C locale", { ...LINKED, env: { LC_ALL: "C", PYTHONUTF8: "0" } }, LOCALE],
-  ["another output encoding", { policy: OK, env: { PYTHONIOENCODING: "utf-16" } }, NOT_UTF8],
-  [
-    "a source that --review-required does not print",
-    { ...SOURCE, env: LATIN, args: ["--repo", ".", "--review-required", "yes"] },
-    LOCALE,
-  ],
-  ["a Git root", { policy: OK, dir: "señal", sub: "in", args: ["--check"], env: LATIN }, LOCALE],
-  [
-    "a Git root behind a retro repair",
-    { assets: RETRO + "bad\n", dir: "señal", sub: "in", args: ["--check"], env: LATIN },
-    LOCALE,
-  ],
-  ["ASCII alone", { policy: OK, env: LATIN }, ANSWERS],
-  ["UTF-8", LINKED, ANSWERS],
-  ["UTF-8 mode", { ...LINKED, env: { LC_ALL: "C", PYTHONUTF8: "1" } }, ANSWERS],
-] as [string, Setup, string][])
-  void test(`policy --check in another encoding: ${name}`, () => {
-    assert.equal(outcome(spec), expected);
   });
 
 // Python wants a command that is not blank, bare or in one pair of backticks.

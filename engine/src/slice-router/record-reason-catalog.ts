@@ -138,7 +138,7 @@ export const STATIC_REASON_JSON = String.raw`[
   "capped notes", "captured discovery cannot be admitted", "captured discovery is too large to read back", "casefold needs Python",
   "catalog and assets checks need Python", "catalog family needs Python", "catalog.local.yaml digest needs Python",
   "catalog.local.yaml needs Python", "catalog.yaml", "chain state", "chain_plan advisory", "changed-base post-cap patch hold needs Python",
-  "changelog_fragment_dir is not a string", "check verification", "checkout is not a directory", "checkout missing or unreadable",
+  "changelog_fragment_dir is not a string", "checkout is not a directory", "checkout missing or unreadable",
   "checkout path needs Python", "checkout path needs argparse", "checkout policy or bare repository present",
   "checkout present or unreadable", "checkout realpath failed", "checkout root", "checkout root needs Python",
   "child health and legacy owners need Python", "claim", "claims need Python equality", "closing the item retires its dispatch receipts",
