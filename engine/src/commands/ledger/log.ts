@@ -2,14 +2,16 @@ import { refuse } from "../../commands-ledger/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
 import {
+  ledgerAt,
   ledgerBeside,
   sealParts,
   stampOf,
   writeWithHost,
   type LedgerMutationEnv,
 } from "./common.ts";
+import type { ForgeRef } from "./forge-ref.ts";
 import { logFriction, logRevert } from "./friction.ts";
-import { logAssets, providerInstance, type LogAssets } from "./log-assets.ts";
+import { logAssets, namedLedger, providerInstance, type LogAssets } from "./log-assets.ts";
 import {
   attemptFor,
   itemOf,
@@ -21,7 +23,14 @@ import {
   type Seen,
 } from "./log-item.ts";
 import { receiptOf, refuseRun, type Receipt } from "./log-receipt.ts";
-import { git, repoOf } from "./log-repo.ts";
+import {
+  git,
+  logCheckout,
+  logCheckoutRepo,
+  repoOf,
+  type LogCheckout,
+  type Where,
+} from "./log-repo.ts";
 import { parseLog, text, type Flags, type Spec } from "./log-text.ts";
 
 export type { LedgerMutationEnv } from "./common.ts";
@@ -40,6 +49,7 @@ const LOG: Spec = {
     "--severity": null,
     "--issue": null,
     "--repo": null,
+    "--repo-dir": null,
     "--complexity": ["trivial", "standard", "hard", "frontier"],
     "--risk": ["low", "medium", "high"],
     "--provider": null,
@@ -77,15 +87,6 @@ const COMMIT = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
 const printable = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 const MANAGED = pythonRegex(String.raw`^orch-[0-9a-f]{24}\Z`);
 const MULTIPLIER = pythonRegex(String.raw`"quota_multiplier"\s*:\s*1\s*[,}]`);
-const FRICTION_ONLY = [
-  "--note",
-  "--category",
-  "--severity",
-  "--issue",
-  "--unlinked",
-  "--ledger",
-  "--component",
-];
 /** The outcomes Python wants a `--failure-class` for. */
 const FAILURES = ["failed", "quota", "stall"];
 
@@ -95,7 +96,7 @@ function count(value: string): number | null {
 }
 
 /** `_anchor_implementer`: HEAD of the checkout, only where git resolves it. */
-function checkoutHead(env: LedgerMutationEnv): string | undefined {
+function checkoutHead(env: Where): string | undefined {
   const argv = [
     "--no-replace-objects",
     "rev-parse",
@@ -216,18 +217,31 @@ function rowOf(
 
 /** Everything about the flags that Python would answer differently or read more state for. */
 function precheck(flags: Flags, ref: string): void {
-  if (FRICTION_ONLY.some((name) => flags.has(name))) deferNow("friction flag on an attempt");
-  if (flags.has("--pr-head") || flags.has("--revert-sha")) deferNow("revert flag on an attempt");
   const role = text(flags, "--role") || "implementer";
   count(text(flags, "--findings"));
   count(text(flags, "--unflagged"));
   if (role === "orchestrator" && MANAGED.test(ref)) deferNow("managed phase refs need Python");
 }
 
+function checkEventFlags(flags: Flags, env: LedgerMutationEnv, event: string): void {
+  let action: string | undefined;
+  if (event !== "revert" && (flags.has("--pr-head") || flags.has("--revert-sha")))
+    deferNow("revert flag on an attempt");
+  if (event !== "friction") {
+    if (flags.has("--issue") || flags.has("--unlinked"))
+      action = "use --issue or --unlinked with log --event friction";
+    else if (flags.has("--component")) action = "use --component with log --event friction";
+  }
+  if (action !== undefined) {
+    stampOf(flags, env);
+    refuse(action);
+  }
+}
+
 /** The row's keys from `role` to the tier: inherited rubric, anchored head, pool and run id. */
 function identityOf(
   flags: Flags,
-  env: LedgerMutationEnv,
+  env: Where,
   assets: LogAssets,
   event: string,
   role: string,
@@ -302,54 +316,85 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
     const flags = parseLog(LOG, argv, env.env);
     const outcome = text(flags, "--outcome");
     const event = text(flags, "--event") || (outcome === "" ? "select" : "complete");
+    checkEventFlags(flags, env, event);
+    const checked = logCheckout(text(flags, "--repo-dir"), env);
     const ref = text(flags, "--ref");
+    if (event === "friction") return logFriction(flags, env, checked, refForm(flags, event, ref));
+    if (checked === undefined) {
+      stampOf(flags, env);
+      return refuse("pass an existing checkout with --repo-dir");
+    }
     const forge = refForm(flags, event, ref);
-    if (event === "friction") return logFriction(flags, env, forge);
-    if (event === "revert") return logRevert(flags, env);
-    precheck(flags, ref);
-    const receipt = receiptOf(flags, env, event);
-    const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
-    const repo = repoOf(text(flags, "--repo"), env, assets.repoKey);
-    requireSelection(flags, event, ref);
-    const ts = stampOf(flags, env);
-    const target = ledgerBeside(assets, plainAttempt(flags, event, ref));
-    const given = itemOf(forge, env, flags, repo, ref);
-    const { item, attempt } = attemptOf(
-      target.real,
-      flags,
-      event,
-      repo,
-      given.item,
-      given.keys,
-      assets.repoKey,
-    );
-    const prior = attempt.select?.row;
-    if (receipt.badRun !== undefined) return refuseRun(receipt.badRun);
-    const role =
-      text(flags, "--role") ||
-      (event === "complete" && prior === undefined ? "unknown" : "implementer");
-    const failure = failureOf(flags, item.ref, role);
-    const tail = {
-      ...identityOf(flags, env, assets, event, role, prior, receipt),
-      service_tier: receipt.tier,
-      quota_multiplier: receipt.multiplier,
-      ...failure.inferred,
-      ...(ref !== "" && prior === undefined ? { ref_identity: item.own } : {}),
-    };
-    const seal = sealParts(env);
-    const warnings = event === "complete" && ref !== "" ? warningsOf(attempt, item.ref, role) : [];
-    writeWithHost(
-      target,
-      (host) =>
-        rowOf(flags, ts, event, repo, item, prior, {
-          ...tail,
-          host_id: host,
-          idempotency_key: seal.key,
-          skill_version: seal.version,
-        }),
-      env,
-    );
-    const logged = `logged ${event} (${repo}) -> ${target.ledger}`;
-    return handled(0, [...failure.warnings, ...warnings, ...failure.notes, logged]);
+    if (event === "revert") return logRevert(flags, env, checked.root);
+    return logAttempt(flags, env, checked, event, ref, forge);
   });
+}
+
+function logAttempt(
+  flags: Flags,
+  env: LedgerMutationEnv,
+  checked: LogCheckout,
+  event: string,
+  ref: string,
+  forge: ForgeRef | undefined,
+): CommandResult {
+  const checkout = checked.root;
+  precheck(flags, ref);
+  const receipt = receiptOf(flags, env, event);
+  const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
+  const explicit = text(flags, "--repo");
+  const repo =
+    explicit === "" && flags.has("--repo-dir")
+      ? logCheckoutRepo(checkout, assets.repoKey)
+      : repoOf(explicit, checkout, assets.repoKey);
+  const ts = stampOf(flags, env);
+  if (repo === undefined)
+    return refuse(
+      "set Repo-name in repo policy or pass --repo <canonical name>, then rerun log",
+      "error: cannot derive a repository name from this worktree",
+    );
+  requireSelection(flags, event, ref);
+  const ledger = namedLedger(text(flags, "--ledger"), env.cwd);
+  const target =
+    ledger === undefined
+      ? ledgerBeside(assets, plainAttempt(flags, event, ref))
+      : ledgerAt(assets, ledger);
+  const given = itemOf(forge, checkout, checked.input, flags, repo, ref);
+  const { item, attempt } = attemptOf(
+    target.real,
+    flags,
+    event,
+    repo,
+    given.item,
+    given.keys,
+    assets.repoKey,
+  );
+  const prior = attempt.select?.row;
+  if (receipt.badRun !== undefined) return refuseRun(receipt.badRun);
+  const role =
+    text(flags, "--role") ||
+    (event === "complete" && prior === undefined ? "unknown" : "implementer");
+  const failure = failureOf(flags, item.ref, role);
+  const tail = {
+    ...identityOf(flags, checkout, assets, event, role, prior, receipt),
+    service_tier: receipt.tier,
+    quota_multiplier: receipt.multiplier,
+    ...failure.inferred,
+    ...(ref !== "" && prior === undefined ? { ref_identity: item.own } : {}),
+  };
+  const seal = sealParts(env);
+  const warnings = event === "complete" && ref !== "" ? warningsOf(attempt, item.ref, role) : [];
+  writeWithHost(
+    target,
+    (host) =>
+      rowOf(flags, ts, event, repo, item, prior, {
+        ...tail,
+        host_id: host,
+        idempotency_key: seal.key,
+        skill_version: seal.version,
+      }),
+    env,
+  );
+  const logged = `logged ${event} (${repo}) -> ${text(flags, "--ledger") || target.ledger}`;
+  return handled(0, [...failure.warnings, ...warnings, ...failure.notes, logged]);
 }

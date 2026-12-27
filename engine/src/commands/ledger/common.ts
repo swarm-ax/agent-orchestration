@@ -32,7 +32,7 @@ const VERSION = pythonRegex(String.raw`^(?:[0-9]+\.[0-9]+\.[0-9]+|unknown)\Z`);
 
 export function stampOf(flags: Flags, env: LedgerMutationEnv): string {
   const given = text(flags, "--now");
-  if (given !== "" && (env.env[ASSETS_ENV] ?? "") === "")
+  if (given !== "" && text(flags, "--ledger") === "" && (env.env[ASSETS_ENV] ?? "") === "")
     deferNow("--now without an explicit ledger location");
   if (given !== "") return flagStamp(given);
   // The local wall-clock offset comes from this process's zone, so the caller's `TZ` must match it.
