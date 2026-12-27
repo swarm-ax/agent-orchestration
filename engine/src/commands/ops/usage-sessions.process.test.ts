@@ -17,7 +17,6 @@ import {
   CFG,
   ENABLED,
   LEDGER,
-  NOW,
   PROJECTS,
   climbAll,
   compare,
@@ -61,6 +60,47 @@ const local = (text: string): Files => ({
   [`${CFG}catalog.local.yaml`]: text,
 });
 const handled: Scenario[] = [
+  ...["providers: []\n", "harnesses: {}\n"].map((section) => ({
+    name: `empty provider or harness layout (${section.trim()})`,
+    files: { ...session(request("a")), [`${CFG}assets.yaml`]: ENABLED + section },
+    env: { T3CODE_THREAD_ID: "thread-1" },
+  })),
+  {
+    name: "the active harness overrides the cap and inherits telemetry enablement",
+    files: {
+      ...session(request("a"), request("b")),
+      [`${CFG}assets.yaml`]:
+        ENABLED +
+        `    usage_max_rows: 1
+harnesses:
+  fixture:
+    preferences:
+      ledger:
+        usage_max_rows: 2
+  t3:
+    preferences:
+      ledger:
+        usage_enabled: false
+`,
+    },
+    env: { T3CODE_THREAD_ID: "thread-1", AGENT_ORCHESTRATION_HARNESS: " fixture " },
+  },
+  {
+    name: "a decimal cap in the active harness falls back instead of truncating capture",
+    files: {
+      ...session(request("a"), request("b")),
+      [`${CFG}assets.yaml`]:
+        ENABLED +
+        `    usage_max_rows: 1
+harnesses:
+  t3:
+    preferences:
+      ledger:
+        usage_max_rows: 1.0
+`,
+    },
+    env: { T3CODE_THREAD_ID: "thread-1" },
+  },
   { name: "one request", files: session(request("a")) },
   ...["T3CODE_THREAD_ID", "CODEX_THREAD_ID", "AGENT_ORCHESTRATION_HARNESS"].map((name) => ({
     name: `capture with ${name}`,
@@ -165,6 +205,33 @@ const handled: Scenario[] = [
 ];
 
 const deferred: Scenario[] = [
+  ...(
+    [
+      ["without a ledger", {}],
+      ["with a split usage stream", { [`${LEDGER}.usage.jsonl`]: "" }],
+      ["with a ledger directory", { [`${LEDGER}/placeholder`]: "" }],
+      ["with a ledger parent that is a file", { "work/blocked": "" }],
+    ] as const
+  ).map(([name, files]) => ({
+    name: `conflicting bulk flags ${name}`,
+    files: { "work/sessions/notes.txt": "", ...files },
+    args: [
+      ...BASE,
+      "--sessions",
+      "sessions",
+      "--role",
+      "reviewer",
+      ...(name === "with a ledger parent that is a file" ? ["--ledger", "blocked/ledger"] : []),
+    ],
+  })),
+  ...[
+    ["a long integer", "1".repeat(5000)],
+    ["deeply nested arrays", "[".repeat(200_000) + "0" + "]".repeat(200_000)],
+  ].map(([name, value]) => ({
+    name: `a T3 export with ${name}`,
+    files: { "work/export.json": `{"threads":[],"extra":${value}}` },
+    args: ["--from", "t3", "--input", "export.json"],
+  })),
   ...[["--since", "2026-12-01T00:00:00Z"], ["--skip-incomplete"], ["--map-from", "x"]].map(
     (args) => ({ name: args.join(" "), files: session(request("a")), args: [...BASE, ...args] }),
   ),
@@ -375,26 +442,3 @@ const climbing: Scenario[] = [
 await compare(handled);
 await deferAll(deferred, BASE);
 await climbAll(climbing, BASE);
-
-await test("provider and harness layouts defer before writing even with harness signals", () => {
-  for (const section of ["providers: []\n", "harnesses: {}\n"]) {
-    for (const from of ["claude", "codex"]) {
-      const spec = {
-        name: section,
-        files: { ...session(request("a")), [`${CFG}assets.yaml`]: ENABLED + section },
-        env: { T3CODE_THREAD_ID: "thread-1" },
-      };
-      const dir = sandbox(spec);
-      try {
-        const before = snapshot(dir);
-        assert.deepEqual(port(dir, spec, ["--from", from, ...NOW]), {
-          status: "defer",
-          reason: "provider layout overlays the preferences",
-        });
-        assert.deepEqual(snapshot(dir), before);
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    }
-  }
-});

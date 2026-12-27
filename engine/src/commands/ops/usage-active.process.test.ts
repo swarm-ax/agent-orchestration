@@ -191,6 +191,13 @@ const handled: Scenario[] = [
     cwd: "work/sub",
     files: { "work/sub/x": "" },
   }),
+  ok("manual usage has no thread to attribute", [U("--plans-dir", "p")], {
+    files: {
+      "work/p/a.md": "# Example plan\n",
+      "work/p/a.threads.json": "{}",
+      [`${CFG}assets.yaml`]: ENABLED + "    repo_aliases: {old: sample}\n",
+    },
+  }),
   ok("unrelated plan files", [U()], {
     files: { [`${CFG}plans/a.log.md`]: "", [`${CFG}plans/notes.txt`]: "" },
   }),
