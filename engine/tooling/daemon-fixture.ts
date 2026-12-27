@@ -57,6 +57,7 @@ export function isolate(
     AGENT_ORCHESTRATION_ASSETS: dir + "/assets.yaml",
     AO_NO_DAEMON: "0",
   };
+  delete process.env.AO_DAEMON_BACKEND;
   const children: ChildProcess[] = [];
   t.after(async () => {
     for (const child of children) {

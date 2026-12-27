@@ -15,7 +15,7 @@ import test from "node:test";
 
 import fc from "fast-check";
 
-import { client, isolate } from "../tooling/daemon-fixture.ts";
+import { client, direct, isolate, query } from "../tooling/daemon-fixture.ts";
 import { grouped } from "./daemon-group.ts";
 import { daemonSend } from "./mcp/daemon.ts";
 
@@ -115,6 +115,98 @@ const deferred = (id: number) =>
     "--idempotency-key=k" + id,
   ]);
 
+await test("daemon CLI selects only exact ts at startup, independently of the caller", async (t) => {
+  const { dir, start } = isolate(t);
+  cpSync("contracts", dir + "/engine/contracts", { recursive: true });
+  writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
+  const copy = await client(dir);
+  for (const backend of ["ts", undefined, "TS"]) {
+    if (backend === undefined) delete process.env.AO_DAEMON_BACKEND;
+    else process.env.AO_DAEMON_BACKEND = backend;
+    process.env.AO_ENGINE = backend === "ts" ? "python" : "ts";
+    const child = start();
+    await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+    process.env.AO_DAEMON_BACKEND = backend === "ts" ? "python" : "ts";
+    const reply = await copy.remote(
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "daemon.health" }),
+    );
+    const { result } = JSON.parse(reply ?? "{}") as {
+      result: { pid: number; worker_pid: number; ts_backend?: boolean };
+    };
+    assert.equal(result.pid, child.pid);
+    assert.equal(result.ts_backend, backend === "ts" ? true : undefined);
+    assert.equal(result.worker_pid === child.pid, backend === "ts");
+    const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+    child.kill();
+    await closed;
+  }
+});
+
+await test("fast and slow deferred mutations report missing Python before caller skew", async (t) => {
+  const { dir, start } = isolate(t);
+  cpSync("contracts", dir + "/engine/contracts", { recursive: true });
+  writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
+  process.env.PATH = dir;
+  process.env.AO_DAEMON_BACKEND = "ts";
+  const child = start();
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  const { remote } = await client(dir);
+  const requests = [deferred(1), call(2, "probe", ["--idempotency-key=k2"])];
+  const replies = [];
+  for (const mutation of requests)
+    replies.push(JSON.parse((await remote(JSON.stringify(mutation))) ?? "null") as unknown);
+  assert.deepEqual(
+    replies,
+    requests.map(({ id }) => ({
+      jsonrpc: "2.0",
+      id,
+      error: {
+        code: -32000,
+        message: "Python unavailable for deferred RPC; action: install python3",
+      },
+    })),
+  );
+});
+
+await test("Node daemon without Python matches a keyed log and replay where flock is available", async (t) => {
+  if (!existsSync("/usr/bin/flock")) return t.skip("keyed writes require flock");
+  const { dir, start } = isolate(t);
+  cpSync("contracts", dir + "/engine/contracts", { recursive: true });
+  writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
+  const expected = direct(query(2));
+  const log = JSON.stringify({
+    ...call(3, "log", [
+      "--event",
+      "friction",
+      "--ref",
+      "test",
+      "--note",
+      "note",
+      "--repo",
+      "orchard",
+      "--idempotency-key=one",
+    ]),
+    cwd: dir,
+  });
+  const ledger = dir + "/ledger.jsonl";
+  const oracle = direct(log);
+  assert.ok(oracle.includes('"status":0'), oracle);
+  rmSync(ledger);
+  rmSync(dir + "/.idempotency", { recursive: true });
+  rmSync(dir + "/engine/bridge.py");
+  rmSync(dir + "/skills/agent-orchestration/scripts", { recursive: true });
+  process.env.PATH = dir;
+  process.env.AO_DAEMON_BACKEND = "ts";
+  const child = start();
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  const { remote } = await client(dir);
+  assert.deepEqual(JSON.parse((await remote(query(2))) ?? "null"), JSON.parse(expected));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual(JSON.parse((await remote(log)) ?? "null"), JSON.parse(oracle));
+  }
+  assert.equal(readFileSync(ledger, "utf8").trim().split("\n").length, 1);
+});
+
 async function fixture(t: test.TestContext, durable = false) {
   let cleanup: (() => Promise<void>) | undefined;
   const connections = new Set<Socket>();
@@ -160,8 +252,8 @@ for line in sys.stdin:
     print(json.dumps([handle(r) for r in req if "id" in r] if isinstance(req,list) else handle(req)),flush=True)
 `,
   );
-  const code = `import {daemon} from ${JSON.stringify(dir + "/engine/src/daemon.ts")}; process.exitCode=await daemon("60",undefined,"ts");`;
-  const child = spawn(process.execPath, ["--input-type=module", "-e", code], {
+  const child = spawn(process.execPath, [dir + "/engine/src/cli.ts", "daemon", "--foreground"], {
+    env: { ...process.env, AO_DAEMON_BACKEND: "ts" },
     stdio: ["ignore", "pipe", "inherit"],
   });
   cleanup = async () => {

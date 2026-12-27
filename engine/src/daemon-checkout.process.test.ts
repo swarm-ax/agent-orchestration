@@ -453,10 +453,10 @@ function startWithBackend(
   backend: "python" | "ts",
   env: NodeJS.ProcessEnv = process.env,
 ) {
-  const code = `import { daemon } from ${JSON.stringify(dir + "/engine/src/daemon.ts")}; process.exitCode = await daemon("60", undefined, ${JSON.stringify(backend)});`;
+  const cli = dir + "/engine/src/cli.ts";
   const child = Object.assign(
-    spawn(process.execPath, ["--input-type=module", "-e", code], {
-      env,
+    spawn(process.execPath, [cli, "daemon", "--foreground"], {
+      env: { ...env, AO_DAEMON_BACKEND: backend },
       stdio: ["ignore", "pipe", "pipe"],
     }),
     { errors: "" },

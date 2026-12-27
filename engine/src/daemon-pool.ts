@@ -283,12 +283,11 @@ export class LanePool {
   }
 
   private blockPython(line: string, req: unknown, check: boolean, guard?: PoolOpts["guard"]) {
-    const denied = guard?.();
-    if (denied !== undefined) return denied;
     const ok =
       this.opts.canUsePython?.() ??
       (existsSync(bridge) && existsSync(scriptsRoot + "/orch.py") && interpreter() !== undefined);
-    return check && !ok ? rpcErrorReply(req, line, -32000, PYTHON_UNAVAILABLE) : undefined;
+    if (check && !ok) return rpcErrorReply(req, line, -32000, PYTHON_UNAVAILABLE);
+    return guard?.();
   }
 
   private start(job: PendingJob, worker: LaneWorker): void {
