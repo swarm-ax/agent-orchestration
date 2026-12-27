@@ -58,6 +58,7 @@ type Example = {
   exit?: number;
   rounds?: "complete" | "fix" | "other" | "bad-target" | "empty";
   snapshot?: "prior" | "broken" | "current" | "invalid";
+  snapshotExtra?: Record<string, unknown>;
 };
 
 function checkout(b: Box, spec: Example) {
@@ -111,6 +112,7 @@ function initialLedger(spec: Example, base: string, head: string, fork: string) 
           spend_run: spec.snapshot === "broken" ? "bad" : "run-20",
           candidate: "ORIGINAL",
           fix_origin: null,
+          ...spec.snapshotExtra,
         }
       : {}),
   };
@@ -347,6 +349,34 @@ const reservationCases: Example[] = [
     final: "open",
     exit: 3,
     marker: "restore the original spend receipt",
+  },
+  {
+    name: "prior reservation with reviewer role defers to Python",
+    rounds: "fix",
+    snapshot: "prior",
+    snapshotExtra: { role: "reviewer" },
+    final: "open",
+    exit: 0,
+    reason: "final review correction policy",
+  },
+  {
+    name: "inconsistent reservation with reviewer role defers to Python",
+    rounds: "fix",
+    snapshot: "broken",
+    snapshotExtra: { role: "reviewer" },
+    final: "open",
+    exit: 0,
+    reason: "final review correction policy",
+  },
+  {
+    name: "blank cycle validates before spend mismatch",
+    rounds: "fix",
+    snapshot: "broken",
+    snapshotExtra: { cycle: "  " },
+    final: "open",
+    exit: 3,
+    marker: "empty identity or control character",
+    reason: "invalid cap identity",
   },
   {
     name: "correction defers alternate authors",

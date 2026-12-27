@@ -20,6 +20,8 @@ export function replay(
   const { base, head } = range;
   const { ref } = call;
   const snapshots = caps.map((row) => reviewRow(row));
+  if (snapshots.some((row) => Object.hasOwn(row, "role") && row.role !== "implementer"))
+    return unsupported();
   const git = replayGit(input, spend, snapshots);
   const patchChanged = compareTrees(git, spend);
   const { facts, slots } = replayReservations(snapshots, spend, patchChanged);

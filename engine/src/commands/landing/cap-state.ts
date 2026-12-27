@@ -78,14 +78,18 @@ const sameAction = (a: CapAction, b: CapAction): boolean =>
     : a.event === b.event && same(a.evidence, b.evidence);
 
 /** `IdentityValue`: Python raises on blank text and control characters. */
+export function checkCapIdentities(texts: readonly string[]): void {
+  for (const text of texts) {
+    if (!isAscii(text)) defer("non-ASCII cap identity");
+    if (text.trim() === "" || !isPrintable(text)) defer("invalid cap identity");
+  }
+}
+
 function check(texts: readonly string[], action?: CapAction): void {
   const evidence = action?.tag === "intent" ? action.evidence : null;
   if (evidence?.tag === "verdict" && typeof evidence.clean !== "boolean")
     defer("non-boolean cap verdict");
-  for (const text of [...texts, ...fields(evidence)]) {
-    if (!isAscii(text)) defer("non-ASCII cap identity");
-    if (text.trim() === "" || !isPrintable(text)) defer("invalid cap identity");
-  }
+  checkCapIdentities([...texts, ...fields(evidence)]);
 }
 
 /** `_active_cap_binding`: the binding already recorded for the active reservation. */

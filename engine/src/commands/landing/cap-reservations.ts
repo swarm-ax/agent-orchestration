@@ -7,7 +7,12 @@ import { PyValueError } from "./forge/errors.ts";
 
 type Range = c.CapRange;
 export const same = (a: Row, b: Row): boolean => a.base === b.base && a.head === b.head;
-const range = (row: Row): Range => ({ base: String(row.base), head: String(row.head) });
+const range = (row: Row): Range => {
+  const base = String(row.base);
+  const head = String(row.head);
+  c.checkCapIdentities([base, head]);
+  return { base, head };
+};
 export const invalid = (message: string): never => {
   throw new PyValueError(message);
 };
@@ -37,6 +42,7 @@ export function reserve(
         : "restore the first corrected range in the review ledger and rerun land-check",
     );
   const candidate = origin || changed ? "FIX" : "ORIGINAL";
+  c.checkCapIdentities([cycle, base, head]);
   return { tag: "reservation", cycle, coordinates, candidate };
 }
 
@@ -57,16 +63,17 @@ function workerBinding(row: Row, reservation: c.CapReservation): c.CapBinding {
   const selection = runKey(row.selection);
   if (worker === undefined || ((row.selection ?? null) !== null && selection === undefined))
     return invalid("restore the exact worker and selection IDs, then rerun land-check");
-  return { tag: "binding", reservation, worker, selection: selection ?? "legacy:" + worker };
+  const chosen = selection ?? "legacy:" + worker;
+  c.checkCapIdentities([chosen, worker]);
+  return { tag: "binding", reservation, worker, selection: chosen };
 }
 function spendWitness(spend: Row) {
   const run = String(runKey(spend.run_id));
-  return {
-    run,
-    coordinates: range(spend),
-    patch: String(truthy(spend.patch_id) ? spend.patch_id : spend.head),
-    target: String(truthy(spend.version_target) ? spend.version_target : spend.base),
-  };
+  const coordinates = range(spend);
+  const patch = String(truthy(spend.patch_id) ? spend.patch_id : spend.head);
+  const target = String(truthy(spend.version_target) ? spend.version_target : spend.base);
+  c.checkCapIdentities([run, patch, target]);
+  return { run, coordinates, patch, target };
 }
 export function replayReservations(
   rows: readonly Row[],
@@ -94,8 +101,9 @@ export function replayReservations(
       versioned = true;
     } else if (versioned) continue;
     const cycle = cycleId(row, active);
+    const coords = range(row);
     if (!active || !same(active.coordinates, row)) {
-      active = reserve(patchChanged, spend, origin, range(row), cycle);
+      active = reserve(patchChanged, spend, origin, coords, cycle);
       if (active.candidate === "FIX") origin ??= active.coordinates;
       emit("RESERVE_NEW", active);
     }
