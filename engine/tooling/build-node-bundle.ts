@@ -126,7 +126,7 @@ async function buildNodeBundle(
   if (inputDigest(normalizedEngine) !== before) {
     throw new Error("Node bundle build inputs changed; rerun the build.");
   }
-  if (stamp.sourceHash !== undefined) verifySourceHash(stamp.sourceHash, normalizedEngine);
+  if (stamp.sourceHash !== undefined) verifySourceHash(stamp.sourceHash, normalizedEngine, env);
   const resolvedOutput = resolve(output);
   const parent = dirname(resolvedOutput);
   mkdirSync(parent, { recursive: true });

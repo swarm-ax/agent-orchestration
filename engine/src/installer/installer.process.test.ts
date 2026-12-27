@@ -427,4 +427,11 @@ await test("a content seal is verified before activating or reusing an executabl
   assert.equal((await install({ ...manifest, source_hash }, options)).reason, "error");
   assert.equal(readlinkSync(current), before);
   assert.equal(readFileSync(first.path, "utf8"), body);
+
+  writeFileSync(first.path, "corrupted bytes");
+  const offline = { ...options, fetch: () => Promise.reject(new Error("offline")) };
+  assert.equal((await install(sealed, offline)).reason, "offline");
+  assert.equal(existsSync(first.path), false);
+  assert.equal(existsSync(first.path + ".verified"), false);
+  assert.equal((await install(sealed, options)).status, "installed");
 });

@@ -136,13 +136,11 @@ function isVerified(binary: string, digest: string): boolean {
 }
 
 async function place(dir: string, binary: string, job: Job): Promise<void> {
-  if (job.manifest.sourceHash === undefined)
-    for (const stale of [binary + ".verified", binary]) fs.rmSync(stale, { force: true });
+  for (const stale of [binary + ".verified", binary]) fs.rmSync(stale, { force: true });
   const staged = stagePath(dir);
   try {
     writeStaged(staged, await download(job), 0o755);
     await verifyBinary(staged, job);
-    if (job.manifest.sourceHash !== undefined) fs.rmSync(binary + ".verified", { force: true });
     fs.renameSync(staged, binary);
     syncDir(dir);
     replaceFile(dir, "orch.verified", job.sha256 + "\n");

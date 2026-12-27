@@ -16,6 +16,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { ENGINE_INPUT_FILES, resolveBuildStamp } from "./build-identity.ts";
 import { computeSourceHash, snapshotAtCommit } from "./engine-source-hash.ts";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/u, "");
@@ -240,4 +241,41 @@ await test("the Node seal follows selected sources across commits and rejects di
   assert.notEqual(commit("1.0.2"), hash);
   assert.notEqual(build(hash).status, 0);
   assert.throws(() => readFileSync(output), /ENOENT/u);
+});
+
+await test("content seal requires engine sources in the current Git checkout", (t) => {
+  const outer = mkdtempSync(join(tmpdir(), "ao-outer-checkout-"));
+  t.after(() => rmSync(outer, { recursive: true, force: true }));
+  const root = mkdtempSync(join(outer, "ao-bundle-identity-"));
+  const engine = join(root, "engine");
+  const skill = join(root, "skills", "agent-orchestration");
+  mkdirSync(join(engine, "src"), { recursive: true });
+  mkdirSync(join(engine, "tooling", "guard"), { recursive: true });
+  mkdirSync(join(engine, "tooling", "cross"), { recursive: true });
+  mkdirSync(join(engine, "tooling", "parity"), { recursive: true });
+  mkdirSync(skill, { recursive: true });
+  writeFileSync(join(engine, "src", "native.ts"), "export const ok = 1;\n");
+  writeFileSync(join(engine, "tooling", "guard", "hook.ts"), "export const guard = 1;\n");
+  for (const file of ENGINE_INPUT_FILES) {
+    writeFileSync(join(engine, file), `fixture:${file}\n`);
+  }
+  writeFileSync(join(skill, "SKILL.md"), '---\nname: x\nmetadata:\n  version: "1.2.3"\n---\n');
+
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { cwd });
+  git(outer, "init", "-q");
+  writeFileSync(join(outer, ".gitignore"), "*\n!.gitignore\n");
+  git(outer, "add", ".gitignore");
+  git(outer, "commit", "-qm", "outer repository");
+
+  const sourceHash = computeSourceHash({ files: new Map() }).fullHash;
+  const stamp = () => resolveBuildStamp("", engine, { AO_BUILD_SOURCE_HASH: sourceHash });
+  assert.throws(stamp, /Cannot seal engine sources/u);
+  symlinkSync("missing-gitdir", join(root, ".git"));
+  assert.throws(stamp, /Cannot seal engine sources/u);
+  rmSync(join(root, ".git"));
+
+  git(root, "init", "-q");
+  git(root, "commit", "--allow-empty", "-qm", "no engine sources");
+  assert.throws(stamp, /Missing required engine source/u);
 });

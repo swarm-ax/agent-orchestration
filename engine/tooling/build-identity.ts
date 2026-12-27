@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -10,6 +10,7 @@ import {
   runGit,
   snapshotAtCommit,
   sourceInputSelectionPaths,
+  type RepoSnapshot,
 } from "./engine-source-hash.ts";
 
 const ENGINE_INPUT_ROOTS = ["src", "tooling/guard"] as const;
@@ -73,17 +74,45 @@ export type BuildStamp =
   | { engineVersion: string; sourceTree: string; sourceHash?: never }
   | { sourceHash: string; engineVersion?: never; sourceTree?: never };
 
-function headSourceHash(root: string): string {
+function sourceGitEnv(root: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const gitEnv = { ...env, GIT_CEILING_DIRECTORIES: dirname(root) };
+  try {
+    if (
+      lstatSync(join(root, ".git"), { throwIfNoEntry: false }) !== undefined &&
+      runGit(root, ["rev-parse", "--show-toplevel"], gitEnv).trim() === realpathSync(root)
+    )
+      return gitEnv;
+  } catch (error) {
+    throw new Error("Cannot seal engine sources; correct the Git checkout.", { cause: error });
+  }
+  throw new Error("Cannot seal engine sources; use the root of the engine Git checkout.");
+}
+
+function checkedSourceHash(snapshot: RepoSnapshot): string {
+  if (!snapshot.files.has("engine/src/native.ts"))
+    throw new Error(
+      "Missing required engine source engine/src/native.ts; use a complete Git checkout.",
+    );
+  return computeSourceHash(snapshot).fullHash;
+}
+
+function headSourceHash(root: string, env = process.env): string {
+  const gitEnv = sourceGitEnv(root, env);
   const selected = sourceInputSelectionPaths();
   const specs = ["engine", ...selected.filter((p) => !p.startsWith("engine/"))];
-  const head = snapshotAtCommit(root, "HEAD", new Map(), specs, new Set(selected));
-  return computeSourceHash(head).fullHash;
+  const head = snapshotAtCommit(root, "HEAD", new Map(), specs, new Set(selected), gitEnv);
+  return checkedSourceHash(head);
 }
 
 // Re-read selected inputs before publishing the output, including pins outside inputDigest.
-export function verifySourceHash(expected: string, engineRoot = defaultEngineRoot): void {
+export function verifySourceHash(
+  expected: string,
+  engineRoot = defaultEngineRoot,
+  env = process.env,
+): void {
   const root = dirname(engineRoot);
-  const paths = runGit(root, ["ls-files", "-co", "--exclude-standard", "-z"]).split("\0");
+  const gitEnv = sourceGitEnv(root, env);
+  const paths = runGit(root, ["ls-files", "-co", "--exclude-standard", "-z"], gitEnv).split("\0");
   const files = new Map(
     paths.map((path) => [
       path,
@@ -94,7 +123,7 @@ export function verifySourceHash(expected: string, engineRoot = defaultEngineRoo
       },
     ]),
   );
-  if (computeSourceHash({ files }).fullHash !== expected)
+  if (checkedSourceHash({ files }) !== expected)
     throw new Error(
       "Engine sources differ from AO_BUILD_SOURCE_HASH; rebuild from a clean checkout.",
     );
@@ -110,9 +139,9 @@ export function resolveBuildStamp(
   const repoRoot = dirname(engineRoot);
   const sourceHash = env.AO_BUILD_SOURCE_HASH;
   if (sourceHash !== undefined) {
-    if (!/^[0-9a-f]{64}$/u.test(sourceHash) || sourceHash !== headSourceHash(repoRoot))
+    if (!/^[0-9a-f]{64}$/u.test(sourceHash) || sourceHash !== headSourceHash(repoRoot, env))
       throw new Error("Invalid AO_BUILD_SOURCE_HASH; run node tooling/build-identity.ts at HEAD.");
-    verifySourceHash(sourceHash, engineRoot);
+    verifySourceHash(sourceHash, engineRoot, env);
     return { sourceHash };
   }
   const rawVersion = env.AO_BUILD_ENGINE_VERSION;
