@@ -1,7 +1,7 @@
 // The `followup due:` lines and the stale count `select` prints: `due_followups`, `_due_lines` and
 // `_expired_followup` of orch_followups.py. Emergency approvals and an undated entry, which Python
 // stamps on the assets, raise Defer.
-import { preference } from "../core/assets.ts";
+import { isWholeDecimal, preference } from "../core/assets.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { truthy, type Catalog } from "../reviewer-selection/catalog.ts";
 import { checkView } from "../reviewer-selection/exposed.ts";
@@ -21,7 +21,7 @@ function defer(what: string): never {
   throw new Defer(`follow-ups: ${what}`);
 }
 
-function entries(assets: YamlMap): YamlMap[] {
+export function followupEntries(assets: YamlMap): YamlMap[] {
   const list = assets.get("followups");
   if (!truthy(list)) return [];
   if (!Array.isArray(list)) return defer("followups is not a list");
@@ -42,10 +42,12 @@ function dated(value: YamlValue | undefined): number | undefined {
 }
 
 /** `_expired_followup`: older than `followups.expire_after_days` by its newest date. */
-function expired(entry: YamlMap, assets: YamlMap, now: Now): boolean {
-  // The assets reader of a ranking refuses decimals, so a number here is a whole one.
+export function expired(entry: YamlMap, assets: YamlMap, now: Now): boolean {
   const own = preference(assets, "followups.expire_after_days");
-  const whole = typeof own === "number" && Number.isInteger(own) && own >= 0 && own <= MOST_DAYS;
+  const policy = preference(assets, "followups");
+  const decimal = policy instanceof Map && isWholeDecimal(policy, "expire_after_days");
+  const whole =
+    !decimal && typeof own === "number" && Number.isInteger(own) && own >= 0 && own <= MOST_DAYS;
   const days = whole ? own : 7;
   let stamp: number | undefined;
   for (const key of ["recorded_at", "after", "seen_at"]) {
@@ -57,7 +59,7 @@ function expired(entry: YamlMap, assets: YamlMap, now: Now): boolean {
 }
 
 /** `_resume_not_yet`: a `resume` entry waits for `after`, unless it waits on an exhausted pool. */
-function notYet(entry: YamlMap, now: Now): boolean {
+export function notYet(entry: YamlMap, now: Now): boolean {
   const after = entry.get("after");
   if (entry.get("kind") !== "resume" || !truthy(after) || entry.get("on_recovery") === true)
     return false;
@@ -91,7 +93,7 @@ export function dueFollowups(
   if (!access && Array.isArray(approvals) && approvals.length > 0) defer("emergency approvals");
   const scan = { catalog, assets, now, access, poolId, resolve: resolver(catalog) };
   const due: { entry: YamlMap; usable: string }[] = [];
-  for (const entry of available.length === 0 ? [] : entries(assets)) {
+  for (const entry of available.length === 0 ? [] : followupEntries(assets)) {
     if (expired(entry, assets, now) || notYet(entry, now)) continue;
     const need = entry.get("needs");
     if (!truthy(need)) continue;
@@ -125,6 +127,6 @@ export function dueFollowups(
 
 /** The `stale follow-up(s)` note; undefined when none is stale. */
 export function staleNote(assets: YamlMap, now: Now): string | undefined {
-  const stale = entries(assets).filter((entry) => expired(entry, assets, now)).length;
+  const stale = followupEntries(assets).filter((entry) => expired(entry, assets, now)).length;
   return stale > 0 ? `note: ${stale} stale follow-up(s); run orch.py followups --stale` : undefined;
 }

@@ -43,8 +43,8 @@ type Opt = string | undefined;
 export type DecisionEntry = { at: string; text: string; source: string | null; question: Opt };
 export const shown = (name: string, n = 80): string =>
   name.length <= n ? name : `${name.slice(0, n - 1)}\u2026`;
-export const isThreadId = (v: string): boolean =>
-  v.length > 0 && v.length <= 200 && pyPrintable(v) && !SPACE_OR_SEP.test(v);
+const threadText = (v: string): boolean => v.length > 0 && pyPrintable(v) && !SPACE_OR_SEP.test(v);
+export const isThreadId = (v: string): boolean => v.length <= 200 && threadText(v);
 export const afterIds = (v: string): string[] =>
   v === "" ? [] : v.split(",").map((p) => pyStrip(p));
 const num = (s: string | undefined): number => Number(s ?? 0);
@@ -122,13 +122,17 @@ function ownerLines(lines: readonly string[]): string[] {
 }
 
 /** `orch_plans._owning_thread(plan, {}, 200)` for single-line `Owner thread:` fields; defers multi-line/list forms. */
-export function findPlanOwner(plan: Plan): string | undefined {
+export function findPlanOwner(plan: Plan, max?: number): string | undefined {
   if (plan.span === undefined) return undefined;
   const values = ownerLines(plan.plain.slice(0, plan.span[1]));
   let cleaned = values.length === 1 ? (values[0] ?? "") : "";
   while (cleaned.startsWith("`")) cleaned = cleaned.slice(1);
   while (cleaned.endsWith("`")) cleaned = cleaned.slice(0, -1);
-  return cleaned !== "<owning-thread-id>" && isThreadId(cleaned) ? cleaned : undefined;
+  const valid =
+    max === undefined
+      ? isThreadId(cleaned)
+      : Array.from(cleaned).length <= max && threadText(cleaned);
+  return cleaned !== "<owning-thread-id>" && valid ? cleaned : undefined;
 }
 
 /** `_item_id`: `i-` and eight hex digits of the title's SHA-256, with `-2`, `-3` ... when taken. */

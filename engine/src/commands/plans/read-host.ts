@@ -69,13 +69,16 @@ export type { Host };
  * The host of a whole-plan hold or reopen. Python reads nothing but the assets (and, for `policy`,
  * the repository policy) for them, so a host with an assets file needs no empty sandbox.
  */
-export function holdHost(env: PlansEnv, policy: boolean): { followups: boolean } {
+export function holdHost(
+  env: PlansEnv,
+  policy: boolean,
+): ReturnType<typeof openAssets> | undefined {
   utf8Io(env.env);
   if (isAbsent(resolve(env.cwd, env.assetsPath))) {
     requireSandbox(env, policy);
-    return { followups: false };
+    return undefined;
   }
-  const { followups } = openAssets(env);
+  const assets = openAssets(env, false, true);
   if (policy) checkPolicy(env);
-  return { followups };
+  return assets;
 }
