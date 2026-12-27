@@ -136,13 +136,13 @@ function diffRaw(git: Git, left: string, right: string): Map<string, Strs> {
 function findOutside(git: Git, [mT, nT]: Pair, conf: ReadonlySet<string>, nB: string, oH: string) {
   const changed = diffRaw(git, mT, nT);
   const out = new Set<string>();
-  for (const [p, m] of changed) {
+  changed.forEach((m, p) => {
     const [a, b] = [git(["cat-file", "blob", m[2] ?? ""]), git(["cat-file", "blob", m[3] ?? ""])];
     const bin = a.stdoutBytes.includes(0) || b.stdoutBytes.includes(0);
     const ok = conf.has(p) && m[4] === "M" && m[0] === m[1] && a.code === 0 && b.code === 0 && !bin;
     if (!ok || !confinedToConflicts(rawStr(a.stdoutBytes), rawStr(b.stdoutBytes), nB, oH))
       out.add(p);
-  }
+  });
   for (const p of conf) if (!changed.has(p)) out.add(p);
   return [...out].sort();
 }

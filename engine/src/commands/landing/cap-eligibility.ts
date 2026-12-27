@@ -18,13 +18,12 @@ function commits(rc: RC, row: Row) {
   const range = String(row.base) + ".." + String(row.head);
   const result = rc.git(["--no-replace-objects", "rev-list", "--parents", range, "--"]);
   if (result.code !== 0) throw new Defer("cap author history");
-  if (result.text.trim() === "") return new Map<string, number>();
-  return new Map(
-    result.text
-      .trim()
-      .split("\n")
-      .map((line) => [line.split(" ")[0], line.split(" ").length]),
-  );
+  const counts = new Map<string, number>();
+  for (const line of result.text.trim().split("\n")) {
+    const parts = line.split(" ");
+    if (line !== "") counts.set(parts[0] ?? "", parts.length);
+  }
+  return counts;
 }
 
 const authored = ({ event, role }: Row) =>
@@ -61,8 +60,9 @@ export function authors(rc: RC, spend: Row, slot: Row): { names: Set<unknown>; p
       primary = row;
     }
   }
-  for (const [sha, count] of current)
+  current.forEach((count, sha) => {
     if (count > 2 && !original.has(sha)) throw new Defer("cap automatic merge");
+  });
   names.delete(undefined);
   names.delete(null);
   return { names, primary: String(primary?.model ?? spend.implementer) };
@@ -187,7 +187,7 @@ function eligible(rc: RC, spend: Row, slot: Row, row: Row, receipt: Row, bound: 
     const list = value === undefined ? [] : value;
     if (!Array.isArray(list) || !list.every((x) => typeof x === "string"))
       throw new Defer("cap families");
-    return new Set<string>([...list, ...(families.size > 1 ? families : [])]);
+    return new Set<string>([...list, ...(families.size > 1 ? [...families] : [])]);
   };
   const { options } = rc.pol.lp;
   const required =
