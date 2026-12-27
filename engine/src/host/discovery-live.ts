@@ -10,7 +10,6 @@ import {
   detectDiscoveryHarness,
   discoveryCachePath,
   discoveryRejectionPath,
-  isDiscoveryCacheFresh,
   readDiscoveryCache,
   trimOpt,
   writeDiscoveryText,
@@ -187,19 +186,12 @@ export function recordHookRejection(cachePath: string, reason: HookRejection): v
   }
 }
 
-export function hookRejectionNote(env: DiscoveryEnv, cwd: string, explicit?: string): string {
-  const harness = detectDiscoveryHarness(env, explicit);
-  if (harness === undefined) return "";
+export function readHookRejectionNote(
+  cachePath: string,
+  cwd: string,
+  hasFreshOffers: (cache: DiscoveryCache) => boolean,
+): string {
   try {
-    const cachePath = resolve(
-      cwd,
-      discoveryCachePath({
-        env,
-        cwd,
-        harness,
-        environmentId: env.T3_ENVIRONMENT_ID,
-      }),
-    );
     const sidecar = discoveryRejectionPath(cachePath);
     const rejected = fs.lstatSync(sidecar, { throwIfNoEntry: false });
     if (rejected?.isFile() !== true) return "";
@@ -207,7 +199,7 @@ export function hookRejectionNote(env: DiscoveryEnv, cwd: string, explicit?: str
     if (saved?.isFile() === true) {
       if (saved.mtimeMs > rejected.mtimeMs) return "";
       const cache = readDiscoveryCache(cachePath);
-      if (cache !== undefined && cache.pairs.length > 0 && isDiscoveryCacheFresh(cache)) return "";
+      if (cache !== undefined && hasFreshOffers(cache)) return "";
     }
     const reason = readExport(sidecar, cwd)?.trim();
     // Treat the sidecar as untrusted and render only predefined messages.

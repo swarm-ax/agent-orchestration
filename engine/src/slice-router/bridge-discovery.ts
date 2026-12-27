@@ -3,7 +3,7 @@ import process from "node:process";
 
 import { shellQuote } from "../commands-dispatch/pycompat.ts";
 import { runDiscover, saveDiscovery, type SelectCapture } from "../commands/ops/discover.ts";
-import type { ReadBytes, YamlValue } from "../core/entry.ts";
+import type { ReadBytes, YamlMap, YamlValue } from "../core/entry.ts";
 import {
   admitDiscovery,
   setupNote,
@@ -115,10 +115,11 @@ const emit = (fn: ((t: string) => void) | undefined, fd: 1 | 2, s: string): void
     }
   }
 };
-function reportSelectHookRejection(argv: readonly string[], opts: Opts): void {
+function reportSelectHookRejection(argv: readonly string[], opts: Opts, assets?: YamlMap): void {
   const { cmd, subArgv, globalHarness } = splitLeadingHarness(argv);
   if (cmd !== "select" || hasHelpFlag(subArgv)) return;
-  const note = hookRejectionNote(opts.env, opts.cwd, globalHarness);
+  const { env, cwd, read } = opts;
+  const note = hookRejectionNote({ argv: subArgv, env, cwd, globalHarness, assets, read });
   if (note) emit(opts.stderr, 2, note);
 }
 function withAssetsFlag(stdout: string, assetsArg: string | undefined): string {
@@ -140,10 +141,11 @@ function applyAdmitted(
   ctx: Ctx,
   admitted: ReturnType<typeof admitDiscovery>,
   opts: Opts,
+  assets: YamlMap | undefined,
 ): BridgeArgvResult {
   if (admitted.kind === "held") {
     if (hasProvenArgparseError(ctx.cmd, ctx.subArgv, false)) return run(ctx.argv);
-    reportSelectHookRejection(ctx.argv, opts);
+    reportSelectHookRejection(ctx.argv, opts, assets);
     emit(opts.stdout, 1, withAssetsFlag(admitted.stdout, ctx.assetsArg));
     emit(opts.stderr, 2, admitted.stderr);
     return { status: "exit", code: admitted.exitCode };
@@ -267,6 +269,7 @@ function runBridge(argv: readonly string[], opts: Opts): BridgeArgvResult {
     { argv, subArgv, cmd, globalHarness, assetsArg: flag ?? undefined },
     admitted,
     opts,
+    assets,
   );
 }
 export function applyDiscoveryBridge(argv: readonly string[], opts: Opts): BridgeArgvResult {

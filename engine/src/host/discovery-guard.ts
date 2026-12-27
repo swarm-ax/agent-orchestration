@@ -6,9 +6,15 @@ import { parseYaml, type YamlMap } from "../core/yaml.ts";
 import { casefold } from "../plan-catalog/states.ts";
 import { implementerOnlyPools, skipExplicitAdvisory } from "./discovery-c6.ts";
 import { checkDiscoveryIntegrity, type DiscoveryIntegrityIssue } from "./discovery-integrity.ts";
-import { exportPath, hasDiscoveryHook, profileFor, usable } from "./discovery-live.ts";
+import {
+  exportPath,
+  hasDiscoveryHook,
+  profileFor,
+  readHookRejectionNote,
+  usable,
+} from "./discovery-live.ts";
 import * as disc from "./discovery.ts";
-export { hookRejectionNote, setupNote, staleAdvice } from "./discovery-live.ts";
+export { setupNote, staleAdvice } from "./discovery-live.ts";
 
 export type AdmissionState = "pending" | "admitted" | "held";
 type HeldEvent = "hold_missing_cache" | "hold_cross_family_omission";
@@ -380,10 +386,7 @@ function cacheHit(ctx: Ctx, cmd: string): DiscoveryAdmission | undefined {
   const offline = ctx.env.AO_OFFLINE === "1";
   if (!offline && needsRefresh(ctx, ex.harness, fresh))
     return cmd === "select" ? undefined : { kind: "passthrough", refresh: true };
-  const pairs =
-    fresh || usable(ex, ctx.assets, ctx.now, offline)
-      ? filterAllowlist(ex.pairs, ctx.assets, ctx.h, ctx.canon)
-      : [];
+  const pairs = cacheOffers(ex, ctx, fresh || usable(ex, ctx.assets, ctx.now, offline));
   if (pairs.length === 0) return undefined;
   const harness = ctx.h ?? ex.harness;
   const offlineNote = fresh
@@ -392,6 +395,13 @@ function cacheHit(ctx: Ctx, cmd: string): DiscoveryAdmission | undefined {
       ? `note: using expired ${harness} discovery cache under AO_OFFLINE=1\n`
       : `note: using stale ${harness} discovery cache\n`;
   return admitWith("admit_cache", { cachePath: path, harness, pairs, offlineNote });
+}
+function cacheOffers(
+  cache: disc.DiscoveryCache,
+  { assets, h, canon }: Pick<Ctx, "assets" | "h" | "canon">,
+  eligible: boolean,
+): string[] {
+  return eligible ? filterAllowlist(cache.pairs, assets, h, canon) : [];
 }
 function admitOmitted(cmd: string, argv: readonly string[], ctx: Ctx): DiscoveryAdmission {
   if (cmd === "launch" && !hasFlag(argv, "--check-brief") && ctx.specAvail !== undefined) {
@@ -512,6 +522,24 @@ function resolveCtxAssets(opts: {
     explicitAssets,
     assetsUnavailable: explicitAssets !== undefined && assets === undefined,
   };
+}
+export function hookRejectionNote(
+  opts: Parameters<typeof resolveCtxAssets>[0] & { globalHarness?: string | undefined },
+): string {
+  const { argv, env, cwd, globalHarness } = opts;
+  const h = disc.detectDiscoveryHarness(env, globalHarness);
+  if (h === undefined) return "";
+  const environmentId = extractFlag(argv, "--environment-id") ?? env.T3_ENVIRONMENT_ID;
+  const path = safePath({ harness: h, environmentId, env, cwd });
+  if (path === undefined) return "";
+  return readHookRejectionNote(resolve(cwd, path), cwd, (cache) => {
+    const { assets, assetsUnavailable } = resolveCtxAssets(opts);
+    const fresh = !assetsUnavailable && disc.isDiscoveryCacheFresh(cache, { assets });
+    return (
+      cacheOffers(cache, { assets, h, canon: canonicalProviderResolver(assets, h) }, fresh).length >
+      0
+    );
+  });
 }
 function makeCtx(opts: {
   command: string;

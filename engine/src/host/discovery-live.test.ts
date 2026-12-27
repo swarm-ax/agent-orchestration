@@ -15,8 +15,12 @@ import test, { type TestContext } from "node:test";
 
 import { runDiscover } from "../commands/ops/discover.ts";
 import { prepareBridgeArgv } from "../slice-router/bridge-discovery.ts";
-import { admitDiscovery, missingCacheAction, staleAdvice } from "./discovery-guard.ts";
-import { hookRejectionNote } from "./discovery-live.ts";
+import {
+  admitDiscovery,
+  hookRejectionNote,
+  missingCacheAction,
+  staleAdvice,
+} from "./discovery-guard.ts";
 import { discoveryCachePath, readDiscoveryCache } from "./discovery.ts";
 
 function fixture(t: TestContext) {
@@ -92,10 +96,11 @@ void test("native Antigravity hooks capture eager and lazy unfiltered capabiliti
   run({ ...event, result: marker });
   assert.equal(readFileSync(reason, "utf8"), "payload\n");
   assert.equal(
-    hookRejectionNote(
-      { ...env, T3CODE_THREAD_ID: "fixture", T3_ENVIRONMENT_ID: "remote" },
-      box.cwd,
-    ),
+    hookRejectionNote({
+      cwd: box.cwd,
+      argv: [],
+      env: { ...env, T3CODE_THREAD_ID: "fixture", T3_ENVIRONMENT_ID: "remote" },
+    }),
     "note: discovery hook rejected capture: expected usable provider capabilities\n",
   );
   run(event);
@@ -151,7 +156,8 @@ void test("a rejected capture records only a safe reason for select in its envir
       { exitCode: 0, stdout: "", stderr: "" },
     );
   };
-  const select = (id: string) => hookRejectionNote({ ...env, T3_ENVIRONMENT_ID: id }, box.cwd);
+  const select = (id: string) =>
+    hookRejectionNote({ cwd: box.cwd, argv: [], env: { ...env, T3_ENVIRONMENT_ID: id } });
   const cache = discoveryCachePath({ harness: "t3", env, environmentId: "remote" });
   const reason = cache + ".hook-rejection";
   hook(event.tool_response);
@@ -175,7 +181,7 @@ void test("successful discovery clears a rejection, and an older sidecar is igno
   assert.throws(() => statSync(reason), { code: "ENOENT" });
   writeFileSync(reason, "payload\n");
   utimesSync(reason, 0, 0);
-  assert.equal(hookRejectionNote(box.env, box.cwd), "");
+  assert.equal(hookRejectionNote({ cwd: box.cwd, env: box.env, argv: [] }), "");
 });
 void test("a fresh discovery snapshot suppresses a newer rejection until it expires", (t) => {
   const box = fixture(t);
@@ -189,18 +195,21 @@ void test("a fresh discovery snapshot suppresses a newer rejection until it expi
   writeFileSync(reason, "payload\n");
   const saved = readDiscoveryCache(box.cache);
   assert.ok(saved);
-  assert.equal(hookRejectionNote(box.env, box.cwd), "");
+  assert.equal(hookRejectionNote({ cwd: box.cwd, env: box.env, argv: [] }), "");
   writeFileSync(box.cache, JSON.stringify({ ...saved, captured_at: new Date(0).toISOString() }));
   utimesSync(box.cache, 0, 0);
-  assert.equal(hookRejectionNote(box.env, box.cwd), note);
+  assert.equal(hookRejectionNote({ cwd: box.cwd, env: box.env, argv: [] }), note);
   writeFileSync(box.cache, "invalid");
   utimesSync(box.cache, 0, 0);
-  assert.equal(hookRejectionNote(box.env, box.cwd), note);
+  assert.equal(hookRejectionNote({ cwd: box.cwd, env: box.env, argv: [] }), note);
 });
 void test("a shell with no harness does not see the T3 rejection", (t) => {
   const box = fixture(t);
   writeFileSync(box.cache + ".hook-rejection", "payload\n");
-  assert.equal(hookRejectionNote({ ...box.env, T3CODE_THREAD_ID: undefined }, box.cwd), "");
+  assert.equal(
+    hookRejectionNote({ cwd: box.cwd, argv: [], env: { ...box.env, T3CODE_THREAD_ID: undefined } }),
+    "",
+  );
 });
 void test("hook accepts only unfiltered PostToolUse and scopes the snapshot", (t) => {
   const box = fixture(t);

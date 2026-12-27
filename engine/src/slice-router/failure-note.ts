@@ -75,7 +75,7 @@ export function discoveryOutput(
 ): string {
   if (argv[0] === "select") {
     const note =
-      hasHelpFlag(argv) || stderr.startsWith("usage:") ? "" : hookRejectionNote(env, cwd);
+      hasHelpFlag(argv) || stderr.startsWith("usage:") ? "" : hookRejectionNote({ argv, env, cwd });
     return note + staleAdvice(env, stderr);
   }
   if (argv[0] !== "check" || exitCode !== 0 || hasHelpFlag(argv)) return stderr;
