@@ -1,5 +1,7 @@
 // What the `retro-check` report takes from assets.yaml and the checkout's policy: the settings Python
 // validates before it reads the ledger. Whatever it would refuse, repair or warn about defers.
+import { existsSync } from "node:fs";
+
 import { deferNow } from "../../commands-retro/types.ts";
 import { parseYaml, preferenceNumber, type YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -60,6 +62,12 @@ export function requirePlainRetro({ assets, text }: LogAssets): void {
   }
 }
 
+/** A zone by its place: Node reads a POSIX rule, a path and some old names in its own way. */
+const PLACE = pythonRegex(String.raw`^[A-Z][A-Za-z]+/[A-Za-z0-9_+/-]+\Z`);
+/** Whether Python and Node read `TZ` alike; Python counts in UTC without the zone's file. */
+const sharedZone = (name = "UTC"): boolean =>
+  name === "UTC" || (PLACE.test(name) && existsSync(`/usr/share/zoneinfo/${name}`));
+
 /** `_retro_options` for the report, once the settings and the policy need no word from Python. */
 export function reportConfig(
   where: Where,
@@ -68,6 +76,7 @@ export function reportConfig(
   explicit: boolean,
 ): ReportConfig {
   requireDailyDefaults(assets.assets);
+  if (!sharedZone(where.env.TZ)) deferNow("TZ needs Python's zone rules");
   const policy = projectPolicy(where, assets, repo, explicit);
   // Its daily thresholds change what the audit reports.
   if (policy?.fields.has("Ledger") === true) deferNow("daily thresholds need Python");

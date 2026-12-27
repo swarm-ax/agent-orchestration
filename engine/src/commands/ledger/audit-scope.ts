@@ -17,7 +17,7 @@ export type Named = { name: string | undefined; mapped: string | undefined };
 
 /** `_alias_repo` of a stored name, its label cut as `_shown` cuts it. */
 export function scopedName(raw: unknown, repoKey: (name: string) => string): Named {
-  if (typeof raw !== "string" || raw === "") return { name: undefined, mapped: undefined };
+  if (typeof raw !== "string") return { name: undefined, mapped: undefined };
   if (!NAMED.test(raw)) return deferNow("repository name needs Python");
   const name = raw.length > 50 ? `${raw.slice(0, 49)}…` : raw;
   return { name, mapped: repoKey(raw) };
