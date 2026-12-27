@@ -1,0 +1,239 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { capFixture, moveCheckout, type Row } from "./cap-landing-fixture.test.ts";
+import { findings, ref } from "./full-range-fixture.process.test.ts";
+
+const FINAL = { cap_decision: "land", run_id: "final" };
+const ADVISORY = "advisory: PR-7: review cap ";
+
+for (const round_counting of ["patch", "review"])
+  for (const post_cap_fix_review of ["never", "once"])
+    for (const kind of ["clean", "findings", "over", "shared label"]) {
+      void test(`cap reached: ${round_counting}, ${post_cap_fix_review}, ${kind}`, (t) => {
+        const fx = capFixture(t, { max_rounds: 2, round_counting, post_cap_fix_review });
+        const rows = fx.rounds(kind === "over" ? 3 : 2);
+        if (kind === "findings") Object.assign(rows[1] ?? {}, findings);
+        if (kind === "shared label") rows[1] = { ...rows[1], ...findings, ref: "local#7" };
+        if (kind === "shared label") fx.deferred(rows, "complex ref");
+        else if (kind === "clean") fx.parity(rows, 0);
+        else fx.parity(rows, 3, "review-round --cap ");
+      });
+    }
+
+for (const on_cap of ["ask", "final-review"])
+  void test("the pending decision follows on_cap=" + on_cap, (t) => {
+    const fx = capFixture(t, { max_rounds: 1, on_cap });
+    const out = fx.parity(fx.rounds(1, findings), 3, "review-round --cap ");
+    assert.equal(out.includes("then report it to the user"), on_cap === "ask");
+  });
+
+void test("a repeated patch and a hygiene delta do not spend the cap", (t) => {
+  const fx = capFixture(t, { max_rounds: 2, round_counting: "patch" });
+  const rows = fx.rounds(3, { patch_id: "p" });
+  Object.assign(rows[2] ?? {}, { hygiene_delta: true, charge_v1: 0, patch_id: "q" });
+  fx.parity(rows, 0);
+});
+
+void test("an amendment recounts the first position of its run", (t) => {
+  const fx = capFixture(t, { max_rounds: 2, round_counting: "patch" });
+  const [one = {}, two = {}] = fx.rounds(2, { patch_id: "p" });
+  fx.parity([one, two, { ...one, patch_id: "q" }], 0);
+});
+
+void test("the limit round must cover the landing range", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  fx.commit("later");
+  fx.parity(fx.rounds(2), 3, "review-round --cap ");
+});
+
+void test("only the round that reached the limit approves the landing", (t) => {
+  const fx = capFixture(t, { max_rounds: 2, round_counting: "patch" });
+  const rows = fx.rounds(3, { patch_id: "p" });
+  Object.assign(rows[1] ?? {}, { patch_id: "q" });
+  Object.assign(rows[2] ?? {}, { patch_id: "q" });
+  fx.parity(rows, 0);
+});
+
+for (const covered of [true, false])
+  void test("a delta limit round needs its predecessor: " + String(covered), (t) => {
+    const fx = capFixture(t, { max_rounds: 2 });
+    const [one = {}, two = {}] = fx.rounds(2);
+    const tip = fx.commit("later");
+    if (!covered) one.role = "implementer";
+    fx.parity([one, { ...two, head: tip, delta_from: fx.head }], covered ? 0 : 3);
+  });
+
+for (const missing of ["implementer", "run_id"])
+  void test("the correction cycle needs the spending review's " + missing, (t) => {
+    const fx = capFixture(t, { max_rounds: 1, post_cap_fix_review: "once" });
+    const [row = {}] = fx.rounds(1);
+    delete row[missing];
+    fx.parity([row], 3, "restore the ordinary review that exhausted max_rounds");
+  });
+
+void test("a cycle verdict without its reservation holds", (t) => {
+  const fx = capFixture(t, { max_rounds: 1, post_cap_fix_review: "once" });
+  const rows = [...fx.rounds(1), { ...fx.first, ...FINAL, cap_cycle: "c" }];
+  fx.parity(rows, 3, "restore the bound final verdict");
+});
+
+for (const decision of ["ask", "close-and-redesign", "final-review"])
+  void test("a recorded decision without its verdict holds: " + decision, (t) => {
+    const fx = capFixture(t, { max_rounds: 2 });
+    const out = fx.parity([...fx.rounds(2), fx.cap({ decision })], 3, "review-round --cap ");
+    assert.ok(out.includes(ADVISORY + decision), out);
+  });
+
+for (const worker_run of [undefined, "worker"])
+  void test("a pending final review on another base pins the range: " + worker_run, (t) => {
+    const fx = capFixture(t, { max_rounds: 2 });
+    const rows = [...fx.rounds(2), fx.cap({ base: "a".repeat(40), worker_run })];
+    const out = fx.parity(rows, 3, "review-round --cap ");
+    assert.equal(out.includes("--base " + fx.base), worker_run === undefined, out);
+  });
+
+for (const decision of ["final-review", "close-and-redesign"])
+  void test("a version 1 cap holds while the correction is disabled: " + decision, (t) => {
+    const fx = capFixture(t, { max_rounds: 2 });
+    const slot = fx.cap({ decision, cap_v1: 1, worker_run: "final" });
+    fx.parity([...fx.rounds(2), slot, { ...fx.first, ...FINAL }], 3, "restore post_cap_fix_review");
+  });
+
+for (const extra of [{}, { cap_v1: 1 }, { cap_v1: 1, worker_run: "final" }]) {
+  const name = JSON.stringify(extra);
+  void test("a final review under the correction cycle defers: " + name, (t) => {
+    const fx = capFixture(t, { max_rounds: 2, post_cap_fix_review: "once" });
+    const rows = [...fx.rounds(2), fx.cap(extra), { ...fx.first, ...FINAL }];
+    fx.deferred(rows, "cap correction cycle");
+  });
+}
+
+const landed = (fx: ReturnType<typeof capFixture>, extra: Row = {}): Row[] => [
+  ...fx.rounds(2, findings),
+  fx.cap({ worker_run: "final" }),
+  { ...fx.first, implementer: "alpha", ...FINAL, ...extra },
+];
+
+void test("a final land on the exact range lands without a cap advisory", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  const out = fx.parity(landed(fx, { resolves: ["run1", "run2"] }), 0);
+  assert.ok(!out.includes(ADVISORY), out);
+});
+
+void test("a final land after findings on earlier heads", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  const old = landed(fx);
+  const head = fx.commit("fix");
+  const rows = old.map((r, i) => (i > 1 ? { ...r, head } : r));
+  Object.assign(rows[3] ?? {}, { role: "reviewer" });
+  fx.parity(rows, 0);
+});
+
+void test("a final verdict other than land asks for the redesign", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  const rows = landed(fx, { ...findings, cap_decision: "close-and-redesign" });
+  const out = fx.parity(rows, 3, "review-round --cap ");
+  assert.ok(out.includes("--close-and-redesign"), out);
+  assert.ok(out.includes(ADVISORY + "close-and-redesign"), out);
+});
+
+void test("a final land survives a target that moved past the branch base", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  const { git } = fx;
+  const rows = landed(fx, { resolves: ["run1", "run2"] });
+  git("checkout", "-q", "--detach", fx.base);
+  const tip = fx.commit("upstream");
+  git("checkout", "-q", "feat");
+  const { py } = fx.compare(rows, tip);
+  assert.equal(py.exitCode, 3, py.stdout);
+});
+
+void test("a patch that changed after the final review names its paths", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  const rows = landed(fx);
+  fx.commit("later.ts");
+  fx.parity(rows, 3, "the PR patch changed after the cap (later.ts)");
+});
+
+void test("an empty commit after the final review is ineligible", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  const rows = landed(fx);
+  fx.git("commit", "--allow-empty", "-qm", "same");
+  fx.parity(rows, 3, "--close-and-redesign");
+});
+
+void test("a base that includes the reviewed head recovers the full range", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  const rows = landed(fx);
+  fx.commit("later.ts");
+  fx.parity(rows, 3, "the supplied base includes the reviewed head", fx.head);
+});
+
+void test("a missing reviewed object defers the post-cap patch", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  const rows = landed(fx, { head: "a".repeat(40) });
+  fx.deferred(rows, "cap patch range");
+});
+
+void test("a preserved patch on a moved base defers to the update chain", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  const rows = landed(fx);
+  fx.git("checkout", "-q", "--detach", fx.base);
+  const base = fx.commit("upstream");
+  fx.git("cherry-pick", fx.head);
+  fx.deferred(rows, "cap updated range", base);
+});
+
+for (const [field, value] of Object.entries({
+  scope: "range-diff",
+  old_base: "a".repeat(40),
+  old_head: "a".repeat(40),
+  unexecuted: ["native"],
+  candidate_sha256: "c",
+  candidate_manifest_sha256: "c",
+  adjudication_ids: ["one"],
+}))
+  void test("unsupported cap evidence defers before the lock: " + field, (t) => {
+    const fx = capFixture(t, { max_rounds: 2 });
+    const [one = {}, two = {}] = fx.rounds(2);
+    fx.deferred([one, { ...two, [field]: value }], "review " + field);
+  });
+
+void test("unsupported evidence under a shared cap number defers", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  const [one = {}, two = {}] = fx.rounds(2);
+  const local = { ...two, ref: "local#7" };
+  fx.deferred([one, { ...local, candidate_sha256: "c" }], "cap candidate");
+  fx.deferred([one, { ...local, adjudication_ids: ["x"] }], "cap adjudication history");
+});
+
+void test("a cap decision under another label defers", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  fx.deferred([...fx.rounds(1), fx.cap({ ref: "PR-7" })], "review-cap label");
+});
+
+void test("a cap decision under another repository name defers", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  fx.deferred([...fx.rounds(1), fx.cap({ repo: "other" })], "repo");
+});
+
+void test("a cap decision holds below the round limit", (t) => {
+  const fx = capFixture(t, { max_rounds: 5 });
+  fx.parity([...fx.rounds(1), fx.cap({ decision: "close-and-redesign" })], 3, ref);
+});
+
+for (const name of ["checkout-next", "feature-0123456789abcdef"])
+  void test("an unqualified limit round repeats the cap action from " + name, (t) => {
+    const fx = capFixture(t, { max_rounds: 2 });
+    moveCheckout(fx, name);
+    const author = { event: "complete", repo: "demo", ref, role: "implementer", run_id: "run2" };
+    fx.parity([author, ...fx.rounds(2)], 3, "review-round --cap ");
+  });
+
+for (const count of [2, 3])
+  void test("a generated checkout name keeps the cap hold unrecorded: " + String(count), (t) => {
+    const fx = capFixture(t, { max_rounds: 2 });
+    moveCheckout(fx, "feature-0123456789abcdef");
+    fx.parity(fx.rounds(count), count === 2 ? 0 : 3);
+  });

@@ -332,7 +332,7 @@ void test("a failed forge operation stays held when its retry detail cannot be r
     assert.ok(typeof pre !== "number");
     Object.assign(pre.gate, { repo: "repo" });
     const action =
-      "hold landing; forge failed; retry with orch.py land-check --adapter /abs/path/adapter";
+      "hold landing; forge failed; retry with orch.py land-check --adapter /abs/päth/adapter";
     assert.equal(pre.gate.hold("receipt-or-forge", action), 3);
     assert.deepEqual(lines.slice(-2), [
       "note: gate telemetry could not be recorded; restore the local ledger and gate index",

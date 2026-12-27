@@ -41,7 +41,6 @@ void test("a replayed patch carries its review", (t) => {
   parity([first], 0, b, "equivalent patch");
 });
 for (const key of [
-  "review-cap",
   "scope",
   "old_base",
   "old_head",
@@ -53,12 +52,9 @@ for (const key of [
   void test("defer before locking: " + key, (t) => {
     const { run, first, head, commit, base } = setup(t);
     const row = cleanRow(ref, base, commit("more.ts"), "two");
-    const extra =
-      key === "review-cap"
-        ? { event: key, decision: "final-review" }
-        : {
-            [key]: key === "scope" ? "range-diff" : key === "adjudication_ids" ? ["one"] : head,
-          };
+    const extra = {
+      [key]: key === "scope" ? "range-diff" : key === "adjudication_ids" ? ["one"] : head,
+    };
     assert.equal(run([{ ...first, ...extra }, row]).actual.status, "defer");
   });
 }
@@ -126,7 +122,7 @@ void test("R1 F1 capped clean rounds cannot authorize carried evidence", (t) => 
   git("commit", "--allow-empty", "-qm", "carry");
   const { actual, py } = run([first, { ...first, run_id: "two" }]);
   assert.equal(py.exitCode, 3, py.stdout);
-  assert.equal(actual.status, "defer");
+  assert.deepEqual(actual, { status: "handled", ...py });
 });
 for (const lateral of [false, true])
   void test("R1 F3 merge history lateral=" + String(lateral), (t) => {

@@ -126,12 +126,13 @@ void test("H8 H11: exact clean range, row shape, evidence and raw provenance req
     { evidence: [] },
     { evidence: undefined },
     { report: "bad report" },
-    { _adjudications: [] },
     { resolves: null },
     { delta_from: row.base },
     { candidate_sha256: row.head },
   ])
     held([{ ...row, ...change }]);
+  const injected = invoke([{ ...row, _adjudications: [] }]);
+  assert.deepEqual(injected, { status: "defer", reason: "cap history" });
 });
 void test("H9: author runs on either label and high-risk family policy still apply", (t) => {
   const { held, row } = fixture(t);
@@ -141,11 +142,14 @@ void test("H9: author runs on either label and high-risk family policy still app
   held([row], map, "base", "high");
 });
 void test("H10: legacy blockers survive a clean canonical review, gate records association", (t) => {
-  const { held, row, path } = fixture(t);
+  const { held, invoke, row, path } = fixture(t);
+  const cap = { ...row, event: "review-cap", decision: "close-and-redesign" };
+  const capped = invoke([cap, { ...row, ref: target, run_id: "second" }]);
+  assert.deepEqual(capped, { status: "defer", reason: "cap legacy association" });
+  assert.ok(!fs.existsSync(path + ".reviews.lock.sqlite"));
   for (const extra of [
     { result: "findings", findings: { correctness: 1 } },
     { unexecuted: ["integration"] },
-    { event: "review-cap", decision: "close-and-redesign" },
   ]) {
     held([
       { ...row, ...extra },
@@ -207,7 +211,7 @@ void test("H10: replaying the same legacy run cannot hide findings", (t) => {
 });
 
 void test("E2: a legacy blocker appended after reading the snapshot invalidates approval", (t) => {
-  const { row, held, path } = fixture(t);
+  const { row, invoke, path } = fixture(t);
   const open = fs.openSync;
   let appended = false;
   t.after(() => {
@@ -223,7 +227,7 @@ void test("E2: a legacy blocker appended after reading the snapshot invalidates 
     return open(...args);
   });
   syncBuiltinESMExports();
-  const out = held([row]);
+  const result = invoke([row]);
   assert.ok(appended);
-  assert.ok(out.includes("legacy review cap"), out);
+  assert.deepEqual(result, { status: "defer", reason: "cap legacy association" });
 });

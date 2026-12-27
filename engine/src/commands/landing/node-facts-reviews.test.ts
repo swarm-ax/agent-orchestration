@@ -303,7 +303,7 @@ void test("Check #62/#65: precheckEntries defers unported rows before any direct
     const pol = makePolicy();
     const a = { ref: "item-1", base: SHA_A, head: SHA_B };
     const cases: Array<[string, Record<string, unknown>]> = [
-      ["review-cap", { event: "review-cap", repo: "demo", ref: "item-1" }],
+      ["review-cap", { event: "review-cap", repo: "demo", ref: "#item-1" }],
       ["implementation", { event: "implementation", repo: "demo", ref: "item-1" }],
       ["select", { event: "select", repo: "demo", ref: "item-1" }],
       [
