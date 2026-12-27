@@ -90,7 +90,7 @@ function fixture(t: TestContext, options: Row = {}) {
   };
 }
 
-for (const note of [null, ref, "PR-7"]) {
+for (const note of [null, ref, "github.com-org-demo#7"]) {
   void test(`redesign friction note: ${note ?? "missing"}`, (t) => {
     const { first, parity } = fixture(t);
     const rows = [{ ...first, ...redesign }];

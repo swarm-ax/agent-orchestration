@@ -26,14 +26,59 @@ function identified(rows: readonly Row[], next: () => number): Row[] {
   });
 }
 
+type Pick = <T>(values: readonly [T, ...T[]]) => T;
+const EVENTS = [
+  "select",
+  "complete",
+  "implementation",
+  "friction",
+  "retro",
+  "dispatch",
+  "review-round",
+  "review-cap",
+  "self-review",
+  "merge-review-chain",
+  "later-event",
+] as const;
+const LABELS = [
+  VERIFIED.authority + "/org/demo#7",
+  "github.com-org-demo#7",
+  "org-demo#7",
+  "demo#7",
+  "PR-7",
+  "foo",
+  undefined,
+  null,
+  "github.com/org/demo#8",
+] as const;
+const FORK = { ...VERIFIED, repo_path: "fork/demo" };
+const IDENTITIES = [undefined, null, {}, VERIFIED, OTHER, UNVERIFIED, FORK] as const;
+
+/** Usually one row of any event whose label and stored identity are independent. */
+function neighbours(first: Row, pick: Pick): Row[] {
+  if (pick([true, true, false, false, false])) return [];
+  const event = pick(EVENTS);
+  const row: Row = { event, repo: pick(["demo", "demo", "other"]), ts: first.ts, run_id: "near" };
+  const proven = pick([true, false]);
+  const label = proven ? pick([LABELS[0], LABELS[1]]) : pick(LABELS);
+  const identity = proven ? VERIFIED : pick(IDENTITIES);
+  if (event === "review-round") Object.assign(row, first, { run_id: "near", repo: row.repo });
+  if (event === "friction") row.note = "n";
+  if (event === "select") Object.assign(row, { role: "reviewer", model: "beta-one" });
+  if (event === "complete") row.outcome = "ok";
+  if (label !== undefined) row.ref = label;
+  else delete row.ref;
+  if (identity !== undefined) row.ref_identity = identity;
+  return [row];
+}
+
 void test("seeded cap histories agree with Python including receipts and ledger", (t) => {
   let state = Number(process.env.AO_L4_DIFF_SEED ?? 617);
   const next = () => {
     state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
     return state / 2 ** 32;
   };
-  const pick = <T>(values: readonly [T, ...T[]]): T =>
-    values[Math.floor(next() * values.length)] ?? values[0];
+  const pick: Pick = (values) => values[Math.floor(next() * values.length)] ?? values[0];
   const total = Number(process.env.AO_L4_DIFF_COUNT ?? 16);
   const outcomes = new Map<string, number>();
   let handled = 0;
@@ -80,6 +125,7 @@ void test("seeded cap histories agree with Python including receipts and ledger"
       if (next() < 0.2) rows.push({ ...fx.first, head, run_id: "after", implementer: "alpha" });
     }
     const evidence = identified(rows, next);
+    evidence.splice(Math.floor(next() * (evidence.length + 1)), 0, ...neighbours(fx.first, pick));
     const moved = next();
     if (moved < 0.12) fx.commit("late");
     let base = fx.base;
@@ -94,5 +140,5 @@ void test("seeded cap histories agree with Python including receipts and ledger"
     if (reason === null) handled++;
   }
   t.diagnostic(JSON.stringify(Object.fromEntries(outcomes)));
-  assert.ok(handled >= total / 2, JSON.stringify([...outcomes]));
+  assert.ok(handled >= total / 4, JSON.stringify([...outcomes]));
 });

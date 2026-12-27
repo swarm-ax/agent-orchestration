@@ -66,7 +66,12 @@ function fixture(t: TestContext, options: Row) {
   function deferred(rows: Row[], reason: string, base = fx.base): void {
     assert.equal(compare(rows, base).reason, reason);
   }
-  return { ...fx, cap, rounds, compare, parity, deferred };
+  /** Like `deferred` without the Python run, for tables whose rows differ only in the event. */
+  function defers(rows: Row[], reason: string): void {
+    const { actual } = fx.native(rows);
+    assert.deepEqual(actual, { status: "defer", reason }, JSON.stringify(rows[0]));
+  }
+  return { ...fx, cap, rounds, compare, parity, deferred, defers };
 }
 
 /** A checkout whose name looks generated selects Python's unrecorded hold. */

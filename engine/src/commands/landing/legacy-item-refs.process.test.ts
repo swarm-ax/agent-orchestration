@@ -1,26 +1,33 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { fingerprint } from "./entry.ts";
 import { fixture, target, label, owner, map } from "./legacy-fixture.test.ts";
 const unverified = { version: 1, kind: "unverified", item_id: "7" };
+const UNPROVED = { status: "defer", reason: "unverified ref identity" };
 const local = { version: 1, kind: "local", external: "unverified" };
-void test("owner association admits pre-identity and unverified rounds without changing the ledger", (t) => {
-  const { row, run, receipt } = fixture(t);
-  for (const ref_identity of [undefined, unverified, { ...unverified, item_id: "" }, local]) {
-    const res = run([{ ...row, ref_identity }]);
-    assert.equal(res.exitCode, 0, res.stdout);
-    assert.ok(fs.existsSync(receipt));
+void test("owner association admits pre-identity rounds and defers stored identities without changing the ledger", (t) => {
+  const { row, run, invoke, receipt } = fixture(t);
+  // Python compares a stored identity, admits the round and prints the difference.
+  for (const ref_identity of [unverified, { ...unverified, item_id: "" }, local]) {
+    assert.deepEqual(invoke([{ ...row, ref_identity }]), UNPROVED);
+    assert.ok(!fs.existsSync(receipt));
   }
+  const res = run([row]);
+  assert.equal(res.exitCode, 0, res.stdout);
+  assert.ok(fs.existsSync(receipt));
   assert.equal(run([{ ...row, repo: "old" }], { [target]: { ...owner, repo: "old" } }).exitCode, 0);
 });
 void test("H1: only eligible legacy reviews offer both recovery routes", (t) => {
-  const { row, held } = fixture(t);
+  const { row, held, invoke } = fixture(t);
   const selection = { event: "select", role: "implementer", ...owner, run_id: "author" };
-  const out = held([selection, { ...row, ref_identity: unverified }], {});
+  const out = held([selection, row], {});
+  for (const ref_identity of [unverified, null])
+    assert.deepEqual(invoke([selection, { ...row, ref_identity }], {}), UNPROVED);
   assert.ok(!held([{ ...selection, run_id: "rev" }, row], {}).includes("legacy review:"));
   assert.ok(out.includes(`legacy review: rev repo=demo ref=${label} head=${row.head}\n`), out);
   assert.ok(
@@ -50,7 +57,6 @@ void test("H1: only eligible legacy reviews offer both recovery routes", (t) => 
     { head: row.base },
     { repo: "other" },
     { ref: "#8" },
-    { ref_identity: null },
     { run_id: "x\ny" },
     { evidence: [] },
     { result: "findings" },
@@ -101,8 +107,8 @@ void test("H4: repository and label must match exactly after alias resolution", 
   held([{ ...row, repo: "other" }]);
   held([{ ...row, ref: "org-demo#7" }]);
 });
-void test("H6 H7: no verified, malformed or contradictory identity", (t) => {
-  const { held, row } = fixture(t);
+void test("H6 H7: a verified, malformed or contradictory identity defers before the lock", (t) => {
+  const { invoke, row, path } = fixture(t);
   for (const ref_identity of [
     null,
     [],
@@ -115,7 +121,8 @@ void test("H6 H7: no verified, malformed or contradictory identity", (t) => {
     { ...unverified, version: 2 },
     { ...local, item_id: "8" },
   ])
-    held([{ ...row, ref_identity }]);
+    assert.deepEqual(invoke([{ ...row, ref_identity }]), UNPROVED);
+  assert.ok(!fs.existsSync(join(dirname(path), ".reviews.lock.sqlite")));
 });
 void test("H8 H11: exact clean range, row shape, evidence and raw provenance required", (t) => {
   const { held, row, invoke } = fixture(t);
