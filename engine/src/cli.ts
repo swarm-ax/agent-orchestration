@@ -80,4 +80,7 @@ async function nodeMain(): Promise<number | undefined> {
   );
 }
 
-process.exitCode = await nodeMain();
+process.exitCode =
+  process.argv.length === 3 && process.argv[2] === "--rpc-worker"
+    ? await (await import("./rpc-worker.ts")).rpcWorker()
+    : await nodeMain();

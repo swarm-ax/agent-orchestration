@@ -324,6 +324,7 @@ ENGINE_STANDALONE = {
     )},
     "tooling/cross/", "tooling/evals/", "tooling/release/", "tooling/test-timing/", "tooling/tests/",
     "tooling/function-limits.json",
+    "src/rpc-executor-parity.process.test.ts", "src/rpc-executor.test.ts", "src/rpc-executor.ts", "src/rpc-worker.ts",
     *{f"src/{name}.test.ts" for name in (
         "brief", "brief.process", "cli.process", "contracts", "ctx-cli", "ctx-cli-plan-pauses.process",
         "ctx-cli-plan-ready.process", "ctx-cli.process",
