@@ -249,9 +249,17 @@ export function* streamLedgerLines(
   onUnterminated?: () => void,
 ): Generator<string> {
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  const decode = (chunk?: Buffer): string => {
+    try {
+      return chunk === undefined ? decoder.decode() : decoder.decode(chunk, { stream: true });
+    } catch (error) {
+      if (error instanceof TypeError) return defer("the ledger is not UTF-8");
+      throw error;
+    }
+  };
   let pending = "";
   for (const chunk of chunks) {
-    const lines = decoder.decode(chunk, { stream: true }).split("\n");
+    const lines = decode(chunk).split("\n");
     lines[0] = pending + lines[0];
     pending = lines.pop() ?? "";
     for (const raw of lines) {
@@ -260,7 +268,7 @@ export function* streamLedgerLines(
       yield line;
     }
   }
-  pending += decoder.decode();
+  pending += decode();
   if (pending.includes("\r")) defer("ledger has carriage returns");
   if (pending !== "") {
     onUnterminated?.();
@@ -288,6 +296,23 @@ export function named(path: string, fail: Fail): Stats | undefined {
   }
 }
 
+// Synchronous dynamic scope, like Python's ledger snapshot. Nested turns restore their caller.
+let snapshot: { path: string; lines: readonly LedgerLine[] } | undefined;
+
+export function withLedgerSnapshot<T>(
+  path: string,
+  lines: readonly LedgerLine[],
+  work: () => T,
+): T {
+  const previous = snapshot;
+  snapshot = { path, lines };
+  try {
+    return work();
+  } finally {
+    snapshot = previous;
+  }
+}
+
 /**
  * The lines of the ledger at `path`, oldest first. The active file is opened before the archives are
  * listed and must still have its name after that, so a rotation in between can neither hide a segment
@@ -296,6 +321,15 @@ export function named(path: string, fail: Fail): Stats | undefined {
  * has taken every line.
  */
 export function* ledgerLines(path: string, request: ReadRequest = {}): Generator<LedgerLine> {
+  if (snapshot?.path === path) {
+    yield* snapshot.lines;
+    request.afterRead?.();
+    return;
+  }
+  yield* diskLines(path, request);
+}
+
+function* diskLines(path: string, request: ReadRequest): Generator<LedgerLine> {
   const fail = request.fail ?? defers;
   const real = located(path, fail);
   if (real === undefined) return;
