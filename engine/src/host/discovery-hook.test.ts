@@ -65,18 +65,29 @@ function truncatedHook(t: TestContext) {
   return { cwd, cache, event, run, output, step, decoy, reason: cache + ".hook-rejection" };
 }
 
-void test("truncated Antigravity discovery reads the event's step file on Linux", (t) => {
-  const box = truncatedHook(t);
-  const marker = "fixture-secret-in-full-output";
-  writeFileSync(box.output, JSON.stringify({ ...response, token: marker }));
-  box.run();
-  if (process.platform === "linux") {
-    assert.deepEqual(readDiscoveryCache(box.cache)?.pairs, ["pool:m"]);
-    assert.ok(!readFileSync(box.cache, "utf8").includes(marker));
-    assert.throws(() => statSync(box.reason), { code: "ENOENT" });
-  } else {
-    assert.throws(() => statSync(box.cache), { code: "ENOENT" });
-    assert.equal(readFileSync(box.reason, "utf8"), "payload\n");
+void test("truncated Antigravity discovery reads the event's step file on Linux", async (t) => {
+  for (const transcript of ["transcript.jsonl", "transcript_full.jsonl"]) {
+    await t.test(transcript, (sub) => {
+      const box = truncatedHook(sub);
+      const marker = "fixture-secret-in-full-output";
+      writeFileSync(box.output, JSON.stringify({ ...response, token: marker }));
+      box.run({
+        transcriptPath: join(
+          box.event.artifactDirectoryPath,
+          ".system_generated",
+          "logs",
+          transcript,
+        ),
+      });
+      if (process.platform === "linux") {
+        assert.deepEqual(readDiscoveryCache(box.cache)?.pairs, ["pool:m"]);
+        assert.ok(!readFileSync(box.cache, "utf8").includes(marker));
+        assert.throws(() => statSync(box.reason), { code: "ENOENT" });
+      } else {
+        assert.throws(() => statSync(box.cache), { code: "ENOENT" });
+        assert.equal(readFileSync(box.reason, "utf8"), "payload\n");
+      }
+    });
   }
 });
 
@@ -93,6 +104,7 @@ void test("unusable Antigravity step files record only the payload rejection", a
     "step traversal",
     "artifact traversal",
     "transcript mismatch",
+    "invalid transcript filename",
   ]) {
     await t.test(scenario, (sub) => {
       const box = truncatedHook(sub);
@@ -122,6 +134,13 @@ void test("unusable Antigravity step files record only the payload rejection", a
           symlinkSync(outside, box.step);
           break;
         }
+        case "invalid transcript filename":
+          writeFileSync(box.output, data);
+          overrides.transcriptPath = box.event.transcriptPath.replace(
+            "transcript.jsonl",
+            "transcript_other.jsonl",
+          );
+          break;
         default:
           writeFileSync(box.output, data);
           if (scenario === "conversation traversal") {
