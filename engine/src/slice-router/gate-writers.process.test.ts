@@ -60,6 +60,8 @@ type Case = {
   state: string | ((file: string) => string);
   noAssets?: boolean;
   policy?: string;
+  /** Extra plan header lines. */
+  header?: string;
   busy?: boolean;
   defers?: boolean;
   link?: boolean;
@@ -83,12 +85,12 @@ function pending(gate: string, item: string): string {
 const surfacePending = pending("surface", "unreferenced");
 const itemHash = (text: string) =>
   `item-${createHash("sha256").update(JSON.stringify(text)).digest("hex").slice(0, 24)}`;
-function decidePending(file: string): string {
+function decidePending(file: string, repo = "demo"): string {
   const scope = createHash("sha256")
     .update(JSON.stringify([file, null]))
     .digest("hex")
     .slice(0, 12);
-  return pending("decide", itemHash(`${scope}:${itemHash("a")}`));
+  return pending("decide", itemHash(`${scope}:${itemHash("a")}`)).replaceAll("demo/", `${repo}/`);
 }
 
 const nowFlag = ["--now", now];
@@ -121,6 +123,13 @@ const cases: Case[] = [
     name: "decide writes the plan and resolves its pending gate",
     args: ["decide", "p.md", "a", "yes", ...nowFlag],
     state: decidePending,
+  },
+  {
+    name: "decide without assets resolves a gate under the plan repository basename",
+    args: ["decide", "p.md", "a", "yes", ...nowFlag],
+    noAssets: true,
+    header: "Repo: acme/widget\n",
+    state: (file) => decidePending(file, "widget"),
   },
   {
     name: "prod-check holds during observation even with a plan exception",
@@ -196,7 +205,7 @@ for (const entry of cases) {
       );
       if (entry.link === true) symlinkSync(indexFile, index);
       const setup = () => {
-        writeFileSync(planPath, plan);
+        writeFileSync(planPath, plan.replace("\n\n", `\n\n${entry.header ?? ""}`));
         writeFileSync(
           indexFile,
           typeof entry.state === "string" ? entry.state : entry.state(planPath),

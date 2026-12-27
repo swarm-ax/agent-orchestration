@@ -5,6 +5,7 @@ import type { RoutingEnv } from "../../commands-routing/types.ts";
 import type { YamlValue } from "../../core/yaml.ts";
 import { openAssets } from "../../host/assets.ts";
 import { nodeStateFiles } from "../landing/forge/state-files.ts";
+import { repoKey } from "../landing/identity.ts";
 import type { StorageAssets } from "../review/review-storage.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
@@ -32,7 +33,7 @@ export function gateContext(scope: Scope, root: string, named?: string): Context
     map: view?.raw ?? new Map<string, YamlValue>(),
     text: view === undefined ? "" : readFileSync(scope.assetsPath, "utf8"),
   };
-  const alias = (name: string) => view?.repoKey(name) ?? name;
+  const alias = (name: string) => view?.repoKey(name) ?? repoKey(name);
   const repo =
     named === undefined ? logCheckoutRepo({ cwd: root, env: scope.env }, alias) : alias(named);
   if (repo === undefined) return deferNow("repo name");

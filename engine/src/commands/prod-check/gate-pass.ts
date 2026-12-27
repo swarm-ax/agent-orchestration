@@ -21,7 +21,6 @@ export function timestamp(raw: string): Instant | undefined {
     deferNow("prod-check timestamp outside microsecond range");
   return value;
 }
-
 export function text(flags: Flags, name: string): string | undefined {
   const value = flags.get(name);
   return typeof value === "string" ? value : undefined;
