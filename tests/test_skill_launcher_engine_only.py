@@ -120,6 +120,18 @@ class EngineOnlyDiscover(unittest.TestCase):
         self.assertIn(b"review-pack requires", pinned.stderr)
         self.assert_never_called_python()
 
+    def test_review_pack_pin_uses_only_the_relevant_action(self):
+        for source in ("environment", "assets"):
+            with self.subTest(source=source):
+                if source == "assets":
+                    self.assets.write_text(RUNTIME + "    engine: python\n")
+                env = {"AO_ENGINE": "python"} if source == "environment" else {}
+                res = self.run_sh("review-pack", "--help", edit="INJECTED", **env)
+                self.assertEqual(res.returncode, 1)
+                self.assertIn(b"action: remove the python pin and rerun", res.stderr)
+                self.assertNotIn(b"INJECTED", res.stderr)
+        self.assert_never_called_python()
+
     def test_python_pin_env_and_assets_refuse_without_starting_anything(self):
         self.install_binary()
         self.enable_bundle()

@@ -59,7 +59,15 @@ void test("review-pack refuses unsafe output paths without changing the target",
   writeFileSync(join(cwd, "diff"), "");
   symlinkSync("diff", join(cwd, "link"));
   symlinkSync(".", join(cwd, "parent"), "dir");
-  for (const path of ["link", ".", "parent/diff", "missing/../diff", "missing/file", ""]) {
+  for (const entry of [node, native]) {
+    const result = run(entry, cwd, ["--diff", "diff", "--out", "parent/pack"]);
+    assert.deepEqual(result, { status: 0, stdout: "", stderr: "" });
+    assert.equal(
+      readFileSync(join(cwd, "pack"), "utf8"),
+      run(node, cwd, ["--diff", "diff"]).stdout,
+    );
+  }
+  for (const path of ["link", ".", "parent/link", "missing/../diff", "missing/file", ""]) {
     const args = ["--diff", "diff", "--out", path];
     const expected = run(node, cwd, args);
     assert.equal(expected.status, 2);
