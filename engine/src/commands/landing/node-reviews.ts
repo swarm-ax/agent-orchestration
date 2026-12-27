@@ -13,7 +13,6 @@ import {
   isPlainRef,
   checkIdentity,
   checkMixedEvidence,
-  outsidePolicy,
 } from "./complex-ref.ts";
 import * as p6b from "./entry-p6b.ts";
 import * as p7a from "./entry-p7a.ts";
@@ -173,7 +172,8 @@ function checkEntry(r: Row, p: LP, pNum: Str, linked: unknown, bArg: string, hSh
   if (!same && !ok && disjointLedgerRow(r, p, linked, bArg)) return;
   if (ownVerifiedNonReviewRow(r, p)) return;
   if (repo === null && (same || !ok)) defer("missing repo");
-  if (same && repo !== null && outsidePolicy(repo, p)) defer("repo");
+  if (same && repo !== p.repo) defer("repo");
+  if (repo === null || !p.names.has(repo)) return;
   if (!ok) defer("complex ref");
   if (same) checkRow(r, p.ref, sC, bArg, hSha);
 }

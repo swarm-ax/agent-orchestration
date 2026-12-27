@@ -195,7 +195,7 @@ void test("an inferred checkout rejects a second repository sharing the same com
   const ledger = join(fx.dir, "ledger.jsonl");
   const own = cleanRow("task", fx.base, fx.head, "own");
   const rows = [own, { ...own, run_id: "foreign", repo: "other" }];
-  const before = rows.map((row) => JSON.stringify(row) + "\n").join("");
+  const before = rows.map((entry) => JSON.stringify(entry) + "\n").join("");
   writeFileSync(ledger, before);
   const files = readdirSync(fx.dir);
   const args = [
