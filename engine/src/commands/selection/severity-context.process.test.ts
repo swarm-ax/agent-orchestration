@@ -229,6 +229,21 @@ const reviewCases: Case[] = ["severity", "context"].flatMap((kind) => {
       (path) => make("--assets " + path, ["--assets", path], { setup: paths }),
     ),
     make("non-ASCII digits", [], { assets: arabic }),
+    make("non-ASCII digits in a comment line", [], {
+      assets: `# \u0661\n${custom}`,
+      defers: false,
+    }),
+    make("non-ASCII digits in a comment line after a tab", [], {
+      assets: `\t# \u0661\n${custom} \t # \u0661\n`,
+      defers: false,
+    }),
+    make("non-ASCII digits after a tab inside a comment line", [], {
+      assets: `\t#\t\u0661\n${custom}# a \t \u0661\t\n`,
+      defers: false,
+    }),
+    make("non-ASCII digits after a separator inside a comment line", [], {
+      assets: `#\x1c\u0661\n${custom}`,
+    }),
   ];
 });
 reviewCases.push(

@@ -32,11 +32,18 @@ const SCALE: YamlMap = new Map<string, YamlValue>([
   ["P4", "Cosmetic or cleanup"],
 ]);
 
-const asMap = (value: YamlValue | undefined): YamlMap =>
+export const asMap = (value: YamlValue | undefined): YamlMap =>
   value instanceof Map ? value : new Map<string, YamlValue>();
 
 // Python reads unquoted digits of any script as numbers; the engine's reader keeps them as text.
 const foreignDigit = pythonRegex(String.raw`(?![0-9])\d`);
+
+// Both readers drop a line that is only a comment, tabs included, so its text may be anything. Any
+// other control character or line break of Python's ends the match, so what follows is checked.
+export const commentLine = pythonRegex(
+  String.raw`^[ \t]*#[^\x00-\x08\x0a-\x1f\x85\u2028\u2029]*`,
+  "gm",
+);
 
 /** False for a missing file; anything but a regular file defers, so no open ever blocks. */
 export function regularFile(path: string): boolean {
@@ -60,7 +67,10 @@ export function assetsFile(flags: ReturnType<typeof readFlags>, env: SelectionEn
   if (parts.includes("..") || ["", "."].includes(parts.at(-1) ?? "")) deferNow("assets path form");
   const path = resolve(env.cwd, written);
   try {
-    if (regularFile(path) && foreignDigit.test(readFileSync(path, "utf8")))
+    if (
+      regularFile(path) &&
+      foreignDigit.test(readFileSync(path, "utf8").replaceAll(commentLine, ""))
+    )
       deferNow("non-ASCII digits");
   } catch {
     deferNow("assets file is Python's to report");
