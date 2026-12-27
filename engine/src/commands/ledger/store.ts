@@ -24,12 +24,13 @@ import {
   ensureDirs,
   hostIdPath,
   moveHostIdLocked,
+  needsCreateCheck,
   prepareLedgerDir,
   resolveLedgerDir,
 } from "./host-dir.ts";
 import { archivesOf, suffixesOf } from "./reader.ts";
 
-export { prepareLedgerDir, resolveLedgerDir };
+export { needsCreateCheck, prepareLedgerDir, resolveLedgerDir };
 
 /** `DECISION_BYTES` in orch_ledger.py: where an active ledger rotates unless the assets say else. */
 export const ROTATE_BYTES = 2 * 1024 * 1024;
@@ -136,10 +137,12 @@ export function hostLine(env: Env, makeLine: (host: string) => string): string |
   return () => line.replaceAll(needle, `"host_id":"${host.ensure()}"`);
 }
 
-function exists(path: string): boolean {
+function exists(path: string, appending = false): boolean {
   if (isAbsent(path)) return false;
   const found = lstatSync(path, { throwIfNoEntry: false });
   if (found?.isFile() === false) deferNow("ledger path is not a regular file");
+  if (appending && found && needsCreateCheck(path, found.uid))
+    deferNow("ledger needs Python create check");
   return found !== undefined;
 }
 
@@ -173,7 +176,7 @@ export function ledgerPath(ledger: string, rotates = false): string {
   const { realDir: folder, missing } = resolveLedgerDir(dirname(ledger));
   const real = join(folder, basename(ledger));
   if (missing) return real;
-  const found = exists(real);
+  const found = exists(real, true);
   requireSingle(real);
   if (!rotates && (lstatSync(real, { throwIfNoEntry: false })?.size ?? 0) >= ROTATE_BYTES)
     deferNow("ledger needs rotation");
@@ -198,7 +201,8 @@ function openPlain(path: string, flags = OPEN): number {
   let fd = -1;
   try {
     fd = openSync(path, flags, 0o666);
-    if (fstatSync(fd).isFile()) return fd;
+    const info = fstatSync(fd);
+    if (info.isFile() && (flags !== OPEN || !needsCreateCheck(path, info.uid))) return fd;
   } catch (error) {
     if (fd < 0 && flags === OPEN && (error as NodeJS.ErrnoException).code === "ENOENT") {
       markWrite(path);
