@@ -85,15 +85,23 @@ exec python3 "$@"
   }
   const accepted: string[] = [];
   let connections = 0;
-  async function listen(reply: (request: string) => string | undefined, endpoint = path) {
+  async function listen(
+    reply: (request: string) => string | undefined,
+    endpoint = path,
+    greeting = hello(),
+  ) {
     const server = createServer((socket) => {
       connections++;
       void serve(socket).catch(() => socket.destroy());
     });
     async function serve(socket: Socket) {
+      let greeted = false;
       for await (const line of frames(socket)) {
         accepted.push(line);
-        if (accepted.length % 2 === 0) {
+        if (!greeted) {
+          greeted = true;
+          socket.write(greeting);
+        } else {
           const data = reply(line);
           if (data !== undefined) socket.end(data);
         }
@@ -138,7 +146,7 @@ for (const mode of ["on", "auto"]) {
     let workers = 0;
     await f.listen((request) => {
       workers++;
-      return hello() + direct(request);
+      return direct(request);
     });
     const result = await f.run();
     f.witness(raw, 0, 0);
@@ -216,24 +224,24 @@ for (const failure of ["A3 missing", "A4 refused", "A5 denied"]) {
 const skew =
   JSON.stringify({ jsonrpc: "2.0", id: 0, error: { code: -32001, message: "VERSION_SKEW" } }) +
   "\n";
-const invalid = {
-  "A6 version skew": skew,
-  "A6 handshake id": hello(identity, 1),
+const invalid: Record<string, [greeting: string, prefix: string | undefined]> = {
+  "A6 version skew": [skew, ""],
+  "A6 handshake id": [hello(identity, 1), ""],
   ...Object.fromEntries(
-    Object.keys(identity).map((key) => ["A6 " + key, hello({ ...identity, [key]: "wrong" })]),
+    Object.keys(identity).map((key) => ["A6 " + key, [hello({ ...identity, [key]: "wrong" }), ""]]),
   ),
-  "A10 malformed": hello() + "invalid\n",
-  "A10 reply id":
-    hello() +
-    JSON.stringify({ jsonrpc: "2.0", id: 7, error: { code: -32603, message: "wrong" } }) +
-    "\n",
-  "A10 timeout": undefined,
+  "A10 malformed": [hello(), "invalid\n"],
+  "A10 reply id": [
+    hello(),
+    JSON.stringify({ jsonrpc: "2.0", id: 7, error: { code: -32603, message: "wrong" } }) + "\n",
+  ],
+  "A10 timeout": [hello(), undefined],
 };
-for (const [name, prefix] of Object.entries(invalid)) {
+for (const [name, [greeting, prefix]] of Object.entries(invalid)) {
   void test(name, options, async (t) => {
     const f = fixture(t);
     const expected = direct(raw);
-    await f.listen(() => (prefix === undefined ? undefined : prefix + expected));
+    await f.listen(() => (prefix === undefined ? undefined : prefix + expected), f.path, greeting);
     assert.deepEqual(await f.run(), success(expected));
     f.witness(raw, 1, 1);
   });
@@ -248,7 +256,7 @@ void test("A7 keyed commit then EOF replays original bytes", options, async (t) 
   await f.listen((request) => {
     receipt = direct(request);
     committed = readFileSync(ledger);
-    return hello() + receipt.slice(0, -5);
+    return receipt.slice(0, -5);
   });
   const result = await f.run(input);
   f.witness(input, 1, 1);
