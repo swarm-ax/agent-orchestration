@@ -5,7 +5,13 @@ import { deferNow } from "../commands-dispatch/result.ts";
 import type { git } from "../commands/ledger/log-repo.ts";
 import { runGit, spawnTextExec } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { classifyOtherItem } from "./other-identity.ts";
+import { cleanRef } from "../projection/clean-ref.ts";
+import {
+  ambiguousPath,
+  classifyOtherItem,
+  parseGithubForge,
+  sameIdentity,
+} from "./other-identity.ts";
 import { foreignPr, plainForeign } from "./select-history.ts";
 
 // The labels that name no repository by themselves, as `_claim` reads them: `N`, `pr N`, `#N`,
@@ -13,8 +19,8 @@ import { foreignPr, plainForeign } from "./select-history.ts";
 const SHORT = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const NAMED = pythonRegex(String.raw`^([a-z0-9_.-]+)#([0-9]+)\Z`, "i");
 const SUFFIXED = pythonRegex(String.raw`^(?:pr-|#)?[0-9]+-[a-z0-9-]+\Z`, "i");
-// Python compares legacy rows through the cap reader only for rounds and decisions.
-const NON_CAP_LEGACY_EVENTS = new Set<unknown>([
+// The cap reader compares rounds and decisions. Other readers can still use work rows.
+const NON_CAP_WORK_EVENTS = new Set<unknown>([
   "select",
   "select-receipt",
   "select-floor",
@@ -44,7 +50,37 @@ const NON_CAP_LEGACY_EVENTS = new Set<unknown>([
 function selectionNotice(row: Record<string, unknown>): boolean | undefined {
   if (!plainForeign(row)) return;
   if (row.event === "review-round" || row.event === "review-cap") return true;
-  return NON_CAP_LEGACY_EVENTS.has(row.event) ? false : undefined;
+  return NON_CAP_WORK_EVENTS.has(row.event) ? false : undefined;
+}
+
+function workNotice(
+  row: Record<string, unknown>,
+  selecting: boolean,
+  match: boolean | undefined,
+): boolean | undefined {
+  if (selecting && match === true && selectionNotice(row) === false) return false;
+  return match;
+}
+
+/** Select can read a saved cap under either spelling of the verified pull request. */
+export function sameSelectionCap(
+  row: Record<string, unknown>,
+  { repo, ref, identity }: { repo: string; ref: string; identity: Record<string, unknown> },
+  allowAdapter: boolean,
+): boolean {
+  if (row.repo !== repo || identity.kind !== "pr" || !plainForeign(row)) return false;
+  if (row.ref !== ref && row.ref !== cleanRef(ref)) return false;
+  if (sameIdentity(row.ref_identity, identity)) return true;
+  if (!allowAdapter) return false;
+  // An adapter can prove the same PR independently of the checkout's fetch remote.
+  const fact = parseGithubForge(row.ref_identity);
+  return (
+    fact?.kind === "pr" &&
+    fact.repoPath === identity.repo_path &&
+    fact.itemId === identity.item_id &&
+    fact.route === undefined &&
+    !ambiguousPath(fact.repoPath)
+  );
 }
 
 const SHA = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
@@ -180,10 +216,10 @@ export function otherItems({
       const legacy = legacyShort(row, label);
       if (legacy === true && verifiedSelect) return selectionNotice(row);
       if (event === "review-cap") return;
-      if (legacy !== undefined) return legacy;
+      if (legacy !== undefined) return workNotice(row, selecting, legacy);
     }
     if (path === undefined || ref === undefined) return;
-    return classifyOtherItem(row, {
+    const match = classifyOtherItem(row, {
       repo,
       ref,
       path,
@@ -193,5 +229,6 @@ export function otherItems({
       isForeign,
       isDeclared: (name) => declaredNames().has(name),
     });
+    return workNotice(row, selecting, match);
   };
 }

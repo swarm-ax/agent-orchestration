@@ -78,6 +78,26 @@ export function otherAnswers(proven: (at: number) => Row): HistoryCase[] {
     cycle: "cycle-one",
   };
   return [
+    ...["ask", "close-and-redesign", "final-review"].flatMap((decision) =>
+      [pull, "github.com-acme-orchard#7"].map((ref) => ({
+        name: "slice 2: saved " + decision + " at " + ref,
+        args,
+        rows: [{ ...cap, ref, decision }],
+      })),
+    ),
+    {
+      name: "slice 2: saved decision with equivalent adapter proof",
+      args,
+      rows: [{ ...cap, ref_identity: adapter }],
+    },
+    {
+      name: "slice 2: versioned close takes precedence over a later ask",
+      args,
+      rows: [
+        { ...cap, decision: "close-and-redesign" },
+        { ...cap, decision: "ask", ref: "github.com-acme-orchard#7" },
+      ],
+    },
     {
       name: "other rows: a verified subordinate receipt beside a round",
       args,
@@ -146,12 +166,34 @@ export function otherDefers(proven: (at: number) => Row): (HistoryCase & { reaso
   const fetch = "github.com/acme/orchard";
   return [
     ...ambiguousPaths(proven, reason),
-    ...["ask", undefined].map((decision) => ({
+    ...["unknown", undefined].map((decision) => ({
       name: "other rows: unsupported cap " + String(decision),
       args,
       reason,
       rows: [{ ...proven(0), event: "review-cap", decision }],
     })),
+    {
+      name: "slice 2: own decision filtered by role",
+      args,
+      reason,
+      rows: [{ ...proven(0), event: "review-cap", decision: "ask", role: "reviewer" }],
+    },
+    {
+      name: "slice 2: a decision with conflicting adapter proof",
+      args,
+      reason,
+      rows: [
+        {
+          ...proven(0),
+          event: "review-cap",
+          decision: "ask",
+          ref_identity: {
+            ...adapter,
+            proof: { adapter: "github", target: "github.com/acme/grove#7" },
+          },
+        },
+      ],
+    },
     {
       name: "other rows: final decision with an uncertain receipt",
       args,
