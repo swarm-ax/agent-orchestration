@@ -13,7 +13,12 @@ import {
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+
+import {
+  classifyFailure,
+  parseFlakyRecoveryArtifact,
+  parseSignatures,
+} from "@swarm-ax/swarmready-tools/ci-recovery";
 
 import {
   DEFAULT_PROCESS_WEIGHT,
@@ -26,8 +31,8 @@ import {
 } from "../run-tests.ts";
 import { scratchRoot } from "../scratch-root.ts";
 
-const runner = fileURLToPath(new URL("../run-tests.ts", import.meta.url));
-const engineRoot = fileURLToPath(new URL("../../", import.meta.url));
+const runner = join(import.meta.dirname, "../run-tests.ts");
+const engineRoot = join(import.meta.dirname, "../..");
 
 void test("per-file deadlines use three times the weight with a 180 second minimum", (t) => {
   const file = "weighted.process.test.ts";
@@ -181,6 +186,23 @@ void test("the ledger burst waits for the other files in its shard", (t) => {
   assert.equal(files[2], burst);
 });
 
+const syntheticPressure = `
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const read = fs.readFileSync;
+fs.readFileSync = (path, ...options) => {
+  if (typeof path === "string" && (path.startsWith("/sys/fs/cgroup/") || path.startsWith("/proc/"))) {
+    if (path.endsWith("/cpu.pressure") || path === "/proc/pressure/cpu") {
+      if (process.env.TEST_PRESSURE === "missing") throw new Error("missing counters");
+      const total = process.env.TEST_PRESSURE === "low" ? 0 : Math.floor(performance.now() * 1_000);
+      return "some total=" + total;
+    }
+    throw new Error("no other synthetic counters");
+  }
+  return read(path, ...options);
+};
+syncBuiltinESMExports();
+`;
 const shortenFileTimeout = `
 const schedule = globalThis.setTimeout;
 globalThis.setTimeout = (callback, ms, ...args) =>
@@ -190,7 +212,7 @@ globalThis.setTimeout = (callback, ms, ...args) =>
 function hangingFile(block: boolean): string {
   return `
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { appendFileSync } from "node:fs";
 import { test } from "node:test";
 test("hang", async () => {
   const grandchild = spawn(process.execPath, ["-e", ${JSON.stringify(`
@@ -199,7 +221,8 @@ test("hang", async () => {
     setInterval(() => {}, 1_000);
   `)}]);
   await new Promise((ready) => grandchild.stdout.once("data", ready));
-  writeFileSync(import.meta.filename + ".ready", JSON.stringify([process.ppid, process.pid, grandchild.pid]));
+  appendFileSync(import.meta.filename + ".ready", JSON.stringify([process.ppid, process.pid, grandchild.pid]) + "\\n");
+  console.log("fixture entered hang");
   ${block ? "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);" : ""}
   await new Promise((done) => grandchild.on("exit", done));
 });
@@ -218,7 +241,10 @@ async function startHangingFiles(t: TestContext, files: string[], timeout: boole
   writeFileSync(join(cwd, "package.json"), '{"type":"module"}');
   for (const file of files) writeFileSync(join(cwd, file), hangingFile(timeout));
   const args = timeout
-    ? ["--import", `data:text/javascript,${encodeURIComponent(shortenFileTimeout)}`]
+    ? [
+        "--import",
+        `data:text/javascript,${encodeURIComponent(syntheticPressure + shortenFileTimeout)}`,
+      ]
     : [];
   const child = spawn(process.execPath, [...args, runner, "--group", "process", "--shard", "1/1"], {
     cwd,
@@ -240,7 +266,10 @@ async function startHangingFiles(t: TestContext, files: string[], timeout: boole
     markers.flatMap((path) => {
       if (!existsSync(path)) return [];
       const value = readFileSync(path, "utf8");
-      return value.endsWith("]") ? (JSON.parse(value) as number[]) : [];
+      return value
+        .trimEnd()
+        .split("\n")
+        .flatMap((line) => (line.endsWith("]") ? (JSON.parse(line) as number[]) : []));
     });
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
     stderr += chunk;
@@ -268,22 +297,29 @@ async function startHangingFiles(t: TestContext, files: string[], timeout: boole
       while (pids().some(stillAlive)) {
         await delay(20, undefined, { signal: deadline });
       }
-      return stderr;
+      return { stderr, stdout, pids: pids() };
     },
   };
 }
 
-const posixTest = { skip: process.platform === "win32", timeout: 12_000 };
+const posixTest = { skip: process.platform === "win32", timeout: 17_000 };
 
 void test(
-  "a file timeout reports the hung file and kills its process group",
-  posixTest,
+  "a deadlock under measured pressure fails both deadlines and kills both process groups",
+  { ...posixTest, skip: process.platform !== "linux" },
   async (t) => {
     const file = "hung.process.test.ts";
     const fixture = await startHangingFiles(t, [file], true);
-    const stderr = await fixture.result(AbortSignal.timeout(8_000), 1);
-    assert.match(stderr, /test file timed out after 180000ms: hung\.process\.test\.ts/u);
+    const { stderr, stdout, pids } = await fixture.result(AbortSignal.timeout(14_000), 1);
+    assert.equal(pids.length, 6);
+    assert.equal(
+      [...stderr.matchAll(/test file timed out after 180000ms: hung\.process\.test\.ts/gu)].length,
+      2,
+    );
     assert.match(stderr, /still-running files: \["hung\.process\.test\.ts"\]/u);
+    assert.match(stdout, /Retrying 1 files in isolation \(concurrency 1\)/u);
+    assert.equal([...stdout.matchAll(/fixture entered hang/gu)].length, 2);
+    assert.doesNotMatch(stdout, /SWARMREADY_INTERMITTENT_TEST/u);
   },
 );
 
@@ -299,7 +335,7 @@ for (const [signal, code] of [
       const fixture = await startHangingFiles(t, files, false);
       const deadline = AbortSignal.timeout(5_000);
       assert.ok(fixture.child.kill(signal));
-      const stderr = await fixture.result(deadline, code);
+      const { stderr } = await fixture.result(deadline, code);
       assert.match(
         stderr,
         /still-running files: \["first\.process\.test\.ts","second\.process\.test\.ts"\]/u,
@@ -307,3 +343,259 @@ for (const [signal, code] of [
     },
   );
 }
+
+const timeoutFixture = `
+import { test } from "node:test";
+import { existsSync, writeFileSync } from "node:fs";
+test("slow operation", { timeout: 1_150 }, async () => {
+  const marker = import.meta.filename + ".attempted";
+  if (existsSync(marker)) return;
+  writeFileSync(marker, "");
+  await new Promise((done) => setTimeout(done, 1_250));
+});
+`;
+const abortFixture = timeoutFixture
+  .replace(
+    "import { test }",
+    'import { setTimeout as sleep } from "node:timers/promises"; import { test }',
+  )
+  .replace("{ timeout: 1_150 }", "{ timeout: 4_000 }")
+  .replace(
+    "await new Promise((done) => setTimeout(done, 1_250));",
+    "await sleep(2_000, undefined, { signal: AbortSignal.timeout(1_150) });",
+  );
+const artifactFile = "swarmready-flaky-recovery.json";
+
+function inject(t: TestContext, fixtures: readonly string[], pressure = "high") {
+  const cwd = mkdtempSync(join(scratchRoot(), "ao-recovery-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "package.json"), '{"type":"module"}');
+  const summary = join(cwd, "summary.md");
+  fixtures.forEach((source, index) =>
+    writeFileSync(join(cwd, `fixture-${index}.process.test.ts`), source),
+  );
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      `data:text/javascript,${encodeURIComponent(syntheticPressure)}`,
+      runner,
+      "--group",
+      "process",
+      "--shard",
+      "1/1",
+    ],
+    {
+      cwd,
+      encoding: "utf8",
+      timeout: 12_000,
+      env: {
+        ...process.env,
+        NODE_TEST_CONTEXT: undefined,
+        AO_ENGINE_TEST_CONCURRENCY: "4",
+        TEST_PRESSURE: pressure,
+        GITHUB_STEP_SUMMARY: summary,
+      },
+    },
+  );
+  assert.ifError(result.error);
+  return { ...result, cwd, summary, artifact: join(cwd, artifactFile) };
+}
+
+void test(
+  "isolated recovery emits an S2 artifact and pressure summary",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const result = inject(t, [timeoutFixture]);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /Retrying 1 files in isolation \(concurrency 1\)/u);
+    assert.match(
+      result.stdout,
+      /SWARMREADY_INTERMITTENT_TEST fixture-0\.process\.test\.ts::slow operation/u,
+    );
+    const pressure = /\d+ms isolated; pressure (.+)/u.exec(
+      readFileSync(result.summary, "utf8"),
+    )?.[1];
+    assert.ok(pressure !== undefined);
+    const windows = JSON.parse(pressure) as { coverage: number; cpuSome: number }[];
+    assert.ok(windows.some(({ coverage, cpuSome }) => coverage >= 0.5 && cpuSome >= 0.25));
+    const raw = readFileSync(result.artifact);
+    assert.ok(raw.length <= 128 * 1024);
+    const parsed = parseFlakyRecoveryArtifact(JSON.parse(raw.toString("utf8")));
+    assert.ok(parsed.ok, parsed.reason ?? "");
+    assert.deepEqual(
+      parsed.artifact.entries.map(({ file, tests, triggers }) => ({ file, tests, triggers })),
+      [{ file: "fixture-0.process.test.ts", tests: ["slow operation"], triggers: ["cpuSome"] }],
+    );
+    await assertRecorderDeduplicates(result.cwd);
+  },
+);
+
+void test(
+  "AbortSignal.timeout is eligible under measured pressure",
+  { skip: process.platform !== "linux" },
+  (t) => {
+    const result = inject(t, [abortFixture]);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(
+      result.stdout,
+      /SWARMREADY_INTERMITTENT_TEST fixture-0\.process\.test\.ts::slow operation/u,
+    );
+  },
+);
+
+for (const [name, fixtures, pressure, reason] of [
+  [
+    "mixed assertion and timeout",
+    [
+      timeoutFixture,
+      `import assert from "node:assert/strict";
+      import { test } from "node:test";
+      test("assertion", () => assert.fail("Test timed out: this assertion must veto retry"));
+`,
+    ],
+    "high",
+    /functional/u,
+  ],
+  ["four failing files", Array<string>(4).fill(timeoutFixture), "high", /too-many-files/u],
+  ["low pressure", [timeoutFixture], "low", /performance/u],
+  ["missing pressure", [timeoutFixture], "missing", /unmeasured/u],
+  [
+    "native crash",
+    [
+      timeoutFixture,
+      'import { test } from "node:test"; test("crash", () => process.kill(process.pid, "SIGSEGV"));',
+    ],
+    "high",
+    /functional/u,
+  ],
+] as const) {
+  void test(`no isolated rerun after ${name}`, { skip: process.platform !== "linux" }, (t) => {
+    const result = inject(t, fixtures, pressure);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, reason);
+    assert.doesNotMatch(result.stdout, /Retrying|SWARMREADY_INTERMITTENT_TEST/u);
+    assert.equal(existsSync(result.artifact), false);
+  });
+}
+
+async function assertRecorderDeduplicates(cwd: string) {
+  execFileSync("zip", ["-X", "-q", "recovery.zip", artifactFile], { cwd });
+  const archive = readFileSync(join(cwd, "recovery.zip"));
+  const path = ".github/workflows/typescript.yml";
+  const run = {
+    id: 42,
+    status: "completed",
+    run_attempt: 1,
+    conclusion: "success",
+    event: "merge_group",
+    head_repository: { full_name: "example/repo" },
+    path,
+    created_at: "2026-12-27T10:00:00Z",
+    updated_at: "2026-12-27T10:02:00Z",
+  };
+  const issues: { number: number; title: string; body: string; state: string }[] = [];
+  const comments: { body: string }[] = [];
+  const request = (route: string, data?: { title: string; body: string }) => {
+    if (route === `/actions/runs/${run.id}`) return Response.json(run);
+    if (route.startsWith(`/actions/runs/${run.id}/artifacts?`))
+      return Response.json({
+        total_count: 1,
+        artifacts: [
+          {
+            id: 100,
+            name: "swarmready-flaky-recovery-ts-process-0-1",
+            expired: false,
+            size_in_bytes: archive.length,
+            created_at: "2026-12-27T10:01:00Z",
+          },
+        ],
+      });
+    if (route.startsWith("/issues?")) return Response.json(issues);
+    if (route.startsWith("/issues/1/comments?")) return Response.json(comments);
+    if (route === "/issues" && data)
+      return Response.json(issues.push({ ...data, number: 1, state: "open" }));
+    if (route === "/issues/1/comments" && data) return Response.json(comments.push(data));
+    throw new Error(`Unexpected S2 request ${route}`);
+  };
+  const entry = import.meta.resolve("@swarm-ax/swarmready-tools/ci-recovery");
+  const { recover } = (await import(new URL("./github.js", entry).href)) as {
+    recover: (
+      options: object,
+      request: (route: string) => Promise<Response>,
+      logs: () => never,
+      summary: (line: string) => void,
+      download: () => Promise<Buffer>,
+    ) => Promise<void>;
+  };
+  const summaries: string[] = [];
+  const record = () =>
+    recover(
+      {
+        runId: run.id,
+        repository: "example/repo",
+        workflowPaths: [path],
+        operation: "record",
+        recordGreenArtifacts: true,
+      },
+      (route, data?: { title: string; body: string }) => Promise.resolve(request(route, data)),
+      () => assert.fail("no previous attempt logs expected"),
+      (line) => {
+        summaries.push(line);
+      },
+      () => Promise.resolve(archive),
+    );
+  await record();
+  await record();
+  assert.deepEqual(summaries, []);
+  assert.deepEqual(
+    issues.map(({ title }) => title),
+    ["Flaky test: fixture-0.process.test.ts"],
+  );
+  assert.match(issues[0]?.body ?? "", /flaky-occurrence:42:1:/u);
+  assert.equal(comments.length, 0);
+  run.id++;
+  await record();
+  await record();
+  assert.equal(issues.length, 1);
+  assert.equal(comments.length, 1);
+  assert.match(comments[0]?.body ?? "", /flaky-occurrence:43:1:/u);
+}
+
+void test("S2 recognizes Actions download timeout signatures in a failed setup step", () => {
+  const signatures = parseSignatures(
+    JSON.parse(
+      readFileSync(
+        new URL("../../../.github/swarmready/ci-recovery/signatures.json", import.meta.url),
+        "utf8",
+      ),
+    ),
+  );
+  const result = classifyFailure(
+    {
+      complete: true,
+      logs: [
+        [
+          "2026-12-27T10:00:00.0000000Z ##[group]Prepare all required actions",
+          "2026-12-27T10:00:01.0000000Z ##[endgroup]",
+          "2026-12-27T10:00:02.0000000Z ##[error]Failed to resolve action download info. The HTTP request timed out after 00:01:40.",
+        ].join("\n"),
+      ],
+      jobSteps: [
+        [
+          {
+            name: "Set up job",
+            number: 1,
+            status: "completed",
+            conclusion: "timed_out",
+            started_at: "2026-12-27T10:00:00Z",
+            completed_at: "2026-12-27T10:00:03Z",
+          },
+        ],
+      ],
+    },
+    signatures,
+  );
+  assert.equal(result.classification, "infrastructure", result.summary);
+  assert.ok(result.signatures.includes("actions-download-info"));
+});
