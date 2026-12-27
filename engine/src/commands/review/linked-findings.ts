@@ -87,7 +87,7 @@ export function linkedFindings(
 ): LinkedVerdict {
   const own = new Set(input.pr);
   const linked = linkedRows(input.pr, input.issues);
-  distinctRuns(linked);
+  distinctRuns(linked.map(({ ref, row }) => ({ ref, row })));
   const rows = linked.map((source) => ({ ...source.row, [SOURCE]: source }));
   const issueRule = (index: number) => {
     const source = linked[index];

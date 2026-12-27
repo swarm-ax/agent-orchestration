@@ -307,7 +307,7 @@ export function openFindings(
 ): Row[] {
   if (!rows.every(reviewRowShape)) throw new Error("repair the malformed review round");
   const refs = linked.refs ?? [];
-  const counts = refRounds(rows, refs, options);
+  const counts = refRounds(rows, refs, { ...options });
   const author = (run: unknown) => {
     const key = runKey(run);
     return independence === undefined || (key !== undefined && independence.authors.has(key));

@@ -65,7 +65,7 @@ export function verificationAction(input: VerificationInput, row: Row): string {
     ["base", base],
     ["head", head],
     ["approval", "OWNER_WAIVER_REF"],
-    ["verification", items],
+    ["verification", items.map((s): PyJson => s)],
   ]);
   action +=
     `; or have the owner run "\${EDITOR:-vi}" ${shellQuote(input.assets)} and append ` +

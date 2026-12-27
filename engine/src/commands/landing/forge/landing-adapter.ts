@@ -22,7 +22,8 @@ const isIndex = (key: string): boolean => INDEX.test(key) && Number(key) < 2 ** 
 function reordered(value: PyJson): boolean {
   if (isList(value)) return value.some(reordered);
   if (!isDict(value)) return false;
-  for (const [key, item] of value) {
+  for (const key of value.keys()) {
+    const item = value.get(key) ?? null;
     if (isIndex(key) || reordered(item)) return true;
   }
   return false;
@@ -48,7 +49,7 @@ function plain(value: PyJson): Json {
   if (isList(value)) return value.map(plain);
   if (!isDict(value)) return value;
   const entries: [string, Json][] = [];
-  for (const [key, item] of value) entries.push([key, plain(item)]);
+  for (const key of value.keys()) entries.push([key, plain(value.get(key) ?? null)]);
   return Object.fromEntries(entries);
 }
 
@@ -84,7 +85,7 @@ export function landingAdapter(ports: ForgePorts, a: LandArgs): LandingAdapter {
       const args = (optStr(a, "target") ?? "") === target ? a : { ...a, target };
       const options = { attestation: attestation === undefined ? null : toPy(attestation) };
       try {
-        return rangeOf(landingForgeCall(ports, args, "read", null, options) as PyObject);
+        return rangeOf(landingForgeCall(ports, args, "read", null, { ...options }) as PyObject);
       } catch (error) {
         if (!(error instanceof PyValueError)) throw error;
         const recovery = error instanceof RecoverableError ? error.recovery : undefined;

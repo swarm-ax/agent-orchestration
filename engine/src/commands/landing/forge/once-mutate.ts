@@ -29,7 +29,11 @@ function verifyBase(run: OneCallRun, base: PyJson, blob: PyJson): void {
     item: run.item,
     adapter: (a["adapter"] ?? null) as PyJson,
   };
-  const [ok, reason] = isBaseInvariant(run.ports.git, check, { deadline: run.deadline ?? null });
+  const [ok, reason] = isBaseInvariant(
+    run.ports.git,
+    { ...check },
+    { deadline: run.deadline ?? null },
+  );
   if (!ok) throw new LandingRetry(`${reason} before execution`);
 }
 
@@ -43,8 +47,8 @@ function unknownOutcome(run: OneCallRun, error: QueueOutcomeUnknown): QueueOutco
     try {
       settled(run, () =>
         a["adapter"] === "github"
-          ? githubOneCallState(ports, a, run.admission, options)
-          : adapterAdmission(ports, a, run.admission, current, options),
+          ? githubOneCallState({ ...ports }, a, run.admission, options)
+          : adapterAdmission({ ...ports }, a, run.admission, current, options),
       );
     } catch (status) {
       // Past the pending marker Python's status check decides what it adds (G3): the outcome
@@ -93,6 +97,6 @@ export function mutate(
     throw error;
   }
   markAdmitted(run);
-  saveAdmission(ports, run.admission, run.current);
+  saveAdmission({ ...ports }, run.admission, run.current);
   return live;
 }

@@ -55,6 +55,13 @@ export function githubOneCallState(
   return [head, branch, issues];
 }
 
+const isRemoval = (issues: readonly string[] | PyObject): issues is PyObject =>
+  issues instanceof Map;
+
+export function issueValue(issues: readonly string[] | PyObject): PyJson {
+  return isRemoval(issues) ? new Map(issues) : issues.map((s): PyJson => s);
+}
+
 /** What `_github_landing_state` does with GitHub's `status` once the retry is confirmed. */
 function githubStatus(
   ports: AdmissionPorts,
@@ -64,12 +71,12 @@ function githubStatus(
   reviewed: PyObject | null,
 ): void {
   if (status === "queued" || status === "merged") {
-    if (reviewed !== null && !sameItem(issues, a["_linked_issues"] as PyJson))
+    if (reviewed !== null && !sameItem(issueValue(issues), a["_linked_issues"] as PyJson))
       throw new PyValueError("forge linked issues changed while checking the reviewed range");
     confirmAdmission(ports, a, admission, status, head, branch, reviewed);
   }
   if (status === "removed") {
-    if (!isDict(issues)) throw new Defer("a removal event that is not a dict");
+    if (!isRemoval(issues)) throw new Defer("a removal event that is not a dict");
     const reason = issues.get("reason") ?? null;
     const why = pyTruthy(reason) ? reason : "GitHub supplied no reason";
     removedFromQueue(a, why, issues.get("id") ?? null);

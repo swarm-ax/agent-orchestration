@@ -96,7 +96,13 @@ function adapterError(
     return error;
   const pending = options.pendingChecks ?? [];
   if (operation === "queue" || operation === "merge") {
-    if (operation === "queue" && isPendingChecksRejection(error, pending))
+    if (
+      operation === "queue" &&
+      isPendingChecksRejection(
+        error,
+        pending.map((s): unknown => s),
+      )
+    )
       return pendingHold(current, pending);
     const late = options.recoverQueue === true || error instanceof TimeoutExpired;
     const unknown = late && !adapterQueueRejected(error);

@@ -114,7 +114,7 @@ function score(value: PyJson, escalation: boolean): boolean {
 function rungShape(row: PyObject): boolean {
   const [candidates, scores] = [row.get("candidates"), row.get("score_breakdown")];
   if (!rung(row.get("rung")) || !Array.isArray(candidates) || !candidates.every(rung)) return false;
-  const named = candidates as string[];
+  const named = candidates.map((v) => v as string);
   if (named[0] !== row.get("rung")) return false;
   if (new Set(named).size !== named.length || !sameSet(keys(scores), named)) return false;
   const escalation = row.get("escalation") === true;
@@ -127,15 +127,15 @@ function rungShape(row: PyObject): boolean {
  * only rows whose run ID has the selection's key.
  */
 function validReceipt(row: PyObject): boolean {
-  const optional = row.get("role") === "orchestrator" ? [null] : [];
+  const optional = (v: PyJson | undefined) => row.get("role") === "orchestrator" && v === null;
   const ref = row.get("ref");
   return (
     stamp(row) !== undefined &&
     typeof row.get("repo") === "string" &&
     (ref === null || typeof ref === "string") &&
     ROLES.includes(row.get("role") as string) &&
-    [...TIERS, ...optional].includes(row.get("complexity") as string) &&
-    [...RISKS, ...optional].includes(row.get("risk") as string) &&
+    (optional(row.get("complexity")) || TIERS.includes(row.get("complexity") as string)) &&
+    (optional(row.get("risk")) || RISKS.includes(row.get("risk") as string)) &&
     typeof row.get("provisional") === "boolean" &&
     serviceTiers.includes(row.get("service_tier") as string) &&
     rubricShape(row) &&

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { gitEnv, runGit, spawnExec } from "./entry.ts";
+import { gitEnv, runGit, spawnExec, spawnUtf8Exec } from "./entry.ts";
 
 const root = new URL("../../../", import.meta.url);
 const reference = String.raw`
@@ -115,4 +115,21 @@ void test("never runs askpass helpers when credentials are requested", async () 
     child.kill();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+void test("UTF-8 stdin preserves a BOM and non-ASCII text and rejects malformed bytes", () => {
+  const run = (input: Uint8Array) =>
+    spawnUtf8Exec({
+      file: process.execPath,
+      args: ["-e", "process.stdin.pipe(process.stdout)"],
+      cwd: process.cwd(),
+      env: {},
+      timeoutMs: 10000,
+      input,
+    });
+  const input = Buffer.from("\ufeffcafé ☕\n");
+  const result = run(input);
+  assert.equal(result.kind, "exit");
+  assert.deepEqual(result.stdout, input);
+  assert.equal(run(Uint8Array.of(0xff)).kind, "error");
 });

@@ -40,7 +40,10 @@ export function finishPlan(
     ...preflight.coordinates,
     ["base", (a["base"] ?? null) as PyJson],
     ["ledger_repo", input.repo],
-    ["linked_issues", canonicalLinkedIssues(preflight.current.get("linked_issues"))],
+    [
+      "linked_issues",
+      canonicalLinkedIssues(preflight.current.get("linked_issues")).map((s): PyJson => s),
+    ],
     ["policy", fingerprint(inputs)],
     ["evidence", fingerprint(evidence)],
   ]);

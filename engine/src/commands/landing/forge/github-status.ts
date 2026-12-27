@@ -129,8 +129,11 @@ function notAdmitted(
   const result: QueueStatus = new Map([
     ["status", "not admitted"],
     ["reason", `no queue entry (merge state ${mergeState(pull)})`],
-    ["pending_checks", skipped.length > 0 ? skipped : named("pending")],
-    ["failed_checks", named("failed")],
+    [
+      "pending_checks",
+      skipped.length > 0 ? skipped.map((s): PyJson => s) : named("pending").map((s): PyJson => s),
+    ],
+    ["failed_checks", named("failed").map((s): PyJson => s)],
     ...meta,
   ]);
   if (skipped.length > 0) {

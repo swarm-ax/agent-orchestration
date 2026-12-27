@@ -24,11 +24,16 @@ const EMPTY_SHA = createHash("sha256").digest("hex");
 const BIG: { readonly bigint: true } = { bigint: true };
 const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = fs.constants;
 
-export type LedgerScan = {
+export class LedgerScan {
+  constructor(real: string, archives: readonly string[], read: () => Iterable<Buffer>) {
+    this.real = real;
+    this.archives = archives;
+    this.readActiveChunks = read;
+  }
   readonly real: string;
   readonly archives: readonly string[];
   readonly readActiveChunks: () => Iterable<Buffer>;
-};
+}
 export type LedgerRecorderOptions = {
   readonly maxHashBytes?: number;
   readonly maxRacyArchiveHashBytes?: number;
@@ -259,7 +264,7 @@ function streamActive(
     }
     drained = true;
   };
-  fn({ real: base.real, archives: base.archives, readActiveChunks });
+  fn(new LedgerScan(base.real, base.archives, readActiveChunks));
   if (!drained) deferNow("ledger stream was not drained to EOF");
   const hash = hasher.digest("hex");
   if (fd !== undefined) {
@@ -300,7 +305,7 @@ function scanMissing(abs: string, fn: (v: LedgerScan) => void): LedgerSnap {
   const p = dirname(at);
   const pReal = statOpt(p, true)?.isDirectory() === true ? realpathOpt(p) : undefined;
   if (pReal === undefined || statOpt(at, false) !== null) deferNow("ledger ancestor invalid");
-  fn({ real: abs, archives: [], readActiveChunks: () => [] });
+  fn(new LedgerScan(abs, [], () => []));
   if (statOpt(at, false) !== null || realpathOpt(p) !== pReal) deferNow("ledger parent appeared");
   return { kind: "missing", loc: [abs, at, p, pReal] };
 }

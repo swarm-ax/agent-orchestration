@@ -21,8 +21,8 @@ import type { StateStore } from "./store.ts";
 
 /** The file at `path` now, as SQLite opens it (links followed). */
 const identity = (path: string): string => {
-  const { dev, ino } = statSync(path, { bigint: true });
-  return `${String(dev)}:${String(ino)}`;
+  const stat = statSync(path, { bigint: true });
+  return `${String(stat.dev)}:${String(stat.ino)}`;
 };
 
 /** Throws unless `db` is still the file at `path`, in WAL mode at the running schema. */

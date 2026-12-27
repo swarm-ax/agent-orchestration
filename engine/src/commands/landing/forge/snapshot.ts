@@ -221,8 +221,8 @@ export function statusSnapshot(
             at(pull, "headRefOid"),
             at(pull, "baseRefName"),
             timing,
-          )
-        : sortedText(new Set(issueRefs(host, nodes))),
+          ).map((s): PyJson => s)
+        : sortedText(new Set(issueRefs(host, nodes))).map((s): PyJson => s),
     );
   // A `_linked_issues` list GitHub sent would stay, and Python tells it from the tuple it reads.
   if (!meta.has("_linked_issues") && (pull as PyObject).has("_linked_issues"))

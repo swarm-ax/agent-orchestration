@@ -74,13 +74,16 @@ function github(
     if (pyTruthy(options.mergeQueueChecks))
       request.set("merge_queue_checks", options.mergeQueueChecks ?? null);
     if (current?.has("linked_issues") === true)
-      request.set("expected_linked_issues", canonicalLinkedIssues(current.get("linked_issues")));
+      request.set(
+        "expected_linked_issues",
+        canonicalLinkedIssues(current.get("linked_issues")).map((s): PyJson => s),
+      );
   }
   if (operation === "status") {
     request.set("admitted", pyEq(at(current ?? undefined, "decision"), "queued"));
     request.set("enqueued_at", current?.get("enqueued_at") ?? null);
   }
-  return githubLanding(ports.gh, request, options);
+  return githubLanding(ports.gh, request, { ...options });
 }
 
 /** Runs `operation` (read, status, queue or merge) on the forge `a` names. */
@@ -109,6 +112,9 @@ export function landingForgeCall(
     answer = forgeState(ports, path);
   } else if (a["adapter"] === "github")
     answer = github(ports, a, operation, request, current, options);
-  else answer = runExecutableAdapter(ports.gh, a["adapter"], operation, request, current, options);
+  else
+    answer = runExecutableAdapter(ports.gh, a["adapter"], operation, request, current, {
+      ...options,
+    });
   return operation === "read" ? checkedRead(a, answer, options.attestation ?? null) : answer;
 }

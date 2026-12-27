@@ -33,7 +33,7 @@ export function liveRange(
     const target = at(current, "target");
     if (typeof target !== "string") throw new Defer("a target that is not text");
     const issues = plan.useQueue
-      ? canonicalLinkedIssues(current.get("linked_issues"))
+      ? canonicalLinkedIssues(current.get("linked_issues")).map((s): PyJson => s)
       : [...ports.closingIssues(target, at(live, "head"), at(live, "base_ref"))];
     live = new Map(live).set("linked_issues", issues);
   }

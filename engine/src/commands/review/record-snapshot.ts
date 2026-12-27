@@ -85,8 +85,7 @@ function snapshot(path: string, ports: Ports, invalidates: TailInvalidates) {
     lines: retained(readLines(scan)),
     before: captureLedgerRevision(abs),
   }));
-  const use = <T>(work: () => T) => withLedgerSnapshot(path, lines, work);
-  const entries = use(() => deferBeforeLock(ports));
+  const entries = withLedgerSnapshot(path, lines, () => deferBeforeLock(ports));
   // Journal verification can hash the prefix and recent archives. Do that before locking.
   if (!journal.verify({ invalidates })) return undefined;
   const current = () => {
@@ -94,7 +93,7 @@ function snapshot(path: string, ports: Ports, invalidates: TailInvalidates) {
     if (existsSync(dirname(abs))) archivesOf(abs, fail);
     return unaffectedTail(before, captureLedgerRevision(abs), abs, invalidates);
   };
-  return { use, entries, current };
+  return { lines, entries, current };
 }
 
 const scanConflicts = new Set([
@@ -133,7 +132,7 @@ export function withReviewSnapshot<T>(
     const result = underReviewsLock(real, ports.locks, () => {
       if (real !== ports.realpath(path) || !view.current()) return undefined;
       ports.refresh();
-      return { answer: view.use(() => work(view.entries())) };
+      return { answer: withLedgerSnapshot(path, view.lines, () => work(view.entries())) };
     });
     if (result) return result.answer;
   }

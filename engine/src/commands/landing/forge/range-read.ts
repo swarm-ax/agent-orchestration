@@ -48,7 +48,7 @@ function checkout(ports: RangeReadPorts, root: string, repo: string): void {
 function texts(issues: readonly PyJson[]): string[] {
   if (!issues.every((issue) => typeof issue === "string"))
     throw new Defer("Python's ForgeItem.parse decides a linked issue that is not text");
-  return issues as string[];
+  return issues.map((issue): string => issue);
 }
 
 /** F9.4: the read, and the error Python raises when it fails. */

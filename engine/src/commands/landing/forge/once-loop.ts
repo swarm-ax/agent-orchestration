@@ -7,8 +7,7 @@ import { attemptMarkerPath, targetLockPath } from "./markers.ts";
 import { attemptOnce } from "./once-attempt.ts";
 import type { OneCallPlan } from "./once-plan.ts";
 import type { OneCallInput, OneCallPorts } from "./once-ports.ts";
-import { checkDeadline, pendingNames, UNFINISHED } from "./once-run.ts";
-import type { OneCallRun } from "./once-run.ts";
+import { checkDeadline, pendingNames, type OneCallRun, UNFINISHED } from "./once-run.ts";
 import { policyBlobOidLocal } from "./policy-blob.ts";
 import { boundedLock, PyTimeoutError } from "./state-files.ts";
 import type { SleepClock } from "./state-files.ts";
@@ -25,7 +24,13 @@ function oneCallRun(
 ): OneCallRun {
   const operation = input.useQueue ? "queue" : "merge";
   const adapter = (a["adapter"] ?? null) as string | null;
-  const key = [adapter, plan.target, plan.baseRef, plan.head, operation];
+  const key: Parameters<typeof attemptMarkerPath>[2] = [
+    adapter,
+    plan.target,
+    plan.baseRef,
+    plan.head,
+    operation,
+  ];
   return {
     ...plan,
     ports,

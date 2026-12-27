@@ -127,10 +127,12 @@ export function spawned(
   // CPython starts the program and times out before reading it, or raises OSError if it cannot start.
   if (seconds !== undefined && seconds <= 0) throw new Defer("only a spawn decides this timeout");
   const outcome = ctx.exec({
-    ...program,
+    file: program.file,
+    args: program.args,
     cwd: ctx.cwd,
     env,
     timeoutMs: seconds === undefined ? undefined : Math.ceil(seconds * 1000),
+    input: program.input,
   });
   if (outcome.kind === "timeout") throw new TimeoutExpired(timeout ?? 0);
   if (outcome.kind === "error") {

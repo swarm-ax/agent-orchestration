@@ -104,7 +104,7 @@ export function earlierAttempt(
     run.stage.effected = true;
     clearAttemptMarker(ports.files, run.markerPath);
   } else if (pyEq(state, "admitted")) {
-    saveAdmission(ports, run.admission, run.current);
+    saveAdmission({ ...ports }, run.admission, run.current);
     throw new LandingSettled(run.useQueue ? "queued" : "merged");
   } else if (pyEq(state, "pending")) throw new QueueOutcomeUnknown(UNFINISHED);
 }

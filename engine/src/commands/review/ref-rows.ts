@@ -1,7 +1,7 @@
 // #617 P4b: `orch_repo_identity.ref_rows` over `reviewEntries` and `reviewGit`.
 import { Buffer } from "node:buffer";
 
-import { spawnExec } from "../../core/entry.ts";
+import { spawnUtf8Exec } from "../../core/entry.ts";
 import type { PyObject } from "../landing/forge/py-json.ts";
 import { repoKey } from "../landing/identity.ts";
 import { ledgerRefKey } from "./ledger-fields.ts";
@@ -37,7 +37,7 @@ export function refRows(
     GIT_ALLOW_PROTOCOL: "",
     GIT_OPTIONAL_LOCKS: "0",
   };
-  const git = o.git ?? reviewGit(spawnExec, { cwd: dir, env, keepEnv: Object.keys(env) });
+  const git = o.git ?? reviewGit(spawnUtf8Exec, { cwd: dir, env, keepEnv: Object.keys(env) });
   const [rk, rows, ids] = [ledgerRefKey(ref), [] as Entry[], new Set<string>()];
   for (const [pos, row] of reviewEntries(path, events ? { events, strict } : { strict })) {
     const found = shas(row);
@@ -58,7 +58,7 @@ export function refRows(
     out.stdout
       .split("\n")
       .filter((l) => l.endsWith(" commit"))
-      .map((l) => l.split(" ")[0]),
+      .map((l) => l.split(" ")[0] ?? ""),
   );
   for (const [, r] of rows)
     if (typeof r.get("repo") === "string" && shas(r).some((s) => live.has(s)))

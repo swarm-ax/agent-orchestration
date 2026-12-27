@@ -220,12 +220,16 @@ export function recordInferredLineage(
 ): { readonly entry: PrLineageEntry; readonly inference?: LineageInference } {
   if (!isFullOid(input.closedHeadSha))
     throw new RangeError("closedHeadSha must be a full lowercase hex object id");
-  return store.tx((db) => {
+  return store.tx((db): ReturnType<typeof recordInferredLineage> => {
     const view = inTransaction(db, store.path);
     const own = rowOf(db, input.repo, input.prRef);
     const replay =
       own?.closed_head_sha === input.closedHeadSha
-        ? listRecentPrLineage(view, input.repo, 0).find((row) => row.prRef === input.prRef)
+        ? listRecentPrLineage(
+            { db, path: view.path, read: (fn) => view.read(fn), close: () => view.close() },
+            input.repo,
+            0,
+          ).find((row) => row.prRef === input.prRef)
         : undefined;
     if (replay !== undefined) return { entry: replay };
     const inferred = inferAdmitted(db, store.path, input, own);

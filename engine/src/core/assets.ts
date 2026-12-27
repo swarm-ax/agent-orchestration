@@ -43,7 +43,7 @@ export function parseAssets(
     ...(plain === undefined ? {} : { plain }),
     ...(trackDecimals ? { wholeDecimal: markDecimal } : {}),
   };
-  const assets = parseYaml(text, options);
+  const assets = parseYaml(text, { ...options });
   if (assets === null) return { ok: true, assets: new Map() };
   if (assets instanceof Map) return { ok: true, assets };
   return { ok: false, reason: "not-a-mapping", message: `${path}: expected a top-level mapping` };
