@@ -198,6 +198,28 @@ const directAbortFixture = timeoutFixture
   .replace("{ timeout: 1_150 }", "{ timeout: 4_000 }")
   .replace("await new Promise", "const signal = AbortSignal.timeout(1_150); await new Promise")
   .replace("1_250));", "1_250)); signal.throwIfAborted();");
+const fetchTimeoutFixture = timeoutFixture
+  .replace(
+    "import { test }",
+    'import { createServer } from "node:http"; import { once } from "node:events"; import { test }',
+  )
+  .replace("{ timeout: 1_150 }", "{ timeout: 4_000 }")
+  .replace(
+    "await new Promise((done) => setTimeout(done, 1_250));",
+    `
+    const server = createServer((_request, _response) => {
+      // Leave the response open until the fetch deadline expires.
+    });
+    server.listen(0, "127.0.0.1");
+    try {
+      await once(server, "listening");
+      await fetch("http://127.0.0.1:" + server.address().port, { signal: AbortSignal.timeout(1_150) });
+    } finally {
+      server.close();
+      server.closeAllConnections();
+    }
+  `,
+  );
 const sqliteBusyFixture = timeoutFixture
   .replace("import { test }", 'import { DatabaseSync } from "node:sqlite"; import { test }')
   .replace("{ timeout: 1_150 }", "{ timeout: 4_000 }")
@@ -280,6 +302,7 @@ void test(
 for (const [failure, fixture] of [
   ["an AbortError caused by AbortSignal.timeout", abortFixture],
   ["a direct AbortSignal.timeout DOMException", directAbortFixture],
+  ["a loopback fetch AbortSignal.timeout", fetchTimeoutFixture],
   ["a node:sqlite SQLITE_BUSY error", sqliteBusyFixture],
 ] as const) {
   void test(
@@ -319,6 +342,19 @@ for (const [name, fixtures, pressure, reason] of [
         after(() => { throw new Error("top-level cleanup failed"); });
       test("slow operation"`,
       ),
+    ],
+    "high",
+    /functional/u,
+  ],
+  [
+    "an ordinary Error with fetch's timeout message",
+    [
+      timeoutFixture
+        .replace("{ timeout: 1_150 }", "{ timeout: 4_000 }")
+        .replace(
+          "1_250));",
+          '1_250)); throw new Error("The operation was aborted due to timeout");',
+        ),
     ],
     "high",
     /functional/u,
