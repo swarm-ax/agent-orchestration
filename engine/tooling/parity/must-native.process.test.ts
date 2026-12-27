@@ -249,7 +249,7 @@ log) ${fallsBack} ;;`,
 
 void test("the sandbox hides the checkout and runs the requested entry point", () => {
   const boxed = hideSource({ file: "candidate", lead: ["--example"] }, dir);
-  const mask = boxed.lead.indexOf("--tmpfs");
+  const mask = boxed.lead.lastIndexOf("--tmpfs");
   assert.equal(boxed.file, "bwrap");
   assert.ok(mask >= 0);
   assert.deepEqual(boxed.lead.slice(mask + 1), [
@@ -258,4 +258,12 @@ void test("the sandbox hides the checkout and runs the requested entry point", (
     "candidate",
     "--example",
   ]);
+});
+
+void test("the sandbox gives a cache under /tmp a trusted parent before binding it", () => {
+  const root = "/tmp/fixture";
+  const boxed = hideSource({ file: "candidate", lead: [] }, root);
+  const bind = boxed.lead.indexOf("--bind");
+  assert.ok(bind >= 2);
+  assert.deepEqual(boxed.lead.slice(bind - 2, bind + 3), ["--tmpfs", "/tmp", "--bind", root, root]);
 });

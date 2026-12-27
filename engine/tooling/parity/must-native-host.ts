@@ -49,6 +49,9 @@ export function hideSource(engine: Engine, root: string): Engine {
       "/dev",
       "--proc",
       "/proc",
+      // The user namespace can map host root to nobody. Give the installed
+      // cache a trusted ancestor before binding its fixture back under /tmp.
+      ...(root.startsWith("/tmp/") ? ["--tmpfs", "/tmp"] : []),
       "--bind",
       root,
       root,

@@ -57,6 +57,12 @@ class NativeCrossJobAndSourceSelection(unittest.TestCase):
         self.assertLess(stamp, parity)
         self.assertLess(parity, cross.index("for target in linux-arm64-gnu"))
 
+    def test_installed_launcher_fixtures_use_a_trusted_temporary_ancestor(self):
+        host = self.jobs["native-linux-host"].split("- name: Answer must-answer rows natively", 1)[1]
+        self.assertIn("TMPDIR: /tmp\n", host.split("\n      - ", 1)[0])
+        cross = self.jobs["native-linux-cross"]
+        self.assertIn("TMPDIR=/tmp node tooling/parity/must-native.ts", cross)
+
     def test_no_workflow_or_test_references_old_cross_matrix_job_names(self):
         old_names = ("native-linux-cross (", "Native cross-build (")
         for directory in (ROOT / ".github/workflows", ROOT / "tests"):

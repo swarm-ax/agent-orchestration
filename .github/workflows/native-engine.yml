@@ -612,7 +612,8 @@ jobs:
       - name: Answer must-answer rows natively
         working-directory: engine
         env:
-          TMPDIR: ${{ runner.temp }}
+          # The launcher requires trusted cache ancestors. A sticky /tmp is accepted.
+          TMPDIR: /tmp
         run: node tooling/parity/must-native.ts "$RUNNER_TEMP/orch"
       - name: Verify native CLI handling of invalid values and directory permissions
         working-directory: engine
@@ -683,7 +684,7 @@ jobs:
           self_check=$(env -i "$scratch/orch-linux-x64-musl" --self-check)
           jq -e --arg version "$version" --arg tree "$(git rev-parse 'HEAD^{tree}')" \
             '.schema == 1 and .engine_version == $version and .source_tree == $tree' <<< "$self_check"
-          TMPDIR="$scratch" node tooling/parity/must-native.ts "$scratch/orch-linux-x64-musl" --no-hide-source
+          TMPDIR=/tmp node tooling/parity/must-native.ts "$scratch/orch-linux-x64-musl" --no-hide-source
           for target in linux-arm64-gnu linux-arm64-musl darwin-arm64; do
             node tooling/native-build.ts "$target" "$scratch/orch-$target" \
               --skip-coverage "$coverage"
