@@ -483,6 +483,16 @@ jobs:
             pnpm exec node tooling/select-process-tests.ts --event "$AO_PROCESS_EVENT" --base "$AO_PROCESS_BASE" --write-files "$selection_file"
             pnpm exec node tooling/run-tests.ts --group process --shard "$AO_PROCESS_SHARD" --files-file "$selection_file"
           fi
+          # End the shell step when the workflow contract runs this block in isolation.
+          exit
+      - name: Upload isolated recovery evidence
+        if: &recovery-exists success() && hashFiles('engine/swarmready-flaky-recovery.json') != ''
+        uses: &upload-recovery actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: &recovery-artifact
+          name: swarmready-flaky-recovery-${{ github.job }}-${{ strategy.job-index || 0 }}-${{ github.run_attempt }}
+          path: engine/swarmready-flaky-recovery.json
+          if-no-files-found: error
+          retention-days: 7
 
   # Overlap full 4-shard process tests with unit/gates in merge_group and push (Part of #840, C1).
   ts-process-queue:
@@ -507,6 +517,10 @@ jobs:
       - *install
       - name: Run process shard
         run: pnpm exec node tooling/run-tests.ts --group process --shard "$AO_PROCESS_SHARD"
+      - name: Upload isolated recovery evidence
+        if: *recovery-exists
+        uses: *upload-recovery
+        with: *recovery-artifact
 
   # Runs only the engine tests that read references/ or SKILL.md when just those skill files changed.
   ts-references:
@@ -524,6 +538,10 @@ jobs:
       - *install
       - name: Run tests that read skill files
         run: pnpm exec node tooling/run-tests.ts --group references
+      - name: Upload isolated recovery evidence
+        if: *recovery-exists
+        uses: *upload-recovery
+        with: *recovery-artifact
 
   typescript:
     needs: [ts-selection, ts-references, ts-unit-and-gates, ts-bridge, ts-process, ts-process-queue]
