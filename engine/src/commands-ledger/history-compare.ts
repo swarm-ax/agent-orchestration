@@ -4,7 +4,12 @@ import { strip } from "../core/yaml.ts";
 import { joinAttempts, type Attempt, type Canonical } from "../outcomes/entry.ts";
 import { CAP, more, shown } from "../supervision/text.ts";
 import { text } from "./argv.ts";
-import { compareEvidence, type Tokens } from "./history-compare-evidence.ts";
+import {
+  compareEvidence,
+  compareStamp,
+  requireColdCache,
+  type Tokens,
+} from "./history-compare-evidence.ts";
 import { compareInputs } from "./history-compare-inputs.ts";
 import {
   comparisonMetrics,
@@ -117,18 +122,22 @@ export function compareView(argv: readonly string[], input: LedgerEnv): LedgerCo
     SPEC,
     argv,
   );
-  const {
-    path,
-    canonical,
-    window: [now, since],
-  } = compareInputs(flags, input);
+  const live = !flags.has("--now");
+  const now = live ? Date.now() * 1000 : compareStamp(text(flags, "--now"), true);
+  const since = flags.has("--since") ? compareStamp(text(flags, "--since"), true) : -Infinity;
+  const { path, canonical, aliases } = compareInputs(input);
+  const cacheEnabled = input.env?.AO_LEDGER_CACHE !== "0";
+  requireColdCache(path, cacheEnabled);
   const selectors = selectorsOf(text(flags, "--compare"), canonical);
+  if (live && since !== undefined && now !== undefined && since >= now)
+    deferNow("comparison wall clock needs Python");
   if (now === undefined || since === undefined || since > now)
     return refuse(
       "pass an ISO timestamp with UTC offset for --since and --now, with --since no later than --now",
     );
-  const { rows, tokens } = compareEvidence(path, now, canonical);
-  const options = { aliases: new Map<string, string>(), canonical, now, continuationHours: 24 };
+  const { rows, tokens } = compareEvidence(path, now, canonical, live);
+  requireColdCache(path, cacheEnabled);
+  const options = { aliases, canonical, now, continuationHours: 24 };
   const filters = { complexity: text(flags, "--complexity"), risk: text(flags, "--risk") };
   const groups = collect(joinAttempts(rows, options), selectors, since, filters, tokens);
   return handled(0, comparisonLines(selectors, groups));

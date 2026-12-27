@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { ledgerLines } from "../commands/ledger/reader.ts";
 import { entryRole } from "../commands/review/ledger-fields.ts";
 import { runKey } from "../commands/shared/run-id.ts";
+import { isAbsent } from "../commands/shared/sandbox.ts";
 import { parseEntryLine, retention } from "../host/ledger.ts";
 import type { Attempt, Canonical, Row } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -13,6 +14,11 @@ const DIGIT = pythonRegex("^[0-9]");
 const ISO = pythonRegex(
   String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]+)?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?)?\Z`,
 );
+
+/** A cold Python cache is derived from the ledger. An existing cache can supply evidence. */
+export function requireColdCache(path: string, enabled: boolean): void {
+  if (enabled && !isAbsent(path + ".compare-cache.json")) deferNow("compare cache needs Python");
+}
 
 export function compareStamp(value: unknown, offset = false): number | undefined {
   if (value === undefined || value === null) return undefined;
@@ -38,12 +44,13 @@ function usageValue(raw: unknown, field: string): number | null {
   return value;
 }
 
-function addUsage(usage: Usage, row: Row, now: number): void {
+function addUsage(usage: Usage, row: Row, now: number, live: boolean): void {
   const key = row.run_key;
   if (typeof key !== "string" || key === "" || entryRole(row) !== "implementer") return;
   const observed = row.observed_at;
   const stamp = compareStamp(typeof observed === "string" && observed !== "" ? observed : row.ts);
   if (Boolean(observed) && typeof observed !== "string") deferNow("usage timestamp needs Python");
+  if (live && stamp !== undefined && stamp >= now) deferNow("comparison wall clock needs Python");
   if (stamp === undefined || stamp > now || stamp < (usage.get(key)?.stamp ?? -Infinity)) return;
   const input = usageValue(row.usage, "input_tokens");
   const output = usageValue(row.usage, "output_tokens");
@@ -79,6 +86,7 @@ export function compareEvidence(
   path: string,
   now: number,
   canonical: Canonical,
+  live: boolean,
 ): { rows: Row[]; tokens: Tokens } {
   const rows: Row[] = [];
   const usage: Usage = new Map();
@@ -87,8 +95,11 @@ export function compareEvidence(
     const row = parseEntryLine(text, false);
     if (row === undefined) continue;
     retain(text.length);
-    if (row.event === "usage") addUsage(usage, row, now);
-    else if (compareStamp(row.ts) !== undefined) {
+    if (row.event === "usage") addUsage(usage, row, now, live);
+    else {
+      const stamp = compareStamp(row.ts);
+      if (stamp === undefined) continue;
+      if (live && stamp >= now) deferNow("comparison wall clock needs Python");
       if (Object.hasOwn(row.finding_classes ?? {}, "\0float")) deferNow("non-mapping findings");
       rows.push(row);
     }

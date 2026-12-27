@@ -877,7 +877,7 @@
   },
   {
     "args": ["history", "--compare", "gpt-6-2-sol,claude-opus-5-5@high"],
-    "expect": "deferred: compare cache needs Python",
+    "expect": "handled",
     "stage": 2
   },
   {
@@ -1796,7 +1796,7 @@
   },
   {
     "args": ["history", "--compare", "gpt-6-2-sol,claude-opus-5-5"],
-    "expect": "deferred: compare cache needs Python",
+    "expect": "handled",
     "stage": 2
   },
   {
