@@ -78,6 +78,32 @@ await test("the guard rejects every Map entries-iterator loop form in scriptc's 
   );
 });
 
+// User classes named like scriptc's helpers: %map.total (the review's repro), %map.entries,
+// %map.static:values, %map.forEach%<hash> (generic) and %collection.ingest.
+const NAMED_LIKE_HELPERS = `const t = new Map<string, number>([["a", 1.29]]);
+class map {
+  total(f: number){ let s=0; for (const l of ["a","b"]) { const t=new Map<string,{weight:number}>(); t.set(l,{weight:1.29}); for (const [,{weight}] of t) { s += weight*f; } } return s; }
+  entries(f: number): number { let s = 0; for (const [, w] of t) s += w * f; return s; }
+  static values(f: number): number { let s = 0; for (const [, w] of t.entries()) s += w * f; return s; }
+  forEach<T>(x: T, f: number): T { let s = 0; for (const [, w] of t) s += w * f; console.log(s); return x; }
+}
+class collection {
+  ingest(f: number): number { let s = 0; for (const [, w] of t) s += w / f; return s; }
+}
+console.log(new map().total(2), new map().entries(2), map.values(2), new map().forEach("x", 2), new map().forEach(1, 2), new collection().ingest(2));
+`;
+
+await test("the guard flags loops in user classes named like scriptc's Map helpers", async (t) => {
+  const { dir, env } = scratch(t);
+  const file = join(dir, "named.ts");
+  writeFileSync(file, NAMED_LIKE_HELPERS);
+  const loops = mapIterLoops(await emitIr(file, join(dir, "ir.json"), env));
+  assert.deepEqual(
+    loops,
+    [3, 4, 5, 6, 9].map((line) => ({ file, line })),
+  );
+});
+
 await test("the guard allows values, keys, forEach, copies, arrays, objects and sets", async (t) => {
   const { dir, env } = scratch(t);
   const ir = await emitIr(program(dir, ALLOW), join(dir, "ir.json"), env);
@@ -104,12 +130,31 @@ await test("the guard names the loop and the replacement, and fails closed on IR
   );
   const fake = join(dir, "fake");
   mkdirSync(fake);
+  // The real compiler answers for the canary in the modes after "format": the entry's IR alone is bad.
   writeFileSync(
     join(fake, "scriptc"),
-    '#!/bin/sh\nfor arg; do [ "$prev" = -o ] && out=$arg; prev=$arg; done\ncase $FAKE_IR in\n  exit) echo boom; exit 3 ;;\n  json) echo "{" > "$out" ;;\n  *) echo \'{"irVersion":99,"functions":[{"name":"%main","body":[]}]}\' > "$out" ;;\nesac\n',
+    `#!/bin/sh
+for arg; do [ "$prev" = -o ] && out=$arg; prev=$arg; done
+case $2:$FAKE_IR in
+  *map-iter-canary.ts:empty | *map-iter-canary.ts:bodyless | *map-iter-canary.ts:version) exec "$REAL_SCRIPTC" "$@" ;;
+esac
+case $FAKE_IR in
+  exit) echo boom; exit 3 ;;
+  json) echo "{" > "$out" ;;
+  sleep) exec sleep 30 ;;
+  silent) ;;
+  empty) echo '{"irVersion":17,"functions":[]}' > "$out" ;;
+  bodyless) echo '{"irVersion":17,"functions":[{"name":"%main"}]}' > "$out" ;;
+  *) echo '{"irVersion":99,"functions":[{"name":"%main","body":[]}]}' > "$out" ;;
+esac
+`,
   );
   chmodSync(join(fake, "scriptc"), 0o755);
-  const faked = scratch(t, fake).env;
+  const faked = {
+    ...scratch(t, fake).env,
+    REAL_SCRIPTC: join(engine, "node_modules", ".bin", "scriptc"),
+  };
+  const format = "; action: update tooling/parity/scriptc-map-iter-guard.ts to the IR format$";
   for (const [mode, message] of [
     ["exit", /^scriptc --emit ir failed \(exit 3\) in .*map-iter-canary\.ts: boom\n$/u],
     ["json", /^scriptc --emit ir wrote unreadable IR for .*map-iter-canary\.ts; repeat locally/u],
@@ -117,8 +162,22 @@ await test("the guard names the loop and the replacement, and fails closed on IR
       "format",
       /^the scriptc#5798 guard no longer sees Map entries-iterator loops in scriptc's IR/u,
     ],
+    ["empty", new RegExp(`^scriptc IR has no functions${format}`, "u")],
+    ["bodyless", new RegExp(`^scriptc IR function %main has no body array${format}`, "u")],
+    [
+      "version",
+      new RegExp(
+        `^scriptc IR irVersion 99 in .*cases\\.ts differs from the canary's 17${format}`,
+        "u",
+      ),
+    ],
+    // After "version" an earlier IR lies at the output path; a run that writes nothing must not pass.
+    ["silent", /^scriptc --emit ir wrote unreadable IR for .*map-iter-canary\.ts; repeat locally/u],
   ] as const)
     await assert.rejects(guardMapIterators([entry], { ...faked, FAKE_IR: mode }, dir), { message });
+  await assert.rejects(guardMapIterators([entry], { ...faked, FAKE_IR: "sleep" }, dir, 300), {
+    message: /^scriptc --emit ir timed out after 0\.3 s in .*map-iter-canary\.ts; repeat locally/u,
+  });
 });
 
 await test("every native entry iterates Maps without the entries iterator", async (t) => {
