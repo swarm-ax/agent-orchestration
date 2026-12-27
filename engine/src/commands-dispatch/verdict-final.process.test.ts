@@ -84,6 +84,12 @@ const range = shasOf();
 const { base, head } = range;
 const onced = shasOf((repo) => pull(repo, WITH_ONCE));
 const emptiedShas = shasOf(emptied);
+const targetPolicy = (line: string) => (repo: Checkout) => cleanHead(repo, `${CLEAN}- ${line}\n`);
+const safeTargets = [
+  ["never correction", 'Review-options: {"post_cap_fix_review":"never"}'],
+  ["satisfied minimum version", "Skill-version: >=0.0.0"],
+  ["unknown field", "Unknown-field: ignored"],
+] as const;
 
 const cap = (over: Fields = {}): Fields => ({
   event: "review-cap",
@@ -151,6 +157,34 @@ const observed = (withRunFlag: boolean): Case => {
 };
 
 const cases: Case[] = [
+  ...safeTargets.map(([name, line]) => {
+    const prepare = targetPolicy(line);
+    const pinned = shasOf(prepare);
+    return made({
+      name: `target ${name}`,
+      prepare,
+      ledger: ledger(cap(pinned), pinned),
+      args: at(pinned),
+    });
+  }),
+  ...[
+    ["future minimum version", "Skill-version: >=999999999.0.0"],
+    ["unknown post_cap_fix_review key", "post_cap_fix_review: never"],
+    ["invalid correction option", 'Review-options: {"post_cap_fix_review":"invalid"}'],
+    [
+      "duplicate correction option",
+      'Review-options: {"post_cap_fix_review":"never"}\n- Review-options: {}',
+    ],
+  ].map(([name, line]) => {
+    const prepare = targetPolicy(line ?? "");
+    const pinned = shasOf(prepare);
+    return held(`target ${name}`, {
+      prepare,
+      ledger: ledger(cap(pinned), pinned),
+      args: at(pinned),
+      refused: name !== "duplicate correction option",
+    });
+  }),
   observed(true),
   observed(false),
   made({ name: "a final review" }),
