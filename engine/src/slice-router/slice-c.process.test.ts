@@ -280,6 +280,9 @@ const specs: Spec[] = [
     },
   ),
   ro("worktrees outside a repository", [["worktrees"]]),
+  dfr("land-check --plan", "land-check --plan is not ported", [
+    ["land-check", "--plan", "--ref", "item-7", "--risk", "low"],
+  ]),
   ro("prod-check outside production", [["prod-check", "--repo-dir", ".", "--target", "dev"]]),
   // Backlog handles supported plans and ledger evidence.
   ro("retro-check without --repo", [["retro-check"]]),

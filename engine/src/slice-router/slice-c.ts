@@ -35,7 +35,7 @@ import {
 } from "./slice-c-base.ts";
 import {
   followups,
-  landCheckCmd,
+  landCheck,
   probe,
   runExhaust,
   runFailureCommand,
@@ -154,7 +154,7 @@ const HANDLERS: Record<SliceCCommand, Handler> = {
   followups,
   probe,
   worktrees: runWorktrees,
-  "land-check": (argv, { cwd, env, home }) => landCheckCmd(argv, { cwd, env, home }),
+  "land-check": landCheck,
 };
 
 export const dispatchSliceC = (
