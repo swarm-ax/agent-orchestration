@@ -237,3 +237,19 @@ void test("a file only one engine wrote fails, whatever its name", () => {
     /^policy .*: differs from Node: written file .*selection-cache\.json differs\n/u,
   );
 });
+
+void test("released rows use the installed launcher and verify deliberate Python fallbacks", () => {
+  const installed = binary(
+    "released",
+    `snapshot) [ "$_AO_RELEASED" = 1 ] && [ -z "$AO_ENGINE$AO_BIN_PATH" ] && echo released ;;
+log) ${fallsBack} ;;`,
+  );
+  const releaseRows: Row[] = [
+    { args: ["snapshot"], expect: "handled", launcher: true },
+    { args: ["log"], expect: "deferred: flag needs argparse", launcher: true },
+  ];
+  assert.deepEqual(check(installed, releaseRows, [], same(installed)), []);
+  const writesThenDefers = binary("writes-before-defer", `log) touch unwanted; ${fallsBack} ;;`);
+  const [problem] = check(writesThenDefers, releaseRows.slice(1), [], same(installed));
+  assert.match(problem ?? "", /Python fallback changed the host/u);
+});

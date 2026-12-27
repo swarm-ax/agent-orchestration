@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test";
 import { writeCommandGate } from "../commands/ledger/command-gate.ts";
 import { keyedCommands } from "../rpc-idempotency.ts";
 import { dispatchSliceC } from "./entry.ts";
-import manifest from "./host-shape/must-answer.json" with { type: "json" };
+import { keyedForms } from "./host-shape/keyed-forms.ts";
 import { buildHost, tree } from "./host-shape/tree.ts";
 import { resetWrite, withBeforeWrite } from "./wrote.ts";
 
@@ -71,29 +71,17 @@ void test("abort before any domain change across the keyed command corpus", (t: 
     nativeAvailable: false,
   };
   const now = new Date().toISOString().slice(0, 19) + "+00:00";
-  const forms = manifest.filter(
-    (row) => row.retired === undefined && keyedCommands.has(row.args[0] ?? ""),
-  );
   for (const absent of [false, true]) {
     const shas = buildHost(box, now, env.PATH);
     if (absent) unlinkSync(ledger);
+    const forms = keyedForms(box, shas, env);
     const reached = new Set<string>();
-    for (const row of forms) {
-      const [command = "", ...args] = row.args.map((arg) =>
-        arg
-          .replaceAll("{box}", box)
-          .replaceAll("{base}", shas.base)
-          .replaceAll("{head}", shas.head),
-      );
-      if (
-        abortBeforeWrite(t, box, row.args.join(" "), () =>
-          dispatchSliceC(command, args, { cwd, route }),
-        )
-      )
+    for (const { command, argv, label } of forms) {
+      if (abortBeforeWrite(t, box, label, () => dispatchSliceC(command, argv, { cwd, route })))
         reached.add(command);
     }
     t.assert.deepStrictEqual(reached, keyedCommands);
-    t.diagnostic(`${forms.length} forms, ledger absent=${String(absent)}`);
+    t.diagnostic(`${forms.length} keyed forms, ledger absent=${String(absent)}`);
     t.assert.ok(
       abortBeforeWrite(t, box, "command gate", () =>
         writeCommandGate({ cwd, env, assetsPath: join(config, "assets.yaml") }, ledger, {

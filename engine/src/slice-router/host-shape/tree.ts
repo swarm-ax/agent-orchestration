@@ -154,6 +154,17 @@ export function comparableFile(name: string, text: string, ran: Ran): string {
 
 export type Run = { outcome: Outcome; files: Tree; ran: Ran };
 
+export const fixtureHostId = "home/.local/state/agent-orchestration/host-id";
+
+export function newHostId({ files, ran }: Run): string | undefined {
+  const id = pythonRegex(String.raw`^file 600 ([0-9a-f]{32})\n\Z`).exec(
+    files[fixtureHostId] ?? "",
+  )?.[1];
+  return ran.previous?.[fixtureHostId] === undefined && id !== undefined && !ran.input.includes(id)
+    ? id
+    : undefined;
+}
+
 /** Runs `act` on the host built in `box`, and keeps what it left and when it ran. */
 export function observe(
   box: string,
@@ -182,10 +193,17 @@ const derived = (name: string): boolean =>
  * uses it (tooling/parity/must-native.ts, vercel-labs/scriptc#5798) is provisional; its permanent
  * home is https://github.com/swarm-ax/swarmready/issues/775.
  */
-export function comparable(
-  { outcome, files, ran }: Run,
-  againstPython: boolean,
-): Pick<Run, "outcome" | "files"> {
+export function comparable(run: Run, againstPython: boolean): Pick<Run, "outcome" | "files"> {
+  const { outcome, files, ran } = run;
+  const hostId = newHostId(run);
+  const file = (name: string, text: string) => {
+    const value = comparableFile(name, text, ran);
+    if (hostId === undefined) return value;
+    if (name === fixtureHostId) return "file 600 <host-id>\n";
+    if (name.endsWith("/ledger.jsonl"))
+      return value.replaceAll(pythonRegex(`("host_id": ?")${hostId}(")`, "g"), "$1<host-id>$2");
+    return value;
+  };
   return {
     outcome: {
       ...outcome,
@@ -195,7 +213,7 @@ export function comparable(
     files: Object.fromEntries(
       Object.entries(files)
         .filter(([name]) => !(againstPython && derived(name)))
-        .map(([name, text]) => [name, comparableFile(name, text, ran)]),
+        .map(([name, text]) => [name, file(name, text)]),
     ),
   };
 }

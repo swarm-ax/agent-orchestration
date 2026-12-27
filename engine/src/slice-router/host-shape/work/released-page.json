@@ -1,0 +1,8 @@
+{
+  "threads": [
+    { "threadId": "cerezo-mañana", "status": "running", "updatedAt": "2026-12-04T10:00:00Z" },
+    { "threadId": "ciruelo", "status": "completed", "updatedAt": "2026-12-04T09:00:00Z" }
+  ],
+  "nextCursor": "next-page",
+  "total": 3
+}
