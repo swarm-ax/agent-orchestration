@@ -464,3 +464,22 @@ void test("a URL ref with aliases defers without echoing or persisting it", (t) 
   assert.deepEqual(readdirSync(home), before);
   assert.equal(readFileSync(join(home, "assets.yaml"), "utf8"), yaml);
 });
+
+for (const aliases of ["[route]", "{t3: route}"]) {
+  for (const full of [false, true]) {
+    void test(`alias need matches its shared pool for ${aliases}, full=${full}`, (t) => {
+      const yaml =
+        heading.replace("    status:", `    aliases: ${aliases}\n    status:`) +
+        active.replace("needs: any", "needs: provider:route/gpt-5.4") +
+        recorded;
+      compare(
+        t,
+        ["--available", "route:gpt-5.4", ...(full ? ["--full"] : [])],
+        yaml,
+        undefined,
+        undefined,
+        "t3",
+      );
+    });
+  }
+}

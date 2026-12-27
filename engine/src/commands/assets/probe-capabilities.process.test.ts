@@ -405,3 +405,26 @@ void test("capabilities defer before writes on conflicting aliases or a configur
   const conflict = fixture(t, "providers:\n  - id: one\n    aliases: [Two]\n  - id: two\n");
   assert.equal(native(args, conflict).status, "defer");
 });
+
+void test("expired individual lockout requires a probe write even in an ok group", (t) => {
+  for (const id of ["manual", "codex"]) {
+    const yaml = `providers:
+  - id: ${id}
+    aliases: {t3: route}
+    groups:
+      - name: primary
+        status: ok
+        models: [example]
+        exhausted_models: {example: "2026-12-24T12:00:00+00:00"}
+`;
+    const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
+    const oracle = fixture(t, yaml);
+    oracle.env.AO_ENGINE = "python";
+    if (id === "codex") oracle.env.T3CODE_THREAD_ID = "test";
+    assert.ok(python(args, oracle).stdout.includes("expired individual lockout cleared"));
+    assert.ok(!readFileSync(join(oracle.cwd, "assets.yaml"), "utf8").includes("exhausted_models"));
+    const input = fixture(t, yaml);
+    if (id === "codex") input.env.T3CODE_THREAD_ID = "test";
+    assert.equal(native(args, input).status, "defer");
+  }
+});
