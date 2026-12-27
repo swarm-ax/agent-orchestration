@@ -17,7 +17,7 @@ import {
   handled,
 } from "./result.ts";
 import { boundRow, checkRow, shadowMark, type Plan } from "./verdict-rows.ts";
-import { underRetroLock } from "./verdict-state.ts";
+import { deferOnUnsafeLocks, underRetroLock } from "./verdict-state.ts";
 
 const MAX_ATTEMPTS = 3;
 const RETRY_HOLD = "__tail_changed__";
@@ -67,6 +67,7 @@ const appendBound = (w: ReviewWrite, cur: ReadyAttempt): boolean =>
   ) !== RETRY_HOLD;
 
 const withLocks = (real: string, isImp: boolean, body: () => void): void => {
+  deferOnUnsafeLocks(real, isImp);
   underReviewsLock(real, undefined, () => {
     if (isImp) underRetroLock(real, () => (body(), true));
     else body();

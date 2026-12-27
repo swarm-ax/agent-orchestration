@@ -25,22 +25,11 @@ const unusable = (path: string, reason: string) =>
     `landing lock ${path} is unusable (${reason}); make it a regular 0600 file you own in a writable directory, then retry`,
   );
 
-const SIDECARS = ["-journal", "-wal", "-shm"];
-
-function checkFile(path: string, suffix: string): void {
-  const info = lstatSync(path + suffix, { throwIfNoEntry: false });
-  if (info === undefined) return;
-  const owned = info.uid === process.getuid?.() && info.nlink === 1;
-  if (!info.isFile() || (info.mode & 0o677) !== 0o600 || !owned) throw unusable(path, UNSAFE);
-}
-
-/** Apply `_open_lock_db`'s checks, rejecting unsafe sidecars before creating the main file. */
+/** `_open_lock_db`'s checks: create the file 0600 unless it exists, then each file a regular 0600 one of ours. */
 function check(path: string): void {
   try {
-    for (const suffix of SIDECARS) checkFile(path, suffix);
     closeSync(openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR, 0o600));
   } catch (error) {
-    if (error instanceof LandingLockUnusable) throw error;
     const code = (error as NodeJS.ErrnoException).code ?? "";
     if (code !== "EEXIST") {
       const reason = STRERROR.get(code);
@@ -49,8 +38,23 @@ function check(path: string): void {
       throw unusable(path, reason);
     }
   }
-  checkFile(path, "");
-  for (const suffix of SIDECARS) checkFile(path, suffix);
+  for (const suffix of ["", "-journal", "-wal", "-shm"]) {
+    const info = lstatSync(path + suffix, { throwIfNoEntry: false });
+    if (info === undefined) continue;
+    const owned = info.uid === process.getuid?.() && info.nlink === 1;
+    if (!info.isFile() || (info.mode & 0o677) !== 0o600 || !owned) throw unusable(path, UNSAFE);
+  }
+}
+
+/** Defer before any lock file exists: `check` creates the main file before it looks at sidecars. */
+export function deferOnUnsafeSidecars(path: string): void {
+  for (const suffix of ["-journal", "-wal", "-shm"]) {
+    const info = lstatSync(path + suffix, { throwIfNoEntry: false });
+    if (info === undefined) continue;
+    const owned = info.uid === process.getuid?.() && info.nlink === 1;
+    if (!info.isFile() || (info.mode & 0o677) !== 0o600 || !owned)
+      throw new Defer("Python names an unsafe lock sidecar");
+  }
 }
 
 function tryLock<T>(path: string, work: () => T): { readonly value: T } | undefined {
