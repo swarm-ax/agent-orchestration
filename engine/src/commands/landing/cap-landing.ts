@@ -1,10 +1,11 @@
 // `landing_recovery` (orch_review_cap.py) over the landing's ledger snapshot (#617).
-// The correction cycle, a moved range and unreadable evidence defer before the reviews lock.
+// Patch-preserving range updates and unreadable evidence defer before the reviews lock.
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { preference } from "../../core/assets.ts";
 import * as rev from "../review/entry.ts";
 import { capCmd, patchHold, projectCapHistory } from "../review/node-cap-step.ts";
 import { Defer } from "../review/report-text.ts";
+import { recoverCycle } from "./cap-cycle.ts";
 import { strict } from "./delta-ranges.ts";
 import * as ld from "./entry.ts";
 import { nodeReviewEvidence, type RC } from "./node-reviews.ts";
@@ -25,8 +26,6 @@ const { truthy, hasFullCoverage } = rev;
 const OPEN: Outcome = { stopped: null, recovery: null, final: null };
 const LOST_SPEND =
   "restore the ordinary review that exhausted max_rounds with its full range and implementer, then retry";
-const LOST_VERDICT =
-  "restore the bound final verdict and its original reservation, then rerun land-check";
 const NO_HEAD = ' --head "$REVIEW_HEAD" with the current PR SHA';
 const HOLD_REASONS = new Map<unknown, string>([
   ["ask", "post-cap-policy-hold"],
@@ -54,7 +53,7 @@ function history(rc: RC): rev.CapHistory {
 }
 
 /** `coordinates` (orch_review_correction.py) read the PR range; anything it would refuse defers. */
-function checkCoordinates(rc: RC): void {
+function checkCoordinates(rc: RC) {
   const { target, missingPrHead } = rc.pre.li;
   const git = strict(rc.git);
   const [head = "", supplied = ""] = [ld.optStr(rc.a, "head"), ld.optStr(rc.a, "base")];
@@ -63,17 +62,8 @@ function checkCoordinates(rc: RC): void {
   const base = known && readable ? rev.uniqueMergeBase(git, target.tip ?? "", head) : undefined;
   const same = () => rev.isCommitSha(supplied) && rev.uniqueMergeBase(git, supplied, head) === base;
   if (base === undefined || base === head || (supplied !== "" && !same()))
-    defer("cap correction coordinates");
-}
-
-/** The checks of `replay_cycle` that apply before any decision; undefined lets the budget rule decide. */
-function spendHold(rc: RC, rounds: readonly Row[], limit: number): string | undefined {
-  checkCoordinates(rc);
-  const counts = numbered(rounds, rc);
-  const spend = rounds.find((r, i) => (counts[i] ?? 0) >= limit && !truthy(r.cap_decision)) ?? {};
-  const bound = [spend.base, spend.head, spend.implementer].every(truthy);
-  if (rev.runKey(spend.run_id) === undefined || !bound) return LOST_SPEND;
-  return rounds.some((r) => truthy(r.cap_cycle)) ? LOST_VERDICT : undefined;
+    return defer("cap correction coordinates");
+  return { base, head };
 }
 
 const options = (rc: RC) => rc.pol.lp.options as unknown as rev.ReviewOptions;
@@ -204,7 +194,8 @@ function undecided(cap: Cap, pending: string, observed: Observed, emit: Emit): O
 export function capLandingRecovery(rc: RC, emit: Emit): Outcome {
   const { lp } = rc.pol;
   const seen = history(rc);
-  const { rounds, decision, final } = seen;
+  const { rounds, decision } = seen;
+  let { final } = seen;
   const { max_rounds } = options(rc);
   const budget = rev.ordinaryBudget(rounds, { max_rounds, round_counting: counting(rc) });
   const decided = some(decision);
@@ -218,9 +209,18 @@ export function capLandingRecovery(rc: RC, emit: Emit): Outcome {
   const reviews = state === null || state === "final-review";
   const correcting = reviews && rev.correctionEnabled(lp.options);
   if (correcting) {
-    if (decided) defer("cap correction cycle");
-    const lost = spendHold(rc, rounds, cap.limit);
-    if (lost !== undefined) return cap.hold("post-cap-correction-invalid", ld.HOLD + lost, false);
+    const current = checkCoordinates(rc);
+    const counts = numbered(rounds, rc);
+    const spend =
+      rounds.find((r, i) => (counts[i] ?? 0) >= cap.limit && !truthy(r.cap_decision)) ?? {};
+    if (
+      rev.runKey(spend.run_id) === undefined ||
+      ![spend.base, spend.head, spend.implementer].every(truthy)
+    )
+      return cap.hold("post-cap-correction-invalid", ld.HOLD + LOST_SPEND, false);
+    const result = recoverCycle(cap, spend, current);
+    if (result.reason !== null) return cap.hold(result.reason, ld.HOLD + result.action, false);
+    final = result.final;
   } else if (truthy(decision.cap_v1))
     return cap.hold("post-cap-correction-disabled", rev.CORRECTION_DISABLED, false);
   const pending = pendingCommand(cap, correcting);
@@ -231,7 +231,7 @@ export function capLandingRecovery(rc: RC, emit: Emit): Outcome {
   const observed: Observed = [rev.reviewCommit(git, rc.a.base), rev.reviewCommit(git, rc.a.head)];
   if (!some(final)) return undecided(cap, pending, observed, emit);
   return final.cap_decision === "land"
-    ? landed(cap, observed)
+    ? landed({ ...cap, seen: { ...seen, final } }, observed)
     : cap.stop("final-review-failed", cap.command("--close-and-redesign"));
 }
 

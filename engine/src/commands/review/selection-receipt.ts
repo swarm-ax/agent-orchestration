@@ -4,7 +4,7 @@
 // raises the fixed text of Python's ValueError. A ledger Python alone reads or cannot read, a
 // timestamp in any form but the one `select` writes, a TTL the YAML reader cannot tell from a
 // float, and text outside ASCII defer.
-import { serviceTiers } from "../../commands-dispatch/pycompat.ts";
+import { isAscii, isPrintable, serviceTiers } from "../../commands-dispatch/pycompat.ts";
 import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -188,4 +188,24 @@ export function lookup(selection: string, assets: YamlMap, ledger: string, now: 
   const bound = found.find((row) => row.get("event") === "select" && row.has("worker_run"));
   if (bound === undefined && stale(receipt, now, ttl(assets))) throw new PyValueError(EXPIRED);
   return { receipt, bound };
+}
+
+/** _valid_binding for a selection that already passed lookup. */
+export function validBinding(row: PyObject, receipt: PyObject): boolean {
+  const executed = row.get("executed_model");
+  if (typeof executed === "string" && !isAscii(executed))
+    throw new Defer("non-ASCII executed model");
+  const time = stamp(row);
+  return (
+    time !== undefined &&
+    time >= (stamp(receipt) ?? Infinity) &&
+    runKey(row.get("worker_run")) !== undefined &&
+    (!row.has("verified") || typeof row.get("verified") === "boolean") &&
+    ["repo", "role", "complexity", "risk", "rung", "service_tier"].every(
+      (k) => (row.get(k) ?? null) === receipt.get(k),
+    ) &&
+    (receipt.get("ref") === null || row.get("ref") === receipt.get("ref")) &&
+    (!row.has("worker") || runKey(row.get("worker")) !== undefined) &&
+    (!row.has("executed_model") || (typeof executed === "string" && isPrintable(executed)))
+  );
 }
