@@ -191,6 +191,58 @@ for (const [name, assets, available] of [
 }
 
 for (const [name, assets] of [
+  ["bare providers", "providers:\n"],
+  ["null providers", "providers: null\n"],
+] as const) {
+  void test(`${name} is handled natively like Python`, (t) => {
+    const fx = fixture(t);
+    writeFileSync(fx.assets, assets);
+    const options = [
+      "--adapter",
+      fx.adapter,
+      "--available",
+      "pool:reviewer",
+      "--write-receipt",
+      fx.receipt,
+    ];
+    const py = fx.python(options);
+    assert.equal(py.exitCode, 0, py.stdout + py.stderr);
+    rmSync(fx.receipt);
+    writeFileSync(fx.ledger, fx.row);
+    assert.deepEqual(fx.node(options), py);
+  });
+}
+
+for (const [name, content, exitCode] of [
+  ["ASCII offers", "pool:reviewer\n", 0],
+  ["non-ASCII offers", "póol:reviewer\n", 0],
+  ["unreadable discovery", undefined, 1],
+] as const) {
+  void test(`@file with ${name} defers to Python before native writes`, (t) => {
+    const fx = fixture(t);
+    const path = join(fx.dir, "discovery.txt");
+    if (content !== undefined) writeFileSync(path, content);
+    const options = [
+      "--adapter",
+      fx.adapter,
+      "--available",
+      `@${path}`,
+      "--write-receipt",
+      fx.receipt,
+    ];
+    const state = join(fx.dir, "state");
+    const before = readdirSync(state).sort();
+    const native = fx.node(options);
+    assert.deepEqual(readdirSync(state).sort(), before);
+    assert.equal(readFileSync(fx.ledger, "utf8"), fx.row);
+    assert.deepEqual(native, { exitCode: 77, stdout: "", stderr: "" });
+    const py = fx.python(options);
+    assert.equal(py.exitCode, exitCode, py.stdout + py.stderr);
+    if (content === undefined) assert.ok((py.stdout + py.stderr).includes(path));
+  });
+}
+
+for (const [name, assets] of [
   ["hold hours", "preferences: {land_hold_hours: 4.0}"],
   [
     "followup field",
