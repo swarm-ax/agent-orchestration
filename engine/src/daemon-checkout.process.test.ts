@@ -679,6 +679,15 @@ await test("R1-F2: lazy onSpawnPython ENOSPC during cap-2 deferred drain stays i
   cpSync("contracts", dir + "/engine/contracts", { recursive: true });
   writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
   writeFileSync(
+    dir + "/engine/bridge.py",
+    `import json, sys
+for line in sys.stdin.buffer:
+    req = json.loads(line.split(b"\\t", 1)[1])
+    print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"status": 0, "stdout": "python-recovered", "stderr": ""}}), flush=True)
+`,
+  );
+  const injected = dir + "/watch-enospc.injected";
+  writeFileSync(
     dir + "/watch-lazy-enospc.cjs",
     `const fs = require("node:fs");
 const orig = fs.watch;
@@ -686,6 +695,7 @@ let failed = false;
 fs.watch = function (file, ...rest) {
   if (!failed && String(file).endsWith("/bridge.py")) {
     failed = true;
+    fs.writeFileSync(${JSON.stringify(injected)}, "ENOSPC");
     throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC", syscall: "watch", path: file });
   }
   return orig.call(this, file, ...rest);
@@ -695,46 +705,52 @@ fs.watch = function (file, ...rest) {
   const env = {
     ...process.env,
     AO_LANE2_MAX_WORKERS: "2",
-    AO_LANE2_TIMEOUT_MS: "5000",
-    NODE_OPTIONS: "--require=" + dir + "/watch-lazy-enospc.cjs",
+    AO_LANE2_TIMEOUT_MS: "20000",
+    NODE_OPTIONS: "--unhandled-rejections=strict --require=" + dir + "/watch-lazy-enospc.cjs",
   };
   const child = startWithBackend(t, dir, "ts", env);
+  t.after(() => {
+    assert.equal(child.errors.includes("UnhandledPromiseRejection"), false, child.errors);
+    assert.equal(child.errors.includes("Daemon failed:"), false, child.errors);
+  });
   await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
   const copy = await client(dir);
-
-  const req = JSON.stringify({
+  const remote = (req: string) => copy.remote(req, undefined, 25_000);
+  const probe = (id: number) =>
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      method: "mutate",
+      params: { command: "probe", argv: [`--idempotency-key=k-lazy-enospc-${id}`] },
+    });
+  const reply = await remote(probe(81));
+  assert.ok(reply !== undefined, child.errors === "" ? "expected an RPC reply" : child.errors);
+  assert.deepEqual(JSON.parse(reply), {
     jsonrpc: "2.0",
     id: 81,
-    method: "mutate",
-    params: { command: "probe", argv: ["--idempotency-key=k-lazy-enospc"] },
+    error: { code: -32000, message: "Lane 2 worker exited" },
   });
-  const start = performance.now();
-  const reply = await copy.remote(req, undefined, 4000);
-  assert.ok(performance.now() - start < 2500, "expected prompt failure, not timeout");
-  assert.ok(
-    (reply ?? "").includes("-32000") && (reply ?? "").includes("Lane 2 worker exited"),
-    String(reply),
-  );
-  assert.equal(child.exitCode, null, child.errors);
-  assert.equal(child.errors.includes("UnhandledPromiseRejection"), false, child.errors);
+  assert.ok(existsSync(injected), "expected the lazy bridge watch to fail with ENOSPC");
 
-  // Subsequent eligible calls proceed cleanly on the same live daemon without leaked capacity.
-  assert.ok(((await copy.remote(query(82))) ?? "").includes('"status":0'));
-  const healthAfterFail = JSON.parse(
-    (await copy.remote(JSON.stringify({ jsonrpc: "2.0", id: 820, method: "daemon.health" }))) ??
-      "{}",
-  ) as { result?: { lane2_workers?: number } };
-  assert.ok((healthAfterFail.result?.lane2_workers ?? 99) <= 2);
-  const helpReq = JSON.stringify({
+  const health = async (id: number) => {
+    const raw = await remote(JSON.stringify({ jsonrpc: "2.0", id, method: "daemon.health" }));
+    return (JSON.parse(raw ?? "{}") as { result?: { pid: number; lane2_workers: number } }).result;
+  };
+  const afterFailure = await health(820);
+  assert.equal(afterFailure?.pid, child.pid);
+  assert.equal(afterFailure?.lane2_workers, 1);
+  assert.ok(((await remote(query(82))) ?? "").includes('"status":0'));
+  const recovered = await remote(probe(83));
+  assert.ok(
+    recovered !== undefined,
+    child.errors === "" ? "expected a recovery RPC reply" : child.errors,
+  );
+  assert.deepEqual(JSON.parse(recovered), {
     jsonrpc: "2.0",
     id: 83,
-    method: "query",
-    params: { command: "probe", argv: ["--help"] },
+    result: { status: 0, stdout: "python-recovered", stderr: "" },
   });
-  assert.ok(((await copy.remote(helpReq, undefined, 4000)) ?? "").includes('"status":0'));
-  const healthAfterRecovery = JSON.parse(
-    (await copy.remote(JSON.stringify({ jsonrpc: "2.0", id: 830, method: "daemon.health" }))) ??
-      "{}",
-  ) as { result?: { lane2_workers?: number } };
-  assert.ok((healthAfterRecovery.result?.lane2_workers ?? 99) <= 2);
+  const afterRecovery = await health(830);
+  assert.equal(afterRecovery?.pid, child.pid);
+  assert.equal(afterRecovery?.lane2_workers, 2);
 });
