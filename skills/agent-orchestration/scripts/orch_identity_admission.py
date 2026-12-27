@@ -309,8 +309,6 @@ def validate_effect(core, *, live=None):
     before = state.bundle
     policy = state.effects["policy"]
     router.configure_context(core, force_refresh=True)
-    if drift or current[1][1:] != original[1][1:]:  # certain to refuse: do not project again under the locks
-        raise ValueError("identity evidence changed before admission; repeat the original command")
     updated = router.ensure_bundle(core, reader=before.snapshot.reader, path=path, repo=request.project, repo_dir=root, assets_path=assets)
 
     def evidence(snapshot):
@@ -319,7 +317,7 @@ def validate_effect(core, *, live=None):
                          "implementation", "review-round", "review-cap", "self-review", "select", "complete", "select-receipt",
                      ))
 
-    if (not updated or policy != state.effects["policy"]
+    if (drift or not updated or current[1][1:] != original[1][1:] or policy != state.effects["policy"]
             or evidence(before.snapshot) != evidence(updated.snapshot)
             or before.transfers != updated.transfers or before.fetch_remotes != updated.fetch_remotes):
         raise ValueError("identity evidence changed before admission; repeat the original command")
