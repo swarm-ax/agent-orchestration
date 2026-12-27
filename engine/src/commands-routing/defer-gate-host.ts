@@ -8,14 +8,11 @@ import { skillFile } from "../skill-dir.ts";
 import { projectSelectionAssets } from "./implementer-host.ts";
 import { loadSelectHost, type SelectHost } from "./select-host.ts";
 import { selectJournal } from "./select-journal.ts";
-import { saveArchiveCache } from "./select-ledger.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
-
-export { saveArchiveCache };
 
 function copyMapping(source: YamlMap): YamlMap {
   const copy: YamlMap = new Map();
-  for (const [key, value] of source) copy.set(key, value);
+  for (const [key, value] of Array.from(source)) copy.set(key, value);
   return copy;
 }
 

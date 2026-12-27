@@ -5,7 +5,7 @@ import type { YamlMap } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { decideDefer } from "./defer-gate-choice.ts";
 import { deferStamp, inputDigest, requirePlainAssets, stampNow } from "./defer-gate-digest.ts";
-import { loadDeferHost, saveArchiveCache } from "./defer-gate-host.ts";
+import { loadDeferHost } from "./defer-gate-host.ts";
 import * as gate from "./defer-gate-io.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
@@ -56,7 +56,6 @@ function verdict(call: DeferCall, env: RoutingEnv): RoutingResult {
   const now = gate.precheckGate(target, stamp);
   if (!host.journal.verify()) deferNow("the host changed meanwhile");
   const gateNotes: string[] = [];
-  saveArchiveCache(host.pending, env.env);
   gate.recordDeferVerdict(target, now, digest, gateNotes, decision.queued === true);
   return decision.queued === true
     ? handled(0, [...decision.lines, ...gateNotes, action(decision.act)])

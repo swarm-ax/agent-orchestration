@@ -1,7 +1,7 @@
 // Pre-write checks, repo resolution, and gate recording for plain `orch.py defer`.
 import { lstatSync, readFileSync } from "node:fs";
 
-import { isDict, pyJsonLoads } from "../commands/landing/forge/py-json.ts";
+import { isDict, pyJsonLoads, type PyJson } from "../commands/landing/forge/py-json.ts";
 import { nodeStateFiles } from "../commands/landing/forge/state-files.ts";
 import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
 import { gateLabel, gateRepoLabel, instant, validEntry } from "../commands/ledger/gate-rows.ts";
@@ -42,7 +42,7 @@ export function precheckGate(t: Target, stamp: string): { stamp: string; micros:
   const info = lstatSync(index, { throwIfNoEntry: false });
   if (info === undefined) return now;
   if (!info.isFile()) deferNow("gate index is not a plain file");
-  let loaded: unknown;
+  let loaded: PyJson;
   try {
     loaded = pyJsonLoads(
       new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(index)),
@@ -50,10 +50,10 @@ export function precheckGate(t: Target, stamp: string): { stamp: string; micros:
   } catch {
     return now;
   }
-  if (!isDict(loaded as never)) return now;
-  for (const [k, v] of Array.from(loaded as Map<string, unknown>)) {
-    if (!validEntry(k, v as never)) continue;
-    const retry = (v as Map<string, unknown>).get("retry_after") ?? null;
+  if (!isDict(loaded)) return now;
+  for (const [k, v] of Array.from(loaded)) {
+    if (!validEntry(k, v)) continue;
+    const retry = v.get("retry_after") ?? null;
     if (retry !== null && typeof retry !== "string") deferNow("retry_after needs str()");
     instant(retry);
   }

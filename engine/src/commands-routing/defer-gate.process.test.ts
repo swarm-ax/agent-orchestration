@@ -24,6 +24,8 @@ import {
   type Case,
 } from "./defer-gate-fixture.process.test.ts";
 
+const FOLLOWUP_ASSETS = `${ASSETS}followups:\n  - kind: resume\n    ref: old-item\n    needs: provider:codex/T3\n    recorded_at: 2026-12-20T00:00:00+00:00\n`;
+
 const cases: Case[] = [
   {
     name: "local catalog contributes its rated offer and integral decimal to the gate digest",
@@ -337,8 +339,41 @@ const cases: Case[] = [
   {
     name: "assets with a due followup print Python's due line",
     args: ["--ref", "PR-70", ...WORKER, "--available", KNOWN],
-    assets: `${ASSETS}followups:\n  - kind: resume\n    ref: old-item\n    needs: provider:codex/T3\n    recorded_at: 2026-12-20T00:00:00+00:00\n`,
+    assets: FOLLOWUP_ASSETS,
     exit: 5,
+  },
+  {
+    name: "reviewer with assets followups defers before writing",
+    args: [
+      "--ref",
+      "PR-70",
+      "--role",
+      "reviewer",
+      "--implementer",
+      "claude-opus-5-5",
+      ...WORKER,
+      "--available",
+      KNOWN,
+    ],
+    assets: FOLLOWUP_ASSETS,
+    defers: true,
+    pythonSays: "dispatch reviewer",
+  },
+  {
+    name: "orchestrator with assets followups defers before writing",
+    args: [
+      "--ref",
+      "PR-70",
+      "--role",
+      "orchestrator",
+      "--coordination",
+      "1",
+      "--available",
+      PAIR_CLAUDE,
+    ],
+    assets: FOLLOWUP_ASSETS,
+    defers: true,
+    pythonSays: "launch the orchestrator",
   },
   {
     name: "assets with float field defers",
@@ -475,18 +510,13 @@ await test("concurrent native and Python defer writers preserve every .gates.jso
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
-    const tsResult = runTs(box, [
-      "--ref",
-      "PR-102",
-      ...WORKER,
-      "--available",
-      PAIR_CODEX,
-      "--now",
-      NOW,
-    ]);
+    const args = ["--ref", "PR-102", ...WORKER, "--available", PAIR_CODEX, "--now", NOW];
+    const first = runTs(box, args);
+    assert.equal(await new Promise<number | null>((r) => pyChild.once("close", r)), 5);
+    if (first.kind === "defer") assert.equal(first.reason, "the host changed meanwhile");
+    const tsResult = first.kind === "defer" ? runTs(box, args) : first;
     assert.equal(tsResult.kind, "handled", JSON.stringify(tsResult));
     assert.equal(tsResult.exitCode, 5);
-    assert.equal(await new Promise<number | null>((r) => pyChild.once("close", r)), 5);
     const gates = readGates(box.ledgerPath);
     assert.ok(gates !== null);
     assert.ok(Object.hasOwn(gates, "defer:work/PR-102"));
