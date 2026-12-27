@@ -96,8 +96,7 @@ export function recordEscalation(
     deferNow("escalation needs a run ID");
   const { receipt, companion } = rows(given, localStamp(new Date(host.now.ms)), run);
   // Both the run ID and the local ref have been checked for shell-safe spelling.
-  const selection = run.startsWith("-") ? `--selection=${run}` : `--selection ${run}`;
-  const follow = `; verify with orch.py dispatch-check ${selection} --ref ${given.call.ref} --resumed --observed "$DISPATCH_OBSERVATION"; continue and re-review after the change`;
+  const follow = `; verify with orch.py dispatch-check --selection ${run} --ref ${given.call.ref} --resumed --observed "$DISPATCH_OBSERVATION"; continue and re-review after the change`;
   const writer = reviewWriter(
     ledger,
     { map: host.assets, text: file.bytes.toString("utf8") },

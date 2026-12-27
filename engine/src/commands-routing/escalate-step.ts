@@ -102,8 +102,7 @@ export function effortStep(
   if (
     !usable ||
     usable.pool.get("id") !== pool ||
-    ![undefined, "default"].includes(usable.pool.get("service_tier") as string | undefined) ||
-    models.modelPolicy(usable.pool, mid, model, usable.group, avoid) === "avoid"
+    ![undefined, "default"].includes(usable.pool.get("service_tier") as string | undefined)
   )
     deferNow("escalation offer restricted by pool policy");
   const blocked = models.instanceBlocked(usable.pool, emergency, mid, model, resolve);
@@ -129,17 +128,15 @@ export function effortStep(
 
 export function guardHistory(host: SelectHost, call: Escalation): number {
   const { assets, rows } = host;
-  const cap =
-    preference(
-      assets,
-      call.role === "orchestrator" ? "orchestrator.max_escalations" : "escalation.max",
-    ) ?? 2;
+  const cap = preference(
+    assets,
+    call.role === "orchestrator" ? "orchestrator.max_escalations" : "escalation.max",
+  ) as number | undefined;
   const threshold =
     preference(
       assets,
       call.role === "orchestrator" ? "orchestrator.unflagged_findings" : "escalation.findings",
     ) ?? 3;
-  if (typeof cap !== "number" || ![1, 2, 3].includes(cap)) deferNow("escalation cap needs Python");
   if (
     call.cause === "findings" &&
     (typeof threshold !== "number" ||
@@ -163,5 +160,5 @@ export function guardHistory(host: SelectHost, call: Escalation): number {
     )
   )
     deferNow("escalation history needs Python");
-  return cap;
+  return cap ?? 2;
 }
