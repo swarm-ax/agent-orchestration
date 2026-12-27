@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
 import type { Exec, ExecRequest } from "../../core/entry.ts";
+import { tree } from "../../slice-router/host-shape/tree.ts";
 import { runScopeCommand, type ScopeCommandResult } from "./scope-cli.ts";
 
 const box = mkdtempSync(join(tmpdir(), "ao-scope-cli-unit-"));
@@ -316,3 +317,119 @@ void test("untracked dangling symlink and directory count as 0 lines", () => {
   assert.ok(lines.includes("stray: bin.log, dangling.tmp"), res.stdout);
   assert.ok(lines.includes("lines: 1"), res.stdout);
 });
+
+const receipt = [
+  "--base",
+  "HEAD",
+  "--ref",
+  "item-7",
+  "--author",
+  "claude:claude-opus-5-5@high",
+  "--author-role",
+  "implementer",
+];
+const task = [
+  "--base",
+  "HEAD",
+  "--task",
+  "implementation",
+  "--risk",
+  "high",
+  "--role",
+  "orchestrator",
+  "--outcome",
+  "done",
+  "--stop",
+  "blocked",
+];
+const invoke = (cwd: string, args: string[]) =>
+  runScopeCommand(args, { cwd, home: box, env: { ...cleanEnv(), AO_HOST_ID: "fixture" } });
+const policyHeader = "# Orchestration policy\n\n";
+const delegate = policyHeader + '- Surface: {"delegate_high_risk": true}\n';
+
+for (const name of ["subdir", "wt-123456", "ordinary"]) {
+  void test(`scope R1 receipt repository ${name}`, () => {
+    const repo = makeRepo(
+      name,
+      name === "subdir" ? policyHeader + "- Repo-name: canonical-name\n" : undefined,
+    );
+    const path = join(box, name + ".jsonl");
+    const assets = join(box, name + ".yaml");
+    writeFileSync(
+      assets,
+      "preferences:\n  ledger:\n    repo_aliases:\n      wt-123456: wt-123456\n",
+    );
+    const result = invoke(join(repo.dir, "src"), [
+      ...receipt,
+      "--assets",
+      assets,
+      "--ledger",
+      path,
+    ]);
+    assert.equal(result.status, "handled");
+    assert.equal(result.exitCode, 0, result.stdout);
+    assert.equal(
+      (JSON.parse(readFileSync(path, "utf8")) as { repo: string }).repo,
+      name === "subdir" ? "canonical-name" : name,
+    );
+  });
+}
+
+for (const [name, policy] of [
+  [
+    "bad-phases",
+    policyHeader + '- Surface: {"delegate_high_risk": true, "orchestrator_min_phases": "bad"}\n',
+  ],
+  ["zero-phases", policyHeader + '- Surface: {"orchestrator_min_phases": 0}\n'],
+  ["bad-tag", delegate + "- Owner-language: not a valid tag!\n"],
+] as const) {
+  void test(`scope R1 defers ${name} without touching storage`, () => {
+    const repo = makeRepo(name, policy);
+    const before = tree(box);
+    assert.equal(invoke(repo.dir, [...task, ...receipt.slice(2)]).status, "defer");
+    assert.deepEqual(tree(box), before);
+  });
+}
+
+void test("scope R1 task reads the top-level policy even with a nested override", () => {
+  const repo = makeRepo("nested", delegate + "- Owner-language: es-CO\n");
+  const sub = join(repo.dir, "src");
+  mkdirSync(join(sub, ".agents"));
+  writeFileSync(
+    join(sub, ".agents/orchestration.md"),
+    policyHeader + '- Surface: {"delegate_high_risk": false}\n',
+  );
+  for (const result of [invoke(sub, task), invoke(repo.dir, [...task, "--repo", sub])]) {
+    assert.equal(result.status, "handled");
+    assert.ok(result.stdout.includes("OWNER_LANGUAGE: es-CO"), result.stdout);
+  }
+});
+
+for (const variant of ["different", "version", "external", "unrelated", "canonical"]) {
+  void test(`scope R1 prior identity ${variant}`, () => {
+    const repo = makeRepo("identity-" + variant);
+    const ledger = join(box, variant + ".jsonl");
+    const name = "identity-" + variant;
+    const ref = variant === "different" || variant === "unrelated" ? "other" : "item-7";
+    const id = {
+      version: variant === "version" ? 2 : 1,
+      kind: "local",
+      namespace: name,
+      local_id: variant === "unrelated" ? ref : "item-7",
+      ...(variant === "external" ? { external: "unverified" } : {}),
+    };
+    writeFileSync(
+      ledger,
+      JSON.stringify({ event: "implementation", repo: name, ref, ref_identity: id }) + "\n",
+    );
+    const before = tree(box);
+    const result = invoke(repo.dir, [...receipt, "--ledger", ledger]);
+    if (variant === "unrelated" || variant === "canonical") {
+      assert.equal(result.status, "handled");
+      assert.equal(result.exitCode, 0);
+    } else {
+      assert.deepEqual(result, { status: "defer", reason: "scope receipt identity" });
+      assert.deepEqual(tree(box), before);
+    }
+  });
+}

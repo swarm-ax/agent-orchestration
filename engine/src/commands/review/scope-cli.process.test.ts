@@ -4,14 +4,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
-import { fileURLToPath } from "node:url";
 
 import { tree } from "../../slice-router/host-shape/tree.ts";
 import { dispatchSliceB } from "../../slice-router/slice-b.ts";
 
 // Differential parity for `scope` against real Python orch.py (>= 3,000 ops).
 // Runs in a temp dir with temp HOME only; never touches ~/.config.
-const root = resolve(fileURLToPath(new URL("../../../../", import.meta.url)));
+const root = resolve(import.meta.dirname, "../../../..");
 const box = mkdtempSync(join(tmpdir(), "ao-scope-diff-"));
 const home = join(box, "home");
 mkdirSync(join(home, ".config/agent-orchestration"), { recursive: true });
