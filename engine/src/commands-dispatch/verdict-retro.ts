@@ -1,8 +1,8 @@
 import { Buffer } from "node:buffer";
 
-import { nodeLocks } from "../commands/landing/forge/node-locks.ts";
+import { deferOnUnsafeSidecars, nodeLocks } from "../commands/landing/forge/node-locks.ts";
 import type { PyObject } from "../commands/landing/forge/py-json.ts";
-import { pySplit } from "../commands/landing/forge/state-files.ts";
+import { pySplit, reviewsLockPath } from "../commands/landing/forge/state-files.ts";
 import { repoAliases, repoKey } from "../commands/landing/identity.ts";
 import { createInvalidates, type TailInvalidates } from "../commands/review/entry-e1.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
@@ -18,6 +18,12 @@ function retroLockPath(real: string): string {
   if (Buffer.byteLength(lock) > 504 || Buffer.byteLength(pySplit(lock)[1]) > 255 - 8)
     deferNow("retro lock path too long");
   return lock;
+}
+
+/** Both locks a verdict write takes, checked before either file is created. */
+export function deferOnUnsafeLocks(real: string, isImp: boolean): void {
+  deferOnUnsafeSidecars(reviewsLockPath(real));
+  if (isImp) deferOnUnsafeSidecars(retroLockPath(real));
 }
 
 export function underRetroLock<T>(real: string, work: () => T): T {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   mkdtempSync,
   readFileSync,
@@ -52,6 +53,14 @@ const emergency = (name: string, grant: string, defers: boolean): Case => {
 const held = flags({ "--effort": "low" });
 const cases: Case[] = [
   { name: "plain verdict" },
+  {
+    name: "unsafe reviews WAL without a lock database",
+    files: { "ledger.jsonl.reviews.lock.sqlite-wal": "unsafe WAL" },
+    prepare({ work }) {
+      chmodSync(join(work, "../home/ledger.jsonl.reviews.lock.sqlite-wal"), 0o644);
+    },
+    defers: true,
+  },
   ...[
     ["an emergency model granted", "claude-fable-5-2", false],
     [

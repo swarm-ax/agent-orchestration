@@ -13,7 +13,8 @@ export const spawnTextExec: Exec = (request) => {
       spawnSync(request.file, request.args, {
         cwd: request.cwd,
         env: request.env,
-        timeout: request.timeoutMs,
+        // Zero disables the timeout; scriptc's native spawn cannot take undefined here.
+        timeout: request.timeoutMs ?? 0,
         killSignal: "SIGKILL",
         maxBuffer: Number.POSITIVE_INFINITY,
         stdio: "pipe",

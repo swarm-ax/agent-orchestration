@@ -46,6 +46,17 @@ function check(path: string): void {
   }
 }
 
+/** Defer before any lock file exists: `check` creates the main file before it looks at sidecars. */
+export function deferOnUnsafeSidecars(path: string): void {
+  for (const suffix of ["-journal", "-wal", "-shm"]) {
+    const info = lstatSync(path + suffix, { throwIfNoEntry: false });
+    if (info === undefined) continue;
+    const owned = info.uid === process.getuid?.() && info.nlink === 1;
+    if (!info.isFile() || (info.mode & 0o677) !== 0o600 || !owned)
+      throw new Defer("Python names an unsafe lock sidecar");
+  }
+}
+
 function tryLock<T>(path: string, work: () => T): { readonly value: T } | undefined {
   if (!path.endsWith(".lock.sqlite")) throw new Defer("Python takes this landing lock with flock");
   check(path);

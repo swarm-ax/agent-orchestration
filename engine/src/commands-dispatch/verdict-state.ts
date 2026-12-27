@@ -8,7 +8,12 @@ import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.t
 import { shorthandIdentity } from "./shorthand-scope.ts";
 import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { finalRange } from "./verdict-range.ts";
-import { buildDispatchInvalidates, checkRetroEntries, underRetroLock } from "./verdict-retro.ts";
+import {
+  buildDispatchInvalidates,
+  checkRetroEntries,
+  deferOnUnsafeLocks,
+  underRetroLock,
+} from "./verdict-retro.ts";
 import {
   localSubjectOf,
   PULL,
@@ -20,7 +25,7 @@ import {
 } from "./verdict-subject.ts";
 
 export { contextMismatch } from "./expected-context.ts";
-export { buildDispatchInvalidates, checkRetroEntries, underRetroLock };
+export { buildDispatchInvalidates, checkRetroEntries, deferOnUnsafeLocks, underRetroLock };
 export type DispatchRole = "reviewer" | "implementer" | "orchestrator";
 export type BoundGuard = { workerRun: string };
 
