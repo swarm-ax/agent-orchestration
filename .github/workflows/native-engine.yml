@@ -311,6 +311,8 @@ jobs:
             'tools/performance.py' \
             'tools/performance_workers.py' \
             'tools/suite_weights.py' \
+            'tools/cgroup_memory.py' \
+            'tools/scratch_place.py' \
             'tools/test_scratch.py'
           then
             echo 'run_suite=false' >> "$GITHUB_OUTPUT"

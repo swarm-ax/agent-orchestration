@@ -12,12 +12,12 @@ import tempfile
 import threading
 import time
 
+from .cgroup_memory import cgroup_memory, read_text
+from .scratch_place import ScratchError, place_scratch
 
-FAST_TEMP_ROOT = "/run/agent-test-tmp"
-SHM_ROOT = "/dev/shm"
 OWNER_LOCK = ".owner.lock.sqlite"
 PRUNE_LOCK = ".prune.lock.sqlite"
-SHARED_ROOTS = (FAST_TEMP_ROOT, "/var/tmp", "/tmp", SHM_ROOT)
+SHARED_ROOTS = ("/run/agent-test-tmp", "/var/tmp", "/tmp", "/dev/shm")
 PRUNE_INTERVAL_SECONDS = 60
 UNLOCKED_AGE_SECONDS = 6 * 60 * 60
 REMOVE = r'find "$0" -user "$(id -u)" -type d ! -perm -700 -exec chmod u+rwx {} \; ; rm -rf -- "$0"'
@@ -46,24 +46,6 @@ def try_lock(path):
         if str(error) == "database is locked":
             return None
         raise
-
-
-def _scratch_root():
-    if fixed := os.environ.get("AO_TEST_TMPDIR"):
-        return os.path.abspath(fixed)
-    for root in (os.environ.get("TMPDIR"), FAST_TEMP_ROOT, SHM_ROOT):
-        try:
-            if not root or not os.path.isdir(root) or not os.access(root, os.W_OK | os.X_OK):
-                continue
-            if root == SHM_ROOT:
-                if shutil.disk_usage(root).free < 2**30:
-                    continue
-                if hasattr(os, "ST_NOEXEC") and os.statvfs(root).f_flag & os.ST_NOEXEC:
-                    continue
-            return os.path.abspath(root)
-        except OSError:
-            continue
-    return None
 
 
 def _user_folder(root):
@@ -151,15 +133,35 @@ def prune_scratch(roots, *, force=False, now=None):
             _prune_root(root, force, time.time() if now is None else now)
 
 
-def _managed(root):
-    managed = os.environ.get("AO_SCRATCH_MANAGED_DIR")
-    return bool(managed) and f"{root}/".startswith(f"{os.path.abspath(managed)}/")
+def _free_bytes(root):
+    try:
+        return shutil.disk_usage(root).free if os.access(root, os.W_OK | os.X_OK) else None
+    except OSError:
+        return None
+
+
+def _root_for(estimated_bytes):
+    """Return the root for a new folder on this host."""
+    inherited = [os.environ["TMPDIR"]] if os.environ.get("TMPDIR") else []
+    return place_scratch(estimated_bytes, env=os.environ, mounts=read_text(Path("/proc/self/mounts")),
+                         real=os.path.realpath, free=_free_bytes, memory=cgroup_memory,
+                         prune=lambda: prune_scratch([*inherited, *SHARED_ROOTS], force=True))
+
+
+def _managed_root():
+    """Return the root of new files if a parent process manages it."""
+    managed, root = os.environ.get("AO_SCRATCH_MANAGED_DIR"), os.environ.get("AO_TEST_TMPDIR") or os.environ.get("TMPDIR")
+    if not managed or not root:
+        return None
+    root = os.path.abspath(root)
+    return root if f"{root}/".startswith(f"{os.path.abspath(managed)}/") else None
 
 
 @contextmanager
 def scratch_dir(prefix, root):
     """Yield a private folder in `root` that disappears with this process, even after SIGKILL."""
     folder = _create_user_folder(root)
+    # An explicit AO_TEST_TMPDIR also keeps the pruner inside that root.
     prune_scratch([root] if os.environ.get("AO_TEST_TMPDIR") else [root, *SHARED_ROOTS])
     lock = None
     while lock is None:
@@ -203,17 +205,17 @@ def _exported(path, *names):
 
 
 @contextmanager
-def test_scratch():
+def test_scratch(estimated_bytes=0):
     """Point TMPDIR and tempfile at a private folder; reuse the one a parent process manages."""
-    root = _scratch_root()
-    if root is None:
-        yield
-        return
-    if _managed(root):
-        os.makedirs(root, exist_ok=True)
-        with _exported(root, "TMPDIR"):
+    if managed := _managed_root():
+        os.makedirs(managed, exist_ok=True)
+        with _exported(managed, "TMPDIR"):
             yield
         return
+    try:
+        root = _root_for(estimated_bytes)
+    except ScratchError as error:
+        raise SystemExit(str(error)) from None
 
     restore_sigterm = (threading.current_thread() is threading.main_thread()
                        and signal.getsignal(signal.SIGTERM) is signal.SIG_DFL)

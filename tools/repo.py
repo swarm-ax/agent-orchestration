@@ -55,6 +55,7 @@ holds an ordered list (two or more items starting at column 0), needs a line sta
 file to its exempt section titles; an entry naming a missing section is an error.
 """
 import argparse
+from contextlib import nullcontext
 import hashlib
 from importlib.util import spec_from_file_location
 import json
@@ -487,16 +488,23 @@ def run_local_checks(args, root, parser):
     return failed
 
 
+def needs_scratch(a):
+    """Tell whether the command writes temporary files. A full disk must not stop one that only reads."""
+    if a.cmd in {"check", "lint"}:
+        return bool(a.base or getattr(a, "self_test", False))
+    return a.run if a.cmd == "unit-shards" else a.cmd not in {"load", "golden-diff"}
+
+
 def main(argv=None):
     from .test_scratch import test_scratch
 
-    with test_scratch():
-        return _main(argv)
-
-
-def _main(argv):
     parser = build_parser()
     a = parser.parse_args(argv)
+    with test_scratch() if needs_scratch(a) else nullcontext():
+        return _main(a, parser)
+
+
+def _main(a, parser):
     if a.cmd == "lint":
         return cmd_lint(a.root, a.base, update=a.update_baseline, json_output=a.json, full=a.full)
     if a.cmd in {"check", "check-pr"}:

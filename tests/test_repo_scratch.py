@@ -25,30 +25,17 @@ class RepoScratchTests(unittest.TestCase):
         shared = patch.object(test_scratch, "SHARED_ROOTS", ())
         shared.start()
         self.addCleanup(shared.stop)
+        # TMPDIR stays the root here, whatever room this host has; test_scratch_place covers the choice.
+        choose = test_scratch._root_for
+        roots = patch.object(test_scratch, "_root_for", lambda size: choose(size) if os.environ.get("AO_TEST_TMPDIR")
+                             else os.environ["TMPDIR"])
+        roots.start()
+        self.addCleanup(roots.stop)
         self.user = f"ao-scratch-{os.getuid()}"
 
     def assert_empty(self, root):
         self.assertEqual([entry.name for entry in (Path(root) / self.user).iterdir()
                           if not entry.name.startswith(test_scratch.PRUNE_LOCK)], [])
-
-    def test_override_then_shared_memory_with_space(self):
-        os.environ.pop("TMPDIR", None)
-        with tempfile.TemporaryDirectory() as root, patch.object(test_scratch, "FAST_TEMP_ROOT", root):
-            shared = Path(root) / "shared"
-            shared.mkdir()
-            os.environ["AO_TEST_TMPDIR"] = str(shared)
-            with test_scratch.test_scratch():
-                self.assertEqual(Path(tempfile.gettempdir()).parent, shared / self.user)
-            os.environ["AO_TEST_TMPDIR"] = ""
-            with patch.object(test_scratch, "FAST_TEMP_ROOT", root + "/missing"), \
-                    patch.object(test_scratch, "SHM_ROOT", str(shared)), \
-                    patch("shutil.disk_usage") as usage:
-                usage.return_value.free = 2**30
-                with test_scratch.test_scratch():
-                    self.assertEqual(Path(tempfile.gettempdir()).parent, shared / self.user)
-                usage.return_value.free -= 1
-                with test_scratch.test_scratch():
-                    self.assertNotIn("TMPDIR", os.environ)
 
     @unittest.skipUnless(os.name == "posix", "requires POSIX signal delivery")
     def test_sigterm_cleans_the_private_directory(self):
@@ -59,8 +46,7 @@ import sys
 from pathlib import Path
 from tools import test_scratch
 
-test_scratch.FAST_TEMP_ROOT = sys.argv[1]
-test_scratch.SHARED_ROOTS = ()
+os.environ["AO_TEST_TMPDIR"] = sys.argv[1]
 try:
     with test_scratch.test_scratch():
         scratch = Path(os.environ["TMPDIR"])
@@ -91,10 +77,13 @@ except SystemExit:
                         child.kill()
 
     def test_private_directory_is_cleaned_after_failure(self):
-        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ):
-            os.environ.pop("TMPDIR", None)
-            previous = tempfile.tempdir
-            with patch.object(test_scratch, "FAST_TEMP_ROOT", root):
+        for inherited in (None, ""):
+            with self.subTest(inherited=inherited), tempfile.TemporaryDirectory() as root, patch.dict(os.environ):
+                os.environ["AO_TEST_TMPDIR"] = root
+                os.environ.pop("TMPDIR", None)
+                if inherited is not None:
+                    os.environ["TMPDIR"] = inherited
+                previous = tempfile.tempdir
                 with self.assertRaisesRegex(RuntimeError, "fixture failed"):
                     with test_scratch.test_scratch():
                         scratch = Path(tempfile.gettempdir())
@@ -105,31 +94,10 @@ except SystemExit:
                             self.assertFalse(scratch.stat().st_mode & 0o077)
                         (scratch / "fixture").touch()
                         raise RuntimeError("fixture failed")
-            self.assert_empty(root)
-            self.assertNotIn("TMPDIR", os.environ)
-            self.assertNotIn("AO_SCRATCH_MANAGED_DIR", os.environ)
-            self.assertEqual(tempfile.tempdir, previous)
-
-    def test_explicit_override_and_unavailable_root(self):
-        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ):
-            missing = Path(root) / "missing"
-            blocked = Path(root) / "file"
-            blocked.touch()
-            os.environ.pop("TMPDIR", None)
-            expected = tempfile.gettempdir()
-            for preferred in (missing, blocked):
-                with self.subTest(preferred=preferred), patch.object(test_scratch, "FAST_TEMP_ROOT", preferred), \
-                        patch.object(test_scratch, "SHM_ROOT", missing):
-                    with test_scratch.test_scratch():
-                        self.assertEqual(tempfile.gettempdir(), expected)
-                        self.assertNotIn("TMPDIR", os.environ)
-            with patch.object(test_scratch, "FAST_TEMP_ROOT", root), patch.object(tempfile, "tempdir", None):
-                os.environ["TMPDIR"] = ""
-                with test_scratch.test_scratch():
-                    self.assertEqual(Path(tempfile.gettempdir()).parent, Path(root) / self.user)
-                self.assertEqual(os.environ["TMPDIR"], "")
-            self.assertEqual(sorted(Path(root).iterdir()), [Path(root) / self.user, blocked])
-            self.assert_empty(root)
+                self.assert_empty(root)
+                self.assertEqual(os.environ.get("TMPDIR"), inherited)
+                self.assertNotIn("AO_SCRATCH_MANAGED_DIR", os.environ)
+                self.assertEqual(tempfile.tempdir, previous)
 
     def test_inherited_tmpdir_gets_a_private_folder_below_it(self):
         """A bare TMPDIR used to collect every `tmp.*` folder that a killed run left behind."""
