@@ -33,7 +33,10 @@ const plain = (v: f.PyJson): ld.Json => {
     return Number.isInteger(v.value) || !Number.isFinite(v.value) ? defer("float") : v.value;
   if (v instanceof f.PyInt) return defer("bigint");
   if (f.isList(v)) return v.map(plain);
-  return f.isDict(v) ? Object.fromEntries([...v].map(([k, x]) => [k, plain(x)])) : v;
+  if (!f.isDict(v)) return v;
+  const entries: [string, ld.Json][] = [];
+  v.forEach((x, k) => entries.push([k, plain(x)]));
+  return Object.fromEntries(entries);
 };
 
 export const nodeReadJson =
@@ -170,9 +173,10 @@ function tipFields(p: ReturnType<typeof rev.policyAtCommit>, families: Families)
   if (!p.found) return ET;
   if (p.invalidFields.has("Skill-version")) defer("Skill-version");
   const parsed: Record<string, ld.Json> = {};
-  for (const [k, raw] of p.fields) {
+  for (const k of p.fields.keys()) {
+    const raw = p.fields.get(k) ?? "";
     const sig = k === "Review-signal" && ld.reviewSignal(raw) !== undefined;
-    if (PLAIN.has(k) || sig || CH[k]?.split(" ").includes(raw) === true) parsed[k] = raw;
+    if (PLAIN.has(k) || sig || (CH[k]?.split(" ") ?? []).includes(raw)) parsed[k] = raw;
     else if (k === "Models") {
       if (p.warnings.length > 0 || p.errors.length > 0) return defer("tip Models");
       parsed[k] = modelsField(raw, families());

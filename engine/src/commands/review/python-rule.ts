@@ -17,7 +17,7 @@ const [LOOSE, ROW, EXACT] = [1, 2, 3];
 /** Parsed JSON's own slot value at `keys[at]`: a map's enumerable string key; a list's index, then length. */
 function parsedSlot(
   value: object,
-  keys: readonly PropertyKey[],
+  keys: readonly (string | symbol)[],
   at: number,
   list: boolean,
 ): unknown {

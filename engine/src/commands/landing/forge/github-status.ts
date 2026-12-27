@@ -39,7 +39,8 @@ export type NextPage = (cursor: PyJson) => PyJson;
 
 /** `key in pull`: a dict's keys, a list's items or a str's substrings, else `TypeError`. */
 const has = (pull: PyJson, key: string): boolean => {
-  if (typeof pull === "string" || isList(pull)) return pull.includes(key);
+  if (typeof pull === "string") return pull.includes(key);
+  if (isList(pull)) return pull.includes(key);
   if (!isDict(pull)) throw new PyTypeError("argument is not a container or iterable");
   return pull.has(key);
 };

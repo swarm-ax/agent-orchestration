@@ -1,7 +1,7 @@
 // B7a P9a: Node Admission, Queue, Status, OneCall, Finish, Advice ports & reviewFix (#617).
 import { existsSync, readFileSync, statSync } from "node:fs";
 
-import { assetsPath, parseAssets } from "../../core/entry.ts";
+import { assetsPath, parseAssets, type YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import * as state from "../../state-store/entry.ts";
 import { toplevel } from "../ledger/log-repo.ts";
@@ -146,7 +146,7 @@ export const nodeStatusPorts = (
 ): f.StatusPorts => {
   const advice = nodeAdvicePorts(o);
   let assets = o.assets;
-  const statusAssets = () => {
+  const statusAssets = (): YamlMap => {
     if (assets !== undefined) return assets;
     const message = "supply a readable, valid assets.yaml before checking queue status";
     let text: string;
@@ -154,11 +154,13 @@ export const nodeStatusPorts = (
       text = readFileSync(assetsFile, "utf8");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new f.PyValueError(message);
-      return (assets = new Map());
+      assets = new Map();
+      return assets;
     }
     const parsed = parseAssets(text, assetsFile);
     if (!parsed.ok) throw new f.PyValueError(message);
-    return (assets = parsed.assets);
+    assets = parsed.assets;
+    return assets;
   };
   return {
     ...io(o),
@@ -232,7 +234,7 @@ function pruneLineageIfDue(store: state.StateStore, now: number): void {
   if (!due()) return;
   const cutoff = now - 90 * day;
   store.tx((db) => {
-    if (!due()) return;
+    if (!due()) return false;
     db.prepare(
       "DELETE FROM certified_blobs WHERE rowid IN (SELECT rowid FROM certified_blobs WHERE verified_head_sha LIKE '%!' AND created_at_ms < ? LIMIT 500)",
     ).run(now - 30 * day);
@@ -245,6 +247,7 @@ function pruneLineageIfDue(store: state.StateStore, now: number): void {
     db.prepare(
       "INSERT INTO rollup_cursors(stream_name,last_seq,updated_at_ms) VALUES('lineage_prune',0,?) ON CONFLICT(stream_name) DO UPDATE SET updated_at_ms=excluded.updated_at_ms",
     ).run(now);
+    return true;
   });
   if ((statSync(store.path + "-wal", { throwIfNoEntry: false })?.size ?? 0) > 4 * 1024 * 1024)
     store.db.exec("PRAGMA wal_checkpoint(PASSIVE)");

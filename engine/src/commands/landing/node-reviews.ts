@@ -128,7 +128,7 @@ function matchRange(rc: RC, rows: readonly Row[], allow: boolean) {
   throw new p6b.LandingAdviceError(m, [fix]);
 }
 
-function precheckPolicy(a: Ns, pol: LP, git?: G, env?: Env, cl?: boolean) {
+function precheckPolicy(a: Ns, pol: LP, git: G | undefined, env?: Env, cl?: boolean) {
   if ((cl !== true && hasStore(env)) || badRef(a, pol.ref)) defer("store-or-ref");
   if (ld.optStr(a, "clear_followup") !== undefined) defer("--clear-followup");
   if (pol.signal !== "none" || chainAdv(pol.approvalAssets)) defer("signal-or-advisory");
