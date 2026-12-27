@@ -292,6 +292,30 @@ with patch.object(test_scratch, "SHARED_ROOTS", ()), \\
             self.assertEqual(Path(row["tmpdir"]).parent, outer)
             self.assertFalse((outer / self.user).exists())
 
+            nested = outer / "sub" / "tmp"
+            nested.mkdir(parents=True)
+            seen.unlink()
+            with patch.dict(os.environ, TMPDIR=str(nested)), \
+                    patch.object(performance_workers, "ENTRY", fake_entry):
+                performance_workers.run_profile_workers([["t4"]])
+            row = json.loads(seen.read_text(encoding="utf-8").strip())
+            self.assertEqual(Path(row["managed"]), outer)
+            self.assertEqual(Path(row["tmpdir"]).parent, nested)
+
+            fake_suite = self.root / "fake_nested_suite.py"
+            fake_suite.write_text(
+                "import json, os\n"
+                "print(json.dumps({'tmpdir': os.environ['TMPDIR'], 'managed': os.environ.get('AO_SCRATCH_MANAGED_DIR', ''), "
+                "'worker_root': os.environ.get('AO_SUITE_WORKER_ROOT', '')}))\n",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, TMPDIR=str(nested)), \
+                    patch.object(performance_workers, "ENTRY", fake_suite):
+                suite_res = performance_workers.run_suite(ROOT, 1, 1)
+            self.assertEqual(Path(suite_res["managed"]), outer)
+            self.assertEqual(Path(suite_res["tmpdir"]).parent, nested)
+            self.assertEqual(Path(suite_res["worker_root"]), nested)
+
 
 if __name__ == "__main__":
     unittest.main()

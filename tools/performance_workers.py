@@ -27,10 +27,10 @@ def worker_python_args(*args):
     return args if os.environ.get("CI") else ("-I", "-S", "-c", NICE_EXEC, *args)
 
 
-def _managed_dir():
+def _managed_tmpdir():
     managed, tmpdir = os.environ.get("AO_SCRATCH_MANAGED_DIR", ""), os.environ.get("TMPDIR", "")
     if managed and tmpdir and f"{os.path.abspath(tmpdir)}/".startswith(f"{os.path.abspath(managed)}/"):
-        return os.path.abspath(managed)
+        return os.path.abspath(tmpdir), managed
     return None
 
 
@@ -48,16 +48,16 @@ def _test_scratch():
 def run_suite(root, index, count, *, full=False):
     # A distinct interpreter includes discovery, import and shutdown costs for this shard.
     argv = [sys.executable, *worker_python_args("-I", str(ENTRY), str(index), str(count))]
-    managed = _managed_dir()
-    with contextlib.nullcontext() if managed else _test_scratch()():
-        base = managed or os.environ["TMPDIR"]
+    inherited = _managed_tmpdir()
+    with contextlib.nullcontext() if inherited else _test_scratch()():
+        base, managed = inherited if inherited else (os.environ["TMPDIR"], os.environ["AO_SCRATCH_MANAGED_DIR"])
         env = dict(os.environ)
         env.pop("AO_SUITE_CI_TIMINGS", None)
         with tempfile.TemporaryDirectory(prefix="ao-suite-", dir=base) as scratch:
             env["TMPDIR"] = scratch
             env["TEMP"] = scratch
             env["TMP"] = scratch
-            env["AO_SCRATCH_MANAGED_DIR"] = base
+            env["AO_SCRATCH_MANAGED_DIR"] = managed
             env[WORKER_ROOT_ENV] = base
             result = subprocess.run(argv, cwd=root, capture_output=True, text=True, env=env)
     if result.returncode:
@@ -69,11 +69,12 @@ def run_suite(root, index, count, *, full=False):
 
 def run_profile_workers(batches):
     argv = [sys.executable, *worker_python_args("-I", str(ENTRY), "--suite-worker")]
-    managed = _managed_dir()
-    with contextlib.nullcontext() if managed else _test_scratch()():
+    inherited = _managed_tmpdir()
+    with contextlib.nullcontext() if inherited else _test_scratch()():
+        base, managed = inherited if inherited else (os.environ["TMPDIR"], os.environ["AO_SCRATCH_MANAGED_DIR"])
         worker_env = dict(os.environ)
-        worker_root = worker_env.pop(WORKER_ROOT_ENV, None) or managed or worker_env["TMPDIR"]
-        worker_env["AO_SCRATCH_MANAGED_DIR"] = managed or worker_root
+        worker_root = worker_env.pop(WORKER_ROOT_ENV, None) or base
+        worker_env["AO_SCRATCH_MANAGED_DIR"] = managed
 
         def run_worker(task):
             scratch, names = task

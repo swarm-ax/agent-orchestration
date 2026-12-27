@@ -21,6 +21,7 @@ import { scratchRoot } from "../scratch-root.ts";
 const engineRoot = resolve(import.meta.dirname, "../..");
 const runTestsPath = resolve(engineRoot, "tooling/run-tests.ts");
 const runToolPath = resolve(engineRoot, "tooling/run-tool.ts");
+const fastGatesPath = resolve(engineRoot, "tooling/fast-gates.ts");
 const nativeBuildPath = resolve(engineRoot, "tooling/native-build.ts");
 const localPriorityPath = resolve(engineRoot, "tooling/local-priority.ts");
 const userFolder = `ao-scratch-${String(process.getuid?.())}`;
@@ -223,6 +224,15 @@ void test(
     assert.notEqual(run("alpha.test.ts", "--pattern", "[").status, 0);
     assert.notEqual(run("alpha.test.ts", "--lint").status, 0);
 
+    const noMatch = run("--", "failfast.test.ts", "--pattern", "zzz-nothing");
+    assert.equal(noMatch.status, 1, noMatch.stderr + noMatch.stdout);
+    assert.match(noMatch.stderr, /No tests matched --pattern "zzz-nothing"/u);
+
+    writeFileSync(join(dir, "plain.ts"), "export const x = 1;\n");
+    const nonTest = run("--", "plain.ts");
+    assert.notEqual(nonTest.status, 0, nonTest.stderr + nonTest.stdout);
+    assert.match(nonTest.stderr, /must end with \.test\.ts/u);
+
     const bin = join(root, "lint-bin");
     mkdirSync(bin);
     const fakeLint = join(bin, "oxlint");
@@ -358,7 +368,7 @@ void test(
 set -eu
 printf '%s %s %s\\n' "$1" "$2" "\${AO_NATIVE_BUILD_SLOT_HELD:-none}" >> '${callsLog}'
 if [ "\${FAKE_SCRIPTC_HOLD:-0}" = "1" ]; then
-  printf 'SCRIPTC_READY:%s\\n' "$TMPDIR" > "$FAKE_SCRIPTC_FIFO"
+  printf 'SCRIPTC_READY:%s %s\\n' "$TMPDIR" "\${AO_SCRATCH_MANAGED_DIR:-none}" > "$FAKE_SCRIPTC_FIFO"
   exec sleep 60
 fi
 if [ "\${FAKE_SCRIPTC_TRY_REPLAY:-0}" = "1" ]; then
@@ -422,15 +432,18 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","succes
     t.after(() => signalGroup(Number(hold.pid), "SIGKILL"));
     const errLines = createInterface({ input: reader.stdout })[Symbol.asyncIterator]();
     let scratchPath = "";
+    let managedPath = "";
     for (;;) {
       const line = await nextLine(errLines, "native-build stderr");
-      const match = /SCRIPTC_READY:(\S+)/u.exec(line);
-      if (match?.[1] !== undefined) {
+      const match = /SCRIPTC_READY:(\S+) (\S+)/u.exec(line);
+      if (match?.[1] !== undefined && match[2] !== undefined) {
         scratchPath = match[1];
+        managedPath = match[2];
         break;
       }
     }
     assert.equal(dirname(scratchPath), join(scratchDir, userFolder));
+    assert.equal(managedPath, scratchPath);
     assert.match(basename(scratchPath), /^ao-scriptc-/u);
     assert.equal(isLocked(slotDir, "native-build"), true);
 
@@ -451,5 +464,65 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","succes
       readdirSync(join(scratchDir, userFolder)).filter((n) => !n.startsWith(".prune.")),
       [],
     );
+  },
+);
+
+void test(
+  "fast-gates reports slot and 80% memory waits directly on stderr without silent hang",
+  limit,
+  async (t) => {
+    const { slotDir, env } = sandbox(t);
+    const holder = tryLock(join(slotDir, "slot-0.lock.sqlite"));
+    assert.ok(holder !== undefined);
+    t.after(() => {
+      if (holder.isOpen) holder.close();
+    });
+    const busy = spawn(process.execPath, [...quietArgs, fastGatesPath], {
+      cwd: engineRoot,
+      env,
+      detached: true,
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    t.after(() => signalGroup(Number(busy.pid), "SIGKILL"));
+    const busyLines = createInterface({ input: busy.stderr })[Symbol.asyncIterator]();
+    const busyNotice = await nextLine(busyLines, "fast-gates busy stderr");
+    assert.match(
+      busyNotice,
+      /\[verify-slot\] waiting for a free verification slot \(1 of 1 busy\)/u,
+    );
+    signalGroup(Number(busy.pid), "SIGKILL");
+    await ended(busy);
+    holder.close();
+
+    const memPreload = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      const read = fs.readFileSync;
+      const start = performance.now();
+      performance.now = () => start + (Date.now() - ${Date.now()}) * 100;
+      fs.readFileSync = (path, ...rest) => {
+        const s = String(path);
+        if (s === "/proc/self/cgroup") return "0::/fake-mem\\n";
+        if (s === "/sys/fs/cgroup/fake-mem/memory.max") return "1000\\n";
+        if (s === "/sys/fs/cgroup/fake-mem/memory.current") return "850\\n";
+        if (s === "/sys/fs/cgroup/fake-mem/memory.stat") return "inactive_file 0\\n";
+        if (s === "/sys/fs/cgroup/fake-mem/memory.pressure") return "full avg10=0.00 total=0\\n";
+        return read(path, ...rest);
+      };
+      syncBuiltinESMExports();`;
+    const mem = spawn(
+      process.execPath,
+      ["--import", `data:text/javascript,${encodeURIComponent(memPreload)}`, fastGatesPath],
+      { cwd: engineRoot, env, detached: true, stdio: ["ignore", "ignore", "pipe"] },
+    );
+    t.after(() => signalGroup(Number(mem.pid), "SIGKILL"));
+    const memLines = createInterface({ input: mem.stderr })[Symbol.asyncIterator]();
+    const memNotice = await nextLine(memLines, "fast-gates memory stderr");
+    assert.match(
+      memNotice,
+      /\[verify-slot\] waiting for memory \(cgroup at 85% of its limit, full avg10=0\)/u,
+    );
+    signalGroup(Number(mem.pid), "SIGKILL");
+    await ended(mem);
   },
 );

@@ -1,6 +1,6 @@
 import { exec } from "node:child_process";
 
-import { localWorkerCap, lowerPriorityLocally } from "./local-priority.ts";
+import { localWorkerCap, lowerPriorityLocally, withVerifySlot } from "./local-priority.ts";
 
 type Logger = { log(line: string): void; warn(line: string): void; error(line: string): void };
 const defaultGates = new Map([
@@ -63,5 +63,5 @@ export async function runGates(
 
 if (import.meta.main) {
   lowerPriorityLocally();
-  process.exitCode = await runGates();
+  process.exitCode = await withVerifySlot("verify", () => runGates());
 }

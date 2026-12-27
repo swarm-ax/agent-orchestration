@@ -156,6 +156,9 @@ function resolvePositionalFiles(positionals: readonly string[]): string[] {
       isFile = false;
     }
     if (!isFile) throw new Error(`Unknown test file: ${raw}`);
+    if (!full.endsWith(".test.ts")) {
+      throw new Error(`Positional test file must end with .test.ts: ${raw}`);
+    }
     const rel = relative(cwd, full);
     const key = rel !== "" && !rel.startsWith("..") ? rel.replaceAll("\\", "/") : full;
     if (!seen.has(key)) {
@@ -266,6 +269,7 @@ async function runTests(values: RunValues, positionals: readonly string[]) {
       }
       process.on("SIGINT", interrupt);
       process.on("SIGTERM", interrupt);
+      let executedTests = 0;
       try {
         for (const [label, paths, limit] of selected) {
           if (controller.signal.aborted) break;
@@ -279,15 +283,16 @@ async function runTests(values: RunValues, positionals: readonly string[]) {
             env,
             ...(testNamePatterns !== undefined ? { testNamePatterns } : {}),
           });
-          if (label === "process" && group === "process") {
-            tests.on("test:summary", (summary) => {
-              if (typeof summary.file === "string") {
+          tests.on("test:summary", (summary) => {
+            if (typeof summary.file === "string") {
+              executedTests += summary.counts.passed + summary.counts.failed;
+              if (label === "process" && group === "process") {
                 console.log(
                   `process-file-duration ${relative(process.cwd(), summary.file)} ${Math.round(summary.duration_ms)}ms`,
                 );
               }
-            });
-          }
+            }
+          });
           tests.on("test:fail", () => {
             process.exitCode ??= 1;
             if (values["fail-fast"] === true && !controller.signal.aborted) controller.abort();
@@ -301,6 +306,15 @@ async function runTests(values: RunValues, positionals: readonly string[]) {
             );
           }
           if (process.exitCode !== undefined) break;
+        }
+        if (
+          values.pattern !== undefined &&
+          !controller.signal.aborted &&
+          process.exitCode === undefined &&
+          executedTests === 0
+        ) {
+          console.error(`No tests matched --pattern ${JSON.stringify(values.pattern)}`);
+          process.exitCode = 1;
         }
       } finally {
         process.off("SIGINT", interrupt);
