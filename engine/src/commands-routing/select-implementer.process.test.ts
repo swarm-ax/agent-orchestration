@@ -44,6 +44,11 @@ const host = assets(
 await compare(
   [
     {
+      name: "dispatch spelling differs from the calibration pool",
+      args: surface,
+      assets: assets(pool("Claude"), pool("codex")),
+    },
+    {
       name: "stacked surface with manual reset, probe window and future follow-up",
       args: surface,
       assets: host,
@@ -280,12 +285,6 @@ const catalog = (score: string, strengths: string) =>
 await compare(
   [],
   [
-    {
-      name: "dispatch spelling differs from the calibration pool",
-      args: surface,
-      assets: assets(pool("Claude"), pool("codex")),
-      reason: "implementer calibration pool",
-    },
     {
       name: "custom continuation window",
       args: surface,

@@ -59,15 +59,14 @@ function offers(call: RankCall, host: SelectHost) {
   const { catalog, resolve, now } = host;
   requireImplementerDefaults(host.assets);
   const rankedOffers = implementerOffers(call, host);
-  const { assets, shared } = rankedOffers;
-  if (call.untracked !== true && call.available.some((pair) => shared(pair) !== pair))
-    deferNow("a harness alias needs resolution");
+  // The shared view resolves quota and calibration pools. Keep the offered
+  // provider on the rung and the original ledger spellings for evidence.
+  const { assets } = rankedOffers;
   const evidence = {
     assets,
     catalog,
     resolve,
     now: now.ms,
-    // Cost, capability and calibration use the recorded dispatch spelling.
     rows: host.rows,
     complexity: call.complexity,
     risk: call.risk,

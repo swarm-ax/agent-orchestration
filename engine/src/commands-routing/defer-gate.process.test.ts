@@ -27,6 +27,23 @@ import {
 const FOLLOWUP_ASSETS = `${ASSETS}followups:\n  - kind: resume\n    ref: old-item\n    needs: provider:codex/T3\n    recorded_at: 2026-12-20T00:00:00+00:00\n`;
 
 const cases: Case[] = [
+  ...["codex=2", "fast=2", "CODEX=3"].map((busy) => ({
+    name: "implementer alias with capped pool " + busy,
+    assets: ASSETS + "    aliases: [fast]\n",
+    args: [
+      "--role",
+      "implementer",
+      "--ref",
+      "github.com/acme/orchard#7",
+      ...WORKER,
+      "--available",
+      "fast:gpt-6-2-sol",
+      "--pool-busy",
+      busy,
+    ],
+    defers: true,
+    pythonSays: "do not defer",
+  })),
   {
     name: "local catalog contributes its rated offer and integral decimal to the gate digest",
     args: ["--ref", "local", ...WORKER, "--available", "codex:local-quartz"],

@@ -19,6 +19,15 @@ function implementerDecision(call: DeferCall, host: DeferHost, env: RoutingEnv):
       detectHarness(env.env) ?? "",
     );
   const all = decide(call.pairs) ?? deferNow("no offer meets the tier");
+  // Python compares the offered spelling against canonical cap keys.
+  if (
+    call.capped.size > 0 &&
+    call.pairs.some((pair) => {
+      const provider = pair.split(":")[0] ?? "";
+      return models.norm(provider) !== models.norm(all.poolId(provider));
+    })
+  )
+    deferNow("pool caps need Python");
   const busy = call.capped.get(models.norm(all.poolId(all.row.provider)));
   const free =
     busy === undefined
