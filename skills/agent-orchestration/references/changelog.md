@@ -1,5 +1,17 @@
 # Orchestrator changelog
 
+## 0.147.2
+
+- Add the daemon worker-lifecycle core for TypeScript and Python fallback source watching, startup watch cleanup, interpreter identity checks, and bounded worker reuse (including worker cap 1) while preserving the default Python daemon behavior.
+- Answer `policy --check` in the TypeScript engine when assets hold retro preferences or harness overlays and when a policy field holds links, with the same broken-link, retro-preference and `Publish-mode` repair lines as Python. A local catalog, `--repo` spelling or link name that the engine cannot prove equal to Python still goes to Python (Part of #618).
+- Fix `policy` answers that differed from Python on some Unicode text, on an unpaired backtick in `Retro land` and on a checkout whose name ends in an unusual character: text outside printable ASCII, Latin-1 letters and common symbols now goes to Python (Part of #618).
+- `policy` goes to Python before it reads anything when the locale, `PYTHONUTF8`, `PYTHONIOENCODING` or `PYTHONCOERCECLOCALE` may keep Python from reading and writing UTF-8 (Part of #618).
+- Pin the verified engine 0.147.1 binaries and Node 26 bundle.
+- Handle canonical auto-activating repository policies in native dispatch checks.
+- TypeScript `check` warns about retired assets preferences and shows how to remove them without blocking the check.
+- Print retired preferences in one line from the TypeScript check and stop comparing check against Python in hybrid mode.
+- Recover truncated Antigravity discovery results on Linux and suppress hook rejection notices while a fresh discovery snapshot is available.
+
 ## 0.147.1
 
 - Enable native `select` for hosts that opt into the hybrid engine. Default hosts continue to use Python.
