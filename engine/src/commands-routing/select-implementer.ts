@@ -3,6 +3,7 @@ import * as models from "../reviewer-selection/entry.ts";
 import { text, type Flags } from "./argv.ts";
 import { calibrated, cooled, markHandbacks } from "./history.ts";
 import { implementerHost } from "./implementer-host.ts";
+import { penalize, paceAdvice, bands } from "./pace-order.ts";
 import { dispatchRef, pickable, POLICIES, type Row } from "./rank.ts";
 import { consider, orderOffers, spareAdvisory, type Scanned } from "./reviewer-rank.ts";
 import { requireDefaults, viewed } from "./reviewer-view.ts";
@@ -38,7 +39,6 @@ function ranked(
     rows: [],
     notes: [],
     granted: new Set(),
-    surplus: [],
     excluded: new Map(),
   };
   for (const pair of pairs)
@@ -62,15 +62,22 @@ function ranked(
           !tags.some((tag) => typeof tag === "string" && tag.toLowerCase() === family),
       );
     }
+  penalize(scan.rows);
   const evidence = { rows, assets, catalog, resolve, now: now.ms, ...call };
   const lines = markHandbacks(scan.rows, evidence);
-  orderOffers(catalog, scan.rows);
+  const original = [...scan.rows];
+  const sort = (offers: Row[]) => {
+    orderOffers(catalog, offers);
+    bands(offers, assets);
+    return offers[0];
+  };
+  sort(scan.rows);
   const order = calibrated(scan.rows, evidence, undefined, true);
   const pick = pickable({ ...scan, rows: [...order.rows] });
   lines.push(...order.lines);
   if (surface) lines.unshift("surface: conversation (stacked)");
   else if (pick.key[0] === 1 || pick.key[1] === 1) lines.push(preferenceNote(pick));
-  lines.push(...spareAdvisory(scan));
+  lines.push(...spareAdvisory(scan, paceAdvice(original, pick, sort)));
   const dispatch = action(
     `dispatch ${dispatchRef(pick)} now; choose the reviewer when its step starts`,
   );

@@ -52,6 +52,16 @@ export function trackedCases(assets: string): Case[] {
     ...planAnswers,
     {
       ...base,
+      name: "tracked handback outranks quota surplus in the receipt",
+      expected: "note: demoted codex:gpt-6-2-sol@low",
+      assets:
+        assets +
+        `    windows: [{window: 5h, used_percent: 12, resets_at: ${new Date(Date.now() + 1500000).toISOString()}, observed_at: ${ts}}]\n` +
+        "preferences: {quota: {pacing: on}, select: {early_handback_limit: 1}}\n",
+      rows: [{ ...history[2], outcome: "incomplete", effective: "codex:gpt-6-2-sol@low" }],
+    },
+    {
+      ...base,
       name: "tracked recent handback without effective",
       rows: [{ ...history[2], outcome: "incomplete" }],
     },
