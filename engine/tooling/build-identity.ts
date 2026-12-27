@@ -5,6 +5,8 @@ import { dirname, join, relative } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+import { scratchChildEnv } from "./scratch-root.ts";
+
 const ENGINE_INPUT_ROOTS = ["src", "tooling/guard"] as const;
 export const ENGINE_INPUT_FILES = [
   "package.json",
@@ -48,7 +50,7 @@ export function inputDigest(engineRoot = defaultEngineRoot): string {
 }
 
 function commitTree(repoRoot: string, env: NodeJS.ProcessEnv): string {
-  const gitEnv = { ...env, GIT_CEILING_DIRECTORIES: dirname(repoRoot) };
+  const gitEnv = { ...scratchChildEnv(undefined, env), GIT_CEILING_DIRECTORIES: dirname(repoRoot) };
   const git = spawnSync("git", ["rev-parse", "HEAD^{tree}"], {
     cwd: repoRoot,
     encoding: "utf8",

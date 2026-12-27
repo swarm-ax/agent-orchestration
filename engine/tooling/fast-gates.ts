@@ -1,6 +1,7 @@
 import { exec } from "node:child_process";
 
-import { localWorkerCap, lowerPriorityLocally } from "./local-priority.ts";
+import { localWorkerCap, lowerPriorityLocally, withVerifySlot } from "./local-priority.ts";
+import { scratchChildEnv } from "./scratch-root.ts";
 
 type Logger = { log(line: string): void; warn(line: string): void; error(line: string): void };
 const defaultGates = new Map([
@@ -25,9 +26,10 @@ export async function runGates(
   const workers = setting === undefined || setting === "" ? undefined : Number(setting);
   if (workers !== undefined && (!Number.isSafeInteger(workers) || workers < 1))
     throw new Error("AO_ENGINE_FAST_GATE_WORKERS must be a positive integer");
+  const env = scratchChildEnv();
   const run = ([gate, command]: [string, string]) =>
     new Promise<{ gate: string; failed: boolean; code: number; output: string }>((resolve) => {
-      exec(command, { maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) =>
+      exec(command, { maxBuffer: 8 * 1024 * 1024, env }, (error, stdout, stderr) =>
         resolve({
           gate,
           failed: error !== null,
@@ -63,5 +65,5 @@ export async function runGates(
 
 if (import.meta.main) {
   lowerPriorityLocally();
-  process.exitCode = await runGates();
+  process.exitCode = await withVerifySlot("verify", () => runGates());
 }

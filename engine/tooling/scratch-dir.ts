@@ -21,7 +21,9 @@ import { DatabaseSync } from "node:sqlite";
 
 import { cgroupMemory, readText } from "./cgroup.ts";
 import { placeScratch } from "./scratch-place.ts";
-import { scratchRoot } from "./scratch-root.ts";
+import { scratchChildEnv, scratchRoot } from "./scratch-root.ts";
+
+export { scratchChildEnv };
 
 // tools/test_scratch.py mirrors this module; keep the file names, variables and limits equal.
 const OWNER_LOCK = ".owner.lock.sqlite";

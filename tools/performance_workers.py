@@ -27,18 +27,37 @@ def worker_python_args(*args):
     return args if os.environ.get("CI") else ("-I", "-S", "-c", NICE_EXEC, *args)
 
 
+def _managed_tmpdir():
+    managed, tmpdir = os.environ.get("AO_SCRATCH_MANAGED_DIR", ""), os.environ.get("TMPDIR", "")
+    if managed and tmpdir and f"{os.path.abspath(tmpdir)}/".startswith(f"{os.path.abspath(managed)}/"):
+        return os.path.abspath(tmpdir), managed
+    return None
+
+
+def _test_scratch_module():
+    if __package__:
+        from . import test_scratch
+        return test_scratch
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from tools import test_scratch
+    return test_scratch
+
+
 def run_suite(root, index, count, *, full=False):
     # A distinct interpreter includes discovery, import and shutdown costs for this shard.
     argv = [sys.executable, *worker_python_args("-I", str(ENTRY), str(index), str(count))]
-    env = dict(os.environ)
-    env.pop("AO_SUITE_CI_TIMINGS", None)
-    scratch = tempfile.TemporaryDirectory(prefix="ao-suite-")
-    try:
-        env["TMPDIR"] = scratch.name
-        env[WORKER_ROOT_ENV] = str(Path(scratch.name).parent)
-        result = subprocess.run(argv, cwd=root, capture_output=True, text=True, env=env)
-    finally:
-        scratch.cleanup()
+    scratch_mod = _test_scratch_module()
+    inherited = _managed_tmpdir()
+    with contextlib.nullcontext() if inherited else scratch_mod.test_scratch():
+        base, managed = inherited if inherited else (os.environ["TMPDIR"], os.environ["AO_SCRATCH_MANAGED_DIR"])
+        base_env = dict(os.environ)
+        base_env.pop("AO_SUITE_CI_TIMINGS", None)
+        with tempfile.TemporaryDirectory(prefix="ao-suite-", dir=base) as scratch:
+            env = scratch_mod.scratch_child_env(scratch, base_env, managed=managed)
+            env[WORKER_ROOT_ENV] = base
+            result = subprocess.run(argv, cwd=root, capture_output=True, text=True, env=env)
     if result.returncode:
         if full:
             print(result.stderr, file=sys.stderr, end="")
@@ -48,21 +67,25 @@ def run_suite(root, index, count, *, full=False):
 
 def run_profile_workers(batches):
     argv = [sys.executable, *worker_python_args("-I", str(ENTRY), "--suite-worker")]
-    worker_env = dict(os.environ)
-    worker_root = worker_env.pop(WORKER_ROOT_ENV, None)
+    scratch_mod = _test_scratch_module()
+    inherited = _managed_tmpdir()
+    with contextlib.nullcontext() if inherited else scratch_mod.test_scratch():
+        base, managed = inherited if inherited else (os.environ["TMPDIR"], os.environ["AO_SCRATCH_MANAGED_DIR"])
+        worker_env = dict(os.environ)
+        worker_root = worker_env.pop(WORKER_ROOT_ENV, None) or base
 
-    def run_worker(task):
-        scratch, names = task
-        env = {**worker_env, "TMPDIR": scratch, "TEMP": scratch, "TMP": scratch}
-        return subprocess.run(argv, input=json.dumps(names), capture_output=True, text=True, env=env)
+        def run_worker(task):
+            scratch, names = task
+            env = scratch_mod.scratch_child_env(scratch, worker_env, managed=managed)
+            return subprocess.run(argv, input=json.dumps(names), capture_output=True, text=True, env=env)
 
-    with contextlib.ExitStack() as scratch_dirs:
-        tasks = [
-            (scratch_dirs.enter_context(tempfile.TemporaryDirectory(prefix="ao-w-", dir=worker_root)), names)
-            for names in batches
-        ]
-        with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
-            workers = list(pool.map(run_worker, tasks))
+        with contextlib.ExitStack() as scratch_dirs:
+            tasks = [
+                (scratch_dirs.enter_context(tempfile.TemporaryDirectory(prefix="ao-w-", dir=worker_root)), names)
+                for names in batches
+            ]
+            with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+                workers = list(pool.map(run_worker, tasks))
     if any(worker.returncode for worker in workers):
         for worker in workers:
             if worker.returncode:

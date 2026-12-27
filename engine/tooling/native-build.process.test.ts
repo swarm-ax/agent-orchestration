@@ -31,11 +31,19 @@ function checkout(t: TestContext, version: string) {
   writeFileSync(join(engine, "tooling", "cross", "pnpm-lock.yaml"), "");
   for (const file of [
     "native-build.ts",
+    "cgroup.ts",
+    "local-priority.ts",
+    "scratch-dir.ts",
+    "scratch-place.ts",
     "scratch-root.ts",
     "build-identity.ts",
     "build-node-bundle.ts",
   ])
     copyFileSync(new URL(`./${file}`, import.meta.url), join(engine, "tooling", file));
+  copyFileSync(
+    new URL("../src/lifecycle-supervisor.ts", import.meta.url),
+    join(engine, "src", "lifecycle-supervisor.ts"),
+  );
   writeFileSync(join(skill, "SKILL.md"), `---\nname: x\nmetadata:\n${version}\n---\n`);
   const bin = join(root, "bin");
   mkdirSync(bin);
@@ -49,7 +57,13 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","succes
   );
   const compiler = join(bin, "scriptc");
   chmodSync(compiler, 0o755);
-  const env = { PATH: `${bin}:/usr/bin:/bin`, HOME: root, TMPDIR: root };
+  const env = {
+    PATH: `${bin}:/usr/bin:/bin`,
+    HOME: root,
+    TMPDIR: root,
+    AO_VERIFY_SLOT_DIR: join(root, "slots"),
+    AO_VERIFY_SLOT: "0",
+  };
   const args = ["tooling/native-build.ts", "native", join(root, "out")];
   const run = (argv: string[], override?: NodeJS.ProcessEnv) =>
     spawnSync(process.execPath, argv, {
@@ -61,7 +75,7 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","succes
     outer,
     root,
     compiler,
-    build: () => run(args),
+    build: (override?: NodeJS.ProcessEnv) => run(args, override),
     check: (override: NodeJS.ProcessEnv) => run(args.slice(0, 1), override),
     defines: () => (existsSync(log) ? readFileSync(log, "utf8") : ""),
   };
@@ -97,7 +111,7 @@ exit ${status}
     assert.equal(result.status, status, result.stderr);
     if (status === 1) assert.match(result.stderr, /scriptc coverage failed/u);
     const [scratch = "", tmp, temp, ...paths] = readFileSync(resultFile, "utf8").trim().split("\n");
-    assert.equal(dirname(scratch), selected);
+    assert.equal(dirname(scratch), join(selected, `ao-scratch-${String(process.getuid?.())}`));
     assert.equal(tmp, scratch);
     assert.equal(temp, scratch);
     assert.deepEqual(
@@ -154,6 +168,50 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"coverage","
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readFileSync(file, "utf8"), "unchanged");
   assert.equal(existsSync(join(box.outer, "fixture")), false);
+});
+
+await test("native-build passes managed scratch vars to both scriptc and git in build-identity", (t) => {
+  const box = checkout(t, '  version: "1.2.3"');
+  mkdirSync(join(box.root, ".git"));
+  const selected = join(box.outer, "selected tmp");
+  const other = join(box.outer, "other tmp");
+  for (const dir of [selected, other]) mkdirSync(dir);
+  const gitEnvFile = join(box.root, "git-env");
+  const scriptcEnvFile = join(box.root, "scriptc-env");
+  const gitWrapper = join(dirname(box.compiler), "git");
+  writeFileSync(
+    gitWrapper,
+    `#!/bin/sh
+set -eu
+printf '%s\\n' "\${TMPDIR:-}" "\${TMP:-}" "\${TEMP:-}" "\${AO_TEST_TMPDIR:-}" "\${AO_SCRATCH_MANAGED_DIR:-}" > '${gitEnvFile}'
+printf '0123456789abcdef0123456789abcdef01234567\\n'
+`,
+  );
+  chmodSync(gitWrapper, 0o755);
+  writeFileSync(
+    box.compiler,
+    `#!/bin/sh
+set -eu
+if [ "$1" = build ]; then
+  printf '%s\\n' "\${TMPDIR:-}" "\${TMP:-}" "\${TEMP:-}" "\${AO_TEST_TMPDIR:-}" "\${AO_SCRATCH_MANAGED_DIR:-}" > '${scriptcEnvFile}'
+fi
+printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","success":true,"diagnostics":[]}' "$1"
+`,
+  );
+  box.build({
+    TMPDIR: other,
+    TMP: other,
+    TEMP: other,
+    AO_TEST_TMPDIR: selected,
+    AO_SCRATCH_MANAGED_DIR: "",
+  });
+  const gitLines = readFileSync(gitEnvFile, "utf8").trim().split("\n");
+  const scriptcLines = readFileSync(scriptcEnvFile, "utf8").trim().split("\n");
+  const scratch = scriptcLines[0] ?? "";
+  assert.equal(dirname(scratch), join(selected, `ao-scratch-${String(process.getuid?.())}`));
+  assert.deepEqual(scriptcLines, [scratch, scratch, scratch, scratch, scratch]);
+  assert.deepEqual(gitLines, [scratch, scratch, scratch, scratch, scratch]);
+  assert.equal(existsSync(scratch), false);
 });
 
 await test("a source tree outside git is stamped with the input digest", (t) => {
@@ -223,6 +281,7 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"coverage","
       PATH: `${dirname(box.compiler)}:/usr/bin:/bin`,
       HOME: box.root,
       TMPDIR: box.root,
+      AO_VERIFY_SLOT: "0",
       GITHUB_ACTIONS: "true",
     },
   });
@@ -288,7 +347,12 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","succes
     spawnSync(process.execPath, ["tooling/native-build.ts", ...argv], {
       cwd: join(box.root, "engine"),
       encoding: "utf8",
-      env: { PATH: `${dirname(box.compiler)}:/usr/bin:/bin`, HOME: box.root, TMPDIR: box.root },
+      env: {
+        PATH: `${dirname(box.compiler)}:/usr/bin:/bin`,
+        HOME: box.root,
+        TMPDIR: box.root,
+        AO_VERIFY_SLOT: "0",
+      },
     });
   const receipt = join(box.root, "coverage.digest");
   const first = run(["linux-x64-musl", join(box.root, "orch-musl"), "--coverage-out", receipt]);

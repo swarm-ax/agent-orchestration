@@ -170,13 +170,14 @@ def cmd_behaviour(args, out=print, *, cli=None):
             results.append(("queue-safe-release", release_queue_scenario()))
             results.append(("suite-cpu-warning", suite_cpu_warning_scenario()))
             from .npm_bootstrap import DEFAULT_MANIFEST, load_npm_manifest
+            from .test_scratch import scratch_child_env
             tag = load_npm_manifest(DEFAULT_MANIFEST)[1]["tag_pattern"][:-1] + "1.2.3"
             for switch, code, message in (("", 0, "npm: disabled"), ("1", 1, "unexpected release context")):
+                npm_env = scratch_child_env(None, {**os.environ, "TEST_NPM_ENABLED": switch,
+                                                   "GITHUB_REPOSITORY": "", "GITHUB_REF": "refs/tags/" + tag})
                 result = subprocess.run([sys.executable, "-m", "tools.npm_publish", "release",
                                          "--enable-switch", "TEST_NPM_ENABLED"],
-                                        cwd=root, capture_output=True, text=True,
-                                        env={**os.environ, "TEST_NPM_ENABLED": switch, "GITHUB_REPOSITORY": "",
-                                             "GITHUB_REF": "refs/tags/" + tag})
+                                        cwd=root, capture_output=True, text=True, env=npm_env)
                 passed = result.returncode == code and result.stdout.strip().endswith(message)
                 results.append(("npm-" + ("wrong-repository" if switch else "disabled"),
                                 "pass" if passed else "unexpected release decision"))
@@ -420,7 +421,9 @@ def perf_launcher(args, out):
         (root / "payload").write_bytes(payload)
         (root / "curl").write_text('#!/bin/sh\ncat "$HOME/payload"\n')
         (root / "curl").chmod(0o700)
-        env = dict(PATH=f"{root}:/usr/bin:/bin", HOME=str(root), AO_BIN_CACHE_DIR=str(root / "cache"), AO_ENGINE="ts")
+        from .test_scratch import scratch_child_env
+        env = scratch_child_env(tmp, dict(PATH=f"{root}:/usr/bin:/bin", HOME=str(root),
+                                          AO_BIN_CACHE_DIR=str(root / "cache"), AO_ENGINE="ts"))
         launcher = root / "orch"
         binary = root / f"cache/1/{target}-{digest[:12]}/orch"
         subprocess.run([launcher, "install"], env=env, check=True, stdout=subprocess.DEVNULL)
@@ -488,6 +491,23 @@ def run_local_checks(args, root, parser):
     return failed
 
 
+HEAVY_COMMANDS = frozenset({"check", "behaviour", "gate-diff", "gate-fuzz", "conformance"})
+
+
+def lower_priority_locally():
+    if os.environ.get("CI"):
+        return
+    try:
+        if (current := os.nice(0)) < 10:
+            os.nice(10 - current)
+    except (AttributeError, OSError):
+        pass
+
+
+def needs_slot(a):
+    return a.cmd in HEAVY_COMMANDS or (a.cmd == "perf" and a.suite) or (a.cmd == "unit-shards" and a.run)
+
+
 def needs_scratch(a):
     """Tell whether the command writes temporary files. A full disk must not stop one that only reads."""
     if a.cmd in {"check", "lint"}:
@@ -496,11 +516,13 @@ def needs_scratch(a):
 
 
 def main(argv=None):
+    from .local_slot import verify_slot
     from .test_scratch import test_scratch
 
     parser = build_parser()
     a = parser.parse_args(argv)
-    with test_scratch() if needs_scratch(a) else nullcontext():
+    lower_priority_locally()
+    with verify_slot() if needs_slot(a) else nullcontext(), test_scratch() if needs_scratch(a) else nullcontext():
         return _main(a, parser)
 
 

@@ -8,6 +8,22 @@ export function isExecutableTmpfs(mounts: readonly string[], root: string): bool
   return type === "tmpfs" && options?.split(",").includes("noexec") === false;
 }
 
+export function scratchChildEnv(
+  folder?: string,
+  base: NodeJS.ProcessEnv = process.env,
+  managed?: string,
+): NodeJS.ProcessEnv {
+  const resolved = [folder, base.TMPDIR, base.AO_TEST_TMPDIR, base.AO_SCRATCH_MANAGED_DIR].find(
+    (v): v is string => v !== undefined && v !== "",
+  );
+  const env: NodeJS.ProcessEnv =
+    resolved !== undefined
+      ? { ...base, TMPDIR: resolved, TMP: resolved, TEMP: resolved, AO_TEST_TMPDIR: resolved }
+      : { ...base };
+  if (managed !== undefined) env.AO_SCRATCH_MANAGED_DIR = managed;
+  return env;
+}
+
 export function scratchRoot(): string {
   for (const override of [process.env.AO_TEST_TMPDIR, process.env.TMPDIR]) {
     if (override !== undefined && override !== "") return resolve(override);

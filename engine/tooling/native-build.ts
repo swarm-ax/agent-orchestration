@@ -7,9 +7,7 @@ import {
   copyFileSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -19,7 +17,8 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import { inputDigest, resolveBuildStamp } from "./build-identity.ts";
-import { scratchRoot } from "./scratch-root.ts";
+import { lowerPriorityLocally, withVerifySlot } from "./local-priority.ts";
+import { scratchChildEnv, withScratchDir } from "./scratch-dir.ts";
 
 const targets = {
   "linux-x64-gnu": "x86_64-linux-gnu.2.34",
@@ -94,6 +93,8 @@ function verifyHeader(path: string, target: Target): void {
   if (!valid) throw new Error(`${path}: executable header does not match ${target}`);
 }
 
+const BUILD_SCRATCH_BYTES = 400 * 2 ** 20;
+const CHECK_SCRATCH_BYTES = 64 * 2 ** 20;
 const extraEntries = ["tooling/projection-parity.ts", "src/index-store/entry.ts"];
 const coverageCommand = "cd engine && pnpm exec node tooling/native-build.ts --coverage-only";
 
@@ -160,8 +161,8 @@ function compile(
   console.log(`scriptc ${command} ${entry}: 0 error diagnostics`);
 }
 
-function stampDefines(fallbackTree: string): string[] {
-  const { engineVersion, sourceTree } = resolveBuildStamp(fallbackTree);
+function stampDefines(fallbackTree: string, env: NodeJS.ProcessEnv): string[] {
+  const { engineVersion, sourceTree } = resolveBuildStamp(fallbackTree, undefined, env);
   return [
     `--define=process.env.AO_BUILD_ENGINE_VERSION=${JSON.stringify(engineVersion)}`,
     `--define=process.env.AO_BUILD_SOURCE_TREE=${JSON.stringify(sourceTree)}`,
@@ -177,7 +178,7 @@ function buildOptions(args: string[], host: Target) {
     (flag !== undefined && flag !== "--coverage-out" && flag !== "--skip-coverage")
   ) {
     throw new Error(
-      "Usage: pnpm check:native, native-build.ts --coverage-only, or pnpm build:native <native|target> <output> [--coverage-out|--skip-coverage <receipt>]",
+      "Usage: pnpm check:native, native-build.ts --check|--coverage-only, or pnpm build:native <native|target> <output> [--coverage-out|--skip-coverage <receipt>]",
     );
   }
   const target = requested === undefined || requested === "native" ? host : requested;
@@ -219,68 +220,70 @@ function cacheDirectory(configured: string | undefined, fallback: string): strin
   return fallback;
 }
 
-function main(): void {
+async function main(): Promise<void> {
   if (process.platform === "win32") {
     throw new Error("Windows is not supported; supported platforms are Linux and macOS");
   }
   const host = hostTarget();
   const args = process.argv.slice(2);
-  const coverageOnly = args.length === 1 && args[0] === "--coverage-only";
-  const { target, output, coverageIn, coverageOut } = buildOptions(coverageOnly ? [] : args, host);
-  const state = mkdtempSync(join(scratchRoot(), "ao-scriptc-"));
-  try {
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      TMPDIR: state,
-      TMP: state,
-      TEMP: state,
-      SCRIPTC_CHECKER_SERVER: "0",
-      SCRIPTC_CODEGEN_SERVER: "0",
-      SCRIPTC_STATE_DIR: join(state, "state"),
-      SCRIPTC_CACHE_DIR: cacheDirectory(process.env.SCRIPTC_CACHE_DIR, join(state, "cache")),
-      SCRIPTC_CACHE_MAX_MB: "64",
-      ZIG_LOCAL_CACHE_DIR: cacheDirectory(process.env.ZIG_LOCAL_CACHE_DIR, join(state, "zig")),
-    };
-    delete env.SCRIPTC_TARGET;
-    delete env.SCRIPTC_RUNTIME_PACK;
-    env.ZIG_GLOBAL_CACHE_DIR ??= join(state, "zig-global");
-    const before = inputDigest();
-    if (coverageIn !== undefined) {
-      if (readFileSync(coverageIn, "utf8") !== before + "\n")
-        throw new Error(
-          "Native coverage receipt does not match the current inputs; rebuild the host.",
-        );
-    } else {
-      compile("coverage", ["--fail-on", "divergences"], env);
-      if (coverageOnly)
-        for (const entry of extraEntries)
-          compile("coverage", ["--fail-on", "divergences"], env, entry);
-    }
-    if (output !== undefined) {
-      if (target !== host) {
-        const require = createRequire(new URL("./cross/package.json", import.meta.url));
-        const pack = dirname(require.resolve(`@scriptc/runtime-${target}/runtime-pack.json`));
-        Object.assign(env, { SCRIPTC_TARGET: targets[target], SCRIPTC_RUNTIME_PACK: pack });
+  const coverageAll = args.length === 1 && (args[0] === "--coverage-only" || args[0] === "--check");
+  const { target, output, coverageIn, coverageOut } = buildOptions(coverageAll ? [] : args, host);
+  lowerPriorityLocally();
+  const estimate = output !== undefined ? BUILD_SCRATCH_BYTES : CHECK_SCRATCH_BYTES;
+  await withVerifySlot("native-build", () =>
+    withScratchDir("ao-scriptc-", estimate, (state) => {
+      const env: NodeJS.ProcessEnv = {
+        ...scratchChildEnv(state, process.env, state),
+        SCRIPTC_CHECKER_SERVER: "0",
+        SCRIPTC_CODEGEN_SERVER: "0",
+        SCRIPTC_STATE_DIR: join(state, "state"),
+        SCRIPTC_CACHE_DIR: cacheDirectory(process.env.SCRIPTC_CACHE_DIR, join(state, "cache")),
+        SCRIPTC_CACHE_MAX_MB: "64",
+        ZIG_LOCAL_CACHE_DIR: cacheDirectory(process.env.ZIG_LOCAL_CACHE_DIR, join(state, "zig")),
+      };
+      delete env.SCRIPTC_TARGET;
+      delete env.SCRIPTC_RUNTIME_PACK;
+      env.ZIG_GLOBAL_CACHE_DIR ??= join(state, "zig-global");
+      const before = inputDigest();
+      if (coverageIn !== undefined) {
+        if (readFileSync(coverageIn, "utf8") !== before + "\n")
+          throw new Error(
+            "Native coverage receipt does not match the current inputs; rebuild the host.",
+          );
+      } else {
+        compile("coverage", ["--fail-on", "divergences"], env);
+        if (coverageAll)
+          for (const entry of extraEntries)
+            compile("coverage", ["--fail-on", "divergences"], env, entry);
       }
-      const binary = join(state, "orch");
-      compile("build", [...stampDefines(before), "--strip", "--no-keep-llvm", "-o", binary], env);
-      verifyHeader(binary, target);
-      if (inputDigest() !== before)
-        throw new Error("Native build inputs changed; rerun the build.");
-      copyFileSync(binary, resolve(output));
-      chmodSync(resolve(output), 0o755);
-      if (coverageOut !== undefined) writeFileSync(coverageOut, before + "\n", { flag: "wx" });
-      console.log(`${target}: ${statSync(binary).size} bytes`);
-    } else if (inputDigest() !== before) {
-      throw new Error("Native coverage inputs changed; rerun the check.");
-    }
-  } finally {
-    rmSync(state, { force: true, recursive: true });
-  }
+      if (output !== undefined) {
+        if (target !== host) {
+          const require = createRequire(new URL("./cross/package.json", import.meta.url));
+          const pack = dirname(require.resolve(`@scriptc/runtime-${target}/runtime-pack.json`));
+          Object.assign(env, { SCRIPTC_TARGET: targets[target], SCRIPTC_RUNTIME_PACK: pack });
+        }
+        const binary = join(state, "orch");
+        compile(
+          "build",
+          [...stampDefines(before, env), "--strip", "--no-keep-llvm", "-o", binary],
+          env,
+        );
+        verifyHeader(binary, target);
+        if (inputDigest() !== before)
+          throw new Error("Native build inputs changed; rerun the build.");
+        copyFileSync(binary, resolve(output));
+        chmodSync(resolve(output), 0o755);
+        if (coverageOut !== undefined) writeFileSync(coverageOut, before + "\n", { flag: "wx" });
+        console.log(`${target}: ${statSync(binary).size} bytes`);
+      } else if (inputDigest() !== before) {
+        throw new Error("Native coverage inputs changed; rerun the check.");
+      }
+    }),
+  );
 }
 
 try {
-  main();
+  await main();
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;

@@ -245,12 +245,25 @@ def _exported(path, *names):
         tempfile.tempdir = previous
 
 
+SCRATCH_ENV_VARS = ("TMPDIR", "TMP", "TEMP", "AO_TEST_TMPDIR")
+
+
+def scratch_child_env(folder=None, base=None, *, managed=None):
+    """Return a child environment with all scratch variables aligned to `folder`."""
+    env = dict(os.environ if base is None else base)
+    if target := (folder or env.get("TMPDIR") or env.get("AO_TEST_TMPDIR") or env.get("AO_SCRATCH_MANAGED_DIR")):
+        env.update(dict.fromkeys(SCRATCH_ENV_VARS, target))
+    if managed is not None:
+        env["AO_SCRATCH_MANAGED_DIR"] = managed
+    return env
+
+
 @contextmanager
 def test_scratch(estimated_bytes=0):
     """Point TMPDIR and tempfile at a private folder; reuse the one a parent process manages."""
     if managed := _managed_root():
         os.makedirs(managed, exist_ok=True)
-        with _exported(managed, "TMPDIR"):
+        with _exported(managed, *SCRATCH_ENV_VARS):
             yield
         return
     try:
@@ -260,7 +273,7 @@ def test_scratch(estimated_bytes=0):
 
     restore_sigterm = (threading.current_thread() is threading.main_thread()
                        and signal.getsignal(signal.SIGTERM) is signal.SIG_DFL)
-    with scratch_dir("ao-test-", root) as path, _exported(path, "TMPDIR", "AO_SCRATCH_MANAGED_DIR"):
+    with scratch_dir("ao-test-", root) as path, _exported(path, *SCRATCH_ENV_VARS, "AO_SCRATCH_MANAGED_DIR"):
         try:
             if restore_sigterm:
                 signal.signal(signal.SIGTERM, _exit_on_sigterm)

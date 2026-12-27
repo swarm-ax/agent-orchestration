@@ -17,6 +17,7 @@ from . import suite_weights
 from .performance_workers import worker_python_args
 from .repo_common import ENGINE_MARKER, VERSIONS_PATH, engine_marker_inert
 from .suite_weights import CPU_BUDGET, FRAGMENT_TESTS
+from .test_scratch import scratch_child_env
 
 FALLBACK_COUNT = 10
 DEFAULT_MIN_COUNT = 4
@@ -318,7 +319,7 @@ ENGINE_STANDALONE = {
         "merge-group-unit-replay", "native-build", "no-python-bundle-smoke", "no-python-bundle-smoke-cases",
         "oracle-pin-guard", "oxlint-config-guard",
         "policy-native-probe", "projection-benchmark", "reference-readers", "regex-rule",
-        "release", "release-manifest", "run-tests", "cgroup", "scratch-dir", "scratch-place", "scratch-root", "select-process-paths",
+        "release", "release-manifest", "run-tests", "run-tool", "cgroup", "scratch-dir", "scratch-place", "scratch-root", "select-process-paths",
         "select-process-tests", "shadow-counts",
         "shared-read-cases", "socket-temp", "write-guard-native-probe",
     )},
@@ -573,7 +574,7 @@ def run_selection(root, base, *, run=False, with_count=False, with_ruff=False):
     if not run:
         return 0
     if selectors and shards != matrix(count) and not os.environ.get("CI"):
-        env = {**os.environ, "PYTHONPATH": str(root / "tests")}
+        env = scratch_child_env(None, {**os.environ, "PYTHONPATH": str(root / "tests")})
         argv = worker_python_args("-m", "unittest", *selectors)
         return subprocess.call([sys.executable, *argv], cwd=root, env=env)
     failed = False
