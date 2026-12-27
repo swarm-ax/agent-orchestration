@@ -18,6 +18,9 @@ const cases = {
   empty: "- Skill-version:",
   duplicate: good + "\n" + good,
   healthy: good,
+  "healthy alternate": good,
+  "healthy contained": good,
+  "healthy redirect": good,
   alternate: "- Skill-version: >=99.0.0",
   contained: "- Skill-version: >=99.0.0",
   redirect: "- Skill-version: >=99.0.0",
@@ -31,16 +34,16 @@ function target(
   declaration: string,
   { cwd, head, git }: ReturnType<typeof makeRepo>,
 ) {
-  const remote = name === "redirect" ? "upstream" : "origin";
-  if (name === "redirect") {
+  const remote = name.endsWith("redirect") ? "upstream" : "origin";
+  if (name.endsWith("redirect")) {
     git("remote", "add", remote, "https://github.com/other/widget.git");
     writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n- Prod-remote: upstream\n");
     git("commit", "-am", "anchor");
     git("update-ref", "refs/remotes/origin/main", "HEAD");
   }
-  if (name === "alternate") mkdirSync(join(cwd, ".agents"));
-  const file = name === "alternate" ? ".agents/orchestration.md" : "AGENTS.md";
-  const redirect = name === "redirect" ? "- Prod-remote: upstream\n" : "";
+  if (name.endsWith("alternate")) mkdirSync(join(cwd, ".agents"));
+  const file = name.endsWith("alternate") ? ".agents/orchestration.md" : "AGENTS.md";
+  const redirect = name.endsWith("redirect") ? "- Prod-remote: upstream\n" : "";
   writeFileSync(
     join(cwd, file),
     "## Orchestration\n" +
@@ -53,31 +56,33 @@ function target(
   git("update-ref", "refs/remotes/" + remote + "/main", "HEAD");
   git("symbolic-ref", "refs/remotes/" + remote + "/HEAD", "refs/remotes/" + remote + "/main");
   git("reset", "--hard", head);
-  if (name !== "contained") git("commit", "--allow-empty", "-m", "checkout");
+  if (!name.endsWith("contained")) git("commit", "--allow-empty", "-m", "checkout");
 }
 
 for (const [name, declaration] of Object.entries(cases)) {
   void test("target compatibility: " + name, async (t) => {
     pinUuid(t);
-    const { env, assets, pyLedger, tsLedger } = makeBox();
+    const initial = makeBox();
     const repo = makeRepo();
     const { cwd } = repo;
     const args = [
       "--ref",
-      name === "redirect" ? "item-7" : ref,
+      name.endsWith("redirect") ? "item-7" : ref,
       "--repo-dir",
       cwd,
-      "--assets",
-      assets,
       "--now",
       NOW,
-      "--ledger",
     ];
-    const first = runPython(cwd, [...args, pyLedger, "--run-id", "r1"], env);
+    const first = runPython(
+      cwd,
+      [...args, "--assets", initial.assets, "--ledger", initial.pyLedger, "--run-id", "r1"],
+      initial.env,
+    );
     assert.equal(first.rc, 0, first.stdout);
-    const prior = readFileSync(pyLedger);
+    const prior = readFileSync(initial.pyLedger);
     target(name, declaration, repo);
     for (const mode of [
+      ...(name === "outdated" ? [["--self", "--run-id", "r1"]] : []),
       ["--run-id", "r1"],
       ["--run-id", "r2"],
       ["--cap"],
@@ -85,11 +90,11 @@ for (const [name, declaration] of Object.entries(cases)) {
     ]) {
       await t.test(mode.join(" "), () => {
         const seed = mode.includes("r1") ? Buffer.alloc(0) : prior;
-        writeFileSync(pyLedger, seed);
-        writeFileSync(tsLedger, seed);
-        const py = runPython(cwd, [...args, pyLedger, ...mode], env);
-        const argv = [...args, tsLedger, ...mode];
-        if (name === "healthy") {
+        const { env, assets, pyLedger, tsLedger } = makeBox("", seed);
+        const flags = [...args, "--assets", assets, "--ledger"];
+        const py = runPython(cwd, [...flags, pyLedger, ...mode], env);
+        const argv = [...flags, tsLedger, ...mode];
+        if (declaration === good || mode.includes("--self")) {
           const result = runReviewRoundCommand(argv, { cwd, env });
           assert.equal(result.status, "handled", JSON.stringify(result));
           assert.equal(result.exitCode, py.rc);

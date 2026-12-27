@@ -9,7 +9,7 @@ export { type Aliases, aliasRepo, repoAliases, validRepoName } from "../landing/
 export { remoteNames } from "../landing/target-facts.ts";
 export { forgeIdentity, forgeRef } from "../ledger/forge-ref.ts";
 export { rejectMalformed } from "./ledger-read.ts";
-export { reviewOptionsField } from "./round-policy.ts";
+export { policyCompatibility, reviewOptionsField } from "./round-policy.ts";
 export { inspectsTarget } from "./review-round.ts";
 export { watchPlainGit } from "./git-watch.ts";
 export { policyAtCommit } from "./policy-at-commit.ts";

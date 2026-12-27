@@ -24,11 +24,9 @@ function classify(a: h.Row) {
   const item = forge?.item ?? localNumber(raw);
   if (!isAscii(raw)) h.defer("non-ASCII review ref");
   if (forge) {
-    const canonical =
-      forge.route === undefined
-        ? forge.name + "#" + forge.item
-        : "https://" + forge.name + "/pull/" + forge.item;
-    if (!github.test(forge.name) || raw !== canonical) h.defer("noncanonical review ref");
+    const { name, route, item: id } = forge;
+    const canonical = route === undefined ? `${name}#${id}` : `https://${name}/pull/${id}`;
+    if (!github.test(name) || raw !== canonical) h.defer("noncanonical review ref");
   } else if (raw !== "") {
     const numbered = item !== undefined;
     const unsafe = (s: string) =>
@@ -48,8 +46,7 @@ function checkPost(value: unknown) {
 }
 function checkOptions(raw: string | undefined) {
   if (raw === undefined) return;
-  const options = ad.reviewOptionsField(raw);
-  if (options === null) return h.defer("unsupported review inputs");
+  const options = ad.reviewOptionsField(raw) ?? h.defer("unsupported review inputs");
   checkPost(options.post_cap_fix_review);
 }
 
@@ -193,7 +190,10 @@ function checkTips(git: Git, root: string, bases?: Set<string>) {
   }
   for (const tip of tips) {
     if (tips.size === 1 && bases?.has(tip) === true) unported();
-    checkOptions(ad.policyAtCommit(root, tip, git).fields.get("Review-options"));
+    const policy = ad.policyAtCommit(root, tip, git);
+    if (policy.errors.length > 0 || policy.invalidFields.size > 0) h.defer(reason);
+    if (ad.policyCompatibility(policy) !== undefined) h.defer(reason);
+    checkOptions(policy.fields.get("Review-options"));
   }
 }
 
