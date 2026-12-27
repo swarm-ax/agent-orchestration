@@ -58,6 +58,7 @@ type Case = {
   args: string[];
   state: string | ((file: string) => string);
   noAssets?: boolean;
+  leavesPending?: boolean;
   repo?: string;
   origin?: boolean;
   gitEnv?: Record<string, string>;
@@ -106,12 +107,13 @@ const cases: Case[] = [
     busy: true,
   },
   ...["", "/", "\\"].map((suffix): Case => ({
-    name: `decide without assets resolves the widget gate (Repo suffix ${JSON.stringify(suffix)})`,
+    name: `decide without assets follows the oracle's plan Repo (suffix ${JSON.stringify(suffix)})`,
     args: decide,
     noAssets: true,
     header: `Repo: acme/widget${suffix}\n`,
-    // Python's forge grammar rejects a trailing separator and uses checkout identity in that case.
-    repo: suffix === "" ? "demo" : "widget",
+    // Trailing separators fail the oracle's forge grammar; the checkout is deliberately different.
+    repo: "demo",
+    leavesPending: suffix !== "",
     state: (file) => decidePending(file, "widget"),
   })),
   {
@@ -283,7 +285,10 @@ for (const entry of cases) {
         .filter((line) => line !== "")
         .map((line) => (JSON.parse(line) as { idempotency_key: string }).idempotency_key)
         .join(",");
-      if (command === "decide") {
+      if (entry.leavesPending === true) {
+        assert.equal(state[0], null);
+        assert.equal(state[1], before[1]);
+      } else if (command === "decide") {
         assert.ok(state[0]?.includes('"reason":"resolved-changed"') === true);
         assert.equal(state[1], null);
       }

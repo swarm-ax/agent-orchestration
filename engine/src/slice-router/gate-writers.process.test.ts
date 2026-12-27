@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -17,6 +18,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { dispatchSliceA } from "./slice-a.ts";
+import { dispatchSliceC } from "./slice-c.ts";
 
 const oracle = new URL("../../../skills/agent-orchestration/scripts/", import.meta.url).pathname;
 const now = "2026-12-25T12:00:00+00:00";
@@ -45,15 +47,17 @@ type Case = {
   name: string;
   args: string[];
   state: string;
-  checkout?: "escaped-origin" | "common-dir";
+  checkout?: "escaped-origin" | "common-dir" | "landed";
   busy?: boolean;
   mayDefer?: boolean;
   link?: boolean;
   unreadable?: boolean;
+  policy?: string;
+  resolution?: string;
+  hold?: boolean;
 };
 
-function pending(ref: string): Record<string, object> {
-  const gate = "surface";
+function pending(ref: string, gate = "surface"): Record<string, object> {
   return {
     [`${gate}:${ref}`]: {
       gate,
@@ -69,7 +73,124 @@ function pending(ref: string): Record<string, object> {
 
 const surfacePending = JSON.stringify(pending("demo/unreferenced"));
 const nowFlag = ["--now", now];
+const target = ["prod-check", "--target", "host-a", ...nowFlag];
+const targetLabel = "item-" + createHash("sha256").update('"host-a"').digest("hex").slice(0, 24);
+const prodPending = JSON.stringify(pending(`demo/${targetLabel}`, "prod-check"));
+const production = "- Prod: host-a\n";
+
 const cases: Case[] = [
+  {
+    name: "prod-check keeps an unrelated pending gate",
+    args: target,
+    state: surfacePending,
+  },
+  {
+    name: "prod-check resolves a production hold through a plan exception",
+    args: [...target, "--plan-exception"],
+    policy: production,
+    state: prodPending,
+    resolution: "resolved-exception",
+  },
+  {
+    name: "prod-check resolves production approval through an override",
+    args: [...target, "--active-incident", "INC-1", "--change-approved"],
+    policy: production + "- Prod-changes: ask\n",
+    state: prodPending,
+    resolution: "resolved-override",
+  },
+  {
+    name: "prod-check keeps the exact verified landing inputs",
+    args: [
+      "prod-check",
+      "--target",
+      "host-a",
+      "--landed",
+      "--observation-until",
+      "2026-12-25T07:00:00.123456-05:00",
+      "--now",
+      "2026-12-25T12:00:00.123457Z",
+    ],
+    checkout: "landed",
+    policy: production,
+    state: prodPending.replace(
+      "original",
+      createHash("sha256")
+        .update(
+          JSON.stringify({
+            incident: "",
+            inside_window: false,
+            landed: true,
+            mode: "delegate",
+            policy: ["host-a"],
+            until: "2026-12-25T07:00:00.123456-05:00",
+            window_override: "ask",
+          }),
+        )
+        .digest("hex"),
+    ),
+    resolution: "resolved-unchanged",
+  },
+  {
+    name: "prod-check waits for the Python writer and resolves the replacement hold",
+    args: target,
+    state: prodPending,
+    busy: true,
+    resolution: "resolved-changed",
+  },
+  {
+    name: "prod-check reports and clears malformed JSON",
+    args: target,
+    state: "{\n",
+  },
+  ...[
+    { name: "pending landing", args: [], policy: production },
+    {
+      name: "the observation window",
+      args: ["--plan-exception", "--observation-until", "2026-12-25T10:00:00.123-03:00"],
+      policy: production,
+    },
+    {
+      name: "production approval",
+      args: ["--plan-exception"],
+      policy: production + "- Prod-changes: ask\n",
+    },
+    { name: "unverified landing", args: ["--landed"], policy: production },
+  ].map(({ name, args, policy }): Case => ({
+    name: `prod-check defers a hold for ${name}`,
+    args: [...target, ...args],
+    policy,
+    state: prodPending,
+    hold: true,
+  })),
+  {
+    name: "prod-check preserves the escaped checkout-derived gate scope",
+    args: target,
+    checkout: "escaped-origin",
+    mayDefer: true,
+    state: JSON.stringify({
+      ...pending(`widget/${targetLabel}`, "prod-check"),
+      ...pending(`item-2c7c7f2b113383b077ac1fbc/${targetLabel}`, "prod-check"),
+    }),
+  },
+  {
+    name: "prod-check defers Git location overrides before reading the child policy",
+    args: target,
+    checkout: "common-dir",
+    hold: true,
+    state: prodPending,
+  },
+  {
+    name: "prod-check defers a symlinked index",
+    args: target,
+    state: surfacePending,
+    link: true,
+  },
+  {
+    name: "prod-check defers a mode-000 index",
+    args: target,
+    state: prodPending,
+    unreadable: true,
+  },
   {
     name: "surface resolves a hold under the Python lock",
     args: ["surface", "--approved", "--phases", "3", ...nowFlag],
@@ -122,10 +243,11 @@ function fixtureCheckout(
   root: string,
   env: NodeJS.ProcessEnv,
   assetsPath: string,
+  policy = "",
 ): string {
   if (checkout === undefined) {
     writeFileSync(assetsPath, "version: 1\n");
-    writeFileSync(join(root, "AGENTS.md"), "## Orchestration\n- Repo-name: demo\n");
+    writeFileSync(join(root, "AGENTS.md"), "## Orchestration\n- Repo-name: demo\n" + policy);
     return root;
   }
   const git = (...args: string[]) => {
@@ -135,6 +257,24 @@ function fixtureCheckout(
   if (checkout === "escaped-origin") {
     git("init", "--quiet");
     git("remote", "add", "origin", "https://example.invalid/acme/widget%20.git");
+    return root;
+  }
+  if (checkout === "landed") {
+    git("init", "-q", "-b", "main");
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "--allow-empty",
+      "-qm",
+      "Base",
+    );
+    git("remote", "add", "origin", "https://example.invalid/acme/demo.git");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    writeFileSync(join(root, "AGENTS.md"), "## Orchestration\n- Repo-name: demo\n" + policy);
     return root;
   }
   const common = join(root, "common");
@@ -147,7 +287,7 @@ function fixtureCheckout(
   mkdirSync(child);
   writeFileSync(
     join(root, "AGENTS.md"),
-    '## Orchestration\n- Repo-name: demo\n- Surface: {"orchestrator_min_phases": 1}\n',
+    '## Orchestration\n- Repo-name: demo\n- Surface: {"orchestrator_min_phases": 1}\n' + production,
   );
   writeFileSync(join(child, "AGENTS.md"), "## Orchestration\n- Repo-name: nested\n");
   return child;
@@ -160,10 +300,19 @@ function assertOracleFixture(
   state: (string | null)[],
   before: (string | null)[],
 ): void {
-  if (entry.checkout === "common-dir") assert.equal(status, 3, stderr);
+  if (entry.checkout === "common-dir" || entry.hold === true) assert.equal(status, 3, stderr);
   if (entry.checkout === "escaped-origin") {
     assert.equal(status, 0, stderr);
-    assert.equal(state[1], JSON.stringify(pending("widget/unreferenced")) + "\n");
+    const prod = entry.args[0] === "prod-check";
+    const pendingWidget = prod
+      ? pending(`widget/${targetLabel}`, "prod-check")
+      : pending("widget/unreferenced");
+    assert.equal(state[1], JSON.stringify(pendingWidget) + "\n");
+  }
+  if (entry.resolution !== undefined) {
+    assert.equal(status, 0, stderr);
+    assert.equal(state[0]?.includes(`"reason":"${entry.resolution}"`), true);
+    assert.equal(state[1], null);
   }
   if (entry.link === true) {
     assert.equal(status, 0, stderr);
@@ -208,14 +357,18 @@ for (const entry of cases) {
         TZ: "UTC",
         LANG: "C.UTF-8",
       };
-      const cwd = fixtureCheckout(entry.checkout, root, env, assetsPath);
+      const cwd = fixtureCheckout(entry.checkout, root, env, assetsPath, entry.policy);
+      const plan = join(root, "p.md");
+      writeFileSync(plan, "# Unrelated plan\n\nRepo: acme/widget\n");
       if (entry.link === true) symlinkSync(indexFile, index);
       const setup = () => {
         writeFileSync(indexFile, entry.state);
         if (existsSync(ledger)) unlinkSync(ledger);
       };
       const snapshot = () =>
-        [ledger, indexFile].map((file) => (existsSync(file) ? readFileSync(file, "utf8") : null));
+        [ledger, indexFile, plan].map((file) =>
+          existsSync(file) ? readFileSync(file, "utf8") : null,
+        );
       setup();
       const before = snapshot();
       if (entry.unreadable === true) chmodSync(index, 0);
@@ -232,12 +385,16 @@ for (const entry of cases) {
           nodeAvailable: true,
         },
       };
-      const actual = dispatchSliceA(command, args, context);
+      const dispatch = command === "prod-check" ? dispatchSliceC : dispatchSliceA;
+      const actual = dispatch(command, args, context);
       if (held !== undefined) assert.equal(await held.finished, 0);
       if (entry.unreadable === true) chmodSync(index, 0o600);
       const state = snapshot();
-      if (entry.link === true || entry.unreadable === true) {
+      if (entry.link === true || entry.unreadable === true || entry.hold === true) {
+        assert.deepEqual(Object.keys(actual).sort(), ["reason", "status"]);
         assert.equal(actual.status, "defer");
+        if (entry.checkout === "common-dir")
+          assert.ok(actual.reason.includes("Git state variables"));
         assert.deepEqual(state, before);
         assert.equal(existsSync(lock), false);
         if (entry.link === true) assert.equal(readlinkSync(index), indexFile);
