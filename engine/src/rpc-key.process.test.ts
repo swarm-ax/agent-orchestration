@@ -504,23 +504,45 @@ for (const phase of ["defer", "throw"]) {
 
 void test("a key cannot bridge a missing log option value", () => {
   const before = tree(home);
+  const inputs: { input: string; flag: string }[] = [];
   for (const option of [["--idempotency-key=K"], ["--idempotency-key", "K"]]) {
-    const call = log("K");
-    call.params.argv = flags.toSpliced(5, 0, ...option);
-    const input = frame(call);
-    const oracle = run(true, input);
-    assert.equal(parse(oracle).error?.code, -32602);
-    const actual = run(false, input);
-    assert.deepEqual(tree(home), before);
-    assert.equal(actual, oracle);
+    const argv = flags.toSpliced(5, 0, ...option);
+    for (const [flag, args] of [
+      ["--note", argv],
+      ["--ref", argv.toSpliced(3, 1)],
+      ["--event", argv.toSpliced(1, 1, "invalid")],
+    ] as const) {
+      const call = log("K");
+      call.params.argv = args;
+      inputs.push({ input: frame(call), flag });
+    }
   }
+  const stream = inputs.map(({ input }) => input).join("");
+  const oracle = run(true, stream).trimEnd().split("\n");
+  assert.deepEqual(tree(home), before);
+  const actual = run(false, stream).trimEnd().split("\n");
+  assert.deepEqual(tree(home), before);
+  assert.equal(existsSync(receipt("K")), false);
+  assert.equal(oracle.length, inputs.length);
+  assert.equal(actual.length, inputs.length);
+  const resolved = inputs.map(({ input, flag }, i) => {
+    const expected = oracle[i] ?? "";
+    assert.equal(parse(expected).error?.code, -32602);
+    assert.ok(expected.includes("argument " + flag));
+    if (flag !== "--note" && actual[i] === deferred.trimEnd()) return run(true, input).trimEnd();
+    return actual[i];
+  });
+  assert.deepEqual(resolved, oracle);
+  assert.deepEqual(tree(home), before);
   const call = log("K");
   call.params.argv = flags.toSpliced(4, 0, "--idempotency-key=K");
   const first = run(false, frame(call));
-  result(first);
+  finalized("K", first);
+  const saved = tree(home);
   call.params.argv = flags.toSpliced(6, 0, "--idempotency-key", "K");
   assert.equal(run(true, frame(call)), first);
   assert.equal(run(false, frame(call)), first);
+  assert.deepEqual(tree(home), saved);
   assert.equal(effects(), 1);
 });
 
