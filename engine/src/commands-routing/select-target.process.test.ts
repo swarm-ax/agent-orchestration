@@ -39,7 +39,6 @@ type Example = {
   reason?: string;
   marker?: string;
   race?: boolean;
-  noLock?: boolean;
   implicit?: boolean;
   named?: boolean;
   cached?: boolean;
@@ -149,8 +148,6 @@ function exercise(b: Box, spec: Example) {
     b.env.selectHooks = {
       beforeLock: () => git(b, "update-ref", "refs/remotes/origin/main", head),
     };
-  if (spec.noLock === true)
-    b.env.selectHooks = { beforeLock: () => assert.fail("defer took a lock") };
   const result = runSelect(args, b.env);
   if (spec.reason !== undefined) {
     assert.deepEqual(result, { kind: "defer", reason: spec.reason });
@@ -329,7 +326,11 @@ const policyForms: Example[] = [
 ];
 for (const spec of policyForms)
   await test("select target " + spec.name, () =>
-    fixture((b) => exercise(b, { ...spec, noLock: spec.reason !== undefined })),
+    fixture((b) => {
+      if (spec.reason !== undefined)
+        b.env.selectHooks = { beforeLock: () => assert.fail("defer took a lock") };
+      exercise(b, spec);
+    }),
   );
 
 for (const target of ["route", "codex"])
