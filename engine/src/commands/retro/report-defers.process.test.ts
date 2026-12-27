@@ -217,12 +217,6 @@ await defers([
     "an unreadable Retro policy",
   ],
   [
-    "an evidence store",
-    APP,
-    withAssets(prefs("  evidence_store: {enabled: true}\n"), LIVE),
-    "the evidence store may act",
-  ],
-  [
     "a checkout above",
     [...APP, "--repo-dir", "../app"],
     ledger(LIVE),

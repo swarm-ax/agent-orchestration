@@ -4,7 +4,15 @@
 // the port in this process: Node forgives casts that crash there.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -189,6 +197,11 @@ export const gate = (reason: string, item: string, more: Record<string, unknown>
   line({ event: "gate", gate: "land-check", ref: `app/${item}`, reason, repo: undefined, ...more });
 export const cleared = (...items: string[]): string =>
   items.map((item) => gate("preflight", item) + gate("resolved-exception", item)).join("");
+/** The assets file the skill ships, without its pin of the Python engine, as it tells to turn it on. */
+export const EXAMPLE = readFileSync(
+  join(root, "skills/agent-orchestration/assets/assets.example.yaml"),
+  "utf8",
+).replace("engine: python ", "engine: hybrid ");
 export const prefs = (body: string): string => `preferences:\n${body}`;
 export const retro = (...settings: string[]): string =>
   prefs(`  retro:\n${settings.map((text) => `    ${text}\n`).join("")}`);

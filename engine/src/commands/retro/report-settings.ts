@@ -7,7 +7,6 @@ import { PyFloat } from "../landing/forge/py-json.ts";
 import { requireDailyDefaults } from "../ledger/audit.ts";
 import type { LogAssets } from "../ledger/log-assets.ts";
 import type { Where } from "../ledger/log-repo.ts";
-import { storeCouldAct } from "../review/evidence-store.ts";
 import { forgeRepo } from "./route.ts";
 import { CHECKS, configWith, projectPolicy, retroOptions, type Config } from "./start-config.ts";
 
@@ -18,10 +17,13 @@ const ODD_LAYOUT = pythonRegex(
   String.raw`^ *(?:\t|:|[{&!]|(?:- +)+[&!])|[\v\f\x1c-\x1e\x85\u2028\u2029]|\r(?!\n)`,
   "m",
 );
+/** A file whose only content is `{}`, which has none. */
+const EMPTY = pythonRegex(String.raw`^(?:(?:#[^\n]*|---)?\n)*\{\}[ \t]*(?:#[^\n]*)?\n*\Z`);
 /** The parser reads `3.0` as 3, which Python keeps a float and refuses as a count. */
 const FLOAT_COUNT = pythonRegex(
   String.raw`(?:gate_min_resolved|max_groups_per_day|reservation_hours)["']?\s*:\s*[-+]?[0-9]+\.`,
 );
+const TOP = new Set("version updated preferences providers harnesses followups".split(" "));
 const MISPLACED = pythonRegex(String.raw`^(?:retros?|cap_exempt_severity|preference)\Z|^retro\.`);
 /** The `retro.` keys of `PREFERENCE_KEYS`; a policy may have others. */
 const KEYS = (
@@ -41,8 +43,12 @@ const VALID: typeof CHECKS = {
 
 /** `report_retro_cap_preferences` finds nothing to repair. */
 export function requirePlainRetro({ assets, text }: LogAssets): void {
-  if (assets.has("harnesses")) deferNow("harness overlays need Python");
-  if (ODD_LAYOUT.test(text) || FLOAT_COUNT.test(text)) deferNow("assets need Python to read");
+  const overlays = assets.get("harnesses");
+  // Beside an empty section, Python wants no harness among the other keys.
+  if (overlays instanceof Map && (overlays.size > 0 || [...assets.keys()].some((k) => !TOP.has(k))))
+    deferNow("harness overlays need Python");
+  if ((ODD_LAYOUT.test(text) && !EMPTY.test(text)) || FLOAT_COUNT.test(text))
+    deferNow("assets need Python to read");
   parseYaml(text, { discarded: () => deferNow("assets need Python to read") });
   const none: YamlMap = new Map();
   const preferences = assets.get("preferences") ?? none;
@@ -68,7 +74,6 @@ export function reportConfig(
   // Its daily thresholds change what the audit reports.
   if (policy?.fields.has("Ledger") === true) deferNow("daily thresholds need Python");
   const options = retroOptions(policy);
-  if (storeCouldAct(assets.assets, where.env.PATH)) deferNow("the evidence store may act");
   const setting = (key: string, fallback: number): number => {
     const own = options.get(key);
     if (own instanceof PyFloat) return own.value;

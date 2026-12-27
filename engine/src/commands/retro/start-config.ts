@@ -79,8 +79,7 @@ export function projectPolicy(
   if ([".agents/orchestration.md", "AGENTS.md"].every((file) => isAbsent(join(root, file))))
     return undefined;
   const policy = openPolicy(root);
-  if (!policy.found) return undefined;
-  if (!explicit && repoOf("", env, assets.repoKey) !== repo) return undefined;
+  if (!policy.found || (!explicit && repoOf("", env, assets.repoKey) !== repo)) return undefined;
   compatibility(root);
   return policy;
 }

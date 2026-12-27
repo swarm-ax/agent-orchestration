@@ -13,12 +13,13 @@ import {
 } from "../../commands-retro/types.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { pyTruthy } from "../landing/forge/py-value.ts";
+import { rowStampUs } from "../ledger/audit-receipts.ts";
 import { auditRows } from "../ledger/audit.ts";
 import { gateStats, reportGateFriction } from "../ledger/gate-stats.ts";
 import { readRequest, type Request } from "./report-request.ts";
 import { eventsOf, PROGRESS, readRows, retroRows, unsigned, type Kept } from "./report-rows.ts";
 import { signatureAdvisories } from "./signature-clusters.ts";
-import { liveStart, routesOf, stateFrom, timeOf, type State } from "./start-state.ts";
+import { DIGIT, liveStart, routesOf, stateFrom, timeOf, type State } from "./start-state.ts";
 
 const DAY = 24 * 3_600_000;
 
@@ -58,11 +59,12 @@ function quietReport(
   flagged: boolean,
   { repo, now, full, assets, config, plansDir }: Request,
 ): string[] {
-  const closed = timeOf(state.cutoff.ts)?.ms ?? Infinity;
-  // Python finds no date in the text of an object, a list or a boolean.
-  const after = (stamp: unknown): boolean =>
-    (typeof stamp === "string" || typeof stamp === "number") &&
-    (timeOf(stamp)?.ms ?? -Infinity) > closed;
+  // Python finds no date in other text, nor in that of an object, a list or a boolean.
+  const after = (stamp: unknown): boolean => {
+    if (typeof stamp === "number") deferNow("a timestamp that is not text");
+    if (typeof stamp !== "string" || !DIGIT.test(stamp)) return false;
+    return Number(rowStampUs(stamp)?.us ?? 0n) > (timeOf(state.cutoff.ts)?.ms ?? Infinity) * 1000;
+  };
   const scope = { repo, lastRow: state.cutoff.pos, after };
   const audited = rows.filter((kept) => kept[1]["event"] !== "gate" && unsigned(kept));
   const audit = auditRows(audited, now, full, { repoKey: assets.repoKey, plansDir, scope });
@@ -96,10 +98,9 @@ function report(request: Request, events?: readonly string[]): string[] | undefi
   const state = stateFrom(retroRows(rows), repo, routes);
   const lines: string[] = [];
   const last = timeOf(state.since);
-  const filter = { since: last === undefined ? null : last.ms * 1000, repo, ref: "", routes };
   const plain = rows.map(([, row]) => row);
-  const stats = gateStats(plain, filter);
-  const flagged = reportGateFriction(stats, config, (line) => void lines.push(line));
+  const filter = { since: last === undefined ? null : last.ms * 1000, repo, ref: "", routes };
+  const flagged = reportGateFriction(gateStats(plain, filter), config, (x) => void lines.push(x));
   const dispatched = eventsOf(rows, repo);
   const exempt = exemptCount(dispatched, now.getTime());
   if (exempt > 0) lines.push(`exempt dispatches: ${exempt} in the last 24 h`);

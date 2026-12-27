@@ -113,6 +113,19 @@ const handled: [string, string[], Setup][] = [
       },
     },
   ],
+  [
+    "the default daily thresholds and zone, written out",
+    NOW,
+    ledger(
+      daily(40, 3),
+      prefs("daily_min_ratio: 0.5\n    daily_min_baseline_rows: 20\n    daily_timezone: local"),
+    ),
+  ],
+  [
+    "a whole float as the baseline",
+    NOW,
+    ledger(daily(20, 3), prefs("daily_min_baseline_rows: 20.0")),
+  ],
   ["repositories spelled like unknown", NOW, ledger(daily(44, 1, { repo: "UNKNOWN" }))],
   ["a repository named UNKNOWN", [], ledger(line({ event: "retro", repo: "UNKNOWN" }))],
   ["a repository named unknown", [], ledger(line({ event: "retro", repo: "unknown" }))],

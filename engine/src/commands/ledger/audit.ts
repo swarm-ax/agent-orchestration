@@ -1,6 +1,6 @@
 // What `ledger-check` reports about a single ledger: `_ledger_gaps` and `_ledger_daily` in
 // orch_ledger_audit.py. Anything Python could answer differently defers.
-import { preference, type YamlMap } from "../../core/entry.ts";
+import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { strip as pyStrip } from "../../core/yaml.ts";
 import { entriesOf, retention, type Row } from "../../host/ledger.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -199,10 +199,11 @@ export const auditTime = (given: string): Date =>
 
 /** The daily counts are ported at Python's own thresholds, in the local zone. */
 export function requireDailyDefaults(assets: YamlMap): void {
-  for (const key of ["ratio", "baseline_rows"])
-    if (preference(assets, `ledger.daily_min_${key}`) !== undefined)
-      deferNow("daily thresholds need Python");
-  if (preference(assets, "ledger.daily_timezone") !== undefined) deferNow("time zone needs Python");
+  const differs = (key: string, usual: YamlValue): boolean =>
+    (preference(assets, `ledger.daily_${key}`) ?? usual) !== usual;
+  if (differs("min_ratio", DAILY.ratio) || differs("min_baseline_rows", DAILY.baseline))
+    deferNow("daily thresholds need Python");
+  if (differs("timezone", "local")) deferNow("time zone needs Python");
 }
 
 export type AuditOptions = {

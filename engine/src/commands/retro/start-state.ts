@@ -17,7 +17,7 @@ const START_TIMEOUT = 6 * HOUR;
 const STAMP = pythonRegex(
   String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})?\Z`,
 );
-const DIGIT = pythonRegex(String.raw`^[0-9]`);
+export const DIGIT = pythonRegex(String.raw`^[0-9]`);
 const PRINTED = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 // An alias key `_repo_key` leaves alone: printable, no separator, no outer space.
 const PLAIN_ALIAS = pythonRegex(String.raw`^[!-.0-\[\]-~](?:[ -.0-\[\]-~]*[!-.0-\[\]-~])?\Z`);
