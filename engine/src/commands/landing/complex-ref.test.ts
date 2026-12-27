@@ -210,3 +210,10 @@ void test("entryCheck rejects unmapped legacy evidence in either ledger order", 
     }
   }
 });
+
+void test("an inferred repository still rejects a foreign review of the same local ref", () => {
+  const inspect = check("task", { fixedRepo: false });
+  const review = { event: "review-round", repo: "other", ref: "task" };
+  assert.throws(() => inspect(review), Defer);
+  assert.doesNotThrow(() => inspect({ ...review, ref: "unrelated" }));
+});

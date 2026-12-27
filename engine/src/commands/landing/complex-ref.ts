@@ -299,5 +299,24 @@ function matchesRef(value: unknown, ref: string): boolean {
 }
 const exactTarget = (a: Ns, r: string) => a["target"] === r && ld.parseForgeItem(r) !== undefined;
 export const badRef = (a: Ns, r: string): boolean =>
-  (!exactTarget(a, r) && prNum(r) === null && !isPlainRef(r)) ||
+  (!exactTarget(a, r) && (prNum(r) === null ? !isPlainRef(r) : r.toLowerCase().startsWith("pr"))) ||
   !matchesRef(ld.optStr(a, "ref") ?? r, r);
+
+// A legacy-only review can still provide recovery advice. Combining it with canonical
+// delta or resolution evidence requires Python, whichever row occurs first.
+export function checkMixedEvidence(p: ld.LandingPolicy): (row: Row) => void {
+  let legacy = false;
+  let evidence = false;
+  const key = rev.capRefKey(p.ref);
+  return (row) => {
+    if (row.event !== "review-round") return;
+    if (row.ref === p.ref)
+      evidence ||= rev.truthy(row.delta_from) || Object.hasOwn(row, "resolves");
+    else if (row.ref !== p.legacyItem?.ref && rev.capRefKey(row.ref) === key) legacy = true;
+    if (legacy && evidence) defer("complex ref");
+  };
+}
+
+export function outsidePolicy(repo: string, p: ld.LandingPolicy): boolean {
+  return !p.names.has(repo) || (p.fixedRepo && p.repo !== null && repo !== p.repo);
+}

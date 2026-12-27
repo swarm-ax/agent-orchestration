@@ -12,7 +12,7 @@ export type Runtime = "native" | "node" | "python-bridge";
  * Commands with a TypeScript implementation. Slice PRs add their commands
  * here; everything else always routes to the Python bridge.
  */
-export const PORTED_COMMANDS: readonly string[] = [
+const DISPATCHED_COMMANDS: readonly string[] = [
   "hook probe",
   "classify",
   "surface",
@@ -54,6 +54,9 @@ export const PORTED_COMMANDS: readonly string[] = [
   "worktrees",
 ];
 
+// Hybrid records land-check while both dispatchers still leave its answer to Python.
+export const PORTED_COMMANDS: readonly string[] = [...DISPATCHED_COMMANDS, "land-check"];
+
 /** Release exclusions: ported commands kept on Node until their native compiler gaps clear. */
 export const NODE_SLICES: readonly string[] = ["review-round"];
 
@@ -70,7 +73,7 @@ export interface RouteContext {
   nodeAvailable: boolean;
   /** Release exclusions: commands whose native build has a compiler gap. */
   nodeSlices?: readonly string[];
-  /** Defaults to PORTED_COMMANDS. */
+  /** Defaults to the commands with a wired dispatcher. */
   registry?: readonly string[];
 }
 
@@ -176,7 +179,7 @@ function sliceRoute(decision: SliceDecision, settings: RuntimeSettings, ctx: Rou
  * with Node falling back to the Python bridge when Node is unavailable.
  */
 export function routeCommands(commands: readonly string[], ctx: RouteContext): Routes {
-  const registry = ctx.registry ?? PORTED_COMMANDS;
+  const registry = ctx.registry ?? DISPATCHED_COMMANDS;
   const known = new Set(registry);
   const settings = runtimeSettings(ctx.assets, ctx.env);
   const split = splitOverrides(preference(ctx.assets, "runtime.slice_overrides"), known);

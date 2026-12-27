@@ -12,6 +12,8 @@ import {
   prNum,
   isPlainRef,
   checkIdentity,
+  checkMixedEvidence,
+  outsidePolicy,
 } from "./complex-ref.ts";
 import * as p6b from "./entry-p6b.ts";
 import * as p7a from "./entry-p7a.ts";
@@ -162,7 +164,6 @@ function sameRef(r: Row, p: LP, pNum: Str, n: Str, sC: boolean): boolean {
   const eq = r.ref === p.ref || r.ref === p.legacyItem?.ref || sC || (pNum !== null && n === pNum);
   return eq || ledgerRefKey(r.ref) === ledgerRefKey(p.ref);
 }
-
 function checkEntry(r: Row, p: LP, pNum: Str, linked: unknown, bArg: string, hSha?: string): void {
   if (skipEntry(r, p)) return;
   const [n, sC] = [prNum(r.ref), rev.capRefKey(r.ref) === rev.capRefKey(p.ref)];
@@ -172,8 +173,7 @@ function checkEntry(r: Row, p: LP, pNum: Str, linked: unknown, bArg: string, hSh
   if (!same && !ok && disjointLedgerRow(r, p, linked, bArg)) return;
   if (ownVerifiedNonReviewRow(r, p)) return;
   if (repo === null && (same || !ok)) defer("missing repo");
-  if (repo !== null && same && p.fixedRepo && p.repo !== null && repo !== p.repo) defer("repo");
-  if (repo === null || !p.names.has(repo)) return;
+  if (same && repo !== null && outsidePolicy(repo, p)) defer("repo");
   if (!ok) defer("complex ref");
   if (same) checkRow(r, p.ref, sC, bArg, hSha);
 }
@@ -216,12 +216,13 @@ export function entryCheck(
   const num = prNum(ld.parseForgeItem(p.ref)?.itemId ?? p.ref);
   const advice = cl === true && ld.parseForgeItem(p.ref) !== undefined;
   const linked = issues.length ? issues : a["_linked_issues"];
+  const mixed = checkMixedEvidence(p);
   const checkAlternate = (r: Row): boolean => {
+    mixed(r);
     const alt = r.ref !== p.ref && r.ref !== p.legacyItem?.ref;
     const repo = ld.aliasRepo(r.repo, p.aliases);
     const other = r.ref === p.legacyItem?.ref && repo !== null && !p.names.has(repo);
     if (alt && r.event === "review-round") {
-      // A cap key alone also matches local legacy labels ending in the same number.
       const cap = githubLabel(r.ref) && rev.capRefKey(r.ref) === rev.capRefKey(p.ref);
       if (sameRef(r, p, num, prNum(r.ref), cap) || namesSubject(r, p.ref)) defer("complex ref");
     }
@@ -230,7 +231,6 @@ export function entryCheck(
   return (r) => {
     if (possiblePlan(r, p, base)) defer("local plan");
     const check = checkIdentity(r, p, () => checkEntry(r, p, num, linked, base, head));
-    // Only a landing that reads reviews needs the alternate rows.
     if (advice && checkAlternate(r)) later?.(check);
     else check();
   };
