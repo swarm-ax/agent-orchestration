@@ -1595,7 +1595,7 @@
       "--state",
       "done"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {
