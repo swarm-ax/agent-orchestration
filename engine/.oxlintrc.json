@@ -102,7 +102,7 @@
     "unicorn/prefer-node-protocol": "error",
     "unicorn/prefer-string-replace-all": "error"
   },
-  "jsPlugins": ["./tooling/regex-rule.ts", "./tooling/scriptc-loop-rule.ts"],
+  "jsPlugins": ["./tooling/regex-rule.ts", "./tooling/parity/scriptc-loop-rule.ts"],
   "overrides": [
     {
       "files": ["src/**/index.ts"],
