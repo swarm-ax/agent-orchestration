@@ -57,9 +57,7 @@ class NativeCrossJobAndSourceSelection(unittest.TestCase):
         self.assertLess(stamp, parity)
         self.assertLess(parity, cross.index("for target in linux-arm64-gnu"))
 
-    def test_installed_launcher_fixtures_use_a_trusted_temporary_ancestor(self):
-        host = self.jobs["native-linux-host"].split("- name: Answer must-answer rows natively", 1)[1]
-        self.assertIn("TMPDIR: /tmp\n", host.split("\n      - ", 1)[0])
+    def test_unwrapped_musl_replay_uses_a_trusted_temporary_ancestor(self):
         cross = self.jobs["native-linux-cross"]
         self.assertIn("TMPDIR=/tmp node tooling/parity/must-native.ts", cross)
 
@@ -70,6 +68,7 @@ class NativeCrossJobAndSourceSelection(unittest.TestCase):
             "engine/tooling/parity/must-native-host.ts",
             "skills/agent-orchestration/scripts/orch",
             "skills/agent-orchestration/scripts/orch-launcher.sh",
+            "skills/agent-orchestration/scripts/orch.py",
         ):
             self.assertIn(path, paths.split())
 

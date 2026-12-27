@@ -74,7 +74,7 @@ function ledgerCases(): Case[] {
 // The ordinary host may defer calibration and comparison to the Python cache before reaching the
 // native formatter; each case runs without it, on the binary and on Node.
 export function uncachedLedger(binary: string, node: Engine, wrap: Wrap): string[] {
-  const { root, env } = setUp();
+  const { root, env } = setUp(wrap);
   try {
     const box = join(root, "box");
     const dir = join(box, "home/.config/agent-orchestration");

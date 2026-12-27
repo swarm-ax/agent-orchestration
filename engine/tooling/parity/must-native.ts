@@ -148,12 +148,12 @@ export function check(
   node: Engine = NODE,
   options: { wrap?: Wrap; released?: boolean } = {},
 ): string[] {
-  const { root, env } = setUp();
+  const wrap = options.wrap ?? unwrapped;
+  const { root, env } = setUp(wrap);
   try {
     const probe = rows.find((row) => row.expect === "retired");
     const handled = rows.filter(covered);
     const host = prepareHost(root, env.PATH);
-    const wrap = options.wrap ?? unwrapped;
     const installed =
       options.released === true || handled.some((row) => row.launcher !== undefined)
         ? installCandidate(binary, root, env)
@@ -296,7 +296,7 @@ function named(binary: string, { row, failure: why, stderr }: Ran, hint: string)
 
 /** Runs one row and prints all it wrote. */
 function repeat(binary: string, row: Row, wrap: Wrap): number {
-  const { root, env } = setUp();
+  const { root, env } = setUp(wrap);
   try {
     const host = prepareHost(root, env.PATH);
     const vars = row.launcher !== undefined ? releasedEnv(env, root, row.args[0], false) : env;

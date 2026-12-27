@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test, { after } from "node:test";
 
 import type { Run } from "../../src/slice-router/host-shape/tree.ts";
-import { differs, hideSource, type Engine } from "./must-native-host.ts";
+import { differs, hideSource, setUp, type Engine } from "./must-native-host.ts";
 import { check, readGaps, readRows, type Gap, type Row } from "./must-native.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "must-native-test-"));
@@ -273,4 +273,18 @@ void test("the sandbox gives a cache under /tmp a trusted parent before binding 
   const bind = boxed.lead.indexOf("--bind");
   assert.ok(bind >= 2);
   assert.deepEqual(boxed.lead.slice(bind - 2, bind + 3), ["--tmpfs", "/tmp", "--bind", root, root]);
+});
+
+void test("sandbox setup gives launcher fixtures a trusted parent regardless of TMPDIR", (t) => {
+  if (process.platform !== "linux") return t.skip("the launcher sandbox uses Linux namespaces");
+  const outside = "/var/tmp";
+  const previous = process.env.TMPDIR;
+  process.env.TMPDIR = outside;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+  });
+  const { root } = setUp(hideSource);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  assert.match(root, /^\/tmp\/must-native-/u);
 });

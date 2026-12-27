@@ -360,6 +360,7 @@ jobs:
                 skills/agent-orchestration/catalog.yaml \
                 skills/agent-orchestration/scripts/orch \
                 skills/agent-orchestration/scripts/orch-launcher.sh \
+                skills/agent-orchestration/scripts/orch.py \
                 skills/agent-orchestration/assets/; then
                 echo 'run_host=false' >> "$GITHUB_OUTPUT"
               else
@@ -613,9 +614,6 @@ jobs:
           key: ${{ steps.apt-cache.outputs.cache-primary-key }}
       - name: Answer must-answer rows natively
         working-directory: engine
-        env:
-          # The launcher requires trusted cache ancestors. A sticky /tmp is accepted.
-          TMPDIR: /tmp
         run: node tooling/parity/must-native.ts "$RUNNER_TEMP/orch"
       - name: Verify native CLI handling of invalid values and directory permissions
         working-directory: engine

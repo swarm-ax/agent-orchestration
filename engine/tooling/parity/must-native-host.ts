@@ -89,8 +89,12 @@ export function readReleased(root: string): string[] {
 }
 
 /** A scratch folder with a `gh` that always fails and a skill copy whose Python implementation exits 97. */
-export function setUp(): { root: string; env: Record<string, string> & { PATH: string } } {
-  const root = mkdtempSync(join(realpathSync(scratchRoot()), "must-native-"));
+export function setUp(wrap: Wrap = unwrapped): {
+  root: string;
+  env: Record<string, string> & { PATH: string };
+} {
+  const parent = process.platform === "linux" && wrap === hideSource ? "/tmp" : scratchRoot();
+  const root = mkdtempSync(join(realpathSync(parent), "must-native-"));
   const home = join(root, "box/home");
   mkdirSync(join(root, "bin"));
   writeFileSync(join(root, "bin/gh"), "#!/bin/sh\nexit 1\n");
