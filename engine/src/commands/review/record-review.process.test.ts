@@ -125,6 +125,8 @@ function edges(): ((index: number) => Case)[] {
       state: { checkout: "e".repeat(40) },
     }),
     turn({ record: self }),
+    turn({ state: { concurrent: found } }),
+    turn({ record: self, state: { concurrent: self } }),
     turn({ record: self, rows: [{ ...self, run_id: "s1" }], selfLimit: 1 }),
     turn({ record: self, rows: [self] }),
     turn({ state: { evidence: "record the evidence first" } }),
@@ -146,7 +148,13 @@ function edges(): ((index: number) => Case)[] {
 void test("a recorded turn and its ledger bytes match _record_review", () => {
   const makers = [...edges(), ...sample(caseArb(folder), 900, 1625)];
   const cases = makers.map((make, index) => make(index));
-  for (const [index, { rows }] of cases.entries()) seed(index, rows);
+  for (const [index, { rows, op }] of cases.entries()) {
+    seed(index, rows);
+    // Python sees the competing writer at lock acquisition. TS injects it after its scan.
+    const { concurrent } = op.at(-1) as RecordState;
+    if (concurrent)
+      writeFileSync(join(folder(index), "ledger.jsonl"), JSON.stringify(concurrent) + "\n");
+  }
   const ops: Op[] = cases.map(({ op }) => op);
   compare(ops, { record: localRecord }, body, [
     "resolves_amended_at",

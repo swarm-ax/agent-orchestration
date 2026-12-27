@@ -2,7 +2,7 @@
 // on a real ledger (the cap step's I/O, the turn's git reads and the unported tail are recording
 // stubs, the ledger read, the report inputs and the store's append are real), the port with the same
 // stubs as hooks, and the corpus generators. Each op owns a ledger for each side with the same bytes.
-import { mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 import fc from "fast-check";
@@ -141,6 +141,7 @@ OPS = {"record": record_op}
 `;
 
 export interface RecordState extends CapState {
+  readonly concurrent?: Row;
   readonly keys: string[];
   readonly checkout: string | null;
   readonly context: Row;
@@ -168,16 +169,35 @@ const sorted = (values: Iterable<string>) => Array.from(values).sort();
 /** The ports over the op's own ledger, with hooks that record into one call list as Python does. */
 function ports(path: string, state: RecordState, calls: unknown[][]): RecordPorts {
   const note = (call: unknown[]) => calls.push(json(call)) - 1;
+  let waiting = state.concurrent;
+  let locked = false;
   const keys = [...state.keys];
   const ci = state.ci as { lines: string[]; failed: string[]; fixes: string[]; fields: Row };
   return {
-    locks: { lock: (lock, work) => (note(["lock", basename(lock)]), work()) },
+    locks: {
+      lock: (lock, work) => {
+        if (waiting) {
+          appendFileSync(path, JSON.stringify(waiting) + "\n");
+          waiting = undefined;
+        }
+        if (!calls.length) note(["lock", basename(lock)]);
+        locked = true;
+        try {
+          return work();
+        } finally {
+          locked = false;
+        }
+      },
+    },
     realpath: (file) => join(realpathSync(dirname(file)), basename(file)),
     makedirs: (folder) => mkdirSync(folder, { recursive: true }),
     refresh: () => note(["refresh"]),
     checkoutIdentity: (revision) => (note(["checkoutIdentity", revision]), state.names),
     refRows: (names) => (note(["refRows", sorted(names)]), state.ref_names),
-    entries: () => ledgerEntries(path, { events: EVENTS, strict: true }),
+    entries: () => {
+      if (locked) throw new Error("full ledger read under reviews lock");
+      return ledgerEntries(path, { events: EVENTS, strict: true });
+    },
     shadowMatch: (_row, admitted) => admitted,
     turn: recorder(state as unknown as Row, calls).hooks,
     cap: capRecorder(state, calls).hooks,
