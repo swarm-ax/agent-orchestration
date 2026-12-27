@@ -63,8 +63,11 @@ import fs from "node:fs";
 import os from "node:os";
 import { syncBuiltinESMExports } from "node:module";
 const read = fs.readFileSync;
-fs.readFileSync = (path, ...options) =>
-  typeof path === "string" && path.endsWith("/cpu.max") ? "max 100000" : read(path, ...options);
+fs.readFileSync = (path, ...options) => {
+  if (typeof path === "string" && path.endsWith("/cpu.max")) return "max 100000";
+  if (typeof path === "string" && path.endsWith("memory.max")) throw new Error("hidden");
+  return read(path, ...options);
+};
 os.availableParallelism = () => 8;
 os.getPriority = () => 0;
 os.setPriority = (_pid, priority) => console.log("nice", priority);
@@ -92,6 +95,10 @@ void test("local test and lint defaults preserve CI commands and explicit concur
         env: {
           ...process.env,
           NODE_TEST_CONTEXT: undefined,
+          AO_VERIFY_SLOT_HELD: undefined,
+          AO_VERIFY_SLOT_DIR: join(cwd, "slots"),
+          AO_TEST_TMPDIR: cwd,
+          AO_SCRATCH_MANAGED_DIR: undefined,
           CI: ci,
           AO_ENGINE_TEST_CONCURRENCY: override,
         },
@@ -104,11 +111,11 @@ void test("local test and lint defaults preserve CI commands and explicit concur
   assert.doesNotMatch(ci, /nice 10/u);
   const local = run("", "");
   assert.match(local, /nice 10/u);
-  assert.match(local, /unit tests \(1 files, concurrency 4\)/u);
+  assert.match(local, /unit tests \(1 files, concurrency 2\)/u);
   assert.match(local, /process tests \(1 files, concurrency 2\)/u);
   const override = run("", "6");
   assert.match(override, /unit tests \(1 files, concurrency 6\)/u);
   assert.match(override, /process tests \(1 files, concurrency 6\)/u);
   assert.equal(run("true", "", "--lint"), "oxlint --deny-warnings .\n");
-  assert.equal(run("", "", "--lint"), "nice 10\noxlint --deny-warnings --threads=4 .\n");
+  assert.equal(run("", "", "--lint"), "nice 10\noxlint --deny-warnings --threads=2 .\n");
 });

@@ -1,0 +1,331 @@
+"""Verify P6a slot, priority, and managed scratch wiring for repo.py and performance_workers.py."""
+
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from tools import gate_diff, gate_fuzz, local_slot, performance_workers, repo, test_scratch, unit_shards
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _clean_env(slot_dir, scratch_dir):
+    env = os.environ.copy()
+    for name in ("CI", "AO_VERIFY_SLOT", "AO_VERIFY_SLOT_HELD", "AO_NATIVE_BUILD_SLOT_HELD",
+                 "AO_REPLAY_SLOT_HELD", "AO_SCRATCH_MANAGED_DIR"):
+        env.pop(name, None)
+    env.update(
+        AO_VERIFY_SLOT_DIR=str(slot_dir),
+        AO_VERIFY_SLOTS="1",
+        AO_TEST_TMPDIR=str(scratch_dir),
+        TMPDIR=str(scratch_dir),
+        PYTHONDONTWRITEBYTECODE="1",
+    )
+    return env
+
+
+def _is_locked(slot_dir, name="slot-0"):
+    db = test_scratch.try_lock(slot_dir / f"{name}.lock.sqlite")
+    if db is None:
+        return True
+    db.close()
+    return False
+
+
+def _wait_gone(path, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while path.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return not path.exists()
+
+
+class RepoWiringTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.slot_dir = self.root / "slots"
+        self.scratch_dir = self.root / "scratch"
+        self.slot_dir.mkdir()
+        self.scratch_dir.mkdir()
+        self.user = f"ao-scratch-{os.getuid()}"
+        self.enterContext(patch.dict(os.environ, _clean_env(self.slot_dir, self.scratch_dir), clear=True))
+        self.enterContext(patch.object(test_scratch, "SHARED_ROOTS", ()))
+        self.enterContext(patch.object(local_slot, "cgroup_memory", return_value=(0, 0)))
+
+    def test_heavy_subcommands_require_slot_and_light_subcommands_do_not(self):
+        parser = repo.build_parser()
+        heavy = (
+            "check", "check --base HEAD", "check --self-test", "behaviour", "gate-diff --base HEAD",
+            "gate-fuzz --base HEAD", "perf --suite", "unit-shards --all --run", "conformance",
+        )
+        light = (
+            "load", "golden-diff", "lint", "lint --base HEAD", "check-pr --body-file x",
+            "perf", "perf --launcher", "unit-shards --all", "unit-shards --base HEAD", "release",
+        )
+        for cmd in heavy:
+            with self.subTest(heavy=cmd):
+                self.assertTrue(repo.needs_slot(parser.parse_args(cmd.split())))
+        for cmd in light:
+            with self.subTest(light=cmd):
+                self.assertFalse(repo.needs_slot(parser.parse_args(cmd.split())))
+
+    def test_repo_main_holds_slot_lowers_priority_and_respects_ci_and_opt_out(self):
+        observed = []
+
+        def fake_behaviour(*_args, **_kwargs):
+            observed.append((os.environ.get("AO_VERIFY_SLOT_HELD"), _is_locked(self.slot_dir)))
+            return 0
+
+        with patch.object(repo, "cmd_behaviour", side_effect=fake_behaviour), \
+                patch.object(repo, "lower_priority_locally") as lower:
+            self.assertEqual(repo.main(["behaviour"]), 0)
+        self.assertEqual(observed, [("1", True)])
+        lower.assert_called_once_with()
+        self.assertFalse(_is_locked(self.slot_dir))
+
+        blocker = test_scratch.try_lock(self.slot_dir / "slot-0.lock.sqlite")
+        self.assertIsNotNone(blocker)
+        self.addCleanup(blocker.close)
+        for flag, value in (("CI", "true"), ("AO_VERIFY_SLOT", "0"), ("AO_VERIFY_SLOT_HELD", "1")):
+            observed.clear()
+            with self.subTest(flag=flag, value=value), patch.dict(os.environ, {flag: value}), \
+                    patch.object(repo, "cmd_behaviour", side_effect=fake_behaviour), \
+                    patch.object(repo, "lower_priority_locally"):
+                self.assertEqual(repo.main(["behaviour"]), 0)
+            expected_held = "1" if flag == "AO_VERIFY_SLOT_HELD" else None
+            self.assertEqual(observed, [(expected_held, True)])
+        blocker.close()
+
+    def test_heavy_and_light_commands_slot_and_scratch_interaction(self):
+        events = []
+
+        def record(name):
+            def fn(*_args, **_kwargs):
+                events.append((name, os.environ.get("AO_VERIFY_SLOT_HELD"),
+                               os.environ.get("AO_SCRATCH_MANAGED_DIR")))
+                return 0
+            return fn
+
+        with patch.object(repo, "cmd_check", side_effect=record("check")), \
+                patch.object(repo, "cmd_lint", return_value=0), \
+                patch.object(repo, "cmd_load", side_effect=record("load")), \
+                patch.object(unit_shards, "run_selection", side_effect=record("unit-shards")), \
+                patch.object(gate_diff, "run", side_effect=record("gate-diff")), \
+                patch.object(gate_fuzz, "run", side_effect=record("gate-fuzz")), \
+                patch.object(repo, "lower_priority_locally"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            repo.main(["load"])
+            repo.main(["check"])
+            repo.main(["unit-shards", "--all"])
+            repo.main(["unit-shards", "--all", "--run"])
+            repo.main(["gate-diff", "--base", "HEAD"])
+            repo.main(["gate-fuzz", "--base", "HEAD"])
+
+        by_name = {item[0]: item[1:] for item in events}
+        self.assertEqual(by_name["load"], (None, None))
+        self.assertEqual(by_name["check"], ("1", None))
+        self.assertEqual(events[2], ("unit-shards", None, None))
+        self.assertEqual(events[3][1], "1")
+        self.assertEqual(Path(events[3][2]).parent, self.scratch_dir / self.user)
+        for name in ("gate-diff", "gate-fuzz"):
+            self.assertEqual(by_name[name][0], "1")
+            self.assertEqual(Path(by_name[name][1]).parent, self.scratch_dir / self.user)
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX priority and signals")
+    def test_repo_subprocess_nice_slot_and_sigkill_cleanup(self):
+        driver = """
+import os, sys, time
+from unittest.mock import patch
+from tools import local_slot, repo
+
+def hold(_args, out=print):
+    print(f"READY {os.nice(0)} {os.environ.get('AO_VERIFY_SLOT_HELD', '')} {os.environ['TMPDIR']} {os.environ.get('AO_SCRATCH_MANAGED_DIR', '')}", flush=True)
+    time.sleep(60)
+    return 0
+
+with patch.object(local_slot, "cgroup_memory", return_value=(0, 0)), \\
+     patch.object(repo, "cmd_behaviour", side_effect=hold):
+    sys.exit(repo.main(["behaviour"]))
+"""
+        env = _clean_env(self.slot_dir, self.scratch_dir)
+        with subprocess.Popen([sys.executable, "-c", driver], cwd=ROOT, env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
+            try:
+                ready, _, _ = select.select([child.stdout], [], [], 10)
+                self.assertTrue(ready, "repo child never became ready")
+                parts = child.stdout.readline().strip().split(" ")
+                self.assertEqual(parts[0], "READY", parts)
+                nice_val, held, tmpdir, managed = int(parts[1]), parts[2], Path(parts[3]), Path(parts[4])
+                self.assertGreaterEqual(nice_val, 10)
+                self.assertEqual(held, "1")
+                self.assertEqual(tmpdir, managed)
+                self.assertEqual(tmpdir.parent, self.scratch_dir / self.user)
+                self.assertTrue((tmpdir / test_scratch.OWNER_LOCK).is_file())
+                self.assertTrue(_is_locked(self.slot_dir))
+                child.send_signal(signal.SIGKILL)
+                child.wait(timeout=10)
+                self.assertTrue(_wait_gone(tmpdir), f"{tmpdir} survived SIGKILL")
+                self.assertFalse(_is_locked(self.slot_dir))
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX priority")
+    def test_repo_subprocess_ci_does_not_lower_priority_or_take_slot(self):
+        driver = """
+import os, sys
+from unittest.mock import patch
+from tools import repo
+with patch.object(repo, "cmd_behaviour", side_effect=lambda *_a, **_k: print(os.nice(0), os.environ.get("AO_VERIFY_SLOT_HELD", "none")) or 0):
+    sys.exit(repo.main(["behaviour"]))
+"""
+        blocker = test_scratch.try_lock(self.slot_dir / "slot-0.lock.sqlite")
+        self.assertIsNotNone(blocker)
+        self.addCleanup(blocker.close)
+        env = _clean_env(self.slot_dir, self.scratch_dir)
+        env["CI"] = "true"
+        baseline = int(subprocess.check_output([sys.executable, "-c", "import os; print(os.nice(0))"],
+                                               env=env, text=True).strip())
+        out = subprocess.check_output([sys.executable, "-c", driver], cwd=ROOT, env=env, text=True).strip()
+        self.assertEqual(out, f"{baseline} none")
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX signals")
+    def test_performance_workers_uses_managed_scratch_and_cleans_after_exit_and_sigkill(self):
+        fake_entry = self.root / "fake_perf.py"
+        fake_entry.write_text(
+            "import json, os, sys, time\n"
+            "if os.environ.get('HOLD_SUITE') == '1':\n"
+            "    print(os.environ['TMPDIR'], os.environ.get('AO_SCRATCH_MANAGED_DIR', ''), flush=True)\n"
+            "    time.sleep(60)\n"
+            "print(json.dumps({'tmpdir': os.environ['TMPDIR'], 'managed': os.environ.get('AO_SCRATCH_MANAGED_DIR', ''), "
+            "'worker_root': os.environ.get('AO_SUITE_WORKER_ROOT', '')}))\n",
+            encoding="utf-8",
+        )
+        with patch.object(performance_workers, "ENTRY", fake_entry):
+            result = performance_workers.run_suite(ROOT, 1, 1)
+        tmpdir = Path(result["tmpdir"])
+        managed = Path(result["managed"])
+        self.assertEqual(managed.parent, self.scratch_dir / self.user)
+        self.assertEqual(tmpdir.parent, managed)
+        self.assertEqual(Path(result["worker_root"]), managed)
+        self.assertFalse(managed.exists())
+
+        driver = f"""
+import os, sys
+from pathlib import Path
+from unittest.mock import patch
+from tools import performance_workers, test_scratch
+
+fake = Path({str(fake_entry)!r})
+with patch.object(test_scratch, "SHARED_ROOTS", ()), \\
+     patch.object(performance_workers, "ENTRY", fake):
+    orig_run = performance_workers.subprocess.run
+    def streaming(argv, **kwargs):
+        with performance_workers.subprocess.Popen(argv, cwd=kwargs['cwd'], env=kwargs['env'],
+                                                  stdout=performance_workers.subprocess.PIPE, text=True) as p:
+            print(p.stdout.readline().strip(), flush=True)
+            p.wait()
+    with patch.object(performance_workers.subprocess, "run", side_effect=streaming):
+        performance_workers.run_suite(Path({str(ROOT)!r}), 1, 1)
+"""
+        env = _clean_env(self.slot_dir, self.scratch_dir)
+        env["HOLD_SUITE"] = "1"
+        with subprocess.Popen([sys.executable, "-c", driver], cwd=ROOT, env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
+            try:
+                ready, _, _ = select.select([child.stdout], [], [], 10)
+                self.assertTrue(ready, "suite worker never became ready")
+                line = child.stdout.readline().strip()
+                suite_tmp, suite_managed = map(Path, line.split(" "))
+                self.assertEqual(suite_managed.parent, self.scratch_dir / self.user)
+                self.assertTrue((suite_managed / test_scratch.OWNER_LOCK).is_file())
+                self.assertEqual(suite_tmp.parent, suite_managed)
+                child.send_signal(signal.SIGKILL)
+                child.wait(timeout=10)
+                self.assertTrue(_wait_gone(suite_managed), f"{suite_managed} survived SIGKILL")
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
+
+    def test_run_profile_workers_uses_managed_scratch_and_reuses_parent_folder(self):
+        seen = self.root / "workers.jsonl"
+        fake_entry = self.root / "fake_worker.py"
+        fake_entry.write_text(
+            "import json, os, sys\n"
+            "names = json.load(sys.stdin)\n"
+            f"with open({str(seen)!r}, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps({'tmpdir': os.environ['TMPDIR'], 'tmp': os.environ['TMP'], "
+            "'temp': os.environ['TEMP'], 'managed': os.environ.get('AO_SCRATCH_MANAGED_DIR', '')}) + '\\n')\n"
+            "print(json.dumps({'count': len(names), 'timings': [], 'fixtures': []}))\n",
+            encoding="utf-8",
+        )
+        with patch.object(performance_workers, "ENTRY", fake_entry):
+            result = performance_workers.run_profile_workers([["t1"], ["t2"]])
+        self.assertEqual(result["count"], 2)
+        rows = [json.loads(line) for line in seen.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            tmpdir, managed = Path(row["tmpdir"]), Path(row["managed"])
+            self.assertEqual(row["tmp"], row["tmpdir"])
+            self.assertEqual(row["temp"], row["tmpdir"])
+            self.assertEqual(managed.parent, self.scratch_dir / self.user)
+            self.assertEqual(tmpdir.parent, managed)
+            self.assertFalse(managed.exists())
+
+        seen.unlink()
+        with test_scratch.test_scratch():
+            outer = Path(os.environ["TMPDIR"])
+            with patch.object(performance_workers, "ENTRY", fake_entry):
+                performance_workers.run_profile_workers([["t3"]])
+            row = json.loads(seen.read_text(encoding="utf-8").strip())
+            self.assertEqual(Path(row["managed"]), outer)
+            self.assertEqual(Path(row["tmpdir"]).parent, outer)
+            self.assertFalse((outer / self.user).exists())
+
+            nested = outer / "sub" / "tmp"
+            nested.mkdir(parents=True)
+            seen.unlink()
+            with patch.dict(os.environ, TMPDIR=str(nested)), \
+                    patch.object(performance_workers, "ENTRY", fake_entry):
+                performance_workers.run_profile_workers([["t4"]])
+            row = json.loads(seen.read_text(encoding="utf-8").strip())
+            self.assertEqual(Path(row["managed"]), outer)
+            self.assertEqual(Path(row["tmpdir"]).parent, nested)
+
+            fake_suite = self.root / "fake_nested_suite.py"
+            fake_suite.write_text(
+                "import json, os\n"
+                "print(json.dumps({'tmpdir': os.environ['TMPDIR'], 'managed': os.environ.get('AO_SCRATCH_MANAGED_DIR', ''), "
+                "'worker_root': os.environ.get('AO_SUITE_WORKER_ROOT', '')}))\n",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, TMPDIR=str(nested)), \
+                    patch.object(performance_workers, "ENTRY", fake_suite):
+                suite_res = performance_workers.run_suite(ROOT, 1, 1)
+            self.assertEqual(Path(suite_res["managed"]), outer)
+            self.assertEqual(Path(suite_res["tmpdir"]).parent, nested)
+            self.assertEqual(Path(suite_res["worker_root"]), nested)
+
+            sibling = outer.with_name(f"{outer.name}-evil")
+            sibling.mkdir()
+            seen.unlink()
+            with patch.dict(os.environ, TMPDIR=str(sibling)), \
+                    patch.object(performance_workers, "ENTRY", fake_entry):
+                performance_workers.run_profile_workers([["t5"]])
+            row = json.loads(seen.read_text(encoding="utf-8").strip())
+            self.assertNotEqual(Path(row["managed"]), outer)
+            self.assertEqual(Path(row["managed"]).parent, self.scratch_dir / self.user)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -23,10 +23,14 @@ const GLOBAL_INPUT_FILES = new Set(
   (
     "engine/package.json engine/pnpm-lock.yaml pnpm-lock.yaml engine/pnpm-workspace.yaml " +
     "pnpm-workspace.yaml engine/tsconfig.json tsconfig.json engine/.oxlintrc.json .nvmrc " +
-    ".agents/orchestration.md .github/workflows/typescript.yml engine/src/cli.ts engine/src/native.ts " +
+    ".agents/orchestration.md .github/workflows/typescript.yml engine/src/cli.ts " +
+    "engine/src/lifecycle-supervisor.ts engine/src/native.ts " +
     "engine/src/slice-router/router.ts engine/src/slice-router/wire.ts " +
     "engine/src/slice-router/wire-native.ts engine/src/slice-router/resolve.ts " +
-    "engine/src/slice-router/stages.ts engine/tooling/run-tests.ts " +
+    "engine/src/slice-router/stages.ts engine/tooling/cgroup.ts engine/tooling/fast-gates.ts " +
+    "engine/tooling/local-priority.ts engine/tooling/reference-readers.ts " +
+    "engine/tooling/run-tests.ts engine/tooling/run-tool.ts engine/tooling/scratch-dir.ts " +
+    "engine/tooling/scratch-place.ts engine/tooling/scratch-root.ts " +
     "engine/tooling/select-process-paths.ts engine/tooling/select-process-tests.ts " +
     "skills/agent-orchestration/assets/assets.example.yaml skills/agent-orchestration/catalog.yaml"
   ).split(" "),

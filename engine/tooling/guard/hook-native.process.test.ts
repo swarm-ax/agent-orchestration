@@ -3,11 +3,11 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
-import { availableParallelism } from "node:os";
 import process from "node:process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { availableParallelism, localWorkerCap } from "../local-priority.ts";
 import { polls, processCases, safe } from "./fixtures.ts";
 
 type Run = { status: number | null; stderr: string };
@@ -57,7 +57,9 @@ async function pool<T, R>(items: T[], work: (item: T) => Promise<R>): Promise<R[
       if (item !== undefined) results[index] = await work(item);
     }
   }
-  await Promise.all(Array.from({ length: Math.min(8, availableParallelism()) }, worker));
+  await Promise.all(
+    Array.from({ length: localWorkerCap(Math.min(8, availableParallelism())) }, worker),
+  );
   return results;
 }
 
