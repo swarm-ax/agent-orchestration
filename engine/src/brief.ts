@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { briefMatchPaths } from "./brief-paths.ts";
+import { type BriefLedger, recentPathAntibodies } from "./brief-ledger.ts";
+import { briefMatchPaths, launchBriefPaths } from "./brief-paths.ts";
 import { pythonRegex } from "./parity/regex.ts";
 import { receiptFields, receiptInstructions } from "./receipt.ts";
 import { type PathAntibody, selectPathAntibodies } from "./review-pack/antibodies.ts";
@@ -100,6 +101,10 @@ type BriefRequest = {
   antibodies?: readonly PathAntibody[];
   nowMs?: number;
 };
+
+// Kept outside the JSON request so the brief stream cannot choose a ledger.
+type LaunchSource = { paths: readonly string[]; ledger?: BriefLedger };
+
 type CheckRequest = { mode: "check"; text: string; role?: Role };
 
 function sections(text: string, known: readonly string[], requireHeader = false): Section[] {
@@ -252,11 +257,11 @@ function publication(req: BriefRequest): string[] {
   ];
 }
 
-function constraints(req: BriefRequest): string[] {
+function constraints(req: BriefRequest, paths: readonly string[]): string[] {
   const guide = req.role === "reviewer" ? req.policy.Review : req.policy.Implement;
-  const docs = req.docs ?? (req.paths.length === 0 || req.paths.some((path) => docPath.test(path)));
+  const docs = req.docs ?? (paths.length === 0 || paths.some((path) => docPath.test(path)));
   const docTrigger =
-    req.docs !== true && req.paths.length === 0
+    req.docs !== true && paths.length === 0
       ? "If editing or reviewing agent-facing docs, apply"
       : "Apply";
   return [
@@ -333,18 +338,36 @@ function adjudicatedBlock(items?: readonly string[]): string[] {
     : [];
 }
 
-function compileBrief(req: BriefRequest): { brief: string; brief_sha: string } {
-  const matchPaths = briefMatchPaths(req.paths);
+function pathAntibodies(
+  req: BriefRequest,
+  matchPaths: readonly string[],
+  source?: LaunchSource,
+): string {
+  if (source === undefined) {
+    return req.antibodies?.length
+      ? selectPathAntibodies(req.antibodies, matchPaths, req.nowMs ?? Date.now())
+      : "";
+  }
+  if (matchPaths.length === 0) return "";
+  const ledger = source.ledger;
+  if (ledger === undefined) return "";
+  if (!Number.isFinite(ledger.nowMs)) throw new Error("pass a finite launch reference time");
+  return selectPathAntibodies(recentPathAntibodies(ledger), matchPaths, ledger.nowMs);
+}
+
+function compileBrief(
+  req: BriefRequest,
+  source?: LaunchSource,
+): { brief: string; brief_sha: string } {
+  const paths = source === undefined ? req.paths : launchBriefPaths(source.paths);
+  const matchPaths = briefMatchPaths(paths);
   const verification = req.policy.Verification?.trim() ?? "";
   const inputs = authoredSections(req, verification || undefined);
   const workspace = inputs.filter(({ name }) => name === "WORKSPACE");
   const dynamicInputs = inputs.filter(({ name }) => name !== "WORKSPACE");
   const headers = partitionHeader(req.header, req.role);
   const review = selfReview(req);
-  const antibodies =
-    req.antibodies !== undefined && req.antibodies.length > 0
-      ? selectPathAntibodies(req.antibodies, matchPaths, req.nowMs ?? Date.now())
-      : "";
+  const antibodies = pathAntibodies(req, matchPaths, source);
   const phase =
     req.phase === "prepare"
       ? ["PHASE: Preparation only. Read, plan, and write failing tests. Confirm red and hand back."]
@@ -359,7 +382,7 @@ function compileBrief(req: BriefRequest): { brief: string; brief_sha: string } {
       `ACKS: ${req.acks ? "Report acknowledgments when appropriate." : "Omit routine acknowledgments."} Handle "no reply needed" silently.`,
       ...publication(req),
       ...review.worker,
-      ...constraints(req),
+      ...constraints(req, paths),
       `WAITING: Follow the child harness guidance for waits over a minute.
 ${waiting(req.waitTable, req.harness)}
 Read the output when the wait completes. Every poll is a full model turn that carries the whole conversation and spends quota. If a recheck is necessary, sleep at least 30 s between checks.`,
@@ -371,7 +394,7 @@ Read the output when the wait completes. Every poll is a full model turn that ca
       // Zone B: semi-static per item/batch
       ...workspace.map(({ name, text }) => `${name}: ${text.trim()}`),
       ...headers.zoneB,
-      ...(req.paths.length ? [`PATHS: ${JSON.stringify(req.paths)}`] : []),
+      ...(paths.length ? [`PATHS: ${JSON.stringify(paths)}`] : []),
       ...(antibodies ? [`PATH ANTIBODIES: ${antibodies}`] : []),
       ...review.cap,
       ...(req.parent !== undefined && req.parent !== null ? [`COORDINATOR: ${req.parent}`] : []),
@@ -387,10 +410,12 @@ Read the output when the wait completes. Every poll is a full model turn that ca
 
 type BriefReply = { brief: string; brief_sha: string } | { missing: string[] } | { error: string };
 
-export function briefStream(input = readFileSync(0, "utf8")): BriefReply {
+export function briefStream(input = readFileSync(0, "utf8"), source?: LaunchSource): BriefReply {
   try {
     const req = JSON.parse(input) as BriefRequest | CheckRequest;
-    return req.mode === "check" ? { missing: checkBrief(req.text, req.role) } : compileBrief(req);
+    return req.mode === "check"
+      ? { missing: checkBrief(req.text, req.role) }
+      : compileBrief(req, source);
   } catch (err) {
     return { error: err instanceof Error ? err.message : "invalid brief input" };
   }
