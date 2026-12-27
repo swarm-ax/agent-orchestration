@@ -20,7 +20,13 @@ import { test } from "node:test";
 import { tryLockDb } from "../shared/lock-db.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
 import { defaultClosing } from "./entry-p9b1.ts";
-import { appendRow, cleanRow, makeAdapter, makeRepoFixture, runPy } from "./node-compositor-fixture.test.ts";
+import {
+  appendRow,
+  cleanRow,
+  makeAdapter,
+  makeRepoFixture,
+  runPy,
+} from "./node-compositor-fixture.test.ts";
 
 void test("differential: local preflight hold (no review) and pass (clean review) match Python", () => {
   const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");

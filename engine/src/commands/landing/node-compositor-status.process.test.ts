@@ -4,7 +4,13 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { landCheckCmd } from "./entry-p9b.ts";
-import { appendRow, cleanRow, makeAdapter, makeRepoFixture, runPy } from "./node-compositor-fixture.test.ts";
+import {
+  appendRow,
+  cleanRow,
+  makeAdapter,
+  makeRepoFixture,
+  runPy,
+} from "./node-compositor-fixture.test.ts";
 
 void test("differential: --operation queue and --status with global provider aliases match Python", () => {
   const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Merge-queue: on\n");
@@ -77,7 +83,7 @@ void test("differential: --operation queue and --status with global provider ali
     assert.equal(tsS.stdout, pyS.stdout);
     assert.equal(tsS.stderr, pyS.stderr);
     makeAdapter(adapter, `print('{"status":"merged","sha":"${fx.head}"}')`);
-    const mergedArgs = [...stArgs, "--receipt", pyR];
+    const mergedArgs = [...stArgs, "--receipt", pyR, "--ledger", pyL];
     const merged = runPy(mergedArgs, fx.repo, fx.env);
     assert.equal(merged.exitCode, 0, JSON.stringify(merged));
     assert.deepEqual(landCheckCmd(mergedArgs, { cwd: fx.repo, env: fx.env }), {
@@ -88,7 +94,7 @@ void test("differential: --operation queue and --status with global provider ali
       ["harnesses: {codex: {}}", "harness overlays need Python"],
       ["providers: [{id: pool, aliases: [invalid alias]}]", "an invalid provider alias"],
       ["providers: [{id: pool}, {id: POOL}]", "reviewer selection: duplicate provider ID"],
-    ]) {
+    ] as const) {
       writeFileSync(fx.assets, settings);
       assert.deepEqual(landCheckCmd([...stArgs, "--receipt", pyR], { cwd: fx.repo, env: fx.env }), {
         status: "defer",

@@ -387,7 +387,7 @@ export function landCheckCmd(
   const replay = nf.replayObjects(opts.exec ?? spawnUtf8Exec);
   const ports = nodeCompositorPorts({ ...env, exec: replay.exec }, co);
   try {
-    if (!rh.isAscii(ld.optStr(p.namespace, "available") ?? "")) rh.defer("non-ASCII --available");
+    rh.checkInlineAvailable(ld.optStr(p.namespace, "available") ?? "");
     const exitCode = p8.landCheckCmd({ ...p.namespace }, ports);
     return { status: "handled", exitCode, stdout: lines.map((l) => `${l}\n`).join(""), stderr: "" };
   } catch (e) {

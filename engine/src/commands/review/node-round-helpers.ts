@@ -12,7 +12,7 @@ import { Defer, isAscii } from "./report-text.ts";
 import type { RoundAssets } from "./round-inputs.ts";
 
 export { nodeTailHooks, reviewAuthorRuns, validateReviewEvidence } from "./turn-hooks.ts";
-export { Defer, deferralReason, isAscii, preference };
+export { Defer, deferralReason, preference };
 export type { RoundAssets, Row };
 export type Env = Readonly<Record<string, string | undefined>>;
 export type Print = (line: string) => void;
@@ -23,6 +23,11 @@ export const named = (v: unknown): string | undefined => (isStr(v) ? v : undefin
 export const defer = (why: string): never => {
   throw new Defer(why);
 };
+export function checkInlineAvailable(raw: string): void {
+  if (raw.startsWith("@")) defer("--available file expansion");
+  if (!isAscii(raw)) defer("non-ASCII --available");
+}
+
 export const isSet = (v: unknown): boolean =>
   Array.isArray(v) ? v.length > 0 : v !== undefined && v !== null && v !== false && v !== "";
 export const wrapDefer = <T>(work: () => T): T => {
