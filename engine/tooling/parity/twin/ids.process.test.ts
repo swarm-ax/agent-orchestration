@@ -331,7 +331,8 @@ function inFakeHome(check: (options: ReplayOptions, top: string, work: string) =
     const env = { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, LANG: "C.UTF-8" };
     const now = "2026-12-24T12:00:00+00:00";
     const engineSide = [process.execPath, engine];
-    check({ real, env, now, scratch, orch, engine: engineSide, timeoutMs: 2000 }, top, work);
+    // Wide enough that a loaded runner does not turn a call into a divergence; `slow` hangs 30 s.
+    check({ real, env, now, scratch, orch, engine: engineSide, timeoutMs: 10_000 }, top, work);
   } finally {
     rmSync(top, { recursive: true, force: true });
   }

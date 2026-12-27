@@ -1,47 +1,76 @@
-import { dirname, join, resolve } from "node:path";
-
-import { isAbsent } from "../commands/shared/sandbox.ts";
-import { pythonRegex } from "../parity/regex.ts";
-import { flagText, parseFlags, type Spec } from "./argv.ts";
-import { PLAIN_REPO } from "./retro-check.ts";
-import { realPathOf, requireEmptySandbox } from "./sandbox.ts";
+import { formatBacklog } from "../backlog/format.ts";
+import { loadBacklog } from "../backlog/host.ts";
+import { mayColourUsage } from "../commands/shared/help.ts";
+import { utf8Output } from "../host/text.ts";
+import { shellQuote } from "../supervision/text.ts";
+import { flagText, parseFlags, type Flags, type Spec } from "./argv.ts";
+import { requireNoSteering } from "./sandbox.ts";
 import { deferNow, guarded, handled, type RetroCommandResult, type RetroEnv } from "./types.ts";
 
 const BACKLOG: Spec = {
   command: "backlog",
-  usageTail: "",
-  valued: { "--repo": null, "--plan": null },
-  switches: [],
+  valued: {
+    "--repo": null,
+    "--repo-dir": null,
+    "--ledger": null,
+    "--plans-dir": null,
+    "--assets": null,
+    "--now": null,
+  },
+  switches: ["--full"],
   required: ["--repo"],
-  exclusive: [],
 };
 
-/** A plan name that `_item_path` turns into `<plans dir>/<name>.md`. */
-const PLAN_SLUG = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_-]*(?:\.md)?\Z`);
+const help = [
+  "usage: orch.py backlog [options]",
+  "",
+  "options:",
+  "  -h, --help       show this help message and exit",
+  "  --full           print every detail line and remove the list caps",
+  "  --assets ASSETS",
+  "  --now NOW",
+  "  --repo NAME      (required) repository name or alias",
+  "  --repo-dir DIR   repository policy directory",
+  "  --plan PLAN      limit candidates to a plan file or slug",
+  "  --ledger FILE    use a local decision ledger",
+  "  --plans-dir DIR  plan files (default: plans/ next to assets.yaml)",
+  "",
+  "example: python3 scripts/orch.py backlog --repo my-app --plan roadmap",
+];
 
-/** Python `shlex.quote`. */
-const SAFE = pythonRegex(String.raw`^[A-Za-z0-9_@%+=:,./-]+\Z`);
-const quote = (text: string): string =>
-  SAFE.test(text) ? text : `'${text.replaceAll("'", `'"'"'`)}'`;
+function reconcile(flags: Flags, repo?: string): string {
+  const command = ["orch.py", "board", "--reconcile"];
+  if (repo !== undefined) command.push("--forge-repo", repo);
+  for (const flag of ["--assets", "--ledger", "--plans-dir", "--now"]) {
+    const value = flagText(flags, flag);
+    if (value !== undefined) command.push(flag, value);
+  }
+  return command.map(shellQuote).join(" ");
+}
 
-/**
- * `orch.py backlog` in a sandbox without assets, ledger, plans, git or checkout policy: the
- * missing `--repo` usage error, the empty ranking, and the refusal for a plan that is not there.
- * A plan file in the working directory, other flags and every real plan or ledger defer.
- */
 export function runBacklog(argv: readonly string[], env: RetroEnv): RetroCommandResult {
   return guarded(() => {
+    requireNoSteering(env.env);
+    if (argv.some((arg) => arg === "--plan" || arg.startsWith("--plan=")))
+      deferNow("backlog plans need Python");
+    if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+      if (mayColourUsage(env.env) || !utf8Output(env.env ?? {})) deferNow("help needs Python");
+      return handled(0, help);
+    }
     const flags = parseFlags(BACKLOG, argv);
-    requireEmptySandbox(env);
-    const repo = flagText(flags, "--repo") ?? "";
-    if (!PLAIN_REPO.test(repo)) return deferNow("repository name needs normalising");
-    const plan = flagText(flags, "--plan");
-    if (plan === undefined) return handled(0, ["action: none"]);
-    if (!PLAN_SLUG.test(plan) || !isAbsent(resolve(env.cwd, plan)))
-      return deferNow("plan name needs the plan lookup");
-    const file = plan.endsWith(".md") ? plan : `${plan}.md`;
-    const path = realPathOf(join(dirname(resolve(env.cwd, env.assetsPath)), "plans", file));
-    const rerun = ["orch.py", "backlog", "--repo", repo, "--plan", plan].map(quote).join(" ");
-    return handled(1, [`action: restore access to plan ${quote(path)}; rerun ${rerun}`]);
-  });
+    const backlog = loadBacklog({
+      cwd: env.cwd,
+      env: env.env ?? {},
+      repo: flagText(flags, "--repo") ?? "",
+      assets: flagText(flags, "--assets") ?? env.assetsPath,
+      repoDir: flagText(flags, "--repo-dir"),
+      ledger: flagText(flags, "--ledger"),
+      plansDir: flagText(flags, "--plans-dir"),
+      now: flagText(flags, "--now"),
+    });
+    return handled(
+      0,
+      formatBacklog(backlog, flags.has("--full"), (repo) => reconcile(flags, repo)),
+    );
+  }, "backlog ranking needs Python");
 }

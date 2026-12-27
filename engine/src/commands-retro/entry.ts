@@ -1,8 +1,6 @@
 /**
  * Slice C4 dispatcher: `retro-check` and `backlog` as `handled` or `defer`. `defer` means: run
- * the Python oracle. A command is handled only where stdout, stderr, the exit code and the
- * absence of writes match `orch.py` byte for byte; everything else (ledger reads and writes,
- * assets, plans, checkouts, `--help`, `--full`, abbreviations, non-ASCII or repeated flags) defers.
+ * the Python oracle. Backlog can rank local ledger evidence in the absence of plans.
  */
 import { runBacklog } from "./backlog.ts";
 import { runRetroCheck } from "./retro-check.ts";

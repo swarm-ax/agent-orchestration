@@ -304,8 +304,6 @@ function preferenceOr(backlog: YamlValue | undefined, key: string, fallback: num
 
 const priorityKeys = ["enabled", "default_reach", "skill_reach", "thresholds"];
 const preferenceKeys = new Map([
-  ["", ["preferences"]],
-  ["preferences", ["backlog", "board", "ledger", "priority", "retro"]],
   [
     "backlog",
     "weights half_life_days blocking_window_days signal_dedup_hours auto_signal_threshold".split(
@@ -313,16 +311,37 @@ const preferenceKeys = new Map([
     ),
   ],
   ["backlog.weights", Object.keys(defaults)],
-  ["board", ["forge_cache_ttl_seconds", "forge_batch_size"]],
-  ["ledger", ["repo_aliases"]],
   ["priority", priorityKeys],
   ["priority.thresholds", Object.keys(bands)],
-  ["retro", ["upstream_auto"]],
 ]);
 
 function requireKeys(value: YamlValue | undefined, keys: readonly string[]): void {
   if (value instanceof Map && [...value.keys()].some((key) => !keys.includes(key)))
     throw new UnsupportedBacklog("unknown backlog configuration key");
+}
+
+// Provider IDs affect Python's effective asset view even though the ranker does not use providers.
+function admitAssetView(assets: YamlMap): void {
+  const providers = assets.get("providers");
+  const ids = new Set<string>();
+  if (Array.isArray(providers))
+    for (const provider of providers) {
+      const id = provider instanceof Map ? provider.get("id") : undefined;
+      if (typeof id !== "string" || id === "") continue;
+      if (nonAscii.test(id) || ids.has(id.toLowerCase()))
+        throw new UnsupportedBacklog("unmodeled provider identity");
+      ids.add(id.toLowerCase());
+    }
+  const harnesses = assets.get("harnesses");
+  if (harnesses instanceof Map)
+    for (const scope of harnesses.values()) {
+      const overlay = scope instanceof Map ? scope.get("preferences") : undefined;
+      if (
+        overlay instanceof Map &&
+        ["backlog", "board", "ledger", "priority", "retro"].some((key) => overlay.has(key))
+      )
+        throw new UnsupportedBacklog("harness overrides backlog preferences");
+    }
 }
 
 /** Parse each source once, retaining the syntax Python uses to distinguish ints from floats. */
@@ -336,14 +355,10 @@ export function admitBacklogConfig(assetsText: string): {
   // Only admission bounds depth; the B2 readers keep what they accept today.
   if (tooDeep(assetsText)) throw new UnsupportedBacklog("configuration nesting is too deep");
   const assets = configuration(assetsText) ?? new Map<string, YamlValue>();
-  for (const [key, keys] of preferenceKeys) {
-    requireKeys(
-      key === "" ? assets : key === "preferences" ? assets.get(key) : preference(assets, key),
-      keys,
-    );
-  }
+  admitAssetView(assets);
+  for (const [key, keys] of preferenceKeys) requireKeys(preference(assets, key), keys);
   const aliases = repoAliases(assets);
-  if ([...aliases.keys()].some((key) => nonAscii.test(key)))
+  if ([...aliases].some(([key, value]) => nonAscii.test(key) || nonAscii.test(value)))
     throw new UnsupportedBacklog("unmodeled repository alias");
   return {
     aliases,
