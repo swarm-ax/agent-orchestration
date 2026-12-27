@@ -149,3 +149,29 @@ for (const mode of [
     assert.deepEqual(snapshot(cwd), before);
   });
 }
+
+await test("catalog spelling defers before opening the ledger", (t) => {
+  const base = fs.mkdtempSync(join(tmpdir(), "cal-spelling-"));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const cwd = write(base, 0, [{ ...active, model: "Model_A" }]);
+  const assetsPath = join(cwd, "assets.yaml");
+  fs.writeFileSync(join(cwd, "catalog.local.yaml"), "models:\n  - id: Model_A\n    cost: flat\n");
+  const ledger = join(cwd, "ledger.jsonl");
+  const original = fs.openSync;
+  let opens = 0;
+  t.mock.method(fs, "openSync", (...a: Parameters<typeof original>) => {
+    if (a[0] === ledger) opens++;
+    return original(...a);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(runLedgerCommand("history", args, { cwd, assetsPath, env: { HOME: base } }), {
+      status: "defer",
+      reason: "catalog model spelling needs Python",
+    });
+    assert.equal(opens, 0);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});

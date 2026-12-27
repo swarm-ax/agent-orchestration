@@ -359,7 +359,7 @@ const cases: Case[] = [
     extra: { "assets.yaml": "preferences:\n  selection:\n    calibration_half_life_days: 1\n" },
   },
 
-  ...[1, 48].map((hours): Case => ({
+  ...[1, 48, 2147483647, 2147483648, 4294967296, 9007199254740991].map((hours): Case => ({
     name: `alias and continuation ${hours}`,
     rows: [
       of("select", "01T10:00:00", {

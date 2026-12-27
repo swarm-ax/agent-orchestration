@@ -4,7 +4,7 @@ import { logAssets, namedLedger, type LogAssets } from "../commands/ledger/log-a
 import { preference } from "../core/entry.ts";
 import { openCatalog } from "../host/catalog.ts";
 import { calibrationSettings, outcomeRow, type Canonical, type Row } from "../outcomes/entry.ts";
-import { norm, resolver } from "../reviewer-selection/entry.ts";
+import { catalogModels, norm, resolver } from "../reviewer-selection/entry.ts";
 import { historyRows } from "./history-archives.ts";
 import { compareStamp } from "./history-compare-evidence.ts";
 import { deferNow, type LedgerEnv } from "./types.ts";
@@ -71,7 +71,14 @@ export function calibrationAssets({ cwd, assetsPath, env }: LedgerEnv): Source {
     deferNow("calibration preferences need Python");
   checkModels(preference(assets, "models"));
   requirePlainProviders(assets, text, true);
-  return { file, assets, env, continuationHours, pool };
+  // Python's positive duration validator bounds integers before timedelta conversion.
+  return {
+    file,
+    assets,
+    env,
+    continuationHours: continuationHours > 2 ** 31 - 1 ? 24 : continuationHours,
+    pool,
+  };
 }
 
 export function calibrationInputs(
@@ -94,11 +101,14 @@ export function calibrationInputs(
     { cwd: input.cwd, assetsPath: file, env },
     namedLedger(catalogPath, input.cwd),
   );
+  for (const model of catalogModels(catalog)) {
+    const id = model.get("id");
+    if (typeof id === "string" && id !== norm(id)) deferNow("catalog model spelling needs Python");
+  }
   const lookup = resolver(catalog);
   const canonical: Canonical = (raw) => {
     if (raw === null) return null;
     const id = lookup(raw, true, true)[0]?.get("id");
-    if (typeof id === "string" && id !== norm(id)) deferNow("catalog model spelling needs Python");
     return typeof id === "string" ? id : norm(raw) || null;
   };
   const margin = preference(assets, "select.tie_margin");
