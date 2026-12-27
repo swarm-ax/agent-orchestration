@@ -261,6 +261,12 @@ await test("only validated legacy settings add retirement warnings to Python's r
       ],
     },
     {
+      name: "the usage rotation value an older example shipped",
+      body: preference("ledger.usage_rotate_bytes", "33554432"),
+      accepted: true,
+      retired: ["ledger.usage_rotate_bytes"],
+    },
+    {
       name: "explicitly disabled evidence store with other settings defaulted",
       body: preference("evidence_store", "{enabled: false}"),
       accepted: true,
