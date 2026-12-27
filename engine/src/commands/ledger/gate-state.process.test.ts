@@ -405,8 +405,9 @@ void test("a non-regular index and unmirrored values defer", () => {
     () => local(folder(), "l", [hold({ retry_after: "2026-W01-1" }), pass()]),
     says("week"),
   );
-  const action = "hold landing; read /etc/x";
-  const step = hold({ reason: "preflight", action });
+  const action = "hold landing; read ";
+  same([hold({ gate: "land-check", reason: "preflight", action: action + "/etc/x" })]);
+  const step = hold({ reason: "preflight", action: action + "é" });
   assert.throws(() => local(folder(), "l", [step]), says("_clean_note"));
 });
 

@@ -167,11 +167,13 @@ void test("deleted file in text_only_paths is outside allowance and matches Pyth
   parity([first], 3, base, "'README.md' outside the text-only allowance");
 });
 
-void test("cross-range cap_decision on review-round defers pre-lock", (t) => {
-  const { base, first, commit, run } = setup(t, opts({ max_rounds: 5 }));
+void test("a clean final land counts as a review of its range", (t) => {
+  const { base, first, commit, run, parity } = setup(t, opts({ max_rounds: 5 }));
   const tip = commit("tip");
   const final = { ...cleanRow(ref, base, tip, "final"), cap_decision: "land" };
-  const { actual } = run([{ ...first, ...findings }, final]);
+  parity([first, final], 0);
+  const close = { ...final, ...findings, cap_decision: "close-and-redesign" };
+  const { actual } = run([first, close]);
   assert.deepEqual(actual, { status: "defer", reason: "cap decision" });
 });
 

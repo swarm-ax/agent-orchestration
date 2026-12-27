@@ -11,6 +11,7 @@ import {
   badRef,
   prNum,
   isPlainRef,
+  checkIdentity,
 } from "./complex-ref.ts";
 import * as p6b from "./entry-p6b.ts";
 import * as p7a from "./entry-p7a.ts";
@@ -78,7 +79,7 @@ export type GateLike = {
   landingDecision: unknown;
   deferReminder: (fn: () => string | readonly string[] | null, prefix?: string) => void;
   followupBlockers?: readonly f.PyObject[];
-  hold: (r: string, act?: Str, rec?: boolean, em?: Emit) => number;
+  hold: (r: string, act?: Str, rec?: boolean, em?: Emit, detail?: string) => number;
   recordPassed: () => void;
 };
 export type PreSlice = Record<"repoDir" | "assetsPath" | "catalogPath" | "ledgerPath", string> & {
@@ -137,7 +138,7 @@ function precheckPolicy(a: Ns, pol: LP, git?: G, env?: Env, cl?: boolean) {
 }
 
 function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void {
-  if (r.event === "review-cap" && sC) defer("review-cap");
+  if (r.event === "review-cap" && sC && r.ref !== ref) defer("review-cap label");
   if (SCOPE.has(r.event)) defer("scope event");
   if (r.event !== "review-round") return;
   if (r.ref !== ref || !rev.truthy(r.base) || r.dirty !== false) defer("alt-unbound-dirty");
@@ -209,27 +210,29 @@ export function entryCheck(
   env?: Env,
   cl?: boolean,
   issues: readonly string[] = [],
+  later?: (check: () => void) => void,
 ): (r: Row) => void {
   const [base, head] = precheckPolicy(a, p, git, env, cl);
   const num = prNum(ld.parseForgeItem(p.ref)?.itemId ?? p.ref);
   const advice = cl === true && ld.parseForgeItem(p.ref) !== undefined;
   const linked = issues.length ? issues : a["_linked_issues"];
+  const checkAlternate = (r: Row): boolean => {
+    const alt = r.ref !== p.ref && r.ref !== p.legacyItem?.ref;
+    const repo = ld.aliasRepo(r.repo, p.aliases);
+    const other = r.ref === p.legacyItem?.ref && repo !== null && !p.names.has(repo);
+    if (alt && r.event === "review-round") {
+      // A cap key alone also matches local legacy labels ending in the same number.
+      const cap = githubLabel(r.ref) && rev.capRefKey(r.ref) === rev.capRefKey(p.ref);
+      if (sameRef(r, p, num, prNum(r.ref), cap) || namesSubject(r, p.ref)) defer("complex ref");
+    }
+    return (alt && AUTH_EV.has(r.event)) || (r.event === "review-round" && (alt || other));
+  };
   return (r) => {
     if (possiblePlan(r, p, base)) defer("local plan");
-    if (advice) {
-      const alt = r.ref !== p.ref && r.ref !== p.legacyItem?.ref;
-      const repo = ld.aliasRepo(r.repo, p.aliases);
-      const other = r.ref === p.legacyItem?.ref && repo !== null && !p.names.has(repo);
-      if (alt && r.event === "review-round") {
-        // A cap key alone also matches local legacy labels ending in the same number.
-        const cap = githubLabel(r.ref) && rev.capRefKey(r.ref) === rev.capRefKey(p.ref);
-        const same = sameRef(r, p, num, prNum(r.ref), cap);
-        if (same || namesSubject(r, p.ref)) defer("complex ref");
-      }
-      if (alt && AUTH_EV.has(r.event)) return;
-      if (r.event === "review-round" && (alt || other)) return;
-    }
-    checkEntry(r, p, num, linked, base, head);
+    const check = checkIdentity(r, p, () => checkEntry(r, p, num, linked, base, head));
+    // Only a landing that reads reviews needs the alternate rows.
+    if (advice && checkAlternate(r)) later?.(check);
+    else check();
   };
 }
 export function precheckEntries(l: string, a: Ns, p: LP, git?: G, env?: Env, cl?: boolean): void {
@@ -294,6 +297,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
         };
       },
       checkedRangeDiffs: () => defer("range-diff"),
+      evidenceProjection: () => p6b.CAP_PROJECTION,
       landingReview: (rows, allow) => {
         if (prepared && (rows.length > 0 || allow)) {
           const check = entryCheck(a, p, rc.git, rc.o.env, false, prepared.state.linked_issues);

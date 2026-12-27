@@ -87,10 +87,11 @@ export function nodeCompositorPorts(
         ports.print(GATE_RECORD_WARNING);
       }
     };
-    const hold = (reason: string, action?: string | null, rec = true, emit = out): number => {
+    const hold: nr.GateLike["hold"] = (reason, action, rec = true, emit = out, detail) => {
       const act = action !== undefined && action !== null && action !== "";
       const followups = gate.followupBlockers;
-      record({ reason, ...(act ? { action } : {}), ...(followups ? { followups } : {}) }, rec);
+      const told = { ...(act ? { action } : {}), ...(detail === undefined ? {} : { detail }) };
+      record({ reason, ...told, ...(followups ? { followups } : {}) }, rec);
       if (act) emit(`action: ${action}`);
       return 3;
     };
@@ -167,7 +168,7 @@ export function nodeCompositorPorts(
     admissionHold: (r) => nf.p9a.minimalIdentityRouter(new Map(), r).admissionHold(r),
     readReviewEntries: (p) => snap.entries() ?? nr.readLedger(p),
     protocolReminder: (a, pol, entries) => nr.protocolReminder(a, pol as NodePol, entries),
-    capLandingRecovery: () => ({ stopped: null, recovery: null, final: null }),
+    capLandingRecovery: (c, entries, em) => p8.capLandingRecovery({ ...ctxOf(c), entries }, em),
     landingInputs(a) {
       const emit = this.out;
       if (rh.isSet(a["idempotency_key"])) rh.defer("--idempotency-key");
@@ -274,20 +275,32 @@ export function nodeCompositorPorts(
       }
       writer(pol.ledgerPath, pre).check();
       const git = nf.nodeCheckoutGit(envO, pre.repoDir);
-      const check = nr.entryCheck(a, pol.lp, git, o.env, true, pre.prepared?.state.linked_issues);
+      let alternate: rh.Defer | undefined;
+      const later = (run: () => void) => {
+        try {
+          if (alternate === undefined) run();
+        } catch (e) {
+          if (!(e instanceof rh.Defer)) throw e;
+          alternate = e;
+        }
+      };
+      const issues = pre.prepared?.state.linked_issues ?? [];
+      const check = nr.entryCheck(a, pol.lp, git, o.env, true, issues, later);
       const checkSelection = nr.protocolSelectionCheck(pol.lp);
       verifyInputs();
       snap.configure({
         a,
         p: pol.lp,
-        issues: pre.prepared?.state.linked_issues ?? [],
+        issues,
         check: (row) => {
           checkSelection(row);
           check(row);
         },
         checkNames,
-        checkRanges: (rows, entries) =>
-          nr.checkRanges(() => ({ ...ctxOf(ctx), entries, catalog }), rows, a),
+        checkRanges: (rows, entries) => {
+          const rc: nr.RC = { ...ctxOf(ctx), entries };
+          if (!p8.checkCap(rc, alternate)) nr.checkRanges(() => ({ ...rc, catalog }), rows, a);
+        },
       });
     },
     reviewEvidence: (c, cr, em) => nr.nodeReviewEvidence(ctxOf(c), cr, em),

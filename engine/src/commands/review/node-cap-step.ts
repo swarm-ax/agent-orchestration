@@ -51,12 +51,20 @@ export function nodeCapHistory(p: string, rp: string, rf: unknown, al: io.Aliase
     const r = rev.reviewRow(raw);
     if (io.aliasRepo(r.repo, al) === rp && rev.capRefKey(r.ref) === rk) sc.push([pos, r]);
   }
+  return projectCapHistory(sc);
+}
+
+/** The rounds, decision and final review in rows already scoped to one cap key. */
+export function projectCapHistory(
+  sc: rev.Positioned<number>[],
+  adjudicated = "adjudicated rounds need history",
+): rev.CapHistory {
   const [byRun, caps] = [new Map<string, rev.Row>(), [] as rev.Row[]];
   for (const [pos, r] of rev.historical(sc, { evidence: rev.roundEvidence })) {
     if (r.event === "review-cap") caps.push(r);
     else {
       if (Object.hasOwn(r, "_adjudications")) throw new io.forge.PyValueError(BAD_ADJ);
-      if (rev.truthy(r.adjudication_ids)) h.defer("adjudicated rounds need history");
+      if (rev.truthy(r.adjudication_ids)) h.defer(adjudicated);
       byRun.set(`${rev.capRefKey(r.ref) ?? "None"}\0${rev.runKey(r.run_id) ?? String(pos)}`, r);
     }
   }

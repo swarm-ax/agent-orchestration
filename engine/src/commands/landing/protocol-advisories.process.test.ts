@@ -90,7 +90,7 @@ function fixture(t: TestContext, options: Row = {}) {
   };
 }
 
-for (const note of [null, ref, "PR-7"]) {
+for (const note of [null, ref, "github.com-org-demo#7"]) {
   void test(`redesign friction note: ${note ?? "missing"}`, (t) => {
     const { first, parity } = fixture(t);
     const rows = [{ ...first, ...redesign }];
@@ -114,15 +114,11 @@ void test("landing reports the findings escalation", (t) => {
 });
 
 for (const count of [2, 3]) {
-  void test(`${count} clean ordinary rounds defer at cap 2 before creating the lock`, (t) => {
-    const { write, first, native, ledger, python } = fixture(t, { max_rounds: 2 });
+  void test(`${count} clean ordinary rounds at cap 2 follow Python`, (t) => {
+    const { first, parity } = fixture(t, { max_rounds: 2 });
     const rows = Array.from({ length: count }, (_, i) => ({ ...first, run_id: "run" + String(i) }));
-    write(rows);
-    assert.deepEqual(native(), { status: "defer", reason: "ordinary review cap" });
-    assert.equal(existsSync(ledger + ".reviews.lock.sqlite"), false);
-    const py = python();
-    assert.equal(py.exitCode, count === 2 ? 0 : 3, py.stdout + py.stderr);
-    assert.equal(py.stdout.includes("advisory: PR-7: 3 review rounds exceed cap 2"), count > 2);
+    const stdout = parity(rows, count === 2 ? 0 : 3);
+    assert.equal(stdout.includes("advisory: PR-7: 3 review rounds exceed cap 2"), count > 2);
   });
 }
 
@@ -293,26 +289,17 @@ for (const field of ["effective", "requested", "model"]) {
 }
 
 void test("patch budget charges the latest amendment in the first run position", (t) => {
-  const { write, first, native, ledger, python } = fixture(t, {
-    max_rounds: 3,
-    round_counting: "patch",
-  });
+  const { first, parity } = fixture(t, { max_rounds: 3, round_counting: "patch" });
   const rows = [
     { ...first, run_id: "r1", patch_id: "p1" },
     { ...first, run_id: "r2", patch_id: "p1" },
     { ...first, run_id: "r1", patch_id: "p2" },
     { ...first, run_id: "r3", patch_id: "p2" },
   ];
-  write(rows);
-  const actual = native();
-  const locked = existsSync(ledger + ".reviews.lock.sqlite");
-  const py = python();
-  assert.equal(py.exitCode, 0, py.stdout + py.stderr);
+  parity(rows, 0);
   assert.deepEqual(compareProtocol(t, rows, { max_rounds: 2, round_counting: "patch" }), [
     "PR-7: 3 review rounds exceed cap 2",
   ]);
-  assert.deepEqual(actual, { status: "defer", reason: "ordinary review cap" });
-  assert.equal(locked, false);
 });
 
 void test("cap recovery omits an empty repo directory", (t) => {
@@ -366,18 +353,11 @@ void test("the compositor isolates exceptions while producing the protocol remin
 });
 
 void test("amendments that push a patch budget over the cap preserve Python's hold", (t) => {
-  const { write, first, native, ledger, python } = fixture(t, {
-    max_rounds: 3,
-    round_counting: "patch",
-  });
+  const { first, parity } = fixture(t, { max_rounds: 3, round_counting: "patch" });
   const rows = [
     ...["r1", "r2", "r3", "r4"].map((run_id) => ({ ...first, run_id, patch_id: "p1" })),
     ...["r1", "r3"].map((run_id) => ({ ...first, run_id, patch_id: "p2" })),
   ];
-  write(rows);
-  assert.deepEqual(native(), { status: "defer", reason: "ordinary review cap" });
-  assert.equal(existsSync(ledger + ".reviews.lock.sqlite"), false);
-  const py = python();
-  assert.equal(py.exitCode, 3, py.stdout + py.stderr);
-  assert.ok(py.stdout.includes("advisory: PR-7: 4 review rounds exceed cap 3"), py.stdout);
+  const stdout = parity(rows, 3);
+  assert.ok(stdout.includes("advisory: PR-7: 4 review rounds exceed cap 3"), stdout);
 });

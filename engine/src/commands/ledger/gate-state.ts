@@ -188,7 +188,12 @@ function resolution(gate: Gate, previous: PyObject, current: string | null, now:
   return current === before ? "resolved-unchanged" : "resolved-changed";
 }
 
-export type Hold = { reason: string; action?: string; followups?: readonly PyObject[] };
+export type Hold = {
+  reason: string;
+  action?: string;
+  detail?: string;
+  followups?: readonly PyObject[];
+};
 
 /** `_Gate.hold` (no action print or `_revalidate_only`); with no `hold`, `_Gate.passed`. */
 export function recordGate(
@@ -221,7 +226,7 @@ export function recordGate(
         ]),
       );
       const before = previous === undefined ? undefined : previousInputs(previous);
-      const detail = holdDetail(gate.gate, hold.reason, hold.action);
+      const detail = hold.detail ?? holdDetail(gate.gate, hold.reason, hold.action);
       const decision = { gate: gate.gate, ref, reason: hold.reason, ts: now.stamp };
       if (previous?.get("reason") !== hold.reason || before !== digest)
         appendGate(ports.append, decision, detail);

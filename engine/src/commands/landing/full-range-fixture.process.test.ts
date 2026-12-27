@@ -51,7 +51,8 @@ function fixture(t: TestContext, options: string) {
     "--write-receipt",
     receipt,
   ];
-  function run(rows: Row[], b = base) {
+  /** The TypeScript result alone. A defer leaves the ledger and every other file as they were. */
+  function native(rows: Row[], b = base) {
     git("update-ref", "refs/remotes/origin/main", b);
     writeFileSync(
       state,
@@ -67,6 +68,7 @@ function fixture(t: TestContext, options: string) {
     );
     const before = rows.map((r) => JSON.stringify(r) + "\n").join("");
     writeFileSync(ledger, before);
+    rmSync(receipt, { force: true });
     const files = readdirSync(dir);
     const actual = landCheckCmd(args, { cwd: repo, env });
     if (actual.status === "defer") {
@@ -74,6 +76,10 @@ function fixture(t: TestContext, options: string) {
       assert.deepEqual(readdirSync(dir), files);
       assert.equal(readFileSync(ledger, "utf8"), before);
     }
+    return { actual, before, files };
+  }
+  function run(rows: Row[], b = base) {
+    const { actual, before, files } = native(rows, b);
     const read = () =>
       existsSync(receipt) ? (JSON.parse(readFileSync(receipt, "utf8")) as Row) : null;
     const saved = read();
@@ -108,6 +114,7 @@ function fixture(t: TestContext, options: string) {
     repo,
     env,
     ledger,
+    native,
     run,
     parity,
     git,
