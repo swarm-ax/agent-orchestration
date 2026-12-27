@@ -171,6 +171,15 @@ function validRpcId(value: unknown): boolean {
   );
 }
 
+export function hasRpcHeader(item: unknown): item is Record<string, unknown> {
+  return (
+    record(item) &&
+    item.jsonrpc === "2.0" &&
+    typeof item.method === "string" &&
+    (!("id" in item) || validRpcId(item.id))
+  );
+}
+
 function advanceValue(line: string, start: number): number {
   const ch = line[start];
   if (ch === '"') return advanceString(line, start);
@@ -216,10 +225,7 @@ export function extractRawId(raw: string): string | undefined {
 }
 
 export function invalidCwdReply(item: unknown, rawItem?: string): string {
-  if (!record(item)) return invalidRequestReply;
-  if (item.jsonrpc !== "2.0" || typeof item.method !== "string" || item.method === "")
-    return invalidRequestReply;
-  if ("id" in item && !validRpcId(item.id)) return invalidRequestReply;
+  if (!hasRpcHeader(item) || item.method === "") return invalidRequestReply;
   if (!("id" in item)) return "";
   const rawId = rawItem !== undefined ? extractRawId(rawItem) : undefined;
   if (rawId !== undefined)
@@ -234,14 +240,9 @@ export function invalidCwdReply(item: unknown, rawItem?: string): string {
 export function isInvalidRequestHeader(request: Record<string, unknown>): boolean {
   if (request.jsonrpc !== "2.0") return false;
   if (request.method === "") return true;
+  const methods = ["daemon.events", "daemon.hello", "daemon.health", "query", "mutate"];
   return (
-    (request.method === "daemon.events" ||
-      request.method === "daemon.hello" ||
-      request.method === "daemon.health" ||
-      request.method === "query" ||
-      request.method === "mutate") &&
-    "id" in request &&
-    !validRpcId(request.id)
+    typeof request.method === "string" && methods.includes(request.method) && !hasRpcHeader(request)
   );
 }
 
@@ -384,6 +385,10 @@ export function listening(server: import("node:net").Server): Promise<void> {
 export function batchError(raw: string, code: number, message: string): string {
   const errors: string[] = [];
   for (const item of splitJsonArray(raw) ?? []) {
+    if (!hasRpcHeader(JSON.parse(item))) {
+      errors.push(invalidRequestReply);
+      continue;
+    }
     const id = extractRawId(item);
     if (id !== undefined)
       errors.push(`{"jsonrpc":"2.0","id":${id},"error":${JSON.stringify({ code, message })}}`);
