@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 // the store's keys and the final newline) must match Python's, or the port defers.
 import { after, test } from "node:test";
 
+import { ledgerLines } from "../ledger/reader.ts";
 import { recordReview, type Row } from "./entry.ts";
 import { body, caseArb, localRecord, KEYS, ports } from "./record-harness.process.test.ts";
 import type { Case, RecordState } from "./record-harness.process.test.ts";
@@ -269,4 +270,32 @@ void test("an append during the scan retries before taking the first lock", () =
     fs.readSync = original;
     syncBuiltinESMExports();
   }
+});
+
+void test("the snapshot drops only usage rows, as Python's does", () => {
+  const path = join(temp, "events.jsonl");
+  const events = ["usage", "gate", "quota-sample", "runtime-evidence"];
+  writeFileSync(path, events.map((event) => JSON.stringify({ event }) + "\n").join(""));
+  const seen: unknown[] = [];
+  const base = ports(path, STATE, []);
+  recordReview(
+    {
+      path,
+      record: self,
+      now: "2026-01-01T12:30:45",
+      selfLimit: 2,
+      aliases: new Map(),
+      options: OPTIONS,
+      adjudicate: false,
+      coordinates: STATE.coordinates,
+    },
+    {
+      ...base,
+      refRows: (names) => {
+        for (const { text } of ledgerLines(path)) seen.push((JSON.parse(text) as Row).event);
+        return base.refRows(names);
+      },
+    },
+  );
+  assert.deepEqual(seen, events.slice(1));
 });
