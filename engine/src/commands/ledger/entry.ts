@@ -8,6 +8,7 @@ import { logRetroStart } from "../retro/start.ts";
 import { blankPathOption } from "../shared/blank-path.ts";
 import { guarded, type CommandResult } from "../shared/result.ts";
 import { forgeRef } from "./forge-ref.ts";
+import { isIssueUrl } from "./friction.ts";
 import { argparseRefusal } from "./log-refusals.ts";
 import { runLogMutation, type LedgerMutationEnv } from "./log.ts";
 
@@ -23,7 +24,7 @@ export function runLedgerMutation(
     blankPathOption(argv, ["--assets", "--catalog", "--ledger", "--repo-dir"])
   )
     return { status: "defer", reason: "blank path needs Python" };
-  // Python strips URL credentials from `--ref` and says so on stderr: any other URL text is its to read.
+  // Python strips URL credentials from `--ref` and says so on stderr. Admit only known URL forms.
   if (command === "log" && argv.some(isForeignUrl))
     return { status: "defer", reason: "URL text needs Python" };
   const first = runLedgerCommand(command, argv, {
@@ -39,9 +40,11 @@ export function runLedgerMutation(
   );
 }
 
-/** A URL anywhere but in a `--ref` the CLI keeps as typed. */
+/** A URL outside a recognized `--ref` or `--issue` spelling. */
 const isForeignUrl = (token: string, at: number, argv: readonly string[]): boolean => {
   if (!token.includes("://")) return false;
+  const issue = token.startsWith("--issue=");
+  if (issue || argv[at - 1] === "--issue") return !isIssueUrl(issue ? token.slice(8) : token);
   const glued = token.startsWith("--ref=");
   const named = glued || argv[at - 1] === "--ref";
   return !named || forgeRef(glued ? token.slice(6) : token) === undefined;

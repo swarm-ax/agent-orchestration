@@ -1,6 +1,7 @@
 import { symlinkSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 
+import { pythonRegex } from "../../parity/regex.ts";
 import { close, ledger, pick, row, routes, rub } from "./builders.process.test.ts";
 import { c, checkout, d, fifo, root0, runCases, rx, type Case } from "./harness.process.test.ts";
 
@@ -124,9 +125,43 @@ const cases: Case[] = [
   d("friction with a URL in the note", [rub({ note: "see https://me:pw@example.test/a" })]),
   d("friction with a tab in the note", [rub({ note: "a\tb" })]),
   c("friction with a non-ASCII note", [rub({ note: "caf\u00e9" })]),
-  ...["7", "o/r#7", "#0", "#07", "#1234567890", "#-1", "#7 ", "# 7", "issue-7", "#x"].map((issue) =>
-    d(`friction --issue ${JSON.stringify(issue)}`, [rub({}, "--issue", issue)]),
+  ...[
+    ["Owner/Repo.Name#7", "owner/repo.name#7"],
+    ["https://GitHub.com/Owner/Repo/issues/7/", "owner/repo#7"],
+    ["https://redirect.github.com/Owner/Repo/issues/7", "owner/repo#7"],
+    [" #7 ", "#7"],
+    ["#2147483647", "#2147483647"],
+  ].map(([issue = "", normalized = ""]) =>
+    c(`friction normalizes --issue ${issue}`, [rub({}, "--issue", issue)], {
+      has: pythonRegex(`"issue":"${normalized.replaceAll(".", "[.]")}"`),
+    }),
   ),
+  ...[
+    "7",
+    "#0",
+    "#07",
+    "#2147483648",
+    "#-1",
+    "# 7",
+    "issue-7",
+    "#x",
+    "owner/..#7",
+    "owner/repo/sub#7",
+  ].map((issue) => c(`friction refuses --issue ${issue}`, [rub({}, "--issue", issue)])),
+  c(
+    "friction normalizes an issue URL passed with =",
+    [rub({}, "--issue=https://github.com/owner/repo/issues/7")],
+    { has: rx`"issue":"owner/repo#7"` },
+  ),
+  d("friction defers an unrecognized issue URL", [
+    rub({}, "--issue", "https://github.com/owner/repo/pull/7"),
+  ]),
+  c("friction prints defaults and redaction before refusing an invalid issue", [
+    rub({ category: null, note: "see /a/b" }, "--issue", "7"),
+  ]),
+  d("friction leaves Unicode issue repository matching to Python", [
+    rub({}, "--issue", "owner/K#7"),
+  ]),
   d("friction without a repo", [rub({ repo: null })]),
   ...["a/b", "o/widget/", "/x/y/widget"].map((repo) =>
     c(`friction repo ${JSON.stringify(repo)}`, [rub({ repo })]),
