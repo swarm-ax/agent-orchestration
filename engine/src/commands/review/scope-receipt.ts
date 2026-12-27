@@ -2,10 +2,10 @@ import { dirname, join, resolve } from "node:path";
 
 import { assetsPath, preference } from "../../core/entry.ts";
 import { family, loadCatalog, resolveImplementer } from "../../reviewer-selection/entry.ts";
+import { aliasRepo, repoAliases } from "../landing/identity.ts";
 import { logCheckoutRepo } from "../ledger/log-repo.ts";
 import type { CommandResult } from "../shared/result.ts";
 import * as h from "./node-round-helpers.ts";
-import { aliasRepo, repoAliases } from "./node-round-io.ts";
 import { catalogFile, parsePme } from "./review-identity.ts";
 import { recordScope } from "./scope-store.ts";
 

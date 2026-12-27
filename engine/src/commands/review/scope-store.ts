@@ -1,12 +1,12 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
-import { safeRef } from "../ledger/attempt.ts";
+import { refIdentity, safeRef } from "../ledger/attempt.ts";
 import { appendPreflight, ledgerPath } from "../ledger/store.ts";
 import type { CommandResult } from "../shared/result.ts";
 import { reviewEntries } from "./ledger-read.ts";
 import * as h from "./node-round-helpers.ts";
-import { decorateLocal, reviewLine, reviewWriter } from "./node-round-io.ts";
+import { reviewLine, reviewWriter } from "./review-append.ts";
 import { underReviewsLock } from "./reviews-lock.ts";
 
 type Receipt = Record<string, string> & {
@@ -80,7 +80,7 @@ export function recordScope(
       return { status: "defer" as const, reason: `scope receipt ${state}` };
     const version = h.installedVersion();
     const write = reviewWriter(real, config, { env, skillVersion: version });
-    const event = decorateLocal({ ...row, ts: h.nowIso(now) }, row.ref);
+    const event = { ...row, ts: h.nowIso(now), ref_identity: refIdentity(row.repo, row.ref) };
     write.check();
     appendPreflight(real);
     reviewLine(event, { host: "dry", key: "0".repeat(32), version });
