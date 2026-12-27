@@ -274,10 +274,9 @@ const cases: Case[] = [
   }),
 
   snap("codex missing rollout", ["--from", "codex", "missing.json"]),
-  snap("unknown harness", ["--from", "slack", "x.json"], { defers: true }),
+  snap("unknown harness", ["--from", "slack", "x.json"]),
   snap("listing that is not JSON", ["--from", "t3", "page.json"], {
     files: { "page.json": "nope" },
-    defers: true,
   }),
   snap("listing is a directory", ["--from", "t3", "."], { defers: true }),
   snap("empty listing name", ["--from", "t3", ""], { defers: true }),
@@ -295,9 +294,14 @@ const cases: Case[] = [
     defers: true,
   }),
   snap("tilde listing", ["--from", "t3", "~/x.json"], { defers: true }),
-  snap("repo policy flag", ["--from", "t3", "--repo", ".", "x.json"], { defers: true }),
-  snap("empty out path", ["--from", "t3", "x.json", "--out", ""], { defers: true }),
-  snap("help", ["--help"], { defers: true }),
+  snap("repo policy flag", ["--from", "t3", "--repo", ".", "x.json"], {
+    files: { "x.json": emptyPage },
+  }),
+  snap("empty out path", ["--from", "t3", "x.json", "--out", ""], {
+    files: { "x.json": emptyPage },
+  }),
+  snap("help", ["--help"]),
+  snap("short help", ["-h"]),
   snap("abbreviated flag", ["--fro", "t3", "x.json"], { defers: true }),
   snap("assets file present", ["--from", "t3", "missing.json"], {
     home: { "assets.yaml": "providers: []\n" },

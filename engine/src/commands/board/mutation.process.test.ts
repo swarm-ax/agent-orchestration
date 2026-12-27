@@ -408,7 +408,6 @@ const cases: Case[] = [
   }),
   snap("a listing with a byte order mark", ["--from", "t3", "l.json"], {
     ...files("\ufeff" + one),
-    defers: true,
   }),
   snap("a listing that is a link", ["--from", "t3", "link.json"], {
     ...files(one, "real.json"),

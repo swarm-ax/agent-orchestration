@@ -126,13 +126,13 @@ function canonical(
   return [...found][0] ?? own ?? provider;
 }
 
-export function openAssets(input: HostInput, asciiOnly = false): AssetsView {
+export function openAssets(input: HostInput, asciiOnly = false, trackDecimals = false): AssetsView {
   const path = resolve(input.cwd, input.assetsPath);
   const info = lstatSync(path);
   if (!info.isFile() || info.size > MAX_BYTES) deferNow("assets file is a link or special file");
   const text = assetsText(readFileSync(path));
   if (asciiOnly && !ASCII.test(text)) deferNow("assets need plain ASCII");
-  const loaded = parseAssets(text, path, plainNode);
+  const loaded = parseAssets(text, path, plainNode, trackDecimals);
   if (!loaded.ok) return deferNow("assets are not a mapping");
   const { assets } = loaded;
   if (![...assets.keys()].every((key) => SECTIONS.has(key)))

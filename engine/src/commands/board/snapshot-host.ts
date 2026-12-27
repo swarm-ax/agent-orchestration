@@ -1,18 +1,16 @@
-import { lstatSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 
-import { openPolicy } from "../../host/policy.ts";
 import { utf8Io } from "../../host/text.ts";
 import { checkoutRoot } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
-import { lexical, type Parsed } from "./args.ts";
+import { lexical, pathFlag, THREAD_ID_MAX, type Parsed } from "./args.ts";
 import { requireRealHost } from "./refusals.ts";
 import { absent, requireQuietHost, type BoardEnv } from "./sandbox.ts";
+import { nonAscii, snapshotLimit, snapshotPolicy } from "./snapshot-options.ts";
 import { checkBoardCaller } from "./state.ts";
 
+export { nonAscii } from "./snapshot-options.ts";
 export type { BoardEnv } from "./sandbox.ts";
-
-export const nonAscii = (text: string): boolean => Buffer.byteLength(text) !== text.length;
 
 const provenPythonStartup = new Set(["PYTHONIOENCODING", "PYTHONUTF8", "PYTHONDONTWRITEBYTECODE"]);
 
@@ -21,15 +19,11 @@ function requireSnapshotPolicy(env: BoardEnv, parsed: Parsed): void {
   checkBoardCaller(env.env ?? process.env, parsed);
   const root = checkoutRoot(env.cwd, env.env);
   if (nonAscii(root)) deferNow("path form needs Python");
-  for (const file of [".agents/orchestration.md", "AGENTS.md"]) {
-    const path = join(root, file);
-    if (!absent(path) && (lstatSync(path).mode & 0o444) === 0)
-      deferNow("repo policy present or unreadable");
-  }
-  if (openPolicy(root).fields.has("Board")) deferNow("repository policy overrides Board options");
+  if (snapshotPolicy(root).fields.has("Board"))
+    deferNow("repository policy overrides Board options");
 }
 
-function requireSnapshotEnvironment(vars: NodeJS.ProcessEnv): void {
+export function requireSnapshotEnvironment(vars: NodeJS.ProcessEnv): void {
   utf8Io(vars);
   // Encodings are checked above. The other admitted switch only suppresses bytecode writes.
   if (
@@ -44,15 +38,24 @@ function requireSnapshotEnvironment(vars: NodeJS.ProcessEnv): void {
     deferNow("Python startup diagnostics need Python");
 }
 
-export function requireSnapshotHost(env: BoardEnv, parsed: Parsed, t3: boolean): void {
-  if (t3) {
-    requireSnapshotEnvironment(env.env ?? process.env);
-    if (nonAscii(env.cwd) || nonAscii(env.assetsPath) || lexical.test(env.assetsPath))
-      deferNow("path form needs Python");
+export function requireSnapshotHost(env: BoardEnv, parsed: Parsed, t3: boolean): number {
+  const repo = pathFlag(parsed, "--repo");
+  // Python uses a CLI assets path verbatim before the environment/default choice.
+  const assets = parsed.flags.get("--assets");
+  if (repo !== undefined || typeof assets === "string") {
+    checkBoardCaller(env.env ?? process.env, parsed);
+    return snapshotLimit(
+      { ...env, assetsPath: typeof assets === "string" ? assets : env.assetsPath },
+      repo,
+    );
   }
+
+  if (t3 && (nonAscii(env.cwd) || nonAscii(env.assetsPath) || lexical.test(env.assetsPath)))
+    deferNow("path form needs Python");
   if (!absent(resolve(env.cwd, env.assetsPath))) requireRealHost(env, parsed);
   else if (t3) requireSnapshotPolicy(env, parsed);
   else requireQuietHost(env);
+  return THREAD_ID_MAX;
 }
 
 export function requireUnicodeStdout(env: NodeJS.ProcessEnv): void {

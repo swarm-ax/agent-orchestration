@@ -77,12 +77,15 @@ export function readText(path: string, missing?: string): string {
 }
 
 /** Plain UTF-8 JSON parsed with the same exact-integer and nesting guards as `readJson`. */
-export function parseJson(text: string): unknown {
+export function parseJson(
+  text: string,
+  syntax: (text: string) => undefined = () => deferNow("input is not plain JSON"),
+): unknown {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch (error) {
-    if (error instanceof SyntaxError) return deferNow("input is not plain JSON");
+    if (error instanceof SyntaxError) return syntax(text);
     throw error;
   }
   exactNumbers(text);

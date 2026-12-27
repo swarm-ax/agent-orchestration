@@ -65,13 +65,17 @@ function matched(a: string, b: string): number {
 }
 
 /** `get_close_matches(word, choices, n=1)`: ratio 0.6 or better, ties to the larger string. */
-export function closestMatch(word: string, choices: readonly string[]): string | undefined {
+export function closestMatch(
+  word: string,
+  choices: readonly string[],
+  cutoff = 0.6,
+): string | undefined {
   // From 200 characters on, difflib discards popular characters.
   if (word.length >= 200) deferNow("value too long to match");
   let found: [number, string] | undefined;
   for (const choice of choices) {
     const score = (2 * matched(choice, word)) / (choice.length + word.length);
-    if (score < 0.6) continue;
+    if (score < cutoff) continue;
     if (found === undefined || score > found[0] || (score === found[0] && choice > found[1]))
       found = [score, choice];
   }
