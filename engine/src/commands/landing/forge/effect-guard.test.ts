@@ -151,7 +151,7 @@ const DECIDED = `preferences:
   landing:
     merge_queue: true
   context:
-    refresh_percent: 80
+    refresh_percent: "80"
   ledger:
     path: /ledger
 models:
@@ -169,7 +169,7 @@ void test("B7: assets landing reads that changed or cannot be read after the dec
   const rows: [string, string | Error][] = [
     ["cross_family_high_risk turned on", edited("false", "true")],
     ["models", edited("  - name: m", "  - name: n")],
-    ["context", edited("refresh_percent: 80", "refresh_percent: 90")],
+    ["context", edited('refresh_percent: "80"', "refresh_percent: 90")],
     ["ledger path", edited("path: /ledger", "path: /other")],
     ["merge queue off", edited("merge_queue: true", "merge_queue: false")],
     ["review rule added", edited("    signal: label", "    signal: label\n    max_rounds: 2")],

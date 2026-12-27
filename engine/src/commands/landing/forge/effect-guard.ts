@@ -1,5 +1,5 @@
 // Revalidate the admitted policy and checkout before each landing effect.
-import { parseYaml, preference } from "../../../core/entry.ts";
+import { parseYaml } from "../../../core/entry.ts";
 import type { YamlMap, YamlValue } from "../../../core/entry.ts";
 import { optStr } from "../command.ts";
 import type { LandArgs } from "../command.ts";
@@ -16,16 +16,6 @@ export interface DecidedAssets {
   /** Reads the file's text as land-check read it; throws when it cannot. */
   readonly read: (a: LandArgs) => string;
 }
-
-/** The `preferences` subtrees land-check reads; any change within one holds. */
-const READ = [
-  "review",
-  "landing",
-  "land_hold_hours",
-  "worktrees",
-  "prod_remote",
-  "ledger.repo_aliases",
-];
 
 /** One text per value, equal only for equal values: mappings by sorted key, as `sort_keys`;
  * `numbers` learns whether one was a number. */
@@ -60,14 +50,8 @@ function landingView(text: string): { view: string; numbers: boolean } | undefin
     if (key !== "updated" && key !== "followups" && value !== null && value !== undefined)
       policy.set(key, value);
   }
-  const values = [...READ.map((key) => preference(map, key)), map.get("harnesses") ?? undefined];
-  return {
-    view: canonical(policy, { seen: false }),
-    numbers: values.some((value) => {
-      canonical(value, numbers);
-      return numbers.seen;
-    }),
-  };
+  const view = canonical(policy, numbers);
+  return { view, numbers: numbers.seen };
 }
 
 const text = (a: LandArgs, name: string): string => optStr(a, name) ?? "";

@@ -69,35 +69,55 @@ function objectPath(exec: Exec, request: ExecRequest): string {
   return path.slice(0, -1);
 }
 
+function checkoutRoot(request: ExecRequest): string {
+  let root = resolve(request.cwd);
+  const args = request.args;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    if (arg === "-C") root = resolve(root, args[++i] ?? "");
+    else if (arg.startsWith("-C")) root = resolve(root, arg.slice(2));
+    else if (arg === "-c" || arg === "--config-env") i++;
+    else if (!arg.startsWith("-") || arg === "--") break;
+  }
+  return root;
+}
+
 export function replayObjects(base: Exec): { exec: Exec; close: () => void } {
-  let directory = "";
-  let root = "";
-  let alternate = "";
+  const stores = new Map<string, { directory: string; alternate: string }>();
   const exec: Exec = (request) => {
     if (request.file !== "git") return base(request);
+    const root = checkoutRoot(request);
     const args = request.args;
-    if (!directory && (args.includes("--write-tree") || args.includes("--remerge-diff"))) {
-      root = request.cwd;
-      alternate = JSON.stringify(objectPath(base, request));
+    let store = stores.get(root);
+    if (!store && (args.includes("--write-tree") || args.includes("--remerge-diff"))) {
+      const alternate = JSON.stringify(objectPath(base, { ...request, cwd: root }));
       try {
-        directory = nodeTempTree.make(resolve(tmpdir(), "orch-replay-"));
+        const directory = nodeTempTree.make(resolve(tmpdir(), "orch-replay-"));
+        store = { directory, alternate };
+        stores.set(root, store);
       } catch {
         return defer("unsupported Git checkout");
       }
     }
-    if (!directory || request.cwd !== root) return base(request);
+    if (!store) return base(request);
+    const existing = request.env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] ?? "";
     const env = {
       ...request.env,
-      GIT_OBJECT_DIRECTORY: directory,
-      GIT_ALTERNATE_OBJECT_DIRECTORIES: alternate,
+      GIT_OBJECT_DIRECTORY: store.directory,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: existing
+        ? store.alternate + ":" + existing
+        : store.alternate,
     };
     return base({ ...request, env });
   };
   return {
     exec,
     close: () => {
-      if (directory && !nodeTempTree.remove(directory))
-        throw new Error("Cannot remove " + directory);
+      const failed: string[] = [];
+      for (const store of stores.values())
+        if (!nodeTempTree.remove(store.directory)) failed.push(store.directory);
+      stores.clear();
+      if (failed.length) throw new Error("Cannot remove " + failed.join(", "));
     },
   };
 }

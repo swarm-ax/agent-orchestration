@@ -19,7 +19,7 @@ for (const mode of ["nonGit", "otherRepo", "alternate"]) {
     const directories = new Set<string>();
     const replay = replayObjects((req) => {
       const objects = req.env["GIT_OBJECT_DIRECTORY"];
-      if (objects) directories.add(objects);
+      if (objects !== undefined) directories.add(objects);
       return spawnExec(req);
     });
     const run = (from: string, args: string[], alternate = false) => {
