@@ -38,9 +38,7 @@ const hidden = {
   defer: ["--assets", "--catalog", "--idempotency-key", "--ledger", "--now", "--plan"],
   escalate: ["--approved", "--idempotency-key"],
   exhaust: ["--assets", "--catalog", "--idempotency-key", "--ledger", "--now"],
-  failure: ["--idempotency-key"],
   followups: ["--idempotency-key"],
-  policy: ["--idempotency-key"],
   probe: ["--idempotency-key"],
   severity: ["--idempotency-key"],
   status: ["--idempotency-key"],
@@ -86,17 +84,21 @@ for (const command of Object.keys(selectionHelp) as (keyof typeof selectionHelp)
   });
 }
 
-void test("environment-sensitive and expanded help goes through argparse", () => {
+void test("version-sensitive, environment-sensitive and expanded help goes through argparse", () => {
   const bridge = fileURLToPath(new URL("../../../bridge.py", import.meta.url));
   for (const { command, flags, vars } of [
     { command: "probe", flags: ["--help"], vars: { FORCE_COLOR: "1", NO_COLOR: undefined } },
     { command: "exhaust", flags: ["-h"], vars: { PYTHONIOENCODING: "ascii" } },
     { command: "exhaust", flags: ["-h"], vars: { PYTHONUTF8: "0" } },
+    { command: "failure", flags: ["--help"], vars: {} },
     { command: "failure", flags: ["--full", "--help"], vars: {} },
+    { command: "policy", flags: ["-h"], vars: {} },
   ]) {
     const caller = { ...pythonEnv, ...vars };
     const args = [command, ...flags];
-    assert.equal(run(process.execPath, [cli, ...args], { ...caller, PATH: "" }).status, 1);
+    const deferred = run(process.execPath, [cli, ...args], { ...caller, PATH: "" });
+    assert.equal(deferred.status, 1, args.join(" "));
+    assert.equal(deferred.stdout.length, 0, args.join(" "));
     assert.deepEqual(
       run(process.execPath, [cli, ...args], caller),
       run("python3", ["-I", bridge, "--cli", ...args], caller),

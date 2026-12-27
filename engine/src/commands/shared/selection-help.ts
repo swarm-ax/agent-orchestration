@@ -104,32 +104,6 @@ options:
   --ref REF
 example: python3 scripts/orch.py exhaust claude "You've hit your weekly limit · resets Nov 23, 3am"
 `,
-  failure: `usage: orch.py failure [options] (scale: --full --help)
-
-positional arguments:
-  message                                     the child's error text
-
-options:
-  -h, --help                                  show this help message and exit
-  --full                                      print every detail line and remove the list caps
-  --assets ASSETS
-  --now NOW
-  --catalog CATALOG
-  --ref REF                                   (required) short item label (no paths)
-  --known REGEX=>ACTION                       repo \`Known failures:\` pattern, checked first
-  --repo, --repo-dir DIR                      repository directory to load Known failures from (default: cwd)
-  --dry-run                                   classify without writing friction
-  --ledger LEDGER
-  --provider PROVIDER                         effective provider instance
-  --model MODEL                               effective model ID
-  --role {implementer,reviewer,orchestrator}  worker role from the selection receipt (required unless inferred from an active selection with instance
-                                              caps)
-  --run-id RUN_ID                             refused run ID for idempotent logging
-  --long-running                              refused child was a long-running thread (e.g. deploy)
-  --select ARGS                               refusal: the original select arguments, to rerun with exclusions
-
-example: python3 scripts/orch.py failure "context length exceeded" --ref item-1 --role implementer --repo .
-`,
   followups: `usage: orch.py followups [options]
 options:
   -h, --help                                  show this help message and exit
@@ -154,22 +128,6 @@ options:
   --on-recovery                               resume: also due as soon as the needed pool is usable again (quota waits)
   --available AVAILABLE
 example: python3 scripts/orch.py followups --due --available claude:claude-opus-5-5
-`,
-  policy: `usage: orch.py policy [options]
-
-options:
-  -h, --help                  show this help message and exit
-  --full                      print every detail line and remove the list caps
-  --assets ASSETS
-  --catalog CATALOG
-  --repo, --repo-dir DIR      repository directory (default: the current directory)
-  --check                     verify relative links and linked SKILL.md files exist
-  --review-required {yes,no}  print the item publish mode for its review requirement
-  --context-tokens N          compare observed input tokens with the effective refresh threshold
-  --context-window N          observed context-window size
-  --context-model MODEL       resolve the window from the catalog
-
-example: python3 scripts/orch.py policy --check
 `,
   probe: `usage: orch.py probe [options]
 
