@@ -42,6 +42,13 @@ export class LandingAdviceError extends ld.LandingError {
 }
 type ProjKeys = "unresolvedItems" | "sameItems" | "hasCapDecision";
 export type EvidenceProjection = { requestTarget: unknown } & Record<ProjKeys, boolean>;
+/** What a landing without a cap decision reads: a generated checkout name holds without a gate record. */
+export const CAP_PROJECTION: EvidenceProjection = {
+  requestTarget: null,
+  unresolvedItems: false,
+  sameItems: false,
+  hasCapDecision: false,
+};
 type FKeys = "rebasedResolutionAction" | "recoveryCommands" | "reviewAdvisory";
 export type LandingReviewEvidencePorts = {
   readEntries: (strict: boolean, validate: boolean) => readonly Entry[];

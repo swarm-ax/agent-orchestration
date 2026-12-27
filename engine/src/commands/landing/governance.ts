@@ -3,9 +3,8 @@ import { preference } from "../../core/assets.ts";
 import { strip } from "../../core/yaml.ts";
 import { streamLedgerLines } from "../ledger/reader.ts";
 import * as guard from "../review/entry-e1.ts";
-import { historical, roundEvidence, runKey } from "../review/entry.ts";
+import { capRefKey, historical, roundEvidence, runKey } from "../review/entry.ts";
 import { defer, wrapDefer } from "../review/node-round-helpers.ts";
-import { ordinaryBudget, type ReviewOptions } from "../review/outcome.ts";
 import { reviewRow } from "../review/row-types.ts";
 import { aliasRepo, type LandingPolicy } from "./entry.ts";
 import * as f from "./forge/entry.ts";
@@ -68,11 +67,11 @@ type Scope = {
   checkRanges?: (rounds: guard.TailRow[], entries: Entry[]) => void;
   checkNames: (entries: Entry[]) => void;
 };
-// Keep the count local to one snapshot. A reload must not charge the same rows twice.
-function checkBudget(p: LandingPolicy, rows: guard.TailRow[]): void {
-  if (rows.length === 0) return;
-  const options = p.options as unknown as ReviewOptions;
-  if (ordinaryBudget(rows, options).capped) defer("ordinary review cap");
+/** A round or decision that spends the same cap, even under a label no other gate relates to it. */
+function sharesCap(p: LandingPolicy, row: guard.TailRow): boolean {
+  if (row.event !== "review-round" && row.event !== "review-cap") return false;
+  const key = capRefKey(row.ref);
+  return key !== undefined && key === capRefKey(p.ref);
 }
 function ownRound(p: LandingPolicy, row: guard.TailRow) {
   if (row.event !== "review-round" || (row.ref !== p.ref && row.ref !== p.legacyItem?.ref))
@@ -117,11 +116,10 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
   }
   for (const [pos, row] of historical(matched, { evidence: roundEvidence }))
     rounds.set(JSON.stringify([row.ref, runKey(row.run_id) ?? pos]), row);
-  checkBudget(p, [...rounds.values()]);
   scope.checkRanges?.([...rounds.values()], entries);
   const invalidates = guard.createInvalidates({ ...target, targetRunIds: [...runs] });
   return (row) => {
-    if (invalidates(row)) return true;
+    if (invalidates(row) || sharesCap(p, row)) return true;
     // A structurally disjoint ref can still require Python in the Node preflight.
     if (!guard.ALWAYS_IRRELEVANT_EVENTS.has(String(row.event))) {
       const value = archivedValue(row);

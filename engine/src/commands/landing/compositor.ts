@@ -63,7 +63,7 @@ export type CompositorPorts<E = unknown, A = unknown> = {
   readonly readReviewEntries: (path: string) => Entries;
   readonly protocolReminder: (a: ld.LandArgs, pol: Pol, entries: Entries) => cr.AdvisoryProducer;
   readonly linkedRecovery?: (ctx: Ctx, entries: Entries) => EvidenceWithCapResult<E> | null;
-  readonly capLandingRecovery: (ctx: Ctx, entries: Entries) => CapRes;
+  readonly capLandingRecovery: (ctx: Ctx, entries: Entries, emit: Emit) => CapRes;
   readonly reviewEvidence: (ctx: Ctx, capR: Str, emit: Emit) => E | number;
   readonly reviewApproval: (ctx: Ctx, ev: E, capR: Str, emit: Emit) => A | number;
   readonly confirmObservedStatus: (ctx: Ctx, app: A, emit: Emit) => number;
@@ -92,7 +92,7 @@ export function reviewEvidenceWithCap<E, A>(
   const linked =
     pre.item !== null && ld.oneCall(a) ? (p.linkedRecovery?.(ctx, entries) ?? null) : null;
   if (linked !== null) return linked;
-  const cap = p.capLandingRecovery(ctx, entries);
+  const cap = p.capLandingRecovery(ctx, entries, emit);
   return [cap.stopped ?? p.reviewEvidence(ctx, cap.recovery, emit), cap.recovery, cap.final];
 }
 
@@ -139,7 +139,7 @@ function precheckDefer<E, A>(ctx: Ctx, p: Ports<E, A>): void {
   try {
     const entries = p.readReviewEntries(pol.ledgerPath);
     if (pre.item !== null && ld.oneCall(a)) p.linkedRecovery?.(probe, entries);
-    p.capLandingRecovery(probe, entries);
+    p.capLandingRecovery(probe, entries, () => undefined);
   } catch (err) {
     if (err instanceof Defer) throw err;
   }
