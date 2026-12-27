@@ -156,8 +156,8 @@ void test("precedence table", () => {
 });
 
 void test("unknown commands always use the Python bridge", () => {
-  const { routes, warnings } = routeCommands(["probe", HOOK], ctx());
-  assert.deepEqual(routes.probe, {
+  const { routes, warnings } = routeCommands(["unknown", HOOK], ctx());
+  assert.deepEqual(routes.unknown, {
     runtime: "python-bridge",
     reason: "command not ported",
     daemonAllowed: true,

@@ -1,0 +1,191 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+
+import { pythonRegex } from "../parity/regex.ts";
+import { dispatchSliceC } from "./entry.ts";
+import { guardDefer, tree } from "./host-shape/tree.ts";
+
+const oracle = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
+const now = "2026-12-25T12:00:00+00:00";
+const empty = "version: 1\nproviders:\n";
+
+function fixture(t: TestContext) {
+  const cwd = process.cwd();
+  const home = fs.mkdtempSync(join(tmpdir(), "assets-route-"));
+  process.chdir(home);
+  t.after(() => {
+    process.chdir(cwd);
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const assets = join(home, "assets.yaml");
+  const env = {
+    HOME: home,
+    PATH: "/usr/bin:/bin",
+    TMPDIR: home,
+    AGENT_ORCHESTRATION_ASSETS: assets,
+    AO_LEDGER_CACHE: "0",
+    AO_ENGINE: "ts",
+    AO_HOST_ID: "0123456789abcdef0123456789abcdef",
+  };
+  const route = { assets: {}, env, nativeAvailable: false, nodeAvailable: true };
+  return { home, assets, env, ctx: { cwd: home, route } };
+}
+
+const cases: [string, string[], number][] = [
+  ["probe", ["--init"], 0],
+  ["probe", ["--capabilities"], 0],
+  ["probe", ["--provider", "alpha"], 0],
+  ["exhaust", ["alpha", "limit", "--run-id", "fixed"], 0],
+  ["failure", ["boom", "--ref", "x", "--role", "implementer", "--dry-run"], 0],
+  ["failure", ["boom", "--ref", "x", "--role", "implementer"], 0],
+  ["failure", ["boom", "--ref", "x"], 1],
+  ["followups", [], 0],
+  ["followups", ["--add"], 1],
+  ["followups", ["--add", "--ref", "x", "--kind", "resume", "--needs", "T3"], 0],
+];
+
+for (const [command, args, code] of cases) {
+  void test(`${command} ${args.join(" ")} matches Python on a local fixture`, (t) => {
+    const { home, assets, env, ctx } = fixture(t);
+    const argv = [...args, "--now", now];
+    const seed = () => {
+      if (!args.includes("--init"))
+        fs.writeFileSync(assets, empty + "  - id: alpha\n    status: ok\n");
+      if (command === "failure" || command === "exhaust") {
+        execFileSync("git", ["init", "-q"], { env });
+        fs.mkdirSync(".agents");
+        fs.writeFileSync(".agents/orchestration.md", "# Orchestration\n\n- Repo-name: orchard\n");
+      }
+    };
+    const files = () => ({
+      assets: fs.readFileSync(assets, "utf8"),
+      ledger: fs.existsSync("ledger.jsonl")
+        ? fs
+            .readFileSync("ledger.jsonl", "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => {
+              const { idempotency_key: key, ...row } = JSON.parse(line) as Record<string, unknown>;
+              assert.match(String(key), pythonRegex("^[a-f0-9]{32}$"));
+              return row;
+            })
+        : undefined,
+    });
+    seed();
+    const expected = spawnSync("python3", ["-B", oracle, command, ...argv], {
+      env: { ...env, AO_ENGINE: "python" },
+      encoding: "utf8",
+    });
+    assert.equal(expected.status, code, expected.stderr + expected.stdout);
+    const before = files();
+    for (const file of fs.readdirSync(home)) fs.rmSync(join(home, file), { recursive: true });
+    seed();
+    assert.deepEqual(dispatchSliceC(command, argv, ctx), {
+      status: "handled",
+      exitCode: expected.status,
+      stdout: expected.stdout,
+      stderr: expected.stderr,
+    });
+    assert.deepEqual(files(), before);
+  });
+}
+
+void test("probe and asset writers defer unsupported forms before any lock or write", (t) => {
+  const { home, assets, ctx } = fixture(t);
+  fs.writeFileSync(assets, empty + "  - id: claude\n");
+  fs.writeFileSync(join(home, "ledger.jsonl"), "{}\n");
+  const initial = tree(home);
+  const deferrals: [string, string[], string][] = [
+    ["exhaust", ["alpha", "limit", "--unknown"], "flag --unknown"],
+    ["failure", ["boom", "--ref", "x", "--unknown"], "unsupported flag --unknown"],
+    ["followups", ["--unknown"], "unsupported flag --unknown"],
+    ["probe", ["--available", "alpha"], "probe --available needs discovery"],
+    ["probe", ["--capabilities", "--fresh"], "probe option needs argparse or the Python probe"],
+    ["probe", ["--fresh"], "sampler 'claude'"],
+  ];
+  for (const [command, argv, reason] of deferrals) {
+    const result = guardDefer([command, ...argv], () => dispatchSliceC(command, argv, ctx));
+    assert.deepEqual(result, { status: "defer", reason });
+    assert.deepEqual(tree(home), initial);
+  }
+});
+
+const url = "https://user:synthetic-token@example.com/o/r/pull/7?token=synthetic#issuecomment-1";
+const refs: [string, string[]][] = [
+  ["failure", ["boom", "--role", "implementer", "--ref", url]],
+  ["failure", ["boom", "--role", "implementer", "--ref=" + url]],
+  ["followups", ["--add", "--ref", url]],
+  ["followups", ["--rekey", "task", "--ref=" + url]],
+  ["followups", ["--rekey", url, "--ref", "task"]],
+  ["followups", ["--done=" + url]],
+  ["followups", ["--restore", url]],
+];
+for (const [command, argv] of refs) {
+  void test(`${command} ${argv[0]?.split("=")[0]} delegates URL redaction before locking`, (t) => {
+    const { home, assets, ctx } = fixture(t);
+    fs.writeFileSync(
+      assets,
+      empty + "followups:\n  - kind: resume\n    ref: task\n    needs: T3\n",
+    );
+    fs.writeFileSync("ledger.jsonl", "{}\n");
+    const initial = tree(home);
+    const result = guardDefer([command, ...argv], () => dispatchSliceC(command, argv, ctx));
+    assert.deepEqual(result, { status: "defer", reason: "--ref URL needs Python" });
+    assert.deepEqual(tree(home), initial);
+  });
+}
+
+const writes = [
+  ["--add", "--kind", "resume", "--ref", "next", "--needs", "T3"],
+  ["--rekey", "task", "--ref", "next"],
+  ["--done", "task"],
+  ["--expire"],
+];
+for (const args of writes) {
+  void test(`native-safe: followups ${args[0]} changes an existing list like Python`, (t) => {
+    const { assets, ctx, env } = fixture(t);
+    const seed =
+      empty +
+      "followups:\n  - kind: resume\n    ref: task\n    needs: T3\n    recorded_at: 2026-12-01T00:00:00+00:00\n" +
+      "  - kind: resume\n    ref: keep\n    needs: T3\n    recorded_at: 2026-12-24T00:00:00+00:00\n";
+    const archive = "followups-archive.jsonl";
+    const argv = [...args, "--now", now];
+    const run = (engine: string) => {
+      fs.writeFileSync(assets, seed);
+      fs.rmSync(archive, { force: true });
+      const bin = process.env.AO_TEST_NATIVE_BIN;
+      const result =
+        engine === "ts" && bin === undefined
+          ? dispatchSliceC("followups", argv, ctx)
+          : (() => {
+              const py = engine === "python";
+              const proc = spawnSync(
+                py ? "python3" : String(bin),
+                [...(py ? ["-B", oracle] : []), "followups", ...argv],
+                { env: { ...env, AO_ENGINE: engine, PATH: py ? env.PATH : "" }, encoding: "utf8" },
+              );
+              assert.ifError(proc.error);
+              return {
+                status: "handled",
+                exitCode: proc.status,
+                stdout: proc.stdout,
+                stderr: proc.stderr,
+              };
+            })();
+      return {
+        result,
+        text: fs.readFileSync(assets, "utf8"),
+        archived: fs.existsSync(archive) ? fs.readFileSync(archive, "utf8") : undefined,
+      };
+    };
+    const expected = run("python");
+    assert.notEqual(expected.text, seed);
+    assert.ok(expected.text.includes("ref: keep"));
+    if (args.includes("--expire")) assert.equal(expected.archived?.includes("task"), true);
+    assert.deepEqual(run("ts"), expected);
+  });
+}

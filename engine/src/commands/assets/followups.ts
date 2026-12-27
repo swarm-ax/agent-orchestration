@@ -95,6 +95,8 @@ function stripTimes(m: YamlMap): YamlMap {
   return o;
 }
 function validateFlagValue(flag: string, val: string): void {
+  if (["--ref", "--done", "--rekey", "--restore"].includes(flag) && val.includes("://"))
+    deferNow("--ref URL needs Python");
   if (flag === "--available" && val.trimStart().startsWith("@"))
     deferNow("--available @file needs Python");
   if (["--assets", "--catalog", "--ledger"].includes(flag) && val.trim() === "")

@@ -33,7 +33,16 @@ import {
   type SliceCContext,
   type SliceCResult,
 } from "./slice-c-base.ts";
-import { ops, runProdCheck, runWorktrees, status } from "./slice-c-ops.ts";
+import {
+  followups,
+  probe,
+  runExhaust,
+  runFailureCommand,
+  ops,
+  runProdCheck,
+  runWorktrees,
+  status,
+} from "./slice-c-ops.ts";
 
 export const SLICE_C_COMMANDS = [
   "plan",
@@ -58,6 +67,10 @@ export const SLICE_C_COMMANDS = [
   "operator-turn",
   "prod-check",
   "status",
+  "exhaust",
+  "failure",
+  "followups",
+  "probe",
   "worktrees",
 ] as const;
 export type SliceCCommand = (typeof SLICE_C_COMMANDS)[number];
@@ -91,14 +104,16 @@ const ledger =
   (command: string): Handler =>
   (argv, scope, ctx) => {
     const skillVersion = ctx.skillVersion ?? installedVersion();
-    return skillVersion === undefined
-      ? defer("skill version unknown")
-      : runLedgerMutation(command, argv, {
-          cwd: scope.cwd,
-          assetsPath: scope.assetsPath,
-          env: scope.env,
-          skillVersion,
-        });
+    if (skillVersion === undefined) return defer("skill version unknown");
+    const options = {
+      cwd: scope.cwd,
+      assetsPath: scope.assetsPath,
+      env: scope.env,
+      skillVersion,
+    };
+    if (command === "exhaust") return runExhaust(argv, options);
+    if (command === "failure") return runFailureCommand(argv, options);
+    return runLedgerMutation(command, argv, options);
   };
 const retro =
   (command: string): Handler =>
@@ -132,6 +147,10 @@ const HANDLERS: Record<SliceCCommand, Handler> = {
   "operator-turn": ops("operator-turn"),
   "prod-check": runProdCheck,
   status,
+  exhaust: ledger("exhaust"),
+  failure: ledger("failure"),
+  followups,
+  probe,
   worktrees: runWorktrees,
 };
 

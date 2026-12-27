@@ -1,5 +1,4 @@
 // Reset parsing, capacity check, and N2-N4 guards for K5 `exhaust` (#618).
-import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
@@ -8,6 +7,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
 import { deferNow } from "../shared/result.ts";
+import { resetZone, type Zone } from "./reset-zone.ts";
 
 export { invalidateUnavailableDiscovery } from "../../host/discovery-invalidate.ts";
 export { flagStamp, localStamp, openThread, resolve };
@@ -221,7 +221,6 @@ export function isCap(a: YamlMap, m: string): boolean {
   );
 }
 
-const ZONE_KEY = pythonRegex(String.raw`^[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+)*\Z`);
 const MONTH_DAY = String.raw`\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?`;
 const YEAR = String.raw`,?\s*(\d{4})?,?\s*(?:at\s*)?`;
 const MONTH_12H = pythonRegex(
@@ -240,34 +239,7 @@ const CONFIGURED = pythonRegex(
 const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
 type Instant = { ms: number; ts: string };
 
-type Zone = (ms: number) => number;
-const ZONE_OFFSET = pythonRegex(String.raw`([+-])(\d{2}):(\d{2})(?::(\d{2}))?`);
 const DAY = 86_400_000;
-
-function resetZone(value: unknown): Zone | undefined {
-  if (typeof value !== "string" || !ZONE_KEY.test(value)) return undefined;
-  if (value.split("/").some((part) => part === "." || part === "..")) return undefined;
-  const present = existsSync(`/usr/share/zoneinfo/${value}`);
-  if (!present && existsSync("/usr/share/zoneinfo/UTC")) return undefined;
-  try {
-    const format = new Intl.DateTimeFormat("en-US", {
-      timeZone: value,
-      timeZoneName: "longOffset",
-    });
-    return (ms) => {
-      const label = format
-        .formatToParts(new Date(ms))
-        .find((p) => p.type === "timeZoneName")?.value;
-      const offset = ZONE_OFFSET.exec(label ?? "");
-      if (offset === null) return 0;
-      const minutes = Number(offset[2]) * 60 + Number(offset[3]) + Number(offset[4] ?? 0) / 60;
-      return offset[1] === "-" ? -minutes : minutes;
-    };
-  } catch {
-    if (present) deferNow("host reset zone needs Python");
-    return undefined;
-  }
-}
 
 const offsetsAt = (zone: Zone, wall: number): number[] => [
   ...new Set([zone(wall - DAY), zone(wall), zone(wall + DAY)]),

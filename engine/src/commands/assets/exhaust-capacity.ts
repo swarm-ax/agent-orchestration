@@ -116,7 +116,10 @@ export function runCapacity(
   now: Now,
   env: LedgerEnvIn,
   [runId, generated]: [string, boolean],
-  select?: (ledger: string, row?: Record<string, unknown>) => { rc: number; lines: string[] },
+  select?: (
+    ledger: string,
+    row?: Record<string, unknown>,
+  ) => { rc: number; lines: string[]; text: string },
 ): CommandResult {
   const model = vals.get("--model");
   if (model === undefined)

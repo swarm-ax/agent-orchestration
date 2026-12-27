@@ -242,8 +242,15 @@ function select(input: Selection, run: Run, assets: YamlMap, text: string, capac
   return finish(run, 0, context.author ? [] : notes, action, text);
 }
 
-export const redirect = (...args: Parameters<typeof select>): Redirect =>
-  withSelection(() => select(...args), args[0].cwd);
+export function redirect(
+  input: Selection,
+  run: Run,
+  assets: YamlMap,
+  text: string,
+  capacity?: Row,
+): Redirect {
+  return withSelection(() => select(input, run, assets, text, capacity), input.cwd);
+}
 
 export function capacityRedirect(
   input: Omit<Selection, "ledger">,

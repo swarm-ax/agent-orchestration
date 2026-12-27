@@ -1,8 +1,10 @@
 import { realpathSync } from "node:fs";
 
+import { probeCodex } from "../commands/assets/entry-probe-live.ts";
+import { runFollowups, runProbeCommand } from "../commands/assets/entry.ts";
 import { runStatusCommand, statusLockTimeoutMs } from "../commands/assets/status.ts";
 import { ASSETS_ENV } from "../core/entry.ts";
-import type { Handler } from "./slice-c-base.ts";
+import { defer, type Handler } from "./slice-c-base.ts";
 
 export { runWorktrees } from "../commands/worktrees/entry.ts";
 export { ops, runProdCheck } from "./slice-ops.ts";
@@ -14,5 +16,36 @@ export const status: Handler = (argv, { cwd, env, home, assetsPath }, ctx) => {
     home,
     ops: { realpathCwd: () => realpathSync.native(cwd) },
     env: ctx.assetsPath === undefined ? env : { ...env, [ASSETS_ENV]: assetsPath },
+  });
+};
+
+export { runExhaust } from "../commands/assets/entry-k5.ts";
+export { runFailureCommand } from "../commands/assets/entry-failure-cmd.ts";
+
+const followupPaths = new Set(["--assets", "--ledger", "--plans-dir", "--catalog"]);
+
+export const followups: Handler = (argv, { cwd, home, env, assetsPath }) => {
+  // The writer resolves path arguments against the process working directory.
+  if (
+    cwd !== process.cwd() &&
+    (!assetsPath.startsWith("/") ||
+      argv.some((word) => followupPaths.has(word.split("=")[0] ?? "")))
+  )
+    return defer("followups path needs caller cwd");
+  return runFollowups(["followups", ...argv], { home, env: { ...env, [ASSETS_ENV]: assetsPath } });
+};
+
+export const probe: Handler = (argv, { cwd, home, env, assetsPath }, ctx) => {
+  if (argv.some((arg) => arg === "--available" || arg.startsWith("--available=")))
+    return defer("probe --available needs discovery");
+  const vars = ctx.assetsPath === undefined ? env : { ...env, [ASSETS_ENV]: assetsPath };
+  return runProbeCommand(argv, {
+    cwd,
+    home,
+    env: vars,
+    // Only local rollout logs. Missing built-in samplers defer before the transaction.
+    samplers: {
+      codex: (cfg, now, context) => probeCodex(cfg, now, context, { ...vars, HOME: home }),
+    },
   });
 };
