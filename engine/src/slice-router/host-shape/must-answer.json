@@ -450,7 +450,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: a plan may pause this ref",
+    "expect": "deferred: receipt TTL form",
     "stage": 3
   },
   {
@@ -478,7 +478,7 @@
       "--service-tier",
       "default"
     ],
-    "expect": "deferred: a plan may pause this ref",
+    "expect": "deferred: receipt TTL form",
     "stage": 3
   },
   {
@@ -521,7 +521,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: a plan may pause this ref",
+    "expect": "deferred: receipt TTL form",
     "stage": 3
   },
   {
@@ -546,7 +546,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: a plan may pause this ref",
+    "expect": "deferred: receipt TTL form",
     "stage": 3
   },
   {
@@ -571,7 +571,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: a plan may pause this ref",
+    "expect": "deferred: receipt TTL form",
     "stage": 3
   },
   {
@@ -712,7 +712,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: a plan may pause this ref",
+    "expect": "deferred: receipt TTL form",
     "stage": 3
   },
   {
