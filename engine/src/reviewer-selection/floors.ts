@@ -62,7 +62,7 @@ export function tierFloors(assets: YamlMap): Map<string, YamlValue> {
   const own = preference(assets, "tier_floors");
   if (own === undefined || own === null || own === false || own === 0 || own === "") return floors;
   if (!(own instanceof Map)) throw new Defer("reviewer selection: tier_floors is not a mapping");
-  for (const [tier, value] of own) floors.set(tier, value);
+  for (const [tier, value] of Array.from(own)) floors.set(tier, value);
   return floors;
 }
 
@@ -106,7 +106,7 @@ function authorTier(
   const emergency = emergencyEfforts(catalog);
   const rated: number[] = [];
   const all: number[] = [];
-  for (const [effort, value] of scores) {
+  for (const [effort, value] of Array.from(scores)) {
     if (typeof value === "string" && !isAscii(value))
       throw new Defer("reviewer selection: a score has non-ASCII text Python may read as a number");
     if (typeof value !== "number") continue;

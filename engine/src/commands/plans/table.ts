@@ -220,7 +220,7 @@ function markUnblocked(
  */
 function buildHead(layout: Layout, opts?: RenderOpts) {
   const columns = new Map<string, number>(layout.columns);
-  if (opts?.extra !== undefined) for (const [k, v] of opts.extra) columns.set(k, v);
+  if (opts?.extra !== undefined) for (const [k, v] of Array.from(opts.extra)) columns.set(k, v);
   const head = [...layout.head];
   for (const k of opts?.addColumns ?? [])
     if (!columns.has(k)) {

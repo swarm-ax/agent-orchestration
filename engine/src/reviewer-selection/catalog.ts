@@ -81,13 +81,13 @@ export function modelNames(model: CatalogModel): string[] {
 
 function copy(source: YamlMap): YamlMap {
   const out: YamlMap = new Map();
-  for (const [key, value] of source) copyField(out, source, key, value);
+  for (const [key, value] of Array.from(source)) copyField(out, source, key, value);
   return out;
 }
 
 /** `{**target, **source}`, written into `target`. */
 function overlay(target: YamlMap, source: YamlMap): YamlMap {
-  for (const [key, value] of source) copyField(target, source, key, value);
+  for (const [key, value] of Array.from(source)) copyField(target, source, key, value);
   return target;
 }
 
@@ -156,7 +156,7 @@ function mergeRefusalPatterns(cat: YamlMap, extra: YamlValue | undefined): YamlV
   if (!(extra instanceof Map)) return extra ?? null;
   const own = cat.get("refusal_patterns");
   const base: YamlMap = own instanceof Map ? copy(own) : new Map();
-  for (const [key, patterns] of extra) {
+  for (const [key, patterns] of Array.from(extra)) {
     const previous = textList(base.has(key) ? base.get(key) : []);
     const added = textList(patterns);
     const both = previous !== undefined && added !== undefined;

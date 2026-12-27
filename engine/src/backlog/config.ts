@@ -150,7 +150,7 @@ function projectPriority(text: string, strict = false): YamlMap | null {
 }
 
 function validThresholds(levels: YamlMap, project = false): boolean {
-  for (const [key, n] of levels) {
+  for (const [key, n] of Array.from(levels)) {
     if (!Object.hasOwn(bands, key) || !positive(n) || n > 1e100 || (project && n === 1e100))
       return false;
   }
@@ -158,7 +158,7 @@ function validThresholds(levels: YamlMap, project = false): boolean {
 }
 
 function validRawPriority(source: YamlMap): boolean {
-  for (const [key, value] of source) {
+  for (const [key, value] of Array.from(source)) {
     if (key === "enabled" && typeof value !== "boolean") return false;
     if (key === "default_reach" && value !== "repo" && value !== "skill") return false;
     if (key === "skill_reach" && !integer(source, key, value, 2, policyIntMax)) return false;
@@ -169,7 +169,7 @@ function validRawPriority(source: YamlMap): boolean {
 }
 
 function validWeights(raw: YamlMap): boolean {
-  for (const [key, n] of raw) {
+  for (const [key, n] of Array.from(raw)) {
     if (!Object.hasOwn(defaults, key) || (n !== 0 && !positive(n))) return false;
   }
   return true;
@@ -188,8 +188,9 @@ function setPriority(cfg: PriorityConfig, source: YamlMap): boolean {
   if (integer(source, "skill_reach", skill, 2, 1000)) cfg.skillReach = skill;
   else if (skill !== undefined && skill !== null) valid = false;
   if (levels instanceof Map && validThresholds(levels)) {
-    for (const [key, n] of levels)
+    levels.forEach((n, key) => {
       cfg.thresholds[key as keyof PriorityConfig["thresholds"]] = Number(n);
+    });
   } else if (levels !== undefined && levels !== null) valid = false;
   return valid;
 }
@@ -277,7 +278,9 @@ function preferencesFrom(assets: YamlMap): Preferences {
   const weights = { ...defaults },
     raw = preference(assets, "backlog.weights");
   if (raw instanceof Map && validWeights(raw)) {
-    for (const [key, n] of raw) weights[key as keyof Weights] = Number(n);
+    raw.forEach((n, key) => {
+      weights[key as keyof Weights] = Number(n);
+    });
   }
   const scale = Math.max(1, ...Object.values(weights).map((n) => n / 1e100));
   return {
@@ -357,7 +360,7 @@ export function admitBacklogConfig(assetsText: string): {
   if (tooDeep(assetsText)) throw new UnsupportedBacklog("configuration nesting is too deep");
   const assets = configuration(assetsText) ?? new Map<string, YamlValue>();
   admitAssetView(assets);
-  for (const [key, keys] of preferenceKeys) requireKeys(preference(assets, key), keys);
+  for (const [key, keys] of Array.from(preferenceKeys)) requireKeys(preference(assets, key), keys);
   const aliases = repoAliases(assets);
   if ([...aliases].some(([key, value]) => nonAscii.test(key) || nonAscii.test(value)))
     throw new UnsupportedBacklog("unmodeled repository alias");

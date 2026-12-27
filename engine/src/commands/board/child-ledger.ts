@@ -50,7 +50,7 @@ function count({ pos, text, row, ref, key }: Line, threshold: () => number): voi
 
 function addCaps(found: Found, outcome: ReturnType<typeof reviewCaps>): void {
   for (const child of found.children)
-    for (const [key, rounds] of child.rounds) {
+    for (const [key, rounds] of Array.from(child.rounds)) {
       const { atCap, redesign } = outcome(rounds);
       const eligible = (found.indexed.get(key) ?? []).filter(
         (ref) => ref.child === child && !ref.landed,

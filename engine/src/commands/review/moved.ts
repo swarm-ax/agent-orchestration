@@ -30,7 +30,7 @@ export function legacyKeys(rows: Iterable<Row>): Map<string, string> {
     candidates.set(decoded, (candidates.get(decoded) ?? new Set<string>()).add(value));
   }
   const aliases = new Map<string, string>();
-  for (const [alias, values] of candidates)
+  for (const [alias, values] of Array.from(candidates))
     if (values.size === 1 && !exact.has(alias)) aliases.set(alias, Array.from(values)[0] ?? alias);
   return aliases;
 }
@@ -60,7 +60,7 @@ export function historical<P>(
     const latest = new Map<string | undefined, Row>();
     for (const [, row] of rows)
       if (row.event === "review-round") latest.set(runKey(row.run_id), row);
-    for (const [old, renamed] of aliases) {
+    for (const [old, renamed] of Array.from(aliases)) {
       const [left, right] = [latest.get(old), latest.get(renamed)];
       if (left !== undefined && right !== undefined && !pyEquals(evidence(left), evidence(right)))
         aliases.delete(old);

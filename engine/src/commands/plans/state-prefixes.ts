@@ -15,7 +15,7 @@ const validWord = (word: string): boolean =>
 export function validPrefixes(value: YamlValue | undefined): StatePrefixes | undefined {
   if (!(value instanceof Map)) return undefined;
   const merged: Record<string, readonly string[]> = { ...defaultStatePrefixes };
-  for (const [kind, words] of value) {
+  for (const [kind, words] of Array.from(value)) {
     if (typeof kind !== "string" || !Object.hasOwn(defaultStatePrefixes, kind)) return undefined;
     if (!Array.isArray(words) || words.length === 0) return undefined;
     const list = words.filter((word): word is string => typeof word === "string" && word !== "");

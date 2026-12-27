@@ -34,7 +34,7 @@ export type Grants = {
 /** `_grant_mismatch` over `complexity` and `risk`: the first condition the call fails. */
 function mismatch(when: YamlValue | undefined, call: Call): string | undefined {
   if (!(when instanceof Map) || when.size === 0) return deferNow("a grant condition");
-  for (const [name, listed] of when) {
+  for (const [name, listed] of Array.from(when)) {
     const choices = name === "complexity" || name === "risk" ? CHOICES[name] : undefined;
     const known =
       choices !== undefined &&

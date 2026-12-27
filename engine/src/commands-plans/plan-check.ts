@@ -144,7 +144,7 @@ function bulkSection(lines: readonly string[]) {
   }
   let bulk = "";
   let most = -1;
-  for (const [key, size] of sizes) if (size > most) [bulk, most] = [key, size];
+  for (const [key, size] of Array.from(sizes)) if (size > most) [bulk, most] = [key, size];
   const isState = trimEnd(bulk.toLowerCase(), ":") === "current state";
   return { bulk, isState, kb: Math.floor((most + 1023) / 1024) };
 }

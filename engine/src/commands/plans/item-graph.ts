@@ -120,7 +120,8 @@ export function heights(rows: readonly GraphRow[]): Map<string, number> {
     for (const dep of row.after) if (dep !== row.id) deps.add(dep);
     after.set(row.id, deps);
   }
-  for (const [id, deps] of after) after.set(id, new Set([...deps].filter((dep) => after.has(dep))));
+  for (const [id, deps] of Array.from(after))
+    after.set(id, new Set([...deps].filter((dep) => after.has(dep))));
   const open = new Map([...after.keys()].map((id) => [id, 0]));
   for (const deps of after.values())
     for (const dep of deps) open.set(dep, (open.get(dep) ?? 0) + 1);

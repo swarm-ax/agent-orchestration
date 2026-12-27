@@ -61,10 +61,10 @@ export function assetPools(assets: YamlMap | undefined): AssetPools {
   }
   const harnesses = assets.get("harnesses");
   if (harnesses instanceof Map) {
-    for (const [h, sc] of harnesses) {
+    harnesses.forEach((sc, h) => {
       const hp = sc instanceof Map ? sc.get("providers") : undefined;
       if (hp instanceof Map) byHarness.set(casefold(h), new Set([...hp.keys()].map(casefold)));
-    }
+    });
   }
   return { pools, excluded, byHarness };
 }

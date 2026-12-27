@@ -160,7 +160,7 @@ export function assessDeferHealth(
   }
 
   const out: CommandDeferHealth[] = [];
-  for (const [command, acc] of byCmd) {
+  for (const [command, acc] of Array.from(byCmd)) {
     const total = acc.answered + acc.deferred;
     const topReasons = [...acc.reasons.entries()]
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))

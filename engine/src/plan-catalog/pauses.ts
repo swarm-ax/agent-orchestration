@@ -274,7 +274,7 @@ export function itemPauseReasons(
     order.map((id) => [id, labels(id, state[id]?.fields.prIssue?.value ?? "", inferred)] as const),
   );
   const holders = new Map<string, string[]>();
-  for (const [id, set] of own)
+  for (const [id, set] of Array.from(own))
     for (const label of set) holders.set(label, [...(holders.get(label) ?? []), id]);
   const refs = keys
     .filter((key) => key.startsWith("ref "))

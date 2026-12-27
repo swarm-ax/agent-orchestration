@@ -257,12 +257,12 @@ const cursorKey = (row: DigestRow) => JSON.stringify([row.plan, row.item, row.th
 export function saveMarks(dirs: ReadonlyMap<string, Dir>, shown: readonly DigestRow[]): string[] {
   const listed = new Set(shown.map(listing));
   const notes: string[] = [];
-  for (const [path, dir] of dirs) {
+  for (const [path, dir] of Array.from(dirs)) {
     if (dir.blind) continue;
     const covered = dir.rows.filter((row) => row.n !== null && listed.has(listing(row)));
     const keys = new Set(covered.map(cursorKey));
     let seen = dir.cursor.cursor;
-    for (const [key, { n }] of dir.cursor.keys)
+    for (const [key, { n }] of Array.from(dir.cursor.keys))
       if (n > dir.seen && !keys.has(key)) seen = Math.min(seen, n - 1);
     if (dir.stored?.[0] === dir.seen && dir.stored[1] === seen && !dir.reset) continue;
     const data = { v: 1, epoch: dir.cursor.epoch, base: dir.seen, seen };

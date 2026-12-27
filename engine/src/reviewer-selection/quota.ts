@@ -173,7 +173,9 @@ export function modelLock(
   if (!(locks instanceof Map)) return undefined;
   const keys = modelKeys(mid, model);
   const matches: (number | undefined)[] = [];
-  for (const [key, value] of locks) if (keys.has(norm(key))) matches.push(parseTime(value, now));
+  locks.forEach((value, key) => {
+    if (keys.has(norm(key))) matches.push(parseTime(value, now));
+  });
   if (matches.length === 0) return undefined;
   let until: number | undefined;
   for (const at of matches) if (at !== undefined && (until === undefined || at > until)) until = at;

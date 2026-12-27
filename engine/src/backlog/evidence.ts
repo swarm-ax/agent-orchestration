@@ -205,7 +205,7 @@ class Evidence {
 
   indexSignatures(rows: readonly DatedRow[]): void {
     const { activeSignatures, closedSignatures } = this.options.cache;
-    for (const [signature, [repo, n]] of activeSignatures) {
+    for (const [signature, [repo, n]] of Array.from(activeSignatures)) {
       const issue = repo + "#" + n;
       const identity = this.identity.ledgerIdentity(issue, null);
       if (identity === null)

@@ -134,7 +134,8 @@ function available(
 function harnessAllow(assets: YamlMap, h: string | undefined): Set<string> | undefined {
   const hs = assets.get("harnesses");
   if (!(hs instanceof Map) || h === undefined) return undefined;
-  for (const [k, v] of hs) {
+  for (const k of hs.keys()) {
+    const v = hs.get(k);
     const hp = casefold(k) === casefold(h) && v instanceof Map ? v.get("providers") : null;
     if (hp instanceof Map) return new Set([...hp.keys()].map(casefold));
   }

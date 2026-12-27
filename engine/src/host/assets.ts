@@ -38,7 +38,7 @@ function repoAliases(value: YamlValue | undefined): Map<string, string> {
   const direct = new Map<string, string>();
   if (value === undefined || value === null) return direct;
   if (!(value instanceof Map)) return deferNow("repo_aliases is not a mapping");
-  for (const [old, next] of value) {
+  for (const [old, next] of Array.from(value)) {
     if (typeof old !== "string" || typeof next !== "string" || strip(old) === "")
       return deferNow("invalid repo alias");
     const [from, to] = [baseName(old), baseName(next)];
@@ -46,7 +46,7 @@ function repoAliases(value: YamlValue | undefined): Map<string, string> {
     direct.set(from, to);
   }
   const closed = new Map<string, string>();
-  for (const [from, to] of direct) {
+  for (const [from, to] of Array.from(direct)) {
     const seen = new Set([from]);
     let end = to;
     for (let next = direct.get(end); next !== undefined; next = direct.get(end)) {
@@ -96,7 +96,7 @@ function aliasTargets(pools: readonly Pool[]): Targets {
     if (aliases === undefined) continue;
     if (!(aliases instanceof Map)) add(undefined, aliases, id);
     else
-      for (const [scope, names] of aliases) {
+      for (const [scope, names] of Array.from(aliases)) {
         if (!HARNESS_ID.test(scope)) deferNow("invalid provider alias scope");
         add(scope, typeof names === "string" ? [names] : names, id);
       }

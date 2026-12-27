@@ -124,7 +124,7 @@ function tryLoad(path: string, read: ReadBytes): { assets: unknown } | undefined
 function plain(value: YamlValue): unknown {
   if (value instanceof Map) {
     const entries: [string, unknown][] = [];
-    for (const [key, item] of value) entries.push([key, plain(item)]);
+    value.forEach((item, key) => entries.push([key, plain(item)]));
     return Object.fromEntries(entries);
   }
   return Array.isArray(value) ? value.map(plain) : value;

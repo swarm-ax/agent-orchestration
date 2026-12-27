@@ -18,20 +18,20 @@ function flattenAliases(assets: YamlMap): void {
     const aliases = pool.get("aliases");
     if (!(aliases instanceof Map)) continue;
     const all: YamlValue[] = [];
-    for (const [name, group] of aliases) {
+    aliases.forEach((group, name) => {
       if (!HARNESS_ID.test(name) || !Array.isArray(group)) deferNow("provider aliases by harness");
       for (const alias of group) {
         if (typeof alias !== "string") deferNow("invalid provider alias");
         all.push(alias);
       }
-    }
+    });
     pool.set("aliases", all);
   }
 }
 
 function copyMap(source: YamlMap): YamlMap {
   const copy: YamlMap = new Map();
-  for (const [key, value] of source) copy.set(key, value);
+  for (const [key, value] of Array.from(source)) copy.set(key, value);
   return copy;
 }
 
@@ -44,9 +44,10 @@ function project(assets: YamlMap): YamlMap {
   const checked = new Map(assets);
   const aliases = preference(assets, "ledger.repo_aliases");
   if (prefs instanceof Map && ledger instanceof Map && aliases instanceof Map) {
-    for (const [key, value] of aliases)
+    aliases.forEach((value, key) => {
       if (!key || typeof value !== "string" || !value || aliases.has(value))
         deferNow("repository alias chain");
+    });
     const copy = copyMap(ledger);
     copy.delete("repo_aliases");
     checked.set("preferences", copyMap(prefs).set("ledger", copy));

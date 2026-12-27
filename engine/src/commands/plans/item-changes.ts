@@ -60,7 +60,7 @@ export function badValue(changes: Map<string, string>, threads: ThreadFlags): st
 
 /** The oracle's strip of every value. */
 export function stripValues(changes: Map<string, string>): void {
-  for (const [k, v] of changes) changes.set(k, pyStrip(v));
+  for (const [k, v] of Array.from(changes)) changes.set(k, pyStrip(v));
 }
 
 /** Whether the change asks the owner a question, which runs the blocked advisory in any state. */

@@ -103,7 +103,7 @@ function validateProviders(value: YamlValue | undefined): void {
     if ((entry as YamlMap).has("aliases"))
       validateAliases(id, (entry as YamlMap).get("aliases"), aliases);
   }
-  for (const [k, owner] of aliases)
+  for (const [k, owner] of Array.from(aliases))
     if (ids.has(k) && ids.get(k) !== owner) deferNow("ambiguous provider alias");
 }
 

@@ -58,6 +58,7 @@ export const NATIVE_TESTS = new Set([
   "src/core/policy-native.process.test.ts",
   "src/slice-router/record-native.process.test.ts",
   "src/supervision/classify-native.process.test.ts",
+  "tooling/parity/scriptc-map-iter-guard.process.test.ts",
 ]);
 export const EXCLUSIVE_TESTS = new Set([
   "src/daemon.process.test.ts",

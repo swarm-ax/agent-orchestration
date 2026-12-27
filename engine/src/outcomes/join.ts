@@ -100,7 +100,7 @@ class Join {
   private current(item: Item, rung: Rung, stamp: number, activeOnly = false): Attempt | undefined {
     const attempts = this.of(item);
     const candidates: Attempt[] = [];
-    for (const [key, attempt] of attempts) {
+    for (const [key, attempt] of Array.from(attempts)) {
       const known = JSON.parse(key) as Rung;
       if ((rung[1] === null || known[1] === rung[1]) && compatible(known, rung))
         candidates.push(attempt);

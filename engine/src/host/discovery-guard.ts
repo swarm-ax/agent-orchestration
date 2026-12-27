@@ -165,8 +165,9 @@ function filterAllowlist(
   const hs = assets?.get("harnesses");
   if (!(hs instanceof Map) || h === undefined) return [...pairs];
   let hp: unknown;
-  for (const [k, v] of hs)
+  hs.forEach((v, k) => {
     if (casefold(k) === casefold(h)) hp = v instanceof Map ? v.get("providers") : undefined;
+  });
   if (!(hp instanceof Map)) return [...pairs];
   const ok = new Set([...hp.keys()].map(casefold));
   return pairs.filter(
