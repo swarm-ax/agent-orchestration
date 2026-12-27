@@ -204,8 +204,8 @@ for (const kind of ["unreadable", "malformed"]) {
       );
       const badAssets = land(["--status", "--receipt", receipt]).result;
       assert.equal(badAssets.status, "handled", JSON.stringify(badAssets));
-      assert.equal(badAssets.exitCode, 3);
-      assert.ok(badAssets.stdout.includes("assets.yaml"));
+      assert.equal(badAssets.exitCode, 0);
+      assert.ok(badAssets.stdout.includes("not admitted; the adapter reports no queue entry"));
     });
   });
 }

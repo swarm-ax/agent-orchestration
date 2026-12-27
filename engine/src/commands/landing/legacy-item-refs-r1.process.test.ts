@@ -29,13 +29,13 @@ for (const change of [
   { carb_decision: "redesign-required" },
   { result: "findings", cap_decision: "land" },
 ]) {
-  void test("F2: reject legacy decision " + JSON.stringify(change), (t) => {
-    const { row, held } = fixture(t);
-    held(change.result !== undefined ? [{ ...row, ...change }] : [{ ...row, ...change }, row]);
+  void test("F2: defer legacy decision " + JSON.stringify(change), (t) => {
+    const { row, deferred } = fixture(t);
+    deferred(change.result !== undefined ? [{ ...row, ...change }] : [{ ...row, ...change }, row]);
   });
 }
 void test("F2: replay cannot change the same-family reviewer into another family", (t) => {
-  const { row, held } = fixture(t);
+  const { row, deferred } = fixture(t);
   const author = {
     event: "implementation",
     repo: "demo",
@@ -55,7 +55,7 @@ void test("F2: replay cannot change the same-family reviewer into another family
     implementer: "alpha-one",
     author_family: "alpha",
   };
-  held(
+  deferred(
     [
       author,
       {
@@ -95,8 +95,8 @@ void test("F4: defer an empty canonical range before offering legacy recovery", 
   const prior = { ...row, ref: target, run_id: "prior", head: row.base };
   assert.equal(invoke([prior, row], {}).status, "defer");
 });
-void test("F4: offer recovery beside a disqualified canonical review", (t) => {
-  const { row, held } = fixture(t);
+void test("F4: delegate recovery beside a disqualified canonical review", (t) => {
+  const { row, deferred } = fixture(t);
   const prior = {
     ...row,
     ref: target,
@@ -104,8 +104,7 @@ void test("F4: offer recovery beside a disqualified canonical review", (t) => {
     model: "unknown",
     implementer: "alpha-one",
   };
-  const out = held([prior, row], {});
-  assert.ok(out.includes("legacy review: rev"), out);
+  deferred([prior, row], {});
 });
 
 void test("F4: uppercase arguments match lowercase review object IDs", () => {

@@ -6,6 +6,7 @@ import type { TestContext } from "node:test";
 
 import { spawnExec, type Exec, type ExecOutcome } from "../../core/entry.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
+import { runPy } from "./node-compositor-fixture.test.ts";
 
 const target = "github.com/org/demo#7";
 const label = "org-Demo#7";
@@ -13,13 +14,19 @@ const owner = { repo: "demo", ref: label };
 const map = { [target]: owner };
 export { target, label, owner, map };
 type Row = Record<string, unknown>;
-export function fixture(t: TestContext, extra = "", priorRepo?: string): ReturnType<typeof setup> {
-  return setup(t, extra, priorRepo);
+export function fixture(
+  t: TestContext,
+  extra = "",
+  priorRepo?: string,
+  endpoint = "github.com/org/demo",
+): ReturnType<typeof setup> {
+  return setup(t, extra, priorRepo, endpoint);
 }
-function setup(t: TestContext, extra: string, priorRepo?: string) {
+function setup(t: TestContext, extra: string, priorRepo: string | undefined, endpoint: string) {
+  const item = endpoint + "#7";
   const dir = fs.mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "legacy-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const env = { HOME: dir, PATH: process.env.PATH };
+  const env = { HOME: dir, TMPDIR: dir, PATH: process.env.PATH ?? "" };
   const path = join(dir, "ledger.jsonl");
   const cwd = join(dir, "checkout");
   fs.mkdirSync(cwd);
@@ -45,7 +52,7 @@ function setup(t: TestContext, extra: string, priorRepo?: string) {
   git("add", ".");
   git("commit", "-qm", "base");
   const base = git("rev-parse", "HEAD");
-  git("remote", "add", "origin", "https://github.com/org/demo.git");
+  git("remote", "add", "origin", "https://" + endpoint + ".git");
   git("update-ref", "refs/remotes/origin/main", base);
   git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
   git("checkout", "-qb", "feat");
@@ -70,8 +77,8 @@ function setup(t: TestContext, extra: string, priorRepo?: string) {
   const adapter = join(dir, "adapter");
   const receipt = join(dir, "receipt.json");
   const range = {
-    repo: "github.com/org/demo",
-    target,
+    repo: endpoint,
+    target: item,
     base,
     head,
     base_ref: "main",
@@ -99,9 +106,9 @@ function setup(t: TestContext, extra: string, priorRepo?: string) {
     "--catalog",
     catalog,
     "--ref",
-    target,
+    item,
     "--target",
-    target,
+    item,
     "--repo-dir",
     cwd,
     "--assets",
@@ -113,6 +120,11 @@ function setup(t: TestContext, extra: string, priorRepo?: string) {
     "--write-receipt",
     receipt,
   ];
+  function forgeState() {
+    const state = join(dir, "state.json");
+    fs.writeFileSync(state, JSON.stringify(range));
+    args.splice(args.indexOf("--adapter"), 2, "--forge-state", state);
+  }
   const cache = new Map<string, ExecOutcome>();
   const exec: Exec = (req) => {
     if (req.file !== "git") return spawnExec(req);
@@ -142,9 +154,17 @@ function setup(t: TestContext, extra: string, priorRepo?: string) {
     );
     const before = Buffer.from(rows.map((r) => JSON.stringify(r) + "\n").join(""));
     fs.writeFileSync(path, before);
+    fs.rmSync(receipt, { force: true });
     const result = landCheckCmd([...args, "--risk", risk], { cwd, env, exec });
-    if (result.status === "handled" && result.exitCode === 0)
-      assert.deepEqual(fs.readFileSync(path), before);
+    if (result.status === "handled" && result.exitCode === 0) {
+      const after = fs.readFileSync(path);
+      assert.deepEqual(after.subarray(0, before.length), before);
+      if (after.length > before.length) {
+        const appended = JSON.parse(after.subarray(before.length).toString()) as Row;
+        assert.equal(appended.event, "gate");
+        assert.equal(appended.reason, "resolved-association");
+      }
+    }
     return result;
   }
   function run(...params: Parameters<typeof invoke>) {
@@ -153,8 +173,18 @@ function setup(t: TestContext, extra: string, priorRepo?: string) {
 
     return result;
   }
+  function deferred(rows: Row[], refs: unknown = map, scope = "base", risk = "low") {
+    const lock = path + ".reviews.lock.sqlite";
+    const existed = fs.existsSync(lock);
+    const actual = invoke(rows, refs, scope, risk);
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.equal(fs.existsSync(receipt), false);
+    assert.equal(fs.existsSync(lock), existed);
+    assert.equal(fs.readFileSync(path, "utf8"), rows.map((r) => JSON.stringify(r) + "\n").join(""));
+    return actual;
+  }
   function held(rows: Row[], refs: unknown = map, scope = "base", risk = "low") {
-    const result = run(rows, refs, scope, risk);
+    const result = compare(rows, refs, scope, risk);
     assert.equal(result.exitCode, 3, result.stdout);
     return result.stdout;
   }
@@ -181,5 +211,64 @@ function setup(t: TestContext, extra: string, priorRepo?: string) {
     ];
     return landCheckCmd(local, { cwd, env, exec });
   }
-  return { row, invoke, invokeLocal, run, held, path, receipt };
+  function compare(rows: Row[], refs: unknown = map, scope = "base", risk = "low") {
+    const actual = run(rows, refs, scope, risk);
+    const { expected, oracle } = python(rows, risk);
+    assert.deepEqual(actual, {
+      ...expected,
+      stdout: expected.stdout.replaceAll(oracle, path),
+      status: "handled",
+    });
+    if (expected.exitCode === 3) {
+      const original = Buffer.from(rows.map((r) => JSON.stringify(r) + "\n").join(""));
+      const py = fs.readFileSync(oracle);
+      const ts = fs.readFileSync(path);
+      if (py.equals(original)) assert.deepEqual(ts, py);
+      else {
+        // Gate telemetry has per-run timestamps and idempotency keys.
+        const events = (ledger: Buffer) => {
+          assert.deepEqual(ledger.subarray(0, original.length), original);
+          return ledger
+            .subarray(original.length)
+            .toString()
+            .trim()
+            .split("\n")
+            .filter(Boolean)
+            .map((line) => (JSON.parse(line) as Row).event);
+        };
+        assert.deepEqual(events(ts), events(py));
+      }
+    }
+    assert.equal(fs.existsSync(receipt), fs.existsSync(receipt + ".py"));
+    if (fs.existsSync(receipt)) {
+      assert.deepEqual(
+        JSON.parse(fs.readFileSync(receipt, "utf8")),
+        JSON.parse(fs.readFileSync(receipt + ".py", "utf8")),
+      );
+    }
+    return actual;
+  }
+  function python(rows: Row[], risk = "low") {
+    const oracle = join(dir, "python.jsonl");
+    fs.writeFileSync(oracle, rows.map((r) => JSON.stringify(r) + "\n").join(""));
+    const flags = args.map((arg) =>
+      arg === path ? oracle : arg === receipt ? receipt + ".py" : arg,
+    );
+    fs.rmSync(receipt + ".py", { force: true });
+    const expected = runPy([...flags, "--risk", risk], cwd, env);
+    return { expected, oracle };
+  }
+  return {
+    row,
+    forgeState,
+    invoke,
+    invokeLocal,
+    run,
+    held,
+    path,
+    receipt,
+    compare,
+    deferred,
+    python,
+  };
 }

@@ -463,9 +463,14 @@ void test("cleaned selection receipts raise the reviewer floor for a same-family
       const expected = runPy(args, repo, env);
       assert.equal(expected.exitCode, complexity === "hard" ? 0 : 3, JSON.stringify(expected));
       if (complexity === "hard") assert.ok(expected.stdout.includes("same-family"));
+      const digest = () =>
+        (JSON.parse(readFileSync(join(fx.dir, "receipt"), "utf8")) as { evidence: string })
+          .evidence;
+      const evidence = complexity === "hard" ? digest() : null;
       rmSync(join(fx.dir, "receipt"), { force: true });
       writeFileSync(ledger, before);
       assert.deepEqual(landCheckCmd(args, { cwd: repo, env }), { ...expected, status: "handled" });
+      if (complexity === "hard") assert.equal(digest(), evidence);
       rmSync(join(fx.dir, "receipt"), { force: true });
     }
   }
