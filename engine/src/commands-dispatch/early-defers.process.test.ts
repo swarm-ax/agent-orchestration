@@ -278,10 +278,22 @@ const earlyDefers: EarlyCase[] = [
     home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
     work: { "seen.json": JSON.stringify({ run: "actual" }) },
   },
+  ...[
+    { name: "tilde", path: "~/seen.json", reason: "observed or resumed" },
+    { name: "NUL", path: "seen\0.json", reason: "observed value" },
+    { name: "oversized", path: "large.json", reason: "observed or resumed" },
+    { name: "unreadable", path: "missing.json", reason: "observed or resumed" },
+  ].map(({ name, path, reason }) => ({
+    name: `resumed observation ${name} defers safely`,
+    args: ["--ref", ref, "--selection", "sel-1", "--now", NOW, "--observed", path, "--resumed"],
+    reason,
+    home: { "ledger.jsonl": lines(receipt()) },
+    work: { "large.json": " ".repeat(256 * 1024 + 1) },
+  })),
   {
-    name: "--resumed defers before reading a split ledger",
+    name: "--resumed defers on a split ledger",
     args: ["--ref", ref, "--selection", "sel-1", "--now", NOW, "--resumed"],
-    reason: "observed or resumed",
+    reason: "unsupported ledger layout",
     home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
   },
   {
@@ -360,7 +372,8 @@ for (const spec of earlyDefers) {
       assert.equal(actual.status, "defer", JSON.stringify(actual));
       assert.equal(actual.reason, spec.reason);
       assert.deepEqual([tree(box.home), tree(box.work)], before);
-      box.runPy(spec.args);
+      // A NUL cannot be passed in an OS process argument.
+      if (!spec.args.some((arg) => arg.includes("\0"))) box.runPy(spec.args);
     } finally {
       rmSync(box.base, { recursive: true, force: true });
     }

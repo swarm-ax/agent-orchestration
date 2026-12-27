@@ -289,7 +289,7 @@ const cases: StdinCase[] = [
   { name: "another model", input: seen({ model: "claude-sonnet-5-5" }), defers: true },
   { name: "another model, slowly", input: seen({ model: "x" }), feed: "slow", defers: true },
   { name: "another model in a file", input: seen({ model: "x" }), feed: "file", defers: true },
-  { name: "resumed", input: seen(), extra: ["--resumed"], defers: true },
+  { name: "resumed", input: seen(), extra: ["--resumed"] },
   {
     name: "resumed with another model",
     input: seen({ model: "claude-sonnet-5-5" }),

@@ -44,7 +44,6 @@ const observation = [
 const roles = ["implementer", "reviewer", "orchestrator"];
 
 function earlyArgDefers(args: ReturnType<typeof readArgs>, ref: string): void {
-  if (args.flags.has("--resumed")) deferNow("observed or resumed");
   const rawRepo = flagValue(args, "--repo-name");
   if (rawRepo !== undefined && (!isAscii(rawRepo) || !isPrintable(rawRepo))) deferNow("repo name");
   if (pyStrip(ref) === "" || !isPrintable(ref)) return;
