@@ -16,6 +16,7 @@ import {
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { aliasRepo, repoKey, validRepoName, type Aliases } from "../landing/identity.ts";
+export { repoKey };
 import { fromCwd, readBounded } from "../ops/files.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";

@@ -5,11 +5,10 @@ import type { RoutingEnv } from "../../commands-routing/types.ts";
 import type { YamlValue } from "../../core/yaml.ts";
 import { openAssets } from "../../host/assets.ts";
 import { nodeStateFiles } from "../landing/forge/state-files.ts";
-import { repoKey } from "../landing/identity.ts";
 import type { StorageAssets } from "../review/review-storage.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
-import { logCheckoutRepo } from "./log-repo.ts";
+import { logCheckoutRepo, repoKey } from "./log-repo.ts";
 
 type Scope = Pick<RoutingEnv, "cwd" | "assetsPath" | "env">;
 
