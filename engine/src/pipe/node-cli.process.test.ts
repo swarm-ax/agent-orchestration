@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -56,6 +56,7 @@ function fixture(t: TestContext) {
   }
   return {
     run,
+    home,
     isolated: { PATH: home, AO_ENGINE: "ts" },
     workers: () => readFileSync(trace, "utf8"),
   };
@@ -112,3 +113,58 @@ void test("pipe preserves known usage errors without Python", (t) => {
   assert.deepEqual(run(false, "snapshot", isolated), python);
   assert.equal(workers(), "ts");
 });
+
+for (const batch of [false, true]) {
+  const command = batch ? "pipe batch" : "pipe";
+  void test(command + " respects Python runtime pins before starting a worker", (t) => {
+    const { run, home, workers, isolated } = fixture(t);
+    const assets = "custom.yaml";
+    const ts = { AO_ENGINE: "ts" };
+    const override = { AGENT_ORCHESTRATION_ASSETS: assets };
+    const config = join(home, ".config", "agent-orchestration");
+    mkdirSync(config, { recursive: true });
+    writeFileSync(join(config, "assets.yaml"), "preferences:\n  runtime:\n    engine: python\n");
+    const python = run(batch, "severity");
+    assert.equal(python.status, 0);
+    assert.deepEqual(run(batch, "severity", ts), python);
+    assert.equal(workers(), "");
+    writeFileSync(
+      join(home, assets),
+      "preferences:\n  runtime:\n    slice_overrides:\n      severity: python\n",
+    );
+    assert.deepEqual(run(batch, "severity", { ...ts, ...override }), python);
+    assert.equal(workers(), "");
+    const help = run(batch, "item --help", override);
+    assert.equal(help.status, 0);
+    assert.deepEqual(run(batch, "item --help", { ...isolated, ...override }), help);
+    assert.equal(workers(), "ts");
+  });
+}
+
+for (const flag of ["--assets custom.yaml", "--assets=custom.yaml"]) {
+  void test("pipe checks the step's relative " + flag, (t) => {
+    const { run, home, workers } = fixture(t);
+    writeFileSync(join(home, "custom.yaml"), "preferences:\n  runtime:\n    engine: python\n");
+    const operation = "severity " + flag;
+    const python = run(false, operation);
+    assert.equal(python.status, 0);
+    assert.deepEqual(run(false, operation, { AO_ENGINE: "ts" }), python);
+    assert.equal(workers(), "");
+  });
+}
+
+for (const operation of ["classify", "classify --size 1", "scope"]) {
+  void test("pipe preserves forced Python usage colors for " + operation, (t) => {
+    const { run, workers, isolated } = fixture(t);
+    const color = { FORCE_COLOR: "1" };
+    const python = run(true, operation, color);
+    assert.equal(python.status, 2);
+    assert.deepEqual(run(true, operation, { ...color, AO_ENGINE: "ts" }), python);
+    assert.equal(workers(), "");
+    const plain = { ...color, NO_COLOR: "1", NODE_NO_WARNINGS: "1" };
+    const expected = run(true, operation, plain);
+    assert.equal(expected.status, 2);
+    assert.deepEqual(run(true, operation, { ...plain, ...isolated }), expected);
+    assert.equal(workers(), "ts");
+  });
+}
