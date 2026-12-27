@@ -14,10 +14,16 @@ const owner = { repo: "demo", ref: label };
 const map = { [target]: owner };
 export { target, label, owner, map };
 type Row = Record<string, unknown>;
-export function fixture(t: TestContext, extra = "", priorRepo?: string): ReturnType<typeof setup> {
-  return setup(t, extra, priorRepo);
+export function fixture(
+  t: TestContext,
+  extra = "",
+  priorRepo?: string,
+  endpoint = "github.com/org/demo",
+): ReturnType<typeof setup> {
+  return setup(t, extra, priorRepo, endpoint);
 }
-function setup(t: TestContext, extra: string, priorRepo?: string) {
+function setup(t: TestContext, extra: string, priorRepo: string | undefined, endpoint: string) {
+  const item = endpoint + "#7";
   const dir = fs.mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "legacy-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const env = { HOME: dir, PATH: process.env.PATH ?? "" };
@@ -46,7 +52,7 @@ function setup(t: TestContext, extra: string, priorRepo?: string) {
   git("add", ".");
   git("commit", "-qm", "base");
   const base = git("rev-parse", "HEAD");
-  git("remote", "add", "origin", "https://github.com/org/demo.git");
+  git("remote", "add", "origin", "https://" + endpoint + ".git");
   git("update-ref", "refs/remotes/origin/main", base);
   git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
   git("checkout", "-qb", "feat");
@@ -71,8 +77,8 @@ function setup(t: TestContext, extra: string, priorRepo?: string) {
   const adapter = join(dir, "adapter");
   const receipt = join(dir, "receipt.json");
   const range = {
-    repo: "github.com/org/demo",
-    target,
+    repo: endpoint,
+    target: item,
     base,
     head,
     base_ref: "main",
@@ -100,9 +106,9 @@ function setup(t: TestContext, extra: string, priorRepo?: string) {
     "--catalog",
     catalog,
     "--ref",
-    target,
+    item,
     "--target",
-    target,
+    item,
     "--repo-dir",
     cwd,
     "--assets",
@@ -201,13 +207,7 @@ function setup(t: TestContext, extra: string, priorRepo?: string) {
   }
   function compare(rows: Row[], refs: unknown = map, scope = "base", risk = "low") {
     const actual = run(rows, refs, scope, risk);
-    const oracle = join(dir, "python.jsonl");
-    fs.writeFileSync(oracle, rows.map((r) => JSON.stringify(r) + "\n").join(""));
-    const flags = args.map((arg) =>
-      arg === path ? oracle : arg === receipt ? receipt + ".py" : arg,
-    );
-    fs.rmSync(receipt + ".py", { force: true });
-    const expected = runPy([...flags, "--risk", risk], cwd, env);
+    const { expected, oracle } = python(rows, risk);
     assert.deepEqual(actual, {
       ...expected,
       stdout: expected.stdout.replaceAll(oracle, path),
@@ -222,5 +222,15 @@ function setup(t: TestContext, extra: string, priorRepo?: string) {
     }
     return actual;
   }
-  return { row, invoke, invokeLocal, run, held, path, receipt, compare, deferred };
+  function python(rows: Row[], risk = "low") {
+    const oracle = join(dir, "python.jsonl");
+    fs.writeFileSync(oracle, rows.map((r) => JSON.stringify(r) + "\n").join(""));
+    const flags = args.map((arg) =>
+      arg === path ? oracle : arg === receipt ? receipt + ".py" : arg,
+    );
+    fs.rmSync(receipt + ".py", { force: true });
+    const expected = runPy([...flags, "--risk", risk], cwd, env);
+    return { expected, oracle };
+  }
+  return { row, invoke, invokeLocal, run, held, path, receipt, compare, deferred, python };
 }

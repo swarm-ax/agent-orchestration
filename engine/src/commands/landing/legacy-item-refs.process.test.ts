@@ -270,3 +270,28 @@ void test("an unassociated PR URL needs the full identity projection", (t) => {
   const { row, deferred } = fixture(t);
   deferred([{ ...row, ref: "https://github.com/org/demo/pull/7" }], {});
 });
+
+for (const host of ["github.com", "gitlab.com"]) {
+  const endpoint = host + "/org/demo";
+  const item = endpoint + "#7";
+  void test("PR URL checkout advisory respects shared numbers on " + host, (t) => {
+    const { row, compare } = fixture(t, "", undefined, endpoint);
+    const ref = "https://" + endpoint + "/pull/7";
+    const result = compare([{ ...row, ref }], { [item]: { ...owner, ref } });
+    const shadow = host === "github.com" ? "same" : "unresolved";
+    assert.ok(result.stdout.includes("current=distinct shadow=" + shadow));
+  });
+  void test("qualified .git owner cannot approve on " + host, (t) => {
+    const { row, invoke, python, path, receipt } = fixture(t, "", undefined, endpoint);
+    const ref = endpoint + ".git#7";
+    const rows = [{ ...row, ref }];
+    const actual = invoke(rows, { [item]: { ...owner, ref } });
+    const { expected } = python(rows);
+    assert.equal(expected.exitCode, 3, expected.stdout);
+    assert.ok(expected.stdout.includes("record a full review"), expected.stdout);
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.ok(!fs.existsSync(receipt));
+    assert.ok(!fs.existsSync(path + ".reviews.lock.sqlite"));
+    assert.equal(fs.readFileSync(path, "utf8"), JSON.stringify(rows[0]) + "\n");
+  });
+}
