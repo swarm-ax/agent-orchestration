@@ -11,7 +11,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
-import process from "node:process";
 import test from "node:test";
 
 import fc from "fast-check";
