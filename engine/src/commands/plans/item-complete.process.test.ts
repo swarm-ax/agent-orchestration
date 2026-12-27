@@ -1,12 +1,21 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  readdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 
+import { runPlansItem } from "./entry.ts";
 import { type Case, NOW, plan, row, runCases } from "./item-harness.process.test.ts";
 
 const active = "| a | First | in progress | #1 | no | child |  |  |  |";
@@ -31,6 +40,14 @@ const complete = (
 });
 
 await runCases([
+  complete("preserves astral text in another item’s receipt", {
+    [launch]: { ...bound, item: "b", state: "pending 🚀𠀀" },
+  }),
+  complete("missing canonical column", undefined, [], {
+    files: { "p.md": plan([active]).replace("| Note |", "| Extra |") },
+    defers: true,
+    reason: "unsupported Items table",
+  }),
   complete("creates receipt and rewrites plan", undefined, [row("b", "Next")]),
   complete("reports bound worker", { [launch]: bound }),
   complete("advances successor", { [launch]: bound }, [row("b", "Next", "pending", "no", "a")]),
@@ -119,6 +136,32 @@ void test("Python and TypeScript completions preserve both rows and both receipt
         .sort(),
       ["a", "b"],
     );
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+void test("unreadable completion plan defers before locking", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "complete-mode-"));
+  try {
+    const path = join(cwd, "p.md");
+    writeFileSync(path, plan([active]), { mode: 0 });
+    try {
+      accessSync(path, constants.R_OK);
+      return;
+    } catch {
+      /* Enforced by this host. */
+    }
+    const result = runPlansItem(complete("mode").args, {
+      cwd,
+      home: cwd,
+      assetsPath: join(cwd, "assets.yaml"),
+      repoRoot: cwd,
+      env: {},
+    });
+    assert.equal(result.status, "defer");
+    assert.equal(result.reason.startsWith("handler failed:"), false);
+    assert.deepEqual(readdirSync(cwd), ["p.md"]);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

@@ -21,7 +21,15 @@ import {
   type PlansEnv,
 } from "./plan-file.ts";
 import { pendingRequests } from "./records.ts";
-import { isClosed, itemsLayout, render, stateKind, type Layout, type Row } from "./table.ts";
+import {
+  isClosed,
+  itemsLayout,
+  render,
+  stateKind,
+  Unsupported,
+  type Layout,
+  type Row,
+} from "./table.ts";
 
 const SPEC: Spec = {
   command: "item",
@@ -175,5 +183,13 @@ export function completeEvent(
     ]);
   const path = locateNamed(env, name) ?? deferNow("item mode");
   const event = { item, thread, step, target, key: transition("complete", item, thread, step) };
-  return editPlan(env, path, (plan) => decide({ env, host, stamp, event }, plan), true);
+  try {
+    return editPlan(env, path, (plan) => decide({ env, host, stamp, event }, plan), true);
+  } catch (error) {
+    if (error instanceof Unsupported) return deferNow("unsupported Items table");
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EACCES" || code === "EPERM")
+      return deferNow("plan unreadable for a reason other than absence");
+    throw error;
+  }
 }

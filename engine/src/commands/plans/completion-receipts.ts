@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 
-import { pythonRegex } from "../../parity/regex.ts";
 import { writeAtomic } from "../board/snapshot.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { pendingRequests, readReceipts } from "./records.ts";
@@ -15,9 +14,19 @@ export type Receipt = {
   retired?: string;
 };
 export type Book = Record<string, Receipt>;
-const nonAscii = pythonRegex(String.raw`[^\x00-\x7e]`, "g");
-const ascii = (text: string) =>
-  text.replace(nonAscii, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+
+// json.dumps(ensure_ascii=True) escapes both UTF-16 units of an astral character.
+function ascii(text: string): string {
+  let result = "";
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x7e) continue;
+    result += text.slice(start, i) + "\\u" + code.toString(16).padStart(4, "0");
+    start = i + 1;
+  }
+  return result + text.slice(start);
+}
 export const dump = (book: Book): string => ascii(JSON.stringify(book, null, 2)) + "\n";
 
 export function transition(kind: string, ...parts: (string | string[])[]): string {
