@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -90,29 +90,37 @@ await test("records with a wrong field type are rejected instead of graded", asy
     );
 });
 
-await test("an interrupt stops the agent command instead of leaving it running", async () => {
-  const marker = join(mkdtempSync(join(tmpdir(), "evals-marker-")), "pid");
+await test("an interrupt stops the agent command instead of leaving it running", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "evals-marker-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const marker = join(dir, "pid");
   const command = script(
-    `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, String(process.pid)); setInterval(() => undefined, 1000)`,
+    `import { renameSync, writeFileSync } from "node:fs";
+     const marker = ${JSON.stringify(marker)};
+     writeFileSync(marker + ".tmp", String(process.pid));
+     renameSync(marker + ".tmp", marker);
+     setInterval(() => undefined, 1000);`,
   );
-  const running = processAgent(command, 20000)(request);
-  for (let wait = 0; wait < 250 && !existsSync(marker); wait += 1)
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.ok(existsSync(marker), "the adapter never started");
-  process.emit("SIGINT");
-  await assert.rejects(running, action);
-  const pid = Number(readFileSync(marker, "utf8"));
-  let alive = true;
-  const deadline = Date.now() + 5000;
-  while (alive && Date.now() < deadline) {
-    try {
-      process.kill(pid, 0);
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    } catch {
-      alive = false;
-    }
+  const started = Promise.withResolvers<void>();
+  const watcher = watch(dir, () => {
+    if (existsSync(marker)) started.resolve();
+  });
+  watcher.once("error", started.reject);
+  try {
+    const running = processAgent(command, 20_000)(request);
+    await Promise.race([started.promise, running]);
+    const pid = Number(readFileSync(marker, "utf8"));
+    assert.ok(Number.isSafeInteger(pid) && pid > 0, "expected a complete adapter PID");
+    process.emit("SIGINT");
+    await assert.rejects(running, /^Error: action: the run was interrupted/u);
+    assert.throws(
+      () => process.kill(pid, 0),
+      { code: "ESRCH" },
+      "the adapter survived the interrupt",
+    );
+  } finally {
+    watcher.close();
   }
-  assert.equal(alive, false, "the adapter survived the interrupt");
 });
 
 await test("a descendant that keeps stdout open after the adapter exits cannot hang the trial", async () => {

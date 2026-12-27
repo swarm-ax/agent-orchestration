@@ -6,6 +6,7 @@ import multiprocessing
 from multiprocessing.connection import wait
 import os
 from pathlib import Path
+from threading import BrokenBarrierError
 from time import monotonic, perf_counter, sleep
 import tempfile
 import unittest
@@ -136,13 +137,22 @@ class TestConcurrencyContract(unittest.TestCase):
                     fixture.ranking(compare=compare)
                 context = multiprocessing.get_context("fork")
                 ledger_start = context.Barrier(writers + 3)
-                barriers = (ledger_start, context.Barrier(writers), context.Barrier(writers))
+                barriers = (ledger_start, context.Barrier(writers + 1), context.Barrier(writers + 1))
                 arguments = [(fixture, barriers, timeout, i, delay) for i, delay in enumerate(offsets)]
                 arguments.extend((fixture, barriers, timeout, i, 0.) for i in (-1, -2))
+                started_phase = monotonic()
+                phase_durations = []
                 with processes(mixed_worker, arguments) as children:
-                    deadline = monotonic() + timeout
-                    ledger_start.wait(timeout)
-                    results = [receive(channel, deadline) for _, channel in children]
+                    for phase, barrier in zip(("start ledger", "start plan", "start assets"), barriers):
+                        try:
+                            barrier.wait(timeout)
+                        except BrokenBarrierError as exc:
+                            raise AssertionError(f"{tier}/{arrival}: workers could not {phase}") from exc
+                        handoff = monotonic()
+                        phase_durations.append(handoff - started_phase)
+                        started_phase = handoff
+                    results = [receive(channel, started_phase + timeout) for _, channel in children]
+                    phase_durations.append(monotonic() - started_phase)
                 self.assert_writes(fixture, writers, scale, results)
                 samples = defaultdict(list)
                 self.assert_rotation_syncs(fixture, results[:writers])
@@ -154,8 +164,9 @@ class TestConcurrencyContract(unittest.TestCase):
                 report_metrics(tier, arrival, writers, scale, probe, timeout, samples)
                 wall = perf_counter() - start
                 print(f"concurrency {tier} {arrival}: {wall:.2f}s wall", flush=True)
-                if wall > .35 * timeout:
-                    print(f"warning: passing concurrency phase {tier}/{arrival} used {wall / timeout:.0%} "
+                slowest_phase = max(phase_durations)
+                if slowest_phase > .35 * timeout:
+                    print(f"warning: slowest worker phase for {tier}/{arrival} used {slowest_phase / timeout:.0%} "
                           "of its process timeout", flush=True)
 
     def assert_rotation_syncs(self, fixture, writer_results):

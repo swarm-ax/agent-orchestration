@@ -113,12 +113,12 @@ await test("C1: engine tick then Python board matches Python tick then board (pr
     const argv = ["--snapshot", "s.json", "--now", DAY1];
     const pyTick = pyRun(box, ["tick", ...argv]);
     assert.equal(pyTick.status, 0, pyTick.stderr);
-    const pyBoard = pyRun(box, ["board"]);
+    const pyBoard = pyRun(box, ["board", "--now", DAY1]);
     rmSync(box.state);
     const nat = natTick(box, argv);
     assert.equal(nat.status, "handled", JSON.stringify(nat));
     assert.equal(nat.exitCode, 0);
-    const natBoard = pyRun(box, ["board"]);
+    const natBoard = pyRun(box, ["board", "--now", DAY1]);
     assert.equal(natBoard.status, pyBoard.status);
     assert.equal(natBoard.stderr, pyBoard.stderr);
     assert.equal(natBoard.stdout, pyBoard.stdout);
