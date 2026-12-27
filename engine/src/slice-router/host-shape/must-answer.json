@@ -1242,7 +1242,7 @@
       ".",
       "--dry-run"
     ],
-    "expect": "deferred: repo aliases need Python",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -1950,7 +1950,7 @@
   },
   {
     "args": ["failure", "boom", "--ref", "item-7", "--role", "implementer", "--repo", "."],
-    "expect": "deferred: repo aliases need Python",
+    "expect": "handled",
     "stage": 4
   },
   {

@@ -47,6 +47,8 @@ type Box = {
 type BoxOpts = {
   assets?: string | undefined;
   policy?: string | undefined;
+  folder?: string;
+  subdir?: boolean;
   repoName?: string | undefined;
 };
 type MatchOpts = BoxOpts & {
@@ -57,7 +59,7 @@ type MatchOpts = BoxOpts & {
 function makeBox(t: TestContext, opts?: BoxOpts): Box {
   const dir = mkdtempSync(join(tmpdir(), "ao-ac16c-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const [home, repo] = [join(dir, "home"), join(dir, "repo")];
+  const [home, repo] = [join(dir, "home"), join(dir, opts?.folder ?? "repo")];
   const state = join(home, ".local/state/agent-orchestration");
   mkdirSync(state, { recursive: true });
   mkdirSync(join(repo, ".agents"), { recursive: true });
@@ -69,13 +71,15 @@ function makeBox(t: TestContext, opts?: BoxOpts): Box {
   if (policyText !== "") writeFileSync(join(repo, ".agents/orchestration.md"), policyText);
   const gitEnv = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
   execFileSync("git", ["init", "-q", repo], { env: gitEnv });
-  if (policyText === "") {
+  if (policyText === "" && opts?.folder === undefined) {
     execFileSync(
       "git",
       ["-C", repo, "remote", "add", "origin", "https://github.com/acme/sample-repo.git"],
       { env: gitEnv },
     );
   }
+  const checkout = opts?.subdir === true ? join(repo, "src") : repo;
+  if (opts?.subdir === true) mkdirSync(checkout);
   const env: FailureEnv = {
     cwd: repo,
     assetsPath,
@@ -88,7 +92,7 @@ function makeBox(t: TestContext, opts?: BoxOpts): Box {
     skillVersion: "0.144.6",
     durable: false,
   };
-  return { dir, home, repo, assetsPath, ledger: join(home, "ledger.jsonl"), env };
+  return { dir, home, repo: checkout, assetsPath, ledger: join(home, "ledger.jsonl"), env };
 }
 
 function runPy(box: Box, argv: string[], extraEnv?: Record<string, string>) {
@@ -101,6 +105,7 @@ function runPy(box: Box, argv: string[], extraEnv?: Record<string, string>) {
       LANG: "C.UTF-8",
       AGENT_ORCHESTRATION_ASSETS: box.assetsPath,
       ...extraEnv,
+      AO_ENGINE: "python",
     },
   });
   return { code: res.status ?? -1, stdout: res.stdout, stderr: res.stderr };
@@ -486,6 +491,36 @@ await test("unreadable provider, missing role, Repo-name unknown, missing policy
   assert.equal(existsSync(skipBox.ledger), false);
 });
 
+const aliasAssets =
+  CAP_ASSETS + "preferences:\n  ledger:\n    repo_aliases:\n      sample-repo: demo\n";
+const aliasArgs = ["--ref", "alias", "--role", "implementer", "--now", NOW, "--full"];
+
+await test("failure aliases policy names and counts previous names in retry history", (t) => {
+  for (const [message, cls] of [
+    ["boom", "unknown"],
+    ["rate limit hit", "rate-limit"],
+  ] as const) {
+    const box = assertMatchesPy(t, [message, ...aliasArgs], {
+      assets: aliasAssets,
+      subdir: cls === "rate-limit",
+      seed: [completeRow("alias", cls)],
+    });
+    assert.equal(readRows(box.ledger).at(-1)?.repo, "demo");
+  }
+});
+
+await test("failure distinguishes a self-aliased worktree from an unmapped one", (t) => {
+  for (const mapped of [true, false]) {
+    const box = assertMatchesPy(t, ["boom", ...aliasArgs], {
+      folder: "wt-123",
+      policy: "",
+      assets: aliasAssets + (mapped ? "      wt-123: wt-123\n" : ""),
+    });
+    assert.equal(readRows(box.ledger).at(-1)?.repo, mapped ? "wt-123" : undefined);
+    if (!mapped) assert.equal(existsSync(box.ledger), false);
+  }
+});
+
 await test("defer-before-write emits zero output, no lockfile, unmutated ledger, clean writeGuard", (t) => {
   const cases: {
     name: string;
@@ -494,6 +529,16 @@ await test("defer-before-write emits zero output, no lockfile, unmutated ledger,
     policy?: string;
     ledgerBody?: string;
   }[] = [
+    {
+      name: "URL reference",
+      argv: ["boom", "--ref=https://user:credential@example.org/project", "--role", "implementer"],
+      assets: aliasAssets,
+    },
+    {
+      name: "unsupported alias",
+      argv: ["boom", "--ref", "d1", "--role", "implementer"],
+      assets: aliasAssets + "      '🚀': demo\n",
+    },
     {
       name: "catalog",
       argv: ["boom", "--ref", "d2", "--role", "implementer", "--catalog", "/tmp/cat.yaml"],
@@ -526,6 +571,7 @@ await test("defer-before-write emits zero output, no lockfile, unmutated ledger,
     resetWrite();
     const res = runFailureCommand([...c.argv, "--ledger", box.ledger, "--repo", box.repo], box.env);
     assert.equal(res.status, "defer", `${c.name}: expected defer, got ${JSON.stringify(res)}`);
+    assert.equal(JSON.stringify(res).includes("credential"), false);
     assert.equal(readFileSync(box.ledger, "utf8"), initial, `${c.name}: ledger mutated`);
     assert.deepEqual(
       readdirSync(box.home).filter((n) => n.includes(".lock")),
@@ -534,4 +580,12 @@ await test("defer-before-write emits zero output, no lockfile, unmutated ledger,
     );
     assert.equal(writeGuard(["failure"]), undefined, `${c.name}: writeGuard tripped`);
   }
+});
+
+await test("failure records the provider alias and canonical instance like Python", (t) => {
+  const assets = BASE_ASSETS + "    aliases: [local-worker]\n";
+  const box = assertMatchesPy(t, ["boom", ...aliasArgs, "--provider", "local-worker"], { assets });
+  const row = readRows(box.ledger).at(-1);
+  assert.equal(row?.provider, "local-worker");
+  assert.equal(row.provider_instance, "claude");
 });

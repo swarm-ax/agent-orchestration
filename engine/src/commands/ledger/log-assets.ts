@@ -13,8 +13,8 @@ import {
 } from "../../core/entry.ts";
 import { assetView, effectivePreferences, openAssets } from "../../host/assets.ts";
 import { plainNode } from "../../host/text.ts";
-import type { HostInput } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { aliasRepo, repoAliases } from "../landing/identity.ts";
 import { fromCwd, readBounded, textOf } from "../ops/files.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
@@ -116,6 +116,7 @@ function checkProviders(assets: YamlMap, reader: boolean): void {
   }
 }
 
+type HostInput = Parameters<typeof openAssets>[0];
 type Names = Pick<LogAssets, "repoKey" | "pool">;
 
 const named = (value: YamlValue | undefined): boolean =>
@@ -184,15 +185,40 @@ export function logAssets(
   reader = false,
   scoped = false,
 ): LogAssets {
+  const input = { cwd, assetsPath: given, env };
+  const view = readStorage(input, reader, scoped);
+  return { ...view, ...namesOf(input, view.assets, scoped) };
+}
+
+export function failureAssets(
+  cwd: string,
+  given: string,
+  env: Readonly<Record<string, string | undefined>>,
+  provider: string | undefined,
+): LogAssets & { aliases: ReadonlyMap<string, string> } {
+  const input = { cwd, assetsPath: given, env };
+  const view = readStorage(input, true, false);
+  const aliases = repoAliases(view.assets);
+  const pool =
+    provider !== undefined && pools(view.assets).some(([, p]) => p.has("aliases"))
+      ? namesOf(input, view.assets, false).pool
+      : (id: string) => ownPool(view.assets, id);
+  return { ...view, aliases, pool, repoKey: (name: string) => aliasRepo(name, aliases) ?? name };
+}
+
+function readStorage(
+  input: HostInput,
+  reader: boolean,
+  scoped: boolean,
+): Omit<LogAssets, "repoKey" | "pool"> {
+  const { cwd, assetsPath: given, env } = input;
   const path = resolve(cwd, given);
   if (given.startsWith("~") || given.startsWith("//")) deferNow("assets path needs Python");
   if (!["", "0", "1"].includes(env.AO_LEDGER_INDEX ?? "")) deferNow("AO_LEDGER_INDEX is invalid");
   const opened = fromCwd(cwd, given);
-  const input = { cwd, assetsPath: given, env };
   if (isAbsent(opened)) {
     const none = new Map();
-    const names = namesOf(input, none);
-    return { path, present: false, assets: none, text: "", rotateAt: ROTATE_BYTES, ...names };
+    return { path, present: false, assets: none, text: "", rotateAt: ROTATE_BYTES };
   }
   const content = textOf(readBounded(opened, MAX_BYTES), MAX_BYTES);
   if (content === undefined || oddStorageText(content)) deferNow("assets need Python to read");
@@ -210,8 +236,7 @@ export function logAssets(
   ) {
     parseAssets(content, opened, plainNode, false, true);
   }
-  const names = namesOf(input, assets, scoped);
-  return { path, present: true, assets, text: content, rotateAt: rotateAt(raw), ...names };
+  return { path, present: true, assets, text: content, rotateAt: rotateAt(raw) };
 }
 
 /** `canonicalize_receipt`: the `provider_instance` a select carries, if any. */

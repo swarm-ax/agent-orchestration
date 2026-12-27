@@ -203,13 +203,17 @@ function commonRepoPath(where: Where, fallback?: string): string | undefined {
 }
 
 /** Checkout identity for a review receipt, resolved independently of any explicit name. */
-export function reviewCheckoutRepo(where: Where, aliases: Aliases): string | undefined {
+export function reviewCheckoutRepo(
+  where: Where,
+  aliases: Aliases,
+  fallback?: string,
+): string | undefined {
   const named = checkoutPolicy(where, true).fields.get("Repo-name");
   if (named !== undefined && validRepoName(named)) return aliasRepo(named, aliases) ?? named;
   const alias = (name: string): string | undefined => aliases.get(name);
   const remote = remoteRepo(where, alias);
   if (remote !== undefined) return remote;
-  const path = commonRepoPath(where);
+  const path = commonRepoPath(where, fallback);
   return path === undefined ? undefined : derivedName(path, alias);
 }
 
