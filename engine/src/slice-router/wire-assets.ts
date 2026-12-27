@@ -8,6 +8,7 @@ import {
   type ReadBytes,
   type YamlValue,
 } from "../core/entry.ts";
+import { pythonOutputIsUtf8 } from "../host/text.ts";
 import { lossy, lossyEnvironment } from "../rpc-wire.ts";
 import {
   NODE_SLICES,
@@ -88,9 +89,10 @@ export function optedIn(
   read: ReadBytes,
   options: RuntimeOptions,
 ): { assets: unknown; engine: RuntimeSettings["engine"]; released: boolean } | undefined {
+  if (env.AO_ENGINE === "python") return undefined;
   if (argv.some(lossy) || lossyEnvironment()) return undefined; // the bridge refuses with its message
   const path = knownAssetsPath(env);
-  if (path === undefined) return undefined;
+  if (path === undefined || !pythonOutputIsUtf8(env)) return undefined;
   const loaded = wireAssets(path, read);
   if ("error" in loaded) return undefined;
   const settings = runtimeSettings(loaded.assets, env, options);

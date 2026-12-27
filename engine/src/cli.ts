@@ -2,12 +2,18 @@ import process from "node:process";
 import { parseArgs } from "node:util";
 
 import { runRoute } from "./cli-routes.ts";
+import { pythonOutputIsUtf8 } from "./host/text.ts";
 import { main } from "./main.ts";
 
 const planCommands = new Set(["capsule", "compact", "lookup", "ready", "sync"]);
 
 async function landHelp(command: string | undefined, args: string[]): Promise<number | undefined> {
-  if (command === "land-check" && args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+  if (
+    command === "land-check" &&
+    args.length === 1 &&
+    (args[0] === "--help" || args[0] === "-h") &&
+    pythonOutputIsUtf8(process.env)
+  ) {
     const { landCheckCmd } = await import("./commands/landing/node-compositor.ts");
     const result = landCheckCmd(args, { cwd: process.cwd(), env: process.env });
     if (result.status === "handled") {

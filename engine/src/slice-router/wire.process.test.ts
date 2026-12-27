@@ -140,6 +140,21 @@ await test("preferences.runtime.engine opts in the same way", () => {
   expectBridge(["classify", ...rubric], {}, engine("hybrid"));
 });
 
+await test("the CLI leaves direct help to Python outside UTF-8 output", () => {
+  for (const vars of [
+    { LANG: "en_US.ISO-8859-1" },
+    { LANG: "C", PYTHONUTF8: "0" },
+    { PYTHONIOENCODING: "latin-1" },
+  ]) {
+    for (const command of ["severity", "policy", "land-check"]) {
+      expectBridge([command, "--help"], { ...vars, AO_ENGINE: "ts" }, engine("ts"));
+    }
+  }
+  for (const LANG of ["C.UTF-8", "C", "POSIX"]) {
+    expectHandled(["severity", "--help"], { LANG, AO_ENGINE: "ts" }, engine("ts"));
+  }
+});
+
 await test("under hybrid, a later stage and a python slice override run the bridge", () => {
   expectBridge(["operator-turn", "acquire", "--owner", "t-1"], { AO_ENGINE: "hybrid" });
   const pinned = `${engine("hybrid")}    slice_overrides:\n      classify: python\n`;

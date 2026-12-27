@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { prepareBridgeArgv } from "./bridge-discovery.ts";
 import { runNodePorted } from "./wire-node.ts";
 import { runPorted, type Dispatch, type Follow, type WireOptions } from "./wire.ts";
 
@@ -276,6 +277,78 @@ const cutover = {
   allowPython: false,
   lastPython: { tag: "v0.0.0-fixture", migrationReference: "references/no-python.md" },
 } as const;
+
+await test("router encoding admission precedes asset reads, handlers, shadow sampling and hooks", async () => {
+  const follow: Follow = () => assert.fail("follow hook ran");
+  for (const vars of [
+    { LANG: "en_US.ISO-8859-1" },
+    { LANG: "C", PYTHONUTF8: "0" },
+    { LANG: "C.UTF-8", PYTHONIOENCODING: "latin-1" },
+  ]) {
+    for (const [AO_ENGINE, over] of [
+      [undefined, {}],
+      ["ts", {}],
+      ["hybrid", {}],
+      [undefined, cutover],
+    ] as const) {
+      for (const argv of [
+        ["severity", "--help"],
+        ["policy", "--help"],
+        ["classify"],
+        ["review-round"],
+      ]) {
+        const { log, options } = harness({
+          ...over,
+          env: { ...env, AO_ENGINE, ...vars },
+          follow: new Map([["review-round", follow]]),
+          beforeRun: () => assert.fail("bridge hook ran"),
+          python: () => assert.fail("shadow comparison ran"),
+          random: () => assert.fail("shadow sampling ran"),
+        });
+        const standalone = options.allowPython === false;
+        assert.equal(await runPorted(argv, options), standalone ? 1 : undefined);
+        assert.deepEqual(
+          [log.reads, log.loads, log.out, log.err],
+          [0, 0, "", standalone ? "error: Python output is not UTF-8\n" : ""],
+        );
+      }
+    }
+  }
+});
+
+await test("Python bridge preparation leaves non-UTF-8 commands untouched", () => {
+  const argv = ["select", "--role", "reviewer"];
+  let reads = 0;
+  const read = () => {
+    reads++;
+    return engine("hybrid")();
+  };
+  for (const vars of [{ AO_ENGINE: "hybrid", PYTHONUTF8: "0" }, { AO_ENGINE: "python" }]) {
+    assert.deepEqual(prepareBridgeArgv(argv, { env: { ...env, LANG: "C", ...vars }, read }), {
+      status: "run",
+      argv,
+    });
+  }
+  assert.equal(reads, 0);
+});
+
+await test("ordinary locales still read assets and answer through either router path", async () => {
+  for (const LANG of ["C.UTF-8", "C", "POSIX"]) {
+    for (const over of [{}, cutover]) {
+      const { log, options } = harness({ ...over, env: { ...env, LANG } });
+      assert.equal(await runPorted(["classify"], options), 3);
+      assert.deepEqual([log.reads, log.loads, log.out, log.err], [1, 1, "out\n", "err\n"]);
+    }
+  }
+});
+
+await test("AO_ENGINE=python bypasses the slice router even with TypeScript assets", async () => {
+  for (const LANG of ["C.UTF-8", "en_US.ISO-8859-1"]) {
+    const { log, options } = harness({ env: { ...env, LANG, AO_ENGINE: "python" } });
+    assert.equal(await runPorted(["classify"], options), undefined);
+    assert.deepEqual([log.reads, log.loads, log.out, log.err], [0, 0, "", ""]);
+  }
+});
 
 await test("TypeScript-only wiring handles absent assets and missing HOME", async () => {
   for (const over of [

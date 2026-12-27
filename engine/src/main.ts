@@ -6,6 +6,7 @@ import type { SelectCapture } from "./commands/ops/discover.ts";
 import { standaloneHelpText } from "./commands/shared/standalone-help.ts";
 import { dispatch, dispatchAndWait } from "./dispatcher.ts";
 import { contractStream } from "./encoding.ts";
+import { pythonOutputIsUtf8 } from "./host/text.ts";
 import { reviewStream } from "./reviews.ts";
 import { prepareBridgeArgv } from "./slice-router/bridge-discovery.ts";
 
@@ -110,7 +111,7 @@ async function runCommand(
   native: boolean | undefined,
 ): Promise<number | undefined> {
   const help = standaloneHelpText(argv);
-  if (help !== undefined) {
+  if (help !== undefined && pythonOutputIsUtf8(process.env)) {
     process.stdout.write(help);
     return 0;
   }
