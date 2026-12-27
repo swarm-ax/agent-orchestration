@@ -98,7 +98,7 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
   };
   add(a["run_id"]);
   add(p.attestation["run_id"]);
-  const rounds = new Map<string | number, guard.TailRow>();
+  const rounds = new Map<string, guard.TailRow>();
   const matched: (readonly [number, guard.TailRow])[] = [];
   for (const [position, r] of entries) {
     const row = reviewRow(r, { allowFloat: true });
@@ -116,7 +116,7 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
     for (const k of ["run_id", "worker_run", "selection", "review_run"]) add(r.get(k));
   }
   for (const [pos, row] of historical(matched, { evidence: roundEvidence }))
-    rounds.set(runKey(row.run_id) ?? pos, row);
+    rounds.set(JSON.stringify([row.ref, runKey(row.run_id) ?? pos]), row);
   checkBudget(p, [...rounds.values()]);
   scope.checkRanges?.([...rounds.values()], entries);
   const invalidates = guard.createInvalidates({ ...target, targetRunIds: [...runs] });

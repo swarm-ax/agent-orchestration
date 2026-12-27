@@ -223,7 +223,7 @@ export function fullRanges(rawRc: RC, rows: Rows, base: string, head: string): M
       else equiv.set(label(old), kind || "equivalent patch");
       return true;
     });
-  if (rows.some(deltas.hasEvidence)) {
+  if (rows.some((r) => r.ref !== rc.pol.lp.legacyItem?.ref && deltas.hasEvidence(r))) {
     const lines = reports(text, equiv, target, rc);
     return deltas.landing(rc, rows, reviews, target, lines);
   }
@@ -323,9 +323,12 @@ function checkRangeObjects(rc: RC, rows: Rows, base: string, head: string): void
 
 // A stale rebase without a matching review still needs Python. Decide before reviews.lock.
 export function checkRanges(context: () => RC & { catalog: Catalog }, rows: Row[], a: Row): void {
-  if (!rows.some(deltas.hasEvidence) && rows.every((r) => r.base === a.base && r.head === a.head))
-    return;
+  const exact = rows.every((r) => r.base === a.base && r.head === a.head);
+  if (exact && !rows.some(deltas.hasEvidence)) return;
   const rawRc = context();
+  // landingRows rejects legacy deltas and nonempty or malformed resolutions before classification.
+  const legacy = rawRc.pol.lp.legacyItem;
+  if (exact && legacy && rows.every((r) => r.ref === legacy.ref || !deltas.hasEvidence(r))) return;
   const rc = { ...rawRc, git: deltas.strict(rawRc.git) };
   if (rows.some((r) => rev.truthy(r.cap_decision))) defer("cap decision");
   if (rows.some((r) => r.ref !== rc.pol.lp.ref || r.base === r.head || !rev.reviewRowShape(r)))
