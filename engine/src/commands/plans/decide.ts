@@ -131,7 +131,7 @@ export function runPlansDecide(argv: readonly string[], env: PlansEnv): CommandR
       );
       if (result.status === "handled" && result.exitCode === 0) {
         const notes = gate.record();
-        if (notes.length > 0) return { ...result, stdout: notes.join("\n") + "\n" + result.stdout };
+        if (notes.length > 0) return handled(0, [...notes, result.stdout.slice(0, -1)]);
       }
       return result;
     } catch (error) {
