@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, posix, resolve } from "node:path";
 import test from "node:test";
 
 import {
   SOURCE_HASH_INPUTS,
   computeSourceHash,
+  extractRelativeImports,
   sourceInputSelectionPaths,
   walkClosure,
   type RepoSnapshot,
@@ -315,6 +316,14 @@ function nativeBuildList(repoRoot: string) {
     return closure;
   };
   const buildInputs = inputsOf(read(NATIVE_ENTRY));
+  assert.ok(buildInputs.size > 1 && buildInputs.has(NATIVE_ENTRY), "the build has no inputs");
+  for (const file of buildInputs) {
+    if (!file.endsWith(".ts")) continue;
+    for (const spec of extractRelativeImports(read(file), file)) {
+      const target = posix.join(posix.dirname(file), spec);
+      assert.ok(buildInputs.has(target), `${file} imports ${target}, not in the build's inputs`);
+    }
+  }
   const missing = (specs: readonly string[], inputs = buildInputs) => {
     const selected = new Set(listed(...specs));
     return [...inputs].filter((path) => !selected.has(path)).sort();
@@ -328,13 +337,16 @@ function assertListCoversBuild(repoRoot: string): ReadonlySet<string> {
   assert.deepEqual(missing(specs), []);
   assert.deepEqual(missing(specs.toReversed()), []);
   const selects = new Map(specs.map((spec) => [spec, listed(spec)]));
+  let checked = 0;
   for (const input of buildInputs) {
+    checked++;
     const others = specs.filter((spec) => selects.get(spec)?.includes(input) !== true);
     const gap = missing(others);
     assert.ok(gap.includes(input), `the list without ${input} must leave a gap`);
     assert.deepEqual(missing([...others, ...gap.map((path) => `:(glob)${path}`)]), []);
     assert.deepEqual(missing([...others, ...gap.map((path) => `${dirname(path)}/`)]), []);
   }
+  assert.equal(checked, buildInputs.size);
   return buildInputs;
 }
 
@@ -362,7 +374,9 @@ void test("native_build still covers the build after git renames one of its inpu
   }
   git("init", "-q");
   git("add", "-A");
+  let renames = 0;
   for (const input of inputs.filter((path) => path !== NATIVE_ENTRY)) {
+    renames++;
     const renamed = input.replace(/\.[^./]+$/u, "-renamed$&");
     git("mv", input, renamed);
     for (const path of git("ls-files").trim().split("\n")) {
@@ -373,4 +387,5 @@ void test("native_build still covers the build after git renames one of its inpu
     const covered = assertListCoversBuild(root);
     assert.ok(covered.has(renamed) && !covered.has(input), renamed);
   }
+  assert.equal(renames, nativeBuildList(repoRoot).buildInputs.size - 1);
 });
