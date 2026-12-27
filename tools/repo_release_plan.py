@@ -100,9 +100,9 @@ def landed_release_drift(root, run, sha, out):
     return None
 
 
-def release_resume(state, sha=None):
-    accepted = sha if sha is not None else state.get("accept_landed")
-    resume = state["resume"] if sha is not None else state["retry"]
+def release_resume(state):
+    accepted = state.get("accept_landed")
+    resume = state["retry"]
     return resume if accepted is None else f"{resume} --accept-landed {shlex.quote(accepted)}"
 
 
@@ -125,9 +125,12 @@ def check_landed_drift(root, run, state, version, sha, *, active=None, obsolete_
     reason = (f"--accept-landed must name the full landed SHA {sha}"
               if state.get("accept_landed") is not None else "release drift requires acceptance")
     inspect = f"{cut}..{parent}" if cut else f"the landed release {sha} (missing Release-Cut)"
-    raise ReleaseCutError(f"{reason}; action: inspect {inspect}. To accept, run {release_resume(state, sha)}. "
+    resume = state.get("resume") or queue_resume_command(
+        root, state.get("wait_seconds", DEFAULT_RELEASE_WAIT), state.get("replay_summary_path")
+    )
+    raise ReleaseCutError(f"{reason}; action: inspect {inspect}. To accept, run {resume} --accept-landed {sha}. "
                           f"To skip, land a fix PR with a fragment, keep the landed release commit, "
-                          f"then run {state['resume']} --skip-landed {sha}")
+                          f"then run {resume} --skip-landed {sha}")
 
 
 def preview_landed_hold(root, run, state, sha):
