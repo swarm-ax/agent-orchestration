@@ -142,7 +142,7 @@ preferences:
     # retention_enabled: false  # legacy setting, defaults to false
     # retention_days: 90  # legacy setting, defaults to 90 days
     rotate_bytes: 2097152  # 0 disables rotation of the main stream
-    usage_rotate_bytes: 33554432  # 0 disables rotation of the usage stream
+    # usage_rotate_bytes: 33554432  # legacy setting, defaults to 32 MiB
     # Index settings may differ per process. Indexing needs hybrid/TS and a trusted native entry
     # (a checkout with its pinned Node also works).
     index: true  # enable eligible reads; AO_LEDGER_INDEX=0 rolls back to scanning

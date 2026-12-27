@@ -88,13 +88,12 @@ function differential(cases: Case[]): void {
       const [exitCode, stdout, stderr] = answers[at] ?? [-1, "", ""];
       if (spec.accepted) {
         assert.equal(exitCode, 0, spec.name);
-        assert.ok(!stdout.includes("retired and will stop applying"), spec.name);
-        const warnings = (spec.retired ?? [])
-          .map(
-            (key) =>
-              `warning: preferences.${key} is retired and will stop applying. Remove preferences.${key} from the assets YAML and delete any parent mapping it empties.\n`,
-          )
-          .join("");
+        assert.ok(!stdout.includes("retired keys will stop applying"), spec.name);
+        const names = (spec.retired ?? []).map((key) => `preferences.${key}`).join(", ");
+        const warnings =
+          names === ""
+            ? ""
+            : `warning: retired keys will stop applying; remove from the assets YAML (and any mapping left empty): ${names}\n`;
         assert.deepEqual(
           port,
           {
@@ -260,6 +259,12 @@ await test("only validated legacy settings add retirement warnings to Python's r
         "rebalance",
         "release.notify",
       ],
+    },
+    {
+      name: "the usage rotation value an older example shipped",
+      body: preference("ledger.usage_rotate_bytes", "33554432"),
+      accepted: true,
+      retired: ["ledger.usage_rotate_bytes"],
     },
     {
       name: "explicitly disabled evidence store with other settings defaulted",

@@ -248,7 +248,8 @@ await test("_AO_RELEASED=1 answers proven check without comparison, while explic
     random: () => 0,
   });
   assert.equal(await runPorted(["check"], pinnedHybrid.options), 0);
-  assert.deepEqual([pinnedHybrid.log.out, pythonRuns], ["ok: engine\n", 1]);
+  // `check` is not compared: TypeScript adds retirement warnings Python lacks.
+  assert.deepEqual([pinnedHybrid.log.out, pythonRuns], ["ok: engine\n", 0]);
 
   const envHybrid = harness({
     read: () => undefined,
@@ -258,7 +259,7 @@ await test("_AO_RELEASED=1 answers proven check without comparison, while explic
     random: () => 0,
   });
   assert.equal(await runPorted(["check"], envHybrid.options), 0);
-  assert.deepEqual([envHybrid.log.out, pythonRuns], ["ok: engine\n", 2]);
+  assert.deepEqual([envHybrid.log.out, pythonRuns], ["ok: engine\n", 0]);
 
   for (const over of [
     { read: engine("python"), env: { ...stateEnv, _AO_RELEASED: "1" } },
