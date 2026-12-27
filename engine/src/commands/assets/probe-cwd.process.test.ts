@@ -7,7 +7,9 @@ import { test, type TestContext } from "node:test";
 import { pythonRegex } from "../../parity/regex.ts";
 import { probeCodex } from "./entry-probe-live.ts";
 import { runProbeCommand } from "./entry.ts";
+import { environmentProbes } from "./probe-live-defaults.ts";
 
+const PYTHON = "/usr/bin/python3";
 const ORCH = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
 const NOW = "2026-12-25T12:00:00+00:00";
 const FILE = "cfg/assets.yaml";
@@ -99,7 +101,7 @@ function compare(t: TestContext, flags: string[], initial?: string, sample = fal
     }
   }
   setup();
-  const py = spawnSync("python3", ["-B", ORCH, "probe", ...args], { cwd, env, encoding: "utf8" });
+  const py = spawnSync(PYTHON, ["-B", ORCH, "probe", ...args], { cwd, env, encoding: "utf8" });
   assert.ifError(py.error);
   assert.equal(py.status, sample ? 4 : 0, py.stderr + py.stdout);
   const expected = tree(cwd);
@@ -173,3 +175,169 @@ void test("provider filter still clears expired locks on other scoped pools", (t
       "    status: exhausted\n    exhausted_until: 2026-12-20T00:00:00+00:00\n  - id: codex",
     ),
   ));
+
+function compareOrDefer(
+  t: TestContext,
+  flags: string[],
+  envExtra: Record<string, string | undefined>,
+  setupFiles: (cwd: string) => void,
+  checkPy: (py: { status: number | null; stdout: string; stderr: string }, cwd: string) => void,
+) {
+  const base = fixture(t);
+  const env: Record<string, string | undefined> = { ...base.env, ...envExtra };
+  for (const [k, v] of Object.entries(env)) if (v === undefined) delete env[k];
+  const options = {
+    cwd: base.cwd,
+    env,
+    samplers: { codex: (cfg, now, ctx) => probeCodex(cfg, now, ctx, env) },
+  } satisfies NonNullable<Parameters<typeof runProbeCommand>[1]>;
+  const { cwd } = options;
+  const args = [...flags, "--now", NOW];
+  const prepare = () => {
+    fs.mkdirSync(cwd, { recursive: true });
+    setupFiles(cwd);
+  };
+  prepare();
+  const py = spawnSync(PYTHON, ["-B", ORCH, "probe", ...args], { cwd, env, encoding: "utf8" });
+  assert.ifError(py.error);
+  checkPy(py, cwd);
+  const expected = tree(cwd);
+  fs.rmSync(cwd, { recursive: true });
+  prepare();
+  const before = tree(cwd);
+  const got = runProbeCommand(args, options);
+  if (got.status === "defer") {
+    assert.deepEqual(tree(cwd), before);
+    return;
+  }
+  assert.deepEqual(got, {
+    status: "handled",
+    exitCode: py.status,
+    stdout: py.stdout,
+    stderr: py.stderr,
+  });
+  assert.deepEqual(tree(cwd), expected);
+}
+
+void test("F1: provider-specific codex_home fast-tier config.toml matches Python or defers", (t) => {
+  const assets = EMPTY + "  - id: codex\n    probe: {kind: codex, codex_home: custom}\n";
+  for (const flags of [["--provider", "codex"], ["--init"]]) {
+    compareOrDefer(
+      t,
+      flags,
+      {},
+      (cwd) => {
+        fs.mkdirSync(join(cwd, "cfg"), { recursive: true });
+        fs.writeFileSync(join(cwd, FILE), assets, { mode: 0o640 });
+        fs.mkdirSync(join(cwd, "custom"), { recursive: true });
+        fs.writeFileSync(join(cwd, "custom/config.toml"), 'service_tier = "fast"\n');
+      },
+      (py) => {
+        assert.equal(py.status, 0, py.stderr + py.stdout);
+        assert.ok(py.stdout.includes("custom/config.toml service_tier to default"));
+      },
+    );
+  }
+});
+
+void test("F2: codex harness scans unfiltered claude config_dir fast-tier settings", (t) => {
+  const assets =
+    EMPTY + "  - id: claude\n    probe: {kind: claude, config_dir: custom-claude}\n  - id: codex\n";
+  compareOrDefer(
+    t,
+    ["--provider", "codex"],
+    { T3CODE_THREAD_ID: undefined, CODEX_THREAD_ID: "codex-1" },
+    (cwd) => {
+      fs.mkdirSync(join(cwd, "cfg"), { recursive: true });
+      fs.writeFileSync(join(cwd, FILE), assets, { mode: 0o640 });
+      fs.mkdirSync(join(cwd, "custom-claude"), { recursive: true });
+      fs.writeFileSync(join(cwd, "custom-claude/settings.json"), '{"fastMode": true}\n');
+    },
+    (py) => {
+      assert.equal(py.status, 0, py.stderr + py.stdout);
+      assert.ok(py.stdout.includes("custom-claude/settings.json fastMode to false"));
+    },
+  );
+});
+
+void test("F3: whitespace-padded followup timestamp stamps seen_at or defers", (t) => {
+  const assets =
+    EMPTY +
+    '  - id: codex\nfollowups:\n  - kind: resume\n    after: " 2027-01-05T00:00:00+00:00 "\n    needs: T3\n';
+  compareOrDefer(
+    t,
+    ["--provider", "codex"],
+    {},
+    (cwd) => {
+      fs.mkdirSync(join(cwd, "cfg"), { recursive: true });
+      fs.writeFileSync(join(cwd, FILE), assets, { mode: 0o640 });
+    },
+    (py, cwd) => {
+      assert.equal(py.status, 0, py.stderr + py.stdout);
+      assert.ok(fs.readFileSync(join(cwd, FILE), "utf8").includes("seen_at:"));
+    },
+  );
+});
+
+void test("F4: empty PATH does not search cwd for agy while non-empty leading colon still does", (t) => {
+  const base = fixture(t);
+  const env = { ...base.env, PATH: "" };
+  const options = {
+    cwd: base.cwd,
+    env,
+    samplers: { codex: (cfg, now, ctx) => probeCodex(cfg, now, ctx, env) },
+  } satisfies NonNullable<Parameters<typeof runProbeCommand>[1]>;
+  const { cwd } = options;
+  const args = ["--init", "--now", NOW];
+  const prepare = () => {
+    fs.mkdirSync(cwd, { recursive: true });
+    fs.writeFileSync(join(cwd, "agy"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  };
+  prepare();
+  const py = spawnSync(PYTHON, ["-B", ORCH, "probe", ...args], { cwd, env, encoding: "utf8" });
+  assert.ifError(py.error);
+  assert.equal(py.status, 0, py.stderr + py.stdout);
+  const expected = tree(cwd);
+  fs.rmSync(cwd, { recursive: true });
+  prepare();
+  assert.equal(environmentProbes({ PATH: "" }, cwd).hasAgy(), false);
+  assert.equal(environmentProbes({ PATH: ":/usr/bin" }, cwd).hasAgy(), true);
+  assert.deepEqual(runProbeCommand(args, options), {
+    status: "handled",
+    exitCode: py.status,
+    stdout: py.stdout,
+    stderr: py.stderr,
+  });
+  assert.deepEqual(tree(cwd), expected);
+});
+
+void test("F5: CLAUDE_CONFIG_DIR expansion preserves repeated slashes matching Python", (t) => {
+  const base = fixture(t);
+  const env = { ...base.env, CLAUDE_CONFIG_DIR: "~/missing//claude" };
+  const options = {
+    cwd: base.cwd,
+    env,
+    samplers: { codex: (cfg, now, ctx) => probeCodex(cfg, now, ctx, env) },
+  } satisfies NonNullable<Parameters<typeof runProbeCommand>[1]>;
+  const { cwd } = options;
+  const args = ["--provider", "claude", "--now", NOW];
+  const prepare = () => {
+    fs.mkdirSync(join(cwd, "cfg"), { recursive: true });
+    fs.writeFileSync(join(cwd, FILE), HOST, { mode: 0o640 });
+  };
+  prepare();
+  const py = spawnSync(PYTHON, ["-B", ORCH, "probe", ...args], { cwd, env, encoding: "utf8" });
+  assert.ifError(py.error);
+  assert.equal(py.status, 0, py.stderr + py.stdout);
+  assert.ok(py.stdout.includes("missing//claude"));
+  const expected = tree(cwd);
+  fs.rmSync(cwd, { recursive: true });
+  prepare();
+  assert.deepEqual(runProbeCommand(args, options), {
+    status: "handled",
+    exitCode: py.status,
+    stdout: py.stdout,
+    stderr: py.stderr,
+  });
+  assert.deepEqual(tree(cwd), expected);
+});
