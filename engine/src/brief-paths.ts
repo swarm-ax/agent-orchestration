@@ -25,8 +25,8 @@ export function briefMatchPaths(paths: unknown): string[] {
     if (
       canonical === "" ||
       path.startsWith("!") ||
+      path.startsWith("~") ||
       relative.startsWith("/") ||
-      relative.startsWith("~") ||
       path.includes("//") ||
       path.includes("\\") ||
       path.includes(":") ||

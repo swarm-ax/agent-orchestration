@@ -540,7 +540,7 @@ void test("compile refuses unsupported paths without disclosing their values", (
     [""],
     [`/${privateName}`],
     [`./${privateName}/../src`],
-    [`./~${privateName}`],
+    [`~${privateName}`],
     [`C:/${privateName}`],
     [`src\\${privateName}`],
     [`src//${privateName}`],
@@ -581,6 +581,16 @@ void test("compile preserves authorized path display and matches canonical order
     ),
   );
   assert.ok(!brief.includes("ledger-only-private-fixture"));
+});
+
+void test("compile treats a dot-prefixed tilde as a literal repo directory", () => {
+  const { brief } = compileBrief({
+    ...fixture,
+    paths: ["./~synthetic/file"],
+    nowMs: 100,
+    antibodies: [{ path: "~synthetic", invariant: "literal prefix", weight: 2, recordedAtMs: 100 }],
+  });
+  assert.ok(brief.includes('PATHS: ["./~synthetic/file"]\n\nPATH ANTIBODIES: literal prefix\n'));
 });
 
 void test("omitting nowMs decays stale antibodies against compile time", () => {
