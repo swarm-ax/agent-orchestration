@@ -361,6 +361,8 @@ for (const [label, char, expected] of [
   ["a letter new in Unicode 17", "\u088f", ANSWERS],
   ["an emoji", "\u{1f680}", ANSWERS],
   ["a digit outside ASCII", "\u0663", ANSWERS],
+  ["a tab", "\t", ANSWERS],
+  ["a digit outside ASCII after a tab", "\t\u0661", ANSWERS],
   ["U+0085", "\x85", TEXT],
   ["U+2028", "\u2028", TEXT],
   ["U+001C", "\x1c", TEXT],
@@ -373,6 +375,7 @@ for (const [label, char, expected] of [
       `preferences: {retro: {\n  # ${char}\n  default_lane: bad}}\n`,
       `${RETRO}bad\n    # a${char}cap_exempt_severity: bad`,
       `\t# a${char}retro: {\n${RETRO}bad\n \t # ${char}\n`,
+      `\t#\ta${char}b: 1\n${RETRO}bad\n`,
     ])
       assert.equal(outcome({ policy: OK, assets }), expected, assets);
   });

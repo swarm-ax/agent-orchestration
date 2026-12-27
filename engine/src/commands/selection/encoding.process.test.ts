@@ -45,6 +45,18 @@ for (const io of ["utf-8", "UTF_8", "utf8", "utf-8:replace", ":replace", "latin-
     [{ LANG: "C.UTF-8", PYTHONUTF8: "0" }, false],
   ] as [Vars, boolean][])
     ROWS.push([{ ...vars, PYTHONIOENCODING: io }, utf8 && !["latin-1", "utf-8-sig"].includes(io)]);
+// In development mode, Python stops at an error handler it does not know, whose name is exact.
+const HANDLERS = ["strict", "ignore", "replace", "backslashreplace", "xmlcharrefreplace"].concat(
+  ["namereplace", "surrogateescape", "surrogatepass", ""],
+  ["replcae", "Replace", "replace ", " replace", "replace:x", ":replace", "surrogate_escape"],
+);
+for (const [at, handler] of HANDLERS.entries())
+  for (const codec of ["UTF_8", ""])
+    ROWS.push([
+      { LC_ALL: "C.UTF-8", PYTHONDEVMODE: "1", PYTHONIOENCODING: `${codec}:${handler}` },
+      at <= HANDLERS.indexOf(""),
+    ]);
+ROWS.push([{ LC_ALL: "C.UTF-8", PYTHONIOENCODING: "utf-8:replcae" }, false]);
 // The first of LC_ALL, LC_CTYPE and LANG that is not empty names the locale.
 ROWS.push(
   [{ LC_ALL: LATIN, LC_CTYPE: "C.UTF-8", LANG: "C.UTF-8" }, false],

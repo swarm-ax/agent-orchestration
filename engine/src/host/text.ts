@@ -16,8 +16,11 @@ export const ASCII = pythonRegex(String.raw`^[\x00-\x7f]*\Z`);
 const UTF8_LOCALE = pythonRegex(String.raw`^(?:C|POSIX|.*\.utf-?8)\Z`, "i");
 // `PYTHONIOENCODING` is `encoding[:errors]`; an empty encoding keeps the default.
 const UTF8_IO = pythonRegex(String.raw`^(?:utf-?8)?(?::.*)?\Z`, "i");
-// With `utf_8` too, another name Python has for the codec.
-const UTF8_CODEC = pythonRegex(String.raw`^(?:utf[-_]?8)?(?::.*)?\Z`, "i");
+// With `utf_8` too, another name Python has for the codec, but only the error handlers every Python
+// has, spelled exactly: in development mode, Python stops at any other.
+const UTF8_CODEC = pythonRegex(
+  String.raw`^(?:[Uu][Tt][Ff][-_]?8)?(?::(?:strict|ignore|(?:|backslash|xmlcharref|name)replace|surrogate(?:escape|pass))?)?\Z`,
+);
 // Printable ASCII, then Latin-1 marks, general punctuation, arrows, technical and box symbols without
 // the numeric ones: neither a letter, a digit nor whitespace to Python or Node.
 const SYMBOLS = String.raw`\x20-\x7e\xa1\xa7\xab\xb0\xb1\xb6\xb7\xbb\xbf\xd7\xf7\u2010-\u2027\u2030-\u205e\u2190-\u23ff\u2500-\u2775\u2794-\u27bf`;
@@ -114,7 +117,7 @@ const localeOf = (env: Env): string =>
  *   UTF-8 locale the host lacks, because Python then turns the UTF-8 mode on by itself.
  * - `PYTHONUTF8=0`, and a locale with another or no encoding in its name, depend on the locales
  *   the host has installed, so they are false. Any other value of `PYTHONUTF8` stops Python.
- * - `PYTHONIOENCODING` may name UTF-8 or only an error handler, which valid text never reaches.
+ * - `PYTHONIOENCODING` may name UTF-8, a known error handler, which valid text never reaches, or both.
  * - `PYTHONCOERCECLOCALE=warn` may print a notice; its other values change nothing here.
  */
 export function pythonOutputIsUtf8(env: Env): boolean {

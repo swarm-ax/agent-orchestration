@@ -38,9 +38,12 @@ export const asMap = (value: YamlValue | undefined): YamlMap =>
 // Python reads unquoted digits of any script as numbers; the engine's reader keeps them as text.
 const foreignDigit = pythonRegex(String.raw`(?![0-9])\d`);
 
-// Both readers drop a line that is only a comment, after any tab too, so its text may be anything. A control character
-// or line break of Python's ends the match, so that what follows it is still checked.
-export const commentLine = pythonRegex(String.raw`^[ \t]*#[^\x00-\x1f\x85\u2028\u2029]*`, "gm");
+// Both readers drop a line that is only a comment, tabs included, so its text may be anything. Any
+// other control character or line break of Python's ends the match, so what follows is checked.
+export const commentLine = pythonRegex(
+  String.raw`^[ \t]*#[^\x00-\x08\x0a-\x1f\x85\u2028\u2029]*`,
+  "gm",
+);
 
 /** False for a missing file; anything but a regular file defers, so no open ever blocks. */
 export function regularFile(path: string): boolean {
