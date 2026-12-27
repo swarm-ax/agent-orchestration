@@ -322,3 +322,91 @@ void test("seeded post-cap update selections and author exclusions", (t) => {
     else fx.parity(rows, kind === 0 ? 0 : 3, kind === 0 ? "" : "review-" + head + "-2", base);
   }
 });
+
+for (const role of ["orchestrator", "reviewer"])
+  void test("ranking ignores an unrelated select without base for " + role, (t) => {
+    const fx = capFixture(t, { max_rounds: 2 });
+    fx.git("checkout", "-q", "--detach", fx.base);
+    const base = fx.commit("upstream");
+    fx.git("cherry-pick", fx.head);
+    const run_id = "review-" + fx.git("rev-parse", "HEAD") + "-1";
+    fx.parity([...landed(fx), { event: "select", role, run_id }], 3, "--run-id " + run_id, base);
+  });
+
+for (const checkoutPolicy of [true, false])
+  void test(
+    checkoutPolicy
+      ? "checkout policy blocks a same-family update"
+      : "null and absent selection IDs bind the same worker",
+    (t) => {
+      const fx = capFixture(t, { max_rounds: 2 });
+      const catalog = fx.ledger + ".yaml";
+      const family = checkoutPolicy ? "first" : "second";
+      writeFileSync(
+        catalog,
+        "models:\n  - id: alpha\n    family: first\n    provider: local\n  - id: beta\n    family: " +
+          family +
+          "\n    provider: local\n",
+      );
+      fx.args.push("--catalog", catalog);
+      if (checkoutPolicy) {
+        writeFileSync(
+          fx.ledger.replace("ledger.jsonl", "state/assets.yaml"),
+          "preferences:\n  review:\n    cross_family_high_risk: true\n",
+        );
+        fx.args[fx.args.indexOf("low")] = "high";
+        writeFileSync(
+          fx.repo + "/AGENTS.md",
+          '## Orchestration\n- Repo-name: demo\n- Land: squash merge\n- Review-options: {"max_rounds":2,"chain_automatic_merges":false,"cross_family_high_risk":true}\n',
+        );
+        fx.git("commit", "-qam", "require cross-family review");
+      }
+      const old = fx.git("rev-parse", "HEAD");
+      const reviewer = { role: "reviewer", provider: "local", model: "beta", effort: "high" };
+      const rows = landed(fx, { ...reviewer, head: old });
+      rows.splice(0, 2, ...fx.rounds(2, { head: old }));
+      Object.assign(rows[2] ?? {}, { head: old });
+      fx.git("checkout", "-q", "--detach", fx.base);
+      const base = fx.commit("upstream");
+      fx.git("cherry-pick", fx.base + ".." + old);
+      const head = fx.git("rev-parse", "HEAD");
+      const common = { repo: "demo", ref, base, head, ...reviewer };
+      if (checkoutPolicy)
+        rows.push({
+          ...common,
+          event: "implementation",
+          role: "implementer",
+          model: "alpha",
+          family: "first",
+          run_id: "author",
+        });
+      const rung = "local:beta@high";
+      rows.push(
+        { ...common, event: "select-receipt", rung, run_id: checkoutPolicy ? "s" : null },
+        {
+          ...common,
+          event: "select",
+          requested: rung,
+          worker_run: "update",
+          ...(checkoutPolicy ? { run_id: "s" } : {}),
+        },
+        {
+          ...fx.first,
+          ...common,
+          ...FINAL,
+          run_id: "update",
+          full_rebase: true,
+          implementer: "alpha",
+          family,
+          author_family: "first",
+          relation: checkoutPolicy ? "same-family" : "cross-family",
+        },
+      );
+      fx.parity(
+        rows,
+        checkoutPolicy ? 3 : 0,
+        checkoutPolicy ? "dispatch the selected reviewer" : "",
+        base,
+      );
+    },
+  );
