@@ -287,26 +287,43 @@ void test("differential: --operation queue and --status match Python", () => {
     assert.equal(tsQ.exitCode, pyQ.exitCode);
     assert.equal(norm(tsQ.stdout), norm(pyQ.stdout));
 
-    const stArgs = [
-      "--status",
-      "--adapter",
-      adapter,
-      "--target",
-      target,
-      "--ref",
-      target,
-      "--risk",
-      "low",
-      "--repo-dir",
-      fx.repo,
-      "--assets",
-      fx.assets,
-    ];
+    const stArgs = ["--status", ...base];
     const pyS = runPy([...stArgs, "--receipt", pyR], fx.repo, fx.env);
     const tsS = landCheckCmd([...stArgs, "--receipt", tsR], { cwd: fx.repo, env: fx.env });
     assert.equal(tsS.status, "handled");
     assert.equal(tsS.exitCode, pyS.exitCode);
     assert.equal(norm(tsS.stdout), norm(pyS.stdout));
+    writeFileSync(fx.assets, "- invalid top-level assets\n");
+    for (const status of ["pending", "removed", "not admitted", "failure"]) {
+      const code = status === "failure" ? 3 : 0;
+      makeAdapter(
+        adapter,
+        code ? "sys.exit(99)" : `print('{"status":"${status}","reason":"retry"}')`,
+      );
+      const args = [...stArgs, "--receipt", tsR];
+      const expected = runPy(args, fx.repo, fx.env);
+      assert.equal(expected.exitCode, code);
+      assert.deepEqual(landCheckCmd(args, { cwd: fx.repo, env: fx.env }), {
+        status: "handled",
+        ...expected,
+      });
+    }
+    makeAdapter(adapter, `print('{"status":"merged","sha":"${fx.head}"}')`);
+    for (const invalid of ["- invalid\n", "just-a-string\n", null]) {
+      rmSync(fx.assets);
+      if (invalid === null) mkdirSync(fx.assets);
+      else writeFileSync(fx.assets, invalid);
+      const args = [...stArgs, "--receipt", tsR];
+      const expected = runPy(args, fx.repo, fx.env);
+      assert.equal(expected.exitCode, 1, JSON.stringify(expected));
+      const files = () => readdirSync(fx.dir, { recursive: true }).sort();
+      const before = files();
+      assert.deepEqual(landCheckCmd(args, { cwd: fx.repo, env: fx.env }), {
+        status: "defer",
+        reason: "merged status needs readable assets",
+      });
+      assert.deepEqual(files(), before);
+    }
   } finally {
     rmSync(fx.dir, { recursive: true, force: true });
   }
