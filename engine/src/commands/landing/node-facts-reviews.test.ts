@@ -321,7 +321,7 @@ void test("Check #62/#65: precheckEntries defers unported rows before any direct
         },
       ],
       [
-        "resolves",
+        "resolves without run ID",
         {
           event: "review-round",
           repo: "demo",

@@ -333,13 +333,13 @@ void test("landCheckCmd: concurrent tail equals a cold read, including actions a
   }
 });
 
-for (const reason of ["cap-or-scope", "non-full --base"]) {
+for (const reason of ["review-cap", "non-full --base"]) {
   void test(`preflight deferral writes no archive summary: ${reason}`, (t) => {
     const { dir, cwd, path, args, env, row } = repo(t);
     fs.writeFileSync(archive(path), usage);
     const now = Date.now();
     t.mock.method(Date, "now", () => now + 60000);
-    if (reason === "cap-or-scope") fs.writeFileSync(path, json({ ...row, event: "review-cap" }));
+    if (reason === "review-cap") fs.writeFileSync(path, json({ ...row, event: "review-cap" }));
     else {
       fs.writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n- Land: squash merge\n");
       args[args.indexOf("--base") + 1] = "HEAD~1";

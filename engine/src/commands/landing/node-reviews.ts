@@ -36,8 +36,15 @@ type Env = p9a.Env;
 type Assets = p7a.ApprovalPolicy["assets"];
 export type RevEv = Extract<p6b.LandingReviewEvidenceResult, { kind: "evidence" }>["evidence"];
 export type RevApp = Exclude<p7a.Approved, p7a.Stop>;
-const UN = ["scope", "old_base", "old_head", "delta_from", "candidate_sha256"];
-const UN2 = [...UN, "candidate_manifest_sha256", "unexecuted", "resolves"];
+const deferredFields = [
+  "scope",
+  "old_base",
+  "old_head",
+  "candidate_sha256",
+  "candidate_manifest_sha256",
+  "unexecuted",
+  "adjudication_ids",
+];
 const SCOPE = new Set<unknown>(["implementation", "select", "scope"]);
 const AUTH_EV = new Set<unknown>("select implementation complete self-review".split(" "));
 const LEG_EV = new Set<unknown>([...AUTH_EV, "review-round", "review-cap"]);
@@ -130,12 +137,13 @@ function precheckPolicy(a: Ns, pol: LP, git?: G, env?: Env, cl?: boolean) {
 }
 
 function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void {
-  if ((r.event === "review-cap" && sC) || SCOPE.has(r.event)) defer("cap-or-scope");
+  if (r.event === "review-cap" && sC) defer("review-cap");
+  if (SCOPE.has(r.event)) defer("scope event");
   if (r.event !== "review-round") return;
   if (r.ref !== ref || !rev.truthy(r.base) || r.dirty !== false) defer("alt-unbound-dirty");
-  if (UN2.some((k) => Object.hasOwn(r, k)) || rev.truthy(r.adjudication_ids)) defer("row");
+  for (const k of deferredFields) if (Object.hasOwn(r, k)) defer("review " + k);
   if (
-    (r.base !== b || r.head !== h) &&
+    (r.base !== b || r.head !== h || rev.truthy(r.delta_from) || r.resolves !== undefined) &&
     (!rev.reviewRowShape(r) || rev.runKey(r.run_id) === undefined)
   )
     defer("cross-range");
@@ -272,11 +280,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
       authorRuns: (s, c) => auth(p.ref, s, c),
       authorRunsForRef: auth,
       disqualifiedRuns: (rows, cat) => rev.disqualifiedRuns(rows, cat as () => Catalog),
-      classifyResolutions: (rows, au) => {
-        const cts = rev.numberedRounds(rows, opts);
-        const isA = (r: Row) => typeof r.run_id === "string" && au.has(rev.runKey(r.run_id) ?? "");
-        return rows.map((r, i) => ({ ...r, _cap_round: cts[i] ?? 0, _implementer_run: isA(r) }));
-      },
+      classifyResolutions: (rows, au) => p6b.classifyRows(rc.git, rows, opts, au),
       loadCatalog: () => loadCat(pre),
       authorReceipts: () => {
         const receipt = receiptFor(p, entries());

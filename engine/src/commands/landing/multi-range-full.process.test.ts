@@ -42,8 +42,6 @@ void test("a replayed patch carries its review", (t) => {
 });
 for (const key of [
   "review-cap",
-  "delta_from",
-  "resolves",
   "scope",
   "old_base",
   "old_head",
@@ -59,12 +57,7 @@ for (const key of [
       key === "review-cap"
         ? { event: key, decision: "final-review" }
         : {
-            [key]:
-              key === "scope"
-                ? "range-diff"
-                : key === "resolves" || key === "adjudication_ids"
-                  ? ["one"]
-                  : head,
+            [key]: key === "scope" ? "range-diff" : key === "adjudication_ids" ? ["one"] : head,
           };
     assert.equal(run([{ ...first, ...extra }, row]).actual.status, "defer");
   });
