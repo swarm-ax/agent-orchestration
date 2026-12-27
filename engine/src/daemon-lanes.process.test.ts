@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type AddressInfo } from "node:net";
 import process from "node:process";
 import test from "node:test";
@@ -500,4 +500,259 @@ await test("missing python3 spawn ENOENT does not trigger an unhandled rejection
   } finally {
     process.env.PATH = prevPath;
   }
+});
+
+function startBackendDaemon(t: test.TestContext, dir: string, backend: "python" | "ts") {
+  const code = `import { daemon } from ${JSON.stringify(dir + "/engine/src/daemon.ts")}; process.exitCode = await daemon("60", undefined, ${JSON.stringify(backend)});`;
+  const child = Object.assign(
+    spawn(process.execPath, ["--input-type=module", "-e", code], {
+      stdio: ["ignore", "pipe", "pipe"],
+    }),
+    { errors: "" },
+  );
+  child.stderr.on("data", (chunk) => {
+    child.errors += String(chunk);
+  });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+      child.kill();
+      await closed;
+    }
+  });
+  return child;
+}
+
+await test("F1: durable daemon with TS selector keeps slow batch member in Lane 2 without stalling concurrent fast queries", async (t) => {
+  const { dir } = setupFake(t);
+  cpSync("contracts", dir + "/engine/contracts", { recursive: true });
+  writeFileSync(
+    dir + "/assets.yaml",
+    "preferences:\n  daemon:\n    mode: on\n    idle_exit_seconds: 60\n    durability: on\n",
+  );
+  const ready = await startReadyServer(t);
+  const child = startBackendDaemon(t, dir, "ts");
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  const { remote } = await client(dir);
+
+  const health = JSON.parse(
+    (await remote('{"jsonrpc":"2.0","id":1,"method":"daemon.health"}')) ?? "{}",
+  ) as { result?: { pid?: number; worker_pid?: number } };
+  assert.notEqual(health.result?.worker_pid, child.pid);
+
+  const batchPromise = remote(
+    JSON.stringify([
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "mutate",
+        params: {
+          command: "land-check",
+          argv: ["--ready-port", String(ready.port), "--sleep", "2"],
+        },
+      },
+      { jsonrpc: "2.0", id: 3, method: "query", params: { command: "severity" } },
+    ]),
+    undefined,
+    10_000,
+  );
+  const entered = await ready.next();
+  assert.equal(entered.id, 2);
+
+  const fastStart = performance.now();
+  const concurrent = await remote(
+    '{"jsonrpc":"2.0","id":4,"method":"query","params":{"command":"severity"}}',
+    undefined,
+    5_000,
+  );
+  const fastElapsed = performance.now() - fastStart;
+  assert.ok(
+    fastElapsed < 1000,
+    `fast query stalled by durable slow batch member: ${fastElapsed}ms`,
+  );
+  assert.ok((concurrent ?? "").includes("fast:severity"), String(concurrent));
+
+  const batchReply = await batchPromise;
+  assert.ok((batchReply ?? "").includes('"id":2') && (batchReply ?? "").includes('"id":3'));
+});
+
+await test("F4/F7: TS daemon preserves mixed-cwd splits, zero-effect whole-batch defer, slow/fast isolation, and Python fallback reuse", async (t) => {
+  const { dir } = isolate(t);
+  cpSync("contracts", dir + "/engine/contracts", { recursive: true });
+  writeFileSync(
+    dir + "/assets.yaml",
+    "preferences:\n  daemon:\n    mode: on\n    idle_exit_seconds: 60\n",
+  );
+  const cwdA = dir + "/cwd-a";
+  const cwdB = dir + "/cwd-b";
+  mkdirSync(cwdA, { recursive: true });
+  mkdirSync(cwdB, { recursive: true });
+  const ledger = dir + "/batch-ledger.jsonl";
+  const stateDir = dir + "/state-home";
+  mkdirSync(stateDir, { recursive: true });
+  process.env.XDG_STATE_HOME = stateDir;
+  process.env.AO_LANE2_MAX_WORKERS = "2";
+  const writeLog = dir + "/python-writes.log";
+  const ready = await startReadyServer(t);
+
+  const probeBridge = `import json, os, pathlib, socket, sys, time
+
+def notify(port, payload):
+    with socket.create_connection(("127.0.0.1", int(port)), timeout=5) as sock:
+        sock.sendall((json.dumps(payload) + "\\n").encode("utf-8"))
+
+def handle(req, cwd):
+    if isinstance(req, list):
+        pre_ledger = os.path.exists(${JSON.stringify(ledger)})
+        pre_idem = os.path.exists(${JSON.stringify(stateDir + "/agent-orchestration/.idempotency")})
+        with open(${JSON.stringify(writeLog)}, "a") as out:
+            out.write(json.dumps({"kind": "batch", "len": len(req), "pre_ledger": pre_ledger, "pre_idem": pre_idem}) + "\\n")
+        return [handle(item, cwd) for item in req]
+    params = req.get("params") or {}
+    cmd = params.get("command")
+    argv = params.get("argv") or []
+    rid = req.get("id")
+    if cmd == "land-check":
+        if "--ready-port" in argv:
+            notify(argv[argv.index("--ready-port") + 1], {"pid": os.getpid(), "child_pid": None, "id": rid})
+        if "--sleep" in argv:
+            time.sleep(float(argv[argv.index("--sleep") + 1]))
+    if req.get("method") == "mutate":
+        with open(${JSON.stringify(writeLog)}, "a") as out:
+            out.write(json.dumps({"kind": "item", "id": rid, "cmd": cmd, "cwd": cwd, "pid": os.getpid()}) + "\\n")
+    return {"jsonrpc": "2.0", "id": rid, "result": {"status": 0, "stdout": f"py:{os.getpid()}:{cmd}:{cwd}", "stderr": ""}}
+
+for line in sys.stdin.buffer:
+    raw_ctx, raw_req = line.split(b"\\t", 1)
+    ctx = json.loads(raw_ctx.decode("utf-8"))
+    cwd = ctx.get("cwd") if isinstance(ctx, dict) else None
+    reply = handle(json.loads(raw_req.decode("utf-8")), cwd)
+    print(json.dumps(reply, separators=(",", ":")), flush=True)
+`;
+  writeFileSync(dir + "/engine/bridge.py", probeBridge);
+
+  const child = startBackendDaemon(t, dir, "ts");
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  const { remote } = await client(dir);
+
+  // Confirm TS primary is active (in-process).
+  const health = JSON.parse(
+    (await remote('{"jsonrpc":"2.0","id":1,"method":"daemon.health"}')) ?? "{}",
+  ) as { result?: { pid?: number; worker_pid?: number } };
+  assert.equal(health.result?.worker_pid, child.pid);
+
+  // F4a: Valid mutation batch with distinct per-call cwd must split and preserve each cwd.
+  const mixedCwd = await remote(
+    JSON.stringify([
+      {
+        jsonrpc: "2.0",
+        id: 10,
+        method: "mutate",
+        cwd: cwdA,
+        params: { command: "decide", argv: ["--idempotency-key=k-a"] },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 11,
+        method: "mutate",
+        cwd: cwdB,
+        params: { command: "decide", argv: ["--idempotency-key=k-b"] },
+      },
+    ]),
+    undefined,
+    10_000,
+  );
+  assert.ok(mixedCwd !== undefined, "mixed-cwd mutation batch returned undefined");
+  const mixedReplies = JSON.parse(mixedCwd) as { id: number; result?: { stdout: string } }[];
+  assert.equal(mixedReplies.length, 2);
+  assert.equal(mixedReplies[0]?.result?.stdout.includes(cwdA), true, mixedCwd);
+  assert.equal(mixedReplies[1]?.result?.stdout.includes(cwdB), true, mixedCwd);
+
+  // F4b: Same-cwd mutation batch containing a TS-supported keyed mutation + deferred mutation
+  // must defer the whole list BEFORE any TS write or idempotency receipt.
+  const wholeBatch = await remote(
+    JSON.stringify([
+      {
+        jsonrpc: "2.0",
+        id: 12,
+        method: "mutate",
+        params: {
+          command: "log",
+          argv: ["--ledger", ledger, "--friction", "batch-test", "--idempotency-key=k-whole-batch"],
+        },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 13,
+        method: "mutate",
+        params: { command: "decide", argv: ["--idempotency-key=k-whole-2"] },
+      },
+    ]),
+    undefined,
+    10_000,
+  );
+  assert.ok(
+    wholeBatch !== undefined && wholeBatch.includes('"id":12') && wholeBatch.includes('"id":13'),
+    String(wholeBatch),
+  );
+  const logged = readFileSync(writeLog, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  const batchRecord = logged.find((entry) => entry.kind === "batch");
+  assert.deepEqual(batchRecord, { kind: "batch", len: 2, pre_ledger: false, pre_idem: false });
+  assert.equal(logged.filter((entry) => entry.kind === "item" && entry.id === 12).length, 1);
+
+  // F4c: Batch with a slow member and a fast member does not stall a concurrent fast query.
+  const slowBatch = remote(
+    JSON.stringify([
+      {
+        jsonrpc: "2.0",
+        id: 14,
+        method: "mutate",
+        params: {
+          command: "land-check",
+          argv: ["--ready-port", String(ready.port), "--sleep", "2", "--idempotency-key=k-slow"],
+        },
+      },
+      { jsonrpc: "2.0", id: 15, method: "query", params: { command: "severity" } },
+    ]),
+    undefined,
+    10_000,
+  );
+  const entered = await ready.next();
+  assert.equal(entered.id, 14);
+  const fastStart = performance.now();
+  const fastReply = await remote(
+    '{"jsonrpc":"2.0","id":16,"method":"query","params":{"command":"severity"}}',
+    undefined,
+    5_000,
+  );
+  assert.ok(performance.now() - fastStart < 1000, "concurrent fast query stalled by slow batch");
+  assert.ok((fastReply ?? "").includes('"status":0'), String(fastReply));
+  assert.ok(((await slowBatch) ?? "").includes('"id":15'));
+
+  // F7: Several consecutive requests explicitly deferring to Python reuse the same Python worker PID.
+  const pids = new Set<string>();
+  for (const id of [20, 21, 22]) {
+    const reply = await remote(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method: "mutate",
+        params: { command: "probe", argv: [`--idempotency-key=k-reuse-${id}`] },
+      }),
+      undefined,
+      10_000,
+    );
+    const parsed = JSON.parse(reply ?? "{}") as { result?: { stdout?: string } };
+    const stdout = parsed.result?.stdout ?? "";
+    assert.ok(stdout.startsWith("py:"), String(reply));
+    pids.add(stdout.split(":")[1] ?? "");
+  }
+  assert.equal(
+    pids.size,
+    1,
+    `expected Python fallback worker reuse, saw PIDs: ${[...pids].join(",")}`,
+  );
 });

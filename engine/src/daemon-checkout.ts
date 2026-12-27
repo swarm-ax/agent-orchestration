@@ -1,13 +1,16 @@
+import { existsSync } from "node:fs";
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { checkoutIdentity, remote as send } from "./daemon-client.ts";
 
-const identity = checkoutIdentity(fileURLToPath(new URL("../", import.meta.url)));
+const identity = checkoutIdentity(fileURLToPath(new URL("../", import.meta.url)), false);
 export const engineRoot = identity.engine_root;
 export const engineId = identity.engine_id;
-export const scriptsRoot = join(engineRoot, "../skills/agent-orchestration/scripts");
+const skillRoot = join(engineRoot, "../skills/agent-orchestration");
+export const scriptsRoot = join(skillRoot, "scripts");
+export const scriptsPath = existsSync(scriptsRoot) ? scriptsRoot : skillRoot;
 export const scriptsId = identity.scripts_id;
 export const engineVersion = identity.engine_version;
 

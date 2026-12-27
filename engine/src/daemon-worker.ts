@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
 
 import { lineReader } from "./daemon-frames.ts";
@@ -5,10 +6,27 @@ import { grouped } from "./daemon-group.ts";
 import { interpreter } from "./daemon-path.ts";
 import { bridge } from "./dispatcher.ts";
 
-export function workerProcess(
+export type DaemonBackend = "python" | "ts";
+
+export async function workerProcess(
   stop: () => void,
   config: { delay: number; durable: boolean },
-): Worker {
+  backend: DaemonBackend = "python",
+): Promise<Worker> {
+  if (backend === "ts" && !config.durable) {
+    const { executeRpc } = await import("./rpc-executor.ts");
+    return {
+      child: undefined,
+      python: undefined,
+      alive: () => true,
+      dispatch: (line) => {
+        const i = line.indexOf("\t");
+        const raw = Buffer.from(line.slice(i + 1));
+        return Promise.resolve(executeRpc(raw, JSON.parse(line.slice(0, i))));
+      },
+      close: () => undefined,
+    };
+  }
   const python = interpreter();
   const child = spawn(
     python?.path ?? "python3",
@@ -41,9 +59,9 @@ export function workerProcess(
   };
 }
 type Worker = {
-  child: import("node:child_process").ChildProcess;
+  child: import("node:child_process").ChildProcess | undefined;
   python: string | undefined;
   alive: () => boolean;
-  dispatch: (line: string, batch: unknown) => Promise<string>;
+  dispatch: (line: string, batch: unknown) => Promise<string | undefined>;
   close: () => void;
 };

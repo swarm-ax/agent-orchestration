@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   appendFileSync,
@@ -445,4 +445,177 @@ await test("reject malformed or mismatched callers without exposing their enviro
   assert.equal(lstatSync(socketPath() + ".fallbacks").size, 1);
   assert.equal(await copy.remote(query(1)), direct(query(1)));
   assert.ok(!child.errors.includes(env.PRIVATE));
+});
+
+function startWithBackend(
+  t: TestContext,
+  dir: string,
+  backend: "python" | "ts",
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const code = `import { daemon } from ${JSON.stringify(dir + "/engine/src/daemon.ts")}; process.exitCode = await daemon("60", undefined, ${JSON.stringify(backend)});`;
+  const child = Object.assign(
+    spawn(process.execPath, ["--input-type=module", "-e", code], {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    }),
+    { errors: "" },
+  );
+  child.stderr.on("data", (chunk) => {
+    child.errors += String(chunk);
+  });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+      child.kill();
+      await closed;
+    }
+  });
+  return child;
+}
+
+await test("F2/F3: TS-only daemon starts and answers without Python files or python3 on PATH", async (t) => {
+  const { dir } = isolate(t);
+  cpSync("contracts", dir + "/engine/contracts", { recursive: true });
+  rmSync(dir + "/engine/bridge.py");
+  rmSync(dir + "/skills/agent-orchestration/scripts", { recursive: true });
+  writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
+  process.env.PATH = dir;
+  const child = startWithBackend(t, dir, "ts");
+  const banner = String(
+    (await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) }))[0],
+  );
+  assert.ok(banner.startsWith("listening "), banner);
+  const copy = await client(dir);
+  const health = JSON.parse(
+    (await copy.remote(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "daemon.health" }))) ?? "{}",
+  ) as { result?: { pid?: number; worker_pid?: number } };
+  assert.equal(health.result?.pid, child.pid);
+  assert.equal(health.result?.worker_pid, child.pid);
+  const reply = await copy.remote(query(2));
+  assert.ok((reply ?? "").includes('"status":0'), String(reply));
+});
+
+await test("F2/F3: durable TS-selected daemon watches Python sources and enforces interpreter VERSION_SKEW", async (t) => {
+  const { dir } = isolate(t);
+  cpSync("contracts", dir + "/engine/contracts", { recursive: true });
+  writeFileSync(
+    dir + "/assets.yaml",
+    "preferences:\n  daemon:\n    mode: on\n    durability: on\n",
+  );
+  const child = startWithBackend(t, dir, "ts");
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  const copy = await client(dir);
+  const health = JSON.parse(
+    (await copy.remote(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "daemon.health" }))) ?? "{}",
+  ) as { result?: { pid?: number; worker_pid?: number } };
+  assert.notEqual(health.result?.worker_pid, child.pid);
+
+  // Distinct synthetic interpreter identity must receive VERSION_SKEW.
+  const socket = createConnection(socketPath());
+  t.after(() => socket.destroy());
+  socket.write(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 0,
+      method: "daemon.hello",
+      engine_id: copy.engineId,
+      scripts_id: copy.scriptsId,
+      engine_root: copy.engineRoot,
+      engine_version: copy.engineVersion,
+      python: JSON.stringify(["/synthetic/other/python3", "/synthetic/other/python3", "9:9:9:9"]),
+      cwd: process.cwd(),
+      assets: dir + "/assets.yaml",
+      context: { env: process.env, umask: 0o022 },
+    }) + "\n",
+  );
+  const skewLine = String((await once(socket, "data", { signal: AbortSignal.timeout(5000) }))[0]);
+  assert.ok(skewLine.includes("-32001") && skewLine.includes("VERSION_SKEW"), skewLine);
+
+  // Editing a watched Python source must stop the durable daemon.
+  const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+  const script = dir + "/skills/agent-orchestration/scripts/orch.py";
+  appendFileSync(script, "\n");
+  await closed;
+  assert.ok(child.errors.includes("Source changed at " + JSON.stringify(script)), child.errors);
+  assert.equal(child.exitCode, 0);
+});
+
+await test("F2/F3: lazy Python fallback worker activates source freshness watching and interpreter skew checks", async (t) => {
+  const { dir } = isolate(t);
+  cpSync("contracts", dir + "/engine/contracts", { recursive: true });
+  writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
+  const child = startWithBackend(t, dir, "ts");
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  const copy = await client(dir);
+
+  // Before any Python worker spawns, a mismatched interpreter client can still run TS queries,
+  // but must get VERSION_SKEW if it triggers a Python deferral.
+  const preSocket = createConnection(socketPath());
+  t.after(() => preSocket.destroy());
+  const mismatchedHello = {
+    jsonrpc: "2.0",
+    id: 0,
+    method: "daemon.hello",
+    engine_id: copy.engineId,
+    scripts_id: copy.scriptsId,
+    engine_root: copy.engineRoot,
+    engine_version: copy.engineVersion,
+    python: JSON.stringify(["/synthetic/other/python3", "/synthetic/other/python3", "1:2:3:4"]),
+    cwd: process.cwd(),
+    assets: dir + "/assets.yaml",
+    context: { env: process.env, umask: 0o022 },
+  };
+  const deferredReq = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 77,
+    method: "query",
+    params: { command: "surface" },
+  });
+  preSocket.write(JSON.stringify(mismatchedHello) + "\n" + query(76) + "\n" + deferredReq + "\n");
+  let preBuf = "";
+  const preLines: string[] = [];
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("timeout reading preSocket: " + preBuf)), 8000);
+    preSocket.on("data", (chunk) => {
+      preBuf += String(chunk);
+      let nl = preBuf.indexOf("\n");
+      while (nl >= 0) {
+        preLines.push(preBuf.slice(0, nl));
+        preBuf = preBuf.slice(nl + 1);
+        if (preLines.length === 3) {
+          clearTimeout(timer);
+          resolve();
+          return;
+        }
+        nl = preBuf.indexOf("\n");
+      }
+    });
+  });
+  assert.equal(preLines[0]?.includes('"result":'), true, preLines[0]);
+  assert.equal(preLines[1]?.includes('"status":0'), true, preLines[1]);
+  assert.equal(
+    preLines[2]?.includes("-32001") === true && preLines[2].includes("VERSION_SKEW"),
+    true,
+    preLines[2],
+  );
+
+  // Now a matching caller triggers Python fallback, spawning a persistent Python fallback worker.
+  const deferredReply = await copy.remote(deferredReq, undefined, 10_000);
+  assert.ok((deferredReply ?? "").includes('"status":0'), String(deferredReply));
+
+  // Subsequent mismatched hello must now be rejected at handshake with VERSION_SKEW.
+  const postSocket = createConnection(socketPath());
+  t.after(() => postSocket.destroy());
+  postSocket.write(JSON.stringify(mismatchedHello) + "\n");
+  const skew = String((await once(postSocket, "data", { signal: AbortSignal.timeout(5000) }))[0]);
+  assert.ok(skew.includes("-32001") && skew.includes("VERSION_SKEW"), skew);
+
+  // Editing bridge.py must now stop the daemon per the existing source-change contract.
+  const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+  const bridgeFile = dir + "/engine/bridge.py";
+  appendFileSync(bridgeFile, "\n");
+  await closed;
+  assert.ok(child.errors.includes("Source changed at " + JSON.stringify(bridgeFile)), child.errors);
+  assert.equal(child.exitCode, 0);
 });

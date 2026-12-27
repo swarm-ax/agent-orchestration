@@ -273,7 +273,7 @@ function advanceString(line: string, start: number): number {
 }
 
 // Slice top-level elements of a valid JSON array without re-serializing large integer IDs.
-function splitJsonArray(line: string): string[] | undefined {
+export function splitJsonArray(line: string): string[] | undefined {
   let i = skipWs(line, 0);
   if (line[i] !== "[") return undefined;
   i = skipWs(line, i + 1);
