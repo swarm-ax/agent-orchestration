@@ -63,18 +63,18 @@ export function recordScope(
   const ok = {
     status: "handled" as const,
     exitCode: 0,
-    stderr: "",
     stdout: [
       `implementation receipt: ${row.ref} ${row.base}..${row.head}; ${row.role} ${row.family}`,
       ...lines,
       "",
     ].join("\n"),
+    stderr: "",
   };
   const error = (message: string) => ({
     status: "handled" as const,
     exitCode: 1,
-    stderr: "",
     stdout: `action: ${message}\n`,
+    stderr: "",
   });
   const conflict =
     "use the original effective author for this range or reconcile its scope receipt";
