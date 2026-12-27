@@ -1,6 +1,6 @@
-import { closeSync } from "node:fs";
-
+import { recordedAt } from "./brief-ledger-time.ts";
 import { normalizedAntibodyPath } from "./brief-paths.ts";
+import { activeBriefLines, LedgerAccess } from "./commands-dispatch/brief-ledger-reader.ts";
 import { JsonDecodeError } from "./commands/landing/forge/errors.ts";
 import {
   isDict,
@@ -11,14 +11,10 @@ import {
   type PyObject,
 } from "./commands/landing/forge/py-json.ts";
 import { aliasRepo, type Aliases } from "./commands/landing/identity.ts";
-import { linesOf, openSegment, type ReadFailure } from "./commands/ledger/reader.ts";
 import { ledgerRefKey } from "./commands/review/ledger-fields.ts";
-import { deferNow } from "./commands/shared/result.ts";
 import { strip } from "./core/yaml.ts";
 import { retention } from "./host/ledger.ts";
-import { pythonRegex } from "./parity/regex.ts";
 import type { PathAntibody } from "./review-pack/antibodies.ts";
-import { parseInstant } from "./supervision/text.ts";
 
 /** Supplied after launch admission. The compile stream itself cannot name a ledger. */
 export type BriefLedger = {
@@ -31,27 +27,6 @@ export type BriefLedger = {
 const events = ["select", "select-receipt", "review-round"];
 const blocking = ["regression-vs-base", "security", "data-loss", "false-pass", "hang"];
 const limit = 200;
-
-// The ledger writers use this extended ISO family. Python also accepts week dates, basic dates
-// and several other time and offset forms, so a date-shaped value outside the subset defers.
-const ledgerDate = pythonRegex(
-  String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ]([0-9]{2}):[0-9]{2}:[0-9]{2}(?:[.,][0-9]+)?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})?)?\Z`,
-);
-const dateStart = pythonRegex(String.raw`^[0-9]{4}`);
-
-function recordedAt(value: PyJson | undefined): number | undefined {
-  if (typeof value !== "string") return undefined;
-  const text = strip(value);
-  if (!dateStart.test(text) || text.startsWith("0000")) return undefined;
-  const form = ledgerDate.exec(text);
-  if (form === null) return deferNow("ledger timestamp needs Python");
-  if (Number(form[1]) >= 24) return undefined;
-  const time = parseInstant(text.endsWith("z") ? text.slice(0, -1) + "Z" : text);
-  if (time === undefined) return undefined;
-  if (!Number.isSafeInteger(time.micros))
-    return deferNow("ledger timestamp needs Python precision");
-  return Math.trunc((time.micros / 1_000_000) * 1000);
-}
 
 function parseRow(line: string): PyObject | undefined {
   try {
@@ -95,13 +70,16 @@ function project(
   }
 }
 
-class LedgerAccess extends Error {}
-function fail(kind: ReadFailure): never {
-  if (kind === "access") throw new LedgerAccess();
-  return deferNow("active brief ledger needs Python");
+/** Scope rows before using either their paths or findings. */
+function* repoRows(ledger: BriefLedger, repo: string): Generator<{ row: PyObject; size: number }> {
+  for (const line of activeBriefLines(ledger.file, events)) {
+    const row = parseRow(line);
+    if (row !== undefined && aliasRepo(row.get("repo"), ledger.aliases) === repo)
+      yield { row, size: line.length };
+  }
 }
 
-/** The bridge reads the active JSONL only. Scope rows before using either their paths or findings. */
+/** The bridge reads the active JSONL only. */
 export function recentPathAntibodies(ledger: BriefLedger): PathAntibody[] {
   const repo = aliasRepo(ledger.repo, ledger.aliases);
   if (repo === null || repo === "" || ledger.file === "") return [];
@@ -113,25 +91,18 @@ export function recentPathAntibodies(ledger: BriefLedger): PathAntibody[] {
     items[added++ % limit] = item;
   };
   try {
-    const active = openSegment(ledger.file, fail);
-    if (active === undefined) return [];
-    try {
-      for (const line of linesOf(active.fd, ledger.file, { events, fail }, { pos: 0 })) {
-        const row = parseRow(line.text);
-        if (row === undefined || aliasRepo(row.get("repo"), ledger.aliases) !== repo) continue;
-        const event = row.get("event");
-        const key = ledgerRefKey(row.get("ref"));
-        const paths = pathsOf(row);
-        if (event === "review-round") {
-          const source = paths ?? (key === null ? undefined : selected.get(key)?.paths);
-          if (source !== undefined) project(row, source, append);
-        } else if ((event === "select" || event === "select-receipt") && key !== null && paths) {
-          retain(line.text.length + key.length - (selected.get(key)?.size ?? 0));
-          selected.set(key, { paths, size: line.text.length + key.length });
-        }
+    for (const { row, size } of repoRows(ledger, repo)) {
+      const event = row.get("event");
+      const key = ledgerRefKey(row.get("ref"));
+      const paths = pathsOf(row);
+      if (event === "review-round") {
+        const source = paths ?? (key === null ? undefined : selected.get(key)?.paths);
+        if (source !== undefined) project(row, source, append);
+      } else if ((event === "select" || event === "select-receipt") && key !== null && paths) {
+        const nextSize = size + key.length;
+        retain(nextSize - (selected.get(key)?.size ?? 0));
+        selected.set(key, { paths, size: nextSize });
       }
-    } finally {
-      closeSync(active.fd);
     }
   } catch (error) {
     if (error instanceof LedgerAccess) return [];

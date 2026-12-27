@@ -240,6 +240,7 @@ ENGINE_INPUTS = {
     "src/projection/": PROJECTION_TESTS | DAEMON_TESTS,
     "src/index-store/": PROJECTION_TESTS | DAEMON_TESTS | {"test_index_settings"},
     "src/brief-launch.process.test.ts": BRIEF_TESTS,
+    "src/brief-ledger-time.ts": BRIEF_TESTS,
     "src/brief-ledger.ts": BRIEF_TESTS,
     "src/brief-paths.ts": BRIEF_TESTS,
     "src/brief.ts": BRIEF_TESTS,
