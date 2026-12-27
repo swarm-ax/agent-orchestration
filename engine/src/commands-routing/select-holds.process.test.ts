@@ -202,7 +202,12 @@ type Answered = Case & { holds?: boolean; advised?: boolean; review?: Map<string
 const answered: readonly Answered[] = [
   { name: "a label with no history" },
   // The policy is read only when a round could reach the cap.
-  { name: "a policy command the port cannot check", policy: "- Retro land: sh -c 'a && b'\n" },
+  { name: "an invalid policy command without rounds", policy: "- Retro land: sh -c 'a && b\n" },
+  {
+    name: "a quoted policy command beside a round",
+    rows: rounds(1, "cut-a", LOCAL("cut-a")),
+    policy: "- Retro land: sh -c 'a && b'\n",
+  },
   { name: "a label under its cap", rows: rounds(1, "cut-a", LOCAL("cut-a")) },
   { name: "a label at its cap", rows: atCap("cut-a"), holds: true },
   { name: "another label's rounds", rows: atCap("cut-b") },
@@ -409,9 +414,9 @@ const deferred: readonly Defer[] = [
     reason: "other rows name the pull request",
   },
   {
-    name: "a policy command beside a round",
+    name: "an invalid policy command beside a round",
     rows: rounds(1, "cut-a", LOCAL("cut-a")),
-    policy: "- Retro land: sh -c 'a && b'\n",
+    policy: "- Retro land: sh -c 'a && b\n",
     reason: "retro land command",
   },
   {
