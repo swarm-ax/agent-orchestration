@@ -176,7 +176,6 @@ const cases: Case[] = [
     command: "decide",
     args: ["p", "a", "yes", ...NOW],
     ...stored(text(), { ...assets, "home/ledger.jsonl.gates.json": "{}" }),
-    defers: "gate index",
   },
   {
     name: "a link to a plan under a path beyond ASCII",
@@ -319,7 +318,12 @@ for (const spec of cases) {
         assetsPath: join(mine, "home/assets.yaml"),
         home: join(mine, "home"),
         repoRoot: join(mine, "work"),
-        env: { PATH, LANG: "C.UTF-8", AGENT_ORCHESTRATION_ASSETS: join(mine, "home/assets.yaml") },
+        env: {
+          HOME: join(mine, "home"),
+          PATH,
+          LANG: "C.UTF-8",
+          AGENT_ORCHESTRATION_ASSETS: join(mine, "home/assets.yaml"),
+        },
       };
       const before = tree(mine);
       const run = runners[spec.command];

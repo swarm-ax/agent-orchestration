@@ -986,7 +986,7 @@
   },
   {
     "args": ["decide", "harvest", "item-8", "go ahead"],
-    "expect": "deferred: gate index present",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1605,7 +1605,7 @@
   },
   {
     "args": ["decide", "harvest", "item-8", "approved", "--source", "t-1"],
-    "expect": "deferred: gate index present",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -2243,7 +2243,7 @@
   },
   {
     "args": ["decide", "harvest", "item-9", "no"],
-    "expect": "deferred: gate index present",
+    "expect": "handled",
     "stage": 3
   },
   {
