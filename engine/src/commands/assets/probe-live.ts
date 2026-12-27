@@ -49,23 +49,33 @@ function checkDefer(a: YamlMap, ps: readonly YamlMap[], r: Pre, existed: boolean
   const pr = a.get("preferences");
   const hasApp =
     h.isMap(pr) && (arrLen(pr.get("approved_emergency")) || arrLen(pr.get("approved_fast")));
-  if (hasApp || arrLen(a.get("followups"))) res.deferNow("defer");
+  if (hasApp || (!r.targeted && arrLen(a.get("followups")))) res.deferNow("defer");
+  h.checkFollowups(a, r.harness);
   if (existed) {
     for (const p of ps) {
       const [c, gs] = [p.get("probe"), p.get("groups")];
-      if (h.isMap(c) && (c.has("codex_home") || c.has("config_dir"))) res.deferNow("probe home");
+      if (h.isMap(c) && c.has("config_dir")) res.deferNow("probe home");
+      if (h.isMap(c) && c.has("codex_home")) {
+        const dir = c.get("codex_home");
+        if (!r.targeted || typeof dir !== "string") res.deferNow("probe home");
+        h.callerPath(r.cwd, h.expandUser(dir, r.home));
+      }
       if (Array.isArray(gs) && gs.some(badGroup)) res.deferNow("bad group");
     }
   }
-  const cx = join(
-    h.expandUser(h.has(r.env.CODEX_HOME) ? r.env.CODEX_HOME : "~/.codex", r.home),
-    "config.toml",
+  checkFastTier(r);
+}
+
+function checkFastTier(r: Pre) {
+  const cx = h.expandUser(h.has(r.env.CODEX_HOME) ? r.env.CODEX_HOME : "~/.codex", r.home);
+  const cl = h.expandUser(
+    h.has(r.env.CLAUDE_CONFIG_DIR) ? r.env.CLAUDE_CONFIG_DIR : "~/.claude",
+    r.home,
   );
-  const cl = join(
-    h.expandUser(h.has(r.env.CLAUDE_CONFIG_DIR) ? r.env.CLAUDE_CONFIG_DIR : "~/.claude", r.home),
-    "settings.json",
-  );
-  for (const f of [cx, cl]) {
+  for (const f of [
+    join(h.callerPath(r.cwd, cx), "config.toml"),
+    join(h.callerPath(r.cwd, cl), "settings.json"),
+  ]) {
     try {
       if (r.ops.lstat(f) !== undefined) res.deferNow("fast-tier");
     } catch {
@@ -78,7 +88,8 @@ function mergeActs(nextIn: string[], st: Ctx, a: YamlMap, emits: h.ProbeEmit[]) 
   const threshold = preferenceNumber(a, "low_threshold", 85);
   const exhaustedThreshold = preferenceNumber(a, "exhausted_threshold", 98);
   const byId = new Map<string, YamlMap>();
-  for (const p of listP(h.admitAssetsMapping(nextIn.join("\n")))) {
+  const admitted = h.admitProbe(nextIn.join("\n"), st.harness);
+  for (const p of listP(admitted)) {
     const id = h.strOf(p, "id");
     if (h.has(id)) byId.set(id, p);
   }
@@ -105,7 +116,14 @@ function mergeActs(nextIn: string[], st: Ctx, a: YamlMap, emits: h.ProbeEmit[]) 
     const m = Object.hasOwn(act.res, "groups")
       ? h.mergeGroupSample(rec, act.res, o)
       : h.mergeAccountSample(rec, act.res, o);
-    next = pe.editProviderLines(next, act.pid, m.fields as pe.ProviderFields, st.nowIso, m.clear);
+    next = pe.editProviderLines(
+      next,
+      act.pid,
+      m.fields as pe.ProviderFields,
+      st.nowIso,
+      m.clear,
+      admitted,
+    );
     emits.push(...m.emits);
     for (const [k, v] of Object.entries(m.tallyDelta)) tally[k] = (tally[k] ?? 0) + v;
     worst = m.worst;
@@ -125,9 +143,9 @@ function checkSamplePreferences(a: YamlMap, base: string | undefined, st: Ctx) {
 
 function applyPlan(base: string | undefined, exists: boolean, st: Ctx) {
   if (exists !== st.existed) res.deferNow("existence changed");
-  const a = exists ? h.admitAssetsMapping(base ?? "") : new Map<string, YamlValue>();
+  const a = exists ? h.admitProbe(base ?? "", st.harness) : new Map<string, YamlValue>();
   checkSamplePreferences(a, base, st);
-  const ps = listP(a);
+  const ps = visible(listP(a), st.harness);
   if (exists) checkDefer(a, ps, st, true);
   let next = pe.prepareAssetsLines(exists ? base : undefined, st.nowIso);
   const clr: string[] = [];
@@ -135,7 +153,12 @@ function applyPlan(base: string | undefined, exists: boolean, st: Ctx) {
     for (const p of ps) {
       const id = h.strOf(p, "id");
       if (h.has(id))
-        next = h.clearProvider(next, p, id, { now: st.now, nowIso: st.nowIso, emits: clr });
+        next = h.clearProvider(next, p, id, {
+          now: st.now,
+          nowIso: st.nowIso,
+          emits: clr,
+          admitted: a,
+        });
     }
   const emits: h.ProbeEmit[] = clr.map((text): h.ProbeEmit => ({ text, compact: true }));
   const m = mergeActs(next, st, a, emits);
@@ -190,7 +213,7 @@ function commitLive(
   o?: LiveProbeOptions,
 ): res.CommandResult {
   if (!st.existed && !st.p.init) {
-    const note = `[note] no assets file at ${st.raw}: probing with defaults without saving (pass --init to create it)`;
+    const note = `[note] no assets file at ${st.given}: probing with defaults without saving (pass --init to create it)`;
     return res.handled(dry.worst, [
       note,
       ...h.formatProbeOutput(dry.emits, st.p.full),
@@ -233,47 +256,76 @@ function commitLive(
   ]);
 }
 
+function readProbeAssets(
+  raw: string,
+  ops: tx.AssetsFileOps,
+  targeted: boolean,
+  init: boolean,
+): string | undefined {
+  try {
+    const real = tx.resolveAssetsTarget(raw, ops);
+    const snap = ops.readFile(real);
+    if (targeted && (init || snap !== undefined)) h.checkProbeAccess(real);
+    return snap === undefined ? undefined : dec(snap.bytes);
+  } catch {
+    res.deferNow("assets");
+  }
+}
+
 function loadPreflight(argv: readonly string[], o?: LiveProbeOptions) {
   const source = o?.env ?? process.env;
   const home = o?.home ?? source.HOME;
   if (!h.has(home)) res.deferNow("missing HOME");
   const env: h.Env = o?.home === undefined ? source : { ...source, HOME: o.home };
-  const exH = h.has(env.AGENT_ORCHESTRATION_HARNESS)
-    ? h.strip(env.AGENT_ORCHESTRATION_HARNESS)
-    : "";
-  if (
-    exH === "codex" ||
-    (exH === "" && h.has(env.CODEX_THREAD_ID) && h.strip(env.CODEX_THREAD_ID) !== "")
-  )
-    res.deferNow("codex");
+  const harness = h.detectHarness(env);
   const p = h.parseLiveProbeArgv(argv);
+  const cwd = o?.cwd ?? process.cwd();
+  const targeted = p.init || p.provider !== undefined;
+  if (!targeted && cwd !== process.cwd()) res.deferNow("live probe cwd");
+  if (!targeted && harness === "codex") res.deferNow("codex");
   const { iso: nowIso, now } = h.parseLiveProbeNow(p.now, env);
   const ops: tx.AssetsFileOps = { ...tx.nodeAssetsFileOps(), ...o?.ops };
-  const raw = p.assets ?? assetsPath(env, home);
-  let preText: string | undefined;
-  try {
-    const snap = ops.readFile(tx.resolveAssetsTarget(raw, ops));
-    preText = snap === undefined ? undefined : dec(snap.bytes);
-  } catch {
-    res.deferNow("assets");
-  }
-  const a = preText === undefined ? new Map<string, YamlValue>() : h.admitAssetsMapping(preText);
-  return { env, home, p, nowIso, now, ops, raw, preText, existed: preText !== undefined, a };
+  const given = p.assets ?? assetsPath(env, home);
+  const raw = h.callerPath(cwd, given);
+  const ledger = p.ledger === undefined ? undefined : h.callerPath(cwd, p.ledger);
+  const preText = readProbeAssets(raw, ops, targeted, p.init);
+  const a = preText === undefined ? new Map<string, YamlValue>() : h.admitProbe(preText, harness);
+  return {
+    env,
+    home,
+    cwd,
+    harness,
+    given,
+    targeted,
+    p: { ...p, ledger },
+    nowIso,
+    now,
+    ops,
+    raw,
+    preText,
+    existed: preText !== undefined,
+    a,
+  };
+}
+
+function visible(ps: YamlMap[], harness: string | undefined) {
+  return harness === "codex" ? ps.filter((x) => h.inferProbe(x)?.["kind"] === "codex") : ps;
 }
 
 function resolveTargets(pre: Pre, o?: LiveProbeOptions) {
   const { a, env, home, existed, p } = pre;
-  const fallback = defaults.environmentProbes(env);
+  const fallback = defaults.environmentProbes(env, pre.cwd);
   const probes: h.EnvProbes = {
     dirExists: o?.dirExists ?? fallback.dirExists,
     fileExists: o?.fileExists ?? fallback.fileExists,
     hasAgy: o?.hasAgy ?? fallback.hasAgy,
   };
-  const ps = existed ? listP(a) : h.seedDefaultProviders(env, home, probes);
+  const ps = visible(existed ? listP(a) : h.seedDefaultProviders(env, home, probes), pre.harness);
   checkDefer(a, ps, pre, existed);
-  const tid = p.provider === undefined ? undefined : h.resolvePoolId(a, p.provider);
+  const tid = !h.has(p.provider) ? undefined : h.resolvePoolId(a, p.provider);
   const targets = ps.filter((x) => tid === undefined || h.strOf(x, "id") === tid);
-  if (tid !== undefined && targets.length === 0) res.deferNow("missing provider");
+  if (tid !== undefined && targets.length === 0)
+    return visible([new Map([["id", tid]])], pre.harness);
   return targets;
 }
 
@@ -283,18 +335,30 @@ export function runLiveProbeCommand(
   options?: LiveProbeOptions,
 ): res.CommandResult {
   return res.guarded(() => {
-    if (options?.cwd !== undefined && options.cwd !== process.cwd()) res.deferNow("live probe cwd");
     const pre = loadPreflight(argv, options);
     const { env, p, now, raw, preText, existed, a } = pre;
     const targets = resolveTargets(pre, options);
     const ttl = preference(a, "usage_cache_ttl_seconds");
     const cacheTtl = typeof ttl === "number" && Number.isFinite(ttl) && ttl >= 0 ? ttl : 300;
     const cacheDir = join(dirname(resolve(raw)), "usage-cache");
+    const samplers =
+      options?.samplers ?? defaults.defaultSamplers(env, raw, existed || p.init, pre.targeted);
+    const local = pre.targeted
+      ? h.localSamplers(
+          samplers,
+          pre.cwd,
+          h.expandUser(
+            h.has(env.CLAUDE_CONFIG_DIR) ? env.CLAUDE_CONFIG_DIR : "~/.claude",
+            pre.home,
+          ),
+          pre.ops,
+        )
+      : samplers;
     const { acts, samples } = h.sampleTargets(
       targets,
-      { cacheDir, fresh: p.fresh, cacheTtl },
+      { cacheDir, fresh: p.fresh, cacheTtl, cwd: pre.cwd },
       now,
-      options?.samplers ?? defaults.defaultSamplers(env, raw, existed || p.init),
+      local,
     );
     const skipL =
       p.now !== undefined &&

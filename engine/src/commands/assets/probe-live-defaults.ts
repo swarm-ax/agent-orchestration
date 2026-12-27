@@ -1,5 +1,5 @@
 import { accessSync, constants, existsSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { resolve } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { loadCatalog } from "../../reviewer-selection/catalog.ts";
@@ -12,15 +12,14 @@ import { probeCodex } from "./probe-sampler-codex.ts";
 
 export { appendQuotaSamples, preflightQuotaSamples } from "./probe-sample-sink.ts";
 
-export function environmentProbes(env: Env): EnvProbes {
-  const stat = (path: string) => statSync(path, { throwIfNoEntry: false });
+export function environmentProbes(env: Env, cwd = process.cwd()): EnvProbes {
+  const stat = (path: string) => statSync(resolve(cwd, path), { throwIfNoEntry: false });
   return {
     dirExists: (path) => stat(path)?.isDirectory() === true,
     fileExists: (path) => stat(path)?.isFile() === true,
     hasAgy: () =>
       (env.PATH ?? "/bin:/usr/bin").split(":").some((dir) => {
-        if (!dir) return false;
-        const path = join(dir, "agy");
+        const path = resolve(cwd, dir, "agy");
         try {
           accessSync(path, constants.X_OK);
           return stat(path)?.isFile() === true;
@@ -31,9 +30,16 @@ export function environmentProbes(env: Env): EnvProbes {
   };
 }
 
-export function defaultSamplers(env: Env, assets: string, saved: boolean): ProbeSamplers {
+export function defaultSamplers(
+  env: Env,
+  assets: string,
+  saved: boolean,
+  localOnly = false,
+): ProbeSamplers {
+  const local: ProbeSamplers = { codex: (cfg, now, context) => probeCodex(cfg, now, context, env) };
+  if (localOnly) return local;
   return {
-    codex: (cfg, now, context) => probeCodex(cfg, now, context, env),
+    ...local,
     claude: (cfg, now, context) => probeClaude(cfg, now, context, { env }),
     antigravity: (cfg, now, context) => {
       const path = skillFile("catalog.yaml");

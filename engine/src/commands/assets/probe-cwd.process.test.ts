@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { pythonRegex } from "../../parity/regex.ts";
 import { probeCodex } from "./entry-probe-live.ts";
 import { runProbeCommand } from "./entry.ts";
 
@@ -24,7 +25,12 @@ followups:
 `;
 
 function fixture(t: TestContext) {
-  const home = fs.mkdtempSync("/var/tmp/probe-cwd-");
+  const home = fs.mkdtempSync(
+    join(
+      process.env.TMPDIR?.startsWith("/var/tmp/") === true ? process.env.TMPDIR : "/var/tmp",
+      "probe-cwd-",
+    ),
+  );
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const cwd = join(home, "work");
   const env = {
@@ -56,7 +62,11 @@ function tree(cwd: string) {
       return [
         name,
         st.mode & 0o777,
-        st.isFile() && !name.endsWith(".sqlite") ? fs.readFileSync(path, "utf8") : st.size > 0,
+        st.isFile() && !name.endsWith(".sqlite")
+          ? fs
+              .readFileSync(path, "utf8")
+              .replace(pythonRegex('"idempotency_key":"[a-f0-9]{32}"'), "ID")
+          : st.size > 0,
       ];
     });
 }
@@ -134,3 +144,32 @@ void test("discovery and unsupported live targets defer before creating any lock
     assert.deepEqual(tree(env.HOME), before);
   }
 });
+
+void test("an unsafe permanent lock defers without changing it or creating assets", (t) => {
+  const options = fixture(t);
+  fs.mkdirSync(join(options.cwd, "cfg"), { recursive: true });
+  const lock = join(options.cwd, FILE + ".lock.sqlite");
+  fs.writeFileSync(lock, "fixture");
+  fs.chmodSync(lock, 0o644);
+  const before = tree(options.cwd);
+  assert.equal(runProbeCommand(["--init"], options).status, "defer");
+  assert.deepEqual(tree(options.cwd), before);
+  assert.equal(fs.readFileSync(lock, "utf8"), "fixture");
+});
+
+void test("provider-specific relative Codex home", (t) =>
+  compare(
+    t,
+    ["--provider", "codex"],
+    EMPTY + "  - id: codex\n    probe: {kind: codex, codex_home: custom}\n",
+  ));
+
+void test("provider filter still clears expired locks on other scoped pools", (t) =>
+  compare(
+    t,
+    ["--provider", "unknown"],
+    HOST.replace(
+      "  - id: codex",
+      "    status: exhausted\n    exhausted_until: 2026-12-20T00:00:00+00:00\n  - id: codex",
+    ),
+  ));
