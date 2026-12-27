@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -15,7 +16,8 @@ import test, { type TestContext } from "node:test";
 import { runDiscover } from "../commands/ops/discover.ts";
 import { prepareBridgeArgv } from "../slice-router/bridge-discovery.ts";
 import { admitDiscovery, missingCacheAction, staleAdvice } from "./discovery-guard.ts";
-import { readDiscoveryCache } from "./discovery.ts";
+import { hookRejectionNote } from "./discovery-live.ts";
+import { discoveryCachePath, readDiscoveryCache } from "./discovery.ts";
 
 function fixture(t: TestContext) {
   const cwd = mkdtempSync(join(tmpdir(), "live-"));
@@ -37,6 +39,78 @@ const response = {
   providers: [{ providerInstanceId: "pool", canRunChildTask: true, models: ["m"] }],
 };
 const data = JSON.stringify(response);
+void test("hook defaults to T3 without a session signal and honors explicit harnesses", (t) => {
+  const box = fixture(t);
+  const env = { ...box.env, AO_DISCOVERY_FILE: undefined, T3CODE_THREAD_ID: undefined };
+  const stdin = JSON.stringify({
+    hook_event_name: "PostToolUse",
+    tool_name: "mcp__t3__orchestrator_capabilities",
+    tool_input: { environmentId: "remote" },
+    tool_response: response,
+  });
+  for (const harness of ["t3", "custom"]) {
+    const hookEnv = { ...env, AGENT_ORCHESTRATION_HARNESS: harness === "t3" ? undefined : harness };
+    assert.deepEqual(runDiscover(["--hook"], { ...box, env: hookEnv, stdin }), {
+      exitCode: 0,
+      stdout: "",
+      stderr: "",
+    });
+    const cache = discoveryCachePath({ harness, env, environmentId: "remote" });
+    assert.deepEqual(readDiscoveryCache(cache)?.pairs, ["pool:m"]);
+  }
+});
+void test("a rejected capture records only a safe reason for select in its environment", (t) => {
+  const box = fixture(t);
+  const env = { ...box.env, AO_DISCOVERY_FILE: undefined, T3CODE_THREAD_ID: "fixture" };
+  const hookEnv = { ...env, T3CODE_THREAD_ID: undefined };
+  const marker = "private-fixture-capture-content";
+  const event = {
+    hook_event_name: "PostToolUse",
+    tool_name: "mcp__t3__orchestrator_capabilities",
+    tool_input: { environmentId: "remote" },
+    tool_response: { content: [{ type: "text", text: marker }], token: marker },
+  };
+  const hook = (tool_response: unknown) => {
+    assert.deepEqual(
+      runDiscover(["--hook"], {
+        ...box,
+        env: hookEnv,
+        stdin: JSON.stringify({ ...event, tool_response }),
+      }),
+      { exitCode: 0, stdout: "", stderr: "" },
+    );
+  };
+  const select = (id: string) => hookRejectionNote({ ...env, T3_ENVIRONMENT_ID: id }, box.cwd);
+  const cache = discoveryCachePath({ harness: "t3", env, environmentId: "remote" });
+  const reason = cache + ".hook-rejection";
+  hook(event.tool_response);
+  assert.equal(select("local"), "");
+  const note = "note: discovery hook rejected capture: expected usable provider capabilities\n";
+  assert.equal(select("remote"), note);
+  assert.equal(statSync(reason).mode & 0o777, 0o600);
+  assert.ok(!readFileSync(reason, "utf8").includes(marker));
+  writeFileSync(reason, marker);
+  assert.equal(select("remote"), "");
+  hook(response);
+  assert.deepEqual(readDiscoveryCache(cache)?.pairs, ["pool:m"]);
+  assert.throws(() => statSync(reason), { code: "ENOENT" });
+  assert.equal(select("remote"), "");
+});
+void test("successful discovery clears a rejection, and an older sidecar is ignored", (t) => {
+  const box = fixture(t);
+  const reason = box.cache + ".hook-rejection";
+  writeFileSync(reason, "payload\n");
+  assert.equal(runDiscover(["--from", "-"], { ...box, stdin: data }).exitCode, 0);
+  assert.throws(() => statSync(reason), { code: "ENOENT" });
+  writeFileSync(reason, "payload\n");
+  utimesSync(reason, 0, 0);
+  assert.equal(hookRejectionNote(box.env, box.cwd), "");
+});
+void test("a shell with no harness does not see the T3 rejection", (t) => {
+  const box = fixture(t);
+  writeFileSync(box.cache + ".hook-rejection", "payload\n");
+  assert.equal(hookRejectionNote({ ...box.env, T3CODE_THREAD_ID: undefined }, box.cwd), "");
+});
 void test("hook accepts only unfiltered PostToolUse and scopes the snapshot", (t) => {
   const box = fixture(t);
   for (const prefix of ["", "mcp__server__", "mcp_server_"]) {
@@ -111,39 +185,44 @@ void test("verified stale reuse is bounded and manual never survives expiry", (t
   runDiscover(["--from", "-"], { ...box, stdin: data, now });
   assert.equal(admit(1801).kind, "held");
 });
-void test("check suggests registration only before PostToolUse is configured", (t) => {
-  const box = fixture(t);
-  const notes: string[] = [];
-  const check = () => {
-    const res = prepareBridgeArgv(["check"], { ...box, stderr: (s) => notes.push(s) });
-    if (res.status === "run") res.afterSuccess?.();
-  };
-  check();
-  assert.ok(notes.join("").includes('scripts/orch" discover --hook'));
-  assert.ok(notes.join("").includes("AO_HARNESS_DISCOVERY_FILE"));
-  check();
-  assert.equal(notes.length, 1);
-  const marker = join(box.cwd, "agent-orchestration", "discovery", ".setup-note.t3");
-  utimesSync(marker, 0, 0);
-  check();
-  assert.equal(notes.length, 2);
-  utimesSync(marker, 0, 0);
-  mkdirSync(join(box.cwd, ".claude"));
-  writeFileSync(
-    join(box.cwd, ".claude/settings.json"),
-    JSON.stringify({
-      hooks: {
-        PostToolUse: [{ hooks: [{ type: "command", command: "scripts/orch discover --hook" }] }],
-      },
-    }),
-  );
-  check();
-  assert.equal(notes.length, 2);
-  const result = admitDiscovery({ ...box, assets: undefined, command: "select", argv: [] });
-  assert.equal(result.kind, "held");
-  assert.ok(result.stdout.includes("call orchestrator_capabilities"));
-  assert.ok(!missingCacheAction("claude", box.env).includes("orchestrator_capabilities"));
-});
+for (const config of [".claude/settings.json", ".codex/hooks.json", "custom/hooks.json"])
+  void test("check suggests registration only before PostToolUse is configured: " + config, (t) => {
+    const box = fixture(t);
+    const env = {
+      ...box.env,
+      CODEX_HOME: config.startsWith("custom/") ? join(box.cwd, "custom") : undefined,
+    };
+    const notes: string[] = [];
+    const check = () => {
+      const res = prepareBridgeArgv(["check"], { ...box, env, stderr: (s) => notes.push(s) });
+      if (res.status === "run") res.afterSuccess?.();
+    };
+    check();
+    assert.ok(notes.join("").includes('scripts/orch" discover --hook'));
+    assert.ok(notes.join("").includes("AO_HARNESS_DISCOVERY_FILE"));
+    check();
+    assert.equal(notes.length, 1);
+    const marker = join(box.cwd, "agent-orchestration", "discovery", ".setup-note.t3");
+    utimesSync(marker, 0, 0);
+    check();
+    assert.equal(notes.length, 2);
+    utimesSync(marker, 0, 0);
+    mkdirSync(join(box.cwd, config.split("/")[0] ?? ""));
+    writeFileSync(
+      join(box.cwd, config),
+      JSON.stringify({
+        hooks: {
+          PostToolUse: [{ hooks: [{ type: "command", command: "scripts/orch discover --hook" }] }],
+        },
+      }),
+    );
+    check();
+    assert.equal(notes.length, 2);
+    const result = admitDiscovery({ ...box, env, assets: undefined, command: "select", argv: [] });
+    assert.equal(result.kind, "held");
+    assert.ok(result.stdout.includes("call orchestrator_capabilities"));
+    assert.ok(!missingCacheAction("claude", box.env).includes("orchestrator_capabilities"));
+  });
 
 void test("stale advice is emitted once, never for a fresh snapshot or a filtered call", (t) => {
   const box = fixture(t);

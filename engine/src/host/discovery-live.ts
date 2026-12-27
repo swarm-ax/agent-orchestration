@@ -9,8 +9,10 @@ import {
   assetsProvidersHash,
   detectDiscoveryHarness,
   discoveryCachePath,
+  discoveryRejectionPath,
   readDiscoveryCache,
   trimOpt,
+  writeDiscoveryText,
   type DiscoveryCache,
 } from "./discovery.ts";
 
@@ -74,10 +76,12 @@ function registered(path: string): boolean {
   return false;
 }
 export function hasDiscoveryHook(env: DiscoveryEnv): boolean {
-  const home = env.HOME?.trim();
+  const home = trimOpt(env.HOME);
+  const codexHome =
+    trimOpt(env.CODEX_HOME) ?? (home === undefined ? undefined : join(home, ".codex"));
+  if (codexHome !== undefined && registered(join(codexHome, "hooks.json"))) return true;
   return (
     home !== undefined &&
-    home !== "" &&
     [
       join(trimOpt(env.CLAUDE_CONFIG_DIR) ?? join(home, ".claude"), "settings.json"),
       join(home, ".gemini", "antigravity", "hooks.json"),
@@ -162,4 +166,50 @@ function hourlyNote(env: DiscoveryEnv, name: string): boolean {
     /* Concurrent readers or a read-only state directory suppress the advisory. */
   }
   return false;
+}
+
+const messages = {
+  assets: "could not read the configured assets",
+  environment: "invalid environment scope",
+  integrity: "provider capabilities failed the discovery integrity check",
+  payload: "expected usable provider capabilities",
+  write: "could not write the discovery cache",
+} as const;
+
+export type HookRejection = keyof typeof messages;
+
+export function recordHookRejection(cachePath: string, reason: HookRejection): void {
+  try {
+    writeDiscoveryText(discoveryRejectionPath(cachePath), reason + "\n");
+  } catch {
+    // A read-only state directory must not affect the tool call.
+  }
+}
+
+export function hookRejectionNote(env: DiscoveryEnv, cwd: string, explicit?: string): string {
+  const harness = detectDiscoveryHarness(env, explicit);
+  if (harness === undefined) return "";
+  try {
+    const cachePath = resolve(
+      cwd,
+      discoveryCachePath({
+        env,
+        cwd,
+        harness,
+        environmentId: env.T3_ENVIRONMENT_ID,
+      }),
+    );
+    const sidecar = discoveryRejectionPath(cachePath);
+    const rejected = fs.lstatSync(sidecar, { throwIfNoEntry: false });
+    if (rejected?.isFile() !== true) return "";
+    const saved = fs.lstatSync(cachePath, { throwIfNoEntry: false });
+    if (saved?.isFile() === true && saved.mtimeMs > rejected.mtimeMs) return "";
+    const reason = readExport(sidecar, cwd)?.trim();
+    // Treat the sidecar as untrusted and render only predefined messages.
+    if (reason !== undefined && Object.hasOwn(messages, reason))
+      return "note: discovery hook rejected capture: " + messages[reason as HookRejection] + "\n";
+  } catch {
+    // An invalid scope cannot have a discovery sidecar.
+  }
+  return "";
 }

@@ -19,7 +19,7 @@ import {
   type DiscoveryEnv,
 } from "../../host/discovery-guard.ts";
 import { checkDiscoveryIntegrity } from "../../host/discovery-integrity.ts";
-import { profileFor } from "../../host/discovery-live.ts";
+import { profileFor, recordHookRejection, type HookRejection } from "../../host/discovery-live.ts";
 import * as disc from "../../host/discovery.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 
@@ -185,6 +185,7 @@ export type SelectCapture = { attempt?: { prepared: PreparedDiscovery | undefine
 export function prepareDiscovery(
   argv: readonly string[],
   opts: DiscoverOptions,
+  onReject?: (reason: HookRejection) => void,
 ): PreparedDiscovery | DiscoverResult {
   const args = parseDiscoverArgs(argv, opts.env);
   if (!args.ok) return args.res;
@@ -195,11 +196,13 @@ export function prepareDiscovery(
     hasAssets && (assetsArg === undefined || assetsArg.trim() === "")
       ? undefined
       : (opts.loadedAssets ?? tryLoadAssetsMap(opts.env, opts.cwd, assetsArg));
-  if (hasAssets && assets === undefined)
+  if (hasAssets && assets === undefined) {
+    onReject?.("assets");
     return fail(
       `cannot read assets file ${assetsArg ?? ""}`.trimEnd(),
       "pass a readable YAML file to --assets and rerun discover",
     );
+  }
   const input = readDiscoveryInput(args, opts, assets, assetsArg);
   if ("exitCode" in input) return input;
   const { source, providers } = input;
@@ -241,8 +244,10 @@ export function prepareDiscovery(
     replace: hasFlag(argv, "--replace"),
     canonicalProvider: canonicalProviderResolver(assets, args.harness),
   });
-  if (!integrity.ok)
+  if (!integrity.ok) {
+    onReject?.("integrity");
     return { exitCode: 1, stdout: formatIntegrityIssues(integrity.issues, "discover"), stderr: "" };
+  }
   return { cachePath, candidate };
 }
 
@@ -265,29 +270,61 @@ function receiveHook(opts: DiscoverOptions, scope: readonly string[]): DiscoverR
       return silent;
     const search = event.tool_input?.search;
     if (search !== undefined && (typeof search !== "string" || search.trim())) return silent;
-    const id = event.tool_input?.environmentId;
-    if (
-      id !== undefined &&
-      (typeof id !== "string" || !pythonRegex(String.raw`^[a-z0-9][a-z0-9_.-]*$`, "i").test(id))
-    )
-      return silent;
-    if (event.tool_response === undefined) return silent;
-    const prepared = prepareDiscovery(
-      [
-        "--from",
-        "-",
-        "--source",
-        "hook",
-        ...scope,
-        ...(id === undefined ? [] : ["--environment-id", id]),
-      ],
-      { ...opts, stdin: JSON.stringify(event.tool_response) },
-    );
-    if ("candidate" in prepared && prepared.candidate.providers.length) saveDiscovery(prepared);
+    saveHookCapture(opts, scope, event.tool_input?.environmentId, event.tool_response);
   } catch {
     /* A hook must never interfere with the tool response. */
   }
   return silent;
+}
+
+function saveHookCapture(
+  opts: DiscoverOptions,
+  scope: readonly string[],
+  id: unknown,
+  response: unknown,
+): void {
+  const harness = disc.detectDiscoveryHarness(opts.env) ?? "t3";
+  const invalidId =
+    id !== undefined &&
+    (typeof id !== "string" ||
+      id.includes("..") ||
+      !pythonRegex(String.raw`^[a-z0-9][a-z0-9_.-]*$`, "i").test(id));
+  const environmentId = typeof id === "string" && !invalidId ? id : opts.env.T3_ENVIRONMENT_ID;
+  const cachePath = disc.discoveryCachePath({ ...opts, harness, environmentId });
+  if (invalidId) {
+    recordHookRejection(cachePath, "environment");
+    return;
+  }
+  let reason: HookRejection = "payload";
+  const prepared =
+    response === undefined
+      ? undefined
+      : prepareDiscovery(
+          [
+            "--from",
+            "-",
+            "--source",
+            "hook",
+            "--harness",
+            harness,
+            ...scope,
+            ...(environmentId === undefined ? [] : ["--environment-id", environmentId]),
+          ],
+          { ...opts, stdin: JSON.stringify(response) },
+          (rejection) => {
+            reason = rejection;
+          },
+        );
+  if (prepared === undefined || "exitCode" in prepared || !prepared.candidate.providers.length) {
+    recordHookRejection(cachePath, reason);
+    return;
+  }
+  try {
+    disc.writeDiscoveryCache(prepared.cachePath, prepared.candidate);
+  } catch {
+    recordHookRejection(cachePath, "write");
+    return;
+  }
 }
 export function runDiscover(argv: readonly string[], opts: DiscoverOptions): DiscoverResult {
   if (argv[0] === "--hook") {

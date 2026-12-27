@@ -356,15 +356,29 @@ export function readDiscoveryCache(
   }
 }
 
+export const discoveryRejectionPath = (cachePath: string): string => cachePath + ".hook-rejection";
+
 /** Atomic 0600 write of a discovery cache file (temp file in same directory + renameSync). */
 export function writeDiscoveryCache(path: string, cache: DiscoveryCache): void {
+  writeDiscoveryText(path, JSON.stringify(cache, null, 2) + "\n");
+  try {
+    const rejection = discoveryRejectionPath(path);
+    const prior = fs.lstatSync(rejection, { throwIfNoEntry: false });
+    if (prior !== undefined && prior.mtimeMs <= fs.lstatSync(path).mtimeMs)
+      fs.unlinkSync(rejection);
+  } catch {
+    // A successful cache write supersedes older rejection notes even if cleanup fails.
+  }
+}
+
+export function writeDiscoveryText(path: string, text: string): void {
   fs.mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const tmp = join(dirname(path), `.discovery.${process.pid}.${++writeSeq}.tmp`);
   let fd: number | undefined;
   try {
     fd = fs.openSync(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
     fs.fchmodSync(fd, 0o600);
-    fs.writeFileSync(fd, JSON.stringify(cache, null, 2) + "\n", "utf8");
+    fs.writeFileSync(fd, text, "utf8");
     fs.closeSync(fd);
     fd = undefined;
     fs.renameSync(tmp, path);

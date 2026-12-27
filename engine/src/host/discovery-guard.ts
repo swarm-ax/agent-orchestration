@@ -8,7 +8,7 @@ import { implementerOnlyPools, skipExplicitAdvisory } from "./discovery-c6.ts";
 import { checkDiscoveryIntegrity, type DiscoveryIntegrityIssue } from "./discovery-integrity.ts";
 import { exportPath, hasDiscoveryHook, profileFor, usable } from "./discovery-live.ts";
 import * as disc from "./discovery.ts";
-export { setupNote, staleAdvice } from "./discovery-live.ts";
+export { hookRejectionNote, setupNote, staleAdvice } from "./discovery-live.ts";
 
 export type AdmissionState = "pending" | "admitted" | "held";
 type HeldEvent = "hold_missing_cache" | "hold_cross_family_omission";
