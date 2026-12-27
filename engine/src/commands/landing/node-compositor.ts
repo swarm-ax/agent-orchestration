@@ -92,9 +92,15 @@ export function nodeCompositorPorts(
         ports.print(GATE_RECORD_WARNING);
       }
     };
-    const hold: nr.GateLike["hold"] = (reason, action, rec = true, emit = out, detail) => {
+    const hold: nr.GateLike["hold"] = (
+      reason,
+      action,
+      rec = true,
+      emit = out,
+      detail,
+      followups,
+    ) => {
       const act = action !== undefined && action !== null && action !== "";
-      const followups = gate.followupBlockers;
       const told = { ...(act ? { action } : {}), ...(detail === undefined ? {} : { detail }) };
       record({ reason, ...told, ...(followups ? { followups } : {}) }, rec);
       if (act) emit(`action: ${action}`);

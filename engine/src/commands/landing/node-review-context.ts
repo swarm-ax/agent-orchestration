@@ -47,8 +47,14 @@ export type GateLike = {
   setInputs?: (inputs: Ns | undefined) => void;
   landingDecision: unknown;
   deferReminder: (fn: () => string | readonly string[] | null, prefix?: string) => void;
-  followupBlockers?: readonly f.PyObject[];
-  hold: (r: string, act?: Str, rec?: boolean, em?: Emit, detail?: string) => number;
+  hold: (
+    r: string,
+    act?: Str,
+    rec?: boolean,
+    em?: Emit,
+    detail?: string,
+    followups?: readonly f.PyObject[],
+  ) => number;
   recordPassed: () => void;
 };
 export type PreSlice = Record<"repoDir" | "assetsPath" | "catalogPath" | "ledgerPath", string> & {
