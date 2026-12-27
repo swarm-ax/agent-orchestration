@@ -22,11 +22,16 @@ function prior(path: string, row: Receipt) {
   let seen = false;
   let conflict = false;
   for (const [, entry] of reviewEntries(path, { strict: true, validate: true })) {
-    if (entry.get("ref") !== row.ref) continue;
     const id = entry.get("ref_identity");
+    if (entry.get("ref") !== row.ref) {
+      if (id instanceof Map && id.get("local_id") === row.ref) return "identity";
+      continue;
+    }
     if (
       entry.get("repo") !== row.repo ||
       !(id instanceof Map) ||
+      id.size !== 4 ||
+      id.get("version") !== 1 ||
       id.get("kind") !== "local" ||
       id.get("namespace") !== row.repo ||
       id.get("local_id") !== row.ref ||
@@ -76,8 +81,8 @@ export function recordScope(
   try {
     const real = ledgerPath(path, true);
     const state = prior(real, row);
-    if (state === "identity" || state === "multiple")
-      return { status: "defer" as const, reason: `scope receipt ${state}` };
+    if (state === "identity") return { status: "defer", reason: "scope receipt identity" };
+    if (state === "multiple") return { status: "defer", reason: "scope receipt multiple" };
     const version = h.installedVersion();
     const write = reviewWriter(real, config, { env, skillVersion: version });
     const event = { ...row, ts: h.nowIso(now), ref_identity: refIdentity(row.repo, row.ref) };

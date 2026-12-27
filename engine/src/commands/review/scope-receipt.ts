@@ -2,8 +2,8 @@ import { dirname, join, resolve } from "node:path";
 
 import { assetsPath, preference } from "../../core/entry.ts";
 import { family, loadCatalog, resolveImplementer } from "../../reviewer-selection/entry.ts";
-import { aliasRepo, repoAliases } from "../landing/identity.ts";
-import { logCheckoutRepo } from "../ledger/log-repo.ts";
+import { repoAliases } from "../landing/identity.ts";
+import { reviewCheckoutRepo } from "../ledger/log-repo.ts";
 import type { CommandResult } from "../shared/result.ts";
 import * as h from "./node-round-helpers.ts";
 import { catalogFile, parsePme } from "./review-identity.ts";
@@ -44,10 +44,7 @@ export function scopeReceipt(
     const model = parsed && resolveImplementer(catalog, parsed[1]);
     const config = h.readAssetsFile(ap);
     const aliases = repoAliases(config.map);
-    const repo = logCheckoutRepo(
-      { cwd: root, env: ctx.env },
-      (name) => aliasRepo(name, aliases) ?? name,
-    );
+    const repo = reviewCheckoutRepo({ cwd: root, env: ctx.env }, aliases);
     if (!model || !h.isStr(repo) || !h.isStr(a.ref) || !h.isStr(a.author_role))
       return fail(missing);
     const id = model.get("id");
