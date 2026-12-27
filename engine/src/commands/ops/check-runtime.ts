@@ -9,7 +9,7 @@ import type { OpsContext } from "./result.ts";
 // Python's `ENGINE_CLI_SOURCES`.
 const SOURCES =
   "cli-routes.ts cli.ts contracts.ts dispatcher.ts encode-page.ts encoding.ts exit-status.ts " +
-  "main.ts parity/regex.ts review-projection.ts reviews.ts";
+  "main.ts parity/regex.ts review-projection.ts reviews.ts rpc-wire.ts";
 const VERSION = pythonRegex(String.raw`^(\d+)\.\d+\.\d+\Z`);
 const TS_NOTE =
   "note: Node source hooks can exceed the latency budget. Use AO_ENGINE=python only on the hook command";

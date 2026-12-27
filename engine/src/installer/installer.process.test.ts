@@ -283,9 +283,13 @@ await test("native launcher passes only its checkout engine directory", (t) => {
   const entry = box.native();
   const engine = join(box.root, "repo with space", "engine");
   script(join(entry, "orch"), 'printf "%s\\n" "${AO_ENGINE_DIR-unset}"');
-  assert.equal(box.run({ AO_ENGINE_DIR: "/untrusted" }).stdout, "unset\n");
+  const env = { AO_ENGINE_DIR: "/untrusted" };
+  const checkout = { status: 0, stdout: `${engine}\n`, stderr: "" };
+  assert.deepEqual(box.run(env), checkout, "cli.ts only");
+  rmSync(join(engine, "src", "cli.ts"));
+  assert.deepEqual(box.run(env), { status: 0, stdout: "unset\n", stderr: "" }, "neither marker");
   writeFileSync(join(engine, "bridge.py"), "");
-  assert.equal(box.run({ AO_ENGINE_DIR: "/untrusted" }).stdout, `${engine}\n`);
+  assert.deepEqual(box.run(env), checkout, "bridge.py only");
 });
 
 await test("Windows and other non-POSIX hosts fail before anything runs", (t) => {

@@ -244,7 +244,7 @@ ENGINE_INPUTS = {
     "src/parity/regex.ts": CLI_TESTS | PROJECTION_TESTS | {"test_slice3b2_lineage_ratchet"},
     **{f"src/{name}.ts": CLI_TESTS for name in (
         "cli", "cli-routes", "contracts", "dispatcher", "encode-page", "encoding",
-        "exit-status", "main", "review-projection", "reviews", "stdin-handover",
+        "exit-status", "main", "review-projection", "reviews", "rpc-wire", "stdin-handover",
     )},
     **{f"src/{name}.ts": DAEMON_TESTS for name in (
         "daemon", "daemon-checkout", "daemon-client", "daemon-events", "daemon-frames", "daemon-group",
@@ -332,7 +332,7 @@ ENGINE_STANDALONE = {
         "doctor-cli", "lifecycle-commands", "lifecycle-events",
         "lifecycle-hook-cli", "lifecycle-hook-cli.process", "lifecycle-hook-entry.process", "lifecycle-install",
         "lifecycle-install.process", "lifecycle-projection", "lifecycle-supervisor.process", "main", "receipt",
-        "reviews", "skill-only.process", "tools-cli", "tools-cli-diff.process", "tools-cli.process",
+        "reviews", "rpc-wire", "skill-only.process", "tools-cli", "tools-cli-diff.process", "tools-cli.process",
         "tools-cli-reviewers.process",
     )},
     *{f"tooling/{name}.test.ts" for name in (

@@ -289,6 +289,7 @@ const FAULTS: [string, Checkout][] = [
   ["an old major", { version: "24.1.0" }],
   ["a partial version", { version: "26" }],
   ["a missing source", { missing: "reviews.ts" }],
+  ["missing RPC wire helpers", { missing: "rpc-wire.ts" }],
   ["a shim that is not the runtime", { shim: true }],
 ];
 
