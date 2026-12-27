@@ -872,7 +872,7 @@
   },
   {
     "args": ["history", "--role", "orchestrator", "--context", "--quality-events"],
-    "expect": "deferred: quality-event shares need Python",
+    "expect": "handled",
     "stage": 2
   },
   {

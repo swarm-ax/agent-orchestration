@@ -224,6 +224,7 @@ const tiers = (rows: string, catalog?: string): Setup => ({
 const STANDARD = usage("default") + usage(" Standard ") + usage("auto") + usage(null) + usage("");
 
 const handled: [string, string[], Setup][] = [
+  ["context quality events without orchestrator role", ["--context", "--quality-events"], rich],
   [
     "active harness adds repo aliases to gates without changing storage",
     ["--gates", "--repo", "old"],
@@ -400,7 +401,6 @@ const deferred: [string, string[], Setup][] = [
     { home: { real: GATES }, links: { "ledger.jsonl": "real" } },
   ],
   ["context", ["--context", "--role", "orchestrator"], rich],
-  ["context quality events", ["--context", "--quality-events"], rich],
   ["usage", ["--usage"], rich],
   ["by", ["--by", "model,effort", "--role", "implementer"], rich],
   ["json", ["--json"], rich],
