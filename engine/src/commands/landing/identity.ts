@@ -60,7 +60,8 @@ export function repoAliases(assets: YamlMap): Aliases {
   const mapping = preference(assets, "ledger.repo_aliases");
   const pairs = new Map<string, string>();
   if (mapping instanceof Map)
-    for (const [old, target] of mapping) {
+    for (const old of mapping.keys()) {
+      const target = mapping.get(old);
       if (strip(old) === "" || typeof target !== "string") continue;
       const key = repoKey(target);
       if (key !== "." && key !== ".." && key !== "unknown") pairs.set(repoKey(old), key);

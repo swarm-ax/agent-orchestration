@@ -17,7 +17,7 @@ export function resolver(catalog: Catalog): Resolve {
     if (id !== undefined) exact.set(id, model);
   }
   const spellings = new Map<string, Map<string, CatalogModel>>();
-  for (const [id, model] of exact)
+  for (const [id, model] of Array.from(exact))
     for (const key of new Set([norm(id), ...modelNames(model).map(norm)])) {
       const matches = spellings.get(key) ?? new Map<string, CatalogModel>();
       matches.set(id, model);

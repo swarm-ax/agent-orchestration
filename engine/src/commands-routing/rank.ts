@@ -95,7 +95,7 @@ export function bestEffort(
   const scores = model.get("scores");
   const known: YamlMap = scores instanceof Map ? scores : new Map();
   const rows: [string, number][] = [];
-  for (const [effort, score] of known) {
+  for (const [effort, score] of Array.from(known)) {
     if (!EFFORTS.includes(effort)) deferNow("unknown effort in scores");
     if (typeof score === "number" && Math.abs(score) > 2147483647) deferNow("inexact score");
     const offered = !blocked.has(effort) && EFFORTS.indexOf(effort) <= last;

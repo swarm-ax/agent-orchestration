@@ -149,7 +149,7 @@ function preferences(path: string) {
   const settings = preference(assets, "worktrees");
   if (settings === null || settings === undefined) return { hours: 24, disabled: false };
   if (!(settings instanceof Map)) throw new Error("map");
-  for (const [k, v] of settings) if (!validSetting(k, v, floats)) throw new Error();
+  for (const [k, v] of Array.from(settings)) if (!validSetting(k, v, floats)) throw new Error();
   return {
     hours: Number(settings.get("min_idle_hours") ?? 24),
     disabled: settings.get("retire") === "off",

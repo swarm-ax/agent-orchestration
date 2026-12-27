@@ -75,7 +75,7 @@ export function planRefs(
         });
       }
     }
-    for (const [key, ref] of refs) {
+    for (const [key, ref] of Array.from(refs)) {
       indexed.set(key, [...(indexed.get(key) ?? []), ref]);
       repos.add(key.slice(0, key.lastIndexOf("#")));
     }

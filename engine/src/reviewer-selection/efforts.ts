@@ -24,11 +24,11 @@ function ratedScores(model: CatalogModel, blocked: ReadonlySet<string | null>): 
   if (!truthy(raw)) return [];
   if (!(raw instanceof Map)) throw new Defer("reviewer selection: scores is not a mapping");
   const scores: number[] = [];
-  for (const [effort, value] of raw) {
+  raw.forEach((value, effort) => {
     if (typeof value === "string" && !isAscii(value))
       throw new Defer("reviewer selection: a score has non-ASCII text Python may read as a number");
     if (typeof value === "number" && !blocked.has(effort)) scores.push(value);
-  }
+  });
   return scores;
 }
 

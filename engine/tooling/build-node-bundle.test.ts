@@ -19,6 +19,7 @@ function makeEngineFixture(t: TestContext) {
   mkdirSync(join(engine, "src"), { recursive: true });
   mkdirSync(join(engine, "tooling", "guard"), { recursive: true });
   mkdirSync(join(engine, "tooling", "cross"), { recursive: true });
+  mkdirSync(join(engine, "tooling", "parity"), { recursive: true });
   mkdirSync(skill, { recursive: true });
   writeFileSync(join(engine, "src", "native.ts"), "export const ok = 1;\n");
   writeFileSync(join(engine, "tooling", "guard", "hook.ts"), "export const guard = 1;\n");
@@ -52,6 +53,7 @@ await test("inputDigest changes when lockfile, bundler config, build script, or 
     "tooling/build-node-bundle.ts",
     "tooling/build-identity.ts",
     "tooling/native-build.ts",
+    "tooling/parity/scriptc-map-iter-guard.ts",
     "tsconfig.json",
     "pnpm-workspace.yaml",
     "tooling/cross/pnpm-lock.yaml",

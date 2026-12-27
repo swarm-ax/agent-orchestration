@@ -77,9 +77,9 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
   const selection = ledgerLines(host);
   // Natively a map of a narrower value type does not lift into a row's.
   const scores = new Map<string, PyJson>();
-  for (const [rung, score] of pick.scoreBreakdown) scores.set(rung, score);
+  for (const [rung, score] of Array.from(pick.scoreBreakdown)) scores.set(rung, score);
   const mask = new Map<string, PyJson>();
-  for (const [reason, count] of pick.quotaReasonMask) mask.set(reason, count);
+  for (const [reason, count] of Array.from(pick.quotaReasonMask)) mask.set(reason, count);
   const chosen = {
     poolId: pick.poolId,
     rung: pick.rung,

@@ -44,7 +44,7 @@ export function headerDrift(table: Table): string | undefined {
     );
     if (index !== -1) python.set(key, index);
   }
-  for (const [key, header] of READ) {
+  for (const [key, header] of Array.from(READ)) {
     const index = python.get(key);
     const local = table.columns.findIndex((column) => column.key === key);
     // A legacy table has no ID column: both readers take the ID from the Item column.

@@ -288,7 +288,7 @@ export class ReadJournal {
     const snap = this.#dirs.get(abs);
     if (snap === undefined) return false;
     try {
-      for (const [path, file] of this.#files)
+      for (const [path, file] of Array.from(this.#files))
         if (path.startsWith(abs + "/") && !verifyFile(path, file, this.#maxFile)) return false;
       const current = probeDir(abs);
       return current.kind === snap.kind && current.sig === snap.sig;
@@ -301,9 +301,9 @@ export class ReadJournal {
     if (this.#poisoned) return false;
     const { onFileRehash, ...ledgerOptions } = options ?? {};
     try {
-      for (const [p, s] of this.#files)
+      for (const [p, s] of Array.from(this.#files))
         if (!verifyFile(p, s, this.#maxFile, onFileRehash)) return false;
-      for (const [p, s] of this.#dirs) {
+      for (const [p, s] of Array.from(this.#dirs)) {
         const n = probeDir(p);
         if (s.kind !== n.kind || s.sig !== n.sig) return false;
       }
