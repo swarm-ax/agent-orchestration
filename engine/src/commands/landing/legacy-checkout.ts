@@ -4,23 +4,42 @@ import * as rev from "../review/entry.ts";
 import { ledgerRefKey } from "../review/ledger-fields.ts";
 import { Defer } from "../review/report-text.ts";
 import { aliasRepo, parseForgeItem, repoKey, type LandingPolicy } from "./entry.ts";
+import { policyKey, type ForgeItem } from "./forge-item.ts";
+import { legacyPrUrlKey } from "./forge/ref-key.ts";
 import { legacyLabel } from "./legacy-item-refs.ts";
 import { validLegacy } from "./review-rows-gate.ts";
 
 const commits = ["base", "head", "delta_from", "old_base", "old_head"];
-function unresolvedClaim(raw: rev.Entry[1], id: string): boolean {
+// _claim and _decode distinguish a repository spelling from a qualified
+// host/path. A slash alone does not prove the host of a historical claim.
+function claim(label: string, item: ForgeItem): "same" | "unresolved" | null {
+  if (label.includes("://")) {
+    const url = legacyPrUrlKey(label);
+    if (url !== null) return url === policyKey(item) ? "same" : null;
+    if (label.split("?")[0]?.split("#")[0]?.split("/").includes(item.itemId) === true)
+      throw new Defer("legacy URL identity");
+    return null;
+  }
+  if (!label.endsWith("#" + item.itemId)) return null;
+  const parts = label.split("/");
+  const host = parts[0] ?? "";
+  if (parts.length > 2 && (host.includes(".") || host.includes(":") || host === "localhost")) {
+    const parsed = parseForgeItem(label);
+    if (!parsed) throw new Defer("qualified legacy identity");
+    return policyKey(parsed) === policyKey(item) ? "same" : null;
+  }
+  return "unresolved";
+}
+
+function checkoutClaim(raw: rev.Entry[1], item: ForgeItem) {
   const label = raw.get("ref");
-  return (
-    typeof label === "string" &&
-    !raw.has("ref_identity") &&
-    raw.get("event") !== "gate" &&
-    label.endsWith("#" + id) &&
-    !label.includes("/") &&
-    commits.some((key) => {
-      const sha = raw.get(key);
-      return typeof sha === "string" && rev.isCommitSha(sha);
-    })
-  );
+  if (typeof label !== "string" || raw.has("ref_identity") || raw.get("event") === "gate")
+    return null;
+  const ranged = commits.some((key) => {
+    const sha = raw.get(key);
+    return typeof sha === "string" && rev.isCommitSha(sha);
+  });
+  return ranged ? claim(label, item) : null;
 }
 
 // refRows' checkout-name projection, using the exact entries the decision will see.
@@ -38,9 +57,10 @@ export function ledgerNames(
     const repo = row.get("repo");
     if (typeof repo !== "string") continue;
     if (ledgerRefKey(row.get("ref")) !== rk) {
-      if (item && !reported && unresolvedClaim(row, item.itemId)) {
+      const shadow = item && !reported ? checkoutClaim(row, item) : null;
+      if (emit && shadow !== null) {
         const shown = ref.length > 160 ? ref.slice(0, 159) + "…" : ref;
-        emit(`advisory: ${shown} (checkout) current=distinct shadow=unresolved`);
+        emit(`advisory: ${shown} (checkout) current=distinct shadow=${shadow}`);
         reported = true;
       }
       continue;
@@ -79,13 +99,15 @@ export function legacyCheck(p: LandingPolicy): (row: rev.Row) => void {
       row.ref_identity !== undefined
     )
       return;
-    const claim = !row.ref.includes("/") && row.ref.endsWith("#" + item.itemId);
-    if ((claim || row.ref === owner?.ref) && aliasRepo(row.repo, p.aliases) !== p.repo)
+    const candidate = claim(row.ref, item);
+    if ((candidate !== null || row.ref === owner?.ref) && aliasRepo(row.repo, p.aliases) !== p.repo)
       throw new Defer("legacy project identity");
     if (row.ref !== owner?.ref) {
       if (label !== null && legacyLabel(item, row.ref) === label)
         throw new Defer("normalized legacy owner");
-      if (claim && row.result === "findings") throw new Defer("unresolved legacy findings");
+      if (candidate === "same") throw new Defer("complex ref");
+      if (candidate === "unresolved" && row.result === "findings")
+        throw new Defer(row.ref.includes("/") ? "unresolved legacy findings" : "complex ref");
       return;
     }
     if (!validLegacy(row, item, p.aliases) && !Object.hasOwn(row, "_adjudications"))

@@ -265,3 +265,8 @@ for (const ref of ["org/demo#7", "foo/bar#7"]) {
     deferred([{ ...row, ref, result: "findings" }], {});
   });
 }
+
+void test("an unassociated PR URL needs the full identity projection", (t) => {
+  const { row, deferred } = fixture(t);
+  deferred([{ ...row, ref: "https://github.com/org/demo/pull/7" }], {});
+});

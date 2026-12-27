@@ -150,6 +150,7 @@ export const nodeStatusPorts = (
   assetsFile = optStr(a, "assets") ?? assetsPath(o.env, o.env["HOME"] ?? ""),
 ): f.StatusPorts => {
   const advice = nodeAdvicePorts(o);
+  const worktrees = adv(o);
   let assets = o.assets;
   const statusAssets = (): YamlMap | null => {
     if (assets !== undefined) return assets;
@@ -168,11 +169,16 @@ export const nodeStatusPorts = (
   };
   return {
     ...io(o),
-    ...adv(o),
+    ...worktrees,
+    landingAdvice: (args, head, plan) => {
+      // Only a confirmed merge consumes the plan. Python reports the original
+      // assets error before recording lineage, even if the adapter succeeded.
+      if (assets === undefined) throw new Defer("merged status needs readable assets");
+      return worktrees.landingAdvice(args, head, plan);
+    },
     advicePlan: (args) => {
-      // A bad settings file only changes the worktree advice after a reported merge.
       const decided = statusAssets();
-      if (decided === null) return { text: f.INSPECT };
+      if (decided === null) return { text: "" };
       return f.advicePlan({ ...advice, assets: () => decided }, args);
     },
     locks: f.nodeLocks({ ...nf.nodeClock({ ...o }) }),
