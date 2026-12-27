@@ -3,23 +3,27 @@ import { distinctOccurrences, rowTruthy, validSignature, type DatedRow } from ".
 import {
   ageDays,
   countOccurrence,
+  dispatchCost,
   Decay,
   Item,
   label,
   levels,
   metadata,
+  seedPlanItem,
   type Review,
 } from "./evidence-item.ts";
-import { filingKey, latestFilings, requireIntegerSpelling } from "./filing.ts";
+import { checkIntegerFields, filingKey, latestFilings } from "./filing.ts";
 import type { decodeForgeCache } from "./forge-cache.ts";
 import {
   BacklogIdentity,
+  issueRef,
   storedIssue,
   UnsupportedBacklog,
   type IssueKey,
   type Row,
 } from "./identity.ts";
 import { datedBacklog } from "./ledger-source.ts";
+import type { PlanEvidence } from "./plans.ts";
 
 type Entry = Parameters<typeof datedBacklog>[0][number];
 type Options = {
@@ -32,13 +36,13 @@ type Options = {
   global: PriorityConfig;
   policy?: { repo: string | null; forge: string | null; config: PriorityConfig };
   closed?: readonly string[];
+  plans?: PlanEvidence;
 };
 type At = [stamp: number, line: number];
 type Context = [string | null, string];
 type LedgerIdentity = NonNullable<ReturnType<BacklogIdentity["ledgerIdentity"]>>;
 type Attribution = Pick<Evidence, "missing" | "excluded" | "signals"> & { items: Item[] };
 
-const day = 86_400;
 const id = (value: unknown): string => JSON.stringify(value);
 const earlier = (a: At | Review, b: At | Review): boolean =>
   a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
@@ -87,29 +91,53 @@ class Evidence {
     this.identity = new BacklogIdentity(options.repo, options.aliases ?? new Map(), states);
     for (const state of options.cache.states)
       this.states.set(id([state.repo, state.number]), state);
-    for (const ref of options.closed ?? [])
-      this.closed.add(id(this.identity.key(storedIssue(ref), this.identity.target, true)));
+    this.addPlans(options.plans);
+    for (const ref of options.closed ?? []) {
+      const key = id(this.identity.key(storedIssue(ref), this.identity.target, true));
+      this.closed.add(key);
+      this.items.delete(key);
+    }
   }
 
-  private age(stamp: number): number {
-    return ageDays(this.options.now, stamp);
+  private addPlans(plans: PlanEvidence | undefined): void {
+    for (const key of plans?.closed ?? []) this.closed.add(key);
+    for (const seed of plans?.items ?? []) {
+      const { key, qualified } = seed;
+      if (key[0] === null) continue;
+      const [state, fresh] = this.identity.observation(qualified?.toLowerCase() ?? null, key);
+      const closed = state === "closed" || state === "merged";
+      if (closed && fresh) continue;
+      const item = bucket(this.items, id(key), new Item(key, ""));
+      if (closed) item.staleState = state;
+      this.observe(item, qualified ?? this.identity.observedRepo(key), state);
+      seedPlanItem(item, seed);
+    }
   }
 
   private count(decay: Decay, stamp: number): void {
     const { halfLifeDays, blockingWindowDays } = this.options.prefs;
-    countOccurrence(decay, stamp, this.age(stamp), halfLifeDays, blockingWindowDays);
+    countOccurrence(
+      decay,
+      stamp,
+      ageDays(this.options.now, stamp),
+      halfLifeDays,
+      blockingWindowDays,
+    );
   }
 
-  private observe(item: Item, qualified: string): void {
-    if (qualified === "") return;
+  private observe(item: Item, qualified: string | null, state: string | null): void {
+    if (state === null) this.missing.set(id(item.ref), [item.ref, qualified]);
+    else this.missing.delete(id(item.ref));
+    if (qualified === null) return;
     const { policy, global } = this.options;
     const cached = this.states.get(id([qualified, item.ref[1]]));
     item.qualified = qualified;
     item.opened = cached?.opened ?? null;
-    const score = item;
-    const { repo, forge, config: local } = policy ?? { repo: null, forge: null, config: global };
-    const config = itemConfig(score.ref[0], qualified, repo, forge, local, global);
-    score.config = config;
+    const config =
+      policy === undefined
+        ? global
+        : itemConfig(item.ref[0], qualified, policy.repo, policy.forge, policy.config, global);
+    item.config = config;
     if (!config.enabled) return;
     const fields = issueFields(
       Object.entries(cached?.priorityFields ?? {})
@@ -118,12 +146,12 @@ class Evidence {
         .join("\n"),
     );
     const filed = fields.get("priority")?.toUpperCase() ?? "";
-    if (filed !== "") score.filedPriority = filed;
+    if (filed !== "") item.filedPriority = filed;
     item.issueReach = fields.get("reach") ?? config.defaultReach;
-    score.skillReach = item.issueReach === "skill" ? config.skillReach : 0;
-    score.byDesign = fields.get("recurs") === "by-design";
+    item.skillReach = item.issueReach === "skill" ? config.skillReach : 0;
+    item.byDesign = fields.get("recurs") === "by-design";
     const size = ["", "s", "m", "l"].indexOf(fields.get("effort") ?? "");
-    metadata(score, { severity: filed, effort: levels[size] });
+    metadata(item, { severity: filed, effort: levels[size] });
   }
 
   private ledgerItem({ key, forge, observation }: LedgerIdentity, row: Row): void {
@@ -149,9 +177,7 @@ class Evidence {
 
     this.excluded.delete(handle);
     const qualified = forge ?? this.identity.observedRepo(key);
-    this.observe(item, qualified ?? "");
-    if (state === null) this.missing.set(handle, [key, qualified]);
-    else this.missing.delete(handle);
+    this.observe(item, qualified, state);
     metadata(item, row);
   }
 
@@ -261,8 +287,9 @@ class Evidence {
 
   private closedContext(context: Context | null): boolean {
     if (context === null) return true;
-    const key = this.identity.key(context[1], context[0]);
-    if (key === null) return false;
+    const parsed = issueRef(context[1]);
+    if (parsed === null) return false;
+    const key: IssueKey = [context[0], parsed[1]];
     const [state] = this.identity.observation(null, key);
     return this.closed.has(id(key)) || state === "closed" || state === "merged";
   }
@@ -305,7 +332,7 @@ class Evidence {
       if (!item) throw new UnsupportedBacklog("inactive signature issue");
       this.applyRow(item, dated, context, causes?.get(key));
       if (landing) pending.set(gateKey, [item, context]);
-      this.dispatchCost(item, row, stamp);
+      dispatchCost(item, row, ageDays(this.options.now, stamp), id(context));
     }
     for (const [item, context] of pending.values())
       if (!this.closedContext(context)) item.blockedContexts.add(id(context));
@@ -323,7 +350,7 @@ class Evidence {
       if (item.lastSeen === null || stamp > item.lastSeen) item.lastSeenSource = label(row.ts);
       this.count(item, stamp);
     }
-    const recent = this.age(stamp) <= this.options.prefs.blockingWindowDays;
+    const recent = ageDays(this.options.now, stamp) <= this.options.prefs.blockingWindowDays;
     const later = cause !== undefined && earlier(cause, [stamp, line]);
     if (row.event === "review-round" && context !== null) {
       const runs = bucket(item.contexts, id(context), new Map<string | number, Review>());
@@ -333,33 +360,16 @@ class Evidence {
     const escalation = row.event === "escalate" && recent && (cause === undefined || later);
     if (escalation) item.escalation++;
   }
-
-  private dispatchCost(item: Item, row: Row, stamp: number): void {
-    const owner = rowTruthy(row.needs_owner);
-    if (row.event === "dispatch-hold") {
-      const raw = typeof row.hold_dedupe_minutes === "number" ? row.hold_dedupe_minutes : 0;
-      const minutes = Number.isInteger(raw) && raw >= 0 && raw < 2 ** 31 ? raw : 0;
-      if (owner && this.age(stamp) < 1 + (minutes * 60) / day) item.ownerHeld = true;
-      return;
-    }
-    if (row.event !== "dispatch" && row.event !== "dispatch-exempt") return;
-    item.ownerHeld = owner;
-    if (!owner) item.dispatched ||= this.age(stamp) < 1;
-  }
-}
-
-function checkIntegerFields(entries: readonly Entry[]): void {
-  for (const { row, source } of entries) {
-    const filing = row.event === "filing" && Array.isArray(row.rows);
-    const hold = row.event === "dispatch-hold" && typeof row.hold_dedupe_minutes === "number";
-    if (filing || hold) requireIntegerSpelling(source);
-  }
 }
 
 /** Throws UnsupportedBacklog before returning any evidence the ranker could consume. */
-export function attributeBacklog(entries: readonly Entry[], options: Options): Attribution {
-  checkIntegerFields(entries);
+export function attributeBacklog(
+  source: readonly Entry[] | (() => readonly Entry[]),
+  options: Options,
+): Attribution {
   const model = new Evidence(options);
+  const entries = typeof source === "function" ? source() : source;
+  checkIntegerFields(entries);
   const dated = datedBacklog(entries, options.now);
   const rows = distinctOccurrences(dated, model.identity, options.prefs.signalDedupHours);
   model.indexLinks(rows);
@@ -369,6 +379,9 @@ export function attributeBacklog(entries: readonly Entry[], options: Options): A
     model.attributeRows(rows);
   }
   const { missing, excluded, signals } = model;
-  const items = [...model.items.values()].map((item) => item.collectCounts());
+  const { plans } = options;
+  const items = [...model.items].map(([key, item]) =>
+    item.collectCounts(plans?.blocks.get(key), plans?.owners.get(key)),
+  );
   return { items, missing, excluded, signals };
 }

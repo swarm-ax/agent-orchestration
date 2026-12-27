@@ -1,12 +1,13 @@
 import { dirname, join } from "node:path";
 
 import { deferNow } from "../commands/shared/result.ts";
-import { admitBacklogConfig } from "./config.ts";
+import { admitBacklogConfig, itemConfig } from "./config.ts";
 import { attributeBacklog } from "./evidence.ts";
 import { decodeForgeCache } from "./forge-cache.ts";
-import { absolute, assetsText, backlogRows, names, optional } from "./host-files.ts";
+import { absolute, assetsText, backlogRows, optional } from "./host-files.ts";
 import { policyContext, policyIdentity } from "./host-policy.ts";
 import { BacklogIdentity } from "./identity.ts";
+import { loadPlanEvidence, PlanReadError } from "./plans.ts";
 import { backlogMicros } from "./timestamp.ts";
 
 type Query = {
@@ -16,6 +17,7 @@ type Query = {
   repo: string;
   repoDir: string | undefined;
   plansDir: string | undefined;
+  plan: string | undefined;
   ledger: string | undefined;
   now: string | undefined;
 };
@@ -23,20 +25,39 @@ type Query = {
 type LoadedBacklog = Pick<ReturnType<typeof admitBacklogConfig>, "prefs" | "global"> & {
   evidence: ReturnType<typeof attributeBacklog>;
   identity: BacklogIdentity;
-  policy: NonNullable<Parameters<typeof attributeBacklog>[1]["policy"]>;
+  plan: string | undefined;
+  priorityEnabled: boolean;
   now: number;
 };
 
-export function loadBacklog(query: Query): LoadedBacklog {
+export function loadBacklog(
+  query: Query,
+  onPlanError: (error: PlanReadError, enabled: boolean) => never,
+): LoadedBacklog {
   const assets = absolute(query.cwd, query.assets);
   const dir = dirname(assets);
-  const plans = absolute(query.cwd, query.plansDir ?? join(dir, "plans"));
-  if (names(plans).some((name) => name.endsWith(".md") && !name.endsWith(".log.md")))
-    deferNow("backlog plans need Python");
   const config = admitBacklogConfig(assetsText(assets));
   const now = query.now === undefined ? Date.now() * 1000 : backlogMicros(query.now, true);
   if (now === null) deferNow("backlog clock needs Python");
-  const identity = new BacklogIdentity(query.repo, config.aliases, []);
+  const cache = decodeForgeCache(
+    optional(join(dir, ".forge-states.json")),
+    now,
+    config.prefs.forgeCacheTtlSeconds,
+  );
+  const identity = new BacklogIdentity(
+    query.repo,
+    config.aliases,
+    cache.states.map(({ repo, number, state, fresh }) => ({ repo, number, state, fresh })),
+  );
+  const ledger = absolute(query.cwd, query.ledger ?? join(dir, "ledger.jsonl"));
+  const plans = loadPlanEvidence(
+    query.cwd,
+    query.plansDir ?? join(dir, "plans"),
+    query.plan,
+    identity,
+    config.planDefaults,
+    config.prefs.forgeBatchSize,
+  );
   const context = policyContext(
     absolute(query.cwd, query.repoDir ?? query.cwd),
     query.env,
@@ -48,19 +69,24 @@ export function loadBacklog(query: Query): LoadedBacklog {
     raw === undefined
       ? { repo: null, forge: null }
       : policyIdentity(context, identity, config.aliases);
-  const policy = { ...binding, config: local };
-  const cache = decodeForgeCache(
-    optional(join(dir, ".forge-states.json")),
-    now,
-    config.prefs.forgeCacheTtlSeconds,
-  );
-  const ledger = absolute(query.cwd, query.ledger ?? join(dir, "ledger.jsonl"));
-  const evidence = attributeBacklog(backlogRows(ledger), {
+  const { target, forgeTarget } = identity;
+  const { prefs, global } = config;
+  const priorityEnabled = itemConfig(
+    target,
+    forgeTarget ?? "",
+    binding.repo,
+    binding.forge,
+    local,
+    global,
+  ).enabled;
+  if (plans instanceof PlanReadError) onPlanError(plans, priorityEnabled);
+  const evidence = attributeBacklog(() => backlogRows(ledger), {
     ...config,
     repo: query.repo,
     now,
     cache,
-    policy,
+    policy: { ...binding, config: local },
+    plans,
   });
-  return { evidence, identity, policy, prefs: config.prefs, global: config.global, now };
+  return { evidence, identity, plan: plans.name, priorityEnabled, prefs, global, now };
 }
