@@ -4,10 +4,11 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import * as rev from "../review/entry.ts";
 import { ledgerRefKey } from "../review/ledger-fields.ts";
+import { defer } from "../review/node-round-helpers.ts";
 import type { Row } from "../review/projection.ts";
 import * as ld from "./entry.ts";
 import { discover } from "./ledger-witnesses.ts";
-export { defer } from "../review/node-round-helpers.ts";
+export { defer };
 
 const TARGET = pythonRegex(
   String.raw`^github\.com/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]*)\Z`,
@@ -72,7 +73,6 @@ function shortRef(ref: unknown): ref is string {
 }
 
 type Target = Readonly<{ path: string; number: string }>;
-const UNSCOPED = new Set<unknown>(["gate", "friction"]);
 function subject(p: ld.LandingPolicy) {
   if (p.repo === null || p.legacyItem || !shortRef(p.ref) || ROUTE.test(p.ref)) return undefined;
   const match = TARGET.exec(p.ref);
@@ -129,34 +129,69 @@ function verified(id: unknown, { path, number }: Target): boolean {
     proved(id["proof"], endpoint, endpoint + "#" + number)
   );
 }
+const UNVERIFIED = "unverified ref identity";
+const TELEMETRY = "skill:agent-orchestration";
+const COMMITS = ["base", "head", "old_base", "old_head", "delta_from", "candidate_parent"];
+
 /**
- * Python compares each stored identity with the subject and holds or advises when they differ. An own
- * row stays native only with a verified identity, and review evidence under another label only when its
- * identity cannot name the subject.
+ * Python compares the label and the stored identity of every row with the subject, whatever its event,
+ * and holds or advises when they disagree. A row that can name the subject stays native only when it
+ * proves it. The returned check adds that rule for a row without an identity after its own reasons.
  */
-export function unprovedIdentity(r: Row, p: ld.LandingPolicy): boolean {
-  const item = ld.parseForgeItem(p.ref);
-  if (item === undefined || !Object.hasOwn(r, "ref_identity") || UNSCOPED.has(r.event))
-    return false;
-  const path = item.repo.slice(item.repo.indexOf("/") + 1).toLowerCase();
-  const target = { path, number: item.itemId };
-  if (r.ref === p.ref) return !(TARGET.test(p.ref) && verified(r.ref_identity, target));
-  if (r.event !== "review-round" && r.event !== "review-cap") return false;
-  // Labels that share the item's number, and the associated one, have their own checks.
-  if (rev.capRefKey(r.ref) === rev.capRefKey(p.ref)) return false;
-  if (p.legacyItem && r.ref === p.legacyItem.ref) return false;
-  const repo = ld.aliasRepo(r.repo, p.aliases);
-  return claims(r, target, p, repo === null || p.names.has(repo));
+export function checkIdentity(r: Row, p: ld.LandingPolicy, check: () => void): () => void {
+  // Python leaves skill telemetry out of the comparison.
+  const skipped = r.ref_identity === undefined && r.component === TELEMETRY;
+  if (skipped || !unprovedIdentity(r, p)) return check;
+  if (r.ref_identity !== undefined) defer(UNVERIFIED);
+  return () => {
+    check();
+    defer(UNVERIFIED);
+  };
 }
-/** A number counts under the item's repository names, or anywhere once the item's project is fixed. */
-function claims(r: Row, { path, number }: Target, p: ld.LandingPolicy, named: boolean): boolean {
+function unprovedIdentity(r: Row, p: ld.LandingPolicy): boolean {
+  const stored = r.ref_identity !== undefined;
+  const item = ld.parseForgeItem(p.ref);
+  if (item === undefined) return stored && unprovedLocal(r, p);
+  const canon = p.ref.toLowerCase();
+  const label = typeof r.ref === "string" ? r.ref.toLowerCase() : "";
+  const cleaned = label === cleanRef(canon);
+  const repo = ld.aliasRepo(r.repo, p.aliases);
+  const named = repo !== null && p.names.has(repo);
+  // Python reports every identity stored under the associated label as a difference.
+  if (p.legacyItem && r.ref === p.legacyItem.ref) return stored;
+  if (label === canon || cleaned) {
+    if (!named || (p.fixedRepo && repo !== p.repo)) return true;
+    if (!stored) return cleaned && ranged(r);
+    const path = item.repo.slice(item.repo.indexOf("/") + 1).toLowerCase();
+    return !(TARGET.test(p.ref) && verified(r.ref_identity, { path, number: item.itemId }));
+  }
+  // Another project's row without an identity meets the subject only through a shared commit.
+  const near = stored || repo === null || named || ranged(r);
+  return names(r, canon, item.itemId, near);
+}
+const ranged = (r: Row): boolean => COMMITS.some((k) => rev.truthy(r[k]));
+/**
+ * True when the label or the identity can name the subject. The item number alone counts only for a
+ * `near` row, and so does text this reader cannot split.
+ */
+function names(r: Row, canon: string, number: string | null, near = true): boolean {
+  const id = record(r.ref_identity) ? r.ref_identity : {};
+  const label = typeof r.ref === "string" ? r.ref : "";
+  if ((label !== "" && !validLabel(label)) || !validIdentity(id)) return near;
+  const texts = [label, id["claim"], id["local_id"], id["item_id"]];
+  // Every spelling of a forge item holds its number, so most history needs no split.
+  if (number !== null && !texts.some((s) => typeof s === "string" && s.includes(number)))
+    return false;
+  const { items, spells } = discover(label, id);
+  return spells.has(canon) || (near && number !== null && items.has(number));
+}
+/** A local item is proved by its own local identity. A bare number never is: it can name a forge item. */
+function unprovedLocal(r: Row, p: ld.LandingPolicy): boolean {
   const id = r.ref_identity;
-  if (!record(id)) return false;
-  const near = id["repo_path"] === undefined || id["repo_path"] === path;
-  const counts = named || p.fixedRepo || (id["kind"] !== "local" && near);
-  if (!validIdentity(id)) return counts;
-  const { items, spells } = discover(typeof r.ref === "string" ? r.ref : "", id);
-  return spells.has(p.ref.toLowerCase()) || (items.has(number) && counts);
+  if (r.ref !== p.ref) return names(r, p.ref.toLowerCase(), prNum(p.ref));
+  if (!record(id) || prNum(p.ref) !== null) return true;
+  const exact = Object.keys(id).length === 4 && id["version"] === 1 && id["kind"] === "local";
+  return !exact || id["local_id"] !== p.ref || ld.aliasRepo(id["namespace"], p.aliases) !== p.repo;
 }
 function forbidden(ref: string, number: string, linked: unknown) {
   const nums = new Set([number]),

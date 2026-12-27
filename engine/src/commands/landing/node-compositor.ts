@@ -275,21 +275,31 @@ export function nodeCompositorPorts(
       }
       writer(pol.ledgerPath, pre).check();
       const git = nf.nodeCheckoutGit(envO, pre.repoDir);
-      const check = nr.entryCheck(a, pol.lp, git, o.env, true, pre.prepared?.state.linked_issues);
+      let alternate: rh.Defer | undefined;
+      const later = (run: () => void) => {
+        try {
+          if (alternate === undefined) run();
+        } catch (e) {
+          if (!(e instanceof rh.Defer)) throw e;
+          alternate = e;
+        }
+      };
+      const issues = pre.prepared?.state.linked_issues ?? [];
+      const check = nr.entryCheck(a, pol.lp, git, o.env, true, issues, later);
       const checkSelection = nr.protocolSelectionCheck(pol.lp);
       verifyInputs();
       snap.configure({
         a,
         p: pol.lp,
-        issues: pre.prepared?.state.linked_issues ?? [],
+        issues,
         check: (row) => {
           checkSelection(row);
           check(row);
         },
         checkNames,
         checkRanges: (rows, entries) => {
-          const rc = { ...ctxOf(ctx), entries, catalog };
-          if (!p8.checkCap(rc)) nr.checkRanges(() => rc, rows, a);
+          const rc: nr.RC = { ...ctxOf(ctx), entries };
+          if (!p8.checkCap(rc, alternate)) nr.checkRanges(() => ({ ...rc, catalog }), rows, a);
         },
       });
     },

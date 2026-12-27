@@ -11,7 +11,7 @@ import {
   badRef,
   prNum,
   isPlainRef,
-  unprovedIdentity,
+  checkIdentity,
 } from "./complex-ref.ts";
 import * as p6b from "./entry-p6b.ts";
 import * as p7a from "./entry-p7a.ts";
@@ -210,28 +210,29 @@ export function entryCheck(
   env?: Env,
   cl?: boolean,
   issues: readonly string[] = [],
+  later?: (check: () => void) => void,
 ): (r: Row) => void {
   const [base, head] = precheckPolicy(a, p, git, env, cl);
   const num = prNum(ld.parseForgeItem(p.ref)?.itemId ?? p.ref);
   const advice = cl === true && ld.parseForgeItem(p.ref) !== undefined;
   const linked = issues.length ? issues : a["_linked_issues"];
+  const checkAlternate = (r: Row): boolean => {
+    const alt = r.ref !== p.ref && r.ref !== p.legacyItem?.ref;
+    const repo = ld.aliasRepo(r.repo, p.aliases);
+    const other = r.ref === p.legacyItem?.ref && repo !== null && !p.names.has(repo);
+    if (alt && r.event === "review-round") {
+      // A cap key alone also matches local legacy labels ending in the same number.
+      const cap = githubLabel(r.ref) && rev.capRefKey(r.ref) === rev.capRefKey(p.ref);
+      if (sameRef(r, p, num, prNum(r.ref), cap) || namesSubject(r, p.ref)) defer("complex ref");
+    }
+    return (alt && AUTH_EV.has(r.event)) || (r.event === "review-round" && (alt || other));
+  };
   return (r) => {
     if (possiblePlan(r, p, base)) defer("local plan");
-    if (unprovedIdentity(r, p)) defer("unverified ref identity");
-    if (advice) {
-      const alt = r.ref !== p.ref && r.ref !== p.legacyItem?.ref;
-      const repo = ld.aliasRepo(r.repo, p.aliases);
-      const other = r.ref === p.legacyItem?.ref && repo !== null && !p.names.has(repo);
-      if (alt && r.event === "review-round") {
-        // A cap key alone also matches local legacy labels ending in the same number.
-        const cap = githubLabel(r.ref) && rev.capRefKey(r.ref) === rev.capRefKey(p.ref);
-        const same = sameRef(r, p, num, prNum(r.ref), cap);
-        if (same || namesSubject(r, p.ref)) defer("complex ref");
-      }
-      if (alt && AUTH_EV.has(r.event)) return;
-      if (r.event === "review-round" && (alt || other)) return;
-    }
-    checkEntry(r, p, num, linked, base, head);
+    const check = checkIdentity(r, p, () => checkEntry(r, p, num, linked, base, head));
+    // Only a landing that reads reviews needs the alternate rows.
+    if (advice && checkAlternate(r)) later?.(check);
+    else check();
   };
 }
 export function precheckEntries(l: string, a: Ns, p: LP, git?: G, env?: Env, cl?: boolean): void {

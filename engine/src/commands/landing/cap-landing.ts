@@ -7,7 +7,7 @@ import { capCmd, patchHold, projectCapHistory } from "../review/node-cap-step.ts
 import { Defer } from "../review/report-text.ts";
 import { strict } from "./delta-ranges.ts";
 import * as ld from "./entry.ts";
-import { entryCheck, type RC } from "./node-reviews.ts";
+import { nodeReviewEvidence, type RC } from "./node-reviews.ts";
 import { suspiciousRepo } from "./review-linked-gate.ts";
 
 type Row = rev.Row;
@@ -21,7 +21,7 @@ type Hold = (reason: string, action: string, record?: boolean) => Outcome;
 type Stop = (reason: string, action: string) => Outcome;
 type Observed = readonly [string | undefined, string | undefined];
 
-const { truthy } = rev;
+const { truthy, hasFullCoverage } = rev;
 const OPEN: Outcome = { stopped: null, recovery: null, final: null };
 const LOST_SPEND =
   "restore the ordinary review that exhausted max_rounds with its full range and implementer, then retry";
@@ -69,7 +69,7 @@ function checkCoordinates(rc: RC): void {
 /** The checks of `replay_cycle` that apply before any decision; undefined lets the budget rule decide. */
 function spendHold(rc: RC, rounds: readonly Row[], limit: number): string | undefined {
   checkCoordinates(rc);
-  const counts = rev.numberedRounds(rounds, options(rc));
+  const counts = numbered(rounds, rc);
   const spend = rounds.find((r, i) => (counts[i] ?? 0) >= limit && !truthy(r.cap_decision)) ?? {};
   const bound = [spend.base, spend.head, spend.implementer].every(truthy);
   if (rev.runKey(spend.run_id) === undefined || !bound) return LOST_SPEND;
@@ -77,10 +77,13 @@ function spendHold(rc: RC, rounds: readonly Row[], limit: number): string | unde
 }
 
 const options = (rc: RC) => rc.pol.lp.options as unknown as rev.ReviewOptions;
+const counting = (rc: RC): string => options(rc).round_counting ?? "patch";
+const numbered = (rounds: readonly Row[], rc: RC): number[] =>
+  rev.numberedRounds(rounds, { round_counting: counting(rc) });
 
 /** The round that reached the limit, when its clean review covers the landing range. */
 function limitRun(rounds: readonly Row[], rc: RC, limit: number, observed: Observed) {
-  const counts = rev.numberedRounds(rounds, options(rc));
+  const counts = numbered(rounds, rc);
   const last = rounds.findLast((r, i) => counts[i] === limit && !truthy(r.cap_decision)) ?? {};
   if (truthy(last.candidate_sha256) || truthy(last.candidate_manifest_sha256))
     defer("cap candidate");
@@ -91,8 +94,8 @@ function limitRun(rounds: readonly Row[], rc: RC, limit: number, observed: Obser
   const clean = last.result === "clean" && last.dirty === false;
   const ranged = ["scope", "old_base", "old_head"].some((k) => Object.hasOwn(last, k));
   if (!clean || ranged || last.base !== base || last.head !== head) return undefined;
-  const numbered = rounds.map((r, i) => [i, r] as const);
-  const covers = () => rev.hasFullCoverage(numbered, base, head, { verifiedRangeDiffs: true });
+  const pairs = rounds.map((r, i): readonly [unknown, Row] => [i, r]);
+  const covers = () => hasFullCoverage(pairs, base, head, { verifiedRangeDiffs: true });
   return !truthy(last.delta_from) || covers() ? run : undefined;
 }
 
@@ -202,7 +205,8 @@ export function capLandingRecovery(rc: RC, emit: Emit): Outcome {
   const { lp } = rc.pol;
   const seen = history(rc);
   const { rounds, decision, final } = seen;
-  const budget = rev.ordinaryBudget(rounds, options(rc));
+  const { max_rounds } = options(rc);
+  const budget = rev.ordinaryBudget(rounds, { max_rounds, round_counting: counting(rc) });
   const decided = some(decision);
   if (!decided && !budget.capped) return OPEN;
   // Python reports the legacy label's identity difference beside the cap.
@@ -231,8 +235,11 @@ export function capLandingRecovery(rc: RC, emit: Emit): Outcome {
     : cap.stop("final-review-failed", cap.command("--close-and-redesign"));
 }
 
-/** The pre-lock pass, true when the cap holds. Whatever Python would raise leaves the landing to it. */
-export function checkCap(rc: RC): boolean {
+/**
+ * The pre-lock pass, true when the cap holds. Whatever Python would raise leaves the landing to it.
+ * With an `alternate` row, the review evidence also runs here: it must defer before the lock file exists.
+ */
+export function checkCap(rc: RC, alternate?: Defer): boolean {
   let cap: Outcome;
   try {
     cap = capLandingRecovery(rc, () => undefined);
@@ -240,18 +247,15 @@ export function checkCap(rc: RC): boolean {
     if (error instanceof Defer) throw error;
     return defer("cap history");
   }
-  if (cap.stopped !== null || cap.recovery !== null || cap.final !== null) checkEvidenceRows(rc);
-  return cap.stopped !== null;
-}
-
-/**
- * The row check `landingReview` repeats under the lock: an unsupported label must defer before it, and
- * Python holds one that shares the item's number before it reads the cap.
- */
-function checkEvidenceRows(rc: RC): void {
-  const { prepared } = rc.pre;
-  if (prepared === null) return;
-  const issues = prepared.state.linked_issues;
-  const check = entryCheck(rc.a, rc.pol.lp, rc.git, rc.o.env, false, issues);
-  for (const [, raw] of rc.entries ?? []) check(rev.reviewRow(raw, { allowFloat: true }));
+  const stopped = cap.stopped !== null;
+  // Python reads that row before it reports the cap.
+  if (stopped && alternate && rc.pre.prepared !== null) throw alternate;
+  if (!stopped && alternate) {
+    // `rc` is the silent pre-lock probe. Only the grants are shared with the locked decision.
+    const { grants } = rc.pre;
+    const granted = grants.has("association");
+    nodeReviewEvidence(rc, cap.recovery, () => undefined);
+    if (!granted) grants.delete("association");
+  }
+  return stopped;
 }
