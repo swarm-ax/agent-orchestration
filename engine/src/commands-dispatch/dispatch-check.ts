@@ -27,7 +27,7 @@ import {
   readArgs,
 } from "./result.ts";
 import { matchesRepoName, shorthandScope } from "./shorthand-scope.ts";
-import { finalCheckout, finalFlags } from "./verdict-range.ts";
+import { finalCheckout, finalFlags, hasImplicitRange, inferReceiptRange } from "./verdict-range.ts";
 import { runVerdict, type LoadedAttempt } from "./verdict.ts";
 
 const observation = [
@@ -87,6 +87,7 @@ function selectionRefusal(
   const rawObs = flagValue(args, "--observed");
   const rawRepo = flagValue(args, "--repo-name");
   const repoName = rawRepo === undefined || rawRepo === "" ? undefined : rawRepo;
+  const implicitRange = hasImplicitRange(args);
   const loadAttempt = (insideLock: boolean): LoadedAttempt | DispatchResult => {
     const attemptArgs = { flags: new Map(args.flags), positionals: args.positionals };
     let found: ReturnType<typeof readReceipt>;
@@ -95,13 +96,22 @@ function selectionRefusal(
     try {
       const journal = openDispatchJournal(prepared, checkout, rawObs === "-" ? undefined : rawObs);
       assets = receiptAssets(checkout, prepared.assetsPath);
-      file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath);
+      if (!implicitRange)
+        file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath);
       found = readReceipt(input, prepared, assets, journal, checkout, insideLock, hooks);
+      if ("refusal" in found) {
+        if (implicitRange && (found.view.malformed !== 0 || found.view.entries.length !== 0))
+          deferNow("a range without a final review");
+        return repoName === undefined ? handled(1, [action(found.refusal)]) : deferNow("repo name");
+      }
+      if (implicitRange) {
+        const refusal = inferReceiptRange(attemptArgs, found, ref);
+        if (refusal !== undefined) return handled(1, [action(refusal)]);
+        file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath);
+      }
     } catch (error) {
       return deferKeepingReason(error, "receipt state needs Python");
     }
-    if (typeof found === "string")
-      return repoName === undefined ? handled(1, [action(found)]) : deferNow("repo name");
     if (
       found.row.role === "orchestrator" &&
       (found.row.exact_shorthand !== true || attemptArgs.flags.has("--final-review"))

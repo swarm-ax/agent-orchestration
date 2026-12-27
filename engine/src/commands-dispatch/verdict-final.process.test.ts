@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { getBuiltinModule } from "node:process";
 import test from "node:test";
 
 import { guardDefer } from "../../tooling/parity/write-guard.ts";
@@ -14,6 +15,7 @@ import {
   NOW,
   receipt,
   ref,
+  root,
   round,
   rounds,
   runCases,
@@ -153,6 +155,15 @@ const observed = (withRunFlag: boolean): Case => {
 const cases: Case[] = [
   observed(true),
   observed(false),
+  held("an inferred final review cannot skip the cap decision", {
+    ledger: lines(receipt(range)),
+    args: final().filter((arg) => arg !== "--final-review"),
+    refused: true,
+  }),
+  held("an inferred final review with another range needs Python's Git resolution", {
+    args: final({ "--head": "b".repeat(40) }).filter((arg) => arg !== "--final-review"),
+    refused: true,
+  }),
   made({ name: "a final review" }),
   made({ name: "with its repository", args: [...final(), "--repo-dir", "."] }),
   made({
@@ -240,7 +251,6 @@ const cases: Case[] = [
   }),
   held("a turn a round used", { args: final({ "--worker-run": "run-00" }) }),
   held("a short SHA", { args: final({ "--head": head.slice(0, 12) }) }),
-  held("no final flag", { args: flags({ "--base": base, "--head": head }) }),
   held("a directory inside the checkout", { args: [...final(), "--repo-dir", "sub"], cwd: "." }),
   held("a directory that is not there", { args: [...final(), "--repo-dir", "gone"] }),
   held("an observation file", { args: [...final(), "--observed", "seen.json"] }),
@@ -260,6 +270,69 @@ providers:
 }
 
 void test("dispatch-check final review against orch.py", () => runCases(cases));
+
+void test("an observed final review inferred from the receipt writes Python's ledger bytes", (t) => {
+  const dir = mkdtempSync("/tmp/dispatch-inferred-final-");
+  try {
+    const spec = observed(true);
+    const args = (spec.args ?? []).filter((arg) => arg !== "--final-review");
+    const [native, oracle] = ["native", "oracle"].map((name) => {
+      const path = join(dir, name);
+      mkdirSync(path);
+      return sandbox(spec, path);
+    });
+    assert.ok(native !== undefined && oracle !== undefined);
+    const script = join(root, "skills/agent-orchestration/scripts/orch.py");
+    // Make the random ledger row keys reproducible, keeping each writer and its encoding intact.
+    const python = [
+      "import itertools, os, runpy, sys, uuid",
+      "keys = itertools.count(32)",
+      "uuid.uuid4 = lambda: uuid.UUID(int=next(keys))",
+      "sys.argv.pop(0)",
+      "sys.path.insert(0, os.path.dirname(sys.argv[0]))",
+      "runpy.run_path(sys.argv[0], run_name='__main__')",
+    ].join("\n");
+    const expected = spawnSync("python3", ["-c", python, script, "dispatch-check", ...args], {
+      cwd: oracle.cwd,
+      env: oracle.env,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    assert.equal(expected.status, 0, expected.stdout + expected.stderr);
+    const crypto = getBuiltinModule("node:crypto");
+    const module = getBuiltinModule("node:module");
+    let key = 32;
+    const random = t.mock.method(
+      crypto,
+      "randomUUID",
+      () => `00000000-0000-0000-0000-${(key++).toString(16).padStart(12, "0")}`,
+    );
+    module.syncBuiltinESMExports();
+    try {
+      const actual = runDispatchCheck(args, {
+        cwd: native.cwd,
+        repoRoot: native.work,
+        assetsPath: native.env.AGENT_ORCHESTRATION_ASSETS,
+        env: native.env,
+      });
+      assert.deepEqual(actual, {
+        status: "handled",
+        exitCode: expected.status,
+        stdout: expected.stdout,
+        stderr: expected.stderr,
+      });
+      assert.deepEqual(
+        readFileSync(join(native.home, "ledger.jsonl")),
+        readFileSync(join(oracle.home, "ledger.jsonl")),
+      );
+    } finally {
+      random.mock.restore();
+      module.syncBuiltinESMExports();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 for (const target of ["refs/heads/master", "refs/remotes/origin/\u0085"])
   void test(`a default symref ${JSON.stringify(target)} defers to the remote policy`, () => {

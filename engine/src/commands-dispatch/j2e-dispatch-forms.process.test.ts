@@ -336,18 +336,55 @@ void test("J2e form 2: --repo-dir without --final-review sets checkout natively"
   }
 });
 
-void test("J2e form 2: --base/--head without --final-review still defers with 0 writes", () => {
-  const tsBox = makeSandbox({ homeFiles: { "ledger.jsonl": lines(receipt()) } });
-  try {
-    const before = tree(tsBox.base);
-    const ts = tsBox.runTs(baseArgs(["--base", "a".repeat(40), "--head", "b".repeat(40)]));
-    assert.equal(ts.status, "defer");
-    assert.equal(ts.reason, "a range without a final review");
-    assert.deepEqual(tree(tsBox.base), before);
-  } finally {
-    tsBox.cleanup();
-  }
-});
+for (const [name, ledger] of Object.entries({ ordinary: lines(receipt()), missing: "" })) {
+  void test(`a range on a ${name} receipt gives Python's refusal before reading the observation`, () => {
+    const path = "a worker's observation.json";
+    const options = {
+      workFiles: { [path]: "{", "custom ledger.jsonl": ledger },
+    };
+    const pyBox = makeSandbox(options);
+    const tsBox = makeSandbox(options);
+    try {
+      const before = tree(tsBox.base);
+      const args = [
+        "--ref",
+        ref,
+        "--selection",
+        "sel-1",
+        "--now",
+        NOW,
+        "--worker-run",
+        "run-1",
+        "--repo-dir",
+        ".",
+        "--ledger",
+        "custom ledger.jsonl",
+        "--harness",
+        "codex",
+        "--observed",
+        path,
+        "--base",
+        "a".repeat(40),
+        "--head",
+        "b".repeat(40),
+      ];
+      const py = pyBox.runPy(args);
+      const ts = tsBox.runTs(args);
+      assert.equal(py.status, 1, py.stderr);
+      assert.deepEqual(ts, {
+        status: "handled",
+        exitCode: py.status,
+        stdout: py.stdout,
+        stderr: py.stderr,
+      });
+      assert.deepEqual(tree(tsBox.base), before);
+      assert.deepEqual(tree(tsBox.base), tree(pyBox.base));
+    } finally {
+      pyBox.cleanup();
+      tsBox.cleanup();
+    }
+  });
+}
 
 // --- Form 3: distinct static reason suffixes in observed.ts ---
 

@@ -285,16 +285,16 @@ export function readReceipt(
   env: DispatchEnv,
   insideLock = false,
   hooks?: DispatchHooks,
-): string | Accepted {
+): { refusal: string; view: DispatchLedgerView } | Accepted {
   const { assetsPath, home, ledger, now } = prepared;
   requireNoPause(`${home}/plans`, input.ref);
   hooks?.onLedgerRead?.(insideLock);
   const view = loadDispatchLedger(journal, ledger, env.env);
-  if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return badRef;
-  if (!isRunId(input.selection)) return badSelection;
+  if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return { refusal: badRef, view };
+  if (!isRunId(input.selection)) return { refusal: badSelection, view };
   if (view.malformed === 2) deferNow("ledger line needs Python");
   const found = lookup(view.entries, input.selection, () => ttlHours(assets, assetsPath), now);
   return typeof found === "string"
-    ? found
+    ? { refusal: found, view }
     : { ...found, assets, assetsPath, ledger, view, journal };
 }
