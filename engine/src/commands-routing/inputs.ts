@@ -182,7 +182,7 @@ export function badPairs(pairs: readonly string[]): string[] {
   return bad;
 }
 
-export type Rung = { provider: string; model: string };
+export type Rung = { provider: string; model: string; effort: string };
 
 /** `_parse_pme(value, allow_slash=True)`: the provider and model of a `provider:model@effort`. */
 export function parseRung(value: string): Rung | undefined {
@@ -202,7 +202,7 @@ export function parseRung(value: string): Rung | undefined {
   const model = pair.slice(cut + 1).trim();
   const valid =
     provider !== "" && model !== "" && !spaced.test(provider) && EFFORTS.includes(effort);
-  return valid ? { provider, model } : undefined;
+  return valid ? { provider, model, effort } : undefined;
 }
 
 /** The rejected entries as the oracle lists them: capped at 10, then a `… N more` marker. */

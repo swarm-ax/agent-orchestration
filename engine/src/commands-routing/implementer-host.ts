@@ -37,7 +37,7 @@ function copyMap(source: YamlMap): YamlMap {
 
 // Validate the same provider and preference fields as check. Repository aliases have
 // their own reader for plan holds, and these forms never issue a selection receipt.
-function project(assets: YamlMap): YamlMap {
+export function projectSelectionAssets(assets: YamlMap): YamlMap {
   flattenAliases(assets);
   const ledger = preference(assets, "ledger");
   const prefs = assets.get("preferences");
@@ -119,7 +119,7 @@ export function implementerHost(
   plan: string,
   ref: string,
 ): SelectHost & { passed?: () => void } {
-  const host = loadSelectHost(env, "", undefined, { project });
+  const host = loadSelectHost(env, "", undefined, { project: projectSelectionAssets });
   requireQuietFollowups(host);
   if (preference(host.assets, "history") !== undefined) deferNow("configured implementer history");
   const grants = preference(host.assets, "approved_emergency");

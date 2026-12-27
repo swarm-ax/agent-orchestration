@@ -44,3 +44,18 @@ export function requireQuietState(env: RoutingEnv): void {
     throw error;
   }
 }
+
+export function hasEscalationHost(env: RoutingEnv): boolean {
+  requirePlainPath(env);
+  try {
+    const home = dirname(resolve(env.cwd, env.assetsPath));
+    return (
+      lstatSync(resolve(env.cwd, env.assetsPath), { throwIfNoEntry: false }) !== undefined &&
+      ["plans", "catalog.local.yaml"].some(
+        (name) => lstatSync(join(home, name), { throwIfNoEntry: false }) !== undefined,
+      )
+    );
+  } catch {
+    return deferNow("state Python cannot read");
+  }
+}
