@@ -66,13 +66,12 @@ export function gatePass(
 ): string[] {
   const ledger = indexedLedger(scope);
   if (ledger === undefined) return [];
-  if (
-    (text(flags, "--now") ?? "") === "" &&
-    scope.env.TZ !== "UTC" &&
-    scope.env.TZ !== process.env.TZ
-  )
+  const wallClock = (text(flags, "--now") ?? "") === "";
+  const lockedClock = wallClock && prod === undefined;
+  if (wallClock && scope.env.TZ !== process.env.TZ && (lockedClock || scope.env.TZ !== "UTC"))
     return deferNow("the time zone needs Python");
-  const { iso, micros } = clock();
+  // For a non-production target Python samples the wall clock under the index lock.
+  const time = lockedClock ? undefined : clock();
   const inputs = new Map<string, PyJson>([["policy", patterns.map<PyJson>((pattern) => pattern)]]);
   const grants = new Map<string, PyJson>();
   if (prod !== undefined) {
@@ -80,7 +79,10 @@ export function gatePass(
     inputs.set("mode", mode === "ask" || mode === "direct-on-incident" ? mode : "delegate");
     inputs.set("window_override", windowMode === "allow" ? "allow" : "ask");
     inputs.set("landed", flags.has("--landed"));
-    inputs.set("inside_window", until !== undefined && micros < until.micros);
+    inputs.set(
+      "inside_window",
+      until !== undefined && time !== undefined && time.micros < until.micros,
+    );
     inputs.set("incident", incident);
     inputs.set("until", text(flags, "--observation-until") ?? null);
     if (flags.has("--plan-exception")) grants.set("exception", true);
@@ -93,7 +95,7 @@ export function gatePass(
     label: text(flags, "--target") ?? "",
     root,
     now: "",
-    preciseNow: iso,
+    ...(time === undefined ? {} : { preciseNow: time.iso }),
     inputs,
     grants,
   })(() => true);
