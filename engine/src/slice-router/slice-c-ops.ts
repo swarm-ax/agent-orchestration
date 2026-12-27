@@ -36,8 +36,6 @@ export const followups: Handler = (argv, { cwd, home, env, assetsPath }) => {
 };
 
 export const probe: Handler = (argv, { cwd, home, env, assetsPath }, ctx) => {
-  if (argv.some((arg) => arg === "--available" || arg.startsWith("--available=")))
-    return defer("probe --available needs discovery");
   const vars = ctx.assetsPath === undefined ? env : { ...env, [ASSETS_ENV]: assetsPath };
   return runProbeCommand(argv, {
     cwd,

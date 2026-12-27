@@ -49,13 +49,24 @@ export function listFollowups(assets: YamlMap, entries: YamlMap[], ctx: ListingC
   if (prefs instanceof Map && [...prefs.keys()].some((key) => key !== expirePreference))
     deferNow("harness preferences need Python for followup listing");
   try {
-    return listing(assets, entries, ctx);
+    const { lines, holds, count } = followupSummary(assets, entries, ctx);
+    const actions = [...holds];
+    const clear = "then clear each with followups --done <ref>";
+    if (count) actions.push(`run the ${count} due follow-up(s) above, ${clear}`);
+    const suffix = ctx.args.vals.has("--available")
+      ? ""
+      : "; pass --available to check this harness";
+    return [...lines, `action: ${actions.join("; ") || "no follow-up is due" + suffix}`];
   } catch (error) {
     if (error instanceof models.Defer) deferNow(error.message);
     throw error;
   }
 }
-function listing(assets: YamlMap, entries: YamlMap[], ctx: ListingContext): string[] {
+export function followupSummary(
+  assets: YamlMap,
+  entries: YamlMap[],
+  ctx: ListingContext,
+): { lines: string[]; holds: string[]; count: number } {
   const { vals, flags } = ctx.args;
   const now: models.Now = { ms: ctx.nowMs, offsetMinutes: offsetMinutes(ctx.nowIso) };
   const available = vals.get("--available")?.split(",").map(strip).filter(Boolean);
@@ -103,13 +114,7 @@ function listing(assets: YamlMap, entries: YamlMap[], ctx: ListingContext): stri
   const grouped = Array.from(groups, ([key, refs]) => key + cap(refs, full).join(", "));
   const lines = cap(due.concat(grouped), full).concat(pending);
   if (!dueOnly && !lines.length) lines.push("no followups");
-  const actions = [...new Set(holds.values())];
-  const clear = "then clear each with followups --done <ref>";
-  if (count) actions.push(`run the ${count} due follow-up(s) above, ${clear}`);
-  return [
-    ...cap(lines, full),
-    `action: ${actions.join("; ") || "no follow-up is due" + (available === undefined ? "; pass --available to check this harness" : "")}`,
-  ];
+  return { lines: cap(lines, full), holds: [...new Set(holds.values())], count };
 }
 
 export function needLabel(

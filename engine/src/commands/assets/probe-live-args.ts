@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { parseTime, type Now } from "../../reviewer-selection/quota.ts";
 import { deferNow } from "../shared/result.ts";
-import { resolvePoolId } from "./admit.ts";
 import { clearProvider, has, isMap, strOf } from "./probe-merge.ts";
 import * as sh from "./probe-sample-helpers.ts";
 import { mergeAccountSample, mergeGroupSample } from "./probe-sample-merge.ts";
@@ -15,6 +14,7 @@ export type Env = Readonly<Record<string, string | undefined>>;
 export type ParsedLiveProbe = {
   readonly assets: string | undefined;
   readonly now: string | undefined;
+  readonly available: string[] | undefined;
   readonly provider: string | undefined;
   readonly ledger: string | undefined;
   readonly init: boolean;
@@ -44,11 +44,19 @@ export type { StatusCommandOptions };
 export * from "./probe-caller.ts";
 export type { ProbeEmit, ProbeRecord, QuotaSampleRow } from "./probe-sample-helpers.ts";
 export { clearProvider, has, isMap, mergeAccountSample, mergeGroupSample };
-export { resolvePoolId, strOf };
+export { strOf };
 
 const BOOLS = new Set(["--init", "--fresh", "--full"]);
-const STRS = new Set(["--assets", "--now", "--provider", "--ledger"]);
+const STRS = new Set(["--assets", "--now", "--provider", "--ledger", "--available"]);
 const BUILTIN = new Set(["antigravity", "claude", "codex"]);
+
+function parseOffers(raw: string | undefined): string[] | undefined {
+  if (raw === undefined) return undefined;
+  const pairs = raw.split(",").map(strip).filter(Boolean);
+  if (raw.startsWith("@") || pairs.some((pair) => pair.indexOf(":") < 1 || pair.endsWith(":")))
+    deferNow("probe --available needs discovery");
+  return pairs;
+}
 
 export function parseLiveProbeArgv(argv: readonly string[]): ParsedLiveProbe {
   const [s, b] = [new Map<string, string>(), new Set<string>()];
@@ -69,6 +77,7 @@ export function parseLiveProbeArgv(argv: readonly string[]): ParsedLiveProbe {
     s.set(f, v);
   }
   return {
+    available: parseOffers(s.get("--available")),
     assets: s.get("--assets"),
     now: s.get("--now"),
     provider: s.get("--provider"),
