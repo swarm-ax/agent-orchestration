@@ -5,7 +5,7 @@ import { helpText } from "./commands/shared/help.ts";
 import { parseScope } from "./commands/shared/namespace.ts";
 import { record } from "./contracts.ts";
 import { pythonRegex } from "./parity/regex.ts";
-import { directory, keyedAction, unsupportedOptions, validKey } from "./rpc-idempotency.ts";
+import { directory, keyedAction, deferOptions, validKey } from "./rpc-idempotency.ts";
 import {
   dispatchSliceA,
   SLICE_A_COMMANDS,
@@ -169,7 +169,7 @@ function prepare(
       "usage: orch.py [-h] <command> ...\norch.py: error: argument --harness: expected one argument\n",
     );
   if (batch && command === "surface") return defer;
-  if (unsupportedOptions(argv, harness)) return defer;
+  if (deferOptions(argv, harness, method)) return defer;
   return commandAction(command, argv, method, id, withHarness(caller, harness));
 }
 
@@ -297,14 +297,12 @@ function step(item: unknown, caller: Caller | undefined, batch: boolean): Step {
   };
 }
 
-// Only prepared keyed calls can finish a batch without a late defer.
+// A handler can still defer after inspecting its host. Until every item can
+// be preflighted, never start a mutation alongside another batch item.
 function execute(request: unknown, caller: Caller | undefined): string | undefined {
   const batch = Array.isArray(request) && request.length > 0;
   const steps = (batch ? request : [request]).map((item: unknown) => step(item, caller, batch));
-  const ready = steps.every(({ action }) => typeof action === "function" && "keyed" in action);
-  if (
-    steps.some((entry) => entry.action === defer || (steps.length > 1 && entry.mutation && !ready))
-  )
+  if (steps.some((entry) => entry.action === defer || (steps.length > 1 && entry.mutation)))
     return undefined;
   const replies: Reply[] = [];
 

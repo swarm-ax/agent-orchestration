@@ -5,6 +5,7 @@ import {
   readFileSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -76,6 +77,7 @@ for (const python of [true, false]) {
     assert.deepEqual(tree(home), before);
   });
   void test(order + " replays a Unicode item update without rewriting the plan", () => {
+    unlinkSync(join(state, "plans", "harvest.md.dispatch.json"));
     const first = run(python, frame(item));
     finalized("i", first);
     const plan = join(state, "plans", "harvest.md");
@@ -140,10 +142,13 @@ void test("explicit assets symlink scopes receipts to its resolved parent", () =
   assert.equal(read(join(cwd, "ledger.jsonl")).trim().split("\n").length, 1);
 });
 void test("supported notifications suppress replies but still share receipts", () => {
-  const input = frame(notice(log())) + frame([notice(log()), log()]);
+  const mixed = frame([notice(log()), log()]);
+  untouched(mixed);
+  const input = frame(notice(log())) + frame([log()]);
   const actual = run(false, input);
   assert.equal(effects(), 1);
   assert.equal(actual, run(true, input));
+  assert.equal(actual, "\n" + run(true, mixed));
   assert.equal(actual, "\n[" + run(true, frame(log())).trimEnd() + "]\n");
   assert.equal(effects(), 1);
 });
@@ -297,3 +302,72 @@ for (const days of [7, 2]) {
     },
   );
 }
+
+for (const pythonFirst of [true, false]) {
+  void test("symlink parent assets share one ledger, Python first=" + String(pythonFirst), () => {
+    mkdirSync(join(state, "nested"));
+    symlinkSync(join(state, "nested"), join(cwd, "current"));
+    writeFileSync(join(cwd, "assets.yaml"), "");
+    const input = frame(request("log", [...flags, "--assets", "current/../assets.yaml"]));
+    const original = pythonFirst ? run(true, input) : undefined;
+    const before = tree(home);
+    const actual = run(false, input);
+    const after = tree(home);
+    const fallback = run(true, input);
+    result(fallback);
+    if (original !== undefined) assert.equal(fallback, original);
+    assert.equal(read(join(cwd, "ledger.jsonl")).trim().split("\n").length, 1);
+    assert.equal(parse(read(receipt())).ledger, join(cwd, "ledger.jsonl"));
+    assert.equal(actual, deferred);
+    assert.deepEqual(after, before);
+    assert.equal(effects(), 0);
+  });
+}
+void test("open dispatch defers closing a keyed item before any reservation", () => {
+  const dispatch = read(join(state, "plans", "harvest.md.dispatch.json"));
+  assert.ok(dispatch.includes('"item": "item-7"'));
+  const close = request("item", ["harvest", "item-7", "--state", "hecho"], "close");
+  untouched(frame(close) + frame([close]) + frame([notice(close)]) + frame(item));
+});
+void test("individually supported keyed mutations defer together before their first reservation", () => {
+  unlinkSync(join(state, "plans", "harvest.md.dispatch.json"));
+  untouched(
+    frame([notice(item), log()]) + frame([notice(log()), item]) + frame([log(), log("other")]),
+  );
+});
+void test("open dispatch defers early, middle and late closures before companion writes", () => {
+  const close = request("item", ["harvest", "item-7", "--state", "hecho"], "close");
+  const inputs = [];
+  for (const call of [close, notice(close)]) {
+    for (let index = 0; index < 3; index++) {
+      const batch: unknown[] = [log(), notice(log("other"))];
+      batch.splice(index, 0, call);
+      inputs.push(frame(batch));
+    }
+  }
+  untouched(inputs.join(""));
+});
+void test("keyed query with harness retains Python parameter error", () => {
+  const query = request("severity", [], "k", "query");
+  const params = { ...query.params, harness: "t3" };
+  const input = frame({ ...query, params });
+  const before = tree(home);
+  const oracle = run(true, input);
+  assert.equal(parse(oracle).error?.code, -32602);
+  assert.equal(run(false, input), oracle);
+  const split = { ...query, params: { ...params, argv: ["--idempotency-key", "k"] } };
+  const batch = frame([split, notice(split)]);
+  const expected = run(true, batch);
+  assert.equal(expected, "[" + oracle.trimEnd() + "]\n");
+  assert.equal(run(false, batch), expected);
+  untouched(frame({ ...log(), params: { ...log().params, harness: "t3" } }));
+  assert.deepEqual(tree(home), before);
+});
+void test("raw assets override with parent segments defers before any batch effects", () => {
+  const env = { AGENT_ORCHESTRATION_ASSETS: "current/../assets.yaml" };
+  untouched(frame(log(), cwd, env) + frame([log(), notice(log("other"))], cwd, env));
+});
+void test("a keyed close still defers without a dispatch file", () => {
+  unlinkSync(join(state, "plans", "harvest.md.dispatch.json"));
+  untouched(frame(request("item", ["harvest", "item-7", "--state", "hecho"])));
+});

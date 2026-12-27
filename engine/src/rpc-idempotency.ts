@@ -83,7 +83,7 @@ function parse(command: string, argv: string[], caller: Caller) {
   return { ns, clean };
 }
 function validForm(command: string, ns: Record<string, unknown>) {
-  if (command === "item") return ns.state !== null;
+  if (command === "item") return ns.state === "in progress";
   if (command === "operator-turn") return ![ns.owner, ns.operation, ns.resource].includes(null);
   return (
     ns.event === "friction" &&
@@ -156,6 +156,17 @@ function physical(path: string): string {
   const parent = dirname(path);
   return parent === path ? path : join(physical(parent), path.slice(parent.length));
 }
+function planPath(plan: unknown, cwd: string, assets: string) {
+  if (typeof plan !== "string") return;
+  const local = resolve(cwd, plan);
+  return physical(existsSync(local) ? local : join(dirname(assets), "plans", plan + ".md"));
+}
+function unsafePath(path: unknown) {
+  return (
+    typeof path === "string" &&
+    (path.split("/").includes("..") || path.endsWith("/") || path.endsWith("/."))
+  );
+}
 function prepareKey(
   command: string,
   argv: string[],
@@ -168,7 +179,9 @@ function prepareKey(
     const home = caller.env.HOME;
     if (!parsed || home === undefined || !isAbsolute(home)) return;
     accessSync(flock, constants.X_OK);
-    const fallback = resolve(caller.cwd, assetsPath(caller.env, home));
+    const raw = assetsPath(caller.env, home);
+    if ([raw, parsed.ns.assets].some(unsafePath)) return;
+    const fallback = resolve(caller.cwd, raw);
     const assets =
       typeof parsed.ns.assets === "string" ? resolve(caller.cwd, parsed.ns.assets) : fallback;
     for (const path of new Set([assets, fallback])) {
@@ -191,12 +204,8 @@ function prepareKey(
       .digest("hex");
     const days = caller.env.AO_IDEMPOTENCY_RETENTION_DAYS ?? "7";
     const env = { ...caller.env, AGENT_ORCHESTRATION_ASSETS: assets };
-    const plan = typeof parsed.ns.plan === "string" ? parsed.ns.plan : undefined;
-    const local = plan === undefined ? "" : resolve(caller.cwd, plan);
-    const target =
-      plan === undefined
-        ? undefined
-        : physical(existsSync(local) ? local : join(dirname(assets), "plans", plan + ".md"));
+    const target = planPath(parsed.ns.plan, caller.cwd, assets);
+    if (target !== undefined && existsSync(target + ".dispatch.json")) return;
     return () => {
       if (!retention.test(days)) throw Error("invalid retention");
       return fileFlock(root, key, Number(days), { ledger, fingerprint }, () => {
@@ -214,10 +223,10 @@ function prepareKey(
 
 export const validKey = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,128}\Z`);
 
-export function unsupportedOptions(argv: string[], harness: string | null): boolean {
+export function deferOptions(argv: string[], harness: string | null, method: string): boolean {
   if (harness?.startsWith("-") === true) return true;
   return (
-    (harness !== null || argv.includes("--help") || argv.includes("-h")) &&
+    ((method !== "query" && harness !== null) || argv.includes("--help") || argv.includes("-h")) &&
     argv.some((arg) => arg.split("=")[0] === "--idempotency-key")
   );
 }
@@ -241,12 +250,11 @@ export function keyedAction(
     error: { code: -32000, message: "Command could not complete; check inputs and local state" },
   };
   if (!validKey.test(key)) return refused;
-  const execute = () => {
+  return () => {
     try {
       return { jsonrpc: "2.0", id, result: run() };
     } catch {
       return refused;
     }
   };
-  return Object.assign(execute, { keyed: true });
 }
