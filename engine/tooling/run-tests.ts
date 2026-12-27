@@ -139,6 +139,7 @@ function validateGroupArgs(values: { group?: string; shard?: string; "files-file
 
 const useProcessGroups = process.platform !== "win32";
 const terminationGraceMs = 2_000;
+const ledgerBurstTest = "src/commands/ledger/burst-128.process.test.ts";
 
 function signalTest(child: ChildProcess, signal: NodeJS.Signals | 0): boolean {
   if (child.pid === undefined) return false;
@@ -183,7 +184,9 @@ class TestFiles {
   }
 
   async run(paths: string[], limit: number, logDuration: boolean): Promise<void> {
-    const files = paths.values();
+    // The burst starts 128 Node writers at once. Keep it in its selected shard and
+    // drain the other workers before running it so their subprocess deadlines stay meaningful.
+    const files = paths.filter((file) => file !== ledgerBurstTest).values();
     const worker = async () => {
       while (!this.#stopping) {
         const next = files.next();
@@ -191,10 +194,12 @@ class TestFiles {
         await this.#runFile(next.value, logDuration);
       }
     };
-    await Promise.race([
-      Promise.all(Array.from({ length: Math.min(limit, paths.length) }, worker)),
-      this.#stopped.promise,
-    ]);
+    const work = async () => {
+      await Promise.all(Array.from({ length: Math.min(limit, paths.length) }, worker));
+      if (!this.#stopping && paths.includes(ledgerBurstTest))
+        await this.#runFile(ledgerBurstTest, logDuration);
+    };
+    await Promise.race([work(), this.#stopped.promise]);
     if (this.#stopping) await this.#stopped.promise;
   }
 

@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  globSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -138,6 +146,39 @@ void test("local test and lint defaults preserve CI commands and explicit concur
   assert.match(override, /process tests \(1 files, concurrency 6\)/u);
   assert.equal(run("true", "", "--lint"), "oxlint --deny-warnings .\n");
   assert.equal(run("", "", "--lint"), "nice 10\noxlint --deny-warnings --threads=4 .\n");
+});
+
+void test("the ledger burst waits for the other files in its shard", (t) => {
+  const cwd = mkdtempSync(join(scratchRoot(), "ao-runner-burst-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "package.json"), '{"type":"module"}');
+  const burst = "src/commands/ledger/burst-128.process.test.ts";
+  mkdirSync(join(cwd, "src/commands/ledger"), { recursive: true });
+  writeFileSync(
+    join(cwd, burst),
+    `import assert from "node:assert/strict";
+     import { existsSync } from "node:fs";
+     assert.ok(existsSync("first.done") && existsSync("second.done"));`,
+  );
+  for (const name of ["first", "second"])
+    writeFileSync(
+      join(cwd, name + ".process.test.ts"),
+      `import { writeFileSync } from "node:fs";
+       writeFileSync(${JSON.stringify(name + ".done")}, "");`,
+    );
+  const output = execFileSync(process.execPath, [runner, "--group", "process", "--shard", "1/1"], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, NODE_TEST_CONTEXT: undefined, AO_ENGINE_TEST_CONCURRENCY: "2" },
+  });
+  const files = [...output.matchAll(/^process-file-duration (\S+) \d+ms$/gmu)].map(
+    (match) => match[1],
+  );
+  assert.deepEqual(
+    new Set(files.slice(0, 2)),
+    new Set(["first.process.test.ts", "second.process.test.ts"]),
+  );
+  assert.equal(files[2], burst);
 });
 
 const shortenFileTimeout = `
