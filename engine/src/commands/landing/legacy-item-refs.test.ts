@@ -58,10 +58,9 @@ for (const legacyRef of [label, "#7", "my-task"]) {
   });
 }
 
-void test("F1 counterexample: H4 empty-rows hold still holds for another-repo legacy row alone", (t) => {
-  const { row, held } = fixture(t);
-  const out = held([{ ...row, repo: "other" }], map);
-  assert.ok(out.includes("record a full review"), out);
+void test("F1 counterexample: H4 empty-rows case defers for another-repo legacy row alone", (t) => {
+  const { row, deferred } = fixture(t);
+  deferred([{ ...row, repo: "other" }], map);
 });
 
 void test("F2: local non-receipt mode does not hold association-scope on harness overlay, receipt mode still does", (t) => {

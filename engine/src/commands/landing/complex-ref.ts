@@ -161,7 +161,7 @@ function unprovedIdentity(r: Row, p: ld.LandingPolicy): boolean {
   if (p.legacyItem && r.ref === p.legacyItem.ref) return stored;
   if (label === canon || cleaned) {
     if (!named || (p.fixedRepo && repo !== p.repo)) return true;
-    if (!stored) return cleaned && ranged(r);
+    if (!stored) return !item.repo.startsWith("github.com/") || (cleaned && ranged(r));
     const path = item.repo.slice(item.repo.indexOf("/") + 1).toLowerCase();
     return !(TARGET.test(p.ref) && verified(r.ref_identity, { path, number: item.itemId }));
   }

@@ -10,6 +10,8 @@ import { entryRole, ledgerRefKey } from "./governance.ts";
 
 export { ledgerRefKey };
 
+const TELEMETRY = "skill:agent-orchestration";
+
 function matches(p: LandingPolicy, ref: unknown, project: boolean) {
   const key = (value: unknown) => (project ? ledgerRefKey(value) : value);
   return key(ref) === key(p.ref) || Boolean(p.legacyItem && key(ref) === key(p.legacyItem.ref));
@@ -21,8 +23,10 @@ export function receiptFor(
 ): (base: unknown, head: unknown) => Row {
   return (base: unknown, head: unknown): Row => {
     let found: Row | undefined;
+    let evidence: Row | undefined;
     for (const [, raw] of entries) {
       if (
+        raw.get("component") === TELEMETRY ||
         raw.get("event") !== "implementation" ||
         raw.get("base") !== base ||
         raw.get("head") !== head ||
@@ -30,11 +34,15 @@ export function receiptFor(
         !matches(p, raw.get("ref"), parseForgeItem(p.ref) !== undefined)
       )
         continue;
-      const { ref_identity: _identity, ref_shadow: _shadow, ...row } = reviewRow(raw);
-      const next = { ...row, ref: p.ref };
-      if (found && !pyEquals(found, next))
+      // _unique_scope_receipt ignores identity metadata only for equality. The
+      // first full receipt, including that metadata, is hashed as evidence.
+      const row = reviewRow(raw);
+      const { ref_identity: _identity, ref_shadow: _shadow, ...rest } = row;
+      const next = { ...rest, ref: p.ref };
+      if (evidence && !pyEquals(evidence, next))
         throw new PyValueError("reconcile conflicting scope author receipts for the current range");
-      found = next;
+      evidence = next;
+      found ??= { ...row, ref: p.ref };
     }
     return found ?? {};
   };
@@ -49,7 +57,10 @@ export function authorRuns(
     const runs = new Set<string>();
     for (const [, r] of entries(strict)) {
       const ev = r.get("event");
-      if (ev !== "self-review" && ev !== "select" && ev !== "complete" && ev !== "implementation")
+      if (
+        r.get("component") === TELEMETRY ||
+        (ev !== "self-review" && ev !== "select" && ev !== "complete")
+      )
         continue;
       if (
         ev !== "self-review" &&
@@ -75,6 +86,7 @@ export function scopeRows(
   const rows: LandingPolicy["approvalAssets"][] = [];
   for (const [, r] of entries) {
     if (
+      r.get("component") === TELEMETRY ||
       !selections.has(r.get("event")) ||
       aliasRepo(r.get("repo"), p.aliases) !== p.repo ||
       (cap ? capRefKey(r.get("ref")) !== capRefKey(p.ref) : !matches(p, r.get("ref"), true))
