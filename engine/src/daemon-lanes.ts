@@ -130,11 +130,7 @@ function sameStartup(context: unknown): boolean {
   );
 }
 
-export function matchesCaller(
-  request: Frame,
-  python: string | undefined,
-  requirePython = true,
-): boolean {
+export function matchesCaller(request: Frame, python?: string, requirePy = true): boolean {
   return (
     request.engine_version === engineVersion &&
     request.engine_id === engineId &&
@@ -142,7 +138,7 @@ export function matchesCaller(
     request.engine_root === engineRoot &&
     (request.context === undefined ||
       (request.assets !== undefined &&
-        (!requirePython || (python !== undefined && request.python === python)) &&
+        (!requirePy || (python !== undefined && request.python === python)) &&
         sameStartup(request.context))) &&
     (request.cwd === undefined || df.validCwd(request.cwd)) &&
     (request.assets === undefined || request.assets === assets())

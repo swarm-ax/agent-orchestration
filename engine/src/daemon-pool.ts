@@ -23,19 +23,15 @@ const killGraceMs = 250;
 const DEFERRED_REPLY = '{"status":"defer"}';
 const PYTHON_UNAVAILABLE = "Python unavailable for deferred RPC; action: install python3";
 const workerCli = fileURLToPath(new URL("./cli.ts", import.meta.url));
-const hasPython = () =>
-  existsSync(bridge) && existsSync(scriptsRoot + "/orch.py") && interpreter() !== undefined;
 
-function requestSig(req: unknown): string | undefined {
+function requestSig(key: string, req: unknown): string | undefined {
   if (!record(req) || typeof req.method !== "string" || !record(req.params)) return undefined;
   if (typeof req.params.command !== "string") return undefined;
-  const argv = Array.isArray(req.params.argv) ? req.params.argv : [];
-  const flags = argv
-    .filter((a): a is string => typeof a === "string" && a.startsWith("-"))
-    .map((a) => a.split("=")[0] ?? "")
-    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-    .join(",");
-  return `${req.method}:${req.params.command}:${flags}`;
+  const flags: string[] = [];
+  if (Array.isArray(req.params.argv))
+    for (const a of req.params.argv)
+      if (typeof a === "string" && a.startsWith("-")) flags.push(a.split("=")[0] ?? "");
+  return `${key}|${req.method}:${req.params.command}:${flags.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(",")}`;
 }
 
 function rpcErrorReply(request: unknown, line: string, code: number, message: string): string {
@@ -148,7 +144,7 @@ type PendingJob = {
   finish: (reply: string) => void;
 };
 
-type DispatchOpts = { python?: boolean; key?: string; guard?: () => string | undefined };
+type PoolOpts = { python?: boolean; key?: string; guard?: () => string | undefined };
 
 type LanePoolOptions = {
   maxWorkers: number;
@@ -210,7 +206,7 @@ export class LanePool {
     return this.queue.length;
   }
 
-  private acquire(kind: "python" | "ts", key: string): LaneWorker | undefined {
+  private acquire(kind: "python" | "ts", key: string): LaneWorker | null | undefined {
     let mismatchedIdle: LaneWorker | undefined;
     for (const worker of this.workers) {
       if (worker.dead || worker.retiring === true || worker.busy) continue;
@@ -224,8 +220,13 @@ export class LanePool {
       if (mismatchedIdle !== undefined) this.retire(mismatchedIdle, "SIGTERM");
       return undefined;
     }
-    if (kind === "python") this.opts.onSpawnPython?.();
-    const created = (this.opts.spawnWorker ?? spawnLaneWorker)(this.durable, kind, key);
+    let created: LaneWorker;
+    try {
+      if (kind === "python") this.opts.onSpawnPython?.();
+      created = (this.opts.spawnWorker ?? spawnLaneWorker)(this.durable, kind, key);
+    } catch {
+      return null;
+    }
     created.kind = kind;
     created.contextKey = key;
     created.busy = true;
@@ -269,20 +270,23 @@ export class LanePool {
   }
 
   private shouldReusePython(key: string, req: unknown): boolean {
-    const sig = requestSig(req);
-    if (sig === undefined || !this.deferred.has(`${key}|${sig}`)) return false;
-    for (const w of this.workers)
-      if (!w.dead && w.retiring !== true && !w.busy && w.kind === "python" && w.contextKey === key)
-        return true;
-    return false;
+    const k = requestSig(key, req);
+    if (k === undefined || !this.deferred.has(k)) return false;
+    this.deferred.delete(k);
+    this.deferred.add(k);
+    return [...this.workers].some(
+      (w) =>
+        !w.dead && w.retiring !== true && !w.busy && w.kind === "python" && w.contextKey === key,
+    );
   }
 
-  private blockPython(line: string, req: unknown, check: boolean, guard?: DispatchOpts["guard"]) {
+  private blockPython(line: string, req: unknown, check: boolean, guard?: PoolOpts["guard"]) {
     const denied = guard?.();
     if (denied !== undefined) return denied;
-    return check && !(this.opts.canUsePython ?? hasPython)()
-      ? rpcErrorReply(req, line, -32000, PYTHON_UNAVAILABLE)
-      : undefined;
+    const ok =
+      this.opts.canUsePython?.() ??
+      (existsSync(bridge) && existsSync(scriptsRoot + "/orch.py") && interpreter() !== undefined);
+    return check && !ok ? rpcErrorReply(req, line, -32000, PYTHON_UNAVAILABLE) : undefined;
   }
 
   private start(job: PendingJob, worker: LaneWorker): void {
@@ -297,8 +301,13 @@ export class LanePool {
         let out = reply;
         if (!job.settled && worker.kind === "ts" && reply === DEFERRED_REPLY) {
           job.worker = undefined;
-          const sig = requestSig(job.request);
-          if (sig !== undefined && this.deferred.size < 64) this.deferred.add(`${job.key}|${sig}`);
+          const k = requestSig(job.key, job.request);
+          if (k !== undefined) {
+            this.deferred.delete(k);
+            if (this.deferred.size >= 64)
+              this.deferred.delete(this.deferred.values().next().value ?? "");
+            this.deferred.add(k);
+          }
           const blocked = this.blockPython(job.line, job.request, true, job.guard);
           if (blocked !== undefined) out = blocked;
           else {
@@ -328,7 +337,12 @@ export class LanePool {
     if (this.closing) return;
     while (this.queue.length > 0) {
       const head = this.queue[0];
-      const worker = head && this.acquire(head.python ? "python" : "ts", head.key);
+      if (head === undefined) return;
+      const worker = this.acquire(head.python ? "python" : "ts", head.key);
+      if (worker === null) {
+        this.failJob(head, -32000, "Lane 2 worker exited");
+        continue;
+      }
       if (worker === undefined) return;
       const job = this.queue.shift();
       if (job === undefined) {
@@ -343,12 +357,7 @@ export class LanePool {
     }
   }
 
-  dispatch(
-    line: string,
-    request: unknown,
-    signal?: AbortSignal,
-    opts?: DispatchOpts,
-  ): Promise<string> {
+  dispatch(line: string, request: unknown, signal?: AbortSignal, opt?: PoolOpts): Promise<string> {
     if (record(request) && isInvalidRequestHeader(request))
       return Promise.resolve(invalidRequestReply);
     if (this.closing)
@@ -356,11 +365,13 @@ export class LanePool {
     if (signal?.aborted === true)
       return Promise.resolve(rpcErrorReply(request, line, -32000, "Request cancelled"));
     const tsBackend = this.opts.backend === "ts" && !this.durable;
-    const key = opts?.key ?? "default";
-    const python = opts?.python === true || !tsBackend || this.shouldReusePython(key, request);
-    const blocked = python ? this.blockPython(line, request, tsBackend, opts?.guard) : undefined;
+    const key = opt?.key ?? "default";
+    const python = opt?.python === true || !tsBackend || this.shouldReusePython(key, request);
+    const blocked = python ? this.blockPython(line, request, tsBackend, opt?.guard) : undefined;
     if (blocked !== undefined) return Promise.resolve(blocked);
     const immediate = this.acquire(python ? "python" : "ts", key);
+    if (immediate === null)
+      return Promise.resolve(rpcErrorReply(request, line, -32000, "Lane 2 worker exited"));
     if (immediate === undefined && this.queue.length >= this.maxQueue)
       return Promise.resolve(rpcErrorReply(request, line, -32000, "Server busy"));
     return new Promise<string>((resolve) => {
@@ -371,7 +382,7 @@ export class LanePool {
         settled: false,
         python,
         key,
-        guard: opts?.guard,
+        guard: opt?.guard,
         worker: undefined,
         onAbort: () => this.failJob(job, -32000, "Request cancelled", "SIGTERM"),
         timer: setTimeout(

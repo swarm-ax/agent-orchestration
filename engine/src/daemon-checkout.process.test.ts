@@ -673,3 +673,68 @@ fs.watch = function (file, ...rest) {
   assert.throws(() => process.kill(workerPid, 0), { code: "ESRCH" });
   assert.equal(existsSync(doneFile), true, "expected startup failure to await worker exit");
 });
+
+await test("R1-F2: lazy onSpawnPython ENOSPC during cap-2 deferred drain stays in request lifecycle without killing daemon", async (t) => {
+  const { dir } = isolate(t);
+  cpSync("contracts", dir + "/engine/contracts", { recursive: true });
+  writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
+  writeFileSync(
+    dir + "/watch-lazy-enospc.cjs",
+    `const fs = require("node:fs");
+const orig = fs.watch;
+let failed = false;
+fs.watch = function (file, ...rest) {
+  if (!failed && String(file).endsWith("/bridge.py")) {
+    failed = true;
+    throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC", syscall: "watch", path: file });
+  }
+  return orig.call(this, file, ...rest);
+};
+`,
+  );
+  const env = {
+    ...process.env,
+    AO_LANE2_MAX_WORKERS: "2",
+    AO_LANE2_TIMEOUT_MS: "5000",
+    NODE_OPTIONS: "--require=" + dir + "/watch-lazy-enospc.cjs",
+  };
+  const child = startWithBackend(t, dir, "ts", env);
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  const copy = await client(dir);
+
+  const req = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 81,
+    method: "mutate",
+    params: { command: "probe", argv: ["--idempotency-key=k-lazy-enospc"] },
+  });
+  const start = performance.now();
+  const reply = await copy.remote(req, undefined, 4000);
+  assert.ok(performance.now() - start < 2500, "expected prompt failure, not timeout");
+  assert.ok(
+    (reply ?? "").includes("-32000") && (reply ?? "").includes("Lane 2 worker exited"),
+    String(reply),
+  );
+  assert.equal(child.exitCode, null, child.errors);
+  assert.equal(child.errors.includes("UnhandledPromiseRejection"), false, child.errors);
+
+  // Subsequent eligible calls proceed cleanly on the same live daemon without leaked capacity.
+  assert.ok(((await copy.remote(query(82))) ?? "").includes('"status":0'));
+  const healthAfterFail = JSON.parse(
+    (await copy.remote(JSON.stringify({ jsonrpc: "2.0", id: 820, method: "daemon.health" }))) ??
+      "{}",
+  ) as { result?: { lane2_workers?: number } };
+  assert.ok((healthAfterFail.result?.lane2_workers ?? 99) <= 2);
+  const helpReq = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 83,
+    method: "query",
+    params: { command: "probe", argv: ["--help"] },
+  });
+  assert.ok(((await copy.remote(helpReq, undefined, 4000)) ?? "").includes('"status":0'));
+  const healthAfterRecovery = JSON.parse(
+    (await copy.remote(JSON.stringify({ jsonrpc: "2.0", id: 830, method: "daemon.health" }))) ??
+      "{}",
+  ) as { result?: { lane2_workers?: number } };
+  assert.ok((healthAfterRecovery.result?.lane2_workers ?? 99) <= 2);
+});

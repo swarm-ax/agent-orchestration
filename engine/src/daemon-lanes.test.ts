@@ -655,3 +655,180 @@ await test("F3/F7: LanePool blocks Python fallback when unavailable or identity-
   await skewPool.close();
   await crashPool.close();
 });
+
+await test("R1-F1: deferred signature cache evicts oldest past 64 so cap-1 probes still reuse Python and stay isolated", async () => {
+  let pySpawns = 0;
+  let tsSpawns = 0;
+  const pool = new LanePool({
+    maxWorkers: 1,
+    timeoutMs: 5000,
+    durable: false,
+    backend: "ts",
+    canUsePython: () => true,
+    spawnWorker: (_durable, kind, key) => {
+      const id = kind === "python" ? ++pySpawns : ++tsSpawns;
+      return fakeWorker((frame) => {
+        const req = JSON.parse(frame.slice(frame.indexOf("\t") + 1)) as { id: number };
+        if (kind === "ts") return Promise.resolve('{"status":"defer"}');
+        return Promise.resolve(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: req.id,
+            result: { status: 0, stdout: `py:${id}:${key}`, stderr: "" },
+          }),
+        );
+      }, id).worker;
+    },
+  });
+
+  // Prepopulate 64 distinct deferred signatures to fill the cache.
+  for (let i = 0; i < 64; i++) {
+    const req = {
+      jsonrpc: "2.0",
+      id: 100 + i,
+      method: "mutate",
+      params: { command: "probe", argv: [`--flag-${i}`] },
+    };
+    const reply = await pool.dispatch(rpcLine(req), req, undefined, { key: "ctx-a" });
+    assert.ok(reply.includes(":ctx-a"), reply);
+  }
+  const pyBeforeProbes = pySpawns;
+
+  // Run three consecutive same-context probe deferrals at worker cap 1: must reuse one Python worker.
+  const seen = new Set<string>();
+  for (const id of [1, 2, 3]) {
+    const req = {
+      jsonrpc: "2.0",
+      id,
+      method: "mutate",
+      params: { command: "probe", argv: [`--idempotency-key=k-${id}`] },
+    };
+    const reply = await pool.dispatch(rpcLine(req), req, undefined, { key: "ctx-a" });
+    const out = (JSON.parse(reply) as { result?: { stdout?: string } }).result?.stdout ?? "";
+    seen.add(out);
+    assert.ok(pool.workerCount <= 1);
+  }
+  assert.equal(seen.size, 1, `expected single reused Python worker, saw ${[...seen].join(",")}`);
+  assert.equal(pySpawns - pyBeforeProbes, 1);
+
+  // Confirm oldest evicted signature (--flag-0) no longer hits the cache (forces TS attempt)
+  // and incompatible context ctx-b never reuses ctx-a's Python worker.
+  const tsBeforeOldest = tsSpawns;
+  const oldestReq = {
+    jsonrpc: "2.0",
+    id: 200,
+    method: "mutate",
+    params: { command: "probe", argv: ["--flag-0"] },
+  };
+  await pool.dispatch(rpcLine(oldestReq), oldestReq, undefined, { key: "ctx-a" });
+  assert.equal(tsSpawns, tsBeforeOldest + 1, "expected oldest signature to have been evicted");
+
+  const pyBeforeOther = pySpawns;
+  const otherReq = {
+    jsonrpc: "2.0",
+    id: 201,
+    method: "mutate",
+    params: { command: "probe", argv: ["--idempotency-key=k-other"] },
+  };
+  const otherReply = await pool.dispatch(rpcLine(otherReq), otherReq, undefined, { key: "ctx-b" });
+  assert.ok(otherReply.includes(":ctx-b"), otherReply);
+  assert.equal(pySpawns, pyBeforeOther + 1);
+
+  await pool.close();
+  assert.equal(pool.workerCount, 0);
+});
+
+await test("R1-F2: onSpawnPython ENOSPC during deferred drain fails promptly with no unhandledRejection or leaked capacity", async (t) => {
+  const rejections: unknown[] = [];
+  const onRejection = (reason: unknown) => rejections.push(reason);
+  process.on("unhandledRejection", onRejection);
+  t.after(() => process.off("unhandledRejection", onRejection));
+
+  let failOnce = true;
+  let tsCalls = 0;
+  let pySpawns = 0;
+  const pool = new LanePool({
+    maxWorkers: 2,
+    timeoutMs: 5000,
+    durable: false,
+    backend: "ts",
+    canUsePython: () => true,
+    onSpawnPython: () => {
+      if (failOnce) {
+        failOnce = false;
+        throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC", syscall: "watch" });
+      }
+    },
+    spawnWorker: (_durable, kind) => {
+      if (kind === "python") pySpawns++;
+      return fakeWorker((frame) => {
+        const req = JSON.parse(frame.slice(frame.indexOf("\t") + 1)) as {
+          id: number;
+          params?: { argv?: string[] };
+        };
+        if (kind === "ts") {
+          tsCalls++;
+          if (req.params?.argv?.includes("--help") === true)
+            return Promise.resolve(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: req.id,
+                result: { status: 0, stdout: "ts-ok", stderr: "" },
+              }),
+            );
+          return Promise.resolve('{"status":"defer"}');
+        }
+        return Promise.resolve(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: req.id,
+            result: { status: 0, stdout: "py-ok", stderr: "" },
+          }),
+        );
+      }, 0).worker;
+    },
+  });
+
+  const start = performance.now();
+  const req1 = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "mutate",
+    params: { command: "probe", argv: ["--idempotency-key=k-enospc"] },
+  };
+  const failReply = await pool.dispatch(rpcLine(req1), req1, undefined, { key: "ctx-a" });
+  const elapsed = performance.now() - start;
+  assert.ok(failReply.includes("-32000") && failReply.includes("Lane 2 worker exited"), failReply);
+  assert.ok(elapsed < 1000, `expected prompt failure, took ${elapsed}ms`);
+  assert.equal(tsCalls, 1, "failed mutation must not retry");
+  assert.equal(pySpawns, 0, "no Python worker should spawn when onSpawnPython throws");
+  assert.equal(pool.workerCount, 1);
+
+  // Subsequent eligible TS call and deferred call (once ENOSPC clears) both proceed without leaked capacity.
+  const reqHelp = {
+    jsonrpc: "2.0",
+    id: 2,
+    method: "query",
+    params: { command: "probe", argv: ["--help"] },
+  };
+  assert.ok(
+    (await pool.dispatch(rpcLine(reqHelp), reqHelp, undefined, { key: "ctx-a" })).includes("ts-ok"),
+  );
+
+  const req3 = {
+    jsonrpc: "2.0",
+    id: 3,
+    method: "mutate",
+    params: { command: "probe", argv: ["--idempotency-key=k-after"] },
+  };
+  assert.ok(
+    (await pool.dispatch(rpcLine(req3), req3, undefined, { key: "ctx-a" })).includes("py-ok"),
+  );
+  assert.equal(pySpawns, 1);
+  assert.equal(pool.workerCount, 2);
+
+  await pool.close();
+  assert.equal(pool.workerCount, 0);
+  await flushMicrotasks();
+  assert.deepEqual(rejections, []);
+});

@@ -30,14 +30,14 @@ import {
 import { DaemonLedgerSessions, handleLedgerRpc, isLedgerRpc } from "./daemon-ledger-rpc.ts";
 import { interpreter } from "./daemon-path.ts";
 import { handleServiceRpc, isServiceRpc } from "./daemon-services-rpc.ts";
-import { workerProcess, type DaemonBackend } from "./daemon-worker.ts";
+import { workerProcess } from "./daemon-worker.ts";
 
 type RuntimeServices = import("./daemon-runtime-services.ts").DaemonRuntimeServices;
 type EventBus = import("./daemon-events.ts").EventBus;
 
 const noPython = "Python unavailable for deferred RPC; action: install python3";
 type Caller = { cwd: string | undefined; py: string | null | undefined; assets: string };
-type PythonState = { python?: string | undefined; required: boolean; scriptsId?: string };
+type PythonState = { python?: string | undefined; scriptsId?: string };
 type Dispatch = (l: string, b: unknown, sig?: AbortSignal, c?: Caller) => Promise<string>;
 
 type Respond = (
@@ -211,7 +211,7 @@ async function serve(
     const request = frame(line);
     if (context === undefined || request.method === "daemon.hello") {
       if (!currentEngine()) return;
-      if (!matchesCaller(request, pythonState.python, pythonState.required)) {
+      if (!matchesCaller(request, pythonState.python, pythonState.scriptsId !== undefined)) {
         socket.end((await respond(line, "null", true, request)) + "\n");
         return;
       }
@@ -233,7 +233,7 @@ async function serve(
 export async function daemon(
   seconds?: string,
   httpPort?: string,
-  backend?: DaemonBackend,
+  backend?: "python" | "ts",
 ): Promise<number> {
   const config = await settings(true);
   const { idle, port, lane2MaxWorkers, lane2TimeoutMs } = parseDaemonLimits(
@@ -279,7 +279,7 @@ export async function daemon(
       ledger: new DaemonLedgerSessions(),
       config,
       backend: backend ?? "python",
-      pythonState: { required: false },
+      pythonState: {},
       port,
       lane2MaxWorkers,
       lane2TimeoutMs,
@@ -316,13 +316,8 @@ function watchFailure(path: string, error: unknown) {
   return new Error(`${JSON.stringify(path)}: ${reason}`, { cause: error });
 }
 
-function watchSources(
-  paths: string[],
-  signal: AbortSignal,
-  stop: () => void,
-  snapshots: Map<string, string>,
-) {
-  const checkStartup = snapshots.size === 0;
+function watchSources(signal: AbortSignal, stop: () => void, paths: string[], startup = true) {
+  const snapshots = new Map<string, string>();
   function snapshot(path: string) {
     const stat = lstatSync(path, { throwIfNoEntry: false });
     if (stat === undefined) return;
@@ -336,6 +331,7 @@ function watchSources(
     console.error(`Source changed at ${JSON.stringify(path)}; action: restart daemon --foreground`);
     stop();
   }
+  const opened: ReturnType<typeof watch>[] = [];
   for (const path of paths) {
     try {
       const watcher = watch(path, { recursive: !path.endsWith("/bridge.py") }, (_, file) => {
@@ -345,17 +341,20 @@ function watchSources(
         const current = stat === undefined ? undefined : `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
         if (file === null || current !== snapshots.get(target)) changed(target);
       });
-      signal.addEventListener("abort", () => watcher.close(), { once: true });
+      opened.push(watcher);
       watcher.on("error", (error) => {
         if (signal.aborted) return;
         console.error(watchFailure(path, error).message);
         stop();
       });
     } catch (error) {
+      for (const watcher of opened) watcher.close();
       throw watchFailure(path, error);
     }
   }
-  if (!checkStartup) return;
+  for (const watcher of opened)
+    signal.addEventListener("abort", () => watcher.close(), { once: true });
+  if (!startup) return;
   for (const path of paths) {
     const source = changedDuringStartup(path);
     if (source !== undefined) {
@@ -373,7 +372,7 @@ type ListenArgs = {
   services: RuntimeServices;
   ledger: DaemonLedgerSessions;
   config: { delay: number; durable: boolean };
-  backend: DaemonBackend;
+  backend: "python" | "ts";
   pythonState: PythonState;
   port?: number | undefined;
   lane2MaxWorkers: number;
@@ -381,7 +380,6 @@ type ListenArgs = {
 };
 async function listen(args: ListenArgs): Promise<number> {
   const { config, backend, pythonState } = args;
-  const snapshots = new Map<string, string>();
   const lanePool = new LanePool({
     maxWorkers: args.lane2MaxWorkers,
     timeoutMs: args.lane2TimeoutMs,
@@ -389,9 +387,8 @@ async function listen(args: ListenArgs): Promise<number> {
     backend,
     onSpawnPython: () => {
       if (pythonState.scriptsId !== undefined) return;
-      watchSources([scriptsRoot, engineRoot + "/bridge.py"], sources.signal, stop, snapshots);
+      watchSources(sources.signal, stop, [scriptsRoot, engineRoot + "/bridge.py"], false);
       pythonState.scriptsId = directoryId(scriptsRoot);
-      pythonState.required = true;
       pythonState.python = interpreter()?.id;
     },
   });
@@ -433,9 +430,8 @@ async function listen(args: ListenArgs): Promise<number> {
     try {
       const pyBacked = dispatcher.child !== undefined;
       pythonState.python = dispatcher.python;
-      pythonState.required = pyBacked;
       const pyPaths = pyBacked ? [scriptsRoot, engineRoot + "/bridge.py"] : [];
-      watchSources([engineRoot + "/src", ...pyPaths], sources.signal, stop, snapshots);
+      watchSources(sources.signal, stop, [engineRoot + "/src", ...pyPaths]);
       if (pyBacked) pythonState.scriptsId = directoryId(scriptsRoot);
       await runServer(server, dispatcher, lanePool, clients, stop, sources.signal, args);
     } finally {
@@ -499,12 +495,12 @@ async function runServer(
   }
   function currentEngine() {
     try {
-      if (
-        directoryId(engineRoot) === engineId &&
-        directoryId(scriptsPath) === scriptsId &&
-        (pythonState.scriptsId === undefined || directoryId(scriptsRoot) === pythonState.scriptsId)
-      )
-        return true;
+      if (directoryId(engineRoot) === engineId && directoryId(scriptsPath) === scriptsId)
+        if (
+          pythonState.scriptsId === undefined ||
+          directoryId(scriptsRoot) === pythonState.scriptsId
+        )
+          return true;
     } catch {
       // A missing checkout is stale too.
     }
