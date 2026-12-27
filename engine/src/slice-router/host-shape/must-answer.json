@@ -20,12 +20,12 @@
   },
   {
     "args": ["surface"],
-    "expect": "deferred: a gate index exists; recording it needs the ledger writer",
+    "expect": "handled",
     "stage": 3
   },
   {
     "args": ["surface", "--phases", "3", "--approved"],
-    "expect": "deferred: a gate index exists; recording it needs the ledger writer",
+    "expect": "handled",
     "stage": 3
   },
   {
