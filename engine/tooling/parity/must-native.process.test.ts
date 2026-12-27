@@ -6,15 +6,8 @@ import { join } from "node:path";
 import test, { after } from "node:test";
 
 import type { Run } from "../../src/slice-router/host-shape/tree.ts";
-import {
-  check,
-  differs,
-  readGaps,
-  readRows,
-  type Engine,
-  type Gap,
-  type Row,
-} from "./must-native.ts";
+import { differs, hideSource, type Engine } from "./must-native-host.ts";
+import { check, readGaps, readRows, type Gap, type Row } from "./must-native.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "must-native-test-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -252,4 +245,17 @@ log) ${fallsBack} ;;`,
   const writesThenDefers = binary("writes-before-defer", `log) touch unwanted; ${fallsBack} ;;`);
   const [problem] = check(writesThenDefers, releaseRows.slice(1), [], same(installed));
   assert.match(problem ?? "", /Python fallback changed the host/u);
+});
+
+void test("the sandbox hides the checkout and runs the requested entry point", () => {
+  const boxed = hideSource({ file: "candidate", lead: ["--example"] }, dir);
+  const mask = boxed.lead.indexOf("--tmpfs");
+  assert.equal(boxed.file, "bwrap");
+  assert.ok(mask >= 0);
+  assert.deepEqual(boxed.lead.slice(mask + 1), [
+    join(import.meta.dirname, "../../.."),
+    "--",
+    "candidate",
+    "--example",
+  ]);
 });

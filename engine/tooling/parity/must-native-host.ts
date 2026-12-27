@@ -4,6 +4,7 @@ import {
   chmodSync,
   copyFileSync,
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -12,34 +13,90 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import {
   buildHost,
+  comparable,
   fixtureHostId,
   observe,
   tree,
   type Run,
 } from "../../src/slice-router/host-shape/tree.ts";
 import { scratchRoot } from "../scratch-root.ts";
+
 export type Engine = { file: string; lead: string[] };
+export type Wrap = (engine: Engine, root: string) => Engine;
 
-const skill = fileURLToPath(new URL("../../../skills/agent-orchestration/", import.meta.url));
+export const unwrapped: Wrap = (engine) => engine;
 
-/** A scratch folder with a `gh` that always fails and a skill copy whose orch.py exits 97. */
+const source = fileURLToPath(new URL("../../../", import.meta.url));
+const skill = join(source, "skills/agent-orchestration");
+
+export function hideSource(engine: Engine, root: string): Engine {
+  return {
+    file: "bwrap",
+    lead: [
+      "--unshare-net",
+      "--unshare-pid",
+      "--die-with-parent",
+      "--ro-bind",
+      "/",
+      "/",
+      "--dev",
+      "/dev",
+      "--proc",
+      "/proc",
+      "--bind",
+      root,
+      root,
+      "--tmpfs",
+      realpathSync(source),
+      "--",
+      engine.file,
+      ...engine.lead,
+    ],
+  };
+}
+
+export function stageBinary(binary: string, root: string): Engine {
+  const staged = join(root, "orch");
+  copyFileSync(binary, staged);
+  chmodSync(staged, 0o700);
+  return { file: staged, lead: [] };
+}
+
+export function pythonAt(path: string): Engine {
+  const dirs = (process.env.PATH ?? "").split(":");
+  const file = dirs.map((dir) => resolve(dir, "python3")).find((at) => existsSync(at));
+  if (file === undefined)
+    throw new Error("must-native needs python3 for installed entry-point parity");
+  return { file, lead: ["-B", path] };
+}
+
+export const pythonOracle = (): Engine => pythonAt(join(skill, "scripts/orch.py"));
+
+export function readReleased(root: string): string[] {
+  const script = readFileSync(join(root, "skill/scripts/orch-launcher.sh"), "utf8");
+  const words = /^RELEASED='([^'\n]*)'$/mu.exec(script)?.[1];
+  if (words === undefined) throw new Error("inspect the RELEASED list in orch-launcher.sh");
+  return [...new Set(words.trim().split(/\s+/u).filter(Boolean))];
+}
+
+/** A scratch folder with a `gh` that always fails and a skill copy whose Python implementation exits 97. */
 export function setUp(): { root: string; env: Record<string, string> & { PATH: string } } {
   const root = mkdtempSync(join(realpathSync(scratchRoot()), "must-native-"));
   const home = join(root, "box/home");
   mkdirSync(join(root, "bin"));
   writeFileSync(join(root, "bin/gh"), "#!/bin/sh\nexit 1\n");
   chmodSync(join(root, "bin/gh"), 0o755);
-  // No Python at all: a fall to it exits 97 on the binary and on Node, never an answer to compare.
+  // Children that fall to Python reach the stub. The direct smoke uses the real interpreter.
   writeFileSync(join(root, "bin/python3"), "#!/bin/sh\nexit 97\n");
   chmodSync(join(root, "bin/python3"), 0o755);
   cpSync(skill, join(root, "skill"), { recursive: true });
-  writeFileSync(join(root, "skill/scripts/orch.py"), "import sys\nsys.exit(97)\n");
+  writeFileSync(join(root, "skill/scripts/orch_core.py"), "raise SystemExit(97)\n");
   const env = {
     PATH: `${join(root, "bin")}:${process.env.PATH ?? ""}`,
     HOME: home,
@@ -62,7 +119,7 @@ export function installCandidate(
   binary: string,
   root: string,
   env: Record<string, string>,
-): Engine {
+): { launcher: Engine; native: Engine } {
   const scripts = join(root, "skill/scripts");
   const cache = join(root, "installed");
   const arch = process.arch === "arm64" ? "arm64" : "x64";
@@ -82,7 +139,10 @@ export function installCandidate(
   );
   writeFileSync(`${installed}.verified`, `${digest} ${identity}`, { mode: 0o600 });
   writeFileSync(join(scripts, "engine.txt"), `${version} ${target} ${digest}\n`);
-  return { file: "sh", lead: [join(scripts, "orch")] };
+  return {
+    launcher: { file: "sh", lead: [join(scripts, "orch")] },
+    native: { file: installed, lead: [] },
+  };
 }
 
 export function releasedEnv(
@@ -91,9 +151,17 @@ export function releasedEnv(
   command: string | undefined,
   node: boolean,
 ): Record<string, string> {
+  const base = { ...env };
+  delete base.AO_ENGINE;
+  if (!node) delete base.AO_PYTHON_CLI;
+  // Compare check outside a harness so the discovery setup advisory is out of scope.
+  if (command === "check") {
+    delete base.T3CODE_THREAD_ID;
+    delete base.CLAUDECODE;
+    delete base.CLAUDE_CODE_SESSION_ID;
+  }
   return {
-    ...env,
-    AO_ENGINE: "",
+    ...base,
     AO_BIN_CACHE_DIR: join(root, "installed"),
     // Snapshot defers on steering variables. An absent state directory disables released
     // recording for it without changing what the launcher exports to the installed binary.
@@ -128,13 +196,21 @@ export function seen(
   path: string,
   args: string[],
   act: () => Done,
+  pristine?: Run,
 ): { run: Run; done: Done } {
   let last: Done | undefined;
-  const run = observe(box, join(box, "orchard"), path, args, () => {
-    last = act();
-    const streams: { stdout: string | null; stderr: string | null } = last;
-    return { code: last.status, stdout: streams.stdout ?? "", stderr: streams.stderr ?? "" };
-  });
+  const run = observe(
+    box,
+    join(box, "orchard"),
+    path,
+    args,
+    () => {
+      last = act();
+      const streams: { stdout: string | null; stderr: string | null } = last;
+      return { code: last.status, stdout: streams.stdout ?? "", stderr: streams.stderr ?? "" };
+    },
+    pristine,
+  );
   if (last === undefined) throw new Error("observe did not run the engine");
   return { run, done: last };
 }
@@ -145,6 +221,11 @@ export function prepareHost(root: string, path: string): Host {
   const seed = join(root, "seed");
   const now = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
   const shas = buildHost(box, now, path);
+  const pristine = observe(box, join(box, "orchard"), path, [], () => ({
+    code: 0,
+    stdout: "",
+    stderr: "",
+  }));
   renameSync(box, seed);
   return (
     engine: Engine,
@@ -159,7 +240,7 @@ export function prepareHost(root: string, path: string): Host {
       arg.replaceAll("{base}", shas.base).replaceAll("{head}", shas.head).replaceAll("{box}", box),
     );
     const cwd = join(box, "orchard");
-    const result = seen(box, path, argv, () => launch(engine, argv, cwd, env));
+    const result = seen(box, path, argv, () => launch(engine, argv, cwd, env), pristine);
     const changed =
       options.fallback === true &&
       JSON.stringify(tree(box)) !== JSON.stringify(result.run.ran.previous);
@@ -173,3 +254,26 @@ export type Host = (
   env: Record<string, string>,
   options?: { fallback?: boolean; fresh?: boolean },
 ) => ReturnType<typeof seen> & { changed: boolean };
+
+function firstDiff(binary: string, reference: string, label: string): string | undefined {
+  if (binary === reference) return undefined;
+  const [a, b] = [binary.split("\n"), reference.split("\n")];
+  let at = 0;
+  while (a[at] === b[at]) at++;
+  return `line ${at + 1}: binary ${JSON.stringify(a[at] ?? "")} vs ${label} ${JSON.stringify(b[at] ?? "")}`;
+}
+
+/** The first difference in exit code, stdout, stderr or written files; undefined when they match. */
+export function differs(native: Run, reference: Run, python = false): string | undefined {
+  const [a, b] = [comparable(native, python), comparable(reference, python)];
+  const label = python ? "Python" : "node";
+  if (a.outcome.code !== b.outcome.code)
+    return `exit ${a.outcome.code} (binary) vs ${b.outcome.code} (${label})${!python && b.outcome.code === 97 ? ": Node fell to Python, so there is no reference answer" : ""}`;
+  for (const stream of ["stdout", "stderr"] as const) {
+    const found = firstDiff(a.outcome[stream], b.outcome[stream], label);
+    if (found !== undefined) return `${stream} ${found}`;
+  }
+  const names = Object.keys({ ...a.files, ...b.files });
+  const file = names.find((name) => a.files[name] !== b.files[name]);
+  return file === undefined ? undefined : `written file ${file} differs`;
+}

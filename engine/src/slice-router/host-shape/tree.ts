@@ -43,11 +43,22 @@ export function tree(dir: string): Tree {
  * its entry holds instead what Git reads from it: version, entries with their flags, resolve-undo
  * records and status. The bytes of every other file stay.
  */
-function written(box: string, checkout: string, path: string): Tree {
+function written(box: string, checkout: string, path: string, pristine?: Run): Tree {
   const found = tree(box);
   const index = join(checkout, ".git/index").slice(box.length + 1);
   const raw = found[index];
   if (raw === undefined) return found;
+  const previous = pristine?.ran.previous;
+  const saved = pristine?.files[index];
+  if (previous !== undefined && saved !== undefined) {
+    const prefix = checkout.slice(box.length + 1) + "/";
+    const names = new Set([...Object.keys(found), ...Object.keys(previous)]);
+    // Reuse the canonical index only when every checkout entry still matches the seed.
+    if ([...names].every((name) => !name.startsWith(prefix) || found[name] === previous[name])) {
+      found[index] = saved;
+      return found;
+    }
+  }
   const env = { PATH: path, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
   const git = (...args: string[]): string =>
     execFileSync("git", args, {
@@ -172,6 +183,7 @@ export function observe(
   path: string,
   args: string[],
   act: () => Outcome,
+  pristine?: Run,
 ): Run {
   const previous = tree(box);
   const input = [...args, ...Object.values(previous)].join("\n");
@@ -179,7 +191,7 @@ export function observe(
   const start = Math.floor(exactStart / 1000) * 1000;
   const outcome = act();
   const ran = { start, exactStart, end: Date.now(), input, previous };
-  return { outcome, files: written(box, checkout, path), ran };
+  return { outcome, files: written(box, checkout, path, pristine), ran };
 }
 
 // Python rebuilds these from the ledger; the engine reads and writes none (#1708, decision 2).

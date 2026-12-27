@@ -12,32 +12,39 @@
 // https://github.com/swarm-ax/swarmready/issues/775.
 //
 // Rows marked launcher use the installed skill's default route. Deliberate deferrals must
-// reach the stub silently and leave the host unchanged.
+// reach the stub silently and leave the host unchanged. Smoke runs both installed entry points
+// for each released command. The native calls cannot see the build checkout by default.
 //
-//   node tooling/parity/must-native.ts <binary> [--row '<args as JSON>']
-import { accessSync, constants, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+//   node tooling/parity/must-native.ts <binary> [--no-hide-source] [--row '<args as JSON>']
+import { accessSync, constants, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import {
-  comparable,
   newHostId,
   refusal,
   type Outcome,
   type Run,
 } from "../../src/slice-router/host-shape/tree.ts";
 import {
+  differs,
+  hideSource,
   installCandidate,
-  launch,
   prepareHost,
+  pythonAt,
+  pythonOracle,
+  readReleased,
   releasedEnv,
-  seen,
   setUp,
+  stageBinary,
+  unwrapped,
   type Done,
   type Engine,
   type Host,
+  type Wrap,
 } from "./must-native-host.ts";
+import { uncachedLedger } from "./must-native-ledger.ts";
 import { isWriteGuardOutput } from "./write-guard.ts";
 
 export type Row = {
@@ -49,7 +56,6 @@ export type Row = {
 };
 export type Gap = { args: string[]; reason: string; owner: string };
 type Ran = Outcome & { row: Row; failure: string | undefined; run: Run };
-export type { Engine } from "./must-native-host.ts";
 
 const shape = fileURLToPath(new URL("../../src/slice-router/host-shape/", import.meta.url));
 const NODE: Engine = {
@@ -116,28 +122,6 @@ function runRow(engine: Engine, row: Row, host: Host, env: Record<string, string
   return { row, run, failure: why, ...run.outcome };
 }
 
-function firstDiff(binary: string, node: string): string | undefined {
-  if (binary === node) return undefined;
-  const [a, b] = [binary.split("\n"), node.split("\n")];
-  let at = 0;
-  while (a[at] === b[at]) at++;
-  return `line ${at + 1}: binary ${JSON.stringify(a[at] ?? "")} vs node ${JSON.stringify(b[at] ?? "")}`;
-}
-
-/** The first difference in exit code, stdout, stderr or written files; undefined when they match. */
-export function differs(native: Run, node: Run): string | undefined {
-  const [a, b] = [comparable(native, false), comparable(node, false)];
-  if (a.outcome.code !== b.outcome.code)
-    return `exit ${a.outcome.code} (binary) vs ${b.outcome.code} (node)${b.outcome.code === 97 ? ": Node fell to Python, so there is no reference answer" : ""}`;
-  for (const stream of ["stdout", "stderr"] as const) {
-    const found = firstDiff(a.outcome[stream], b.outcome[stream]);
-    if (found !== undefined) return `${stream} ${found}`;
-  }
-  const names = Object.keys({ ...a.files, ...b.files });
-  const file = names.find((name) => a.files[name] !== b.files[name]);
-  return file === undefined ? undefined : `written file ${file} differs`;
-}
-
 /** Runs a row the binary answered on Node too, on a fresh host with the same clock. */
 function againstNode(
   binary: string,
@@ -162,16 +146,20 @@ export function check(
   rows: readonly Row[],
   gaps: readonly Gap[],
   node: Engine = NODE,
+  options: { wrap?: Wrap; released?: boolean } = {},
 ): string[] {
   const { root, env } = setUp();
   try {
     const probe = rows.find((row) => row.expect === "retired");
     const handled = rows.filter(covered);
     const host = prepareHost(root, env.PATH);
-    const native = { file: resolve(binary), lead: [] };
-    const launcher = handled.some((row) => row.launcher !== undefined)
-      ? installCandidate(binary, root, env)
-      : undefined;
+    const wrap = options.wrap ?? unwrapped;
+    const installed =
+      options.released === true || handled.some((row) => row.launcher !== undefined)
+        ? installCandidate(binary, root, env)
+        : undefined;
+    const native = wrap(installed?.native ?? stageBinary(binary, root), root);
+    const launcher = installed === undefined ? native : wrap(installed.launcher, root);
     const problems: string[] = [];
     if (probe !== undefined && runRow(native, probe, host, env).code !== 97)
       problems.push(
@@ -179,7 +167,7 @@ export function check(
       );
     const listed = new Map(gaps.map((gap) => [key(gap.args), gap]));
     for (const row of handled) {
-      const engine = row.launcher !== undefined ? (launcher ?? native) : native;
+      const engine = row.launcher !== undefined ? launcher : native;
       const vars = row.launcher !== undefined ? releasedEnv(env, root, row.args[0], false) : env;
       const nodeEnv = row.launcher !== undefined ? releasedEnv(env, root, row.args[0], true) : env;
       const ran = runRow(engine, row, host, vars);
@@ -193,10 +181,86 @@ export function check(
       problems.push(
         `${gap.args.join(" ")}: not a handled row of must-answer.json; remove it from ${GAPS}`,
       );
+    if (options.released === true) {
+      const direct = wrap(pythonAt(join(root, "skill/scripts/orch.py")), root);
+      problems.push(...checkReleased(rows, host, root, env, launcher, direct));
+    }
     return problems;
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+}
+
+/** Exercise a real action per released command and verify that both entry points honor overrides. */
+function checkReleased(
+  rows: readonly Row[],
+  host: Host,
+  root: string,
+  env: Record<string, string>,
+  launcher: Engine,
+  direct: Engine,
+): string[] {
+  const commands = readReleased(root);
+  const oracle = pythonOracle();
+  const problems: string[] = [];
+  const probes: Row[] = [];
+  const entries = [
+    ["shell launcher", launcher],
+    ["direct Python entry", direct],
+  ] as const;
+  const staysPython = (engine: Engine, args: string[], vars: Record<string, string>) => {
+    const { run, changed } = host(engine, args, vars, { fallback: true });
+    const { code, stdout, stderr } = run.outcome;
+    return code === 97 && !changed && stdout === "" && stderr === "";
+  };
+  for (const command of commands) {
+    const row = rows.find(
+      (candidate) =>
+        candidate.args[0] === command &&
+        candidate.launcher !== undefined &&
+        expected(candidate) === "handled" &&
+        !candidate.args.includes("--help") &&
+        candidate.freshHost !== true,
+    );
+    if (row === undefined) {
+      problems.push(`add a successful launcher row for released command ${command}`);
+      continue;
+    }
+    probes.push(row);
+    const vars = releasedEnv(env, root, command, false);
+    const python = host(oracle, row.args, { ...vars, _AO_HANDED_OFF: "1" }).run;
+    for (const [name, engine] of entries) {
+      const actual = runRow(engine, row, host, vars);
+      const why = actual.failure ?? differs(actual.run, python, true);
+      if (why !== undefined) problems.push(`${command}: ${name}: ${why}`);
+    }
+  }
+  // A native process could itself fall to Python. The sentinel detects native entry even then.
+  const sentinel = join(root, "native-sentinel");
+  writeFileSync(sentinel, "#!/bin/sh\nexit 98\n", { mode: 0o700 });
+  installCandidate(sentinel, root, env);
+  const first = probes[0];
+  if (first !== undefined)
+    for (const [name, engine] of entries)
+      if (host(engine, first.args, releasedEnv(env, root, first.args[0], false)).done.status !== 98)
+        problems.push(`the Python-routing sentinel did not start through the ${name}`);
+  for (const row of probes) {
+    const vars = releasedEnv(env, root, row.args[0], false);
+    for (const [name, engine] of entries)
+      for (const override of [{ AO_ENGINE: "python" }, { AO_NATIVE: "0" }] as const)
+        if (!staysPython(engine, row.args, { ...vars, ...override }))
+          problems.push(`${row.args[0]}: ${name} ignored ${Object.keys(override)[0]}`);
+  }
+  const unreleased = rows.find(
+    ({ args, expect }) => expect === "handled" && !commands.includes(args[0] ?? ""),
+  );
+  if (unreleased === undefined)
+    problems.push("keep a handled unreleased row to verify Python routing");
+  else
+    for (const [name, engine] of entries)
+      if (!staysPython(engine, unreleased.args, releasedEnv(env, root, unreleased.args[0], false)))
+        problems.push(`${unreleased.args[0]}: ${name} did not stay on Python`);
+  return problems;
 }
 
 /** What is wrong with one handled row, given whether the gaps list names it. */
@@ -225,16 +289,18 @@ function named(binary: string, { row, failure: why, stderr }: Ran, hint: string)
 }
 
 /** Runs one row and prints all it wrote. */
-function repeat(binary: string, row: Row): number {
+function repeat(binary: string, row: Row, wrap: Wrap): number {
   const { root, env } = setUp();
   try {
     const host = prepareHost(root, env.PATH);
     const vars = row.launcher !== undefined ? releasedEnv(env, root, row.args[0], false) : env;
     const nodeEnv = row.launcher !== undefined ? releasedEnv(env, root, row.args[0], true) : env;
-    const engine =
+    const engine = wrap(
       row.launcher !== undefined
-        ? installCandidate(binary, root, env)
-        : { file: resolve(binary), lead: [] };
+        ? installCandidate(binary, root, env).launcher
+        : stageBinary(binary, root),
+      root,
+    );
     const ran = runRow(engine, row, host, vars);
     const other =
       ran.failure === undefined ? againstNode(binary, ran, host, nodeEnv, NODE) : undefined;
@@ -248,102 +314,17 @@ function repeat(binary: string, row: Row): number {
   }
 }
 
-type Case = { ledger: string; args: string[]; want: string };
-const ITEM = { repo: "orchard", role: "implementer", provider: "pool-a", effort: "high" };
-
-/** The select and complete lines of one attempt. */
-function attempt(
-  n: number,
-  model: string,
-  times: string[],
-  outcome: string,
-  strata = "standard/low",
-) {
-  const [complexity, risk] = strata.split("/");
-  const item = { ...ITEM, model, ref: `item-${n}`, run_id: `run-${n}`, complexity, risk };
-  return [
-    { event: "select", ts: times[0], ...item },
-    { event: "complete", ts: times[1], ...item, outcome },
-  ].map((row) => JSON.stringify(row));
-}
-
-function ledgerCases(): Case[] {
-  // Keep the evidence age stable for both clocks and away from rounding boundaries.
-  const now = Date.now();
-  const ago = (hours: number): string => new Date(now - hours * 3_600_000).toISOString();
-  const aged = Array.from({ length: 6 }, (_, i) =>
-    attempt(i, "model-a", [ago(25), ago(24)], "failed"),
-  );
-  // Wall times of 7.5 s and 22.5 s, strata of unequal size and one failure make every figure a
-  // fraction: the arithmetic a miscompiled sum turns into a wrong number.
-  const at = (seconds: string): string[] => [
-    "2026-12-01T10:00:00+00:00",
-    `2026-12-01T10:00:${seconds}+00:00`,
-  ];
-  const [short, long] = [at("07.500000"), at("22.500000")];
-  const decimal = [
-    attempt(1, "model-b", short, "ok", "standard/high"),
-    attempt(2, "model-a", long, "ok", "standard/high"),
-    attempt(3, "model-a", short, "failed", "standard/high"),
-    attempt(4, "model-b", long, "ok", "hard/medium"),
-    attempt(5, "model-a", short, "ok", "hard/medium"),
-    attempt(6, "model-b", short, "ok", "frontier/low"),
-    attempt(7, "model-a", long, "ok", "frontier/low"),
-  ];
-  const text = (rows: string[][]): string => rows.flat().join("\n") + "\n";
-  const pinned = ["--now", "2026-12-10T00:00:00+00:00"];
-  const cases: Case[] = [];
-  for (const clock of [[], ["--now", new Date(now).toISOString()]])
-    for (const withCheck of [false, true])
-      cases.push({
-        ledger: text(aged),
-        args: ["history", "--calibration", ...(withCheck ? ["--check"] : []), ...clock],
-        want: withCheck ? "6 predictions" : "6 finished attempts",
-      });
-  const [calibration, compare] = [["--calibration"], ["--compare", "model-a,model-b"]];
-  return [
-    ...cases,
-    { ledger: text(decimal), args: ["history", ...calibration, ...pinned], want: "7 finished" },
-    { ledger: text(decimal), args: ["history", ...compare, ...pinned], want: "model-a" },
-  ];
-}
-
-// The ordinary host may defer calibration and comparison to the Python cache before reaching the
-// native formatter; each case runs without it, on the binary and on Node.
-function uncachedLedger(binary: string, node: Engine = NODE): string[] {
-  const { root, env } = setUp();
-  try {
-    const box = join(root, "box");
-    const dir = join(box, "home/.config/agent-orchestration");
-    const problems: string[] = [];
-    for (const { ledger, args, want } of ledgerCases()) {
-      const side = (engine: Engine) => {
-        rmSync(box, { recursive: true, force: true });
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(join(dir, "assets.yaml"), "version: 1\n");
-        writeFileSync(join(dir, "ledger.jsonl"), ledger);
-        const vars = { ...env, AO_LEDGER_CACHE: "0" };
-        return seen(box, env.PATH, args, () => launch(engine, args, root, vars));
-      };
-      const native = side({ file: binary, lead: [] });
-      const label = `AO_LEDGER_CACHE=0 ${args.join(" ")}`;
-      if (native.done.status !== 0 || !native.run.outcome.stdout.includes(want)) {
-        const why = native.done.signal ?? native.done.error?.message;
-        problems.push(`${label}: ${why ?? "unexpected output or exit " + native.done.status}`);
-        continue;
-      }
-      const found = differs(native.run, side(node).run);
-      if (found !== undefined) problems.push(`${label}: differs from Node: ${found}`);
-    }
-    return problems;
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-}
-
-function main([path = "", flag, only]: string[]): number {
-  if (path === "" || (flag !== undefined && (flag !== "--row" || only === undefined))) {
-    process.stderr.write("usage: must-native.ts <binary> [--row '<args as JSON>']\n");
+function main(argv: string[]): number {
+  const wrap = argv.includes("--no-hide-source") ? unwrapped : hideSource;
+  const [path = "", flag, only, extra] = argv.filter((arg) => arg !== "--no-hide-source");
+  if (
+    extra !== undefined ||
+    path === "" ||
+    (flag !== undefined && (flag !== "--row" || only === undefined))
+  ) {
+    process.stderr.write(
+      "usage: must-native.ts <binary> [--no-hide-source] [--row '<args as JSON>']\n",
+    );
     return 2;
   }
   // Absolute, so the repeat line works from any folder.
@@ -353,10 +334,13 @@ function main([path = "", flag, only]: string[]): number {
   if (only !== undefined) {
     const row = rows.find((candidate) => key(candidate.args) === key(JSON.parse(only) as string[]));
     if (row === undefined) throw new Error(`no row of must-answer.json has the args ${only}`);
-    return repeat(binary, row);
+    return repeat(binary, row, wrap);
   }
   const start = Date.now();
-  const problems = [...check(binary, rows, readGaps()), ...uncachedLedger(binary)];
+  const problems = [
+    ...check(binary, rows, readGaps(), NODE, { wrap, released: true }),
+    ...uncachedLedger(binary, NODE, wrap),
+  ];
   const exercised = rows.filter(covered).length;
   const took = `${((Date.now() - start) / 1000).toFixed(1)} s`;
   process.stdout.write(problems.map((line) => `${line}\n`).join(""));

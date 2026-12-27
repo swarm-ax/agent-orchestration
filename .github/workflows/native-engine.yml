@@ -354,6 +354,7 @@ jobs:
                 engine/src/slice-router/slice-c-native.ts engine/src/slice-router/resolve.ts \
                 engine/src/slice-router/wrote.ts engine/src/parity/regex.ts engine/src/skill-dir.ts \
                 engine/src/slice-router/host-shape/ engine/tooling/parity/must-native.ts \
+                engine/tooling/parity/must-native-host.ts engine/tooling/parity/must-native-ledger.ts \
                 engine/tooling/parity/must-native-static.test.ts engine/tooling/parity/write-guard.ts \
                 skills/agent-orchestration/SKILL.md \
                 skills/agent-orchestration/catalog.yaml \
@@ -678,6 +679,11 @@ jobs:
           coverage="$scratch/native-coverage.digest"
           node tooling/native-build.ts linux-x64-musl "$scratch/orch-linux-x64-musl" \
             --coverage-out "$coverage"
+          version=$(sed -n 's/^  version: *"\([0-9.]*\)"$/\1/p' ../skills/agent-orchestration/SKILL.md)
+          self_check=$(env -i "$scratch/orch-linux-x64-musl" --self-check)
+          jq -e --arg version "$version" --arg tree "$(git rev-parse 'HEAD^{tree}')" \
+            '.schema == 1 and .engine_version == $version and .source_tree == $tree' <<< "$self_check"
+          TMPDIR="$scratch" node tooling/parity/must-native.ts "$scratch/orch-linux-x64-musl" --no-hide-source
           for target in linux-arm64-gnu linux-arm64-musl darwin-arm64; do
             node tooling/native-build.ts "$target" "$scratch/orch-$target" \
               --skip-coverage "$coverage"
