@@ -173,6 +173,8 @@ function correction(input: Input, spend: Row, current: Range) {
     if (stored)
       checked(c.transitionCap(proposed, { tag: "intent", event: "BIND", evidence: stored }));
     const prior = slots.get(JSON.stringify([current.base, current.head]));
+    if (rev.truthy(prior?.worker_run))
+      return command("--base", current.base, "--head", current.head);
     return pending(rc, ref, spend, prior ?? current);
   };
   return propose();

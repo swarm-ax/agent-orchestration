@@ -166,6 +166,12 @@ export function validate(rc: RC, spend: Row, slot: Row, row: Row, fix: boolean):
       );
     return;
   }
+  validateSelection(rc, spend, slot, row);
+}
+
+function validateSelection(rc: RC, spend: Row, slot: Row, row: Row) {
+  const { lp, ledgerPath } = rc.pol;
+  if (slot.cycle === undefined) throw new Defer("missing cap selection cycle");
   const decode = (r: rev.Entry[1]) => rev.reviewRow(r, { allowFloat: true });
   const selection = String(slot.selection);
   const now = lp.now.getTime() * 1000;
