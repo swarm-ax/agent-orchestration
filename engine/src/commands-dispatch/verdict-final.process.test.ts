@@ -169,6 +169,7 @@ const cases: Case[] = [
   }),
   ...[
     ["future minimum version", "Skill-version: >=999999999.0.0"],
+    ["unknown post_cap_fix_review key", "post_cap_fix_review: never"],
     ["invalid correction option", 'Review-options: {"post_cap_fix_review":"invalid"}'],
     [
       "duplicate correction option",

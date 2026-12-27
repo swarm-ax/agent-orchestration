@@ -98,7 +98,10 @@ export function requireNoCorrection(
         const options = raw === undefined ? {} : reviewOptionsField(raw);
         const minimum = policy.fields.get("Skill-version");
         if (
-          policy.errors.some((error) => !error.startsWith("unknown policy key ")) ||
+          policy.errors.some(
+            (error) =>
+              !error.startsWith("unknown policy key ") || error.includes("post_cap_fix_review"),
+          ) ||
           policy.invalidFields.size > 0 ||
           options === null ||
           (options.post_cap_fix_review !== undefined && options.post_cap_fix_review !== "never") ||
