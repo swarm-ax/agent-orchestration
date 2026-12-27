@@ -1,11 +1,11 @@
-import { spawnSync } from "node:child_process";
-import { globSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
-import { finished } from "node:stream/promises";
-import { run } from "node:test";
-import { spec } from "node:test/reporters";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { globSync, mkdtempSync, readFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
+import { signalGroup } from "../src/lifecycle-supervisor.ts";
 import { availableParallelism, localWorkerCap, lowerPriorityLocally } from "./local-priority.ts";
 import { referenceReaders } from "./reference-readers.ts";
 import { scratchRoot } from "./scratch-root.ts";
@@ -74,6 +74,23 @@ const processWeightSeconds = JSON.parse(
 ) as Record<string, number>;
 export const processWeights = new Map(Object.entries(processWeightSeconds));
 
+function processWeight(path: string): number {
+  return processWeights.get(path) ?? DEFAULT_PROCESS_WEIGHT;
+}
+
+export function fileTimeoutMs(path: string): number {
+  return Math.max(180_000, Math.ceil(3_000 * processWeight(path)));
+}
+
+export function warnMissingProcessWeights(paths: readonly string[]): void {
+  const missing = paths.filter((path) => !processWeights.has(path)).length;
+  if (missing >= 30) {
+    console.warn(
+      `warning: ${missing} process files lack weights in tooling/test-timing/process-weights.json`,
+    );
+  }
+}
+
 export function processShard(paths: string[], shard: string | undefined): string[] {
   const format = /^([1-9]\d*)\/([1-9]\d*)$/u.exec(shard ?? "");
   const index = Number(format?.[1]);
@@ -84,9 +101,9 @@ export function processShard(paths: string[], shard: string | undefined): string
   const buckets = Array.from({ length: count }, () => ({ paths: [] as string[], weight: 0 }));
   const weighted = paths.map((path) => ({
     path,
-    weight: processWeights.get(path) ?? DEFAULT_PROCESS_WEIGHT,
+    weight: processWeight(path),
   }));
-  // Keep this order in each bucket: node:test starts the supplied files in order, longest first.
+  // Workers start the supplied files in order, longest first.
   // The input is sorted by path; stable sorting and first-bucket ties keep the split repeatable.
   weighted.sort((a, b) => b.weight - a.weight);
   for (const { path, weight } of weighted) {
@@ -120,9 +137,123 @@ function validateGroupArgs(values: { group?: string; shard?: string; "files-file
   }
 }
 
+const useProcessGroups = process.platform !== "win32";
+const terminationGraceMs = 2_000;
+const ledgerBurstTest = "src/commands/ledger/burst-128.process.test.ts";
+
+function signalTest(child: ChildProcess, signal: NodeJS.Signals | 0): boolean {
+  if (child.pid === undefined) return false;
+  if (useProcessGroups) return signalGroup(child.pid, signal);
+  return child.exitCode === null && child.signalCode === null && child.kill(signal);
+}
+
+class TestFiles {
+  readonly #env: NodeJS.ProcessEnv;
+  readonly #active = new Map<string, ChildProcess>();
+  readonly #stopped = Promise.withResolvers<void>();
+  #stopping = false;
+
+  constructor(env: NodeJS.ProcessEnv) {
+    this.#env = env;
+  }
+
+  stop(code: number, reason: string): void {
+    if (this.#stopping) return;
+    this.#stopping = true;
+    process.exitCode = code;
+    console.error(`${reason}; still-running files: ${JSON.stringify([...this.#active.keys()])}`);
+    void this.#terminate().then(this.#stopped.resolve, this.#stopped.reject);
+  }
+
+  async #terminate(): Promise<void> {
+    // Retain group IDs even if their leaders exit before their descendants.
+    const children = [...this.#active.values()];
+    for (const child of children) signalTest(child, "SIGTERM");
+    const deadline = performance.now() + terminationGraceMs;
+    while (children.some((child) => signalTest(child, 0))) {
+      const remaining = deadline - performance.now();
+      if (remaining < 1) break;
+      await delay(Math.min(remaining, 25));
+    }
+    for (const child of children) {
+      if (signalTest(child, 0)) signalTest(child, "SIGKILL");
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.unref();
+    }
+  }
+
+  async run(paths: string[], limit: number, logDuration: boolean): Promise<void> {
+    // The burst starts 128 Node writers at once. Keep it in its selected shard and
+    // drain the other workers before running it so their subprocess deadlines stay meaningful.
+    const files = paths.filter((file) => file !== ledgerBurstTest).values();
+    const worker = async () => {
+      while (!this.#stopping) {
+        const next = files.next();
+        if (next.done === true) return;
+        await this.#runFile(next.value, logDuration);
+      }
+    };
+    const work = async () => {
+      await Promise.all(Array.from({ length: Math.min(limit, paths.length) }, worker));
+      if (!this.#stopping && paths.includes(ledgerBurstTest))
+        await this.#runFile(ledgerBurstTest, logDuration);
+    };
+    await Promise.race([work(), this.#stopped.promise]);
+    if (this.#stopping) await this.#stopped.promise;
+  }
+
+  #runFile(file: string, logDuration: boolean): Promise<void> {
+    const started = performance.now();
+    const child = spawn(
+      process.execPath,
+      [
+        ...process.execArgv,
+        "--test",
+        // Without process groups, make the test file itself the process we can terminate.
+        ...(useProcessGroups ? [] : ["--test-isolation=none"]),
+        "--test-reporter=spec",
+        "--",
+        resolve(file),
+      ],
+      { detached: useProcessGroups, env: this.#env, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    this.#active.set(file, child);
+    child.stdout.pipe(process.stdout, { end: false });
+    child.stderr.pipe(process.stderr, { end: false });
+    const timeoutMs = fileTimeoutMs(file);
+    const timer = setTimeout(
+      () => this.stop(1, `test file timed out after ${timeoutMs}ms: ${file}`),
+      timeoutMs,
+    ).unref();
+    return new Promise((complete) => {
+      child.on("error", (error) => {
+        console.error(`could not run ${file}: ${error.message}`);
+      });
+      child.once("close", (code, signal) => {
+        clearTimeout(timer);
+        this.#active.delete(file);
+        if (!this.#stopping) {
+          if (logDuration) {
+            console.log(
+              `process-file-duration ${file} ${Math.round(performance.now() - started)}ms`,
+            );
+          }
+          if (code !== 0) {
+            console.error(`test file failed: ${file} (${signal ?? code ?? "spawn error"})`);
+            process.exitCode ??= 1;
+          }
+        }
+        complete();
+      });
+    });
+  }
+}
+
 async function runTests(values: { group?: string; shard?: string; "files-file"?: string }) {
   const files = globSync("**/*.test.ts", { exclude: ["**/node_modules/**"] }).sort();
   const processTests = files.filter((file) => file.endsWith(".process.test.ts"));
+  warnMissingProcessWeights(processTests);
   const exclusiveTests = processTests.filter((file) => EXCLUSIVE_TESTS.has(file));
   const nativeTests = processTests.filter((file) => NATIVE_TESTS.has(file));
   const parallelProcessTests = processTests.filter((file) => !EXCLUSIVE_TESTS.has(file));
@@ -169,51 +300,35 @@ async function runTests(values: { group?: string; shard?: string; "files-file"?:
     // A harness may export its own engine choice; a test names the engine it needs.
     AO_ENGINE: undefined,
     AO_NATIVE: undefined,
+    NODE_TEST_CONTEXT: undefined,
     AO_OFFLINE: "1",
     TMPDIR: scratch,
     TMP: scratch,
     TEMP: scratch,
     AO_TEST_TMPDIR: scratch,
   };
-  const controller = new AbortController();
-  function interrupt(signal: NodeJS.Signals) {
-    process.exitCode = signal === "SIGINT" ? 130 : 143;
-    controller.abort();
-  }
-
+  const tests = new TestFiles(env);
+  const interrupt = (signal: NodeJS.Signals) => tests.stop(signal === "SIGINT" ? 130 : 143, signal);
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", interrupt);
   try {
     for (const [label, paths, limit] of selected) {
-      if (controller.signal.aborted) break;
       if (paths.length === 0) continue;
       console.log(`Running ${label} tests (${paths.length} files, concurrency ${limit})`);
       const started = Date.now();
-      const tests = run({ files: paths, concurrency: limit, signal: controller.signal, env });
-      if (label === "process" && group === "process") {
-        tests.on("test:summary", (summary) => {
-          if (typeof summary.file === "string") {
-            console.log(
-              `process-file-duration ${relative(process.cwd(), summary.file)} ${Math.round(summary.duration_ms)}ms`,
-            );
-          }
-        });
-      }
-      tests.on("test:fail", () => {
-        process.exitCode ??= 1;
-      });
-      const report = tests.compose(spec);
-      report.pipe(process.stdout, { end: false });
-      await finished(report);
-      if (label === "process" && group === "process" && Date.now() - started >= 420_000) {
+      const logDuration = label === "process" && group === "process";
+      await tests.run(paths, limit, logDuration);
+      if (logDuration && Date.now() - started >= 420_000) {
         console.warn(
-          "warning: process shard exceeded 420s; refresh processWeights in engine/tooling/run-tests.ts using: gh run view <run-id> --log | rg process-file-duration",
+          "warning: process shard exceeded 420s; refresh tooling/test-timing/process-weights.json using: gh run view <run-id> --log | rg process-file-duration",
         );
       }
       if (process.exitCode !== undefined) break;
     }
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    await rm(scratch, { recursive: true, force: true });
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", interrupt);
   }
 }
 
