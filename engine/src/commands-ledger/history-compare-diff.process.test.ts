@@ -210,17 +210,55 @@ await test("history comparison leaves argparse choices and their errors to Pytho
   });
 });
 
-await test("history comparison leaves corrupt text and Python's compare cache untouched", () => {
+await test("history comparison uses the wall clock and leaves Python's cache untouched", () => {
+  inBox(shared, (cwd, env) => {
+    const args = ["--compare", PAIR];
+    const assetsPath = env.AGENT_ORCHESTRATION_ASSETS ?? "";
+    const cached = { ...env, AO_LEDGER_CACHE: "1" };
+    const before = snapshot(cwd);
+    const actual = runLedgerCommand("history", args, { cwd, assetsPath, env: cached });
+    assert.deepEqual(snapshot(cwd), before);
+    const expected = oracle(cwd, cached, args);
+    assert.equal(expected.status, 0, expected.stderr);
+    assert.deepEqual(actual, {
+      status: "handled",
+      exitCode: expected.status,
+      stdout: expected.stdout,
+      stderr: expected.stderr,
+    });
+    const warm = snapshot(cwd);
+    assert.deepEqual(
+      warm.filter((entry) => !before.includes(entry)).map((entry) => entry.split(":")[0]),
+      ["ledger.jsonl.compare-cache.json"],
+    );
+    assert.deepEqual(runLedgerCommand("history", args, { cwd, assetsPath, env: cached }), {
+      status: "defer",
+      reason: "compare cache needs Python",
+    });
+    assert.deepEqual(runLedgerCommand("history", args, { cwd, assetsPath, env }), actual);
+    assert.deepEqual(snapshot(cwd), warm);
+  });
+});
+
+await test("history comparison defers evidence after its implicit clock cutoff", () => {
+  inBox(
+    [of("complete", "01T10:00:00", { ...rung("model-a"), ts: "2090-01-01T00:00:00Z" })],
+    (cwd, env) => {
+      const assetsPath = env.AGENT_ORCHESTRATION_ASSETS ?? "";
+      const before = snapshot(cwd);
+      assert.deepEqual(runLedgerCommand("history", ["--compare", PAIR], { cwd, assetsPath, env }), {
+        status: "defer",
+        reason: "comparison wall clock needs Python",
+      });
+      assert.deepEqual(snapshot(cwd), before);
+    },
+  );
+});
+
+await test("history comparison leaves corrupt text to Python", () => {
   inBox(shared, (cwd, env) => {
     const args = Object.freeze(["--compare", PAIR, "--now", NOW]);
     const assetsPath = env.AGENT_ORCHESTRATION_ASSETS ?? "";
-    const before = snapshot(cwd);
-    assert.equal(
-      runLedgerCommand("history", args, { cwd, assetsPath, env: { ...env, AO_LEDGER_CACHE: "1" } })
-        .status,
-      "defer",
-    );
-    assert.deepEqual(snapshot(cwd), before);
     for (const path of [join(cwd, "ledger.jsonl"), assetsPath]) {
       writeFileSync(path, Buffer.from([0xff, 0x0a]));
       const damaged = snapshot(cwd);
@@ -230,12 +268,17 @@ await test("history comparison leaves corrupt text and Python's compare cache un
   });
 });
 
-await test("history comparison joins aliases from a local catalog and reviews across an archive", () => {
+await test("history comparison joins model and repository aliases across an archive", () => {
   inBox(reviewed.slice(2), (cwd, env) => {
+    const assetsPath = env.AGENT_ORCHESTRATION_ASSETS ?? "";
+    writeFileSync(
+      assetsPath,
+      "preferences:\n  ledger:\n    repo_aliases: {orchard-old: orchard}\n",
+    );
     const archived =
       reviewed
         .slice(0, 2)
-        .map((row) => JSON.stringify(row))
+        .map((row) => JSON.stringify({ ...row, repo: "orchard-old" }))
         .join("\n") + "\n";
     writeFileSync(join(cwd, "ledger.jsonl.archive-0000000000000001"), archived);
     writeFileSync(
@@ -247,10 +290,11 @@ await test("history comparison joins aliases from a local catalog and reviews ac
     const expected = oracle(cwd, env, args);
     assert.equal(expected.status, 0, expected.stderr);
     assert.ok(expected.stdout.includes("unknown first-model: recorded 1"));
+    assert.ok(expected.stdout.includes("median wall min 2.00"), expected.stdout);
     assert.deepEqual(
       runLedgerCommand("history", args, {
         cwd,
-        assetsPath: env.AGENT_ORCHESTRATION_ASSETS ?? "",
+        assetsPath,
         env,
       }),
       {
