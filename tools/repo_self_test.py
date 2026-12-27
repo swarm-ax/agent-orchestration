@@ -115,7 +115,7 @@ def pr_recovery_scenario():
 
 def release_queue_scenario():
     """Replay a release after a queued fragment, then inject a release-only edit."""
-    from .repo_release import check_landed_drift
+    from .repo_release_plan import report_release_drift
 
     with tempfile.TemporaryDirectory(prefix="ao-release-queue-") as folder:
         root = Path(folder)
@@ -135,7 +135,6 @@ def release_queue_scenario():
         git("add", "-A")
         git("commit", "-qm", "Release v1.0.1", "-m", f"Release-Cut: {cut}")
         release = git("rev-parse", "HEAD")
-        check_landed_drift(root, sh, {"out": lambda _: None}, "1.0.1", release)
 
         git("switch", "-q", "--detach", cut)
         ahead = "changes/next.md"
@@ -145,6 +144,11 @@ def release_queue_scenario():
         git("commit", "-qm", "Add the next release's fragment")
         base = git("rev-parse", "HEAD")
         git("merge", "-q", "--no-ff", "-m", "Merge group", release)
+        drift = []
+        report_release_drift(root, sh, "HEAD", drift.append)
+        intervening = git("log", "-1", "--format=%h %s", base)
+        if drift != [f"release drift from {cut}: 1 commit(s) ({intervening})"]:
+            return "the release did not report the intervening commit"
         for group_base in (base, cut):
             errors = run_checks(root, base=group_base, merge_group=True).errors
             if errors:
