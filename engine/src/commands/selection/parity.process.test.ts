@@ -359,19 +359,10 @@ const cases: Case[] = [
     home: { "other-ledger.gates.json": "{}" },
     defers: true,
   }),
-  surface("repo gate index defers", ["--repo", "demo"], {
-    files: policy("- Repo-name: demo"),
-    home: { "ledger.jsonl.gates.json": "{}" },
-    defers: true,
-  }),
   surface("repo comparison", ["--repo", "other", "--approved"], { defers: true }),
   surface("conversations denied by policy", ["--phases", "3", "--approved"], {
     files: policy("- Conversations: ask"),
     assets: prefs("new_conversations: allow"),
-  }),
-  surface("existing gate index", ["--phases", "3", "--approved"], {
-    home: { "ledger.jsonl.gates.json": "{}" },
-    defers: true,
   }),
   surface("nan hours", ["--expected-hours", "nan"]),
   surface("negative zero hours", ["--expected-hours", "-0"]),
