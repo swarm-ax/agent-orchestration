@@ -11,7 +11,6 @@ from .repo_common import (
     FRAGMENT_PATH,
     HERE,
     ORCH_SCRIPTS,
-    REPO_ROOT,
     SKILL_PATH,
     load_json,
     read_text,
@@ -94,18 +93,6 @@ def check_harnesses(root, report):
 
 
 # ---------- rule: links, budget, leak, model ----------
-def load_skill_script(script):
-    path = os.path.join(REPO_ROOT, ORCH_SCRIPTS, f"{script}.py")
-    spec = importlib.util.spec_from_file_location(f"{script}_for_repo_tools", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def load_orch():
-    return load_skill_script("orch")
-
-
 def catalog_ids(root, report):
     """Known model ids and aliases (lowercase) from every skills/*/catalog.yaml."""
     ids = set()

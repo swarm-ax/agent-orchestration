@@ -11,7 +11,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 from tests._isolation import isolate_module  # noqa: E402
-from tests.test_repo import fixture_dir, write  # noqa: E402
+from tests.test_repo import fixture_dir, read, write  # noqa: E402
 from tools import repo, repo_markdown  # noqa: E402
 
 setUpModule = isolate_module
@@ -41,8 +41,12 @@ class TestReadsTheSpec(unittest.TestCase):
     def test_the_rule_never_loads_the_scripts(self):
         root = fixture_dir(self)
         os.remove(os.path.join(root, "skills/agent-orchestration/scripts/orch.py"))
-        with patch.object(repo_markdown, "load_skill_script", side_effect=AssertionError("loaded a skill script")):
-            self.assertEqual(errors_of(root), [])
+        report = repo.Report()
+        docs = {"README.md": read(root, "README.md")}
+        with patch.object(importlib.util, "spec_from_file_location", wraps=importlib.util.spec_from_file_location) as loader:
+            repo_markdown.check_cli(root, report, docs, docs)
+        self.assertEqual([call.args[1] for call in loader.call_args_list], [os.path.join(root, "tools/repo.py")])
+        self.assertEqual(report.errors, [])
         report = repo.Report()
         parsers = repo.load_cli_parsers(root, report)
         self.assertEqual(report.errors, [])

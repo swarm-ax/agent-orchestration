@@ -16,7 +16,7 @@ from unittest.mock import patch
 from tests.fixtures.npm_bootstrap.publish_payloads import BYPASS_PAYLOADS, BYPASS_SECRETS, PUT_PATH
 from tools import npm_publish as publish
 from tools.npm_bootstrap import DEFAULT_MANIFEST, OIDC_MARKER, load_npm_manifest
-from tools.repo_markdown import load_orch
+from tools.repo_yaml import parse_assets_yaml
 
 
 
@@ -478,9 +478,8 @@ class PublishTests(PackCases, unittest.TestCase):
         target = load_npm_manifest(DEFAULT_MANIFEST)[1]
         branch, pattern = target["branch"], target["tag_pattern"]
         root = Path(".github/workflows")
-        loader = load_orch().load_yaml
-        workflow = loader((root / target["file"]).read_text())
-        pack = loader((root / "npm-pack.yml").read_text())
+        workflow = parse_assets_yaml((root / target["file"]).read_text())
+        pack = parse_assets_yaml((root / "npm-pack.yml").read_text())
         disabled, job = (workflow["jobs"][name] for name in ("disabled", "publish"))
         self.assertEqual(disabled["permissions"], {})
         self.assertEqual(disabled["if"], "github.event_name == 'release' && vars.AO_NPM_PUBLISH != '1'")

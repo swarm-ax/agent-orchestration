@@ -129,10 +129,7 @@ class TestMatchesTheScripts(unittest.TestCase):
 
 class TestWorksWithoutTheScripts(unittest.TestCase):
     def test_the_rules_run_with_the_script_loader_unavailable(self):
-        def refuse(name):
-            raise AssertionError(f"imported the skill script {name}")
-
-        with tempfile.TemporaryDirectory() as tmp, patch.object(repo_markdown, "load_skill_script", refuse):
+        with tempfile.TemporaryDirectory() as tmp, patch("importlib.util.spec_from_file_location") as loader:
             root = Path(tmp)
             (root / "skills/demo").mkdir(parents=True)
             (root / "skills/demo/catalog.yaml").write_text(
@@ -151,6 +148,7 @@ class TestWorksWithoutTheScripts(unittest.TestCase):
             repo_markdown.check_private_terms(str(root), report, lambda *_args: (0, listing), str(terms))
             self.assertEqual(len(report.errors), 1)
             self.assertIn("bad.md:1: private term", report.errors[0])
+            loader.assert_not_called()
 
     def test_the_local_modules_import_nothing_from_the_skill_and_no_check_names_the_retired_scripts(self):
         for name in ("repo_yaml", "repo_terms"):
