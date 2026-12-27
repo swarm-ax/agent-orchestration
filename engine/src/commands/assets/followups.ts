@@ -146,8 +146,9 @@ function parseArgs(argv: readonly string[]): Args {
   }
   if (new Set(ops).size > 1) deferNow("conflicting followups operations");
   if (unknown.length) listing.rejectUnknown(unknown);
-  let op = (ops[0] ?? "list") as Op;
-  if ((op === "done" || op === "restore") && vals.get(`--${op}`) === "") op = "list";
+  const op = (ops[0] ?? "list") as Op;
+  if ((op === "done" || op === "restore") && vals.get(`--${op}`) === "")
+    deferNow("empty followup selector needs Python");
   return { vals, flags, op };
 }
 function mutateAdd(

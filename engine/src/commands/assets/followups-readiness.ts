@@ -2,7 +2,7 @@ import { partitions } from "../../commands-routing/reviewer-pacing.ts";
 import { preference } from "../../core/assets.ts";
 import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { matches } from "../../outcomes/need-match.ts";
-import { usableThrough } from "../../outcomes/need-offer.ts";
+import { poolNeed, usableThrough } from "../../outcomes/need-offer.ts";
 import * as models from "../../reviewer-selection/entry.ts";
 import { checkView, pools, providerConfig } from "../../reviewer-selection/exposed.ts";
 import { offerModel } from "../../reviewer-selection/offers.ts";
@@ -70,11 +70,12 @@ export function readiness(
   catalog: YamlMap,
   available: string[] | undefined,
   now: models.Now,
+  poolId: (id: string) => string,
 ): (entry: YamlMap) => { matched: boolean; usable: string } {
   checkView(assets);
   if (models.truthy(preference(assets, "approved_emergency")))
     deferNow("followup emergency approvals");
-  const scan = { assets, catalog, now, resolve: models.resolver(catalog) };
+  const scan = { assets, catalog, now, poolId, resolve: models.resolver(catalog) };
   const candidates =
     available?.map((pair): PoolOffer => ({ pair, partitioned: true })) ??
     assetOffers(assets, catalog);
@@ -94,7 +95,8 @@ export function readiness(
     return matches(need, { model, blocked, provider, group: groupName }, floors);
   }
   return (entry: YamlMap) => {
-    const need = models.truthy(entry.get("needs")) ? scalarText(entry.get("needs")) : "";
+    const rawNeed = models.truthy(entry.get("needs")) ? scalarText(entry.get("needs")) : "";
+    const need = rawNeed && available !== undefined ? poolNeed(rawNeed, poolId) : rawNeed;
     const after = entry.get("after");
     const waiting =
       entry.get("kind") === "resume" &&
@@ -109,7 +111,7 @@ export function readiness(
         const label = usableThrough(scan, pair, need, entry.get("fail_on_low") === true);
         if (label !== undefined) labels.add(partitioned ? label : provider);
       }
-      if (available !== undefined && !matched) matched = matchesOffer(provider, mid, need);
+      if (available !== undefined && !matched) matched = matchesOffer(poolId(provider), mid, need);
     }
     return { matched, usable: [...labels].join(", ") };
   };

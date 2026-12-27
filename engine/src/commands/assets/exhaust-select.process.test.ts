@@ -34,7 +34,13 @@ function fixture(yaml: string) {
   const assetsPath = join(cwd, "assets.yaml");
   const ledger = join(cwd, "ledger.jsonl");
   writeFileSync(assetsPath, yaml);
-  const env = { HOME: cwd, TZ: "UTC", AO_HOST_ID: HOST, PATH: process.env.PATH };
+  const env = {
+    AO_ENGINE: "python",
+    HOME: cwd,
+    TZ: "UTC",
+    AO_HOST_ID: HOST,
+    PATH: process.env.PATH,
+  };
   return { cwd, assetsPath, ledger, env };
 }
 
@@ -176,6 +182,15 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
       name: "capacity fallback and replay",
       flags: [...SELECT, "--model", "claude-sonnet-5-5"],
       message: "503 Service Unavailable",
+      rc: 0,
+    },
+    {
+      name: "unique unscoped aliases debit the pool and retain the offered route",
+      flags: [...WORKER, "--available", "Edge:claude-sonnet-5-5,Alt:gpt-6-2-sol"],
+      provider: "EDGE",
+      yaml:
+        YAML.replace("id: claude", "id: claude\n    aliases: {remote: [edge]}") +
+        "    aliases: [alt]\n",
       rc: 0,
     },
     { name: "no catalog match", flags: [...WORKER, "--available", "codex:unknown"], rc: 2 },
@@ -475,3 +490,90 @@ await test("blank ledger lines do not prevent a selection", () => {
     rmSync(root.cwd, { recursive: true, force: true });
   }
 });
+
+function evidence(known: boolean): string {
+  const rows: object[] = [];
+  for (const [i, provider] of ["codex", "claude"].entries()) {
+    const model = i === 0 ? "gpt-6-2-sol" : "claude-sonnet-5-5";
+    const about = {
+      repo: "demo",
+      ref: `item-${i}`,
+      run_id: `r${i}`,
+      role: "implementer",
+      ...(known ? { complexity: "standard", risk: "low" } : {}),
+    };
+    const rung = { ...about, provider, model, effort: "low" };
+    rows.push(
+      { ...rung, event: "select", ts: "2026-12-23T10:00:00Z" },
+      {
+        ...about,
+        event: "review-round",
+        ts: "2026-12-23T11:00:00Z",
+        implementer: model,
+        implementer_run: about.run_id,
+        implementer_effort: "low",
+        result: i === 0 ? "findings" : "clean",
+        head: `h${i}`,
+        finding_classes: i === 0 ? { security: 2 } : {},
+      },
+      { ...rung, event: "complete", ts: "2026-12-23T12:00:00Z", outcome: "ok", findings: 0 },
+    );
+  }
+  return rows.map((row) => JSON.stringify(row) + "\n").join("");
+}
+
+const readings = `    groups:
+      - name: primary
+        models: [gpt-6-2-sol]
+        status: ok
+        used_percent: 5
+        window: weekly
+        resets_at: 2026-12-25T16:00:00+00:00
+        observed_at: 2026-12-25T09:59:00+00:00
+`;
+for (const [note, ledger, self] of [
+  ["calibration would keep", evidence(true), false],
+  ["calibration coverage below minimum", evidence(false), false],
+  ["quota pacing projects spare", "", false],
+  ["quota pacing projects spare", "", true],
+] as const) {
+  await test(`single open fallback defers before lock for ${note}, self=${self}`, () => {
+    const yaml = YAML + "    aliases: {t3: route}\n" + (ledger ? "" : readings);
+    const [py, ts] = [fixture(yaml), fixture(yaml)];
+    try {
+      for (const box of [py, ts]) writeFileSync(box.ledger, ledger);
+      const flags = self
+        ? ["--self", "--coordination", "1"]
+        : ["--complexity", "standard", "--risk", "low"];
+      const argv = [
+        "claude",
+        "limit",
+        ...flags,
+        "--available",
+        PAIRS,
+        "--now",
+        NOW,
+        "--run-id",
+        "r",
+        "--repo",
+        "demo",
+      ];
+      const oracle = spawnSync(
+        "python3",
+        ["-I", "-B", skillFile("scripts/orch.py"), "exhaust", ...argv, "--assets", py.assetsPath],
+        { cwd: py.cwd, env: py.env, encoding: "utf8", timeout: 15000 },
+      );
+      assert.equal(oracle.status, 0, oracle.stderr);
+      assert.ok(oracle.stdout.includes(note), oracle.stdout);
+      resetWrite();
+      const result = runExhaust(argv, { ...ts, skillVersion: VERSION, durable: false });
+      assert.equal(result.status, "defer", JSON.stringify(result));
+      assert.equal(writeGuard(["exhaust"]), undefined);
+      assert.equal(existsSync(assetsLockPath(ts.assetsPath)), false);
+      assert.equal(readFileSync(ts.assetsPath, "utf8"), yaml);
+      assert.equal(readFileSync(ts.ledger, "utf8"), ledger);
+    } finally {
+      for (const box of [py, ts]) rmSync(box.cwd, { recursive: true, force: true });
+    }
+  });
+}

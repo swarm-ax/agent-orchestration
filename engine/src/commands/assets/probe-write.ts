@@ -131,7 +131,7 @@ function inferKind(pool: YamlMap): string | undefined {
   return id === "antigravity" || id === "claude" || id === "codex" ? id : undefined;
 }
 
-function hasInvalidGroupValues(providers: readonly YamlMap[]): boolean {
+export function hasInvalidGroupValues(providers: readonly YamlMap[]): boolean {
   for (const p of providers) {
     const groups = p.get("groups");
     if (!Array.isArray(groups)) continue;

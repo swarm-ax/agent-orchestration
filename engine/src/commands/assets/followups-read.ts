@@ -4,7 +4,7 @@ import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import * as models from "../../reviewer-selection/entry.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { deferNow, finish, handled } from "../shared/result.ts";
-import { effectivePreference } from "./followups-actions.ts";
+import { effectivePreference, scopedProviders } from "./followups-actions.ts";
 import { cloneMap, dateMs, offsetMinutes } from "./followups-archive.ts";
 import { readiness } from "./followups-readiness.ts";
 import { cap, field, planHolds } from "./followups-render.ts";
@@ -63,7 +63,9 @@ function listing(assets: YamlMap, entries: YamlMap[], ctx: ListingContext): stri
   const catalog = existsSync(path)
     ? models.loadCatalog(path, ctx.assetsPath)
     : new Map<string, YamlValue>();
-  const ready = readiness(assets, catalog, available, now);
+  const projected = scopedProviders(assets, ctx.harness);
+  const view = models.viewed(projected, []);
+  const ready = readiness(view.assets, catalog, available, now, view.poolId);
   const full = flags.has("--full");
   const dueOnly = flags.has("--due");
   const checked = entries
@@ -71,7 +73,7 @@ function listing(assets: YamlMap, entries: YamlMap[], ctx: ListingContext): stri
     .filter((e) => !dueOnly || e.usable !== "");
   const holdEntries = checked.map(({ entry }) => entry);
   const holds = planHolds(ctx.plans, holdEntries);
-  const exposed = models.exposedModels(catalog, assets, available);
+  const exposed = models.exposedModels(catalog, projected, available);
   const groups = new Map<string, string[]>();
   const due: string[] = [];
   const pending: string[] = [];
