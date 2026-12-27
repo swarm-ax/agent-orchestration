@@ -1,10 +1,10 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pyPrintable } from "../../host/text.ts";
 import { more, shown } from "../../supervision/text.ts";
-import { viewPlan } from "../plans/plan-file.ts";
+import { scanPlan } from "../plans/plan-file.ts";
 import { holdOf, itemHolds } from "../plans/records.ts";
 import { itemsLayout } from "../plans/table.ts";
 import { deferralReason, deferNow } from "../shared/result.ts";
@@ -36,7 +36,7 @@ export function planHolds(dir: string, entries: YamlMap[]): Map<YamlMap, string>
   const paused = [];
   for (const stem of stems) {
     const path = join(dir, stem + ".md");
-    const plan = pauseIO(() => viewPlan(path));
+    const plan = pauseIO(() => scanPlan(realpathSync(path)));
     if (plan.span === undefined) continue;
     const layout = itemsLayout(plan);
     const records = itemHolds(plan, layout);

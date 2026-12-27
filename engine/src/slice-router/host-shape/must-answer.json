@@ -1189,7 +1189,7 @@
   },
   {
     "args": ["probe", "--capabilities"],
-    "expect": "deferred: invalid or scoped provider aliases",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -1200,6 +1200,8 @@
   {
     "args": [
       "exhaust",
+      "--now",
+      "2026-12-27T12:00:00+00:00",
       "claude",
       "usage limit reached",
       "--complexity",
@@ -1209,7 +1211,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "deferred: invalid or scoped provider aliases",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -1244,12 +1246,12 @@
   },
   {
     "args": ["followups"],
-    "expect": "deferred: reviewer selection: provider aliases need the harness view",
+    "expect": "handled",
     "stage": 4
   },
   {
     "args": ["followups", "--due", "--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol"],
-    "expect": "deferred: reviewer selection: provider aliases need the harness view",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -1951,6 +1953,8 @@
   {
     "args": [
       "exhaust",
+      "--now",
+      "2026-12-27T12:00:00+00:00",
       "claude",
       "limit",
       "--ref",
@@ -1962,12 +1966,14 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "deferred: invalid or scoped provider aliases",
+    "expect": "handled",
     "stage": 4
   },
   {
     "args": [
       "exhaust",
+      "--now",
+      "2026-12-27T12:00:00+00:00",
       "claude",
       "limit",
       "--self",
@@ -1978,12 +1984,14 @@
       "--ref",
       "orchestrator-self-t-1"
     ],
-    "expect": "deferred: invalid or scoped provider aliases",
+    "expect": "handled",
     "stage": 4
   },
   {
     "args": [
       "exhaust",
+      "--now",
+      "2026-12-27T12:00:00+00:00",
       "claude",
       "limit",
       "--self",
@@ -1996,7 +2004,7 @@
       "--schedule",
       "wake-1"
     ],
-    "expect": "deferred: invalid or scoped provider aliases",
+    "expect": "handled",
     "stage": 4
   },
   {

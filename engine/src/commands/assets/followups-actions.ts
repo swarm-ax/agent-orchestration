@@ -139,6 +139,9 @@ export function resolvePoolIdForHarness(assets: YamlMap, pid: string, harness?: 
   if (!Array.isArray(providers)) return pid;
   const idx = buildAliasIndex(providers);
   validateAliasIndex(idx, harness);
+  return resolveIndexed(idx, pid, harness);
+}
+function resolveIndexed(idx: AliasIndex, pid: string, harness?: string): string {
   const key = casefold(pid);
   const found = lookupAliasOwners(idx, key, harness);
   const own = idx.byFold.get(key);
@@ -153,6 +156,32 @@ export function resolvePoolIdForHarness(assets: YamlMap, pid: string, harness?: 
     if (scoped.size === 1) return [...scoped][0] as string;
   }
   return own ?? pid;
+}
+/** Project only the aliases visible to this caller. The source document keeps every scope. */
+export function scopedProviders(assets: YamlMap, harness?: string): YamlMap {
+  const rows = assets.get("providers");
+  if (!Array.isArray(rows) || !rows.some((p) => p instanceof Map && p.has("aliases")))
+    return assets;
+  const idx = buildAliasIndex(rows);
+  validateAliasIndex(idx, harness);
+  const names = new Map<string, YamlValue[]>();
+  for (const [scope, aliases] of Array.from(idx.targets)) {
+    if (scope !== undefined && harness !== undefined && scope !== harness) continue;
+    for (const key of aliases.keys()) {
+      if (idx.byFold.has(key)) continue;
+      const id = resolveIndexed(idx, key, harness);
+      const list = names.get(id) ?? [];
+      if (!list.includes(key)) list.push(key);
+      names.set(id, list);
+    }
+  }
+  const projected = rows.map((row): YamlValue => {
+    if (!(row instanceof Map) || !row.has("aliases")) return row;
+    const id = row.get("id");
+    if (typeof id !== "string" || !id) deferNow("invalid provider id");
+    return new Map(row).set("aliases", names.get(id) ?? []);
+  });
+  return new Map(assets).set("providers", projected);
 }
 function isValidPolicyRef(ref: string): boolean {
   try {

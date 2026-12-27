@@ -45,6 +45,15 @@ const carriesLocks = (group: YamlMap): boolean =>
 
 const canonOf = (scan: Scan, provider: string): string => scan.poolId?.(provider) ?? provider;
 
+/** `_pool_need`: resolve `provider:<alias>/...` to its canonical pool ID. */
+export function poolNeed(need: string, poolId?: (provider: string) => string): string {
+  if (poolId === undefined || !need.toLowerCase().startsWith("provider:")) return need;
+  const rest = need.slice("provider:".length);
+  const slash = rest.indexOf("/");
+  if (slash < 0) return need;
+  return `provider:${poolId(rest.slice(0, slash))}${rest.slice(slash)}`;
+}
+
 /** The label of the pool that can serve `need` through this offer, else undefined. */
 export function usableThrough(
   scan: Scan,

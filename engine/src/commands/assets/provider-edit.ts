@@ -229,9 +229,10 @@ export function editProviderLines(
   fields: ProviderFields,
   nowIso: string,
   clearKeys: readonly string[] = [],
+  admitted?: YamlMap,
 ): string[] {
   let next = lines.length === 0 ? ["version: 1", `updated: ${nowIso}`, "providers:"] : [...lines];
-  const assets = admitAssetsMapping(next.join("\n"));
+  const assets = admitted ?? admitAssetsMapping(next.join("\n"));
   if (!next.some((line) => line.startsWith("providers:"))) next.push("providers:");
   const resolvedPid = resolvePoolId(assets, pid);
   next = updateTopUpdated(next, nowIso);

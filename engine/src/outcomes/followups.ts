@@ -10,7 +10,7 @@ import { resolver } from "../reviewer-selection/resolve.ts";
 import { Defer } from "../reviewer-selection/text.ts";
 import { parseInstant } from "../supervision/text.ts";
 import { textOf } from "./need-match.ts";
-import { usableThrough, type GrantAccess } from "./need-offer.ts";
+import { poolNeed, usableThrough, type GrantAccess } from "./need-offer.ts";
 
 const CAP = 10;
 /** `_nonnegative_int` bounds a day count for `timedelta`. */
@@ -76,15 +76,6 @@ export type Due = {
   entries: readonly YamlMap[];
   lines: (held?: ReadonlySet<YamlMap>) => string[];
 };
-
-/** `_pool_need`: resolve `provider:<alias>/...` to its canonical pool ID. */
-function poolNeed(need: string, poolId?: (provider: string) => string): string {
-  if (poolId === undefined || !need.toLowerCase().startsWith("provider:")) return need;
-  const rest = need.slice("provider:".length);
-  const slash = rest.indexOf("/");
-  if (slash < 0) return need;
-  return `provider:${poolId(rest.slice(0, slash))}${rest.slice(slash)}`;
-}
 
 /** `due_followups` for the offers, and `_due_lines` without `--full`. */
 export function dueFollowups(

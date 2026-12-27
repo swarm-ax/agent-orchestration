@@ -8,7 +8,7 @@ import {
   type CommandResult,
 } from "../shared/result.ts";
 import {
-  admitAssetsMapping,
+  exhaustReader,
   capacityRedirect,
   redirect,
   selectionFlags,
@@ -300,7 +300,8 @@ function prepareExhaust(argv: readonly string[], env: ExhaustEnv) {
   const invalid = validateSelection(args.vals);
   if (invalid !== undefined) finish(handled(1, invalid));
   const original = L.readPre(ap);
-  const preAssets = admitAssetsMapping(prepareExhaustLines(original, now.ts).join("\n"));
+  const admit = exhaustReader(env.env);
+  const preAssets = admit(prepareExhaustLines(original, now.ts));
   if (R.badModels(preAssets)) deferNow("model preferences need Python");
   const selecting = selectionFlags(args.vals);
   const catalog = args.vals.get("--catalog") ?? "";
@@ -311,7 +312,7 @@ function prepareExhaust(argv: readonly string[], env: ExhaustEnv) {
   const run = runMeta(args.vals.get("--run-id"), env, ap, preAssets);
   if (args.vals.has("--self") && (args.vals.get("--ref") ?? "") === "")
     args.vals.set("--ref", `orchestrator-self-${run[0]}`);
-  return { args, now, ap, original, preAssets, cat, selecting, run };
+  return { args, now, ap, original, preAssets, cat, selecting, run, admit };
 }
 
 /** Run native `exhaust` with defer-before-lock, under-lock replan, and Check #62 safety. */
@@ -321,7 +322,8 @@ export function runExhaust(
   opts?: ExhaustOptions,
 ): CommandResult {
   return guarded(() => {
-    const { args, now, ap, original, preAssets, cat, selecting, run } = prepareExhaust(argv, env);
+    const prepared = prepareExhaust(argv, env);
+    const { args, now, ap, original, preAssets, cat, selecting, run, admit } = prepared;
     const [runId, gen] = run;
     const writer = { ...env, assetsPath: ap };
     const selection = { vals: args.vals, catalog: cat, now, cwd: env.cwd, path: ap };
@@ -345,19 +347,19 @@ export function runExhaust(
     const tx = (snap: { bytes: Buffer; exists: boolean }): Buffer | undefined => {
       const source = snap.exists ? snap.bytes.toString("utf8") : undefined;
       const ls = prepareExhaustLines(source, now.ts);
-      const fresh = admitAssetsMapping(ls.join("\n"));
+      const fresh = admit(ls);
       if (R.badModels(fresh)) deferNow("model preferences need Python");
       const fp = buildPlan(fresh, args, now, cat);
       [st.plan, st.assets] = [fp, fresh];
       if (!fp.ok) return undefined;
-      const edited = P.editProviderLines(ls, args.p, fp.fields, now.ts, fp.clear);
+      const edited = P.editProviderLines(ls, args.p, fp.fields, now.ts, fp.clear, fresh);
       const body = P.finalizeAssetsText(restoreSamples(ls), restoreSamples(edited));
       if (!selecting) return body === undefined ? undefined : Buffer.from(body, "utf8");
       const manual = providerOf(fresh, args.p)?.get("manual_reset") === true;
       result.next = redirect(
         { ...selection, ledger: ledger.real },
         { provider: args.p, scoped, manual },
-        admitAssetsMapping(edited.join("\n")),
+        admit(edited),
         body ?? source ?? "",
       );
       return result.next.text === source ? undefined : Buffer.from(result.next.text, "utf8");

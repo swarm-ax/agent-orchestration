@@ -63,6 +63,7 @@ function compare(
   assets?: string,
   archiveBody?: string,
   setup?: (home: string) => void,
+  harness?: string,
 ) {
   const py = seed(t, assets, archiveBody);
   const en = seed(t, assets, archiveBody);
@@ -70,10 +71,20 @@ function compare(
   setup?.(en);
   const oracle = spawnSync("python3", ["-I", "-B", ORCH, ...args(py, mode)], {
     encoding: "utf8",
-    env: { PATH: process.env.PATH, HOME: py, TMPDIR: py, AGENT_ORCHESTRATION_ENGINE: "python" },
+    env: {
+      PATH: process.env.PATH,
+      HOME: py,
+      TMPDIR: py,
+      AGENT_ORCHESTRATION_ENGINE: "python",
+      AO_ENGINE: "python",
+      AGENT_ORCHESTRATION_HARNESS: harness,
+    },
   });
   assert.ifError(oracle.error);
-  const result = runFollowups(args(en, mode), { home: en, env: { HOME: en } });
+  const result = runFollowups(args(en, mode), {
+    home: en,
+    env: { HOME: en, AGENT_ORCHESTRATION_HARNESS: harness },
+  });
   assert.deepEqual(result, {
     status: "handled",
     exitCode: oracle.status,
@@ -228,9 +239,11 @@ const defers = [
     assets: heading.replace(provider, provider + duplicateGroups) + active,
   },
   {
-    name: "F7 reviewer-selection deferral",
-    assets: heading.replace(provider, provider + "    aliases: [alternate]\n") + active,
-    reason: "reviewer selection: provider aliases need the harness view",
+    name: "F7 ambiguous alias",
+    assets:
+      heading.replace(provider, provider + "    aliases: [alternate]\n  - id: alternate\n") +
+      active,
+    reason: "ambiguous provider alias",
   },
 ];
 for (const { name, mode = [], assets = heading + active, setup, reason } of defers) {
@@ -244,7 +257,11 @@ for (const { name, mode = [], assets = heading + active, setup, reason } of defe
       encoding: "utf8",
       env: { ...env, PATH: process.env.PATH, HOME: py, AGENT_ORCHESTRATION_ENGINE: "python" },
     });
-    assert.equal(oracle.status, mode.length > 0 ? 1 : 0, oracle.stdout + oracle.stderr);
+    assert.equal(
+      oracle.status,
+      mode.length > 0 || reason !== undefined ? 1 : 0,
+      oracle.stdout + oracle.stderr,
+    );
     const before = readdirSync(en);
     const result = runFollowups(args(en, mode), { home: en, env: { ...env, HOME: en } });
     assert.equal(result.status, "defer", JSON.stringify(result));
@@ -406,4 +423,77 @@ for (const [id, kind] of [
       );
     });
   });
+}
+
+for (const [aliases, route] of [
+  ["[route]", "Route"],
+  ["{t3: [route]}", "ROUTE"],
+  ["{other: route}", "route"],
+  ["{t3: route}", "codex"],
+  ["{t3: route}", "unknown"],
+] as const) {
+  void test(`followup uses shared quota and displays ${route} for ${aliases}`, (t) => {
+    const yaml =
+      heading.replace("    status:", `    aliases: ${aliases}\n    status:`) +
+      active.replace("needs: any", "needs: provider:codex/gpt-5.4") +
+      recorded;
+    compare(t, ["--due", "--available", `${route}:gpt-5.4`], yaml, undefined, undefined, "t3");
+  });
+}
+
+void test("ambiguous listing never stamps or locks assets", (t) => {
+  const yaml =
+    heading.replace(
+      "followups:",
+      "    aliases: [route]\n  - id: second\n    aliases: [Route]\nfollowups:",
+    ) + active;
+  const home = seed(t, yaml);
+  const before = readdirSync(home);
+  assert.equal(runFollowups(args(home, []), { home, env: { HOME: home } }).status, "defer");
+  assert.deepEqual(readdirSync(home), before);
+  assert.equal(readFileSync(join(home, "assets.yaml"), "utf8"), yaml);
+});
+
+void test("a URL ref with aliases defers without echoing or persisting it", (t) => {
+  const yaml = heading.replace("    status:", "    aliases: {t3: route}\n    status:") + active;
+  const home = seed(t, yaml);
+  const before = readdirSync(home);
+  const argv = args(home, ["--add", "--ref", "https://example.invalid/task?private=marker"]);
+  const result = runFollowups(argv, { home, env: { HOME: home, T3CODE_THREAD_ID: "test" } });
+  assert.deepEqual(result, { status: "defer", reason: "--ref URL needs Python" });
+  assert.deepEqual(readdirSync(home), before);
+  assert.equal(readFileSync(join(home, "assets.yaml"), "utf8"), yaml);
+});
+
+for (const aliases of ["[route]", "{t3: route}"]) {
+  for (const full of [false, true]) {
+    void test(`alias need matches its shared pool for ${aliases}, full=${full}`, (t) => {
+      const yaml =
+        heading.replace("    status:", `    aliases: ${aliases}\n    status:`) +
+        active.replace("needs: any", "needs: provider:route/gpt-5.4") +
+        recorded;
+      compare(
+        t,
+        ["--available", "route:gpt-5.4", ...(full ? ["--full"] : [])],
+        yaml,
+        undefined,
+        undefined,
+        "t3",
+      );
+    });
+  }
+}
+
+for (const aliases of ["[route]", "{t3: route}", "{t3: [route]}"]) {
+  for (const need of ["route", "ROUTE", "codex"]) {
+    for (const flags of [[], ["--due"], ["--full"], ["--due", "--full"]]) {
+      void test(`asset readiness keeps raw ${need} for ${aliases} ${flags.join(" ")}`, (t) => {
+        const yaml =
+          heading.replace("    status:", `    aliases: ${aliases}\n    status:`) +
+          active.replace("needs: any", `needs: provider:${need}/gpt-5.4`) +
+          recorded;
+        compare(t, flags, yaml, undefined, undefined, "t3");
+      });
+    }
+  }
 }
