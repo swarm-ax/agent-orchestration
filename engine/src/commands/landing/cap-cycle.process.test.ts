@@ -180,7 +180,7 @@ void test("seeded correction differential including pre-lock defers", (t) => {
       fx.git("checkout", "-q", "--detach", fx.base);
       const base = fx.commit("upstream");
       fx.git("cherry-pick", fx.head);
-      fx.deferred(rows, "cap updated range", base);
+      fx.parity(rows, 3, "dispatch the selected reviewer", base);
     }
   }
 });
