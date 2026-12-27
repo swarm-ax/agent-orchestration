@@ -1,13 +1,17 @@
 """Scratch placement and isolation for repository fixtures."""
 
+from contextlib import contextmanager, nullcontext, suppress
+import errno
 import os
 from pathlib import Path
 import select
+import shutil
 import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -166,23 +170,167 @@ except SystemExit:
             self.assertEqual(tempfile.gettempdir(), cached)
 
     def test_a_failed_lock_leaves_neither_a_folder_nor_a_shell(self):
-        real, shells = test_scratch.try_lock, []
+        real = test_scratch.try_lock
 
         def fail(path):
             if Path(path).name == test_scratch.OWNER_LOCK:
                 raise sqlite3.OperationalError("disk I/O error")
             return real(path)
 
-        def watch(path, watcher=test_scratch._watcher):
-            shells.append(watcher(path))
-            return shells[-1]
-
         with tempfile.TemporaryDirectory() as root, patch.object(test_scratch, "try_lock", fail), \
-                patch.object(test_scratch, "_watcher", watch):
+                self.record_shells() as shells:
             with self.assertRaisesRegex(sqlite3.OperationalError, "disk I/O error"), test_scratch.scratch_dir("t-", root):
                 self.fail("the work must not run")
             self.assert_empty(root)
             self.assertEqual([shell.returncode for shell in shells], [0])
+
+    @contextmanager
+    def record_shells(self):
+        shells, watcher = [], test_scratch._watcher
+
+        def watch(path):
+            shells.append(watcher(path))
+            return shells[-1]
+
+        with patch.object(test_scratch, "_watcher", watch):
+            yield shells
+
+    def test_a_shell_that_stops_is_killed(self):
+        with tempfile.TemporaryDirectory() as root, self.record_shells() as shells, \
+                patch.object(test_scratch, "WATCHER_SECONDS", 0.2, create=True):
+            with test_scratch.scratch_dir("t-", root):
+                shells[0].send_signal(signal.SIGSTOP)
+                # A wait without a limit ends here, with the shell's own exit code.
+                late = threading.Timer(10, shells[0].send_signal, [signal.SIGCONT])
+                late.start()
+            late.cancel()
+            self.assertEqual(shells[0].returncode, -signal.SIGKILL)
+            self.assert_empty(root)
+
+    @unittest.skipUnless(hasattr(os, "fork"), "requires fork")
+    def test_forked_children_neither_remove_the_folder_nor_hold_its_shell(self):
+        left, leave = os.pipe()
+        with tempfile.TemporaryDirectory() as root, self.record_shells() as shells:
+            scratch = test_scratch.scratch_dir("t-", root)
+            path, children = scratch.__enter__(), []
+            for error in (None, None, ValueError("a child failed")):
+                children.append(os.fork())
+                if children[-1] == 0:
+                    try:
+                        signal.alarm(20)  # A child that keeps the shell's pipe open must not outlive a failed test.
+                        if len(children) > 1:  # The first child never leaves the block.
+                            scratch.__exit__(error and type(error), error, None)
+                    finally:
+                        os.write(leave, b"x")
+                        signal.pause()
+            try:
+                for _ in children:
+                    os.read(left, 1)
+                self.assertTrue(Path(path, test_scratch.OWNER_LOCK).exists())
+                scratch.__exit__(None, None, None)
+                self.assertEqual(os.waitpid(children[0], os.WNOHANG), (0, 0), "a child must still hold the pipe")
+                self.assertEqual(shells[0].returncode, 0)
+                self.assert_empty(root)
+            finally:
+                os.close(left)
+                os.close(leave)
+                for child in children:
+                    with suppress(ProcessLookupError, ChildProcessError):
+                        os.kill(child, signal.SIGKILL)
+                        os.waitpid(child, 0)
+
+    def test_a_shell_that_fails_does_not_leave_the_folder(self):
+        broken = patch.object(test_scratch, "_watcher", lambda _path: subprocess.Popen(["false"], stdin=subprocess.PIPE))
+        with tempfile.TemporaryDirectory() as root, broken:
+            with test_scratch.scratch_dir("t-", root) as path:
+                Path(path, "file").touch()
+            self.assert_empty(root)
+
+    def test_a_removal_that_cannot_start_is_left_to_the_shell(self):
+        busy = BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
+        for error, removed in ((busy, False), (busy, True), (KeyboardInterrupt(), False)):
+            expected = nullcontext() if error is busy else self.assertRaises(KeyboardInterrupt)
+            with self.subTest(error=error, removed=removed), tempfile.TemporaryDirectory() as root, \
+                    self.record_shells() as shells, patch.object(test_scratch, "_remove", side_effect=error):
+                with expected, test_scratch.scratch_dir("t-", root) as path:
+                    if removed:
+                        shutil.rmtree(path)
+                self.assertEqual(shells[0].returncode, 0)
+                self.assert_empty(root)
+
+    def test_a_lock_that_cannot_close_does_not_hide_the_first_error(self):
+        real, closed = test_scratch.try_lock, []
+
+        class Lock:
+            def __init__(self, path):
+                self.db = real(path)
+
+            def close(self):
+                self.db.close()
+                closed.append(self)
+                raise sqlite3.OperationalError("close failed")
+
+        def lock(path):
+            return Lock(path) if Path(path).name == test_scratch.OWNER_LOCK else real(path)
+
+        for failure, expected in ((ValueError("work failed"), "work failed"), (KeyboardInterrupt("stopped"), "stopped"),
+                                  (None, "close failed")):
+            closed.clear()
+            with self.subTest(expected), tempfile.TemporaryDirectory() as root, self.record_shells() as shells, \
+                    patch.object(test_scratch, "try_lock", lock):
+                with self.assertRaisesRegex((ValueError, KeyboardInterrupt, sqlite3.OperationalError), expected), \
+                        test_scratch.scratch_dir("t-", root):
+                    if failure:
+                        raise failure
+                self.assertEqual((len(closed), shells[0].returncode), (1, 0))
+                self.assert_empty(root)
+
+    @unittest.skipIf(os.getuid() == 0, "root can remove everything")
+    def test_a_folder_that_stays_is_an_error(self):
+        with tempfile.TemporaryDirectory() as root:
+            user = Path(root, self.user)
+            for failure, expected in ((None, r"t-\w+ could not be removed"), (ValueError("work failed"), "work failed")):
+                with self.subTest(expected), self.assertRaisesRegex((OSError, ValueError), expected):
+                    try:
+                        with test_scratch.scratch_dir("t-", root):
+                            user.chmod(0o500)
+                            if failure:
+                                raise failure
+                    finally:
+                        user.chmod(0o700)
+                self.assertEqual(self.count_shells(), 0)
+
+    def count_shells(self):
+        """Count the shells of this process that wait to remove a scratch folder."""
+        found = subprocess.run(["pgrep", "-P", str(os.getpid()), "-f", "read -r line"], capture_output=True, text=True)
+        self.assertIn(found.returncode, (0, 1), found.stderr)
+        return len(found.stdout.split())
+
+    def test_folders_in_sequence_keep_one_shell_at_a_time(self):
+        with tempfile.TemporaryDirectory() as root:
+            for _ in range(5):
+                with test_scratch.scratch_dir("t-", root):
+                    self.assertEqual(self.count_shells(), 1)
+            self.assertEqual(self.count_shells(), 0)
+            self.assert_empty(root)
+
+    def test_locks_that_stay_busy_end_in_an_error(self):
+        real, busy = test_scratch.try_lock, []
+
+        def lock(path):
+            if Path(path).name != test_scratch.OWNER_LOCK:
+                return real(path)
+            Path(path).touch()
+            busy.append(path)
+            self.assertLess(len(busy), 200, "a retry must give up")
+
+        with tempfile.TemporaryDirectory() as root, patch.object(test_scratch, "try_lock", lock):
+            with self.assertRaisesRegex(RuntimeError, "another process took 50 new folders in a row; set AO_TEST_TMPDIR"), \
+                    test_scratch.scratch_dir("t-", root):
+                self.fail("the work must not run")
+            self.assertEqual(len(busy), 50)
+            self.assertEqual(self.count_shells(), 0)
+            self.assert_empty(root)
 
     def test_shared_roots_are_pruned_only_without_an_explicit_root(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as shared:

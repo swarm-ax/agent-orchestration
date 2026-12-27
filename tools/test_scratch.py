@@ -20,6 +20,8 @@ PRUNE_LOCK = ".prune.lock.sqlite"
 SHARED_ROOTS = ("/run/agent-test-tmp", "/var/tmp", "/tmp", "/dev/shm")
 PRUNE_INTERVAL_SECONDS = 60
 UNLOCKED_AGE_SECONDS = 6 * 60 * 60
+ATTEMPTS = 50
+WATCHER_SECONDS = 10
 REMOVE = r'find "$0" -user "$(id -u)" -type d ! -perm -700 -exec chmod u+rwx {} \; ; rm -rf -- "$0"'
 
 
@@ -71,8 +73,39 @@ def _remove(path):
 
 def _watcher(path):
     """Start a detached shell that removes `path` once this process ends, however it ends."""
-    return subprocess.Popen(["/bin/sh", "-c", f"read -r line; {REMOVE}", str(path)], cwd="/", start_new_session=True,
+    script = f'read -r line; test -d "$0" || exit 0; {REMOVE}'
+    return subprocess.Popen(["/bin/sh", "-c", script, str(path)], cwd="/", start_new_session=True,
                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _end_watcher(shell, path, owner):
+    if os.getpid() != owner:
+        return  # A forked child leaves the folder to its owner.
+    try:
+        with suppress(OSError):  # The shell still removes the folder; only a folder that stays is an error.
+            _remove(path)
+    finally:
+        try:
+            # A forked child may hold the pipe open, so the shell also gets the line that it waits for.
+            shell.communicate(b"\n", timeout=WATCHER_SECONDS)
+        except subprocess.TimeoutExpired:  # A stopped shell never ends by itself.
+            shell.kill()
+            shell.wait()
+    if os.path.lexists(path):
+        raise OSError(f"{path} could not be removed; delete it by hand")
+
+
+@contextmanager
+def _watched(path):
+    """Remove `path` when the block ends, or when this process ends, however it ends."""
+    owner, shell = os.getpid(), _watcher(path)
+    try:
+        yield
+    except BaseException:
+        with suppress(OSError):  # The first error matters more.
+            _end_watcher(shell, path, owner)
+        raise
+    _end_watcher(shell, path, owner)
 
 
 def _prune_entry(path, now):
@@ -163,24 +196,32 @@ def scratch_dir(prefix, root):
     folder = _create_user_folder(root)
     # An explicit AO_TEST_TMPDIR also keeps the pruner inside that root.
     prune_scratch([root] if os.environ.get("AO_TEST_TMPDIR") else [root, *SHARED_ROOTS])
-    lock = None
-    while lock is None:
+    for _attempt in range(ATTEMPTS):
+        lock = None
         path = Path(tempfile.mkdtemp(prefix=prefix, dir=folder))
-        with _watcher(path):  # Leaving this block removes the folder and waits for that.
+        with _watched(path):
             try:
                 try:
                     lock = try_lock(path / OWNER_LOCK)
                 except (OSError, sqlite3.Error):
                     if path.exists():
                         raise
-                if lock is not None and (path / OWNER_LOCK).exists():
+                owned = lock is not None and (path / OWNER_LOCK).exists()
+                if owned:
                     yield str(path)
-                elif lock is not None:
-                    lock.close()
-                    lock = None
-            finally:
+            except BaseException:
                 if lock is not None:
-                    lock.close()
+                    with suppress(sqlite3.Error):  # The first error matters more.
+                        lock.close()
+                raise
+            if lock is not None:
+                lock.close()
+            if owned:
+                return
+    raise RuntimeError(
+        f"{folder}: another process took {ATTEMPTS} new folders in a row; "
+        "set AO_TEST_TMPDIR to another folder"
+    )
 
 
 def _exit_on_sigterm(signum, _frame):
