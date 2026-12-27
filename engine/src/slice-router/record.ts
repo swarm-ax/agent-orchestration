@@ -136,6 +136,7 @@ const REASONS: ReadonlySet<string> = new Set([
   "provider aliases",
   "path spelling needs Python",
   "plan changed or read short",
+  "plan implementer arguments",
   "plan is not a plain file of sane size",
   "plan unreadable for a reason other than absence",
   "positional after a flag",

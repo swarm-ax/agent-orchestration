@@ -24,6 +24,7 @@ if (!process.argv.includes("--refresh"))
       const reasons = [
         "observed or resumed",
         "harness overlays",
+        "plan implementer arguments",
         "repository name needs the derivation rules",
         "flag needs argparse",
         "reviewer selection: cannot read /private/path",
@@ -45,6 +46,7 @@ if (!process.argv.includes("--refresh"))
         [
           "observed or resumed",
           "harness overlays",
+          "plan implementer arguments",
           "repository name needs the derivation rules",
           "flag needs argparse",
           "catalog-unreadable",

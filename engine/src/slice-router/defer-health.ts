@@ -11,11 +11,13 @@ import {
   lstatSync,
   openSync,
   readdirSync,
+  readFileSync,
   readSync,
 } from "node:fs";
 import { join } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
+import { skillFile } from "../skill-dir.ts";
 import { recordDir } from "./record.ts";
 import type { Env } from "./router.ts";
 import { PROVEN } from "./stages.ts";
@@ -208,7 +210,14 @@ export function readDeferHealth(env: Env, options: DeferHealthOptions = {}): Com
 /** The advisory `check` and `board` print; `""` when healthy, absent or unreadable. */
 export function deferHealthNote(env: Env): string {
   try {
-    return formatDeferHealth(readDeferHealth(env));
+    // Keep canaries measurable without advising hosts to disable them.
+    const stats = readDeferHealth(env);
+    if (!stats.some((item) => item.degraded || item.otherBlind)) return "";
+    const launcher = readFileSync(skillFile("scripts/orch-launcher.sh"), "utf8");
+    const prefix = "RELEASED='";
+    const line = launcher.split("\n").find((row) => row.startsWith(prefix) && row.endsWith("'"));
+    const released = line?.slice(prefix.length, -1).split(" ") ?? [];
+    return formatDeferHealth(stats.filter((item) => released.includes(item.command)));
   } catch {
     return "";
   }
