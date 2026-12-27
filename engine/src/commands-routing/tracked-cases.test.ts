@@ -50,6 +50,21 @@ export function trackedCases(assets: string): Case[] {
   return [
     { ...base, name: "tracked implementer receipt" },
     ...planAnswers,
+    ...(
+      [
+        ["alias", "fast:gpt-6-2-sol"],
+        ["case-folded pool", "CODEX:gpt-6-2-sol"],
+        ["two routes sharing a pool", "fast:gpt-6-2-sol,backup:gpt-6-2-sol"],
+        ["unconfigured provider", "outside:gpt-6-2-sol"],
+      ] as const
+    ).map(([name, pairs]) => ({
+      ...base,
+      name: "tracked calibration " + name,
+      assets: assets + "    aliases: [fast, backup]\n",
+      args: [...args, "--available", pairs],
+      expected: "dispatch " + pairs.split(":")[0] + "/",
+      rows: history,
+    })),
     {
       ...base,
       name: "tracked handback outranks quota surplus in the receipt",
