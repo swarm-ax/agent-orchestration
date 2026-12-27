@@ -204,8 +204,8 @@ export type Derived = {
   eventLines: string[];
 };
 
-type Recorded = [stamp: number, id: number, positive: boolean];
-const eventStamp = ([stamp]: Recorded): number => stamp;
+type Recorded = { stamp: number; id: number; positive: boolean };
+const eventStamp = (event: Recorded): number => event.stamp;
 
 function indexEvents(events: readonly QEvent[], now: number) {
   const recorded = new Map<string, Recorded[]>();
@@ -223,11 +223,11 @@ function indexEvents(events: readonly QEvent[], now: number) {
         if ((configured & (1 << i)) === 0) continue;
         const key = `${scope}\0${i}`;
         const positive = (matches & (1 << i)) !== 0;
-        push(recorded, key, [stamp, id, positive]);
+        push(recorded, key, { stamp, id, positive });
         if (positive) push(positives, key, stamp);
       }
   }
-  for (const list of recorded.values()) list.sort((a, b) => a[0] - b[0]);
+  for (const list of recorded.values()) list.sort((a, b) => a.stamp - b.stamp);
   for (const list of positives.values()) list.sort((a, b) => a - b);
   return { recorded, positives };
 }
@@ -244,23 +244,27 @@ function rowScopes({ ids: [t, ref, own] }: UsageRow, refRepos: Evidence["refRepo
   return scopes;
 }
 
-type BucketIntervals = Map<Recorded[], number[]>[];
+type BucketIntervals = Map<string, number[]>[];
 
-function eventLine(bucket: string, signals: BucketIntervals | undefined): string {
+function eventLine(
+  bucket: string,
+  signals: BucketIntervals | undefined,
+  recorded: ReadonlyMap<string, Recorded[]>,
+): string {
   const rates = SIGNAL_NAMES.map((name, i) => {
     const matched = new Map<number, boolean>();
-    for (const [events, starts] of signals?.[i] ?? []) {
+    for (const [scope, starts] of signals?.[i] ?? []) {
+      const events = recorded.get(scope) ?? [];
       let stop = 0;
       // Each scope's events are visited once across overlapping windows in the bucket.
       for (const start of starts.sort((a, b) => a - b)) {
         stop = Math.max(stop, firstAt(events, start, eventStamp));
         for (
           let event = events[stop];
-          event !== undefined && event[0] <= start + WINDOW_SECONDS;
+          event !== undefined && event.stamp <= start + WINDOW_SECONDS;
           event = events[++stop]
         ) {
-          const [, id, positive] = event;
-          matched.set(id, positive);
+          matched.set(event.id, event.positive);
         }
       }
     }
@@ -283,14 +287,14 @@ function matchWindow(
     for (const scope of scopes) {
       const key = `${scope}\0${i}`;
       const ts = recorded.get(key);
-      const since = ts?.[0]?.[0];
+      const since = ts?.[0]?.stamp;
       if (ts === undefined || since === undefined) continue;
-      const hasEvent = (ts[firstAt(ts, start, eventStamp)]?.[0] ?? Infinity) <= end;
+      const hasEvent = (ts[firstAt(ts, start, eventStamp)]?.stamp ?? Infinity) <= end;
       if (hasEvent) output.inRange |= 1 << i;
       output.starts[i] = Math.min(output.starts[i] ?? since, since);
       if (start < since) continue;
       const ranges = intervals?.[i];
-      if (hasEvent && ranges !== undefined) push(ranges, ts, start);
+      if (hasEvent && ranges !== undefined) push(ranges, key, start);
       const hits = positives.get(key);
       const positive =
         hits !== undefined && (hits[firstAt(hits, start, numericStamp)] ?? Infinity) <= end;
@@ -317,7 +321,7 @@ export function derivedQuality(
     const bucket = eventBuckets?.[at];
     let bucketIntervals = bucket === undefined ? undefined : intervals.get(bucket);
     if (bucket !== undefined && bucketIntervals === undefined) {
-      bucketIntervals = SIGNAL_NAMES.map(() => new Map<Recorded[], number[]>());
+      bucketIntervals = SIGNAL_NAMES.map(() => new Map<string, number[]>());
       intervals.set(bucket, bucketIntervals);
     }
     const scopes = rowScopes(row, refRepos);
@@ -331,6 +335,6 @@ export function derivedQuality(
   }
   output.eventLines = [...intervals.keys()]
     .sort()
-    .map((bucket) => eventLine(bucket, intervals.get(bucket)));
+    .map((bucket) => eventLine(bucket, intervals.get(bucket), index.recorded));
   return output;
 }
