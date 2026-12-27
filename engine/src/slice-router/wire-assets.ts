@@ -1,6 +1,5 @@
 import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs";
 
-import { guardedUtf8, handled } from "../commands/selection/types.ts";
 import {
   ASSETS_ENV,
   assetsPath,
@@ -8,6 +7,7 @@ import {
   type ReadBytes,
   type YamlValue,
 } from "../core/entry.ts";
+import { pythonOutputIsUtf8 } from "../host/text.ts";
 import { lossy, lossyEnvironment } from "../rpc-wire.ts";
 import {
   NODE_SLICES,
@@ -61,14 +61,9 @@ export function wireAssets(
   }
 }
 
-export function encodingProblem(
-  argv: readonly string[],
-  env: Env,
-  cwd: string,
-): string | undefined {
+export function encodingProblem(argv: readonly string[], env: Env): string | undefined {
   if (argv.some(lossy) || lossyEnvironment()) return "argv or environment is not UTF-8";
-  const result = guardedUtf8({ env, cwd, assetsPath: "" }, () => handled(0, []));
-  return result.kind === "defer" ? result.reason : undefined;
+  return pythonOutputIsUtf8(env) ? undefined : "Python output is not UTF-8";
 }
 
 /** The router reads plain objects; YAML mappings are Maps (own keys such as `__proto__` survive). */
@@ -88,9 +83,9 @@ export function optedIn(
   read: ReadBytes,
   options: RuntimeOptions,
 ): { assets: unknown; engine: RuntimeSettings["engine"]; released: boolean } | undefined {
-  if (argv.some(lossy) || lossyEnvironment()) return undefined; // the bridge refuses with its message
+  if (env.AO_ENGINE === "python") return undefined;
   const path = knownAssetsPath(env);
-  if (path === undefined) return undefined;
+  if (path === undefined || encodingProblem(argv, env) !== undefined) return undefined;
   const loaded = wireAssets(path, read);
   if ("error" in loaded) return undefined;
   const settings = runtimeSettings(loaded.assets, env, options);

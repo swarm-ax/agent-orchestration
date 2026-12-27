@@ -16,9 +16,9 @@ import {
   type DiscoveryEnv,
 } from "../host/discovery-guard.ts";
 import { detectDiscoveryHarness, readAssetsBytes } from "../host/discovery.ts";
-import { lossy, lossyEnvironment } from "../rpc-wire.ts";
 import { hasProvenArgparseError, looksLikeOption } from "./bridge-argparse.ts";
 import { runtimeSettings } from "./router.ts";
+import { encodingProblem } from "./wire-assets.ts";
 
 export type BridgeArgvResult =
   | { status: "exit"; code: number }
@@ -90,7 +90,12 @@ let lastWire:
   | { argv: readonly string[]; env: DiscoveryEnv; cwd: string; res: BridgeArgvResult }
   | undefined;
 function bridgeGate(argv: readonly string[], cmd: string | undefined, opts: Opts, read: ReadBytes) {
-  if (cmd === undefined || !BRIDGE.has(cmd) || argv.some(lossy) || lossyEnvironment())
+  if (
+    cmd === undefined ||
+    !BRIDGE.has(cmd) ||
+    opts.env.AO_ENGINE === "python" ||
+    encodingProblem(argv, opts.env) !== undefined
+  )
     return undefined;
   const assets = tryLoadAssetsMap(opts.env, opts.cwd, undefined, read);
   if (assets === undefined) return undefined;

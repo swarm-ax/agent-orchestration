@@ -330,7 +330,7 @@ function bridgeCall(
 async function withoutPython(argv: readonly string[], options: WireOptions): Promise<number> {
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
-  const encoding = encodingProblem(argv, env, cwd);
+  const encoding = encodingProblem(argv, env);
   if (encoding !== undefined) return refuse(options, encoding);
   if (env.AO_ENGINE === "python") return refuse(options, pythonRefusal(options));
   const path = knownAssetsPath(env);
