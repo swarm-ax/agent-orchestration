@@ -124,11 +124,16 @@ export function priorFailures(
   repo: string,
   role: string,
   capped: boolean,
+  repoKey: (name: string) => string = (name) => name,
 ): string[] {
   const seen: string[] = [];
   for (const row of rowsOfFile(real, false)) {
     if (ledgerRefKey(row.ref) !== ref || row.event === "friction") continue;
-    if (capped && (row.repo !== repo || entryRole(row) !== role)) continue;
+    if (
+      capped &&
+      (typeof row.repo !== "string" || repoKey(row.repo) !== repo || entryRole(row) !== role)
+    )
+      continue;
     if (
       row.failure_class === "context-cap" ||
       row.failure_class === "tool" ||
@@ -144,12 +149,19 @@ export function priorFailures(
   return seen;
 }
 
-export function priorRateLimits(real: string, repo: string, ref: string, role: string): number {
+export function priorRateLimits(
+  real: string,
+  repo: string,
+  ref: string,
+  role: string,
+  repoKey: (name: string) => string = (name) => name,
+): number {
   let n = 0;
   for (const row of rowsOfFile(real, false)) {
     if (
       row.event !== "complete" ||
-      row.repo !== repo ||
+      typeof row.repo !== "string" ||
+      repoKey(row.repo) !== repo ||
       ledgerRefKey(row.ref) !== ref ||
       entryRole(row) !== role
     )

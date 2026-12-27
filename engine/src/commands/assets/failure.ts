@@ -1,8 +1,8 @@
 import { invalidateUnavailableDiscovery } from "../../host/discovery-invalidate.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { ledgerAt, ledgerBeside } from "../ledger/common.ts";
-import { logAssets, namedLedger } from "../ledger/log-assets.ts";
-import { repoOf } from "../ledger/log-repo.ts";
+import { failureAssets, namedLedger } from "../ledger/log-assets.ts";
+import { reviewCheckoutRepo } from "../ledger/log-repo.ts";
 import * as res from "../shared/result.ts";
 import * as fa from "./failure-args.ts";
 import * as fl from "./failure-ledger.ts";
@@ -24,20 +24,20 @@ const checkPaths = (argv: readonly string[]): fa.Parsed => {
 const resolveId = (
   env: fa.FailureEnv,
   repoDir: string,
-  repoKey: (n: string) => string,
+  view: ReturnType<typeof failureAssets>,
   capped: boolean,
   role: string | undefined,
   ledgerReal: string,
   nowMs: number,
   ref: string,
 ): { repo: string; role: string } | res.CommandResult => {
-  const repo = repoOf("", { cwd: repoDir, env: env.env }, repoKey);
-  if (repo === "" || repo === "unknown")
+  const repo = reviewCheckoutRepo({ cwd: repoDir, env: env.env }, view.aliases, repoDir);
+  if (repo === undefined || repo === "" || repo === "unknown")
     return res.handled(1, [
       "action: set Repo-name in repo policy or pass --repo <item checkout> with a known name, then rerun failure",
     ]);
   const resolvedRole =
-    capped && role === undefined ? fp.activeRole(ledgerReal, repoKey, nowMs, repo, ref) : role;
+    capped && role === undefined ? fp.activeRole(ledgerReal, view.repoKey, nowMs, repo, ref) : role;
   return resolvedRole === undefined
     ? res.handled(1, [
         "action: rerun failure with --role set to the role recorded on the selection receipt",
@@ -99,7 +99,7 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
     if (!Array.isArray(loaded)) return loaded;
     const [known, notes, repoRefusal, repoLedger] = loaded;
     fa.checkLocalCat(assetsPath);
-    const rawView = logAssets(env.cwd, assetsPath, env.env, false);
+    const rawView = failureAssets(env.cwd, assetsPath, env.env, p.provider);
     const view = { ...rawView, assets: fp.withHarnessPrefs(env, rawView) };
     const named = namedLedger(p.ledger ?? "", env.cwd);
     const target = named === undefined ? ledgerBeside(view, true) : ledgerAt(view, named);
@@ -110,7 +110,7 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
       fa.failureEvidence(p.message, text),
       fp.configuredCaps(view.assets),
     ];
-    const id = resolveId(env, repoDir, view.repoKey, capped, p.role, target.real, now.ms, ref);
+    const id = resolveId(env, repoDir, view, capped, p.role, target.real, now.ms, ref);
     if ("status" in id) return id;
     const skipNote = skipOf(p, env);
     const write = !p.dryRun && skipNote === undefined;
@@ -150,10 +150,10 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
     const seen =
       clsRes.cls === "rate-limit"
         ? []
-        : fl.priorFailures(target.real, ref, id.repo, id.role, capped);
+        : fl.priorFailures(target.real, ref, id.repo, id.role, capped, view.repoKey);
     const n =
       clsRes.cls === "rate-limit"
-        ? fl.priorRateLimits(target.real, id.repo, ref, id.role)
+        ? fl.priorRateLimits(target.real, id.repo, ref, id.role, view.repoKey)
         : seen.length;
     const lines = [
       ...(skipNote !== undefined ? [skipNote] : []),

@@ -71,15 +71,15 @@ function makeBox(t: TestContext, opts?: BoxOpts): Box {
   if (policyText !== "") writeFileSync(join(repo, ".agents/orchestration.md"), policyText);
   const gitEnv = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
   execFileSync("git", ["init", "-q", repo], { env: gitEnv });
-  if (policyText === "" && !opts?.folder) {
+  if (policyText === "" && opts?.folder === undefined) {
     execFileSync(
       "git",
       ["-C", repo, "remote", "add", "origin", "https://github.com/acme/sample-repo.git"],
       { env: gitEnv },
     );
   }
-  const checkout = opts?.subdir ? join(repo, "src") : repo;
-  if (opts?.subdir) mkdirSync(checkout);
+  const checkout = opts?.subdir === true ? join(repo, "src") : repo;
+  if (opts?.subdir === true) mkdirSync(checkout);
   const env: FailureEnv = {
     cwd: repo,
     assetsPath,
@@ -571,7 +571,7 @@ await test("defer-before-write emits zero output, no lockfile, unmutated ledger,
     resetWrite();
     const res = runFailureCommand([...c.argv, "--ledger", box.ledger, "--repo", box.repo], box.env);
     assert.equal(res.status, "defer", `${c.name}: expected defer, got ${JSON.stringify(res)}`);
-    assert.doesNotMatch(JSON.stringify(res), /credential/);
+    assert.equal(JSON.stringify(res).includes("credential"), false);
     assert.equal(readFileSync(box.ledger, "utf8"), initial, `${c.name}: ledger mutated`);
     assert.deepEqual(
       readdirSync(box.home).filter((n) => n.includes(".lock")),
