@@ -24,7 +24,7 @@ class NativeCrossJobAndSourceSelection(unittest.TestCase):
     def test_cross_builds_are_consolidated_into_one_job_with_shared_coverage(self):
         cross = self.jobs["native-linux-cross"]
         self.assertIn("name: Native cross-build\n", cross)
-        self.assertIn("timeout-minutes: 20\n", cross)
+        self.assertIn("timeout-minutes: 35\n", cross)
         self.assertNotIn("strategy:", cross)
         self.assertNotIn("matrix:", cross)
         self.assertNotIn("continue-on-error", cross)
