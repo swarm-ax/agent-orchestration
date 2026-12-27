@@ -4,6 +4,10 @@ import { deferralReason } from "../shared/result.ts";
 import { deferCapFlags, nodeRoundCapPorts } from "./node-cap-ports.ts";
 import { Defer } from "./report-text.ts";
 import { runReviewRoundBrief } from "./review-round-brief.ts";
+import {
+  isReviewRoundForgeStateRefusal,
+  runReviewRoundForgeStateRefusal,
+} from "./review-round-forge-state.ts";
 import { runReviewRound } from "./review-round.ts";
 import { admitRound } from "./round-admission.ts";
 import type { ScopeCommandContext, ScopeCommandResult } from "./scope-cli.ts";
@@ -13,6 +17,7 @@ export function runReviewRoundCommand(
   argv: readonly string[],
   ctx: Pick<ScopeCommandContext, "cwd" | "env" | "home">,
 ): ScopeCommandResult {
+  if (isReviewRoundForgeStateRefusal(argv)) return runReviewRoundForgeStateRefusal(ctx);
   const parsed = parseReviewRound(["review-round", ...argv], {
     cwd: ctx.cwd,
     home: ctx.home ?? ctx.env.HOME,

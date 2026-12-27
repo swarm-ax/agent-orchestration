@@ -96,7 +96,7 @@ const readRows = (ledger: string): Record<string, unknown>[] =>
         .filter((l) => l !== "")
         .map((l) => JSON.parse(l) as Record<string, unknown>);
 
-void test("PORTED_COMMANDS and SLICE_B_COMMANDS include review-round, NODE_SLICES excludes it from native, and stages/shadow exclude it", () => {
+void test("review-round remains on Node by default and outside hybrid activation", () => {
   assert.ok(PORTED_COMMANDS.includes("review-round"), "PORTED_COMMANDS must include review-round");
   assert.ok(
     (SLICE_B_COMMANDS as readonly string[]).includes("review-round"),
@@ -105,7 +105,7 @@ void test("PORTED_COMMANDS and SLICE_B_COMMANDS include review-round, NODE_SLICE
   assert.equal(isSliceB("review-round"), true);
   assert.ok(
     NODE_SLICES.includes("review-round"),
-    "NODE_SLICES must include review-round while slice-b-native defers it",
+    "NODE_SLICES must include review-round for forms that need the Node port",
   );
   assert.equal(NODE_SLICES.includes("scope"), false, "scope stays native");
   const tsAssets = { preferences: { runtime: { engine: "ts" } } };

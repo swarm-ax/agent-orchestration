@@ -2127,7 +2127,7 @@
   },
   {
     "args": ["review-round", "--ref", "item-7", "--forge-state", "forge.json"],
-    "expect": "deferred: forge_state is not ported",
+    "expect": "handled: refusal",
     "stage": 4
   },
   {

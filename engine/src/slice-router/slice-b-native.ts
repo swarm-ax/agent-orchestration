@@ -1,10 +1,15 @@
+import {
+  isReviewRoundForgeStateRefusal,
+  runReviewRoundForgeStateRefusal,
+} from "../commands/review/review-round-forge-state.ts";
 import { isReviewRoundText, runReviewRoundText } from "../commands/review/review-round-text.ts";
 import { runScopeCommand } from "../commands/review/scope-cli.ts";
 import { NODE_SLICES, routeCommand } from "./router.ts";
 import type { SliceBContext, SliceBResult } from "./slice-b.ts";
 
 export const isSliceBNative = (command: string, argv: readonly string[] = []): boolean =>
-  command === "scope" || (command === "review-round" && isReviewRoundText(argv));
+  command === "scope" ||
+  (command === "review-round" && (isReviewRoundText(argv) || isReviewRoundForgeStateRefusal(argv)));
 
 export function dispatchSliceBNative(
   command: string,
@@ -12,9 +17,10 @@ export function dispatchSliceBNative(
   ctx: SliceBContext,
 ): SliceBResult {
   const reviewText = command === "review-round" && isReviewRoundText(argv);
+  const forgeStateRefusal = command === "review-round" && isReviewRoundForgeStateRefusal(argv);
   const route = routeCommand(
     command,
-    reviewText
+    reviewText || forgeStateRefusal
       ? {
           ...ctx.route,
           nodeSlices: (ctx.route.nodeSlices ?? NODE_SLICES).filter((name) => name !== command),
@@ -23,10 +29,11 @@ export function dispatchSliceBNative(
   );
   if (route.runtime !== "native" && route.runtime !== "node")
     return { status: "defer", reason: route.reason };
-  if (reviewText)
-    return route.runtime === "native"
-      ? runReviewRoundText({ cwd: ctx.cwd, env: ctx.route.env })
-      : { status: "defer", reason: route.reason };
+  if (reviewText || forgeStateRefusal) {
+    if (route.runtime !== "native") return { status: "defer", reason: route.reason };
+    const context = { cwd: ctx.cwd, env: ctx.route.env };
+    return reviewText ? runReviewRoundText(context) : runReviewRoundForgeStateRefusal(context);
+  }
   if (command !== "scope") return { status: "defer", reason: "not carried by the native binary" };
   try {
     return runScopeCommand(argv, {
