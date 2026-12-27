@@ -104,6 +104,17 @@ function optionError(
   return undefined;
 }
 
+function renderHelp(help: string | undefined, cut: number): SelectionResult {
+  if (help === undefined || cut >= 0) return deferNow("flag needs argparse");
+  return { kind: "handled", exitCode: 0, stdout: help, stderr: "" };
+}
+
+function appendUnknown(unknown: string[], name: string, token: string): void {
+  if (!ASCII.test(token) || name.includes(" ") || !name.startsWith("--") || OPTIONS.includes(name))
+    deferNow("flag needs argparse");
+  unknown.push(token);
+}
+
 /** Exact snapshot options and syntax replies, before host or listing reads. */
 export function snapshotArgs(
   argv: readonly string[],
@@ -127,19 +138,9 @@ export function snapshotArgs(
     ended = positionals.length > 0;
     const cut = token.indexOf("=");
     const name = cut < 0 ? token : token.slice(0, cut);
-    if (name === "-h" || name === "--help") {
-      if (help === undefined || cut >= 0) return deferNow("flag needs argparse");
-      return { kind: "handled", exitCode: 0, stdout: help, stderr: "" };
-    }
+    if (name === "-h" || name === "--help") return renderHelp(help, cut);
     if (!VALUED.includes(name)) {
-      if (
-        !ASCII.test(token) ||
-        name.includes(" ") ||
-        !name.startsWith("--") ||
-        OPTIONS.includes(name)
-      )
-        deferNow("flag needs argparse");
-      unknown.push(token);
+      appendUnknown(unknown, name, token);
       continue;
     }
     const value = cut < 0 ? argv[++at] : token.slice(cut + 1);
