@@ -228,7 +228,7 @@ export const STATIC_REASON_JSON = String.raw`[
   "gate digest of a number", "gate index is not a plain file", "gate index is not a readable plain file", "gate index needs Python",
   "gate retry timestamp needs Python", "gh", "gh would read stdin (Python's, an empty pipe here) or an unstable file", "git",
   "git common directory is not UTF-8", "git environment needs Python", "git or retry_dispatch decides another range",
-  "git remote timed out", "git timed out", "group quota window", "groups", "handback harness preferences need Python",
+  "git remote timed out", "git timed out", "group quota window", "grouping needs Python", "groups", "handback harness preferences need Python",
   "handback observation needs Python", "handback query may update the ledger projection", "handback timestamp needs Python",
   "handler failed:", "harness cell needs Python", "harness choice needs argparse", "harness ledger preferences", "harness overlays",
   "harness overlays need Python", "harness preference overlays", "harness preferences need Python",
