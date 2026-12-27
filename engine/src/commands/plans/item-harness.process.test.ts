@@ -132,7 +132,7 @@ const envOf = (box: Box, c: Case): PlansEnv => ({
   env: { PATH, ...(c.gitconfig !== undefined && { HOME: box.home }), ...c.env },
 });
 
-const oracleRun = (c: Case, refBox: Box) =>
+const oracleRun = (c: Case, refBox: Box): import("node:child_process").SpawnSyncReturns<string> =>
   spawnSync(orch.file, [...orch.lead, "item", ...c.args], {
     cwd: placeOf(c, refBox),
     encoding: "utf8",
@@ -183,3 +183,4 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
     });
   }
 }
+export { build, tree, envOf, oracleRun };

@@ -11,7 +11,7 @@ import {
   reviseQuestion,
   stripValues,
 } from "./item-changes.ts";
-import { completeEvent } from "./item-complete.ts";
+import { completeEvent, reserveDispatch } from "./item-dispatch.ts";
 import * as m from "./item-meta.ts";
 import {
   assignThreads,
@@ -309,7 +309,7 @@ const ADVISORY = "advisory: removed URL credentials or forge query/fragment from
 
 /**
  * `orch.py item <plan> <id-or-title>` mutations on an existing row of a UTF-8 plan file.
- * The modes (`ready` is `item-ready.ts`), `--dispatch`, `--from` and
+ * The modes (`ready` is `item-ready.ts`), dispatch recording, `--from` and
  * `--by-ref` defer. A `--ref` the rewrite changes puts its advisory first on stderr; with
  * `--ref`, the fallback to `runItem` always defers.
  */
@@ -328,6 +328,8 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
       return runItem(argv, env);
     if (rest.some((s) => s === "--complete-event" || s.startsWith("--complete-event=")))
       return completeEvent(env, name, sel, rest);
+    if (rest.some((s) => s === "--dispatch" || s.startsWith("--dispatch=")))
+      return reserveDispatch(env, name, sel, rest);
     const taken = takeThreads(rules, rest, Object.keys(SPEC.valued));
     const { flags: given, extras } = leftovers(taken.rest, Object.keys(SPEC.valued));
     const [flags, cleaned] = cleanRef(parseFlagsWith(rules, SPEC, given));

@@ -7,6 +7,7 @@ export type Receipt = {
   item: string;
   step: string;
   state: string;
+  repo?: string;
   thread?: string;
   run?: string;
   target?: string;
@@ -27,7 +28,8 @@ function ascii(text: string): string {
   }
   return result + text.slice(start);
 }
-export const dump = (book: Book): string => ascii(JSON.stringify(book, null, 2)) + "\n";
+export const dump = (book: Record<string, unknown>): string =>
+  ascii(JSON.stringify(book, null, 2)) + "\n";
 
 export function transition(kind: string, ...parts: (string | string[])[]): string {
   const encode = (list: string[]) => "[" + list.map((v) => JSON.stringify(v)).join(", ") + "]";

@@ -1600,7 +1600,7 @@
   },
   {
     "args": ["item", "harvest", "item-7", "--dispatch", "implement"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
