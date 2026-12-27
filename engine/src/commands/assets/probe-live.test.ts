@@ -62,7 +62,7 @@ void test("parseLiveProbeArgv parses supported flags and defers unsupported ones
 
   for (const bad of [
     ["--capabilities"],
-    ["--available", "codex:gpt-5"],
+    ["--available", "@pairs.txt"],
     ["--low-threshold", "70"],
     ["--exhausted-threshold=95"],
     ["--catalog", "/tmp/c.yaml"],

@@ -137,7 +137,8 @@ void test("discovery and unsupported live targets defer before creating any lock
   fs.writeFileSync(join(cwd, FILE), HOST);
   const before = tree(env.HOME);
   for (const args of [
-    ["--available", "codex:model"],
+    ["--available", "codex:model,claude:model"],
+    ["--available=antigravity:model", "--provider", "antigravity"],
     ["--provider", "claude"],
     ["--init"],
     ["--provider", "antigravity"],
@@ -221,7 +222,7 @@ function compareOrDefer(
 
 void test("F1: provider-specific codex_home fast-tier config.toml matches Python or defers", (t) => {
   const assets = EMPTY + "  - id: codex\n    probe: {kind: codex, codex_home: custom}\n";
-  for (const flags of [["--provider", "codex"], ["--init"]]) {
+  for (const flags of [["--provider", "codex"], ["--init"], ["--available=other:m"]]) {
     compareOrDefer(
       t,
       flags,
@@ -341,3 +342,54 @@ void test("F5: CLAUDE_CONFIG_DIR expansion preserves repeated slashes matching P
   });
   assert.deepEqual(tree(cwd), expected);
 });
+
+const POOLS = HOST.split("followups:")[0] ?? "";
+const DISCOVERY = "claude:claude-opus-5-5,codex:gpt-6-2-sol";
+void test("available pairs scope probing while a future resume waits", (t) =>
+  compare(t, ["--available", DISCOVERY], HOST));
+void test("available resolves scoped aliases once across multiple offers", (t) =>
+  compare(t, ["--available= LOCAL:m, codex:m2, local:m3 "], POOLS, true));
+void test("available ignores aliases outside this harness and unknown providers", (t) =>
+  compare(t, ["--available", "bramble-account:m,unknown:m"], POOLS));
+void test("available alone does not synthesize unconfigured providers", (t) =>
+  compare(t, ["--available", DISCOVERY], EMPTY));
+void test("available excludes an explicit provider outside discovery", (t) =>
+  compare(t, ["--available=claude:m", "--provider", "local"], POOLS));
+void test("available allows an explicit unconfigured fallback", (t) =>
+  compare(t, ["--available", "codex:m", "--provider=codex"], EMPTY));
+void test("available with init samples a newly seeded provider", (t) =>
+  compare(t, ["--available=codex:m", "--init"], undefined, true));
+void test("available without init leaves missing assets unsaved", (t) =>
+  compare(t, ["--available", DISCOVERY]));
+void test("available limits expiry clearing even with a provider filter", (t) =>
+  compare(
+    t,
+    ["--available=codex:m", "--provider=unknown"],
+    POOLS.replaceAll(
+      "    aliases:",
+      "    status: exhausted\n    exhausted_until: 2026-12-20T00:00:00+00:00\n    aliases:",
+    ),
+  ));
+for (const flags of [[], ["--full"]]) {
+  void test("available reports due followups " + flags.join(" "), (t) =>
+    compare(
+      t,
+      ["--available", DISCOVERY, ...flags],
+      HOST.replace("2027-01-05", "2026-12-24").replace("needs: T3", "ref: next\n    needs: T3"),
+    ),
+  );
+}
+void test("available defers unseen followups before Python stamps them", (t) =>
+  compareOrDefer(
+    t,
+    ["--available", DISCOVERY],
+    {},
+    (cwd) => {
+      fs.mkdirSync(join(cwd, "cfg"));
+      fs.writeFileSync(join(cwd, FILE), POOLS + "followups:\n  - kind: resume\n    needs: T3\n");
+    },
+    (py, cwd) => {
+      assert.equal(py.status, 0, py.stderr);
+      assert.ok(fs.readFileSync(join(cwd, FILE), "utf8").includes("seen_at:"));
+    },
+  ));
