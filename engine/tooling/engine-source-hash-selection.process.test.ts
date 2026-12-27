@@ -8,6 +8,7 @@ import {
   SOURCE_HASH_INPUTS,
   computeSourceHash,
   sourceInputSelectionPaths,
+  walkClosure,
   type RepoSnapshot,
   type SourceHashInput,
 } from "./engine-source-hash.ts";
@@ -251,4 +252,32 @@ void test("SOURCE_HASH_INPUTS, ts-selection, and native-selection agree on all S
     nativeSpecs,
     nativeBuildSpecs,
   );
+});
+
+void test("native_build selects every file that native-build.ts imports, also from engine/src", () => {
+  const repoRoot = resolve(import.meta.dirname, "../..");
+  // The workflow gives the same pathspecs to `git diff`, so git decides here too.
+  const listed = (...specs: string[]) =>
+    execFileSync("git", ["ls-files", "-z", "--", ...specs], { cwd: repoRoot, encoding: "utf8" })
+      .split("\0")
+      .filter((path) => path !== "");
+  const entry = "engine/tooling/native-build.ts";
+  const read = (path: string) => readFileSync(resolve(repoRoot, path), "utf8");
+  const files = new Map(listed().map((path) => [path, () => read(path)]));
+  const missing = (specs: readonly string[], source = read(entry)) => {
+    const closure = new Set<string>();
+    walkClosure(entry, { files: new Map(files).set(entry, () => source) }, closure);
+    const selected = new Set(listed(...specs));
+    return [...closure].filter((path) => !selected.has(path)).sort();
+  };
+
+  const specs = parseNativeBuildPaths(read(".github/workflows/native-engine.yml"));
+  assert.deepEqual(missing(specs), []);
+  const identity = "engine/tooling/build-identity.ts";
+  const shrunk = specs.filter((spec) => spec !== identity);
+  assert.equal(shrunk.length, specs.length - 1);
+  assert.deepEqual(missing(shrunk), [identity]);
+  assert.deepEqual(missing(["engine/tooling/"], 'import "./local-priority.ts";\n'), [
+    "engine/src/lifecycle-supervisor.ts",
+  ]);
 });

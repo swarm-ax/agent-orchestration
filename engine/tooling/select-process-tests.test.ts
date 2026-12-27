@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { globSync, readFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import test from "node:test";
 
@@ -594,4 +594,37 @@ void test("real-repo property: selected set contains every real process test who
       }
     }
   }
+});
+
+void test("a change to any input of the test runner selects every process test", () => {
+  const runner = "tooling/run-tests.ts";
+  const others = ["tooling/fast-gates.ts", "tooling/native-build.ts"];
+  const every = selectProcessTests({ event: "merge_group", repoRoot: REPO_ROOT }).files;
+  const sources = new Set(globSync("{src,tooling}/**/*.ts", { cwd: ENGINE_ROOT }));
+  const readSource = (path: string) =>
+    path.endsWith(".test.ts") ? "" : readFileSync(join(ENGINE_ROOT, path), "utf8");
+  const inputs = forwardReachable(runner, sources, readSource);
+  inputs.delete(runner);
+  assert.ok(inputs.has("tooling/scratch-root.ts") && inputs.has("src/lifecycle-supervisor.ts"));
+
+  const allFiles = [...new Set([runner, ...inputs, ...others, ...every])].sort();
+  const select = (path: string) =>
+    selectProcessTests({
+      event: "pull_request",
+      changedPaths: [`engine/${path}`],
+      allFiles,
+      readSource,
+    });
+  const partial = [...inputs].filter((path) => {
+    const { full, files, shards, reason } = select(path);
+    return !(
+      full &&
+      files.length === every.length &&
+      shards.length === 4 &&
+      reason === `input of ${runner}`
+    );
+  });
+  assert.deepEqual(partial, []);
+  for (const path of [...others, "tooling/run-tests-extra.ts"])
+    assert.equal(select(path).full, false, path);
 });
