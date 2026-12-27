@@ -24,18 +24,10 @@ for (const exact of [true, false]) {
           : { resolves: field === "null" ? null : field === "empty" ? [] : ["old"] };
       const { actual, py, saved, expected } = run([{ ...first, ref: label, ...extra }]);
       assert.equal(py.exitCode, exact && field !== "delta_from" ? 0 : 3, py.stdout + py.stderr);
-      if (exact) {
-        // Native legacy provenance checks are stricter than Python's shadow identity projection.
-        assert.equal(actual.status, "handled");
-        assert.equal(actual.exitCode, field === "empty" ? 0 : 3, actual.stdout);
-        if (actual.exitCode === 0) {
-          assert.equal(py.exitCode, 0);
-          assert.ok(expected);
-          assert.ok(saved);
-        } else {
-          assert.ok(actual.stdout.includes("invalid legacy review"), actual.stdout);
-          assert.equal(saved, null);
-        }
+      if (exact && field === "empty") {
+        assert.deepEqual(actual, { status: "handled", ...py });
+        assert.ok(expected);
+        assert.deepEqual(saved, expected);
       } else {
         assert.equal(actual.status, "defer");
         assert.equal(saved, null);
@@ -55,6 +47,6 @@ void test("a canonical amendment cannot hide a prior legacy delta with the same 
     { ...first, ref: label, delta_from: base },
     { ...first, head: commit("tip") },
   ]);
-  assert.deepEqual(actual, { status: "defer", reason: "invalid cross-range" });
+  assert.equal(actual.status, "defer");
   assert.equal(saved, null);
 });

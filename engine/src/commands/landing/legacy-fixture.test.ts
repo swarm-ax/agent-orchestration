@@ -143,9 +143,17 @@ function setup(t: TestContext, extra: string, priorRepo?: string) {
     );
     const before = Buffer.from(rows.map((r) => JSON.stringify(r) + "\n").join(""));
     fs.writeFileSync(path, before);
+    fs.rmSync(receipt, { force: true });
     const result = landCheckCmd([...args, "--risk", risk], { cwd, env, exec });
-    if (result.status === "handled" && result.exitCode === 0)
-      assert.deepEqual(fs.readFileSync(path), before);
+    if (result.status === "handled" && result.exitCode === 0) {
+      const after = fs.readFileSync(path);
+      assert.deepEqual(after.subarray(0, before.length), before);
+      if (after.length > before.length) {
+        const appended = JSON.parse(after.subarray(before.length).toString()) as Row;
+        assert.equal(appended.event, "gate");
+        assert.equal(appended.reason, "resolved-association");
+      }
+    }
     return result;
   }
   function run(...params: Parameters<typeof invoke>) {
@@ -154,8 +162,17 @@ function setup(t: TestContext, extra: string, priorRepo?: string) {
 
     return result;
   }
+  function deferred(rows: Row[], refs: unknown = map, scope = "base", risk = "low") {
+    const lock = path + ".reviews.lock.sqlite";
+    const existed = fs.existsSync(lock);
+    const actual = invoke(rows, refs, scope, risk);
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.equal(fs.existsSync(receipt), false);
+    assert.equal(fs.existsSync(lock), existed);
+    assert.equal(fs.readFileSync(path, "utf8"), rows.map((r) => JSON.stringify(r) + "\n").join(""));
+  }
   function held(rows: Row[], refs: unknown = map, scope = "base", risk = "low") {
-    const result = run(rows, refs, scope, risk);
+    const result = compare(rows, refs, scope, risk);
     assert.equal(result.exitCode, 3, result.stdout);
     return result.stdout;
   }
@@ -182,21 +199,28 @@ function setup(t: TestContext, extra: string, priorRepo?: string) {
     ];
     return landCheckCmd(local, { cwd, env, exec });
   }
-  function compare(rows: Row[], refs: unknown = map) {
-    const actual = run(rows, refs);
+  function compare(rows: Row[], refs: unknown = map, scope = "base", risk = "low") {
+    const actual = run(rows, refs, scope, risk);
     const oracle = join(dir, "python.jsonl");
     fs.writeFileSync(oracle, rows.map((r) => JSON.stringify(r) + "\n").join(""));
     const flags = args.map((arg) =>
       arg === path ? oracle : arg === receipt ? receipt + ".py" : arg,
     );
-    const expected = runPy([...flags, "--risk", "low"], cwd, env);
+    fs.rmSync(receipt + ".py", { force: true });
+    const expected = runPy([...flags, "--risk", risk], cwd, env);
     assert.deepEqual(actual, {
       ...expected,
       stdout: expected.stdout.replaceAll(oracle, path),
       status: "handled",
     });
     assert.equal(fs.existsSync(receipt), fs.existsSync(receipt + ".py"));
+    if (fs.existsSync(receipt)) {
+      assert.deepEqual(
+        JSON.parse(fs.readFileSync(receipt, "utf8")),
+        JSON.parse(fs.readFileSync(receipt + ".py", "utf8")),
+      );
+    }
     return actual;
   }
-  return { row, invoke, invokeLocal, run, held, path, receipt, compare };
+  return { row, invoke, invokeLocal, run, held, path, receipt, compare, deferred };
 }

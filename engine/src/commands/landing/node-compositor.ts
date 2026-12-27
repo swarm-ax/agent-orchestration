@@ -248,7 +248,7 @@ export function nodeCompositorPorts(
       const ledgerRepos = (ref: string) => {
         snap.ensureLoaded();
         const git = nf.nodeCheckoutGit(env, repoDir);
-        const names = nr.ledgerNames(snap.entries() ?? [], ref, git);
+        const names = nr.ledgerNames(snap.entries() ?? [], ref, git, emit);
         checkNames = (entries) => {
           const prior = names.filter((n) => n !== pre.gate.repo);
           const next = nr.ledgerNames(entries, ref, git).filter((n) => n !== pre.gate.repo);
@@ -322,6 +322,7 @@ export function nodeCompositorPorts(
       const issues = pre.prepared?.state.linked_issues ?? [];
       const check = nr.entryCheck(a, pol.lp, git, o.env, true, issues, later);
       const checkSelection = nr.protocolSelectionCheck(pol.lp);
+      const checkLegacy = nr.legacyCheck(pol.lp);
       verifyInputs();
       snap.configure({
         a,
@@ -329,6 +330,7 @@ export function nodeCompositorPorts(
         issues,
         check: (row) => {
           checkSelection(row);
+          checkLegacy(row);
           check(row);
         },
         checkNames,

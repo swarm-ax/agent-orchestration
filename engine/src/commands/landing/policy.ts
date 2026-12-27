@@ -4,7 +4,7 @@ import { preference } from "../../core/assets.ts";
 import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { fingerprint } from "./args.ts";
 import { given } from "./command.ts";
-import { policyKey, aliasRepo, scopedLegacyRefs } from "./legacy-item-refs.ts";
+import { policyKey, scopedLegacyRefs } from "./legacy-item-refs.ts";
 import type { JsonObject, LegacyOwner } from "./ports.ts";
 import { queueEnabled } from "./queue.ts";
 import { repoIdentity, type PolicyInput, type RepoIdentity } from "./repo-identity.ts";
@@ -46,10 +46,7 @@ export function isLandFollowup(entry: YamlValue): boolean {
 }
 
 /** The forge item's owner association, or its hold. */
-function association(
-  input: PolicyInput,
-  { repo, aliases }: RepoIdentity,
-): LegacyOwner | LandingStop | null {
+function association(input: PolicyInput, { repo }: RepoIdentity): LegacyOwner | LandingStop | null {
   const item = input.prepared?.item;
   if (item === undefined) return null;
   const configured = preference(input.rawAssets, "review.legacy_item_refs");
@@ -60,7 +57,7 @@ function association(
       HOLD + "repair preferences.review.legacy_item_refs in assets.yaml",
     );
   const owner = owners.find((entry) => policyKey(entry.item) === policyKey(item)) ?? null;
-  if (owner !== null && aliasRepo(owner.row.repo, aliases) !== repo)
+  if (owner !== null && owner.row.repo !== repo)
     return hold(
       "association-repo",
       HOLD + "use the ledger repository in the owner's legacy item association",

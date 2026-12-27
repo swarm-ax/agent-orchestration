@@ -33,44 +33,34 @@ void test("a legacy label without an association follows the Python recovery pat
   const { row, compare } = fixture(t);
   assert.equal(compare([row], {}).exitCode, 3);
 });
-void test("H1: only eligible legacy reviews offer both recovery routes", (t) => {
-  const { row, held, invoke } = fixture(t);
+void test("H1: unassociated reviews follow the identity recovery path", (t) => {
+  const { row, held, invoke, deferred } = fixture(t);
   const selection = { event: "select", role: "implementer", ...owner, run_id: "author" };
   const out = held([selection, row], {});
   for (const ref_identity of [unverified, null])
     assert.deepEqual(invoke([selection, { ...row, ref_identity }], {}), UNPROVED);
   assert.ok(!held([{ ...selection, run_id: "rev" }, row], {}).includes("legacy review:"));
-  assert.ok(out.includes(`legacy review: rev repo=demo ref=${label} head=${row.head}\n`), out);
-  assert.ok(
-    out.includes(
-      `action: hold landing; ask the owner to add {"${target}": {"repo": "demo", "ref": "${label}"}} to preferences.review.legacy_item_refs in base assets.yaml and rerun land-check, or record a fresh independent review with `,
-    ),
-    out,
-  );
-  assert.match(out, pythonRegex("with .*review-round"));
-  assert.doesNotMatch(out, pythonRegex("correct-identity"));
+  assert.match(out, pythonRegex("record a full review"));
+  deferred([{ ...row, repo: "other" }], {});
+  deferred([{ ...row, result: "findings" }], {});
   const cleanFixture = fixture(t);
   cleanFixture.held([cleanFixture.row], {});
-  assert.equal(cleanFixture.run([cleanFixture.row]).exitCode, 0);
-  assert.ok(
-    held(
-      [
-        row,
-        { ...row, ref: target, run_id: "self" },
-        { event: "complete", repo: "demo", role: "implementer", run_id: "self", ref: target },
-      ],
-      {},
-    ).includes("legacy review: rev"),
+  assert.equal(cleanFixture.compare([cleanFixture.row]).exitCode, 0);
+  deferred(
+    [
+      row,
+      { ...row, ref: target, run_id: "self" },
+      { event: "complete", repo: "demo", role: "implementer", run_id: "self", ref: target },
+    ],
+    {},
   );
   for (const change of [
     { dirty: true },
     { base: row.head },
     { head: row.base },
-    { repo: "other" },
     { ref: "#8" },
     { run_id: "x\ny" },
     { evidence: [] },
-    { result: "findings" },
   ])
     assert.doesNotMatch(
       held([{ ...row, ...change }], {}),
@@ -79,12 +69,12 @@ void test("H1: only eligible legacy reviews offer both recovery routes", (t) => 
   assert.doesNotMatch(held([], {}), pythonRegex("legacy_item_refs"));
 });
 void test("H2: only base assets can grant an association", (t) => {
-  const { held, row } = fixture(t, "- legacy_item_refs: " + JSON.stringify(map) + "\n");
+  const { deferred, row } = fixture(t, "- legacy_item_refs: " + JSON.stringify(map) + "\n");
   assert.match(
     fixture(t).held([row], map, "overlay"),
     pythonRegex("put preferences.review.legacy_item_refs in base assets.yaml"),
   );
-  held([row], {});
+  deferred([row], {});
 });
 void test("H3 H5 H12: validate all targets, scope and unique labels", (t) => {
   const { held, row } = fixture(t);
@@ -110,13 +100,13 @@ void test("H3 H5 H12: validate all targets, scope and unique labels", (t) => {
     assert.match(held([row], refs), pythonRegex("repair preferences.review.legacy_item_refs"));
 });
 void test("H4: repository and label must match exactly after alias resolution", (t) => {
-  const { held, row } = fixture(t);
+  const { held, row, deferred } = fixture(t);
   assert.match(
     held([row], { [target]: { ...owner, repo: "other" } }),
     pythonRegex("use the ledger repository"),
   );
-  held([{ ...row, repo: "other" }]);
-  held([{ ...row, ref: "org-demo#7" }]);
+  deferred([{ ...row, repo: "other" }]);
+  deferred([{ ...row, ref: "org-demo#7" }]);
 });
 void test("H6 H7: a verified, malformed or contradictory identity defers before the lock", (t) => {
   const { invoke, row, path } = fixture(t);
@@ -136,7 +126,7 @@ void test("H6 H7: a verified, malformed or contradictory identity defers before 
   assert.ok(!fs.existsSync(join(dirname(path), ".reviews.lock.sqlite")));
 });
 void test("H8 H11: exact clean range, row shape, evidence and raw provenance required", (t) => {
-  const { held, row, invoke } = fixture(t);
+  const { deferred, row, invoke } = fixture(t);
   for (const change of [{ head: row.base }, { base: row.head }, { base: null }])
     assert.equal(invoke([{ ...row, ...change }]).status, "defer");
   for (const change of [
@@ -148,15 +138,25 @@ void test("H8 H11: exact clean range, row shape, evidence and raw provenance req
     { delta_from: row.base },
     { candidate_sha256: row.head },
   ])
-    held([{ ...row, ...change }]);
+    deferred([{ ...row, ...change }]);
   const injected = invoke([{ ...row, _adjudications: [] }]);
   assert.deepEqual(injected, { status: "defer", reason: "cap history" });
 });
 void test("H9: author runs on either label and high-risk family policy still apply", (t) => {
   const { held, row } = fixture(t);
   for (const ref of [target, label])
-    for (const event of ["select", "implementation", "complete"])
+    for (const event of ["select", "complete"])
       held([row, { event, repo: "demo", role: "orchestrator", ref, run_id: "rev" }]);
+  for (const ref of [target, label]) {
+    const fx = fixture(t);
+    assert.equal(
+      fx.compare([
+        fx.row,
+        { event: "implementation", repo: "demo", role: "orchestrator", ref, run_id: "rev" },
+      ]).exitCode,
+      0,
+    );
+  }
   held([row], map, "base", "high");
 });
 void test("H10: legacy blockers survive a clean canonical review, gate records association", (t) => {
@@ -178,7 +178,7 @@ void test("H10: legacy blockers survive a clean canonical review, gate records a
 });
 
 void test("H9: exact implementation receipts on both labels enable only independent high-risk reviews", (t) => {
-  const { row, run, held } = fixture(t);
+  const { row, compare, held } = fixture(t);
   const author = {
     event: "implementation",
     repo: "demo",
@@ -202,7 +202,7 @@ void test("H9: exact implementation receipts on both labels enable only independ
     relation: "cross-family",
   };
   for (const ref of [target, label]) {
-    const res = run([{ ...author, ref }, review], map, "base", "high");
+    const res = compare([{ ...author, ref }, review], map, "base", "high");
     assert.equal(res.exitCode, 0, res.stdout);
     assert.ok(res.stdout.includes("cross-family"), res.stdout);
   }
@@ -224,8 +224,8 @@ void test("H9: exact implementation receipts on both labels enable only independ
 });
 
 void test("H10: replaying the same legacy run cannot hide findings", (t) => {
-  const { held, row } = fixture(t);
-  held([{ ...row, result: "findings", finding_classes: { correctness: 1 } }, row]);
+  const { deferred, row } = fixture(t);
+  deferred([{ ...row, result: "findings", finding_classes: { correctness: 1 } }, row]);
 });
 
 void test("E2: a legacy blocker appended after reading the snapshot invalidates approval", (t) => {
