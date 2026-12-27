@@ -142,6 +142,7 @@ class TestMatchesTheScripts(unittest.TestCase):
             old_check(root, old_report, old)
             old_answer = (seen(old), old_report.render())
         self.oracle.check(self, self._testMethodName, label, answer, old_answer, frozen=frozen)
+        return answer
 
     def policy_in(self, tmp, name, text, *, dot=False):
         root = Path(tmp, name)
@@ -272,8 +273,15 @@ class TestMatchesTheScripts(unittest.TestCase):
                     path.parent.mkdir(exist_ok=True)
                     path.write_text(("## Orchestration\n" if name == "agents" else "") + option, encoding="utf-8")
                     path.chmod(mode)
-                    self.compare(root, f"{rel} mode {mode:o}", frozen=os.geteuid() != 0)
+                    label = f"{rel} mode {mode:o}"
+                    privileged = os.geteuid() == 0
+                    answer = self.compare(root, label, frozen=not privileged)
                     path.chmod(0o644)
+                    if privileged:
+                        # Root can read the restrictive modes, unlike the fixture recorder.
+                        readable = self.compare(root, f"{rel} readable as root", frozen=False)
+                        self.assertEqual(answer, readable, label)
+                        self.assertIn("Review-options.post_cap_fix_review requires 0.124.0", "\n".join(answer[1]))
             root = make("agents-dir")
             (root / "AGENTS.md").mkdir()
             self.compare(root, "AGENTS.md directory")

@@ -47,10 +47,31 @@ def tracked(*patterns):
     return sorted(path for path in out.stdout.split("\0") if path)
 
 
+def parse_yaml(call, text):
+    seen = []
+    return outcome(call, text), outcome(call, text, diagnostics=seen), seen
+
+
+def yaml_mutations(texts):
+    rng = random.Random(618)
+    mutated = []
+    for text in texts:
+        lines = text.split("\n")
+        for _ in range(12):
+            edited = list(lines)
+            for _ in range(rng.randint(1, 3)):
+                at = rng.randrange(len(edited))
+                edited[at] = rng.choice((
+                    edited[at][1:], "  " + edited[at], edited[at] + " [", edited[at].replace(":", ": {"),
+                    "\t" + edited[at], edited[at] + " # c", "", edited[at].replace("- ", "-"), "key: 'x", ">",
+                ))
+            mutated.append("\n".join(edited))
+    return mutated
+
+
 class TestMatchesTheScripts(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.live = (SCRIPTS / "orch_assets_yaml.py").is_file()
         cls.oracle = Oracle("repo_decoupled")
 
     @classmethod
@@ -61,28 +82,18 @@ class TestMatchesTheScripts(unittest.TestCase):
         shorten = (lambda value: canon(value).replace(tmp, "<tmp>")) if tmp else canon
         self.oracle.check(self, self._testMethodName, label, shorten(answer), old if old is ABSENT else shorten(old), frozen=frozen)
 
-    def test_yaml_parses_the_fixed_corpus_and_every_tracked_file_as_the_script_does(self):
-        def parse(call, text):
-            seen = []
-            return outcome(call, text), outcome(call, text, diagnostics=seen), seen
+    def test_tracked_yaml_matches_the_live_script(self):
+        path = SCRIPTS / "orch_assets_yaml.py"
+        if not path.is_file():
+            self.skipTest("tracked YAML changes with the checkout and requires the live parser")
+        old = script("orch_assets_yaml").parse_assets_yaml
+        texts = [Path(REPO_ROOT, rel).read_text(encoding="utf-8") for rel in tracked("*.yaml", "*.yml")]
+        self.assertTrue(texts)
+        for text in texts + yaml_mutations(texts):
+            self.agree(text[:200], parse_yaml(repo_yaml.parse_assets_yaml, text), parse_yaml(old, text), frozen=False)
 
-        old = script("orch_assets_yaml").parse_assets_yaml if self.live else None
-        if old:
-            rng = random.Random(618)
-            texts = [Path(REPO_ROOT, rel).read_text(encoding="utf-8") for rel in tracked("*.yaml", "*.yml")]
-            for text in list(texts):
-                lines = text.split("\n")
-                for _ in range(12):
-                    edited = list(lines)
-                    for _ in range(rng.randint(1, 3)):
-                        at = rng.randrange(len(edited))
-                        edited[at] = rng.choice((
-                            edited[at][1:], "  " + edited[at], edited[at] + " [", edited[at].replace(":", ": {"),
-                            "\t" + edited[at], edited[at] + " # c", "", edited[at].replace("- ", "-"), "key: 'x", ">",
-                        ))
-                    texts.append("\n".join(edited))
-            for text in texts:
-                self.agree(text[:200], parse(repo_yaml.parse_assets_yaml, text), parse(old, text), frozen=False)
+    def test_yaml_parses_the_fixed_corpus_and_its_mutations(self):
+        old = script("orch_assets_yaml").parse_assets_yaml if (SCRIPTS / "orch_assets_yaml.py").is_file() else None
         texts = ["", "\ufeffa: 1", "a: 1\na: 2", "a: [1, 2", "- a\n- b", "a:\n  - b: 1\n    c: 2", "a: |\n  x", "%YAML 1.2\n---\na: 1\n..."]
         scalars = ["+10", "-10", "10", "0", "-0", "+0", "010", "1_0", "0x10", "0o7", "1.5", "-1.5", "1e3", ".5", "5.", "true", "True", "false",
                    "null", "Null", "~", "", "'1'", '"1"', "'+10'", "yes", "no", "on", "off", ".inf", ".nan", "1:2", "2026-01-01", "\u0661.\u0665", "1.\u0665", "\u0661.5", "-\u0661.5", "\u0661\u0662\u0663", "-\u0661", "\u0661\u0660", "1x5", "1,5", "+1.5", "-.5", "1.5.2", "--1", "1 0", "a b", "a #b", "- x",
@@ -90,11 +101,11 @@ class TestMatchesTheScripts(unittest.TestCase):
         texts += [f"a: {scalar}\nb:\n  - {scalar}\n  - k: {scalar}" for scalar in scalars]
         texts += [f"preferences:\n  retry_delta: {scalar}" for scalar in scalars]
         self.assertGreater(len(texts), 100)
-        for text in texts:
-            self.agree(text[:200], parse(repo_yaml.parse_assets_yaml, text), parse(old, text) if old else ABSENT)
+        for text in texts + yaml_mutations(texts):
+            self.agree(text[:200], parse_yaml(repo_yaml.parse_assets_yaml, text), parse_yaml(old, text) if old else ABSENT)
 
     def test_terms_are_read_and_matched_as_the_script_does(self):
-        old = script("orch_private_terms") if self.live else None
+        old = script("orch_private_terms") if (SCRIPTS / "orch_private_terms.py").is_file() else None
         pair = lambda call_new, call_old, *args: (outcome(call_new, *args), outcome(call_old, *args) if old else ABSENT)  # noqa: E731
         bodies = {"empty": "", "plain": "alpha\nBeta\n", "comments": "# no\n  alpha  \n\n#x\nGamma", "bom": "\ufeffAlpha\nSTRASSE\u00df\n",
                   "folded": "STRA\u00dfE\n\u0130stanbul\n"}
@@ -119,7 +130,7 @@ class TestMatchesTheScripts(unittest.TestCase):
                 self.agree(text, repo_terms.contains_term(text, known), old.contains_term(text, known) if old else ABSENT)
 
     def test_versions_compare_as_the_script_does(self):
-        old = script("orch_policy_version") if self.live else None
+        old = script("orch_policy_version") if (SCRIPTS / "orch_policy_version.py").is_file() else None
         values = ["", "0.0.0", "1.2.3", "01.2.3", "1.2", "1.2.3.4", "10.0.0", "9.0.0", ">=1.2.3", ">=", ">=01.2.3",
                   ">= 1.2.3", "<=1.2.3", None, 3, ["1.2.3"], "1.2.3\n", ">=1.2.3\n", "\u0661.2.3", ">=0.124.0", ">=0-124-0", "1-2-3", "1_2_3", "1 2 3", "1.2.\u0663", ">=1,2,3", "x.y.z", "1.2.", "1..3", ".2.3", ">=1.2.", ">=.."]
         for value in values:
