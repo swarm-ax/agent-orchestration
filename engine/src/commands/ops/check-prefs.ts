@@ -61,6 +61,20 @@ const aliases: Rule = (value) => {
   });
 };
 
+const emptyMap: Rule = (value) => value instanceof Map && value.size === 0;
+const producer = pythonRegex(String.raw`^[a-z0-9]+(?:-[a-z0-9]+)*\Z`);
+const evidenceFields = new Map<string, Rule>([
+  ["enabled", (value) => flag(value) || value === "auto"],
+  ["command", (value) => value === "swarmready evidence"],
+  ["producer", (value) => typeof value === "string" && producer.test(value)],
+  ["repo", (value) => value === null],
+  ["timeout_seconds", (value) => typeof value === "number" && value > 0 && value <= 60],
+]);
+const plainEvidence: Rule = (value) =>
+  value === null ||
+  (value instanceof Map &&
+    [...value].every(([key, item]) => evidenceFields.get(key)?.(item) === true));
+
 /**
  * Preferences whose value `check` validates and prints nothing for, but for the warnings
  * `preferenceWarnings` adds. Every other preference still has to equal the shipped example.
@@ -107,6 +121,9 @@ const RULES = new Map<string, Rule>([
   ["handback.summary_bytes", whole(256, 65_536)],
   ["supervision.report_progress", oneOf("on-state-change always")],
   ["release.notify", oneOf("active-only all none")],
+  ["evidence_store", plainEvidence],
+  ["ledger.layout", oneOf("single")],
+  ["review.repo_transfers", emptyMap],
   ["new_conversations", oneOf("ask allow")],
   ["design_checkpoints", oneOf("ask delegate")],
   ["rebalance", oneOf("auto suggest off")],
@@ -162,12 +179,14 @@ export function plainPreferences(
   if (typeof value === "boolean" && typeof example === "boolean") return true;
   const rule = RULES.get(path);
   if (rule !== undefined) return rule(value);
-  if (!(value instanceof Map && example instanceof Map)) return false;
+  // The shipped example no longer includes the release namespace.
+  const sample = example ?? (path === "release" ? new Map<string, YamlValue>() : undefined);
+  if (!(value instanceof Map && sample instanceof Map)) return false;
   return [...value].every(
     ([key, item]) =>
       // A literal dotted key is unknown to Python, not the nested key of the same spelling.
       typeof key === "string" &&
       !key.includes(".") &&
-      plainPreferences(item, example.get(key), path === "" ? key : `${path}.${key}`),
+      plainPreferences(item, sample.get(key), path === "" ? key : `${path}.${key}`),
   );
 }

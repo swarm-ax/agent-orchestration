@@ -1,6 +1,8 @@
 // The warnings `check` draws from a host's own preferences: avoided models the catalog does not
 // know, and approvals for providers the assets do not list. An approval Python refuses defers.
-import { pyRepr } from "../../core/entry.ts";
+import { isDeepStrictEqual } from "node:util";
+
+import { preference, pyRepr } from "../../core/entry.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { PROVIDER_ID } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -128,4 +130,37 @@ export function preferenceWarnings(
         capped(missing, full).join(", "),
     );
   return lines;
+}
+
+const retired = [
+  "evidence_store",
+  "ledger.layout",
+  "ledger.usage_rotate_bytes",
+  "ledger.retention_enabled",
+  "ledger.retention_days",
+  "ledger.session_export_skip_ratio",
+  "review.repo_transfers",
+  "rebalance",
+  "release.notify",
+] as const;
+
+// Removing these from the example would change command routing for a new install.
+const shippedLegacy = new Set<string>([
+  "evidence_store",
+  "ledger.usage_rotate_bytes",
+  "ledger.session_export_skip_ratio",
+  "review.repo_transfers",
+]);
+
+/** Called only after the assets pass validation. */
+export function retirementWarnings(assets: YamlMap, example: YamlMap): string[] {
+  const unchangedExample = isDeepStrictEqual(assets, example);
+  return retired
+    .filter((key) => preference(assets, key) !== undefined)
+    .filter((key) => !unchangedExample || !shippedLegacy.has(key))
+    .map(
+      (key) =>
+        `warning: preferences.${key} is retired, will stop applying. ` +
+        `Remove preferences.${key} from the assets YAML and delete any parent mapping it empties.`,
+    );
 }

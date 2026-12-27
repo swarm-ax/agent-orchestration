@@ -1,5 +1,5 @@
 // Differential parity of a host's own preferences and runtime against the real Python `check`:
-// an accepted value prints Python's bytes, and a refused one is one Python does not answer `ok` to.
+// Accepted values print Python's bytes with any explicitly expected retirement warnings.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { runtimeNotes } from "./check-runtime.ts";
 import { runOpsCommand } from "./entry.ts";
 
@@ -33,16 +34,32 @@ for path, env in json.load(sys.stdin):
     os.environ.update(env)
     sys.argv = ["orch.py", "check", "--assets", path]
     text = io.StringIO()
-    with contextlib.redirect_stdout(text):
+    errors = io.StringIO()
+    with contextlib.redirect_stdout(text), contextlib.redirect_stderr(errors):
         try:
             code = orch.main()
         except SystemExit as exit:
             code = exit.code
-    out.append([code or 0, text.getvalue()])
+    out.append([code or 0, text.getvalue(), errors.getvalue()])
 print(json.dumps(out))
 `;
 
-type Case = { name: string; body: string; env?: Record<string, string>; accepted: boolean };
+type Case = {
+  name: string;
+  body: string;
+  env?: Record<string, string>;
+  accepted: boolean;
+  retired?: readonly string[];
+};
+
+const retiredRules = new Set([
+  "ledger.retention_days",
+  "ledger.usage_rotate_bytes",
+  "ledger.retention_enabled",
+  "ledger.session_export_skip_ratio",
+  "rebalance",
+  "release.notify",
+]);
 
 function differential(cases: Case[]): void {
   const dir = mkdtempSync(join(tmpdir(), "check-prefs-"));
@@ -62,15 +79,36 @@ function differential(cases: Case[]): void {
       timeout: 120_000,
     });
     assert.equal(python.status, 0, python.stderr);
-    const answers = JSON.parse(python.stdout) as [number, string][];
+    const answers = JSON.parse(python.stdout) as [number, string, string][];
     for (const [at, spec] of cases.entries()) {
       const [path, env] = rows[at] ?? ["", {}];
       const ctx = { cwd: join(dir, "work"), env: { ...base, ...env } };
-      const port = runOpsCommand("check", ["--assets", path], ctx);
-      const [exitCode, stdout] = answers[at] ?? [-1, ""];
-      if (spec.accepted)
-        assert.deepEqual(port, { status: "handled", exitCode, stdout, stderr: "" }, spec.name);
-      else assert.equal(port.status, "defer", `${spec.name}: ${JSON.stringify(port)}`);
+      const args = ["--assets", path];
+      const port = guardDefer(["check", ...args], () => runOpsCommand("check", args, ctx));
+      const [exitCode, stdout, stderr] = answers[at] ?? [-1, "", ""];
+      if (spec.accepted) {
+        assert.equal(exitCode, 0, spec.name);
+        assert.ok(!stdout.includes("retired, will stop applying"), spec.name);
+        const warnings = (spec.retired ?? [])
+          .map(
+            (key) =>
+              `warning: preferences.${key} is retired, will stop applying. Remove preferences.${key} from the assets YAML and delete any parent mapping it empties.\n`,
+          )
+          .join("");
+        assert.deepEqual(
+          port,
+          {
+            status: "handled",
+            exitCode,
+            stdout: stdout.replace(
+              "ok: catalog and assets valid\n",
+              `${warnings}ok: catalog and assets valid\n`,
+            ),
+            stderr,
+          },
+          spec.name,
+        );
+      } else assert.equal(port.status, "defer", `${spec.name}: ${JSON.stringify(port)}`);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -187,6 +225,7 @@ await test("every own preference is Python's at its bounds", () => {
         name: `${key}: ${value}`,
         body: preference(key, value),
         accepted: true,
+        ...(retiredRules.has(key) ? { retired: [key] } : {}),
       })),
       ...bad.map((value) => ({
         name: `refused ${key}: ${value}`,
@@ -195,6 +234,71 @@ await test("every own preference is Python's at its bounds", () => {
       })),
     ]),
   );
+});
+
+await test("only validated legacy settings add retirement warnings to Python's report", () => {
+  const evidence =
+    "  evidence_store:\n    enabled: auto\n    command: swarmready evidence\n" +
+    "    producer: agent-orchestration\n    repo: null\n    timeout_seconds: 2\n";
+  differential([
+    {
+      name: "all nine, alongside Python's existing warning",
+      body:
+        "preferences:\n" +
+        evidence +
+        "  ledger: {layout: single, usage_rotate_bytes: 0, retention_enabled: false, retention_days: 90, session_export_skip_ratio: 0.1}\n" +
+        "  review: {repo_transfers: {}}\n  rebalance: off\n  release: {notify: none}\n" +
+        "  models: {avoid: [no-such-model]}\n",
+      accepted: true,
+      retired: [
+        "evidence_store",
+        "ledger.layout",
+        "ledger.usage_rotate_bytes",
+        "ledger.retention_enabled",
+        "ledger.retention_days",
+        "ledger.session_export_skip_ratio",
+        "review.repo_transfers",
+        "rebalance",
+        "release.notify",
+      ],
+    },
+    {
+      name: "explicitly disabled evidence store with other settings defaulted",
+      body: preference("evidence_store", "{enabled: false}"),
+      accepted: true,
+      retired: ["evidence_store"],
+    },
+    ...[
+      ["evidence_store", "{unexpected: true}"],
+      ["ledger.layout", "split"],
+      ["review.repo_transfers", "{github.com/team/old: github.com/team/new}"],
+    ].map(([key = "", value = ""]) => ({
+      name: `defer ${key}`,
+      body: preference(key, value) + "  rebalance: suggest\n",
+      accepted: false,
+    })),
+  ]);
+});
+
+await test("the shipped legacy values are quiet only in a fresh copy of the example", () => {
+  const body = readFileSync(join(scripts, "../assets/assets.example.yaml"), "utf8");
+  differential([
+    { name: "fresh copy", body, accepted: true },
+    {
+      name: "edited copy",
+      body: body
+        .split("\n")
+        .filter((line) => !line.startsWith("updated:"))
+        .join("\n"),
+      accepted: true,
+      retired: [
+        "evidence_store",
+        "ledger.usage_rotate_bytes",
+        "ledger.session_export_skip_ratio",
+        "review.repo_transfers",
+      ],
+    },
+  ]);
 });
 
 await test("a key outside the table is not read as a dotted path", () => {
