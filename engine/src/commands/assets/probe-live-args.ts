@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { parseTime, type Now } from "../../reviewer-selection/quota.ts";
 import { deferNow } from "../shared/result.ts";
-import { admitAssetsMapping, resolvePoolId } from "./admit.ts";
+import { resolvePoolId } from "./admit.ts";
 import { clearProvider, has, isMap, strOf } from "./probe-merge.ts";
 import * as sh from "./probe-sample-helpers.ts";
 import { mergeAccountSample, mergeGroupSample } from "./probe-sample-merge.ts";
@@ -27,6 +27,7 @@ export type EnvProbes = {
   hasAgy: () => boolean;
 };
 export type ProbeSamplerContext = {
+  readonly cwd?: string;
   readonly cacheDir: string;
   readonly fresh: boolean;
   readonly cacheTtl: number;
@@ -40,9 +41,10 @@ export type SampleAct =
   | { ok: false; text: string }
   | { ok: true; pid: string; cfg: Rec; res: sh.ProbeRecord };
 export type { StatusCommandOptions };
+export * from "./probe-caller.ts";
 export type { ProbeEmit, ProbeRecord, QuotaSampleRow } from "./probe-sample-helpers.ts";
-export { admitAssetsMapping, clearProvider, has, isMap, mergeAccountSample, mergeGroupSample };
-export { resolvePoolId, strip, strOf };
+export { clearProvider, has, isMap, mergeAccountSample, mergeGroupSample };
+export { resolvePoolId, strOf };
 
 const BOOLS = new Set(["--init", "--fresh", "--full"]);
 const STRS = new Set(["--assets", "--now", "--provider", "--ledger"]);
@@ -86,9 +88,11 @@ export function parseLiveProbeNow(raw: string | undefined, env: Env): { iso: str
 }
 
 export function expandUser(raw: string, home: string): string {
-  if (raw === "~") return home;
-  if (raw.startsWith("~/")) return join(home, raw.slice(2));
-  return raw.startsWith("~") ? deferNow("tilde") : raw;
+  if (!raw.startsWith("~")) return raw;
+  if (raw !== "~" && !raw.startsWith("~/")) deferNow("tilde");
+  let base = home;
+  while (base.endsWith("/")) base = base.slice(0, -1);
+  return `${base}${raw.slice(1)}` || "/";
 }
 
 export function yamlToPlain(v: YamlValue | undefined): unknown {

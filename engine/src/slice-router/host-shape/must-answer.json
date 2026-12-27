@@ -1195,7 +1195,7 @@
   },
   {
     "args": ["probe", "--init"],
-    "expect": "deferred: live probe cwd",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -1940,12 +1940,12 @@
   },
   {
     "args": ["probe", "--provider", "codex"],
-    "expect": "deferred: live probe cwd",
+    "expect": "handled",
     "stage": 4
   },
   {
     "args": ["probe", "--provider", "bramble-account"],
-    "expect": "deferred: live probe cwd",
+    "expect": "handled",
     "stage": 4
   },
   {

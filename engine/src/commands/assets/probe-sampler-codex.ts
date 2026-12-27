@@ -1,5 +1,5 @@
 import * as fs from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -147,18 +147,20 @@ function newestRollout(paths: string[], now: sampler.ProbeNow): Latest | "expire
 export function probeCodex(
   cfg: sampler.ProbeConfig,
   now: sampler.ProbeNow,
-  _context: sampler.ProbeSamplerContext,
+  context: sampler.ProbeSamplerContext,
   env: sampler.Env = process.env,
 ): sampler.ProbeSampleOutcome {
   const setting =
     (typeof cfg.codex_home === "string" ? cfg.codex_home : "") || (env.CODEX_HOME ?? "");
   const home = sampler.expandHome(setting || "~/.codex", env);
-  const sessions = home.endsWith("/") ? `${home}sessions` : `${home}/sessions`;
+  const display = home.endsWith("/") ? `${home}sessions` : `${home}/sessions`;
+  const sessions =
+    context.cwd === undefined || isAbsolute(display) ? display : join(context.cwd, display);
   try {
     if (!fs.statSync(sessions).isDirectory())
-      return sampler.unverified(`no sessions dir at ${sessions}`);
+      return sampler.unverified(`no sessions dir at ${display}`);
   } catch {
-    return sampler.unverified(`no sessions dir at ${sessions}`);
+    return sampler.unverified(`no sessions dir at ${display}`);
   }
   const paths = rolloutPaths(sessions, now);
   if (!paths.length) return sampler.unverified("no rollout logs for today/yesterday");

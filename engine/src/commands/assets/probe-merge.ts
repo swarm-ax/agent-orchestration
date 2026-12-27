@@ -4,7 +4,12 @@ import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { parseTime, scopeState, type Now } from "../../reviewer-selection/quota.ts";
 import { editProviderLines, type YamlFieldValue } from "./provider-edit.ts";
 
-export type ProbeCtx = { readonly now: Now; readonly nowIso: string; readonly emits: string[] };
+export type ProbeCtx = {
+  readonly admitted?: YamlMap;
+  readonly now: Now;
+  readonly nowIso: string;
+  readonly emits: string[];
+};
 
 const CARRIER = ["status", "used_percent", "window", "windows", "exhausted_until", "resets_at"];
 const rankOf = (s: string): number => (s === "exhausted" ? 2 : s === "low" ? 1 : 0);
@@ -136,7 +141,7 @@ function clearPart(
   fields.status = stAfter;
   if (reportP) ctx.emits.push(`${pid}: expired lockout cleared -> ${stAfter}`);
   emitAll(ctx.emits, pid, clearedNames, "expired lockout cleared -> ok");
-  return editProviderLines(lines, pid, fields, ctx.nowIso, clear);
+  return editProviderLines(lines, pid, fields, ctx.nowIso, clear, ctx.admitted);
 }
 
 /** Clear expired provider, group, and individual model lockouts on one provider block. */
@@ -156,6 +161,7 @@ export function clearProvider(lines: string[], p: YamlMap, pid: string, ctx: Pro
       groups.length > 0 ? { groups: groups.map(toField) } : {},
       ctx.nowIso,
       groups.length > 0 ? [] : ["groups"],
+      ctx.admitted,
     );
     emitAll(ctx.emits, pid, locks, "expired individual lockout cleared -> ok");
   }
@@ -164,17 +170,26 @@ export function clearProvider(lines: string[], p: YamlMap, pid: string, ctx: Pro
   if (groups.length > 0 && partitions(p))
     return clearPart(next, p, pid, groups, names, pExp, reportP, ctx);
   if (names.length > 0) {
-    next = editProviderLines(next, pid, { groups: groups.map(toField) }, ctx.nowIso, []);
+    next = editProviderLines(
+      next,
+      pid,
+      { groups: groups.map(toField) },
+      ctx.nowIso,
+      [],
+      ctx.admitted,
+    );
     emitAll(ctx.emits, pid, names, "expired lockout cleared -> ok");
   }
   if (pExp) {
     const dropR = tsOf(p.get("resets_at"), ctx.now) <= ctx.now.ms ? ["resets_at"] : [];
-    next = editProviderLines(next, pid, { status: pSt }, ctx.nowIso, [
-      "exhausted_until",
-      "status_note",
-      "unparsed",
-      ...dropR,
-    ]);
+    next = editProviderLines(
+      next,
+      pid,
+      { status: pSt },
+      ctx.nowIso,
+      ["exhausted_until", "status_note", "unparsed", ...dropR],
+      ctx.admitted,
+    );
     if (reportP) ctx.emits.push(`${pid}: expired lockout cleared -> ${pSt}`);
   }
   return next;
