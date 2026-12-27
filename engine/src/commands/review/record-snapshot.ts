@@ -35,26 +35,22 @@ type Ports = ViewPorts & {
   readonly refresh: () => void;
 };
 
-// Discard telemetry before charging retention. Keep unknown events for refRows and
-// preserve undecodable lines for the strict reader. Positions count all physical lines.
+// As Python's snapshot, drop usage rows, before charging retention. Undecodable lines stay for
+// the strict reader, and positions still count every physical line.
+function isUsage(text: string): boolean {
+  try {
+    const row: unknown = JSON.parse(text);
+    return typeof row === "object" && row !== null && "event" in row && row.event === "usage";
+  } catch {
+    return false;
+  }
+}
+
 function retained(source: Iterable<LedgerLine>): LedgerLine[] {
   const lines: LedgerLine[] = [];
   let remaining = RETAINED;
   for (const line of source) {
-    let row: unknown;
-    try {
-      row = JSON.parse(line.text);
-    } catch {
-      row = undefined;
-    }
-    if (
-      typeof row === "object" &&
-      row !== null &&
-      "event" in row &&
-      typeof row.event === "string" &&
-      ALWAYS_IRRELEVANT_EVENTS.has(row.event)
-    )
-      continue;
+    if (isUsage(line.text)) continue;
     remaining -= line.text.length + 64;
     if (remaining < 0) throw new Defer("review snapshot exceeds the ledger retention budget");
     lines.push(line);
@@ -107,6 +103,7 @@ const scanConflicts = new Set([
   "ledger rewritten during scan",
   "archive changed during scan",
   "ledger parent appeared",
+  "review archive disappeared",
 ]);
 
 export function withReviewSnapshot<T>(
