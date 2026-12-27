@@ -1,6 +1,6 @@
 import { dirname, join } from "node:path";
 
-import { calibrationDataset, calibrationFit, quality } from "../outcomes/entry.ts";
+import { calibrationDataset, calibrationFit, quality, VERSION_WEIGHT } from "../outcomes/entry.ts";
 import { CAP, more, shown } from "../supervision/text.ts";
 import { parseFlags, text, type Spec } from "./argv.ts";
 import { checkCalibration, digits } from "./history-calibration-check.ts";
@@ -16,6 +16,8 @@ const SPEC: Spec = {
   command: "history",
   valued: {
     "--now": null,
+    "--ledger": null,
+    "--catalog": null,
     "--since": null,
     "--role": ["implementer", "reviewer", "orchestrator", "unknown"],
     "--complexity": ["trivial", "standard", "hard", "frontier"],
@@ -79,14 +81,20 @@ function report(fit: ReturnType<typeof calibrationFit>, minItems: number, full: 
       if (weight >= minItems) efforts.push(`${label} ${level} (${n} escalated)`);
   }
   const evidence = cap(efforts, full).join("; ") || "none";
-  return [title, ...cap(details, full), `effort-evidence coverage: ${evidence}`];
+  const discounts = [...fit.discounts].map(
+    ([key, count]) => [JSON.parse(key) as [string | null, string], count] as const,
+  );
+  discounts.sort(([[a, b]], [[c, d]]) => cmp(a ?? "", c ?? "") || cmp(b, d));
+  const snapshots = discounts.map(
+    ([[pool, model], count]) =>
+      `snapshot discount: ${shown(pool === null || pool === "" ? "unknown" : pool, 40)}:${shown(model, 80)} ${count} attempt(s) weighted x${VERSION_WEIGHT.toFixed(2)}`,
+  );
+  return [title, ...cap(details, full), ...snapshots, `effort-evidence coverage: ${evidence}`];
 }
 
 export function calibrationView(argv: readonly string[], input: LedgerEnv): LedgerCommandResult {
   const flags = parseFlags(SPEC, argv);
   const role = text(flags, "--role") || "implementer";
-  if (input.env?.AO_LEDGER_CACHE !== "0" && role === "implementer")
-    return deferNow("calibration cache needs Python");
   const now = flags.has("--now") ? compareStamp(text(flags, "--now"), true) : Date.now() * 1000;
   const source = calibrationAssets(input);
   if (now === undefined) return refuse("pass an ISO timestamp with UTC offset for --now");
@@ -94,19 +102,18 @@ export function calibrationView(argv: readonly string[], input: LedgerEnv): Ledg
     return handled(0, [
       `ok: calibration evidence unavailable for ${role}; pass --role implementer`,
     ]);
-  const data = calibrationInputs(input, source);
-  const rows = calibrationRows(
-    join(dirname(source.file), "ledger.jsonl"),
+  const data = calibrationInputs(input, source, text(flags, "--catalog"), text(flags, "--ledger"));
+  const { rows, persist } = calibrationRows(
+    data.ledger ?? join(dirname(source.file), "ledger.jsonl"),
+    source.env,
     flags.has("--now") ? undefined : now,
   );
   const { settings, catalog, canonical } = data;
   const dataset = calibrationDataset(
     rows,
-    { now, canonical, aliases: new Map(), continuationHours: 24 },
+    { now, canonical, aliases: data.aliases, continuationHours: source.continuationHours },
     settings.unreviewedOkWeight,
   );
-  if (dataset.snapshots.length > 0 || dataset.samples.some(([, stamp]) => stamp !== null))
-    deferNow("calibration revisions or snapshots need Python");
   const fit = calibrationFit(dataset, catalog, settings, now);
   // Python may sample the clock up to one millisecond later than Date.now().
   if (!flags.has("--now"))
@@ -117,7 +124,12 @@ export function calibrationView(argv: readonly string[], input: LedgerEnv): Ledg
       dataset.samples.length,
     );
   const lines = report(fit, settings.minItems, flags.has("--full"));
-  if (flags.has("--check")) return checkCalibration(data, dataset, rows, now, fit.covered, lines);
-  lines.push(`ok: calibration ${settings.mode}; ${fit.totalItems} finished attempts`);
-  return handled(0, lines);
+  const answer = flags.has("--check")
+    ? checkCalibration(data, dataset, rows, now, fit.covered, lines)
+    : handled(0, [
+        ...lines,
+        `ok: calibration ${settings.mode}; ${fit.totalItems} finished attempts`,
+      ]);
+  if (answer.status === "handled") persist();
+  return answer;
 }

@@ -56,6 +56,7 @@ function compare(
     const side = (name: string, run: Run): Side => {
       const root = join(top, name);
       mkdirSync(join(root, "plans"), { recursive: true });
+      mkdirSync(join(root, "config"));
       writeFileSync(join(root, "ledger.jsonl"), '{"n":1}\n');
       writeFileSync(join(root, "plans", "p.md"), "# P\n");
       const before = snapshot(root);
@@ -409,6 +410,14 @@ void test("with Python's second run unlike its first but for how its marks show,
   });
   const [first, engine] = [at("123456"), at("5")];
   assert.deepEqual(twice(first, engine, at("1")), [], "a second run alike but for its marks");
+  assert.deepEqual(
+    twice(
+      first,
+      engine,
+      at("1", { write: put("config/ledger.jsonl.selection-cache.json", "data") }),
+    ),
+    [],
+  );
   const kept = (text: string | Uint8Array, mode?: number) => ({
     write: put("plans/kept", text, mode),
   });
@@ -596,4 +605,31 @@ void test("with Python's second run, minted ids are excused only as the whole ru
   assert.deepEqual(twice(mine, across(`${U5} ${U5}`, U6), kept, null), [], "the second run's");
   const mixed = twice(mine, across(`${U5} ${U5}`, U5), kept, null);
   assert.deepEqual(mixed, STDOUT, "stdout as the second run, the file as the first");
+});
+
+void test("only Python can write derived ledger caches", () => {
+  const cached = (path: string): Run => ({
+    write: (root) => {
+      writeFileSync(join(root, path), "derived");
+    },
+  });
+  for (const suffix of [
+    "selection",
+    "archives.selection",
+    "calibration.selection",
+    "identity",
+    "backlog",
+    "compare",
+    "model-rows",
+    "model-views",
+    "archives.compare",
+  ]) {
+    const path = `config/ledger.jsonl.${suffix}-cache.json`;
+    const run = cached(path);
+    assert.deepEqual(compare(run, {}), []);
+    assert.deepEqual(compare(run, run), [{ where: "tree", path, what: "touched" }]);
+    assert.deepEqual(compare({}, run), [{ where: "tree", path, what: "touched" }]);
+  }
+  assert.equal(compare(cached("config/ledger.jsonl"), {}).length, 1);
+  assert.equal(compare(cached("plans/ledger.jsonl.selection-cache.json"), {}).length, 1);
 });

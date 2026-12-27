@@ -47,8 +47,14 @@ function turn(index: number, model = "model-a", outcome = "ok", day = "01"): Row
   ];
 }
 
-function receipt(inverted = false, day = "01", reverse = false): Row {
-  const candidates = ["pool-a:model-a@high", "pool-a:model-b@high"];
+function receipt(
+  inverted = false,
+  day = "01",
+  reverse = false,
+  provider = "pool-a",
+  pacing = 0,
+): Row {
+  const candidates = [`${provider}:model-a@high`, `${provider}:model-b@high`];
   if (reverse) candidates.reverse();
   return of("select-receipt", `${day}T09:00:00`, {
     role: "implementer",
@@ -63,7 +69,7 @@ function receipt(inverted = false, day = "01", reverse = false): Row {
           calibration_replay: {
             hard: [0, inverted ? 1 - i : 0, 0, 0, 0, 0],
             tail: i,
-            pacing: 0,
+            pacing,
             emergency: false,
           },
         },
@@ -83,6 +89,7 @@ const report = ["--calibration"];
 const check = [...report, "--check"];
 type Case = {
   name: string;
+  harness?: string;
   implicit?: boolean;
   rows?: Row[];
   flags?: string[];
@@ -163,7 +170,89 @@ function clockCases(): Case[] {
   return result;
 }
 
+const versioned = (i: number, day: string, version: string) =>
+  turn(i, "model-a", "ok", day).map((row) => ({ ...row, executed_model: `model-a-${version}` }));
+const timeline = [
+  ...versioned(1, "01", "20261001"),
+  ...turn(2, "model-b", "failed", "02"),
+  ...versioned(3, "03", "20261101"),
+  ...turn(4, "model-a", "failed", "04"),
+  of("revert", "04T10:00:00", { ref: "item-1" }),
+  ...turn(5, "model-a", "ok", "05"),
+];
+function replayCases(): Case[] {
+  const rows = [
+    ...[1, 2, 3, 4].flatMap((i) => turn(i, "model-a", "failed")),
+    ...[5, 6, 7, 8].flatMap((i) => turn(i, "model-b")),
+  ];
+  const cases: Case[] = [];
+  for (const [name, provider, aliases, second] of [
+    ["alias", "example", "[example]", "[]"],
+    ["case", "POOL-A", "[]", "[]"],
+    ["shared", "example", "[example]", "[example]"],
+    ["collision", "POOL-B", "[example, POOL-B]", "[]"],
+  ] as const) {
+    const invalid = name === "shared" || name === "collision";
+    cases.push({
+      name: "receipt replay " + name,
+      rows: [...rows, receipt(false, "02", false, provider)],
+      extra: {
+        "catalog.local.yaml": LOCAL,
+        "assets.yaml": `preferences:
+  selection:
+    calibration_exclude: ['pool-a:model-a', 'pool-a:model-b']
+providers:
+  - id: pool-a
+    aliases: ${aliases}
+  - id: pool-b
+    aliases: ${second}
+`,
+      },
+      ...(invalid
+        ? { code: 1, defer: "ambiguous provider alias", match: pythonRegex("fix provider aliases") }
+        : { match: pythonRegex("flip rate: 0[.]0%") }),
+    });
+  }
+  for (const [name, pacing, margin, scale] of [
+    ["paced", 0.5, 5, 0.2],
+    ["unpaced", 0, 0, 0.2],
+    ["zero", 0.5, 0, 0.01],
+    ["absent", 0.5, null, 0.01],
+  ] as const)
+    cases.push({
+      name: "receipt replay " + name,
+      rows: [...rows, receipt(false, "02", false, "pool-a", pacing)],
+      extra: {
+        "catalog.local.yaml": LOCAL,
+        "assets.yaml": `preferences:
+  selection:
+    tie_margin: 4
+    calibration_scale_per_pct: ${scale}
+${margin === null ? "" : "  select:\n    tie_margin: " + margin}
+`,
+      },
+    });
+  cases.push({
+    name: "receipt replay scoped ledger preferences",
+    harness: "test",
+    rows: turn(1).map((row) => (row.event === "select" ? { ...row, repo: "old" } : row)),
+    extra: {
+      "assets.yaml":
+        "harnesses:\n  test:\n    preferences:\n      ledger:\n        repo_aliases: {old: orchard}\n",
+    },
+    defer: "harness preferences need Python",
+  });
+  cases.push({
+    name: "receipt replay unknown pool",
+    rows: [...rows, receipt(false, "02", false, "unknown")],
+    extra: { "catalog.local.yaml": LOCAL, "assets.yaml": "providers:\n  - id: pool-a\n" },
+    defer: "unmapped replay provider needs Python",
+  });
+  return cases;
+}
+
 const cases: Case[] = [
+  ...replayCases(),
   ...clockCases(),
   {
     name: "implicit clock loses decay at a very long half-life",
@@ -214,6 +303,94 @@ const cases: Case[] = [
     extra: { "assets.yaml": "preferences:\n  selection:\n    calibration_half_life_days: 1\n" },
     defer: "calibration rounding boundary needs Python",
   })),
+  {
+    name: "custom ledger and catalog",
+    flags: [...check, "--ledger", "other.jsonl", "--catalog", "catalog.yaml"],
+    extra: {
+      "other.jsonl": mixed.map((row) => JSON.stringify(row) + "\n").join(""),
+      "catalog.yaml": LOCAL,
+    },
+    match: pythonRegex("4 predictions; Brier"),
+  },
+  {
+    name: "numeric settings and exclusions",
+    rows: [...mixed, receipt(false, "05")],
+    extra: {
+      "catalog.local.yaml": LOCAL,
+      "assets.yaml":
+        "preferences:\n  selection:\n    calibration_prior_weight: 0.5\n    calibration_half_life_days: 0.75\n    calibration_scale_per_pct: 2\n    calibration_exclude: [model-a]\n  select:\n    tie_margin: 2\n",
+    },
+  },
+  {
+    name: "independent harness settings",
+    rows: mixed,
+    extra: {
+      "assets.yaml": "harnesses:\n  example:\n    preferences:\n      board: {language: en}\n",
+    },
+  },
+
+  {
+    name: "snapshot changes, reverts and ties",
+    rows: timeline,
+    match: pythonRegex("snapshot discount: pool-a:model-a 1 attempt"),
+  },
+  {
+    name: "catalog epoch at a prediction cutoff",
+    rows: mixed.concat(turn(9, "model-b", "ok", "04")),
+    extra: { "catalog.local.yaml": LOCAL + '    prior_epoch: "2026-12-03"\n' },
+    match: pythonRegex("snapshot discount: pool-a:model-b"),
+  },
+  {
+    name: "revert supplies previously unknown quality",
+    rows: timeline,
+    extra: {
+      "assets.yaml": "preferences:\n  selection:\n    calibration_unreviewed_ok_weight: 0\n",
+    },
+  },
+  {
+    name: "reanchor after 256 half lives",
+    rows: [
+      ...turn(1, "model-a", "failed").map((row) => ({
+        ...row,
+        ts: String(row.ts).replace("2026", "2022"),
+      })),
+      ...mixed,
+    ],
+    extra: { "assets.yaml": "preferences:\n  selection:\n    calibration_half_life_days: 1\n" },
+  },
+
+  ...[1, 48, 2147483647, 2147483648, 4294967296, 9007199254740991].map((hours): Case => ({
+    name: `alias and continuation ${hours}`,
+    rows: [
+      of("select", "01T10:00:00", {
+        repo: "old",
+        role: "implementer",
+        provider: "pool-a",
+        model: "model-a",
+        effort: "high",
+        complexity: "standard",
+        risk: "low",
+      }),
+      of("complete", "02T11:00:00", { role: "implementer", outcome: "ok" }),
+    ],
+    extra: {
+      "assets.yaml": `preferences:
+  ledger:
+    repo_aliases: {old: orchard}
+  history:
+    continuation_hours: ${hours}
+providers:
+  - id: pool-a
+    aliases: [example]
+`,
+    },
+  })),
+
+  {
+    name: "walk-forward above 2048 samples",
+    rows: Array.from({ length: 2108 }, (_, i) => turn(i)).flat(),
+    match: pythonRegex("2108 predictions; Brier"),
+  },
   {
     name: "implicit clock cannot resolve evidence inside the current millisecond",
     implicit: true,
@@ -333,8 +510,7 @@ const cases: Case[] = [
     extra: { "assets.yaml": "preferences:\n  ledger:\n    layout: split\n" },
   },
   {
-    name: "revised samples stay with Python",
-    defer: "calibration revisions or snapshots need Python",
+    name: "revised samples score as severe",
     rows: [...turn(1), of("revert", "02T10:00:00", { ref: "item-1" })],
   },
   {
@@ -426,6 +602,7 @@ for (const item of cases) {
       const assetsPath = join(folder, "assets.yaml");
       const env = {
         HOME: folder,
+        ...(item.harness !== undefined ? { AGENT_ORCHESTRATION_HARNESS: item.harness } : {}),
         LANG: "C.UTF-8",
         PATH: process.env.PATH ?? "",
         AO_LEDGER_CACHE: "0",
@@ -480,14 +657,6 @@ await test("history calibration defers before opening files for unsupported opti
     }),
     { status: "defer", reason: "invalid choice" },
   );
-  assert.deepEqual(
-    runLedgerCommand("history", [...check, "--now", NOW], { cwd, assetsPath, env: {} }),
-    { status: "defer", reason: "calibration cache needs Python" },
-  );
-  assert.deepEqual(runLedgerCommand("history", check, { cwd, assetsPath, env: {} }), {
-    status: "defer",
-    reason: "calibration cache needs Python",
-  });
 });
 
 type WireCase = {

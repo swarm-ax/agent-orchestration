@@ -121,9 +121,24 @@ function closingQuote(raw: string, open: number): number {
 }
 
 /** Python `json.loads` with floats told apart from integers; `undefined` when invalid. */
-export function parseJson(raw: string): unknown {
+export function parseJson(raw: string, allowNulValues = false): unknown {
   // An escaped NUL could spell the float wrapper's key.
-  if (raw.includes("\\u0000")) deferNow("escaped NUL in JSON");
+  if (raw.includes("\\u0000")) {
+    if (!allowNulValues) deferNow("escaped NUL in JSON");
+    for (let at = raw.indexOf('"'); at >= 0; at = raw.indexOf('"', at + 1)) {
+      const end = closingQuote(raw, at);
+      if (end < 0) return undefined;
+      if (
+        raw.slice(at, end).includes("\\u0000") &&
+        raw
+          .slice(end + 1)
+          .trimStart()
+          .startsWith(":")
+      )
+        deferNow("escaped NUL in JSON");
+      at = end;
+    }
+  }
   const text = mayMark(raw)
     ? raw
         .split(jsonToken)
