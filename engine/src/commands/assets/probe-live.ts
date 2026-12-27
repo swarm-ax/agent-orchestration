@@ -1,11 +1,11 @@
 // Top-level live `probe` runner + `probe --init` under lock K (AC-16d3a, #618).
 import { dirname, join, resolve } from "node:path";
 
-import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { assetsPath, preference, preferenceNumber } from "../../core/assets.ts";
 import { splitLines, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import * as res from "../shared/result.ts";
 import { AssetsContentionError, AssetsTargetError } from "./lock.ts";
+import * as discovery from "./probe-available.ts";
 import * as h from "./probe-live-args.ts";
 import * as defaults from "./probe-live-defaults.ts";
 import * as pe from "./provider-edit.ts";
@@ -23,7 +23,6 @@ type Pre = ReturnType<typeof loadPreflight>;
 type Ctx = Pre & { samples: Rows; acts: readonly h.SampleAct[] };
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-const TALLY = ["ok", "low", "exhausted", "unverified"] as const;
 const listP = (a: YamlMap) =>
   Array.isArray(a.get("providers")) ? (a.get("providers") as YamlValue[]).filter(h.isMap) : [];
 const dec = (b: Buffer): string => {
@@ -50,7 +49,7 @@ function checkDefer(a: YamlMap, ps: readonly YamlMap[], r: Pre, existed: boolean
   const hasApp =
     h.isMap(pr) && (arrLen(pr.get("approved_emergency")) || arrLen(pr.get("approved_fast")));
   if (hasApp || (!r.targeted && arrLen(a.get("followups")))) res.deferNow("defer");
-  h.checkFollowups(a, r.harness);
+  h.checkFollowups(a, r.harness, r.p.available !== undefined);
   const extra: string[] = [];
   if (existed) {
     for (const p of listP(a)) {
@@ -151,7 +150,7 @@ function applyPlan(base: string | undefined, exists: boolean, st: Ctx) {
   if (exists !== st.existed) res.deferNow("existence changed");
   const a = exists ? h.admitProbe(base ?? "", st.harness) : new Map<string, YamlValue>();
   checkSamplePreferences(a, base, st);
-  const ps = visible(listP(a), st.harness);
+  const ps = discovery.visible(a, listP(a), st);
   if (exists) checkDefer(a, ps, st, true);
   let next = pe.prepareAssetsLines(exists ? base : undefined, st.nowIso);
   const clr: string[] = [];
@@ -174,17 +173,13 @@ function applyPlan(base: string | undefined, exists: boolean, st: Ctx) {
   return {
     bytes: body === undefined ? undefined : Buffer.from(body, "utf8"),
     emits,
+    summary: discovery.probeFollowups(
+      body === undefined || st.p.available === undefined ? a : h.admitProbe(body, st.harness),
+      st,
+    ),
     tally: m.tally,
     worst: m.worst,
   };
-}
-
-function decision(tally: Record<string, number>, unsaved: boolean): string {
-  const parts = TALLY.filter((k) => (tally[k] ?? 0) > 0).map((k) => `${String(tally[k])} ${k}`);
-  const n = TALLY.reduce((acc, k) => acc + (tally[k] ?? 0), 0);
-  const head =
-    n > 0 ? `probed ${n} provider(s) (${parts.join(", ")}); ` : "no provider was probed; ";
-  return `action: ${head}${unsaved ? "results not saved (no assets file): offer probe --init to the user, then run select" : "run select to apply them"}`;
 }
 
 const ledgerPath = (st: Pre) => st.p.ledger ?? join(dirname(resolve(st.raw)), "ledger.jsonl");
@@ -223,7 +218,8 @@ function commitLive(
     return res.handled(dry.worst, [
       note,
       ...h.formatProbeOutput(dry.emits, st.p.full),
-      decision(dry.tally, true),
+      ...dry.summary.lines,
+      discovery.decision(dry.tally, true, dry.summary),
     ]);
   }
   const rerun = o?.rerunArgv ?? ["orch.py", "probe", ...argv];
@@ -246,7 +242,7 @@ function commitLive(
   } catch (err) {
     if (res.deferralReason(err) !== undefined || err instanceof AssetsTargetError)
       return res.handled(1, [
-        `action: assets changed during write; rerun ${rerun.map(shellQuote).join(" ")}`,
+        `action: assets changed during write; rerun ${rerun.map(h.shellQuote).join(" ")}`,
       ]);
     if (err instanceof AssetsContentionError) return res.handled(1, [err.actionLine]);
     throw err;
@@ -254,11 +250,12 @@ function commitLive(
   const emits = [...out.emits];
   if (!flushSamples(st, emits, o?.onQuotaSamples))
     return res.handled(1, [
-      `action: assets saved but quota history changed; rerun ${rerun.map(shellQuote).join(" ")}`,
+      `action: assets saved but quota history changed; rerun ${rerun.map(h.shellQuote).join(" ")}`,
     ]);
   return res.handled(out.worst, [
     ...h.formatProbeOutput(emits, st.p.full),
-    decision(out.tally, false),
+    ...out.summary.lines,
+    discovery.decision(out.tally, false, out.summary),
   ]);
 }
 
@@ -286,7 +283,7 @@ function loadPreflight(argv: readonly string[], o?: LiveProbeOptions) {
   const harness = h.detectHarness(env);
   const p = h.parseLiveProbeArgv(argv);
   const cwd = o?.cwd ?? process.cwd();
-  const targeted = p.init || p.provider !== undefined;
+  const targeted = p.init || p.provider !== undefined || p.available !== undefined;
   if (!targeted && cwd !== process.cwd()) res.deferNow("live probe cwd");
   if (!targeted && harness === "codex") res.deferNow("codex");
   const { iso: nowIso, now } = h.parseLiveProbeNow(p.now, env);
@@ -314,27 +311,6 @@ function loadPreflight(argv: readonly string[], o?: LiveProbeOptions) {
   };
 }
 
-function visible(ps: YamlMap[], harness: string | undefined) {
-  return harness === "codex" ? ps.filter((x) => h.inferProbe(x)?.["kind"] === "codex") : ps;
-}
-
-function resolveTargets(pre: Pre, o?: LiveProbeOptions) {
-  const { a, env, home, existed, p } = pre;
-  const fallback = defaults.environmentProbes(env, pre.cwd);
-  const probes: h.EnvProbes = {
-    dirExists: o?.dirExists ?? fallback.dirExists,
-    fileExists: o?.fileExists ?? fallback.fileExists,
-    hasAgy: o?.hasAgy ?? fallback.hasAgy,
-  };
-  const ps = visible(existed ? listP(a) : h.seedDefaultProviders(env, home, probes), pre.harness);
-  checkDefer(a, ps, pre, existed);
-  const tid = !h.has(p.provider) ? undefined : h.resolvePoolId(a, p.provider);
-  const targets = ps.filter((x) => tid === undefined || h.strOf(x, "id") === tid);
-  if (tid !== undefined && targets.length === 0)
-    return visible([new Map([["id", tid]])], pre.harness);
-  return targets;
-}
-
 /** Run AC-16d3a live `probe` + `probe --init` under lock K with Check #62/#65 invariants. */
 export function runLiveProbeCommand(
   argv: readonly string[],
@@ -343,7 +319,8 @@ export function runLiveProbeCommand(
   return res.guarded(() => {
     const pre = loadPreflight(argv, options);
     const { env, p, now, raw, preText, existed, a } = pre;
-    const targets = resolveTargets(pre, options);
+    const { ps, targets } = discovery.resolveTargets(pre, listP(a), options);
+    checkDefer(a, ps, pre, existed);
     const ttl = preference(a, "usage_cache_ttl_seconds");
     const cacheTtl = typeof ttl === "number" && Number.isFinite(ttl) && ttl >= 0 ? ttl : 300;
     const cacheDir = join(dirname(resolve(raw)), "usage-cache");

@@ -12,6 +12,7 @@ import type { ProbeSamplers } from "./probe-live-args.ts";
 import type { AssetsFileOps } from "./transaction.ts";
 
 export { detectHarness };
+export { shellQuote } from "../../commands-dispatch/pycompat.ts";
 
 export function callerPath(cwd: string, path: string): string {
   if (!isAbsolute(cwd) || path.split("/").includes("..")) deferNow("live probe cwd");
@@ -23,11 +24,12 @@ export function admitProbe(text: string, harness: string | undefined): YamlMap {
 }
 
 // Python stamps undated entries and prints due follow-ups outside a harness.
-export function checkFollowups(a: YamlMap, harness: string | undefined): void {
+export function checkFollowups(a: YamlMap, harness: string | undefined, discovered = false): void {
   const items = a.get("followups") ?? [];
   if (!Array.isArray(items)) deferNow("probe follow-ups need Python");
   for (const item of items) {
-    if (harness === undefined || !(item instanceof Map)) deferNow("probe follow-ups need Python");
+    if ((!discovered && harness === undefined) || !(item instanceof Map))
+      deferNow("probe follow-ups need Python");
     const dated = ["recorded_at", "after", "seen_at"].some((key) => {
       const raw = item.get(key);
       return (
