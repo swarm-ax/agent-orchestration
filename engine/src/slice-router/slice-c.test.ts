@@ -110,6 +110,42 @@ void test("the 28 Slice C commands are unique, ported and disjoint from Slice A"
   }
 });
 
+const landArgs = ["--ref", "item-7", "--risk", "low"];
+const invalidAssets = { status: "defer", reason: "assets could not be parsed" };
+
+void test("land-check uses the context assets path over the environment", () => {
+  withSandbox((dir, ctx) => {
+    const assetsPath = join(dir, "bad.yaml");
+    writeFileSync(assetsPath, "[]");
+    const context = ctx({ assetsPath });
+    assert.deepEqual(dispatchSliceC("land-check", landArgs, context), invalidAssets);
+    assert.equal(context.route.env.AGENT_ORCHESTRATION_ASSETS, join(dir, "a.yaml"));
+  });
+});
+
+void test("land-check --assets takes priority over the context path", () => {
+  withSandbox((dir, ctx) => {
+    writeFileSync(join(dir, "bad.yaml"), "[]");
+    const args = [...landArgs, "--assets", "bad.yaml"];
+    assert.deepEqual(
+      dispatchSliceC("land-check", args, ctx({ assetsPath: join(dir, "other.yaml") })),
+      invalidAssets,
+    );
+  });
+});
+
+void test("land-check resolves default assets under the context home", () => {
+  withSandbox((dir, ctx) => {
+    const home = join(dir, "home");
+    const config = join(home, ".config/agent-orchestration");
+    mkdirSync(config, { recursive: true });
+    writeFileSync(join(config, "assets.yaml"), "[]");
+    const context = ctx({ home, route: route({ env: { HOME: dir, PATH: "" } }) });
+    assert.deepEqual(dispatchSliceC("land-check", landArgs, context), invalidAssets);
+    assert.equal(context.route.env.HOME, dir);
+  });
+});
+
 void test("status resolves a relative --assets path from the dispatch cwd", () => {
   withSandbox((dir, ctx) => {
     const working = join(dir, "work");
