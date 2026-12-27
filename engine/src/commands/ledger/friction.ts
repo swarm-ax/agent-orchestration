@@ -115,7 +115,7 @@ export function logFriction(
     // Python reads `--now` before it refuses.
     stampOf(flags, env);
     return unknown && refused.status === "handled"
-      ? { ...refused, stdout: `${UNKNOWN_REPO}\n${refused.stdout}` }
+      ? handled(refused.exitCode, [UNKNOWN_REPO, refused.stdout.slice(0, -1)], refused.stderr)
       : refused;
   }
   const { category, severity, notes } = classify(flags, env, assets, checkout?.root, repo);

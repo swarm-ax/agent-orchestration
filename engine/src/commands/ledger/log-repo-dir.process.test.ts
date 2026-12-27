@@ -162,6 +162,9 @@ const cases = [
     [rub({ repo: null }, "--repo-dir", "missing")],
     { has: rx`"repo":"unknown"` },
   ),
+  c("a missing checkout prints the repository note before refusing a category", [
+    rub({ repo: null, category: "invalid" }, "--repo-dir", "missing"),
+  ]),
   c("component is refused before a missing checkout", [
     pick({ component: "project" }, "--repo-dir", "missing"),
   ]),
