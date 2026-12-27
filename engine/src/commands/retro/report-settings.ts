@@ -69,15 +69,16 @@ export function reportConfig(
   if (policy?.fields.has("Ledger") === true) deferNow("daily thresholds need Python");
   const options = retroOptions(policy);
   if (storeCouldAct(assets.assets, where.env.PATH)) deferNow("the evidence store may act");
-  const ratio = options.get("gate_manual_clear_ratio");
-  const resolved = options.get("gate_min_resolved");
-  const own = ratio instanceof PyFloat ? ratio.value : ratio;
-  const setting = (key: string, fallback: number): number =>
-    preferenceNumber(assets.assets, `retro.${key}`, fallback);
+  const setting = (key: string, fallback: number): number => {
+    const own = options.get(key);
+    if (own instanceof PyFloat) return own.value;
+    return typeof own === "number"
+      ? own
+      : preferenceNumber(assets.assets, `retro.${key}`, fallback);
+  };
   return {
     ...configWith(assets, () => options),
-    gate_manual_clear_ratio:
-      typeof own === "number" ? own : setting("gate_manual_clear_ratio", 0.3),
-    gate_min_resolved: typeof resolved === "number" ? resolved : setting("gate_min_resolved", 3),
+    gate_manual_clear_ratio: setting("gate_manual_clear_ratio", 0.3),
+    gate_min_resolved: setting("gate_min_resolved", 3),
   };
 }

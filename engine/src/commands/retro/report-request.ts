@@ -19,15 +19,8 @@ const RETRO_REPORT: Spec = {
   required: ["--repo"],
 };
 
-export type Request = {
-  repo: string;
-  now: Date;
-  full: boolean;
-  assets: LogAssets;
-  config: ReportConfig;
-  ledger: string;
-  plansDir: string;
-};
+type Asked = { repo: string; now: Date; full: boolean; ledger: string; plansDir: string };
+export type Request = Asked & { assets: LogAssets; config: ReportConfig };
 
 /** An existing `--repo-dir`, which Python checks before anything else of the checkout. */
 function directory(cwd: string, given: string): string {
@@ -53,13 +46,8 @@ export function readRequest(
   requirePlainRetro(assets);
   const given = flagText(flags, "--repo-dir");
   const where = { cwd: given === undefined ? cwd : directory(cwd, given), env };
-  return {
-    repo,
-    now,
-    full: flags.has("--full"),
-    assets,
-    config: reportConfig(where, assets, repo, given !== undefined),
-    ledger: ledgerBeside(assets, false).real,
-    plansDir: join(dirname(assets.path), "plans"),
-  };
+  const config = reportConfig(where, assets, repo, given !== undefined);
+  const ledger = ledgerBeside(assets, false).real;
+  const plansDir = join(dirname(assets.path), "plans");
+  return { repo, now, full: flags.has("--full"), ledger, plansDir, assets, config };
 }
