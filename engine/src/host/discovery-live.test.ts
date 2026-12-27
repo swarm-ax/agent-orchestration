@@ -39,6 +39,77 @@ const response = {
   providers: [{ providerInstanceId: "pool", canRunChildTask: true, models: ["m"] }],
 };
 const data = JSON.stringify(response);
+void test("native Antigravity hooks capture eager and lazy unfiltered capabilities", (t) => {
+  const box = fixture(t);
+  const env = { ...box.env, AO_DISCOVERY_FILE: undefined, T3CODE_THREAD_ID: undefined };
+  const marker = "fixture-secret-do-not-retain";
+  const args = { environmentId: "remote", search: " " };
+  const toolCall = {
+    id: "fixture-call",
+    name: "call_mcp_tool",
+    args: { ServerName: "fixture", ToolName: "orchestrator_capabilities", Arguments: args },
+  };
+  const event = {
+    hookEventName: "PostToolUse",
+    toolCall,
+    result: JSON.stringify({ ...response, token: marker }),
+    error: "",
+  };
+  const run = (payload: unknown) =>
+    assert.deepEqual(runDiscover(["--hook"], { ...box, env, stdin: JSON.stringify(payload) }), {
+      exitCode: 0,
+      stdout: "",
+      stderr: "",
+    });
+  const cache = discoveryCachePath({ harness: "t3", env, environmentId: "remote" });
+  const reason = cache + ".hook-rejection";
+  for (const payload of [
+    { ...event, hookEventName: "PreToolUse" },
+    { ...event, error: marker },
+    { ...event, toolCall: { ...toolCall, name: "unrelated" } },
+    {
+      ...event,
+      toolCall: { ...toolCall, name: "mcp_fixture_orchestrator_capabilities\n", args },
+    },
+    { ...event, toolCall: { ...toolCall, args: { ...toolCall.args, ServerName: "" } } },
+    {
+      ...event,
+      toolCall: {
+        ...toolCall,
+        args: { ...toolCall.args, ToolName: "not_orchestrator_capabilities" },
+      },
+    },
+    {
+      ...event,
+      toolCall: { ...toolCall, args: { ...toolCall.args, Arguments: { ...args, search: "pool" } } },
+    },
+    { ...event, toolCall: { ...toolCall, args: { ...toolCall.args, Arguments: "invalid" } } },
+  ]) {
+    run(payload);
+    assert.throws(() => statSync(cache), { code: "ENOENT" });
+    assert.throws(() => statSync(reason), { code: "ENOENT" });
+  }
+  run({ ...event, result: marker });
+  assert.equal(readFileSync(reason, "utf8"), "payload\n");
+  assert.equal(
+    hookRejectionNote(
+      { ...env, T3CODE_THREAD_ID: "fixture", T3_ENVIRONMENT_ID: "remote" },
+      box.cwd,
+    ),
+    "note: discovery hook rejected capture: expected usable provider capabilities\n",
+  );
+  run(event);
+  assert.deepEqual(readDiscoveryCache(cache)?.pairs, ["pool:m"]);
+  assert.ok(!readFileSync(cache, "utf8").includes(marker));
+  assert.throws(() => statSync(reason), { code: "ENOENT" });
+  rmSync(cache);
+  run({
+    ...event,
+    toolCall: { ...toolCall, name: "mcp_fixture_orchestrator_capabilities", args },
+    result: JSON.stringify({ content: [{ type: "text", text: data }] }),
+  });
+  assert.deepEqual(readDiscoveryCache(cache)?.pairs, ["pool:m"]);
+});
 void test("hook defaults to T3 without a session signal and honors explicit harnesses", (t) => {
   const box = fixture(t);
   const env = { ...box.env, AO_DISCOVERY_FILE: undefined, T3CODE_THREAD_ID: undefined };
