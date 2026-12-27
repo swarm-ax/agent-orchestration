@@ -330,7 +330,13 @@ export function checkRanges(context: () => RC & { catalog: Catalog }, rows: Row[
   const legacy = rawRc.pol.lp.legacyItem;
   if (exact && legacy && rows.every((r) => r.ref === legacy.ref || !deltas.hasEvidence(r))) return;
   const rc = { ...rawRc, git: deltas.strict(rawRc.git) };
-  if (rows.some((r) => rev.truthy(r.cap_decision))) defer("cap decision");
+  // A clean final review that lands counts as any other clean review of its range.
+  if (
+    rows.some(
+      (r) => rev.truthy(r.cap_decision) && !(r.cap_decision === "land" && r.result === "clean"),
+    )
+  )
+    defer("cap decision");
   if (rows.some((r) => r.ref !== rc.pol.lp.ref || r.base === r.head || !rev.reviewRowShape(r)))
     defer("invalid cross-range");
   const { names, trustedNames } = rc.pol.lp;

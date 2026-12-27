@@ -87,10 +87,11 @@ export function nodeCompositorPorts(
         ports.print(GATE_RECORD_WARNING);
       }
     };
-    const hold = (reason: string, action?: string | null, rec = true, emit = out): number => {
+    const hold: nr.GateLike["hold"] = (reason, action, rec = true, emit = out, detail) => {
       const act = action !== undefined && action !== null && action !== "";
       const followups = gate.followupBlockers;
-      record({ reason, ...(act ? { action } : {}), ...(followups ? { followups } : {}) }, rec);
+      const told = { ...(act ? { action } : {}), ...(detail === undefined ? {} : { detail }) };
+      record({ reason, ...told, ...(followups ? { followups } : {}) }, rec);
       if (act) emit(`action: ${action}`);
       return 3;
     };
@@ -167,7 +168,7 @@ export function nodeCompositorPorts(
     admissionHold: (r) => nf.p9a.minimalIdentityRouter(new Map(), r).admissionHold(r),
     readReviewEntries: (p) => snap.entries() ?? nr.readLedger(p),
     protocolReminder: (a, pol, entries) => nr.protocolReminder(a, pol as NodePol, entries),
-    capLandingRecovery: () => ({ stopped: null, recovery: null, final: null }),
+    capLandingRecovery: (c, entries, em) => p8.capLandingRecovery({ ...ctxOf(c), entries }, em),
     landingInputs(a) {
       const emit = this.out;
       if (rh.isSet(a["idempotency_key"])) rh.defer("--idempotency-key");
@@ -286,8 +287,10 @@ export function nodeCompositorPorts(
           check(row);
         },
         checkNames,
-        checkRanges: (rows, entries) =>
-          nr.checkRanges(() => ({ ...ctxOf(ctx), entries, catalog }), rows, a),
+        checkRanges: (rows, entries) => {
+          const rc = { ...ctxOf(ctx), entries, catalog };
+          if (!p8.checkCap(rc)) nr.checkRanges(() => rc, rows, a);
+        },
       });
     },
     reviewEvidence: (c, cr, em) => nr.nodeReviewEvidence(ctxOf(c), cr, em),

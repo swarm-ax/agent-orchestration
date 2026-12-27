@@ -78,7 +78,7 @@ export type GateLike = {
   landingDecision: unknown;
   deferReminder: (fn: () => string | readonly string[] | null, prefix?: string) => void;
   followupBlockers?: readonly f.PyObject[];
-  hold: (r: string, act?: Str, rec?: boolean, em?: Emit) => number;
+  hold: (r: string, act?: Str, rec?: boolean, em?: Emit, detail?: string) => number;
   recordPassed: () => void;
 };
 export type PreSlice = Record<"repoDir" | "assetsPath" | "catalogPath" | "ledgerPath", string> & {
@@ -137,7 +137,7 @@ function precheckPolicy(a: Ns, pol: LP, git?: G, env?: Env, cl?: boolean) {
 }
 
 function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void {
-  if (r.event === "review-cap" && sC) defer("review-cap");
+  if (r.event === "review-cap" && sC && r.ref !== ref) defer("review-cap label");
   if (SCOPE.has(r.event)) defer("scope event");
   if (r.event !== "review-round") return;
   if (r.ref !== ref || !rev.truthy(r.base) || r.dirty !== false) defer("alt-unbound-dirty");
@@ -294,6 +294,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
         };
       },
       checkedRangeDiffs: () => defer("range-diff"),
+      evidenceProjection: () => p6b.CAP_PROJECTION,
       landingReview: (rows, allow) => {
         if (prepared && (rows.length > 0 || allow)) {
           const check = entryCheck(a, p, rc.git, rc.o.env, false, prepared.state.linked_issues);

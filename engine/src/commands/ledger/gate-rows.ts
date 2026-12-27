@@ -8,7 +8,7 @@ import { parseForgeItem } from "../landing/forge-item.ts";
 import { isDict, isList, PyFloat } from "../landing/forge/py-json.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { deferNow } from "../shared/result.ts";
-import { safeNote } from "./attempt.ts";
+import { cleanNote } from "./note.ts";
 
 export type Append = (row: Record<string, string>, companion?: Record<string, string>) => void;
 const COMPONENT = "skill:agent-orchestration";
@@ -16,6 +16,7 @@ const PART = String.raw`[A-Za-z0-9_.~-]+`;
 const QUALIFIED = pythonRegex(
   String.raw`^${PART}/${PART}(?:/${PART})*#([A-Za-z0-9][A-Za-z0-9_.:-]*)\Z`,
 );
+const PRINTABLE = pythonRegex(String.raw`^[ -~]*\Z`);
 const NUMBER = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 const SHORT_REF = pythonRegex(String.raw`^(?:PR-|#)[1-9][0-9]*\Z`, "i");
 const SECRETISH = pythonRegex(
@@ -117,7 +118,8 @@ export function appendGate(append: Append, decision: Decision, detail?: string):
   };
   if (detail !== undefined && detail !== "") {
     companion.note = `${signature}: ${detail}`;
-    if (!safeNote(companion.note)) deferNow("gate detail needs _clean_note");
+    if (!PRINTABLE.test(companion.note)) deferNow("gate detail needs _clean_note");
+    companion.note = cleanNote(companion.note).note;
   }
   append(row, companion);
 }

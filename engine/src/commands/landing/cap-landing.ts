@@ -1,0 +1,256 @@
+// `landing_recovery` (orch_review_cap.py) over the landing's ledger snapshot (#617).
+// The correction cycle, a moved range and unreadable evidence defer before the reviews lock.
+import { shellQuote } from "../../commands-dispatch/pycompat.ts";
+import { preference } from "../../core/assets.ts";
+import * as rev from "../review/entry.ts";
+import { capCmd, patchHold, projectCapHistory } from "../review/node-cap-step.ts";
+import { Defer } from "../review/report-text.ts";
+import { strict } from "./delta-ranges.ts";
+import * as ld from "./entry.ts";
+import { entryCheck, type RC } from "./node-reviews.ts";
+import { suspiciousRepo } from "./review-linked-gate.ts";
+
+type Row = rev.Row;
+type Emit = (line: string) => void;
+type Outcome = Readonly<{
+  stopped: number | null;
+  recovery: string | null;
+  final: ld.FinalRange | null;
+}>;
+type Hold = (reason: string, action: string, record?: boolean) => Outcome;
+type Stop = (reason: string, action: string) => Outcome;
+type Observed = readonly [string | undefined, string | undefined];
+
+const { truthy } = rev;
+const OPEN: Outcome = { stopped: null, recovery: null, final: null };
+const LOST_SPEND =
+  "restore the ordinary review that exhausted max_rounds with its full range and implementer, then retry";
+const LOST_VERDICT =
+  "restore the bound final verdict and its original reservation, then rerun land-check";
+const NO_HEAD = ' --head "$REVIEW_HEAD" with the current PR SHA';
+const HOLD_REASONS = new Map<unknown, string>([
+  ["ask", "post-cap-policy-hold"],
+  ["close-and-redesign", "close-and-redesign"],
+]);
+const REVIEW_NEEDED = "cap-reached-final-review-needed";
+
+const defer = (reason: string): never => {
+  throw new Defer(reason);
+};
+
+/** Every cap key match counts, whatever its label: `PR-7`, `demo#7` and the canonical ref share a cap. */
+function history(rc: RC): rev.CapHistory {
+  const { repo, ref, aliases } = rc.pol.lp;
+  const key = rev.capRefKey(ref);
+  const scoped: rev.Positioned<number>[] = [];
+  for (const [pos, raw] of rc.entries ?? defer("cap ledger snapshot")) {
+    const event = raw.get("event");
+    if (event !== "review-round" && event !== "review-cap") continue;
+    if (ld.aliasRepo(raw.get("repo"), aliases) !== repo || rev.capRefKey(raw.get("ref")) !== key)
+      continue;
+    scoped.push([pos, rev.reviewRow(raw)]);
+  }
+  return projectCapHistory(scoped, "cap adjudication history");
+}
+
+/** `coordinates` (orch_review_correction.py) read the PR range; anything it would refuse defers. */
+function checkCoordinates(rc: RC): void {
+  const { target, missingPrHead } = rc.pre.li;
+  const git = strict(rc.git);
+  const [head = "", supplied = ""] = [ld.optStr(rc.a, "head"), ld.optStr(rc.a, "base")];
+  const known = rev.isCommitSha(head) && !missingPrHead && target.kind !== "head";
+  const readable = target.fresh && target.error === "" && target.rangeError === "" && !target.moved;
+  const base = known && readable ? rev.uniqueMergeBase(git, target.tip ?? "", head) : undefined;
+  const same = () => rev.isCommitSha(supplied) && rev.uniqueMergeBase(git, supplied, head) === base;
+  if (base === undefined || base === head || (supplied !== "" && !same()))
+    defer("cap correction coordinates");
+}
+
+/** The checks of `replay_cycle` that apply before any decision; undefined lets the budget rule decide. */
+function spendHold(rc: RC, rounds: readonly Row[], limit: number): string | undefined {
+  checkCoordinates(rc);
+  const counts = rev.numberedRounds(rounds, options(rc));
+  const spend = rounds.find((r, i) => (counts[i] ?? 0) >= limit && !truthy(r.cap_decision)) ?? {};
+  const bound = [spend.base, spend.head, spend.implementer].every(truthy);
+  if (rev.runKey(spend.run_id) === undefined || !bound) return LOST_SPEND;
+  return rounds.some((r) => truthy(r.cap_cycle)) ? LOST_VERDICT : undefined;
+}
+
+const options = (rc: RC) => rc.pol.lp.options as unknown as rev.ReviewOptions;
+
+/** The round that reached the limit, when its clean review covers the landing range. */
+function limitRun(rounds: readonly Row[], rc: RC, limit: number, observed: Observed) {
+  const counts = rev.numberedRounds(rounds, options(rc));
+  const last = rounds.findLast((r, i) => counts[i] === limit && !truthy(r.cap_decision)) ?? {};
+  if (truthy(last.candidate_sha256) || truthy(last.candidate_manifest_sha256))
+    defer("cap candidate");
+  const [base, head] = observed;
+  const run = rev.runKey(last.run_id);
+  if (counts.at(-1) !== limit || run === undefined || base === undefined || head === undefined)
+    return undefined;
+  const clean = last.result === "clean" && last.dirty === false;
+  const ranged = ["scope", "old_base", "old_head"].some((k) => Object.hasOwn(last, k));
+  if (!clean || ranged || last.base !== base || last.head !== head) return undefined;
+  const numbered = rounds.map((r, i) => [i, r] as const);
+  const covers = () => rev.hasFullCoverage(numbered, base, head, { verifiedRangeDiffs: true });
+  return !truthy(last.delta_from) || covers() ? run : undefined;
+}
+
+/** A final `land` counts on its own range. Later commits need the recovery the patch allows. */
+function landed({ rc, seen, ref, stop }: Cap, observed: Observed): Outcome {
+  const { final } = seen;
+  const { li, repoDir: root } = rc.pre;
+  const head = observed[1];
+  let base = observed[0] ?? li.localTip ?? undefined;
+  if (head === undefined) {
+    const retry = ld.landCheckCommand(rc.a, [], ["head"]);
+    return stop("post-cap-head-missing", "run " + retry + NO_HEAD);
+  }
+  if (li.targetTip !== null && li.targetTip !== "") {
+    base = rev.uniqueMergeBase(strict(rc.git), li.targetTip, head);
+    if (base === undefined) {
+      const fetch = ["git", "-C", root, "fetch", "--all"].map(shellQuote).join(" ");
+      const action = `run ${fetch} and restore a unique merge base`;
+      return stop("post-cap-merge-base-unavailable", action);
+    }
+  }
+  const range = { base: String(final.base), head: String(final.head) };
+  if (base === undefined || (base === range.base && head === range.head))
+    return { stopped: null, recovery: null, final: range };
+  const target = { a: rc.a, root, repo: rc.pol.lp.repo ?? "", env: rc.o.env };
+  let action: string | undefined;
+  try {
+    action = patchHold(target, ref, final, base, head);
+  } catch (error) {
+    if (error instanceof Defer) defer("cap patch range");
+    throw error;
+  }
+  if (action === undefined) return defer("cap updated range");
+  return stop(patchReason(action), action);
+}
+
+function patchReason(action: string): string {
+  if (action.startsWith("the supplied base")) return "post-cap-base-includes-reviewed-head";
+  return action.startsWith("the PR patch") ? "post-cap-patch-changed" : "post-cap-range-ineligible";
+}
+
+type Cap = Readonly<{
+  rc: RC;
+  seen: rev.CapHistory;
+  ref: string;
+  limit: number;
+  hold: Hold;
+  stop: Stop;
+  /** `run review-round --cap …` for this item. */
+  command: (...extra: string[]) => string;
+}>;
+const some = (row: Row) => Object.keys(row).length > 0;
+
+function context(rc: RC, seen: rev.CapHistory, count: number, emit: Emit): Cap {
+  const { a, pre } = rc;
+  const { repo, ref: fallback } = rc.pol.lp;
+  const limit = options(rc).max_rounds;
+  const ref = String(rev.recordedRef(seen.rounds, seen.decision, fallback));
+  const hold: Hold = (reason, action, record = true) => {
+    const detail = `reason=${reason} rounds=${count}/${limit}`;
+    const stopped = pre.gate.hold("review-cap", action, record, emit, detail);
+    return { stopped, recovery: null, final: null };
+  };
+  const stop: Stop = (reason, action) => hold(reason, ld.HOLD + action);
+  const command = (...extra: string[]) => "run " + capCmd(a, ref, repo, pre.repoDir, ...extra);
+  return { rc, seen, ref, limit, hold, stop, command };
+}
+
+/** The command that settles the cap; a pending final review on another base first pins the range. */
+function pendingCommand({ rc, seen, command }: Cap, correcting: boolean): string {
+  const { a } = rc;
+  const { decision, final } = seen;
+  const ranged = () => command("--base", String(a.base), "--head", String(a.head));
+  if (correcting) return ranged();
+  if (!some(final) && decision.decision === "final-review") {
+    const pinned = truthy(decision.worker_run) || !truthy(a.head) || !truthy(a.base);
+    if (!pinned && a.base !== decision.base) return ranged();
+  }
+  const { decision: state } = decision;
+  const asks = (truthy(state) ? state : rc.pol.lp.options["on_cap"]) === "ask";
+  return command() + (asks ? ", then report it to the user with the evidence" : "");
+}
+
+/** The limit is spent and no decision has a verdict: only the limit round itself may still land. */
+function undecided(cap: Cap, pending: string, observed: Observed, emit: Emit): Outcome {
+  const { rc, seen, limit } = cap;
+  const run = limitRun(seen.rounds, rc, limit, observed);
+  // Python leaves a generated checkout name out of the gate history until a decision exists.
+  const generated = suspiciousRepo(ld.repoKey(rc.pre.repoDir));
+  if (generated && seen.rounds.some((r) => truthy(r.cap_decision)))
+    defer("cap identity projection");
+  if (run !== undefined) {
+    rc.a._limit_run = run;
+    return { stopped: null, recovery: pending, final: null };
+  }
+  if (generated) {
+    const stopped = rc.pre.gate.hold("review-evidence", ld.HOLD + pending, false, emit);
+    return { stopped, recovery: null, final: null };
+  }
+  const finalReview = rc.pol.lp.options["on_cap"] === "final-review";
+  return cap.stop(finalReview ? REVIEW_NEEDED : "cap-decision-needed", pending);
+}
+
+/** Runs for every ledger snapshot before the lock (`checkCap`), then again for the decision. */
+export function capLandingRecovery(rc: RC, emit: Emit): Outcome {
+  const { lp } = rc.pol;
+  const seen = history(rc);
+  const { rounds, decision, final } = seen;
+  const budget = rev.ordinaryBudget(rounds, options(rc));
+  const decided = some(decision);
+  if (!decided && !budget.capped) return OPEN;
+  // Python reports the legacy label's identity difference beside the cap.
+  if (lp.legacyItem) defer("cap legacy association");
+  if (preference(lp.approvalAssets, "review.repo_transfers") !== undefined)
+    defer("cap repository transfer");
+  const cap = context(rc, seen, budget.count, emit);
+  const state = decision.decision ?? null;
+  const reviews = state === null || state === "final-review";
+  const correcting = reviews && rev.correctionEnabled(lp.options);
+  if (correcting) {
+    if (decided) defer("cap correction cycle");
+    const lost = spendHold(rc, rounds, cap.limit);
+    if (lost !== undefined) return cap.hold("post-cap-correction-invalid", ld.HOLD + lost, false);
+  } else if (truthy(decision.cap_v1))
+    return cap.hold("post-cap-correction-disabled", rev.CORRECTION_DISABLED, false);
+  const pending = pendingCommand(cap, correcting);
+  const reason = HOLD_REASONS.get(state);
+  if (reason !== undefined || (decided && !some(final)))
+    return cap.stop(reason ?? REVIEW_NEEDED, pending);
+  const git = strict(rc.git);
+  const observed: Observed = [rev.reviewCommit(git, rc.a.base), rev.reviewCommit(git, rc.a.head)];
+  if (!some(final)) return undecided(cap, pending, observed, emit);
+  return final.cap_decision === "land"
+    ? landed(cap, observed)
+    : cap.stop("final-review-failed", cap.command("--close-and-redesign"));
+}
+
+/** The pre-lock pass, true when the cap holds. Whatever Python would raise leaves the landing to it. */
+export function checkCap(rc: RC): boolean {
+  let cap: Outcome;
+  try {
+    cap = capLandingRecovery(rc, () => undefined);
+  } catch (error) {
+    if (error instanceof Defer) throw error;
+    return defer("cap history");
+  }
+  if (cap.stopped !== null || cap.recovery !== null || cap.final !== null) checkEvidenceRows(rc);
+  return cap.stopped !== null;
+}
+
+/**
+ * The row check `landingReview` repeats under the lock: an unsupported label must defer before it, and
+ * Python holds one that shares the item's number before it reads the cap.
+ */
+function checkEvidenceRows(rc: RC): void {
+  const { prepared } = rc.pre;
+  if (prepared === null) return;
+  const issues = prepared.state.linked_issues;
+  const check = entryCheck(rc.a, rc.pol.lp, rc.git, rc.o.env, false, issues);
+  for (const [, raw] of rc.entries ?? []) check(rev.reviewRow(raw, { allowFloat: true }));
+}
