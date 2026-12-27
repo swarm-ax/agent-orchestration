@@ -32,18 +32,18 @@ function ctx(overrides: Partial<RouteContext> = {}): RouteContext {
   };
 }
 
-void test("registry records land-check alongside the dispatched commands", () => {
+void test("registry lists every dispatched command once", () => {
   assert.deepEqual(
     [...PORTED_COMMANDS],
-    [HOOK, ...SLICE_A_COMMANDS, ...SLICE_B_COMMANDS, ...SLICE_C_COMMANDS, "land-check"],
+    [HOOK, ...SLICE_A_COMMANDS, ...SLICE_B_COMMANDS, ...SLICE_C_COMMANDS],
   );
 });
 
-void test("land-check stays on the bridge even with a native override", () => {
+void test("land-check honors a native override", () => {
   const settings = assets({ engine: "ts", slice_overrides: { "land-check": "native" } });
   const route = routeCommand("land-check", ctx({ assets: settings }));
-  assert.equal(route.runtime, "python-bridge");
-  assert.equal(route.reason, "command not ported");
+  assert.equal(route.runtime, "native");
+  assert.equal(route.reason, "explicit");
 });
 
 void test("precedence table", () => {

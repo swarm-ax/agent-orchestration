@@ -343,6 +343,43 @@ await test("a Slice C command is handled in TypeScript on an empty host", () => 
   expectHandled(["plan-check", "missing.md"], { AO_ENGINE: "ts" });
 });
 
+await test("land-check handles a GitHub hold only in ts before stage approval", () => {
+  const dir = sandbox();
+  try {
+    const args = [
+      "land-check",
+      "--ref",
+      "item-7",
+      "--risk",
+      "low",
+      "--target",
+      "github.com/maintainers/orchard#7",
+      "--adapter",
+      "github",
+      "--operation",
+      "merge",
+    ];
+    const ts = viaCli(args, dir, { AO_ENGINE: "ts" });
+    const py = viaCli(args, dir, { AO_ENGINE: "python", PATH: process.env.PATH });
+    assert.equal(ts.status, 3, ts.stderr);
+    assert.deepEqual([ts.status, ts.stdout, ts.stderr], [py.status, py.stdout, py.stderr]);
+    const hybrid = viaCli(args, dir, {
+      AO_ENGINE: "hybrid",
+      AO_ENGINE_SHADOW: "0",
+      PATH: dir.bin,
+      RECORD: join(dir.cwd, "record"),
+    });
+    assert.equal(hybrid.stdout, "bridge-ran\n", hybrid.stderr);
+    const folder = join(dir.home, ".local/state/agent-orchestration/engine-calls");
+    const calls = readdirSync(folder)
+      .map((file) => readFileSync(join(folder, file), "utf8"))
+      .join("");
+    assert.match(calls, /"defer":"stage not approved"/);
+  } finally {
+    dir.done();
+  }
+});
+
 await test("the default engine and an explicit python pin run the Python bridge", () => {
   expectBridge(["classify", ...rubric], {});
   expectBridge(["classify", ...rubric], {}, engine("python"));

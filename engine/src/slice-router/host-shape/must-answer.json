@@ -1267,7 +1267,7 @@
   },
   {
     "args": ["land-check", "--ref", "item-7", "--risk", "low"],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: reviewer selection: provider aliases need the harness view",
     "stage": 4
   },
   {
@@ -2173,7 +2173,7 @@
   },
   {
     "args": ["land-check", "--plan", "--ref", "item-7", "--risk", "low"],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: land-check --plan is not ported",
     "stage": 4
   },
   {
@@ -2190,7 +2190,8 @@
       "--operation",
       "merge"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
+    "exitCode": 3,
     "stage": 4
   },
   {
