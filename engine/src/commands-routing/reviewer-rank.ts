@@ -264,12 +264,9 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   const { catalog, resolve, now } = host;
   const { assets: given, shared, poolId, rows } = viewed(host.assets, host.rows);
   models.checkView(given);
-  const grants = requireDefaults(
-    given,
-    catalog,
-    { complexity: call.complexity, risk: call.risk },
-    call.untracked,
-  );
+  const worker = implementing && call.coordination === undefined;
+  const task = { complexity: call.complexity, risk: call.risk };
+  const grants = requireDefaults(given, catalog, task, call.untracked, worker);
   const assets = cooled(given, rows, resolve, now);
   const hasCooldown = assets !== given;
   const author = implementing ? undefined : models.resolveImplementer(catalog, call.implementer);
@@ -394,5 +391,7 @@ export function rankReviewer(call: RankCall, host: SelectHost): Pick {
 
 export function orderOffers(catalog: models.Catalog, rows: Row[]): void {
   supersede(catalog, rows);
-  rows.sort((a, b) => before(a.key, b.key));
+  rows.sort(
+    (a, b) => Number(a.demoted === true) - Number(b.demoted === true) || before(a.key, b.key),
+  );
 }

@@ -79,7 +79,8 @@ function predecessors(catalog: models.Catalog): Map<string, string> {
 /** `_apply_superseded_tie_break`: a successor wins when the key up to the score ties. */
 export function supersede(catalog: models.Catalog, rows: Row[]): void {
   const older = predecessors(catalog);
-  const bucket = (row: Row) => [...row.key.slice(0, 5), ...row.key.slice(6, -2)].join();
+  const bucket = (row: Row) =>
+    [Number(row.demoted === true), ...row.key.slice(0, 5), ...row.key.slice(6, -2)].join();
   const beaten = new Map<string, Set<string>>();
   for (const row of rows) {
     const seen = new Set([row.id]);

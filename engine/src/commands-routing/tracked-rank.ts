@@ -2,7 +2,7 @@
 // write as a reviewer, with implementer ranking and receipt details.
 import { dueFollowups } from "../outcomes/entry.ts";
 import { pausedFollowups } from "./followup-pauses.ts";
-import { calibrated, capabilityLine, type Evidence } from "./history.ts";
+import { markHandbacks, calibrated, capabilityLine, type Evidence } from "./history.ts";
 import { dispatchRef, noteLines, pickable } from "./rank.ts";
 import { previewNotes } from "./reviewer-preview.ts";
 import {
@@ -17,11 +17,11 @@ import {
 } from "./reviewer-rank.ts";
 import { requireImplementerDefaults } from "./reviewer-view.ts";
 import type { SelectHost } from "./select-host.ts";
-import { breakdown, checkHandbacks, measuredOrder } from "./tracked-cost.ts";
+import { breakdown, measuredOrder } from "./tracked-cost.ts";
 import { deferNow } from "./types.ts";
 
 function ranked(scan: Scanned, evidence: Evidence, harness: string) {
-  checkHandbacks(evidence);
+  const notes = markHandbacks(scan.rows, evidence);
   orderOffers(evidence.catalog, scan.rows);
   const { order, measured } = measuredOrder(scan.rows, evidence);
   const result = calibrated(scan.rows, evidence, order);
@@ -32,7 +32,7 @@ function ranked(scan: Scanned, evidence: Evidence, harness: string) {
     row.provider,
     harness,
   );
-  const notes = [...result.lines];
+  notes.push(...result.lines);
   if (advisory !== undefined) notes.push(advisory);
   notes.push(...spareAdvisory(scan), ...noteLines(scan.notes));
   if (result.applied) measured.clear();
