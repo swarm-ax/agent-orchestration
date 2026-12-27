@@ -9,6 +9,7 @@ import {
 import {
   admitDiscovery,
   trackedForm,
+  specialImplementer,
   badPairs,
   badPairsNote,
   checkedDiscoveryPairs,
@@ -127,6 +128,7 @@ function itemCall(
   const call = {
     range,
     explicit: role !== "",
+    plan: flags.has("--plan") ? text(flags, "--plan") : undefined,
     available: pairs,
     context,
     discovery,
@@ -262,7 +264,6 @@ function selectWithOffers(
     : res;
 }
 
-const IMPLEMENTER = ["--surface-rule", "--prefer-family", "--plan"];
 function implementerForm(flags: Flags, pairs: readonly string[], env: RoutingEnv): RoutingResult {
   const excluded = ["--phase", "--current", "--rubric", "--repo", "--repo-dir", "--run-id"];
   if (excluded.some((key) => flags.has(key)) || flags.has("--ref") !== flags.has("--plan"))
@@ -320,7 +321,7 @@ function evaluateSelection(
 ): RoutingResult {
   const { pairs } = resolved;
   const phased = ["--phase", "--current"].some((key) => flags.has(key));
-  if (IMPLEMENTER.some((key) => flags.has(key))) return implementerForm(flags, pairs, env);
+  if (specialImplementer(flags)) return implementerForm(flags, pairs, env);
   if (flags.has("--ui")) deferNow("--ui needs Python");
   const item = itemFlag(flags, env);
   if (item !== undefined) return selectItem(item, flags, request, resolved, env);
