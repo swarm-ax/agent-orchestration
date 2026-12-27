@@ -512,14 +512,16 @@ def _eval_move_for_entry(modules: ScopeModules, request, entry, req_kind, cand_k
     return moves.evaluate_move(moves.MoveEndpoint(req_auth, req_path, req_kind.item, resolved_project, _complete_forge(modules.kind, req_kind), req_ver, req_kind.failure_code is c.DerivationFailure.CONTRADICTORY), moves.MoveEndpoint(c_auth, c_path, cand_kind.item, cand_canon, _complete_forge(modules.kind, cand_kind), c_ver, cand_kind.failure_code is c.DerivationFailure.CONTRADICTORY), moves.MoveContext(transfers, common, eff_remotes, opts.contradictory_move_evidence, opts.ambiguous_move_endpoints))
 
 
-def _classify_row_via_kind(modules: ScopeModules, req_row_eval, entry, all_rows, request, move_dec, transfers, opts, alias_map, loc_res, cur_dec):
+def _classify_row_via_kind(modules: ScopeModules, req_row_eval, entry, cohorts, request, move_dec, transfers, opts, alias_map, loc_res, cur_dec):
     c, kind_mod, moves = modules.contract, modules.kind, modules.moves
     S, R = c.SameItem, c.Reason
-    req_k, cand_k, cohort = req_row_eval, entry.row, all_rows
+    cohort, cohort_rows, transfer_cohorts = cohorts
+    req_k, cand_k = req_row_eval, entry.row
     if move_dec is not None and move_dec.outcome is moves.MoveOutcome.VERIFIED_TRANSFER and move_dec.representative:
         rep_auth, _, rep_path = move_dec.representative.partition("/")
         req_k, cand_k = _remap_row_for_transfer(c, req_row_eval, rep_auth, rep_path), _remap_row_for_transfer(c, entry.row, rep_auth, rep_path)
-        cohort = tuple(_remap_row_for_transfer(c, r, rep_auth, rep_path) if (isinstance(r.derivation.authority, c.Valid) and isinstance(r.derivation.path, c.Valid) and transfers.canonical_endpoint(f"{r.derivation.authority.value}/{r.derivation.path.value}") == move_dec.representative) else r for r in all_rows)
+        if (cohort := transfer_cohorts.get(move_dec.representative)) is None:
+            cohort = transfer_cohorts[move_dec.representative] = tuple(kind_mod.classify_row(c, _remap_row_for_transfer(c, r, rep_auth, rep_path) if (isinstance(r.derivation.authority, c.Valid) and isinstance(r.derivation.path, c.Valid) and transfers.canonical_endpoint(f"{r.derivation.authority.value}/{r.derivation.path.value}") == move_dec.representative) else r, aliases=alias_map, proven_domain=opts.proven_domain) for r in cohort_rows)
     cls = kind_mod.classify_pair(c, req_k, cand_k, reader=opts.reader, cohort=cohort, aliases=alias_map, proven_domain=opts.proven_domain, d1a=request.d1a, explicit_ref=request.explicit_ref, native_issue_syntax_request=request.native_issue_syntax, native_issue_syntax_candidate=entry.native_issue_syntax, current=cur_dec)
     kid, deny_only = cls.identity, bool(loc_res is not None and loc_res.deny_only)
     if kid.relation is S.SAME and not deny_only:
@@ -624,7 +626,7 @@ def _classify_stream_entry(modules, idx, entry, ctx) -> ScopeItem:
         return edge_item
     if _complete_local(modules.kind, ctx["req_kind"]) and _complete_local(modules.kind, cand_kind) and ctx["req_kind"].item != cand_kind.item and _scope_clean_spelling(ctx["req_kind"].item) == _scope_clean_spelling(cand_kind.item):
         return mk(ScopeOutcome.UNRESOLVED_MISSING_PROOF, c.Identity(S.UNRESOLVED, R.MISSING_PROOF), comp="local_id", reason="lossy_local_collision")
-    out, kid, comp, rsn, deny, cr, d1a_b, ref_b = _classify_row_via_kind(modules, ctx["req_row_eval"], entry, ctx["all_rows"], request, move_dec, ctx["transfers"], opts, ctx["alias_map"], loc_res, cur_dec)
+    out, kid, comp, rsn, deny, cr, d1a_b, ref_b = _classify_row_via_kind(modules, ctx["req_row_eval"], entry, ctx["cohorts"], request, move_dec, ctx["transfers"], opts, ctx["alias_map"], loc_res, cur_dec)
     return mk(out, kid, comp=comp, reason=rsn, deny=deny, cr=cr, d1a=d1a_b, ref=ref_b, mv=move_dec)
 
 
@@ -664,6 +666,10 @@ def project_scope(modules: ScopeModules, request: ScopeRequest, entries: Sequenc
     req_kind = _effective_request_kind(modules, kind_mod.classify_row(c, req_row_eval, aliases=alias_map, proven_domain=opts.proven_domain, native_issue_syntax=request.native_issue_syntax), request, opts.proven_domain)
     cand_kinds = {idx: kind_mod.classify_row(c, e.row, aliases=alias_map, proven_domain=opts.proven_domain, native_issue_syntax=e.native_issue_syntax) for idx, e in enumerate(stream)}
     transfers = opts.transfers if opts.transfers is not None else moves.TransferMapResult(valid=True, transfers=(), errors=())
+    # Only rows naming a requested item can join a cohort; classify them once, not once per candidate (#2347).
+    req_items = {x for x in (req_kind.item, getattr(request.d1a, "item", None), getattr(request.explicit_ref, "item", None)) if x}
+    cohort = [(kind_mod.classify_row(c, e.row, aliases=alias_map, proven_domain=opts.proven_domain) if e.native_issue_syntax else cand_kinds[idx], e.row) for idx, e in enumerate(stream)]
+    cohort = [(f, r) for f, r in cohort if not req_items or (f.item in req_items if f.item is not None else req_items.intersection(f.discovered_items))]
     ctx = {
         "opts": opts,
         "request": request,
@@ -689,7 +695,7 @@ def project_scope(modules: ScopeModules, request: ScopeRequest, entries: Sequenc
         "issue_blockers": issue_blockers,
         "issue_hits": issue_hits,
         "req_row_eval": req_row_eval,
-        "all_rows": tuple(e.row for e in stream),
+        "cohorts": (tuple(f for f, _ in cohort), tuple(r for _, r in cohort), {}),
     }
     items = [_classify_stream_entry(modules, idx, entry, ctx) for idx, entry in enumerate(stream)]
     return _finalize_snapshot(modules, request, resolved_project, manual_res, items, plan_refsw=_sanitize_edge_result(modules, plan_refsw), linked_issue=_sanitize_edge_result(modules, linked_issue), owner_match=_sanitize_edge_result(modules, owner_match), verified_cands=verified_cands, reader=opts.reader)

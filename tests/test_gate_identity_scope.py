@@ -8,6 +8,7 @@ import random
 import time
 from types import MappingProxyType
 import unittest
+from unittest.mock import patch
 
 from tests._orch_test_support import orch
 from tools import repo_gate_imports
@@ -317,6 +318,47 @@ class DecisionOrderNineRowMatrixTests(unittest.TestCase):
         # No transitive closure of weak spellings: bare #41 does not connect unrelated beta repo
         snap_nt = scope_mod.project_scope(MODULES, req, (make_entry("#41", digest="d-bare", pos=0, project="alpha", remotes=()), make_entry(f"{REPO_B}#41", digest="d-unrel", pos=1, project="beta", remotes={REPO_B})))
         self.assertEqual([it.outcome for it in snap_nt.items], [scope_mod.ScopeOutcome.UNRESOLVED_MISSING_PROOF, scope_mod.ScopeOutcome.OUTSIDE_NO_LOCALITY])
+
+
+class CohortClassificationCostTests(unittest.TestCase):
+    """#2347: a ref with many matching rows must not reclassify the stream once per match."""
+
+    def _stream(self):
+        kwargs = {"project": "alpha", "remotes": {REPO_A}}
+        matching = [make_entry(f"{REPO_A}#41", digest=f"d-{i}", pos=i, native_issue_syntax=i % 3 == 0, **kwargs) for i in range(30)]
+        matching.append(make_entry(f"https://{REPO_A}/pull/41", digest="d-pr", pos=30, **kwargs))
+        matching.append(make_entry("41", digest="d-short", pos=31, stored="legacy", project="alpha"))
+        others = [make_entry(f"{REPO_A}#{100 + i}", digest=f"o-{i}", pos=40 + i, **kwargs) for i in range(30)]
+        return tuple(matching + others)
+
+    def _project(self, ref, stream):
+        row = derive_row(ref, project="alpha", stored="input", remotes={REPO_A})
+        return scope_mod.project_scope(MODULES, scope_mod.ScopeRequest(row, ref, project="alpha"), stream)
+
+    def test_row_classifications_grow_with_the_stream_not_with_matches_times_stream(self):
+        stream = self._stream()
+        with patch.object(kind_mod, "classify_row", wraps=kind_mod.classify_row) as classify:
+            snap = self._project(f"{REPO_A}#41", stream)
+        self.assertGreaterEqual(len([it for it in snap.items if it.candidate]), 30)
+        self.assertLessEqual(classify.call_count, 5 * len(stream))
+
+    def test_prefiltered_cohort_decides_like_the_whole_stream(self):
+        stream = self._stream()
+        rows = tuple(e.row for e in stream)
+        classify_pair = kind_mod.classify_pair
+
+        def whole_stream(*args, **kwargs):
+            return classify_pair(*args, **{**kwargs, "cohort": rows})
+
+        for ref in (f"{REPO_A}#41", f"https://{REPO_A}/pull/41", f"https://{REPO_A}/issues/41"):
+            with self.subTest(ref=ref):
+                with patch.object(kind_mod, "classify_pair", side_effect=whole_stream):
+                    expected = self._project(ref, stream)
+                actual = self._project(ref, stream)
+                self.assertEqual(
+                    [(it.outcome, it.identity, it.reason_code) for it in actual.items],
+                    [(it.outcome, it.identity, it.reason_code) for it in expected.items],
+                )
 
 
 class MandatoryB4LocalityMoveInteractionTests(unittest.TestCase):

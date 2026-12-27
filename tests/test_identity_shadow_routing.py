@@ -175,8 +175,10 @@ class SingleSnapshotAndFailSafeTests(unittest.TestCase):
                     admission.validate_effect(orch)
                 self.assertEqual(router.ensure_bundle(orch).count_view.spend_limit, 1)
                 _git(repo, "remote", "set-url", "origin", "https://forge.example/new/checkout.git")
-                with self.assertRaisesRegex(ValueError, "identity evidence changed"):
-                    admission.validate_effect(orch)
+                with patch.object(scope_io, "project_ledger_scope", wraps=real_project) as doomed:
+                    with self.assertRaisesRegex(ValueError, "identity evidence changed"):
+                        admission.validate_effect(orch)
+                self.assertEqual(doomed.call_count, 0, "drift refuses without projecting under the locks")
                 self.assertNotEqual(prior.fetch_remotes, router.ensure_bundle(orch).fetch_remotes)
                 self.assertEqual(ledger.read_text().splitlines(), rows_after)
 
