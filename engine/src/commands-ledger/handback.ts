@@ -5,8 +5,8 @@ import { repoOf } from "../commands/ledger/log-repo.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
+import { handbackQuery, plainRef } from "./handback-query.ts";
 import { handbackReport, pyRepr } from "./handback-report.ts";
-import { plainRef } from "./history.ts";
 import { climbs, isMissingPath, requireEmptySandbox } from "./sandbox.ts";
 import {
   deferNow,
@@ -25,6 +25,7 @@ const HANDBACK: Spec = {
     "--report": null,
     "--receipt": null,
     "--run-id": null,
+    "--assets": null,
   },
   switches: ["--expect-pr", "--design-block"],
   required: ["--ref"],
@@ -58,9 +59,9 @@ function rerun(flags: Flags, designBlock = true): string {
 }
 
 /**
- * `orch.py handback`: flag refusals, a query with no archived receipt, a missing report file, and
+ * `orch.py handback`: flag refusals, archived receipt queries, a missing report file, and
  * non-logging reports without a receipt (including on real hosts with `assets.yaml`). Anything that
- * records a row or runs the receipt engine defers.
+ * records a row defers.
  */
 export function runHandback(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
@@ -69,14 +70,18 @@ export function runHandback(argv: readonly string[], env: LedgerEnv): LedgerComm
     if (ref.trim() === "") deferNow("blank ref");
     const query = text(flags, "--query");
     const report = text(flags, "--report");
+    if (query === "" && flags.has("--assets")) deferNow("flag needs argparse");
     const others = ["--receipt", "--expect-pr", "--design-block"].some((name) => flags.has(name));
     if ((query === "" && report === "") || (query !== "" && (report !== "" || others)))
       refuse("run handback --ref ITEM with --report FILE or --query errors|summary");
     if (!plainRef.test(ref)) deferNow("ref needs the cleaning rules");
-    if (query !== "") {
-      requireEmptySandbox(env);
-      refuse("submit a receipt with handback --ref ITEM --report FILE before querying it");
-    }
+    if (query === "summary" || query === "errors")
+      return handbackQuery(
+        { ...env, assetsPath: text(flags, "--assets") || env.assetsPath },
+        ref,
+        query,
+        flags.has("--run-id") ? text(flags, "--run-id") : undefined,
+      );
     if ([report, text(flags, "--receipt"), env.assetsPath].some(climbs))
       deferNow("a path with .. needs Python");
     if (isMissingPath(env, report)) {

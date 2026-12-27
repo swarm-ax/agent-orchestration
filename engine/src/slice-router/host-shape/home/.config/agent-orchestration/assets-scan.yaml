@@ -1,0 +1,4 @@
+# Handback query fixture: use the shared ledger without invoking the projection.
+preferences:
+  ledger:
+    index: false
