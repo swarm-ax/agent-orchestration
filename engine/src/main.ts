@@ -3,6 +3,8 @@ import { readSync } from "node:fs";
 import process from "node:process";
 
 import type { SelectCapture } from "./commands/ops/discover.ts";
+import { helpText } from "./commands/shared/help.ts";
+import { selectionHelp } from "./commands/shared/selection-help.ts";
 import { dispatch, dispatchAndWait } from "./dispatcher.ts";
 import { contractStream } from "./encoding.ts";
 import { reviewStream } from "./reviews.ts";
@@ -108,6 +110,14 @@ async function runCommand(
     | undefined,
   native: boolean | undefined,
 ): Promise<number | undefined> {
+  const [command, ...args] = argv;
+  if (command !== undefined && args.length === 1 && Object.hasOwn(selectionHelp, command)) {
+    const help = helpText(command, args);
+    if (help !== undefined) {
+      process.stdout.write(help);
+      return 0;
+    }
+  }
   const selectCapture = argv[0] === "select" ? {} : undefined;
   const done = await ported?.(argv, selectCapture);
   if (done !== undefined) return done;

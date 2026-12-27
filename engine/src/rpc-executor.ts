@@ -218,7 +218,7 @@ function parserReply(
   caller: Caller,
 ): Reply | typeof defer | undefined {
   if (argv.includes("--help") || argv.includes("-h")) {
-    const stdout = helpText(command as Parameters<typeof helpText>[0], argv, caller.env);
+    const stdout = helpText(command, argv, caller.env);
     return stdout === undefined
       ? defer
       : { jsonrpc: "2.0", id, result: { status: 0, stdout, stderr: "", writes: false } };
