@@ -115,7 +115,7 @@ const plain = (value: PyJson): unknown =>
       : value;
 
 /** `parsed["Review-options"]`: the typed value, or null when Python rejects it. */
-function reviewOptionsField(raw: string): Readonly<Record<string, unknown>> | null {
+export function reviewOptionsField(raw: string): Readonly<Record<string, unknown>> | null {
   const found = typed("Review-options", raw);
   if (found === undefined) return null;
   const [options] = found;

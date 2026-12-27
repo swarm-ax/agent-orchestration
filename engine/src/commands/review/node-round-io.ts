@@ -61,9 +61,10 @@ export function nodeTarget(
   s: h.RoundAssets,
   env: h.Env,
   emit: h.Print,
+  cached?: import("./refs.ts").Git,
 ): RoundTarget {
   if (h.isSet(a.forge_state)) h.defer("--forge-state is not ported");
-  const git = checkoutGit({ cwd: root, env });
+  const git = cached ?? checkoutGit({ cwd: root, env });
   const net = (_x: string): never => h.defer("target tip requires network or unported policy");
   const ports = {
     lsRemote: (_r: string): string | null => net(_r),
@@ -81,6 +82,7 @@ export function nodeTarget(
     snapshotTip: net,
     ports,
   });
+  if (t.error.includes("post_cap_fix_review")) h.defer("post_cap_fix_review");
   for (const w of t.warnings) emit(`warning: ${w}`);
   if (t.rangeError !== "")
     emit(`warning: target policy unused: ${t.rangeError}, so the checkout policy applies`);
@@ -98,7 +100,7 @@ export function portedLocalRef(rawRef: unknown, clean: string): string | undefin
   if (raw !== "" && !h.CTRL.test(raw) && (portedRef(raw) || plainLabel(raw, clean))) return raw;
   return undefined;
 }
-export function decorateLocal(row: h.Row, rawRef?: unknown): h.Row {
+export function decorateLocal(row: h.Row, rawRef?: unknown, identity?: h.Row): h.Row {
   const [label, repo] = [row.ref, row.repo];
   if (
     row.event === "gate" ||
@@ -107,6 +109,7 @@ export function decorateLocal(row: h.Row, rawRef?: unknown): h.Row {
   )
     return row;
   if (!h.isStr(label) || !h.isStr(repo)) return row;
+  if (identity) return { ...row, ref_identity: identity };
   const id = portedLocalRef(rawRef, label);
   return id !== undefined
     ? { ...row, ref_identity: refIdentity(repo, id) }

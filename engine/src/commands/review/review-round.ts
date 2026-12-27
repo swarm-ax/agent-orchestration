@@ -152,6 +152,9 @@ interface Round {
   readonly path: string;
 }
 
+export const inspectsTarget = (a: Row): boolean =>
+  !truthy(a.cap) && (truthy(a.base) || truthy(a.brief));
+
 /** `_review_round` up to its ledger snapshot: the round's checkout, or the exit code it printed. */
 function opening<G>(a: Row, ports: RoundPorts<G>): Round | number {
   const seen: {
@@ -174,8 +177,7 @@ function opening<G>(a: Row, ports: RoundPorts<G>): Round | number {
     isDir: ports.isDir,
     defaultRepoDir: ports.defaultRepoDir,
     skillHold: (repoDir) => {
-      const inspected = !truthy(a.cap) && (truthy(a.base) || truthy(a.brief));
-      seen.target = inspected ? ports.target(repoDir, assets(), ports.print) : undefined;
+      seen.target = inspectsTarget(a) ? ports.target(repoDir, assets(), ports.print) : undefined;
       return seen.target?.skillHold;
     },
     logRepo: (repoDir) => ports.logRepo(repoDir, assets()),

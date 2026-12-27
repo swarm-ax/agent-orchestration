@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { runPython } from "./cra5a-fixtures.process.test.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
 import { BOUND, ledger, NOW, RECEIPT, SEL } from "./selection-harness.process.test.ts";
 
@@ -21,7 +22,7 @@ interface Case {
   readonly nonGit?: boolean;
   readonly assets?: string;
   readonly recordedRepo?: string;
-  readonly expected?: "refuse" | "defer";
+  readonly expected?: "refuse" | "defer" | "Repo-name needs Python";
 }
 const origins = {
   "HTTPS origin": "https://example.invalid/owner/demo.git",
@@ -33,6 +34,14 @@ const origins = {
   "HTTP origin": "http://example.invalid/owner/demo.git",
   "file URL origin": "file:///srv/git/demo.git",
   "local path origin": "/srv/git/demo.git",
+};
+const chained = {
+  policy: "demo",
+  boundRepo: "previous-demo",
+  receiptRepo: "old-demo",
+  recordedRepo: "demo",
+  assets:
+    "preferences:\n  ledger:\n    repo_aliases:\n      old-demo: previous-demo\n      previous-demo: demo\n",
 };
 const cases: Readonly<Record<string, Case>> = {
   "foreign receipt without explicit name": {
@@ -57,16 +66,17 @@ const cases: Readonly<Record<string, Case>> = {
     origin: "https://example.invalid/owner/invalid%XY.git",
     boundRepo: ".demo",
   },
-  "padded explicit name": { policy: "demo", explicit: " demo " },
-  "padded explicit alias and chained aliases": {
+  "padded explicit name": {
     policy: "demo",
-    explicit: " old-demo ",
-    boundRepo: "previous-demo",
-    receiptRepo: "old-demo",
-    recordedRepo: "demo",
-    assets:
-      "preferences:\n  ledger:\n    repo_aliases:\n      old-demo: previous-demo\n      previous-demo: demo\n",
+    explicit: " demo ",
+    expected: "Repo-name needs Python",
   },
+  "padded explicit alias and chained aliases": {
+    ...chained,
+    explicit: " old-demo ",
+    expected: "Repo-name needs Python",
+  },
+  "explicit alias and chained aliases": { ...chained, explicit: "old-demo" },
   "git state override defers": {
     policy: "demo",
     receiptRepo: "foreign",
@@ -94,7 +104,7 @@ const cases: Readonly<Record<string, Case>> = {
     boundRepo: ".hidden",
     expected: "refuse",
   },
-  "non-Git directory cannot identify a checkout": { nonGit: true, expected: "refuse" },
+  "non-Git directory uses Python’s directory name fallback": { nonGit: true, expected: "defer" },
   "hidden origin falls through": { origin: "https://example.invalid/owner/.hidden.git" },
   "worktree-shaped origin falls through": { origin: "https://example.invalid/owner/wt-123.git" },
   "unknown origin falls through": { origin: "https://example.invalid/owner/unknown.git" },
@@ -173,7 +183,6 @@ for (const [label, scenario] of [...Object.entries(cases), ...originCases]) {
     let head = "a".repeat(40);
     if (scenario.nonGit !== true) {
       git("init", "-b", "main");
-      if (scenario.origin !== undefined) git("remote", "add", "origin", scenario.origin);
       if (scenario.policy !== undefined)
         writeFileSync(
           join(repoDir, "AGENTS.md"),
@@ -182,6 +191,11 @@ for (const [label, scenario] of [...Object.entries(cases), ...originCases]) {
       git("add", ".");
       git("commit", "--allow-empty", "-m", "fixture");
       head = git("rev-parse", "HEAD");
+      if (scenario.origin !== undefined) {
+        git("remote", "add", "origin", scenario.origin);
+        git("update-ref", "refs/remotes/origin/main", head);
+        git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      }
     }
     if (scenario.unreadablePolicy === true) mkdirSync(join(cwd, "AGENTS.md"));
     const boundRepo = scenario.boundRepo ?? "demo";
@@ -195,36 +209,53 @@ for (const [label, scenario] of [...Object.entries(cases), ...originCases]) {
       catalog,
       "models:\n  - {id: gpt-6-3-astra, family: f1}\n  - {id: impl-x, family: f2}\n",
     );
-    const result = runReviewRoundCommand(
-      [
-        "--ref",
-        "v1",
-        "--repo-dir",
-        repoDir,
-        "--assets",
-        assets,
-        "--ledger",
-        path,
-        "--head",
-        head,
-        "--selection",
-        SEL,
-        "--implementer",
-        "impl-x",
-        "--catalog",
-        catalog,
-        "--result",
-        "clean",
-        "--now",
-        NOW,
-        ...(scenario.explicit === undefined ? [] : ["--repo-name", scenario.explicit]),
-      ],
-      {
+    const args = [
+      "--ref",
+      "v1",
+      "--repo-dir",
+      repoDir,
+      "--assets",
+      assets,
+      "--ledger",
+      path,
+      "--head",
+      head,
+      "--selection",
+      SEL,
+      "--implementer",
+      "impl-x",
+      "--catalog",
+      catalog,
+      "--result",
+      "clean",
+      "--now",
+      NOW,
+      ...(scenario.explicit === undefined ? [] : ["--repo-name", scenario.explicit]),
+    ];
+    function checkPythonProject() {
+      if (scenario.nonGit !== true && scenario.subdirectory === undefined) return;
+      const oracle = join(dir, "oracle.jsonl");
+      writeFileSync(oracle, before);
+      const py = runPython(
         cwd,
-        env: scenario.gitIndex === true ? { ...env, GIT_INDEX_FILE: join(dir, "index") } : env,
-      },
-    );
-    if (scenario.expected === "defer") {
+        args.map((v) => (v === path ? oracle : v)),
+        { ...env, PATH: env.PATH ?? "", TMPDIR: env.TMPDIR ?? tmpdir() },
+      );
+      assert.equal(py.rc, 0, py.stdout);
+      const row = JSON.parse(
+        readFileSync(oracle, "utf8").trimEnd().split("\n").at(-1) ?? "{}",
+      ) as typeof BOUND;
+      assert.equal(row.repo, boundRepo);
+      assert.equal(row.event, "review-round");
+    }
+    checkPythonProject();
+    const result = runReviewRoundCommand(args, {
+      cwd,
+      env: scenario.gitIndex === true ? { ...env, GIT_INDEX_FILE: join(dir, "index") } : env,
+    });
+    if (scenario.expected === "Repo-name needs Python") {
+      assert.deepEqual(result, { status: "defer", reason: scenario.expected });
+    } else if (scenario.expected === "defer") {
       assert.equal(result.status, "defer", JSON.stringify(result));
     } else {
       assert.equal(result.status, "handled", JSON.stringify(result));

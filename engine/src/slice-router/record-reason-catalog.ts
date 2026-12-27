@@ -500,5 +500,8 @@ export const STATIC_REASON_JSON = String.raw`[
   "worktree preferences need Python", "worktree summary present", "worktree summary timestamp needs Python",
   "worktree summary uid check needs Python", "worktrees GitHub override needs Python", "worktrees arguments need Python",
   "worktrees encoding needs Python", "worktrees git environment needs Python", "worktrees path needs Python",
-  "worktrees policy needs Python", "worktrees preferences need Python", "write_receipt", "year out of range"
+  "worktrees policy needs Python", "worktrees preferences need Python", "write_receipt", "year out of range", "archive changed", "invalid assets", "local ref collision", "malformed review ledger",
+  "missing review ledger directory", "mixed review ref spellings", "non-ASCII review ref", "noncanonical review ref",
+  "repo_transfers needs Python", "review inputs changed", "unmatched review ref", "unported review history", "unreadable assets",
+  "unsupported review inputs", "unsupported review ref", "unverified review history"
 ]`;
