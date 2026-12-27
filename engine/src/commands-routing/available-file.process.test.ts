@@ -34,6 +34,25 @@ const pairsText = [
 
 const ranked: Case[] = [
   {
+    name: "UTF-8 capability labels and descriptions match Python",
+    args: ["--available", "@unicode.json", "--complexity", "standard", "--risk", "low"],
+    assets: plain,
+    files: {
+      "unicode.json": JSON.stringify({
+        displayName: "Équipe · 中文 — 🚀 … 𐐷",
+        notes: "Accented résumé",
+        providers: [
+          {
+            providerInstanceId: "claude",
+            canRunChildTask: true,
+            label: "模型 · Claude",
+            models: [{ id: "claude-opus-5-5", displayName: "Opus — 🚀", description: "… café" }],
+          },
+        ],
+      }),
+    },
+  },
+  {
     name: "select @caps.json capabilities discovery",
     args: ["--available", "@caps.json", "--complexity", "standard", "--risk", "low"],
     assets: plain,
@@ -134,11 +153,62 @@ const ranked: Case[] = [
 
 const deferred: Case[] = [
   {
+    name: "non-ASCII pairs comment defers",
+    args: ["--available", "@pairs.txt", "--complexity", "standard", "--risk", "low"],
+    assets: null,
+    files: { "pairs.txt": "claude:opus # café\n" },
+    reason: "discovery file holds non-ASCII text",
+  },
+  {
+    name: "non-ASCII provider ID defers before trimming",
+    args: ["--available", "@ids.json", "--complexity", "standard", "--risk", "low"],
+    assets: null,
+    files: {
+      "ids.json":
+        '{"providers":[{"providerInstanceId":"claude ","canRunChildTask":true,"models":["m"]}],"label":"é"}',
+    },
+    reason: "discovery file holds non-ASCII text",
+  },
+  {
+    name: "non-ASCII model ID in capabilities defers",
+    args: ["--available", "@ids.json", "--complexity", "standard", "--risk", "low"],
+    assets: null,
+    files: {
+      "ids.json": '{"providers":[{"id":"claude","canRunChildTask":true,"models":["modèle"]}]}',
+    },
+    reason: "discovery file holds non-ASCII text",
+  },
+  {
+    name: "non-ASCII JSON error defers before output",
+    args: ["--available", "@broken.json", "--complexity", "standard", "--risk", "low"],
+    assets: null,
+    files: { "broken.json": '{"label":"é",' },
+    reason: "discovery file holds non-ASCII text",
+    python: "not valid JSON",
+  },
+  {
+    name: "escaped surrogate in JSON defers",
+    args: ["--available", "@surrogate.json", "--complexity", "standard", "--risk", "low"],
+    assets: null,
+    files: { "surrogate.json": '{"providers":[],"label":"\\ud800"}' },
+    reason: "discovery file contains escaped surrogates",
+    python: "capabilities JSON lists no provider",
+  },
+  {
+    name: "invalid UTF-8 defers before output",
+    args: ["--available", "@invalid.json", "--complexity", "standard", "--risk", "low"],
+    assets: null,
+    files: { "invalid.json": Buffer.from([0xff]) as unknown as string },
+    reason: "discovery file is not valid UTF-8",
+    python: "is not readable",
+  },
+  {
     name: "select @file with non-ASCII content defers",
     args: ["--available", "@nonascii.txt", "--complexity", "standard", "--risk", "low"],
     assets: null,
     files: { "nonascii.txt": "claude:mod\u00e9l\n" },
     reason: "discovery file holds non-ASCII text",
+    python: "claude:modél",
   },
   {
     name: "select unreadable @file beside plans dir defers",
@@ -205,6 +275,7 @@ const deferred: Case[] = [
     assets: null,
     files: { "bom.json": "\ufeff" + capsJson },
     reason: "discovery file has UTF-8 BOM",
+    python: "not provider:model",
   },
   {
     name: "F6: Python NaN in JSON defers",
