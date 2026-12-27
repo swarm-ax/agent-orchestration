@@ -40,7 +40,9 @@ function run(ctx: Context, file: string, args: string[], timeoutMs: number, stri
 }
 export function git(ctx: Context, path: string, ...args: string[]): string {
   const strict = !["status", "branch"].includes(args[0] ?? "");
-  return strip(run(ctx, "git", ["-C", path, ...args], 2000, strict));
+  const output = run(ctx, "git", ["-C", path, ...args], 2000, strict);
+  if (args[0] === "rev-parse" && output.includes("\r")) throw new EncodingError();
+  return strip(output);
 }
 export function topDir(ctx: Context): string | undefined {
   const res = exec(ctx, "git", ["-C", ctx.repo, "rev-parse", "--show-toplevel"], 2000);
@@ -195,7 +197,10 @@ function treeReason(path: string, dir: string, hours: number) {
   return recent ? "recent" : null;
 }
 type Row = { path: string; branch: string | undefined; protected: boolean };
-export type Entry = Row & { name: string; reason: string | null | (() => string | null) };
+export type Entry = Row & {
+  name: string;
+  reason: string | null | { head: string; lookup: () => string | null };
+};
 export function list(ctx: Context): Row[] {
   const raw = git(ctx, ctx.repo, "worktree", "list", "--porcelain", "-z");
   if (raw.includes("\r")) throw new EncodingError();
@@ -240,7 +245,11 @@ function reason(ctx: Context, row: Row, parents: Set<string>, protectedPaths: Se
     const head = read("rev-parse", "HEAD"),
       reachable = read("branch", "-r", "--contains", head);
     if (branch === undefined) return reachable ? null : "unpushed";
-    return ctx.github ? () => github(ctx, branch, head) : reachable ? "unknown-pr" : "unpushed";
+    return ctx.github
+      ? { head, lookup: () => github(ctx, branch, head) }
+      : reachable
+        ? "unknown-pr"
+        : "unpushed";
   } catch (error) {
     if (error instanceof EncodingError) throw error;
     return "unreadable";

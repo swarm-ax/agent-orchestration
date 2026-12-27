@@ -22,10 +22,11 @@ function identity(ctx: wt.Context) {
     return undefined;
   }
 }
-function summary(ctx: wt.Context, dir: string, remaining: string[]) {
+function summary(ctx: wt.Context, assets: string, remaining: string[]) {
   try {
     const repo = identity(ctx);
     if (repo === undefined) return;
+    const dir = dirname(wt.resolveMissing(assets, true));
     const eligible = remaining.map((p) => wt.hash(wt.resolveMissing(p, true)).slice(0, 16)).sort();
     const at = Date.now() / 1000,
       count = eligible.length;
@@ -37,13 +38,22 @@ function summary(ctx: wt.Context, dir: string, remaining: string[]) {
 }
 const restore = "action: restore access to the repository and rerun worktrees";
 function verdict(entry: wt.Entry) {
-  return typeof entry.reason === "function" ? entry.reason() : entry.reason;
+  return typeof entry.reason === "string" || entry.reason === null
+    ? entry.reason
+    : entry.reason.lookup();
 }
 function recheck(ctx: wt.Context, item: wt.Entry) {
   try {
     const [fresh] = wt.inspect(ctx, wt.list(ctx), item.branch, item.path);
     if (!fresh) return "unreadable";
-    return verdict(fresh) ?? (fresh.branch === item.branch ? null : "unreadable");
+    const keep = verdict(fresh);
+    if (keep !== null || fresh.branch !== item.branch) return keep ?? "unreadable";
+    if (fresh.reason === null || typeof fresh.reason === "string") return null;
+    // A forge call can outlast the local evidence. Recheck without querying the forge again.
+    const [last] = wt.inspect(ctx, wt.list(ctx), item.branch, item.path);
+    if (!last || last.branch !== item.branch || last.reason === null) return "unreadable";
+    if (typeof last.reason === "string") return last.reason;
+    return last.reason.head === fresh.reason.head ? null : "unpushed";
   } catch (error) {
     if (error instanceof wt.EncodingError) return "unreadable";
     throw error;
@@ -54,7 +64,7 @@ function preflightSummary(ctx: wt.Context, retire: boolean, branch?: string) {
 }
 function execute(
   ctx: wt.Context,
-  dir: string,
+  assets: string,
   retire: boolean,
   branch?: string,
   outside = false,
@@ -87,14 +97,14 @@ function execute(
       }
       lines.push(keep === null ? "retire " + item.name : "keep " + item.name + " " + keep);
     }
-    if (branch === undefined) summary(ctx, dir, [...remaining]);
+    if (branch === undefined) summary(ctx, assets, [...remaining]);
     lines.push(failed ? "action: inspect worktrees and retry failed removals" : "action: ok");
     return done([...lines, ""].join("\n"), failed ? 1 : 0);
   } catch {
     return done([...lines, restore, ""].join("\n"), 1);
   }
 }
-function assetsText(path: string): string {
+function regularText(path: string): string {
   try {
     if (!fs.statSync(path).isFile()) throw new Error("assets are not regular");
   } catch (error) {
@@ -117,7 +127,7 @@ function validSetting(k: string, v: unknown, floats: Set<number>) {
   );
 }
 function preferences(path: string) {
-  const text = assetsText(path);
+  const text = regularText(path);
   if (text.startsWith("\ufeff\ufeff")) throw new Error("bom");
   const floats = new Set<number>(),
     state = { discarded: false };
@@ -165,15 +175,32 @@ function argumentsOf(argv: readonly string[]) {
     return;
   }
 }
+function ambiguousHeading(root: string) {
+  try {
+    // Python IGNORECASE also matches dotted and dotless I in Orchestration.
+    const text = regularText(resolve(root, "AGENTS.md"));
+    return text
+      .split("\n")
+      .some((line) => line.includes("##") && (line.includes("ı") || line.includes("İ")));
+  } catch {
+    return true;
+  }
+}
 function policyState(ctx: wt.Context): "ok" | "outside" | "defer" {
   const top = wt.topDir(ctx);
   if (top === undefined) return "defer";
   for (const root of new Set(top ? [ctx.repo, top] : [ctx.repo])) {
     const p = readPolicy(root, () => [], true);
+    if (p.source !== ".agents/orchestration.md" && ambiguousHeading(root)) return "defer";
     if (p.errors.length || p.fields.has("Worktrees") || p.invalidFields.has("Worktrees"))
       return "defer";
   }
   return top ? "ok" : "outside";
+}
+function validatePaths(dir: string, file: string) {
+  const last = file.split("/").pop() ?? "";
+  const bad = dir.split("/").includes("..") || file.startsWith("~") || file.startsWith("//");
+  if (bad || !last || last === "." || last === "..") throw new Error("path");
 }
 export const runWorktrees: Handler = (argv, scope) => {
   const parsed = argumentsOf(argv);
@@ -181,18 +208,16 @@ export const runWorktrees: Handler = (argv, scope) => {
   const { cwd, env } = scope;
   if (Object.keys(env).some((k) => env[k] !== undefined && isGitStateEnv(k)))
     return defer("worktrees git environment needs Python");
-  let repo, assets, summaryDir;
+  let repo, assets;
   try {
     const dir = pathFlag(parsed, "--repo") ?? pathFlag(parsed, "--repo-dir") ?? ".";
     const file = pathFlag(parsed, "--assets") ?? scope.assetsPath;
-    const last = file.split("/").pop() ?? "";
-    const bad = dir.split("/").includes("..") || file.startsWith("~") || file.startsWith("//");
-    if (bad || !last || last === "." || last === "..") throw new Error("path");
+    validatePaths(dir, file);
     const baseCwd = fs.realpathSync(cwd);
     repo = resolve(baseCwd, dir);
     assets = file.startsWith("/") ? file : baseCwd + "/" + file;
     if (!fs.statSync(repo).isDirectory()) throw new Error("repo");
-    summaryDir = dirname(wt.resolveMissing(assets, true));
+    wt.resolveMissing(assets, true);
   } catch {
     return defer("worktrees path needs Python");
   }
@@ -203,6 +228,8 @@ export const runWorktrees: Handler = (argv, scope) => {
     return defer("worktrees preferences need Python");
   }
   const ctx = { cwd, repo, env, hours: config.hours, github: parsed.flags.has("--adapter") };
+  if (ctx.github && ((env.GH_REPO ?? "") !== "" || (env.GH_HOST ?? "") !== ""))
+    return defer("worktrees GitHub override needs Python");
   const policy = policyState(ctx);
   if (policy === "defer") return defer("worktrees policy needs Python");
   const branch = parsed.flags.get("--branch") as string | undefined;
@@ -211,5 +238,5 @@ export const runWorktrees: Handler = (argv, scope) => {
     return done(
       "action: retirement disabled; set preferences.worktrees.retire to advise to enable it\n",
     );
-  return execute(ctx, summaryDir, retire, branch, policy === "outside");
+  return execute(ctx, assets, retire, branch, policy === "outside");
 };
