@@ -203,7 +203,8 @@ function applyStatusTransform(
     { status: parsed.state },
     nowIso,
     clearKeys,
-    assets,
+    // Python resolves over the prepared lines, which may gain `providers:`.
+    readAssets(base.join("\n")),
   );
   const rendered = finalizeAssetsText(original, next);
   return {

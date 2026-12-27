@@ -53,14 +53,16 @@ const fixtures = [
   ["invalid scope key", "    aliases: {bad/scope: route}\n", "", "alpha", {}, false],
   ["null scoped value", "    aliases: {t3: null}\n", "", "alpha", {}, false],
   ["invalid scoped alias", "    aliases: {t3: 'two words'}\n", "", "alpha", {}, false],
+  // Python appends an unquoted `providers:` line before it resolves the ID.
+  ["quoted providers key", "", "", "alpha", { T3CODE_THREAD_ID: "t-1" }, true, '"providers"'],
 ] as const;
 
-for (const [label, aliases, otherAliases, provider, harnessEnv, handled] of fixtures) {
+for (const [label, aliases, otherAliases, provider, harnessEnv, handled, key] of fixtures) {
   void test(`status scoped aliases: ${label}`, (t) => {
     const home = mkdtempSync(join(tmpdir(), "ao-status-aliases-"));
     t.after(() => rmSync(home, { recursive: true, force: true }));
     const file = join(home, "assets.yaml");
-    const initial = `version: 1\nproviders:\n  - id: alpha\n${aliases}  - id: beta\n${otherAliases}`;
+    const initial = `version: 1\n${key ?? "providers"}:\n  - id: alpha\n${aliases}  - id: beta\n${otherAliases}`;
     const env = {
       HOME: home,
       PATH: process.env.PATH,
