@@ -59,6 +59,8 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
   const { host, at, prepared, held } = reviewInputs(initial, env);
   // The cap is the one hold the port answers, and it exits 3.
   if (held.hold !== undefined) {
+    if (prepared.call.range && !host.journal.verify())
+      deferNow("review inputs changed during select");
     if (!host.journal.directoryUnchanged(host.plansDir)) deferNow("plan changed");
     if (host.pendingDefer === undefined) saveArchiveCache(host.pending, env.env);
     return handled(3, [...held.advisories, action(held.hold)]);

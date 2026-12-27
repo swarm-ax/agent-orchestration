@@ -12,6 +12,7 @@ import {
   taken,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import { writeGuard } from "../slice-router/wrote.ts";
 import { runSelect } from "./entry.ts";
 
@@ -43,7 +44,9 @@ type Example = {
   named?: boolean;
   cached?: boolean;
   exit?: number;
-  rounds?: "missing-spend" | "complete";
+  rounds?: "missing-spend" | "complete" | "fix" | "mixed" | "other" | "bad-target" | "empty";
+  spelling?: "uppercase" | "base-only" | "head-only";
+  snapshot?: "prior" | "broken" | "current" | "invalid";
 };
 function checkout(b: Box, spec: Example) {
   const commit = (file: string, body: string) => {
@@ -58,13 +61,17 @@ function checkout(b: Box, spec: Example) {
   writeFileSync(join(b.work, "AGENTS.md"), policy);
   mkdirSync(join(b.work, "src"));
   const fork = commit("other", "work");
-  const head = commit(spec.path ?? "src/code", "change");
+  if (spec.rounds === "empty") git(b, "commit", "--allow-empty", "-qm", "unchanged patch");
+  const head =
+    spec.rounds === "empty"
+      ? git(b, "rev-parse", "HEAD")
+      : commit(spec.path ?? "src/code", "change");
   git(b, "checkout", "-q", "--detach", first);
   const tip = spec.moved === true ? commit("target", "new") : first;
   git(b, "checkout", "-q", "feature");
   git(b, "update-ref", "refs/remotes/origin/main", tip);
   git(b, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-  return { base: spec.stale === true ? fork : tip, head };
+  return { base: spec.stale === true ? fork : tip, head, fork };
 }
 function checkEmergency(spec: Example, expected: ReturnType<typeof taken>) {
   const grant = spec.emergency;
@@ -92,7 +99,28 @@ function availableArgs({ cached, emergency }: Example): string[] {
   ];
 }
 function exercise(b: Box, spec: Example) {
-  const { base, head } = checkout(b, spec);
+  const { base, head, fork } = checkout(b, spec);
+  if (spec.extra?.includes("--plan") === true)
+    writeFileSync(
+      join(b.root, "home/plans/p.md"),
+      [
+        "# Garden",
+        "",
+        "## Current state",
+        "",
+        "| ID | Item | State | PR / issue | Needs owner | Decisions |",
+        "| --- | --- | --- | --- | --- | --- |",
+        "| seed | Seed | pending | #7 | no | |",
+        "",
+      ].join("\n"),
+    );
+  const start = initialLedger(spec, base, head, fork);
+  writeFileSync(b.ledger, start);
+  const args = argumentsFor(b, spec, base, head);
+  checkAnswer(b, spec, args, head, start);
+}
+
+function initialLedger(spec: Example, base: string, head: string, fork: string) {
   const { ref_identity } = provenRound(0);
   const cap = {
     event: "review-cap",
@@ -100,6 +128,17 @@ function exercise(b: Box, spec: Example) {
     repo: "orchard",
     ref_identity,
     decision: "final-review",
+    ...(spec.snapshot
+      ? {
+          base,
+          head: spec.snapshot === "current" ? head : fork,
+          cycle: "cycle-1",
+          cap_v1: spec.snapshot === "invalid" ? 2 : 1,
+          spend_run: spec.snapshot === "broken" ? "bad" : "run-20",
+          candidate: "ORIGINAL",
+          fix_origin: null,
+        }
+      : {}),
     ...(spec.final === "reserved" ? { worker_run: "claimed" } : {}),
   };
   const rounds =
@@ -112,13 +151,21 @@ function exercise(b: Box, spec: Example) {
                 index,
                 7,
                 undefined,
-                spec.rounds === "complete" ? { base, head, implementer: "claude-opus-5-5" } : {},
+                spec.rounds === "missing-spend" || (spec.rounds === "mixed" && index === 1)
+                  ? {}
+                  : {
+                      base,
+                      head: spec.rounds === "fix" || spec.rounds === "empty" ? fork : head,
+                      ...(spec.rounds === "bad-target" ? { version_target: ["bad"] } : {}),
+                      implementer: spec.rounds === "other" ? "gpt-6-2-sol" : "claude-opus-5-5",
+                    },
               ),
             ),
           )
           .join("");
-  const start = rounds + (spec.final && spec.final !== "absent" ? jsonLine(cap) : "");
-  writeFileSync(b.ledger, start);
+  return rounds + (spec.final && spec.final !== "absent" ? jsonLine(cap) : "");
+}
+function argumentsFor(b: Box, spec: Example, base: string, head: string) {
   const grant = spec.emergency;
   if (grant)
     writeFileSync(
@@ -138,10 +185,12 @@ function exercise(b: Box, spec: Example) {
     "--risk",
     spec.risk ?? "low",
     ...availableArgs(spec),
-    "--base",
-    base,
-    "--head",
-    head,
+    ...(spec.spelling === "head-only"
+      ? []
+      : ["--base", spec.spelling === "uppercase" ? base.toUpperCase() : base]),
+    ...(spec.spelling === "base-only"
+      ? []
+      : ["--head", spec.spelling === "uppercase" ? head.toUpperCase() : head]),
     ...(spec.final ? ["--final-review"] : []),
     ...(spec.floor === true
       ? []
@@ -150,6 +199,18 @@ function exercise(b: Box, spec: Example) {
   ];
   if (spec.cached === true)
     b.env.env = { ...b.env.env, AO_ENGINE: "ts", T3CODE_THREAD_ID: undefined, CLAUDECODE: "1" };
+  return args;
+}
+// Compare serialized field order and numeric spellings as well as decoded values.
+function stableLedger(b: Box, start: string) {
+  return readFileSync(b.ledger, "utf8")
+    .slice(start.length)
+    .replaceAll(
+      pythonRegex(String.raw`"(ts|idempotency_key|cycle)":"[^"]*"`, "g"),
+      '"$1":"dynamic"',
+    );
+}
+function checkAnswer(b: Box, spec: Example, args: string[], head: string, start: string) {
   const p = pythonSelect(b, args, spec.cached);
   assert.equal(
     p.status,
@@ -157,12 +218,16 @@ function exercise(b: Box, spec: Example) {
     p.stdout + p.stderr,
   );
   if (spec.marker !== undefined) assert.ok(p.stdout.includes(spec.marker), p.stdout);
+  const bytes = stableLedger(b, start);
   const expected = taken(b, start, { exit: p.status, stdout: p.stdout, stderr: p.stderr });
   checkEmergency(spec, expected);
+
   if (spec.race === true)
     b.env.selectHooks = {
       beforeLock: () => git(b, "update-ref", "refs/remotes/origin/main", head),
     };
+  if (spec.reason !== undefined && spec.race !== true)
+    b.env.selectHooks = { beforeLock: () => assert.fail("deferred after lock admission") };
   const result = runSelect(args, b.env);
   if (spec.reason !== undefined) {
     assert.deepEqual(result, { kind: "defer", reason: spec.reason });
@@ -171,12 +236,163 @@ function exercise(b: Box, spec: Example) {
     return;
   }
   assert.equal(result.kind, "handled", JSON.stringify(result));
-  assert.deepEqual(
-    taken(b, start, { exit: result.exitCode, stdout: result.stdout, stderr: result.stderr }),
-    expected,
-  );
+  assert.equal(stableLedger(b, start), bytes);
+  const actual = taken(b, start, {
+    exit: result.exitCode,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  });
+  if (expected.rows.length === 2 && !spec.snapshot) {
+    for (const answer of [expected, actual]) {
+      const [receipt, cap] = answer.rows as { cycle: string }[];
+      assert.ok(receipt && cap);
+      assert.match(receipt.cycle, pythonRegex(String.raw`^[a-f0-9]{32}\Z`));
+      assert.equal(receipt.cycle, cap.cycle);
+      receipt.cycle = cap.cycle = "generated";
+    }
+  }
+  assert.deepEqual(actual, expected);
 }
+const correction = '- Review-options: {"post_cap_fix_review":"once"}\n';
+const scoped =
+  '- High risk: src/**\n- Review-options: {"by_harness":{"t3":{"cross_family_high_risk":true}}}\n';
 const examples: Example[] = [
+  {
+    name: "malformed reservation version",
+    policy: correction,
+    rounds: "fix",
+    snapshot: "invalid",
+    final: "open",
+    exit: 3,
+    marker: "restore version 1 review-cap snapshots",
+  },
+  {
+    name: "existing slot needs its stored fields",
+    policy: correction,
+    rounds: "complete",
+    snapshot: "current",
+    final: "open",
+    reason: "final review correction policy",
+  },
+  {
+    name: "scoped correction",
+    policy: scoped.replace('{"by_harness"', '{"post_cap_fix_review":"once","by_harness"'),
+    rounds: "complete",
+    final: "absent",
+    exit: 0,
+    marker: "risk promoted",
+  },
+
+  { name: "plan range", extra: ["--plan", "p", "--ref", "seed"] },
+  {
+    name: "invalid plan ref",
+    extra: ["--plan", "p"],
+    reason: "selection plan requires a plain item ID",
+    exit: 1,
+  },
+  {
+    name: "symbolic head cannot pin correction",
+    policy: correction,
+    rounds: "complete",
+    final: "absent",
+    extra: ["--head", "HEAD"],
+    reason: "final review correction policy",
+  },
+  {
+    name: "unbound correction requires recovery",
+    policy: correction,
+    rounds: "complete",
+    final: "absent",
+    floor: true,
+    reason: "final review correction policy",
+  },
+
+  { name: "implicit base", spelling: "head-only", policy: high, marker: "risk promoted" },
+  { name: "HEAD base", extra: ["--base", "HEAD"], policy: high, marker: "risk promoted" },
+  { name: "explicit empty base", extra: ["--base="], reason: "select review target needs Python" },
+  { name: "implicit HEAD", spelling: "base-only", policy: high, marker: "risk promoted" },
+  { name: "uppercase final receipt", spelling: "uppercase", final: "open" },
+  { name: "HEAD final receipt", extra: ["--head", "HEAD"], final: "open", marker: "--head HEAD" },
+  {
+    name: "HEAD target changes",
+    extra: ["--head", "HEAD"],
+    race: true,
+    reason: "unresolved review target",
+  },
+  { name: "scoped final", policy: scoped, final: "open", marker: "risk promoted" },
+  {
+    name: "scoped exclusion",
+    policy: scoped,
+    extra: ["--exclude-provider", "codex"],
+    exit: 2,
+    reason: "target needs an independent reviewer",
+  },
+  {
+    name: "inactive scope",
+    policy: scoped.replace("t3", "other"),
+  },
+  {
+    name: "invalid scope",
+    policy: scoped.replace("true", "1"),
+    reason: "unresolved review target",
+  },
+  {
+    name: "mixed receipts miss the first charged limit",
+    policy: '- Review-options: {"post_cap_fix_review":"once","max_rounds":2}\n',
+    rounds: "mixed",
+    final: "absent",
+    marker: "restore the ordinary review",
+  },
+  {
+    name: "same tree with a new commit",
+    policy: correction,
+    rounds: "empty",
+    final: "absent",
+    exit: 0,
+  },
+  {
+    name: "malformed historical target",
+    policy: correction,
+    rounds: "bad-target",
+    final: "absent",
+    reason: "final review correction policy",
+    marker: "missing historical target",
+  },
+  { name: "first corrected patch", policy: correction, rounds: "fix", final: "absent", exit: 0 },
+  {
+    name: "correction replays prior reservation",
+    policy: correction,
+    rounds: "fix",
+    snapshot: "prior",
+    final: "open",
+  },
+  {
+    name: "correction rejects inconsistent spend",
+    policy: correction,
+    rounds: "fix",
+    snapshot: "broken",
+    final: "open",
+    exit: 3,
+    marker: "restore the original spend receipt",
+  },
+  {
+    name: "correction defers alternate authors",
+    policy: correction,
+    rounds: "other",
+    final: "absent",
+    exit: 0,
+    reason: "final review correction policy",
+  },
+  {
+    name: "correction target race",
+    policy: correction,
+    rounds: "complete",
+    final: "absent",
+    exit: 0,
+    race: true,
+    reason: "unresolved review target",
+  },
+
   {
     name: "cached final review",
     final: "open",
@@ -184,6 +400,7 @@ const examples: Example[] = [
     marker: "orch.py --harness claude dispatch-check --final-review",
   },
   { name: "ordinary range" },
+  { name: "HEAD range", extra: ["--head", "HEAD"], policy: high, marker: "risk promoted" },
   {
     name: "semicolon in parenthesized glob requires independent review",
     policy: high.replace("src/**", "src/(a;b)"),
@@ -260,12 +477,11 @@ const examples: Example[] = [
     marker: "restore the ordinary review that exhausted max_rounds",
   },
   {
-    name: "correction replay with a complete spend receipt still needs Python",
+    name: "correction replay with a complete spend receipt",
     policy: '- Review-options: {"post_cap_fix_review":"once"}\n',
     final: "absent",
     rounds: "complete",
     exit: 0,
-    reason: "final review correction policy",
   },
   {
     name: "exclusions remove independent review",
@@ -283,7 +499,7 @@ const examples: Example[] = [
   { name: "repeated final switch and short form", extra: ["--fi"], final: "open" },
   {
     name: "unsupported revision",
-    extra: ["--head", "HEAD"],
+    extra: ["--head", "feature"],
     reason: "select review target needs Python",
   },
   { name: "fresh target promotes and filters", policy: high, marker: "risk promoted" },

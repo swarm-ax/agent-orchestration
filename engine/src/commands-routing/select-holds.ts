@@ -36,7 +36,8 @@ export type SelectHold = {
 export type SelectCorrection = (
   rounds: Scan["rounds"],
   subject: { repo: string; ref: string },
-) => string | undefined;
+  caps: Scan["rounds"],
+) => string | undefined | { reserved: true };
 
 const ON_CAP = new Set<unknown>(["final-review", "close-and-redesign", "ask"]);
 
@@ -101,7 +102,6 @@ function capHold(
   },
 ): string | undefined {
   if (range?.final !== true && caps.length === 0 && rounds.length === 0) return undefined;
-  requireLegacyRange(range, caps, rounds);
   if (
     caps.some(
       (row) =>
@@ -119,8 +119,10 @@ function capHold(
     return read.kind === "file" ? read.bytes : undefined;
   });
   const budget = budgetRows(rounds, ref);
-  const corrected = correction?.(budget, { repo, ref });
+  const corrected = correction?.(budget, { repo, ref }, caps);
+  if (typeof corrected === "object") return undefined;
   if (corrected !== undefined) return corrected;
+  requireLegacyRange(range, caps, rounds);
   const reached = capped(budget, { repo, ref }, options);
   if (range?.final === true && unclaimed(caps)) return undefined;
   if (caps.length > 0)

@@ -1,75 +1,74 @@
 import { resolve } from "node:path";
 
-import { capped, type BudgetOptions } from "../commands-dispatch/verdict-holds.ts";
+import { budgetHistory } from "../commands-dispatch/verdict-holds.ts";
+import { PyValueError } from "../commands/landing/forge/errors.ts";
 import type { Target } from "../commands/landing/ports.ts";
 import { capTargetOptions } from "../commands/landing/preflight.ts";
-import { correctionEnabled } from "../commands/review/outcome.ts";
+import { correctionEnabled, numberedRounds } from "../commands/review/outcome.ts";
+import { truthy } from "../commands/review/projection.ts";
+import { isCommitSha } from "../commands/review/refs.ts";
 import { runKey } from "../commands/review/resolutions.ts";
 import { reviewOptions } from "../commands/review/round-options.ts";
+import type { ReviewerCall } from "./reviewer-select.ts";
 import type { SelectCorrection } from "./select-holds.ts";
 import type { SelectHost } from "./select-host.ts";
+import { replay } from "./select-replay.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
+const unsupported = (): never => deferNow("final review correction policy");
+export type Replay = {
+  range: NonNullable<ReviewerCall["range"]>;
+  host: SelectHost;
+  env: RoutingEnv;
+  call: ReviewerCall;
+  root: string;
+};
+
 /** The target controls the correction budget. The checkout still controls the legacy cap. */
-export function selectCorrection(
-  range: { final: boolean; base: string; head: string },
-  target: Target,
-  host: SelectHost,
-  env: RoutingEnv,
-): SelectCorrection | undefined {
+export function selectCorrection(target: Target, input: Replay): SelectCorrection | undefined {
+  const { range, host, env, call } = input;
   if (!range.final) return undefined;
   const options = capTargetOptions(host.assets, target, (policy) => {
-    const review = policy["Review-options"];
-    if (review !== null && typeof review === "object" && Object.hasOwn(review, "by_harness"))
-      deferNow("scoped target review options");
-    const active = reviewOptions({ map: host.assets, text: "" }, policy);
+    const view = { map: host.assets, text: "", harness: call.context.harness };
+    const active = reviewOptions(view, policy);
     if (correctionEnabled(active)) {
-      const input = host.journal.readFile(resolve(env.cwd, env.assetsPath));
-      if (input.kind !== "file") deferNow("review assets unavailable");
+      const file = host.journal.readFile(resolve(env.cwd, env.assetsPath));
+      if (file.kind !== "file") deferNow("review assets unavailable");
       reviewOptions(
-        { map: host.assets, text: new TextDecoder("utf-8", { fatal: true }).decode(input.bytes) },
+        { ...view, text: new TextDecoder("utf-8", { fatal: true }).decode(file.bytes) },
         policy,
       );
     }
     const { max_rounds, round_counting, on_cap, post_cap_fix_review } = active;
-    if (typeof on_cap !== "string" || typeof post_cap_fix_review !== "string")
-      return deferNow("final review correction policy");
+    if (typeof on_cap !== "string" || typeof post_cap_fix_review !== "string") return unsupported();
     return { max_rounds, round_counting: round_counting ?? "patch", on_cap, post_cap_fix_review };
   });
   if (!correctionEnabled(options)) return undefined;
-  const { max_rounds, round_counting, on_cap } = options;
+  const { max_rounds, round_counting } = options;
   if (typeof max_rounds !== "number" || (round_counting !== "patch" && round_counting !== "review"))
-    return deferNow("final review correction policy");
-  const budget: BudgetOptions = { max_rounds, round_counting, on_cap };
-  const pinned =
-    target.fresh && !target.moved && target.tip === range.base && range.base !== range.head;
-  return correctionHold(budget, pinned, host.journal);
-}
-
-/** Enter the legacy cap path only if Python would skip correction replay. */
-function correctionHold(
-  budget: BudgetOptions,
-  pinned: boolean,
-  journal: SelectHost["journal"],
-): SelectCorrection {
-  return (rounds, subject) => {
-    if (!capped(rounds, subject, budget)) return undefined;
-    // Replay checks the pinned range before the spend receipt. Without a valid receipt in
-    // any admitted round, even after deduplication, replay must stop before reading reservations.
+    return unsupported();
+  return (rounds, subject, caps) => {
+    if (rounds.some((row) => row.has("cap_decision") || row.has("cap_cycle"))) return unsupported();
+    const history = budgetHistory(rounds, subject);
+    const counts = numberedRounds(history, { round_counting });
+    const spend = history.find((_, i) => (counts[i] ?? 0) >= max_rounds);
+    if (!spend) return undefined;
     if (
-      pinned &&
-      rounds.every(
-        (row) =>
-          runKey(row.get("run_id")) === undefined ||
-          ["base", "head", "implementer"].some((field) => {
-            const value = row.get(field);
-            return value === undefined || value === null || value === "";
-          }),
-      )
-    ) {
-      if (!journal.verify()) deferNow("review inputs changed during select");
+      !target.fresh ||
+      target.moved ||
+      target.tip !== range.base ||
+      range.base === range.head ||
+      !isCommitSha(range.head)
+    )
+      return unsupported();
+    const run = runKey(spend.run_id);
+    if (run === undefined || ![spend.base, spend.head, spend.implementer].every(truthy))
       return "restore the ordinary review that exhausted max_rounds with its full range and implementer, then retry";
+    try {
+      return replay(input, spend, run, caps, subject.repo);
+    } catch (error) {
+      if (error instanceof PyValueError) return error.message;
+      throw error;
     }
-    return deferNow("final review correction policy");
   };
 }

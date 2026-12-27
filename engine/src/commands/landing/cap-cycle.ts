@@ -2,6 +2,14 @@
 import * as rev from "../review/entry.ts";
 import { Defer } from "../review/report-text.ts";
 import { pending, validate } from "./cap-eligibility.ts";
+import {
+  same,
+  invalid,
+  checked,
+  reserve,
+  replayReservations,
+  type PatchChanged,
+} from "./cap-reservations.ts";
 import { updateRange } from "./cap-update.ts";
 import * as c from "./entry-l4b.ts";
 import { PyValueError } from "./forge/errors.ts";
@@ -10,115 +18,6 @@ import type { RC } from "./node-reviews.ts";
 type Row = rev.Row;
 type Range = c.CapRange;
 type Input = { rc: RC; seen: rev.CapHistory; ref: string; command: (...extra: string[]) => string };
-const same = (a: Row, b: Row) => a.base === b.base && a.head === b.head;
-const range = (row: Row): Range => ({ base: String(row.base), head: String(row.head) });
-const invalid = (message: string): never => {
-  throw new PyValueError(message);
-};
-const checked = (result: c.CapResult) =>
-  result.tag === "facts"
-    ? result
-    : invalid(
-        "restore consistent review-cap reservations and their original reviewer receipts, then rerun land-check",
-      );
-
-function reserve(
-  observation: c.VersionObservation,
-  spend: Row,
-  origin: Range | null,
-  coordinates: Range,
-  cycle: string,
-  close?: string,
-): c.CapReservation {
-  const { base, head } = coordinates;
-  const { kind, error } = observation.transition(origin ?? spend, base, head);
-  if (error || kind === "unknown") throw new Defer("cap version unavailable");
-  const changed = kind === "patch-changed";
-  if (origin && changed)
-    invalid(
-      close !== undefined
-        ? `restore PR head ${origin.head} and rerun land-check, or ${close}`
-        : "restore the first corrected range in the review ledger and rerun land-check",
-    );
-  const candidate = origin || changed ? "FIX" : "ORIGINAL";
-  return { tag: "reservation", cycle, coordinates, candidate };
-}
-
-function cycleId(row: Row, active?: c.CapReservation) {
-  const cycle: unknown = active?.cycle ?? (rev.truthy(row.cycle) ? row.cycle : row.ts);
-  if (
-    typeof cycle !== "string" ||
-    !cycle ||
-    (Object.hasOwn(row, "cycle") && row.cycle !== cycle) ||
-    !rev.truthy(row.base) ||
-    !rev.truthy(row.head)
-  )
-    return invalid("restore the original review-cap cycle and pinned range, then rerun land-check");
-  return cycle;
-}
-function workerBinding(row: Row, reservation: c.CapReservation): c.CapBinding {
-  const worker = rev.runKey(row.worker_run);
-  const selection = rev.runKey(row.selection);
-  if (worker === undefined || ((row.selection ?? null) !== null && selection === undefined))
-    return invalid("restore the exact worker and selection IDs, then rerun land-check");
-  return { tag: "binding", reservation, worker, selection: selection ?? "legacy:" + worker };
-}
-function spendWitness(spend: Row) {
-  const run = String(rev.runKey(spend.run_id));
-  return {
-    run,
-    coordinates: range(spend),
-    patch: String(rev.truthy(spend.patch_id) ? spend.patch_id : spend.head),
-    target: String(rev.truthy(spend.version_target) ? spend.version_target : spend.base),
-  };
-}
-function replay(rows: readonly Row[], spend: Row, observation: c.VersionObservation) {
-  const witness = spendWitness(spend);
-  const events: c.CapEvidence[] = [];
-  const emit = (event: c.CapEvent, evidence: c.CapObservation) =>
-    events.push({
-      position: events.length,
-      receipt: String(events.length),
-      action: { tag: "intent", event, evidence },
-    });
-  const slots = new Map<string, Row>();
-  let active: c.CapReservation | undefined;
-  let origin: Range | null = null;
-  let versioned = false;
-  let slot: Row = {};
-  for (const row of rows) {
-    if (row.decision !== "final-review")
-      invalid("honor the existing cap decision and rerun review-round --cap");
-    if (Object.hasOwn(row, "cap_v1")) {
-      if (row.cap_v1 !== 1) invalid("restore version 1 review-cap snapshots and rerun land-check");
-      versioned = true;
-    } else if (versioned) continue;
-    const cycle = cycleId(row, active);
-    if (!active || !same(active.coordinates, row)) {
-      active = reserve(observation, spend, origin, range(row), cycle);
-      if (active.candidate === "FIX") origin ??= active.coordinates;
-      emit("RESERVE_NEW", active);
-    }
-    if (
-      versioned &&
-      (!rev.sameRun(row.spend_run, witness.run) ||
-        row.candidate !== active.candidate ||
-        !rev.pyEquals(row.fix_origin ?? null, origin ? [origin.base, origin.head] : null))
-    )
-      invalid(
-        "restore the original spend receipt and matching review-cap snapshots, then rerun land-check",
-      );
-    const key = JSON.stringify([row.base, row.head]);
-    slot = slots.get(key) ?? {};
-    if (rev.truthy(row.worker_run)) {
-      emit(rev.truthy(slot.worker_run) ? "REPLAY_BINDING" : "BIND", workerBinding(row, active));
-    } else if (rev.truthy(slot.worker_run)) continue;
-    slots.set(key, row);
-    slot = row;
-  }
-  return { facts: checked(c.foldCap(witness, events)), slots, slot };
-}
-
 function nonblocking(row: Row, options: Row) {
   if (rev.truthy(row.unexecuted) || !["clean", "findings"].includes(String(row.result)))
     return false;
@@ -134,7 +33,12 @@ function correction(input: Input, spend: Row, current: Range) {
   const env = rc.o.env;
   const git = rev.reviewGit(rc.exec, { cwd: rc.pre.repoDir, env, keepEnv: Object.keys(env) });
   const observation = new c.VersionObservation(git, rc.pre.repoDir, ref, { ...rc.pre.li.target });
-  const { facts, slots, slot } = replay(seen.snapshots, spend, observation);
+  const patchChanged: PatchChanged = (prior, base, head) => {
+    const { kind, error } = observation.transition(prior, base, head);
+    if (error || kind === "unknown") throw new Defer("cap version unavailable");
+    return kind === "patch-changed";
+  };
+  const { facts, slots, slot } = replayReservations(seen.snapshots, spend, patchChanged);
   const cycle = facts.active?.cycle;
   const matches = (r: Row) => rev.sameRun(r.run_id, slot.worker_run);
   if (seen.rounds.some((r) => rev.truthy(r.cap_cycle) && (r.cap_cycle !== cycle || !matches(r))))
@@ -166,7 +70,7 @@ function correction(input: Input, spend: Row, current: Range) {
   if (cycle === undefined) return {};
   const propose = () => {
     if (same(slot, current)) return pending(rc, ref, spend, slot);
-    const next = reserve(observation, spend, facts.fixOrigin, current, cycle, close);
+    const next = reserve(patchChanged, spend, facts.fixOrigin, current, cycle, close);
     const proposed = checked(
       c.transitionCap(facts, { tag: "intent", event: "RESERVE_NEW", evidence: next }),
     );
