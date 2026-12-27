@@ -18,6 +18,7 @@ function commits(rc: RC, row: Row) {
   const range = String(row.base) + ".." + String(row.head);
   const result = rc.git(["--no-replace-objects", "rev-list", "--parents", range, "--"]);
   if (result.code !== 0) throw new Defer("cap author history");
+  if (result.text.trim() === "") return new Map<string, number>();
   return new Map(
     result.text
       .trim()
@@ -73,6 +74,25 @@ function rangeImplementer(rc: RC, spend: Row, slot: Row) {
   return typeof id === "string" ? id : primary;
 }
 
+function nextSelection(rc: RC, head: string) {
+  const used = new Set<string | undefined>();
+  for (const [, row] of rc.entries ?? []) {
+    const event = row.get("event");
+    if (event === "select") {
+      const role = row.get("role");
+      if (
+        !(role === "reviewer" && rev.truthy(row.get("base"))) &&
+        entryRole({ role }) !== "implementer"
+      )
+        continue;
+    } else if (event !== "select-receipt" && event !== "dispatch-check") continue;
+    used.add(rev.runKey(row.get("run_id")));
+  }
+  let n = 1;
+  while (used.has(`review-${head}-${n}`)) n++;
+  return `review-${head}-${n}`;
+}
+
 export function updatedRangeAction(
   rc: RC,
   ref: string,
@@ -85,12 +105,6 @@ export function updatedRangeAction(
   const root = pre.repoDir;
   const repo = pol.lp.repo ?? "";
   const implementer = rangeImplementer(rc, spend, { base, head });
-  const used = new Set<string | undefined>();
-  for (const [, row] of rc.entries ?? [])
-    if (["select-receipt", "dispatch-check", "select"].some((e) => e === row.get("event")))
-      used.add(rev.runKey(row.get("run_id")));
-  let n = 1;
-  while (used.has(`review-${head}-${n}`)) n++;
   const offers = (ld.optStr(a, "available") ?? "") || "@available-models.txt";
   const setup = offers.startsWith("@")
     ? "save current provider:model offers in available-models.txt; "
@@ -98,7 +112,7 @@ export function updatedRangeAction(
 
   const files = ["assets", "catalog", "ledger"];
   const risk = (ld.optStr(a, "risk") ?? "") || "high";
-  const selection = `review-${head}-${n}`;
+  const selection = nextSelection(rc, head);
   const range = ["--base", base, "--head", head];
   const common = ["--ref", ref, "--repo-dir", root, ...range];
   const args = ["--role", "reviewer", "--final-review", "--repo", repo, ...common];

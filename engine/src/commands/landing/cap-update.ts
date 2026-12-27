@@ -17,6 +17,11 @@ function binding(rc: RC, row: Row, final: Row, matches: (model: string) => boole
   const { aliases } = rc.pol.lp;
   const sameRange = (entry: Row) =>
     entry.role === "reviewer" && entry.base === row.base && entry.head === row.head;
+  const matchesReviewer = (entry: Row) =>
+    (entry.provider ?? null) === (row.provider ?? null) &&
+    (entry.effort ?? null) === (row.effort ?? null) &&
+    typeof entry.model === "string" &&
+    matches(entry.model);
   const receipts = new Map<unknown, unknown>();
   let started = false;
   for (const [, raw] of rc.entries ?? []) {
@@ -32,21 +37,15 @@ function binding(rc: RC, row: Row, final: Row, matches: (model: string) => boole
       if (rev.sameRun(run, final.run_id)) started = true;
     }
     if (!started || !sameRange(entry)) continue;
-    if (event === "select-receipt") receipts.set(run, entry.rung);
+    const key = run ?? null;
+    if (event === "select-receipt") receipts.set(key, entry.rung);
     if (event !== "select") continue;
     if (!rev.sameRun(worker, row.run_id)) {
       if (rev.truthy(worker)) return undefined;
       continue;
     }
-    const rung = receipts.get(run);
-    if (
-      rev.truthy(rung) &&
-      rev.pyEquals(rung, entry.requested) &&
-      entry.provider === row.provider &&
-      entry.effort === row.effort &&
-      typeof entry.model === "string" &&
-      matches(entry.model)
-    )
+    const rung = receipts.get(key);
+    if (rev.truthy(rung) && rev.pyEquals(rung, entry.requested) && matchesReviewer(entry))
       return entry;
   }
   return undefined;
@@ -122,7 +121,9 @@ function independent(
       usable.add(family);
     }
   const family = models.family(reviewer);
-  const policy = rev.truthy(final.cap_cycle) ? rc.pre.li.target.policy : rc.pol.parsed;
+  const policy = rev.truthy(final.cap_cycle)
+    ? rc.pre.li.target.policy
+    : rev.projectOptions(rc.pre.repoDir, false);
   const explicit = rev.explicitCrossFamily(policy);
   return (
     !excluded &&
