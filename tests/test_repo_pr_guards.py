@@ -148,6 +148,27 @@ class TestKnobCoverage(unittest.TestCase):
                         self.assertTrue(any(error.startswith("read:") and "Git index" in error
                                             for error in errors), errors)
 
+    def test_missing_index_cannot_hide_one_tracked_module(self):
+        source = repo.ORCH_SCRIPTS + "extra_helper.py"
+        for linked in (False, True):
+            with self.subTest(linked=linked):
+                root = git_fixture(self)
+                write(root, source, "VALUE = 1\n")
+                git(root, "add", "--", source)
+                git(root, "commit", "-qm", "Add an extra Python helper")
+                if linked:
+                    checkout = Path(root, "linked")
+                    git(root, "worktree", "add", "--detach", str(checkout))
+                    root = checkout
+                Path(root, source).unlink()
+                errors = repo.run_checks(root).errors
+                self.assertTrue(any("missing tracked Python skill sources" in error and source in error
+                                    for error in errors), errors)
+                Path(git(root, "rev-parse", "--absolute-git-dir").strip(), "index").unlink()
+                errors = repo.run_checks(root).errors
+                self.assertTrue(any(error.startswith("read:") and "Git index" in error
+                                    for error in errors), errors)
+
     def test_check_names_preference_errors_in_new_script_modules(self):
         root = fixture_dir(self)
         source = "skills/agent-orchestration/scripts/commands/future.py"
