@@ -186,8 +186,7 @@ function selectTestGroups(values: GroupArgs): [string, string[], number][] {
   return selected;
 }
 
-function testPath(group: string | undefined, path: string | undefined): string | undefined {
-  if (group !== undefined && group !== "process" && group !== "references") return path;
+function testPath(path: string | undefined): string | undefined {
   // pnpm exposes the optional evidence store CLI with the engine's test dependencies.
   const engineBin = resolve(import.meta.dirname, "../node_modules/.bin");
   return path
@@ -202,7 +201,7 @@ async function runTests(values: GroupArgs) {
   const scratch = mkdtempSync(join(scratchRoot(), "ao-engine-"));
   const env = {
     ...process.env,
-    PATH: testPath(group, process.env.PATH),
+    PATH: group === "unit" || group === "native" ? process.env.PATH : testPath(process.env.PATH),
     // A harness may export its own engine choice; a test names the engine it needs.
     AO_ENGINE: undefined,
     AO_NATIVE: undefined,
@@ -259,19 +258,24 @@ if (import.meta.main) {
       shard: { type: "string" },
       "files-file": { type: "string" },
       lint: { type: "boolean" },
+      "print-test-path": { type: "boolean" },
     },
   });
-  if (values.lint === true || override === "") lowerPriorityLocally();
-  if (values.lint === true) {
-    const result = spawnSync(
-      "oxlint",
-      ["--deny-warnings", ...(local ? ["--threads=4"] : []), "."],
-      {
-        stdio: "inherit",
-        shell: process.platform === "win32",
-      },
-    );
-    if (result.error) throw result.error;
-    process.exitCode = result.status ?? 1;
-  } else await runTests(values);
+  if (values["print-test-path"] === true) {
+    process.stdout.write(testPath(process.env.PATH) ?? "");
+  } else {
+    if (values.lint === true || override === "") lowerPriorityLocally();
+    if (values.lint === true) {
+      const result = spawnSync(
+        "oxlint",
+        ["--deny-warnings", ...(local ? ["--threads=4"] : []), "."],
+        {
+          stdio: "inherit",
+          shell: process.platform === "win32",
+        },
+      );
+      if (result.error) throw result.error;
+      process.exitCode = result.status ?? 1;
+    } else await runTests(values);
+  }
 }

@@ -170,21 +170,29 @@ void test("the ledger burst waits for the other files in its shard", (t) => {
   assert.equal(files[2], burst);
 });
 
-void test("process tests do not inherit the engine CLI shim directory", (t) => {
+void test("the bridge, process and exclusive tests omit the engine CLI shim directory", (t) => {
   const cwd = mkdtempSync(join(scratchRoot(), "ao-runner-path-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const engineBin = join(engineRoot, "node_modules", ".bin");
-  writeFileSync(join(cwd, "path.process.test.ts"), "console.log('child PATH', process.env.PATH);");
+  mkdirSync(join(cwd, "src"));
+  for (const file of ["path.process.test.ts", "src/daemon.process.test.ts"])
+    writeFileSync(join(cwd, file), "console.log('child PATH', process.env.PATH);");
   const path = [engineBin, cwd].join(delimiter);
-  const output = execFileSync(process.execPath, [runner, "--group", "process", "--shard", "1/1"], {
-    cwd,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      PATH: path,
-      NODE_TEST_CONTEXT: undefined,
-      AO_ENGINE_TEST_CONCURRENCY: "1",
-    },
-  });
-  assert.ok(output.includes("child PATH " + cwd + "\n"), output);
+  const run = (...args: string[]) =>
+    execFileSync(process.execPath, [runner, ...args], {
+      cwd,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: path,
+        NODE_TEST_CONTEXT: undefined,
+        AO_ENGINE_TEST_CONCURRENCY: "1",
+      },
+    });
+  assert.equal(run("--print-test-path"), cwd);
+  for (const group of ["process", "exclusive"]) {
+    const args = group === "process" ? ["--shard", "1/1"] : [];
+    const output = run("--group", group, ...args);
+    assert.ok(output.includes("child PATH " + cwd + "\n"), output);
+  }
 });
