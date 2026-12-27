@@ -52,6 +52,22 @@ export function trackedCases(assets: string): Case[] {
     ...planAnswers,
     {
       ...base,
+      name: "tracked recent handback without effective",
+      rows: [{ ...history[2], outcome: "incomplete" }],
+    },
+    ...[2, 3].map((count) => ({
+      ...base,
+      name: "tracked handback receipt " + count,
+      expected: "note: demoted codex:gpt-6-2-sol@low",
+      rows: Array.from({ length: count }, (_, n) => ({
+        ...history[2],
+        run_id: "early-" + n,
+        outcome: "incomplete",
+        effective: "codex:gpt-6-2-sol@low",
+      })),
+    })),
+    {
+      ...base,
       name: "repository implementer infers T3 from capabilities",
       args: [...local, "--available", "@./caps.json"],
       home: {
@@ -404,12 +420,6 @@ export function trackedDefers(assets: string, paused: string): (Case & { reason:
       name: "tracked preference",
       assets: assets + "preferences:\n  implementer_family: other\n",
       reason: "the assets file needs the full check",
-    },
-    {
-      ...base,
-      name: "tracked recent handback",
-      rows: [{ ...history[2], outcome: "incomplete" }],
-      reason: "early handbacks may demote a rung",
     },
     {
       ...base,

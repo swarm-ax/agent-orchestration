@@ -45,6 +45,7 @@ export type Context = {
 };
 
 export type Row = {
+  demoted?: boolean;
   pair: string;
   provider: string;
   model: Model;

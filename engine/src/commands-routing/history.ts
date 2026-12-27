@@ -17,6 +17,8 @@ import {
 import * as models from "../reviewer-selection/entry.ts";
 import { deferNow } from "./types.ts";
 
+export { markHandbacks } from "./handbacks.ts";
+
 const ROLES = ["reviewer", "orchestrator", "unknown"];
 /** `select.measured_cost.min_items`: a rung needs this many finished items to be measured. */
 const MEASURED_ITEMS = 5;
@@ -47,13 +49,18 @@ export function calibrated<T extends Candidate>(
   ranked: readonly T[],
   evidence: Evidence,
   measured?: readonly T[],
+  handbacksChecked = false,
 ): Calibrated<T> {
   const { rows, assets, catalog } = evidence;
   const implemented = rows.filter(
     (row) =>
       row.event === "complete" && (typeof row.role !== "string" || !ROLES.includes(row.role)),
   );
-  if (!measured && implemented.some((row) => HANDBACK_OUTCOMES.includes(row.outcome)))
+  if (
+    !measured &&
+    !handbacksChecked &&
+    implemented.some((row) => HANDBACK_OUTCOMES.includes(row.outcome))
+  )
     deferNow("early handbacks may demote a rung");
   // Such a check can quarantine a provider, which Python says in an advisory.
   if (
