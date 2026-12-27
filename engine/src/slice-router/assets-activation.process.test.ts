@@ -113,3 +113,79 @@ void test("probe and asset writers defer unsupported forms before any lock or wr
     assert.deepEqual(tree(home), initial);
   }
 });
+
+const url = "https://user:synthetic-token@example.com/o/r/pull/7?token=synthetic#issuecomment-1";
+const refs: [string, string[]][] = [
+  ["failure", ["boom", "--role", "implementer", "--ref", url]],
+  ["failure", ["boom", "--role", "implementer", "--ref=" + url]],
+  ["followups", ["--add", "--ref", url]],
+  ["followups", ["--rekey", "task", "--ref=" + url]],
+  ["followups", ["--rekey", url, "--ref", "task"]],
+  ["followups", ["--done=" + url]],
+  ["followups", ["--restore", url]],
+];
+for (const [command, argv] of refs) {
+  void test(`${command} ${argv[0]?.split("=")[0]} delegates URL redaction before locking`, (t) => {
+    const { home, assets, ctx } = fixture(t);
+    fs.writeFileSync(
+      assets,
+      empty + "followups:\n  - kind: resume\n    ref: task\n    needs: T3\n",
+    );
+    fs.writeFileSync("ledger.jsonl", "{}\n");
+    const initial = tree(home);
+    const result = guardDefer([command, ...argv], () => dispatchSliceC(command, argv, ctx));
+    assert.deepEqual(result, { status: "defer", reason: "--ref URL needs Python" });
+    assert.deepEqual(tree(home), initial);
+  });
+}
+
+const writes = [
+  ["--add", "--kind", "resume", "--ref", "next", "--needs", "T3"],
+  ["--rekey", "task", "--ref", "next"],
+  ["--done", "task"],
+  ["--expire"],
+];
+for (const args of writes) {
+  void test(`native-safe: followups ${args[0]} changes an existing list like Python`, (t) => {
+    const { assets, ctx, env } = fixture(t);
+    const seed =
+      empty +
+      "followups:\n  - kind: resume\n    ref: task\n    needs: T3\n    recorded_at: 2026-12-01T00:00:00+00:00\n" +
+      "  - kind: resume\n    ref: keep\n    needs: T3\n    recorded_at: 2026-12-24T00:00:00+00:00\n";
+    const archive = "followups-archive.jsonl";
+    const argv = [...args, "--now", now];
+    const run = (engine: string) => {
+      fs.writeFileSync(assets, seed);
+      fs.rmSync(archive, { force: true });
+      const bin = process.env.AO_TEST_NATIVE_BIN;
+      const result =
+        engine === "ts" && bin === undefined
+          ? dispatchSliceC("followups", argv, ctx)
+          : (() => {
+              const py = engine === "python";
+              const proc = spawnSync(
+                py ? "python3" : String(bin),
+                [...(py ? ["-B", oracle] : []), "followups", ...argv],
+                { env: { ...env, AO_ENGINE: engine, PATH: py ? env.PATH : "" }, encoding: "utf8" },
+              );
+              assert.ifError(proc.error);
+              return {
+                status: "handled",
+                exitCode: proc.status,
+                stdout: proc.stdout,
+                stderr: proc.stderr,
+              };
+            })();
+      return {
+        result,
+        text: fs.readFileSync(assets, "utf8"),
+        archived: fs.existsSync(archive) ? fs.readFileSync(archive, "utf8") : undefined,
+      };
+    };
+    const expected = run("python");
+    assert.notEqual(expected.text, seed);
+    assert.ok(expected.text.includes("ref: keep"));
+    if (args.includes("--expire")) assert.equal(expected.archived?.includes("task"), true);
+    assert.deepEqual(run("ts"), expected);
+  });
+}
