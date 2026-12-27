@@ -1272,7 +1272,7 @@
   },
   {
     "args": ["review-round", "--ref", "item-7", "--text-only"],
-    "expect": "deferred: text_only is not ported",
+    "expect": "handled",
     "stage": 4
   },
   {

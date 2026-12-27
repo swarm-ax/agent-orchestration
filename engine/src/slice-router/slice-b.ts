@@ -4,6 +4,7 @@
  * decide (unknown command, a throwing handler, a handler that defers) is a silent `defer`.
  */
 import { runReviewRoundCommand } from "../commands/review/review-round-cli.ts";
+import { isReviewRoundText, runReviewRoundText } from "../commands/review/review-round-text.ts";
 import { runScopeCommand } from "../commands/review/scope-cli.ts";
 import { routeCommand } from "./router.ts";
 import type { SliceAContext } from "./slice-a.ts";
@@ -36,7 +37,10 @@ export function dispatchSliceB(
   if (!isSliceB(command)) return defer("not a Slice B command");
   try {
     const base = { cwd: ctx.cwd, env: ctx.route.env, home: ctx.home ?? ctx.route.env.HOME };
-    if (command === "review-round") return runReviewRoundCommand(argv, base);
+    if (command === "review-round") {
+      if (isReviewRoundText(argv)) return runReviewRoundText(base);
+      return runReviewRoundCommand(argv, base);
+    }
     return runScopeCommand(argv, { ...base, exec: ctx.exec });
   } catch (error) {
     return defer(`handler failed: ${error instanceof Error ? error.message : String(error)}`);
