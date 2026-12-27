@@ -225,7 +225,7 @@ const cases: Case[] = [
     defers: true,
     refused: true,
   })),
-  { name: "a resumed check", args: flags().concat("--resumed"), defers: true },
+  { name: "a resumed check", args: flags().concat("--resumed") },
   ...["5", "[a]", "{foo: bar}"].map((value) => ({
     name: `repository transfers ${value}`,
     files: {

@@ -359,9 +359,8 @@ const cases: Case[] = [
     defers: true,
   },
   {
-    name: "unverified with resumed flag defers",
+    name: "unverified with resumed flag",
     args: [...t3(noSettings), "--resumed"],
-    defers: true,
   },
   {
     name: "unverified with observed flag defers",

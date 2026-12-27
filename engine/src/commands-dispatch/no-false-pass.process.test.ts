@@ -105,6 +105,15 @@ const heldGate = JSON.stringify({
 });
 
 const matrix: Case[] = [
+  {
+    name: "resumed provider reconfiguration",
+    args: [...flags({ "--provider": "codex" }), "--resumed"],
+  },
+  {
+    name: "resumed model reconfiguration",
+    args: [...flags({ "--model": "gpt-6-2-sol" }), "--resumed"],
+  },
+  { name: "resumed effort edit", args: [...flags({ "--effort": "low" }), "--resumed"] },
   { name: "provider mismatch", args: flags({ "--provider": "codex" }) },
   { name: "model mismatch", args: flags({ "--model": "gpt-6-2-sol" }) },
   { name: "effort mismatch", args: flags({ "--effort": "low" }) },
