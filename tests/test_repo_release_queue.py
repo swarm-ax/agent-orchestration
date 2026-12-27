@@ -641,9 +641,8 @@ class TestQueuedRelease(unittest.TestCase):
         rc, lines, _ = self.run_release(root, True, queue=queue)
         self.assertEqual(rc, 0, lines)
         git(root, "fetch", "origin", "refs/heads/release/v1.0.1")
-        cut = git(root, "rev-parse", "HEAD").strip()
         git(root, "merge", "--squash", "FETCH_HEAD")
-        git(root, "commit", "-qm", f"Release v1.0.1 (cut {cut})")
+        git(root, "commit", "-qm", "A different PR releases v1.0.1")
         landed = git(root, "rev-parse", "HEAD").strip()
         git(root, "push", "-q", "origin", "trunk")
         removal = "failed_checks"
