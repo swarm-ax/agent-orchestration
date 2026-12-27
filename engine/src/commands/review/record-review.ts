@@ -4,21 +4,18 @@
 // the cap step and the report inputs are the ported ones with their hooks. Hooks later slices fill:
 // the adjudications (B4g2), the evidence receipts (X1/B4g4), the first-round manifest (B4g3) and the
 // CI read (B6).
-import { dirname, resolve } from "node:path";
-
 import { capStep } from "./cap-flow.ts";
 import type { CapHistory, CapHooks, Coordinates } from "./cap-flow.ts";
 import { put, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
-import { deferBeforeLock, reviewView } from "./record-view.ts";
+import { withReviewSnapshot, type ReviewsLock } from "./record-snapshot.ts";
+import { reviewCheckoutNames, reviewView } from "./record-view.ts";
 import type { View, ViewPorts } from "./record-view.ts";
 import { reportInputs } from "./report-inputs.ts";
 import type { ReportInputs } from "./report-inputs.ts";
 import { Defer } from "./report-text.ts";
 import { appendedReview } from "./review-append.ts";
 import type { ReviewWrite } from "./review-append.ts";
-import { underReviewsLock } from "./reviews-lock.ts";
-import type { ReviewsLock } from "./reviews-lock.ts";
 import { reviewTurn } from "./turn.ts";
 import type { Turn, TurnHooks } from "./turn.ts";
 import { pyEquals } from "./values.ts";
@@ -211,11 +208,20 @@ function reviewRound(input: RecordInput, view: ReviewView, ports: RecordPorts): 
 /** `_record_review`: one turn under the ledger's reviews lock (`reviewsLockPath`), appended when it changed. */
 export function recordReview(input: RecordInput, ports: RecordPorts): RecordedTurn {
   ports.write.check();
-  deferBeforeLock(ports);
-  ports.makedirs(dirname(resolve(input.path)));
-  return underReviewsLock(ports.realpath(input.path), ports.locks, () => {
-    ports.refresh();
-    const view = reviewView(input.record, input.aliases, ports);
+  const { record, aliases } = input;
+  const names = reviewCheckoutNames(record, ports);
+  const resolves: readonly unknown[] = Array.isArray(record.resolves) ? record.resolves : [];
+  const runs = [record.run_id, ...resolves];
+  const target = {
+    targetRepos: Array.from(names),
+    targetRefs: typeof record.ref === "string" ? [record.ref] : [],
+    targetRunIds: runs.filter((id): id is string => typeof id === "string"),
+    aliases,
+    repoTransfers: ports.repoTransfers,
+    legacyItemRefs: ports.legacyItemRefs,
+  };
+  return withReviewSnapshot(input.path, ports, target, (entries) => {
+    const view = reviewView(input.record, input.aliases, ports, entries, names);
     if (view.kind === "invalid") return invalid(view.message);
     return input.record.event === "review-round"
       ? reviewRound(input, view, ports)

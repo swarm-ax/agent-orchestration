@@ -174,7 +174,7 @@ export function loadSelectLedger(
     const loaded = journal.scanLedger(ledger, (scan) => {
       const result = readRows(
         scan.archives,
-        streamLedgerLines(scan.readActiveChunks(), deferNow, () => {
+        streamLedgerLines(scan.readActiveChunks(), failDefer, () => {
           pendingDefer = "the ledger lacks a final newline";
           journal.addCheck(() => false);
         }),

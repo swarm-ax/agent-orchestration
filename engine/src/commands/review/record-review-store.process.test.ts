@@ -175,7 +175,7 @@ void test("the reviews lock is the first lock taken, and only the write takes th
     },
   });
   assert.equal(free.kind, "recorded");
-  const steps = ["refresh", "read", "decorate", "write", "admit", "unlock"];
+  const steps = ["refresh", "decorate", "write", "admit", "unlock"];
   // a2b-r1 F1 and a2b-r2 F2: the writer's check and one lockless read come first, for what defers.
   assert.deepEqual(seen, ["check", "read", `lock ${path}.reviews.lock.sqlite`, ...steps]);
   const [line] = readFileSync(path, "utf8").split("\n");
@@ -455,7 +455,7 @@ void test("the store's writer defers on storage it does not mirror, split or ord
   assert.throws(() => unknown({}, pass), Defer);
 });
 
-void test("the lockless read defers only on what defers, and leaves the rest to the read under the lock (a2b-r1 F1)", () => {
+void test("the lockless read defers only on what defers, and reports other errors under the lock (a2b-r1 F1)", () => {
   // A ledger whose folder does not exist yet: the lockless read finds no rows before the folder.
   const fresh = join(temp, `fresh-${made++}`, "ledger.jsonl");
   const seen: string[] = [];
@@ -480,7 +480,6 @@ void test("the lockless read defers only on what defers, and leaves the rest to 
     "read 1",
     `lock ${failing}.reviews.lock.sqlite`,
     "refresh",
-    "read 2",
     "unlock",
   ]);
 });
@@ -571,4 +570,31 @@ void test("a turn whose write the writer's check defers takes no lock and reads 
   assert.throws(() => recordReview(input(fresh, self), storing), Defer);
   assert.deepEqual(seen, []);
   assert.equal(existsSync(dirname(fresh)), false);
+});
+
+void test("a truncation or replacement while waiting discards the old review view", () => {
+  for (const replace of [false, true]) {
+    const path = ledger([self]);
+    const seen: string[] = [];
+    let first = true;
+    const result = recordReview(
+      input(path, self),
+      ports(path, seen, {
+        locks: {
+          lock: (_lock, work) => {
+            if (first) {
+              first = false;
+              if (replace) fs.renameSync(ledger([{ ...self, run_id: "s2" }]), path);
+              else fs.truncateSync(path);
+            }
+            seen.push("lock");
+            return work();
+          },
+        },
+      }),
+    );
+    assert.ok(result.kind === "recorded" && result.written);
+    assert.equal(result.n, replace ? 2 : 1);
+    assert.deepEqual(seen.slice(0, 5), ["check", "read", "lock", "read", "lock"]);
+  }
 });

@@ -2,7 +2,9 @@
 // on a real ledger (the cap step's I/O, the turn's git reads and the unported tail are recording
 // stubs, the ledger read, the report inputs and the store's append are real), the port with the same
 // stubs as hooks, and the corpus generators. Each op owns a ledger for each side with the same bytes.
-import { mkdirSync, readFileSync, realpathSync } from "node:fs";
+import assert from "node:assert/strict";
+import fs, { appendFileSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join } from "node:path";
 
 import fc from "fast-check";
@@ -11,6 +13,7 @@ import { body as capBody, capRecorder, optionsArb, stateArb } from "./cap-harnes
 import type { CapState } from "./cap-harness.process.test.ts";
 import { ledgerEntries, recordReview, reviewWriter } from "./entry.ts";
 import type { RecordPorts, Row } from "./entry.ts";
+import { Defer, direct, held } from "./report-text.ts";
 import { A, B, C, D, json, mostly, recorder, sha } from "./turn-harness.process.test.ts";
 import type { Op } from "./turn-harness.process.test.ts";
 
@@ -124,23 +127,22 @@ def record_op(path, record, rebase, merge, options, adjudicate, self_limit, st):
     # The CLI always sets both coordinates; an absent one reads as None.
     given = st["coordinates"]
     args._coordinates = types.SimpleNamespace(base=given.get("base"), head=given.get("head"))
-    def norm(c):
-        return c[1:3] + c[:1] + c[3:] if len(c) >= 3 and c[0][0] == "checkoutIdentity" and c[1][0] == "lock" and c[2] == ["refresh"] else list(c)
     try:
         n, effective, ci, report, written, fix_round = rounds._record_review(
             core, path, record, datetime.datetime(2026, 1, 1, 12, 30, 45), self_limit, st["aliases"], "/repo",
             rebase_from=rebase, merge_from=merge, catalog=None, assets=None, options=options, command_args=args,
             retry=retry)
     except ValueError as exc:
-        return ["invalid", str(exc), norm(calls), text(path)]
+        return ["invalid", str(exc), list(calls), text(path)]
     snapshot, total, rung = report
     return ["recorded", n, effective, list(ci), [snapshot and list(snapshot), total, rung], written, fix_round,
-            norm(calls), text(path), record]
+            list(calls), text(path), record]
 
 OPS = {"record": record_op}
 `;
 
 export interface RecordState extends CapState {
+  readonly concurrent?: Row;
   readonly keys: string[];
   readonly checkout: string | null;
   readonly context: Row;
@@ -165,19 +167,61 @@ export interface RecordState extends CapState {
 const EVENTS = ["review-round", "self-review", "escalate", "select"];
 const sorted = (values: Iterable<string>) => Array.from(values).sort();
 
+/** Only the tail guard may read the file during the race, including its newline probe. */
+function checkTailReads<T>(path: string, offset: number, work: () => T): T {
+  const original = fs.readSync;
+  const inode = fs.statSync(path).ino;
+  const reads: unknown[] = [];
+  fs.readSync = (fd: number, ...args: unknown[]) => {
+    if (fs.fstatSync(fd).ino === inode) reads.push(args[3]);
+    return (original as (...values: unknown[]) => number)(fd, ...args);
+  };
+  syncBuiltinESMExports();
+  let result: T;
+  try {
+    result = work();
+  } finally {
+    fs.readSync = original;
+    syncBuiltinESMExports();
+  }
+  if (reads.some((pos) => typeof pos !== "number" || pos < offset - 1))
+    throw new Error("read the ledger prefix under the reviews lock");
+  return result;
+}
+
 /** The ports over the op's own ledger, with hooks that record into one call list as Python does. */
-function ports(path: string, state: RecordState, calls: unknown[][]): RecordPorts {
+export function ports(path: string, state: RecordState, calls: unknown[][]): RecordPorts {
   const note = (call: unknown[]) => calls.push(json(call)) - 1;
+  let waiting = state.concurrent;
+  let locked = false;
   const keys = [...state.keys];
   const ci = state.ci as { lines: string[]; failed: string[]; fixes: string[]; fields: Row };
   return {
-    locks: { lock: (lock, work) => (note(["lock", basename(lock)]), work()) },
+    locks: {
+      lock: (lock, work) => {
+        const offset = state.concurrent ? fs.statSync(path).size : undefined;
+        if (waiting) {
+          appendFileSync(path, JSON.stringify(waiting) + "\n");
+          waiting = undefined;
+        }
+        if (!calls.some(([step]) => step === "lock")) note(["lock", basename(lock)]);
+        locked = true;
+        try {
+          return offset === undefined ? work() : checkTailReads(path, offset, work);
+        } finally {
+          locked = false;
+        }
+      },
+    },
     realpath: (file) => join(realpathSync(dirname(file)), basename(file)),
     makedirs: (folder) => mkdirSync(folder, { recursive: true }),
     refresh: () => note(["refresh"]),
     checkoutIdentity: (revision) => (note(["checkoutIdentity", revision]), state.names),
     refRows: (names) => (note(["refRows", sorted(names)]), state.ref_names),
-    entries: () => ledgerEntries(path, { events: EVENTS, strict: true }),
+    entries: () => {
+      if (locked) throw new Error("full ledger read under reviews lock");
+      return ledgerEntries(path, { events: EVENTS, strict: true });
+    },
     shadowMatch: (_row, admitted) => admitted,
     turn: recorder(state as unknown as Row, calls).hooks,
     cap: capRecorder(state, calls).hooks,
@@ -418,3 +462,18 @@ export const caseArb = (folder: (index: number) => string): fc.Arbitrary<(index:
         });
       }),
   );
+
+export function silentDefer(reason: string, run: () => void): void {
+  const printed: string[] = [];
+  assert.throws(
+    () =>
+      held(
+        direct((line) => printed.push(line)),
+        (out) => {
+          out.print("pending review");
+          run();
+        },
+      ),
+    (error) => error instanceof Defer && error.message === reason && printed.length === 0,
+  );
+}
