@@ -1,0 +1,7 @@
+version: 1
+preferences:
+  ledger:
+    layout: single
+providers:
+  - id: fixture
+    aliases: [fixture-local]

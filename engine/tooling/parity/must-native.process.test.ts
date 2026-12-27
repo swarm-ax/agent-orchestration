@@ -238,18 +238,18 @@ void test("board JSON keeps the plan mtime across runs on adjacent seconds", (t)
 });
 
 void test("a row Node itself defers is a problem even when the binary and Python agree", () => {
-  // Use a view with a microsecond wall-clock stamp, which Node leaves to Python.
+  // Node leaves review-round help to argparse.
   const real = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], {
     encoding: "utf8",
   }).stdout.trim();
   const orch = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
   const python = binary("python", `*) _AO_HANDED_OFF=1 exec ${real} -I ${orch.pathname} "$@" ;;`);
-  const models: Row = { args: ["history", "--models", "--json"], expect: "handled", stage: 2 };
-  const [problem = "", ...rest] = check(python, [models], []);
+  const help: Row = { args: ["review-round", "--help"], expect: "handled", stage: 2 };
+  const [problem = "", ...rest] = check(python, [help], []);
   assert.deepEqual(rest, []);
   assert.match(
     problem,
-    /^history --models --json .*: differs from Node: exit 0 \(binary\) vs 97 \(node\): /u,
+    /^review-round --help .*: differs from Node: exit 0 \(binary\) vs 97 \(node\): /u,
   );
   assert.match(problem, /Node fell to Python, so there is no reference answer/u);
 });

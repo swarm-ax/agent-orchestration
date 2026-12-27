@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 
 import { isAbsent, requireNoAssetsOrLedger } from "../commands/shared/sandbox.ts";
 import type { LedgerEnv } from "./types.ts";
@@ -10,8 +10,10 @@ export { isAbsent };
  * before it decides anything. Only a sandbox where none of them exists has one fixed outcome, so
  * anything present, linked or unreadable defers.
  */
-export function requireEmptySandbox(env: LedgerEnv): void {
-  requireNoAssetsOrLedger(resolve(env.cwd, env.assetsPath));
+export function requireEmptySandbox(env: LedgerEnv): string {
+  const assets = resolve(env.cwd, env.assetsPath);
+  requireNoAssetsOrLedger(assets);
+  return dirname(assets);
 }
 
 /** A path argument the oracle expands with `~`; only a plain, clearly absent path is decided. */
