@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -16,6 +18,8 @@ import {
   parse,
   fingerprint,
   assets,
+  bridge,
+  options,
   cwd,
   diagnostic,
   effects,
@@ -63,6 +67,69 @@ function finalized(k: string, reply: string) {
   assert.equal(mode(root), 0o700);
   for (const path of [receipt(k), lock(k), join(root, ".sweep")]) assert.equal(mode(path), 0o600);
 }
+function followInstruction(reply: string) {
+  const action = result(reply).stdout.split("and run orch.py item ")[1];
+  assert.ok(action !== undefined);
+  const args = action.replace("<id>", "next-worker").replace("<harness>", "t3");
+  const script =
+    "import os,shlex,sys; os.execv(sys.executable,[sys.executable,'-IB',sys.argv[1],'--cli','item',*shlex.split(sys.argv[2])])";
+  const child = spawnSync("python3", ["-IB", "-c", script, bridge, args], {
+    ...options,
+    encoding: "utf8",
+  });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stdout + child.stderr);
+}
+
+for (const alternate of [true, false]) {
+  for (const python of [true, false]) {
+    void test(
+      "follow-up targets the selected plan, alternate=" +
+        String(alternate) +
+        ", Python first=" +
+        String(python),
+      () => {
+        const other = join(home, "second team's plans");
+        const main = join(state, "plans", "harvest.md");
+        unlinkSync(main + ".dispatch.json");
+        writeFileSync(main, read(main).replace("| t-1     |", "|         |"));
+        cpSync(state, other, { recursive: true });
+        const copy = join(other, "plans", "harvest.md");
+        const target = alternate ? copy : main;
+        const untouchedPlan = alternate ? main : copy;
+        const original = read(untouchedPlan);
+        const before = tree(home);
+        const input = frame(
+          request("item", [
+            "harvest",
+            "item-7",
+            "--state",
+            "in progress",
+            "--assets",
+            alternate ? join(other, "assets.yaml") : assets,
+          ]),
+        );
+        const first = run(python, input);
+        if (first === deferred) assert.deepEqual(tree(home), before);
+        const initial = first === deferred ? run(true, input) : first;
+        const inode = statSync(target).ino;
+        const saved = tree(home);
+        const retry = run(!python, input);
+        assert.equal(retry === deferred ? run(true, input) : retry, initial);
+        assert.deepEqual(tree(home), saved);
+        assert.equal(statSync(target).ino, inode);
+        assert.equal(read(untouchedPlan), original);
+        assert.ok(read(target).includes("in progress"));
+        followInstruction(initial);
+        assert.equal(result(initial).stdout.includes(" --assets "), alternate);
+        assert.equal(read(untouchedPlan), original, result(initial).stdout);
+        assert.ok(read(target).includes("next-worker"), result(initial).stdout);
+        assert.equal(first === deferred || retry === deferred, alternate);
+      },
+    );
+  }
+}
+
 for (const python of [true, false]) {
   const order = python ? "Python then TS" : "TS then Python";
   void test(order + " shares log result across argument ordering and key spelling", () => {
@@ -75,6 +142,59 @@ for (const python of [true, false]) {
     const before = tree(home);
     assert.equal(run(!python, frame(again)), first);
     assert.deepEqual(tree(home), before);
+  });
+  void test(order + " replays a Unicode item update without rewriting the plan", () => {
+    const plan = join(state, "plans", "harvest.md");
+    unlinkSync(plan + ".dispatch.json");
+    const first = run(python, frame(item));
+    const saved = parse(read(receipt("i")));
+    assert.deepEqual(saved.result, result(first));
+    assert.deepEqual(saved.files, [{ path: plan, transient: false }]);
+    assert.deepEqual(saved.streams, []);
+    assert.ok(read(plan).includes("in progress"));
+    const before = tree(home);
+    const inode = statSync(plan).ino;
+    assert.equal(run(!python, frame(item)), first);
+    const changed = request(
+      "item",
+      ["harvest", "item-7", "--note", "otra", "--state=in progress"],
+      "i",
+    );
+    assert.equal(parse(run(!python, frame(changed))).error?.code, -32000);
+    assert.deepEqual(tree(home), before);
+    assert.equal(statSync(plan).ino, inode);
+  });
+  void test(order + " validates keyed acquire before refusing token disclosure", () => {
+    const args = ["acquire", "--resource", "fixture", "--owner", "worker", "--operation", "trial"];
+    const cases = [
+      args,
+      ["acquire", "--resource", "review fixture"],
+      args.with(2, "review fixture"),
+      args.with(2, "bad..path"),
+      args.with(4, " "),
+      args.with(6, "bad\nline"),
+      args.slice(0, 3),
+      args.slice(0, 5),
+      [...args, "--ttl-seconds", "0"],
+      [...args, "--fingerprint", "a".repeat(201), "--ttl-seconds", "0"],
+    ];
+    const input = cases
+      .map((argv, i) => frame(request("operator-turn", argv, "turn-" + i)))
+      .join("");
+    const before = tree(home);
+    const first = run(python, input);
+    const other = run(!python, input);
+    assert.equal(other, first);
+    // Independent oracle keys prevent replay from hiding a wrong first diagnostic.
+    assert.equal(first, run(true, input.replaceAll("turn-", "oracle-")));
+    for (const line of first.trimEnd().split("\n")) result(line, 1);
+    assert.ok(first.includes("without --idempotency-key"));
+    assert.deepEqual(
+      Object.fromEntries(
+        Object.entries(tree(home)).filter(([name]) => !name.includes(".idempotency")),
+      ),
+      before,
+    );
   });
   void test(order + " distinguishes omitted and explicit policy defaults", () => {
     const first = run(python, frame(log()));
@@ -185,15 +305,11 @@ void test("unverified forms and gates defer whole batches including notification
   const cases = [
     request("log", ["--help"]),
     request("log", ["--event", "revert"]),
-    request("operator-turn", [
-      "acquire",
-      "--resource",
-      "fixture",
-      "--owner",
-      "worker",
-      "--operation",
-      "trial",
-    ]),
+    request("operator-turn", ["renew", "--resource", "fixture"]),
+    request("operator-turn", ["acquire", "--owner", "nobody"]),
+    request("operator-turn", ["acquire", "--resource", "fixture", "--ttl-seconds", "bad"]),
+    request("item", ["harvest", "item-7", "--bogus"]),
+    request("item", ["harvest", "item-7", "--state", "hecho"]),
     request("item", ["harvest", "item-7", "--state", "in progress", "--note", "otoño 🌳"]),
     request("snapshot", ["--from", "t3", "page.json", "--out", "saved"]),
     request("select", [
@@ -221,6 +337,18 @@ void test("unverified forms and gates defer whole batches including notification
     }
   }
   untouched(lines.join(""));
+});
+void test("a key cannot supply a missing item or acquire argument", () => {
+  const inputs = [item, request("operator-turn", ["acquire", "--resource", "fixture"])].map(
+    (call) => {
+      const argv = [...call.params.argv];
+      const keyFlag = argv.pop();
+      assert.ok(keyFlag !== undefined && keyFlag !== "");
+      argv.splice(argv.length - 1, 0, keyFlag);
+      return frame({ ...call, params: { ...call.params, argv } });
+    },
+  );
+  untouched(inputs.join(""));
 });
 void test("missing flock defers before creating state", () => untouched(frame(log()), true));
 void test("durable mode defers before creating state", () => {
@@ -309,6 +437,8 @@ void test("mixed batches defer even for valid peers and malformed mutations", ()
     frame([query, notice(log())]) +
       frame([log(), query]) +
       frame([log(), log("other")]) +
+      frame([notice(item), log()]) +
+      frame([log(), item]) +
       frame([query, invalid]),
   );
 });

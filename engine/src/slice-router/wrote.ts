@@ -39,6 +39,11 @@ export function markWrite(path = ""): void {
   if (path !== "") target = path;
 }
 
+/** The last named domain write in this guard, after its reservation succeeded. */
+export function writeTarget(): string | undefined {
+  return target === "" ? undefined : target;
+}
+
 export function resetWrite(): void {
   wrote = false;
   target = "";

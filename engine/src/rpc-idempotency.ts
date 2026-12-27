@@ -3,12 +3,12 @@ import fs from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { admitAssetsMapping } from "./commands/assets/admit.ts";
+import { parseKeyedArgs, type KeyedArgs } from "./commands/rpc-key-args.ts";
 import { assetsPath, preference } from "./core/assets.ts";
-import { opaqueArgument } from "./host/text.ts";
 import { encode, fileFlock } from "./idempotency-store.ts";
 import { pythonRegex } from "./parity/regex.ts";
 import { dispatchSliceC } from "./slice-router/entry.ts";
-import { resetWrite, writeGuard } from "./slice-router/wrote.ts";
+import { resetWrite, writeGuard, writeTarget } from "./slice-router/wrote.ts";
 
 export { encode };
 
@@ -25,41 +25,12 @@ export function directory(cwd: unknown): string | undefined {
 }
 
 type Caller = { cwd: string; env: NodeJS.ProcessEnv };
-export const keyedCommands: ReadonlySet<string> = new Set(["log"]);
+export const keyedCommands: ReadonlySet<string> = new Set(["log", "item"]);
 export const validKey = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,128}\Z`);
-const flags = new Set(["event", "ref", "note", "repo", "category", "severity", "assets"]);
-const nulls =
-  "current_harness assets now surface_rule ledger catalog event failure_stage pr_head revert_sha phase claim repo_dir defer_rows closed_issue complexity risk surface provider model effort service_tier reviewer outcome run_id findings unflagged repo ref failure_class role rubric requested effective category severity note component issue";
 const retention = pythonRegex(String.raw`^[1-9][0-9]{0,5}\Z`);
 const hint = "use a new --idempotency-key after addressing this result";
-function parse(command: string, argv: string[], caller: Caller) {
-  const ns: Record<string, unknown> = { cmd: command, full: false };
-  for (const name of nulls.split(" ")) ns[name] = null;
-  for (const name of "if_due ui handback provisional unlinked".split(" ")) ns[name] = false;
-  const clean: string[] = [];
-  const args = [...argv];
-  while (args.length) {
-    const token = args.shift() ?? "";
-    if (!token.startsWith("--")) return;
-    const cut = token.indexOf("=");
-    const name = token.slice(2, cut < 0 ? undefined : cut);
-    const value = cut < 0 ? args.shift() : token.slice(cut + 1);
-    if (
-      !flags.has(name) ||
-      ns[name] !== null ||
-      value === undefined ||
-      value.startsWith("-") ||
-      !value.trim()
-    )
-      return;
-    opaqueArgument(value, caller.env);
-    ns[name] = value;
-    if (name !== "assets") clean.push("--" + name, value);
-  }
-  if (ns.event === "friction") return { ns, clean };
-  return;
-}
-function capture(command: string, args: string[], caller: Caller, ledger: string) {
+function capture(command: string, parsed: KeyedArgs, caller: Caller, ledger: string) {
+  const args = parsed.clean;
   resetWrite();
   try {
     const route = {
@@ -68,9 +39,18 @@ function capture(command: string, args: string[], caller: Caller, ledger: string
       nativeAvailable: false,
       nodeAvailable: true,
     };
-    const answer = dispatchSliceC(command, args, { cwd: caller.cwd, route });
+    const answer = parsed.refusal ?? dispatchSliceC(command, args, { cwd: caller.cwd, route });
     if (answer.status === "defer") return;
     const { exitCode: status, stdout, stderr } = answer;
+    if (status === 0 && command === "item") {
+      const path = writeTarget();
+      if (path === undefined) return;
+      return {
+        result: { status, stdout, stderr },
+        streams: [],
+        files: [{ path, transient: false }],
+      };
+    }
     if (status === 0) return { result: { status, stdout, stderr }, streams: [ledger], files: [] };
     if (writeGuard([command, ...args]) !== undefined) return;
     const lines = stdout.replaceAll(pythonRegex(String.raw`\n+\Z`, "g"), "").split("\n");
@@ -103,7 +83,7 @@ export function keyedMutation(
   key: string,
 ): ReturnType<typeof fileFlock> {
   try {
-    const parsed = parse(command, argv, caller);
+    const parsed = parseKeyedArgs(command, argv, caller.env);
     const home = caller.env.HOME;
     if (!parsed || home === undefined || !isAbsolute(home)) return;
     if (!validKey.test(key)) return { code: -32000 };
@@ -113,6 +93,9 @@ export function keyedMutation(
     const fallback = resolve(caller.cwd, raw);
     const assets =
       typeof parsed.ns.assets === "string" ? resolve(caller.cwd, parsed.ns.assets) : fallback;
+    // The item handler sees the selected assets as its default and cannot carry
+    // a different --assets path into the follow-up command saved in the receipt.
+    if (command === "item" && assets !== fallback) return;
     for (const path of new Set([assets, fallback])) {
       if (!fs.existsSync(path)) continue;
       const info = fs.statSync(path);
@@ -135,7 +118,7 @@ export function keyedMutation(
     const env = { ...caller.env, AGENT_ORCHESTRATION_ASSETS: assets };
     if (!retention.test(days)) return { code: -32000 };
     return fileFlock(root, key, Number(days), { ledger, fingerprint }, () =>
-      capture(command, parsed.clean, { ...caller, env }, ledger),
+      capture(command, parsed, { ...caller, env }, ledger),
     );
   } catch {
     return undefined;

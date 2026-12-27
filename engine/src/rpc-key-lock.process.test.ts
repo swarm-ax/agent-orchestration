@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readdirSync, readlinkSync, symlinkSync, unlinkSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readlinkSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -29,6 +37,7 @@ import {
   read,
   receipt,
   result,
+  state,
   root,
   run,
 } from "../tooling/tests/rpc-key-fixture.ts";
@@ -84,45 +93,56 @@ function worker(python: boolean, args: string[], extra = {}) {
   }
   return { child, closed, until, stop, waitingForLock, output: () => out, errors: () => err };
 }
-void test("warm workers race for a fresh key behind the same exclusive lock", async () => {
-  mkdirSync(root, { mode: 0o700 });
-  const release = hold(lock());
-  const pair = [worker(true, pythonArgs), worker(false, nodeArgs())];
-  try {
-    try {
-      await Promise.all(
-        pair.map(async (w) => {
-          w.child.stdin.write(frame(null));
-          await w.until("\n");
-        }),
-      );
-      for (const w of pair) w.child.stdin.end(frame(log()));
-      await Promise.all(pair.map((w) => w.waitingForLock()));
-      assert.equal(existsSync(receipt()), false);
-      assert.equal(effects(), 0);
-    } finally {
-      release();
-    }
-    const replies = await Promise.all(
-      pair.map(async (w) => {
-        assert.deepEqual(await w.closed, [0, null], w.errors());
-        assert.equal(w.errors(), "");
-        return w.output().split("\n").slice(1).join("\n");
-      }),
-    );
-    const [a, b] = replies;
-    assert.ok(a !== undefined);
-    result(a);
-    assert.equal(b, a);
-    assert.equal(effects(), 1);
-    assert.deepEqual(parse(read(receipt())).result, result(a));
-  } finally {
-    await Promise.all(pair.map((w) => w.stop()));
-  }
-});
+const plan = join(state, "plans", "harvest.md");
+const edit = request("item", ["harvest", "item-7", "--state", "in progress", "--note", "picked"]);
+function prepare(call: typeof edit) {
+  if (call === edit) unlinkSync(plan + ".dispatch.json");
+  return () => (call === edit ? Number(read(plan).includes("picked")) : effects());
+}
+for (const call of [log(), edit])
+  void test(
+    call.params.command + " warm workers race for a fresh key behind the same exclusive lock",
+    async () => {
+      const count = prepare(call);
+      mkdirSync(root, { mode: 0o700 });
+      const release = hold(lock());
+      const pair = [worker(true, pythonArgs), worker(false, nodeArgs())];
+      try {
+        try {
+          await Promise.all(
+            pair.map(async (w) => {
+              w.child.stdin.write(frame(null));
+              await w.until("\n");
+            }),
+          );
+          for (const w of pair) w.child.stdin.end(frame(call));
+          await Promise.all(pair.map((w) => w.waitingForLock()));
+          assert.equal(existsSync(receipt()), false);
+          assert.equal(count(), 0);
+        } finally {
+          release();
+        }
+        const replies = await Promise.all(
+          pair.map(async (w) => {
+            assert.deepEqual(await w.closed, [0, null], w.errors());
+            assert.equal(w.errors(), "");
+            return w.output().split("\n").slice(1).join("\n");
+          }),
+        );
+        const [a, b] = replies;
+        assert.ok(a !== undefined);
+        result(a);
+        assert.equal(b, a);
+        assert.equal(count(), 1);
+        assert.deepEqual(parse(read(receipt())).result, result(a));
+      } finally {
+        await Promise.all(pair.map((w) => w.stop()));
+      }
+    },
+  );
 
 // Resolve pdb stops from the oracle source so imports and unrelated edits can move.
-function debuggerArgs(after: boolean) {
+function debuggerArgs(after: boolean, call: typeof edit) {
   const source = join(
     import.meta.dirname,
     "../../skills/agent-orchestration/scripts/orch_idempotency.py",
@@ -142,50 +162,61 @@ function debuggerArgs(after: boolean) {
     "continue",
     bridge,
     "--cli",
-    "log",
-    ...log().params.argv,
+    call.params.command,
+    ...call.params.argv,
   ];
 }
 function probe() {
   return spawnSync("/usr/bin/flock", ["-xn", lock(), "/bin/true"], options).status;
 }
-for (const python of [true, false]) {
-  for (const phase of ["before", "after"]) {
-    void test(
-      "SIGKILL " + (python ? "Python" : "Node") + " " + phase + " effect releases the pending key",
-      async () => {
-        const w = worker(python, python ? debuggerArgs(phase === "after") : nodeArgs(true), {
-          TEST_RECEIPT: receipt(),
-          TEST_PHASE: phase,
-        });
-        const count = phase === "after" ? 1 : 0;
-        try {
-          if (!python) w.child.stdin.write(frame(log()));
-          await w.until(python ? "(Pdb) " : "\n");
-          if (!python) assert.equal(w.output(), "paused\n");
-          const pending = parse(read(receipt()));
-          assert.ok(!Object.hasOwn(pending, "result"));
-          fingerprint(pending.fingerprint);
-          assert.equal(effects(), count);
-          assert.equal(probe(), 1);
-        } finally {
-          const exit = await w.stop();
-          if (existsSync(receipt())) assert.deepEqual(exit, [null, "SIGKILL"]);
-        }
-        assert.equal(probe(), 0);
-        const bytes = read(receipt());
-        diagnostic("inspect the interrupted mutation");
-        const oracle = run(true, frame(log()));
-        assert.equal(parse(oracle).error?.code, -32000);
-        const retry = run(!python, frame(log()));
-        assert.equal(parse(retry).error?.code, -32000, retry);
-        assert.equal(retry, oracle);
-        assert.equal(read(receipt()), bytes);
-        assert.equal(effects(), count);
-      },
-    );
+for (const call of [log(), edit])
+  for (const python of [true, false]) {
+    for (const phase of ["before", "after"]) {
+      void test(
+        call.params.command +
+          " SIGKILL " +
+          (python ? "Python" : "Node") +
+          " " +
+          phase +
+          " effect releases the pending key",
+        async () => {
+          const observed = prepare(call);
+          const w = worker(
+            python,
+            python ? debuggerArgs(phase === "after", call) : nodeArgs(true),
+            {
+              TEST_RECEIPT: receipt(),
+              TEST_PHASE: phase,
+            },
+          );
+          const count = phase === "after" ? 1 : 0;
+          try {
+            if (!python) w.child.stdin.write(frame(call));
+            await w.until(python ? "(Pdb) " : "\n");
+            if (!python) assert.equal(w.output(), "paused\n");
+            const pending = parse(read(receipt()));
+            assert.ok(!Object.hasOwn(pending, "result"));
+            fingerprint(pending.fingerprint);
+            assert.equal(observed(), count);
+            assert.equal(probe(), 1);
+          } finally {
+            const exit = await w.stop();
+            if (existsSync(receipt())) assert.deepEqual(exit, [null, "SIGKILL"]);
+          }
+          assert.equal(probe(), 0);
+          const bytes = read(receipt());
+          if (call !== edit) diagnostic("inspect the interrupted mutation");
+          const oracle = run(true, frame(call));
+          assert.equal(parse(oracle).error?.code, -32000);
+          const retry = run(!python, frame(call));
+          assert.equal(parse(retry).error?.code, -32000, retry);
+          assert.equal(retry, oracle);
+          assert.equal(read(receipt()), bytes);
+          assert.equal(observed(), count);
+        },
+      );
+    }
   }
-}
 
 const deferred = '{"status":"defer"}\n';
 
@@ -199,10 +230,23 @@ function hostDecline(kind: string) {
       command: "log",
       argv: flags.map((v) => (v === "one line" ? "https://example.invalid/test" : v)),
     };
-  return { command: "log", argv: flags };
+  unlinkSync(plan + ".dispatch.json");
+  const argv = ["harvest", "item-7", "--state", "in progress"];
+  if (kind === "board" || kind === "alias") {
+    writeFileSync(
+      assets,
+      read(assets).replace("  board:\n", "  board:\n    thread_id_max_chars: 300\n"),
+    );
+    if (kind === "alias") {
+      const alias = join(state, "alias.yaml");
+      symlinkSync(assets, alias);
+      argv.push("--assets", alias);
+    }
+  }
+  return { command: "item", argv };
 }
 
-for (const kind of ["link", "url", "timezone"]) {
+for (const kind of ["board", "alias", "link", "url", "timezone"]) {
   for (const pythonFirst of [false, true]) {
     void test(
       "host decline " + kind + " preserves same-key fallback, Python first=" + String(pythonFirst),
@@ -236,7 +280,14 @@ for (const kind of ["link", "url", "timezone"]) {
         assert.deepEqual(parse(read(receipt())).result, result(fallback));
         if (kind === "link")
           assert.equal(read(join(cwd, "ledger.jsonl")).trim().split("\n").length, 1);
-        assert.equal(effects(), kind === "link" ? 0 : 1);
+        assert.equal(effects(), kind === "url" ? 1 : 0);
+        if (params.command === "item")
+          assert.ok(
+            read(plan)
+              .split("\n")
+              .find((row) => row.startsWith("| item-7 |"))
+              ?.includes("in progress") === true,
+          );
         const final = tree(home);
         assert.equal(run(true, input), fallback);
         assert.deepEqual(tree(home), final);

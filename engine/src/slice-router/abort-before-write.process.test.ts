@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, unlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -14,10 +14,25 @@ const ABORT = new Error("abort before write");
 
 function domain(box: string) {
   const files = tree(box);
+  // The irrigation plan links to this fixture outside the plans directory.
+  delete files["home/notes/shared-plan.md.items.lock.sqlite"];
   for (const suffix of ["write", "retro", "gates.json"])
     delete files["home/.config/agent-orchestration/ledger.jsonl." + suffix + ".lock.sqlite"];
+  delete files["home/.config/agent-orchestration/plans/harvest.md.items.lock.sqlite"];
+  delete files["home/.config/agent-orchestration/plans/compost.md.items.lock.sqlite"];
   return files;
 }
+
+void test("the domain comparison retains unexpected plan locks", (t: TestContext) => {
+  const box = mkdtempSync(join(tmpdir(), "locks-"));
+  t.after(() => rmSync(box, { recursive: true, force: true }));
+  const plans = "home/.config/agent-orchestration/plans";
+  mkdirSync(join(box, plans), { recursive: true });
+  const before = domain(box);
+  const unexpected = join(plans, "unexpected.md.items.lock.sqlite");
+  writeFileSync(join(box, unexpected), "unexpected");
+  t.assert.notDeepStrictEqual(domain(box), before);
+});
 
 function abortBeforeWrite(t: TestContext, box: string, label: string, invoke: () => unknown) {
   const before = domain(box);
