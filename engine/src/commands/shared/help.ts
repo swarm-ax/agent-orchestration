@@ -1,13 +1,18 @@
 /**
  * `orch.py <command> --help` for the commands the engine answers without reading host state. The
- * texts are argparse's output at its fixed width, copied from Python; `help.process.test.ts`
- * fails when `orch_cli.py` or `orch_cli_options.py` changes one.
+ * texts are argparse's output at its fixed width, checked by the help process tests.
  */
 import { printable, utf8Output } from "../../host/text.ts";
 import { selectionHelp } from "./selection-help.ts";
+import { workflowHelp } from "./workflow-help.ts";
+
+export const standaloneHelp = {
+  ...selectionHelp,
+  ...workflowHelp,
+} as const;
 
 const TEXTS: Readonly<Record<string, string>> = {
-  ...selectionHelp,
+  ...standaloneHelp,
   select: `usage: orch.py select [options] [--repo-dir DIR]
 options:
   -h, --help                                     show this help message and exit
