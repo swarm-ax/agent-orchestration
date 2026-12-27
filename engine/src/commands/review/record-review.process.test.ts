@@ -125,7 +125,7 @@ function edges(): ((index: number) => Case)[] {
       state: { checkout: "e".repeat(40) },
     }),
     turn({ record: self }),
-    turn({ state: { concurrent: found } }),
+    turn({ rows: [{ event: "usage" }], state: { concurrent: found } }),
     turn({ record: self, state: { concurrent: self } }),
     turn({ record: self, rows: [{ ...self, run_id: "s1" }], selfLimit: 1 }),
     turn({ record: self, rows: [self] }),
@@ -153,7 +153,9 @@ void test("a recorded turn and its ledger bytes match _record_review", () => {
     // Python sees the competing writer at lock acquisition. TS injects it after its scan.
     const { concurrent } = op.at(-1) as RecordState;
     if (concurrent)
-      writeFileSync(join(folder(index), "ledger.jsonl"), JSON.stringify(concurrent) + "\n");
+      writeFileSync(join(folder(index), "ledger.jsonl"), JSON.stringify(concurrent) + "\n", {
+        flag: "a",
+      });
   }
   const ops: Op[] = cases.map(({ op }) => op);
   compare(ops, { record: localRecord }, body, [

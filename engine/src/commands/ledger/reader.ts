@@ -288,6 +288,23 @@ export function named(path: string, fail: Fail): Stats | undefined {
   }
 }
 
+// Synchronous dynamic scope, like Python's ledger snapshot. Nested turns restore their caller.
+let snapshot: { path: string; lines: readonly LedgerLine[] } | undefined;
+
+export function withLedgerSnapshot<T>(
+  path: string,
+  lines: readonly LedgerLine[],
+  work: () => T,
+): T {
+  const previous = snapshot;
+  snapshot = { path, lines };
+  try {
+    return work();
+  } finally {
+    snapshot = previous;
+  }
+}
+
 /**
  * The lines of the ledger at `path`, oldest first. The active file is opened before the archives are
  * listed and must still have its name after that, so a rotation in between can neither hide a segment
@@ -296,6 +313,15 @@ export function named(path: string, fail: Fail): Stats | undefined {
  * has taken every line.
  */
 export function* ledgerLines(path: string, request: ReadRequest = {}): Generator<LedgerLine> {
+  if (snapshot?.path === path) {
+    yield* snapshot.lines;
+    request.afterRead?.();
+    return;
+  }
+  yield* diskLines(path, request);
+}
+
+function* diskLines(path: string, request: ReadRequest): Generator<LedgerLine> {
   const fail = request.fail ?? defers;
   const real = located(path, fail);
   if (real === undefined) return;

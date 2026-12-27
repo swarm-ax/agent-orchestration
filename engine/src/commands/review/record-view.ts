@@ -1,7 +1,6 @@
 // The ledger view of one reviewer turn under the reviews lock (_record_review, orch_review_rounds.py):
 // the checkout names, the ref's rounds and peers (`_review_rows`), the turn's position, and the rows
-// the report reads afterwards. The ledger is read once under the lock, as Python's ledger snapshot
-// serves every read there; `deferBeforeLock` reads it once before, for what defers (a2b-r1 F1).
+// the report reads afterwards. The pre-lock snapshot serves every read of the turn.
 import { pyTruthy } from "../landing/forge/py-value.ts";
 import { aliasRepo } from "../landing/identity.ts";
 import type { Aliases } from "../landing/identity.ts";
@@ -78,7 +77,12 @@ function checkoutNames(record: Row, aliases: Aliases, ports: ViewPorts): Set<str
 }
 
 /** `_record_review` up to the self-review stop: the names, the rows, the peers and the position. */
-export function reviewView(record: Row, aliases: Aliases, ports: ViewPorts): View {
+export function reviewView(
+  record: Row,
+  aliases: Aliases,
+  ports: ViewPorts,
+  entries: readonly Entry[],
+): View {
   const [event, run, repo, ref] = ["event", "run_id", "repo", "ref"].map((key) =>
     need(record, key),
   );
@@ -86,7 +90,6 @@ export function reviewView(record: Row, aliases: Aliases, ports: ViewPorts): Vie
   if ([event, run, repo, ref].some((value) => typeof value !== "string"))
     throw new Defer("a turn key that is not a string");
   const names = checkoutNames(record, aliases, ports);
-  const entries = ports.entries();
   const found = reviewRows(entries, {
     repo: repo as string,
     ref: ref as string,
@@ -113,16 +116,19 @@ export function reviewView(record: Row, aliases: Aliases, ports: ViewPorts): Vie
  * a2b-r1 F1: what the ledger defers on, raised before the folder and the reviews lock exist, since
  * Python reruns the whole command: the read's own defers, and a review row of any ref with
  * adjudication IDs (a superset of the ref's rows `reviewRows` defers on under the lock). Any other
- * error of this read is left to the read under the lock, which reports it as Python does.
+ * error is reported under the lock without a second read.
  */
-export function deferBeforeLock(ports: Pick<ViewPorts, "entries">): void {
+export function deferBeforeLock(ports: Pick<ViewPorts, "entries">): () => readonly Entry[] {
   let entries: readonly Entry[];
   try {
     entries = ports.entries();
   } catch (error) {
     if (error instanceof Defer) throw error;
-    return;
+    return () => {
+      throw error;
+    };
   }
   if (entries.some(([, raw]) => pyTruthy(raw.get("adjudication_ids") ?? null)))
     throw new Defer("adjudicated rounds need the adjudication history");
+  return () => entries;
 }

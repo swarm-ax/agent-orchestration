@@ -2,7 +2,8 @@
 // on a real ledger (the cap step's I/O, the turn's git reads and the unported tail are recording
 // stubs, the ledger read, the report inputs and the store's append are real), the port with the same
 // stubs as hooks, and the corpus generators. Each op owns a ledger for each side with the same bytes.
-import { appendFileSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import fs, { appendFileSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join } from "node:path";
 
 import fc from "fast-check";
@@ -166,6 +167,28 @@ export interface RecordState extends CapState {
 const EVENTS = ["review-round", "self-review", "escalate", "select"];
 const sorted = (values: Iterable<string>) => Array.from(values).sort();
 
+/** Only the tail guard may read the file during the race, including its newline probe. */
+function checkTailReads<T>(path: string, offset: number, work: () => T): T {
+  const original = fs.readSync;
+  const inode = fs.statSync(path).ino;
+  const reads: unknown[] = [];
+  fs.readSync = (fd: number, ...args: unknown[]) => {
+    if (fs.fstatSync(fd).ino === inode) reads.push(args[3]);
+    return (original as (...values: unknown[]) => number)(fd, ...args);
+  };
+  syncBuiltinESMExports();
+  let result: T;
+  try {
+    result = work();
+  } finally {
+    fs.readSync = original;
+    syncBuiltinESMExports();
+  }
+  if (reads.some((pos) => typeof pos !== "number" || pos < offset - 1))
+    throw new Error("read the ledger prefix under the reviews lock");
+  return result;
+}
+
 /** The ports over the op's own ledger, with hooks that record into one call list as Python does. */
 function ports(path: string, state: RecordState, calls: unknown[][]): RecordPorts {
   const note = (call: unknown[]) => calls.push(json(call)) - 1;
@@ -176,6 +199,7 @@ function ports(path: string, state: RecordState, calls: unknown[][]): RecordPort
   return {
     locks: {
       lock: (lock, work) => {
+        const offset = state.concurrent ? fs.statSync(path).size : undefined;
         if (waiting) {
           appendFileSync(path, JSON.stringify(waiting) + "\n");
           waiting = undefined;
@@ -183,7 +207,7 @@ function ports(path: string, state: RecordState, calls: unknown[][]): RecordPort
         if (!calls.length) note(["lock", basename(lock)]);
         locked = true;
         try {
-          return work();
+          return offset === undefined ? work() : checkTailReads(path, offset, work);
         } finally {
           locked = false;
         }
