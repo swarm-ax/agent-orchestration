@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { test } from "node:test";
 
@@ -223,3 +224,24 @@ for (const result of ["clean", "findings"])
       result === "clean" ? "selection receipt" : "corrected review has findings",
     );
   });
+
+for (const second of [{}, { selection: "next" }, { selection: "next", worker_run: "other" }])
+  void test("return to a bound range after an amendment " + JSON.stringify(second), (t) => {
+    const fx = capFixture(t, options);
+    fx.git("commit", "--amend", "-qm", "same patch");
+    const head = fx.git("rev-parse", "HEAD");
+    fx.git("checkout", "--detach", "-q", fx.head);
+    const rows = [...fx.rounds(1), fx.cap(bound), fx.cap({ ...original, head, ...second })];
+    const out = fx.parity(rows, 3, "review-round --cap");
+    assert.ok(out.includes("--base " + fx.base + " --head " + fx.head), out);
+  });
+
+void test("missing cycle on slot, receipt and binding defers before the lock", (t) => {
+  const fx = capFixture(t, options);
+  const rows: Row[] = selected(fx, fx.head, "beta");
+  for (const row of rows) delete row.cycle;
+  Object.assign(rows.at(-1) ?? {}, { cap_cycle: rows[1]?.ts });
+  const { reason, py } = fx.compare(rows);
+  assert.equal(py.exitCode, 1);
+  assert.equal(reason, "missing cap selection cycle");
+});
