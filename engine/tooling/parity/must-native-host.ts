@@ -241,7 +241,8 @@ export function prepareHost(root: string, path: string): Host {
     options: { fallback?: boolean; fresh?: boolean } = {},
   ) => {
     rmSync(box, { recursive: true, force: true });
-    cpSync(seed, box, { recursive: true, verbatimSymlinks: true });
+    // Board JSON reports the plan mtime, so restore it along with the fixture bytes.
+    cpSync(seed, box, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
     if (options.fresh === true) rmSync(join(box, fixtureHostId));
     const argv = args.map((arg) =>
       arg.replaceAll("{base}", shas.base).replaceAll("{head}", shas.head).replaceAll("{box}", box),

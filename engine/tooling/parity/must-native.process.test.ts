@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test, { after } from "node:test";
 
 import type { Run } from "../../src/slice-router/host-shape/tree.ts";
-import { differs, hideSource, setUp, type Engine } from "./must-native-host.ts";
+import { differs, hideSource, prepareHost, setUp, type Engine } from "./must-native-host.ts";
 import { check, readGaps, readRows, type Gap, type Row } from "./must-native.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "must-native-test-"));
@@ -197,6 +197,44 @@ void test("the comparison names the first difference in exit code, streams or wr
     ),
     "written file box/out differs",
   );
+});
+
+void test("board JSON keeps the plan mtime across runs on adjacent seconds", (t) => {
+  const { root, env } = setUp();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = prepareHost(root, env.PATH);
+  const cli = {
+    file: process.execPath,
+    lead: [join(import.meta.dirname, "../../src/cli.ts")],
+  };
+  const args = [
+    "board",
+    "--json",
+    "--assets",
+    "{box}/home/board-json/assets.yaml",
+    "--now",
+    "2026-12-01T03:30:00Z",
+  ];
+  let now = Date.parse("2026-12-27T17:14:32.999Z");
+  t.mock.method(Date, "now", () => now);
+  const first = host(cli, args, env).run;
+  now++;
+  const reference = host(cli, args, env).run;
+  assert.equal(reference.ran.start - first.ran.start, 1000);
+  assert.equal(first.outcome.code, 0, first.outcome.stderr);
+  const timestamp = '"last_updated_at":"2026-12-01T00:00:00+00:00"';
+  assert.ok(first.outcome.stdout.includes(timestamp), first.outcome.stdout);
+  assert.equal(differs(first, reference), undefined);
+  const mismatches = [
+    ['"needs_owner":1', '"needs_owner":2'],
+    [timestamp, '"last_updated_at":"invalid"'],
+  ] as const;
+  for (const [before, replacement] of mismatches) {
+    const stdout = reference.outcome.stdout.replace(before, replacement);
+    assert.notEqual(stdout, reference.outcome.stdout);
+    const wrong = { ...reference, outcome: { ...reference.outcome, stdout } };
+    assert.match(differs(first, wrong) ?? "", /^stdout line 1:/u);
+  }
 });
 
 void test("a row Node itself defers is a problem even when the binary and Python agree", () => {
