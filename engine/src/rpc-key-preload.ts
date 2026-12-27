@@ -1,0 +1,31 @@
+// Loaded only in the worker under test. Pause at the actual atomic receipt publication.
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { mock } from "node:test";
+const target = process.env.TEST_RECEIPT;
+if (target !== undefined) {
+  const rename = fs.renameSync;
+  const pause = () => {
+    fs.writeSync(1, "paused\n");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000);
+  };
+  mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    const match = to === target;
+    const final = match && fs.existsSync(target);
+    if (final && process.env.TEST_PHASE === "after") pause();
+    rename(from, to);
+    if (match && !final && process.env.TEST_PHASE === "before") pause();
+  });
+} else {
+  const absent = (path: unknown) => path === "/usr/bin/flock" || path === "/bin/flock";
+  const exists = fs.existsSync;
+  mock.method(fs, "existsSync", (path: fs.PathLike) => !absent(path) && exists(path));
+  for (const name of ["statSync", "accessSync"] as const) {
+    const original = fs[name];
+    mock.method(fs, name, (path: fs.PathLike, ...args: unknown[]) => {
+      if (absent(path)) throw Object.assign(new Error("missing flock"), { code: "ENOENT" });
+      return Reflect.apply(original, fs, [path, ...args]) as unknown;
+    });
+  }
+}
+syncBuiltinESMExports();

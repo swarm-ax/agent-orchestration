@@ -1,5 +1,3 @@
-import { accessSync, constants, realpathSync, statSync } from "node:fs";
-
 import cli from "../contracts/cli-v1.json" with { type: "json" };
 import { floatRepr } from "./commands/landing/forge/py-json.ts";
 import { blankPathOption } from "./commands/shared/blank-path.ts";
@@ -7,6 +5,7 @@ import { helpText } from "./commands/shared/help.ts";
 import { parseScope } from "./commands/shared/namespace.ts";
 import { record } from "./contracts.ts";
 import { pythonRegex } from "./parity/regex.ts";
+import { directory, prepareKey } from "./rpc-idempotency.ts";
 import {
   dispatchSliceA,
   SLICE_A_COMMANDS,
@@ -78,18 +77,6 @@ function overflow(token: string): boolean {
   return floating.test(token)
     ? !Number.isFinite(Number(token))
     : token.length > 4300 + Number(token.startsWith("-"));
-}
-
-function directory(cwd: unknown): string | undefined {
-  if (cwd === undefined || cwd === null) return process.cwd();
-  if (typeof cwd !== "string" || !cwd || !cwd.isWellFormed()) return undefined;
-  try {
-    accessSync(cwd, constants.X_OK);
-    if (statSync(cwd).isDirectory()) return realpathSync.native(cwd);
-  } catch {
-    return undefined;
-  }
-  return undefined;
 }
 
 function admit(
@@ -184,6 +171,8 @@ function prepare(
     );
   if (harness !== null && harness.startsWith("-")) return defer;
   if (batch && command === "surface") return defer;
+  if (harness !== null && argv.some((arg) => arg.split("=")[0] === "--idempotency-key"))
+    return defer;
   return commandAction(command, argv, method, id, withHarness(caller, harness));
 }
 
@@ -253,6 +242,11 @@ function commandAction(
   id: unknown,
   caller: Caller,
 ): Action {
+  if (
+    (argv.includes("--help") || argv.includes("-h")) &&
+    argv.some((a) => a.split("=")[0] === "--idempotency-key")
+  )
+    return defer;
   const answer = parserReply(command, argv, id, caller);
   if (answer !== undefined) return answer;
   const index = argv.findIndex(
@@ -284,8 +278,26 @@ function commandAction(
     !validKey.test(key)
   )
     return error(id, -32000, "Command could not complete; check inputs and local state");
+  if (keyed) {
+    if (key === undefined || (flag === "--idempotency-key" && key.startsWith("-"))) return defer;
+    const args = argv.toSpliced(index, flag === "--idempotency-key" ? 2 : 1);
+    const run = prepareKey(command, args, caller, key, encode);
+    if (!run) return defer;
+    const refused = error(id, -32000, "Command could not complete; check inputs and local state");
+    if (!validKey.test(key)) return refused;
+    return Object.assign(
+      () => {
+        try {
+          return { jsonrpc: "2.0", id, result: run() };
+        } catch {
+          return refused;
+        }
+      },
+      { keyed: true },
+    );
+  }
   // Even a surface query can record a gate when an index exists.
-  if (command === "surface" || keyed || !supported.has(command)) return defer;
+  if (command === "surface" || !supported.has(command)) return defer;
   return () => invoke(command, argv, id, caller);
 }
 
@@ -307,12 +319,14 @@ function step(item: unknown, caller: Caller | undefined, batch: boolean): Step {
   };
 }
 
-// A handler can still defer after inspecting its host. Until every item can
-// be preflighted, never start a mutation alongside another batch item.
+// Only prepared keyed calls can finish a batch without a late defer.
 function execute(request: unknown, caller: Caller | undefined): string | undefined {
   const batch = Array.isArray(request) && request.length > 0;
   const steps = (batch ? request : [request]).map((item: unknown) => step(item, caller, batch));
-  if (steps.some((entry) => entry.action === defer || (steps.length > 1 && entry.mutation)))
+  const ready = steps.every(({ action }) => typeof action === "function" && "keyed" in action);
+  if (
+    steps.some((entry) => entry.action === defer || (steps.length > 1 && entry.mutation && !ready))
+  )
     return undefined;
   const replies: Reply[] = [];
 
