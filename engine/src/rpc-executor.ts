@@ -1,8 +1,8 @@
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
-import process from "node:process";
 
 import cli from "../contracts/cli-v1.json" with { type: "json" };
 import { floatRepr } from "./commands/landing/forge/py-json.ts";
+import { blankPathOption } from "./commands/shared/blank-path.ts";
 import { helpText } from "./commands/shared/help.ts";
 import { parseScope } from "./commands/shared/namespace.ts";
 import { record } from "./contracts.ts";
@@ -191,6 +191,25 @@ function prepare(method: string, params: unknown, id: unknown, caller: Caller): 
   );
 }
 
+function snapshotPathError(argv: string[], id: unknown): Reply | typeof defer | undefined {
+  if (!blankPathOption(argv, ["--out", "--assets", "--repo", "--repo-dir"])) return undefined;
+  // Only answer when no earlier option can change argparse's first error.
+  const [option, adapter, listing, out] = argv;
+  if (
+    option !== "--from" ||
+    (adapter !== "t3" && adapter !== "codex") ||
+    listing === undefined ||
+    listing.startsWith("-")
+  )
+    return defer;
+  if (
+    (out === "--out" && argv.length === 5) ||
+    (out?.startsWith("--out=") === true && argv.length === 4)
+  )
+    return paramsError(id, "--out requires a non-empty path");
+  return defer;
+}
+
 function parserReply(
   command: string,
   argv: string[],
@@ -223,7 +242,7 @@ function parserReply(
       id,
       "usage: orch.py snapshot [options]\norch.py snapshot: error: the following arguments are required: LISTING\n",
     );
-  return undefined;
+  return command === "snapshot" ? snapshotPathError(argv, id) : undefined;
 }
 
 function commandAction(
@@ -264,7 +283,8 @@ function commandAction(
     !validKey.test(key)
   )
     return error(id, -32000, "Command could not complete; check inputs and local state");
-  if (keyed || !supported.has(command)) return defer;
+  // Even a surface query can record a gate when an index exists.
+  if (command === "surface" || keyed || !supported.has(command)) return defer;
   return () => invoke(command, argv, id, caller);
 }
 

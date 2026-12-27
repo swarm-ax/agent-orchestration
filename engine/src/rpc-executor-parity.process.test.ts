@@ -24,10 +24,16 @@ const request = (command: string, argv: string[] = [], method = "mutate") => ({
 const frame = (value: unknown, caller: unknown = context) =>
   JSON.stringify(caller) + "\t" + JSON.stringify(value) + "\n";
 
-function run(python: boolean, input: Buffer, host = false) {
+function run(python: boolean, input: Buffer, host: boolean | "indexed" = false) {
   rmSync(box, { recursive: true, force: true });
   mkdirSync(cwd, { recursive: true });
-  if (host)
+  if (host === "indexed") {
+    const dir = join(box, ".config", "agent-orchestration");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "ledger.jsonl.gates.json"), "{}");
+    writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n\n- Repo-name: orchard\n");
+  }
+  if (host === true)
     cpSync(new URL("./slice-router/host-shape/home/", import.meta.url), box, { recursive: true });
   writeFileSync(join(cwd, "page.json"), '{"threads":[],"next":null}');
   writeFileSync(join(cwd, "empty.yaml"), "");
@@ -151,7 +157,6 @@ void test("parameter and query admission runs before any handler", () => {
     request("board", ["--json", "--reconcile"], "query"),
     request("board", [], "query"),
     request("history", [], "query"),
-    request("surface", [], "query"),
     request("item", ["--help"], "query"),
     request("severity", ["--idempotency-key", "bad key"]),
     request("severity", ["--idempotency-key"]),
@@ -188,4 +193,32 @@ void test("valid keys defer without creating receipts or changing the oracle's d
     removed: [],
     delta: [],
   });
+});
+
+void test("surface defers before an indexed query or notification can write", () => {
+  const surface = request("surface", ["--phases", "3"], "query");
+  const notice = { jsonrpc: "2.0", method: "query", params: surface.params };
+  const late = request("severity", ["--now=bad"], "query");
+  const lines = [
+    [surface, late],
+    [notice, late],
+    [request("severity", [], "query"), notice],
+    notice,
+    request("surface", [], "query"),
+    request("surface"),
+  ];
+  const result = run(false, Buffer.from(lines.map((value) => frame(value)).join("")), "indexed");
+  assert.deepEqual(result, {
+    status: 0,
+    stderr: "",
+    stdout: '{"status":"defer"}\n'.repeat(lines.length),
+    removed: [],
+    delta: [],
+  });
+});
+void test("blank snapshot outputs are rejected before dispatch", () => {
+  const calls = [["--out", ""], ["--out= "]].map((out) =>
+    request("snapshot", ["--from", "t3", "page.json", ...out]),
+  );
+  compare(Buffer.from(calls.map((call) => frame(call)).join("")));
 });
