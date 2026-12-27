@@ -198,7 +198,14 @@ void test("red-3: 50k usage+complete pairs join non-quadratically and match Pyth
     );
   }
   const ledger = lines.join("");
-  const argv = ["--role", "orchestrator", "--context", "--now", "2026-12-02T00:00:00+00:00"];
+  const argv = [
+    "--role",
+    "orchestrator",
+    "--context",
+    "--quality-events",
+    "--now",
+    "2026-12-02T00:00:00+00:00",
+  ];
   withBox({ files: { "ledger.jsonl": ledger } }, ({ home, env, assets }) => {
     const t0 = performance.now();
     const res = runLedgerCommand("history", argv, { cwd: home, assetsPath: assets, env });
@@ -371,9 +378,49 @@ void test("parity: empty ledger, refusals, archives, buckets, repo aliases, loca
   ]) {
     checkParity(setup, ["--role", "orchestrator", "--context", "--now", now, ...extra], "handled");
   }
-  checkParity(
+  const eventView = checkParity(
     setup,
     ["--role", "orchestrator", "--context", "--quality-events", "--now", now],
+    "handled",
+  );
+  assert.ok((eventView.stdout ?? "").includes("quality events by context window share"));
+});
+
+void test("event shares count each event once per bucket and independently across buckets", () => {
+  const stamp = "2026-12-01T10:15:00+00:00";
+  const ledger =
+    usageRow() +
+    usageRow({ observed_at: "2026-12-01T10:05:00+00:00", ref: null }) +
+    usageRow({
+      usage: {
+        context_input_tokens: { value: 75_000 },
+        context_window: { value: 100_000 },
+      },
+    }) +
+    row({ ts: "2026-12-01T09:55:00+00:00", event: "complete", thread_key: "t-1" }) +
+    row({ ts: "2026-12-01T09:55:00+00:00", event: "complete", repo: "orchard", ref: "item-1" }) +
+    row({ ts: "2026-12-01T09:55:00+00:00", event: "complete", thread_key: "t-1", ref: "item-1" }) +
+    row({ ts: stamp, event: "complete", repo: "orchard", ref: "item-1", outcome: "rework" }) +
+    row({ ts: stamp, event: "complete", repo: "orchard", ref: "item-1", outcome: "rework" }) +
+    row({ ts: stamp, event: "complete", thread_key: "t-1", ref: "item-1", outcome: "stall" }) +
+    row({ ts: "2026-12-01T10:35:00+00:00", event: "complete", thread_key: "t-1" }) +
+    row({ ts: "2026-12-01T12:01:00+00:00", event: "complete", thread_key: "t-1" });
+  const args = [
+    "--role",
+    "orchestrator",
+    "--context",
+    "--quality-events",
+    "--now",
+    "2026-12-01T12:00:00+00:00",
+  ];
+  const answer = checkParity({ files: { "ledger.jsonl": ledger } }, args, "handled");
+  const lines = answer.stdout?.split("\n") ?? [];
+  assert.ok(lines.includes("25–<50%: rework 2/4, stall 1/4, missed notice n/a"));
+  assert.ok(lines.includes("75–<100%: rework 2/3, stall 1/3, missed notice n/a"));
+  assert.equal(checkParity({}, args, "handled").stdout, "ok: no matching usage rows\n");
+  checkParity(
+    { files: { "ledger.jsonl": usageRow({ observed_at: "2026-12-01T10:00.5Z" }) } },
+    args,
     "defer",
   );
 });

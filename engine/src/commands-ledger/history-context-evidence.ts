@@ -15,6 +15,9 @@ export const SIGNAL_NAMES = ["rework", "stall", "missed notice"] as const;
 const SIGNAL_KEYS = ["rework", "stall", "missed_notice"] as const;
 const WINDOW_SECONDS = 30 * 60;
 const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,200}\Z`);
+const EVENT_TIME = pythonRegex(
+  String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`,
+);
 const STANDARD = new Set(["default", "standard", "auto"]);
 const SELECTORS: Record<string, [number, string]> = {
   "review-round": [1, "result:findings:1 result:regression:1 result:design-gap:1"],
@@ -39,6 +42,11 @@ export const seconds = (v: unknown): number | undefined => {
   const p = instant(v);
   return p?.offset === true ? p.micros / 1e6 : undefined;
 };
+const eventSeconds: typeof seconds = (v) => {
+  if (typeof v === "string" && !EVENT_TIME.test(v))
+    deferNow("ledger evidence timestamp needs Python");
+  return seconds(v);
+};
 const canonRepo = (v: unknown, aliases: Aliases): string | null => {
   const c = aliasRepo(v, aliases);
   return c !== null && c !== "" && c !== "unknown" ? c : null;
@@ -48,16 +56,17 @@ export const push = <K, V>(m: Map<K, V[]>, k: K, v: V): void => {
   if (list === undefined) m.set(k, [v]);
   else list.push(v);
 };
-function hasInRange(list: readonly number[] | undefined, lo: number, hi: number): boolean {
-  if (list === undefined) return false;
+function firstAt<T>(list: readonly T[], lo: number, stampOf: (entry: T) => number): number {
   let [l, r] = [0, list.length];
   while (l < r) {
     const mid = (l + r) >>> 1;
-    if ((list[mid] ?? 0) < lo) l = mid + 1;
+    const entry = list[mid];
+    if (entry !== undefined && stampOf(entry) < lo) l = mid + 1;
     else r = mid;
   }
-  return l < list.length && (list[l] ?? Infinity) <= hi;
+  return l;
 }
+const numericStamp = (stamp: number): number => stamp;
 
 export type UsageRow = {
   model: unknown;
@@ -73,7 +82,12 @@ export type UsageRow = {
 type QEvent = [number, string | null, string | null, string | null, number, number];
 export type Evidence = { rows: UsageRow[]; events: QEvent[]; refRepos: Map<string, string | null> };
 
-function projectUsage(row: Row, ref: string | null, aliases: Aliases): UsageRow {
+function projectUsage(
+  row: Row,
+  ref: string | null,
+  aliases: Aliases,
+  stampOf: typeof seconds,
+): UsageRow {
   const [usage, rawQ] = [obj(row.usage), obj(row.quality)];
   const ctx = obj(usage.context_input_tokens);
   const t = typeof row.service_tier === "string" ? pyStrip(row.service_tier).toLowerCase() : "";
@@ -87,7 +101,7 @@ function projectUsage(row: Row, ref: string | null, aliases: Aliases): UsageRow 
     window: metric(obj(usage.context_window).value),
     tokens: metric(ctx.value),
     estimated: ctx.provenance === "estimated",
-    observedAt: seconds(row.observed_at),
+    observedAt: stampOf(row.observed_at),
     ids: [idOf(row.thread_key), ref, canonRepo(idOf(row.repo), aliases)],
     quality: SIGNAL_KEYS.map((k) => metric(rawQ[k])),
     refresh: row.refresh === true,
@@ -100,9 +114,10 @@ function qualityEvent(
   row: Row,
   ref: string | null,
   aliases: Aliases,
+  stampOf: typeof seconds,
 ): QEvent | undefined {
   const group = event !== null && Object.hasOwn(SELECTORS, event) ? SELECTORS[event] : undefined;
-  const stamp = group === undefined ? undefined : seconds(row.ts);
+  const stamp = group === undefined ? undefined : stampOf(row.ts);
   if (group === undefined || stamp === undefined) return undefined;
   let matches = 0;
   for (const rule of group[1].split(" ")) {
@@ -121,20 +136,25 @@ function appendUsage(rows: UsageRow[], usage: UsageRow, last: number | undefined
   return (oldest + 1) % last;
 }
 
+function contextAliases(assets: YamlMap): Aliases {
+  try {
+    return repoAliases(assets);
+  } catch (error) {
+    if (error instanceof Defer) return deferNow(error.message);
+    throw error;
+  }
+}
+
 export function readEvidence(
   folder: string,
   assets: YamlMap,
   wanted: string,
   last?: number,
+  eventView = false,
 ): Evidence {
-  let aliases: Aliases;
-  try {
-    aliases = repoAliases(assets);
-  } catch (error) {
-    if (error instanceof Defer) return deferNow(error.message);
-    throw error;
-  }
+  const aliases = contextAliases(assets);
   const found: Evidence = { rows: [], events: [], refRepos: new Map() };
+  const stampOf = eventView ? eventSeconds : seconds;
   let oldest = 0;
   for (const [, row] of entriesOf(folder, undefined, true)) {
     const label =
@@ -149,10 +169,10 @@ export function readEvidence(
     if (event === "runtime-evidence") deferNow("runtime evidence needs Python");
     if (event === "usage") {
       if (row.role !== "orchestrator" || (wanted !== "" && label !== wanted)) continue;
-      oldest = appendUsage(found.rows, projectUsage(row, ref, aliases), last, oldest);
+      oldest = appendUsage(found.rows, projectUsage(row, ref, aliases, stampOf), last, oldest);
       continue;
     }
-    const q = qualityEvent(event, row, ref, aliases);
+    const q = qualityEvent(event, row, ref, aliases, stampOf);
     if (q !== undefined) found.events.push(q);
   }
   if (oldest !== 0) found.rows = found.rows.slice(oldest).concat(found.rows.slice(0, oldest));
@@ -181,11 +201,16 @@ export type Derived = {
   starts: (number | undefined)[];
   inRange: number;
   unlinked: number;
+  eventLines: string[];
 };
 
+type Recorded = { stamp: number; id: number; positive: boolean };
+const eventStamp = (event: Recorded): number => event.stamp;
+
 function indexEvents(events: readonly QEvent[], now: number) {
-  const [recorded, positives] = [new Map<string, number[]>(), new Map<string, number[]>()];
-  for (const [stamp, thread, repo, ref, configured, matches] of events) {
+  const recorded = new Map<string, Recorded[]>();
+  const positives = new Map<string, number[]>();
+  for (const [id, [stamp, thread, repo, ref, configured, matches]] of events.entries()) {
     if (stamp > now) continue;
     const scopes =
       thread !== null
@@ -197,11 +222,12 @@ function indexEvents(events: readonly QEvent[], now: number) {
       for (let i = 0; i < 3; i++) {
         if ((configured & (1 << i)) === 0) continue;
         const key = `${scope}\0${i}`;
-        push(recorded, key, stamp);
-        if ((matches & (1 << i)) !== 0) push(positives, key, stamp);
+        const positive = (matches & (1 << i)) !== 0;
+        push(recorded, key, { stamp, id, positive });
+        if (positive) push(positives, key, stamp);
       }
   }
-  for (const list of recorded.values()) list.sort((a, b) => a - b);
+  for (const list of recorded.values()) list.sort((a, b) => a.stamp - b.stamp);
   for (const list of positives.values()) list.sort((a, b) => a - b);
   return { recorded, positives };
 }
@@ -218,31 +244,100 @@ function rowScopes({ ids: [t, ref, own] }: UsageRow, refRepos: Evidence["refRepo
   return scopes;
 }
 
-export function derivedQuality({ rows, events, refRepos }: Evidence, now: number): Derived {
-  const { recorded, positives } = indexEvents(events, now);
-  const masks: number[] = [];
-  const starts: (number | undefined)[] = [undefined, undefined, undefined];
-  let [inRange, unlinked] = [0, 0];
-  for (const row of rows) {
-    const scopes = rowScopes(row, refRepos);
-    let mask = 0;
-    if (scopes.length === 0) unlinked++;
-    const start = row.observedAt;
-    if (start !== undefined && scopes.length > 0 && WINDOW_SECONDS <= now - start) {
-      const end = start + WINDOW_SECONDS;
-      for (let i = 0; i < 3; i++)
-        for (const scope of scopes) {
-          const key = `${scope}\0${i}`;
-          const ts = recorded.get(key);
-          const since = ts?.[0];
-          if (ts === undefined || since === undefined) continue;
-          if (hasInRange(ts, start, end)) inRange |= 1 << i;
-          starts[i] = Math.min(starts[i] ?? since, since);
-          if (start >= since)
-            mask |= (1 << i) | (hasInRange(positives.get(key), start, end) ? 8 << i : 0);
+type BucketIntervals = Map<string, number[]>[];
+
+function eventLine(
+  bucket: string,
+  signals: BucketIntervals | undefined,
+  recorded: ReadonlyMap<string, Recorded[]>,
+): string {
+  const rates = SIGNAL_NAMES.map((name, i) => {
+    const ranges = signals?.[i];
+    if (ranges === undefined) return `${name} n/a`;
+    const matched = new Map<number, boolean>();
+    for (const scope of ranges.keys()) {
+      const events = recorded.get(scope) ?? [];
+      const starts = ranges.get(scope) ?? [];
+      let stop = 0;
+      // Each scope's events are visited once across overlapping windows in the bucket.
+      for (const start of starts.sort((a, b) => a - b)) {
+        stop = Math.max(stop, firstAt(events, start, eventStamp));
+        for (
+          let event = events[stop];
+          event !== undefined && event.stamp <= start + WINDOW_SECONDS;
+          event = events[++stop]
+        ) {
+          matched.set(event.id, event.positive);
         }
+      }
     }
-    masks.push(mask);
+    const positive = [...matched.values()].filter(Boolean).length;
+    return `${name} ${matched.size === 0 ? "n/a" : `${positive}/${matched.size}`}`;
+  });
+  return `${bucket.slice(2)}: ${rates.join(", ")}`;
+}
+
+function matchWindow(
+  scopes: readonly string[],
+  start: number,
+  { recorded, positives }: ReturnType<typeof indexEvents>,
+  output: Derived,
+  intervals: BucketIntervals | undefined,
+): number {
+  let mask = 0;
+  const end = start + WINDOW_SECONDS;
+  for (let i = 0; i < 3; i++)
+    for (const scope of scopes) {
+      const key = `${scope}\0${i}`;
+      const ts = recorded.get(key);
+      const since = ts?.[0]?.stamp;
+      if (ts === undefined || since === undefined) continue;
+      const hasEvent = (ts[firstAt(ts, start, eventStamp)]?.stamp ?? Infinity) <= end;
+      if (hasEvent) output.inRange |= 1 << i;
+      output.starts[i] = Math.min(output.starts[i] ?? since, since);
+      if (start < since) continue;
+      const ranges = intervals?.[i];
+      if (hasEvent && ranges !== undefined) push(ranges, key, start);
+      const hits = positives.get(key);
+      const positive =
+        hits !== undefined && (hits[firstAt(hits, start, numericStamp)] ?? Infinity) <= end;
+      mask |= (1 << i) | (positive ? 8 << i : 0);
+    }
+  return mask;
+}
+
+export function derivedQuality(
+  { rows, events, refRepos }: Evidence,
+  now: number,
+  eventBuckets?: readonly string[],
+): Derived {
+  const index = indexEvents(events, now);
+  const output: Derived = {
+    masks: [],
+    starts: [undefined, undefined, undefined],
+    inRange: 0,
+    unlinked: 0,
+    eventLines: [],
+  };
+  const intervals = new Map<string, BucketIntervals>();
+  for (const [at, row] of rows.entries()) {
+    const bucket = eventBuckets?.[at];
+    let bucketIntervals = bucket === undefined ? undefined : intervals.get(bucket);
+    if (bucket !== undefined && bucketIntervals === undefined) {
+      bucketIntervals = SIGNAL_NAMES.map(() => new Map<string, number[]>());
+      intervals.set(bucket, bucketIntervals);
+    }
+    const scopes = rowScopes(row, refRepos);
+    if (scopes.length === 0) output.unlinked++;
+    const start = row.observedAt;
+    output.masks.push(
+      start !== undefined && scopes.length > 0 && WINDOW_SECONDS <= now - start
+        ? matchWindow(scopes, start, index, output, bucketIntervals)
+        : 0,
+    );
   }
-  return { masks, starts, inRange, unlinked };
+  output.eventLines = [...intervals.keys()]
+    .sort()
+    .map((bucket) => eventLine(bucket, intervals.get(bucket), index.recorded));
+  return output;
 }

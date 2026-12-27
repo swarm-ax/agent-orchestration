@@ -136,7 +136,8 @@ function contextLines(evidence: ev.Evidence, env: LedgerEnv, flags: Flags): stri
     if (window === undefined || window === 0) unknown.push(model);
     return bucketOf(row, window);
   });
-  const derived = ev.derivedQuality(evidence, now);
+  const eventView = flags.has("--quality-events");
+  const derived = ev.derivedQuality(evidence, now, eventView ? buckets : undefined);
   const quality = qualityLines(rows, buckets, derived, flags.has("--hide-amounts"));
   const dates = ev.SIGNAL_NAMES.map((name, i) => {
     const since = derived.starts[i];
@@ -146,8 +147,13 @@ function contextLines(evidence: ev.Evidence, env: LedgerEnv, flags: Flags): stri
     "refreshes: 0; matched pairs: 0",
     "quality by context window share (positive turns / observed assessments or eligible turns):",
     ...quality.lines,
-    `quality coverage from (UTC): ${dates.join(", ")}`,
   ];
+  if (eventView)
+    lines.push(
+      "quality events by context window share (positive / matching configured events):",
+      ...derived.eventLines,
+    );
+  lines.push(`quality coverage from (UTC): ${dates.join(", ")}`);
   if (quality.sparse.length > 0)
     lines.push(
       `quality coverage: sparse ${quality.sparse.map((i) => ev.SIGNAL_NAMES[i]).join(", ")} (minimum ${MINIMUM} turns in each of two buckets and ${MINIMUM} positives across covered buckets)`,
@@ -183,14 +189,21 @@ export function contextView(
   source: { folder: string; assets: YamlMap; checkTiers(): void },
   env: LedgerEnv,
 ): LedgerCommandResult {
-  if (flags.has("--quality-events")) deferNow("quality-event shares need Python");
+  if (flags.has("--quality-events") && flags.has("--no-quality-events"))
+    deferNow("exclusive view flags");
   if (text(flags, "--role") !== "orchestrator") refuse("use history --role orchestrator --context");
   const last = flags.has("--last") ? Number(text(flags, "--last")) : undefined;
   if (last !== undefined && last < 1)
     refuse("use a positive --last and use --by model only with history --usage");
   if (preference(source.assets, "history.quality_signals") !== undefined)
     deferNow("quality preferences need Python");
-  const evidence = ev.readEvidence(source.folder, source.assets, text(flags, "--ref"), last);
+  const evidence = ev.readEvidence(
+    source.folder,
+    source.assets,
+    text(flags, "--ref"),
+    last,
+    flags.has("--quality-events"),
+  );
   if (evidence.rows.length === 0) return handled(0, ["ok: no matching usage rows"]);
   if (DEFAULTED.some((key) => preference(source.assets, key) !== undefined))
     deferNow("quality preferences need Python");
