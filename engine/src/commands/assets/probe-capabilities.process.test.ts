@@ -373,3 +373,35 @@ void test("defers fast-tier lookup when Python normalizes parent components", (t
   assert.ok(expected.stdout.includes("config.toml service_tier to default"));
   assert.equal(native(args, setup()).status, "defer");
 });
+
+for (const aliases of ["[route]", "{t3: [Route]}"]) {
+  void test(`capability evidence keeps dispatch identity with ${aliases}`, (t) => {
+    compare(
+      t,
+      ["--now", NOW],
+      ({ cwd, env }) => {
+        env.AO_ENGINE = "python";
+        env.T3CODE_THREAD_ID = "test";
+        writeFileSync(
+          join(cwd, "assets.yaml"),
+          `providers:\n  - id: pool-a\n    aliases: ${aliases}\n`,
+        );
+        writeFileSync(
+          join(cwd, "ledger.jsonl"),
+          jsonl(["route", "ROUTE", "unknown", "pool-a"].flatMap((id) => quarantine(id))),
+        );
+      },
+      pythonRegex("advisory:"),
+    );
+  });
+}
+
+void test("capabilities defer before writes on conflicting aliases or a configured account", (t) => {
+  const args = ["--capabilities", "--assets", "assets.yaml"];
+  const input = fixture(t, "providers:\n  - id: claude\n    aliases: {t3: [route]}\n");
+  input.env.T3CODE_THREAD_ID = "test";
+  mkdirSync(join(input.cwd, ".claude"));
+  assert.equal(native(args, input).status, "defer");
+  const conflict = fixture(t, "providers:\n  - id: one\n    aliases: [Two]\n  - id: two\n");
+  assert.equal(native(args, conflict).status, "defer");
+});

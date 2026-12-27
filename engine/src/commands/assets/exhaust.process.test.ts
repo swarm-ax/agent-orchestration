@@ -77,7 +77,7 @@ function makeEnv(sb: Sandbox, extra: Record<string, string | undefined> = {}): E
   };
 }
 
-function runPython(sb: Sandbox, argv: readonly string[]) {
+function runPython(sb: Sandbox, argv: readonly string[], harness?: string) {
   const res = spawnSync(
     "python3",
     [ORCH_PY, "exhaust", ...argv, "--assets", sb.assets, "--now", NOW],
@@ -87,6 +87,8 @@ function runPython(sb: Sandbox, argv: readonly string[]) {
       timeout: 15_000,
       env: {
         HOME: sb.home,
+        AO_ENGINE: "python",
+        AGENT_ORCHESTRATION_HARNESS: harness,
         XDG_STATE_HOME: join(sb.home, ".local", "state"),
         AGENT_ORCHESTRATION_ASSETS: sb.assets,
         AO_HOST_ID: HOST_ID,
@@ -347,6 +349,53 @@ await test("F1 recomputes plan inside lock K so concurrent group writes both sur
     const out = readFileSync(sb.assets, "utf8");
     assert.equal(out.includes("2026-12-25T12:00:00+00:00"), true);
     assert.equal(out.includes("2026-12-25T14:00:00+00:00"), true);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+for (const name of ["Route", "CODEX", "unknown", "cx"]) {
+  await test(`exhaust resolves provider ${name} through the harness before editing`, () => {
+    const yaml = BASIC.replace("[cx]", "{t3: [route], other: [cx]}");
+    const py = makeSandbox(yaml);
+    const ts = makeSandbox(yaml);
+    try {
+      const argv = [name, "limit", "--run-id", "scope", "--repo", "demo"];
+      const expected = runPython(py, argv, "t3");
+      const actual = runExhaust(
+        [...argv, "--now", NOW],
+        makeEnv(ts, { AGENT_ORCHESTRATION_HARNESS: "t3" }),
+      );
+      assert.deepEqual(actual, {
+        status: "handled",
+        exitCode: expected.exitCode,
+        stdout: expected.stdout,
+        stderr: expected.stderr,
+      });
+      assert.equal(readFileSync(ts.assets, "utf8"), expected.assetsBytes);
+      assert.deepEqual(
+        normRow(JSON.parse(readFileSync(ts.ledger, "utf8"))),
+        normRow(expected.ledgerRows[0]!),
+      );
+    } finally {
+      py.cleanup();
+      ts.cleanup();
+    }
+  });
+}
+
+await test("exhaust refuses an ambiguous scope before locking", () => {
+  const yaml = BASIC.replace("[cx]", "{t3: [Claude]}");
+  const sb = makeSandbox(yaml);
+  try {
+    const result = runExhaust(
+      ["claude", "limit", "--now", NOW],
+      makeEnv(sb, { T3CODE_THREAD_ID: "t" }),
+    );
+    assert.equal(result.status, "defer");
+    assert.equal(readFileSync(sb.assets, "utf8"), yaml);
+    assert.equal(hasLock(join(sb.home, ".config/agent-orchestration")), false);
+    assert.equal(existsSync(sb.ledger), false);
   } finally {
     sb.cleanup();
   }

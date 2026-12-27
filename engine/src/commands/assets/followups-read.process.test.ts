@@ -63,6 +63,7 @@ function compare(
   assets?: string,
   archiveBody?: string,
   setup?: (home: string) => void,
+  harness?: string,
 ) {
   const py = seed(t, assets, archiveBody);
   const en = seed(t, assets, archiveBody);
@@ -70,10 +71,20 @@ function compare(
   setup?.(en);
   const oracle = spawnSync("python3", ["-I", "-B", ORCH, ...args(py, mode)], {
     encoding: "utf8",
-    env: { PATH: process.env.PATH, HOME: py, TMPDIR: py, AGENT_ORCHESTRATION_ENGINE: "python" },
+    env: {
+      PATH: process.env.PATH,
+      HOME: py,
+      TMPDIR: py,
+      AGENT_ORCHESTRATION_ENGINE: "python",
+      AO_ENGINE: "python",
+      AGENT_ORCHESTRATION_HARNESS: harness,
+    },
   });
   assert.ifError(oracle.error);
-  const result = runFollowups(args(en, mode), { home: en, env: { HOME: en } });
+  const result = runFollowups(args(en, mode), {
+    home: en,
+    env: { HOME: en, AGENT_ORCHESTRATION_HARNESS: harness },
+  });
   assert.deepEqual(result, {
     status: "handled",
     exitCode: oracle.status,
@@ -407,3 +418,32 @@ for (const [id, kind] of [
     });
   });
 }
+
+for (const [aliases, route] of [
+  ["[route]", "Route"],
+  ["{t3: [route]}", "ROUTE"],
+  ["{other: route}", "route"],
+  ["{t3: route}", "codex"],
+  ["{t3: route}", "unknown"],
+] as const) {
+  void test(`followup uses shared quota and displays ${route} for ${aliases}`, (t) => {
+    const yaml =
+      heading.replace("    status:", `    aliases: ${aliases}\n    status:`) +
+      active.replace("needs: any", "needs: provider:codex/gpt-5.4") +
+      recorded;
+    compare(t, ["--due", "--available", `${route}:gpt-5.4`], yaml, undefined, undefined, "t3");
+  });
+}
+
+void test("ambiguous listing never stamps or locks assets", (t) => {
+  const yaml =
+    heading.replace(
+      "followups:",
+      "    aliases: [route]\n  - id: second\n    aliases: [Route]\nfollowups:",
+    ) + active;
+  const home = seed(t, yaml);
+  const before = readdirSync(home);
+  assert.equal(runFollowups(args(home, []), { home, env: { HOME: home } }).status, "defer");
+  assert.deepEqual(readdirSync(home), before);
+  assert.equal(readFileSync(join(home, "assets.yaml"), "utf8"), yaml);
+});
