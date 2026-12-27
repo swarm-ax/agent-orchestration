@@ -49,6 +49,27 @@ def _wait_gone(path, timeout=10.0):
     return not path.exists()
 
 
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _stop_pid(pid, timeout=5.0):
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return True
+    deadline = time.monotonic() + timeout
+    while _pid_alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return not _pid_alive(pid)
+
+
 class RepoWiringTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -148,7 +169,12 @@ from unittest.mock import patch
 from tools import local_slot, repo
 
 def hold(_args, out=print):
-    print(f"READY {os.nice(0)} {os.environ.get('AO_VERIFY_SLOT_HELD', '')} {os.environ['TMPDIR']} {os.environ.get('AO_SCRATCH_MANAGED_DIR', '')}", flush=True)
+    print(
+        f"READY {os.nice(0)} {os.environ.get('AO_VERIFY_SLOT_HELD', '')} "
+        f"{os.environ['TMPDIR']} {os.environ.get('TMP', '')} {os.environ.get('TEMP', '')} "
+        f"{os.environ.get('AO_TEST_TMPDIR', '')} {os.environ.get('AO_SCRATCH_MANAGED_DIR', '')}",
+        flush=True,
+    )
     time.sleep(60)
     return 0
 
@@ -157,6 +183,7 @@ with patch.object(local_slot, "cgroup_memory", return_value=(0, 0)), \\
     sys.exit(repo.main(["behaviour"]))
 """
         env = _clean_env(self.slot_dir, self.scratch_dir)
+        env.update(TMP=str(self.root / "ext-tmp"), TEMP=str(self.root / "ext-temp"))
         with subprocess.Popen([sys.executable, "-c", driver], cwd=ROOT, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
             try:
@@ -164,10 +191,11 @@ with patch.object(local_slot, "cgroup_memory", return_value=(0, 0)), \\
                 self.assertTrue(ready, "repo child never became ready")
                 parts = child.stdout.readline().strip().split(" ")
                 self.assertEqual(parts[0], "READY", parts)
-                nice_val, held, tmpdir, managed = int(parts[1]), parts[2], Path(parts[3]), Path(parts[4])
+                nice_val, held = int(parts[1]), parts[2]
+                tmpdir, tmp, temp, ao_tmp, managed = map(Path, parts[3:8])
                 self.assertGreaterEqual(nice_val, 10)
                 self.assertEqual(held, "1")
-                self.assertEqual(tmpdir, managed)
+                self.assertEqual((tmp, temp, ao_tmp, managed), (tmpdir, tmpdir, tmpdir, tmpdir))
                 self.assertEqual(tmpdir.parent, self.scratch_dir / self.user)
                 self.assertTrue((tmpdir / test_scratch.OWNER_LOCK).is_file())
                 self.assertTrue(_is_locked(self.slot_dir))
@@ -204,9 +232,11 @@ with patch.object(repo, "cmd_behaviour", side_effect=lambda *_a, **_k: print(os.
         fake_entry.write_text(
             "import json, os, sys, time\n"
             "if os.environ.get('HOLD_SUITE') == '1':\n"
-            "    print(os.environ['TMPDIR'], os.environ.get('AO_SCRATCH_MANAGED_DIR', ''), flush=True)\n"
+            "    print(os.getpid(), os.environ['TMPDIR'], os.environ.get('AO_SCRATCH_MANAGED_DIR', ''), flush=True)\n"
             "    time.sleep(60)\n"
-            "print(json.dumps({'tmpdir': os.environ['TMPDIR'], 'managed': os.environ.get('AO_SCRATCH_MANAGED_DIR', ''), "
+            "print(json.dumps({'tmpdir': os.environ['TMPDIR'], 'tmp': os.environ.get('TMP', ''), "
+            "'temp': os.environ.get('TEMP', ''), 'ao_tmp': os.environ.get('AO_TEST_TMPDIR', ''), "
+            "'managed': os.environ.get('AO_SCRATCH_MANAGED_DIR', ''), "
             "'worker_root': os.environ.get('AO_SUITE_WORKER_ROOT', '')}))\n",
             encoding="utf-8",
         )
@@ -214,6 +244,7 @@ with patch.object(repo, "cmd_behaviour", side_effect=lambda *_a, **_k: print(os.
             result = performance_workers.run_suite(ROOT, 1, 1)
         tmpdir = Path(result["tmpdir"])
         managed = Path(result["managed"])
+        self.assertEqual((result["tmp"], result["temp"], result["ao_tmp"]), (str(tmpdir), str(tmpdir), str(tmpdir)))
         self.assertEqual(managed.parent, self.scratch_dir / self.user)
         self.assertEqual(tmpdir.parent, managed)
         self.assertEqual(Path(result["worker_root"]), managed)
@@ -228,7 +259,6 @@ from tools import performance_workers, test_scratch
 fake = Path({str(fake_entry)!r})
 with patch.object(test_scratch, "SHARED_ROOTS", ()), \\
      patch.object(performance_workers, "ENTRY", fake):
-    orig_run = performance_workers.subprocess.run
     def streaming(argv, **kwargs):
         with performance_workers.subprocess.Popen(argv, cwd=kwargs['cwd'], env=kwargs['env'],
                                                   stdout=performance_workers.subprocess.PIPE, text=True) as p:
@@ -244,14 +274,16 @@ with patch.object(test_scratch, "SHARED_ROOTS", ()), \\
             try:
                 ready, _, _ = select.select([child.stdout], [], [], 10)
                 self.assertTrue(ready, "suite worker never became ready")
-                line = child.stdout.readline().strip()
-                suite_tmp, suite_managed = map(Path, line.split(" "))
+                parts = child.stdout.readline().strip().split(" ")
+                worker_pid, suite_tmp, suite_managed = int(parts[0]), Path(parts[1]), Path(parts[2])
+                self.addCleanup(_stop_pid, worker_pid)
                 self.assertEqual(suite_managed.parent, self.scratch_dir / self.user)
                 self.assertTrue((suite_managed / test_scratch.OWNER_LOCK).is_file())
                 self.assertEqual(suite_tmp.parent, suite_managed)
                 child.send_signal(signal.SIGKILL)
                 child.wait(timeout=10)
                 self.assertTrue(_wait_gone(suite_managed), f"{suite_managed} survived SIGKILL")
+                self.assertTrue(_stop_pid(worker_pid), f"worker pid {worker_pid} still alive")
             finally:
                 if child.poll() is None:
                     child.kill()
@@ -265,7 +297,8 @@ with patch.object(test_scratch, "SHARED_ROOTS", ()), \\
             "names = json.load(sys.stdin)\n"
             f"with open({str(seen)!r}, 'a', encoding='utf-8') as f:\n"
             "    f.write(json.dumps({'tmpdir': os.environ['TMPDIR'], 'tmp': os.environ['TMP'], "
-            "'temp': os.environ['TEMP'], 'managed': os.environ.get('AO_SCRATCH_MANAGED_DIR', '')}) + '\\n')\n"
+            "'temp': os.environ['TEMP'], 'ao_tmp': os.environ.get('AO_TEST_TMPDIR', ''), "
+            "'managed': os.environ.get('AO_SCRATCH_MANAGED_DIR', '')}) + '\\n')\n"
             "print(json.dumps({'count': len(names), 'timings': [], 'fixtures': []}))\n",
             encoding="utf-8",
         )
@@ -278,6 +311,7 @@ with patch.object(test_scratch, "SHARED_ROOTS", ()), \\
             tmpdir, managed = Path(row["tmpdir"]), Path(row["managed"])
             self.assertEqual(row["tmp"], row["tmpdir"])
             self.assertEqual(row["temp"], row["tmpdir"])
+            self.assertEqual(row["ao_tmp"], row["tmpdir"])
             self.assertEqual(managed.parent, self.scratch_dir / self.user)
             self.assertEqual(tmpdir.parent, managed)
             self.assertFalse(managed.exists())
@@ -294,6 +328,14 @@ with patch.object(test_scratch, "SHARED_ROOTS", ()), \\
 
             nested = outer / "sub" / "tmp"
             nested.mkdir(parents=True)
+            ext_tmp = self.root / "reuse-ext-tmp"
+            ext_temp = self.root / "reuse-ext-temp"
+            with patch.dict(os.environ, AO_TEST_TMPDIR=str(nested), TMP=str(ext_tmp), TEMP=str(ext_temp)), \
+                    test_scratch.test_scratch():
+                self.assertEqual(
+                    (os.environ["TMPDIR"], os.environ["TMP"], os.environ["TEMP"], os.environ["AO_TEST_TMPDIR"]),
+                    (str(nested), str(nested), str(nested), str(nested)),
+                )
             seen.unlink()
             with patch.dict(os.environ, TMPDIR=str(nested)), \
                     patch.object(performance_workers, "ENTRY", fake_entry):
@@ -319,11 +361,12 @@ with patch.object(test_scratch, "SHARED_ROOTS", ()), \\
             sibling = outer.with_name(f"{outer.name}-evil")
             sibling.mkdir()
             seen.unlink()
-            with patch.dict(os.environ, TMPDIR=str(sibling)), \
+            with patch.dict(os.environ, TMPDIR=str(sibling), AO_TEST_TMPDIR=str(self.scratch_dir)), \
                     patch.object(performance_workers, "ENTRY", fake_entry):
                 performance_workers.run_profile_workers([["t5"]])
             row = json.loads(seen.read_text(encoding="utf-8").strip())
             self.assertNotEqual(Path(row["managed"]), outer)
+            self.assertNotEqual(Path(row["tmpdir"]).parent, sibling)
             self.assertEqual(Path(row["managed"]).parent, self.scratch_dir / self.user)
 
 

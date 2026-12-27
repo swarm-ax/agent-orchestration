@@ -57,6 +57,7 @@ def run_suite(root, index, count, *, full=False):
             env["TMPDIR"] = scratch
             env["TEMP"] = scratch
             env["TMP"] = scratch
+            env["AO_TEST_TMPDIR"] = scratch
             env["AO_SCRATCH_MANAGED_DIR"] = managed
             env[WORKER_ROOT_ENV] = base
             result = subprocess.run(argv, cwd=root, capture_output=True, text=True, env=env)
@@ -78,7 +79,13 @@ def run_profile_workers(batches):
 
         def run_worker(task):
             scratch, names = task
-            env = {**worker_env, "TMPDIR": scratch, "TEMP": scratch, "TMP": scratch}
+            env = {
+                **worker_env,
+                "TMPDIR": scratch,
+                "TEMP": scratch,
+                "TMP": scratch,
+                "AO_TEST_TMPDIR": scratch,
+            }
             return subprocess.run(argv, input=json.dumps(names), capture_output=True, text=True, env=env)
 
         with contextlib.ExitStack() as scratch_dirs:

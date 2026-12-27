@@ -276,30 +276,47 @@ async function runTests(values: RunValues, positionals: readonly string[]) {
           if (paths.length === 0) continue;
           console.log(`Running ${label} tests (${paths.length} files, concurrency ${limit})`);
           const started = Date.now();
-          const tests = run({
-            files: paths,
-            concurrency: limit,
-            signal: controller.signal,
-            env,
-            ...(testNamePatterns !== undefined ? { testNamePatterns } : {}),
-          });
-          tests.on("test:summary", (summary) => {
-            if (typeof summary.file === "string") {
-              executedTests += summary.counts.passed + summary.counts.failed;
-              if (label === "process" && group === "process") {
-                console.log(
-                  `process-file-duration ${relative(process.cwd(), summary.file)} ${Math.round(summary.duration_ms)}ms`,
-                );
+          const runBatch = async (batch: readonly string[], batchLimit: number) => {
+            const tests = run({
+              files: [...batch],
+              concurrency: batchLimit,
+              signal: controller.signal,
+              env,
+              ...(testNamePatterns !== undefined ? { testNamePatterns } : {}),
+            });
+            tests.on("test:summary", (summary) => {
+              if (typeof summary.file === "string") {
+                executedTests += summary.counts.passed + summary.counts.failed;
+                if (label === "process" && group === "process") {
+                  console.log(
+                    `process-file-duration ${relative(process.cwd(), summary.file)} ${Math.round(summary.duration_ms)}ms`,
+                  );
+                }
               }
-            }
-          });
-          tests.on("test:fail", () => {
-            process.exitCode ??= 1;
-            if (values["fail-fast"] === true && !controller.signal.aborted) controller.abort();
-          });
-          const report = tests.compose(spec);
-          report.pipe(process.stdout, { end: false });
-          await finished(report);
+            });
+            tests.on("test:fail", () => {
+              process.exitCode ??= 1;
+              if (values["fail-fast"] === true && !controller.signal.aborted) controller.abort();
+            });
+            const report = tests.compose(spec);
+            report.on("data", (chunk: string | Uint8Array) => {
+              process.stdout.write(chunk);
+            });
+            await finished(report);
+          };
+          if (values["fail-fast"] === true && paths.length > 1 && limit > 1) {
+            let next = 0;
+            await Promise.all(
+              Array.from({ length: Math.min(limit, paths.length) }, async () => {
+                while (!controller.signal.aborted && next < paths.length) {
+                  const file = paths[next++];
+                  if (file !== undefined) await runBatch([file], 1);
+                }
+              }),
+            );
+          } else {
+            await runBatch(paths, limit);
+          }
           if (label === "process" && group === "process" && Date.now() - started >= 420_000) {
             console.warn(
               "warning: process shard exceeded 420s; refresh processWeights in engine/tooling/run-tests.ts using: gh run view <run-id> --log | rg process-file-duration",

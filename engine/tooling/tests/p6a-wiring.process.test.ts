@@ -368,7 +368,7 @@ void test(
 set -eu
 printf '%s %s %s\\n' "$1" "$2" "\${AO_NATIVE_BUILD_SLOT_HELD:-none}" >> '${callsLog}'
 if [ "\${FAKE_SCRIPTC_HOLD:-0}" = "1" ]; then
-  printf 'SCRIPTC_READY:%s %s\\n' "$TMPDIR" "\${AO_SCRATCH_MANAGED_DIR:-none}" > "$FAKE_SCRIPTC_FIFO"
+  printf 'SCRIPTC_READY:%s %s %s %s %s\\n' "$TMPDIR" "$TMP" "$TEMP" "\${AO_TEST_TMPDIR:-none}" "\${AO_SCRATCH_MANAGED_DIR:-none}" > "$FAKE_SCRIPTC_FIFO"
   exec sleep 60
 fi
 if [ "\${FAKE_SCRIPTC_TRY_REPLAY:-0}" = "1" ]; then
@@ -432,18 +432,18 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","succes
     t.after(() => signalGroup(Number(hold.pid), "SIGKILL"));
     const errLines = createInterface({ input: reader.stdout })[Symbol.asyncIterator]();
     let scratchPath = "";
-    let managedPath = "";
+    let envParts: string[] = [];
     for (;;) {
       const line = await nextLine(errLines, "native-build stderr");
-      const match = /SCRIPTC_READY:(\S+) (\S+)/u.exec(line);
-      if (match?.[1] !== undefined && match[2] !== undefined) {
-        scratchPath = match[1];
-        managedPath = match[2];
+      const match = /SCRIPTC_READY:(.+)$/u.exec(line);
+      if (match?.[1] !== undefined) {
+        envParts = match[1].trim().split(" ");
+        scratchPath = envParts[0] ?? "";
         break;
       }
     }
     assert.equal(dirname(scratchPath), join(scratchDir, userFolder));
-    assert.equal(managedPath, scratchPath);
+    assert.deepEqual(envParts, [scratchPath, scratchPath, scratchPath, scratchPath, scratchPath]);
     assert.match(basename(scratchPath), /^ao-scriptc-/u);
     assert.equal(isLocked(slotDir, "native-build"), true);
 

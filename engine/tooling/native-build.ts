@@ -237,6 +237,7 @@ async function main(): Promise<void> {
         TMPDIR: state,
         TMP: state,
         TEMP: state,
+        AO_TEST_TMPDIR: state,
         AO_SCRATCH_MANAGED_DIR: state,
         SCRIPTC_CHECKER_SERVER: "0",
         SCRIPTC_CODEGEN_SERVER: "0",

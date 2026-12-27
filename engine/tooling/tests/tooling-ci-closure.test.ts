@@ -63,8 +63,7 @@ function matchesSelection(path: string, specs: readonly string[]): boolean {
       const pattern = spec
         .slice(":(glob)".length)
         .replaceAll(/[.+^${}()|[\]\\]/gu, "\\$&")
-        .replaceAll("**/", "(?:.*/)?")
-        .replaceAll("*", "[^/]*");
+        .replaceAll(/\*\*\/|\*/gu, (token) => (token === "**/" ? "(?:.*/)?" : "[^/]*"));
       return new RegExp(`^${pattern}$`, "u").test(normalized);
     }
     if (spec.endsWith("/")) {
@@ -72,7 +71,7 @@ function matchesSelection(path: string, specs: readonly string[]): boolean {
       return normalized === prefix || normalized.startsWith(`${prefix}/`);
     }
     if (spec.includes("*")) {
-      const pattern = spec.replaceAll(/[.+^${}()|[\]\\]/gu, "\\$&").replaceAll("*", "[^/]*");
+      const pattern = spec.replaceAll(/[.+^${}()|[\]\\]/gu, "\\$&").replaceAll("*", ".*");
       return new RegExp(`^${pattern}$`, "u").test(normalized);
     }
     return normalized === spec;
@@ -104,6 +103,26 @@ function buildSnapshot(): RepoSnapshot {
     add(extra);
   return { files };
 }
+
+void test("matchesSelection matches nested paths like git pathspec while :(glob) stops at slash", () => {
+  assert.equal(
+    matchesSelection("engine/tooling/native-build/index.ts", ["engine/tooling/native-build*"]),
+    true,
+  );
+  assert.equal(
+    matchesSelection("engine/tooling/native-build/sub/a.ts", ["engine/tooling/native-build*"]),
+    true,
+  );
+  assert.equal(
+    matchesSelection("engine/tooling/other.ts", ["engine/tooling/native-build*"]),
+    false,
+  );
+  assert.equal(
+    matchesSelection("engine/a/b/pnpm-lock.yaml", [":(glob)engine/**/pnpm-lock.yaml"]),
+    true,
+  );
+  assert.equal(matchesSelection("engine/a/b/c.txt", [":(glob)engine/*.txt"]), false);
+});
 
 void test("tooling entry closures stay covered by native_build, SOURCE_HASH_INPUTS, and GLOBAL_INPUT_FILES", () => {
   const nativeBuildClosure = closureOf("engine/tooling/native-build.ts");
