@@ -17,7 +17,14 @@ type RH = Readonly<{ caps: readonly rev.Row[]; rounds: readonly rev.Row[] }>;
 type RR = Readonly<{ base: string; head: string }>;
 type RepOut = Readonly<{ projection: rep.SlotProjection; dispatch: rep.DispatchDecision }>;
 type Pin = readonly [string, string] | string;
-export type HoldCtx = { a: LA; root: string; repo: string; env: h.Env; conf?: boolean | undefined };
+export type HoldCtx = {
+  a: LA;
+  root: string;
+  repo: string;
+  env: h.Env;
+  git?: ReturnType<typeof rev.reviewGit>;
+  conf?: boolean | undefined;
+};
 export type CapIo = {
   al: io.Aliases;
   check: () => void;
@@ -107,7 +114,7 @@ export function patchHold(
 ): string | undefined {
   const close = capCmd(c.a, ref, c.repo, c.root, "--close-and-redesign");
   if (!h.isStr(b) || !h.isStr(hd)) return `run ${close}`;
-  const git = io.checkoutGit({ cwd: c.root, env: c.env });
+  const git = c.git ?? io.checkoutGit({ cwd: c.root, env: c.env });
   const res = rec.evaluateCapRecovery(git, { ...c, ref, final: fin, base: b, head: hd });
   if (res.kind === "hold") {
     if (res.reason !== "post-cap-base-includes-reviewed-head")

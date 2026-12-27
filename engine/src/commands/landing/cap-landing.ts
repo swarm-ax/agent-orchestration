@@ -1,11 +1,11 @@
 // `landing_recovery` (orch_review_cap.py) over the landing's ledger snapshot (#617).
-// Patch-preserving range updates and unreadable evidence defer before the reviews lock.
+// Unreadable evidence defers before the reviews lock.
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { preference } from "../../core/assets.ts";
 import * as rev from "../review/entry.ts";
 import { capCmd, patchHold, projectCapHistory } from "../review/node-cap-step.ts";
 import { Defer } from "../review/report-text.ts";
-import { recoverCycle } from "./cap-cycle.ts";
+import { afterRebase, recoverCycle } from "./cap-cycle.ts";
 import { strict } from "./delta-ranges.ts";
 import * as ld from "./entry.ts";
 import { nodeReviewEvidence, type RC } from "./node-reviews.ts";
@@ -110,15 +110,24 @@ function landed({ rc, seen, ref, stop }: Cap, observed: Observed): Outcome {
   const range = { base: String(final.base), head: String(final.head) };
   if (base === undefined || (base === range.base && head === range.head))
     return { stopped: null, recovery: null, final: range };
-  const target = { a: rc.a, root, repo: rc.pol.lp.repo ?? "", env: rc.o.env };
+  const env = rc.o.env;
+  const git = rev.reviewGit(rc.exec, { cwd: root, env, keepEnv: Object.keys(env) });
+  const target = { a: rc.a, root, repo: rc.pol.lp.repo ?? "", env, git };
   let action: string | undefined;
   try {
-    action = patchHold(target, ref, final, base, head);
+    const includes =
+      base !== range.base && rev.uniqueMergeBase(git, range.head, base) === range.head;
+    if (includes || base === range.base) action = patchHold(target, ref, final, base, head);
   } catch (error) {
     if (error instanceof Defer) defer("cap patch range");
     throw error;
   }
-  if (action === undefined) return defer("cap updated range");
+  if (action === undefined) {
+    const result = afterRebase(rc, git, ref, seen, base, head);
+    return result
+      ? stop(result.reason, result.action)
+      : { stopped: null, recovery: null, final: { base, head } };
+  }
   return stop(patchReason(action), action);
 }
 

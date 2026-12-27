@@ -2,6 +2,7 @@
 import * as rev from "../review/entry.ts";
 import { Defer } from "../review/report-text.ts";
 import { pending, validate } from "./cap-eligibility.ts";
+import { updateRange } from "./cap-update.ts";
 import * as c from "./entry-l4b.ts";
 import { PyValueError } from "./forge/errors.ts";
 import type { RC } from "./node-reviews.ts";
@@ -191,4 +192,20 @@ export function recoverCycle(input: Input, spend: Row, current: Range): Recovery
     if (!(error instanceof PyValueError)) throw error;
     return { reason: "post-cap-correction-invalid", action: error.message };
   }
+}
+
+export function afterRebase(
+  rc: RC,
+  git: rev.Git,
+  ref: string,
+  seen: rev.CapHistory,
+  base: string,
+  head: string,
+): ReturnType<typeof updateRange> {
+  const observation = new c.VersionObservation(git, rc.pre.repoDir, ref);
+  const result = observation.transition(seen.final, base, head);
+  if (result.error || result.kind !== "base-update-preserving-patch" || !result.headMoved)
+    throw new Defer("cap patch range");
+  if (typeof seen.final.implementer !== "string") throw new Defer("cap author name");
+  return updateRange(rc, seen, base, head);
 }
