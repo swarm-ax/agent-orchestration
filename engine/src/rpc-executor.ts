@@ -11,6 +11,7 @@ import {
   deferOptions,
   keyedCommands,
   keyedMutation,
+  validFrictionPrefix,
   validKey,
 } from "./rpc-idempotency.ts";
 import {
@@ -241,6 +242,7 @@ function keyedAction(
   const previous = argv[index - 1] ?? "";
   if (previous.startsWith("--") && !previous.includes("=")) {
     if (command !== "log" || previous !== "--note") return defer;
+    if (!validFrictionPrefix(argv.slice(0, index - 1), caller.env)) return defer;
     const usage = helpText("log", ["--help"], caller.env)?.split("\n")[0];
     if (usage === undefined) return defer;
     const reason = "orch.py log: error: argument --note: expected one argument";

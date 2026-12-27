@@ -1,5 +1,49 @@
 # Orchestrator changelog
 
+## 0.147.0
+
+- Decide review caps natively in `land-check`: a reached limit, a recorded cap decision and a final review of the landing range. Landings inside the post-cap correction cycle still use Python.
+- Leave a landing to Python when any ledger row has a label or stored item identity that names the pull request without verifying it. The check runs before the reviews lock and does not depend on the event.
+- Prepare the native brief compiler to project path antibodies from the admitted repository's active ledger at the launch reference time. SPEC launch continues through Python admission. Part of #618.
+- Validate dispatch brief paths before rendering and pass canonical repo-relative paths to the existing Path Antibodies selector. Part of #618.
+- Normalize Codex snapshot rollouts containing supported Unicode text, including escaped JSON strings.
+- Close Markdown plans natively on configured hosts, honoring board state labels and unblock preferences when no dispatch receipt needs retirement.
+- Record qualified issue references and GitHub issue URLs in native friction logs using the same normalization and validation as the Python CLI.
+- Answer handback summary and error queries natively on single-stream ledgers configured to scan without an index.
+- Read closed ledger archives from the shared summary cache for calibration and include model changes and reversions in walk-forward checks beyond 2,048 samples.
+- The TypeScript ledger writer blocks automatic Python fallback from the moment it attempts to create a missing ledger, even if the first row has yet to be written.
+- Record a failed completion and its friction signal in one native ledger append when a dispatch or delegate failure stage is supplied.
+- Suppress duplicate report events natively in configured checkouts, including events stored in numbered ledger archives.
+- Add an internal TypeScript RPC worker for supported command forms. Existing launchers and transports keep their current behavior.
+- Share Python receipts for keyed friction logs in the internal TypeScript RPC worker. A deferral before the first domain write leaves the key available for Python. Part of #618.
+- Separate shared RPC wire helpers from Python dispatch and recognize TypeScript source checkouts in the launchers.
+- Rank implementers natively after early handbacks, preserving the configured threshold, time window, design-block option and demotion notes in selection output.
+- Rank native select offers using quota windows, including group readings, reserve penalties and spare capacity advisories.
+- Match Python's snapshot help and common usage errors, support explicit repository and assets paths, and resolve Codex rollout links before deduplication.
+- Refuse malformed T3 listing JSON before writing a snapshot.
+- Serve selection, quota and diagnostic command help directly from the TypeScript CLI, with byte-for-byte tests against the Python CLI (Part of #618).
+- Serve portable help for plan, ledger, and workflow commands in the TypeScript CLI and compare it against Python and the CLI v1 contract (Part of #618).
+- The TypeScript usage writer now blocks automatic Python fallback before attempting to create a missing ledger, even if the first append fails.
+- For a ledger owned by another user in a sticky directory writable by the group or others, TypeScript now leaves the append to Python so the kernel applies its file creation rules.
+- Fail native builds whose code iterates a Map with its entries iterator, which optimized scriptc builds can miscompile into wrong numbers or crashes, and iterate those Maps by value, key, `forEach` or a copied array instead.
+- Report commits that land after the verified release cut and continue publishing without a separate approval command.
+- Review rules: a safe fallback is a follow-up, a defect from the first commit is not a regression, `contrived` goes only with `follow-up` or `accepted-risk`, and round 3 is a full review after a delta round 2 with findings. Briefs aim each PR at 250–300 added production lines.
+- Pin the verified engine 0.146.6 binaries and Node 26 bundle.
+- Include supported plans, item dependencies, owner holds, and explicit plan filters in engine backlog ranking.
+- Resolve textual catalog quirk keys in native dispatch checks and verify that the receipt pool permits the default service tier.
+- Rank plans with supported UTF-8 prose and paths in native backlog queries.
+- Handle UTF-8 plan closing notes, owner decisions, plan reopens, plan checks, and ledger notes natively for supported Unicode text.
+- Answer supported decide and item edits natively beside a readable gate index, with locked decide telemetry.
+- Resolve passing `prod-check` gate records in the TypeScript engine when the local gate index and repository scope are supported.
+- Record and resolve conversation approval holds from `surface` natively when the existing gate index and repository scope are supported.
+- Answer eligible same-model effort escalations on hosts with Markdown plans or a local catalog, and record the selection receipt and escalation together.
+- `select` with a long-history `--ref` no longer reclassifies the whole ledger for every matching row. Fixes #2347.
+- `dispatch-check` accepts an executed model reported as `<id>-<effort>`: the suffix counts as the executed effort, so another effort is an effort mismatch and not a model mismatch.
+- Run Git without a deadline in native final-review dispatch checks. Reject unsafe SQLite lock sidecars before creating a missing reviews lock so Python can take over without a partial write. Part of #618.
+- Capture T3 discovery without a thread environment signal, recognize Codex hook registration, and show safe capture rejection reasons on the next selection.
+- Capture unfiltered capability snapshots from native Antigravity eager and lazy MCP hooks.
+- Run review-pack through the skill launcher and native engine. Use --out FILE to save the same text or JSON normally printed to stdout.
+
 ## 0.146.6
 
 - Hold same-family reviewer selection when a partial offer list omits a potentially usable cross-family provider whose availability cannot be verified. Recognize compact quota offsets and unambiguous Unicode provider names in the discovery cache.

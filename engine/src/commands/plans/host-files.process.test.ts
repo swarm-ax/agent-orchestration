@@ -101,7 +101,149 @@ const workLink = (body: string, extra: Record<string, string> = {}) => ({
 
 const pause = ["--plan", "p", "--reason", "waiting"];
 const localPause = ["--plan", "p.md", "--reason", "waiting"];
+const waiting = (ref: string, need: string, extra = ""): string =>
+  `${ASSETS}followups:\n  - kind: resume\n    ref: "${ref}"\n    needs: ${need}\n    recorded_at: "2099-01-01T00:00:00+00:00"\n${extra}`;
+const ownerOnly = text('<!-- orch:paused {"item b": "waiting"} -->').replace(
+  "yes: ¿sí? |  |",
+  "yes: ¿sí? | t-1 |",
+);
+const localModel =
+  "models:\n  - {id: fixture-model, family: openai, cost: flat, rating: estimated}\n";
 const cases: Case[] = [
+  {
+    name: "pause lists a due followup offered by a local catalog model",
+    command: "pause",
+    args: localPause,
+    files: {
+      ...local(childless),
+      "home/assets.yaml": waiting("a", "fixture-model"),
+      "home/catalog.local.yaml": localModel,
+    },
+  },
+  {
+    name: "pause omits a local model barred by the catalog",
+    command: "pause",
+    args: localPause,
+    files: {
+      ...local(childless),
+      "home/assets.yaml": waiting("a", "fixture-model"),
+      "home/catalog.local.yaml": localModel.replace("estimated", "unrated"),
+    },
+  },
+  {
+    name: "pause keeps a scheduled resume off the cancellation list",
+    command: "pause",
+    args: localPause,
+    files: {
+      ...local(ownerOnly),
+      "home/assets.yaml": waiting("a", "any", '    after: "2099-01-01T00:00:00+00:00"\n'),
+    },
+  },
+  {
+    name: "pause an item excludes its owner and preserves another pause",
+    command: "pause",
+    args: [...localPause, "--item", "a"],
+    files: { ...local(ownerOnly), "home/assets.yaml": waiting("a", "any") },
+  },
+  {
+    name: "pause matches the assigned owner thread for an item follow-up",
+    command: "pause",
+    args: [...localPause, "--item", "a"],
+    files: {
+      ...local(ownerOnly),
+      "home/assets.yaml": waiting("unrelated", "any", "    thread: t-1\n"),
+    },
+  },
+  {
+    name: "pause omits a followup when its model's partition is exhausted",
+    command: "pause",
+    args: localPause,
+    files: {
+      ...local(childless),
+      "home/assets.yaml": waiting("a", "fixture-model").replace(
+        "followups:",
+        "    aliases: {t3: [account-codex]}\n    groups: [{name: group, models: [fixture-model], window: 7d, status: exhausted}]\nfollowups:",
+      ),
+      "home/catalog.local.yaml": localModel,
+    },
+  },
+  {
+    name: "pause honors an available model partition alongside scoped aliases",
+    command: "pause",
+    args: localPause,
+    files: {
+      ...local(childless),
+      "home/assets.yaml": waiting("a", "fixture-model").replace(
+        "followups:",
+        "    aliases: {t3: [account-codex]}\n    groups: [{name: group, models: [fixture-model], window: 7d, status: ok}]\nfollowups:",
+      ),
+      "home/catalog.local.yaml": localModel,
+    },
+  },
+  {
+    name: "pause refuses a missing item with Python's diagnostic",
+    command: "pause",
+    args: [...localPause, "--item", "absent"],
+    files: local(childless),
+  },
+  {
+    name: "pause on a legacy Items table defers before locking",
+    command: "pause",
+    args: [...localPause, "--item", "a"],
+    files: local(childless.replace("| ID |", "| Code |")),
+    defers: "legacy item rows",
+  },
+  {
+    name: "pause with a thread snapshot defers before locking",
+    command: "pause",
+    args: localPause,
+    files: { ...local(childless), "work/p.threads.json": "{}" },
+    defers: "child threads",
+  },
+  {
+    name: "pause with a non-owner child defers before locking",
+    command: "pause",
+    args: localPause,
+    files: local(ownerOnly.replace("| t-1 |", "| t-2 |")),
+    defers: "child threads",
+  },
+  {
+    name: "pause with active emergency approvals defers before locking",
+    command: "pause",
+    args: localPause,
+    files: {
+      ...local(childless),
+      "home/assets.yaml": waiting("a", "any").replace(
+        "  board:",
+        "  approved_emergency: [codex:*]\n  board:",
+      ),
+    },
+    defers: "emergency approvals",
+  },
+  {
+    name: "pause with an unmodeled group model list defers before locking",
+    command: "pause",
+    args: localPause,
+    files: {
+      ...local(childless),
+      "home/assets.yaml": waiting("a", "any").replace(
+        "followups:",
+        "    groups: [{name: g, window: 7d, models: invalid}]\nfollowups:",
+      ),
+    },
+    defers: "followup offers",
+  },
+  ...[
+    { field: "ref", replace: (yaml: string) => yaml.replace('ref: "a"', "ref: [a]") },
+    { field: "thread", replace: (yaml: string) => yaml + "    thread: [t-1]\n" },
+    { field: "kind", replace: (yaml: string) => yaml.replace("kind: resume", "kind: 5") },
+  ].map(({ field, replace }) => ({
+    name: `pause with a nontext followup ${field} defers before locking`,
+    command: "pause",
+    args: localPause,
+    files: { ...local(childless), "home/assets.yaml": replace(waiting("a", "any")) },
+    defers: `followup ${field} needs Python`,
+  })),
   { name: "pause with assets", command: "pause", args: localPause, files: local(childless) },
   { name: "resume with assets", command: "resume", args: ["--plan", "p.md"], files: local(paused) },
   {
@@ -155,7 +297,7 @@ const cases: Case[] = [
     command: "pause",
     args: localPause,
     files: { "home/assets.yaml": `${ASSETS}followups:\n  - ref: a\n`, "work/p.md": childless },
-    defers: "followups",
+    defers: "undated entry",
   },
   {
     name: "pause beside a harness overlay",

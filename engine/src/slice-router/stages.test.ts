@@ -7,11 +7,11 @@ import { approved, PROVEN } from "./stages.ts";
 type Form = { args: string[]; stage?: number };
 const fixture = new URL("./host-shape/must-answer.json", import.meta.url);
 
-await test("hybrid approves exactly stage 1 and released commands", () => {
+await test("hybrid approves exactly stage 1 and proven commands", () => {
   const forms = JSON.parse(readFileSync(fixture, "utf8")) as Form[];
-  const released = new Set(["check", "item", "log", "dispatch-check", "snapshot"]);
+  const proven = new Set(["check", "item", "log", "dispatch-check", "snapshot", "select"]);
   for (const { args, stage } of forms)
-    assert.equal(approved(args), stage === 1 || released.has(args[0] ?? ""), args.join(" "));
+    assert.equal(approved(args), stage === 1 || proven.has(args[0] ?? ""), args.join(" "));
   for (const args of [
     ["check"],
     ["check", "--full"],
@@ -19,9 +19,10 @@ await test("hybrid approves exactly stage 1 and released commands", () => {
     ["log", "--event", "select"],
     ["dispatch-check", "--help"],
     ["dispatch-check", "--ref", "github.com/o/r#1", "--selection", "sel-1", "--final-review"],
+    ["select", "--complexity", "standard", "--risk", "low"],
   ])
     assert.equal(approved(args), true, args.join(" "));
-  assert.deepEqual([...PROVEN], [...released]);
+  assert.deepEqual([...PROVEN], [...proven]);
 });
 
 await test("an unknown command or form is not approved", () => {

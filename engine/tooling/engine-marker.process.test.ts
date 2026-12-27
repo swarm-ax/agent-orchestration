@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -11,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import test from "node:test";
 
 import { evaluateMarker, readGitBlobs, runEngineMarker } from "./engine-marker.ts";
@@ -43,7 +44,7 @@ function initFixtureRepo(t: test.TestContext): string {
       "      - run: pip install ziglang==0.16.0\n          node-version-file: .nvmrc\n",
     ".github/workflows/engine-release.yml":
       "      - run: pip install ziglang==0.16.0\n          node-version-file: .nvmrc\n",
-    "engine/package.json": '{"name":"agent-orchestration-engine"}\n',
+    "engine/package.json": '{"name":"agent-orchestration-engine","type":"module"}\n',
     "engine/pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
     "engine/pnpm-workspace.yaml": "engineStrict: true\n",
     "engine/tsconfig.json": '{"compilerOptions":{"strict":true}}\n',
@@ -524,6 +525,69 @@ void test("D3: write mode fails closed with exit 2 when headHash already exists 
     writeRes.output,
     `marker ${checkRes.headHash} already exists in the base: remove a superseded marker or add a change that gives a new S`,
   );
+});
+
+void test("default fast gates require an engine marker only when the source hash changes", (t) => {
+  const root = initFixtureRepo(t);
+  const engine = join(root, "engine");
+  const base = git(root, "rev-parse", "HEAD");
+  writeFiles(root, {
+    "bin/pnpm": "#!/bin/sh\nexit 0\n",
+    "engine/tooling/forge-call-guard.ts": "",
+    "engine/tooling/clone-guard.ts": "",
+    "engine/tooling/parity/node-pin-check.ts": "",
+    "README.md": "# Docs only\n",
+    "engine/src/main.test.ts": "export const t = 2;\n",
+  });
+  chmodSync(join(root, "bin/pnpm"), 0o755);
+  symlinkSync(process.execPath, join(root, "bin/node"));
+  symlinkSync(resolve(import.meta.dirname, "../node_modules"), join(engine, "node_modules"), "dir");
+  copyFileSync(MARKER_CLI, join(engine, "tooling/engine-marker.ts"));
+  copyFileSync(
+    resolve(import.meta.dirname, "engine-source-hash.ts"),
+    join(engine, "tooling/engine-source-hash.ts"),
+  );
+
+  const check = (candidateBase = base) =>
+    spawnSync(process.execPath, [resolve(import.meta.dirname, "fast-gates.ts")], {
+      cwd: engine,
+      env: {
+        ...process.env,
+        CI: "true",
+        CANDIDATE_BASE: candidateBase,
+        PATH: [join(root, "bin"), process.env["PATH"] ?? ""].join(delimiter),
+      },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+  git(root, "add", "README.md", "engine/src/main.test.ts");
+  git(root, "commit", "-qm", "change docs and tests");
+  const unchanged = check();
+  assert.equal(unchanged.status, 0, unchanged.stderr);
+  assert.match(unchanged.stdout, /^engine:marker passed$/mu);
+
+  writeFiles(root, { "engine/src/main.ts": 'export const main = () => "v2";\n' });
+  git(root, "add", "engine/src/main.ts");
+  git(root, "commit", "-qm", "change binary");
+  const missing = check();
+  assert.equal(missing.status, 1, missing.stdout + missing.stderr);
+  assert.match(missing.stdout, /^engine:marker failed$/mu);
+  assert.match(
+    missing.stderr,
+    /^add skills\/agent-orchestration\/engine-changes\/[0-9a-f]{12,64}: run pnpm -C engine engine:marker$/mu,
+  );
+
+  assert.equal(runEngineMarker(root, { baseRef: base }).exitCode, 0);
+  git(root, "add", "skills/agent-orchestration/engine-changes");
+  git(root, "commit", "-qm", "add engine marker");
+  const marked = check();
+  assert.equal(marked.status, 0, marked.stderr);
+  assert.match(marked.stdout, /^engine:marker passed$/mu);
+
+  const invalid = check("invalid-candidate-base");
+  assert.equal(invalid.status, 1, invalid.stdout + invalid.stderr);
+  assert.match(invalid.stdout, /^engine:marker failed$/mu);
+  assert.match(invalid.stderr, /invalid-candidate-base/u);
 });
 
 void test("fast-gates reports warning-only would-hold=0/1/1 with exit codes 0, 1, 2 and blocks on required gates", async () => {

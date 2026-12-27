@@ -121,6 +121,12 @@ function expectRefused(args: string[], env: Record<string, string>) {
 
 const engine = (name: string) => `preferences:\n  runtime:\n    engine: ${name}\n`;
 
+await test("hybrid answers select while the default still uses Python", () => {
+  const args = ["select", "--available", "claude:claude-opus-5-5", "--role", "reviewer"];
+  expectHandled(args, { AO_ENGINE: "hybrid" });
+  expectBridge(args, {});
+});
+
 await test("AO_ENGINE=ts runs a Slice A command in TypeScript with the oracle's bytes", () => {
   expectHandled(["classify", ...rubric], { AO_ENGINE: "ts" });
   expectHandled(["select", "--available", "claude:claude-opus-5-5", "--role", "reviewer"], {
@@ -139,7 +145,7 @@ await test("under hybrid, a later stage and a python slice override run the brid
   const pinned = `${engine("hybrid")}    slice_overrides:\n      classify: python\n`;
   expectBridge(["classify", ...rubric], {}, pinned);
   const checkOverride =
-    "preferences:\n  runtime:\n    slice_overrides:\n      check: python\n      item: python\n      log: python\n      dispatch-check: python\n";
+    "preferences:\n  runtime:\n    slice_overrides:\n      check: python\n      item: python\n      log: python\n      dispatch-check: python\n      select: python\n";
   expectBridge(["check"], { AO_ENGINE: "hybrid", AO_ENGINE_SHADOW: "0" }, checkOverride);
   expectBridge(["check"], { _AO_RELEASED: "1" }, checkOverride);
   expectBridge(["item", "p.md", "a", "--note", "n"], { AO_ENGINE: "hybrid" }, checkOverride);
@@ -154,6 +160,7 @@ await test("under hybrid, a later stage and a python slice override run the brid
     { _AO_RELEASED: "1" },
     checkOverride,
   );
+  expectBridge(["select", "--help"], { AO_ENGINE: "hybrid" }, checkOverride);
   expectBridge(["dispatch-check", "--help"], { AO_ENGINE: "hybrid" }, checkOverride);
   expectBridge(["dispatch-check", "--help"], { _AO_RELEASED: "1" }, checkOverride);
 });

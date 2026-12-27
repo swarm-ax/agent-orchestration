@@ -21,6 +21,7 @@ const STAGE_1: ReadonlyMap<string, Accepts> = new Map([
   ["log", every],
   ["dispatch-check", every],
   ["snapshot", every],
+  ["select", every],
 ]);
 
 /**
@@ -37,6 +38,7 @@ export const PROVEN: ReadonlySet<string> = new Set([
   "log",
   "dispatch-check",
   "snapshot",
+  "select",
 ]);
 
 /** Is this command line (command first) a form of an approved stage? */

@@ -242,9 +242,8 @@ cases.push(
     files: { "p.md": plain, "p.threads.json": "{}" },
     defers: true,
   }),
-  pause("a Threads column", withReason("--reason", "r"), {
+  pause("an empty Threads column", withReason("--reason", "r"), {
     files: { "p.md": plain.replace("| Needs owner |", "| Needs owner | Threads |") },
-    defers: true,
   }),
   pause("a non-ASCII plan", withReason("--reason", "r"), {
     files: { "p.md": plain + "caf\u00e9 \u2014 se\u00f1al \u2192 \u2705\n" },

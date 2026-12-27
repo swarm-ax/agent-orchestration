@@ -240,7 +240,9 @@ const degraded = (state: string): void => {
   writeCalls(
     state,
     at.slice(0, 10),
-    Array.from({ length: 20 }, () => deferRow("dispatch-check", "flag needs argparse", at)),
+    ["log", "select"].flatMap((command) =>
+      Array.from({ length: 20 }, () => deferRow(command, "flag needs argparse", at)),
+    ),
   );
 };
 
@@ -267,7 +269,8 @@ await test("board and check print the advisory on stderr, keeping stdout and the
         env: { HOME: dir, XDG_STATE_HOME: state, AO_ENGINE: "ts" },
       });
       assert.deepEqual([code, out], [0, "ok\n"]);
-      assert.equal(err.includes("released engine command dispatch-check"), true, err);
+      assert.equal(err.includes("released engine command log"), true, err);
+      assert.equal(err.includes("select"), false, err);
     }
   });
 });
@@ -299,7 +302,7 @@ await test("the advisory stays out of a shadow comparison", async () => {
       readdirSync(calls).filter((name) => name.endsWith(".diffs.jsonl")),
       [],
     );
-    assert.equal(err.includes("released engine command dispatch-check"), true, err);
+    assert.equal(err.includes("released engine command log"), true, err);
   });
 });
 

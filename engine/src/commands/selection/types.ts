@@ -1,13 +1,15 @@
 import { strip } from "../../core/yaml.ts";
+import { pythonOutputIsUtf8 } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { Deferral as CommandDeferral } from "../shared/result.ts";
 
-/** Inputs the caller resolves once; nothing here reads the process environment. */
+/** Inputs the caller resolves once. */
 export type SelectionEnv = {
   cwd: string;
   /** assets.yaml (`$AGENT_ORCHESTRATION_ASSETS` or the per-user default). */
   assetsPath: string;
-  /** Harness detection; without it, assets with harness overlays defer. */
+  /** Harness detection; without it, assets with harness overlays defer, and the
+   * encoding is that of the process environment. */
   env?: Readonly<Record<string, string | undefined>>;
 };
 
@@ -21,6 +23,12 @@ class Deferral extends CommandDeferral {}
 export function deferNow(reason: string): never {
   throw new Deferral(reason);
 }
+
+/** A command that reads nothing, not even a flag, where Python may not read and write UTF-8. */
+export const guardedUtf8 = (env: SelectionEnv, run: () => SelectionResult): SelectionResult =>
+  pythonOutputIsUtf8(env.env ?? process.env)
+    ? guarded(run)
+    : { kind: "defer", reason: "Python output is not UTF-8" };
 
 export function guarded(run: () => SelectionResult): SelectionResult {
   try {

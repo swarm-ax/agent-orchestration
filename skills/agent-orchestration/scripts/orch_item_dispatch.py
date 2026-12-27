@@ -445,8 +445,8 @@ def _selection_action(core, a, plan, decision):
         options = core._board_options(core._assets_at(ap), core._project_options(None))
         source, receipts = plan
         rows = core._ready_items(source, options, receipts, [a.ref])
-        for row in core._capped(rows):
-            print(f"independent: {core._shown(row['id'], 60)} {core._handoff_text(row['title'])}")
+        for line in core._capped([f"independent: {core._shown(row['id'], 60)} {core._handoff_text(row['title'])}" for row in rows]):
+            print(line)
         if rows:
             suffix = "; evaluate the listed independent items before ending the turn"
             if len("action: " + decision + suffix) <= core.PLAN_LINE_MAX:

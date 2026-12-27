@@ -76,6 +76,16 @@ function unsafePath(path: unknown) {
     (path.split("/").includes("..") || path.endsWith("/") || path.endsWith("/."))
   );
 }
+
+// Only diagnose a missing --note value when earlier arguments are understood.
+export function validFrictionPrefix(argv: string[], env: NodeJS.ProcessEnv): boolean {
+  try {
+    return parseKeyedArgs("log", argv, env) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
 export function keyedMutation(
   command: string,
   argv: string[],

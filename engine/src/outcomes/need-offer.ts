@@ -89,3 +89,34 @@ export function usableThrough(
   if (lock?.until !== undefined && !lock.expired) return undefined;
   return real === undefined ? provider : `${provider} (${groupName ?? "group"})`;
 }
+
+/** A catalog model eligible for a pending follow-up through the given pool and quota scope. */
+export function usableInPool(
+  scan: Scan,
+  pool: YamlMap,
+  provider: string,
+  model: YamlMap,
+  mid: string,
+  group: YamlMap | undefined,
+  need: string,
+  closed: readonly string[],
+): boolean {
+  const { catalog, assets, now, resolve } = scan;
+  if (model.get("cost") === "emergency" || model.get("rating") === "unrated") return false;
+  if (modelPolicy(pool, mid, model, group, avoidMatch(assets, resolve)) === "avoid") return false;
+  if (group !== undefined) {
+    const lock = modelLock(group, mid, model, now);
+    if (
+      closed.includes(scopeState(group, now).status) ||
+      (lock?.until !== undefined && !lock.expired)
+    )
+      return false;
+  }
+  const name = group !== undefined && !carriesLocks(group) ? group.get("name") : undefined;
+  const blocked = instanceBlocked(pool, emergencyEfforts(catalog), mid, model, resolve);
+  return matches(
+    need,
+    { model, blocked, provider, group: typeof name === "string" ? name : undefined },
+    tierFloors(assets),
+  );
+}
