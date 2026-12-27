@@ -16,7 +16,7 @@ const EMPTY = "version: 1\nproviders:\n";
 const LIVE = EMPTY + "  - id: codex\n  - id: antigravity\n  - id: claude\n";
 
 function fixture(t: TestContext, yaml = LIVE) {
-  const home = fs.mkdtempSync("/tmp/ao-probe-wiring-");
+  const home = fs.mkdtempSync(join(process.env.TMPDIR ?? "/var/tmp", "ao-probe-wiring-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const file = join(home, "assets.yaml");
   const ledger = join(home, "ledger.jsonl");
@@ -144,7 +144,7 @@ void test("live capability targets and unsupported flags defer before either loc
   const ts = fixture(t);
   fs.writeFileSync(ts.ledger, "{}\n");
   const before = snapshot(ts.home);
-  for (const flags of [["--capabilities"], ["--ledger", ""], ["--provider", "missing"]]) {
+  for (const flags of [["--capabilities"], ["--ledger", ""], ["--available", "missing"]]) {
     assert.equal(assets.runProbeCommand([...ts.args, ...flags], ts).status, "defer");
     assert.deepEqual(snapshot(ts.home), before);
   }
