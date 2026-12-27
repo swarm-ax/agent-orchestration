@@ -23,7 +23,12 @@ function fixture(t: TestContext, enabled = true) {
   fs.writeFileSync(assetsPath, `preferences: {priority: {enabled: ${enabled}}}\n`);
   fs.writeFileSync(ledger, "");
   fs.mkdirSync(join(cwd, "planning"));
-  const env = { HOME: cwd, PATH: process.env.PATH ?? "", CODEX_THREAD_ID: "fixture" };
+  const env = {
+    HOME: cwd,
+    PATH: process.env.PATH ?? "",
+    CODEX_THREAD_ID: "fixture",
+    LANG: "C.UTF-8",
+  };
   const argv = [
     "--repo",
     "demo",
@@ -52,8 +57,9 @@ function parity(box: ReturnType<typeof fixture>, extra: string[], status = 0): s
     cwd: box.cwd,
     env: { ...box.env, AO_LEDGER_CACHE: "0", _AO_HANDED_OFF: "1", PYTHONDONTWRITEBYTECODE: "1" },
     encoding: "utf8",
-    timeout: 10000,
+    timeout: 20000,
   });
+  assert.ifError(expected.error);
   assert.equal(expected.status, status, expected.stderr);
   assert.deepEqual(runRetroCommand("backlog", args, box), {
     status: "handled",
@@ -173,3 +179,126 @@ void test("a named external file replaces the directory plan of the same slug", 
   assert.match(out, pythonRegex("action: dispatch #8 next"));
   assert.ok(!out.includes("#7"));
 });
+
+void test("UTF-8 plan prose, ref ranges, and pause reasons rank with or without plan filtering", (t) => {
+  const box = fixture(t);
+  const prose = "áéíóúñ—«»";
+  box.write(
+    "planning/revisión.md",
+    `# ${prose}\n## Current state (${prose})\n` +
+      table.slice(table.indexOf("|")) +
+      `| base | ${prose} | pending — revisión | example/demo#7—8 | no | ${prose} [P0] | | hilo-á |\n` +
+      `| child | ${prose} | blocked — revisión | [${prose}](https://github.com/example/demo/issues/9) | yes: revisión #7 | esfuerzo — #8 | base | hilo-ñ |\n` +
+      '<!-- orch:paused {"item child":"revisi\\u00f3n — #7"} -->\n',
+  );
+  box.write(
+    "planning/acción.md",
+    table + "| other | Acción | pending | example/demo#10 | no | | | |\n",
+  );
+  for (const full of [[], ["--full"]]) {
+    assert.match(parity(box, full), pythonRegex("action: dispatch #7 next"));
+    assert.doesNotMatch(parity(box, [...full, "--plan", "revisión"]), pythonRegex("^#10:", "m"));
+    assert.match(parity(box, [...full, "--plan=revisión"]), pythonRegex("^#9:", "m"));
+  }
+});
+
+void test("UTF-8 path diagnostics and the legacy line cap count code points", (t) => {
+  const box = fixture(t, false);
+  const dir = `${"ñ".repeat(75)}/${"é".repeat(75)}`;
+  fs.mkdirSync(join(box.cwd, dir), { recursive: true });
+  box.write(
+    join(dir, "acción.md"),
+    table + "| a | Acción | pending | example/demo#7 | no | | | |\n",
+  );
+  const extra = ["--plans-dir", dir];
+  const argv = box.argv.slice(0, -2).map((arg) => {
+    if (arg === box.assetsPath) return "assets.yaml";
+    if (arg === box.ledger) return "events.jsonl";
+    return arg;
+  });
+  const setup = { ...box, argv };
+  const full = parity(setup, [...extra, "--full"]);
+  const note = full.split("\n").find((line) => line.includes(dir));
+  assert.ok(note !== undefined);
+  assert.ok(note.length <= 350);
+  assert.ok(Buffer.byteLength(note) > 350);
+  assert.ok(parity(setup, extra).includes(dir));
+  const longer = ["--plans-dir", "./".repeat(75) + dir];
+  assert.match(
+    parity(setup, longer),
+    pythonRegex("rerun backlog with --full to show all missing forge refs"),
+  );
+  assert.ok(parity(setup, [...longer, "--full"]).includes(dir));
+  assert.match(
+    parity({ ...box, argv }, [...extra, "--plan", "inédita"], 1),
+    pythonRegex("unable to read"),
+  );
+  assert.match(
+    parity(fixture(t), ["--plan", "inédita"], 1),
+    pythonRegex("restore access.*inédita"),
+  );
+});
+
+const unsupportedPlanText = [
+  ["dotted I", "İ"],
+  ["dotless i", "ı"],
+  ["long s", "ſ"],
+  ["Kelvin sign", "K"],
+  ["letter added after Unicode 13", "\uA7D0"],
+  ["non-BMP character", "😀"],
+  ["non-ASCII whitespace", "\u00a0"],
+  ["alternate line separator", "\u2028"],
+  ["splitlines control", "\u000b"],
+  [
+    "Unicode URL authority in a pause key",
+    '<!-- orch:paused {"ref https://demo／test#7":"hold"} -->',
+  ],
+  [
+    "escaped casefold trap in a pause key",
+    String.raw`<!-- orch:paused {"ref \u0130/demo#7":"hold"} -->`,
+  ],
+  [
+    "escaped non-BMP character in a pause reason",
+    String.raw`<!-- orch:paused {"plan":"\ud83d\ude00 #7"} -->`,
+  ],
+];
+
+for (const [name, content] of unsupportedPlanText) {
+  void test(`backlog defers for ${name} before reading the ledger`, (t) => {
+    const box = fixture(t);
+    box.write(
+      "planning/a.md",
+      table + "| a | Acción | pending | example/demo#7 | no | | | |\n" + content + "\n",
+    );
+    const read = t.mock.method(fs, "readFileSync");
+    syncBuiltinESMExports();
+    try {
+      assert.equal(runRetroCommand("backlog", box.argv, box).status, "defer");
+      assert.ok(!read.mock.calls.some(({ arguments: args }) => args[0] === box.ledger));
+    } finally {
+      read.mock.restore();
+      syncBuiltinESMExports();
+    }
+  });
+}
+
+for (const locale of [
+  { LC_ALL: "en_US.ISO-8859-1" },
+  { LC_ALL: "C", PYTHONUTF8: "0" },
+  { PYTHONIOENCODING: "latin-1" },
+]) {
+  void test(`backlog defers for ${JSON.stringify(locale)} before reading the ledger`, (t) => {
+    const box = fixture(t);
+    box.write("planning/a.md", table + "| a | Acción | pending | example/demo#7 | no | | | |\n");
+    const read = t.mock.method(fs, "readFileSync");
+    syncBuiltinESMExports();
+    try {
+      const env = { ...box.env, ...locale };
+      assert.equal(runRetroCommand("backlog", box.argv, { ...box, env }).status, "defer");
+      assert.ok(!read.mock.calls.some(({ arguments: args }) => args[0] === box.ledger));
+    } finally {
+      read.mock.restore();
+      syncBuiltinESMExports();
+    }
+  });
+}

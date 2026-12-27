@@ -1,7 +1,17 @@
-import { lstatSync, opendirSync, readdirSync, type Dir } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  opendirSync,
+  readdirSync,
+  type Dir,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { readBounded } from "../../supervision/plans.ts";
 import { checkoutRoot } from "../selection/io.ts";
 import { deferNow, type SelectionEnv } from "../selection/types.ts";
 
@@ -104,4 +114,17 @@ export function safePath(env: BoardEnv, path: string): string {
       : (trimSlashes(path).split("/").pop() ?? "") || "?";
   if (unprintable.test(shown) || shown.length > SHOWN_MAX) deferNow("path text needs Python");
   return shown;
+}
+
+/** Content and modification time (seconds) from one descriptor, never a link or FIFO. */
+export function planSnapshot(path: string, maxBytes: number): { bytes: Buffer; mtime: number } {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd);
+    const bytes = info.isFile() ? readBounded(fd, maxBytes) : undefined;
+    if (bytes === undefined) return deferNow("plan is not a small regular file");
+    return { bytes, mtime: info.mtimeMs / 1000 };
+  } finally {
+    closeSync(fd);
+  }
 }

@@ -17,7 +17,10 @@ export type Spec = {
 export type Flags = ReadonlyMap<string, string | true>;
 
 /** Per-command text rules: `token` defers on a bad token, `value` accepts a flag value. */
-export type Rules = { token: (token: string) => void; value: (value: string) => boolean };
+export type Rules = {
+  token: (token: string) => void;
+  value: (value: string, name: string) => boolean;
+};
 
 /** The argparse "required arguments" usage error: the one failure decided here. */
 export const usageError = (command: string, tail: string, problem: string): string =>
@@ -48,7 +51,8 @@ export function parseFlagsWith(rules: Rules, spec: Spec, argv: readonly string[]
     }
     if (!Object.hasOwn(spec.valued, name)) deferNow("flag needs argparse");
     const value = cut < 0 ? argv[++at] : token.slice(cut + 1);
-    if (!isValue(spec, name, value) || !rules.value(value)) deferNow("flag value needs argparse");
+    if (!isValue(spec, name, value) || !rules.value(value, name))
+      deferNow("flag value needs argparse");
     const choices = spec.valued[name] ?? null;
     if (choices !== null && !choices.includes(value)) deferNow("invalid choice");
     found.set(name, value);

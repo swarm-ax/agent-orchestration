@@ -269,7 +269,10 @@ const cases: Case[] = [
   c("empty repo", backlog("--repo", ""), later),
   c("repo path", backlog("--repo", "owner/name")),
   c("non-ASCII repo", backlog("--repo", "é"), later),
-  c("non-ASCII plan", backlog("--repo", "r", "--plan", "é"), later),
+  c("missing UTF-8 plan", backlog("--repo", "r", "--plan", "é"), {
+    env: { LANG: "C.UTF-8" },
+    oracleStdout: pythonRegex("restore access to plan .*é\\.md"),
+  }),
   c("invalid Git directory", backlog("--repo", "r"), { files: { ".git/HEAD": "x" } }),
   c("checkout policy", backlog("--repo", "r"), { files: { "AGENTS.md": "x" } }),
   c("engine variable", backlog("--repo", "r"), { env: { AO_NATIVE: "0" }, ...later }),

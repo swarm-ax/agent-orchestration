@@ -15,9 +15,18 @@ const rules: Rules = {
   value: (value) => word.test(value),
 };
 
-/** Shared strict flag reader; only the missing-required-flags usage error is decided here. */
-export const parseFlags = (spec: Spec, argv: readonly string[]): Flags =>
-  parseFlagsWith(rules, spec, argv);
+/** Shared strict flag reader, with an opt-in value rule for commands that read UTF-8 paths. */
+export const parseFlags = (spec: Spec, argv: readonly string[], admit?: Rules["value"]): Flags =>
+  parseFlagsWith(
+    admit === undefined
+      ? rules
+      : {
+          token: (token) => rules.token(token.split("=", 1)[0] ?? ""),
+          value: (value, name) => rules.value(value, name) || admit(value, name),
+        },
+    spec,
+    argv,
+  );
 
 /** A string flag value, or undefined when the flag is absent (Python `None`). */
 export function flagText(flags: Flags, name: string): string | undefined {
