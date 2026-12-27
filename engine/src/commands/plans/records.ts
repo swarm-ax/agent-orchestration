@@ -1,12 +1,13 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
 
+import { pyStrip } from "../../commands-plans/types.ts";
 import { pyPrintable, utf8 } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 import { rstrip, type Plan } from "./plan-file.ts";
-import type { Layout } from "./table.ts";
+import { unescape, type Layout, type Row } from "./table.ts";
 
 const MARKER = "<!-- orch:paused ";
 const END = " -->";
@@ -23,8 +24,8 @@ const ESCAPES = new Map([
 export type Records = Map<string, string>;
 
 // A Ref cell no pause lookup can match to a row ID.
-const TABLE_ROW = pythonRegex(String.raw`^[\t-\r\x1c-\x20]*\|`);
-const THREAD = pythonRegex("thread", "i");
+const TABLE_THREAD = pythonRegex(String.raw`^[\t-\r\x1c-\x20]*\|.*thread`, "i");
+const THREAD = pythonRegex(String.raw`^threads?\Z`);
 const LOCAL_REF = pythonRegex(String.raw`^(?:#[0-9]+|-)?\Z`);
 
 /**
@@ -80,12 +81,32 @@ export const recordLine = (records: Records, eol: string): string =>
 
 const withoutMd = (path: string): string => (path.endsWith(".md") ? path.slice(0, -3) : path);
 
-/** A pause lists the children and due wakeups it must cancel: only a plan with none has a fixed output. */
-export function requireNoChildren(plan: Plan, [start, end]: readonly [number, number]): void {
-  const rows = plan.plain.slice(start, end);
-  const threaded = rows.some((line) => TABLE_ROW.test(line) && THREAD.test(line));
-  if (threaded || !isAbsent(withoutMd(plan.path) + ".threads.json"))
-    deferNow("a pause lists child threads");
+/** The first Thread(s) column that an earlier Items field did not claim. */
+export function threadsOf(layout: Layout | undefined): (row: Row) => string[] {
+  const used = new Set(layout?.columns.values());
+  const index =
+    layout?.head.findIndex((cell, at) => !used.has(at) && THREAD.test(cell.toLowerCase())) ?? -1;
+  return (row) => {
+    const cell = unescape(row.cells[index] ?? "");
+    return cell === "" ? [] : cell.split(",").map((thread) => pyStrip(thread));
+  };
+}
+
+/** Snapshot state and non-owner children still need Python. */
+export function requireNoChildren(
+  plan: Plan,
+  layout: Layout | undefined,
+  owner: () => string | undefined,
+): void {
+  if (!isAbsent(withoutMd(plan.path) + ".threads.json")) deferNow("a pause lists child threads");
+  const [start, end] = plan.span ?? [0, 0];
+  const beforeItems = plan.plain.slice(start, layout?.start ?? end);
+  if (beforeItems.some((line) => TABLE_THREAD.test(line))) deferNow("a pause lists child threads");
+  const children = layout?.rows.flatMap(threadsOf(layout)) ?? [];
+  if (children.length > 0) {
+    const own = owner();
+    if (children.some((thread) => thread !== own)) deferNow("a pause lists child threads");
+  }
 }
 
 /** `_hold` without the `hold ... until` frame: `plan <slug>` or `item <slug>/<id>`. */

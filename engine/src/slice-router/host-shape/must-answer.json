@@ -1045,7 +1045,7 @@
   },
   {
     "args": ["pause", "--plan", "harvest", "--reason", "waiting"],
-    "expect": "deferred: a pause lists due followups",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1683,7 +1683,7 @@
   },
   {
     "args": ["pause", "--plan", "harvest", "--item", "item-7", "--reason", "waiting"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {

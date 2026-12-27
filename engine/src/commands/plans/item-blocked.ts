@@ -1,11 +1,11 @@
 // `_blocked_item_advisory` (orch_item.py): a change into a blocked or needs-owner state asks for a
 // friction row, unless the ledger holds one for the row's ID or Ref since the row was unblocked.
 import { cleanRef } from "../../projection/clean-ref.ts";
+import { shellQuote } from "../../supervision/text.ts";
 import { ledgerBeside } from "../ledger/common.ts";
 import { frictionLogged, refKey } from "../ledger/friction-logged.ts";
 import { logAssets } from "../ledger/log-assets.ts";
 import { itemRepo, repoOf } from "../ledger/log-repo.ts";
-import { quoted } from "./hold.ts";
 import { decisionKeys, forgeRepo, planRepo } from "./plan-fields.ts";
 import type { Plan, PlansEnv } from "./plan-file.ts";
 import { unblockedAt, type Layout, type Row } from "./table.ts";
@@ -62,7 +62,7 @@ function advisory(env: PlansEnv, settings: Settings, at: Located, now: number): 
   const since = unblockedAt(plan, layout, row.id);
   if (frictionLogged(ledgerBeside(assets, false).real, assets, refs, since, now)) return undefined;
   const command = ["orch.py", "log", "--event", "friction", "--ref", row.id, "--repo", repo];
-  return `item ${row.id} is blocked/needs-owner with no friction logged; run: ${command.map(quoted).join(" ")} ${NOTE}; file repo or tool gaps separately`;
+  return `item ${row.id} is blocked/needs-owner with no friction logged; run: ${command.map(shellQuote).join(" ")} ${NOTE}; file repo or tool gaps separately`;
 }
 
 /** The plan, its Items table, the changed row and its Ref after the change. */

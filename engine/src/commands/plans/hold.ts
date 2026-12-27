@@ -6,16 +6,9 @@ import { pyRepr } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { parseFlagsWith, type Rules, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
+import { pauseHost, pauseOutput, pauseItem, type PauseInput } from "./pause-targets.ts";
 import { editPlan, locateNamed, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
-import { holdHost } from "./read-host.ts";
-import {
-  holdOf,
-  readRecords,
-  recordLine,
-  requireNoChildren,
-  scopeOf,
-  type Records,
-} from "./records.ts";
+import { holdOf, readRecords, recordLine, scopeOf, type Records } from "./records.ts";
 
 const SAFE = pythonRegex(String.raw`^[\x01-\x7f]*\Z`);
 export const RULES: Rules = {
@@ -53,29 +46,52 @@ function withRecords(plan: Plan, start: number, index: number | undefined, recor
   return lines;
 }
 
+function pause(
+  plan: Plan,
+  input: PauseInput,
+  item: string | undefined,
+  reason: string,
+  name: string,
+  records: Records,
+  fail: (message: string) => Edit,
+): Edit {
+  const key = item === undefined ? "plan" : pauseItem(plan, item, input.home);
+  if (key === "ambiguous") return fail("use a unique item ID");
+  if (key.startsWith("action: ")) return fail(key.slice("action: ".length));
+  if (key === "missing") return fail(`unknown item ${pyRepr(item ?? "")} in plan ${name}`);
+  const text = pyStrip(reason);
+  if (text === "" || !isPrintable(reason))
+    return fail(`invalid reason ${pyRepr(reason)}; use nonempty single-line text`);
+  const lines = [`paused: ${scopeOf(plan.path, key)}`, ...pauseOutput(plan, key, input.due)];
+  records.set(key, text);
+  return { result: handled(0, lines) };
+}
+
 function decide(
   command: "pause" | "resume",
   name: string,
   reason: string,
   plan: Plan,
-  item?: string,
+  item: string | undefined,
+  input: PauseInput,
 ): Edit {
   const shown = pyRepr(name);
   const path = plan.path;
   const fail = (problem: string): Edit => ({
     result: handled(1, [
-      `error: plan ${shown}, item None, ref None: ${problem}`,
+      `error: plan ${shown}, item ${item === undefined ? "None" : pyRepr(item)}, ref None: ${problem}`,
       `action: orch.py ${command} --help`,
     ]),
   });
   if (plan.span === undefined) {
-    if (item !== undefined) return deferNow("item resume without Current state");
+    if (command === "resume" && item !== undefined)
+      return deferNow("item resume without Current state");
     return fail(`plan ${shown} requires a Current state section`);
   }
   const { index, records } = readRecords(plan);
   const previous = new Map(records);
   let lines: string[];
-  if (item !== undefined) {
+  if (command === "resume" && item !== undefined) {
     const key = `item ${item}`;
     if (!records.has(key)) return deferNow("item resume needs scope lookup");
     if ([...records.keys()].some((other) => other !== key && other !== "plan"))
@@ -84,12 +100,13 @@ function decide(
     const remaining = records.has("plan") ? holdOf(path, "plan") : "none";
     lines = [`resumed: ${key}`, `action: ${remaining}`];
   } else if (command === "pause") {
-    const text = pyStrip(reason);
-    if (text === "" || !isPrintable(reason))
-      return fail(`invalid reason ${pyRepr(reason)}; use nonempty single-line text`);
-    requireNoChildren(plan, plan.span);
-    records.set("plan", text);
-    lines = [`paused: ${scopeOf(path, "plan")}`, `action: ${holdOf(path, "plan")}`];
+    const edit = pause(plan, input, item, reason, shown, records, fail);
+    return same(records, previous)
+      ? edit
+      : {
+          ...edit,
+          lines: withRecords(plan, plan.span[0], index, records),
+        };
   } else if (records.delete("plan")) {
     const left = [...records.keys()].map((key) => holdOf(path, key)).join("; ");
     lines = ["resumed: plan", `action: ${left === "" ? "none" : left}`];
@@ -111,10 +128,8 @@ function decide(
 
 /**
  * `orch.py pause --plan P --reason R` and `resume --plan P` (whole-plan hold) on an existing plan
- * file. Resume also handles an exact item hold when only a plan hold can remain. Other forms defer:
- * `--ref`, `--plans-dir` and any other flag, a record that
- * would not parse, state the oracle also reads (assets, plans directory, ledger, thread snapshot,
- * a Threads column) and any odd file. A plan that does not exist is the refusal of `commands-plans`.
+ * file. Pause also handles explicit Items tables; resume handles an exact item hold when only a
+ * plan hold can remain. Ref scopes, snapshots and non-owner children defer before editing the plan.
  */
 export function runPlansHold(
   command: "pause" | "resume",
@@ -122,21 +137,22 @@ export function runPlansHold(
   env: PlansEnv,
 ): CommandResult {
   return guarded(() => {
-    const names = ["--plan", ...(command === "pause" ? ["--reason"] : ["--item"])];
+    const names = ["--plan", "--item", ...(command === "pause" ? ["--reason"] : [])];
     const flags = parseFlagsWith(RULES, spec(command, names), argv);
     const name = flags.get("--plan");
     const reason = flags.get("--reason");
     const item = flags.get("--item");
-    if (typeof item === "string" && (!isPrintable(item) || item === ""))
+    if (command === "resume" && typeof item === "string" && (!isPrintable(item) || item === ""))
       return deferNow("item resume needs a printable item ID");
     if (typeof name !== "string" || (command === "pause") !== (typeof reason === "string"))
       return deferNow("argparse decides");
-    const { followups } = holdHost(env, false);
-    // A pause also lists the due followups of the assets, from the catalog and the clock.
-    if (command === "pause" && followups) deferNow("a pause lists due followups");
+    const input = pauseHost(env, command);
     const path = locateNamed(env, name);
     if (path === undefined) {
-      if (typeof item === "string") return deferNow("item resume of a missing plan");
+      if (typeof item === "string")
+        return deferNow(
+          command === "pause" ? "flag needs argparse" : "item resume of a missing plan",
+        );
       return (command === "pause" ? runPause : runResume)(argv, env);
     }
     return editPlan(env, path, (plan) =>
@@ -146,6 +162,7 @@ export function runPlansHold(
         String(reason ?? ""),
         plan,
         typeof item === "string" ? item : undefined,
+        input,
       ),
     );
   });
