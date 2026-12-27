@@ -54,6 +54,14 @@ const held = flags({ "--effort": "low" });
 const cases: Case[] = [
   { name: "plain verdict" },
   {
+    name: "cross-repository shadow with a missing Git object",
+    history: ["r"],
+    ledger: lines(
+      receipt(),
+      round({ repo: "other", ref: "#12", ref_identity: undefined, base: "1".repeat(40) }),
+    ),
+  },
+  {
     name: "unsafe reviews WAL without a lock database",
     files: { "ledger.jsonl.reviews.lock.sqlite-wal": "unsafe WAL" },
     prepare({ work }) {

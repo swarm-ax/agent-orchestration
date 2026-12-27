@@ -149,7 +149,6 @@ const handledCases: Case[] = [
   },
   {
     name: "other-repo legacy plain-local, gh-slash, and gh-cleaned rows",
-    defers: true,
     ledger: lines(
       receipt(),
       round({ repo: "other", ref: "slice-12", ref_identity: undefined }),
@@ -292,7 +291,6 @@ const handledCases: Case[] = [
   },
   {
     name: "other-repo legacy flattened URL rows produce no advisory",
-    defers: true,
     ledger: lines(
       receipt(),
       round({

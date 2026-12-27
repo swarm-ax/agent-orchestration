@@ -274,3 +274,65 @@ void test("a bound re-check verifies the journal on the serialized attempt too",
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+void test("cross-repo object appearing after the first read cannot admit stale evidence", () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "admit-object-")));
+  try {
+    const object = "hello\n";
+    const hash = spawnSync("git", ["hash-object", "--stdin"], { input: object, encoding: "utf8" });
+    assert.equal(hash.status, 0);
+    const foreign = {
+      ...rounds(1)[0],
+      repo: "other",
+      ref: "#12",
+      ref_identity: undefined,
+      base: hash.stdout.trim(),
+    };
+    const spec = { name: "object appears", history: ["r"], ledger: lines(receipt(), foreign) };
+    const box = (name: string) => {
+      spawnSync("mkdir", [join(base, name)]);
+      return sandbox(spec, join(base, name));
+    };
+    const a = box("a");
+    const b = box("b");
+    const add = (work: string) => {
+      const result = spawnSync("git", ["-C", work, "hash-object", "-w", "--stdin"], {
+        input: object,
+        encoding: "utf8",
+      });
+      assert.equal(result.status, 0, result.stderr);
+    };
+    const before = readFileSync(join(a.home, "ledger.jsonl"), "utf8");
+    let changed = false;
+    let serialized = false;
+    const actual = runDispatchCheck(
+      flags(),
+      { cwd: a.cwd, assetsPath: join(a.home, "assets.yaml"), repoRoot: a.work, env: a.env },
+      {
+        beforeLock: () => {
+          if (!changed) {
+            changed = true;
+            add(a.work);
+          }
+        },
+        onReload: (_attempt, insideLock) => {
+          serialized ||= insideLock;
+        },
+      },
+    );
+    assert.ok(changed, "the object must appear after the first read");
+    add(b.work);
+    const expected = b.python(flags());
+    if (actual.status === "defer")
+      assert.equal(readFileSync(join(a.home, "ledger.jsonl"), "utf8"), before);
+    else {
+      assert.ok(serialized, "an admission must be rebuilt under the reviews lock");
+      assert.deepEqual(
+        [actual.exitCode, actual.stdout, actual.stderr, added(a.home, before)],
+        [expected.status, expected.stdout, expected.stderr, added(b.home, before)],
+      );
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});

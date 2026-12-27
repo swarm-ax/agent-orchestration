@@ -333,7 +333,7 @@ void test("E3 a journal defer keeps its own reason", () => {
   });
 });
 
-void test("E3 foreign row carrying commit SHAs defers pre-lock because object presence is unguarded", () => {
+void test("E3 foreign row carrying commit SHAs rebuilds under the lock instead of trusting pre-lock object checks", () => {
   withBox(
     {
       name: "foreign-sha",
@@ -347,12 +347,18 @@ void test("E3 foreign row carrying commit SHAs defers pre-lock because object pr
         head: "2".repeat(40),
       }),
     },
-    (box, env) => {
-      const ledger = join(box.home, "ledger.jsonl");
-      const before = readFileSync(ledger, "utf8");
-      const res = runHooked(flags(), env);
-      assert.equal(res.status, "defer");
-      assert.equal(readFileSync(ledger, "utf8"), before);
+    (_box, env) => {
+      const reloads: [number, boolean][] = [];
+      const res = runHooked(flags(), env, {
+        onReload: (attempt, ser) => reloads.push([attempt, ser]),
+      });
+      assert.equal(res.status, "handled");
+      assert.equal(res.exitCode, 0);
+      assert.equal(
+        reloads.some(([, ser]) => ser),
+        true,
+        `expected a serialized reload under reviews.lock.sqlite, got ${JSON.stringify(reloads)}`,
+      );
     },
   );
 });
