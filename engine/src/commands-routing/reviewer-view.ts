@@ -35,10 +35,30 @@ function writtenAsDecimal(value: number, plansDir: string): boolean {
 
 /** The configuration Python reads here: defaults only, and the emergency approvals of this call. */
 export function requireDefaults(
-  ...[assets, catalog, call]: Parameters<typeof emergencyGrants>
+  assets: YamlMap,
+  catalog: Parameters<typeof emergencyGrants>[1],
+  call: Parameters<typeof emergencyGrants>[2],
+  untracked = false,
+  handbacks = false,
 ): ReturnType<typeof emergencyGrants> {
-  for (const name of ["quota", "select", "selection", "below_tier"])
-    if (preference(assets, name) !== undefined) deferNow(`a ${name} preference`);
+  for (const name of untracked
+    ? ["quota", "select"]
+    : ["quota", "select", "selection", "below_tier"]) {
+    const value = preference(assets, name);
+    if (value === undefined) continue;
+    if (
+      name === "select" &&
+      handbacks &&
+      value instanceof Map &&
+      [...value.keys()].every((key) =>
+        ["early_handback_limit", "early_handback_window_hours", "count_design_blocks"].includes(
+          key,
+        ),
+      )
+    )
+      continue;
+    deferNow(`a ${name} preference`);
+  }
   const pools = assets.get("providers");
   for (const pool of Array.isArray(pools) ? pools : [])
     if (pool instanceof Map && pool.has("max_concurrent")) deferNow("instance caps");

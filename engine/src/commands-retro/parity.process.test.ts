@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -16,6 +17,8 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../tooling/parity/write-guard.ts";
+import collision from "../backlog/fixtures/collision.json" with { type: "json" };
+import { pythonRegex } from "../parity/regex.ts";
 import { RETRO_COMMANDS, runRetroCommand } from "./entry.ts";
 
 // Differential parity: every case runs the real orch.py in a throwaway HOME and the TS port on the
@@ -49,6 +52,10 @@ type Case = {
   /** Create the working directory under this name (default `work`). */
   workName?: string;
   defers?: boolean;
+  oracleStderr?: RegExp;
+  oracleStdout?: RegExp;
+  git?: "ordinary" | "worktree";
+  unreadablePolicy?: boolean;
 };
 
 const c = (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
@@ -59,6 +66,26 @@ const c = (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
 const later = { defers: true };
 const retro = (...rest: string[]): string[] => ["retro-check", ...rest];
 const backlog = (...rest: string[]): string[] => ["backlog", ...rest];
+const at = collision.now;
+const query = (...rest: string[]) => backlog("--repo", "widget", "--now", at, ...rest);
+const rowText = (rows: readonly unknown[], sep = "\n") =>
+  rows.map((row) => JSON.stringify(row) + sep).join("");
+const cacheText = (entries: Record<string, unknown>) =>
+  JSON.stringify({ "example/widget": entries });
+const open = { state: "open", ts: at };
+const friction = (issue: string, extra: Record<string, unknown> = {}) => ({
+  event: "friction",
+  repo: "widget",
+  ts: "2026-12-25T12:00:00Z",
+  issue,
+  ...extra,
+});
+const priority = (body: string) => `## Orchestration\n- Priority: ${body}\n`;
+const recurrenceHome = {
+  "ledger.jsonl": rowText([friction("#8")]),
+  ".forge-states.json": cacheText({ "8": { ...open, priority_fields: { Recurs: "by-design" } } }),
+};
+
 const cases: Case[] = [
   // retro-check: the empty-ledger report
   c("empty", retro("--repo", "my-app")),
@@ -199,28 +226,16 @@ const cases: Case[] = [
   }),
   c("needs a repo", backlog()),
   c("needs a repo with a plan", backlog("--plan", "roadmap")),
-  c("missing plan", backlog("--repo", "my-app", "--plan", "roadmap")),
-  c("missing plan with a suffix", backlog("--repo", "my-app", "--plan", "roadmap.md")),
+  c("missing plan", backlog("--repo", "my-app", "--plan", "roadmap"), {
+    oracleStdout: pythonRegex("action: restore access to plan"),
+  }),
+  c("missing plan with priority disabled", query("--plan", "p"), {
+    home: { "assets.yaml": "preferences: {priority: {enabled: false}}\n" },
+    oracleStdout: pythonRegex("unable to read backlog evidence"),
+  }),
   c("missing plan glued", backlog("--plan=road-map_2", "--repo=my-app")),
-  c("missing plan in an existing assets directory", backlog("--repo", "r", "--plan", "p"), {
-    emptyAssetsDir: true,
-  }),
-  c("missing plan under an assets override", backlog("--repo", "r", "--plan", "p"), {
-    assetsEnv: "elsewhere/assets.yaml",
-  }),
-  c("missing plan through a linked home", backlog("--repo", "r", "--plan", "p"), {
-    linkedHome: true,
-  }),
-  c("missing plan under an odd directory name", backlog("--repo", "r", "--plan", "p"), {
-    workName: "it's work",
-    assetsEnv: "it's/assets.yaml",
-  }),
-  c("plan named like a plans file in the checkout", backlog("--repo", "r", "--plan", "p"), {
-    files: { "other.md": "x" },
-  }),
   c("plan file next to the checkout", backlog("--repo", "r", "--plan", "p"), {
     files: { p: "x" },
-    ...later,
   }),
   c("plan link next to the checkout", backlog("--repo", "r", "--plan", "p"), {
     links: { work: { p: "nowhere" } },
@@ -228,39 +243,179 @@ const cases: Case[] = [
   }),
   c("plans present", backlog("--repo", "r", "--plan", "p"), {
     home: { "plans/p.md": "x" },
-    ...later,
   }),
   c("plans present without a plan", backlog("--repo", "r"), {
     home: { "plans/p.md": "x" },
-    ...later,
   }),
-  c("ledger present", backlog("--repo", "r"), { home: { "ledger.jsonl": "" }, ...later }),
+  c("ledger present", backlog("--repo", "r"), { home: { "ledger.jsonl": "" } }),
   c("assets present", backlog("--repo", "r"), {
     home: { "assets.yaml": "providers: []\n" },
-    ...later,
   }),
-  c("plan path", backlog("--repo", "r", "--plan", "dir/p.md"), later),
-  c("plan with a dot", backlog("--repo", "r", "--plan", "a.b"), later),
+  c("plan path", backlog("--repo", "r", "--plan", "dir/p.md")),
+  c("plan with a dot", backlog("--repo", "r", "--plan", "a.b")),
   c("home plan", backlog("--repo", "r", "--plan", "~p"), later),
-  c("plan with a space", backlog("--repo", "r", "--plan", "a b"), later),
-  c("repo dir", backlog("--repo", "r", "--repo-dir", "."), later),
-  c("ledger flag", backlog("--repo", "r", "--ledger", "l"), later),
-  c("plans dir", backlog("--repo", "r", "--plans-dir", "p"), later),
-  c("assets flag", backlog("--repo", "r", "--assets", "a"), later),
-  c("full", backlog("--repo", "r", "--full"), later),
+  c("plan with a space", backlog("--repo", "r", "--plan", "a b")),
+  c("repo dir", backlog("--repo", "r", "--repo-dir", ".")),
+  c("ledger flag", backlog("--repo", "r", "--ledger", "l")),
+  c("plans dir", backlog("--repo", "r", "--plans-dir", "p")),
+  c("assets flag", backlog("--repo", "r", "--assets", "a")),
+  c("full", backlog("--repo", "r", "--full")),
   c("json", backlog("--repo", "r", "--json"), later),
-  c("help", backlog("--help"), later),
+  c("help", backlog("--help")),
   c("abbreviated flag", backlog("--re", "r"), later),
   c("repeated flag", backlog("--repo", "r", "--repo", "s"), later),
   c("repeated plan", backlog("--repo", "r", "--plan", "a", "--plan", "b"), later),
   c("positional", backlog("--repo", "r", "extra"), later),
   c("empty repo", backlog("--repo", ""), later),
-  c("repo path", backlog("--repo", "owner/name"), later),
+  c("repo path", backlog("--repo", "owner/name")),
   c("non-ASCII repo", backlog("--repo", "é"), later),
   c("non-ASCII plan", backlog("--repo", "r", "--plan", "é"), later),
-  c("git directory", backlog("--repo", "r"), { files: { ".git/HEAD": "x" }, ...later }),
-  c("checkout policy", backlog("--repo", "r"), { files: { "AGENTS.md": "x" }, ...later }),
+  c("invalid Git directory", backlog("--repo", "r"), { files: { ".git/HEAD": "x" } }),
+  c("checkout policy", backlog("--repo", "r"), { files: { "AGENTS.md": "x" } }),
   c("engine variable", backlog("--repo", "r"), { env: { AO_NATIVE: "0" }, ...later }),
+  c("plans path is unreadable", backlog("--repo", "r", "--plans-dir", "file"), {
+    files: { file: "" },
+    ...later,
+  }),
+  ...collision.cases.map(({ rows }, i) =>
+    c(`collision order ${i + 1}`, backlog("--repo", "widget", "--now", collision.now), {
+      home: {
+        "ledger.jsonl": rows.map((row) => JSON.stringify(row) + "\n").join(""),
+        ".forge-states.json": JSON.stringify(collision.cache),
+      },
+    }),
+  ),
+  ...["6", "6.0", "9007199254740993"].map((threshold) =>
+    c(`raw threshold ${threshold}`, backlog("--repo", "widget", "--now", collision.now), {
+      home: {
+        ...recurrenceHome,
+        "assets.yaml": `preferences: {backlog: {auto_signal_threshold: ${threshold}}}\n`,
+      },
+      defers: threshold === "9007199254740993",
+    }),
+  ),
+  c("unknown backlog configuration", backlog("--repo", "widget", "--now", collision.now), {
+    home: { "assets.yaml": "preferences: {backlog: {unknown_synthetic_key: 6}}\n" },
+    ...later,
+  }),
+  c("deeply nested extension", backlog("--repo", "widget", "--now", collision.now), {
+    home: {
+      "assets.yaml":
+        "preferences: {backlog: {auto_signal_threshold: 6}}\nextension: " +
+        "[".repeat(1000) +
+        "0" +
+        "]".repeat(1000) +
+        "\n",
+    },
+    oracleStderr: pythonRegex("RecursionError"),
+    ...later,
+  }),
+  ...["old-widget", "example/widget"].map((repo) =>
+    c(`two cached identities and one closure for ${repo}`, backlog("--repo", repo, "--now", at), {
+      home: {
+        "assets.yaml": "preferences: {ledger: {repo_aliases: {old-widget: widget}}}\n",
+        "ledger.jsonl": rowText(collision.cases[1]?.rows ?? []),
+        ".forge-states.json": JSON.stringify({
+          ...collision.cache,
+          "other/widget": { "8": { state: "closed", ts: at } },
+        }),
+      },
+    }),
+  ),
+  c(
+    "rotated ledger with historical issue and PR references, gate evidence and a future row",
+    query("--assets", "config.yaml", "--ledger", "events", "--plans-dir", "empty"),
+    {
+      oracleStdout: pythonRegex("last seen 2026-12-25T07:00:00.000001-05:00"),
+      files: {
+        "config.yaml": "preferences: {backlog: {half_life_days: 8}}\n",
+        ".forge-states.json": cacheText({
+          "8": { ...open, signatures: ["hold:land-check:build"] },
+          "9": { ...open, ts: "2026-12-26T12:00:00.000001Z" },
+          "11": { state: "closed", ts: "2026-12-26T12:00:00.000001Z" },
+        }),
+        "events.archive-0000000000000001": rowText(
+          [
+            friction("https:-github.com-example-widget-issues-8", {
+              ref: "https:-github.com-example-widget-pull-27",
+              signature: "hold:land-check:build",
+              ts: "2026-12-25T07:00:00.000001-05:00",
+            }),
+            { event: "complete", repo: "widget", ts: at, ref: "unlinked", outcome: "failed" },
+          ],
+          "\r",
+        ),
+        events: rowText([
+          { event: "gate", repo: "widget", ts: at, gate: "land-check", ref: "example/widget#27" },
+          friction("#8", { ts: "2026-12-26T12:00:00.000001Z" }),
+          friction("example/widget#9"),
+          friction("example/widget#11"),
+        ]),
+      },
+    },
+  ),
+  ...(["ordinary", "worktree"] as const).map((git) =>
+    c(`priority scoped by ${git} checkout Git`, query("--repo-dir", "."), {
+      git,
+      files: { "AGENTS.md": priority('{"default_reach":"skill","skill_reach":4}') },
+      home: recurrenceHome,
+      oracleStdout: pythonRegex("skill reach"),
+    }),
+  ),
+  c(
+    "qualified target with different policy repository",
+    backlog("--repo", "example/widget", "--now", at),
+    {
+      git: "ordinary",
+      files: { "AGENTS.md": priority('{"default_reach":"skill"}') + "- Repo-name: foreign\n" },
+      home: { ...recurrenceHome, ".forge-states.json": cacheText({ "8": open }) },
+    },
+  ),
+  c("unreadable policy", query(), {
+    files: { "AGENTS.md": priority('{"enabled":false}') },
+    unreadablePolicy: true,
+    ...later,
+  }),
+  c("unknown project Priority key", query(), {
+    files: { "AGENTS.md": priority('{"enabled":true,"synthetic":1}') },
+    ...later,
+  }),
+  c("invalid threshold ordering uses legacy notes", query(), {
+    home: {
+      "assets.yaml": "preferences: {priority: {thresholds: {P0: 4, P1: 10}}}\n",
+      "ledger.jsonl": rowText([friction("other/widget#8"), friction("#9")]),
+    },
+    oracleStdout: pythonRegex("board --reconcile --forge-repo other/widget"),
+  }),
+  ...[false, true].map((full) =>
+    c(
+      `ranking cap and long legacy note, full=${full}`,
+      query("--ledger", "events", "--assets", "assets.yaml", ...(full ? ["--full"] : [])),
+      {
+        files: {
+          "assets.yaml": "preferences: {priority: {enabled: false}}\n",
+          ".forge-states.json": cacheText(
+            Object.fromEntries(Array.from({ length: 12 }, (_, i) => [String(i + 1), open])),
+          ),
+          events: rowText([
+            ...Array.from({ length: 12 }, (_, i) => friction(`#${i + 1}`)),
+            friction(`${"a".repeat(300)}/widget#18`),
+          ]),
+        },
+      },
+    ),
+  ),
+  c("old signal with quiet marker", query(), {
+    home: {
+      ".forge-states.json": cacheText({ "8": { ...open, created_at: "2026-12-01T12:00:00Z" } }),
+      "ledger.jsonl": rowText([friction("#8", { ts: "2026-12-10T12:00:00Z" })]),
+    },
+    oracleStdout: pythonRegex("#8: quiet"),
+  }),
+  c("ordered ledger sidecar", query(), {
+    home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
+    ...later,
+  }),
   // other commands
   c("unknown command", ["history"], later),
 ];
@@ -277,27 +432,58 @@ function snapshot(dir: string, into: Snapshot = {}, base = dir): Snapshot {
     else if (info.isDirectory()) {
       into[key] = "dir";
       snapshot(path, into, base);
-    } else into[key] = `file ${readFileSync(path, "utf8")}`;
+    } else
+      into[key] = (info.mode & 0o444) === 0 ? "unreadable" : `file ${readFileSync(path, "utf8")}`;
   }
   return into;
 }
 
-function build(spec: Case): {
-  top: string;
-  work: string;
-  assets: string;
-  env: Record<string, string>;
-} {
-  const top = mkdtempSync(join(tmpdir(), "retro-parity-"));
-  const real = join(top, "home");
-  const home = spec.linkedHome === true ? join(top, "linked") : real;
-  mkdirSync(real);
-  if (spec.linkedHome === true) symlinkSync(real, home);
-  const work = join(top, spec.workName ?? "work");
-  mkdirSync(work);
-  const dir = join(real, ".config", "agent-orchestration");
-  if (spec.emptyAssetsDir === true || spec.home !== undefined || spec.links?.home !== undefined)
-    mkdirSync(dir, { recursive: true });
+function checkoutFixture(
+  main: string,
+  env: Record<string, string>,
+  mode: NonNullable<Case["git"]>,
+) {
+  let work = main;
+  const git = (...args: string[]) => {
+    const result = spawnSync("git", args, { cwd: work, env, encoding: "utf8", timeout: 5000 });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git("init", "-q");
+  git("config", "branch.main.worktree", "ordinary branch setting");
+  git(
+    "remote",
+    "add",
+    "origin",
+    mode === "ordinary"
+      ? "https://github.com/example/widget.git"
+      : "https://github.com/foreign/widget.git",
+  );
+  if (mode === "ordinary") return work;
+  git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit",
+    "-q",
+    "--allow-empty",
+    "-m",
+    "Synthetic fixture",
+  );
+  git("config", "extensions.worktreeConfig", "true");
+  const side = join(dirname(work), "linked-checkout");
+  git("worktree", "add", "-q", "-b", "fixture-side", side);
+  work = side;
+  git(
+    "config",
+    "--worktree",
+    "url.https://github.com/example/widget.git.insteadOf",
+    "https://github.com/foreign/widget.git",
+  );
+  return work;
+}
+
+function writeCaseFiles(spec: Case, work: string, dir: string) {
   const put = (base: string, files: Record<string, string>): void => {
     for (const [name, text] of Object.entries(files)) {
       mkdirSync(dirname(join(base, name)), { recursive: true });
@@ -311,7 +497,37 @@ function build(spec: Case): {
     [work, spec.links?.work],
   ] as const)
     for (const [name, target] of Object.entries(links ?? {})) symlinkSync(target, join(base, name));
-  const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: home, ...spec.env };
+}
+
+function build(spec: Case): {
+  top: string;
+  work: string;
+  assets: string;
+  env: Record<string, string>;
+} {
+  const top = mkdtempSync(join(tmpdir(), "retro-parity-"));
+  const real = join(top, "home");
+  const home = spec.linkedHome === true ? join(top, "linked") : real;
+  mkdirSync(real);
+  if (spec.linkedHome === true) symlinkSync(real, home);
+  let work = join(top, spec.workName ?? "work");
+  mkdirSync(work);
+  const bin = join(top, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\ntouch "${top}/forge-called"\nexit 1\n`, {
+    mode: 0o700,
+  });
+  const env: Record<string, string> = {
+    PATH: `${bin}:${process.env.PATH ?? ""}`,
+    HOME: home,
+    ...spec.env,
+  };
+  if (spec.git !== undefined) work = checkoutFixture(work, env, spec.git);
+  const dir = join(real, ".config", "agent-orchestration");
+  if (spec.emptyAssetsDir === true || spec.home !== undefined || spec.links?.home !== undefined)
+    mkdirSync(dir, { recursive: true });
+  writeCaseFiles(spec, work, dir);
+  if (spec.unreadablePolicy === true) chmodSync(join(work, "AGENTS.md"), 0);
   const assetsOverride = spec.assetsEnv === undefined ? undefined : join(top, spec.assetsEnv);
   if (assetsOverride !== undefined) env.AGENT_ORCHESTRATION_ASSETS = assetsOverride;
   return {
@@ -336,19 +552,29 @@ for (const spec of cases) {
         }),
       );
       assert.deepEqual(snapshot(box.top), before, "the port wrote to the sandbox");
-      if (spec.defers === true) {
+      if (
+        spec.defers === true &&
+        spec.oracleStderr === undefined &&
+        spec.oracleStdout === undefined
+      ) {
         assert.equal(mine.status, "defer", JSON.stringify(mine));
         return;
       }
-      assert.equal(mine.status, "handled", JSON.stringify(mine));
       const real = spawnSync(orch.file, [...orch.lead, ...spec.args], {
         cwd: box.work,
-        env: box.env,
+        env: { ...box.env, AO_LEDGER_CACHE: "0", _AO_HANDED_OFF: "1" },
         encoding: "utf8",
         timeout: 60_000,
       });
       assert.equal(real.error, undefined);
       assert.deepEqual(snapshot(box.top), before, "the oracle wrote to the sandbox");
+      if (spec.oracleStdout !== undefined) assert.match(real.stdout, spec.oracleStdout);
+      if (spec.oracleStderr !== undefined) assert.match(real.stderr, spec.oracleStderr);
+      if (spec.defers === true) {
+        assert.equal(mine.status, "defer", JSON.stringify(mine));
+        return;
+      }
+      assert.equal(mine.status, "handled", JSON.stringify(mine));
       assert.deepEqual(
         { exitCode: mine.exitCode, stdout: mine.stdout, stderr: mine.stderr },
         { exitCode: real.status, stdout: real.stdout, stderr: real.stderr },

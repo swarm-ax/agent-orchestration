@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, realpathSync, statSync, type Stats } from "node:fs";
-import { dirname } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import { deferNow } from "./result.ts";
 
@@ -55,4 +55,19 @@ export function planTarget(full: string): string | undefined {
   // Node reads a name that is not UTF-8 as U+FFFD, which would open another file.
   if (path.includes("\ufffd")) deferNow("plan path needs Python");
   return path;
+}
+
+/** Python `os.path.realpath` of a path whose tail does not exist yet. */
+export function realPathOf(path: string): string {
+  const tail: string[] = [];
+  let head = resolve(path);
+  while (isAbsent(head) && head !== dirname(head)) {
+    tail.unshift(basename(head));
+    head = dirname(head);
+  }
+  try {
+    return join(realpathSync.native(head), ...tail);
+  } catch {
+    return deferNow("path cannot be resolved");
+  }
 }

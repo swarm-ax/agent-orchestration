@@ -21,7 +21,7 @@ const workers = {
     import { existsSync, readdirSync, readFileSync, readlinkSync, readSync, writeSync } from "node:fs";
     import { acquireVerifySlot } from ${JSON.stringify(cli)};
     let said = false;
-    const host = { now: () => 0, memory: () => ({ share: 0, raw: 0, full: 0 }), sleep: () => {
+    const host = { now: () => 0, memory: () => ({ share: 0, full: 0 }), sleep: () => {
       if (!said) writeSync(1, "busy\\n");
       said = true;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
@@ -60,7 +60,7 @@ def pause(_):
     said = True
     time.sleep(0.02)
 kind, mode = sys.argv[1:]
-host = {"sleep": pause, "memory": lambda: (0, 0, 0)}
+host = {"sleep": pause, "memory": lambda: (0, 0)}
 with verify_slot(kind, **host):
     if mode == "orphan":
         table = "/proc/self/fd"

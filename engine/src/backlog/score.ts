@@ -26,14 +26,16 @@ export type ScoreItem = {
   skillReach: number;
   config?: PriorityConfig;
 };
-type Finished = ScoreItem & {
+export type Finished<T> = T & {
   score: number;
   levelScore: number;
   effectivePriority: string;
   canDispatch: boolean;
   reasons: string[];
 };
-type Ranking = { status: "ranked"; items: Finished[] } | { status: "unsupported"; reason: string };
+type Ranking<T> =
+  | { status: "ranked"; items: Finished<T>[] }
+  | { status: "unsupported"; reason: string };
 
 // Store the exact partial sums, then round once, including a half-even carry across partials.
 function fsum(values: number[]): number {
@@ -87,19 +89,40 @@ function extraReviews(groups: ScoreItem["reviews"]): [number, number] {
   return [full, delta];
 }
 
-function effectivePriority(filed: string, cfg: PriorityConfig, levelScore: number): string {
+export function effectivePriority(filed: string, cfg: PriorityConfig, levelScore: number): string {
   if (!cfg.enabled || filed === "") return filed;
   for (const level of ["P0", "P1", "P2"] as const)
     if (level < filed && levelScore >= cfg.thresholds[level]) return level;
   return filed;
 }
 
-function finish(
-  item: ScoreItem,
+export function weightedEvidence(
+  weights: Weights,
+  recurrence: number,
+  blocking: number,
+  priority: number,
+  reach: number,
+): number {
+  return fsum([
+    weights.recurrence * recurrence,
+    weights.blocking * blocking,
+    weights.severity * priority,
+    weights.reach * reach,
+  ]);
+}
+
+export function decayText(recurrence: number): string {
+  const nearest = recurrence.toFixed(2),
+    last = Number(nearest.at(-1));
+  return (recurrence * 8) % 2 === 1 && last % 2 === 1 ? nearest.slice(0, -1) + (last - 1) : nearest;
+}
+
+function finish<T extends ScoreItem>(
+  item: T,
   weights: Weights,
   threshold: number,
   cfg: PriorityConfig,
-): Finished | null {
+): Finished<T> | null {
   const added = item.byDesign && !item.structuralAdded ? threshold : 0;
   const recurrence = item.recurrence + added,
     occurrences = item.occurrences + added;
@@ -109,23 +132,19 @@ function finish(
   const blocking = item.blocked + full + delta + item.escalation + item.owners;
   const reach = Math.max(item.repos, item.skillReach) + item.threads;
   const effort = item.effort || (cfg.enabled ? 2 : 1);
-  const { recurrence: rec, blocking: block, severity, reach: weight } = weights;
   const score =
-    fsum([rec * recurrence, block * blocking, severity * item.priority, weight * reach]) /
+    weightedEvidence(weights, recurrence, blocking, item.priority, reach) /
     (effort * (item.risk || 1));
+  const { recurrence: rec, blocking: block, severity, reach: weight } = weights;
   const levelScore = (score * effort) / 2;
   if (!Number.isFinite(levelScore)) return null;
-  const nearest = recurrence.toFixed(2),
-    last = Number(nearest.at(-1));
-  const fixed =
-    (recurrence * 8) % 2 === 1 && last % 2 === 1 ? nearest.slice(0, -1) + (last - 1) : nearest;
   const reasons: [number, string][] = [
     [block * item.blocked, `blocks ${item.blocked} item(s)/PR(s)`],
     [block * full, `${full} extra full review(s)`],
     [block * delta, `${delta} extra delta review(s)`],
     [block * item.escalation, `${item.escalation} escalation(s)`],
     [block * item.owners, `${item.owners} owner interruption(s)`],
-    [rec * recurrence, `${occurrences} occurrence(s), decay ${fixed}`],
+    [rec * recurrence, `${occurrences} occurrence(s), decay ${decayText(recurrence)}`],
     [severity * item.priority, `P${4 - item.priority}`],
     [weight * reach, `${item.repos} repo(s), ${item.threads} thread(s)`],
   ];
@@ -150,14 +169,14 @@ function finish(
 
 const compare = (a: string, b: string): number => (a < b ? -1 : Number(a > b));
 
-export function ranked(
-  items: readonly ScoreItem[],
+export function ranked<T extends ScoreItem>(
+  items: readonly T[],
   prefs: { weights: Weights; threshold: number },
   global: PriorityConfig,
   target: string | null,
   plan?: string,
-): Ranking {
-  const finished: Finished[] = [];
+): Ranking<T> {
+  const finished: Finished<T>[] = [];
   let priority = false;
   for (const item of items) {
     if (

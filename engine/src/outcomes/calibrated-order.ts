@@ -8,6 +8,7 @@ import type { Settings } from "./settings.ts";
 
 /** A ranked rung, in the order the precedence ranking left it. */
 export type Candidate = {
+  demoted?: boolean;
   pair: string;
   provider: string;
   id: string;
@@ -123,8 +124,10 @@ function banded<T extends Candidate>(
   return [...anchored(ahead, margin), ...bands, ...anchored(behind, margin)];
 }
 
-const prefix = <T extends Candidate>(trial: Trial<T>): readonly number[] =>
-  trial.row.key.slice(0, PREFIX);
+const prefix = <T extends Candidate>(trial: Trial<T>): readonly number[] => [
+  Number(trial.row.demoted === true),
+  ...trial.row.key.slice(0, PREFIX),
+];
 const tail = <T extends Candidate>(trial: Trial<T>): readonly number[] =>
   trial.row.key.slice(PREFIX + 1);
 
@@ -234,7 +237,7 @@ function note<T extends Candidate>(
 
 /**
  * What `rankingFit` does to an implementer ranking. The rows come as the precedence key and the
- * pacing bands ordered them, none demoted for a handback.
+ * pacing bands ordered them. A handback demotion stays ahead of the policy prefix.
  */
 export function calibrateRanking<T extends Candidate>(
   rows: readonly T[],

@@ -1,8 +1,8 @@
 // `_log_repo` without `--repo`, for the plain cases only: a `Repo-name` in the repository policy,
 // else the last segment of a credential-free `origin` URL. Everything else defers.
-import { accessSync, constants, realpathSync } from "node:fs";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { isIPv6 } from "node:net";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import {
   hasDroppedGitStateEnv,
@@ -21,6 +21,7 @@ import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 
 export type Where = { cwd: string; env: Readonly<Record<string, string | undefined>> };
+export type LogCheckout = { root: Where; input: Where };
 
 const REPO = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
 const SUSPICIOUS = pythonRegex(
@@ -33,6 +34,7 @@ const DERIVE = "repository name needs the derivation rules";
 const DOUBTFUL_EDGE = pythonRegex(
   String.raw`^[\s\x00-\x1f\x7f\u180e\ufeff]|[\s\x00-\x1f\x7f\u180e\ufeff]\Z`,
 );
+const TRAILING_SLASHES = pythonRegex(String.raw`/+\Z`);
 
 function trimGitLine(raw: string, reason: string): string {
   const plain = raw.endsWith("\n") ? raw.slice(0, -1) : raw;
@@ -55,6 +57,34 @@ export function toplevel(where: Where): string | undefined {
   const found = git(where, ["rev-parse", "--show-toplevel"]);
   const path = found.code === 0 ? trimGitLine(found.stdout, "checkout path needs Python") : "";
   return found.code === 0 && path !== "" ? path : undefined;
+}
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOTDIR") return false;
+    return deferNow("checkout path needs Python");
+  }
+}
+
+/** Python checks the spelling as supplied, then takes abspath and asks Git for the root. */
+export function logCheckout(given: string, where: Where): LogCheckout | undefined {
+  if (given === "") return { root: where, input: where };
+  let path = given;
+  if (given.startsWith("~")) {
+    const home = where.env.HOME;
+    if (!(given === "~" || given.startsWith("~/")) || home?.startsWith("/") !== true)
+      deferNow("checkout path needs Python");
+    path = home.replace(TRAILING_SLASHES, "") + given.slice(1) || "/";
+  }
+  if (path.startsWith("//")) deferNow("checkout path needs Python");
+  const input = { ...where, cwd: fromCwd(where.cwd, path) };
+  if (!isDirectory(input.cwd)) return undefined;
+  const absolute = { ...where, cwd: resolve(where.cwd, path) };
+  const top = toplevel(absolute);
+  const root = top !== undefined && isDirectory(top) ? { ...where, cwd: top } : absolute;
+  return { root, input };
 }
 
 function policyAt(root: string): Policy {
@@ -131,18 +161,20 @@ function reviewOriginPath(raw: string): string {
   return clean.slice(authority?.[0].length ?? 0).replace(URL_SUFFIX, "");
 }
 
-function reviewRepoName(path: string, aliases: Aliases): string | undefined {
+type LookupAlias = (name: string) => string | undefined;
+
+function derivedName(path: string, alias: LookupAlias): string | undefined {
   if (NON_ASCII.test(path)) deferNow("non-ASCII repository path needs Python");
   const last = repoKey(path);
   const name = last.endsWith(".git") ? last.slice(0, -4) : last;
-  const alias = aliases.get(name);
-  if (alias !== undefined) return alias;
+  const mapped = alias(name);
+  if (mapped !== undefined) return mapped;
   return name === "" || name === "unknown" || name.startsWith(".") || WORKTREE.test(name)
     ? undefined
     : name;
 }
 
-function reviewRemoteRepo(where: Where, aliases: Aliases): string | undefined {
+function remoteRepo(where: Where, alias: LookupAlias): string | undefined {
   const remote = git(where, ["config", "--get", "remote.origin.url"]);
   if (remote.code !== 0) return undefined;
   const path = reviewOriginPath(strip(remote.stdout));
@@ -152,12 +184,12 @@ function reviewRemoteRepo(where: Where, aliases: Aliases): string | undefined {
   } catch {
     return deferNow("invalid remote origin escape needs Python");
   }
-  return reviewRepoName(decoded, aliases);
+  return derivedName(decoded, alias);
 }
 
-function reviewCommonRepo(where: Where, aliases: Aliases): string | undefined {
+function commonRepoPath(where: Where, fallback?: string): string | undefined {
   const common = git(where, ["rev-parse", "--git-common-dir"]);
-  if (common.code !== 0) return undefined;
+  if (common.code !== 0) return fallback;
   const raw = strip(common.stdout);
   if (raw === "") return undefined;
   let path: string;
@@ -165,16 +197,34 @@ function reviewCommonRepo(where: Where, aliases: Aliases): string | undefined {
     path = realpathSync.native(fromCwd(where.cwd, raw));
     accessSync(path, constants.R_OK | constants.X_OK);
   } catch {
-    return undefined;
+    return fallback === undefined ? undefined : deferNow(DERIVE);
   }
-  return reviewRepoName(basename(path).startsWith(".") ? dirname(path) : path, aliases);
+  return basename(path).startsWith(".") ? dirname(path) : path;
 }
 
 /** Checkout identity for a review receipt, resolved independently of any explicit name. */
 export function reviewCheckoutRepo(where: Where, aliases: Aliases): string | undefined {
   const named = checkoutPolicy(where, true).fields.get("Repo-name");
   if (named !== undefined && validRepoName(named)) return aliasRepo(named, aliases) ?? named;
-  return reviewRemoteRepo(where, aliases) ?? reviewCommonRepo(where, aliases);
+  const alias = (name: string): string | undefined => aliases.get(name);
+  const remote = remoteRepo(where, alias);
+  if (remote !== undefined) return remote;
+  const path = commonRepoPath(where);
+  return path === undefined ? undefined : derivedName(path, alias);
+}
+
+/** The policy, origin, common Git directory and directory basename of an explicit checkout. */
+export function logCheckoutRepo(where: Where, alias: (name: string) => string): string | undefined {
+  const named = policyAt(where.cwd).fields.get("Repo-name");
+  if (named !== undefined)
+    return REPO.test(named) ? alias(named) : deferNow("Repo-name needs Python");
+  const lookup: LookupAlias = (name) => {
+    const mapped = alias(name);
+    return mapped === name ? undefined : mapped;
+  };
+  const path =
+    remoteRepo(where, lookup) ?? derivedName(commonRepoPath(where, where.cwd) ?? where.cwd, lookup);
+  return path === undefined || REPO.test(path) ? path : deferNow(DERIVE);
 }
 
 /**
@@ -212,6 +262,10 @@ function lastSegment(given: string): string {
  */
 export function repoOf(given: string, where: Where, alias?: (name: string) => string): string {
   if (given === "") return derivedRepo(where, alias ?? ((name) => name));
+  return explicitRepo(given, alias);
+}
+
+export function explicitRepo(given: string, alias?: (name: string) => string): string {
   const name = alias === undefined ? given : lastSegment(given);
   if (!REPO.test(name)) deferNow(DERIVE);
   return alias === undefined ? name : alias(name);

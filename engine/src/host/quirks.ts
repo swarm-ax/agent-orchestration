@@ -2,20 +2,9 @@
 // `_provider_inferred_family`, shared between board tick and dispatch-check --observed.
 // Any shape this does not model returns `UNPROVEN`, and the caller defers to Python.
 import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
-import { pythonRegex } from "../parity/regex.ts";
 import { truthy } from "../reviewer-selection/catalog.ts";
 
 const NATIVE = new Set(["antigravity", "claude", "codex"]);
-// A quirk key the engine models. Python's loader (`parse_assets_yaml`) reads every key as a string,
-// so it answers on any other key too: deferring there is only conservative.
-const PLAIN_KEY = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9._/-]*\Z`);
-const WORDS = new Set(
-  ["yes", "no", "true", "false", "on", "off", "null"].flatMap((word) => [
-    word,
-    word.charAt(0).toUpperCase() + word.slice(1),
-    word.toUpperCase(),
-  ]),
-);
 
 /** A value or key this cannot spell as Python would. */
 export const UNPROVEN = Symbol("unproven");
@@ -86,7 +75,7 @@ export function providerQuirk(
     if (probe === UNPROVEN) return UNPROVEN;
     if (probe !== undefined) driver = probe.get("kind");
   }
-  // A kind that is not a string matches no plain key, and names no family.
+  // A scalar kind that is not a string matches no catalog key and names no driver family.
   const named = typeof driver === "string" && driver !== "" ? driver : null;
   const keys: Key[] = [
     provider,
@@ -97,10 +86,9 @@ export function providerQuirk(
   ];
   const quirks = catalog.get("quirks");
   if (!(quirks instanceof Map)) return undefined;
-  for (const key of quirks.keys()) if (!PLAIN_KEY.test(key) || WORDS.has(key)) return UNPROVEN;
   for (const key of keys) {
     if (key === UNPROVEN) return UNPROVEN;
-    // Every quirk key is a string to Python, so a `None` key, as the run's family is here, matches none.
+    // Both YAML readers keep mapping keys as strings, including quoted and scalar-looking keys.
     const values = key === null ? undefined : quirks.get(key);
     if (values instanceof Map && values.has(field)) return values.get(field);
   }

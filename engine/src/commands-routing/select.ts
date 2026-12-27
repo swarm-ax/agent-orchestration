@@ -9,6 +9,7 @@ import {
 import {
   admitDiscovery,
   trackedForm,
+  specialImplementer,
   badPairs,
   badPairsNote,
   checkedDiscoveryPairs,
@@ -23,8 +24,6 @@ import {
   type CrossFamilyC6Context,
   type SelectInputs,
 } from "./inputs.ts";
-import { selectLadder } from "./ladder.ts";
-import { selectRanked } from "./rank.ts";
 import { requireRefusalHost } from "./real-host.ts";
 import { selectReviewer, type ReviewerCall } from "./reviewer-select.ts";
 import { selectImplementer } from "./select-implementer.ts";
@@ -33,11 +32,11 @@ import {
   deferNow,
   guarded,
   handled,
-  isFinished,
   type SelectContext,
   type RoutingEnv,
   type RoutingResult,
 } from "./types.ts";
+import { selectLadder, selectRanked } from "./untracked.ts";
 
 const ROLES: readonly string[] = ["implementer", "reviewer", "orchestrator"];
 export const NO_OFFERS = action("discover a model in a pool exposed by this harness and rerun");
@@ -129,6 +128,7 @@ function itemCall(
   const call = {
     range,
     explicit: role !== "",
+    plan: flags.has("--plan") ? text(flags, "--plan") : undefined,
     available: pairs,
     context,
     discovery,
@@ -178,14 +178,9 @@ function selectItem(
       return { done: deferNow(`${name} needs Python`) };
     return { call: next.c6 !== undefined ? { ...nextCall, c6: next.c6 } : nextCall };
   };
-  try {
-    const initial = resolved.c6 !== undefined ? { ...call, c6: resolved.c6 } : call;
-    return selectReviewer(initial, env, refresh);
-  } catch (error) {
-    if (isFinished(error)) throw error;
-    // The plan and ledger readers end a call with another deferral than `guarded` catches.
-    return deferNow(error instanceof Error ? error.message : "the call needs Python");
-  }
+  // guarded handles CommandDeferral (including reviewer Defer) around the whole selection.
+  const initial = resolved.c6 !== undefined ? { ...call, c6: resolved.c6 } : call;
+  return selectReviewer(initial, env, refresh);
 }
 
 type SelectRequest = { argv: readonly string[]; excluded: readonly string[] };
@@ -269,7 +264,6 @@ function selectWithOffers(
     : res;
 }
 
-const IMPLEMENTER = ["--surface-rule", "--prefer-family", "--plan"];
 function implementerForm(flags: Flags, pairs: readonly string[], env: RoutingEnv): RoutingResult {
   const excluded = ["--phase", "--current", "--rubric", "--repo", "--repo-dir", "--run-id"];
   if (excluded.some((key) => flags.has(key)) || flags.has("--ref") !== flags.has("--plan"))
@@ -281,7 +275,7 @@ function implementerForm(flags: Flags, pairs: readonly string[], env: RoutingEnv
 
 /**
  * `orch.py select`: argparse and argument-validation outcomes without an assets.yaml, and the
- * implementer, reviewer or orchestrator ranking over one `rankingAssets` accepts, and the reviewer
+ * implementer, reviewer or orchestrator ranking over the shared select host, and the reviewer
  * call of an item with its cap hold and record. Every other stop or question defers to Python.
  */
 export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResult {
@@ -327,7 +321,7 @@ function evaluateSelection(
 ): RoutingResult {
   const { pairs } = resolved;
   const phased = ["--phase", "--current"].some((key) => flags.has(key));
-  if (IMPLEMENTER.some((key) => flags.has(key))) return implementerForm(flags, pairs, env);
+  if (specialImplementer(flags)) return implementerForm(flags, pairs, env);
   if (flags.has("--ui")) deferNow("--ui needs Python");
   const item = itemFlag(flags, env);
   if (item !== undefined) return selectItem(item, flags, request, resolved, env);
@@ -391,5 +385,6 @@ function evaluateSelection(
       pairs,
     },
     env,
+    resolved.context.harness,
   );
 }

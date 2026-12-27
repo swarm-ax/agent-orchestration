@@ -6,6 +6,7 @@ import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { providerQuirk, UNPROVEN } from "../../host/quirks.ts";
 import { PROVIDER_ID } from "../../host/text.ts";
 import type { AssetsView } from "../../host/types.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import { isAscii } from "../review/report-text.ts";
 import { deferNow } from "../selection/types.ts";
 import { nativePools, requireStandardSettings } from "./tick-pools.ts";
@@ -13,6 +14,14 @@ import { nativePools, requireStandardSettings } from "./tick-pools.ts";
 const FIELD = "standard_service_tiers";
 const TRIPLE = ["default", "standard", "auto"];
 const STANDARD = new Set(TRIPLE);
+const PLAIN_KEY = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9._/-]*\Z`);
+const WORDS = new Set(
+  ["yes", "no", "true", "false", "on", "off", "null"].flatMap((word) => [
+    word,
+    word.charAt(0).toUpperCase() + word.slice(1),
+    word.toUpperCase(),
+  ]),
+);
 
 /** `_provider_config(assets, provider)`, undefined where it is `{}`. */
 function configOf(
@@ -40,6 +49,9 @@ function quirk(
 ): YamlValue | undefined | typeof UNPROVEN {
   const config = configOf(view, provider);
   if (config === UNPROVEN) return UNPROVEN;
+  const quirks = catalog.get("quirks");
+  if (quirks instanceof Map)
+    for (const key of quirks.keys()) if (!PLAIN_KEY.test(key) || WORDS.has(key)) return UNPROVEN;
   const canonical = view?.canonicalProvider(provider) ?? provider;
   return providerQuirk(catalog, config, provider, canonical, FIELD, backend);
 }

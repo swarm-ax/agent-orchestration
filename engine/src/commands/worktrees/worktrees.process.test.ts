@@ -1,153 +1,22 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
-  readdirSync,
   readFileSync,
   rmSync,
   renameSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
 
-import { pythonRegex } from "../../parity/regex.ts";
-import { dispatchSliceC } from "../../slice-router/slice-c.ts";
+import { fixture } from "./fixture.test.ts";
 
-const cli = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
-
-function fixture(run: (f: ReturnType<typeof setup>) => void, repoSuffix = "") {
-  const dir = mkdtempSync(join(tmpdir(), "worktrees-"));
-  try {
-    run(setup(dir, repoSuffix));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-function setup(dir: string, repoSuffix: string) {
-  const repo = join(dir, "repo" + repoSuffix),
-    assets = join(dir, "assets.yaml"),
-    calls = join(dir, "calls");
-  mkdirSync(repo);
-  const env = {
-    HOME: dir,
-    PATH: dir + ":" + process.env.PATH,
-    AGENT_ORCHESTRATION_ASSETS: assets,
-    AO_PYTHON_CLI: cli,
-    _AO_HANDED_OFF: "1",
-  };
-  const git = (...args: string[]) =>
-    execFileSync("git", args, { cwd: repo, env, encoding: "utf8", stdio: "pipe" }).trim();
-  git("init", "-b", "main");
-  git(
-    "-c",
-    "user.name=Test",
-    "-c",
-    "user.email=test@example.invalid",
-    "commit",
-    "--allow-empty",
-    "-m",
-    "start",
-  );
-  git("update-ref", "refs/remotes/test/main", "HEAD");
-  const tree = join(dir, "a !ñ");
-  const add = (branch?: string) =>
-    git("worktree", "add", ...(branch !== undefined ? ["-b", branch] : ["--detach"]), tree, "HEAD");
-  const prefs = (text: string) =>
-    writeFileSync(assets, "preferences:\n  worktrees:\n    " + text + "\n");
-  prefs("min_idle_hours: 0");
-  writeFileSync(
-    join(dir, "gh"),
-    `#!/bin/sh
-echo "$@" >> "$HOME/calls"
-if [ "$1" = repo ]; then echo '{"nameWithOwner":"O/R"}'; exit; fi
-state=MERGED
-if [ -f "$HOME/change" ] && [ "$(wc -l < "$HOME/calls")" -gt 2 ]; then state=OPEN; fi
-echo '[{"state":"'$state'","headRefOid":"${git("rev-parse", "HEAD")}","headRefName":"topic","headRepositoryOwner":{"login":"o"},"headRepository":{"name":"r"}}]'
-`,
-    { mode: 0o700 },
-  );
-  function native(args: readonly string[], cwd = repo, extra: Record<string, string> = {}) {
-    return dispatchSliceC("worktrees", args, {
-      cwd,
-      route: {
-        assets: { preferences: { runtime: { engine: "ts" } } },
-        env: { ...env, ...extra },
-        nodeAvailable: true,
-        nativeAvailable: false,
-      },
-    });
-  }
-  function effects(cacheDir = dir) {
-    const file = readdirSync(cacheDir).find(
-      (name) => name.startsWith(".worktrees-") && lstatSync(join(cacheDir, name)).isFile(),
-    );
-    assert.ok(!readdirSync(cacheDir).some((name) => name.startsWith(".orch-")));
-    let data: string | undefined;
-    if (file !== undefined) {
-      const path = join(cacheDir, file);
-      const raw = readFileSync(path, "utf8");
-      const stamp = pythonRegex(String.raw`"at":([0-9]+(?:\.[0-9]+)?),`).exec(raw)?.[1];
-      assert.equal(lstatSync(path).mode & 0o777, 0o600);
-      assert.ok(Math.abs(Date.now() / 1000 - Number(stamp)) < 30);
-      data = raw.replace('"at":' + stamp + ",", '"at":<time>,');
-      rmSync(join(cacheDir, file));
-    }
-    const trace = existsSync(calls) ? readFileSync(calls, "utf8") : "";
-    rmSync(calls, { force: true });
-    return {
-      file,
-      data,
-      trace,
-      exists: existsSync(tree),
-      list: git("worktree", "list", "--porcelain"),
-    };
-  }
-  function compare(args: string[], cwd = repo, before = () => {}, cacheDir = dir) {
-    before();
-    const oracle = spawnSync("python3", [cli, "worktrees", ...args], {
-      cwd,
-      env,
-      encoding: "utf8",
-    });
-    const expected = effects(cacheDir);
-    before();
-    const actual = native(args, cwd);
-    assert.deepEqual(actual, {
-      status: "handled",
-      exitCode: oracle.status,
-      stdout: oracle.stdout,
-      stderr: oracle.stderr,
-    });
-    assert.deepEqual(effects(cacheDir), expected);
-    const binary = process.env.AO_WORKTREES_BINARY;
-    if (binary !== undefined) {
-      before();
-      const stub = join(dir, "stub.py");
-      if (!existsSync(stub)) writeFileSync(stub, "import sys; sys.exit(97)\n");
-      const result = spawnSync(binary, ["worktrees", ...args], {
-        cwd,
-        env: { ...env, AO_ENGINE: "ts", AO_PYTHON_CLI: stub },
-        encoding: "utf8",
-        timeout: 15000,
-      });
-      assert.deepEqual(
-        [result.status, result.stdout, result.stderr],
-        [oracle.status, oracle.stdout, oracle.stderr],
-      );
-      assert.deepEqual(effects(cacheDir), expected);
-    }
-    return oracle.stdout;
-  }
-  return { repo, dir, git, tree, add, prefs, native, compare, effects, assets };
-}
 void test("worktrees mirrors protected, dirty, nested, recent and detached eligibility and summary", () =>
   fixture(({ repo, add, tree, compare, prefs, git }) => {
     add();
@@ -242,7 +111,7 @@ void test("unreachable HEAD, operation marker, submodule and local refs retain c
     assert.ok(compare([]).includes("submodule"));
   }));
 
-void test("every retirement spelling defers before even probing Git", () =>
+void test("unsupported retirement spelling defers before even probing Git", () =>
   fixture(({ dir, add, effects, native, repo }) => {
     add("topic");
     const before = effects();
@@ -250,7 +119,6 @@ void test("every retirement spelling defers before even probing Git", () =>
       mode: 0o700,
     });
     for (const argv of [
-      ["--retire"],
       ["--branch=topic", "--reti", "--adapter=github"],
       ["--retire", "--retire"],
       ["--retire=true"],
@@ -258,7 +126,7 @@ void test("every retirement spelling defers before even probing Git", () =>
     ])
       assert.deepEqual(native(Object.freeze(argv)), {
         status: "defer",
-        reason: "worktrees retirement needs Python",
+        reason: "worktrees arguments need Python",
       });
     assert.ok(!existsSync(join(dir, "calls")));
     rmSync(join(dir, "git"));
@@ -275,7 +143,7 @@ void test("a prunable checkout under a symlink still protects its resolved paren
     renameSync(child, join(dir, "moved"));
     rmSync(join(dir, "old"), { recursive: true });
     symlinkSync(tree, join(dir, "old"));
-    assert.ok(compare([]).includes("keep a%20%21%C3%B1 nested"));
+    assert.ok(compare(["--retire"]).includes("keep a%20%21%C3%B1 nested"));
   }));
 
 void test("a recent HEAD cannot mask a missing index", () =>
@@ -317,30 +185,34 @@ void test("summary follows the assets symlink but replaces a destination symlink
     }
   }));
 
-void test("asset paths and double BOM defer, with FIFO left unopened", () =>
-  fixture(({ dir, assets, native, effects }) => {
-    const before = effects();
-    assert.deepEqual(native(["--assets", assets + "/"]), {
-      status: "defer",
-      reason: "worktrees path needs Python",
-    });
-    writeFileSync(assets, "\ufeff\ufeffpreferences: {worktrees: {min_idle_hours: 0}}");
-    assert.deepEqual(native([]), { status: "defer", reason: "worktrees preferences need Python" });
-    const fifo = join(dir, "fifo");
-    execFileSync("mkfifo", [fifo]);
-    assert.deepEqual(native(["--assets", fifo]), {
-      status: "defer",
-      reason: "worktrees preferences need Python",
-    });
-    assert.deepEqual(effects(), before);
-  }));
+for (const [label, suffix, reason] of [
+  ["invalid assets path", "/", "path needs"],
+  ["double BOM", "", "preferences need"],
+  ["assets FIFO", "fifo", "preferences need"],
+] as const)
+  void test(label + " defers retirement before effects", () =>
+    fixture(({ dir, assets, native, effects, add }) => {
+      add("topic");
+      const before = effects();
+      const file = suffix === "fifo" ? join(dir, suffix) : assets + suffix;
+      if (suffix === "fifo") execFileSync("mkfifo", [file]);
+      if (!suffix)
+        writeFileSync(assets, "\ufeff\ufeffpreferences: {worktrees: {min_idle_hours: 0}}");
+      assert.deepEqual(native(["--retire", "--adapter", "github", "--assets", file]), {
+        status: "defer",
+        reason: "worktrees " + reason + " Python",
+      });
+      assert.deepEqual(effects(), before);
+    }),
+  );
 
 void test("policy lookup preserves trailing BOM in the Git root", () =>
-  fixture(({ repo, native, effects }) => {
+  fixture(({ repo, native, effects, add }) => {
+    add();
     mkdirSync(join(repo, "sub"));
     writeFileSync(join(repo, "AGENTS.md"), '## Orchestration\n- Worktrees: {"retire":"off"}\n');
     const before = effects();
-    assert.deepEqual(native(["--repo-dir", "./sub"]), {
+    assert.deepEqual(native(["--retire", "--repo-dir", "./sub"]), {
       status: "defer",
       reason: "worktrees policy needs Python",
     });
@@ -384,20 +256,132 @@ PATH="${process.env.PATH}" exec git "$@"
     assert.ok(existsSync(moved));
   }));
 
-void test("unfiltered and duplicate branch adapter forms defer before calls", () =>
-  fixture(({ dir, add, effects, git, native }) => {
+void test("unfiltered and duplicate branch adapter forms inspect all matches", () =>
+  fixture(({ dir, add, git, compare }) => {
     add("topic");
     git("worktree", "add", "--force", join(dir, "second"), "topic");
-    const before = effects();
-    for (const args of [
-      ["--adapter", "github"],
-      ["--adapter=github", "--branch=topic"],
-    ])
-      assert.deepEqual(native(args), {
-        status: "defer",
-        reason: "worktrees adapter needs a single branch checkout",
-      });
-    assert.deepEqual(effects(), before);
+    compare(["--adapter", "github"]);
+    compare(["--adapter=github", "--branch=topic"]);
+  }));
+
+void test("retirement honors off, filtered and unfiltered adapter calls and the fresh PR verdict", () =>
+  fixture(({ repo, dir, add, compare, prefs, tree, git }) => {
+    const args = ["--retire", "--full", "--repo-dir", repo, "--adapter", "github"];
+    prefs("retire: off");
+    assert.ok(compare(args).includes("retirement disabled"));
+    prefs("min_idle_hours: 0");
+    add("topic");
+    assert.ok(compare(["--retire", "--branch", "topic"]).includes("unknown-pr"));
+    writeFileSync(join(dir, "change"), "");
+    assert.ok(compare(args).includes("open-pr"));
+    rmSync(join(dir, "change"));
+    const restore = () => {
+      if (!existsSync(tree)) git("worktree", "add", tree, "topic");
+    };
+    for (const flags of [args, [...args, "--branch=topic"]]) {
+      assert.ok(compare(flags, repo, restore).includes("retire a"));
+      assert.ok(!existsSync(tree));
+    }
+  }));
+
+void test("each detached recheck observes mutations made by the preceding unforced removal", () =>
+  fixture(({ repo, dir, tree, add, git, compare }) => {
+    const next = join(dir, "second");
+    git("worktree", "add", "--detach", next, "HEAD");
+    writeFileSync(
+      join(dir, "git"),
+      `#!/bin/sh
+if [ "$3 $4" = "worktree remove" ]; then
+  echo "$@" >> "$HOME/calls"
+  [ "$#" = 5 ] || exit 1
+  touch "$HOME/second/new"
+fi
+PATH="${process.env.PATH}" exec git "$@"
+`,
+      { mode: 0o700 },
+    );
+    const stdout = compare(["--retire", "--repo", repo], repo, () => {
+      rmSync(join(next, "new"), { force: true });
+      add();
+    });
+    assert.ok(stdout.includes("retire a"));
+    assert.ok(stdout.includes("keep second dirty"));
+    assert.ok(!existsSync(tree));
+  }));
+
+void test("failed removal survives a subsequent summary failure, without a fallback", () =>
+  fixture(({ dir, repo, add, compare }) => {
+    add();
+    writeFileSync(
+      join(dir, "git"),
+      `#!/bin/sh
+case "$3 $4" in
+  "worktree remove") echo "$@" >> "$HOME/calls"; exit 1 ;;
+  "rev-parse --path-format=absolute") [ ! -f "$HOME/calls" ] || exit 1 ;;
+esac
+PATH="${process.env.PATH}" exec git "$@"
+`,
+      { mode: 0o700 },
+    );
+    const stdout = compare(["--retire", "--repo", repo]);
+    assert.ok(stdout.includes("remove-failed"));
+    assert.ok(stdout.includes("retry failed removals"));
+  }));
+
+void test("Git failing to start at removal preserves earlier lines and skips summary", () =>
+  fixture(({ dir, repo, add, compare, env }) => {
+    add();
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    const command = join(bin, "git");
+    const real = (name: string) => execFileSync("which", [name], { encoding: "utf8" }).trim();
+    symlinkSync(real("python3"), join(bin, "python3"));
+    env.PATH = bin;
+    const stdout = compare(["--retire", "--repo", repo], repo, () => {
+      rmSync(join(dir, "seen"), { force: true });
+      writeFileSync(
+        command,
+        `#!/bin/sh
+if [ "$3 $4" = "branch -r" ]; then
+  if [ -f "$HOME/seen" ]; then /bin/rm "$0"; fi
+  : > "$HOME/seen"
+fi
+exec "${real("git")}" "$@"
+`,
+        { mode: 0o700 },
+      );
+    });
+    assert.ok(stdout.includes("protected\naction: restore access"));
+  }));
+
+void test("adapter keeps fork, ambiguous, unavailable and mismatched PR evidence", () =>
+  fixture(({ dir, add, git, compare, tree }) => {
+    add("topic");
+    const pr = {
+      headRepositoryOwner: { login: "o" },
+      headRepository: { name: "r" },
+      headRefName: "topic",
+      headRefOid: git("rev-parse", "HEAD"),
+      state: "CLOSED",
+    };
+    for (const [payload, reason] of [
+      [[], "unknown-pr"],
+      [[{ ...pr, headRepositoryOwner: { login: "fork" } }], "unknown-pr"],
+      [[pr, pr], "unknown-pr"],
+      [[{ ...pr, headRefOid: "abcd" }], "unpushed"],
+      [[{ ...pr, state: "OPEN" }], "open-pr"],
+    ] as const) {
+      writeFileSync(
+        join(dir, "gh"),
+        `#!/bin/sh
+echo "$@" >> "$HOME/calls"
+if [ "$1" = repo ]; then echo '{"nameWithOwner":"o/r"}'; else echo '${JSON.stringify(payload)}'; fi
+`,
+        { mode: 0o700 },
+      );
+      assert.ok(compare(["--retire", "--adapter", "github"]).includes(reason));
+      assert.ok(existsSync(tree));
+    }
   }));
 
 void test("F11: stepwise assets resolution follows symlinks before .. and protects lexical sentinel", () =>
@@ -543,4 +527,67 @@ cat "$HOME/gh-payload"
         writeFileSync(join(dir, "gh-payload"), readFileSync(invalid)),
       ).includes("keep a%20%21%C3%B1 unknown-pr"),
     );
+  }));
+
+void test("late undecodable inputs defer before the first PR query or removal", () =>
+  fixture(({ dir, git, add, effects, native }) => {
+    add("topic");
+    const last = join(dir, "z");
+    git("worktree", "add", "--detach", last, "HEAD");
+    mkdirSync(Buffer.concat([Buffer.from(last + "/"), Buffer.from([255])]));
+    const before = effects();
+    assert.deepEqual(native(["--retire", "--adapter", "github"]), {
+      status: "defer",
+      reason: "worktrees encoding needs Python",
+    });
+    assert.deepEqual(effects(), before);
+  }));
+
+void test("a branch change or disappearance on the second listing prevents removal", () =>
+  fixture(({ dir, repo, add, compare, tree }) => {
+    add("topic");
+    for (const replacement of ["s@refs/heads/topic@refs/heads/other@g", "/a !ñ/d"]) {
+      writeFileSync(
+        join(dir, "git"),
+        `#!/bin/sh
+export PATH="${process.env.PATH}"
+if [ "$3 $4" = "worktree list" ]; then
+  if [ -e "$HOME/seen" ]; then git "$@" | sed -z '${replacement}'; exit; fi
+  : > "$HOME/seen"
+fi
+exec git "$@"
+`,
+        { mode: 0o700 },
+      );
+      const stdout = compare(["--retire", "--adapter", "github"], repo, () =>
+        rmSync(join(dir, "seen"), { force: true }),
+      );
+      assert.ok(stdout.includes("unreadable"));
+      assert.ok(existsSync(tree));
+    }
+  }));
+
+void test("operation markers, worktree refs and hidden index changes block retirement", () =>
+  fixture(({ repo, tree, add, git, compare }) => {
+    writeFileSync(join(repo, "tracked"), "old");
+    git("add", ".");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "tracked");
+    add();
+    const admin = git("-C", tree, "rev-parse", "--absolute-git-dir");
+    for (const marker of "rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD sequencer BISECT_LOG BISECT_START".split(
+      " ",
+    )) {
+      writeFileSync(join(admin, marker), "");
+      assert.ok(compare(["--retire"]).includes("in-progress"));
+      rmSync(join(admin, marker));
+    }
+    git("-C", tree, "update-ref", "refs/worktree/keep", "HEAD");
+    git("-C", tree, "checkout", "--detach", "HEAD~1");
+    assert.ok(compare(["--retire"]).includes("unpushed"));
+    git("-C", tree, "checkout", "--detach", "main");
+    for (const flag of ["assume-unchanged", "skip-worktree"]) {
+      git("-C", tree, "update-index", "--" + flag, "tracked");
+      assert.ok(compare(["--retire"]).includes("dirty"));
+      git("-C", tree, "update-index", "--no-" + flag, "tracked");
+    }
   }));

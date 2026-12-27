@@ -7,7 +7,12 @@ import { checkedAssets } from "../commands/ops/check.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
-import { assetsPresent } from "./assets-shape.ts";
+import {
+  assetsPresent,
+  assetsDocument,
+  requireClosedAssets,
+  requireRankScalars,
+} from "./assets-shape.ts";
 import {
   checkSelectPolicies,
   selectJournal,
@@ -49,6 +54,33 @@ function dated(followups: YamlValue | undefined): boolean {
 /** A stop the call can decide before the ledger is read, which costs most of the load. */
 export type Early = (host: Pick<SelectHost, "assets" | "plansDir" | "journal">) => void;
 
+// Keep the smaller, previously proven YAML subset for spellings check cannot
+// report on (e.g. quoted effort keys). Both readers use the same journal.
+function untrackedAssets(path: string, inputs: SelectInputs) {
+  try {
+    return checkedAssets(path, 0, false, requireRankScalars, inputs.read);
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      ![
+        "YAML needs Python",
+        "assets/assets.example.yaml is not pinned",
+        "the assets file needs the full check",
+        "the merged catalog needs Python's report",
+      ].includes(error.message)
+    )
+      throw error;
+    const source = inputs.read(path, 1 << 20);
+    if (source === undefined) throw error;
+    const assets = assetsDocument(source);
+    requireClosedAssets(assets);
+    const catalog = models.loadCatalog(skillFile("catalog.yaml"), path, (file) =>
+      inputs.read(file, 1 << 20),
+    );
+    return { assets, local: { catalog } };
+  }
+}
+
 function read(
   env: RoutingEnv,
   repoDir: string,
@@ -56,6 +88,7 @@ function read(
   afterRead: (() => void) | undefined,
   captured: SelectInputs | undefined,
   project?: (assets: YamlMap) => YamlMap,
+  untracked = false,
 ): SelectHost {
   const given = env.assetsPath;
   // A `..` after a symlink, or a trailing slash, names another file for Python than here.
@@ -70,8 +103,11 @@ function read(
   checkSelectPolicies(inputs.journal, roots, captured === undefined ? undefined : env.repoRoot);
   const { journal } = inputs;
   // Time zero: Python's `select` says nothing about a stale catalog index, which `check` does.
-  const { assets, local } = checkedAssets(path, 0, false, project, inputs.read);
-  const watchDefer = project === undefined ? watchSelectCheckouts(journal, roots, env) : undefined;
+  const { assets, local } = untracked
+    ? untrackedAssets(path, inputs)
+    : checkedAssets(path, 0, false, project, inputs.read);
+  const watchDefer =
+    !untracked && project === undefined ? watchSelectCheckouts(journal, roots, env) : undefined;
   if (!dated(assets.get("followups"))) deferNow("an undated follow-up would be written");
   // `check` reads the pinned file unmarked; the loader marks which entries the user vouches for.
   const catalog =
@@ -102,12 +138,21 @@ export function loadSelectHost(
   early?: Early,
   options?: {
     project?: (assets: YamlMap) => YamlMap;
+    readonly untracked?: boolean;
     readonly afterRead?: () => void;
     readonly inputs?: SelectInputs;
   },
 ): SelectHost {
   try {
-    return read(env, repoDir, early, options?.afterRead, options?.inputs, options?.project);
+    return read(
+      env,
+      repoDir,
+      early,
+      options?.afterRead,
+      options?.inputs,
+      options?.project,
+      options?.untracked,
+    );
   } catch (error) {
     // The readers throw their own defers, and a failed read is Python's to report.
     const reason = error instanceof Error ? error.message : "state Python cannot read";

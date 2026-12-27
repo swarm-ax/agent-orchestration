@@ -1,10 +1,8 @@
 // What a ranking takes from the ledger beside assets.yaml: its model cooldowns and, for the
 // implementer, the calibration of the precedence order. Whatever else Python takes from it defers.
-import { dirname, resolve } from "node:path";
 
 import { repoAliases } from "../commands/landing/identity.ts";
 import type { YamlMap } from "../core/yaml.ts";
-import { entriesOf, retention } from "../host/ledger.ts";
 import {
   calibrateRanking,
   calibrationSettings,
@@ -17,7 +15,9 @@ import {
   type Row as LedgerRow,
 } from "../outcomes/entry.ts";
 import * as models from "../reviewer-selection/entry.ts";
-import { deferNow, type RoutingEnv } from "./types.ts";
+import { deferNow } from "./types.ts";
+
+export { markHandbacks } from "./handbacks.ts";
 
 const ROLES = ["reviewer", "orchestrator", "unknown"];
 /** `select.measured_cost.min_items`: a rung needs this many finished items to be measured. */
@@ -26,20 +26,6 @@ const MEASURED_ITEMS = 5;
 /** Whether a `dispatch-check` field names anything. */
 const found = (value: unknown): boolean =>
   Array.isArray(value) ? value.length > 0 : value !== undefined && value !== null;
-
-export function ledgerRows(env: RoutingEnv): LedgerRow[] {
-  try {
-    const hold = retention();
-    const rows: LedgerRow[] = [];
-    for (const [, row, chars] of entriesOf(dirname(resolve(env.cwd, env.assetsPath)))) {
-      hold(chars);
-      rows.push(row);
-    }
-    return rows;
-  } catch (error) {
-    return deferNow(error instanceof Error ? error.message : "state Python cannot read");
-  }
-}
 
 export const cooled = (
   assets: YamlMap,
@@ -63,13 +49,18 @@ export function calibrated<T extends Candidate>(
   ranked: readonly T[],
   evidence: Evidence,
   measured?: readonly T[],
+  handbacksChecked = false,
 ): Calibrated<T> {
   const { rows, assets, catalog } = evidence;
   const implemented = rows.filter(
     (row) =>
       row.event === "complete" && (typeof row.role !== "string" || !ROLES.includes(row.role)),
   );
-  if (!measured && implemented.some((row) => HANDBACK_OUTCOMES.includes(row.outcome)))
+  if (
+    !measured &&
+    !handbacksChecked &&
+    implemented.some((row) => HANDBACK_OUTCOMES.includes(row.outcome))
+  )
     deferNow("early handbacks may demote a rung");
   // Such a check can quarantine a provider, which Python says in an advisory.
   if (

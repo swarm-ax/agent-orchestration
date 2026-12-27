@@ -1,5 +1,6 @@
 // `_check_dispatch` for settings that are the receipt's and need no approval; else Python answers.
 import { preference, type YamlMap } from "../core/entry.ts";
+import { providerQuirk, UNPROVEN } from "../host/quirks.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { type Catalog, loadCatalog } from "../reviewer-selection/catalog.ts";
 import { avoidMatch, modelPolicy } from "../reviewer-selection/policy.ts";
@@ -220,6 +221,24 @@ export function observationAdvisory(
 export const readDispatchCatalog = (assetsPath: string): Catalog =>
   loadCatalog(skillFile("catalog.yaml"), assetsPath);
 
+/** A tier whose equality under Python's casefold is proven. */
+export function isStandardTier(tier: string, configured: unknown): boolean {
+  const standard = Array.isArray(configured) ? configured : ["default", "standard", "auto"];
+  return standard.some(
+    (name: unknown) => typeof name === "string" && isAscii(name) && name.toLowerCase() === tier,
+  );
+}
+
+function requireReceiptDefaultTier(
+  catalog: Catalog,
+  config: YamlMap | undefined,
+  provider: string,
+): void {
+  const tiers = providerQuirk(catalog, config, provider, provider, "standard_service_tiers");
+  if (tiers === UNPROVEN || !isStandardTier("default", tiers))
+    deferNow("observed settings need Python: pool policy");
+}
+
 export function verified(
   receipt: Readonly<Record<string, unknown>>,
   observed: Observed,
@@ -236,6 +255,9 @@ export function verified(
   const obsTier = rawTier === null ? null : rawTier.toLowerCase();
   if (receipt.service_tier !== "default" || (obsTier !== null && obsTier !== "default"))
     deferNow("a service tier other than default");
+  // Flag values carry no observation file, and the pool tier policy still applies to them.
+  const effective = catalog ?? readDispatchCatalog(assetsPath);
+  requireReceiptDefaultTier(effective, chosen, provider);
   const rawEffort = optionalValue(observed.effort);
   const obsEffort = rawEffort === null ? null : rawEffort.toLowerCase();
   const rawObsProvider = optionalValue(observed.provider);
@@ -251,7 +273,7 @@ export function verified(
     [provider, chosen, mid, effort],
     spoken,
     assets,
-    catalog ?? readDispatchCatalog(assetsPath),
+    effective,
     receipt,
   );
   const reported: Record<DispatchField, string | null> = {

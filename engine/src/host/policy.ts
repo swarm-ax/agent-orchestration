@@ -10,7 +10,9 @@ export function openPolicy(root: string): Policy {
   const read = (file: PolicyFile): Uint8Array | undefined => {
     const path = join(root, file);
     if (isAbsent(path)) return undefined;
-    if (!lstatSync(path).isFile()) return deferNow("repository policy is not a plain file");
+    const info = lstatSync(path);
+    if (!info.isFile() || (info.mode & 0o444) === 0)
+      return deferNow("repository policy is not a readable plain file");
     return readFileSync(path);
   };
   const policy = loadPolicy(root, read);

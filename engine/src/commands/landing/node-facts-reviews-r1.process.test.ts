@@ -492,7 +492,7 @@ void test("F5 & F6 differential: live attestation, unresolvable base, missing --
       assets: assetsPath,
       ledger: tsL,
     };
-    assert.throws(() => precheckEntries(tsL, aNoHead, builtLive.lp, builtLive.git), Defer);
+    assert.doesNotThrow(() => precheckEntries(tsL, aNoHead, builtLive.lp, builtLive.git));
 
     const advAssets = join(fx.dir, "state/assets-adv.yaml");
     writeFileSync(

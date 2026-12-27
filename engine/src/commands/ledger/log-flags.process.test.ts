@@ -157,8 +157,6 @@ const pinned: Pinned[] = [
   ],
   ["--selection", close({}, "--selection", "x"), rx`flag needs argparse`, picked],
   ["a component Python refuses", rub({ component: "Skill:X" }), rx`component`],
-  ["a component on a select", attempt("--component", "project"), rx`friction flag`],
-  ["a ledger on a select", attempt("--ledger", "o.jsonl"), rx`friction flag`],
   ["a ledger path with ..", rub({ ledger: "../work/o.jsonl" }), rx`ledger path needs Python`],
   ["a ledger path with a slash", rub({ ledger: "o.jsonl/" }), rx`ledger path needs Python`],
   ["a ledger path with a tilde", rub({ ledger: "~/o.jsonl" }), rx`ledger path needs Python`],

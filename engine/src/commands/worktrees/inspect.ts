@@ -5,6 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { spawnTextExec } from "../../core/entry.ts";
 import { strip } from "../../core/yaml.ts";
 import type { Env } from "../../slice-router/router.ts";
+import { markWrite } from "../../slice-router/wrote.ts";
 
 export type Context = { cwd: string; repo: string; env: Env; hours: number; github: boolean };
 const markers =
@@ -20,6 +21,13 @@ function exec(ctx: Context, file: string, args: string[], timeoutMs: number) {
   const cwd = file === "git" ? ctx.cwd : ctx.repo;
   return spawnTextExec({ file, args, cwd, env, timeoutMs, input: new Uint8Array(0) });
 }
+export function remove(ctx: Context, path: string): boolean {
+  markWrite(path);
+  // Zero disables the timeout. The native spawn rejects an explicit undefined timeout.
+  const result = exec(ctx, "git", ["-C", ctx.repo, "worktree", "remove", path], 0);
+  if (result.kind !== "exit") throw new Error("cannot start git");
+  return result.status === 0;
+}
 function run(ctx: Context, file: string, args: string[], timeoutMs: number, strict = true) {
   const result = exec(ctx, file, args, timeoutMs);
   if (result.kind !== "exit" || result.status !== 0) throw new Error("command failed");
@@ -32,7 +40,9 @@ function run(ctx: Context, file: string, args: string[], timeoutMs: number, stri
 }
 export function git(ctx: Context, path: string, ...args: string[]): string {
   const strict = !["status", "branch"].includes(args[0] ?? "");
-  return strip(run(ctx, "git", ["-C", path, ...args], 2000, strict));
+  const output = run(ctx, "git", ["-C", path, ...args], 2000, strict);
+  if (args[0] === "rev-parse" && output.includes("\r")) throw new EncodingError();
+  return strip(output);
 }
 export function topDir(ctx: Context): string | undefined {
   const res = exec(ctx, "git", ["-C", ctx.repo, "rev-parse", "--show-toplevel"], 2000);
@@ -40,7 +50,8 @@ export function topDir(ctx: Context): string | undefined {
   const notRepo = res.status === 128 && utf8.decode(res.stderr).includes("not a git repository");
   if (res.status !== 0) return notRepo ? "" : undefined;
   try {
-    const top = strip(strictUtf8.decode(res.stdout));
+    const top = strictUtf8.decode(res.stdout).slice(0, -1);
+    if (top !== strip(top)) return undefined;
     return top && !top.includes("\r") && fs.statSync(top).isDirectory() ? top : undefined;
   } catch {
     return undefined;
@@ -115,8 +126,19 @@ function github(ctx: Context, branch: string, head: string) {
     const want = (JSON.parse(repo) as { nameWithOwner: string }).nameWithOwner.toLowerCase();
     if (!Array.isArray(prs) || prs.length >= 100) return "unknown-pr";
     const matches = prs.filter((p) => {
-      const s = `${p.headRepositoryOwner?.login ?? ""}/${p.headRepository?.name ?? ""}`;
-      return p.headRefName === branch && s.toLowerCase() === want;
+      if (p.headRefName !== branch) return false;
+      const owner = p.headRepositoryOwner?.login;
+      const repoName = p.headRepository?.name;
+      if (
+        (owner !== undefined && typeof owner !== "string") ||
+        (repoName !== undefined && typeof repoName !== "string")
+      )
+        throw new Error("invalid repository");
+      return (
+        owner !== undefined &&
+        repoName !== undefined &&
+        (owner + "/" + repoName).toLowerCase() === want
+      );
     });
     if (matches.some((p) => p.state === "OPEN")) return "open-pr";
     const [pr] = matches;
@@ -175,7 +197,10 @@ function treeReason(path: string, dir: string, hours: number) {
   return recent ? "recent" : null;
 }
 type Row = { path: string; branch: string | undefined; protected: boolean };
-type Entry = Row & { name: string; reason: string | null };
+export type Entry = Row & {
+  name: string;
+  reason: string | null | { head: string; lookup: () => string | null };
+};
 export function list(ctx: Context): Row[] {
   const raw = git(ctx, ctx.repo, "worktree", "list", "--porcelain", "-z");
   if (raw.includes("\r")) throw new EncodingError();
@@ -220,13 +245,17 @@ function reason(ctx: Context, row: Row, parents: Set<string>, protectedPaths: Se
     const head = read("rev-parse", "HEAD"),
       reachable = read("branch", "-r", "--contains", head);
     if (branch === undefined) return reachable ? null : "unpushed";
-    return ctx.github ? github(ctx, branch, head) : reachable ? "unknown-pr" : "unpushed";
+    return ctx.github
+      ? { head, lookup: () => github(ctx, branch, head) }
+      : reachable
+        ? "unknown-pr"
+        : "unpushed";
   } catch (error) {
     if (error instanceof EncodingError) throw error;
     return "unreadable";
   }
 }
-export function inspect(ctx: Context, rows: Row[], branch?: string): Entry[] {
+export function inspect(ctx: Context, rows: Row[], branch?: string, path?: string): Entry[] {
   const cwd = fs.realpathSync(ctx.cwd),
     protectedPaths = new Set([cwd]),
     parents = new Set<string>(),
@@ -238,12 +267,15 @@ export function inspect(ctx: Context, rows: Row[], branch?: string): Entry[] {
     ancestors(row.path, parents);
     try {
       ancestors(resolveMissing(row.path), parents);
-    } catch {
-      // Keep lexical parent protection on unresolvable paths.
+    } catch (error) {
+      if (error instanceof EncodingError) throw error;
     }
   }
   return rows
-    .filter((r) => branch === undefined || branch === r.branch)
+    .filter(
+      (r) =>
+        (branch === undefined || branch === r.branch) && (path === undefined || path === r.path),
+    )
     .map((r) => {
       const base = basename(r.path);
       let name = encodeURIComponent(base);

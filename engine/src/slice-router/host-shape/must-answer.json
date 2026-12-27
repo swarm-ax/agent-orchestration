@@ -1359,7 +1359,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "deferred: ledger history needs Python",
+    "expect": "deferred: assets shape",
     "stage": 3
   },
   {
@@ -2108,7 +2108,7 @@
   },
   {
     "args": ["worktrees", "--retire", "--branch", "work/item-7"],
-    "expect": "deferred: worktrees retirement needs Python",
+    "expect": "handled",
     "stage": 3
   },
   {

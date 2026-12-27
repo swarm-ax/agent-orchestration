@@ -167,6 +167,8 @@ const cases: Case[] = [
   c("ledger-check in an empty sandbox", [["ledger-check"]]),
   c("a friction note without a ref", [["log", "--event", "friction", "--note", "x"]]),
   c("a missing checkout", [["log", "--repo-dir", "no/such"]]),
+  c("select with an explicit checkout directory", [sel({}, "--repo-dir", ".")]),
+  c("select into an alternate ledger", [sel({}, "--ledger", "l.jsonl")]),
   // fail closed: host identity
   d("a host identity with a space", [sel()], { state: "two words\n" }),
   d("an empty host identity", [sel()], { state: "" }),
@@ -266,9 +268,9 @@ const cases: Case[] = [
   d("a constructor flag", [sel({}, "--constructor", "x")]),
   d("a positional", [sel({}, "extra")]),
   ...[
-    "--ledger l.jsonl|--assets a.yaml|--dry-run|--idempotency-key k|--requested a:b@c",
+    "--assets a.yaml|--dry-run|--idempotency-key k|--requested a:b@c",
     "--effective a:b@c|--rubric size=1|--service-tier fast|--surface-rule r",
-    "--failure-stage dispatch|--full|--handback|--repo-dir .|--catalog c.yaml|--json",
+    "--failure-stage dispatch|--full|--handback|--catalog c.yaml|--json",
   ]
     .flatMap((group) => group.split("|"))
     .map((flags) => d(`unsupported ${flags.split(" ")[0]}`, [sel({}, ...flags.split(" "))])),

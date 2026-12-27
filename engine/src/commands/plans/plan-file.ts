@@ -11,7 +11,14 @@ import { basename, dirname, join, resolve } from "node:path";
 
 import { stateSpan, unfenced } from "../../commands-plans/plan-table.ts";
 import type { PlansEnv as PlansBase } from "../../commands-plans/types.ts";
-import { opaqueText, printable, utf8, utf8Io } from "../../host/text.ts";
+import {
+  opaqueArgument,
+  opaqueText,
+  printable,
+  pyPrintable,
+  utf8,
+  utf8Io,
+} from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { readStable, replaceChecked } from "../../plan-catalog/files.ts";
 import { holdPlanLock } from "../../plan-catalog/lock.ts";
@@ -28,6 +35,7 @@ const MAX_PLAN_BYTES = 4 * 1024 * 1024;
 const SEGMENT = String.raw`(?:[A-Za-z0-9_]|\.[A-Za-z0-9_-]|\.\.[A-Za-z0-9_.-])[A-Za-z0-9_.-]*`;
 const SPELLING = pythonRegex(String.raw`^/?(?:${SEGMENT}/)*${SEGMENT}\Z`);
 const PRINTED = pythonRegex(String.raw`^[\x20-\x7e]+\Z`);
+const NON_ASCII = pythonRegex(String.raw`[^\x00-\x7f]`, "g");
 const SPACE_END = pythonRegex(String.raw`[\t-\r\x1c-\x20]+\Z`);
 
 /** Python `str.rstrip()` for text inside the opaque set, which holds no other space. */
@@ -77,10 +85,12 @@ export function requireSandbox(env: PlansEnv, policy: boolean): void {
 }
 
 /** `planTarget` of a named plan, whose real path the oracle prints and takes the slug from. */
-function planAt(full: string): string | undefined {
+function planAt(full: string, opaqueEnv?: PlansEnv["env"]): string | undefined {
   const path = planTarget(full);
   if (path === undefined) return undefined;
-  if (!PRINTED.test(path)) deferNow("plan path needs Python");
+  if (opaqueEnv === undefined ? !PRINTED.test(path) : !pyPrintable(path))
+    deferNow("plan path needs Python");
+  if (opaqueEnv !== undefined) printable(path, opaqueEnv);
   if (basename(path) === ".md") deferNow("a plan file named .md has no slug");
   return path;
 }
@@ -99,13 +109,17 @@ export const plainName = (name: string): boolean => SPELLING.test(name);
 
 /**
  * `_item_path`: a bare name that names nothing in the working directory is `plans/<name>.md`
- * beside assets.yaml. A plain name that finds no file is `undefined`: the plan does not exist.
+ * beside assets.yaml. Only callers that use the path literally can opt into opaque characters.
  */
-export function locateNamed(env: PlansEnv, name: string): string | undefined {
-  const beside = !SPELLING.test(name) || name.includes("/") || !isAbsent(resolve(env.cwd, name));
-  if (beside) return locate(env, name);
+export function locateNamed(env: PlansEnv, name: string, opaque = false): string | undefined {
+  if (opaque) opaqueArgument(name, env.env);
+  const spelling = opaque ? name.replace(NON_ASCII, "x") : name;
+  if (!SPELLING.test(spelling)) return undefined;
+  const here = resolve(env.cwd, name);
+  const opaqueEnv = opaque ? env.env : undefined;
+  if (name.includes("/") || !isAbsent(here)) return planAt(here, opaqueEnv);
   const file = name.endsWith(".md") ? name : `${name}.md`;
-  return planAt(resolve(dirname(resolve(env.cwd, env.assetsPath)), "plans", file));
+  return planAt(resolve(dirname(resolve(env.cwd, env.assetsPath)), "plans", file), opaqueEnv);
 }
 
 /**
@@ -147,9 +161,11 @@ function planOf(text: string): Pick<Plan, "lines" | "plain" | "span"> {
 }
 
 /** A plan as the oracle reads it: strict UTF-8 inside the host layer's opaque set. */
-export function viewPlan(path: string): Plan {
+export function viewPlan(path: string, locale?: PlansEnv["env"]): Plan {
   const base = readStable(path, readBounded);
-  return { path, base, ...planOf(opaqueText(base.bytes, "plan")) };
+  const text = opaqueText(base.bytes, "plan");
+  if (locale !== undefined) printable(text, locale);
+  return { path, base, ...planOf(text) };
 }
 
 // Characters outside the admitted text that change no row search: emoji, math and other symbols
@@ -228,7 +244,7 @@ export function editPlan(
     if (edit.result.status === "handled") printable(edit.result.stdout, env.env);
     return edit;
   };
-  const preview = decided(viewPlan(path));
+  const preview = decided(viewPlan(path, env.env));
   if (checkParentSync && preview.lines !== undefined && process.platform !== "win32") {
     // Replacing the plan syncs its parent directory after rename, which requires read access.
     try {
@@ -244,7 +260,7 @@ export function editPlan(
     return deferNow("plan lock is busy, a link, a special file or not private");
   }
   try {
-    const plan = viewPlan(path);
+    const plan = viewPlan(path, env.env);
     const edit = decided(plan);
     if (edit.lines !== undefined) {
       const bytes = Buffer.from(edit.lines.join(""), "utf8");

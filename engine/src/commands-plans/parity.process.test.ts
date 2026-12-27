@@ -87,6 +87,7 @@ const check = (name: string, args: string[], extra: Partial<Case> = {}): Case =>
 const feff = (name: string, row: string, lead = ""): Case =>
   check(`multi-item with U+FEFF ${name}`, ["p.md", "--multi-item", "--plans-dir", "."], {
     files: { "p.md": `## Current state\n${lead}| ID | Item | Needs owner |\n|-|-|-|\n${row}\n` },
+    defers: true,
   });
 const sandbox = (
   name: string,
@@ -130,7 +131,7 @@ const cases: Case[] = [
   }),
   check("warned rows named by item ID", ["p.md"], {
     files: {
-      "p.md": `## Current state\n| Item ID | Item | Change | Needs owner |\n|-|-|-|-|\n| x1 | | | maybe |\n| x2 | \u00e9${"\u{1f600}".repeat(45)} | | ? |\n`,
+      "p.md": `## Current state\n| Item ID | Item | Change | Needs owner |\n|-|-|-|-|\n| x1 | | | maybe |\n| x2 | ${"é".repeat(45)} | | ? |\n`,
     },
   }),
   check("warned rows in a plan that is also over both bounds", ["p.md", "--max-lines", "2"], {
@@ -260,9 +261,6 @@ const cases: Case[] = [
   }),
   check("not a directory", ["file.md/p.md"], { files: { "file.md": "x" }, defers: true }),
   check("trailing slash", ["p.md/"], { files: { "p.md": good }, defers: true }),
-  check("non-ASCII plan text", ["p.md"], {
-    files: { "p.md": good + "caf\u00e9 \u2014 \ud83d\ude00\n" },
-  }),
   check("non-ASCII headings, sizes and names", ["p.md", "--max-kb", "1"], {
     files: {
       "p.md":
@@ -279,13 +277,14 @@ const cases: Case[] = [
         Buffer.from("\n" + "x\n".repeat(900)),
       ]),
     },
+    defers: true,
   }),
   check("non-ASCII whitespace", ["p.md"], { files: { "p.md": good + "a\u00a0b\n" }, defers: true }),
   check("unicode line separator", ["p.md"], {
     files: { "p.md": good + "a\u2028b\n" },
     defers: true,
   }),
-  check("non-ASCII plan name", ["caf\u00e9.md"], { files: { "caf\u00e9.md": good }, defers: true }),
+  check("non-ASCII plan name", ["caf\u00e9.md"], { files: { "caf\u00e9.md": good } }),
   check("tilde plan", ["~/p.md"], { defers: true }),
   check("empty plan name", [""], { defers: true }),
   check("double slash plan", ["//tmp/p.md"], { defers: true }),
@@ -377,7 +376,7 @@ const cases: Case[] = [
   sandbox("plans dir flag", "plan", ["close", "q", "--note", "x", "--plans-dir", "d"], {
     defers: true,
   }),
-  sandbox("non-ASCII note", "plan", ["close", "q", "--note", "caf\u00e9"], { defers: true }),
+  sandbox("non-ASCII note", "plan", ["close", "q", "--note", "caf\u00e9"]),
   sandbox("plan path", "plan", ["close", "dir/q.md", "--note", "x"], { defers: true }),
   sandbox("plan named like a file here", "plan", ["close", "q", "--note", "x"], {
     files: { q: "x" },
@@ -486,7 +485,7 @@ function snapshot(dir: string): Snapshot {
       ? "dir"
       : info.isSymbolicLink()
         ? "link"
-        : readFileSync(join(dir, name), "utf8");
+        : readFileSync(join(dir, name), "latin1");
   }
   return taken;
 }

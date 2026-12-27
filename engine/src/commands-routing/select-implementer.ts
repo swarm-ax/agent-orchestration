@@ -1,7 +1,7 @@
 import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { text, type Flags } from "./argv.ts";
-import { calibrated, cooled } from "./history.ts";
+import { calibrated, cooled, markHandbacks } from "./history.ts";
 import { implementerHost } from "./implementer-host.ts";
 import { dispatchRef, pickable, POLICIES, type Row } from "./rank.ts";
 import { consider, orderOffers, spareAdvisory, type Scanned } from "./reviewer-rank.ts";
@@ -21,7 +21,7 @@ function ranked(
     deferNow("a ledger provider alias needs resolution");
   if (pairs.some((pair) => shared(pair) !== pair)) deferNow("a harness alias needs resolution");
   const call = { complexity: "standard", risk: "low" };
-  const grants = requireDefaults(given, catalog, call);
+  const grants = requireDefaults(given, catalog, call, false, true);
   const assets = cooled(given, rows, resolve, now);
   const floors = models.tierFloors(assets);
   const floor = Number(floors.get("T2"));
@@ -62,10 +62,12 @@ function ranked(
           !tags.some((tag) => typeof tag === "string" && tag.toLowerCase() === family),
       );
     }
+  const evidence = { rows, assets, catalog, resolve, now: now.ms, ...call };
+  const lines = markHandbacks(scan.rows, evidence);
   orderOffers(catalog, scan.rows);
-  const order = calibrated(scan.rows, { rows, assets, catalog, resolve, now: now.ms, ...call });
+  const order = calibrated(scan.rows, evidence, undefined, true);
   const pick = pickable({ ...scan, rows: [...order.rows] });
-  const lines = [...order.lines];
+  lines.push(...order.lines);
   if (surface) lines.unshift("surface: conversation (stacked)");
   else if (pick.key[0] === 1 || pick.key[1] === 1) lines.push(preferenceNote(pick));
   lines.push(...spareAdvisory(scan));

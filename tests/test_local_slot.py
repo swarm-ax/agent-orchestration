@@ -66,11 +66,11 @@ class LocalSlot(unittest.TestCase):
         for bad in ("0", "-1", "two", "1.5"):
             os.environ["AO_VERIFY_SLOTS"] = bad
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "AO_VERIFY_SLOTS must be a positive"):
-                with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 0.84, 14.9)):
+                with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 14.9)):
                     pass
 
     def test_held_slot_excludes_others_stays_empty_and_is_private(self):
-        with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 0.84, 14.9)):
+        with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 14.9)):
             self.assertEqual(os.environ["AO_VERIFY_SLOT_HELD"], "1")
             self.taken("slot-0")
             self.assertEqual(sorted(path.name for path in self.dir.iterdir()),
@@ -85,8 +85,8 @@ class LocalSlot(unittest.TestCase):
         self.addCleanup(os.umask, os.umask(0o022))
         self.dir.mkdir(mode=0o755)
         (self.dir / "slot-0.lock.sqlite").touch(mode=0o644)
-        with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0, 0)), \
-                local_slot.verify_slot("replay", sleep=no_wait, memory=lambda: (0, 0, 0)):
+        with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0)), \
+                local_slot.verify_slot("replay", sleep=no_wait, memory=lambda: (0, 0)):
             modes = {path.name: path.stat().st_mode & 0o777 for path in (self.dir, *self.dir.iterdir())}
         names = ("replay.lock.sqlite", "slot-0.lock.sqlite")
         self.assertEqual(modes, {"slots": 0o700, **{name + end: 0o600 for name in names for end in ("", "-journal")}})
@@ -94,7 +94,7 @@ class LocalSlot(unittest.TestCase):
     def test_pool_of_another_user_is_refused_not_used_or_replaced(self):
         self.dir.mkdir()
         with patch.object(os, "getuid", return_value=os.getuid() + 1), \
-                local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0, 0)):
+                local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0)):
             pass
         self.assertEqual(list(self.root.rglob("*")), [self.dir])
         self.assertEqual(self.stderr.getvalue(),
@@ -111,7 +111,7 @@ class LocalSlot(unittest.TestCase):
             with self.subTest(link=link, suffix=suffix), patch.object(local_slot, "_warned", None), \
                     contextlib.redirect_stderr(io.StringIO()) as stderr:
                 for _ in range(2):
-                    with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0, 0)):
+                    with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0)):
                         pass
                 self.assertEqual(sorted(self.root.rglob("*")), [self.dir, target])
                 self.assertEqual(target.stat().st_mode & 0o777, 0o755)
@@ -129,7 +129,7 @@ class LocalSlot(unittest.TestCase):
             path.symlink_to(link) if link else path.mkdir()
             with self.subTest(link=link), patch.object(local_slot, "_warned", None), \
                     contextlib.redirect_stderr(io.StringIO()) as stderr:
-                with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0, 0)):
+                with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0)):
                     pass
                 self.assertEqual(sorted(self.root.rglob("*")), [self.dir, path, victim])
                 self.assertEqual(victim.stat().st_mode & 0o777, 0o644)
@@ -144,12 +144,12 @@ class LocalSlot(unittest.TestCase):
         path.touch()
         for mode in (0o400, 0):
             path.chmod(mode)
-            with self.subTest(mode=mode), local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0, 0)):
+            with self.subTest(mode=mode), local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0)):
                 self.taken("slot-0")
         self.assertEqual(self.stderr.getvalue(), "")
 
     def test_replay_is_refused_under_a_native_build(self):
-        quiet = {"sleep": no_wait, "memory": lambda: (0, 0, 0)}
+        quiet = {"sleep": no_wait, "memory": lambda: (0, 0)}
         with local_slot.verify_slot("replay", **quiet), local_slot.verify_slot("native-build", **quiet), \
                 local_slot.verify_slot("replay", **quiet):
             pass
@@ -159,15 +159,15 @@ class LocalSlot(unittest.TestCase):
                 pass
 
     def test_nested_holders_and_failed_work_release_once(self):
-        with self.assertRaisesRegex(RuntimeError, "work failed"), local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 0.84, 14.9)):
-            with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 0.84, 14.9)):
+        with self.assertRaisesRegex(RuntimeError, "work failed"), local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 14.9)):
+            with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 14.9)):
                 self.taken("slot-0")
             self.taken("slot-0")
             raise RuntimeError("work failed")
         self.free("slot-0")
 
     def test_holders_that_overlap_keep_the_slot_until_the_last_release(self):
-        first, last = (local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0, 0)) for _ in range(2))
+        first, last = (local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0)) for _ in range(2))
         first.__enter__()
         last.__enter__()
         first.__exit__(None, None, None)
@@ -178,31 +178,31 @@ class LocalSlot(unittest.TestCase):
     def test_slot_file_with_other_content_is_refused_not_waited_for(self):
         self.dir.mkdir()
         (self.dir / "slot-0.lock.sqlite").write_text("not a database " * 100, encoding="utf-8")
-        with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0, 0)):
+        with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0)):
             pass
         self.assertEqual(self.stderr.getvalue(), "[verify-slot] running without a slot: file is not a database\n")
 
     def test_child_of_a_holder_does_not_wait(self):
-        with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 0.84, 14.9)):
+        with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 14.9)):
             pass
         self.lock("slot-0")
         self.lock("native-build")
         os.environ["AO_VERIFY_SLOT_HELD"] = "1"
-        with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 0.84, 14.9)):
+        with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 14.9)):
             pass
         self.assertEqual(os.environ["AO_VERIFY_SLOT_HELD"], "1")
         with self.assertRaisesRegex(AssertionError, "must be free"):
-            with local_slot.verify_slot("native-build", sleep=no_wait, memory=lambda: (0.79, 0.84, 14.9)):
+            with local_slot.verify_slot("native-build", sleep=no_wait, memory=lambda: (0.79, 14.9)):
                 pass
         del os.environ["AO_VERIFY_SLOT_HELD"]
         os.environ["AO_NATIVE_BUILD_SLOT_HELD"] = "1"
         for kind in ("native-build", "verify"):
-            with local_slot.verify_slot(kind, sleep=no_wait, memory=lambda: (0.79, 0.84, 14.9)):
+            with local_slot.verify_slot(kind, sleep=no_wait, memory=lambda: (0.79, 14.9)):
                 pass
         del os.environ["AO_NATIVE_BUILD_SLOT_HELD"]
         os.environ["AO_REPLAY_SLOT_HELD"] = "1"
         for kind in ("replay", "verify"):
-            with local_slot.verify_slot(kind, sleep=no_wait, memory=lambda: (0.79, 0.84, 14.9)):
+            with local_slot.verify_slot(kind, sleep=no_wait, memory=lambda: (0.79, 14.9)):
                 pass
 
     def test_ci_and_the_off_switch_change_nothing(self):
@@ -211,7 +211,7 @@ class LocalSlot(unittest.TestCase):
             for kind in ("verify", "native-build"):
                 with self.subTest(name=name, value=value, kind=kind), patch.dict(os.environ, {name: value}):
                     before = dict(os.environ)
-                    with local_slot.verify_slot(kind, sleep=no_wait, memory=lambda: (0.79, 0.84, 14.9)) as waited:
+                    with local_slot.verify_slot(kind, sleep=no_wait, memory=lambda: (0.79, 14.9)) as waited:
                         self.assertEqual(waited, 0)
                         self.assertEqual(dict(os.environ), before)
         self.assertEqual(list(self.root.iterdir()), [])
@@ -223,22 +223,21 @@ class LocalSlot(unittest.TestCase):
                 ("native-build", "native-build", "the native-build slot (1 of 1 busy); set "),
                 ("replay", "replay", "the replay slot (1 of 1 busy); set ")):
             with self.subTest(kind=kind):
-                with local_slot.verify_slot(kind, sleep=no_wait, memory=lambda: (0.79, 0.84, 14.9)):
+                with local_slot.verify_slot(kind, sleep=no_wait, memory=lambda: (0.79, 14.9)):
                     pass
                 for wakes, expected in (
                         (5, ""), (6, f"[verify-slot] waiting for {message}AO_VERIFY_SLOT=0 to override\n")):
                     self.stderr.seek(0)
                     self.stderr.truncate()
                     clock = Clock(self.lock(name), wakes)
-                    with local_slot.verify_slot(kind, now=clock.now, sleep=clock.sleep, memory=lambda: (0, 0, 0)) as waited:
+                    with local_slot.verify_slot(kind, now=clock.now, sleep=clock.sleep, memory=lambda: (0, 0)) as waited:
                         self.assertEqual(waited, wakes)
                     self.assertEqual(self.stderr.getvalue(), expected)
                     self.assertTrue(all(0.15 <= seconds <= 0.35 for seconds in clock.sleeps))
 
     def test_short_memory_pauses_admission_until_it_drops(self):
-        for short, enough, text in (((0.8, 0, 0), (0.799, 0, 0), "80% of its limit, full avg10=0"),
-                                    ((0, 0.85, 0), (0, 0.849, 0), "85% of its limit, full avg10=0"),
-                                    ((0.1, 0, 15), (0.1, 0, 14.99), "10% of its limit, full avg10=15")):
+        for short, enough, text in (((0.8, 0), (0.799, 0), "80% of its limit, full avg10=0"),
+                                    ((0.1, 15), (0.1, 14.99), "10% of its limit, full avg10=15")):
             with self.subTest(text=text), contextlib.redirect_stderr(io.StringIO()) as stderr:
                 sleeps = []
 
@@ -257,7 +256,7 @@ class LocalSlot(unittest.TestCase):
         os.environ.update(AO_VERIFY_MEM_MAX_RATIO="0.9", AO_VERIFY_MEM_PSI_FULL="30")
 
         def acquire(share, full):
-            with local_slot.verify_slot(sleep=no_wait, memory=lambda: (share, 0, full)):
+            with local_slot.verify_slot(sleep=no_wait, memory=lambda: (share, full)):
                 pass
 
         acquire(0.89, 29)
@@ -289,21 +288,27 @@ class LocalSlot(unittest.TestCase):
                                     "file_dirty": 0.4 * gib, "file_writeback": 0.1 * gib})):
             with self.subTest(percent=percent):
                 memory = local_slot.cgroup_memory([self.level(str(percent), 48 * gib, current, stat)])
-                self.assertEqual((round(memory[0] * 100, 1), *memory[1:]), (percent, 0, 0))
+                self.assertEqual((round(memory[0] * 100, 1), memory[1]), (percent, 0))
                 expected = contextlib.nullcontext() if percent < 80 else self.assertRaises(AssertionError)
                 with expected, local_slot.verify_slot(sleep=no_wait, memory=lambda memory=memory: memory):
                     pass
+
+    def test_without_a_readable_stat_nothing_counts_as_reclaimable(self):
+        for used, expected in ((799, contextlib.nullcontext()), (800, self.assertRaisesRegex(AssertionError, "must be free"))):
+            memory = local_slot.cgroup_memory([self.level(str(used), 1000, used)])
+            with self.subTest(used=used), expected, local_slot.verify_slot(sleep=no_wait, memory=lambda memory=memory: memory):
+                pass
 
     def test_worst_cgroup_level_sets_the_memory_state(self):
         stat = {"inactive_file": 10}
         unlimited = self.level("open", "max", 99, stat, "50.00")
         wide = self.level("wide", 100, 30, stat, "7.50")
         tight = self.level("tight", 20, 15, stat, "2.00")
-        self.assertEqual(local_slot.cgroup_memory([]), (0, 0, 0))
-        self.assertEqual(local_slot.cgroup_memory([unlimited, self.root]), (0, 0, 0))
+        self.assertEqual(local_slot.cgroup_memory([]), (0, 0))
+        self.assertEqual(local_slot.cgroup_memory([unlimited, self.root]), (0, 0))
         for levels in ([wide, tight, unlimited], [tight, wide]):
-            self.assertEqual(local_slot.cgroup_memory(levels), (0.25, 0, 7.5))
-        self.assertEqual(local_slot.cgroup_memory([self.level("bare", 10, 9), wide]), (0.2, 0.9, 7.5))
+            self.assertEqual(local_slot.cgroup_memory(levels), (0.25, 7.5))
+        self.assertEqual(local_slot.cgroup_memory([self.level("bare", 10, 9), wide]), (0.9, 7.5))
         dirty = self.level("dirty", 10, 9, {"inactive_file": 5, "file_dirty": 9})
         self.assertEqual(local_slot.cgroup_memory([dirty])[0], 0.9)
 
@@ -317,20 +322,20 @@ class LocalSlot(unittest.TestCase):
                 (level / f"memory.{file}").write_text(text)
             return local_slot.cgroup_memory([level, parent])
 
-        self.assertEqual(at("no-current", current=""), (0.856, 0, 16))
-        self.assertEqual(at("bad-current", current="many\n"), (0.856, 0, 16))
-        self.assertEqual(at("bad-stat", stat="inactive_file invalid\n"), (0.856, 0, 16))
-        self.assertEqual(at("bad-limit", max="1e9\n"), (0.856, 0, 15))
+        self.assertEqual(at("no-current", current=""), (0.856, 16))
+        self.assertEqual(at("bad-current", current="many\n"), (0.856, 16))
+        self.assertEqual(at("bad-stat", stat="inactive_file invalid\n"), (0.856, 16))
+        self.assertEqual(at("bad-limit", max="1e9\n"), (0.856, 15))
         for value in ("1..5", "x", "99.", "9e9"):
             with self.subTest(value=value):
-                self.assertEqual(at(f"pressure {value}", pressure=f"full avg10={value} avg60=0.00\n"), (0.856, 0, 15))
+                self.assertEqual(at(f"pressure {value}", pressure=f"full avg10={value} avg60=0.00\n"), (0.856, 15))
 
     def test_directory_falls_back_to_the_runtime_and_home_directories(self):
         runtime, blocked = self.root / "run", self.root / "file"
         blocked.touch()
         os.environ.update(AO_VERIFY_SLOT_DIR=str(blocked / "slots"), XDG_RUNTIME_DIR=str(runtime))
         for directory in (runtime, self.root / ".local/state"):
-            with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 0.84, 14.9)):
+            with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 14.9)):
                 self.assertTrue((directory / "agent-verify-slots-v1/slot-0.lock.sqlite").is_file())
             self.assertEqual((self.root / ".local").exists(), directory != runtime)
             os.environ.pop("XDG_RUNTIME_DIR", None)
@@ -342,7 +347,7 @@ class LocalSlot(unittest.TestCase):
         os.environ.update(dict.fromkeys(("AO_VERIFY_SLOT_DIR", "XDG_RUNTIME_DIR", "HOME"), str(blocked)))
         ran = 0
         for _ in range(2):
-            with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 0.84, 14.9)):
+            with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 14.9)):
                 ran += 1
         self.assertEqual(ran, 2)
         self.assertRegex(self.stderr.getvalue(), r"\A\[verify-slot\] running without a slot: .*\n\Z")

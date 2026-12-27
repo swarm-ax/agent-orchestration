@@ -123,7 +123,7 @@ const cases: Case[] = [
   c("friction with a cleaned note and no category", [rub({ note: "see /a/b", category: null })]),
   d("friction with a URL in the note", [rub({ note: "see https://me:pw@example.test/a" })]),
   d("friction with a tab in the note", [rub({ note: "a\tb" })]),
-  d("friction with a non-ASCII note", [rub({ note: "caf\u00e9" })]),
+  c("friction with a non-ASCII note", [rub({ note: "caf\u00e9" })]),
   ...["7", "o/r#7", "#0", "#07", "#1234567890", "#-1", "#7 ", "# 7", "issue-7", "#x"].map((issue) =>
     d(`friction --issue ${JSON.stringify(issue)}`, [rub({}, "--issue", issue)]),
   ),
@@ -138,7 +138,6 @@ const cases: Case[] = [
     ["--complexity", "trivial"],
     ["--outcome", "ok"],
     ["--role", "reviewer"],
-    ["--repo-dir", "."],
     ["--assets", "a.yaml"],
     ["--dry-run"],
     ["--handback"],
@@ -153,14 +152,14 @@ const cases: Case[] = [
   d("friction with a NUL in the note", [rub({ note: "a\u0000b" })]),
   d("friction with a prototype name as a flag", [rub({}, "--__proto__", "x")]),
   c("friction with an unknown category", [rub({ category: "constructor" })]),
-  d("an attempt with a friction flag", [pick({}, "--category", "navigation")]),
+  c("an attempt ignores a friction category", [pick({}, "--category", "navigation")]),
   ...[
     ["--note", "x"],
     ["--severity", "P2"],
     ["--issue", "#7"],
     ["--unlinked"],
     ["--component", "project"],
-  ].map((flags) => d(`a select with ${flags[0] ?? ""}`, [pick({}, ...flags)])),
+  ].map((flags) => c(`a select with ${flags[0] ?? ""}`, [pick({}, ...flags)])),
   d("a revert is not ported", [["log", "--event", "revert", "--ref", "x"]]),
   d("a retro is not ported", [["log", "--event", "retro", "--repo", "r"]]),
   // defer: state around the write, for the friction and the ref routes alike

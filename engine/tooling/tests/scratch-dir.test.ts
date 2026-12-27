@@ -53,7 +53,7 @@ await test("a folder that a pruner took is replaced", async (t) => {
     // The pruner removed the folder between the open and the lock.
     if (taken.length === 3) rmSync(taken[2] ?? "", { recursive: true, force: true });
   });
-  await withScratchDir("t-", (path) => {
+  await withScratchDir("t-", 0, (path) => {
     assert.equal(taken.length, 4);
     assert.equal(path, taken[3]);
     const names = readdirSync(dirname(path)).filter((name) => name.startsWith("t-"));

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -493,3 +493,99 @@ for (const { name, change, before, offer, expect, ignored } of cases)
         const { status: exit, stdout, stderr } = p;
         requireFresh(expect, result, taken(b, start, { exit, stdout, stderr }));
       }));
+
+const planned = [...review.map((arg) => (arg === pull ? "seed" : arg)), cross, "--plan"];
+await test("tracked plan absolute path", () =>
+  fixture((b) => {
+    put(garden, plan.replace(pull, "#7"))(b);
+    const args = [...planned, at(b, garden)];
+    const result = native(b, () => "", runSelect(args, b.env));
+    const { status: exit, stdout, stderr } = pythonSelect(b, args);
+    requireFresh("answer", result, taken(b, "", { exit, stdout, stderr }));
+  }));
+
+for (const [name, change, reason] of [
+  [
+    "closed",
+    add(garden, "\n<!-- orch:closed 2026-01-01 -->\n"),
+    "selection plan contains orchestration metadata",
+  ],
+  ["receipt", put(garden + ".dispatch.json", "{"), "selection plan sidecar needs Python"],
+  ["slug shadow", put("work/garden", "other"), "selection plan outside the scanned folder"],
+] as const)
+  await test("tracked plan changed before lock: " + name, () =>
+    fixture((b) => {
+      put(garden, plan.replace(pull, "#7"))(b);
+      const args = [...planned, "garden"];
+      const { reloads, result, start } = race(b, args, "beforeLock", change);
+      assert.equal(reloads, 1);
+      assert.deepEqual(result, { reason });
+      const { status: exit, stdout, stderr } = pythonSelect(b, args);
+      assert.equal(exit, 1);
+      assert.deepEqual(taken(b, start, { exit, stdout, stderr }).rows, []);
+    }),
+  );
+
+for (const ref of ["#7", pull])
+  await test("tracked plan paused sibling also names " + ref, () =>
+    fixture((b) => {
+      const body =
+        plan.replace(pull, "-").replace("seed", ref) +
+        "| grow | Grow | pending | #7 | no | | | | |\n" +
+        '\n<!-- orch:paused {"item grow":"wait"} -->\n';
+      put(garden, body)(b);
+      const args = [...planned.map((arg) => (arg === "seed" ? ref : arg)), "garden"];
+      const result = native(b, () => "", runSelect(args, b.env));
+      const p = pythonSelect(b, args);
+      assert.equal(p.status, 0);
+      assert.ok(p.stdout.includes("hold item garden/grow"));
+      assert.equal(readFileSync(b.ledger, "utf8"), "");
+      assert.equal(result.reason, "selection plan requires a plain item ID");
+    }),
+  );
+
+for (const [name, extra] of [
+  ["integer", "9".repeat(5000)],
+  ["nesting", "[".repeat(1100) + "0" + "]".repeat(1100)],
+] as const)
+  await test("tracked plan receipt exceeds JSON limit for " + name, () =>
+    fixture((b) => {
+      put(garden, plan.replace(pull, "#7"))(b);
+      const key = "launch-" + "a".repeat(32);
+      put(
+        garden + ".dispatch.json",
+        `{"${key}":{"item":"seed","step":"work","state":"pending","extra":${extra}}}`,
+      )(b);
+      const args = [...planned, "garden"];
+      const result = native(b, () => "", runSelect(args, b.env));
+      const p = pythonSelect(b, args);
+      // Python's nesting limit varies by runtime. Let its decoder decide past our limit.
+      if (name === "nesting" && p.status === 0) {
+        assert.ok(p.stdout.includes("action: dispatch"));
+        assert.equal(
+          taken(b, "", { exit: p.status, stdout: p.stdout, stderr: p.stderr }).rows.length,
+          1,
+        );
+      } else {
+        assert.equal(p.status, 1);
+        assert.equal(readFileSync(b.ledger, "utf8"), "");
+      }
+      assert.equal(result.reason, "selection plan sidecar needs Python");
+    }),
+  );
+
+for (const shape of ["symlink", "invalid UTF-8", "wrong extension"] as const)
+  await test("tracked plan file " + shape, () =>
+    fixture((b) => {
+      const target = at(b, garden);
+      const path = shape === "wrong extension" ? target + ".txt" : target;
+      put(garden, plan.replace(pull, "#7"))(b);
+      if (shape === "symlink") symlinkSync(target, target + ".alias.md");
+      else if (shape === "invalid UTF-8") appendFileSync(path, new Uint8Array([255]));
+      else writeFileSync(path, readFileSync(target));
+      const args = [...planned, shape === "symlink" ? target + ".alias.md" : path];
+      const result = native(b, () => "", runSelect(args, b.env));
+      assert.equal(pythonSelect(b, args).status, shape === "invalid UTF-8" ? 1 : 0);
+      assert.equal(result.reason, "selection plan path needs Python");
+    }),
+  );

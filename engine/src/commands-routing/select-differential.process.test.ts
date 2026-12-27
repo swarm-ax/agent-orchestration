@@ -14,7 +14,8 @@ import {
 import { tryLoadAssetsMap } from "../host/discovery-guard.ts";
 import { readDiscoveryCache, writeDiscoveryCache, buildDiscoveryCache } from "../host/discovery.ts";
 import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
-import { runSelect } from "./entry.ts";
+import { loadSelectHost, runSelect } from "./entry.ts";
+import { reviewerItemC6 } from "./select-c6.ts";
 
 const pull = "github.com/acme/orchard#7";
 const author = "claude-opus-5-5";
@@ -147,7 +148,10 @@ await test("C6 with the other family as author", () =>
 await test("no item, no C6", () =>
   fixture((b) => {
     const args = [...review.slice(0, 8), "--available", sibling];
-    assert.deepEqual(runSelect(args, b.env), { kind: "defer", reason: "no offer meets the tier" });
+    assert.deepEqual(runSelect(args, b.env), {
+      kind: "defer",
+      reason: "no reviewer meets the tier",
+    });
     silent(b, args, "");
     const p = pythonSelect(b, args);
     assert.equal(p.status, 0, p.stdout + p.stderr);
@@ -403,69 +407,156 @@ for (const [role, args] of [
     }),
   );
 
-for (const edge of ["Unicode pool", "compact offset", "ordinary pool"]) {
-  await test("C6 decision for " + edge, () =>
+type C6Case = {
+  id?: string;
+  until?: string;
+  reset?: string;
+  other?: "before" | "after";
+  same?: boolean;
+  disabled?: boolean;
+  exclude?: boolean;
+  outcome: "c6" | "dispatch" | "uncertain";
+};
+const decisions: Record<string, C6Case> = {
+  ordinary: { outcome: "c6" },
+  unicode: { id: "café", outcome: "c6" },
+  "no end": { until: "soon", outcome: "dispatch" },
+  "nonexistent date": { until: "2099-02-30", outcome: "dispatch" },
+  "empty end": { until: "", outcome: "dispatch" },
+  "reset after empty end": { until: "", reset: "2099-01-01T00:00:00+00:00", outcome: "dispatch" },
+  "past reset after empty end": { until: "", reset: "2020-01-01T00:00:00+00:00", outcome: "c6" },
+  "compact positive": { until: "2020-01-01T00:00:00+0000", outcome: "c6" },
+  "compact negative": { until: "2099-01-01T00:00:00-0430", outcome: "dispatch" },
+  "bad timestamp with proof": { until: "2020-01-01T00:00:00+2460", other: "after", outcome: "c6" },
+  "bad offset": { until: "2020-01-01T00:00:00+2460", outcome: "uncertain" },
+  "unreadable before proof": { id: "ſ", other: "after", outcome: "c6" },
+  "unreadable after proof": { id: "İ", other: "before", outcome: "c6" },
+  "unreadable excluded": { id: "ſ", exclude: true, outcome: "dispatch" },
+  "unreadable disabled": { id: "ſ", disabled: true, outcome: "dispatch" },
+  "unreadable same family": { id: "ſ", same: true, outcome: "dispatch" },
+  "readable same family": { id: "café", same: true, outcome: "dispatch" },
+};
+for (const id of ["İ", "ı", "ſ", "K"]) decisions["ambiguous " + id] = { id, outcome: "uncertain" };
+
+for (const [name, spec] of Object.entries(decisions))
+  await test("C6 decision for " + name, () =>
     fixture((b, path) => {
       const cached = readDiscoveryCache(path);
       assert.ok(cached);
-      if (edge === "compact offset")
+      if (spec.until !== undefined)
         writeFileSync(
           b.env.assetsPath,
           readFileSync(b.env.assetsPath, "utf8").replace(
             "codex\n    status: ok",
-            'codex\n    status: exhausted\n    exhausted_until: "2020-01-01T00:00:00+0000"',
+            'codex\n    status: exhausted\n    exhausted_until: "' + spec.until + '"',
           ),
         );
+      if (spec.reset !== undefined)
+        appendFileSync(b.env.assetsPath, '    resets_at: "' + spec.reset + '"\n');
+      const pool = cached.providers.find((p) => p.id === "codex");
+      assert.ok(pool);
+      const other = { ...pool, id: "other" };
+      pool.id = spec.id ?? pool.id;
+      if (spec.same === true) pool.models = [author];
+      if (spec.disabled === true) pool.canRunChildTask = false;
+      if (spec.other === "before") cached.providers.unshift(other);
+      if (spec.other === "after") cached.providers.push(other);
       writeDiscoveryCache(
         path,
         buildDiscoveryCache({
           harness: "t3",
           source: "file",
-          providers: cached.providers.map((p) =>
-            edge === "Unicode pool" && p.id === "codex" ? { ...p, id: "café" } : p,
-          ),
+          providers: cached.providers,
           assets: tryLoadAssetsMap(b.env.env, b.work, b.env.assetsPath),
-          now: new Date(),
         }),
       );
       const args = [...review, sibling];
+      if (spec.exclude === true) args.push("--exclude-provider", pool.id);
       let locks = 0;
       b.env.selectHooks = {
         beforeLock: () => {
           locks++;
         },
       };
-      if (edge === "ordinary pool") compare(b, args, "c6", sibling);
-      else {
-        const before = readFileSync(b.ledger, "utf8");
-        resetWrite();
+      if (spec.outcome === "uncertain") {
         const result = runSelect(args, b.env);
-        assert.deepEqual(result, {
-          kind: "defer",
-          reason:
-            edge === "Unicode pool"
-              ? "reviewer selection: a non-ASCII value needs Python casefold"
-              : "reviewer selection: a timestamp has an unusual form",
-        });
-        silent(b, args, before);
-        const fallback = pythonSelect(b, args);
-        assert.equal(fallback.status, 0, fallback.stdout + fallback.stderr);
-        assert.ok(fallback.stdout.includes("use a fresh review context"), fallback.stdout);
-        assert.equal(
-          taken(b, before, { exit: 0, stdout: fallback.stdout, stderr: fallback.stderr }).rows
-            .length,
-          1,
+        assert.equal(result.kind, "handled");
+        assert.equal(result.exitCode, 1);
+        assert.equal(result.stderr, "");
+        assert.ok(
+          result.stdout.startsWith("error: cannot verify") && result.stdout.includes(pool.id),
         );
-      }
-      assert.equal(locks, 0);
+        const field = spec.until === undefined ? "id" : "exhausted_until";
+        assert.ok(result.stdout.split("\n")[0]?.includes("(" + field + ")") === true);
+        assert.ok(result.stdout.includes("\naction: rerun select without --available"));
+        silent(b, args, "");
+        const fallback = pythonSelect(b, args);
+        assert.equal(fallback.status, 0);
+        assert.ok(fallback.stdout.includes("use a fresh review context"));
+      } else compare(b, args, spec.outcome, sibling, spec.other ? "other" : pool.id);
+      if (spec.outcome !== "dispatch") assert.equal(locks, 0);
     }),
   );
-}
 
 for (const run of [[], ["--run-id", "cached-turn"]])
   await test("repository implementer with cached discovery " + (run[1] ?? "unbound"), () =>
     fixture((b) => {
       const args = ["--role", "implementer", "--repo", "orchard", ...review.slice(4, 10), ...run];
       compare(b, args, "dispatch");
+    }),
+  );
+
+await test("C6 holds on an unexpected discovery read failure", () =>
+  fixture((b, path) => {
+    const cache = readDiscoveryCache(path);
+    assert.ok(cache);
+    const host = loadSelectHost(b.env);
+    Object.defineProperty(cache, "providers", {
+      get() {
+        throw new Error("unavailable");
+      },
+    });
+    const lines = reviewerItemC6({ freshCache: cache, harness: "t3", excludeProviders: [] }, host, {
+      implementer: author,
+      complexity: "standard",
+      risk: "low",
+      available: [sibling],
+    });
+    assert.equal(lines?.[0]?.startsWith("error: cannot verify"), true);
+    assert.equal(lines[1]?.startsWith("action: rerun select without --available"), true);
+    silent(b, [...review, sibling], "");
+  }));
+
+for (const first of [true, false])
+  await test("C6 proof in another group, unreadable model first=" + String(first), () =>
+    fixture((b, path) => {
+      const cached = readDiscoveryCache(path);
+      assert.ok(cached);
+      const pool = cached.providers.find((p) => p.id === "codex");
+      assert.ok(pool);
+      pool.models = ["gpt-6-2-sol", "gpt-6-1-terra"];
+      if (!first) pool.models.reverse();
+      appendFileSync(
+        b.env.assetsPath,
+        `    groups:
+      - name: g1
+        models: [gpt-6-2-sol]
+        status: exhausted
+        exhausted_until: "2020-01-01T00:00:00+2460"
+      - name: g2
+        models: [gpt-6-1-terra]
+        status: ok
+`,
+      );
+      writeDiscoveryCache(
+        path,
+        buildDiscoveryCache({
+          harness: "t3",
+          source: "file",
+          providers: cached.providers,
+          assets: tryLoadAssetsMap(b.env.env, b.work, b.env.assetsPath),
+        }),
+      );
+      compare(b, [...review, sibling], "c6", sibling);
     }),
   );

@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
+import { opaqueText, printable, pyPrintable, utf8Io } from "../host/text.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { headingOf, ownerNeeds, splitLines, stateSpan, unfenced } from "./plan-table.ts";
 import {
@@ -18,10 +19,8 @@ import {
 } from "./types.ts";
 
 // `plan-check <plan.md>`: a read-only report on one plan file. Deferred: argparse spellings (and
-// bounds that are not plain digits), a plan path that is not printable ASCII or that only
-// `expanduser` can read, `~` or `..` directory flags, non-ASCII whitespace in the plan (the table
-// helpers trim ASCII only), and a plan that is not a readable plain file for a reason other than
-// a clean ENOENT.
+// bounds that are not plain digits), a path that needs `expanduser`, `~` or `..` directory
+// flags, text outside the host's opaque set, and file read failures other than a clean ENOENT.
 const LINE_MAX = 350;
 const MAX_LINES = 150;
 const MAX_KB = 40;
@@ -30,7 +29,6 @@ const CAP = 10;
 const digits = pythonRegex(String.raw`^[0-9]{1,9}\Z`);
 const escaped = pythonRegex(String.raw`\\([\\|])`);
 
-const otherSpace = pythonRegex(String.raw`(?![\x00-\x7f])\s`);
 const pipe = pythonRegex(String.raw`(?<!\\)((?:\\\\)*)\|`);
 const separator = pythonRegex("^:?-+:?$");
 const ownerAnswer = pythonRegex(String.raw`^(?:no|yes\s*:\s*\S.*)$`, "i");
@@ -46,6 +44,7 @@ const COLUMNS = [
 type Options = { full: boolean; multi: boolean; maxLines: number; maxKb: number; root: string };
 type Row = { id: string; name: string; problem: "shifted" | "owner" | undefined };
 type Table = { hasId: boolean; rows: Row[] };
+type Locale = NonNullable<PlansEnv["env"]>;
 
 const handledAs = (exitCode: number, lines: readonly string[]): PlanCommandResult => ({
   status: "handled",
@@ -246,10 +245,8 @@ function repair(
   );
 }
 
-function report(data: Buffer, file: string, plan: string, options: Options): PlanCommandResult {
-  const text = data.toString("utf8");
-  if (otherSpace.test(text)) deferNow("non-ASCII whitespace in the plan");
-  const lines = splitLines(text);
+function report(data: Buffer, file: string, plan: string, options: Options, locale: Locale) {
+  const lines = splitLines(printable(opaqueText(data, "plan"), locale));
   const plain = unfenced(lines);
   const span = stateSpan(plain);
   const table = span === undefined ? undefined : itemsTable(plain, span);
@@ -340,16 +337,22 @@ function optionsOf(args: ReturnType<typeof readArgs>, env: PlansEnv): Options {
 
 export function runPlanCheck(argv: readonly string[], env: PlansEnv): PlanCommandResult {
   return guarded(() => {
+    const locale = env.env ?? {};
+    utf8Io(locale);
     const valued = ["--max-lines", "--max-kb", "--plans-dir", "--assets"];
     const args = readArgs(argv, valued, ["--full", "--multi-item"], true);
     const plan = args.positionals[0];
     if (args.positionals.length !== 1 || plan === undefined) deferNow("argparse decides");
     const odd = plan === "" || plan.startsWith("~") || plan.startsWith("//") || plan.endsWith("/");
-    if (odd || !isPrintable(plan) || !isAscii(env.home) || !env.home.startsWith("/"))
+    printable(plan, locale);
+    if (odd || !pyPrintable(plan) || !isAscii(env.home) || !env.home.startsWith("/"))
       deferNow("path spelling needs Python");
     const options = optionsOf(args, env);
     const file = plan.startsWith("/") ? plan : `${env.cwd}/${plan}`;
     const data = readPlan(file);
-    return data === undefined ? unreadable(env, plan) : report(data, file, plan, options);
+    const result =
+      data === undefined ? unreadable(env, plan) : report(data, file, plan, options, locale);
+    if (result.status === "handled") printable(result.stdout, locale);
+    return result;
   });
 }

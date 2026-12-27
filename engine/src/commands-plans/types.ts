@@ -2,6 +2,7 @@ import { lstatSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { Deferral as CommandDeferral } from "../commands/shared/result.ts";
+import { ASCII, pyPrintable } from "../host/text.ts";
 import { pythonRegex } from "../parity/regex.ts";
 
 /** Inputs the caller resolves once; nothing here reads the process environment. */
@@ -13,6 +14,8 @@ export type PlansEnv = {
   home: string;
   /** Git top level of `cwd`, or `cwd` itself outside a repository. */
   repoRoot: string;
+  /** Locale and Python output encoding, supplied by the command router. */
+  env?: Readonly<Record<string, string | undefined>>;
 };
 
 /** `defer` means: run the Python oracle (fail closed, never a guess). */
@@ -47,17 +50,15 @@ export function handled(exitCode: number, lines: readonly string[]): PlanCommand
 
 export const refusal = (text: string): PlanCommandResult => handled(1, ["action: " + text]);
 
-const ascii = pythonRegex(String.raw`^[\x00-\x7f]*$`);
-const printable = pythonRegex(String.raw`^[\x20-\x7e]*$`);
 const leading = pythonRegex(String.raw`^[ \t\n\v\f\r\x1c-\x1f]+`);
 const trailing = pythonRegex(String.raw`[ \t\n\v\f\r\x1c-\x1f]+$`);
 
-export const isAscii = (text: string): boolean => ascii.test(text);
+export const isAscii = (text: string): boolean => ASCII.test(text);
 
 /** `str.isprintable()` for ASCII text; any other character defers. */
 export function isPrintable(text: string): boolean {
   if (!isAscii(text)) deferNow("non-ASCII text");
-  return printable.test(text);
+  return pyPrintable(text);
 }
 
 /** `text.rstrip(char)` for one character. */

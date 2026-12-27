@@ -1,20 +1,26 @@
 import { spawn, spawnSync } from "node:child_process";
 import {
+  accessSync,
   chmodSync,
+  constants,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   renameSync,
+  statfsSync,
   utimesSync,
   writeFileSync,
   type Stats,
 } from "node:fs";
 import type { Socket } from "node:net";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { cgroupMemory, readText } from "./cgroup.ts";
+import { placeScratch } from "./scratch-place.ts";
 import { scratchRoot } from "./scratch-root.ts";
 
 // tools/test_scratch.py mirrors this module; keep the file names, variables and limits equal.
@@ -23,6 +29,8 @@ const PRUNE_LOCK = ".prune.lock.sqlite";
 const SHARED_ROOTS = ["/run/agent-test-tmp", "/var/tmp", "/tmp", "/dev/shm"];
 const PRUNE_INTERVAL_MS = 60_000;
 const UNLOCKED_AGE_MS = 6 * 60 * 60_000;
+const ATTEMPTS = 50;
+const WATCHER_MS = 10_000;
 const SQLITE_BUSY = 5;
 // Tests leave read-only folders behind. Only real folders change mode: a file may share its mode
 // with a hard link outside the scratch folder, and `find` does not follow symbolic links.
@@ -76,19 +84,29 @@ function remove(path: string): void {
   spawnSync("/bin/sh", ["-c", REMOVE, path], { stdio: "ignore" });
 }
 
-/** A detached shell that removes `path` once this process ends, however it ends. */
-function watcher(path: string): Socket {
-  const shell = spawn("/bin/sh", ["-c", `read -r line; ${REMOVE}`, path], {
+/** Starts a detached shell that removes `path` once this process ends; returns what ends it early. */
+function watcher(path: string): () => Promise<void> {
+  const shell = spawn("/bin/sh", ["-c", `read -r line; test -d "$0" || exit 0; ${REMOVE}`, path], {
     cwd: "/",
     detached: true,
     stdio: ["pipe", "ignore", "ignore"],
   });
-  shell.on("error", () => undefined);
+  const ended = new Promise<void>((done) => {
+    shell.once("error", () => done()).once("exit", () => done());
+  });
   shell.unref();
   const input = shell.stdin as Socket;
   input.on("error", () => undefined);
   input.unref();
-  return input;
+  return async () => {
+    // The pipe closes only when the event loop turns. Without this wait, folders that are made in a
+    // row would each leave a shell until then. A stopped shell never ends by itself.
+    shell.ref();
+    input.end();
+    const late = setTimeout(() => shell.kill("SIGKILL"), WATCHER_MS);
+    await ended;
+    clearTimeout(late);
+  };
 }
 
 function pruneEntry(folder: string, name: string, now: number): void {
@@ -165,51 +183,100 @@ export function pruneRoots(root: string): string[] {
   return (process.env["AO_TEST_TMPDIR"] ?? "") === "" ? [root, ...SHARED_ROOTS] : [root];
 }
 
-function openScratchDir(prefix: string): { path: string; close(): void } {
-  const root = scratchRoot();
-  const managed = process.env["AO_SCRATCH_MANAGED_DIR"] ?? "";
-  if (managed !== "" && `${root}/`.startsWith(`${resolve(managed)}/`)) {
-    mkdirSync(root, { recursive: true });
-    const path = mkdtempSync(join(root, prefix));
-    return { path, close: () => remove(path) };
+function freeBytes(root: string): number | undefined {
+  try {
+    accessSync(root, constants.W_OK | constants.X_OK);
+    const { bavail, bsize } = statfsSync(root);
+    return bavail * bsize;
+  } catch {
+    return undefined;
   }
+}
+
+/** The path without links, also when its last levels do not exist yet, as in Python. */
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    const parent = dirname(path);
+    return parent === path ? path : join(realPath(parent), basename(path));
+  }
+}
+
+/** The root for a new folder on this host. */
+export function rootFor(estimatedBytes: number): string {
+  return placeScratch(estimatedBytes, {
+    env: process.env,
+    mounts: readText("/proc/self/mounts"),
+    real: realPath,
+    free: freeBytes,
+    memory: cgroupMemory,
+    prune: () => pruneScratch(pruneRoots(scratchRoot()), true),
+  });
+}
+
+async function openScratchDir(
+  prefix: string,
+  estimatedBytes: number,
+): Promise<{ path: string; close(): Promise<void> }> {
+  const inherited = scratchRoot();
+  const managed = process.env["AO_SCRATCH_MANAGED_DIR"] ?? "";
+  if (managed !== "" && `${inherited}/`.startsWith(`${resolve(managed)}/`)) {
+    mkdirSync(inherited, { recursive: true });
+    const path = mkdtempSync(join(inherited, prefix));
+    return { path, close: () => Promise.resolve(remove(path)) };
+  }
+  const root = rootFor(estimatedBytes);
   const folder = createUserFolder(root);
   pruneScratch(pruneRoots(root));
-  for (;;) {
+  for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     const path = mkdtempSync(join(folder, prefix));
-    const watching = watcher(path);
+    const endWatcher = watcher(path);
     const owner = join(path, OWNER_LOCK);
     let lock: DatabaseSync | undefined;
-    const close = () => {
-      remove(path);
-      lock?.close();
-      watching.end();
+    const close = async () => {
+      try {
+        remove(path);
+        lock?.close();
+      } finally {
+        await endWatcher();
+      }
+      if (existsSync(path)) throw new Error(`${path} could not be removed; delete it by hand`);
     };
     try {
       lock = tryLock(owner);
     } catch (error) {
       if (existsSync(path)) {
-        close();
+        await close().catch(() => undefined); // The first error matters more.
         throw error;
       }
     }
     if (lock !== undefined && existsSync(owner)) return { path, close };
-    close();
+    await close();
   }
+  throw new Error(
+    `${folder}: another process took ${ATTEMPTS} new folders in a row; set AO_TEST_TMPDIR to another folder`,
+  );
 }
 
 /**
  * Runs `work` in a private folder that disappears with this process, even after SIGKILL. Export the
  * folder to children as both TMPDIR and AO_SCRATCH_MANAGED_DIR so that they work inside it.
+ * `estimatedBytes` is the most that the work will hold at once; it decides between RAM and disk.
  */
 export async function withScratchDir<T>(
   prefix: string,
+  estimatedBytes: number,
   work: (path: string) => T | Promise<T>,
 ): Promise<T> {
-  const scratch = openScratchDir(prefix);
+  const scratch = await openScratchDir(prefix, estimatedBytes);
+  let result: T;
   try {
-    return await work(scratch.path);
-  } finally {
-    scratch.close();
+    result = await work(scratch.path);
+  } catch (error) {
+    await scratch.close().catch(() => undefined); // The first error matters more.
+    throw error;
   }
+  await scratch.close();
+  return result;
 }

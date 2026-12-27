@@ -1,3 +1,4 @@
+import { planAnswers, planDefers } from "./plan-item-cases.test.ts";
 import type { Case } from "./reviewer-other-cases.test.ts";
 
 const args = [
@@ -44,19 +45,27 @@ const local = [...tracked, "cut-a"];
 const checkout = ["--repo-dir", "."];
 const explicit = ["--run-id", "work-7"];
 
-export function trackedCases(assets: string): {
-  name: string;
-  args: string[];
-  without: string;
-  assets?: string;
-  rows?: Record<string, unknown>[];
-  plan?: string;
-  home?: Record<string, string>;
-  expected?: string;
-}[] {
+export function trackedCases(assets: string): Case[] {
   const base = { without: "--implementer", args };
   return [
     { ...base, name: "tracked implementer receipt" },
+    ...planAnswers,
+    {
+      ...base,
+      name: "tracked recent handback without effective",
+      rows: [{ ...history[2], outcome: "incomplete" }],
+    },
+    ...[2, 3].map((count) => ({
+      ...base,
+      name: "tracked handback receipt " + count,
+      expected: "note: demoted codex:gpt-6-2-sol@low",
+      rows: Array.from({ length: count }, (_, n) => ({
+        ...history[2],
+        run_id: "early-" + n,
+        outcome: "incomplete",
+        effective: "codex:gpt-6-2-sol@low",
+      })),
+    })),
     {
       ...base,
       name: "repository implementer infers T3 from capabilities",
@@ -393,6 +402,7 @@ export function trackedDefers(assets: string, paused: string): (Case & { reason:
       reason: "the time zone needs Python",
     },
     { ...base, name: "tracked pause", plan: paused, reason: "a plan may pause this ref" },
+    ...planDefers,
     {
       ...base,
       name: "tracked malformed discovery",
@@ -410,12 +420,6 @@ export function trackedDefers(assets: string, paused: string): (Case & { reason:
       name: "tracked preference",
       assets: assets + "preferences:\n  implementer_family: other\n",
       reason: "the assets file needs the full check",
-    },
-    {
-      ...base,
-      name: "tracked recent handback",
-      rows: [{ ...history[2], outcome: "incomplete" }],
-      reason: "early handbacks may demote a rung",
     },
     {
       ...base,

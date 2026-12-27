@@ -9,7 +9,6 @@ import type { Evidence } from "./history.ts";
 import { before, type Row } from "./rank.ts";
 import { rungOf } from "./reviewer-rank.ts";
 import { scores } from "./reviewer-view.ts";
-import { deferNow } from "./types.ts";
 
 type Attempt = { rung: string | undefined; complexity: unknown; rounds: Set<unknown> };
 type Finish = { item: string; rung: string; rounds: number; rework: number };
@@ -134,7 +133,7 @@ export function measuredOrder(
       stat.rework / stat.count,
       stat.escalations / stat.count,
     ]);
-    const group = JSON.stringify(row.key.slice(0, 7));
+    const group = JSON.stringify([Number(row.demoted === true), ...row.key.slice(0, 7)]);
     groups.set(group, [...(groups.get(group) ?? []), i]);
   }
   for (const positions of groups.values()) {
@@ -146,20 +145,6 @@ export function measuredOrder(
     });
   }
   return { order, measured };
-}
-
-export function checkHandbacks(evidence: Evidence): void {
-  const { rows, now } = evidence;
-  if (
-    rows.some(
-      (row) =>
-        row.event === "complete" &&
-        entryRole(row) === "implementer" &&
-        HANDBACK_OUTCOMES.includes(row.outcome) &&
-        recent(row, now, 24),
-    )
-  )
-    deferNow("early handbacks may demote a rung");
 }
 
 export function breakdown(
@@ -179,7 +164,7 @@ export function breakdown(
       for (const n of cost) values.push(new PyFloat(n));
       detail.set("measured_cost", values);
     }
-    const hard: PyJson[] = [0];
+    const hard: PyJson[] = [Number(row.demoted === true)];
     for (const n of row.key.slice(0, 5)) hard.push(n);
     detail.set(
       "calibration_replay",
