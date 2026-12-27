@@ -272,6 +272,25 @@ def pr_happy_path_errors(root, base, body, run, changes, suggestions):
     yield from pr_friction_errors(body, before, after, raised, new_flags, suggestions=suggestions)
 
 
+def added_production_lines(root, base, run):
+    """Added lines of code outside tests and fixtures; a rename counts only what it changes."""
+    rc, diff = run(["git", "diff", "--find-renames", "--numstat", "-z", base + "...HEAD"], root)
+    fields = iter(diff.split("\0") if not rc else [])
+    total = 0
+    for row in fields:
+        if not row:
+            continue
+        added, _removed, path = row.split("\t", 2)
+        if not path:  # rename: the old and new paths follow
+            next(fields)
+            path = next(fields)
+        parts = path.split("/")
+        if (added.isdecimal() and path.endswith((".py", ".ts", ".mjs", ".sh"))
+                and not {"tests", "fixtures"} & set(parts) and ".test." not in parts[-1]):
+            total += int(added)
+    return total
+
+
 def cmd_check_pr(root, base, body_file, out=print, run=sh, orch_line_warning=ORCH_LINE_WARNING, full=False):
     retries = load_repo_tool("repo_retry")
     retry = retries.check_pr_command(root, REPO_ROOT, base, body_file, orch_line_warning, ORCH_LINE_WARNING, full)
@@ -287,9 +306,7 @@ def cmd_check_pr(root, base, body_file, out=print, run=sh, orch_line_warning=ORC
                 if path.startswith(ORCH_SCRIPTS) and path.endswith(".py") and added.isdecimal() and removed.isdecimal())
     warning = f" (warning: exceeds +{orch_line_warning}; explain the growth in the PR)" if delta > orch_line_warning else ""
     out(f"scripts line delta (all Python modules): {delta:+d}{warning}")
-    size = sum(int(added) for path, (added, _removed) in changes.items() if added.isdecimal() and (
-        path.startswith(ORCH_SCRIPTS) and path.endswith(".py")
-        or path.startswith("engine/src/") and path.endswith(".ts") and not path.endswith(".test.ts")))
+    size = added_production_lines(root, base, run)
     if size > PR_SIZE_TARGET:
         out(f"advisory: {size} added production lines; aim for 250-{PR_SIZE_TARGET} and keep within 450: split the PR")
     try:

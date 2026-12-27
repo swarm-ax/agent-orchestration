@@ -6,6 +6,7 @@ import ast
 import json
 import os
 import shlex
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -502,17 +503,29 @@ class TestBaseGuard(unittest.TestCase):
                 self.assertLessEqual(len(lines[-1]), 350)
                 self.assertEqual(len(lines), 3 if root.startswith("/long path/") else 2)
 
-    def test_check_pr_advises_splitting_a_large_change(self):
-        def report(rows):
-            lines = []
-            repo.cmd_check_pr("/repo", "topic", "body.md", out=lines.append,
-                              run=lambda args, _root: (0, rows) if "--numstat" in args else (1, ""))
-            return [line for line in lines if "added production lines" in line]
+    def test_added_production_lines_reads_git_diffs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def git(*args):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=directory,
+                               check=True, capture_output=True, env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1",
+                                                                    "GIT_CONFIG_GLOBAL": os.devnull})
 
-        rows = "200\t0\tengine/src/a.ts\x00101\t9\tskills/agent-orchestration/scripts/orch_a.py\x00"
-        self.assertEqual(report(rows), ["advisory: 301 added production lines; aim for 250-300 and keep within 450: "
-                                        "split the PR"])
-        self.assertEqual(report("300\t0\tengine/src/a.ts\x00900\t0\tengine/src/a.test.ts\x00"), [])
+            def run(args, root):
+                done = subprocess.run(args, cwd=root, capture_output=True, text=True, check=False)
+                return done.returncode, done.stdout
+
+            body = "".join(f"line {n}\n" for n in range(400))
+            write(directory, "tools/moved.py", body)
+            git("init", "-q")
+            git("add", "-A")
+            git("commit", "-qm", "base")
+            git("mv", "tools/moved.py", "tools/renamed.py")
+            for path, lines in (("tools/new.py", 7), ("engine/src/new.ts", 5), ("engine/src/new.test.ts", 50),
+                                ("engine/src/fixtures/data.ts", 50), ("tests/test_new.py", 50), ("notes.md", 50)):
+                write(directory, path, "x\n" * lines)
+            git("add", "-A")
+            git("commit", "-qm", "head")
+            self.assertEqual(repo.added_production_lines(directory, "HEAD~1", run), 12)
 
     def test_check_pr_retry_keeps_quoted_arguments(self):
         lines = []

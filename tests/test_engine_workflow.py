@@ -217,8 +217,9 @@ class EngineUnitInputs(unittest.TestCase):
             ("tools/repo_checks.py", "src"),
             ("tools/repo.py", "npm/packages.json"),
             ("tools/repo_pr.py", "src"),
-            ("tests/test_repo_pr_guards.py", "src/a.ts"),
-            ("tests/test_repo_pr_guards.py", "src/a.test.ts"),
+            ("tests/test_repo_pr_guards.py", "src/new.ts"),
+            ("tests/test_repo_pr_guards.py", "src/new.test.ts"),
+            ("tests/test_repo_pr_guards.py", "src/fixtures/data.ts"),
             ("tools/repo_self_test.py", "src/sample.process.test.ts"),
             ("tools/repo_self_test.py", "src/sample.test.ts"),
         }
