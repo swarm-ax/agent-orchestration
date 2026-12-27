@@ -464,12 +464,10 @@ const specs: Spec[] = [
   ),
   ro("worktrees outside a repository", [["worktrees"]]),
   ro("prod-check outside production", [["prod-check", "--repo-dir", ".", "--target", "dev"]]),
-  // Backlog admits ledger-only queries. Retro reservations and plans use other paths.
+  // Backlog handles supported plans and ledger evidence.
   ro("retro-check without --repo", [["retro-check"]]),
   ro("backlog without --repo", [["backlog"]]),
-  dfr("backlog of a plan that is absent", "backlog plans need Python", [
-    ["backlog", "--repo", "r", "--plan", "gone"],
-  ]),
+  ro("backlog of a plan that is absent", [["backlog", "--repo", "r", "--plan", "gone"]]),
   ro("backlog of an empty sandbox", [["backlog", "--repo", "r"]]),
   ro("retro-check of an empty ledger", [["retro-check", "--repo", "r"]]),
   ro("retro-check mode refusal", [["retro-check", "--repo", "r", "--severity", "P1"]]),

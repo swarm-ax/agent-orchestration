@@ -1,5 +1,4 @@
-import { realpathSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import { isAbsent, requireNoAssetsOrLedger } from "../commands/shared/sandbox.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -33,19 +32,4 @@ function requireNoCheckout(cwd: string): void {
   }
   for (const name of ["HEAD", "AGENTS.md", join(".agents", "orchestration.md")])
     if (!isAbsent(join(cwd, name))) deferNow("checkout policy or bare repository present");
-}
-
-/** Python `os.path.realpath` of a path whose tail does not exist yet. */
-export function realPathOf(path: string): string {
-  const tail: string[] = [];
-  let head = resolve(path);
-  while (isAbsent(head) && head !== dirname(head)) {
-    tail.unshift(basename(head));
-    head = dirname(head);
-  }
-  try {
-    return join(realpathSync.native(head), ...tail);
-  } catch {
-    return deferNow("path cannot be resolved");
-  }
 }

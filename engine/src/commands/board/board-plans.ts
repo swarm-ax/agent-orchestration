@@ -4,7 +4,7 @@
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { heldItems, pauseView } from "../../plan-catalog/pauses.ts";
+import { heldItems, itemPauseReasons, pauseView } from "../../plan-catalog/pauses.ts";
 import { scanFieldValues, trimNoBom } from "../../plan-catalog/queries.ts";
 import {
   defaultStatePrefixes,
@@ -31,6 +31,7 @@ const INSTANT = pythonRegex(
 );
 /** `fromisoformat` needs a leading year, so only these may parse outside `INSTANT`. */
 const YEARED = pythonRegex(String.raw`^[0-9]{4}`);
+const BACKLOG_TEXT = pythonRegex(String.raw`^[\t\r\n\x20-\x7e]*\Z`);
 const MAX_BYTES = 1024 * 1024;
 /** `forge_batch_size`: the longest ref range `_forge_refs` expands. */
 export const BATCH = 100;
@@ -68,6 +69,7 @@ const DEFAULT = fold(defaultStatePrefixes);
 export type Row = {
   id: string;
   item: string;
+  note?: string;
   state: string;
   ref: string;
   decision: string | null;
@@ -89,8 +91,7 @@ export type Row = {
   /** `thread_harnesses`: the valid tag of each of the row's threads that has one. */
   harnesses: Record<string, string>;
 };
-/** `board` defers on what only its report reads; `tick` reads the pause records too. */
-export type Use = "board" | "tick";
+export type Use = "board" | "tick" | "backlog";
 export type Plan = {
   slug: string;
   span: boolean;
@@ -112,6 +113,7 @@ export type Plan = {
   paused: boolean;
   /** The item IDs a pause record holds. */
   held: ReadonlySet<string>;
+  pauseReasons?: ReadonlyMap<string, string>;
 };
 
 export type { StatePrefixes };
@@ -161,6 +163,7 @@ function rowOf(values: readonly string[], columns: ReadonlyMap<string, number>, 
   return {
     id,
     item: cell("item") || id,
+    note: cell("note"),
     state: cell("state"),
     ref: cell("ref"),
     decision: owned?.[2] ?? null,
@@ -337,8 +340,11 @@ function holdsOf(plan: Plan, text: string, keys: readonly string[], use: Use): v
   plan.holds = (plan.paused ? ["plan"] : keys).map((key) => hold(plan.slug, key));
   const odd = () =>
     keys.some((key) => BLANK_REF.test(key)) || [...refs.keys()].some((id) => !ITEM_ID.test(id));
-  if (use === "board" && odd()) deferNow("pause records over this plan need Python");
-  plan.held = heldItems(text, refsState([...refs]), [...refs.keys()]);
+  if (use !== "tick" && odd()) deferNow("pause records over this plan need Python");
+  const state = refsState([...refs]);
+  if (use === "backlog")
+    plan.pauseReasons = itemPauseReasons(text, state, [...refs.keys()], plan.repo);
+  else plan.held = heldItems(text, state, [...refs.keys()]);
 }
 
 /** `read_pause_plan` of one regular file; a link itself and odd bytes defer. */
@@ -350,7 +356,8 @@ export function readBoardPlan(
 ): Plan {
   const { bytes, mtime } = snapshotOf(path);
   const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  const view = use === "board" ? pauseView(text) : tickView(text);
+  if (use === "backlog" && !BACKLOG_TEXT.test(text)) deferNow("plan text needs Python");
+  const view = use === "tick" ? tickView(text) : pauseView(text);
   const plan: Plan = {
     slug,
     span: false,
@@ -377,7 +384,7 @@ export function readBoardPlan(
   plan.repo = planRepo(repos.at(-1));
   const reports = scanFieldValues(head, REPORTS_TO);
   plan.reportsTo = reports.length === 1 ? trimTicks(reports[0] ?? "") : null;
-  if (use === "board") project(plan.rows ?? [], folded);
+  if (use !== "tick") project(plan.rows ?? [], folded);
   if (use === "tick" || !plan.closed) holdsOf(plan, text, view.keys, use);
   return plan;
 }

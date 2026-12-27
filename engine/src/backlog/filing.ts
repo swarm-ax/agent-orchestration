@@ -24,3 +24,11 @@ export function requireIntegerSpelling(source: string): void {
   if (decimalToken.test(source.replaceAll(stringToken, "")))
     throw new UnsupportedBacklog("decimal JSON spelling in integer-sensitive evidence row");
 }
+
+export function checkIntegerFields(entries: readonly { row: Row; source: string }[]): void {
+  for (const { row, source } of entries) {
+    const filing = row.event === "filing" && Array.isArray(row.rows);
+    const hold = row.event === "dispatch-hold" && typeof row.hold_dedupe_minutes === "number";
+    if (filing || hold) requireIntegerSpelling(source);
+  }
+}

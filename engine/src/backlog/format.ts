@@ -1,5 +1,4 @@
 import { CAP, more, parseInstant, PLAN_LINE_MAX, width } from "../supervision/text.ts";
-import { itemConfig } from "./config.ts";
 import type { Item } from "./evidence-item.ts";
 import type { loadBacklog } from "./host.ts";
 import { UnsupportedBacklog, type IssueKey } from "./identity.ts";
@@ -19,7 +18,7 @@ function stateNote(backlog: Backlog, items: readonly RankedItem[]): string {
   let closed = 0;
   let unknown = 0;
   for (const [key, reason] of backlog.evidence.excluded.values()) {
-    if (key[0] !== backlog.identity.target) continue;
+    if ((backlog.plan ?? "") !== "" || key[0] !== backlog.identity.target) continue;
     if (reason === "closed") closed++;
     else unknown++;
   }
@@ -27,6 +26,11 @@ function stateNote(backlog: Backlog, items: readonly RankedItem[]): string {
   if (closed > 0) counts.push(`${closed} closed`);
   if (unknown > 0) counts.push(`${unknown} without a forge observation`);
   const notes = counts.length > 0 ? ["backlog: skipped " + counts.join(", ")] : [];
+  const stale = items.filter(
+    (item) =>
+      item.scope.length > 0 && (item.staleState === "closed" || item.staleState === "merged"),
+  ).length;
+  if (stale > 0) notes.push(`${stale} plan issue(s) with a stale forge closure`);
   if (unknown > 0 || items.some((item) => item.staleState !== ""))
     notes.push("add issue refs to a plan and run orch.py board --reconcile");
   return notes.join("; ");
@@ -41,14 +45,20 @@ function compareKeys(a: IssueKey, b: IssueKey): number {
 
 function missingNotes(
   backlog: Backlog,
+  items: readonly RankedItem[],
   enabled: boolean,
   command: (repo?: string) => string,
 ): string[] {
   const groups = new Map<string, string[]>();
   const unknown: string[] = [];
   const missing = [...backlog.evidence.missing.values()].sort(([a], [b]) => compareKeys(a, b));
+  const scoped = new Set(items.map(({ ref }) => JSON.stringify(ref)));
   for (const [key, repo] of missing) {
-    if (key[0] !== backlog.identity.target) continue;
+    if (
+      !scoped.has(JSON.stringify(key)) &&
+      ((backlog.plan ?? "") !== "" || key[0] !== backlog.identity.target)
+    )
+      continue;
     const ref = `#${key[1]}`;
     if (repo === null || repo === "") unknown.push(ref);
     else {
@@ -99,20 +109,14 @@ export function formatBacklog(
   full: boolean,
   command: (repo?: string) => string,
 ): string[] {
-  const { identity, policy, prefs, global, evidence } = backlog;
-  const result = ranked(evidence.items, prefs, global, identity.target);
+  const { identity, plan, priorityEnabled: enabled, prefs, global, evidence } = backlog;
+  // A literal, not a narrowing: scriptc would copy the wider record implicitly.
+  const scoring = { threshold: prefs.threshold, weights: prefs.weights };
+  const result = ranked(evidence.items, scoring, global, identity.target, plan);
   if (result.status === "unsupported") throw new UnsupportedBacklog(result.reason);
   const items = result.items;
-  const enabled = itemConfig(
-    identity.target,
-    identity.forgeTarget ?? "",
-    policy.repo,
-    policy.forge,
-    policy.config,
-    global,
-  ).enabled;
   const state = stateNote(backlog, items);
-  const notes = capped(missingNotes(backlog, enabled, command), 3, full);
+  const notes = capped(missingNotes(backlog, items, enabled, command), 3, full);
   if (state !== "") notes.unshift(state);
   const output = notes.map(
     (note) =>

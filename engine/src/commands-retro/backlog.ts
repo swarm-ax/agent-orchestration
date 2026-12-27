@@ -1,6 +1,7 @@
 import { formatBacklog } from "../backlog/format.ts";
 import { loadBacklog } from "../backlog/host.ts";
 import { mayColourUsage } from "../commands/shared/help.ts";
+import { finish } from "../commands/shared/result.ts";
 import { utf8Output } from "../host/text.ts";
 import { shellQuote } from "../supervision/text.ts";
 import { flagText, parseFlags, type Flags, type Spec } from "./argv.ts";
@@ -12,6 +13,7 @@ const BACKLOG: Spec = {
   valued: {
     "--repo": null,
     "--repo-dir": null,
+    "--plan": null,
     "--ledger": null,
     "--plans-dir": null,
     "--assets": null,
@@ -38,10 +40,10 @@ const help = [
   "example: python3 scripts/orch.py backlog --repo my-app --plan roadmap",
 ];
 
-function reconcile(flags: Flags, repo?: string): string {
-  const command = ["orch.py", "board", "--reconcile"];
-  if (repo !== undefined) command.push("--forge-repo", repo);
-  for (const flag of ["--assets", "--ledger", "--plans-dir", "--now"]) {
+const sources = ["--assets", "--ledger", "--plans-dir", "--now"];
+
+function commandWithFlags(command: string[], flags: Flags, preserve: readonly string[]): string {
+  for (const flag of preserve) {
     const value = flagText(flags, flag);
     if (value !== undefined) command.push(flag, value);
   }
@@ -51,26 +53,54 @@ function reconcile(flags: Flags, repo?: string): string {
 export function runBacklog(argv: readonly string[], env: RetroEnv): RetroCommandResult {
   return guarded(() => {
     requireNoSteering(env.env);
-    if (argv.some((arg) => arg === "--plan" || arg.startsWith("--plan=")))
-      deferNow("backlog plans need Python");
     if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
       if (mayColourUsage(env.env) || !utf8Output(env.env ?? {})) deferNow("help needs Python");
       return handled(0, help);
     }
     const flags = parseFlags(BACKLOG, argv);
-    const backlog = loadBacklog({
+    const repo = flagText(flags, "--repo") ?? "";
+    const query = {
       cwd: env.cwd,
       env: env.env ?? {},
-      repo: flagText(flags, "--repo") ?? "",
+      repo,
       assets: flagText(flags, "--assets") ?? env.assetsPath,
       repoDir: flagText(flags, "--repo-dir"),
       ledger: flagText(flags, "--ledger"),
       plansDir: flagText(flags, "--plans-dir"),
+      plan: flagText(flags, "--plan"),
       now: flagText(flags, "--now"),
+    };
+    const backlog = loadBacklog(query, (error, enabled) => {
+      if (!enabled)
+        finish(
+          handled(1, [
+            "note: unable to read backlog evidence; check access to the assets, plans and ledger",
+            "action: none",
+          ]),
+        );
+      const retry = commandWithFlags(["orch.py", "backlog", "--repo", repo], flags, [
+        "--repo-dir",
+        "--plan",
+        ...sources,
+      ]);
+      finish(
+        handled(1, [`action: restore access to plan ${shellQuote(error.message)}; rerun ${retry}`]),
+      );
     });
     return handled(
       0,
-      formatBacklog(backlog, flags.has("--full"), (repo) => reconcile(flags, repo)),
+      formatBacklog(backlog, flags.has("--full"), (forge) =>
+        commandWithFlags(
+          [
+            "orch.py",
+            "board",
+            "--reconcile",
+            ...(forge === undefined ? [] : ["--forge-repo", forge]),
+          ],
+          flags,
+          sources,
+        ),
+      ),
     );
   }, "backlog ranking needs Python");
 }

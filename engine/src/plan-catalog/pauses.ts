@@ -256,30 +256,42 @@ export function pauseView(text: string): {
  * Python `plan_hold(plan, ref=<item ID>)` for every row, reading the plan text as `orch_pause.py` does.
  * An item ID has no `#`, so the ref comparison is exact equality against the labels of the rows that carry that ID.
  */
-export function heldItems(text: string, state: PlanState, order: readonly string[]): Set<string> {
+export function itemPauseReasons(
+  text: string,
+  state: PlanState,
+  order: readonly string[],
+  declared?: string | null,
+): Map<string, string> {
   const plain = unfenced(text.split(newline));
   const span = currentSpan(plain);
   const records = span === undefined ? {} : readRecords(plain, span);
   const keys = Object.keys(records);
-  if (keys.includes("plan")) return new Set(order);
-  if (keys.length === 0) return new Set();
-  const inferred = pauseRepo(plain, text);
+  if (Object.hasOwn(records, "plan")) return new Map(order.map((id) => [id, records.plan ?? ""]));
+  if (keys.length === 0) return new Map();
+  const inferred =
+    declared === undefined ? pauseRepo(plain, text) : (declared ?? pauseRepoOf(plain, undefined));
   const own = new Map(
     order.map((id) => [id, labels(id, state[id]?.fields.prIssue?.value ?? "", inferred)] as const),
   );
   const holders = new Map<string, string[]>();
   for (const [id, set] of own)
     for (const label of set) holders.set(label, [...(holders.get(label) ?? []), id]);
-  const items = new Set(keys.filter((key) => key.startsWith("item ")).map((key) => key.slice(5)));
   const refs = keys
     .filter((key) => key.startsWith("ref "))
-    .map((key) => refKey(key.slice(4), inferred));
-  return new Set(
-    order.filter((id) => {
-      const matched = holders.get(refKey(id, inferred)) ?? [id];
-      return matched.some(
-        (other) => items.has(other) || refs.some((ref) => own.get(other)?.has(ref) === true),
-      );
-    }),
-  );
+    .map((key) => [key, refKey(key.slice(4), inferred)] as const);
+  const reasons = new Map<string, string>();
+  for (const id of order) {
+    const matched = holders.get(refKey(id, inferred)) ?? [id];
+    const item = matched.map((other) => "item " + other).find((key) => Object.hasOwn(records, key));
+    const ref = refs.find(([, candidate]) =>
+      matched.some((other) => own.get(other)?.has(candidate) === true),
+    );
+    const key = item ?? ref?.[0];
+    if (key !== undefined) reasons.set(id, records[key] ?? "");
+  }
+  return reasons;
+}
+
+export function heldItems(text: string, state: PlanState, order: readonly string[]): Set<string> {
+  return new Set(itemPauseReasons(text, state, order).keys());
 }

@@ -18,7 +18,7 @@ export function absolute(cwd: string, path: string): string {
   return resolve(cwd, path);
 }
 
-export function names(path: string): string[] {
+function names(path: string): string[] {
   if (isAbsent(path)) return [];
   const info = lstatSync(path);
   if (!info.isDirectory() || (info.mode & 0o444) === 0) deferNow("backlog directory is unreadable");

@@ -349,6 +349,7 @@ export function admitBacklogConfig(assetsText: string): {
   aliases: Aliases;
   routes: Map<string, string>;
   prefs: Preferences;
+  planDefaults: { repo: string | null; customStates: boolean };
   global: PriorityConfig;
   project: (source: string) => PriorityConfig;
 } {
@@ -360,10 +361,15 @@ export function admitBacklogConfig(assetsText: string): {
   const aliases = repoAliases(assets);
   if ([...aliases].some(([key, value]) => nonAscii.test(key) || nonAscii.test(value)))
     throw new UnsupportedBacklog("unmodeled repository alias");
+  const planRepo = preference(assets, "board.default_repo");
   return {
     aliases,
     routes: configuredRoutes(preference(assets, "retro.upstream_auto"), aliases),
     prefs: preferencesFrom(assets),
+    planDefaults: {
+      repo: typeof planRepo === "string" ? planRepo : null,
+      customStates: preference(assets, "board.state_prefixes") instanceof Map,
+    },
     global: configuredPriority(assets, new Map()),
     project: (source: string) => configuredPriority(assets, projectPriority(source, true)),
   };

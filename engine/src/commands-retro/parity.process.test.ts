@@ -225,20 +225,17 @@ const cases: Case[] = [
     env: { T3CODE_THREAD_ID: "t", CODEX_HOME: "/x", XDG_STATE_HOME: "/y" },
   }),
   c("needs a repo", backlog()),
-  c("needs a repo with a plan", backlog("--plan", "roadmap"), later),
+  c("needs a repo with a plan", backlog("--plan", "roadmap")),
   c("missing plan", backlog("--repo", "my-app", "--plan", "roadmap"), {
     oracleStdout: pythonRegex("action: restore access to plan"),
-    ...later,
   }),
   c("missing plan with priority disabled", query("--plan", "p"), {
     home: { "assets.yaml": "preferences: {priority: {enabled: false}}\n" },
     oracleStdout: pythonRegex("unable to read backlog evidence"),
-    ...later,
   }),
-  c("missing plan glued", backlog("--plan=road-map_2", "--repo=my-app"), later),
+  c("missing plan glued", backlog("--plan=road-map_2", "--repo=my-app")),
   c("plan file next to the checkout", backlog("--repo", "r", "--plan", "p"), {
     files: { p: "x" },
-    ...later,
   }),
   c("plan link next to the checkout", backlog("--repo", "r", "--plan", "p"), {
     links: { work: { p: "nowhere" } },
@@ -246,20 +243,18 @@ const cases: Case[] = [
   }),
   c("plans present", backlog("--repo", "r", "--plan", "p"), {
     home: { "plans/p.md": "x" },
-    ...later,
   }),
   c("plans present without a plan", backlog("--repo", "r"), {
     home: { "plans/p.md": "x" },
-    ...later,
   }),
   c("ledger present", backlog("--repo", "r"), { home: { "ledger.jsonl": "" } }),
   c("assets present", backlog("--repo", "r"), {
     home: { "assets.yaml": "providers: []\n" },
   }),
-  c("plan path", backlog("--repo", "r", "--plan", "dir/p.md"), later),
-  c("plan with a dot", backlog("--repo", "r", "--plan", "a.b"), later),
+  c("plan path", backlog("--repo", "r", "--plan", "dir/p.md")),
+  c("plan with a dot", backlog("--repo", "r", "--plan", "a.b")),
   c("home plan", backlog("--repo", "r", "--plan", "~p"), later),
-  c("plan with a space", backlog("--repo", "r", "--plan", "a b"), later),
+  c("plan with a space", backlog("--repo", "r", "--plan", "a b")),
   c("repo dir", backlog("--repo", "r", "--repo-dir", ".")),
   c("ledger flag", backlog("--repo", "r", "--ledger", "l")),
   c("plans dir", backlog("--repo", "r", "--plans-dir", "p")),
