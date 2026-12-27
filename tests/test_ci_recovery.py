@@ -32,12 +32,21 @@ class CIRecoveryTests(unittest.TestCase):
     def test_workflow_scopes_recovery_to_the_existing_pr_policy(self):
         workflow = (ROOT / ".github/workflows/ci-recovery.yml").read_text()
         self.assertIn("vars.AO_PR_RECOVERY != 'off'", workflow)
-        self.assertIn("github.event.workflow_run.event == 'pull_request'", workflow)
         self.assertIn("github.event.workflow_run.run_attempt == 1", workflow)
         self.assertIn("github.event.workflow_run.head_repository.full_name == github.repository", workflow)
         self.assertIn("github.js .github/swarmready/ci-recovery/signatures.json", workflow)
-        self.assertIn("pull-requests: read", workflow)
-        self.assertNotIn("issues: write", workflow)
+        recover = workflow.split("  recover:\n", 1)[1].split("  find-flaky-evidence:\n", 1)[0]
+        probe = workflow.split("  find-flaky-evidence:\n", 1)[1].split("  record-flaky:\n", 1)[0]
+        record = workflow.split("  record-flaky:\n", 1)[1]
+        self.assertIn("pull-requests: read", recover)
+        self.assertIn("github.event.workflow_run.event == 'pull_request'", recover)
+        self.assertNotIn("merge_group", recover)
+        self.assertIn("github.event.workflow_run.event == 'merge_group'", probe)
+        self.assertNotIn("issues: write", recover)
+        self.assertNotIn("issues: write", probe)
+        self.assertNotIn("actions: write", probe + record)
+        self.assertIn("    permissions:\n      actions: read\n      contents: read\n      issues: write\n", record)
+        self.assertIn("SWARMREADY_CI_OPERATION: record", record)
         for name in ("actionlint", "concurrency", "maintenance", "native-engine", "typescript", "validate"):
             self.assertIn(f".github/workflows/{name}.yml", workflow)
 

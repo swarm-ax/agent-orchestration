@@ -27,15 +27,23 @@ function isExplicitTimeout(error: Error | undefined): boolean {
     return true;
   const cause = error?.cause;
   if (!(cause instanceof Error)) return false;
+  if (isAbortSignalTimeout(cause)) return true;
   // Node wraps the original exception. Require a timeout identity, not a log substring.
   if (cause.name === "Error") {
-    if ("code" in cause) return cause.code === "ETIMEDOUT" || cause.code === "SQLITE_BUSY";
+    if ("code" in cause)
+      return (
+        cause.code === "ETIMEDOUT" ||
+        cause.code === "SQLITE_BUSY" ||
+        (cause.code === "ERR_SQLITE_ERROR" && "errcode" in cause && cause.errcode === 5)
+      );
     return /^Test timed out(?: after \d+ms)?$/iu.test(cause.message);
   }
-  return (
-    isAbortSignalTimeout(cause) ||
-    (cause.name === "AbortError" && isAbortSignalTimeout(cause.cause))
-  );
+  return cause.name === "AbortError" && isAbortSignalTimeout(cause.cause);
+}
+
+function isTopLevelHookFailure(data: Extract<TestEvent, { type: "test:fail" }>["data"]): boolean {
+  const { error } = data.details;
+  return data.name === data.file && "failureType" in error && error.failureType === "hookFailed";
 }
 
 export default async function* failureReporter(
@@ -46,6 +54,15 @@ export default async function* failureReporter(
     if (type === "test:dequeue" && data.entryFile !== undefined)
       event = { kind: "started", name: data.name };
     if (type === "test:summary" && data.file !== undefined) event = { kind: "summary" };
+    // Node emits top-level hook failures separately, without a test:complete event.
+    if (type === "test:fail" && isTopLevelHookFailure(data))
+      event = {
+        kind: "failure",
+        name: data.name,
+        finishedAt: Date.now(),
+        duration: data.details.duration_ms,
+        timeout: false,
+      };
     if (type === "test:complete" && !data.details.passed) {
       const { error, duration_ms: duration } = data.details;
       // This rollup duplicates failures already emitted by the children.
