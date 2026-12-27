@@ -62,7 +62,7 @@ export function gatePass(
   const ledger = indexedLedger(scope);
   if (ledger === undefined) return () => [];
   const { now, micros } = clock(flags, scope);
-  const inputs = new Map<string, PyJson>([["policy", patterns]]);
+  const inputs = new Map<string, PyJson>([["policy", patterns.map<PyJson>((pattern) => pattern)]]);
   const grants = new Map<string, PyJson>();
   if (prod !== undefined) {
     const { mode, windowMode, incident, until } = prod;

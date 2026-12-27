@@ -172,7 +172,7 @@ export type Gate = {
   repo: () => string;
   now: () => { stamp: string; micros: number };
   inputs: () => PyJson;
-  inputDigest?: string;
+  inputDigest?: string | undefined;
   retryAfter: string | null;
   grants: PyObject;
   manual?: string; // `passed(manual=...)`

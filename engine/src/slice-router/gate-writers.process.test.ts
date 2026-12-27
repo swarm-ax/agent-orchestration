@@ -114,7 +114,7 @@ const cases: Case[] = [
   },
   {
     name: "prod-check leaves an unrelated hold in place",
-    args: ["prod-check", ...target],
+    args: ["prod-check", ...target, ...nowFlag],
     state: surfacePending,
   },
   {

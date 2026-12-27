@@ -149,7 +149,7 @@ function surfaceGate(
     root: checkoutRoot(env.cwd, scope.env),
     ...(rawNow === "" ? {} : { now: flagStamp(rawNow) }),
     inputs: new Map<string, PyJson>([
-      ["rules", triggers],
+      ["rules", triggers.map<PyJson>((trigger) => trigger)],
       ["preference", pref],
       ["policy", policy.fields.get("Conversations") ?? null],
     ]),

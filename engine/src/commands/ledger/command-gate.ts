@@ -37,7 +37,7 @@ export function prepareCommandGate(
     };
   };
   precheckGate({ env, ledger, assets, ref: decision.label ?? "", repo }, now().stamp, true);
-  const inputDigest = decision.inputs === null ? {} : { inputDigest: gateDigest(decision.inputs) };
+  const inputDigest = decision.inputs === null ? undefined : gateDigest(decision.inputs);
   return () => {
     const notes: string[] = [];
     try {
@@ -49,7 +49,7 @@ export function prepareCommandGate(
           repo: () => repo,
           now,
           inputs: () => null,
-          ...inputDigest,
+          inputDigest,
           retryAfter: null,
           grants: new Map(decision.grants),
           ...(decision.manual === undefined ? {} : { manual: decision.manual }),
