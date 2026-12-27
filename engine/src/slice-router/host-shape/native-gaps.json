@@ -5,6 +5,22 @@
     "owner": "#618"
   },
   {
+    "args": [
+      "review-round",
+      "--brief",
+      "--ref",
+      "item-7",
+      "--repo-dir",
+      ".",
+      "--base",
+      "{base}",
+      "--head",
+      "{head}"
+    ],
+    "reason": "The explicit-range brief runs in Node through Slice B. Native review-round activation is tracked separately.",
+    "owner": "#618"
+  },
+  {
     "args": ["review-round", "--self", "--ref", "item-7", "--run-id", "pass-1"],
     "reason": "review-round is in NODE_SLICES (slice-b-native.ts defers it to Python on the native binary) pending scriptc cleanup (#2015/#2023) and Wave 6 P10b native activation.",
     "owner": "#617 / Lane 5"
