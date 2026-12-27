@@ -1,5 +1,12 @@
 // Byte-faithful port of provider line-editing primitives from orch_assets_edit.py (K2b, #618).
-import { lstrip, splitLines, strip, stripComment, type YamlMap } from "../../core/yaml.ts";
+import {
+  lstrip,
+  splitLines,
+  strip,
+  stripComment,
+  type YamlMap,
+  type YamlValue,
+} from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { deferNow } from "../shared/result.ts";
@@ -15,6 +22,14 @@ export type YamlFieldValue =
 export type ProviderFields =
   | ReadonlyMap<string, YamlFieldValue>
   | Readonly<Record<string, YamlFieldValue>>;
+
+// Rebuild recursive containers in the renderer’s union. Native arrays retain their element layout.
+export const toFieldValue = (v: YamlValue): YamlFieldValue => {
+  if (!(v instanceof Map)) return Array.isArray(v) ? v.map(toFieldValue) : v;
+  const o: Map<string, YamlFieldValue> = new Map();
+  v.forEach((x, k) => o.set(k, toFieldValue(x)));
+  return o;
+};
 
 const updatedLine = pythonRegex(String.raw`^updated:\s*`);
 const versionLine = pythonRegex(String.raw`^version:\s*`);
