@@ -1,15 +1,4 @@
-// `orch_identity_admission.validate_effect` (B7): the guard every landing write passes right before
-// its effect. Python's body is the identity admission layer the retire table retires (§4 no. 4):
-// the change's shadow-router state, the bundle it rebuilds and the file stamps it took at
-// admission. The port keeps its pure drift check, a `--head` the live range does not carry, and
-// its policy check over the assets land-check reads: those values, read again right before the
-// effect, must equal the ones it decided from, a file it cannot read holds, and so does a changed
-// file whose values land-check reads hold a number, which the engine cannot tell an int from a
-// float in. A live range that
-// moved, closed, went draft or changed its linked issue set holds before this guard, in
-// `verify_live_range` or the read itself (B6f2). Not detected: a change in `.git`, the checkout's
-// `AGENTS.md` or `.agents/orchestration.md`, assets values land-check does not read, or the
-// ledger's identity evidence.
+// Revalidate the admitted policy and checkout before each landing effect.
 import { parseYaml, preference } from "../../../core/entry.ts";
 import type { YamlMap, YamlValue } from "../../../core/entry.ts";
 import { optStr } from "../command.ts";
@@ -65,10 +54,19 @@ function landingView(text: string): { view: string; numbers: boolean } | undefin
   let map: YamlMap = new Map();
   if (assets instanceof Map) map = assets;
   const numbers = { seen: false };
+  const policy: YamlMap = new Map();
+  for (const key of map.keys()) {
+    const value = map.get(key);
+    if (key !== "updated" && key !== "followups" && value !== null && value !== undefined)
+      policy.set(key, value);
+  }
   const values = [...READ.map((key) => preference(map, key)), map.get("harnesses") ?? undefined];
   return {
-    view: values.map((value) => canonical(value, numbers)).join("\n"),
-    numbers: numbers.seen,
+    view: canonical(policy, { seen: false }),
+    numbers: values.some((value) => {
+      canonical(value, numbers);
+      return numbers.seen;
+    }),
   };
 }
 

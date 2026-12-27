@@ -1,7 +1,7 @@
 // The production `Locks` (#1624): Python's landing locks are `.lock.sqlite` files `_sqlite_lock`
 // takes, and these take the same files through the engine's lock database. Python's `_open_lock_db`
 // checks come first, so an unusable file gives the same `LandingLockUnusable` text.
-import { closeSync, constants, lstatSync, openSync } from "node:fs";
+import { closeSync, constants, lstatSync, openSync, readFileSync } from "node:fs";
 
 import { Defer } from "../../review/report-text.ts";
 import { tryLockDb } from "../../shared/lock-db.ts";
@@ -57,8 +57,39 @@ export function deferOnUnsafeSidecars(path: string): void {
   }
 }
 
-function tryLock<T>(path: string, work: () => T): { readonly value: T } | undefined {
+// A writer may already own the database. On Linux the kernel lock table lets us
+// wait without taking even SQLite's shared read lock. This is only a contention
+// hint: the real lock and the in-lock ledger verification remain authoritative.
+function writerActive(path: string): boolean {
+  try {
+    closeSync(openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK));
+    if (process.platform !== "linux") return false;
+    const info = lstatSync(path, { bigint: true });
+    const dev = info.dev;
+    const major = ((dev >> 8n) & 0xfffn) | ((dev >> 32n) & 0xfffff000n);
+    const minor = (dev & 0xffn) | ((dev >> 12n) & 0xffffff00n);
+    const hex = (value: bigint) => value.toString(16).padStart(2, "0");
+    const key = " " + hex(major) + ":" + hex(minor) + ":" + String(info.ino) + " ";
+    return readFileSync("/proc/locks", "utf8")
+      .split("\n")
+      .some((line) => line.includes(" WRITE ") && line.includes(key));
+  } catch {
+    // Missing database or unavailable procfs. check() handles file errors.
+    return false;
+  }
+}
+
+function tryLock<T>(
+  path: string,
+  work: () => T,
+  before?: () => void,
+): { readonly value: T } | undefined {
   if (!path.endsWith(".lock.sqlite")) throw new Defer("Python takes this landing lock with flock");
+  if (before) {
+    const busy = writerActive(path);
+    before();
+    if (busy) return undefined;
+  }
   check(path);
   let handle;
   try {
@@ -76,11 +107,11 @@ function tryLock<T>(path: string, work: () => T): { readonly value: T } | undefi
 }
 
 /** The landing locks; `lock` tries every 50 ms without limit, as `bounded_file_lock` without a deadline. */
-export const nodeLocks = (clock: Pick<SleepClock, "sleep">): Locks => ({
-  tryLock,
+export const nodeLocks = (clock: Pick<SleepClock, "sleep">, before?: () => void): Locks => ({
+  tryLock: (path, work) => tryLock(path, work, before),
   lock<T>(path: string, work: () => T): T {
     for (;;) {
-      const held = tryLock(path, work);
+      const held = tryLock(path, work, before);
       if (held !== undefined) return held.value;
       clock.sleep(0.05);
     }
