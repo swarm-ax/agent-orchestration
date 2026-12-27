@@ -1,5 +1,26 @@
 # Orchestrator changelog
 
+## 0.146.6
+
+- Hold same-family reviewer selection when a partial offer list omits a potentially usable cross-family provider whose availability cannot be verified. Recognize compact quota offsets and unambiguous Unicode provider names in the discovery cache.
+- Resolve provider aliases consistently when checking emergency reviewer access and binding reviewer receipts.
+- Use the shared provider view when selecting without a reference, preserving dispatch aliases and showing spare quota before candidate notes.
+- Select implementers natively for tracked repository items with automatic, explicit or omitted run IDs. Only requests with a run ID record a receipt.
+- Select reviewers and implementers natively for tracked items in simple plans. Leave plans with orchestration markers, sidecars or unsupported cells to Python.
+- Match full reviews across commits in native `land-check`, honor amended rounds and report unresolved findings before landing.
+- Handle `dispatch-check --repo-name` natively when `--selection` is present and the named repository (or alias) matches the receipt, deferring mismatches, shadowed ledgers, shorthand receipts, and non-selection forms to Python.
+- Read calibration history with the current time and valid model avoidance lists in the native engine when ledger caching is disabled.
+- Route supported T3 and Codex snapshot forms through the released engine by default.
+- Fail the released-engine health report on any handler failure, including a single recorded call.
+- Handle first-time `dispatch-check --selection` checks for an orchestrator receipt with exact shorthand and unambiguous repository scope, including the identity advisory and binding rows.
+- Support explicit `worktrees --retire` in the engine, including branch filters and GitHub evidence. Recheck each checkout immediately before unforced removal.
+- Pin the verified engine 0.146.5 binaries and Node 26 bundle.
+- Decode backlog forge observations and rotated ledger evidence with microsecond timestamp precision.
+- Add native backlog formatting for supported ledger-only queries and defer plan-backed queries to Python.
+- Admit engine backlog configuration in one step before ranking, deferring numbers, unknown keys and very deep YAML that Python reads differently. No command is newly released.
+- Handle explicit checkout directories in native `log`, including checkout-derived repository names, refs, and implementer HEAD. Accept attempt notes and other ignored friction fields, and honor alternate attempt ledger paths.
+- Guard native retro policy and severity values and defer unlistable plan or ledger directories before writing (Part of #618).
+
 ## 0.146.5
 
 - Capture unfiltered provider discovery with a native PostToolUse hook or a harness export at `AO_HARNESS_DISCOVERY_FILE`. Use an unambiguous local profile when available and keep verified snapshots usable during temporary refresh failures.
