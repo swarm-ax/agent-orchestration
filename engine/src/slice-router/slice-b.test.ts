@@ -195,3 +195,17 @@ void test("shadow FORMS accepts only read-only scope forms", () => {
     );
   }
 });
+
+for (const dispatch of [dispatchSliceB, dispatchSliceBNative]) {
+  void test(`${dispatch.name} defers an unavailable route before executing scope`, () => {
+    const blocked = ctx(
+      { env: { HOME: box, AO_ENGINE: "python" }, allowPython: false },
+      { exec: () => assert.fail("scope tried to execute git") },
+    );
+    assert.deepEqual(dispatch("scope", ["--base", repo.base], blocked), {
+      status: "defer",
+      reason: "Python is unavailable in this release",
+    });
+    assert.equal(dispatch("scope", ["--base", repo.base], ctx()).status, "handled");
+  });
+}

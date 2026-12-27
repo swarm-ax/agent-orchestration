@@ -6,6 +6,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { engineDir } from "../../rpc-wire.ts";
 import { DEFAULT_ENGINE, pythonRefusal, type RuntimeOptions } from "../../slice-router/router.ts";
 import { deferNow } from "../selection/types.ts";
+import { plainMapping } from "./check-yaml.ts";
 import { readIfPresent } from "./files.ts";
 import { finish, type OpsContext } from "./result.ts";
 
@@ -14,11 +15,18 @@ export type { RuntimeOptions } from "../../slice-router/router.ts";
 export function alternateCheckAssets(path: string, max: number, options: RuntimeOptions): YamlMap {
   const text = readIfPresent(path, max);
   if (text === undefined) return deferNow("catalog and assets checks need Python");
-  const loaded = parseAssets(text, path);
-  if (!loaded.ok) return deferNow(loaded.message);
-  if (preference(loaded.assets, "runtime.engine") === "python")
+  let assets: YamlMap;
+  try {
+    assets = plainMapping(text);
+  } catch (error) {
+    const loaded = parseAssets(text, path);
+    // The permissive reader is only used to resolve a pin when the check gate refuses the file.
+    if (!loaded.ok || preference(loaded.assets, "runtime.engine") !== "python") throw error;
+    assets = loaded.assets;
+  }
+  if (preference(assets, "runtime.engine") === "python")
     finish(1, [], `error: ${pythonRefusal(options)}\n`);
-  return loaded.assets;
+  return assets;
 }
 
 // Python's `ENGINE_CLI_SOURCES`.

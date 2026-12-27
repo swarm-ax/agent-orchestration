@@ -158,7 +158,7 @@ export function dispatchSliceA(
   ctx: SliceAContext,
 ): SliceAResult {
   const route = routeCommand(command, ctx.route);
-  if (route.runtime === "python-bridge") return defer(route.reason);
+  if (route.runtime !== "native" && route.runtime !== "node") return defer(route.reason);
   if (!(SLICE_A_COMMANDS as readonly string[]).includes(command))
     return defer("not a Slice A command");
   try {

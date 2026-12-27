@@ -9,7 +9,15 @@ import {
   type YamlValue,
 } from "../core/entry.ts";
 import { lossy, lossyEnvironment } from "../rpc-wire.ts";
-import { runtimeSettings, type Env, type RuntimeOptions, type RuntimeSettings } from "./router.ts";
+import {
+  NODE_SLICES,
+  runtimeSettings,
+  type Env,
+  type RouteContext,
+  type RuntimeOptions,
+  type RuntimeSettings,
+} from "./router.ts";
+import type { WireOptions } from "./wire.ts";
 
 export function readFile(path: string): Uint8Array | undefined {
   let fd = -1;
@@ -92,4 +100,19 @@ export function optedIn(
     runtimeSettings(loaded.assets, { ...env, _AO_RELEASED: undefined }, options).engine ===
       "python";
   return { assets: loaded.assets, engine: settings.engine, released };
+}
+
+export function routeContext(assets: unknown, env: Env, options: WireOptions): RouteContext {
+  const { defaultEngine, allowPython, lastPython, selectCapture } = options;
+  return {
+    assets,
+    env,
+    ...(defaultEngine === undefined ? {} : { defaultEngine }),
+    ...(allowPython === undefined ? {} : { allowPython }),
+    ...(lastPython === undefined ? {} : { lastPython }),
+    ...(selectCapture === undefined ? {} : { selectCapture }),
+    nativeAvailable: options.native,
+    nodeAvailable: options.node,
+    nodeSlices: options.nodeSlices ?? NODE_SLICES,
+  };
 }

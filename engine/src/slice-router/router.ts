@@ -59,12 +59,10 @@ export const NODE_SLICES: readonly string[] = ["review-round"];
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
+/** Caller-selected engine default and bridge admission. Migration metadata must fit on one line. */
 export interface RuntimeOptions {
-  /** The caller's default when neither the environment nor assets selects an engine. */
   defaultEngine?: "python" | "ts";
-  /** Whether this caller can hand work to the Python bridge. Defaults to true. */
   allowPython?: boolean;
-  /** Single-line release tag and migration reference supplied by the caller retiring Python. */
   lastPython?: { tag: string; migrationReference: string };
 }
 
@@ -74,10 +72,8 @@ export function pythonRefusal({ lastPython }: RuntimeOptions): string {
   const reason = "Python is unavailable in this release";
   if (lastPython === undefined) return reason;
   const { tag, migrationReference } = lastPython;
-  return (
-    `${reason}\naction: install the last Python release with ` +
-    `npx skills add swarm-ax/agent-orchestration@${tag} or see ${migrationReference}`
-  );
+  const command = `npx skills add swarm-ax/agent-orchestration@${tag}`;
+  return `${reason}\naction: install the last Python release with ${command} or see ${migrationReference}`;
 }
 
 export interface RouteContext extends RuntimeOptions {
@@ -126,33 +122,40 @@ function preference(assets: unknown, path: string): unknown {
   return value;
 }
 
-function runtimeErrors(engine: unknown, native: unknown, override: string | undefined, env: Env) {
-  const errors: string[] = [];
-  if (engine !== ABSENT && !isEngine(engine))
-    errors.push("set preferences.runtime.engine to python, hybrid or ts");
-  if (native !== ABSENT && typeof native !== "boolean")
-    errors.push("set preferences.runtime.native to true or false");
-  if (override !== undefined && !isEngine(override))
-    errors.push("unset AO_ENGINE or use python, hybrid or ts");
-  const nativeOverride = env.AO_NATIVE;
-  if (nativeOverride !== undefined && !["", "0", "1"].includes(nativeOverride))
-    errors.push("unset AO_NATIVE or use 0 or 1");
-  return errors;
-}
-
 /** Port of `orch_check.runtime_settings`: an explicit python pin always wins. */
 export function runtimeSettings(
   assets: unknown,
   env: Env,
   options: RuntimeOptions = {},
 ): RuntimeSettings {
-  const { defaultEngine = DEFAULT_ENGINE, allowPython = true } = options;
+  const errors: string[] = [];
   const engine = preference(assets, "runtime.engine");
   const native = preference(assets, "runtime.native");
+  if (engine !== ABSENT && !isEngine(engine))
+    errors.push("set preferences.runtime.engine to python, hybrid or ts");
+  if (native !== ABSENT && typeof native !== "boolean")
+    errors.push("set preferences.runtime.native to true or false");
   const override = env.AO_ENGINE === "" ? undefined : env.AO_ENGINE;
-  if (!allowPython && (engine === "python" || override === "python"))
+  if (override !== undefined && !isEngine(override))
+    errors.push("unset AO_ENGINE or use python, hybrid or ts");
+  const nativeOverride = env.AO_NATIVE;
+  if (nativeOverride !== undefined && !["", "0", "1"].includes(nativeOverride))
+    errors.push("unset AO_NATIVE or use 0 or 1");
+  return chooseEngine(engine, native, override, env, options, errors);
+}
+
+function chooseEngine(
+  engine: unknown,
+  native: unknown,
+  override: string | undefined,
+  env: Env,
+  options: RuntimeOptions,
+  errors: readonly string[],
+): RuntimeSettings {
+  const { defaultEngine = DEFAULT_ENGINE, allowPython = true } = options;
+  const python = engine === "python" || override === "python";
+  if (!allowPython && python)
     return { engine: defaultEngine, native: false, error: pythonRefusal(options) };
-  const errors = runtimeErrors(engine, native, override, env);
   if (errors.length > 0)
     return {
       engine: defaultEngine,
@@ -166,8 +169,7 @@ export function runtimeSettings(
     defaultEngine === "python" && allowPython && env._AO_RELEASED === "1"
       ? "hybrid"
       : defaultEngine;
-  const requested =
-    pin === "python" || exported === "python" ? "python" : (exported ?? pin ?? fallback);
+  const requested = python ? "python" : (exported ?? pin ?? fallback);
   return { engine: requested, native: native !== false && env.AO_NATIVE !== "0", error: null };
 }
 

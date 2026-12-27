@@ -1,4 +1,13 @@
-/** TypeScript CLI dispatch. Returning `undefined` hands the command to an enabled Python bridge. */
+/**
+ * The CLI end of the slice router: runs a Slice A or Slice C command in TypeScript when the
+ * settings opt in, and returns `undefined` to hand work to an enabled Python bridge. The default
+ * engine is `python`, so a host without `preferences.runtime.engine` or `AO_ENGINE` changes nothing:
+ * nothing past the assets file is read, no handler module is loaded and nothing is written. A
+ * followed command (`review-round` on Node, #617) stays Python's: its hook runs Python itself and
+ * then completes what TypeScript adds after it, or returns `undefined` so `main` runs Python alone.
+ * Under `hybrid`, a sampled call of a write-free form is answered by Python and compared (`shadow.ts`);
+ * an uncompared call gets the engine's answer only for a proven form (`stages.ts`).
+ */
 import { writeSync } from "node:fs";
 
 import type { ReadBytes } from "../core/entry.ts";
@@ -6,7 +15,6 @@ import { captureDispatch, type Captured } from "../dispatcher.ts";
 import { deferHealthNote, failureNote, discoveryOutput } from "./failure-note.ts";
 import { recordCall, recordStateExists, type Outcome } from "./record.ts";
 import {
-  NODE_SLICES,
   PORTED_COMMANDS,
   pythonRefusal,
   routeCommand,
@@ -16,9 +24,23 @@ import {
 } from "./router.ts";
 import { compare, countRun, due, type Comparison } from "./shadow.ts";
 import { approved, PROVEN } from "./stages.ts";
-import { encodingProblem, knownAssetsPath, optedIn, readFile, wireAssets } from "./wire-assets.ts";
+import {
+  encodingProblem,
+  knownAssetsPath,
+  optedIn,
+  readFile,
+  routeContext,
+  wireAssets,
+} from "./wire-assets.ts";
 import { resetWrite, writeGuard } from "./wrote.ts";
 
+/** What the running executable is: the native binary has no Node, the Node source has no native. */
+interface Hosting {
+  native: boolean;
+  node: boolean;
+}
+
+/** A dispatcher result, the shape Slice A and Slice C share. */
 type Dispatched =
   | { status: "handled"; exitCode: number; stdout: string; stderr: string }
   | { status: "defer"; reason: string };
@@ -40,9 +62,7 @@ type BridgeHook = (
   | { status: "exit"; code: number }
   | { status: "run"; argv: string[]; pythonPrefix?: readonly string[] | undefined };
 
-export interface WireOptions extends RuntimeOptions {
-  native: boolean;
-  node: boolean;
+export interface WireOptions extends Hosting, RuntimeOptions {
   /** Loads the handlers when TypeScript can answer. */
   load: () => Promise<Dispatch>;
   /** Commands Python runs and a hook follows, once the settings opt in. */
@@ -128,11 +148,8 @@ async function timed(
   try {
     const dispatch = await options.load();
     const before = Date.now();
-    const result = dispatch(command, argv, {
-      route,
-      cwd,
-      ...(assetsPath === undefined ? {} : { assetsPath }),
-    });
+    const context = assetsPath === undefined ? { route, cwd } : { route, cwd, assetsPath };
+    const result = dispatch(command, argv, context);
     return { result, ms: Date.now() - before };
   } catch (error) {
     // A form the engine only compares must not fail with it.
@@ -310,26 +327,8 @@ function bridgeCall(
   return options.beforeRun(argv, { ...ctx, stdout: options.stdout, stderr: options.stderr });
 }
 
-function routeContext(assets: unknown, env: Env, options: WireOptions): RouteContext {
-  const { defaultEngine, allowPython, lastPython, selectCapture } = options;
-  return {
-    assets,
-    env,
-    ...(defaultEngine === undefined ? {} : { defaultEngine }),
-    ...(allowPython === undefined ? {} : { allowPython }),
-    ...(lastPython === undefined ? {} : { lastPython }),
-    ...(selectCapture === undefined ? {} : { selectCapture }),
-    nativeAvailable: options.native,
-    nodeAvailable: options.node,
-    nodeSlices: options.nodeSlices ?? NODE_SLICES,
-  };
-}
-
-async function withoutPython(
-  argv: readonly string[],
-  options: WireOptions,
-  env: Env,
-): Promise<number> {
+async function withoutPython(argv: readonly string[], options: WireOptions): Promise<number> {
+  const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
   const encoding = encodingProblem(argv, env, cwd);
   if (encoding !== undefined) return refuse(options, encoding);
@@ -362,10 +361,10 @@ export async function runPorted(
   argv: readonly string[],
   options: WireOptions,
 ): Promise<number | undefined> {
+  if (options.allowPython === false) return withoutPython(argv, options);
   const command = argv[0];
   const started = Date.now();
   const env = options.env ?? process.env;
-  if (options.allowPython === false) return withoutPython(argv, options, env);
   const follow = command === undefined ? undefined : options.follow?.get(command);
   if (command === undefined || (!ported.has(command) && follow === undefined)) return undefined;
   const read = options.read ?? readFile;

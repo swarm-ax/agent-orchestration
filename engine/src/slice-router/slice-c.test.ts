@@ -451,3 +451,28 @@ void test(
     });
   },
 );
+
+void test("Slice C defers an unavailable route before writing a ledger row", () => {
+  withSandbox((dir, ctx) => {
+    const state = join(dir, ".local/state/agent-orchestration");
+    mkdirSync(state, { recursive: true });
+    writeFileSync(join(state, "host-id"), "0123456789abcdef0123456789abcdef\n");
+    const row = (
+      "--event select --repo r --complexity trivial --risk low --provider p --model m" +
+      " --effort low --role reviewer"
+    ).split(" ");
+    const base = ctx({ skillVersion: "1.2.3" });
+    const blocked = route({
+      env: { ...base.route.env, AO_ENGINE: "python" },
+      allowPython: false,
+    });
+    const result = dispatchSliceC("log", row, { ...base, route: blocked });
+    const touched = existsSync(join(dir, "ledger.jsonl"));
+    assert.deepEqual(
+      [result, touched],
+      [{ status: "defer", reason: "Python is unavailable in this release" }, false],
+    );
+    assert.equal(dispatchSliceC("log", row, base).status, "handled");
+    assert.ok(existsSync(join(dir, "ledger.jsonl")));
+  });
+});
