@@ -90,6 +90,19 @@ await runCases([
     ...configured,
     env: (box) => ({ ...configured.env(box), AO_LEDGER_INDEX: "1", AO_ENGINE: "ts" }),
   }),
+  d("handback defers a T3 receipt budget overlay", [query("item-1")], {
+    ...configured,
+    home: {
+      "assets.yaml": [
+        "preferences: {ledger: {index: false}}",
+        "harnesses:",
+        "  t3:",
+        "    preferences: {handback: {summary_bytes: 300}}",
+        "",
+      ].join("\n"),
+    },
+    env: (box) => ({ ...configured.env(box), T3CODE_THREAD_ID: "t-1" }),
+  }),
   d("handback defers an archived pointer with a different field order", [query("item-1")], {
     ...configured,
     setup: (box) => {

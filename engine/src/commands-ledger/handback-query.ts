@@ -100,6 +100,14 @@ export function handbackQuery(
   }
   if (climbs(env.assetsPath) || env.assetsPath.endsWith("/")) deferNow("assets path needs Python");
   const assets = logAssets(env.cwd, env.assetsPath, vars, true);
+  // logAssets already guards overlays of ledger settings, including aliases and index options.
+  const harnesses = assets.assets.get("harnesses");
+  if (harnesses instanceof Map)
+    for (const scope of harnesses.values()) {
+      const preferences = scope instanceof Map ? scope.get("preferences") : undefined;
+      if (preferences instanceof Map && preferences.has("handback"))
+        deferNow("handback harness preferences need Python");
+    }
   if (vars.AO_LEDGER_INDEX !== "0" && preference(assets.assets, "ledger.index") !== false) {
     if (!assets.present) {
       requireEmptySandbox(env);
