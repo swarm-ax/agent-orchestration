@@ -349,7 +349,7 @@ for (const phase of ["defer", "throw"]) {
       result(first);
       const bytes = read(receipt());
       const saved = parse(bytes);
-      assert.ok(saved.fingerprint);
+      assert.ok(typeof saved.fingerprint === "string" && saved.fingerprint.length > 0);
       const reservation = { fingerprint: saved.fingerprint, ledger };
       unlinkSync(receipt());
       unlinkSync(join(root, ".sweep"));

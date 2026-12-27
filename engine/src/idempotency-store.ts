@@ -158,7 +158,7 @@ export const fileFlock: IdempotencyBackend = (root, key, days, reservation, invo
   const path = join(root, name + ".json");
   const now = Date.now(),
     expiry = now - days * 86400000;
-  let pending = false;
+  const state = { published: false };
   let outcome: Outcome;
   try {
     fs.accessSync(flock, fs.constants.X_OK);
@@ -184,15 +184,15 @@ export const fileFlock: IdempotencyBackend = (root, key, days, reservation, invo
       }
       const output = withBeforeWrite(() => {
         publish(path, receiptText(reservation));
-        pending = true;
+        state.published = true;
       }, invoke);
-      if (!output) return pending ? { code: -32603 } : undefined;
+      if (!output) return state.published ? { code: -32603 } : undefined;
       publish(path, receiptText({ ...reservation, ...output }));
-      pending = true;
+      state.published = true;
       return { result: output.result };
     });
   } catch {
-    return pending ? { code: -32603 } : undefined;
+    return state.published ? { code: -32603 } : undefined;
   }
   if (outcome && "result" in outcome) {
     try {
