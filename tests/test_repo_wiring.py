@@ -316,6 +316,16 @@ with patch.object(test_scratch, "SHARED_ROOTS", ()), \\
             self.assertEqual(Path(suite_res["tmpdir"]).parent, nested)
             self.assertEqual(Path(suite_res["worker_root"]), nested)
 
+            sibling = outer.with_name(f"{outer.name}-evil")
+            sibling.mkdir()
+            seen.unlink()
+            with patch.dict(os.environ, TMPDIR=str(sibling)), \
+                    patch.object(performance_workers, "ENTRY", fake_entry):
+                performance_workers.run_profile_workers([["t5"]])
+            row = json.loads(seen.read_text(encoding="utf-8").strip())
+            self.assertNotEqual(Path(row["managed"]), outer)
+            self.assertEqual(Path(row["managed"]).parent, self.scratch_dir / self.user)
+
 
 if __name__ == "__main__":
     unittest.main()
