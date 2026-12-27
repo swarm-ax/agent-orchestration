@@ -194,6 +194,9 @@ export function nodeCompositorPorts(
       if (state !== undefined && state !== "") inputs.push(exp(state));
       verifyInputs = nr.watchInputs(dirOf(a), inputs, o.env, ld.named(a, "target"));
       const [as, lr] = [rh.readAssetsFile(ap, true), files.realpath(lp)];
+      // Validate only global pools here. Legacy association holds inspect harness overlays first.
+      const providers = as.map.get("providers");
+      if (Array.isArray(providers)) ld.checkedView(new Map([["providers", providers]]));
       const env: Env = Object.assign({}, envO, { out: emit, assets: as.map });
       nf.p9a.minimalIdentityRouter(as.map, null);
       let repoDir = exp(ld.optStr(a, "repo") ?? ".");
@@ -285,7 +288,6 @@ export function nodeCompositorPorts(
       nf.p9a.nodeLandingPrecheck(envO)(ctx);
       if (ld.named(a, "clear_followup")) rh.defer("--clear-followup");
       if (pol.lp.signal !== "none") rh.defer("live attestation");
-      ld.checkView(pol.assets);
       const catalog = nr.loadCat(pre, existsSync);
       const now = nr.nowOf(pol.lp.now);
       if (ld.given(a, "available")) ld.standingEmergencyAccess(pol.assets, catalog, now);

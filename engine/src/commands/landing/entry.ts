@@ -24,5 +24,5 @@ export * from "./target-gather.ts";
 export * from "./target-project.ts";
 export * from "./target-reader.ts";
 export { yamlToPlain } from "./review-exceptions.ts";
-export { checkView } from "../../reviewer-selection/exposed.ts";
+export { checkedView } from "../../reviewer-selection/provider-view.ts";
 export { standingEmergencyAccess } from "../../reviewer-selection/emergency-grants.ts";

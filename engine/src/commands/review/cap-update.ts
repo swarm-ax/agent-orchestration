@@ -8,7 +8,7 @@ import { pyRepr } from "../../core/entry.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import {
   discovery,
-  exposedModels,
+  reviewOffers,
   families,
   family,
   loadCatalog,
@@ -117,15 +117,19 @@ function implementerModel(row: Row, catalog: ReturnType<typeof loadCatalog>) {
 function qualifies(row: Row, input: UpdateInput, ports: UpdatePorts): boolean {
   const catalog = loadCatalog(input.catalogPath, input.assetsPath);
   const author = implementerModel(row, catalog);
-  const offers = discovery(input.discovery);
-  const offered = families(exposedModels(catalog, input.assets, offers));
+  const { assets, offers, poolId, models } = reviewOffers(
+    catalog,
+    input.assets,
+    discovery(input.discovery),
+  );
+  const offered = families(models);
   const given = typeof input.risk === "string" && input.risk !== "" ? input.risk : "low";
   const risk = truthy(input.required) ? "high" : given;
   const scoped = truthy(input.ledgerPath) && truthy(input.repo) && truthy(input.ref);
   const rows = scoped ? ports.scopeRows() : [];
   const scope = { risk, base: input.base, head: input.head, rows };
   const floor = reviewerFloor(catalog, input.assets, author.get("id"), scope);
-  const usable = families(usableModels(catalog, input.assets, offers, input.now, floor));
+  const usable = families(usableModels(catalog, assets, offers, input.now, floor, poolId));
   const named = family(author);
   const explicit = explicitCrossFamily(input.parsed);
   const same = sameFamilyAllowed(input.required, input.options, explicit, offered, named, usable);

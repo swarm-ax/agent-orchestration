@@ -270,3 +270,28 @@ void test("acceptedUpdate matches Python where the reviewer floor decides a same
   const ops: Op[] = sample(floorArb, 400, 617_54).map((item) => ["accepted", item]);
   compare(ops, { accepted }, body, ['["ok",[null,', '["ok",[0,', '["ok",[1,', '"scopeRows"']);
 });
+
+void test("acceptedUpdate applies the shared provider's policy to an alias", () => {
+  const [seed] = sample(floorArb, 1, 618);
+  const ops: Op[] = [true, false].map((pay_per_use) => [
+    "accepted",
+    {
+      ...seed,
+      rounds: [
+        {
+          ...sample(update, 1, 618)[0],
+          implementer: "alpha-one-mini",
+          model: "alpha-two",
+          family: "alpha",
+          relation: "same-family",
+        },
+      ],
+      options: OPTIONS,
+      parsed: { "Review-options": { cross_family_high_risk: true } },
+      scope: [TRIVIAL],
+      assets: { providers: [{ id: "lab", aliases: ["route"], pay_per_use }] },
+      discovery: "route:beta-one",
+    },
+  ]);
+  compare(ops, { accepted }, body, ['["ok",[null,', '["ok",[0,']);
+});

@@ -153,7 +153,11 @@ function catalogInfo(cat: Cat, assets: YamlMap, av: Strs | null) {
   const pCat = cat === null ? null : isMapCat ? p7a.yamlToPlain(cat, sel.catalogScalar) : cat;
   if (!(isMapCat ? cat.size > 0 : truthy(cat)) || av === null)
     return { pCat, fams: [] as string[] };
-  const exp = sel.exposedModels(isMapCat ? (cat as YamlMap) : (toYaml(cat) as YamlMap), assets, av);
+  const { models: exp } = sel.reviewOffers(
+    isMapCat ? (cat as YamlMap) : (toYaml(cat) as YamlMap),
+    assets,
+    av,
+  );
   return { pCat, fams: exp ? [...sel.families(exp)].sort(cpOrder) : [] };
 }
 
