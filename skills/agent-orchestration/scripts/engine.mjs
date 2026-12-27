@@ -14,9 +14,9 @@ var __export = (target3, all) => {
 };
 
 // src/core/yaml-decimals.ts
-function markDecimal(parent, key3, decimal3) {
+function markDecimal(parent, key3, decimal4) {
   let keys2 = wholeDecimals.get(parent);
-  if (decimal3) {
+  if (decimal4) {
     if (keys2 === void 0) wholeDecimals.set(parent, keys2 = /* @__PURE__ */ new Set());
     keys2.add(key3);
   } else keys2?.delete(key3);
@@ -350,6 +350,7 @@ function blockList(lines, start, indent, options) {
 }
 function block(lines, start, indent, options) {
   const content = lines[start]?.[1] ?? "";
+  options.block?.(content, lines[start + 1], indent);
   if (ownLineFlow(content, "[") || ownLineFlow(content, "{"))
     return [value(content, options), start + 1];
   if (content.startsWith("- ")) return blockList(lines, start, indent, options);
@@ -438,7 +439,7 @@ function parseAssets(text14, path2, plain10, trackDecimals = false, pythonNumera
     ...plain10 === void 0 ? {} : { plain: plain10 },
     ...trackDecimals ? { wholeDecimal: markDecimal } : {}
   };
-  const assets3 = parseYaml(text14, options);
+  const assets3 = parseYaml(text14, { ...options });
   if (assets3 === null) return { ok: true, assets: /* @__PURE__ */ new Map() };
   if (assets3 instanceof Map) return { ok: true, assets: assets3 };
   return { ok: false, reason: "not-a-mapping", message: `${path2}: expected a top-level mapping` };
@@ -671,19 +672,25 @@ function loadPolicy(repoDir, read4, check4, full = false) {
   const typed2 = check4 !== void 0;
   const dot = readLines(read4, ".agents/orchestration.md");
   const failed3 = (source2, error2) => ({
-    ...none2,
     found: true,
     source: source2,
+    fields: /* @__PURE__ */ new Map(),
+    warnings: [],
     errors: [error2],
+    invalidFields: /* @__PURE__ */ new Set(),
     typed: typed2
   });
   if (dot.error !== void 0)
     return failed3(".agents/orchestration.md", `cannot read .agents/orchestration.md: ${dot.error}`);
   const agents = readLines(read4, "AGENTS.md");
   const section = agents.error === void 0 ? agentsSection(agents.lines ?? []) : [];
+  const parsed4 = (lines, source2) => {
+    const { found: found2, fields: fields4, warnings, errors, invalidFields } = parsePolicyLines(lines, full);
+    return { found: found2, source: source2, fields: fields4, warnings, errors, invalidFields, typed: typed2 };
+  };
   let policy3;
   if (dot.lines) {
-    policy3 = { ...parsePolicyLines(dot.lines, full), source: ".agents/orchestration.md" };
+    policy3 = parsed4(dot.lines, ".agents/orchestration.md");
     if (section?.some(isKeyedBullet) === true) {
       policy3.warnings.push(
         "both .agents/orchestration.md and AGENTS.md ## Orchestration exist; ignoring AGENTS.md section"
@@ -693,17 +700,17 @@ function loadPolicy(repoDir, read4, check4, full = false) {
     const label2 = repoDir === "" || repoDir.endsWith("/") ? repoDir : `${repoDir}/`;
     return failed3("AGENTS.md", `cannot read ${label2}AGENTS.md: ${agents.error}`);
   } else if (section) {
-    policy3 = { ...parsePolicyLines(section, full), source: "AGENTS.md" };
+    policy3 = parsed4(section, "AGENTS.md");
   } else {
     return none2;
   }
   if (check4 !== void 0)
     for (const [key3, value5] of Array.from(policy3.fields)) {
-      const errors = check4(key3, value5);
+      const errors = check4(key3, value5, policy3.source ?? "AGENTS.md");
       policy3.errors.push(...errors);
       if (errors.length > 0) policy3.invalidFields.add(key3);
     }
-  return { ...policy3, typed: typed2 };
+  return policy3;
 }
 function repairLine(policy3, rerun2) {
   const source2 = policy3.source ?? "AGENTS.md";
@@ -820,7 +827,7 @@ function runGit(exec2, args2, options) {
   const texts = [...args2, options.cwd, ...Object.keys(env), ...Object.values(env)];
   if (texts.some((text15) => text15.includes("\0")))
     return failure(GIT_SPAWN_CODE, "embedded null byte");
-  const outcome2 = exec2({
+  const outcome3 = exec2({
     file: "git",
     args: args2,
     cwd: options.cwd,
@@ -828,12 +835,12 @@ function runGit(exec2, args2, options) {
     timeoutMs: Number.isFinite(timeoutMs) ? Math.ceil(timeoutMs) : void 0,
     input: options.input ?? empty
   });
-  if (outcome2.kind === "timeout") return failure(GIT_TIMEOUT_CODE, "git timed out");
-  if (outcome2.kind === "error") return failure(GIT_SPAWN_CODE, outcome2.message);
-  const stdout = decodeOutput(outcome2.stdout);
-  const stderr = decodeOutput(outcome2.stderr);
-  const text14 = outcome2.status === 0 ? stdout : stdout + stderr;
-  return { code: outcome2.status, stdoutBytes: outcome2.stdout, stdout, stderr, text: text14 };
+  if (outcome3.kind === "timeout") return failure(GIT_TIMEOUT_CODE, "git timed out");
+  if (outcome3.kind === "error") return failure(GIT_SPAWN_CODE, outcome3.message);
+  const stdout = decodeOutput(outcome3.stdout);
+  const stderr = decodeOutput(outcome3.stderr);
+  const text14 = outcome3.status === 0 ? stdout : stdout + stderr;
+  return { code: outcome3.status, stdoutBytes: outcome3.stdout, stdout, stderr, text: text14 };
 }
 var GIT_TIMEOUT_MS, GIT_KEEP_ENV, GIT_STATE_ENV, isGitStateEnv, GIT_NONINTERACTIVE_ENV, GIT_TIMEOUT_CODE, GIT_SPAWN_CODE, textDecoder, empty, failure;
 var init_git_exec = __esm({
@@ -929,17 +936,21 @@ var init_git_outcome = __esm({
 
 // src/core/git-text.ts
 import { spawnSync } from "node:child_process";
-var spawnTextExec;
+var spawnTextExec, spawnUtf8Exec;
 var init_git_text = __esm({
   "src/core/git-text.ts"() {
     "use strict";
     init_git_outcome();
     spawnTextExec = (request2) => {
       if (request2.input.length > 0) return { kind: "error", message: "this runner sends no input" };
+      return spawnUtf8Exec(request2);
+    };
+    spawnUtf8Exec = (request2) => {
       try {
         return spawnOutcome(
           spawnSync(request2.file, request2.args, {
             cwd: request2.cwd,
+            input: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(request2.input),
             env: request2.env,
             // Zero disables the timeout; scriptc's native spawn cannot take undefined here.
             timeout: request2.timeoutMs ?? 0,
@@ -1082,8 +1093,8 @@ function floatRepr(value5) {
   const sign = value5 < 0 ? "-" : "";
   if (exponent < -4 || exponent >= 16) {
     const head = digits9.length > 1 ? `${digits9.slice(0, 1)}.${digits9.slice(1)}` : digits9;
-    const shown9 = String(Math.abs(exponent)).padStart(2, "0");
-    return `${sign}${head}e${exponent < 0 ? "-" : "+"}${shown9}`;
+    const shown10 = String(Math.abs(exponent)).padStart(2, "0");
+    return `${sign}${head}e${exponent < 0 ? "-" : "+"}${shown10}`;
   }
   if (exponent < 0) return `${sign}0.${"0".repeat(-exponent - 1)}${digits9}`;
   const whole4 = digits9.slice(0, exponent + 1).padEnd(exponent + 1, "0");
@@ -1344,7 +1355,7 @@ function norm(text14) {
   }
   return out;
 }
-function modelSpellings(raw2, separators = ":/") {
+function modelSpellings(raw2, separators2 = ":/") {
   const text14 = strip(raw2);
   let head = text14;
   for (let at2 = 0; at2 < text14.length; at2++)
@@ -1356,7 +1367,7 @@ function modelSpellings(raw2, separators = ":/") {
   const spellings2 = [text14];
   for (let at2 = 0; at2 < head.length; at2++) {
     const char = head.charAt(at2);
-    if (separators.includes(char) && (char !== ":" || lastSlash < 0 || at2 < lastSlash))
+    if (separators2.includes(char) && (char !== ":" || lastSlash < 0 || at2 < lastSlash))
       spellings2.push(text14.slice(at2 + 1));
   }
   return spellings2;
@@ -1421,8 +1432,8 @@ function catalogModels(catalog) {
 }
 function spellingValues(model) {
   const values2 = [model.get("id") ?? null];
-  const aliases2 = model.get("aliases");
-  if (Array.isArray(aliases2)) for (const alias of aliases2) values2.push(alias);
+  const aliases3 = model.get("aliases");
+  if (Array.isArray(aliases3)) for (const alias of aliases3) values2.push(alias);
   values2.push(model.get("name") ?? null);
   return values2;
 }
@@ -1589,11 +1600,11 @@ function merge(cat, loc) {
 }
 function loadCatalog(catalogPath, assetsPath3, readLocal2 = (path2) => readText(path2, true)) {
   const options = { wholeDecimal: markDecimal };
-  const cat = parseYaml(readText(catalogPath, false) ?? "", options);
+  const cat = parseYaml(readText(catalogPath, false) ?? "", { ...options });
   if (!(cat instanceof Map)) return defer("the catalog is not a mapping");
   for (const model of catalogModels(cat)) model.set("_review_vouched", true);
   const localText = readLocal2(resolve(dirname(resolve(assetsPath3)), "catalog.local.yaml"));
-  const loc = localText === void 0 ? void 0 : parseYaml(localText, options);
+  const loc = localText === void 0 ? void 0 : parseYaml(localText, { ...options });
   return loc instanceof Map ? merge(cat, loc) : cat;
 }
 var utf82, NAME_CHARS;
@@ -1669,8 +1680,8 @@ function inferredFamily(pool2) {
   if (kind === "antigravity" || id2.includes("gemini") || id2.includes("google")) return "google";
   return null;
 }
-function providerQuirk(catalog, config, provider2, canonical6, field6, backend) {
-  const pool2 = config ?? /* @__PURE__ */ new Map([["id", provider2]]);
+function providerQuirk(catalog, config, provider3, canonical6, field6, backend) {
+  const pool2 = config ?? /* @__PURE__ */ new Map([["id", provider3]]);
   const id2 = pool2.get("id");
   let driver;
   if (truthy(backend)) driver = backend;
@@ -1681,7 +1692,7 @@ function providerQuirk(catalog, config, provider2, canonical6, field6, backend) 
   }
   const named9 = typeof driver === "string" && driver !== "" ? driver : null;
   const keys2 = [
-    provider2,
+    provider3,
     canonical6,
     named9,
     named9 === null ? null : inferredFamily(/* @__PURE__ */ new Map([["id", named9]])),
@@ -1708,6 +1719,9 @@ var init_quirks = __esm({
 });
 
 // src/host/text.ts
+function modelledText(...texts) {
+  if (!texts.every((text14) => MODELLED.test(text14))) deferNow("text needs Python");
+}
 function pyPrintable(text14) {
   if (UNREAD.test(text14)) deferNow("a value holds text Python may read differently");
   return !CONTROLS.test(text14);
@@ -1734,14 +1748,14 @@ function interpreted(text14) {
 function plainNode(text14) {
   if (text14 !== "" && "&*!|>".includes(text14.charAt(0))) deferNow("assets use YAML node syntax");
 }
-function admit(value5, shown9 = false) {
+function admit(value5, shown10 = false) {
   if (value5 instanceof Map) {
     for (const [key3, item2] of Array.from(value5)) {
       interpreted(key3);
       admit(item2, SHOWN.has(key3));
     }
-  } else if (Array.isArray(value5)) for (const item2 of value5) admit(item2, shown9);
-  else if (typeof value5 === "string" && !shown9) interpreted(value5);
+  } else if (Array.isArray(value5)) for (const item2 of value5) admit(item2, shown10);
+  else if (typeof value5 === "string" && !shown10) interpreted(value5);
 }
 function assetsText(bytes) {
   const text14 = opaqueText(bytes, "assets");
@@ -1765,7 +1779,7 @@ function printable(stdout, env) {
     deferNow("non-ASCII output outside a UTF-8 locale");
   return stdout;
 }
-var UNREAD, INTERPRETED, CONTROL, ASCII, UTF8_LOCALE, UTF8_IO, UTF8_CODEC, SHOWN, SEPARATORS, PROVIDER_ID, HARNESS_ID, utf83, CONTROLS, utf8Output, localeOf, LOUD_PYTHON, HASH_SEED;
+var UNREAD, INTERPRETED, CONTROL, ASCII, UTF8_LOCALE, UTF8_IO, UTF8_CODEC, SYMBOLS, MODELLED, SHOWN, SEPARATORS, PROVIDER_ID, HARNESS_ID, utf83, CONTROLS, utf8Output, localeOf, LOUD_PYTHON, HASH_SEED;
 var init_text2 = __esm({
   "src/host/text.ts"() {
     "use strict";
@@ -1782,6 +1796,8 @@ var init_text2 = __esm({
     UTF8_CODEC = pythonRegex(
       String.raw`^(?:[Uu][Tt][Ff][-_]?8)?(?::(?:strict|ignore|(?:|backslash|xmlcharref|name)replace|surrogate(?:escape|pass))?)?\Z`
     );
+    SYMBOLS = String.raw`\x20-\x7e\xa1\xa7\xab\xb0\xb1\xb6\xb7\xbb\xbf\xd7\xf7\u2010-\u2027\u2030-\u205e\u2190-\u23ff\u2500-\u2775\u2794-\u27bf`;
+    MODELLED = pythonRegex(String.raw`^[\n${SYMBOLS}\xc0-\xde\xe0-\xff]*\Z`);
     SHOWN = /* @__PURE__ */ new Set(["plan", "note", "notes", "name"]);
     SEPARATORS = pythonRegex(String.raw`[\\/]`);
     PROVIDER_ID = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
@@ -1843,6 +1859,7 @@ var init_types = __esm({
     init_text2();
     init_regex();
     init_result();
+    init_text2();
     Deferral2 = class extends Deferral {
     };
     guardedUtf8 = (env, run4) => pythonOutputIsUtf8(env.env ?? process.env) ? guarded2(run4) : { kind: "defer", reason: "Python output is not UTF-8" };
@@ -2688,24 +2705,17 @@ function recordHookRejection(cachePath, reason2) {
   } catch {
   }
 }
-function hookRejectionNote(env, cwd, explicit) {
-  const harness = detectDiscoveryHarness(env, explicit);
-  if (harness === void 0) return "";
+function readHookRejectionNote(cachePath, cwd, hasFreshOffers) {
   try {
-    const cachePath = resolve5(
-      cwd,
-      discoveryCachePath({
-        env,
-        cwd,
-        harness,
-        environmentId: env.T3_ENVIRONMENT_ID
-      })
-    );
     const sidecar = discoveryRejectionPath(cachePath);
     const rejected3 = fs2.lstatSync(sidecar, { throwIfNoEntry: false });
     if (rejected3?.isFile() !== true) return "";
     const saved = fs2.lstatSync(cachePath, { throwIfNoEntry: false });
-    if (saved?.isFile() === true && saved.mtimeMs > rejected3.mtimeMs) return "";
+    if (saved?.isFile() === true) {
+      if (saved.mtimeMs > rejected3.mtimeMs) return "";
+      const cache = readDiscoveryCache(cachePath);
+      if (cache !== void 0 && hasFreshOffers(cache)) return "";
+    }
     const reason2 = readExport(sidecar, cwd)?.trim();
     if (reason2 !== void 0 && Object.hasOwn(messages, reason2))
       return "note: discovery hook rejected capture: " + messages[reason2] + "\n";
@@ -2970,9 +2980,9 @@ function implementerSpellings(implementer) {
   return [...modelSpellings(base), ...modelSpellings(modelSnapshotBase(stripped))];
 }
 function resolveImplementer(catalog, implementer) {
-  const resolve99 = resolver(catalog);
+  const resolve103 = resolver(catalog);
   for (const spelling of implementerSpellings(implementer)) {
-    const [model, ambiguous3] = resolve99(spelling, false, false);
+    const [model, ambiguous3] = resolve103(spelling, false, false);
     if (model !== void 0 || ambiguous3) return model;
   }
   return void 0;
@@ -3020,28 +3030,28 @@ function checkPools(rows2) {
 function checkView(assets3) {
   if (Array.isArray(assets3.get("providers"))) checkPools(pools(assets3));
 }
-function providerConfig(rows2, provider2) {
+function providerConfig(rows2, provider3) {
   for (const row of rows2) {
     const id2 = row.get("id");
-    if (typeof id2 === "string" && casefold(id2) === casefold(provider2)) return row;
+    if (typeof id2 === "string" && casefold(id2) === casefold(provider3)) return row;
   }
   return void 0;
 }
 function exposedModels(catalog, assets3, available2) {
   checkView(assets3);
   if (available2 === void 0) return void 0;
-  const resolve99 = resolver(catalog);
+  const resolve103 = resolver(catalog);
   const models2 = [];
   let rows2;
   for (const pair of available2) {
     if (typeof pair !== "string") throw new Defer("reviewer selection: an offer is not a string");
     rows2 ??= pools(assets3);
     const colon = pair.indexOf(":");
-    const provider2 = colon < 0 ? pair : pair.slice(0, colon);
+    const provider3 = colon < 0 ? pair : pair.slice(0, colon);
     const mid = colon < 0 ? "" : pair.slice(colon + 1);
-    const [model] = resolve99(mid, true, true);
-    const suffixOnly = model !== void 0 && resolve99(mid, false, true)[0] === void 0;
-    if (model !== void 0 && !(suffixOnly && providerConfig(rows2, provider2) === void 0))
+    const [model] = resolve103(mid, true, true);
+    const suffixOnly = model !== void 0 && resolve103(mid, false, true)[0] === void 0;
+    if (model !== void 0 && !(suffixOnly && providerConfig(rows2, provider3) === void 0))
       models2.push(model);
   }
   return models2;
@@ -3065,10 +3075,10 @@ function aliasMap(pools3) {
   }
   for (const pool2 of pools3) {
     if (!(pool2 instanceof Map) || !pool2.has("aliases")) continue;
-    const [id2, aliases2] = [pool2.get("id"), pool2.get("aliases")];
-    if (typeof id2 !== "string" || !PROVIDER_ID2.test(id2) || !Array.isArray(aliases2))
+    const [id2, aliases3] = [pool2.get("id"), pool2.get("aliases")];
+    if (typeof id2 !== "string" || !PROVIDER_ID2.test(id2) || !Array.isArray(aliases3))
       throw new Defer("provider aliases by harness");
-    for (const alias of aliases2) {
+    for (const alias of aliases3) {
       if (typeof alias !== "string" || !PROVIDER_ID2.test(alias))
         throw new Defer("an invalid provider alias");
       const key3 = alias.toLowerCase();
@@ -3081,7 +3091,7 @@ function aliasMap(pools3) {
 function viewed(assets3, rows2) {
   if (assets3.has("harnesses")) throw new Defer("per-harness settings");
   const pools3 = assets3.get("providers");
-  const aliases2 = Array.isArray(pools3) ? aliasMap(pools3) : /* @__PURE__ */ new Map();
+  const aliases3 = Array.isArray(pools3) ? aliasMap(pools3) : /* @__PURE__ */ new Map();
   const ids = /* @__PURE__ */ new Map();
   for (const pool2 of Array.isArray(pools3) ? pools3 : []) {
     const id2 = pool2 instanceof Map ? pool2.get("id") : void 0;
@@ -3090,15 +3100,15 @@ function viewed(assets3, rows2) {
       if (!ids.has(key3)) ids.set(key3, id2);
     }
   }
-  const poolId2 = (provider2) => {
-    const key3 = casefold2(provider2);
-    return aliases2.get(key3) ?? ids.get(key3) ?? provider2;
+  const poolId2 = (provider3) => {
+    const key3 = casefold2(provider3);
+    return aliases3.get(key3) ?? ids.get(key3) ?? provider3;
   };
   if (!Array.isArray(pools3) || !pools3.some((pool2) => pool2 instanceof Map && pool2.has("aliases")))
     return { assets: assets3, shared: (pair) => pair, poolId: poolId2, rows: rows2 };
   const pooled2 = (row) => {
-    const { provider: provider2 } = row;
-    const pool2 = typeof provider2 === "string" ? aliases2.get(provider2.toLowerCase()) : void 0;
+    const { provider: provider3 } = row;
+    const pool2 = typeof provider3 === "string" ? aliases3.get(provider3.toLowerCase()) : void 0;
     return pool2 === void 0 ? row : { ...row, provider: pool2 };
   };
   const bare2 = pools3.map((pool2) => {
@@ -3110,7 +3120,7 @@ function viewed(assets3, rows2) {
   const shared = (pair) => {
     const at2 = pair.indexOf(":");
     if (at2 < 0) return poolId2(pair);
-    const pool2 = aliases2.get(pair.slice(0, at2).toLowerCase());
+    const pool2 = aliases3.get(pair.slice(0, at2).toLowerCase());
     return pool2 === void 0 ? pair : `${pool2}${pair.slice(at2)}`;
   };
   return { assets: new Map(assets3).set("providers", bare2), shared, poolId: poolId2, rows: rows2.map(pooled2) };
@@ -3349,18 +3359,18 @@ function pendingKeys(raw2) {
     }
   return keys2;
 }
-function avoidMatch(assets3, resolve99) {
+function avoidMatch(assets3, resolve103) {
   const listed2 = preference(assets3, "models.avoid");
   const entries2 = Array.isArray(listed2) ? listed2.filter((item2) => typeof item2 === "string" && strip(item2) !== "") : [];
   const known = /* @__PURE__ */ new Set();
   const pending2 = /* @__PURE__ */ new Set();
   for (const entry3 of entries2) {
-    const [model] = resolve99(entry3, true, true);
+    const [model] = resolve103(entry3, true, true);
     if (model !== void 0) known.add(model);
     else for (const key3 of pendingKeys(entry3)) pending2.add(key3);
   }
   return (raw2) => {
-    const [model] = resolve99(raw2, true, true);
+    const [model] = resolve103(raw2, true, true);
     if (model !== void 0) return known.has(model);
     for (const key3 of pendingKeys(raw2)) if (pending2.has(key3)) return true;
     return false;
@@ -3389,7 +3399,7 @@ function modelPolicy(pool2, mid, model, group3, avoid) {
   if (named9 && unreadableGroups(pool2)) policies.push("avoid");
   return restrictive(policies);
 }
-function effortsEntry(pool2, mid, model, resolve99) {
+function effortsEntry(pool2, mid, model, resolve103) {
   const overrides = pool2.get("model_efforts");
   if (!(overrides instanceof Map) || overrides.size === 0) return void 0;
   const id2 = model.get("id");
@@ -3397,11 +3407,11 @@ function effortsEntry(pool2, mid, model, resolve99) {
   if (typeof id2 === "string" && id2 !== "" && overrides.has(id2))
     return { key: id2, offered: overrides.get(id2) };
   if (raw2 !== "" && overrides.has(raw2)) {
-    const [matched2] = resolve99(raw2, true, true);
+    const [matched2] = resolve103(raw2, true, true);
     if (matched2 === model) return { key: raw2, offered: overrides.get(raw2) };
   }
   for (const [key3, offered2] of Array.from(overrides)) {
-    const [matched2] = resolve99(key3, true, true);
+    const [matched2] = resolve103(key3, true, true);
     if (matched2 === model) return { key: key3, offered: offered2 };
   }
   return void 0;
@@ -3520,10 +3530,10 @@ function scopeState(scope2, now) {
   });
   return { status: low ? "low" : "ok", expired: true };
 }
-function providerState(assets3, provider2, now) {
+function providerState(assets3, provider3, now) {
   const rows2 = pools(assets3);
   checkPools(rows2);
-  const pool2 = providerConfig(rows2, provider2) ?? /* @__PURE__ */ new Map();
+  const pool2 = providerConfig(rows2, provider3) ?? /* @__PURE__ */ new Map();
   return { pool: pool2, ...scopeState(pool2, now) };
 }
 function modelLock(group3, mid, model, now) {
@@ -3572,16 +3582,16 @@ function hasEffort(model, floor2, blocked2) {
   const scores2 = ratedScores(model, blocked2);
   return floor2 === 0 ? scores2.length > 0 : scores2.some((score) => score >= floor2);
 }
-function offered(pool2, mid, model, resolve99) {
+function offered(pool2, mid, model, resolve103) {
   if (pool2.has("model_efforts")) {
     if (!(pool2.get("model_efforts") instanceof Map)) return null;
-    const entry3 = effortsEntry(pool2, mid, model, resolve99);
+    const entry3 = effortsEntry(pool2, mid, model, resolve103);
     if (entry3 !== void 0) return entry3.offered ?? null;
   }
   return pool2.has("efforts") ? pool2.get("efforts") ?? null : void 0;
 }
-function instanceBlocked(pool2, emergency, mid, model, resolve99) {
-  const efforts5 = offered(pool2, mid, model, resolve99);
+function instanceBlocked(pool2, emergency, mid, model, resolve103) {
+  const efforts5 = offered(pool2, mid, model, resolve103);
   if (efforts5 === void 0) return new Set(emergency);
   const allowed = /* @__PURE__ */ new Set();
   let readable2 = true;
@@ -3633,10 +3643,10 @@ function emergencyTarget(catalog) {
 }
 function emergencyAccess(active, catalog) {
   const emergency = emergencyEfforts(catalog);
-  return (model, provider2, pool2) => {
+  return (model, provider3, pool2) => {
     const id2 = model.get("id");
-    const wildcard = provider2 !== "" && active.some(
-      (target3) => target3.endsWith(":*") && pool2(target3.slice(0, -2)) === pool2(provider2)
+    const wildcard = provider3 !== "" && active.some(
+      (target3) => target3.endsWith(":*") && pool2(target3.slice(0, -2)) === pool2(provider3)
     );
     if (wildcard || typeof id2 === "string" && active.includes(id2))
       return { allowed: true, blocked: /* @__PURE__ */ new Set() };
@@ -3713,16 +3723,16 @@ var init_emergency_grants = __esm({
 });
 
 // src/reviewer-selection/offers.ts
-function offerModel(resolve99, mid, pool2) {
-  const [model] = resolve99(mid, true, true);
-  const suffixOnly = model !== void 0 && resolve99(mid, false, true)[0] === void 0;
+function offerModel(resolve103, mid, pool2) {
+  const [model] = resolve103(mid, true, true);
+  const suffixOnly = model !== void 0 && resolve103(mid, false, true)[0] === void 0;
   return suffixOnly && pool2.size === 0 ? void 0 : model;
 }
 function eligible(context, pair) {
   const colon = pair.indexOf(":");
-  const provider2 = colon < 0 ? pair : pair.slice(0, colon);
+  const provider3 = colon < 0 ? pair : pair.slice(0, colon);
   const mid = colon < 0 ? "" : pair.slice(colon + 1);
-  const { pool: pool2, status: status6 } = providerState(context.assets, context.canonical(provider2), context.now);
+  const { pool: pool2, status: status6 } = providerState(context.assets, context.canonical(provider3), context.now);
   const model = offerModel(context.resolve, mid, pool2);
   const policy3 = modelPolicy(pool2, mid, model, void 0, context.avoid);
   if (truthy(pool2.get("pay_per_use")) || policy3 === "avoid" || status6 === "exhausted")
@@ -3734,7 +3744,7 @@ function eligible(context, pair) {
     if (lock !== void 0 && !lock.expired) return void 0;
   }
   if (model === void 0) return void 0;
-  const access = context.access(model, provider2, context.canonical);
+  const access = context.access(model, provider3, context.canonical);
   if (!access.allowed || model.get("coordinator") === true || model.get("rating") === "unrated")
     return void 0;
   return { model, blocked: instanceBlocked(pool2, access.blocked, mid, model, context.resolve) };
@@ -3754,15 +3764,15 @@ function usableModels(catalog, input2, available2, now, floor2 = 0, poolId2) {
   if (available2 === void 0) return void 0;
   if (typeof tierFloors(assets3).get("T3") !== "number")
     throw new Defer("reviewer selection: the T3 tier floor is not a number");
-  const resolve99 = resolver(catalog);
+  const resolve103 = resolver(catalog);
   const context = {
     catalog,
     assets: assets3,
     now,
-    resolve: resolve99,
+    resolve: resolve103,
     access: standingEmergencyAccess(assets3, catalog, now),
     canonical: poolId2 ?? canonical6,
-    avoid: avoidMatch(assets3, resolve99)
+    avoid: avoidMatch(assets3, resolve103)
   };
   const models2 = candidateModels(context, available2, floor2);
   if (models2.length === 0 && preference(assets3, "below_tier") === "proceed")
@@ -3885,10 +3895,10 @@ function harnessAllow(assets3, h) {
   return void 0;
 }
 function evaluateC6Guard(o) {
-  const { c6, assets: assets3, catalog, resolve: resolve99, now, offeredPairs: offeredPairs2, canonicalProvider: canon } = o;
+  const { c6, assets: assets3, catalog, resolve: resolve103, now, offeredPairs: offeredPairs2, canonicalProvider: canon } = o;
   const authorFam = family(resolveImplementer(catalog, o.implementer));
   if (authorFam === void 0) return void 0;
-  const av = avoidMatch(assets3, resolve99);
+  const av = avoidMatch(assets3, resolve103);
   const floor2 = authorFloor(catalog, assets3, o.implementer, o.risk, o.complexity);
   const emerg = emergencyEfforts(catalog);
   const hSet = harnessAllow(assets3, c6.harness);
@@ -3912,7 +3922,7 @@ function evaluateC6Guard(o) {
     const key3 = providerKey(id2);
     if (excl.has(key3) || hSet !== void 0 && !hSet.has(key3)) return false;
     if (offered2.has(key3 + ":" + mid.trim().toLowerCase())) return false;
-    const [model, amb] = resolve99(mid, true, true);
+    const [model, amb] = resolve103(mid, true, true);
     if (amb || model === void 0 || model.get("coordinator") === true) return false;
     if (model.get("rating") === "unrated" || model.get("cost") === "emergency") return false;
     const family2 = family(model);
@@ -3920,20 +3930,20 @@ function evaluateC6Guard(o) {
     if (ambiguous.test(id2)) throw new UncertainField("id");
     const configured = nonAscii.test(key3) ? void 0 : providerConfig(pools3, key3);
     const pool2 = configured ?? /* @__PURE__ */ new Map();
-    return hasEffort(model, floor2, instanceBlocked(pool2, emerg, mid, model, resolve99)) && available(pool2, mid, model, now, av);
+    return hasEffort(model, floor2, instanceBlocked(pool2, emerg, mid, model, resolve103)) && available(pool2, mid, model, now, av);
   };
-  for (const provider2 of c6.freshCache.providers) {
-    if (!provider2.can_run_child || !provider2.models.length) continue;
+  for (const provider3 of c6.freshCache.providers) {
+    if (!provider3.can_run_child || !provider3.models.length) continue;
     let failure5;
-    const proven2 = provider2.models.some((mid) => {
+    const proven2 = provider3.models.some((mid) => {
       try {
-        return check4(provider2.id, mid);
+        return check4(provider3.id, mid);
       } catch (error2) {
-        failure5 = error2 instanceof UncertainField ? provider2.id + " (" + error2.message + ")" : provider2.id;
+        failure5 = error2 instanceof UncertainField ? provider3.id + " (" + error2.message + ")" : provider3.id;
         return false;
       }
     });
-    if (proven2) omitted2.push(provider2.id);
+    if (proven2) omitted2.push(provider3.id);
     else if (failure5 !== void 0) uncertain.push(failure5);
   }
   if (!omitted2.length) return uncertain.length ? uncertainC6(uncertain.join(", ")) : void 0;
@@ -4163,13 +4173,16 @@ function cacheHit(ctx, cmd) {
   const offline = ctx.env.AO_OFFLINE === "1";
   if (!offline && needsRefresh(ctx, ex.harness, fresh2))
     return cmd === "select" ? void 0 : { kind: "passthrough", refresh: true };
-  const pairs2 = fresh2 || usable(ex, ctx.assets, ctx.now, offline) ? filterAllowlist(ex.pairs, ctx.assets, ctx.h, ctx.canon) : [];
+  const pairs2 = cacheOffers(ex, ctx, fresh2 || usable(ex, ctx.assets, ctx.now, offline));
   if (pairs2.length === 0) return void 0;
   const harness = ctx.h ?? ex.harness;
   const offlineNote = fresh2 ? void 0 : offline ? `note: using expired ${harness} discovery cache under AO_OFFLINE=1
 ` : `note: using stale ${harness} discovery cache
 `;
   return admitWith("admit_cache", { cachePath: path2, harness, pairs: pairs2, offlineNote });
+}
+function cacheOffers(cache, { assets: assets3, h, canon }, eligible3) {
+  return eligible3 ? filterAllowlist(cache.pairs, assets3, h, canon) : [];
 }
 function admitOmitted(cmd, argv, ctx) {
   if (cmd === "launch" && !hasFlag(argv, "--check-brief") && ctx.specAvail !== void 0) {
@@ -4255,6 +4268,19 @@ function resolveCtxAssets(opts) {
     explicitAssets,
     assetsUnavailable: explicitAssets !== void 0 && assets3 === void 0
   };
+}
+function hookRejectionNote(opts) {
+  const { argv, env, cwd, globalHarness } = opts;
+  const h = detectDiscoveryHarness(env, globalHarness);
+  if (h === void 0) return "";
+  const environmentId = extractFlag(argv, "--environment-id") ?? env.T3_ENVIRONMENT_ID;
+  const path2 = safePath({ harness: h, environmentId, env, cwd });
+  if (path2 === void 0) return "";
+  return readHookRejectionNote(resolve7(cwd, path2), cwd, (cache) => {
+    const { assets: assets3, assetsUnavailable } = resolveCtxAssets(opts);
+    const fresh2 = !assetsUnavailable && isDiscoveryCacheFresh(cache, { assets: assets3 });
+    return cacheOffers(cache, { assets: assets3, h, canon: canonicalProviderResolver(assets3, h) }, fresh2).length > 0;
+  });
 }
 function makeCtx(opts) {
   const { command: cmd, argv, env, cwd } = opts;
@@ -4384,6 +4410,8 @@ var init_discovery_guard = __esm({
 });
 
 // src/host/discovery-hook.ts
+import { closeSync as closeSync4, constants as constants6, fstatSync as fstatSync4, openSync as openSync4, readSync } from "node:fs";
+import process4 from "node:process";
 function nativeHookCapture(event2) {
   const call = event2.toolCall;
   if (call === void 0 || call === null) return void 0;
@@ -4396,15 +4424,63 @@ function nativeHookCapture(event2) {
     const inner = args2.Arguments;
     if (inner !== void 0 && (typeof inner !== "object" || inner === null || Array.isArray(inner)))
       return void 0;
-    return { name: args2.ToolName, input: inner, response: parseNativeResult(event2.result) };
+    return { name: args2.ToolName, input: inner, response: event2.result };
   } else if (input2 !== void 0 && (typeof input2 !== "object" || input2 === null || Array.isArray(input2))) {
     return void 0;
   }
-  return { name: name2, input: input2, response: parseNativeResult(event2.result) };
+  return { name: name2, input: input2, response: event2.result };
 }
-function parseNativeResult(result) {
+function stepOutputDirectories(event2) {
+  const { conversationId, stepIdx, artifactDirectoryPath, transcriptPath } = event2;
+  if (typeof conversationId !== "string" || !pythonRegex(String.raw`^[a-zA-Z0-9][a-zA-Z0-9_-]*\Z`).test(conversationId) || typeof stepIdx !== "number" || !Number.isSafeInteger(stepIdx) || stepIdx < 0 || typeof artifactDirectoryPath !== "string" || !artifactDirectoryPath.startsWith("/") || artifactDirectoryPath.length > 4096 || artifactDirectoryPath.includes("\\") || artifactDirectoryPath.includes("\0"))
+    return void 0;
+  const parts2 = artifactDirectoryPath.slice(1).split("/");
+  if (parts2.some((part) => part === "" || part === "." || part === "..") || parts2.at(-2) !== "brain" || parts2.at(-1) !== conversationId || transcriptPath !== artifactDirectoryPath + "/.system_generated/logs/transcript.jsonl")
+    return void 0;
+  return [...parts2, ".system_generated", "steps", String(stepIdx)];
+}
+function readStepOutput(fd) {
+  const stat2 = fstatSync4(fd);
+  if (!stat2.isFile() || stat2.nlink !== 1 || stat2.size > MAX_DISCOVERY_BYTES) return void 0;
+  const buffer = Buffer.alloc(stat2.size + 1);
+  let used2 = 0;
+  while (used2 < buffer.length) {
+    const size2 = readSync(fd, buffer, used2, buffer.length - used2, null);
+    if (size2 === 0)
+      return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, used2));
+    used2 += size2;
+  }
+  return void 0;
+}
+function readTruncatedResult(event2) {
+  if (process4.platform !== "linux") return void 0;
+  const directories = stepOutputDirectories(event2);
+  if (directories === void 0) return void 0;
+  let parent = openSync4("/", READ_FLAGS | O_DIRECTORY);
   try {
-    if (typeof result === "string") return JSON.parse(result);
+    for (const directory3 of directories) {
+      const next2 = openSync4(
+        `/proc/self/fd/${String(parent)}/${directory3}`,
+        READ_FLAGS | O_DIRECTORY
+      );
+      closeSync4(parent);
+      parent = next2;
+    }
+    const output2 = openSync4(`/proc/self/fd/${String(parent)}/output.txt`, READ_FLAGS);
+    try {
+      return readStepOutput(output2);
+    } finally {
+      closeSync4(output2);
+    }
+  } finally {
+    closeSync4(parent);
+  }
+}
+function parseNativeResult(event2) {
+  try {
+    if (typeof event2.result !== "string") return void 0;
+    const result = event2.result.startsWith(TRUNCATED) ? readTruncatedResult(event2) : event2.result;
+    if (result !== void 0) return JSON.parse(result);
   } catch {
   }
   return void 0;
@@ -4412,33 +4488,39 @@ function parseNativeResult(result) {
 function readHookCapture(text14) {
   const event2 = JSON.parse(text14);
   if (event2.error !== void 0 && event2.error !== "") return void 0;
-  const capture = extractHookCapture(event2);
+  const legacy = event2.hook_event_name === "PostToolUse";
+  const capture = legacy ? { name: event2.tool_name, input: event2.tool_input, response: event2.tool_response } : event2.hookEventName === "PostToolUse" ? nativeHookCapture(event2) : void 0;
   if (typeof capture?.name === "string" && pythonRegex(String.raw`^(?:mcp__.+__|mcp_[^_].*_)?orchestrator_capabilities\Z`).test(
     capture.name
-  ))
+  )) {
+    const search = capture.input?.search;
+    if (search !== void 0 && (typeof search !== "string" || search.trim())) return void 0;
+    const id2 = capture.input?.environmentId;
+    if (!legacy && (id2 === void 0 || validHookEnvironmentId(id2)))
+      return { ...capture, response: parseNativeResult(event2) };
     return capture;
-  return void 0;
-}
-function extractHookCapture(event2) {
-  if (event2.hook_event_name === "PostToolUse")
-    return { name: event2.tool_name, input: event2.tool_input, response: event2.tool_response };
-  if (event2.hookEventName === "PostToolUse") return nativeHookCapture(event2);
+  }
   return void 0;
 }
 function validHookEnvironmentId(id2) {
   return typeof id2 === "string" && !id2.includes("..") && pythonRegex(String.raw`^[a-z0-9][a-z0-9_.-]*$`, "i").test(id2);
 }
+var TRUNCATED, O_DIRECTORY, O_NOFOLLOW2, O_NONBLOCK2, O_RDONLY2, READ_FLAGS;
 var init_discovery_hook = __esm({
   "src/host/discovery-hook.ts"() {
     "use strict";
     init_regex();
+    init_discovery_process();
+    TRUNCATED = "The tool's output was truncated due to being too long. You can find the full output in a file at file://";
+    ({ O_DIRECTORY, O_NOFOLLOW: O_NOFOLLOW2, O_NONBLOCK: O_NONBLOCK2, O_RDONLY: O_RDONLY2 } = constants6);
+    READ_FLAGS = O_RDONLY2 | O_NOFOLLOW2 | O_NONBLOCK2;
   }
 });
 
 // src/commands/ops/discover.ts
-import { readSync } from "node:fs";
+import { readSync as readSync2 } from "node:fs";
 import { dirname as dirname5 } from "node:path";
-import process4 from "node:process";
+import process5 from "node:process";
 function readStdinBounded() {
   const chunks = [];
   let total = 0;
@@ -4449,7 +4531,7 @@ function readStdinBounded() {
     for (; ; ) {
       let got;
       try {
-        got = readSync(0, buf, 0, buf.length, null);
+        got = readSync2(0, buf, 0, buf.length, null);
       } catch (error2) {
         if (!(error2 instanceof Error && "code" in error2 && error2.code === "EAGAIN"))
           return void 0;
@@ -4617,8 +4699,6 @@ function receiveHook(opts, scope2) {
   try {
     const capture = readHookCapture(opts.stdin ?? readStdinBounded() ?? "");
     if (capture === void 0) return silent;
-    const search = capture.input?.search;
-    if (search !== void 0 && (typeof search !== "string" || search.trim())) return silent;
     saveHookCapture(opts, scope2, capture.input?.environmentId, capture.response);
   } catch {
   }
@@ -4688,9 +4768,9 @@ function saveDiscovery(prepared) {
   };
 }
 function runDiscoverCli(argv) {
-  const { exitCode, stdout, stderr } = runDiscover(argv, { env: process4.env, cwd: process4.cwd() });
-  if (stdout !== "") process4.stdout.write(stdout);
-  if (stderr !== "") process4.stderr.write(stderr);
+  const { exitCode, stdout, stderr } = runDiscover(argv, { env: process5.env, cwd: process5.cwd() });
+  if (stdout !== "") process5.stdout.write(stdout);
+  if (stderr !== "") process5.stderr.write(stderr);
   return exitCode;
 }
 var STDIN_WAIT_MS, SOURCES2, USAGE, fail, VALUED_FLAGS, SWITCH_FLAGS, errArg;
@@ -5367,10 +5447,10 @@ example: python3 scripts/orch.py tick --from t3 page-1.json page-2.json --mine o
 });
 
 // src/exit-status.ts
-import { constants as constants6 } from "node:os";
+import { constants as constants7 } from "node:os";
 function exitStatus(code, signal2) {
   if (signal2 === null) return code ?? 1;
-  const numbers = constants6.signals;
+  const numbers = constants7.signals;
   const number4 = typeof signal2 === "number" ? signal2 : numbers[signal2];
   return typeof number4 === "number" && number4 > 0 ? 128 + number4 : 1;
 }
@@ -5455,10 +5535,10 @@ var init_contracts = __esm({
 // src/rpc-wire.ts
 import { Buffer as Buffer2 } from "node:buffer";
 import { isAbsolute as isAbsolute4, resolve as resolve8 } from "node:path";
-import process5 from "node:process";
+import process6 from "node:process";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 function engineDir(native) {
-  const dir = process5.env.AO_ENGINE_DIR ?? "";
+  const dir = process6.env.AO_ENGINE_DIR ?? "";
   return native === true && isAbsolute4(dir) ? resolve8(dir) : resolve8(fileURLToPath2(new URL("..", import.meta.url)));
 }
 function recoverId(reply) {
@@ -5473,7 +5553,7 @@ function emitReply(raw2, daemon = false) {
   try {
     reply = JSON.parse(raw2);
     if (Array.isArray(reply) ? reply.length > 0 && reply.every(isRpcResponse) : isRpcResponse(reply) || daemon && daemonReply(reply)) {
-      process5.stdout.write(raw2);
+      process6.stdout.write(raw2);
       return;
     }
   } catch {
@@ -5483,14 +5563,14 @@ function emitReply(raw2, daemon = false) {
     code: -32603,
     message: "Invalid dispatcher reply. The command may have run. Check history before retrying."
   };
-  process5.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: recoverId(reply), error: error2 }) + "\n");
-  process5.exitCode = 1;
+  process6.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: recoverId(reply), error: error2 }) + "\n");
+  process6.exitCode = 1;
 }
 function lossy(value5) {
   return value5.includes("�") || Buffer2.from(value5, "utf8").toString("utf8") !== value5;
 }
 function lossyEnvironment() {
-  return Object.getOwnPropertyNames(process5.env).some(lossy) || Object.entries(process5.env).some(
+  return Object.getOwnPropertyNames(process6.env).some(lossy) || Object.entries(process6.env).some(
     ([key3, value5]) => lossy(key3) || value5 === void 0 || lossy(value5)
   );
 }
@@ -5503,14 +5583,14 @@ var init_rpc_wire = __esm({
 
 // src/stdin-handover.ts
 import { Buffer as Buffer3 } from "node:buffer";
-import { closeSync as closeSync4, constants as constants7, fstatSync as fstatSync4, openSync as openSync4, readSync as readSync2 } from "node:fs";
-import process6 from "node:process";
+import { closeSync as closeSync5, constants as constants8, fstatSync as fstatSync5, openSync as openSync5, readSync as readSync3 } from "node:fs";
+import process7 from "node:process";
 function openInput() {
   try {
-    const info = fstatSync4(0);
+    const info = fstatSync5(0);
     if (info.isFile()) return 0;
-    if (!info.isFIFO() || process6.platform !== "linux") return void 0;
-    return openSync4("/proc/self/fd/0", constants7.O_RDONLY | constants7.O_NONBLOCK);
+    if (!info.isFIFO() || process7.platform !== "linux") return void 0;
+    return openSync5("/proc/self/fd/0", constants8.O_RDONLY | constants8.O_NONBLOCK);
   } catch {
     return void 0;
   }
@@ -5519,7 +5599,7 @@ function next(fd) {
   const block3 = Buffer3.alloc(65536);
   let count8 = 0;
   try {
-    count8 = readSync2(fd, block3, 0, block3.length, null);
+    count8 = readSync3(fd, block3, 0, block3.length, null);
   } catch (error2) {
     if (error2 instanceof Error && "code" in error2 && error2.code === "EAGAIN") return void 0;
   }
@@ -5562,7 +5642,7 @@ function feedStdin(child) {
     if (!open3) return;
     open3 = false;
     clearTimeout(timer);
-    if (input !== 0) closeSync4(input);
+    if (input !== 0) closeSync5(input);
   };
   const step2 = (error2) => {
     if (error2 instanceof Error) close3();
@@ -5596,31 +5676,31 @@ var init_stdin_handover = __esm({
 import { Buffer as Buffer4 } from "node:buffer";
 import { spawn as spawn2, spawnSync as spawnSync4 } from "node:child_process";
 import { isAbsolute as isAbsolute5, join as join6 } from "node:path";
-import process7 from "node:process";
+import process8 from "node:process";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 function bridgePath(native) {
-  const dir = process7.env.AO_ENGINE_DIR ?? "";
+  const dir = process8.env.AO_ENGINE_DIR ?? "";
   return native === true && isAbsolute5(dir) ? join6(dir, "bridge.py") : bridge;
 }
 function dispatch(argv, input2, native) {
   return launch(argv, input2, native, () => void 0);
 }
 function dispatchAndWait(argv, native) {
-  return new Promise((resolve99) => {
-    const refused2 = launch(argv, void 0, native, resolve99);
-    if (refused2 !== void 0) resolve99(refused2);
+  return new Promise((resolve103) => {
+    const refused2 = launch(argv, void 0, native, resolve103);
+    if (refused2 !== void 0) resolve103(refused2);
   });
 }
 function pythonArgs(argv, native) {
   const path2 = bridgePath(native);
-  const cli = process7.env.AO_PYTHON_CLI ?? "";
+  const cli = process8.env.AO_PYTHON_CLI ?? "";
   if (argv.length === 1 && argv[0] === "--rpc") return ["-I", path2];
   return native === true && isAbsolute5(cli) ? ["-I", cli, ...argv] : ["-I", path2, "--cli", ...argv];
 }
 function captureDispatch(argv, native, stdout = "pipe") {
   try {
     const done3 = spawnSync4("python3", pythonArgs(argv, native), {
-      env: process7.env,
+      env: process8.env,
       stdio: ["inherit", stdout, "pipe"],
       maxBuffer: 16 * 1024 * 1024
     });
@@ -5651,19 +5731,19 @@ function launch(argv, input2, native, settled) {
     else child.kill(signal2);
   };
   const cleanup = () => {
-    for (const name2 of signals) process7.off(name2, forward);
+    for (const name2 of signals) process8.off(name2, forward);
   };
-  for (const signal2 of signals) process7.on(signal2, forward);
+  for (const signal2 of signals) process8.on(signal2, forward);
   const start = () => {
     if (cancelled !== void 0) {
       cleanup();
-      process7.exitCode = cancelled;
+      process8.exitCode = cancelled;
       settled(cancelled);
       return;
     }
     try {
       child = spawn2("python3", args2, {
-        env: process7.env,
+        env: process8.env,
         stdio: [input2 || stdinTaken() ? "pipe" : "inherit", rpc ? "pipe" : "inherit", "inherit"]
       });
     } catch (error2) {
@@ -5688,11 +5768,11 @@ function spawnFailure(rpc, cause) {
   console.error("Cannot run Python dispatcher:", cause instanceof Error ? cause.message : cause);
   if (rpc) {
     const error2 = { code: -32603, message: "Cannot start Python dispatcher" };
-    process7.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: null, error: error2 }) + "\n");
+    process8.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: null, error: error2 }) + "\n");
   } else if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") {
     console.error(noPythonAction());
   }
-  process7.exitCode = 1;
+  process8.exitCode = 1;
 }
 function readChild(child, rpc, cleanup, settled) {
   let output2 = "";
@@ -5704,9 +5784,9 @@ function readChild(child, rpc, cleanup, settled) {
   });
   child.once("close", (code, signal2) => {
     cleanup();
-    if (process7.exitCode === void 0) process7.exitCode = exitStatus(code, signal2);
-    if (rpc && process7.exitCode === 0) emitReply(output2);
-    const status6 = process7.exitCode;
+    if (process8.exitCode === void 0) process8.exitCode = exitStatus(code, signal2);
+    if (rpc && process8.exitCode === 0) emitReply(output2);
+    const status6 = process8.exitCode;
     settled(typeof status6 === "number" ? status6 : exitStatus(code, signal2));
   });
 }
@@ -5753,9 +5833,9 @@ function isProviderModelEffort(value5) {
   const slash = pair.indexOf("/");
   const cut = colon >= 0 ? colon : slash;
   if (cut < 0) return false;
-  const provider2 = pyStrip2(pair.slice(0, cut));
+  const provider3 = pyStrip2(pair.slice(0, cut));
   const model = pyStrip2(pair.slice(cut + 1));
-  return provider2 !== "" && model !== "" && !provider2.includes(" ") && efforts2.includes(effort);
+  return provider3 !== "" && model !== "" && !provider3.includes(" ") && efforts2.includes(effort);
 }
 function shellQuote(text14) {
   if (text14 === "") return "''";
@@ -6002,7 +6082,7 @@ var init_router = __esm({
 });
 
 // src/lifecycle-events-log.ts
-import { closeSync as closeSync5, constants as constants8, fstatSync as fstatSync5, mkdirSync as mkdirSync3, openSync as openSync5, writeSync as writeSync2 } from "node:fs";
+import { closeSync as closeSync6, constants as constants9, fstatSync as fstatSync6, mkdirSync as mkdirSync3, openSync as openSync6, writeSync as writeSync2 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { dirname as dirname6, isAbsolute as isAbsolute6, join as join7 } from "node:path";
 function resolveEventsPath(env, override) {
@@ -6017,12 +6097,12 @@ function resolveEventsPath(env, override) {
 function appendLifecycleRow(path2, event2) {
   try {
     mkdirSync3(dirname6(path2), { recursive: true, mode: 448 });
-    const fd = openSync5(path2, APPEND_FLAGS, 384);
+    const fd = openSync6(path2, APPEND_FLAGS, 384);
     try {
-      if (!fstatSync5(fd).isFile()) return "not a regular file";
+      if (!fstatSync6(fd).isFile()) return "not a regular file";
       writeSync2(fd, JSON.stringify(event2) + "\n");
     } finally {
-      closeSync5(fd);
+      closeSync6(fd);
     }
     return null;
   } catch (error2) {
@@ -6039,7 +6119,7 @@ var APPEND_FLAGS;
 var init_lifecycle_events_log = __esm({
   "src/lifecycle-events-log.ts"() {
     "use strict";
-    APPEND_FLAGS = constants8.O_WRONLY | constants8.O_CREAT | constants8.O_APPEND | constants8.O_NOFOLLOW | constants8.O_NONBLOCK;
+    APPEND_FLAGS = constants9.O_WRONLY | constants9.O_CREAT | constants9.O_APPEND | constants9.O_NOFOLLOW | constants9.O_NONBLOCK;
   }
 });
 
@@ -6588,14 +6668,14 @@ var init_lifecycle_projection = __esm({
 
 // src/lifecycle-stdin.ts
 import { Buffer as Buffer8 } from "node:buffer";
-import { fstatSync as fstatSync6 } from "node:fs";
-import process9 from "node:process";
+import { fstatSync as fstatSync7 } from "node:fs";
+import process10 from "node:process";
 async function readStdin2(maxBytes2 = Number.POSITIVE_INFINITY) {
   const chunks = [];
   let total = 0;
   try {
-    fstatSync6(0);
-    for await (const chunk3 of process9.stdin) {
+    fstatSync7(0);
+    for await (const chunk3 of process10.stdin) {
       const bytes = chunk3;
       if (!(bytes instanceof Uint8Array)) continue;
       total += bytes.length;
@@ -7299,12 +7379,12 @@ function parseInstant(value5) {
 }
 function pyDumps(value5) {
   const text14 = Array.isArray(value5) ? `[${value5.map((entry3) => pyDumps(entry3)).join(", ")}]` : JSON.stringify(value5);
-  let ascii5 = "";
+  let ascii6 = "";
   for (let index2 = 0; index2 < text14.length; index2++) {
     const code = text14.charCodeAt(index2);
-    ascii5 += code < 128 ? text14[index2] : "\\u" + code.toString(16).padStart(4, "0");
+    ascii6 += code < 128 ? text14[index2] : "\\u" + code.toString(16).padStart(4, "0");
   }
-  return ascii5;
+  return ascii6;
 }
 function shellQuote2(value5) {
   if (value5 === "") return "''";
@@ -7383,10 +7463,10 @@ function briefMatchPaths(paths) {
   if (!Array.isArray(paths)) throw new Error(pathError);
   return paths.map((path2) => {
     if (typeof path2 !== "string" || !pyPrintable(path2)) throw new Error(pathError);
-    const relative5 = path2.startsWith("./") ? path2.slice(2) : path2;
-    const canonical6 = relative5.endsWith("/") ? relative5.slice(0, -1) : relative5;
+    const relative6 = path2.startsWith("./") ? path2.slice(2) : path2;
+    const canonical6 = relative6.endsWith("/") ? relative6.slice(0, -1) : relative6;
     const parts2 = canonical6.split("/");
-    if (canonical6 === "" || path2.startsWith("!") || path2.startsWith("~") || relative5.startsWith("/") || path2.includes("//") || path2.includes("\\") || path2.includes(":") || parts2.includes(".") || parts2.includes("..") || hasNegatedClass(path2)) {
+    if (canonical6 === "" || path2.startsWith("!") || path2.startsWith("~") || relative6.startsWith("/") || path2.includes("//") || path2.includes("\\") || path2.includes(":") || parts2.includes(".") || parts2.includes("..") || hasNegatedClass(path2)) {
       throw new Error(pathError);
     }
     return canonical6;
@@ -7419,13 +7499,13 @@ var init_brief_paths = __esm({
 // src/commands/ledger/reader.ts
 import { isUtf8 } from "node:buffer";
 import {
-  closeSync as closeSync6,
-  constants as constants9,
-  fstatSync as fstatSync7,
+  closeSync as closeSync7,
+  constants as constants10,
+  fstatSync as fstatSync8,
   lstatSync as lstatSync4,
-  openSync as openSync6,
+  openSync as openSync7,
   readdirSync,
-  readSync as readSync5,
+  readSync as readSync6,
   realpathSync as realpathSync3
 } from "node:fs";
 import { basename as basename2, dirname as dirname7, join as join8 } from "node:path";
@@ -7451,18 +7531,18 @@ function archivesOf(real, fail5 = defers) {
 function openSegment(path2, fail5) {
   let fd;
   try {
-    fd = openSync6(path2, constants9.O_RDONLY | constants9.O_NOFOLLOW | constants9.O_NONBLOCK);
+    fd = openSync7(path2, constants10.O_RDONLY | constants10.O_NOFOLLOW | constants10.O_NONBLOCK);
   } catch (error2) {
     const code = codeOf(error2);
     if (code === "ENOENT") return void 0;
     return fail5(code === "ELOOP" || code === "ENXIO" ? "defer" : "access", "ledger unreadable");
   }
   try {
-    const stat2 = fstatSync7(fd);
+    const stat2 = fstatSync8(fd);
     if (stat2.isFile()) return { fd, stat: stat2 };
     return fail5(stat2.isDirectory() ? "access" : "defer", "ledger segment is not a plain file");
   } catch (error2) {
-    closeSync6(fd);
+    closeSync7(fd);
     throw error2;
   }
 }
@@ -7529,7 +7609,7 @@ function* blocks(fd, fail5) {
   let held4 = 0;
   for (let read4 = 1; read4 > 0; ) {
     try {
-      read4 = readSync5(fd, buffer, held4, buffer.length - held4, null);
+      read4 = readSync6(fd, buffer, held4, buffer.length - held4, null);
     } catch (error2) {
       codeOf(error2);
       fail5("access", "ledger unreadable");
@@ -7568,21 +7648,29 @@ function* linesOf(fd, segment3, request2, seen) {
     }
   }
 }
-function* streamLedgerLines(chunks, defer13 = deferNow, onUnterminated) {
+function* streamLedgerLines(chunks, fail5 = defers, onUnterminated) {
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  const decode11 = (chunk3) => {
+    try {
+      return chunk3 === void 0 ? decoder.decode() : decoder.decode(chunk3, { stream: true });
+    } catch (error2) {
+      if (error2 instanceof TypeError) return fail5("encoding", "the ledger is not UTF-8");
+      throw error2;
+    }
+  };
   let pending2 = "";
   for (const chunk3 of chunks) {
-    const lines = decoder.decode(chunk3, { stream: true }).split("\n");
+    const lines = decode11(chunk3).split("\n");
     lines[0] = pending2 + lines[0];
     pending2 = lines.pop() ?? "";
     for (const raw2 of lines) {
       const line4 = raw2.endsWith("\r") ? raw2.slice(0, -1) : raw2;
-      if (line4.includes("\r")) defer13("ledger has carriage returns");
+      if (line4.includes("\r")) fail5("defer", "ledger has carriage returns");
       yield line4;
     }
   }
-  pending2 += decoder.decode();
-  if (pending2.includes("\r")) defer13("ledger has carriage returns");
+  pending2 += decode11();
+  if (pending2.includes("\r")) fail5("defer", "ledger has carriage returns");
   if (pending2 !== "") {
     onUnterminated?.();
     yield pending2;
@@ -7604,6 +7692,14 @@ function named(path2, fail5) {
   }
 }
 function* ledgerLines(path2, request2 = {}) {
+  if (snapshot?.path === path2) {
+    yield* snapshot.lines;
+    request2.afterRead?.();
+    return;
+  }
+  yield* diskLines(path2, request2);
+}
+function* diskLines(path2, request2) {
   const fail5 = request2.fail ?? defers;
   const real = located(path2, fail5);
   if (real === void 0) return;
@@ -7622,7 +7718,7 @@ function* ledgerLines(path2, request2 = {}) {
       try {
         for (const line4 of linesOf(segment3.fd, archive2, request2, seen)) yield line4;
       } finally {
-        closeSync6(segment3.fd);
+        closeSync7(segment3.fd);
       }
     }
     if (active !== void 0)
@@ -7632,10 +7728,10 @@ function* ledgerLines(path2, request2 = {}) {
     if (request2.stable === true && (!current2() || after.join("\n") !== listed2.join("\n")))
       fail5("defer", "ledger rotated while reading");
   } finally {
-    if (active !== void 0) closeSync6(active.fd);
+    if (active !== void 0) closeSync7(active.fd);
   }
 }
-var CHUNK, BRACKETS, ARCHIVE, defers, codeOf, EVENT_KEY, GAP;
+var CHUNK, BRACKETS, ARCHIVE, defers, codeOf, EVENT_KEY, GAP, snapshot;
 var init_reader = __esm({
   "src/commands/ledger/reader.ts"() {
     "use strict";
@@ -7656,7 +7752,7 @@ var init_reader = __esm({
 });
 
 // src/commands-dispatch/brief-ledger-reader.ts
-import { closeSync as closeSync7 } from "node:fs";
+import { closeSync as closeSync8 } from "node:fs";
 function fail2(kind) {
   if (kind === "access") throw new LedgerAccess();
   return deferNow("active brief ledger needs Python");
@@ -7667,7 +7763,7 @@ function* activeBriefLines(file2, events3) {
   try {
     for (const line4 of linesOf(active.fd, file2, { events: events3, fail: fail2 }, { pos: 0 })) yield line4.text;
   } finally {
-    closeSync7(active.fd);
+    closeSync8(active.fd);
   }
 }
 var LedgerAccess;
@@ -7701,14 +7797,14 @@ function repoKey(raw2) {
   const last = path2.slice(Math.max(path2.lastIndexOf("/"), path2.lastIndexOf("\\")) + 1);
   return last === "" ? "unknown" : last;
 }
-function aliasClosure(aliases2) {
+function aliasClosure(aliases3) {
   const result = /* @__PURE__ */ new Map();
-  for (const name2 of aliases2.keys()) {
+  for (const name2 of aliases3.keys()) {
     const path2 = [];
     let current2 = name2;
-    while (aliases2.has(current2) && !path2.includes(current2) && !result.has(current2)) {
+    while (aliases3.has(current2) && !path2.includes(current2) && !result.has(current2)) {
       path2.push(current2);
-      current2 = aliases2.get(current2) ?? current2;
+      current2 = aliases3.get(current2) ?? current2;
     }
     if (path2.includes(current2)) {
       const cycle = path2.slice(path2.indexOf(current2));
@@ -7745,7 +7841,7 @@ var init_identity = __esm({
     init_regex();
     init_report_text();
     REPO_NAME = pythonRegex(String.raw`^[A-Za-z0-9_.-]+\Z`);
-    aliasRepo = (raw2, aliases2) => typeof raw2 === "string" ? aliases2.get(repoKey(raw2)) ?? raw2 : null;
+    aliasRepo = (raw2, aliases3) => typeof raw2 === "string" ? aliases3.get(repoKey(raw2)) ?? raw2 : null;
   }
 });
 
@@ -7803,10 +7899,10 @@ function parsePme(value5) {
   const pair = pyStrip2(text14.slice(0, Math.max(at2, 0)));
   const cut = pair.includes(":") ? pair.indexOf(":") : pair.indexOf("/");
   if (at2 < 0 || cut < 0) return void 0;
-  const [provider2, model] = [pyStrip2(pair.slice(0, cut)), pyStrip2(pair.slice(cut + 1))];
+  const [provider3, model] = [pyStrip2(pair.slice(0, cut)), pyStrip2(pair.slice(cut + 1))];
   const effort = pyStrip2(text14.slice(at2 + 1)).toLowerCase();
-  if (provider2 === "" || model === "" || provider2.includes(" ")) return void 0;
-  return EFFORTS.includes(effort) ? [provider2, model, effort] : void 0;
+  if (provider3 === "" || model === "" || provider3.includes(" ")) return void 0;
+  return EFFORTS.includes(effort) ? [provider3, model, effort] : void 0;
 }
 var ROLES2, entryRole, ledgerRefKey, EFFORTS;
 var init_ledger_fields = __esm({
@@ -7838,7 +7934,10 @@ function readAssets(path2) {
       throw error2;
     }
   });
-  if (!load4.ok) return deferNow2(load4.message);
+  if (!load4.ok)
+    return deferNow2(
+      load4.reason === "unreadable" ? "assets need Python to read" : "assets are not a mapping"
+    );
   requireDistinctPools(load4.assets.get("providers"));
   return load4.assets;
 }
@@ -7854,7 +7953,7 @@ function checkoutRoot(cwd, env = process.env) {
     cwd: resolve9(cwd),
     env
   });
-  const root = result.code === 0 ? result.stdout.trim() : "";
+  const root = result.code === 0 ? strip(result.stdout) : "";
   return statSync6(root, { throwIfNoEntry: false })?.isDirectory() === true ? root : resolve9(cwd);
 }
 function mayMark(raw2) {
@@ -7901,13 +8000,14 @@ function parseJson(raw2, allowNulValues = false) {
     return void 0;
   }
 }
-function readPolicy(dir, check4, strict2, full = false) {
+function readPolicy(dir, check4, strict2, full = false, seen) {
   const read4 = (file2) => {
     const path2 = join9(dir, file2);
     try {
       const info = statSync6(path2);
       if (info.isFile() && (info.mode & 292) !== 0) {
         const bytes = readFileSync6(path2);
+        seen?.(bytes.toString("utf8"));
         return strict2 ? (new TextDecoder("utf-8", { fatal: true }).decode(bytes), bytes) : bytes;
       }
     } catch (error2) {
@@ -7923,6 +8023,7 @@ var init_io = __esm({
   "src/commands/selection/io.ts"() {
     "use strict";
     init_entry();
+    init_yaml();
     init_regex();
     init_states();
     init_types();
@@ -8165,15 +8266,15 @@ var init_brief_ledger = __esm({
 import "node:buffer";
 import { createHash as createHash4 } from "node:crypto";
 import {
-  closeSync as closeSync8,
-  constants as constants10,
-  fstatSync as fstatSync8,
+  closeSync as closeSync9,
+  constants as constants11,
+  fstatSync as fstatSync9,
   fsyncSync,
   linkSync,
   lstatSync as lstatSync7,
   mkdirSync as mkdirSync4,
   mkdtempSync,
-  openSync as openSync7,
+  openSync as openSync8,
   readFileSync as readFileSync7,
   rmSync as rmSync2,
   writeFileSync as writeFileSync3
@@ -8193,35 +8294,35 @@ function readReport(directory3, pointer2) {
   if (pointer2.mode !== "0600" || !digestPattern.test(pointer2.sha256) || pointer2.path !== join12(directory3, pointer2.sha256)) {
     throw new Error("invalid report pointer");
   }
-  const fd = openSync7(
+  const fd = openSync8(
     pointer2.path,
-    constants10.O_RDONLY | constants10.O_NOFOLLOW | constants10.O_NONBLOCK
+    constants11.O_RDONLY | constants11.O_NOFOLLOW | constants11.O_NONBLOCK
   );
   try {
-    const info = fstatSync8(fd);
+    const info = fstatSync9(fd);
     if (!info.isFile() || (info.mode & 511) !== 384) throw new Error("invalid report mode");
     const bytes = readFileSync7(fd);
     if (sha(bytes) !== pointer2.sha256) throw new Error("report hash mismatch");
     return bytes;
   } finally {
-    closeSync8(fd);
+    closeSync9(fd);
   }
 }
 function writePrivate(path2, bytes) {
-  const fd = openSync7(path2, "wx", 384);
+  const fd = openSync8(path2, "wx", 384);
   try {
     writeFileSync3(fd, bytes);
     fsyncSync(fd);
   } finally {
-    closeSync8(fd);
+    closeSync9(fd);
   }
 }
 function syncDirectory(path2) {
-  const fd = openSync7(path2, constants10.O_RDONLY | constants10.O_DIRECTORY);
+  const fd = openSync8(path2, constants11.O_RDONLY | constants11.O_DIRECTORY);
   try {
     fsyncSync(fd);
   } finally {
-    closeSync8(fd);
+    closeSync9(fd);
   }
 }
 function storeReport(directory3, bytes) {
@@ -8994,7 +9095,7 @@ function compileBrief(req, source2) {
   const matchPaths = briefMatchPaths(paths);
   const verification2 = req.policy.Verification?.trim() ?? "";
   const inputs2 = authoredSections(req, verification2 || void 0);
-  const workspace2 = inputs2.filter(({ name: name2 }) => name2 === "WORKSPACE");
+  const workspace3 = inputs2.filter(({ name: name2 }) => name2 === "WORKSPACE");
   const dynamicInputs = inputs2.filter(({ name: name2 }) => name2 !== "WORKSPACE");
   const headers = partitionHeader(req.header, req.role);
   const review = selfReview(req);
@@ -9015,7 +9116,7 @@ Read the output when the wait completes. Every poll is a full model turn that ca
     ...req.role === "reviewer" ? [reachabilityRule] : [],
     "IF BLOCKED: Stop before irreversible work with STATUS: BLOCKED. For a quota-blocked peer, tell the coordinator BLOCKED-ON-PEER <thread> <reset time or unknown> with the error and remaining work. If scope or risk exceeds the brief, stop with STATUS: ESCALATE and report ASSESSMENT (rubric rescore), Goal, Findings, and Attempts.",
     // Zone B: semi-static per item/batch
-    ...workspace2.map(({ name: name2, text: text14 }) => `${name2}: ${text14.trim()}`),
+    ...workspace3.map(({ name: name2, text: text14 }) => `${name2}: ${text14.trim()}`),
     ...headers.zoneB,
     ...paths.length ? [`PATHS: ${JSON.stringify(paths)}`] : [],
     ...antibodies ? [`PATH ANTIBODIES: ${antibodies}`] : [],
@@ -9305,7 +9406,7 @@ var init_fold = __esm({
 
 // src/index-store/cursor.ts
 import { createHash as createHash8 } from "node:crypto";
-import { closeSync as closeSync9, fstatSync as fstatSync9, openSync as openSync8, readSync as readSync6, lstatSync as lstatSync8 } from "node:fs";
+import { closeSync as closeSync10, fstatSync as fstatSync10, openSync as openSync9, readSync as readSync7, lstatSync as lstatSync8 } from "node:fs";
 function streamRank(suffix2) {
   return suffix2 === ".order" ? 2 : suffix2.startsWith(".usage.jsonl") ? 1 : 0;
 }
@@ -9316,21 +9417,21 @@ function revision(files) {
   return createHash8("sha256").update(JSON.stringify(canonical(files))).digest("hex");
 }
 function verify(ledger2, file2, fd) {
-  const s2 = fd === void 0 ? lstatSync8(ledger2 + file2.suffix, { bigint: true }) : fstatSync9(fd, { bigint: true });
+  const s2 = fd === void 0 ? lstatSync8(ledger2 + file2.suffix, { bigint: true }) : fstatSync10(fd, { bigint: true });
   if (!s2.isFile() || s2.nlink !== 1n || String(s2.dev) !== file2.dev || String(s2.ino) !== file2.ino || s2.size < BigInt(count(file2.size)) || s2.size === BigInt(file2.size) && file2.stamp !== String(s2.mtimeNs) + ":" + String(s2.ctimeNs))
     throw new ScannerRequired("Source changed");
 }
 function read2(ledger2, file2, start, length2) {
   if (count(start) + count(length2) > file2.size) throw new ScannerRequired("Invalid range");
-  const fd = openSync8(ledger2 + file2.suffix, "r");
+  const fd = openSync9(ledger2 + file2.suffix, "r");
   try {
     verify(ledger2, file2, fd);
     const bytes = Buffer.alloc(length2);
-    if (length2 && readSync6(fd, bytes, 0, length2, start) !== length2)
+    if (length2 && readSync7(fd, bytes, 0, length2, start) !== length2)
       throw new ScannerRequired("Short read");
     return bytes;
   } finally {
-    closeSync9(fd);
+    closeSync10(fd);
   }
 }
 function anchor(ledger2, file2, end) {
@@ -9465,11 +9566,11 @@ var init_frames = __esm({
 
 // src/index-store/wire.ts
 import { isUtf8 as isUtf83 } from "node:buffer";
-import { readSync as readSync7, writeSync as writeSync3 } from "node:fs";
+import { readSync as readSync8, writeSync as writeSync3 } from "node:fs";
 function line() {
   while (!pending.includes(10)) {
     const buffer = Buffer.alloc(16384);
-    const length2 = readSync7(0, buffer, 0, buffer.length, null);
+    const length2 = readSync8(0, buffer, 0, buffer.length, null);
     if (!length2) throw new Disconnected();
     if (pending.length >= 16384) throw new Error("Invalid input");
     pending = Buffer.concat([pending, buffer.subarray(0, length2)]);
@@ -9653,7 +9754,7 @@ CREATE TABLE IF NOT EXISTS identities(
 });
 
 // src/index-store/locks.ts
-import { closeSync as closeSync10, constants as constants11, lstatSync as lstatSync9, openSync as openSync9 } from "node:fs";
+import { closeSync as closeSync11, constants as constants12, lstatSync as lstatSync9, openSync as openSync10 } from "node:fs";
 function deadline(settings4) {
   if (![settings4.timeout, settings4.min, settings4.max].every(
     (n) => Number.isSafeInteger(n) && n > 0
@@ -9700,9 +9801,9 @@ function ensurePrivateFile(path2) {
   if (checkSidecars(path2)) return;
   let fd;
   try {
-    fd = openSync9(
+    fd = openSync10(
       path2,
-      constants11.O_CREAT | constants11.O_EXCL | constants11.O_NOFOLLOW | constants11.O_RDWR,
+      constants12.O_CREAT | constants12.O_EXCL | constants12.O_NOFOLLOW | constants12.O_RDWR,
       384
     );
   } catch (error2) {
@@ -9712,7 +9813,7 @@ function ensurePrivateFile(path2) {
     }
     throw error2;
   }
-  closeSync10(fd);
+  closeSync11(fd);
   privateFile(path2);
 }
 function open(path2) {
@@ -10093,13 +10194,13 @@ var init_session = __esm({
 // src/assets-path.ts
 import { homedir as homedir3 } from "node:os";
 import { join as join14, resolve as resolve11 } from "node:path";
-import process10 from "node:process";
+import process11 from "node:process";
 var assets;
 var init_assets_path = __esm({
   "src/assets-path.ts"() {
     "use strict";
     assets = () => resolve11(
-      process10.env.AGENT_ORCHESTRATION_ASSETS ?? join14(homedir3(), ".config/agent-orchestration/assets.yaml")
+      process11.env.AGENT_ORCHESTRATION_ASSETS ?? join14(homedir3(), ".config/agent-orchestration/assets.yaml")
     );
   }
 });
@@ -10108,7 +10209,7 @@ var init_assets_path = __esm({
 import { Buffer as Buffer15 } from "node:buffer";
 import {
   accessSync,
-  constants as constants12,
+  constants as constants13,
   existsSync as existsSync2,
   lstatSync as lstatSync11,
   mkdirSync as mkdirSync5,
@@ -10116,13 +10217,13 @@ import {
   statSync as statSync8
 } from "node:fs";
 import { join as join15, resolve as resolve12 } from "node:path";
-import process11 from "node:process";
+import process12 from "node:process";
 function interpreter() {
-  const search = process11.env.PATH;
+  const search = process12.env.PATH;
   if (search === void 0) return void 0;
   for (const dir of search.split(":")) {
     if (!dir.startsWith("/") || dir.split("/").includes("..")) {
-      if (process11.platform !== "darwin") return void 0;
+      if (process12.platform !== "darwin") return void 0;
       try {
         const candidate = dir === "" ? "python3" : dir + "/python3";
         if (lstatSync11(candidate, { throwIfNoEntry: false }) === void 0) continue;
@@ -10133,7 +10234,7 @@ function interpreter() {
     }
     const path2 = resolve12(dir, "python3");
     try {
-      accessSync(path2, constants12.X_OK);
+      accessSync(path2, constants13.X_OK);
       const stat2 = statSync8(path2, { bigint: true });
       if (!stat2.isFile()) continue;
       return {
@@ -10150,9 +10251,9 @@ function interpreter() {
   return void 0;
 }
 function socketPath(create = true) {
-  const uid = process11.getuid?.();
+  const uid = process12.getuid?.();
   if (uid === void 0) throw new Error("Unix user required");
-  const runtime = process11.env.XDG_RUNTIME_DIR;
+  const runtime = process12.env.XDG_RUNTIME_DIR;
   const dir = runtime !== void 0 && runtime !== "" ? join15(runtime, "ao") : `/tmp/ao-${uid}`;
   const path2 = join15(dir, "d.sock");
   if (Buffer15.byteLength(path2) > 96)
@@ -10297,7 +10398,116 @@ var init_daemon_settings = __esm({
 
 // src/daemon-frames.ts
 import { Buffer as Buffer16 } from "node:buffer";
-var maxRequest, oversizeReply, FrameOverflow;
+function validRpcId(value5) {
+  return value5 === null || typeof value5 === "string" || typeof value5 === "number" && Number.isFinite(value5);
+}
+function hasRpcHeader(item2) {
+  return record2(item2) && item2.jsonrpc === "2.0" && typeof item2.method === "string" && (!("id" in item2) || validRpcId(item2.id));
+}
+function advanceValue(line4, start) {
+  const ch = line4[start];
+  if (ch === '"') return advanceString(line4, start);
+  if (ch !== "{" && ch !== "[") {
+    let i2 = start;
+    while (i2 < line4.length && line4[i2] !== "," && line4[i2] !== "}" && line4[i2] !== "]") i2++;
+    return i2;
+  }
+  let i = start + 1;
+  let depth = 1;
+  while (i < line4.length && depth > 0) {
+    const cur = line4[i];
+    if (cur === '"') {
+      i = advanceString(line4, i);
+      continue;
+    }
+    if (cur === "{" || cur === "[") depth++;
+    else if (cur === "}" || cur === "]") depth--;
+    i++;
+  }
+  return i;
+}
+function extractRawId(raw2) {
+  let i = skipWs(raw2, 0);
+  if (raw2[i] !== "{") return void 0;
+  i = skipWs(raw2, i + 1);
+  let lastId;
+  while (i < raw2.length && raw2[i] !== "}") {
+    if (raw2[i] !== '"') return void 0;
+    const keyEnd = advanceString(raw2, i);
+    const key3 = JSON.parse(raw2.slice(i, keyEnd));
+    i = skipWs(raw2, keyEnd);
+    if (raw2[i] !== ":") return void 0;
+    const valStart = skipWs(raw2, i + 1);
+    const valEnd = advanceValue(raw2, valStart);
+    if (key3 === "id") lastId = raw2.slice(valStart, valEnd).trim();
+    i = skipWs(raw2, valEnd);
+    if (raw2[i] === ",") i = skipWs(raw2, i + 1);
+  }
+  return lastId;
+}
+function skipWs(line4, start) {
+  let i = start;
+  while (i < line4.length) {
+    const c = line4.charCodeAt(i);
+    if (c !== 32 && c !== 9 && c !== 10 && c !== 13) break;
+    i++;
+  }
+  return i;
+}
+function advanceString(line4, start) {
+  let i = start + 1;
+  while (i < line4.length) {
+    const ch = line4[i];
+    if (ch === "\\") i += 2;
+    else if (ch === '"') return i + 1;
+    else i++;
+  }
+  return i;
+}
+function splitJsonArray(line4) {
+  let i = skipWs(line4, 0);
+  if (line4[i] !== "[") return void 0;
+  i = skipWs(line4, i + 1);
+  if (line4[i] === "]") return [];
+  const items2 = [];
+  let start = i;
+  let depth = 0;
+  while (i < line4.length) {
+    const ch = line4[i];
+    if (ch === '"') {
+      i = advanceString(line4, i);
+      continue;
+    }
+    if (ch === "[" || ch === "{") depth++;
+    else if (ch === "}" || ch === "]") {
+      if (depth === 0) {
+        if (ch !== "]") return void 0;
+        items2.push(line4.slice(start, i).trim());
+        return items2;
+      }
+      depth--;
+    } else if (ch === "," && depth === 0) {
+      items2.push(line4.slice(start, i).trim());
+      start = i + 1;
+    }
+    i++;
+  }
+  return void 0;
+}
+function batchError(raw2, code, message2) {
+  const errors = [];
+  for (const item2 of splitJsonArray(raw2) ?? []) {
+    if (!hasRpcHeader(JSON.parse(item2))) {
+      errors.push(invalidRequestReply);
+      continue;
+    }
+    const id2 = extractRawId(item2);
+    if (id2 !== void 0)
+      errors.push(`{"jsonrpc":"2.0","id":${id2},"error":${JSON.stringify({ code, message: message2 })}}`);
+  }
+  return errors.length ? "[" + errors.join(",") + "]" : "";
+}
+var maxRequest, oversizeReply, FrameOverflow, invalidRequestReply;
 var init_daemon_frames = __esm({
   "src/daemon-frames.ts"() {
     "use strict";
@@ -10310,6 +10520,7 @@ var init_daemon_frames = __esm({
     }) + "\n";
     FrameOverflow = class extends Error {
     };
+    invalidRequestReply = '{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}';
   }
 });
 
@@ -10434,9 +10645,9 @@ async function reconcileFleet(deps, wanted3, timeoutMs, signal2) {
   };
   let timer;
   let leave = () => void 0;
-  const deadline2 = new Promise((resolve99) => {
-    timer = setTimeout(resolve99, timeoutMs, true);
-    leave = () => resolve99(true);
+  const deadline2 = new Promise((resolve103) => {
+    timer = setTimeout(resolve103, timeoutMs, true);
+    leave = () => resolve103(true);
     if (signal2?.aborted === true) leave();
     signal2?.addEventListener("abort", leave, { once: true });
   });
@@ -10446,7 +10657,7 @@ async function reconcileFleet(deps, wanted3, timeoutMs, signal2) {
   stop2.abort();
   clearTimeout(timer);
   signal2?.removeEventListener("abort", leave);
-  await Promise.race([Promise.all(workers), new Promise((resolve99) => setImmediate(resolve99))]);
+  await Promise.race([Promise.all(workers), new Promise((resolve103) => setImmediate(resolve103))]);
   const states = {};
   const missing7 = {};
   for (const [repo4, numbers] of Object.entries(wanted3)) {
@@ -10826,10 +11037,11 @@ __export(daemon_client_exports, {
 });
 import { randomUUID as randomUUID2 } from "node:crypto";
 import {
-  closeSync as closeSync11,
-  constants as constants13,
-  fstatSync as fstatSync10,
-  openSync as openSync10,
+  closeSync as closeSync12,
+  constants as constants14,
+  existsSync as existsSync3,
+  fstatSync as fstatSync11,
+  openSync as openSync11,
   unlinkSync as unlinkSync4,
   writeSync as writeSync4,
   readFileSync as readFileSync12,
@@ -10838,12 +11050,12 @@ import {
 } from "node:fs";
 import { createConnection } from "node:net";
 import { dirname as dirname10, join as join16 } from "node:path";
-import process12 from "node:process";
+import process13 from "node:process";
 function directoryId(path2) {
   const stat2 = statSync10(path2, { bigint: true });
   return `${stat2.dev}:${stat2.ino}`;
 }
-function checkoutIdentity(root) {
+function checkoutIdentity(root, requireScripts = true) {
   const engine_root = realpathSync6(root);
   const scriptsRoot2 = join16(engine_root, "../skills/agent-orchestration/scripts");
   const engine_version = readFileSync12(join16(scriptsRoot2, "../SKILL.md"), "utf8").split('version: "')[1]?.split('"')[0];
@@ -10852,31 +11064,33 @@ function checkoutIdentity(root) {
   return {
     engine_root,
     engine_id: directoryId(engine_root),
-    scripts_id: directoryId(scriptsRoot2),
+    scripts_id: directoryId(
+      requireScripts || existsSync3(scriptsRoot2) ? scriptsRoot2 : dirname10(scriptsRoot2)
+    ),
     engine_version
   };
 }
 function creationMode(path2) {
-  if (process12.platform === "linux") {
+  if (process13.platform === "linux") {
     const mask = readFileSync12("/proc/self/status", "utf8").split("Umask:")[1]?.split("\n")[0];
     if (mask !== void 0) return 511 & ~Number.parseInt(mask.trim(), 8);
   }
   const probe5 = path2 + "." + randomUUID2();
-  const fd = openSync10(probe5, "wx", 511);
+  const fd = openSync11(probe5, "wx", 511);
   try {
     unlinkSync4(probe5);
-    return fstatSync10(fd).mode & 511;
+    return fstatSync11(fd).mode & 511;
   } finally {
-    closeSync11(fd);
+    closeSync12(fd);
   }
 }
 function countFallback(path2) {
-  const fd = openSync10(path2 + ".fallbacks", constants13.O_CREAT | constants13.O_WRONLY, 384);
+  const fd = openSync11(path2 + ".fallbacks", constants14.O_CREAT | constants14.O_WRONLY, 384);
   try {
-    const offset = fstatSync10(fd).size;
+    const offset = fstatSync11(fd).size;
     if (offset < 65535) writeSync4(fd, "1", offset);
   } finally {
-    closeSync11(fd);
+    closeSync12(fd);
   }
 }
 function hello(path2, identity8) {
@@ -10885,9 +11099,9 @@ function hello(path2, identity8) {
     id: 0,
     method: "daemon.hello",
     ...identity8,
-    cwd: process12.cwd(),
+    cwd: process13.cwd(),
     python: interpreter()?.id,
-    context: { env: process12.env, umask: 511 ^ creationMode(path2) },
+    context: { env: process13.env, umask: 511 ^ creationMode(path2) },
     assets: assets()
   });
   if (Buffer.byteLength(greeting) > maxRequest) throw new FrameOverflow();
@@ -10908,10 +11122,12 @@ function validBatchReply(request2, reply) {
 function validReply(raw2, line4) {
   const request2 = JSON.parse(raw2);
   if (line4 === "")
-    return Array.isArray(request2) ? request2.length > 0 && request2.every((item2) => record2(item2) && !("id" in item2)) : record2(request2) && !("id" in request2);
+    return Array.isArray(request2) ? request2.length > 0 && request2.every((item2) => hasRpcHeader(item2) && !("id" in item2)) : hasRpcHeader(request2) && !("id" in request2);
   const reply = JSON.parse(line4);
   if (Array.isArray(request2) && request2.length > 0) return validBatchReply(request2, reply);
-  return record2(reply) && (isRpcResponse(reply) || daemonReply(reply) || isServiceRpc(request2) && serviceReply(reply)) && reply.id === (record2(request2) ? request2.id ?? null : null);
+  if (!hasRpcHeader(request2))
+    return isRpcResponse(reply) && reply.id === null && "error" in reply && reply.error.code === -32600;
+  return record2(reply) && (isRpcResponse(reply) || daemonReply(reply) || isServiceRpc(request2) && serviceReply(reply)) && reply.id === (request2.id ?? null);
 }
 function singleLine(raw2) {
   return raw2.replaceAll("\n", " ").replaceAll("\r", " ");
@@ -10920,13 +11136,25 @@ function checkHandshake(line4, identity8) {
   const handshake = JSON.parse(line4);
   if (!record2(handshake) || handshake.id !== 0 || handshake.jsonrpc !== "2.0" || !record2(handshake.result) || handshake.result.engine_version !== identity8.engine_version || handshake.result.engine_id !== identity8.engine_id || handshake.result.scripts_id !== identity8.scripts_id || handshake.result.engine_root !== identity8.engine_root)
     throw new Error("Handshake failed");
+  return handshake.result.ts_backend === true;
+}
+function mutationFailure(raw2) {
+  const request2 = JSON.parse(raw2);
+  const items2 = Array.isArray(request2) ? request2 : [request2];
+  if (!items2.some((item2) => hasRpcHeader(item2) && item2.method === "mutate")) return void 0;
+  const message2 = "Mutation outcome unknown after lost daemon reply; action: inspect state before retrying";
+  const id2 = extractRawId(raw2);
+  const error2 = Array.isArray(request2) ? batchError(raw2, -32e3, message2) : id2 === void 0 ? "" : `{"jsonrpc":"2.0","id":${id2},"error":${JSON.stringify({ code: -32e3, message: message2 })}}`;
+  return error2 === "" ? "" : error2 + "\n";
 }
 function receive(client, raw2, greeting, identity8, timeout) {
-  return new Promise((resolve99) => {
+  return new Promise((resolve103) => {
+    const failure5 = mutationFailure(raw2);
+    let uncertain;
     const timer = setTimeout(() => finish7(void 0), timeout);
     function finish7(reply) {
       clearTimeout(timer);
-      resolve99(reply);
+      resolve103(reply ?? uncertain);
     }
     const parts2 = [];
     let greeted = false;
@@ -10944,7 +11172,11 @@ function receive(client, raw2, greeting, identity8, timeout) {
             finish7(validReply(raw2, line4) ? line4 === "" ? "" : line4 + "\n" : void 0);
             return;
           }
-          checkHandshake(line4, identity8);
+          const ts = checkHandshake(line4, identity8);
+          if (failure5 !== void 0) {
+            if (ts) uncertain = failure5;
+            client.write(singleLine(raw2) + "\n");
+          }
           greeted = true;
           start = end + 1;
         }
@@ -10956,7 +11188,7 @@ function receive(client, raw2, greeting, identity8, timeout) {
     client.on("end", () => finish7(void 0));
     client.on("close", () => finish7(void 0));
     try {
-      client.write(greeting + "\n" + singleLine(raw2) + "\n");
+      client.write(greeting + "\n" + (failure5 === void 0 ? singleLine(raw2) + "\n" : ""));
     } catch {
       finish7(void 0);
     }
@@ -11009,26 +11241,30 @@ __export(daemon_checkout_exports, {
   remote: () => remote2,
   runtimePath: () => runtimePath,
   scriptsId: () => scriptsId,
+  scriptsPath: () => scriptsPath,
   scriptsRoot: () => scriptsRoot,
   singleLine: () => singleLine,
   socketPath: () => socketPath,
   validReply: () => validReply
 });
+import { existsSync as existsSync4 } from "node:fs";
 import { join as join17 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 function remote2(raw2, connect, timeout) {
   return remote(raw2, identity, connect, timeout);
 }
-var identity, engineRoot, engineId, scriptsRoot, scriptsId, engineVersion;
+var identity, engineRoot, engineId, skillRoot, scriptsRoot, scriptsPath, scriptsId, engineVersion;
 var init_daemon_checkout = __esm({
   "src/daemon-checkout.ts"() {
     "use strict";
     init_daemon_client();
     init_daemon_client();
-    identity = checkoutIdentity(fileURLToPath5(new URL("../", import.meta.url)));
+    identity = checkoutIdentity(fileURLToPath5(new URL("../", import.meta.url)), false);
     engineRoot = identity.engine_root;
     engineId = identity.engine_id;
-    scriptsRoot = join17(engineRoot, "../skills/agent-orchestration/scripts");
+    skillRoot = join17(engineRoot, "../skills/agent-orchestration");
+    scriptsRoot = join17(skillRoot, "scripts");
+    scriptsPath = existsSync4(scriptsRoot) ? scriptsRoot : skillRoot;
     scriptsId = identity.scripts_id;
     engineVersion = identity.engine_version;
   }
@@ -11044,7 +11280,7 @@ __export(daemon_rpc_exports, {
 });
 import { Buffer as Buffer17 } from "node:buffer";
 import { readFileSync as readFileSync13 } from "node:fs";
-import process13 from "node:process";
+import process14 from "node:process";
 async function settings2(server = false) {
   const defaults2 = {
     enabled: false,
@@ -11053,7 +11289,7 @@ async function settings2(server = false) {
     delay: 2,
     durable: false
   };
-  if (process13.env.AO_NO_DAEMON === "1") return defaults2;
+  if (process14.env.AO_NO_DAEMON === "1") return defaults2;
   try {
     const input2 = readFileSync13(assets(), "utf8");
     if (!input2.includes("daemon") || !server && !input2.split("\n").some((line4) => {
@@ -11086,7 +11322,7 @@ async function rpcDispatch(native) {
   if (!(await settings2()).enabled || lossyEnvironment())
     return dispatch(["--rpc"], void 0, native);
   const chunks = [];
-  for await (const chunk3 of process13.stdin) if (Buffer17.isBuffer(chunk3)) chunks.push(chunk3);
+  for await (const chunk3 of process14.stdin) if (Buffer17.isBuffer(chunk3)) chunks.push(chunk3);
   const input2 = Buffer17.concat(chunks);
   const raw2 = input2.toString("utf8");
   if (!lossy(raw2)) {
@@ -11111,7 +11347,7 @@ async function rpcDispatch(native) {
     }
     if (reply !== void 0) {
       emitReply(reply, true);
-      return process13.exitCode === 1 ? 1 : 0;
+      return process14.exitCode === 1 ? 1 : 0;
     }
   }
   return dispatch(["--rpc"], input2, native);
@@ -11403,7 +11639,7 @@ var init_thread = __esm({
 });
 
 // src/commands/ops/files.ts
-import { closeSync as closeSync16, constants as constants18, fstatSync as fstatSync14, lstatSync as lstatSync15, openSync as openSync15, readSync as readSync11 } from "node:fs";
+import { closeSync as closeSync17, constants as constants19, fstatSync as fstatSync15, lstatSync as lstatSync15, openSync as openSync16, readSync as readSync12 } from "node:fs";
 function assetsFile(ctx, flag5) {
   const { env } = ctx;
   if (flag5 !== void 0) return flag5;
@@ -11414,15 +11650,15 @@ function assetsFile(ctx, flag5) {
 function readBounded(path2, max) {
   let fd;
   try {
-    fd = openSync15(path2, constants18.O_RDONLY | constants18.O_NONBLOCK);
-    const info = fstatSync14(fd);
+    fd = openSync16(path2, constants19.O_RDONLY | constants19.O_NONBLOCK);
+    const info = fstatSync15(fd);
     if (!info.isFile()) return info.isDirectory() ? "directory" : "special";
     const buffer = Buffer.alloc(max + 1);
-    return buffer.subarray(0, readSync11(fd, buffer, 0, max + 1, null));
+    return buffer.subarray(0, readSync12(fd, buffer, 0, max + 1, null));
   } catch {
     return "error";
   } finally {
-    if (fd !== void 0) closeSync16(fd);
+    if (fd !== void 0) closeSync17(fd);
   }
 }
 function textOf(read4, max) {
@@ -11474,7 +11710,7 @@ var init_observed_input = __esm({
 });
 
 // src/commands/retro/ledger.ts
-import { closeSync as closeSync17, constants as constants19, fstatSync as fstatSync15, openSync as openSync16, readSync as readSync12 } from "node:fs";
+import { closeSync as closeSync18, constants as constants20, fstatSync as fstatSync16, openSync as openSync17, readSync as readSync13 } from "node:fs";
 function truthy2(value5) {
   if (value5 === void 0 || value5 === null) return false;
   return typeof value5 === "object" ? Object.keys(value5).length > 0 : Boolean(value5);
@@ -11482,27 +11718,27 @@ function truthy2(value5) {
 function openRegular(path2) {
   let fd = -1;
   try {
-    fd = openSync16(path2, constants19.O_RDONLY | constants19.O_NOFOLLOW | constants19.O_NONBLOCK);
-    if (fstatSync15(fd).isFile()) return fd;
+    fd = openSync17(path2, constants20.O_RDONLY | constants20.O_NOFOLLOW | constants20.O_NONBLOCK);
+    if (fstatSync16(fd).isFile()) return fd;
   } catch {
   }
-  if (fd >= 0) closeSync17(fd);
+  if (fd >= 0) closeSync18(fd);
   return deferNow("ledger is not a plain readable file");
 }
 function readLedger(path2) {
   if (isAbsent(path2)) return void 0;
   const fd = openRegular(path2);
   try {
-    const size2 = fstatSync15(fd).size;
+    const size2 = fstatSync16(fd).size;
     if (size2 > LIMIT2) deferNow("ledger is too large");
     const bytes = Buffer.alloc(size2 + 1);
     let end = 0;
     for (let read4 = 1; read4 > 0 && end <= size2; end += read4)
-      read4 = readSync12(fd, bytes, end, size2 + 1 - end, null);
+      read4 = readSync13(fd, bytes, end, size2 + 1 - end, null);
     if (end > size2) deferNow("ledger changed while reading");
     return utf86.decode(bytes.subarray(0, end));
   } finally {
-    closeSync17(fd);
+    closeSync18(fd);
   }
 }
 function decode4(line4) {
@@ -11586,6 +11822,88 @@ var init_ledger2 = __esm({
   }
 });
 
+// src/commands/review/glob.ts
+function escape(text14) {
+  let source2 = "";
+  for (const char of text14) source2 += SPECIAL.has(char) ? `\\${char}` : char;
+  return source2;
+}
+function classSource(glob, index2) {
+  const end = glob.indexOf("]", index2 + 1);
+  if (end <= index2 + 1 || glob.slice(index2 + 1, end).includes("/"))
+    return { source: "\\[", next: index2 + 1 };
+  const inner = glob.slice(index2 + 1, end);
+  return { source: `[${inner.startsWith("!") ? `^${inner.slice(1)}` : inner}]`, next: end + 1 };
+}
+function globSource(glob, subtree) {
+  let text14 = glob;
+  if (text14.endsWith("/")) text14 += "**";
+  else if (subtree && !hasGlobMagic(text14)) return `${escape(text14)}(?:/.*)?\\Z`;
+  const one = (char = "") => char === "*" ? "[^/]*" : char === "?" ? "[^/]" : escape(char);
+  let source2 = "";
+  for (let index2 = 0; index2 < text14.length; ) {
+    let part = { source: one(text14[index2]), next: index2 + 1 };
+    if (text14.startsWith("**/", index2)) part = { source: "(?:.*/)?", next: index2 + 3 };
+    else if (text14.startsWith("**", index2)) part = { source: ".*", next: index2 + 2 };
+    else if (text14[index2] === "[") part = classSource(text14, index2);
+    source2 += part.source;
+    index2 = part.next;
+  }
+  return `${source2}\\Z`;
+}
+function globRegExp(glob, subtree = true) {
+  return pythonRegex(`\\A(?:${globSource(glob, subtree)})`);
+}
+function globMatch(glob, path2, subtree = true) {
+  return globRegExp(glob, subtree).test(path2);
+}
+var SPECIAL, MAGIC, hasGlobMagic, anyMatch;
+var init_glob = __esm({
+  "src/commands/review/glob.ts"() {
+    "use strict";
+    init_regex();
+    SPECIAL = new Set("()[]{}?*+|^$\\.");
+    MAGIC = ["*", "?", "["];
+    hasGlobMagic = (glob) => MAGIC.some((char) => glob.includes(char));
+    anyMatch = (patterns2, text14) => patterns2.some((pattern2) => pattern2.test(text14));
+  }
+});
+
+// src/commands/shared/shell-words.ts
+function shellWords(text14) {
+  const words4 = [];
+  let word4 = "";
+  let quote2 = "";
+  let started = false;
+  for (let at2 = 0; at2 < text14.length; at2 += 1) {
+    const c = text14[at2] ?? "";
+    if (quote2 === "" && SHELL_SPACE.includes(c)) {
+      if (started) words4.push(word4);
+      word4 = "";
+      started = false;
+      continue;
+    }
+    started = true;
+    if (c === quote2) quote2 = "";
+    else if (quote2 === "" && (c === "'" || c === '"')) quote2 = c;
+    else if (c === "\\" && quote2 !== "'") {
+      const next2 = text14[++at2];
+      if (next2 === void 0) return "No escaped character";
+      word4 += quote2 === '"' && next2 !== '"' && next2 !== "\\" ? "\\" + next2 : next2;
+    } else word4 += c;
+  }
+  if (quote2 !== "") return "No closing quotation";
+  if (started) words4.push(word4);
+  return words4;
+}
+var SHELL_SPACE;
+var init_shell_words = __esm({
+  "src/commands/shared/shell-words.ts"() {
+    "use strict";
+    SHELL_SPACE = " 	\r\n";
+  }
+});
+
 // src/commands/selection/policy-fields.ts
 import { realpathSync as realpathSync8, statSync as statSync13 } from "node:fs";
 import { join as join24, relative } from "node:path";
@@ -11609,23 +11927,45 @@ function splitItems(text14, regexMode = false) {
   }
   return [...items2, item2].map(strip2).filter((entry3) => entry3 !== "");
 }
+function retroLandCommand(raw2) {
+  const inner = outerTicks.exec(raw2)?.[1];
+  const command4 = inner === void 0 ? raw2 : strip2(inner);
+  if (command4 === "" || command4.includes("`") || !pyPrintable(command4)) return false;
+  const argv = shellWords(command4);
+  return Array.isArray(argv) && (argv[0] ?? "") !== "";
+}
 function sourceFile(path2, dir) {
   const target3 = join24(dir, path2);
   if (path2 === "" || outsidePath.test(path2)) return false;
   if (space2.test(path2) || link.test(path2)) return false;
   return statSync13(target3, { throwIfNoEntry: false })?.isFile() === true && !relative(realpathSync8(dir), realpathSync8(target3)).startsWith("..");
 }
-function riskItem(item2, dir) {
+function riskItem(item2, dir, allowAutoActivating = false) {
   const [, kind = "glob", rest = item2] = prefixed.exec(item2) ?? [];
   const value5 = strip2(rest);
-  const valid3 = kind === "source" ? sourceFile(value5, dir) : kind === "class" ? value5 !== "" && !autoActivating.test(value5) : cleanGlob(value5);
+  const valid3 = kind === "source" ? sourceFile(value5, dir) : kind === "class" ? allowAutoActivating && value5 === "auto-activating" || value5 !== "" && !autoActivating.test(value5) : cleanGlob(value5);
   return valid3 ? [kind, value5] : deferNow2("High risk diagnostics");
 }
+function targetGlob(glob) {
+  if (link.test(glob) || invalidTargetGlob.test(glob.replaceAll(simpleClass, "x"))) return false;
+  try {
+    globRegExp(glob.startsWith("./") ? glob.slice(2) : glob);
+    return true;
+  } catch {
+    return false;
+  }
+}
 function highRiskItems(value5, dir) {
-  return splitItems(value5).map((item2) => riskItem(item2, dir));
+  return splitItems(value5).map((item2) => {
+    if (item2.startsWith("source:")) return riskItem(item2, dir);
+    const [, kind = "glob", rest = item2] = prefixed.exec(item2) ?? [];
+    const text14 = strip2(rest);
+    if (kind === "class" ? text14 !== "" : targetGlob(item2)) return [kind, text14];
+    return deferNow2("High risk diagnostics");
+  });
 }
 function highRisk2(value5, dir) {
-  const items2 = highRiskItems(value5, dir);
+  const items2 = splitItems(value5).map((item2) => riskItem(item2, dir));
   return {
     errors: [],
     list: [
@@ -11635,14 +11975,14 @@ function highRisk2(value5, dir) {
   };
 }
 function knownFailures(value5) {
-  const shown9 = splitItems(value5, true).map((item2) => {
+  const shown10 = splitItems(value5, true).map((item2) => {
     const [, body = "", action5 = ""] = failure2.exec(item2) ?? [];
     const command4 = action5 === "rerun" ? action5 : `\`${strip2(action5.slice(1, -1))}\``;
     if (command4 === "``" || body === "" || !safeRegex.test(body.replaceAll("\\/", "/")))
       deferNow2("Known failures diagnostics or Python re");
     return `/${body}/ => ${command4}`;
   });
-  return { errors: [], list: [shown9, shown9] };
+  return { errors: [], list: [shown10, shown10] };
 }
 function uniqueKeys(raw2) {
   const keys2 = raw2.split(jsonKey).filter((_, at2) => at2 % 2 === 1);
@@ -11680,7 +12020,7 @@ function parseField(key3, value5, dir) {
   if (key3 === "Known failures") return knownFailures(value5);
   if (key3 === "Retro lanes") return lanes(value5, dir);
   if (key3 === "Retro land") {
-    if (!safeCommand2.test(value5)) deferNow2("retro land command");
+    if (link.test(value5) || !retroLandCommand(value5)) deferNow2("retro land command");
     return { errors: [] };
   }
   const spec4 = MAPS.get(key3);
@@ -11694,12 +12034,23 @@ function parseField(key3, value5, dir) {
     };
   return { errors: [`${key3}: invalid value (see references/repo-policy.md)`] };
 }
-var re3, edges, strip2, space2, link, span, regexSpan, unsafeGlob, cleanGlob, prefixed, outsidePath, autoActivating, trailingSlashes, safeCommand2, failure2, safeRegex, flag, whole, count2, percent, oneOf2, ratio, word2, matches, target2, textPath, SURFACE, MAPS, CHOICES, PLAIN, jsonKey;
+function dispatchPolicyField(key3, value5, dir) {
+  if (key3 === "High risk") {
+    for (const item2 of splitItems(value5)) riskItem(item2, dir, true);
+    return { errors: [] };
+  }
+  if (key3 === "Review-options") return mapField(key3, value5, dispatchReviewOptions);
+  return parseField(key3, value5, dir);
+}
+var re3, edges, strip2, space2, link, span, regexSpan, unsafeGlob, cleanGlob, prefixed, outsidePath, autoActivating, trailingSlashes, outerTicks, simpleClass, invalidTargetGlob, failure2, safeRegex, flag, whole, count2, percent, oneOf2, ratio, word2, matches, target2, textPath, SURFACE, MAPS, CHOICES, PLAIN, jsonKey, printableGlob, exclusionGlobs, dispatchReviewOptions;
 var init_policy_fields = __esm({
   "src/commands/selection/policy-fields.ts"() {
     "use strict";
     init_entry();
+    init_text2();
     init_regex();
+    init_glob();
+    init_shell_words();
     init_io();
     init_types();
     re3 = (source2) => pythonRegex(source2);
@@ -11715,7 +12066,9 @@ var init_policy_fields = __esm({
     outsidePath = re3(String.raw`[\\*?]|^[/~]|(^|/)\.\.(/|$)`);
     autoActivating = pythonRegex(String.raw`auto[-_ ]*activat`, "i");
     trailingSlashes = re3(String.raw`/+\Z`);
-    safeCommand2 = re3(String.raw`^${"`"}?[\w ./=:{}-]+${"`"}?$`);
+    outerTicks = re3("^`([^`]+)`\\Z");
+    simpleClass = pythonRegex(String.raw`\[[!^]?(?:[a-zA-Z0-9](?:-[a-zA-Z0-9])?)+\]`, "g");
+    invalidTargetGlob = re3(String.raw`[\s,{}:\[\]]|\*\*\*|^[/~]|(^|/)\.\.(/|$)`);
     failure2 = re3(String.raw`^\/((?:\\.|[^\\/])+)\/\s*=>\s*(rerun|${"`"}[^${"`"}]*${"`"})$`);
     safeRegex = re3(
       String.raw`^(?:\^|\$|\||\\[bB]|(?:[^\\()\[\]{}*+?^$|]|\\[\\/.()\[\]{}*+?^$|\-dswDSW])[*+?]?)*$`
@@ -11784,6 +12137,15 @@ var init_policy_fields = __esm({
     ]);
     PLAIN = "Implement|Review|PR|Land|Evidence|Verification|Checkpoints|Conversations".split("|");
     jsonKey = re3(String.raw`("(?:[^"\\]|\\.)*")(?=\s*:)`);
+    printableGlob = re3(String.raw`^[!-~]+\Z`);
+    exclusionGlobs = (value5) => Array.isArray(value5) && value5.every(
+      (glob) => typeof glob === "string" && printableGlob.test(glob) && !glob.includes("\\") && cleanGlob(glob) && splitItems(glob)[0] === glob
+    );
+    dispatchReviewOptions = {
+      ...MAPS.get("Review-options"),
+      auto_activating_exclude: exclusionGlobs,
+      cross_family_high_risk: (value5) => flag(value5) || value5 === "strict"
+    };
   }
 });
 
@@ -11996,7 +12358,7 @@ function createInvalidates(target3) {
     return ev === "retro" || !targetNumeric || !isNumericItemRef(ref, id2);
   };
 }
-var DEFAULT_TAIL_MAX_BYTES, ARCHIVE_SUFFIX, NUMS, HOST_REPO, ITEM_REF, VERIFIED_ID_KINDS, O_NOFOLLOW2, O_NONBLOCK2, O_RDONLY2, ALWAYS_IRRELEVANT_EVENTS, REPO_REF_OPTIONAL_EVENTS, SCOPED_GOVERNANCE_EVENTS, REF_OPTIONAL, RUN_ID_FIELDS, PARENT_TEXT_FIELDS, ID_REF_FIELDS, ID_PCT_FIELDS, UNRESOLVED_REPOS, isObj, strVal, INVALID_STAMP, sameStamp, hitSet, hitSub, runForms, hitRun, matchesRun, mkRefSets, hasPct, idHasPct, isNumericItemRef, optBad, isStrList, badRowShape, nonEmptyText, hasConflict, hasParentWitness, skipOptionalRow, isResolvedRepo, sameRepo, matchesRef, targetBlocked;
+var DEFAULT_TAIL_MAX_BYTES, ARCHIVE_SUFFIX, NUMS, HOST_REPO, ITEM_REF, VERIFIED_ID_KINDS, O_NOFOLLOW3, O_NONBLOCK3, O_RDONLY3, ALWAYS_IRRELEVANT_EVENTS, REPO_REF_OPTIONAL_EVENTS, SCOPED_GOVERNANCE_EVENTS, REF_OPTIONAL, RUN_ID_FIELDS, PARENT_TEXT_FIELDS, ID_REF_FIELDS, ID_PCT_FIELDS, UNRESOLVED_REPOS, isObj, strVal, INVALID_STAMP, sameStamp, hitSet, hitSub, runForms, hitRun, matchesRun, mkRefSets, hasPct, idHasPct, isNumericItemRef, optBad, isStrList, badRowShape, nonEmptyText, hasConflict, hasParentWitness, skipOptionalRow, isResolvedRepo, sameRepo, matchesRef, targetBlocked;
 var init_tail_guard = __esm({
   "src/commands/review/tail-guard.ts"() {
     "use strict";
@@ -12016,7 +12378,7 @@ var init_tail_guard = __esm({
       "i"
     );
     VERIFIED_ID_KINDS = new Set("forge pr issue".split(" "));
-    ({ O_NOFOLLOW: O_NOFOLLOW2, O_NONBLOCK: O_NONBLOCK2, O_RDONLY: O_RDONLY2 } = fs5.constants);
+    ({ O_NOFOLLOW: O_NOFOLLOW3, O_NONBLOCK: O_NONBLOCK3, O_RDONLY: O_RDONLY3 } = fs5.constants);
     ALWAYS_IRRELEVANT_EVENTS = new Set(
       "usage gate quota-sample".split(" ")
     );
@@ -12123,7 +12485,7 @@ function hashFd(fd, len) {
 function hashArchive(path2, exp) {
   let fd;
   try {
-    fd = fs6.openSync(path2, O_RDONLY3 | O_NOFOLLOW3 | O_NONBLOCK3);
+    fd = fs6.openSync(path2, O_RDONLY4 | O_NOFOLLOW4 | O_NONBLOCK4);
     const st = fs6.fstatSync(fd, BIG);
     const res = st.isFile() && sameStamp(stampOf(st), exp) ? hashFd(fd, st.size) : void 0;
     return res !== void 0 && sameStamp(stampOf(fs6.fstatSync(fd, BIG)), exp) ? res[0] : void 0;
@@ -12174,7 +12536,7 @@ function verifyDelta(e, nowSt, delta2, maxH, opts) {
   opts?.beforeLedgerOpen?.();
   let fd;
   try {
-    fd = fs6.openSync(e.loc[2], O_RDONLY3 | O_NOFOLLOW3 | O_NONBLOCK3);
+    fd = fs6.openSync(e.loc[2], O_RDONLY4 | O_NOFOLLOW4 | O_NONBLOCK4);
     return verifyOpenFd(fd, e, nowSt, delta2, opts?.invalidates ?? defaultInv);
   } catch {
     return false;
@@ -12229,7 +12591,7 @@ function collectArchives(rev, maxRacy) {
 function openActive(real) {
   let fd;
   try {
-    fd = fs6.openSync(real, O_RDONLY3 | O_NOFOLLOW3 | O_NONBLOCK3);
+    fd = fs6.openSync(real, O_RDONLY4 | O_NOFOLLOW4 | O_NONBLOCK4);
   } catch (err) {
     if (err.code !== "ENOENT") deferNow("ledger unreadable");
     return [void 0, null];
@@ -12259,7 +12621,7 @@ function streamActive(fd, open3, base, fn) {
     }
     drained = true;
   };
-  fn({ real: base.real, archives: base.archives, readActiveChunks });
+  fn(new LedgerScan(base.real, base.archives, readActiveChunks));
   if (!drained) deferNow("ledger stream was not drained to EOF");
   const hash2 = hasher.digest("hex");
   if (fd !== void 0) {
@@ -12296,11 +12658,11 @@ function scanMissing(abs, fn) {
   const p = dirname14(at2);
   const pReal = statOpt(p, true)?.isDirectory() === true ? realpathOpt(p) : void 0;
   if (pReal === void 0 || statOpt(at2, false) !== null) deferNow("ledger ancestor invalid");
-  fn({ real: abs, archives: [], readActiveChunks: () => [] });
+  fn(new LedgerScan(abs, [], () => []));
   if (statOpt(at2, false) !== null || realpathOpt(p) !== pReal) deferNow("ledger parent appeared");
   return { kind: "missing", loc: [abs, at2, p, pReal] };
 }
-var DEFAULT_JOURNAL_MAX_HASH_BYTES, DEFAULT_MAX_RACY_ARCHIVE_HASH_BYTES, CHUNK2, RACY_NS, EMPTY_SHA, BIG, O_NOFOLLOW3, O_NONBLOCK3, O_RDONLY3, nowNs, isRacy, stampOf, defaultInv, LedgerRecorder, createLedgerRecorder;
+var DEFAULT_JOURNAL_MAX_HASH_BYTES, DEFAULT_MAX_RACY_ARCHIVE_HASH_BYTES, CHUNK2, RACY_NS, EMPTY_SHA, BIG, O_NOFOLLOW4, O_NONBLOCK4, O_RDONLY4, LedgerScan, nowNs, isRacy, stampOf, defaultInv, LedgerRecorder, createLedgerRecorder;
 var init_ledger_scan = __esm({
   "src/commands/review/ledger-scan.ts"() {
     "use strict";
@@ -12312,7 +12674,17 @@ var init_ledger_scan = __esm({
     [CHUNK2, RACY_NS] = [64 * 1024, 2000000000n];
     EMPTY_SHA = createHash11("sha256").digest("hex");
     BIG = { bigint: true };
-    ({ O_NOFOLLOW: O_NOFOLLOW3, O_NONBLOCK: O_NONBLOCK3, O_RDONLY: O_RDONLY3 } = fs6.constants);
+    ({ O_NOFOLLOW: O_NOFOLLOW4, O_NONBLOCK: O_NONBLOCK4, O_RDONLY: O_RDONLY4 } = fs6.constants);
+    LedgerScan = class {
+      constructor(real, archives, read4) {
+        this.real = real;
+        this.archives = archives;
+        this.readActiveChunks = read4;
+      }
+      real;
+      archives;
+      readActiveChunks;
+    };
     nowNs = () => BigInt(Date.now()) * 1000000n;
     isRacy = (st, now) => now - (BigInt(st[3]) > BigInt(st[4]) ? BigInt(st[3]) : BigInt(st[4])) <= RACY_NS;
     stampOf = (s2) => [s2.dev, s2.ino, s2.size, s2.mtimeNs, s2.ctimeNs];
@@ -12395,18 +12767,18 @@ function strOpt(fn) {
     return void 0;
   }
 }
-function confirmPost(abs, ltag, link2, ttag) {
+function confirmPost(abs, ltag, link3, ttag) {
   const [l2, real] = [statOpt2(abs, false), realOpt(abs)];
   const rt = real === void 0 ? void 0 : statOpt2(real, false);
-  if (!l2 || tagOf(l2) !== ltag || link2 !== void 0 && linkOpt(abs) !== link2 || real === void 0 || !rt || tagOf(rt) !== ttag)
+  if (!l2 || tagOf(l2) !== ltag || link3 !== void 0 && linkOpt(abs) !== link3 || real === void 0 || !rt || tagOf(rt) !== ttag)
     deferNow("path identity changed during read");
   return real;
 }
-function readBounded2(abs, link2, exp, maxB) {
+function readBounded2(abs, link3, exp, maxB) {
   if (exp.size > BigInt(maxB)) deferNow("file exceeds journal byte limit");
   let fd;
   try {
-    fd = fs7.openSync(abs, O_RDONLY4 | O_NONBLOCK4 | (link2 === void 0 ? O_NOFOLLOW4 : 0));
+    fd = fs7.openSync(abs, O_RDONLY5 | O_NONBLOCK5 | (link3 === void 0 ? O_NOFOLLOW5 : 0));
     const f1 = fs7.fstatSync(fd, BIG2);
     const ttag = tagOf(f1);
     if (!f1.isFile() || ttag !== tagOf(exp) || f1.size > BigInt(maxB))
@@ -12430,15 +12802,15 @@ function resolveTarget(abs) {
   if (l1 === void 0) deferNow("path unreadable");
   const ltag = tagOf(l1);
   if (!l1.isSymbolicLink()) return { kind: "target", ltag, link: void 0, st: l1 };
-  const link2 = fs7.readlinkSync(abs);
+  const link3 = fs7.readlinkSync(abs);
   const ts = statOpt2(abs, true);
   if (ts === null) {
     const l2 = statOpt2(abs, false);
-    if (!l2 || tagOf(l2) !== ltag || linkOpt(abs) !== link2) deferNow("symlink changed");
-    return { kind: "dangling", link: link2, sig: `${ltag}\0${link2}` };
+    if (!l2 || tagOf(l2) !== ltag || linkOpt(abs) !== link3) deferNow("symlink changed");
+    return { kind: "dangling", link: link3, sig: `${ltag}\0${link3}` };
   }
   if (ts === void 0) deferNow("symlink unreadable");
-  return { kind: "target", ltag, link: link2, st: ts };
+  return { kind: "target", ltag, link: link3, st: ts };
 }
 function probeFile(abs, maxB) {
   const r = resolveTarget(abs);
@@ -12471,11 +12843,11 @@ function probeDir(abs) {
 }
 function fastFileMatch(abs, s2) {
   if (s2.racy) return false;
-  const [ltag, link2, ttag] = s2.meta;
+  const [ltag, link3, ttag] = s2.meta;
   const l = statOpt2(abs, false);
   if (!l || tagOf(l) !== ltag) return false;
-  if (link2 === void 0) return l.isFile() && !isRacy2(l, nowNs2()) && realOpt(abs) === s2.real;
-  if (!l.isSymbolicLink() || linkOpt(abs) !== link2) return false;
+  if (link3 === void 0) return l.isFile() && !isRacy2(l, nowNs2()) && realOpt(abs) === s2.real;
+  if (!l.isSymbolicLink() || linkOpt(abs) !== link3) return false;
   const ts = statOpt2(abs, true);
   if (!ts || !ts.isFile() || tagOf(ts) !== ttag || isRacy2(ts, nowNs2())) return false;
   const real = realOpt(abs);
@@ -12496,7 +12868,7 @@ function deferProbe(err) {
   if (deferralReason(err) !== void 0) throw err;
   return deferNow("path unreadable");
 }
-var DEFAULT_JOURNAL_MAX_FILE_BYTES, RACY_NS2, BIG2, O_NOFOLLOW4, O_NONBLOCK4, O_RDONLY4, nowNs2, isRacy2, tagOf, realOpt, linkOpt, ReadJournal, createReadJournal;
+var DEFAULT_JOURNAL_MAX_FILE_BYTES, RACY_NS2, BIG2, O_NOFOLLOW5, O_NONBLOCK5, O_RDONLY5, nowNs2, isRacy2, tagOf, realOpt, linkOpt, ReadJournal, createReadJournal;
 var init_read_journal = __esm({
   "src/commands/review/read-journal.ts"() {
     "use strict";
@@ -12505,7 +12877,7 @@ var init_read_journal = __esm({
     DEFAULT_JOURNAL_MAX_FILE_BYTES = 8 * 1024 * 1024;
     RACY_NS2 = 2000000000n;
     BIG2 = { bigint: true };
-    ({ O_NOFOLLOW: O_NOFOLLOW4, O_NONBLOCK: O_NONBLOCK4, O_RDONLY: O_RDONLY4 } = fs7.constants);
+    ({ O_NOFOLLOW: O_NOFOLLOW5, O_NONBLOCK: O_NONBLOCK5, O_RDONLY: O_RDONLY5 } = fs7.constants);
     nowNs2 = () => BigInt(Date.now()) * 1000000n;
     isRacy2 = (s2, now) => now < s2.ctimeNs || now < s2.mtimeNs || now - (s2.mtimeNs > s2.ctimeNs ? s2.mtimeNs : s2.ctimeNs) < RACY_NS2;
     tagOf = (s2) => `${s2.mode}:${s2.dev}:${s2.ino}:${s2.size}:${s2.mtimeNs}:${s2.ctimeNs}`;
@@ -12521,7 +12893,7 @@ var init_read_journal = __esm({
       #poisoned = false;
       constructor(opts) {
         this.#maxFile = opts?.maxFileBytes ?? DEFAULT_JOURNAL_MAX_FILE_BYTES;
-        this.#ledgers = createLedgerRecorder(opts);
+        this.#ledgers = createLedgerRecorder({ ...opts });
       }
       #guardPath(p) {
         const leaf = p.slice(p.lastIndexOf("/") + 1);
@@ -12619,7 +12991,7 @@ var init_read_journal = __esm({
 import "node:buffer";
 import * as fs8 from "node:fs";
 import { isAbsolute as isAbsolute10, join as join27, resolve as resolve17 } from "node:path";
-import process15 from "node:process";
+import process16 from "node:process";
 function lstat(path2) {
   try {
     return fs8.lstatSync(path2, BIG3);
@@ -12634,9 +13006,9 @@ function dirIdentity(path2, allowLink) {
   const real = realpath(path2);
   const target3 = lstat(real);
   if (target3?.isDirectory() !== true) return unsupported();
-  const link2 = before2.isSymbolicLink() ? fs8.readlinkSync(path2) : "";
+  const link3 = before2.isSymbolicLink() ? fs8.readlinkSync(path2) : "";
   if (!before2.isDirectory() && !before2.isSymbolicLink()) unsupported();
-  return [real, `${identity2(before2)}\0${link2}\0${identity2(target3)}\0${real}`];
+  return [real, `${identity2(before2)}\0${link3}\0${identity2(target3)}\0${real}`];
 }
 function watchDir(journal, path2, allowLink = false) {
   const [real, signature2] = dirIdentity(path2, allowLink);
@@ -12714,7 +13086,8 @@ function envSignature(env, mode) {
   }
   return pairs2.sort().join("\0");
 }
-function validateConfig(output2, cwd, origins) {
+function validateConfig(output2, { rootReal: cwd, origins }, full) {
+  const partial = (key3) => full === true && PARTIAL.test(key3);
   const fields4 = output2.split("\0");
   if (fields4.pop() !== "" || fields4.length % 2 !== 0) unsupported();
   for (let i = 0; i < fields4.length; i += 2) {
@@ -12725,7 +13098,7 @@ function validateConfig(output2, cwd, origins) {
     const newline2 = entry3.indexOf("\n");
     const key3 = newline2 === -1 ? entry3 : entry3.slice(0, newline2);
     const value5 = newline2 === -1 ? void 0 : entry3.slice(newline2 + 1);
-    if (key3 === "" || key3.startsWith("include.") || key3.startsWith("includeif.") || key3 === "core.worktree" || key3 === "core.bare" && value5?.toLowerCase() !== "false" || key3 === "extensions.refstorage" && value5 !== "files")
+    if (key3 === "" || partial(key3) || key3.startsWith("include.") || key3.startsWith("includeif.") || key3 === "core.worktree" || key3 === "core.bare" && value5?.toLowerCase() !== "false" || key3 === "extensions.refstorage" && value5 !== "files")
       unsupported();
   }
 }
@@ -12768,7 +13141,8 @@ function watchRemotes(journal, commonDir, limit3) {
     }
   }
 }
-function askGit(exec2, env, sealed) {
+function askGit(opts, env, sealed) {
+  const exec2 = opts?.exec ?? spawnTextExec;
   const { rootReal, gitDir, commonDir } = sealed;
   const options = { cwd: rootReal, env, keepEnv: GIT_KEEP };
   const rev = runGit(
@@ -12797,25 +13171,25 @@ function askGit(exec2, env, sealed) {
   if (top === void 0 || !isAbsolute10(top) || realpath(top) !== rootReal) unsupported();
   const config = runGit(exec2, ["config", "--list", "--show-origin", "--null"], options);
   if (config.code !== 0) unsupported();
-  validateConfig(utf87.decode(config.stdoutBytes), rootReal, sealed.origins);
+  validateConfig(utf87.decode(config.stdoutBytes), sealed, opts?.requireFullHistory);
 }
 function watchPlainGit(journal, root, env, opts) {
   try {
     if (!isAbsolute10(root) || root.includes("\0")) unsupported();
-    const snapshot = { ...env };
-    const signature2 = envSignature(snapshot, opts?.mode);
+    const snapshot2 = { ...env };
+    const signature2 = envSignature(snapshot2, opts?.mode);
     const sameEnv = () => envSignature(env, opts?.mode) === signature2;
-    const platform = opts?.platform ?? process15.platform;
-    const gate3 = createReadJournal();
-    const sealed = topology(gate3, root, snapshot, platform);
-    gate3.addCheck(sameEnv);
+    const platform = opts?.platform ?? process16.platform;
+    const gate4 = createReadJournal();
+    const sealed = topology(gate4, root, snapshot2, platform);
+    gate4.addCheck(sameEnv);
     const { gitDir, commonDir } = sealed;
     if (opts?.requireFullHistory === true)
       for (const name2 of ["shallow", "info/grafts"]) watchAbsent(journal, join27(commonDir, name2));
-    askGit(opts?.exec ?? spawnTextExec, snapshot, sealed);
-    const watched = topology(journal, root, snapshot, platform);
+    askGit(opts, snapshot2, sealed);
+    const watched = topology(journal, root, snapshot2, platform);
     journal.addCheck(sameEnv);
-    if (!gate3.verify()) unsupported();
+    if (!gate4.verify()) unsupported();
     if (opts?.mode === "identity") return;
     const limit3 = opts?.maxEntries ?? 1024;
     if (!Number.isSafeInteger(limit3) || limit3 < 0) unsupported();
@@ -12827,7 +13201,7 @@ function watchPlainGit(journal, root, env, opts) {
     unsupported();
   }
 }
-var BIG3, GIT_KEEP, DARWIN_SYSTEM_CONFIGS, isNoSystem, GITFILE, COMMONDIR, SHA, SYMREF, utf87, realpath, unsupported, identity2;
+var BIG3, GIT_KEEP, DARWIN_SYSTEM_CONFIGS, isNoSystem, GITFILE, COMMONDIR, SHA, SYMREF, utf87, realpath, unsupported, identity2, PARTIAL;
 var init_git_watch = __esm({
   "src/commands/review/git-watch.ts"() {
     "use strict";
@@ -12857,6 +13231,9 @@ var init_git_watch = __esm({
     realpath = (path2) => fs8.realpathSync.native(path2);
     unsupported = () => deferNow("unsupported or changed Git checkout");
     identity2 = (stat2) => `${stat2.mode}:${stat2.dev}:${stat2.ino}`;
+    PARTIAL = pythonRegex(
+      String.raw`^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))\Z`
+    );
   }
 });
 
@@ -12865,7 +13242,7 @@ import { Buffer as Buffer23, isUtf8 as isUtf85 } from "node:buffer";
 import { createHash as createHash13, randomBytes } from "node:crypto";
 import * as fs9 from "node:fs";
 import { basename as basename8, dirname as dirname15, isAbsolute as isAbsolute11, join as join28 } from "node:path";
-import process16 from "node:process";
+import process17 from "node:process";
 function summaryVersion(spec4) {
   requireStrict(spec4);
   const s2 = (e) => [...new Set(e)].sort();
@@ -12878,7 +13255,7 @@ function summaryVersion(spec4) {
     ])
   );
 }
-function ledgerCacheDir(env = process16.env) {
+function ledgerCacheDir(env = process17.env) {
   for (const [raw2, sfx] of [
     [env.XDG_CACHE_HOME ?? "", ""],
     [env.HOME ?? "", ".cache"]
@@ -12896,12 +13273,12 @@ function canonicalArchivePath(archivePath) {
     return archivePath;
   }
 }
-function cachePathForArchive(archivePath, env = process16.env) {
+function cachePathForArchive(archivePath, env = process17.env) {
   const dir = ledgerCacheDir(env);
   if (dir === void 0) return void 0;
   return join28(dir, `${sha256(canonicalArchivePath(archivePath))}.json`);
 }
-function reducedCachePath(archivePath, version3, env = process16.env) {
+function reducedCachePath(archivePath, version3, env = process17.env) {
   const dir = ledgerCacheDir(env);
   if (dir === void 0) return void 0;
   return join28(dir, `${sha256(canonicalArchivePath(archivePath))}.${version3.slice(0, 16)}.json`);
@@ -12938,7 +13315,7 @@ function buildArchiveKey(fd, before2) {
 function readCacheJson(cacheFile) {
   let fd;
   try {
-    fd = fs9.openSync(cacheFile, O_RDONLY5 | O_NOFOLLOW5 | O_NONBLOCK5);
+    fd = fs9.openSync(cacheFile, O_RDONLY6 | O_NOFOLLOW6 | O_NONBLOCK6);
     const info = fs9.fstatSync(fd);
     if (!info.isFile() || info.size > MAX_CACHE_BYTES) return void 0;
     const raw2 = JSON.parse(fs9.readFileSync(fd, "utf8"));
@@ -13036,13 +13413,13 @@ function summarizeFd(fd, f) {
   scanArchiveLines(fd, (block3, from, to) => processLine(block3, from, to, f, acc));
   return acc;
 }
-function loadArchiveSummary(archivePath, spec4, env = process16.env, options = {}) {
+function loadArchiveSummary(archivePath, spec4, env = process17.env, options = {}) {
   const kept2 = new Set(spec4.keptEvents);
   const unranked = new Set(spec4.unrankedEvents);
   const allNames = /* @__PURE__ */ new Set([...spec4.keptEvents, ...spec4.unrankedEvents]);
   const version3 = summaryVersion(spec4);
   const enabled = env.AO_LEDGER_CACHE !== "0";
-  const fd = fs9.openSync(archivePath, O_RDONLY5 | O_NOFOLLOW5 | O_NONBLOCK5);
+  const fd = fs9.openSync(archivePath, O_RDONLY6 | O_NOFOLLOW6 | O_NONBLOCK6);
   try {
     const before2 = fs9.fstatSync(fd, { bigint: true });
     if (!before2.isFile()) throw new Error("ledger segment is not a plain file");
@@ -13075,7 +13452,7 @@ function loadArchiveSummary(archivePath, spec4, env = process16.env, options = {
     fs9.closeSync(fd);
   }
 }
-function loadArchiveSummaries(archivePaths, spec4, env = process16.env, options = {}) {
+function loadArchiveSummaries(archivePaths, spec4, env = process17.env, options = {}) {
   requireStrict(spec4);
   const pending2 = [];
   const acc = mkAcc();
@@ -13105,11 +13482,11 @@ function loadArchiveSummaries(archivePaths, spec4, env = process16.env, options 
 function writeCacheBytes(dir, target3, data) {
   const tmp = join28(
     dir,
-    `.ledger-summary.${process16.pid}.${++writeSeq2}.${randomBytes(6).toString("hex")}.tmp`
+    `.ledger-summary.${process17.pid}.${++writeSeq2}.${randomBytes(6).toString("hex")}.tmp`
   );
   let fd;
   try {
-    fd = fs9.openSync(tmp, O_WRONLY2 | O_CREAT2 | O_EXCL2 | O_NOFOLLOW5, 384);
+    fd = fs9.openSync(tmp, O_WRONLY2 | O_CREAT2 | O_EXCL2 | O_NOFOLLOW6, 384);
     fs9.fchmodSync(fd, 384);
     for (let at2 = 0; at2 < data.length; ) {
       const done3 = fs9.writeSync(fd, data, at2, data.length - at2);
@@ -13138,10 +13515,10 @@ function writeCacheBytes(dir, target3, data) {
 function writeOneSummary(dir, target3, summary3) {
   return writeCacheBytes(dir, target3, Buffer23.from(JSON.stringify(summary3) + "\n", "utf8"));
 }
-function loadArchiveReduced(archivePath, spec4, env = process16.env, options = {}) {
+function loadArchiveReduced(archivePath, spec4, env = process17.env, options = {}) {
   const version3 = sha256(JSON.stringify([LEDGER_SUMMARY_FORMAT, spec4.id, spec4.version]));
   const enabled = env.AO_LEDGER_CACHE !== "0";
-  const fd = fs9.openSync(archivePath, O_RDONLY5 | O_NOFOLLOW5 | O_NONBLOCK5);
+  const fd = fs9.openSync(archivePath, O_RDONLY6 | O_NOFOLLOW6 | O_NONBLOCK6);
   try {
     const before2 = fs9.fstatSync(fd, { bigint: true });
     if (!before2.isFile()) throw new Error("ledger segment is not a plain file");
@@ -13169,7 +13546,7 @@ function loadArchiveReduced(archivePath, spec4, env = process16.env, options = {
     fs9.closeSync(fd);
   }
 }
-function persistReducedWrites(pending2, env = process16.env, options = {}) {
+function persistReducedWrites(pending2, env = process17.env, options = {}) {
   const dir = pending2.length === 0 ? void 0 : ensureCacheDir(env);
   if (dir === void 0) return 0;
   const now = (options.nowNs ?? defaultNowNs)();
@@ -13193,7 +13570,7 @@ function ensureCacheDir(env) {
     return void 0;
   }
 }
-function persistArchiveSummaries(pending2, env = process16.env, options = {}) {
+function persistArchiveSummaries(pending2, env = process17.env, options = {}) {
   const dir = pending2.length === 0 ? void 0 : ensureCacheDir(env);
   if (dir === void 0) return 0;
   const now = (options.nowNs ?? defaultNowNs)();
@@ -13221,16 +13598,16 @@ function parseGovLine(block3, from, to) {
     return null;
   }
 }
-function loadGovernanceArchive(archivePath, env = process16.env, options = {}) {
+function loadGovernanceArchive(archivePath, env = process17.env, options = {}) {
   const { value: summary3, hit, pending: pending2 } = loadArchiveReduced(archivePath, GOV_SPEC, env, options);
   return { archivePath, summary: summary3, hit, ...pending2 !== void 0 ? { pending: pending2 } : {} };
 }
-function loadGovernanceArchives(archivePaths, env = process16.env, options = {}) {
+function loadGovernanceArchives(archivePaths, env = process17.env, options = {}) {
   const [entries2, pending2] = [[], []];
   let [lineCount, retainedChars, hits, misses, retainedExceeded] = [0, 0, 0, 0, false];
   let firstMalformed = null;
   for (const archivePath of archivePaths) {
-    const { hit, pending: item2, summary: summary3 } = loadGovernanceArchive(archivePath, env, options);
+    const { hit, pending: item2, summary: summary3 } = loadGovernanceArchive(archivePath, env, { ...options });
     hits += Number(hit);
     misses += Number(!hit);
     if (item2 !== void 0) pending2.push(item2);
@@ -13257,7 +13634,7 @@ function loadGovernanceArchives(archivePaths, env = process16.env, options = {})
     pending: pending2
   };
 }
-var LEDGER_SUMMARY_FORMAT, ANCHOR_BYTES, CHUNK_BYTES, MAX_CACHE_BYTES, RACY_STAT_NS, EVENT_KEY2, GAP2, O_CREAT2, O_EXCL2, O_NOFOLLOW5, O_NONBLOCK5, O_RDONLY5, O_WRONLY2, writeSeq2, isObj2, isInt, sha256, mkAcc, statStamp, hasNegZero, defaultNowNs, isRacyNs, requireStrict, validRows, keyMatches, GOVERNANCE_DROPPED_EVENTS, GOV_DROP, isGovDropped, isGovEntry, GOV_SPEC, persistGovernanceSummaries;
+var LEDGER_SUMMARY_FORMAT, ANCHOR_BYTES, CHUNK_BYTES, MAX_CACHE_BYTES, RACY_STAT_NS, EVENT_KEY2, GAP2, O_CREAT2, O_EXCL2, O_NOFOLLOW6, O_NONBLOCK6, O_RDONLY6, O_WRONLY2, writeSeq2, isObj2, isInt, sha256, mkAcc, statStamp, hasNegZero, defaultNowNs, isRacyNs, requireStrict, validRows, keyMatches, GOVERNANCE_DROPPED_EVENTS, GOV_DROP, isGovDropped, isGovEntry, GOV_SPEC, persistGovernanceSummaries;
 var init_ledger_cache = __esm({
   "src/host/ledger-cache.ts"() {
     "use strict";
@@ -13271,7 +13648,7 @@ var init_ledger_cache = __esm({
     RACY_STAT_NS = 2000000000n;
     EVENT_KEY2 = Buffer23.from('"event"');
     GAP2 = /* @__PURE__ */ new Set([32, 9, 58]);
-    ({ O_CREAT: O_CREAT2, O_EXCL: O_EXCL2, O_NOFOLLOW: O_NOFOLLOW5, O_NONBLOCK: O_NONBLOCK5, O_RDONLY: O_RDONLY5, O_WRONLY: O_WRONLY2 } = fs9.constants);
+    ({ O_CREAT: O_CREAT2, O_EXCL: O_EXCL2, O_NOFOLLOW: O_NOFOLLOW6, O_NONBLOCK: O_NONBLOCK6, O_RDONLY: O_RDONLY6, O_WRONLY: O_WRONLY2 } = fs9.constants);
     writeSeq2 = 0;
     isObj2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
     isInt = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
@@ -13328,7 +13705,7 @@ var init_ledger_cache = __esm({
         return malformedLine !== void 0 && v.entries.every((it) => isGovEntry(it, lineCount)) ? { entries: v.entries, lineCount, retainedChars, malformedLine } : void 0;
       }
     };
-    persistGovernanceSummaries = (pending2, env = process16.env, options = {}) => persistReducedWrites(pending2, env, options);
+    persistGovernanceSummaries = (pending2, env = process17.env, options = {}) => persistReducedWrites(pending2, env, options);
   }
 });
 
@@ -13486,7 +13863,7 @@ function walkPath(abs, isDir = true, createdDirs) {
   let hops = 0, symRemain = 0, trailing2 = abs.endsWith(sep);
   const q = segments(abs);
   const allowTail = (fromSym) => (!fromSym || !!createdDirs) && !q.includes(".") && !q.includes("..") && (isDir || !trailing2);
-  const linkTarget2 = (next2) => {
+  const linkTarget3 = (next2) => {
     if (++hops > 40) invalid("ELOOP");
     const target3 = fs10.readlinkSync(next2);
     if (!target3 || target3.includes("\0")) invalid("ENOENT");
@@ -13512,7 +13889,7 @@ function walkPath(abs, isDir = true, createdDirs) {
       return join30(next2, ...q);
     }
     if (st.isSymbolicLink()) {
-      const target3 = linkTarget2(next2);
+      const target3 = linkTarget3(next2);
       if (isAbsolute12(target3)) cur = sep;
       if (!q.length && target3.endsWith(sep)) trailing2 = true;
       const parts2 = segments(target3);
@@ -13921,7 +14298,7 @@ ${STATE_STORE_V4_DDL}`;
 });
 
 // src/state-store/store.ts
-import { constants as constants24, DatabaseSync as DatabaseSync3 } from "node:sqlite";
+import { constants as constants25, DatabaseSync as DatabaseSync3 } from "node:sqlite";
 function sqliteCode2(error2) {
   if (typeof error2 !== "object" || error2 === null || !("errcode" in error2)) return void 0;
   const code = error2.errcode;
@@ -14037,7 +14414,7 @@ function runInTransaction(db, active, beginSql, fn) {
 }
 function imageAuthorizer(action5, _a, _b, database2) {
   const allowed = IMAGE_READS.has(action5) || database2 === "temp" && IMAGE_TEMP_WRITES.has(action5);
-  return allowed ? constants24.SQLITE_OK : constants24.SQLITE_DENY;
+  return allowed ? constants25.SQLITE_OK : constants25.SQLITE_DENY;
 }
 function openStateImage(image) {
   const db = new DatabaseSync3(":memory:");
@@ -14082,18 +14459,18 @@ var init_store = __esm({
       }
     };
     IMAGE_READS = /* @__PURE__ */ new Set([
-      constants24.SQLITE_SELECT,
-      constants24.SQLITE_READ,
-      constants24.SQLITE_FUNCTION,
-      constants24.SQLITE_RECURSIVE,
-      constants24.SQLITE_TRANSACTION
+      constants25.SQLITE_SELECT,
+      constants25.SQLITE_READ,
+      constants25.SQLITE_FUNCTION,
+      constants25.SQLITE_RECURSIVE,
+      constants25.SQLITE_TRANSACTION
     ]);
     IMAGE_TEMP_WRITES = /* @__PURE__ */ new Set([
-      constants24.SQLITE_CREATE_TEMP_TABLE,
-      constants24.SQLITE_DROP_TEMP_TABLE,
-      constants24.SQLITE_INSERT,
-      constants24.SQLITE_UPDATE,
-      constants24.SQLITE_DELETE
+      constants25.SQLITE_CREATE_TEMP_TABLE,
+      constants25.SQLITE_DROP_TEMP_TABLE,
+      constants25.SQLITE_INSERT,
+      constants25.SQLITE_UPDATE,
+      constants25.SQLITE_DELETE
     ]);
   }
 });
@@ -14235,7 +14612,7 @@ function visibleLines(text14) {
     return line4;
   });
 }
-function scanFieldValues(scan5, aliases2 = repoAliases2) {
+function scanFieldValues(scan5, aliases3 = repoAliases2) {
   const values2 = [];
   let inRepo = false;
   let indent = -1;
@@ -14243,14 +14620,14 @@ function scanFieldValues(scan5, aliases2 = repoAliases2) {
   for (const line4 of scan5) {
     const h = headingRe.exec(line4);
     if (h?.[2] !== void 0) {
-      inRepo = aliases2.has(h[2].toLowerCase());
+      inRepo = aliases3.has(h[2].toLowerCase());
       indent = -1;
       listIndent = void 0;
       continue;
     }
     const depth = line4.length - line4.trimStart().length;
     const f = fieldRe.exec(line4);
-    if (f?.[1] !== void 0 && aliases2.has(f[1].toLowerCase())) {
+    if (f?.[1] !== void 0 && aliases3.has(f[1].toLowerCase())) {
       inRepo = true;
       indent = depth;
       listIndent = void 0;
@@ -14563,9 +14940,9 @@ function refKey(value5, inferred) {
   } catch {
     return text14;
   }
-  const short = shorthand(text14);
-  const [hit, ...more3] = forgeMatches(short).hits;
-  const whole4 = hit?.start === 0 && hit.end === short.length;
+  const short2 = shorthand(text14);
+  const [hit, ...more3] = forgeMatches(short2).hits;
+  const whole4 = hit?.start === 0 && hit.end === short2.length;
   return hit !== void 0 && more3.length === 0 && hit.m[LAST] === void 0 && whole4 ? canonical2(hit, inferred) : text14;
 }
 function sameRef(query, candidate) {
@@ -14770,16 +15147,16 @@ var init_plan_fields = __esm({
 // src/supervision/plans.ts
 import { Buffer as Buffer25 } from "node:buffer";
 import {
-  closeSync as closeSync22,
-  constants as constants25,
-  fstatSync as fstatSync20,
+  closeSync as closeSync23,
+  constants as constants26,
+  fstatSync as fstatSync21,
   lstatSync as lstatSync21,
-  openSync as openSync21,
-  readSync as readSync17,
+  openSync as openSync22,
+  readSync as readSync18,
   readdirSync as readdirSync8
 } from "node:fs";
 import { join as join31 } from "node:path";
-function readBounded3(fd, max, read4 = (file2, buffer) => readSync17(file2, buffer)) {
+function readBounded3(fd, max, read4 = (file2, buffer) => readSync18(file2, buffer)) {
   const chunks = [];
   let size2 = 0;
   for (; ; ) {
@@ -14808,11 +15185,11 @@ var init_plans = __esm({
 
 // src/commands/board/sandbox.ts
 import {
-  closeSync as closeSync23,
-  constants as constants26,
-  fstatSync as fstatSync21,
+  closeSync as closeSync24,
+  constants as constants27,
+  fstatSync as fstatSync22,
   lstatSync as lstatSync22,
-  openSync as openSync22,
+  openSync as openSync23,
   opendirSync,
   readdirSync as readdirSync9
 } from "node:fs";
@@ -14871,19 +15248,19 @@ function trimSlashes(text14) {
 function safePath2(env, path2) {
   if (!env.home.startsWith("/") || env.home.startsWith("//")) deferNow2("home directory unknown");
   const home = trimSlashes(env.home);
-  const shown9 = path2 === home || path2.startsWith(home + "/") ? "~" + path2.slice(home.length) : (trimSlashes(path2).split("/").pop() ?? "") || "?";
-  if (unprintable2.test(shown9) || shown9.length > SHOWN_MAX) deferNow2("path text needs Python");
-  return shown9;
+  const shown10 = path2 === home || path2.startsWith(home + "/") ? "~" + path2.slice(home.length) : (trimSlashes(path2).split("/").pop() ?? "") || "?";
+  if (unprintable2.test(shown10) || shown10.length > SHOWN_MAX) deferNow2("path text needs Python");
+  return shown10;
 }
 function planSnapshot(path2, maxBytes2) {
-  const fd = openSync22(path2, constants26.O_RDONLY | constants26.O_NOFOLLOW | constants26.O_NONBLOCK);
+  const fd = openSync23(path2, constants27.O_RDONLY | constants27.O_NOFOLLOW | constants27.O_NONBLOCK);
   try {
-    const info = fstatSync21(fd);
+    const info = fstatSync22(fd);
     const bytes = info.isFile() ? readBounded3(fd, maxBytes2) : void 0;
     if (bytes === void 0) return deferNow2("plan is not a small regular file");
     return { bytes, mtime: info.mtimeMs / 1e3 };
   } finally {
-    closeSync23(fd);
+    closeSync24(fd);
   }
 }
 var SHOWN_MAX, unprintable2, plain2, planFile, legacySnapshot;
@@ -15003,12 +15380,12 @@ var init_plan_table = __esm({
 
 // src/plan-catalog/files.ts
 import {
-  closeSync as closeSync24,
+  closeSync as closeSync25,
   fchmodSync as fchmodSync3,
   fsyncSync as fsyncSync2,
   lstatSync as lstatSync23,
   mkdtempSync as mkdtempSync2,
-  openSync as openSync23,
+  openSync as openSync24,
   readdirSync as readdirSync10,
   renameSync as renameSync4,
   rmSync as rmSync7,
@@ -15035,13 +15412,13 @@ function replaceChecked(path2, base, bytes, readBytes) {
   const temporary = mkdtempSync2(join33(dirname19(path2), ".orch-plan-"));
   const staged = join33(temporary, "projection");
   try {
-    const fd = openSync23(staged, "wx", 384);
+    const fd = openSync24(staged, "wx", 384);
     try {
       writeFileSync5(fd, bytes);
       fchmodSync3(fd, base.mode);
       fsyncSync2(fd);
     } finally {
-      closeSync24(fd);
+      closeSync25(fd);
     }
     const current2 = readStable(path2, readBytes);
     if (current2.stamp !== base.stamp || !current2.bytes.equals(base.bytes))
@@ -15049,11 +15426,11 @@ function replaceChecked(path2, base, bytes, readBytes) {
     markWrite(path2);
     renameSync4(staged, path2);
     if (process.platform !== "win32") {
-      const dir = openSync23(dirname19(path2), "r");
+      const dir = openSync24(dirname19(path2), "r");
       try {
         fsyncSync2(dir);
       } finally {
-        closeSync24(dir);
+        closeSync25(dir);
       }
     }
   } finally {
@@ -15119,21 +15496,21 @@ var init_lock_db = __esm({
 });
 
 // src/plan-catalog/lock.ts
-import { fstatSync as fstatSync22, lstatSync as lstatSync25 } from "node:fs";
-import process17 from "node:process";
+import { fstatSync as fstatSync23, lstatSync as lstatSync25 } from "node:fs";
+import process18 from "node:process";
 function lentByHolder(lockPath, env) {
   const text14 = env.AO_PLAN_LOCK_FD ?? "";
   const fd = Number(text14);
   if (!DESCRIPTOR.test(text14) || !Number.isSafeInteger(fd) || fd <= 2) return false;
   try {
-    const opened2 = fstatSync22(fd);
+    const opened2 = fstatSync23(fd);
     const current2 = lstatSync25(lockPath + "-journal");
     return current2.isFile() && opened2.dev === current2.dev && opened2.ino === current2.ino;
   } catch {
     return false;
   }
 }
-function holdPlanLock(planPath, env = process17.env) {
+function holdPlanLock(planPath, env = process18.env) {
   const lockPath = `${planPath}.items.lock.sqlite`;
   try {
     if (lentByHolder(lockPath, env)) {
@@ -15162,11 +15539,11 @@ var init_lock = __esm({
 // src/commands/plans/plan-file.ts
 import {
   accessSync as accessSync2,
-  closeSync as closeSync25,
-  constants as constants27,
-  fstatSync as fstatSync23,
-  openSync as openSync24,
-  readSync as readSync18,
+  closeSync as closeSync26,
+  constants as constants28,
+  fstatSync as fstatSync24,
+  openSync as openSync25,
+  readSync as readSync19,
   realpathSync as realpathSync13
 } from "node:fs";
 import { basename as basename10, dirname as dirname20, join as join34, resolve as resolve20 } from "node:path";
@@ -15230,16 +15607,16 @@ function namesPlan(env, assets3, slug2, plan) {
   }
 }
 function readBounded4(path2) {
-  const fd = openSync24(path2, constants27.O_RDONLY | constants27.O_NONBLOCK | constants27.O_NOFOLLOW);
+  const fd = openSync25(path2, constants28.O_RDONLY | constants28.O_NONBLOCK | constants28.O_NOFOLLOW);
   try {
-    const info = fstatSync23(fd);
+    const info = fstatSync24(fd);
     if (!info.isFile() || info.size > MAX_PLAN_BYTES2)
       deferNow("plan is not a plain file of sane size");
     const buffer = Buffer.alloc(info.size + 1);
-    if (readSync18(fd, buffer, 0, buffer.length, null) !== info.size) deferNow("plan changed");
+    if (readSync19(fd, buffer, 0, buffer.length, null) !== info.size) deferNow("plan changed");
     return buffer.subarray(0, info.size);
   } finally {
-    closeSync25(fd);
+    closeSync26(fd);
   }
 }
 function planOf(text14) {
@@ -15284,7 +15661,7 @@ function editPlan(env, path2, work, checkParentSync = false) {
   const preview = decided2(viewPlan(path2, env.env));
   if (checkParentSync && preview.lines !== void 0 && process.platform !== "win32") {
     try {
-      accessSync2(dirname20(path2), constants27.R_OK);
+      accessSync2(dirname20(path2), constants28.R_OK);
     } catch {
       return deferNow("plan directory cannot be opened for sync");
     }
@@ -15581,12 +15958,12 @@ function pyDumps2(value5) {
     return `{${members.join(", ")}}`;
   }
   const text14 = JSON.stringify(value5);
-  let ascii5 = "";
+  let ascii6 = "";
   for (let index2 = 0; index2 < text14.length; index2++) {
     const code = text14.charCodeAt(index2);
-    ascii5 += code < 127 ? text14.charAt(index2) : "\\u" + code.toString(16).padStart(4, "0");
+    ascii6 += code < 127 ? text14.charAt(index2) : "\\u" + code.toString(16).padStart(4, "0");
   }
-  return ascii5;
+  return ascii6;
 }
 function pyDumpsCompact(value5) {
   if (isList(value5)) return `[${value5.map(pyDumpsCompact).join(",")}]`;
@@ -15728,10 +16105,10 @@ function render(plan, layout, changed2, stamp5, note3, opts) {
         ["state", row.state],
         ["owner", "no"]
       ])
-        parts2[columns2.get(key3) ?? -1] = escape(value5);
+        parts2[columns2.get(key3) ?? -1] = escape2(value5);
     if (changes !== void 0)
       for (const [key3, value5] of [...changes, ["updated", stamp5]])
-        parts2[columns2.get(key3) ?? -1] = escape(value5);
+        parts2[columns2.get(key3) ?? -1] = escape2(value5);
     return table(parts2);
   });
   const sep5 = valid3 ? layout.separator ?? [] : [];
@@ -15752,7 +16129,7 @@ function render(plan, layout, changed2, stamp5, note3, opts) {
     );
   return result.map((text14, at2) => at2 < result.length - 1 && !ENDS.test(text14) ? text14 + eol : text14);
 }
-var SOURCES3, COLUMNS, REQUIRED, PIPE, SEPARATOR, EXTRA_HEADERS, OWNER2, CLOSED, UNBLOCKED, TERMINATOR, ENDS, Unsupported, starts, escape, DEFAULT, unblockedAt, stateKind2, blocked, isClosed;
+var SOURCES3, COLUMNS, REQUIRED, PIPE, SEPARATOR, EXTRA_HEADERS, OWNER2, CLOSED, UNBLOCKED, TERMINATOR, ENDS, Unsupported, starts, escape2, DEFAULT, unblockedAt, stateKind2, blocked, isClosed;
 var init_table = __esm({
   "src/commands/plans/table.ts"() {
     "use strict";
@@ -15797,7 +16174,7 @@ var init_table = __esm({
     Unsupported = class extends Error {
     };
     starts = (line4) => pyStrip(line4 ?? "", false).startsWith("|");
-    escape = (value5) => value5.replaceAll("\\", "\\\\").replaceAll("|", "\\|");
+    escape2 = (value5) => value5.replaceAll("\\", "\\\\").replaceAll("|", "\\|");
     DEFAULT = fold(defaultStatePrefixes);
     unblockedAt = (plan, { start }, id2) => unblockTimes(plan, start)[1].get(id2);
     stateKind2 = (state, folded = DEFAULT) => stateKind(state, folded);
@@ -15882,7 +16259,7 @@ var init_attempt = __esm({
 });
 
 // src/commands/ledger/log-repo.ts
-import { accessSync as accessSync3, constants as constants28, realpathSync as realpathSync14, statSync as statSync18 } from "node:fs";
+import { accessSync as accessSync3, constants as constants29, realpathSync as realpathSync14, statSync as statSync18 } from "node:fs";
 import { isIPv6 } from "node:net";
 import { basename as basename11, dirname as dirname21, join as join35, resolve as resolve21 } from "node:path";
 function trimGitLine(raw2, reason2) {
@@ -16005,19 +16382,19 @@ function commonRepoPath(where, fallback) {
   let path2;
   try {
     path2 = realpathSync14.native(fromCwd(where.cwd, raw2));
-    accessSync3(path2, constants28.R_OK | constants28.X_OK);
+    accessSync3(path2, constants29.R_OK | constants29.X_OK);
   } catch {
     return fallback === void 0 ? void 0 : deferNow(DERIVE);
   }
   return basename11(path2).startsWith(".") ? dirname21(path2) : path2;
 }
-function reviewCheckoutRepo(where, aliases2) {
+function reviewCheckoutRepo(where, aliases3, fallback) {
   const named9 = checkoutPolicy(where, true).fields.get("Repo-name");
-  if (named9 !== void 0 && validRepoName(named9)) return aliasRepo(named9, aliases2) ?? named9;
-  const alias = (name2) => aliases2.get(name2);
+  if (named9 !== void 0 && validRepoName(named9)) return aliasRepo(named9, aliases3) ?? named9;
+  const alias = (name2) => aliases3.get(name2);
   const remote4 = remoteRepo(where, alias);
   if (remote4 !== void 0) return remote4;
-  const path2 = commonRepoPath(where);
+  const path2 = commonRepoPath(where, fallback);
   return path2 === void 0 ? void 0 : derivedName(path2, alias);
 }
 function logCheckoutRepo(where, alias) {
@@ -16225,7 +16602,7 @@ function classifyForge(row, label2, fact, ctx) {
   return void 0;
 }
 function isForeignFlattened(label2, path2) {
-  if (label2.trim() !== label2 || SPECIAL.test(label2) || label2.includes("/")) return false;
+  if (label2.trim() !== label2 || SPECIAL2.test(label2) || label2.includes("/")) return false;
   if (!ROUTE_SEG.test(label2) && !HTTP_FLAT.test(label2)) return false;
   const cleanedPath = cleanRef(path2)?.toLowerCase() ?? "";
   return cleanedPath !== "" && !label2.toLowerCase().includes(cleanedPath) && !SHORT_NUM.test(label2);
@@ -16298,7 +16675,7 @@ function ambiguousPath(path2) {
   if (typeof path2 !== "string") return false;
   return path2.toLowerCase().endsWith(".git") || ROUTE_SEG.test(`/${path2}/`);
 }
-var ROUTE_SEG, SPECIAL, SHORT_NUM, HTTP_FLAT, PATH_PREFIX, SUFFIXED, PR_EXT, DIGITS, LEAD_DOT_SLASH, GH_REMOTE, PLAIN_LABEL, PULL_LABEL, GH_SLASH, GH_CLEANED, WEB_URL, FLAT_REF, GH_REPO_PATH, NUMERIC, ALL_DIGITS, SUFFIXED_ITEM_ID, PARENTS, CONTROLS2, PR_ROUTES, LOCAL_KEYS, UNVERIFIED_KEYS, FORGE_KEYS, isRecord2, hasParentLink, routeMatchesKind, safeShortLabel, plainLocal, plainClaim, itemMentionsNumber, PICK_HISTORY;
+var ROUTE_SEG, SPECIAL2, SHORT_NUM, HTTP_FLAT, PATH_PREFIX, SUFFIXED, PR_EXT, DIGITS, LEAD_DOT_SLASH, GH_REMOTE, PLAIN_LABEL, PULL_LABEL, GH_SLASH, GH_CLEANED, WEB_URL, FLAT_REF, GH_REPO_PATH, NUMERIC, ALL_DIGITS, SUFFIXED_ITEM_ID, PARENTS, CONTROLS2, PR_ROUTES, LOCAL_KEYS, UNVERIFIED_KEYS, FORGE_KEYS, isRecord2, hasParentLink, routeMatchesKind, safeShortLabel, plainLocal, plainClaim, itemMentionsNumber, PICK_HISTORY;
 var init_other_identity = __esm({
   "src/host/other-identity.ts"() {
     "use strict";
@@ -16310,7 +16687,7 @@ var init_other_identity = __esm({
       String.raw`(?:/(?:pull-requests|pulls?|merge_requests|issues)/|-(?:pull-requests|pulls?|merge_requests|issues)-)`,
       "i"
     );
-    SPECIAL = pythonRegex(String.raw`[#@?]|://`);
+    SPECIAL2 = pythonRegex(String.raw`[#@?]|://`);
     SHORT_NUM = pythonRegex(String.raw`^(?:pr[-_ #]+)?[0-9]+\Z`, "i");
     HTTP_FLAT = pythonRegex(String.raw`^https?:-`, "i");
     PATH_PREFIX = pythonRegex(String.raw`^(?:[/~\\]|\.\.?/|[A-Za-z]:[/\\])`);
@@ -16351,8 +16728,8 @@ var init_other_identity = __esm({
     hasParentLink = (row) => PARENTS.some((f) => Boolean(row[f]));
     routeMatchesKind = (route4, kind) => kind === "issue" ? route4 === "issues" : PR_ROUTES.includes(route4);
     safeShortLabel = (v) => typeof v === "string" && v.length > 0 && v.length < 64 && isAscii4(v) && isPrintable2(v);
-    plainLocal = (s2) => safeShortLabel(s2) && s2.trim() === s2 && !SPECIAL.test(s2) && !ROUTE_SEG.test(s2) && !SHORT_NUM.test(s2) && !HTTP_FLAT.test(s2) && !PATH_PREFIX.test(s2);
-    plainClaim = (v) => v === void 0 || v === "" || typeof v === "string" && !SPECIAL.test(v) && !ROUTE_SEG.test(v);
+    plainLocal = (s2) => safeShortLabel(s2) && s2.trim() === s2 && !SPECIAL2.test(s2) && !ROUTE_SEG.test(s2) && !SHORT_NUM.test(s2) && !HTTP_FLAT.test(s2) && !PATH_PREFIX.test(s2);
+    plainClaim = (v) => v === void 0 || v === "" || typeof v === "string" && !SPECIAL2.test(v) && !ROUTE_SEG.test(v);
     itemMentionsNumber = (v, number4) => typeof v === "string" && DIGITS.exec(v)?.[1] === number4;
     PICK_HISTORY = /* @__PURE__ */ new Set([
       "select",
@@ -16431,17 +16808,17 @@ import { readFileSync as readFileSync18 } from "node:fs";
 function validUnexecuted(items2) {
   if (!Array.isArray(items2) || items2.length === 0 || new Set(items2).size !== items2.length)
     return false;
-  let ascii5 = true;
+  let ascii6 = true;
   for (const item2 of items2) {
     if (typeof item2 !== "string" || item2 === "" || item2 !== strip(item2) || item2.includes(","))
       return false;
     for (const char of item2) {
       const code = char.codePointAt(0) ?? 0;
       if (code < 32 || code === 127) return false;
-      ascii5 &&= code < 127;
+      ascii6 &&= code < 127;
     }
   }
-  return ascii5 ? true : void 0;
+  return ascii6 ? true : void 0;
 }
 var REVIEW_RESULTS, REVIEW_BLOCKING_CLASSES, REVIEW_CAP_BLOCKING_CLASSES, REVIEW_NONBLOCKING_CLASSES, REVIEW_FINDING_CLASSES, DECIMAL, ITEM3, CLASS_HELP;
 var init_report = __esm({
@@ -16508,6 +16885,9 @@ var init_values = __esm({
 });
 
 // src/commands/review/outcome.ts
+function correctionEnabled(options) {
+  return options.on_cap === "final-review" && options.post_cap_fix_review === "once";
+}
 function patchKey(row) {
   const patch = truthy3(row.patch_id) ? row.patch_id : row.budget_key;
   return typeof patch === "string" && patch !== "" ? patch : void 0;
@@ -16685,39 +17065,39 @@ function legacyKeys(rows2) {
     const decoded3 = decodedRun(value5);
     candidates2.set(decoded3, (candidates2.get(decoded3) ?? /* @__PURE__ */ new Set()).add(value5));
   }
-  const aliases2 = /* @__PURE__ */ new Map();
+  const aliases3 = /* @__PURE__ */ new Map();
   for (const [alias, values2] of Array.from(candidates2))
-    if (values2.size === 1 && !exact.has(alias)) aliases2.set(alias, Array.from(values2)[0] ?? alias);
-  return aliases2;
+    if (values2.size === 1 && !exact.has(alias)) aliases3.set(alias, Array.from(values2)[0] ?? alias);
+  return aliases3;
 }
-function projected(row, aliases2) {
+function projected(row, aliases3) {
   if (truthy3(row.exact_run)) return row;
   const field6 = runField(row);
   const value5 = runKey(row[field6]);
-  const alias = value5 === void 0 ? void 0 : aliases2.get(value5);
+  const alias = value5 === void 0 ? void 0 : aliases3.get(value5);
   const changes = alias === void 0 ? {} : { [field6]: alias };
   if (Array.isArray(row.resolves))
     changes.resolves = row.resolves.map(
-      (run4) => typeof run4 === "string" ? aliases2.get(run4) ?? run4 : run4
+      (run4) => typeof run4 === "string" ? aliases3.get(run4) ?? run4 : run4
     );
   return Object.keys(changes).length > 0 ? { ...row, ...changes } : row;
 }
 function historical(rows2, options = {}) {
   const { evidence, candidate } = options;
   const incoming = truthy3(candidate) ? [{ run_id: candidate, exact_run: true }] : [];
-  const aliases2 = legacyKeys([...rows2.map(([, row]) => row), ...incoming]);
-  if (aliases2.size > 0 && evidence !== void 0) {
+  const aliases3 = legacyKeys([...rows2.map(([, row]) => row), ...incoming]);
+  if (aliases3.size > 0 && evidence !== void 0) {
     const latest2 = /* @__PURE__ */ new Map();
     for (const [, row] of rows2)
       if (row.event === "review-round") latest2.set(runKey(row.run_id), row);
-    for (const [old, renamed2] of Array.from(aliases2)) {
+    for (const [old, renamed2] of Array.from(aliases3)) {
       const [left, right] = [latest2.get(old), latest2.get(renamed2)];
       if (left !== void 0 && right !== void 0 && !pyEquals(evidence(left), evidence(right)))
-        aliases2.delete(old);
+        aliases3.delete(old);
     }
   }
-  if (aliases2.size === 0) return rows2;
-  return rows2.map(([position, row]) => [position, projected(row, aliases2)]);
+  if (aliases3.size === 0) return rows2;
+  return rows2.map(([position, row]) => [position, projected(row, aliases3)]);
 }
 function roundEvidence(row) {
   return EVIDENCE.map((field6) => {
@@ -17009,12 +17389,12 @@ function otherItems({
     if (typeof other !== "string" || !PLAIN3.test(other)) return void 0;
     const own3 = fold4(other);
     if (own3 === fold4(repo4)) return void 0;
-    const short = SHORT3.exec(label2);
-    const named9 = short === null ? NAMED.exec(label2) : null;
-    if (short === null && named9 === null && !SUFFIXED2.test(label2)) return void 0;
+    const short2 = SHORT3.exec(label2);
+    const named9 = short2 === null ? NAMED.exec(label2) : null;
+    if (short2 === null && named9 === null && !SUFFIXED2.test(label2)) return void 0;
     if (named9 !== null && fold4(named9[1] ?? "") !== own3) return void 0;
     if (declaredNames2().has(own3) || tied(row, hasObject)) return void 0;
-    return (short?.[1] ?? named9?.[2]) === number4;
+    return (short2?.[1] ?? named9?.[2]) === number4;
   };
   const verified2 = path2 !== void 0 && ref !== void 0 && ref.length < 64;
   return (row, selecting = false) => {
@@ -17096,7 +17476,7 @@ var init_other_items = __esm({
 
 // src/commands/ledger/host-dir.ts
 import { spawnSync as spawnSync5 } from "node:child_process";
-import { accessSync as accessSync4, constants as constants29, mkdirSync as mkdirSync8, realpathSync as realpathSync15, statSync as statSync19 } from "node:fs";
+import { accessSync as accessSync4, constants as constants30, mkdirSync as mkdirSync8, realpathSync as realpathSync15, statSync as statSync19 } from "node:fs";
 import { basename as basename12, dirname as dirname22, isAbsolute as isAbsolute13, join as join36 } from "node:path";
 function needsCreateCheck(path2, uid) {
   if (uid === process.geteuid?.()) return false;
@@ -17193,9 +17573,9 @@ var init_host_dir = __esm({
     SHELL_PATH = "/bin/sh";
     MOVE_IF_ABSENT = '[ -e "$1" ] || [ -L "$1" ] || mv -f -- "$2" "$1" || exit 42';
     SLEEPER = new Int32Array(new SharedArrayBuffer(4));
-    RWX = constants29.R_OK | constants29.W_OK | constants29.X_OK;
-    WX = constants29.W_OK | constants29.X_OK;
-    RW = constants29.R_OK | constants29.W_OK;
+    RWX = constants30.R_OK | constants30.W_OK | constants30.X_OK;
+    WX = constants30.W_OK | constants30.X_OK;
+    RW = constants30.R_OK | constants30.W_OK;
     allow = (path2, mode) => {
       try {
         accessSync4(path2, mode);
@@ -17205,7 +17585,7 @@ var init_host_dir = __esm({
     };
     canRun = (path2) => {
       try {
-        accessSync4(path2, constants29.X_OK);
+        accessSync4(path2, constants30.X_OK);
         return true;
       } catch {
         return false;
@@ -17224,13 +17604,13 @@ var init_host_dir = __esm({
 // src/commands/ledger/store.ts
 import {
   accessSync as accessSync5,
-  closeSync as closeSync26,
-  constants as constants30,
-  fstatSync as fstatSync24,
+  closeSync as closeSync27,
+  constants as constants31,
+  fstatSync as fstatSync25,
   fsyncSync as fsyncSync3,
   lstatSync as lstatSync26,
-  openSync as openSync25,
-  readSync as readSync19,
+  openSync as openSync26,
+  readSync as readSync20,
   renameSync as renameSync5,
   unlinkSync as unlinkSync5,
   writeSync as writeSync8
@@ -17251,9 +17631,9 @@ function writeAllBytes(fd, bytes) {
 function writeTempHostId(dir, candidate) {
   const tag2 = `${process.pid}-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
   const temp = join37(dir, `.host-id-${tag2}`);
-  const fd = openSync25(
+  const fd = openSync26(
     temp,
-    constants30.O_WRONLY | constants30.O_CREAT | constants30.O_EXCL | constants30.O_NOFOLLOW,
+    constants31.O_WRONLY | constants31.O_CREAT | constants31.O_EXCL | constants31.O_NOFOLLOW,
     384
   );
   try {
@@ -17341,7 +17721,7 @@ function ledgerPath(ledger2, rotates = false) {
   if (found2) allow2(real, WRITABLE);
   const locked3 = exists(real + LEDGER_LOCK);
   if (locked3) allow2(real + LEDGER_LOCK, WRITABLE);
-  if (!found2 || !locked3) allow2(folder, constants30.R_OK | constants30.W_OK | constants30.X_OK);
+  if (!found2 || !locked3) allow2(folder, constants31.R_OK | constants31.W_OK | constants31.X_OK);
   return real;
 }
 function appendPreflight(real) {
@@ -17353,16 +17733,16 @@ function appendPreflight(real) {
 function openPlain(path2, flags = OPEN) {
   let fd = -1;
   try {
-    fd = openSync25(path2, flags, 438);
-    const info = fstatSync24(fd);
+    fd = openSync26(path2, flags, 438);
+    const info = fstatSync25(fd);
     if (info.isFile() && (flags !== OPEN || !needsCreateCheck(path2, info.uid))) return fd;
   } catch (error2) {
     if (fd < 0 && flags === OPEN && error2.code === "ENOENT") {
       markWrite(path2);
-      return openPlain(path2, OPEN | constants30.O_CREAT);
+      return openPlain(path2, OPEN | constants31.O_CREAT);
     }
   }
-  if (fd >= 0) closeSync26(fd);
+  if (fd >= 0) closeSync27(fd);
   return deferNow("ledger path is not a plain file");
 }
 function withLedgerLock(real, work) {
@@ -17382,11 +17762,11 @@ function withLedgerLock(real, work) {
   }
 }
 function syncDirectory2(folder) {
-  const fd = openSync25(folder, constants30.O_RDONLY | constants30.O_DIRECTORY);
+  const fd = openSync26(folder, constants31.O_RDONLY | constants31.O_DIRECTORY);
   try {
     fsyncSync3(fd);
   } finally {
-    closeSync26(fd);
+    closeSync27(fd);
   }
 }
 function rotate(real, fd) {
@@ -17406,19 +17786,19 @@ function openLedger(real, durable, rotateAt2) {
   let fd = openPlain(real);
   try {
     const limit3 = rotateAt2 ?? ROTATE_BYTES;
-    if (limit3 > 0 && fstatSync24(fd).size >= limit3)
+    if (limit3 > 0 && fstatSync25(fd).size >= limit3)
       fd = rotateAt2 === void 0 ? deferNow("ledger needs rotation") : rotate(real, fd);
-    if (fstatSync24(fd).size === 0 && durable) syncDirectory2(dirname23(real));
+    if (fstatSync25(fd).size === 0 && durable) syncDirectory2(dirname23(real));
     return fd;
   } catch (error2) {
-    closeSync26(fd);
+    closeSync27(fd);
     throw error2;
   }
 }
 function writeRow(fd, line4, path2) {
-  const size2 = fstatSync24(fd).size;
+  const size2 = fstatSync25(fd).size;
   const last = Buffer.alloc(1);
-  const broken = size2 > 0 && readSync19(fd, last, 0, 1, size2 - 1) === 1 && last[0] !== 10;
+  const broken = size2 > 0 && readSync20(fd, last, 0, 1, size2 - 1) === 1 && last[0] !== 10;
   const bytes = Buffer.from((broken ? "\n" : "") + line4);
   markWrite(path2);
   try {
@@ -17475,7 +17855,7 @@ function appendBestEffort(real, linesOf2, rotateAt2) {
     for (let at2 = 0; at2 < lines.length; at2++) {
       fd = openLedger(real, false, rotateAt2);
       writeRow(fd, lines[at2] ?? "", real);
-      let size2 = fstatSync24(fd).size;
+      let size2 = fstatSync25(fd).size;
       while (size2 < rotateAt2 && at2 + 1 < lines.length) {
         const next2 = lines[++at2] ?? "";
         writeRow(fd, next2, real);
@@ -17510,8 +17890,8 @@ var init_store2 = __esm({
     ROTATE_BYTES = 2 * 1024 * 1024;
     ID = pythonRegex(String.raw`^[A-Za-z0-9._-]{1,128}\Z`);
     ARCHIVE2 = pythonRegex(String.raw`^\.archive-[0-9]{16}\Z`);
-    WRITABLE = constants30.R_OK | constants30.W_OK;
-    OPEN = constants30.O_RDWR | constants30.O_APPEND | constants30.O_NOFOLLOW | constants30.O_NONBLOCK;
+    WRITABLE = constants31.R_OK | constants31.W_OK;
+    OPEN = constants31.O_RDWR | constants31.O_APPEND | constants31.O_NOFOLLOW | constants31.O_NONBLOCK;
     LEDGER_LOCK = ".write.lock.sqlite";
     AppendFailed = class extends Error {
     };
@@ -17520,7 +17900,7 @@ var init_store2 = __esm({
     hasOddArchive = (real) => suffixesOf(real).some((suffix2) => suffix2.startsWith(".archive-") && !ARCHIVE2.test(suffix2));
     release = (fd) => {
       try {
-        closeSync26(fd);
+        closeSync27(fd);
       } catch {
       }
     };
@@ -17539,7 +17919,7 @@ function closeQuietly(fd) {
 function openPlain2(path2, flags, mode = 0) {
   let fd;
   try {
-    fd = fs11.openSync(path2, flags | O_NOFOLLOW6 | O_NONBLOCK6, mode);
+    fd = fs11.openSync(path2, flags | O_NOFOLLOW7 | O_NONBLOCK7, mode);
   } catch (error2) {
     return errno(error2) === "ENOENT" ? void 0 : deferNow2("a ledger path is a link or unreadable");
   }
@@ -17556,7 +17936,7 @@ function openPlain2(path2, flags, mode = 0) {
   return fd;
 }
 function readPlain2(path2, max = MAX_BYTES4) {
-  const fd = openPlain2(path2, O_RDONLY6);
+  const fd = openPlain2(path2, O_RDONLY7);
   if (fd === void 0) return void 0;
   try {
     const buffer = Buffer.alloc(max + 1);
@@ -17694,7 +18074,7 @@ function appendRow(path2, makeLine, fresh2) {
     writeAll(fd, makeLine());
     fs11.fsyncSync(fd);
     if (fresh2) {
-      const folder = fs11.openSync(dirname24(path2), O_RDONLY6 | O_DIRECTORY);
+      const folder = fs11.openSync(dirname24(path2), O_RDONLY7 | O_DIRECTORY2);
       try {
         fs11.fsyncSync(folder);
       } finally {
@@ -17711,7 +18091,7 @@ function appendUsage(ledger2, env, key3, makeLine) {
   const { real, missing: missing7, archives } = resolveLedger(ledger2);
   checkManualArchives(archives, key3);
   const prepared = hostLine(env, makeLine);
-  if (!missing7 && scan3(real, key3) === void 0 && !resolveLedger(ledger2).locked) deferNow2(PARTIAL);
+  if (!missing7 && scan3(real, key3) === void 0 && !resolveLedger(ledger2).locked) deferNow2(PARTIAL2);
   if (!missing7) {
     const writable = openPlain2(real, O_WRONLY3 | O_APPEND);
     if (writable !== void 0) closeQuietly(writable);
@@ -17719,7 +18099,7 @@ function appendUsage(ledger2, env, key3, makeLine) {
   if (missing7) prepareLedgerDir(real);
   return withLedgerLock(real, () => {
     checkManualArchives(resolveLedger(real).archives, key3);
-    const seen = scan3(real, key3) ?? deferNow2(PARTIAL);
+    const seen = scan3(real, key3) ?? deferNow2(PARTIAL2);
     if (seen.found) {
       prepareHostId(env).ensure();
       return false;
@@ -17730,7 +18110,7 @@ function appendUsage(ledger2, env, key3, makeLine) {
 }
 function batch({ real: path2, archives }, rows2, host2, limit3) {
   const bytes = readPlain2(path2, ROTATE_BYTES2) ?? Buffer.alloc(0);
-  if (bytes.length > 0 && bytes[bytes.length - 1] !== 10) deferNow2(PARTIAL);
+  if (bytes.length > 0 && bytes[bytes.length - 1] !== 10) deferNow2(PARTIAL2);
   const text14 = textOf(bytes, bytes.length) ?? deferNow2("the ledger is not UTF-8");
   if (text14.includes("\r")) return deferNow2("the ledger needs Python");
   const recorded = /* @__PURE__ */ new Set();
@@ -17780,7 +18160,7 @@ function appendBulk(ledger2, env, rows2, limit3) {
     return added.length;
   });
 }
-var O_APPEND, O_CREAT3, O_DIRECTORY, O_NOFOLLOW6, O_NONBLOCK6, O_RDONLY6, O_WRONLY3, MAX_BYTES4, MAX_LINES, PARTIAL, utf89, VERSION, UsageWriteFailed, errno, ROTATE_BYTES2;
+var O_APPEND, O_CREAT3, O_DIRECTORY2, O_NOFOLLOW7, O_NONBLOCK7, O_RDONLY7, O_WRONLY3, MAX_BYTES4, MAX_LINES, PARTIAL2, utf89, VERSION, UsageWriteFailed, errno, ROTATE_BYTES2;
 var init_usage_store = __esm({
   "src/commands/ops/usage-store.ts"() {
     "use strict";
@@ -17791,10 +18171,10 @@ var init_usage_store = __esm({
     init_io();
     init_types();
     init_files();
-    ({ O_APPEND, O_CREAT: O_CREAT3, O_DIRECTORY, O_NOFOLLOW: O_NOFOLLOW6, O_NONBLOCK: O_NONBLOCK6, O_RDONLY: O_RDONLY6, O_WRONLY: O_WRONLY3 } = fs11.constants);
+    ({ O_APPEND, O_CREAT: O_CREAT3, O_DIRECTORY: O_DIRECTORY2, O_NOFOLLOW: O_NOFOLLOW7, O_NONBLOCK: O_NONBLOCK7, O_RDONLY: O_RDONLY7, O_WRONLY: O_WRONLY3 } = fs11.constants);
     MAX_BYTES4 = 1 << 20;
     MAX_LINES = 5e3;
-    PARTIAL = "the ledger ends in a partial row";
+    PARTIAL2 = "the ledger ends in a partial row";
     utf89 = new TextDecoder("utf-8", { fatal: true });
     VERSION = pythonRegex(String.raw`^ {2}version: *"([0-9]+\.[0-9]+\.[0-9]+)"\s*\Z`);
     UsageWriteFailed = class extends Error {
@@ -17827,6 +18207,9 @@ function reviewOptions(assets3, policy3) {
       throw new Defer("a review count past 2**53 or a double's range");
     return value5 === void 0 ? fallback : value5;
   };
+  const hours = preference(assets3.map, "history.continuation_hours");
+  if (typeof hours === "number" && !positive(hours))
+    throw new Defer("a review count the YAML reader folds");
   const project5 = map(policy3["Review-options"]);
   const own3 = (key3, fallback) => Object.hasOwn(project5, key3) ? project5[key3] : fallback;
   const option2 = (key3, fallback, valid3) => {
@@ -17914,7 +18297,7 @@ var init_round_options = __esm({
       by_harness: harnessScopes
     };
     ODD_NUMBER = pythonRegex(
-      String.raw`(?:max_rounds|max_self_passes)(?!["']?[ \t]*:[ \t]*(?:0|[1-9][0-9]*)[ \t]*(?=[#,}\r\n]|$))`
+      String.raw`(?:max_rounds|max_self_passes|continuation_hours)(?!["']?[ \t]*:[ \t]*(?:0|[1-9][0-9]*)[ \t]*(?=[#,}\r\n]|$))`
     );
     map = (value5) => isMap2(value5) ? value5 : {};
   }
@@ -17999,11 +18382,11 @@ function projectOptions(root, strict2) {
   const raw2 = policy3.fields.get("Review-options");
   const value5 = raw2 === void 0 ? null : reviewOptionsField(raw2);
   if (strict2 && (policy3.invalidFields.has("Review-options") || raw2 !== void 0 && value5 === null)) {
-    const shown9 = raw2 === void 0 || raw2 === "" ? "(invalid or duplicate field)" : raw2;
-    if (!isAscii(shown9)) throw new Defer("a non-ASCII repr follows Python's Unicode tables");
+    const shown10 = raw2 === void 0 || raw2 === "" ? "(invalid or duplicate field)" : raw2;
+    if (!isAscii(shown10)) throw new Defer("a non-ASCII repr follows Python's Unicode tables");
     const source2 = joined(selected, policy3.source ?? "AGENTS.md");
     throw new PyValueError(
-      `repair Review-options value ${pyRepr(shown9)} in ${source2}; then run orch.py policy --check --repo-dir ${shellQuote(selected)}`
+      `repair Review-options value ${pyRepr(shown10)} in ${source2}; then run orch.py policy --check --repo-dir ${shellQuote(selected)}`
     );
   }
   return value5 === null ? {} : { "Review-options": value5 };
@@ -18162,12 +18545,12 @@ function remotePath(raw2) {
   const slash = sep5 < 0 ? 0 : body.indexOf("/");
   return slash < 0 ? "" : body.slice(slash).replace(PCT, pct);
 }
-function collectInferred(dir, git4, aliases2, out) {
+function collectInferred(dir, git4, aliases3, out) {
   const add2 = (raw2) => {
     const key3 = raw2 === "" ? "" : repoKey(raw2);
     const name2 = key3.endsWith(".git") ? key3.slice(0, -4) : key3;
-    if (name2 && (aliases2.has(name2) || name2 !== "unknown" && !BAD.test(name2)))
-      out.add(aliasRepo(name2, aliases2) ?? name2);
+    if (name2 && (aliases3.has(name2) || name2 !== "unknown" && !BAD.test(name2)))
+      out.add(aliasRepo(name2, aliases3) ?? name2);
   };
   const remote4 = git4(["config", "--get", "remote.origin.url"]);
   if (remote4.code === 0) add2(remotePath(remote4.stdout.trim()));
@@ -18180,9 +18563,9 @@ function collectInferred(dir, git4, aliases2, out) {
   }
 }
 function checkoutIdentity2(dir, opts, git4) {
-  const { aliases: aliases2, baseTip, includeInferred = false, revision: revision2 = "HEAD" } = opts;
+  const { aliases: aliases3, baseTip, includeInferred = false, revision: revision2 = "HEAD" } = opts;
   const [names4, inferred] = [/* @__PURE__ */ new Set(), /* @__PURE__ */ new Set()];
-  const add2 = (n) => n !== void 0 && n !== "" && names4.add(aliasRepo(repoKey(n), aliases2) ?? repoKey(n));
+  const add2 = (n) => n !== void 0 && n !== "" && names4.add(aliasRepo(repoKey(n), aliases3) ?? repoKey(n));
   add2(projectRepoName(dir));
   let undeclared = false;
   if (includeInferred)
@@ -18201,7 +18584,7 @@ function checkoutIdentity2(dir, opts, git4) {
       add2(name2);
       undeclared ||= name2 === void 0;
     }
-  if (includeInferred && undeclared) collectInferred(dir, git4, aliases2, inferred);
+  if (includeInferred && undeclared) collectInferred(dir, git4, aliases3, inferred);
   return { names: names4, inferred };
 }
 var BAD, SCP, PCT, QUERY, lossy2, LOG_ARGS, repoNameLog, pct;
@@ -18308,7 +18691,7 @@ function objectProbe(git4, env, journal) {
   const alternates = join39(dir, "info", "alternates");
   const pack = join39(dir, "pack");
   const loose = /* @__PURE__ */ new Set();
-  const snapshot = () => {
+  const snapshot2 = () => {
     try {
       if (!ordinary() || !missing3(alternates)) return void 0;
       for (const path2 of loose) if (!missing3(path2)) return void 0;
@@ -18317,10 +18700,10 @@ function objectProbe(git4, env, journal) {
       return void 0;
     }
   };
-  const before2 = snapshot();
+  const before2 = snapshot2();
   if (before2 === void 0) conflictDefer("unstable or unsupported Git object store");
   journal.addCheck(() => {
-    const after = snapshot();
+    const after = snapshot2();
     return after !== void 0 && before2.names.length === after.names.length && before2.tags.length === after.tags.length && before2.names.every((name2, i) => name2 === after.names[i]) && before2.tags.every((tag2, i) => tag2 === after.tags[i]);
   });
   return (oid) => {
@@ -18458,8 +18841,8 @@ function selectAncestors(where, assets3, tip, journal) {
       const head = git4(["rev-parse", "--verify", "HEAD"]);
       const revision2 = head.stdout.trim();
       const root = where.cwd;
-      const aliases2 = repoAliases(assets3);
-      const fold4 = (name2) => aliasRepo(repoKey(name2), aliases2) ?? repoKey(name2);
+      const aliases3 = repoAliases(assets3);
+      const fold4 = (name2) => aliasRepo(repoKey(name2), aliases3) ?? repoKey(name2);
       if (head.code !== 0) {
         const symbolic = git4(["symbolic-ref", "-q", "HEAD"]);
         if (baseTip !== null || symbolic.code !== 0 || git4(["show-ref", "--verify", "--quiet", symbolic.stdout.trim()]).code !== 1)
@@ -18467,7 +18850,7 @@ function selectAncestors(where, assets3, tip, journal) {
         const name2 = projectRepoName(root);
         return name2 === void 0 ? [] : [fold4(name2)];
       }
-      const { names: names4 } = checkoutIdentity2(root, { aliases: aliases2, revision: revision2, baseTip }, (args2) => {
+      const { names: names4 } = checkoutIdentity2(root, { aliases: aliases3, revision: revision2, baseTip }, (args2) => {
         const result = git4(args2);
         if (args2[0] === "log" && result.code !== 0) deferNow5("Git ancestry is not readable");
         return result;
@@ -18506,8 +18889,8 @@ function numbered(number4) {
 function subjectOf(ref, repo4, assets3, env, evidence) {
   const [, path2 = "", number4 = ""] = PULL.exec(ref) ?? deferNow4("ref form needs the claim rules");
   const where = { cwd: env.cwd, env: env.env ?? deferNow4("no environment") };
-  const aliases2 = repoAliases(assets3);
-  const alias = (name2) => aliasRepo(name2, aliases2) ?? name2;
+  const aliases3 = repoAliases(assets3);
+  const alias = (name2) => aliasRepo(name2, aliases3) ?? name2;
   if (repoOf("", where, alias) !== repo4) deferNow4("the receipt is for another repository");
   const spellings2 = ["https://github.com/", "git@github.com:", "ssh://git@github.com/"];
   const wanted3 = spellings2.flatMap((prefix4) => [prefix4 + path2, `${prefix4}${path2}.git`]);
@@ -18524,16 +18907,16 @@ function subjectOf(ref, repo4, assets3, env, evidence) {
   };
   const parsedRemotes = fetched.map(parseGithubRemote);
   const remotes = parsedRemotes.every((item2) => item2 !== void 0) ? new Set(parsedRemotes) : void 0;
-  const elsewhere = otherItems({ repo: repo4, number: number4, alias, where, ref, path: path2, remotes, evidence });
+  const elsewhere2 = otherItems({ repo: repo4, number: number4, alias, where, ref, path: path2, remotes, evidence });
   const sameRow = (row) => classifyOwnRow(row, { repo: repo4, ref, path: path2, number: number4 });
   const unverifiedReceipt = (row) => isPlainUnverifiedReceipt(row, { repo: repo4, ref, number: number4 });
-  return { ref, repo: repo4, names: numbered(number4), identity: identity8, elsewhere, sameRow, unverifiedReceipt };
+  return { ref, repo: repo4, names: numbered(number4), identity: identity8, elsewhere: elsewhere2, sameRow, unverifiedReceipt };
 }
 function localSubjectOf(ref, repo4, assets3, env) {
   if (!safeRef(ref) || ODD2.test(ref)) deferNow4("ref form needs the claim rules");
   const where = { cwd: env.cwd, env: env.env ?? deferNow4("no environment") };
-  const aliases2 = repoAliases(assets3);
-  const alias = (name2) => aliasRepo(name2, aliases2) ?? name2;
+  const aliases3 = repoAliases(assets3);
+  const alias = (name2) => aliasRepo(name2, aliases3) ?? name2;
   if (repoOf("", where, alias) !== repo4) deferNow4("the receipt is for another repository");
   const identity8 = { version: 1, kind: "local", namespace: repo4, local_id: ref };
   const folded = ref.toLowerCase();
@@ -18566,7 +18949,7 @@ var init_verdict_subject = __esm({
 });
 
 // src/commands-dispatch/pause-check.ts
-import { existsSync as existsSync3, readFileSync as readFileSync20, realpathSync as realpathSync19, statSync as statSync20 } from "node:fs";
+import { existsSync as existsSync5, readFileSync as readFileSync20, realpathSync as realpathSync19, statSync as statSync20 } from "node:fs";
 import { join as join41 } from "node:path";
 function planText(path2) {
   try {
@@ -18603,7 +18986,7 @@ function mayHold(path2, text14, keys2, number4, local2, spelled2) {
     const plan = scanPlan(realpathSync19.native(path2));
     if (utf811.decode(plan.base.bytes) !== text14) return true;
     const layout = itemsLayout(plan);
-    if (local2 && layout?.columns.has("id") === true && !existsSync3(`${path2.slice(0, -".md".length)}.threads.json`) && keys2.every((key3) => {
+    if (local2 && layout?.columns.has("id") === true && !existsSync5(`${path2.slice(0, -".md".length)}.threads.json`) && keys2.every((key3) => {
       if (!key3.startsWith("item ")) return false;
       const paused2 = layout.rows.filter((row) => row.id === key3.slice(5));
       return paused2.length === 1 && !spelled2(plan.lines[paused2[0]?.line ?? -1] ?? "");
@@ -18613,7 +18996,7 @@ function mayHold(path2, text14, keys2, number4, local2, spelled2) {
   } catch {
     return true;
   }
-  if (existsSync3(`${path2.slice(0, -".md".length)}.threads.json`)) return true;
+  if (existsSync5(`${path2.slice(0, -".md".length)}.threads.json`)) return true;
   if (lines.some((line4) => JOINS.test(line4))) return true;
   const rows2 = lines.filter(spelled2);
   return keys2.some((key3) => {
@@ -18635,7 +19018,7 @@ function requireNoPause(folder, ref, number4 = PULL.exec(ref)?.[2], label2, chec
       return deferNow4("invalid pause record");
     }
     if (keys2.length === 0) continue;
-    if (path2 === checkedPlan && !existsSync3(`${path2.slice(0, -".md".length)}.threads.json`) && keys2.every((key3) => key3.startsWith("item ") && key3 !== "item " + ref))
+    if (path2 === checkedPlan && !existsSync5(`${path2.slice(0, -".md".length)}.threads.json`) && keys2.every((key3) => key3.startsWith("item ") && key3 !== "item " + ref))
       continue;
     const own3 = ref === name2.slice(0, -".md".length);
     if (own3 || (named9 ?? wanted3) === void 0 || mayHold(path2, text14, keys2, number4, number4 === void 0 && wanted3 !== void 0, spelled2))
@@ -18746,7 +19129,7 @@ function literal(cwd, path2) {
   return path2.startsWith("/") ? path2 : `${cwd}/${path2}`;
 }
 function requireQuietPolicy(root) {
-  const check4 = (key3, value5) => parseField(key3, value5, root).errors;
+  const check4 = (key3, value5) => dispatchPolicyField(key3, value5, root).errors;
   const policy3 = readPolicy(root, check4, false);
   if (policy3.warnings.length > 0 || policy3.fields.has("Skill-version") || policy3.invalidFields.has("Skill-version") || policy3.errors.some((error2) => error2.startsWith("cannot read ")))
     deferNow4("repository policy needs Python");
@@ -18775,9 +19158,9 @@ function ttlHours(assets3, path2) {
 function lookup(ledger2, selection, ttl, now) {
   if (!isRunId(selection)) return badSelection;
   const entries2 = ledger2.filter((entry3) => get(entry3.row, "run_id") === selection);
-  const receipts2 = entries2.filter((entry3) => get(entry3.row, "event") === "select-receipt");
-  const [only] = receipts2;
-  if (receipts2.length !== 1 || only === void 0) return notUnique;
+  const receipts3 = entries2.filter((entry3) => get(entry3.row, "event") === "select-receipt");
+  const [only] = receipts3;
+  if (receipts3.length !== 1 || only === void 0) return notUnique;
   const receipt = only.text !== void 0 ? parseJson(only.text) : only.row;
   if (!isObject2(receipt)) return deferNow4("receipt row needs Python");
   const stamp5 = stampTime(get(receipt, "ts"), false);
@@ -18893,7 +19276,7 @@ function pool(assets3, id2) {
   });
 }
 function providerAliases(assets3) {
-  const aliases2 = /* @__PURE__ */ new Map();
+  const aliases3 = /* @__PURE__ */ new Map();
   const providers = assets3.get("providers");
   for (const entry3 of Array.isArray(providers) ? providers : []) {
     if (!(entry3 instanceof Map) || !entry3.has("aliases")) continue;
@@ -18904,11 +19287,11 @@ function providerAliases(assets3) {
       if (typeof alias !== "string" || !ALIAS.test(alias)) return deferNow4("provider aliases");
       const key3 = alias.toLowerCase();
       const namesake = pool(assets3, key3)?.get("id") ?? id2;
-      if ((aliases2.get(key3) ?? id2) !== id2 || namesake !== id2) deferNow4("provider aliases");
-      aliases2.set(key3, id2);
+      if ((aliases3.get(key3) ?? id2) !== id2 || namesake !== id2) deferNow4("provider aliases");
+      aliases3.set(key3, id2);
     }
   }
-  return aliases2;
+  return aliases3;
 }
 function canonicalPool(assets3, id2) {
   const named9 = providerAliases(assets3).get(id2.toLowerCase()) ?? id2;
@@ -18935,13 +19318,13 @@ function validWhen(when, context) {
   }
   return true;
 }
-function granted(assets3, provider2, id2, effort, modelEmergency, effortEmergency, context) {
+function granted(assets3, provider3, id2, effort, modelEmergency, effortEmergency, context) {
   const matchesTarget = (target3) => {
     if (typeof target3 !== "string") return false;
     if (target3 === id2) return true;
     if (target3.endsWith(":*")) {
       const prefix4 = target3.slice(0, -2);
-      return ALIAS.test(prefix4) && canonicalPool(assets3, prefix4)[0] === provider2;
+      return ALIAS.test(prefix4) && canonicalPool(assets3, prefix4)[0] === provider3;
     }
     return !modelEmergency && effortEmergency && target3 === `${id2}@${effort}`;
   };
@@ -18954,13 +19337,13 @@ function granted(assets3, provider2, id2, effort, modelEmergency, effortEmergenc
     return entry3.size === 2 && when instanceof Map && validWhen(when, context);
   });
 }
-function approvedModel([provider2, chosen, mid, effort], observed2, assets3, catalog, context) {
-  const resolve99 = resolver(catalog);
+function approvedModel([provider3, chosen, mid, effort], observed2, assets3, catalog, context) {
+  const resolve103 = resolver(catalog);
   const resolveSnapshot = (name2, allowPrefixes, allowFuzzy) => {
-    const [model, ambiguous3] = resolve99(name2, allowPrefixes, allowFuzzy);
+    const [model, ambiguous3] = resolve103(name2, allowPrefixes, allowFuzzy);
     if (model !== void 0 || ambiguous3) return [model, ambiguous3];
     const base = modelSnapshotBase(name2);
-    return base === name2 ? [void 0, false] : resolve99(base, allowPrefixes, allowFuzzy);
+    return base === name2 ? [void 0, false] : resolve103(base, allowPrefixes, allowFuzzy);
   };
   const prefixes = observed2.model === null || observed2.executed !== null;
   const want = resolveSnapshot(mid, prefixes, true)[0];
@@ -18979,7 +19362,7 @@ function approvedModel([provider2, chosen, mid, effort], observed2, assets3, cat
   const gated = Array.isArray(rawGated) ? rawGated : ["max", "ultra"];
   const modelEmergency = want?.get("cost") === "emergency";
   const effortEmergency = gated.includes(effort);
-  if ((modelEmergency || effortEmergency) && !granted(assets3, provider2, canonical6, effort, modelEmergency, effortEmergency, context))
+  if ((modelEmergency || effortEmergency) && !granted(assets3, provider3, canonical6, effort, modelEmergency, effortEmergency, context))
     deferNow4("emergency");
   if (chosen !== void 0 && ![void 0, null, false].includes(chosen.get("pay_per_use")))
     deferNow4("metered pool");
@@ -19005,41 +19388,41 @@ function isStandardTier(tier2, configured) {
     (name2) => typeof name2 === "string" && isAscii4(name2) && name2.toLowerCase() === tier2
   );
 }
-function requireReceiptDefaultTier(catalog, config, provider2) {
-  const tiers = providerQuirk(catalog, config, provider2, provider2, "standard_service_tiers");
+function requireReceiptDefaultTier(catalog, config, provider3) {
+  const tiers = providerQuirk(catalog, config, provider3, provider3, "standard_service_tiers");
   if (tiers === UNPROVEN || !isStandardTier("default", tiers))
     deferNow4("observed settings need Python: pool policy");
 }
 function executedModel(executed, effort, catalog) {
   if (executed === null || !executed.endsWith(`-${effort}`)) return executed;
-  const resolve99 = resolver(catalog);
+  const resolve103 = resolver(catalog);
   const id2 = executed.slice(0, -effort.length - 1);
-  const exact = resolve99(executed, true, true)[0] === void 0;
-  return exact && resolve99(id2, true, true)[0]?.get("id") === id2 ? id2 : executed;
+  const exact = resolve103(executed, true, true)[0] === void 0;
+  return exact && resolve103(id2, true, true)[0]?.get("id") === id2 ? id2 : executed;
 }
 function verified(receipt, observed2, assets3, assetsPath3, catalog) {
   requirePlainChecks(assets3);
   const rung2 = RUNG.exec(String(receipt.rung)) ?? deferNow4("rung");
   const [, rawProvider = "", mid = "", effort = ""] = rung2;
-  const [provider2, chosen] = canonicalPool(assets3, rawProvider);
+  const [provider3, chosen] = canonicalPool(assets3, rawProvider);
   const executed = observed2.executed === void 0 ? null : optionalValue(observed2.executed);
   const rawTier = optionalValue(observed2.tier);
   const obsTier = rawTier === null ? null : rawTier.toLowerCase();
   if (receipt.service_tier !== "default" || obsTier !== null && obsTier !== "default")
     deferNow4("a service tier other than default");
   const effective = catalog ?? readDispatchCatalog(assetsPath3);
-  requireReceiptDefaultTier(effective, chosen, provider2);
+  requireReceiptDefaultTier(effective, chosen, provider3);
   const ran = executedModel(executed, effort, effective);
   const rawEffort = optionalValue(observed2.effort);
   const obsEffort = rawEffort === null ? ran === executed ? null : effort : rawEffort.toLowerCase();
   const rawObsProvider = optionalValue(observed2.provider);
   const obsProvider = rawObsProvider === null ? null : canonicalPool(assets3, rawObsProvider)[0];
-  if (obsProvider !== null && obsProvider !== provider2 || obsEffort !== null && obsEffort !== effort)
+  if (obsProvider !== null && obsProvider !== provider3 || obsEffort !== null && obsEffort !== effort)
     deferNow4("provider or effort differs or needs approval");
   const rawModel = optionalValue(observed2.model);
   const spoken = { model: ran ?? rawModel, executed, requested: rawModel };
   const { canonical: canonical6, reportedModel } = approvedModel(
-    [provider2, chosen, mid, effort],
+    [provider3, chosen, mid, effort],
     spoken,
     assets3,
     effective,
@@ -19053,7 +19436,7 @@ function verified(receipt, observed2, assets3, assetsPath3, catalog) {
   };
   const missing7 = DISPATCH_FIELDS.filter((field6) => reported[field6] === null);
   const requested = { provider: rawProvider, model: mid, effort };
-  return { provider: provider2, model: canonical6, effort, executed, requested, reported, missing: missing7 };
+  return { provider: provider3, model: canonical6, effort, executed, requested, reported, missing: missing7 };
 }
 var RUNG, WHEN_CHOICES, DISPATCH_FIELDS, SECRET_REMINDER, PATH_REMINDER, ALIAS, readDispatchCatalog;
 var init_verdict_settings = __esm({
@@ -19097,8 +19480,8 @@ function text3(value5) {
 }
 function firstText(...values2) {
   for (const value5 of values2) {
-    const shown9 = text3(value5);
-    if (shown9 !== void 0 && shown9 !== "") return shown9;
+    const shown10 = text3(value5);
+    if (shown10 !== void 0 && shown10 !== "") return shown10;
   }
   return void 0;
 }
@@ -19141,18 +19524,18 @@ function oneOption(options, keys2) {
   if (found2.length > 1) deferNow4("observed settings need Python: multiple options");
   return found2[0];
 }
-function effortKey(provider2, canonical6, pool2) {
+function effortKey(provider3, canonical6, pool2) {
   const explicit = pool2?.get("effort_key");
   if (typeof explicit === "string" && pyStrip2(explicit) !== "") return pyStrip2(explicit);
   const prefixes = ["claudeAgent", "codex", "antigravity"];
   const index2 = prefixes.findIndex(
-    (prefix4) => provider2.startsWith(prefix4) || canonical6.startsWith(prefix4)
+    (prefix4) => provider3.startsWith(prefix4) || canonical6.startsWith(prefix4)
   );
   return effortOptions[index2];
 }
-function quirks(provider2, canonical6, pool2, catalog) {
+function quirks(provider3, canonical6, pool2, catalog) {
   return (field6) => {
-    const value5 = providerQuirk(catalog, pool2, provider2, canonical6, field6);
+    const value5 = providerQuirk(catalog, pool2, provider3, canonical6, field6);
     if (value5 === UNPROVEN) deferNow4("observed settings need Python: pool policy");
     return value5;
   };
@@ -19191,13 +19574,13 @@ function t32(raw2, assets3, catalog) {
   const nested3 = object2(raw2.get("modelSelection"));
   const selection = nested3 !== void 0 && nested3.size > 0 ? nested3 : raw2;
   const instance = firstText(selection.get("providerInstanceId"), selection.get("instanceId"));
-  const provider2 = required(instance ?? raw2.get("provider"));
-  const [canonical6, pool2] = canonicalPool(assets3, provider2);
-  const quirk2 = quirks(provider2, canonical6, pool2, catalog);
+  const provider3 = required(instance ?? raw2.get("provider"));
+  const [canonical6, pool2] = canonicalPool(assets3, provider3);
+  const quirk2 = quirks(provider3, canonical6, pool2, catalog);
   const options = optionsOf(selection.get("options"));
-  const effort = effortKey(provider2, canonical6, pool2) ?? oneOption(options, effortOptions);
+  const effort = effortKey(provider3, canonical6, pool2) ?? oneOption(options, effortOptions);
   return /* @__PURE__ */ new Map([
-    ["provider", provider2],
+    ["provider", provider3],
     ["model", selection.get("model") ?? null],
     [
       "effort",
@@ -19231,14 +19614,14 @@ function normalizeObserved(args2, env, assets3, path2) {
   const catalog = readDispatchCatalog(path2);
   const seen = harness === "t3" ? t32(raw2, assets3, catalog) : raw2;
   const { run: run4, worker } = observationBinding(args2, seen);
-  const provider2 = required(seen.get("provider"));
-  const [canonical6, pool2] = canonicalPool(assets3, provider2);
+  const provider3 = required(seen.get("provider"));
+  const [canonical6, pool2] = canonicalPool(assets3, provider3);
   const model = required(seen.get("model"));
   const effort = required(seen.get("effort"));
-  const tier2 = harness === "t3" ? text3(seen.get("service_tier")) : defaultTier(seen.get("service_tier"), quirks(provider2, canonical6, pool2, catalog));
+  const tier2 = harness === "t3" ? text3(seen.get("service_tier")) : defaultTier(seen.get("service_tier"), quirks(provider3, canonical6, pool2, catalog));
   const executed = text3(seen.get("executed_model"));
   if (run4 !== void 0) args2.flags.set("--worker-run", run4);
-  [provider2, model, effort, tier2, executed].forEach((value5, index2) => {
+  [provider3, model, effort, tier2, executed].forEach((value5, index2) => {
     const key3 = settingsFlags[index2];
     if (key3 !== void 0 && value5 !== void 0) args2.flags.set(key3, value5);
   });
@@ -19291,18 +19674,18 @@ function itemOf(ref, repo4, assets3, where, env, evidence) {
   if (ODD3.test(ref)) deferNow5("a ref Python reads another way");
   const identity8 = refIdentity(repo4, ref);
   const number4 = CLAIM.exec(ref)?.[1];
-  const aliases2 = repoAliases(assets3);
-  const alias = (name2) => aliasRepo(name2, aliases2) ?? name2;
+  const aliases3 = repoAliases(assets3);
+  const alias = (name2) => aliasRepo(name2, aliases3) ?? name2;
   if (number4 !== void 0) {
     let remotes;
     const selectRemotes = () => remotes ??= checkoutRemotes(where);
-    const elsewhere2 = otherItems({ repo: repo4, number: number4, alias, where, evidence, selectRemotes });
-    return { ref, repo: repo4, number: number4, identity: identity8, elsewhere: elsewhere2, names: numbered(number4) };
+    const elsewhere3 = otherItems({ repo: repo4, number: number4, alias, where, evidence, selectRemotes });
+    return { ref, repo: repo4, number: number4, identity: identity8, elsewhere: elsewhere3, names: numbered(number4) };
   }
   const label2 = ref.toLowerCase();
-  const elsewhere = () => void 0;
+  const elsewhere2 = () => void 0;
   const names4 = (held4) => held4.toLowerCase().includes(label2);
-  return { ref, repo: repo4, number: number4, identity: identity8, elsewhere, names: names4 };
+  return { ref, repo: repo4, number: number4, identity: identity8, elsewhere: elsewhere2, names: names4 };
 }
 function transferTip(where) {
   const format = "--format=%(refname) %(objectname)";
@@ -19446,8 +19829,8 @@ function checkShorthandScope(ref, accepted, env) {
   const implementations = scanScopeLedger(view2, row.run_id, ref);
   if (implementations.length > 0) requireNoPlanTransfer(implementations, where);
   if (row.ref !== ref) return { status: "refuse", message: SCOPE_REFUSAL };
-  const aliases2 = repoAliases(assets3);
-  const alias = (name2) => aliasRepo(name2, aliases2) ?? name2;
+  const aliases3 = repoAliases(assets3);
+  const alias = (name2) => aliasRepo(name2, aliases3) ?? name2;
   return repoOf("", where, alias) === row.repo ? { status: "allow" } : { status: "refuse", message: SCOPE_REFUSAL };
 }
 function matchesRepoName(raw2, repo4, assets3) {
@@ -19799,8 +20182,8 @@ function projectHead(remote4, root, value5, shape) {
     const commit = gitFix(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
     const tree2 = `${gitFix(root, ["rev-parse", "--verify"])} "$commit^{tree}"`;
     const test = `test "$(${tree2})" = ${shellQuote(value5)}`;
-    const resolve99 = `REVIEW_HEAD=$(commit=$(${commit}) && ${test} && echo "$commit")`;
-    return { ...target3, ask: "commit that tree", resolve: resolve99 };
+    const resolve103 = `REVIEW_HEAD=$(commit=$(${commit}) && ${test} && echo "$commit")`;
+    return { ...target3, ask: "commit that tree", resolve: resolve103 };
   }
   if (shape === "absent") return { ...target3, fix: gitFix(root, ["fetch", remote4, value5]) };
   if (shape === "other") {
@@ -19869,11 +20252,11 @@ function projectRemote(input2) {
   const warnings = skipped2 ? [`preferences.prod_remote ${preferred} is absent, skipping it`] : [];
   if (names4.length === 0) return noRemote(input2, warnings);
   if (remote4 === null || remote4 === "") {
-    const shown9 = matches5.length > 0 ? matches5 : names4;
-    if (!shown9.every((name2) => name2.isWellFormed())) throw new Defer("remote name is not UTF-8");
+    const shown10 = matches5.length > 0 ? matches5 : names4;
+    if (!shown10.every((name2) => name2.isWellFormed())) throw new Defer("remote name is not UTF-8");
     return unknownRemote(
       head,
-      `set preferences.prod_remote to one of ${shown9.join(", ")}`,
+      `set preferences.prod_remote to one of ${shown10.join(", ")}`,
       warnings
     );
   }
@@ -20146,13 +20529,13 @@ function resolveTarget2(input2) {
   const remotes = { names: names4, preferred, matches: matches5, facts, head, root, repo: repo4, unresolved };
   let decision3 = projectRemote(remotes);
   while (typeof decision3 === "string") {
-    facts.set(decision3, gatherFacts(input2, decision3, gather));
+    facts.set(decision3, gatherFacts({ ...input2 }, decision3, gather));
     decision3 = projectRemote(remotes);
   }
   const observed2 = decision3.remote === null ? void 0 : facts.get(decision3.remote);
   if (decision3.kind === "head" && observed2 !== void 0 && observed2.error === "")
     decision3 = { ...decision3, capPolicy: observed2.policy };
-  const error2 = supplied !== void 0 && head !== null ? rangeError(input2, supplied, base, head) : "";
+  const error2 = supplied !== void 0 && head !== null ? rangeError({ ...input2 }, supplied, base, head) : "";
   return error2 === "" ? decision3 : { ...decision3, rangeError: error2 };
 }
 function gatherTarget(input2) {
@@ -20404,37 +20787,37 @@ function gateFollowup(entry3) {
 }
 function validEntry(key3, entry3) {
   if (!isDict(entry3)) return false;
-  const [gate3, ref, reason2] = ["gate", "ref", "reason"].map((name2) => entry3.get(name2));
-  if (typeof gate3 !== "string" || typeof ref !== "string" || typeof reason2 !== "string")
+  const [gate4, ref, reason2] = ["gate", "ref", "reason"].map((name2) => entry3.get(name2));
+  if (typeof gate4 !== "string" || typeof ref !== "string" || typeof reason2 !== "string")
     return false;
   const slash = ref.indexOf("/");
   const repo4 = slash < 0 ? ref : ref.slice(0, slash);
   const item2 = slash < 0 ? "" : ref.slice(slash + 1);
   const inputs2 = entry3.get("inputs") ?? null;
   const followups2 = entry3.get("followups");
-  return key3 === `${gate3}:${ref}` && NAME2.test(gate3) && gateRepoLabel(repo4) === repo4 && (item2 === "unreferenced" || ITEM_HASH.test(item2) || gateLabel(item2) === item2) && NAME2.test(reason2) && (inputs2 === null || typeof inputs2 === "string") && isDict(entry3.get("grants")) && isList(followups2) && followups2.every((value5) => typeof value5 === "string" && DIGEST.test(value5));
+  return key3 === `${gate4}:${ref}` && NAME2.test(gate4) && gateRepoLabel(repo4) === repo4 && (item2 === "unreferenced" || ITEM_HASH.test(item2) || gateLabel(item2) === item2) && NAME2.test(reason2) && (inputs2 === null || typeof inputs2 === "string") && isDict(entry3.get("grants")) && isList(followups2) && followups2.every((value5) => typeof value5 === "string" && DIGEST.test(value5));
 }
-function frictionKind(gate3, reason2) {
-  if (gate3 === "review-round" && reason2 === "redesign") return "stop-and-redesign";
-  if (gate3 === "review-round") return reason2 === "dirty-range" ? "rejection" : void 0;
-  if (gate3 !== "land-check" && !gate3.startsWith("land-check-")) return void 0;
+function frictionKind(gate4, reason2) {
+  if (gate4 === "review-round" && reason2 === "redesign") return "stop-and-redesign";
+  if (gate4 === "review-round") return reason2 === "dirty-range" ? "rejection" : void 0;
+  if (gate4 !== "land-check" && !gate4.startsWith("land-check-")) return void 0;
   return EXPECTED.test(reason2) ? void 0 : "hold";
 }
 function appendGate(append4, decision3, detail) {
-  const { gate: gate3, ref, reason: reason2, ts } = decision3;
-  const row = { event: "gate", gate: gate3, ref, reason: reason2, ts, component: COMPONENT };
-  const kind = detail === void 0 ? void 0 : frictionKind(gate3, reason2);
+  const { gate: gate4, ref, reason: reason2, ts } = decision3;
+  const row = { event: "gate", gate: gate4, ref, reason: reason2, ts, component: COMPONENT };
+  const kind = detail === void 0 ? void 0 : frictionKind(gate4, reason2);
   if (kind === void 0) return append4(row);
-  if (!TOKEN2.test(gate3) || !TOKEN2.test(reason2)) deferNow("friction signature token");
-  const signature2 = `${kind}:${gate3}:${reason2}`;
+  if (!TOKEN2.test(gate4) || !TOKEN2.test(reason2)) deferNow("friction signature token");
+  const signature2 = `${kind}:${gate4}:${reason2}`;
   const slash = ref.indexOf("/");
   const companion = {
     event: "friction",
     signature: signature2,
-    source: gate3,
+    source: gate4,
     ts,
     repo: (slash < 0 ? ref : ref.slice(0, slash)) || "unknown",
-    ref: cleanRef(slash < 0 ? "" : ref.slice(slash + 1)) ?? gate3,
+    ref: cleanRef(slash < 0 ? "" : ref.slice(slash + 1)) ?? gate4,
     category: "unknown",
     severity: "P3",
     component: COMPONENT,
@@ -20447,9 +20830,9 @@ function appendGate(append4, decision3, detail) {
   }
   append4(row, companion);
 }
-function holdDetail(gate3, reason2, action5 = "") {
+function holdDetail(gate4, reason2, action5 = "") {
   const told = reason2 === "preflight" || reason2 === "receipt-or-forge";
-  if (!gate3.startsWith("land-check") || !told) return "";
+  if (!gate4.startsWith("land-check") || !told) return "";
   const rest = action5.startsWith("hold landing; ") ? action5.slice(14) : action5;
   return rest.split("; rerun with ")[0] ?? "";
 }
@@ -20502,9 +20885,10 @@ var init_gate_rows = __esm({
 });
 
 // src/commands-dispatch/verdict-holds.ts
-import { existsSync as existsSync4, readFileSync as readFileSync22, realpathSync as realpathSync21 } from "node:fs";
+import { existsSync as existsSync6, readFileSync as readFileSync22, realpathSync as realpathSync21 } from "node:fs";
 function budgetOptions(assets3, env, project5 = true, read4) {
-  const check4 = (key3, value5) => parseField(key3, value5, env.repoRoot).errors;
+  const field6 = read4 === void 0 ? dispatchPolicyField : parseField;
+  const check4 = (key3, value5) => field6(key3, value5, env.repoRoot).errors;
   const policy3 = read4 === void 0 ? readPolicy(env.repoRoot, check4, false) : loadPolicy(env.repoRoot, read4, check4);
   if (policy3.errors.length > 0) deferNow4("repository policy needs Python");
   const written2 = policy3.fields.get("Review-options");
@@ -20536,7 +20920,7 @@ function requireUnderCap(rounds, subject, options) {
 }
 function requireNoHold(ledger2, subject) {
   const index2 = `${realpathSync21.native(ledger2)}.gates.json`;
-  if (!existsSync4(index2)) return;
+  if (!existsSync6(index2)) return;
   const held4 = pyJsonLoads(readFileSync22(index2, "utf8"));
   if (!(held4 instanceof Map) || [...held4].some(([key4, entry3]) => !validEntry(String(key4), entry3)))
     return deferNow4("gate index needs Python");
@@ -20570,9 +20954,9 @@ function markShadow(row, reader = "cap") {
   row.set("ref_shadow", [shadow]);
 }
 function boundRow({ receipt, now, settings: settings4, run: run4, worker, shadow }) {
-  const { provider: provider2, model, effort, executed, requested, missing: missing7 } = settings4;
+  const { provider: provider3, model, effort, executed, requested, missing: missing7 } = settings4;
   const isOk = missing7.length === 0;
-  const writtenProvider = isOk ? provider2 : requested.provider;
+  const writtenProvider = isOk ? provider3 : requested.provider;
   const writtenModel = isOk ? model : requested.model;
   const writtenEffort = isOk ? effort : requested.effort;
   const row = new Map(
@@ -20591,9 +20975,9 @@ function boundRow({ receipt, now, settings: settings4, run: run4, worker, shadow
     model: writtenModel,
     effort: writtenEffort,
     verified: isOk,
-    provider_instance: isOk ? provider2 : receipt.has("provider_instance") ? receipt.get("provider_instance") : writtenProvider,
+    provider_instance: isOk ? provider3 : receipt.has("provider_instance") ? receipt.get("provider_instance") : writtenProvider,
     ref_identity: shadow === "dispatch" && !receipt.has("ref_identity") ? rowToPyObject(unverified("")) : receipt.get("ref_identity"),
-    ...isOk ? { effective: `${provider2}:${model}@${effort}`, effective_service_tier: "default" } : {},
+    ...isOk ? { effective: `${provider3}:${model}@${effort}`, effective_service_tier: "default" } : {},
     ...worker === void 0 ? {} : { worker },
     ...executed === null ? {} : { executed_model: executed }
   };
@@ -20603,7 +20987,7 @@ function boundRow({ receipt, now, settings: settings4, run: run4, worker, shadow
 }
 function checkRow(plan) {
   const { subject, settings: settings4, now, run: run4, harness, shadow } = plan;
-  const { provider: provider2, model, effort, executed, missing: missing7 } = settings4;
+  const { provider: provider3, model, effort, executed, missing: missing7 } = settings4;
   const isOk = missing7.length === 0;
   return {
     event: "dispatch-check",
@@ -20615,13 +20999,13 @@ function checkRow(plan) {
     missing: [...missing7],
     ...isOk ? {
       run_id: run4,
-      effective: `${provider2}:${model}@${effort}`,
+      effective: `${provider3}:${model}@${effort}`,
       exact_run: true,
       ...executed === null ? {} : { executed_model: executed }
     } : {},
     ...["unknown", "unverified"].includes(harness.toLowerCase()) ? {} : { harness },
-    provider: provider2,
-    provider_instance: provider2,
+    provider: provider3,
+    provider_instance: provider3,
     ref_identity: subject.identity,
     ...shadow === void 0 ? {} : { ref_shadow: [shadowMark(shadow)] }
   };
@@ -20642,10 +21026,10 @@ var init_verdict_rows = __esm({
 });
 
 // src/commands/landing/forge/node-locks.ts
-import { closeSync as closeSync28, constants as constants32, lstatSync as lstatSync29, openSync as openSync27 } from "node:fs";
+import { closeSync as closeSync29, constants as constants33, lstatSync as lstatSync29, openSync as openSync28 } from "node:fs";
 function check(path2) {
   try {
-    closeSync28(openSync27(path2, constants32.O_CREAT | constants32.O_EXCL | constants32.O_RDWR, 384));
+    closeSync29(openSync28(path2, constants33.O_CREAT | constants33.O_EXCL | constants33.O_RDWR, 384));
   } catch (error2) {
     const code = error2.code ?? "";
     if (code !== "EEXIST") {
@@ -21300,16 +21684,16 @@ var init_verdict_stamp = __esm({
 });
 
 // src/commands/ledger/gate-state.ts
-import { closeSync as closeSync30, constants as constants33, fstatSync as fstatSync26, openSync as openSync29, readFileSync as readFileSync24, statSync as statSync22 } from "node:fs";
+import { closeSync as closeSync31, constants as constants34, fstatSync as fstatSync27, openSync as openSync30, readFileSync as readFileSync24, statSync as statSync22 } from "node:fs";
 function readPlainIndex(index2) {
-  const fd = openSync29(index2, constants33.O_RDONLY | constants33.O_NONBLOCK | constants33.O_NOFOLLOW);
+  const fd = openSync30(index2, constants34.O_RDONLY | constants34.O_NONBLOCK | constants34.O_NOFOLLOW);
   try {
-    const info = fstatSync26(fd);
+    const info = fstatSync27(fd);
     if (!info.isFile() || (info.mode & 292) === 0)
       deferNow("gate index is not a readable plain file");
     return readFileSync24(fd);
   } finally {
-    closeSync30(fd);
+    closeSync31(fd);
   }
 }
 function load(index2, plain10) {
@@ -21393,11 +21777,11 @@ function quietly(ports, work) {
     ports.print(GATE_RECORD_WARNING);
   }
 }
-function resolution(gate3, previous, current2, now) {
-  if (gate3.manual !== void 0 && gate3.manual !== "") return `resolved-${gate3.manual}`;
+function resolution(gate4, previous, current2, now) {
+  if (gate4.manual !== void 0 && gate4.manual !== "") return `resolved-${gate4.manual}`;
   const granted2 = previous.get("grants");
   for (const kind of ["exception", "association", "override"]) {
-    const value5 = gate3.grants.get(kind) ?? null;
+    const value5 = gate4.grants.get(kind) ?? null;
     if (value5 !== null && !sameItem(granted2.get(kind) ?? null, value5)) return `resolved-${kind}`;
   }
   const retry3 = previous.get("retry_after") ?? null;
@@ -21408,39 +21792,39 @@ function resolution(gate3, previous, current2, now) {
   if (before2 === null) return "resolved-unclassified";
   return current2 === before2 ? "resolved-unchanged" : "resolved-changed";
 }
-function recordGate(ports, gate3, hold5, commit) {
+function recordGate(ports, gate4, hold5, commit) {
   const apply = (state) => {
     if (state === null || hold5 === null && state.size === 0) return;
-    const ref = `${gateRepoLabel(gate3.repo())}/${gateLabel(gate3.label)}`;
-    const key3 = `${gate3.gate}:${ref}`;
+    const ref = `${gateRepoLabel(gate4.repo())}/${gateLabel(gate4.label)}`;
+    const key3 = `${gate4.gate}:${ref}`;
     const previous = state.get(key3);
     if (hold5 === null && previous === void 0) return;
-    const now = gate3.now();
-    const inputs2 = gate3.inputDigest === void 0 ? gate3.inputs() : null;
-    const digest3 = gate3.inputDigest ?? (inputs2 === null ? null : gateDigest(inputs2));
+    const now = gate4.now();
+    const inputs2 = gate4.inputDigest === void 0 ? gate4.inputs() : null;
+    const digest3 = gate4.inputDigest ?? (inputs2 === null ? null : gateDigest(inputs2));
     if (hold5 !== null) {
       const followups2 = sortedText((hold5.followups ?? []).map(gateFollowup));
       state.set(
         key3,
         /* @__PURE__ */ new Map([
-          ["gate", gate3.gate],
+          ["gate", gate4.gate],
           ["ref", ref],
           ["reason", hold5.reason],
           ["inputs", digest3],
-          ["grants", gate3.grants],
-          ["retry_after", gate3.retryAfter],
+          ["grants", gate4.grants],
+          ["retry_after", gate4.retryAfter],
           ["followups", followups2.map((s2) => s2)]
         ])
       );
       const before2 = previous === void 0 ? void 0 : previousInputs(previous);
-      const detail = hold5.detail ?? holdDetail(gate3.gate, hold5.reason, hold5.action);
-      const decision3 = { gate: gate3.gate, ref, reason: hold5.reason, ts: now.stamp };
+      const detail = hold5.detail ?? holdDetail(gate4.gate, hold5.reason, hold5.action);
+      const decision3 = { gate: gate4.gate, ref, reason: hold5.reason, ts: now.stamp };
       if (previous?.get("reason") !== hold5.reason || before2 !== digest3)
         appendGate(ports.append, decision3, detail);
       return;
     }
-    const reason2 = resolution(gate3, previous, digest3, now.micros);
-    appendGate(ports.append, { gate: gate3.gate, ref, reason: reason2, ts: now.stamp });
+    const reason2 = resolution(gate4, previous, digest3, now.micros);
+    appendGate(ports.append, { gate: gate4.gate, ref, reason: reason2, ts: now.stamp });
     state.delete(key3);
   };
   const work = () => withState(ports, hold5 !== null, apply, commit);
@@ -21554,20 +21938,20 @@ function aliasTargets(pools3) {
       targets.set(scope2, byAlias);
     }
   };
-  for (const { id: id2, aliases: aliases2 } of pools3) {
-    if (aliases2 === void 0) continue;
-    if (!(aliases2 instanceof Map)) add2(void 0, aliases2, id2);
+  for (const { id: id2, aliases: aliases3 } of pools3) {
+    if (aliases3 === void 0) continue;
+    if (!(aliases3 instanceof Map)) add2(void 0, aliases3, id2);
     else
-      for (const [scope2, names4] of Array.from(aliases2)) {
+      for (const [scope2, names4] of Array.from(aliases3)) {
         if (!HARNESS_ID.test(scope2)) deferNow("invalid provider alias scope");
         add2(scope2, typeof names4 === "string" ? [names4] : names4, id2);
       }
   }
   return targets;
 }
-function canonical3(pools3, targets, input2, provider2) {
+function canonical3(pools3, targets, input2, provider3) {
   const { harness } = openThread(input2);
-  const key3 = casefold2(interpreted(provider2));
+  const key3 = casefold2(interpreted(provider3));
   const own3 = pools3.find((pool2) => casefold2(pool2.id) === key3)?.id;
   const found2 = /* @__PURE__ */ new Set();
   const claim3 = (scope2) => {
@@ -21579,7 +21963,7 @@ function canonical3(pools3, targets, input2, provider2) {
   if (found2.size === 0 && harness === void 0 && own3 === void 0)
     for (const scope2 of targets.keys()) claim3(scope2);
   if (found2.size > 1) deferNow("ambiguous provider alias");
-  return [...found2][0] ?? own3 ?? provider2;
+  return [...found2][0] ?? own3 ?? provider3;
 }
 function openAssets(input2, asciiOnly = false, trackDecimals = false) {
   const path2 = resolve25(input2.cwd, input2.assetsPath);
@@ -21600,7 +21984,7 @@ function assetView(input2, assets3) {
   const state = preference(assets3, "plans.state");
   if (state !== void 0 && state !== "markdown") deferNow("plans.state is not markdown");
   const prefixes = validPrefixes(preference(assets3, "board.state_prefixes")) ?? defaultStatePrefixes;
-  const aliases2 = repoAliases3(preference(assets3, "ledger.repo_aliases"));
+  const aliases3 = repoAliases3(preference(assets3, "ledger.repo_aliases"));
   const pools3 = poolsOf(assets3.get("providers"));
   const followups2 = assets3.get("followups");
   const targets = aliasTargets(pools3);
@@ -21615,15 +21999,15 @@ function assetView(input2, assets3) {
     },
     repoKey: (name2) => {
       const key3 = baseName(name2);
-      return aliases2.get(key3) ?? key3;
+      return aliases3.get(key3) ?? key3;
     },
     canonicalProvider: (id2) => canonical3(pools3, targets, input2, id2)
   };
 }
 function effectivePreferences(raw2, input2) {
   const { harness } = openThread(input2);
-  const scopes = raw2.get("harnesses");
-  const scope2 = harness !== void 0 && scopes instanceof Map ? scopes.get(harness) : void 0;
+  const scopes2 = raw2.get("harnesses");
+  const scope2 = harness !== void 0 && scopes2 instanceof Map ? scopes2.get(harness) : void 0;
   if (!(scope2 instanceof Map)) return raw2;
   const providers = scope2.get("providers");
   if (providers instanceof Map && providers.size > 0)
@@ -21664,8 +22048,8 @@ function checkStorage(assets3) {
 }
 function checkLedger(assets3, reader) {
   checkStorage(assets3);
-  const aliases2 = preference(assets3, "ledger.repo_aliases");
-  if (!reader && aliases2 !== void 0 && !(aliases2 instanceof Map && aliases2.size === 0))
+  const aliases3 = preference(assets3, "ledger.repo_aliases");
+  if (!reader && aliases3 !== void 0 && !(aliases3 instanceof Map && aliases3.size === 0))
     deferNow("repo aliases need Python");
 }
 function rotateAt(assets3) {
@@ -21674,9 +22058,9 @@ function rotateAt(assets3) {
 }
 function checkOverlays(assets3) {
   if (!assets3.has("harnesses")) return;
-  const scopes = assets3.get("harnesses");
-  if (!(scopes instanceof Map)) deferNow("harness overlays need Python");
-  for (const scope2 of scopes.values()) {
+  const scopes2 = assets3.get("harnesses");
+  if (!(scopes2 instanceof Map)) deferNow("harness overlays need Python");
+  for (const scope2 of scopes2.values()) {
     if (!(scope2 instanceof Map)) deferNow("harness overlays need Python");
     const own3 = scope2.get("preferences");
     if (own3 !== void 0 && !(own3 instanceof Map && !own3.has("ledger")))
@@ -21723,15 +22107,26 @@ function readLogMapping(content, path2, scoped) {
   return raw2;
 }
 function logAssets(cwd, given2, env, reader = false, scoped = false) {
+  const input2 = { cwd, assetsPath: given2, env };
+  const view2 = readStorage(input2, reader, scoped);
+  return { ...view2, ...namesOf(input2, view2.assets, scoped) };
+}
+function failureAssets(cwd, given2, env, provider3) {
+  const input2 = { cwd, assetsPath: given2, env };
+  const view2 = readStorage(input2, true, false);
+  const aliases3 = repoAliases(view2.assets);
+  const pool2 = provider3 !== void 0 && pools2(view2.assets).some(([, p]) => p.has("aliases")) ? namesOf(input2, view2.assets, false).pool : (id2) => ownPool(view2.assets, id2);
+  return { ...view2, aliases: aliases3, pool: pool2, repoKey: (name2) => aliasRepo(name2, aliases3) ?? name2 };
+}
+function readStorage(input2, reader, scoped) {
+  const { cwd, assetsPath: given2, env } = input2;
   const path2 = resolve26(cwd, given2);
   if (given2.startsWith("~") || given2.startsWith("//")) deferNow("assets path needs Python");
   if (!["", "0", "1"].includes(env.AO_LEDGER_INDEX ?? "")) deferNow("AO_LEDGER_INDEX is invalid");
   const opened2 = fromCwd(cwd, given2);
-  const input2 = { cwd, assetsPath: given2, env };
   if (isAbsent(opened2)) {
     const none2 = /* @__PURE__ */ new Map();
-    const names5 = namesOf(input2, none2);
-    return { path: path2, present: false, assets: none2, text: "", rotateAt: ROTATE_BYTES, ...names5 };
+    return { path: path2, present: false, assets: none2, text: "", rotateAt: ROTATE_BYTES };
   }
   const content = textOf(readBounded(opened2, MAX_BYTES6), MAX_BYTES6);
   if (content === void 0 || oddStorageText(content)) deferNow("assets need Python to read");
@@ -21745,15 +22140,14 @@ function logAssets(cwd, given2, env, reader = false, scoped = false) {
   if (scoped && (named3(preference(assets3, "ledger.repo_aliases")) || pools2(assets3).some(([, pool2]) => pool2.has("aliases")))) {
     parseAssets(content, opened2, plainNode, false, true);
   }
-  const names4 = namesOf(input2, assets3, scoped);
-  return { path: path2, present: true, assets: assets3, text: content, rotateAt: rotateAt(raw2), ...names4 };
+  return { path: path2, present: true, assets: assets3, text: content, rotateAt: rotateAt(raw2) };
 }
-function providerInstance({ assets: assets3, pool: pool2 }, provider2) {
-  const id2 = pool2(provider2);
+function providerInstance({ assets: assets3, pool: pool2 }, provider3) {
+  const id2 = pool2(provider3);
   const found2 = pools2(assets3).find(([each]) => each === id2)?.[1];
   const cap3 = found2?.get("max_concurrent");
-  const capped11 = typeof cap3 === "number" && Number.isInteger(cap3) && cap3 > 0 && cap3 <= MAX_CAP;
-  return id2 !== provider2 || capped11 ? id2 : void 0;
+  const capped12 = typeof cap3 === "number" && Number.isInteger(cap3) && cap3 > 0 && cap3 <= MAX_CAP;
+  return id2 !== provider3 || capped12 ? id2 : void 0;
 }
 function frictionDefault(assets3, key3, choices) {
   const value5 = preference(assets3, `ledger.friction_default_${key3}`);
@@ -21768,6 +22162,7 @@ var init_log_assets = __esm({
     init_assets2();
     init_text2();
     init_regex();
+    init_identity();
     init_files();
     init_result();
     init_sandbox();
@@ -21799,7 +22194,7 @@ var init_log_assets = __esm({
       });
     };
     named3 = (value5) => value5 !== void 0 && !(value5 instanceof Map && value5.size === 0);
-    ownPool = (assets3, provider2) => pools2(assets3).find(([id2]) => id2.toLowerCase() === provider2.toLowerCase())?.[0] ?? provider2;
+    ownPool = (assets3, provider3) => pools2(assets3).find(([id2]) => id2.toLowerCase() === provider3.toLowerCase())?.[0] ?? provider3;
   }
 });
 
@@ -22060,21 +22455,21 @@ function commitLocked(initial, rebuild, env, hooks) {
   return box.out;
 }
 function record3(initial, rebuild, env, hooks) {
-  let outcome2;
+  let outcome3;
   try {
-    outcome2 = commitLocked(initial, rebuild, env, hooks);
+    outcome3 = commitLocked(initial, rebuild, env, hooks);
   } catch (error2) {
     if (!(error2 instanceof AppendFailed)) throw error2;
     return handled4(1, [action2("restore ledger access and rerun dispatch-check")]);
   }
-  if (outcome2.status !== "done") return outcome2;
-  const { plan, accepted } = outcome2.current;
+  if (outcome3.status !== "done") return outcome3;
+  const { plan, accepted } = outcome3.current;
   const advice = adviceOf(plan);
   const { missing: missing7 } = plan.settings;
   const status6 = missing7.length === 0 ? "dispatch-check: ok" : `dispatch-check: unverified (${missing7.join(", ")})`;
   let checkFailed = false;
   try {
-    outcome2.write(checkRow(plan), () => void 0);
+    outcome3.write(checkRow(plan), () => void 0);
   } catch {
     checkFailed = true;
   }
@@ -22408,13 +22803,13 @@ function checkBriefFile(file2, role, spec4, env) {
   const reply = briefStream(JSON.stringify(request2));
   if (!("missing" in reply)) deferNow4("brief engine refused the check");
   if (reply.missing.length === 0) return handled4(0, ["ok: brief fields present"]);
-  const shown9 = plainPath(file2);
-  if (shown9 === void 0) deferNow4("path Python would normalize");
+  const shown10 = plainPath(file2);
+  if (shown10 === void 0) deferNow4("path Python would normalize");
   const rerun2 = [
     "orch.py",
     "launch",
     "--check-brief",
-    shown9,
+    shown10,
     ...role === void 0 ? [] : ["--brief-role", role]
   ];
   return handled4(1, [
@@ -22493,10 +22888,10 @@ function checkedValue(spec4, name2, value5) {
   const integer5 = choices === "coordination" || choices === "digits";
   if (integer5 && (!digits3.test(value5) || value5.length > 4300)) deferNow5("integer text");
   if (choices === "coordination") {
-    const shown9 = BigInt(value5).toString();
-    if (!["0", "1", "2"].includes(shown9))
-      usageError(spec4, `argument ${name2}: invalid choice: ${shown9}; valid values: 0|1|2`);
-    return shown9;
+    const shown10 = BigInt(value5).toString();
+    if (!["0", "1", "2"].includes(shown10))
+      usageError(spec4, `argument ${name2}: invalid choice: ${shown10}; valid values: 0|1|2`);
+    return shown10;
   }
   if (Array.isArray(choices) && !choices.includes(value5)) {
     if (!plainWord.test(value5) || mayHint(value5, choices)) deferNow5("invalid choice");
@@ -22889,20 +23284,20 @@ function admitAssetsText(text14) {
   }
   return text14;
 }
-function validateAliases(id2, raw2, aliases2) {
+function validateAliases(id2, raw2, aliases3) {
   if (!Array.isArray(raw2)) deferNow("invalid or scoped provider aliases");
   for (const alias of raw2) {
     if (typeof alias !== "string" || !PROVIDER_ID.test(alias)) deferNow("invalid provider aliases");
     const key3 = casefold2(interpreted(alias));
-    if (aliases2.has(key3) && aliases2.get(key3) !== id2) deferNow("ambiguous provider alias");
-    aliases2.set(key3, id2);
+    if (aliases3.has(key3) && aliases3.get(key3) !== id2) deferNow("ambiguous provider alias");
+    aliases3.set(key3, id2);
   }
 }
 function validateProviders(value5) {
   if (value5 === void 0 || value5 === null) return;
   if (!Array.isArray(value5)) deferNow("providers layout error");
   const ids = /* @__PURE__ */ new Map();
-  const aliases2 = /* @__PURE__ */ new Map();
+  const aliases3 = /* @__PURE__ */ new Map();
   for (const entry3 of value5) {
     const id2 = entry3 instanceof Map ? entry3.get("id") : void 0;
     if (typeof id2 !== "string" || strip(id2) === "") deferNow("providers layout error");
@@ -22910,9 +23305,9 @@ function validateProviders(value5) {
     if (ids.has(key3)) deferNow("duplicate provider id");
     ids.set(key3, id2);
     if (entry3.has("aliases"))
-      validateAliases(id2, entry3.get("aliases"), aliases2);
+      validateAliases(id2, entry3.get("aliases"), aliases3);
   }
-  for (const [k, owner3] of Array.from(aliases2))
+  for (const [k, owner3] of Array.from(aliases3))
     if (ids.has(k) && ids.get(k) !== owner3) deferNow("ambiguous provider alias");
 }
 function admitAssetsMapping(text14, project5) {
@@ -23171,14 +23566,14 @@ function formatContentionAction(path2, argv) {
   const command4 = argv.length > 0 ? argv.map(quoteSingleLine).join(" ") : "orch.py";
   return `action: another orch call is changing ${target3}; rerun ${command4} when it finishes`;
 }
-function assetsLockPath(realPath2) {
-  const lock = `${realPath2}.lock.sqlite`;
+function assetsLockPath(realPath3) {
+  const lock = `${realPath3}.lock.sqlite`;
   const [directory3, fileName2] = pySplit2(lock);
   if (Buffer.byteLength(lock) <= 504 && Buffer.byteLength(fileName2) <= 255 - 8) return lock;
-  const digest3 = createHash16("sha256").update(realPath2, "utf8").digest("hex");
+  const digest3 = createHash16("sha256").update(realPath3, "utf8").digest("hex");
   return lockFilePath(directory3, `assets.${digest3}.lock.sqlite`);
 }
-function acquireHandle(realPath2, lockPath, opts) {
+function acquireHandle(realPath3, lockPath, opts) {
   const hold5 = opts?.hold ?? holdLockDb;
   const tryHold = opts?.tryHold ?? tryLockDb;
   try {
@@ -23192,7 +23587,7 @@ function acquireHandle(realPath2, lockPath, opts) {
       throw new AssetsTargetError(`Assets lock is unusable (${lockPath}): ${detail}`);
     }
     if (last === void 0)
-      throw new AssetsContentionError("lock-timeout", realPath2, opts?.argv ?? []);
+      throw new AssetsContentionError("lock-timeout", realPath3, opts?.argv ?? []);
     return last;
   }
 }
@@ -23203,8 +23598,8 @@ function releaseQuietly(handle) {
     return;
   }
 }
-function withAssetsLock(realPath2, work, opts) {
-  const handle = acquireHandle(realPath2, assetsLockPath(realPath2), opts);
+function withAssetsLock(realPath3, work, opts) {
+  const handle = acquireHandle(realPath3, assetsLockPath(realPath3), opts);
   try {
     return work();
   } finally {
@@ -23337,17 +23732,17 @@ function resolveAssetsTarget(inputPath, ops2 = DEFAULT_FILE_OPS) {
   if (current2 === "/" || current2.includes("�")) throw nonRegular(inputPath);
   return current2;
 }
-function readSnapshot(realPath2, ops2, allowMissing) {
-  const before2 = safeLstat(realPath2, ops2.lstat);
+function readSnapshot(realPath3, ops2, allowMissing) {
+  const before2 = safeLstat(realPath3, ops2.lstat);
   if (before2 === void 0) {
-    if (!allowMissing) throw new AssetsTargetError(`Assets target does not exist: ${realPath2}`);
+    if (!allowMissing) throw new AssetsTargetError(`Assets target does not exist: ${realPath3}`);
     return { exists: false, bytes: Buffer.alloc(0) };
   }
-  if (!before2.isFile) throw nonRegular(realPath2);
-  const opened2 = ops2.readFile(realPath2);
+  if (!before2.isFile) throw nonRegular(realPath3);
+  const opened2 = ops2.readFile(realPath3);
   if (opened2 === void 0) return "changed";
   const stamp5 = fingerprint3(before2);
-  const after = safeLstat(realPath2, ops2.lstat);
+  const after = safeLstat(realPath3, ops2.lstat);
   const stable2 = after !== void 0 && after.isFile && stamp5 === fingerprint3(opened2.stats) && stamp5 === fingerprint3(after) && BigInt(opened2.bytes.length) === before2.size;
   return stable2 ? { exists: true, bytes: opened2.bytes, stamp: stamp5 } : "changed";
 }
@@ -23372,22 +23767,22 @@ function sweepStaleTemps(dir, nowMs, ops2) {
       ignoreFailure(() => ops2.unlink(candidate));
   }
 }
-function commitStaged(realPath2, base, next2, attempt, durability, ops2, hooks) {
-  const targetDir = dirname28(realPath2);
-  hooks?.beforeStage?.({ targetPath: realPath2, attempt });
+function commitStaged(realPath3, base, next2, attempt, durability, ops2, hooks) {
+  const targetDir = dirname28(realPath3);
+  hooks?.beforeStage?.({ targetPath: realPath3, attempt });
   const stagedPath = ops2.writeStaged(targetDir, next2, durability);
   let stagedExists = true;
   try {
-    hooks?.afterStage?.({ targetPath: realPath2, stagedPath, attempt });
-    const current2 = readSnapshot(realPath2, ops2, true);
+    hooks?.afterStage?.({ targetPath: realPath3, stagedPath, attempt });
+    const current2 = readSnapshot(realPath3, ops2, true);
     const same3 = current2 !== "changed" && (base.exists ? current2.exists && current2.stamp === base.stamp && current2.bytes.equals(base.bytes) : !current2.exists);
     if (!same3) return false;
-    hooks?.afterCheck?.({ targetPath: realPath2, stagedPath, attempt });
-    markWrite(realPath2);
-    ops2.rename(stagedPath, realPath2);
+    hooks?.afterCheck?.({ targetPath: realPath3, stagedPath, attempt });
+    markWrite(realPath3);
+    ops2.rename(stagedPath, realPath3);
     stagedExists = false;
     if (durability) ops2.fsyncDir(targetDir);
-    hooks?.afterRename?.({ targetPath: realPath2, attempt });
+    hooks?.afterRename?.({ targetPath: realPath3, attempt });
     return true;
   } finally {
     if (stagedExists) ignoreFailure(() => ops2.unlink(stagedPath));
@@ -23749,19 +24144,19 @@ function itemHolds(file2, layout) {
 function request(key3, record7) {
   const map4 = typeof record7 === "object" && record7 !== null && !Array.isArray(record7);
   const fields4 = new Map(map4 ? Object.entries(record7) : []);
-  const [item2, step2, applied, retired] = ["item", "step", "applied", "retired"].map(
+  const [item2, step2, applied, retired2] = ["item", "step", "applied", "retired"].map(
     (name2) => fields4.get(name2)
   );
   const optional3 = ["thread", "harness", "run", "repo"].filter((name2) => fields4.has(name2));
   const needed = key3.startsWith("complete-") ? ["target", "thread"] : [];
   const texts = ["item", "step", "state", ...optional3, ...needed].map((name2) => fields4.get(name2));
-  if (!REQUEST_KEY.test(key3) || !texts.every((value5) => typeof value5 === "string") || !pyPrintable(String(item2)) || !pyPrintable(String(step2)) || fields4.has("applied") && typeof applied !== "boolean" || fields4.has("retired") && (typeof retired !== "string" || !RETIRED.includes(retired)))
+  if (!REQUEST_KEY.test(key3) || !texts.every((value5) => typeof value5 === "string") || !pyPrintable(String(item2)) || !pyPrintable(String(step2)) || fields4.has("applied") && typeof applied !== "boolean" || fields4.has("retired") && (typeof retired2 !== "string" || !RETIRED.includes(retired2)))
     return deferNow("dispatch receipt needs Python");
   return fields4.has("thread") || fields4.has("retired") ? void 0 : { key: key3, item: String(item2), step: String(step2) };
 }
-function openRequests(plan) {
+function readReceipts(plan) {
   const path2 = `${plan}.dispatch.json`;
-  if (isAbsent(path2)) return [];
+  if (isAbsent(path2)) return {};
   const info = lstatSync37(path2);
   if (!info.isFile() || info.size > MAX_BYTES7) deferNow("dispatch receipts are not a plain file");
   let parsed4;
@@ -23772,7 +24167,13 @@ function openRequests(plan) {
   }
   if (typeof parsed4 !== "object" || parsed4 === null || Array.isArray(parsed4))
     deferNow("invalid dispatch receipts");
+  return parsed4;
+}
+function pendingRequests(parsed4) {
   return Object.entries(parsed4).flatMap(([key3, record7]) => request(key3, record7) ?? []);
+}
+function openRequests(plan) {
+  return pendingRequests(readReceipts(plan));
 }
 var MARKER2, END, ESCAPES3, TABLE_THREAD, THREAD, LOCAL_REF, recordLine, withoutMd, holdOf, held, MAX_BYTES7, REQUEST_KEY, RETIRED;
 var init_records = __esm({
@@ -23886,48 +24287,24 @@ var init_followups_render = __esm({
   }
 });
 
-// src/commands/assets/followups-actions.ts
-import { createHash as createHash17 } from "node:crypto";
+// src/commands/assets/provider-aliases.ts
 function detectHarness2(env) {
-  const explicit = env.AGENT_ORCHESTRATION_HARNESS?.trim();
-  if (explicit !== void 0 && explicit !== "") return explicit;
-  const t33 = env.T3CODE_THREAD_ID?.trim();
-  if (t33 !== void 0 && t33 !== "") return "t3";
-  const codex2 = env.CODEX_THREAD_ID?.trim();
-  return codex2 !== void 0 && codex2 !== "" ? "codex" : void 0;
-}
-function mergeMaps(base, overlay2) {
-  const out = new Map(base);
-  for (const [k, v] of Array.from(overlay2)) {
-    const cur = out.get(k);
-    out.set(k, v instanceof Map ? mergeMaps(cur instanceof Map ? cur : /* @__PURE__ */ new Map(), v) : v);
-  }
-  return out;
-}
-function effectivePreference(assets3, key3, harness) {
-  const hs = assets3.get("harnesses");
-  const scope2 = harness !== void 0 && hs instanceof Map ? hs.get(harness) : void 0;
-  const own3 = scope2 instanceof Map ? scope2.get("preferences") : void 0;
-  if (!(own3 instanceof Map)) return preference(assets3, key3);
-  const base = assets3.get("preferences");
-  return preference(
-    /* @__PURE__ */ new Map([["preferences", mergeMaps(base instanceof Map ? base : /* @__PURE__ */ new Map(), own3)]]),
-    key3
-  );
+  const explicit = strip(env.AGENT_ORCHESTRATION_HARNESS ?? "");
+  if (explicit !== "") return explicit;
+  const t33 = strip(env.T3CODE_THREAD_ID ?? "");
+  if (t33 !== "") return "t3";
+  const codex2 = strip(env.CODEX_THREAD_ID ?? "");
+  return codex2 !== "" ? "codex" : void 0;
 }
 function addAlias(targets, scope2, names4, poolId2) {
   if (!Array.isArray(names4)) deferNow("invalid provider aliases");
   for (const name2 of names4) {
-    if (typeof name2 !== "string" || !PROVIDER_ID_RE.test(name2))
-      deferNow("invalid provider aliases");
+    if (typeof name2 !== "string" || !PROVIDER_ID.test(name2)) deferNow("invalid provider aliases");
     const byAlias = targets.get(scope2) ?? /* @__PURE__ */ new Map();
     const key3 = casefold2(name2);
     byAlias.set(key3, (byAlias.get(key3) ?? /* @__PURE__ */ new Set()).add(poolId2));
     targets.set(scope2, byAlias);
   }
-}
-function hasFloatExpireDays(text14) {
-  return splitLines(text14).some((line4) => EXPIRE_FLOAT_RE.test(stripComment(line4)));
 }
 function buildAliasIndex(providers) {
   const targets = /* @__PURE__ */ new Map();
@@ -23935,16 +24312,16 @@ function buildAliasIndex(providers) {
   for (const entry3 of providers) {
     const id2 = entry3 instanceof Map ? entry3.get("id") : void 0;
     if (!(entry3 instanceof Map) || typeof id2 !== "string" || id2 === "") continue;
-    if (!PROVIDER_ID_RE.test(id2)) deferNow("invalid provider id");
+    if (!PROVIDER_ID.test(id2)) deferNow("invalid provider id");
     const folded = casefold2(id2);
     if (byFold.has(folded)) deferNow("duplicate provider id");
     byFold.set(folded, id2);
-    const aliases2 = entry3.get("aliases");
-    if (aliases2 === void 0) continue;
-    if (!(aliases2 instanceof Map)) addAlias(targets, void 0, aliases2, id2);
+    const aliases3 = entry3.get("aliases");
+    if (aliases3 === void 0) continue;
+    if (!(aliases3 instanceof Map)) addAlias(targets, void 0, aliases3, id2);
     else
-      for (const [scope2, raw2] of Array.from(aliases2)) {
-        if (!HARNESS_ID_RE.test(scope2)) deferNow("invalid provider alias scope");
+      for (const [scope2, raw2] of Array.from(aliases3)) {
+        if (!HARNESS_ID.test(scope2)) deferNow("invalid provider alias scope");
         addAlias(targets, scope2, typeof raw2 === "string" ? [raw2] : raw2, id2);
       }
   }
@@ -24000,9 +24377,9 @@ function scopedProviders(assets3, harness) {
   const idx = buildAliasIndex(rows2);
   validateAliasIndex(idx, harness);
   const names4 = /* @__PURE__ */ new Map();
-  for (const [scope2, aliases2] of Array.from(idx.targets)) {
+  for (const [scope2, aliases3] of Array.from(idx.targets)) {
     if (scope2 !== void 0 && harness !== void 0 && scope2 !== harness) continue;
-    for (const key3 of aliases2.keys()) {
+    for (const key3 of aliases3.keys()) {
       if (idx.byFold.has(key3)) continue;
       const id2 = resolveIndexed(idx, key3, harness);
       const list6 = names4.get(id2) ?? [];
@@ -24017,6 +24394,40 @@ function scopedProviders(assets3, harness) {
     return new Map(row).set("aliases", names4.get(id2) ?? []);
   });
   return new Map(assets3).set("providers", projected3);
+}
+var init_provider_aliases = __esm({
+  "src/commands/assets/provider-aliases.ts"() {
+    "use strict";
+    init_yaml();
+    init_text2();
+    init_states();
+    init_result();
+  }
+});
+
+// src/commands/assets/followups-actions.ts
+import { createHash as createHash17 } from "node:crypto";
+function mergeMaps(base, overlay2) {
+  const out = new Map(base);
+  for (const [k, v] of Array.from(overlay2)) {
+    const cur = out.get(k);
+    out.set(k, v instanceof Map ? mergeMaps(cur instanceof Map ? cur : /* @__PURE__ */ new Map(), v) : v);
+  }
+  return out;
+}
+function effectivePreference(assets3, key3, harness) {
+  const hs = assets3.get("harnesses");
+  const scope2 = harness !== void 0 && hs instanceof Map ? hs.get(harness) : void 0;
+  const own3 = scope2 instanceof Map ? scope2.get("preferences") : void 0;
+  if (!(own3 instanceof Map)) return preference(assets3, key3);
+  const base = assets3.get("preferences");
+  return preference(
+    /* @__PURE__ */ new Map([["preferences", mergeMaps(base instanceof Map ? base : /* @__PURE__ */ new Map(), own3)]]),
+    key3
+  );
+}
+function hasFloatExpireDays(text14) {
+  return splitLines(text14).some((line4) => EXPIRE_FLOAT_RE.test(stripComment(line4)));
 }
 function isValidPolicyRef(ref) {
   try {
@@ -24166,21 +24577,19 @@ function validateArgs(args2) {
     ]);
   return void 0;
 }
-var HARNESS_ID_RE, PROVIDER_ID_RE, EXPIRE_FLOAT_RE, ESC, followupOrigin;
+var EXPIRE_FLOAT_RE, ESC, followupOrigin;
 var init_followups_actions = __esm({
   "src/commands/assets/followups-actions.ts"() {
     "use strict";
     init_assets();
     init_yaml();
     init_regex();
-    init_states();
     init_text3();
     init_review_exceptions();
     init_result();
     init_followups_archive();
     init_followups_render();
-    HARNESS_ID_RE = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
-    PROVIDER_ID_RE = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
+    init_provider_aliases();
     EXPIRE_FLOAT_RE = pythonRegex(
       String.raw`(?:^|[\s{,])["']?expire_after_days["']?\s*:\s*-?\d+(?:\.\d*|[eE][+-]\d+)`
     );
@@ -24200,9 +24609,9 @@ var init_followups_actions = __esm({
 // src/commands-routing/defer-gate-digest.ts
 import { createHash as createHash18 } from "node:crypto";
 import { readdirSync as readdirSync16 } from "node:fs";
-import process18 from "node:process";
+import process19 from "node:process";
 function deferStamp(nowFlag, env) {
-  if (nowFlag === void 0 && env.env.TZ !== process18.env.TZ)
+  if (nowFlag === void 0 && env.env.TZ !== process19.env.TZ)
     deferNow5("the time zone needs Python");
   return nowFlag === void 0 ? localStamp(/* @__PURE__ */ new Date()) : flagStamp(nowFlag);
 }
@@ -24317,8 +24726,8 @@ function text8(row, key3) {
   if (typeof value5 !== "string" || strip(value5) === "") return null;
   return isPrintableText(value5) ? value5 : null;
 }
-function itemOf2(aliases2, row) {
-  const repo4 = aliasRepo(text8(row, "repo"), aliases2);
+function itemOf2(aliases3, row) {
+  const repo4 = aliasRepo(text8(row, "repo"), aliases3);
   const ref = ledgerRefKey(row.ref);
   return repo4 !== null && repo4 !== "" && ref !== null ? { repo: repo4, ref } : void 0;
 }
@@ -24377,8 +24786,8 @@ stalled-tick classification run_id`;
 });
 
 // src/outcomes/pairs.ts
-function selectionPairs(aliases2, rows2) {
-  const receipts2 = /* @__PURE__ */ new Map();
+function selectionPairs(aliases3, rows2) {
+  const receipts3 = /* @__PURE__ */ new Map();
   const selections = [];
   const bindings = /* @__PURE__ */ new Map();
   for (const entry3 of rows2) {
@@ -24387,12 +24796,12 @@ function selectionPairs(aliases2, rows2) {
     if (entryRole(row) !== "implementer") continue;
     const run4 = text8(row, "run_id");
     if (row.event === "select-receipt") {
-      const repo4 = aliasRepo(text8(row, "repo"), aliases2);
+      const repo4 = aliasRepo(text8(row, "repo"), aliases3);
       if (repo4 !== null && repo4 !== "" && run4 !== null)
-        receipts2.set(JSON.stringify([repo4, run4]), entry3);
+        receipts3.set(JSON.stringify([repo4, run4]), entry3);
       continue;
     }
-    const item2 = itemOf2(aliases2, row);
+    const item2 = itemOf2(aliases3, row);
     if (item2 === void 0) continue;
     const worker = text8(row, "worker_run");
     if (worker !== null || run4 !== null)
@@ -24400,13 +24809,13 @@ function selectionPairs(aliases2, rows2) {
     if (worker !== null && run4 !== null)
       bindings.set(JSON.stringify([item2.repo, run4]), { entry: entry3, item: item2, worker });
   }
-  return pairReceipts(receipts2, bindings, selections);
+  return pairReceipts(receipts3, bindings, selections);
 }
-function pairReceipts(receipts2, bindings, selections) {
+function pairReceipts(receipts3, bindings, selections) {
   const pairs2 = /* @__PURE__ */ new Map();
   const taken2 = /* @__PURE__ */ new Set();
   for (const [key3, { entry: entry3, item: item2, worker }] of Array.from(bindings)) {
-    const receipt = receipts2.get(key3);
+    const receipt = receipts3.get(key3);
     if (receipt === void 0) continue;
     const ref = ledgerRefKey(receipt.row.ref);
     if (receipt.pos >= entry3.pos || ref !== null && ref !== item2.ref) continue;
@@ -24449,9 +24858,9 @@ function identityOf(canonical6, row) {
     named9 = parsePme(text8(row, key3));
     if (named9 !== void 0) break;
   }
-  const [provider2 = null, model = null, effort = null] = named9 ?? ["provider", "model", "effort"].map((key3) => text8(row, key3));
+  const [provider3 = null, model = null, effort = null] = named9 ?? ["provider", "model", "effort"].map((key3) => text8(row, key3));
   if (effort !== null && !isAscii4(effort)) deferNow("a non-ASCII effort");
-  return [provider2, canonical6(model), effort === null ? null : effort.toLowerCase()];
+  return [provider3, canonical6(model), effort === null ? null : effort.toLowerCase()];
 }
 function close(attempt, stamp5, reason2) {
   attempt.closed = stamp5;
@@ -24477,7 +24886,7 @@ function cleanReview(reviews, latest2) {
   return head !== null && allClean(same3);
 }
 function foldLedger(ledger2, options) {
-  const { aliases: aliases2, now } = options;
+  const { aliases: aliases3, now } = options;
   const dated3 = [];
   const owners = /* @__PURE__ */ new Map();
   let pos = -1;
@@ -24488,19 +24897,19 @@ function foldLedger(ledger2, options) {
     const stamp5 = stampOf2(row.ts);
     if (stamp5 === void 0 || stamp5 > now) continue;
     dated3.push({ row, pos, stamp: stamp5 });
-    const item2 = itemOf2(aliases2, row);
+    const item2 = itemOf2(aliases3, row);
     if (item2) owners.set(item2.ref, (owners.get(item2.ref) ?? /* @__PURE__ */ new Set()).add(item2.repo));
   }
-  const pairs2 = selectionPairs(aliases2, dated3);
-  const join130 = new Join(options);
+  const pairs2 = selectionPairs(aliases3, dated3);
+  const join132 = new Join(options);
   for (const entry3 of dated3.toSorted((a, b2) => a.stamp - b2.stamp || a.pos - b2.pos)) {
     const row = pairs2.has(entry3.pos) ? pairs2.get(entry3.pos) : entry3.row;
     if (row === null || row === void 0) continue;
-    const item2 = itemOf2(aliases2, row) ?? orphan(row, owners);
-    if (item2) join130.fold(item2, row, entry3.pos, entry3.stamp);
+    const item2 = itemOf2(aliases3, row) ?? orphan(row, owners);
+    if (item2) join132.fold(item2, row, entry3.pos, entry3.stamp);
   }
-  for (const attempt of join130.attempts) join130.active(attempt, now);
-  return join130;
+  for (const attempt of join132.attempts) join132.active(attempt, now);
+  return join132;
 }
 var compatible, rungKey, itemKey, HOUR, Join, allClean, joinAttempts;
 var init_join = __esm({
@@ -24599,8 +25008,8 @@ var init_join = __esm({
       }
       enrich(item2, attempt, rung2, row) {
         const previous = attempt.rung;
-        const [provider2, model, effort] = previous;
-        attempt.rung = [provider2 ?? rung2[0], model ?? rung2[1], effort ?? rung2[2]];
+        const [provider3, model, effort] = previous;
+        attempt.rung = [provider3 ?? rung2[0], model ?? rung2[1], effort ?? rung2[2]];
         if (rungKey(attempt.rung) !== rungKey(previous)) {
           const attempts2 = this.of(item2);
           const current2 = attempts2.get(rungKey(attempt.rung));
@@ -24783,7 +25192,7 @@ function sampleOf(attempt, weight) {
   const finish7 = finishOf(attempt, away, state);
   if (finish7 === null) return void 0;
   const soft = state === FIXED2 && weight > 0 && unreviewedOk(attempt, finished);
-  const [provider2, model, effort] = attempt.rung;
+  const [provider3, model, effort] = attempt.rung;
   const listed2 = (value5, among2) => value5 !== null && among2.includes(value5) ? value5 : null;
   const sample = {
     observed: Math.max(
@@ -24793,7 +25202,7 @@ function sampleOf(attempt, weight) {
       reviews.at(-1)?.stamp ?? finish7
     ),
     started: attempt.dispatch ?? attempt.start ?? finish7,
-    provider: provider2,
+    provider: provider3,
     model,
     effort,
     complexity: listed2(attempt.complexity, COMPLEXITIES),
@@ -24861,21 +25270,21 @@ function snapshotBoundaries(rows2, options) {
   const seen = [];
   for (const [at2, row] of rows2.entries()) {
     const verified2 = row.event === "select" && row.verified !== false || row.event === "dispatch-check" && row.result === "ok";
-    const snapshot = verified2 ? datedSnapshot(row.executed_model) : void 0;
-    const stamp5 = snapshot === void 0 ? void 0 : stampOf2(row.ts);
-    if (snapshot === void 0 || stamp5 === void 0) continue;
-    const [provider2, model] = identityOf(options.canonical, row);
-    if (provider2 !== null && model !== null)
-      seen.push({ stamp: stamp5, at: at2, key: [provider2, model], snapshot });
+    const snapshot2 = verified2 ? datedSnapshot(row.executed_model) : void 0;
+    const stamp5 = snapshot2 === void 0 ? void 0 : stampOf2(row.ts);
+    if (snapshot2 === void 0 || stamp5 === void 0) continue;
+    const [provider3, model] = identityOf(options.canonical, row);
+    if (provider3 !== null && model !== null)
+      seen.push({ stamp: stamp5, at: at2, key: [provider3, model], snapshot: snapshot2 });
   }
   const previous = /* @__PURE__ */ new Map();
   const boundaries = [];
-  for (const { stamp: stamp5, key: key3, snapshot } of seen.toSorted(
+  for (const { stamp: stamp5, key: key3, snapshot: snapshot2 } of seen.toSorted(
     (a, b2) => a.stamp - b2.stamp || a.at - b2.at
   )) {
     const known = previous.get(JSON.stringify(key3));
-    if (known !== void 0 && known !== snapshot) boundaries.push([stamp5, ...key3]);
-    previous.set(JSON.stringify(key3), snapshot);
+    if (known !== void 0 && known !== snapshot2) boundaries.push([stamp5, ...key3]);
+    previous.set(JSON.stringify(key3), snapshot2);
   }
   return boundaries;
 }
@@ -25050,8 +25459,8 @@ function modelsById(catalog) {
 }
 function calibrationFit(dataset, catalog, settings4, now, factor = 1) {
   const boundaries = /* @__PURE__ */ new Map();
-  for (const [stamp5, provider2, model] of dataset.snapshots)
-    if (stamp5 <= now) boundaries.set(discountKey(provider2, model), stamp5);
+  for (const [stamp5, provider3, model] of dataset.snapshots)
+    if (stamp5 <= now) boundaries.set(discountKey(provider3, model), stamp5);
   const evidence = new Evidence(catalog, settings4);
   for (const [sample, reverted] of dataset.samples) {
     if (sample.observed > now) continue;
@@ -25116,7 +25525,7 @@ var init_fit = __esm({
     };
     residual = () => ({ sum: [0, 0, 0], weight: [0, 0, 0] });
     unsure = (model) => model?.get("confidence") === "low" || model?.get("rating") === "estimated";
-    discountKey = (provider2, model) => JSON.stringify([provider2, model]);
+    discountKey = (provider3, model) => JSON.stringify([provider3, model]);
     Evidence = class {
       discounts = /* @__PURE__ */ new Map();
       total = new Counts();
@@ -25140,7 +25549,7 @@ var init_fit = __esm({
         for (const counts3 of [this.total, ...cells5.map((cell) => cell.counts)]) counts3.decay(factor);
       }
       add(sample, now, boundary, ref = now) {
-        const { provider: provider2, model, effort, complexity, risk } = sample;
+        const { provider: provider3, model, effort, complexity, risk } = sample;
         this.totalItems += 1;
         this.coverage.complexity += Number(Boolean(complexity));
         this.coverage.risk += Number(Boolean(risk));
@@ -25154,7 +25563,7 @@ var init_fit = __esm({
         const versionAt = sample.versionAt ?? sample.started;
         const epoch = epochOf(this.models.get(model)?.get("prior_epoch"));
         if ([boundary, epoch].some((at2) => at2 !== void 0 && versionAt < at2 && at2 <= now)) {
-          const key3 = discountKey(provider2, model);
+          const key3 = discountKey(provider3, model);
           this.discounts.set(key3, (this.discounts.get(key3) ?? 0) + 1);
           weight *= VERSION_WEIGHT;
         }
@@ -25394,8 +25803,8 @@ function explain(winner, fit, context) {
   const { estimate, row } = winner;
   const lineage = estimate.lineageFrom === null ? "" : `; lineage prior from ${shown(estimate.lineageFrom, 80)} (x${VERSION_WEIGHT.toFixed(2)})`;
   const discounted = fit.discounts.get(discountKey(row.provider, row.id)) ?? 0;
-  const snapshot = discounted > 0 ? `; snapshot discount on ${discounted} attempt(s)` : "";
-  return `note: calibration ${signed(winner.calibration)} for ${rung(row)} on ${context.complexity} (n=${estimate.n}, clean ${percent2(estimate.raw[0])}/severe ${percent2(estimate.raw[1])} -> score ${percent2(estimate.score)} vs stratum ${percent2(quality(estimate.baseline))})` + lineage + snapshot;
+  const snapshot2 = discounted > 0 ? `; snapshot discount on ${discounted} attempt(s)` : "";
+  return `note: calibration ${signed(winner.calibration)} for ${rung(row)} on ${context.complexity} (n=${estimate.n}, clean ${percent2(estimate.raw[0])}/severe ${percent2(estimate.raw[1])} -> score ${percent2(estimate.score)} vs stratum ${percent2(quality(estimate.baseline))})` + lineage + snapshot2;
 }
 function note2(trials, actual, fit, context) {
   const [winner] = trials;
@@ -25454,17 +25863,17 @@ function defer4(what) {
   throw new Defer(`capacity cooldowns: ${what}`);
 }
 function named5(row) {
-  const { provider: provider2, model } = row;
-  return typeof provider2 === "string" && typeof model === "string" ? { row, provider: provider2, model } : void 0;
+  const { provider: provider3, model } = row;
+  return typeof provider3 === "string" && typeof model === "string" ? { row, provider: provider3, model } : void 0;
 }
-function identity4(resolve99, provider2, model) {
+function identity4(resolve103, provider3, model) {
   const colon = model.indexOf(":");
   const raw2 = colon < 0 ? model : model.slice(colon + 1);
-  const [resolved2, ambiguous3] = resolve99(raw2, true, true);
+  const [resolved2, ambiguous3] = resolve103(raw2, true, true);
   const id2 = resolved2?.get("id");
-  return JSON.stringify([norm(provider2), norm(!ambiguous3 && typeof id2 === "string" ? id2 : raw2)]);
+  return JSON.stringify([norm(provider3), norm(!ambiguous3 && typeof id2 === "string" ? id2 : raw2)]);
 }
-function latestLive(rows2, resolve99, now) {
+function latestLive(rows2, resolve103, now) {
   const latest2 = /* @__PURE__ */ new Map();
   for (const [position, row] of rows2.entries()) {
     if (row.event !== "capacity") continue;
@@ -25472,27 +25881,27 @@ function latestLive(rows2, resolve99, now) {
     const until2 = timeOf(row.until, now);
     const names4 = named5(row);
     if (at2 === void 0 || at2 > now.ms || names4 === void 0) continue;
-    const key3 = identity4(resolve99, names4.provider, names4.model);
+    const key3 = identity4(resolve103, names4.provider, names4.model);
     const known = latest2.get(key3);
     if (known === void 0 || at2 >= known.at) latest2.set(key3, { at: at2, position, until: until2, row });
   }
   return new Map([...latest2].filter(([, lock]) => (lock.until ?? 0) > now.ms));
 }
-function spellingsOf(live, resolve99) {
+function spellingsOf(live, resolve103) {
   const spellings2 = /* @__PURE__ */ new Map();
   for (const [key3, lock] of Array.from(live)) {
     const [pool2] = JSON.parse(key3);
     const model = String(lock.row.model);
     const keys2 = spellings2.get(pool2) ?? /* @__PURE__ */ new Set();
-    for (const name2 of modelKeys(model, resolve99(model, true, true)[0])) keys2.add(name2);
+    for (const name2 of modelKeys(model, resolve103(model, true, true)[0])) keys2.add(name2);
     spellings2.set(pool2, keys2);
   }
   return spellings2;
 }
-function liveCapacity(rows2, resolve99, now) {
-  const live = latestLive(rows2, resolve99, now);
+function liveCapacity(rows2, resolve103, now) {
+  const live = latestLive(rows2, resolve103, now);
   if (live.size === 0) return [];
-  const spellings2 = spellingsOf(live, resolve99);
+  const spellings2 = spellingsOf(live, resolve103);
   for (const [position, row] of rows2.entries()) {
     if (!ENDED.includes(row.event) || !SUCCEEDED.includes(row.outcome)) continue;
     const names4 = named5(row);
@@ -25502,7 +25911,7 @@ function liveCapacity(rows2, resolve99, now) {
     const head = colon < 0 ? names4.model : names4.model.slice(colon + 1);
     const parts2 = head.split("/");
     if (!keys2 || !parts2.some((_, from) => keys2.has(norm(parts2.slice(from).join("/"))))) continue;
-    const key3 = identity4(resolve99, names4.provider, names4.model);
+    const key3 = identity4(resolve103, names4.provider, names4.model);
     const lock = live.get(key3);
     const at2 = timeOf(row.ts, now);
     if (lock === void 0 || at2 === void 0 || at2 > now.ms) continue;
@@ -25520,23 +25929,23 @@ function mapAt(map4, key3) {
   const value5 = map4.get(key3);
   return value5 instanceof Map ? value5 : defer4(`${key3} is not a mapping`);
 }
-function poolOf(assets3, provider2) {
-  const known = providerConfig(pools(assets3), provider2);
+function poolOf(assets3, provider3) {
+  const known = providerConfig(pools(assets3), provider3);
   if (known !== void 0) return known;
   const added = /* @__PURE__ */ new Map([
-    ["id", provider2],
+    ["id", provider3],
     ["status", "ok"]
   ]);
   listAt(assets3, "providers").push(added);
   return added;
 }
-function lockModel(assets3, lock, resolve99, now) {
+function lockModel(assets3, lock, resolve103, now) {
   const { row } = lock;
   const until2 = lock.until;
-  const { provider: provider2, model: raw2 } = row;
+  const { provider: provider3, model: raw2 } = row;
   if (OFFSET.test(String(row.until))) defer4("a cooldown ends at another offset");
-  const pool2 = poolOf(assets3, provider2);
-  const [model, ambiguous3] = resolve99(raw2, true, true);
+  const pool2 = poolOf(assets3, provider3);
+  const [model, ambiguous3] = resolve103(raw2, true, true);
   if (ambiguous3) return;
   let group3 = modelGroup(pool2, raw2, model);
   if (group3 === void 0) {
@@ -25554,16 +25963,16 @@ function lockModel(assets3, lock, resolve99, now) {
   if (old === void 0 || old < until2) locks2.set(key3, stamp5);
   mapAt(group3, "_capacity_models").set(key3, stamp5);
 }
-function capacityOverlay(assets3, ledger2, resolve99, now) {
+function capacityOverlay(assets3, ledger2, resolve103, now) {
   const rows2 = [...ledger2].flatMap((row) => {
     const kept2 = row.event === "capacity-success" ? void 0 : outcomeRow(row);
     return kept2 === void 0 ? [] : [{ ...row, event: kept2.event }];
   });
   checkView(assets3);
-  const active = liveCapacity(rows2, resolve99, now);
+  const active = liveCapacity(rows2, resolve103, now);
   if (active.length === 0) return assets3;
   const locked3 = copy2(assets3);
-  for (const lock of active) lockModel(locked3, lock, resolve99, now);
+  for (const lock of active) lockModel(locked3, lock, resolve103, now);
   return locked3;
 }
 function capacityNote(group3, mid, model, now) {
@@ -25610,16 +26019,16 @@ function textOf2(value5, what) {
   return typeof value5 === "string" && isAscii(value5) ? value5 : defer5(`${what} is not plain text`);
 }
 function pooled(named9, offer2, floors) {
-  const { model, provider: provider2, group: group3 } = offer2;
+  const { model, provider: provider3, group: group3 } = offer2;
   const parts2 = named9.split("/").map(strip).filter((part) => part !== "");
   const [pool2 = "", second = "", third = ""] = parts2;
-  if (parts2.length < 2 || norm(provider2) !== norm(pool2)) return false;
+  if (parts2.length < 2 || norm(provider3) !== norm(pool2)) return false;
   if (parts2.length === 2) return matches2(second, unpooled(offer2), floors);
   if (parts2.length !== 3) return false;
-  const aliases2 = model.get("aliases");
+  const aliases3 = model.get("aliases");
   const names4 = [];
   for (const key3 of ["id", "name"]) names4.push(model.get(key3) ?? null);
-  if (Array.isArray(aliases2)) for (const alias of aliases2) names4.push(alias);
+  if (Array.isArray(aliases3)) for (const alias of aliases3) names4.push(alias);
   const own3 = names4.some((name2) => truthy(name2) && norm(textOf2(name2, "a name")) === norm(second));
   if (!own3 && (group3 === void 0 || norm(group3) !== norm(second))) return false;
   return matches2(third, unpooled(offer2), floors);
@@ -25666,16 +26075,16 @@ var init_need_match = __esm({
 });
 
 // src/outcomes/need-offer.ts
-function open2(scan5, canon, provider2, mid, closed) {
-  const { assets: assets3, now, resolve: resolve99 } = scan5;
+function open2(scan5, canon, provider3, mid, closed) {
+  const { assets: assets3, now, resolve: resolve103 } = scan5;
   const { pool: pool2, status: status6 } = providerState(assets3, canon, now);
-  const model = offerModel(resolve99, mid, pool2);
+  const model = offerModel(resolve103, mid, pool2);
   if (model === void 0) return void 0;
-  const grant = scan5.access?.(model, provider2);
+  const grant = scan5.access?.(model, provider3);
   if (!(grant?.allowed ?? model.get("cost") !== "emergency")) return void 0;
   if (model.get("rating") === "unrated") return void 0;
   if (truthy(pool2.get("pay_per_use")) || closed.includes(status6)) return void 0;
-  const policy3 = modelPolicy(pool2, mid, model, void 0, avoidMatch(assets3, resolve99));
+  const policy3 = modelPolicy(pool2, mid, model, void 0, avoidMatch(assets3, resolve103));
   return policy3 === "avoid" ? void 0 : { pool: pool2, model, grant };
 }
 function poolNeed(need3, poolId2) {
@@ -25686,13 +26095,13 @@ function poolNeed(need3, poolId2) {
   return `provider:${poolId2(rest.slice(0, slash))}${rest.slice(slash)}`;
 }
 function usableThrough(scan5, pair, need3, failOnLow) {
-  const { catalog, assets: assets3, now, resolve: resolve99 } = scan5;
+  const { catalog, assets: assets3, now, resolve: resolve103 } = scan5;
   const colon = pair.indexOf(":");
-  const provider2 = colon < 0 ? pair : pair.slice(0, colon);
+  const provider3 = colon < 0 ? pair : pair.slice(0, colon);
   const mid = colon < 0 ? "" : pair.slice(colon + 1);
-  const canon = canonOf(scan5, provider2);
+  const canon = canonOf(scan5, provider3);
   const closed = failOnLow ? ["exhausted", "low"] : ["exhausted"];
-  const found2 = open2(scan5, canon, provider2, mid, closed);
+  const found2 = open2(scan5, canon, provider3, mid, closed);
   if (found2 === void 0) return void 0;
   const { pool: pool2, model } = found2;
   const group3 = modelGroup(pool2, mid, model);
@@ -25704,30 +26113,30 @@ function usableThrough(scan5, pair, need3, failOnLow) {
     found2.grant?.blocked ?? emergencyEfforts(catalog),
     mid,
     model,
-    resolve99
+    resolve103
   );
   const offer2 = { model, blocked: blocked2, provider: canon, group: groupName };
   if (!matches2(need3, offer2, tierFloors(assets3))) return void 0;
-  if (group3 === void 0) return provider2;
+  if (group3 === void 0) return provider3;
   const lock = modelLock(group3, mid, model, now);
   if (closed.includes(scopeState(group3, now).status)) return void 0;
   if (lock?.until !== void 0 && !lock.expired) return void 0;
-  return real === void 0 ? provider2 : `${provider2} (${groupName ?? "group"})`;
+  return real === void 0 ? provider3 : `${provider3} (${groupName ?? "group"})`;
 }
-function usableInPool(scan5, pool2, provider2, model, mid, group3, need3, closed) {
-  const { catalog, assets: assets3, now, resolve: resolve99 } = scan5;
+function usableInPool(scan5, pool2, provider3, model, mid, group3, need3, closed) {
+  const { catalog, assets: assets3, now, resolve: resolve103 } = scan5;
   if (model.get("cost") === "emergency" || model.get("rating") === "unrated") return false;
-  if (modelPolicy(pool2, mid, model, group3, avoidMatch(assets3, resolve99)) === "avoid") return false;
+  if (modelPolicy(pool2, mid, model, group3, avoidMatch(assets3, resolve103)) === "avoid") return false;
   if (group3 !== void 0) {
     const lock = modelLock(group3, mid, model, now);
     if (closed.includes(scopeState(group3, now).status) || lock?.until !== void 0 && !lock.expired)
       return false;
   }
   const name2 = group3 !== void 0 && !carriesLocks(group3) ? group3.get("name") : void 0;
-  const blocked2 = instanceBlocked(pool2, emergencyEfforts(catalog), mid, model, resolve99);
+  const blocked2 = instanceBlocked(pool2, emergencyEfforts(catalog), mid, model, resolve103);
   return matches2(
     need3,
-    { model, blocked: blocked2, provider: provider2, group: typeof name2 === "string" ? name2 : void 0 },
+    { model, blocked: blocked2, provider: provider3, group: typeof name2 === "string" ? name2 : void 0 },
     tierFloors(assets3)
   );
 }
@@ -25744,7 +26153,7 @@ var init_need_offer = __esm({
     init_need_match();
     POOL_DATA = ["status", "used_percent", "window", "windows", "exhausted_until", "resets_at"];
     carriesLocks = (group3) => truthy(group3.get("exhausted_models")) && !POOL_DATA.some((key3) => group3.has(key3));
-    canonOf = (scan5, provider2) => scan5.poolId?.(provider2) ?? provider2;
+    canonOf = (scan5, provider3) => scan5.poolId?.(provider3) ?? provider3;
   }
 });
 
@@ -25768,8 +26177,8 @@ function dated(value5) {
 function expired(entry3, assets3, now) {
   const own3 = preference(assets3, "followups.expire_after_days");
   const policy3 = preference(assets3, "followups");
-  const decimal3 = policy3 instanceof Map && isWholeDecimal(policy3, "expire_after_days");
-  const whole4 = !decimal3 && typeof own3 === "number" && Number.isInteger(own3) && own3 >= 0 && own3 <= MOST_DAYS;
+  const decimal4 = policy3 instanceof Map && isWholeDecimal(policy3, "expire_after_days");
+  const whole4 = !decimal4 && typeof own3 === "number" && Number.isInteger(own3) && own3 >= 0 && own3 <= MOST_DAYS;
   const days = whole4 ? own3 : 7;
   let stamp5;
   for (const key3 of ["recorded_at", "after", "seen_at"]) {
@@ -26026,13 +26435,13 @@ function evidenceNames(row) {
 }
 function stratumOf2(row) {
   const harness = labelOf(own(row, "harness"));
-  let provider2 = labelOf(own(row, "provider_instance")) ?? labelOf(own(row, "provider"));
-  if (provider2 === null) {
+  let provider3 = labelOf(own(row, "provider_instance")) ?? labelOf(own(row, "provider"));
+  if (provider3 === null) {
     const eff = labelOf(own(row, "effective"));
     if (eff !== null && eff.includes(":") && eff.includes("@"))
-      provider2 = labelOf(eff.slice(0, eff.indexOf(":")));
+      provider3 = labelOf(eff.slice(0, eff.indexOf(":")));
   }
-  return harness !== null && provider2 !== null ? [harness, provider2] : null;
+  return harness !== null && provider3 !== null ? [harness, provider3] : null;
 }
 function dispatchResult(raw2, verified2) {
   if (raw2 === "ok" || raw2 === "verified" || raw2 === "mismatch" || raw2 === "unverified") return raw2;
@@ -26081,11 +26490,11 @@ function capabilityFailure(row) {
   const rec = asRecord(row);
   return rec !== void 0 && stratumOf2(rec) !== null && observationsOf(rec).size > 0;
 }
-function applyRow({ harness, provider: provider2, row }, detectors, state) {
+function applyRow({ harness, provider: provider3, row }, detectors, state) {
   const obs = observationsOf(row);
   const isDispatch = own(row, "event") === "dispatch-check";
   for (const field6 of CAPABILITY_FIELDS) {
-    const key3 = capabilityKey(harness, provider2, field6);
+    const key3 = capabilityKey(harness, provider3, field6);
     const ind = obs.get(field6);
     const active = state.get(key3);
     if (active !== void 0) {
@@ -26102,11 +26511,11 @@ function applyRow({ harness, provider: provider2, row }, detectors, state) {
     if (det.triggered)
       state.set(key3, {
         harness,
-        provider: provider2,
+        provider: provider3,
         field: field6,
         change_point: det.changePoint,
         clean_streak: 0,
-        advisory: `${harness}/${provider2} ${field6} quarantined until five consecutive verified checks`
+        advisory: `${harness}/${provider3} ${field6} quarantined until five consecutive verified checks`
       });
   }
 }
@@ -26191,7 +26600,7 @@ var init_capabilities = __esm({
     evidenceTime = (v) => typeof v === "string" && !v.startsWith("0000") ? parseInstant(v)?.micros ?? EARLIEST_MICROS : EARLIEST_MICROS;
     isCapEvent = (ev) => ev === "dispatch-check" || ev === "failure" || ev === "friction";
     isCleanField = (field6, val) => field6 === "effort" || field6 === "service_tier" || labelOf(val) !== null || field6 === "tool_use" && val === true;
-    capabilityKey = (harness, provider2, field6) => `${harness}\0${provider2}\0${field6}`;
+    capabilityKey = (harness, provider3, field6) => `${harness}\0${provider3}\0${field6}`;
     compareQuarantines = (a, b2) => compareText(a.harness, b2.harness) || compareText(a.provider, b2.provider) || compareText(a.field, b2.field);
   }
 });
@@ -26236,9 +26645,9 @@ function counts2(evidence, hours) {
     if (!design && row.outcome !== "incomplete") continue;
     const parsed4 = parsePme(row.effective);
     if (!parsed4) continue;
-    const [provider2, model, effort] = parsed4;
+    const [provider3, model, effort] = parsed4;
     const id2 = evidence.resolve(model, true, true)[0]?.get("id");
-    const rung2 = key(provider2, typeof id2 === "string" ? id2 : norm(model), effort);
+    const rung2 = key(provider3, typeof id2 === "string" ? id2 : norm(model), effort);
     result.set(rung2, (result.get(rung2) ?? 0) + 1);
   }
   return result;
@@ -26282,7 +26691,7 @@ var init_handbacks = __esm({
       String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ](?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?\Z`
     );
     nullableText = (value5) => value5 === void 0 || value5 === null || typeof value5 === "string";
-    key = (provider2, model, effort) => JSON.stringify([provider2, model, effort]);
+    key = (provider3, model, effort) => JSON.stringify([provider3, model, effort]);
   }
 });
 
@@ -26385,13 +26794,13 @@ function bestEffort(model, blocked2, floor2, cap3) {
   const above = EFFORTS3.indexOf(rows2.at(-1)?.[0] ?? "");
   const unused = (e) => !blocked2.has(e) && !known.has(e);
   const missing7 = EFFORTS3.slice(above + 1, last + 1).filter(unused);
-  const capped11 = cap3 === void 0 ? "" : ` (<= ${cap3})`;
-  return missing7.length > 0 ? `no rated non-emergency effort${capped11} reaches ${floor2} (unrated efforts: ${missing7.join(",")} -> research once)` : `no non-emergency effort${capped11} reaches ${floor2}`;
+  const capped12 = cap3 === void 0 ? "" : ` (<= ${cap3})`;
+  return missing7.length > 0 ? `no rated non-emergency effort${capped12} reaches ${floor2} (unrated efforts: ${missing7.join(",")} -> research once)` : `no non-emergency effort${capped12} reaches ${floor2}`;
 }
 function quota(context, pair, found2, note3) {
-  const provider2 = pair.slice(0, pair.indexOf(":"));
-  const mid = pair.slice(provider2.length + 1);
-  const { pool: pool2, status: status6, expired: expired2 } = providerState(context.assets, provider2, context.now);
+  const provider3 = pair.slice(0, pair.indexOf(":"));
+  const mid = pair.slice(provider3.length + 1);
+  const { pool: pool2, status: status6, expired: expired2 } = providerState(context.assets, provider3, context.now);
   if (expired2) note3(`previous exhaustion expired -> treating provider as ${status6}`);
   const alone = modelPolicy(pool2, mid, found2, void 0, context.avoid);
   if (pool2.get("pay_per_use") === true || alone === "avoid")
@@ -26425,14 +26834,14 @@ function catalogSkip(found2, ladder2, approved2 = false) {
   return void 0;
 }
 function consider(context, scan5, pair) {
-  const provider2 = pair.slice(0, pair.indexOf(":"));
-  const mid = pair.slice(provider2.length + 1);
+  const provider3 = pair.slice(0, pair.indexOf(":"));
+  const mid = pair.slice(provider3.length + 1);
   const note3 = (reason2) => {
     scan5.notes.push([pair, reason2]);
   };
   const [found2, ambiguous3] = context.resolve(mid, true, true);
   const suffixOnly = found2 !== void 0 && context.resolve(mid, false, true)[0] === void 0;
-  const pooled2 = providerState(context.assets, provider2, context.now).pool.size > 0;
+  const pooled2 = providerState(context.assets, provider3, context.now).pool.size > 0;
   if (ambiguous3 || suffixOnly && !pooled2) deferNow5("model route needs Python");
   if (found2?.get("replaces") !== void 0) deferNow5("a successor tie break needs Python");
   if (context.author && !(found2 && independent(context.author, found2))) return;
@@ -26460,9 +26869,9 @@ function consider(context, scan5, pair) {
   ];
   key3.push(EFFORTS3.indexOf(best.effort), 0, 0, best.score);
   const id2 = found2.get("id");
-  const calibration = { pool: provider2, surplus: 0, emergency: false };
+  const calibration = { pool: provider3, surplus: 0, emergency: false };
   const { effort, rated } = best;
-  scan5.rows.push({ pair, provider: provider2, model: found2, id: id2, ...calibration, effort, rated, key: key3 });
+  scan5.rows.push({ pair, provider: provider3, model: found2, id: id2, ...calibration, effort, rated, key: key3 });
 }
 function rank(context, pairs2) {
   const scan5 = { rows: [], notes: [] };
@@ -26471,23 +26880,35 @@ function rank(context, pairs2) {
 ${row.id}`);
   if (new Set(routes2).size !== routes2.length) deferNow5("two routes to one model");
   scan5.rows.sort((a, b2) => before(a.key, b2.key));
+  const research = "research-unrated.md";
+  if (scan5.rows.length === 0 && scan5.notes.length > NOTE_CAP && scan5.notes.some(([pair, reason2]) => pair.includes(research) || reason2.includes(research)) && !noteLines(scan5.notes).some((line4) => line4.includes(research)))
+    deferNow5("selection fallback needs Python");
   return scan5;
 }
-function noteLines(notes) {
+function capNotes(items2) {
+  return items2.length <= NOTE_CAP ? items2 : [...items2.slice(0, NOTE_CAP), `… ${items2.length - NOTE_CAP} more (rerun with --full)`];
+}
+function noteLines(notes, extra = []) {
+  const advisories = [];
   const groups = /* @__PURE__ */ new Map();
-  for (const [offered2, why] of notes) {
-    const [pair = "", ...rest] = `${offered2}: ${why}`.split(": ");
-    const reason2 = rest.join(": ");
+  for (const text14 of [...notes.map(([pair, reason2]) => `${pair}: ${reason2}`), ...extra]) {
+    if (text14.startsWith(PACING_PREFIX)) {
+      advisories.push(text14);
+      continue;
+    }
+    const sep5 = text14.indexOf(": ");
+    const pair = sep5 === -1 ? "" : text14.slice(0, sep5);
+    const reason2 = sep5 === -1 ? text14 : text14.slice(sep5 + 2);
     const label2 = BY_PROVIDER.includes(reason2) ? pair.split(":")[0] ?? "" : pair;
     const counts3 = groups.get(reason2) ?? /* @__PURE__ */ new Map();
     counts3.set(label2, (counts3.get(label2) ?? 0) + 1);
     groups.set(reason2, counts3);
   }
-  if (notes.length > 10) deferNow5("capped notes");
-  return [...groups].map(([reason2, counts3]) => {
-    const items2 = [...counts3].map(([label2, n]) => n > 1 ? `${label2} (${n})` : label2);
-    return `note: ${reason2}: ${items2.join(", ")}`;
+  const lines = [...groups].map(([reason2, counts3]) => {
+    const items2 = [...counts3].filter(([label2]) => label2 !== "").map(([label2, n]) => n > 1 ? `${label2} (${n})` : label2);
+    return `note: ${reason2}` + (items2.length ? `: ${capNotes(items2).join(", ")}` : "");
   });
+  return [...advisories, ...capNotes(lines)];
 }
 function candRef(row, effort = row.effort) {
   const mid = harnessMid(row);
@@ -26504,7 +26925,7 @@ function pickable(scan5) {
   const row = scan5.rows[0] ?? deferNow5("no offer meets the tier");
   return row.key[4] === POLICIES.indexOf("preserve") ? deferNow5("a reserve pick") : row;
 }
-var ROUTED, EFFORTS3, COSTS, POLICIES, BY_PROVIDER, REPORT_CONTRACT, before, harnessMid;
+var ROUTED, EFFORTS3, COSTS, POLICIES, BY_PROVIDER, NOTE_CAP, PACING_PREFIX, REPORT_CONTRACT, before, harnessMid;
 var init_rank = __esm({
   "src/commands-routing/rank.ts"() {
     "use strict";
@@ -26520,8 +26941,13 @@ var init_rank = __esm({
     BY_PROVIDER = [
       "provider exhausted",
       "pay-per-use/avoid, skipped",
-      "previous exhaustion expired -> treating provider as ok"
+      "unreadable groups; run check --assets <path> to repair",
+      "unreadable policy; run check --assets <path> to repair",
+      "previous exhaustion expired -> treating provider as ok",
+      "provider low (blocked by pre-flight threshold)"
     ];
+    NOTE_CAP = 10;
+    PACING_PREFIX = "advisory: quota pacing ";
     REPORT_CONTRACT = [
       "REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.",
       "VERDICT: clean|findings|regression|design-gap (use findings + regression-vs-base on round 1 or vs base; regression only after a prior fix)",
@@ -26555,7 +26981,7 @@ function providerSwitch(others, top) {
   }
   const best = others.flatMap(rungs).sort((a, b2) => b2.score - a.score)[0];
   if (best === void 0) return {};
-  const note3 = `note: provider switch is not an escalation (score ${shown3(best.score)} <= ladder top ${shown3(top)})`;
+  const note3 = `provider switch is not an escalation (score ${shown3(best.score)} <= ladder top ${shown3(top)})`;
   return { rung: best, note: note3 };
 }
 function requireNoPlans(env) {
@@ -26584,8 +27010,7 @@ function buildLadder(coordination, floor2, scan5, env, ignored2 = [], deferRef) 
     lines.push(`provider switch (phase boundary, ask the user first): ${ref(other.rung)}`);
   if (ignored2.length > 0)
     lines.push(`note: ignored for --role orchestrator: ${ignored2.join(", ")}`);
-  const notes = [...noteLines(scan5.notes), ...other.note === void 0 ? [] : [other.note]];
-  if (notes.length > 10) deferNow5("capped notes");
+  const notes = noteLines(scan5.notes, other.note === void 0 ? [] : [other.note]);
   const body = deferRef === void 0 ? "climb the ladder only on an escalation trigger (references/escalation.md)" + (other.rung ? "; ask the user before the provider switch" : "") : `do not defer ${deferRef}` + (other.rung ? `; ask the user before the phase-boundary provider switch to ${ref(other.rung)}` : "");
   const act = `launch the orchestrator on ${dispatchRef(start)}; ${body}; log it with --role orchestrator --rubric <rubric>`;
   return { lines: [...lines, ...scan5.advice ?? [], ...notes], act };
@@ -26720,15 +27145,15 @@ var init_pace_order = __esm({
 // src/commands-routing/reviewer-identity.ts
 function listed(model) {
   const names4 = [model.get("id") ?? null];
-  const aliases2 = model.get("aliases");
-  if (Array.isArray(aliases2)) for (const alias of aliases2) names4.push(alias);
+  const aliases3 = model.get("aliases");
+  if (Array.isArray(aliases3)) for (const alias of aliases3) names4.push(alias);
   return names4;
 }
 function identity5(model) {
   const keys2 = /* @__PURE__ */ new Set();
-  const aliases2 = model.get("aliases") ?? null;
+  const aliases3 = model.get("aliases") ?? null;
   if (model.get("coordinator") === true || !truthy(model.get("id"))) return keys2;
-  if (aliases2 !== null && !Array.isArray(aliases2)) return keys2;
+  if (aliases3 !== null && !Array.isArray(aliases3)) return keys2;
   const names4 = listed(model);
   names4.push(model.get("name") ?? null);
   for (const raw2 of names4) {
@@ -26874,21 +27299,22 @@ function reading(pool2, scope2, window, now) {
   const label2 = ALIASES.get(raw2) ?? raw2;
   const used2 = usage(pool2, window, budget, label2);
   if (used2 === void 0) return void 0;
-  const reset = parseTime(window.get("resets_at"), now);
+  const resetText = window.get("resets_at");
+  const reset = parseTime(resetText, now);
   const at2 = window.has("observed_at") ? window.get("observed_at") : scope2.get("observed_at");
   const observed2 = parseTime(at2, now);
-  const duration2 = length(label2, window.get("resets_at"));
+  const duration2 = length(label2, resetText);
   if (reset === void 0 || observed2 === void 0 || duration2 === void 0) return void 0;
   const unprobed = truthy(scope2.get("unprobed"));
-  return { label: given2, budget, used: used2, duration: duration2, reset, observed: observed2, unprobed };
+  return { label: given2, resetText, budget, used: used2, duration: duration2, reset, observed: observed2, unprobed };
 }
 function readings(pool2, group3, now) {
-  const scopes = [];
+  const scopes2 = [];
   const separate = group3 !== void 0 && group3.size > 0 && partitions(pool2) && windowsOf(pool2).length === 0;
-  if (!separate) scopes.push(pool2);
-  if (group3 !== void 0) scopes.push(group3);
+  if (!separate) scopes2.push(pool2);
+  if (group3 !== void 0) scopes2.push(group3);
   const found2 = [];
-  for (const scope2 of scopes) {
+  for (const scope2 of scopes2) {
     if (scope2.size === 0) continue;
     const sampled = windowsOf(scope2);
     for (const window of sampled.length > 0 ? sampled : [scope2]) {
@@ -26927,7 +27353,7 @@ function plain6(one, now, result, options) {
   if (valid3 && excess > options.margin && (!result.aware || excess > result.aware.excess))
     result.aware = { excess, detail: detail + ", margin " + options.margin + "%" };
 }
-function project2(one, now, offer2, result, options) {
+function projection(one, now, options) {
   const { used: used2, duration: duration2, reset, observed: observed2 } = one;
   const elapsed = duration2 / 1e3 - (reset - observed2) / 1e3;
   const age = (now.ms - observed2) / 6e4;
@@ -26935,6 +27361,12 @@ function project2(one, now, offer2, result, options) {
   const projected3 = used2 * (duration2 / 1e3 / elapsed);
   if (!Number.isFinite(projected3)) return;
   const eligible3 = elapsed >= duration2 / 1e3 * 0.1 && (one.budget || used2 >= 25);
+  return { projected: projected3, eligible: eligible3 };
+}
+function project2(one, now, offer2, result, options) {
+  const value5 = projection(one, now, options);
+  if (value5 === void 0) return;
+  const { projected: projected3, eligible: eligible3 } = value5;
   const reserved = !offer2.highRisk && offer2.policy !== "ending" && offer2.policy !== "spend-first";
   const threshold = 100 - options.reserve;
   if (one.budget) {
@@ -26947,8 +27379,27 @@ function project2(one, now, offer2, result, options) {
       result.penalty,
       1 + (Math.min(projected3, 100) - threshold) / options.reserve
     );
-  if (offer2.spends && 100 * (reset - now.ms) / duration2 <= 15)
+  if (offer2.spends && 100 * (one.reset - now.ms) / one.duration <= 15)
     result.surplus = Math.max(result.surplus, 2.5 * Math.max(0, 1 - projected3 / 100));
+}
+function historyProjections(pool2, group3, now, assets3) {
+  if (pool2.get("manual_reset") === true) return [];
+  const options = settings3(assets3);
+  return readings(pool2, group3, now).flatMap((one) => {
+    if (one.unprobed || one.reset <= now.ms) return [];
+    const result = projection(one, now, options);
+    if (result === void 0 || !result.eligible && 100 * ((one.reset - now.ms) / 1e3) / (one.duration / 1e3) > 15)
+      return [];
+    const raw2 = strip(one.label).toLowerCase();
+    return [
+      {
+        label: ALIASES.get(raw2) ?? raw2,
+        reset: one.reset,
+        resetText: one.resetText,
+        value: result.projected
+      }
+    ];
+  });
 }
 function pacing(pool2, group3, now, offer2, assets3 = /* @__PURE__ */ new Map()) {
   const options = settings3(assets3);
@@ -27057,7 +27508,7 @@ function emergencyGrants(assets3, catalog, call) {
     else off.push({ model, note: `note: grant for ${target3} skipped: ${reason2}` });
   }
   const skipped2 = (model) => off.filter((one) => one.model === model).map((one) => one.note);
-  const resetNotes = (pairs2, shared, resolve99) => {
+  const resetNotes = (pairs2, shared, resolve103) => {
     const notes = /* @__PURE__ */ new Set();
     const pools3 = assets3.get("providers");
     if (!off.length || !Array.isArray(pools3)) return notes;
@@ -27069,7 +27520,7 @@ function emergencyGrants(assets3, catalog, call) {
         const routed2 = shared(pair);
         const at2 = routed2.indexOf(":");
         if (routed2.slice(0, at2).toLowerCase() !== id2.toLowerCase()) continue;
-        const [model] = resolve99(routed2.slice(at2 + 1), true, true);
+        const [model] = resolve103(routed2.slice(at2 + 1), true, true);
         if (model !== void 0)
           for (const line4 of skipped2(model.get("id"))) notes.add(line4);
       }
@@ -27094,7 +27545,7 @@ var init_reviewer_grants = __esm({
 });
 
 // src/commands-routing/reviewer-view.ts
-import { existsSync as existsSync6, readFileSync as readFileSync33 } from "node:fs";
+import { existsSync as existsSync8, readFileSync as readFileSync33 } from "node:fs";
 import { dirname as dirname31, join as join48 } from "node:path";
 function viewed2(assets3, rows2) {
   try {
@@ -27107,7 +27558,7 @@ function viewed2(assets3, rows2) {
 function writtenAsDecimal(value5, plansDir2) {
   const literal3 = pythonRegex(String.raw`(?<![0-9.])${value5}\.0+(?![0-9])`);
   const files = [skillFile("catalog.yaml"), join48(dirname31(plansDir2), "catalog.local.yaml")];
-  return files.some((file2) => existsSync6(file2) && literal3.test(readFileSync33(file2, "utf8")));
+  return files.some((file2) => existsSync8(file2) && literal3.test(readFileSync33(file2, "utf8")));
 }
 function requireRankingPreferences(assets3, handbacks) {
   for (const name2 of ["quota", "select"]) {
@@ -27215,7 +27666,7 @@ function exclusion(reason2) {
   return counted ? "exhausted" : void 0;
 }
 function exclude(scan5, category, offer2) {
-  const { pool: pool2, provider: provider2, mid, found: found2, reason: reason2 } = offer2;
+  const { pool: pool2, provider: provider3, mid, found: found2, reason: reason2 } = offer2;
   if (pool2.get("manual_reset") === true) deferNow5("a manual reset may be offered");
   let group3 = null;
   if (reason2 !== "provider exhausted" && partitions(pool2)) {
@@ -27225,7 +27676,7 @@ function exclude(scan5, category, offer2) {
     group3 = carrier && !own3.has("resets_at") ? null : own3?.get("name") ?? null;
   }
   const named9 = pool2.get("id");
-  const id2 = (typeof named9 === "string" ? named9 : provider2).toLowerCase();
+  const id2 = (typeof named9 === "string" ? named9 : provider3).toLowerCase();
   const seen = scan5.excluded.get(category) ?? /* @__PURE__ */ new Set();
   scan5.excluded.set(category, seen.add(JSON.stringify([id2, group3])));
 }
@@ -27247,8 +27698,8 @@ function grantNotes(ranking2, found2, excluded) {
 }
 function eligible2(ranking2, scan5, pair) {
   const { context, author, grants } = ranking2;
-  const provider2 = pair.slice(0, pair.indexOf(":"));
-  const mid = pair.slice(provider2.length + 1);
+  const provider3 = pair.slice(0, pair.indexOf(":"));
+  const mid = pair.slice(provider3.length + 1);
   const routed2 = ranking2.shared(pair);
   const account = routed2.slice(0, routed2.indexOf(":"));
   const [found2, ambiguous3] = context.resolve(mid, true, true);
@@ -27273,13 +27724,13 @@ function eligible2(ranking2, scan5, pair) {
   const skipped2 = catalogSkip(found2, context.ladderCap !== void 0, granting?.allowed);
   if (found2 === void 0 || granting === void 0 || skipped2 !== void 0)
     return note3(skipped2 ?? "");
-  return { provider: provider2, mid, found: found2, emergency: granting.blocked, ...offer2 };
+  return { provider: provider3, mid, found: found2, emergency: granting.blocked, ...offer2 };
 }
 function consider2(ranking2, scan5, pair) {
   const { context, highRisk: highRisk4 } = ranking2;
   const offer2 = eligible2(ranking2, scan5, pair);
   if (offer2 === void 0) return;
-  const { provider: provider2, mid, found: found2, pool: pool2, group: group3, state } = offer2;
+  const { provider: provider3, mid, found: found2, pool: pool2, group: group3, state } = offer2;
   if (ranking2.untracked !== true && ranking2.author === void 0 && state !== "ok")
     deferNow5("implementer quota status");
   const spare = spendsSpare(context.assets, pool2);
@@ -27299,29 +27750,29 @@ function consider2(ranking2, scan5, pair) {
   const id2 = found2.get("id");
   const { effort, rated } = best;
   const calibration = {
-    pool: ranking2.poolId(provider2),
+    pool: ranking2.poolId(provider3),
     surplus: 0,
     emergency: found2.get("cost") === "emergency" || context.emergency.has(effort)
   };
   attach(
     scan5,
-    { pair, provider: provider2, model: found2, id: id2, ...calibration, effort, rated, key: key3 },
+    { pair, provider: provider3, model: found2, id: id2, ...calibration, effort, rated, key: key3 },
     read4,
     state,
     policy3,
     context.paced,
     context.taskFloor ?? context.floor,
-    () => exclude(scan5, "over_pace", { pool: pool2, provider: provider2, mid, found: found2, reason: "over pace" })
+    () => exclude(scan5, "over_pace", { pool: pool2, provider: provider3, mid, found: found2, reason: "over pace" })
   );
 }
 function scanItemOffers(call, host2, implementing) {
-  const { catalog, resolve: resolve99, now } = host2;
+  const { catalog, resolve: resolve103, now } = host2;
   const { assets: given2, shared, poolId: poolId2, rows: rows2 } = viewed2(host2.assets, host2.rows);
   checkView(given2);
   const worker = implementing && call.coordination === void 0;
   const task = { complexity: call.complexity, risk: call.risk };
   const grants = requireDefaults(given2, catalog, task, call.untracked, worker);
-  const assets3 = cooled(given2, rows2, resolve99, now);
+  const assets3 = cooled(given2, rows2, resolve103, now);
   const hasCooldown = assets3 !== given2;
   const author = implementing ? void 0 : resolveImplementer(catalog, call.implementer);
   if (!implementing && author === void 0) return deferNow5("unknown implementer");
@@ -27336,13 +27787,13 @@ function scanItemOffers(call, host2, implementing) {
     floor: floor2,
     taskFloor: call.taskFloor ?? floor2,
     paced: floor2 >= Number(floors.get("T3")),
-    resolve: resolve99,
+    resolve: resolve103,
     now,
     emergency: emergencyEfforts(catalog),
-    avoid: avoidMatch(assets3, resolve99),
+    avoid: avoidMatch(assets3, resolve103),
     author
   };
-  const granted2 = grants.resetNotes(call.available, shared, resolve99);
+  const granted2 = grants.resetNotes(call.available, shared, resolve103);
   if (author !== void 0)
     for (const line4 of grants.skipped(author.get("id"))) granted2.add(line4);
   const previewGrants = [];
@@ -27604,11 +28055,11 @@ var init_reviewer_preview = __esm({
 function measuredRung(e, evidence) {
   const fields4 = e.effective === void 0 || e.effective === null ? [e.provider, e.model, e.effort] : parsePme(e.effective);
   if (!fields4) return;
-  const [provider2, model, effort] = fields4;
-  if (typeof provider2 !== "string" || typeof model !== "string" || typeof effort !== "string")
+  const [provider3, model, effort] = fields4;
+  if (typeof provider3 !== "string" || typeof model !== "string" || typeof effort !== "string")
     return;
   const id2 = evidence.resolve(model, true, true)[0]?.get("id") ?? norm(model);
-  return JSON.stringify([provider2, id2, effort.toLowerCase()]);
+  return JSON.stringify([provider3, id2, effort.toLowerCase()]);
 }
 function recent(row, now, hours) {
   const at2 = stampOf2(row.ts);
@@ -27624,20 +28075,20 @@ function finish3(row, attempt, evidence, item2) {
   if (rung2 === void 0 || !recent(row, evidence.now, 720)) return null;
   return { item: item2, rung: rung2, rounds: attempt.rounds.size, rework: Number(row.outcome === "rework") };
 }
-function measuredItem(row, aliases2) {
+function measuredItem(row, aliases3) {
   const ref = ledgerRefKey(row.ref);
   if (ref === null || row.repo !== void 0 && row.repo !== null && typeof row.repo !== "string")
     return;
-  return JSON.stringify([aliasRepo(row.repo, aliases2), ref]);
+  return JSON.stringify([aliasRepo(row.repo, aliases3), ref]);
 }
 function attempts(evidence) {
   const { rows: rows2, assets: assets3, complexity, now } = evidence;
-  const aliases2 = repoAliases(assets3);
+  const aliases3 = repoAliases(assets3);
   const active = /* @__PURE__ */ new Map();
   const finished = /* @__PURE__ */ new Map();
   const away = /* @__PURE__ */ new Map();
   for (const [position, row] of rows2.entries()) {
-    const item2 = measuredItem(row, aliases2);
+    const item2 = measuredItem(row, aliases3);
     if (item2 === void 0) continue;
     const attempt = active.get(item2);
     if (row.event === "review-round" && typeof row.run_id === "string")
@@ -27784,14 +28235,14 @@ function ranked(scan5, evidence, harness) {
   return { row, rows: result.rows, measured, notes };
 }
 function offers(call, host2) {
-  const { catalog, resolve: resolve99, now } = host2;
+  const { catalog, resolve: resolve103, now } = host2;
   requireImplementerDefaults(host2.assets);
   const rankedOffers = implementerOffers(call, host2);
   const { assets: assets3 } = rankedOffers;
   const evidence = {
     assets: assets3,
     catalog,
-    resolve: resolve99,
+    resolve: resolve103,
     now: now.ms,
     rows: host2.rows,
     complexity: call.complexity,
@@ -27810,9 +28261,9 @@ function rankImplementer(call, host2, harness) {
     evidence.assets,
     call.available,
     host2.now,
-    (model, provider2) => {
+    (model, provider3) => {
       for (const line4 of grants.skipped(model.get("id"))) scan5.granted.add(line4);
-      return grants.access(model, provider2, poolId2);
+      return grants.access(model, provider3, poolId2);
     },
     poolId2
   );
@@ -27858,19 +28309,19 @@ var init_tracked_rank = __esm({
 
 // src/commands-routing/defer-gate-choice.ts
 function implementerDecision(call, host2, env) {
-  const decide6 = (available2) => rankImplementer(
+  const decide8 = (available2) => rankImplementer(
     { available: available2, complexity: call.complexity, risk: call.risk, implementer: "" },
     host2,
     detectHarness2(env.env) ?? ""
   );
-  const all = decide6(call.pairs) ?? deferNow5("no offer meets the tier");
+  const all = decide8(call.pairs) ?? deferNow5("no offer meets the tier");
   if (call.capped.size > 0 && call.pairs.some((pair) => {
-    const provider2 = pair.split(":")[0] ?? "";
-    return norm(provider2) !== norm(all.poolId(provider2));
+    const provider3 = pair.split(":")[0] ?? "";
+    return norm(provider3) !== norm(all.poolId(provider3));
   }))
     deferNow5("pool caps need Python");
   const busy2 = call.capped.get(norm(all.poolId(all.row.provider)));
-  const free = busy2 === void 0 ? all : decide6(
+  const free = busy2 === void 0 ? all : decide8(
     call.pairs.filter(
       (pair) => !call.capped.has(norm(all.poolId(pair.split(":")[0] ?? "")))
     )
@@ -28064,8 +28515,8 @@ function gateContext(scope2, root, named9) {
     map: missing7 ? /* @__PURE__ */ new Map() : openAssets(scope2).raw,
     text: missing7 ? "" : readFileSync34(scope2.assetsPath, "utf8")
   };
-  const aliases2 = repoAliases(assets3.map);
-  const lookup3 = (name2) => aliases2.get(name2) ?? name2;
+  const aliases3 = repoAliases(assets3.map);
+  const lookup3 = (name2) => aliases3.get(name2) ?? name2;
   const repo4 = named9 === void 0 ? logCheckoutRepo({ cwd: root, env: scope2.env }, lookup3) : lookup3(repoKey(named9));
   if (repo4 === void 0) return deferNow("repo name");
   return {
@@ -28126,7 +28577,7 @@ var init_host = __esm({
 });
 
 // src/commands/plans/plan-fields.ts
-function planFields(lines, aliases2) {
+function planFields(lines, aliases3) {
   const values2 = /* @__PURE__ */ new Map();
   const add2 = (key3, value5) => void values2.set(key3, [...values2.get(key3) ?? [], value5]);
   let [section, indent, listIndent] = [
@@ -28138,7 +28589,7 @@ function planFields(lines, aliases2) {
     const heading3 = HEADING.exec(line4);
     if (heading3 !== null) {
       [section, indent, listIndent] = [
-        aliases2.get((heading3[2] ?? "").toLowerCase()),
+        aliases3.get((heading3[2] ?? "").toLowerCase()),
         -1,
         void 0
       ];
@@ -28146,7 +28597,7 @@ function planFields(lines, aliases2) {
     }
     const depth = line4.length - pyStrip(line4, false).length;
     const field6 = FIELD2.exec(line4);
-    const key3 = field6 === null ? void 0 : aliases2.get((field6[1] ?? "").toLowerCase());
+    const key3 = field6 === null ? void 0 : aliases3.get((field6[1] ?? "").toLowerCase());
     const entry3 = LIST_ITEM.exec(line4);
     if (field6 !== null && key3 !== void 0) {
       [section, indent, listIndent] = [key3, depth, void 0];
@@ -28435,11 +28886,11 @@ function decoded2(line4, options) {
   if (quick === void 0) unique2(line4);
   return value5;
 }
-function reject2(segment3, number4) {
+function rejectMalformed(segment3, number4) {
   const name2 = Array.from(basename17(segment3));
-  const shown9 = name2.length <= 100 ? name2.join("") : `${name2.slice(0, 99).join("")}…`;
+  const shown10 = name2.length <= 100 ? name2.join("") : `${name2.slice(0, 99).join("")}…`;
   throw new MalformedRowError(
-    `repair malformed review ledger row in ${shown9} line ${number4} and rerun land-check`
+    `repair malformed review ledger row in ${shown10} line ${number4} and rerun land-check`
   );
 }
 function* reviewEntries(path2, options) {
@@ -28454,7 +28905,8 @@ function* reviewEntries(path2, options) {
   try {
     for (const { pos, segment: segment3, number: number4, text: text14 } of ledgerLines(path2, request2)) {
       const row = decoded2(text14, options);
-      if (row === null && options.validate === true && !BLANK.test(text14)) reject2(segment3, number4);
+      if (row === null && options.validate === true && !BLANK.test(text14))
+        rejectMalformed(segment3, number4);
       if (row) yield [pos, row];
     }
   } catch (error2) {
@@ -28577,9 +29029,9 @@ function routesOf(assets3) {
   const approved2 = given2.map((repo4) => typeof repo4 === "string" ? forgeRepo3(repo4) : void 0).filter((repo4) => repo4 !== void 0);
   const routes2 = /* @__PURE__ */ new Map();
   if (approved2.length === 0 || approved2.length !== given2.length) return routes2;
-  const aliases2 = preference(assets3.assets, "ledger.repo_aliases");
+  const aliases3 = preference(assets3.assets, "ledger.repo_aliases");
   const canonical6 = /* @__PURE__ */ new Map();
-  for (const old of aliases2 instanceof Map ? aliases2.keys() : []) {
+  for (const old of aliases3 instanceof Map ? aliases3.keys() : []) {
     const name2 = String(old).toLowerCase();
     if (!PLAIN_ALIAS.test(name2) || canonical6.has(name2)) deferNow("routed aliases need Python");
     canonical6.set(name2, assets3.repoKey(String(old)));
@@ -28735,8 +29187,8 @@ var init_start_state = __esm({
 function aliasOf(raw2, assets3) {
   if (typeof raw2 !== "string") return void 0;
   if (PLAIN5.test(raw2)) return assets3.repoKey(raw2);
-  const aliases2 = preference(assets3.assets, "ledger.repo_aliases");
-  const none2 = aliases2 === void 0 || aliases2 instanceof Map && aliases2.size === 0;
+  const aliases3 = preference(assets3.assets, "ledger.repo_aliases");
+  const none2 = aliases3 === void 0 || aliases3 instanceof Map && aliases3.size === 0;
   return none2 ? raw2 : deferNow("a ledger repository with a path needs Python");
 }
 function frictionLogged(ledger2, assets3, refs, since, now) {
@@ -28976,7 +29428,7 @@ var init_item_retro = __esm({
 });
 
 // src/commands/plans/routes.ts
-import { existsSync as existsSync7, lstatSync as lstatSync40, readdirSync as readdirSync19, readFileSync as readFileSync35, statSync as statSync24 } from "node:fs";
+import { existsSync as existsSync9, lstatSync as lstatSync40, readdirSync as readdirSync19, readFileSync as readFileSync35, statSync as statSync24 } from "node:fs";
 import { dirname as dirname35, join as join52, resolve as resolve32 } from "node:path";
 function otherPlans(env, own3) {
   const dir = join52(dirname35(resolve32(env.cwd, env.assetsPath)), "plans");
@@ -28989,10 +29441,10 @@ function otherPlans(env, own3) {
   }
   names4 = names4.filter((n) => n.endsWith(".md") && !n.endsWith(".log.md"));
   return names4.flatMap((name2) => {
-    const link2 = join52(dir, name2);
-    if (lstatSync40(link2).isSymbolicLink() && !existsSync7(link2)) return [];
-    if (statSync24(link2).isDirectory()) return [];
-    const path2 = planTarget(link2) ?? deferNow("plan changed");
+    const link3 = join52(dir, name2);
+    if (lstatSync40(link3).isSymbolicLink() && !existsSync9(link3)) return [];
+    if (statSync24(link3).isDirectory()) return [];
+    const path2 = planTarget(link3) ?? deferNow("plan changed");
     if (path2 === own3) return [];
     const text14 = readFileSync35(path2, "utf8").toLowerCase();
     return text14.includes("needs owner") && STATE_HEADING.test(text14) ? [path2] : [];
@@ -29340,14 +29792,14 @@ function runPlan(argv, env) {
     utf8Io(locale);
     const args2 = readArgs(argv, ["--note", "--outcome"], []);
     const [operation, plan, ...extra] = args2.positionals;
-    const outcome2 = flagValue(args2, "--outcome");
+    const outcome3 = flagValue(args2, "--outcome");
     const note3 = flagValue(args2, "--note");
     if (plan === void 0 || extra.length > 0 || !["close", "reopen"].includes(operation ?? ""))
       deferNow3("argparse decides");
-    if (outcome2 !== void 0 && !["done", "dropped"].includes(outcome2)) deferNow3("invalid choice");
+    if (outcome3 !== void 0 && !["done", "dropped"].includes(outcome3)) deferNow3("invalid choice");
     requirePristine(env);
     missingPlan(env, plan);
-    if (operation === "reopen" && (note3 !== void 0 || outcome2 !== void 0))
+    if (operation === "reopen" && (note3 !== void 0 || outcome3 !== void 0))
       return refusal("pass --note and --outcome only to plan close");
     opaqueArgument(note3 ?? "", locale);
     const text14 = pyStrip(note3 ?? "");
@@ -29427,7 +29879,7 @@ var init_refusals = __esm({
 });
 
 // src/commands-plans/plan-check.ts
-import { closeSync as closeSync32, constants as constants35, fstatSync as fstatSync28, openSync as openSync31, readSync as readSync21, realpathSync as realpathSync25 } from "node:fs";
+import { closeSync as closeSync33, constants as constants36, fstatSync as fstatSync29, openSync as openSync32, readSync as readSync22, realpathSync as realpathSync25 } from "node:fs";
 import { dirname as dirname36, resolve as resolve34 } from "node:path";
 function shown5(text14, max) {
   const points2 = Array.from(text14);
@@ -29615,21 +30067,21 @@ function report2(data, file2, plan, options, locale) {
 function readPlan2(file2) {
   let fd;
   try {
-    fd = openSync31(file2, constants35.O_RDONLY | constants35.O_NONBLOCK);
+    fd = openSync32(file2, constants36.O_RDONLY | constants36.O_NONBLOCK);
   } catch {
     if (!absent(file2)) deferNow3("plan unreadable for a reason other than absence");
     return void 0;
   }
   try {
-    const info = fstatSync28(fd);
+    const info = fstatSync29(fd);
     if (!info.isFile() || info.size > MAX_PLAN_BYTES3)
       deferNow3("plan is not a plain file of sane size");
     const buffer = Buffer.alloc(info.size + 1);
-    if (readSync21(fd, buffer, 0, buffer.length, null) !== info.size)
+    if (readSync22(fd, buffer, 0, buffer.length, null) !== info.size)
       deferNow3("plan changed or read short");
     return buffer.subarray(0, info.size);
   } finally {
-    closeSync32(fd);
+    closeSync33(fd);
   }
 }
 function limitFlag(text14, fallback) {
@@ -29814,7 +30266,7 @@ var init_select_journal = __esm({
 
 // src/commands/assets/followups-readiness.ts
 function assetOffers(assets3, catalog, listing2 = true) {
-  const resolve99 = resolver(catalog);
+  const resolve103 = resolver(catalog);
   const catalogModels2 = catalog.get("models");
   return pools(assets3).flatMap((pool2) => {
     const id2 = pool2.get("id");
@@ -29833,7 +30285,7 @@ function assetOffers(assets3, catalog, listing2 = true) {
         if (listing2 && policy3() === "avoid") return [];
         return mids.map((value5) => {
           const mid = scalarText(value5);
-          if (listing2 && modelGroup(pool2, mid, offerModel(resolve99, mid, pool2)) !== group3)
+          if (listing2 && modelGroup(pool2, mid, offerModel(resolve103, mid, pool2)) !== group3)
             deferNow("partitioned model shadowed by earlier group");
           return { pair: `${id2}:${mid}`, partitioned: true, group: group3 };
         });
@@ -29864,8 +30316,8 @@ function readiness(assets3, catalog, available2, now, poolId2) {
   const avoid = avoidMatch(assets3, scan5.resolve);
   const floors = tierFloors(assets3);
   const emergency = emergencyEfforts(catalog);
-  function matchesOffer(provider2, mid, need3) {
-    const pool2 = providerConfig(pools(assets3), provider2) ?? /* @__PURE__ */ new Map();
+  function matchesOffer(provider3, mid, need3) {
+    const pool2 = providerConfig(pools(assets3), provider3) ?? /* @__PURE__ */ new Map();
     const model = offerModel(scan5.resolve, mid, pool2);
     if (model === void 0 || truthy(pool2.get("pay_per_use"))) return false;
     if (model.get("cost") === "emergency" || model.get("rating") === "unrated") return false;
@@ -29874,7 +30326,7 @@ function readiness(assets3, catalog, available2, now, poolId2) {
     const name2 = group3 !== void 0 && realGroup(group3) ? group3.get("name") : void 0;
     const blocked2 = instanceBlocked(pool2, emergency, mid, model, scan5.resolve);
     const groupName = truthy(name2) ? scalarText(name2) : void 0;
-    return matches2(need3, { model, blocked: blocked2, provider: provider2, group: groupName }, floors);
+    return matches2(need3, { model, blocked: blocked2, provider: provider3, group: groupName }, floors);
   }
   return (entry3) => {
     const rawNeed = truthy(entry3.get("needs")) ? scalarText(entry3.get("needs")) : "";
@@ -29884,12 +30336,12 @@ function readiness(assets3, catalog, available2, now, poolId2) {
     const labels2 = /* @__PURE__ */ new Set();
     let matched2 = false;
     for (const { pair, partitioned } of candidates2) {
-      const [provider2, mid] = offerParts(pair);
+      const [provider3, mid] = offerParts(pair);
       if (need3 && !waiting2) {
         const label2 = usableThrough(scan5, pair, need3, entry3.get("fail_on_low") === true);
-        if (label2 !== void 0) labels2.add(partitioned ? label2 : provider2);
+        if (label2 !== void 0) labels2.add(partitioned ? label2 : provider3);
       }
-      if (available2 !== void 0 && !matched2) matched2 = matchesOffer(poolId2(provider2), mid, need3);
+      if (available2 !== void 0 && !matched2) matched2 = matchesOffer(poolId2(provider3), mid, need3);
     }
     return { matched: matched2, usable: [...labels2].join(", ") };
   };
@@ -29925,8 +30377,8 @@ function pendingReadyFollowups(catalog, assets3, now, poolId2) {
   if (candidates2.length === 0) return [];
   if (truthy(preference(assets3, "approved_emergency")))
     deferNow("followup emergency approvals");
-  const resolve99 = resolver(catalog);
-  const scan5 = { catalog, assets: assets3, now, resolve: resolve99 };
+  const resolve103 = resolver(catalog);
+  const scan5 = { catalog, assets: assets3, now, resolve: resolve103 };
   const pools3 = pools(assets3);
   for (const pool2 of pools3) {
     const id2 = textOf2(pool2.get("id"), "a provider");
@@ -29944,19 +30396,19 @@ function pendingReadyFollowups(catalog, assets3, now, poolId2) {
     let ready = false;
     const met = /* @__PURE__ */ new Set();
     for (const { pair, group: group3 } of offers2) {
-      const [provider2, mid] = offerParts(pair);
-      const pool2 = providerConfig(pools3, provider2);
-      const quota2 = providerConfig(pools3, poolId2(provider2));
+      const [provider3, mid] = offerParts(pair);
+      const pool2 = providerConfig(pools3, provider3);
+      const quota2 = providerConfig(pools3, poolId2(provider3));
       if (pool2 === void 0 || quota2 !== void 0 && closed.includes(scopeState(quota2, now).status))
         continue;
       const scope2 = group3 ?? pool2;
       if (met.has(scope2)) continue;
-      const [model] = resolve99(mid, group3 !== void 0, group3 !== void 0);
+      const [model] = resolve103(mid, group3 !== void 0, group3 !== void 0);
       if (model === void 0) continue;
       if (usableInPool(
         scan5,
         pool2,
-        provider2,
+        provider3,
         model,
         mid,
         group3 ?? modelGroup(pool2, mid, model),
@@ -30115,18 +30567,18 @@ function pause3(plan, input2, item2, reason2, name2, records, fail5) {
   return { result: handled(0, lines) };
 }
 function decide3(command4, name2, reason2, plan, item2, input2) {
-  const shown9 = pyRepr(name2);
+  const shown10 = pyRepr(name2);
   const path2 = plan.path;
   const fail5 = (problem) => ({
     result: handled(1, [
-      `error: plan ${shown9}, item ${item2 === void 0 ? "None" : pyRepr(item2)}, ref None: ${problem}`,
+      `error: plan ${shown10}, item ${item2 === void 0 ? "None" : pyRepr(item2)}, ref None: ${problem}`,
       `action: orch.py ${command4} --help`
     ])
   });
   if (plan.span === void 0) {
     if (command4 === "resume" && item2 !== void 0)
       return deferNow("item resume without Current state");
-    return fail5(`plan ${shown9} requires a Current state section`);
+    return fail5(`plan ${shown10} requires a Current state section`);
   }
   const { index: index2, records } = readRecords2(plan);
   const previous = new Map(records);
@@ -30140,7 +30592,7 @@ function decide3(command4, name2, reason2, plan, item2, input2) {
     const remaining = records.has("plan") ? holdOf(path2, "plan") : "none";
     lines = [`resumed: ${key3}`, `action: ${remaining}`];
   } else if (command4 === "pause") {
-    const edit = pause3(plan, input2, item2, reason2, shown9, records, fail5);
+    const edit = pause3(plan, input2, item2, reason2, shown10, records, fail5);
     return same2(records, previous) ? edit : {
       ...edit,
       lines: withRecords(plan, plan.span[0], index2, records)
@@ -30153,7 +30605,7 @@ function decide3(command4, name2, reason2, plan, item2, input2) {
   } else {
     return {
       result: handled(1, [
-        `error: ${shown9} has no unique active pause matching 'plan'`,
+        `error: ${shown10} has no unique active pause matching 'plan'`,
         `action: orch.py board --full --plans-dir ${quoted(dirname37(path2))}`
       ])
     };
@@ -30349,22 +30801,23 @@ function readQueue(plan, rest, env, switches) {
   const layout = itemsLayout(file2);
   if (layout !== void 0 && (!layout.columns.has("id") || layout.rows.some((r) => !r.wide)))
     deferNow("unsupported Items table");
+  return { path: path2, file: file2, flags, host: host2, ...projectQueue(file2, layout, host2, openRequests(path2)) };
+}
+function projectQueue(file2, layout, host2, requests) {
   const rows2 = layout === void 0 ? [] : graphRows(layout);
   project3(rows2, host2.folded);
   const paused2 = itemHolds(file2, layout);
   const closed = new Set(
     rows2.filter((r) => stateKind2(r.state, host2.folded) === "done" || held(paused2, r.id)).map((r) => r.id)
   );
-  const pending2 = openRequests(path2).filter((request2) => !closed.has(request2.item));
-  return { path: path2, file: file2, rows: rows2, flags, host: host2, paused: paused2, pending: pending2 };
+  const pending2 = requests.filter((request2) => !closed.has(request2.item));
+  return { rows: rows2, paused: paused2, pending: pending2 };
 }
 function runReady(plan, rest, env) {
   const queue = readQueue(plan, rest, env, ["--json"]);
   if ("status" in queue) return queue;
   const { path: path2, rows: rows2, flags, host: host2, paused: paused2, pending: pending2 } = queue;
-  const height = heights(rows2);
-  const reserved = new Set(pending2.map((request2) => request2.item));
-  const ready = rows2.filter((row) => row.readiness === "ready" && !reserved.has(row.id) && !held(paused2, row.id)).sort((a, b2) => (height.get(b2.id) ?? 0) - (height.get(a.id) ?? 0));
+  const { height, ready } = readyRows(rows2, paused2, pending2);
   if (flags.has("--json")) {
     if (pending2.length > 0 || paused2.size > 0) deferNow("JSON page of a paused or dispatched plan");
     const data = `{"plan":${compact3(path2)},"ready":${compact3(ready.map((r) => ({ id: r.id, title: r.title, height: height.get(r.id) ?? 0 })))},"pending":[],"state_prefixes":${compact3(host2.prefixes)},"state_prefixes_folded":${compact3(host2.folded)}}`;
@@ -30372,27 +30825,46 @@ function runReady(plan, rest, env) {
     if (Buffer.byteLength(out + "\n") > JSON_LIMIT) deferNow("JSON page past the byte budget");
     return show(env, [out]);
   }
+  return show(env, queueLines(path2, paused2, pending2, ready.map(readyLine)));
+}
+function readyRows(rows2, paused2, pending2) {
+  const height = heights(rows2);
+  const reserved = new Set(pending2.map((request2) => request2.item));
+  const ready = rows2.filter((row) => row.readiness === "ready" && !reserved.has(row.id) && !held(paused2, row.id)).sort((a, b2) => (height.get(b2.id) ?? 0) - (height.get(a.id) ?? 0));
+  return { height, ready };
+}
+function advance(host2, file2, layout, requests, reserve2) {
+  const { rows: rows2, paused: paused2, pending: pending2 } = projectQueue(file2, layout, host2, requests);
+  const { ready } = readyRows(rows2, paused2, pending2);
+  return queueLines(
+    file2.path,
+    paused2,
+    pending2,
+    reserve2 ? ready.flatMap(reserve2) : ready.map(readyLine),
+    reserve2 !== void 0
+  );
+}
+function queueLines(path2, paused2, pending2, ready, report7 = false) {
   const lines = [
     ...pending2.map(
       (r) => `reconcile: ${shown4(r.item, 60)} --dispatch ${shown4(r.step, 80)} request ${r.key}`
     ),
-    ...ready.map((row) => `ready: ${shown4(row.id, 60)} ${handoffText(row.title)}`)
+    ...ready
   ];
   const more3 = lines.length > CAP4 ? [`… ${lines.length - CAP4} more (rerun with --full)`] : [];
-  const scopes = paused2.has("plan") ? ["plan"] : [...paused2.keys()];
+  const scopes2 = paused2.has("plan") ? ["plan"] : [...paused2.keys()];
   const decisions = [
-    ...scopes.map((key3) => holdOf(path2, key3)),
+    ...scopes2.map((key3) => holdOf(path2, key3)),
     ...pending2.length > 0 ? ["reconcile the listed dispatch requests"] : [],
-    ...ready.length > 0 ? ["select and prepare the next step for each listed ready item"] : [],
+    ...ready.length > 0 ? [
+      report7 ? "select the next step and run its listed reservation" : "select and prepare the next step for each listed ready item"
+    ] : [],
+    ...report7 ? ["run the listed report commands"] : [],
     ...lines.length > CAP4 ? ["rerun with --full for remaining items"] : []
   ];
-  return show(env, [
-    ...lines.slice(0, CAP4),
-    ...more3,
-    `action: ${decisions.join("; then ") || "none"}`
-  ]);
+  return [...lines.slice(0, CAP4), ...more3, `action: ${decisions.join("; then ") || "none"}`];
 }
-var SPEC, CAP4, JSON_LIMIT, compact3;
+var SPEC, CAP4, JSON_LIMIT, compact3, readyLine;
 var init_item_ready = __esm({
   "src/commands/plans/item-ready.ts"() {
     "use strict";
@@ -30410,6 +30882,7 @@ var init_item_ready = __esm({
     CAP4 = 10;
     JSON_LIMIT = 16384;
     compact3 = (value5) => JSON.stringify(value5);
+    readyLine = (row) => `ready: ${shown4(row.id, 60)} ${handoffText(row.title)}`;
   }
 });
 
@@ -30464,9 +30937,9 @@ function requireNoOwnerDecision(host2, ref, selected) {
     planTexts(host2.plansDir, host2.journal).map(({ real, text: text14 }) => [real, text14])
   );
   if (selected !== void 0) {
-    const snapshot = plans.get(selected.path);
-    if (snapshot === void 0) deferNow5("plan outside the scanned folder");
-    if (snapshot !== selected.base.bytes.toString("utf8")) deferNow5("plan changed");
+    const snapshot2 = plans.get(selected.path);
+    if (snapshot2 === void 0) deferNow5("plan outside the scanned folder");
+    if (snapshot2 !== selected.base.bytes.toString("utf8")) deferNow5("plan changed");
   }
   const texts = [...plans.values()].filter((text14) => text14.toLowerCase().includes("needs owner"));
   if (!texts.some((text14) => text14.toLowerCase().includes("decisions"))) return;
@@ -30751,8 +31224,8 @@ function requireRoot(where) {
   return top;
 }
 function repoNamer(assets3, where) {
-  const aliases2 = repoAliases(assets3);
-  return (name2) => repoOf(name2, where, (given2) => aliasRepo(given2, aliases2) ?? given2);
+  const aliases3 = repoAliases(assets3);
+  return (name2) => repoOf(name2, where, (given2) => aliasRepo(given2, aliases3) ?? given2);
 }
 function identityOf2(ref, repo4, assets3, env) {
   const identity8 = /* @__PURE__ */ new Map();
@@ -30801,17 +31274,21 @@ function unclaimed(caps) {
   if (typeof run4 !== "string" || run4 === "") deferNow5("ambiguous final worker binding");
   return false;
 }
+function requireLegacyRange(range, caps, rounds) {
+  if (range && (caps.some((row) => row.has("cap_v1")) || rounds.some((row) => row.has("cap_decision"))))
+    deferNow5("review correction or range update");
+}
 function capHold(rounds, caps, host2, env, {
   ref,
   repo: repo4,
   own: own3,
   checkout,
   range,
-  current_harness
+  current_harness,
+  correction
 }) {
   if (range?.final !== true && caps.length === 0 && rounds.length === 0) return void 0;
-  if (range && (caps.some((row) => row.has("cap_v1")) || rounds.some((row) => row.has("cap_decision"))))
-    deferNow5("review correction or range update");
+  requireLegacyRange(range, caps, rounds);
   if (caps.some(
     (row) => row.get("decision") !== "final-review" || row.get("ref") !== ref || row.has("ref_shadow") || row.has("amends") || row.has("parent_digest")
   ))
@@ -30821,7 +31298,10 @@ function capHold(rounds, caps, host2, env, {
     if (read4.kind === "dangling") return deferNow5("dangling policy");
     return read4.kind === "file" ? read4.bytes : void 0;
   });
-  const reached = capped3(budgetRows(rounds, ref), { repo: repo4, ref }, options);
+  const budget = budgetRows(rounds, ref);
+  const corrected = correction?.(budget, { repo: repo4, ref });
+  if (corrected !== void 0) return corrected;
+  const reached = capped3(budget, { repo: repo4, ref }, options);
   if (range?.final === true && unclaimed(caps)) return void 0;
   if (caps.length > 0)
     return capAction({ ref, current_harness }, ref, repo4, { on_cap: "final-review" }, checkout);
@@ -30868,7 +31348,7 @@ function itemLinkedIssues(rows2, item2) {
     }
   return [...out];
 }
-function held3(call, host2, env, at2) {
+function held3(call, host2, env, at2, correction) {
   const { ref } = call;
   const inside2 = (call.repoDir ?? "") !== "";
   const { root, repo: repo4, item: item2, own: own3 } = at2;
@@ -30892,7 +31372,8 @@ function held3(call, host2, env, at2) {
     own: own3,
     range: call.range,
     current_harness: call.context?.actionHarness ?? "",
-    checkout: inside2 ? root : void 0
+    checkout: inside2 ? root : void 0,
+    correction
   };
   const hold5 = capHold(rounds, caps, host2, { ...env, repoRoot: root }, scope2);
   if (hold5 === void 0 && external === "unverified") requireUnmarked(rounds.length);
@@ -30906,9 +31387,9 @@ function held3(call, host2, env, at2) {
     linkedIssues
   };
 }
-function selectHold(call, host2, env, at2) {
+function selectHold(call, host2, env, at2, correction) {
   try {
-    return held3(call, host2, env, at2 ?? heldItem(call, host2, env));
+    return held3(call, host2, env, at2 ?? heldItem(call, host2, env), correction);
   } catch (error2) {
     return deferNow5(error2 instanceof Error ? error2.message : "the holds need Python");
   }
@@ -31040,15 +31521,16 @@ function plainPreferences(value5, example, path2 = "") {
   if (typeof value5 === "boolean" && typeof example === "boolean") return true;
   const rule2 = RULES2.get(path2);
   if (rule2 !== void 0) return rule2(value5);
-  if (!(value5 instanceof Map && example instanceof Map)) return false;
+  const sample = example ?? (path2 === "release" ? /* @__PURE__ */ new Map() : void 0);
+  if (!(value5 instanceof Map && sample instanceof Map)) return false;
   return [...value5].every(
     ([key3, item2]) => (
       // A literal dotted key is unknown to Python, not the nested key of the same spelling.
-      typeof key3 === "string" && !key3.includes(".") && plainPreferences(item2, example.get(key3), path2 === "" ? key3 : `${path2}.${key3}`)
+      typeof key3 === "string" && !key3.includes(".") && plainPreferences(item2, sample.get(key3), path2 === "" ? key3 : `${path2}.${key3}`)
     )
   );
 }
-var oneOf7, whole3, INT_MAX, positive4, natural, flag4, ratio3, sources, language, group2, ascii2, forge, listOf4, named6, forgeRepo4, repo3, aliases, RULES2;
+var oneOf7, whole3, INT_MAX, positive4, natural, flag4, ratio3, sources, language, group2, ascii2, forge, listOf4, named6, forgeRepo4, repo3, aliases, emptyMap, producer, evidenceFields, plainEvidence, RULES2;
 var init_check_prefs = __esm({
   "src/commands/ops/check-prefs.ts"() {
     "use strict";
@@ -31072,7 +31554,7 @@ var init_check_prefs = __esm({
     listOf4 = (item2) => (value5) => Array.isArray(value5) && value5.every(item2);
     named6 = (value5) => typeof value5 === "string" && ascii2.test(value5) && value5.trim() !== "";
     forgeRepo4 = (value5) => typeof value5 === "string" && ascii2.test(value5) && forge.test(value5) && ![".", ".."].includes(value5.split("/")[1] ?? "");
-    repo3 = pythonRegex(String.raw`^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z`);
+    repo3 = pythonRegex(String.raw`^[\p{L}0-9_][\p{L}0-9_.-]*\Z`);
     aliases = (value5) => {
       if (value5 === null) return true;
       if (!(value5 instanceof Map)) return false;
@@ -31089,6 +31571,16 @@ var init_check_prefs = __esm({
         return true;
       });
     };
+    emptyMap = (value5) => value5 instanceof Map && value5.size === 0;
+    producer = pythonRegex(String.raw`^[a-z0-9]+(?:-[a-z0-9]+)*\Z`);
+    evidenceFields = /* @__PURE__ */ new Map([
+      ["enabled", (value5) => flag4(value5) || value5 === "auto"],
+      ["command", (value5) => value5 === "swarmready evidence"],
+      ["producer", (value5) => typeof value5 === "string" && producer.test(value5)],
+      ["repo", (value5) => value5 === null],
+      ["timeout_seconds", (value5) => typeof value5 === "number" && value5 > 0 && value5 <= 60]
+    ]);
+    plainEvidence = (value5) => value5 === null || value5 instanceof Map && [...value5].every(([key3, item2]) => evidenceFields.get(key3)?.(item2) === true);
     RULES2 = new Map([
       ["quota.pacing", oneOf7("legacy advisory on")],
       ["quota.high_risk_reserve_percent", (v) => typeof v === "number" && v >= 0 && v <= 100],
@@ -31126,6 +31618,9 @@ var init_check_prefs = __esm({
       ["handback.summary_bytes", whole3(256, 65536)],
       ["supervision.report_progress", oneOf7("on-state-change always")],
       ["release.notify", oneOf7("active-only all none")],
+      ["evidence_store", plainEvidence],
+      ["ledger.layout", oneOf7("single")],
+      ["review.repo_transfers", emptyMap],
       ["new_conversations", oneOf7("ask allow")],
       ["design_checkpoints", oneOf7("ask delegate")],
       ["rebalance", oneOf7("auto suggest off")],
@@ -31200,8 +31695,8 @@ function soleAliases(pools3) {
   const owners = /* @__PURE__ */ new Map();
   const ids = pools3.map((pool2) => str2(pool2.get("id")));
   for (const [at2, pool2] of pools3.entries()) {
-    const aliases2 = pool2.get("aliases");
-    for (const raw2 of Array.isArray(aliases2) ? aliases2 : []) {
+    const aliases3 = pool2.get("aliases");
+    for (const raw2 of Array.isArray(aliases3) ? aliases3 : []) {
       if (!ids.every((id2) => PROVIDER_ID.test(id2))) return false;
       const alias = str2(raw2).toLowerCase();
       const own3 = ids.findIndex((id2) => id2.toLowerCase() === alias);
@@ -31211,11 +31706,11 @@ function soleAliases(pools3) {
   }
   return true;
 }
-function plainProvider(provider2, catalog) {
-  if (!shaped2(provider2, CHECK_PROVIDER)) return false;
-  if (provider2.get("pay_per_use") === true && provider2.get("policy") !== "avoid") return false;
-  if (!cataloged(provider2.get("model_efforts"), catalog)) return false;
-  return provider2.has("id") && separateGroups(provider2.get("groups") ?? [], catalog);
+function plainProvider(provider3, catalog) {
+  if (!shaped2(provider3, CHECK_PROVIDER)) return false;
+  if (provider3.get("pay_per_use") === true && provider3.get("policy") !== "avoid") return false;
+  if (!cataloged(provider3.get("model_efforts"), catalog)) return false;
+  return provider3.has("id") && separateGroups(provider3.get("groups") ?? [], catalog);
 }
 function plainAssets2(assets3, example, catalog) {
   const top = ["version", "updated", "preferences", "providers", "harnesses", "followups"];
@@ -31235,9 +31730,9 @@ function plainAssets2(assets3, example, catalog) {
 }
 function rejected(flag5, bad) {
   const expected = flag5 === "--previous-discovery" ? "a readable discovery JSON file" : "comma-separated <provider>:<model-id> pairs, or @<readable file>";
-  const shown9 = PRINTABLE6.test(bad) ? bad : pyRepr(bad);
+  const shown10 = PRINTABLE6.test(bad) ? bad : pyRepr(bad);
   return handled2(1, [
-    `error: ${flag5} file ${shown9}${bad.endsWith(")") ? "" : " is not readable"}`,
+    `error: ${flag5} file ${shown10}${bad.endsWith(")") ? "" : " is not readable"}`,
     `error: 1 problem(s); action: fix ${flag5} (${expected}) and rerun check`
   ]);
 }
@@ -31337,7 +31832,7 @@ var init_check_data = __esm({
 });
 
 // src/commands/ops/check-host.ts
-import { existsSync as existsSync8, lstatSync as lstatSync41, realpathSync as realpathSync29 } from "node:fs";
+import { existsSync as existsSync10, lstatSync as lstatSync41, realpathSync as realpathSync29 } from "node:fs";
 import { basename as basename19, dirname as dirname39, join as join56 } from "node:path";
 function fields3(value5) {
   if (typeof value5 !== "object" || value5 === null || Array.isArray(value5)) return void 0;
@@ -31379,7 +31874,7 @@ function plainGlobs(declared2) {
 }
 function checkoutRoot3(ctx) {
   const git4 = runGit(spawnTextExec, ["rev-parse", "--show-toplevel"], ctx);
-  return git4.code === 0 && existsSync8(git4.stdout.trim()) ? git4.stdout.trim() : ctx.cwd;
+  return git4.code === 0 && existsSync10(git4.stdout.trim()) ? git4.stdout.trim() : ctx.cwd;
 }
 function plainPolicy(ctx) {
   const root = checkoutRoot3(ctx);
@@ -31413,26 +31908,27 @@ function standardTier(kind, path2) {
   return settings4 !== void 0 && settings4.fastMode !== true;
 }
 function realPath(path2) {
-  if (existsSync8(path2)) return realpathSync29(path2);
+  if (existsSync10(path2)) return realpathSync29(path2);
   if (lstatSync41(path2, { throwIfNoEntry: false })?.isSymbolicLink() === true)
     deferNow2("a dangling account link needs Python");
   const parent = dirname39(path2);
   return parent === path2 ? path2 : join56(realPath(parent), basename19(path2));
 }
-function plainAccounts(ctx, providers) {
+function plainAccounts(ctx, providers, inferred = false) {
   const seen = [];
   const files = /* @__PURE__ */ new Map();
   for (const [kind, [, variable, home, file2]] of Object.entries(ACCOUNTS))
     files.set(`${homePath(ctx, set(ctx.env[variable]) ?? home)}/${file2}`, kind);
-  for (const provider2 of Array.isArray(providers) ? providers : []) {
-    if (!(provider2 instanceof Map)) return false;
-    const probe5 = provider2.get("probe");
-    const id2 = str3(provider2.get("id"));
+  for (const provider3 of Array.isArray(providers) ? providers : []) {
+    if (!(provider3 instanceof Map)) return false;
+    const id2 = str3(provider3.get("id"));
+    const probe5 = inferred ? inferProbe(provider3, id2) : provider3.get("probe");
+    if (probe5 === UNPROVEN) return false;
     if (!(probe5 instanceof Map)) {
-      if (["claude", "codex", "antigravity"].includes(id2.toLowerCase())) return false;
+      if (!inferred && ["claude", "codex", "antigravity"].includes(id2.toLowerCase())) return false;
       continue;
     }
-    if (provider2.get("policy") === "avoid") continue;
+    if (provider3.get("policy") === "avoid") continue;
     const kind = str3(probe5.get("kind"));
     let found2 = kind;
     if (kind === "antigravity") {
@@ -31453,7 +31949,7 @@ function plainAccounts(ctx, providers) {
 function recentInstall(ctx, lockfile, now) {
   const paths = lockfile === void 0 ? [homePath(ctx, "~/.agents/.skill-lock.json"), `${ctx.cwd}/skills-lock.json`] : [fromCwd(ctx.cwd, lockfile)];
   return paths.every((path2) => {
-    if (!existsSync8(path2)) return true;
+    if (!existsSync10(path2)) return true;
     const lock = parsed2(readIfPresent(path2, MAX2) ?? "");
     const skills = lock === void 0 ? void 0 : fields3(lock.skills ?? {});
     if (skills === void 0) return false;
@@ -31467,8 +31963,8 @@ function recentInstall(ctx, lockfile, now) {
     return now - at2 <= 6048e5;
   });
 }
-function currentGh(ctx) {
-  const outcome2 = spawnTextExec({
+function ghWarning(ctx) {
+  const outcome3 = spawnTextExec({
     file: "gh",
     args: ["--version"],
     cwd: ctx.cwd,
@@ -31476,9 +31972,15 @@ function currentGh(ctx) {
     timeoutMs: 2e3,
     input: new Uint8Array(0)
   });
-  if (outcome2.kind !== "exit") return true;
-  const found2 = ghVersion.exec(Buffer.from(outcome2.stdout).toString("utf8"));
-  return found2 === null || Number(found2[1]) * 1e3 + Number(found2[2]) >= 2048;
+  if (outcome3.kind !== "exit") return [];
+  const found2 = ghVersion.exec(Buffer.from(outcome3.stdout).toString("utf8"));
+  if (found2 === null) return [];
+  const [major, minor] = [Number(found2[1]), Number(found2[2])];
+  if (!(major < 2 || major === 2 && minor < 48)) return [];
+  const version3 = found2[0].slice("gh version ".length);
+  return [
+    `warning: gh ${version3} is older than required 2.48 (needed for gh api --paginate --slurp); upgrade GitHub CLI (gh) to >= 2.48`
+  ];
 }
 var MAX2, set, str3, printable5, segment, phrase, source, skip, unbracketed, tier, ghVersion, JSON_KEYS, every3, ACCOUNTS, STAMP4;
 var init_check_host = __esm({
@@ -31486,6 +31988,7 @@ var init_check_host = __esm({
     "use strict";
     init_entry();
     init_git_text();
+    init_quirks();
     init_regex();
     init_types();
     init_files();
@@ -31499,7 +32002,7 @@ var init_check_host = __esm({
     skip = pythonRegex(String.raw`^[A-Za-z0-9_./ -]+->(.*)\Z`);
     unbracketed = pythonRegex(String.raw`^[^\[]*\Z`);
     tier = pythonRegex(String.raw`^\s*service_tier\s*=\s*"(default|standard|flex|auto)"\s*$`);
-    ghVersion = pythonRegex(String.raw`gh version (\d+)\.(\d+)`);
+    ghVersion = pythonRegex(String.raw`gh version (\d+)\.(\d+)(?:\.(\d+))?[^\s]*`);
     JSON_KEYS = {
       Retro: "advise_on_land advise_on_item_done gate_manual_clear_ratio gate_min_resolved max_groups_per_day min_gap_hours bypass_severity reservation_hours",
       Priority: "enabled default_reach skill_reach",
@@ -31572,14 +32075,14 @@ function place(levels2, entry3, opened2, scores2) {
   keys2.add(entry3.key);
   return true;
 }
-function unquotedLine(source2, aliases2) {
+function unquotedLine(source2, aliases3) {
   const pieces = source2.split(quoted2);
   for (let at2 = 1; at2 < pieces.length; at2 += 2) {
     const before2 = at2 === 1 ? pieces[0] ?? "" : "";
     const key3 = pieces[at2 + 1]?.trimStart().startsWith(":") === true;
     const content = pieces[at2]?.slice(1, -1) ?? "";
     if (dashed2.test(before2) && !trailer.test(pieces.slice(at2 + 1).join(""))) return void 0;
-    if (key3 && !(aliases2 ? aliasKey : bareKey).test(content)) return void 0;
+    if (key3 && !(aliases3 ? aliasKey : bareKey).test(content)) return void 0;
     pieces[at2] = key3 ? content : "q";
   }
   return pieces.join("");
@@ -31589,7 +32092,7 @@ function exactNumbers(entry3, scored, scores2) {
   const long = entry3.value.split(delimiter).some((part) => inexact(part, true));
   return !long && (scored || !rest.split(delimiter).some((part) => inexact(part, false)));
 }
-function plainYaml(text14, scores2, aliases2) {
+function plainYaml(text14, scores2, aliases3) {
   if (SPACES2.some((char) => text14.includes(char))) return false;
   const levels2 = [];
   let opened2 = true;
@@ -31597,7 +32100,7 @@ function plainYaml(text14, scores2, aliases2) {
   for (const source2 of text14.split("\n")) {
     const bare2 = unquotedLine(
       source2,
-      aliases2 && source2.trimStart().startsWith("repo_aliases: {")
+      aliases3 && source2.trimStart().startsWith("repo_aliases: {")
     )?.replace(comment, "");
     if (bare2 === "") continue;
     if (bare2 === void 0 || foreign.test(bare2)) return false;
@@ -31610,8 +32113,8 @@ function plainYaml(text14, scores2, aliases2) {
   }
   return true;
 }
-function plainMapping(text14, scores2 = false, aliases2 = false) {
-  const parsed4 = plainYaml(text14, scores2, aliases2) ? parseYaml(text14) : void 0;
+function plainMapping(text14, scores2 = false, aliases3 = false) {
+  const parsed4 = plainYaml(text14, scores2, aliases3) ? parseYaml(text14) : void 0;
   return parsed4 instanceof Map ? parsed4 : deferNow2("YAML needs Python");
 }
 function pinned(name2, sha2565, max) {
@@ -31640,9 +32143,9 @@ var init_check_yaml = __esm({
     anchor2 = pythonRegex(String.raw`[&!*]`);
     number = pythonRegex(String.raw`^-?[0-9]+(?:\.[0-9]+)?\Z`);
     delimiter = pythonRegex(String.raw`[\[\]{},:]`);
-    inexact = (part, decimal3) => {
+    inexact = (part, decimal4) => {
       const token2 = part.trim();
-      return number.test(token2) && (token2.length >= 15 || !decimal3 && token2.includes(".") && Number.isInteger(Number(token2)));
+      return number.test(token2) && (token2.length >= 15 || !decimal4 && token2.includes(".") && Number.isInteger(Number(token2)));
     };
     scoresFlow = pythonRegex(String.raw`(?<![A-Za-z0-9_.-])scores: *\{[^{}\[\]]*\}`);
     foreign = pythonRegex(String.raw`[^\x00-\x7F\p{L}\p{M}\p{P}\p{S}]|\?`);
@@ -31654,7 +32157,7 @@ var init_check_yaml = __esm({
     stray = pythonRegex(String.raw`[^\[{,: ] *[\[{]|[\]}] *[^\]}, ]`);
     openQuote = pythonRegex(String.raw`(?<![^\s\[{,:])["']`);
     nestedItem2 = pythonRegex(String.raw`^[^\s"'{\[][^:]*:(\s|$)`);
-    mapping = (path2, absent5, max, aliases2 = false, read4 = readIfPresent) => plainMapping(read4(path2, max) ?? deferNow2(absent5), false, aliases2);
+    mapping = (path2, absent5, max, aliases3 = false, read4 = readIfPresent) => plainMapping(read4(path2, max) ?? deferNow2(absent5), false, aliases3);
   }
 });
 
@@ -31705,8 +32208,8 @@ function plainLineage(models2) {
 function contained(left, right) {
   const spellings2 = (model) => {
     const names4 = [norm(str4(model.get("id")))];
-    const aliases2 = model.get("aliases");
-    if (Array.isArray(aliases2)) for (const alias of aliases2) names4.push(norm(str4(alias)));
+    const aliases3 = model.get("aliases");
+    if (Array.isArray(aliases3)) for (const alias of aliases3) names4.push(norm(str4(alias)));
     return names4.filter((name2) => name2 !== "");
   };
   return spellings2(left).some(
@@ -31728,7 +32231,7 @@ function lineageLines(models2, full) {
   const more3 = items2.length > CAP5 ? [`… ${String(items2.length - CAP5)} more (rerun with --full)`] : [];
   return [`note: catalog lineage: ${[...items2.slice(0, CAP5), ...more3].join(", ")}`];
 }
-function localCatalog(assets3, now, full, max, read4 = readIfPresent) {
+function localCatalog(assets3, now, full, max, read4 = readIfPresent, hasOffers = false) {
   const absolute4 = resolve37(assets3);
   const text14 = read4(resolve37(absolute4, "../catalog.local.yaml"), max);
   if (text14 === void 0) return void 0;
@@ -31751,9 +32254,20 @@ function localCatalog(assets3, now, full, max, read4 = readIfPresent) {
     (model) => model.get("coordinator") === false && coordinators.has(model.get("id") ?? null)
   ))
     deferNow2("a coordinator override warning");
-  const excluded = mine.filter((model) => model.get("_review_vouched") !== true).length;
-  const warning2 = `warning: ${String(excluded)} local ${excluded === 1 ? "entry" : "entries"} excluded from same-family review; only the user vouches. Use a different family or run orch.py check --available <provider:model,...>`;
-  return { catalog, lines: [...excluded > 0 ? [warning2] : [], ...lineageLines(models2, full)] };
+  const excluded = mine.filter((model) => model.get("_review_vouched") !== true);
+  if (hasOffers && excluded.some(
+    (model) => model.get("rating") !== "unrated" && models2.some(
+      (other) => other !== model && other.get("rating") !== "unrated" && family(model) === family(other)
+    )
+  ))
+    deferNow2("availability-dependent same-family vouching needs Python");
+  const warning2 = `warning: ${String(excluded.length)} local ${excluded.length === 1 ? "entry" : "entries"} excluded from same-family review; only the user vouches. Use a different family` + (hasOffers ? "" : " or run orch.py check --available <provider:model,...>");
+  return {
+    catalog,
+    ids: entries2.map((model) => str4(model.get("id"))),
+    warnings: excluded.length > 0 ? [warning2] : [],
+    lineage: lineageLines(models2, full)
+  };
 }
 var CAP5, KEYS, NAME3, displayName, DATE2, PRICES, named7, oneOf8, listOf5, str4, rate, REQUIRED2, FIELDS3;
 var init_check_local = __esm({
@@ -31804,7 +32318,157 @@ var init_check_local = __esm({
   }
 });
 
+// src/commands/ops/check-available.ts
+function aliases2(scoped) {
+  const out = [];
+  for (const [scope2, value5] of Array.from(scoped)) {
+    if (!HARNESS_ID.test(scope2)) deferNow2("invalid provider alias scope");
+    for (const name2 of Array.isArray(value5) ? value5 : [value5]) {
+      if (typeof name2 !== "string" || !PROVIDER_ID.test(name2))
+        deferNow2("invalid scoped provider alias");
+      out.push(name2);
+    }
+  }
+  return out;
+}
+function availableAssets(assets3) {
+  const providers = assets3.get("providers");
+  if (!Array.isArray(providers)) return assets3;
+  const checked = providers.map((row) => {
+    const scoped = row instanceof Map ? row.get("aliases") : void 0;
+    if (!(row instanceof Map) || !(scoped instanceof Map)) return row;
+    return new Map(row).set("aliases", aliases2(scoped));
+  });
+  return new Map(assets3).set("providers", checked);
+}
+function render2(notes, full) {
+  if (full) return notes.map(([, , text14]) => text14);
+  const groups = /* @__PURE__ */ new Map();
+  for (const [reason2, item2] of notes) {
+    const members = groups.get(reason2) ?? [];
+    members.push(item2);
+    groups.set(reason2, members);
+  }
+  return Array.from(groups).map(
+    ([reason2, members]) => `note: ${reason2}: ${capped5(members).join(", ")}`
+  );
+}
+function needsModel(need3, offered2, all, names4, canon) {
+  if (!need3.toLowerCase().startsWith("provider:"))
+    return names4.has(norm(need3)) && !all.has(canon(need3));
+  const parts2 = need3.slice("provider:".length).split("/").map(strip).filter(Boolean);
+  if (parts2.length !== 2 && parts2.length !== 3) return false;
+  const models2 = offered2.get(norm(parts2[0] ?? ""));
+  const mid = parts2.at(-1) ?? "";
+  return models2 === void 0 || names4.has(norm(mid)) && !models2.has(canon(mid));
+}
+function followupNotes(rows2, offered2, all, names4, canon) {
+  const notes = [];
+  for (const row of Array.isArray(rows2) ? rows2 : []) {
+    const [ref, raw2] = row instanceof Map ? [row.get("ref"), row.get("needs")] : [];
+    if (typeof ref !== "string" || typeof raw2 !== "string") continue;
+    const need3 = strip(raw2);
+    if (needsModel(need3, offered2, all, names4, canon))
+      notes.push([
+        "followup needs a model that is not available",
+        `${ref} (needs ${need3})`,
+        `[note] followup ${ref} needs ${need3}, which is not available`
+      ]);
+  }
+  return notes;
+}
+function badPair(pair, provider3, model, names4, resolve103) {
+  if (provider3 === "" || provider3.includes(" ") || model === "" || pair.includes(";") || !PRINTABLE7.test(pair))
+    return true;
+  const joined4 = model.split(" ").filter(Boolean).slice(1).some((part) => part.includes(":") || names4.has(norm(part)));
+  return joined4 && !resolve103(model, true, true).some(Boolean);
+}
+function guardHygiene(model, providers, key3) {
+  const nonRatedSource = model.get("rating") !== "rated" && model.has("source");
+  const metered = model.get("pay_per_use") === true || providers.some(
+    (row) => row.get("pay_per_use") === true && norm(keyText(row.get("id")) ?? "") === key3
+  );
+  if (nonRatedSource || metered && !model.has("usage_usd_per_million"))
+    deferNow2("availability-dependent catalog hygiene needs Python");
+}
+function availabilityLines(pairs2, assets3, catalog, localIds, full) {
+  if (pairs2.length === 0) return [];
+  const models2 = catalogModels(catalog);
+  const resolve103 = resolver(catalog);
+  const names4 = new Set(models2.flatMap(modelNames).map(norm));
+  const canon = (raw2) => norm(keyText(resolve103(raw2, true, true)[0]?.get("id")) ?? raw2);
+  const notes = [];
+  const offered2 = /* @__PURE__ */ new Map();
+  const providers = pools(assets3);
+  for (const pair of pairs2) {
+    const at2 = pair.indexOf(":");
+    const provider3 = at2 < 0 ? "" : pair.slice(0, at2);
+    const mid = strip(pair.slice(at2 + 1));
+    if (badPair(pair, provider3, mid, names4, resolve103)) {
+      const shown10 = PRINTABLE7.test(pair) ? pair : pyRepr(pair);
+      notes.push([
+        "--available entry is not provider:model; ignored",
+        shown10,
+        `[note] --available entry ${shown10} is not provider:model; ignored`
+      ]);
+      continue;
+    }
+    const [model, ambiguous3] = resolve103(mid, true, true);
+    if (model === void 0 && !ambiguous3)
+      notes.push([
+        "uncataloged model in --available; run references/research-unrated.md",
+        pair,
+        `[note] --available model ${pair} is not in catalog; run references/research-unrated.md`
+      ]);
+    const key3 = norm(provider3);
+    const seen = offered2.get(key3) ?? /* @__PURE__ */ new Set();
+    seen.add(norm(keyText(model?.get("id")) ?? mid));
+    offered2.set(key3, seen);
+    if (model !== void 0) guardHygiene(model, providers, key3);
+  }
+  for (const row of providers) {
+    const id2 = keyText(row.get("id")) ?? "";
+    if (!offered2.has(norm(id2)))
+      notes.push([
+        "assets provider has no available model in --available",
+        id2,
+        `[note] assets provider ${id2} has no available model in --available`
+      ]);
+  }
+  const all = new Set([...offered2.values()].flatMap((seen) => [...seen]));
+  for (const id2 of localIds) {
+    if (!all.has(canon(id2)))
+      notes.push([
+        "catalog.local.yaml model is not in the available list",
+        id2,
+        `[note] catalog.local.yaml model ${id2} is not in the available list`
+      ]);
+  }
+  notes.push(...followupNotes(assets3.get("followups"), offered2, all, names4, canon));
+  return render2(notes, full);
+}
+var PRINTABLE7, CAP6, capped5, availablePairs;
+var init_check_available = __esm({
+  "src/commands/ops/check-available.ts"() {
+    "use strict";
+    init_entry();
+    init_yaml();
+    init_text2();
+    init_regex();
+    init_catalog();
+    init_exposed();
+    init_resolve();
+    init_text();
+    init_types();
+    PRINTABLE7 = pythonRegex(String.raw`^[ -~]*\Z`);
+    CAP6 = 10;
+    capped5 = (items2) => items2.length <= CAP6 ? items2 : [...items2.slice(0, CAP6), `… ${String(items2.length - CAP6)} more (rerun with --full)`];
+    availablePairs = (raw2) => raw2.split(",").map(strip).filter(Boolean);
+  }
+});
+
 // src/commands/ops/check-notes.ts
+import { isDeepStrictEqual as isDeepStrictEqual3 } from "node:util";
 function plainCatalog(run4) {
   try {
     return run4();
@@ -31861,7 +32525,7 @@ function preferenceWarnings(assets3, catalog, path2, full) {
   const avoided = entries2.flatMap((entry3) => {
     const [model, ambiguous3] = resolveModel(catalog, entry3);
     if (model !== void 0) return [];
-    if (!PRINTABLE7.test(path2)) deferNow2("the assets path needs Python");
+    if (!PRINTABLE8.test(path2)) deferNow2("the assets path needs Python");
     const reason2 = ambiguous3 ? "matches multiple catalog models" : "matches no catalog model";
     return [
       `preferences.models.avoid entry ${pyRepr(entry3)} ${reason2}; correct it to a catalog id or alias in ${path2} if unintended`
@@ -31872,14 +32536,25 @@ function preferenceWarnings(assets3, catalog, path2, full) {
     assets3.get("providers") ?? [],
     catalog
   );
-  const lines = capped5(avoided, full).map((note3) => `warning: ${note3}`);
+  const lines = capped6(avoided, full).map((note3) => `warning: ${note3}`);
   if (missing7.length > 0)
     lines.push(
-      "warning: approvals reference providers absent from assets: " + capped5(missing7, full).join(", ")
+      "warning: approvals reference providers absent from assets: " + capped6(missing7, full).join(", ")
     );
   return lines;
 }
-var CAP6, PRINTABLE7, RESET, WHEN, capped5;
+function retirementWarnings(assets3, example) {
+  const keys2 = retired.filter((key3) => {
+    const value5 = preference(assets3, key3);
+    return value5 !== void 0 && !isDeepStrictEqual3(value5, preference(example, key3));
+  });
+  if (keys2.length === 0) return [];
+  const names4 = keys2.map((key3) => `preferences.${key3}`).join(", ");
+  return [
+    `warning: retired keys will stop applying; remove from the assets YAML (and any mapping left empty): ${names4}`
+  ];
+}
+var CAP7, PRINTABLE8, RESET, WHEN, capped6, retired;
 var init_check_notes = __esm({
   "src/commands/ops/check-notes.ts"() {
     "use strict";
@@ -31890,8 +32565,9 @@ var init_check_notes = __esm({
     init_entry2();
     init_types();
     init_check_followups();
-    CAP6 = 10;
-    PRINTABLE7 = pythonRegex(String.raw`^[ -~]*\Z`);
+    init_check_available();
+    CAP7 = 10;
+    PRINTABLE8 = pythonRegex(String.raw`^[ -~]*\Z`);
     RESET = pythonRegex(
       String.raw`^reset(:([Ww]eekly|seven_day|five_hour|5h|7d|session|daily|1d|monthly))?\Z`
     );
@@ -31900,12 +32576,23 @@ var init_check_notes = __esm({
       ["risk", ["low", "medium", "high"]],
       ["role", ["implementer", "reviewer", "orchestrator"]]
     ]);
-    capped5 = (items2, full) => full || items2.length <= CAP6 ? items2 : [...items2.slice(0, CAP6), `… ${String(items2.length - CAP6)} more (rerun with --full)`];
+    capped6 = (items2, full) => full || items2.length <= CAP7 ? items2 : [...items2.slice(0, CAP7), `… ${String(items2.length - CAP7)} more (rerun with --full)`];
+    retired = [
+      "evidence_store",
+      "ledger.layout",
+      "ledger.usage_rotate_bytes",
+      "ledger.retention_enabled",
+      "ledger.retention_days",
+      "ledger.session_export_skip_ratio",
+      "review.repo_transfers",
+      "rebalance",
+      "release.notify"
+    ];
   }
 });
 
 // src/commands/ops/check-runtime.ts
-import { accessSync as accessSync6, constants as constants36, readFileSync as readFileSync36, statSync as statSync25 } from "node:fs";
+import { accessSync as accessSync6, constants as constants37, readFileSync as readFileSync36, statSync as statSync25 } from "node:fs";
 function alternateCheckAssets(path2, max, options) {
   const text14 = readIfPresent(path2, max);
   if (text14 === void 0) return deferNow2("catalog and assets checks need Python");
@@ -31926,7 +32613,7 @@ function sourceAvailable(engine) {
   try {
     const node = `${engine}/node_modules/.bin/node`;
     const pkg = `${engine}/node_modules/node`;
-    accessSync6(node, constants36.X_OK);
+    accessSync6(node, constants37.X_OK);
     const [shim, real] = [statSync25(node), statSync25(`${pkg}/bin/node`)];
     if (!shim.isFile() || shim.dev !== real.dev || shim.ino !== real.ino) return false;
     for (const name2 of SOURCES4.split(" "))
@@ -31956,11 +32643,11 @@ function runtimeNotes(preferences2, env, engine = engineDir(), options = {}) {
   const { defaultEngine = DEFAULT_ENGINE, allowPython = true } = options;
   const override = env.AO_ENGINE ?? "";
   const requested = override || (typeof pin2 === "string" ? pin2 : defaultEngine);
-  const refuse10 = (reason2) => allowPython ? deferNow2(reason2) : finish4(1, [], `error: ${reason2}
+  const refuse12 = (reason2) => allowPython ? deferNow2(reason2) : finish4(1, [], `error: ${reason2}
 `);
-  if (!allowPython && (pin2 === "python" || requested === "python")) refuse10(pythonRefusal(options));
+  if (!allowPython && (pin2 === "python" || requested === "python")) refuse12(pythonRefusal(options));
   const problem = runtimeProblem(pin2, native, env);
-  if (problem !== void 0) refuse10(problem);
+  if (problem !== void 0) refuse12(problem);
   if (!allowPython) return [];
   if (noteless(requested, env)) return [];
   if (!sourceAvailable(engine)) deferNow2("the engine sources need Python's note");
@@ -31986,36 +32673,50 @@ var init_check_runtime = __esm({
 });
 
 // src/commands/ops/check.ts
-function checkedAssets(full, now, every4, project5, read4, preloaded) {
+function checkedAssets(full, now, every4, project5, read4, preloaded, hasOffers = false) {
   const assets3 = preloaded ?? mapping(full, "catalog and assets checks need Python", MAX_LIST, project5 !== void 0, read4);
   const checked = project5?.(assets3) ?? assets3;
   const shipped = pinned("catalog.yaml", CATALOG_SHA, MAX_LIST);
-  const local2 = localCatalog(full, now, every4, MAX_LIST, read4);
+  const local2 = localCatalog(full, now, every4, MAX_LIST, read4, hasOffers);
   const catalog = local2?.catalog ?? shipped;
   const example = pinned("assets/assets.example.yaml", EXAMPLE_SHA, MAX_LIST);
   if (!plainAssets2(checked, example, catalog)) deferNow2("the assets file needs the full check");
   if (local2 === void 0 && now >= FRESH_UNTIL) deferNow2("a catalog index is stale");
-  return { assets: assets3, catalog, local: local2 };
+  return { assets: assets3, catalog, example, local: local2 };
 }
-function cleanCheck({ flags, on }, ctx, preloaded) {
-  if (flags.has("--now") || flags.has("--catalog")) deferNow2("these flags need Python");
+function cleanCheck({ flags, on }, ctx, preloaded, pairs2) {
+  if (["--now", "--catalog"].some((flag5) => flags.has(flag5))) deferNow2("these flags need Python");
   const now = ctx.now?.() ?? Date.now();
   const path2 = assetsFile(ctx, flags.get("--assets"));
   const full = fromCwd(ctx.cwd, path2);
-  const { assets: assets3, catalog, local: local2 } = checkedAssets(
+  const { assets: assets3, catalog, example, local: local2 } = checkedAssets(
     full,
     now,
     on.has("--full"),
+    pairs2 === void 0 ? void 0 : availableAssets,
     void 0,
-    void 0,
-    preloaded
+    preloaded,
+    (pairs2?.length ?? 0) > 0
   );
   const warnings = preferenceWarnings(assets3, catalog, path2, on.has("--full"));
   const notes = runtimeNotes(assets3.get("preferences"), ctx.env, void 0, ctx.runtimeOptions);
-  const quiet = plainPolicy(ctx) && plainAccounts(ctx, assets3.get("providers") ?? []) && recentInstall(ctx, flags.get("--lockfile"), now) && currentGh(ctx);
+  const discovery2 = pairs2 === void 0 ? [] : availabilityLines(pairs2, assets3, catalog, local2?.ids ?? [], on.has("--full"));
+  if (!(plainAccounts(ctx, assets3.get("providers") ?? [], pairs2 !== void 0) && recentInstall(ctx, flags.get("--lockfile"), now) && plainPolicy(ctx)))
+    return deferNow2("host report");
+  const gh = ghWarning(ctx);
+  if (pairs2 === void 0 && gh.length > 0) return deferNow2("host report");
   const ok2 = "ok: catalog and assets valid";
-  const lines = [...local2?.lines ?? [], ...warnings, ok2, ...notes];
-  return quiet ? handled2(0, lines) : deferNow2("host report");
+  const lines = [
+    ...local2?.warnings ?? [],
+    ...gh,
+    ...discovery2,
+    ...local2?.lineage ?? [],
+    ...warnings,
+    ...retirementWarnings(assets3, example),
+    ok2,
+    ...notes
+  ];
+  return handled2(0, lines);
 }
 function runCheck(argv, ctx) {
   return opsResult(() => {
@@ -32027,8 +32728,9 @@ function runCheck(argv, ctx) {
     const previous = parsed4.flags.get("--previous-discovery");
     if (available2 === void 0 && previous === void 0)
       return plainCatalog(() => cleanCheck(parsed4, ctx, preloaded));
+    if (available2 !== void 0 && !available2.startsWith("@") && previous === void 0)
+      return plainCatalog(() => cleanCheck(parsed4, ctx, preloaded, availablePairs(available2)));
     if (available2 === void 0 || !available2.startsWith("@")) {
-      if (previous === void 0) return deferNow2("--available pairs need Python");
       return rejected("--previous-discovery", `${previous} (requires --available @discovery.json)`);
     }
     const path2 = available2.slice(1).trimStart();
@@ -32064,13 +32766,13 @@ var init_check = __esm({
     };
     MAX_LIST = 1 << 20;
     CATALOG_SHA = "82e0c58e3ac6274372b791fc672017bd47925f5fd754a3d979f05dfd7d96184c";
-    EXAMPLE_SHA = "1b60b4247ad5f9de13fd9c8418fd965d42261a93bfd4328e212095a39204d427";
+    EXAMPLE_SHA = "eff0aeb4204260bbca1021c116277d5542372460c05279da4f8c90c7bfdded83";
     FRESH_UNTIL = Date.parse("2026-11-20T00:00:00Z") + 89 * 864e5;
   }
 });
 
 // src/commands-routing/select-ledger.ts
-import { closeSync as closeSync33 } from "node:fs";
+import { closeSync as closeSync34 } from "node:fs";
 import { join as join57 } from "node:path";
 function* fdLines(fd, path2, seen = { pos: 0 }) {
   for (const line4 of linesOf(fd, path2, { fail: failDefer }, seen)) yield line4.text;
@@ -32082,7 +32784,7 @@ function* archiveLines2(archives) {
     try {
       yield* fdLines(segment3.fd, path2, seen);
     } finally {
-      closeSync33(segment3.fd);
+      closeSync34(segment3.fd);
     }
   }
 }
@@ -32134,7 +32836,7 @@ function readUnjournaled(ledger2, direct, env, afterRead) {
       deferNow5("ledger rotated while reading");
     return result;
   } finally {
-    if (active !== void 0) closeSync33(active.fd);
+    if (active !== void 0) closeSync34(active.fd);
   }
 }
 function loadSelectLedger(folder, env, journal, afterRead) {
@@ -32145,7 +32847,7 @@ function loadSelectLedger(folder, env, journal, afterRead) {
     const loaded = journal.scanLedger(ledger2, (scan5) => {
       const result = readRows(
         scan5.archives,
-        streamLedgerLines(scan5.readActiveChunks(), deferNow5, () => {
+        streamLedgerLines(scan5.readActiveChunks(), failDefer, () => {
           pendingDefer = "the ledger lacks a final newline";
           journal.addCheck(() => false);
         }),
@@ -32330,10 +33032,10 @@ function flattenAliases(assets3) {
   const providers = assets3.get("providers");
   for (const pool2 of Array.isArray(providers) ? providers : []) {
     if (!(pool2 instanceof Map)) continue;
-    const aliases2 = pool2.get("aliases");
-    if (!(aliases2 instanceof Map)) continue;
+    const aliases3 = pool2.get("aliases");
+    if (!(aliases3 instanceof Map)) continue;
     const all = [];
-    aliases2.forEach((group3, name2) => {
+    aliases3.forEach((group3, name2) => {
       if (!HARNESS_ID.test(name2) || !Array.isArray(group3)) deferNow5("provider aliases by harness");
       for (const alias of group3) {
         if (typeof alias !== "string") deferNow5("invalid provider alias");
@@ -32353,10 +33055,10 @@ function projectSelectionAssets(assets3) {
   const ledger2 = preference(assets3, "ledger");
   const prefs = assets3.get("preferences");
   const checked = new Map(assets3);
-  const aliases2 = preference(assets3, "ledger.repo_aliases");
-  if (prefs instanceof Map && ledger2 instanceof Map && aliases2 instanceof Map) {
-    aliases2.forEach((value5, key3) => {
-      if (!key3 || typeof value5 !== "string" || !value5 || aliases2.has(value5))
+  const aliases3 = preference(assets3, "ledger.repo_aliases");
+  if (prefs instanceof Map && ledger2 instanceof Map && aliases3 instanceof Map) {
+    aliases3.forEach((value5, key3) => {
+      if (!key3 || typeof value5 !== "string" || !value5 || aliases3.has(value5))
         deferNow5("repository alias chain");
     });
     const copy3 = copyMap(ledger2);
@@ -32511,7 +33213,7 @@ var init_turn_hooks = __esm({
 });
 
 // src/commands/review/node-round-helpers.ts
-import { accessSync as accessSync7, constants as constants37, existsSync as existsSync9, readFileSync as readFileSync37, statSync as statSync26 } from "node:fs";
+import { accessSync as accessSync7, constants as constants38, existsSync as existsSync11, readFileSync as readFileSync37, statSync as statSync26 } from "node:fs";
 import { join as join60 } from "node:path";
 var SPACES3, CTRL, isStr, named8, defer7, isSet, wrapDefer, installedVersion, nowIso, DEFER, readAssetsFile;
 var init_node_round_helpers = __esm({
@@ -32551,7 +33253,7 @@ var init_node_round_helpers = __esm({
     nowIso = (v) => !isSet(v) ? wrapDefer(() => localStamp(/* @__PURE__ */ new Date())) : typeof v === "string" ? wrapDefer(() => flagStamp(v)) : defer7("--now is not a string");
     DEFER = "adjudicate,dirty,idempotency_key,forge_state,cap,close_and_redesign,brief,text_only".split(",");
     readAssetsFile = (path2, trackDecimals = false) => {
-      const text14 = existsSync9(path2) ? readFileSync37(path2, "utf8") : "";
+      const text14 = existsSync11(path2) ? readFileSync37(path2, "utf8") : "";
       const loaded = parseAssets(text14, path2, void 0, trackDecimals);
       return loaded.ok ? { map: loaded.assets, text: text14 } : defer7("assets could not be parsed");
     };
@@ -32605,8 +33307,8 @@ var init_defer_gate_ports = __esm({
 // src/commands-routing/defer-gate-io.ts
 import { lstatSync as lstatSync42, readFileSync as readFileSync38 } from "node:fs";
 function gateRepo(assets3, env) {
-  const aliases2 = repoAliases(assets3 ?? /* @__PURE__ */ new Map());
-  return itemRepo({ cwd: env.cwd, env: env.env }, (g) => aliasRepo(g, aliases2) ?? g) ?? deferNow5("repo name");
+  const aliases3 = repoAliases(assets3 ?? /* @__PURE__ */ new Map());
+  return itemRepo({ cwd: env.cwd, env: env.env }, (g) => aliasRepo(g, aliases3) ?? g) ?? deferNow5("repo name");
 }
 function precheckGate(t, stamp5) {
   const now = parseGateStamp(stamp5);
@@ -32636,7 +33338,7 @@ function precheckGate(t, stamp5) {
 }
 function recordDeferVerdict(t, now, digest3, notes, queued) {
   const ports = deferGatePorts(t.ledger, t.assets, t.env, notes);
-  const gate3 = (name2) => ({
+  const gate4 = (name2) => ({
     gate: name2,
     label: t.ref,
     repo: () => t.repo,
@@ -32646,8 +33348,8 @@ function recordDeferVerdict(t, now, digest3, notes, queued) {
     retryAfter: null,
     grants: /* @__PURE__ */ new Map()
   });
-  const pass = gate3(queued ? "defer" : "defer-work");
-  const hold5 = gate3(queued ? "defer-work" : "defer");
+  const pass = gate4(queued ? "defer" : "defer-work");
+  const hold5 = gate4(queued ? "defer-work" : "defer");
   recordGate(ports, pass, null);
   recordGate(ports, hold5, { reason: queued ? "pool-cap" : "usable-selection" });
 }
@@ -32810,7 +33512,7 @@ function openRegularAvailable(filePath, env, command4) {
     const info = fs15.statSync(fullPath);
     if (info.isDirectory()) failAvailableFile(filePath, env, command4);
     if (!regularBounded(info)) deferNow5("discovery file is special or oversized");
-    return fs15.openSync(fullPath, O_RDONLY7 | O_NONBLOCK7);
+    return fs15.openSync(fullPath, O_RDONLY8 | O_NONBLOCK8);
   } catch (error2) {
     const c = error2.code;
     if (c === "ENOENT" || c === "EACCES" || c === "EISDIR" || c === "ENOTDIR")
@@ -32881,9 +33583,9 @@ function badPairs(pairs2) {
   const bad = [];
   for (const pair of pairs2) {
     const cut = pair.indexOf(":");
-    const provider2 = cut < 0 ? "" : pair.slice(0, cut);
+    const provider3 = cut < 0 ? "" : pair.slice(0, cut);
     const model = cut < 0 ? "" : pair.slice(cut + 1).trim();
-    if (cut < 0 || provider2 === "" || spaced2.test(provider2) || model === "" || pair.includes(";"))
+    if (cut < 0 || provider3 === "" || spaced2.test(provider3) || model === "" || pair.includes(";"))
       bad.push(pair);
     else if (spaced2.test(model)) deferNow5("model display name needs the catalog");
   }
@@ -32899,14 +33601,14 @@ function parseRung(value5) {
   const sep5 = pair.includes(":") ? ":" : pair.includes("/") ? "/" : "";
   if (sep5 === "") return void 0;
   const cut = pair.indexOf(sep5);
-  const provider2 = pair.slice(0, cut).trim();
+  const provider3 = pair.slice(0, cut).trim();
   const model = pair.slice(cut + 1).trim();
-  const valid3 = provider2 !== "" && model !== "" && !spaced2.test(provider2) && EFFORTS4.includes(effort);
-  return valid3 ? { provider: provider2, model, effort } : void 0;
+  const valid3 = provider3 !== "" && model !== "" && !spaced2.test(provider3) && EFFORTS4.includes(effort);
+  return valid3 ? { provider: provider3, model, effort } : void 0;
 }
 function badPairsNote(bad) {
-  const shown9 = bad.length > 10 ? [...bad.slice(0, 10), `… ${bad.length - 10} more (rerun with --full)`] : bad;
-  return shown9.join(", ");
+  const shown10 = bad.length > 10 ? [...bad.slice(0, 10), `… ${bad.length - 10} more (rerun with --full)`] : bad;
+  return shown10.join(", ");
 }
 function trackedForm(flags) {
   return flags.get("--role") === "implementer" && !flags.has("--implementer") && !flags.has("--rubric");
@@ -32932,7 +33634,7 @@ function specialImplementer(flags) {
   if (flags.has("--surface-rule") || flags.has("--prefer-family")) return true;
   return flags.has("--plan") && !(flags.has("--ref") && (flags.has("--run-id") || flags.has("--implementer")));
 }
-var nonAscii2, fileNonAscii, spaced2, EFFORTS4, MAX_AVAILABLE_BYTES, O_NONBLOCK7, O_RDONLY7, utf815, regularBounded, offerReader;
+var nonAscii2, fileNonAscii, spaced2, EFFORTS4, MAX_AVAILABLE_BYTES, O_NONBLOCK8, O_RDONLY8, utf815, regularBounded, offerReader;
 var init_inputs = __esm({
   "src/commands-routing/inputs.ts"() {
     "use strict";
@@ -32947,7 +33649,7 @@ var init_inputs = __esm({
     spaced2 = pythonRegex(String.raw`\s`);
     EFFORTS4 = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
     MAX_AVAILABLE_BYTES = 1024 * 1024;
-    ({ O_NONBLOCK: O_NONBLOCK7, O_RDONLY: O_RDONLY7 } = fs15.constants);
+    ({ O_NONBLOCK: O_NONBLOCK8, O_RDONLY: O_RDONLY8 } = fs15.constants);
     utf815 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
     regularBounded = (s2) => s2.isFile() && s2.size <= MAX_AVAILABLE_BYTES;
     offerReader = (inputs2) => inputs2 === void 0 ? void 0 : (file2) => {
@@ -33025,8 +33727,8 @@ function requireNoPause2(home, ref) {
     if (plan.span === void 0) continue;
     const records = itemHolds(plan, itemsLayout(plan));
     if (records.size === 0) continue;
-    const snapshot = `${name2.slice(0, -".md".length)}.threads.json`;
-    if (!localRef.test(ref) || held(records, ref) || names4.includes(snapshot))
+    const snapshot2 = `${name2.slice(0, -".md".length)}.threads.json`;
+    if (!localRef.test(ref) || held(records, ref) || names4.includes(snapshot2))
       deferNow5("a plan may pause this item");
   }
 }
@@ -33071,9 +33773,9 @@ function requireQuietAssets(assets3, path2) {
   const avoid = preference(assets3, "models.avoid") ?? [];
   const floors = preference(assets3, "tier_floors") ?? /* @__PURE__ */ new Map();
   const declared2 = preference(assets3, "models");
-  const shaped3 = (declared2 === void 0 || declared2 === null || declared2 instanceof Map) && Array.isArray(avoid) && avoid.every((entry3) => typeof entry3 === "string" && printable6.test(entry3)) && floors instanceof Map && [...floors.values()].every((floor2) => typeof floor2 === "number");
+  const shaped4 = (declared2 === void 0 || declared2 === null || declared2 instanceof Map) && Array.isArray(avoid) && avoid.every((entry3) => typeof entry3 === "string" && printable6.test(entry3)) && floors instanceof Map && [...floors.values()].every((floor2) => typeof floor2 === "number");
   const approvals = ["approved_emergency", "approved_fast"];
-  if (!shaped3 || approvals.some((key3) => preference(assets3, key3) !== void 0))
+  if (!shaped4 || approvals.some((key3) => preference(assets3, key3) !== void 0))
     deferNow5("preferences need Python");
 }
 var printable6, POLICIES2, STATUSES, EFFORTS5, validEfforts, efforts4, modelEfforts2;
@@ -33185,10 +33887,10 @@ function busyEntries(raw2) {
       entries2.push({ key: key3, group: false, running: BigInt(running) });
       continue;
     }
-    const provider2 = key3.slice(0, slash).trim();
-    if (provider2 === "" || key3.slice(slash + 1).trim() === "")
+    const provider3 = key3.slice(0, slash).trim();
+    if (provider3 === "" || key3.slice(slash + 1).trim() === "")
       return invalid3("<provider>/<group>=<N>");
-    entries2.push({ key: provider2, group: true, running: BigInt(running) });
+    entries2.push({ key: provider3, group: true, running: BigInt(running) });
   }
   return entries2.length > 0 ? entries2 : refuse4("--pool-busy must list at least one <provider>=<N> entry", BUSY_NEXT);
 }
@@ -33201,8 +33903,8 @@ function poolLimits(flags, pairs2, host2) {
       "rerun defer with --pool-cap >= 1"
     );
   const raw2 = flags.get("--pool-busy");
-  const capped11 = /* @__PURE__ */ new Map();
-  if (typeof raw2 !== "string") return capped11;
+  const capped12 = /* @__PURE__ */ new Map();
+  if (typeof raw2 !== "string") return capped12;
   const busy2 = busyEntries(raw2);
   if (!Array.isArray(busy2)) return busy2;
   if (badPairs(pairs2).length === 0) {
@@ -33216,11 +33918,11 @@ function poolLimits(flags, pairs2, host2) {
         );
       if (group3) deferNow5("a quota group needs the catalog match");
       const id2 = pool2(key3);
-      if (running >= BigInt(typeof cap3 === "string" ? cap3 : 2) && running > (capped11.get(id2) ?? 0n))
-        capped11.set(id2, running);
+      if (running >= BigInt(typeof cap3 === "string" ? cap3 : 2) && running > (capped12.get(id2) ?? 0n))
+        capped12.set(id2, running);
     }
   }
-  return capped11;
+  return capped12;
 }
 function pathFlag(flags, name2) {
   const v = flags.get(name2);
@@ -33260,8 +33962,8 @@ function runDefer(argv, env) {
     const effective = given2.role || (given2.implementer !== "" ? "reviewer" : "implementer");
     const refusal4 = effective === "orchestrator" ? orchestratorRefusal(given2) : workerRefusal(given2, effective);
     if (refusal4 !== null) return refusal4;
-    const capped11 = poolLimits(flags, pairs2, host2);
-    if (!(capped11 instanceof Map)) return capped11;
+    const capped12 = poolLimits(flags, pairs2, host2);
+    if (!(capped12 instanceof Map)) return capped12;
     const bad = badPairs(pairs2);
     if (bad.length > 0)
       return handled5(1, [
@@ -33277,7 +33979,7 @@ function runDefer(argv, env) {
     const call = {
       ...given2,
       poolBusy: text6(flags, "--pool-busy") || null,
-      capped: capped11,
+      capped: capped12,
       ref: text6(flags, "--ref"),
       effective,
       ledger: ledgerFlag,
@@ -33468,23 +34170,23 @@ function requireDefaults2(host2, call) {
 }
 function shown6(pair, effort) {
   const at2 = pair.indexOf(":");
-  const provider2 = pair.slice(0, at2);
+  const provider3 = pair.slice(0, at2);
   const model = pair.slice(at2 + 1);
-  const separator6 = provider2.includes("/") || model.includes(":") ? ":" : "/";
-  return { rung: `${pair}@${effort}`, label: `${provider2}${separator6}${model} @ ${effort}` };
+  const separator6 = provider3.includes("/") || model.includes(":") ? ":" : "/";
+  return { rung: `${pair}@${effort}`, label: `${provider3}${separator6}${model} @ ${effort}` };
 }
 function effortStep(host2, call, pairs2) {
   requireDefaults2(host2, call);
   const {
-    current: { provider: provider2, model: mid, effort }
+    current: { provider: provider3, model: mid, effort }
   } = call;
-  const { catalog, resolve: resolve99, now } = host2;
+  const { catalog, resolve: resolve103, now } = host2;
   const { assets: assets3, poolId: poolId2 } = checkedView(host2.assets);
   const orchestrator = call.role === "orchestrator";
-  const pair = `${provider2}:${mid}`;
-  const [model] = resolve99(mid, false, true);
-  if (!model || model.get("id") !== mid || !pairs2.includes(pair) || poolId2(provider2) !== provider2 || pairs2.some(
-    (candidate) => candidate !== pair && poolId2(candidate.split(":")[0] ?? "") === poolId2(provider2) && resolve99(candidate.slice(candidate.indexOf(":") + 1), true, true)[0] === model
+  const pair = `${provider3}:${mid}`;
+  const [model] = resolve103(mid, false, true);
+  if (!model || model.get("id") !== mid || !pairs2.includes(pair) || poolId2(provider3) !== provider3 || pairs2.some(
+    (candidate) => candidate !== pair && poolId2(candidate.split(":")[0] ?? "") === poolId2(provider3) && resolve103(candidate.slice(candidate.indexOf(":") + 1), true, true)[0] === model
   ) || catalogSkip(model, orchestrator) !== void 0)
     deferNow5("escalation model route needs Python");
   if (call.role === "reviewer") {
@@ -33492,14 +34194,14 @@ function effortStep(host2, call, pairs2) {
     if (!author || stageOf(author, model) !== 1) deferNow5("reviewer independence needs Python");
   }
   const floor2 = taskFloor(call, host2);
-  const avoid = avoidMatch(assets3, resolve99);
+  const avoid = avoidMatch(assets3, resolve103);
   const emergency = emergencyEfforts(catalog);
-  const pool2 = poolId2(provider2);
-  const context = { assets: assets3, now, resolve: resolve99, floor: floor2, emergency, avoid, paced: false };
+  const pool2 = poolId2(provider3);
+  const context = { assets: assets3, now, resolve: resolve103, floor: floor2, emergency, avoid, paced: false };
   const usable2 = quota(context, `${pool2}:${mid}`, model, () => void 0);
   if (!usable2 || usable2.pool.get("id") !== pool2 || ![void 0, "default"].includes(usable2.pool.get("service_tier")))
     deferNow5("escalation offer restricted by pool policy");
-  const blocked2 = instanceBlocked(usable2.pool, emergency, mid, model, resolve99);
+  const blocked2 = instanceBlocked(usable2.pool, emergency, mid, model, resolve103);
   const rated = bestEffort(model, blocked2, floor2, orchestrator ? "high" : void 0);
   const scores2 = model.get("scores");
   const score = scores2 instanceof Map ? scores2.get(effort) : void 0;
@@ -33767,7 +34469,7 @@ var init_select_tail = __esm({
 
 // src/commands-routing/record-selection.ts
 import { resolve as resolve43 } from "node:path";
-import process19 from "node:process";
+import process20 from "node:process";
 function write2(call, host2, pick2, env, c) {
   if (host2.pendingDefer !== void 0) deferNow5(host2.pendingDefer);
   if (pick2.followup !== void 0) deferNow5("a follow-up would be written");
@@ -33776,7 +34478,7 @@ function write2(call, host2, pick2, env, c) {
   const where = { cwd: resolve43(env.cwd, call.repoDir ?? ""), env: env.env };
   if ((call.repoDir ?? "") !== "") requireRoot(where);
   const named9 = repoNamer(host2.assets, where);
-  if (env.env.TZ !== process19.env.TZ) deferNow5("the time zone needs Python");
+  if (env.env.TZ !== process20.env.TZ) deferNow5("the time zone needs Python");
   if (call.trackedImplementer && runId2 === void 0) {
     const pass = planGate(host2, call.ref, named9(""));
     if (!host2.journal.verify()) deferNow5("implementer selection inputs changed");
@@ -33888,8 +34590,8 @@ function supportedCells(layout) {
 function checkSelectionPlan(host2, env, name2, ref) {
   if (!ITEM_ID.test(ref)) deferNow5("selection plan requires a plain item ID");
   const path2 = selectedPath(host2, env, name2);
-  const snapshot = host2.journal.readFile(path2);
-  if (!path2.endsWith(".md") || snapshot.kind !== "file" || snapshot.symlink || snapshot.bytes[0] === 239 && snapshot.bytes[1] === 187 && snapshot.bytes[2] === 191)
+  const snapshot2 = host2.journal.readFile(path2);
+  if (!path2.endsWith(".md") || snapshot2.kind !== "file" || snapshot2.symlink || snapshot2.bytes[0] === 239 && snapshot2.bytes[1] === 187 && snapshot2.bytes[2] === 191)
     deferNow5("selection plan path needs Python");
   let file2;
   try {
@@ -33897,7 +34599,7 @@ function checkSelectionPlan(host2, env, name2, ref) {
   } catch {
     return deferNow5("selection plan path needs Python");
   }
-  if (!snapshot.bytes.equals(file2.base.bytes)) deferNow5("plan changed");
+  if (!snapshot2.bytes.equals(file2.base.bytes)) deferNow5("plan changed");
   if (file2.lines.some((line4) => line4.includes("<!-- orch:")))
     deferNow5("selection plan contains orchestration metadata");
   const layout = itemsLayout(file2);
@@ -34187,50 +34889,144 @@ var init_cap_update = __esm({
   }
 });
 
-// src/commands/review/glob.ts
-function escape2(text14) {
-  let source2 = "";
-  for (const char of text14) source2 += SPECIAL2.has(char) ? `\\${char}` : char;
-  return source2;
-}
-function classSource(glob, index2) {
-  const end = glob.indexOf("]", index2 + 1);
-  if (end <= index2 + 1 || glob.slice(index2 + 1, end).includes("/"))
-    return { source: "\\[", next: index2 + 1 };
-  const inner = glob.slice(index2 + 1, end);
-  return { source: `[${inner.startsWith("!") ? `^${inner.slice(1)}` : inner}]`, next: end + 1 };
-}
-function globSource(glob, subtree) {
-  let text14 = glob;
-  if (text14.endsWith("/")) text14 += "**";
-  else if (subtree && !hasGlobMagic(text14)) return `${escape2(text14)}(?:/.*)?\\Z`;
-  const one = (char = "") => char === "*" ? "[^/]*" : char === "?" ? "[^/]" : escape2(char);
-  let source2 = "";
-  for (let index2 = 0; index2 < text14.length; ) {
-    let part = { source: one(text14[index2]), next: index2 + 1 };
-    if (text14.startsWith("**/", index2)) part = { source: "(?:.*/)?", next: index2 + 3 };
-    else if (text14.startsWith("**", index2)) part = { source: ".*", next: index2 + 2 };
-    else if (text14[index2] === "[") part = classSource(text14, index2);
-    source2 += part.source;
-    index2 = part.next;
+// src/commands/landing/forge/ref-key.ts
+var LEGACY_PR_URL, POSITIVE, NUMBERED2, DIGITS4;
+var init_ref_key = __esm({
+  "src/commands/landing/forge/ref-key.ts"() {
+    "use strict";
+    init_yaml();
+    init_regex();
+    init_clean_ref();
+    init_report_text();
+    init_review_rows();
+    init_forge_item();
+    LEGACY_PR_URL = pythonRegex(
+      String.raw`^(https?)://(${REPO})/pull/([1-9][0-9]*)` + String.raw`(?:/(?:files|commits|checks|conversation|changes))?/?(?:[?#]\S*)?\Z`,
+      "i"
+    );
+    POSITIVE = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
+    NUMBERED2 = pythonRegex(String.raw`^(?:pr-|#)?[0-9]+\Z`, "i");
+    DIGITS4 = pythonRegex(String.raw`^[0-9]+\Z`);
   }
-  return `${source2}\\Z`;
-}
-function globRegExp(glob, subtree = true) {
-  return pythonRegex(`\\A(?:${globSource(glob, subtree)})`);
-}
-function globMatch(glob, path2, subtree = true) {
-  return globRegExp(glob, subtree).test(path2);
-}
-var SPECIAL2, MAGIC, hasGlobMagic, anyMatch;
-var init_glob = __esm({
-  "src/commands/review/glob.ts"() {
+});
+
+// src/commands/landing/legacy-item-refs.ts
+var short, decimal2, separators;
+var init_legacy_item_refs = __esm({
+  "src/commands/landing/legacy-item-refs.ts"() {
+    "use strict";
+    init_assets();
+    init_regex();
+    init_clean_ref();
+    init_projection();
+    init_review_identity();
+    init_reviewed_range();
+    init_forge_item();
+    init_ref_key();
+    init_identity();
+    init_review_exceptions();
+    short = pythonRegex(String.raw`^(?:#|pr[-_ #]+)([1-9][0-9]*)\Z`, "i");
+    decimal2 = pythonRegex(String.raw`^[0-9]+\Z`);
+    separators = pythonRegex("[^a-z0-9]+");
+  }
+});
+
+// src/commands/landing/preflight-args.ts
+var AUTHORITY, PATH, ITEM5, DIGITS5, ASCII3;
+var init_preflight_args = __esm({
+  "src/commands/landing/preflight-args.ts"() {
     "use strict";
     init_regex();
-    SPECIAL2 = new Set("()[]{}?*+|^$\\.");
-    MAGIC = ["*", "?", "["];
-    hasGlobMagic = (glob) => MAGIC.some((char) => glob.includes(char));
-    anyMatch = (patterns2, text14) => patterns2.some((pattern2) => pattern2.test(text14));
+    init_report_text();
+    init_args();
+    init_command2();
+    init_errors();
+    init_stop();
+    AUTHORITY = pythonRegex(String.raw`\A[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?\Z`);
+    PATH = pythonRegex(String.raw`\A[A-Za-z0-9_.~-]+(?:/[A-Za-z0-9_.~-]+)+\Z`);
+    ITEM5 = pythonRegex(String.raw`\A[1-9][0-9]*\Z`);
+    DIGITS5 = pythonRegex(String.raw`\A[0-9]+\Z`);
+    ASCII3 = pythonRegex(String.raw`\A[\x00-\x7f]*\Z`);
+  }
+});
+
+// src/commands/landing/preflight.ts
+function capTargetOptions(assets3, target3, reviewOptions2) {
+  const configured = preference(assets3, "review.post_cap_fix_review");
+  const value5 = configured === void 0 ? "never" : configured;
+  if (value5 !== "never" && value5 !== "once")
+    throw new LandingError("set preferences.review.post_cap_fix_review to never or once");
+  if (target3.error.includes("post_cap_fix_review")) throw new LandingError(target3.error);
+  const reviewable = target3.fresh && target3.error === "" && target3.rangeError === "";
+  return reviewOptions2(reviewable ? target3.policy : target3.capPolicy);
+}
+var init_preflight = __esm({
+  "src/commands/landing/preflight.ts"() {
+    "use strict";
+    init_assets();
+    init_outcome();
+    init_command2();
+    init_errors();
+    init_legacy_item_refs();
+    init_preflight_args();
+    init_stop();
+  }
+});
+
+// src/commands-routing/select-correction.ts
+import { resolve as resolve46 } from "node:path";
+function selectCorrection(range, target3, host2, env) {
+  if (!range.final) return void 0;
+  const options = capTargetOptions(host2.assets, target3, (policy3) => {
+    const review = policy3["Review-options"];
+    if (review !== null && typeof review === "object" && Object.hasOwn(review, "by_harness"))
+      deferNow5("scoped target review options");
+    const active = reviewOptions({ map: host2.assets, text: "" }, policy3);
+    if (correctionEnabled(active)) {
+      const input2 = host2.journal.readFile(resolve46(env.cwd, env.assetsPath));
+      if (input2.kind !== "file") deferNow5("review assets unavailable");
+      reviewOptions(
+        { map: host2.assets, text: new TextDecoder("utf-8", { fatal: true }).decode(input2.bytes) },
+        policy3
+      );
+    }
+    const { max_rounds: max_rounds2, round_counting: round_counting2, on_cap: on_cap2, post_cap_fix_review } = active;
+    if (typeof on_cap2 !== "string" || typeof post_cap_fix_review !== "string")
+      return deferNow5("final review correction policy");
+    return { max_rounds: max_rounds2, round_counting: round_counting2 ?? "patch", on_cap: on_cap2, post_cap_fix_review };
+  });
+  if (!correctionEnabled(options)) return void 0;
+  const { max_rounds, round_counting, on_cap } = options;
+  if (typeof max_rounds !== "number" || round_counting !== "patch" && round_counting !== "review")
+    return deferNow5("final review correction policy");
+  const budget = { max_rounds, round_counting, on_cap };
+  const pinned2 = target3.fresh && !target3.moved && target3.tip === range.base && range.base !== range.head;
+  return correctionHold(budget, pinned2, host2.journal);
+}
+function correctionHold(budget, pinned2, journal) {
+  return (rounds, subject) => {
+    if (!capped3(rounds, subject, budget)) return void 0;
+    if (pinned2 && rounds.every(
+      (row) => runKey(row.get("run_id")) === void 0 || ["base", "head", "implementer"].some((field6) => {
+        const value5 = row.get(field6);
+        return value5 === void 0 || value5 === null || value5 === "";
+      })
+    )) {
+      if (!journal.verify()) deferNow5("review inputs changed during select");
+      return "restore the ordinary review that exhausted max_rounds with its full range and implementer, then retry";
+    }
+    return deferNow5("final review correction policy");
+  };
+}
+var init_select_correction = __esm({
+  "src/commands-routing/select-correction.ts"() {
+    "use strict";
+    init_verdict_holds();
+    init_preflight();
+    init_outcome();
+    init_resolutions();
+    init_round_options();
+    init_types3();
   }
 });
 
@@ -34523,12 +35319,12 @@ function prepareRange(call, host2, root, env) {
   if (review !== null && typeof review === "object" && Object.hasOwn(review, "by_harness"))
     deferNow5("scoped target review options");
   const options = reviewOptions({ map: host2.assets, text: "" }, policy3);
-  if (range.final && options.post_cap_fix_review !== "never")
-    deferNow5("final review correction policy");
+  const correction = selectCorrection(range, target3, host2, env);
   const promoted = { ...call, range, risk: matched2 ? "high" : call.risk };
   return {
     call: promoted,
     lines,
+    correction,
     filter: () => matched2 && target3.fresh ? independent2(promoted, range, host2, options, target3) : promoted
   };
 }
@@ -34540,6 +35336,7 @@ var init_select_range = __esm({
     init_entry2();
     init_reviewer_identity();
     init_reviewer_view();
+    init_select_correction();
     init_select_target();
     init_types3();
   }
@@ -34575,7 +35372,7 @@ var init_select_early = __esm({
 function reviewInputs(initial, env) {
   const { host: host2, at: at2 } = loadHeldHost(initial, env);
   const prepared = prepareRange(initial, host2, at2?.root ?? env.repoRoot, env);
-  const held4 = selectHold(prepared.call, host2, env, at2);
+  const held4 = selectHold(prepared.call, host2, env, at2, prepared.correction);
   held4.advisories.unshift(...prepared.lines);
   return { host: host2, at: at2, prepared, held: held4 };
 }
@@ -34658,7 +35455,7 @@ var init_reviewer_select = __esm({
 
 // src/commands-routing/select-implementer.ts
 function ranked2(host2, pairs2, family2, surface) {
-  const { catalog, resolve: resolve99, now } = host2;
+  const { catalog, resolve: resolve103, now } = host2;
   const { assets: given2, shared, poolId: poolId2, rows: rows2 } = viewed2(host2.assets, host2.rows);
   checkView(given2);
   if (rows2.some((row, index2) => row !== host2.rows[index2]))
@@ -34666,17 +35463,17 @@ function ranked2(host2, pairs2, family2, surface) {
   if (pairs2.some((pair) => shared(pair) !== pair)) deferNow5("a harness alias needs resolution");
   const call = { complexity: "standard", risk: "low" };
   const grants = requireDefaults(given2, catalog, call, false, true);
-  const assets3 = cooled(given2, rows2, resolve99, now);
+  const assets3 = cooled(given2, rows2, resolve103, now);
   const floors = tierFloors(assets3);
   const floor2 = Number(floors.get("T2"));
   const context = {
     assets: assets3,
-    resolve: resolve99,
+    resolve: resolve103,
     now,
     floor: floor2,
     paced: floor2 >= Number(floors.get("T3")),
     emergency: emergencyEfforts(catalog),
-    avoid: avoidMatch(assets3, resolve99)
+    avoid: avoidMatch(assets3, resolve103)
   };
   const scan5 = {
     rows: [],
@@ -34701,7 +35498,7 @@ function ranked2(host2, pairs2, family2, surface) {
       );
     }
   penalize(scan5.rows);
-  const evidence = { rows: rows2, assets: assets3, catalog, resolve: resolve99, now: now.ms, ...call };
+  const evidence = { rows: rows2, assets: assets3, catalog, resolve: resolve103, now: now.ms, ...call };
   const lines = markHandbacks(scan5.rows, evidence);
   const original = [...scan5.rows];
   const sort = (offers2) => {
@@ -34940,7 +35737,7 @@ function selectItem(name2, flags, request2, resolved2, env) {
   return selectReviewer(initial, env, refresh2);
 }
 function resolveSelectOffers(flags, request2, env, stagedCache) {
-  const inputs2 = ITEM5.some((name2) => flags.has(name2)) ? selectJournal() : void 0;
+  const inputs2 = ITEM6.some((name2) => flags.has(name2)) ? selectJournal() : void 0;
   const explicit = flags.has("--available");
   const admitted = admitDiscovery({
     read: inputs2?.bytes,
@@ -35008,7 +35805,7 @@ function runSelect(argv, env) {
       return resolved2.held;
     const staged = stageSelectDiscovery(env);
     if (staged === void 0) return resolved2.held;
-    if (ITEM5.some((name2) => flags.has(name2))) deferNow5("item selection needs discovery refresh");
+    if (ITEM6.some((name2) => flags.has(name2))) deferNow5("item selection needs discovery refresh");
     const refreshed = resolveSelectOffers(flags, request2, env, staged);
     if ("held" in refreshed) return deferNow5("captured discovery cannot be admitted");
     const result = selectWithOffers(flags, request2, refreshed, env);
@@ -35020,7 +35817,7 @@ function runSelect(argv, env) {
   });
 }
 function itemFlag(flags, env) {
-  const item2 = ITEM5.find((name2) => flags.has(name2));
+  const item2 = ITEM6.find((name2) => flags.has(name2));
   if (item2 === void 0 || flags.has("--ref") || flags.has("--run-id")) return item2;
   if (env.repoRoot === "" || text6(flags, "--role") === "orchestrator")
     deferNow5(`${item2} needs Python`);
@@ -35093,7 +35890,7 @@ function evaluateSelection(flags, request2, resolved2, env) {
     resolved2.context.harness
   );
 }
-var ROLES5, NO_OFFERS, SELECT, ITEM5;
+var ROLES5, NO_OFFERS, SELECT, ITEM6;
 var init_select = __esm({
   "src/commands-routing/select.ts"() {
     "use strict";
@@ -35145,12 +35942,12 @@ var init_select = __esm({
       prefixes: "--help --full --base --head --final-review --fallback --below-tier --fail-on-low".split(" "),
       required: []
     };
-    ITEM5 = ["--ref", "--repo", "--repo-dir", "--run-id"];
+    ITEM6 = ["--ref", "--repo", "--repo-dir", "--run-id"];
   }
 });
 
 // src/commands-routing/escalate.ts
-import { resolve as resolve46 } from "node:path";
+import { resolve as resolve47 } from "node:path";
 function missing5(flags, catalog) {
   const role = text6(flags, "--role");
   if (text6(flags, "--ref") === "")
@@ -35199,7 +35996,7 @@ function matchOffer(pairs2, lookup3, rung2) {
 }
 function catalogRefusal(flags, pairs2, rung2, env) {
   try {
-    const catalog = loadCatalog(skillFile("catalog.yaml"), resolve46(env.cwd, env.assetsPath));
+    const catalog = loadCatalog(skillFile("catalog.yaml"), resolve47(env.cwd, env.assetsPath));
     const lookup3 = resolver(catalog);
     if (lookup3(rung2.model, true, true)[0] === void 0) return notInCatalog();
     const lacking = missing5(flags, catalog);
@@ -35296,7 +36093,7 @@ var init_entry7 = __esm({
 });
 
 // src/commands/selection/classify.ts
-import { resolve as resolve47 } from "node:path";
+import { resolve as resolve48 } from "node:path";
 function orchestratorTier(assets3, coordination) {
   const tiers = preference(assets3, "orchestrator.tiers");
   let tier2 = ["T1", "T2", "T3"][coordination] ?? "";
@@ -35332,7 +36129,7 @@ function runClassify(argv, env) {
     const total = size2 + uncertainty + deps + verification2;
     const complexity = total <= 1 ? "trivial" : total <= 3 ? "standard" : total <= 6 ? "hard" : "frontier";
     const risk = ["low", "medium", "high"][consequences] ?? "high";
-    const assets3 = readAssets(resolve47(env.cwd, flagText(flags, "--assets", env.assetsPath)));
+    const assets3 = readAssets(resolve48(env.cwd, flagText(flags, "--assets", env.assetsPath)));
     const overlays = assets3.get("harnesses");
     const none2 = overlays === void 0 || overlays instanceof Map && overlays.size === 0;
     if (!none2) deferNow2("harness preference overlays");
@@ -35364,7 +36161,7 @@ orch.py classify: error: ${message2}
 
 // src/commands/selection/severity.ts
 import { readFileSync as readFileSync40, statSync as statSync29 } from "node:fs";
-import { resolve as resolve48 } from "node:path";
+import { resolve as resolve49 } from "node:path";
 function regularFile(path2) {
   try {
     if (!statSync29(path2).isFile()) deferNow2("not a regular file");
@@ -35379,9 +36176,9 @@ function assetsFile2(flags, env) {
   const written2 = flagText(flags, "--assets", env.assetsPath);
   const parts2 = written2.split("/");
   if (parts2.includes("..") || ["", "."].includes(parts2.at(-1) ?? "")) deferNow2("assets path form");
-  const path2 = resolve48(env.cwd, written2);
+  const path2 = resolve49(env.cwd, written2);
   try {
-    if (regularFile(path2) && foreignDigit.test(readFileSync40(path2, "utf8")))
+    if (regularFile(path2) && foreignDigit.test(readFileSync40(path2, "utf8").replaceAll(commentLine, "")))
       deferNow2("non-ASCII digits");
   } catch {
     deferNow2("assets file is Python's to report");
@@ -35445,7 +36242,7 @@ function runSeverity(argv, env) {
     return handled2(0, scaleLines(assets3, env));
   });
 }
-var SCALE, asMap, foreignDigit;
+var SCALE, asMap, foreignDigit, commentLine;
 var init_severity = __esm({
   "src/commands/selection/severity.ts"() {
     "use strict";
@@ -35470,21 +36267,273 @@ var init_severity = __esm({
     ]);
     asMap = (value5) => value5 instanceof Map ? value5 : /* @__PURE__ */ new Map();
     foreignDigit = pythonRegex(String.raw`(?![0-9])\d`);
+    commentLine = pythonRegex(
+      String.raw`^[ \t]*#[^\x00-\x08\x0a-\x1f\x85\u2028\u2029]*`,
+      "gm"
+    );
+  }
+});
+
+// src/commands/selection/policy-links.ts
+import { lstatSync as lstatSync47, readlinkSync as readlinkSync6, statSync as statSync30 } from "node:fs";
+import { relative as relative2, resolve as resolve50 } from "node:path";
+function linkedPath(target3) {
+  const path2 = target3.split("#", 1).join("");
+  try {
+    const decoded3 = path2.includes("%") ? decodeURIComponent(path2) : path2;
+    if (!decoded3.includes("\0")) return decoded3;
+  } catch {
+  }
+  return deferNow2("link target needs Python");
+}
+function realPath2(path2) {
+  const rest = path2.split("/").toReversed();
+  const seen = /* @__PURE__ */ new Map();
+  const open3 = [];
+  let at2 = "/";
+  while (rest.length > 0 || open3.length > 0) {
+    const last = open3.at(-1);
+    if (last !== void 0 && rest.length === last.depth) {
+      seen.set(last.link, at2);
+      open3.pop();
+      continue;
+    }
+    const name2 = rest.pop() ?? "";
+    if (name2 === "" || name2 === ".") continue;
+    if (name2 === "..") {
+      at2 = resolve50(at2, "..");
+      continue;
+    }
+    const next2 = at2 === "/" ? `/${name2}` : `${at2}/${name2}`;
+    if (seen.has(next2)) {
+      at2 = seen.get(next2) ?? next2;
+      continue;
+    }
+    const target3 = linkTarget2(next2);
+    if (target3 === void 0) {
+      at2 = next2;
+      continue;
+    }
+    if (target3.includes("�")) deferNow2("link target needs Python");
+    if (target3.startsWith("/")) at2 = "/";
+    seen.set(next2, void 0);
+    open3.push({ link: next2, depth: rest.length });
+    rest.push(...target3.split("/").toReversed());
+  }
+  return at2;
+}
+function linkTarget2(path2) {
+  try {
+    return lstatSync47(path2).isSymbolicLink() ? readlinkSync6(path2) : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function kindOf(path2) {
+  try {
+    const info = statSync30(path2);
+    return info.isFile() ? "file" : info.isDirectory() ? "directory" : "other";
+  } catch {
+    return void 0;
+  }
+}
+function linkErrors(key3, text14, dir, source2) {
+  const root = realPath2(dir);
+  const base = resolve50(dir, source2, "..");
+  const errors = [];
+  for (const match of text14.replaceAll(codeSpan, "").matchAll(link2)) {
+    const target3 = match[1] ?? "";
+    if (elsewhere.test(target3)) continue;
+    const path2 = linkedPath(target3);
+    const places = path2.startsWith("/") ? [resolve50(root, "." + path2)] : [resolve50(base, path2), resolve50(root, path2)];
+    const inside2 = places.filter((place2) => !relative2(root, realPath2(place2)).startsWith(".."));
+    if (!inside2.some((place2) => kindOf(place2) !== void 0))
+      errors.push(`${key3}: broken link ${pyRepr(target3)} (not found in repo)`);
+    else if (path2.split("/").at(-1) === "SKILL.md" && !inside2.some((place2) => kindOf(place2) === "file"))
+      errors.push(`${key3}: linked SKILL.md does not exist: ${pyRepr(target3)}`);
+  }
+  return errors;
+}
+var link2, codeSpan, elsewhere;
+var init_policy_links = __esm({
+  "src/commands/selection/policy-links.ts"() {
+    "use strict";
+    init_entry();
+    init_regex();
+    init_types();
+    link2 = pythonRegex(String.raw`!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)`, "g");
+    codeSpan = pythonRegex("`[^`\n]*`", "g");
+    elsewhere = pythonRegex(String.raw`^(?:[A-Za-z][A-Za-z0-9+.-]*:|//)`);
+  }
+});
+
+// src/commands/selection/policy-check.ts
+import { readFileSync as readFileSync41 } from "node:fs";
+function plainValue2(path2, key3, value5) {
+  if (value5 === void 0) return;
+  const optional3 = typeof value5 === "number" ? "" : "?";
+  const plain10 = pythonRegex(
+    String.raw`^[ \t]*(?:- )?${key3}:(?:[ \t]+(?:[0-9]+|[A-Za-z]+))${optional3}[ \t]*(?:#.*)?\Z`
+  );
+  const lines = splitLines(readFileSync41(path2, "utf8"));
+  if (lines.some((line4) => line4.includes(key3) && !plain10.test(line4))) deferNow2("number spelling");
+}
+function plainMarkup(path2, assets3) {
+  const floats = [];
+  if (!regularFile(path2)) return floats;
+  const text14 = readFileSync41(path2, "utf8");
+  modelledText(text14.replaceAll(commentLine, ""));
+  const markup = () => {
+    const words4 = splitLines(text14).map(stripComment).join("\n");
+    const seen = words4.split("preferences").length - 1;
+    if (repairable.test(words4) || seen > Number(assets3.has("preferences")))
+      deferNow2("assets markup needs Python");
+  };
+  const number4 = (raw2) => {
+    if (raw2.includes(".")) floats.push(Number(raw2));
+  };
+  const block3 = (content, below, indent) => {
+    const split3 = below !== void 0 && below[0] >= indent && below[1].startsWith(":");
+    if (ownLineFlow(content, "{") || split3 && !content.includes(":")) markup();
+  };
+  parseYaml(text14, { block: block3, discarded: markup, number: number4 });
+  return floats;
+}
+function plainScope(scope2) {
+  const preferences2 = scope2.get("preferences") ?? null;
+  return (preferences2 === null || isMap4(preferences2)) && !scope2.has("preference") && ![...scope2.keys()].some(isRetroKey) && ![...asMap(preferences2).keys()].some((key3) => key3 !== "retro" && isRetroKey(key3));
+}
+function mayHoldRetro(value5) {
+  if (typeof value5 === "string") return retroWord(value5);
+  if (Array.isArray(value5)) return value5.some(mayHoldRetro);
+  return [...asMap(value5)].some(([key3, item2]) => retroWord(key3) || mayHoldRetro(item2));
+}
+function holdsHarness(value5, harness, top) {
+  if (Array.isArray(value5)) return value5.some((item2) => holdsHarness(item2, harness, top));
+  return [...asMap(value5)].some(([name2, item2]) => {
+    const bare2 = name2.startsWith("harnesses.") ? name2.slice("harnesses.".length) : name2;
+    if (bare2 === harness && (top || bare2 !== name2 || mayHoldRetro(item2))) return true;
+    return bare2.startsWith(harness + ".") || holdsHarness(item2, harness, false);
+  });
+}
+function plainStructure(assets3, harness, floats) {
+  const harnesses = assets3.get("harnesses") ?? null;
+  if (!plainScope(assets3) || harnesses !== null && !isMap4(harnesses)) return false;
+  if (harness === void 0 || !assets3.has("harnesses")) return true;
+  const others = new Map(asMap(harnesses));
+  const own3 = others.get(harness);
+  others.delete(harness);
+  if (assets3.has(harness) || others.has("preferences")) return false;
+  if (holdsHarness(others, harness, true)) return false;
+  if ([...others.values()].some((scope2) => holdsHarness(scope2, harness, true))) return false;
+  if (own3 === void 0) return true;
+  const pools3 = assets3.get("providers");
+  const ids = (Array.isArray(pools3) ? pools3 : []).map((pool2) => asMap(pool2).get("id") ?? null).filter((id2) => id2 !== "");
+  return HARNESS_ID.test(harness) && isMap4(own3) && plainScope(own3) && plainOverlay(ids, floats)(own3);
+}
+function retroRepair(scope2, space3) {
+  const retro2 = asMap(scope2.get("preferences")).get("retro") ?? null;
+  if (retro2 === null) return [];
+  if (!isMap4(retro2)) return [`write ${space3} as a map`];
+  const unknown = [...retro2.keys()].filter((key3) => !RETRO_KEYS.includes(key3));
+  if (unknown.length > 0) {
+    const keys2 = unknown.map(pyRepr).toSorted().join(", ");
+    return [
+      `remove or correct unknown keys ${keys2} in ${space3} (valid keys: ${RETRO_KEYS.join(", ")})`
+    ];
+  }
+  const allowed = (key3, choices) => !retro2.has(key3) || oneOf9(...choices)(retro2.get(key3) ?? null);
+  if (!allowed("cap_exempt_severity", CAP_EXEMPT)) {
+    const field6 = `${space3}.cap_exempt_severity`;
+    const choices = CAP_EXEMPT.join(", ");
+    return [`error: ${field6}: expected ${choices}`, `set ${field6} to one of ${choices}`];
+  }
+  return allowed("default_lane", LANES) ? [] : [`fix ${space3}.default_lane`];
+}
+function retroPreferences(assets3, file2, written2, env) {
+  const floats = plainMarkup(file2, assets3);
+  let harness;
+  if (assets3.has("harnesses")) {
+    if (env.env === void 0) deferNow2("harness preference overlays");
+    harness = openThread({ cwd: env.cwd, assetsPath: env.assetsPath, env: env.env }).harness;
+  }
+  if (!plainStructure(assets3, harness, floats)) deferNow2("assets structure needs Python");
+  const lines = retroRepair(assets3, "preferences.retro");
+  if (lines.length === 0 && harness !== void 0) {
+    const own3 = asMap(asMap(assets3.get("harnesses")).get(harness));
+    lines.push(...retroRepair(own3, `harnesses.${harness}.preferences.retro`));
+  }
+  const repair2 = lines.pop();
+  if (repair2 === void 0) return [];
+  const rerun2 = orchCommand2("check", "--assets", written2);
+  return [...lines, action(`${repair2} in ${written2} and run ${rerun2}`)];
+}
+var orchCommand2, repairable, isMap4, oneOf9, shaped3, isRetroKey, overlayPreferences, effortKey2, provider2, plainOverlay, retroWord, RETRO_KEYS, CAP_EXEMPT, LANES;
+var init_policy_check = __esm({
+  "src/commands/selection/policy-check.ts"() {
+    "use strict";
+    init_entry();
+    init_yaml();
+    init_text2();
+    init_thread();
+    init_regex();
+    init_text3();
+    init_severity();
+    init_types();
+    init_policy_links();
+    orchCommand2 = (...words4) => ["orch.py", ...words4].map(shellQuote2).join(" ");
+    repairable = pythonRegex("retro|cap_exempt_severity|harnesses|preference(?!s)");
+    isMap4 = (value5) => value5 instanceof Map;
+    oneOf9 = (...names4) => (value5) => typeof value5 === "string" && names4.includes(value5);
+    shaped3 = (rules4) => (value5) => isMap4(value5) && [...value5].every(([key3, item2]) => Object.hasOwn(rules4, key3) && rules4[key3]?.(item2) === true);
+    isRetroKey = (key3) => ["retro", "retros", "cap_exempt_severity"].includes(key3) || key3.startsWith("retro.");
+    overlayPreferences = (value5) => {
+      if (!isMap4(value5)) return false;
+      if (["models", "approved_emergency", "approved_fast"].some((key3) => value5.has(key3))) return false;
+      if (!value5.has("review")) return true;
+      const review = value5.get("review");
+      const cross = asMap(review).get("cross_family_high_risk");
+      return isMap4(review) && [void 0, true, false, "strict"].some((choice) => choice === cross);
+    };
+    effortKey2 = (value5) => typeof value5 === "string" && value5.trim() !== "";
+    provider2 = shaped3({
+      service_tier: oneOf9("default", "fast", "fast-when-approved"),
+      effort_key: effortKey2
+    });
+    plainOverlay = (ids, floats) => shaped3({
+      providers: (value5) => isMap4(value5) && [...value5].every(([id2, item2]) => ids.includes(id2) && provider2(item2)),
+      preferences: overlayPreferences,
+      routines: shaped3({
+        tick: shaped3({
+          interval_minutes: (value5) => Number.isInteger(value5) && Number(value5) > 0 && !floats.includes(Number(value5))
+        })
+      }),
+      adapters: shaped3({
+        snapshot: oneOf9("codex", "t3"),
+        dispatch: oneOf9("t3", "claude", "codex", "normalized")
+      }),
+      discovery_command: () => true,
+      discovery_profile: () => true
+    });
+    retroWord = (word4) => word4 === "<<" || word4.startsWith("*") || word4.split(".").some(isRetroKey);
+    RETRO_KEYS = "advise_on_item_done|advise_on_land|bypass_severity|cap_exempt_severity|closed_dedup_days|default_lane|gate_manual_clear_ratio|gate_min_resolved|max_groups_per_day|min_gap_hours|reservation_hours|upstream_auto|upstream_new_cap_per_day".split("|");
+    CAP_EXEMPT = ["off", "critical", "high"];
+    LANES = ["direct", "reviewed-pr", "owner-decision"];
   }
 });
 
 // src/commands/selection/policy.ts
-import { readFileSync as readFileSync41, realpathSync as realpathSync31, statSync as statSync30 } from "node:fs";
-import { dirname as dirname47, join as join66, resolve as resolve49 } from "node:path";
+import { existsSync as existsSync12, readFileSync as readFileSync42, realpathSync as realpathSync31, statSync as statSync31 } from "node:fs";
+import { dirname as dirname47, join as join66, resolve as resolve51 } from "node:path";
 function inline(key3, items2) {
-  const shown9 = [];
+  const shown10 = [];
   for (const item2 of items2.slice(0, LIST_CAP2)) {
-    const used2 = shown9.reduce((sum, text14) => sum + Array.from(text14).length + 2, 0);
-    if (shown9.length > 0 && used2 + Array.from(item2).length + key3.length + 2 > 240) break;
-    shown9.push(item2);
+    const used2 = shown10.reduce((sum, text14) => sum + Array.from(text14).length + 2, 0);
+    if (shown10.length > 0 && used2 + Array.from(item2).length + key3.length + 2 > 240) break;
+    shown10.push(item2);
   }
-  const rest = items2.length - shown9.length;
-  return `${key3}: ${shown9.join("; ")}` + (rest > 0 ? `; ${more2(rest)}` : "");
+  const rest = items2.length - shown10.length;
+  return `${key3}: ${shown10.join("; ")}` + (rest > 0 ? `; ${more2(rest)}` : "");
 }
 function fieldLines(key3, raw2, dir, full) {
   const list6 = parseField(key3, raw2, dir).list;
@@ -35496,16 +36545,15 @@ function fieldLines(key3, raw2, dir, full) {
     `${key3}: ${full || points2.length <= 220 ? raw2 : points2.slice(0, 200).join("").trimEnd() + " … (rerun with --full)"}`
   ];
 }
-function report3(policy3, full) {
-  if (["Publish-mode", "Retro"].some((key3) => policy3.invalidFields.has(key3)))
-    deferNow2("repair line names orch.py");
-  const decision3 = policyDecision(policy3, "");
+function report3(policy3, dir, full) {
+  if (policy3.invalidFields.has("Retro")) deferNow2("repair line names orch.py");
+  const decision3 = policyDecision(policy3, orchCommand2("policy", "--check", "--repo", dir));
   const lines = [
-    ...capped6(
+    ...capped7(
       policy3.warnings.map((text14) => "warn: " + text14),
       full
     ),
-    ...capped6(
+    ...capped7(
       policy3.errors.map((text14) => "error: " + text14),
       full
     ),
@@ -35513,7 +36561,7 @@ function report3(policy3, full) {
   ];
   return [decision3.ok ? 0 : 1, lines];
 }
-function publishMode(policy3, requirement, full) {
+function publishMode(policy3, dir, requirement, full) {
   if (policy3.invalidFields.has("Publish-mode")) deferNow2("repair line names orch.py");
   const fallback = requirement === "yes" ? "ready+hold" : "queue-on-publish";
   let mode = policy3.fields.get("Publish-mode") ?? fallback;
@@ -35526,13 +36574,20 @@ function publishMode(policy3, requirement, full) {
   }
   lines.push(`PUBLISH_MODE: ${mode}`);
   if (policy3.errors.length === 0) return handled2(0, lines);
-  const [code, rest] = report3(policy3, full);
+  const [code, rest] = report3(policy3, dir, full);
   return handled2(code, [...lines, ...rest]);
 }
-function selectedPolicy2(dir, full) {
+function selectedPolicy2(dir, full, links = false) {
   const load4 = (at2) => {
-    const check4 = (key3, value5) => parseField(key3, value5, at2).errors;
-    return readPolicy(at2, check4, false, full);
+    const texts = [at2];
+    const seen = (text14) => void texts.push(text14.includes("\\u") ? "\0" : text14);
+    const check4 = (key3, value5, source2) => {
+      modelledText(...texts);
+      return links && PLAIN.includes(key3) ? linkErrors(key3, value5, at2, source2) : parseField(key3, value5, at2).errors;
+    };
+    const policy4 = readPolicy(at2, check4, false, full, seen);
+    modelledText(...texts);
+    return policy4;
   };
   let selected = dir;
   let policy3 = load4(dir);
@@ -35543,15 +36598,6 @@ function selectedPolicy2(dir, full) {
   if (policy3.errors.some((error2) => error2.startsWith("cannot read ")))
     deferNow2("unreadable policy text is Python's");
   return [selected, policy3];
-}
-function plainValue2(path2, key3, value5) {
-  if (value5 === void 0) return;
-  const optional3 = typeof value5 === "number" ? "" : "?";
-  const plain10 = pythonRegex(
-    String.raw`^[ \t]*(?:- )?${key3}:(?:[ \t]+(?:[0-9]+|[A-Za-z]+))${optional3}[ \t]*(?:#.*)?\Z`
-  );
-  const lines = splitLines(readFileSync41(path2, "utf8"));
-  if (lines.some((line4) => line4.includes(key3) && !plain10.test(line4))) deferNow2("number spelling");
 }
 function modelWindow(model, assetsPath3) {
   try {
@@ -35626,19 +36672,30 @@ function contextFlags2(flags, argv) {
   if (flags.has("--context-tokens") && (flags.has("--check") || flags.has("--review-required")))
     deferNow2("exclusive modes");
 }
+function requireCatalog(assetsPath3) {
+  if (!existsSync12(join66(dirname47(assetsPath3), "catalog.local.yaml"))) return;
+  const unproven = () => deferNow2("local catalog needs Python");
+  try {
+    loadCatalog(skillFile("catalog.yaml"), assetsPath3, (path2) => {
+      if (!statSync31(path2).isFile()) unproven();
+      const text14 = utf83.decode(readFileSync42(path2));
+      modelledText(text14);
+      return longNumber.test(text14) ? unproven() : text14;
+    });
+  } catch {
+    unproven();
+  }
+}
 function steeringInputs(flags, env) {
+  const host2 = env.env ?? process.env;
+  const harness = HARNESS_VARS.map((name2) => host2[name2] ?? "");
+  modelledText(env.cwd, env.assetsPath, ...harness, ...[...flags.values()].map(String));
   const steering = (name2) => name2.startsWith("GIT_") && !HARMLESS_GIT.test(name2);
-  if (Object.keys(env.env ?? process.env).some(steering)) deferNow2("GIT_* variables set");
+  if (Object.keys(host2).some(steering)) deferNow2("GIT_* variables set");
   if (String(flags.get("--repo") ?? "").startsWith("-")) deferNow2("option-like value");
 }
-function checkOnly(policy3, assets3) {
-  const preferences2 = assets3.get("preferences");
-  const retro2 = preferences2 instanceof Map ? preferences2.has("retro") : preferences2 !== void 0;
-  const linked = [...policy3.fields.values()].some((value5) => value5.includes("]("));
-  if (retro2 || linked || assets3.has("harnesses")) deferNow2("check verification");
-}
 function runPolicy(argv, env) {
-  return guarded2(() => {
+  return guardedUtf8(env, () => {
     const flags = readFlags(
       argv,
       [
@@ -35661,43 +36718,55 @@ function runPolicy(argv, env) {
     contextFlags2(flags, argv);
     steeringInputs(flags, env);
     const given2 = flagText(flags, "--repo", "");
-    const start = given2 === "" ? checkoutRoot(env.cwd) : resolve49(env.cwd, given2);
-    if (statSync30(start, { throwIfNoEntry: false })?.isDirectory() !== true)
+    if (oddRepo.test(given2)) deferNow2("--repo spelling needs Python");
+    const start = given2 === "" ? checkoutRoot(env.cwd) : resolve51(env.cwd, given2);
+    const spelled2 = given2.startsWith("/") ? given2 : `${env.cwd}/${given2}`;
+    if ([start, spelled2].some((at2) => kindOf(at2) !== "directory"))
       deferNow2("--repo is not a directory");
     if (flags.has("--context-tokens")) return contextRefresh(flags, start, env);
     if (flags.has("--context-window") || flags.has("--context-model"))
       return handled2(1, [action("use --context-window or --context-model with --context-tokens")]);
     const full = flags.has("--full");
-    const assets3 = readAssets(assetsFile2(flags, env));
-    const [dir, policy3] = selectedPolicy2(start, full);
-    if (flags.has("--check")) checkOnly(policy3, assets3);
-    if (typeof requirement === "string") return publishMode(policy3, requirement, full);
+    const path2 = assetsFile2(flags, env);
+    const assets3 = readAssets(path2);
+    const check4 = flags.has("--check");
+    if (check4) {
+      const written2 = flagText(flags, "--assets", env.assetsPath);
+      const lines = retroPreferences(assets3, path2, written2, env);
+      if (lines.length > 0) return handled2(1, lines);
+    }
+    requireCatalog(path2);
+    const [dir, policy3] = selectedPolicy2(start, full, check4);
+    if (typeof requirement === "string") return publishMode(policy3, dir, requirement, full);
     if (!policy3.found) return handled2(0, [policyDecision(policy3, "").line]);
     const fields4 = [...policy3.fields].flatMap(([key3, raw2]) => fieldLines(key3, raw2, dir, full));
-    const [code, rest] = report3(policy3, full);
+    const [code, rest] = report3(policy3, dir, full);
     return handled2(code, [`policy: ${policy3.source}`, ...fields4, ...rest]);
   });
 }
-var LIST_CAP2, more2, capped6, REFRESH, positive6, HARMLESS_GIT;
+var LIST_CAP2, more2, capped7, REFRESH, positive6, HARMLESS_GIT, longNumber, oddRepo, HARNESS_VARS;
 var init_policy4 = __esm({
   "src/commands/selection/policy.ts"() {
     "use strict";
     init_entry();
-    init_yaml();
     init_regex();
     init_entry2();
     init_io();
+    init_policy_check();
     init_policy_fields();
     init_severity();
     init_types();
     LIST_CAP2 = 10;
     more2 = (count8) => `… ${count8} more (rerun with --full)`;
-    capped6 = (items2, full) => full || items2.length <= LIST_CAP2 ? [...items2] : [...items2.slice(0, LIST_CAP2), more2(items2.length - LIST_CAP2)];
+    capped7 = (items2, full) => full || items2.length <= LIST_CAP2 ? [...items2] : [...items2.slice(0, LIST_CAP2), more2(items2.length - LIST_CAP2)];
     REFRESH = ["refresh_tokens", "refresh_percent"];
     positive6 = (value5) => Number.isInteger(value5) && Number(value5) > 0;
     HARMLESS_GIT = pythonRegex(
       String.raw`^GIT_(?:EDITOR|SEQUENCE_EDITOR|PAGER|ASKPASS|TERMINAL_PROMPT|MERGE_AUTOEDIT|AUTHOR_\w+|COMMITTER_\w+)\Z`
     );
+    longNumber = pythonRegex("[0-9]{640}");
+    oddRepo = pythonRegex(String.raw`^(?:~|//)`);
+    HARNESS_VARS = ["AGENT_ORCHESTRATION_HARNESS", "T3CODE_THREAD_ID", "CODEX_THREAD_ID"];
   }
 });
 
@@ -35767,7 +36836,7 @@ var init_command_gate = __esm({
 });
 
 // src/commands/selection/surface.ts
-import { resolve as resolve50 } from "node:path";
+import { resolve as resolve52 } from "node:path";
 function surfacePolicy(raw2) {
   const value5 = parseJson(raw2);
   if (typeof value5 !== "object" || value5 === null || Array.isArray(value5)) return null;
@@ -35793,7 +36862,7 @@ function hoursFrom(expected) {
 function surfaceAssets(cwd, path2) {
   if (path2.startsWith("~") || path2.endsWith("/") || path2.endsWith("/.") || path2.split("/").includes(".."))
     return deferNow2("surface assets path needs Python");
-  return resolve50(cwd, path2);
+  return resolve52(cwd, path2);
 }
 function surfaceRoot(env) {
   const gitEnv2 = env.env ?? process.env;
@@ -35966,14 +37035,14 @@ __export(slice_a_exports, {
   isSliceA: () => isSliceA,
   resolveEnv: () => resolveEnv
 });
-import { statSync as statSync31 } from "node:fs";
-import { resolve as resolve51 } from "node:path";
+import { statSync as statSync32 } from "node:fs";
+import { resolve as resolve53 } from "node:path";
 function isSliceA(command4) {
   for (const name2 of SLICE_A_COMMANDS) if (name2 === command4) return true;
   return false;
 }
 function checkoutRoot4(ctx) {
-  const cwd = resolve51(ctx.cwd);
+  const cwd = resolve53(ctx.cwd);
   const git4 = runGit(ctx.exec ?? spawnTextExec, ["rev-parse", "--show-toplevel"], {
     cwd,
     env: ctx.route.env,
@@ -35982,7 +37051,7 @@ function checkoutRoot4(ctx) {
   });
   if (git4.code === GIT_SPAWN_CODE || git4.code === GIT_TIMEOUT_CODE) return void 0;
   const top = git4.code === 0 ? git4.stdout.trim() : "";
-  return statSync31(top, { throwIfNoEntry: false })?.isDirectory() === true ? top : cwd;
+  return statSync32(top, { throwIfNoEntry: false })?.isDirectory() === true ? top : cwd;
 }
 function resolveEnv(ctx, needsRepo) {
   const { env } = ctx.route;
@@ -36070,8 +37139,44 @@ var init_slice_a = __esm({
   }
 });
 
+// src/commands/review/review-round-text.ts
+function isReviewRoundText(argv) {
+  const ref = argv[0] === "--text-only" ? argv.slice(1) : argv[argv.length - 1] === "--text-only" ? argv.slice(0, -1) : [];
+  const value5 = ref[0] ?? "";
+  return ref.length === 1 && value5.startsWith("--ref=") || ref.length === 2 && value5 === "--ref" && ref[1]?.startsWith("-") === false;
+}
+function runReviewRoundText({
+  cwd,
+  env
+}) {
+  if (!pythonOutputIsUtf8(env) || hasDroppedGitStateEnv(env))
+    return { status: "defer", reason: "review-round text inspection environment needs Python" };
+  try {
+    if (compatibility(checkoutRoot(cwd, env), env) === void 0) {
+      return {
+        status: "handled",
+        exitCode: 0,
+        stdout: "action: diff-check the text and record the result in the PR\n",
+        stderr: ""
+      };
+    }
+  } catch {
+    return { status: "defer", reason: "review-round compatibility check needs Python" };
+  }
+  return { status: "defer", reason: "review-round compatibility hold needs Python" };
+}
+var init_review_round_text = __esm({
+  "src/commands/review/review-round-text.ts"() {
+    "use strict";
+    init_entry();
+    init_text2();
+    init_io();
+    init_round_policy();
+  }
+});
+
 // src/commands/shared/namespace-specs.ts
-var ROLES6, RISKS3, MERGE_METHODS, REVIEW_RESULTS2, PATH, REQ, INT, SUPPRESS, RISK, METHOD, s, b, ap, al, COMMON3, IDEM, SCOPE_SPEC, REVIEW_ROUND_SPEC, LAND_CHECK_SPEC;
+var ROLES6, RISKS3, MERGE_METHODS, REVIEW_RESULTS2, PATH2, REQ, INT, SUPPRESS, RISK, METHOD, s, b, ap, al, COMMON3, IDEM, SCOPE_SPEC, REVIEW_ROUND_SPEC, LAND_CHECK_SPEC;
 var init_namespace_specs = __esm({
   "src/commands/shared/namespace-specs.ts"() {
     "use strict";
@@ -36079,7 +37184,7 @@ var init_namespace_specs = __esm({
     RISKS3 = ["low", "medium", "high"];
     MERGE_METHODS = ["squash", "merge", "rebase"];
     REVIEW_RESULTS2 = ["clean", "findings", "regression", "design-gap"];
-    PATH = { path: true };
+    PATH2 = { path: true };
     REQ = { required: true };
     INT = { int: true };
     SUPPRESS = { suppress: true };
@@ -36101,9 +37206,9 @@ var init_namespace_specs = __esm({
     });
     COMMON3 = [
       b("--full", "full"),
-      s("--assets", "assets", PATH),
+      s("--assets", "assets", PATH2),
       s("--now", "now"),
-      s("--catalog", "catalog", PATH)
+      s("--catalog", "catalog", PATH2)
     ];
     IDEM = s("--idempotency-key", "idempotency_key", SUPPRESS);
     SCOPE_SPEC = {
@@ -36118,7 +37223,7 @@ var init_namespace_specs = __esm({
         s("--max-files", "max_files", INT),
         s("--max-lines", "max_lines", INT),
         { flags: ["--expect"], dest: "expect", kind: "extend", path: true },
-        al(["--repo", "--repo-dir"], "repo", PATH),
+        al(["--repo", "--repo-dir"], "repo", PATH2),
         s("--role", "role", { choices: ROLES6 }),
         s("--task", "task", { choices: ["implementation", "confirmation"] }),
         s("--risk", "risk", RISK),
@@ -36127,7 +37232,7 @@ var init_namespace_specs = __esm({
         s("--ref", "ref"),
         s("--author", "author"),
         s("--author-role", "author_role", { choices: ["implementer", "orchestrator"] }),
-        s("--ledger", "ledger", PATH),
+        s("--ledger", "ledger", PATH2),
         IDEM
       ]
     };
@@ -36141,14 +37246,14 @@ var init_namespace_specs = __esm({
         s("--available", "available"),
         s("--selection", "selection"),
         al(["--repo", "--repo-name"], "repo"),
-        s("--repo-dir", "repo_dir", PATH),
+        s("--repo-dir", "repo_dir", PATH2),
         s("--ref", "ref", REQ),
         s("--run-id", "run_id"),
-        s("--forge-state", "forge_state", PATH),
+        s("--forge-state", "forge_state", PATH2),
         s("--result", "result", { choices: REVIEW_RESULTS2 }),
         ap("--finding-class", "finding_class"),
         { flags: ["--adjudicate"], dest: "adjudicate", kind: "append_opt" },
-        s("--from-report", "from_report", PATH),
+        s("--from-report", "from_report", PATH2),
         b("--self", "self_review"),
         b("--text-only", "text_only"),
         b("--brief", "brief"),
@@ -36171,8 +37276,8 @@ var init_namespace_specs = __esm({
         s("--risk", "risk", RISK),
         b("--wait-checks", "wait_checks"),
         s("--merge-method", "merge_method", METHOD),
-        s("--attestation", "attestation", PATH),
-        s("--ledger", "ledger", PATH),
+        s("--attestation", "attestation", PATH2),
+        s("--ledger", "ledger", PATH2),
         IDEM
       ]
     };
@@ -36191,22 +37296,22 @@ var init_namespace_specs = __esm({
         s("--ref", "ref", REQ),
         s("--risk", "risk", { required: true, choices: RISKS3 }),
         s("--available", "available"),
-        al(["--repo", "--repo-dir"], "repo", PATH),
+        al(["--repo", "--repo-dir"], "repo", PATH2),
         s("--base", "base"),
         s("--head", "head"),
-        s("--attestation", "attestation", PATH),
+        s("--attestation", "attestation", PATH2),
         s("--adapter", "adapter"),
-        s("--forge-state", "forge_state", PATH),
+        s("--forge-state", "forge_state", PATH2),
         s("--target", "target"),
-        s("--write-receipt", "write_receipt", PATH),
-        s("--receipt", "receipt", PATH),
+        s("--write-receipt", "write_receipt", PATH2),
+        s("--receipt", "receipt", PATH2),
         s("--operation", "operation", { choices: ["queue", "merge"] }),
         b("--wait-checks", "wait_checks"),
         { flags: ["--retry-removed"], dest: "retry_removed", kind: "store_opt" },
         s("--queue-confirmation", "queue_confirmation", { choices: ["pending", "not-admitted"] }),
         b("--status", "status"),
         s("--merge-method", "merge_method", METHOD),
-        s("--ledger", "ledger", PATH),
+        s("--ledger", "ledger", PATH2),
         s("--clear-followup", "clear_followup"),
         s("--entry", "entry"),
         IDEM
@@ -36216,8 +37321,8 @@ var init_namespace_specs = __esm({
 });
 
 // src/commands/shared/namespace.ts
-import { realpathSync as realpathSync32, statSync as statSync32 } from "node:fs";
-import { isAbsolute as isAbsolute19, resolve as resolve52 } from "node:path";
+import { realpathSync as realpathSync32, statSync as statSync33 } from "node:fs";
+import { isAbsolute as isAbsolute19, resolve as resolve54 } from "node:path";
 function initNamespace(spec4, harness) {
   const ns = { current_harness: harness, cmd: spec4.command };
   for (const action5 of spec4.actions) {
@@ -36246,7 +37351,8 @@ function readGlobalHarness(argv, command4) {
   deferNow("missing command");
 }
 function coerceValue(action5, value5) {
-  if (action5.dest === "ref" && value5.includes("://")) deferNow("--ref URL needs argparse");
+  if (action5.dest === "ref" && !REVIEW_ROUND_SPEC.actions.includes(action5) && value5.includes("://"))
+    deferNow("--ref URL needs argparse");
   if (action5.path === true && BLANK_RE.test(value5)) deferNow("blank path option");
   if (action5.int === true) {
     if (!INT_RE.test(value5)) deferNow("int needs argparse");
@@ -36334,10 +37440,10 @@ function normalizeCheckout(spec4, ns, env) {
     deferNow("checkout path needs argparse");
   }
   const cwd = env.cwd ?? globalThis.process.cwd();
-  const normalized = resolve52(cwd, expanded3);
+  const normalized = resolve54(cwd, expanded3);
   const probe5 = isAbsolute19(expanded3) ? expanded3 : `${cwd.endsWith("/") ? cwd : `${cwd}/`}${expanded3}`;
   try {
-    if (!statSync32(probe5).isDirectory()) deferNow("checkout is not a directory");
+    if (!statSync33(probe5).isDirectory()) deferNow("checkout is not a directory");
   } catch {
     deferNow("checkout missing or unreadable");
   }
@@ -36359,7 +37465,7 @@ function normalizeCheckout(spec4, ns, env) {
 }
 function parseWith(spec4, flags, argv, env) {
   let ok2;
-  const outcome2 = guarded(() => {
+  const outcome3 = guarded(() => {
     const { harness, start } = readGlobalHarness(argv, spec4.command);
     const ns = initNamespace(spec4, harness);
     const seen = /* @__PURE__ */ new Set();
@@ -36393,7 +37499,7 @@ function parseWith(spec4, flags, argv, env) {
     ok2 = ns;
     return { status: "handled", exitCode: 0, stdout: "", stderr: "" };
   });
-  return ok2 === void 0 ? outcome2 : { status: "ok", namespace: ok2 };
+  return ok2 === void 0 ? outcome3 : { status: "ok", namespace: ok2 };
 }
 function parseScope(argv, env = {}) {
   return parseWith(SCOPE_SPEC, SCOPE_FLAGS2, argv, env);
@@ -36499,7 +37605,7 @@ var init_scope_store = __esm({
 });
 
 // src/commands/review/scope-receipt.ts
-import { dirname as dirname49, join as join67, resolve as resolve53 } from "node:path";
+import { dirname as dirname49, join as join67, resolve as resolve55 } from "node:path";
 function scopeReceipt(a, ctx, root, git4, range, lines) {
   if (a.head === null) {
     const status6 = git4(["status", "--porcelain=v1", "--untracked-files=no"]);
@@ -36510,11 +37616,11 @@ function scopeReceipt(a, ctx, root, git4, range, lines) {
   try {
     const ap2 = assets2(a, ctx);
     const parsed4 = parsePme(a.author);
-    const catalog = loadCatalog(resolve53(ctx.cwd, catalogFile(a.catalog)), ap2);
+    const catalog = loadCatalog(resolve55(ctx.cwd, catalogFile(a.catalog)), ap2);
     const model = parsed4 && resolveImplementer(catalog, parsed4[1]);
     const config = readAssetsFile(ap2);
-    const aliases2 = repoAliases(config.map);
-    const repo4 = reviewCheckoutRepo({ cwd: root, env: ctx.env }, aliases2);
+    const aliases3 = repoAliases(config.map);
+    const repo4 = reviewCheckoutRepo({ cwd: root, env: ctx.env }, aliases3);
     if (!model || !isStr(repo4) || !isStr(a.ref) || !isStr(a.author_role))
       return fail3(missing6);
     const id2 = model.get("id");
@@ -36535,7 +37641,7 @@ function scopeReceipt(a, ctx, root, git4, range, lines) {
     };
     if (preference(config.map, "review.repo_transfers") !== void 0)
       return defer9("scope repo transfers");
-    const path2 = resolve53(ctx.cwd, named8(a.ledger) ?? join67(dirname49(ap2), "ledger.jsonl"));
+    const path2 = resolve55(ctx.cwd, named8(a.ledger) ?? join67(dirname49(ap2), "ledger.jsonl"));
     return recordScope(path2, config, ctx.env, row, a.now, lines);
   } catch {
     return defer9("scope author configuration");
@@ -36552,7 +37658,7 @@ var init_scope_receipt = __esm({
     init_node_round_helpers();
     init_review_identity();
     init_scope_store();
-    assets2 = (a, ctx) => resolve53(ctx.cwd, named8(a.assets) ?? assetsPath(ctx.env, ctx.home ?? ctx.env.HOME ?? ""));
+    assets2 = (a, ctx) => resolve55(ctx.cwd, named8(a.assets) ?? assetsPath(ctx.env, ctx.home ?? ctx.env.HOME ?? ""));
     defer9 = (reason2) => ({ status: "defer", reason: reason2 });
     fail3 = (message2) => ({
       status: "handled",
@@ -36566,12 +37672,12 @@ var init_scope_receipt = __esm({
 });
 
 // src/commands/review/scope-task.ts
-import { resolve as resolve54 } from "node:path";
+import { resolve as resolve56 } from "node:path";
 function brief(a, fields4, custom) {
-  const outcome2 = named8(a.outcome) ?? "";
+  const outcome3 = named8(a.outcome) ?? "";
   const stop2 = named8(a.stop) ?? "";
-  if (!isAscii4(outcome2) || !isAscii4(stop2)) return defer10("scope Unicode brief");
-  if ([outcome2, stop2].some((value5) => value5.trim() === "" || !isPrintable2(value5)))
+  if (!isAscii4(outcome3) || !isAscii4(stop2)) return defer10("scope Unicode brief");
+  if ([outcome3, stop2].some((value5) => value5.trim() === "" || !isPrintable2(value5)))
     return handled(1, [
       "action: pass a one-line --outcome and --stop criterion for the implementation brief"
     ]);
@@ -36581,7 +37687,7 @@ function brief(a, fields4, custom) {
   const implement = fields4.get("Implement");
   const review = fields4.get("Review");
   return handled(0, [
-    `Outcome: ${outcome2.trim()}`,
+    `Outcome: ${outcome3.trim()}`,
     `Stop criterion: ${stop2.trim()}`,
     `OWNER_LANGUAGE: ${fields4.get("Owner-language") ?? "the owner's message language"}`,
     ...implement === void 0 || implement === "" ? [] : [`Implement: ${implement}`],
@@ -36592,7 +37698,7 @@ function brief(a, fields4, custom) {
   ]);
 }
 function taskAssets(a, ctx) {
-  const path2 = resolve54(
+  const path2 = resolve56(
     ctx.cwd,
     named8(a.assets) ?? assetsPath(ctx.env, ctx.home ?? ctx.env.HOME ?? "")
   );
@@ -36668,7 +37774,7 @@ function parseNumstat(text14) {
     const path2 = named9 === "" ? tokens2[index2 + 1] : named9;
     if (path2 === void 0) throw new Error("incomplete numstat rename record");
     if (named9 === "") index2 += 2;
-    const counted = DIGITS4.test(added) && DIGITS4.test(deleted);
+    const counted = DIGITS6.test(added) && DIGITS6.test(deleted);
     changed2.set(path2, counted ? Number(added) + Number(deleted) : 0);
   }
   return changed2;
@@ -36687,11 +37793,11 @@ function flaggedLine(input2, groups, over) {
   if (flagged.length === 0 && over.length === 0) return "action: ok";
   const why = (path2) => groups.filter(([, paths]) => paths.includes(path2)).map(([label2]) => label2);
   const labeled = (path2) => `${path2} (${why(path2).join(", ") || "largest"})`;
-  const shown9 = input2.full ? flagged : flagged.map(labeled);
-  const more3 = `… ${shown9.length - TOP} more (rerun with --full)`;
-  const capped11 = input2.full || shown9.length <= TOP ? shown9 : [...shown9.slice(0, TOP), more3];
+  const shown10 = input2.full ? flagged : flagged.map(labeled);
+  const more3 = `… ${shown10.length - TOP} more (rerun with --full)`;
+  const capped12 = input2.full || shown10.length <= TOP ? shown10 : [...shown10.slice(0, TOP), more3];
   const budget = over.length > 0 ? `; over budget: ${over.join(", ")}` : "";
-  return `action: trim: ask the implementer to justify or drop: ${capped11.join(", ")}${budget}`;
+  return `action: trim: ask the implementer to justify or drop: ${capped12.join(", ")}${budget}`;
 }
 function scopeReport(input2) {
   const paths = [...input2.changed.keys()];
@@ -36758,7 +37864,7 @@ function reportDiff(git4, read4, request2, mergeBase, committed) {
   }
   return { code: 0, lines: scopeReport({ ...request2, mergeBase, changed: changed2 }) };
 }
-var MANIFEST_GLOBS, STRAY_GLOBS, STRAY_DIRS, TOP, DIGITS4, FIX, FETCH, NO_GIT, NOT_REPO, CHOOSE, HEAD_ACTION, manifestPatterns, strayPatterns, failure4, output, rank3, sorted, basename21, parents;
+var MANIFEST_GLOBS, STRAY_GLOBS, STRAY_DIRS, TOP, DIGITS6, FIX, FETCH, NO_GIT, NOT_REPO, CHOOSE, HEAD_ACTION, manifestPatterns, strayPatterns, failure4, output, rank3, sorted, basename21, parents;
 var init_scope = __esm({
   "src/commands/review/scope.ts"() {
     "use strict";
@@ -36771,7 +37877,7 @@ var init_scope = __esm({
     STRAY_GLOBS = "*.orig *.rej *.log .DS_Store *.tmp *.bak".split(" ");
     STRAY_DIRS = ["scratch", "tmp"];
     TOP = 5;
-    DIGITS4 = pythonRegex(String.raw`\A[0-9]+\Z`);
+    DIGITS6 = pythonRegex(String.raw`\A[0-9]+\Z`);
     FIX = "action: fix the --base or --repo argument and rerun scope";
     FETCH = "(run: git fetch origin; on a shallow clone run: git fetch --unshallow)";
     NO_GIT = ["error: git not found", "action: install git, then rerun scope"];
@@ -36790,12 +37896,12 @@ var init_scope = __esm({
 });
 
 // src/commands/review/scope-cli.ts
-import { readFileSync as readFileSync42, statSync as statSync33 } from "node:fs";
+import { readFileSync as readFileSync43, statSync as statSync34 } from "node:fs";
 import { join as join68 } from "node:path";
 function readUntracked(root, path2) {
   const target3 = join68(root, path2);
-  if (!statSync33(target3).isFile()) throw new Error("not a regular file");
-  return readFileSync42(target3);
+  if (!statSync34(target3).isFile()) throw new Error("not a regular file");
+  return readFileSync43(target3);
 }
 function readExpect(value5) {
   if (!Array.isArray(value5)) return [];
@@ -36855,7 +37961,7 @@ function runScopeCommand(argv, ctx) {
   });
   try {
     let range;
-    const outcome2 = runScope(
+    const outcome3 = runScope(
       git4,
       (path2) => readUntracked(root, path2),
       request2,
@@ -36863,17 +37969,17 @@ function runScopeCommand(argv, ctx) {
         range = { base: from, head: to };
       }
     );
-    if (outcome2.lines[0]?.includes("(criss-cross history)") === true) {
+    if (outcome3.lines[0]?.includes("(criss-cross history)") === true) {
       return defer11("scope criss-cross history needs Python");
     }
     if (receipt && range !== void 0) {
-      if (outcome2.code !== 0) return defer11("scope receipt diff failed");
-      return scopeReceipt(ns, ctx, root, git4, range, outcome2.lines);
+      if (outcome3.code !== 0) return defer11("scope receipt diff failed");
+      return scopeReceipt(ns, ctx, root, git4, range, outcome3.lines);
     }
     return {
       status: "handled",
-      exitCode: outcome2.code,
-      stdout: outcome2.lines.map((line4) => `${line4}
+      exitCode: outcome3.code,
+      stdout: outcome3.lines.map((line4) => `${line4}
 `).join(""),
       stderr: ""
     };
@@ -36904,9 +38010,18 @@ __export(slice_b_native_exports, {
   isSliceBNative: () => isSliceBNative
 });
 function dispatchSliceBNative(command4, argv, ctx) {
-  const route4 = routeCommand(command4, ctx.route);
+  const reviewText = command4 === "review-round" && isReviewRoundText(argv);
+  const route4 = routeCommand(
+    command4,
+    reviewText ? {
+      ...ctx.route,
+      nodeSlices: (ctx.route.nodeSlices ?? NODE_SLICES).filter((name2) => name2 !== command4)
+    } : ctx.route
+  );
   if (route4.runtime !== "native" && route4.runtime !== "node")
     return { status: "defer", reason: route4.reason };
+  if (reviewText)
+    return route4.runtime === "native" ? runReviewRoundText({ cwd: ctx.cwd, env: ctx.route.env }) : { status: "defer", reason: route4.reason };
   if (command4 !== "scope") return { status: "defer", reason: "not carried by the native binary" };
   try {
     return runScopeCommand(argv, {
@@ -36926,9 +38041,10 @@ var isSliceBNative;
 var init_slice_b_native = __esm({
   "src/slice-router/slice-b-native.ts"() {
     "use strict";
+    init_review_round_text();
     init_scope_cli();
     init_router();
-    isSliceBNative = (command4) => command4 === "scope";
+    isSliceBNative = (command4, argv = []) => command4 === "scope" || command4 === "review-round" && isReviewRoundText(argv);
   }
 });
 
@@ -37285,11 +38401,11 @@ var init_board_plans = __esm({
 });
 
 // src/host/plans.ts
-import { dirname as dirname50, join as join69, resolve as resolve55 } from "node:path";
+import { dirname as dirname50, join as join69, resolve as resolve57 } from "node:path";
 function openPlans(input2, assets3, dir, use = "board") {
-  const folder = resolve55(
+  const folder = resolve57(
     input2.cwd,
-    dir ?? join69(dirname50(resolve55(input2.cwd, input2.assetsPath)), "plans")
+    dir ?? join69(dirname50(resolve57(input2.cwd, input2.assetsPath)), "plans")
   );
   const plans = plansEntries(folder)?.filter(planFile).map((name2) => name2.slice(0, -3)).sort((a, b2) => Buffer.compare(Buffer.from(a), Buffer.from(b2))).map((slug2) => readPlan3(join69(folder, slug2 + ".md"), slug2, use, assets3?.board.folded));
   return { dir: folder, plans };
@@ -37315,9 +38431,9 @@ var init_plans2 = __esm({
 });
 
 // src/commands/board/board-json.ts
-import { dirname as dirname51, resolve as resolve56 } from "node:path";
+import { dirname as dirname51, resolve as resolve58 } from "node:path";
 function boardPageLanguage(env, assets3) {
-  const dir = dirname51(resolve56(env.cwd, env.assetsPath));
+  const dir = dirname51(resolve58(env.cwd, env.assetsPath));
   const files = plansEntries(dir) ?? [];
   if (files.some((name2) => name2 === "ledger.jsonl" || name2.startsWith("ledger.jsonl.")))
     deferNow2("board JSON ledger advisories need Python");
@@ -37406,8 +38522,8 @@ function page(data, decision3, warnings, plans, close3) {
     deferNow2("board JSON pagination needs Python");
   return handled2(0, [result]);
 }
-function boardPage(env, parsed4, pdir, language3, projection) {
-  const { views, skipped: skipped2, needsOwner, asked, close: close3, decision: decision3, advisory: advisory2, backlog } = projection;
+function boardPage(env, parsed4, pdir, language3, projection2) {
+  const { views, skipped: skipped2, needsOwner, asked, close: close3, decision: decision3, advisory: advisory2, backlog } = projection2;
   const plans = parsed4.flags.has("--exceptions") ? views.filter(
     (view2) => view2.stale || view2.plan.holds.length > 0 || view2.plan.rows === void 0 || close3.includes(view2.plan.slug) || view2.rows.some((row) => row.readiness === "blocked")
   ) : views;
@@ -37455,7 +38571,7 @@ var init_board_json = __esm({
 });
 
 // src/commands/board/read.ts
-import { closeSync as closeSync35, constants as constants39, fstatSync as fstatSync30, openSync as openSync33, readSync as readSync22 } from "node:fs";
+import { closeSync as closeSync36, constants as constants40, fstatSync as fstatSync31, openSync as openSync34, readSync as readSync23 } from "node:fs";
 function exactNumbers2(text14) {
   let depth = 0;
   for (let at2 = 0, quoted4 = false; at2 < text14.length; at2++) {
@@ -37479,18 +38595,18 @@ function exactNumbers2(text14) {
 function readState(path2, missing7) {
   let fd;
   try {
-    fd = openSync33(path2, constants39.O_RDONLY | constants39.O_NONBLOCK | constants39.O_NOFOLLOW);
+    fd = openSync34(path2, constants40.O_RDONLY | constants40.O_NONBLOCK | constants40.O_NOFOLLOW);
   } catch (error2) {
     if (missing7 !== void 0 && error2.code === "ENOENT")
       return { exists: false, bytes: Buffer.alloc(0), text: missing7 };
     return deferNow2("input cannot be opened");
   }
   try {
-    if (!fstatSync30(fd).isFile()) return deferNow2("input is not a regular file");
+    if (!fstatSync31(fd).isFile()) return deferNow2("input is not a regular file");
     const buffer = Buffer.alloc(READ_MAX + 1);
     let size2 = 0;
     for (let got = 1; got > 0 && size2 < buffer.length; size2 += got)
-      got = readSync22(fd, buffer, size2, buffer.length - size2, size2);
+      got = readSync23(fd, buffer, size2, buffer.length - size2, size2);
     if (size2 > READ_MAX) return deferNow2("input is too large");
     const bytes = buffer.subarray(0, size2);
     return { exists: true, bytes: Buffer.from(bytes), text: utf816.decode(bytes) };
@@ -37499,7 +38615,7 @@ function readState(path2, missing7) {
       return deferNow2("input is not readable UTF-8");
     throw error2;
   } finally {
-    closeSync35(fd);
+    closeSync36(fd);
   }
 }
 function readText3(path2, missing7) {
@@ -37565,14 +38681,14 @@ function readPages(paths, read4 = readJson) {
 function adapt(thread2) {
   const raw2 = own2(thread2, "status");
   const status6 = typeof raw2 === "string" ? raw2 : "unknown";
-  const outcome2 = OUTCOMES2.get(status6) ?? "unknown";
+  const outcome3 = OUTCOMES2.get(status6) ?? "unknown";
   const tasks = own2(thread2, "pendingBackgroundTasks");
   const waiting2 = own2(thread2, "blockedOnThreadWait") === true || Array.isArray(tasks) && tasks.some((task) => own2(map2(task), "awaited") === true);
   const row = {
     id: own2(thread2, "threadId") ?? null,
-    status: waiting2 ? "waiting" : STATUSES2.get(status6) ?? (outcome2 === "unknown" ? "unknown" : "idle"),
+    status: waiting2 ? "waiting" : STATUSES2.get(status6) ?? (outcome3 === "unknown" ? "unknown" : "idle"),
     last_activity_at: own2(thread2, "updatedAt") ?? null,
-    last_run_outcome: outcome2
+    last_run_outcome: outcome3
   };
   if (Array.isArray(tasks)) row.pending_background_work = tasks.length > 0;
   return { ...row, harness: "t3" };
@@ -37672,11 +38788,11 @@ function conversation(rows2, t3Snapshot = false, max = THREAD_ID_MAX) {
 }
 function dump(value5) {
   if (Array.isArray(value5)) return `[${value5.map(dump).join(", ")}]`;
-  if (isMap4(value5))
+  if (isMap5(value5))
     return `{${Object.entries(value5).map(([key3, entry3]) => `${JSON.stringify(key3)}: ${dump(entry3)}`).join(", ")}}`;
   return JSON.stringify(value5);
 }
-var UNREADABLE, STATUSES2, OUTCOMES2, CONVERSATION_STATUSES, CONVERSATION_OUTCOMES, WAIT_KINDS, workType, unicode2, portableStamp, yearPrefix, unzonedStamp, isMap4, map2, own2, isInt3;
+var UNREADABLE, STATUSES2, OUTCOMES2, CONVERSATION_STATUSES, CONVERSATION_OUTCOMES, WAIT_KINDS, workType, unicode2, portableStamp, yearPrefix, unzonedStamp, isMap5, map2, own2, isInt3;
 var init_listing = __esm({
   "src/commands/board/listing.ts"() {
     "use strict";
@@ -37707,8 +38823,8 @@ var init_listing = __esm({
     unzonedStamp = pythonRegex(
       String.raw`^[0-9]{4}(-?)[0-9]{2}\1[0-9]{2}(?:[^0-9Z][0-9]{2}(?::?[0-9]{2}){0,2}(?:[.,][0-9]+)?z?)?\Z`
     );
-    isMap4 = (value5) => typeof value5 === "object" && value5 !== null && !Array.isArray(value5);
-    map2 = (value5) => isMap4(value5) ? value5 : {};
+    isMap5 = (value5) => typeof value5 === "object" && value5 !== null && !Array.isArray(value5);
+    map2 = (value5) => isMap5(value5) ? value5 : {};
     own2 = (from, key3) => Object.hasOwn(from, key3) ? from[key3] : void 0;
     isInt3 = (value5) => Number.isInteger(value5);
   }
@@ -37766,7 +38882,7 @@ function load2(cell) {
   }
 }
 function isDecision(entry3) {
-  if (!isMap4(entry3) || !printable7(entry3.at) || !printable7(entry3.text)) return false;
+  if (!isMap5(entry3) || !printable7(entry3.at) || !printable7(entry3.text)) return false;
   if (Object.hasOwn(entry3, "question") && !printable7(entry3.question)) return false;
   const source2 = Object.hasOwn(entry3, "source") ? entry3.source : null;
   return source2 === null || printable7(source2);
@@ -37889,10 +39005,10 @@ import { spawnSync as spawnSync7 } from "node:child_process";
 import { randomBytes as randomBytes4 } from "node:crypto";
 import {
   accessSync as accessSync8,
-  closeSync as closeSync36,
-  constants as constants40,
-  lstatSync as lstatSync47,
-  openSync as openSync34,
+  closeSync as closeSync37,
+  constants as constants41,
+  lstatSync as lstatSync48,
+  openSync as openSync35,
   unlinkSync as unlinkSync8,
   writeSync as writeSync11
 } from "node:fs";
@@ -37908,7 +39024,7 @@ function findFlock() {
   return flock;
 }
 function checkLockFile(lock) {
-  const info = lstatSync47(lock, { throwIfNoEntry: false });
+  const info = lstatSync48(lock, { throwIfNoEntry: false });
   if (info !== void 0 && !info.isFile()) deferNow2("owner lock is not a regular file");
 }
 function touchLock(flock, lock) {
@@ -37922,12 +39038,12 @@ function writeTemp(dir, bytes) {
   const temp = join71(dir, ".orch-" + randomBytes4(6).toString("hex"));
   let fd;
   try {
-    fd = openSync34(temp, constants40.O_WRONLY | constants40.O_CREAT | constants40.O_EXCL, 384);
+    fd = openSync35(temp, constants41.O_WRONLY | constants41.O_CREAT | constants41.O_EXCL, 384);
     for (let done3 = 0; done3 < bytes.length; ) done3 += writeSync11(fd, bytes, done3);
-    closeSync36(fd);
+    closeSync37(fd);
     return temp;
   } catch (error2) {
-    if (fd !== void 0) closeSync36(fd);
+    if (fd !== void 0) closeSync37(fd);
     try {
       unlinkSync8(temp);
     } catch {
@@ -37983,7 +39099,7 @@ function casCommit(flock, path2, missing7, raw2, loaded, build2, errMsg) {
   for (let i = 0; i < CAS_RETRIES; i++) {
     const curRaw = i === 0 ? raw2 : readState(path2, missing7);
     const cur = i === 0 ? loaded : parseJson2(curRaw.text);
-    if (!isMap4(cur)) return errMsg;
+    if (!isMap5(cur)) return errMsg;
     const body = build2(cur);
     const out = casWrite(flock, path2, curRaw, body);
     if (out === "ok") return void 0;
@@ -38007,7 +39123,7 @@ function pyJson(value5, sortKeys = false) {
   if (value5 === null || typeof value5 === "boolean" || typeof value5 === "number")
     return JSON.stringify(value5);
   if (Array.isArray(value5)) return `[${value5.map((entry3) => pyJson(entry3, sortKeys)).join(", ")}]`;
-  if (isMap4(value5)) {
+  if (isMap5(value5)) {
     const entries2 = Object.entries(value5);
     if (sortKeys) entries2.sort(([a], [b2]) => cmpCodePoints(a, b2));
     else if (entries2.some(([k]) => INDEX_KEY.test(k)))
@@ -38027,7 +39143,7 @@ function pyRepr3(value5) {
     return deferNow2("error text needs Python");
   }
   if (Array.isArray(value5)) return `[${value5.map(pyRepr3).join(", ")}]`;
-  if (isMap4(value5))
+  if (isMap5(value5))
     return `{${Object.entries(value5).map(([k, v]) => `${pyRepr3(k)}: ${pyRepr3(v)}`).join(", ")}}`;
   return deferNow2("error text needs Python");
 }
@@ -38054,7 +39170,7 @@ var init_owner_lock = __esm({
     });
     canRun2 = (path2) => {
       try {
-        accessSync8(path2, constants40.X_OK);
+        accessSync8(path2, constants41.X_OK);
         return true;
       } catch {
         return false;
@@ -38064,7 +39180,7 @@ var init_owner_lock = __esm({
 });
 
 // src/commands/board/skill-version.ts
-import { readdirSync as readdirSync21, readFileSync as readFileSync43, realpathSync as realpathSync34 } from "node:fs";
+import { readdirSync as readdirSync21, readFileSync as readFileSync44, realpathSync as realpathSync34 } from "node:fs";
 import { dirname as dirname54, join as join72 } from "node:path";
 function readSkill(vars) {
   const cli = vars.AO_PYTHON_CLI ?? "";
@@ -38073,14 +39189,14 @@ function readSkill(vars) {
     if (cli.startsWith("/")) dir = dirname54(dirname54(realpathSync34(cli)));
   } catch {
   }
-  const match = VERSION_LINE.exec(readFileSync43(join72(dir, "SKILL.md"), "utf8"));
+  const match = VERSION_LINE.exec(readFileSync44(join72(dir, "SKILL.md"), "utf8"));
   if (match?.[1] === void 0) throw new Error("missing-version");
   const refs = join72(dir, "references");
   const isArc = (n) => n.startsWith("changelog-archive-") && n.endsWith(".md");
   const entries2 = /* @__PURE__ */ new Map();
   for (const name2 of ["changelog.md", ...readdirSync21(refs).filter(isArc).sort()]) {
     let last;
-    for (const line4 of readFileSync43(join72(refs, name2), "utf8").split(SPLITLINES)) {
+    for (const line4 of readFileSync44(join72(refs, name2), "utf8").split(SPLITLINES)) {
       const h = HEADING3.exec(line4);
       if (h?.[1] !== void 0) entries2.set(h[1], last = []);
       else if (last !== void 0 && line4.startsWith("- ")) last.push(line4.slice(2).trim());
@@ -38120,7 +39236,7 @@ function skillVersionNotes(vars, parsed4, pdir, opts, tracked) {
   let body;
   const compute = (cur) => {
     body = void 0;
-    if (!isMap4(cur)) return fail5("invalid skill versions");
+    if (!isMap5(cur)) return fail5("invalid skill versions");
     const stored = own2(cur, opts.mine);
     if (stored !== void 0 && stored !== null && ver(stored) === void 0)
       return fail5(`repair invalid version acknowledgement ${r(stored)} for ${r(opts.mine)}`);
@@ -38182,13 +39298,13 @@ import { createHash as createHash22 } from "node:crypto";
 import { join as join73 } from "node:path";
 function checkState(loaded, mine, path2) {
   const [r, err] = [pyRepr3, (msg) => failResult(`${msg} in ${path2}`)];
-  const days = isMap4(loaded) ? own2(loaded, "days") : void 0;
-  if (!isMap4(days) || Object.values(days).some((d) => typeof d !== "string" || !DAY2.test(d)))
+  const days = isMap5(loaded) ? own2(loaded, "days") : void 0;
+  if (!isMap5(days) || Object.values(days).some((d) => typeof d !== "string" || !DAY2.test(d)))
     return err(`repair invalid days value ${r(days ?? null)}`);
   const dels = own2(loaded, "owner_questions") ?? {};
-  if (!isMap4(dels)) return err(`repair invalid owner_questions value ${r(dels)}`);
+  if (!isMap5(dels)) return err(`repair invalid owner_questions value ${r(dels)}`);
   const prev = own2(dels, mine) ?? {};
-  if (!isMap4(prev)) return err(`repair invalid owner_questions entry ${r(prev)} for ${r(mine)}`);
+  if (!isMap5(prev)) return err(`repair invalid owner_questions entry ${r(prev)} for ${r(mine)}`);
   return { prev };
 }
 function prepareDelivery(pdir, pending2, nowSec, nowIso2, opts, limit3) {
@@ -38214,7 +39330,7 @@ function prepareDelivery(pdir, pending2, nowSec, nowIso2, opts, limit3) {
       }
       const fp = questionFp(row);
       const [hasPrev, entry3] = [Object.hasOwn(previous, key3), own2(previous, key3)];
-      const [ts, pfp] = isMap4(entry3) ? [stamped3(own2(entry3, "ts")), own2(entry3, "fingerprint")] : [];
+      const [ts, pfp] = isMap5(entry3) ? [stamped3(own2(entry3, "ts")), own2(entry3, "fingerprint")] : [];
       if (hasPrev && (ts === void 0 || !SHA256.test(String(pfp))))
         return failResult(
           `repair invalid delivery value ${pyRepr3(entry3)} for ${key3} in ${path2}`
@@ -38233,7 +39349,7 @@ function prepareDelivery(pdir, pending2, nowSec, nowIso2, opts, limit3) {
       current2[k] = { fingerprint: fp, ts: nowIso2 };
     if (pyJson(current2, true) !== pyJson(previous, true)) {
       const held4 = own2(cur, "owner_questions");
-      const nextDel = isMap4(held4) ? { ...held4 } : {};
+      const nextDel = isMap5(held4) ? { ...held4 } : {};
       if (Object.keys(current2).length > 0) nextDel[opts.mine] = current2;
       else delete nextDel[opts.mine];
       body = pyJson({ ...cur, owner_questions: nextDel }) + "\n";
@@ -38284,7 +39400,7 @@ var init_owner_delivery = __esm({
 });
 
 // src/commands/board/state.ts
-import { closeSync as closeSync37, constants as constants41, fstatSync as fstatSync31, openSync as openSync35, readSync as readSync23 } from "node:fs";
+import { closeSync as closeSync38, constants as constants42, fstatSync as fstatSync32, openSync as openSync36, readSync as readSync24 } from "node:fs";
 function checkCaller(vars, parsed4) {
   if (Object.keys(vars).some((name2) => STEERING.test(name2))) deferNow2("steering variable");
   if (lexical.test(pathFlag2(parsed4, "--plans-dir") ?? "")) deferNow2("path form needs Python");
@@ -38373,7 +39489,7 @@ function hasPythonConstant(text14) {
 function readClaimState(path2) {
   let fd;
   try {
-    fd = openSync35(path2, constants41.O_RDONLY | constants41.O_NONBLOCK | constants41.O_NOFOLLOW);
+    fd = openSync36(path2, constants42.O_RDONLY | constants42.O_NONBLOCK | constants42.O_NOFOLLOW);
   } catch (error2) {
     const code = error2.code;
     if (code === "ENOENT") return { days: {} };
@@ -38382,14 +39498,14 @@ function readClaimState(path2) {
   }
   let bytes;
   try {
-    const stat2 = fstatSync31(fd);
+    const stat2 = fstatSync32(fd);
     if (stat2.isDirectory()) throw new StateError("state is a directory");
     if (!stat2.isFile()) deferNow2("conversation state needs Python");
     const buffer = Buffer.alloc(READ_MAX2 + 1);
     let size2 = 0;
     for (let got = 1; got > 0 && size2 < buffer.length; size2 += got) {
       try {
-        got = readSync23(fd, buffer, size2, buffer.length - size2, size2);
+        got = readSync24(fd, buffer, size2, buffer.length - size2, size2);
       } catch {
         throw new StateError("unreadable state");
       }
@@ -38397,7 +39513,7 @@ function readClaimState(path2) {
     if (size2 > READ_MAX2) deferNow2("conversation state needs Python");
     bytes = Buffer.from(buffer.subarray(0, size2));
   } finally {
-    closeSync37(fd);
+    closeSync38(fd);
   }
   let text14;
   try {
@@ -38420,8 +39536,8 @@ function readClaimState(path2) {
 }
 function nextState2(path2, when) {
   const state = readClaimState(path2);
-  const days = isMap4(state) ? own2(state, "days") : void 0;
-  if (!isMap4(days)) throw new StateError("invalid days");
+  const days = isMap5(state) ? own2(state, "days") : void 0;
+  if (!isMap5(days)) throw new StateError("invalid days");
   const entries2 = Object.entries(days);
   if (entries2.some(([, day]) => typeof day !== "string" || !DAY3.test(day)))
     throw new StateError("invalid days");
@@ -38477,7 +39593,7 @@ var init_state = __esm({
 });
 
 // src/commands/board/board-view.ts
-import { join as join74, resolve as resolve57 } from "node:path";
+import { join as join74, resolve as resolve59 } from "node:path";
 function half(value5) {
   const tie = Number.isInteger(value5 * 8) && value5 * 100 % 1 === 0.5;
   const even = Math.floor(value5 * 100);
@@ -38513,7 +39629,7 @@ function ownerLine(full, view2, row, asked, start) {
   const labels2 = asked.peers.filter((peer) => !peer.plan.closed).map(
     ({ plan, row: other }) => `${cell(plan.slug)}/${cell(other.id)}` + (plan.owner === null ? "" : ` (${cell(plan.owner)})`)
   );
-  if (labels2.length > 0) summary3 += " | also: " + capped7({ full }, labels2).join(", ");
+  if (labels2.length > 0) summary3 += " | also: " + capped8({ full }, labels2).join(", ");
   if (full || width(line4 + summary3) <= PLAN_LINE_MAX) return line4 + summary3;
   const hint2 = " | see --full for owner and related plans";
   return shown(line4, PLAN_LINE_MAX - width(hint2)) + hint2;
@@ -38535,7 +39651,7 @@ function planBoard(env, parsed4, pdir, names4, folded, read4, advisory2, owner3,
   const vars = env.env ?? process.env;
   checkBoardCaller(vars, parsed4);
   if (names4.some(legacySnapshot)) deferNow2("legacy thread snapshots need Python");
-  const forge2 = join74(resolve57(env.cwd, env.assetsPath, ".."), ".forge-states.json");
+  const forge2 = join74(resolve59(env.cwd, env.assetsPath, ".."), ".forge-states.json");
   if (!absent3(forge2)) deferNow2("forge cache needs Python");
   const nowIso2 = clock2(parsed4, vars).stamp;
   const now = seconds(nowIso2) ?? deferNow2("time needs Python");
@@ -38655,13 +39771,13 @@ function report4(ctx, pdir, vars, all, views, advisory2, owner3, health) {
   );
   const out = handled2(0, [
     `board: ${views.length} plan(s), ${rows2.length} item(s), ${nOwner} need the owner`,
-    ...capped7(ctx, ov?.ver.notes ?? []).map((note3) => "note: " + note3),
+    ...capped8(ctx, ov?.ver.notes ?? []).map((note3) => "note: " + note3),
     ...ov?.ackLine ?? [],
-    ...capped7(ctx, closing3).map((name2) => `close due: ${cell(name2)}`),
-    ...capped7(ctx, [...commands2.values()]).map(apply),
-    ...capped7(ctx, earlier2),
-    ...capped7(ctx, lines),
-    ...capped7(ctx, ageLines),
+    ...capped8(ctx, closing3).map((name2) => `close due: ${cell(name2)}`),
+    ...capped8(ctx, [...commands2.values()]).map(apply),
+    ...capped8(ctx, earlier2),
+    ...capped8(ctx, lines),
+    ...capped8(ctx, ageLines),
     ...health.lines,
     ...advisory2 === void 0 ? [] : ["note: " + advisory2],
     decision(ctx, views, rows2, {
@@ -38681,7 +39797,7 @@ function report4(ctx, pdir, vars, all, views, advisory2, owner3, health) {
 `
   };
 }
-var STALE_HOURS, CLOSE_AFTER_DAYS, capped7, cellOf3, lacksTable;
+var STALE_HOURS, CLOSE_AFTER_DAYS, capped8, cellOf3, lacksTable;
 var init_board_view = __esm({
   "src/commands/board/board-view.ts"() {
     "use strict";
@@ -38695,7 +39811,7 @@ var init_board_view = __esm({
     init_state();
     STALE_HOURS = 24;
     CLOSE_AFTER_DAYS = 2;
-    capped7 = (ctx, items2) => ctx.full || items2.length <= CAP ? items2 : [...items2.slice(0, CAP), more(items2.length - CAP)];
+    capped8 = (ctx, items2) => ctx.full || items2.length <= CAP ? items2 : [...items2.slice(0, CAP), more(items2.length - CAP)];
     cellOf3 = (full) => (value5) => filled(value5) ? full ? value5 : shown(value5, 50) : "-";
     lacksTable = (view2) => view2.plan.rows === void 0 && view2.plan.holds.length === 0;
   }
@@ -38716,14 +39832,14 @@ function instant4(ts) {
   return typeof ts === "string" ? seconds(ts) : deferNow2("timestamp form needs Python");
 }
 function sight(sightings, row, now) {
-  const { model, executed_model: snapshot, provider: provider2, verified: verified2 } = row;
+  const { model, executed_model: snapshot2, provider: provider3, verified: verified2 } = row;
   if (verified2 === false || typeof model !== "string" || model === "") return;
-  if (typeof snapshot !== "string") return;
+  if (typeof snapshot2 !== "string") return;
   const stamp5 = instant4(row.ts);
   if (stamp5 === void 0 || stamp5 > now) return;
-  const key3 = JSON.stringify([provider2 ?? "", model]);
-  const seen = sightings.get(key3) ?? { snapshot, changed: false, recent: false };
-  seen.changed ||= seen.snapshot !== snapshot;
+  const key3 = JSON.stringify([provider3 ?? "", model]);
+  const seen = sightings.get(key3) ?? { snapshot: snapshot2, changed: false, recent: false };
+  seen.changed ||= seen.snapshot !== snapshot2;
   seen.recent ||= stamp5 >= now - DAY4;
   sightings.set(key3, seen);
 }
@@ -38783,27 +39899,27 @@ var init_extras_ledger = __esm({
 // src/commands/board/worktree-summary.ts
 import { createHash as createHash23 } from "node:crypto";
 import {
-  closeSync as closeSync38,
-  constants as constants42,
-  fstatSync as fstatSync32,
-  lstatSync as lstatSync48,
-  openSync as openSync36,
+  closeSync as closeSync39,
+  constants as constants43,
+  fstatSync as fstatSync33,
+  lstatSync as lstatSync49,
+  openSync as openSync37,
   readdirSync as readdirSync22,
-  readSync as readSync24,
+  readSync as readSync25,
   realpathSync as realpathSync35
 } from "node:fs";
-import { basename as basename22, dirname as dirname55, join as join75, resolve as resolve58 } from "node:path";
+import { basename as basename22, dirname as dirname55, join as join75, resolve as resolve60 } from "node:path";
 function plainPath2(path2) {
   if (path2.startsWith("~") || path2.startsWith("//")) deferNow2("path form needs Python");
   return path2;
 }
 function resolvePath2(path2) {
-  const abs = resolve58(plainPath2(path2));
+  const abs = resolve60(plainPath2(path2));
   try {
     return realpathSync35(abs);
   } catch (error2) {
     if (error2.code !== "ENOENT") return void 0;
-    if (lstatSync48(abs, { throwIfNoEntry: false }) !== void 0)
+    if (lstatSync49(abs, { throwIfNoEntry: false }) !== void 0)
       deferNow2("dangling symlink path needs Python");
     const parent = dirname55(abs);
     if (parent === abs) return abs;
@@ -38834,30 +39950,30 @@ function readSummaryFile(path2) {
   if (uid === void 0) deferNow2("worktree summary uid check needs Python");
   let linfo;
   try {
-    linfo = lstatSync48(path2);
+    linfo = lstatSync49(path2);
   } catch (error2) {
     return error2.code === "ENOENT" ? { kind: "missing" } : { kind: "invalid" };
   }
   if (!safeSummaryFile(linfo, uid)) return { kind: "invalid" };
   let fd;
   try {
-    fd = openSync36(path2, constants42.O_RDONLY | constants42.O_NOFOLLOW | constants42.O_NONBLOCK);
+    fd = openSync37(path2, constants43.O_RDONLY | constants43.O_NOFOLLOW | constants43.O_NONBLOCK);
   } catch (error2) {
     return error2.code === "ENOENT" ? { kind: "missing" } : { kind: "invalid" };
   }
   let bytes;
   try {
-    if (!safeSummaryFile(fstatSync32(fd), uid)) return { kind: "invalid" };
+    if (!safeSummaryFile(fstatSync33(fd), uid)) return { kind: "invalid" };
     const buffer = Buffer.alloc(SUMMARY_MAX_BYTES + 1);
     let size2 = 0;
     for (let got = 1; got > 0 && size2 < buffer.length; size2 += got)
-      got = readSync24(fd, buffer, size2, buffer.length - size2, size2);
+      got = readSync25(fd, buffer, size2, buffer.length - size2, size2);
     if (size2 > SUMMARY_MAX_BYTES) return { kind: "invalid" };
     bytes = buffer.subarray(0, size2);
   } catch {
     return { kind: "invalid" };
   } finally {
-    closeSync38(fd);
+    closeSync39(fd);
   }
   const text14 = checkUtf8Bytes(bytes);
   try {
@@ -38875,7 +39991,7 @@ function summaryLocation(input2, assetsDir) {
     spawnTextExec,
     ["-C", target3, "rev-parse", "--path-format=absolute", "--git-common-dir"],
     {
-      cwd: resolve58(input2.cwd),
+      cwd: resolve60(input2.cwd),
       env: { ...vars, GIT_OPTIONAL_LOCKS: "0" },
       keepEnv: ["GIT_*"],
       timeoutMs: GIT_SECONDS * 1e3
@@ -38889,7 +40005,7 @@ function summaryLocation(input2, assetsDir) {
     return deferNow2("git common directory is not UTF-8");
   }
   const trimmed = strip(raw2.replaceAll("\r\n", "\n").replaceAll("\r", "\n"));
-  const common2 = trimmed === "" ? resolve58(input2.cwd) : resolve58(input2.cwd, trimmed);
+  const common2 = trimmed === "" ? resolve60(input2.cwd) : resolve60(input2.cwd, trimmed);
   const resolvedCommon = resolvePath2(common2);
   if (resolvedCommon === void 0) return void 0;
   const identity8 = createHash23("sha256").update(resolvedCommon).digest("hex");
@@ -38901,7 +40017,7 @@ function cwdMatches(eligible3, cwdInput) {
   for (const item2 of eligible3) if (typeof item2 === "string") keys2.add(item2);
   let cwd;
   try {
-    cwd = realpathSync35(resolve58(cwdInput));
+    cwd = realpathSync35(resolve60(cwdInput));
   } catch {
     return void 0;
   }
@@ -38946,7 +40062,7 @@ function summaryAdvice(data, identity8, cwdInput, now) {
 }
 function readWorktreeAdvisory(input2) {
   const hasRepo = input2.repo !== void 0 && input2.repo !== "";
-  const resolvedAssets = resolvePath2(resolve58(input2.cwd, plainPath2(input2.assetsPath)));
+  const resolvedAssets = resolvePath2(resolve60(input2.cwd, plainPath2(input2.assetsPath)));
   if (resolvedAssets === void 0) return void 0;
   const assetsDir = dirname55(resolvedAssets);
   if (!hasRepo) {
@@ -39002,7 +40118,7 @@ var init_worktree_summary = __esm({
 });
 
 // src/commands/board/extras-worktree.ts
-import { readFileSync as readFileSync44 } from "node:fs";
+import { readFileSync as readFileSync45 } from "node:fs";
 function checkPriorityPolicy(env) {
   const policy3 = openPolicy(checkoutRoot(env.cwd, env.env));
   if (policy3.fields.has("Priority") || policy3.invalidFields.has("Priority"))
@@ -39036,7 +40152,7 @@ var init_extras_worktree = __esm({
     writtenAsFloat = (keys2, file2) => pythonRegex(
       String.raw`(?:${keys2})["']?\s*:\s*[+-]?[0-9_]*(?:\.[0-9_]*|[eE][+-]?[0-9_]+)`,
       "i"
-    ).test(readFileSync44(file2, "utf8"));
+    ).test(readFileSync45(file2, "utf8"));
   }
 });
 
@@ -39046,8 +40162,8 @@ function noAlerts(pdir) {
   const path2 = join76(pdir, STATE);
   if (absent3(path2)) return;
   const state = readJson(path2);
-  const alerts = isMap4(state) ? own2(state, "alerts") : void 0;
-  const at2 = isMap4(state) ? own2(state, "observed_at") : void 0;
+  const alerts = isMap5(state) ? own2(state, "alerts") : void 0;
+  const at2 = isMap5(state) ? own2(state, "observed_at") : void 0;
   if (!Array.isArray(alerts) || alerts.length > 0 || typeof at2 !== "string" || !OFFSET2.test(at2) || seconds(at2) === void 0)
     deferNow2("conversation recovery needs Python");
 }
@@ -39067,7 +40183,7 @@ var init_board_alerts = __esm({
 });
 
 // src/commands/board/extras.ts
-import { dirname as dirname56, join as join77, resolve as resolve59 } from "node:path";
+import { dirname as dirname56, join as join77, resolve as resolve61 } from "node:path";
 function requirePortedSections(env, args2, assets3) {
   if (args2.flags.has("--nudge")) deferNow2("nudge claims need Python");
   for (const [key3, allowed] of BOARD_SETTINGS) {
@@ -39075,7 +40191,7 @@ function requirePortedSections(env, args2, assets3) {
     if (value5 !== void 0 && value5 !== null && !allowed.includes(value5))
       deferNow2(`board.${key3} needs Python`);
   }
-  const assetsFile3 = resolve59(env.cwd, env.assetsPath);
+  const assetsFile3 = resolve61(env.cwd, env.assetsPath);
   const dir = dirname56(assetsFile3);
   if (!absent3(join77(dir, ".forge-states.json"))) deferNow2("forge cache needs Python");
   if (args2.flags.has("--mine")) checkPriorityPolicy(env);
@@ -39187,22 +40303,22 @@ var init_files3 = __esm({
 });
 
 // src/installer/health.ts
-import { lstatSync as lstatSync49, readFileSync as readFileSync45 } from "node:fs";
+import { lstatSync as lstatSync50, readFileSync as readFileSync46 } from "node:fs";
 import { join as join79 } from "node:path";
 function isHealth(value5) {
   if (typeof value5 !== "object" || value5 === null) return false;
   const { schema: schema2, status: status6, engine, reason: reason2, version: version3, target: target3, sha256: sha2565, updated_at } = value5;
-  const outcome2 = status6 === "fallback" ? (engine === "node" || engine === "none" || engine === "python") && isReason(reason2) : (status6 === "installed" || status6 === "cached") && engine === "native" && reason2 === null;
+  const outcome3 = status6 === "fallback" ? (engine === "node" || engine === "none" || engine === "python") && isReason(reason2) : (status6 === "installed" || status6 === "cached") && engine === "native" && reason2 === null;
   const release3 = isVersion(version3) && isTarget(target3) && isSha256(sha2565);
   const dated3 = typeof updated_at === "string" && !Number.isNaN(Date.parse(updated_at));
-  return schema2 === 1 && outcome2 && release3 && dated3;
+  return schema2 === 1 && outcome3 && release3 && dated3;
 }
 function readHealth(cache) {
   const path2 = join79(cache, HEALTH_FILE);
   try {
-    const found2 = lstatSync49(path2);
+    const found2 = lstatSync50(path2);
     if (!found2.isFile() || found2.size > MAX_BYTES9) return void 0;
-    const value5 = JSON.parse(readFileSync45(path2, "utf8"));
+    const value5 = JSON.parse(readFileSync46(path2, "utf8"));
     return isHealth(value5) ? value5 : void 0;
   } catch {
     return void 0;
@@ -39254,7 +40370,7 @@ function repository2(repo4) {
   if (port !== "" && (!PORT.test(port) || Number(port) === 0 || Number(port) > 65535)) return null;
   return forgeRepoIdentity(repo4);
 }
-function forgeRef2(ref) {
+function forgeRef3(ref) {
   const url2 = URL2.exec(ref);
   if (url2 !== null) {
     const [, path3 = "", route4 = "", item3 = ""] = url2;
@@ -39262,9 +40378,9 @@ function forgeRef2(ref) {
     const name2 = odd ? null : repository2(path3);
     return name2 === null ? void 0 : { ref, name: name2, item: item3, route: route4 };
   }
-  const short = SHORT5.exec(ref);
-  if (short === null) return void 0;
-  const [, path2 = "", item2 = ""] = short;
+  const short2 = SHORT5.exec(ref);
+  if (short2 === null) return void 0;
+  const [, path2 = "", item2 = ""] = short2;
   if (DOTS.test(path2) || path2.endsWith("/-")) return void 0;
   return { ref, name: path2.endsWith(".git") ? path2.slice(0, -4) : path2, item: item2 };
 }
@@ -39359,9 +40475,9 @@ function localFact(fact) {
   return { kind: marked ? "claim" : "local", repo: namespace, item: id2 };
 }
 function proven(fact, repo4, kind, item2) {
-  const proof = isMap5(fact.proof) ? fact.proof : {};
+  const proof = isMap6(fact.proof) ? fact.proof : {};
   const shape = Object.keys(proof).sort().join(" ");
-  const numbered2 = DIGITS5.test(item2) && !item2.startsWith("0");
+  const numbered2 = DIGITS7.test(item2) && !item2.startsWith("0");
   if (shape === "adapter target") {
     const github3 = proof.adapter === "github" && proof.target === `${repo4}#${item2}`;
     return github3 && kind === "pr" && repo4.split("/").length === 3 && numbered2 ? "github" : null;
@@ -39373,26 +40489,26 @@ function proven(fact, repo4, kind, item2) {
   return shape === "fetch route" && kind !== "unknown" && route4 && numbered2 ? kind : null;
 }
 function storedFact(value5) {
-  if (!isMap5(value5) || value5.version !== 1) return null;
+  if (!isMap6(value5) || value5.version !== 1) return null;
   const { kind, authority, repo_path: path2, item_id: item2 } = value5;
   if (kind === "local") return localFact(value5);
   if (kind !== "pr" && kind !== "issue" && kind !== "unknown") return null;
   if (Object.keys(value5).sort().join(" ") !== FORGE_KEYS2) return null;
   if (!filled2(authority) || !filled2(path2) || !filled2(item2)) return null;
   const repo4 = `${authority}/${path2}`;
-  if (authority.includes("/") || repository2(repo4) !== repo4 || !ITEM6.test(item2)) return null;
+  if (authority.includes("/") || repository2(repo4) !== repo4 || !ITEM7.test(item2)) return null;
   const found2 = proven(value5, repo4, kind, item2);
   return found2 === null ? null : { kind: found2, repo: repo4, item: item2 };
 }
 function claimedFact(ref) {
   if (ref.includes("://")) {
-    const url2 = forgeRef2(ref);
+    const url2 = forgeRef3(ref);
     if (url2?.route === void 0) return deferNow2("a ledger URL ref needs Python");
     return { kind: url2.route === "issues" ? "issue" : "pr", repo: url2.name, item: url2.item };
   }
   const at2 = ref.lastIndexOf("#");
   const item2 = ref.slice(at2 + 1);
-  if (SHORT6.test(ref) || at2 <= 0 || !ITEM6.test(item2)) return null;
+  if (SHORT6.test(ref) || at2 <= 0 || !ITEM7.test(item2)) return null;
   const cloned = ref.slice(0, at2);
   const name2 = cloned.endsWith(".git") ? cloned.slice(0, -4) : cloned;
   const slash = name2.indexOf("/");
@@ -39407,11 +40523,11 @@ function rowFact(row) {
   if (Object.hasOwn(row, "ref_identity")) return storedFact(row.ref_identity);
   return filled2(row.ref) ? claimedFact(row.ref) : null;
 }
-function ledgerKey(row, aliases2, repos) {
+function ledgerKey(row, aliases3, repos) {
   const fact = rowFact(row);
   if (fact !== null && ["pr", "issue", "github"].includes(fact.kind)) {
     const repo4 = fact.repo.startsWith("github.com/") ? fact.repo.slice(11) : fact.repo;
-    return DIGITS5.test(fact.item) ? itemKey2(repo4, fact.item) : void 0;
+    return DIGITS7.test(fact.item) ? itemKey2(repo4, fact.item) : void 0;
   }
   const local2 = fact?.kind === "local" ? fact : void 0;
   if (Object.hasOwn(row, "ref_identity") && local2 === void 0) return void 0;
@@ -39423,12 +40539,12 @@ function ledgerKey(row, aliases2, repos) {
     return found3.length === 1 ? found3[0] : void 0;
   }
   const name2 = local2 === void 0 ? row.repo : local2.repo;
-  const raw2 = typeof name2 === "string" ? aliasRepo(repoKey(name2), aliases2) : null;
+  const raw2 = typeof name2 === "string" ? aliasRepo(repoKey(name2), aliases3) : null;
   if (raw2 === null || raw2 === "") return void 0;
-  const found2 = [...repos].filter((repo4) => aliasRepo(repoKey(repo4), aliases2) === raw2);
+  const found2 = [...repos].filter((repo4) => aliasRepo(repoKey(repo4), aliases3) === raw2);
   return found2.length === 1 ? itemKey2(found2[0] ?? "", number4) : void 0;
 }
-var NUMBER3, SHORT6, ITEM6, DIGITS5, LOCAL, FORGE_KEYS2, ROUTES, isMap5, filled2, itemKey2;
+var NUMBER3, SHORT6, ITEM7, DIGITS7, LOCAL, FORGE_KEYS2, ROUTES, isMap6, filled2, itemKey2;
 var init_child_refs = __esm({
   "src/commands/board/child-refs.ts"() {
     "use strict";
@@ -39440,12 +40556,12 @@ var init_child_refs = __esm({
     init_types();
     NUMBER3 = pythonRegex(String.raw`^(?:PR-?|#)([1-9][0-9]*)\Z`, "i");
     SHORT6 = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
-    ITEM6 = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
-    DIGITS5 = pythonRegex(String.raw`^[0-9]+\Z`);
+    ITEM7 = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
+    DIGITS7 = pythonRegex(String.raw`^[0-9]+\Z`);
     LOCAL = /* @__PURE__ */ new Set(["version", "kind", "namespace", "local_id", "external"]);
     FORGE_KEYS2 = "authority item_id kind proof repo_path version";
     ROUTES = ["pull", "pulls", "pull-requests", "merge_requests"];
-    isMap5 = (value5) => typeof value5 === "object" && value5 !== null && !Array.isArray(value5);
+    isMap6 = (value5) => typeof value5 === "object" && value5 !== null && !Array.isArray(value5);
     filled2 = (value5) => typeof value5 === "string" && value5 !== "";
     itemKey2 = (repo4, number4) => `${repo4.toLowerCase()}#${BigInt(number4).toString()}`;
   }
@@ -39658,7 +40774,7 @@ var init_child_rounds = __esm({
 });
 
 // src/commands/board/child-ledger.ts
-import { readFileSync as readFileSync46 } from "node:fs";
+import { readFileSync as readFileSync47 } from "node:fs";
 function count5({ pos, text: text14, row, ref, key: key3 }, threshold) {
   const { child, closed, parked, landed } = ref;
   const { event: event2, signature: signature2 } = row;
@@ -39680,10 +40796,10 @@ function count5({ pos, text: text14, row, ref, key: key3 }, threshold) {
     }
   }
 }
-function addCaps(found2, outcome2) {
+function addCaps(found2, outcome3) {
   for (const child of found2.children)
     for (const [key3, rounds] of Array.from(child.rounds)) {
-      const { atCap, redesign } = outcome2(rounds);
+      const { atCap, redesign } = outcome3(rounds);
       const eligible3 = (found2.indexed.get(key3) ?? []).filter(
         (ref) => ref.child === child && !ref.landed
       );
@@ -39693,8 +40809,8 @@ function addCaps(found2, outcome2) {
 }
 function readLedger2(found2, assets3, evidence, recent2) {
   const map4 = assets3?.raw ?? /* @__PURE__ */ new Map();
-  const text14 = assets3 === void 0 ? "" : readFileSync46(evidence.assetsFile, "utf8");
-  const aliases2 = repoAliases(map4);
+  const text14 = assets3 === void 0 ? "" : readFileSync47(evidence.assetsFile, "utf8");
+  const aliases3 = repoAliases(map4);
   let threshold;
   const limit3 = () => threshold ??= escalationThreshold({ map: map4, text: text14 });
   const keep2 = retention();
@@ -39703,7 +40819,7 @@ function readLedger2(found2, assets3, evidence, recent2) {
     const line4 = read4.startsWith("\uFEFF") ? read4.slice(1) : read4;
     const row = parseEntryLine(line4, "skipMalformed");
     if (row === void 0 || !EVENTS3.includes(row.event) || !recent2(row.ts)) continue;
-    const key3 = ledgerKey(row, aliases2, found2.repos);
+    const key3 = ledgerKey(row, aliases3, found2.repos);
     const refs = key3 === void 0 ? void 0 : found2.indexed.get(key3);
     if (key3 === void 0 || refs === void 0) continue;
     if (row.event === "review-round") keep2(line4.length);
@@ -39869,7 +40985,7 @@ var init_child_health = __esm({
 });
 
 // src/commands/board/health.ts
-import { dirname as dirname57, resolve as resolve60 } from "node:path";
+import { dirname as dirname57, resolve as resolve62 } from "node:path";
 function healthNote(env) {
   try {
     const health = readHealth(defaultCacheDir(env));
@@ -39882,7 +40998,7 @@ function healthNote(env) {
   }
 }
 function boundChildHealth(env, assets3, policy3, full) {
-  const assetsFile3 = resolve60(env.cwd, env.assetsPath);
+  const assetsFile3 = resolve62(env.cwd, env.assetsPath);
   return (records, mine, folded, now) => {
     const root = () => checkoutRoot(env.cwd, env.env);
     const evidence = () => ({ now, dir: dirname57(assetsFile3), assetsFile: assetsFile3, root: root(), full });
@@ -39906,7 +41022,7 @@ var init_health2 = __esm({
 });
 
 // src/commands/board/refusals.ts
-import { statSync as statSync34 } from "node:fs";
+import { statSync as statSync35 } from "node:fs";
 function checkJsonArgs(parsed4, vars) {
   if (["--ack-version", "--all", "--nudge", "--publish"].some((flag5) => parsed4.flags.has(flag5)))
     deferNow2("board JSON flag combination needs Python");
@@ -39928,7 +41044,7 @@ function requireRealHost(env, parsed4) {
 }
 function isDirectory2(path2) {
   try {
-    return statSync34(path2).isDirectory();
+    return statSync35(path2).isDirectory();
   } catch {
     return false;
   }
@@ -39962,7 +41078,7 @@ var init_refusals2 = __esm({
 });
 
 // src/commands/board/board.ts
-import { resolve as resolve61 } from "node:path";
+import { resolve as resolve63 } from "node:path";
 function runBoardCommand(argv, env) {
   const result = decide4(argv, env);
   if (result.kind !== "handled" || result.exitCode !== 0 || argv.includes("--json")) return result;
@@ -40000,7 +41116,7 @@ function decide4(argv, defaultEnv) {
   const { parsed: parsed4, env } = boardRequest(argv, defaultEnv);
   const flag5 = pathFlag2(parsed4, "--plans-dir");
   const pdir = plansDir(env, flag5);
-  const real = !absent3(resolve61(env.cwd, env.assetsPath));
+  const real = !absent3(resolve63(env.cwd, env.assetsPath));
   const assets3 = real ? requireRealHost(env, parsed4) : void 0;
   if (!real) requireQuietHost(env, pdir);
   const refused2 = refusal2(parsed4, flag5, pdir);
@@ -40040,7 +41156,7 @@ function showBoard(env, parsed4, flag5, pdir, assets3, extras) {
     advisory2,
     owner3,
     owner3 && boardChildHealth(env, assets3, owner3.mine, parsed4.flags.has("--full")),
-    language3 === void 0 ? void 0 : (projection) => boardPage(env, parsed4, pdir, language3, projection)
+    language3 === void 0 ? void 0 : (projection2) => boardPage(env, parsed4, pdir, language3, projection2)
   );
 }
 function emptyBoard(env, parsed4, pdir, language3, advisory2, exists3) {
@@ -40106,14 +41222,14 @@ function pairs(argv) {
     const token2 = argv[at2] ?? "";
     const cut = token2.indexOf("=");
     const name2 = cut < 0 ? token2 : token2.slice(0, cut);
-    if (!PRINTABLE8.test(token2) || found2.has(name2)) return void 0;
+    if (!PRINTABLE9.test(token2) || found2.has(name2)) return void 0;
     if (SWITCHES2.has(name2) && cut < 0) {
       found2.set(name2, "");
       continue;
     }
     if (!FREE.has(name2) && !INTEGERS.has(name2) && !Object.hasOwn(CHOICES3, name2)) return void 0;
     const value5 = cut < 0 ? argv[++at2] : token2.slice(cut + 1);
-    if (value5 === void 0 || value5.startsWith("-") || !PRINTABLE8.test(value5)) return void 0;
+    if (value5 === void 0 || value5.startsWith("-") || !PRINTABLE9.test(value5)) return void 0;
     found2.set(name2, value5);
   }
   return found2.has("--issue") && found2.has("--unlinked") ? void 0 : [...found2];
@@ -40139,7 +41255,7 @@ orch.py log: error: argument ${pair[0]}: ${problem}
   }
   return void 0;
 }
-var CATEGORIES, CHOICES3, INTEGERS, FREE, SWITCHES2, PRINTABLE8, INT2;
+var CATEGORIES, CHOICES3, INTEGERS, FREE, SWITCHES2, PRINTABLE9, INT2;
 var init_log_refusals = __esm({
   "src/commands/ledger/log-refusals.ts"() {
     "use strict";
@@ -40174,25 +41290,25 @@ var init_log_refusals = __esm({
       "--pr-head --revert-sha --claim --defer-rows --provider --model --effort --service-tier --reviewer --run-id --repo --ref --rubric --requested --effective --category --severity --note --component --issue --ledger --catalog --now".split(" ")
     );
     SWITCHES2 = new Set("--ui --provisional --unlinked --handback --if-due --full".split(" "));
-    PRINTABLE8 = pythonRegex(String.raw`^[\x20-\x7e]+\Z`);
+    PRINTABLE9 = pythonRegex(String.raw`^[\x20-\x7e]+\Z`);
     INT2 = pythonRegex(String.raw`^ *[+-]?[0-9](?:_?[0-9])* *\Z`);
   }
 });
 
 // src/commands/board/snapshot-options.ts
-import { lstatSync as lstatSync50, statSync as statSync35 } from "node:fs";
-import { join as join81, resolve as resolve62 } from "node:path";
+import { lstatSync as lstatSync51, statSync as statSync36 } from "node:fs";
+import { join as join81, resolve as resolve64 } from "node:path";
 function snapshotPolicy(root) {
   for (const file2 of [".agents/orchestration.md", "AGENTS.md"]) {
     const path2 = join81(root, file2);
-    if (!absent3(path2) && (lstatSync50(path2).mode & 292) === 0)
+    if (!absent3(path2) && (lstatSync51(path2).mode & 292) === 0)
       deferNow2("repo policy present or unreadable");
   }
   return openPolicy(root);
 }
 function localLimit(env, vars) {
   if (lexical.test(env.assetsPath) || nonAscii5(env.assetsPath)) deferNow2("path form needs Python");
-  const assets3 = absent3(resolve62(env.cwd, env.assetsPath)) ? void 0 : openAssets({ ...env, env: vars }, false, true);
+  const assets3 = absent3(resolve64(env.cwd, env.assetsPath)) ? void 0 : openAssets({ ...env, env: vars }, false, true);
   const board = assets3 === void 0 ? void 0 : preference(assets3.raw, "board");
   const local2 = assets3?.board.threadIdMax;
   return typeof local2 === "number" && Number.isSafeInteger(local2) && local2 > 0 && local2 <= INT_MAX2 && board instanceof Map && !isWholeDecimal(board, "thread_id_max_chars") ? local2 : THREAD_ID_MAX;
@@ -40200,10 +41316,10 @@ function localLimit(env, vars) {
 function snapshotLimit(env, repo4) {
   const vars = env.env ?? process.env;
   const fallback = localLimit(env, vars);
-  const cwd = repo4 === void 0 ? env.cwd : resolve62(env.cwd, repo4);
+  const cwd = repo4 === void 0 ? env.cwd : resolve64(env.cwd, repo4);
   if (nonAscii5(cwd) || repo4 !== void 0 && repo4.split("/").includes(".."))
     deferNow2("path form needs Python");
-  if (repo4 !== void 0 && statSync35(cwd, { throwIfNoEntry: false })?.isDirectory() !== true)
+  if (repo4 !== void 0 && statSync36(cwd, { throwIfNoEntry: false })?.isDirectory() !== true)
     deferNow2("snapshot repo needs Python");
   let policy3 = snapshotPolicy(repo4 === void 0 ? checkoutRoot(cwd, vars) : cwd);
   if (repo4 !== void 0 && !policy3.found) policy3 = snapshotPolicy(checkoutRoot(cwd, vars));
@@ -40235,7 +41351,7 @@ var init_snapshot_options = __esm({
 });
 
 // src/commands/board/snapshot-host.ts
-import { resolve as resolve63 } from "node:path";
+import { resolve as resolve65 } from "node:path";
 function requireSnapshotPolicy(env, parsed4) {
   checkBoardCaller(env.env ?? process.env, parsed4);
   const root = checkoutRoot(env.cwd, env.env);
@@ -40262,7 +41378,7 @@ function requireSnapshotHost(env, parsed4, t33) {
   }
   if (t33 && (nonAscii5(env.cwd) || nonAscii5(env.assetsPath) || lexical.test(env.assetsPath)))
     deferNow2("path form needs Python");
-  if (!absent3(resolve63(env.cwd, env.assetsPath))) requireRealHost(env, parsed4);
+  if (!absent3(resolve65(env.cwd, env.assetsPath))) requireRealHost(env, parsed4);
   else if (t33) requireSnapshotPolicy(env, parsed4);
   else requireQuietHost(env);
   return THREAD_ID_MAX;
@@ -40306,7 +41422,7 @@ function unknownOptions(options, hasListing) {
   return hasListing ? usage3(unknown, true) : usage3(MISSING2 + "\n" + unknown);
 }
 function invalidAdapter(argv, at2, glued, value5, env) {
-  if (!ASCII3.test(value5)) return deferNow2("harness choice needs argparse");
+  if (!ASCII4.test(value5)) return deferNow2("harness choice needs argparse");
   const problem = `argument --from: invalid choice: ${pyRepr(value5)}; valid values: codex|t3`;
   const match = closestMatch(value5, ADAPTERS);
   if (match === void 0) return usage3(problem);
@@ -40331,7 +41447,7 @@ function optionError(argv, at2, name2, value5, cut, env, plain10) {
     return plain10 ? invalidAdapter(argv, at2, cut >= 0, value5, env) : deferNow2("harness choice needs argparse");
   if (name2 !== "--from" && strip(value5) === "") {
     if (nonAscii5(value5)) deferNow2("path form needs Python");
-    if (!plain10 || !ASCII3.test(value5)) deferNow2("empty path is an argparse error");
+    if (!plain10 || !ASCII4.test(value5)) deferNow2("empty path is an argparse error");
     return handled2(1, [
       `error: ${name2} requires a non-empty path`,
       `error: 1 problem(s); action: supply a non-empty path to ${name2}; see ${command2("--help")}`
@@ -40344,7 +41460,7 @@ function renderHelp(help2, cut) {
   return { kind: "handled", exitCode: 0, stdout: help2, stderr: "" };
 }
 function appendUnknown(unknown, name2, token2) {
-  if (!ASCII3.test(token2) || name2.includes(" ") || !name2.startsWith("--") || OPTIONS.includes(name2))
+  if (!ASCII4.test(token2) || name2.includes(" ") || !name2.startsWith("--") || OPTIONS.includes(name2))
     deferNow2("flag needs argparse");
   unknown.push(token2);
 }
@@ -40382,7 +41498,7 @@ function snapshotArgs(argv, env) {
   }
   return { flags, positionals };
 }
-var VALUED2, VISIBLE, OPTIONS, ADAPTERS, MISSING2, USAGE2, ROOT, ASCII3, negative2, command2, usage3, isValue2;
+var VALUED2, VISIBLE, OPTIONS, ADAPTERS, MISSING2, USAGE2, ROOT, ASCII4, negative2, command2, usage3, isValue2;
 var init_snapshot_args = __esm({
   "src/commands/board/snapshot-args.ts"() {
     "use strict";
@@ -40402,7 +41518,7 @@ var init_snapshot_args = __esm({
     MISSING2 = "the following arguments are required: LISTING";
     USAGE2 = "usage: orch.py snapshot [options]";
     ROOT = "usage: orch.py [-h] <command> ...";
-    ASCII3 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+    ASCII4 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
     negative2 = pythonRegex(String.raw`^-?(?:[0-9]+|[0-9]*\.[0-9]+)\Z`);
     command2 = (...args2) => ["python3", skillFile("scripts/orch.py"), "snapshot", ...args2].map(shellQuote2).join(" ");
     usage3 = (problem, top = false) => handled2(
@@ -40426,7 +41542,7 @@ function codexStamp(value5) {
   return parseInstant(value5);
 }
 function relativeReset(message2, stamp5) {
-  const duration2 = relative2.exec(message2)?.[1];
+  const duration2 = relative3.exec(message2)?.[1];
   if (duration2 === void 0) return void 0;
   let total = 0;
   for (const match of duration2.matchAll(amount2)) {
@@ -40440,7 +41556,7 @@ function relativeReset(message2, stamp5) {
 function errorCode(raw2) {
   if (typeof raw2 === "string") return raw2;
   if (raw2 === void 0 || raw2 === null) return void 0;
-  if (!isMap4(raw2)) return deferNow2("Codex error code needs Python");
+  if (!isMap5(raw2)) return deferNow2("Codex error code needs Python");
   const keys2 = Object.keys(raw2);
   if (keys2.some((key3) => numericKey.test(key3))) deferNow2("Codex error code needs Python");
   return keys2[0];
@@ -40468,7 +41584,7 @@ function codexError(error2, stamp5) {
   const zoned = codexStamp(`${date}T${hour?.padStart(2, "0")}:${minute}:${second}${offset}`);
   return zoned === void 0 ? ["quota"] : ["quota", zoned.iso];
 }
-var QUOTA_CODES, casefoldTrap, numericKey, quotaMessage, zonedReset, unit, relative2, amount2, seconds2, stampPattern;
+var QUOTA_CODES, casefoldTrap, numericKey, quotaMessage, zonedReset, unit, relative3, amount2, seconds2, stampPattern;
 var init_codex_reset = __esm({
   "src/commands/board/codex-reset.ts"() {
     "use strict";
@@ -40493,7 +41609,7 @@ var init_codex_reset = __esm({
       String.raw`\b(\d{4}-\d{2}-\d{2})[T ](\d{1,2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:?\d{2})\b`
     );
     unit = String.raw`days?|d|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s`;
-    relative2 = pythonRegex(
+    relative3 = pythonRegex(
       String.raw`(?:resets?|try again)\s+in\s+((?:\d+\s*(?:${unit})(?![A-Za-z])(?:[\s,]+(?:and\s+)?)?)+)`,
       "i"
     );
@@ -40511,7 +41627,7 @@ var init_codex_reset = __esm({
 });
 
 // src/commands/board/codex-input.ts
-import { lstatSync as lstatSync51, readdirSync as readdirSync23 } from "node:fs";
+import { lstatSync as lstatSync52, readdirSync as readdirSync23 } from "node:fs";
 function differentTurn(turn, eventTurn) {
   return typeof turn === "string" && turn !== "" && typeof eventTurn === "string" && eventTurn !== "" && eventTurn !== turn;
 }
@@ -40521,21 +41637,21 @@ function abortReason(payload3) {
     deferNow2("Codex abort reason needs Python");
   return reason2;
 }
-function eventResult(payload3, state, stamp5, snapshot) {
+function eventResult(payload3, state, stamp5, snapshot2) {
   const kind = own2(payload3, "type");
   const error2 = own2(payload3, "error");
-  if (!snapshot && (kind === "error" || error2 !== void 0)) deferNow2("Codex errors need Python");
+  if (!snapshot2 && (kind === "error" || error2 !== void 0)) deferNow2("Codex errors need Python");
   if (kind === "error") return state.status === "running" ? codexError(payload3, stamp5) : [null];
   if (kind !== "task_complete" && kind !== "turn_complete" && kind !== "turn_aborted")
     return [null];
-  if (isMap4(error2) && Object.keys(error2).length !== 0) return codexError(error2, stamp5);
+  if (isMap5(error2) && Object.keys(error2).length !== 0) return codexError(error2, stamp5);
   if (state.done) return [null];
   const reason2 = abortReason(payload3);
   return [
     kind === "turn_aborted" && reason2 !== "replaced" && reason2 !== "review_ended" ? "interrupted" : "completed"
   ];
 }
-function event(payload3, state, stamp5, snapshot) {
+function event(payload3, state, stamp5, snapshot2) {
   const kind = own2(payload3, "type");
   const eventTurn = own2(payload3, "turn_id");
   if (kind !== void 0 && kind !== null && typeof kind !== "string")
@@ -40549,10 +41665,10 @@ function event(payload3, state, stamp5, snapshot) {
     return;
   }
   if (differentTurn(state.turn, eventTurn)) return;
-  const [outcome2, reset] = eventResult(payload3, state, stamp5, snapshot);
-  if (outcome2 === null) return;
+  const [outcome3, reset] = eventResult(payload3, state, stamp5, snapshot2);
+  if (outcome3 === null) return;
   state.status = "idle";
-  state.outcome = outcome2;
+  state.outcome = outcome3;
   state.done = true;
   state.reset = reset;
 }
@@ -40561,18 +41677,18 @@ function tickStamp(value5) {
   if (typeof value5 !== "string" || !STAMP5.test(value5)) deferNow2("Codex timestamp needs Python");
   return parseInstant(value5);
 }
-function record4(value5, state, snapshot) {
-  if (!isMap4(value5)) return;
+function record4(value5, state, snapshot2) {
+  if (!isMap5(value5)) return;
   const raw2 = own2(value5, "payload");
-  const payload3 = isMap4(raw2) ? raw2 : {};
+  const payload3 = isMap5(raw2) ? raw2 : {};
   const stamp5 = own2(value5, "timestamp");
-  const parsed4 = snapshot ? codexStamp(stamp5) : tickStamp(stamp5);
+  const parsed4 = snapshot2 ? codexStamp(stamp5) : tickStamp(stamp5);
   if (parsed4 !== void 0 && (state.activity === void 0 || parsed4.micros > state.activity.micros))
     state.activity = parsed4;
   const kind = own2(value5, "type");
   if (kind === "session_meta" && (state.id === void 0 || state.id === null))
     state.id = own2(payload3, "id");
-  if (kind === "event_msg") event(payload3, state, parsed4, snapshot);
+  if (kind === "event_msg") event(payload3, state, parsed4, snapshot2);
 }
 function checkDepth(line4) {
   let depth = 0;
@@ -40589,9 +41705,9 @@ function checkDepth(line4) {
     pyPrintable(decoded3.replaceAll(casefoldTrap, "X"));
   }
 }
-function rollout(path2, snapshot = false) {
+function rollout(path2, snapshot2 = false) {
   const text14 = readText3(path2);
-  if (snapshot) {
+  if (snapshot2) {
     try {
       opaqueText(Buffer.from(text14.replaceAll(casefoldTrap, "X")), "Codex rollout");
     } catch {
@@ -40619,8 +41735,8 @@ function rollout(path2, snapshot = false) {
       if (index2 === lines.length - 1) break;
       return void 0;
     }
-    if (snapshot) checkDepth(line4);
-    record4(value5, state, snapshot);
+    if (snapshot2) checkDepth(line4);
+    record4(value5, state, snapshot2);
   }
   if (typeof state.id !== "string" || !UUID.test(state.id)) return void 0;
   const row = {
@@ -40640,7 +41756,7 @@ function codexInput(paths) {
   for (const path2 of paths) {
     let stat2;
     try {
-      stat2 = lstatSync51(path2);
+      stat2 = lstatSync52(path2);
     } catch (error2) {
       if (error2.code === "ENOENT") return { fault: CODEX_MISSING };
       return deferNow2("Codex input access needs Python");
@@ -40696,12 +41812,12 @@ var init_codex_input = __esm({
 });
 
 // src/commands/board/codex-listing.ts
-import { lstatSync as lstatSync52, readdirSync as readdirSync24, readlinkSync as readlinkSync6, statSync as statSync36 } from "node:fs";
+import { lstatSync as lstatSync53, readdirSync as readdirSync24, readlinkSync as readlinkSync7, statSync as statSync37 } from "node:fs";
 import { dirname as dirname58, join as join82 } from "node:path";
 function pathInfo(path2) {
   if (unusualPath.test(path2)) deferNow2("Codex path needs Python");
   try {
-    return lstatSync52(path2);
+    return lstatSync53(path2);
   } catch (error2) {
     if (["ENOENT", "ENOTDIR"].includes(error2.code ?? ""))
       return void 0;
@@ -40720,7 +41836,7 @@ function canonical4(path2) {
         if (++hops > 40) return deferNow2("Codex input access needs Python");
         let target3;
         try {
-          target3 = readlinkSync6(next2);
+          target3 = readlinkSync7(next2);
         } catch {
           return deferNow2("Codex input access needs Python");
         }
@@ -40749,7 +41865,7 @@ function sessionFiles(root, files) {
       if (stat2 === void 0) deferNow2("Codex sessions entry disappeared");
       if (stat2.isSymbolicLink()) {
         try {
-          if (statSync36(entry3, { throwIfNoEntry: false })?.isDirectory() === true) continue;
+          if (statSync37(entry3, { throwIfNoEntry: false })?.isDirectory() === true) continue;
         } catch {
           return deferNow2("Codex input access needs Python");
         }
@@ -40825,22 +41941,22 @@ var init_snapshot_listing = __esm({
 
 // src/commands/board/snapshot.ts
 import { randomBytes as randomBytes5 } from "node:crypto";
-import { closeSync as closeSync40, constants as constants43, openSync as openSync38, renameSync as renameSync9, unlinkSync as unlinkSync9, writeSync as writeSync12 } from "node:fs";
-import { dirname as dirname59, join as join83, resolve as resolve64 } from "node:path";
+import { closeSync as closeSync41, constants as constants44, openSync as openSync39, renameSync as renameSync9, unlinkSync as unlinkSync9, writeSync as writeSync12 } from "node:fs";
+import { dirname as dirname59, join as join83, resolve as resolve66 } from "node:path";
 function writeAtomic(path2, text14) {
   const temp = join83(dirname59(path2), ".orch-" + randomBytes5(6).toString("hex"));
   let fd;
   try {
-    fd = openSync38(temp, constants43.O_WRONLY | constants43.O_CREAT | constants43.O_EXCL, 384);
+    fd = openSync39(temp, constants44.O_WRONLY | constants44.O_CREAT | constants44.O_EXCL, 384);
     const bytes = Buffer.from(text14);
     for (let done3 = 0; done3 < bytes.length; ) done3 += writeSync12(fd, bytes, done3);
-    closeSync40(fd);
+    closeSync41(fd);
     fd = void 0;
     markWrite(path2);
     renameSync9(temp, path2);
     return true;
   } catch {
-    if (fd !== void 0) closeSync40(fd);
+    if (fd !== void 0) closeSync41(fd);
     try {
       unlinkSync9(temp);
     } catch {
@@ -40863,7 +41979,7 @@ function runSnapshotCommand(argv, env) {
     return deferNow2("path form needs Python");
   const listing2 = snapshotListing(
     harness,
-    listings.map((file2) => resolve64(env.cwd, pathArg(file2))),
+    listings.map((file2) => resolve66(env.cwd, pathArg(file2))),
     max
   );
   if ("fault" in listing2) return failed2(listing2.fault === UNREADABLE ? UNWRITABLE : listing2.fault);
@@ -40890,7 +42006,7 @@ function emitSnapshot(env, harness, out, listing2, max) {
   }
   if (lexical.test(out) || harness === "codex" && nonAscii5(out))
     return deferNow2("path form needs Python");
-  if (!writeAtomic(resolve64(env.cwd, out), payload3)) return failed2(UNWRITABLE);
+  if (!writeAtomic(resolve66(env.cwd, out), payload3)) return failed2(UNWRITABLE);
   const lines = [
     ...notes.map((note3) => "note: " + note3),
     action("run tick --snapshot with the saved snapshot")
@@ -40958,16 +42074,16 @@ import { Buffer as Buffer28 } from "node:buffer";
 import { createHash as createHash25, randomBytes as randomBytes6 } from "node:crypto";
 import {
   chmodSync as chmodSync2,
-  closeSync as closeSync41,
-  constants as constants44,
+  closeSync as closeSync42,
+  constants as constants45,
   fchmodSync as fchmodSync6,
-  fstatSync as fstatSync33,
+  fstatSync as fstatSync34,
   fsyncSync as fsyncSync7,
-  lstatSync as lstatSync53,
+  lstatSync as lstatSync54,
   mkdirSync as mkdirSync12,
-  openSync as openSync39,
+  openSync as openSync40,
   readdirSync as readdirSync25,
-  readFileSync as readFileSync47,
+  readFileSync as readFileSync48,
   renameSync as renameSync10,
   unlinkSync as unlinkSync10,
   writeFileSync as writeFileSync8
@@ -40987,14 +42103,14 @@ var init_file_store = __esm({
 import { Buffer as Buffer29 } from "node:buffer";
 import { randomBytes as randomBytes7 } from "node:crypto";
 import {
-  closeSync as closeSync42,
-  constants as constants45,
-  existsSync as existsSync10,
-  fstatSync as fstatSync34,
+  closeSync as closeSync43,
+  constants as constants46,
+  existsSync as existsSync13,
+  fstatSync as fstatSync35,
   ftruncateSync,
-  lstatSync as lstatSync54,
-  openSync as openSync40,
-  readFileSync as readFileSync48,
+  lstatSync as lstatSync55,
+  openSync as openSync41,
+  readFileSync as readFileSync49,
   renameSync as renameSync11,
   rmSync as rmSync10,
   writeSync as writeSync13
@@ -41033,15 +42149,15 @@ function classify2(row, stall, now) {
   const activity = parseInstant(row.last_activity_at);
   const limit3 = stallLimit(stall, row.work_type);
   const overdue = activity !== void 0 && now.micros - activity.micros >= limit3 * MINUTE_MICROS;
-  const outcome2 = row.last_run_outcome;
+  const outcome3 = row.last_run_outcome;
   if (filled(row.wait_kind) || row.status === "waiting" || row.status === "queued")
     return "healthy";
   if (row.status === "unknown") return "unobserved";
   if (row.status === "running") return overdue ? "slow" : "healthy";
-  if (outcome2 === "cancelled") return outcome2;
+  if (outcome3 === "cancelled") return outcome3;
   if (row.pending_background_work !== true) {
-    if (outcome2 === "failed" || outcome2 === "interrupted" || outcome2 === "quota") return outcome2;
-    if (outcome2 === "completed") return "finished-unreported";
+    if (outcome3 === "failed" || outcome3 === "interrupted" || outcome3 === "quota") return outcome3;
+    if (outcome3 === "completed") return "finished-unreported";
   }
   if (activity === void 0) return "unobserved";
   return overdue ? "stalled" : "healthy";
@@ -41053,7 +42169,7 @@ function activeItems(plan, prefixes) {
     (item2) => !item2.needs && ITEM_ID3.test(item2.id) && counts3.get(item2.id) === 1 && stateKind(item2.state, prefixes) === "in-progress"
   );
 }
-function kindOf(context, thread2, tid, assigned) {
+function kindOf2(context, thread2, tid, assigned) {
   const listing2 = context.input.listing ?? {};
   if (thread2 !== void 0) return classify2(thread2, context.input.stall, context.now);
   if (tid === null) return "no-thread";
@@ -41066,7 +42182,7 @@ function assignment(context, plan, item2, tid) {
   const found2 = tid === null ? void 0 : context.threads.get(tid);
   const observed2 = found2 !== void 0 && Object.hasOwn(found2, "harness") ? found2.harness : listing2.harness;
   const thread2 = filled(assigned) && filled(observed2) && assigned !== observed2 ? void 0 : found2;
-  const kind = kindOf(context, thread2, tid, assigned);
+  const kind = kindOf2(context, thread2, tid, assigned);
   const classification = kind === "finished-unreported" && tid === plan.owner ? "self-assigned" : kind;
   const harness = filled(assigned) ? assigned : thread2 !== void 0 ? observed2 : void 0;
   const reset = thread2 === void 0 ? void 0 : parseInstant(thread2.reset_at);
@@ -41222,7 +42338,7 @@ function evaluate(input2) {
   const alerts = observations.filter((row) => ALERTS.has(row.classification));
   const { selected, days, remaining } = claim(input2, alerts);
   const mine = input2.mine ?? null;
-  const visible = mine === null ? observations : observations.filter((row) => row.owning_thread === mine);
+  const visible2 = mine === null ? observations : observations.filter((row) => row.owning_thread === mine);
   const decisions = [
     ...new Set(
       [...holds].filter(([owner3]) => mine === null || owner3 === mine).flatMap(([, texts]) => texts)
@@ -41233,7 +42349,7 @@ function evaluate(input2) {
   if (remaining) decisions.push("rerun with --full to claim the remaining blocks and steps");
   const unobserved = [
     ...new Set(
-      visible.flatMap(
+      visible2.flatMap(
         (row) => row.classification === "unobserved" && filled(row.thread) ? [row.thread] : []
       )
     )
@@ -41247,7 +42363,7 @@ function evaluate(input2) {
     decisions.push("refresh the snapshot with the remaining open listing pages and rerun tick");
   }
   return {
-    observations: visible,
+    observations: visible2,
     alerts,
     selected,
     days,
@@ -41269,7 +42385,7 @@ var init_evaluate = __esm({
 // src/supervision/plan-index.ts
 import { Buffer as Buffer31 } from "node:buffer";
 import { createHash as createHash26 } from "node:crypto";
-import { lstatSync as lstatSync55, readdirSync as readdirSync26 } from "node:fs";
+import { lstatSync as lstatSync56, readdirSync as readdirSync26 } from "node:fs";
 import { join as join87 } from "node:path";
 var MAX_INDEX_BYTES, STAMP6, HASH;
 var init_plan_index = __esm({
@@ -41286,7 +42402,7 @@ var init_plan_index = __esm({
 });
 
 // src/supervision/digest-dir.ts
-import { lstatSync as lstatSync56, realpathSync as realpathSync36, statSync as statSync37 } from "node:fs";
+import { lstatSync as lstatSync57, realpathSync as realpathSync36, statSync as statSync38 } from "node:fs";
 import { join as join88 } from "node:path";
 var MAX_BYTES11;
 var init_digest_dir = __esm({
@@ -41331,20 +42447,20 @@ var init_digest2 = __esm({
 });
 
 // src/supervision/fleet-settings.ts
-import { dirname as dirname60, join as join89, relative as relative3, resolve as resolve65 } from "node:path";
-var PRINTABLE9;
+import { dirname as dirname60, join as join89, relative as relative4, resolve as resolve67 } from "node:path";
+var PRINTABLE10;
 var init_fleet_settings = __esm({
   "src/supervision/fleet-settings.ts"() {
     "use strict";
     init_assets();
     init_regex();
-    PRINTABLE9 = pythonRegex(String.raw`^(?:[^\p{C}\p{Z}]| )*\Z`, "u");
+    PRINTABLE10 = pythonRegex(String.raw`^(?:[^\p{C}\p{Z}]| )*\Z`, "u");
   }
 });
 
 // src/supervision/settings.ts
 import { spawnSync as spawnSync9 } from "node:child_process";
-import { existsSync as existsSync11 } from "node:fs";
+import { existsSync as existsSync14 } from "node:fs";
 var OUTBOX_BYTES, OFFSET_ZONE, IANA_ZONE, ISO_DAY;
 var init_settings2 = __esm({
   "src/supervision/settings.ts"() {
@@ -41374,7 +42490,7 @@ var init_timer_units = __esm({
 // src/supervision/digest-cli.ts
 import { writeSync as writeSync14 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
-import process20 from "node:process";
+import process21 from "node:process";
 var init_digest_cli = __esm({
   "src/supervision/digest-cli.ts"() {
     "use strict";
@@ -41416,11 +42532,11 @@ var init_run = __esm({
 // src/supervision/turn.ts
 import { createHash as createHash28, randomBytes as randomBytes9 } from "node:crypto";
 import * as fs17 from "node:fs";
-import { resolve as resolve66 } from "node:path";
-import process21 from "node:process";
+import { resolve as resolve68 } from "node:path";
+import process22 from "node:process";
 import { DatabaseSync as DatabaseSync4 } from "node:sqlite";
 import { pathToFileURL } from "node:url";
-var O_APPEND2, O_CREAT4, O_NOFOLLOW7, O_NONBLOCK8, O_RDONLY8, O_RDWR, O_WRONLY4, PRINTABLE10, DIGEST2, sleeper2;
+var O_APPEND2, O_CREAT4, O_NOFOLLOW8, O_NONBLOCK9, O_RDONLY9, O_RDWR, O_WRONLY4, PRINTABLE11, DIGEST2, sleeper2;
 var init_turn = __esm({
   "src/supervision/turn.ts"() {
     "use strict";
@@ -41428,8 +42544,8 @@ var init_turn = __esm({
     init_plans();
     init_state2();
     init_text3();
-    ({ O_APPEND: O_APPEND2, O_CREAT: O_CREAT4, O_NOFOLLOW: O_NOFOLLOW7, O_NONBLOCK: O_NONBLOCK8, O_RDONLY: O_RDONLY8, O_RDWR, O_WRONLY: O_WRONLY4 } = fs17.constants);
-    PRINTABLE10 = pythonRegex(String.raw`^(?:[^\p{C}\p{Z}]| )*\Z`, "u");
+    ({ O_APPEND: O_APPEND2, O_CREAT: O_CREAT4, O_NOFOLLOW: O_NOFOLLOW8, O_NONBLOCK: O_NONBLOCK9, O_RDONLY: O_RDONLY9, O_RDWR, O_WRONLY: O_WRONLY4 } = fs17.constants);
+    PRINTABLE11 = pythonRegex(String.raw`^(?:[^\p{C}\p{Z}]| )*\Z`, "u");
     DIGEST2 = pythonRegex(String.raw`^[0-9a-f]{64}\Z`);
     sleeper2 = new Int32Array(new SharedArrayBuffer(4));
   }
@@ -41437,7 +42553,7 @@ var init_turn = __esm({
 
 // src/supervision/supervise-dir.ts
 import { createHash as createHash29 } from "node:crypto";
-import { existsSync as existsSync12, lstatSync as lstatSync58, realpathSync as realpathSync37 } from "node:fs";
+import { existsSync as existsSync15, lstatSync as lstatSync59, realpathSync as realpathSync37 } from "node:fs";
 import { join as join92 } from "node:path";
 var BACK_MICROS;
 var init_supervise_dir = __esm({
@@ -41455,7 +42571,7 @@ var init_supervise_dir = __esm({
 
 // src/supervision/supervise.ts
 import { hostname } from "node:os";
-import { dirname as dirname62, join as join93, resolve as resolve67 } from "node:path";
+import { dirname as dirname62, join as join93, resolve as resolve69 } from "node:path";
 var init_supervise = __esm({
   "src/supervision/supervise.ts"() {
     "use strict";
@@ -41488,10 +42604,10 @@ var init_timer_install = __esm({
 });
 
 // src/supervision/timer-cli.ts
-import { existsSync as existsSync13, realpathSync as realpathSync38, statSync as statSync38 } from "node:fs";
+import { existsSync as existsSync16, realpathSync as realpathSync38, statSync as statSync39 } from "node:fs";
 import { homedir as homedir7, tmpdir } from "node:os";
 import { dirname as dirname64, join as join94, sep as sep2 } from "node:path";
-import process22 from "node:process";
+import process23 from "node:process";
 import { fileURLToPath as fileURLToPath6 } from "node:url";
 var init_timer_cli = __esm({
   "src/supervision/timer-cli.ts"() {
@@ -41538,7 +42654,7 @@ var init_entry9 = __esm({
     init_timer_install();
     init_timer_units();
     init_turn();
-    if (false) process23.exitCode = runSupervisionCli(process23.argv.slice(2), process23.env);
+    if (false) process24.exitCode = runSupervisionCli(process24.argv.slice(2), process24.env);
   }
 });
 
@@ -41546,7 +42662,7 @@ var init_entry9 = __esm({
 import { join as join95 } from "node:path";
 function requirePlainInput({ plain: plain10 }) {
   for (const row of plain10.raw) {
-    if (!isMap4(row)) continue;
+    if (!isMap5(row)) continue;
     for (const key3 of plain10.texts) {
       const text14 = own2(row, key3);
       if (text14 !== void 0 && text14 !== null && !(typeof text14 === "string" && printable8.test(text14)))
@@ -41719,17 +42835,17 @@ var init_tick_recovery = __esm({
 });
 
 // src/host/catalog.ts
-import { statSync as statSync39 } from "node:fs";
-import { dirname as dirname65, resolve as resolve68 } from "node:path";
+import { statSync as statSync40 } from "node:fs";
+import { dirname as dirname65, resolve as resolve70 } from "node:path";
 function openCatalog(input2, path2) {
-  const assets3 = resolve68(input2.cwd, input2.assetsPath);
-  const local2 = resolve68(dirname65(assets3), "catalog.local.yaml");
+  const assets3 = resolve70(input2.cwd, input2.assetsPath);
+  const local2 = resolve70(dirname65(assets3), "catalog.local.yaml");
   try {
-    const info = statSync39(local2, { throwIfNoEntry: false });
+    const info = statSync40(local2, { throwIfNoEntry: false });
     if (info !== void 0 && (!info.isFile() || info.size > MAX_BYTES12))
       deferNow("local catalog is not a plain file");
     if (path2 !== void 0) {
-      const file2 = statSync39(path2);
+      const file2 = statSync40(path2);
       if (!file2.isFile() || file2.size > MAX_BYTES12) deferNow("local catalog is not a plain file");
     }
     return loadCatalog(path2 ?? skillFile("catalog.yaml"), assets3);
@@ -41790,8 +42906,8 @@ var init_history_host = __esm({
 });
 
 // src/commands/board/tick-quirks.ts
-function configOf2(view2, provider2) {
-  const id2 = view2?.canonicalProvider(provider2) ?? provider2;
+function configOf2(view2, provider3) {
+  const id2 = view2?.canonicalProvider(provider3) ?? provider3;
   const providers = view2?.raw.get("providers");
   for (const pool2 of Array.isArray(providers) ? providers : []) {
     if (!(pool2 instanceof Map)) continue;
@@ -41802,18 +42918,18 @@ function configOf2(view2, provider2) {
   }
   return void 0;
 }
-function quirk(catalog, view2, provider2, backend) {
-  const config = configOf2(view2, provider2);
+function quirk(catalog, view2, provider3, backend) {
+  const config = configOf2(view2, provider3);
   if (config === UNPROVEN) return UNPROVEN;
   const quirks2 = catalog.get("quirks");
   if (quirks2 instanceof Map) {
     for (const key3 of quirks2.keys()) if (!PLAIN_KEY.test(key3) || WORDS2.has(key3)) return UNPROVEN;
   }
-  const canonical6 = view2?.canonicalProvider(provider2) ?? provider2;
-  return providerQuirk(catalog, config, provider2, canonical6, FIELD4, backend);
+  const canonical6 = view2?.canonicalProvider(provider3) ?? provider3;
+  return providerQuirk(catalog, config, provider3, canonical6, FIELD4, backend);
 }
-function standard(catalog, view2, provider2, tier2, backend) {
-  const names4 = quirk(catalog, view2, provider2, backend);
+function standard(catalog, view2, provider3, tier2, backend) {
+  const names4 = quirk(catalog, view2, provider3, backend);
   const key3 = strip(tier2);
   if (key3 === "") return true;
   if (names4 === UNPROVEN || !isAscii(key3)) return false;
@@ -41821,13 +42937,13 @@ function standard(catalog, view2, provider2, tier2, backend) {
   return Array.isArray(names4) ? names4.some(same3) : TRIPLE.some(same3);
 }
 function fastRun(catalog, view2, row, tier2) {
-  const { source: source2, provider: provider2 } = row;
+  const { source: source2, provider: provider3 } = row;
   const native = source2 === "codex" || source2 === "claude" ? source2 : void 0;
   let backend = native;
   let providers;
-  if (typeof provider2 === "string" && PROVIDER_ID.test(provider2)) {
-    providers = [provider2];
-    const config = source2 === "t3" ? configOf2(view2, provider2) : null;
+  if (typeof provider3 === "string" && PROVIDER_ID.test(provider3)) {
+    providers = [provider3];
+    const config = source2 === "t3" ? configOf2(view2, provider3) : null;
     if (config === UNPROVEN) return true;
     if (config === void 0) {
       if (typeof row.provider_driver === "string") backend = row.provider_driver;
@@ -41840,8 +42956,8 @@ function fastRun(catalog, view2, row, tier2) {
 }
 function requireStandardRun(catalog, view2, row, tier2) {
   if (!STANDARD.has(tier2) && fastRun(catalog, view2, row, tier2)) deferNow2("tier runs need Python");
-  const { provider: provider2 } = row;
-  if (typeof provider2 === "string" && PROVIDER_ID.test(provider2)) view2?.canonicalProvider(provider2);
+  const { provider: provider3 } = row;
+  if (typeof provider3 === "string" && PROVIDER_ID.test(provider3)) view2?.canonicalProvider(provider3);
 }
 function requireStandardPools(view2, catalog, cwd, vars) {
   requireStandardSettings(
@@ -41878,7 +42994,7 @@ var init_tick_quirks = __esm({
 
 // src/commands/board/tick-runs-scan.ts
 import { Buffer as Buffer33, isUtf8 as isUtf88 } from "node:buffer";
-import { readSync as readSync25 } from "node:fs";
+import { readSync as readSync26 } from "node:fs";
 function countOpening(block3, byte, at2, from, to, left) {
   let pos = advanceByte(block3, byte, at2, from);
   let count8 = 0;
@@ -41939,7 +43055,7 @@ function scanTierFd(fd, onUsage) {
   let offset = 0;
   for (let read4 = 1; read4 > 0; ) {
     try {
-      read4 = readSync25(fd, buffer, held4, buffer.length - held4, offset);
+      read4 = readSync26(fd, buffer, held4, buffer.length - held4, offset);
     } catch (error2) {
       if (errCode(error2) !== void 0) deferNow2("ledger unreadable");
       throw error2;
@@ -42063,7 +43179,7 @@ var init_tick_runs_scan = __esm({
 });
 
 // src/commands/board/tick-runs.ts
-import { closeSync as closeSync44 } from "node:fs";
+import { closeSync as closeSync45 } from "node:fs";
 function checkCatalog(view2, catalog) {
   if (view2 !== void 0) checkStorage(view2.raw);
   const models2 = catalog.get("models");
@@ -42075,8 +43191,8 @@ function checkCatalog(view2, catalog) {
 function applySummary(view2, catalog, active, summary3) {
   for (const entry3 of summary3.fastRows)
     if (active.has(entry3.tier_thread)) requireStandardRun(catalog, view2, entry3, entry3.service_tier);
-  for (const [thread2, provider2] of summary3.stdPairs)
-    if (active.has(thread2)) view2?.canonicalProvider(provider2);
+  for (const [thread2, provider3] of summary3.stdPairs)
+    if (active.has(thread2)) view2?.canonicalProvider(provider3);
 }
 function checkArchives(view2, catalog, active, listed2, options) {
   const staged = [];
@@ -42112,7 +43228,7 @@ function requireNoFastRuns(view2, catalog, ledger2, active, options = {}) {
     if (!current2() || after.join("\n") !== listed2.join("\n"))
       deferNow2("ledger rotated while reading");
   } finally {
-    if (activeSeg !== void 0) closeSync44(activeSeg.fd);
+    if (activeSeg !== void 0) closeSync45(activeSeg.fd);
   }
   if (options.pending !== void 0) for (const item2 of staged) options.pending.push(item2);
 }
@@ -42165,7 +43281,7 @@ function itemLabel(id2, ref) {
   return cleanRef3(label2);
 }
 function threadKey(thread2) {
-  if (typeof thread2 !== "string" || trimNoBom(thread2) === "" || !PRINTABLE11.test(thread2)) {
+  if (typeof thread2 !== "string" || trimNoBom(thread2) === "" || !PRINTABLE12.test(thread2)) {
     return void 0;
   }
   return sha2563(thread2);
@@ -42203,7 +43319,7 @@ function formatQualityLines(rows2, host2, version3) {
     }) + "\n"
   );
 }
-var PLAIN_RUN_ID, FS_PATH, SAFE_REF, PRINTABLE11, FRACTION, sha2563;
+var PLAIN_RUN_ID, FS_PATH, SAFE_REF, PRINTABLE12, FRACTION, sha2563;
 var init_tick_quality_label = __esm({
   "src/commands/board/tick-quality-label.ts"() {
     "use strict";
@@ -42214,14 +43330,14 @@ var init_tick_quality_label = __esm({
     PLAIN_RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:/-]+\Z`);
     FS_PATH = pythonRegex(String.raw`^(?:[/~\\]|\.\.?/|[A-Za-z]:)`);
     SAFE_REF = pythonRegex(String.raw`^[A-Za-z0-9._#:-]\Z`);
-    PRINTABLE11 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+    PRINTABLE12 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
     FRACTION = pythonRegex(String.raw`\.[0-9]+(?=(?:Z|[+-]))`);
     sha2563 = (text14) => createHash30("sha256").update(text14, "utf8").digest("hex");
   }
 });
 
 // src/commands/board/tick-tiers.ts
-import { join as join96, resolve as resolve69 } from "node:path";
+import { join as join96, resolve as resolve71 } from "node:path";
 function worktreeSummary2(env, host2) {
   return readWorktreeAdvisory({
     cwd: env.cwd,
@@ -42233,7 +43349,7 @@ function worktreeSummary2(env, host2) {
 function requireNoTierActions(env, host2, active) {
   const vars = env.env ?? process.env;
   const catalog = requireStandardTiers({ cwd: env.cwd, assetsPath: env.assetsPath, env: vars });
-  requireStandardPools(host2.assets, catalog, resolve69(env.cwd), vars);
+  requireStandardPools(host2.assets, catalog, resolve71(env.cwd), vars);
   if (host2.flagFast)
     requireNoFastRuns(host2.assets, catalog, join96(host2.dir, "ledger.jsonl"), active, {
       env: vars,
@@ -42353,14 +43469,14 @@ var init_evaluation = __esm({
 });
 
 // src/commands/board/tick-quality.ts
-import { accessSync as accessSync9, constants as constants47, lstatSync as lstatSync59, readFileSync as readFileSync49, realpathSync as realpathSync39 } from "node:fs";
-import { basename as basename23, dirname as dirname66, join as join97, resolve as resolve70 } from "node:path";
+import { accessSync as accessSync9, constants as constants48, lstatSync as lstatSync60, readFileSync as readFileSync50, realpathSync as realpathSync39 } from "node:fs";
+import { basename as basename23, dirname as dirname66, join as join97, resolve as resolve72 } from "node:path";
 function isNonRegularFile(path2) {
-  const found2 = lstatSync59(path2, { throwIfNoEntry: false });
+  const found2 = lstatSync60(path2, { throwIfNoEntry: false });
   return found2 !== void 0 && !found2.isFile();
 }
 function stateNamespace(statePath2) {
-  const found2 = lstatSync59(statePath2, { throwIfNoEntry: false });
+  const found2 = lstatSync60(statePath2, { throwIfNoEntry: false });
   if (found2?.isSymbolicLink() === true) deferNow2("conversation state needs Python");
   try {
     return join97(realpathSync39(dirname66(statePath2)), basename23(statePath2));
@@ -42389,7 +43505,7 @@ function prepareQualityClaims(env, host2, statePath2) {
   const assets3 = host2.assets;
   if (assets3 === void 0) return { kind: "unwritable", namespace };
   try {
-    if (oddStorageText(readFileSync49(resolve70(env.cwd, env.assetsPath), "utf8")))
+    if (oddStorageText(readFileSync50(resolve72(env.cwd, env.assetsPath), "utf8")))
       deferNow2("assets need Python to read");
   } catch (error2) {
     if (errCode2(error2) !== "ENOENT") throw error2;
@@ -42405,7 +43521,7 @@ function prepareQualityClaims(env, host2, statePath2) {
   let realDir;
   try {
     realDir = realpathSync39(folder);
-    if (!lstatSync59(realDir).isDirectory()) return deferNow2("ledger folder is not a directory");
+    if (!lstatSync60(realDir).isDirectory()) return deferNow2("ledger folder is not a directory");
   } catch {
     return deferNow2("ledger folder is missing or unreadable");
   }
@@ -42442,8 +43558,8 @@ var init_tick_quality = __esm({
     init_sandbox();
     init_tick_quality_label();
     QUALITY_CLAIM_WARNING = "quality claim telemetry could not be written; restore usage ledger access for future claims";
-    RW2 = constants47.R_OK | constants47.W_OK;
-    RWX2 = constants47.R_OK | constants47.W_OK | constants47.X_OK;
+    RW2 = constants48.R_OK | constants48.W_OK;
+    RWX2 = constants48.R_OK | constants48.W_OK | constants48.X_OK;
     UNWRITABLE_CODES = /* @__PURE__ */ new Set(["EACCES", "EPERM", "EROFS"]);
     errCode2 = (error2) => typeof error2 === "object" && error2 !== null && "code" in error2 && typeof error2.code === "string" ? error2.code : void 0;
   }
@@ -42516,12 +43632,12 @@ var init_claim = __esm({
 function snapshotInput(file2) {
   if (absent3(file2)) return { fault: UNREADABLE_INPUT };
   const data = readJson(file2);
-  const rows2 = isMap4(data) ? own2(data, "threads") : void 0;
+  const rows2 = isMap5(data) ? own2(data, "threads") : void 0;
   if (!Array.isArray(rows2))
     return { fault: "repair invalid conversation snapshot; provide a threads array" };
-  const listing2 = isMap4(data) ? own2(data, "listing") : void 0;
+  const listing2 = isMap5(data) ? own2(data, "listing") : void 0;
   const text14 = (key3) => {
-    const value5 = isMap4(listing2) ? own2(listing2, key3) : void 0;
+    const value5 = isMap5(listing2) ? own2(listing2, key3) : void 0;
     if (value5 !== void 0 && value5 !== null && typeof value5 !== "string")
       deferNow2("listing field needs Python");
     return typeof value5 === "string" ? value5 : void 0;
@@ -42563,7 +43679,7 @@ var init_input = __esm({
 });
 
 // src/commands/board/tick-host.ts
-import { dirname as dirname67, resolve as resolve71 } from "node:path";
+import { dirname as dirname67, resolve as resolve73 } from "node:path";
 function tickHost(env, parsed4) {
   const vars = env.env ?? process.env;
   utf8Io(vars);
@@ -42571,7 +43687,7 @@ function tickHost(env, parsed4) {
     Object.fromEntries(Object.entries(vars).filter(([name2]) => !LAUNCHER2.has(name2))),
     parsed4
   );
-  const path2 = resolve71(env.cwd, env.assetsPath);
+  const path2 = resolve73(env.cwd, env.assetsPath);
   const input2 = { cwd: env.cwd, assetsPath: env.assetsPath, env: vars };
   const assets3 = absent3(path2) ? void 0 : openAssets(input2);
   const pref = (key3) => assets3 === void 0 ? void 0 : preference(assets3.raw, key3);
@@ -42629,11 +43745,11 @@ var init_tick_host = __esm({
 });
 
 // src/commands/board/tick.ts
-import { resolve as resolve72 } from "node:path";
+import { resolve as resolve74 } from "node:path";
 function batch2(env, parsed4, harness, host2) {
   const pdir = plansDir(env, pathFlag2(parsed4, "--plans-dir"));
-  const snapshot = pathFlag2(parsed4, "--snapshot");
-  if (harness === void 0 && snapshot === void 0)
+  const snapshot2 = pathFlag2(parsed4, "--snapshot");
+  if (harness === void 0 && snapshot2 === void 0)
     return deferNow2("input adapter needs Python");
   if (harness === "codex") {
     clock2(parsed4, env.env ?? process.env);
@@ -42643,8 +43759,8 @@ function batch2(env, parsed4, harness, host2) {
   }
   if (harness === "codex" && parsed4.positionals.some((path2) => lexical.test(path2)))
     deferNow2("Codex input path form needs Python");
-  const files = (harness === void 0 ? [snapshot ?? ""] : parsed4.positionals).map(
-    (file2) => resolve72(env.cwd, pathArg(file2))
+  const files = (harness === void 0 ? [snapshot2 ?? ""] : parsed4.positionals).map(
+    (file2) => resolve74(env.cwd, pathArg(file2))
   );
   const input2 = harness === void 0 ? snapshotInput(files[0] ?? "") : harness === "codex" ? codexInput(files) : listingInput(files);
   if ("fault" in input2) return failed(input2.fault);
@@ -42654,22 +43770,22 @@ function batch2(env, parsed4, harness, host2) {
   return claim2(env, parsed4, pdir, names4, input2, host2);
 }
 function single(env, file2) {
-  const path2 = resolve72(env.cwd, pathArg(file2));
+  const path2 = resolve74(env.cwd, pathArg(file2));
   const plan = path2.endsWith(SNAPSHOT_SUFFIX) ? path2.slice(0, -SNAPSHOT_SUFFIX.length) : path2;
   if (!absent3(path2) || !absent3(plan + ".md")) return deferNow2("snapshot or plan present");
   return failed("restore access to valid tick and thread state files");
 }
 function refusal3(parsed4, ask) {
   const files = parsed4.positionals;
-  const { mine, harness, snapshot } = ask;
+  const { mine, harness, snapshot: snapshot2 } = ask;
   if (mine !== void 0 && !isThreadId2(mine))
     return refuse5("pass a valid owner conversation ID with --mine");
-  const batched = harness !== void 0 || snapshot !== void 0;
+  const batched = harness !== void 0 || snapshot2 !== void 0;
   const plan = files.length === 1 && files[0]?.endsWith(SNAPSHOT_SUFFIX) === true;
   if (parsed4.flags.has("--managed") && (batched || !plan))
     return refuse5("use tick --managed with the single plan's <slug>.threads.json snapshot");
   if (batched) {
-    const clash = harness !== void 0 ? snapshot !== void 0 || files.length === 0 : files.length > 0;
+    const clash = harness !== void 0 ? snapshot2 !== void 0 || files.length === 0 : files.length > 0;
     return clash ? refuse5("choose tick --snapshot FILE or tick --from HARNESS LISTING...") : void 0;
   }
   if (files.length !== 1 || parsed4.flags.has("--plans-dir") || mine !== void 0)
@@ -42747,12 +43863,12 @@ var init_entry10 = __esm({
 });
 
 // src/commands-ledger/sandbox.ts
-import { resolve as resolve73 } from "node:path";
+import { resolve as resolve75 } from "node:path";
 function requireEmptySandbox2(env) {
-  requireNoAssetsOrLedger(resolve73(env.cwd, env.assetsPath));
+  requireNoAssetsOrLedger(resolve75(env.cwd, env.assetsPath));
 }
 function isMissingPath(env, path2) {
-  return !path2.startsWith("~") && isAbsent(resolve73(env.cwd, path2));
+  return !path2.startsWith("~") && isAbsent(resolve75(env.cwd, path2));
 }
 var climbs;
 var init_sandbox3 = __esm({
@@ -42831,12 +43947,12 @@ function followupsOf(assets3) {
   });
 }
 function historyAssets(cwd, given2, env, guard2 = () => {
-}, aliases2 = false, scoped = false) {
+}, aliases3 = false, scoped = false) {
   if (given2.endsWith("/") || given2.split("/").includes("..")) deferNow("assets path needs Python");
   guard2(fromCwd(cwd, given2));
-  const { path: path2, present, assets: assets3, text: text14, rotateAt: rotateAt2 } = logAssets(cwd, given2, env, aliases2, scoped);
+  const { path: path2, present, assets: assets3, text: text14, rotateAt: rotateAt2 } = logAssets(cwd, given2, env, aliases3, scoped);
   const host2 = { cwd, assetsPath: given2, env };
-  const view2 = aliases2 && aliased(assets3) ? scoped ? assetView(host2, assets3) : openAssets(host2) : void 0;
+  const view2 = aliases3 && aliased(assets3) ? scoped ? assetView(host2, assets3) : openAssets(host2) : void 0;
   if (assets3.has("harnesses")) deferNow("harness overlays need Python");
   requirePlainProviders(assets3, text14, view2 !== void 0);
   if (hasDroppedGitStateEnv(env)) deferNow("GIT_* variables need Python");
@@ -42891,19 +44007,19 @@ function truthy5(value5) {
 }
 function observed(value5) {
   if (typeof value5 !== "string" || strip(value5) === "") return void 0;
-  if (!PRINTABLE12.test(value5)) return deferNow("effective text needs Python");
+  if (!PRINTABLE13.test(value5)) return deferNow("effective text needs Python");
   const text14 = strip(value5);
   const at2 = text14.lastIndexOf("@");
   if (at2 < 0 || value5.includes(";")) return void 0;
   const pair = strip(text14.slice(0, at2));
   const colon = pair.indexOf(":");
   if (colon < 0) return void 0;
-  const provider2 = strip(pair.slice(0, colon));
+  const provider3 = strip(pair.slice(0, colon));
   const model = strip(pair.slice(colon + 1));
   const effort = strip(text14.slice(at2 + 1)).toLowerCase();
-  if (provider2 === "" || model === "" || SPACE2.test(provider2) || !EFFORTS6.includes(effort))
+  if (provider3 === "" || model === "" || SPACE2.test(provider3) || !EFFORTS6.includes(effort))
     return void 0;
-  return `${provider2}:${model} @ ${effort}`;
+  return `${provider3}:${model} @ ${effort}`;
 }
 function modelLabel(who, role) {
   const effective = role === "orchestrator" ? observed(who?.effective) : void 0;
@@ -42912,15 +44028,15 @@ function modelLabel(who, role) {
   return `${str5(who.provider, "?")}:${str5(who.model, "?")} @ ${str5(who.effort, "?")}`;
 }
 function outcomeOf(done3) {
-  let outcome2 = truthy5(done3?.outcome) ? str5(done3?.outcome, "") : "open";
-  if (truthy5(done3?.failure_class)) outcome2 += ` (${str5(done3?.failure_class, "")})`;
-  if (done3?.handback === true) outcome2 += ", handback";
+  let outcome3 = truthy5(done3?.outcome) ? str5(done3?.outcome, "") : "open";
+  if (truthy5(done3?.failure_class)) outcome3 += ` (${str5(done3?.failure_class, "")})`;
+  if (done3?.handback === true) outcome3 += ", handback";
   const findings = done3?.findings;
   if (findings !== void 0 && findings !== null) {
     if (!Number.isSafeInteger(findings)) deferNow("findings needs Python");
-    outcome2 += `, ${Number(findings)} finding(s)`;
+    outcome3 += `, ${Number(findings)} finding(s)`;
   }
-  return outcome2;
+  return outcome3;
 }
 function selectionMarks(select2) {
   const marks = truthy5(select2?.provisional) ? ["provisional"] : [];
@@ -43003,8 +44119,8 @@ ${role}`;
   }
   return found2;
 }
-function closingLine(shown9, waiting2, unreferenced) {
-  const tail3 = `ok: ${shown9} ref(s); ${waiting2} pending follow-up(s)`;
+function closingLine(shown10, waiting2, unreferenced) {
+  const tail3 = `ok: ${shown10} ref(s); ${waiting2} pending follow-up(s)`;
   if (unreferenced === 0) return tail3;
   const entries2 = unreferenced === 1 ? "y has" : "ies have";
   return `${tail3}; ${unreferenced} ledger entr${entries2} no ref (log with --ref to track them)`;
@@ -43024,10 +44140,10 @@ function listHistory(assets3, query) {
   for (const { ref, kind } of assets3.followups)
     pending2.set(ref, [...pending2.get(ref) ?? [], kind]);
   const keys2 = listedRuns(runs, role, last);
-  const shown9 = /* @__PURE__ */ new Set();
+  const shown10 = /* @__PURE__ */ new Set();
   const lines = keys2.map(([ref, part, run4]) => {
-    const own3 = shown9.has(ref) ? [] : pending2.get(ref) ?? [];
-    shown9.add(ref);
+    const own3 = shown10.has(ref) ? [] : pending2.get(ref) ?? [];
+    shown10.add(ref);
     return historyLine(ref, part, run4, own3, runs.has(`${ref}
 reviewer`));
   });
@@ -43035,7 +44151,7 @@ reviewer`));
   if (last === null && role === "")
     for (const ref of [...pending2.keys()].sort()) {
       if (logged.has(ref) || want !== "" && ref !== want) continue;
-      shown9.add(ref);
+      shown10.add(ref);
       lines.push(`${ref}: no ledger entry; pending ${(pending2.get(ref) ?? []).join(", ")}`);
     }
   if (want !== "" && lines.length === 0 && (!used2 || last === 0))
@@ -43047,12 +44163,12 @@ reviewer`));
       ]
     };
   const out = full || lines.length <= 10 ? lines : [...lines.slice(0, 10), `… ${lines.length - 10} more (rerun with --full)`];
-  const waiting2 = [...shown9].reduce((sum, ref) => sum + (pending2.get(ref)?.length ?? 0), 0);
-  out.push(closingLine(shown9.size, waiting2, want === "" ? unreferenced : 0));
+  const waiting2 = [...shown10].reduce((sum, ref) => sum + (pending2.get(ref)?.length ?? 0), 0);
+  out.push(closingLine(shown10.size, waiting2, want === "" ? unreferenced : 0));
   if (!out.every((line4) => line4.isWellFormed())) deferNow("lone surrogate");
   return { code: 0, lines: out };
 }
-var EFFORTS6, NON_ATTEMPTS, RUN_ID, PRINTABLE12, SPACE2, ROLES7, CONVERSATION_RULES, str5, names2;
+var EFFORTS6, NON_ATTEMPTS, RUN_ID, PRINTABLE13, SPACE2, ROLES7, CONVERSATION_RULES, str5, names2;
 var init_history_views = __esm({
   "src/commands/ledger/history-views.ts"() {
     "use strict";
@@ -43064,7 +44180,7 @@ var init_history_views = __esm({
     EFFORTS6 = "none low medium high xhigh max ultra unknown".split(" ");
     NON_ATTEMPTS = "gate usage quota-sample runtime-evidence capacity identity-correction stalled-tick board-nudge escalate friction retro retro-upstream dispatch select-receipt select-floor dispatch-check dispatch-exempt dispatch-hold instance-hold filing review-round review-cap merge-review-chain self-review report implementation revert".split(" ");
     RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,200}\Z`);
-    PRINTABLE12 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+    PRINTABLE13 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
     SPACE2 = pythonRegex(String.raw`\s`);
     ROLES7 = ["implementer", "reviewer", "orchestrator", "unknown"];
     CONVERSATION_RULES = ["owner-steers", "other-repo", "stacked", "phases", "children", "hours"];
@@ -43088,7 +44204,7 @@ function hasInRange(list6, lo, hi) {
   }
   return l < list6.length && (list6[l] ?? Infinity) <= hi;
 }
-function projectUsage(row, ref, aliases2) {
+function projectUsage(row, ref, aliases3) {
   const [usage5, rawQ] = [obj(row.usage), obj(row.quality)];
   const ctx = obj(usage5.context_input_tokens);
   const t = typeof row.service_tier === "string" ? strip(row.service_tier).toLowerCase() : "";
@@ -43099,13 +44215,13 @@ function projectUsage(row, ref, aliases2) {
     tokens: metric(ctx.value),
     estimated: ctx.provenance === "estimated",
     observedAt: seconds3(row.observed_at),
-    ids: [idOf2(row.thread_key), ref, canonRepo(idOf2(row.repo), aliases2)],
+    ids: [idOf2(row.thread_key), ref, canonRepo(idOf2(row.repo), aliases3)],
     quality: SIGNAL_KEYS.map((k) => metric(rawQ[k])),
     refresh: row.refresh === true,
     tier: fast ? 2 : Object.hasOwn(row, "service_tier") ? 1 : 0
   };
 }
-function qualityEvent(event2, row, ref, aliases2) {
+function qualityEvent(event2, row, ref, aliases3) {
   const group3 = event2 !== null && Object.hasOwn(SELECTORS, event2) ? SELECTORS[event2] : void 0;
   const stamp5 = group3 === void 0 ? void 0 : seconds3(row.ts);
   if (group3 === void 0 || stamp5 === void 0) return void 0;
@@ -43114,7 +44230,7 @@ function qualityEvent(event2, row, ref, aliases2) {
     const [field6 = "", value5 = "", bit = "0"] = rule2.split(":");
     if (row[field6] === value5) matches5 |= Number(bit);
   }
-  return [stamp5, idOf2(row.thread_key), canonRepo(idOf2(row.repo), aliases2), ref, group3[0], matches5];
+  return [stamp5, idOf2(row.thread_key), canonRepo(idOf2(row.repo), aliases3), ref, group3[0], matches5];
 }
 function appendUsage2(rows2, usage5, last, oldest) {
   if (last === void 0 || rows2.length < last) {
@@ -43125,9 +44241,9 @@ function appendUsage2(rows2, usage5, last, oldest) {
   return (oldest + 1) % last;
 }
 function readEvidence(folder, assets3, wanted3, last) {
-  let aliases2;
+  let aliases3;
   try {
-    aliases2 = repoAliases(assets3);
+    aliases3 = repoAliases(assets3);
   } catch (error2) {
     if (error2 instanceof Defer) return deferNow(error2.message);
     throw error2;
@@ -43137,7 +44253,7 @@ function readEvidence(folder, assets3, wanted3, last) {
   for (const [, row] of entriesOf(folder, void 0, true)) {
     const label2 = typeof row.ref === "string" && strip(row.ref) !== "" ? cleanRef(row.ref) ?? "item" : null;
     const ref = label2 ?? idOf2(row.ref);
-    const repo4 = label2 === null ? null : canonRepo(row.repo, aliases2);
+    const repo4 = label2 === null ? null : canonRepo(row.repo, aliases3);
     if (label2 !== null && repo4 !== null) {
       const prev = found2.refRepos.get(label2);
       found2.refRepos.set(label2, prev === void 0 || prev === repo4 ? repo4 : null);
@@ -43146,10 +44262,10 @@ function readEvidence(folder, assets3, wanted3, last) {
     if (event2 === "runtime-evidence") deferNow("runtime evidence needs Python");
     if (event2 === "usage") {
       if (row.role !== "orchestrator" || wanted3 !== "" && label2 !== wanted3) continue;
-      oldest = appendUsage2(found2.rows, projectUsage(row, ref, aliases2), last, oldest);
+      oldest = appendUsage2(found2.rows, projectUsage(row, ref, aliases3), last, oldest);
       continue;
     }
-    const q = qualityEvent(event2, row, ref, aliases2);
+    const q = qualityEvent(event2, row, ref, aliases3);
     if (q !== void 0) found2.events.push(q);
   }
   if (oldest !== 0) found2.rows = found2.rows.slice(oldest).concat(found2.rows.slice(0, oldest));
@@ -43169,8 +44285,8 @@ function indexEvents(events3, now) {
   const [recorded, positives] = [/* @__PURE__ */ new Map(), /* @__PURE__ */ new Map()];
   for (const [stamp5, thread2, repo4, ref, configured, matches5] of events3) {
     if (stamp5 > now) continue;
-    const scopes = thread2 !== null ? [scopeKey("thread", thread2, ref), scopeKey("any-item", thread2, null)] : ref !== null && repo4 !== null ? [scopeKey("item", repo4, ref)] : [];
-    for (const scope2 of scopes)
+    const scopes2 = thread2 !== null ? [scopeKey("thread", thread2, ref), scopeKey("any-item", thread2, null)] : ref !== null && repo4 !== null ? [scopeKey("item", repo4, ref)] : [];
+    for (const scope2 of scopes2)
       for (let i = 0; i < 3; i++) {
         if ((configured & 1 << i) === 0) continue;
         const key3 = `${scope2}\0${i}`;
@@ -43184,9 +44300,9 @@ function indexEvents(events3, now) {
 }
 function rowScopes({ ids: [t, ref, own3] }, refRepos) {
   const repo4 = own3 ?? (ref !== null ? refRepos.get(ref) ?? null : null);
-  const scopes = t === null ? [] : ref === null ? [scopeKey("any-item", t, null)] : [scopeKey("thread", t, ref), scopeKey("thread", t, null)];
-  if (ref !== null && repo4 !== null) scopes.push(scopeKey("item", repo4, ref));
-  return scopes;
+  const scopes2 = t === null ? [] : ref === null ? [scopeKey("any-item", t, null)] : [scopeKey("thread", t, ref), scopeKey("thread", t, null)];
+  if (ref !== null && repo4 !== null) scopes2.push(scopeKey("item", repo4, ref));
+  return scopes2;
 }
 function derivedQuality({ rows: rows2, events: events3, refRepos }, now) {
   const { recorded, positives } = indexEvents(events3, now);
@@ -43194,14 +44310,14 @@ function derivedQuality({ rows: rows2, events: events3, refRepos }, now) {
   const starts2 = [void 0, void 0, void 0];
   let [inRange, unlinked] = [0, 0];
   for (const row of rows2) {
-    const scopes = rowScopes(row, refRepos);
+    const scopes2 = rowScopes(row, refRepos);
     let mask = 0;
-    if (scopes.length === 0) unlinked++;
+    if (scopes2.length === 0) unlinked++;
     const start = row.observedAt;
-    if (start !== void 0 && scopes.length > 0 && WINDOW_SECONDS <= now - start) {
+    if (start !== void 0 && scopes2.length > 0 && WINDOW_SECONDS <= now - start) {
       const end = start + WINDOW_SECONDS;
       for (let i = 0; i < 3; i++)
-        for (const scope2 of scopes) {
+        for (const scope2 of scopes2) {
           const key3 = `${scope2}\0${i}`;
           const ts = recorded.get(key3);
           const since = ts?.[0];
@@ -43252,8 +44368,8 @@ var init_history_context_evidence = __esm({
       const p = instant2(v);
       return p?.offset === true ? p.micros / 1e6 : void 0;
     };
-    canonRepo = (v, aliases2) => {
-      const c = aliasRepo(v, aliases2);
+    canonRepo = (v, aliases3) => {
+      const c = aliasRepo(v, aliases3);
       return c !== null && c !== "" && c !== "unknown" ? c : null;
     };
     push = (m, k, v) => {
@@ -43266,8 +44382,8 @@ var init_history_context_evidence = __esm({
 });
 
 // src/commands-ledger/history-context.ts
-import { readFileSync as readFileSync50, statSync as statSync40 } from "node:fs";
-import { dirname as dirname69, resolve as resolve74 } from "node:path";
+import { readFileSync as readFileSync51, statSync as statSync41 } from "node:fs";
+import { dirname as dirname69, resolve as resolve76 } from "node:path";
 function general(value5) {
   if (value5 === 0) return "0";
   const [mantissa = "", power = ""] = value5.toExponential(20).split("e");
@@ -43287,13 +44403,13 @@ function general(value5) {
 }
 function modelLookup(env) {
   let resolveModel2;
-  const local2 = resolve74(dirname69(resolve74(env.cwd, env.assetsPath)), "catalog.local.yaml");
+  const local2 = resolve76(dirname69(resolve76(env.cwd, env.assetsPath)), "catalog.local.yaml");
   return (model) => {
     if (resolveModel2 === void 0) {
-      const info = statSync40(local2, { throwIfNoEntry: false });
+      const info = statSync41(local2, { throwIfNoEntry: false });
       if (info !== void 0 && (!info.isFile() || info.size > MAX_LOCAL))
         deferNow("local catalog is not a plain file");
-      if (info !== void 0 && ODD_WINDOW.test(strictUtf8.decode(readFileSync50(local2))))
+      if (info !== void 0 && ODD_WINDOW.test(strictUtf8.decode(readFileSync51(local2))))
         deferNow("this context_window form needs Python");
       resolveModel2 = resolver(
         openCatalog({ cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? {} })
@@ -43453,17 +44569,17 @@ function matchesRetro(row, repo4, routes2) {
   const target3 = typeof component === "string" ? routes2.get(component) : void 0;
   if (target3 === void 0 || target3 === "")
     return String(row["ref"]).startsWith(`${gateRepoLabel(repo4)}/`);
-  if (!ASCII4.test(target3 + repo4)) deferNow("non-ASCII repository casefold");
+  if (!ASCII5.test(target3 + repo4)) deferNow("non-ASCII repository casefold");
   return target3.toLowerCase() === repo4.toLowerCase();
 }
 function entryOf2(row, prefix4, label2) {
-  const { gate: gate3, ref: item2, reason: reason2 } = row;
+  const { gate: gate4, ref: item2, reason: reason2 } = row;
   const stamp5 = row["event"] === "gate" ? instant2(row["ts"]) : void 0;
-  if (stamp5?.offset !== true || typeof gate3 !== "string" || typeof reason2 !== "string") return;
+  if (stamp5?.offset !== true || typeof gate4 !== "string" || typeof reason2 !== "string") return;
   if (typeof item2 !== "string" || !item2.startsWith(prefix4)) return;
   const slash = item2.indexOf("/");
   if (label2 !== "" && (slash < 0 ? "" : item2.slice(slash + 1)) !== label2) return;
-  return { gate: gate3, item: item2, reason: reason2, micros: stamp5.micros };
+  return { gate: gate4, item: item2, reason: reason2, micros: stamp5.micros };
 }
 function gateStats(rows2, filter) {
   const stats = /* @__PURE__ */ new Map();
@@ -43475,15 +44591,15 @@ function gateStats(rows2, filter) {
   for (const row of rows2) {
     const entry3 = entryOf2(row, prefix4, label2);
     if (entry3 === void 0) continue;
-    const { gate: gate3, item: item2, reason: reason2, micros: micros2 } = entry3;
-    const key3 = JSON.stringify([gate3, item2]);
-    const outcome2 = RESOLUTIONS.get(reason2);
+    const { gate: gate4, item: item2, reason: reason2, micros: micros2 } = entry3;
+    const key3 = JSON.stringify([gate4, item2]);
+    const outcome3 = RESOLUTIONS.get(reason2);
     const held4 = pending2.get(key3);
-    if (outcome2 !== void 0) {
+    if (outcome3 !== void 0) {
       if (pending2.delete(key3)) keep2(-key3.length);
-      const metrics = stats.get(gate3);
+      const metrics = stats.get(gate4);
       if (held4 === void 0 || since !== null && held4 < since || !metrics) continue;
-      metrics[outcome2]++;
+      metrics[outcome3]++;
       if (reason2 === "resolved-unchanged") metrics.unchanged++;
       metrics.waits.push(Math.max(0, (micros2 - held4) / 1e6));
     } else if (held4 === void 0) {
@@ -43492,8 +44608,8 @@ function gateStats(rows2, filter) {
       pending2.set(key3, micros2);
       if (since !== null && micros2 < since) continue;
       const zero = { holds: 0, auto: 0, manual: 0, unchanged: 0, unclassified: 0 };
-      const metrics = stats.get(gate3) ?? { ...zero, waits: [] };
-      stats.set(gate3, metrics);
+      const metrics = stats.get(gate4) ?? { ...zero, waits: [] };
+      stats.set(gate4, metrics);
       metrics.holds++;
     }
   }
@@ -43516,19 +44632,19 @@ function median(values2) {
   return sorted2.length % 2 === 1 ? upper : (sorted2[half2 - 1] + upper) / 2;
 }
 function gateLines(stats) {
-  const lines = sortedText(stats.keys()).map((gate3) => {
-    const { holds, auto, manual, unchanged, unclassified, waits } = stats.get(gate3);
+  const lines = sortedText(stats.keys()).map((gate4) => {
+    const { holds, auto, manual, unchanged, unclassified, waits } = stats.get(gate4);
     const wait = waits.length > 0 ? `${general2(median(waits))}s` : "n/a";
     const same3 = unchanged > 0 ? ` (${unchanged} unchanged-input)` : "";
     const unknown = unclassified > 0 ? `, unclassified ${unclassified}` : "";
     const open3 = holds - auto - manual - unclassified;
-    return `${gate3}: holds ${holds}, auto-resolved ${auto}, manually cleared ${manual}${same3}${unknown}, open ${open3}, median wait ${wait}`;
+    return `${gate4}: holds ${holds}, auto-resolved ${auto}, manually cleared ${manual}${same3}${unknown}, open ${open3}, median wait ${wait}`;
   });
   if (!lines.every((line4) => line4.isWellFormed())) deferNow("lone surrogate");
   lines.push(stats.size > 0 ? "ok: gate history" : "ok: no gate holds in this window");
   return lines;
 }
-var MANUAL, RESOLUTIONS, ASCII4, TIE, TRAILING2;
+var MANUAL, RESOLUTIONS, ASCII5, TIE, TRAILING2;
 var init_gate_stats = __esm({
   "src/commands/ledger/gate-stats.ts"() {
     "use strict";
@@ -43543,7 +44659,7 @@ var init_gate_stats = __esm({
       ["resolved-unclassified", "unclassified"],
       ...MANUAL.map((name2) => [`resolved-${name2}`, "manual"])
     ]);
-    ASCII4 = pythonRegex(String.raw`^[\x00-\x7f]*\Z`);
+    ASCII5 = pythonRegex(String.raw`^[\x00-\x7f]*\Z`);
     TIE = pythonRegex(String.raw`^\d\.\d{5}50*e`);
     TRAILING2 = pythonRegex(String.raw`\.?0+\Z`);
   }
@@ -43577,13 +44693,13 @@ var init_history_gates = __esm({
 });
 
 // src/commands-ledger/history.ts
-import { dirname as dirname70, join as join101, resolve as resolve75 } from "node:path";
+import { dirname as dirname70, join as join101, resolve as resolve77 } from "node:path";
 function modelView(flags, env) {
   requireEmptySandbox2(env);
   if (climbs(env.assetsPath)) deferNow("assets path needs Python");
   const stamp5 = flags.has("--now") ? new Date(flagStamp(text10(flags, "--now"))) : void 0;
   if (stamp5 !== void 0 && stamp5.getUTCFullYear() >= 9999) deferNow("year out of range");
-  const local2 = join101(dirname70(resolve75(env.cwd, env.assetsPath)), "catalog.local.yaml");
+  const local2 = join101(dirname70(resolve77(env.cwd, env.assetsPath)), "catalog.local.yaml");
   if (!isAbsent(local2)) deferNow("a local catalog needs Python");
   if (BESIDE_MODELS.some((name2) => flags.has(name2))) deferNow("this models view needs Python");
   const role = text10(flags, "--role");
@@ -43602,7 +44718,7 @@ function sourceOf(env) {
   if (env.env !== void 0)
     return historyAssets(env.cwd, env.assetsPath, env.env, void 0, true, true);
   requireEmptySandbox2(env);
-  const folder = dirname70(resolve75(env.cwd, env.assetsPath));
+  const folder = dirname70(resolve77(env.cwd, env.assetsPath));
   return {
     folder,
     assets: /* @__PURE__ */ new Map(),
@@ -43685,7 +44801,7 @@ var init_history2 = __esm({
 });
 
 // src/commands-ledger/handback-query.ts
-import { dirname as dirname71, join as join102, resolve as resolve76 } from "node:path";
+import { dirname as dirname71, join as join102, resolve as resolve78 } from "node:path";
 function latestReceipt(path2, ref, run4, repo4) {
   let last;
   let repository3;
@@ -43757,7 +44873,7 @@ function handbackQuery(env, ref, mode, run4) {
     }
     deferNow("handback query may update the ledger projection");
   }
-  const ledger2 = join102(dirname71(resolve76(env.cwd, env.assetsPath)), "ledger.jsonl");
+  const ledger2 = join102(dirname71(resolve78(env.cwd, env.assetsPath)), "ledger.jsonl");
   const where = { cwd: env.cwd, env: vars };
   const row = latestReceipt(
     ledger2,
@@ -43839,10 +44955,10 @@ var init_checkout = __esm({
 });
 
 // src/commands-ledger/handback-report.ts
-import { resolve as resolve77 } from "node:path";
+import { resolve as resolve79 } from "node:path";
 function readReport2(env, path2) {
   if (path2 === "-" || path2.startsWith("~")) deferNow("report from stdin or home");
-  const text14 = textOf(readBounded(resolve77(env.cwd, path2), REPORT_BYTES), REPORT_BYTES);
+  const text14 = textOf(readBounded(resolve79(env.cwd, path2), REPORT_BYTES), REPORT_BYTES);
   if (text14 === void 0) return deferNow("report present but not a small UTF-8 file");
   const body = text14.startsWith("\uFEFF") ? text14.slice(1) : text14;
   if (body.startsWith("\uFEFF")) deferNow("double BOM needs Python");
@@ -43884,7 +45000,7 @@ function matches4(urlRepo, expected) {
   return name2 === expected || name2.slice(name2.indexOf("/") + 1) === expected;
 }
 function refuseSidecar(env, sidecar) {
-  if (sidecar.startsWith("~") || !isAbsent(resolve77(env.cwd, sidecar)))
+  if (sidecar.startsWith("~") || !isAbsent(resolve79(env.cwd, sidecar)))
     deferNow("receipt intake records a ledger row");
   return handled(1, ["action: supply a readable JSON file with --receipt and rerun handback"]);
 }
@@ -43985,7 +45101,7 @@ var init_handback_report = __esm({
 });
 
 // src/commands-ledger/handback.ts
-import { resolve as resolve78 } from "node:path";
+import { resolve as resolve80 } from "node:path";
 function shlexQuote(part) {
   if (!ascii4.test(part)) deferNow("the corrective command needs shell quoting");
   return part === "" ? "''" : unquoted2.test(part) ? part : `'${part.replaceAll("'", `'"'"'`)}'`;
@@ -44035,7 +45151,7 @@ function runHandback(argv, env) {
     let repoKey3;
     if (flags.has("--receipt")) requireEmptySandbox2(env);
     else if (env.assetsPath.startsWith("~")) deferNow("assets present or unreadable");
-    else if (!isAbsent(resolve78(env.cwd, env.assetsPath)))
+    else if (!isAbsent(resolve80(env.cwd, env.assetsPath)))
       repoKey3 = logAssets(env.cwd, env.assetsPath, env.env ?? {}, true).repoKey;
     return handbackReport(env, {
       ref,
@@ -44099,9 +45215,9 @@ function queues(dataset, models2) {
     const entry3 = { sample, weight: 0, added: false, discounted: false };
     const version3 = sample.versionAt ?? sample.started;
     const key3 = discountKey(sample.provider, sample.model);
-    const snapshot = nextBoundary(changes.get(key3) ?? [], version3);
+    const snapshot2 = nextBoundary(changes.get(key3) ?? [], version3);
     const epoch = epochOf(models2.get(sample.model ?? "")?.get("prior_epoch"));
-    if (snapshot !== void 0) versions.push({ entry: entry3, at: snapshot, order: version3 });
+    if (snapshot2 !== void 0) versions.push({ entry: entry3, at: snapshot2, order: version3 });
     if (epoch !== void 0 && version3 < epoch) epochs.push({ entry: entry3, at: epoch, order: 0 });
     if (revert !== null) revisions.push({ entry: entry3, at: revert, order: 0 });
     observations.push({ entry: entry3, at: sample.observed, order: 0 });
@@ -44119,7 +45235,7 @@ function strictFolds(data, dataset) {
   let ref;
   const elapsed = (a, b2) => (a - b2) / 1e6 / 86400 / data.settings.halfLife;
   const pending2 = /* @__PURE__ */ new Set();
-  const update2 = (entry3, revert) => {
+  const update3 = (entry3, revert) => {
     if (!revert && entry3.discounted) return;
     const old = entry3.sample;
     if (revert) entry3.sample = severe(old);
@@ -44147,10 +45263,10 @@ function strictFolds(data, dataset) {
       ref = stamp5;
     }
     while ((versions.at(-1)?.at ?? Infinity) < stamp5)
-      update2(versions.pop().entry, false);
-    while ((epochs.at(-1)?.at ?? Infinity) <= stamp5) update2(epochs.pop().entry, false);
+      update3(versions.pop().entry, false);
+    while ((epochs.at(-1)?.at ?? Infinity) <= stamp5) update3(epochs.pop().entry, false);
     while ((revisions.at(-1)?.at ?? Infinity) < stamp5)
-      update2(revisions.pop().entry, true);
+      update3(revisions.pop().entry, true);
     while ((observations.at(-1)?.at ?? Infinity) < stamp5) {
       const { entry: entry3 } = observations.pop();
       const { sample, discounted } = entry3;
@@ -44192,7 +45308,7 @@ function mapping2(raw2) {
 function offer(raw2, scores2, data, models2) {
   const parsed4 = parsePme(raw2);
   if (parsed4 === void 0) return void 0;
-  const [provider2, spelling, effort] = parsed4;
+  const [provider3, spelling, effort] = parsed4;
   const id2 = data.canonical(spelling);
   if (id2 === null) return void 0;
   const model = models2.get(id2);
@@ -44208,10 +45324,10 @@ function offer(raw2, scores2, data, models2) {
   const priority = hard[1] ?? 0;
   if (Math.abs(priority) > 1e6) deferNow("replay precedence needs Python");
   return {
-    pair: `${provider2}:${id2}`,
-    provider: provider2,
+    pair: `${provider3}:${id2}`,
+    provider: provider3,
     id: id2,
-    pool: data.pool(provider2),
+    pool: data.pool(provider3),
     effort,
     key: [hard[0] * 3e6 + priority, ...hard.slice(2), -surplus, tail3],
     emergency,
@@ -44254,13 +45370,13 @@ function checkCalibration(data, dataset, rows2, now, covered, lines) {
     if ((sample.state !== null || revert !== null) && [sample.model, sample.effort, sample.complexity, sample.risk].every(Boolean))
       append(preds, sample.started, [revert === null ? sample : severe(sample)]);
   const { byStamp, skipped: skipped2 } = receipts(data, rows2, now);
-  const advance = strictFolds(data, dataset);
+  const advance2 = strictFolds(data, dataset);
   const times = [.../* @__PURE__ */ new Set([...preds.keys(), ...byStamp.keys()])].sort((a, b2) => a - b2);
   const rungs2 = /* @__PURE__ */ new Set();
   let total = 0, n = 0, brier = 0, baseBrier = 0, loss = 0, baseLoss = 0;
   let flips = 0, decisions = 0, violations = 0;
   times.forEach((stamp5) => {
-    const fit = advance(stamp5);
+    const fit = advance2(stamp5);
     for (const sample of preds.get(stamp5) ?? []) {
       const model = sample.model ?? "";
       const effort = sample.effort ?? "";
@@ -44334,8 +45450,8 @@ var init_history_calibration_check = __esm({
 });
 
 // src/commands-ledger/history-archives.ts
-import { lstatSync as lstatSync60 } from "node:fs";
-import { basename as basename24, dirname as dirname72, join as join104, resolve as resolve79, sep as sep3 } from "node:path";
+import { lstatSync as lstatSync61 } from "node:fs";
+import { basename as basename24, dirname as dirname72, join as join104, resolve as resolve81, sep as sep3 } from "node:path";
 function cacheAllowed(path2, env) {
   const dir = ledgerCacheDir(env);
   if (dir === void 0 || env.AO_LEDGER_CACHE === "0" || env.PYTHONINTMAXSTRDIGITS !== void 0)
@@ -44349,12 +45465,12 @@ function cacheAllowed(path2, env) {
   if (env.HOME !== void 0 && env.HOME !== "")
     protectedRoots.push(join104(env.HOME, ".config"), join104(env.HOME, ".local", "state"));
   if (protectedRoots.some(
-    (root) => root !== void 0 && root !== "" && (dir === resolve79(root) || dir.startsWith(resolve79(root) + sep3))
+    (root) => root !== void 0 && root !== "" && (dir === resolve81(root) || dir.startsWith(resolve81(root) + sep3))
   ))
     return false;
   try {
     for (let part = dir; part !== dirname72(part); part = dirname72(part)) {
-      if (lstatSync60(part, { throwIfNoEntry: false })?.isSymbolicLink() === true) return false;
+      if (lstatSync61(part, { throwIfNoEntry: false })?.isSymbolicLink() === true) return false;
     }
     return true;
   } catch {
@@ -44539,8 +45655,8 @@ function calibrationInputs(input2, source2, catalogPath, ledgerPath3) {
   const margin = preference(assets3, "select.tie_margin");
   const pacingMargin = typeof margin === "number" && Number.isFinite(margin) && margin >= 0 ? margin : 0.5;
   const providers = assets3.get("providers");
-  const pool2 = (provider2) => {
-    const id2 = source2.pool(provider2);
+  const pool2 = (provider3) => {
+    const id2 = source2.pool(provider3);
     if (Array.isArray(providers) && providers.length > 0 && !providers.some((row) => row instanceof Map && row.get("id") === id2))
       deferNow("unmapped replay provider needs Python");
     return id2;
@@ -44789,7 +45905,7 @@ function mean(points2) {
 function quantile(points2, q, standardized) {
   if (points2.length === 0) return "n/a";
   points2.sort((a2, b3) => a2.value - b3.value || a2.weight - b3.weight);
-  const render4 = (total) => {
+  const render5 = (total) => {
     let target3 = total * q;
     for (const [index2, { weight, value: value5 }] of points2.entries()) {
       target3 -= weight;
@@ -44803,8 +45919,8 @@ function quantile(points2, q, standardized) {
     return "n/a";
   };
   const [a, b2] = standardized ? sums(points2.map(({ weight }) => weight)) : [points2.length, points2.length];
-  const left = render4(a);
-  return left === render4(b2) ? left : deferNow("quantile differs between Python sum versions");
+  const left = render5(a);
+  return left === render5(b2) ? left : deferNow("quantile differs between Python sum versions");
 }
 function comparisonMetrics(groups, arm, standardized) {
   const all = groups.flatMap((arms) => arms[arm]);
@@ -44860,13 +45976,13 @@ function selectorsOf(raw2, canonical6) {
   const parse5 = (label2) => {
     const [name2 = "", effort, suffix2] = label2.split("@");
     const cut = name2.indexOf(":");
-    const provider2 = cut < 0 ? "" : name2.slice(0, cut);
+    const provider3 = cut < 0 ? "" : name2.slice(0, cut);
     const spelling = name2.slice(cut + 1);
-    if (!isPrintableText(label2) || cut >= 0 && !provider2 || effort === "" || suffix2 !== void 0)
+    if (!isPrintableText(label2) || cut >= 0 && !provider3 || effort === "" || suffix2 !== void 0)
       refuse6(DISTINCT);
     const model = canonical6(spelling);
     if (model === null) return refuse6(DISTINCT);
-    return { label: shown(label2, 48), model, provider: provider2, effort: effort?.toLowerCase() ?? "" };
+    return { label: shown(label2, 48), model, provider: provider3, effort: effort?.toLowerCase() ?? "" };
   };
   const [a, b2] = [parse5(left), parse5(right)];
   if (a.model === b2.model && (!a.provider || !b2.provider || a.provider === b2.provider) && (!a.effort || !b2.effort || a.effort === b2.effort))
@@ -44876,10 +45992,10 @@ function selectorsOf(raw2, canonical6) {
 function armOf({ rung: rung2 }, selectors2) {
   let missing7 = false;
   for (const index2 of [0, 1]) {
-    const { model, provider: provider2, effort } = selectors2[index2];
+    const { model, provider: provider3, effort } = selectors2[index2];
     const [pool2, identity8, level] = rung2;
     const qualifiers = [
-      [provider2, pool2],
+      [provider3, pool2],
       [effort, level]
     ];
     if (model !== identity8 || qualifiers.some(([wanted3, known]) => wanted3 !== "" && known !== null && wanted3 !== known))
@@ -44999,6 +46115,114 @@ var init_history_compare = __esm({
   }
 });
 
+// src/commands-ledger/history-pacing.ts
+function shown7(name2) {
+  const points2 = Array.from(name2);
+  return points2.length <= 40 ? name2 : points2.slice(0, 39).join("") + "…";
+}
+function objectList(value5) {
+  return Array.isArray(value5) ? value5.filter((entry3) => entry3 instanceof Map) : [];
+}
+function scopes(pool2) {
+  if (truthy(pool2.get("pay_per_use"))) deferNow("metered history pacing needs Python");
+  return objectList(pool2.get("groups")).filter(
+    (group3) => !truthy(group3.get("exhausted_models")) || ["status", "used_percent", "window", "windows", "exhausted_until", "resets_at"].some(
+      (key3) => group3.has(key3)
+    )
+  );
+}
+function validateWindow(window) {
+  for (const key3 of ["resets_at", "observed_at"]) {
+    const value5 = window.get(key3);
+    if (value5 === void 0 || value5 === null) continue;
+    if (typeof value5 !== "string") deferNow("pacing timestamp needs Python");
+    flagStamp(value5);
+  }
+  if (Object.is(window.get("used_percent"), -0)) deferNow("pacing percentage needs Python");
+}
+function validateTimes(scope2) {
+  validateWindow(scope2);
+  for (const window of objectList(scope2.get("windows"))) validateWindow(window);
+}
+function groupRows(name2, pool2, group3, now, assets3) {
+  if (group3 !== void 0) validateTimes(group3);
+  const groupName = group3?.get("name");
+  if (groupName !== void 0 && groupName !== null && typeof groupName !== "string")
+    return deferNow("pacing group name needs Python");
+  const label2 = groupName === void 0 || groupName === null || groupName === "" ? "group" : groupName;
+  const title = group3 === void 0 || group3.size === 0 ? name2 : name2 + "/" + shown7(label2);
+  const projections = historyProjections(pool2, group3, { ms: now, offsetMinutes: 0 }, assets3);
+  if (projections.length === 0) return [title + ": projection unavailable"];
+  const offsets = /* @__PURE__ */ new Map();
+  return projections.sort(
+    (a, b2) => a.label === b2.label ? a.reset - b2.reset || a.value - b2.value : a.label < b2.label ? -1 : 1
+  ).map(({ label: window, resetText, value: value5 }) => {
+    if (typeof resetText !== "string" || value5 * 10 % 1 === 0.5 || value5 >= 1e21)
+      return deferNow("pacing projection format needs Python");
+    const stamp5 = flagStamp(resetText);
+    const key3 = JSON.stringify([window, Date.parse(stamp5), value5]);
+    const previous = offsets.get(key3);
+    if (previous !== void 0 && previous !== stamp5) deferNow("ambiguous pacing reset offset");
+    offsets.set(key3, stamp5);
+    return `${title}: ${value5.toFixed(1)}% projected by ${stamp5} (${window})`;
+  });
+}
+function pacingHistory(argv, env) {
+  const flags = parseFlags2(PACING, argv);
+  const locale = env.env ?? deferNow("pacing environment unavailable");
+  utf8Io(locale);
+  const { assets: assets3 } = historyAssets(env.cwd, env.assetsPath, locale, void 0, true, true);
+  checkModels(preference(assets3, "models"));
+  const stamp5 = text10(flags, "--now");
+  const now = flags.has("--now") ? Date.parse(flagStamp(stamp5)) : Date.now();
+  const mode = preference(assets3, "quota.pacing");
+  const age = preference(assets3, "quota.reading_max_age_minutes");
+  if (age !== void 0 && (typeof age !== "number" || !Number.isFinite(age) || age < 0))
+    deferNow("pacing reading age needs Python");
+  const pools3 = objectList(assets3.get("providers")).flatMap((pool2) => {
+    const name2 = pool2.get("id");
+    return typeof name2 === "string" ? [{ pool: pool2, name: name2 }] : [];
+  }).sort((a, b2) => a.name < b2.name ? -1 : a.name === b2.name ? 0 : 1);
+  const entries2 = /* @__PURE__ */ new Set();
+  for (const { pool: pool2, name: name2 } of pools3) {
+    validateTimes(pool2);
+    const title = shown7(name2);
+    const groups = scopes(pool2);
+    if (groups.length === 0)
+      for (const row of groupRows(title, pool2, void 0, now, assets3)) entries2.add(row);
+    for (const group3 of groups)
+      for (const row of groupRows(title, pool2, group3, now, assets3)) entries2.add(row);
+  }
+  const report7 = [...entries2];
+  const lines = flags.has("--full") || report7.length <= 10 ? report7 : [...report7.slice(0, 10), `… ${report7.length - 10} more (rerun with --full)`];
+  lines.push(
+    `ok: quota pacing ${mode === "legacy" || mode === "on" ? mode : "advisory"}; ${report7.length} pool/window entries`
+  );
+  printable(lines.join("\n") + "\n", locale);
+  return handled(0, lines);
+}
+var PACING;
+var init_history_pacing = __esm({
+  "src/commands-ledger/history-pacing.ts"() {
+    "use strict";
+    init_reviewer_pacing();
+    init_clock();
+    init_history_assets();
+    init_entry();
+    init_text2();
+    init_entry2();
+    init_argv3();
+    init_history_calibration_inputs();
+    init_types4();
+    PACING = {
+      command: "history",
+      valued: { "--now": null },
+      switches: ["--pacing", "--full"],
+      required: ["--pacing"]
+    };
+  }
+});
+
 // src/commands/ledger/audit-receipts.ts
 function rowStampUs(value5) {
   if (!isStr2(value5)) return void 0;
@@ -45064,7 +46288,7 @@ function validBinding(row, receipt) {
 }
 function createReceiptScan(now, ttlHours2, keep2) {
   const nowUs = BigInt(now.getTime()) * 1000n;
-  const receipts2 = /* @__PURE__ */ new Map();
+  const receipts3 = /* @__PURE__ */ new Map();
   const bindings = /* @__PURE__ */ new Set();
   const findings = [];
   const push2 = (pos, reason2) => {
@@ -45075,11 +46299,11 @@ function createReceiptScan(now, ttlHours2, keep2) {
     const { event: event2, run_id: id2 } = row;
     if (event2 === "select-receipt") {
       if (!validReceipt2(row)) return push2(pos, "invalid selection receipt");
-      if (receipts2.has(id2)) return push2(pos, "duplicate selection receipt");
+      if (receipts3.has(id2)) return push2(pos, "duplicate selection receipt");
       keep2(JSON.stringify(row).length);
-      receipts2.set(id2, { pos, row });
+      receipts3.set(id2, { pos, row });
     } else if (event2 === "select" && Object.hasOwn(row, "worker_run")) {
-      const prior2 = validRunId(id2) ? receipts2.get(id2) : void 0;
+      const prior2 = validRunId(id2) ? receipts3.get(id2) : void 0;
       if (prior2 === void 0 || !validBinding(row, prior2.row))
         return push2(pos, "invalid selection binding or receipt ordering");
       if (bindings.has(id2)) return push2(pos, "duplicate selection binding");
@@ -45088,13 +46312,13 @@ function createReceiptScan(now, ttlHours2, keep2) {
     }
   };
   const done3 = () => {
-    for (const [id2, { pos, row }] of Array.from(receipts2))
+    for (const [id2, { pos, row }] of Array.from(receipts3))
       if (!bindings.has(id2) && isStale(row, nowUs, ttlHours2)) push2(pos, "orphan selection receipt");
     return findings.sort((a, b2) => a[0] - b2[0]).map(([pos, reason2]) => `row ${pos + 1}: ${reason2}`);
   };
   return { add: add2, done: done3 };
 }
-var S, ROLES8, TIERS5, RISKS4, SERVICE_TIERS, EFFORTS7, RUBRIC_KEYS, BIND_KEYS, RUN_PLAIN, RUN_ESCAPE, WHITE, PRINTABLE13, NON_ASCII4, ODD_TTL, ISO_STRICT, isObj5, isStr2, num3, isNum, asciiPrintable, inSet, validClock, validRubric2, isStale;
+var S, ROLES8, TIERS5, RISKS4, SERVICE_TIERS, EFFORTS7, RUBRIC_KEYS, BIND_KEYS, RUN_PLAIN, RUN_ESCAPE, WHITE, PRINTABLE14, NON_ASCII4, ODD_TTL, ISO_STRICT, isObj5, isStr2, num3, isNum, asciiPrintable, inSet, validClock, validRubric2, isStale;
 var init_audit_receipts = __esm({
   "src/commands/ledger/audit-receipts.ts"() {
     "use strict";
@@ -45113,7 +46337,7 @@ var init_audit_receipts = __esm({
     RUN_PLAIN = pythonRegex(String.raw`^[A-Za-z0-9._:/-]+\Z`);
     RUN_ESCAPE = pythonRegex(String.raw`%([0-9a-fA-F]{2})`, "g");
     WHITE = pythonRegex(String.raw`\s`);
-    PRINTABLE13 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+    PRINTABLE14 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
     NON_ASCII4 = pythonRegex(String.raw`[^\x00-\x7f]`);
     ODD_TTL = pythonRegex(
       String.raw`^[^#\n]*receipt_ttl_hours(?!["']?[ \t]*:[ \t]*[0-9]+[ \t]*(?=[#,}\r\n]|$))`,
@@ -45126,7 +46350,7 @@ var init_audit_receipts = __esm({
     isStr2 = (v) => typeof v === "string";
     num3 = (v) => typeof v === "number" && Number.isFinite(v);
     isNum = (v) => num3(v) || isObj5(v) && Object.keys(v).length === 1 && num3(v["\0float"]);
-    asciiPrintable = (t) => NON_ASCII4.test(t) ? deferNow("non-ASCII printable") : PRINTABLE13.test(t);
+    asciiPrintable = (t) => NON_ASCII4.test(t) ? deferNow("non-ASCII printable") : PRINTABLE14.test(t);
     inSet = (row, k, set2, orch) => Object.hasOwn(row, k) && (isStr2(row[k]) && set2.has(row[k]) || orch && row[k] === null);
     validClock = (parts2, z) => {
       const [y = 0, m = 0, d = 0, h = 0, min = 0, s2 = 0] = parts2;
@@ -45152,7 +46376,7 @@ var init_audit_receipts = __esm({
 
 // src/commands/ledger/audit-snapshots.ts
 import { isUtf8 as isUtf89 } from "node:buffer";
-import { readdirSync as readdirSync27, readFileSync as readFileSync51 } from "node:fs";
+import { readdirSync as readdirSync27, readFileSync as readFileSync52 } from "node:fs";
 import { join as join107 } from "node:path";
 function parseThread(raw2) {
   if (!isObj6(raw2)) return void 0;
@@ -45209,7 +46433,7 @@ function snapshotAttempts(plansDir2, selections, repoKey3, note3) {
   const active = /* @__PURE__ */ new Map();
   for (const name2 of readNames(plansDir2)) {
     const plan = plainPlan(name2.slice(0, -SUFFIX2.length));
-    const bytes = readFileSync51(join107(plansDir2, name2));
+    const bytes = readFileSync52(join107(plansDir2, name2));
     const text14 = isUtf89(bytes) ? bytes.toString("utf8") : deferNow("snapshot encoding");
     if (LONG_INT.test(text14) || deepJson(text14)) deferNow("snapshot JSON limits");
     let data = null;
@@ -45371,9 +46595,9 @@ function auditLines(folder, now, full, options = {}) {
   const repoKey3 = options.repoKey ?? ((name2) => name2);
   const gaps = gapScan(full, keep2, repoKey3, options.plansDir);
   const daily = dropScan(now, keep2, repoKey3);
-  const receipts2 = createReceiptScan(now, options.ttlHours ?? 24, keep2);
+  const receipts3 = createReceiptScan(now, options.ttlHours ?? 24, keep2);
   for (const [pos, row] of entriesOf(folder)) {
-    receipts2.add(pos, row);
+    receipts3.add(pos, row);
     const { event: event2 } = row;
     if (typeof event2 === "string" && REPO_OPTIONAL.includes(event2)) continue;
     gaps.add(pos, row);
@@ -45381,15 +46605,15 @@ function auditLines(folder, now, full, options = {}) {
   }
   const findings = [...gaps.done()];
   const drops = daily.done();
-  const receiptFindings = receipts2.done();
-  const lines = findings.flatMap(([reason2, { count: count9, shown: shown9 }]) => [
+  const receiptFindings = receipts3.done();
+  const lines = findings.flatMap(([reason2, { count: count9, shown: shown10 }]) => [
     `ledger: ${count9} ${reason2}`,
-    ...(full || count9 <= 1 ? shown9 : [...shown9, `… ${count9 - 1} more (rerun with --full)`]).map(
+    ...(full || count9 <= 1 ? shown10 : [...shown10, `… ${count9 - 1} more (rerun with --full)`]).map(
       (row) => `  ${row}`
     )
   ]);
-  lines.push(...capped8(drops, 10, full).map((drop) => `ledger: ${drop}`));
-  lines.push(...capped8(receiptFindings, 10, full).map((finding) => `ledger: ${finding}`));
+  lines.push(...capped9(drops, 10, full).map((drop) => `ledger: ${drop}`));
+  lines.push(...capped9(receiptFindings, 10, full).map((finding) => `ledger: ${finding}`));
   const count8 = findings.reduce((sum, [, found2]) => sum + found2.count, 0);
   const actions = [];
   if (count8 > 0)
@@ -45405,7 +46629,7 @@ function auditLines(folder, now, full, options = {}) {
   if (!lines.every((line4) => line4.isWellFormed())) deferNow("lone surrogate");
   return lines;
 }
-var REPO_OPTIONAL, ROLES10, DAILY, PLAIN_REPO, SUSPICIOUS4, checkLabel, suspicious, roleOf, capped8, openLabel, dayOf, clockUs, auditTime;
+var REPO_OPTIONAL, ROLES10, DAILY, PLAIN_REPO, SUSPICIOUS4, checkLabel, suspicious, roleOf, capped9, openLabel, dayOf, clockUs, auditTime;
 var init_audit = __esm({
   "src/commands/ledger/audit.ts"() {
     "use strict";
@@ -45431,7 +46655,7 @@ var init_audit = __esm({
     };
     suspicious = (repo4) => repo4 === void 0 || repo4 === "unknown" || SUSPICIOUS4.test(repo4);
     roleOf = ({ role }) => typeof role === "string" && ROLES10.includes(role) ? role : "implementer";
-    capped8 = (items2, limit3, full) => full || items2.length <= limit3 ? [...items2] : [...items2.slice(0, limit3), `… ${items2.length - limit3} more (rerun with --full)`];
+    capped9 = (items2, limit3, full) => full || items2.length <= limit3 ? [...items2] : [...items2.slice(0, limit3), `… ${items2.length - limit3} more (rerun with --full)`];
     openLabel = (mapped, name2, role) => {
       if (mapped !== void 0) {
         checkLabel(mapped, 50);
@@ -45447,22 +46671,22 @@ var init_audit = __esm({
 });
 
 // src/commands/ledger/lock-probe.ts
-import { lstatSync as lstatSync61, readdirSync as readdirSync28, statSync as statSync41 } from "node:fs";
+import { lstatSync as lstatSync62, readdirSync as readdirSync28, statSync as statSync42 } from "node:fs";
 import { join as join108 } from "node:path";
 function requirePlainLock(path2) {
-  const info = lstatSync61(path2);
+  const info = lstatSync62(path2);
   if (!info.isFile() || (info.mode & 447) !== 384 || info.nlink !== 1 || info.uid !== process.getuid?.() || ["-journal", "-wal", "-shm"].some((suffix2) => !isAbsent(path2 + suffix2)))
     deferNow("ledger lock needs Python");
 }
 function databaseGuard(folder) {
   const databases = new Set(
     readdirSync28(folder).filter((name2) => name2.includes(".sqlite")).flatMap((name2) => {
-      const info = statSync41(join108(folder, name2), { throwIfNoEntry: false });
+      const info = statSync42(join108(folder, name2), { throwIfNoEntry: false });
       return info === void 0 ? [] : [inode(info)];
     })
   );
   return (file2) => {
-    const info = statSync41(file2, { throwIfNoEntry: false });
+    const info = statSync42(file2, { throwIfNoEntry: false });
     if (info !== void 0 && databases.has(inode(info))) deferNow("file is a ledger database");
   };
 }
@@ -45513,8 +46737,8 @@ if (intact) console.log("intact");
 });
 
 // src/commands-ledger/ledger-check.ts
-import { lstatSync as lstatSync62, realpathSync as realpathSync40 } from "node:fs";
-import { dirname as dirname75, join as join109, resolve as resolve80 } from "node:path";
+import { lstatSync as lstatSync63, realpathSync as realpathSync40 } from "node:fs";
+import { dirname as dirname75, join as join109, resolve as resolve82 } from "node:path";
 function auditedFolder(env, vars, lock) {
   requirePlainLock(lock);
   const folder = dirname75(lock);
@@ -45527,7 +46751,7 @@ function auditedFolder(env, vars, lock) {
   if (hasOddArchive(real)) deferNow("segment name needs Python");
   if (rotateAt2 > 0 && !isAbsent(real)) {
     requireFreeLock(real + LEDGER_LOCK);
-    if ((lstatSync62(real, { throwIfNoEntry: false })?.size ?? 0) >= rotateAt2)
+    if ((lstatSync63(real, { throwIfNoEntry: false })?.size ?? 0) >= rotateAt2)
       deferNow("ledger needs rotation");
   }
   return {
@@ -45543,7 +46767,7 @@ function runLedgerCheck(argv, env) {
   return guarded(() => {
     const flags = parseFlags2(LEDGER_CHECK, argv);
     const now = auditTime(text10(flags, "--now"));
-    const lock = join109(dirname75(resolve80(env.cwd, env.assetsPath)), `ledger.jsonl${LEDGER_LOCK}`);
+    const lock = join109(dirname75(resolve82(env.cwd, env.assetsPath)), `ledger.jsonl${LEDGER_LOCK}`);
     if (env.env === void 0 || isAbsent(lock)) {
       requireEmptySandbox2(env);
       return handled(0, ["ok: no ledger gaps found"]);
@@ -45661,24 +46885,24 @@ var init_report_host = __esm({
 });
 
 // src/commands-ledger/report.ts
-import { closeSync as closeSync45, constants as constants48, fstatSync as fstatSync36, openSync as openSync42 } from "node:fs";
-import { resolve as resolve81 } from "node:path";
+import { closeSync as closeSync46, constants as constants49, fstatSync as fstatSync37, openSync as openSync43 } from "node:fs";
+import { resolve as resolve83 } from "node:path";
 function requireReportsLock(ledger2) {
-  const { O_RDWR: O_RDWR3, O_APPEND: O_APPEND4, O_NOFOLLOW: O_NOFOLLOW10, O_NONBLOCK: O_NONBLOCK10 } = constants48;
+  const { O_RDWR: O_RDWR3, O_APPEND: O_APPEND4, O_NOFOLLOW: O_NOFOLLOW11, O_NONBLOCK: O_NONBLOCK11 } = constants49;
   let fd = -1;
   let plain10 = false;
   try {
-    fd = openSync42(`${ledger2}.reports.lock`, O_RDWR3 | O_APPEND4 | O_NOFOLLOW10 | O_NONBLOCK10);
-    plain10 = fstatSync36(fd).isFile();
+    fd = openSync43(`${ledger2}.reports.lock`, O_RDWR3 | O_APPEND4 | O_NOFOLLOW11 | O_NONBLOCK11);
+    plain10 = fstatSync37(fd).isFile();
   } catch {
   }
-  if (fd >= 0) closeSync45(fd);
+  if (fd >= 0) closeSync46(fd);
   if (!plain10) deferNow("the report lock needs Python");
 }
 function runReport(argv, env) {
   return guarded(() => {
     const flags = parseFlags2(REPORT2, argv);
-    const assets3 = resolve81(env.cwd, env.assetsPath);
+    const assets3 = resolve83(env.cwd, env.assetsPath);
     if (env.assetsPath.startsWith("~") || env.assetsPath.startsWith("//") || climbs(env.assetsPath))
       deferNow("assets path needs Python");
     const event2 = text10(flags, "--event");
@@ -45721,6 +46945,8 @@ function runLedgerCommand(command4, argv, env) {
     return guarded(() => compareView(argv, env));
   if (command4 === "history" && argv.some((arg) => arg.split("=", 1)[0] === "--calibration"))
     return guarded(() => calibrationView(argv, env), "calibration input needs Python");
+  if (command4 === "history" && argv.some((arg) => arg.split("=", 1)[0] === "--pacing"))
+    return guarded(() => pacingHistory(argv, env));
   if (!Object.hasOwn(HANDLERS2, command4)) return { status: "defer", reason: "not a ledger command" };
   return HANDLERS2[command4](argv, env);
 }
@@ -45732,6 +46958,7 @@ var init_entry11 = __esm({
     init_handback();
     init_history_calibration();
     init_history_compare();
+    init_history_pacing();
     init_history2();
     init_ledger_check();
     init_log();
@@ -45764,7 +46991,7 @@ function closedIssues(argv) {
     const value5 = inline2 ? token2.slice("--closed-issue=".length) : argv[++at2];
     if (value5 === void 0 || value5 === "" || value5.startsWith("-"))
       deferNow("flag value needs argparse");
-    if (!PRINTABLE14.test(value5)) deferNow("non-ASCII argument");
+    if (!PRINTABLE15.test(value5)) deferNow("non-ASCII argument");
     closed.add(cleanRef(value5) ?? "item");
   }
   return { rest, closed };
@@ -45782,7 +47009,7 @@ function retroArgs(argv) {
   if (repo4.trim() === "") deferNow("a blank repository name");
   return { flags, repo: repo4, ifDue, claim: claim3, closed };
 }
-var RETRO, PRINTABLE14;
+var RETRO, PRINTABLE15;
 var init_start_args = __esm({
   "src/commands/retro/start-args.ts"() {
     "use strict";
@@ -45802,7 +47029,7 @@ var init_start_args = __esm({
       switches: ["--if-due"],
       required: []
     };
-    PRINTABLE14 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+    PRINTABLE15 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
   }
 });
 
@@ -45822,10 +47049,10 @@ function logRetroStart(argv, env) {
     const seal = sealParts(env);
     if (claim3 !== void 0)
       return close2(env, target3, routes2, { ts, event: "retro", repo: repo4, claim: claim3 }, seal);
-    const decide6 = () => held2(stateOf(target3.real, repo4, routes2), now, ifDue ? { config, closed } : void 0, repo4);
-    decide6();
+    const decide8 = () => held2(stateOf(target3.real, repo4, routes2), now, ifDue ? { config, closed } : void 0, repo4);
+    decide8();
     return holdingLockDb(`${target3.real}.retro.lock.sqlite`, () => {
-      const line4 = decide6();
+      const line4 = decide8();
       if (line4 !== void 0) return handled(0, [line4]);
       const opened2 = randomUUID8().replaceAll("-", "");
       const row = { ts, event: "retro", repo: repo4, phase: "start", claim: opened2 };
@@ -46126,7 +47353,7 @@ var init_friction = __esm({
 
 // src/commands/ledger/log-item.ts
 function refForm(flags, event2, ref) {
-  const forge2 = event2 === "complete" || event2 === "friction" ? forgeRef2(ref) : void 0;
+  const forge2 = event2 === "complete" || event2 === "friction" ? forgeRef3(ref) : void 0;
   const blank = event2 === "friction" && ref.trim() === "";
   const label2 = event2 !== "revert" && plainLabel(ref, cleanLabel(ref));
   if (flags.has("--ref") && forge2 === void 0 && !portedRef(ref) && !label2 && !blank)
@@ -46219,12 +47446,12 @@ var init_log_item = __esm({
 });
 
 // src/commands/ledger/log-receipt.ts
-import { resolve as resolve82 } from "node:path";
+import { resolve as resolve84 } from "node:path";
 function canonical5(value5, env) {
   const parsed4 = parsePme(value5);
   if (parsed4 === void 0) return deferNow("--effective is refused or needs Python");
-  const [provider2, spelled2, effort] = parsed4;
-  const assets3 = resolve82(env.cwd, env.assetsPath);
+  const [provider3, spelled2, effort] = parsed4;
+  const assets3 = resolve84(env.cwd, env.assetsPath);
   const resolved2 = resolver(loadCatalog(skillFile("catalog.yaml"), assets3));
   const [model] = resolved2(spelled2, false, true);
   const routed2 = spelled2.includes("/") || spelled2.includes(":");
@@ -46232,12 +47459,12 @@ function canonical5(value5, env) {
   if (model !== void 0) {
     const id2 = model.get("id");
     if (typeof id2 !== "string") return deferNow("a model has no string id");
-    const aliases2 = model.get("aliases");
+    const aliases3 = model.get("aliases");
     const lower = spelled2.toLowerCase();
-    const declared2 = Array.isArray(aliases2) && aliases2.some((alias) => typeof alias === "string" && alias.toLowerCase() === lower);
+    const declared2 = Array.isArray(aliases3) && aliases3.some((alias) => typeof alias === "string" && alias.toLowerCase() === lower);
     name2 = routed2 && declared2 && lower !== id2.toLowerCase() ? spelled2 : id2;
   }
-  return `${provider2}:${name2}@${effort}`;
+  return `${provider3}:${name2}@${effort}`;
 }
 function refuseRun(run4) {
   const shape = "1–200 characters matching [A-Za-z0-9._:/-]+";
@@ -46364,7 +47591,7 @@ function attemptOf(real, flags, event2, repo4, item2, keys2, repoKey3) {
   return { item: { ...item2, ref }, attempt };
 }
 function rowOf4(flags, ts, event2, repo4, item2, prior2, tail3) {
-  const outcome2 = text10(flags, "--outcome");
+  const outcome3 = text10(flags, "--outcome");
   const unflagged = count6(text10(flags, "--unflagged"));
   const failure5 = text10(flags, "--failure-class");
   const kept2 = prior2?.get("surface");
@@ -46381,7 +47608,7 @@ function rowOf4(flags, ts, event2, repo4, item2, prior2, tail3) {
     ...Object.fromEntries(selection),
     ui: flags.has("--ui"),
     reviewer: text10(flags, "--reviewer") || null,
-    outcome: outcome2 || null,
+    outcome: outcome3 || null,
     findings: count6(text10(flags, "--findings"))
   };
   if (flags.has("--provisional")) row.provisional = true;
@@ -46426,15 +47653,15 @@ function identityOf3(flags, env, assets3, event2, role, prior2, { rubric: own3, 
   };
 }
 function failureOf(flags, ref, role) {
-  const outcome2 = text10(flags, "--outcome");
+  const outcome3 = text10(flags, "--outcome");
   const given2 = text10(flags, "--failure-class") !== "";
-  if (given2 || !FAILURES2.includes(outcome2)) return { warnings: [], notes: [], inferred: {} };
-  if (outcome2 === "quota") {
+  if (given2 || !FAILURES2.includes(outcome3)) return { warnings: [], notes: [], inferred: {} };
+  if (outcome3 === "quota") {
     const note3 = "note: inferred --failure-class quota from --outcome quota";
     return { warnings: [], notes: [note3], inferred: { failure_class: "quota" } };
   }
   const who = role === "unknown" ? "<role>" : role;
-  const warning2 = `warning: --outcome ${outcome2} logged without --failure-class; rerun orch.py failure "<error>" --ref ${ref || "<ref>"} --role ${who} --repo <item checkout> for the flags`;
+  const warning2 = `warning: --outcome ${outcome3} logged without --failure-class; rerun orch.py failure "<error>" --ref ${ref || "<ref>"} --role ${who} --repo <item checkout> for the flags`;
   return { warnings: [warning2], notes: [], inferred: {} };
 }
 function warningsOf(attempt, ref, role) {
@@ -46453,9 +47680,9 @@ function warningsOf(attempt, ref, role) {
 function runLogMutation(argv, env) {
   return guarded(() => {
     const flags = parseLog(LOG2, argv, env.env);
-    const outcome2 = text10(flags, "--outcome");
-    const event2 = text10(flags, "--event") || (outcome2 === "" ? "select" : "complete");
-    if (flags.has("--failure-stage") && (event2 !== "complete" || outcome2 !== "failed"))
+    const outcome3 = text10(flags, "--outcome");
+    const event2 = text10(flags, "--event") || (outcome3 === "" ? "select" : "complete");
+    if (flags.has("--failure-stage") && (event2 !== "complete" || outcome3 !== "failed"))
       deferNow("flag needs argparse");
     checkEventFlags(flags, env, event2);
     for (const name2 of ["--findings", "--unflagged"]) count6(text10(flags, name2));
@@ -46632,7 +47859,7 @@ var init_entry12 = __esm({
       if (issue2 || argv[at2 - 1] === "--issue") return !isIssueUrl(issue2 ? token2.slice(8) : token2);
       const glued = token2.startsWith("--ref=");
       const named9 = glued || argv[at2 - 1] === "--ref";
-      return !named9 || forgeRef2(glued ? token2.slice(6) : token2) === void 0;
+      return !named9 || forgeRef3(glued ? token2.slice(6) : token2) === void 0;
     };
     isRetro = (argv) => argv.some(
       (token2, at2) => token2 === "--event=retro" || token2 === "--event" && argv[at2 + 1] === "retro"
@@ -46660,7 +47887,7 @@ function runHandoff(plan, rest, env) {
   ];
   const blocked2 = [
     ...get3("blockers"),
-    ...rows2.filter((r) => r.readiness === "blocked").map((r) => `${r.id}: ${capped9(r.blockers).join(", ")}`)
+    ...rows2.filter((r) => r.readiness === "blocked").map((r) => `${r.id}: ${capped10(r.blockers).join(", ")}`)
   ];
   const sections2 = [
     ["phase", get3("phase")],
@@ -46675,12 +47902,12 @@ function runHandoff(plan, rest, env) {
   ];
   const out = [`handoff: ${handoffText(safePath3(path2, env.home))}; verified head: ${head}`];
   for (const [label2, values2] of sections2)
-    for (const value5 of capped9(values2.map((v) => handoffText(v)))) out.push(`${label2}: ${value5}`);
+    for (const value5 of capped10(values2.map((v) => handoffText(v)))) out.push(`${label2}: ${value5}`);
   const first2 = ready[0] ?? active[0];
   const next2 = first2 !== void 0 ? `${ready.length > 0 ? "take" : "resume"} ${handoffText(`${first2.id} ${first2.title}`)} through the existing gates` : decisions.length > 0 ? "bring the listed decisions to the owner" : get3("checks").length > 0 ? "run the first remaining check" : blocked2.length > 0 ? "resolve the first blocker" : "no remaining work recorded";
   return show(env, [...out, `action: ${next2}`]);
 }
-var CAP7, FIELDS5, COMMIT2, TICKS2, capped9;
+var CAP8, FIELDS5, COMMIT2, TICKS2, capped10;
 var init_item_handoff = __esm({
   "src/commands/plans/item-handoff.ts"() {
     "use strict";
@@ -46691,7 +47918,7 @@ var init_item_handoff = __esm({
     init_item_ready();
     init_plan_fields2();
     init_read_host();
-    CAP7 = 10;
+    CAP8 = 10;
     FIELDS5 = /* @__PURE__ */ new Map([
       ["verified head", "head"],
       ["last verified head", "head"],
@@ -46709,12 +47936,12 @@ var init_item_handoff = __esm({
     ]);
     COMMIT2 = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
     TICKS2 = pythonRegex("^`+|`+$", "g");
-    capped9 = (items2) => items2.length <= CAP7 ? [...items2] : [...items2.slice(0, CAP7), `… ${items2.length - CAP7} more (rerun with --full)`];
+    capped10 = (items2) => items2.length <= CAP8 ? [...items2] : [...items2.slice(0, CAP8), `… ${items2.length - CAP8} more (rerun with --full)`];
   }
 });
 
 // src/commands/plans/item-threads.ts
-import { basename as basename25, join as join111, relative as relative4 } from "node:path";
+import { basename as basename25, join as join111, relative as relative5 } from "node:path";
 function takeThreads(rules4, argv, valued) {
   const [ids, rest] = [[], []];
   let at2 = 0;
@@ -46796,15 +48023,18 @@ function assignThreads(row, columns2, flags, changes) {
   if (!same3) changes.set("thread_harnesses", dumpTags(tags));
   return void 0;
 }
-function inProgressAction(plan, env, id2) {
+function itemTarget(plan, env) {
   const raw2 = env.env.AGENT_ORCHESTRATION_ASSETS;
   const assets3 = raw2 !== void 0 && raw2 !== "" ? raw2 : join111(env.home, ".config/agent-orchestration/assets.yaml");
   const file2 = basename25(plan.path);
   const slug2 = file2.endsWith(".md") ? file2.slice(0, -3) : file2;
   const std = !MODES2.has(slug2) && !slug2.startsWith("-") && namesPlan(env, assets3, slug2, plan.path);
-  const rel = relative4(env.cwd, plan.path);
+  const rel = relative5(env.cwd, plan.path);
   const target3 = std ? slug2 : rel === basename25(rel) || rel.startsWith("-") ? `./${rel}` : rel;
-  return `fill <id> and <harness> from the dispatch and run orch.py item ${quoted(target3)} ${quoted(id2)} '--thread=<id>' '--thread-harness=<harness>'`;
+  return quoted(target3);
+}
+function inProgressAction(plan, env, id2) {
+  return `fill <id> and <harness> from the dispatch and run orch.py item ${itemTarget(plan, env)} ${quoted(id2)} '--thread=<id>' '--thread-harness=<harness>'`;
 }
 function leftovers(rest, valued) {
   const [flags, extras] = [[], []];
@@ -46882,7 +48112,7 @@ function reviseQuestion(row, extra, changes, reopens, local2) {
   if (reopens && OWNER2.exec(changes.get("owner") ?? row.owner)?.[2] !== void 0)
     changes.set("asked_at", local2);
 }
-var ASKED, AUTHORITY, CHECKED_HOST, plainAuthority, asksOwner2;
+var ASKED, AUTHORITY2, CHECKED_HOST, plainAuthority, asksOwner2;
 var init_item_changes = __esm({
   "src/commands/plans/item-changes.ts"() {
     "use strict";
@@ -46894,12 +48124,463 @@ var init_item_changes = __esm({
     init_item_threads();
     init_table();
     ASKED = "yes: ";
-    AUTHORITY = pythonRegex(String.raw`^[^:]*://([^/?#]*)`);
+    AUTHORITY2 = pythonRegex(String.raw`^[^:]*://([^/?#]*)`);
     CHECKED_HOST = pythonRegex(String.raw`[\[\]]|[^\x20-\x7e]`);
     plainAuthority = (url2) => {
-      if (CHECKED_HOST.test(AUTHORITY.exec(url2)?.[1] ?? "")) deferNow("--ref URL needs argparse");
+      if (CHECKED_HOST.test(AUTHORITY2.exec(url2)?.[1] ?? "")) deferNow("--ref URL needs argparse");
     };
     asksOwner2 = (changes) => changes.get("owner")?.startsWith(ASKED) === true;
+  }
+});
+
+// src/commands/plans/completion-receipts.ts
+import { createHash as createHash32 } from "node:crypto";
+function ascii5(text14) {
+  let result = "";
+  let start = 0;
+  for (let i = 0; i < text14.length; i++) {
+    const code = text14.charCodeAt(i);
+    if (code <= 126) continue;
+    result += text14.slice(start, i) + "\\u" + code.toString(16).padStart(4, "0");
+    start = i + 1;
+  }
+  return result + text14.slice(start);
+}
+function transition(kind, ...parts2) {
+  const encode2 = (list6) => "[" + list6.map((v) => JSON.stringify(v)).join(", ") + "]";
+  const body = parts2.map((v) => typeof v === "string" ? JSON.stringify(v) : encode2(v)).join(", ");
+  return kind + "-" + createHash32("sha256").update(ascii5("[" + body + "]")).digest("hex").slice(0, 32);
+}
+function receipts2(path2) {
+  const raw2 = readReceipts(path2);
+  pendingRequests(raw2);
+  const fields4 = [
+    "item",
+    "step",
+    "state",
+    "thread",
+    "harness",
+    "run",
+    "repo",
+    "target",
+    "applied",
+    "retired"
+  ];
+  for (const value5 of Object.values(raw2))
+    if (Object.entries(value5).some(
+      ([k, v]) => !fields4.includes(k) || k === "target" && typeof v !== "string"
+    ))
+      deferNow("dispatch receipt needs Python");
+  return raw2;
+}
+function save(path2, before2, after, write3) {
+  const failed3 = handled(1, [
+    "action: use a readable plan file and grant write access for item updates"
+  ]);
+  try {
+    if (before2 !== void 0 && !writeAtomic(path2, before2)) return failed3;
+    const result = write3();
+    if (result.status !== "handled" || result.exitCode !== 0) return result;
+    for (const data of after) if (!writeAtomic(path2, data)) return failed3;
+    return result;
+  } catch {
+    return failed3;
+  }
+}
+var dump2;
+var init_completion_receipts = __esm({
+  "src/commands/plans/completion-receipts.ts"() {
+    "use strict";
+    init_snapshot2();
+    init_result();
+    init_records();
+    dump2 = (book) => ascii5(JSON.stringify(book, null, 2)) + "\n";
+  }
+});
+
+// src/commands/plans/dispatch-context.ts
+import { resolve as resolve85 } from "node:path";
+var STEP;
+var init_dispatch_context = __esm({
+  "src/commands/plans/dispatch-context.ts"() {
+    "use strict";
+    init_regex();
+    init_text3();
+    init_item_meta();
+    init_item_graph();
+    STEP = pythonRegex(String.raw`^[A-Za-z0-9._:/-]+\Z`);
+  }
+});
+
+// src/commands/plans/dispatch-gate.ts
+import { dirname as dirname77, join as join112 } from "node:path";
+function gate3(t, reason2) {
+  const { env, plan, item: item2, step: step2, now, row, layout, book, host: host2 } = t;
+  const repo4 = planRepo(plan, host2.defaultRepo);
+  const entries2 = Object.values(book).filter((r) => r.item === item2).map(
+    (r) => new Map(
+      Object.entries(r).map(([key3, value5]) => [key3, value5])
+    )
+  );
+  const ledger2 = join112(dirname77(env.assetsPath), "ledger.jsonl");
+  return prepareCommandGate(env, ledger2, {
+    gate: "item-dispatch",
+    label: gateDigest([plan.path, null]).slice(0, 12) + ":" + gateLabel(item2),
+    root: env.cwd,
+    now: "",
+    preciseNow: now,
+    ...repo4 === void 0 ? {} : { repo: repo4 },
+    ...reason2 === void 0 ? {} : { hold: { reason: reason2 } },
+    inputs: /* @__PURE__ */ new Map([
+      ["step", step2],
+      ["worker", null],
+      ["run", null],
+      ["harness", null],
+      ["state", row.state],
+      ["owners", threadsOf(layout)(row).map((id2) => id2)],
+      ["receipts", entries2]
+    ])
+  });
+}
+function outcome(t, lines, action5, reason2, data) {
+  const code = reason2 === "dispatch-guard" ? 1 : 0;
+  const result = (notes) => handled(code, [...notes, ...lines, "action: " + action5]);
+  const record7 = reason2 === void 0 && t.host.gateLedger === void 0 ? void 0 : gate3(t, reason2);
+  return {
+    result: result([]),
+    commit: (write3) => {
+      const done3 = data === void 0 ? write3() : save(t.plan.path + ".dispatch.json", data, [], write3);
+      if (done3.status !== "handled" || done3.exitCode !== code || !record7) return done3;
+      try {
+        return result(record7());
+      } catch (error2) {
+        if (data === void 0 && error2 instanceof Deferral) throw error2;
+        return result([GATE_RECORD_WARNING]);
+      }
+    }
+  };
+}
+var init_dispatch_gate = __esm({
+  "src/commands/plans/dispatch-gate.ts"() {
+    "use strict";
+    init_command_gate();
+    init_gate_rows();
+    init_gate_state();
+    init_result();
+    init_completion_receipts();
+    init_plan_fields2();
+    init_records();
+  }
+});
+
+// src/commands/review/round-ref.ts
+function hasForgeRemote(git4, repo4) {
+  const listing2 = git4(["remote"]);
+  if (listing2.code !== 0) return false;
+  return splitLines(listing2.text).some(
+    (name2) => checkoutForgeRemotes(git4, repo4, [name2]).length > 0
+  );
+}
+var init_round_ref = __esm({
+  "src/commands/review/round-ref.ts"() {
+    "use strict";
+    init_yaml();
+    init_clean_ref();
+    init_forge_item();
+    init_remotes();
+    init_report_text();
+  }
+});
+
+// src/commands/plans/dispatch-workspace.ts
+import { readdirSync as readdirSync29 } from "node:fs";
+import { dirname as dirname78, join as join113 } from "node:path";
+function workspace(env, repo4) {
+  if (repo4 === void 0)
+    return ["note: target repository unknown; add owner/repo to the ref or Repo: to the plan"];
+  if (!repo4.startsWith("github.com/") || forgeRepo2(repo4.slice(11)) === void 0 || !hasForgeRemote((args2) => git({ cwd: env.repoRoot, env: env.env }, args2), repo4))
+    return deferNow("dispatch workspace needs Python");
+  return [];
+}
+function destination(t) {
+  const { env, host: host2, plan, layout, row } = t;
+  const ref = cellOf2(row, layout.columns, "ref");
+  const match = REF2.exec(ref) ?? deferNow("dispatch ref needs Python");
+  const named9 = match[1] === void 0 ? void 0 : forgeRepo2(match[1]) ?? deferNow("dispatch ref needs Python");
+  const overlap = host2.assets ? preference(openAssets(env).raw, "plans.overlap") : void 0;
+  if (overlap !== void 0 && overlap !== "off" && overlap !== "advisory" && overlap !== "hold")
+    deferNow("dispatch overlap needs Python");
+  if (overlap !== "off" && ref.includes("#") && (named9 !== void 0 || planRepo(plan, void 0) !== void 0)) {
+    const dir = join113(dirname78(env.assetsPath), "plans");
+    if (layout.rows.some((r) => {
+      if (r === row) return false;
+      const other = cellOf2(r, layout.columns, "ref");
+      if (!REF2.test(other)) return true;
+      return other.includes("#") && Number(other.split("#")[1]) === Number(ref.split("#")[1]);
+    }) || !isAbsent(dir) && readdirSync29(dir).some((n) => n.endsWith(".md") && join113(dir, n) !== plan.path))
+      deferNow("dispatch overlap needs Python");
+  }
+  const repo4 = named9 ?? planRepo(plan, host2.defaultRepo);
+  return repo4 === void 0 ? void 0 : "github.com/" + repo4;
+}
+var REF2;
+var init_dispatch_workspace = __esm({
+  "src/commands/plans/dispatch-workspace.ts"() {
+    "use strict";
+    init_assets();
+    init_assets2();
+    init_log_repo();
+    init_round_ref();
+    init_result();
+    init_sandbox();
+    init_dispatch_context();
+    init_plan_fields2();
+    REF2 = pythonRegex(String.raw`^(?:([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+)?#[0-9]+|-)?\Z`);
+  }
+});
+
+// src/commands/plans/item-complete.ts
+function successor(plan, env, row, book) {
+  const step2 = transition("successor", row.id, [...row.after].sort());
+  if (Object.hasOwn(book, transition("launch", plan.path, row.id, step2))) return [];
+  return [`reserve: orch.py item ${itemTarget(plan, env)} ${row.id} --dispatch ${step2}`];
+}
+function settle3(book, record7, item2, closed) {
+  const after = [];
+  if (record7.applied !== true) {
+    record7.applied = true;
+    after.push(dump2(book));
+  }
+  if (closed) {
+    const retiring = pendingRequests(book).filter((r) => r.item === item2);
+    for (const r of retiring) {
+      const launch2 = book[r.key];
+      if (launch2) launch2.retired = "item closed";
+    }
+    if (retiring.length > 0) after.push(dump2(book));
+  }
+  return after;
+}
+function shouldApply(record7, row, target3, done3) {
+  return record7.applied !== true && record7.state === row.state && row.state !== target3 && !done3(row.state);
+}
+function update2(ctx, plan, layout, row, book, report7) {
+  const { event: event2, host: host2, env, stamp: stamp5 } = ctx;
+  const { item: item2, thread: thread2, step: step2, target: target3, key: key3 } = event2;
+  const saved = book[key3];
+  if (saved && saved.target !== target3)
+    return refuse7("reuse the state already recorded for this completion");
+  const extra = extraColumns(layout);
+  if (!saved && !afterIds(cellOf2(row, extra, "threads")).includes(thread2))
+    return refuse7("use a child assigned to this item");
+  const record7 = saved ?? { item: item2, thread: thread2, step: step2, state: row.state, target: target3 };
+  book[key3] = record7;
+  const before2 = saved === void 0 ? dump2(book) : void 0;
+  const done3 = (state) => stateKind2(state, host2.folded) === "done";
+  const changes = shouldApply(record7, row, target3, done3);
+  const lines = changes ? render(plan, layout, /* @__PURE__ */ new Map([[row, /* @__PURE__ */ new Map([["state", target3]])]]), stamp5, void 0, {
+    extra,
+    folded: host2.folded,
+    unblocks: host2.unblocks
+  }) : void 0;
+  const current2 = lines ? { ...plan, ...scanPlanText(lines.join("")) } : plan;
+  if (changes && findPlanOwner(current2) === void 0) deferNow("item mode");
+  const after = settle3(book, record7, item2, done3(changes ? target3 : row.state));
+  const advice = changes && done3(target3) && host2.ledger ? retroAdvisor(env, host2.defaultRepo, stamp5)(current2) : void 0;
+  const result = handled(0, [
+    "event: " + key3,
+    ...advice !== void 0 ? ["advisory: " + advice] : [],
+    ...report7 ? [`report: orch.py report --event ${key3} --kind update`] : [],
+    ...advance(
+      host2,
+      current2,
+      itemsLayout(current2) ?? deferNow("unsupported Items table"),
+      pendingRequests(book),
+      report7 ? (r) => r.after.includes(item2) ? successor(current2, env, r, book) : [] : void 0
+    )
+  ]);
+  return {
+    lines,
+    result,
+    commit: (write3) => save(plan.path + ".dispatch.json", before2, after, write3)
+  };
+}
+function decide5(ctx, plan) {
+  if (isClosed(plan)) return { result: handled(0, ["action: none; plan closed"]) };
+  const layout = itemsLayout(plan);
+  if (layout === void 0 || !layout.columns.has("id") || layout.rows.some((r) => !r.wide))
+    return deferNow("unsupported Items table");
+  const { item: item2, thread: thread2, step: step2 } = ctx.event;
+  const hit = findMatch(layout, item2, void 0);
+  if (hit === "ambiguous") return refuse7("use a unique item ID");
+  if (hit === "missing")
+    return { result: handled(1, [missingItem(item2, plan.path, ctx.env.home)]) };
+  if (hit.row.id !== item2) return refuse7("complete using an existing item ID");
+  const book = receipts2(plan.path);
+  const binding = Object.entries(book).reverse().find(
+    ([k, v]) => k.startsWith("launch-") && v.item === item2 && v.thread === thread2 && v.run !== void 0
+  );
+  if (binding && binding[1].run !== step2)
+    return refuse7("use the run ID recorded by item --dispatch");
+  return update2(ctx, plan, layout, hit.row, book, binding !== void 0);
+}
+function completeEvent(env, name2, item2, rest) {
+  const flags = parseFlagsWith(argumentRules(env), SPEC5, rest);
+  const step2 = runKey(flags.get("--complete-event"));
+  const thread2 = flags.get("--thread");
+  const state = flags.get("--state");
+  const host2 = itemHost(env);
+  const { stamp: stamp5 } = parseNow(flags.get("--now"), env);
+  if (!ITEM_ID.test(item2) || typeof thread2 !== "string" || !isThreadId(thread2) || typeof state !== "string" || !pyPrintable(state))
+    return deferNow("flag needs argparse");
+  const target3 = pyStrip(state);
+  if (step2 === void 0 || stateKind2(target3, host2.folded) === void 0)
+    return handled(1, [
+      "action: use --complete-event RUN with one assigned --thread and a valid --state"
+    ]);
+  const path2 = locateNamed(env, name2) ?? deferNow("item mode");
+  const event2 = { item: item2, thread: thread2, step: step2, target: target3, key: transition("complete", item2, thread2, step2) };
+  try {
+    return editPlan(env, path2, (plan) => decide5({ env, host: host2, stamp: stamp5, event: event2 }, plan), true);
+  } catch (error2) {
+    if (error2 instanceof Unsupported) return deferNow("unsupported Items table");
+    const code = error2.code;
+    if (code === "EACCES" || code === "EPERM")
+      return deferNow("plan unreadable for a reason other than absence");
+    throw error2;
+  }
+}
+var SPEC5, refuse7;
+var init_item_complete = __esm({
+  "src/commands/plans/item-complete.ts"() {
+    "use strict";
+    init_argv2();
+    init_result();
+    init_run_id();
+    init_completion_receipts();
+    init_item_meta();
+    init_item_ready();
+    init_item_threads();
+    init_plan_file();
+    init_records();
+    init_table();
+    SPEC5 = {
+      command: "item",
+      valued: { "--complete-event": null, "--thread": null, "--state": null, "--now": null },
+      switches: [],
+      required: []
+    };
+    refuse7 = (why) => ({ result: handled(1, ["action: " + why]) });
+  }
+});
+
+// src/commands/plans/item-dispatch.ts
+function reserve(t, key3) {
+  const { plan, layout, host: host2, book, row, step: step2, item: item2, env } = t;
+  const rows2 = graphRows(layout);
+  project3(rows2, host2.folded);
+  const ready = rows2.find((r) => r.id === item2)?.readiness;
+  if (ready !== "active" && ready !== "ready")
+    return outcome(t, [], "resolve the item's recorded blockers before dispatch", "dispatch-guard");
+  const repo4 = destination(t);
+  const lines = ["request: " + key3, ...workspace(env, repo4)];
+  const command4 = [
+    "orch.py",
+    "item",
+    plan.path,
+    item2,
+    "--dispatch",
+    step2,
+    "--thread=<child-id>",
+    "--thread-harness=<harness>",
+    "--worker-run=<run-id>",
+    "--expected=<P:M@E,tier>",
+    "--observed=<file>"
+  ].map(shellQuote2).join(" ");
+  const action5 = "dispatch with the printed request ID; fill the selection and returned values (omit unavailable run or observation), then run " + command4;
+  const next2 = { ...book };
+  next2[key3] = repo4 === void 0 ? { item: item2, step: step2, state: row.state } : { item: item2, step: step2, state: row.state, repo: repo4 };
+  return outcome(t, lines, action5, void 0, dump2(next2));
+}
+function prepare4(t) {
+  const { plan, layout, book, item: item2, step: step2, row, host: host2, env } = t;
+  const key3 = transition("launch", plan.path, item2, step2);
+  const saved = book[key3];
+  if (saved?.thread !== void 0) return outcome(t, [], "none; dispatch already recorded");
+  const paused2 = itemHolds(plan, layout);
+  const scope2 = paused2.has("plan") ? "plan" : "item " + item2;
+  if (paused2.has(scope2)) return { result: handled(0, ["action: " + holdOf(plan.path, scope2)]) };
+  const closed = stateKind2(row.state, host2.folded) === "done";
+  if (saved && (saved.retired !== void 0 || closed))
+    return {
+      result: handled(0, [
+        "action: none; dispatch retired (" + (saved.retired ?? "item closed") + ")"
+      ])
+    };
+  const pending2 = saved ? key3 : closed ? void 0 : pendingRequests(book).find((r) => r.item === item2)?.key;
+  if (pending2 === void 0) return reserve(t, key3);
+  return outcome(
+    t,
+    ["request: " + pending2, ...workspace(env, book[pending2]?.repo)],
+    "reconcile the printed dispatch request with the harness before sending again",
+    "dispatch-reconcile"
+  );
+}
+function decide6(ctx, plan) {
+  if (isClosed(plan)) return refuse8("use an open plan to dispatch an item");
+  const layout = itemsLayout(plan);
+  if (layout === void 0 || !layout.columns.has("id") || layout.rows.some((r) => !r.wide))
+    return deferNow("unsupported Items table");
+  const hit = findMatch(layout, ctx.item, void 0);
+  if (hit === "ambiguous") return refuse8("use a unique item ID");
+  if (hit === "missing")
+    return { result: handled(1, [missingItem(ctx.item, plan.path, ctx.env.home)]) };
+  if (hit.row.id !== ctx.item) return refuse8("dispatch using an existing explicit item ID");
+  return prepare4({ ...ctx, plan, layout, row: hit.row, book: receipts2(plan.path) });
+}
+function reserveDispatch(input2, name2, item2, rest) {
+  try {
+    const env = { ...input2, assetsPath: resolve85(input2.cwd, input2.assetsPath) };
+    const flags = parseFlagsWith(argumentRules(env), SPEC6, rest);
+    const step2 = flags.get("--dispatch");
+    if (typeof step2 !== "string" || !STEP.test(step2) || !ITEM_ID.test(item2))
+      return deferNow("flag needs argparse");
+    const now = parseNow(flags.get("--now"), env).local;
+    const path2 = locateNamed(env, name2) ?? deferNow("item mode");
+    return editPlan(
+      env,
+      path2,
+      (plan) => decide6({ env, item: item2, step: step2, now, host: itemHost(env) }, plan)
+    );
+  } catch (error2) {
+    if (error2 instanceof Unsupported) return deferNow("unsupported Items table");
+    if (typeof error2.code === "string")
+      return deferNow("dispatch files unreadable");
+    throw error2;
+  }
+}
+var SPEC6, refuse8;
+var init_item_dispatch = __esm({
+  "src/commands/plans/item-dispatch.ts"() {
+    "use strict";
+    init_argv2();
+    init_result();
+    init_completion_receipts();
+    init_dispatch_context();
+    init_dispatch_gate();
+    init_dispatch_workspace();
+    init_item_meta();
+    init_plan_file();
+    init_records();
+    init_table();
+    init_item_complete();
+    SPEC6 = {
+      command: "item",
+      valued: { "--dispatch": null, "--now": null },
+      switches: [],
+      required: []
+    };
+    refuse8 = (why) => ({ result: handled(1, ["action: " + why]) });
   }
 });
 
@@ -47058,9 +48739,13 @@ function runPlansItem(argv, env) {
     const [name2, sel, ...rest] = argv;
     if (name2 === void 0 || sel === void 0 || sel === "" || MODES2.has(name2) || [name2, sel].some((s2) => s2.startsWith("-")))
       return runItem(argv, env);
-    const taken2 = takeThreads(rules4, rest, Object.keys(SPEC5.valued));
-    const { flags: given2, extras } = leftovers(taken2.rest, Object.keys(SPEC5.valued));
-    const [flags, cleaned] = cleanRef4(parseFlagsWith(rules4, SPEC5, given2));
+    if (rest.some((s2) => s2 === "--complete-event" || s2.startsWith("--complete-event=")))
+      return completeEvent(env, name2, sel, rest);
+    if (rest.some((s2) => s2 === "--dispatch" || s2.startsWith("--dispatch=")))
+      return reserveDispatch(env, name2, sel, rest);
+    const taken2 = takeThreads(rules4, rest, Object.keys(SPEC7.valued));
+    const { flags: given2, extras } = leftovers(taken2.rest, Object.keys(SPEC7.valued));
+    const [flags, cleaned] = cleanRef4(parseFlagsWith(rules4, SPEC7, given2));
     const threads = threadFlags(flags, taken2.ids);
     const json = flags.has("--json");
     const advise = (done3) => cleaned && done3.status === "handled" ? {
@@ -47090,21 +48775,21 @@ function runPlansItem(argv, env) {
     }
   });
 }
-var JSON_LIMIT2, SPEC5, joined2, addedColumns, nextAction2, ADVISORY;
+var JSON_LIMIT2, SPEC7, joined2, addedColumns, nextAction2, ADVISORY;
 var init_item = __esm({
   "src/commands/plans/item.ts"() {
     "use strict";
     init_entry6();
-    init_types2();
     init_argv2();
     init_result();
     init_item_changes();
+    init_item_dispatch();
     init_item_meta();
     init_item_threads();
     init_plan_file();
     init_table();
     JSON_LIMIT2 = 16384;
-    SPEC5 = {
+    SPEC7 = {
       command: "item",
       valued: {
         "--state": null,
@@ -47131,10 +48816,10 @@ var init_item = __esm({
 });
 
 // src/commands/plans/decide-gate.ts
-import { resolve as resolve83 } from "node:path";
+import { resolve as resolve86 } from "node:path";
 function decisionGate(env, { gateLedger, defaultRepo }, item2, preciseNow) {
   if (gateLedger === void 0) return void 0;
-  const scope2 = { ...env, assetsPath: resolve83(env.cwd, env.assetsPath) };
+  const scope2 = { ...env, assetsPath: resolve86(env.cwd, env.assetsPath) };
   return (plan, owner3) => {
     const repo4 = planRepo(plan, defaultRepo);
     const record7 = prepareCommandGate(scope2, gateLedger, {
@@ -47179,7 +48864,7 @@ function routeLines(file2, item2, text14, source2, owner3) {
   const follow2 = source2 === owner3 ? "continue from the recorded decision" : `${detail} ${quoted(owner3)}`;
   return [...fit ? [message2] : [], `action: ${follow2}`];
 }
-function deciding(host2, item2, text14, source2, stamp5, micro, gate3) {
+function deciding(host2, item2, text14, source2, stamp5, micro, gate4) {
   return (plan) => {
     const file2 = basename27(plan.path);
     if (plan.span === void 0) {
@@ -47223,7 +48908,7 @@ function deciding(host2, item2, text14, source2, stamp5, micro, gate3) {
     return {
       result: handled(0, routeLines(file2, item2, text14, source2, owner3)),
       lines,
-      commit: gate3?.(plan, owner3)
+      commit: gate4?.(plan, owner3)
     };
   };
 }
@@ -47234,7 +48919,7 @@ function runPlansDecide(argv, env) {
     const [name2, item2, dec2, ...rest] = argv;
     if (name2 === void 0 || item2 === void 0 || dec2 === void 0 || [name2, item2, dec2].some((s2) => s2.startsWith("-")))
       return runDecide(argv, env);
-    const flags = parseFlagsWith(rules4, SPEC6, rest);
+    const flags = parseFlagsWith(rules4, SPEC8, rest);
     const sourceRaw = flags.get("--source");
     const source2 = typeof sourceRaw === "string" ? sourceRaw : void 0;
     const { stamp: stamp5, micro, local: local2 } = parseNow(flags.get("--now"), env);
@@ -47251,15 +48936,15 @@ function runPlansDecide(argv, env) {
         "action: pass a nonempty single-line decision and a valid source thread ID"
       ]);
     try {
-      const gate3 = decisionGate(env, host2, item2, flags.has("--now") ? local2 : void 0);
-      return editPlan(env, path2, deciding(host2, item2, text14, source2, stamp5, micro, gate3));
+      const gate4 = decisionGate(env, host2, item2, flags.has("--now") ? local2 : void 0);
+      return editPlan(env, path2, deciding(host2, item2, text14, source2, stamp5, micro, gate4));
     } catch (error2) {
       if (error2 instanceof Unsupported) return runDecide(argv, env);
       throw error2;
     }
   });
 }
-var SPEC6;
+var SPEC8;
 var init_decide = __esm({
   "src/commands/plans/decide.ts"() {
     "use strict";
@@ -47272,7 +48957,7 @@ var init_decide = __esm({
     init_plan_file();
     init_read_host();
     init_table();
-    SPEC6 = {
+    SPEC8 = {
       command: "decide",
       valued: { "--source": null, "--now": null },
       switches: [],
@@ -47282,9 +48967,9 @@ var init_decide = __esm({
 });
 
 // src/commands/plans/close-host.ts
-import { dirname as dirname77, isAbsolute as isAbsolute21, join as join112, resolve as resolve84 } from "node:path";
+import { dirname as dirname79, isAbsolute as isAbsolute21, join as join114, resolve as resolve87 } from "node:path";
 function closeOptions(env) {
-  const path2 = resolve84(env.cwd, env.assetsPath);
+  const path2 = resolve87(env.cwd, env.assetsPath);
   if (isAbsent(path2)) {
     requireSandbox(env, true);
     return { prefixes: defaultStatePrefixes, folded: fold(defaultStatePrefixes), unblocks: true };
@@ -47299,11 +48984,11 @@ function closeOptions(env) {
   return board;
 }
 function requireQuiet(env, plan, items2) {
-  const cache = join112(dirname77(realPathOf(resolve84(env.cwd, env.assetsPath))), ".forge-states.json");
+  const cache = join114(dirname79(realPathOf(resolve87(env.cwd, env.assetsPath))), ".forge-states.json");
   if (openRequests(plan.path).some((request2) => items2.has(request2.item)) || !isAbsent(cache))
     deferNow("dispatch receipts or the forge cache present");
   const dirs = (env.env.PATH ?? "").split(":");
-  if (dirs.some((dir) => !isAbsolute21(dir) || !isAbsent(join112(dir, "swarmready"))))
+  if (dirs.some((dir) => !isAbsolute21(dir) || !isAbsent(join114(dir, "swarmready"))))
     deferNow("an evidence store may be on PATH");
 }
 var init_close_host = __esm({
@@ -47340,7 +49025,7 @@ function stampOf4(text14) {
   const shift = (found2[7] === "-" ? -1 : 1) * (hours * 60 + minutes2) * 6e4;
   return `${new Date(date.getTime() - shift).toISOString().slice(0, 19)}+00:00`;
 }
-function closing2(env, options, name2, note3, outcome2, stamp5) {
+function closing2(env, options, name2, note3, outcome3, stamp5) {
   return (plan) => {
     const layout = itemsLayout(plan);
     if (layout === void 0 || layout.rows.some((row) => !row.wide))
@@ -47348,9 +49033,9 @@ function closing2(env, options, name2, note3, outcome2, stamp5) {
     requireQuiet(env, plan, new Set(layout.rows.map((row) => row.id)));
     if (isClosed(plan)) return { result: handled(0, ["action: none; plan closed"]) };
     const advice = [];
-    const kindOf2 = (row) => stateKind2(row.state, options.folded);
-    const open3 = layout.rows.filter((row) => kindOf2(row) !== "done");
-    if (open3.length > 0 && outcome2 !== "dropped") {
+    const kindOf3 = (row) => stateKind2(row.state, options.folded);
+    const open3 = layout.rows.filter((row) => kindOf3(row) !== "done");
+    if (open3.length > 0 && outcome3 !== "dropped") {
       const first2 = quoted(open3[0]?.id ?? "");
       advice.push(
         `advisory: plan close marked ${open3.length} non-done item(s) done: ${list4(open3.map((row) => row.id))}; undo with orch.py plan reopen ${quoted(name2)}, then orch.py item ${quoted(name2)} ${first2} --state pending, or pass --outcome dropped to drop them`
@@ -47358,7 +49043,7 @@ function closing2(env, options, name2, note3, outcome2, stamp5) {
     }
     const changed2 = /* @__PURE__ */ new Map();
     for (const row of layout.rows) {
-      const kind = kindOf2(row);
+      const kind = kindOf3(row);
       if (kind === "done" && row.owner === "no") continue;
       const changes = /* @__PURE__ */ new Map([
         ["owner", "no"],
@@ -47367,7 +49052,7 @@ function closing2(env, options, name2, note3, outcome2, stamp5) {
       if (kind !== "done")
         changes.set(
           "state",
-          outcome2 === "dropped" ? "dropped" : options.prefixes.done?.[0] ?? "done"
+          outcome3 === "dropped" ? "dropped" : options.prefixes.done?.[0] ?? "done"
         );
       changed2.set(row, changes);
     }
@@ -47388,11 +49073,11 @@ function runPlansClose(argv, env) {
           return true;
         }
       },
-      SPEC7,
+      SPEC9,
       rest
     );
     const note3 = pyStrip(String(flags.get("--note") ?? ""));
-    const outcome2 = String(flags.get("--outcome") ?? "done");
+    const outcome3 = String(flags.get("--outcome") ?? "done");
     const stamp5 = stampOf4(flags.get("--now"));
     const options = closeOptions(env);
     if (note3 === "" || !pyPrintable(note3))
@@ -47400,14 +49085,14 @@ function runPlansClose(argv, env) {
     const path2 = locateNamed(env, name2);
     if (path2 === void 0) return runPlan(argv, env);
     try {
-      return editPlan(env, path2, closing2(env, options, name2, note3, outcome2, stamp5));
+      return editPlan(env, path2, closing2(env, options, name2, note3, outcome3, stamp5));
     } catch (error2) {
       if (error2 instanceof Unsupported) return runPlan(argv, env);
       throw error2;
     }
   });
 }
-var SAFE2, SPEC7, NOW2, num4, list4;
+var SAFE2, SPEC9, NOW2, num4, list4;
 var init_close = __esm({
   "src/commands/plans/close.ts"() {
     "use strict";
@@ -47422,7 +49107,7 @@ var init_close = __esm({
     init_plan_file();
     init_table();
     SAFE2 = pythonRegex(String.raw`^[\x21-\x7e]+\Z`);
-    SPEC7 = {
+    SPEC9 = {
       command: "plan",
       valued: { "--note": null, "--outcome": ["done", "dropped"], "--now": null },
       switches: [],
@@ -47582,8 +49267,8 @@ var init_identity2 = __esm({
       states = /* @__PURE__ */ new Map();
       stateRepos = /* @__PURE__ */ new Map();
       // The adapter supplies decoded cache states and the resolved, case-sensitive alias closure.
-      constructor(repo4, aliases2, states) {
-        this.aliases = aliases2;
+      constructor(repo4, aliases3, states) {
+        this.aliases = aliases3;
         this.target = this.repository(repo4);
         this.forgeTarget = forgeRepo5(repo4);
         for (const cached2 of [...states].sort(
@@ -47832,7 +49517,7 @@ var init_timestamp = __esm({
 });
 
 // src/backlog/format.ts
-function capped10(lines, limit3, full) {
+function capped11(lines, limit3, full) {
   return full || lines.length <= limit3 ? lines : [...lines.slice(0, limit3), more(lines.length - limit3)];
 }
 function stateNote(backlog, items2) {
@@ -47908,13 +49593,13 @@ function formatBacklog(backlog, full, command4) {
   if (result.status === "unsupported") throw new UnsupportedBacklog(result.reason);
   const items2 = result.items;
   const state = stateNote(backlog, items2);
-  const notes = capped10(missingNotes(backlog, items2, enabled, command4), 3, full);
+  const notes = capped11(missingNotes(backlog, items2, enabled, command4), 3, full);
   if (state !== "") notes.unshift(state);
   const output2 = notes.map(
     (note3) => "note: " + (!enabled && !full && width(note3) > PLAN_LINE_MAX - 6 ? "rerun backlog with --full to show all missing forge refs and reconciliation commands" : note3)
   );
   const details = items2.map((item2) => line3(item2, backlog));
-  output2.push(...capped10(details, CAP - notes.length, full));
+  output2.push(...capped11(details, CAP - notes.length, full));
   const next2 = items2.find((item2) => item2.canDispatch);
   output2.push(next2 === void 0 ? "action: none" : `action: dispatch #${next2.ref[1]} next`);
   return output2;
@@ -48125,8 +49810,8 @@ function admitAssetView(assets3) {
   const providers = assets3.get("providers");
   const ids = /* @__PURE__ */ new Set();
   if (Array.isArray(providers))
-    for (const provider2 of providers) {
-      const id2 = provider2 instanceof Map ? provider2.get("id") : void 0;
+    for (const provider3 of providers) {
+      const id2 = provider3 instanceof Map ? provider3.get("id") : void 0;
       if (typeof id2 !== "string" || id2 === "") continue;
       if (nonAscii8.test(id2) || ids.has(id2.toLowerCase()))
         throw new UnsupportedBacklog("unmodeled provider identity");
@@ -48145,13 +49830,13 @@ function admitBacklogConfig(assetsText3) {
   const assets3 = configuration(assetsText3) ?? /* @__PURE__ */ new Map();
   admitAssetView(assets3);
   for (const [key3, keys2] of Array.from(preferenceKeys)) requireKeys(preference(assets3, key3), keys2);
-  const aliases2 = repoAliases(assets3);
-  if ([...aliases2].some(([key3, value5]) => nonAscii8.test(key3) || nonAscii8.test(value5)))
+  const aliases3 = repoAliases(assets3);
+  if ([...aliases3].some(([key3, value5]) => nonAscii8.test(key3) || nonAscii8.test(value5)))
     throw new UnsupportedBacklog("unmodeled repository alias");
   const planRepo3 = preference(assets3, "board.default_repo");
   return {
-    aliases: aliases2,
-    routes: configuredRoutes(preference(assets3, "retro.upstream_auto"), aliases2),
+    aliases: aliases3,
+    routes: configuredRoutes(preference(assets3, "retro.upstream_auto"), aliases3),
     prefs: preferencesFrom(assets3),
     planDefaults: {
       repo: typeof planRepo3 === "string" ? planRepo3 : null,
@@ -48161,8 +49846,8 @@ function admitBacklogConfig(assetsText3) {
     project: (source2) => configuredPriority(assets3, projectPriority(source2, true))
   };
 }
-function configuredRoutes(value5, aliases2) {
-  const canonical6 = new Map([...aliases2].map(([key3, name2]) => [key3.toLowerCase(), name2]));
+function configuredRoutes(value5, aliases3) {
+  const canonical6 = new Map([...aliases3].map(([key3, name2]) => [key3.toLowerCase(), name2]));
   const routes2 = /* @__PURE__ */ new Map();
   if (Array.isArray(value5))
     for (const entry3 of value5) {
@@ -48224,12 +49909,12 @@ var init_config = __esm({
 function validSignature(value5) {
   return typeof value5 === "string" && signature.test(value5);
 }
-function gateKind(gate3, reason2) {
-  if (gate3 === "review-round") {
+function gateKind(gate4, reason2) {
+  if (gate4 === "review-round") {
     if (reason2 === "redesign") return "stop-and-redesign";
     if (reason2 === "dirty-range") return "rejection";
   }
-  if ((gate3 === "land-check" || gate3.startsWith("land-check-")) && !ignored.includes(reason2))
+  if ((gate4 === "land-check" || gate4.startsWith("land-check-")) && !ignored.includes(reason2))
     return "hold";
   return void 0;
 }
@@ -48252,9 +49937,9 @@ function distinctOccurrences(rows2, model, hours) {
   for (const [line4, row, stamp5] of [...rows2].sort((a, b2) => a[2] - b2[2] || a[0] - b2[0])) {
     const sig = row.signature;
     if (row.event !== "friction" || !validSignature(sig) || rowTruthy(row.unlinked)) continue;
-    const [kind = "", gate3 = "", reason2 = ""] = sig.split(":");
+    const [kind = "", gate4 = "", reason2 = ""] = sig.split(":");
     const ref = identity6(row);
-    if (ref === null || gateKinds.includes(kind) && gateKind(gate3, reason2) !== kind) {
+    if (ref === null || gateKinds.includes(kind) && gateKind(gate4, reason2) !== kind) {
       occurrences.set(line4, null);
       continue;
     }
@@ -48473,28 +50158,28 @@ var init_ledger_source = __esm({
 });
 
 // src/backlog/host-files.ts
-import { lstatSync as lstatSync63, readdirSync as readdirSync29, readFileSync as readFileSync52 } from "node:fs";
-import { basename as basename28, dirname as dirname78, resolve as resolve85 } from "node:path";
+import { lstatSync as lstatSync64, readdirSync as readdirSync30, readFileSync as readFileSync53 } from "node:fs";
+import { basename as basename28, dirname as dirname80, resolve as resolve88 } from "node:path";
 function absolute3(cwd, path2) {
   if (path2 === "" || path2 !== "/" && path2.endsWith("/") || oddPath.test(path2))
     deferNow("backlog path needs Python");
-  return resolve85(cwd, path2);
+  return resolve88(cwd, path2);
 }
 function names3(path2) {
   if (isAbsent(path2)) return [];
-  const info = lstatSync63(path2);
+  const info = lstatSync64(path2);
   if (!info.isDirectory() || (info.mode & 292) === 0) deferNow("backlog directory is unreadable");
-  return readdirSync29(path2);
+  return readdirSync30(path2);
 }
 function plain9(path2) {
-  const info = lstatSync63(path2, { bigint: true });
+  const info = lstatSync64(path2, { bigint: true });
   if (!info.isFile() || info.size > RETAINED) deferNow("backlog file needs Python");
   return info;
 }
 function optional2(path2) {
   if (isAbsent(path2)) return void 0;
   plain9(path2);
-  return readFileSync52(path2);
+  return readFileSync53(path2);
 }
 function assetsText2(path2) {
   const bytes = optional2(path2);
@@ -48507,7 +50192,7 @@ function backlogRows(path2) {
   return readBacklogLedger({
     inventory: () => {
       let bytes = 0;
-      return names3(dirname78(path2)).flatMap((name2) => {
+      return names3(dirname80(path2)).flatMap((name2) => {
         if (!name2.startsWith(base)) return [];
         const suffix2 = name2.slice(base.length);
         if (suffix2 !== "" && !segment2.test(suffix2)) return [];
@@ -48524,7 +50209,7 @@ function backlogRows(path2) {
     },
     read: (suffix2) => {
       plain9(path2 + suffix2);
-      return readFileSync52(path2 + suffix2);
+      return readFileSync53(path2 + suffix2);
     }
   });
 }
@@ -48546,7 +50231,7 @@ var init_host_files = __esm({
 });
 
 // src/backlog/plan-files.ts
-import { basename as basename29, join as join113 } from "node:path";
+import { basename as basename29, join as join115 } from "node:path";
 function readPlan5(full, spelling, named9, locale) {
   try {
     const path2 = planTarget(full);
@@ -48577,7 +50262,7 @@ function readPlan5(full, spelling, named9, locale) {
 }
 function explicitPlan(cwd, folder, named9, locale) {
   const direct = absolute3(cwd, named9);
-  const path2 = named9.includes("/") || !isAbsent(direct) ? direct : join113(folder, named9.endsWith(".md") ? named9 : named9 + ".md");
+  const path2 = named9.includes("/") || !isAbsent(direct) ? direct : join115(folder, named9.endsWith(".md") ? named9 : named9 + ".md");
   const spelling = realPathOf(path2);
   if (!pyPrintable(spelling)) deferNow("plan path needs Python");
   return readPlan5(path2, printable(spelling, locale), true, locale);
@@ -48594,7 +50279,7 @@ function discoverPlans(cwd, dir, named9, locale) {
     if (!pyPrintable(file2)) deferNow("plan name needs Python");
     printable(file2, locale);
     const found2 = readPlan5(
-      join113(folder, file2),
+      join115(folder, file2),
       dir === "/" ? "/" + file2 : dir + "/" + file2,
       false,
       locale
@@ -49178,9 +50863,9 @@ var init_evidence = __esm({
           const [line4, row, stamp5] = dated3;
           const context = this.identity.context(row);
           const causes = attributed.get(id(context));
-          const gate3 = row.event === "gate" ? label(row.gate) : "";
-          const landing = gate3 === "land-check" || gate3.startsWith("land-check-");
-          const gateKey = id([gate3, context]);
+          const gate4 = row.event === "gate" ? label(row.gate) : "";
+          const landing = gate4 === "land-check" || gate4.startsWith("land-check-");
+          const gateKey = id([gate4, context]);
           if (landing && label(row.reason).startsWith("resolved-")) {
             pending2.delete(gateKey);
             continue;
@@ -49342,7 +51027,7 @@ var init_forge_cache = __esm({
 });
 
 // src/backlog/host-policy.ts
-import { statSync as statSync42 } from "node:fs";
+import { statSync as statSync43 } from "node:fs";
 function gitAt(cwd, env) {
   const git4 = checkoutGit({ cwd, env }, () => 5e3);
   return (args2) => {
@@ -49352,7 +51037,7 @@ function gitAt(cwd, env) {
   };
 }
 function policyContext(dir, env, explicit) {
-  if (!statSync42(dir).isDirectory()) deferNow("backlog policy directory needs Python");
+  if (!statSync43(dir).isDirectory()) deferNow("backlog policy directory needs Python");
   const checkout = gitAt(dir, env)(["rev-parse", "--show-toplevel"]);
   const top = checkout.code === 0 ? strip(checkout.stdout) : "";
   const root = !explicit && top !== "" ? top : dir;
@@ -49363,7 +51048,7 @@ function policyContext(dir, env, explicit) {
     git: gitAt(root, env)
   };
 }
-function policyIdentity(context, identity8, aliases2) {
+function policyIdentity(context, identity8, aliases3) {
   const { fields: fields4, git: git4, where } = context;
   const origin = git4(["remote", "get-url", "origin"]);
   const remote4 = origin.code === 0 ? landingRemoteRepo(strip(origin.stdout)) : null;
@@ -49371,7 +51056,7 @@ function policyIdentity(context, identity8, aliases2) {
   const named9 = fields4.get("Repo-name");
   if (named9 !== void 0 && validRepoName(named9))
     return { repo: identity8.repository(named9), forge: forge2 };
-  const name2 = reviewCheckoutRepo(where, aliases2);
+  const name2 = reviewCheckoutRepo(where, aliases3);
   if (name2 === void 0) deferNow("backlog checkout identity needs Python");
   return { repo: identity8.repository(name2), forge: forge2 };
 }
@@ -49390,15 +51075,15 @@ var init_host_policy = __esm({
 });
 
 // src/backlog/host.ts
-import { dirname as dirname79, join as join114 } from "node:path";
+import { dirname as dirname81, join as join116 } from "node:path";
 function loadBacklog(query, onPlanError) {
   const assets3 = absolute3(query.cwd, query.assets);
-  const dir = dirname79(assets3);
+  const dir = dirname81(assets3);
   const config = admitBacklogConfig(assetsText2(assets3));
   const now = query.now === void 0 ? Date.now() * 1e3 : backlogMicros(query.now, true);
   if (now === null) deferNow("backlog clock needs Python");
   const cache = decodeForgeCache(
-    optional2(join114(dir, ".forge-states.json")),
+    optional2(join116(dir, ".forge-states.json")),
     now,
     config.prefs.forgeCacheTtlSeconds
   );
@@ -49407,10 +51092,10 @@ function loadBacklog(query, onPlanError) {
     config.aliases,
     cache.states.map(({ repo: repo4, number: number4, state, fresh: fresh2 }) => ({ repo: repo4, number: number4, state, fresh: fresh2 }))
   );
-  const ledger2 = absolute3(query.cwd, query.ledger ?? join114(dir, "ledger.jsonl"));
+  const ledger2 = absolute3(query.cwd, query.ledger ?? join116(dir, "ledger.jsonl"));
   const plans = loadPlanEvidence(
     query.cwd,
-    query.plansDir ?? join114(dir, "plans"),
+    query.plansDir ?? join116(dir, "plans"),
     query.plan,
     identity8,
     config.planDefaults,
@@ -49493,18 +51178,18 @@ var init_argv5 = __esm({
 });
 
 // src/commands-retro/types.ts
-var refuse7;
+var refuse9;
 var init_types5 = __esm({
   "src/commands-retro/types.ts"() {
     "use strict";
     init_result();
     init_result();
-    refuse7 = (action5) => finish(handled(1, ["action: " + action5]));
+    refuse9 = (action5) => finish(handled(1, ["action: " + action5]));
   }
 });
 
 // src/commands-retro/sandbox.ts
-import { dirname as dirname80, join as join115, resolve as resolve86 } from "node:path";
+import { dirname as dirname82, join as join117, resolve as resolve89 } from "node:path";
 function requireNoSteering(env) {
   if (Object.keys(env ?? {}).some((key3) => STEERING2.test(key3))) deferNow("steering variable");
 }
@@ -49512,16 +51197,16 @@ function requireEmptySandbox3(env) {
   requireNoSteering(env.env);
   if (env.assetsPath === "" || env.assetsPath.startsWith("~"))
     deferNow("assets path needs expansion");
-  requireNoAssetsOrLedger(resolve86(env.cwd, env.assetsPath));
-  requireNoCheckout(resolve86(env.cwd));
+  requireNoAssetsOrLedger(resolve89(env.cwd, env.assetsPath));
+  requireNoCheckout(resolve89(env.cwd));
 }
 function requireNoCheckout(cwd) {
-  for (let dir = cwd; ; dir = dirname80(dir)) {
-    if (!isAbsent(join115(dir, ".git"))) deferNow("inside a git checkout");
-    if (dir === dirname80(dir)) break;
+  for (let dir = cwd; ; dir = dirname82(dir)) {
+    if (!isAbsent(join117(dir, ".git"))) deferNow("inside a git checkout");
+    if (dir === dirname82(dir)) break;
   }
-  for (const name2 of ["HEAD", "AGENTS.md", join115(".agents", "orchestration.md")])
-    if (!isAbsent(join115(cwd, name2))) deferNow("checkout policy or bare repository present");
+  for (const name2 of ["HEAD", "AGENTS.md", join117(".agents", "orchestration.md")])
+    if (!isAbsent(join117(cwd, name2))) deferNow("checkout policy or bare repository present");
 }
 var STEERING2;
 var init_sandbox4 = __esm({
@@ -49658,17 +51343,17 @@ var init_backlog = __esm({
 function checkMode(get3, release3) {
   const dispatch2 = get3("--dispatch");
   if (get3("--owner-approved") !== void 0) {
-    if (dispatch2 === void 0) refuse7("use --owner-approved with --dispatch ITEM");
+    if (dispatch2 === void 0) refuse9("use --owner-approved with --dispatch ITEM");
     deferNow("owner approval needs the review pointer rules");
   }
   if (get3("--severity") !== void 0 && (get3("--file") === void 0 || get3("--issue") !== void 0 || release3))
-    refuse7("use --severity when reserving a new --file GROUP");
+    refuse9("use --severity when reserving a new --file GROUP");
   if (get3("--head") !== void 0 || get3("--base") !== void 0 && dispatch2 === void 0)
-    refuse7("use --landing-lane for --head and --dispatch or --landing-lane for --base");
+    refuse9("use --landing-lane for --head and --dispatch or --landing-lane for --base");
   if (get3("--target-repo") !== void 0 || get3("--upstream-issue") !== void 0)
-    refuse7("use --target-repo and --upstream-issue with --upstream TRACKING-ISSUE");
+    refuse9("use --target-repo and --upstream-issue with --upstream TRACKING-ISSUE");
   if (dispatch2 === void 0 && get3("--diff-base") !== void 0)
-    refuse7("use --dispatch ITEM for --diff-base, --new-path or --deleted-path");
+    refuse9("use --dispatch ITEM for --diff-base, --new-path or --deleted-path");
 }
 function runRetroCheck(argv, env) {
   const help2 = helpText("retro-check", argv, env.env);
@@ -49683,14 +51368,14 @@ function runRetroCheck(argv, env) {
     checkMode(get3, release3);
     const [dispatch2, file2] = [get3("--dispatch"), get3("--file")];
     if (get3("--signature") !== void 0 && dispatch2 === void 0)
-      refuse7("use --dispatch ITEM with --signature");
+      refuse9("use --dispatch ITEM with --signature");
     const filing = get3("--issue") !== void 0 || get3("--rows") !== void 0;
     if ((filing || release3 && dispatch2 === void 0) && file2 === void 0)
-      refuse7("use --file GROUP for --rows, --issue, or --release");
+      refuse9("use --file GROUP for --rows, --issue, or --release");
     if (dispatch2 !== void 0 || file2 !== void 0)
       return deferNow("a reservation or dispatch writes the ledger");
     if (get3("--claim") !== void 0)
-      return refuse7("pass the active retro's --claim or start a fresh retro");
+      return refuse9("pass the active retro's --claim or start a fresh retro");
     return handled(0, [
       `friction: 0 new row(s) for ${repo4} since the first row (no retro logged)`,
       `ok: no retro for ${repo4} yet (0 new friction row(s), no P0/P1; a retro starts at 3 or any P0/P1)`
@@ -49777,7 +51462,7 @@ function requestOf(flags) {
   const repo4 = get3("--repo") ?? "";
   if (!PLAIN_REPO2.test(repo4)) deferNow("repository name needs normalising");
   const problem = refusalOf(get3, flags.has("--release"));
-  if (problem !== void 0) refuse7(problem);
+  if (problem !== void 0) refuse9(problem);
   return {
     repo: repo4,
     claim: get3("--claim") ?? "",
@@ -49822,36 +51507,36 @@ var init_args3 = __esm({
 });
 
 // src/commands/retro/quiet.ts
-import { lstatSync as lstatSync64, readdirSync as readdirSync30 } from "node:fs";
-import { dirname as dirname81, join as join116, resolve as resolve87 } from "node:path";
+import { lstatSync as lstatSync65, readdirSync as readdirSync31 } from "node:fs";
+import { dirname as dirname83, join as join118, resolve as resolve90 } from "node:path";
 function requireNoCheckout2(cwd) {
   for (const base of /* @__PURE__ */ new Set([cwd, realPathOf(cwd)])) {
-    for (let dir = base; ; dir = dirname81(dir)) {
-      if (!isAbsent(join116(dir, ".git"))) deferNow("inside a git checkout");
-      if (dir === dirname81(dir)) break;
+    for (let dir = base; ; dir = dirname83(dir)) {
+      if (!isAbsent(join118(dir, ".git"))) deferNow("inside a git checkout");
+      if (dir === dirname83(dir)) break;
     }
-    for (const name2 of ["HEAD", "AGENTS.md", join116(".agents", "orchestration.md")])
-      if (!isAbsent(join116(base, name2))) deferNow("checkout policy or bare repository present");
+    for (const name2 of ["HEAD", "AGENTS.md", join118(".agents", "orchestration.md")])
+      if (!isAbsent(join118(base, name2))) deferNow("checkout policy or bare repository present");
   }
 }
 function requireRegularOrAbsent(path2) {
-  if (!isAbsent(path2) && !lstatSync64(path2).isFile()) deferNow("not a regular file");
+  if (!isAbsent(path2) && !lstatSync65(path2).isFile()) deferNow("not a regular file");
 }
 function quietSpot(env) {
   if (Object.keys(env.env ?? {}).some((key3) => STEERING3.test(key3))) deferNow("steering variable");
   if (env.assetsPath === "" || env.assetsPath.startsWith("~"))
     deferNow("assets path needs expansion");
-  const assets3 = resolve87(env.cwd, env.assetsPath);
+  const assets3 = resolve90(env.cwd, env.assetsPath);
   if (!isAbsent(assets3)) deferNow("assets present or unreadable");
-  requireNoCheckout2(resolve87(env.cwd));
-  const dir = dirname81(assets3);
+  requireNoCheckout2(resolve90(env.cwd));
+  const dir = dirname83(assets3);
   if (!isAbsent(dir)) {
-    if (!lstatSync64(dir).isDirectory()) deferNow("assets directory is a link or file");
-    const names4 = readdirSync30(dir);
+    if (!lstatSync65(dir).isDirectory()) deferNow("assets directory is a link or file");
+    const names4 = readdirSync31(dir);
     if (names4.some((name2) => name2 === "plans" || name2.startsWith("ledger") && !OWN_FILES.has(name2)))
       deferNow("plans or a split ledger present");
   }
-  const ledger2 = join116(dir, "ledger.jsonl");
+  const ledger2 = join118(dir, "ledger.jsonl");
   const lock = realPathOf(ledger2) + ".retro.lock.sqlite";
   requireRegularOrAbsent(ledger2);
   requireRegularOrAbsent(lock);
@@ -49922,8 +51607,8 @@ var init_upstream = __esm({
     RESTORE3 = "action: restore access to the retro ledger and rerun retro-check";
     CHANGED = "action: the ledger changed during the check; rerun retro-check";
     decided = (spot, request2, vars) => {
-      const outcome2 = decide2(readLedger(spot.ledger), request2, vars);
-      return handled(outcome2.code, outcome2.lines);
+      const outcome3 = decide2(readLedger(spot.ledger), request2, vars);
+      return handled(outcome3.code, outcome3.lines);
     };
   }
 });
@@ -50005,7 +51690,7 @@ function summarize2(groups, now) {
 }
 function clearLocks(g, now, clearedLocks) {
   const locks2 = g.get("exhausted_models");
-  if (!isMap6(locks2) || locks2.size === 0) return true;
+  if (!isMap7(locks2) || locks2.size === 0) return true;
   const carrier = isCarrier(g);
   const live = /* @__PURE__ */ new Map();
   for (const [k, v] of Array.from(locks2)) {
@@ -50024,7 +51709,7 @@ function clearLocks(g, now, clearedLocks) {
 function clearGroups(rawGroups2, now) {
   const [clearedNames, clearedLocks, kept2] = [[], [], []];
   for (const raw2 of rawGroups2) {
-    if (!isMap6(raw2)) continue;
+    if (!isMap7(raw2)) continue;
     const g = cloneMap2(raw2);
     const st = strOf(g, "status") === "exhausted" ? scopeState(g, now) : void 0;
     if (st?.expired === true) {
@@ -50052,7 +51737,7 @@ function clearPart(lines, p, pid, groups, clearedNames, pExp, reportP, ctx) {
   fields4.status = stAfter;
   if (reportP) ctx.emits.push(`${pid}: expired lockout cleared -> ${stAfter}`);
   emitAll(ctx.emits, pid, clearedNames, "expired lockout cleared -> ok");
-  return editProviderLines(lines, pid, fields4, ctx.nowIso, clear);
+  return editProviderLines(lines, pid, fields4, ctx.nowIso, clear, ctx.admitted);
 }
 function clearProvider(lines, p, pid, ctx) {
   let next2 = lines;
@@ -50069,7 +51754,8 @@ function clearProvider(lines, p, pid, ctx) {
       pid,
       groups.length > 0 ? { groups: groups.map(toField) } : {},
       ctx.nowIso,
-      groups.length > 0 ? [] : ["groups"]
+      groups.length > 0 ? [] : ["groups"],
+      ctx.admitted
     );
     emitAll(ctx.emits, pid, locks2, "expired individual lockout cleared -> ok");
   }
@@ -50078,22 +51764,31 @@ function clearProvider(lines, p, pid, ctx) {
   if (groups.length > 0 && partitions(p))
     return clearPart(next2, p, pid, groups, names4, pExp, reportP, ctx);
   if (names4.length > 0) {
-    next2 = editProviderLines(next2, pid, { groups: groups.map(toField) }, ctx.nowIso, []);
+    next2 = editProviderLines(
+      next2,
+      pid,
+      { groups: groups.map(toField) },
+      ctx.nowIso,
+      [],
+      ctx.admitted
+    );
     emitAll(ctx.emits, pid, names4, "expired lockout cleared -> ok");
   }
   if (pExp) {
     const dropR = tsOf(p.get("resets_at"), ctx.now) <= ctx.now.ms ? ["resets_at"] : [];
-    next2 = editProviderLines(next2, pid, { status: pSt }, ctx.nowIso, [
-      "exhausted_until",
-      "status_note",
-      "unparsed",
-      ...dropR
-    ]);
+    next2 = editProviderLines(
+      next2,
+      pid,
+      { status: pSt },
+      ctx.nowIso,
+      ["exhausted_until", "status_note", "unparsed", ...dropR],
+      ctx.admitted
+    );
     if (reportP) ctx.emits.push(`${pid}: expired lockout cleared -> ${pSt}`);
   }
   return next2;
 }
-var CARRIER, rankOf, isMap6, has2, strOf, numOf, tsOf, isCarrier, hasUnparsed, isErrEx, shouldReport, emitAll;
+var CARRIER, rankOf, isMap7, has2, strOf, numOf, tsOf, isCarrier, hasUnparsed, isErrEx, shouldReport, emitAll;
 var init_probe_merge = __esm({
   "src/commands/assets/probe-merge.ts"() {
     "use strict";
@@ -50102,7 +51797,7 @@ var init_probe_merge = __esm({
     init_provider_edit();
     CARRIER = ["status", "used_percent", "window", "windows", "exhausted_until", "resets_at"];
     rankOf = (s2) => s2 === "exhausted" ? 2 : s2 === "low" ? 1 : 0;
-    isMap6 = (v) => v instanceof Map;
+    isMap7 = (v) => v instanceof Map;
     has2 = (s2) => s2 !== void 0 && s2 !== "";
     strOf = (m, k) => typeof m.get(k) === "string" ? m.get(k) : void 0;
     numOf = (m, k) => {
@@ -50112,7 +51807,7 @@ var init_probe_merge = __esm({
     tsOf = (v, now) => parseTime(v, now) ?? Infinity;
     isCarrier = (g) => {
       const locks2 = g.get("exhausted_models");
-      return isMap6(locks2) && locks2.size > 0 && !CARRIER.some((k) => g.has(k));
+      return isMap7(locks2) && locks2.size > 0 && !CARRIER.some((k) => g.has(k));
     };
     hasUnparsed = (m) => m.get("unparsed") === true || has2(strOf(m, "unparsed"));
     isErrEx = (e) => {
@@ -50325,7 +52020,7 @@ function keepErrorExhaustion(prev, st, pct2, win, reset, now) {
   const u = isErrorExhaustion2(prev) ? parseMs2(prev.exhausted_until, now) : void 0;
   return u !== void 0 && u > now.ms && !scopeRecoveredInProbe(prev, st, pct2, win, reset, now);
 }
-function quotaSamples(provider2, res) {
+function quotaSamples(provider3, res) {
   const grp = hasK(res, "groups");
   if (grp && !Array.isArray(res.groups)) deferNow("groups");
   const rows2 = [];
@@ -50336,7 +52031,7 @@ function quotaSamples(provider2, res) {
       const used2 = windowUsage(r);
       if (used2 !== void 0)
         rows2.push({
-          provider: provider2,
+          provider: provider3,
           window: typeof r.window === "string" ? r.window : null,
           used_percent: used2,
           resets_at: typeof r.resets_at === "string" ? r.resets_at : null,
@@ -50499,12 +52194,12 @@ function matchSampleGroups(existing, result, options) {
   }
   return { matched: matched2, persisted };
 }
-function preserveProviderLock(provider2, existingGroups, persistedGroups, status6, options) {
+function preserveProviderLock(provider3, existingGroups, persistedGroups, status6, options) {
   const { manualReset, exhaustedThreshold, now } = options;
   const existing = existingGroups.filter((g) => !truthy8(g["unprobed"]));
   const persisted = persistedGroups.filter((g) => !truthy8(g["unprobed"]));
-  if (!isErrorExhaustion2(provider2)) return { keep: false, status: status6 };
-  const until2 = parseMs2(provider2.exhausted_until, now);
+  if (!isErrorExhaustion2(provider3)) return { keep: false, status: status6 };
+  const until2 = parseMs2(provider3.exhausted_until, now);
   if (until2 === void 0 || until2 <= now.ms) return { keep: false, status: status6 };
   const previous = /* @__PURE__ */ new Map();
   for (const eg of existing) if (truthy8(eg.name)) previous.set(nameKey(eg.name), eg);
@@ -50586,17 +52281,17 @@ function groupLine(g) {
   const status6 = Object.hasOwn(g, "status") ? g.status : "ok";
   return `  group ${show2(g.name)}: ${show2(status6)}${detail} [${joined3(g.models)}]`;
 }
-function settleLock(fields4, clear, provider2, keep2, status6, resetAt) {
-  if (keep2) fields4["exhausted_until"] = provider2.exhausted_until;
+function settleLock(fields4, clear, provider3, keep2, status6, resetAt) {
+  if (keep2) fields4["exhausted_until"] = provider3.exhausted_until;
   else if (status6 === "exhausted" && truthy8(resetAt)) {
     fields4["exhausted_until"] = resetAt;
     clear.push("status_note", "unparsed");
   } else clear.push("exhausted_until", "status_note", "unparsed");
 }
-function copyGroups(provider2) {
-  if (!truthy8(provider2.groups)) return [];
-  const groups = provider2.groups ?? [];
-  if (!Array.isArray(provider2.groups)) deferNow("groups");
+function copyGroups(provider3) {
+  if (!truthy8(provider3.groups)) return [];
+  const groups = provider3.groups ?? [];
+  if (!Array.isArray(provider3.groups)) deferNow("groups");
   const all = [];
   for (const raw2 of groups) {
     const item2 = raw2;
@@ -50604,10 +52299,10 @@ function copyGroups(provider2) {
   }
   return all;
 }
-function sampleGroups(provider2, result, options, emits) {
+function sampleGroups(provider3, result, options, emits) {
   const { assetsPath: assetsPath3, providerId: pid } = options;
   const notice = (n, o, next2, sources3) => noticePolicyChange(assetsPath3, pid, (e) => emits.push(e), n, o, next2, sources3);
-  const all = copyGroups(provider2);
+  const all = copyGroups(provider3);
   const existing = all.filter((eg) => !isLockCarrier(eg));
   const matched2 = matchSampleGroups(existing, result, { ...options, policyGroups: all, notice });
   const sampled = matched2.persisted;
@@ -50621,14 +52316,14 @@ function sampleGroups(provider2, result, options, emits) {
   const persisted = [...sampled, ...kept2.slice(sampled.length)];
   return { existing, persisted, carriers: carryLocks(all, persisted, options) };
 }
-function mergeGroupSample(provider2, result, options) {
+function mergeGroupSample(provider3, result, options) {
   const pid = options.providerId;
   const emits = [];
-  const { existing, persisted, carriers } = sampleGroups(provider2, result, options, emits);
+  const { existing, persisted, carriers } = sampleGroups(provider3, result, options, emits);
   const best = summarizeGroups(persisted, options.now);
   const resetAt = truthy8(best.exhausted_until) ? best.exhausted_until : best.resets_at;
   const bestStatus = Object.hasOwn(best, "status") ? best.status : "ok";
-  const lock = preserveProviderLock(provider2, existing, persisted, bestStatus, options);
+  const lock = preserveProviderLock(provider3, existing, persisted, bestStatus, options);
   const st = lock.status;
   const unprobed = persisted.filter((g) => truthy8(g["unprobed"]));
   const observed2 = persisted.filter((g) => !truthy8(g["unprobed"]));
@@ -50641,9 +52336,9 @@ function mergeGroupSample(provider2, result, options) {
   }
   if (truthy8(best.resets_at)) fields4["resets_at"] = best.resets_at;
   else clear.push("resets_at");
-  settleLock(fields4, clear, provider2, lock.keep, st, resetAt);
+  settleLock(fields4, clear, provider3, lock.keep, st, resetAt);
   const usable2 = observed2.filter((g) => g.status !== "exhausted").length;
-  const effective = lock.keep ? provider2.exhausted_until : resetAt;
+  const effective = lock.keep ? provider3.exhausted_until : resetAt;
   const resetMsg = st === "exhausted" && truthy8(effective) ? `, resets ${show2(effective)}` : "";
   const bad = observed2.filter((g) => g.status !== "ok").map((g) => show2(need2(g, "name")));
   const head = `${pid}: ${st} (${usable2}/${observed2.length} groups usable${resetMsg})`;
@@ -50660,11 +52355,11 @@ function mergeGroupSample(provider2, result, options) {
     });
   return { fields: fields4, clear, emits, tallyDelta: { [st]: 1 }, worst: worstOf(options.worst, st) };
 }
-function spendNote(provider2, result) {
+function spendNote(provider3, result) {
   if (!truthy8(result["spend_observed"])) return "";
   const raw2 = Object.hasOwn(result, "status_note") ? result["status_note"] : "";
   const note3 = typeof raw2 === "string" ? raw2 : truthy8(raw2) ? deferNow("status_note") : "";
-  const day = provider2["resets_day"];
+  const day = provider3["resets_day"];
   if (typeof day !== "number" || !Number.isInteger(day) || day < 1 || day > 31) return note3;
   return `${note3 ? `${note3}; ` : ""}monthly reset day ${day} (time unknown)`;
 }
@@ -50677,7 +52372,7 @@ function windowLine(w) {
     compact: false
   };
 }
-function mergeAccountSample(provider2, result, options) {
+function mergeAccountSample(provider3, result, options) {
   const { providerId: pid, threshold, exhaustedThreshold, manualReset, now } = options;
   const sample = probeWindowStatuses(result, threshold, exhaustedThreshold, manualReset);
   const { summary: summary3, windows } = sample;
@@ -50686,7 +52381,7 @@ function mergeAccountSample(provider2, result, options) {
   const resetAt = summary3.resets_at;
   const sampledOut = summary3.status === "exhausted";
   let st = sampledOut ? "exhausted" : quotaStatus(pct2, threshold, exhaustedThreshold);
-  const keep2 = keepErrorExhaustion(provider2, st, pct2, win, resetAt, now);
+  const keep2 = keepErrorExhaustion(provider3, st, pct2, win, resetAt, now);
   if (keep2) st = "exhausted";
   else if (manualReset && st === "exhausted" && !sampledOut) st = "low";
   const fields4 = { status: st, used_percent: pct2, window: win };
@@ -50695,11 +52390,11 @@ function mergeAccountSample(provider2, result, options) {
   else clear.push("windows", "observed_at");
   if (truthy8(resetAt)) fields4["resets_at"] = resetAt;
   else clear.push("resets_at");
-  settleLock(fields4, clear, provider2, keep2, st, resetAt);
-  const note3 = spendNote(provider2, result);
+  settleLock(fields4, clear, provider3, keep2, st, resetAt);
+  const note3 = spendNote(provider3, result);
   if (note3) fields4["spend_note"] = note3;
   else clear.push("spend_note");
-  const effective = keep2 ? provider2.exhausted_until : resetAt;
+  const effective = keep2 ? provider3.exhausted_until : resetAt;
   const resetMsg = truthy8(effective) ? `, resets ${show2(effective)}` : "";
   const emits = [
     { text: `${pid}: ${st} (${show2(pct2)}% of ${show2(win)}${resetMsg})`, compact: st !== "ok" }
@@ -50729,6 +52424,23 @@ var init_probe_sample_merge = __esm({
       if (status6 === "exhausted") return Math.max(worst, 4);
       return status6 === "low" ? Math.max(worst, 3) : worst;
     };
+  }
+});
+
+// src/commands/assets/status-assets.ts
+function statusAssetsReader(env) {
+  const harness = detectHarness2(env);
+  return (text14) => admitAssetsMapping(text14, (assets3) => {
+    const providers = assets3.get("providers");
+    const scoped = Array.isArray(providers) && providers.some((row) => row instanceof Map && row.get("aliases") instanceof Map);
+    return scoped ? scopedProviders(assets3, harness) : assets3;
+  });
+}
+var init_status_assets = __esm({
+  "src/commands/assets/status-assets.ts"() {
+    "use strict";
+    init_admit();
+    init_provider_aliases();
   }
 });
 
@@ -50819,10 +52531,10 @@ function parseStatusArgv(argv) {
     );
   }
   if (positionals.length > 2) deferNow("unexpected positional arguments");
-  const provider2 = positionals[0] ?? "";
+  const provider3 = positionals[0] ?? "";
   const state = positionals[1] ?? "";
   if (state !== "ok" && state !== "low") deferNow("invalid status state choice");
-  return { provider: provider2, state, assets: flags.get("--assets"), now: flags.get("--now") };
+  return { provider: provider3, state, assets: flags.get("--assets"), now: flags.get("--now") };
 }
 function decodeUtf8(bytes) {
   try {
@@ -50831,9 +52543,9 @@ function decodeUtf8(bytes) {
     deferNow("assets are not valid UTF-8");
   }
 }
-function applyStatusTransform(bytes, exists3, parsed4, nowIso2) {
+function applyStatusTransform(bytes, exists3, parsed4, nowIso2, readAssets4) {
   const originalText = exists3 ? decodeUtf8(bytes) : void 0;
-  if (originalText !== void 0) admitAssetsMapping(originalText);
+  const assets3 = readAssets4(originalText ?? "");
   const original = originalText === void 0 ? [] : splitLines(originalText);
   const base = prepareAssetsLines(originalText, nowIso2);
   const clearKeys = parsed4.state === "ok" ? CLEAR_ON_OK : NO_CLEAR;
@@ -50842,32 +52554,36 @@ function applyStatusTransform(bytes, exists3, parsed4, nowIso2) {
     parsed4.provider,
     { status: parsed4.state },
     nowIso2,
-    clearKeys
+    clearKeys,
+    // Python resolves over the prepared lines, which may gain `providers:`.
+    readAssets4(base.join("\n"))
   );
   const rendered = finalizeAssetsText(original, next2);
-  return rendered === void 0 ? void 0 : Buffer.from(rendered, "utf8");
+  return {
+    next: rendered === void 0 ? void 0 : Buffer.from(rendered, "utf8"),
+    durability: preference(assets3, "daemon.durability") === "on"
+  };
 }
-function preflightTarget(targetArg, parsed4, nowIso2, ops2) {
-  let realPath2;
+function preflightTarget(targetArg, parsed4, nowIso2, ops2, readAssets4) {
+  let realPath3;
   try {
-    realPath2 = resolveAssetsTarget(targetArg, ops2);
+    realPath3 = resolveAssetsTarget(targetArg, ops2);
   } catch {
     deferNow("assets target error");
   }
-  let snapshot;
+  let snapshot2;
   try {
-    snapshot = ops2.readFile(realPath2);
+    snapshot2 = ops2.readFile(realPath3);
   } catch {
     deferNow("assets target unreadable");
   }
-  if (snapshot === void 0) {
-    applyStatusTransform(Buffer.alloc(0), false, parsed4, nowIso2);
-    return false;
-  }
-  const assets3 = admitAssetsMapping(decodeUtf8(snapshot.bytes));
-  const durability = preference(assets3, "daemon.durability") === "on";
-  applyStatusTransform(snapshot.bytes, true, parsed4, nowIso2);
-  return durability;
+  return applyStatusTransform(
+    snapshot2?.bytes ?? Buffer.alloc(0),
+    snapshot2 !== void 0,
+    parsed4,
+    nowIso2,
+    readAssets4
+  ).durability;
 }
 function statusLockTimeoutMs(value5) {
   const seconds4 = Number(value5);
@@ -50883,12 +52599,13 @@ function runStatusCommand(argv, options) {
     const nowIso2 = formatStatusNow(parsed4.now, env);
     const ops2 = { ...nodeAssetsFileOps(), ...options?.ops };
     const targetArg = parsed4.assets ?? assetsPath(env, home);
-    const durability = preflightTarget(targetArg, parsed4, nowIso2, ops2);
+    const readAssets4 = statusAssetsReader(env);
+    const durability = preflightTarget(targetArg, parsed4, nowIso2, ops2, readAssets4);
     const rerunArgv = options?.rerunArgv ?? ["orch.py", "status", ...argv];
     try {
       editAssetsTransaction(
         targetArg,
-        ({ bytes, exists: exists3 }) => applyStatusTransform(bytes, exists3, parsed4, nowIso2),
+        ({ bytes, exists: exists3 }) => applyStatusTransform(bytes, exists3, parsed4, nowIso2, readAssets4).next,
         {
           argv: rerunArgv,
           create: true,
@@ -50917,9 +52634,9 @@ var init_status = __esm({
     init_regex();
     init_argv2();
     init_result();
-    init_admit();
     init_lock2();
     init_provider_edit();
+    init_status_assets();
     init_transaction();
     CLEAR_ON_OK = ["exhausted_until", "status_note", "unparsed"];
     NO_CLEAR = [];
@@ -50934,8 +52651,69 @@ var init_status = __esm({
   }
 });
 
+// src/commands/assets/probe-caller.ts
+import { accessSync as accessSync10, constants as constants50, lstatSync as lstatSync66 } from "node:fs";
+import { dirname as dirname84, isAbsolute as isAbsolute22, join as join119 } from "node:path";
+function callerPath(cwd, path2) {
+  if (!isAbsolute22(cwd) || path2.split("/").includes("..")) deferNow("live probe cwd");
+  return isAbsolute22(path2) ? path2 : join119(cwd, path2);
+}
+function admitProbe(text14, harness) {
+  return admitAssetsMapping(text14, (a) => scopedProviders(a, harness));
+}
+function checkFollowups(a, harness) {
+  const items2 = a.get("followups") ?? [];
+  if (!Array.isArray(items2)) deferNow("probe follow-ups need Python");
+  for (const item2 of items2) {
+    if (harness === void 0 || !(item2 instanceof Map)) deferNow("probe follow-ups need Python");
+    const dated3 = ["recorded_at", "after", "seen_at"].some((key3) => {
+      const raw2 = item2.get(key3);
+      return typeof raw2 === "string" && raw2 === strip(raw2) && parseTime(raw2, { ms: 0, offsetMinutes: 0 }) !== void 0;
+    });
+    if (!dated3) deferNow("probe follow-ups need Python");
+  }
+}
+function localSamplers(supplied, cwd, claudeDir, ops2) {
+  if (supplied.claude !== void 0) return supplied;
+  return {
+    ...supplied,
+    claude: () => {
+      if (ops2.lstat(callerPath(cwd, claudeDir)) !== void 0)
+        deferNow("configured provider needs Python");
+      return { ok: false, error: `unverified (no OAuth credentials in ${claudeDir})` };
+    }
+  };
+}
+function checkProbeAccess(real) {
+  let dir = dirname84(real);
+  while (lstatSync66(dir, { throwIfNoEntry: false }) === void 0) {
+    const parent = dirname84(dir);
+    if (parent === dir) deferNow("assets");
+    dir = parent;
+  }
+  accessSync10(dir, constants50.W_OK | constants50.X_OK);
+  const lock = assetsLockPath(real);
+  for (const suffix2 of ["", "-journal", "-wal", "-shm"]) {
+    const info = lstatSync66(lock + suffix2, { throwIfNoEntry: false });
+    if (info === void 0) continue;
+    if (!info.isFile() || info.nlink !== 1 || (info.mode & 447) !== 384 || info.uid !== process.getuid?.())
+      deferNow("assets lock needs Python");
+  }
+}
+var init_probe_caller = __esm({
+  "src/commands/assets/probe-caller.ts"() {
+    "use strict";
+    init_yaml();
+    init_quota();
+    init_result();
+    init_admit();
+    init_followups_actions();
+    init_lock2();
+  }
+});
+
 // src/commands/assets/probe-live-args.ts
-import { join as join117 } from "node:path";
+import { join as join120 } from "node:path";
 function parseLiveProbeArgv(argv) {
   const [s2, b2] = [/* @__PURE__ */ new Map(), /* @__PURE__ */ new Set()];
   for (let i = 0; i < argv.length; i++) {
@@ -50972,9 +52750,11 @@ function parseLiveProbeNow(raw2, env) {
   return ms === void 0 ? deferNow("--now invalid") : { iso, now: { ms, offsetMinutes: off } };
 }
 function expandUser3(raw2, home) {
-  if (raw2 === "~") return home;
-  if (raw2.startsWith("~/")) return join117(home, raw2.slice(2));
-  return raw2.startsWith("~") ? deferNow("tilde") : raw2;
+  if (!raw2.startsWith("~")) return raw2;
+  if (raw2 !== "~" && !raw2.startsWith("~/")) deferNow("tilde");
+  let base = home;
+  while (base.endsWith("/")) base = base.slice(0, -1);
+  return `${base}${raw2.slice(1)}` || "/";
 }
 function yamlToPlain(v) {
   if (v === void 0 || v === null || typeof v !== "object") return v;
@@ -50986,7 +52766,7 @@ function yamlToPlain(v) {
 function inferProbe2(pool2) {
   if (strOf(pool2, "policy") === "avoid") return void 0;
   const pr = pool2.get("probe");
-  if (isMap6(pr) && pyTruthy3(pr.get("kind"))) {
+  if (isMap7(pr) && pyTruthy3(pr.get("kind"))) {
     if (typeof pr.get("kind") !== "string") deferNow("non-string probe.kind");
     return yamlToPlain(pr);
   }
@@ -51006,7 +52786,7 @@ function seedDefaultProviders(env, home, probes) {
     out.push(m);
   };
   if (probes.dirExists(expandUser3(cx, home))) add2("codex", [["kind", "codex"]]);
-  if (probes.fileExists(join117(expandUser3(cl, home), ".credentials.json")))
+  if (probes.fileExists(join120(expandUser3(cl, home), ".credentials.json")))
     add2("claude", [
       ["kind", "claude"],
       ["config_dir", cl]
@@ -51056,6 +52836,7 @@ var init_probe_live_args = __esm({
     init_probe_sample_helpers();
     init_probe_sample_merge();
     init_status();
+    init_probe_caller();
     BOOLS = /* @__PURE__ */ new Set(["--init", "--fresh", "--full"]);
     STRS = /* @__PURE__ */ new Set(["--assets", "--now", "--provider", "--ledger"]);
     BUILTIN = /* @__PURE__ */ new Set(["antigravity", "claude", "codex"]);
@@ -51064,7 +52845,7 @@ var init_probe_live_args = __esm({
 });
 
 // src/commands/assets/probe-sampler-common.ts
-import { readFileSync as readFileSync53 } from "node:fs";
+import { readFileSync as readFileSync54 } from "node:fs";
 import { homedir as homedir10 } from "node:os";
 function unverified2(reason2) {
   return { ok: false, error: `unverified (${reason2})` };
@@ -51123,7 +52904,7 @@ function expandHome(path2, env) {
   let home = env.HOME ?? homedir10();
   if (user) {
     try {
-      home = readFileSync53("/etc/passwd", "utf8").split("\n").find((line4) => line4.startsWith(`${user}:`))?.split(":")[5] ?? "";
+      home = readFileSync54("/etc/passwd", "utf8").split("\n").find((line4) => line4.startsWith(`${user}:`))?.split(":")[5] ?? "";
     } catch {
       return path2;
     }
@@ -51174,9 +52955,9 @@ var init_probe_sampler_common = __esm({
 
 // src/commands/assets/probe-sampler-antigravity.ts
 import { spawnSync as spawnSync11 } from "node:child_process";
-import { accessSync as accessSync10, constants as constants49, statSync as statSync43 } from "node:fs";
+import { accessSync as accessSync11, constants as constants51, statSync as statSync44 } from "node:fs";
 import { constants as osConstants } from "node:os";
-import { resolve as resolve88 } from "node:path";
+import { resolve as resolve91 } from "node:path";
 function windowAlias(win) {
   if (win === "weekly" || win === "seven_day") return "7d";
   return win === "five_hour" ? "5h" : win;
@@ -51186,8 +52967,8 @@ function catalogNames(catalog) {
   if (!isRecord3(catalog) || !isList2(catalog.models)) return names4;
   for (const m of catalog.models) {
     if (!isRecord3(m) || typeof m.id !== "string" || m.id === "") continue;
-    const aliases2 = isList2(m.aliases) ? m.aliases : [];
-    for (const name2 of [m.id, m.name, ...aliases2]) {
+    const aliases3 = isList2(m.aliases) ? m.aliases : [];
+    for (const name2 of [m.id, m.name, ...aliases3]) {
       if (truthy9(name2)) names4.set(norm(pyText(name2)), m.id);
     }
   }
@@ -51273,9 +53054,9 @@ function runAgy(command4, args2, opts) {
 function findAgy(env) {
   for (const dir of (env.PATH ?? "/bin:/usr/bin").split(":").filter(Boolean)) {
     try {
-      const path2 = resolve88(dir, "agy");
-      accessSync10(path2, constants49.X_OK);
-      if (!statSync43(path2).isDirectory()) return path2;
+      const path2 = resolve91(dir, "agy");
+      accessSync11(path2, constants51.X_OK);
+      if (!statSync44(path2).isDirectory()) return path2;
     } catch {
     }
   }
@@ -51324,9 +53105,9 @@ var init_probe_sampler_antigravity = __esm({
 
 // src/commands/assets/probe-sampler-claude.ts
 import { spawnSync as spawnSync12 } from "node:child_process";
-import { createHash as createHash32 } from "node:crypto";
+import { createHash as createHash33 } from "node:crypto";
 import * as fs18 from "node:fs";
-import { basename as basename30, dirname as dirname82, isAbsolute as isAbsolute22, join as join118, resolve as resolve89 } from "node:path";
+import { basename as basename30, dirname as dirname85, isAbsolute as isAbsolute23, join as join121, resolve as resolve92 } from "node:path";
 function decodeJson(bytes) {
   try {
     return readJson2(UTF8.decode(bytes));
@@ -51352,7 +53133,7 @@ function tokenOf(data) {
 }
 function saveCache(path2, entry3) {
   if (path2 === void 0) return;
-  const dir = dirname82(path2);
+  const dir = dirname85(path2);
   try {
     fs18.mkdirSync(dir, { recursive: true });
     replaceFile(dir, basename30(path2), JSON.stringify(entry3));
@@ -51361,8 +53142,8 @@ function saveCache(path2, entry3) {
 }
 function findCurl(env) {
   for (const dir of (env.PATH ?? "/bin:/usr/bin").split(":")) {
-    if (!isAbsolute22(dir)) continue;
-    const executable2 = join118(dir, "curl");
+    if (!isAbsolute23(dir)) continue;
+    const executable2 = join121(dir, "curl");
     try {
       fs18.accessSync(executable2, fs18.constants.X_OK);
       if (fs18.statSync(executable2).isFile()) return executable2;
@@ -51404,7 +53185,7 @@ function clock3(ms) {
 }
 function retrySeconds(value5, now) {
   const text14 = strip(value5 ?? "");
-  if (DIGITS6.test(text14)) return Math.min(Number(text14), 86400);
+  if (DIGITS8.test(text14)) return Math.min(Number(text14), 86400);
   const at2 = text14.includes(":") ? Date.parse(HTTP_ZONE.test(text14) ? text14 : `${text14} GMT`) : NaN;
   if (Number.isNaN(utcEpoch(at2))) return 600;
   return Math.min(Math.max(0, Math.trunc((at2 - now.ms) / 1e3)), 86400);
@@ -51508,8 +53289,8 @@ function probeClaude(cfg, now, context, options = {}) {
   if (token2 === void 0 || token2 === "") return unverified2(`no OAuth credentials in ${dir}`);
   if (NON_HEADER.test(token2)) return deferNow("Claude OAuth credential needs Python");
   if (Number.isNaN(utcEpoch(now.ms))) return deferNow("Claude usage clock outside UTC range");
-  const key3 = createHash32("sha256").update(resolve89(dir), "utf8").digest("hex").slice(0, 16);
-  const path2 = context.cacheDir ? join118(context.cacheDir, `claude-${key3}.json`) : void 0;
+  const key3 = createHash33("sha256").update(resolve92(dir), "utf8").digest("hex").slice(0, 16);
+  const path2 = context.cacheDir ? join121(context.cacheDir, `claude-${key3}.json`) : void 0;
   return cachedUsage(path2, now, context, () => {
     const headers = {
       Authorization: `Bearer ${token2}`,
@@ -51550,7 +53331,7 @@ function cachedUsage(path2, now, context, request2) {
   if (out.ok) saveCache(path2, { result: out.result, fetched_at: ts, backoff_until: 0 });
   return out;
 }
-var URL3, UTF8, DIGITS6, DECIMAL3, UNDERSCORE, NON_HEADER, WEEK_DATE, HTTP_ZONE, dict, finite, numeric2, precision;
+var URL3, UTF8, DIGITS8, DECIMAL3, UNDERSCORE, NON_HEADER, WEEK_DATE, HTTP_ZONE, dict, finite, numeric2, precision;
 var init_probe_sampler_claude = __esm({
   "src/commands/assets/probe-sampler-claude.ts"() {
     "use strict";
@@ -51562,7 +53343,7 @@ var init_probe_sampler_claude = __esm({
     init_probe_sampler_common();
     URL3 = "https://api.anthropic.com/api/oauth/usage";
     UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-    DIGITS6 = pythonRegex(String.raw`^[0-9]+\Z`);
+    DIGITS8 = pythonRegex(String.raw`^[0-9]+\Z`);
     DECIMAL3 = pythonRegex(
       String.raw`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\Z`
     );
@@ -51579,8 +53360,8 @@ var init_probe_sampler_claude = __esm({
 
 // src/commands/assets/probe-sampler-codex.ts
 import * as fs19 from "node:fs";
-import { join as join119 } from "node:path";
-function decimal2(value5, integer5 = false) {
+import { isAbsolute as isAbsolute24, join as join122 } from "node:path";
+function decimal3(value5, integer5 = false) {
   if (typeof value5 === "number" || typeof value5 === "boolean") return Number(value5);
   if (typeof value5 !== "string") return NaN;
   const text14 = strip(value5).replace(UNDERSCORE2, "");
@@ -51588,7 +53369,7 @@ function decimal2(value5, integer5 = false) {
 }
 function windowName(minutes2) {
   if (minutes2 === null || minutes2 === void 0) return "unknown";
-  const m = Math.trunc(decimal2(minutes2, true));
+  const m = Math.trunc(decimal3(minutes2, true));
   if (!Number.isFinite(m)) return void 0;
   if (m >= 1440 && m % 1440 === 0) return `${m / 1440}d`;
   if (m >= 60 && m % 60 === 0) return `${m / 60}h`;
@@ -51637,7 +53418,7 @@ function readWindow(w, now) {
   const reset = typeof r === "number" || typeof r === "boolean" ? utcEpoch(Number(r) * 1e3) : sampleTime(r, now);
   if (Number.isNaN(reset)) return void 0;
   if (reset !== void 0 && reset <= now.ms) return "expired";
-  const pct2 = decimal2(w.used_percent);
+  const pct2 = decimal3(w.used_percent);
   const window = windowName(w.window_minutes);
   if (!Number.isFinite(pct2) || window === void 0) return void 0;
   const resets_at = reset === void 0 ? null : utcSeconds(reset);
@@ -51667,10 +53448,10 @@ function rolloutPaths(sessions, now) {
   }
   const paths = [];
   for (const day of [...days].sort()) {
-    const dir = join119(sessions, day);
+    const dir = join122(sessions, day);
     try {
       for (const name2 of fs19.readdirSync(dir)) {
-        if (name2.startsWith("rollout-") && name2.endsWith(".jsonl")) paths.push(join119(dir, name2));
+        if (name2.startsWith("rollout-") && name2.endsWith(".jsonl")) paths.push(join122(dir, name2));
       }
     } catch {
     }
@@ -51696,15 +53477,16 @@ function newestRollout(paths, now) {
   }
   return best ?? (expired2 ? "expired" : void 0);
 }
-function probeCodex(cfg, now, _context, env = process.env) {
+function probeCodex(cfg, now, context, env = process.env) {
   const setting = (typeof cfg.codex_home === "string" ? cfg.codex_home : "") || (env.CODEX_HOME ?? "");
   const home = expandHome(setting || "~/.codex", env);
-  const sessions = home.endsWith("/") ? `${home}sessions` : `${home}/sessions`;
+  const display = home.endsWith("/") ? `${home}sessions` : `${home}/sessions`;
+  const sessions = context.cwd === void 0 || isAbsolute24(display) ? display : join122(context.cwd, display);
   try {
     if (!fs19.statSync(sessions).isDirectory())
-      return unverified2(`no sessions dir at ${sessions}`);
+      return unverified2(`no sessions dir at ${display}`);
   } catch {
-    return unverified2(`no sessions dir at ${sessions}`);
+    return unverified2(`no sessions dir at ${display}`);
   }
   const paths = rolloutPaths(sessions, now);
   if (!paths.length) return unverified2("no rollout logs for today/yesterday");
@@ -51731,25 +53513,25 @@ var init_probe_sampler_codex = __esm({
 // src/commands/assets/probe-sample-sink.ts
 import { isUtf8 as isUtf810 } from "node:buffer";
 import { randomUUID as randomUUID9 } from "node:crypto";
-import { closeSync as closeSync48, constants as constants52, existsSync as existsSync14, fstatSync as fstatSync39, openSync as openSync45, readSync as readSync27 } from "node:fs";
+import { closeSync as closeSync49, constants as constants54, existsSync as existsSync17, fstatSync as fstatSync40, openSync as openSync46, readSync as readSync28 } from "node:fs";
 function tail2(path2) {
   let fd;
   try {
-    fd = openSync45(path2, constants52.O_RDONLY | constants52.O_NONBLOCK | constants52.O_NOFOLLOW);
+    fd = openSync46(path2, constants54.O_RDONLY | constants54.O_NONBLOCK | constants54.O_NOFOLLOW);
   } catch (err) {
     if (err.code === "ENOENT") return Buffer.alloc(0);
     throw err;
   }
   try {
-    const stat2 = fstatSync39(fd);
+    const stat2 = fstatSync40(fd);
     if (!stat2.isFile()) throw new Error("quota history needs a regular ledger");
     const offset = Math.max(0, stat2.size - TAIL_BYTES - 1);
     const buf = Buffer.alloc(stat2.size - offset);
-    const data = buf.subarray(0, readSync27(fd, buf, 0, buf.length, offset));
+    const data = buf.subarray(0, readSync28(fd, buf, 0, buf.length, offset));
     const boundary = data.indexOf(10);
     return offset ? data.subarray(boundary < 0 ? data.length : boundary + 1) : data;
   } finally {
-    closeSync48(fd);
+    closeSync49(fd);
   }
 }
 function timestamp3(raw2) {
@@ -51799,12 +53581,12 @@ function eventLine(event2) {
   });
   const line4 = `{${fields4.join(",")}}
 `;
-  let ascii5 = "";
+  let ascii6 = "";
   for (let i = 0; i < line4.length; i++) {
     const unit2 = line4.charCodeAt(i);
-    ascii5 += unit2 < 127 ? line4.charAt(i) : `\\u${unit2.toString(16).padStart(4, "0")}`;
+    ascii6 += unit2 < 127 ? line4.charAt(i) : `\\u${unit2.toString(16).padStart(4, "0")}`;
   }
-  return ascii5;
+  return ascii6;
 }
 function prepareSamples(ledger2, samples, iso, min, env = process.env) {
   const [stamp5, zone] = [timestamp3(iso), ZONE2.exec(iso)];
@@ -51816,7 +53598,7 @@ function prepareSamples(ledger2, samples, iso, min, env = process.env) {
   const ts = zone[0] === "Z" ? iso.slice(0, -1) + "+00:00" : iso;
   const real = ledgerPath(ledger2, true);
   appendPreflight(real);
-  if (existsSync14(real.slice(0, real.lastIndexOf("/")) || "/") && (rolledUp(real) || hasOddArchive(real)))
+  if (existsSync17(real.slice(0, real.lastIndexOf("/")) || "/") && (rolledUp(real) || hasOddArchive(real)))
     deferNow("quota history archive needs Python");
   const [version3, host2] = [skillVersion(), prepareHostId(env)];
   if (host2.value === void 0 && (process.env.PATH ?? "/bin:/usr/bin").split(":").some((dir) => !dir.startsWith("/")))
@@ -51852,7 +53634,7 @@ function appendQuotaSamples(ledger2, samples, iso, min, env = process.env) {
     });
   };
   let failure5;
-  const prepare4 = () => {
+  const prepare5 = () => {
     try {
       return linesOf2();
     } catch (error2) {
@@ -51860,7 +53642,7 @@ function appendQuotaSamples(ledger2, samples, iso, min, env = process.env) {
       throw error2;
     }
   };
-  const ok2 = appendBestEffort(real, prepare4, ROTATE_BYTES);
+  const ok2 = appendBestEffort(real, prepare5, ROTATE_BYTES);
   if (deferralReason(failure5) !== void 0) throw failure5;
   if (!ok2) throw new Error("quota history could not be saved");
 }
@@ -51883,32 +53665,36 @@ var init_probe_sample_sink = __esm({
 });
 
 // src/commands/assets/probe-live-defaults.ts
-import { accessSync as accessSync12, constants as constants53, existsSync as existsSync15, statSync as statSync46 } from "node:fs";
-import { join as join120 } from "node:path";
-function environmentProbes(env) {
-  const stat2 = (path2) => statSync46(path2, { throwIfNoEntry: false });
+import { accessSync as accessSync13, constants as constants55, existsSync as existsSync18, statSync as statSync47 } from "node:fs";
+import { resolve as resolve93 } from "node:path";
+function environmentProbes(env, cwd = process.cwd()) {
+  const stat2 = (path2) => statSync47(resolve93(cwd, path2), { throwIfNoEntry: false });
   return {
     dirExists: (path2) => stat2(path2)?.isDirectory() === true,
     fileExists: (path2) => stat2(path2)?.isFile() === true,
-    hasAgy: () => (env.PATH ?? "/bin:/usr/bin").split(":").some((dir) => {
-      if (!dir) return false;
-      const path2 = join120(dir, "agy");
-      try {
-        accessSync12(path2, constants53.X_OK);
-        return stat2(path2)?.isFile() === true;
-      } catch {
-        return false;
-      }
-    })
+    hasAgy: () => {
+      if (env.PATH === "") return false;
+      return (env.PATH ?? "/bin:/usr/bin").split(":").some((dir) => {
+        const path2 = resolve93(cwd, dir, "agy");
+        try {
+          accessSync13(path2, constants55.X_OK);
+          return stat2(path2)?.isFile() === true;
+        } catch {
+          return false;
+        }
+      });
+    }
   };
 }
-function defaultSamplers(env, assets3, saved) {
+function defaultSamplers(env, assets3, saved, localOnly = false) {
+  const local2 = { codex: (cfg, now, context) => probeCodex(cfg, now, context, env) };
+  if (localOnly) return local2;
   return {
-    codex: (cfg, now, context) => probeCodex(cfg, now, context, env),
+    ...local2,
     claude: (cfg, now, context) => probeClaude(cfg, now, context, { env }),
     antigravity: (cfg, now, context) => {
       const path2 = skillFile("catalog.yaml");
-      const catalog = existsSync15(path2) ? yamlToPlain(loadCatalog(path2, assets3, saved ? void 0 : () => void 0)) : void 0;
+      const catalog = existsSync18(path2) ? yamlToPlain(loadCatalog(path2, assets3, saved ? void 0 : () => void 0)) : void 0;
       return probeAntigravity(cfg, now, context, { env, catalog });
     }
   };
@@ -51937,9 +53723,9 @@ var init_probe_live_defaults = __esm({
 });
 
 // src/commands/assets/probe-live.ts
-import { dirname as dirname83, join as join121, resolve as resolve90 } from "node:path";
+import { dirname as dirname86, join as join123, resolve as resolve94 } from "node:path";
 function badGroup(g) {
-  if (!isMap6(g)) return false;
+  if (!isMap7(g)) return false;
   const [nm, pct2, ms] = [g.get("name"), g.get("used_percent"), g.get("models")];
   if (nm !== void 0 && nm !== null && typeof nm !== "string") return true;
   if (!has2(typeof nm === "string" ? nm : void 0)) return false;
@@ -51948,24 +53734,39 @@ function badGroup(g) {
 }
 function checkDefer(a, ps, r, existed) {
   const pr = a.get("preferences");
-  const hasApp = isMap6(pr) && (arrLen(pr.get("approved_emergency")) || arrLen(pr.get("approved_fast")));
-  if (hasApp || arrLen(a.get("followups"))) deferNow("defer");
+  const hasApp = isMap7(pr) && (arrLen(pr.get("approved_emergency")) || arrLen(pr.get("approved_fast")));
+  if (hasApp || !r.targeted && arrLen(a.get("followups"))) deferNow("defer");
+  checkFollowups(a, r.harness);
+  const extra = [];
   if (existed) {
+    for (const p of listP(a)) {
+      const c = p.get("probe");
+      if (isMap7(c) && c.has("config_dir")) deferNow("probe home");
+      if (isMap7(c) && c.has("codex_home")) {
+        const dir = c.get("codex_home");
+        if (!r.targeted || typeof dir !== "string") deferNow("probe home");
+        if (has2(dir))
+          extra.push(join123(callerPath(r.cwd, expandUser3(dir, r.home)), "config.toml"));
+      }
+    }
     for (const p of ps) {
-      const [c, gs] = [p.get("probe"), p.get("groups")];
-      if (isMap6(c) && (c.has("codex_home") || c.has("config_dir"))) deferNow("probe home");
+      const gs = p.get("groups");
       if (Array.isArray(gs) && gs.some(badGroup)) deferNow("bad group");
     }
   }
-  const cx = join121(
-    expandUser3(has2(r.env.CODEX_HOME) ? r.env.CODEX_HOME : "~/.codex", r.home),
-    "config.toml"
+  checkFastTier(r, extra);
+}
+function checkFastTier(r, extra) {
+  const cx = expandUser3(has2(r.env.CODEX_HOME) ? r.env.CODEX_HOME : "~/.codex", r.home);
+  const cl = expandUser3(
+    has2(r.env.CLAUDE_CONFIG_DIR) ? r.env.CLAUDE_CONFIG_DIR : "~/.claude",
+    r.home
   );
-  const cl = join121(
-    expandUser3(has2(r.env.CLAUDE_CONFIG_DIR) ? r.env.CLAUDE_CONFIG_DIR : "~/.claude", r.home),
-    "settings.json"
-  );
-  for (const f of [cx, cl]) {
+  for (const f of [
+    join123(callerPath(r.cwd, cx), "config.toml"),
+    join123(callerPath(r.cwd, cl), "settings.json"),
+    ...extra
+  ]) {
     try {
       if (r.ops.lstat(f) !== void 0) deferNow("fast-tier");
     } catch {
@@ -51977,7 +53778,8 @@ function mergeActs(nextIn, st, a, emits) {
   const threshold = preferenceNumber(a, "low_threshold", 85);
   const exhaustedThreshold = preferenceNumber(a, "exhausted_threshold", 98);
   const byId2 = /* @__PURE__ */ new Map();
-  for (const p of listP(admitAssetsMapping(nextIn.join("\n")))) {
+  const admitted = admitProbe(nextIn.join("\n"), st.harness);
+  for (const p of listP(admitted)) {
     const id2 = strOf(p, "id");
     if (has2(id2)) byId2.set(id2, p);
   }
@@ -52002,7 +53804,14 @@ function mergeActs(nextIn, st, a, emits) {
       worst
     };
     const m = Object.hasOwn(act.res, "groups") ? mergeGroupSample(rec, act.res, o) : mergeAccountSample(rec, act.res, o);
-    next2 = editProviderLines(next2, act.pid, m.fields, st.nowIso, m.clear);
+    next2 = editProviderLines(
+      next2,
+      act.pid,
+      m.fields,
+      st.nowIso,
+      m.clear,
+      admitted
+    );
     emits.push(...m.emits);
     for (const [k, v] of Object.entries(m.tallyDelta)) tally[k] = (tally[k] ?? 0) + v;
     worst = m.worst;
@@ -52020,9 +53829,9 @@ function checkSamplePreferences(a, base, st) {
 }
 function applyPlan(base, exists3, st) {
   if (exists3 !== st.existed) deferNow("existence changed");
-  const a = exists3 ? admitAssetsMapping(base ?? "") : /* @__PURE__ */ new Map();
+  const a = exists3 ? admitProbe(base ?? "", st.harness) : /* @__PURE__ */ new Map();
   checkSamplePreferences(a, base, st);
-  const ps = listP(a);
+  const ps = visible(listP(a), st.harness);
   if (exists3) checkDefer(a, ps, st, true);
   let next2 = prepareAssetsLines(exists3 ? base : void 0, st.nowIso);
   const clr = [];
@@ -52030,7 +53839,12 @@ function applyPlan(base, exists3, st) {
     for (const p of ps) {
       const id2 = strOf(p, "id");
       if (has2(id2))
-        next2 = clearProvider(next2, p, id2, { now: st.now, nowIso: st.nowIso, emits: clr });
+        next2 = clearProvider(next2, p, id2, {
+          now: st.now,
+          nowIso: st.nowIso,
+          emits: clr,
+          admitted: a
+        });
     }
   const emits = clr.map((text14) => ({ text: text14, compact: true }));
   const m = mergeActs(next2, st, a, emits);
@@ -52071,7 +53885,7 @@ function flushSamples(st, emits, sink) {
 }
 function commitLive(st, dry, argv, o) {
   if (!st.existed && !st.p.init) {
-    const note3 = `[note] no assets file at ${st.raw}: probing with defaults without saving (pass --init to create it)`;
+    const note3 = `[note] no assets file at ${st.given}: probing with defaults without saving (pass --init to create it)`;
     return handled(dry.worst, [
       note3,
       ...formatProbeOutput(dry.emits, st.p.full),
@@ -52113,57 +53927,93 @@ function commitLive(st, dry, argv, o) {
     decision2(out.tally, false)
   ]);
 }
+function readProbeAssets(raw2, ops2, targeted, init) {
+  try {
+    const real = resolveAssetsTarget(raw2, ops2);
+    const snap = ops2.readFile(real);
+    if (targeted && (init || snap !== void 0)) checkProbeAccess(real);
+    return snap === void 0 ? void 0 : dec(snap.bytes);
+  } catch {
+    deferNow("assets");
+  }
+}
 function loadPreflight(argv, o) {
   const source2 = o?.env ?? process.env;
   const home = o?.home ?? source2.HOME;
   if (!has2(home)) deferNow("missing HOME");
   const env = o?.home === void 0 ? source2 : { ...source2, HOME: o.home };
-  const exH = has2(env.AGENT_ORCHESTRATION_HARNESS) ? strip(env.AGENT_ORCHESTRATION_HARNESS) : "";
-  if (exH === "codex" || exH === "" && has2(env.CODEX_THREAD_ID) && strip(env.CODEX_THREAD_ID) !== "")
-    deferNow("codex");
+  const harness = detectHarness2(env);
   const p = parseLiveProbeArgv(argv);
+  const cwd = o?.cwd ?? process.cwd();
+  const targeted = p.init || p.provider !== void 0;
+  if (!targeted && cwd !== process.cwd()) deferNow("live probe cwd");
+  if (!targeted && harness === "codex") deferNow("codex");
   const { iso: nowIso2, now } = parseLiveProbeNow(p.now, env);
   const ops2 = { ...nodeAssetsFileOps(), ...o?.ops };
-  const raw2 = p.assets ?? assetsPath(env, home);
-  let preText;
-  try {
-    const snap = ops2.readFile(resolveAssetsTarget(raw2, ops2));
-    preText = snap === void 0 ? void 0 : dec(snap.bytes);
-  } catch {
-    deferNow("assets");
-  }
-  const a = preText === void 0 ? /* @__PURE__ */ new Map() : admitAssetsMapping(preText);
-  return { env, home, p, nowIso: nowIso2, now, ops: ops2, raw: raw2, preText, existed: preText !== void 0, a };
+  const given2 = p.assets ?? assetsPath(env, home);
+  const raw2 = callerPath(cwd, given2);
+  const ledger2 = p.ledger === void 0 ? void 0 : callerPath(cwd, p.ledger);
+  const preText = readProbeAssets(raw2, ops2, targeted, p.init);
+  const a = preText === void 0 ? /* @__PURE__ */ new Map() : admitProbe(preText, harness);
+  return {
+    env,
+    home,
+    cwd,
+    harness,
+    given: given2,
+    targeted,
+    p: { ...p, ledger: ledger2 },
+    nowIso: nowIso2,
+    now,
+    ops: ops2,
+    raw: raw2,
+    preText,
+    existed: preText !== void 0,
+    a
+  };
+}
+function visible(ps, harness) {
+  return harness === "codex" ? ps.filter((x) => inferProbe2(x)?.["kind"] === "codex") : ps;
 }
 function resolveTargets(pre, o) {
   const { a, env, home, existed, p } = pre;
-  const fallback = environmentProbes(env);
+  const fallback = environmentProbes(env, pre.cwd);
   const probes = {
     dirExists: o?.dirExists ?? fallback.dirExists,
     fileExists: o?.fileExists ?? fallback.fileExists,
     hasAgy: o?.hasAgy ?? fallback.hasAgy
   };
-  const ps = existed ? listP(a) : seedDefaultProviders(env, home, probes);
+  const ps = visible(existed ? listP(a) : seedDefaultProviders(env, home, probes), pre.harness);
   checkDefer(a, ps, pre, existed);
-  const tid = p.provider === void 0 ? void 0 : resolvePoolId(a, p.provider);
+  const tid = !has2(p.provider) ? void 0 : resolvePoolId(a, p.provider);
   const targets = ps.filter((x) => tid === void 0 || strOf(x, "id") === tid);
-  if (tid !== void 0 && targets.length === 0) deferNow("missing provider");
+  if (tid !== void 0 && targets.length === 0)
+    return visible([/* @__PURE__ */ new Map([["id", tid]])], pre.harness);
   return targets;
 }
 function runLiveProbeCommand(argv, options) {
   return guarded(() => {
-    if (options?.cwd !== void 0 && options.cwd !== process.cwd()) deferNow("live probe cwd");
     const pre = loadPreflight(argv, options);
     const { env, p, now, raw: raw2, preText, existed, a } = pre;
     const targets = resolveTargets(pre, options);
     const ttl = preference(a, "usage_cache_ttl_seconds");
     const cacheTtl = typeof ttl === "number" && Number.isFinite(ttl) && ttl >= 0 ? ttl : 300;
-    const cacheDir = join121(dirname83(resolve90(raw2)), "usage-cache");
+    const cacheDir = join123(dirname86(resolve94(raw2)), "usage-cache");
+    const samplers = options?.samplers ?? defaultSamplers(env, raw2, existed || p.init, pre.targeted);
+    const local2 = pre.targeted ? localSamplers(
+      samplers,
+      pre.cwd,
+      expandUser3(
+        has2(env.CLAUDE_CONFIG_DIR) ? env.CLAUDE_CONFIG_DIR : "~/.claude",
+        pre.home
+      ),
+      pre.ops
+    ) : samplers;
     const { acts, samples } = sampleTargets(
       targets,
-      { cacheDir, fresh: p.fresh, cacheTtl },
+      { cacheDir, fresh: p.fresh, cacheTtl, cwd: pre.cwd },
       now,
-      options?.samplers ?? defaultSamplers(env, raw2, existed || p.init)
+      local2
     );
     const skipL = p.now !== void 0 && p.ledger === void 0 && p.assets === void 0 && !has2(env.AGENT_ORCHESTRATION_ASSETS);
     const st = { ...pre, acts, samples };
@@ -52191,7 +54041,7 @@ var init_probe_live = __esm({
     init_transaction();
     UTF82 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
     TALLY = ["ok", "low", "exhausted", "unverified"];
-    listP = (a) => Array.isArray(a.get("providers")) ? a.get("providers").filter(isMap6) : [];
+    listP = (a) => Array.isArray(a.get("providers")) ? a.get("providers").filter(isMap7) : [];
     dec = (b2) => {
       try {
         return UTF82.decode(b2);
@@ -52200,7 +54050,7 @@ var init_probe_live = __esm({
       }
     };
     arrLen = (v) => Array.isArray(v) && v.length > 0;
-    ledgerPath2 = (st) => st.p.ledger ?? join121(dirname83(resolve90(st.raw)), "ledger.jsonl");
+    ledgerPath2 = (st) => st.p.ledger ?? join123(dirname86(resolve94(st.raw)), "ledger.jsonl");
   }
 });
 
@@ -52529,11 +54379,11 @@ var init_followups_edit = __esm({
 });
 
 // src/commands/assets/followups-gate-io.ts
-import { readFileSync as readFileSync55, statSync as statSync47 } from "node:fs";
+import { readFileSync as readFileSync56, statSync as statSync48 } from "node:fs";
 function statPlainIndex(index2, onError) {
   let info;
   try {
-    info = statSync47(index2);
+    info = statSync48(index2);
   } catch (err) {
     if (isEnoent(err)) return false;
     return onError("gate index unreadable");
@@ -52543,7 +54393,7 @@ function statPlainIndex(index2, onError) {
 }
 function loadGateJson(index2, onError) {
   if (!statPlainIndex(index2, onError)) return /* @__PURE__ */ new Map();
-  const bytes = readFileSync55(index2);
+  const bytes = readFileSync56(index2);
   try {
     return pyJsonLoads(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
   } catch (err) {
@@ -52554,7 +54404,7 @@ function loadGateJson(index2, onError) {
 function precheckGateFile(index2, onError) {
   let info;
   try {
-    info = statSync47(index2);
+    info = statSync48(index2);
   } catch (err) {
     if (isEnoent(err)) return false;
     return onError("gate index unreadable");
@@ -52599,7 +54449,7 @@ function applyCleared(state, cleared, reason2, nowIso2, append4) {
   }
 }
 function updateGateIndexFile(index2, cleared, reason2, nowIso2, append4, onError, lines) {
-  if (!statSync47(index2, { throwIfNoEntry: false })) return;
+  if (!statSync48(index2, { throwIfNoEntry: false })) return;
   const locks2 = nodeLocks({ sleep: sleepSec });
   const clock4 = { monotonic: () => performance.now() / 1e3, sleep: sleepSec };
   const ops2 = nodeAssetsFileOps();
@@ -52644,7 +54494,7 @@ var init_followups_gate_io = __esm({
 });
 
 // src/commands/assets/followups-gates.ts
-import { lstatSync as lstatSync65 } from "node:fs";
+import { lstatSync as lstatSync67 } from "node:fs";
 function yamlToPy(v) {
   if (v === void 0 || v === null) return null;
   if (typeof v !== "object") return v;
@@ -52679,7 +54529,7 @@ function precheckGateUpdate(ledger2, assetsText3, assets3, affected, env) {
   prepareHostId(env);
   try {
     const real = ledgerPath(ledger2, true);
-    const size2 = lstatSync65(real, { throwIfNoEntry: false })?.size ?? 0;
+    const size2 = lstatSync67(real, { throwIfNoEntry: false })?.size ?? 0;
     if (rotateLimit > 0 && size2 >= rotateLimit && rolledUp(real))
       deferNow("rotated ledger segments");
   } catch (err) {
@@ -52742,7 +54592,7 @@ var init_followups_gates = __esm({
 });
 
 // src/commands/assets/followups-read.ts
-import { existsSync as existsSync16 } from "node:fs";
+import { existsSync as existsSync19 } from "node:fs";
 function isExpired(entry3, assets3, nowMs, harness) {
   const raw2 = effectivePreference(assets3, expirePreference, harness);
   const days = typeof raw2 === "number" && Number.isInteger(raw2) && raw2 >= 0 ? raw2 : 7;
@@ -52777,7 +54627,7 @@ function listing(assets3, entries2, ctx) {
   const now = { ms: ctx.nowMs, offsetMinutes: offsetMinutes(ctx.nowIso) };
   const available2 = vals.get("--available")?.split(",").map(strip).filter(Boolean);
   const path2 = ctx.catalog || skillFile("catalog.yaml");
-  const catalog = existsSync16(path2) ? loadCatalog(path2, ctx.assetsPath) : /* @__PURE__ */ new Map();
+  const catalog = existsSync19(path2) ? loadCatalog(path2, ctx.assetsPath) : /* @__PURE__ */ new Map();
   const projected3 = scopedProviders(assets3, ctx.harness);
   const view2 = viewed(projected3, []);
   const ready = readiness(view2.assets, catalog, available2, now, view2.poolId);
@@ -52960,7 +54810,7 @@ function mutateAdd(args2, assets3, fus, nowIso2, harness, st) {
   c.set("recorded_at", nowIso2);
   fus.push(c);
 }
-function outcome(args2, { scheduled, existed, affected, restored, rekeyed }) {
+function outcome2(args2, { scheduled, existed, affected, restored, rekeyed }) {
   return formatOutcome(
     args2.op,
     args2.vals,
@@ -53014,7 +54864,7 @@ function runTransform(ctx, text14) {
       for (const item2 of st.affected) gone.add(item2);
       fus.splice(0, fus.length, ...fus.filter((f) => !gone.has(f)));
     }
-    st.output = outcome(args2, st);
+    st.output = outcome2(args2, st);
   });
   return { st, res };
 }
@@ -53037,21 +54887,21 @@ function readCtxPaths(args2, options) {
   const slash = assetsPath3.lastIndexOf("/");
   const dir = slash <= 0 ? assetsPath3.startsWith("/") ? "/" : "." : assetsPath3.slice(0, slash);
   try {
-    const realPath2 = resolveAssetsTarget(assetsPath3);
+    const realPath3 = resolveAssetsTarget(assetsPath3);
     const ledgerPath3 = resolveAssetsTarget(
       expandHome2(args2.vals.get("--ledger") ?? joinPath(dir, "ledger.jsonl"), home)
     );
-    const archivePath = followupArchivePath(realPath2);
+    const archivePath = followupArchivePath(realPath3);
     const plans = expandHome2(plansArg === "" ? joinPath(dir, "plans") : plansArg, home);
     const catalog = expandHome2(args2.vals.get("--catalog") ?? "", home);
-    return { assetsPath: assetsPath3, realPath: realPath2, ledgerPath: ledgerPath3, archivePath, plans, catalog };
+    return { assetsPath: assetsPath3, realPath: realPath3, ledgerPath: ledgerPath3, archivePath, plans, catalog };
   } catch (err) {
     if (err instanceof AssetsTargetError) deferNow(err.message);
     throw err;
   }
 }
 function commitFollowups(ctx, exists3, create, dry, options) {
-  const { args: args2, argv, env, ledgerPath: ledgerPath3, nowIso: nowIso2, realPath: realPath2, archivePath } = ctx;
+  const { args: args2, argv, env, ledgerPath: ledgerPath3, nowIso: nowIso2, realPath: realPath3, archivePath } = ctx;
   const ops2 = { ...nodeAssetsFileOps(), ...options?.ops };
   const { durability } = dry;
   let st = newState();
@@ -53066,7 +54916,7 @@ function commitFollowups(ctx, exists3, create, dry, options) {
     };
     if (exists3 || create)
       editAssetsTransaction(
-        realPath2,
+        realPath3,
         ({ bytes }) => {
           const run4 = runTransform(ctx, bytes.toString("utf8"));
           if (run4.res.status === "defer") deferNow(run4.res.reason);
@@ -53090,7 +54940,7 @@ function commitFollowups(ctx, exists3, create, dry, options) {
     const why = args2.op === "rekey" ? "resolved-association" : "resolved-followups-done";
     clearGateFollowups(ledgerPath3, st.affected, nowIso2, why, env, st.gateRotate, gateLines2);
   }
-  const out = st.output ?? outcome(args2, st);
+  const out = st.output ?? outcome2(args2, st);
   return handled(out.exitCode, [...gateLines2, ...out.lines]);
 }
 function execFollowups(argv, options) {
@@ -53180,7 +55030,7 @@ function hasInvalidGroupValues(providers) {
     const groups = p.get("groups");
     if (!Array.isArray(groups)) continue;
     for (const g of groups) {
-      if (!isMap6(g)) continue;
+      if (!isMap7(g)) continue;
       const name2 = g.get("name");
       if (name2 !== void 0 && name2 !== null && typeof name2 !== "string") return true;
       if (!has2(typeof name2 === "string" ? name2 : void 0)) continue;
@@ -53212,8 +55062,8 @@ var init_probe_write = __esm({
 });
 
 // src/commands/assets/probe-accounts.ts
-import { lstatSync as lstatSync66 } from "node:fs";
-import { isAbsolute as isAbsolute23 } from "node:path";
+import { lstatSync as lstatSync68 } from "node:fs";
+import { isAbsolute as isAbsolute25 } from "node:path";
 function checkGroups(pool2) {
   const groups = pool2.get("groups") ?? [];
   if (!Array.isArray(groups) || groups.some((g) => !(g instanceof Map) || g.get("status") !== "ok" || hasLocks(g)) || hasInvalidGroupValues([pool2]))
@@ -53227,10 +55077,10 @@ function missingAccount(pool2, env, home) {
   const kind = id2.toLowerCase();
   if (kind === "antigravity") deferNow("provider sampling needs Python");
   if (kind !== "codex" && kind !== "claude") return void 0;
-  if (home === void 0 || !isAbsolute23(home) || env.CODEX_HOME !== void 0 || env.CLAUDE_CONFIG_DIR !== void 0 || detectHarness2(env) === void 0 || detectHarness2(env) === "codex" || pool2.has("pay_per_use") || pool2.get("policy") === "avoid")
+  if (home === void 0 || !isAbsolute25(home) || env.CODEX_HOME !== void 0 || env.CLAUDE_CONFIG_DIR !== void 0 || detectHarness2(env) === void 0 || detectHarness2(env) === "codex" || pool2.has("pay_per_use") || pool2.get("policy") === "avoid")
     deferNow("provider sampling needs Python");
   const dir = `${home}/.${kind}`;
-  if (lstatSync66(dir, { throwIfNoEntry: false })) deferNow("configured provider needs Python");
+  if (lstatSync68(dir, { throwIfNoEntry: false })) deferNow("configured provider needs Python");
   const why = kind === "claude" ? `no OAuth credentials in ${dir}` : `no sessions dir at ${dir}/sessions`;
   return `${id2}: unverified (${why})`;
 }
@@ -53280,8 +55130,8 @@ var init_probe_accounts = __esm({
 });
 
 // src/commands/assets/probe-capabilities.ts
-import { accessSync as accessSync13, closeSync as closeSync49, constants as constants54, lstatSync as lstatSync67, readSync as readSync28 } from "node:fs";
-import { dirname as dirname84, isAbsolute as isAbsolute24, join as join122, resolve as resolve91 } from "node:path";
+import { accessSync as accessSync14, closeSync as closeSync50, constants as constants56, lstatSync as lstatSync69, readSync as readSync29 } from "node:fs";
+import { dirname as dirname87, isAbsolute as isAbsolute26, join as join124, resolve as resolve95 } from "node:path";
 function parseFlags4(argv) {
   const flags = /* @__PURE__ */ new Map();
   for (let i = 0; i < argv.length; i++) {
@@ -53317,11 +55167,11 @@ function cutoff(raw2, env, now) {
   return instant5.micros + new Date(now).getTimezoneOffset() * 6e7;
 }
 function fileArg(cwd, given2) {
-  if (!isAbsolute24(cwd) || given2.startsWith("//") || given2.endsWith("/") || given2.includes("�"))
+  if (!isAbsolute26(cwd) || given2.startsWith("//") || given2.endsWith("/") || given2.includes("�"))
     deferNow("probe path needs Python");
   if (given2.split("/").includes("..") || given2 === "." || given2.endsWith("/."))
     deferNow("probe path needs Python path resolution");
-  return isAbsolute24(given2) ? given2 : `${cwd}/${given2}`;
+  return isAbsolute26(given2) ? given2 : `${cwd}/${given2}`;
 }
 function checkFastTierConfig(cwd, home, env) {
   for (const [override, defaultDir, file2] of [
@@ -53333,7 +55183,7 @@ function checkFastTierConfig(cwd, home, env) {
     const dir = configured ?? `${home ?? ""}/${defaultDir}`;
     if (dir.startsWith("~") || dir.split("/").includes(".."))
       deferNow("fast-tier config path needs Python resolution");
-    const path2 = `${isAbsolute24(dir) ? dir : `${cwd}/${dir}`}/${file2}`;
+    const path2 = `${isAbsolute26(dir) ? dir : `${cwd}/${dir}`}/${file2}`;
     let present;
     try {
       present = exists2(path2);
@@ -53350,11 +55200,11 @@ function readAssets3(path2) {
   try {
     if (stat2.size > MAX_ASSETS_BYTES) deferNow("assets are too large for native probe");
     const bytes = Buffer.alloc(stat2.size + 1);
-    const size2 = readSync28(fd, bytes, 0, bytes.length, null);
+    const size2 = readSync29(fd, bytes, 0, bytes.length, null);
     if (size2 !== stat2.size) deferNow("assets changed during the probe");
     return UTF84.decode(bytes.subarray(0, size2));
   } finally {
-    closeSync49(fd);
+    closeSync50(fd);
   }
 }
 function checkAssets(path2, env, home) {
@@ -53367,9 +55217,9 @@ function checkAssets(path2, env, home) {
   const layout = preference(assets3, "ledger.layout");
   if (layout !== void 0 && layout !== "single") deferNow("ledger layout needs Python");
   const lock = path2 + ".lock";
-  const lockInfo = lstatSync67(lock, { throwIfNoEntry: false });
+  const lockInfo = lstatSync69(lock, { throwIfNoEntry: false });
   if (lockInfo !== void 0 && !lockInfo.isFile()) deferNow("assets lock needs Python");
-  accessSync13(lockInfo === void 0 ? dirname84(path2) : lock, constants54.W_OK);
+  accessSync14(lockInfo === void 0 ? dirname87(path2) : lock, constants56.W_OK);
   return notices;
 }
 function failLedger(kind, reason2, sampling) {
@@ -53421,10 +55271,10 @@ function runProbeCapabilities(argv, options) {
     if (givenAssets === void 0 && home === void 0) deferNow("default assets need HOME");
     checkFastTierConfig(cwd, home, env);
     const assets3 = fileArg(cwd, givenAssets ?? assetsPath(env, home ?? ""));
-    const beside = dirname84(resolve91(assets3));
+    const beside = dirname87(resolve95(assets3));
     const notices = checkAssets(assets3, env, home);
     const givenLedger = flags.get("--ledger");
-    const ledger2 = givenLedger === void 0 ? join122(beside, "ledger.jsonl") : fileArg(cwd, givenLedger);
+    const ledger2 = givenLedger === void 0 ? join124(beside, "ledger.jsonl") : fileArg(cwd, givenLedger);
     const rows2 = readEvidence2(
       ledger2,
       env.AO_LEDGER_CACHE !== "0",
@@ -53459,7 +55309,7 @@ var init_probe_capabilities = __esm({
     VALUES = /* @__PURE__ */ new Set(["--assets", "--ledger", "--now"]);
     MAX_ASSETS_BYTES = 1024 * 1024;
     UTF84 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-    exists2 = (path2) => lstatSync67(path2, { throwIfNoEntry: false }) !== void 0;
+    exists2 = (path2) => lstatSync69(path2, { throwIfNoEntry: false }) !== void 0;
     nonempty = (value5) => value5 === "" ? void 0 : value5;
     TIME_WHITESPACE = pythonRegex(String.raw`^[\x09-\x0d ]*([^\r\n]*?)[\x09-\x0d ]*\Z`);
     BLANK_PATH = pythonRegex(String.raw`^\s*\Z`);
@@ -53503,12 +55353,12 @@ var init_entry16 = __esm({
 // src/slice-router/worktrees-summary-file.ts
 import { randomBytes as randomBytes10 } from "node:crypto";
 import * as fs21 from "node:fs";
-import { join as join123 } from "node:path";
+import { join as join125 } from "node:path";
 function publishWorktreeSummary(dir, name2, data) {
-  const target3 = join123(dir, name2);
+  const target3 = join125(dir, name2);
   markWrite(target3);
   fs21.mkdirSync(dir, { recursive: true });
-  const temp = join123(dir, ".orch-" + randomBytes10(8).toString("hex"));
+  const temp = join125(dir, ".orch-" + randomBytes10(8).toString("hex"));
   const fd = fs21.openSync(temp, "wx", 384);
   try {
     try {
@@ -53531,9 +55381,9 @@ var init_worktrees_summary_file = __esm({
 });
 
 // src/commands/worktrees/inspect.ts
-import { createHash as createHash33 } from "node:crypto";
+import { createHash as createHash34 } from "node:crypto";
 import * as fs22 from "node:fs";
-import { basename as basename31, dirname as dirname85, join as join124 } from "node:path";
+import { basename as basename31, dirname as dirname88, join as join126 } from "node:path";
 function exec(ctx, file2, args2, timeoutMs) {
   const env = {};
   for (const [k, v] of Object.entries(ctx.env)) if (v !== void 0) env[k] = v;
@@ -53608,7 +55458,7 @@ function resolveMissing(input2, strict2 = false) {
     count8--;
     if (!name2 || name2 === ".") continue;
     if (name2 === "..") {
-      path2 = dirname85(path2);
+      path2 = dirname88(path2);
       continue;
     }
     const next2 = path2 === "/" ? "/" + name2 : path2 + "/" + name2;
@@ -53666,7 +55516,7 @@ function nested2(atRoot, d, f) {
 }
 function treeReason(path2, dir, hours) {
   const cutoff2 = Date.now() - hours * 36e5;
-  if ([join124(path2, ".git"), join124(dir, "HEAD"), join124(dir, "index")].map((p) => fs22.statSync(p).mtimeMs).some((t) => t > cutoff2))
+  if ([join126(path2, ".git"), join126(dir, "HEAD"), join126(dir, "index")].map((p) => fs22.statSync(p).mtimeMs).some((t) => t > cutoff2))
     return "recent";
   const deadline2 = performance.now() + 1e3, stack = [path2];
   let recent2 = false;
@@ -53678,7 +55528,7 @@ function treeReason(path2, dir, hours) {
       const dirs = /* @__PURE__ */ new Set(), files = /* @__PURE__ */ new Set();
       for (const entry3 of entries2) {
         if (entry3.name.includes("�")) throw new EncodingError();
-        const name2 = join124(root, entry3.name);
+        const name2 = join126(root, entry3.name);
         (entry3.isDirectory() || entry3.isSymbolicLink() && isSymlinkDir(name2) ? dirs : files).add(
           entry3.name
         );
@@ -53710,7 +55560,7 @@ function list5(ctx) {
   return rows2;
 }
 function ancestors(start, parents2) {
-  for (let p = start; dirname85(p) !== p; p = dirname85(p)) parents2.add(dirname85(p));
+  for (let p = start; dirname88(p) !== p; p = dirname88(p)) parents2.add(dirname88(p));
 }
 function reason(ctx, row, parents2, protectedPaths) {
   const { path: path2, branch } = row;
@@ -53719,7 +55569,7 @@ function reason(ctx, row, parents2, protectedPaths) {
     const real = fs22.realpathSync(path2);
     if (protectedPaths.has(real)) return "protected";
     if (parents2.has(path2) || parents2.has(real)) return "nested";
-    const info = fs22.lstatSync(join124(path2, ".git"));
+    const info = fs22.lstatSync(join126(path2, ".git"));
     if (!info.isFile() || !(info.mode & 292)) return "unreadable";
     const read4 = (...args2) => git3(ctx, path2, ...args2);
     const dir = read4("rev-parse", "--absolute-git-dir");
@@ -53777,13 +55627,13 @@ var init_inspect = __esm({
     };
     utf820 = new TextDecoder("utf-8", { ignoreBOM: true });
     strictUtf83 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-    hash = (path2) => createHash33("sha256").update(path2).digest("hex");
+    hash = (path2) => createHash34("sha256").update(path2).digest("hex");
   }
 });
 
 // src/commands/worktrees/entry.ts
 import * as fs23 from "node:fs";
-import { dirname as dirname86, resolve as resolve92 } from "node:path";
+import { dirname as dirname89, resolve as resolve96 } from "node:path";
 function done(stdout, exitCode = 0) {
   return { status: "handled", exitCode, stdout, stderr: "" };
 }
@@ -53801,7 +55651,7 @@ function summary2(ctx, assets3, remaining) {
   try {
     const repo4 = identity7(ctx);
     if (repo4 === void 0) return;
-    const dir = dirname86(resolveMissing(assets3, true));
+    const dir = dirname89(resolveMissing(assets3, true));
     const eligible3 = remaining.map((p) => hash(resolveMissing(p, true)).slice(0, 16)).sort();
     const at2 = Date.now() / 1e3, count8 = eligible3.length;
     const data = JSON.stringify({ repo: repo4, at: at2, min_idle_hours: ctx.hours, count: count8, eligible: eligible3 }) + "\n";
@@ -53932,7 +55782,7 @@ function argumentsOf(argv) {
 }
 function ambiguousHeading(root) {
   try {
-    const text14 = regularText(resolve92(root, "AGENTS.md"));
+    const text14 = regularText(resolve96(root, "AGENTS.md"));
     return text14.split("\n").some((line4) => line4.includes("##") && (line4.includes("ı") || line4.includes("İ")));
   } catch {
     return true;
@@ -53978,7 +55828,7 @@ var init_entry17 = __esm({
         const file2 = pathFlag2(parsed4, "--assets") ?? scope2.assetsPath;
         validatePaths(dir, file2);
         const baseCwd = fs23.realpathSync(cwd);
-        repo4 = resolve92(baseCwd, dir);
+        repo4 = resolve96(baseCwd, dir);
         assets3 = file2.startsWith("/") ? file2 : baseCwd + "/" + file2;
         if (!fs23.statSync(repo4).isDirectory()) throw new Error("repo");
         resolveMissing(assets3, true);
@@ -54010,7 +55860,7 @@ var init_entry17 = __esm({
 // src/commands/ops/turn-files.ts
 import { randomBytes as randomBytes11 } from "node:crypto";
 import * as fs24 from "node:fs";
-import { dirname as dirname87, join as join125 } from "node:path";
+import { dirname as dirname90, join as join127 } from "node:path";
 function closeQuietly2(fd) {
   try {
     fs24.closeSync(fd);
@@ -54021,8 +55871,8 @@ function makeDirs(dir, mode) {
   try {
     fs24.mkdirSync(dir, mode);
   } catch (error2) {
-    if (errno2(error2) === "ENOENT" && dirname87(dir) !== dir) {
-      makeDirs(dirname87(dir), 511);
+    if (errno2(error2) === "ENOENT" && dirname90(dir) !== dir) {
+      makeDirs(dirname90(dir), 511);
       return makeDirs(dir, mode);
     }
     if (errno2(error2) !== "EEXIST") throw error2;
@@ -54031,7 +55881,7 @@ function makeDirs(dir, mode) {
 function openPlain3(path2, flags, mode) {
   let fd;
   try {
-    fd = fs24.openSync(path2, flags | O_NOFOLLOW8 | O_NONBLOCK9, mode);
+    fd = fs24.openSync(path2, flags | O_NOFOLLOW9 | O_NONBLOCK10, mode);
   } catch (error2) {
     return errno2(error2) === "ENOENT" ? void 0 : deferNow2("state file is a link or unreadable");
   }
@@ -54044,7 +55894,7 @@ function openPlain3(path2, flags, mode) {
   return plain10 ? fd : deferNow2("state file is not a plain file");
 }
 function readState2(path2, max) {
-  const fd = openPlain3(path2, O_RDONLY9, 0);
+  const fd = openPlain3(path2, O_RDONLY10, 0);
   if (fd === void 0) return void 0;
   try {
     const buffer = Buffer.alloc(max + 1);
@@ -54089,9 +55939,9 @@ function replaceFile2(dirFd, path2, text14) {
   let temp = "";
   let fd;
   for (let tries = 0; fd === void 0; tries++) {
-    temp = join125(dirname87(path2), `.orch-${randomBytes11(6).toString("hex")}`);
+    temp = join127(dirname90(path2), `.orch-${randomBytes11(6).toString("hex")}`);
     try {
-      fd = fs24.openSync(temp, O_WRONLY5 | O_CREAT5 | O_EXCL3 | O_NOFOLLOW8, 384);
+      fd = fs24.openSync(temp, O_WRONLY5 | O_CREAT5 | O_EXCL3 | O_NOFOLLOW9, 384);
     } catch (error2) {
       if (errno2(error2) !== "EEXIST" || tries >= 100) throw error2;
     }
@@ -54116,11 +55966,11 @@ function replaceFile2(dirFd, path2, text14) {
   fs24.fsyncSync(dirFd);
 }
 function withTurn(state, resource, busy2, work) {
-  const dir = dirname87(state);
+  const dir = dirname90(state);
   makeDirs(dir, 448);
   let dirFd;
   try {
-    dirFd = fs24.openSync(dir, O_RDONLY9 | O_DIRECTORY2 | O_NOFOLLOW8);
+    dirFd = fs24.openSync(dir, O_RDONLY10 | O_DIRECTORY3 | O_NOFOLLOW9);
   } catch {
     return deferNow2("state directory is a link or not a directory");
   }
@@ -54155,7 +56005,7 @@ function withTurn(state, resource, busy2, work) {
     closeQuietly2(dirFd);
   }
 }
-var O_APPEND3, O_CREAT5, O_DIRECTORY2, O_EXCL3, O_NOFOLLOW8, O_NONBLOCK9, O_RDONLY9, O_WRONLY5, errno2;
+var O_APPEND3, O_CREAT5, O_DIRECTORY3, O_EXCL3, O_NOFOLLOW9, O_NONBLOCK10, O_RDONLY10, O_WRONLY5, errno2;
 var init_turn_files = __esm({
   "src/commands/ops/turn-files.ts"() {
     "use strict";
@@ -54164,8 +56014,8 @@ var init_turn_files = __esm({
     init_lock_db();
     init_files();
     init_result3();
-    ({ O_APPEND: O_APPEND3, O_CREAT: O_CREAT5, O_DIRECTORY: O_DIRECTORY2, O_EXCL: O_EXCL3, O_NOFOLLOW: O_NOFOLLOW8, O_NONBLOCK: O_NONBLOCK9 } = fs24.constants);
-    ({ O_RDONLY: O_RDONLY9, O_WRONLY: O_WRONLY5 } = fs24.constants);
+    ({ O_APPEND: O_APPEND3, O_CREAT: O_CREAT5, O_DIRECTORY: O_DIRECTORY3, O_EXCL: O_EXCL3, O_NOFOLLOW: O_NOFOLLOW9, O_NONBLOCK: O_NONBLOCK10 } = fs24.constants);
+    ({ O_RDONLY: O_RDONLY10, O_WRONLY: O_WRONLY5 } = fs24.constants);
     errno2 = (error2) => error2.code;
   }
 });
@@ -54201,8 +56051,8 @@ var init_turn_text = __esm({
 });
 
 // src/commands/ops/operator-turn.ts
-import { createHash as createHash34, randomBytes as randomBytes12, timingSafeEqual } from "node:crypto";
-import { dirname as dirname88, resolve as resolve93 } from "node:path";
+import { createHash as createHash35, randomBytes as randomBytes12, timingSafeEqual } from "node:crypto";
+import { dirname as dirname91, resolve as resolve97 } from "node:path";
 function epochMillis(text14) {
   const match = ISO4.exec(text14);
   const [year = 0, month = 1, day = 1] = [1, 2, 3].map((index2) => Number(match?.[index2]));
@@ -54216,7 +56066,7 @@ function statePath(call) {
   const stateDir = flags.get("--state-dir");
   if (stateDir !== void 0)
     return fromCwd(ctx.cwd, stateDir.endsWith("/") ? stateDir + name2 : `${stateDir}/${name2}`);
-  const root = dirname88(resolve93(ctx.cwd, assetsFile(ctx, flags.get("--assets"))));
+  const root = dirname91(resolve97(ctx.cwd, assetsFile(ctx, flags.get("--assets"))));
   return `${root === "/" ? "" : root}/operator-turns/${name2}`;
 }
 function parseLease(data) {
@@ -54225,7 +56075,7 @@ function parseLease(data) {
   const field6 = (key3) => {
     const value5 = own3(key3);
     if (typeof value5 === "string" && NON_ASCII6.test(value5)) return deferNow2("non-ASCII lease text");
-    if (typeof value5 === "string" && PRINTABLE15.test(value5)) return value5;
+    if (typeof value5 === "string" && PRINTABLE16.test(value5)) return value5;
     throw new Unreadable2("lease");
   };
   const lease = {
@@ -54300,14 +56150,14 @@ function status4(call) {
 }
 function holder(call, lease, token2, fingerprint4) {
   const { resource } = call;
-  if (lease === void 0) refuse8("not held", acquireAdvice(resource));
+  if (lease === void 0) refuse10("not held", acquireAdvice(resource));
   if (!timingSafeEqual(Buffer.from(sha2564(token2), "hex"), Buffer.from(lease.token_sha256, "hex")))
-    refuse8(
+    refuse10(
       "token does not match the current holder",
       `use the token from your acquire, or wait for ${retry2(resource)}`
     );
   if (lease.expiry <= call.now)
-    refuse8(`lease expired at ${lease.expires_at}`, `acquire again with ${acquireAdvice(resource)}`);
+    refuse10(`lease expired at ${lease.expires_at}`, `acquire again with ${acquireAdvice(resource)}`);
   return { lease, drift: fingerprint4 !== void 0 && fingerprint4 !== lease.fingerprint };
 }
 function verify2(call) {
@@ -54315,8 +56165,8 @@ function verify2(call) {
   const seen = readLease(call);
   const { lease, drift } = holder(call, seen, turnToken(call), fingerprint4);
   if (drift)
-    refuse8(
-      `drift: fingerprint ${pyRepr(shown7(fingerprint4 ?? ""))} differs from acquire ${pyRepr(shown7(lease.fingerprint ?? ""))}`,
+    refuse10(
+      `drift: fingerprint ${pyRepr(shown8(fingerprint4 ?? ""))} differs from acquire ${pyRepr(shown8(lease.fingerprint ?? ""))}`,
       "re-inspect the resource, then release with --outcome aborted or break with a reason"
     );
   return done2([...view(lease, false), ["verified", true]], "proceed with the next change");
@@ -54338,10 +56188,10 @@ function auditRow(call, event2, lease, extra) {
 function lockBusy(call) {
   const path2 = `${call.state}.lock.sqlite`;
   const given2 = call.flags.get("--state-dir");
-  if (given2 !== void 0 && !call.state.startsWith(`${given2}/`) || !PRINTABLE15.test(path2))
+  if (given2 !== void 0 && !call.state.startsWith(`${given2}/`) || !PRINTABLE16.test(path2))
     deferNow2("lock path needs Python");
   const name2 = path2.length <= 160 ? path2 : path2.slice(0, 159) + "…";
-  return refuse8(
+  return refuse10(
     "turn lock is busy or not a private file",
     `retry the command; if it repeats, keep ${name2} a regular file with mode 0600`
   );
@@ -54375,8 +56225,8 @@ function acquire(call) {
   return turned(call, (turn) => {
     const old = readLease(call);
     if (old !== void 0 && old.expiry > now)
-      refuse8(
-        `held by ${shown7(old.owner)} for ${shown7(old.operation)} until ${old.expires_at}`,
+      refuse10(
+        `held by ${shown8(old.owner)} for ${shown8(old.operation)} until ${old.expires_at}`,
         `${retry2(resource)}; if the holder is gone: ${breakAdvice(resource)}`
       );
     const token2 = call.ctx.token?.() ?? mintToken(call.ctx.randomBytes ?? randomBytes12);
@@ -54413,11 +56263,11 @@ function renew(call) {
 function release2(call) {
   const token2 = turnToken(call);
   const fingerprint4 = turnText(call, "fingerprint");
-  const outcome2 = call.flags.get("--outcome") ?? "ok";
+  const outcome3 = call.flags.get("--outcome") ?? "ok";
   return turned(call, (turn) => {
     const { lease, drift } = holder(call, readLease(call), token2, fingerprint4);
     const extra = [
-      ["outcome", outcome2],
+      ["outcome", outcome3],
       ["drift", drift],
       ["released_fingerprint", fingerprint4 ?? null]
     ];
@@ -54425,7 +56275,7 @@ function release2(call) {
     const note3 = drift ? "; fingerprint drifted since acquire (recorded)" : "";
     const data = [
       ["state", "free"],
-      ["outcome", outcome2],
+      ["outcome", outcome3],
       ["drift", drift]
     ];
     return done2(data, `turn released${note3}`);
@@ -54467,7 +56317,7 @@ function clockOf(flags, ctx) {
   return { now, offset: () => iso[19] === "-" ? -minutes2 : minutes2 };
 }
 function printed2(value5) {
-  if (typeof value5 === "string") return shown7(value5);
+  if (typeof value5 === "string") return shown8(value5);
   if (value5 === null) return "None";
   if (typeof value5 === "boolean") return value5 ? "True" : "False";
   return String(value5);
@@ -54482,7 +56332,7 @@ function envelope(code, data, advice, warnings) {
   if (Buffer.byteLength(full, "utf8") <= JSON_LIMIT3) return full;
   return row("{}", ["rerun with --fields or a larger --limit for omitted data"], true);
 }
-function render2(json, run4) {
+function render3(json, run4) {
   try {
     const { data, broken, advice } = run4();
     if (json) {
@@ -54502,10 +56352,10 @@ function render2(json, run4) {
 }
 function runOperatorTurn(argv, ctx) {
   return opsResult(() => {
-    const { verb = "", flags, on } = parseArgs2(SPEC8, argv);
+    const { verb = "", flags, on } = parseArgs2(SPEC10, argv);
     const ttl = flags.get("--ttl-seconds");
     if (ttl !== void 0 && !TTL.test(ttl)) deferNow2("ttl form needs argparse");
-    return render2(on.has("--json"), () => {
+    return render3(on.has("--json"), () => {
       const resource = resourceName(flags);
       const base = { flags, ctx, resource, ...clockOf(flags, ctx) };
       const call = { ...base, state: statePath(base) };
@@ -54513,7 +56363,7 @@ function runOperatorTurn(argv, ctx) {
     });
   });
 }
-var TOKEN_MAX, JSON_LIMIT3, TTL, SPEC8, RESOURCE, TOKEN5, DIGEST4, PRINTABLE15, NON_ASCII6, LINE, ISO4, sha2564, shown7, retry2, acquireAdvice, breakAdvice, done2, FIX2, Failure, usage4, refuse8, Unreadable2, unreadable3, turnView, view, FIELDS6, VERBS, compact4, encoded, raw;
+var TOKEN_MAX, JSON_LIMIT3, TTL, SPEC10, RESOURCE, TOKEN5, DIGEST4, PRINTABLE16, NON_ASCII6, LINE, ISO4, sha2564, shown8, retry2, acquireAdvice, breakAdvice, done2, FIX2, Failure, usage4, refuse10, Unreadable2, unreadable3, turnView, view, FIELDS6, VERBS, compact4, encoded, raw;
 var init_operator_turn = __esm({
   "src/commands/ops/operator-turn.ts"() {
     "use strict";
@@ -54528,7 +56378,7 @@ var init_operator_turn = __esm({
     TOKEN_MAX = 256;
     JSON_LIMIT3 = 16384;
     TTL = pythonRegex(String.raw`^[0-9]+\Z`);
-    SPEC8 = {
+    SPEC10 = {
       command: "operator-turn",
       verbs: words2("status acquire renew verify release break"),
       valued: words2(
@@ -54542,14 +56392,14 @@ var init_operator_turn = __esm({
     RESOURCE = pythonRegex(String.raw`^[A-Za-z0-9._:/-]{1,128}\Z`);
     TOKEN5 = pythonRegex(String.raw`^[A-Za-z0-9_-]{1,256}\Z`);
     DIGEST4 = pythonRegex(String.raw`^[0-9a-f]{64}\Z`);
-    PRINTABLE15 = pythonRegex(String.raw`^[ -~]*\Z`);
+    PRINTABLE16 = pythonRegex(String.raw`^[ -~]*\Z`);
     NON_ASCII6 = pythonRegex(String.raw`[^\x00-\x7f]`);
     LINE = pythonRegex(String.raw`^[ -~]{1,200}\Z`);
     ISO4 = pythonRegex(
       String.raw`^([1-8][0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9][+-]([01][0-9]|2[0-3]):[0-5][0-9]\Z`
     );
-    sha2564 = (text14) => createHash34("sha256").update(text14, "utf8").digest("hex");
-    shown7 = (text14) => text14.length <= 80 ? text14 : text14.slice(0, 79) + "…";
+    sha2564 = (text14) => createHash35("sha256").update(text14, "utf8").digest("hex");
+    shown8 = (text14) => text14.length <= 80 ? text14 : text14.slice(0, 79) + "…";
     retry2 = (resource) => `orch.py operator-turn status --resource ${resource} and retry after expires_at`;
     acquireAdvice = (resource) => `orch.py operator-turn acquire --resource ${resource} --owner NAME --operation TEXT`;
     breakAdvice = (resource) => `orch.py operator-turn break --resource ${resource} --reason TEXT --actor NAME (audited)`;
@@ -54567,12 +56417,12 @@ var init_operator_turn = __esm({
     usage4 = (message2) => {
       throw new Failure(1, `error: ${message2}`, FIX2);
     };
-    refuse8 = (message2, advice) => {
+    refuse10 = (message2, advice) => {
       throw new Failure(3, `refused: ${message2}`, advice);
     };
     Unreadable2 = class extends Error {
     };
-    unreadable3 = (resource) => refuse8("lease file is unreadable", breakAdvice(resource));
+    unreadable3 = (resource) => refuse10("lease file is unreadable", breakAdvice(resource));
     turnView = (lease, expired2) => [
       ["owner", lease.owner],
       ["operation", lease.operation],
@@ -54736,7 +56586,7 @@ var init_usage_codex = __esm({
 });
 
 // src/commands/ops/usage-config.ts
-import { dirname as dirname89, join as join126, resolve as resolve94 } from "node:path";
+import { dirname as dirname92, join as join128, resolve as resolve98 } from "node:path";
 function readUsageAssets(flag5, ctx) {
   const assetsArg = assetsFile(ctx, flag5);
   const path2 = fromCwd(ctx.cwd, assetsArg);
@@ -54758,7 +56608,7 @@ function requirePlainUsagePolicy(ctx) {
   if (hasDroppedGitStateEnv(ctx.env)) deferNow2("GIT_* variables need Python");
   const root = checkoutRoot(ctx.cwd, ctx.env);
   const read4 = (file2) => {
-    const bytes = readPlain2(join126(root, file2));
+    const bytes = readPlain2(join128(root, file2));
     if (bytes !== void 0) strictText.decode(bytes);
     return bytes;
   };
@@ -54772,16 +56622,16 @@ function stampOf6(flags, ctx) {
   if (ctx.env.TZ !== process.env.TZ) deferNow2("the time zone needs Python");
   return localStamp(new Date(ctx.now?.() ?? Date.now()));
 }
-function workspace(flags, ctx, assetsArg, attributes) {
+function workspace2(flags, ctx, assetsArg, attributes) {
   if (assetsArg.startsWith("//")) deferNow2("the assets path form needs Python");
   const cwd = physical(ctx.cwd);
-  const beside = dirname89(resolve94(cwd, assetsArg));
+  const beside = dirname92(resolve98(cwd, assetsArg));
   const plans = flags.get("--plans-dir");
   if (plans?.startsWith("~") === true) deferNow2("the plans path form needs Python");
-  requireQuietPlans(plans === void 0 ? join126(beside, "plans") : fromCwd(cwd, plans), attributes);
+  requireQuietPlans(plans === void 0 ? join128(beside, "plans") : fromCwd(cwd, plans), attributes);
   const ts = stampOf6(flags, ctx);
   const own3 = flags.get("--ledger");
-  const ledger2 = own3 === void 0 ? join126(beside, "ledger.jsonl") : fromCwd(cwd, own3);
+  const ledger2 = own3 === void 0 ? join128(beside, "ledger.jsonl") : fromCwd(cwd, own3);
   return { ledger: ledger2, ts, version: skillVersion() };
 }
 function boundOf(assets3, key3, fallback) {
@@ -54846,9 +56696,9 @@ var init_usage_config = __esm({
 });
 
 // src/commands/ops/usage-sessions.ts
-import { createHash as createHash35 } from "node:crypto";
+import { createHash as createHash36 } from "node:crypto";
 import * as fs25 from "node:fs";
-import { join as join127 } from "node:path";
+import { join as join129 } from "node:path";
 function claudeRequests(rows2) {
   const seen = /* @__PURE__ */ new Set();
   const out = [];
@@ -54861,7 +56711,7 @@ function claudeRequests(rows2) {
     const [kind, request2] = (row.requestId ?? void 0) === void 0 ? ["message", message2.id] : ["request", row.requestId];
     let run4;
     if (typeof request2 === "string" && ID2.test(request2)) {
-      run4 = createHash35("sha256").update(`["${kind}", "${request2}"]`).digest("hex");
+      run4 = createHash36("sha256").update(`["${kind}", "${request2}"]`).digest("hex");
       if (seen.has(run4)) continue;
       seen.add(run4);
     }
@@ -54894,16 +56744,16 @@ function readLocal(path2) {
   return text14?.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
 }
 function lookupIn(assets3) {
-  let resolve99;
+  let resolve103;
   const load4 = () => resolver(loadCatalog(skillFile("catalog.yaml"), assets3, readLocal));
   return (model) => {
-    resolve99 ??= load4();
-    return resolve99(model, true, true)[0];
+    resolve103 ??= load4();
+    return resolve103(model, true, true)[0];
   };
 }
 function tierFields(seen) {
   if (typeof seen.tier !== "string") return {};
-  if (!ASCII5.test(seen.tier) || seen.tier.length > 200) return deferNow2("a tier needs Python");
+  if (!ASCII6.test(seen.tier) || seen.tier.length > 200) return deferNow2("a tier needs Python");
   const tier2 = seen.tier.trim();
   if (tier2 === "") return {};
   const started = stampOf5(seen.started);
@@ -54932,7 +56782,7 @@ function entryOf3(source2, run4, seen, lookup3) {
   usage5.usd = field5(void 0);
   const tier2 = tierFields(seen);
   const ended2 = stampOf5(seen.ended);
-  const key3 = createHash35("sha256").update(`["${source2}", "${run4}"]`).digest("hex");
+  const key3 = createHash36("sha256").update(`["${source2}", "${run4}"]`).digest("hex");
   const body = {
     event: "usage",
     run_key: key3,
@@ -54954,7 +56804,7 @@ function sessionsRoot(given2, ctx) {
     const raw2 = home === "" ? ctx.env.HOME ?? deferNow2("home directory") : home;
     if (raw2.startsWith("~") || raw2.split("/").includes(".."))
       deferNow2("the sessions path needs Python");
-    root = join127(raw2, home === "" ? ".claude/projects" : "projects");
+    root = join129(raw2, home === "" ? ".claude/projects" : "projects");
   } else if (root === "" || root.startsWith("~") || root.endsWith("/") || root.split("/").includes(".."))
     deferNow2("the sessions path form needs Python");
   const path2 = fromCwd(ctx.cwd, root);
@@ -54966,8 +56816,8 @@ function sessionFiles2(folder, prefix4) {
   const files = [];
   const folders = [];
   for (const entry3 of fs25.readdirSync(folder, { withFileTypes: true })) {
-    if (!ASCII5.test(entry3.name)) deferNow2("a session path needs Python");
-    const path2 = join127(folder, entry3.name);
+    if (!ASCII6.test(entry3.name)) deferNow2("a session path needs Python");
+    const path2 = join129(folder, entry3.name);
     if (entry3.isDirectory()) folders.push(entry3.name);
     else {
       const linked = entry3.isSymbolicLink();
@@ -54980,8 +56830,8 @@ function sessionFiles2(folder, prefix4) {
     }
   }
   return [
-    ...files.toSorted().map((name2) => join127(folder, name2)),
-    ...folders.toSorted().flatMap((name2) => sessionFiles2(join127(folder, name2), prefix4))
+    ...files.toSorted().map((name2) => join129(folder, name2)),
+    ...folders.toSorted().flatMap((name2) => sessionFiles2(join129(folder, name2), prefix4))
   ];
 }
 function readSession(path2, limit3) {
@@ -55014,7 +56864,7 @@ function sessionRows(capture) {
   }
   return { rows: rows2, invalid: invalid3 };
 }
-var METRICS, COUNTERS, ASCII5, ID2, RUN, MODEL2, ODD_WINDOW2, field5;
+var METRICS, COUNTERS, ASCII6, ID2, RUN, MODEL2, ODD_WINDOW2, field5;
 var init_usage_sessions = __esm({
   "src/commands/ops/usage-sessions.ts"() {
     "use strict";
@@ -55031,7 +56881,7 @@ var init_usage_sessions = __esm({
     COUNTERS = words2(
       "input_tokens cache_read_input_tokens cache_creation_input_tokens output_tokens"
     );
-    ASCII5 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+    ASCII6 = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
     ID2 = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,200}\Z`);
     RUN = pythonRegex(String.raw`^[A-Za-z0-9._:/-]{1,200}\Z`);
     MODEL2 = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}\Z`);
@@ -55043,8 +56893,8 @@ var init_usage_sessions = __esm({
 });
 
 // src/commands/ops/usage.ts
-import { createHash as createHash36, randomUUID as randomUUID10 } from "node:crypto";
-import { resolve as resolve95 } from "node:path";
+import { createHash as createHash37, randomUUID as randomUUID10 } from "node:crypto";
+import { resolve as resolve99 } from "node:path";
 function cleanRef5(ref) {
   let label2 = ref.trim();
   if (FS_PATH2.test(label2)) {
@@ -55071,7 +56921,7 @@ function estimateOf(text14) {
   const raw2 = text14.slice(cut + 1);
   const name2 = text14.slice(0, cut);
   const real = METRICS2.includes(name2) && !CATALOG_FIELDS.includes(name2);
-  if (cut < 0 || !real || !DIGITS7.test(raw2) || !Number.isSafeInteger(Number(raw2)))
+  if (cut < 0 || !real || !DIGITS9.test(raw2) || !Number.isSafeInteger(Number(raw2)))
     return deferNow2("estimate form needs Python");
   return [name2, Number(raw2)];
 }
@@ -55122,12 +56972,12 @@ function recordSessions(parsed4, ctx, assetsArg, assets3, source2) {
     source: source2,
     root: sessionsRoot(flags.get("--sessions"), ctx),
     limit: limit3,
-    assets: resolve95(ctx.cwd, assetsArg)
+    assets: resolve99(ctx.cwd, assetsArg)
   });
   const providers = assets3.get("providers");
   if (Array.isArray(providers) && providers.length > 0 && rows2.some(({ body }) => Object.hasOwn(body, "service_tier")))
     deferNow2("session tiers need the configured provider");
-  const space3 = workspace(flags, ctx, assetsArg, rows2.length > 0);
+  const space3 = workspace2(flags, ctx, assetsArg, rows2.length > 0);
   const bulk = rows2.map(({ key: key3, body }) => ({
     key: key3,
     line: (host2) => lineOf(body, space3, host2)
@@ -55149,7 +56999,7 @@ function recordSessions(parsed4, ctx, assetsArg, assets3, source2) {
 function qualityOf(text14, role) {
   if (text14 === void 0) return void 0;
   const [key3 = "", value5 = "", extra] = text14.split("=");
-  if (role !== "orchestrator" || extra !== void 0 || !["rework", "stall", "missed_notice"].includes(key3) || !DIGITS7.test(value5) || !Number.isSafeInteger(Number(value5)))
+  if (role !== "orchestrator" || extra !== void 0 || !["rework", "stall", "missed_notice"].includes(key3) || !DIGITS9.test(value5) || !Number.isSafeInteger(Number(value5)))
     return deferNow2("quality signal needs Python");
   return { [key3]: Number(value5) };
 }
@@ -55165,8 +57015,8 @@ function recordManual(parsed4, ctx, assetsArg) {
   if (ref.includes("://")) deferNow2("Python strips credentials from a URL ref or rejects it");
   const estimate = estimateOf(flags.get("--estimate"));
   const quality2 = qualityOf(flags.get("--quality"), role);
-  const space3 = workspace(flags, ctx, assetsArg, false);
-  const key3 = createHash36("sha256").update(`["manual", ${JSON.stringify(runId2)}]`).digest("hex");
+  const space3 = workspace2(flags, ctx, assetsArg, false);
+  const key3 = createHash37("sha256").update(`["manual", ${JSON.stringify(runId2)}]`).digest("hex");
   const label2 = ref === "" ? void 0 : cleanRef5(ref);
   return written(() => {
     const entry3 = {
@@ -55184,7 +57034,7 @@ function recordManual(parsed4, ctx, assetsArg) {
 }
 function runUsage(argv, ctx) {
   return opsResult(() => {
-    const parsed4 = parseArgs2(SPEC9, argv);
+    const parsed4 = parseArgs2(SPEC11, argv);
     const { flags, on } = parsed4;
     if (on.has("--refresh") && flags.has("--refresh-from")) deferNow2("exclusive refresh flags");
     const from = flags.get("--from");
@@ -55197,7 +57047,7 @@ function runUsage(argv, ctx) {
     return bulk ? recordSessions(parsed4, ctx, assetsArg, assets3, from) : recordManual(parsed4, ctx, assetsArg);
   });
 }
-var SPEC9, BULK, SOURCE_BYTES, MAX_ROWS, UNSUPPORTED, METRICS2, CATALOG_FIELDS, RUN_ID3, DIGITS7, FS_PATH2, SAFE3, RETRY, BULK_CONFLICT;
+var SPEC11, BULK, SOURCE_BYTES, MAX_ROWS, UNSUPPORTED, METRICS2, CATALOG_FIELDS, RUN_ID3, DIGITS9, FS_PATH2, SAFE3, RETRY, BULK_CONFLICT;
 var init_usage = __esm({
   "src/commands/ops/usage.ts"() {
     "use strict";
@@ -55209,7 +57059,7 @@ var init_usage = __esm({
     init_usage_config();
     init_usage_sessions();
     init_usage_store();
-    SPEC9 = {
+    SPEC11 = {
       command: "usage",
       valued: words2(
         "--from --run-id --role --ref --input --sessions --since --plans-dir --model --estimate --quality --refresh-from --ledger --assets --catalog --now"
@@ -55233,7 +57083,7 @@ var init_usage = __esm({
     );
     CATALOG_FIELDS = ["context_window", "usd"];
     RUN_ID3 = pythonRegex(String.raw`^[A-Za-z0-9._:/-]{1,200}\Z`);
-    DIGITS7 = pythonRegex(String.raw`^[0-9]{1,19}\Z`);
+    DIGITS9 = pythonRegex(String.raw`^[0-9]{1,19}\Z`);
     FS_PATH2 = pythonRegex(String.raw`^(?:[/~\\]|\.\.?/|[A-Za-z]:)`);
     SAFE3 = pythonRegex(String.raw`^[A-Za-z0-9._#:-]\Z`);
     RETRY = "action: restore catalog, plans and ledger access, then retry usage";
@@ -55346,8 +57196,8 @@ var init_gate_pass = __esm({
 });
 
 // src/commands/prod-check/host.ts
-import { realpathSync as realpathSync43, statSync as statSync51 } from "node:fs";
-import { resolve as resolve96 } from "node:path";
+import { realpathSync as realpathSync43, statSync as statSync52 } from "node:fs";
+import { resolve as resolve100 } from "node:path";
 function safePath5(value5, reason2) {
   if (!printable11.test(value5) || value5.startsWith("~") || value5.startsWith("//") || value5.split("/").includes(".."))
     deferNow(reason2);
@@ -55407,14 +57257,14 @@ function workingDirectory(scope2) {
   return realpathSync43.native(scope2.cwd);
 }
 function checkoutPath(cwd, given2) {
-  const path2 = resolve96(cwd, safePath5(given2, "prod-check checkout path needs Python"));
+  const path2 = resolve100(cwd, safePath5(given2, "prod-check checkout path needs Python"));
   if (given2 === "" || !directory2(path2)) deferNow("prod-check checkout needs argparse");
   return path2;
 }
 function assetPath(cwd, rawPath) {
   if (rawPath.endsWith("/") || rawPath.endsWith("/."))
     deferNow("prod-check assets path needs Python");
-  return resolve96(cwd, safePath5(rawPath, "prod-check assets path needs Python"));
+  return resolve100(cwd, safePath5(rawPath, "prod-check assets path needs Python"));
 }
 var printable11, pattern, remote3, skillVersion2, hostDots, directory2;
 var init_host3 = __esm({
@@ -55433,12 +57283,12 @@ var init_host3 = __esm({
     remote3 = pythonRegex(String.raw`^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z`);
     skillVersion2 = pythonRegex(String.raw`^>=(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}\Z`);
     hostDots = pythonRegex(String.raw`\.+\Z`);
-    directory2 = (path2) => statSync51(path2, { throwIfNoEntry: false })?.isDirectory() === true;
+    directory2 = (path2) => statSync52(path2, { throwIfNoEntry: false })?.isDirectory() === true;
   }
 });
 
 // src/commands/prod-check/landed.ts
-import { statSync as statSync52 } from "node:fs";
+import { statSync as statSync53 } from "node:fs";
 function rootOf(cwd, env) {
   const result = runGit(spawnTextExec, ["rev-parse", "--show-toplevel"], {
     cwd,
@@ -55447,7 +57297,7 @@ function rootOf(cwd, env) {
   });
   if (result.code === 128) return cwd;
   const root = strip(result.stdout);
-  if (result.code !== 0 || !root.startsWith("/") || statSync52(root, { throwIfNoEntry: false })?.isDirectory() !== true)
+  if (result.code !== 0 || !root.startsWith("/") || statSync53(root, { throwIfNoEntry: false })?.isDirectory() !== true)
     return deferNow("prod-check Git checkout root needs Python");
   return root;
 }
@@ -55639,7 +57489,7 @@ var init_slice_ops = __esm({
 
 // src/commands/assets/reset-zone.ts
 import { spawnSync as spawnSync13 } from "node:child_process";
-import { readFileSync as readFileSync57, statSync as statSync53 } from "node:fs";
+import { readFileSync as readFileSync58, statSync as statSync54 } from "node:fs";
 function offsetAt(zone, seconds4) {
   const args2 = process.platform === "darwin" ? ["-r", String(seconds4), "+%z"] : ["-d", `@${seconds4}`, "+%z"];
   const result = spawnSync13("date", args2, {
@@ -55656,13 +57506,13 @@ function resetZone(value5) {
   if (typeof value5 !== "string" || !KEY.test(value5)) return void 0;
   if (value5.split("/").some((part) => part === "." || part === "..")) return void 0;
   const path2 = `/usr/share/zoneinfo/${value5}`;
-  const info = statSync53(path2, { throwIfNoEntry: false });
+  const info = statSync54(path2, { throwIfNoEntry: false });
   if (!info) {
-    if (!statSync53("/usr/share/zoneinfo/UTC", { throwIfNoEntry: false }))
+    if (!statSync54("/usr/share/zoneinfo/UTC", { throwIfNoEntry: false }))
       deferNow("reset zone database unavailable");
     return void 0;
   }
-  if (!info.isFile() || readFileSync57(path2).toString("ascii", 0, 4) !== "TZif") return void 0;
+  if (!info.isFile() || readFileSync58(path2).toString("ascii", 0, 4) !== "TZif") return void 0;
   const cache = /* @__PURE__ */ new Map();
   return (ms) => {
     const seconds4 = Math.floor(ms / 1e3);
@@ -55716,7 +57566,7 @@ var init_discovery_invalidate = __esm({
 });
 
 // src/commands/assets/exhaust-reset.ts
-import { resolve as resolve97 } from "node:path";
+import { resolve as resolve101 } from "node:path";
 function fmtOff(ms, off) {
   const wall2 = new Date(Math.round((ms + off * 6e4) * 1e3) / 1e3);
   const year = wall2.getUTCFullYear();
@@ -55975,7 +57825,7 @@ __export(exhaust_model_exports, {
   truthy: () => truthy10,
   withSelection: () => withSelection
 });
-import { existsSync as existsSync18 } from "node:fs";
+import { existsSync as existsSync21 } from "node:fs";
 function withSelection(run4, cwd) {
   try {
     if (cwd !== void 0) requireReadablePolicy(cwd);
@@ -56090,7 +57940,7 @@ var init_exhaust_model = __esm({
     toFv = toFieldValue;
     loadExhaustCatalog = (ap2, catalog) => {
       const p = catalog ?? skillFile("catalog.yaml");
-      return existsSync18(p) ? withSelection(() => loadCatalog(p, ap2)) : /* @__PURE__ */ new Map([["models", []]]);
+      return existsSync21(p) ? withSelection(() => loadCatalog(p, ap2)) : /* @__PURE__ */ new Map([["models", []]]);
     };
   }
 });
@@ -56142,11 +57992,12 @@ function scanRefusals(real, repo4, ref, role, run4) {
   }
   return { attemptsBy, refused: refused2, families: families2, unattributed, replay: replay3 };
 }
-function priorFailures(real, ref, repo4, role, capped11) {
+function priorFailures(real, ref, repo4, role, capped12, repoKey3 = (name2) => name2) {
   const seen = [];
   for (const row of rowsOfFile(real, false)) {
     if (ledgerRefKey3(row.ref) !== ref || row.event === "friction") continue;
-    if (capped11 && (row.repo !== repo4 || entryRole2(row) !== role)) continue;
+    if (capped12 && (typeof row.repo !== "string" || repoKey3(row.repo) !== repo4 || entryRole2(row) !== role))
+      continue;
     if (row.failure_class === "context-cap" || row.failure_class === "tool" || row.failure_class === "unknown")
       seen.push(row.failure_class);
     else if (row.outcome === "ok" && (row.failure_class === void 0 || row.failure_class === null || row.failure_class === ""))
@@ -56154,10 +58005,10 @@ function priorFailures(real, ref, repo4, role, capped11) {
   }
   return seen;
 }
-function priorRateLimits(real, repo4, ref, role) {
+function priorRateLimits(real, repo4, ref, role, repoKey3 = (name2) => name2) {
   let n = 0;
   for (const row of rowsOfFile(real, false)) {
-    if (row.event !== "complete" || row.repo !== repo4 || ledgerRefKey3(row.ref) !== ref || entryRole2(row) !== role)
+    if (row.event !== "complete" || typeof row.repo !== "string" || repoKey3(row.repo) !== repo4 || ledgerRefKey3(row.ref) !== ref || entryRole2(row) !== role)
       continue;
     if (row.outcome === "ok") n = 0;
     else if (row.failure_class === "rate-limit") n += 1;
@@ -56237,7 +58088,7 @@ var init_failure_ledger = __esm({
 
 // src/commands/assets/exhaust-ledger.ts
 import { randomUUID as randomUUID11 } from "node:crypto";
-import { existsSync as existsSync19 } from "node:fs";
+import { existsSync as existsSync22 } from "node:fs";
 function prepareLedger(e, vals, ts, runId2) {
   const [la, named9] = [
     logAssets(e.cwd, e.assetsPath, e.env, true),
@@ -56286,10 +58137,10 @@ function writeLedgerNote(p, sig, out) {
     out.push(`note: could not record friction signal; restore write access to '${p.real}'`);
   }
 }
-function manualResetAction(provider2, scoped, fallback) {
+function manualResetAction(provider3, scoped, fallback) {
   const clear = scoped ? " and clear the reset group's or model's exhaustion in assets.yaml" : "";
   const next2 = fallback ?? "run select with the exhausted model removed to find a fallback";
-  return `action: ask the user once to apply the manual reset for ${provider2}; after confirmation run orch.py status ${provider2} ok${clear} and rerun select; if the user declines or does not respond, ${next2}`;
+  return `action: ask the user once to apply the manual reset for ${provider3}; after confirmation run orch.py status ${provider3} ok${clear} and rerun select; if the user declines or does not respond, ${next2}`;
 }
 var freshRunId, readPre;
 var init_exhaust_ledger = __esm({
@@ -56304,7 +58155,7 @@ var init_exhaust_ledger = __esm({
     init_result();
     init_failure_ledger();
     freshRunId = () => randomUUID11().replaceAll("-", "");
-    readPre = (ap2) => existsSync19(ap2) ? textOf(readBounded(ap2, 1 << 20), 1 << 20) ?? deferNow("unreadable") : void 0;
+    readPre = (ap2) => existsSync22(ap2) ? textOf(readBounded(ap2, 1 << 20), 1 << 20) ?? deferNow("unreadable") : void 0;
   }
 });
 
@@ -56354,17 +58205,17 @@ function resume(text14, now, ref, needs, after) {
 function hold4(input2, run4, context, pairs2, tier2, notes, text14) {
   if (context.author || run4.manual || text14 === "") deferNow("selection hold needs Python");
   if (pairs2.length !== 1) deferNow("competing resets need Python");
-  const [provider2 = ""] = (pairs2[0] ?? "").split(":", 1);
-  const state = providerState(context.assets, provider2, context.now);
+  const [provider3 = ""] = (pairs2[0] ?? "").split(":", 1);
+  const state = providerState(context.assets, provider3, context.now);
   const until2 = parseWinTime(state.pool.get("exhausted_until"), input2.now);
-  if (state.status !== "exhausted" || until2 === void 0 || state.pool.has("groups") || state.pool.has("windows") || context.ladderCap !== void 0 && state.pool.get("id") !== provider2)
+  if (state.status !== "exhausted" || until2 === void 0 || state.pool.has("groups") || state.pool.has("windows") || context.ladderCap !== void 0 && state.pool.get("id") !== provider3)
     deferNow("scoped or unknown reset needs Python");
   const open3 = new Map(context.assets);
   open3.set("providers", [new Map(state.pool).set("status", "ok")]);
   const candidate = pickable(rank({ ...context, assets: open3 }, pairs2));
   const { vals, now } = input2;
   const after = fmtOff(until2.ms + 12e4, until2.off);
-  const needs = context.ladderCap !== void 0 ? `provider:${provider2}/${candidate.id}` : tier2;
+  const needs = context.ladderCap !== void 0 ? `provider:${provider3}/${candidate.id}` : tier2;
   const followup = resume(text14, now, value3(vals, "--ref") || "current-task", needs, after);
   notes.push(followup.line);
   const schedule = value3(vals, "--schedule");
@@ -56401,19 +58252,19 @@ function selectionContext(input2, assets3, single2, capacity) {
   const tier2 = `T${orchestrator ? Number(vals.get("--coordination")) + 1 : Math.min(4, COMPLEXITY3.indexOf(value3(vals, "--complexity")) + 1 + high * (author ? 2 : 1))}`;
   const floors = tierFloors(assets3);
   const floor2 = Number(floors.get(tier2));
-  const resolve99 = resolver(catalog);
+  const resolve103 = resolver(catalog);
   const clock4 = { ms: now.ms, offsetMinutes: now.off };
   const history2 = selectionHistory2(ledger2, single2, capacity);
   const view2 = viewed(assets3, history2.capacity);
-  const adjusted = cooled(view2.assets, view2.rows, resolve99, clock4);
+  const adjusted = cooled(view2.assets, view2.rows, resolve103, clock4);
   const context = {
     assets: adjusted,
     floor: floor2,
     now: clock4,
-    resolve: resolve99,
+    resolve: resolve103,
     author,
     emergency: emergencyEfforts(catalog),
-    avoid: avoidMatch(adjusted, resolve99),
+    avoid: avoidMatch(adjusted, resolve103),
     paced: floor2 >= Number(floors.get("T3")),
     ...orchestrator ? { ladderCap: "high" } : {}
   };
@@ -56534,8 +58385,8 @@ function select(input2, run4, assets3, text14, capacity) {
 function redirect2(input2, run4, assets3, text14, capacity) {
   return withSelection(() => select(input2, run4, assets3, text14, capacity), input2.cwd);
 }
-function capacityRedirect(input2, provider2, assets3) {
-  return (ledger2, row) => redirect2({ ...input2, ledger: ledger2 }, { provider: provider2, scoped: true, manual: false }, assets3, "", row);
+function capacityRedirect(input2, provider3, assets3) {
+  return (ledger2, row) => redirect2({ ...input2, ledger: ledger2 }, { provider: provider3, scoped: true, manual: false }, assets3, "", row);
 }
 var value3, COMPLEXITY3, pairsOf, INERT, emptyList;
 var init_exhaust_select = __esm({
@@ -56728,8 +58579,8 @@ function decode9(line4) {
     return {};
   }
 }
-function cooldown(p, assets3, cat, provider2, model, now, run4) {
-  const pool2 = norm(resolvePoolId(assets3, provider2));
+function cooldown(p, assets3, cat, provider3, model, now, run4) {
+  const pool2 = norm(resolvePoolId(assets3, provider3));
   const canonical6 = (id2) => {
     const raw2 = modelSuffix(id2);
     const info = resolveModelInfo(cat, "", raw2);
@@ -56769,7 +58620,7 @@ function nextBackoff(assets3, now, prior2, age) {
   const next2 = Math.min(step2 + 1, steps.length - 1);
   return { until: fmtOff(now.ms + (steps[next2] ?? 5) * 6e4, now.off), step: next2 };
 }
-function runCapacity(assets3, cat, provider2, vals, now, env, [runId2, generated], select2) {
+function runCapacity(assets3, cat, provider3, vals, now, env, [runId2, generated], select2) {
   const model = vals.get("--model");
   if (model === void 0)
     return handled(1, [
@@ -56777,7 +58628,7 @@ function runCapacity(assets3, cat, provider2, vals, now, env, [runId2, generated
       "action: rerun exhaust with --model <id> to hold only that model"
     ]);
   const colon = model.indexOf(":");
-  if (colon >= 0 && norm(model.slice(0, colon)) !== norm(provider2))
+  if (colon >= 0 && norm(model.slice(0, colon)) !== norm(provider3))
     return handled(1, [
       "action: pass a --model belonging to the specified provider and rerun exhaust"
     ]);
@@ -56786,27 +58637,27 @@ function runCapacity(assets3, cat, provider2, vals, now, env, [runId2, generated
   const p = prepareLedger(env, vals, now.ts, runId2);
   appendPreflight(p.real);
   const run4 = vals.get("--run-id");
-  const sig = `capacity:${sigTok(resolvePoolId(assets3, provider2))}:${sigTok(info.cid)}`;
+  const sig = `capacity:${sigTok(resolvePoolId(assets3, provider3))}:${sigTok(info.cid)}`;
   const candidate = (b2) => ({
     event: "capacity",
     ts: now.ts,
-    provider: provider2,
+    provider: provider3,
     model: info.cid,
     step: b2.step,
     until: b2.until,
     run_id: run4
   });
   const preview = (b2) => select2?.(p.real, b2.step === null ? void 0 : candidate(b2));
-  const expected = select2 && cooldown(p, assets3, cat, provider2, info.cid, now, run4);
+  const expected = select2 && cooldown(p, assets3, cat, provider3, info.cid, now, run4);
   const next2 = expected && preview(expected);
   let backoff = { until: "", step: 0 };
   const effect = { entered: false };
   try {
     for (const _ of history(p.real)) {
     }
-    const prepare4 = () => {
+    const prepare5 = () => {
       effect.entered = true;
-      const fresh2 = cooldown(p, assets3, cat, provider2, info.cid, now, run4);
+      const fresh2 = cooldown(p, assets3, cat, provider3, info.cid, now, run4);
       if (expected && JSON.stringify([expected, next2]) !== JSON.stringify([fresh2, preview(fresh2)]))
         throw new Error("capacity selection changed before append");
       backoff = fresh2;
@@ -56823,7 +58674,7 @@ function runCapacity(assets3, cat, provider2, vals, now, env, [runId2, generated
       });
       return typeof rows2 === "string" ? rows2 : rows2();
     };
-    appendLine(p.real, line4, p.dur, prepare4, void 0, p.at);
+    appendLine(p.real, line4, p.dur, prepare5, void 0, p.at);
   } catch (error2) {
     if (!effect.entered && deferralReason(error2) !== void 0) throw error2;
     if (backoff.step !== null)
@@ -56831,7 +58682,7 @@ function runCapacity(assets3, cat, provider2, vals, now, env, [runId2, generated
         `action: restore access to the ledger at ${vals.get("--ledger") ?? p.ledger} and rerun exhaust`
       ]);
   }
-  const msg = `${provider2} (${info.cid}): capacity backoff until ${backoff.until}`;
+  const msg = `${provider3} (${info.cid}): capacity backoff until ${backoff.until}`;
   const out = generated ? [msg, `run-id: ${runId2}`] : [msg];
   return handled(next2?.rc ?? 0, [...out, ...next2?.lines ?? [ACTION3]]);
 }
@@ -56960,8 +58811,8 @@ function planGroup(g) {
     g.now
   );
 }
-function providerOf(assets3, provider2) {
-  const key3 = nk(resolvePoolId(assets3, provider2));
+function providerOf(assets3, provider3) {
+  const key3 = nk(resolvePoolId(assets3, provider3));
   return maps2(assets3.get("providers")).find((entry3) => nk(str7(entry3.get("id"))) === key3);
 }
 function buildPlan(assets3, args2, now, cat) {
@@ -57018,7 +58869,7 @@ function prepareExhaust(argv, env) {
   const ts = rawNow === void 0 ? localStamp(env.now?.() ?? /* @__PURE__ */ new Date()) : flagStamp(rawNow);
   const [now, ap2] = [
     { ts, ms: Date.parse(ts), off: offMin(ts.slice(19)) },
-    resolve97(env.cwd, args2.vals.get("--assets") ?? env.assetsPath)
+    resolve101(env.cwd, args2.vals.get("--assets") ?? env.assetsPath)
   ];
   const invalid3 = validateSelection(args2.vals);
   if (invalid3 !== void 0) finish(handled(1, invalid3));
@@ -57028,7 +58879,7 @@ function prepareExhaust(argv, env) {
   if (badModels(preAssets)) deferNow("model preferences need Python");
   const selecting = selectionFlags(args2.vals);
   const catalog = args2.vals.get("--catalog") ?? "";
-  const cat = selecting || args2.vals.has("--group") || args2.vals.has("--model") ? loadExhaustCatalog(ap2, catalog ? resolve97(env.cwd, catalog) : void 0) : /* @__PURE__ */ new Map([["models", []]]);
+  const cat = selecting || args2.vals.has("--group") || args2.vals.has("--model") ? loadExhaustCatalog(ap2, catalog ? resolve101(env.cwd, catalog) : void 0) : /* @__PURE__ */ new Map([["models", []]]);
   const run4 = runMeta(args2.vals.get("--run-id"), env, ap2, preAssets);
   if (args2.vals.has("--self") && (args2.vals.get("--ref") ?? "") === "")
     args2.vals.set("--ref", `orchestrator-self-${run4[0]}`);
@@ -57181,32 +59032,6 @@ var init_entry_k5 = __esm({
 });
 
 // src/commands/assets/failure-select.ts
-function shellWords(text14) {
-  const words4 = [];
-  let word4 = "";
-  let quote2 = "";
-  let started = false;
-  for (let at2 = 0; at2 < text14.length; at2 += 1) {
-    const c = text14[at2] ?? "";
-    if (quote2 === "" && SHELL_SPACE.includes(c)) {
-      if (started) words4.push(word4);
-      word4 = "";
-      started = false;
-      continue;
-    }
-    started = true;
-    if (c === quote2) quote2 = "";
-    else if (quote2 === "" && (c === "'" || c === '"')) quote2 = c;
-    else if (c === "\\" && quote2 !== "'") {
-      const next2 = text14[++at2];
-      if (next2 === void 0) return "--select: No escaped character";
-      word4 += quote2 === '"' && next2 !== '"' && next2 !== "\\" ? "\\" + next2 : next2;
-    } else word4 += c;
-  }
-  if (quote2 !== "") return "--select: No closing quotation";
-  if (started) words4.push(word4);
-  return words4;
-}
 function optionName2(name2) {
   if (name2 === "-h") return "--help";
   if (OPTIONS2.includes(name2)) return name2;
@@ -57274,7 +59099,7 @@ function validSelection(words4) {
 }
 function originalSelect(raw2) {
   const words4 = shellWords(raw2);
-  if (typeof words4 === "string") return words4;
+  if (typeof words4 === "string") return "--select: " + words4;
   const head = words4.findIndex((word4) => word4.startsWith("-"));
   const select2 = words4.indexOf("select");
   const args2 = select2 >= 0 && (head < 0 || select2 < head) ? words4.slice(select2 + 1) : words4;
@@ -57282,15 +59107,15 @@ function originalSelect(raw2) {
     deferNow("--select help needs Python");
   return validSelection(args2) ? args2 : INVALID_SELECT;
 }
-var INVALID_SELECT, SHELL_SPACE, SWITCHES6, CHOICES5, PATHS4, OPTIONS2, NEGATIVE, INTEGER3, SIGN;
+var INVALID_SELECT, SWITCHES6, CHOICES5, PATHS4, OPTIONS2, NEGATIVE, INTEGER3, SIGN;
 var init_failure_select = __esm({
   "src/commands/assets/failure-select.ts"() {
     "use strict";
     init_pycompat();
     init_regex();
     init_result();
+    init_shell_words();
     INVALID_SELECT = "--select must hold the original select arguments, including --available";
-    SHELL_SPACE = " 	\r\n";
     SWITCHES6 = ["--help", "--full", "--ui", "--fail-on-low", "--final-review"];
     CHOICES5 = /* @__PURE__ */ new Map([
       ["--role", ["implementer", "reviewer", "orchestrator"]],
@@ -57350,9 +59175,9 @@ var init_failure_select = __esm({
 });
 
 // src/commands/assets/failure-args.ts
-import { createHash as createHash37 } from "node:crypto";
-import { statSync as statSync54 } from "node:fs";
-import { dirname as dirname90, join as join128, resolve as resolve98 } from "node:path";
+import { createHash as createHash38 } from "node:crypto";
+import { statSync as statSync55 } from "node:fs";
+import { dirname as dirname93, join as join130, resolve as resolve102 } from "node:path";
 function guardSpecial(tok) {
   if (tok === "--catalog" || tok.startsWith("--catalog="))
     deferNow("custom --catalog needs Python");
@@ -57425,8 +59250,8 @@ function nowOf(raw2, env) {
   return { ts, ms: Date.parse(ts), off };
 }
 function checkLocalCat(assetsPath3) {
-  const path2 = join128(dirname90(assetsPath3), "catalog.local.yaml");
-  const info = statSync54(path2, { throwIfNoEntry: false });
+  const path2 = join130(dirname93(assetsPath3), "catalog.local.yaml");
+  const info = statSync55(path2, { throwIfNoEntry: false });
   if (info === void 0) return;
   if (!info.isFile() || info.size > 1024 * 1024) deferNow("catalog.local.yaml needs Python");
   if (textOf(readBounded(path2, 1024 * 1024), 1024 * 1024) === void 0)
@@ -57442,10 +59267,10 @@ function expandUser4(path2, home) {
 }
 function resolveRepoDir(cwd, repo4, env) {
   if (repo4 === void 0 || repo4 === "") return toplevel({ cwd, env }) ?? cwd;
-  const dir = resolve98(cwd, expandUser4(repo4, env.HOME));
+  const dir = resolve102(cwd, expandUser4(repo4, env.HOME));
   let isDir = false;
   try {
-    isDir = statSync54(dir).isDirectory();
+    isDir = statSync55(dir).isDirectory();
   } catch {
     isDir = false;
   }
@@ -57453,7 +59278,7 @@ function resolveRepoDir(cwd, repo4, env) {
   return dir;
 }
 function resolveFrom(cwd, target3) {
-  return resolve98(cwd, target3);
+  return resolve102(cwd, target3);
 }
 function failureEvidence(msg, text14) {
   const line4 = msg.split(LINE_SPLIT).map((l) => l.replace(EDGE_SPACE, "")).find(Boolean) ?? "";
@@ -57464,7 +59289,7 @@ function failureEvidence(msg, text14) {
   const excerpt = cps.length <= 160 ? cleaned : `${cps.slice(0, 159).join("")}…`;
   return {
     error_excerpt: excerpt,
-    error_hash: createHash37("sha256").update(text14, "utf8").digest("hex")
+    error_hash: createHash38("sha256").update(text14, "utf8").digest("hex")
   };
 }
 var ROLES12, VFLAGS, BFLAGS, OPTIONS3, PROMPTISH2, PATHISH2, REL_PATH, LINE_SPLIT, EDGE_SPACE, INVISIBLE, NON_SPACE_CZ;
@@ -57847,9 +59672,9 @@ function capabilityFailure2(cls, text14) {
   const hit = CAP_RE2.exec(text14)?.[1] ?? CAP_CODE_RE.exec(text14)?.[0];
   return hit === void 0 ? void 0 : CAP_MAP[hit.toLowerCase()];
 }
-function refusalSelectors(backend, provider2, modelFamily) {
-  const family2 = HARNESS_FAMILIES.get(backend ?? "") ?? [...HARNESS_FAMILIES].find(([p]) => provider2 !== void 0 && provider2.startsWith(p))?.[1];
-  return { backend, family: family2, modelFamily, provider: provider2 };
+function refusalSelectors(backend, provider3, modelFamily) {
+  const family2 = HARNESS_FAMILIES.get(backend ?? "") ?? [...HARNESS_FAMILIES].find(([p]) => provider3 !== void 0 && provider3.startsWith(p))?.[1];
+  return { backend, family: family2, modelFamily, provider: provider3 };
 }
 function compileRefusalPatterns(catalog, assets3, s2, freeText) {
   const sources3 = [
@@ -58048,8 +59873,8 @@ function frictionRow(ctx, repo4, cls, ev, ledgerOverride) {
     event: "friction",
     repo: repo4,
     ref,
-    severity: sev,
     category: cat,
+    severity: sev,
     component: "skill:agent-orchestration",
     note: `Dispatch or worker failure (${cls})`,
     failure_class: cls,
@@ -58076,9 +59901,9 @@ function refusalOpts(a, override) {
   };
 }
 function actionLines(ctx, a) {
-  const [repo4, role, { cls, knownHit: hit, resetMs, resetOff }, notes, capped11, bad, seen, n] = a;
-  const resv = capped11 ? `; ${RESERVE_BEFORE_RETRY}` : "";
-  const cr = capped11 ? `; for any child retry, ${RESERVE_BEFORE_RETRY}` : "";
+  const [repo4, role, { cls, knownHit: hit, resetMs, resetOff }, notes, capped12, bad, seen, n] = a;
+  const resv = capped12 ? `; ${RESERVE_BEFORE_RETRY}` : "";
+  const cr = capped12 ? `; for any child retry, ${RESERVE_BEFORE_RETRY}` : "";
   const rs = resetStr(resetMs, ctx.now.off, resetOff);
   const h = (o) => hint(o, cls, repo4, ctx.ref, role);
   const lines = headLines(ctx, cls, n, notes, bad);
@@ -58105,7 +59930,7 @@ function actionLines(ctx, a) {
   return [
     ...lines,
     h("failed"),
-    cls === "rate-limit" ? rlAct(ctx, n, bad) : tailAct(cls, ctx.ref, n, seen, capped11, bad)
+    cls === "rate-limit" ? rlAct(ctx, n, bad) : tailAct(cls, ctx.ref, n, seen, capped12, bad)
   ];
 }
 var re7, ASCII_PRINT, TPM_RE, DELAY_RE, REQ_RE, POL_ORDER, WS_RE2, WRITE_FAIL_NOTE, SKIP_NOW_NOTE, isInt5, str8, hint, stopLine, rankOf2, provs, badGrp, configuredCaps, resetStr, withHarnessPrefs, activeRole2, rlAct, tailAct, headLines;
@@ -58192,13 +60017,13 @@ var init_failure_policy = __esm({
 });
 
 // src/commands/assets/failure-refusal.ts
-import { createHash as createHash38 } from "node:crypto";
+import { createHash as createHash39 } from "node:crypto";
 import { mkdirSync as mkdirSync19 } from "node:fs";
-import { dirname as dirname91 } from "node:path";
-function withRefusalsLock(realPath2, enabled, work, opts) {
+import { dirname as dirname94 } from "node:path";
+function withRefusalsLock(realPath3, enabled, work, opts) {
   if (!enabled) return work();
-  mkdirSync19(dirname91(realPath2), { recursive: true });
-  const lockPath = refusalsLockPath(realPath2);
+  mkdirSync19(dirname94(realPath3), { recursive: true });
+  const lockPath = refusalsLockPath(realPath3);
   let handle;
   try {
     handle = (opts?.hold ?? holdLockDb)(lockPath, opts?.wait ?? REFUSALS_LOCK_WAIT);
@@ -58211,7 +60036,7 @@ function withRefusalsLock(realPath2, enabled, work, opts) {
         `Refusals lock is unusable (${lockPath}): ${error2 instanceof Error ? error2.message : String(error2)}`
       );
     }
-    if (last === void 0) throw new RefusalsContentionError(realPath2, opts?.argv ?? []);
+    if (last === void 0) throw new RefusalsContentionError(realPath3, opts?.argv ?? []);
     handle = last;
   }
   try {
@@ -58246,8 +60071,8 @@ function refusalRow(i, step2, hasFam) {
 }
 function handleRefusalFailure(i) {
   return guarded(() => {
-    const { provider: provider2, runId: runId2 } = i;
-    if (provider2 !== void 0 && !PROVIDER_ID_RE2.test(provider2) || runId2 !== void 0 && runId2 !== "" && runKey(runId2) === void 0)
+    const { provider: provider3, runId: runId2 } = i;
+    if (provider3 !== void 0 && !PROVIDER_ID_RE.test(provider3) || runId2 !== void 0 && runId2 !== "" && runKey(runId2) === void 0)
       return handled(1, [
         "action: rerun failure with the target --repo, provider instance, and valid --run-id"
       ]);
@@ -58267,15 +60092,15 @@ function handleRefusalFailure(i) {
         i.writeFriction,
         () => {
           const scan5 = scanRefusals(i.ledgerReal, i.repo, i.ref, i.role, runId2);
-          if (scan5.replay?.recorded !== void 0 && provider2 !== scan5.replay.recorded)
+          if (scan5.replay?.recorded !== void 0 && provider3 !== scan5.replay.recorded)
             return handled(1, [
               `error: run ${runId2 ?? ""} already recorded for ${scan5.replay.recorded}`,
               "action: rerun failure with a new --run-id"
             ]);
           const hasFam = i.family !== void 0 && i.family !== "";
           const st = scan5.replay ?? {
-            attempts: scan5.attemptsBy.get(provider2) ?? 0,
-            refused: /* @__PURE__ */ new Set([...scan5.refused, ...provider2 === void 0 ? [] : [provider2]]),
+            attempts: scan5.attemptsBy.get(provider3) ?? 0,
+            refused: /* @__PURE__ */ new Set([...scan5.refused, ...provider3 === void 0 ? [] : [provider3]]),
             families: /* @__PURE__ */ new Set([...scan5.families, ...hasFam ? [i.family] : []]),
             unattributed: scan5.unattributed + (hasFam ? 0 : 1)
           };
@@ -58309,7 +60134,7 @@ function handleRefusalFailure(i) {
     }
   });
 }
-var REFUSAL_COMMAND_CHARS, REFUSALS_LOCK_WAIT, RESERVE_RETRY, PROVIDER_ID_RE2, CTRL_RE, CTRL_ESC_RE, escCtrl, quoteOne, RefusalsContentionError, RefusalsTargetError, refusalsLockPath, refusalStep, refusalAction, formatRefusalLines, ledgerChangedAction;
+var REFUSAL_COMMAND_CHARS, REFUSALS_LOCK_WAIT, RESERVE_RETRY, PROVIDER_ID_RE, CTRL_RE, CTRL_ESC_RE, escCtrl, quoteOne, RefusalsContentionError, RefusalsTargetError, refusalsLockPath, refusalStep, refusalAction, formatRefusalLines, ledgerChangedAction;
 var init_failure_refusal = __esm({
   "src/commands/assets/failure-refusal.ts"() {
     "use strict";
@@ -58323,7 +60148,7 @@ var init_failure_refusal = __esm({
     REFUSAL_COMMAND_CHARS = 200;
     REFUSALS_LOCK_WAIT = { timeout: 15e3, min: 1e3, max: 1e4 };
     RESERVE_RETRY = "rerun orch.py select and log its new selection with orch.py log --event select before dispatch";
-    PROVIDER_ID_RE2 = pythonRegex(String.raw`^[A-Za-z0-9._:/-]+\Z`);
+    PROVIDER_ID_RE = pythonRegex(String.raw`^[A-Za-z0-9._:/-]+\Z`);
     CTRL_RE = pythonRegex(String.raw`[\x00-\x1f\x7f]`);
     CTRL_ESC_RE = pythonRegex(String.raw`[\x00-\x1f\x7f\\']`, "g");
     escCtrl = (c) => c === "'" ? "\\'" : JSON.stringify(c).slice(1, -1).replace("\\u00", "\\x");
@@ -58344,12 +60169,12 @@ var init_failure_refusal = __esm({
     RefusalsTargetError = class extends Error {
       name = "RefusalsTargetError";
     };
-    refusalsLockPath = (realPath2) => {
-      const lock = `${realPath2}.refusals.lock.sqlite`;
+    refusalsLockPath = (realPath3) => {
+      const lock = `${realPath3}.refusals.lock.sqlite`;
       const [dir, name2] = pySplit2(lock);
       return Buffer.byteLength(lock) <= 504 && Buffer.byteLength(name2) <= 247 ? lock : lockFilePath(
         dir,
-        `refusals.${createHash38("sha256").update(realPath2, "utf8").digest("hex")}.lock.sqlite`
+        `refusals.${createHash39("sha256").update(realPath3, "utf8").digest("hex")}.lock.sqlite`
       );
     };
     refusalStep = (final, attempts2, limit3, count8, maxFamilies, unreadable4) => final || unreadable4 && count8 >= maxFamilies ? "stop" : attempts2 >= limit3 || unreadable4 ? "switch" : "retry";
@@ -58403,18 +60228,18 @@ function runFailureCommand(argv, env) {
     if (!Array.isArray(loaded)) return loaded;
     const [known, notes, repoRefusal, repoLedger] = loaded;
     checkLocalCat(assetsPath3);
-    const rawView = logAssets(env.cwd, assetsPath3, env.env, false);
+    const rawView = failureAssets(env.cwd, assetsPath3, env.env, p.provider);
     const view2 = { ...rawView, assets: withHarnessPrefs(env, rawView) };
     const named9 = namedLedger(p.ledger ?? "", env.cwd);
     const target3 = named9 === void 0 ? ledgerBeside(view2, true) : ledgerAt(view2, named9);
     const pool2 = providerConfig2(view2.assets, view2.pool, p.provider);
     const ctx = { env, view: view2, p, pool: pool2, now, file: assetsPath3, disp: dispAssets, text: text14, ref };
     const [clsRes, family2] = classify4(ctx, known);
-    const [evidence, capped11] = [
+    const [evidence, capped12] = [
       failureEvidence(p.message, text14),
       configuredCaps(view2.assets)
     ];
-    const id2 = resolveId(env, repoDir, view2.repoKey, capped11, p.role, target3.real, now.ms, ref);
+    const id2 = resolveId(env, repoDir, view2, capped12, p.role, target3.real, now.ms, ref);
     if ("status" in id2) return id2;
     const skipNote = skipOf(p, env);
     const write3 = !p.dryRun && skipNote === void 0;
@@ -58437,7 +60262,7 @@ function runFailureCommand(argv, env) {
           family: family2,
           evidence,
           writeFriction: write3,
-          capped: capped11,
+          capped: capped12,
           ...refusalOpts(view2.assets, repoRefusal),
           longRunning: p.longRunning,
           full: p.full,
@@ -58448,11 +60273,11 @@ function runFailureCommand(argv, env) {
         skipNote
       );
     }
-    const seen = clsRes.cls === "rate-limit" ? [] : priorFailures(target3.real, ref, id2.repo, id2.role, capped11);
-    const n = clsRes.cls === "rate-limit" ? priorRateLimits(target3.real, id2.repo, ref, id2.role) : seen.length;
+    const seen = clsRes.cls === "rate-limit" ? [] : priorFailures(target3.real, ref, id2.repo, id2.role, capped12, view2.repoKey);
+    const n = clsRes.cls === "rate-limit" ? priorRateLimits(target3.real, id2.repo, ref, id2.role, view2.repoKey) : seen.length;
     const lines = [
       ...skipNote !== void 0 ? [skipNote] : [],
-      ...actionLines(ctx, [id2.repo, id2.role, clsRes, notes, capped11, bad, seen, n])
+      ...actionLines(ctx, [id2.repo, id2.role, clsRes, notes, capped12, bad, seen, n])
     ];
     return write3 ? writeRow2(
       env,
@@ -58486,13 +60311,13 @@ var init_failure = __esm({
         deferNow("empty path is an argparse error");
       return p;
     };
-    resolveId = (env, repoDir, repoKey3, capped11, role, ledgerReal, nowMs, ref) => {
-      const repo4 = repoOf("", { cwd: repoDir, env: env.env }, repoKey3);
-      if (repo4 === "" || repo4 === "unknown")
+    resolveId = (env, repoDir, view2, capped12, role, ledgerReal, nowMs, ref) => {
+      const repo4 = reviewCheckoutRepo({ cwd: repoDir, env: env.env }, view2.aliases, repoDir);
+      if (repo4 === void 0 || repo4 === "" || repo4 === "unknown")
         return handled(1, [
           "action: set Repo-name in repo policy or pass --repo <item checkout> with a known name, then rerun failure"
         ]);
-      const resolvedRole = capped11 && role === void 0 ? activeRole2(ledgerReal, repoKey3, nowMs, repo4, ref) : role;
+      const resolvedRole = capped12 && role === void 0 ? activeRole2(ledgerReal, view2.repoKey, nowMs, repo4, ref) : role;
       return resolvedRole === void 0 ? handled(1, [
         "action: rerun failure with --role set to the role recorded on the selection receipt"
       ]) : { repo: repo4, role: resolvedRole };
@@ -58574,14 +60399,14 @@ var init_slice_c_ops = __esm({
 });
 
 // src/slice-router/slice-c.ts
-import { readFileSync as readFileSync58 } from "node:fs";
+import { readFileSync as readFileSync59 } from "node:fs";
 function isSliceC(command4) {
   for (const name2 of SLICE_C_COMMANDS) if (name2 === command4) return true;
   return false;
 }
 function installedVersion2() {
   try {
-    const [first2, ...lines] = readFileSync58(skillFile("SKILL.md"), "utf8").split("\n");
+    const [first2, ...lines] = readFileSync59(skillFile("SKILL.md"), "utf8").split("\n");
     if (first2?.trim() !== "---") return void 0;
     for (const line4 of lines) {
       if (line4.trim() === "---") break;
@@ -58701,19 +60526,27 @@ var init_slice_c_native = __esm({
 
 // src/native.ts
 init_discover();
-import process24 from "node:process";
+import process25 from "node:process";
 
 // src/main.ts
-init_help();
-init_dispatcher();
 import { Buffer as Buffer18 } from "node:buffer";
-import { readSync as readSync8 } from "node:fs";
-import process14 from "node:process";
+import { readSync as readSync9 } from "node:fs";
+import process15 from "node:process";
+
+// src/commands/shared/standalone-help.ts
+init_help();
+function standaloneHelpText(argv) {
+  const [command4, ...args2] = argv;
+  return command4 !== void 0 && args2.length === 1 && Object.hasOwn(standaloneHelp, command4) ? helpText(command4, args2) : void 0;
+}
+
+// src/main.ts
+init_dispatcher();
 
 // src/encoding.ts
 init_contracts();
 import { Buffer as Buffer6 } from "node:buffer";
-import { readSync as readSync3 } from "node:fs";
+import { readSync as readSync4 } from "node:fs";
 
 // src/encode-page.ts
 init_contracts();
@@ -58765,7 +60598,7 @@ function contractStream() {
   const buffer = Buffer6.alloc(envelopeByteBudget * 4);
   let length2 = 0;
   while (length2 < buffer.length) {
-    const n = readSync3(0, buffer, length2, buffer.length - length2, null);
+    const n = readSync4(0, buffer, length2, buffer.length - length2, null);
     if (n === 0) break;
     length2 += n;
   }
@@ -58780,7 +60613,7 @@ function contractStream() {
 // src/reviews.ts
 init_contracts();
 import { Buffer as Buffer7 } from "node:buffer";
-import { readSync as readSync4 } from "node:fs";
+import { readSync as readSync5 } from "node:fs";
 
 // src/review-projection.ts
 init_regex();
@@ -58818,7 +60651,7 @@ function reviewStream() {
   let length2 = 0;
   let complete = false;
   for (; ; ) {
-    const n = readSync4(0, buffer, length2, buffer.length - length2, null);
+    const n = readSync5(0, buffer, length2, buffer.length - length2, null);
     if (n === 0) break;
     length2 += n;
     let start = 0;
@@ -58845,7 +60678,7 @@ init_discovery_guard();
 init_discovery();
 init_rpc_wire();
 import * as fs4 from "node:fs";
-import process8 from "node:process";
+import process9 from "node:process";
 
 // src/slice-router/bridge-argparse.ts
 var HELP = { name: "--help", kind: "h" };
@@ -59064,10 +60897,11 @@ var emit = (fn, fd, s2) => {
     }
   }
 };
-function reportSelectHookRejection(argv, opts) {
+function reportSelectHookRejection(argv, opts, assets3) {
   const { cmd, subArgv, globalHarness } = splitLeadingHarness(argv);
   if (cmd !== "select" || hasHelpFlag(subArgv)) return;
-  const note3 = hookRejectionNote(opts.env, opts.cwd, globalHarness);
+  const { env, cwd, read: read4 } = opts;
+  const note3 = hookRejectionNote({ argv: subArgv, env, cwd, globalHarness, assets: assets3, read: read4 });
   if (note3) emit(opts.stderr, 2, note3);
 }
 function withAssetsFlag(stdout, assetsArg) {
@@ -59082,10 +60916,10 @@ function withAssetsFlag(stdout, assetsArg) {
     return rep < 0 ? line4 : `${line4.slice(0, rep + 9)}${opt}${line4.slice(rep + 9)}`;
   }).join("\n");
 }
-function applyAdmitted(ctx, admitted, opts) {
+function applyAdmitted(ctx, admitted, opts, assets3) {
   if (admitted.kind === "held") {
     if (hasProvenArgparseError(ctx.cmd, ctx.subArgv, false)) return run(ctx.argv);
-    reportSelectHookRejection(ctx.argv, opts);
+    reportSelectHookRejection(ctx.argv, opts, assets3);
     emit(opts.stdout, 1, withAssetsFlag(admitted.stdout, ctx.assetsArg));
     emit(opts.stderr, 2, admitted.stderr);
     return { status: "exit", code: admitted.exitCode };
@@ -59171,7 +61005,8 @@ function runBridge(argv, opts) {
   return applyAdmitted(
     { argv, subArgv, cmd, globalHarness, assetsArg: flag5 ?? void 0 },
     admitted,
-    opts
+    opts,
+    assets3
   );
 }
 function applyDiscoveryBridge(argv, opts) {
@@ -59180,8 +61015,8 @@ function applyDiscoveryBridge(argv, opts) {
   return res;
 }
 function prepareBridgeArgv(argv, opts = {}) {
-  const env = opts.env ?? process8.env;
-  const cwd = opts.cwd ?? process8.cwd();
+  const env = opts.env ?? process9.env;
+  const cwd = opts.cwd ?? process9.cwd();
   const cached2 = lastWire?.argv === argv && lastWire.env === env && lastWire.cwd === cwd;
   const res = cached2 ? lastWire.res : runBridge(argv, { ...opts, env, cwd });
   lastWire = void 0;
@@ -59203,7 +61038,7 @@ function probe() {
     while (length2 < input2.length) {
       let count8;
       try {
-        count8 = readSync8(0, input2, length2, input2.length - length2, null);
+        count8 = readSync9(0, input2, length2, input2.length - length2, null);
       } catch (error2) {
         if (!(error2 instanceof Error && "code" in error2 && error2.code === "EAGAIN")) return 1;
         deadline2 ??= performance.now() + probeWaitMs;
@@ -59225,30 +61060,30 @@ function probe() {
   }
 }
 async function lifecycleHook() {
-  if (process14.env.AO_HOOKS === "0") return 0;
+  if (process15.env.AO_HOOKS === "0") return 0;
   try {
     const { runHookMain: runHookMain2 } = await Promise.resolve().then(() => (init_lifecycle_hook_cli(), lifecycle_hook_cli_exports));
-    await runHookMain2(process14.argv.slice(4));
+    await runHookMain2(process15.argv.slice(4));
   } catch {
   }
   return 0;
 }
 async function preToolUseHook() {
-  if (process14.env.AO_CMD_GUARD === "0") return 0;
-  if (process14.argv.length !== 4) {
+  if (process15.env.AO_CMD_GUARD === "0") return 0;
+  if (process15.argv.length !== 4) {
     console.error("usage: orch hook pre-tool-use < event.json");
     return 1;
   }
   try {
     const { runPreToolUse: runPreToolUse2 } = await Promise.resolve().then(() => (init_hook(), hook_exports));
-    return await runPreToolUse2(process14.env);
+    return await runPreToolUse2(process15.env);
   } catch {
     return 0;
   }
 }
 function selfCheck() {
-  const engineVersion2 = "0.147.1";
-  const sourceTree = "7430112de8a0b8a33b86b0f6a2eb88b838ed3500";
+  const engineVersion2 = "0.147.2";
+  const sourceTree = "4282a4c6235c32518611a08a47f41bf5408741fc";
   if (engineVersion2 === "" || sourceTree === "") {
     console.error(
       "self-check unavailable: binary was not built with AO_BUILD_ENGINE_VERSION and AO_BUILD_SOURCE_TREE"
@@ -59260,23 +61095,20 @@ function selfCheck() {
       schema: 1,
       engine_version: engineVersion2,
       source_tree: sourceTree,
-      platform: process14.platform,
-      arch: process14.arch
+      platform: process15.platform,
+      arch: process15.arch
     })
   );
   return 0;
 }
 function useDaemonClient() {
-  return process14.argv.length === 3 && process14.argv[2] === "--rpc" && process14.env.AO_NO_DAEMON !== "1";
+  return process15.argv.length === 3 && process15.argv[2] === "--rpc" && process15.env.AO_NO_DAEMON !== "1";
 }
 async function runCommand(argv, ported2, native) {
-  const [command4, ...args2] = argv;
-  if (command4 !== void 0 && args2.length === 1 && Object.hasOwn(standaloneHelp, command4)) {
-    const help2 = helpText(command4, args2);
-    if (help2 !== void 0) {
-      process14.stdout.write(help2);
-      return 0;
-    }
+  const help2 = standaloneHelpText(argv);
+  if (help2 !== void 0) {
+    process15.stdout.write(help2);
+    return 0;
   }
   const selectCapture = argv[0] === "select" ? {} : void 0;
   const done3 = await ported2?.(argv, selectCapture);
@@ -59296,20 +61128,20 @@ async function runCommand(argv, ported2, native) {
   return dispatch(prepared.argv, void 0, native);
 }
 async function main(ported2, native) {
-  if (process14.platform === "win32") {
+  if (process15.platform === "win32") {
     console.error("Windows is not supported; supported platforms are Linux and macOS");
     return 2;
   }
-  if (process14.argv.length === 3 && process14.argv[2] === "--self-check") return selfCheck();
-  if (process14.argv.length === 2 && process14.env.AO_INTERNAL_STREAM === "contracts") {
+  if (process15.argv.length === 3 && process15.argv[2] === "--self-check") return selfCheck();
+  if (process15.argv.length === 2 && process15.env.AO_INTERNAL_STREAM === "contracts") {
     try {
-      process14.stdout.write(contractStream());
+      process15.stdout.write(contractStream());
       return 0;
     } catch {
       return 1;
     }
   }
-  if (process14.argv.length === 2 && process14.env.AO_INTERNAL_STREAM === "reviews") {
+  if (process15.argv.length === 2 && process15.env.AO_INTERNAL_STREAM === "reviews") {
     try {
       console.log(JSON.stringify(reviewStream()));
       return 0;
@@ -59317,17 +61149,17 @@ async function main(ported2, native) {
       return 1;
     }
   }
-  if (process14.argv.length === 2 && process14.env.AO_INTERNAL_STREAM === "brief") {
+  if (process15.argv.length === 2 && process15.env.AO_INTERNAL_STREAM === "brief") {
     const { briefStream: briefStream2 } = await Promise.resolve().then(() => (init_brief(), brief_exports));
     console.log(JSON.stringify(briefStream2()));
     return 0;
   }
-  if (process14.argv.length === 2 && process14.env.AO_INTERNAL_STREAM === "receipt") {
+  if (process15.argv.length === 2 && process15.env.AO_INTERNAL_STREAM === "receipt") {
     const { receiptStream: receiptStream2 } = await Promise.resolve().then(() => (init_receipt(), receipt_exports));
     console.log(JSON.stringify(await receiptStream2()));
     return 0;
   }
-  if (process14.argv.length === 5 && process14.env.AO_INTERNAL_STREAM === "ledger") {
+  if (process15.argv.length === 5 && process15.env.AO_INTERNAL_STREAM === "ledger") {
     const { run: run4 } = await Promise.resolve().then(() => (init_session(), session_exports));
     run4();
     return 0;
@@ -59336,14 +61168,14 @@ async function main(ported2, native) {
     const { rpcDispatch: rpcDispatch2 } = await Promise.resolve().then(() => (init_daemon_rpc(), daemon_rpc_exports));
     return rpcDispatch2(native);
   }
-  if (process14.argv[2] !== "hook") return runCommand(process14.argv.slice(2), ported2, native);
+  if (process15.argv[2] !== "hook") return runCommand(process15.argv.slice(2), ported2, native);
   return hook();
 }
 function hook() {
-  const subcommand = process14.argv[3];
+  const subcommand = process15.argv[3];
   if (subcommand === "lifecycle") return lifecycleHook();
   if (subcommand === "pre-tool-use") return preToolUseHook();
-  if (process14.argv.length === 4) {
+  if (process15.argv.length === 4) {
     if (subcommand === "probe") return probe();
     if (subcommand === "-h" || subcommand === "--help") {
       console.log(hookUsage);
@@ -59366,18 +61198,18 @@ import { writeSync as writeSync6 } from "node:fs";
 
 // src/slice-router/failure-note.ts
 init_discovery_guard();
-import { closeSync as closeSync14, constants as constants16, openSync as openSync13, readdirSync as readdirSync5, rmSync as rmSync4 } from "node:fs";
+import { closeSync as closeSync15, constants as constants17, openSync as openSync14, readdirSync as readdirSync5, rmSync as rmSync4 } from "node:fs";
 import { join as join20 } from "node:path";
 
 // src/slice-router/record.ts
 init_regex();
 import {
-  closeSync as closeSync12,
-  constants as constants14,
-  fstatSync as fstatSync11,
+  closeSync as closeSync13,
+  constants as constants15,
+  fstatSync as fstatSync12,
   lstatSync as lstatSync12,
   mkdirSync as mkdirSync6,
-  openSync as openSync11,
+  openSync as openSync12,
   readdirSync as readdirSync3,
   readFileSync as readFileSync14,
   rmSync as rmSync3,
@@ -59394,32 +61226,31 @@ var STATIC_REASON_JSON = String.raw`[
   "--now form needs Python", "--now has invalid offset", "--now invalid", "--now is not a string", "--now is not a valid date",
   "--now is not a valid time", "--now needs Python", "--now needs argparse", "--now needs the oracle",
   "--now without an explicit ledger location", "--phase with --claim is refused", "--ref URL needs Python", "--ref URL needs argparse",
-  "--ref needs Python", "--repo is not a directory", "--repo-dir is not the top of a checkout", "--resolves is not ported",
-  "--resolves membership outside a container", "--resolves membership outside a list", "--resolves membership outside a list of run IDs",
-  "--rubric off a select", "--select --ref URL needs Python", "--select help needs Python", "--select needs Python",
-  "--selection reads the selection receipts", "--ui needs Python", "AO_ENGINE conflicts", "AO_ENGINE needs a repair",
-  "AO_LEDGER_INDEX is invalid", "AO_NATIVE conflicts", "AO_NATIVE needs a repair", "Claude OAuth credential needs Python",
-  "Claude cache fetch time outside UTC range", "Claude currency precision needs Python", "Claude spend amount needs Python",
-  "Claude usage ISO week date needs Python", "Claude usage cache timestamp outside UTC range", "Claude usage clock outside UTC range",
-  "Claude usage headers need Python transport", "Claude usage response needs Python transport", "Claude usage response needs a mapping",
-  "Claude usage transport needs Python", "Claude usage utilization needs Python", "Codex JSON number needs Python",
-  "Codex abort reason needs Python", "Codex active plan selection needs Python", "Codex error code needs Python",
-  "Codex errors need Python", "Codex event kind needs Python", "Codex input access needs Python", "Codex input link needs Python",
-  "Codex input path form needs Python", "Codex path needs Python", "Codex relative reset range needs Python", "Codex rollout",
-  "Codex rollout encoding needs Python", "Codex session IDs need Python", "Codex sessions access needs Python",
-  "Codex sessions depth needs Python", "Codex sessions entry disappeared", "Codex sessions traversal needs Python",
-  "Codex skipped rollout notes need Python", "Codex timestamp needs Python", "Codex turn ID needs Python", "GIT_* variables need Python",
-  "GIT_* variables set", "Git ancestry changed during select", "Git ancestry has no readable HEAD", "Git ancestry is not readable",
-  "Git ancestry paths are not readable", "Git loose object appeared during lookup", "Git loose object is not readable",
-  "Git object lookup failed", "Git objects path is not readable", "Git output is not valid UTF-8",
-  "Git state variables need Python before selecting repository policy", "Git stderr may not be valid UTF-8", "High risk diagnostics",
-  "High risk rule", "ISO week date", "JSON envelope", "JSON integer beyond 2**53", "JSON nests too deep to decide Python's RecursionError",
-  "JSON page of a paused or dispatched plan", "JSON page past the byte budget", "JSON refusals are Python's", "JSON report needs Python",
-  "JSON value needs Python", "Known failures diagnostics or Python re", "Merged-result check", "Merged-result env",
-  "NUL byte cannot come from a shell", "Python before 3.12 reads this remote port with int()",
-  "Python compares astral characters by code point", "Python compares these JSON containers",
-  "Python expands and normalizes this adapter path", "Python fails joining these pending checks", "Python names an unsafe lock sidecar",
-  "Python names this lock file error with os.strerror", "Python numbers this signal; node cannot",
+  "--ref needs Python", "--repo is not a directory", "--repo spelling needs Python", "--repo-dir is not the top of a checkout",
+  "--resolves is not ported", "--resolves membership outside a container", "--resolves membership outside a list",
+  "--resolves membership outside a list of run IDs", "--rubric off a select", "--select --ref URL needs Python",
+  "--select help needs Python", "--select needs Python", "--selection reads the selection receipts", "--ui needs Python",
+  "AO_LEDGER_INDEX is invalid", "Claude OAuth credential needs Python", "Claude cache fetch time outside UTC range",
+  "Claude currency precision needs Python", "Claude spend amount needs Python", "Claude usage ISO week date needs Python",
+  "Claude usage cache timestamp outside UTC range", "Claude usage clock outside UTC range", "Claude usage headers need Python transport",
+  "Claude usage response needs Python transport", "Claude usage response needs a mapping", "Claude usage transport needs Python",
+  "Claude usage utilization needs Python", "Codex JSON number needs Python", "Codex abort reason needs Python",
+  "Codex active plan selection needs Python", "Codex error code needs Python", "Codex errors need Python", "Codex event kind needs Python",
+  "Codex input access needs Python", "Codex input link needs Python", "Codex input path form needs Python", "Codex path needs Python",
+  "Codex relative reset range needs Python", "Codex rollout", "Codex rollout encoding needs Python", "Codex session IDs need Python",
+  "Codex sessions access needs Python", "Codex sessions depth needs Python", "Codex sessions entry disappeared",
+  "Codex sessions traversal needs Python", "Codex skipped rollout notes need Python", "Codex timestamp needs Python",
+  "Codex turn ID needs Python", "GIT_* variables need Python", "GIT_* variables set", "Git ancestry changed during select",
+  "Git ancestry has no readable HEAD", "Git ancestry is not readable", "Git ancestry paths are not readable",
+  "Git loose object appeared during lookup", "Git loose object is not readable", "Git object lookup failed",
+  "Git objects path is not readable", "Git output is not valid UTF-8", "Git state variables need Python before selecting repository policy",
+  "Git stderr may not be valid UTF-8", "High risk diagnostics", "High risk rule", "ISO week date", "JSON envelope",
+  "JSON integer beyond 2**53", "JSON nests too deep to decide Python's RecursionError", "JSON page of a paused or dispatched plan",
+  "JSON page past the byte budget", "JSON refusals are Python's", "JSON report needs Python", "JSON value needs Python",
+  "Known failures diagnostics or Python re", "Merged-result check", "Merged-result env", "NUL byte cannot come from a shell",
+  "Python before 3.12 reads this remote port with int()", "Python compares astral characters by code point",
+  "Python compares these JSON containers", "Python expands and normalizes this adapter path", "Python fails joining these pending checks",
+  "Python names an unsafe lock sidecar", "Python names this lock file error with os.strerror", "Python numbers this signal; node cannot",
   "Python opens a --forge-state that is not text", "Python output is not UTF-8", "Python prints the assets error",
   "Python raises AttributeError without a range", "Python raises AttributeError without issues",
   "Python raises KeyError for a range without head or base_ref", "Python raises KeyError for a reviewed range without head or base_ref",
@@ -59446,42 +61277,43 @@ var STATIC_REASON_JSON = String.raw`[
   "Python's version decides a bracketed remote host", "Python's version decides a malformed bracketed remote host",
   "Python's version decides a remote host's zone", "Python's version or Unicode tables decide this remote URL",
   "Python's version words a receipt it cannot decode", "Repo-name needs Python", "Review-options", "Skill-version",
-  "Supervision policy needs Python", "TZ differs", "TZ differs from process TZ", "TZ mismatch", "Thread harnesses column",
-  "UI family preference", "UNEXECUTED items need str.isprintable", "UNEXECUTED waiver items need str.isprintable",
-  "URL ledger key requires Python _input_ref", "URL recovery", "URL text needs Python", "UTC offset with seconds",
-  "Unicode --select coordination needs Python", "Unicode --select path needs Python", "YAML needs Python", "YAML node syntax", "__proto__",
-  "__proto__ key", "_capacity_models", "_landing_retry_command", "_parse_pme needs str.isprintable and str.isspace",
-  "_parse_pme reads str.isprintable and str.strip", "_strip_effort reads str.strip", "a --repo-dir below the checkout root needs Python",
-  "a --retry-removed that is not text", "a Git argument holds NUL or a lone surrogate",
-  "a GitHub one-call landing without its linked issues", "a GitHub target that is not text", "a JSON number JSON.parse may have rounded",
-  "a JSON object whose key order JavaScript changes", "a URL can draw an advisory", "a \u0060..\u0060 in a home path needs Python",
-  "a blank or very long ref", "a blank ref", "a blank repository name", "a blocking count past 2**53", "a body that is not text",
-  "a capped note list", "a catalog index is stale", "a catalog model has no id", "a catalog model is not a mapping",
-  "a catalog model without a text id", "a catalog section is not a mapping", "a changed correction cycle has a final verdict",
-  "a conditional grant target", "a cooldown ends at another offset", "a coordinator override warning", "a correction cycle",
-  "a counter needs Python integers", "a dangling account link needs Python", "a date is not text",
-  "a decision records a gate and a ledger row", "a decision route names another plan's row", "a decision without its cycle",
-  "a default branch Python would ask the remote for", "a fast service tier", "a fast service tier needs Python",
-  "a file is too large to read here", "a final range receipt", "a final review needs the full range", "a final-review implementer verdict",
-  "a finding total past 2**53", "a fix command value is not a string", "a float JSON gives back as an int or not at all",
-  "a float in a review round needs Python", "a follow-up may be due", "a follow-up ref needs Python", "a follow-up thread needs Python",
-  "a follow-up would be written", "a followup contains an integral decimal", "a gap past the calendar", "a grant condition", "a group name",
+  "Supervision policy needs Python", "T3 export has terminal runs", "T3 export is missing", "T3 export needs Python",
+  "T3 source needs Python", "TZ differs", "TZ differs from process TZ", "TZ mismatch", "Thread harnesses column", "UI family preference",
+  "UNEXECUTED items need str.isprintable", "UNEXECUTED waiver items need str.isprintable", "URL ledger key requires Python _input_ref",
+  "URL recovery", "URL text needs Python", "UTC offset with seconds", "Unicode --select coordination needs Python",
+  "Unicode --select path needs Python", "YAML needs Python", "YAML node syntax", "__proto__", "__proto__ key", "_capacity_models",
+  "_landing_retry_command", "_parse_pme needs str.isprintable and str.isspace", "_parse_pme reads str.isprintable and str.strip",
+  "_strip_effort reads str.strip", "a --repo-dir below the checkout root needs Python", "a --retry-removed that is not text",
+  "a Git argument holds NUL or a lone surrogate", "a GitHub one-call landing without its linked issues", "a GitHub target that is not text",
+  "a JSON number JSON.parse may have rounded", "a JSON object whose key order JavaScript changes", "a URL can draw an advisory",
+  "a \u0060..\u0060 in a home path needs Python", "a blank or very long ref", "a blank ref", "a blank repository name",
+  "a blocking count past 2**53", "a body that is not text", "a capped note list", "a catalog index is stale", "a catalog model has no id",
+  "a catalog model is not a mapping", "a catalog model without a text id", "a catalog section is not a mapping",
+  "a changed correction cycle has a final verdict", "a conditional grant target", "a cooldown ends at another offset",
+  "a coordinator override warning", "a correction cycle", "a counter needs Python integers", "a dangling account link needs Python",
+  "a date is not text", "a decision records a gate and a ledger row", "a decision route names another plan's row",
+  "a decision without its cycle", "a default branch Python would ask the remote for", "a fast service tier",
+  "a fast service tier needs Python", "a file is too large to read here", "a final range receipt", "a final review needs the full range",
+  "a final-review implementer verdict", "a finding total past 2**53", "a fix command value is not a string",
+  "a float JSON gives back as an int or not at all", "a float in a review round needs Python", "a follow-up may be due",
+  "a follow-up ref needs Python", "a follow-up thread needs Python", "a follow-up would be written",
+  "a followup contains an integral decimal", "a gap past the calendar", "a grant condition", "a group name",
   "a harness alias needs resolution", "a harness overlay sets retro", "a head that is not text", "a held dispatch-check awaits resolution",
   "a kind", "a known check name too long for a JS regex", "a launch resolves models and writes state", "a ledger URL ref needs Python",
   "a ledger path is a link or unreadable", "a ledger path is not a plain file", "a ledger provider alias needs resolution",
   "a ledger repository with a path needs Python", "a ledger row needs Python", "a live range that is not a dict",
   "a local catalog needs Python", "a local plan may move its rounds here", "a malformed review round",
-  "a malformed review round needs Python", "a manual reset may be offered", "a measured cost minimum",
-  "a merge_queue_checks policy that is not text", "a model ID that is not text", "a model has no string id",
+  "a malformed review round needs Python", "a manual reset may be offered", "a manual run needs Python to check archived usage",
+  "a measured cost minimum", "a merge_queue_checks policy that is not text", "a model ID that is not text", "a model has no string id",
   "a model spelling is not a string", "a model spelling outside ASCII needs Python's str methods", "a name",
   "a name holds text Python may read differently", "a need", "a non-ASCII --head", "a non-ASCII effort",
   "a non-ASCII repr follows Python's Unicode tables", "a one-call range field that is not text", "a one-call target that is not text",
   "a parent segment needs Python's realpath", "a path form needs Python", "a path is not UTF-8", "a path with .. needs Python",
-  "a pause lists child threads", "a pause lists due followups", "a paused plan has a thread snapshot", "a paused plan has legacy item rows",
-  "a paused plan needs Python", "a pending grant", "a pending select gate would resolve", "a plan file named .md has no slug",
+  "a pause lists child threads", "a paused plan has a thread snapshot", "a paused plan has legacy item rows", "a paused plan needs Python",
+  "a pending grant", "a pending select gate would resolve", "a plan file named .md has no slug",
   "a plan may name the coordinator for the switch", "a plan may pause this item", "a plan may pause this ref",
   "a plan that names this ref needs Python", "a policy Land that is not text", "a policy version is not readable", "a policy without Land",
-  "a priced model needs Python", "a provider cap or manual reset needs Python", "a provider id outside ASCII needs str.strip",
+  "a priced model needs Python", "a provider", "a provider cap or manual reset needs Python", "a provider id outside ASCII needs str.strip",
   "a provider is not a mapping", "a provider name to quote", "a provider needs the full check", "a provider without an ID",
   "a qualifying review that is not a dict", "a quarantined capability needs Python", "a quota group needs the catalog match",
   "a range commit that is not text", "a range without a final review", "a read target that is not text",
@@ -59508,8 +61340,8 @@ var STATIC_REASON_JSON = String.raw`[
   "after_cap_nonblocking", "after_cap_nonblocking is not a list", "age form needs Python", "alias hold needs Python",
   "alias repo key needs Python", "aliased repository name needs Python", "all excluded item may write a gate", "allow_authorized_exception",
   "alt-unbound-dirty", "alternate Git object environment", "alternate graft or shallow file", "ambiguous final worker binding",
-  "ambiguous provider alias", "ambiguous review base", "an advisory would shorten the ref", "an ambiguous provider alias",
-  "an approval names no model", "an approval needs Python's report", "an approved range that is not a dict",
+  "ambiguous pacing reset offset", "ambiguous provider alias", "ambiguous review base", "an advisory would shorten the ref",
+  "an ambiguous provider alias", "an approval names no model", "an approval needs Python's report", "an approved range that is not a dict",
   "an attestation signal that is not text", "an empty path needs Python", "an empty pool flag", "an empty thread ID needs Python",
   "an encoded label needs Python", "an encoded run ID", "an encoded turn ID needs Python", "an encoded worker turn",
   "an event other than a review turn", "an evidence store may be on PATH", "an incomplete session file", "an invalid Retro policy value",
@@ -59520,45 +61352,46 @@ var STATIC_REASON_JSON = String.raw`[
   "an unknown policy key warns with the install's update command", "an unreadable Retro policy", "an unreadable policy",
   "an unverified number's own rounds mark the row", "an unverified number's own rounds print an advisory",
   "another repository's row has an advisory of its own", "approval refresh defers to Python", "approvals need Python's report",
-  "archive changed during scan", "archive number cannot be rendered exactly", "archive number needs Python", "argparse choice",
-  "argparse decides", "argparse gives --target as text", "argparse suggests a command with the script path", "argparse words this refusal",
+  "archive changed during scan", "archive disappeared", "archive is not UTF-8", "archive lines need Python",
+  "archive number cannot be rendered exactly", "archive number needs Python", "argparse choice", "argparse decides",
+  "argparse gives --target as text", "argparse suggests a command with the script path", "argparse words this refusal",
   "argument holds text Python may read differently", "argument needs argparse", "assets", "assets are not a mapping",
   "assets are not valid UTF-8", "assets are too large for native probe", "assets cannot be read", "assets changed during the probe",
   "assets contain BOM", "assets contain CR", "assets could not be parsed", "assets directory is a link or file",
   "assets directory unreadable", "assets file is Python's to report", "assets file is a link or special file", "assets has followups",
   "assets hold a section that is not modelled", "assets hold control characters", "assets key form", "assets lock needs Python",
-  "assets need Python to read", "assets need plain ASCII", "assets path form", "assets path needs Python", "assets path needs expansion",
-  "assets present or unreadable", "assets shape", "assets target error", "assets target unreadable", "assets text form",
-  "assets use YAML node syntax", "assets, plans or ledger present or unreadable", "assets/assets.example.yaml", "astral JSON key",
-  "astral alias name", "astral key in digest", "astral stratum ordering needs Python", "audit vanished", "author_family",
-  "auto-fetched commits", "auto_activating_exclude", "available display text needs Python", "avoided model", "backlog Git read failed",
-  "backlog checkout identity needs Python", "backlog clock needs Python", "backlog directory is unreadable", "backlog file needs Python",
-  "backlog ledger exceeds the read bound", "backlog path needs Python", "backlog policy directory needs Python",
-  "backlog ranking needs Python", "bad YAML", "bad _limit_run", "bad cap_decision", "bad group", "bad items", "bad map key",
-  "bad wait-checks deadline", "base", "base is not a string", "base ref", "base_ref", "bigint", "blank --select path needs Python",
-  "blank path", "blank path needs Python", "blank path option", "blank ref", "blocking delta without coverage",
-  "board JSON decision history needs Python", "board JSON flag combination needs Python", "board JSON item hold scope needs Python",
-  "board JSON ledger advisories need Python", "board JSON pagination needs Python", "board JSON refusals need Python",
-  "board JSON thread order needs Python", "board JSON timestamp needs Python", "board publish writes a file",
-  "board.forge_batch_size is set", "board.nudge_timezone needs Python", "board.thread_id_max_chars is not the default",
-  "bound final review", "bound needs argparse", "bound orchestrator receipt", "bound receipt carries worker",
-  "brief engine refused the check", "bypass_severity", "cached capability evidence needs Python", "cached float", "cached key",
-  "cached number", "cached value", "calibration environment needs Python", "calibration evidence gate boundary needs Python",
-  "calibration input needs Python", "calibration numeric settings need Python", "calibration preferences need Python",
-  "calibration replay band boundary needs Python", "calibration rounding boundary needs Python", "caller TZ differs from process TZ",
-  "cannot parse gate timestamp", "cannot unpack None", "cap author conflict", "cap author family", "cap author history", "cap author model",
-  "cap author name", "cap author range", "cap author scope", "cap author spelling", "cap automatic merge", "cap candidate",
-  "cap correction coordinates", "cap decision", "cap families", "cap final range", "cap history", "cap history is in P5",
-  "cap identity projection", "cap ledger snapshot", "cap legacy association", "cap patch range", "cap replacement needs full SHAs",
-  "cap repository transfer", "cap step is handled in P5", "cap version unavailable",
-  "capabilities JSON implies harness t3 over CODEX_THREAD_ID", "capability evidence needs Python", "capacity classification changed",
-  "capped notes", "captured discovery cannot be admitted", "captured discovery is too large to read back", "carried delta",
-  "casefold needs Python", "catalog and assets checks need Python", "catalog family needs Python", "catalog model spelling needs Python",
-  "catalog.local.yaml needs Python", "catalog.yaml", "chain state", "chain_plan advisory", "changed-base post-cap patch hold needs Python",
-  "changelog_fragment_dir is not a string", "check verification", "checkout is not a directory", "checkout missing or unreadable",
-  "checkout path needs Python", "checkout path needs argparse", "checkout policy or bare repository present",
-  "checkout present or unreadable", "checkout realpath failed", "checkout root", "checkout root needs Python",
-  "child health needs its ledger", "claim", "claims need Python equality", "clean contained finding",
+  "assets markup needs Python", "assets need Python to read", "assets need plain ASCII", "assets path form", "assets path needs Python",
+  "assets path needs expansion", "assets present or unreadable", "assets shape", "assets structure needs Python", "assets target error",
+  "assets target unreadable", "assets text form", "assets use YAML node syntax", "assets, plans or ledger present or unreadable",
+  "assets/assets.example.yaml", "astral JSON key", "astral alias name", "astral key in digest", "astral stratum ordering needs Python",
+  "audit vanished", "author_family", "auto-fetched commits", "auto_activating_exclude", "available display text needs Python",
+  "avoided model", "backlog Git read failed", "backlog checkout identity needs Python", "backlog clock needs Python",
+  "backlog directory is unreadable", "backlog file needs Python", "backlog ledger exceeds the read bound", "backlog path needs Python",
+  "backlog policy directory needs Python", "backlog ranking needs Python", "bad YAML", "bad _limit_run", "bad cap_decision", "bad group",
+  "bad items", "bad map key", "bad wait-checks deadline", "base", "base is not a string", "base ref", "base_ref", "bigint",
+  "blank --select path needs Python", "blank path", "blank path needs Python", "blank path option", "blank ref",
+  "blocking delta without coverage", "board JSON decision history needs Python", "board JSON flag combination needs Python",
+  "board JSON item hold scope needs Python", "board JSON ledger advisories need Python", "board JSON pagination needs Python",
+  "board JSON refusals need Python", "board JSON thread order needs Python", "board JSON timestamp needs Python",
+  "board publish writes a file", "board.forge_batch_size is set", "board.nudge_timezone needs Python",
+  "board.thread_id_max_chars is not the default", "bound final review", "bound needs argparse", "bound orchestrator receipt",
+  "bound receipt carries worker", "brief engine refused the check", "bulk options need Python", "bypass_severity",
+  "cached capability evidence needs Python", "cached float", "cached key", "cached number", "cached value",
+  "calibration environment needs Python", "calibration evidence gate boundary needs Python", "calibration input needs Python",
+  "calibration numeric settings need Python", "calibration preferences need Python", "calibration replay band boundary needs Python",
+  "calibration rounding boundary needs Python", "caller TZ differs from process TZ", "cannot parse gate timestamp", "cannot unpack None",
+  "cap author conflict", "cap author family", "cap author history", "cap author model", "cap author name", "cap author range",
+  "cap author scope", "cap author spelling", "cap automatic merge", "cap candidate", "cap correction coordinates", "cap decision",
+  "cap families", "cap final range", "cap history", "cap history is in P5", "cap identity projection", "cap ledger snapshot",
+  "cap legacy association", "cap patch range", "cap replacement needs full SHAs", "cap repository transfer", "cap step is handled in P5",
+  "cap version unavailable", "capabilities JSON implies harness t3 over CODEX_THREAD_ID", "capability evidence needs Python",
+  "capacity classification changed", "capped notes", "captured discovery cannot be admitted",
+  "captured discovery is too large to read back", "carried delta", "casefold needs Python", "catalog and assets checks need Python",
+  "catalog family needs Python", "catalog model spelling needs Python", "catalog.local.yaml needs Python", "catalog.yaml", "chain state",
+  "chain_plan advisory", "changed-base post-cap patch hold needs Python", "changelog_fragment_dir is not a string",
+  "checkout is not a directory", "checkout missing or unreadable", "checkout path needs Python", "checkout path needs argparse",
+  "checkout policy or bare repository present", "checkout present or unreadable", "checkout realpath failed", "checkout root",
+  "checkout root needs Python", "child health needs its ledger", "claim", "claims need Python equality", "clean contained finding",
   "closing the item retires its dispatch receipts", "clr-proto", "codex", "codex harness defers to Python", "column needs Python",
   "command needs argparse", "command not ported", "commit SHA", "compare cache needs Python", "comparison preferences need Python",
   "comparison wall clock needs Python", "competing delta qualification", "competing resets need Python", "complete outcome text",
@@ -59606,19 +61439,19 @@ var STATIC_REASON_JSON = String.raw`[
   "flag takes no value", "flag value", "flag value needs argparse", "flattened target", "float", "float JSON", "float Surface",
   "float expire_after_days needs Python", "float formatting may differ from Python", "float in assets digest", "float needs Python",
   "flow-style followups", "flow-style providers", "followup emergency approvals", "followup kind needs Python",
-  "followup ref needs Python's str()", "followup-association", "followups defer", "followups is not a list", "followups need Python",
-  "followups outside the editable section", "followups path needs caller cwd", "forge cache needs Python", "format", "fractional offset",
-  "fresh_reviewer prints a fresh select", "friction default needs Python", "friction defaults come from policy",
-  "friction flag needs Python", "friction line numbers need Python", "friction signature token", "from_report",
-  "fromisoformat reads this ts alone", "full review over delta history", "gate detail needs _clean_note", "gate digest of a number",
-  "gate index is not a plain file", "gate index is not a readable plain file", "gate index needs Python",
+  "followup offers need Python", "followup ref needs Python's str()", "followup-association", "followups defer", "followups is not a list",
+  "followups need Python", "followups outside the editable section", "followups path needs caller cwd", "forge cache needs Python",
+  "format", "fractional offset", "fresh_reviewer prints a fresh select", "friction default needs Python",
+  "friction defaults come from policy", "friction flag needs Python", "friction line numbers need Python", "friction signature token",
+  "from_report", "fromisoformat reads this ts alone", "full review over delta history", "gate detail needs _clean_note",
+  "gate digest of a number", "gate index is not a plain file", "gate index is not a readable plain file", "gate index needs Python",
   "gate retry timestamp needs Python", "gh", "gh would read stdin (Python's, an empty pipe here) or an unstable file", "git",
   "git common directory is not UTF-8", "git environment needs Python", "git or retry_dispatch decides another range",
   "git remote timed out", "git timed out", "group quota window", "groups", "handback harness preferences need Python",
   "handback observation needs Python", "handback query may update the ledger projection", "handback timestamp needs Python",
-  "handler failed:", "harness cell needs Python", "harness choice needs argparse", "harness ledger preferences",
-  "harness overlay can change the preferences", "harness overlays", "harness overlays need Python", "harness preference overlays",
-  "harness preferences need Python", "harness preferences need Python for followup listing", "harness provider or alias override",
+  "handler failed:", "harness cell needs Python", "harness choice needs argparse", "harness ledger preferences", "harness overlays",
+  "harness overlays need Python", "harness preference overlays", "harness preferences need Python",
+  "harness preferences need Python for followup listing", "harness provider or alias override", "harness provider overrides need Python",
   "harness thread env present", "harnesses overlay", "head", "head is not a string", "help needs Python", "holding records a ledger row",
   "home directory", "home directory needs Python", "home directory unknown", "home folder not in the environment", "home path",
   "host id lock needs Python", "host id needs Python", "host report", "hygiene_paths is not ported", "identity corrections need Python",
@@ -59641,7 +61474,7 @@ var STATIC_REASON_JSON = String.raw`[
   "issue flow needs Python", "issue reference needs Python casefold", "item --json reads a plan the port does not model",
   "item ID needs Python", "item mode", "item resume needs a printable item ID", "item resume needs remaining scope lookup",
   "item resume needs scope lookup", "item resume of a missing plan", "item resume without Current state",
-  "item selection needs discovery refresh", "join", "label truncation needs Python", "land-check --plan is not ported",
+  "item selection needs discovery refresh", "join", "kind", "label truncation needs Python", "land-check --plan is not ported",
   "land-check without --risk", "land-check's input is its target", "landing checkout redirects through ..", "landing inputs changed",
   "landing repository identity changed", "large finding count", "large metric needs Python", "large metric sum",
   "large receipt TTL needs Python", "large receipt needs Python", "large replay integer needs Python", "large token count",
@@ -59661,31 +61494,31 @@ var STATIC_REASON_JSON = String.raw`[
   "ledger row needs Python", "ledger row needs Python to read", "ledger stream was not drained to EOF",
   "ledger symlink needs gate index resolution", "ledger timestamp needs Python", "ledger timestamp needs Python precision",
   "ledger unreadable", "ledger.rotate_bytes needs Python", "legacy binding", "legacy plan items need Python",
-  "legacy ref collision needs Python", "legacy table needs Python", "legacy thread snapshots need Python",
+  "legacy ref collision needs Python", "legacy table needs Python", "legacy thread snapshots need Python", "link target needs Python",
   "linked issue author runs port required", "linked plans need Python", "listing field needs Python", "live", "live attestation",
   "live probe cwd", "live probe sampling defers to Python", "local catalog cannot be inspected", "local catalog is not a plain file",
-  "local catalog keys need Python", "local plan", "local quirks change the standard tiers", "local review base",
-  "lock is a link, a special file or not private", "lock is not a regular file", "lock is unusable or busy",
+  "local catalog keys need Python", "local catalog needs Python", "local plan", "local quirks change the standard tiers",
+  "local review base", "lock is a link, a special file or not private", "lock is not a regular file", "lock is unusable or busy",
   "lock path is not a regular file", "lock path needs Python", "log-loss near an endpoint needs Python",
   "logging reads or writes the ledger", "lone surrogate", "lone surrogate in json output", "ls-remote stderr may not be valid UTF-8", "m",
   "malformed adjudication", "malformed final round shape", "malformed implementer offers", "malformed ledger row",
   "malformed trailing review-cap row", "malformed version receipt", "managed phase refs need Python", "manual reset pool without an id",
   "max_rounds", "max_rounds is not a number", "max_rounds is not a safe integer", "max_self_passes is not a number",
   "measured cost needs Python", "merge-resolution resolution history is not ported", "merge-tree --merge-base unsupported", "merges",
-  "metered pool", "metric differs between Python sum versions", "min_gap_hours", "missing --provider fallback defers to Python",
-  "missing --ref needs Python", "missing --repo directory needs Python", "missing Git ancestry paths", "missing HOME", "missing archive",
-  "missing assets file defers to Python", "missing cap binding", "missing cap selection cycle", "missing command", "missing delta run",
-  "missing followupDecision port", "missing followupInputs port", "missing item needs Python", "missing landingPreflight",
-  "missing or invalid target records gate hold", "missing owner, closed plan or invalid table records gate hold",
-  "missing plan records a gate hold", "missing preferences section", "missing provider", "missing receipt field",
-  "missing recovery text for _limit_run", "missing repo", "missing review history", "missing select inputs", "model", "model cost",
-  "model differs or is not in the catalog", "model display name needs the catalog", "model events need Python",
-  "model identity needs Python", "model preferences", "model preferences need Python", "model route needs Python",
-  "model strengths need Python", "models", "models.avoid needs Python", "multi-line flow followups", "multiline Owner thread",
-  "multiple delta destinations", "naive, date-only, or non-ISO --now", "name", "nested Owner thread bullet", "nested delta qualification",
-  "no Current state", "no Node to inspect the ledger lock", "no assets file", "no environment", "no final range coordinates",
-  "no offer meets the tier", "no read journal", "no remote proves the ref", "no review pass", "no review-cap decision",
-  "no reviewer meets the tier", "node hands this adapter to /bin/sh, and Python does not",
+  "metered history pacing needs Python", "metered pool", "metric differs between Python sum versions", "min_gap_hours",
+  "missing --provider fallback defers to Python", "missing --ref needs Python", "missing --repo directory needs Python",
+  "missing Git ancestry paths", "missing HOME", "missing archive", "missing assets file defers to Python", "missing cap binding",
+  "missing cap selection cycle", "missing command", "missing delta run", "missing followupDecision port", "missing followupInputs port",
+  "missing item needs Python", "missing landingPreflight", "missing or invalid target records gate hold",
+  "missing owner, closed plan or invalid table records gate hold", "missing plan records a gate hold", "missing preferences section",
+  "missing provider", "missing receipt field", "missing recovery text for _limit_run", "missing repo", "missing review history",
+  "missing select inputs", "model", "model cost", "model differs or is not in the catalog", "model display name needs the catalog",
+  "model events need Python", "model identity needs Python", "model preferences", "model preferences need Python",
+  "model route needs Python", "model strengths need Python", "models", "models.avoid needs Python", "multi-line flow followups",
+  "multiline Owner thread", "multiple delta destinations", "naive, date-only, or non-ISO --now", "name", "nested Owner thread bullet",
+  "nested delta qualification", "no Current state", "no Node to inspect the ledger lock", "no assets file", "no environment",
+  "no final range coordinates", "no offer meets the tier", "no read journal", "no remote proves the ref", "no review pass",
+  "no review-cap decision", "no reviewer meets the tier", "node hands this adapter to /bin/sh, and Python does not",
   "node would pass or order this variable otherwise", "non-ASCII --base", "non-ASCII Repo-name", "non-ASCII UNEXECUTED item",
   "non-ASCII approval URL", "non-ASCII argument", "non-ASCII cap identity", "non-ASCII cap input", "non-ASCII conversation ID",
   "non-ASCII delivery", "non-ASCII diff path needs Python", "non-ASCII digits", "non-ASCII executed model", "non-ASCII expected",
@@ -59724,42 +61557,45 @@ var STATIC_REASON_JSON = String.raw`[
   "orchestrator selection flags need Python", "other ledger preferences change what is written", "other rows name the pull request",
   "other rows name the requested item", "over pace", "owner approval needs the review pointer rules", "owner lock is not a regular file",
   "owner lock needs Python", "owner lock or write failed before replace", "owner state changed concurrently",
-  "owner_question_reminder_hours needs Python", "partial or unreadable Git configuration", "partitioned model shadowed by earlier group",
+  "owner_question_reminder_hours needs Python", "pacing environment unavailable", "pacing group name needs Python",
+  "pacing percentage needs Python", "pacing projection format needs Python", "pacing reading age needs Python",
+  "pacing timestamp needs Python", "partial or unreadable Git configuration", "partitioned model shadowed by earlier group",
   "patch version comparison", "patch version comparison is not ported", "path Python would normalize", "path cannot be resolved",
   "path form", "path form needs Python", "path identity changed during read", "path needs Python", "path spelling needs Python",
-  "path text needs Python", "path unreadable", "pause records need ref matching", "pause records over repeated item IDs need Python",
-  "pause records over this plan need Python", "pause records present", "pause snapshot needs Python",
-  "pause state may precede --available @file error", "pause state needs Python", "paused forge ref needs Python",
-  "paused thread matching needs Python", "per-harness settings", "plan", "plan changed", "plan changed or read short",
-  "plan directory cannot be opened for sync", "plan files attribute threads", "plan forge range exceeds the read bound",
-  "plan forge reference needs Python", "plan implementer arguments", "plan is a dangling link or unreadable",
-  "plan is not a bare name that is absent", "plan is not a plain file", "plan is not a plain file of sane size",
-  "plan is not a small regular file", "plan is not readable UTF-8", "plan item paused", "plan item review hold or advisory",
-  "plan lock is busy, a link, a special file or not private", "plan name is a dangling link or unreadable", "plan name needs Python",
-  "plan outside the scanned folder", "plan owners need Python", "plan path needs Python", "plan pause URL needs Python",
-  "plan snapshots need Python", "plan text needs Python", "plan unreadable for a reason other than absence",
-  "plan, ref and checkout required", "plans directory unreadable", "plans folder cannot be listed",
-  "plans folder is not a readable directory", "plans or a local catalog need Python", "plans or a split ledger present",
-  "plans or ledger present", "plans.state is not markdown", "policies", "policy errors may warn", "policy ref needs Python",
-  "pool cap past 2**53", "pool caps need Python", "pool probe home defers to Python", "positional", "positional after a flag",
-  "positional needs argparse", "positional or short flag needs argparse", "post-cap range unavailable", "post_cap_fix_review",
-  "post_cap_fix_review is not a string", "post_cap_fix_review=once is not ported", "potentially ready followup defers to Python",
-  "preferences is not a mapping", "preferences need Python", "preferences.ledger is not a mapping", "preferences.prod_remote",
-  "preferences.review.repo_transfers requires Python", "prior reviewed base", "probe --available needs discovery",
-  "probe follow-ups need Python", "probe follow-ups or approvals need Python", "probe home", "probe kind needs Python",
-  "probe needs --capabilities", "probe needs an existing plain assets file", "probe option needs argparse or the Python probe",
-  "probe path needs Python", "probe path needs Python path resolution", "probe value needs argparse", "prod-check --ledger needs argparse",
-  "prod-check --now needs Python", "prod-check Git checkout root needs Python", "prod-check Git tracing may write files",
-  "prod-check argument needs Python", "prod-check assets path needs Python", "prod-check checkout needs argparse",
-  "prod-check checkout path needs Python", "prod-check complex Prod pattern", "prod-check empty path option needs argparse",
+  "path text needs Python", "path unreadable", "pause", "pause records need ref matching",
+  "pause records over repeated item IDs need Python", "pause records over this plan need Python", "pause records present",
+  "pause snapshot needs Python", "pause state may precede --available @file error", "pause state needs Python",
+  "paused forge ref needs Python", "paused thread matching needs Python", "per-harness settings", "plan", "plan changed",
+  "plan changed or read short", "plan directory cannot be opened for sync", "plan files attribute threads",
+  "plan forge range exceeds the read bound", "plan forge reference needs Python", "plan implementer arguments",
+  "plan is a dangling link or unreadable", "plan is not a bare name that is absent", "plan is not a plain file",
+  "plan is not a plain file of sane size", "plan is not a small regular file", "plan is not readable UTF-8", "plan item paused",
+  "plan item review hold or advisory", "plan lock is busy, a link, a special file or not private",
+  "plan name is a dangling link or unreadable", "plan name needs Python", "plan outside the scanned folder", "plan owners need Python",
+  "plan path needs Python", "plan pause URL needs Python", "plan snapshots need Python", "plan text needs Python",
+  "plan unreadable for a reason other than absence", "plan, ref and checkout required", "plans directory unreadable",
+  "plans folder cannot be listed", "plans folder is not a readable directory", "plans or a local catalog need Python",
+  "plans or a split ledger present", "plans or ledger present", "plans.state is not markdown", "policies", "policy errors may warn",
+  "policy ref needs Python", "pool cap past 2**53", "pool caps need Python", "pool probe home defers to Python", "positional",
+  "positional after a flag", "positional needs argparse", "positional or short flag needs argparse", "post-cap range unavailable",
+  "post_cap_fix_review", "post_cap_fix_review is not a string", "post_cap_fix_review=once is not ported",
+  "potentially ready followup defers to Python", "preferences is not a mapping", "preferences need Python",
+  "preferences.ledger is not a mapping", "preferences.prod_remote", "preferences.review.repo_transfers requires Python",
+  "prior reviewed base", "probe --available needs discovery", "probe follow-ups need Python", "probe follow-ups or approvals need Python",
+  "probe home", "probe kind needs Python", "probe needs --capabilities", "probe needs an existing plain assets file",
+  "probe option needs argparse or the Python probe", "probe path needs Python", "probe path needs Python path resolution",
+  "probe value needs argparse", "prod-check --ledger needs argparse", "prod-check --now needs Python",
+  "prod-check Git checkout root needs Python", "prod-check Git tracing may write files", "prod-check argument needs Python",
+  "prod-check assets path needs Python", "prod-check checkout needs argparse", "prod-check checkout path needs Python",
+  "prod-check complex Prod pattern", "prod-check empty path option needs argparse",
   "prod-check landed verification may write gate telemetry", "prod-check non-ASCII policy field",
   "prod-check observation-window writes gate telemetry", "prod-check pending-land writes gate telemetry",
   "prod-check prod-approval writes gate telemetry", "prod-check prod-policy writes gate telemetry", "prod-check timestamp needs Python",
   "prod-check timestamp outside microsecond range", "promote reads the target's High risk rules", "provider IDs", "provider aliases",
-  "provider aliases by harness", "provider ids", "provider layout needs Python", "provider layout overlays the preferences",
-  "provider mapping needs Python", "provider or effort differs or needs approval", "provider quota refresh needs Python",
-  "provider quota window", "provider sampling needs Python", "provider validation may warn", "providers", "providers is not a list",
-  "providers layout error", "providers repeat an ID", "providers shape", "quality preferences need Python",
+  "provider aliases by harness", "provider ids", "provider layout needs Python", "provider mapping needs Python",
+  "provider or effort differs or needs approval", "provider quota refresh needs Python", "provider quota window",
+  "provider sampling needs Python", "provider validation may warn", "providers", "providers is not a list", "providers layout error",
+  "providers repeat an ID", "providers shape", "quality preferences need Python", "quality signal needs Python",
   "quality-event shares need Python", "quantile differs between Python sum versions", "quota history ISO week date needs Python",
   "quota history archive needs Python", "quota history host identity needs an absolute PATH", "quota history reset outside UTC range",
   "quota ledger", "quota ledger layout", "quota ledger rotation", "quota sample clock needs Python", "quota sampling interval changed",
@@ -59786,59 +61622,61 @@ var STATIC_REASON_JSON = String.raw`[
   "repository policy overrides worktree options", "repository policy present", "repository transfers", "repr",
   "repr of a flag outside ASCII", "repr of an implementer outside ASCII", "reserved sample annotation in assets", "reset out of range",
   "reset wall time falls in a DST gap", "reset zone database unavailable", "reset zone offset needs Python", "resolves holds a non-string",
-  "resolves is not a list", "result", "resume follow-up needs Python", "resume of another scope names the active pauses",
+  "resolves is not a list", "result", "resume", "resume follow-up needs Python", "resume of another scope names the active pauses",
   "retire: auto removes worktrees after the merge", "retro dispatch reservation needs Python", "retro land command", "retro lane",
   "retro lane glob", "retro lanes", "retro lock path too long", "retro reminder needs Python", "retro routes without a repository",
   "retro without --phase or --claim", "retry_after needs Python's str()", "retry_after needs str()",
   "retry_dispatch prints a dispatch-check and a retry", "revert flag needs Python", "revert flag on an attempt", "revert without a ref",
-  "review CI read is not ported", "review correction or range update", "review qualification", "review target requires external facts",
-  "review-cap label", "review_base", "review_head", "reviewer", "reviewer independence needs Python",
-  "reviewer preview below the implementer floor", "reviewer selection: a dotted or dotless i needs Python re.IGNORECASE",
-  "reviewer selection: a model name is not text", "reviewer selection: a non-ASCII value needs Python casefold",
-  "reviewer selection: a reset-bound emergency approval", "reviewer selection: a score has non-ASCII text Python may read as a number",
-  "reviewer selection: a spelling is not a string", "reviewer selection: a tier floor is not a number",
-  "reviewer selection: an implementer is not a string", "reviewer selection: an offer is not a string",
-  "reviewer selection: an unusual emergency approval expiry", "reviewer selection: complexity is not hashable",
-  "reviewer selection: duplicate provider ID", "reviewer selection: emergency approval depends on quota headroom",
-  "reviewer selection: emergency_efforts has a scalar to compare", "reviewer selection: emergency_efforts is not a list",
-  "reviewer selection: provider aliases need the harness view", "reviewer selection: providers is not iterable",
-  "reviewer selection: scores is not a mapping", "reviewer selection: the T3 tier floor is not a number",
-  "reviewer selection: tier_floors is not a mapping", "role", "role choice", "rotated ledger segments", "round cap", "round counting",
-  "routed aliases need Python", "row needs Python json", "row stamp needs Python", "row text needs Python", "row width needs Python",
-  "run under two refs", "run_id", "rung", "runtime engine python", "runtime evidence needs Python",
-  "sample percentage is outside safe integer range", "scope", "scope --task needs Python", "scope Surface sibling options",
-  "scope Unicode brief", "scope compatibility warning needs Python", "scope criss-cross history needs Python", "scope custom brief options",
-  "scope diff needs Python", "scope event", "scope invalid --expect glob needs Python", "scope invalid Surface option",
-  "scope invalid Surface policy", "scope invalid brief policy", "scope invalid owner language", "scope non-local ref",
-  "scope receipt diff failed", "scope receipt identity", "scope receipt multiple", "scope task policy unavailable",
-  "scope unsafe base needs Python", "scoped contained finding", "scoped or unknown reset needs Python", "scoped predecessor qualification",
-  "scoped target review options", "scoped_cross_family_requirement", "score spelling needs Python", "score text",
-  "segment name needs Python", "select review target needs Python", "select row carries more than the port copies", "select row text",
-  "selected_review is not ported", "selection", "selection billing needs Python", "selection calibration needs Python",
+  "review CI read is not ported", "review archive disappeared", "review assets unavailable", "review correction or range update",
+  "review inputs changed during select", "review ledger path changed", "review qualification",
+  "review snapshot exceeds the ledger retention budget", "review target requires external facts", "review-cap label", "review_base",
+  "review_head", "reviewer", "reviewer independence needs Python", "reviewer preview below the implementer floor",
+  "reviewer selection: a dotted or dotless i needs Python re.IGNORECASE", "reviewer selection: a model name is not text",
+  "reviewer selection: a non-ASCII value needs Python casefold", "reviewer selection: a reset-bound emergency approval",
+  "reviewer selection: a score has non-ASCII text Python may read as a number", "reviewer selection: a spelling is not a string",
+  "reviewer selection: a tier floor is not a number", "reviewer selection: an implementer is not a string",
+  "reviewer selection: an offer is not a string", "reviewer selection: an unusual emergency approval expiry",
+  "reviewer selection: complexity is not hashable", "reviewer selection: duplicate provider ID",
+  "reviewer selection: emergency approval depends on quota headroom", "reviewer selection: emergency_efforts has a scalar to compare",
+  "reviewer selection: emergency_efforts is not a list", "reviewer selection: provider aliases need the harness view",
+  "reviewer selection: providers is not iterable", "reviewer selection: scores is not a mapping",
+  "reviewer selection: the T3 tier floor is not a number", "reviewer selection: tier_floors is not a mapping", "role", "role choice",
+  "rotated ledger segments", "round cap", "round counting", "routed aliases need Python", "row needs Python json", "row stamp needs Python",
+  "row text needs Python", "row width needs Python", "run under two refs", "run_id", "rung", "runtime engine python",
+  "runtime evidence needs Python", "sample percentage is outside safe integer range", "scope", "scope --task needs Python",
+  "scope Surface sibling options", "scope Unicode brief", "scope compatibility warning needs Python",
+  "scope criss-cross history needs Python", "scope custom brief options", "scope diff needs Python", "scope event",
+  "scope invalid --expect glob needs Python", "scope invalid Surface option", "scope invalid Surface policy", "scope invalid brief policy",
+  "scope invalid owner language", "scope non-local ref", "scope receipt diff failed", "scope receipt identity", "scope receipt multiple",
+  "scope task policy unavailable", "scope unsafe base needs Python", "scoped contained finding", "scoped or unknown reset needs Python",
+  "scoped predecessor qualification", "scoped target review options", "scoped_cross_family_requirement", "score spelling needs Python",
+  "score text", "segment name needs Python", "select review target needs Python", "select row carries more than the port copies",
+  "select row text", "selected_review is not ported", "selection", "selection billing needs Python", "selection calibration needs Python",
   "selection fallback needs Python", "selection history needs Python", "selection hold needs Python", "selection needs Python",
   "selection output needs Python", "selection pacing needs Python", "selection plan cells need Python",
   "selection plan contains orchestration metadata", "selection plan outside the scanned folder", "selection plan path needs Python",
   "selection plan requires a plain item ID", "selection plan sidecar needs Python", "selection preferences need Python",
-  "selection provider options need Python", "self-review", "service tier needs Python", "severity text encoding", "shallow history",
-  "shallow or grafted Git ancestry", "shlex.quote needs an adapter that is text", "shorthand receipt identity needs Python",
-  "shorthand scope needs Python", "shutil.which reads CS_PATH", "signal", "signal-or-advisory", "skill version needs Python",
-  "skill version unknown", "skipped implementer offers", "snapshot JSON limits", "snapshot constant", "snapshot encoding",
-  "snapshot or plan present", "snapshot owner_thread", "snapshot plan label", "snapshot repo needs Python",
-  "source present, unreadable or defaulted", "split ledger needs Python", "split or ordered ledger", "split, ordered or rotated ledger",
-  "staged candidates are not ported", "stale delta history", "state", "state Python cannot read",
-  "state directory is a link or not a directory", "state file is a link or unreadable", "state file is not a plain file", "state on disk",
-  "state prefixes need Python", "state-store", "status_note", "steering variable", "store-or-ref", "stored repository is aliased",
-  "str() of a model id that is not text", "str() of a numeric ts may read as a date", "str.lower", "strengths is not a list",
-  "strict policy options", "sub-ms", "sum past 2**53", "surface assets path needs Python", "surface gate preference needs Python",
-  "surface rule needs Python", "surface threshold form", "symbolic Git shallow file", "symlink changed", "symlink unreadable",
-  "symlinked observation file needs Python", "symlinked or non-regular followup archive", "target", "target needs Python",
-  "target needs an independent reviewer", "target policy needs Python", "target recheck is not ported",
-  "target tip requires network or unported policy", "text_only_paths is not a list", "the PR text review is not ported",
-  "the Prod-remote target is unknown", "the assets file needs the full check", "the assets path form needs Python",
-  "the assets path needs Python", "the assets set ledger storage options", "the assets were not read",
-  "the base cannot be verified against the target", "the caller's environment is unknown", "the cap decided otherwise",
-  "the cap report raises after its row", "the cap step is not wired", "the capture would rotate the ledger", "the catalog is not a mapping",
-  "the catalog models are not a list", "the catalog models are not iterable models", "the checkout declares an orchestration policy",
+  "selection provider options need Python", "self-review", "service tier needs Python", "session options need Python",
+  "session tiers need the configured provider", "severity text encoding", "shallow history", "shallow or grafted Git ancestry",
+  "shlex.quote needs an adapter that is text", "shorthand receipt identity needs Python", "shorthand scope needs Python",
+  "shutil.which reads CS_PATH", "signal", "signal-or-advisory", "skill version needs Python", "skill version unknown",
+  "skipped implementer offers", "snapshot JSON limits", "snapshot constant", "snapshot encoding", "snapshot or plan present",
+  "snapshot owner_thread", "snapshot plan label", "snapshot repo needs Python", "source present, unreadable or defaulted",
+  "split ledger needs Python", "split or ordered ledger", "split, ordered or rotated ledger", "staged candidates are not ported",
+  "stale delta history", "state", "state Python cannot read", "state directory is a link or not a directory",
+  "state file is a link or unreadable", "state file is not a plain file", "state on disk", "state prefixes need Python", "state-store",
+  "status_note", "steering variable", "store-or-ref", "stored repository is aliased", "str() of a model id that is not text",
+  "str() of a numeric ts may read as a date", "str.lower", "strengths is not a list", "strict policy options", "sub-ms", "sum past 2**53",
+  "surface assets path needs Python", "surface gate preference needs Python", "surface rule needs Python", "surface threshold form",
+  "symbolic Git shallow file", "symlink changed", "symlink unreadable", "symlinked observation file needs Python",
+  "symlinked or non-regular followup archive", "target", "target needs Python", "target needs an independent reviewer",
+  "target policy needs Python", "target recheck is not ported", "target tip requires network or unported policy", "text needs Python",
+  "text_only_paths is not a list", "the PR text review is not ported", "the Prod-remote target is unknown",
+  "the assets file needs the full check", "the assets path form needs Python", "the assets path needs Python",
+  "the assets set ledger storage options", "the assets were not read", "the base cannot be verified against the target",
+  "the caller's environment is unknown", "the cap decided otherwise", "the cap report raises after its row", "the cap step is not wired",
+  "the capture would rotate the ledger", "the catalog is not a mapping", "the catalog models are not a list",
+  "the catalog models are not iterable models", "the checkout declares an orchestration policy", "the checkout ledger policy needs Python",
   "the checkout policy may turn the correction cycle on", "the core's range holds ints as JS numbers", "the correction cycle needs Python",
   "the corrective command needs shell quoting", "the decision pins another range", "the default tip is read from the forge remotes",
   "the engine sources need Python's note", "the evidence is not a pointer; Python explains why", "the final review is bound",
@@ -59861,7 +61699,7 @@ var STATIC_REASON_JSON = String.raw`[
   "the sessions path needs Python", "the skill version needs Python", "the store defers the review row", "the target tip is not a SHA",
   "the time zone needs Python", "the unexecuted items are not a list of strings", "the unknown-window note needs Python",
   "the update's implementer is not text", "the usage row limit", "the verdict needs Python", "the working directory is unreadable",
-  "these flags need Python", "this context_window form needs Python", "this models view needs Python", "threshold size",
+  "these flags need Python", "this context_window form needs Python", "this models view needs Python", "thread", "threshold size",
   "tick or worktree preferences need Python", "tie in a rounded number", "tier runs need Python", "tier settings file needs Python",
   "tier settings path needs Python", "tiers need the environment", "tilde", "time needs Python", "time zone needs Python", "timestamp",
   "timestamp form", "timestamp form needs Python", "timestamp out of range", "timestamp precision needs Python",
@@ -59887,7 +61725,10 @@ var STATIC_REASON_JSON = String.raw`[
   "worktree preferences need Python", "worktree summary present", "worktree summary timestamp needs Python",
   "worktree summary uid check needs Python", "worktrees GitHub override needs Python", "worktrees arguments need Python",
   "worktrees encoding needs Python", "worktrees git environment needs Python", "worktrees path needs Python",
-  "worktrees policy needs Python", "worktrees preferences need Python", "write_receipt", "year out of range"
+  "worktrees policy needs Python", "worktrees preferences need Python", "write_receipt", "year out of range", "archive changed", "invalid assets", "local ref collision", "malformed review ledger",
+  "missing review ledger directory", "mixed review ref spellings", "non-ASCII review ref", "noncanonical review ref",
+  "repo_transfers needs Python", "review inputs changed", "unmatched review ref", "unported review history", "unreadable assets",
+  "unsupported review inputs", "unsupported review ref", "unverified review history"
 ]`;
 
 // src/slice-router/stages.ts
@@ -59921,7 +61762,7 @@ function approved([command4 = "", ...argv]) {
 var DAY_LIMIT = 1024 * 1024;
 var LINE_LIMIT = 4096;
 var KEEP_DAYS = 30;
-var APPEND = constants14.O_WRONLY | constants14.O_CREAT | constants14.O_APPEND | constants14.O_NOFOLLOW | constants14.O_NONBLOCK;
+var APPEND = constants15.O_WRONLY | constants15.O_CREAT | constants15.O_APPEND | constants15.O_NOFOLLOW | constants15.O_NONBLOCK;
 var DAY_FILE = pythonRegex(String.raw`^engine-calls-[0-9]{4}-[0-9]{2}-[0-9]{2}\.jsonl$`);
 var EXPIRING = pythonRegex(
   String.raw`^engine-calls-[0-9]{4}-[0-9]{2}-[0-9]{2}(\.diffs)?\.jsonl$`
@@ -59980,12 +61821,14 @@ var REASONS = /* @__PURE__ */ new Set([
   // The handlers of the approved stages.
   "--now form needs Python",
   "--repo is not a directory",
+  "--repo spelling needs Python",
   "High risk diagnostics",
   "Known failures diagnostics or Python re",
   "a parent segment needs Python's realpath",
   "argparse choice",
   "argparse decides",
-  "check verification",
+  "assets markup needs Python",
+  "assets structure needs Python",
   "directory flag",
   "directory spelling",
   "duplicate JSON key",
@@ -59995,6 +61838,8 @@ var REASONS = /* @__PURE__ */ new Set([
   "flag needs argparse",
   "flag value",
   "lease JSON needs Python",
+  "link target needs Python",
+  "local catalog needs Python",
   "lock path needs Python",
   "non-ASCII output",
   "non-ASCII text",
@@ -60015,6 +61860,7 @@ var REASONS = /* @__PURE__ */ new Set([
   "retro lanes",
   "state on disk",
   "strict policy options",
+  "text needs Python",
   "the time zone needs Python",
   "typed policy field",
   "unknown policy option",
@@ -60075,17 +61921,17 @@ function prune(dir, now) {
 }
 function appendDay(dir, at2, suffix2, line4) {
   if (!ownDir(dir)) return;
-  const fd = openSync11(join18(dir, `${dayStem(at2)}${suffix2}`), APPEND, 384);
+  const fd = openSync12(join18(dir, `${dayStem(at2)}${suffix2}`), APPEND, 384);
   try {
-    const info = fstatSync11(fd);
+    const info = fstatSync12(fd);
     if (!info.isFile() || info.uid !== process.getuid?.() || info.size >= DAY_LIMIT) return;
     writeSync5(fd, line4);
     if (info.size === 0) prune(dir, at2);
   } finally {
-    closeSync12(fd);
+    closeSync13(fd);
   }
 }
-function recordCall(env, argv, started, outcome2) {
+function recordCall(env, argv, started, outcome3) {
   if (env.AO_ENGINE_RECORD === "0") return;
   try {
     const dir = recordDir(env);
@@ -60098,10 +61944,10 @@ function recordCall(env, argv, started, outcome2) {
       sub: subcommandOf(command4, args2),
       flags: flagsOf(args2),
       stage: approved(argv) ? 1 : null,
-      exit: "exit" in outcome2 ? outcome2.exit : void 0,
-      defer: "defer" in outcome2 ? bucket(outcome2.defer) : void 0,
-      ms: Math.max(0, ("ms" in outcome2 ? outcome2.ms : void 0) ?? Date.now() - started),
-      shadow: "shadow" in outcome2 ? outcome2.shadow : void 0
+      exit: "exit" in outcome3 ? outcome3.exit : void 0,
+      defer: "defer" in outcome3 ? bucket(outcome3.defer) : void 0,
+      ms: Math.max(0, ("ms" in outcome3 ? outcome3.ms : void 0) ?? Date.now() - started),
+      shadow: "shadow" in outcome3 ? outcome3.shadow : void 0
     };
     const line4 = JSON.stringify(row) + "\n";
     if (Buffer.byteLength(line4) <= LINE_LIMIT) appendDay(dir, row.at, ".jsonl", line4);
@@ -60113,14 +61959,14 @@ function recordCall(env, argv, started, outcome2) {
 init_regex();
 init_skill_dir();
 import {
-  closeSync as closeSync13,
-  constants as constants15,
-  fstatSync as fstatSync12,
+  closeSync as closeSync14,
+  constants as constants16,
+  fstatSync as fstatSync13,
   lstatSync as lstatSync13,
-  openSync as openSync12,
+  openSync as openSync13,
   readdirSync as readdirSync4,
   readFileSync as readFileSync15,
-  readSync as readSync9
+  readSync as readSync10
 } from "node:fs";
 import { join as join19 } from "node:path";
 var MAX_BYTES3 = 256 * 1024;
@@ -60157,8 +62003,8 @@ function parseRows(text14, dropFirst) {
 function readTail(path2, limit3) {
   let fd = -1;
   try {
-    fd = openSync12(path2, constants15.O_RDONLY | constants15.O_NONBLOCK);
-    const stats = fstatSync12(fd);
+    fd = openSync13(path2, constants16.O_RDONLY | constants16.O_NONBLOCK);
+    const stats = fstatSync13(fd);
     const size2 = stats.isFile() ? stats.size : 0;
     if (size2 === 0 || limit3 <= 0) return { text: "", bytes: 0, truncated: false };
     const toRead = Math.min(size2, limit3);
@@ -60166,7 +62012,7 @@ function readTail(path2, limit3) {
     const buf = Buffer.alloc(toRead);
     let read4 = 0;
     while (read4 < toRead) {
-      const n = readSync9(fd, buf, read4, toRead - read4, offset + read4);
+      const n = readSync10(fd, buf, read4, toRead - read4, offset + read4);
       if (n <= 0) break;
       read4 += n;
     }
@@ -60174,7 +62020,7 @@ function readTail(path2, limit3) {
   } catch {
     return { text: "", bytes: 0, truncated: false };
   } finally {
-    if (fd !== -1) closeSync13(fd);
+    if (fd !== -1) closeSync14(fd);
   }
 }
 function tallyRow(row, acc, cutoff2) {
@@ -60278,7 +62124,7 @@ function formatDeferHealth(stats) {
 }
 
 // src/slice-router/failure-note.ts
-var MARKER_FLAGS = constants16.O_WRONLY | constants16.O_CREAT | constants16.O_EXCL | constants16.O_NOFOLLOW;
+var MARKER_FLAGS = constants17.O_WRONLY | constants17.O_CREAT | constants17.O_EXCL | constants17.O_NOFOLLOW;
 var PREFIX = "engine-failed-";
 var KEEP_DAYS2 = 30;
 function safeCommand(name2) {
@@ -60309,8 +62155,8 @@ function failureNote(env, command4) {
     const dir = recordDir(env);
     if (dir === void 0 || !ownDir(dir)) return void 0;
     const day = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-    const fd = openSync13(join20(dir, `${PREFIX}${day}-${command4}`), MARKER_FLAGS, 384);
-    closeSync14(fd);
+    const fd = openSync14(join20(dir, `${PREFIX}${day}-${command4}`), MARKER_FLAGS, 384);
+    closeSync15(fd);
     pruneOld(dir, day);
     return `note: the TypeScript engine failed on ${command4} and fell back to Python; to pin it to Python, set preferences.runtime.slice_overrides.${command4}: python (or AO_ENGINE=python)
 `;
@@ -60320,7 +62166,7 @@ function failureNote(env, command4) {
 }
 function discoveryOutput(argv, env, cwd, exitCode, stderr) {
   if (argv[0] === "select") {
-    const note3 = hasHelpFlag(argv) || stderr.startsWith("usage:") ? "" : hookRejectionNote(env, cwd);
+    const note3 = hasHelpFlag(argv) || stderr.startsWith("usage:") ? "" : hookRejectionNote({ argv, env, cwd });
     return note3 + staleAdvice(env, stderr);
   }
   if (argv[0] !== "check" || exitCode !== 0 || hasHelpFlag(argv)) return stderr;
@@ -60365,7 +62211,6 @@ var FORMS = /* @__PURE__ */ new Map([
       n: 10
     }
   ],
-  ["check", { accepts: every2, n: 10 }],
   [
     "scope",
     {
@@ -60387,7 +62232,7 @@ function marker(env, command4) {
 }
 function consumable(arg, cwd) {
   const value5 = arg.startsWith("-") ? arg.slice(arg.indexOf("=") + 1) : arg;
-  return unsafe(value5, cwd) || value5.startsWith("@") && unsafe(value5.slice(1).trimStart(), cwd);
+  return unsafe(value5, cwd);
 }
 function unsafe(value5, cwd) {
   if (value5 === "-") return true;
@@ -60485,24 +62330,24 @@ init_types();
 init_entry();
 init_rpc_wire();
 init_router();
-import { closeSync as closeSync15, constants as constants17, fstatSync as fstatSync13, openSync as openSync14, readSync as readSync10, statSync as statSync12 } from "node:fs";
+import { closeSync as closeSync16, constants as constants18, fstatSync as fstatSync14, openSync as openSync15, readSync as readSync11, statSync as statSync12 } from "node:fs";
 function readFile(path2) {
   let fd = -1;
   try {
     if (!statSync12(path2).isFile()) throw new Error("the assets path is not a regular file");
-    fd = openSync14(path2, constants17.O_RDONLY | constants17.O_NONBLOCK);
-    const info = fstatSync13(fd);
+    fd = openSync15(path2, constants18.O_RDONLY | constants18.O_NONBLOCK);
+    const info = fstatSync14(fd);
     if (!info.isFile()) throw new Error("the assets path is not a regular file");
     const bytes = Buffer.alloc(info.size);
     let size2 = 0;
     for (let got = 1; got > 0 && size2 < bytes.length; size2 += got)
-      got = readSync10(fd, bytes, size2, bytes.length - size2, size2);
+      got = readSync11(fd, bytes, size2, bytes.length - size2, size2);
     return bytes.subarray(0, size2);
   } catch (error2) {
     if (error2 instanceof Error && "code" in error2 && error2.code === "ENOENT") return void 0;
     throw error2;
   } finally {
-    if (fd !== -1) closeSync15(fd);
+    if (fd !== -1) closeSync16(fd);
   }
 }
 function knownAssetsPath(env) {
@@ -60701,10 +62546,10 @@ function gate2(argv, options, at2) {
   const explicitHybrid = hybrid && !at2.released;
   const turn = explicitHybrid && !at2.followed ? due(env, argv, cwd, options.random ?? Math.random, proven2) : void 0;
   const shadow = turn === "compare";
-  const record7 = (outcome2) => {
+  const record7 = (outcome3) => {
     if (!hybrid) return;
     if (at2.released && !recordStateExists(env)) return;
-    const noted = turn === void 0 || shadow ? outcome2 : { ...outcome2, shadow: turn };
+    const noted = turn === void 0 || shadow ? outcome3 : { ...outcome3, shadow: turn };
     recordCall(env, argv, at2.started, noted);
   };
   return { answers, shadow, held: stage ? "form not proven" : "stage not approved", record: record7 };
@@ -60784,7 +62629,7 @@ async function load3() {
   const c = await Promise.resolve().then(() => (init_slice_c_native(), slice_c_native_exports));
   return (command4, argv, ctx) => {
     if (a.isSliceA(command4)) return a.dispatchSliceA(command4, argv, ctx);
-    if (b2.isSliceBNative(command4)) return b2.dispatchSliceBNative(command4, argv, ctx);
+    if (b2.isSliceBNative(command4, argv)) return b2.dispatchSliceBNative(command4, argv, ctx);
     return c.isSliceCNative(command4) ? c.dispatchSliceCNative(command4, argv, ctx) : { status: "defer", reason: "not carried by the native binary" };
   };
 }
@@ -60803,13 +62648,13 @@ import { parseArgs as parseArgs6 } from "node:util";
 
 // src/review-pack/cli.ts
 init_regex();
-import { lstatSync as lstatSync71, mkdtempSync as mkdtempSync3, realpathSync as realpathSync46, renameSync as renameSync14, rmSync as rmSync12, writeFileSync as writeFileSync11 } from "node:fs";
-import { basename as basename33, dirname as dirname93, join as join129, sep as sep4 } from "node:path";
+import { lstatSync as lstatSync73, mkdtempSync as mkdtempSync3, realpathSync as realpathSync46, renameSync as renameSync14, rmSync as rmSync12, writeFileSync as writeFileSync11 } from "node:fs";
+import { basename as basename33, dirname as dirname96, join as join131, sep as sep4 } from "node:path";
 
 // src/review-pack/lineage-section.ts
 init_regex();
 import { Buffer as Buffer36 } from "node:buffer";
-import { realpathSync as realpathSync45, statSync as statSync58 } from "node:fs";
+import { realpathSync as realpathSync45, statSync as statSync59 } from "node:fs";
 
 // src/review-budget/convergence.ts
 var SURGICAL_MAX_HARD_BLOCKING = 2;
@@ -60922,7 +62767,7 @@ function isSurgicalEligible(input2, maxHardBlocking, maxProdLoc) {
   if (!hasValidPatchProdLoc(input2.patchProdLoc)) return false;
   return input2.hardBlocking <= maxHardBlocking && !input2.designGap && input2.surgicalSlotsRemaining >= 1 && input2.patchProdLoc <= maxProdLoc;
 }
-function decide5(state, event2, action5, charge, allowSurgicalSlot, reason2) {
+function decide7(state, event2, action5, charge, allowSurgicalSlot, reason2) {
   const result = transitionReviewBudget(state, event2);
   if (!result.ok) {
     return {
@@ -60946,7 +62791,7 @@ function decide5(state, event2, action5, charge, allowSurgicalSlot, reason2) {
 }
 function evaluateClean(input2) {
   if (input2.state === "surgical_bound") {
-    return decide5(
+    return decide7(
       input2.state,
       "surgical_clean",
       "final-pending",
@@ -60957,7 +62802,7 @@ function evaluateClean(input2) {
   }
   if (input2.isDelta) {
     if (input2.verifiedCleanDelta === true) {
-      return decide5(
+      return decide7(
         input2.state,
         "clean_verified_delta",
         "land",
@@ -60966,7 +62811,7 @@ function evaluateClean(input2) {
         "Verified clean delta closes without delta-at-cap trap."
       );
     }
-    return decide5(
+    return decide7(
       input2.state,
       "converging_findings",
       "continue",
@@ -60975,12 +62820,12 @@ function evaluateClean(input2) {
       "Unverified clean delta cannot land; verify delta or run a full review."
     );
   }
-  return decide5(input2.state, "clean_full", "land", 1, false, "Clean review ready for landing.");
+  return decide7(input2.state, "clean_full", "land", 1, false, "Clean review ready for landing.");
 }
 function evaluateSurgicalBoundFindings(input2) {
   if (input2.hardBlocking === 0 && !input2.designGap && input2.structuralRegression !== true) {
     const action5 = input2.state === "final_pending" ? "land" : "final-pending";
-    return decide5(
+    return decide7(
       input2.state,
       "surgical_clean",
       action5,
@@ -60989,7 +62834,7 @@ function evaluateSurgicalBoundFindings(input2) {
       "Surgical fix has zero hard blockers (follow-up/accepted-risk tolerated)."
     );
   }
-  return decide5(
+  return decide7(
     input2.state,
     "surgical_hard_fail",
     "redesign-required",
@@ -61018,7 +62863,7 @@ function evaluateConvergence(input2) {
     "divergenceRoundLimit"
   );
   if (input2.state === "landed_review" && input2.ciHygieneOnly === true) {
-    return decide5(
+    return decide7(
       input2.state,
       "post_land_ci_delta",
       "final-pending",
@@ -61028,7 +62873,7 @@ function evaluateConvergence(input2) {
     );
   }
   if (input2.ciHygieneOnly === true) {
-    return decide5(
+    return decide7(
       input2.state,
       "ci_hygiene_delta",
       "hygiene-noop",
@@ -61038,7 +62883,7 @@ function evaluateConvergence(input2) {
     );
   }
   if (input2.lineageV3Monolith === true) {
-    return decide5(
+    return decide7(
       input2.state,
       "lineage_v3_monolith",
       "redesign-required",
@@ -61055,7 +62900,7 @@ function evaluateConvergence(input2) {
   const isDiverging = input2.designGap || input2.structuralRegression === true || divergingStreak >= divergenceLimit;
   const atCap = input2.round >= input2.maxRounds;
   if (isDiverging) {
-    return decide5(
+    return decide7(
       input2.state,
       atCap ? "cap_divergent" : "diverging_findings",
       "redesign-required",
@@ -61066,14 +62911,14 @@ function evaluateConvergence(input2) {
   }
   if (atCap) {
     if (isSurgicalEligible(input2, maxHardBlocking, maxProdLoc)) {
-      return input2.state === "surgical_reserved" ? decide5(
+      return input2.state === "surgical_reserved" ? decide7(
         input2.state,
         "bind_surgical",
         "bind-surgical",
         1,
         true,
         "Bind reserved bounded surgical fix slot."
-      ) : decide5(
+      ) : decide7(
         input2.state,
         "cap_convergent",
         "reserve-surgical",
@@ -61082,7 +62927,7 @@ function evaluateConvergence(input2) {
         "Convergent at cap; reserve one bounded surgical fix slot."
       );
     }
-    return decide5(
+    return decide7(
       input2.state,
       "cap_divergent",
       "redesign-required",
@@ -61091,7 +62936,7 @@ function evaluateConvergence(input2) {
       "At cap and ineligible for surgical fix slot."
     );
   }
-  return decide5(
+  return decide7(
     input2.state,
     "converging_findings",
     "continue",
@@ -61127,7 +62972,7 @@ init_store();
 // src/state-store/lineage-pack.ts
 init_regex();
 init_store();
-import { createHash as createHash39 } from "node:crypto";
+import { createHash as createHash40 } from "node:crypto";
 var STANDARD_GENERATED_RE = pythonRegex(
   "(?:^|/)(?:go\\.sum|[^/]*-lock\\.[^/]+|[^/]+\\.lock(?:file)?|[^/]+\\.pb\\.[^/]+|[^/]+\\.generated\\.[^/]+|[^/]+\\.min\\.[^/]+|[^/]+\\.snap)$",
   "i"
@@ -61199,7 +63044,7 @@ function computeDepsFingerprint(filePath, siblingBlobs, baseTreeOid) {
   );
   const payload3 = [filePath, entries2];
   if (baseTreeOid !== void 0) payload3.push(baseTreeOid);
-  return createHash39("sha256").update(JSON.stringify(payload3)).digest("hex");
+  return createHash40("sha256").update(JSON.stringify(payload3)).digest("hex");
 }
 function isCheckoutPath(filePath) {
   const refused2 = (part) => ["", ".", ".."].includes(part) || GIT_SEGMENT_RE.test(part);
@@ -61403,20 +63248,20 @@ var DETAILS = {
   "state-store-error": "reading lineage from the state store failed; check or rebuild it"
 };
 function storeError(error2) {
-  return refuse9("state-store-error", error2);
+  return refuse11("state-store-error", error2);
 }
 function degradedReason(env) {
   if (env.AO_NO_DAEMON === "1") return "daemon-disabled";
   return env.AO_ENGINE === "python" ? "python-engine" : void 0;
 }
-function refuse9(reason2, cause) {
+function refuse11(reason2, cause) {
   const suffix2 = cause instanceof Error ? `: ${cause.message}` : "";
   return { ok: false, reason: reason2, detail: DETAILS[reason2] + suffix2 };
 }
 function lineageAccess(store, env = process.env) {
   const reason2 = degradedReason(env);
-  if (reason2 !== void 0) return refuse9(reason2);
-  return store === void 0 ? refuse9("no-state-store") : { ok: true, store };
+  if (reason2 !== void 0) return refuse11(reason2);
+  return store === void 0 ? refuse11("no-state-store") : { ok: true, store };
 }
 function runInline(db, fn) {
   return fn(db);
@@ -61553,20 +63398,20 @@ init_store();
 init_handle_guard();
 init_schema2();
 init_store();
-import { statSync as statSync55 } from "node:fs";
+import { statSync as statSync56 } from "node:fs";
 import { DatabaseSync as DatabaseSync5 } from "node:sqlite";
 import { pathToFileURL as pathToFileURL2 } from "node:url";
 
 // src/state-store/lineage-prune.ts
 init_store();
-import { statSync as statSync56 } from "node:fs";
+import { statSync as statSync57 } from "node:fs";
 var LINEAGE_WAL_CHECKPOINT_BYTES = 4 * 1024 * 1024;
 var ZERO = { deletedVoidBlobs: 0, deletedBlobs: 0, deletedLineage: 0 };
 var SKIP = { ran: false, ...ZERO, checkpointed: false };
 
 // src/state-store/open-default.ts
 import * as fs26 from "node:fs";
-import { dirname as dirname92 } from "node:path";
+import { dirname as dirname95 } from "node:path";
 import { DatabaseSync as DatabaseSync6 } from "node:sqlite";
 import { pathToFileURL as pathToFileURL3 } from "node:url";
 init_handle_guard();
@@ -61577,13 +63422,13 @@ init_schema2();
 init_handle_guard();
 init_store();
 import { Buffer as Buffer34 } from "node:buffer";
-import { closeSync as closeSync54, constants as constants58, fstatSync as fstatSync43, lstatSync as lstatSync69, openSync as openSync50, readSync as readSync31 } from "node:fs";
+import { closeSync as closeSync55, constants as constants60, fstatSync as fstatSync44, lstatSync as lstatSync71, openSync as openSync51, readSync as readSync32 } from "node:fs";
 import { basename as basename32 } from "node:path";
 var maxBytes = 128 * 1024 * 1024;
 var regular = (stat2) => stat2.isFile() && stat2.nlink === 1n && stat2.size <= BigInt(maxBytes);
 var sameEntry = (a, b2) => a?.dev === b2?.dev && a?.ino === b2?.ino;
 var stamp4 = (stat2) => `${stat2.dev}:${stat2.ino}:${stat2.size}:${stat2.mtimeNs}:${stat2.ctimeNs}`;
-var entry2 = (path2) => lstatSync69(path2, { bigint: true, throwIfNoEntry: false });
+var entry2 = (path2) => lstatSync71(path2, { bigint: true, throwIfNoEntry: false });
 var SnapshotChanged2 = class extends Error {
 };
 var changed = () => new SnapshotChanged2("the state store changed during the read; rerun review-pack");
@@ -61594,17 +63439,17 @@ function openEntry(path2) {
     `${basename32(path2)} is not a regular file with one link and at most 128 MiB`
   );
   if (!regular(before2)) throw refused2;
-  const fd = openSync50(path2, constants58.O_RDONLY | constants58.O_NOFOLLOW | constants58.O_NONBLOCK);
-  const stat2 = fstatSync43(fd, { bigint: true });
+  const fd = openSync51(path2, constants60.O_RDONLY | constants60.O_NOFOLLOW | constants60.O_NONBLOCK);
+  const stat2 = fstatSync44(fd, { bigint: true });
   if (regular(stat2) && sameEntry(stat2, before2)) return { fd, stat: stat2 };
-  closeSync54(fd);
+  closeSync55(fd);
   throw refused2;
 }
 function readAll(opened2, length2 = Number(opened2?.stat.size ?? 0)) {
   const bytes = Buffer34.alloc(length2);
   let done3 = 0;
   while (done3 < length2) {
-    const read4 = opened2 === void 0 ? 0 : readSync31(opened2.fd, bytes, done3, length2 - done3, done3);
+    const read4 = opened2 === void 0 ? 0 : readSync32(opened2.fd, bytes, done3, length2 - done3, done3);
     if (read4 === 0) throw changed();
     done3 += read4;
   }
@@ -61679,7 +63524,7 @@ function readSnapshotImage(raw2) {
     const image = readAll(main2);
     const log = readAll(wal);
     const again = readAll(wal, header2.length);
-    const same3 = (opened2) => opened2 === void 0 || stamp4(fstatSync43(opened2.fd, { bigint: true })) === stamp4(opened2.stat);
+    const same3 = (opened2) => opened2 === void 0 || stamp4(fstatSync44(opened2.fd, { bigint: true })) === stamp4(opened2.stat);
     if (!same3(main2) || !same3(wal) || !sameEntry(entry2(path2), main2.stat) || !sameEntry(entry2(`${path2}-wal`), wal?.stat) || !header2.equals(log.subarray(0, header2.length)) || !header2.equals(again))
       throw changed();
     if (image[18] !== 2 || image[19] !== 2) throw new Error("State reader requires WAL mode");
@@ -61689,15 +63534,15 @@ function readSnapshotImage(raw2) {
     database2[19] = 1;
     return database2;
   } finally {
-    closeSync54(main2.fd);
-    if (wal !== void 0) closeSync54(wal.fd);
+    closeSync55(main2.fd);
+    if (wal !== void 0) closeSync55(wal.fd);
   }
 }
 
 // src/state-store/open-default.ts
 init_store();
 var SLEEPER3 = new Int32Array(new SharedArrayBuffer(4));
-var { O_CREAT: O_CREAT6, O_EXCL: O_EXCL4, O_NOFOLLOW: O_NOFOLLOW9, O_RDWR: O_RDWR2 } = fs26.constants;
+var { O_CREAT: O_CREAT6, O_EXCL: O_EXCL4, O_NOFOLLOW: O_NOFOLLOW10, O_RDWR: O_RDWR2 } = fs26.constants;
 var LINEAGE_ACTIONS = {
   checkpoint: "checkpoint lineage.db with the matching engine/SQLite version (PRAGMA wal_checkpoint(TRUNCATE)), or move lineage.db, lineage.db-wal and lineage.db-shm aside so the next write recreates a clean v4 store",
   unreadable: "inspect or move lineage.db, lineage.db-wal and lineage.db-shm aside so the next write recreates a clean v4 store",
@@ -61760,7 +63605,7 @@ function validateSnapshotFiles(raw2) {
   if (path2 === void 0) return "unsafe";
   const s2 = statP(path2, true);
   if (s2 === null) return "missing";
-  return s2 !== false && isPrivateExistingDir(dirname92(path2)) ? checkStore(path2, "r") : "unsafe";
+  return s2 !== false && isPrivateExistingDir(dirname95(path2)) ? checkStore(path2, "r") : "unsafe";
 }
 function classifyLineageOpenError(e) {
   if (isBusy(e)) return E_LOCK;
@@ -62006,7 +63851,7 @@ function carryOf(pack, access, input2) {
   }
 }
 function infer(request2, stateDb, metrics, pack) {
-  if (!statSync58(stateDb).isFile())
+  if (!statSync59(stateDb).isFile())
     return unavailable("state-db is not a regular file", "pass a SQLite file as --state-db");
   const reader = openStateSnapshot(stateDb);
   try {
@@ -62096,9 +63941,9 @@ function readLineage(request2, range, paths) {
 function printable12(line4) {
   let printed3 = "";
   for (const char of line4) {
-    const shown9 = control.test(char) ? `\\u{${char.codePointAt(0)?.toString(16)}}` : char;
-    if (printed3.length + shown9.length > 2e3) return `${printed3}…`;
-    printed3 += shown9;
+    const shown10 = control.test(char) ? `\\u{${char.codePointAt(0)?.toString(16)}}` : char;
+    if (printed3.length + shown10.length > 2e3) return `${printed3}…`;
+    printed3 += shown10;
   }
   return printed3;
 }
@@ -62203,10 +64048,10 @@ function globMatches(glob, path2) {
     for (let t = tokens2.length - 1; t >= 0; t--) {
       const token2 = tokens2[t] ?? "?";
       const fits = ch !== void 0 && (token2 instanceof RegExp ? token2.test(ch) : ch !== (token2.length > 1 ? "\n" : "/"));
-      const advance = fits && next2[t + 1] === true;
-      inner[t] = token2 === "**/" && fits && (ch === "/" && advance || nextInner[t] === true);
+      const advance2 = fits && next2[t + 1] === true;
+      inner[t] = token2 === "**/" && fits && (ch === "/" && advance2 || nextInner[t] === true);
       const loop = token2 === "**/" ? inner[t] === true : fits && next2[t] === true;
-      match[t] = token2 instanceof RegExp || token2 === "?" ? advance : match[t + 1] === true || loop;
+      match[t] = token2 instanceof RegExp || token2 === "?" ? advance2 : match[t + 1] === true || loop;
     }
     [next2, nextInner] = [match, inner];
   }
@@ -62895,11 +64740,11 @@ var suffixSeparator = pythonRegex("[,|]");
 var globReject = pythonRegex(String.raw`[\\:\[\]{}]|^!|[?*+@!]\(`);
 var suffixMeta = pythonRegex(String.raw`[/\\*?\[\]]`);
 var layerName = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9_-]*\Z`);
-var shown8 = (value5) => ` (got ${JSON.stringify(value5)})`;
+var shown9 = (value5) => ` (got ${JSON.stringify(value5)})`;
 function generatedGlob(value5) {
   if (value5.trim() !== value5 || globReject.test(value5) || control2.test(value5) || value5.split("/").some((segment3) => segment3 === "" || segment3 === "." || segment3 === ".."))
     throw new Error(
-      `--generated-globs expects a repository-relative glob whose only wildcards are "*", "**" and "?", without empty, "." or ".." segments, "\\", ":", "[", "]", "{", "}", a leading "!", extglobs such as "@(", surrounding spaces, or control characters${shown8(value5)}`
+      `--generated-globs expects a repository-relative glob whose only wildcards are "*", "**" and "?", without empty, "." or ".." segments, "\\", ":", "[", "]", "{", "}", a leading "!", extglobs such as "@(", surrounding spaces, or control characters${shown9(value5)}`
     );
   return value5;
 }
@@ -62915,7 +64760,7 @@ function parityPair(value5) {
   const lower = (tokens2) => tokens2.map((token2) => token2.toLowerCase());
   if (control2.test(value5) || sides.length !== 2 || !left || !right || lower(left).some((t) => lower(right).includes(t)))
     throw new Error(
-      `--parity-pairs expects LEFT:RIGHT suffix lists such as .py:.ts or .py:.mts,.ts, with distinct non-empty suffixes and no "/", "\\", "*", "?", "[", "]", spaces, or control characters${shown8(value5)}`
+      `--parity-pairs expects LEFT:RIGHT suffix lists such as .py:.ts or .py:.mts,.ts, with distinct non-empty suffixes and no "/", "\\", "*", "?", "[", "]", spaces, or control characters${shown9(value5)}`
     );
   return [left.join(","), right.join(",")];
 }
@@ -62927,7 +64772,7 @@ function concurrencyLayers(values2) {
     const keywords = value5.slice(equals2 + 1).split(",").map((keyword) => keyword.trim());
     if (control2.test(value5) || !layerName.test(name2) || keywords.some((keyword) => keyword === ""))
       throw new Error(
-        `--concurrency-layers expects NAME=KEYWORD[,KEYWORD...] with a letter-first name of letters, digits, "_" or "-" and non-empty keywords without control characters${shown8(value5)}`
+        `--concurrency-layers expects NAME=KEYWORD[,KEYWORD...] with a letter-first name of letters, digits, "_" or "-" and non-empty keywords without control characters${shown9(value5)}`
       );
     if (layers.has(name2))
       throw new Error(
@@ -62981,7 +64826,7 @@ function parseReviewPackFlags(values2) {
     ...lineageRequest(values2)
   };
 }
-function render3(sieve, pack, lineage, json) {
+function render4(sieve, pack, lineage, json) {
   if (json)
     return JSON.stringify(pack === void 0 ? { ...sieve, lineage } : { sieve, pack, lineage });
   return [
@@ -63010,20 +64855,20 @@ function runReviewPack(input2, flags, options) {
     certified,
     ...lines === void 0 ? {} : { rangeDiffLines: lines }
   });
-  return { output: render3(sieve, pack, lineage, options.json), status: sieve.pass ? 0 : 1 };
+  return { output: render4(sieve, pack, lineage, options.json), status: sieve.pass ? 0 : 1 };
 }
 function writePack(path2, output2) {
   try {
     const segments2 = path2.split(sep4);
     if (!path2 || segments2.includes("..") || path2.endsWith(sep4) || segments2.at(-1) === ".")
       throw new Error("invalid path");
-    const parent = realpathSync46(dirname93(path2));
-    const target3 = join129(parent, basename33(path2));
-    const existing = lstatSync71(target3, { throwIfNoEntry: false });
+    const parent = realpathSync46(dirname96(path2));
+    const target3 = join131(parent, basename33(path2));
+    const existing = lstatSync73(target3, { throwIfNoEntry: false });
     if (existing !== void 0 && !existing.isFile()) throw new Error("unsafe target");
-    const staging = mkdtempSync3(join129(parent, ".review-pack-"));
+    const staging = mkdtempSync3(join131(parent, ".review-pack-"));
     try {
-      const file2 = join129(staging, "output");
+      const file2 = join131(staging, "output");
       writeFileSync11(file2, output2 + "\n", { flag: "wx", mode: 384 });
       renameSync14(file2, target3);
     } finally {
@@ -63171,7 +65016,7 @@ function gitRange(base, head) {
 
 // src/tools-cli-input.ts
 init_regex();
-import { closeSync as closeSync56, constants as constants60, fstatSync as fstatSync45, openSync as openSync52, readSync as readSync33 } from "node:fs";
+import { closeSync as closeSync57, constants as constants62, fstatSync as fstatSync46, openSync as openSync53, readSync as readSync34 } from "node:fs";
 var MAX_INPUT_BYTES = 32 * 1024 * 1024;
 var inputTooLarge = "Input exceeds the 32 MiB limit";
 function readBounded5(fd) {
@@ -63181,7 +65026,7 @@ function readBounded5(fd) {
   let remaining = MAX_INPUT_BYTES;
   let length2;
   do {
-    length2 = readSync33(fd, chunk3, 0, Math.min(chunk3.length, remaining + 1), null);
+    length2 = readSync34(fd, chunk3, 0, Math.min(chunk3.length, remaining + 1), null);
     if (length2 === 0) break;
     if (length2 > remaining) throw new Error(inputTooLarge);
     remaining -= length2;
@@ -63192,14 +65037,14 @@ function readBounded5(fd) {
 }
 function readFile2(path2, flag5) {
   try {
-    const fd = openSync52(path2, constants60.O_RDONLY | constants60.O_NOFOLLOW | constants60.O_NONBLOCK);
+    const fd = openSync53(path2, constants62.O_RDONLY | constants62.O_NOFOLLOW | constants62.O_NONBLOCK);
     try {
-      const info = fstatSync45(fd);
+      const info = fstatSync46(fd);
       if (!info.isFile()) throw new Error("Expected a regular file");
       if (info.size > MAX_INPUT_BYTES) throw new Error(inputTooLarge);
       return readBounded5(fd);
     } finally {
-      closeSync56(fd);
+      closeSync57(fd);
     }
   } catch (error2) {
     throw new Error(`${flag5}: use a readable regular file (${String(error2)})`);
@@ -63295,7 +65140,7 @@ function runReviewPackCli(args2) {
 }
 
 // src/native.ts
-var args = process24.argv.slice(3);
-if (process24.argv[2] === "discover") process24.exitCode = runDiscoverCli(args);
-else if (process24.argv[2] === "review-pack") process24.exitCode = runReviewPackCli(args);
-else process24.exitCode = await main(runNativePorted, true);
+var args = process25.argv.slice(3);
+if (process25.argv[2] === "discover") process25.exitCode = runDiscoverCli(args);
+else if (process25.argv[2] === "review-pack") process25.exitCode = runReviewPackCli(args);
+else process25.exitCode = await main(runNativePorted, true);
