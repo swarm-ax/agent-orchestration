@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
@@ -183,3 +183,126 @@ void test("defer: non-mapping assets defers", () => {
   assert.equal(ts.status, "defer");
   assert.ok(ts.reason.includes("assets unreadable"));
 });
+
+// Regression tests for PR #2489 round 1 review findings (F1–F7).
+function assertDeferNoWrites(
+  name: string,
+  argv: readonly string[],
+  spec: string,
+  expectedReason: string,
+  setup?: (env: DispatchEnv) => void,
+): void {
+  void test(`defer (regression): ${name}`, () => {
+    const env = makeFixture("reg", spec);
+    setup?.(env);
+    const before = readdirSync(env.cwd).sort();
+    const ts = runLaunch(argv, env);
+    const afterFiles = readdirSync(env.cwd).sort();
+    assert.equal(ts.status, "defer");
+    assert.ok(ts.reason.includes(expectedReason), `expected "${expectedReason}" in "${ts.reason}"`);
+    assert.deepEqual(afterFiles, before, "defer must not write files");
+  });
+}
+
+// F1: ladder entry containing `/` defers.
+assertDeferNoWrites(
+  "F1 ladder entry with slash defers",
+  ["task.launch.yaml", "--print-brief", "--harness", "t3"],
+  VALID_SPEC + "ladder: [codex/gpt-6-2-sol@high]\n",
+  "ladder entry invalid",
+);
+
+// F2: optional workspace field present and invalid (even when strategy: root) defers.
+assertDeferNoWrites(
+  "F2 workspace.base non-string with strategy root defers",
+  ["task.launch.yaml", "--print-brief", "--harness", "t3"],
+  VALID_SPEC.replace("workspace: { strategy: root }", "workspace: { strategy: root, base: 123 }"),
+  "workspace.base",
+);
+assertDeferNoWrites(
+  "F2 workspace.worktree_path empty with strategy root defers",
+  ["task.launch.yaml", "--print-brief", "--harness", "t3"],
+  VALID_SPEC.replace(
+    "workspace: { strategy: root }",
+    'workspace: { strategy: root, worktree_path: "" }',
+  ),
+  "workspace.worktree_path",
+);
+
+// F3: --harness containing whitespace defers instead of trimming.
+assertDeferNoWrites(
+  "F3 --harness spaces only defers",
+  ["task.launch.yaml", "--print-brief", "--harness", "   "],
+  VALID_SPEC,
+  "harness flag contains whitespace",
+);
+assertDeferNoWrites(
+  "F3 --harness padded defers",
+  ["task.launch.yaml", "--print-brief", "--harness", " t3 "],
+  VALID_SPEC,
+  "harness flag contains whitespace",
+);
+assertDeferNoWrites(
+  "F3 --harness with U+0085 defers",
+  ["task.launch.yaml", "--print-brief", "--harness", "t3\u0085"],
+  VALID_SPEC,
+  "harness flag contains whitespace",
+);
+
+// F4: non-printable/non-ASCII available entry defers; U+0085-only brief defers.
+assertDeferNoWrites(
+  "F4 available entry with U+200B defers",
+  ["task.launch.yaml", "--print-brief", "--harness", "t3"],
+  VALID_SPEC.replace("available: [codex:gpt-6-2-sol]", "available: [codex:gpt-6-2-sol\u200b]"),
+  "available entry needs Python",
+);
+assertDeferNoWrites(
+  "F4 brief containing only U+0085 defers",
+  ["task.launch.yaml", "--print-brief", "--harness", "t3"],
+  VALID_SPEC,
+  "brief file is empty",
+  (env) => writeFileSync(join(env.cwd, "brief.txt"), "\u0085\n"),
+);
+
+// F5: catalog.local.yaml next to assets.yaml defers immediately with zero writes.
+assertDeferNoWrites(
+  "F5 catalog.local.yaml present defers",
+  ["task.launch.yaml", "--print-brief", "--harness", "t3"],
+  VALID_SPEC,
+  "catalog.local.yaml present",
+  (env) => writeFileSync(join(env.cwd, "catalog.local.yaml"), "providers: {}\n"),
+);
+
+// F6: spec path ending with `/` defers immediately.
+assertDeferNoWrites(
+  "F6 spec path ending with slash defers",
+  ["task.launch.yaml/", "--print-brief", "--harness", "t3"],
+  VALID_SPEC,
+  "spec path needs Python",
+);
+
+// F7: stray unbalanced flow brackets and unclosed quotes defer.
+assertDeferNoWrites(
+  "F7 unbalanced closing bracket defers",
+  ["task.launch.yaml", "--print-brief", "--harness", "t3"],
+  VALID_SPEC + "harness: t3]\n",
+  "unbalanced flow bracket needs Python",
+);
+assertDeferNoWrites(
+  "F7 unbalanced opening brace defers",
+  ["task.launch.yaml", "--print-brief", "--harness", "t3"],
+  VALID_SPEC + "harness: {t3\n",
+  "unbalanced flow bracket needs Python",
+);
+assertDeferNoWrites(
+  "F7 unclosed single quote defers",
+  ["task.launch.yaml", "--print-brief", "--harness", "t3"],
+  VALID_SPEC.replace('title: "podar el cerezo"', "title: 'unclosed"),
+  "unclosed quote needs Python",
+);
+assertDeferNoWrites(
+  "F7 unclosed double quote defers",
+  ["task.launch.yaml", "--print-brief", "--harness", "t3"],
+  VALID_SPEC.replace('title: "podar el cerezo"', 'title: "unclosed'),
+  "unclosed quote needs Python",
+);

@@ -1718,7 +1718,7 @@
   },
   {
     "args": ["launch", "task.launch.yaml", "--print-brief", "--harness", "t3"],
-    "expect": "handled: refusal",
+    "expect": "deferred: catalog.local.yaml present",
     "stage": 3
   },
   {

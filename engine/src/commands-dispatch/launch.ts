@@ -2,8 +2,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { briefStream } from "../brief.ts";
+import { strip } from "../core/yaml.ts";
 import { readLaunchSpecForPrintBrief } from "./launch-spec.ts";
-import { plainPath, pyStrip, shellQuote } from "./pycompat.ts";
+import { plainPath, shellQuote } from "./pycompat.ts";
 import {
   action,
   deferNow,
@@ -69,14 +70,23 @@ function checkBriefFile(
   ]);
 }
 
+function hasWhitespace(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    if (strip(text[i] ?? "") === "") return true;
+  }
+  return false;
+}
+
 function printBriefRefusal(
   spec: string,
   cliHarness: string | undefined,
   env: DispatchEnv,
 ): DispatchResult {
   const summary = readLaunchSpecForPrintBrief(spec, env);
-  const harness =
-    cliHarness !== undefined && pyStrip(cliHarness) !== "" ? pyStrip(cliHarness) : summary.harness;
+  if (cliHarness !== undefined && hasWhitespace(cliHarness)) {
+    deferNow("harness flag contains whitespace");
+  }
+  const harness = cliHarness !== undefined && cliHarness !== "" ? cliHarness : summary.harness;
   if (harness === "") {
     return handled(
       1,

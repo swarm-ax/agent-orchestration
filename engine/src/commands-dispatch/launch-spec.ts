@@ -1,8 +1,9 @@
-import { readFileSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { badPairs, parseRung } from "../commands-routing/inputs.ts";
 import { loadAssets, parseYaml, type YamlMap, type YamlValue } from "../core/entry.ts";
+import { splitLines, strip, stripComment, unquoted } from "../core/yaml.ts";
 import { isAscii, pyStrip } from "./pycompat.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 
@@ -59,8 +60,43 @@ function checkPlainScalar(text: string): void {
   }
 }
 
+function checkFlowBalance(text: string): void {
+  const stack: string[] = [];
+  for (const rawLine of splitLines(text.startsWith("\ufeff") ? text.slice(1) : text)) {
+    const line = strip(stripComment(rawLine));
+    if (line === "" || line.startsWith("#") || line.startsWith("%YAML ")) continue;
+    for (const i of unquoted(line)) {
+      const ch = line[i];
+      if (ch === "[" || ch === "{") stack.push(ch);
+      else if (ch === "]" || ch === "}") {
+        const expected = ch === "]" ? "[" : "{";
+        if (stack.pop() !== expected) deferNow("unbalanced flow bracket needs Python");
+      }
+    }
+  }
+  if (stack.length > 0) deferNow("unbalanced flow bracket needs Python");
+}
+
+function checkNoLeadingQuote(value: YamlValue): void {
+  if (typeof value === "string") {
+    if (value.startsWith("'") || value.startsWith('"')) deferNow("unclosed quote needs Python");
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) checkNoLeadingQuote(item);
+    return;
+  }
+  if (value instanceof Map) {
+    value.forEach((v, k) => {
+      if (k.startsWith("'") || k.startsWith('"')) deferNow("unclosed quote needs Python");
+      checkNoLeadingQuote(v);
+    });
+  }
+}
+
 function parseSpecMap(specPath: string): YamlMap {
   const text = readUtf8File(specPath);
+  checkFlowBalance(text);
   const parsed = parseYaml(text, {
     plain: checkPlainScalar,
     discarded: () => deferNow("launch spec has duplicate or trailing entries"),
@@ -72,6 +108,7 @@ function parseSpecMap(specPath: string): YamlMap {
     },
   });
   if (!(parsed instanceof Map) || parsed.size === 0) deferNow("launch spec is not a non-empty map");
+  checkNoLeadingQuote(parsed);
   return parsed;
 }
 
@@ -95,7 +132,7 @@ function validateBriefFile(specPath: string, raw: YamlValue | undefined): void {
   if (trimmed.includes("\0") || trimmed.startsWith("~")) deferNow("brief path needs Python");
   const target = isAbsolute(trimmed) ? trimmed : join(dirname(specPath), trimmed);
   const content = readUtf8File(target);
-  if (content.trim() === "") deferNow("brief file is empty");
+  if (strip(content) === "") deferNow("brief file is empty");
 }
 
 function validateRubric(raw: YamlValue | undefined): void {
@@ -114,6 +151,10 @@ function validateWorkspace(raw: YamlValue | undefined): void {
   requireKnownKeys(raw, WORKSPACE_KEYS, "workspace");
   const strat = raw.get("strategy");
   if (typeof strat !== "string" || !STRATEGIES.includes(strat)) deferNow("workspace.strategy");
+  for (const key of ["base", "worktree_path", "branch"] as const) {
+    const val = raw.get(key);
+    if (val !== undefined && val !== null && !isNonEmptyStr(val)) deferNow(`workspace.${key}`);
+  }
   if (strat === "worktree" && !isNonEmptyStr(raw.get("base"))) deferNow("workspace.base");
   if (strat === "existing_worktree" && !isNonEmptyStr(raw.get("worktree_path"))) {
     deferNow("workspace.worktree_path");
@@ -127,9 +168,6 @@ function validateWorkspace(raw: YamlValue | undefined): void {
   ) {
     deferNow("workspace.children");
   }
-  const branch = raw.get("branch");
-  if (branch !== undefined && branch !== null && !isNonEmptyStr(branch))
-    deferNow("workspace.branch");
 }
 
 function validateCaps(raw: YamlValue | undefined): void {
@@ -152,18 +190,29 @@ function validateCaps(raw: YamlValue | undefined): void {
   });
 }
 
+function isPrintableToken(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x21 || code > 0x7e) return false;
+  }
+  return true;
+}
+
 function validateAvailable(raw: YamlValue | undefined): void {
   let entries: string[];
   if (Array.isArray(raw)) {
     for (const item of raw) if (typeof item !== "string") deferNow("available item needs Python");
-    entries = (raw as string[]).map((item) => item.trim()).filter((item) => item !== "");
+    entries = (raw as string[]).map((item) => strip(item)).filter((item) => item !== "");
   } else if (typeof raw === "string") {
     entries = raw
       .split(",")
-      .map((item) => item.trim())
+      .map((item) => strip(item))
       .filter((item) => item !== "");
   } else {
     return deferNow("available needs Python");
+  }
+  for (const entry of entries) {
+    if (!isPrintableToken(entry)) deferNow("available entry needs Python");
   }
   if (entries.length === 0 || badPairs(entries).length > 0) deferNow("available entries invalid");
 }
@@ -172,7 +221,9 @@ function validateLadder(raw: YamlValue | undefined): void {
   if (raw === undefined || raw === null || raw === "auto") return;
   if (!Array.isArray(raw) || raw.length === 0) deferNow("ladder invalid");
   for (const item of raw) {
-    if (typeof item !== "string" || parseRung(item) === undefined) deferNow("ladder entry invalid");
+    if (typeof item !== "string" || item.includes("/") || parseRung(item) === undefined) {
+      deferNow("ladder entry invalid");
+    }
   }
 }
 
@@ -202,6 +253,14 @@ function validateMetadata(spec: YamlMap): string {
 }
 
 function checkAssetsReadable(assetsPath: string): void {
+  const localCatalog = join(dirname(assetsPath), "catalog.local.yaml");
+  let localCatalogStat: ReturnType<typeof lstatSync>;
+  try {
+    localCatalogStat = lstatSync(localCatalog, { throwIfNoEntry: false });
+  } catch {
+    deferNow("catalog.local.yaml unreadable");
+  }
+  if (localCatalogStat !== undefined) deferNow("catalog.local.yaml present");
   const loaded = loadAssets(assetsPath, (file) => {
     if (statSync(file, { throwIfNoEntry: false }) === undefined) return undefined;
     return readFileSync(file);
@@ -210,7 +269,9 @@ function checkAssetsReadable(assetsPath: string): void {
 }
 
 export function readLaunchSpecForPrintBrief(specArg: string, env: DispatchEnv): LaunchSpecSummary {
-  if (specArg.startsWith("~") || specArg.includes("\0")) deferNow("spec path needs Python");
+  if (specArg.startsWith("~") || specArg.includes("\0") || specArg.endsWith("/")) {
+    deferNow("spec path needs Python");
+  }
   checkAssetsReadable(env.assetsPath);
   const specPath = resolve(env.cwd, specArg);
   const spec = parseSpecMap(specPath);
