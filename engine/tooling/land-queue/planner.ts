@@ -1,17 +1,18 @@
 import { spawnSync } from "node:child_process";
 
 import { admit, cascadeDescendants } from "./admission.ts";
-import { DEFAULT_CONFIG } from "./types.ts";
+import { DEFAULT_CONFIG, requireInt } from "./types.ts";
 import type * as T from "./types.ts";
 
 export function selectBatch(
   admitted: readonly T.AdmittedPull[],
   config: T.QueueConfig = DEFAULT_CONFIG,
 ): T.AdmittedPull[] {
+  const maxBatch = requireInt("maxBatch", config.maxBatch, 1);
+  const urgentMaxBatch = requireInt("urgentMaxBatch", config.urgentMaxBatch, 1);
   const byNumber = new Map(admitted.map((item) => [item.pull.number, item]));
-  const parentOf = (item: T.AdmittedPull) => byNumber.get(item.parent ?? 0);
   const path = (item: T.AdmittedPull): T.AdmittedPull[] => {
-    const parent = parentOf(item);
+    const parent = byNumber.get(item.parent ?? 0);
     return parent ? [...path(parent), item] : [item];
   };
   const since = ({ pull }: T.AdmittedPull) =>
@@ -27,24 +28,19 @@ export function selectBatch(
   units.sort(
     (a, b) => Number(b.urgent) - Number(a.urgent) || a.since - b.since || a.number - b.number,
   );
-  const limit = units.some((unit) => unit.urgent) ? config.urgentMaxBatch : config.maxBatch;
+  const limit = units.some((unit) => unit.urgent) ? urgentMaxBatch : maxBatch;
   const batch: T.AdmittedPull[] = [];
   for (const { members } of units) {
-    if (batch.length + members.length > limit) {
-      if (batch.length === 0) batch.push(...members.slice(0, limit));
-      break;
-    }
+    if (batch.length + members.length > limit)
+      return batch.length > 0 ? batch : members.slice(0, limit);
     batch.push(...members);
   }
   return batch;
 }
 
-function git(
-  repo: string,
-  args: string[],
-  options: { tolerated?: number[]; env?: NodeJS.ProcessEnv; input?: string } = {},
-) {
-  const { tolerated = [], env, input } = options;
+type GitOptions = { tolerated?: number[]; env?: NodeJS.ProcessEnv; input?: string };
+
+function git(repo: string, args: string[], { tolerated = [], env, input }: GitOptions = {}) {
   const result = spawnSync("git", ["--no-replace-objects", ...args], {
     cwd: repo,
     encoding: "utf8",
@@ -108,39 +104,38 @@ export function planBatch(
   let tipSha = baseSha;
   const entries: T.BatchEntry[] = [];
   const conflicts: T.ConflictAction[] = [];
-  const withoutBatch = (item: T.AdmittedPull): string | undefined => {
+  const none = { commit: undefined, files: [] };
+  const mergeAlone = (item: T.AdmittedPull): ReturnType<typeof merge> | undefined => {
     const parent = byNumber.get(item.parent ?? 0);
-    if (parent === undefined) return baseSha;
-    const below = withoutBatch(parent);
-    return below === undefined ? undefined : merge(repo, below, parent.pull, date).commit;
+    const below = parent === undefined ? baseSha : mergeAlone(parent)?.commit;
+    return below === undefined ? undefined : merge(repo, below, item.pull, date);
   };
   const skipped = new Set<number>();
   const selected = selectBatch(admitted, config);
   for (const item of selected) {
     const { number, headSha } = item.pull;
     if (skipped.has(number)) continue;
-    const ancestry = ["merge-base", "--is-ancestor", headSha, tipSha];
-    const contained = git(repo, ancestry, { tolerated: [1] }).status === 0;
-    const merged = contained
-      ? { commit: undefined, files: [] }
-      : merge(repo, tipSha, item.pull, date);
+    const carrier = entries.find(
+      ({ commitSha }) => git(repo, ["merge-base", headSha, commitSha]).out === headSha,
+    );
+    const merged = carrier ? none : merge(repo, tipSha, item.pull, date);
     if (merged.commit !== undefined) {
       tipSha = merged.commit;
       entries.push({ number, headSha, commitSha: tipSha });
       continue;
     }
-    const below = contained ? undefined : withoutBatch(item);
-    const alone = below === undefined ? undefined : merge(repo, below, item.pull, date);
+    const alone = carrier ? undefined : mergeAlone(item);
     const eject = alone !== undefined && alone.commit === undefined;
-    const action = eject ? "eject" : "defer";
+    const failed = eject ? "eject" : "defer";
+    const action = carrier ? "carried" : failed;
     const cause = eject ? "conflicts-with-base" : "conflicts-with-batch";
-    const reason = contained ? "contained-in-batch" : cause;
-    conflicts.push({ number, action, reason, files: alone && eject ? alone.files : merged.files });
+    const reason = carrier ? `carried-by-batch:#${carrier.number}` : cause;
+    conflicts.push({ number, action, reason, files: eject ? alone.files : merged.files });
     for (const child of cascadeDescendants([number], pulls, config.defaultBranch)) {
       if (!queued.has(child.number) || skipped.has(child.number)) continue;
       skipped.add(child.number);
       const inherited = `ancestor-${action}:#${child.ancestor}`;
-      conflicts.push({ number: child.number, action, reason: inherited, files: [] });
+      conflicts.push({ number: child.number, action: failed, reason: inherited, files: [] });
     }
   }
   const taken = new Set(selected.map((item) => item.pull.number));

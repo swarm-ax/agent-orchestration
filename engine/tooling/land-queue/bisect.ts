@@ -1,5 +1,5 @@
 import { cascadeDescendants } from "./admission.ts";
-import { DEFAULT_CONFIG } from "./types.ts";
+import { DEFAULT_CONFIG, requireInt } from "./types.ts";
 import type { BatchEntry, BisectOutcome, BisectStep, PullSnapshot } from "./types.ts";
 
 export function planBisect(
@@ -7,6 +7,8 @@ export function planBisect(
   depth: number,
   maxDepth: number = DEFAULT_CONFIG.maxBisectDepth,
 ): BisectStep {
+  requireInt("depth", depth, 0);
+  requireInt("maxBisectDepth", maxDepth, 1);
   if (entries.length === 0) return { kind: "empty-batch" };
   if (entries.length === 1) return { kind: "eject-single", entries };
   const mid = Math.floor(entries.length / 2);
@@ -37,8 +39,7 @@ export function resolveBisectProbe(
       nextDepth,
     };
   const culprit = prefix.length === 1 ? prefix[0]?.number : undefined;
-  const cascaded =
-    culprit === undefined ? [] : cascadeDescendants([culprit], allPulls, defaultBranch);
+  const cascaded = cascadeDescendants([culprit ?? 0], allPulls, defaultBranch);
   const dropped = new Set(cascaded.map((item) => item.number));
   return {
     kind: "bisect-prefix-keep-suffix",

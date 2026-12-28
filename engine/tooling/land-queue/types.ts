@@ -19,22 +19,25 @@ export const DEFAULT_CONFIG = {
 
 export type QueueConfig = typeof DEFAULT_CONFIG;
 
+export function requireInt(name: string, value: number, min: number): number {
+  if (Number.isSafeInteger(value) && value >= min) return value;
+  throw new RangeError(`invalid ${name}: ${value}`);
+}
+
 export type AdmittedPull = { pull: PullSnapshot; urgent: boolean; parent: number | undefined };
 
 type Verdict = { number: number; reason: string };
+type Verdicts = Record<"waiting" | "ejected", Verdict[]>;
 
-export type AdmissionResult = { admitted: AdmittedPull[] } & Record<
-  "waiting" | "ejected",
-  Verdict[]
->;
+export type AdmissionResult = Verdicts & { admitted: AdmittedPull[] };
 
 export type Descendant = { number: number; ancestor: number };
 
 export type BatchEntry = { number: number; headSha: string; commitSha: string };
 
-export type ConflictAction = Verdict & { action: "eject" | "defer"; files: string[] };
+export type ConflictAction = Verdict & { action: "eject" | "defer" | "carried"; files: string[] };
 
-export type PlannedBatch = Pick<AdmissionResult, "waiting" | "ejected"> &
+export type PlannedBatch = Verdicts &
   Record<"baseSha" | "tipSha", string> & {
     entries: BatchEntry[];
     conflicts: ConflictAction[];
@@ -55,11 +58,8 @@ export type FailureObservation = Record<"batchSize" | "infraRetries" | "nowMs", 
   requiredSuites?: readonly string[];
 };
 
-export type FailureClass =
-  | "infrastructure"
-  | "environment"
-  | "intermittent-test"
-  | "functional-defect";
+type Retryable = "infrastructure" | "environment" | "intermittent-test";
+export type FailureClass = Retryable | "functional-defect";
 
 export type FailureDecision =
   | { action: "pass" }

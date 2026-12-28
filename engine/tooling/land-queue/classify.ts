@@ -1,4 +1,4 @@
-import { DEFAULT_CONFIG } from "./types.ts";
+import { DEFAULT_CONFIG, requireInt } from "./types.ts";
 import type * as T from "./types.ts";
 
 const BACKOFF_MS = 5 * 60_000;
@@ -16,6 +16,9 @@ function stepClass(step: T.StepObservation): T.FailureClass {
 
 export function classifyFailure(observation: T.FailureObservation): T.FailureDecision {
   const { steps, batchSize, infraRetries, maxInfraRetries = 1, nowMs } = observation;
+  requireInt("batchSize", batchSize, 1);
+  requireInt("infraRetries", infraRetries, 0);
+  requireInt("maxInfraRetries", maxInfraRetries, 0);
   const suites = steps.filter((step) => step.role === "suite");
   const required = observation.requiredSuites ?? DEFAULT_CONFIG.requiredSuites;
   const complete = required.every((name) => suites.some((step) => step.suite === name));
@@ -35,12 +38,12 @@ export function classifyFailure(observation: T.FailureObservation): T.FailureDec
   return { action: "backoff", failureClass, notBeforeMs: nowMs + BACKOFF_MS };
 }
 
-const UNC = String.raw`(?:\\\\|(?<!:\/?)\/\/)[^\\/\s'"\x60]+[\\/]`;
-const ROOT = String.raw`(?:\/(?:home|tmp|Users|github|var|private|etc|runner|workspace|root|__w)\/|[A-Za-z]:[\\/]|${UNC})`;
-const PATHS = new RegExp(
-  String.raw`(["'\x60])(?:file://(?:\/(?=[A-Za-z]:))?)?${ROOT}(?:(?!\1).)*\1|(?<![\w.-])${ROOT}[^\s'"\x60()<>[\]]*`,
-  "gu",
-);
+const CHAR = String.raw`(?:[^\s\x1b'"\x60()<>[\]]|'(?=[\w/])|\([^\s'"\x60()<>[\]]*\)|\[[^\s'"\x60()<>[\]]*\])`;
+const WINDOWS = String.raw`[A-Za-z]:[\\/]|(?:\\\\|(?<!:\/?)\/\/)[^\\/:\s'"\x60]+[\\/]`;
+const QUOTED = String.raw`(["'\x60])(?:file://|\/(?![\s/])[^\\/:'"\x60]+\/|\/?(?:${WINDOWS}))(?:(?!\2(?!\w)|https?://).)*\2`;
+const BARE = String.raw`(?:(?<=file://)|(?<=://)(?=/)|(?:(?<![\w.-])|(?<=\x1b\[[\d;]*m|\\[nrt]))(?=(?<!/)/[^\\/:\s'"\x60()<>[\]]+/|${WINDOWS}))(?:(?!https?://)${CHAR})+`;
+const PATHS = new RegExp(String.raw`(https?://${CHAR}+)|${QUOTED}|${BARE}`, "giu");
+const redact = (_: string, url?: string, quote = "") => url ?? `${quote}<path>${quote}`;
 
 export function formatFailureSummary(
   input: Record<"headSha" | "requestId" | "jobUrl", string> & {
@@ -49,7 +52,7 @@ export function formatFailureSummary(
   },
 ): { dedupeKey: string; body: string } {
   const dedupeKey = `${input.pr}:${input.headSha}:${input.requestId}`;
-  const lines = [...new Set(input.lines.map((line) => line.replaceAll(PATHS, "$1<path>$1")))];
+  const lines = [...new Set(input.lines.map((line) => line.replaceAll(PATHS, redact)))];
   const body = [`<!-- ao-land-failure: ${dedupeKey} -->`, ...lines, `Job: ${input.jobUrl}`];
   return { dedupeKey, body: body.join("\n") };
 }

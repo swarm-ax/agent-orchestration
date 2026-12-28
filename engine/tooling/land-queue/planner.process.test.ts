@@ -187,7 +187,7 @@ void test("lists admitted pulls left out by the batch cap", (t) => {
   assert.deepEqual(result.overCap, [3]);
 });
 
-void test("ejects heads already in the base and defers ones contained in the batch", (t) => {
+void test("ejects heads already in the base and marks ones the batch carries", (t) => {
   const { git, root, pull, plan } = fixture(t);
   const one = pull(1);
   const at = (number: number, sha: string, base = "main"): PullSnapshot => ({
@@ -207,29 +207,42 @@ void test("ejects heads already in the base and defers ones contained in the bat
   assert.equal(empty.tipSha, root);
   const twice = plan([one, at(4, one.headSha), at(5, one.headSha, "branch-4")]);
   assert.deepEqual(twice.conflicts, [
-    { number: 4, action: "defer", reason: "contained-in-batch", files: [] },
-    { number: 5, action: "defer", reason: "ancestor-defer:#4", files: [] },
+    { number: 4, action: "carried", reason: "carried-by-batch:#1", files: [] },
+    { number: 5, action: "defer", reason: "ancestor-carried:#4", files: [] },
   ]);
   for (const { commitSha } of twice.entries)
     assert.equal(git("log", "-1", "--format=%P", commitSha).split(" ").length, 2);
 });
 
-void test("defers a pull whose commits an earlier batch pull already carries", (t) => {
-  const { git, root, pull, plan } = fixture(t);
+void test("carries a pull inside an earlier one and replans it if the batch fails", (t) => {
+  const { git, root, pull, plan, isAncestor } = fixture(t);
   const inner = { ...pull(2), queuedAt: 2 };
   const outer = { ...pull(1, "f1.txt", "main", inner.headSha), queuedAt: 1 };
-  const result = plan([outer, inner, pull(3, "f3.txt", "branch-2")]);
-  assert.deepEqual(result.ejected, []);
-  assert.deepEqual(result.conflicts, [
-    { number: 2, action: "defer", reason: "contained-in-batch", files: [] },
-    { number: 3, action: "defer", reason: "ancestor-defer:#2", files: [] },
+  const child = pull(3, "f3.txt", "branch-2");
+  const parents = (sha: string) => git("log", "-1", "--format=%P", sha);
+
+  const first = plan([outer, inner, child]);
+  assert.deepEqual(first.ejected, []);
+  assert.deepEqual(first.conflicts, [
+    { number: 2, action: "carried", reason: "carried-by-batch:#1", files: [] },
+    { number: 3, action: "defer", reason: "ancestor-carried:#2", files: [] },
   ]);
   assert.deepEqual(
-    result.entries.map((entry) => entry.number),
+    first.entries.map((entry) => entry.number),
     [1],
   );
-  assert.equal(git("log", "-1", "--format=%P", result.tipSha), `${root} ${outer.headSha}`);
-  assert.equal(plan([inner]).entries.length, 1);
+  assert.equal(parents(first.tipSha), `${root} ${outer.headSha}`);
+
+  const failed = plan([inner, child]);
+  assert.deepEqual([failed.conflicts, failed.ejected], [[], []]);
+  const [two, three] = failed.entries;
+  assert.equal(parents(two?.commitSha ?? ""), `${root} ${inner.headSha}`);
+  assert.equal(parents(three?.commitSha ?? ""), `${two?.commitSha} ${child.headSha}`);
+
+  assert.ok(isAncestor(inner.headSha, first.tipSha));
+  const landed = plan([inner], first.tipSha);
+  assert.deepEqual(landed.ejected, [{ number: 2, reason: "already-merged-or-empty" }]);
+  assert.deepEqual([landed.entries, landed.tipSha], [[], first.tipSha]);
   const body = `<!-- ao-land-head: ${root} -->`;
   assert.deepEqual(plan([{ ...inner, headSha: root, body }]).ejected, [
     { number: 2, reason: "already-merged-or-empty" },

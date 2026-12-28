@@ -295,6 +295,109 @@ void test("redacts forward-slash drive and UNC paths but keeps URLs", () => {
   assert.ok(body.includes(`\nsee "${url}" // trailing note\n`));
 });
 
+const redacted = (...lines: string[]) => {
+  const input = { pr: 1, headSha: SHA, requestId: "r", jobUrl: "u" };
+  return formatFailureSummary({ ...input, lines })
+    .body.split("\n")
+    .slice(1, -1);
+};
+
+void test("redacts any rooted local path", () => {
+  const lines = [
+    'open "/opt/agent/secret work/file.ts" failed',
+    "cannot read /opt/app/config.yaml",
+    "key=/mnt/data/private.key",
+    "at load (/srv/secret/app.js:1:2)",
+    'open "/My Secret/private.ts"',
+    "open /usr/private/app/(secret)/[private].ts",
+    "open '/home/o'private/secret.ts'",
+    "PATH=/usr/bin:/Volumes/private/bin",
+    "at file://corp-host/share/secret.ts",
+    'stat "file://corp-host/share/secret work/a.ts"',
+    "from file:///C:/private/secret.ts",
+    "\u001b[31m/home/private/secret.ts\u001b[0m",
+    "\u001b[1;31mC:\\private\\secret.ts\u001b[0m",
+    String.raw`Error\n/home/private/secret.ts`,
+    "db sqlite:////home/private/app.db",
+    "sock unix:///var/private/x.sock",
+    'cat "/C:/private dir/secret.ts"',
+  ];
+  assert.deepEqual(redacted(...lines), [
+    'open "<path>" failed',
+    "cannot read <path>",
+    "key=<path>",
+    "at load (<path>)",
+    'open "<path>"',
+    "open <path>",
+    "open '<path>'",
+    "PATH=<path>",
+    "at file://<path>",
+    'stat "<path>"',
+    "from file://<path>",
+    "\u001b[31m<path>\u001b[0m",
+    "\u001b[1;31m<path>\u001b[0m",
+    String.raw`Error\n<path>`,
+    "db sqlite://<path>",
+    "sock unix://<path>",
+    'cat "<path>"',
+  ]);
+});
+
+void test("never alters an http URL, even one carrying path-like text", () => {
+  const urls = [
+    "https://github.com/swarm-ax/agent-orchestration/actions/runs/1?q=/tmp/x&win=C:/secret",
+    "HTTP://example.com/a_(b)?w=C:/secret",
+    "https://[::1]:8080/x?w=C:/secret&u=//host/share",
+    "https://example.com/it's?w=C:/secret",
+    "https://example.com/search?q='/tmp/x'",
+    "https://example.com/r/https://example.com/tmp/x",
+    String.raw`https:\/\/example.com\/opt\/x`,
+  ];
+  const lines = urls.flatMap((url) => [url, `see "${url}"`, `(${url})`, `//${url}`]);
+  assert.deepEqual(redacted(...lines), [...new Set(lines)]);
+  assert.deepEqual(
+    redacted(
+      "see https://example.com/a/b?q=/opt/z and /mnt/leak.txt",
+      "'/mnt/leak.txt https://example.com/a?q=/opt/z'",
+      "/mnt/leak.txt,https://example.com/a?q=/opt/z",
+      "[run](https://example.com/a)(/mnt/leak.txt)",
+      "docs/home/page ./src/a/b ../x/y/z and/or 12/05/2026 // note ssh://host/opt/x",
+      'run "/deploy https://example.com/a/b" from /https://example.com/c',
+      "{url:'https://example.com/a',path:'/mnt/leak.txt'}",
+    ),
+    [
+      "see https://example.com/a/b?q=/opt/z and <path>",
+      "'<path> https://example.com/a?q=/opt/z'",
+      "<path>https://example.com/a?q=/opt/z",
+      "[run](https://example.com/a)(<path>)",
+      "docs/home/page ./src/a/b ../x/y/z and/or 12/05/2026 // note ssh://host/opt/x",
+      'run "/deploy https://example.com/a/b" from /https://example.com/c',
+      "{url:'https://example.com/a',path:'<path>'}",
+    ],
+  );
+});
+
+void test("rejects invalid numeric caps and counters instead of disabling them", () => {
+  const invalid = [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5];
+  for (const value of [...invalid, 0]) {
+    for (const key of ["maxBatch", "urgentMaxBatch", "maxRequeues"] as const) {
+      const config = { ...DEFAULT_CONFIG, [key]: value };
+      const run = () => selectBatch(admit([pull(1)], config).admitted, config);
+      assert.throws(run, new RegExp(`invalid ${key}`, "u"));
+    }
+    assert.throws(() => planBisect(entries(4), 0, value), /invalid maxBisectDepth/u);
+    const failure = { steps: [suite()], batchSize: value, infraRetries: 0, nowMs: 0 };
+    assert.throws(() => classifyFailure(failure), /invalid batchSize/u);
+  }
+  for (const value of invalid) {
+    const failure = { steps: [suite()], batchSize: 2, infraRetries: 0, nowMs: 0 };
+    for (const key of ["infraRetries", "maxInfraRetries"] as const)
+      assert.throws(() => classifyFailure({ ...failure, [key]: value }), RangeError);
+    assert.throws(() => planBisect(entries(4), value), /invalid depth/u);
+  }
+  assert.throws(() => admit([], { ...DEFAULT_CONFIG, maxRequeues: 0 }), RangeError);
+});
+
 void test("keeps a fitting stack whole when only its base is urgent", () => {
   const urgent = { labels: ["land-urgent"] };
   const pulls = [pull(10, urgent), pull(11, on(10)), pull(12, urgent), pull(13, urgent)];

@@ -1,4 +1,4 @@
-import { DEFAULT_CONFIG } from "./types.ts";
+import { DEFAULT_CONFIG, requireInt } from "./types.ts";
 import type { AdmissionResult, Descendant, PullSnapshot, QueueConfig } from "./types.ts";
 
 export function parseLandHead(body: string): string | undefined {
@@ -13,8 +13,6 @@ function hasLabel(pull: PullSnapshot, label: string): boolean {
 }
 
 function rejection(pull: PullSnapshot, config: QueueConfig): string | undefined {
-  if (!Number.isInteger(config.maxRequeues) || config.maxRequeues < 0)
-    throw new Error(`invalid maxRequeues: ${config.maxRequeues}`);
   if (pull.state !== "OPEN") return "not-open";
   if (pull.isDraft) return "draft";
   if (pull.isFork) return "fork";
@@ -46,6 +44,7 @@ export function admit(
   config: QueueConfig = DEFAULT_CONFIG,
   headProblem: (pull: PullSnapshot) => string | undefined = () => undefined,
 ): AdmissionResult {
+  requireInt("maxRequeues", config.maxRequeues, 1);
   const result: AdmissionResult = { admitted: [], waiting: [], ejected: [] };
   const linked: { pull: PullSnapshot; parent: number | undefined }[] = [];
   const numbers = pulls.map((pull) => pull.number);
