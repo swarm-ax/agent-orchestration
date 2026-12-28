@@ -2104,7 +2104,8 @@
       "--result",
       "clean"
     ],
-    "expect": "deferred: target tip requires network or unported policy",
+    "expect": "handled",
+    "engineFiles": ["home/.config/agent-orchestration/lineage.db"],
     "stage": 4
   },
   {

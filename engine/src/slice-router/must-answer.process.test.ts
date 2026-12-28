@@ -60,6 +60,8 @@ type Form = {
   stage?: number;
   retired?: string;
   freshHost?: true;
+  /** Stores only the engine keeps: each must be written, and Python writes none. */
+  engineFiles?: string[];
 };
 const forms = JSON.parse(readFileSync(join(here, "host-shape/must-answer.json"), "utf8")) as Form[];
 
@@ -195,7 +197,8 @@ void test("the list covers every dispatcher command and every documented form", 
     );
 });
 
-for (const { args, expect, exitCode, stage, freshHost = false } of forms) {
+for (const form of forms) {
+  const { args, expect, exitCode, stage, freshHost = false, engineFiles = [] } = form;
   void test(args.join(" "), () => {
     const shas = build(freshHost);
     const [command = "", ...argv] = args.map((arg) =>
@@ -259,6 +262,10 @@ for (const { args, expect, exitCode, stage, freshHost = false } of forms) {
       }
       assert.deepEqual(got, want);
       return;
+    }
+    for (const name of engineFiles) {
+      assert.ok(name in actualRun.files && !(name in expectedRun.files), `engine-only ${name}`);
+      delete actualRun.files[name];
     }
     assert.deepEqual(actualRun, expectedRun);
   });

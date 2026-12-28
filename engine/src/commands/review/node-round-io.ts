@@ -1,6 +1,5 @@
 // #617 B7a P4c: GatePorts over gate-state.ts, target adapter, and local ref_identity decorator.
-import { checkoutGit } from "../../review-pack/hermetic-git.ts";
-import { aliasRepo, gatherTarget, repoAliases, type Aliases } from "../landing/entry.ts";
+import { aliasRepo, repoAliases, type Aliases } from "../landing/entry.ts";
 import * as forge from "../landing/forge/entry.ts";
 import { refShadow } from "../landing/ref-shadow.ts";
 import { plainLabel, portedRef, refIdentity } from "../ledger/attempt.ts";
@@ -8,9 +7,19 @@ import { instant } from "../ledger/gate-rows.ts";
 import { recordGate, type Gate, type GatePorts } from "../ledger/gate-state.ts";
 import { AppendFailed } from "../ledger/store.ts";
 import * as h from "./node-round-helpers.ts";
+import { checkoutGit, nodeTarget } from "./node-round-target.ts";
 import { reviewLine, reviewWriter } from "./review-append.ts";
 
-export { aliasRepo, checkoutGit, forge, recordGate, repoAliases, reviewLine, reviewWriter };
+export {
+  aliasRepo,
+  checkoutGit,
+  forge,
+  nodeTarget,
+  recordGate,
+  repoAliases,
+  reviewLine,
+  reviewWriter,
+};
 export type { Aliases, Gate };
 const pause = new Int32Array(new SharedArrayBuffer(4));
 const sleep = (s: number): void => void Atomics.wait(pause, 0, 0, Math.max(0, s * 1000));
@@ -69,46 +78,6 @@ export const nodeGatePorts = (
     }
   },
 });
-export function nodeTarget(
-  a: h.Row,
-  root: string,
-  s: h.RoundAssets,
-  env: h.Env,
-  emit: h.Print,
-  cached?: import("./refs.ts").Git,
-): import("./round-inputs.ts").RoundTarget {
-  if (h.isSet(a.forge_state)) h.defer("--forge-state is not ported");
-  const git = cached ?? checkoutGit({ cwd: root, env });
-  const net = (_x: string): never => h.defer("target tip requires network or unported policy");
-  const ports = {
-    lsRemote: (_r: string): string | null => net(_r),
-    forgeRemotes: (r: string, n: readonly string[]): string[] =>
-      forge.checkoutForgeRemotes(git, r, n),
-    readState: (_p: string): unknown => net(_p),
-    tipPolicy: (_t: string): null => net(_t),
-  };
-  const t = gatherTarget({
-    git,
-    root,
-    a,
-    assets: s.map,
-    state: null,
-    snapshotTip: net,
-    ports,
-  });
-  if (t.error.includes("post_cap_fix_review")) h.defer("post_cap_fix_review");
-  for (const w of t.warnings) emit(`warning: ${w}`);
-  if (t.rangeError !== "")
-    emit(`warning: target policy unused: ${t.rangeError}, so the checkout policy applies`);
-  else if (t.error !== "")
-    emit("warning: the target policy is invalid, so the checkout policy applies");
-  return {
-    reviewable: t.fresh && t.error === "" && t.rangeError === "",
-    policy: t.policy,
-    skillHold: t.skillHold ?? undefined,
-    tip: t.tip ?? undefined,
-  };
-}
 export function portedLocalRef(rawRef: unknown, clean: string): string | undefined {
   const raw = h.isStr(rawRef) ? rawRef : clean;
   if (raw !== "" && !h.CTRL.test(raw) && (portedRef(raw) || plainLabel(raw, clean))) return raw;
