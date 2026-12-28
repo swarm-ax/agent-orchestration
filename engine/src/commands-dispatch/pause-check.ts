@@ -22,6 +22,8 @@ const CANONICAL = pythonRegex(
 const SIMPLE_LABEL = pythonRegex(String.raw`^[a-z][a-z0-9_-]*\Z`);
 const GENERATED_ID = pythonRegex(String.raw`^i-[0-9a-f]{8}(?:-[0-9]+)?\Z`);
 const JOINS = pythonRegex(String.raw`\)[0-9]|[0-9]\t+[0-9]`);
+const localRef = (ref: string, number: string | undefined, wanted: string | undefined): boolean =>
+  (number === undefined && wanted !== undefined) || PULL.test(ref);
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** The plan's text, as `open` follows links; `undefined` when a link leads nowhere. */
@@ -83,9 +85,10 @@ function mayHold(
       layout?.columns.has("id") === true &&
       !existsSync(`${path.slice(0, -".md".length)}.threads.json`) &&
       keys.every((key) => {
-        if (!key.startsWith("item ")) return false;
+        if (!key.startsWith("item ") || GENERATED_ID.test(key.slice(5))) return false;
         const paused = layout.rows.filter((row) => row.id === key.slice(5));
-        return paused.length === 1 && !spelled(plan.lines[paused[0]?.line ?? -1] ?? "");
+        const line = plan.lines[paused[0]?.line ?? -1] ?? "";
+        return paused.length === 1 && !JOINS.test(line) && !spelled(line);
       })
     )
       return false;
@@ -145,15 +148,7 @@ export function requireNoPause(
     if (
       own ||
       (named ?? wanted) === undefined ||
-      mayHold(
-        path,
-        text,
-        keys,
-        number,
-        number === undefined && wanted !== undefined,
-        simpleLabel,
-        spelled,
-      )
+      mayHold(path, text, keys, number, localRef(ref, number, wanted), simpleLabel, spelled)
     )
       deferNow("a plan may pause this ref");
   }
