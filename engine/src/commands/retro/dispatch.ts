@@ -11,7 +11,7 @@ import { appendLocked, hostLine, prepareLedgerDir } from "../ledger/store.ts";
 import { holdingLockDb } from "../shared/lock-db.ts";
 import { hasSteeringEnv, requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
 import { PLAIN_REPO, resolveAssets } from "./deferred.ts";
-import { decide, sealedLine, type Ask } from "./dispatch-decide.ts";
+import { decide, rowLine, type Ask } from "./dispatch-decide.ts";
 
 const SPEC: Spec = {
   command: "retro-check",
@@ -61,7 +61,8 @@ export function runDispatch(argv: readonly string[], env: RetroEnv): RetroComman
       const { lines, row } = decide(host, ask, stampOf(flags, writer));
       if (row === undefined) return handled(0, lines);
       try {
-        const line = hostLine(vars, (id) => sealedLine(row, id, seal));
+        const sealed = { idempotency_key: seal.key, skill_version: seal.version };
+        const line = hostLine(vars, (id) => rowLine({ ...row, host_id: id, ...sealed }));
         appendLocked(host.ledger, true, () => line, target.check, target.rotateAt);
       } catch {
         // Past the first write nothing may fall back to Python.
