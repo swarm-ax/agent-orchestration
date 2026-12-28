@@ -15,10 +15,48 @@ import {
 } from "../commands/plans/table.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
-export type SelectedPlan = { path: string; file: Plan; layout: Layout };
+export type SelectedPlan = {
+  independentLines: string[];
+  hasIndependent: boolean;
+};
 
 function plansEnvOf(env: RoutingEnv): PlansEnv {
   return { ...env, home: env.env.HOME ?? "" };
+}
+
+function precomputeIndependent(
+  path: string,
+  file: Plan,
+  layout: Layout,
+  ref: string,
+  penv: PlansEnv,
+): SelectedPlan {
+  const host = readHost(penv);
+  const rows = graphRows(layout);
+  project(rows, host.folded);
+  const paused = itemHolds(file, layout);
+  const closed = new Set(
+    rows
+      .filter((r) => stateKind(r.state, host.folded) === "done" || held(paused, r.id))
+      .map((r) => r.id),
+  );
+  // Parse and validate `<plan>.dispatch.json` here so broken receipts defer before any write.
+  const reserved = new Set(
+    openRequests(path)
+      .filter((r) => !closed.has(r.item))
+      .map((r) => r.item),
+  );
+  const height = heights(rows);
+  const ready = rows
+    .filter(
+      (r) => r.readiness === "ready" && !reserved.has(r.id) && !held(paused, r.id) && r.id !== ref,
+    )
+    .sort((a, b) => (height.get(b.id) ?? 0) - (height.get(a.id) ?? 0));
+  const independentLines = ready
+    .slice(0, 10)
+    .map((r) => `independent: ${shown(r.id, 60)} ${handoffText(r.title)}`);
+  if (ready.length > 10) independentLines.push(`… ${ready.length - 10} more (rerun with --full)`);
+  return { independentLines, hasIndependent: ready.length > 0 };
 }
 
 export function loadSelectedPlan(
@@ -43,42 +81,18 @@ export function loadSelectedPlan(
     deferNow("malformed Items table for defer --plan");
   if (layout.rows.filter((r) => r.id === ref).length !== 1)
     return handled(1, [action("pass the current plan item's stable ID with --ref")]);
-  return { path, file, layout };
+  return precomputeIndependent(path, file, layout, ref, penv);
 }
 
 export function selectionActionLines(
   selected: SelectedPlan | undefined,
-  ref: string,
   decision: string,
-  env: RoutingEnv,
+  queued: boolean,
 ): string[] {
-  if (selected === undefined) return [action(decision)];
-  const host = readHost(plansEnvOf(env));
-  const rows = graphRows(selected.layout);
-  project(rows, host.folded);
-  const paused = itemHolds(selected.file, selected.layout);
-  const closed = new Set(
-    rows
-      .filter((r) => stateKind(r.state, host.folded) === "done" || held(paused, r.id))
-      .map((r) => r.id),
-  );
-  const reserved = new Set(
-    openRequests(selected.path)
-      .filter((r) => !closed.has(r.item))
-      .map((r) => r.item),
-  );
-  const height = heights(rows);
-  const ready = rows
-    .filter(
-      (r) => r.readiness === "ready" && !reserved.has(r.id) && !held(paused, r.id) && r.id !== ref,
-    )
-    .sort((a, b) => (height.get(b.id) ?? 0) - (height.get(a.id) ?? 0));
-  const lines = ready
-    .slice(0, 10)
-    .map((r) => `independent: ${shown(r.id, 60)} ${handoffText(r.title)}`);
-  if (ready.length > 10) lines.push(`… ${ready.length - 10} more (rerun with --full)`);
+  if (selected === undefined || !queued) return [action(decision)];
+  const lines = [...selected.independentLines];
   let act = decision;
-  if (ready.length > 0) {
+  if (selected.hasIndependent) {
     const suffix = "; evaluate the listed independent items before ending the turn";
     if (`action: ${act}${suffix}`.length <= PLAN_LINE_MAX) act += suffix;
     else lines.push("batch: evaluate the listed independent items before ending the turn");

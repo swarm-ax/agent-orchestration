@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -303,6 +304,57 @@ for (const entry of cases) {
         stderr: expected.stderr,
       });
       assert.deepEqual(state, snapshot());
+    } finally {
+      rmSync(cwd, { force: true, recursive: true });
+    }
+  });
+}
+
+for (const missing of ["item-999", "bad"]) {
+  await test(`R4: decide --reject matches Python missing-item diagnostic for ${missing}`, () => {
+    const cwd = mkdtempSync(join(tmpdir(), "decide-reject-r4-"));
+    try {
+      const assetsPath = join(cwd, "assets.yaml");
+      const plansDir = join(cwd, "plans");
+      mkdirSync(plansDir, { recursive: true });
+      writeFileSync(assetsPath, "version: 1\n");
+      writeFileSync(
+        join(plansDir, "harvest.md"),
+        plan.replace("| a | First |", "| item-9 | Water |"),
+      );
+      const env = {
+        HOME: cwd,
+        PATH: process.env.PATH,
+        AGENT_ORCHESTRATION_ASSETS: assetsPath,
+        PYTHONDONTWRITEBYTECODE: "1",
+        _AO_HANDED_OFF: "1",
+        TZ: "UTC",
+        LANG: "C.UTF-8",
+      };
+      const argv = ["--reject", "harvest", missing];
+      const actual = dispatchSliceC("decide", argv, {
+        cwd,
+        route: {
+          assets: { preferences: { runtime: { engine: "ts" } } },
+          env,
+          nativeAvailable: true,
+          nodeAvailable: true,
+        },
+        repoRoot: cwd,
+      });
+      const expected = spawnSync("python3", [join(oracle, "orch.py"), "decide", ...argv], {
+        cwd,
+        env,
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      assert.ifError(expected.error);
+      assert.deepEqual(actual, {
+        status: "handled",
+        exitCode: expected.status,
+        stdout: expected.stdout,
+        stderr: expected.stderr,
+      });
     } finally {
       rmSync(cwd, { force: true, recursive: true });
     }

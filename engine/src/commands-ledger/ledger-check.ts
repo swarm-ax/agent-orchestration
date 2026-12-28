@@ -103,6 +103,7 @@ function checkNoopMigration(real: string, repoKey: (name: string) => string): vo
     .sort();
   for (const entry of files) {
     const raw = readFileSync(join(dir, entry), "utf8");
+    if (raw !== "" && !raw.endsWith("\n")) deferNow("incomplete trailing line");
     for (const line of raw.split("\n")) {
       if (line === "" || line === "\r") continue;
       let parsed: unknown;
@@ -117,6 +118,20 @@ function checkNoopMigration(real: string, repoKey: (name: string) => string): vo
         deferNow("ledger alias rewrite needs Python");
     }
   }
+}
+
+function preflightNoopMigration(
+  dir: string,
+  real: string,
+  repoKey: ((name: string) => string) | undefined,
+): void {
+  const keyOf = repoKey ?? deferNow("repository key resolver missing");
+  const usage = `${real}.usage.jsonl`;
+  const usageLock = usage + LEDGER_LOCK;
+  if (!isAbsent(usageLock)) requirePlainLock(usageLock);
+  if (hasOddArchive(usage)) deferNow("usage segment name needs Python");
+  checkNoopMigration(real, keyOf);
+  if (existsUsage(dir)) checkNoopMigration(usage, keyOf);
 }
 
 /**
@@ -152,18 +167,13 @@ export function runLedgerCheck(argv: readonly string[], env: LedgerEnv): LedgerC
       hasRepoAliases,
       options,
     } = auditedFolder(env, env.env, lock, lockAbsent, repoArg);
-    if (migrate && hasRepoAliases) {
-      const repoKey = options.repoKey ?? deferNow("repository key resolver missing");
-      const usage = `${real}.usage.jsonl`;
-      const usageLock = usage + LEDGER_LOCK;
-      if (!isAbsent(usageLock)) requirePlainLock(usageLock);
-      if (hasOddArchive(usage)) deferNow("usage segment name needs Python");
-      checkNoopMigration(real, repoKey);
-      if (existsUsage(dir)) checkNoopMigration(usage, repoKey);
-      withLedgerLock(usage, () => undefined);
-    }
+    if (migrate && hasRepoAliases) preflightNoopMigration(dir, real, options.repoKey);
     const lines = auditLines(dir, now, flags.has("--full"), options);
     if (needsLock && lockAbsent) ensureLockBeforeRotate(real, real + LEDGER_LOCK, rotateAt);
+    if (migrate && hasRepoAliases) {
+      if (lockAbsent && !needsLock) withLedgerLock(real, () => undefined);
+      withLedgerLock(`${real}.usage.jsonl`, () => undefined);
+    }
     return handled(0, migrate ? ["migrated: 0 row(s)", ...lines] : lines);
   });
 }

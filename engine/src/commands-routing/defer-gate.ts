@@ -61,9 +61,10 @@ function verdict(call: DeferCall, env: RoutingEnv): RoutingResult {
   const now = gate.precheckGate(target, stamp);
   if (!host.journal.verify()) deferNow("the host changed meanwhile");
   const gateNotes: string[] = [];
-  gate.recordDeferVerdict(target, now, digest, gateNotes, decision.queued === true);
-  const tail = selectionActionLines(selected, call.ref, decision.act, env);
-  return decision.queued === true
+  const queued = decision.queued === true;
+  gate.recordDeferVerdict(target, now, digest, gateNotes, queued);
+  const tail = selectionActionLines(selected, decision.act, queued);
+  return queued
     ? handled(0, [...decision.lines, ...gateNotes, ...tail])
     : handled(5, [...gateNotes, ...decision.lines, ...tail]);
 }

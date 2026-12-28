@@ -115,9 +115,12 @@ function rejecting(env: PlansEnv, host: Host, item: string) {
       return { result: handled(1, ["action: use an open plan to record the decision"]) };
     const layout = itemsLayout(plan);
     const matches = layout === undefined ? [] : layout.rows.filter((r) => r.id === item);
-    const row = matches.length === 1 ? matches[0] : undefined;
-    const match = row === undefined ? null : OWNER.exec(row.owner);
-    if (row === undefined || match === null)
+    if (matches.length > 1) return { result: handled(1, ["action: use a unique item ID"]) };
+    const row = matches[0];
+    if (row === undefined)
+      return { result: handled(1, [meta.missingItem(item, plan.path, env.home)]) };
+    const match = OWNER.exec(row.owner);
+    if (match === null)
       return {
         result: handled(1, [
           "action: use the ID of an existing item with a valid Needs owner cell",
@@ -147,7 +150,8 @@ function runReject(argv: readonly string[], env: PlansEnv): CommandResult {
     deferNow("missing plan or item for decide --reject");
   if (!meta.ITEM_ID.test(item)) return handled(1, ["action: pass an existing item ID"]);
   const host = itemHost(env);
-  const path = locateNamed(env, name) ?? deferNow("missing plan for decide --reject");
+  const path = locateNamed(env, name);
+  if (path === undefined) return handled(1, ["action: plan not found"]);
   try {
     return editPlan(env, path, rejecting(env, host, item));
   } catch (error) {

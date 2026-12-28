@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -557,3 +558,56 @@ await test("ledger-check copies no list per repeated warning", () =>
     );
     assert.ok(steps < 100 * rows, `${steps} elements iterated for ${rows} rows`);
   }));
+
+await test("R2: ledger-check --migrate with repo_aliases and rotate_bytes 0 creates both locks", () => {
+  const box = mkdtempSync(join(tmpdir(), "ledger-migrate-r2-"));
+  try {
+    const assetsPath = join(box, "assets.yaml");
+    const ledgerPath = join(box, "ledger.jsonl");
+    writeFileSync(
+      assetsPath,
+      "version: 1\npreferences:\n  ledger:\n    rotate_bytes: 0\n    repo_aliases: {old-app: app}\n",
+    );
+    writeFileSync(ledgerPath, select("app"));
+    const env: Record<string, string> = {
+      PATH: process.env.PATH ?? "",
+      HOME: box,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      LANG: "C.UTF-8",
+      ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
+    };
+    const actual = runLedgerCommand("ledger-check", ["--migrate"], { cwd: box, assetsPath, env });
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.equal(actual.exitCode, 0);
+    assert.equal(existsSync(join(box, `ledger.jsonl${LEDGER_LOCK}`)), true);
+    assert.equal(existsSync(join(box, `ledger.jsonl.usage.jsonl${LEDGER_LOCK}`)), true);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+await test("R2: ledger-check --migrate with incomplete trailing line defers with zero locks", () => {
+  const box = mkdtempSync(join(tmpdir(), "ledger-migrate-r2-tail-"));
+  try {
+    const assetsPath = join(box, "assets.yaml");
+    const ledgerPath = join(box, "ledger.jsonl");
+    writeFileSync(
+      assetsPath,
+      "version: 1\npreferences:\n  ledger:\n    rotate_bytes: 0\n    repo_aliases: {old-app: app}\n",
+    );
+    writeFileSync(ledgerPath, '{"event":"select","repo":"app","ref":"PR-1"}');
+    const env: Record<string, string> = {
+      PATH: process.env.PATH ?? "",
+      HOME: box,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      LANG: "C.UTF-8",
+      ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
+    };
+    const actual = runLedgerCommand("ledger-check", ["--migrate"], { cwd: box, assetsPath, env });
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.equal(existsSync(join(box, `ledger.jsonl${LEDGER_LOCK}`)), false);
+    assert.equal(existsSync(join(box, `ledger.jsonl.usage.jsonl${LEDGER_LOCK}`)), false);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
