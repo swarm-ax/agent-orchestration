@@ -27,6 +27,18 @@ assert.match(wire, /a\.isSliceA\(command\)/u);
 assert.match(wire, /b\.isSliceBNative\(command, argv\)/u);
 assert.match(wire, /c\.isSliceCNative\(command\)/u);
 assert.match(src("slice-router/slice-c-native.ts"), /isSliceC as isSliceCNative/u);
+assert.match(
+  src("slice-router/slice-a.ts"),
+  /\bSLICE_A_COMMANDS\b[^;]*from "\.\/slice-commands\.ts";/u,
+);
+assert.match(
+  src("slice-router/slice-c.ts"),
+  /\bSLICE_C_COMMANDS\b[^;]*from "\.\/slice-c-base\.ts";/u,
+);
+assert.match(
+  src("slice-router/slice-c-base.ts"),
+  /\bSLICE_C_COMMANDS\b[^;]*from "\.\/slice-commands\.ts";/u,
+);
 for (const [file, name] of [
   ["slice-a.ts", "SLICE_A_COMMANDS"],
   ["slice-c.ts", "SLICE_C_COMMANDS"],
@@ -40,8 +52,8 @@ for (const [file, name] of [
 const wiredCommands = new Set([
   "discover",
   "hook",
-  ...commands("slice-router/slice-a.ts", "SLICE_A_COMMANDS"),
-  ...commands("slice-router/slice-c.ts", "SLICE_C_COMMANDS"),
+  ...commands("slice-router/slice-commands.ts", "SLICE_A_COMMANDS"),
+  ...commands("slice-router/slice-commands.ts", "SLICE_C_COMMANDS"),
 ]);
 
 function problems(rows: readonly Row[], gaps: readonly Gap[]): string[] {
