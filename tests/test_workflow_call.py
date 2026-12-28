@@ -6,10 +6,13 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
+import time
 import unittest
 
 from tests._isolation import isolate_module
@@ -79,6 +82,21 @@ def checkouts(name):
     """Every checkout's `with:` text; YAML aliases reuse one of them."""
     return [re.split(r"\n      - |\n\n  ", part, maxsplit=1)[0]
             for part in text(name).split("uses: actions/checkout@")[1:]]
+
+
+def expanded_steps(name):
+    """Every job step's text in order, with each `- *alias` replaced by its anchored step."""
+    anchors, steps = {}, []
+    for block in re.findall(r"(?m)^    steps:\n((?:(?:      .*)?\n)+)", text(name) + "\n"):
+        for step in re.split(r"(?m)^(?=      - )", block):
+            if not step.startswith("      - "):
+                continue
+            step = step.rstrip() + "\n"
+            alias = re.match(r"      - \*([\w-]+)\n", step)
+            if anchor := re.match(r"      - &([\w-]+)\n", step):
+                anchors[anchor[1]] = step
+            steps.append(anchors[alias[1]] if alias else step)
+    return steps
 
 
 def run(command, cwd, env):
@@ -456,6 +474,68 @@ class TwoEnginePullRequests(unittest.TestCase):
                     code, lines = self.batch(*markers)
                     self.assertEqual(code, 1, lines)
                     self.assertTrue(any("guarded changes require exactly one new fragment" in line for line in lines), lines)
+
+
+class CheckoutStallGuard(unittest.TestCase):
+    """actions/checkout's git inherits these variables; an aborted fetch is retried and then fails the job."""
+
+    def test_every_network_git_step_and_no_other_scope_sets_the_guard(self):
+        guard = ['GIT_HTTP_LOW_SPEED_LIMIT: "1000"', 'GIT_HTTP_LOW_SPEED_TIME: "30"']
+        for name, checkout_count, fetch_count in (("validate", 1, 0), ("typescript", 8, 0), ("native-engine", 4, 1)):
+            with self.subTest(workflow=name):
+                steps = expanded_steps(name)
+                checkout = [step for step in steps if "uses: actions/checkout@" in step]
+                fetch = [step for step in steps if re.search(r"\bgit (fetch|clone|pull|ls-remote)\b", step)]
+                self.assertEqual((len(checkout), len(fetch)), (checkout_count, fetch_count))
+                for step in checkout + fetch:
+                    self.assertIn("        env:\n" + "".join(f"          {line}\n" for line in guard), step)
+                # Any other GIT_* variable makes the engine defer to Python, which fails its parity tests.
+                outside = text(name)
+                for step in checkout + fetch:
+                    outside = outside.replace(step, "")
+                self.assertNotRegex(outside, r"\bGIT_\w+\s*[:=]")
+
+    @unittest.skipUnless(shutil.which("git"), "git is required")
+    def test_git_aborts_a_stalled_http_transfer(self):
+        listener = socket.create_server(("127.0.0.1", 0))
+        listener.settimeout(0.2)
+        accepted, stop = [], threading.Event()
+
+        def stall():
+            try:
+                while not stop.is_set():
+                    try:
+                        connection, _ = listener.accept()
+                    except socket.timeout:
+                        continue
+                    with connection:
+                        accepted.append(True)
+                        stop.wait(30)
+            finally:
+                listener.close()
+
+        server = threading.Thread(target=stall, daemon=True)
+        port = listener.getsockname()[1]
+        server.start()
+        try:
+            env = {key: value for key, value in os.environ.items()
+                   if not key.startswith("GIT_") and not key.lower().endswith("_proxy")}
+            env |= {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
+                    "GIT_HTTP_LOW_SPEED_LIMIT": "1000", "GIT_HTTP_LOW_SPEED_TIME": "2", "LC_ALL": "C"}
+            with tempfile.TemporaryDirectory() as directory:
+                env["GIT_CEILING_DIRECTORIES"] = str(Path(directory).resolve().parent)
+                started = time.monotonic()
+                result = subprocess.run(["git", "ls-remote", f"http://127.0.0.1:{port}/repo.git"], cwd=directory,
+                                        env=env, capture_output=True, text=True, timeout=20, check=False)
+                elapsed = time.monotonic() - started
+        finally:
+            stop.set()
+            server.join(timeout=5)
+        self.assertFalse(server.is_alive())
+        self.assertTrue(accepted)
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertLess(elapsed, 10, result.stderr)
+        self.assertIn("Operation too slow. Less than 1000 bytes/sec", result.stderr)
 
 
 if __name__ == "__main__":

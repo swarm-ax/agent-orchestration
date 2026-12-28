@@ -40,7 +40,12 @@ jobs:
       run_suite: ${{ steps.changes.outputs.run_suite }}
       run_references: ${{ steps.changes.outputs.run_references }}
     steps:
+      # A stalled HTTP transfer (under 1000 B/s for 30 s) fails the git command, so actions/checkout retries it
+      # (3 attempts, 10-20 s apart) instead of hanging until the job timeout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "30"
         id: validation-source
         # A batch never reuses a marker: a pull request's run does not prove the combined tree against base_sha.
         if: runner.os == 'Linux' && github.event_name == 'merge_group' && inputs.base_sha == ''
@@ -67,6 +72,9 @@ jobs:
         run: python3 -I tools/validation_key.py probe typescript
       - name: Check out full suite source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "30"
         if: steps.prior-validation.outputs.verified != 'true'
         with: { ref: "${{ inputs.head_sha }}", fetch-depth: 0, persist-credentials: false }
       # The workflow_ref clause also catches a call whose inputs are both empty, which would validate the caller's commit.
@@ -372,6 +380,9 @@ jobs:
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "30"
         with: { ref: "${{ inputs.head_sha }}", fetch-depth: 0, persist-credentials: false }
       - &node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -705,6 +716,9 @@ jobs:
           OUTCOME: ${{ needs.ts-unit-and-gates.outputs.comments }}
         run: test "$OUTCOME" = success
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "30"
         if: needs.ts-selection.outputs.run_suite == 'true' && needs.ts-unit-and-gates.outputs.process_full == 'true' && inputs.base_sha == '' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         with: { ref: "${{ inputs.head_sha }}", fetch-depth: 0, persist-credentials: false }
       - name: Compute validation marker
