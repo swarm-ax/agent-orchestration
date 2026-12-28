@@ -100,6 +100,19 @@ const cases: Case[] = [
   check("empty glued expectation", ["--ref=x", "--expected="]),
   check("value containing an equals sign", ["--ref", "x", "--expected=a=b"]),
   check("flags in either order", ["--expected", "nothing", "--ref", "x"]),
+  check("full invalid expectation", ["--full", "--ref", "x", "--expected", "nothing"]),
+  check("full invalid ref", ["--ref", " ", "--expected", "p:m@high", "--full"]),
+  check("full unknown selection", ["--ref", "x", "--selection", "run-1", "--full"]),
+  check("full repeated", ["--ref", "x", "--expected", "nothing", "--full", "--full"], {
+    defers: true,
+  }),
+  check("full with value", ["--ref", "x", "--expected", "nothing", "--full=true"], {
+    defers: true,
+  }),
+  check("full valid expectation", ["--ref", "x", "--expected", "p:m@high", "--full"], {
+    defers: true,
+    oracleWrites: true,
+  }),
   // dispatch-check: everything else defers.
   bad("x", "p:m@high", { defers: true, oracleWrites: true }),
   bad("x", "p/m@high,fast", { defers: true, oracleWrites: true }),

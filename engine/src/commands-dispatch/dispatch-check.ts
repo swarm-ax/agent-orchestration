@@ -143,9 +143,17 @@ export function runDispatchCheck(
       ...observation,
       ...contextFlags,
     ];
-    const args = readArgs(argv, [...valued, ...finalFlags], ["--resumed", "--final-review"]);
+    const args = readArgs(
+      argv,
+      [...valued, ...finalFlags],
+      ["--resumed", "--final-review", "--full"],
+    );
     if (args.flags.has("--selection")) return selectionRefusal(args, env, hooks);
-    if ([...args.flags.keys()].some((name) => name !== "--ref" && name !== "--expected"))
+    if (
+      [...args.flags.keys()].some(
+        (name) => name !== "--ref" && name !== "--expected" && name !== "--full",
+      )
+    )
       deferNow("an observation records a gate");
     const ref = flagValue(args, "--ref");
     const expected = flagValue(args, "--expected");
