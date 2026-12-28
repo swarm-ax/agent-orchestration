@@ -180,11 +180,12 @@ const cases: Case[] = [
 
 await runCases(cases);
 
-const LEDGER_IDEMPOTENCY = pythonRegex('"idempotency_key":"[a-f0-9]{32}"', "g");
-const LEDGER_TS = pythonRegex(
-  String.raw`"ts":"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})([+-])(\d{2}):(\d{2})"`,
-  "g",
+const IDEMPOTENCY_VALUE = pythonRegex(String.raw`^[a-f0-9]{32}\Z`);
+const ISO_TS = pythonRegex(
+  String.raw`^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})([+-])(\d{2}):(\d{2})\Z`,
 );
+
+type RunWindow = { startMs: number; endMs: number };
 
 function validIsoStamp(
   year: number,
@@ -208,26 +209,34 @@ function validIsoStamp(
   );
 }
 
-function normalizeLedger(ledger: string): { text: string; stamps: string[] } {
+function normalizeLedger(ledger: string, window: RunWindow): { text: string; stamps: string[] } {
+  const minMs = Math.floor(window.startMs / 1000) * 1000;
+  const maxMs = Math.floor(window.endMs / 1000) * 1000;
   const stamps: string[] = [];
-  const text = ledger
-    .replaceAll(LEDGER_IDEMPOTENCY, '"idempotency_key":"random"')
-    .replaceAll(
-      LEDGER_TS,
-      (
-        full,
-        y: string,
-        mo: string,
-        d: string,
-        h: string,
-        mi: string,
-        s: string,
-        sign: string,
-        oh: string,
-        om: string,
-      ) => {
+  const lines = ledger.split("\n").map((line) => {
+    if (line === "") return line;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return line;
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return line;
+    const record = parsed as Record<string, unknown>;
+    if (JSON.stringify(record) !== line) return line;
+    const next: Record<string, unknown> = { ...record };
+    if (
+      typeof record.idempotency_key === "string" &&
+      IDEMPOTENCY_VALUE.test(record.idempotency_key)
+    )
+      next.idempotency_key = "random";
+    if (typeof record.ts === "string") {
+      const m = ISO_TS.exec(record.ts);
+      if (m !== null) {
+        const [, y = "", mo = "", d = "", h = "", mi = "", s = "", sign = "", oh = "", om = ""] = m;
+        const epochMs = Date.parse(record.ts);
         if (
-          !validIsoStamp(
+          validIsoStamp(
             Number(y),
             Number(mo),
             Number(d),
@@ -236,22 +245,31 @@ function normalizeLedger(ledger: string): { text: string; stamps: string[] } {
             Number(s),
             Number(oh),
             Number(om),
-          )
-        )
-          return full;
-        stamps.push(`${y}-${mo}-${d}T${h}:${mi}:${s}${sign}${oh}:${om}`);
-        return `"ts":"<ts>${sign}${oh}:${om}"`;
-      },
-    );
-  return { text, stamps };
+          ) &&
+          epochMs >= minMs &&
+          epochMs <= maxMs
+        ) {
+          stamps.push(record.ts);
+          next.ts = `<ts>${sign}${oh}:${om}`;
+        }
+      }
+    }
+    return JSON.stringify(next);
+  });
+  return { text: lines.join("\n"), stamps };
 }
 
-function snapLedgerTree(dir: string): { files: Record<string, string>; stamps: string[] } {
+function snapLedgerTree(
+  dir: string,
+  window: RunWindow,
+): { files: Record<string, string>; stamps: string[] } {
   const files = tree(dir);
   const ledger = files["home/ledger.jsonl"];
   if (ledger === undefined) return { files, stamps: [] };
-  const normalized = normalizeLedger(ledger);
-  files["home/ledger.jsonl"] = normalized.text;
+  const sep = ledger.indexOf(" ");
+  if (sep < 0) return { files, stamps: [] };
+  const normalized = normalizeLedger(ledger.slice(sep + 1), window);
+  files["home/ledger.jsonl"] = `${ledger.slice(0, sep + 1)}${normalized.text}`;
   return { files, stamps: normalized.stamps };
 }
 
@@ -279,8 +297,10 @@ void test("handoff an open request records a gate hold", () => {
   const box = build(c);
   try {
     resetBox(box, c);
+    const pyStart = Date.now();
     const py = oracleRun(c, box);
-    const pySnap = snapLedgerTree(box.dir);
+    const pyEnd = Date.now();
+    const pySnap = snapLedgerTree(box.dir, { startMs: pyStart, endMs: pyEnd });
     assert.equal(pySnap.stamps.length, 1);
     const expected = {
       status: "handled" as const,
@@ -290,9 +310,11 @@ void test("handoff an open request records a gate hold", () => {
       files: pySnap.files,
     };
     resetBox(box, c);
+    const tsStart = Date.now();
     const ts = guardDefer(["item", ...c.args], () => runPlansItem(c.args, envOf(box, c)));
+    const tsEnd = Date.now();
     assert.equal(ts.status, "handled");
-    const tsSnap = snapLedgerTree(box.dir);
+    const tsSnap = snapLedgerTree(box.dir, { startMs: tsStart, endMs: tsEnd });
     assert.equal(tsSnap.stamps.length, 1);
     assert.deepEqual({ ...ts, files: tsSnap.files }, expected);
   } finally {
@@ -308,18 +330,24 @@ void test("handoff gate-hold snapshot stays parity-equal across an adjacent-seco
       "p.md.dispatch.json": `{"launch-${"0".repeat(32)}": {"item": "zz", "step": "review", "state": "x"}}`,
     },
   });
+  const t1 = Date.parse("2026-12-28T06:18:41.999Z");
+  const t2 = Date.parse("2026-12-28T06:18:42.001Z");
   const box = build(c);
-  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-28T06:18:41.999Z") });
+  t.mock.timers.enable({ apis: ["Date"], now: t1 });
   try {
     resetBox(box, c);
+    const firstStart = Date.now();
     const first = guardDefer(["item", ...c.args], () => runPlansItem(c.args, envOf(box, c)));
+    const firstEnd = Date.now();
     assert.equal(first.status, "handled");
-    const firstSnap = snapLedgerTree(box.dir);
+    const firstSnap = snapLedgerTree(box.dir, { startMs: firstStart, endMs: firstEnd });
     resetBox(box, c);
-    t.mock.timers.setTime(Date.parse("2026-12-28T06:18:42.001Z"));
+    t.mock.timers.setTime(t2);
+    const secondStart = Date.now();
     const second = guardDefer(["item", ...c.args], () => runPlansItem(c.args, envOf(box, c)));
+    const secondEnd = Date.now();
     assert.equal(second.status, "handled");
-    const secondSnap = snapLedgerTree(box.dir);
+    const secondSnap = snapLedgerTree(box.dir, { startMs: secondStart, endMs: secondEnd });
 
     assert.equal(firstSnap.stamps.length, 1);
     assert.equal(secondSnap.stamps.length, 1);
@@ -329,18 +357,34 @@ void test("handoff gate-hold snapshot stays parity-equal across an adjacent-seco
     assert.equal(Date.parse(secondStamp) - Date.parse(firstStamp), 1000);
     assert.deepEqual({ ...second, files: secondSnap.files }, { ...first, files: firstSnap.files });
 
+    const window: RunWindow = { startMs: t1, endMs: t2 };
+    resetBox(box, c);
+    t.mock.timers.setTime(t2 + 86_400_000);
+    const skewed = guardDefer(["item", ...c.args], () => runPlansItem(c.args, envOf(box, c)));
+    assert.equal(skewed.status, "handled");
+    const skewedSnap = snapLedgerTree(box.dir, window);
+    assert.equal(skewedSnap.stamps.length, 0);
+    assert.notDeepEqual(skewedSnap.files, firstSnap.files);
+
     for (const bad of [
       '{"ts":"2026-02-30T06:18:42+00:00"}',
       '{"ts":"2026-12-28T06:18:42+25:00"}',
       '{"ts":"2026-12-28T06:18:42Z"}',
       '{"ts":"2026-12-28T06:18:42.123+00:00"}',
+      '{"ts":"2026-12-29T06:18:42+00:00"}',
+      '{"ts":"2026-12-28T06:18:40+00:00"}',
+      '{"ts":"2026-12-28T06:18:43+00:00"}',
+      '{"ts":"2026-12-28T06:18:42+00:00"',
+      '{"other\\"ts":"2026-12-28T06:18:42+00:00"}',
+      '{"other":"other\\"ts\\":\\"2026-12-28T06:18:42+00:00\\""}',
+      '{"nested":{"ts":"2026-12-28T06:18:42+00:00"}}',
     ]) {
-      const res = normalizeLedger(bad);
+      const res = normalizeLedger(bad, window);
       assert.deepEqual(res, { text: bad, stamps: [] });
     }
     assert.notEqual(
-      normalizeLedger('{"ts":"2026-12-28T06:18:42+00:00"}').text,
-      normalizeLedger('{"ts":"2026-12-28T01:18:42-05:00"}').text,
+      normalizeLedger('{"ts":"2026-12-28T06:18:42+00:00"}', window).text,
+      normalizeLedger('{"ts":"2026-12-28T01:18:42-05:00"}', window).text,
     );
   } finally {
     t.mock.timers.reset();
