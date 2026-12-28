@@ -27,8 +27,6 @@ void test("all outstanding contract help has an explicit owner or deferral", () 
     "policy",
     "prod-check",
     "report",
-    // Owned by Lane 5.
-    "review-round",
     // Value-taking aliases render differently across Python versions; defer until modelled.
     "scope",
     "usage",

@@ -29,3 +29,4 @@ export { reviewOptions } from "./round-options.ts";
 export { compatibility, projectOptions } from "./round-policy.ts";
 export { reviewCheckoutRef } from "./round-ref.ts";
 export { reviewRow } from "./row-types.ts";
+export { disjointFrom, isolatedProject } from "./foreign-rows.ts";

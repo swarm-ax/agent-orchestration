@@ -1,4 +1,5 @@
 // #617 B7a P10a: CLI adapter for `orch.py review-round` wired through Slice B (under `ts` only).
+import { helpText } from "../shared/help.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import { deferralReason } from "../shared/result.ts";
 import { deferCapFlags, nodeRoundCapPorts } from "./node-cap-ports.ts";
@@ -17,6 +18,8 @@ export function runReviewRoundCommand(
   argv: readonly string[],
   ctx: Pick<ScopeCommandContext, "cwd" | "env" | "home">,
 ): ScopeCommandResult {
+  const help = helpText("review-round", argv, ctx.env);
+  if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
   if (isReviewRoundForgeStateRefusal(argv)) return runReviewRoundForgeStateRefusal(ctx);
   const parsed = parseReviewRound(["review-round", ...argv], {
     cwd: ctx.cwd,

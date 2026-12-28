@@ -6,6 +6,7 @@ import { dirname } from "node:path";
 import { test } from "node:test";
 
 import { ALIAS_CANON, makeBox, makeRepo, NOW, runPython } from "./cra5a-fixtures.process.test.ts";
+import { nodeRoundPorts } from "./node-round-ports.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
 
 const ORCH = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
@@ -100,7 +101,9 @@ for (const [name, rows] of Object.entries(disjoint)) {
       // The cap refusal names the ledger it read, and each side has its own.
       const own = (text: string) => text.replaceAll(/(py|ts)\.jsonl/g, "ledger.jsonl");
       assert.equal(own(result.stdout), own(python.stdout));
-      assert.equal(result.stderr, "");
+      // Cross-PR lineage is the engine's own note; the fixture turns it off.
+      const note = "lineage: v1 r1 without cross-PR lineage (AO_NO_DAEMON=1 turns lineage off)\n";
+      assert.equal(result.stderr, mode === "round" ? note : "");
       assert.deepEqual(written(box.tsLedger), written(box.pyLedger));
     });
   }
@@ -138,3 +141,14 @@ for (const [name, { row, assets = "" }] of Object.entries(held)) {
     });
   }
 }
+
+void test("ports without a prior admission apply the same cross-project rule", () => {
+  const hold = (row: Row) => {
+    const box = makeBox("", jsonl([row]));
+    const a = { ref: "item-7" };
+    const ports = nodeRoundPorts(a, { env: box.env, cwd: repo.cwd, print: () => undefined });
+    return ports.admissionHold("widget", box.tsLedger);
+  };
+  assert.equal(hold(foreign), undefined);
+  assert.throws(() => hold({ ...foreign, head }), /cross-project ref requires Python admission/);
+});
