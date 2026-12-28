@@ -4,10 +4,8 @@ import { parseForgeItem, policyForgeRepo } from "../landing/forge-item.ts";
 import { planFields } from "../plans/plan-fields.ts";
 import { deferNow } from "../shared/result.ts";
 
-// The non-ASCII letters Python's IGNORECASE folds onto ASCII ones; `_forge_repo` alone reads them.
-const caseVariants = pythonRegex("[İıſK]");
-const nonAscii = pythonRegex(String.raw`[^\x00-\x7f]`);
-const forgeName = pythonRegex(String.raw`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+\Z`, "i");
+// Python's IGNORECASE `[a-z]` also takes İ, ı, ſ and the Kelvin sign; `iu` takes only the last two.
+const forgeName = pythonRegex(String.raw`^[a-z0-9İı][a-z0-9İı-]*/[a-z0-9İı_.-]+\Z`, "i");
 const TICKS = pythonRegex("^`+|`+\\Z", "g");
 const ALIASES = new Map([
   ["repo", "repo"],
@@ -18,8 +16,6 @@ const dots = (part: string): boolean => part === "." || part === "..";
 
 export function repository(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  if (caseVariants.test(value)) deferNow("Unicode repository name needs Python");
-  if (nonAscii.test(value)) return null;
   if (forgeName.test(value) && !dots(value.split("/")[1] ?? "")) {
     return `github.com/${value.toLowerCase()}`;
   }

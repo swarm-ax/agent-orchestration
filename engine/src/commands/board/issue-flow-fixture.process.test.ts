@@ -39,7 +39,7 @@ def run(kind, v):
     options.update(forge_cache_ttl_seconds=v["ttl"], issue_growth_days=v["growth"], forge_timeout_seconds=1)
     return list(flow.board_lines(core, a, records, options, v["assets"], when(v["now"])))
 out = []
-for kind, value in json.load(sys.stdin):
+for kind, value in json.load(sys.stdin.buffer):
     try: out.append([True, run(kind, value)])
     except Exception as error: out.append([False, type(error).__name__])
 json.dump(out, sys.stdout)

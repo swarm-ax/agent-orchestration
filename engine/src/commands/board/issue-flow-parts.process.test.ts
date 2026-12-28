@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { PyJson } from "../landing/forge/py-json.ts";
-import { defers, matches, micros, py } from "./issue-flow-fixture.process.test.ts";
+import { Deferral } from "../shared/result.ts";
+import { defers, matches, micros, plain, py, python } from "./issue-flow-fixture.process.test.ts";
 import { githubCommand, githubIssuePages, manualLine } from "./issue-flow-github.ts";
 import { issueFlowRepositories, repository } from "./issue-flow-repo.ts";
 import { priority, summarizeIssueFlow } from "./issue-flow-summary.ts";
@@ -44,7 +45,6 @@ const REPOS = [
 
 void test("repository and the GitHub command match Python", () => {
   matches("repository", REPOS, repository);
-  defers(() => repository("o/rſ"));
   const names = [
     "github.com/o/r",
     "github.com/o",
@@ -250,4 +250,52 @@ void test("summaries match Python", () => {
     (value: { counts: object; total: boolean }) =>
       flowCounts(py(value.counts) as never, ", ", value.total),
   );
+});
+
+// `[a-z]` under Python's IGNORECASE also takes U+212A (Kelvin), U+017F, U+0131 and U+0130.
+void test("repository names with Python's case variants resolve as Python does", () => {
+  const names = [
+    "o/K",
+    "O/k",
+    "o/\u212a",
+    "\u212a/r",
+    "o/\u017f",
+    "o/\u0131",
+    "o/\u0130",
+    "o/é",
+    "ß/r",
+  ];
+  matches("repository", names, repository);
+  const cases = [
+    { records: [], forgeRepo: "o/K" },
+    { records: [], defaultRepo: "o/\u212a" },
+    { records: [planned("Repo: o/K"), planned("Repo: o/\u212a"), planned("Repo: o/\u017f")] },
+  ];
+  matches("repositories", cases, (value: (typeof cases)[number]) =>
+    issueFlowRepositories({ ...value, records: value.records as never }),
+  );
+});
+
+void test("a timestamp the port cannot read as Python does defers", () => {
+  const forms = [
+    "2026-03-09T00:00:00+00:00:00.999999",
+    "2026-03-09T00:00:00-00:00:00.5",
+    "2026-03-09T00:00:00+00:00:00,5",
+    "2026-03-09T00:00:00+01:00:00,25",
+    "2026-03-09T00:00:00+00:00:00.1234567",
+    "2026-03-09T24:00:00+00:00",
+    "2026-03-09T00:00:00,1234567+00:00",
+    "2026-03-09T00:00:00.1234567Z",
+  ];
+  const cases = forms.map((created) => ({ issues: [issue(created)], now: NOW }));
+  const expected = python(cases.map((value) => ["summary", value]));
+  forms.forEach((created, at) => {
+    assert.notEqual(expected[at], null, `Python reads ${created}`);
+    try {
+      const port = summarizeIssueFlow(py([issue(created)]) as PyJson[], micros(NOW));
+      assert.deepEqual(plain(port), expected[at], created);
+    } catch (error) {
+      if (!(error instanceof Deferral)) throw error;
+    }
+  });
 });

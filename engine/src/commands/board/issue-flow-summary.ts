@@ -1,20 +1,19 @@
 // `_priority` and `_summarize_issue_flow`. A summary has the shape the forge cache stores.
 import { issueFields } from "../../backlog/config.ts";
 import { UnsupportedBacklog } from "../../backlog/identity.ts";
+import { backlogMicros } from "../../backlog/timestamp.ts";
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { parseInstant } from "../../supervision/text.ts";
 import { isDict, isList, type PyJson, type PyObject } from "../landing/forge/py-json.ts";
 import { deferNow } from "../shared/result.ts";
 
 export const DAY_MICROS = 86_400_000_000;
 export const EPOCH_ORDINAL = 719_163;
 const LABEL = pythonRegex(String.raw`^(?:priority[\s:/_-]+)?(p[0-3])\Z`, "i");
-const WEEK_DATE = pythonRegex("^[0-9]{4}-?W");
 
-function bodyPriority(body: PyJson | undefined): string | undefined {
+function orDefer<T>(read: () => T): T {
   try {
-    return issueFields(body).get("priority");
+    return read();
   } catch (error) {
     if (error instanceof UnsupportedBacklog) return deferNow(error.message);
     throw error;
@@ -22,7 +21,7 @@ function bodyPriority(body: PyJson | undefined): string | undefined {
 }
 
 export function priority(node: PyObject): string | null {
-  const field = bodyPriority(node.get("body"));
+  const field = orDefer(() => issueFields(node.get("body")).get("priority"));
   if (field !== undefined) return field.toUpperCase();
   const labels = node.has("labels") ? node.get("labels") : [];
   if (!isList(labels)) return null;
@@ -38,11 +37,9 @@ export function priority(node: PyObject): string | null {
 
 export function stampMicros(value: PyJson | undefined): number | undefined {
   if (typeof value !== "string") return undefined;
-  if (WEEK_DATE.test(value)) deferNow("an ISO week date needs Python");
-  const instant = parseInstant(value.replaceAll("Z", "+00:00"));
-  if (instant === undefined || !instant.offset) return undefined;
-  if (!Number.isSafeInteger(instant.micros)) deferNow("a timestamp out of range needs Python");
-  return instant.micros;
+  // `backlogMicros` reads hour 24 as no time, and Python 3.14 as the next day.
+  if (value.slice(11, 13) === "24") deferNow("an hour 24 timestamp needs Python");
+  return orDefer(() => backlogMicros(value, true)) ?? undefined;
 }
 
 type Event = "opened" | "closed" | "open";

@@ -5,9 +5,9 @@ import { dirname, join } from "node:path";
 import { strictUtf8 } from "../../backlog/source-json.ts";
 import { JsonDecodeError } from "../landing/forge/errors.ts";
 import { isDict, pyJsonLoads, type PyJson, type PyObject } from "../landing/forge/py-json.ts";
+import { nodeStateFiles } from "../landing/forge/state-files.ts";
 import { Defer } from "../review/report-text.ts";
 import { deferNow } from "../shared/result.ts";
-import { realPathOf } from "../shared/sandbox.ts";
 import { stampMicros } from "./issue-flow-summary.ts";
 
 const CACHE_KEY = "_board_issue_flow";
@@ -15,11 +15,13 @@ const FAILURE_BACKOFF_SECONDS = 60;
 const asDict = (value: PyJson | undefined): PyObject => (isDict(value) ? value : new Map());
 
 export function cachedFlows(assetsPath: string): PyObject {
-  const path = join(dirname(realPathOf(assetsPath)), ".forge-states.json");
   let text: string;
   try {
-    text = strictUtf8(readFileSync(path));
-  } catch {
+    // `os.path.realpath` follows a link before the `..` after it; `path.resolve` does not.
+    const home = dirname(nodeStateFiles().realpath(assetsPath));
+    text = strictUtf8(readFileSync(join(home, ".forge-states.json")));
+  } catch (error) {
+    if (error instanceof Defer) deferNow(error.message);
     return new Map();
   }
   try {
