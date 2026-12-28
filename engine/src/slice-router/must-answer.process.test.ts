@@ -49,7 +49,14 @@ const orch =
     ? { file: oracle, lead: [] as string[] }
     : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
 
-type Form = { args: string[]; expect: string; stage?: number; retired?: string; freshHost?: true };
+type Form = {
+  args: string[];
+  expect: string;
+  exitCode?: number;
+  stage?: number;
+  retired?: string;
+  freshHost?: true;
+};
 const forms = JSON.parse(readFileSync(join(here, "host-shape/must-answer.json"), "utf8")) as Form[];
 
 const base = mkdtempSync(join(tmpdir(), "must-answer-"));
@@ -161,7 +168,7 @@ void test("the list covers every dispatcher command and every documented form", 
     );
 });
 
-for (const { args, expect, stage, freshHost = false } of forms) {
+for (const { args, expect, exitCode, stage, freshHost = false } of forms) {
   void test(args.join(" "), () => {
     const shas = build(freshHost);
     const [command = "", ...argv] = args.map((arg) =>
@@ -191,6 +198,7 @@ for (const { args, expect, stage, freshHost = false } of forms) {
       assert.deepEqual(tree(box), initial, "a deferred form must leave the host unchanged");
       return;
     }
+    if (exitCode !== undefined) assert.equal(result.exitCode, exitCode);
     const actual = refusal(engine.outcome) ? "handled: refusal" : "handled";
     assert.equal(expect, actual, "the engine's answer changed kind; flip its row");
     assert.deepEqual(comparable(engine, true), comparable(python(command, argv, freshHost), true));

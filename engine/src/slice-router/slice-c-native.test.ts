@@ -35,6 +35,7 @@ const ARGV: Record<string, string[]> = {
   followups: [],
   probe: ["--capabilities"],
   worktrees: [],
+  "land-check": ["--ref", "item-7", "--risk", "low"],
 };
 
 function inSandbox(run: (ctx: SliceCContext) => void): void {
@@ -48,8 +49,8 @@ function inSandbox(run: (ctx: SliceCContext) => void): void {
   }
 }
 
-void test("the native binary carries all 27 Slice C commands", () => {
-  assert.equal(SLICE_C_COMMANDS.length, 27);
+void test("the native binary carries all 28 Slice C commands", () => {
+  assert.equal(SLICE_C_COMMANDS.length, 28);
   for (const command of SLICE_C_COMMANDS) {
     assert.equal(isSliceCNative(command), true, command);
     assert.ok(command in ARGV, `${command} has no sample arguments`);

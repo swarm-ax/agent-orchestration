@@ -1285,7 +1285,7 @@
   },
   {
     "args": ["land-check", "--ref", "item-7", "--risk", "low"],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: provider aliases by harness",
     "stage": 4
   },
   {
@@ -2191,7 +2191,7 @@
   },
   {
     "args": ["land-check", "--plan", "--ref", "item-7", "--risk", "low"],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: land-check --plan is not ported",
     "stage": 4
   },
   {
@@ -2206,9 +2206,12 @@
       "--adapter",
       "github",
       "--operation",
-      "merge"
+      "merge",
+      "--assets",
+      "absent.yaml"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
+    "exitCode": 3,
     "stage": 4
   },
   {

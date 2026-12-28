@@ -41,6 +41,16 @@ void test("a binary that answers every handled row passes, and deferred rows are
   assert.deepEqual(check(native, rows, [], same(native)), []);
 });
 
+void test("explicit handled exit codes require an exact match and never accept fallback", () => {
+  const row: Row = { args: ["land-check"], expect: "handled", exitCode: 3 };
+  const hold = binary("hold", "land-check) exit 3 ;;");
+  const success = binary("success", "land-check) exit 0 ;;");
+  assert.deepEqual(check(hold, [row], [], same(hold)), []);
+  assert.match(check(success, [row], [], same(success))[0] ?? "", /binary error: exit 0, not 3/u);
+  const fallback = check(native, [{ ...row, exitCode: 97 }], [], same(native));
+  assert.match(fallback[0] ?? "", /fell to Python \(exit 97\)/u);
+});
+
 void test("musl smoke selects one row per command and checks only selected gaps", () => {
   const smokeRows: Row[] = [
     { args: ["policy", "deferred"], expect: "deferred: needs Python", launcher: true },
