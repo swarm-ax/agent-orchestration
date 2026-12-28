@@ -45,12 +45,12 @@
   },
   {
     "args": ["retro-check", "--repo", "orchard"],
-    "reason": "steering variable from AO_* env vars in must-native-host.ts test env (removing those env vars lets Slice C handle all 3 rows natively).",
+    "reason": "steering variable from AO_* env vars in must-native-host.ts test env; Slice C also requires preferences.runtime.engine: ts (and --landing-lane expects exit 0 in the harness vs 3).",
     "owner": "#2476"
   },
   {
     "args": ["retro-check", "--repo", "orchard", "--dispatch", "12", "--claim", "c-1", "--release"],
-    "reason": "steering variable from AO_* env vars in must-native-host.ts test env (removing those env vars lets Slice C handle all 3 rows natively).",
+    "reason": "steering variable from AO_* env vars in must-native-host.ts test env; Slice C also requires preferences.runtime.engine: ts (and --landing-lane expects exit 0 in the harness vs 3).",
     "owner": "#2476"
   },
   {
@@ -65,7 +65,7 @@
       "--head",
       "{head}"
     ],
-    "reason": "steering variable from AO_* env vars in must-native-host.ts test env (removing those env vars lets Slice C handle all 3 rows natively).",
+    "reason": "steering variable from AO_* env vars in must-native-host.ts test env; Slice C also requires preferences.runtime.engine: ts (and --landing-lane expects exit 0 in the harness vs 3).",
     "owner": "#2476"
   }
 ]
