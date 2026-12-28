@@ -282,6 +282,7 @@ preferences:
     blocking_window_days: 7
     half_life_days: 7
     weights: {recurrence: 3, blocking: 4, severity: 2, reach: 1}
+  # worktree_advisory_path: false  # disable the external worktree summary or supply a file path
   worktrees:
     retire: advise
     min_idle_hours: 24

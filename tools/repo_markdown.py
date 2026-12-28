@@ -382,6 +382,25 @@ def launcher_preferences(root):
     return {key: SKILL_PATH + "scripts/orch-launcher.sh" for key in re.findall(r"\bpreferences\.([a-z_]+(?:\.[a-z_]+)*)", text)}
 
 
+ENGINE_PREFERENCE_TOKEN = re.compile(
+    r"""//[^\n]*|/\*[\s\S]*?\*/"""
+    r"""|(?P<string>['"`])(?:\\[\s\S]|(?!(?P=string))[^\\])*(?P=string)"""
+    r"""|\bpreference(?:Boolean|Number|Strings?)?\s*\(\s*[\w.]+\s*,\s*"""
+    r"""(?P<quote>['"])(?P<key>[\w.]+)(?P=quote)\s*(?=[,)])"""
+)
+
+
+def engine_preference_reads(root):
+    """Find literal preference reads while skipping quoted examples and registrations."""
+    keys = set()
+    for path in glob.iglob("engine/src/**/*.ts", root_dir=root, recursive=True):
+        if path.endswith((".test.ts", ".d.ts")) or os.path.basename(path) == "check-prefs.ts":
+            continue
+        keys.update(match["key"] for match in ENGINE_PREFERENCE_TOKEN.finditer(read_text(root, path))
+                    if match["key"] is not None)
+    return keys
+
+
 def check_knobs(root, report, sources):
     try:
         preferences, policies = knobs.load_registries(root, sources)
@@ -396,7 +415,7 @@ def check_knobs(root, report, sources):
     uses = {**launcher_preferences(root), **knobs.preference_uses(sources, ORCH_SCRIPTS, report)}
     for key in sorted(uses.keys() - preferences):
         report.error("knobs", f"{uses[key]}: unregistered preference {key}")
-    for key in sorted(preferences - uses.keys()) if sources else ():
+    for key in sorted(preferences - uses.keys() - engine_preference_reads(root)) if sources else ():
         report.error("knobs", "unused registered preference %s" % key)
     contract = next((b for h, _, b in md_sections(reference) if h == "## Contract"), "")
     fields = set(re.findall(r"(?m)^\|\s*`([^`]+)`\s*\|", contract))

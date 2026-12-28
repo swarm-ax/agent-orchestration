@@ -152,3 +152,23 @@ void test("assets can override or disable the external lookup", (t) => {
   assert.equal(read({ assets: assets("override.json") }), advice(24));
   assert.equal(read({ assets: assets("absent.json") }), advice(21));
 });
+
+void test("expands a home-relative advisory override using the supplied HOME", (t) => {
+  const { env, write, read } = fixture(t);
+  const home = join(env.HOME, "separate-home");
+  write(join(home, "cache", "override.json"));
+  const assets = parseYaml("preferences: {worktree_advisory_path: '~/cache/override.json'}");
+  assert.ok(assets instanceof Map);
+  assert.equal(read({ assets, env: { ...env, HOME: home } }), advice(22));
+});
+
+void test("reports an invalid advisory path in place of worktree advice", (t) => {
+  const { external, write, read } = fixture(t);
+  write(external());
+  const assets = parseYaml("preferences: {worktree_advisory_path: 42}");
+  assert.ok(assets instanceof Map);
+  assert.equal(
+    read({ assets }),
+    "invalid preferences.worktree_advisory_path in assets.yaml. Set it to false or a file path",
+  );
+});

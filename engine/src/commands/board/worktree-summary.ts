@@ -274,16 +274,21 @@ function mightHaveSummary(dir: string, prefix: string): boolean {
   }
 }
 
-function advisoryLocation(input: SummaryInput, assetsDir: string) {
-  const override = input.assets && preference(input.assets, "worktree_advisory_path");
+function advisoryLocation(
+  input: SummaryInput,
+  assetsDir: string,
+  override: string | false | undefined,
+) {
   if (override === false) return undefined;
+  const env = input.env ?? process.env;
+  const home = env.HOME ?? "";
   if (typeof override === "string" && override !== "") {
-    const path = resolve(assetsDir, override);
+    const fromHome = override === "~" || override.startsWith("~/");
+    if (fromHome && !isAbsolute(home)) return undefined;
+    const path = fromHome ? join(home, override.slice(1)) : resolve(assetsDir, override);
     return { path, dir: dirname(path), prefix: basename(path) };
   }
-  const env = input.env ?? process.env;
   const xdg = env.XDG_STATE_HOME ?? "";
-  const home = env.HOME ?? "";
   const state = isAbsolute(xdg) ? xdg : isAbsolute(home) ? join(home, ".local", "state") : "";
   if (state === "") return undefined;
   return { path: undefined, dir: join(state, "swarmready"), prefix: ADVISORY_PREFIX };
@@ -307,11 +312,18 @@ function loadAdvice(
 }
 
 export function readWorktreeAdvisory(input: SummaryInput): string | undefined {
+  const override = input.assets && preference(input.assets, "worktree_advisory_path");
+  if (
+    override !== undefined &&
+    override !== false &&
+    (typeof override !== "string" || override === "")
+  )
+    return "invalid preferences.worktree_advisory_path in assets.yaml. Set it to false or a file path";
   const hasRepo = input.repo !== undefined && input.repo !== "";
   const resolvedAssets = resolvePath(resolve(input.cwd, plainPath(input.assetsPath)));
   if (resolvedAssets === undefined) return undefined;
   const assetsDir = dirname(resolvedAssets);
-  const advisory = advisoryLocation(input, assetsDir);
+  const advisory = advisoryLocation(input, assetsDir, override);
   if (
     !hasRepo &&
     !mightHaveSummary(assetsDir, SUMMARY_PREFIX) &&

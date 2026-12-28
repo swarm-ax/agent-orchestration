@@ -128,6 +128,7 @@ const RULES = new Map<string, Rule>([
   ["design_checkpoints", oneOf("ask delegate")],
   ["rebalance", oneOf("auto suggest off")],
   ["worker_self_review", oneOf("none cheap full")],
+  ["worktree_advisory_path", () => true],
   ["prod_changes", oneOf("delegate direct-on-incident ask")],
   ["prod_window_override", oneOf("ask allow")],
   ["worktrees.retire", oneOf("advise auto off")],
