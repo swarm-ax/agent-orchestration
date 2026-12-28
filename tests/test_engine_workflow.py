@@ -359,19 +359,16 @@ class ValidationReuseWiring(unittest.TestCase):
     def workflow(self, name):
         return (ROOT / ".github" / "workflows" / f"{name}.yml").read_text()
 
-    def test_native_parallel_jobs_use_restore_only_caches_on_pull_requests(self):
+    def test_native_host_uses_restore_only_caches_on_pull_requests(self):
         workflow = self.workflow("native-engine")
         jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", workflow.split("jobs:\n")[1]))
-        host, cross, aggregate = (jobs[name] for name in ("native-linux-host", "native-linux-cross", "native"))
-        for job, selection in ((host, "run_host"), (cross, "run_cross")):
-            self.assertIn("needs: native-selection", job)
-            self.assertIn(f"needs.native-selection.outputs.{selection} == 'true'", job)
-        self.assertNotIn("matrix:", cross)
-        for target in ("linux-x64-musl", "linux-arm64-gnu", "linux-arm64-musl", "darwin-arm64"):
-            self.assertIn(target, cross)
+        host, aggregate = jobs["native-linux-host"], jobs["native"]
+        self.assertIn("needs: native-selection", host)
+        self.assertIn("needs.native-selection.outputs.run_host == 'true'", host)
+        self.assertNotIn("native-linux-cross", jobs)
         self.assertIn("NATIVE_TARGET: linux-x64-gnu", host)
         self.assertIn("name: Native engine (ubuntu-22.04)", aggregate)
-        self.assertIn("needs: [native-selection, native-linux-host, native-linux-cross]", aggregate)
+        self.assertIn("needs: [native-selection, native-linux-host]", aggregate)
         self.assertIn("if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}", aggregate)
         self.assertEqual(workflow.count("name: Upload validation marker"), 2)
         self.assertIn("steps.results.outcome == 'success'", aggregate.split("- name: Upload validation marker")[1])
@@ -398,14 +395,12 @@ class ValidationReuseWiring(unittest.TestCase):
         aggregate = self.workflow("native-engine").split("\n  native:\n")[1]
         command = aggregate.split("        run: |\n", 1)[1].split("\n      - ", 1)[0]
         script = textwrap.dedent(command)
-        for host, cross, suite in (("true", "true", "true"), ("false", "true", "true"),
-                                   ("true", "false", "false"), ("false", "false", "false")):
-            complete = {"RUN_SUITE": suite, "RUN_HOST": host, "RUN_CROSS": cross, "SELECTION": "success",
-                        "HOST": "success" if host == "true" else "skipped",
-                        "CROSS": "success" if cross == "true" else "skipped"}
+        for host, suite in (("true", "true"), ("false", "true"), ("true", "false"), ("false", "false")):
+            complete = {"RUN_SUITE": suite, "RUN_HOST": host, "SELECTION": "success",
+                        "HOST": "success" if host == "true" else "skipped"}
             outcomes = [(complete, True), (complete | {"RUN_HOST": ""}, False),
-                        (complete | {"RUN_CROSS": ""}, False), (complete | {"RUN_SUITE": ""}, False)]
-            for name in ("SELECTION", "HOST", "CROSS"):
+                        (complete | {"RUN_SUITE": ""}, False)]
+            for name in ("SELECTION", "HOST"):
                 for bad in {"", "success", "skipped", "failure", "cancelled"} - {complete[name]}:
                     outcomes.append((complete | {name: bad}, False))
             for env, allowed in outcomes:
