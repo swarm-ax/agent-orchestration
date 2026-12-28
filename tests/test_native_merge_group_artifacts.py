@@ -53,6 +53,23 @@ class NativeMergeGroupArtifacts(unittest.TestCase):
                 self.assertIn("github.event_name == 'merge_group'", step)
                 self.assertIn("steps.prior-validation.outputs.verified != 'true'", step)
 
+    def test_optional_marker_steps_cannot_time_out_a_verified_check(self):
+        self.assertIn("\n    timeout-minutes: 25\n", self.jobs["native-linux-host"])
+        native = self.jobs["native"]
+        self.assertIn("\n    timeout-minutes: 10\n", native)
+        results, checkout, setup_python, compute, upload = native.split("\n      - ")[1:]
+        self.assertIn("name: Check native suite results\n", results)
+        self.assertNotIn("continue-on-error", results)
+        for step, minutes in ((checkout, 2), (setup_python, 2), (compute, 1), (upload, 2)):
+            self.assertIn("\n        continue-on-error: true\n", step)
+            self.assertRegex(step, rf"\n        timeout-minutes: {minutes}(\n|$)")
+            self.assertNotIn("always()", step)
+            self.assertNotIn("failure()", step)
+        self.assertIn("id: marker-checkout\n", checkout)
+        self.assertIn("id: marker-python\n", setup_python)
+        self.assertRegex(setup_python, r"\n        if: .* && steps\.marker-checkout\.outcome == 'success'\n")
+        self.assertRegex(compute, r"\n        if: .* && steps\.marker-python\.outcome == 'success'\n")
+
     def test_host_keeps_release_build_and_parity(self):
         host = self.jobs["native-linux-host"]
         for command in ("scriptc coverage", 'node tooling/native-build.ts "$NATIVE_TARGET"',
