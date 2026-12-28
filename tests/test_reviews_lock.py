@@ -185,7 +185,7 @@ class ReviewsLockCeiling(ReviewsLockWaits):
         lock = orch._sibling_module("orch_landing_base").reviews_lock_path(str(self.ledger))
         _, _, _, args = self.commands()[1]
         argv = [list(args), [("r2" if arg == "r1" else arg) for arg in args]]
-        with orch._sqlite_lock(lock), ThreadPoolExecutor(max_workers=2) as pool:
+        with ThreadPoolExecutor(max_workers=2) as pool, orch._sqlite_lock(lock):
             runs = [pool.submit(run_cli, SCRIPTS / "orch.py", "review-round", *each, "--catalog", str(self.catalog),
                                 cwd=self.root, env=self.env, capture_output=True, text=True, timeout=60)
                     for each in argv]

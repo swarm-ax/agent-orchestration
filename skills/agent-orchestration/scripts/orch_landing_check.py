@@ -110,22 +110,27 @@ def _check_landing(core, a):
                 snap.ensure_loaded(store)
                 a._refresh_landing_invalidates = partial(landing_base.landing_invalidates, core, a, preflight, policy, snap)
                 a._landing_invalidates = inv = a._refresh_landing_invalidates()
-                with landing_base.reviews_lock(core, path, vars(a).get("_wait_checks_deadline")):
-                    if core._sibling_module("orch_review_cap").refresh_locked_scope(core, inv) or not snap.advance_if_unaffected(store, inv):
-                        snap.invalidate()
-                        router.configure_context(core, force_refresh=True)
-                        if hold := router.admission_hold(core, repo=policy.repo, path=policy.ledger_path, reader="landing_repo_identity"):
-                            a._last_hold_reason = "review-identity"
-                            return core._sibling_module("orch_projection_reporting").stop(core, hold)
-                        snap.ensure_loaded(store)
-                        a._landing_invalidates = a._refresh_landing_invalidates()
-                    a._landing_evidence_revision = snap._revision
+                for _ in range(8):  # reload outside the lock; a changed ledger is never rescanned while holding it
+                    with landing_base.reviews_lock(core, path, vars(a).get("_wait_checks_deadline")):
+                        if not core._sibling_module("orch_review_cap").refresh_locked_scope(core, inv) and landing_base.unchanged(snap, store, inv):
+                            a._landing_evidence_revision = snap._revision
+                            break
+                    snap.invalidate()
+                    router.configure_context(core, force_refresh=True)
+                    if hold := router.admission_hold(core, repo=policy.repo, path=policy.ledger_path, reader="landing_repo_identity"):
+                        a._last_hold_reason = "review-identity"
+                        return core._sibling_module("orch_projection_reporting").stop(core, hold)
+                    snap.ensure_loaded(store)
+                    a._landing_invalidates = inv = a._refresh_landing_invalidates()
+                else:
+                    raise landing_base.LandingLockBusy("rerun land-check; review ledger changed continuously")
             except TimeoutError:
                 a._last_hold_reason = "checks-pending"
                 return preflight.gate.hold("checks-pending", "hold landing; wait-checks budget expired")
-            except OSError:
+            except OSError as exc:
                 a._last_hold_reason = "review-ledger"
-                return preflight.gate.hold("review-ledger", "hold landing; restore access to the review ledger")
+                action = exc if isinstance(exc, landing_base.LandingLockBusy) else "restore access to the review ledger"
+                return preflight.gate.hold("review-ledger", f"hold landing; {action}")
             a._revalidate_ledger_decision = partial(_revalidate_ledger_decision, core, a, preflight, policy)
             rc = _checked_reviews(core, a, preflight, policy)
             a._last_hold_reason = preflight.gate.last_reason

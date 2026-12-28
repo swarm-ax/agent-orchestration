@@ -59,9 +59,10 @@ class H1bPreloadWritersTest(LandingAdapterFixture, unittest.TestCase):
                 counts["lines"] += 1
             return orig_lines(store_self)
 
-        def spy_append(*args, **kwargs):
-            events.append("append-in-lock" if in_lock[0] else "append-outside-lock")
-            return orig_append(*args, **kwargs)
+        def spy_append(path, entry, *args, **kwargs):
+            if entry.get("event") != "gate":  # the gate telemetry row is written after the decision
+                events.append("append-in-lock" if in_lock[0] else "append-outside-lock")
+            return orig_append(path, entry, *args, **kwargs)
 
         @contextmanager
         def spy_lock(*args):
