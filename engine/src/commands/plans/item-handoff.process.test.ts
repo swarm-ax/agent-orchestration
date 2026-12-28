@@ -209,53 +209,58 @@ function validIsoStamp(
   );
 }
 
+function normalizeStamp(value: unknown, minMs: number, maxMs: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const m = ISO_TS.exec(value);
+  if (m === null) return undefined;
+  const [y, mo, d, h, mi, s, sign, oh, om] = m.slice(1);
+  if (sign === undefined || oh === undefined || om === undefined) return undefined;
+  const epochMs = Date.parse(value);
+  if (
+    !validIsoStamp(
+      Number(y),
+      Number(mo),
+      Number(d),
+      Number(h),
+      Number(mi),
+      Number(s),
+      Number(oh),
+      Number(om),
+    ) ||
+    epochMs < minMs ||
+    epochMs > maxMs
+  )
+    return undefined;
+  return `<ts>${sign}${oh}:${om}`;
+}
+
+function normalizeLedgerLine(line: string, minMs: number, maxMs: number, stamps: string[]): string {
+  if (line === "") return line;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return line;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return line;
+  const record = parsed as Record<string, unknown>;
+  if (JSON.stringify(record) !== line) return line;
+  const next: Record<string, unknown> = { ...record };
+  if (typeof record.idempotency_key === "string" && IDEMPOTENCY_VALUE.test(record.idempotency_key))
+    next.idempotency_key = "random";
+  const ts = normalizeStamp(record.ts, minMs, maxMs);
+  if (ts !== undefined && typeof record.ts === "string") {
+    stamps.push(record.ts);
+    next.ts = ts;
+  }
+  return JSON.stringify(next);
+}
+
 function normalizeLedger(ledger: string, window: RunWindow): { text: string; stamps: string[] } {
   const minMs = Math.floor(window.startMs / 1000) * 1000;
   const maxMs = Math.floor(window.endMs / 1000) * 1000;
   const stamps: string[] = [];
-  const lines = ledger.split("\n").map((line) => {
-    if (line === "") return line;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      return line;
-    }
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return line;
-    const record = parsed as Record<string, unknown>;
-    if (JSON.stringify(record) !== line) return line;
-    const next: Record<string, unknown> = { ...record };
-    if (
-      typeof record.idempotency_key === "string" &&
-      IDEMPOTENCY_VALUE.test(record.idempotency_key)
-    )
-      next.idempotency_key = "random";
-    if (typeof record.ts === "string") {
-      const m = ISO_TS.exec(record.ts);
-      if (m !== null) {
-        const [, y = "", mo = "", d = "", h = "", mi = "", s = "", sign = "", oh = "", om = ""] = m;
-        const epochMs = Date.parse(record.ts);
-        if (
-          validIsoStamp(
-            Number(y),
-            Number(mo),
-            Number(d),
-            Number(h),
-            Number(mi),
-            Number(s),
-            Number(oh),
-            Number(om),
-          ) &&
-          epochMs >= minMs &&
-          epochMs <= maxMs
-        ) {
-          stamps.push(record.ts);
-          next.ts = `<ts>${sign}${oh}:${om}`;
-        }
-      }
-    }
-    return JSON.stringify(next);
-  });
+  const lines = ledger.split("\n").map((line) => normalizeLedgerLine(line, minMs, maxMs, stamps));
   return { text: lines.join("\n"), stamps };
 }
 
