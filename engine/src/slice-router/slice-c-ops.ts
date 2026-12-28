@@ -12,7 +12,7 @@ export { ops, runProdCheck } from "./slice-ops.ts";
 
 export const landCheck: Handler = (argv, { cwd, env, home, assetsPath }, ctx) => {
   const vars = ctx.assetsPath === undefined ? env : { ...env, [ASSETS_ENV]: assetsPath };
-  return landCheckCmd(argv, {
+  return landCheckCmd(["land-check", ...argv], {
     cwd,
     home,
     env: ctx.home === undefined ? vars : { ...vars, HOME: home },
