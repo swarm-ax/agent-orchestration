@@ -202,7 +202,13 @@ function rowRange<G>(a: Row, round: Round, ports: RoundPorts<G>): () => Row {
   const tip = round.target?.tip;
   return () => {
     const fields = ports.range(round.repoDir, a, tip, ports.print);
-    if (truthy(tip) && truthy(fields.base) && truthy(fields.head))
+    const { base, head } = fields;
+    if (
+      truthy(tip) &&
+      truthy(base) &&
+      truthy(head) &&
+      round.target?.mayPromote?.(String(base), String(head)) !== false
+    )
       throw new Defer("promote reads the target's High risk rules");
     return fields;
   };
@@ -276,6 +282,7 @@ function recordTurn<G>(
     options,
     adjudicate,
     coordinates,
+    target,
     // Python holds a row with unexecuted items for its verification after the write: its action is
     // rendered first, so a row the port cannot render defers before the write (b4i-r1 F1).
     writing: (row: Row) => {

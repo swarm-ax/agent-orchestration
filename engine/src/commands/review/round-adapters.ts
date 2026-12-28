@@ -10,7 +10,11 @@ export { type Aliases, aliasRepo, repoAliases, validRepoName } from "../landing/
 export { remoteNames } from "../landing/target-facts.ts";
 export { forgeIdentity, forgeRef } from "../ledger/forge-ref.ts";
 export { rejectMalformed } from "./ledger-read.ts";
-export { policyCompatibility, reviewOptionsField } from "./round-policy.ts";
+export { policyCompatibility, reviewOptionsField, typed } from "./round-policy.ts";
+export { REVIEW_OPTION_CHECKS } from "./round-options.ts";
+export { highRiskRules } from "./risk-paths.ts";
+export { globRegExp, hasGlobMagic } from "./glob.ts";
+export type { Git } from "./refs.ts";
 export { inspectsTarget } from "./review-round.ts";
 export { watchPlainGit } from "./git-watch.ts";
 export { policyAtCommit } from "./policy-at-commit.ts";

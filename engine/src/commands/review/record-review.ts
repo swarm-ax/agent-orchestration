@@ -41,6 +41,8 @@ export interface RecordInput {
   /** Runs inside the store's write after every check that defers, right before the first byte, so
    *  the round's held lines reach the writer before the ledger changes and never before a deferral. */
   readonly beforeWrite?: () => void;
+  /** `a._review_target`, when the round read one. */
+  readonly target?: import("./round-inputs.ts").RoundTarget | undefined;
 }
 
 /** `_record_review_ci`: the failed checks, the fix commands and the fields it sets (`red_ci`). */

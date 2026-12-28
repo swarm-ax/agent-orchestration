@@ -93,10 +93,17 @@ export const nodeCapHooks = (
   const patch = {
     retry,
     patchId: (b: unknown, hd: unknown) => nodePatchId(dir, env, b, hd),
-    observe: () => ({ source: "checkout", supplied: a.base ?? null }),
+    observe: (row: h.Row) => {
+      const seen = inp.target?.version;
+      const target = seen !== undefined && seen.head === row.head ? { target: seen.target } : {};
+      return { source: "checkout", supplied: a.base ?? null, ...target };
+    },
     compare: () => h.defer("patch version comparison is not ported"),
   };
   const roundPolicy = () => {
+    // `_round_policy_dict`: a target policy that says anything wins over the checkout's.
+    const policy = inp.target?.policy;
+    if (policy !== undefined && Object.keys(policy).length > 0) return policy;
     try {
       return ad.projectOptions(dir, false);
     } catch {
