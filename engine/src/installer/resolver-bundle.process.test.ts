@@ -50,11 +50,13 @@ await test("the shipped resolver answers from the real attestation without a che
   const rows = good.stdout.trimEnd().split("\n");
   assert.deepEqual(
     rows.map((row) => row.split(" ")[1]),
-    TARGETS.toSorted(),
+    [...TARGETS, "node-bundle"].toSorted(),
   );
   const source = "fa249cd3792506238f55f6057a05b2f32c0ca336b031f7cacb15419ffb307f1f";
   for (const row of rows)
-    assert.ok(row.startsWith(`${version} `) && row.endsWith(` ${source}`) && row.length > 140, row);
+    assert.ok(row.startsWith(`${version} `) && row.split(" ")[3] === source, row);
+  const bundled = rows.find((row) => row.split(" ")[1] === "node-bundle");
+  assert.equal(bundled?.split(" ").at(-1), "3502122");
 
   const refused = (answer: ReturnType<typeof ask>, status: number, reason: string) => {
     assert.deepEqual([answer.status, answer.stdout], [status, ""]);
@@ -65,6 +67,9 @@ await test("the shipped resolver answers from the real attestation without a che
   const forged = Buffer.from(payload.replace("fa249cd3", "0a249cd3")).toString("base64");
   const tampered = { ...bundle, dsseEnvelope: { ...bundle.dsseEnvelope, payload: forged } };
   refused(ask([{ bundle: tampered }]), 1, "did not sign the envelope");
+  const node = Buffer.from(payload.replace("agent-orchestration-node.mjs", "other.mjs"));
+  const moved = { ...bundle.dsseEnvelope, payload: node.toString("base64") };
+  refused(ask([{ bundle: { ...bundle, dsseEnvelope: moved } }]), 1, "did not sign the envelope");
   refused(ask([{ bundle }], "0".repeat(64)), 1, "The launcher computed 0");
   writeFileSync(join(root, "engine-changes", "f".repeat(16)), "");
   refused(ask([{ bundle }]), 1, "A signed answer is not for");

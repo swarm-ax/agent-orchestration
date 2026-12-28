@@ -440,6 +440,22 @@ await test("keeps a release referenced by a valid identity-* record and reclaims
   assert.ok(!existsSync(join(cache, "1.0.0")));
 });
 
+await test("collects the launcher's signed Node bundles unless a record names them", (t) => {
+  const cache = sandbox(t);
+  const releases = ["1.0.0", "1.1.0", "2.0.0", "2.1.0"];
+  for (const [index, version] of releases.entries()) {
+    const entry = join(cache, version, `node-bundle-${SHA.slice(0, 12)}`);
+    mkdirSync(entry, { recursive: true });
+    const files = ["orch.mjs", "orch.mjs.verified"].map((name) => join(entry, name));
+    for (const file of files) writeFileSync(file, "x");
+    for (const path of [...files, entry, join(cache, version)]) age(path, 900 - 100 * index);
+  }
+  writeFileSync(join(cache, `identity-${"d".repeat(64)}`), identityRow("1.0.0", "node-bundle"));
+  const report = collectGarbage(cache, NOW);
+  assert.deepEqual(report.kept.sort(), ["1.0.0", "2.0.0", "2.1.0"]);
+  assert.deepEqual([report.removed, report.ignored], [[join(cache, "1.1.0")], []]);
+});
+
 await test("a release is checked again against identity-* records just before deletion", (t) => {
   const cache = sandbox(t);
   release(cache, "1.0.0", 900);

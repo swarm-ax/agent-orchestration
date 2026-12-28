@@ -15,8 +15,17 @@ const ATTESTATIONS = `https://api.github.com/repos/${REPOSITORY}/attestations`;
 /** The publisher attests the `manifest.json` of the content release as the predicate of this type. */
 export const PREDICATE_TYPE = `https://github.com/${REPOSITORY}/engine-identity/v1`;
 const STATEMENT_TYPE = "https://in-toto.io/Statement/v1";
+/** The launcher's name for the Node bundle, next to the native targets. */
+const NODE_BUNDLE = "node-bundle";
 const MARKER = pythonRegex("\\A[0-9a-f]{12,64}\\Z");
 const VERSION_LINE = pythonRegex('\\A  version: *"([0-9.]+)" *\\Z');
+
+/** No reply, as opposed to a reply without an engine. */
+class Unreachable extends InstallError {
+  constructor(message: string) {
+    super("offline", message);
+  }
+}
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 export type ResolveOptions = { fetch?: Fetch; trust?: Trust };
@@ -78,14 +87,14 @@ async function attestations(fingerprint: string, get: Fetch): Promise<readonly u
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     reply = await response.json();
   } catch (error) {
-    throw new InstallError("offline", `Cannot read ${url}: ${messageOf(error)}`);
+    throw new Unreachable(`Cannot read ${url}: ${messageOf(error)}`);
   }
   return list(at(reply, "attestations")).map((entry) => at(entry, "bundle"));
 }
 
 /**
- * The `<version> <target> <sha256> <source_hash>` rows of the engine signed for a skill folder.
- * Throws `offline` when no answer exists and `provenance` or `error` when one cannot be trusted.
+ * The `<version> <target> <sha256> <source_hash> <bytes>` rows of the engine signed for a skill folder.
+ * Throws `offline` when no answer exists or the network gives none, and `provenance` or `error` when one cannot be trusted.
  */
 export async function resolveEngine(
   skill: string,
@@ -117,9 +126,12 @@ export async function resolveEngine(
     const subjects = list(at(statement, "subject"));
     if (!subjects.some((subject) => at(subject, "digest", "sha256") === fingerprint))
       throw new InstallError("provenance", `A signed answer is not for ${fingerprint}`);
-    const { sourceHash, assets } = parseContentManifest(at(statement, "predicate"), DOWNLOADS);
-    const rows = [...assets].map(([target, { sha256 }]) =>
-      [version, target, sha256, sourceHash].join(" "),
+    const { sourceHash, assets, node } = parseContentManifest(
+      at(statement, "predicate"),
+      DOWNLOADS,
+    );
+    const rows = [...assets, [NODE_BUNDLE, node] as const].map(([target, { sha256, bytes }]) =>
+      [version, target, sha256, sourceHash, bytes].join(" "),
     );
     answers.add(rows.sort().join("\n") + "\n");
   }
@@ -134,7 +146,7 @@ export async function resolveEngine(
   return rows;
 }
 
-/** Prints the rows. Exit 3 means that no answer is available, 1 that an answer was rejected. */
+/** Prints the rows. Exit 3 means that there is no answer, 4 that none could be read, 1 that one was rejected. */
 export async function runResolve(
   [skill = "", expected = ""]: string[],
   options: ResolveOptions = {},
@@ -147,6 +159,7 @@ export async function runResolve(
     return 0;
   } catch (error) {
     console.error(`orch: engine fingerprint: ${messageOf(error)}`);
+    if (error instanceof Unreachable) return 4;
     return error instanceof InstallError && error.reason === "offline" ? 3 : 1;
   }
 }

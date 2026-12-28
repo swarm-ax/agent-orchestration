@@ -19,6 +19,8 @@ import { isSha256, isVersion } from "./manifest.ts";
 const HOUR_MS = 3_600_000;
 const RECENT_RELEASES = 2;
 const ENTRY = pythonRegex("\\A[a-z0-9]+(?:-[a-z0-9]+){1,2}-[0-9a-f]{12}\\Z");
+/** The launcher stores the signed Node bundle, in a `node-bundle-<sha12>` entry, as `orch.mjs`. */
+const ENGINE_FILES = new Set(["orch", "orch.verified", "orch.mjs", "orch.mjs.verified"]);
 /** The launcher records the skill folder that installed a release in `skill.XXXXXXXX`. */
 const RECORD = "skill.";
 /** The launcher records the signed engine of a skill folder in `<cache>/identity-<fingerprint>`. */
@@ -176,7 +178,7 @@ function inspectRelease(
     for (const file of readdirSync(entry)) {
       const found = lstatSync(join(entry, file));
       const record = file.startsWith(RECORD);
-      const known = file === "orch" || file === "orch.verified" || file.startsWith(STAGE_PREFIX);
+      const known = ENGINE_FILES.has(file) || file.startsWith(STAGE_PREFIX);
       if (!(known || record) || !found.isFile()) return undefined;
       if (!isStale(file, found.mtimeMs, now))
         release.modified = Math.max(release.modified, found.mtimeMs);
