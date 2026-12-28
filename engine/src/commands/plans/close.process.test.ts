@@ -72,6 +72,12 @@ const cases: Case[] = [
       "p.md.dispatch.json": `{"launch-${"0".repeat(32)}":{"item":"b","step":"review","state":"pending"}}`,
     },
   }),
+  close("an unsettled dispatch receipt with reordered keys", [], {
+    files: {
+      "p.md": base,
+      "p.md.dispatch.json": `{"launch-${"0".repeat(32)}":{"step":"review","item":"b","state":"pending"}}`,
+    },
+  }),
   close("multiple unsettled dispatch receipts sorted", [], {
     files: {
       "p.md": base,
