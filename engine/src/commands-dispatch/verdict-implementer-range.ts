@@ -35,6 +35,34 @@ function requireUnavailableRange(args: Args, env: DispatchEnv): void {
   }
 }
 
+// Only a proven supplied merge base avoids Python's target discovery and its possible output.
+function requireKnownAncestor(args: Args, accepted: Accepted, env: DispatchEnv): void {
+  const base = flagValue(args, "--base") ?? "";
+  const head = flagValue(args, "--head") ?? "";
+  if (!fullSha.test(base) || !fullSha.test(head)) deferNow("the receipt names another range");
+  if (
+    accepted.selectCount !== 0 ||
+    accepted.view.malformed !== 0 ||
+    accepted.row.ref_shadow !== undefined ||
+    accepted.view.entries.some(({ row }) => row.event === "identity-correction")
+  )
+    deferNow("the receipt names another range");
+  const where = { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") };
+  for (const sha of [base, head]) {
+    const result = git(where, [
+      "--no-replace-objects",
+      "rev-parse",
+      "--verify",
+      "--end-of-options",
+      `${sha}^{commit}`,
+    ]);
+    if (result.code !== 0 || result.stdout.trim() !== sha)
+      deferNow("the receipt names another range");
+  }
+  const merge = git(where, ["--no-replace-objects", "merge-base", base, head]);
+  if (merge.code !== 0 || merge.stdout.trim() !== base) deferNow("the receipt names another range");
+}
+
 function requireSafeHistory(args: Args, accepted: Accepted, env: DispatchEnv): void {
   const { row, view } = accepted;
   const plain = { flags: new Map(args.flags), positionals: args.positionals };
@@ -87,8 +115,12 @@ export function mismatchedImplementerRange(
     Boolean(row.head)
   )
     return undefined;
-  requireUnavailableRange(args, env);
-  requireSafeHistory(args, accepted, env);
+  try {
+    requireUnavailableRange(args, env);
+    requireSafeHistory(args, accepted, env);
+  } catch {
+    requireKnownAncestor(args, accepted, env);
+  }
   const ref =
     typeof row.ref === "string" && row.ref !== "" ? row.ref : (flagValue(args, "--ref") ?? "");
   const selection = flagValue(args, "--selection") ?? "";
