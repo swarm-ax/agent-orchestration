@@ -1718,7 +1718,8 @@
   },
   {
     "args": ["launch", "task.launch.yaml", "--print-brief", "--harness", "t3"],
-    "expect": "deferred: a launch resolves models and writes state",
+    "expect": "handled: refusal",
+    "exitCode": 1,
     "stage": 3
   },
   {

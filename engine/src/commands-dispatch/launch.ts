@@ -5,6 +5,7 @@ import { briefStream } from "../brief.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { loadCatalog } from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
+import { printBrief } from "./launch-brief.ts";
 import { plainPath, shellQuote } from "./pycompat.ts";
 import {
   action,
@@ -18,9 +19,9 @@ import {
 } from "./result.ts";
 
 // `launch` resolves a model, reads the catalog and assets, and writes gates, ledger rows and payload
-// files. The port answers only what Python answers before any of that: the usage refusals and
-// `--check-brief`, which is the same `briefStream` check Python already calls, and missing
-// simple spec files; every real launch defers.
+// files. The port answers only what Python answers before any of that: the usage refusals,
+// `--check-brief` (the same `briefStream` check Python already calls), missing simple spec files
+// and what `--print-brief` says before resolving a model; every real launch defers.
 const roles = ["implementer", "reviewer", "orchestrator"];
 const missingSpec = "pass SPEC to launch or use launch --check-brief FILE";
 const execution = ["--out", "--run-id", "--resume", "--codex-profile", "--run-resume"];
@@ -137,23 +138,26 @@ export function runLaunch(argv: readonly string[], env: DispatchEnv): DispatchRe
       return checkBriefFile(check, role, spec, env);
     }
     // Python prints the action line to stderr under --print-brief, where stdout carries the brief.
-    const say = (text: string): DispatchResult =>
-      printing ? handled(1, [], [action(text)]) : handled(1, [action(text)]);
+    const emit = (lines: string[]): DispatchResult =>
+      printing ? handled(1, [], lines) : handled(1, lines);
+    const say = (text: string): DispatchResult => emit([action(text)]);
     if (spec === undefined) return say(missingSpec);
     if (printing && used.length > 0) {
       return say("use --print-brief without --out, --run-id, or Codex execution options");
     }
+    // `--available` is checked against assets.yaml before the spec is read.
+    if (printing && !args.flags.has("--available"))
+      return printBrief(spec, flagValue(args, "--harness"), env);
     if (
       missingOptions.some((flag) => args.flags.has(flag)) &&
       used.length === 0 &&
       role === undefined &&
       missingFile(spec, env)
     ) {
-      const lines = [
+      return emit([
         `error: spec file not found: ${spec}`,
         `error: 1 problem(s); action: fix ${spec} and rerun launch`,
-      ];
-      return printing ? handled(1, [], lines) : handled(1, lines);
+      ]);
     }
     return deferNow("a launch resolves models and writes state");
   });
