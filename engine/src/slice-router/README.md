@@ -56,7 +56,7 @@ approved. A `slice_overrides` entry of `python` moves one command back (includin
 Until a form has either 50 shadow comparisons with 0 differences or a replay of all distinct real
 calls from a declared window with 0 differences and 0 defer-after-write, Python answers its calls,
 compared or not: the proven forms are the constant `PROVEN` in `stages.ts` (`check`, `item`,
-`log`, `dispatch-check`). An uncompared call of any other form goes straight to Python without
+`log`, `dispatch-check`, `snapshot`, `select`). An uncompared call of any other form goes straight to Python without
 starting the handler.
 A form is added only by a PR that cites its counts (from `shadow-counts.ts` or the replay report,
 noting any real-call count below 50 under accepted risk); nothing is promoted at run time. `ts` is
