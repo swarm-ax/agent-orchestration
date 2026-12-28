@@ -5,7 +5,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { pyJsonLoads, type PyJson, type PyObject } from "../commands/landing/forge/py-json.ts";
 import { gateLabel, gateRepoLabel, validEntry } from "../commands/ledger/gate-rows.ts";
 import { ordinaryBudget } from "../commands/review/outcome.ts";
-import { reviewRows } from "../commands/review/review-rows.ts";
+import { reviewRows, type RoundsInput } from "../commands/review/review-rows.ts";
 import { readPolicy } from "../commands/selection/io.ts";
 import { dispatchPolicyField, parseField } from "../commands/selection/policy-fields.ts";
 import { loadPolicy, preference, type PolicyRead, type YamlMap } from "../core/entry.ts";
@@ -42,19 +42,27 @@ export function budgetOptions(
   return { max_rounds: max, round_counting: counting, on_cap: onCap };
 }
 
+/** The ledger rows that prove adjudicated rounds. */
+export type History = RoundsInput["history"];
+
 /** Whether these rounds of one ref use up its review cap. */
 export function capped(
   rounds: readonly PyObject[],
   subject: { repo: string; ref: string },
   options: BudgetOptions,
+  history?: History,
 ): boolean {
-  return ordinaryBudget(budgetHistory(rounds, subject), options).capped;
+  return ordinaryBudget(budgetHistory(rounds, subject, history), options).capped;
 }
 
-/** Reconcile repeated runs before locating the receipt that exhausted the budget. */
+/**
+ * Reconcile repeated runs before locating the receipt that exhausted the budget. Only reviewer
+ * `select` gives `history`; for any other caller an adjudicated round defers.
+ */
 export function budgetHistory(
   rounds: readonly PyObject[],
   { repo, ref }: { repo: string; ref: string },
+  history?: History,
 ): readonly import("../commands/review/projection.ts").Row[] {
   // `history` groups the rounds of one pull request under one key; this pass keys them as written.
   if (new Set(rounds.map((row) => row.get("ref"))).size > 1) deferNow("two spellings of the ref");
@@ -64,6 +72,7 @@ export function budgetHistory(
     event: "review-round",
     names: new Set([repo]),
     aliases: new Map(),
+    history,
     // Every row is of this pull request already, under either spelling of its ref.
     shadowMatch: () => true,
   });
