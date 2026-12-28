@@ -270,7 +270,7 @@ void test("a bound re-check verifies the journal on the serialized attempt too",
       },
     });
     assert.ok(serialized, "the serialized attempt did not run");
-    assert.deepEqual(out, { status: "defer", reason: "tail changed" });
+    assert.deepEqual(out, { status: "defer", reason: "the ledger changed meanwhile" });
     assert.equal(readFileSync(ledger, "utf8"), expected);
   } finally {
     rmSync(base, { recursive: true, force: true });

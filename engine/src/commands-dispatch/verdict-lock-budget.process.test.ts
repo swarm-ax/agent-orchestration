@@ -125,9 +125,49 @@ for (const [wait, fourth] of [
       assert.equal(out.status, "handled");
       assert.equal(out.exitCode, 0);
     } else {
-      assert.deepEqual(out, { status: "defer", reason: "tail changed" });
+      assert.deepEqual(out, { status: "defer", reason: "the ledger changed meanwhile" });
       assert.deepEqual(reloads, [1, 2]);
       assert.equal(readFileSync(ledger, "utf8"), expected);
     }
+  });
+}
+
+for (const limit of [0, 10]) {
+  void test(`a successful lock with wait rounded to the ${limit} ms limit allows attempt four`, (t) => {
+    const { ledger, env } = fixture(t);
+    const lockBudget = reviewsLockBudget(env.env, limit);
+    let now = 0;
+    let held: ReturnType<typeof hold> | undefined;
+    let serialized = false;
+    t.mock.method(performance, "now", () => now);
+    t.mock.method(Atomics, "wait", () => {
+      assert.ok(held);
+      now = limit - 0.25;
+      held.release();
+      held = undefined;
+      return "timed-out";
+    });
+    const out = runDispatchCheck(
+      flags(),
+      { ...env, lockBudget },
+      {
+        beforeLock: (attempt) => {
+          if (limit > 0 && attempt === 0) held = hold(ledger + ".reviews.lock.sqlite");
+        },
+        insideLock: (attempt) => {
+          appendFileSync(
+            ledger,
+            lines(round({ event: "dispatch-check", run_id: "other-" + attempt })),
+          );
+        },
+        onReload: (_attempt, last) => {
+          serialized = last;
+        },
+      },
+    );
+    assert.equal(lockBudget.lockWaitMs, limit);
+    assert.equal(out.status, "handled");
+    assert.equal(out.exitCode, 0, out.stdout);
+    assert.ok(serialized);
   });
 }

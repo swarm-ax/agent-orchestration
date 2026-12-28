@@ -195,7 +195,7 @@ void test("E3 retries once on a relevant write then succeeds, and skips serializ
         },
       },
     );
-    assert.deepEqual(res, { status: "defer", reason: "tail changed" });
+    assert.deepEqual(res, { status: "defer", reason: "the ledger changed meanwhile" });
     assert.deepEqual(reloads, [
       [1, false],
       [2, false],

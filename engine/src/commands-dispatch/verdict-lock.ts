@@ -1,10 +1,6 @@
-import { reviewsLockPath } from "../commands/landing/forge/state-files.ts";
-import {
-  ReviewsLockTimeoutError,
-  type ReviewsLockBudget,
-} from "../commands/review/reviews-lock.ts";
+import type { ReviewsLockBudget } from "../commands/review/reviews-lock.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
-import type { DispatchEnv } from "./result.ts";
+import { deferNow, type DispatchEnv } from "./result.ts";
 import { sameIdentity } from "./verdict-subject.ts";
 import type { ReadyAttempt } from "./verdict-write.ts";
 
@@ -22,10 +18,8 @@ export function sameTarget(first: ReadyAttempt, next: ReadyAttempt): boolean {
   );
 }
 
-export function requireFastLock(real: string, budget: ReviewsLockBudget): void {
-  if (budget.lockWaitMs >= budget.limitMs)
-    throw new ReviewsLockTimeoutError(reviewsLockPath(real), budget.limitMs);
-  if (budget.lockWaitMs >= SERIAL_WAIT_MS) throw new Error("tail changed");
+export function requireFastLock(budget: ReviewsLockBudget): void {
+  if (budget.lockWaitMs >= SERIAL_WAIT_MS) deferNow("the ledger changed meanwhile");
 }
 
 // A failed host check, malformed tail or cross-item dependency can invalidate the

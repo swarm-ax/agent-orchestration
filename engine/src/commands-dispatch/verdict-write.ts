@@ -10,6 +10,7 @@ import { saveGovernanceCache, type TailInvalidates } from "./dispatch-ledger.ts"
 import type { Accepted } from "./receipt-lookup.ts";
 import {
   action,
+  deferNow,
   type DispatchEnv,
   type DispatchHooks,
   type DispatchResult,
@@ -95,8 +96,7 @@ function bind(
   return notes === undefined ? undefined : { status: "done", current: cur, write, notes };
 }
 
-// Prepare all Git and ledger inputs outside. Only consume the cached plan under
-// the lock, with the same journal checks at bind time as an optimistic attempt.
+// Attempt four rebuilds unlocked and verifies the cached plan only below 5 s of total wait.
 function serialized(
   initial: ReadyAttempt,
   rebuild: () => PreparedAttempt,
@@ -104,22 +104,22 @@ function serialized(
   hooks?: DispatchHooks,
 ): LoopOutcome {
   const real = initial.accepted.view.real;
-  requireFastLock(real, env.lockBudget);
+  requireFastLock(env.lockBudget);
   if (env.lockMeter !== undefined) env.lockMeter.attempts = MAX_ATTEMPTS + 1;
   const next = rebuild();
   if ("status" in next) return next;
-  if (!sameTarget(initial, next)) throw new Error("tail changed");
+  if (!sameTarget(initial, next)) deferNow("the ledger changed meanwhile");
   if (next.plan.run === "") return missingTurn(next.plan);
   const write = makeWriter(next.accepted, real, env);
   const box: { out?: Committed | undefined } = {};
   withDispatchLocks(real, next.plan.role === "implementer", env.lockBudget, () => {
-    requireFastLock(real, env.lockBudget);
+    requireFastLock(env.lockBudget);
     box.out = bind(next, write, env, hooks, () => {
-      requireFastLock(real, env.lockBudget);
+      requireFastLock(env.lockBudget);
       hooks?.onReload?.(MAX_ATTEMPTS, true);
     });
   });
-  if (box.out === undefined) throw new Error("tail changed");
+  if (box.out === undefined) deferNow("the ledger changed meanwhile");
   return box.out;
 }
 
@@ -148,7 +148,7 @@ function commitLocked(
     });
     if (box.out !== undefined) return box.out;
   }
-  if (conflicts !== MAX_ATTEMPTS) throw new Error("tail changed");
+  if (conflicts !== MAX_ATTEMPTS) deferNow("the ledger changed meanwhile");
   return serialized(initial, rebuild, env, hooks);
 }
 

@@ -6,6 +6,7 @@ import type { Accepted } from "./receipt-lookup.ts";
 import {
   action,
   deferNow,
+  deferKeepingReason,
   type DispatchEnv,
   type DispatchHooks,
   type DispatchResult,
@@ -162,6 +163,9 @@ export function runVerdict(
       hooks,
     );
   } catch (error) {
-    return deferNow(error instanceof Error ? error.message : "the verdict needs Python");
+    return deferKeepingReason(
+      error,
+      error instanceof Error ? error.message : "the verdict needs Python",
+    );
   }
 }
