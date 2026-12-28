@@ -1,7 +1,9 @@
 """Unit and property tests for shadow plan refSw (A3) scoped transfer edge."""
 
+from dataclasses import replace
 import random
 import unittest
+from unittest import mock
 
 from tests._orch_test_support import orch
 
@@ -375,6 +377,85 @@ class PlanRefSwEvaluationTests(unittest.TestCase):
         self.assertTrue(f2_res.matched, f2_res)
         self.assertTrue(f2_res.denial_only)
         self.assertIsNotNone(f2_res.hold_command)
+
+
+class PlanRefSwLinearScopeCollapseTests(unittest.TestCase):
+    """Repeated `orch scope` updates of one local plan are one plan only along a linear chain."""
+
+    @staticmethod
+    def history(*scopes):
+        """One implementation plus review round per (local_id, head, digest, project)."""
+        entries = []
+        for local_id, head, digest, project in scopes:
+            for event, row_digest in (("implementation", digest), ("review-round", f"{digest}-r")):
+                entries.append(plan_row(
+                    local_id, event=event, head=head, project=project, digest=row_digest, position=len(entries),
+                ))
+        return tuple(entries)
+
+    def linear(self):
+        return self.history(*(
+            ("EX-7", head, f"d{n}", "checkout") for n, head in enumerate((SHA_H, SHA_H2, SHA_F), 1)
+        ))
+
+    def evaluate(self, entries, *, head=SHA_F, lineage=LINEAGE_MAIN, digest=None):
+        binding = digest and plan_mod.PlanChangeBinding(digest, "checkout", SHA_B, head, C, "EX-7", True)
+        req = derive_row(C, project="checkout", stored="input", remotes={REPO}, position=20)
+        return plan_mod.evaluate_plan_refsw(
+            c, req, entries, request_raw_ref=C, supplied_base=SHA_B, supplied_head=head,
+            lineage=lineage, binding=binding,
+        )
+
+    def assert_ambiguous(self, res):
+        self.assertEqual(res.diagnostic.reason, "ambiguous_plan_transfer")
+        self.assertFalse(res.binding_verified)
+        self.assertIsNone(res.plan_scope)
+
+    def test_three_linear_scope_updates_collapse_to_latest(self):
+        entries = self.linear()
+        self.assertEqual(len(plan_mod.index_plan_scopes(c, entries, lineage=LINEAGE_MAIN)), 3)
+        res = self.evaluate(entries)
+        self.assertEqual(res.diagnostic.reason, "refsw_collision")
+        self.assertEqual(res.diagnostic.digest, "d3")
+        self.assertEqual(res.plan_scope.head, SHA_F)
+        self.assertTrue(res.denial_only)
+        self.assertIsNotNone(res.hold_command)
+
+    def test_binding_digest_selects_its_scope_else_latest(self):
+        entries = self.linear()
+        for digest in ("d1", "d2", "d3"):
+            with self.subTest(digest=digest):
+                res = self.evaluate(entries, digest=digest)
+                self.assertTrue(res.binding_verified, res.diagnostic)
+                self.assertEqual(res.plan_scope.scope_digest, digest)
+        unknown = self.evaluate(entries, digest="d-unknown")
+        self.assertEqual((unknown.plan_scope.scope_digest, unknown.diagnostic.reason), ("d3", "scope_digest_mismatch"))
+        repeated = self.history(("EX-7", SHA_H, "dup", "checkout"), ("EX-7", SHA_H2, "dup", "checkout"))
+        self.assertEqual(self.evaluate(repeated, digest="dup").plan_scope.head, SHA_H2)
+
+    def test_divergent_heads_stay_ambiguous(self):
+        # Two heads off the same base, both reaching the requested head through a merge.
+        lineage = ((SHA_B, SHA_H), (SHA_B, SHA_SIB), (SHA_H, SHA_F), (SHA_SIB, SHA_F))
+        impl_h, review_h, impl_sib, _ = self.history(
+            ("EX-7", SHA_H, "d1", "checkout"), ("EX-7", SHA_SIB, "d2", "checkout"),
+        )
+        merged = plan_row("EX-7", event="review-round", head=SHA_F, digest="d-merge", position=3)
+        entries = (impl_h, review_h, impl_sib, merged)
+        self.assertEqual(len(plan_mod.index_plan_scopes(c, entries, lineage=lineage)), 2)
+        self.assert_ambiguous(self.evaluate(entries, lineage=lineage, digest="d1"))
+
+    def test_different_plan_identity_stays_ambiguous(self):
+        for local_id, project in (("EX-8", "checkout"), ("EX-7", "other")):
+            with self.subTest(local_id=local_id, project=project):
+                entries = self.history(("EX-7", SHA_H, "d1", "checkout"), (local_id, SHA_H2, "d2", project))
+                self.assert_ambiguous(self.evaluate(entries, digest="d1"))
+
+    def test_different_base_stays_ambiguous(self):
+        # Candidate matching already filters on base, so inject the pair to pin the collapse guard itself.
+        first, second, _ = plan_mod.index_plan_scopes(c, self.linear(), lineage=LINEAGE_MAIN)
+        pair = [first, replace(second, base=SHA_B2)]
+        with mock.patch.object(plan_mod, "_plan_match_candidates", return_value=(pair, None)):
+            self.assert_ambiguous(self.evaluate(self.linear(), digest="d1"))
 
 
 class PlanRefSwPropertyTests(unittest.TestCase):
