@@ -3,8 +3,8 @@ import { resolve } from "node:path";
 import { logAssets } from "../commands/ledger/log-assets.ts";
 import { repoOf } from "../commands/ledger/log-repo.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
-import { pythonRegex } from "../parity/regex.ts";
 import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
+import { shlexQuote } from "./handback-intake-ctx.ts";
 import { handbackQuery, plainRef } from "./handback-query.ts";
 import { handbackReport, pyRepr } from "./handback-report.ts";
 import { climbs, isMissingPath, requireEmptySandbox } from "./sandbox.ts";
@@ -31,16 +31,6 @@ const HANDBACK: Spec = {
   required: ["--ref"],
 };
 
-/** What `shlex.join` leaves unquoted, so a corrective command shows the value as typed. */
-const unquoted = pythonRegex(String.raw`^[A-Za-z0-9_@%+=:,./-]+\Z`);
-const ascii = pythonRegex(String.raw`^[\x00-\x7f]*\Z`);
-
-/** Python's `shlex.quote` for ASCII command arguments; non-ASCII defers. */
-function shlexQuote(part: string): string {
-  if (!ascii.test(part)) deferNow("the corrective command needs shell quoting");
-  return part === "" ? "''" : unquoted.test(part) ? part : `'${part.replaceAll("'", "'\"'\"'")}'`;
-}
-
 /** The corrective command the unreadable-report refusal prints (`orch.py handback ...`). */
 function rerun(flags: Flags, designBlock = true): string {
   const parts = [
@@ -64,9 +54,8 @@ function reportRepoKey(
   sidecar: string | undefined,
 ): ((name: string) => string) | undefined {
   if (sidecar !== undefined) {
-    // Python opens `""` as a directory and expands `~`; neither is the file this engine would read.
-    if (sidecar === "" || sidecar.startsWith("~"))
-      deferNow("an empty or home sidecar path needs Python");
+    // Python expands `~`, which this engine would read as a plain name.
+    if (sidecar.startsWith("~")) deferNow("a home sidecar path needs Python");
     // A missing sidecar's refusal reads the ledger first; every other report reads only the assets.
     if (isAbsent(resolve(env.cwd, sidecar))) {
       requireEmptySandbox(env);
@@ -88,6 +77,9 @@ export function runHandback(argv: readonly string[], env: LedgerEnv): LedgerComm
     const flags = parseFlags(HANDBACK, argv);
     const ref = text(flags, "--ref");
     if (ref.trim() === "") deferNow("blank ref");
+    // argparse refuses a blank path, even when a file has that name.
+    for (const name of ["--report", "--receipt", "--assets"])
+      if (flags.has(name) && text(flags, name).trim() === "") deferNow("a blank path needs Python");
     const query = text(flags, "--query");
     const report = text(flags, "--report");
     if (query === "" && flags.has("--assets")) deferNow("flag needs argparse");

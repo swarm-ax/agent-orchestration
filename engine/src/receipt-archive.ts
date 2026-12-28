@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import {
+  accessSync,
   closeSync,
   constants,
   fstatSync,
@@ -53,6 +54,22 @@ export function readReport(directory: string, pointer: Pointer): Buffer {
     return bytes;
   } finally {
     closeSync(fd);
+  }
+}
+
+/** Everything `storeReport` would refuse in what is already there, read without writing. */
+export function checkStore(directory: string, blobs: readonly Buffer[]): void {
+  if (lstatSync(directory, { throwIfNoEntry: false }) === undefined) {
+    accessSync(dirname(directory), constants.W_OK | constants.X_OK);
+    return;
+  }
+  privateDirectory(directory);
+  accessSync(directory, constants.R_OK | constants.W_OK | constants.X_OK);
+  for (const bytes of blobs) {
+    const sha256 = sha(bytes);
+    const path = join(directory, sha256);
+    if (lstatSync(path, { throwIfNoEntry: false }) !== undefined)
+      readReport(directory, { path, mode: "0600", sha256 });
   }
 }
 

@@ -17,6 +17,8 @@ import {
   preference,
   prepareIntakeContext,
   prepareSeal,
+  requireStorable,
+  shlexQuote,
 } from "./handback-intake-ctx.ts";
 import { commitReceipt, scanLedger } from "./handback-intake-io.ts";
 import { climbs } from "./sandbox.ts";
@@ -52,6 +54,7 @@ function readSmallFile(path: string, label: string): { raw: Buffer; text: string
   return { raw: bytes, text: decodeStrict(bytes) };
 }
 
+/** The check `intakeReceipt` will reach, from the text it will read (a BOM stays in the report). */
 function previewCheck(
   reportText: string,
   sidecarText: string | undefined,
@@ -92,7 +95,7 @@ function formatIntake(
   result: IntakeResult,
   summary: string,
   request: IntakeRequest,
-  repo: string,
+  command: string,
   firstLine: number,
 ): LedgerCommandResult {
   if (result.check === "invalid")
@@ -100,15 +103,26 @@ function formatIntake(
       summary,
       "action: ask the child to correct its orch-receipt fields and rerun handback",
     ]);
-  const command =
-    `orch.py log --event complete --role implementer --outcome incomplete ` +
-    `--ref ${request.ref} --run-id '<run-id>' --effective '<provider:model@effort>' --repo ${repo}`;
   return handled(0, [
     summary,
     `advisory: ${request.ref}: complete the missing or ambiguous receipt fields`,
     `advisory: blocker at ${pyRepr(request.report)}:${firstLine}`,
     `action: ${command}`,
   ]);
+}
+
+/** `log_command` for an intake with no attributed run, quoted as `shlex.join` does. */
+function logCommand(ref: string, repo: string): string {
+  const flags = [
+    ["--event", "complete"],
+    ["--role", "implementer"],
+    ["--outcome", "incomplete"],
+    ["--ref", ref],
+    ["--run-id", "<run-id>"],
+    ["--effective", "<provider:model@effort>"],
+    ["--repo", repo],
+  ];
+  return ["orch.py", "log", ...flags.flat()].map(shlexQuote).join(" ");
 }
 
 function validateIntakeEnv(
@@ -140,7 +154,7 @@ export function handbackIntake(
   const sidecar = loadSidecar(env, request.receipt);
   if (sidecar === "missing")
     return handled(1, ["action: supply a readable JSON file with --receipt and rerun handback"]);
-  const preview = previewCheck(report.text, sidecar?.text, declared, request);
+  const preview = previewCheck(report.raw.toString("utf8"), sidecar?.text, declared, request);
   if (preview === "no-head" && declared !== "blocked")
     deferNow("non-blocked receipt intake needs Python");
   const now = new Date();
@@ -155,6 +169,9 @@ export function handbackIntake(
   if (hasPr || (preview === "no-head" && hasActive))
     deferNow("receipt intake needs ledger resolution");
   const { target, seal } = prepareSeal(env, vars, skillVersion, assets);
+  const command = logCommand(request.ref, repo);
+  const directory = `${target.ledger}.receipts`;
+  requireStorable(directory, sidecar === undefined ? [report.raw] : [report.raw, sidecar.raw]);
   const { result, summary } = commitReceipt(
     target,
     vars,
@@ -163,7 +180,7 @@ export function handbackIntake(
         mode: "intake",
         raw: report.raw.toString("base64"),
         ...(sidecar === undefined ? {} : { sidecar: sidecar.raw.toString("base64") }),
-        directory: `${target.ledger}.receipts`,
+        directory,
         checkout: root,
         expectedRepo,
         declared,
@@ -181,5 +198,5 @@ export function handbackIntake(
     request.ref,
     seal,
   );
-  return formatIntake(result, summary, request, repo, firstLine);
+  return formatIntake(result, summary, request, command, firstLine);
 }

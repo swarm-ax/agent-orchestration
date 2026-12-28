@@ -1,6 +1,6 @@
 /**
  * Ledger read/write helpers for `handback-intake.ts`: active-receipt window scanning,
- * deduplication lookup, row serialization, and locked append.
+ * deduplication lookup, row serialization, and the locked append that never falls back.
  */
 import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
 import { refIdentity } from "../commands/ledger/attempt.ts";
@@ -11,10 +11,12 @@ import {
   hostLine,
   prepareHostId,
 } from "../commands/ledger/store.ts";
+import { finish } from "../commands/shared/result.ts";
 import type { YamlMap } from "../core/yaml.ts";
 import type { Pointer } from "../receipt-archive.ts";
 import type { IntakeResult } from "../receipt.ts";
-import { deferNow } from "./types.ts";
+import { markWrite } from "../slice-router/wrote.ts";
+import { deferNow, handled } from "./types.ts";
 
 const BLOCKED_ACTIVE = new Set(["select", "dispatch", "dispatch-check", "complete"]);
 
@@ -143,20 +145,39 @@ export function commitReceipt(
   appendPreflight(target.real);
   prepareHostId(vars);
   let committed: CommittedReceipt | undefined;
-  appendLocked(
-    target.real,
-    true,
-    () => {
-      const { result, pointer, summary } = archive();
-      committed = { result, summary };
-      const savedSidecar = result.sidecar ?? null;
-      if (hasReceiptRow(target.ledger, repo, ref, pointer, savedSidecar, result.check))
-        return undefined;
-      return hostLine(vars, (host) => buildRow(result, ts, repo, ref, seal, host));
-    },
-    target.check,
-    target.rotateAt,
-  );
+  const lock = { held: false };
+  try {
+    appendLocked(
+      target.real,
+      true,
+      () => {
+        markWrite(target.real);
+        const { result, pointer, summary } = archive();
+        committed = { result, summary };
+        const savedSidecar = result.sidecar ?? null;
+        if (hasReceiptRow(target.ledger, repo, ref, pointer, savedSidecar, result.check))
+          return undefined;
+        return hostLine(vars, (host) => buildRow(result, ts, repo, ref, seal, host));
+      },
+      () => {
+        lock.held = true;
+        target.check();
+      },
+      target.rotateAt,
+    );
+  } catch (error) {
+    if (!lock.held) throw error;
+    // The lock file and the archive may be on disk, so Python must not run the command again.
+    const why = (error as Error).message.replaceAll("\n", " ");
+    finish(
+      handled(
+        1,
+        [],
+        `error: receipt intake failed after taking the ledger lock: ${why}\n` +
+          `action: inspect ${target.ledger} and ${target.ledger}.receipts before rerunning handback\n`,
+      ),
+    );
+  }
   if (committed === undefined) deferNow("receipt intake did not complete");
   return committed;
 }
