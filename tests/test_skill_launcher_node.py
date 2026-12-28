@@ -170,7 +170,7 @@ class NodeBundleRoute(unittest.TestCase):
         with ThreadPoolExecutor(1) as pool:
             future = pool.submit(self.call, "x", FAKE_NODE_VERSION="v25.9.0", NODE_LOG=str(node_log), timeout=20)
             self.assertTrue(self.mirror.started.wait(15))
-            time.sleep(0.5)
+            time.sleep(0.15)
             self.assertFalse(future.done())
             self.mirror.release.set()
             outcome = future.result(timeout=20)

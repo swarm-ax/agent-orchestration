@@ -14,13 +14,19 @@ const OTHER_SHA = "e".repeat(40);
 const WORKFLOW_TEXT = "name: validate\n# sample workflow\n";
 const WORKFLOW_HASH = createHash("sha256").update(WORKFLOW_TEXT, "utf8").digest("hex");
 const STAMP_NAME = `Workflow hash ${WORKFLOW_HASH} base ${DIFF_BASE} tree ${TREE_SHA}`;
+const STEP_RULES = "Check repo rules (PRs also require a fragment for guarded changes)";
+const STEP_PR_BODY = "Check required sections in skill PR bodies";
+const STEP_SELECT = "Select unit tests";
+const STEP_UNIT = "Run unit tests";
+const STEP_FUZZ = "Fuzz changed gate rules";
 
+type StepFixture = { name: string; status: string; conclusion: string | null };
 type JobFixture = {
   name: string;
   status: string;
   conclusion: string | null;
   head_sha: string;
-  steps?: { name: string; status: string; conclusion: string | null }[];
+  steps?: StepFixture[];
 };
 
 type RunFixture = {
@@ -67,31 +73,45 @@ const makeRun = (overrides: Partial<RunFixture> = {}): RunFixture => ({
   ...overrides,
 });
 
+const step = (
+  name: string,
+  conclusion: string | null = "success",
+  status = "completed",
+): StepFixture => ({ name, status, conclusion });
+
 const job = (
   name: string,
   conclusion: string | null = "success",
   extra: Partial<JobFixture> = {},
 ): JobFixture => ({ name, status: "completed", conclusion, head_sha: HEAD, ...extra });
 
+const makeGreenSteps = (stampName = STAMP_NAME): StepFixture[] => [
+  step("Check prior edit reuse", "skipped"),
+  step(stampName),
+  step(STEP_PR_BODY),
+  step(STEP_RULES),
+  step(STEP_FUZZ),
+  step(STEP_SELECT),
+  step(STEP_UNIT),
+];
+
 const makeGreenJobs = (stampName = STAMP_NAME): JobFixture[] => [
-  job("Select unit shards", "success", {
-    steps: [{ name: stampName, status: "completed", conclusion: "success" }],
-  }),
-  job("Gate fuzz"),
-  job("Repository rules check"),
-  job("unit (1/2)"),
-  job("unit (2/2)"),
-  job("validate"),
-  job("edited-metadata", "skipped"),
-  job("Python 3.10 compatibility", "skipped"),
+  job("validate", "success", { steps: makeGreenSteps(stampName) }),
   job("Cancel runs of older heads"),
 ];
 
+const patchValidateSteps = (
+  jobs: JobFixture[],
+  fn: (steps: StepFixture[]) => StepFixture[],
+  jobPatch: Partial<JobFixture> = {},
+): JobFixture[] =>
+  jobs.map((j) => (j.name === "validate" ? { ...j, ...jobPatch, steps: fn(j.steps ?? []) } : j));
+
 const withRulesFailed = (jobs: JobFixture[]) =>
-  jobs.map((j) =>
-    j.name === "Repository rules check" || j.name === "validate"
-      ? { ...j, conclusion: "failure" }
-      : j,
+  patchValidateSteps(
+    jobs,
+    (steps) => steps.map((s) => (s.name === STEP_RULES ? { ...s, conclusion: "failure" } : s)),
+    { conclusion: "failure" },
   );
 
 type JobsPageSpec =
@@ -236,11 +256,10 @@ await test("a skipped run with executed, unfinished, or missing jobs blocks reus
   }
 });
 
-await test("reuses empty-matrix docs PR only when validate succeeded and unit was skipped", () => {
-  const emptyJobs = [
-    ...makeGreenJobs().filter((j) => !j.name.startsWith("unit (")),
-    job("unit (${{ matrix.shard }})", "skipped"),
-  ];
+await test("reuses empty-unit docs PR only when validate succeeded and Run unit tests was skipped", () => {
+  const emptyJobs = patchValidateSteps(makeGreenJobs(), (steps) =>
+    steps.map((s) => (s.name === STEP_UNIT ? { ...s, conclusion: "skipped" } : s)),
+  );
   const ok = makeHarness({ jobsByRun: { 42: emptyJobs } });
   assert.equal(decideEditReuse(ok.env, ok.deps).verified, true);
 
@@ -248,19 +267,18 @@ await test("reuses empty-matrix docs PR only when validate succeeded and unit wa
     ["failure", withRulesFailed(emptyJobs)],
     [
       "success",
-      emptyJobs.map((j) => (j.name.startsWith("unit (") ? { ...j, conclusion: "failure" } : j)),
+      patchValidateSteps(emptyJobs, (steps) =>
+        steps.map((s) => (s.name === STEP_UNIT ? { ...s, conclusion: "failure" } : s)),
+      ),
     ],
-    [
-      "success",
-      emptyJobs.map((j) => (j.name === "validate" ? { ...j, conclusion: "failure" } : j)),
-    ],
+    ["success", patchValidateSteps(emptyJobs, (steps) => steps, { conclusion: "failure" })],
   ] as [string, JobFixture[]][]) {
     const h = makeHarness({ runs: [makeRun({ conclusion })], jobsByRun: { 42: jobs } });
     assert.equal(decideEditReuse(h.env, h.deps).verified, false);
   }
 });
 
-await test("reuses green shards after Repository rules check failure and rejects inconsistent failure runs", () => {
+await test("reuses green unit tests after rules failure and rejects inconsistent failure runs", () => {
   const h = makeHarness({
     runs: [makeRun({ conclusion: "failure" })],
     jobsByRun: { 42: withRulesFailed(makeGreenJobs()) },
@@ -281,54 +299,43 @@ await test("reuses green shards after Repository rules check failure and rejects
   const badVal = makeHarness({
     runs: [makeRun({ conclusion: "success" })],
     jobsByRun: {
-      42: makeGreenJobs().map((j) => (j.name === "validate" ? { ...j, conclusion: "failure" } : j)),
+      42: patchValidateSteps(makeGreenJobs(), (steps) => steps, { conclusion: "failure" }),
     },
   });
   assert.equal(decideEditReuse(badVal.env, badVal.deps).verified, false);
 });
 
-await test("rejects failed/malformed shards, Gate fuzz, selection, or extra job even when rules also failed", () => {
-  const mapJob = (name: string, patch: Partial<JobFixture>) =>
-    withRulesFailed(makeGreenJobs()).map((j) => (j.name === name ? { ...j, ...patch } : j));
+await test("rejects failed/missing unit, fuzz, selection, or extra steps/jobs even when rules failed", () => {
+  const mapStep = (name: string, patch: Partial<StepFixture>) =>
+    patchValidateSteps(withRulesFailed(makeGreenJobs()), (steps) =>
+      steps.map((s) => (s.name === name ? { ...s, ...patch } : s)),
+    );
+  const dropStep = (name: string) =>
+    patchValidateSteps(withRulesFailed(makeGreenJobs()), (steps) =>
+      steps.filter((s) => s.name !== name),
+    );
   const cases: [JobFixture[], string][] = [
-    [mapJob("unit (1/2)", { conclusion: "failure" }), "unit shards did not all succeed"],
-    [mapJob("unit (2/2)", { conclusion: "cancelled" }), "unit shards did not all succeed"],
-    [mapJob("unit (2/2)", { conclusion: "skipped" }), "unit shards did not all succeed"],
+    [mapStep(STEP_UNIT, { conclusion: "failure" }), "unit tests did not succeed"],
+    [mapStep(STEP_UNIT, { conclusion: "cancelled" }), "unit tests did not succeed"],
+    [mapStep(STEP_UNIT, { conclusion: "skipped" }), "unit tests did not succeed"],
+    [mapStep(STEP_UNIT, { status: "in_progress", conclusion: null }), "unit tests did not succeed"],
+    [dropStep(STEP_UNIT), "unit tests did not succeed"],
+    [mapStep(STEP_FUZZ, { conclusion: "failure" }), "Gate fuzz did not succeed"],
+    [dropStep(STEP_FUZZ), "Gate fuzz did not succeed"],
+    [mapStep(STEP_SELECT, { conclusion: "failure" }), "selection did not succeed"],
+    [dropStep(STEP_SELECT), "selection did not succeed"],
     [
-      mapJob("unit (2/2)", { status: "in_progress", conclusion: null }),
-      "unit shards did not all succeed",
-    ],
-    [[...withRulesFailed(makeGreenJobs()), job("unit (1/2)")], "unit shards did not all succeed"],
-    [mapJob("unit (2/2)", { name: "unit (2/3)" }), "unit shards did not all succeed"],
-    [mapJob("unit (2/2)", { name: "unit (3/2)" }), "unit shards did not all succeed"],
-    [
-      withRulesFailed(makeGreenJobs()).map((j) =>
-        j.name.startsWith("unit (") ? { ...j, name: j.name.replace("/2)", "/257)") } : j,
-      ),
-      "unit shards did not all succeed",
-    ],
-    [
-      [...withRulesFailed(makeGreenJobs()), job("unit", "skipped")],
-      "unit shards did not all succeed",
-    ],
-    [mapJob("Gate fuzz", { conclusion: "failure" }), "Gate fuzz did not succeed"],
-    [
-      withRulesFailed(makeGreenJobs()).filter((j) => j.name !== "Gate fuzz"),
-      "Gate fuzz did not succeed",
-    ],
-    [mapJob("Select unit shards", { conclusion: "failure" }), "selection did not succeed"],
-    [
-      withRulesFailed(makeGreenJobs()).filter((j) => j.name !== "Select unit shards"),
-      "missing Select unit shards",
+      patchValidateSteps(withRulesFailed(makeGreenJobs()), (steps) => [
+        ...steps,
+        step("extra-step", "failure"),
+      ]),
+      "unexpected step failure",
     ],
     [
       [...withRulesFailed(makeGreenJobs()), job("extra-check", "failure")],
       "unexpected job failure",
     ],
-    [
-      mapJob("Repository rules check", { status: "in_progress", conclusion: null }),
-      "Repository rules check incomplete",
-    ],
+    [[job("Cancel runs of older heads")], "missing validate"],
   ];
   for (const [broken, expectedReason] of cases) {
     const h = makeHarness({
@@ -341,38 +348,24 @@ await test("rejects failed/malformed shards, Gate fuzz, selection, or extra job 
     assert.equal(res.reason, expectedReason);
   }
 
-  const failedShardWithRules = withRulesFailed(makeGreenJobs()).map((j) =>
-    j.name === "unit (1/2)" ? { ...j, conclusion: "failure" } : j,
-  );
+  const failedUnitWithRules = mapStep(STEP_UNIT, { conclusion: "failure" });
   const disagree = makeHarness({
     runs: [makeRun({ id: 43 }), makeRun({ id: 42, conclusion: "failure" })],
-    jobsByRun: { 43: makeGreenJobs(), 42: failedShardWithRules },
+    jobsByRun: { 43: makeGreenJobs(), 42: failedUnitWithRules },
   });
   const dRes = decideEditReuse(disagree.env, disagree.deps);
   assert.equal(dRes.verified, false);
-  assert.equal(dRes.reason, "unit shards did not all succeed");
+  assert.equal(dRes.reason, "unit tests did not succeed");
 });
 
 await test("rejects workflow hash, diff-base, tree drift, and bad stamps; stale prior run does not poison newer match", () => {
-  const unstamped = makeGreenJobs().map((j) =>
-    j.name === "Select unit shards" ? { ...j, steps: [] } : j,
+  const unstamped = patchValidateSteps(makeGreenJobs(), (steps) =>
+    steps.filter((s) => s.name !== STAMP_NAME),
   );
-  const failedStamp = makeGreenJobs().map((j) =>
-    j.name === "Select unit shards"
-      ? { ...j, steps: [{ name: STAMP_NAME, status: "completed", conclusion: "failure" }] }
-      : j,
+  const failedStamp = patchValidateSteps(makeGreenJobs(), (steps) =>
+    steps.map((s) => (s.name === STAMP_NAME ? { ...s, conclusion: "failure" } : s)),
   );
-  const dupStamp = makeGreenJobs().map((j) =>
-    j.name === "Select unit shards"
-      ? {
-          ...j,
-          steps: [
-            { name: STAMP_NAME, status: "completed", conclusion: "success" },
-            { name: STAMP_NAME, status: "completed", conclusion: "success" },
-          ],
-        }
-      : j,
-  );
+  const dupStamp = patchValidateSteps(makeGreenJobs(), (steps) => [...steps, step(STAMP_NAME)]);
   for (const h of [
     makeHarness({ workflowText: WORKFLOW_TEXT + "\n# changed\n" }),
     makeHarness({ parents: [MERGE_SHA, OTHER_SHA, HEAD] }),
@@ -471,20 +464,20 @@ await test("rejects active runs immediately without waiting, plus merge_group, f
   assert.equal(decideEditReuse(truncRuns.env, truncRuns.deps).verified, false);
 });
 
-await test("handles pagination, missing shard across pages, cancelled runs, metadata-only runs, and API errors", () => {
+await test("handles pagination, missing job across pages, cancelled runs, metadata-only runs, and API errors", () => {
   const all = makeGreenJobs();
   const paged = makeHarness({
-    jobsByRun: { 42: { total_count: all.length, pages: [all.slice(0, 5), all.slice(5)] } },
+    jobsByRun: { 42: { total_count: all.length, pages: [all.slice(0, 1), all.slice(1)] } },
   });
   assert.equal(decideEditReuse(paged.env, paged.deps).verified, true);
 
-  const missingShard = makeHarness({
+  const missingJob = makeHarness({
     jobsByRun: { 42: { total_count: all.length + 1, pages: [all, []] } },
   });
-  assert.equal(decideEditReuse(missingShard.env, missingShard.deps).verified, false);
+  assert.equal(decideEditReuse(missingJob.env, missingJob.deps).verified, false);
 
   const wrongHead = makeGreenJobs().map((j) =>
-    j.name === "unit (1/2)" ? { ...j, head_sha: OTHER_SHA } : j,
+    j.name === "validate" ? { ...j, head_sha: OTHER_SHA } : j,
   );
   assert.equal(
     decideEditReuse(
@@ -505,25 +498,40 @@ await test("handles pagination, missing shard across pages, cancelled runs, meta
   assert.equal(decideEditReuse(onlyCancelled.env, onlyCancelled.deps).verified, false);
 
   const metaJobs = [
-    job("edited-metadata"),
-    job("Select unit shards", "skipped"),
-    job("Gate fuzz", "skipped"),
-    job("Repository rules check"),
-    job("validate"),
+    job("validate", "success", {
+      steps: [
+        step("Check prior edit reuse"),
+        step(STEP_PR_BODY),
+        step(STEP_RULES, "skipped"),
+        step(STEP_FUZZ, "skipped"),
+        step(STEP_SELECT, "skipped"),
+        step(STEP_UNIT, "skipped"),
+      ],
+    }),
   ];
   const onlyMeta = makeHarness({ runs: [makeRun({ id: 45 })], jobsByRun: { 45: metaJobs } });
   assert.equal(decideEditReuse(onlyMeta.env, onlyMeta.deps).verified, false);
 
   const failedMeta = makeHarness({
     runs: [makeRun({ id: 45, conclusion: "failure" }), makeRun({ id: 42 })],
-    jobsByRun: { 45: withRulesFailed(metaJobs), 42: makeGreenJobs() },
+    jobsByRun: {
+      45: patchValidateSteps(
+        metaJobs,
+        (steps) =>
+          steps.map((s) => (s.name === STEP_PR_BODY ? { ...s, conclusion: "failure" } : s)),
+        { conclusion: "failure" },
+      ),
+      42: makeGreenJobs(),
+    },
   });
   const fmRes = decideEditReuse(failedMeta.env, failedMeta.deps);
   assert.equal(fmRes.verified, true);
   assert.equal(fmRes.rulesVerified, false);
 
-  const badSkip = metaJobs.map((j) =>
-    j.name === "Gate fuzz" ? { ...j, conclusion: "failure" } : j,
+  const badSkip = patchValidateSteps(
+    metaJobs,
+    (steps) => steps.map((s) => (s.name === STEP_FUZZ ? { ...s, conclusion: "failure" } : s)),
+    { conclusion: "failure" },
   );
   const bsHarness = makeHarness({
     runs: [makeRun({ id: 45, conclusion: "failure" })],

@@ -3,9 +3,13 @@
 from argparse import Namespace
 import itertools
 import random
+import tempfile
 import unittest
 
+from tests._isolation import isolate_module
 from tests._orch_test_support import orch
+
+setUpModule = isolate_module
 
 c = orch._sibling_module("orch_gate_contract")
 sources = orch._sibling_module("orch_gate_identity_sources")
@@ -248,14 +252,18 @@ class SourceProperties(unittest.TestCase):
         self.assertEqual(reduced, tuple("EX-7" if i == 2 else axis[0] for i, axis in enumerate(AXES)))
 
     def test_shadow_has_no_authority(self):
-        args = Namespace(cmd="select", repo="checkout", ref=REPO+"#41")
-        with orch._refs.change_input(orch, args):
-            change = orch._refs.current_change()
-            change.remotes, change.corrections = set(), {}
-            for admitted in (False, True):
-                row = {"repo": "checkout", "ref": "https:-bad-.-checkout-pull-41"}
-                self.assertFalse(orch._refs.shadow_match(row, admitted, "cap", "checkout"))
-            self.assertIn(("cap", "unresolved", True), change.source_observations)
+        with tempfile.TemporaryDirectory() as tmp:
+            args = Namespace(
+                cmd="select", repo="checkout", repo_dir=tmp,
+                ledger=f"{tmp}/ledger.jsonl", assets=f"{tmp}/assets.yaml", ref=REPO+"#41",
+            )
+            with orch._refs.change_input(orch, args):
+                change = orch._refs.current_change()
+                change.remotes, change.corrections = set(), {}
+                for admitted in (False, True):
+                    row = {"repo": "checkout", "ref": "https:-bad-.-checkout-pull-41"}
+                    self.assertFalse(orch._refs.shadow_match(row, admitted, "cap", "checkout"))
+                self.assertIn(("cap", "unresolved", True), change.source_observations)
 
 
 class LimitReceiptTests(unittest.TestCase):

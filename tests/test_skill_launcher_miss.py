@@ -112,10 +112,12 @@ class MissPath(unittest.TestCase):
         self.expected = (fallback.stdout, fallback.stderr, 0)
         self.entry = self.final.parent
         self.marker = self.final.with_name("orch.verified")
+        self._dirty = False
         self.addCleanup(self.stop_background)
 
     def call(self, *args, wrapper=(), timeout=20, pass_fds=(), stdin=None, **env):
         # its own session, as a harness that kills the call's group would start it
+        self._dirty = True
         child = subprocess.Popen(
             [*wrapper, *self.shell, self.launcher, *args],
             env=self.env | env,
@@ -148,13 +150,16 @@ class MissPath(unittest.TestCase):
         return [pid for pid in self.pids("bg.start") if pid not in ended]
 
     def settle(self, done=lambda: True, timeout=30):
-        """Wait until `done` holds and no detached install has run for half a second."""
+        """Wait until `done` holds and no detached install is running."""
+        if not getattr(self, "_dirty", True) and not self.running() and done():
+            return
         deadline = time.monotonic() + timeout
         quiet = 0
         while quiet < 5:
             self.assertLess(time.monotonic(), deadline, f"still running: {self.running()}")
             quiet = quiet + 1 if done() and not self.running() else 0
-            time.sleep(0.1)
+            time.sleep(0.01)
+        self._dirty = False
 
     def stop_background(self):
         self.mirror.release.set()
@@ -201,8 +206,8 @@ class MissPath(unittest.TestCase):
         deadline = time.monotonic() + 15
         while len(self.running()) > 1 or not self.pids("bg.start"):
             self.assertLess(time.monotonic(), deadline, (len(self.pids("bg.start")), self.running()))
-            time.sleep(0.05)
-        time.sleep(0.5)
+            time.sleep(0.01)
+        time.sleep(0.15)
         self.assertEqual((len(self.running()), self.mirror.requests, self.marker.exists()), (1, 1, False))
         self.mirror.release.set()
         self.settle(self.marker.exists)
@@ -234,7 +239,7 @@ class MissPath(unittest.TestCase):
                 os.killpg(group, 0)
             except ProcessLookupError:
                 break
-            time.sleep(0.05)
+            time.sleep(0.01)
         self.assertFalse(self.final.exists())
         self.assertFalse(self.marker.exists())
         self.assertTrue(list(self.entry.glob(".orch.*")))  # killed during the download

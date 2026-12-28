@@ -549,12 +549,14 @@ def shard_selection(root, changed, estimates, count, *, ruff_ids=()):
     return [f"{index + 1}/{count}" for index in sorted(selected)], sorted(selectors)
 
 
-def run_selection(root, base, *, run=False, with_count=False, with_ruff=False):
+def run_selection(root, base, *, run=False, with_count=False, with_ruff=False, with_selectors=False):
     root = Path(root).resolve()
     mode = "--all" if base is None else f"--base {shlex.quote(base)}"
     rerun = f"rerun python3 -I tools/repo.py unit-shards {mode}"
     if with_ruff:
         rerun += " --with-ruff"
+    if with_selectors:
+        rerun += " --with-selectors"
 
     def warn(detail):
         print(f"::warning::{detail}, then {rerun}", file=sys.stderr)
@@ -577,9 +579,11 @@ def run_selection(root, base, *, run=False, with_count=False, with_ruff=False):
                 warn(f"Unit shard selection failed ({exc!r}); running all shards. Verify the Git base and test discovery")
         if with_ruff:
             ruff_free = [shard for shard in shards if not ruff_ids or shard != f"1/{count}"]
-    output = {"count": count, "shards": shards} if with_count or with_ruff else shards
+    output = {"count": count, "shards": shards} if with_count or with_ruff or with_selectors else shards
     if with_ruff:
         output["ruff_free"] = ruff_free
+    if with_selectors:
+        output["selectors"] = selectors
     print(json.dumps(output, separators=(",", ":")), flush=True)
     if not run:
         return 0

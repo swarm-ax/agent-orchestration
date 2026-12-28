@@ -335,6 +335,7 @@ def build_parser():
     shard_mode.add_argument("--all", action="store_true", help="print the full matrix")
     shards.add_argument("--with-count", action="store_true", help="print an object with the computed count and shard list")
     shards.add_argument("--with-ruff", action="store_true", help="include shards that can run without Ruff in the plan")
+    shards.add_argument("--with-selectors", action="store_true", help="include exact test selectors in the plan")
     shards.add_argument("--run", action="store_true", help="also run each selected shard with the CI CPU budget")
     perf = add("perf", "guard offline CLI latency or unit suite wall time", "perf --runs 7")
     perf.usage = "%(prog)s [options]"
@@ -549,7 +550,9 @@ def _main(a, parser):
         return cmd_load(os.path.abspath(a.root), full=a.full)
     if a.cmd == "unit-shards":
         from . import unit_shards
-        return unit_shards.run_selection(a.root, a.base, run=a.run, with_count=a.with_count, with_ruff=a.with_ruff)
+        return unit_shards.run_selection(
+            a.root, a.base, run=a.run, with_count=a.with_count, with_ruff=a.with_ruff, with_selectors=a.with_selectors,
+        )
     if a.cmd == "perf":
         return cmd_perf(a)
     if a.cmd == "gate-diff":

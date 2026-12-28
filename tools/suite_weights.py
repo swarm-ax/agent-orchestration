@@ -167,7 +167,7 @@ def worker_batches(tests, weights):
     except ValueError:
         override = 0
     available = override if override > 0 else (
-        max(1, cgroup_cpus() // 2) if os.environ.get("CI") else min(cgroup_cpus(), 2)
+        max(1, cgroup_cpus()) if os.environ.get("CI") else min(cgroup_cpus(), 2)
     )
     slots = min(4, available, len(ordered))
     assignments, _ = partition(ordered, slots)
@@ -175,3 +175,28 @@ def worker_batches(tests, weights):
     for test in tests:
         batches[assignments[type(test).__module__]].append(test.id())
     return [batch for batch in batches if batch]
+
+
+def select_cases(cases, raw_selectors):
+    """Filter discovered test cases by validated JSON selectors; fail closed on any miss."""
+    if not raw_selectors:
+        return list(cases)
+    parsed = json.loads(raw_selectors)
+    if not isinstance(parsed, list) or not parsed or any(type(item) is not str or not item for item in parsed):
+        raise ValueError("AO_SUITE_SELECTORS must be a non-empty JSON array of test selectors")
+    wanted = set(parsed)
+    matched = set()
+    selected = []
+    for case in cases:
+        name = case.id()
+        hit = False
+        while name:
+            if name in wanted:
+                matched.add(name)
+                hit = True
+            name = name.rpartition(".")[0]
+        if hit:
+            selected.append(case)
+    if matched != wanted:
+        raise ValueError("unmatched test selectors: " + ", ".join(sorted(wanted - matched)))
+    return selected

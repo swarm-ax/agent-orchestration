@@ -200,12 +200,10 @@ class Probe(unittest.TestCase):
         self.steps = [self.step(name) for name in (*steps, keys.UPLOAD)]
         if source == "pull_request" and workflow == "typescript":
             self.steps.append(self.step("Check added comments"))
+        if workflow == "validate":
+            self.steps.append(self.step("Check prior edit reuse") | {"conclusion": "skipped"})
         self.jobs = [{"name": job, "status": "completed", "conclusion": "success", "head_sha": source_head,
                       "steps": self.steps}]
-        if workflow == "validate":
-            self.jobs.extend({"name": name, "status": "completed", "conclusion": "success", "head_sha": source_head}
-                             for name in ("validate", "Select unit shards", "Gate fuzz"))
-            self.jobs.append({"name": "edited-metadata", "conclusion": "skipped"})
 
     def step(self, name):
         return {"name": name, "status": "completed", "conclusion": "success",
@@ -303,14 +301,14 @@ class Probe(unittest.TestCase):
 
     def test_full_edited_run_can_be_reused_but_metadata_only_cannot(self):
         self.fixture("validate")
-        self.jobs[-1]["conclusion"] = "success"
+        self.steps[-1]["conclusion"] = "success"
         self.assertTrue(self.probe())
-        self.jobs[2]["conclusion"] = "skipped"
-        self.jobs[3]["conclusion"] = "skipped"
+        self.steps[1]["conclusion"] = "skipped"
+        self.steps[2]["conclusion"] = "skipped"
         self.assertFalse(self.probe())
-        for index in range(1, 4):
+        for index in range(len(keys.WORKFLOWS["validate"][1]) + 1):
             self.fixture("validate")
-            self.jobs.pop(index)
+            self.steps.pop(index)
             self.assertFalse(self.probe())
 
     def test_rejects_unsigned_or_stale_marker_and_wrong_upload_window(self):

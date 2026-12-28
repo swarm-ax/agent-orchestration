@@ -54,7 +54,7 @@ class BoundedWait(unittest.TestCase):
         with ThreadPoolExecutor(40) as pool:
             futures = [pool.submit(self.call, "x", timeout=25) for _ in range(40)]
             self.assertTrue(self.mirror.started.wait(20))
-            time.sleep(0.8)
+            time.sleep(0.15)
             self.assertFalse(any(f.done() for f in futures))
             self.assertEqual((self.mirror.requests, self.marker.exists()), (1, False))
             self.mirror.release.set()
@@ -72,7 +72,7 @@ class BoundedWait(unittest.TestCase):
         with ThreadPoolExecutor(1) as pool:
             future = pool.submit(self.call, "x", PATH=f"{self.bin}:/usr/bin:/bin", timeout=20)
             self.assertTrue(self.mirror.started.wait(15))
-            time.sleep(0.6)
+            time.sleep(0.15)
             self.assertFalse(future.done())
             self.mirror.release.set()
             outcome = future.result(timeout=20)
@@ -131,7 +131,7 @@ class BoundedWait(unittest.TestCase):
         with ThreadPoolExecutor(1) as pool:
             future = pool.submit(self.call, "x", timeout=20, AO_ENGINE_WAIT_SECONDS="15")
             self.assertTrue(self.mirror.started.wait(15))
-            time.sleep(0.5)
+            time.sleep(0.15)
             self.mirror.release.set()
             outcome = future.result(timeout=20)
         self.settle(self.marker.exists)
@@ -200,7 +200,7 @@ class BoundedWait(unittest.TestCase):
             start_new_session=True,
         )
         self.addCleanup(lambda: waiter_b.poll() is None and os.killpg(waiter_b.pid, signal.SIGKILL))
-        time.sleep(0.3)
+        time.sleep(0.1)
         self.assertEqual(select.select([waiter_b.stdout], [], [], 0)[0], [])
         self.assertEqual(self.mirror.requests, 1)
         os.killpg(waiter_a.pid, signal.SIGKILL)
@@ -238,7 +238,7 @@ class BoundedWait(unittest.TestCase):
                 with ThreadPoolExecutor(1) as pool:
                     future = pool.submit(self.call, "x", timeout=20, AO_ENGINE_WAIT_SECONDS="15")
                     self.assertTrue(self.mirror.started.wait(15))
-                    time.sleep(0.6)
+                    time.sleep(0.15)
                     self.mirror.release.set()
                     outcome = future.result(timeout=20)
                 self.assertEqual(outcome, self.hit())
@@ -254,7 +254,7 @@ class BoundedWait(unittest.TestCase):
         with ThreadPoolExecutor(1) as pool:
             future = pool.submit(self.call, "x", timeout=20, AO_ENGINE_WAIT_SECONDS="15")
             self.assertTrue(self.mirror.started.wait(15))
-            time.sleep(0.6)
+            time.sleep(0.15)
             self.mirror.release.set()
             outcome = future.result(timeout=20)
         self.assertEqual(outcome, self.hit())
@@ -298,7 +298,7 @@ class BoundedWait(unittest.TestCase):
             os.close(fd)
         self.addCleanup(lambda: waiter.poll() is None and os.killpg(waiter.pid, signal.SIGKILL))
         self.assertTrue(self.mirror.started.wait(15))
-        time.sleep(0.3)
+        time.sleep(0.1)
         self.assertEqual(select.select([waiter.stdout], [], [], 0)[0], [])
         (pid,) = self.pids("bg.start")
         group = os.getpgid(pid)
@@ -333,7 +333,7 @@ class BoundedWait(unittest.TestCase):
         with ThreadPoolExecutor(1) as pool:
             future = pool.submit(self.call, "x", timeout=20, AO_ENGINE_WAIT_SECONDS="08")
             self.assertTrue(self.mirror.started.wait(15))
-            time.sleep(0.5)
+            time.sleep(0.15)
             self.mirror.release.set()
             outcome = future.result(timeout=20)
         self.settle(self.marker.exists)
@@ -341,20 +341,23 @@ class BoundedWait(unittest.TestCase):
         self.mirror.started.clear()
         self.mirror.release.clear()
         self.reset_cache()
+        sleep = self.bin / "sleep"
+        sleep.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "$HOME/sleep.log"\n')
+        sleep.chmod(0o755)
         self.mirror.mode = "hold"
-        started = time.monotonic()
-        stdout, stderr, code = self.call("x", timeout=20, AO_ENGINE_WAIT_SECONDS="010")
-        elapsed = time.monotonic() - started
+        stdout, stderr, code = self.call(
+            "x", timeout=20, AO_ENGINE_WAIT_SECONDS="010", FAKE_NOW="1700000000",
+        )
         self.assertEqual((stdout, code, stderr.count(b"action:")), (b"", 1, 1), stderr)
         self.assertIn(b"timed out waiting 10s", stderr)
-        self.assertGreaterEqual(elapsed, 9.0)
+        self.assertEqual((self.root / "sleep.log").read_text().splitlines(), ["0.5"] * 20)
 
     def test_invalid_wait_seconds_uses_default(self):
         self.mirror.mode = "hold"
         with ThreadPoolExecutor(1) as pool:
             future = pool.submit(self.call, "x", timeout=20, AO_ENGINE_WAIT_SECONDS="abc")
             self.assertTrue(self.mirror.started.wait(15))
-            time.sleep(0.5)
+            time.sleep(0.15)
             self.mirror.release.set()
             outcome = future.result(timeout=20)
         self.assertEqual(outcome, self.hit())

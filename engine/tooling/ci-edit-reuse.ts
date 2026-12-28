@@ -28,18 +28,15 @@ type Verdict =
 const WF = ".github/workflows/validate.yml";
 const SHA_RE = /^[0-9a-f]{40}$/u;
 const STAMP_RE = /^Workflow hash ([0-9a-f]{64}) base ([0-9a-f]{40}) tree ([0-9a-f]{40})$/u;
-const SHARD_RE = /^unit \(([1-9]\d*)\/([1-9]\d*)\)$/u;
 const ACTIVE = new Set(["queued", "in_progress", "waiting", "pending", "requested"]);
 const EDIT_KEYS = new Set(["title", "body"]);
-const KNOWN = new Set([
-  "Cancel runs of older heads",
-  "Python 3.10 compatibility",
-  "edited-metadata",
-  "Repository rules check",
-  "validate",
-  "Select unit shards",
-  "Gate fuzz",
-]);
+const KNOWN = new Set(["Cancel runs of older heads", "validate"]);
+const STEP_RULES = "Check repo rules (PRs also require a fragment for guarded changes)";
+const STEP_PR_BODY = "Check required sections in skill PR bodies";
+const STEP_SELECT = "Select unit tests";
+const STEP_UNIT = "Run unit tests";
+const STEP_FUZZ = "Fuzz changed gate rules";
+const RULES_STEPS = new Set([STEP_RULES, STEP_PR_BODY]);
 
 export function hashWorkflowContent(content: string): string {
   return createHash("sha256").update(content, "utf8").digest("hex");
@@ -54,12 +51,12 @@ const pos = (v: unknown) =>
 const str = (v: unknown) => (typeof v === "string" && v.length > 0 ? v : undefined);
 const sha = (v: unknown) => (typeof v === "string" && SHA_RE.test(v) ? v : undefined);
 const concl = (v: unknown) => (v === null || typeof v === "string" ? v : undefined);
-const okJob = (j: Job | undefined, c = "success") =>
-  j?.status === "completed" && j.conclusion === c;
-const isUnit = (n: string) => n === "unit" || n.startsWith("unit (");
+const okStep = (s: Step | undefined, c = "success") =>
+  s?.status === "completed" && s.conclusion === c;
+const okJob = (j: Job | undefined, c = "success") => okStep(j, c);
 const fail = (reason: string): ReuseDecision => ({ verified: false, rulesVerified: false, reason });
-const uniq = (jobs: readonly Job[], name: string) => {
-  const m = jobs.filter((j) => j.name === name);
+const uniq = <T extends Step>(items: readonly T[], name: string) => {
+  const m = items.filter((item) => item.name === name);
   return m.length === 1 ? m[0] : undefined;
 };
 
@@ -231,61 +228,71 @@ function verifyStamp(sel: Job, ctx: PrContext): "match" | "stale" | "invalid" {
     : "stale";
 }
 
-function verifyUnitJobs(
-  jobs: readonly Job[],
-  runConcl: string | null,
-  val: Job | undefined,
-): boolean {
-  const shards: { index: number; count: number; job: Job }[] = [];
-  const other: Job[] = [];
-  for (const job of jobs.filter((j) => isUnit(j.name))) {
-    const m = SHARD_RE.exec(job.name);
-    if (m) shards.push({ index: Number(m[1]), count: Number(m[2]), job });
-    else other.push(job);
-  }
-  if (shards.length === 0)
-    return runConcl === "success" && okJob(val) && other.every((j) => okJob(j, "skipped"));
-  const count = other.length === 0 ? shards[0]?.count : undefined;
-  if (count === undefined || count < 1 || count > 256) return false;
-  const seen = new Set<number>();
-  return shards.every((s) => {
-    const ok =
-      s.count === count && s.index >= 1 && s.index <= count && !seen.has(s.index) && okJob(s.job);
-    seen.add(s.index);
-    return ok;
-  });
+function verifyUnitStep(unit: Step | undefined, runConcl: string | null, val: Job): boolean {
+  if (!unit) return false;
+  if (okStep(unit)) return true;
+  return runConcl === "success" && okJob(val) && okStep(unit, "skipped");
+}
+
+function verifyMetadataOnly(
+  sel: Step | undefined,
+  fuzz: Step | undefined,
+  unit: Step | undefined,
+  rules: Step | undefined,
+  prBody: Step | undefined,
+): Verdict | undefined {
+  if (sel?.conclusion !== "skipped" || fuzz?.conclusion !== "skipped") return undefined;
+  if (unit !== undefined && unit.conclusion !== "skipped") return undefined;
+  const rulesFailed =
+    !okStep(prBody) || (rules !== undefined && rules.conclusion !== "skipped" && !okStep(rules));
+  return { kind: "metadata_only", rulesFailed };
+}
+
+function verifyFullSteps(
+  run: Run,
+  val: Job,
+  sel: Step | undefined,
+  fuzz: Step | undefined,
+  unit: Step | undefined,
+): Verdict | undefined {
+  if (!okStep(sel)) return { kind: "full_unverified", reason: "selection did not succeed" };
+  if (!okStep(fuzz)) return { kind: "full_unverified", reason: "Gate fuzz did not succeed" };
+  if (!verifyUnitStep(unit, run.conclusion, val))
+    return { kind: "full_unverified", reason: "unit tests did not succeed" };
+  const stepFail = val.steps.some(
+    (s) => !RULES_STEPS.has(s.name) && s.conclusion !== "success" && s.conclusion !== "skipped",
+  );
+  return stepFail ? { kind: "full_unverified", reason: "unexpected step failure" } : undefined;
 }
 
 function classifyFullRun(run: Run, jobs: readonly Job[], ctx: PrContext): Verdict {
-  const [sel, fuzz, rules, val] = [
-    uniq(jobs, "Select unit shards"),
-    uniq(jobs, "Gate fuzz"),
-    uniq(jobs, "Repository rules check"),
-    uniq(jobs, "validate"),
-  ];
-  if (!sel) return { kind: "doubt", reason: "missing Select unit shards" };
-  if (sel.conclusion === "skipped" && (!fuzz || fuzz.conclusion === "skipped"))
-    return { kind: "metadata_only", rulesFailed: !okJob(rules) };
-  if (!okJob(sel)) return { kind: "full_unverified", reason: "selection did not succeed" };
-  const stamp = verifyStamp(sel, ctx);
-  if (stamp !== "match")
-    return stamp === "stale" ? { kind: "stale" } : { kind: "full_unverified", reason: "bad stamp" };
-  if (!okJob(fuzz)) return { kind: "full_unverified", reason: "Gate fuzz did not succeed" };
-  if (!verifyUnitJobs(jobs, run.conclusion, val))
-    return { kind: "full_unverified", reason: "unit shards did not all succeed" };
+  const val = uniq(jobs, "validate");
+  if (!val) return { kind: "doubt", reason: "missing validate" };
   const extraFail = jobs.some(
-    (j) =>
-      !KNOWN.has(j.name) &&
-      !isUnit(j.name) &&
-      j.conclusion !== "success" &&
-      j.conclusion !== "skipped",
+    (j) => !KNOWN.has(j.name) && j.conclusion !== "success" && j.conclusion !== "skipped",
   );
   if (extraFail) return { kind: "full_unverified", reason: "unexpected job failure" };
-  if (rules?.status !== "completed")
-    return { kind: "full_unverified", reason: "Repository rules check incomplete" };
-  if (run.conclusion === "success" && rules.conclusion === "success" && okJob(val))
+  const [sel, fuzz, unit, rules, prBody] = [
+    uniq(val.steps, STEP_SELECT),
+    uniq(val.steps, STEP_FUZZ),
+    uniq(val.steps, STEP_UNIT),
+    uniq(val.steps, STEP_RULES),
+    uniq(val.steps, STEP_PR_BODY),
+  ];
+  const meta = verifyMetadataOnly(sel, fuzz, unit, rules, prBody);
+  if (meta) return meta;
+  const stamp = verifyStamp(val, ctx);
+  if (stamp !== "match")
+    return stamp === "stale" ? { kind: "stale" } : { kind: "full_unverified", reason: "bad stamp" };
+  const stepProblem = verifyFullSteps(run, val, sel, fuzz, unit);
+  if (stepProblem) return stepProblem;
+  if (run.conclusion === "success" && okJob(val) && okStep(rules) && okStep(prBody))
     return { kind: "full_verified", runId: run.id, rulesVerified: true };
-  if (run.conclusion === "failure" && rules.conclusion === "failure")
+  if (
+    run.conclusion === "failure" &&
+    okJob(val, "failure") &&
+    (rules?.conclusion === "failure" || prBody?.conclusion === "failure")
+  )
     return { kind: "full_verified", runId: run.id, rulesVerified: false };
   return { kind: "full_unverified", reason: "run conclusion inconsistent with jobs" };
 }
