@@ -1,8 +1,8 @@
 // #617 Wave 6 RR-1: `review-round --help` and cross-project admission, each against orch.py.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 import { ALIAS_CANON, makeBox, makeRepo, NOW, runPython } from "./cra5a-fixtures.process.test.ts";
@@ -157,4 +157,70 @@ void test("ports without a prior admission apply the same cross-project rule", (
   assert.throws(() => hold({ ...foreign, head }), {
     message: "cross-project ref requires Python admission",
   });
+});
+
+/** A checkout that committed `Repo-name: zzz` and later renamed itself to `widget`. */
+function renamed(options: string = "") {
+  const checkout = makeRepo({ remote: "https://github.com/acme/widget.git" });
+  const declare = (name: string) => {
+    const text = "## Orchestration\n- Repo-name: " + name + "\n" + options;
+    writeFileSync(join(checkout.cwd, "AGENTS.md"), text);
+    checkout.git("add", "AGENTS.md");
+    checkout.git("commit", "-m", "Name project " + name);
+  };
+  declare("zzz");
+  declare("widget");
+  return checkout;
+}
+const named = renamed();
+const here = (args: string[]): string[] => args.map((a) => (a === repo.cwd ? named.cwd : a));
+
+for (const [mode, args] of Object.entries({ self: modes.self, round: modes.round })) {
+  void test(`a row of a former Repo-name stays Python's on ${mode}, before any write`, () => {
+    const box = makeBox("", jsonl([foreign]));
+    const python = runPython(named.cwd, here(argv(args, box.assets, box.pyLedger)), box.env);
+    assert.equal(python.rc, 3, python.stdout);
+    const result = runReviewRoundCommand(here(argv(args, box.assets, box.tsLedger)), {
+      cwd: named.cwd,
+      env: box.env,
+    });
+    assert.equal(result.status, "defer", JSON.stringify(result));
+    assert.equal(readFileSync(box.tsLedger, "utf8"), jsonl([foreign]));
+    assert.equal(readFileSync(box.pyLedger, "utf8"), jsonl([foreign]));
+  });
+
+  void test(`a project the checkout never declared is admitted after a rename on ${mode}`, () => {
+    const box = makeBox("", jsonl([{ ...foreign, repo: "yyy" }]));
+    const python = runPython(named.cwd, here(argv(args, box.assets, box.pyLedger)), box.env);
+    const result = runReviewRoundCommand(here(argv(args, box.assets, box.tsLedger)), {
+      cwd: named.cwd,
+      env: box.env,
+    });
+    assert.ok(result.status === "handled", JSON.stringify(result));
+    assert.equal(result.exitCode, python.rc);
+    assert.equal(result.stdout, python.stdout);
+    assert.deepEqual(written(box.tsLedger), written(box.pyLedger));
+  });
+}
+
+void test("a relative --repo-dir reads the policy of the caller's directory", (t) => {
+  const limited = renamed(
+    '- Review-options: {"max_self_passes": 1, "post_cap_fix_review": "never"}\n',
+  );
+  const prior = { ...foreign, event: "self-review", repo: "widget", role: "implementer" };
+  const box = makeBox("preferences:\n  review:\n    post_cap_fix_review: never\n", jsonl([prior]));
+  const call = (ledger: string) =>
+    argv(["--self", "--run-id", "s1"], box.assets, ledger).map((a) => (a === repo.cwd ? "." : a));
+  const python = runPython(limited.cwd, call(box.pyLedger), box.env);
+  // The engine's process sits elsewhere, in a checkout whose policy sets no limit.
+  const before = process.cwd();
+  process.chdir(repo.cwd);
+  t.after(() => process.chdir(before));
+  const result = runReviewRoundCommand(call(box.tsLedger), { cwd: limited.cwd, env: box.env });
+  assert.ok(result.status === "handled", JSON.stringify(result));
+  assert.equal(result.exitCode, python.rc);
+  // Run from another directory, the engine's commands name the checkout in full.
+  assert.equal(result.stdout.replaceAll(limited.cwd, "."), python.stdout);
+  assert.deepEqual(written(box.tsLedger), written(box.pyLedger));
+  assert.equal(written(box.tsLedger).length, 1, python.stdout);
 });
