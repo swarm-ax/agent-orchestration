@@ -166,6 +166,20 @@ const matches =
   (pattern: RegExp): Check =>
   (value) =>
     typeof value === "string" && pattern.test(value);
+const isRecord: Check = (value) =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const mapValues = (value: unknown, check: (key: string, item: unknown) => boolean): boolean =>
+  isRecord(value) &&
+  Object.entries(value as Record<string, unknown>).every(([key, item]) => check(key, item));
+const childHealth: Check = (value) =>
+  value === "off" ||
+  mapValues(
+    value,
+    (key, item) =>
+      ["window_hours", "cap_closures", "repeat_friction", "escalations"].includes(key) &&
+      count(item) &&
+      (key !== "repeat_friction" || Number(item) >= 2),
+  );
 const target = re(String.raw`^[^\x00-\x1f]+\Z`);
 const textPath: Check = (value) =>
   typeof value === "string" &&
@@ -204,13 +218,21 @@ const MAPS = new Map<string, Record<string, Check>>([
     },
   ],
   ["Release", { notify: oneOf("active-only", "all", "none") }],
-  ["Supervision", { report_progress: oneOf("on-state-change", "always") }],
+  [
+    "Supervision",
+    { report_progress: oneOf("on-state-change", "always"), child_health: childHealth },
+  ],
   [
     "Tick",
     {
       interval_minutes: count,
       jitter_seconds: nonnegative,
       stall_minutes: count,
+      stall_minutes_by_work_type: (value) =>
+        mapValues(
+          value,
+          (key, item) => re(String.raw`^[a-z][a-z0-9_-]*\Z`).test(key) && count(item),
+        ),
       max_quiet_ticks: count,
       pr_hold_hours: count,
       signal_timeout_seconds: count,
@@ -222,6 +244,18 @@ const MAPS = new Map<string, Record<string, Check>>([
     {
       daily_min_ratio: ratio,
       daily_min_baseline_rows: count,
+      friction_default_category: oneOf(
+        "navigation",
+        "automated-checks",
+        "coding-standards",
+        "agents-md",
+        "tool-economy",
+        "no-ops",
+        "information-access",
+        "refusal",
+        "unknown",
+      ),
+      friction_default_severity: oneOf("P0", "P1", "P2", "P3"),
       usage_enabled: flag,
       usage_source_bytes: count,
       usage_max_rows: count,
@@ -246,6 +280,13 @@ const MAPS = new Map<string, Record<string, Check>>([
     "Review-options",
     {
       max_rounds: count,
+      round_counting: oneOf("patch", "review"),
+      on_cap: oneOf("final-review", "close-and-redesign", "ask"),
+      block_followups_before_cap: flag,
+      chain_automatic_merges: flag,
+      max_self_passes: whole,
+      allow_authorized_exception: flag,
+      text_only_paths: (value) => Array.isArray(value) && value.every(textPath),
       post_cap_fix_review: oneOf("never", "once"),
       followup_target: (value) => matches(target)(value) && strip(String(value)) !== "",
       changelog_fragment_dir: textPath,
@@ -260,7 +301,29 @@ const MAPS = new Map<string, Record<string, Check>>([
     { gate_manual_clear_ratio: ratio, gate_min_resolved: count, max_groups_per_day: count },
   ],
 ]);
+const reviewSignal: Check = (value) => {
+  if (typeof value !== "string") return false;
+  if (value.startsWith("status:review/cross-family/") || value.includes("<PR>"))
+    return value === "status:review/cross-family/<PR>";
+  const colon = value.indexOf(":");
+  const name = value.slice(colon + 1);
+  return (
+    value === "none" ||
+    (colon >= 0 &&
+      ["status", "label"].includes(value.slice(0, colon)) &&
+      name !== "" &&
+      pyPrintable(name) &&
+      strip(name) === name)
+  );
+};
+const productionPatterns: Check = (value) => {
+  if (typeof value !== "string") return false;
+  const items = splitItems(value);
+  return items.length > 0 && items.every((item) => !space.test(item));
+};
 const CHOICES = new Map<string, Check>([
+  ["Prod", productionPatterns],
+  ["Review-signal", reviewSignal],
   [
     "Prod-remote",
     (value) =>
@@ -315,6 +378,14 @@ function mapField(key: string, raw: string, spec: Record<string, Check>): Field 
   const object = typeof values === "object" && values !== null && !Array.isArray(values);
   const record = (object ? values : {}) as Record<string, unknown>;
   const names = Object.keys(record);
+  if (
+    key === "Supervision" &&
+    isRecord(record.child_health) &&
+    Object.keys(record.child_health as Record<string, unknown>).some(
+      (name) => !["window_hours", "cap_closures", "repeat_friction", "escalations"].includes(name),
+    )
+  )
+    deferNow("unknown policy option");
   if (names.some((name) => !Object.hasOwn(spec, name))) deferNow("unknown policy option");
   const valid = object && names.every((name) => spec[name]?.(record[name]) === true);
   // These two add their own repair messages and actions.
