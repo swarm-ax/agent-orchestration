@@ -8,7 +8,7 @@ import { hasDroppedGitStateEnv, preference, type YamlMap } from "../core/entry.t
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { type DispatchLedgerView, type ReadJournal, watchDispatchGit } from "./dispatch-ledger.ts";
-import { sameIdentity, unverified } from "./verdict-subject.ts";
+import { sameIdentity, unverified, wellFormedShadow } from "./verdict-subject.ts";
 
 const ASCII = pythonRegex(String.raw`^[\x00-\x7f]*\Z`);
 const PLAIN_REF = pythonRegex(String.raw`^#?[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9._])?\Z`);
@@ -154,7 +154,9 @@ function scanScopeLedger(
   const implementations: Record<string, unknown>[] = [];
   for (const { row: entry } of view.entries) {
     if (entry.event === "identity-correction") defer("identity corrections need Python");
-    if (entry.ref_shadow !== undefined) defer("ledger shadow needs Python");
+    // No Python reader decides by a well-formed mark, so the row passes the checks any row does.
+    if (entry.ref_shadow !== undefined && !wellFormedShadow(entry.ref_shadow))
+      defer("ledger shadow needs Python");
     if (ignoredEvent(entry) || isPlainReceiptRow(entry, receipt.run_id)) continue;
     if (entry.event === "select-receipt" && entry.run_id === receipt.run_id)
       defer("receipt carries scope state");
