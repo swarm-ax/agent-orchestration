@@ -8,12 +8,13 @@ import { landingRemoteRepo } from "../commands/landing/forge/remotes.ts";
 import { readBounded, textOf } from "../commands/ops/files.ts";
 import { runKey } from "../commands/shared/run-id.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
-import { pyRepr } from "../core/entry.ts";
-export { pyRepr };
 import { splitLines, strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { checkoutRoot, gitAnswer } from "./checkout.ts";
+import { handbackIntake, pyRepr } from "./handback-intake.ts";
 import { deferNow, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
+
+export { pyRepr };
 
 /** Python accepts 16 MiB; a longer report is its to read. */
 const REPORT_BYTES = 256 * 1024;
@@ -168,13 +169,32 @@ function classifyStatus(declared: string, detected: boolean, expectPr: boolean):
   return expectPr ? deferNow("report present without a DONE or ESCALATE status line") : "unknown";
 }
 
+function maybeIntake(
+  env: LedgerEnv,
+  request: ReportRequest,
+  text: string,
+  declared: string,
+  firstLine: number,
+): LedgerCommandResult | undefined {
+  if (request.receipt === "" && !text.includes("orch-receipt")) return undefined;
+  if (
+    request.receipt !== "" &&
+    !request.receipt.startsWith("~") &&
+    isAbsent(resolve(env.cwd, request.receipt))
+  )
+    return refuseSidecar(env, request.receipt);
+  const found = scan(text);
+  const named = found.finals.length > 0 || found.matches.some((match) => match.url !== undefined);
+  return handbackIntake(env, request, declared, firstLine, named ? expectedRepo(env, request) : "");
+}
+
 export function handbackReport(env: LedgerEnv, request: ReportRequest): LedgerCommandResult {
   const text = readReport(env, request.report);
-  if (request.receipt !== "") return refuseSidecar(env, request.receipt);
-  if (text.includes("orch-receipt")) deferNow("receipt intake records a ledger row");
   const lines = splitLines(text).map(strip);
   const first = lines.findIndex((line) => line !== "");
   const declared = STATUS.exec(lines[first] ?? "")?.[1]?.toLowerCase() ?? "";
+  const intake = maybeIntake(env, request, text, declared, first + 1);
+  if (intake !== undefined) return intake;
   if (declared === "blocked" || declared === "incomplete")
     deferNow("report present without a DONE or ESCALATE status line");
   const { urls, shas, final } = delivered(env, request, text);

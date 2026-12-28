@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -412,3 +420,179 @@ for (const [name, report, flags, assets] of deferred) {
     }
   });
 }
+
+const VALID_BLOCKED_RECEIPT = JSON.stringify({
+  STATUS: "BLOCKED",
+  PR: null,
+  HEAD: null,
+  CHECKS: "passed",
+  OBSTACLES: ["need input"],
+  VERIFICATION: [],
+  SUMMARY: "blocked",
+});
+const VALID_HEAD_RECEIPT = JSON.stringify({
+  STATUS: "BLOCKED",
+  PR: null,
+  HEAD: "0123456789abcdef0123456789abcdef01234567",
+  CHECKS: "passed",
+  OBSTACLES: [],
+  VERIFICATION: [],
+  SUMMARY: "blocked with head",
+});
+
+for (const repo of ["legacy", " legacy\t"]) {
+  await test(`a recent selection under ${JSON.stringify(repo)} uses Python receipt resolution`, () => {
+    const report = `STATUS: BLOCKED\n\n\`\`\`orch-receipt\n${VALID_BLOCKED_RECEIPT}\n\`\`\`\n`;
+    const box = sandbox(report, { assets: REAL_ASSETS });
+    try {
+      const ledger = join(box.home, "ledger.jsonl");
+      const selection = `${JSON.stringify({
+        event: "select",
+        ts: new Date(Date.now() - 1000).toISOString(),
+        repo,
+        ref: "task-1",
+        role: "implementer",
+        run_id: "selected-run",
+      })}\n`;
+      writeFileSync(ledger, selection);
+      const args = ["--ref", "task-1", "--report", "r.md"];
+      const actual = runLedgerMutation("handback", args, { ...box.paths, skillVersion: "0.0.0" });
+      assert.deepEqual(actual, {
+        status: "defer",
+        reason: "receipt intake needs ledger resolution",
+      });
+      assert.deepEqual(readdirSync(box.home).sort(), ["assets.yaml", "ledger.jsonl"]);
+      assert.equal(readFileSync(ledger, "utf8"), selection);
+
+      const expected = spawnSync("python3", ["-I", orch, "handback", ...args], {
+        cwd: box.work,
+        env: { ...box.env, AO_ENGINE: "python" },
+        encoding: "utf8",
+      });
+      assert.equal(expected.status, 0, expected.stdout + expected.stderr);
+      assert.ok(expected.stdout.includes("--run-id selected-run --effective"), expected.stdout);
+    } finally {
+      rmSync(box.dir, { recursive: true, force: true });
+    }
+  });
+}
+
+await test("F2: previewCheck deferrals leave report, sidecar, and ledger untouched", () => {
+  const reportText = `STATUS: BLOCKED\n\n\`\`\`orch-receipt\n${VALID_HEAD_RECEIPT}\n\`\`\`\n`;
+  const box = sandbox(reportText, { assets: REAL_ASSETS });
+  try {
+    const args = ["--ref", "task-1", "--report", "r.md"];
+    const result = runLedgerMutation("handback", args, { ...box.paths, skillVersion: "0.0.0" });
+    assert.equal(result.status, "defer");
+    assert.deepEqual(readdirSync(box.home), ["assets.yaml"]);
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+
+  const missingBlock = sandbox("STATUS: BLOCKED\nmentions orch-receipt in prose\n", {
+    assets: REAL_ASSETS,
+  });
+  try {
+    const args = ["--ref", "task-1", "--report", "r.md"];
+    const result = runLedgerMutation("handback", args, {
+      ...missingBlock.paths,
+      skillVersion: "0.0.0",
+    });
+    assert.equal(result.status, "defer");
+    assert.deepEqual(readdirSync(missingBlock.home), ["assets.yaml"]);
+  } finally {
+    rmSync(missingBlock.dir, { recursive: true, force: true });
+  }
+
+  const sidecarBox = sandbox("STATUS: BLOCKED\n", { assets: REAL_ASSETS });
+  try {
+    writeFileSync(join(sidecarBox.work, "sidecar.json"), VALID_HEAD_RECEIPT);
+    const args = ["--ref", "task-1", "--report", "r.md", "--receipt", "sidecar.json"];
+    const result = runLedgerMutation("handback", args, {
+      ...sidecarBox.paths,
+      skillVersion: "0.0.0",
+    });
+    assert.equal(result.status, "defer");
+    assert.deepEqual(readdirSync(sidecarBox.home), ["assets.yaml"]);
+  } finally {
+    rmSync(sidecarBox.dir, { recursive: true, force: true });
+  }
+});
+
+await test("F2: corrupt SQLite lock defers with zero writes and keeps the lock file", () => {
+  const reportText = `STATUS: BLOCKED\n\n\`\`\`orch-receipt\n${VALID_BLOCKED_RECEIPT}\n\`\`\`\n`;
+  const box = sandbox(reportText, { assets: REAL_ASSETS });
+  try {
+    const lock = join(box.home, "ledger.jsonl.write.lock.sqlite");
+    writeFileSync(lock, "not a sqlite database", { mode: 0o600 });
+    const args = ["--ref", "task-1", "--report", "r.md"];
+    const result = runLedgerMutation("handback", args, { ...box.paths, skillVersion: "0.0.0" });
+    assert.equal(result.status, "defer");
+    assert.deepEqual(readdirSync(box.home).sort(), [
+      "assets.yaml",
+      "ledger.jsonl.write.lock.sqlite",
+    ]);
+    assert.equal(readFileSync(lock, "utf8"), "not a sqlite database");
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+await test("F3: concurrent receipt writers append at most one ledger row", async () => {
+  const reportText = `STATUS: BLOCKED\n\n\`\`\`orch-receipt\n${VALID_BLOCKED_RECEIPT}\n\`\`\`\n`;
+  const box = sandbox(reportText, { assets: REAL_ASSETS });
+  try {
+    const entry = join(root, "engine/src/commands/ledger/entry.ts");
+    const script = `
+      import { runLedgerMutation } from ${JSON.stringify(entry)};
+      const env = JSON.parse(process.argv[1]);
+      const res = runLedgerMutation("handback", ["--ref", "task-1", "--report", "r.md"], {
+        cwd: process.argv[2],
+        assetsPath: env.AGENT_ORCHESTRATION_ASSETS,
+        env,
+        skillVersion: "0.0.0",
+      });
+      if (res.status !== "handled") {
+        console.error(JSON.stringify(res));
+        process.exit(2);
+      }
+    `;
+    const run = () =>
+      new Promise<{ code: number | null; stderr: string }>((resolvePromise) => {
+        const child = spawn(
+          process.execPath,
+          ["--input-type=module", "-e", script, JSON.stringify(box.env), box.work],
+          { cwd: box.work, env: box.env, stdio: ["ignore", "pipe", "pipe"] },
+        );
+        let stderr = "";
+        child.stderr.on("data", (chunk: Buffer) => {
+          stderr += chunk.toString("utf8");
+        });
+        child.on("close", (code) => resolvePromise({ code, stderr }));
+      });
+    const results = await Promise.all([run(), run()]);
+    for (const r of results) assert.equal(r.code, 0, r.stderr);
+    const lines = readFileSync(join(box.home, "ledger.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean);
+    assert.equal(lines.length, 1, lines.join("\n"));
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+await test("F4: handback.auto_classify: false defers cleanly with zero writes", () => {
+  const reportText = `STATUS: BLOCKED\n\n\`\`\`orch-receipt\n${VALID_BLOCKED_RECEIPT}\n\`\`\`\n`;
+  const box = sandbox(reportText, {
+    assets: `${REAL_ASSETS}  handback:\n    auto_classify: false\n`,
+  });
+  try {
+    const args = ["--ref", "task-1", "--report", "r.md"];
+    const result = runLedgerMutation("handback", args, { ...box.paths, skillVersion: "0.0.0" });
+    assert.equal(result.status, "defer");
+    assert.deepEqual(readdirSync(box.home), ["assets.yaml"]);
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});

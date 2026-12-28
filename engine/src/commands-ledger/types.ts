@@ -9,6 +9,8 @@ export type LedgerEnv = {
   assetsPath: string;
   /** The caller's environment. A handler that must run Git defers without it. */
   env?: Readonly<Record<string, string | undefined>>;
+  /** `metadata.version` of the installed SKILL.md, when appending a ledger row. */
+  skillVersion?: string;
 };
 
 export type LedgerCommandResult = CommandResult;
