@@ -309,12 +309,9 @@ const specs: Spec[] = [
     [["retro-check", ...ROUTE, "--upstream-issue", `https://github.com/${TARGET}/issues/42`]],
     { home: { "ledger.jsonl": BOUND } },
   ),
-  dfr(
-    "retro-check --upstream beside an assets file",
-    "assets present or unreadable",
-    [["retro-check", ...ROUTE]],
-    { home: { "ledger.jsonl": BOUND, "assets.yaml": "{}\n" } },
-  ),
+  mut("retro-check --upstream beside an assets file", [["retro-check", ...ROUTE]], {
+    home: { "ledger.jsonl": BOUND, "assets.yaml": "{}\n" },
+  }),
   dfr("retro-check with a ledger", "not an upstream route", [["retro-check", "--repo", "r"]], {
     home: LEDGER,
   }),
