@@ -38,6 +38,10 @@ export type LedgerRecorderOptions = {
   readonly maxHashBytes?: number;
   readonly maxRacyArchiveHashBytes?: number;
 };
+export type LedgerScanOptions = {
+  /** Called when a racy archive exceeds `maxRacyArchiveHashBytes`; hashes it instead of throwing. */
+  readonly onRacyLargeArchive?: () => void;
+};
 export type LedgerVerifyOptions = {
   readonly invalidates?: Inv;
   readonly tailMaxBytes?: number;
@@ -209,7 +213,11 @@ function verifyLedger(e: LedgerSnap, defMaxH: number, opts?: VOpts): boolean {
   const b = deltaBounds(e, nowSt, defMaxH, opts);
   return b !== undefined && nowSt !== null && verifyDelta(e, nowSt, b[0], b[1], opts);
 }
-function collectArchives(rev: Rev, maxRacy: number): [string[], Map<string, string>] {
+function collectArchives(
+  rev: Rev,
+  maxRacy: number,
+  onRacyLarge?: () => void,
+): [string[], Map<string, string>] {
   const [now, archives, racyArch] = [nowNs(), [] as string[], new Map<string, string>()];
   for (let i = 0; i < rev.length - 1; i++) {
     const seg = rev[i];
@@ -218,7 +226,10 @@ function collectArchives(rev: Rev, maxRacy: number): [string[], Map<string, stri
       deferNow("invalid archive segment");
     archives.push(seg[0]);
     if (isRacy(st, now)) {
-      if (BigInt(st[2]) > BigInt(maxRacy)) deferNow("racy large archive needs Python");
+      if (BigInt(st[2]) > BigInt(maxRacy)) {
+        if (onRacyLarge === undefined) deferNow("racy large archive needs Python");
+        onRacyLarge();
+      }
       const h = hashArchive(seg[0], st);
       if (h === undefined) deferNow("archive changed during scan");
       racyArch.set(seg[0], h);
@@ -280,6 +291,7 @@ function scanExisting(
   loc: [string, string, string],
   maxRacy: number,
   fn: (v: LedgerScan) => void,
+  options?: LedgerScanOptions,
 ): LedgerSnap {
   const [abs, dir, real] = loc;
   if (!validPath(abs, dir, real)) deferNow("unsupported ledger layout");
@@ -289,7 +301,7 @@ function scanExisting(
     const revAct = rev[rev.length - 1];
     if (revAct === undefined || revAct[0] !== real || !sameStamp(open, revAct[1]))
       deferNow("ledger changed before scan");
-    const [archives, racyArch] = collectArchives(rev, maxRacy);
+    const [archives, racyArch] = collectArchives(rev, maxRacy, options?.onRacyLargeArchive);
     const [len, hash] = streamActive(fd, open, { real, archives, maxRacy }, fn);
     if (!validPath(abs, dir, real) || !sameSegs(rev, captureLedgerRevision(real), rev.length))
       deferNow("ledger layout changed during scan");
@@ -322,7 +334,7 @@ export class LedgerRecorder {
     this.#maxH = opts?.maxHashBytes ?? DEFAULT_JOURNAL_MAX_HASH_BYTES;
     this.#maxRacy = opts?.maxRacyArchiveHashBytes ?? DEFAULT_MAX_RACY_ARCHIVE_HASH_BYTES;
   }
-  #scan(abs: string, fn: (v: LedgerScan) => void): void {
+  #scan(abs: string, fn: (v: LedgerScan) => void, options?: LedgerScanOptions): void {
     const bad = this.#closed || abs === "" || abs.includes("\0") || !isAbsolute(abs);
     if (bad || this.#ledgers.has(abs)) deferNow("invalid or duplicate ledger scan");
     const dir = dirname(abs);
@@ -336,11 +348,15 @@ export class LedgerRecorder {
       const real = join(realDir, basename(abs));
       const seen = (s: LedgerSnap) => (s.kind === "ledger" ? s.loc[2] : s.loc[0]) === real;
       if ([...this.#ledgers.values()].some(seen)) deferNow("ledger already scanned");
-      snap = scanExisting([abs, realDir, real], this.#maxRacy, fn);
+      snap = scanExisting([abs, realDir, real], this.#maxRacy, fn, options);
     }
     this.#ledgers.set(abs, snap);
   }
-  scanLedger<T>(absLedgerPath: string, consumer: (view: LedgerScan) => T): T {
+  scanLedger<T>(
+    absLedgerPath: string,
+    consumer: (view: LedgerScan) => T,
+    options?: LedgerScanOptions,
+  ): T {
     if (this.#scanning) {
       this.#poisoned = true;
       deferNow("re-entrant ledger scan");
@@ -349,9 +365,13 @@ export class LedgerRecorder {
     let out!: T;
     let done = false;
     try {
-      this.#scan(absLedgerPath, (view) => {
-        out = consumer(view);
-      });
+      this.#scan(
+        absLedgerPath,
+        (view) => {
+          out = consumer(view);
+        },
+        options,
+      );
       done = true;
     } finally {
       this.#scanning = false;

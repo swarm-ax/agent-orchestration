@@ -432,7 +432,8 @@ const deferred: readonly Defer[] = [
   },
   {
     name: "a round without an identity",
-    rows: rounds(1, "cut-a", LOCAL("cut-a")).map((row) => ({ ...row, ref_identity: undefined })),
+    call: { ref: "pr-7" },
+    rows: rounds(1, "pr-7", LOCAL("pr-7")).map((row) => ({ ...row, ref_identity: undefined })),
     reason: "other rows name the pull request",
   },
   {

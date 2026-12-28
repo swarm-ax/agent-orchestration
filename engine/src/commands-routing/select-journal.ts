@@ -87,7 +87,7 @@ export function watchSelectCheckouts(
     try {
       watchPlainGit(journal, root, env.env, { mode: "refs" });
     } catch (error) {
-      journal.addCheck(() => false);
+      journal.deferWrites();
       return error instanceof Error ? error.message : "unsupported or changed Git checkout";
     }
   }
@@ -101,7 +101,7 @@ export function watchSelectPlans(journal: ReadJournal, plansDir: string): string
       for (const name of plans.entries) if (planFile(name)) journal.readFile(join(plansDir, name));
     return undefined;
   } catch (error) {
-    journal.addCheck(() => false);
+    journal.deferWrites();
     return error instanceof Error ? error.message : "plans folder needs Python";
   }
 }

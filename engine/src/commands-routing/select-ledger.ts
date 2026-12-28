@@ -2,10 +2,7 @@ import { closeSync } from "node:fs";
 import { join } from "node:path";
 
 import {
-  archivesOf,
   linesOf,
-  located,
-  named,
   openSegment,
   streamLedgerLines,
   type ReadFailure,
@@ -129,38 +126,6 @@ function readRows(
   return { rows, unranked, pending: batch.pending };
 }
 
-function readUnjournaled(
-  ledger: string,
-  direct: boolean,
-  env: RoutingEnv["env"],
-  afterRead?: () => void,
-): Omit<LoadedLedger, "pendingDefer"> {
-  const real = located(ledger, failDefer);
-  if (real === undefined) return { rows: [], unranked: [], pending: [] };
-  const active = openSegment(real, failDefer);
-  try {
-    const listed = archivesOf(real, failDefer);
-    const current = (): boolean => {
-      const now = named(real, failDefer);
-      return now?.ino === active?.stat.ino && now?.dev === active?.stat.dev;
-    };
-    if (!current()) deferNow("ledger rotated while reading");
-    const result = readRows(
-      listed,
-      active === undefined ? [] : fdLines(active.fd, real),
-      direct,
-      env,
-    );
-    afterRead?.();
-    const after = archivesOf(real, failDefer);
-    if (!current() || after.join("\n") !== listed.join("\n"))
-      deferNow("ledger rotated while reading");
-    return result;
-  } finally {
-    if (active !== undefined) closeSync(active.fd);
-  }
-}
-
 export function loadSelectLedger(
   folder: string,
   env: RoutingEnv["env"],
@@ -170,27 +135,27 @@ export function loadSelectLedger(
   const ledger = join(folder, "ledger.jsonl");
   const direct = env["PYTHONINTMAXSTRDIGITS"] !== undefined;
   let pendingDefer: string | undefined;
-  try {
-    const loaded = journal.scanLedger(ledger, (scan) => {
+  const defer = (reason: string) => {
+    pendingDefer ??= reason;
+    journal.deferWrites();
+  };
+  const loaded = journal.scanLedger(
+    ledger,
+    (scan) => {
       const result = readRows(
         scan.archives,
-        streamLedgerLines(scan.readActiveChunks(), failDefer, () => {
-          pendingDefer = "the ledger lacks a final newline";
-          journal.addCheck(() => false);
-        }),
+        streamLedgerLines(scan.readActiveChunks(), failDefer, () =>
+          defer("the ledger lacks a final newline"),
+        ),
         direct,
         env,
       );
       afterRead?.();
       return result;
-    });
-    return pendingDefer === undefined ? loaded : { ...loaded, pendingDefer };
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : "";
-    if (reason !== "racy large archive needs Python") throw error;
-    journal.addCheck(() => false);
-    return { ...readUnjournaled(ledger, direct, env, afterRead), pendingDefer: reason };
-  }
+    },
+    { onRacyLargeArchive: () => defer("racy large archive needs Python") },
+  );
+  return pendingDefer === undefined ? loaded : { ...loaded, pendingDefer };
 }
 
 export function saveArchiveCache(

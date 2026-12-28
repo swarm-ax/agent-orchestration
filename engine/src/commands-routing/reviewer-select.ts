@@ -4,7 +4,7 @@
 import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { REPORT_CONTRACT } from "./rank.ts";
-import { recordSelection } from "./record-selection.ts";
+import { GATE_RECORD_WARNING, lockCapHold, recordSelection } from "./record-selection.ts";
 import { runInputs } from "./record-state.ts";
 import { rankReviewer, reviewerItemC6, type CrossFamilyC6Context } from "./reviewer-rank.ts";
 import {
@@ -77,16 +77,24 @@ function reviewInputs(initial: ReviewerCall, env: RoutingEnv) {
   return { host, at, prepared, held };
 }
 
+function capHoldResult(
+  held: ReturnType<typeof selectHold>,
+  host: Parameters<typeof lockCapHold>[0],
+  prepared: ReturnType<typeof prepareRange>,
+  env: RoutingEnv,
+): RoutingResult {
+  if (prepared.call.range && !host.journal.verify())
+    deferNow("review inputs changed during select");
+  if (!host.journal.directoryUnchanged(host.plansDir)) deferNow("plan changed");
+  if (prepared.call.runId !== undefined && prepared.call.runId !== "") lockCapHold(host);
+  if (host.pendingDefer === undefined) saveArchiveCache(host.pending, env.env);
+  return handled(3, [...held.advisories, action(held.hold ?? "")]);
+}
+
 function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number): RoutingResult {
   const { host, at, prepared, held } = reviewInputs(initial, env);
   // The cap is the one hold the port answers, and it exits 3.
-  if (held.hold !== undefined) {
-    if (prepared.call.range && !host.journal.verify())
-      deferNow("review inputs changed during select");
-    if (!host.journal.directoryUnchanged(host.plansDir)) deferNow("plan changed");
-    if (host.pendingDefer === undefined) saveArchiveCache(host.pending, env.env);
-    return handled(3, [...held.advisories, action(held.hold)]);
-  }
+  if (held.hold !== undefined) return capHoldResult(held, host, prepared, env);
   const call = prepared.filter();
   runInputs(call, host);
   const pick = call.trackedImplementer
@@ -128,11 +136,13 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
   saveArchiveCache(host.pending, env.env);
   if (recorded.failed === true) return handled(1, [...held.advisories, action(recorded.action)]);
   const contract = call.explicit && !call.trackedImplementer ? REPORT_CONTRACT : [];
+  const gateNote = recorded.gateWarning === true ? [GATE_RECORD_WARNING] : [];
   return handled(0, [
     ...held.advisories,
     ...contract,
     ...pick.notes,
     ...selection,
+    ...gateNote,
     action(recorded.action),
   ]);
 }

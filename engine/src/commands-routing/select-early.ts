@@ -17,15 +17,16 @@ export function loadHeldHost(
   env: RoutingEnv,
 ): { host: SelectHost; at: HeldItem | undefined } {
   let at: HeldItem | undefined;
+  const harness = call.context?.harness ?? "";
   const host = loadSelectHost(
     env,
     call.repoDir ?? "",
-    (early) => {
+    (early, checkoutUnwatched) => {
       if (call.plan !== undefined) checkSelectionPlan(early, env, call.plan, call.ref);
       else requireNoOwnerDecision(early, call.ref);
-      at = heldItem(call, early, env);
+      at = heldItem(call, early, env, checkoutUnwatched);
     },
-    { inputs: call.inputs },
+    { inputs: call.inputs, tracked: { harness } },
   );
   return { host, at };
 }

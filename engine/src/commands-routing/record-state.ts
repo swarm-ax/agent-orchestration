@@ -39,16 +39,18 @@ export function runInputs(
   }
 }
 
-/** Python's `gate.passed()` after a pick removes an empty index or resolves this gate. */
+/** Python's `gate.passed()` after a pick removes an empty index or resolves this gate.
+ * Returns the real gates index path when one exists, else `undefined`. */
 export function requireNoPendingGate(
   journal: ReadJournal,
   ledger: string,
   ref: string,
   repo: () => string,
-): void {
-  const entry = journal.readFile(realpathSync.native(ledger) + ".gates.json");
+): string | undefined {
+  const index = realpathSync.native(ledger) + ".gates.json";
+  const entry = journal.readFile(index);
   if (entry.kind === "dangling") deferNow("dangling gate index");
-  if (entry.kind === "absent") return;
+  if (entry.kind === "absent") return undefined;
   const loaded = pyJsonLoads(entry.bytes.toString("utf8"));
   if (!(loaded instanceof Map)) deferNow("the gate index needs Python");
   const entries = [...(loaded as PyObject)];
@@ -57,4 +59,5 @@ export function requireNoPendingGate(
   if (entries.length === 0) deferNow("empty gate index would be removed");
   const key = `select:${gateRepoLabel(repo())}/${gateLabel(ref)}`;
   if (entries.some(([held]) => held === key)) deferNow("a pending select gate would resolve");
+  return index;
 }

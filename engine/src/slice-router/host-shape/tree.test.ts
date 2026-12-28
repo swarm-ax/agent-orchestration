@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { comparable, type Run } from "./tree.ts";
+
+const ID_A = "11111111111111111111111111111111";
+const ID_B = "22222222222222222222222222222222";
+const ID_C = "33333333333333333333333333333333";
+const EXISTING_ID = "44444444444444444444444444444444";
+
+function makeRun(args: string[], stdout: string, ledgerBody: string, input = ""): Run {
+  const start = Date.parse("2026-12-28T00:00:00Z");
+  return {
+    outcome: { code: 0, stdout, stderr: "" },
+    files: {
+      "home/.config/agent-orchestration/ledger.jsonl": `file 600 ${ledgerBody}`,
+    },
+    ran: {
+      start,
+      exactStart: start,
+      end: start + 1000,
+      input: [input, ...args].join("\n"),
+      args,
+    },
+  };
+}
+
+const SELECT_AUTO = [
+  "select",
+  "--role",
+  "implementer",
+  "--complexity",
+  "standard",
+  "--risk",
+  "low",
+  "--ref",
+  "item-7",
+  "--run-id",
+  "auto",
+];
+
+void test("F4: select --run-id auto with consistent 1:1 ID binding compares equal", () => {
+  const run1 = makeRun(
+    SELECT_AUTO,
+    `action: dispatch codex/gpt-6-2-sol @ high now; bind its run with orch.py dispatch-check --selection ${ID_A} ...\n`,
+    `{"event":"select-receipt","run_id":"${ID_A}"}\n`,
+  );
+  const run2 = makeRun(
+    SELECT_AUTO,
+    `action: dispatch codex/gpt-6-2-sol @ high now; bind its run with orch.py dispatch-check --selection ${ID_B} ...\n`,
+    `{"event":"select-receipt","run_id":"${ID_B}"}\n`,
+  );
+  assert.deepEqual(comparable(run1, true), comparable(run2, true));
+});
+
+void test("F4: select --run-id auto writing A and printing B does NOT equal writing C and printing C", () => {
+  const mismatched = makeRun(
+    SELECT_AUTO,
+    `action: dispatch codex/gpt-6-2-sol @ high now; bind its run with orch.py dispatch-check --selection ${ID_B} ...\n`,
+    `{"event":"select-receipt","run_id":"${ID_A}"}\n`,
+  );
+  const consistent = makeRun(
+    SELECT_AUTO,
+    `action: dispatch codex/gpt-6-2-sol @ high now; bind its run with orch.py dispatch-check --selection ${ID_C} ...\n`,
+    `{"event":"select-receipt","run_id":"${ID_C}"}\n`,
+  );
+  assert.notDeepEqual(comparable(mismatched, true), comparable(consistent, true));
+});
+
+void test("F4: non-select command emitting a new 32-hex ID is NOT masked", () => {
+  const args = ["dispatch-check", "--ref", "item-7"];
+  const run1 = makeRun(
+    args,
+    `action: rerun orch.py dispatch-check --selection ${ID_A}\n`,
+    `{"event":"select","run_id":"${ID_A}"}\n`,
+  );
+  const run2 = makeRun(
+    args,
+    `action: rerun orch.py dispatch-check --selection ${ID_B}\n`,
+    `{"event":"select","run_id":"${ID_B}"}\n`,
+  );
+  assert.notDeepEqual(comparable(run1, true), comparable(run2, true));
+});
+
+void test("F4: select without --run-id auto does NOT mask 32-hex IDs", () => {
+  const args = [
+    "select",
+    "--role",
+    "implementer",
+    "--complexity",
+    "standard",
+    "--risk",
+    "low",
+    "--ref",
+    "item-7",
+  ];
+  const run1 = makeRun(
+    args,
+    `action: dispatch codex/gpt-6-2-sol @ high now; bind its run with orch.py dispatch-check --selection ${ID_A} ...\n`,
+    `{"event":"select-receipt","run_id":"${ID_A}"}\n`,
+  );
+  const run2 = makeRun(
+    args,
+    `action: dispatch codex/gpt-6-2-sol @ high now; bind its run with orch.py dispatch-check --selection ${ID_B} ...\n`,
+    `{"event":"select-receipt","run_id":"${ID_B}"}\n`,
+  );
+  assert.notDeepEqual(comparable(run1, true), comparable(run2, true));
+});
+
+void test("F4: select --run-id auto does NOT mask a pre-existing 32-hex ID from input", () => {
+  const prior = `{"event":"select-receipt","run_id":"${EXISTING_ID}"}\n`;
+  const run1 = makeRun(
+    SELECT_AUTO,
+    `action: dispatch codex/gpt-6-2-sol @ high now; bind its run with orch.py dispatch-check --selection ${ID_A} ...\n`,
+    `${prior}{"event":"select-receipt","run_id":"${ID_A}"}\n`,
+    prior,
+  );
+  const masked = comparable(run1, true);
+  const ledger = masked.files["home/.config/agent-orchestration/ledger.jsonl"] ?? "";
+  assert.ok(ledger.includes(EXISTING_ID), "pre-existing ID in input must stay unmasked");
+  assert.ok(!ledger.includes(ID_A), "newly generated auto run_id must be masked");
+});
