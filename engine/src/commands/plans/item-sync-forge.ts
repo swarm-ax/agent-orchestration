@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, constants, existsSync, mkdirSync, openSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
@@ -21,15 +21,17 @@ const MD_LINK = pythonRegex(
 );
 const WAITING_FOR_REVIEW = pythonRegex(
   String.raw`\b(?:awaiting|wait(?:ing)? for) (?:a )?review(?=\s*(?:$|[).,;]))`,
-  "i",
+  "ig",
 );
 const STATE_BLOCKER = pythonRegex(
   String.raw`\b(?:after|awaiting|blocked|depend(?:s|ent)? on|dependency|prerequisite|requires|until|wait(?:ing)? (?:for|on))\b`,
   "i",
 );
-const DROPPED = pythonRegex(String.raw`\s*dropped\b`, "i");
+const DROPPED = pythonRegex(String.raw`^\s*dropped\b`, "i");
+const ARRAY_INDEX = pythonRegex(String.raw`^(?:0|[1-9][0-9]*)\Z`);
 const FORGE_STATES = new Set(["open", "closed", "merged"]);
 const FORGE_TIMEOUT_MS = 10_000;
+const FORGE_MAX_BUFFER = 64 * 1024 * 1024;
 
 export type Wanted = Map<string, Set<number>>;
 const asObj = (v: unknown): Record<string, unknown> | undefined =>
@@ -90,7 +92,7 @@ function rowDoneFlag(
   if (kind === undefined || kind === "blocked") return undefined;
   const done = kind === "done" && !DROPPED.test(row.state);
   if (kind === "done" && !done) return undefined;
-  if (!done && STATE_BLOCKER.test(row.state.replace(WAITING_FOR_REVIEW, ""))) return undefined;
+  if (!done && STATE_BLOCKER.test(row.state.replaceAll(WAITING_FOR_REVIEW, ""))) return undefined;
   return done;
 }
 
@@ -114,23 +116,36 @@ export function collectPlanRefs(
   return { wanted, active, incomplete };
 }
 
+export function forgeAssetsPath(env: PlansEnv): string | undefined {
+  const abs = resolve(env.cwd, env.assetsPath);
+  return existsSync(abs) ? abs : undefined;
+}
+
 export function forgeCachePath(env: PlansEnv): string {
   const abs = resolve(env.cwd, env.assetsPath);
   return join(dirname(existsSync(abs) ? realpathSync(abs) : abs), ".forge-states.json");
 }
 
-export function touchCacheLock(cache: string): void {
+export function checkCacheAbsentLocked(cache: string, env: PlansEnv): boolean {
+  if (existsSync(cache)) return false;
   try {
     mkdirSync(dirname(cache), { recursive: true });
-    const mode =
-      constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK;
-    closeSync(openSync(`${cache}.lock`, mode, 0o666));
   } catch {
-    // Matches Python's `except OSError:` fallback when the local cache directory is unwritable.
+    return true;
   }
+  const lock = spawnSync(
+    "flock",
+    ["-x", "-n", `${cache}.lock`, "/bin/sh", "-c", 'test ! -e "$1"', "sh", cache],
+    { env: env.env, stdio: "ignore", timeout: 5_000 },
+  );
+  return lock.error === undefined && lock.status === 0;
 }
 
-export function githubStates(repo: string, numbers: readonly number[], env: PlansEnv): boolean {
+export function githubStates(
+  repo: string,
+  numbers: readonly number[],
+  env: PlansEnv,
+): boolean | "defer" {
   const [owner, name] = repo.split("/");
   if (owner === undefined || name === undefined) return false;
   const fields = numbers
@@ -157,11 +172,14 @@ export function githubStates(repo: string, numbers: readonly number[], env: Plan
     {
       env: { ...env.env, GH_PROMPT_DISABLED: "1" },
       timeout: FORGE_TIMEOUT_MS,
+      maxBuffer: FORGE_MAX_BUFFER,
       stdio: ["ignore", "pipe", "ignore"],
       encoding: "utf8",
     },
   );
-  if (res.error !== undefined || !res.stdout) return false;
+  if (res.error !== undefined)
+    return (res.error as NodeJS.ErrnoException).code === "ENOENT" ? false : "defer";
+  if (!res.stdout) return false;
   let nodes: Record<string, unknown> | undefined;
   try {
     nodes = asObj(asObj(asObj(JSON.parse(res.stdout))?.data)?.repository);
@@ -200,7 +218,7 @@ export function planReceipt(
   layout: Layout | undefined,
   active: Wanted,
   incomplete: boolean,
-): string {
+): string | undefined {
   const extra = layout === undefined ? new Map<string, number>() : extraColumns(layout);
   const cols = layout?.columns ?? new Map<string, number>();
   const observations = [...active.entries()]
@@ -208,18 +226,22 @@ export function planReceipt(
     .flatMap(([repo, nums]) =>
       [...nums].sort((a, b) => a - b).map((n) => [repo, n, null] as const),
     );
-  const items = (layout?.rows ?? []).map((row) => {
+  const items = [];
+  for (const row of layout?.rows ?? []) {
     const threads = afterIds(cellOf(row, extra, "threads"));
     const tags = storedTags(cellOf(row, extra, "thread_harnesses"), threads);
-    return {
+    for (const key of tags.keys()) {
+      if (ARRAY_INDEX.test(key)) return undefined;
+    }
+    items.push({
       id: row.id,
       state: row.state,
       ref: cellOf(row, cols, "ref"),
       owner: cellOf(row, cols, "owner"),
       threads,
       thread_harnesses: Object.fromEntries(tags),
-    };
-  });
+    });
+  }
   const receipt: Record<string, unknown> = {
     plan: basename(plan.path),
     items,
