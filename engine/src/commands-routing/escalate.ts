@@ -39,8 +39,9 @@ const ESCALATE: Spec = {
     "--implementer": null,
     "--findings": "digits",
     "--run-id": null,
+    "--to": null,
   },
-  switches: ["--dry-run"],
+  switches: ["--dry-run", "--approved"],
   required: ["--role", "--ref", "--current", "--cause", "--available"],
 };
 
@@ -66,6 +67,8 @@ function missing(flags: Flags, catalog: models.Catalog): RoutingResult | null {
       "--findings N is required for --cause findings",
       "--findings (required for --cause findings)",
     );
+  if (flags.has("--approved") || text(flags, "--to") !== "")
+    deferNow("--approved and --to need Python");
   if (role === "orchestrator")
     return text(flags, "--coordination") === ""
       ? fix(

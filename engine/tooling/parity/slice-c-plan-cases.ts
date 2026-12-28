@@ -169,12 +169,10 @@ export const planCases: Spec[] = [
     [["item", "p.md", "a", "--ref", "https://u:p@example.com/pr/1", ...ITEM_NOW]],
     { work: { "p.md": wide(OPEN) }, wrote: "| https://example.com/pr/1 |" },
   ),
-  dfr(
-    "decide --reject on a plan",
-    "plan is not a bare name that is absent",
-    [["decide", "p.md", "a", "--reject"]],
-    { work: { "p.md": wide(OPEN) } },
-  ),
+  mut("decide --reject on a plan", [["decide", "p.md", "a", "--reject"]], {
+    work: { "p.md": wide(OPEN) },
+    wrote: "lock database",
+  }),
   dfr(
     "item on a table without ID column",
     "unsupported Items table",

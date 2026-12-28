@@ -1059,7 +1059,7 @@
   },
   {
     "args": ["decide", "--reject", "harvest", "item-9"],
-    "expect": "deferred: positional after a flag",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1503,7 +1503,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1588,7 +1588,7 @@
       "--to",
       "claude:claude-opus-5-5@xhigh"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
