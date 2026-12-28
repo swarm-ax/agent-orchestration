@@ -23,6 +23,7 @@
     "src/backlog/forge-cache.ts!",
     "src/backlog/ledger-source.ts!",
     "src/index-store/fixture.ts",
+    "src/index-store/in-process.ts!",
     "src/supervision/fixtures/bench.ts",
     "src/lifecycle-hook-cli.ts!",
     "src/commands/board/owner-lock.ts!",
