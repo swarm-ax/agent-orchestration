@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { briefStream } from "../brief.ts";
-import { plainPath, shellQuote } from "./pycompat.ts";
+import { readLaunchSpecForPrintBrief } from "./launch-spec.ts";
+import { plainPath, pyStrip, shellQuote } from "./pycompat.ts";
 import {
   action,
   deferNow,
@@ -68,16 +69,47 @@ function checkBriefFile(
   ]);
 }
 
+function printBriefRefusal(
+  spec: string,
+  cliHarness: string | undefined,
+  env: DispatchEnv,
+): DispatchResult {
+  const summary = readLaunchSpecForPrintBrief(spec, env);
+  const harness =
+    cliHarness !== undefined && pyStrip(cliHarness) !== "" ? pyStrip(cliHarness) : summary.harness;
+  if (harness === "") {
+    return handled(
+      1,
+      [],
+      [action("pass --harness NAME or set harness in SPEC to select the child's wait guidance")],
+    );
+  }
+  if (!summary.compiled) {
+    return handled(
+      1,
+      [],
+      [action("set brief_inputs in SPEC before using --print-brief or --run-id")],
+    );
+  }
+  return deferNow("brief compilation needs Python");
+}
+
 export function runLaunch(argv: readonly string[], env: DispatchEnv): DispatchResult {
   return guarded(() => {
-    const args = readArgs(argv, ["--check-brief", "--brief-role", ...execution], ["--print-brief"]);
+    const args = readArgs(
+      argv,
+      ["--check-brief", "--brief-role", "--harness", ...execution],
+      ["--print-brief"],
+    );
     const check = flagValue(args, "--check-brief");
     const role = flagValue(args, "--brief-role");
+    const cliHarness = flagValue(args, "--harness");
     const printing = args.flags.has("--print-brief");
     const first = args.positionals[0];
     const spec = first === undefined || first === "" ? undefined : first;
     if (args.positionals.length > 1 || (printing && check !== undefined))
       deferNow("argparse decides");
+    if (!printing && cliHarness !== undefined) deferNow("flag needs argparse");
     if (role !== undefined && !roles.includes(role)) deferNow("role choice");
     const used = execution.filter((name) => args.flags.has(name));
     // An empty path flag has its own refusal in Python.
@@ -93,6 +125,7 @@ export function runLaunch(argv: readonly string[], env: DispatchEnv): DispatchRe
     if (printing && used.length > 0) {
       return say("use --print-brief without --out, --run-id, or Codex execution options");
     }
+    if (printing) return printBriefRefusal(spec, cliHarness, env);
     return deferNow("a launch resolves models and writes state");
   });
 }

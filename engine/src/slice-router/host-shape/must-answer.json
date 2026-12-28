@@ -1718,7 +1718,7 @@
   },
   {
     "args": ["launch", "task.launch.yaml", "--print-brief", "--harness", "t3"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {
