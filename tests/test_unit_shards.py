@@ -407,6 +407,8 @@ class UnitShards(unittest.TestCase):
                           "test_repo_output_contract"})
         self.assertIn("test_behaviour", unit_shards.engine_tests("engine/node_modules/.bin/node"))
         self.assertNotIn("test_behaviour", unit_shards.engine_tests("engine/tooling/projection-parity.ts"))
+        self.assertEqual(unit_shards.engine_tests("engine/tooling/land-queue/cli.ts"), {"test_release_land_queue"})
+        self.assertEqual(unit_shards.engine_tests("engine/tooling/land-queue/planner.ts"), set())
 
     def test_engine_paths_without_python_consumers_are_explicit(self):
         self.assertEqual(self.selected(Path("engine", "src/selection/sample.ts").as_posix()), [])

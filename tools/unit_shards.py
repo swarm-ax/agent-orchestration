@@ -225,7 +225,7 @@ RECEIPT_TESTS = BRIEF_TESTS | {"test_receipt_cli", RECEIPT_WORKFLOW}
 CLI_TESTS = RECEIPT_TESTS | {"test_engine_settings", "test_review_shadow", "test_daemon_durability", "test_index_handoff", "test_plans_state", "test_plan_overlap",
              "test_plan_structured"}
 MARKER_TESTS = {"test_repo_local_check"}
-NODE_TESTS = CLI_TESTS | PROJECTION_TESTS | MARKER_TESTS | {"test_ci_recovery", "test_index_settings"}
+NODE_TESTS = CLI_TESTS | PROJECTION_TESTS | MARKER_TESTS | {"test_ci_recovery", "test_index_settings", "test_release_land_queue"}
 ENGINE_INPUTS = {
     "contracts/knobs-v1.json": {"test_repo", "test_repo_pr_guards"},
     "bridge.py": {"test_daemon_durability", "test_landing_adapter", "test_engine_oracle", "test_engine_workflow"},
@@ -237,6 +237,7 @@ ENGINE_INPUTS = {
     "tooling/ci-edit-reuse.ts": {"test_workflow_reuse"},
     "tooling/engine-marker.ts": MARKER_TESTS,
     "tooling/engine-source-hash.ts": MARKER_TESTS,
+    "tooling/land-queue/cli.ts": {"test_release_land_queue"},
     "tooling/native-source-selection.ts": {"test_native_cross_job"},
     "tooling/parity/must-native-host.ts": {"test_native_cross_job"},
     "tooling/projection-parity.ts": {"test_projection_vectors", "test_runtime_evidence"},
@@ -295,6 +296,9 @@ ENGINE_ENTRY_READERS = {
     "tools/npm_stage.py": {"npm/": {"test_npm_stage"}},
     "tools/repo_knobs.py": {"contracts/knobs-v1.json": {"test_repo", "test_repo_pr_guards"}},
     "tools/repo.py": {"node_modules/": MARKER_TESTS, "tooling/engine-marker.ts": MARKER_TESTS},
+    "tools/repo_land_queue.py": {
+        "node_modules/": {"test_release_land_queue"}, "tooling/land-queue/cli.ts": {"test_release_land_queue"},
+    },
     "tools/repo_markdown.py": {"contracts/": {"test_repo_cli_spec"}},
     "tools/repo_self_test.py": {"contracts/": {"test_repo_cli_spec"}},
     "tools/performance.py": {"node_modules/": set(), "src/cli.ts": set()},
@@ -302,7 +306,7 @@ ENGINE_ENTRY_READERS = {
 
 ENGINE_STANDALONE = {
     ".oxfmtrc.json", ".oxlintrc.json", "README.md", "knip.json",
-    "tooling/discovery-post-tool-use.ts", "tooling/guard/", "tooling/parity/",
+    "tooling/discovery-post-tool-use.ts", "tooling/guard/", "tooling/land-queue/", "tooling/parity/",
     *{f"src/{name}/" for name in (
         "backlog", "circuit", "commands", "commands-dispatch", "commands-ledger", "commands-plans", "commands-retro",
         "commands-routing", "core", "decision-projection", "escrow", "fleet", "forge-auth", "host",

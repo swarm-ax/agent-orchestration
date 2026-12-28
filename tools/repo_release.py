@@ -24,7 +24,7 @@ from .repo_engine_release import EnginePending, preview_engine, publish_engine
 from .repo_common import CHANGELOG_PATH, capped, load_repo_tool, sh
 from .repo_golden import GOLDEN_DIR
 from .repo_land_queue import (
-    LAND_FIELDS, LAND_QUEUE, LandQueueEjected, labelled_to_land, land_queue_step, queue_detail, select_queue,
+    LAND_CLI, LAND_FIELDS, LAND_QUEUE, LandQueueEjected, labelled_to_land, land_queue_step, queue_detail, select_queue,
 )
 from .repo_lock import file_lock
 from .repo_versions import (
@@ -143,7 +143,7 @@ def release_step(root, run, argv):
 
 
 def run_release_command(argv, root):
-    network = (argv[0] in ("gh", "node") or "--record-weights-from-ci" in argv
+    network = (argv[0] == "gh" or LAND_CLI in argv or "--record-weights-from-ci" in argv
                or argv[:2] in (["git", "fetch"], ["git", "ls-remote"], ["git", "push"]))
     return sh(argv, root, timeout=RELEASE_NETWORK_TIMEOUT if network else None)
 

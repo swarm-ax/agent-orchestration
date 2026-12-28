@@ -1,5 +1,6 @@
 """Select the merge queue that guards the default branch and land one pull request through ao-land-queue."""
 
+from pathlib import Path
 import re
 
 from .repo_policy import _parse_fields
@@ -38,6 +39,12 @@ def select_queue(root, run, branch, native):
     return LAND_QUEUE if land_queue_declared(root, run, branch) else None
 
 
+def engine_node(root):
+    """The engine's pinned Node when installed, else the one on PATH."""
+    node = Path(root, "engine/node_modules/.bin/node")
+    return str(node) if node.is_file() else "node"
+
+
 def labelled_to_land(pr):
     return any(label["name"].lower() in LAND_LABELS for label in pr["labels"]["nodes"])
 
@@ -66,7 +73,7 @@ def land_queue_step(root, run, state, pr, active, admitted):
         if is_ancestor(root, run, head, fetch_release_base(root, run, state["branch"])):
             return "landed; awaiting GitHub's merge status"
         raise LandQueueEjected(f"{url} was ejected from {LAND_QUEUE} at {head}{queue_detail(pr)}")
-    rc, output = run(["node", LAND_CLI, "enqueue", url.rsplit("/", 1)[1], "--head", head], root)
+    rc, output = run([engine_node(root), LAND_CLI, "enqueue", url.rsplit("/", 1)[1], "--head", head], root)
     if rc:
         raise ValueError(f"{LAND_CLI} enqueue failed for {url} (exit {rc}): {output.strip()[:300]}")
     return f"queued in {LAND_QUEUE}"

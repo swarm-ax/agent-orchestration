@@ -1,6 +1,7 @@
 """Release and pin PRs through ao-land-queue, with a local bare remote and a simulated GitHub and queue CLI."""
 
 import json
+from pathlib import Path
 import time
 import unittest
 from unittest.mock import patch
@@ -304,9 +305,27 @@ class SelectQueue(unittest.TestCase):
 
     def test_queue_cli_runs_with_the_network_timeout(self):
         release = repo.repo_release
-        with patch.object(release, "sh") as sh:
-            release.run_release_command(["node", CLI, "enqueue"], ".")
-        self.assertEqual(sh.call_args.kwargs["timeout"], release.RELEASE_NETWORK_TIMEOUT)
+        for node in ("node", "/opt/pinned/node"):
+            with patch.object(release, "sh") as sh:
+                release.run_release_command([node, CLI, "enqueue"], ".")
+            self.assertEqual(sh.call_args.kwargs["timeout"], release.RELEASE_NETWORK_TIMEOUT)
+
+    def test_queue_cli_prefers_the_pinned_engine_node(self):
+        root = test_repo.fixture_dir(self)
+        argv = []
+
+        def run(command, cwd):
+            argv.append(command)
+            return 0, ""
+
+        pr = {"labels": {"nodes": []}, "body": ""}
+        active = {"url": URL + "7", "sha": "a" * 40}
+        write(root, "engine/node_modules/.bin/node", "")
+        pinned = str(Path(root, "engine/node_modules/.bin/node"))
+        for node in (pinned, "node"):
+            repo_land_queue.land_queue_step(root, run, {"branch": "trunk"}, pr, active, False)
+            self.assertEqual(argv.pop(), [node, CLI, "enqueue", "7", "--head", "a" * 40])
+            Path(pinned).unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
