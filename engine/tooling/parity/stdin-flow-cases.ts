@@ -8,7 +8,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 
-/** Far more than a pipe or a socket pair holds. */
 const LARGE = 3 * 1024 * 1024;
 const RACES = 12;
 const READER = `import { createHash } from "node:crypto";
@@ -28,7 +27,6 @@ const pattern = (size: number) => Buffer.alloc(size, "0123456789abcdef\n");
 const received = (data: Buffer) =>
   `${data.length} ${createHash("sha256").update(data).digest("hex")}\n`;
 
-/** Runs every case on `command`, the probe's command line. */
 export function checkStdinFlow(command: readonly string[]): void {
   const root = mkdtempSync(join(tmpdir(), "stdin-flow-"));
   try {
@@ -45,7 +43,6 @@ export function checkStdinFlow(command: readonly string[]): void {
     const kept = join(root, "kept");
     writeFileSync(kept, "kept");
 
-    /** `how`: standard input is the file itself, or a pipe from it. */
     const run = (how: "file" | "pipe", data: Buffer, args: readonly string[], PATH = slow) => {
       const file = join(root, "input");
       writeFileSync(file, data);
@@ -62,22 +59,19 @@ export function checkStdinFlow(command: readonly string[]): void {
     const expect = (done: ReturnType<typeof run>, status: number, stdout: string) =>
       assert.deepEqual([done.status, done.stdout], [status, stdout], done.label);
 
-    // More than the pipe holds, to a slow reader: every byte arrives, in order.
     for (const size of [LARGE, 1, 0]) {
       const data = pattern(size);
       expect(run("file", Buffer.alloc(0), ["dispatch", String(size)]), 0, received(data));
-      // Held in part, with the rest still to come, and held whole.
       for (const limit of ["0", String(2 * LARGE)])
         for (const how of ["file", "pipe"] as const)
           expect(run(how, data, ["handover", limit]), 0, received(data));
     }
 
-    // A child that closes its input early decides the status; EPIPE is not an error.
     expect(run("file", Buffer.alloc(0), ["dispatch", String(LARGE)], deaf), 3, "");
     for (const how of ["file", "pipe"] as const)
       expect(run(how, pattern(LARGE), ["handover", "0"], deaf), 3, "");
 
-    if (process.platform !== "linux") return; // only Linux opens the pipe again
+    if (process.platform !== "linux") return;
     const feed = (data: Buffer, limit: number, script: string) =>
       run("pipe", data, ["feed", String(limit), kept, script]);
     expect(feed(pattern(LARGE), 0, slowReader), 0, `${received(pattern(LARGE))}0 true kept\n`);

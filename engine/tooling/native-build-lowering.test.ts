@@ -3,7 +3,6 @@ import { test } from "node:test";
 
 import { readLowering, STREAM_FLAGS_ACTION } from "./native-build-lowering.ts";
 
-// Records of scriptc 0.5.2, shortened.
 const LOAD = 'scriptc timing {"phase":"frontend-load","phase_ms":4378.8}';
 const EMIT = 'scriptc lowering {"phase":"reachable-emit","phase_ms":53233.6,"reachable":4690}';
 const ABORT = 'scriptc lowering {"phase":"reachable-emit","reachable":0,"aborted":"stream-flags"}';

@@ -359,7 +359,7 @@ ENGINE_STANDALONE = {
         "compiler-compare", "compiler-compare.process", "daemon-client-native.process",
         "engine-marker.process", "engine-source-hash", "engine-source-hash-selection.process",
         "forge-call-guard", "guardrails.process", "in-process-cli.process", "max-lines",
-        "merge-group-unit-replay", "merge-group-unit-workflow.process", "native-build-cache", "native-build.process",
+        "merge-group-unit-replay", "merge-group-unit-workflow.process", "native-build-cache", "native-build-lowering", "native-build.process",
         "native-host-input-guard", "native-rpc.process", "native-source-selection", "no-python-bundle-smoke.process", "oracle-pin-guard", "oxlint-config-guard.process", "python-oracle-worker.process", "reference-readers",
         "release-manifest", "release-manifest.process", "scratch-root", "select-process-tests",
         "select-process-tests.process", "shadow-counts.process", "socket-temp",

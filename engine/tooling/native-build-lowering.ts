@@ -1,6 +1,6 @@
 // scriptc lowers child-process stdio with a small implementation first. One use that it does not cover
-// aborts that pass ("stream-flags") and lowers the whole engine again with general streams, about a
-// quarter more lowering time on every native build. scriptc reports it only under SCRIPTC_TIMING=1.
+// aborts that pass ("stream-flags") and lowers the whole engine again with general streams,
+// which slows every native build. scriptc reports it only under SCRIPTC_TIMING=1.
 const RECORD = /^scriptc (?:timing|lowering) \{.*\}$/u;
 // A build that lowered, or the phases that take a lowered program from the cache or a file.
 const LOWERED =
@@ -17,12 +17,10 @@ export const STREAM_FLAGS_ACTION = [
 ].join("\n");
 
 type Lowering = {
-  /** The compiler's own messages, without the timing records. */
   messages: string;
   verdict: "once" | "twice" | "unknown";
 };
 
-/** Reads the stderr of a `scriptc build` that ran with SCRIPTC_TIMING=1. */
 export function readLowering(stderr: string): Lowering {
   const lines = stderr.split("\n");
   const seen = lines.some((line) => RECORD.test(line) && LOWERED.test(line));
