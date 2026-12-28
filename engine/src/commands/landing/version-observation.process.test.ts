@@ -61,7 +61,7 @@ function native(call: Call, root: string, env: Env): unknown {
   const now = obs.read(row, source, at, call.resolved);
   return op === "read" || now.tag === "unavailable"
     ? now
-    : obs.compare(prior, now, call.allowRewrite ? { allowRewrite: true } : undefined);
+    : obs.compare(prior, now, call.allowRewrite === true ? { allowRewrite: true } : undefined);
 }
 type Shown = {
   kind?: string;
@@ -510,71 +510,71 @@ void test("seeded commit graphs compare as in Python", (t) => {
 
 void test("base rewrite with allowRewrite matches Python across stacked, rollback, disjoint and error cases", (t) => {
   const repo = repository(t);
-  const { commit } = repo;
-  const root = commit({ a: LINES, p: "0\n", z: "0\n" });
-  const parent1 = commit({ a: LINES, p: "1\n", z: "0\n" }, root);
-  const parent2 = commit({ a: LINES, p: "2\n", z: "0\n" }, parent1);
-  const child = commit({ a: LINES + "child\n", p: "2\n", z: "0\n" }, parent2);
-  // Squash of parent + unrelated main change
-  const squashed = commit({ a: LINES, p: "2\n", z: "1\n" }, root);
-  const rebased = commit({ a: LINES + "child\n", p: "2\n", z: "1\n" }, squashed);
-  const edited = commit({ a: LINES + "child!\n", p: "2\n", z: "1\n" }, squashed);
-  // Overlapping conflict / modified tree on non-ancestor
-  const overlapBase = commit({ a: "other\n", p: "2\n", z: "0\n" }, root);
-  const overlapHead = commit({ a: LINES + "child\n", p: "2\n", z: "0\n" }, overlapBase);
-  // 2-parent merge of parent (forward=True)
-  const mainSide = commit({ a: LINES, p: "0\n", z: "2\n" }, root);
-  const mergedBase = commit({ a: LINES, p: "2\n", z: "2\n" }, mainSide, parent2);
-  const mergedChild = commit({ a: LINES + "child\n", p: "2\n", z: "2\n" }, mergedBase);
-  // Rollback onto root (new.base < old.base)
-  const rolledHead = commit({ a: LINES + "child\n", p: "0\n", z: "0\n" }, root);
-  // Disjoint orphan base
-  const orphanBase = commit({ a: LINES, p: "2\n", z: "0\n" });
-  const orphanHead = commit({ a: LINES + "child\n", p: "2\n", z: "0\n" }, orphanBase);
-  const row = (b: string, h: string, more: Row = {}): Row => ({ base: b, head: h, run_id: "r", ...more });
-  const prior = row(parent2, child);
-  const priorTargeted = row(parent2, child, { version_target: ["feat/parent", parent2, null] });
-  const cases: [string, Call, string][] = [
-    ["squash rewrite opt-in", { op: "record", row: row(squashed, rebased), prior, allowRewrite: true }, "base-rewrite-preserving-patch"],
-    ["squash rewrite default", { op: "record", row: row(squashed, rebased), prior }, "patch-changed"],
-    ["retarget squash opt-in", { op: "record", row: row(squashed, rebased), prior: priorTargeted, at: ["main", squashed, null], allowRewrite: true }, "base-rewrite-preserving-patch"],
-    ["retarget squash default", { op: "record", row: row(squashed, rebased), prior: priorTargeted, at: ["main", squashed, null] }, "patch-changed"],
-    ["retarget merge opt-in", { op: "record", row: row(mergedBase, mergedChild), prior: priorTargeted, at: ["main", mergedBase, null], allowRewrite: true }, "base-rewrite-preserving-patch"],
-    ["retarget merge default", { op: "record", row: row(mergedBase, mergedChild), prior: priorTargeted, at: ["main", mergedBase, null] }, "patch-changed"],
-    ["rollback", { op: "record", row: row(root, rolledHead), prior, allowRewrite: true }, "patch-changed"],
-    ["disjoint", { op: "record", row: row(orphanBase, orphanHead), prior, allowRewrite: true }, "patch-changed"],
-    ["overlap", { op: "record", row: row(overlapBase, overlapHead), prior, allowRewrite: true }, "patch-changed"],
-    ["1-byte edit", { op: "record", row: row(squashed, edited), prior, allowRewrite: true }, "patch-changed"],
-  ];
-  for (const [name, call, expected] of cases) {
-    assert.equal(agree(repo, call).kind, expected, name);
-  }
-  assert.equal(agree(repo, { op: "preserves", row: row(squashed, rebased), prior }), false);
-  // Fail-closed rc=129 on --merge-base for non-ancestor base and git errors
-  const on = (words: string, then: string) => `case " $* " in *"${words}"*) ${then};; esac`;
-  const rc129 = agree(
-    repo,
-    { op: "record", row: row(squashed, rebased), prior, allowRewrite: true },
-    repo.shim("no-merge-base", on("--merge-base=", "exit 129")),
-  );
-  assert.equal(rc129.error?.missing, "explicit merge-base replay");
-  const missing = agree(repo, {
-    op: "record",
-    row: row(squashed, rebased),
-    prior: row("a".repeat(40), child),
-    allowRewrite: true,
+  const c = repo.commit;
+  const root = c({ a: LINES, p: "0\n", z: "0\n" });
+  const p2 = c({ a: LINES, p: "2\n", z: "0\n" }, c({ a: LINES, p: "1\n", z: "0\n" }, root));
+  const child = c({ a: LINES + "child\n", p: "2\n", z: "0\n" }, p2);
+  const sq = c({ a: LINES, p: "2\n", z: "1\n" }, root);
+  const rebased = c({ a: LINES + "child\n", p: "2\n", z: "1\n" }, sq);
+  const edited = c({ a: LINES + "child!\n", p: "2\n", z: "1\n" }, sq);
+  const ovB = c({ a: "other\n", p: "2\n", z: "0\n" }, root);
+  const ovH = c({ a: LINES + "child\n", p: "2\n", z: "0\n" }, ovB);
+  const mB = c({ a: LINES, p: "2\n", z: "2\n" }, c({ a: LINES, p: "0\n", z: "2\n" }, root), p2);
+  const mH = c({ a: LINES + "child\n", p: "2\n", z: "2\n" }, mB);
+  const rollH = c({ a: LINES + "child\n", p: "0\n", z: "0\n" }, root);
+  const orpB = c({ a: LINES, p: "2\n", z: "0\n" });
+  const orpH = c({ a: LINES + "child\n", p: "2\n", z: "0\n" }, orpB);
+  const row = (base: string, head: string, more: Row = {}): Row => ({
+    base,
+    head,
+    run_id: "r",
+    ...more,
   });
-  assert.equal(missing.error?.missing, "reviewed commits");
-  const errRev = agree(
-    repo,
-    { op: "record", row: row(squashed, rebased), prior, allowRewrite: true },
-    repo.shim("ancestry-err", on(`--is-ancestor ${squashed} ${parent2}`, "exit 128")),
+  const prior = row(p2, child);
+  const pT = row(p2, child, { version_target: ["feat/parent", p2, null] });
+  const rw = "base-rewrite-preserving-patch";
+  const cases: [
+    string,
+    string,
+    string,
+    Row,
+    [string, string, string | null] | undefined,
+    boolean,
+    string,
+  ][] = [
+    ["squash opt-in", sq, rebased, prior, undefined, true, rw],
+    ["squash default", sq, rebased, prior, undefined, false, "patch-changed"],
+    ["retarget squash opt-in", sq, rebased, pT, ["main", sq, null], true, rw],
+    ["retarget squash default", sq, rebased, pT, ["main", sq, null], false, "patch-changed"],
+    ["retarget merge opt-in", mB, mH, pT, ["main", mB, null], true, rw],
+    ["retarget merge default", mB, mH, pT, ["main", mB, null], false, "patch-changed"],
+    ["rollback", root, rollH, prior, undefined, true, "patch-changed"],
+    ["disjoint", orpB, orpH, prior, undefined, true, "patch-changed"],
+    ["overlap", ovB, ovH, prior, undefined, true, "patch-changed"],
+    ["1-byte edit", sq, edited, prior, undefined, true, "patch-changed"],
+  ];
+  for (const [name, b, h, pr, at, allowRewrite, expected] of cases)
+    assert.equal(
+      agree(repo, { op: "record", row: row(b, h), prior: pr, at, allowRewrite }).kind,
+      expected,
+      name,
+    );
+  assert.equal(agree(repo, { op: "preserves", row: row(sq, rebased), prior }), false);
+  const on = (w: string, then: string) => `case " $* " in *"${w}"*) ${then};; esac`;
+  const rec = (pr: Row, env?: Env) =>
+    agree(repo, { op: "record", row: row(sq, rebased), prior: pr, allowRewrite: true }, env).error
+      ?.missing;
+  assert.equal(
+    rec(prior, repo.shim("no-mb", on("--merge-base=", "exit 129"))),
+    "explicit merge-base replay",
   );
-  assert.equal(errRev.error?.missing, "base ancestry");
-  const errCommon = agree(
-    repo,
-    { op: "record", row: row(squashed, rebased), prior, allowRewrite: true },
-    repo.shim("common-err", on(`merge-base ${parent2} ${squashed}`, "exit 128")),
+  assert.equal(rec(row("a".repeat(40), child)), "reviewed commits");
+  assert.equal(
+    rec(prior, repo.shim("rev-err", on(`--is-ancestor ${sq} ${p2}`, "exit 128"))),
+    "base ancestry",
   );
-  assert.equal(errCommon.error?.missing, "base ancestry");
+  assert.equal(
+    rec(prior, repo.shim("cm-err", on(`merge-base ${p2} ${sq}`, "exit 128"))),
+    "base ancestry",
+  );
 });

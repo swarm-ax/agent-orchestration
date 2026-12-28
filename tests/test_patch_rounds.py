@@ -300,6 +300,7 @@ class SquashParentRebaseTests(ReceiptFixture, unittest.TestCase):
         _, parent, child1, child2, main_tip, rebased = self._setup_stack()
         self.base, self.head = parent, child2
         self.range = ["--base", parent, "--head", child2]
+        self.git("checkout", "-q", "--detach", child2)
         self.scope()
         self.assertIn("round: 1/3", self.record("r1", child1, "--finding-class", "security",
                                                 base=parent, result="findings"))
@@ -307,6 +308,7 @@ class SquashParentRebaseTests(ReceiptFixture, unittest.TestCase):
         prior_patch = self._rows()[-1]["patch_id"]
         self.base, self.head = main_tip, rebased
         self.range = ["--base", main_tip, "--head", rebased]
+        self.git("checkout", "-q", "--detach", rebased)
         self.git("update-ref", "refs/remotes/origin/main", main_tip)
         self.scope()
         out = self.record("r3", rebased, "--rebase-from", f"{parent}..{child2}", base=main_tip)
@@ -470,12 +472,14 @@ class SquashParentRebaseTests(ReceiptFixture, unittest.TestCase):
         _, parent, child1, child2, main_tip, rebased = self._setup_stack()
         self.base, self.head = parent, child2
         self.range = ["--base", parent, "--head", child2]
+        self.git("checkout", "-q", "--detach", child2)
         self.scope()
         self.assertIn("round: 1/3", self.record("r1", child1, "--finding-class", "security",
                                                 base=parent, result="findings"))
         self.assertIn("round: 2/3", self.record("r2", child2, "--delta-from", child1, "--resolves", "r1", base=parent))
         self.base, self.head = main_tip, rebased
         self.range = ["--base", main_tip, "--head", rebased]
+        self.git("checkout", "-q", "--detach", rebased)
         self.git("update-ref", "refs/remotes/origin/main", main_tip)
         self.scope()
         out = self.record("r3", rebased, "--rebase-from", f"{parent}..{child2}",

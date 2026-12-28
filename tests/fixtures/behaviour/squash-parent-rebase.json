@@ -16,14 +16,14 @@
     {
       "call": {"action": "scope", "phase": "initial"},
       "fetched_tip": "e586dc4c23ceb559eb5dcaecf71450d3b0bf1900",
-      "orch": ["scope", "--repo", "checkout", "--base", "e586dc4c23ceb559eb5dcaecf71450d3b0bf1900", "--author", "pool-a:engine-a@high", "--author-role", "implementer", "--ref", "EX-2644", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "squash-ledger.jsonl"],
+      "orch": ["scope", "--repo", "checkout", "--base", "e586dc4c23ceb559eb5dcaecf71450d3b0bf1900", "--head", "2e0a5391deaef5099e4eeec3f855e393f0eb1198", "--author", "pool-a:engine-a@high", "--author-role", "implementer", "--ref", "EX-2644", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "squash-ledger.jsonl"],
       "response": "action: ok",
       "rc": 0
     },
     {
       "call": {"action": "review_round", "round": 1},
       "orch": ["review-round", "--repo-dir", "checkout", "--ref", "EX-2644", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "squash-ledger.jsonl", "--result", "findings", "--finding-class", "security", "--evidence", "checks:green", "--base", "e586dc4c23ceb559eb5dcaecf71450d3b0bf1900", "--head", "edc5dbd0cd710ff95635cb22421e4b878314a72e", "--run-id", "r1", "--reviewer", "pool-b:engine-b@high", "--implementer", "engine-a"],
-      "response": "action: fix findings before landing",
+      "response": "action: fix the findings and re-review the delta",
       "rc": 0
     },
     {

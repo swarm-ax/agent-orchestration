@@ -138,7 +138,8 @@ class VersionEvidenceTests(unittest.TestCase):
         self.obs.git = Mock(side_effect=[(1, ""), (1, ""), (1, "")])
         self.assertEqual(self.obs.replay(self.old, self.new, allow_rewrite=True), self.v.VersionReplay(False))
         # Git error on reverse ancestry or common merge-base -> Unavailable
-        for responses in ([(1, ""), (128, "boom")], [(1, ""), (1, ""), (128, "boom")]):
+        for responses in ([(1, ""), (128, "boom"), (0, "false\n")],
+                          [(1, ""), (1, ""), (128, "boom"), (0, "false\n")]):
             self.obs.git = Mock(side_effect=responses)
             res = self.obs.replay(self.old, self.new, allow_rewrite=True)
             self.assertIsInstance(res, self.v.Unavailable)
