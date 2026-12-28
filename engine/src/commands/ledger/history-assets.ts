@@ -57,7 +57,8 @@ export function historyAssets(
   guard: (file: string) => void = () => {},
   aliases = false,
   scoped = false,
-): HistoryAssets & Pick<LogAssets, "assets" | "rotateAt"> & { text?: string } {
+): HistoryAssets &
+  Pick<LogAssets, "assets" | "rotateAt"> & { text?: string; hasLedgerPolicy?: boolean } {
   if (given.endsWith("/") || given.split("/").includes("..")) deferNow("assets path needs Python");
   guard(fromCwd(cwd, given));
   const { path, present, assets, text, rotateAt } = logAssets(cwd, given, env, aliases, scoped);
@@ -71,7 +72,7 @@ export function historyAssets(
   if (hasDroppedGitStateEnv(env)) deferNow("GIT_* variables need Python");
   const root = checkoutRoot(cwd, env);
   for (const file of [".agents/orchestration.md", "AGENTS.md"]) guard(join(root, file));
-  const { errors } = readPolicy(root, () => [], true);
+  const { errors, fields } = readPolicy(root, () => [], true);
   if (errors.some((error) => error.startsWith("cannot read ")))
     deferNow("repository policy is unreadable");
   const checkTiers = (): void => {
@@ -94,5 +95,6 @@ export function historyAssets(
     assets,
     rotateAt,
     text,
+    hasLedgerPolicy: fields.has("Ledger") || errors.length > 0,
   };
 }

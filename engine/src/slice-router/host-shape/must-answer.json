@@ -1089,12 +1089,12 @@
   },
   {
     "args": ["ledger-check"],
-    "expect": "deferred: assets present or unreadable",
+    "expect": "handled",
     "stage": 2
   },
   {
     "args": ["ledger-check", "--repo", "orchard"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 2
   },
   {

@@ -1,9 +1,11 @@
-// Whether Python could take the writers' lock of a ledger, decided without opening the lock in this
-// process: closing any descriptor of it here would drop the POSIX locks of a writer in this process.
-import { lstatSync, readdirSync, statSync, type Stats } from "node:fs";
+// Probe existing writer locks in a child: closing any descriptor of one in this process would
+// drop the POSIX locks of a writer here.
+import { closeSync, lstatSync, openSync, readdirSync, statSync, type Stats } from "node:fs";
 import { join } from "node:path";
 
 import { spawnTextExec } from "../../core/entry.ts";
+import { markWrite } from "../../slice-router/wrote.ts";
+import { holdingLockDb } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 
@@ -34,6 +36,29 @@ db.exec("ROLLBACK");
 db.close();
 if (intact) console.log("intact");
 `;
+
+/**
+ * Creates and initializes an absent writer lock. Recheck the size under the lock because a writer
+ * may have grown or replaced the ledger. The lock file is permanent so Python and TypeScript
+ * writers keep locking the same inode, including after a deferral.
+ */
+export function ensureLockBeforeRotate(real: string, lockPath: string, rotateAt: number): void {
+  if ((lstatSync(real, { throwIfNoEntry: false })?.size ?? 0) >= rotateAt)
+    deferNow("ledger needs rotation");
+  let fd: number;
+  try {
+    fd = openSync(lockPath, "wx", 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") deferNow("ledger lock appeared");
+    throw error;
+  }
+  closeSync(fd);
+  holdingLockDb(lockPath, () => {
+    if ((lstatSync(real, { throwIfNoEntry: false })?.size ?? 0) >= rotateAt)
+      deferNow("ledger needs rotation");
+  });
+  markWrite(lockPath);
+}
 
 /** Defers unless the lock at `path` is the plain private file, without sidecars, Python accepts. */
 export function requirePlainLock(path: string): void {
