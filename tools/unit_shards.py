@@ -327,7 +327,7 @@ ENGINE_STANDALONE = {
         "merge-group-unit-replay", "native-build", "native-build-cache",
         "no-python-bundle-smoke", "no-python-bundle-smoke-cases",
         "oracle-pin-guard", "oxlint-config-guard",
-        "policy-native-probe", "projection-benchmark", "python-oracle-worker", "reference-readers", "regex-rule",
+        "policy-native-probe", "projection-benchmark", "python-oracle-server", "python-oracle-worker", "reference-readers", "regex-rule",
         "release", "release-manifest", "run-test-files", "run-tests", "cgroup", "scratch-dir", "scratch-place", "scratch-root", "select-process-paths",
         "select-process-tests", "shadow-counts",
         "shared-read-cases", "socket-temp", "test-cli-bundle", "test-cli-entry", "test-failure-reporter", "test-recovery", "write-guard-native-probe",

@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
@@ -14,7 +22,12 @@ import {
 } from "./python-oracle-worker.ts";
 
 const orch = join(import.meta.dirname, "../../skills/agent-orchestration/scripts/orch.py");
+const worker = join(import.meta.dirname, "python-oracle-worker.ts");
 const base = mkdtempSync(join(tmpdir(), "oracle-worker-"));
+const warmHost =
+  process.platform === "linux" &&
+  process.env.TEST_ORACLE_COLD !== "1" &&
+  process.env.AO_ORACLE_COLD !== "1";
 after(() => {
   closeOrchPythonWorker();
   rmSync(base, { recursive: true, force: true });
@@ -31,7 +44,8 @@ function box(name: string, assets = "version: 1\nproviders:\n  - id: claude\n   
 }
 
 function cold(argv: string[], options: Omit<OrchOptions, "timeoutMs">) {
-  const { status, signal, stdout, stderr } = spawnSync("python3", ["-I", orch, ...argv], {
+  const file = options.script ?? orch;
+  const { status, signal, stdout, stderr } = spawnSync("python3", ["-I", file, ...argv], {
     cwd: options.cwd,
     env: options.env,
     input: options.input,
@@ -46,21 +60,23 @@ function same(argv: string[], options: Omit<OrchOptions, "timeoutMs">, warm = tr
   const got = runOrchPython(argv, { ...options, timeoutMs: 60_000 });
   const { status, signal, stdout, stderr } = got;
   assert.deepEqual({ status, signal, stdout, stderr }, expected, argv.join(" "));
-  assert.equal(got.warm, warm, argv.join(" "));
+  assert.equal(got.warm, warm && warmHost, argv.join(" "));
   return got;
 }
 
 const check = ["check", "--assets", "a.yaml"];
 const BROKEN = "providers:\n  - id: claude\n    status: bogus\n";
 const broken = ["check", "--assets", "broken.yaml"];
+const role = ["--role", "implementer", "--complexity", "standard", "--risk", "low"];
+const offer = ["--assets", "a.yaml", "--available", "claude:claude-sonnet-5-5"];
+const select = ["select", ...role, "--ref", "#7", ...offer];
 
 await test("check, select, tick and errors answer as a cold interpreter does", () => {
   const at = box("commands");
   const tick = ["tick", "--plans-dir", "plans", "--snapshot", "snapshot.json", "--assets"];
-  const role = ["--role", "implementer", "--complexity", "standard", "--risk", "low"];
   same(check, at);
   same([...check, "--full"], at);
-  same(["select", ...role, "--assets", "a.yaml"], at);
+  assert.match(same(["select", ...role, ...offer], at).stdout, /^action: dispatch /u);
   same([...tick, "a.yaml", "--now", "2026-03-01T10:00:00+00:00"], at);
   assert.equal(same(["no-such-command"], at).status, 2);
   assert.equal(same(["select", "--bogus"], at).status, 2);
@@ -82,9 +98,8 @@ await test("each call sees its own cwd, HOME, TZ and variables", () => {
     writeFileSync(join(at.cwd, ".config/agent-orchestration/assets.yaml"), at === one ? "" : "x\n");
     same(own, { cwd: one.cwd, env: at.env });
   }
-  const role = ["--role", "implementer", "--complexity", "standard", "--risk", "low"];
   for (const TZ of ["UTC", "Etc/GMT+7"])
-    same(["select", ...role, "--assets", "a.yaml"], { cwd: one.cwd, env: { ...one.env, TZ } });
+    same(["select", ...role, ...offer], { cwd: one.cwd, env: { ...one.env, TZ } });
   same(check, { cwd: one.cwd, env: { ...one.env, LANG: "C.UTF-8", AO_NATIVE: "0" } });
   same(check, { cwd: one.cwd, env: { ...one.env, LANG: "C" } });
   same(check, { cwd: one.cwd, env: { HOME: one.env.HOME, PATH: one.env.PATH, AO_NATIVE: "0" } });
@@ -96,7 +111,7 @@ await test("the non-isolated form answers as `python3 orch.py`", () => {
   const got = runOrchPython(check, { ...at, timeoutMs: 60_000, isolated: false, input: "" });
   assert.deepEqual(
     [got.status, got.stdout, got.stderr, got.warm],
-    [done.status, done.stdout, done.stderr, true],
+    [done.status, done.stdout, done.stderr, warmHost],
   );
 });
 
@@ -122,6 +137,7 @@ async function gone(pid: number): Promise<boolean> {
 await test("a failure keeps no state, a timeout recycles and close leaves no process", async () => {
   const at = box("recycle");
   assert.equal(same(broken, at).status, 1);
+  if (!warmHost) return assert.equal(orchPythonWorkerPid(), undefined);
   const pid = orchPythonWorkerPid();
   assert.ok(pid !== undefined);
   same(check, at);
@@ -146,10 +162,10 @@ await test("a failure keeps no state, a timeout recycles and close leaves no pro
 });
 
 await test("a test process that just ends leaves no worker behind", async () => {
+  if (!warmHost) return;
   const at = box("exit");
-  const module = join(import.meta.dirname, "python-oracle-worker.ts");
   const script = `
-    const worker = await import(${JSON.stringify(module)});
+    const worker = await import(${JSON.stringify(worker)});
     worker.runOrchPython(["check"], { cwd: ".", env: process.env, timeoutMs: 60000 });
     console.log(worker.orchPythonWorkerPid());`;
   const done = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
@@ -161,4 +177,193 @@ await test("a test process that just ends leaves no worker behind", async () => 
   assert.equal(done.status, 0, done.stderr);
   assert.ok(Number(done.stdout) > 0, done.stdout);
   assert.ok(await gone(Number(done.stdout)));
+});
+
+function which(script: string): string {
+  return spawnSync("sh", ["-c", script], { encoding: "utf8" }).stdout.trim();
+}
+
+function executable(dir: string, name: string, body: string): string {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, name), body);
+  chmodSync(join(dir, name), 0o755);
+  return `${dir}:${process.env.PATH}`;
+}
+
+function repository(name: string) {
+  const at = box(name);
+  const git = which("command -v git");
+  const shim = `#!/bin/sh
+if [ -n "$LOCALE_LOG" ]; then echo "\${LC_CTYPE-unset}" >>"$LOCALE_LOG"; fi
+if [ -n "$SLOW_GIT" ]; then
+  sleep 30 &
+  server=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$PPID/status")
+  echo "$PPID $$ $! $server" >"$SLOW_GIT.tmp"
+  mv "$SLOW_GIT.tmp" "$SLOW_GIT"
+  if [ -n "$KILL_SERVER" ]; then kill -9 "$server"; fi
+  wait
+fi
+exec ${git} "$@"
+`;
+  const PATH = executable(join(at.cwd, "bin"), "git", shim);
+  for (const args of [
+    ["init", "-q"],
+    ["remote", "add", "origin", "https://github.com/acme/orchard.git"],
+  ])
+    assert.equal(spawnSync(git, args, at).status, 0);
+  return { cwd: at.cwd, env: { ...at.env, PATH } };
+}
+
+async function written(path: string): Promise<number[]> {
+  for (let tries = 0; tries < 800 && !existsSync(path); tries++) await sleep(25);
+  return readFileSync(path, "utf8").trim().split(" ").map(Number);
+}
+
+async function allGone(pids: number[]): Promise<void> {
+  assert.equal(pids.length, 4);
+  for (const pid of pids)
+    assert.ok(pid > 0 && (await gone(pid)), `${pid} of ${pids.join()} survived`);
+}
+
+await test("git sees the LC_CTYPE a cold interpreter would give it", () => {
+  const at = repository("locale");
+  const locales = [
+    { LANG: "C", LC_CTYPE: "C" },
+    { LANG: "C", LC_CTYPE: undefined },
+    { LANG: "C", LC_ALL: "C", LC_CTYPE: "C" },
+    { LANG: "C.UTF-8", LC_CTYPE: "POSIX" },
+  ];
+  for (const [index, locale] of locales.entries()) {
+    const seen = ["cold", "warm"].map((mode) => {
+      const log = join(at.cwd, `${mode}-${index}.log`);
+      const env = { ...at.env, ...locale, LOCALE_LOG: log };
+      if (mode === "cold") cold(select, { cwd: at.cwd, env });
+      else runOrchPython(select, { cwd: at.cwd, env, timeoutMs: 60_000 });
+      return readFileSync(log, "utf8");
+    });
+    assert.notEqual(seen[0], "");
+    assert.equal(seen[1], seen[0], JSON.stringify(locale));
+  }
+  const env = { ...at.env, LANG: "C", LC_CTYPE: "C", PYTHONCOERCECLOCALE: "0" };
+  same(select, { cwd: at.cwd, env }, false);
+});
+
+await test("a timeout or a killed server leaves no Python or git process behind", async () => {
+  if (!warmHost) return;
+  const at = repository("groups");
+  for (const [mode, code] of [
+    ["timeout", "ETIMEDOUT"],
+    ["killed", "EPROTO"],
+  ] as const) {
+    const pids = join(at.cwd, `${mode}.pids`);
+    const env = { ...at.env, SLOW_GIT: pids, ...(mode === "killed" && { KILL_SERVER: "1" }) };
+    const limit = mode === "timeout" ? 3000 : 60_000;
+    const got = runOrchPython(select, { cwd: at.cwd, env, timeoutMs: limit });
+    assert.equal(got.warm, true);
+    assert.equal((got.error as NodeJS.ErrnoException).code, code);
+    await allGone(await written(pids));
+    same(select, at);
+  }
+});
+
+await test("killing the calling process mid-call leaves no Python or git process behind", async () => {
+  if (!warmHost) return;
+  const at = repository("parent");
+  const pids = join(at.cwd, "pids");
+  const script = `
+    const worker = await import(${JSON.stringify(worker)});
+    const argv = ${JSON.stringify(select)};
+    worker.runOrchPython(argv, { cwd: ".", env: process.env });`;
+  const caller = spawn(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: at.cwd,
+    env: { ...at.env, SLOW_GIT: pids },
+    stdio: "ignore",
+  });
+  const running = await written(pids);
+  caller.kill("SIGKILL");
+  await allGone(running);
+});
+
+function scripted(name: string, program: string) {
+  const at = box(name);
+  writeFileSync(join(at.cwd, "orch_core.py"), "");
+  writeFileSync(join(at.cwd, "orch.py"), program);
+  return { ...at, script: join(at.cwd, "orch.py") };
+}
+
+await test("output past the buffer limit stops the command as spawnSync does", () => {
+  const program = `
+import pathlib, sys, time
+half = "x" * int(sys.argv[1])
+sys.stdout.write(half)
+sys.stdout.flush()
+sys.stderr.write(half)
+sys.stderr.flush()
+time.sleep(1)
+pathlib.Path(sys.argv[2]).write_text("")
+`;
+  const at = scripted("overflow", program);
+  for (const size of ["3000000", "600000"]) {
+    const marker = join(at.cwd, `marker-${size}`);
+    const expected = spawnSync("python3", ["-I", at.script, size, marker], {
+      ...at,
+      encoding: "utf8",
+    });
+    const got = runOrchPython([size, marker], { ...at, timeoutMs: 60_000 });
+    assert.equal((expected.error as NodeJS.ErrnoException).code, "ENOBUFS");
+    assert.equal((got.error as NodeJS.ErrnoException).code, "ENOBUFS");
+    assert.deepEqual(
+      [got.status, got.signal, got.warm],
+      [expected.status, expected.signal, warmHost],
+    );
+    assert.equal(existsSync(marker), false, size);
+  }
+  const marker = join(at.cwd, "marker-small");
+  same(["100", marker], at);
+  assert.equal(existsSync(marker), true);
+});
+
+await test("a server holding more than 1024 descriptors still answers", () => {
+  const at = box("descriptors");
+  const python = which('python3 -I -c "import sys; print(sys.executable)"');
+  const shim = `#!${python} -I
+import os, resource, sys
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, 4096), hard))
+null = os.open(os.devnull, os.O_RDONLY)
+for number in range(3, 1101):
+    if number != null:
+        os.dup2(null, number)
+os.execv(${JSON.stringify(python)}, [${JSON.stringify(python)}, *sys.argv[1:]])
+`;
+  const PATH = executable(join(at.cwd, "bin"), "python3", shim);
+  assert.equal(same(["--help"], { cwd: at.cwd, env: { ...at.env, PATH } }).status, 0);
+});
+
+await test("a zero or absent timeout means none and a bad one fails as spawnSync does", () => {
+  const at = box("limits");
+  const expected = cold(["--help"], at);
+  for (const limit of [{ timeoutMs: 0 }, {}]) {
+    const got = runOrchPython(["--help"], { ...at, ...limit });
+    const { status, signal, stdout, stderr } = got;
+    assert.deepEqual({ status, signal, stdout, stderr }, expected);
+    assert.equal(got.warm, warmHost);
+  }
+  for (const timeoutMs of [-1, 1.5, Number.POSITIVE_INFINITY, Number.NaN])
+    assert.throws(() => runOrchPython(["--help"], { ...at, timeoutMs }), {
+      code: "ERR_OUT_OF_RANGE",
+    });
+});
+
+await test("the whole file passes with the kill switch on", () => {
+  if (!warmHost) return;
+  const env: NodeJS.ProcessEnv = { ...process.env, TEST_ORACLE_COLD: "1" };
+  delete env.NODE_TEST_CONTEXT;
+  const done = spawnSync(process.execPath, [import.meta.filename], {
+    env,
+    encoding: "utf8",
+    timeout: 300_000,
+  });
+  assert.equal(done.status, 0, done.stdout + done.stderr);
+  assert.match(done.stdout, /fail 0\b/u);
 });
