@@ -10,6 +10,7 @@ import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { finalRange } from "./verdict-range.ts";
 import { buildDispatchInvalidates, checkRetroEntries } from "./verdict-retro.ts";
 import {
+  aliasRepo,
   localSubjectOf,
   CONTROLS,
   hasParentLink,
@@ -189,9 +190,15 @@ function spelled(row: Record<string, unknown>, names: Subject["names"]): boolean
   return labels.some(names);
 }
 
+/** Whether the row names the subject's repository, resolving configured `repo_aliases`. */
+function sameRepo(raw: unknown, { repo, aliases }: Pick<Subject, "repo" | "aliases">): boolean {
+  return (aliases === undefined ? raw : aliasRepo(raw, aliases)) === repo;
+}
+
 /** Whether the row names another repository, ref or identity than the subject's. */
-function differs(row: Record<string, unknown>, { repo, ref, identity }: Subject): boolean {
-  if (row.repo !== repo || (row.ref !== ref && row.ref !== cleanRef(ref))) return true;
+function differs(row: Record<string, unknown>, subject: Subject): boolean {
+  const { ref, identity } = subject;
+  if (!sameRepo(row.repo, subject) || (row.ref !== ref && row.ref !== cleanRef(ref))) return true;
   return !sameIdentity(row.ref_identity, identity);
 }
 
@@ -202,7 +209,7 @@ type CapMatcher = (row: Record<string, unknown>) => boolean;
 function legacyLocal(row: Record<string, unknown>, subject: Subject): boolean {
   return (
     subject.identity.kind === "local" &&
-    row.repo === subject.repo &&
+    sameRepo(row.repo, subject) &&
     row.ref === subject.ref &&
     row.ref_identity === undefined &&
     row.ref_shadow === undefined &&
@@ -356,7 +363,7 @@ export function scanItem(
     corrected ||= row.event === "identity-correction";
     if (signal(row)) continue;
     if (!spelled(row, subject.names)) continue;
-    noteOwn(row, subject.repo, doubts);
+    noteOwn(row, sameRepo(row.repo, subject), doubts);
     const advised = subject.elsewhere(row, selecting);
     if (advised !== undefined) {
       skipped = true;
