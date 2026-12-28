@@ -155,6 +155,17 @@ void test("land-check resolves default assets under the context home", () => {
   });
 });
 
+void test("land-check defers tilde paths when the dispatch context has no home", () => {
+  withSandbox((dir, ctx) => {
+    const env = { AGENT_ORCHESTRATION_ASSETS: join(dir, "a.yaml"), PATH: "" };
+    const context = ctx({ route: route({ env }) });
+    assert.deepEqual(dispatchSliceC("land-check", [...landArgs, "--repo", "~/work"], context), {
+      status: "defer",
+      reason: "expanduser needs argparse",
+    });
+  });
+});
+
 void test("status resolves a relative --assets path from the dispatch cwd", () => {
   withSandbox((dir, ctx) => {
     const working = join(dir, "work");
