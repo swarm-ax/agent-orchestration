@@ -13,6 +13,8 @@ import { finalRange, type Slot } from "./verdict-range.ts";
 import { markShadow } from "./verdict-rows.ts";
 import { requireFreshPull, scanItem, type BoundGuard, type Source } from "./verdict-state.ts";
 
+export { mismatchedImplementerRange } from "./verdict-implementer-range.ts";
+
 type Subject = Parameters<typeof scanItem>[2];
 
 // The fields `ranking_rows` keeps of a `review-cap` row, in its order.

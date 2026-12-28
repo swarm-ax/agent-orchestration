@@ -450,7 +450,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: a final-review implementer verdict",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {
@@ -478,7 +478,7 @@
       "--service-tier",
       "default"
     ],
-    "expect": "deferred: a final-review implementer verdict",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {
