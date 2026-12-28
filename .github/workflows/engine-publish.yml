@@ -9,7 +9,7 @@ jobs:
   verify:
     runs-on: ubuntu-22.04
     timeout-minutes: 45
-    concurrency: { group: "engine-publish-verify-${{ github.event_name }}", cancel-in-progress: true }
+    concurrency: { group: "engine-publish-verify-${{ github.event_name }}", cancel-in-progress: false }
     outputs:
       already_published: ${{ steps.release.outputs.already_published }}
       verified: ${{ steps.assets.outputs.verified || 'false' }}
@@ -41,17 +41,16 @@ jobs:
           source_hash=$(node engine/tooling/build-identity.ts)
           [[ "$source_hash" =~ ^[0-9a-f]{64}$ ]]
           tag="engine-src-$source_hash"
-          if git show-ref --verify --quiet "refs/tags/$tag"; then
-            echo "Tag already exists: $tag. Skipping build." >> "$GITHUB_STEP_SUMMARY"
-            echo "already_published=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           if result=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" 2>&1); then
             echo "Already published: $tag" >> "$GITHUB_STEP_SUMMARY"
             echo "already_published=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           [[ "$result" == "release not found" ]] || { echo "$result" >&2; exit 1; }
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            echo "::error::Tag exists without a matching release: $tag. Keeping the tag; inspect or repair the partial release." >&2
+            exit 1
+          fi
           echo "already_published=false" >> "$GITHUB_OUTPUT"
           if [[ "${LIVE_PUBLISH:-}" != true && "$GITHUB_EVENT_NAME" == push && "$BEFORE_SHA" =~ ^[0-9a-f]{40}$ && ! "$BEFORE_SHA" =~ ^0+$ ]]; then
             previous=$(node --input-type=module <<'JS'
@@ -179,22 +178,21 @@ jobs:
         run: |
           [[ "$SOURCE_HASH" =~ ^[0-9a-f]{64}$ ]]
           tag="engine-src-$SOURCE_HASH"
-          tag_err=$(mktemp "$RUNNER_TEMP/tag-check.XXXXXX")
-          trap 'rm -f -- "$tag_err"' EXIT
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>"$tag_err"; then
-            echo "Tag already exists: $tag" >> "$GITHUB_STEP_SUMMARY"
-            echo "already_published=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          elif ! grep -qE '^gh: .* \(HTTP 404\)$' "$tag_err"; then
-            cat "$tag_err" >&2
-            exit 1
-          fi
           if result=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" 2>&1); then
             echo "Already published: $tag" >> "$GITHUB_STEP_SUMMARY"
             echo "already_published=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           [[ "$result" == "release not found" ]] || { echo "$result" >&2; exit 1; }
+          tag_err=$(mktemp "$RUNNER_TEMP/tag-check.XXXXXX")
+          trap 'rm -f -- "$tag_err"' EXIT
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>"$tag_err"; then
+            echo "::error::Tag exists without a matching release: $tag. Keeping the tag; inspect or repair the partial release." >&2
+            exit 1
+          elif ! grep -qE '^gh: .* \(HTTP 404\)$' "$tag_err"; then
+            cat "$tag_err" >&2
+            exit 1
+          fi
           echo "already_published=false" >> "$GITHUB_OUTPUT"
       - name: Require the exact seven verified files
         if: steps.recheck.outputs.already_published == 'false'

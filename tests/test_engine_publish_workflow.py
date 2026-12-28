@@ -59,7 +59,7 @@ class EnginePublish(unittest.TestCase):
         self.assertIn("workflow_dispatch: {}", self.verify)
         self.assertNotIn("\nconcurrency:", self.workflow)
         self.assertIn(
-            '    concurrency: { group: "engine-publish-verify-${{ github.event_name }}", cancel-in-progress: true }\n',
+            '    concurrency: { group: "engine-publish-verify-${{ github.event_name }}", cancel-in-progress: false }\n',
             self.verify,
         )
         self.assertIn(
@@ -89,7 +89,7 @@ class EnginePublish(unittest.TestCase):
         self.assertNotIn("concurrency", parsed)
         self.assertEqual(
             parsed["jobs"]["verify"]["concurrency"],
-            {"group": "engine-publish-verify-${{ github.event_name }}", "cancel-in-progress": True},
+            {"group": "engine-publish-verify-${{ github.event_name }}", "cancel-in-progress": False},
         )
         self.assertEqual(
             parsed["jobs"]["publish"]["concurrency"],
@@ -128,6 +128,7 @@ node() {
 git() { [[ $RELEASE == tagged && $3 == --quiet ]]; }
 gh() {
   if [[ $RELEASE == present ]]; then return 0; fi
+  if [[ $RELEASE == tagged ]]; then echo "release not found"; return 1; fi
   echo "$RELEASE"; return 1
 }
 """ + self.script("Check content identity")
@@ -137,13 +138,13 @@ gh() {
             ("", "push", before, HASH, missing, 0, "verified=false"),
             ("false", "push", before, HASH, missing, 0, "verified=false"),
             ("true", "push", before, HASH, missing, 0, "build=true"),
-            ("true", "push", before, HASH, "tagged", 0, "already_published=true"),
+            ("true", "push", before, HASH, "tagged", 0, None),
             ("true", "push", before, HASH, "present", 0, "already_published=true"),
             ("", "push", before, "d" * 64, missing, 0, "build=true"),
             ("", "workflow_dispatch", before, HASH, missing, 0, "build=true"),
             ("", "push", "0" * 40, HASH, missing, 0, "build=true"),
             ("", "push", "", HASH, missing, 0, "build=true"),
-            ("", "push", before, HASH, "tagged", 0, "already_published=true"),
+            ("", "push", before, HASH, "tagged", 0, None),
             ("", "push", before, HASH, "present", 0, "already_published=true"),
             ("", "push", before, HASH, "network error", 0, None),
             ("", "push", before, HASH, missing, 1, None),
@@ -153,7 +154,9 @@ gh() {
                 result = self.execute(script, root, LIVE_PUBLISH=live, GITHUB_EVENT_NAME=event, BEFORE_SHA=sha,
                                       PREVIOUS=previous, STATUS=str(status), RELEASE=release)
                 self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
-                if expected:
+                if expected is None and release == "tagged":
+                    self.assertIn("Tag exists without a matching release:", result.stderr)
+                elif expected:
                     output = (root / "output").read_text()
                     self.assertIn(expected, output)
                     if expected != "build=true":
@@ -187,7 +190,8 @@ gh() {
 """ + self.script("Recheck the release before publication")
         for source_hash, tag_state, release_state, expected in (
             (HASH, "missing", "release not found", "already_published=false"),
-            (HASH, "exists", "release not found", "already_published=true"),
+            (HASH, "exists", "release not found", None),
+            (HASH, "exists", "exists", "already_published=true"),
             (HASH, "missing", "exists", "already_published=true"),
             (HASH, "error", "release not found", None),
             (HASH, "missing", "network error", None),
@@ -203,7 +207,9 @@ gh() {
                     script, root, SOURCE_HASH=source_hash, TAG_STATE=tag_state, RELEASE_STATE=release_state,
                 )
                 self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
-                if expected:
+                if expected is None and tag_state == "exists" and release_state == "release not found":
+                    self.assertIn("Tag exists without a matching release:", result.stderr)
+                elif expected:
                     self.assertIn(expected, (root / "output").read_text())
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("node"), "requires jq and Node")
