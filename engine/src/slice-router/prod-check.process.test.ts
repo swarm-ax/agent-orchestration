@@ -207,6 +207,11 @@ void test("real-shape missing checkout falls back to argparse", () =>
     reason: "prod-check checkout needs argparse",
     action: "is not a directory",
   }));
+void test("real-shape missing checkout defers before empty incident validation", () =>
+  scenario(["--repo-dir", "does-not-exist", "--target", "host-a", "--active-incident", ""], {
+    reason: "prod-check checkout needs argparse",
+    action: "is not a directory",
+  }));
 void test("real-shape empty incident", () => scenario([...target, "--active-incident", " "]));
 void test("real-shape malformed observation", () =>
   scenario([...target, "--observation-until", "tomorrow"]));

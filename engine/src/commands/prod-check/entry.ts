@@ -141,13 +141,13 @@ function parseProdCheckFlags(argv: readonly string[]): { flags: Flags; unknown: 
 }
 
 function resolveRepoPolicy(
-  cwd: string,
-  selected: string | undefined,
+  initialRepo: string,
+  hasSelected: boolean,
   env: Scope["env"],
 ): { repo: string; policy: Policy } {
-  let repo = selected === undefined ? rootOf(cwd, env) : checkoutPath(cwd, selected);
+  let repo = initialRepo;
   let policy = policyAt(repo);
-  if (!policy.found && selected !== undefined) {
+  if (!policy.found && hasSelected) {
     const root = rootOf(repo, env);
     if (root !== repo) {
       repo = root;
@@ -169,6 +169,8 @@ export function runProdCheck(argv: readonly string[], scope: Scope): CommandResu
       return deferNow("prod-check Git tracing may write files");
     const selected = text(flags, "--repo-dir") ?? text(flags, "--repo");
     const cwd = workingDirectory(scope);
+    const initialRepo =
+      selected === undefined ? rootOf(cwd, scope.env) : checkoutPath(cwd, selected);
     const incident = strip(text(flags, "--active-incident") ?? "");
     if (flags.has("--active-incident") && incident === "")
       return answer(1, "provide the active incident ID with --active-incident or omit the flag");
@@ -177,7 +179,7 @@ export function runProdCheck(argv: readonly string[], scope: Scope): CommandResu
     if (rawUntil !== undefined && until?.offset !== true)
       return answer(1, "pass an ISO timestamp with a UTC offset to --observation-until");
 
-    const { repo, policy } = resolveRepoPolicy(cwd, selected, scope.env);
+    const { repo, policy } = resolveRepoPolicy(initialRepo, selected !== undefined, scope.env);
     if (policy.errors.length > 0) return hold("prod-check prod-policy writes gate telemetry");
     const assets = text(flags, "--assets") ?? scope.assetsPath;
     const gateScope = { ...scope, assetsPath: assetPath(cwd, assets) };
