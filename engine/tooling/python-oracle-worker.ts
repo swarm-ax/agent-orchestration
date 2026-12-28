@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, readFileSync, statSync } from "node:fs";
+import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
 import { constants as system } from "node:os";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 import { MessageChannel, receiveMessageOnPort, Worker } from "node:worker_threads";
 
 import { signalGroup } from "../src/lifecycle-supervisor.ts";
@@ -40,6 +40,8 @@ port.on("message", (line) => child.stdin.write(line));
 
 const MAX_CALLS = 200;
 const GRACE_MS = 30_000;
+const MAX_EXEC_TEXT = 64 * 1024;
+const MAX_EXEC_TOTAL = 128 * 1024;
 const COLD_TOKENS = new Set(["--foreground", "daemon", "hook", "operator-turn"]);
 const forcedAtLoad = forced(process.env);
 
@@ -92,12 +94,21 @@ function findPython(path: string | undefined): string | undefined {
   return undefined;
 }
 
-function isDirectory(path: string): boolean {
+function resolveCwd(cwd: string): string | undefined {
   try {
-    return statSync(path).isDirectory();
+    const real = realpathSync.native(cwd);
+    return statSync(real).isDirectory() ? real : undefined;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+function exceedsExecLimits(argv: readonly string[], { env, script = orch }: OrchOptions): boolean {
+  const pairs = Object.entries(env).flatMap(([k, v]) => (v === undefined ? [] : [`${k}=${v}`]));
+  const sizes = [...argv, ...pairs].map((text) => Buffer.byteLength(text) + 1);
+  const command = Buffer.byteLength(`python3 -I -B ${script}`) + 1;
+  const total = sizes.reduce((sum, size) => sum + size, command);
+  return total > MAX_EXEC_TOTAL || sizes.some((size) => size >= MAX_EXEC_TEXT);
 }
 
 function envNeedsCold(env: OrchOptions["env"], isolated: boolean): boolean {
@@ -109,7 +120,9 @@ function envNeedsCold(env: OrchOptions["env"], isolated: boolean): boolean {
     env._AO_LAUNCHER_PID !== undefined ||
     env.PYTHONCOERCECLOCALE !== undefined ||
     names.some((k) => k === "" || k.includes("=")) ||
-    (!isolated && names.some((k) => k.startsWith("PYTHON") && k !== "PYTHONDONTWRITEBYTECODE"))
+    (!isolated &&
+      (env.PYTHONDONTWRITEBYTECODE !== "1" ||
+        names.some((k) => k.startsWith("PYTHON") && k !== "PYTHONDONTWRITEBYTECODE")))
   );
 }
 
@@ -128,7 +141,7 @@ function needsCold(argv: readonly string[], options: OrchOptions): boolean {
     texts.some((text) => text.includes("\0") || !text.isWellFormed()) ||
     !Number.isSafeInteger(timeoutMs) ||
     timeoutMs < 0 ||
-    !isDirectory(cwd)
+    exceedsExecLimits(argv, options)
   );
 }
 
@@ -227,7 +240,7 @@ function ask(current: Server, argv: readonly string[], options: OrchOptions): Or
   const limit = options.timeoutMs ?? 0;
   const request = {
     argv,
-    cwd: resolve(options.cwd),
+    cwd: options.cwd,
     env: options.env,
     umask: currentUmask(),
     timeout: limit === 0 ? null : limit / 1000,
@@ -267,7 +280,8 @@ function cold(argv: readonly string[], options: OrchOptions): OrchRun {
 }
 
 export function runOrchPython(argv: readonly string[], options: OrchOptions): OrchRun {
-  if (needsCold(argv, options)) return cold(argv, options);
+  const cwd = needsCold(argv, options) ? undefined : resolveCwd(options.cwd);
+  if (cwd === undefined) return cold(argv, options);
   const current = acquire(options);
-  return current === undefined ? cold(argv, options) : ask(current, argv, options);
+  return current === undefined ? cold(argv, options) : ask(current, argv, { ...options, cwd });
 }

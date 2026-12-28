@@ -6,7 +6,9 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -106,7 +108,8 @@ await test("each call sees its own cwd, HOME, TZ and variables", () => {
 });
 
 await test("the non-isolated form answers as `python3 orch.py`", () => {
-  const at = box("shared");
+  const shared = box("shared");
+  const at = { ...shared, env: { ...shared.env, PYTHONDONTWRITEBYTECODE: "1" } };
   const done = spawnSync("python3", [orch, ...check], { ...at, encoding: "utf8" });
   const got = runOrchPython(check, { ...at, timeoutMs: 60_000, isolated: false, input: "" });
   assert.deepEqual(
@@ -353,6 +356,60 @@ await test("a zero or absent timeout means none and a bad one fails as spawnSync
     assert.throws(() => runOrchPython(["--help"], { ...at, timeoutMs }), {
       code: "ERR_OUT_OF_RANGE",
     });
+});
+
+await test("a cwd with a link before `..` is the one the kernel enters", () => {
+  const at = scripted("links", "import os\nprint(os.getcwd())\n");
+  const child = join(at.cwd, "nested/child");
+  mkdirSync(child, { recursive: true });
+  writeFileSync(join(at.cwd, "nested/a.yaml"), BROKEN);
+  symlinkSync(child, join(at.cwd, "link"));
+  const cwd = `${at.cwd}/link/..`;
+  assert.equal(same([], { ...at, cwd }).stdout, `${realpathSync(join(at.cwd, "nested"))}\n`);
+  assert.equal(same(check, { cwd, env: at.env }).status, 1);
+  symlinkSync(join(at.cwd, "absent"), join(at.cwd, "dangling"));
+  symlinkSync(join(at.cwd, "loop"), join(at.cwd, "loop"));
+  for (const name of ["dangling", "loop", "a.yaml"])
+    same(check, { cwd: join(at.cwd, name), env: at.env }, false);
+});
+
+await test("a non-isolated call writes bytecode exactly when python3 would", () => {
+  for (const [index, value] of ["0", "", undefined, "1"].entries()) {
+    const at = scripted(`bytecode-${index}`, "import helper\nprint(helper.VALUE)\n");
+    writeFileSync(join(at.cwd, "helper.py"), "VALUE = 7\n");
+    const cache = join(at.cwd, "__pycache__");
+    const options = { ...at, env: { ...at.env, PYTHONDONTWRITEBYTECODE: value } };
+    const done = spawnSync("python3", [at.script], { ...options, encoding: "utf8" });
+    assert.equal(done.stdout, "7\n");
+    const cached = existsSync(cache);
+    assert.equal(cached, value !== "1");
+    rmSync(cache, { recursive: true, force: true });
+    const got = runOrchPython([], { ...options, isolated: false });
+    assert.deepEqual(
+      [got.status, got.signal, got.stdout, got.stderr, got.warm],
+      [done.status, done.signal, done.stdout, done.stderr, value === "1" && warmHost],
+    );
+    assert.equal(existsSync(cache), cached);
+  }
+});
+
+await test("arguments and variables too large for execve fail as spawnSync does", () => {
+  const at = box("large");
+  const huge = "x".repeat(140_000);
+  const part = "x".repeat(50_000);
+  const parts = { BIG_A: part, BIG_B: part, BIG_C: part };
+  for (const [argv, extra, code] of [
+    [[...check, huge], {}, "E2BIG"],
+    [check, { BIG: huge }, "E2BIG"],
+    [check, parts, undefined],
+  ] as const) {
+    const options = { cwd: at.cwd, env: { ...at.env, ...extra } };
+    const done = spawnSync("python3", ["-I", orch, ...argv], { ...options, encoding: "utf8" });
+    const got = same([...argv], options, false);
+    assert.equal((done.error as NodeJS.ErrnoException | undefined)?.code, code);
+    assert.equal((got.error as NodeJS.ErrnoException | undefined)?.code, code);
+  }
+  same(check, { cwd: at.cwd, env: { ...at.env, SMALL: "x".repeat(4096) } });
 });
 
 await test("the whole file passes with the kill switch on", () => {
