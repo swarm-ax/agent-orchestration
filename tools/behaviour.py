@@ -122,6 +122,8 @@ def call_orch(script, *argv, **kwargs):
 
 
 def fixture_env(cwd):
+    from .test_scratch import SCRATCH_ENV_VARS
+
     home = cwd / "home"
     home.mkdir()
     return {
@@ -130,8 +132,7 @@ def fixture_env(cwd):
         "_AO_HANDED_OFF": "1",
         "GIT_AUTHOR_NAME": "Example", "GIT_AUTHOR_EMAIL": "test@example.invalid", "GIT_AUTHOR_DATE": CLOCK,
         "GIT_COMMITTER_NAME": "Example", "GIT_COMMITTER_EMAIL": "test@example.invalid", "GIT_COMMITTER_DATE": CLOCK,
-        **{name: os.environ[name] for name in ("TMPDIR", "TMP", "TEMP", "AO_TEST_TMPDIR", "AO_SCRATCH_MANAGED_DIR")
-           if name in os.environ},
+        **{name: os.environ[name] for name in SCRATCH_ENV_VARS if name in os.environ},
     }
 
 

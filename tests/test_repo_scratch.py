@@ -440,6 +440,22 @@ except SystemExit:
                             self.fail("unowned managed dir must not be entered")
             self.assertFalse(missing.exists())
 
+    def test_try_lock_without_create_does_not_recreate_unlinked_lock(self):
+        with tempfile.TemporaryDirectory() as root:
+            owner = Path(root) / test_scratch.OWNER_LOCK
+            owner.touch()
+            real_chmod = os.chmod
+
+            def chmod_then_unlink(path, mode):
+                real_chmod(path, mode)
+                if Path(path) == owner:
+                    owner.unlink()
+
+            with patch.object(os, "chmod", side_effect=chmod_then_unlink):
+                with self.assertRaises(sqlite3.OperationalError):
+                    test_scratch.try_lock(owner, create=False)
+            self.assertFalse(owner.exists())
+
     def test_fixture_env_and_gate_diff_worker_propagate_all_scratch_vars(self):
         from tools import gate_diff_worker
 

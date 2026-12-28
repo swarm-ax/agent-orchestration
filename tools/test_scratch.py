@@ -43,7 +43,11 @@ def try_lock(path, *, create=True):
     # SQLite does not lock a file that it can only read. A hard link shares its mode with another file.
     if os.lstat(path).st_nlink == 1:
         os.chmod(path, 0o600)
-    db = sqlite3.connect(path, timeout=0, isolation_level=None, check_same_thread=False)
+    if create:
+        db = sqlite3.connect(path, timeout=0, isolation_level=None, check_same_thread=False)
+    else:
+        uri = f"{Path(os.path.abspath(path)).as_uri()}?mode=rw"
+        db = sqlite3.connect(uri, uri=True, timeout=0, isolation_level=None, check_same_thread=False)
     try:
         db.execute("BEGIN IMMEDIATE")
         return db
