@@ -648,6 +648,7 @@
   "src/slice-router/gate-writers.process.test.ts": 4.8,
   "src/slice-router/keyed-cli.process.test.ts": 100,
   "src/slice-router/keyed-coverage.process.test.ts": 3.6,
+  "src/slice-router/keyed-gates.process.test.ts": 80,
   "src/slice-router/large-ledger.process.test.ts": 15.8,
   "src/slice-router/must-answer.process.test.ts": 138.1,
   "src/slice-router/parity.process.test.ts": 1.1,

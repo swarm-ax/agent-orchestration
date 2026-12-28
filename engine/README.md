@@ -199,6 +199,9 @@ Under an explicit `ts` engine, the Node CLI runs the keyed forms it covers itsel
 Python, so either engine can replay the other's key. Every other keyed form, and
 every keyed call under `hybrid` or on the native binary, still runs in Python.
 `src/slice-router/keyed-coverage.process.test.ts` pins the covered forms.
+A stored success of `select`, `dispatch-check`, `review-round` or `land-check` is
+returned only while the gate would still pass (`src/slice-router/keyed-gates.ts`);
+what Node cannot prove goes to Python, which reads the same receipt.
 
 Keyed mutations wait up to `preferences.daemon.group_commit_ms` (0–25 ms,
 default 2). Zero runs each request alone. Up to 128 requests share a group,

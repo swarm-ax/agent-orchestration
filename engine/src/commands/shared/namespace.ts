@@ -4,9 +4,11 @@ import { isAbsolute, resolve } from "node:path";
 import { pythonRegex } from "../../parity/regex.ts";
 import { usageError } from "./argv.ts";
 import {
+  DISPATCH_CHECK_SPEC,
   LAND_CHECK_SPEC,
   REVIEW_ROUND_SPEC,
   SCOPE_SPEC,
+  SELECT_SPEC,
   type Action,
   type CommandSpec,
 } from "./namespace-specs.ts";
@@ -30,7 +32,8 @@ function initNamespace(spec: CommandSpec, harness: string | null): Namespace {
   const ns: Namespace = { current_harness: harness, cmd: spec.command };
   for (const action of spec.actions) {
     if (action.suppress === true) continue;
-    ns[action.dest] = action.kind === "store_true" ? false : action.kind === "append" ? [] : null;
+    const list = action.kind === "append" && action.nullable !== true;
+    ns[action.dest] = action.kind === "store_true" ? false : list ? [] : null;
   }
   return ns;
 }
@@ -256,4 +259,16 @@ export function parseReviewRound(argv: readonly string[], env: NamespaceEnv = {}
 
 export function parseLandCheck(argv: readonly string[], env: NamespaceEnv = {}): ParsedNamespace {
   return parseWith(LAND_CHECK_SPEC, LAND_FLAGS, argv, env);
+}
+
+/** `vars(args)` of the gate commands: only a keyed call reads it, for its fingerprint. */
+export function parseGate(
+  command: string,
+  argv: readonly string[],
+  env: NamespaceEnv,
+): ParsedNamespace {
+  if (command === "review-round") return parseReviewRound(argv, env);
+  if (command === "land-check") return parseLandCheck(argv, env);
+  const spec = command === "select" ? SELECT_SPEC : DISPATCH_CHECK_SPEC;
+  return parseWith(spec, flagIndex(spec), argv, env);
 }
