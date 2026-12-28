@@ -115,7 +115,7 @@ for (const command of commands) {
   });
 
   void test(`${command} --help without a terminal is answered with the bridge's bytes`, () => {
-    for (const vars of [{}, { PYTHON_COLORS: "0" }, { TERM: "xterm-256color" }])
+    for (const vars of [{}, { TERM: "xterm-256color" }])
       assert.deepEqual(
         engine(command, ["--help"], vars),
         bridge(command, vars),
@@ -134,7 +134,7 @@ for (const command of commands) {
   });
 
   void test(`${command} help that Python may colour or parse further defers`, () => {
-    for (const vars of [{ FORCE_COLOR: "1" }, { PYTHON_COLORS: "1" }])
+    for (const vars of [{ FORCE_COLOR: "1" }, { PYTHON_COLORS: "1" }, { PYTHON_COLORS: "0" }])
       assert.equal(engine(command, ["--help"], vars).status, "defer", JSON.stringify(vars));
     assert.equal(engine(command, ["--help"], {}, true).status, "defer", "terminal");
     for (const argv of [

@@ -192,7 +192,11 @@ export async function main(
     const { rpcDispatch } = await import("./daemon-rpc.ts");
     return rpcDispatch(native);
   }
-  if (process.argv[2] !== "hook") return runCommand(process.argv.slice(2), ported, native);
+  if (
+    process.argv[2] !== "hook" ||
+    (process.argv.length === 4 && ["--help", "-h"].includes(process.argv[3] ?? ""))
+  )
+    return runCommand(process.argv.slice(2), ported, native);
   return hook();
 }
 
@@ -203,13 +207,6 @@ function hook(): number | Promise<number> {
   if (subcommand === "pre-tool-use") return preToolUseHook();
   if (process.argv.length === 4) {
     if (subcommand === "probe") return probe();
-    if (subcommand === "-h" || subcommand === "--help") {
-      console.log(hookUsage);
-      console.log(
-        "example: python3 skills/agent-orchestration/scripts/orch.py hook probe < event.json",
-      );
-      return 0;
-    }
   }
   console.error(hookUsage);
   return 2;

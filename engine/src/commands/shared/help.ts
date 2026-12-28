@@ -2,11 +2,13 @@
  * `orch.py <command> --help` for the commands the engine answers without reading host state. The
  * texts are argparse's output at its fixed width, checked by the help process tests.
  */
-import { printable, utf8Output } from "../../host/text.ts";
+import { printable, pythonOutputIsUtf8, utf8Output } from "../../host/text.ts";
+import { hookHelp } from "./hook-help.ts";
 import { selectionHelp } from "./selection-help.ts";
 import { workflowHelp } from "./workflow-help.ts";
 
 export const standaloneHelp = {
+  ...hookHelp,
   ...selectionHelp,
   ...workflowHelp,
 } as const;
@@ -240,7 +242,13 @@ export function helpText(
 ): string | undefined {
   const [flag, ...rest] = lone(command, argv);
   if (rest.length > 0 || (flag !== "--help" && flag !== "-h")) return undefined;
-  if (!Object.hasOwn(TEXTS, command) || mayColourUsage(env) || !utf8Output(env)) return undefined;
+  if (
+    !Object.hasOwn(TEXTS, command) ||
+    mayColourUsage(env) ||
+    !utf8Output(env) ||
+    !pythonOutputIsUtf8(env)
+  )
+    return undefined;
   const text = TEXTS[command];
   try {
     return text === undefined ? undefined : printable(text, env);
