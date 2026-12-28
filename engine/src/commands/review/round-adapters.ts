@@ -1,4 +1,5 @@
 export { loadPolicy, assetsPath, parseAssets, preference } from "../../core/entry.ts";
+export { harnessAliases } from "../../reviewer-selection/entry.ts";
 export { strip } from "../../core/yaml.ts";
 export { pythonRegex } from "../../parity/regex.ts";
 export { checkoutGit } from "../../review-pack/hermetic-git.ts";

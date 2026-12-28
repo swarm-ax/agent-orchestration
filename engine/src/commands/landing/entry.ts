@@ -25,5 +25,9 @@ export * from "./target-gather.ts";
 export * from "./target-project.ts";
 export * from "./target-reader.ts";
 export { yamlToPlain } from "./review-exceptions.ts";
-export { checkedView } from "../../reviewer-selection/provider-view.ts";
+export {
+  checkedView,
+  effectiveHarness,
+  harnessAliases,
+} from "../../reviewer-selection/provider-view.ts";
 export { standingEmergencyAccess } from "../../reviewer-selection/emergency-grants.ts";
