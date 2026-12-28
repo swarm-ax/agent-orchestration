@@ -13,6 +13,7 @@ import { finalRange, type Slot } from "./verdict-range.ts";
 import { markShadow } from "./verdict-rows.ts";
 import { requireFreshPull, scanItem, type BoundGuard, type Source } from "./verdict-state.ts";
 
+export { otherRef } from "./verdict-other-ref.ts";
 export { mismatchedImplementerRange } from "./verdict-implementer-range.ts";
 
 type Subject = Parameters<typeof scanItem>[2];

@@ -592,7 +592,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: the receipt names another ref",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {
@@ -613,7 +613,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: the receipt names another ref",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {
@@ -636,7 +636,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: the receipt names another ref",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {
