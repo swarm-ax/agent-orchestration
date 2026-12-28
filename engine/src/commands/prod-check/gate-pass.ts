@@ -1,3 +1,5 @@
+import { dirname, join } from "node:path";
+
 import { pythonRegex } from "../../parity/regex.ts";
 import { parseInstant, type Instant } from "../../supervision/text.ts";
 import type { PyJson } from "../landing/forge/py-json.ts";
@@ -62,8 +64,12 @@ export function gatePass(
   patterns: string[],
   clock: () => GateTime,
   prod?: Production,
+  holdReason?: string,
 ): string[] {
-  const ledger = indexedLedger(scope);
+  const indexed = indexedLedger(scope);
+  const ledger =
+    indexed ??
+    (holdReason === undefined ? undefined : join(dirname(scope.assetsPath), "ledger.jsonl"));
   if (ledger === undefined) return [];
   const wallClock = (text(flags, "--now") ?? "") === "";
   const lockedClock = wallClock && prod === undefined;
@@ -94,6 +100,7 @@ export function gatePass(
     root,
     now: "",
     ...(time === undefined ? {} : { preciseNow: time.iso }),
+    ...(holdReason === undefined ? {} : { hold: { reason: holdReason } }),
     inputs,
     grants,
   })(() => true);

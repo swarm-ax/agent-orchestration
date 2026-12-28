@@ -3,12 +3,25 @@ import { statSync } from "node:fs";
 import { runGit, spawnTextExec } from "../../core/entry.ts";
 import { splitLines, strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { deferNow } from "../shared/result.ts";
+import { skillFile } from "../../skill-dir.ts";
+import { shellQuote } from "../../supervision/text.ts";
+import { mayColourUsage } from "../shared/help.ts";
+import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
+export type LandedProof = { ok: true; line: string } | { ok: false; line: string; action: string };
 const sha = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
 const remoteName = pythonRegex(String.raw`^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z`);
 const fail = (): never => deferNow("prod-check landed verification may write gate telemetry");
+
+export function ledgerRefusal(unknown: readonly string[], env: Env): CommandResult {
+  if (mayColourUsage(env)) deferNow("prod-check --ledger needs argparse");
+  const help = ["python3", skillFile("scripts/orch.py"), "prod-check", "--help"]
+    .map(shellQuote)
+    .join(" ");
+  const stderr = `usage: orch.py [-h] <command> ...\norch.py: error: unrecognized arguments: ${unknown.join(" ")}\nsee ${help} for supported flags\n`;
+  return handled(2, [], stderr);
+}
 
 export function rootOf(cwd: string, env: Env): string {
   const result = runGit(spawnTextExec, ["rev-parse", "--show-toplevel"], {
@@ -49,7 +62,7 @@ export function verifiedRemote(
   cliRemote: string | undefined,
   policyRemote: string | undefined,
   preferenceRemote: unknown,
-): string {
+): LandedProof {
   const { remote, source } = landedRemote(cliRemote, policyRemote, preferenceRemote);
   const rev = revision === "HEAD" ? revision : revision.toLowerCase();
   if (rev !== "HEAD" && !sha.test(rev)) return fail();
@@ -78,7 +91,14 @@ export function verifiedRemote(
       "",
   );
   if (!sha.test(tip) || !sha.test(commit) || (rev !== "HEAD" && rev !== commit)) return fail();
-  if (git("--no-replace-objects", "merge-base", "--is-ancestor", commit, tip) === undefined)
-    return fail();
-  return `remote: ${remote} (source: ${source})`;
+  const line = `remote: ${remote} (source: ${source})`;
+  if (git("--no-replace-objects", "merge-base", "--is-ancestor", commit, tip) === undefined) {
+    const shallow = strip(git("rev-parse", "--is-shallow-repository") ?? "");
+    const action =
+      shallow === "true"
+        ? "run git fetch --unshallow (or deepen the clone), then rerun with --revision set to the commit that landed on the default branch"
+        : `run git fetch ${shellQuote(remote)}, then rerun with --revision set to the commit that landed on the default branch`;
+    return { ok: false, line, action };
+  }
+  return { ok: true, line };
 }

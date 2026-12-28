@@ -1344,7 +1344,7 @@
   },
   {
     "args": ["prod-check", "--repo-dir", ".", "--target", "host-a", "--ledger", "ledger.jsonl"],
-    "expect": "deferred: prod-check --ledger needs argparse",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -1376,7 +1376,7 @@
       "--revision",
       "{head}"
     ],
-    "expect": "deferred: prod-check landed verification may write gate telemetry",
+    "expect": "handled",
     "stage": 4
   },
   {

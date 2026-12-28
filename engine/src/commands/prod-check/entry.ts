@@ -17,7 +17,7 @@ import {
   workingDirectory,
   type Scope,
 } from "./host.ts";
-import { rootOf, verifiedRemote } from "./landed.ts";
+import { ledgerRefusal, rootOf, verifiedRemote } from "./landed.ts";
 
 const spec = {
   command: "prod-check",
@@ -78,36 +78,69 @@ function production(
     mode === "direct-on-incident" && incident !== ""
       ? `act directly within incident ${cleanRef(incident)} and log the change`
       : "delegate with production scope, rollback, and required evidence";
-  const proof = flags.has("--landed")
-    ? [
-        verifiedRemote(
-          repo,
-          scope.env,
-          text(flags, "--revision") ?? "HEAD",
-          text(flags, "--remote"),
-          policy.fields.get("Prod-remote"),
-          preference(assets, "prod_remote"),
-        ),
-      ]
-    : [];
+  const landed = flags.has("--landed")
+    ? verifiedRemote(
+        repo,
+        scope.env,
+        text(flags, "--revision") ?? "HEAD",
+        text(flags, "--remote"),
+        policy.fields.get("Prod-remote"),
+        preference(assets, "prod_remote"),
+      )
+    : undefined;
+  if (landed !== undefined && !landed.ok) {
+    const notes = gatePass(
+      flags,
+      scope,
+      repo,
+      prod,
+      clock,
+      { mode, windowMode, incident, until },
+      "landed-unverified",
+    );
+    return handled(3, [landed.line, ...notes, `action: ${landed.action}`]);
+  }
+  const proof = landed === undefined ? [] : [landed.line];
   const notes = gatePass(flags, scope, repo, prod, clock, { mode, windowMode, incident, until });
   return handled(0, [...proof, ...notes, `action: ${action}`]);
+}
+
+function splitLedgerFlag(argv: readonly string[]): { clean: string[]; unknown: string[] } {
+  const clean: string[] = [];
+  const unknown: string[] = [];
+  for (let at = 0; at < argv.length; at++) {
+    const token = argv[at] ?? "";
+    if (token === "--ledger") {
+      if (unknown.length > 0) deferNow("prod-check --ledger needs argparse");
+      const value = argv[++at];
+      if (value === undefined || !printable.test(value) || value.startsWith("-"))
+        deferNow("prod-check --ledger needs argparse");
+      unknown.push(token, value);
+    } else if (token.startsWith("--ledger=")) {
+      if (unknown.length > 0 || !printable.test(token))
+        deferNow("prod-check --ledger needs argparse");
+      unknown.push(token);
+    } else clean.push(token);
+  }
+  return { clean, unknown };
 }
 
 /** Holds stay with the oracle. Passing decisions can resolve a pending gate. */
 export function runProdCheck(argv: readonly string[], scope: Scope): CommandResult {
   return guarded(() => {
     utf8Io(scope.env);
+    const { clean, unknown } = splitLedgerFlag(argv);
+    if (unknown.length > 0 && !clean.some((t) => t === "--target" || t.startsWith("--target=")))
+      deferNow("prod-check --ledger needs argparse");
     const rules = {
       token: (token: string) => {
-        if (token === "--ledger" || token.startsWith("--ledger="))
-          deferNow("prod-check --ledger needs argparse");
         if (!printable.test(token)) deferNow("prod-check argument needs Python");
       },
       value: (value: string) => printable.test(value),
     };
-    const flags = parseFlagsWith(rules, spec, argv);
+    const flags = parseFlagsWith(rules, spec, clean);
     checkPathOptions(flags);
+    if (unknown.length > 0) return ledgerRefusal(unknown, scope.env);
     if (hasDroppedGitStateEnv(scope.env, []))
       return deferNow("Git state variables need Python before selecting repository policy");
     if (Object.keys(scope.env).some((name) => name.startsWith("GIT_TRACE")))

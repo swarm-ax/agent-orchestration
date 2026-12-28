@@ -21,6 +21,7 @@ function scenario(
     action,
     exitCode,
     git = "",
+    writes = false,
   }: {
     policy?: string;
     ledger?: string;
@@ -30,6 +31,7 @@ function scenario(
     action?: string;
     exitCode?: number;
     git?: "on-default" | "ahead" | "no-default" | "no-remote" | "";
+    writes?: boolean;
   } = {},
 ): void {
   const cwd = mkdtempSync(join(tmpdir(), "prod-check-"));
@@ -110,7 +112,8 @@ function scenario(
       },
     });
     assert.deepEqual(args, flags);
-    assert.deepEqual(entries(), before);
+    if (!writes) assert.deepEqual(entries(), before);
+    else assert.ok(readdirSync(cwd).includes("ledger.jsonl.gates.json"));
     const oracle = spawnSync("python3", [orch, "prod-check", ...flags], {
       cwd,
       env,
@@ -195,8 +198,8 @@ void test("real-shape checkout with plain ledger", () =>
 void test("real-shape checkout with malformed ledger", () => scenario(target, { ledger: "{\n" }));
 void test("real-shape explicit ledger is rejected by the checkout oracle", () =>
   scenario([...target, "--ledger", "ledger.jsonl"], {
-    reason: "prod-check --ledger needs argparse",
     action: "unrecognized arguments",
+    exitCode: 2,
   }));
 void test("real-shape missing required target", () => scenario([]));
 void test("real-shape missing checkout falls back to argparse", () =>
@@ -286,8 +289,15 @@ for (const [source, policy, assets, flags] of [
   void test(`real-shape landed commit uses remote from ${source}`, () =>
     scenario([...landed, ...flags], { policy, assets, git: "on-default" }));
 }
+void test("real-shape landed proof cannot pass with ahead", () =>
+  scenario([...landed, ...now, "--remote", "upstream"], {
+    policy: prod,
+    git: "ahead",
+    action: "run git fetch upstream",
+    exitCode: 3,
+    writes: true,
+  }));
 for (const [git, action] of [
-  ["ahead", "run git fetch upstream"],
   ["no-default", "run git remote set-head upstream --auto"],
   ["no-remote", "remote 'upstream' unavailable"],
 ] as const) {
