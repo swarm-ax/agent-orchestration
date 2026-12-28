@@ -1,0 +1,207 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { writeAtomic } from "../commands/board/snapshot.ts";
+import { skillFile } from "../skill-dir.ts";
+import { dispatchLaunch } from "./launch-dispatch.ts";
+import { writeLaunchPayloadFile } from "./launch-payload.ts";
+
+type DispatchEnv = Parameters<typeof dispatchLaunch>[4];
+
+const ASSETS = [
+  "version: 1",
+  "providers:",
+  "  - id: codex",
+  "    status: ok",
+  "    groups:",
+  "      - name: g",
+  "        models: [gpt-6-2-sol]",
+  "        status: ok",
+  "        used_percent: 10",
+  "        resets_at: 2027-01-02T00:00:00+00:00",
+].join("\n");
+
+const SPEC = (brief = "brief.txt") =>
+  [
+    "version: 1",
+    "role: implementer",
+    'title: "prune cherry"',
+    "repo: .",
+    `brief: ${brief}`,
+    "rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 0 }",
+    "available: [codex:gpt-6-2-sol]",
+    "workspace: { strategy: root }",
+  ].join("\n");
+
+function makeBox(t: test.TestContext): {
+  root: string;
+  home: string;
+  work: string;
+  state: string;
+  env: DispatchEnv;
+} {
+  const root = mkdtempSync(join(tmpdir(), "ln4-reg-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const work = join(root, "repo");
+  const state = join(home, ".config/agent-orchestration");
+  mkdirSync(join(state, "plans"), { recursive: true });
+  mkdirSync(work, { recursive: true });
+  writeFileSync(join(state, "assets.yaml"), `${ASSETS}\n`, "utf8");
+  writeFileSync(join(work, "brief.txt"), "GOAL: test\n", "utf8");
+  writeFileSync(join(work, "task.launch.yaml"), `${SPEC()}\n`, "utf8");
+  return {
+    root,
+    home,
+    work,
+    state,
+    env: {
+      cwd: work,
+      assetsPath: join(state, "assets.yaml"),
+      repoRoot: work,
+      env: {
+        HOME: home,
+        XDG_CONFIG_HOME: join(home, ".config"),
+        XDG_STATE_HOME: join(home, ".local/state"),
+      },
+    },
+  };
+}
+
+await test("finding 1: owner pause matching slug defers without writing payload", (t) => {
+  const { work, state, env } = makeBox(t);
+  writeFileSync(
+    join(state, "plans/orchard.md"),
+    '# Orchard\n\n## Current state\n\n<!-- orch:paused {"ref prune-cherry": "hold"} -->\n',
+    "utf8",
+  );
+  assert.throws(
+    () => dispatchLaunch("task.launch.yaml", skillFile("catalog.yaml"), undefined, undefined, env),
+    { message: "a plan may pause this ref" },
+  );
+  assert.equal(existsSync(join(work, "task.payload.json")), false);
+});
+
+await test("finding 2: invalid spec removes stale generated payload", (t) => {
+  const { work, env } = makeBox(t);
+  const payloadPath = join(work, "task.payload.json");
+  const first = dispatchLaunch(
+    "task.launch.yaml",
+    skillFile("catalog.yaml"),
+    undefined,
+    undefined,
+    env,
+  );
+  assert.equal(first.status, "handled");
+  assert.equal(first.exitCode, 0);
+  assert.equal(existsSync(payloadPath), true);
+
+  writeFileSync(join(work, "task.launch.yaml"), `${SPEC("missing-brief.txt")}\n`, "utf8");
+  const second = dispatchLaunch(
+    "task.launch.yaml",
+    skillFile("catalog.yaml"),
+    undefined,
+    undefined,
+    env,
+  );
+  assert.equal(second.status, "handled");
+  assert.equal(second.exitCode, 1);
+  assert.equal(existsSync(payloadPath), false);
+  assert.equal(second.stdout.includes("note: removed stale payload "), true);
+});
+
+await test("finding 3: repo Worker-self-review: full is written into payload message", (t) => {
+  const { work, env } = makeBox(t);
+  mkdirSync(join(work, ".agents"), { recursive: true });
+  writeFileSync(join(work, ".agents/orchestration.md"), "- Worker-self-review: full\n", "utf8");
+  const res = dispatchLaunch(
+    "task.launch.yaml",
+    skillFile("catalog.yaml"),
+    undefined,
+    undefined,
+    env,
+  );
+  assert.equal(res.status, "handled");
+  assert.equal(res.exitCode, 0);
+  const payload = JSON.parse(readFileSync(join(work, "task.payload.json"), "utf8")) as {
+    message: string;
+  };
+  assert.equal(
+    payload.message.includes("\nworker self-review: full (references/brief-template.md)\n"),
+    true,
+  );
+});
+
+await test("finding 4: successful launch resolves prior no-offers gate entry and logs resolution", (t) => {
+  const { work, state, env } = makeBox(t);
+  const realSpec = realpathSync(join(work, "task.launch.yaml"));
+  const specDigest = createHash("sha256").update(realSpec).digest("hex").slice(0, 20);
+  const ref = `repo/spec-${specDigest}`;
+  const key = `launch:${ref}`;
+  const gatesIndex = join(state, "ledger.jsonl.gates.json");
+  writeFileSync(
+    gatesIndex,
+    `${JSON.stringify({
+      [key]: {
+        gate: "launch",
+        ref,
+        reason: "no-offers",
+        inputs: "0".repeat(64),
+        grants: {},
+        retry_after: null,
+        followups: [],
+      },
+    })}\n`,
+    "utf8",
+  );
+  const res = dispatchLaunch(
+    "task.launch.yaml",
+    skillFile("catalog.yaml"),
+    undefined,
+    undefined,
+    env,
+  );
+  assert.equal(res.status, "handled");
+  assert.equal(res.exitCode, 0);
+  assert.equal(existsSync(gatesIndex), false);
+  const lines = readFileSync(join(state, "ledger.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map(
+      (line) => JSON.parse(line) as { event: string; gate: string; ref: string; reason: string },
+    );
+  assert.equal(lines.length, 1);
+  const firstRow = lines[0];
+  assert.ok(firstRow !== undefined);
+  assert.equal(firstRow.event, "gate");
+  assert.equal(firstRow.gate, "launch");
+  assert.equal(firstRow.ref, ref);
+  assert.equal(firstRow.reason, "resolved-changed");
+});
+
+await test("finding 5: overwriting private 0o600 payload preserves mode and writeAtomic keeps 0o600 default", (t) => {
+  const { work } = makeBox(t);
+  const privatePath = join(work, "private.payload.json");
+  writeFileSync(privatePath, '{"old":true}\n', "utf8");
+  chmodSync(privatePath, 0o600);
+  writeLaunchPayloadFile(privatePath, '{"new":true}\n');
+  assert.equal(lstatSync(privatePath).mode & 0o777, 0o600);
+
+  const defaultPath = join(work, "default.json");
+  assert.equal(writeAtomic(defaultPath, "{}\n"), true);
+  assert.equal(lstatSync(defaultPath).mode & 0o777, 0o600);
+});

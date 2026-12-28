@@ -46,6 +46,16 @@ export function writeAtomic(path: string, text: string, mode = 0o600): boolean {
   }
 }
 
+/** Marked unlink for callers outside the `parity/no-unguarded-write` exemption list. */
+export function removeMarkedFile(path: string): boolean {
+  try {
+    markAtomicWrite(path, () => unlinkSync(path));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function runSnapshotCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
   const parsed = snapshotArgs(argv, env.env ?? process.env);
   if (!("flags" in parsed)) return parsed;

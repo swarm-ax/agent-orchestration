@@ -1,9 +1,9 @@
 // Pure payload formatting, ledger row building, CLI output formatting, and atomic private file
 // writing for `orch launch` (parity with `orch_dispatch_launch.py` and `orch_launch_reporting.py`).
-import { lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
-import { writeAtomic } from "../commands/board/snapshot.ts";
+import { removeMarkedFile, writeAtomic } from "../commands/board/snapshot.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { pyStrip, shellQuote } from "./pycompat.ts";
 /** @public Shared with upcoming LN-5 compiled launch and tests. */
@@ -381,12 +381,38 @@ function checkPathSymlinks(target: string): PrivateWriteResult | undefined {
     cur = parent;
   }
 }
-/** Write a launch payload atomically with Python's `open(path, "w")` umask-derived file mode. */
+/** Remove stale generated payloads for an invalid spec, matching Python `_cleanup_launch_outputs`. */
+export function cleanupStaleLaunchPayloads(specAbs: string, cliHarness?: string): string[] {
+  const notes: string[] = [];
+  const modes = cliHarness !== undefined && cliHarness !== "" ? [cliHarness] : ["t3", "text"];
+  for (const mode of modes) {
+    const outPath = defaultPayloadPath(specAbs, mode);
+    try {
+      const st = lstatSync(outPath);
+      if (st.isSymbolicLink() || !st.isFile() || !isLaunchPayloadFile(outPath)) continue;
+      if (removeMarkedFile(outPath)) notes.push(`note: removed stale payload ${outPath}`);
+    } catch {
+      // Missing or unreadable stale output is ignored.
+    }
+  }
+  return notes;
+}
+
+/** Write a launch payload atomically, preserving existing file mode (new files use 0o666 & ~umask). */
 export function writeLaunchPayloadFile(outPath: string, content: string): void {
   mkdirSync(dirname(outPath), { recursive: true });
-  if (!writeAtomic(outPath, content, 0o666)) {
+  let existingMode: number | undefined;
+  try {
+    const st = lstatSync(outPath);
+    if (st.isSymbolicLink()) throw new Error(`refusing to overwrite symlink at ${outPath}`);
+    existingMode = st.mode & 0o777;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  if (!writeAtomic(outPath, content, existingMode ?? 0o666)) {
     throw new Error(`cannot write payload to ${outPath}`);
   }
+  if (existingMode !== undefined) chmodSync(outPath, existingMode);
 }
 
 /** @public Shared with upcoming LN-5 compiled launch and tests. */

@@ -3,8 +3,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
-import { withGatesLock } from "../commands-routing/plan-gate.ts";
-import { withAssetsLock } from "../commands/assets/lock.ts";
 import {
   loadAssets,
   loadPolicy,
@@ -13,7 +11,9 @@ import {
   type YamlMap,
 } from "../core/entry.ts";
 import { loadCatalog } from "../reviewer-selection/entry.ts";
+import { checkLaunchPause, finishLaunchLocks } from "./launch-gate.ts";
 import {
+  cleanupStaleLaunchPayloads,
   defaultPayloadPath,
   formatCodexCommand,
   formatLaunchOutput,
@@ -173,6 +173,7 @@ function readSpecOrFail(
   specPath: string,
   catalogPath: string,
   cliAvailable: string | undefined,
+  cliHarness: string | undefined,
   env: DispatchEnv,
 ): ParsedLaunchSpec | DispatchResult {
   let catalog;
@@ -186,8 +187,10 @@ function readSpecOrFail(
   const shown = spec.errors.map((e) => `error: ${e}`);
   if (shown.length > 10)
     shown.splice(10, Infinity, `\u2026 ${shown.length - 10} more (rerun with --full)`);
+  const cleaned = cleanupStaleLaunchPayloads(resolve(env.cwd, specPath), cliHarness);
   return handled(1, [
     ...shown,
+    ...cleaned,
     `error: ${spec.errors.length} problem(s); action: fix ${specPath} and rerun launch`,
   ]);
 }
@@ -196,15 +199,18 @@ function buildPayload(
   spec: ParsedLaunchSpec,
   r: ResolvedOffer,
   assets: YamlMap,
-  policyLang: string | undefined,
+  policyFields: ReadonlyMap<string, string>,
   slug: string,
   repoDir: string,
   env: DispatchEnv,
 ): LaunchPayload {
-  const rawSelf = preference(assets, "worker_self_review");
+  const rawSelf =
+    policyFields.get("Worker-self-review") ?? preference(assets, "worker_self_review");
   const selfReview = typeof rawSelf === "string" && SELF_REVIEW.has(rawSelf) ? rawSelf : "cheap";
   const prefLang = preference(assets, "owner_language");
-  const lang = isLangTag(prefLang) ? prefLang : (policyLang ?? "the owner's message language");
+  const lang = isLangTag(prefLang)
+    ? prefLang
+    : (policyFields.get("Owner-language") ?? "the owner's message language");
   const message = `${buildHeader(spec, `${r.provider}/${r.model} @ ${r.effort}`, r, selfReview, lang).join("\n")}\n\n${spec.briefText}`;
   const payload: LaunchPayload = {
     title: spec.title,
@@ -255,10 +261,7 @@ function finishDispatch(
       "error: 1 problem(s); action: pass a writable file path to --out and rerun launch",
     ]);
   }
-  const assetsReal = resolve(env.assetsPath);
-  withAssetsLock(assetsReal, () => undefined);
-  const gatesIndex = join(dirname(assetsReal), "ledger.jsonl.gates.json");
-  if (existsSync(gatesIndex)) withGatesLock(gatesIndex, () => undefined);
+  finishLaunchLocks(specAbs, env);
   const repoBase = basename(trimEdge(repoDir, (c) => c === "/" || c === "\\")) || "unknown";
   const out = formatLaunchOutput({
     role: "implementer",
@@ -289,11 +292,13 @@ export function dispatchLaunch(
   env: DispatchEnv,
 ): DispatchResult {
   if (specPath.includes("\0")) deferNow("path needs Python");
-  const spec = readSpecOrFail(specPath, catalogPath, cliAvailable, env);
+  const spec = readSpecOrFail(specPath, catalogPath, cliAvailable, cliHarness, env);
   if ("status" in spec) return spec;
   if (spec.compiled || spec.plan !== undefined || spec.role !== "implementer")
     deferNow("only non-compiled non-plan implementer launch is wired");
   if (spec.repo?.startsWith("~") === true) deferNow("tilde repo path");
+  const slug = slugOf(spec.title);
+  checkLaunchPause(env.assetsPath, slug);
   const assets = canSkipProbe(env.assetsPath, env);
   if (assets === undefined) deferNow("probe runs before launch resolution");
   const specAbs = resolve(env.cwd, specPath);
@@ -315,12 +320,11 @@ export function dispatchLaunch(
     return handled(r.exitCode, [...r.preNotes, ...r.notes, ...(r.errors ?? []), action(r.action)]);
   if (resolveLaunchHarness(cliHarness, spec.harness).isCodex && r.provider !== "codex")
     deferNow("non-default codex instance requires profile check");
-  const slug = slugOf(spec.title);
   return finishDispatch(
     specAbs,
     spec,
     r,
-    buildPayload(spec, r, assets, policy.fields.get("Owner-language"), slug, repoDir, env),
+    buildPayload(spec, r, assets, policy.fields, slug, repoDir, env),
     cliHarness,
     repoDir,
     slug,
