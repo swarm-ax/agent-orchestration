@@ -155,9 +155,12 @@ export function pauseScope(
   const matched =
     query === ""
       ? []
-      : rows.filter((row) =>
-          [...(rowLabels.get(row) ?? [])].some((label) => sameRef(query, label)),
-        );
+      : rows.filter((row) => {
+          for (const label of rowLabels.get(row) ?? []) {
+            if (sameRef(query, label)) return true;
+          }
+          return false;
+        });
   for (const row of matched) {
     const key = `item ${row.id}`;
     if (records.has(key)) return key;
