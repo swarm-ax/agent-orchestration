@@ -204,6 +204,44 @@ class ReleaseLandQueue(unittest.TestCase):
         self.assertEqual(forge.release(), 0, forge.lines)
         self.assertEqual(forge.tag(), forge.merge)
 
+    def test_f1_native_squash_waits_for_the_merge_commit(self):
+        for wait in (0, 10):
+            with self.subTest(wait=wait):
+                self.forge = forge = Forge(self)
+                forge.rules = NATIVE_RULES
+                forge.release()
+                forge.merge = self.compete()
+                forge.prs[1].update(state="MERGED", mergeQueueEntry=None)
+                if wait:
+                    seen = []
+                    self.assertEqual(forge.release(lambda forge=forge, seen=seen: (
+                        seen.append((forge.tag(), forge.releases[:])), forge.merged())), 0, forge.lines)
+                    self.assertEqual(seen, [(None, [])])
+                else:
+                    self.assertEqual(forge.release(), 0, forge.lines)
+                    self.says(f"ok: release PR {url(1)} (landed; awaiting GitHub's merge status)")
+                    self.assertEqual((forge.tag(), forge.releases, forge.saved()["url"]), (None, [], url(1)))
+                    forge.merged()
+                    self.assertEqual(forge.release(), 0, forge.lines)
+                self.assertEqual((forge.tag(), forge.releases, forge.saved()), (forge.merge, ["v1.0.1"], None))
+                self.assertEqual((len(forge.prs), forge.admitted), (1, [1]))
+
+    def test_f3_landed_head_is_reported_with_or_without_the_land_label(self):
+        fetch = ["git", "fetch", "--quiet", "origin", "+refs/heads/trunk:refs/remotes/origin/trunk"]
+        for labels in ([{"name": "land"}], []):
+            with self.subTest(labels=labels):
+                self.forge = forge = Forge(self)
+                forge.release()
+                forge.land()
+                forge.prs[1]["labels"] = {"nodes": labels}
+                saved = {key: value for key, value in forge.saved().items() if key != "land_admitted"}
+                repo.repo_release.save_queue_release(forge.root, repo.sh, saved)
+                forge.calls = []
+                self.assertEqual(forge.release(), 0, forge.lines)
+                self.says("(landed; awaiting GitHub's merge status)")
+                self.assertEqual(forge.saved(), saved)
+                self.assertEqual(forge.calls.count(fetch), 3, "one for the plan, one at the start and one for the poll")
+
     def test_own_merge_of_a_closed_pr_is_published_not_repeated(self):
         forge = self.forge
         forge.release()
@@ -350,6 +388,40 @@ class ReleaseLandQueue(unittest.TestCase):
         self.assertEqual(forge.release(), 0, forge.lines)
         self.assertEqual(forge.saved(), first)
         self.assertEqual((len(forge.prs), len(forge.enqueued)), (1, 1))
+
+    def test_f2_fresh_clone_adopts_a_queued_release_of_a_lower_bump(self):
+        for bump in ("minor", "major"):
+            with self.subTest(bump=bump):
+                self.forge = forge = Forge(self)
+                forge.release()
+                first = forge.saved()
+                forge.commit("changes/next.md", repo.FIX_FRAGMENT.replace("bump: patch", f"bump: {bump}"))
+                forge.root = forge.fresh_clone()
+                self.assertEqual(forge.release(), 0, forge.lines)
+                self.assertEqual((forge.saved(), len(forge.prs), len(forge.enqueued)), (first, 1, 1))
+
+    def test_f2_explicit_cut_never_adopts_another_release(self):
+        forge = self.forge
+        forge.release()
+        first = forge.saved()
+        forge.commit("changes/next.md", repo.FIX_FRAGMENT)
+        same_version = git(forge.root, "rev-parse", "HEAD").strip()
+        forge.commit("changes/later.md", repo.FIX_FRAGMENT.replace("bump: patch", "bump: minor"))
+        other_version = git(forge.root, "rev-parse", "HEAD").strip()
+        forge.root = forge.fresh_clone()
+        self.assertEqual(forge.release(cut=same_version), 1, forge.lines)
+        self.says(f"existing release was cut from {first['cut']}")
+        self.assertEqual((forge.saved(), len(forge.prs)), (None, 1))
+        self.assertEqual(forge.release(cut=other_version), 0, forge.lines)
+        saved = forge.saved()
+        self.assertEqual((saved["cut"], saved["version"], saved["url"]), (other_version, "1.1.0", url(2)))
+
+    def test_f2_unverified_release_branches_are_not_adopted(self):
+        forge = self.forge
+        forge.create("release/v2.0.0")
+        git(forge.root, "push", "-q", "origin", "HEAD:refs/heads/release/v2.0.0")
+        self.assertEqual(forge.release(), 0, forge.lines)
+        self.assertEqual((forge.saved()["version"], forge.saved()["url"]), ("1.0.1", url(2)))
 
     def test_c7_landed_release_without_a_saved_url_waits_for_the_merge(self):
         for partial in (False, True):

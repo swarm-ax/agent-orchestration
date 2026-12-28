@@ -236,9 +236,13 @@ def plan_next_release(root, run, state, head, version):
         state["steps"] = tag_steps
 
 
+def next_versions(version):
+    major, minor, patch = map(int, version.split("."))
+    return f"{major}.{minor}.{patch + 1}", f"{major}.{minor + 1}.0", f"{major + 1}.0.0"
+
+
 def check_pinned_branches(root, run, state, previous_tag):
-    major, minor, patch = map(int, previous_tag.removeprefix("v").split("."))
-    versions = (f"{major}.{minor}.{patch + 1}", f"{major}.{minor + 1}.0", f"{major + 1}.0.0")
+    versions = next_versions(previous_tag.removeprefix("v"))
     refs = tuple(f"refs/heads/release/v{version}" for version in versions)
     listing = git_output(root, run, "ls-remote", "--heads", "origin", *refs)
     for line in listing.splitlines():

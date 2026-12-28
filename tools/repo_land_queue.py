@@ -157,34 +157,40 @@ def land_queue_step(root, run, state, pr, active, admitted):
 def adopt_release(root, run, state, active, base):
     """The open release PR of an attempt that never saved its URL here, for example one from another clone.
 
-    Everything is read before the single save, so a failed query leaves no wrong cut behind.
+    A fragment that landed later can raise the planned bump, so without an explicit cut every next version counts, the
+    planned one first. Everything is read before the single save, so a failed query leaves no wrong cut behind.
     """
     from . import repo_release as release
-    from .repo_release_plan import release_branch_sha
+    from .repo_release_plan import next_versions, release_branch_sha
 
     if state["queue"] != LAND_QUEUE:
         return None
+    pinned = state.get("cut")
     landed = release.pending_release_commit(root, base, run)
     if landed and not release.remote_release_tag(root, run, "v" + landed[1]):
-        version = landed[1]
-    elif plan := release_plan(root, state.get("cut") or base, run):
-        version = plan[0]
+        versions = [landed[1]]
     else:
-        return None
-    target = "release/v" + version
-    sha = release_branch_sha(root, run, {**state, "target": target})
-    cut = release_cut(root, run, sha) if sha else None
-    if not cut or commit_parents(root, run, sha) != [cut] or not is_ancestor(root, run, cut, base):
-        return None
-    plan = mechanical_release(root, cut, changed_paths(root, cut, sha, run), run, sha)
-    if not plan or plan[0] != version or not (url := release.find_open_release_pr(root, run, state, target)):
-        return None
-    active = {**(active or {}), "repo": state["repo"], "branch": state["branch"], "target": target,
-              "version": version, "cut": cut, "sha": sha, "url": url}
-    if state.get("cut"):
-        active["pinned_cut"] = True
-    release.save_queue_release(root, run, active)
-    return active
+        plan = release_plan(root, pinned or base, run)
+        versions = [plan[0]] if plan else []
+        if not pinned:
+            versions += [v for v in next_versions(release.release_version_at(root, run, base)) if v not in versions]
+    for version in versions:
+        target = "release/v" + version
+        sha = release_branch_sha(root, run, {**state, "target": target})
+        cut = release_cut(root, run, sha) if sha else None
+        if (not cut or pinned not in (None, cut) or commit_parents(root, run, sha) != [cut]
+                or not is_ancestor(root, run, cut, base)):
+            continue
+        plan = mechanical_release(root, cut, changed_paths(root, cut, sha, run), run, sha)
+        if not plan or plan[0] != version or not (url := release.find_open_release_pr(root, run, state, target)):
+            continue
+        active = {**(active or {}), "repo": state["repo"], "branch": state["branch"], "target": target,
+                  "version": version, "cut": cut, "sha": sha, "url": url}
+        if pinned:
+            active["pinned_cut"] = True
+        release.save_queue_release(root, run, active)
+        return active
+    return None
 
 
 def observe_queue(root, run, state, active, pr, base):

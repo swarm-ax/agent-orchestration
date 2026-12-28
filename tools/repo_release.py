@@ -514,16 +514,18 @@ def queued_release(root, run, state, wait_seconds, out, full):
             root, run, state["branch"], pr, active, base, recut_reason, url, fetch_release_base
         )
         landed = pr["state"] == "MERGED" or is_ancestor(root, run, active["sha"], base)
-        closed_landed = landed and pr["state"] == "CLOSED"
-        if winner := (pending_release_commit(root, base, run) if closed_landed
-                      else competing_release(root, run, active, base)):
+        winner = None  # A merged PR without its merge commit yet may be our own squash: wait, never compete with it.
+        if pr["state"] != "MERGED":
+            closed_landed = landed and pr["state"] == "CLOSED"
+            winner = pending_release_commit(root, base, run) if closed_landed else competing_release(root, run, active, base)
+        if winner:
             sha, version = winner
             return finish_queue_release(root, run, state, version, sha, base, out, full, active=active, obsolete_pr=pr)
         replace, recut = (False, False) if landed else release_replacement_needed(
             root, run, pr, active, base, recut_reason, reconsider, checks_failed, url, queue_release_needs_recut
         )
         status, ejected = LANDED if landed else None, False
-        if land and not replace:
+        if land and not replace and not landed:
             status, ejected = land_release_status(root, run, state, pr, active, base)
             replace = recut = ejected
         if replace:
