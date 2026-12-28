@@ -211,7 +211,6 @@ try_node_miss() {
   read_assets_runtime || :
   [ "$engine_pin" != python ] || return 1
   node_ok || return 1
-  [ "$bundle" = "$scripts/engine.mjs" ] || run_node_exec absent "$@"
   node_reason=absent
   if [ -n "${AO_OFFLINE:-}" ] || ! { command -v curl || command -v wget; } >/dev/null; then
     node_reason=offline
@@ -272,7 +271,7 @@ try_node_miss() {
 # reports the missing engine, as the one that removes .told reports a failure.
 # It prepares the cache folders as an install would.
 asked() {
-  [ ! -e "$entry/.asked" ] && (umask 077; install=true probe=false; safe_cache && set -C && : >"$entry/.asked") 2>/dev/null
+  [ ! -e "${pending:-$entry}/.asked" ] && (umask 077; install=true probe=false; safe_install_cache && set -C && : >"${pending:-$entry}/.asked") 2>/dev/null
 }
 
 # A miss: start one detached install and let the fallback answer at once. No
@@ -493,7 +492,12 @@ safe_install_cache() {
   if [ -z "$pending" ]; then
     safe_cache
   else
-    (version=signed; entry=$pending; safe_cache)
+    saved_version=$version saved_entry=$entry
+    version=signed entry=$pending
+    cache_status=0
+    safe_cache || cache_status=$?
+    version=$saved_version entry=$saved_entry
+    return "$cache_status"
   fi
 }
 
@@ -630,7 +634,9 @@ lock_takeover() {
   stale "$lock" || return 1
   rm -f "$lock" 2>/dev/null || rmdir "$lock" 2>/dev/null
   # So is a download nobody wrote to for as long: its group was killed.
-  find "${pending:-$cache/$version}" -type f \( -name '.orch.*' -o -name '.verified.*' \) -mmin +10 -exec rm -f {} + 2>/dev/null
+  sweep=$cache/$version
+  [ -z "$pending" ] || sweep=$cache
+  find "$sweep" -maxdepth 3 -type f \( -name '.orch.*' -o -name '.verified.*' \) -mmin +10 -exec rm -f {} + 2>/dev/null
   lock_create
 }
 
@@ -642,7 +648,7 @@ lock_release() {
 }
 
 take_install_lock() {
-  lock=${pending:-$entry}/.install
+  lock=$1/.install
   held=false
   tmp=
   suffix=$(mktemp -u XXXXXXXX 2>/dev/null) || suffix=0
@@ -657,7 +663,7 @@ take_install_lock() {
 }
 
 install_pin() {
-  "$held" || take_install_lock
+  "$held" || take_install_lock "$entry"
   # Under the lock, a finished install or a .retry not yet due ends a background one.
   if "$background"; then
     if [ -z "$pending" ]; then
@@ -774,7 +780,7 @@ signed_engine() {
   if "$background" && skill_identity; then
     pending=$cache/signed/$id
     safe_install_cache 2>/dev/null || manual 'choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks'
-    take_install_lock
+    take_install_lock "$pending"
     due || exit 0
     if (install=false; read_record && signed_row "$host" && verified) 2>/dev/null; then
       outcome ok
@@ -797,6 +803,8 @@ signed_engine() {
   if [ "$resolved" = 4 ]; then
     # The identity names one engine for good, so a verified record needs no new answer.
     if (install=false; read_record && signed_row "$host" && verified) 2>/dev/null; then
+      pending=$cache/signed/$id
+      outcome ok
       printf 'ok: the signed engine is already installed; the network gave no answer\n'
       exit 0
     fi
@@ -812,6 +820,7 @@ signed_engine() {
     return 0
   fi
   [ "$resolved" = 0 ] && signed_row "$host" || manual 'the signed engine answer for this skill folder was rejected'
+  pending=$cache/signed/$id
   safe_cache 2>/dev/null || manual "${problem:-choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks}"
   install_pin
 }

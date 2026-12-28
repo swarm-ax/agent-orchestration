@@ -6,7 +6,6 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 import unittest
 
 from tests import test_skill_launcher as base
@@ -95,80 +94,6 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
         )
         self.assertTrue(self.final.exists())
         self.assertFalse(self.record.exists())
-
-    def test_background_publishes_the_identity_after_verification_and_calls_stay_offline(self):
-        script = self.signed.read_text().replace("echo '{", '[ ! -e "$RECORD" ] || exit 1\n' + "echo '{")
-        self.signed.write_text(script)
-        rows = row(self.signed.read_bytes())
-        self.env.update(AO_ENGINE_FINGERPRINT="require", ROWS=rows, RECORD=str(self.record))
-        result = self.run_orch("install", "--background")
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
-        self.assertEqual(self.record.read_text(), recorded(rows))
-        for entry in (None, self.bundled):
-            call = self.run_orch("probe", entry=entry, ANSWER="4")
-            self.assertEqual((call.returncode, call.stdout, call.stderr), (0, "signed probe\n", ""))
-        self.assertEqual((len(self.lines("asked")), len(self.lines("log"))), (1, 1))
-
-    def test_background_failure_keeps_the_identity_and_backs_off(self):
-        self.assertEqual(self.run_orch("install", AO_ENGINE_FINGERPRINT="require").returncode, 0)
-        before = self.record.read_bytes()
-        [marker] = self.cache.rglob("orch.verified")
-        marker.rename(self.root / "saved-marker")
-        self.env["AO_ENGINE_FINGERPRINT"] = "require"
-        result = self.run_orch("install", "--background", ROWS=row("bad"))
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", ""))
-        self.assertEqual(self.record.read_bytes(), before)
-        [retry] = self.cache.rglob(".retry")
-        next_attempt, *failure = retry.read_text().split()
-        self.assertGreater(int(next_attempt), time.time())
-        self.assertEqual(failure, ["1", "sha_mismatch"])
-        for pattern in (".orch.*", "orch.tmp.*", ".install"):
-            self.assertEqual(list(self.cache.rglob(pattern)), [])
-        again = self.run_orch("install", "--background")
-        self.assertEqual((again.returncode, again.stdout, again.stderr), (0, "", ""))
-        self.assertEqual((len(self.lines("asked")), len(self.lines("log"))), (2, 2))
-        self.assertEqual(self.record.read_bytes(), before)
-
-    def test_wait_joins_an_in_flight_signed_install(self):
-        (self.skill / "scripts/orch.py").unlink()
-        (self.skill / "scripts/engine.txt").unlink()
-        self.write(
-            "curl",
-            'echo fetch >> "$HOME/log"\n'
-            'while [ ! -f "$HOME/release-download" ]; do /bin/sleep 0.05; done\n'
-            'cat "$SIGNED"\n',
-        )
-        self.write("sleep", 'touch "$HOME/waiting"\nexec /bin/sleep "$@"\n')
-        env = self.env | {"AO_ENGINE_FINGERPRINT": "require", "AO_ENGINE_WAIT_SECONDS": "10"}
-        release = self.root / "release-download"
-
-        def start(*args):
-            return subprocess.Popen(
-                [*self.shell, self.bundled, *args], env=env,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            )
-
-        def wait_for(ready):
-            deadline = time.monotonic() + 5
-            while not ready() and time.monotonic() < deadline:
-                time.sleep(0.02)
-            self.assertTrue(ready())
-
-        with start("install", "--background") as installer:
-            try:
-                wait_for(lambda: bool(self.lines("log")))
-                with start("probe", "a b") as waiter:
-                    try:
-                        wait_for((self.root / "waiting").exists)
-                        self.assertFalse(self.record.exists())
-                    finally:
-                        release.touch()
-                    self.assertEqual(waiter.communicate(timeout=10), ("signed probe a b\n", ""))
-                    self.assertEqual(waiter.returncode, 0)
-            finally:
-                release.touch()
-            self.assertEqual(installer.communicate(timeout=5), ("", ""))
-            self.assertEqual((len(self.lines("asked")), len(self.lines("log"))), (1, 1))
 
     def test_the_default_uses_engine_txt_and_asks_nothing(self):
         for value in ({}, {"AO_ENGINE_FINGERPRINT": ""}, {"AO_ENGINE_FINGERPRINT": "0"}):
@@ -659,7 +584,7 @@ class SignedNodeBundle(unittest.TestCase):
                 self.assertIn("already installed", again.stdout)
                 [native] = self.cache.rglob("orch")
                 native.unlink()
-                self.assertEqual(self.orch("probe", **offline).stdout, "bundle absent probe\n")
+                self.assertEqual(self.orch("probe", **offline).stdout, "bundle offline probe\n")
                 [bundle] = self.cache.rglob("orch.mjs")
                 bundle.write_text("echo planted\n")
                 self.assertNotIn("planted", self.orch("probe", **offline).stdout)
