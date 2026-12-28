@@ -114,9 +114,11 @@ function mayHold(
   });
 }
 
-/** Whether the paused plan at `path` could hold an `OPAQUE` ref: a record or a row spells it, or
- * its table has no ID column and Python derives the generated ID that the ref is. */
+/** Whether the paused plan at `path` could hold a ref that names neither. Unless it is `OPAQUE` it
+ * could; else when a record or a row spells it, or
+ * the table has no ID column and Python derives the generated ID that the ref is. */
 function mayEqual(path: string, text: string, keys: readonly string[], ref: string): boolean {
+  if (!OPAQUE.test(ref)) return true;
   if (existsSync(`${path.slice(0, -".md".length)}.threads.json`)) return true;
   if (keys.some((key) => key.startsWith("ref ") && key.slice(4).includes(ref))) return true;
   const lower = ref.toLowerCase();
@@ -131,7 +133,7 @@ function mayEqual(path: string, text: string, keys: readonly string[], ref: stri
 }
 
 /** `number` is the item's, when the ref is not a pull request's but still names one. A ref that
- * names none is looked for as a `label`; with neither, only an `OPAQUE` ref can be told apart. */
+ * names none is looked for as a `label`; with neither, `mayEqual` decides. */
 export function requireNoPause(
   folder: string,
   ref: string,
@@ -147,8 +149,7 @@ export function requireNoPause(
     wanted !== undefined &&
     SIMPLE_LABEL.test(wanted) &&
     !GENERATED_ID.test(wanted);
-  const blind = (named ?? wanted) === undefined;
-  const opaque = blind && OPAQUE.test(ref);
+  const unnamed = (named ?? wanted) === undefined;
   const spelled = (text: string): boolean =>
     named?.test(text) ?? (wanted !== undefined && text.toLowerCase().includes(wanted));
   for (const { name, path, text } of planTexts(folder, journal)) {
@@ -169,10 +170,9 @@ export function requireNoPause(
       continue;
     // A whole-plan pause also holds a ref that is the plan's own name, whatever its text says.
     const own = ref === name.slice(0, -".md".length);
-    const held = opaque
+    const held = unnamed
       ? mayEqual(path, text, keys, ref)
-      : blind ||
-        mayHold(path, text, keys, number, localRef(ref, number, wanted), simpleLabel, spelled);
+      : mayHold(path, text, keys, number, localRef(ref, number, wanted), simpleLabel, spelled);
     if (own || held) deferNow("a plan may pause this ref");
   }
 }
