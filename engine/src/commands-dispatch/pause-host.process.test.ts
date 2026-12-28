@@ -24,6 +24,7 @@ const cases: {
   sidecar?: boolean;
   oracle?: string;
   extra?: string;
+  table?: string[];
 }[] = [
   {
     name: "unrelated paused item and another matching row",
@@ -85,6 +86,49 @@ const cases: {
     ref,
     record: "ref #1209",
   })),
+  // Refs that name no number and are no plain label: Python matches them by equality only.
+  ...["618-dc-c", "github.com-o-r#12", "i-dad21845", "618.dc_c"].flatMap((ref) => [
+    { name: `unspelled ${ref}`, ref, record: "ref #1209", handled: true },
+    { name: `unspelled ${ref} beside a whole plan`, ref, record: "plan", handled: true },
+    {
+      name: `record ${ref}`,
+      ref,
+      record: `ref ${ref}`,
+      oracle: `hold ref p/${ref} until the owner resumes it`,
+    },
+    {
+      name: `row label ${ref}`,
+      ref,
+      record: "item x",
+      table: [...table.slice(0, -1), `| x | Other | pending | ${ref} | |`, "- Repo: o/r"],
+      oracle: "hold item p/x until the owner resumes it",
+    },
+  ]),
+  {
+    name: "noted opaque ref",
+    ref: "618-dc-c",
+    record: "ref #1209",
+    extra: "Follows 618-DC-C.",
+  },
+  {
+    name: "opaque ref with a sidecar",
+    ref: "618-dc-c",
+    record: "ref #1209",
+    sidecar: true,
+  },
+  {
+    name: "generated ID of a table without an ID column",
+    ref: "i-79403a38",
+    record: "ref #12",
+    table: [
+      "## Current state",
+      "| Item | State | PR / issue | Needs owner |",
+      "| --- | --- | --- | --- |",
+      "| Prune | pending | #12 | |",
+      "- Repo: o/r",
+    ],
+    oracle: "hold ref p/#12 until the owner resumes it",
+  },
   {
     name: "plan basename",
     ref: "p",
@@ -112,7 +156,7 @@ for (const spec of cases) {
       writeFileSync(
         join(home, "plans/p.md"),
         [
-          ...table,
+          ...(spec.table ?? table),
           spec.extra ?? "",
           `<!-- orch:paused ${JSON.stringify({ [spec.record]: "wait" })} -->`,
           "",
