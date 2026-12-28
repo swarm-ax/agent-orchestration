@@ -238,13 +238,24 @@ const isInfraFailure = (event: FailEvent, stderr: string): boolean =>
   (event.file !== undefined && event.name === event.file) ||
   INFRA_STDERR_RE.test(stderr);
 
-let bwrapAvailable: boolean | undefined;
-function hasBwrap(): boolean {
-  if (bwrapAvailable !== undefined) return bwrapAvailable;
-  if (process.platform !== "linux") return (bwrapAvailable = false);
-  const probe = spawnSync("bwrap", ["--bind", "/", "/", "--", "/bin/true"], { stdio: "ignore" });
-  bwrapAvailable = probe.status === 0;
-  return bwrapAvailable;
+function requireBwrap(): void {
+  if (process.platform !== "linux")
+    throw usageError(
+      "bwrap is required to keep the original workspace read-only",
+      "run mutate-check on Linux with bubblewrap (bwrap) installed",
+    );
+  const probe = spawnSync(
+    "bwrap",
+    ["--bind", "/", "/", "--dev-bind", "/dev", "/dev", "--", "/bin/true"],
+    {
+      stdio: "ignore",
+    },
+  );
+  if (probe.status !== 0)
+    throw usageError(
+      "bwrap is unavailable or failed to launch; refusing to run against a writable workspace",
+      "install bubblewrap (bwrap) and ensure it is on PATH, then retry",
+    );
 }
 
 function wrapCommand(
@@ -252,13 +263,18 @@ function wrapCommand(
   scratch: string,
   nodeArgs: readonly string[],
 ): { cmd: string; args: string[] } {
-  if (!hasBwrap()) return { cmd: process.execPath, args: [...nodeArgs] };
   return {
     cmd: "bwrap",
     args: [
       "--bind",
       "/",
       "/",
+      "--dev-bind",
+      "/dev",
+      "/dev",
+      "--unshare-pid",
+      "--proc",
+      "/proc",
       "--ro-bind",
       realRoot,
       realRoot,
@@ -453,6 +469,7 @@ export async function runMutateCheck(options: MutateCheckOptions): Promise<Mutat
   const validated = options.mutations.map((m) =>
     validateMutation(realRoot, options.cwd ?? process.cwd(), m),
   );
+  requireBwrap();
   lowerPriorityLocally();
 
   return withVerifySlot(

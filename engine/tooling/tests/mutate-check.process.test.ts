@@ -390,18 +390,20 @@ test("only test", () => assert.equal(1, 1));
     assert.equal(noMatch.exitCode, 3);
   });
 
-  void it("SIGKILLs a child ignoring SIGTERM before returning on timeout", async (t) => {
+  void it("SIGKILLs a child and detached grandchild ignoring SIGTERM on timeout", async (t) => {
     const repo = makeRepo(t);
-    const pidDir = mkdtempSync(join(tmpdir(), "ao-mutate-pid-"));
-    t.after(() => rmSync(pidDir, { recursive: true, force: true }));
-    const pidFile = join(pidDir, "child.pid");
+    const beatDir = mkdtempSync(join(tmpdir(), "ao-mutate-beat-"));
+    t.after(() => rmSync(beatDir, { recursive: true, force: true }));
+    const beatFile = join(beatDir, "heartbeat.txt");
+    const childCode = `import fs from "node:fs"; process.on("SIGTERM", () => {}); let n = 0; setInterval(() => fs.writeFileSync(${JSON.stringify(beatFile)}, String(++n)), 25).unref(); setTimeout(() => {}, 30000);`;
     writeFileSync(
       join(repo, "engine/src/ignore-term.test.ts"),
-      `import { writeFileSync } from "node:fs";
+      `import { spawn } from "node:child_process";
 import { test } from "node:test";
-test("ignores sigterm", async () => {
+test("spawns detached grandchild ignoring sigterm", async () => {
   process.on("SIGTERM", () => {});
-  writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+  const child = spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(childCode)}], { detached: true, stdio: "ignore" });
+  child.unref();
   await new Promise((r) => setTimeout(r, 30_000));
 });
 `,
@@ -418,13 +420,63 @@ test("ignores sigterm", async () => {
       mutations: [{ dest: "engine/src/math.ts", src: mutant }],
       fast: ["engine/src/ignore-term.test.ts"],
       slow: [],
-      timeoutMs: 300,
+      timeoutMs: 400,
     });
     assert.equal(result.verdict, "timeout");
     assert.equal(result.exitCode, 124);
-    assert.equal(existsSync(pidFile), true);
-    const pid = Number(readFileSync(pidFile, "utf8").trim());
-    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    assert.equal(existsSync(beatFile), true);
+    const afterKill = readFileSync(beatFile, "utf8");
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(readFileSync(beatFile, "utf8"), afterKill);
+  });
+
+  void it("fails closed with exit 2 when bwrap is missing from PATH", (t) => {
+    const repo = makeRepo(t);
+    const mutant = makeMutantFile(
+      "math.ts",
+      "export const add = (a: number, b: number) => a - b;\n",
+    );
+    t.after(() => rmSync(resolve(mutant, ".."), { recursive: true, force: true }));
+
+    const res = runCli(
+      ["--repo", repo, "--mutate", `engine/src/math.ts=${mutant}`, "--fast", "engine/src/math.ts"],
+      { ...process.env, PATH: "" },
+    );
+    assert.equal(res.status, 2);
+    assert.match(res.stderr, /error:.*bwrap/u);
+    assert.match(res.stderr, /action:/u);
+  });
+
+  void it("allows subprocesses with stdio: 'ignore' inside bwrap", async (t) => {
+    const repo = makeRepo(t);
+    writeFileSync(
+      join(repo, "engine/src/ignore-stdio.test.ts"),
+      `import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { test } from "node:test";
+test("spawns subprocess with stdio ignore", () => {
+  const r = spawnSync(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore" });
+  assert.equal(r.error, undefined);
+  assert.equal(r.status, 0);
+});
+`,
+      "utf8",
+    );
+    const mutant = makeMutantFile(
+      "math.ts",
+      "export const add = (a: number, b: number) => a - b;\n",
+    );
+    t.after(() => rmSync(resolve(mutant, ".."), { recursive: true, force: true }));
+
+    const result = await runMutateCheck({
+      repoRoot: repo,
+      mutations: [{ dest: "engine/src/math.ts", src: mutant }],
+      fast: ["engine/src/ignore-stdio.test.ts"],
+      slow: [],
+      timeoutMs: 30_000,
+    });
+    assert.equal(result.verdict, "survived");
+    assert.equal(result.exitCode, 1);
   });
 
   void it("prevents writes through the overlay from modifying the original workspace", async (t) => {
