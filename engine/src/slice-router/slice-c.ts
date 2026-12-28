@@ -91,11 +91,12 @@ const ledger =
   };
 const retro =
   (command: string): Handler =>
-  (argv, scope) =>
+  (argv, scope, ctx) =>
     runRetroUpstream(command, argv, {
       cwd: scope.cwd,
       assetsPath: scope.assetsPath,
       env: scope.env,
+      skillVersion: ctx.skillVersion ?? installedVersion(),
     });
 
 const HANDLERS: Record<SliceCCommand, Handler> = {

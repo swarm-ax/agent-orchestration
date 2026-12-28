@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { guardDefer, isWriteGuardOutput } from "../../../tooling/parity/write-guard.ts";
+import { backlogMicros } from "../../backlog/timestamp.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 
 export { guardDefer };
@@ -136,11 +137,31 @@ function isSelectAutoRunId(args: readonly string[] | undefined): boolean {
   );
 }
 
+// Anchored at the start of a ledger line, so an object nested in another row never matches.
+const RESERVATION = pythonRegex(
+  String.raw`^((?:file [0-7]+ )?\{"ts":"([^"]+)","event":"dispatch",[^{}]*?"expires_at":")([^"]+)`,
+  "gm",
+);
+// Whole seconds and canonical: a fraction or hour 24 is not what either engine writes.
+const SECONDS = pythonRegex(String.raw`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:[0-5]\d\Z`);
+const seconds = (stamp: string): number | null =>
+  SECONDS.test(stamp) ? backlogMicros(stamp) : null;
+
+/** A retro reservation's expiry, masked only when it is exactly two hours after a time of the run. */
+const scrubExpiry = (text: string, { start, end, input }: Ran): string =>
+  text.replaceAll(RESERVATION, (whole: string, head: string, ts: string, expires: string) => {
+    const [made, until] = [seconds(ts), seconds(expires)];
+    if (made === null || until === null || until - made !== 7_200_000_000) return whole;
+    const own = made >= start * 1000 && made <= end * 1000 && !input.includes(expires);
+    return own ? `${head}<ts+2h>` : whole;
+  });
+
 /**
  * Masks the values a run made itself: an id its input does not hold, and a time that is also inside
  * the run (whole seconds). A row whose command derives a later time pins `--now`.
  */
-function scrub(text: string, { start, end, input }: Ran): string {
+function scrub(text: string, ran: Ran): string {
+  const { start, end, input } = ran;
   const own = (value: string): boolean => {
     const then = Date.parse(value);
     return then >= start && then <= end;
@@ -150,7 +171,7 @@ function scrub(text: string, { start, end, input }: Ran): string {
       done.replaceAll(pythonRegex(source, "g"), (value: string) =>
         input.includes(value) || (kind === "time" && !own(value)) ? value : `<${kind}>`,
       ),
-    text,
+    scrubExpiry(text, ran),
   );
 }
 
