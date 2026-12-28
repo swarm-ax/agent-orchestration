@@ -96,6 +96,16 @@ await test("resolveBuildStamp validates inputs and falls back to inputDigest out
   );
 });
 
+await test("engine-release.yml isolates the native build's scriptc cache", () => {
+  const workflow = readFileSync(workflowPath, "utf8");
+  const buildStep =
+    workflow.split("- name: Build the five POSIX targets")[1]?.split("\n      - name:")[0] ?? "";
+  assert.match(
+    buildStep,
+    /export SCRIPTC_CACHE_DIR="\$RUNNER_TEMP\/scriptc-cache"\n\s*trap 'rm -rf -- "\$SCRIPTC_CACHE_DIR"' EXIT\n\s*rm -rf -- "\$SCRIPTC_CACHE_DIR"\n\s*mkdir -- "\$SCRIPTC_CACHE_DIR"[\s\S]*node tooling\/native-build\.ts/u,
+  );
+});
+
 await test("engine-release.yml builds, self-checks, attests, manifests, and publishes the Node bundle", () => {
   const workflow = readFileSync(workflowPath, "utf8");
   const jobs = workflow.split("\njobs:\n")[1] ?? "";

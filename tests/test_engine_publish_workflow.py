@@ -114,7 +114,6 @@ class EnginePublish(unittest.TestCase):
                         build.index("node tooling/native-build.ts linux-x64-gnu"))
         self.assertIn('--coverage-out "$coverage"', build)
         self.assertIn('lowered="$RUNNER_TEMP/native.lowered"', build)
-        self.assertIn("""trap 'rm -f -- "$lowered"' EXIT""", build)
         self.assertIn('--coverage-out "$coverage" --emit-lowered "$lowered"', build)
         self.assertIn("for target in " + " ".join(TARGETS[1:-1]) + "; do", build)
         self.assertIn('--skip-coverage "$coverage" --from-lowered "$lowered"', build)
@@ -125,6 +124,35 @@ class EnginePublish(unittest.TestCase):
         )
         self.assertIn('node tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"', build)
         self.assertEqual(self.verify.count("if: steps.release.outputs.build == 'true'"), 5)
+
+    def test_scriptc_cache_is_clean_and_removed_on_exit(self):
+        build = self.script("Build the five POSIX targets")
+        stub = """
+node() {
+  [[ $(printenv SCRIPTC_CACHE_DIR) == "$RUNNER_TEMP/scriptc-cache" ]] || exit 90
+  if [[ $1 == tooling/native-build.ts && $2 == linux-x64-gnu ]]; then
+    [[ -d $SCRIPTC_CACHE_DIR && -z $(ls -A "$SCRIPTC_CACHE_DIR") ]] || exit 91
+    touch "$SCRIPTC_CACHE_DIR/build-entry" "$RUNNER_TEMP/native.lowered"
+    return "$BUILD_STATUS"
+  fi
+  [[ -f "$SCRIPTC_CACHE_DIR/build-entry" ]]
+}
+"""
+        for status in (0, 42):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                cache = root / "scriptc-cache"
+                cache.mkdir()
+                (cache / "stale").touch()
+                inherited = root / "inherited"
+                inherited.mkdir()
+                (inherited / "keep").touch()
+                result = self.execute(stub + build, root, BUILD_STATUS=str(status),
+                                      SCRIPTC_CACHE_DIR=str(inherited))
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertFalse(cache.exists())
+                self.assertFalse((root / "native.lowered").exists())
+                self.assertTrue((inherited / "keep").is_file())
 
     def test_skip_and_probe_errors(self):
         self.assertIn("LIVE_PUBLISH: ${{ vars.ENGINE_PUBLISH_LIVE == 'true' }}", self.verify)
