@@ -81,7 +81,7 @@ function checkBracketedNetloc(netloc: string): void {
   const bareHost =
     zoneIndex === -1
       ? hostname
-      : hostname.indexOf("%", zoneIndex + 1) === -1
+      : zoneIndex + 1 < hostname.length && hostname.indexOf("%", zoneIndex + 1) === -1
         ? hostname.slice(0, zoneIndex)
         : hostname;
   if (!isIPv6(bareHost)) throw new RangeError("Invalid IPv6 address");

@@ -264,6 +264,8 @@ void test("stripUrlCredentials matches Python for credentials, routes, queries a
     "https://user@[v1.]/x",
     "https://user@[vg.foo]/x",
     "https://user@[fe80::1%25eth0]/x",
+    "https://user@[fe80::1%]/x",
+    "https://user@[fe80::1%a%b]/x",
     "https://user@[1:2:3:4:5:6:7:8:9]/x",
     "https://user@[::g]/x",
     "https://user@[]/x",
