@@ -101,7 +101,9 @@ export function graphql(
 
 export const priorityFields = (body: string): PyObject => {
   try {
-    return issueFields(body);
+    const out = new Map<string, PyJson>();
+    issueFields(body).forEach((v, k) => out.set(k, v));
+    return out;
   } catch (error) {
     if (error instanceof UnsupportedBacklog) return deferNow(error.message);
     throw error;

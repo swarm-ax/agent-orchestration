@@ -110,3 +110,23 @@ export function decisionKeys(
   }
   return keys;
 }
+
+/** `_forge_refs` (orch_item_refs.py): every `repo#n` in `text`, and whether every ref resolved. */
+export function forgeRefs(
+  text: string,
+  fallback: string | undefined,
+  limit: number,
+): { refs: Set<string>; complete: boolean } {
+  const refs = new Set<string>();
+  let complete = true;
+  for (const m of text.replace(MD_LINK, "$1").matchAll(FORGE_REF)) {
+    const repo = forgeRepo(m[1] ?? m[2] ?? fallback ?? "");
+    const [lo = "", hi = lo] = [m[3], m[4]];
+    const [a, b] = [Number(lo), Number(hi)];
+    const bad =
+      lo.length > 10 || hi.length > 10 || repo === undefined || !(0 < a && a <= b && b < 2 ** 31);
+    if (bad || b - a >= limit) complete = false;
+    else for (let n = a; n <= b; n++) refs.add(`${repo}#${n}`);
+  }
+  return { refs, complete };
+}

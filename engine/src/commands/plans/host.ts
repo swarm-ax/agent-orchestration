@@ -27,6 +27,16 @@ export type Host = {
 };
 
 export const FORGE_DEFAULTS = { defaultRepo: undefined, forgeBatch: 100 } as const;
+const DEFAULT_FOLDED = fold(defaultStatePrefixes);
+
+export const defaultHost = (ledger = false): Host => ({
+  prefixes: defaultStatePrefixes,
+  folded: DEFAULT_FOLDED,
+  unblocks: true,
+  assets: false,
+  ledger,
+  ...FORGE_DEFAULTS,
+});
 
 export function itemGateLedger(env: PlansEnv, assetsPath: string): string | undefined {
   if (hasDroppedGitStateEnv(env.env, []))
@@ -47,14 +57,5 @@ export function checkPolicy(env: PlansEnv): void {
 export function requireHost(env: PlansEnv, opts: { policy: boolean; indexed?: boolean }): Host {
   requireNoAssetsOrLedger(resolve(env.cwd, env.assetsPath), opts.indexed);
   if (opts.policy) checkPolicy(env);
-  const prefixes = defaultStatePrefixes;
-  const folded = fold(prefixes);
-  return {
-    prefixes,
-    folded,
-    unblocks: true,
-    assets: false,
-    ledger: opts.indexed === true,
-    ...FORGE_DEFAULTS,
-  };
+  return defaultHost(opts.indexed === true);
 }

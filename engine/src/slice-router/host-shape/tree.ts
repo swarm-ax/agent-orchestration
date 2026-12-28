@@ -256,8 +256,11 @@ export function observe(
 }
 
 // Python rebuilds these from the ledger; the engine reads and writes none (#1708, decision 2).
+// Python's `_forge_states` also takes `.forge-states.json.lock.sqlite` on read-only runs, while
+// `forge-cache.ts` only locks on write (readers rely on atomic rename).
 const derived = (name: string): boolean =>
-  name.includes("/ledger.jsonl") && name.endsWith("-cache.json");
+  (name.includes("/ledger.jsonl") && name.endsWith("-cache.json")) ||
+  name.endsWith("/.forge-states.json.lock.sqlite");
 
 /**
  * A run with the ids and times it made itself masked, ready to compare with another engine's.
