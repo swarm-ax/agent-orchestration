@@ -3,7 +3,9 @@ import { helpText } from "../commands/shared/help.ts";
 import {
   checkContextChoices,
   contextFlags,
+  expectedObservation,
   expectedRefusal,
+  plainExpected,
   pristine,
 } from "./expected-refusal.ts";
 import { exclusiveObservation, normalizeObserved } from "./observed.ts";
@@ -166,17 +168,18 @@ export function runDispatchCheck(
     );
     if (args.flags.has("--selection"))
       return withArchiveMemo(() => selectionRefusal(args, env, hooks));
-    if (
-      [...args.flags.keys()].some(
-        (name) => name !== "--ref" && name !== "--expected" && name !== "--full",
-      )
-    )
-      deferNow("an observation records a gate");
     const ref = flagValue(args, "--ref");
     const expected = flagValue(args, "--expected");
+    const plain = [...args.flags.keys()].every(
+      (name) => name === "--ref" || name === "--expected" || name === "--full",
+    );
+    const rung = plainExpected(args, ref, expected);
+    if (!plain && rung === undefined) deferNow("an observation records a gate");
     if (args.positionals.length > 0 || ref === undefined || expected === undefined) {
       deferNow("argparse decides");
     }
+    if (rung !== undefined && !pristine(env)) return expectedObservation(args, ref, rung, env);
+    if (!plain) deferNow("an observation records a gate");
     if (!pristine(env)) deferNow("state on disk");
     if (!isAscii(ref)) deferNow("non-ASCII ref");
     if (pyStrip(ref) === "" || !isPrintable(ref)) {
