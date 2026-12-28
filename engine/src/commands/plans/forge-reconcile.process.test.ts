@@ -1,0 +1,107 @@
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import test from "node:test";
+
+import type { Exec } from "../../core/git-exec.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { LATER, none, NOW, OLD, OPTIONS, reply, sandbox } from "./forge-harness.process.test.ts";
+import { reconcileIssueSignatures } from "./forge-reconcile.ts";
+
+const SIG = "hold:land-check:ci";
+const marker = `<!-- orch:friction-signature ${SIG} -->`;
+const page = (nodes: unknown[], endCursor: string | null = null) => ({
+  nodes,
+  pageInfo: { hasNextPage: endCursor !== null, endCursor },
+});
+
+void test("reconcile stores signatures, closes vanished ones and pages both searches", (t) => {
+  const cache =
+    `{"o/r": {"1": {"state": "open", "signatures": ["${SIG}"], "ts": "${OLD}"}, ` +
+    `"2": {"state": "closed", "ts": "${OLD}"}, "3": {"state": "open", "ts": "${LATER}"}}}\n`;
+  const queries: string[][] = [];
+  const open = { number: 3, issueState: "OPEN", createdAt: OLD, body: marker };
+  const shut = { number: 7, issueState: "CLOSED", createdAt: OLD, closedAt: OLD, body: marker };
+  const exec: Exec = ({ args }) => {
+    queries.push(args.slice(10));
+    if (queries.length === 1)
+      return reply({
+        data: { repository: { issues: page([open], "a") }, search: page([], "s") },
+      });
+    if (queries.length === 2)
+      return reply({
+        data: {
+          repository: { issues: page([{ number: 9, createdAt: null, body: marker }]) },
+        },
+      });
+    return reply({ data: { repository: { __typename: "Repository" }, search: page([shut]) } });
+  };
+  const { ctx, read } = sandbox(t, exec, cache);
+  const missing = reconcileIssueSignatures(ctx, OPTIONS, NOW, ["o/r"], "2026-11-01");
+  assert.deepEqual([...missing], []);
+  const search =
+    'search=repo:o/r is:issue is:closed in:body "orch:friction-signature" closed:>=2026-11-01';
+  assert.deepEqual(queries, [
+    ["-f", search],
+    ["-f", "cursor=a"],
+    ["-f", search, "-f", "searchCursor=s"],
+  ]);
+  assert.equal(
+    read(),
+    `{"o/r": {"1": {"state": "closed", "ts": "${NOW.iso}"}, ` +
+      `"2": {"state": "closed", "ts": "${OLD}", "signature_unverified": false}, ` +
+      `"3": {"state": "open", "ts": "${LATER}"}, ` +
+      `"9": {"state": "open", "created_at": null, "signatures": ["${SIG}"], "priority_fields": {}, "ts": "${NOW.iso}"}, ` +
+      `"7": {"state": "closed", "created_at": "${OLD}", "closed_at": "${OLD}", "signatures": ["${SIG}"], "ts": "${NOW.iso}"}}}\n`,
+  );
+});
+
+void test("reconcile reports an unreadable forge and an unavailable search", (t) => {
+  const exec: Exec = ({ args }) =>
+    args.includes("name=down")
+      ? { kind: "timeout" }
+      : reply({
+          data: { repository: { issues: page([]) }, search: null },
+          errors: [{ path: ["search"] }],
+        });
+  const { ctx, path } = sandbox(t, exec);
+  assert.deepEqual(
+    [...reconcileIssueSignatures(ctx, OPTIONS, NOW, ["o/up", "o/down"], "2026-11-01")],
+    [
+      "forge reconciliation incomplete for o/down",
+      "closed issue search unavailable for o/up; run orch.py board --reconcile --forge-repo o/up",
+    ],
+  );
+  assert.equal(existsSync(path), false);
+});
+
+void test("an unreadable cache defers before the forge", (t) => {
+  const { ctx, path } = sandbox(t, none, "{}");
+  chmodSync(path, 0);
+  if (process.getuid?.() !== 0)
+    assert.throws(
+      () => reconcileIssueSignatures(ctx, OPTIONS, NOW, ["o/r"]),
+      pythonRegex("unreadable"),
+    );
+  rmSync(path);
+  mkdirSync(path);
+  assert.throws(() => reconcileIssueSignatures(ctx, OPTIONS, NOW, ["o/r"]), pythonRegex("regular"));
+});
+
+void test("reconcile rewrites a known repo under the cache lock", (t) => {
+  const exec: Exec = () => reply({ data: { repository: { issues: page([]) } } });
+  const { ctx, path, read } = sandbox(t, exec, '{"o/r": {}}');
+  reconcileIssueSignatures(ctx, OPTIONS, NOW, ["o/r"]);
+  assert.equal(read(), '{"o/r": {}}\n');
+  assert.equal(existsSync(path + ".lock.sqlite"), true);
+});
+
+void test("reconcile rejects an entry date before the forge and the lock", (t) => {
+  const cache = '{"o/r": {"1": {"state": "gone", "ts": "2026-12-28"}}}';
+  const { ctx, path, read } = sandbox(t, none, cache);
+  assert.throws(
+    () => reconcileIssueSignatures(ctx, OPTIONS, NOW, ["o/r"]),
+    pythonRegex("timestamp"),
+  );
+  assert.equal(read(), cache);
+  assert.equal(existsSync(path + ".lock.sqlite"), false);
+});

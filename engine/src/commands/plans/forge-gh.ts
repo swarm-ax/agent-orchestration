@@ -71,7 +71,7 @@ function runGh(
 
 /** `_github_graphql`: the repository's nodes, or nothing when the forge does not answer. A
  * `combined` query keeps its open issues when only its closed-issue search failed. */
-function graphql(
+export function graphql(
   ctx: ForgeContext,
   options: ForgeOptions,
   repo: string,
@@ -99,7 +99,7 @@ function graphql(
   return nodes;
 }
 
-const priorityFields = (body: string): PyObject => {
+export const priorityFields = (body: string): PyObject => {
   try {
     return issueFields(body);
   } catch (error) {
