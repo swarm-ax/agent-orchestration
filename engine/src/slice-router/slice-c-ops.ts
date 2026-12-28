@@ -3,11 +3,21 @@ import { realpathSync } from "node:fs";
 import { probeCodex } from "../commands/assets/entry-probe-live.ts";
 import { runFollowups, runProbeCommand } from "../commands/assets/entry.ts";
 import { runStatusCommand, statusLockTimeoutMs } from "../commands/assets/status.ts";
+import { landCheckCmd } from "../commands/landing/entry-p9b.ts";
 import { ASSETS_ENV } from "../core/entry.ts";
 import { defer, type Handler } from "./slice-c-base.ts";
 
 export { runWorktrees } from "../commands/worktrees/entry.ts";
 export { ops, runProdCheck } from "./slice-ops.ts";
+
+export const landCheck: Handler = (argv, { cwd, env, home, assetsPath }, ctx) => {
+  const vars = ctx.assetsPath === undefined ? env : { ...env, [ASSETS_ENV]: assetsPath };
+  return landCheckCmd(["land-check", ...argv], {
+    cwd,
+    home,
+    env: ctx.home === undefined ? vars : { ...vars, HOME: home },
+  });
+};
 
 export const status: Handler = (argv, { cwd, env, home, assetsPath }, ctx) => {
   const timeout = statusLockTimeoutMs(env.AO_ASSETS_LOCK_WAIT_SECONDS);

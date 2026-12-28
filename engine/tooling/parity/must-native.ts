@@ -52,6 +52,7 @@ import { isWriteGuardOutput } from "./write-guard.ts";
 export type Row = {
   args: string[];
   expect: string;
+  exitCode?: number;
   stage?: number;
   launcher?: true | "handled";
   freshHost?: true;
@@ -114,7 +115,13 @@ function failure(row: Row, done: Done, outcome: Outcome): string | undefined {
   }
   if (done.status === 97) return "fell to Python (exit 97)";
   const allowed =
-    expected(row) === "handled: refusal" ? [1, 2] : row.args[0] === "defer" ? [0, 5] : [0];
+    expected(row) === "handled" && row.exitCode !== undefined
+      ? [row.exitCode]
+      : expected(row) === "handled: refusal"
+        ? [1, 2]
+        : row.args[0] === "defer"
+          ? [0, 5]
+          : [0];
   if (!allowed.includes(done.status))
     return `binary error: exit ${done.status}, not ${allowed.join(" or ")}`;
   if (expected(row) === "handled: refusal" && !refusal(outcome))
