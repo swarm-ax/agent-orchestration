@@ -6,10 +6,13 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
+import time
 import unittest
 
 from tests._isolation import isolate_module
@@ -431,6 +434,52 @@ class TwoEnginePullRequests(unittest.TestCase):
                     code, lines = self.batch(*markers)
                     self.assertEqual(code, 1, lines)
                     self.assertTrue(any("guarded changes require exactly one new fragment" in line for line in lines), lines)
+
+
+class CheckoutStallGuard(unittest.TestCase):
+    """actions/checkout's git inherits these variables; an aborted fetch is retried and then fails the job."""
+
+    def test_required_workflows_set_the_low_speed_guard_for_every_job(self):
+        for name in FIRST_JOBS:
+            with self.subTest(workflow=name):
+                block = re.search(r"(?m)^env:\n((?:  .*\n)+)", text(name))
+                self.assertIsNotNone(block)
+                for key, value in (("GIT_HTTP_LOW_SPEED_LIMIT", "1000"), ("GIT_HTTP_LOW_SPEED_TIME", "30")):
+                    self.assertEqual(re.findall(rf'(?m)^\s*{key}: (.+)$', text(name)), [f'"{value}"'])
+                    self.assertIn(f'  {key}: "{value}"\n', block[1])
+
+    @unittest.skipUnless(shutil.which("git"), "git is required")
+    def test_git_aborts_a_stalled_http_transfer(self):
+        listener = socket.create_server(("127.0.0.1", 0))
+        accepted, done = [], threading.Event()
+
+        def stall():
+            try:
+                connection, _ = listener.accept()
+            except OSError:
+                return
+            with connection:
+                accepted.append(True)
+                done.wait(30)
+
+        server = threading.Thread(target=stall, daemon=True)
+        server.start()
+        try:
+            env = {key: value for key, value in os.environ.items() if not key.lower().endswith("_proxy")}
+            env |= {"GIT_HTTP_LOW_SPEED_LIMIT": "1000", "GIT_HTTP_LOW_SPEED_TIME": "2", "GIT_TERMINAL_PROMPT": "0"}
+            url = f"http://127.0.0.1:{listener.getsockname()[1]}/repo.git"
+            started = time.monotonic()
+            result = subprocess.run(["git", "ls-remote", url], env=env, capture_output=True, text=True,
+                                    timeout=20, check=False)
+            elapsed = time.monotonic() - started
+        finally:
+            done.set()
+            listener.close()
+            server.join(5)
+        self.assertTrue(accepted)
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertLess(elapsed, 10, result.stderr)
+        self.assertRegex(result.stderr, "(?i)too slow|timed out")
 
 
 if __name__ == "__main__":
