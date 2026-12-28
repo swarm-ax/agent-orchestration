@@ -6,7 +6,7 @@ import * as models from "../reviewer-selection/entry.ts";
 import { deferStamp, stampNow } from "./defer-gate-digest.ts";
 import { loadDeferHost } from "./defer-gate-host.ts";
 import { gateRepo, isSharedDefer, precheckGate } from "./defer-gate-io.ts";
-import { checkDeferWriter, deferGatePorts, recordGate, type Gate } from "./defer-gate-ports.ts";
+import { GATE_RECORD_WARNING, deferGatePorts, recordGate, type Gate } from "./defer-gate-ports.ts";
 import { isAssetsTargetError, recordResumeFollowup } from "./defer-hold-io.ts";
 import { validAfter, validateNeeds, yamlStr } from "./defer-needs.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
@@ -90,7 +90,6 @@ function holdCommit(call: UserHoldCall, env: RoutingEnv): RoutingResult {
     call.argv,
   );
   const gateNotes: string[] = [];
-  checkDeferWriter(ledger, written.assets, env);
   const ports = deferGatePorts(ledger, written.assets, env, gateNotes);
   const base = (name: string): Gate => ({
     gate: name,
@@ -101,8 +100,14 @@ function holdCommit(call: UserHoldCall, env: RoutingEnv): RoutingResult {
     retryAfter: null,
     grants: new Map(),
   });
-  recordGate(ports, { ...base("defer"), manual: "override" }, null);
-  recordGate(ports, base("defer-work"), { reason: "owner-hold", followups: written.followups });
+  try {
+    recordGate(ports, { ...base("defer"), manual: "override" }, null);
+    recordGate(ports, base("defer-work"), { reason: "owner-hold", followups: written.followups });
+  } catch (error) {
+    if (error instanceof models.Defer || isSharedDefer(error) !== undefined)
+      gateNotes.push(GATE_RECORD_WARNING);
+    else throw error;
+  }
   const fuMsg =
     written.status === "in_place"
       ? "follow-up in place: schedule its wakeup"

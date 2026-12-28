@@ -3,22 +3,35 @@ import { pyRepr } from "../core/entry.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
+import { deferNow } from "./types.ts";
 
 const TIERS = new Set(["T1", "T2", "T3", "T4"]);
-const ISO_DATE = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
+const ISO_DATE = pythonRegex(String.raw`^([0-9]{4})-([0-9]{2})-([0-9]{2})\Z`);
 const ISO_DT = pythonRegex(
-  String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,6})?)?(?:Z|[+-][0-9]{2}:[0-9]{2})?\Z`,
+  String.raw`^([0-9]{4})-([0-9]{2})-([0-9]{2})[T ]([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.[0-9]{1,6})?)?(?:Z|([+-])([0-9]{2}):([0-9]{2}))?\Z`,
 );
+const COMPACT_OR_WEEK_ISO = pythonRegex(String.raw`^[0-9]{4}(?:[0-9]{4}|-?W[0-9]{2})`);
 
 export const yamlStr = (v: YamlValue | undefined): string => (typeof v === "string" ? v : "");
+
+function validCalendarDate(y: number, m: number, d: number): boolean {
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
 
 export function validAfter(raw: string): boolean {
   const s = raw.trim();
   if (s === "") return false;
-  if (ISO_DATE.test(s)) return !Number.isNaN(Date.parse(`${s}T23:59:59+00:00`));
-  return (
-    ISO_DT.test(s) && !Number.isNaN(Date.parse(s.endsWith("Z") ? `${s.slice(0, -1)}+00:00` : s))
-  );
+  const date = ISO_DATE.exec(s);
+  if (date !== null) return validCalendarDate(Number(date[1]), Number(date[2]), Number(date[3]));
+  const dt = ISO_DT.exec(s);
+  if (dt === null)
+    return COMPACT_OR_WEEK_ISO.test(s) ? deferNow("--after format needs Python") : false;
+  if (!validCalendarDate(Number(dt[1]), Number(dt[2]), Number(dt[3]))) return false;
+  if (Number(dt[4]) > 23 || Number(dt[5]) > 59 || Number(dt[6] ?? "0") > 59) return false;
+  if (dt[8] !== undefined && (Number(dt[8]) > 23 || Number(dt[9]) > 59)) return false;
+  return true;
 }
 
 function modelIndex(catalog: models.Catalog) {
@@ -115,6 +128,8 @@ function validateProviderNeeds(
       yamlStr(p.get("id")) !== "" &&
       models.norm(yamlStr(p.get("id"))) === models.norm(pidRaw),
   );
+  if (prov === undefined && list.some((p) => p instanceof Map && p.has("aliases")))
+    deferNow("provider alias in --needs");
   const canonPid = prov === undefined ? pidRaw : yamlStr(prov.get("id"));
   if (prov === undefined)
     notes.push(`note: provider ${pidRaw} is not in assets.yaml (unlisted providers default to ok)`);

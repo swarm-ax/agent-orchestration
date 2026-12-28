@@ -311,6 +311,23 @@ const cases: Case[] = [
     exit: 0,
   },
   {
+    name: "user-hold rejects nonexistent calendar date 2027-02-29",
+    args: ["--ref", "PR-63", "--user-hold", "--needs", "T3", "--after", "2027-02-29"],
+    exit: 1,
+  },
+  {
+    name: "user-hold defers compact ISO date 20270105",
+    args: ["--ref", "PR-64", "--user-hold", "--needs", "T3", "--after", "20270105"],
+    defers: true,
+  },
+  {
+    name: "user-hold defers aliased provider in --needs",
+    args: ["--ref", "PR-65", "--user-hold", "--needs", "provider:opus/T3"],
+    assets:
+      "version: 1\nproviders:\n  - id: claude\n    status: ok\n    aliases:\n      claude-local: [opus]\n",
+    defers: true,
+  },
+  {
     name: "--plan defers",
     args: ["--ref", "PR-62", "--plan", "p.md", ...WORKER, "--available", KNOWN],
     defers: true,
