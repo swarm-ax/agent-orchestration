@@ -184,6 +184,11 @@ const cases: Case[] = [
   {
     name: "assets",
     change: add(assets, "preferences:\n  selection:\n    receipt_ttl_hours: 12\n"),
+    expect: "answer",
+  },
+  {
+    name: "assets selection preference",
+    change: add(assets, "preferences:\n  selection:\n    calibration: advisory\n"),
     expect: { reason: "a selection preference", exit: 0 },
   },
   { name: "assets comment", change: add(assets, "# note\n"), expect: "answer" },

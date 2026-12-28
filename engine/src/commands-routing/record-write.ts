@@ -7,12 +7,13 @@ import type { Row } from "../commands/review/projection.ts";
 import { reviewWriter } from "../commands/review/review-append.ts";
 import { underReviewsLock } from "../commands/review/reviews-lock.ts";
 import type { TailInvalidates } from "../commands/review/tail-guard.ts";
-import type { SelectHost } from "./select-host.ts";
+import { withGatesLock, type SelectHost } from "./plan-gate.ts";
 import { conflictDefer, type RoutingEnv } from "./types.ts";
 
 export type Target = {
   companion?: Row | undefined;
   ledger: string;
+  gatesIndex?: string | undefined;
   assetsPath: string;
   assets: SelectHost["assets"];
   env: Readonly<Record<string, string | undefined>>;
@@ -22,8 +23,19 @@ export type Target = {
   attempt?: number | undefined;
 };
 
-/** `false` when the append broke off after it began, which Python reports and does not retry. */
-export function append(target: Target, row: Row, run: string | undefined): boolean {
+/** Acquires `.reviews.lock.sqlite` for a cap refusal when `--ref` and `--run-id` are set. */
+export function verifyUnderReviewsLock(ledger: string, journal: ReadJournal): void {
+  const real = realpathSync.native(ledger);
+  const changed = underReviewsLock(real, undefined, () =>
+    journal.verify() ? undefined : "the host changed meanwhile",
+  );
+  if (changed !== undefined) conflictDefer(changed);
+}
+export function append(
+  target: Target,
+  row: Row,
+  run: string | undefined,
+): { ok: boolean; gateWarning: boolean } {
   const { ledger, assetsPath, env, journal, invalidates } = target;
   const file = journal.readFile(assetsPath);
   if (file.kind !== "file") return conflictDefer("the host changed meanwhile");
@@ -46,23 +58,25 @@ export function append(target: Target, row: Row, run: string | undefined): boole
       undefined,
       target.companion,
     );
+  // Acquire gates.json.lock.sqlite while holding .reviews.lock.sqlite, matching Python's lock order.
+  const lockAndWrite = () => withGatesLock(target.gatesIndex, checkAndWrite);
   try {
     target.hooks?.beforeLock?.(target.attempt ?? 0);
-    const held =
+    const done =
       run === undefined
-        ? checkAndWrite()
+        ? lockAndWrite()
         : underReviewsLock(realpathSync.native(ledger), undefined, () => {
             const start = target.hooks?.onLockMs === undefined ? 0 : globalThis.performance.now();
             try {
-              return checkAndWrite();
+              return lockAndWrite();
             } finally {
               target.hooks?.onLockMs?.(globalThis.performance.now() - start);
             }
           });
-    if (held !== undefined) conflictDefer(held);
-    return true;
+    if (done.value !== undefined) conflictDefer(done.value);
+    return { ok: true, gateWarning: done.gateWarning };
   } catch (error) {
     if (!(error instanceof AppendFailed)) throw error;
-    return false;
+    return { ok: false, gateWarning: false };
   }
 }

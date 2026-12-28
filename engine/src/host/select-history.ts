@@ -147,13 +147,21 @@ function selectionLabel(
   label: string,
   subject: { repo: string; ref: string; identity: PlainObject },
   round: boolean,
-): "skip" | "uncertain" | undefined {
+): "round" | "skip" | "uncertain" | undefined {
   if (!portedRef(label)) return;
   if (
     row.ref_identity !== undefined &&
     !sameIdentity(row.ref_identity, refIdentity(subject.repo, label))
   )
     return;
+  if (
+    plainLocal(subject.ref) &&
+    subject.identity.kind === "local" &&
+    subject.identity.external === undefined &&
+    row.ref_identity === undefined &&
+    label === subject.ref
+  )
+    return round ? "round" : "skip";
   if (
     plainLocal(subject.ref) &&
     plainLocal(label) &&

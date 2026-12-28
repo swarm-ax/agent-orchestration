@@ -94,7 +94,42 @@ export type Ran = {
   input: string;
   exactStart?: number;
   previous?: Tree;
+  args?: readonly string[];
 };
+
+const AUTO_RUN_ID_FIELD = pythonRegex(
+  String.raw`(?<="(?:run_id|selection)": ?")[0-9a-f]{32}(?=")`,
+  "g",
+);
+const AUTO_SELECTION_FLAG = pythonRegex(String.raw`(?<=--selection[ =])[0-9a-f]{32}\b`, "g");
+
+/** True only for `select` invocations whose effective `--run-id` flag is `auto`. */
+function isSelectAutoRunId(args: readonly string[] | undefined): boolean {
+  if (args === undefined) return false;
+  let command: string | undefined;
+  let runId: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    if (arg === "--") break;
+    if (command === undefined) {
+      if (arg === "--harness") {
+        i++;
+        continue;
+      }
+      if (arg.startsWith("--harness=")) continue;
+      command = arg;
+      if (command !== "select") return false;
+      continue;
+    }
+    if (arg === "--run-id") {
+      runId = args[i + 1];
+      i++;
+    } else if (arg.startsWith("--run-id=")) {
+      runId = arg.slice("--run-id=".length);
+    }
+  }
+  return command === "select" && runId === "auto";
+}
 
 /**
  * Masks the values a run made itself: an id its input does not hold, and a time that is also inside
@@ -190,7 +225,7 @@ export function observe(
   const exactStart = Date.now();
   const start = Math.floor(exactStart / 1000) * 1000;
   const outcome = act();
-  const ran = { start, exactStart, end: Date.now(), input, previous };
+  const ran = { start, exactStart, end: Date.now(), input, previous, args };
   return { outcome, files: written(box, checkout, path, pristine), ran };
 }
 
@@ -208,25 +243,36 @@ const derived = (name: string): boolean =>
 export function comparable(run: Run, againstPython: boolean): Pick<Run, "outcome" | "files"> {
   const { outcome, files, ran } = run;
   const hostId = newHostId(run);
+  const autoIds = isSelectAutoRunId(ran.args) ? new Map<string, string>() : undefined;
+  const maskAutoId = (value: string): string => {
+    if (autoIds === undefined || ran.input.includes(value)) return value;
+    const existing = autoIds.get(value);
+    if (existing !== undefined) return existing;
+    const label = `<auto-run-id-${autoIds.size + 1}>`;
+    autoIds.set(value, label);
+    return label;
+  };
+  const maskAuto = (text: string): string =>
+    autoIds === undefined
+      ? text
+      : text.replaceAll(AUTO_SELECTION_FLAG, maskAutoId).replaceAll(AUTO_RUN_ID_FIELD, maskAutoId);
   const file = (name: string, text: string) => {
     const value = comparableFile(name, text, ran);
-    if (hostId === undefined) return value;
+    const masked = name.endsWith(".lock.sqlite") ? value : maskAuto(value);
+    if (hostId === undefined) return masked;
     if (name === fixtureHostId) return "file 600 <host-id>\n";
     if (name.endsWith("/ledger.jsonl"))
-      return value.replaceAll(pythonRegex(`("host_id": ?")${hostId}(")`, "g"), "$1<host-id>$2");
-    return value;
+      return masked.replaceAll(pythonRegex(`("host_id": ?")${hostId}(")`, "g"), "$1<host-id>$2");
+    return masked;
   };
+  const stdout = maskAuto(scrub(outcome.stdout, ran));
+  const stderr = maskAuto(scrub(outcome.stderr, ran));
+  const sortedNames = Object.keys(files)
+    .filter((name) => !(againstPython && derived(name)))
+    .sort();
   return {
-    outcome: {
-      ...outcome,
-      stdout: scrub(outcome.stdout, ran),
-      stderr: scrub(outcome.stderr, ran),
-    },
-    files: Object.fromEntries(
-      Object.entries(files)
-        .filter(([name]) => !(againstPython && derived(name)))
-        .map(([name, text]) => [name, file(name, text)]),
-    ),
+    outcome: { ...outcome, stdout, stderr },
+    files: Object.fromEntries(sortedNames.map((name) => [name, file(name, files[name] ?? "")])),
   };
 }
 
