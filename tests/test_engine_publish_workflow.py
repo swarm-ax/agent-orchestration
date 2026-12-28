@@ -69,7 +69,7 @@ class EnginePublish(unittest.TestCase):
         self.assertIn("permissions: { contents: read, actions: read }", self.verify)
         self.assertNotIn(": write", self.verify)
         self.assertNotIn("gh release create", self.verify)
-        self.assertNotIn("attest-build-provenance", self.verify)
+        self.assertNotIn("actions/attest", self.verify)
         self.assertIn("    needs: verify\n", self.publish)
         gate = (
             "needs.verify.outputs.already_published != 'true' && "
@@ -215,7 +215,7 @@ gh() {
     def test_immutable_attested_release(self):
         self.assertIn('gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag"', self.publish)
         self.assertIn('gh release view "$tag"', self.publish)
-        self.assertEqual(self.publish.count("if: steps.recheck.outputs.already_published == 'false'"), 3)
+        self.assertEqual(self.publish.count("if: steps.recheck.outputs.already_published == 'false'"), 4)
         self.assertIn("actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8", self.publish)
         self.assertIn("subject-path: ${{ runner.temp }}/engine-assets/*", self.publish)
         self.assertLess(self.publish.index("Verified assets changed"), self.publish.index("Verified manifest metadata mismatch"))
@@ -224,6 +224,26 @@ gh() {
         self.assertIn('--target "$GITHUB_SHA" --latest=false', self.publish)
         self.assertNotIn("--clobber", self.workflow)
         self.assertNotIn("gh release delete", self.workflow)
+
+    def test_identity_attestation(self):
+        pin = "- uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1\n"
+        self.assertEqual(self.publish.count(pin), 1)
+        step = self.publish.split(pin)[1].split("\n      - ")[0]
+        predicate = "https://github.com/swarm-ax/agent-orchestration/engine-identity/v1"
+        self.assertEqual(
+            textwrap.dedent(step),
+            textwrap.dedent(f"""\
+                if: steps.recheck.outputs.already_published == 'false'
+                with:
+                  subject-name: engine-identity
+                  subject-digest: sha256:${{{{ needs.verify.outputs.identity }}}}
+                  predicate-type: {predicate}
+                  predicate-path: ${{{{ runner.temp }}}}/engine-assets/manifest.json"""),
+        )
+        self.assertIn("identity: ${{ steps.assets.outputs.identity }}", self.verify)
+        self.assertIn("IDENTITY: ${{ needs.verify.outputs.identity }}", self.publish)
+        self.assertLess(self.publish.index("Verified manifest metadata mismatch"), self.publish.index(pin))
+        self.assertLess(self.publish.index(pin), self.publish.index("gh release create"))
 
     def test_publish_recheck_validates_hash_tag_and_release(self):
         script = """
@@ -314,6 +334,13 @@ node() {
             self.assertIn(json.dumps(manifest, indent=2), (root / "summary").read_text())
             output = dict(line.split("=") for line in (root / "output").read_text().splitlines())
             self.assertEqual(output["verified"], "true")
+            launcher = (ROOT / "skills/agent-orchestration/scripts/orch-launcher.sh").read_text()
+            function = "skill_identity() {" + launcher.split("skill_identity() {")[1].split("\n}\n")[0]
+            shell = subprocess.check_output(
+                ["sh", "-c", function + '\n}\nskill=$1; skill_identity && echo "$id"', "sh",
+                 str(ROOT / "skills/agent-orchestration")], text=True, timeout=30,
+            ).strip()
+            self.assertEqual(output["identity"], shell)
             script = 'gh() { cat fixture.zip; }\n' + self.script("Require the exact seven verified files")
             for case in ("valid", "changed", "missing", "extra"):
                 dest = root / case
@@ -325,7 +352,8 @@ node() {
                         archive.writestr(path.name, path.read_bytes() + (b"x" if case == "changed" else b""))
                     if case == "extra":
                         archive.writestr("other", "unexpected")
-                result = self.execute(script, dest, ARTIFACT_ID="123", EXPECTED=output["digest"])
+                result = self.execute(script, dest, ARTIFACT_ID="123", EXPECTED=output["digest"],
+                                      IDENTITY=output["identity"])
                 self.assertEqual(result.returncode == 0, case == "valid", result.stderr)
 
             for field, bad_value in (
@@ -349,12 +377,17 @@ node() {
                     ordered = ["manifest.json", *sorted(name for name in entries if name.startswith("agent-orchestration-"))]
                     lines = "".join(f"{hashlib.sha256(entries[name]).hexdigest()}  {name}\n" for name in ordered)
                     recomputed_digest = hashlib.sha256(lines.encode()).hexdigest()
-                    result = self.execute(script, dest, ARTIFACT_ID="123", EXPECTED=recomputed_digest)
+                    result = self.execute(script, dest, ARTIFACT_ID="123", EXPECTED=recomputed_digest,
+                                          IDENTITY=output["identity"])
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("Verified manifest metadata mismatch", result.stdout + result.stderr)
 
             bad_hash_dir = root / "bad-source-hash"
             bad_hash_dir.mkdir()
             shutil.copy(root / "valid" / "fixture.zip", bad_hash_dir / "fixture.zip")
-            result = self.execute(script, bad_hash_dir, SOURCE_HASH="not-hex", ARTIFACT_ID="123", EXPECTED=output["digest"])
+            result = self.execute(script, bad_hash_dir, SOURCE_HASH="not-hex", ARTIFACT_ID="123",
+                                  EXPECTED=output["digest"], IDENTITY=output["identity"])
+            self.assertNotEqual(result.returncode, 0)
+            result = self.execute(script, bad_hash_dir, ARTIFACT_ID="123", EXPECTED=output["digest"],
+                                  IDENTITY="not-hex")
             self.assertNotEqual(result.returncode, 0)

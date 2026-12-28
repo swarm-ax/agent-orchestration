@@ -12,6 +12,7 @@ const DOWNLOADS = `https://github.com/${REPOSITORY}/releases/download`;
 const ATTESTATIONS = `https://api.github.com/repos/${REPOSITORY}/attestations`;
 /** The publisher attests the `manifest.json` of the content release as the predicate of this type. */
 export const PREDICATE_TYPE = `https://github.com/${REPOSITORY}/engine-identity/v1`;
+const STATEMENT_TYPE = "https://in-toto.io/Statement/v1";
 const PAYLOAD_TYPE = "application/vnd.in-toto+json";
 const MARKER = pythonRegex("\\A[0-9a-f]{12,64}\\Z");
 const VERSION_LINE = pythonRegex('\\A  version: *"([0-9.]+)" *\\Z');
@@ -71,11 +72,23 @@ export function skillFingerprint(skill: string): { version: string; fingerprint:
   return { version, fingerprint: createHash("sha256").update(text).digest("hex") };
 }
 
-/** A Fulcio extension `1.3.6.1.4.1.57264.1.<field>` that holds `text`, in DER. */
+/** One DER value: its tag, its minimal definite length (long form from 128 bytes) and its content. */
+function der(tag: number, content: Buffer): Buffer {
+  const { length } = content;
+  const octets: number[] = [];
+  for (let rest = length; rest > 0; rest = Math.floor(rest / 256)) octets.unshift(rest % 256);
+  const size = length < 128 ? [length] : [0x80 | octets.length, ...octets];
+  return Buffer.concat([Buffer.from([tag, ...size]), content]);
+}
+
+/**
+ * A Fulcio extension `1.3.6.1.4.1.57264.1.<field>` that holds `text`, in DER. A certificate is
+ * searched for these exact bytes and its lengths are never decoded, so a truncated, padded or
+ * wrong length there does not match.
+ */
 function extension(field: number, text: string): Buffer {
-  const value = Buffer.from(text);
   const oid = [0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x83, 0xbf, 0x30, 0x01, field];
-  return Buffer.concat([Buffer.from([...oid, 0x04, value.length + 2, 0x0c, value.length]), value]);
+  return Buffer.concat([Buffer.from(oid), der(0x04, der(0x0c, Buffer.from(text)))]);
 }
 
 /**
@@ -153,6 +166,14 @@ export async function resolveEngine(
     // Other workflows can attest the same subject, so one bad signature does not hide a good one.
     const statement = signedStatement(claim, trust);
     if (statement === undefined) continue;
+    if (
+      at(statement, "_type") !== STATEMENT_TYPE ||
+      at(statement, "predicateType") !== PREDICATE_TYPE
+    )
+      throw new InstallError(
+        "provenance",
+        `A signed answer for ${fingerprint} is not an identity statement`,
+      );
     const subjects = list(at(statement, "subject"));
     if (!subjects.some((subject) => at(subject, "digest", "sha256") === fingerprint))
       throw new InstallError("provenance", `A signed answer is not for ${fingerprint}`);

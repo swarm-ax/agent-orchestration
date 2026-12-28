@@ -16,6 +16,7 @@ jobs:
       source_hash: ${{ steps.release.outputs.source_hash }}
       digest: ${{ steps.assets.outputs.digest }}
       artifact: ${{ steps.upload.outputs.artifact-id }}
+      identity: ${{ steps.assets.outputs.identity }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -156,6 +157,14 @@ jobs:
             cat "$ASSETS/manifest.json"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+          # The resolver asks for this digest, so it comes from the resolver's own function.
+          identity=$(node --input-type=module <<'JS'
+          import { skillFingerprint } from "./engine/src/installer/fingerprint.ts";
+          console.log(skillFingerprint("skills/agent-orchestration").fingerprint);
+          JS
+          )
+          [[ "$identity" =~ ^[0-9a-f]{64}$ ]]
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
           cd "$ASSETS" || exit 1
           digest=$(sha256sum manifest.json agent-orchestration-* | sha256sum | cut -d' ' -f1)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
@@ -211,8 +220,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_ID: ${{ needs.verify.outputs.artifact }}
           EXPECTED: ${{ needs.verify.outputs.digest }}
+          IDENTITY: ${{ needs.verify.outputs.identity }}
         run: |
           [[ "$SOURCE_HASH" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$IDENTITY" =~ ^[0-9a-f]{64}$ ]]
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           cd "$RUNNER_TEMP" || exit 1
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > assets.zip
@@ -232,6 +243,14 @@ jobs:
         if: steps.recheck.outputs.already_published == 'false'
         with:
           subject-path: ${{ runner.temp }}/engine-assets/*
+      # `orch-launcher.sh` looks the engine up by this identity; see engine/src/installer/README.md.
+      - uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
+        if: steps.recheck.outputs.already_published == 'false'
+        with:
+          subject-name: engine-identity
+          subject-digest: sha256:${{ needs.verify.outputs.identity }}
+          predicate-type: https://github.com/swarm-ax/agent-orchestration/engine-identity/v1
+          predicate-path: ${{ runner.temp }}/engine-assets/manifest.json
       - name: Create immutable content release
         if: steps.recheck.outputs.already_published == 'false'
         shell: bash
