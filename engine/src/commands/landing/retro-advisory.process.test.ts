@@ -43,7 +43,7 @@ void test("--operation without --target or --adapter approves locally, then hold
   const { exitCode, stdout } = samePython(fx, [...TWELVE, fx.clean], ["--operation", "merge"]);
   assert.equal(exitCode, 3, stdout);
   assert.ok(stdout.includes(DUE), stdout);
-  assert.ok(stdout.trimEnd().split("\n").at(-1)?.startsWith("held: "), stdout);
+  assert.ok(stdout.trimEnd().split("\n").at(-1)?.startsWith("held: ") === true, stdout);
 });
 
 void test("--write-receipt and one-call --operation merge through an adapter", (t) => {
@@ -166,7 +166,9 @@ void test("the default ledger beside the assets", (t) => {
     writeFileSync(path, lines([friction("P0"), fx.clean]));
     return [];
   });
-  assert.match(stdout, /1 new friction row\(s\), 1 P0\); run .* --assets \S+\n/u);
+  const shown = stdout.split("\n").find((line) => line.startsWith("advisory: retro due")) ?? "";
+  assert.ok(shown.includes("(1 new friction row(s), 1 P0); run "), stdout);
+  assert.ok(shown.includes(" --assets "), stdout);
 });
 
 void test("friction in a closed archive, held by line number", (t) => {

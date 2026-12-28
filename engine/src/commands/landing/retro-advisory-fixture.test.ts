@@ -9,7 +9,7 @@ export type Fixture = ReturnType<typeof setup>;
 
 /** An ISO stamp `hours` before now: `land-check` reads the clock, so no case sits on a limit. */
 export const ago = (hours: number): string =>
-  new Date(Date.now() - hours * 3_600_000).toISOString().replace(/\.\d+Z$/u, "+00:00");
+  `${new Date(Date.now() - hours * 3_600_000).toISOString().slice(0, 19)}+00:00`;
 export const friction = (severity: unknown, extra: Row = {}): Row => ({
   event: "friction",
   repo: "demo",
@@ -53,5 +53,5 @@ export function approves(fx: Fixture, rows: readonly Row[], shown?: string): voi
   assert.equal(exitCode, 0, stdout);
   const lines = stdout.split("\n").filter((line) => line.startsWith("advisory: retro due"));
   if (shown === undefined) assert.deepEqual(lines, []);
-  else assert.ok(lines.length === 1 && lines[0]?.includes(shown), `${shown}\n${stdout}`);
+  else assert.ok(lines.length === 1 && lines[0]?.includes(shown) === true, `${shown}\n${stdout}`);
 }
