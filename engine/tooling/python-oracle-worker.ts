@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { constants as system } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { MessageChannel, receiveMessageOnPort, Worker } from "node:worker_threads";
@@ -42,6 +42,7 @@ const MAX_CALLS = 200;
 const GRACE_MS = 30_000;
 const MAX_EXEC_TEXT = 64 * 1024;
 const MAX_EXEC_TOTAL = 128 * 1024;
+const SHARED_PYTHON = new Set(["PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE"]);
 const COLD_TOKENS = new Set(["--foreground", "daemon", "hook", "operator-turn"]);
 const forcedAtLoad = forced(process.env);
 
@@ -80,13 +81,17 @@ function forced(env: Record<string, string | undefined>): boolean {
   return env.AO_ORACLE_COLD === "1" || env.TEST_ORACLE_COLD === "1";
 }
 
-function findPython(path: string | undefined): string | undefined {
+type Python = { file: string; identity: string };
+
+function findPython(path: string | undefined): Python | undefined {
   for (const dir of (path ?? "").split(delimiter)) {
-    if (!isAbsolute(dir)) return undefined;
+    if (!isAbsolute(dir) || dir.split("/").includes("..")) return undefined;
     const file = join(dir, "python3");
     try {
       accessSync(file, constants.X_OK);
-      if (statSync(file).isFile()) return file;
+      const found = statSync(file);
+      const identity = [realpathSync.native(file), found.dev, found.ino, found.mtimeMs].join(":");
+      if (found.isFile()) return { file, identity };
     } catch {
       continue;
     }
@@ -101,6 +106,40 @@ function resolveCwd(cwd: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function isMissing(path: string): boolean {
+  try {
+    lstatSync(path);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
+function userSiteAbsent(env: OrchOptions["env"]): boolean {
+  if (env.PYTHONNOUSERSITE === "1") return true;
+  const { HOME = "" } = env;
+  if (!isAbsolute(HOME) || HOME.split("/").includes("..")) return false;
+  const home = resolveCwd(HOME);
+  if (home === undefined) return false;
+  const local = join(home, ".local");
+  if (isMissing(local)) return true;
+  try {
+    if (!lstatSync(local).isDirectory()) return false;
+  } catch {
+    return false;
+  }
+  return isMissing(join(local, "lib")) && isMissing(join(local, "local"));
+}
+
+function sharedNeedsCold(env: OrchOptions["env"]): boolean {
+  const names = Object.keys(env).filter((k) => k.startsWith("PYTHON") && env[k] !== undefined);
+  return (
+    env.PYTHONDONTWRITEBYTECODE !== "1" ||
+    names.some((k) => !SHARED_PYTHON.has(k) || env[k] !== "1") ||
+    !userSiteAbsent(env)
+  );
 }
 
 function exceedsExecLimits(argv: readonly string[], { env, script = orch }: OrchOptions): boolean {
@@ -120,9 +159,7 @@ function envNeedsCold(env: OrchOptions["env"], isolated: boolean): boolean {
     env._AO_LAUNCHER_PID !== undefined ||
     env.PYTHONCOERCECLOCALE !== undefined ||
     names.some((k) => k === "" || k.includes("=")) ||
-    (!isolated &&
-      (env.PYTHONDONTWRITEBYTECODE !== "1" ||
-        names.some((k) => k.startsWith("PYTHON") && k !== "PYTHONDONTWRITEBYTECODE")))
+    (!isolated && sharedNeedsCold(env))
   );
 }
 
@@ -172,7 +209,12 @@ function reply(current: Server, timeoutMs: number): string | undefined {
   return typeof received?.message === "string" ? received.message : undefined;
 }
 
-function start(python: string, script: string, locale: Record<string, string>): Server | undefined {
+function start(
+  python: string,
+  script: string,
+  locale: Record<string, string>,
+  key: string,
+): Server | undefined {
   const { port1, port2 } = new MessageChannel();
   const state = new SharedArrayBuffer(12);
   const worker = new Worker(THREAD, {
@@ -188,7 +230,6 @@ function start(python: string, script: string, locale: Record<string, string>): 
     transferList: [port2],
   });
   worker.unref();
-  const key = JSON.stringify([python, script, locale]);
   const current = { key, worker, port: port1, flags: new Int32Array(state), calls: 0, taken: 0 };
   server = current;
   if (reply(current, GRACE_MS) === "ready") return current;
@@ -209,7 +250,7 @@ function acquire({ env, script = orch }: OrchOptions): Server | undefined {
     const died = receiveMessageOnPort(server.port) !== undefined;
     if (died || server.key !== key || server.calls >= MAX_CALLS) closeOrchPythonWorker();
   }
-  return server ?? start(python, script, locale);
+  return server ?? start(python.file, script, locale, key);
 }
 
 function signalName(number: number): NodeJS.Signals | null {
@@ -260,7 +301,8 @@ function ask(current: Server, argv: readonly string[], options: OrchOptions): Or
   const signal = answer.status < 0 ? signalName(-answer.status) : null;
   if (answer.failure === null) return { status, signal, stdout, stderr, warm: true };
   closeOrchPythonWorker();
-  const ended = answer.exited ? { status, signal } : { status: null, signal: "SIGTERM" as const };
+  const cut = answer.failure === "ENOBUFS" && !answer.exited;
+  const ended = cut ? { status: null, signal: "SIGTERM" as const } : { status, signal };
   return failed(answer.failure, { ...ended, stdout, stderr });
 }
 

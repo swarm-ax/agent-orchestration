@@ -4,6 +4,7 @@ from importlib import util
 
 MAX_OUTPUT = 1024 * 1024
 PR_SET_PDEATHSIG = 1
+TERM_GRACE = 2.0
 orch, bridge = sys.argv[1:]
 scripts = os.path.dirname(orch)
 core_path = os.path.join(scripts, "orch_core.py")
@@ -127,6 +128,15 @@ def supervise(pid, handle, pipes, timeout):
     return None, True, output
 
 
+def linger(pid, handle):
+    poller = select.poll()
+    poller.register(0, select.POLLIN)
+    poller.register(handle, select.POLLIN)
+    if any(fd == 0 for fd, _ in poller.poll(TERM_GRACE * 1000)):
+        kill_group(pid)
+        os._exit(1)
+
+
 gc.freeze()
 protocol = os.dup(1)
 os.dup2(2, 1)
@@ -149,11 +159,18 @@ for line in sys.stdin.buffer:
     handle = os.pidfd_open(pid)
     send(b"child %d\n" % pid, pid)
     failure, exited, output = supervise(pid, handle, (out, err), request["timeout"])
-    if failure:
+    graceful = failure == "ETIMEDOUT" and not exited
+    if graceful:
+        os.kill(pid, signal.SIGTERM)
+    elif failure:
+        kill_group(pid)
+    os.close(out)
+    os.close(err)
+    if graceful:
+        linger(pid, handle)
         kill_group(pid)
     status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
-    for fd in (handle, out, err):
-        os.close(fd)
+    os.close(handle)
     reply = {"status": status, "failure": failure, "exited": exited}
     for name, fd in (("out", out), ("err", err)):
         reply[name] = base64.b64encode(output[fd]).decode("ascii")

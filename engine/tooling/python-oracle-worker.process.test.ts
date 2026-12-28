@@ -395,21 +395,129 @@ await test("a non-isolated call writes bytecode exactly when python3 would", () 
 
 await test("arguments and variables too large for execve fail as spawnSync does", () => {
   const at = box("large");
-  const huge = "x".repeat(140_000);
+  const page = Number(which("getconf PAGESIZE")) || 4096;
+  const middle = "x".repeat(140_000);
+  const huge = "x".repeat(Math.max(140_000, 32 * page + 4096));
   const part = "x".repeat(50_000);
   const parts = { BIG_A: part, BIG_B: part, BIG_C: part };
-  for (const [argv, extra, code] of [
-    [[...check, huge], {}, "E2BIG"],
-    [check, { BIG: huge }, "E2BIG"],
-    [check, parts, undefined],
+  for (const [argv, extra] of [
+    [[...check, middle], {}],
+    [check, { BIG: middle }],
+    [[...check, huge], {}],
+    [check, { BIG: huge }],
+    [check, parts],
   ] as const) {
     const options = { cwd: at.cwd, env: { ...at.env, ...extra } };
     const done = spawnSync("python3", ["-I", orch, ...argv], { ...options, encoding: "utf8" });
     const got = same([...argv], options, false);
-    assert.equal((done.error as NodeJS.ErrnoException | undefined)?.code, code);
-    assert.equal((got.error as NodeJS.ErrnoException | undefined)?.code, code);
+    assert.equal(
+      (got.error as NodeJS.ErrnoException | undefined)?.code,
+      (done.error as NodeJS.ErrnoException | undefined)?.code,
+    );
   }
   same(check, { cwd: at.cwd, env: { ...at.env, SMALL: "x".repeat(4096) } });
+});
+
+await test("a PATH entry with `..` or a replaced python3 runs the one spawnSync finds", () => {
+  const at = box("shims");
+  const child = join(at.cwd, "nested/child");
+  mkdirSync(child, { recursive: true });
+  symlinkSync(child, join(at.cwd, "link"));
+  const stub = "#!/bin/sh\necho shim\nexit 7\n";
+  executable(join(at.cwd, "nested"), "python3", stub);
+  const linked = { ...at.env, PATH: `${at.cwd}/link/..:${process.env.PATH}` };
+  assert.equal(same(check, { cwd: at.cwd, env: linked }, false).status, 7);
+  const real = `#!/bin/sh\nexec ${which("command -v python3")} "$@"\n`;
+  const PATH = executable(join(at.cwd, "bin"), "python3", real);
+  same(check, { cwd: at.cwd, env: { ...at.env, PATH } });
+  executable(join(at.cwd, "bin"), "python3", stub);
+  assert.equal(same(check, { cwd: at.cwd, env: { ...at.env, PATH } }, false).status, 7);
+});
+
+await test("a non-isolated call runs usercustomize exactly when python3 would", () => {
+  const version = which(`python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])'`);
+  const custom = box("custom");
+  const site = join(custom.cwd, `.local/lib/python${version}/site-packages`);
+  mkdirSync(site, { recursive: true });
+  writeFileSync(join(site, "usercustomize.py"), 'print("customized")\n');
+  const state = box("state");
+  mkdirSync(join(state.cwd, ".local/state"), { recursive: true });
+  const linked = box("linked-local");
+  symlinkSync(join(custom.cwd, ".local"), join(linked.cwd, ".local"));
+  for (const [at, extra, marked, warm] of [
+    [custom, {}, true, false],
+    [custom, { PYTHONNOUSERSITE: "1" }, false, true],
+    [state, {}, false, true],
+    [linked, {}, true, false],
+    [state, { HOME: undefined }, false, false],
+  ] as const) {
+    const env = { ...at.env, PYTHONDONTWRITEBYTECODE: "1", ...extra };
+    const options = { cwd: at.cwd, env };
+    const done = spawnSync("python3", [orch, ...check], { ...options, encoding: "utf8" });
+    const got = runOrchPython(check, { ...options, isolated: false });
+    assert.equal(done.stdout.startsWith("customized\n"), marked);
+    assert.deepEqual(
+      [got.status, got.signal, got.stdout, got.stderr, got.warm],
+      [done.status, done.signal, done.stdout, done.stderr, warm && warmHost],
+    );
+  }
+});
+
+await test("a timeout keeps the answer of a SIGTERM handler", () => {
+  const program = `
+import signal, subprocess, sys, time
+mode = sys.argv[1]
+child = subprocess.Popen(["sleep", "3"]) if mode == "grandchild" else None
+def stop(*_):
+    time.sleep(0.2)
+    if mode == "loud":
+        print("late", flush=True)
+    sys.exit(43 if child and child.poll() is None else 42)
+signal.signal(signal.SIGTERM, stop)
+print("before", flush=True)
+time.sleep(20)
+`;
+  const at = scripted("handler", program);
+  for (const [mode, status] of [
+    ["quiet", 42],
+    ["loud", 120],
+    ["grandchild", 43],
+  ] as const) {
+    const options = { cwd: at.cwd, env: at.env };
+    const done = spawnSync("python3", ["-I", at.script, mode], {
+      ...options,
+      encoding: "utf8",
+      timeout: 1500,
+    });
+    const got = runOrchPython([mode], { ...at, timeoutMs: 1500 });
+    assert.deepEqual(
+      [got.status, got.signal, got.stdout, got.stderr, got.warm],
+      [done.status, done.signal, done.stdout, done.stderr, warmHost],
+    );
+    assert.deepEqual([done.status, done.signal, done.stdout], [status, null, "before\n"]);
+    assert.equal((got.error as NodeJS.ErrnoException).code, "ETIMEDOUT");
+    assert.equal((done.error as NodeJS.ErrnoException).code, "ETIMEDOUT");
+  }
+});
+
+await test("a command that ignores SIGTERM is killed with its children", async () => {
+  if (!warmHost) return;
+  const program = `
+import os, signal, subprocess, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+child = subprocess.Popen(["sleep", "30"])
+with open("pids.tmp", "w") as out:
+    out.write(f"{os.getpid()} {child.pid} {os.getppid()}")
+os.rename("pids.tmp", "pids")
+time.sleep(30)
+`;
+  const at = scripted("stubborn", program);
+  const got = runOrchPython([], { ...at, timeoutMs: 1500 });
+  assert.deepEqual([got.status, got.signal, got.warm], [null, "SIGKILL", true]);
+  assert.equal((got.error as NodeJS.ErrnoException).code, "ETIMEDOUT");
+  const pids = await written(join(at.cwd, "pids"));
+  assert.equal(pids.length, 3);
+  for (const pid of pids) assert.ok(await gone(pid), `${pid} survived`);
 });
 
 await test("the whole file passes with the kill switch on", () => {
