@@ -546,6 +546,7 @@
   "src/mcp/install.process.test.ts": 4.1,
   "src/mcp/listen.process.test.ts": 6.5,
   "src/mcp/load.process.test.ts": 7.5,
+  "src/mcp/node-mcp.process.test.ts": 9.5,
   "src/mcp/resources.process.test.ts": 1.1,
   "src/mcp/skew.process.test.ts": 0.5,
   "src/outcomes/calibrated-order.process.test.ts": 82.6,

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import process from "node:process";
 
 import { daemonSend } from "./daemon.ts";
-import { pythonSend } from "./proxy.ts";
+import { transportSend } from "./proxy.ts";
 import { createHandler, serveStdio } from "./server.ts";
 import { freshHandler, guardSkew } from "./skew.ts";
 
@@ -49,7 +49,7 @@ export async function runMcp(env: NodeJS.ProcessEnv = process.env): Promise<numb
     const timeout = setting(env, "AO_MCP_CALL_TIMEOUT_MS");
     const started = skillVersion();
     const served = createHandler({
-      send: daemonSend(pythonSend(timeout)),
+      send: daemonSend(transportSend(timeout, env)),
       version: started,
       enabled,
       byteBudget: setting(env, "AO_MCP_BYTE_BUDGET"),
