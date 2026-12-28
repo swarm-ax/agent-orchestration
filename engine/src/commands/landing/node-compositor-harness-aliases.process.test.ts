@@ -49,7 +49,7 @@ const VALID: readonly (readonly [string, Record<string, string>, string])[] = [
   ["one alias in two harnesses", T3, pools("{t3: [route]}", "    aliases: {codex: [route]}\n")],
 ];
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, queue = false) {
   const fx = makeRepoFixture(
     "## Orchestration\n- Repo-name: demo\n- Land: squash merge\n- Review-options: " +
       JSON.stringify({ cross_family_high_risk: true }) +
@@ -67,10 +67,10 @@ function fixture(t: TestContext) {
   const ledger = join(dir, "state", "ledger.jsonl");
   const model = { model: "alpha", family: "a", provider: "first", effort: "high" };
   const range = { repo: "github.com/org/demo", target: TARGET, base, head };
-  const read = JSON.stringify({ ...range, base_ref: "main", draft: false, merge_queue: false });
+  const read = JSON.stringify({ ...range, base_ref: "main", draft: false, merge_queue: queue });
   const adapter = makeAdapter(
     join(dir, "adapter.py"),
-    `op = req["operation"]\nif op == "read": print(${JSON.stringify(read)})\nelif op == "status": print('{"status":"not admitted"}')\nelif op == "merge": print(json.dumps({"status":"merged","sha":"${head}"}))\nelse: sys.exit(2)`,
+    `op = req["operation"]\nopen(${JSON.stringify(join(dir, "calls"))}, "a").write(op + "\\n")\nif op == "read": print(${JSON.stringify(read)})\nelif op == "status": print('{"status":"not admitted"}')\nelif op == "merge": print(json.dumps({"status":"merged","sha":"${head}"}))\nelse: sys.exit(2)`,
   );
   const fetch = "github.com/org/demo";
   appendRow(ledger, {
@@ -171,6 +171,62 @@ for (const [name, assets] of INVALID) {
     assert.deepEqual(state(), before);
   });
 }
+
+/** Every file under the state folder, lock databases included, with its bytes. */
+const stateFiles = (fx: Fixture) =>
+  readdirSync(join(fx.dir, "state")).map((n) => [n, readFileSync(join(fx.dir, "state", n))]);
+
+for (const [writer, merger] of [
+  ["ts", "python"],
+  ["python", "ts"],
+] as const) {
+  void test(`a ${writer} receipt under the T3 thread merges in ${merger}`, (t) => {
+    const fx = fixture(t);
+    writeFileSync(fx.assets, pools("{t3: [route]}"));
+    const env = { ...fx.env, ...T3, AO_NO_DAEMON: "1" };
+    const receipt = join(fx.dir, "state", "receipt.json");
+    const run = (engine: string, args: readonly string[]) => {
+      if (engine === "python") return runPy(args, fx.repo, env);
+      const done = landCheckCmd(args, { cwd: fx.repo, env });
+      assert.ok(done.status === "handled", JSON.stringify(done));
+      return done;
+    };
+    const offers = ["--available", "first:alpha", "--write-receipt", receipt];
+    const written = run(writer, fx.gate.concat(offers));
+    assert.equal(written.exitCode, 0, written.stdout);
+    const merged = run(merger, fx.gate.concat("--receipt", receipt, "--operation", "merge"));
+    assert.equal(merged.exitCode, 0, merged.stdout);
+  });
+}
+
+void test("an invalid overlay beside per-harness aliases defers before any file or lock", (t) => {
+  const fx = fixture(t);
+  writeFileSync(fx.assets, pools("{t3: [route]}") + "harnesses: 5\n");
+  const before = stateFiles(fx);
+  const receipt = join(fx.dir, "state", "receipt");
+  const offers = ["--available", "first:alpha", "--write-receipt", receipt];
+  const args = fx.gate.concat(offers, "--now", "2026-12-25T11:00:00Z");
+  const result = landCheckCmd(args, { cwd: fx.repo, env: { ...fx.env, ...T3 } });
+  assert.equal(result.status, "defer", JSON.stringify(result));
+  assert.deepEqual(stateFiles(fx), before);
+});
+
+void test("--status reads the aliases of --harness before the environment's", (t) => {
+  const fx = fixture(t, true);
+  writeFileSync(fx.assets, pools("{t3: [route]}"));
+  const env = { ...fx.env, ...CODEX, AO_NO_DAEMON: "1" };
+  const receipt = join(fx.dir, "state", "receipt.json");
+  const offers = ["--available", "first:alpha", "--write-receipt", receipt];
+  assert.equal(runPy(fx.gate.concat(offers), fx.repo, env).exitCode, 0);
+  writeFileSync(fx.assets, pools("{t3: [first]}"));
+  const calls = () => readFileSync(join(fx.dir, "calls"), "utf8");
+  const before = calls();
+  const args = fx.gate.concat("--receipt", receipt, "--status");
+  const named = landCheckCmd(["--harness", "t3", "land-check", ...args], { cwd: fx.repo, env });
+  assert.equal(named.status, "defer", JSON.stringify(named));
+  assert.equal(calls(), before);
+  same(fx, args, CODEX);
+});
 
 function roundArgs(fx: Fixture): string[] {
   const item = ["--ref", "item-9", "--result", "clean", "--base", fx.base, "--head", fx.head];
