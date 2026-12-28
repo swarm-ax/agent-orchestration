@@ -84,7 +84,7 @@ function observeJob(suite: string, job: Job): StepObservation {
   const upload = steps.length > 0 && steps.every(({ name }) => name.startsWith("Upload "));
   return {
     suite,
-    role: upload ? "artifact-upload" : "suite",
+    role: upload && !unknown ? "artifact-upload" : "suite",
     conclusion: "failure",
     infrastructure: unknown || steps.length === 0 || noted(LOST),
     oom: noted(/^Process completed with exit code 137\b/u),
@@ -110,7 +110,6 @@ export function scrub(text: string, secrets: readonly string[] = []): string {
   const masked = exact
     .reduce((rest, secret) => rest.replaceAll(secret, "***"), text)
     .replaceAll(/\b(?:gh[pousr]|github_pat)_\w+(?:[.-]\w+)*/gu, "***")
-    .replaceAll(/(\bauthorization:\s*(?:basic|bearer)\s+)[^\s'"]+/giu, "$1***")
-    .replaceAll(/(\bbasic\s+)[A-Za-z0-9+/]{16,}={0,2}/giu, "$1***");
+    .replaceAll(/(\bauthorization:\s*(?:basic|bearer)\s+)[^\s'"]+/giu, "$1***");
   return redact(masked);
 }

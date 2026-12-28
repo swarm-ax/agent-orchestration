@@ -72,6 +72,18 @@ void test("treats OOM, lost runners, cancellations and uploads as retryable", ()
   assert.equal(observeJobs({ typescript: "failure" }, [upload])[0]?.role, "artifact-upload");
 });
 
+void test("keeps infrastructure precedence for an upload job with incomplete evidence", () => {
+  const jobs = [
+    job("typescript / ts-process-queue (1/4)", {
+      steps: [{ name: "Upload isolated recovery evidence", conclusion: "failure" }],
+      annotationsUnavailable: true,
+    }),
+    job("typescript / ts-bridge"),
+  ];
+  assert.equal(decide(BROKEN, jobs), "retry-failed-jobs:infrastructure");
+  assert.equal(decide(BROKEN, jobs, 1), "backoff:infrastructure");
+});
+
 void test("blames a timeout by conclusion or annotation only with complete evidence", () => {
   const notes = ["The job has exceeded the maximum execution time of 25m0s"];
   for (const over of [
@@ -240,7 +252,10 @@ void test("masks passed secrets, authorization headers and token shapes", () => 
   );
   assert.equal(scrub(`Authorization: Basic ${basic}`), "Authorization: Basic ***");
   assert.equal(scrub("authorization: basic eDp5"), "authorization: basic ***");
-  assert.equal(scrub(`sent basic ${basic}`), "sent basic ***");
+  assert.equal(scrub(`sent basic ${basic}`, [basic]), "sent basic ***");
+  assert.equal(scrub(`Proxy-Authorization: BASIC ${basic}`), "Proxy-Authorization: BASIC ***");
+  const prose = "Run basic interoperability checks";
+  assert.equal(scrub(prose), prose);
   assert.equal(scrub("Authorization: bearer abc.def"), "Authorization: bearer ***");
   for (const token of ["ghs_1_head.pay-load.sig", "ghp_abc123", "gho_abc", "github_pat_11_ab"])
     assert.equal(scrub(`token ${token}.`), "token ***.");
