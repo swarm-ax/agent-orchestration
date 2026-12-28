@@ -401,7 +401,6 @@ if wait_file:
         if child.poll() is not None: sys.exit(99)
         if time.monotonic() >= deadline: sys.exit(98)
         time.sleep(0.02)
-    time.sleep(0.05)
 else:
     time.sleep(float(os.environ["AFTER"]))
 if child.poll() is not None: sys.exit(99)
@@ -414,18 +413,32 @@ for (const phase of ["waiting", "streaming"] as const)
     void test(`dispatch-check --observed -: signal ${signal} while ${phase}`, () => {
       const base = realpathSync(mkdtempSync(join(tmpdir(), "dispatch-stdin-")));
       try {
-        const spec: StdinCase = { name: "signal", input: "" };
+        const spec: StdinCase = { name: "signal", input: "", feed: "null" };
         const side = build(spec, join(base, "a"));
         const before = side.state();
         const handedOff = join(base, "handed-off");
+        const bin = join(base, "signal-bin");
+        if (phase === "streaming") {
+          // Mark readiness only after the receiver can take a signal and has the forwarded prefix.
+          mkdirSync(bin);
+          writeFileSync(
+            join(bin, "python3"),
+            `#!/bin/sh
+exec "${python}" -c 'import os, signal
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+assert os.read(0, 1) == b"{"
+open(os.environ["HANDED_OFF"], "w").close()
+while os.read(0, 4096): pass'`,
+            { mode: 0o755 },
+          );
+        }
         const phaseEnv: Record<string, string> =
           phase === "streaming"
             ? {
                 AO_STDIN_WAIT_MS: "150",
                 HANDED_OFF: handedOff,
                 WAIT_FILE: handedOff,
-                REPLAY: "0",
-                PATH: `${recorder(base)}:${process.env.PATH ?? ""}`,
+                PATH: `${bin}:${process.env.PATH ?? ""}`,
               }
             : { AFTER: "0.7" };
         const done = call(side, spec, "", [python, "-c", driver, process.execPath, cli], {
