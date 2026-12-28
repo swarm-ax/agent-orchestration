@@ -4,6 +4,7 @@
 // feed a detector, an event, a capability advisory or usage telemetry defers before any output, and
 // so do implementer reviews, reverts of a qualified attempt and censored wall times.
 // Python's model caches are neither read nor written: a live query recomputes their result.
+import { floatRepr } from "../commands/landing/forge/py-json.ts";
 import { ledgerLines } from "../commands/ledger/reader.ts";
 import { parseEntryLine } from "../host/ledger.ts";
 import {
@@ -300,8 +301,6 @@ function boardSummaryLines(fit: Fit, groups: readonly Group[]): string[] {
   return lines;
 }
 
-const pyFloat = (value: number): string => (Number.isInteger(value) ? `${value}.0` : String(value));
-
 /** Python's `_summary` JSON for a stratum whose sequential cells are empty. */
 function stratumJson(
   fit: Fit,
@@ -320,14 +319,14 @@ function stratumJson(
   const derived = measured.length - recorded;
   const pool =
     typeof provider === "string" && provider !== "" ? JSON.stringify(name(provider)) : "null";
-  const q = known ? pyFloat(estimate.score) : "null";
-  const b = known ? pyFloat(baseline) : "null";
-  const d = known ? pyFloat(estimate.score - baseline) : "null";
-  const w = wall === null ? "null" : pyFloat(wall);
+  const q = known ? floatRepr(estimate.score) : "null";
+  const b = known ? floatRepr(baseline) : "null";
+  const d = known ? floatRepr(estimate.score - baseline) : "null";
+  const w = wall === null ? "null" : floatRepr(wall);
   return (
     `{"provider": ${pool}, "model": ${JSON.stringify(rung)}, "effort": ${JSON.stringify(level)}, ` +
     `"complexity": ${JSON.stringify(name(complexity))}, "risk": ${JSON.stringify(name(risk))}, ` +
-    `"n": 0, "n_eff": ${pyFloat(counts?.weight ?? 0)}, "recorded": ${recorded}, "derived": ${derived}, ` +
+    `"n": 0, "n_eff": ${floatRepr(counts?.weight ?? 0)}, "recorded": ${recorded}, "derived": ${derived}, ` +
     `"quality": ${q}, "baseline": ${b}, "delta": ${d}, "raw_mean": null, "raw_cs": [0.0, 1.0], ` +
     `"residual_cs": [0.0, 1.0], "clean": 0, "fixed": 0, "severe": 0, "wall_seconds_median": ${w}, ` +
     `"wall_censored": false, "active_seconds_median": null, "active_known": 0, "tokens_median": null, ` +
@@ -343,8 +342,9 @@ export function modelStrata(
   board = false,
   json = false,
   asOf?: string,
+  nowUs?: number,
 ): string[] {
-  const now = Date.now() * 1000;
+  const now = nowUs ?? Date.now() * 1000;
   const source = calibrationAssets(input);
   const data = calibrationInputs(input, source, "", "");
   refuseUnported(ledger, now);
@@ -371,8 +371,12 @@ export function modelStrata(
   const fit = calibrationFit(dataset, catalog, settings, now);
   if (json) {
     const strata = groups.map(({ key, measured }) => stratumJson(fit, key, measured));
+    const iso = new Date(now / 1000).toISOString();
+    const fallback = iso.endsWith(".000Z")
+      ? `${iso.slice(0, 19)}+00:00`
+      : `${iso.slice(0, 23)}000+00:00`;
     return [
-      `{"schema": 1, "as_of": ${JSON.stringify(asOf ?? new Date(now / 1000).toISOString().slice(0, 19) + "+00:00")}, ` +
+      `{"schema": 1, "as_of": ${JSON.stringify(asOf ?? fallback)}, ` +
         `"global_e_value": 1.0, "strata": [${strata.join(", ")}], "empty_strata": [], "events": []}`,
     ];
   }

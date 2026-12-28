@@ -70,3 +70,9 @@ export function utcStamp(value: string): string {
   if (stamp.getUTCFullYear() >= 9999) deferNow("year out of range");
   return stamp.toISOString().slice(0, 19) + "+00:00";
 }
+
+/** Python's `datetime.isoformat()` in UTC for a JS millisecond instant. */
+export function utcIso(nowMs: number): string {
+  const iso = new Date(nowMs).toISOString();
+  return iso.endsWith(".000Z") ? `${iso.slice(0, 19)}+00:00` : `${iso.slice(0, 23)}000+00:00`;
+}

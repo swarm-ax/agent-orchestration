@@ -5,7 +5,7 @@ import { located, named } from "../commands/ledger/reader.ts";
 import { openAssets } from "../host/assets.ts";
 import { openCatalog } from "../host/catalog.ts";
 import { text, type Flags } from "./argv.ts";
-import { modelEvents, utcStamp } from "./history-model-events.ts";
+import { modelEvents, utcIso, utcStamp } from "./history-model-events.ts";
 import { modelStrata } from "./history-model-strata.ts";
 import { climbs, isAbsent, requireEmptySandbox } from "./sandbox.ts";
 import { deferNow, handled, refuse, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
@@ -43,8 +43,6 @@ function strataLedger(flags: Flags, ledger: string, cache: boolean): string | un
   return real !== undefined && named(real, fail) !== undefined ? real : undefined;
 }
 
-const utcNow = (): string => new Date().toISOString().slice(0, 19) + "+00:00";
-
 export function modelView(flags: Flags, defaults: LedgerEnv, board = false): LedgerCommandResult {
   const input = { ...defaults, assetsPath: text(flags, "--assets") || defaults.assetsPath };
   const { cwd, assetsPath, env } = input;
@@ -58,7 +56,12 @@ export function modelView(flags: Flags, defaults: LedgerEnv, board = false): Led
     deferNow("assets path needs Python");
   if (BESIDE_MODELS.some((name) => flags.has(name))) deferNow("this models view needs Python");
   const json = flags.has("--json");
-  const asOf = flags.has("--now") ? utcStamp(text(flags, "--now")) : json ? utcNow() : undefined;
+  const nowMs = Date.now();
+  const asOf = flags.has("--now")
+    ? utcStamp(text(flags, "--now"))
+    : json
+      ? utcIso(nowMs)
+      : undefined;
   const role = text(flags, "--role");
   if (role !== "" && role !== "implementer") {
     if (json) deferNow("JSON refusals are Python's");
@@ -76,7 +79,7 @@ export function modelView(flags: Flags, defaults: LedgerEnv, board = false): Led
     const cache = env.AO_LEDGER_CACHE !== "0";
     const real = strataLedger(flags, ledger, cache);
     if (real !== undefined)
-      return handled(0, modelStrata({ ...input, env }, real, board, json, asOf));
+      return handled(0, modelStrata({ ...input, env }, real, board, json, asOf, nowMs * 1000));
     events = modelEvents(ledger, cache, asOf);
   }
   return handled(

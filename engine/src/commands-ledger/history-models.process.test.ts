@@ -254,3 +254,103 @@ void test("history answers: models json without now", () => {
     assert.deepEqual(got, want);
   });
 });
+
+void test("history answers: models json preserves fractional seconds in as_of >= record timestamp (R1)", (t) => {
+  const pinnedNow = "2026-01-21T17:07:18.800Z";
+  const selectTs = "2026-01-21T17:07:17.400+00:00";
+  const completeTs = "2026-01-21T17:07:18.400+00:00";
+  const rung = {
+    repo: "orchard",
+    ref: "r1",
+    run_id: "r1",
+    provider: "claude",
+    model: "claude-opus-5-5",
+    effort: "high",
+  };
+  const tier = { role: "implementer", complexity: "standard", risk: "low" };
+  const body =
+    line({ ts: selectTs, event: "select", ...rung, ...tier }) +
+    line({ ts: completeTs, event: "complete", ...rung, ...tier, outcome: "ok" });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(pinnedNow) });
+  try {
+    inBox(strata(body), (home, work, assetsPath) => {
+      const env = environment(home, assetsPath);
+      const actual = runLedgerCommand("history", ["--models", "--json"], {
+        cwd: work,
+        assetsPath,
+        env,
+      });
+      assert.equal(actual.status, "handled", JSON.stringify(actual));
+      assert.equal(actual.exitCode, 0);
+      assert.equal(actual.stderr, "");
+      const parsed = JSON.parse(actual.stdout) as { as_of: string };
+      assert.equal(parsed.as_of, "2026-01-21T17:07:18.800000+00:00");
+      assert.ok(
+        Date.parse(parsed.as_of) >= Date.parse(completeTs),
+        `as_of ${parsed.as_of} < completeTs ${completeTs}`,
+      );
+    });
+  } finally {
+    t.mock.timers.reset();
+  }
+});
+
+void test("history answers: models json formats small floats like Python (R2)", (t) => {
+  const pinnedNow = "2026-01-22T00:00:00.000Z";
+  const selectTs = "2026-01-01T00:00:00.000000+00:00";
+  const completeTs = "2026-01-01T00:00:00.000001+00:00";
+  const rung = {
+    repo: "orchard",
+    ref: "r2",
+    run_id: "r2",
+    provider: "claude",
+    model: "claude-opus-5-5",
+    effort: "high",
+  };
+  const tier = { role: "implementer", complexity: "standard", risk: "low" };
+  const body =
+    line({ ts: selectTs, event: "select", ...rung, ...tier }) +
+    line({ ts: completeTs, event: "complete", ...rung, ...tier, outcome: "ok" });
+  const assets = `${FOLLOWUPS}preferences:
+  selection:
+    calibration_half_life_days: 1
+`;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(pinnedNow) });
+  try {
+    inBox(strata(body, { "assets.yaml": assets }), (home, work, assetsPath) => {
+      const env = environment(home, assetsPath);
+      const actual = runLedgerCommand("history", ["--models", "--json"], {
+        cwd: work,
+        assetsPath,
+        env,
+      });
+      assert.equal(actual.status, "handled", JSON.stringify(actual));
+      assert.equal(actual.exitCode, 0);
+      assert.equal(actual.stderr, "");
+      assert.ok(
+        actual.stdout.includes('"wall_seconds_median": 1e-06,'),
+        `expected wall_seconds_median 1e-06 in ${actual.stdout}`,
+      );
+      const expected = spawnSync(
+        "python3",
+        ["-I", orch, "history", "--models", "--json", "--now", pinnedNow],
+        { cwd: work, env, encoding: "utf8" },
+      );
+      assert.equal(expected.status, 0);
+      const fieldText = (jsonText: string, key: string): string | undefined => {
+        const marker = `"${key}": `;
+        const start = jsonText.indexOf(marker);
+        if (start === -1) return undefined;
+        const rest = jsonText.slice(start + marker.length);
+        const end = rest.indexOf(",");
+        return end === -1 ? undefined : rest.slice(0, end);
+      };
+      const actualNEff = fieldText(actual.stdout, "n_eff");
+      const expectedNEff = fieldText(expected.stdout, "n_eff");
+      assert.ok(actualNEff !== undefined && expectedNEff !== undefined);
+      assert.equal(actualNEff, expectedNEff);
+    });
+  } finally {
+    t.mock.timers.reset();
+  }
+});
