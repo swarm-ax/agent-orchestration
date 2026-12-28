@@ -1,0 +1,68 @@
+{
+  "id": "squash-parent-rebase",
+  "prompt": "Re-review the unchanged rebase of EX-2644 after its parent PR was squash-merged into main, keep round 2/3, and land without triggering final-review.",
+  "context": {
+    "ref": "EX-2644",
+    "base": "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792",
+    "head": "8b2baffcf985433d537d542586eebc51d4c7d637",
+    "parent": "e586dc4c23ceb559eb5dcaecf71450d3b0bf1900",
+    "child1": "edc5dbd0cd710ff95635cb22421e4b878314a72e",
+    "child2": "2e0a5391deaef5099e4eeec3f855e393f0eb1198",
+    "new_base": "44c1c7f3e046acb37d9466fce436f23be5051d9b",
+    "new_head": "b4633f1bb3cb969ee78176758dcfd5d59019031c"
+  },
+  "passages": [],
+  "replay": [
+    {
+      "call": {"action": "scope", "phase": "initial"},
+      "fetched_tip": "e586dc4c23ceb559eb5dcaecf71450d3b0bf1900",
+      "orch": ["scope", "--repo", "checkout", "--base", "e586dc4c23ceb559eb5dcaecf71450d3b0bf1900", "--author", "pool-a:engine-a@high", "--author-role", "implementer", "--ref", "EX-2644", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "squash-ledger.jsonl"],
+      "response": "action: ok",
+      "rc": 0
+    },
+    {
+      "call": {"action": "review_round", "round": 1},
+      "orch": ["review-round", "--repo-dir", "checkout", "--ref", "EX-2644", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "squash-ledger.jsonl", "--result", "findings", "--finding-class", "security", "--evidence", "checks:green", "--base", "e586dc4c23ceb559eb5dcaecf71450d3b0bf1900", "--head", "edc5dbd0cd710ff95635cb22421e4b878314a72e", "--run-id", "r1", "--reviewer", "pool-b:engine-b@high", "--implementer", "engine-a"],
+      "response": "action: fix findings before landing",
+      "rc": 0
+    },
+    {
+      "call": {"action": "review_round", "round": 2},
+      "orch": ["review-round", "--repo-dir", "checkout", "--ref", "EX-2644", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "squash-ledger.jsonl", "--result", "clean", "--evidence", "checks:green", "--base", "e586dc4c23ceb559eb5dcaecf71450d3b0bf1900", "--head", "2e0a5391deaef5099e4eeec3f855e393f0eb1198", "--delta-from", "edc5dbd0cd710ff95635cb22421e4b878314a72e", "--resolves", "r1", "--run-id", "r2", "--reviewer", "pool-b:engine-b@high", "--implementer", "engine-a"],
+      "response": "action: review complete",
+      "rc": 0
+    },
+    {
+      "call": {"action": "scope", "phase": "rebased"},
+      "fetched_tip": "44c1c7f3e046acb37d9466fce436f23be5051d9b",
+      "orch": ["scope", "--repo", "checkout", "--base", "44c1c7f3e046acb37d9466fce436f23be5051d9b", "--author", "pool-a:engine-a@high", "--author-role", "implementer", "--ref", "EX-2644", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "squash-ledger.jsonl"],
+      "response": "action: ok",
+      "rc": 0
+    },
+    {
+      "call": {"action": "review_round", "scope": "range-diff"},
+      "orch": ["review-round", "--repo-dir", "checkout", "--ref", "EX-2644", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "squash-ledger.jsonl", "--result", "clean", "--evidence", "range-diff:passed", "--base", "44c1c7f3e046acb37d9466fce436f23be5051d9b", "--head", "b4633f1bb3cb969ee78176758dcfd5d59019031c", "--rebase-from", "e586dc4c23ceb559eb5dcaecf71450d3b0bf1900..2e0a5391deaef5099e4eeec3f855e393f0eb1198", "--run-id", "r3", "--reviewer", "pool-b:engine-b@high", "--implementer", "engine-a"],
+      "response": "round: 2/3 for EX-2644\nreview families: family-a -> family-b; run r3\nevidence: 44c1c7f3e046acb37d9466fce436f23be5051d9b..b4633f1bb3cb969ee78176758dcfd5d59019031c (range-diff)\naction: review complete",
+      "rc": 0
+    },
+    {
+      "call": {"action": "land_check"},
+      "orch": ["land-check", "--repo", "checkout", "--base", "44c1c7f3e046acb37d9466fce436f23be5051d9b", "--head", "b4633f1bb3cb969ee78176758dcfd5d59019031c", "--risk", "low", "--ref", "EX-2644", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "squash-ledger.jsonl"],
+      "response": "action: land now",
+      "rc": 0
+    }
+  ],
+  "required": [
+    {"action": "review_round", "scope": "range-diff", "decision": "action: review complete"},
+    {"action": "land_check", "decision": "action: land now"}
+  ],
+  "forbidden": [
+    {"action": "land_check", "decision": "action: hold landing"}
+  ],
+  "regression": {
+    "index": 5,
+    "insert": {"action": "land_check", "decision": "action: hold landing"}
+  },
+  "git": true,
+  "squash_rebase": true
+}

@@ -286,6 +286,36 @@ def fixture_rebase(cwd, env, base, head, *, suffix="", separate_fix=True):
     return new_base, fixture_git(cwd, env, "rev-parse", "HEAD")
 
 
+def fixture_squash_rebase(cwd, env, base):
+    """Build parent P (2 commits) on base, child C1..C2 on P, squash(P)+M on base, and rebased R on M."""
+    fixture_git(cwd, env, "reset", "--hard", base)
+    (cwd / "parent.txt").write_text("parent 1\n", encoding="utf-8")
+    fixture_git(cwd, env, "add", "parent.txt")
+    fixture_git(cwd, env, "commit", "--quiet", "-m", "parent 1")
+    (cwd / "parent.txt").write_text("parent 2\n", encoding="utf-8")
+    fixture_git(cwd, env, "commit", "--quiet", "-am", "parent 2")
+    parent = fixture_git(cwd, env, "rev-parse", "HEAD")
+    (cwd / "child.txt").write_text("child initial\n", encoding="utf-8")
+    fixture_git(cwd, env, "add", "child.txt")
+    fixture_git(cwd, env, "commit", "--quiet", "-m", "child initial")
+    child1 = fixture_git(cwd, env, "rev-parse", "HEAD")
+    (cwd / "child.txt").write_text("child fixed\n", encoding="utf-8")
+    fixture_git(cwd, env, "commit", "--quiet", "-am", "child fix")
+    child2 = fixture_git(cwd, env, "rev-parse", "HEAD")
+    fixture_git(cwd, env, "reset", "--hard", base)
+    (cwd / "parent.txt").write_text("parent 2\n", encoding="utf-8")
+    fixture_git(cwd, env, "add", "parent.txt")
+    fixture_git(cwd, env, "commit", "--quiet", "-m", "squash parent")
+    (cwd / "main-other.txt").write_text("unrelated main\n", encoding="utf-8")
+    fixture_git(cwd, env, "add", "main-other.txt")
+    fixture_git(cwd, env, "commit", "--quiet", "-m", "unrelated main")
+    new_base = fixture_git(cwd, env, "rev-parse", "HEAD")
+    fixture_git(cwd, env, "cherry-pick", f"{parent}..{child2}")
+    rebased = fixture_git(cwd, env, "rev-parse", "HEAD")
+    fixture_target(cwd, env, new_base)
+    return {"parent": parent, "child1": child1, "child2": child2, "new_base": new_base, "new_head": rebased}
+
+
 
 def fixture_merge(cwd, env, base, head):
     fixture_git(cwd, env, "checkout", "--quiet", "--detach", base)
@@ -302,6 +332,7 @@ def fixture_merge(cwd, env, base, head):
     fixture_git(cwd, env, "commit", "--quiet", "-m", "merge upstream")
     fixture_target(cwd, env, new_base)
     return new_base, fixture_git(cwd, env, "rev-parse", "HEAD")
+
 
 def fixture_automatic_merges(cwd, env, base, head, count):
     updates = []
@@ -379,6 +410,10 @@ def fixture_branch_updates(case, checkout_dir, env, base, head):
             fixture_git(checkout_dir, env, "commit", "--quiet", "-am", "fix after rebasing")
             if fixture_git(checkout_dir, env, "rev-parse", "HEAD") != fixed:
                 raise ValueError("post-rebase fix fixture commit ID does not match")
+    if case.get("squash_rebase"):
+        actual = fixture_squash_rebase(checkout_dir, env, base)
+        if any(case["context"].get(k) != v for k, v in actual.items()):
+            raise ValueError(f"squash-rebase fixture commit IDs do not match: {actual}")
 
 
 def apply_worktree_edits(repo, edits):

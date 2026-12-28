@@ -259,3 +259,307 @@ class PatchRounds(ReceiptFixture, unittest.TestCase):
         out = self.record("next", self.head, rc=1)
         self.assertIn(f"missing unique merge-base for {left} {right}", out)
         self.assertEqual(self.ledger.read_bytes(), before)
+
+
+class SquashParentRebaseTests(ReceiptFixture, unittest.TestCase):
+    def _rows(self):
+        return [row for row in map(json.loads, self.ledger.read_text().splitlines())
+                if row["event"] == "review-round"]
+
+    def _setup_stack(self):
+        """Root R -> parent P (2 commits) -> child C1 -> fix C2; main gets squash(P) + unrelated U."""
+        root = self.base
+        self.git("checkout", "-q", "--detach", root)
+        (self.checkout / "parent.txt").write_text("parent 1\n", encoding="utf-8")
+        self.git("add", "parent.txt")
+        self.git("commit", "-qm", "parent 1")
+        (self.checkout / "parent.txt").write_text("parent 2\n", encoding="utf-8")
+        self.git("commit", "-qam", "parent 2")
+        parent = self.git("rev-parse", "HEAD")
+        (self.checkout / "child.txt").write_text("child initial\n", encoding="utf-8")
+        self.git("add", "child.txt")
+        self.git("commit", "-qm", "child initial")
+        child1 = self.git("rev-parse", "HEAD")
+        (self.checkout / "child.txt").write_text("child fixed\n", encoding="utf-8")
+        self.git("commit", "-qam", "child fix")
+        child2 = self.git("rev-parse", "HEAD")
+        # Squash parent into main + unrelated commit U
+        self.git("checkout", "-q", "--detach", root)
+        (self.checkout / "parent.txt").write_text("parent 2\n", encoding="utf-8")
+        self.git("add", "parent.txt")
+        self.git("commit", "-qm", "squash parent")
+        (self.checkout / "other.txt").write_text("unrelated main\n", encoding="utf-8")
+        self.git("add", "other.txt")
+        self.git("commit", "-qm", "unrelated main")
+        main_tip = self.git("rev-parse", "HEAD")
+        self.git("cherry-pick", f"{parent}..{child2}")
+        rebased = self.git("rev-parse", "HEAD")
+        return root, parent, child1, child2, main_tip, rebased
+
+    def test_squash_parent_rebase_preserves_round_and_lands(self):
+        _, parent, child1, child2, main_tip, rebased = self._setup_stack()
+        self.base, self.head = parent, child2
+        self.range = ["--base", parent, "--head", child2]
+        self.scope()
+        self.assertIn("round: 1/3", self.record("r1", child1, "--finding-class", "security",
+                                                base=parent, result="findings"))
+        self.assertIn("round: 2/3", self.record("r2", child2, "--delta-from", child1, "--resolves", "r1", base=parent))
+        prior_patch = self._rows()[-1]["patch_id"]
+        self.base, self.head = main_tip, rebased
+        self.range = ["--base", main_tip, "--head", rebased]
+        self.git("update-ref", "refs/remotes/origin/main", main_tip)
+        self.scope()
+        out = self.record("r3", rebased, "--rebase-from", f"{parent}..{child2}", base=main_tip)
+        self.assertIn("round: 2/3", out)
+        self.assertNotIn("final-review", out)
+        last = self._rows()[-1]
+        self.assertEqual(last["charge_v1"], 0)
+        self.assertEqual(last["preserved_from"], prior_patch)
+        self.assertIn("action: land now", self.land())
+
+    def test_squash_parent_full_review_without_rebase_from_charges_zero(self):
+        _, parent, child1, child2, main_tip, rebased = self._setup_stack()
+        self.base, self.head = parent, child2
+        self.range = ["--base", parent, "--head", child2]
+        self.scope()
+        self.assertIn("round: 1/3", self.record("r1", child1, "--finding-class", "security",
+                                                base=parent, result="findings"))
+        self.assertIn("round: 2/3", self.record("r2", child2, base=parent))
+        prior_patch = self._rows()[-1]["patch_id"]
+        self.base, self.head = main_tip, rebased
+        self.range = ["--base", main_tip, "--head", rebased]
+        self.git("update-ref", "refs/remotes/origin/main", main_tip)
+        self.scope()
+        out = self.record("r3-full", rebased, base=main_tip)
+        self.assertIn("round: 2/3", out)
+        self.assertEqual(self._rows()[-1]["charge_v1"], 0)
+        self.assertEqual(self._rows()[-1]["preserved_from"], prior_patch)
+
+    def test_retarget_squash_and_merge_charge_zero_only_with_allow_rewrite(self):
+        root, parent, _, child2, main_tip, rebased = self._setup_stack()
+        bridge = orch._sibling_module("orch_gate_version_io")
+        # Squash retarget (forward=False)
+        self.base, self.head = parent, child2
+        self.range = ["--base", parent, "--head", child2]
+        self.scope()
+        self.assertIn("round: 1/3", self.record("r1", child2, base=parent))
+        rows = list(map(json.loads, self.ledger.read_text().splitlines()))
+        rows[-1]["version_target"] = ["feat/parent", parent, None]
+        self.ledger.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        prior = rows[-1]
+        self.base, self.head = main_tip, rebased
+        self.range = ["--base", main_tip, "--head", rebased]
+        self.git("update-ref", "refs/remotes/origin/main", main_tip)
+        self.scope()
+        obs = bridge.VersionObservation(orch, str(self.checkout), self.ref)
+        obs.load_objects({"base": main_tip, "head": rebased}, prior)
+        new_sq = obs.read({"base": main_tip, "head": rebased, "run_id": "sq"},
+                          obs.v.VersionSource("manual", "sq"),
+                          target=obs.v.VersionTarget("main", main_tip, None), resolved=main_tip)
+        self.assertEqual(obs.compare(prior, new_sq).kind, "patch-changed")
+        self.assertEqual(obs.compare(prior, new_sq, allow_rewrite=True).kind, "base-rewrite-preserving-patch")
+        out = self.record("sq", rebased, base=main_tip)
+        self.assertIn("round: 1/3", out)
+        self.assertEqual(self._rows()[-1]["charge_v1"], 0)
+        # 2-parent merge retarget (forward=True)
+        self.git("checkout", "-q", "--detach", root)
+        (self.checkout / "m.txt").write_text("m\n", encoding="utf-8")
+        self.git("add", "m.txt")
+        self.git("commit", "-qm", "main side")
+        self.git("merge", "--no-ff", "-qm", "merge parent", parent)
+        merge_tip = self.git("rev-parse", "HEAD")
+        self.git("cherry-pick", f"{parent}..{child2}")
+        merged_child = self.git("rev-parse", "HEAD")
+        obs2 = bridge.VersionObservation(orch, str(self.checkout), self.ref)
+        obs2.load_objects({"base": merge_tip, "head": merged_child}, prior)
+        new_mg = obs2.read({"base": merge_tip, "head": merged_child, "run_id": "mg"},
+                           obs2.v.VersionSource("manual", "mg"),
+                           target=obs2.v.VersionTarget("main", merge_tip, None), resolved=merge_tip)
+        self.assertEqual(obs2.compare(prior, new_mg).kind, "patch-changed")
+        self.assertEqual(obs2.compare(prior, new_mg, allow_rewrite=True).kind, "base-rewrite-preserving-patch")
+        self.base, self.head = merge_tip, merged_child
+        self.range = ["--base", merge_tip, "--head", merged_child]
+        self.git("update-ref", "refs/remotes/origin/main", merge_tip)
+        self.scope()
+        self.assertIn("round: 1/3", self.record("mg", merged_child, base=merge_tip))
+        self.assertEqual(self._rows()[-1]["charge_v1"], 0)
+
+    def test_preserves_and_post_cap_isolate_base_rewrite(self):
+        _, parent, _, child2, main_tip, rebased = self._setup_stack()
+        self.review_limit(1)
+        self.base, self.head = parent, child2
+        self.range = ["--base", parent, "--head", child2]
+        self.scope()
+        self.record("r1", child2, "--finding-class", "security", base=parent, result="findings")
+        final = self._rows()[-1]
+        bridge = orch._sibling_module("orch_gate_version_io")
+        obs = bridge.VersionObservation(orch, str(self.checkout), self.ref)
+        self.assertFalse(obs.preserves((parent, child2), (main_tip, rebased)))
+        self.base, self.head = main_tip, rebased
+        self.range = ["--base", main_tip, "--head", rebased]
+        self.git("update-ref", "refs/remotes/origin/main", main_tip)
+        self.land(rc=3)
+        from tests._orch_test_support import _Args
+        a = _Args(repo_dir=str(self.checkout), ref=self.ref, assets=str(self.env["AGENT_ORCHESTRATION_ASSETS"]),
+                  catalog=str(self.catalog), ledger=str(self.ledger), risk="high", cmd="land-check")
+        update = orch._sibling_module("orch_cap_update")
+        detail = update.patch_hold_detail(orch, a, str(self.checkout), "example", self.ref, final, main_tip, rebased)
+        self.assertEqual(detail[0], "post-cap-range-ineligible")
+        correction = orch._sibling_module("orch_review_correction")
+        self.assertTrue(correction._changed(obs, final, main_tip, rebased))
+
+    def test_base_rollback_charges_round(self):
+        root, parent, _, child2, _, _ = self._setup_stack()
+        self.base, self.head = parent, child2
+        self.range = ["--base", parent, "--head", child2]
+        self.scope()
+        self.assertIn("round: 1/3", self.record("r1", child2, base=parent))
+        self.git("checkout", "-q", "--detach", root)
+        self.git("cherry-pick", f"{parent}..{child2}")
+        rolled = self.git("rev-parse", "HEAD")
+        self.base, self.head = root, rolled
+        self.range = ["--base", root, "--head", rolled]
+        self.scope()
+        out = self.record("r2", rolled, base=root)
+        self.assertIn("round: 2/3", out)
+        self.assertEqual(self._rows()[-1]["charge_v1"], 1)
+
+    def test_disjoint_history_charges_round(self):
+        _, parent, _, child2, _, _ = self._setup_stack()
+        self.base, self.head = parent, child2
+        self.range = ["--base", parent, "--head", child2]
+        self.scope()
+        self.assertIn("round: 1/3", self.record("r1", child2, base=parent))
+        orphan = self.git("commit-tree", parent + "^{tree}", "-m", "orphan base")
+        self.git("checkout", "-q", "--detach", orphan)
+        self.git("cherry-pick", f"{parent}..{child2}")
+        orphan_head = self.git("rev-parse", "HEAD")
+        self.base, self.head = orphan, orphan_head
+        self.range = ["--base", orphan, "--head", orphan_head]
+        self.git("update-ref", "refs/remotes/origin/main", orphan)
+        self.scope()
+        out = self.record("r2", orphan_head, base=orphan)
+        self.assertIn("round: 2/3", out)
+        self.assertEqual(self._rows()[-1]["charge_v1"], 1)
+
+    def test_overlapping_squashed_parent_change_charges_round(self):
+        root, parent, _, child2, _, _ = self._setup_stack()
+        self.base, self.head = parent, child2
+        self.range = ["--base", parent, "--head", child2]
+        self.scope()
+        self.assertIn("round: 1/3", self.record("r1", child2, base=parent))
+        # Squash modifies child.txt too -> conflict / altered tree
+        self.git("checkout", "-q", "--detach", root)
+        (self.checkout / "parent.txt").write_text("parent 2\n", encoding="utf-8")
+        (self.checkout / "child.txt").write_text("conflicting from main\n", encoding="utf-8")
+        self.git("add", "parent.txt", "child.txt")
+        self.git("commit", "-qm", "squash with overlap")
+        overlap_base = self.git("rev-parse", "HEAD")
+        (self.checkout / "child.txt").write_text("child fixed\n", encoding="utf-8")
+        self.git("commit", "-qam", "resolved child")
+        overlap_head = self.git("rev-parse", "HEAD")
+        self.base, self.head = overlap_base, overlap_head
+        self.range = ["--base", overlap_base, "--head", overlap_head]
+        self.git("update-ref", "refs/remotes/origin/main", overlap_base)
+        self.scope()
+        out = self.record("r2", overlap_head, base=overlap_base)
+        self.assertIn("round: 2/3", out)
+        self.assertEqual(self._rows()[-1]["charge_v1"], 1)
+
+    def test_disjoint_parent_findings_block_and_fix_charges_round(self):
+        _, parent, child1, child2, main_tip, rebased = self._setup_stack()
+        self.base, self.head = parent, child2
+        self.range = ["--base", parent, "--head", child2]
+        self.scope()
+        self.assertIn("round: 1/3", self.record("r1", child1, "--finding-class", "security",
+                                                base=parent, result="findings"))
+        self.assertIn("round: 2/3", self.record("r2", child2, "--delta-from", child1, "--resolves", "r1", base=parent))
+        self.base, self.head = main_tip, rebased
+        self.range = ["--base", main_tip, "--head", rebased]
+        self.git("update-ref", "refs/remotes/origin/main", main_tip)
+        self.scope()
+        out = self.record("r3", rebased, "--rebase-from", f"{parent}..{child2}",
+                          "--finding-class", "security", base=main_tip, result="findings")
+        self.assertIn("round: 2/3", out)
+        self.assertEqual(self._rows()[-1]["charge_v1"], 0)
+        self.assertNotIn("land now", self.land(rc=3))
+        (self.checkout / "child.txt").write_text("child adapted to main\n", encoding="utf-8")
+        self.git("commit", "-qam", "adapt")
+        fixed = self.git("rev-parse", "HEAD")
+        self.head = fixed
+        self.range = ["--base", main_tip, "--head", fixed]
+        self.scope()
+        out = self.record("r4", fixed, "--delta-from", rebased, base=main_tip)
+        self.assertIn("round: 3/3", out)
+        self.assertEqual(self._rows()[-1]["charge_v1"], 1)
+
+    def test_one_byte_edit_and_union_conflict_on_non_ancestor_charge_round(self):
+        root, parent, _, child2, main_tip, _ = self._setup_stack()
+        self.base, self.head = parent, child2
+        self.range = ["--base", parent, "--head", child2]
+        self.scope()
+        self.assertIn("round: 1/3", self.record("r1", child2, base=parent))
+        # 1-byte edit on non-ancestor base
+        self.git("checkout", "-q", "--detach", main_tip)
+        (self.checkout / "child.txt").write_text("child fixed!\n", encoding="utf-8")
+        self.git("add", "child.txt")
+        self.git("commit", "-qm", "child with 1 byte edit")
+        edited = self.git("rev-parse", "HEAD")
+        self.base, self.head = main_tip, edited
+        self.range = ["--base", main_tip, "--head", edited]
+        self.git("update-ref", "refs/remotes/origin/main", main_tip)
+        self.scope()
+        out = self.record("r2-byte", edited, base=main_tip)
+        self.assertIn("round: 2/3", out)
+        self.assertEqual(self._rows()[-1]["charge_v1"], 1)
+        # Adjacent union insertion conflict on non-ancestor base
+        self.git("checkout", "-q", "--detach", root)
+        (self.checkout / "parent.txt").write_text("parent 2\n", encoding="utf-8")
+        (self.checkout / "child.txt").write_text("main inserted line\n", encoding="utf-8")
+        self.git("add", "parent.txt", "child.txt")
+        self.git("commit", "-qm", "squash with adjacent insertion")
+        union_base = self.git("rev-parse", "HEAD")
+        (self.checkout / "child.txt").write_text("main inserted line\nchild fixed\n", encoding="utf-8")
+        self.git("commit", "-qam", "union resolved")
+        union_head = self.git("rev-parse", "HEAD")
+        self.base, self.head = union_base, union_head
+        self.range = ["--base", union_base, "--head", union_head]
+        self.git("update-ref", "refs/remotes/origin/main", union_base)
+        self.scope()
+        out = self.record("r3-union", union_head, base=union_base)
+        self.assertIn("round: 3/3", out)
+        self.assertEqual(self._rows()[-1]["charge_v1"], 1)
+
+    def test_missing_objects_and_git_rc129_fail_closed(self):
+        import shlex
+        import shutil
+        _, parent, _, child2, main_tip, rebased = self._setup_stack()
+        self.base, self.head = parent, child2
+        self.range = ["--base", parent, "--head", child2]
+        self.scope()
+        self.record("r1", child2, base=parent)
+        # Missing object
+        rows = list(map(json.loads, self.ledger.read_text().splitlines()))
+        rows[-1]["base"] = "b" * 40
+        self.ledger.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        self.base, self.head = main_tip, rebased
+        self.range = ["--base", main_tip, "--head", rebased]
+        self.git("update-ref", "refs/remotes/origin/main", main_tip)
+        out = self.record("r2-miss", rebased, base=main_tip, rc=1)
+        self.assertIn("missing reviewed commits", out)
+        self.assertIn("fetch", out)
+        # Restore valid prior row and disable --merge-base (rc=129)
+        rows[-1]["base"] = parent
+        self.ledger.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        shim = self.root / "git"
+        shim.write_text('#!/bin/sh\ncase " $* " in *"--merge-base="*) exit 129;; esac\n'
+                        f'exec {shlex.quote(shutil.which("git"))} "$@"\n')
+        shim.chmod(0o700)
+        old_path = self.env["PATH"]
+        self.env["PATH"] = str(self.root) + ":" + old_path
+        try:
+            out = self.record("r2-oldgit", rebased, base=main_tip, rc=1)
+            self.assertIn("missing explicit merge-base replay", out)
+            self.assertIn("upgrade Git", out)
+        finally:
+            self.env["PATH"] = old_path
