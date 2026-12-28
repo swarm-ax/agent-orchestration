@@ -484,7 +484,7 @@ jobs:
         name: Build test CLI bundle
         run: |
           entry=$(pnpm exec node tooling/test-cli-bundle.ts --print-entry)
-          printf 'AO_TEST_CLI_ENTRY=%s\n' "$entry" >> "$GITHUB_ENV"
+          printf 'TEST_CLI_ENTRY=%s\n' "$entry" >> "$GITHUB_ENV"
       - name: Run process shard
         run: |
           if [ "$AO_PROCESS_FULL" != false ] || [ "$AO_PROCESS_EVENT" != pull_request ]; then

@@ -28,6 +28,7 @@ const GLOBAL_INPUT_FILES = new Set(
     "engine/src/slice-router/wire-native.ts engine/src/slice-router/resolve.ts " +
     "engine/src/slice-router/stages.ts engine/tooling/run-tests.ts " +
     "engine/tooling/select-process-paths.ts engine/tooling/select-process-tests.ts " +
+    "engine/tooling/test-cli-bundle.ts engine/tooling/test-cli-entry.ts " +
     "skills/agent-orchestration/assets/assets.example.yaml skills/agent-orchestration/catalog.yaml"
   ).split(" "),
 );

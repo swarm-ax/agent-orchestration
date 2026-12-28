@@ -5,12 +5,20 @@ import { fileURLToPath } from "node:url";
 
 export const UNBUNDLED_CLI_ENTRY = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 
-export function testCliEntry(env: NodeJS.ProcessEnv = process.env): string {
-  const override = env.AO_TEST_CLI_ENTRY;
-  if (override === undefined || override === "") return UNBUNDLED_CLI_ENTRY;
-  const resolved = resolve(override);
+function requireExisting(value: string, label: string): string {
+  const resolved = resolve(value);
   if (!existsSync(resolved)) {
-    throw new Error(`AO_TEST_CLI_ENTRY does not exist: ${resolved}`);
+    throw new Error(`${label} does not exist: ${resolved}`);
   }
   return resolved;
+}
+
+export function testCliEntry(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.AO_TEST_CLI_ENTRY !== undefined) {
+    if (env.AO_TEST_CLI_ENTRY === "") return UNBUNDLED_CLI_ENTRY;
+    return requireExisting(env.AO_TEST_CLI_ENTRY, "AO_TEST_CLI_ENTRY");
+  }
+  const fallback = env.TEST_CLI_ENTRY;
+  if (fallback === undefined || fallback === "") return UNBUNDLED_CLI_ENTRY;
+  return requireExisting(fallback, "TEST_CLI_ENTRY");
 }

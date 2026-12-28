@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +21,7 @@ function runUnbundled(
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     AO_TEST_CLI_ENTRY: "",
+    TEST_CLI_ENTRY: "",
     AO_NO_DAEMON: "1",
     AO_OFFLINE: "1",
     ...options.env,
@@ -74,12 +76,31 @@ void test("unbundled src/cli.ts smoke covers cli, routes, ctx, daemon, pipe, rpc
     assert.equal(parsed.id, 1);
     assert.equal(typeof parsed.error?.code, "number");
 
+    const planFile = join(scratch, "smoke.md");
+    const planBase = [
+      "# Plan",
+      "## Current state",
+      "| ID | Item | State | Needs owner | After |",
+      "| --- | --- | --- | --- | --- |",
+      "| a | first | pending | no | |",
+      "",
+    ].join("\n");
+    writeFileSync(planFile, planBase, "utf8");
+    const synced = runUnbundled(["plan", "sync", "--file", planFile], { env: baseEnv });
+    assert.equal(synced.status, 0, synced.stderr);
+    assert.match(synced.stdout, /^sync: synced [0-9a-f]+\s*$/u);
+    const currentText = readFileSync(planFile, "utf8");
+    const baseSha = createHash("sha256").update(currentText).digest("hex");
+    const updatedText = currentText.replace("| pending |", "| done |");
     const catalog = runUnbundled([], {
       env: { ...baseEnv, AO_INTERNAL_STREAM: "plan-catalog" },
-      input: '{"op":"ready"}\n',
+      input: JSON.stringify({ op: "commit", file: planFile, base: baseSha, text: updatedText }),
     });
-    assert.ok(catalog.status === 0 || catalog.status === 1, catalog.stderr);
-    assert.doesNotMatch(catalog.stderr, /Cannot find module|SyntaxError|ReferenceError/u);
+    assert.equal(catalog.status, 0, catalog.stderr);
+    const committed = JSON.parse(catalog.stdout.trim()) as { status: string; digest?: string };
+    assert.equal(committed.status, "synced", catalog.stdout);
+    assert.match(committed.digest ?? "", /^[0-9a-f]+$/u);
+    assert.equal(readFileSync(planFile, "utf8"), updatedText);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

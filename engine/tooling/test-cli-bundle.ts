@@ -1,11 +1,12 @@
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  readFileSync,
   realpathSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, posix, resolve } from "node:path";
@@ -21,6 +22,7 @@ type ParseSyncFn = (file: string, src: string) => { program: AstNode; errors: re
 const DEFAULT_ENGINE_ROOT = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/u, "");
 const META_FILE_URL_FN = "__aoMetaFileURLToPath";
 const META_DIRNAME_FN = "__aoMetaDirname";
+const DIRECT_META_PROPS = new Set(["url", "filename", "dirname", "main", "resolve"]);
 
 let cachedParseSync: ParseSyncFn | undefined;
 
@@ -71,16 +73,12 @@ function replacementForMeta(
   return undefined;
 }
 
-function rewriteImportMeta(
-  code: string,
+function collectMetaEdits(
+  program: AstNode,
   absId: string,
   rel: string,
   isEntry: boolean,
-  parseSync: ParseSyncFn,
-): string | null {
-  if (!code.includes("import.meta")) return null;
-  const { program, errors } = parseSync(absId, code);
-  if (errors.length > 0) return null;
+): { edits: [number, number, string][]; needUrl: boolean; needDir: boolean } {
   const state = {
     edits: [] as [number, number, string][],
     needUrl: false,
@@ -92,19 +90,44 @@ function rewriteImportMeta(
       return;
     }
     if (!isNode(value)) return;
+    if (value.type === "MetaProperty") {
+      throw new Error(`Unsupported dynamic or aliased import.meta access in ${absId}`);
+    }
     const prop = metaPropertyName(value);
-    if (prop !== undefined && typeof value.start === "number" && typeof value.end === "number") {
-      const rep = replacementForMeta(prop, rel, isEntry);
-      if (rep !== undefined) {
-        state.edits.push([value.start, value.end, rep.text]);
-        if (rep.needUrl) state.needUrl = true;
-        if (rep.needDir) state.needDir = true;
-        return;
+    if (prop !== undefined) {
+      if (!DIRECT_META_PROPS.has(prop)) {
+        throw new Error(`Unsupported import.meta.${prop} access in ${absId}`);
       }
+      if (typeof value.start === "number" && typeof value.end === "number") {
+        const rep = replacementForMeta(prop, rel, isEntry);
+        if (rep !== undefined) {
+          state.edits.push([value.start, value.end, rep.text]);
+          if (rep.needUrl) state.needUrl = true;
+          if (rep.needDir) state.needDir = true;
+        }
+      }
+      return;
     }
     for (const child of Object.values(value)) walk(child);
   };
   walk(program);
+  return state;
+}
+
+export function rewriteImportMeta(
+  code: string,
+  absId: string,
+  rel: string,
+  isEntry: boolean,
+  engineRoot = DEFAULT_ENGINE_ROOT,
+): string | null {
+  if (!code.includes("import.meta")) return null;
+  const parseSync = getParseSync(resolve(engineRoot));
+  const { program, errors } = parseSync(absId, code);
+  if (errors.length > 0) {
+    throw new Error(`Failed to parse ${absId} while rewriting import.meta`);
+  }
+  const state = collectMetaEdits(program, absId, rel, isEntry);
   if (state.edits.length === 0) return null;
   state.edits.sort((a, b) => b[0] - a[0]);
   let rewritten = code;
@@ -119,14 +142,13 @@ function rewriteImportMeta(
 
 function relativeImportMetaPlugin(outDir: string, engineRoot: string, entryAbs: string): Plugin {
   const outPosix = outDir.replaceAll("\\", "/");
-  const parseSync = getParseSync(engineRoot);
   return {
     name: "ao-relative-import-meta",
     transform(code, id) {
       const absId = resolve(id);
       if (!absId.startsWith(`${engineRoot}/`)) return null;
       const rel = posix.relative(outPosix, absId.replaceAll("\\", "/"));
-      const rewritten = rewriteImportMeta(code, absId, rel, absId === entryAbs, parseSync);
+      const rewritten = rewriteImportMeta(code, absId, rel, absId === entryAbs, engineRoot);
       return rewritten === null ? null : { code: rewritten };
     },
   };
@@ -152,21 +174,31 @@ export function hasCheckoutPath(text: string, engineRoot: string): boolean {
   return containsRootPath(text, normalizedEngine) || containsRootPath(text, repoRoot);
 }
 
-function resolveBundleDir(engineRoot: string, requested?: string): string {
+function prepareTargetDir(
+  engineRoot: string,
+  requested?: string,
+): { outDir: string; createdDir: boolean } {
   const cacheRoot = resolve(engineRoot, "node_modules/.cache");
   mkdirSync(cacheRoot, { recursive: true });
   if (requested === undefined || requested === "") {
     const dir = mkdtempSync(join(cacheRoot, "ao-test-cli-"));
     chmodSync(dir, 0o700);
-    return dir;
+    return { outDir: dir, createdDir: true };
   }
   const resolved = resolve(requested);
   if (!resolved.startsWith(`${cacheRoot}/`)) {
     throw new Error(`--out-dir must stay inside ${cacheRoot} so relative import.meta paths hold`);
   }
+  if (existsSync(resolved)) {
+    if (readdirSync(resolved).length > 0) {
+      throw new Error(`--out-dir must be empty or not yet exist: ${resolved}`);
+    }
+    chmodSync(resolved, 0o700);
+    return { outDir: resolved, createdDir: false };
+  }
   mkdirSync(resolved, { recursive: true, mode: 0o700 });
   chmodSync(resolved, 0o700);
-  return resolved;
+  return { outDir: resolved, createdDir: true };
 }
 
 export interface TestCliBundle {
@@ -184,7 +216,8 @@ export async function buildTestCliBundle(options?: {
   }
   const engineRoot = resolve(options?.engineRoot ?? DEFAULT_ENGINE_ROOT);
   const entryAbs = resolve(engineRoot, "src/cli.ts");
-  const outDir = resolveBundleDir(engineRoot, options?.outDir);
+  const { outDir, createdDir } = prepareTargetDir(engineRoot, options?.outDir);
+  const writtenFiles: string[] = [];
   try {
     const bundle = await rolldown({
       input: entryAbs,
@@ -192,29 +225,38 @@ export async function buildTestCliBundle(options?: {
       external: [/^node:/u],
       plugins: [relativeImportMetaPlugin(outDir, engineRoot, entryAbs)],
     });
+    let outputs: readonly { fileName: string; code: string }[];
     try {
-      await bundle.write({
-        dir: outDir,
+      const generated = await bundle.generate({
         format: "esm",
         entryFileNames: "cli.mjs",
         chunkFileNames: "[name]-[hash].mjs",
         codeSplitting: true,
       });
+      outputs = generated.output
+        .filter((item): item is Extract<typeof item, { type: "chunk" }> => item.type === "chunk")
+        .map((chunk) => ({ fileName: chunk.fileName, code: chunk.code }));
     } finally {
       await bundle.close();
     }
-    const files = readdirSync(outDir)
-      .filter((name) => name.endsWith(".mjs"))
-      .sort();
-    for (const file of files) {
-      const text = readFileSync(join(outDir, file), "utf8");
-      if (hasCheckoutPath(text, engineRoot)) {
-        throw new Error(`Test CLI bundle chunk leaked checkout path: ${file}`);
+    for (const chunk of outputs) {
+      if (hasCheckoutPath(chunk.code, engineRoot)) {
+        throw new Error(`Test CLI bundle chunk leaked checkout path: ${chunk.fileName}`);
       }
     }
+    for (const chunk of outputs) {
+      const target = join(outDir, chunk.fileName);
+      writeFileSync(target, chunk.code, "utf8");
+      writtenFiles.push(target);
+    }
+    const files = outputs.map((chunk) => chunk.fileName).sort();
     return { outDir, entry: join(outDir, "cli.mjs"), files };
   } catch (error) {
-    rmSync(outDir, { recursive: true, force: true });
+    if (createdDir) {
+      rmSync(outDir, { recursive: true, force: true });
+    } else {
+      for (const file of writtenFiles) rmSync(file, { force: true });
+    }
     throw error;
   }
 }
