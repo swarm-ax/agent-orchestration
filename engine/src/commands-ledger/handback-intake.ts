@@ -8,6 +8,7 @@
 import { resolve } from "node:path";
 
 import { readBounded } from "../commands/ops/files.ts";
+import { Deferral } from "../commands/shared/result.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { pyRepr, type YamlMap } from "../core/entry.ts";
 import { intakeReceipt, parseReport, type IntakeResult } from "../receipt.ts";
@@ -17,7 +18,7 @@ import {
   prepareIntakeContext,
   prepareSeal,
 } from "./handback-intake-ctx.ts";
-import { persistReceipt, scanLedger } from "./handback-intake-io.ts";
+import { commitReceipt, scanLedger } from "./handback-intake-io.ts";
 import { climbs } from "./sandbox.ts";
 import { deferNow, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
@@ -57,18 +58,20 @@ function previewCheck(
   declared: string,
   request: IntakeRequest,
 ): "invalid" | "no-head" {
+  let parsed: ReturnType<typeof parseReport>;
   try {
-    const parsed = parseReport(reportText, sidecarText);
-    if (parsed === null) return deferNow("receipt block is missing");
-    if (declared !== "" && declared.toUpperCase() !== parsed.STATUS) return "invalid";
-    if (request.designBlock && parsed.STATUS !== "BLOCKED") return "invalid";
-    if (request.expectPr && parsed.STATUS === "DONE" && parsed.PR === null) return "invalid";
-    if (parsed.PR !== null || parsed.HEAD !== null)
-      deferNow("receipt head verification needs Python");
-    return "no-head";
-  } catch {
+    parsed = parseReport(reportText, sidecarText);
+  } catch (error) {
+    if (error instanceof Deferral) throw error;
     return "invalid";
   }
+  if (parsed === null) return deferNow("receipt block is missing");
+  if (declared !== "" && declared.toUpperCase() !== parsed.STATUS) return "invalid";
+  if (request.designBlock && parsed.STATUS !== "BLOCKED") return "invalid";
+  if (request.expectPr && parsed.STATUS === "DONE" && parsed.PR === null) return "invalid";
+  if (parsed.PR !== null || parsed.HEAD !== null)
+    deferNow("receipt head verification needs Python");
+  return "no-head";
 }
 
 function loadSidecar(
@@ -151,29 +154,27 @@ export function handbackIntake(
   if (hasPr || (preview === "no-head" && hasActive))
     deferNow("receipt intake needs ledger resolution");
   const { target, seal } = prepareSeal(env, vars, skillVersion, assets);
-  const result = intakeReceipt({
-    mode: "intake",
-    raw: report.raw.toString("base64"),
-    ...(sidecar === undefined ? {} : { sidecar: sidecar.raw.toString("base64") }),
-    directory: `${target.ledger}.receipts`,
-    checkout: root,
-    expectedRepo,
-    declared,
-    expectPr: request.expectPr,
-    designBlock: request.designBlock,
-    budget: preference(assets.assets, "handback.summary_bytes"),
-  });
-  const { pointer, summary } = result;
-  if (result.check !== preview || pointer === undefined || summary === undefined)
-    deferNow("unexpected receipt intake result");
-  persistReceipt(
-    target.ledger,
-    target.real,
-    target.rotateAt,
-    target.check,
+  const { result, summary } = commitReceipt(
+    target,
     vars,
-    result,
-    pointer,
+    () => {
+      const archived = intakeReceipt({
+        mode: "intake",
+        raw: report.raw.toString("base64"),
+        ...(sidecar === undefined ? {} : { sidecar: sidecar.raw.toString("base64") }),
+        directory: `${target.ledger}.receipts`,
+        checkout: root,
+        expectedRepo,
+        declared,
+        expectPr: request.expectPr,
+        designBlock: request.designBlock,
+        budget: preference(assets.assets, "handback.summary_bytes"),
+      });
+      const { pointer, summary: text } = archived;
+      if (archived.check !== preview || pointer === undefined || text === undefined)
+        deferNow("unexpected receipt intake result");
+      return { result: archived, pointer, summary: text };
+    },
     localStamp(now),
     repo,
     request.ref,

@@ -311,6 +311,60 @@ const release = (fd: number): void => {
  * defers and right before the first byte. A ledger of `rotateAt` bytes or more is archived first (0
  * never rotates); without `rotateAt`, one due to rotate at the default size defers.
  */
+function resolveLine(lineOf: string | (() => string)): string {
+  if (typeof lineOf !== "function") return lineOf;
+  try {
+    return lineOf();
+  } catch (error) {
+    throw error instanceof AppendFailed
+      ? error
+      : new AppendFailed(`preparing the row failed: ${(error as Error).message}`);
+  }
+}
+
+function syncAndRelease(fd: number, durable: boolean): void {
+  try {
+    if (durable) fsyncSync(fd);
+  } catch (error) {
+    throw new AppendFailed(`syncing the row failed: ${(error as Error).message}`);
+  } finally {
+    release(fd);
+  }
+}
+
+/**
+ * Like `appendLine`, except `decide` runs under the writers' lock before opening the ledger and
+ * returns the row to append or `undefined` to skip without modifying the ledger.
+ */
+export function appendLocked(
+  real: string,
+  durable: boolean,
+  decide: () => string | (() => string) | undefined,
+  guard?: () => void,
+  rotateAt?: number,
+): boolean {
+  if (isAbsent(dirname(real))) {
+    guard?.();
+    prepareLedgerDir(real);
+  }
+  const fd = withLedgerLock(real, () => {
+    guard?.();
+    const lineOf = decide();
+    if (lineOf === undefined) return undefined;
+    const opened = openLedger(real, durable, rotateAt);
+    try {
+      writeRow(opened, resolveLine(lineOf), real);
+      return opened;
+    } catch (error) {
+      release(opened);
+      throw error;
+    }
+  });
+  if (fd === undefined) return false;
+  syncAndRelease(fd, durable);
+  return true;
+}
+
 export function appendLine(
   real: string,
   lineOf: string | (() => string),
@@ -328,30 +382,14 @@ export function appendLine(
     const opened = openLedger(real, durable, rotateAt);
     try {
       ready?.();
-      let line = "";
-      if (typeof lineOf === "function") {
-        try {
-          line = lineOf();
-        } catch (error) {
-          throw error instanceof AppendFailed
-            ? error
-            : new AppendFailed(`preparing the row failed: ${(error as Error).message}`);
-        }
-      } else line = lineOf;
-      writeRow(opened, line, real);
+      writeRow(opened, resolveLine(lineOf), real);
       return opened;
     } catch (error) {
       release(opened);
       throw error;
     }
   });
-  try {
-    if (durable) fsyncSync(fd);
-  } catch (error) {
-    throw new AppendFailed(`syncing the row failed: ${(error as Error).message}`);
-  } finally {
-    release(fd);
-  }
+  syncAndRelease(fd, durable);
 }
 
 /**

@@ -90,6 +90,27 @@ await runCases([
     ...configured,
     env: (box) => ({ ...configured.env(box), AO_LEDGER_INDEX: "1", AO_ENGINE: "ts" }),
   }),
+  d("handback defers when AO_ENGINE is empty and runtime.engine is ts", [query("item-1")], {
+    ...configured,
+    home: {
+      "assets.yaml": "preferences: {handback: {summary_bytes: 512}, runtime: {engine: ts}}\n",
+    },
+    env: (box) => ({
+      XDG_CONFIG_HOME: join(box.home, "config"),
+      XDG_STATE_HOME: join(box.home, "state"),
+      AO_ENGINE: "",
+    }),
+  }),
+  d("handback defers when runtime.engine is hybrid", [query("item-1")], {
+    ...configured,
+    home: {
+      "assets.yaml": "preferences: {handback: {summary_bytes: 512}, runtime: {engine: hybrid}}\n",
+    },
+    env: (box) => ({
+      XDG_CONFIG_HOME: join(box.home, "config"),
+      XDG_STATE_HOME: join(box.home, "state"),
+    }),
+  }),
   d("handback defers a T3 receipt budget overlay", [query("item-1")], {
     ...configured,
     home: {

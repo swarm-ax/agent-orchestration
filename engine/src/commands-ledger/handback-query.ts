@@ -87,6 +87,19 @@ function summary(
   return refuse(RESTORE);
 }
 
+const PROJECTION_ENGINES = new Set<unknown>(["ts", "auto", "hybrid"]);
+
+function mayUpdateProjection(
+  vars: Readonly<Record<string, string | undefined>>,
+  assets: ReturnType<typeof logAssets>["assets"],
+): boolean {
+  if (vars.AO_LEDGER_INDEX === "0" || preference(assets, "ledger.index") === false) return false;
+  if (vars.AO_LEDGER_INDEX === "1") return true;
+  const envEngine =
+    vars.AO_ENGINE !== undefined && vars.AO_ENGINE !== "" ? vars.AO_ENGINE : undefined;
+  return PROJECTION_ENGINES.has(envEngine ?? preference(assets, "runtime.engine"));
+}
+
 export function handbackQuery(
   env: LedgerEnv,
   ref: string,
@@ -109,12 +122,7 @@ export function handbackQuery(
       if (preferences instanceof Map && preferences.has("handback"))
         deferNow("handback harness preferences need Python");
     }
-  const indexEngine = vars.AO_ENGINE ?? preference(assets.assets, "runtime.engine");
-  if (
-    vars.AO_LEDGER_INDEX !== "0" &&
-    preference(assets.assets, "ledger.index") !== false &&
-    (vars.AO_LEDGER_INDEX === "1" || indexEngine === "ts" || indexEngine === "auto")
-  ) {
+  if (mayUpdateProjection(vars, assets.assets)) {
     if (!assets.present) {
       requireEmptySandbox(env);
       return refuse(MISSING);

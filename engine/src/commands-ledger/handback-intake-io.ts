@@ -4,9 +4,15 @@
  */
 import { refIdentity } from "../commands/ledger/attempt.ts";
 import { ledgerLines } from "../commands/ledger/reader.ts";
-import { appendLine, hostLine, withLedgerLock } from "../commands/ledger/store.ts";
+import {
+  appendLocked,
+  appendPreflight,
+  hostLine,
+  prepareHostId,
+} from "../commands/ledger/store.ts";
 import type { Pointer } from "../receipt-archive.ts";
 import type { IntakeResult } from "../receipt.ts";
+import { deferNow } from "./types.ts";
 
 const BLOCKED_ACTIVE = new Set(["select", "dispatch", "dispatch-check", "complete"]);
 
@@ -114,24 +120,34 @@ function buildRow(
   return `${JSON.stringify(row)}\n`;
 }
 
-export function persistReceipt(
-  ledger: string,
-  real: string,
-  rotateAt: number,
-  check: () => void,
+export type CommittedReceipt = { result: IntakeResult; summary: string };
+
+export function commitReceipt(
+  target: { ledger: string; real: string; rotateAt: number; check: () => void },
   vars: Readonly<Record<string, string | undefined>>,
-  result: IntakeResult,
-  pointer: Pointer,
+  archive: () => { result: IntakeResult; pointer: Pointer; summary: string },
   ts: string,
   repo: string,
   ref: string,
   seal: { key: string; version: string },
-): void {
-  const savedSidecar = result.sidecar ?? null;
-  if (hasReceiptRow(ledger, repo, ref, pointer, savedSidecar, result.check)) {
-    withLedgerLock(real, () => undefined);
-    return;
-  }
-  const line = hostLine(vars, (host) => buildRow(result, ts, repo, ref, seal, host));
-  appendLine(real, line, true, check, undefined, rotateAt);
+): CommittedReceipt {
+  appendPreflight(target.real);
+  prepareHostId(vars);
+  let committed: CommittedReceipt | undefined;
+  appendLocked(
+    target.real,
+    true,
+    () => {
+      const { result, pointer, summary } = archive();
+      committed = { result, summary };
+      const savedSidecar = result.sidecar ?? null;
+      if (hasReceiptRow(target.ledger, repo, ref, pointer, savedSidecar, result.check))
+        return undefined;
+      return hostLine(vars, (host) => buildRow(result, ts, repo, ref, seal, host));
+    },
+    target.check,
+    target.rotateAt,
+  );
+  if (committed === undefined) deferNow("receipt intake did not complete");
+  return committed;
 }

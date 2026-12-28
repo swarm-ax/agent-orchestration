@@ -31,6 +31,8 @@ export function prepareIntakeContext(
     deferNow("assets path needs Python");
   const assets = logAssets(env.cwd, env.assetsPath, vars, true);
   guardHandbackOverlay(assets.assets);
+  if (preference(assets.assets, "handback.auto_classify") === false)
+    deferNow("handback.auto_classify is disabled");
   const root = toplevel({ cwd: env.cwd, env: vars }) ?? env.cwd;
   const repo = logCheckoutRepo({ cwd: root, env: vars }, assets.repoKey);
   if (repo === undefined) deferNow("checkout repository is unknown");
