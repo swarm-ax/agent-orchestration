@@ -51,6 +51,7 @@ const dispatchEnv = (env: SliceAEnv, vars: RouteContext["env"]): DispatchEnv => 
   assetsPath: env.assetsPath,
   repoRoot: env.repoRoot,
   env: vars,
+  lockMeter: env.lockMeter,
 });
 
 const HANDLERS: Record<SliceACommand, Handler> = {

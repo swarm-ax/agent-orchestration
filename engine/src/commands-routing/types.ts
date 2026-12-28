@@ -1,4 +1,5 @@
 import type { SelectCapture } from "../commands/ops/discover.ts";
+import type { LockMeter } from "../commands/review/reviews-lock.ts";
 import { Deferral as CommandDeferral } from "../commands/shared/result.ts";
 
 /** What the discovery bridge would pass to Python and print before its answer. */
@@ -22,6 +23,7 @@ export type RoutingEnv = {
   /** Optional lifecycle hooks for concurrency tests and lock measurements. */
   selectHooks?: SelectHooks;
   selectCapture?: SelectCapture | undefined;
+  lockMeter?: LockMeter | undefined;
 };
 
 /** `defer` means: run the Python oracle (fail closed, never a guess). */

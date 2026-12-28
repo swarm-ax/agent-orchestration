@@ -135,10 +135,12 @@ await test("bounded re-read: two consecutive under-lock conflicts reload once th
   const box = createBox();
   try {
     const attempts: number[] = [];
+    const lockMeter = { waitMs: 0, attempts: 0 };
     let reloads = 0;
     const argv = [...REVIEW_ARGS, "--ref", PULL, "--run-id", "auto"];
     const env: RoutingEnv = {
       ...box.env,
+      lockMeter,
       selectHooks: {
         beforeLock: (attempt) => {
           attempts.push(attempt);
@@ -171,6 +173,9 @@ await test("bounded re-read: two consecutive under-lock conflicts reload once th
     const res = runSelect(argv, env);
     assert.deepEqual(attempts, [0, 1]);
     assert.equal(reloads, 1);
+    // The deferred call still counts both tries for its record.
+    assert.equal(lockMeter.attempts, 2);
+    assert.ok(lockMeter.waitMs > 0);
     assert.deepEqual(res, { kind: "defer", reason: "the ledger changed meanwhile" });
     const receipts = readFileSync(box.ledger, "utf8")
       .trim()

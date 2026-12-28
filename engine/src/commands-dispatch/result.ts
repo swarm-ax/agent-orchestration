@@ -1,3 +1,4 @@
+import type { LockMeter } from "../commands/review/reviews-lock.ts";
 import { Deferral as CommandDeferral, deferralReason } from "../commands/shared/result.ts";
 
 /** Optional instrumentation hooks for tests (no CLI flags or user-facing behavior). */
@@ -19,6 +20,7 @@ export type DispatchEnv = {
   repoRoot: string;
   /** The caller's variables; without them a verdict, which records, defers. */
   env?: Readonly<Record<string, string | undefined>> | undefined;
+  lockMeter?: LockMeter | undefined;
 };
 
 /** `defer` means: run the Python oracle (fail closed, never a guess). */

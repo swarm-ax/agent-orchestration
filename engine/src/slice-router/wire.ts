@@ -13,7 +13,7 @@ import { writeSync } from "node:fs";
 import type { ReadBytes } from "../core/entry.ts";
 import { captureDispatch, type Captured } from "../dispatcher.ts";
 import { deferHealthNote, failureNote, discoveryOutput } from "./failure-note.ts";
-import { recordCall, recordStateExists, type Outcome } from "./record.ts";
+import { LockMeter, recordCall, recordStateExists, type Outcome } from "./record.ts";
 import {
   PORTED_COMMANDS,
   pythonRefusal,
@@ -294,6 +294,7 @@ function gate(
     released: boolean;
     followed: boolean;
     started: number;
+    meter: LockMeter;
   },
 ): Pick<Call, "answers" | "shadow" | "held" | "record"> {
   const { env, cwd, hybrid } = at;
@@ -310,7 +311,7 @@ function gate(
     if (!hybrid) return;
     if (at.released && !recordStateExists(env)) return;
     const noted = turn === undefined || shadow ? outcome : { ...outcome, shadow: turn };
-    recordCall(env, argv, at.started, noted);
+    recordCall(env, argv, at.started, noted, at.meter);
   };
   return { answers, shadow, held: stage ? "form not proven" : "stage not approved", record };
 }
@@ -373,6 +374,7 @@ export async function runPorted(
   const hybrid = loaded.engine === "hybrid";
   const cwd = options.cwd ?? process.cwd();
   const followed = follow !== undefined;
+  const lockMeter = new LockMeter();
   const call = gate(argv, options, {
     env,
     cwd,
@@ -380,6 +382,7 @@ export async function runPorted(
     released: loaded.released,
     followed,
     started,
+    meter: lockMeter,
   });
   const { answers, shadow, held, record } = call;
   if (!answers && !shadow) {
@@ -391,6 +394,8 @@ export async function runPorted(
   const { argv: runArgv, pythonPrefix: py } = bridged;
   if (ported.has(command)) {
     const route = routeContext(loaded.assets, env, options);
+    // Only `hybrid` records.
+    if (hybrid) route.lockMeter = lockMeter;
     const handled = await answer(runArgv, options, { route, env, cwd, py, ...call });
     if (handled !== undefined) return handled;
   }

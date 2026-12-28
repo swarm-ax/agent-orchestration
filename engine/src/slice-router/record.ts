@@ -17,11 +17,14 @@ import {
 } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
+import { LockMeter } from "../commands/review/reviews-lock.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { STATIC_REASON_JSON } from "./record-reason-catalog.ts";
 import type { Env } from "./router.ts";
 import type { Verdict } from "./shadow.ts";
 import { approved } from "./stages.ts";
+
+export { LockMeter };
 
 /** A day's file takes no more lines from this size on; concurrent writers may each add one over. */
 const DAY_LIMIT = 1024 * 1024;
@@ -263,6 +266,10 @@ interface Row {
   defer: string | undefined;
   ms: number;
   shadow: Verdict | undefined;
+  /** Time waiting for the reviews lock, part of `ms`; absent when 0. */
+  lock_wait_ms?: number | undefined;
+  /** Tries of the write, when more than one. */
+  attempts?: number | undefined;
 }
 
 export function recordCall(
@@ -270,12 +277,15 @@ export function recordCall(
   argv: readonly string[],
   started: number,
   outcome: Outcome,
+  meter?: LockMeter,
 ): void {
   if (env.AO_ENGINE_RECORD === "0") return;
   try {
     const dir = recordDir(env);
     if (dir === undefined) return;
     const [command = "", ...args] = argv;
+    const waited = Math.round(meter?.waitMs ?? 0);
+    const attempts = meter?.attempts ?? 0;
     const row: Row = {
       v: 1,
       at: new Date().toISOString(),
@@ -287,6 +297,8 @@ export function recordCall(
       defer: "defer" in outcome ? bucket(outcome.defer) : undefined,
       ms: Math.max(0, ("ms" in outcome ? outcome.ms : undefined) ?? Date.now() - started),
       shadow: "shadow" in outcome ? outcome.shadow : undefined,
+      lock_wait_ms: waited > 0 ? waited : undefined,
+      attempts: attempts > 1 ? attempts : undefined,
     };
     const line = JSON.stringify(row) + "\n";
     if (Buffer.byteLength(line) <= LINE_LIMIT) appendDay(dir, row.at, ".jsonl", line);

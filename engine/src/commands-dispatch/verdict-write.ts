@@ -90,6 +90,7 @@ function commitLocked(
 ): LoopOutcome {
   let [cur, real] = [initial, initial.accepted.view.real];
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    if (env.lockMeter !== undefined) env.lockMeter.attempts = attempt + 1;
     if (attempt > 0) {
       hooks?.onReload?.(attempt, false);
       const next = rebuild(false);
@@ -101,15 +102,17 @@ function commitLocked(
     hooks?.beforeLock?.(attempt);
     if (!verifyJournal(cur)) continue;
     const box: { out?: Committed | undefined } = {};
-    withDispatchLocks(real, cur.plan.role === "implementer", () => {
+    const body = () => {
       hooks?.insideLock?.(attempt);
       box.out = bind(cur, write, env, hooks);
-    });
+    };
+    withDispatchLocks(real, cur.plan.role === "implementer", body, env.lockMeter);
     if (box.out !== undefined) return box.out;
   }
   const heldRetro = cur.plan.role === "implementer";
   const box: { out?: LoopOutcome | undefined } = {};
-  withDispatchLocks(real, heldRetro, () => {
+  if (env.lockMeter !== undefined) env.lockMeter.attempts = MAX_ATTEMPTS + 1;
+  const fallback = () => {
     hooks?.onReload?.(MAX_ATTEMPTS, true);
     const next = rebuild(true);
     if ("status" in next) box.out = next;
@@ -121,7 +124,8 @@ function commitLocked(
       box.out = bind(next, write, env, hooks);
       if (box.out === undefined) throw new Error("tail changed");
     }
-  });
+  };
+  withDispatchLocks(real, heldRetro, fallback, env.lockMeter);
   if (box.out === undefined) throw new Error("no outcome");
   return box.out;
 }

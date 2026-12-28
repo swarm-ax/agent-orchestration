@@ -88,12 +88,13 @@ function capHoldResult(
   if (prepared.call.range && !host.journal.verify())
     deferNow("review inputs changed during select");
   if (!host.journal.directoryUnchanged(host.plansDir)) deferNow("plan changed");
-  if (prepared.call.runId !== undefined && prepared.call.runId !== "") lockCapHold(host);
+  if (prepared.call.runId !== undefined && prepared.call.runId !== "") lockCapHold(host, env);
   if (host.pendingDefer === undefined) saveArchiveCache(host.pending, env.env);
   return handled(3, [...held.advisories, action(held.hold ?? "")]);
 }
 
 function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number): RoutingResult {
+  if (env.lockMeter !== undefined) env.lockMeter.attempts = attempt + 1;
   const { host, at, prepared, held } = reviewInputs(initial, env);
   // The cap is the one hold the port answers, and it exits 3.
   if (held.hold !== undefined) {
