@@ -344,7 +344,7 @@ export { admissionReader, replayObjects } from "./admission-io.ts";
 export const seen = <T extends { readonly map: YamlMap }>(
   file: T,
   env: Parameters<typeof ld.harnessAliases>[1],
-) => ({ ...file, map: ld.harnessAliases(file.map, env) });
+): T => ({ ...file, map: ld.harnessAliases(file.map, env) });
 
 // Legacy association holds inspect harness overlays first.
 export function checkGlobalPools(assets: YamlMap): void {
