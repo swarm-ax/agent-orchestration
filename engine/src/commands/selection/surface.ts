@@ -110,10 +110,10 @@ function foldedAliases(prefs: YamlMap): ReadonlyMap<string, string> {
   const raw = preference(prefs, "ledger.repo_aliases");
   if (raw !== undefined && !(raw instanceof Map)) deferNow("malformed ledger.repo_aliases");
   const folded = new Map<string, string>();
-  for (const [alias, name] of repoAliases(prefs)) {
+  repoAliases(prefs).forEach((name, alias) => {
     if (nonAscii.test(alias) || nonAscii.test(name)) deferNow("non-ASCII repository alias");
     folded.set(alias.toLowerCase(), name.toLowerCase());
-  }
+  });
   return folded;
 }
 
