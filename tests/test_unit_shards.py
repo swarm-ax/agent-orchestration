@@ -65,7 +65,7 @@ class ValidateMatrix(unittest.TestCase):
             with self.subTest(event=event, args_mode=args_mode):
                 ok = self.validate_plan({"count": 26, "shards": full, "selectors": None}, event=event, args_mode=args_mode)
                 self.assertEqual(ok.returncode, 0, ok.stderr)
-                self.assertIn("budget=7020\n", ok.stdout)
+                self.assertIn("budget=9360\n", ok.stdout)
                 for shards in ([], ["1/26"], full[:-1] + ["1/26"], ["1/2", "2/2"]):
                     result = self.validate_plan({"count": 26, "shards": shards, "selectors": None},
                                                 event=event, args_mode=args_mode)
@@ -82,7 +82,7 @@ class ValidateMatrix(unittest.TestCase):
             with self.subTest(event=event):
                 ok = self.validate_plan({"count": 26, "shards": ["2/26"], "selectors": ["test_alpha"]}, event=event)
                 self.assertEqual(ok.returncode, 0, ok.stderr)
-                self.assertIn("budget=270\n", ok.stdout)
+                self.assertIn("budget=360\n", ok.stdout)
                 empty = self.validate_plan({"count": 26, "shards": [], "selectors": []}, event=event)
                 self.assertEqual(empty.returncode, 0, empty.stderr)
                 for bad in (
@@ -115,7 +115,7 @@ class ValidateMatrix(unittest.TestCase):
         self.assertEqual(values["count"], "10")
         self.assertEqual(json.loads(values["shards"]), [f"{i}/10" for i in range(1, 11)])
         self.assertIsNone(json.loads(values["selectors"]))
-        self.assertEqual(values["budget"], "2700")
+        self.assertEqual(values["budget"], "3600")
         self.assertEqual(values["run_python_floor"], "true")
 
     def test_merge_group_positive_allowlist_and_python_floor_fail_closed(self):
@@ -625,7 +625,11 @@ class UnitShards(unittest.TestCase):
         self.assertEqual(re.findall(r"--suite-seconds (\d+)", nightly), [str(unit_shards.CPU_BUDGET)])
 
         validate = WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn(f"budget = max(1, len(shards)) * {unit_shards.CPU_BUDGET}", validate)
+        parallel_budget = unit_shards.CPU_BUDGET * 4 // 3
+        self.assertEqual(parallel_budget, 360)
+        self.assertIn(f"PARALLEL_CPU_BUDGET = {parallel_budget}", validate)
+        self.assertIn("budget = max(1, len(shards)) * PARALLEL_CPU_BUDGET", validate)
+        self.assertGreater(9 * parallel_budget, 2615)
         self.assertIn('AO_SUITE_SELECTORS="$AO_SELECTORS" python3 -I tools/repo.py perf --suite --full --suite-seconds "$AO_SUITE_BUDGET" --shard 1/1', validate)
         self.assertIn('AO_SUITE_CI_TIMINGS=1 python3 -I tools/repo.py perf --suite --full --suite-seconds "$AO_SUITE_BUDGET" --shard 1/1', validate)
         self.assertNotIn('"1/10"', validate)

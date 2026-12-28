@@ -302,7 +302,13 @@ jobs:
                   file=os.sys.stderr,
               )
               raise SystemExit(1) from None
-          budget = max(1, len(shards)) * 270
+          # Parallel --shard 1/1 on a 4-CPU runner incurs uniform contention vs single-threaded
+          # weights (merge_group 52331442213: 2,614.57 s CPU / 706.01 s wall across 9 shards,
+          # 1.585x on common tests, +33.64 s from new tests). Scale CPU_BUDGET (270 s) by 4/3
+          # to 360 s/shard (3,240 s for 9 shards, ~24% headroom above 2,614.57 s) while keeping
+          # CPU_BUDGET = 270 unchanged in tools/suite_weights.py for nightly/partitioning.
+          PARALLEL_CPU_BUDGET = 360
+          budget = max(1, len(shards)) * PARALLEL_CPU_BUDGET
           print("count=" + json.dumps(count, separators=(",", ":")))
           print("shards=" + json.dumps(shards, separators=(",", ":")))
           print("selectors=" + json.dumps(selectors, separators=(",", ":")))
