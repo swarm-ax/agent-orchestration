@@ -1,3 +1,4 @@
+import { aliasRepo, type Aliases } from "../commands/landing/identity.ts";
 import { portedRef, refIdentity } from "../commands/ledger/attempt.ts";
 import { entryRole } from "../commands/review/ledger-fields.ts";
 import { capRefKey } from "../commands/review/review-rows.ts";
@@ -104,17 +105,24 @@ function ownPick(
   );
 }
 
-function plainHistory(row: PlainObject, repo: string): boolean {
-  return row.repo === repo && !hasParentLink(row) && !CONTROLS.some((field) => Boolean(row[field]));
+function plainHistory(row: PlainObject, repo: string, aliases?: Aliases): boolean {
+  const rowRepo = aliases === undefined ? row.repo : aliasRepo(row.repo, aliases);
+  return rowRepo === repo && !hasParentLink(row) && !CONTROLS.some((field) => Boolean(row[field]));
 }
 
 /** Only review rounds and cap decisions enter selection's cap history. A prior pick or
  * implementation can still supply identity evidence, so require a consistent stored label. */
 export function selectHistoryRow(
   row: PlainObject,
-  subject: { repo: string; ref: string; identity: PlainObject; trackedImplementer?: true },
+  subject: {
+    repo: string;
+    ref: string;
+    identity: PlainObject;
+    aliases?: Aliases;
+    trackedImplementer?: true;
+  },
 ): History {
-  if (!plainHistory(row, subject.repo)) return;
+  if (!plainHistory(row, subject.repo, subject.aliases)) return;
   const label = row.ref;
   if (!safeShortLabel(label) || subject.ref.length >= 64) return;
   const number = SHORT.exec(subject.ref)?.[1];
