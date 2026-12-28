@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   appendFileSync,
+  chmodSync,
   closeSync,
   ftruncateSync,
   mkdirSync,
@@ -385,6 +386,7 @@ void test("unsafe gate-lock sidecar defers before any lock file is created", () 
       files: { "ledger.jsonl.gates.json": "{}", "ledger.jsonl.gates.json.lock.sqlite-journal": "" },
     },
     (box, env) => {
+      chmodSync(join(box.home, "ledger.jsonl.gates.json.lock.sqlite-journal"), 0o644);
       const before = box.state();
       const res = runHooked(flags(), env);
       assert.equal(res.status, "defer");

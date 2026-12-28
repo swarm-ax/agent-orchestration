@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 
 import {
-  deferGatePorts,
+  gatePorts,
   GATE_RECORD_WARNING,
   parseGateStamp,
   recordGate,
@@ -24,10 +24,11 @@ export function commitDispatchGate(
 
   const now = parseGateStamp(plan.now);
   const notes: string[] = [];
-  const ports = deferGatePorts(
+  const ports = gatePorts(
     view.real,
     { map: assets, text: readFileSync(assetsPath, "utf8") },
-    { ...env, env: env.env ?? deferNow("no environment") },
+    env.cwd,
+    env.env ?? deferNow("no environment"),
     notes,
     beforeGateLock,
   );
