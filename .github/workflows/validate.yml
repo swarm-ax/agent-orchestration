@@ -302,7 +302,8 @@ jobs:
                   file=os.sys.stderr,
               )
               raise SystemExit(1) from None
-          budget = max(1, len(shards)) * 270
+          PARALLEL_CPU_BUDGET = 360
+          budget = max(1, len(shards)) * PARALLEL_CPU_BUDGET
           print("count=" + json.dumps(count, separators=(",", ":")))
           print("shards=" + json.dumps(shards, separators=(",", ":")))
           print("selectors=" + json.dumps(selectors, separators=(",", ":")))
