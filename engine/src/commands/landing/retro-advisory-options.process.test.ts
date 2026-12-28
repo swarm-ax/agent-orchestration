@@ -62,13 +62,13 @@ const SETTINGS: readonly Set[] = [
   [
     "an advise_on_land that is not a boolean",
     TWELVE,
-    due(12, ""),
+    due(12, ", 4 P2, 8 P3"),
     preferences('advise_on_land: "no"'),
   ],
   [
     "advise_on_item_done does not count",
     TWELVE,
-    due(12, ""),
+    due(12, ", 4 P2, 8 P3"),
     preferences("advise_on_item_done: false"),
   ],
   ["bypass_severity", [friction("P2")], due(1, ", 1 P2"), preferences("bypass_severity: medium")],
@@ -98,7 +98,7 @@ void test("the retro preferences", async (t) => {
   for (const [name, rows, shown, assets] of SETTINGS)
     await t.test(name, () => {
       writeFileSync(fx.assets, assets);
-      approves(fx, rows, shown?.replace(", 4 P2, 8 P3", ""));
+      approves(fx, rows, shown);
     });
 });
 

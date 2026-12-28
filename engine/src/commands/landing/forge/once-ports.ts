@@ -25,6 +25,9 @@ export interface OneCallPorts extends AdmissionPorts {
     ledger: string,
     deadline: number | undefined,
   ) => LandingStop | null;
+  /** Prints what `LandingReport.passed` adds when the gate passes: before the worktree advice and
+   * the outcome. It runs after the queue or merge, so it must never defer. */
+  readonly passed?: (out: (line: string) => void) => void;
   /** `advicePlan`: what `orch_worktrees.landing_advice` reads, before any effect. */
   readonly advicePlan: (a: LandArgs) => AdvicePlan;
   /** `orch_worktrees.landing_advice(core, a, head)` from its plan. It runs after the merge, so it

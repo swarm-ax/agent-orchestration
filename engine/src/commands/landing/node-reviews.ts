@@ -35,7 +35,7 @@ import { authorRuns, receiptFor, ledgerRefKey, scopeRows } from "./review-author
 export { validatedOwners } from "./legacy-owners.ts";
 export { ledgerNames, legacyCheck } from "./legacy-checkout.ts";
 export { governanceSnapshot, watchInputs } from "./governance.ts";
-export { planFollowups } from "./entry-p8b.ts";
+export { planFollowups, planRetro } from "./entry-p8b.ts";
 export { checkRanges } from "./entry-p6b.ts";
 export { protocolReminder, protocolSelectionCheck } from "./protocol-advisories.ts";
 type Row = rev.Row;
@@ -331,15 +331,8 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
   const p0 = { ...p, parsed, assets, harness: ld.optStr(a, "current_harness") ?? null };
   const policy = { ...p0, ledgerPath: lp, now: nowOf(p.now), targetPolicy: parsed };
   const { rows, ready, available, disclosureRows } = ev;
-  const evidence = {
-    rows,
-    ready,
-    chain,
-    available,
-    catalog: ev.catalog ?? null,
-    disclosureRows,
-    head: ev.head,
-  };
+  const e1 = { rows, ready, chain, available, disclosureRows };
+  const evidence = { ...e1, catalog: ev.catalog ?? null, head: ev.head };
   const preflight = {
     clearing,
     prepared: prepared ? { item: prepared.item, state: prepared.state } : null,
@@ -355,6 +348,7 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
   const i1 = { a, preflight, policy, evidence, approval };
   const i2 = { waivedVerification: pre.gateInputs.waived_verification, capRecovery: cap[0] };
   const inp = { ...i1, ...i2, evidenceRevision: a["_landing_evidence_revision"], capFinal: cap[1] };
+  const remind = p8b.retroReminder(pre.followups?.retro);
   const df = (r: ld.Reminder) => gate.deferReminder(() => r.produce(), r.prefix);
   const mcO = { a, recheckPorts: rc.recheck, ledgerPath: lp };
   const res = p8b.approvedLanding(inp, {
@@ -362,6 +356,7 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
     defer: df,
     realpath: (x) => files.realpath(f.expandUser(x, o.env)),
     setGrant: (k, d) => void pre.grants.set(k, d),
+    onPassed: () => remind(em),
     setLandingDecision: (d) => void (gate.landingDecision = d),
     setEvidenceRevision: (r) =>
       void (a["_landing_evidence_revision"] = rc.entries ? rc.recheck.revision() : r),
@@ -385,6 +380,7 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
         pre.decidedAssets,
         rc.recheck,
         pre.closing ?? defaultClosing(o, lp, repoDir),
+        remind,
       );
       const f1 = { repo: c.repo, inputs: c.inputs as JO, evidence: c.evidence as JO };
       const f2 = { ...f1, action: c.action, attestation: c.adapterAttestation, admission };
@@ -393,5 +389,6 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
   });
   const s = res.stop;
   if (res.manualLand !== undefined) a["_manual_land"] = res.manualLand;
+  if (s.passed) remind(em);
   return s.rc === 0 && !s.passed ? 0 : stopHold(a, gate, s, "landing", em);
 }
