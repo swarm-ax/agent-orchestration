@@ -2,11 +2,13 @@ import { parseFlagsWith, type Spec } from "../shared/argv.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { dump, receipts, transition } from "./completion-receipts.ts";
 import {
+  checkSelectionDispatch,
   graphRows,
   project,
   resolve,
   shellQuote,
   STEP,
+  THREAD_HARNESS,
   type Context,
   type Target,
 } from "./dispatch-context.ts";
@@ -20,7 +22,14 @@ export { completeEvent } from "./item-complete.ts";
 
 const SPEC: Spec = {
   command: "item",
-  valued: { "--dispatch": null, "--now": null },
+  valued: {
+    "--dispatch": null,
+    "--now": null,
+    "--thread": null,
+    "--thread-harness": null,
+    "--selection": null,
+    "--observed": null,
+  },
   switches: ["--abandon-dispatch"],
   required: [],
 };
@@ -82,6 +91,16 @@ function prepare(t: Target, abandon: boolean): Edit {
   const key = transition("launch", plan.path, item, step);
   if (abandon) return abandonDispatch(t, key);
   const saved = book[key];
+  if (t.worker !== undefined) {
+    if (saved === undefined)
+      return outcome(
+        t,
+        [],
+        "prepare the dispatch with item --dispatch before recording a child",
+        "dispatch-guard",
+      );
+    return deferNow("recording a prepared dispatch needs Python");
+  }
   if (saved?.thread !== undefined) return outcome(t, [], "none; dispatch already recorded");
   const paused = itemHolds(plan, layout);
   const scope = paused.has("plan") ? "plan" : "item " + item;
@@ -133,10 +152,45 @@ export function reserveDispatch(
     if (typeof step !== "string" || !STEP.test(step) || !m.ITEM_ID.test(item))
       return deferNow("flag needs argparse");
     const abandon = flags.has("--abandon-dispatch");
-    const now = m.parseNow(flags.get("--now"), env).local;
+    const thread = flags.get("--thread");
+    const threadHarness = flags.get("--thread-harness");
+    const selection = flags.get("--selection");
+    const observed = flags.get("--observed");
+    const hasBinding =
+      thread !== undefined ||
+      threadHarness !== undefined ||
+      selection !== undefined ||
+      observed !== undefined;
+    const nowRaw = flags.get("--now");
+    const now = m.parseNow(nowRaw, env).local;
+    let worker: string | undefined;
+    let run: string | undefined;
+    let harness: string | undefined;
+    if (hasBinding) {
+      if (
+        abandon ||
+        typeof thread !== "string" ||
+        typeof threadHarness !== "string" ||
+        !THREAD_HARNESS.test(threadHarness) ||
+        typeof selection !== "string" ||
+        typeof observed !== "string"
+      )
+        return deferNow("flag needs argparse");
+      run = checkSelectionDispatch(
+        env,
+        item,
+        thread,
+        threadHarness,
+        selection,
+        observed,
+        typeof nowRaw === "string" ? nowRaw : undefined,
+      );
+      worker = thread;
+      harness = threadHarness;
+    }
     const path = locateNamed(env, name) ?? deferNow("item mode");
     return editPlan(env, path, (plan) =>
-      decide({ env, item, step, now, host: m.itemHost(env) }, plan, abandon),
+      decide({ env, item, step, now, host: m.itemHost(env), worker, run, harness }, plan, abandon),
     );
   } catch (error) {
     if (error instanceof Unsupported) return deferNow("unsupported Items table");

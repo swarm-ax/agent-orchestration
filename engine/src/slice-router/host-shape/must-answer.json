@@ -1018,7 +1018,7 @@
   },
   {
     "args": ["item", "lifecycle", "harvest", "--snapshot", "lifecycle.json"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1637,7 +1637,7 @@
       "--observed",
       "observed.json"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {
@@ -1667,7 +1667,7 @@
   },
   {
     "args": ["item", "lifecycle", "harvest", "--event-file", "event.json"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {

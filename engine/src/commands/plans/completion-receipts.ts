@@ -8,6 +8,7 @@ export type Receipt = {
   thread?: string | undefined;
   step: string;
   state: string;
+  harness?: string | undefined;
   repo?: string | undefined;
   run?: string | undefined;
   target?: string | undefined;
