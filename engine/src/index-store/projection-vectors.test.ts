@@ -201,39 +201,42 @@ void test("multi-segment snapshot resolves refs, attempts and raw decisions with
 
 void test("legacy labels survive CR-only line endings and cleanRef boundary truncation", (t) => {
   const db = openDb(t);
-  const labels = [
-    "",
-    "  ",
-    "/a/b/",
-    "~/a/b",
-    "./legacy/b",
-    "../b",
-    "C:\\dir\\file",
-    "path/to/file",
-    "  #1...::@ ",
-    "a".repeat(63) + "---b",
-    "🧪",
-    "\x1c./ab/c\x85",
-    "owner/repo#2",
-    "owner-repo#2",
-    "a--b",
-    "PR #123 - fix",
-    "a:#._---b",
-    "a-!?--b",
-    "--a---",
-    "-!?-",
-    "x---y! - z",
+  const cases: readonly (readonly [string, string | null])[] = [
+    ["", null],
+    ["  ", null],
+    ["/a/b/", "b"],
+    ["~/a/b", "b"],
+    ["./legacy/b", "b"],
+    ["../b", "b"],
+    ["C:\\dir\\file", "C:-dir-file"],
+    ["path/to/file", "path-to-file"],
+    ["  #1...::@ ", "#1...::"],
+    ["a".repeat(63) + "---b", "a".repeat(63) + "-"],
+    ["🧪", "item"],
+    ["\x1c./ab/c\x85", "c"],
+    ["owner/repo#2", "owner-repo#2"],
+    ["owner-repo#2", "owner-repo#2"],
+    ["a--b", "a--b"],
+    ["PR #123 - fix", "PR-#123---fix"],
+    ["a:#._---b", "a:#._---b"],
+    ["a-!?--b", "a----b"],
+    ["--a---", "a"],
+    ["-!?-", "item"],
+    ["x---y! - z", "x---y---z"],
+    ["a".repeat(62) + "--b", "a".repeat(62) + "--"],
+    ["a".repeat(62) + "-!b", "a".repeat(62) + "--"],
+    ["a".repeat(62) + "---", "a".repeat(62)],
+    ["a".repeat(63) + "--b", "a".repeat(63) + "-"],
+    ["a".repeat(63) + "-!b", "a".repeat(63) + "-"],
+    ["a".repeat(63) + "---", "a".repeat(63)],
+    ["a".repeat(64) + "--b", "a".repeat(64)],
+    ["a".repeat(64) + "-!b", "a".repeat(64)],
+    ["a".repeat(64) + "---", "a".repeat(64)],
   ];
-  for (const n of [62, 63, 64]) {
-    for (const suffix of ["--b", "-!b", "---"]) {
-      labels.push("a".repeat(n) + suffix);
-    }
-  }
-  const bytes = Buffer.from(labels.map((ref) => JSON.stringify({ ref })).join("\r"), "utf8");
+  const bytes = Buffer.from(cases.map(([ref]) => JSON.stringify({ ref })).join("\r"), "utf8");
   const index = refresh(db, makeSnapshot([makeSource(1, "decision", "legacy.jsonl", bytes)]));
   const expected = new Map<string | null, [number, { ref: string }][]>();
-  for (const [i, label] of labels.entries()) {
-    const key = cleanRef(label);
+  for (const [i, [label, key]] of cases.entries()) {
     const list = expected.get(key) ?? [];
     list.push([i, { ref: label }]);
     expected.set(key, list);
