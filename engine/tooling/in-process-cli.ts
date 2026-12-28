@@ -31,7 +31,7 @@ export interface CliResult {
 }
 
 export interface PortedResult {
-  readonly status: number | undefined;
+  readonly status: number | null | undefined;
   readonly stdout: string;
   readonly stderr: string;
 }
@@ -240,7 +240,7 @@ process.exitCode = (await runNodePorted(${JSON.stringify(args)}, { follow: new M
     ...spawnPlace(call),
     encoding: "utf8",
   });
-  const status = done.status === null || done.status === 97 ? undefined : done.status;
+  const status = done.status === 97 ? undefined : done.status;
   return { status, stdout: done.stdout, stderr: done.stderr };
 }
 

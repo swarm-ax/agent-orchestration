@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
+import { pathToFileURL } from "node:url";
 
 import { ledgerLines, withLedgerSnapshot } from "../src/commands/ledger/reader.ts";
 import { CLI_ENTRY, runCliInProcess, runPortedInProcess, runsInProcess } from "./in-process-cli.ts";
@@ -319,11 +320,20 @@ void test("a cwd that cannot be entered gives what spawnSync gives", async () =>
     assert.deepEqual(await runCliInProcess(HISTORY, { cwd, env }), expected);
     assert.deepEqual(await runCliInProcess(HISTORY, { cwd, env: killed }), expected);
     const ported = await runPortedInProcess(HISTORY, { cwd, env });
-    assert.equal(ported.status, undefined);
+    assert.equal(ported.status, null);
     assert.deepEqual(ported, await runPortedInProcess(HISTORY, { cwd, env: killed }));
   }
   assert.deepEqual({ ...process.env }, before.env);
   assert.equal(process.cwd(), before.cwd);
+});
+
+void test("a ported subprocess killed by a signal is not a deferral", async () => {
+  const preload = join(TEMP, "killed.mjs");
+  writeFileSync(preload, 'process.kill(process.pid, "SIGKILL");\n');
+  const NODE_OPTIONS = `--import=${pathToFileURL(preload).href}`;
+  const env = environment({ TEST_CLI_SUBPROCESS: "1", NODE_OPTIONS });
+  const done = await runPortedInProcess(HISTORY, { cwd: one, env });
+  assert.deepEqual(done, { status: null, stdout: "", stderr: "" });
 });
 
 void test(
