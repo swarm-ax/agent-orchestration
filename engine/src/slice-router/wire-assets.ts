@@ -1,5 +1,6 @@
 import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs";
 
+import { canonicalHelp } from "../commands/shared/canonical-help.ts";
 import {
   ASSETS_ENV,
   assetsPath,
@@ -18,6 +19,10 @@ import {
   type RuntimeSettings,
 } from "./router.ts";
 import type { WireOptions } from "./wire.ts";
+
+/** Like the standalone help texts, this consults no settings or host state. */
+export const helpWithoutPython = (argv: readonly string[]): string | undefined =>
+  canonicalHelp(argv[0] ?? "", argv.slice(1));
 
 export function readFile(path: string): Uint8Array | undefined {
   let fd = -1;

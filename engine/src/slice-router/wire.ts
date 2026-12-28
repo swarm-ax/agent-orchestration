@@ -26,6 +26,7 @@ import { compare, countRun, due, type Comparison } from "./shadow.ts";
 import { approved, PROVEN } from "./stages.ts";
 import {
   encodingProblem,
+  helpWithoutPython,
   knownAssetsPath,
   optedIn,
   readFile,
@@ -333,6 +334,11 @@ async function withoutPython(argv: readonly string[], options: WireOptions): Pro
   const encoding = encodingProblem(argv, env);
   if (encoding !== undefined) return refuse(options, encoding);
   if (env.AO_ENGINE === "python") return refuse(options, pythonRefusal(options));
+  const help = helpWithoutPython(argv);
+  if (help !== undefined) {
+    write(options.stdout, process.stdout, help);
+    return 0;
+  }
   const path = knownAssetsPath(env);
   const loaded = wireAssets(path, options.read ?? readFile);
   if ("error" in loaded) return refuse(options, loaded.error);

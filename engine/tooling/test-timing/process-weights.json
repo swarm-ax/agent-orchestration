@@ -536,6 +536,7 @@
   "src/commands/selection/policy-check.process.test.ts": 22.4,
   "src/commands/selection/policy-text.process.test.ts": 19.1,
   "src/commands/selection/severity-context.process.test.ts": 11.8,
+  "src/commands/shared/canonical-help.process.test.ts": 4.0,
   "src/commands/shared/help.process.test.ts": 12.5,
   "src/commands/shared/landing-lock.process.test.ts": 2.4,
   "src/commands/shared/lock-db.process.test.ts": 19.0,
