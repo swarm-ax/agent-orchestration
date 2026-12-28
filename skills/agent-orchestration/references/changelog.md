@@ -1,5 +1,32 @@
 # Orchestrator changelog
 
+## 0.149.0
+
+- Preserve land-check review shadow observations in the native binary and admit review-only canonical refs without an explicit target.
+- Validate available offers' assets before checking queue status and defer unsupported land-check arguments before scanning past reviews.
+- Set `AO_ENGINE=ts` to run eligible Node MCP calls (stdio and HTTP unkeyed fallback) without Python. Python remains the default. Set `AO_ENGINE=python` to roll back. Python pins in `preferences.runtime.engine` and `preferences.runtime.slice_overrides` take precedence. An enabled daemon keeps its existing dispatch policy. Native and bundled entry points are unchanged.
+- Set `AO_ENGINE=ts` to run eligible direct `--rpc` requests in the Node CLI without Python. Python remains the default. Set `AO_ENGINE=python` to roll back. Python pins in `preferences.runtime.engine` and `preferences.runtime.slice_overrides` take precedence. An enabled daemon keeps its existing dispatch policy. Native and bundled entry points are unchanged.
+- Answer board reports with future backlog events in offset and fractional timestamp forms in TypeScript (Part of #618).
+- Answer common `check` forms on hosts with scoped provider aliases and Unicode repository aliases without requiring Python; preserve the same help and flag errors.
+- Handle canonical GitHub host references when checking unrelated plan pauses (Part of #618).
+- Handle additional deterministic typed policy fields during dispatch checks (Part of #618).
+- Answer dispatch checks for an implementer receipt with no review range when the requested final-review commits are unavailable.
+- Allow dispatch checks to read plain legacy local work and review history when identity admission is unambiguous.
+- Handle simple flow-style receipt TTL preferences in native dispatch checks (Part of #618).
+- Answer the plain `history --models` text view under `engine: ts` without requiring Python when every finished attempt lacks a stated review; JSON and other shapes still go to Python.
+- Handle orchestrator self-selection with a ref in the native engine, including automatic receipts whose ladder and scores match Python (Part of #618, Part of #2477).
+- Answer tracked implementer, reviewer, and rubric-default `select` forms on host-shape assets with scoped provider aliases, legacy local review history, gates-lock ordering parity, and locked cap-refusal snapshot freshness verification across pending-defer inputs (Part of #618, Part of #2477).
+- Handle tracked implementer selections with an explicit override and reason in the engine.
+- Answer untracked implementer and orchestrator selections with harness-scoped provider aliases, including the default orchestrator supervise phase, in TypeScript (Part of #618).
+- Answer additional snapshot options and log argument errors through the native engine.
+- Add an opt-in engine lookup by the signed fingerprint of the skill folder (`AO_ENGINE_FINGERPRINT=1`, off by default); `engine.txt` stays the default and the fallback (Part of #842).
+- Pin the verified engine 0.148.0 binaries and Node 26 bundle.
+- Refuse a distinct local selection receipt for a verified pull request natively when its history is unambiguous.
+- Handle canonical GitHub pull request URLs in native dispatch checks when the checkout proves the reference.
+- Resolve supported harness-scoped provider aliases in native dispatch checks.
+- Register pinned skill file mismatch reasons in engine call records.
+- Ignore transiently unlinked (`st_nlink == 0`) SQLite sidecars during lock-database safety checks in `orch_ledger.py`.
+
 ## 0.148.0
 
 - Verify canonical GitHub pull request references against checkout remotes before recording review rounds. Recheck inputs before writing and leave conflicting identities to Python (Part of #617).
