@@ -115,22 +115,27 @@ function round(name: string, ...flags: string[]) {
   return { ...checkout, ns, ledger, state, range: { cwd, base, head } };
 }
 
-void test("the round waits for the reviews lock while Python holds it, polling every 50 ms, then records", async () => {
+void test("the round waits for the reviews lock while Python holds it, backing off from 5 to 50 ms, then records", async () => {
   const { ns, ledger, state, range } = round("e2e-lock-wait");
   const py = await holding(ledger);
   const [slept, sizes]: [number[], number[]] = [[], []];
   const sleep = (seconds: number) => {
     slept.push(seconds);
     sizes.push(readFileSync(ledger).length);
-    // The third wait ends the holder; its lock goes with it.
-    if (slept.length === 3) py.kill("SIGKILL");
+    // The fifth wait ends the holder; its lock goes with it.
+    if (slept.length === 5) py.kill("SIGKILL");
     Atomics.wait(pause, 0, 0, seconds * 1000);
   };
   const got = run(ns, state, range, undefined, null, nodeLocks({ sleep }));
   if (py.exitCode === null && py.signalCode === null)
     await new Promise((done) => py.once("exit", done));
   assert.deepEqual([got.rc, got.ledger.map((row) => row.run_id)], [0, ["r1"]]);
-  assert.ok(slept.length >= 3 && slept.every((seconds) => seconds === 0.05), JSON.stringify(slept));
+  // 5, 10, 20, 40, then 50 ms, each with ±25 % jitter.
+  const ratios = slept.map((seconds, at) => (seconds * 1000) / ([5, 10, 20, 40][at] ?? 50));
+  assert.ok(
+    slept.length >= 5 && ratios.every((ratio) => ratio >= 0.7499 && ratio <= 1.2501),
+    JSON.stringify(slept),
+  );
   // Nothing reached the ledger while the round waited.
   assert.ok(
     sizes.every((size) => size === 0),
