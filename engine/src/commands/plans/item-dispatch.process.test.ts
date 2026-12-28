@@ -192,16 +192,28 @@ await compare({
   args: [...args, "--abandon-dispatch"],
 });
 
-void test("abandon prepared dispatch retires receipt and resolves gate", () => {
+void test("abandon prepared dispatch keeps harness and field order and resolves gate", () => {
   const box = build(base);
   try {
     const abandonArgs = [...args, "--abandon-dispatch"];
+    const seedReceipt = () => {
+      const path = join(box.work, receipt);
+      const [key] = Object.keys(JSON.parse(readFileSync(path, "utf8")) as object);
+      assert.ok(key !== undefined);
+      writeFileSync(
+        path,
+        JSON.stringify({
+          [key]: { step: "review:1", item: "a", state: "in progress revisión", harness: "t3" },
+        }),
+      );
+    };
     const runPair = () => {
       for (const dir of [box.work, box.home])
         for (const name of readdirSync(dir))
           if (name !== ".git") rmSync(join(dir, name), { recursive: true, force: true });
       for (const [name, data] of Object.entries(files)) writeFileSync(join(box.work, name), data);
       oracleRun({ ...base, args }, box);
+      seedReceipt();
       return [
         oracleRun({ ...base, args: abandonArgs }, box),
         oracleRun({ ...base, args: abandonArgs }, box),
@@ -218,6 +230,7 @@ void test("abandon prepared dispatch retires receipt and resolves gate", () => {
         if (name !== ".git") rmSync(join(dir, name), { recursive: true, force: true });
     for (const [name, data] of Object.entries(files)) writeFileSync(join(box.work, name), data);
     runPlansItem(args, envOf(box, base));
+    seedReceipt();
     const tsFirst = guardDefer(["item", ...abandonArgs], () =>
       runPlansItem(abandonArgs, envOf(box, base)),
     );

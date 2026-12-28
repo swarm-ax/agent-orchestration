@@ -1,6 +1,6 @@
 import { parseFlagsWith, type Spec } from "../shared/argv.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
-import { dump, receipts, transition, type Book } from "./completion-receipts.ts";
+import { dump, receipts, transition } from "./completion-receipts.ts";
 import {
   graphRows,
   project,
@@ -73,21 +73,8 @@ function abandonDispatch(t: Target, key: string): Edit {
     return outcome(t, [], "keep this dispatch: its child is already recorded", "dispatch-guard");
   const action = "none; dispatch retired (" + (saved.retired ?? "no child found") + ")";
   if (saved.retired !== undefined) return outcome(t, [], action, undefined, undefined, "override");
-  const next: Book = {
-    ...book,
-    [key]: {
-      item: saved.item,
-      thread: saved.thread,
-      step: saved.step,
-      state: saved.state,
-      repo: saved.repo,
-      run: saved.run,
-      target: saved.target,
-      applied: saved.applied,
-      retired: "no child found",
-    },
-  };
-  return outcome({ ...t, book: next }, [], action, undefined, dump(next), "override");
+  saved.retired = "no child found";
+  return outcome(t, [], action, undefined, dump(book), "override");
 }
 
 function prepare(t: Target, abandon: boolean): Edit {
