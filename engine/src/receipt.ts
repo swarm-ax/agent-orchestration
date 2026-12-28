@@ -45,7 +45,7 @@ type Receipt = {
   SUMMARY: string;
 };
 
-type Intake = {
+export type Intake = {
   mode: "intake";
   raw: string;
   sidecar?: string;
@@ -249,6 +249,21 @@ function receiptSummary(input: SummaryInput, budget: unknown, errorsOnly = false
 
 function decode(raw: string): string {
   return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(raw, "base64"));
+}
+
+export type IntakeResult = {
+  check: string;
+  pointer?: Pointer;
+  sidecar?: Pointer;
+  status?: string;
+  pr?: string | null;
+  head?: string | null;
+  observed?: string;
+  summary?: string;
+};
+
+export function intakeReceipt(request: Intake): IntakeResult {
+  return intake(request) as IntakeResult;
 }
 
 function intake(request: Intake): object {
