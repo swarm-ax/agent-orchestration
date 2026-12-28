@@ -1,11 +1,11 @@
 // Pure payload formatting, ledger row building, CLI output formatting, and atomic private file
 // writing for `orch launch` (parity with `orch_dispatch_launch.py` and `orch_launch_reporting.py`).
 import { lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import { writeAtomic } from "../commands/board/snapshot.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { shellQuote } from "./pycompat.ts";
+import { pyStrip, shellQuote } from "./pycompat.ts";
 export const PLAIN_PAYLOAD_MARKER = "<!-- orch.py launch payload -->";
 const SPEC_EXTENSIONS = [".launch.yaml", ".launch.yml", ".yaml", ".yml"] as const;
 const MAX_LINE_LENGTH = 350;
@@ -63,7 +63,7 @@ function pyExpandAbs(p: string): string {
 }
 const cpLen = (text: string): number => Array.from(text).length;
 function cleanRef(ref: string): string {
-  let label = ref.trim();
+  let label = pyStrip(ref);
   if (PATH_REF_RE.test(label)) {
     while (label.endsWith("/") || label.endsWith("\\")) label = label.slice(0, -1);
     label = basename(label);
@@ -72,13 +72,20 @@ function cleanRef(ref: string): string {
 }
 const isExactShorthand = (ref: string): boolean =>
   ref.startsWith("#") && ITEM_RE.test(ref.slice(1)) && cleanRef(ref) === ref;
-const safeRealPath = (path: string): string => {
-  try {
-    return realpathSync(path);
-  } catch {
-    return resolve(path);
+function safeRealPath(path: string): string {
+  let cur = resolve(path);
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      return tail.length > 0 ? join(realpathSync(cur), ...tail.reverse()) : realpathSync(cur);
+    } catch {
+      const parent = dirname(cur);
+      if (parent === cur) return resolve(path);
+      tail.push(basename(cur));
+      cur = parent;
+    }
   }
-};
+}
 const isJsonHarness = (h: string | null | undefined): boolean =>
   h === undefined || h === null || h === "t3" || h === "codex";
 export function defaultPayloadPath(specPath: string, harness?: string | null): string {

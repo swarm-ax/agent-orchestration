@@ -429,6 +429,24 @@ await test("r1 regressions: ~ codexHome, exact_shorthand/ref/key-order, realpath
   assert.equal(pathRow.ref, "task.md");
   assert.equal("exact_shorthand" in pathRow, false);
 
+  const ctrlRow = buildSelectReceiptRow({
+    ts: "2026-12-28T16:54:02+00:00",
+    repo: "swarm-ax/agent-orchestration",
+    ref: "\x1c/tmp/task.md",
+    runId: "r-3",
+    role: "implementer",
+    complexity: "standard",
+    risk: "low",
+    rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 0 },
+    rung: "codex:gpt-6-2-sol@medium",
+    serviceTier: "default",
+    candidates: ["codex:gpt-6-2-sol@medium"],
+    providerInstance: "codex",
+    scoreBreakdown: {},
+    provisional: false,
+  });
+  assert.equal(ctrlRow.ref, "task.md");
+
   const dir = mkdtempSync(join(tmpdir(), "ln3-r1-"));
   try {
     const assetsReal = join(dir, "assets.yaml");
@@ -456,6 +474,34 @@ await test("r1 regressions: ~ codexHome, exact_shorthand/ref/key-order, realpath
     });
     assert.equal(
       sameReal.stdout.some((line) => line.includes("--assets")),
+      false,
+    );
+
+    const realSub = join(dir, "real-sub");
+    const linkSub = join(dir, "link-sub");
+    writePrivatePayload(join(realSub, "seed"), "ok");
+    symlinkSync(realSub, linkSub);
+    const missingUnderLink = formatLaunchOutput({
+      role: "orchestrator",
+      roleHeading: "role: orchestrator",
+      provider: "codex",
+      modelId: "gpt-6-2-sol",
+      effort: "medium",
+      serviceTier: "default",
+      complexity: "standard",
+      risk: "low",
+      rubricStr: "size=1,uncertainty=1,deps=0,consequences=0,verification=1,coordination=0",
+      ref: "r",
+      repoBase: "repo",
+      outPath: "/tmp/p.json",
+      harness: "t3",
+      isCodex: false,
+      phaseRef: "orch-1",
+      assetsPath: join(linkSub, "missing.yaml"),
+      defaultAssetsPath: join(realSub, "missing.yaml"),
+    });
+    assert.equal(
+      missingUnderLink.stdout.some((line) => line.includes("--assets")),
       false,
     );
 
