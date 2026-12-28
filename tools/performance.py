@@ -165,7 +165,7 @@ def landing_base(work, home, path):
     return base
 
 
-def engine_node(root):
+def benchmark_node_executable(root):
     pinned = root / "engine/node_modules/.bin/node"
     node = str(pinned) if pinned.is_file() else shutil.which("node")
     if node is None:
@@ -185,7 +185,7 @@ def measure_cli(entry, work, home, name, argv, *, path="", cache=None):
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file")
     if cache is not None:
         env["NODE_COMPILE_CACHE"] = str(cache)
-    node = engine_node(Path(__file__).resolve().parents[1])
+    node = benchmark_node_executable(Path(__file__).resolve().parents[1])
     command = ([node, str(entry)] if name == "hook" else
                [node, "--input-type=module", "--eval", ENGINE_COMMAND, "--", str(entry)])
     started = perf_counter()
@@ -387,7 +387,7 @@ def rerun_action(out, prefix, command):
 
 
 def _hook_budget(root, out):
-    node = engine_node(Path(__file__).resolve().parents[1])
+    node = benchmark_node_executable(Path(__file__).resolve().parents[1])
     with tempfile.TemporaryDirectory(prefix="ao-perf-hook-") as tmp:
         home = Path(tmp)
         floor, hook = [], []
