@@ -47,7 +47,8 @@ def record_report(path, entry, item_hint, refresh_key, enabled, *, lock, entries
         if enabled and not seen:
             if item_hint and refresh_key:
                 entry["plan_refresh"] = refresh_key
-            append(path, entry)
+            if not append(path, entry, ("event", "repo", "ref")):
+                seen, item_hint = True, (None if refresh_key else item_hint)
         return seen, item_hint
 
 

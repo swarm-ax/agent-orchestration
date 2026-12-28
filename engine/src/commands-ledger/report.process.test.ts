@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -347,4 +347,106 @@ await test("defers with zero writes when AO_HOST_ID is unset and host-id is abse
       assert.equal(existsSync(target), false, `expected absent: ${target}`);
     }
   });
+});
+
+const PAUSE_REPORT = `import os, sys, time
+sys.path.insert(0, os.path.dirname(sys.argv[1]))
+import orch_core as core
+mode, ready, go = sys.argv[2], sys.argv[3], sys.argv[4]
+def pause():
+    open(ready, "w").close()
+    deadline = time.monotonic() + 5.0
+    while not os.path.exists(go) and time.monotonic() < deadline:
+        time.sleep(0.01)
+if mode == "after-scan":
+    real_append = core._append_ledger
+    def paused_append(*args, **kwargs):
+        pause()
+        return real_append(*args, **kwargs)
+    core._append_ledger = paused_append
+else:
+    real_record = core._ledger_writes().record_report
+    def paused_record(path, entry, item_hint, refresh_key, enabled, *, lock, entries, append):
+        def paused_entries(*args, **kwargs):
+            pause()
+            return entries(*args, **kwargs)
+        return real_record(path, entry, item_hint, refresh_key, enabled, lock=lock, entries=paused_entries, append=append)
+    core._ledger_writes().record_report = paused_record
+sys.exit(core.main(sys.argv[5:]))
+`;
+
+async function waitForFile(path: string): Promise<void> {
+  const deadline = Date.now() + 5000;
+  while (!existsSync(path) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(existsSync(path), `timed out waiting for ${path}`);
+}
+
+async function runReportRace(mode: "after-scan" | "before-scan"): Promise<void> {
+  const box = sandbox();
+  try {
+    const ready = join(box.dir, "ready");
+    const go = join(box.dir, "go");
+    const py = spawn(
+      "python3",
+      [
+        "-I",
+        "-c",
+        PAUSE_REPORT,
+        orch,
+        mode,
+        ready,
+        go,
+        "report",
+        "--event",
+        "ev-1",
+        "--kind",
+        "update",
+      ],
+      { cwd: box.work, env: box.env },
+    );
+    let pyOut = "";
+    let pyErr = "";
+    py.stdout.on("data", (chunk: Buffer) => {
+      pyOut += chunk.toString("utf8");
+    });
+    py.stderr.on("data", (chunk: Buffer) => {
+      pyErr += chunk.toString("utf8");
+    });
+    const exited = new Promise<number | null>((resolve, reject) => {
+      py.once("error", reject);
+      py.once("close", resolve);
+    });
+    await waitForFile(ready);
+    const ts = port(box, "ev-1", "update");
+    assert.equal(ts.status, "handled", JSON.stringify(ts));
+    assert.equal(ts.exitCode, 0, ts.stdout + ts.stderr);
+    writeFileSync(go, "");
+    const pyCode = await exited;
+    assert.equal(pyCode, 0, pyOut + pyErr);
+    const rows = (bytes(box) ?? "").trimEnd().split("\n").filter(Boolean);
+    assert.equal(rows.length, 1, `expected 1 ledger row, got ${rows.length}: ${bytes(box)}`);
+    const outputs = [ts.stdout, pyOut];
+    assert.equal(
+      outputs.filter((out) => out.includes("report once")).length,
+      1,
+      `expected 1 report once, got: ${JSON.stringify(outputs)}`,
+    );
+    assert.equal(
+      outputs.filter((out) => out.includes("action: none")).length,
+      1,
+      `expected 1 action: none, got: ${JSON.stringify(outputs)}`,
+    );
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+}
+
+await test("race: paused Python after scan + TS on ev-1 writes one row", async () => {
+  await runReportRace("after-scan");
+});
+
+await test("race: TS + Python before scan on ev-1 writes one row", async () => {
+  await runReportRace("before-scan");
 });
