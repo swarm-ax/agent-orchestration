@@ -11,6 +11,8 @@ import type { Row } from "./projection.ts";
 import { Defer, isAscii } from "./report-text.ts";
 import type { RoundAssets } from "./round-inputs.ts";
 
+export { isTelemetry } from "./refs.ts";
+
 export { nodeTailHooks, reviewAuthorRuns, validateReviewEvidence } from "./turn-hooks.ts";
 export { Defer, deferralReason, preference };
 export type { RoundAssets, Row };

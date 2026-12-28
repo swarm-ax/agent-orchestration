@@ -95,7 +95,7 @@ function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void
 }
 function skipEntry(r: Row, p: LP): boolean {
   if (r.event === "identity-correction") defer("identity-correction");
-  if (r.event === "gate" || r.event === "friction" || r.ref === undefined || r.ref === null)
+  if (rev.isTelemetry(r.event) || r.event === "friction" || r.ref === undefined || r.ref === null)
     return true;
   if (!ld.parseForgeItem(p.ref) || p.repo === null || ld.aliasRepo(r.repo, p.aliases) !== p.repo)
     return false;
@@ -152,7 +152,7 @@ export function entryCheck(
     return (alt && AUTH_EV.has(r.event)) || (r.event === "review-round" && (alt || other));
   };
   return (r) => {
-    if (raw !== undefined && r.ref === ref && r.event !== "gate" && r.event !== "friction")
+    if (raw !== undefined && r.ref === ref && !rev.isTelemetry(r.event) && r.event !== "friction")
       defer("flattened review-only forge ref");
     if (raw !== undefined && r.ref === raw && r.event === "review-round") {
       if (

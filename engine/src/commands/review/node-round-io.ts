@@ -117,7 +117,7 @@ export function portedLocalRef(rawRef: unknown, clean: string): string | undefin
 export function decorateLocal(row: h.Row, rawRef?: unknown, identity?: h.Row): h.Row {
   const [label, repo] = [row.ref, row.repo];
   if (
-    row.event === "gate" ||
+    h.isTelemetry(row.event) ||
     row.component === "skill:agent-orchestration" ||
     Object.hasOwn(row, "ref_identity")
   )
