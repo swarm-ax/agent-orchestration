@@ -1,5 +1,5 @@
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
-import { parseArgs, type Parsed, type Spec } from "./argv.ts";
+import { parseArgs, unhintedFlag, type Parsed, type Spec } from "./argv.ts";
 import { plainAssets, rejected } from "./check-data.ts";
 import { ghWarning, plainAccounts, plainPolicy, recentInstall } from "./check-host.ts";
 import { localCatalog, type LocalCatalog } from "./check-local.ts";
@@ -13,7 +13,7 @@ import {
 } from "./check-notes.ts";
 import { alternateCheckAssets, runtimeNotes, type RuntimeOptions } from "./check-runtime.ts";
 import { mapping, pinned } from "./check-yaml.ts";
-import { assetsFile, fromCwd, readBounded, textOf } from "./files.ts";
+import { assetsFile, fromCwd, readBounded, skillFile, textOf } from "./files.ts";
 import { opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
 
 const SPEC: Spec = {
@@ -46,8 +46,7 @@ export function checkedAssets(
   hasOffers = false,
 ): Checked {
   const assets =
-    preloaded ??
-    mapping(full, "catalog and assets checks need Python", MAX_LIST, project !== undefined, read);
+    preloaded ?? mapping(full, "catalog and assets checks need Python", MAX_LIST, true, read);
   const checked = project?.(assets) ?? assets;
   const shipped = pinned("catalog.yaml", CATALOG_SHA, MAX_LIST);
   const local = localCatalog(full, now, every, MAX_LIST, read, hasOffers);
@@ -72,7 +71,7 @@ function cleanCheck(
     full,
     now,
     on.has("--full"),
-    pairs === undefined ? undefined : availableAssets,
+    availableAssets,
     undefined,
     preloaded,
     (pairs?.length ?? 0) > 0,
@@ -84,7 +83,7 @@ function cleanCheck(
       ? []
       : availabilityLines(pairs, assets, catalog, local?.ids ?? [], on.has("--full"));
   if (!(
-    plainAccounts(ctx, assets.get("providers") ?? [], pairs !== undefined) &&
+    plainAccounts(ctx, assets.get("providers") ?? [], true) &&
     recentInstall(ctx, flags.get("--lockfile"), now) &&
     plainPolicy(ctx)
   ))
@@ -105,8 +104,37 @@ function cleanCheck(
   return handled(0, lines);
 }
 
+function earlyCheck(argv: readonly string[]): SelectionResult | undefined {
+  if (argv.length === 1 && argv[0] === "--help")
+    return handled(0, [
+      "usage: orch.py check [options]",
+      "",
+      "options:",
+      "  -h, --help                 show this help message and exit",
+      "  --full                     print every detail line and remove the list caps",
+      "  --assets ASSETS",
+      "  --now NOW",
+      "  --catalog CATALOG",
+      "  --lockfile LOCKFILE",
+      "  --available PAIRS|@FILE    provider:model pairs or @discovery.json",
+      "  --previous-discovery FILE  compare @FILE with an earlier JSON capture",
+      "",
+      "example: python3 scripts/orch.py check --available claude:claude-opus-5-5",
+    ]);
+  const unknown = argv.length === 1 ? argv[0] : undefined;
+  if (unknown !== undefined && unhintedFlag(SPEC, unknown))
+    return handled(
+      2,
+      [],
+      `usage: orch.py [-h] <command> ...\norch.py: error: unrecognized arguments: ${unknown}\nsee python3 ${skillFile("scripts/orch.py")} check --help for supported flags\n`,
+    );
+  return undefined;
+}
+
 export function runCheck(argv: readonly string[], ctx: CheckContext): OpsCommandResult {
   return opsResult(() => {
+    const early = earlyCheck(argv);
+    if (early !== undefined) return early;
     const parsed = parseArgs(SPEC, argv);
     const alternate = parsed.flags.get("--assets");
     const { runtimeOptions } = ctx;

@@ -64,7 +64,34 @@ const overlaps = [
   overlap("name: new-model"),
 ];
 
+const hostShape = readFileSync(
+  join(root, "engine/src/slice-router/host-shape/home/.config/agent-orchestration/assets.yaml"),
+  "utf8",
+);
+
 const cases: Case[] = [
+  handled("Unicode host assets", assets(hostShape)),
+  handled("Unicode host assets with full output", {
+    ...assets(hostShape),
+    args: ["--assets", "a.yaml", "--full"],
+  }),
+  deferred(
+    "ambiguous scoped aliases",
+    assets(
+      "providers:\n  - {id: a, aliases: {t3: [shared]}}\n  - {id: b, aliases: {other: [shared]}}\n",
+    ),
+  ),
+  deferred(
+    "Unicode alias collision",
+    assets('preferences:\n  ledger:\n    repo_aliases: {"é": one, "é": two}\n'),
+  ),
+  handled("help with exact formatting", { args: ["--help"] }),
+  handled("unknown flag", { args: ["--nope"] }),
+  deferred("another unknown flag", { args: ["--fulx"] }),
+  deferred("help with a value", { args: ["--help=x"] }),
+  deferred("help with an unknown flag", { args: ["--help", "--nope"] }),
+  deferred("unknown flag with a value", { args: ["--nope=1"] }),
+  deferred("missing flag value", { args: ["--assets"] }),
   handled("example from the repository root, as CI runs it", {
     args: ["--assets", "skills/agent-orchestration/assets/assets.example.yaml"],
     repoRoot: true,

@@ -128,15 +128,15 @@ const PIECES = [
 ];
 
 /** Every seed with seeded insertions, deletions and repeats of a line. */
-function variants(count: number): string[] {
+function variants(count: number, seeds = SEEDS): string[] {
   let state = 7;
   const below = (limit: number): number => {
     state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
     return (state >>> 8) % limit;
   };
-  const texts = [...SEEDS];
+  const texts = [...seeds];
   while (texts.length < count) {
-    let text = SEEDS[below(SEEDS.length)] ?? "";
+    let text = seeds[below(seeds.length)] ?? "";
     for (let edits = 1 + below(3); edits > 0; edits--) {
       const at = below(text.length + 1);
       const kind = below(8);
@@ -174,6 +174,38 @@ await test("what `mapping` accepts is what Python reads, without a diagnostic", 
     assert.ok(accepted.length > 1000, String(accepted.length));
     const texts = accepted.map(([text]) => text);
     const answers = python(PARSE, texts, dir) as [unknown, number][];
+    for (const [at, [text, port]] of accepted.entries())
+      assert.deepEqual([port, 0], answers[at], JSON.stringify(text));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("Unicode repository aliases accepted by mapping match Python", () => {
+  const dir = mkdtempSync(join(tmpdir(), "check-alias-yaml-"));
+  try {
+    const path = join(dir, "a.yaml");
+    const seeds = [
+      'preferences:\n  ledger:\n    repo_aliases: {"huerto-añejo": orchard, old: orchard}\n',
+      'preferences:\n  ledger:\n    repo_aliases: {"é": orchard, é: other}\n',
+      'preferences:\n  ledger:\n    repo_aliases: {"é": orchard, "é": other}\n',
+    ];
+    seeds.push(...variants(12_000, seeds));
+    const accepted: [string, unknown][] = [];
+    for (const text of seeds) {
+      writeFileSync(path, text);
+      try {
+        accepted.push([readFileSync(path, "utf8"), shape(mapping(path, "absent", 1 << 20, true))]);
+      } catch {
+        // A defer leaves the input to Python.
+      }
+    }
+    assert.ok(accepted.some(([text]) => text === seeds[0]));
+    const answers = python(
+      PARSE,
+      accepted.map(([text]) => text),
+      dir,
+    ) as [unknown, number][];
     for (const [at, [text, port]] of accepted.entries())
       assert.deepEqual([port, 0], answers[at], JSON.stringify(text));
   } finally {

@@ -2711,25 +2711,26 @@
   },
   {
     "args": ["check"],
-    "expect": "deferred: YAML needs Python",
+    "expect": "handled",
     "stage": 2,
     "launcher": true
   },
   {
     "args": ["check", "--full"],
-    "expect": "deferred: YAML needs Python",
+    "expect": "handled",
     "stage": 2,
     "launcher": true
   },
   {
     "args": ["check", "--help"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 2,
     "launcher": "handled"
   },
   {
     "args": ["check", "--nope"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
+    "exitCode": 2,
     "stage": 2,
     "launcher": true
   },

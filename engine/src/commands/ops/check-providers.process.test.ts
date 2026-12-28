@@ -54,7 +54,7 @@ const cases: Case[] = [
   bad("an alias that is another pool's ID", "{id: a, aliases: [b]}", "{id: B}"),
   bad("aliases that are not a list", "{id: a, aliases: x}"),
   bad("an alias that is not a provider ID", "{id: a, aliases: ['x y']}"),
-  left("scoped aliases", "{id: a, aliases: {codex: [x]}}"),
+  ok("scoped aliases", "{id: a, aliases: {codex: [x]}}"),
   ok("windows", `{id: a, windows: ${windows}}`, "{id: b, windows: []}"),
   ok("a window's spend", "{id: a, windows: [{spent_usd: 2.5}]}"),
   bad("a negative window spend", "{id: a, windows: [{spent_usd: -1}]}"),
