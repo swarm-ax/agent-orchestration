@@ -307,5 +307,23 @@ export default definePlugin({
         },
       };
     }),
+    "no-fixed-dev-shm": rule((context) => {
+      const devShm = /(?:^|[^A-Za-z0-9_.-])\/dev\/shm(?:\/|$|[^A-Za-z0-9_.-])/u;
+      const message =
+        'hardcoded "/dev/shm" literal is forbidden in *.test.ts\n' +
+        'action: replace "/dev/shm" with tmpdir() (from "node:os") or scratchRoot() (from tooling/scratch-root.ts) so tests inherit the managed scratch folder.';
+      const check = (node: ESTree.Node, text: string | null | undefined) => {
+        if (isTest(context.filename) && typeof text === "string" && devShm.test(text))
+          report(context, node, message);
+      };
+      return {
+        Literal(node) {
+          if (typeof node.value === "string") check(node, node.value);
+        },
+        TemplateElement(node) {
+          check(node, node.value.cooked ?? node.value.raw);
+        },
+      };
+    }),
   },
 });

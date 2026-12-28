@@ -21,6 +21,10 @@ type Entries = ReturnType<
   typeof Array.from<ReturnType<typeof reviewEntries> extends Iterable<infer T> ? T : never>
 >;
 const ROOT = resolve(import.meta.dirname, "../../../..");
+const tempDir = (): string =>
+  [process.env.TMPDIR, process.env.TMP, process.env.TEMP].find(
+    (value): value is string => value !== undefined && value !== "",
+  ) ?? "/tmp";
 const BASES = ["0".repeat(40), "1".repeat(40), "2".repeat(40), "3".repeat(40)] as const;
 const HEADS = ["a".repeat(40), "b".repeat(40), "c".repeat(40), "d".repeat(40)] as const;
 const REFS = ["github.com/org/example#42", "PR-42", "  PR-42  "] as const;
@@ -111,7 +115,7 @@ function runOracle(homeDir: string, ops: readonly Record<string, unknown>[]): un
     env: {
       PATH: process.env.PATH ?? "",
       HOME: homeDir,
-      TMPDIR: process.env.TMPDIR ?? "/tmp",
+      TMPDIR: tempDir(),
       AO_NO_DAEMON: "1",
       AO_REQUIRE_ENGINE_SANDBOX: "1",
       PYTHONIOENCODING: "utf-8",
@@ -463,7 +467,7 @@ function checkOp(
 }
 
 void test("3,200 op seeded differential parity against real Python + #1716 v2 + silent Defer", () => {
-  const dir = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-p6a-3k-"));
+  const dir = mkdtempSync(join(tempDir(), "ao-p6a-3k-"));
   try {
     const [ledgerA, ledgerB] = [join(dir, "a.jsonl"), join(dir, "b.jsonl")];
     const rowsA: Row[] = [

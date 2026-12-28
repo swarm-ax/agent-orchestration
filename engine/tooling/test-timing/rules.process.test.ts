@@ -165,6 +165,7 @@ void test("no-fixed-dev-shm rejects hardcoded literals outside allowlist and all
     `const p = "${shm}/gh-input-";\nvoid p;\n`,
   );
   write("src/comment-only.test.ts", `// TMPDIR=${shm}\n/* ${shm} */\nexport const ok = 1;\n`);
+  write("src/suffix-safe.test.ts", `const p = "${shm}-backup";\nvoid p;\n`);
   const allowedRun = spawnSync(process.execPath, ["tooling/test-timing/lint.ts"], {
     cwd: dir,
     encoding: "utf8",
@@ -173,14 +174,32 @@ void test("no-fixed-dev-shm rejects hardcoded literals outside allowlist and all
   assert.doesNotMatch(allowedRun.stderr, /no-fixed-dev-shm/u);
 
   write("src/bad.test.ts", `const p = "${shm}/ao-leak-";\nvoid p;\n`);
+  write("src/url-sibling.test.ts", `const arr = ["https://example.com", "${shm}"];\nvoid arr;\n`);
+  write("src/open-comment-str.test.ts", `const a = "/*";\nconst b = "${shm}";\nvoid [a, b];\n`);
+  write("src/multiline-tpl.test.ts", `const t = \`line1\n${shm}/ao-x\nline3\`;\nvoid t;\n`);
+  write("src/escaped-slash.test.ts", `const e = "\\/dev\\/shm";\nvoid e;\n`);
+  write("src/hex-slash.test.ts", `const h = "\\x2fdev\\x2fshm";\nvoid h;\n`);
   const badRun = spawnSync(process.execPath, ["tooling/test-timing/lint.ts"], {
     cwd: dir,
     encoding: "utf8",
   });
   assert.equal(badRun.status, 1, badRun.stdout + badRun.stderr);
-  assert.match(badRun.stderr, /src\/bad\.test\.ts:1: error:.*no-fixed-dev-shm/u);
+  for (const [file, line] of [
+    ["src/bad.test.ts", 1],
+    ["src/url-sibling.test.ts", 1],
+    ["src/open-comment-str.test.ts", 2],
+    ["src/multiline-tpl.test.ts", 1],
+    ["src/escaped-slash.test.ts", 1],
+    ["src/hex-slash.test.ts", 1],
+  ] as const) {
+    assert.match(
+      badRun.stderr,
+      new RegExp(`${file.replaceAll(".", "\\.")}:${String(line)}: error:.*no-fixed-dev-shm`, "u"),
+    );
+  }
   assert.match(badRun.stderr, /action:.*tmpdir\(\).*scratchRoot\(\)/u);
   assert.doesNotMatch(badRun.stderr, /shadow\.test\.ts/u);
   assert.doesNotMatch(badRun.stderr, /gh-path\.process\.test\.ts/u);
   assert.doesNotMatch(badRun.stderr, /comment-only\.test\.ts/u);
+  assert.doesNotMatch(badRun.stderr, /suffix-safe\.test\.ts/u);
 });

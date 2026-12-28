@@ -17,6 +17,10 @@ import {
 } from "./entry-p6b.ts";
 
 const ROOT = resolve(import.meta.dirname, "../../../..");
+const tempDir = (): string =>
+  [process.env.TMPDIR, process.env.TMP, process.env.TEMP].find(
+    (value): value is string => value !== undefined && value !== "",
+  ) ?? "/tmp";
 const BASES = ["0".repeat(40), "1".repeat(40)] as const;
 const HEADS = ["a".repeat(40), "b".repeat(40)] as const;
 const REF = "github.com/org/example#42";
@@ -125,7 +129,7 @@ function runOracle(homeDir: string, ops: readonly Op[]): unknown[] {
     env: {
       PATH: process.env.PATH ?? "",
       HOME: homeDir,
-      TMPDIR: process.env.TMPDIR ?? "/tmp",
+      TMPDIR: tempDir(),
       AO_NO_DAEMON: "1",
       AO_REQUIRE_ENGINE_SANDBOX: "1",
       PYTHONIOENCODING: "utf-8",
@@ -315,7 +319,7 @@ function evalEvidence(op: Op, cached: ReadonlyMap<string, readonly Entry[]>): un
 }
 
 void test("1,600 op differential parity for _landing_review_evidence + approved #1716 v2 divergence + silent Defer", () => {
-  const dir = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-p6b-ev-"));
+  const dir = mkdtempSync(join(tempDir(), "ao-p6b-ev-"));
   try {
     const [ledgerA, ledgerB, ledgerC] = ["a.jsonl", "b.jsonl", "c.jsonl"].map((n) =>
       join(dir, n),

@@ -26,7 +26,10 @@ const ORCH_PY = join(REPO_ROOT, "skills/agent-orchestration/scripts/orch.py");
 const NOW = "2026-12-25T01:02:03+00:00";
 
 function sandbox(t: TestContext): string {
-  const base = process.env.TMPDIR ?? "/tmp";
+  const base =
+    [process.env.TMPDIR, process.env.TMP, process.env.TEMP].find(
+      (value) => value !== undefined && value !== "",
+    ) ?? "/tmp";
   const dir = mkdtempSync(join(base, "ao-k3-status-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;

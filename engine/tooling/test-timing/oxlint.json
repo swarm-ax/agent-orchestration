@@ -17,6 +17,7 @@
     "test-timing/no-unit-child-processes": "warn",
     "test-timing/no-short-runtime-timeouts": "warn",
     "test-timing/no-long-fixed-sleeps": "warn",
-    "test-timing/no-skipped-node-tests": "warn"
+    "test-timing/no-skipped-node-tests": "warn",
+    "test-timing/no-fixed-dev-shm": "warn"
   }
 }
