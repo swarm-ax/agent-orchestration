@@ -1,8 +1,10 @@
 import { lstatSync, readFileSync, type Stats as FsStats } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { pythonRegex } from "../parity/regex.ts";
 import type { Boot } from "./boot.ts";
+import { revision, type Manifest } from "./cursor.ts";
 
 export type { Boot };
 
@@ -20,6 +22,39 @@ export function resolveBootId(override: Boot | null | undefined): Boot | null {
     value = "";
   }
   return BOOT_UUID.test(value) ? { kind: "linux", value } : null;
+}
+
+/** Checks `meta` freshness read-only without running `PRAGMA journal_mode` or modifying the DB. */
+export function isFreshGenerationReadOnly(
+  cacheDir: string,
+  ledger: string,
+  files: Manifest,
+): boolean {
+  try {
+    const parsed = JSON.parse(readFileSync(join(cacheDir, "current"), "utf8")) as {
+      generation?: unknown;
+    };
+    if (typeof parsed.generation !== "string") return false;
+    const dbPath = join(cacheDir, `${parsed.generation}.sqlite`);
+    const stat = lstatSync(dbPath, { throwIfNoEntry: false });
+    if (!stat || !isPrivateFile(stat)) return false;
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const meta = db
+        .prepare("SELECT ledger, generation, revision FROM meta WHERE singleton=1")
+        .get();
+      return (
+        meta !== undefined &&
+        meta.ledger === ledger &&
+        meta.generation === parsed.generation &&
+        meta.revision === revision(files)
+      );
+    } finally {
+      db.close();
+    }
+  } catch {
+    return false;
+  }
 }
 
 export function isPrivateFile(stat: FsStats): boolean {
