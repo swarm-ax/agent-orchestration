@@ -12,7 +12,35 @@ import { type Catalog, resolveImplementer } from "../reviewer-selection/entry.ts
 import { isPrintable } from "./pycompat.ts";
 import { deferNow } from "./result.ts";
 
-export type LaunchSpec = { errors: string[] } | { harness: string; compiled: boolean };
+export type LaunchRubric = {
+  size: number;
+  uncertainty: number;
+  deps: number;
+  consequences: number;
+  verification: number;
+  coordination: number;
+};
+
+export type ParsedLaunchSpec = {
+  harness: string;
+  compiled: boolean;
+  role: "implementer" | "reviewer" | "orchestrator";
+  title: string;
+  repo: string | undefined;
+  rubric: LaunchRubric;
+  ladder: "auto" | readonly string[] | undefined;
+  implementer: string | undefined;
+  available: readonly string[];
+  caps: {
+    maxEscalations: number | undefined;
+    maxChildrenPerPool: number | undefined;
+    budget: Readonly<Record<string, number>> | undefined;
+  };
+  plan: string | undefined;
+  multiItem: boolean;
+};
+
+export type LaunchSpec = { errors: string[] } | ParsedLaunchSpec;
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const decimal = pythonRegex(String.raw`[.eE]`);
@@ -145,10 +173,16 @@ function implementerProblems(spec: YamlMap, catalog: Catalog, errors: string[]):
     errors.push(`implementer: ${pyRepr(implementer)} is not in catalog.yaml`);
 }
 
-function availableProblems(spec: YamlMap, errors: string[]): void {
+function availableProblems(
+  spec: YamlMap,
+  cliAvailable: string | undefined,
+  errors: string[],
+): void {
   const raw = spec.get("available");
   let pairs: string[] = [];
-  if (Array.isArray(raw)) {
+  if (cliAvailable !== undefined) {
+    pairs = cliAvailable.split(",");
+  } else if (Array.isArray(raw)) {
     pairs = raw.map((item) => (typeof item === "string" ? item : deferNow("offer is not text")));
   } else if (typeof raw === "string") pairs = raw.split(",");
   else if (!absent(raw)) errors.push("available: must be a list of provider:model pairs");
@@ -237,7 +271,88 @@ function planProblems(spec: YamlMap, errors: string[]): void {
     errors.push("plan: give a plan file for role orchestrator");
 }
 
-export function readLaunchSpec(path: string, cwd: string, catalog: Catalog): LaunchSpec {
+function readCaps(spec: YamlMap): ParsedLaunchSpec["caps"] {
+  const rawCaps = spec.get("caps");
+  const capsMap = rawCaps instanceof Map ? rawCaps : undefined;
+  const rawBudget = capsMap?.get("budget");
+  let budget: Record<string, number> | undefined;
+  if (rawBudget instanceof Map) {
+    budget = {};
+    for (const bk of rawBudget.keys()) budget[strip(bk)] = rawBudget.get(bk) as number;
+  }
+  const me = capsMap?.get("max_escalations");
+  const mc = capsMap?.get("max_children_per_pool");
+  return {
+    maxEscalations: typeof me === "number" ? me : undefined,
+    maxChildrenPerPool: typeof mc === "number" ? mc : undefined,
+    budget,
+  };
+}
+
+function readAvailableList(spec: YamlMap, cliAvailable: string | undefined): string[] {
+  if (cliAvailable !== undefined) {
+    return cliAvailable
+      .split(",")
+      .map((item) => strip(item))
+      .filter((pair) => pair !== "");
+  }
+  const rawAvail = spec.get("available");
+  const parts = Array.isArray(rawAvail)
+    ? rawAvail.map((item) => strip(typeof item === "string" ? item : deferNow("offer is not text")))
+    : typeof rawAvail === "string"
+      ? rawAvail.split(",").map((item) => strip(item))
+      : [];
+  return parts.filter((pair) => pair !== "");
+}
+
+function buildParsedSpec(
+  path: string,
+  spec: YamlMap,
+  cliAvailable: string | undefined,
+): ParsedLaunchSpec {
+  const harness = spec.get("harness");
+  const title = spec.get("title");
+  const repo = spec.get("repo");
+  const rawRubric = spec.get("rubric") as YamlMap;
+  const rawLadder = spec.get("ladder");
+  const ladder: "auto" | readonly string[] | undefined =
+    rawLadder === "auto"
+      ? "auto"
+      : Array.isArray(rawLadder)
+        ? rawLadder.map((item) => (typeof item === "string" ? item : deferNow("ladder entry")))
+        : undefined;
+  const rawImpl = spec.get("implementer");
+  const rawPlan = spec.get("plan");
+  const rawMulti = spec.has("multi_item") ? spec.get("multi_item") : false;
+  return {
+    harness: isText(harness) ? strip(harness) : "",
+    compiled: spec.has("brief_inputs"),
+    role: spec.get("role") as "implementer" | "reviewer" | "orchestrator",
+    title: isText(title) ? strip(title) : (path.split("/").at(-1) ?? path),
+    repo: isText(repo) ? strip(repo) : undefined,
+    rubric: {
+      size: rawRubric.get("size") as number,
+      uncertainty: rawRubric.get("uncertainty") as number,
+      deps: rawRubric.get("deps") as number,
+      consequences: rawRubric.get("consequences") as number,
+      verification: rawRubric.get("verification") as number,
+      coordination: rawRubric.get("coordination") as number,
+    },
+    ladder,
+    implementer: isText(rawImpl) ? strip(rawImpl) : undefined,
+    available: readAvailableList(spec, cliAvailable),
+    caps: readCaps(spec),
+    plan: isText(rawPlan) ? strip(rawPlan) : undefined,
+    multiItem: Boolean(rawMulti),
+  };
+}
+
+export function readLaunchSpec(
+  path: string,
+  cwd: string,
+  catalog: Catalog,
+  cliAvailable?: string,
+): LaunchSpec {
   if (path.includes("\0")) deferNow("path needs Python");
   // Not normalized: `isfile("spec/")` is false.
   const target = isAbsolute(path) ? path : `${cwd}/${path}`;
@@ -251,11 +366,10 @@ export function readLaunchSpec(path: string, cwd: string, catalog: Catalog): Lau
   rubricProblems(spec, errors);
   ladderProblems(spec, errors);
   implementerProblems(spec, catalog, errors);
-  availableProblems(spec, errors);
+  availableProblems(spec, cliAvailable, errors);
   workspaceProblems(spec, errors);
   capProblems(spec, errors);
   planProblems(spec, errors);
   if (errors.length > 0) return { errors };
-  const harness = spec.get("harness");
-  return { harness: isText(harness) ? strip(harness) : "", compiled: spec.has("brief_inputs") };
+  return buildParsedSpec(path, spec, cliAvailable);
 }

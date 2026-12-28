@@ -1,0 +1,305 @@
+// Pure model resolution for `orch launch` (LN-2, #618): role-based ranking over `commands-routing`.
+// Never writes payloads, gates, or ledger rows; unported edge cases fail closed via `deferNow`.
+import { rankLadder } from "../commands-routing/ladder-rank.ts";
+import { rankReviewer } from "../commands-routing/reviewer-rank.ts";
+import { loadSelectHost, type SelectHost } from "../commands-routing/select-host.ts";
+import { rankImplementer } from "../commands-routing/tracked-rank.ts";
+import { Defer, resolveImplementer, tierFloors } from "../reviewer-selection/entry.ts";
+import {
+  classifyRubric,
+  COMPLEXITIES,
+  effortOptionKey,
+  resolveLaunchHarness,
+  t3SelectionOptions,
+  validateRawOffers,
+  type RubricInfo,
+  type SelectionOption,
+} from "./launch-resolve-options.ts";
+import type { ParsedLaunchSpec } from "./launch-spec.ts";
+import { pyStrip } from "./pycompat.ts";
+import { deferNow, type DispatchEnv } from "./result.ts";
+
+export { classifyRubric, effortOptionKey, resolveLaunchHarness, t3SelectionOptions };
+
+type LaunchResolveInput = {
+  spec: ParsedLaunchSpec;
+  env: DispatchEnv;
+  cliAvailable?: string | undefined;
+  cliHarness?: string | undefined;
+  excludeProviders?: readonly string[] | undefined;
+  noProbe?: boolean | undefined;
+  briefOutput?: boolean | undefined;
+};
+type OfferFields = {
+  provider: string;
+  model: string;
+  catalogId: string;
+  effort: string;
+  poolId: string;
+  roleHeading: string;
+  notes: readonly string[];
+  candidates: readonly string[];
+  sameRungs?: readonly string[];
+  switchRung?: string | undefined;
+  reviewerStage?: 1 | 2 | 3;
+};
+type LaunchOffer = OfferFields &
+  Omit<RubricInfo, "total"> & {
+    kind: "resolved";
+    serviceTier: "default";
+    ref: string;
+    harness: string;
+    isCodex: boolean;
+    effortKey: string | undefined;
+    selectionOptions: readonly SelectionOption[];
+    sameRungs: readonly string[];
+    maxEscalations: number;
+    preNotes: readonly string[];
+  };
+type LaunchResolveRefusal = {
+  kind: "no-offers" | "no-dispatchable-model" | "missing-effort-key" | "malformed-offers";
+  exitCode: 1 | 2 | 3;
+  gateReason?: "no-offers" | "no-dispatchable-model" | undefined;
+  action: string;
+  preNotes: readonly string[];
+  notes: readonly string[];
+  errors?: readonly string[] | undefined;
+};
+export type LaunchResolveResult = LaunchOffer | LaunchResolveRefusal;
+type ResolveCtx = Pick<LaunchOffer, "harness" | "isCodex" | "preNotes"> & {
+  host: SelectHost;
+  briefOutput: boolean;
+  info: RubricInfo;
+  availArg: string;
+  preNotes: string[];
+  finish: (fields: OfferFields) => LaunchResolveResult;
+};
+
+const modelOf = (pair: string): string => pyStrip(pair.slice(pair.indexOf(":") + 1));
+const rungText = (p: string, pair: string, e: string): string => `${p}:${modelOf(pair)}@${e}`;
+const toRoutingEnv = (env: DispatchEnv) => ({
+  cwd: env.cwd,
+  assetsPath: env.assetsPath,
+  repoRoot: env.repoRoot,
+  env: env.env ?? {},
+});
+const noDispatch = (selCmd: string, preNotes: string[]): LaunchResolveRefusal => ({
+  kind: "no-dispatchable-model",
+  exitCode: 3,
+  gateReason: "no-dispatchable-model",
+  action: `run ${selCmd} and follow its action line; launch only resolves a dispatchable model`,
+  preNotes,
+  notes: [],
+});
+
+function buildOffer(ctx: ResolveCtx, fields: OfferFields): LaunchResolveResult {
+  const { host, harness, isCodex, briefOutput, info, preNotes } = ctx;
+  const effortKey = isCodex
+    ? "model_reasoning_effort"
+    : effortOptionKey(host.assets, fields.provider);
+  if ((effortKey === undefined || effortKey === "") && harness === "t3" && !briefOutput) {
+    return {
+      kind: "missing-effort-key",
+      exitCode: 1,
+      action: `set effort_key on ${fields.provider} in assets.yaml and rerun launch`,
+      preNotes,
+      notes: fields.notes,
+      errors: [
+        `error: no effort option key for ${fields.provider}: set effort_key on it in assets.yaml`,
+      ],
+    };
+  }
+  const selectionOptions =
+    effortKey !== undefined && effortKey !== ""
+      ? t3SelectionOptions(
+          host.catalog,
+          host.assets,
+          fields.provider,
+          effortKey,
+          fields.effort,
+          "default",
+        )
+      : [];
+  return {
+    kind: "resolved",
+    ...fields,
+    serviceTier: "default",
+    ref: `${fields.provider}:${fields.model}@${fields.effort}`,
+    harness,
+    isCodex,
+    effortKey,
+    selectionOptions,
+    complexity: info.complexity,
+    risk: info.risk,
+    orchTier: info.orchTier,
+    rubricStr: info.rubricStr,
+    sameRungs: fields.sameRungs ?? [],
+    switchRung: fields.switchRung,
+    maxEscalations: 2,
+    preNotes,
+  };
+}
+
+function resolveOrchestrator(
+  input: LaunchResolveInput,
+  avail: readonly string[],
+  ctx: ResolveCtx,
+): LaunchResolveResult {
+  const { spec, env } = input;
+  const { complexity, risk, orchTier } = ctx.info;
+  if (spec.ladder !== undefined && spec.ladder !== "auto") deferNow("explicit orchestrator ladder");
+  if (spec.caps.maxEscalations !== undefined) deferNow("explicit max_escalations");
+  const coord = spec.rubric.coordination;
+  if (avail.length === 0)
+    return noDispatch(
+      `select --role orchestrator --coordination ${coord} --available ${ctx.availArg}`,
+      ctx.preNotes,
+    );
+  const ladder = rankLadder(
+    { coordination: String(coord), risk, ignored: [], pairs: avail },
+    toRoutingEnv(env),
+    ctx.harness,
+    ctx.host,
+  );
+  const chosen = ladder.rungs[0] ?? deferNow("missing orchestrator rung");
+  const sameRungs = ladder.rungs
+    .filter((r) => r.row.provider === chosen.row.provider)
+    .map((r) => rungText(r.row.provider, r.row.pair, r.effort));
+  const sw = ladder.rungs.find((r) => r.row.provider !== chosen.row.provider);
+  return ctx.finish({
+    provider: chosen.row.provider,
+    model: modelOf(chosen.row.pair),
+    catalogId: chosen.row.id,
+    effort: chosen.effort,
+    poolId: chosen.row.pool,
+    roleHeading: `role: orchestrator · ${complexity}/${risk} · tier ${orchTier} (coordination ${coord})`,
+    sameRungs,
+    switchRung: sw ? rungText(sw.row.provider, sw.row.pair, sw.effort) : undefined,
+    notes: ladder.lines,
+    candidates: sameRungs,
+  });
+}
+
+function resolveWorker(
+  spec: ParsedLaunchSpec,
+  avail: readonly string[],
+  ctx: ResolveCtx,
+): LaunchResolveResult {
+  const { complexity, risk } = ctx.info;
+  const bump = risk === "high" ? 1 : 0;
+  if (spec.role === "implementer") {
+    const ranked =
+      avail.length === 0
+        ? undefined
+        : rankImplementer(
+            { available: avail, implementer: "", complexity, risk, untracked: true },
+            ctx.host,
+            ctx.harness,
+          );
+    if (ranked === undefined)
+      return noDispatch(
+        `select --complexity ${complexity} --risk ${risk} --available ${ctx.availArg}`,
+        ctx.preNotes,
+      );
+    const tier = `T${Math.min(4, COMPLEXITIES.indexOf(complexity) + 1 + bump)}`;
+    if (!tierFloors(ctx.host.assets).has(tier)) deferNow("unknown implementer tier");
+    const { row } = ranked;
+    return ctx.finish({
+      provider: row.provider,
+      model: modelOf(row.pair),
+      catalogId: row.id,
+      effort: row.effort,
+      poolId: ranked.poolId(row.provider),
+      roleHeading: `role: implementer · ${complexity}/${risk} · tier ${tier}`,
+      notes: ranked.notes,
+      candidates: ranked.rows.map((r) => rungText(r.provider, r.pair, r.effort)),
+    });
+  }
+  if (spec.compiled) deferNow("compiled reviewer path filtering");
+  if (spec.implementer === undefined) deferNow("missing reviewer implementer");
+  const implModel = resolveImplementer(ctx.host.catalog, spec.implementer);
+  if (implModel === undefined) deferNow("unknown implementer");
+  if (avail.length === 0)
+    return noDispatch(
+      `select --role reviewer --complexity ${complexity} --risk ${risk} --implementer ${spec.implementer} --available ${ctx.availArg}`,
+      ctx.preNotes,
+    );
+  const pick = rankReviewer(
+    {
+      available: avail,
+      discovery: avail,
+      implementer: spec.implementer,
+      complexity,
+      risk,
+      untracked: true,
+    },
+    ctx.host,
+  );
+  if (pick.stage !== 1) deferNow("below-tier or same-family reviewer fallback");
+  const at = pick.rung.lastIndexOf("@");
+  const colon = at > 0 ? pick.rung.slice(0, at).indexOf(":") : -1;
+  if (at <= 0 || colon <= 0) deferNow("malformed resolved rung");
+  const rt = `T${Math.min(4, COMPLEXITIES.indexOf(complexity) + 1 + bump + bump)}`;
+  return ctx.finish({
+    provider: pick.rung.slice(0, colon),
+    model: pick.rung.slice(colon + 1, at),
+    catalogId: pick.catalogId,
+    effort: pick.effort,
+    poolId: pick.poolId,
+    roleHeading: `role: reviewer · ${complexity}/${risk} · tier ${rt} (implementer ${implModel.get("id") as string})`,
+    notes: pick.notes,
+    reviewerStage: pick.stage,
+    candidates: pick.candidates,
+  });
+}
+
+/** Pure model resolution for `orch launch` (no writes); fails closed via `deferNow`. */
+export function resolveLaunchModel(input: LaunchResolveInput): LaunchResolveResult {
+  const { spec, env, cliAvailable, cliHarness, excludeProviders = [], noProbe = false } = input;
+  const { harness, isCodex } = resolveLaunchHarness(cliHarness, spec.harness);
+  const raw = validateRawOffers(cliAvailable, spec.available);
+  if (!Array.isArray(raw)) {
+    return {
+      kind: "malformed-offers",
+      exitCode: 1,
+      action: "fix available and rerun launch",
+      preNotes: [],
+      notes: [],
+      errors: raw.errors,
+    };
+  }
+  if (!noProbe) deferNow("probe runs before launch resolution");
+  if (env.repoRoot === "") deferNow("checkout root");
+  try {
+    const host = loadSelectHost(toRoutingEnv(env), spec.repo ?? "", undefined, {
+      untracked: { harness },
+    });
+    if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
+    const excluded = new Set(excludeProviders);
+    const avail = raw.filter((pair) => !excluded.has(pair.slice(0, pair.indexOf(":"))));
+    const info = classifyRubric(spec.rubric, host.assets);
+    const csv = avail.join(",");
+    const preNotes: string[] = [];
+    const ctx: ResolveCtx = {
+      host,
+      harness,
+      isCodex,
+      briefOutput: input.briefOutput ?? false,
+      info,
+      availArg: csv.length <= 80 ? csv : "<available>",
+      preNotes,
+      finish: (fields) => buildOffer(ctx, fields),
+    };
+    if (spec.role === "orchestrator") return resolveOrchestrator(input, avail, ctx);
+    const ignored = [
+      ...(spec.ladder !== undefined && spec.ladder !== "auto" ? ["ladder"] : []),
+      ...(spec.caps.maxEscalations !== undefined ? ["caps.max_escalations"] : []),
+    ];
+    if (ignored.length > 0)
+      preNotes.push(`note: ignored for role ${spec.role}: ${ignored.join(", ")}`);
+    return resolveWorker(spec, avail, ctx);
+  } catch (error) {
+    if (error instanceof Defer) return deferNow(error.message);
+    throw error;
+  }
+}
