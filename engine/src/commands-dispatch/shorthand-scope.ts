@@ -112,6 +112,32 @@ function labelMatches(
   });
 }
 
+// A report with only these fields cannot spend review budget, bind the receipt,
+// introduce checkout evidence, or carry a correction. Unknown fields defer.
+const REPORT_FIELDS = new Set(["event", "ts", "repo", "ref", "ref_identity", "run_id"]);
+const SIMPLE_REPO = pythonRegex(String.raw`^[A-Za-z0-9_.-]+\Z`);
+const SIMPLE_NUMBER = pythonRegex(String.raw`^#?([1-9][0-9]*)\Z`);
+
+function harmlessOtherReport(
+  entry: Record<string, unknown>,
+  receipt: ScopeReceipt["row"],
+  assets: YamlMap,
+): boolean {
+  if (entry.event !== "report" || Object.keys(entry).some((key) => !REPORT_FIELDS.has(key)))
+    return false;
+  if (typeof entry.repo !== "string" || !SIMPLE_REPO.test(entry.repo)) return false;
+  if (typeof receipt.repo !== "string" || !SIMPLE_REPO.test(receipt.repo)) return false;
+  const aliases = repoAliases(assets);
+  const name = (repo: string): string => (aliasRepo(repo, aliases) ?? repo).toLowerCase();
+  if (name(entry.repo) === name(receipt.repo)) return false;
+  if (typeof entry.ref !== "string") return false;
+  const number = SIMPLE_NUMBER.exec(entry.ref)?.[1];
+  if (number === undefined) return false;
+  if (entry.ts !== undefined && typeof entry.ts !== "string") return false;
+  if (entry.run_id !== undefined && typeof entry.run_id !== "string") return false;
+  return entry.ref_identity === undefined || sameIdentity(entry.ref_identity, unverified(number));
+}
+
 function implementationRow(entry: Record<string, unknown>): Record<string, unknown> {
   const base = entry.base;
   return typeof base === "string" ? { ...entry, base: base.trim().toLowerCase() } : entry;
@@ -119,7 +145,8 @@ function implementationRow(entry: Record<string, unknown>): Record<string, unkno
 
 function scanScopeLedger(
   view: DispatchLedgerView,
-  receiptRunId: unknown,
+  receipt: ScopeReceipt["row"],
+  assets: YamlMap,
   ref: string,
 ): Record<string, unknown>[] {
   if (view.malformed !== 0) defer("ledger line needs Python");
@@ -127,15 +154,19 @@ function scanScopeLedger(
   const implementations: Record<string, unknown>[] = [];
   for (const { row: entry } of view.entries) {
     if (entry.event === "identity-correction") defer("identity corrections need Python");
-    if (ignoredEvent(entry) || isPlainReceiptRow(entry, receiptRunId)) continue;
-    if (entry.event === "select-receipt" && entry.run_id === receiptRunId)
+    if (entry.ref_shadow !== undefined) defer("ledger shadow needs Python");
+    if (ignoredEvent(entry) || isPlainReceiptRow(entry, receipt.run_id)) continue;
+    if (entry.event === "select-receipt" && entry.run_id === receipt.run_id)
       defer("receipt carries scope state");
     if (entry.ref !== undefined && entry.ref !== null && typeof entry.ref !== "string")
       defer("ledger ref needs Python");
     const labels = [...strings(entry.ref), ...strings(entry.ref_identity)];
     if (labels.some((label) => !ASCII.test(label) || label.includes("%")))
       defer("ledger label needs Python");
-    if (labelMatches(entry.ref, labels, matches)) defer("other rows name the requested item");
+    if (labelMatches(entry.ref, labels, matches)) {
+      if (receipt.ref !== ref && harmlessOtherReport(entry, receipt, assets)) continue;
+      defer("other rows name the requested item");
+    }
     if (entry.event === "implementation") implementations.push(implementationRow(entry));
   }
   return implementations;
@@ -184,7 +215,7 @@ function checkShorthandScope(
     realpathSync.native(resolve(env.cwd, env.repoRoot))
   )
     defer("checkout root needs Python");
-  const implementations = scanScopeLedger(view, row.run_id, ref);
+  const implementations = scanScopeLedger(view, row, assets, ref);
   if (implementations.length > 0) requireNoPlanTransfer(implementations, where);
   if (row.ref !== ref) return { status: "refuse", message: SCOPE_REFUSAL };
   const aliases = repoAliases(assets);

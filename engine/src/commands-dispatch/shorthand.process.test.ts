@@ -217,7 +217,52 @@ const allowed: Case[] = [
   },
 ];
 
+const harmless: Case[] = [
+  {
+    name: "non-controlling reports in multiple repositories",
+    ref: "#6",
+    ledger: [
+      { event: "report", repo: "other", ref: "#6", ts: NOW },
+      { event: "report", repo: "third", ref: "6", ts: NOW },
+    ],
+  },
+  {
+    name: "a non-controlling report with an unverified identity",
+    ref: "#6",
+    ledger: [
+      {
+        event: "report",
+        repo: "other",
+        ref: "#6",
+        ts: NOW,
+        ref_identity: {
+          version: 1,
+          kind: "unverified",
+          item_kind: "unknown",
+          item_id: "6",
+          claim: "",
+        },
+      },
+    ],
+  },
+];
+
 const deferred: Case[] = [
+  {
+    name: "a same-ref report still needs the normal dispatch path",
+    ledger: [{ event: "report", repo: "other", ref: "#5", ts: NOW }],
+  },
+  ...[
+    { event: "report", repo: "r", ref: "#6", cap_decision: "land" },
+    { event: "report", repo: "other", ref: "#6", ref_shadow: [] },
+    { event: "report", repo: "other", ref: "#6", blocking: true },
+    { event: "report", repo: "other", ref: "#6", obligation: "review" },
+    { event: "report", repo: "other", ref: "#6", ref_identity: { kind: "local", local_id: "6" } },
+    { event: "report", repo: "other", ref: "#6%" },
+    { event: "report", repo: "other", ref: "#6é" },
+    { event: "report", repo: "other", ref: ["#6"] },
+    { event: "identity-correction", repo: "other", ref: "#6" },
+  ].map((row, index) => ({ name: `unsafe report evidence ${index}`, ref: "#6", ledger: [row] })),
   { name: "a ref match outside a checkout", git: false },
   { name: "a ref match with an unusable repository name", repoName: "a b" },
   { name: "a ref match with duplicate Repo-name", policyExtra: "- Repo-name: other\n" },
@@ -392,6 +437,7 @@ const deferred: Case[] = [
 
 const cases: Case[] = [
   ...refused.map((spec) => ({ ...spec, defers: false })),
+  ...harmless.map((spec) => ({ ...spec, defers: false })),
   ...allowed.map((spec) => ({ ...spec, defers: true, notScoped: true })),
   ...deferred.map((spec) => ({ ...spec, defers: true })),
 ];
