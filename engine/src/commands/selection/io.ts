@@ -47,8 +47,8 @@ function readOptionalBytes(file: string): Buffer | undefined {
   }
 }
 
-function parseAssets(path: string, bytes: Buffer | undefined): YamlMap {
-  const load = loadAssets(path, () => bytes);
+function parseAssets(path: string, reader: (file: string) => Buffer | undefined): YamlMap {
+  const load = loadAssets(path, reader);
   // Python's own message names the path, which the call record must not hold.
   if (!load.ok)
     return deferNow(
@@ -65,16 +65,20 @@ export function readAssets(path: string): YamlMap {
 
 /** Reads assets.yaml once and returns both the surface float-quoted view and raw view. */
 export function readAssetsPair(path: string): { quoted: YamlMap; raw: YamlMap } {
-  const bytes = readOptionalBytes(path);
-  let quotedBytes = bytes;
-  if (bytes !== undefined) {
-    const text = bytes.toString("utf8");
-    if (oddThreshold.test(text)) deferNow("surface threshold form");
-    const quoted = quoteFloats(text);
-    if (quoted !== text) quotedBytes = Buffer.from(quoted);
-  }
-  const quoted = parseAssets(path, quotedBytes);
-  const raw = quotedBytes === bytes ? quoted : parseAssets(path, bytes);
+  let bytes: Buffer | undefined;
+  let quotedBytes: Buffer | undefined;
+  const quoted = parseAssets(path, (file) => {
+    bytes = readOptionalBytes(file);
+    quotedBytes = bytes;
+    if (bytes !== undefined) {
+      const text = bytes.toString("utf8");
+      if (oddThreshold.test(text)) deferNow("surface threshold form");
+      const next = quoteFloats(text);
+      if (next !== text) quotedBytes = Buffer.from(next);
+    }
+    return quotedBytes;
+  });
+  const raw = quotedBytes === bytes ? quoted : parseAssets(path, () => bytes);
   return { quoted, raw };
 }
 
