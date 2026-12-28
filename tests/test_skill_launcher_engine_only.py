@@ -84,6 +84,7 @@ class EngineOnlyDiscover(unittest.TestCase):
         self.assets.parent.mkdir(parents=True)
 
     def run_sh(self, *args, timeout=20, **env):
+        self._dirty = True
         return subprocess.run(
             [*self.shell, self.launcher, *args],
             env=self.env | env,

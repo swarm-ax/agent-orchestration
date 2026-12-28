@@ -22,112 +22,139 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/validate.yml
 
 
 class ValidateMatrix(unittest.TestCase):
-    def validate(self, shards, *, event="merge_group", count=26, suite="success", rules="success", fuzz=None,
-                 metadata="false", selection="success"):
-        aggregate = WORKFLOW.read_text(encoding="utf-8").split("\n  validate:\n", 1)[1]
-        script = dedent(aggregate.split("        run: |\n", 1)[1])
-        return subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True,
-                              env=dict(os.environ, AO_EVENT=event, AO_SELECTED_SHARDS=json.dumps(shards),
-                                       AO_SHARD_COUNT=str(count), AO_RULES_RESULT=rules, AO_SUITE_RESULT=suite,
-                                       AO_FUZZ_RESULT=fuzz if fuzz is not None else (
-                                           "success" if event == "pull_request" else "skipped"),
-                                       AO_METADATA=metadata, AO_SELECTION_RESULT=selection,
-                                       AO_PYTHON_FLOOR_RESULT="skipped" if event == "pull_request" else "success"))
+    def selection_step(self):
+        return WORKFLOW.read_text(encoding="utf-8").split("      - name: Select unit tests\n", 1)[1].split(
+            "\n      - name: Run unit tests\n", 1
+        )[0]
 
-    def test_validate_depends_on_both_parallel_jobs(self):
+    def validate_plan(self, plan, *, event="merge_group", base="", args_mode=None):
+        script = dedent(self.selection_step().split("python3 -I - <<'PY' >> \"$GITHUB_OUTPUT\"\n", 1)[1].rsplit(
+            "\n          PY", 1
+        )[0])
+        if args_mode is None:
+            args_mode = "--base" if event in ("pull_request", "merge_group") else "--all"
+        return subprocess.run(
+            [sys.executable, "-I", "-c", script],
+            capture_output=True,
+            text=True,
+            env=dict(os.environ, AO_EVENT=event, AO_BASE=base, AO_ARGS_MODE=args_mode,
+                     AO_PLAN=json.dumps(plan), AO_RUN_PYTHON_FLOOR="false"),
+        )
+
+    def test_validate_runs_in_a_single_job_with_conditional_python_floor(self):
         jobs = WORKFLOW.read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
         sections = dict(re.findall(r"^  ([\w-]+):\n((?:    .*\n|\n)*)", jobs, re.MULTILINE))
-        for job, env in (("repo-rules-check", "AO_RULES_RESULT"), ("gate-fuzz", "AO_FUZZ_RESULT")):
-            with self.subTest(job=job):
-                self.assertIn("needs: edited-metadata", sections[job])
-                self.assertIn(job, re.search(r"needs: \[(.*)\]", sections["validate"])[1].split(", "))
-                self.assertIn(f"{env}: ${{{{ needs.{job}.result }}}}", sections["validate"])
-        self.assertIn("github.event_name == 'pull_request'", sections["gate-fuzz"])
-        self.assertIn("if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}", sections["validate"])
-
-    def test_metadata_requires_body_check_and_explicit_reuse(self):
-        options = dict(event="pull_request", suite="skipped", selection="skipped", fuzz="skipped", metadata="true")
-        self.assertEqual(self.validate([], **options).returncode, 0)
-        for change in (dict(rules="failure"), dict(metadata=""), dict(event="merge_group"),
-                       dict(selection="failure"), dict(suite="failure"), dict(fuzz="failure")):
-            self.assertNotEqual(self.validate([], **(options | change)).returncode, 0)
-
-    def test_required_jobs_reject_failures_and_unexpected_skips(self):
-        for job in ("rules", "fuzz"):
-            for status in ("failure", "skipped", "cancelled", ""):
-                with self.subTest(job=job, status=status):
-                    result = self.validate(["2/26"], event="pull_request", **{job: status})
-                    self.assertNotEqual(result.returncode, 0)
-                    label = "Repository rules check" if job == "rules" else "gate fuzz"
-                    self.assertIn(f"{label}: {status} (expected success)", result.stdout)
-        for status in ("failure", "success", "cancelled", ""):
-            with self.subTest(event="merge_group", status=status):
-                result = self.validate(["1/1"], count=1, fuzz=status)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(f"gate fuzz: {status} (expected skipped)", result.stdout)
+        self.assertEqual(set(sections), {"validate"})
+        body = sections["validate"]
+        self.assertIn(
+            "if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
+            body,
+        )
+        for step in ("Check prior edit reuse", "Check required sections in skill PR bodies",
+                     "Check repo rules (PRs also require a fragment for guarded changes)",
+                     "Fuzz changed gate rules", "Select unit tests", "Run unit tests",
+                     "Set up Python 3.10", "Python 3.10 compatibility"):
+            self.assertIn(f"      - name: {step}\n", body)
+        self.assertIn("github.event_name == 'pull_request' && steps.edited-metadata.outputs.verified != 'true'", body)
+        self.assertIn("github.event_name != 'pull_request' && steps.selection.outputs.run_python_floor == 'true'", body)
+        self.assertLess(body.index("      - name: Run unit tests\n"), body.index("      - name: Set up Python 3.10\n"))
 
     def test_full_events_require_the_complete_computed_matrix(self):
         full = [f"{i}/26" for i in range(1, 27)]
-        for event in ("workflow_dispatch", "push"):
-            with self.subTest(event=event):
-                self.assertEqual(self.validate(full, event=event).returncode, 0)
-                for shards in (["1/26"], full[:-1] + ["1/26"], ["1/2", "2/2"]):
-                    result = self.validate(shards, event=event)
+        for event, args_mode in (("workflow_dispatch", "--all"), ("push", "--all"), ("merge_group", "--all")):
+            with self.subTest(event=event, args_mode=args_mode):
+                ok = self.validate_plan({"count": 26, "shards": full, "selectors": None}, event=event, args_mode=args_mode)
+                self.assertEqual(ok.returncode, 0, ok.stderr)
+                self.assertIn("budget=7020\n", ok.stdout)
+                for shards in ([], ["1/26"], full[:-1] + ["1/26"], ["1/2", "2/2"]):
+                    result = self.validate_plan({"count": 26, "shards": shards, "selectors": None},
+                                                event=event, args_mode=args_mode)
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("1/26 through 26/26", result.stdout)
-                    self.assertIn("python3 -I tools/repo.py unit-shards --all", result.stdout)
+                    self.assertIn("1/26 through 26/26", result.stderr)
+                    self.assertIn("python3 -I tools/repo.py unit-shards --all", result.stderr)
+                partial_sel = self.validate_plan({"count": 26, "shards": full, "selectors": ["test_alpha"]},
+                                                 event=event, args_mode=args_mode)
+                self.assertNotEqual(partial_sel.returncode, 0)
+                self.assertIn("full matrix mode requires null selectors", partial_sel.stderr)
 
-    def test_pr_and_merge_group_subsets_are_unique_and_match_the_computed_count(self):
+    def test_pr_and_merge_group_subsets_and_selectors_are_validated(self):
         for event in ("pull_request", "merge_group"):
             with self.subTest(event=event):
-                self.assertEqual(self.validate(["2/26"], event=event).returncode, 0)
-                self.assertEqual(self.validate([], event=event, suite="skipped").returncode, 0)
-                self.assertNotEqual(self.validate(["2/26"], event=event, suite="failure").returncode, 0)
-                for shards in (["2/26", "2/26"], ["1/2"], ["27/26"], {"shard": "2/26"}):
-                    with self.subTest(shards=shards):
-                        self.assertNotEqual(self.validate(shards, event=event).returncode, 0)
+                ok = self.validate_plan({"count": 26, "shards": ["2/26"], "selectors": ["test_alpha"]}, event=event)
+                self.assertEqual(ok.returncode, 0, ok.stderr)
+                self.assertIn("budget=270\n", ok.stdout)
+                empty = self.validate_plan({"count": 26, "shards": [], "selectors": []}, event=event)
+                self.assertEqual(empty.returncode, 0, empty.stderr)
+                for bad in (
+                    {"count": 26, "shards": ["2/26", "2/26"], "selectors": None},
+                    {"count": 26, "shards": ["1/2"], "selectors": None},
+                    {"count": 26, "shards": ["27/26"], "selectors": None},
+                    {"count": 26, "shards": {"shard": "2/26"}, "selectors": None},
+                    {"count": 26, "shards": [], "selectors": ["test_alpha"]},
+                    {"count": 26, "shards": ["1/26"], "selectors": [""]},
+                ):
+                    with self.subTest(bad=bad):
+                        self.assertNotEqual(self.validate_plan(bad, event=event).returncode, 0)
 
     def test_selection_uses_no_ruff(self):
-        selection = WORKFLOW.read_text(encoding="utf-8").split("\n  unit_selection:\n", 1)[1].split("\n  unit:\n", 1)[0]
-        self.assertNotIn("pip install ruff", selection)
+        self.assertNotIn("pip install ruff", self.selection_step())
 
     def test_crashed_selector_yields_a_complete_fallback_plan(self):
-        selection = WORKFLOW.read_text(encoding="utf-8").split("\n  unit_selection:\n", 1)[1].split("\n  unit:\n", 1)[0]
-        script = dedent(selection.split("        run: |\n", 1)[1])
+        script = dedent(self.selection_step().split("        run: |\n", 1)[1])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "tools").mkdir()
             (root / "tools/repo.py").write_text("raise RuntimeError('selector crashed')\n", encoding="utf-8")
             output = root / "github-output"
             result = subprocess.run(["bash", "-e", "-c", script], cwd=root, capture_output=True, text=True,
-                                    env=dict(os.environ, AO_BASE="", GITHUB_OUTPUT=str(output)))
+                                    env=dict(os.environ, AO_EVENT="merge_group", AO_BASE="", GITHUB_OUTPUT=str(output)))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             values = dict(line.split("=", 1) for line in output.read_text().splitlines())
         self.assertIn("::warning::", result.stdout)
         self.assertIn("python3 -I tools/repo.py unit-shards --all", result.stdout)
         self.assertEqual(values["count"], "10")
         self.assertEqual(json.loads(values["shards"]), [f"{i}/10" for i in range(1, 11)])
-        self.assertEqual(json.loads(values["ruff_free"]), [])
+        self.assertIsNone(json.loads(values["selectors"]))
+        self.assertEqual(values["budget"], "2700")
+        self.assertEqual(values["run_python_floor"], "true")
 
-    def test_merge_group_selection_excludes_only_valid_engine_markers_from_force_all(self):
-        selection = WORKFLOW.read_text(encoding="utf-8").split("\n  unit_selection:\n", 1)[1].split("\n  unit:\n", 1)[0]
-        script = dedent(selection.split("        run: |\n", 1)[1])
+    def test_merge_group_positive_allowlist_and_python_floor_fail_closed(self):
+        script = dedent(self.selection_step().split("        run: |\n", 1)[1])
         stub = (
             "import json, sys\n"
             "with open('.args.json', 'w', encoding='utf-8') as fh:\n"
             "    json.dump(sys.argv[1:], fh)\n"
-            "print(json.dumps({'count': 10, 'shards': ['1/10'], 'ruff_free': []}))\n"
+            "if '--all' in sys.argv:\n"
+            "    print(json.dumps({'count': 2, 'shards': ['1/2', '2/2'], 'ruff_free': [], 'selectors': None}))\n"
+            "else:\n"
+            "    print(json.dumps({'count': 10, 'shards': ['1/10'], 'ruff_free': [], 'selectors': ['test_alpha']}))\n"
         )
         cases = (
-            ("valid marker only", ("skills/agent-orchestration/engine-changes/0123456789abcdef",), "--base"),
+            ("valid marker only", ("skills/agent-orchestration/engine-changes/0123456789abcdef",), "--base", "false"),
             ("valid marker + engine source",
-             ("skills/agent-orchestration/engine-changes/0123456789abcdef", "engine/src/pipe/entry.ts"), "--base"),
+             ("skills/agent-orchestration/engine-changes/0123456789abcdef", "engine/src/pipe/entry.ts"), "--base", "false"),
+            ("engine source + single-level fragment",
+             ("engine/src/pipe/entry.ts", "changes/sample-fix.md"), "--base", "false"),
+            ("engine contracts force all", ("engine/contracts/vectors.json",), "--all", "false"),
+            ("engine bridge.py forces all and python floor", ("engine/bridge.py",), "--all", "true"),
             ("valid marker + SKILL.md",
-             ("skills/agent-orchestration/engine-changes/0123456789abcdef", "skills/agent-orchestration/SKILL.md"), "--all"),
-            ("non-hex engine-changes file", ("skills/agent-orchestration/engine-changes/notes.md",), "--all"),
-            ("short hex engine-changes file", ("skills/agent-orchestration/engine-changes/deadbeef",), "--all"),
-            ("nested engine-changes file", ("skills/agent-orchestration/engine-changes/0123456789abcdef/a",), "--all"),
-            ("other skills path", ("skills/agent-orchestration/references/review.md",), "--all"),
+             ("skills/agent-orchestration/engine-changes/0123456789abcdef", "skills/agent-orchestration/SKILL.md"),
+             "--all", "false"),
+            ("catalog.yaml forces all", ("catalog.yaml",), "--all", "false"),
+            ("assets force all", ("skills/agent-orchestration/assets/assets.example.yaml",), "--all", "false"),
+            ("skill python script forces all and python floor",
+             ("skills/agent-orchestration/scripts/orch_core.py",), "--all", "true"),
+            ("tools python forces all and python floor", ("tools/other.py",), "--all", "true"),
+            ("tests python forces all and python floor", ("tests/test_repo.py",), "--all", "true"),
+            ("validate workflow forces all and python floor", (".github/workflows/validate.yml",), "--all", "true"),
+            ("non-hex engine-changes file", ("skills/agent-orchestration/engine-changes/notes.md",), "--all", "false"),
+            ("short hex engine-changes file", ("skills/agent-orchestration/engine-changes/deadbeef",), "--all", "false"),
+            ("nested engine-changes file", ("skills/agent-orchestration/engine-changes/0123456789abcdef/a",), "--all", "false"),
+            ("nested changes file", ("changes/nested/file.md",), "--all", "false"),
+            ("other skills path", ("skills/agent-orchestration/references/review.md",), "--all", "false"),
+            ("unclassified root path", ("unknown-root.txt",), "--all", "false"),
+            ("non-py plus py still enables python floor",
+             ("skills/agent-orchestration/SKILL.md", "skills/agent-orchestration/scripts/orch_core.py"), "--all", "true"),
         )
         git_env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
                    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
@@ -137,7 +164,7 @@ class ValidateMatrix(unittest.TestCase):
             return subprocess.run(["git", "-C", root, *args], env=git_env, check=True,
                                   capture_output=True, text=True, timeout=10).stdout.strip()
 
-        for label, paths, expected_mode in cases:
+        for label, paths, expected_mode, expected_floor in cases:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 git(root, "init", "-q")
@@ -159,7 +186,9 @@ class ValidateMatrix(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 argv = json.loads((root / ".args.json").read_text(encoding="utf-8"))
+                values = dict(line.split("=", 1) for line in output.read_text().splitlines())
                 self.assertEqual(argv[:2], ["unit-shards", expected_mode], (label, argv))
+                self.assertEqual(values["run_python_floor"], expected_floor, label)
 
 class RuffDependency(unittest.TestCase):
     def test_missing_ruff_fails_the_marked_test_without_running_it(self):
@@ -589,13 +618,33 @@ class UnitShards(unittest.TestCase):
         self.assertEqual(self.selected(script), self.all_shards)
 
     def test_dynamic_matrix_and_cpu_budget_in_validate_workflow(self):
-        for workflow in (WORKFLOW, WORKFLOW.with_name("nightly-unit-suite.yml")):
-            with self.subTest(workflow=workflow.name):
-                text = workflow.read_text(encoding="utf-8")
-                self.assertIn("shard: ${{ fromJSON(needs.unit_selection.outputs.shards) }}", text)
-                self.assertIn("name: unit (${{ matrix.shard }})", text)
-                self.assertNotIn('"1/10"', text)
-                self.assertEqual(re.findall(r"--suite-seconds (\d+)", text), [str(unit_shards.CPU_BUDGET)])
+        nightly = WORKFLOW.with_name("nightly-unit-suite.yml").read_text(encoding="utf-8")
+        self.assertIn("shard: ${{ fromJSON(needs.unit_selection.outputs.shards) }}", nightly)
+        self.assertIn("name: unit (${{ matrix.shard }})", nightly)
+        self.assertNotIn('"1/10"', nightly)
+        self.assertEqual(re.findall(r"--suite-seconds (\d+)", nightly), [str(unit_shards.CPU_BUDGET)])
+
+        validate = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn(f"budget = max(1, len(shards)) * {unit_shards.CPU_BUDGET}", validate)
+        self.assertIn('AO_SUITE_SELECTORS="$AO_SELECTORS" python3 -I tools/repo.py perf --suite --full --suite-seconds "$AO_SUITE_BUDGET" --shard 1/1', validate)
+        self.assertIn('AO_SUITE_CI_TIMINGS=1 python3 -I tools/repo.py perf --suite --full --suite-seconds "$AO_SUITE_BUDGET" --shard 1/1', validate)
+        self.assertNotIn('"1/10"', validate)
+
+    def test_with_selectors_reports_exact_selectors_or_null_for_full_suite(self):
+        self.policy(target_seconds=1, min_count=3, max_count=3, unweighted_test_seconds=0)
+        markers = dict.fromkeys(set(self.ids) | unit_shards.FRAGMENT_TESTS, False)
+        out = io.StringIO()
+        with (patch.object(unit_shards, "changed_unit_paths", return_value={"engine/src/pipe/entry.ts", "changes/a.md"}),
+              patch.object(unit_shards, "discover_markers", return_value=markers),
+              contextlib.redirect_stdout(out)):
+            self.assertEqual(unit_shards.run_selection(self.root, "origin/main", with_ruff=True, with_selectors=True), 0)
+        plan = json.loads(out.getvalue())
+        self.assertEqual(plan["selectors"], sorted(unit_shards.FRAGMENT_TESTS))
+        out = io.StringIO()
+        with (patch.object(unit_shards, "discover_markers", return_value=markers),
+              contextlib.redirect_stdout(out)):
+            self.assertEqual(unit_shards.run_selection(self.root, None, with_ruff=True, with_selectors=True), 0)
+        self.assertIsNone(json.loads(out.getvalue())["selectors"])
 
     def test_failed_git_diff_runs_all_shards(self):
         out, err = io.StringIO(), io.StringIO()

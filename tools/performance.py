@@ -579,9 +579,9 @@ class ProfiledSuite(unittest.TestSuite):
         self.fixtures.append((suite_cpu() - started, f"class setup {cls.__module__}.{cls.__qualname__}"))
 
 
-def suite_shard(suite, index, count, *, weights=None):
+def suite_shard(suite, index, count, *, weights=None, selectors=None):
     if count == 1:
-        return ProfiledSuite(test_cases(suite))
+        return ProfiledSuite(suite_weights.select_cases(test_cases(suite), selectors))
     root = Path(__file__).resolve().parents[1]
     if weights is None:
         weights = suite_weights.partition_weights(root / suite_weights.SUITE_WEIGHTS)
@@ -630,8 +630,8 @@ def profile_suite(index, count, weights_path=None):
         discovered = unittest.defaultTestLoader.discover("tests")
         cases = list(test_cases(discovered))
         weights = suite_weights.partition_weights(Path(__file__).with_name("suite-weights.json"))
-        suite = suite_shard(discovered, index, count, weights=weights)
-        batches = suite_weights.worker_batches(list(suite), weights) if count > 1 and getrusage is not None else []
+        suite = suite_shard(discovered, index, count, weights=weights, selectors=os.environ.pop("AO_SUITE_SELECTORS", None))
+        batches = suite_weights.worker_batches(list(suite), weights) if weights_path is None and getrusage is not None else []
         if len(batches) > 1:
             result = performance_workers.run_profile_workers(batches)
         else:

@@ -192,6 +192,7 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_unit_shards.py", "src/unknown.test.ts"),
             ("tests/test_unit_shards.py", "src/selection-extra/sample.ts"),
             ("tests/test_unit_shards.py", "contracts/vectors.json"),
+            ("tests/test_unit_shards.py", "bridge.py"),
             ("tests/test_unit_shards.py", "node_modules/.bin/node"),
             ("tests/test_unit_shards.py", "npm/packages.json"),
             ("tests/test_unit_shards.py", "src/state-store/lineage-pack.ts"),
@@ -658,22 +659,19 @@ class ValidationReuseWiring(unittest.TestCase):
             "${{ github.event.pull_request.number || github.ref }}\n"
             "  cancel-in-progress: true",
         )
-        rules = workflow.split("\n  repo-rules-check:\n", 1)[1].split("\n  gate-fuzz:", 1)[0]
-        self.assertIn("permissions:\n      actions: read\n      contents: read", rules)
-        self.assertIn("run: python3 -I tools/validation_key.py probe validate", rules)
-        self.assertNotIn("sparse-checkout:", rules)
-        self.assertLess(rules.index("uses: actions/checkout@"), rules.index("id: gate-reuse"))
-        self.assertIn("if: github.event_name == 'merge_group'", rules.split("id: gate-reuse")[1])
-        marker = rules.split("id: validation-key", 1)[1].split("\n      - ", 1)[0]
-        self.assertIn("if: env.METADATA_ONLY != 'true' && github.event_name == 'pull_request'\n", marker)
+        body = workflow.split("\n  validate:\n", 1)[1]
+        self.assertIn("permissions:\n      actions: read\n      contents: read", body)
+        self.assertIn("run: python3 -I tools/validation_key.py probe validate", body)
+        self.assertNotIn("sparse-checkout:", body)
+        self.assertLess(body.index("uses: actions/checkout@"), body.index("id: gate-reuse"))
+        self.assertIn("if: github.event_name == 'merge_group'", body.split("id: gate-reuse")[1])
+        marker = body.split("id: validation-key", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("if: github.event_name == 'pull_request' && steps.edited-metadata.outputs.verified != 'true'\n", marker)
         self.assertEqual(workflow.count("steps.gate-reuse.outputs.verified"), 1)
         self.assertEqual(workflow.count("--skip-gate-diff"), 1)
-        self.assertIn('if [ "$GATE_REUSED" = true ]; then\n              args+=(--skip-gate-diff)', rules)
-        self.assertIn("--gate-diff-success-file", rules)
-        self.assertIn("steps.rules.outputs.gate_diff_passed == 'true'", rules)
-        unit = workflow.split("\n  unit:\n", 1)[1].split("\n  python_floor:", 1)[0]
-        self.assertIn("needs: unit_selection", unit)
-        self.assertIn("fromJSON(needs.unit_selection.outputs.shards)", unit)
-        self.assertIn("--shard \"$AO_SUITE_SHARD\"", unit)
-        self.assertIn("args=(--all)", workflow.split("\n  unit:\n", 1)[0])
-        self.assertIn("not selective and actual != expected", workflow.split("\n  validate:\n", 1)[1])
+        self.assertIn('if [ "$GATE_REUSED" = true ]; then\n              args+=(--skip-gate-diff)', body)
+        self.assertIn("--gate-diff-success-file", body)
+        self.assertIn("steps.rules.outputs.gate_diff_passed == 'true'", body)
+        self.assertIn("args=(--all)", body)
+        self.assertIn("not selective and actual != expected", body)
+        self.assertIn('AO_SUITE_SELECTORS="$AO_SELECTORS"', body)

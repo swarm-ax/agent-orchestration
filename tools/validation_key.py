@@ -13,8 +13,10 @@ import sys
 import time
 
 WORKFLOWS = {
-    "validate": ("Repository rules check", (
+    "validate": ("validate", (
         "Check repo rules (PRs also require a fragment for guarded changes)",
+        "Select unit tests",
+        "Fuzz changed gate rules",
     )),
     "typescript": ("typescript", ("Check vendored CI recovery", "Ratchet Oxlint configuration",
                                   "Check runtime pin", "Run fast gates", "Check production dependencies",
@@ -254,10 +256,6 @@ def verified_run(api, repo_id, workflow, event, head, base, marker, artifact, no
     if workflow == "typescript" and event == "pull_request":
         steps += ("Check added comments",)
     required = {job_name: dict.fromkeys((*steps, UPLOAD), "success")}
-    if workflow == "validate":
-        # A full edited run may have a successful metadata job. Its shard
-        # selection and gate fuzz still ran, and only full runs upload a marker.
-        required.update({name: {} for name in ("validate", "Select unit shards", "Gate fuzz")})
     return verified_jobs(api, run_id, sha, required, created)
 
 

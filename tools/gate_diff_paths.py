@@ -10,10 +10,14 @@ from . import behaviour, repo_common
 STORIES = Path("tests/fixtures/gate-stories")
 SKILL = Path(behaviour.SKILL_PATH)
 NON_REPLAY_FILES = {
-    ".claude-plugin/plugin.json", "README.md", "tools/suite-weights.json", "tools/unit_shards.py",
+    ".claude-plugin/plugin.json", "AGENTS.md", "README.md",
+    "tools/ci_diff_base.py", "tools/ci_weights.py", "tools/happy-path-budgets.json",
+    "tools/lint-limits.json", "tools/perf-baseline.json", "tools/ruff-ci.txt",
+    "tools/suite-weights.json", "tools/unit_shards.py", "tools/validation_key.py",
+    "tools/versions.json", "tools/workflow-load.json",
     f"{SKILL}/references/supervision.md",
 }
-NON_REPLAY_TREES = ("bin/", "engine/", "tools/added-comments/")
+NON_REPLAY_TREES = (".agents/", ".github/", ".swarmready/", "bin/", "engine/", "tools/added-comments/")
 
 
 def git(root, *args):
@@ -37,7 +41,8 @@ def replay_path(path, *, local=False):
                 or re.fullmatch(rf"{SKILL}/references/changelog-archive-[^/]*\.md", path) is not None)
     # Replay runs the archived Python skill, with a synthetic Git checkout and
     # behaviour inputs. It never executes the engine or the repo's bin wrappers.
-    return not (path in NON_REPLAY_FILES or path.startswith(NON_REPLAY_TREES)
+    top_level_test = path.startswith("tests/") and path.count("/") == 1 and path.endswith(".py")
+    return not (path in NON_REPLAY_FILES or path.startswith(NON_REPLAY_TREES) or top_level_test
                 or (path.startswith(("docs/", "changes/")) and path.endswith(".md")))
 
 

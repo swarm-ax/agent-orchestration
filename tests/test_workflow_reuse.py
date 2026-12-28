@@ -20,22 +20,18 @@ def workflow(name):
 
 
 class ValidateRouting(unittest.TestCase):
-    def test_only_unit_uses_shallow_checkout(self):
-        text = workflow("validate")
-        for job, depth in (("unit", 1), ("unit_selection", 0), ("repo-rules-check", 0), ("gate-fuzz", 0)):
-            with self.subTest(job=job):
-                body = re.split(r"\n  [\w-]+:\n", text.split(f"\n  {job}:\n", 1)[1], maxsplit=1)[0]
-                self.assertRegex(body, rf"fetch-depth: {depth}\b")
-                if job == "repo-rules-check":
-                    self.assertIn("tools/validation_key.py probe validate", body)
-                    self.assertIn("tools/validation_key.py compute validate", body)
+    def test_single_validate_job_uses_full_checkout_and_validation_key(self):
+        _, jobs, _ = job_guards("validate")
+        self.assertEqual(set(jobs), {"validate"})
+        body = jobs["validate"]
+        self.assertRegex(body, r"fetch-depth: 0\b")
+        self.assertIn("tools/validation_key.py probe validate", body)
+        self.assertIn("tools/validation_key.py compute validate", body)
 
-    def test_unit_caches_only_verified_ruff_wheels_for_shards_that_need_them(self):
-        unit = workflow("validate").split("\n  unit:\n", 1)[1].split("\n  python_floor:", 1)[0]
-        cache, download, install = (unit.split(f"      - name: {name}\n", 1)[1].split("\n      - ", 1)[0]
+    def test_validate_caches_only_verified_ruff_wheels(self):
+        body = workflow("validate").split("\n  validate:\n", 1)[1]
+        cache, download, install = (body.split(f"      - name: {name}\n", 1)[1].split("\n      - ", 1)[0]
                                     for name in ("Cache Ruff wheel", "Download Ruff wheel", "Install Ruff"))
-        for step in (cache, download, install):
-            self.assertIn("!contains(fromJSON(needs.unit_selection.outputs.ruff_free || '[]'), matrix.shard)", step)
         self.assertRegex(cache, r"actions/cache@[a-f0-9]{40}")
         self.assertIn("path: ${{ runner.temp }}/ruff-wheel", cache)
         self.assertIn("${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ruff-ci.txt') }}", cache)
@@ -56,47 +52,29 @@ class ValidateRouting(unittest.TestCase):
             "${{ github.event.pull_request.number || github.ref }}\n"
             "  cancel-in-progress: true",
         )
-        selection = text.split("\n  unit_selection:\n", 1)[1].split("\n  unit:\n", 1)[0]
-        self.assertIn("id: workflow-hash\n", selection)
-        self.assertIn("sha256sum .github/workflows/validate.yml", selection)
+        body = text.split("\n  validate:\n", 1)[1]
+        perms = body.split("permissions:\n", 1)[1].split("    steps:\n", 1)[0]
+        self.assertEqual(perms, "      actions: read\n      contents: read\n")
+        self.assertNotIn("pull-requests:", perms)
+        self.assertNotIn("write", perms)
+        self.assertIn("persist-credentials: false", body)
+        self.assertIn("id: edited-metadata\n", body)
+        self.assertIn("((github.event.action == 'edited' && github.event.changes.base == null) || "
+                      "github.event.action == 'ready_for_review')", body)
+        self.assertIn("run: node engine/tooling/ci-edit-reuse.ts\n", body)
+        self.assertIn("id: workflow-hash\n", body)
+        self.assertIn("sha256sum .github/workflows/validate.yml", body)
         self.assertIn("name: Workflow hash ${{ steps.workflow-hash.outputs.sha256 }} "
                       "base ${{ steps.diff-base.outputs.sha }} "
-                      "tree ${{ steps.workflow-hash.outputs.tree }}\n", selection)
-        metadata = text.split("\n  edited-metadata:\n", 1)[1].split("\n  repo-rules-check:", 1)[0]
-        self.assertIn("((github.event.action == 'edited' && github.event.changes.base == null) || "
-                      "github.event.action == 'ready_for_review')", metadata)
-        self.assertIn("timeout-minutes: 2\n", metadata)
-        self.assertIn("actions: read\n      contents: read\n", metadata)
-        self.assertNotIn("pull-requests:", metadata)
-        self.assertNotIn("write", metadata)
-        self.assertIn("fetch-depth: 2", metadata)
-        self.assertIn("persist-credentials: false", metadata)
-        self.assertIn("/.github/workflows/validate.yml\n", metadata)
-        self.assertIn("/engine/tooling/ci-edit-reuse.ts\n", metadata)
-        self.assertIn("run: node engine/tooling/ci-edit-reuse.ts\n", metadata)
-        self.assertIn("rules_verified: ${{ steps.prior.outputs.rules_verified }}", metadata)
-        rules = text.split("\n  repo-rules-check:\n")[1].split("\n  gate-fuzz:")[0]
-        self.assertIn("needs.edited-metadata.outputs.verified == 'true' && "
-                      "needs.edited-metadata.outputs.rules_verified == 'true'", rules)
-        before = rules.split("python3 -I tools/repo.py check-pr --base")[0]
-        self.assertNotEqual(before, rules)
-        self.assertIn(
-            "      - run: pip install ruff==0.15.6\n"
-            "      - name: Find the diff base\n"
-            "        id: diff-base\n"
-            "        if: github.event_name == 'pull_request'\n"
-            "        env:\n"
-            "          EVENT_BASE: ${{ github.event.pull_request.base.sha }}\n"
-            "        run: python3 -I tools/ci_diff_base.py\n"
-            "      - name: Check required sections",
-            before,
-        )
-        self.assertNotIn("if: env.METADATA_ONLY", before)
-        aggregate = text.split("\n  validate:\n", 1)[1]
-        self.assertIn("AO_METADATA: ${{ ((github.event.action == 'edited' && "
-                      "github.event.changes.base == null) || github.event.action == 'ready_for_review') && "
-                      "needs.edited-metadata.result == 'success' && "
-                      "needs.edited-metadata.outputs.verified == 'true' }}", aggregate)
+                      "tree ${{ steps.workflow-hash.outputs.tree }}\n", body)
+        self.assertIn("steps.edited-metadata.outputs.verified == 'true' && "
+                      "steps.edited-metadata.outputs.rules_verified == 'true'", body)
+        before = body.split("python3 -I tools/repo.py check-pr --base")[0]
+        self.assertNotEqual(before, body)
+        self.assertIn("      - name: Check required sections in skill PR bodies\n"
+                      "        if: github.event_name == 'pull_request'\n", body)
+        check_pr = body.split("      - name: Check required sections in skill PR bodies\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertNotIn("edited-metadata", check_pr)
 
 
 @unittest.skipUnless(shutil.which("sha256sum") and shutil.which("awk"), "requires Actions runner utilities")
@@ -104,8 +82,8 @@ class Reuse(unittest.TestCase):
     def test_unit_selection_workflow_hash_step_matches_file_sha256(self):
         import hashlib
 
-        selection = workflow("validate").split("\n  unit_selection:\n", 1)[1].split("\n  unit:\n", 1)[0]
-        step = selection.split("id: workflow-hash\n", 1)[1].split("\n      - name:", 1)[0]
+        body = workflow("validate").split("\n  validate:\n", 1)[1]
+        step = body.split("id: workflow-hash\n", 1)[1].split("\n      - name:", 1)[0]
         command = re.search(r"(?m)^        run: (.+)$", step)[1]
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "output"
@@ -241,7 +219,7 @@ class PullRequestLifecycle(unittest.TestCase):
 
     def test_drafts_start_no_jobs_and_ready_runs_required_checks(self):
         expected_ready_pr = {
-            "validate": {"unit_selection", "unit", "repo-rules-check", "gate-fuzz", "validate"},
+            "validate": {"validate"},
             "typescript": {"ts-selection", "ts-unit-and-gates", "ts-bridge", "ts-process", "typescript"},
             "native-engine": {"native-selection", "native-linux-host", "native-linux-cross", "native"},
             "concurrency": {"concurrency"},
@@ -267,7 +245,7 @@ class PullRequestLifecycle(unittest.TestCase):
                             )
                 ready_env = self._base_env("pull_request", draft=False, action="ready_for_review")
                 ready_started = {job for job, guard in guards.items() if eval_actions_if(guard, ready_env)}
-                expected = set(expected_ready_pr[name]) | ({"edited-metadata"} if name == "validate" else set())
+                expected = set(expected_ready_pr[name])
                 self.assertEqual(ready_started, expected, (name, ready_started, expected))
                 if name in ("validate", "typescript", "native-engine"):
                     self.assertRegex(triggers, r"(?m)^  merge_group:$")

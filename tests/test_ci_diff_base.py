@@ -20,10 +20,9 @@ FULL = "github.event.merge_group.base_sha || github.event.pull_request.base.sha 
 PR_OR_MG = "github.event.merge_group.base_sha || github.event.pull_request.base.sha"
 PR_ONLY = "github.event.pull_request.base.sha"
 PLACES = (
-    ("validate", "unit_selection", "selection", "AO_BASE", PR_OR_MG),
-    ("validate", "repo-rules-check", "Check required sections in skill PR bodies", "PR_BASE", PR_ONLY),
-    ("validate", "repo-rules-check", "rules", "PR_BASE", PR_ONLY),
-    ("validate", "validate", "Require the checks for this event", "AO_BASE", PR_OR_MG),
+    ("validate", "validate", "selection", "AO_BASE", PR_OR_MG),
+    ("validate", "validate", "Check required sections in skill PR bodies", "PR_BASE", PR_OR_MG),
+    ("validate", "validate", "rules", "PR_BASE", PR_OR_MG),
     ("typescript", "ts-selection", "changes", "CANDIDATE_BASE", FULL),
     ("typescript", "ts-unit-and-gates", "oxlint", "CANDIDATE_BASE", FULL),
     ("typescript", "ts-bridge", "Check native compiler coverage", "CANDIDATE_BASE", PR_ONLY),
@@ -138,13 +137,13 @@ class MergeRefBase(unittest.TestCase):
 
     def test_check_pr_uses_diff_base_computed_before_it(self):
         text = (ROOT / ".github/workflows/validate.yml").read_text(encoding="utf-8")
-        body = re.split(r"\n  [\w-]+:\n", text.split("\n  repo-rules-check:\n", 1)[1], maxsplit=1)[0]
+        body = re.split(r"\n  [\w-]+:\n", text.split("\n  validate:\n", 1)[1], maxsplit=1)[0]
         diff_pos = body.index("      - name: Find the diff base\n")
         check_pr_pos = body.index("      - name: Check required sections in skill PR bodies\n")
         self.assertLess(diff_pos, check_pr_pos)
-        steps, _ = job("validate", "repo-rules-check")
+        steps, _ = job("validate", "validate")
         diff_step = steps["diff-base"]
-        self.assertIn("if: github.event_name == 'pull_request'\n", diff_step)
+        self.assertIn("if: github.event_name == 'pull_request' || github.event_name == 'merge_group'\n", diff_step)
         self.assertNotIn("METADATA_ONLY", diff_step)
         check_pr_step = steps["Check required sections in skill PR bodies"]
         self.assertEqual(step_env(check_pr_step).get("PR_BASE"), "steps.diff-base.outputs.sha")
@@ -160,7 +159,7 @@ class MergeRefBase(unittest.TestCase):
         ):
             with self.subTest(fragments=fragments, landed=landed):
                 root, workflow, *_ = self.merge_ref(fragments, landed=landed)
-                base = workflow.place("validate", "repo-rules-check", "rules", "PR_BASE")
+                base = workflow.place("validate", "validate", "rules", "PR_BASE")
                 errors = [error for error in repo.run_checks(root, base=base).errors if error.startswith("fragment:")]
                 if error is None:
                     self.assertEqual(errors, [])
@@ -169,7 +168,7 @@ class MergeRefBase(unittest.TestCase):
 
     def test_unit_selection_selects_only_the_pull_requests_shards(self):
         root, workflow, *_ = self.merge_ref(change="README.md")
-        base = workflow.place("validate", "unit_selection", "selection", "AO_BASE")
+        base = workflow.place("validate", "validate", "selection", "AO_BASE")
         changed = unit_shards.changed_unit_paths(Path(root), base)
         with tempfile.TemporaryDirectory() as policy:
             write(policy, "tools/versions.json", json.dumps({"unit_shards": {"target_seconds": 4, "min_count": 4}}))

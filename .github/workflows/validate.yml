@@ -13,195 +13,57 @@ permissions:
   contents: read
 
 jobs:
-  unit_selection:
-    needs: edited-metadata
-    if: ${{ !cancelled() && !(needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    name: Select unit shards
+  validate:
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      base: ${{ steps.diff-base.outputs.sha }}
-      count: ${{ steps.selection.outputs.count }}
-      shards: ${{ steps.selection.outputs.shards }}
-      ruff_free: ${{ steps.selection.outputs.ruff_free }}
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { ref: "${{ github.sha }}", fetch-depth: 0, persist-credentials: false }
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0 # tools/ci_diff_base.py, tools/repo.py check --base, and gate-fuzz need merge-base history
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
       - name: Find the diff base
         id: diff-base
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
           EVENT_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
         run: python3 -I tools/ci_diff_base.py
+      - name: Check prior edit reuse
+        id: edited-metadata
+        if: ${{ github.event_name == 'pull_request' && ((github.event.action == 'edited' && github.event.changes.base == null) || github.event.action == 'ready_for_review') && !github.event.pull_request.draft }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node engine/tooling/ci-edit-reuse.ts
       - name: Hash workflow
         id: workflow-hash
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.edited-metadata.outputs.verified != 'true'
         run: printf 'sha256=%s\ntree=%s\n' "$(sha256sum .github/workflows/validate.yml | awk '{print $1}')" "$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
       - name: Workflow hash ${{ steps.workflow-hash.outputs.sha256 }} base ${{ steps.diff-base.outputs.sha }} tree ${{ steps.workflow-hash.outputs.tree }}
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.edited-metadata.outputs.verified != 'true'
         run: ':'
-      - id: selection
-        env:
-          AO_EVENT: ${{ github.event_name }}
-          AO_BASE: ${{ steps.diff-base.outputs.sha }}
-        run: |
-          args=(--all)
-          # Safe only while main's merge queue uses grouping_strategy: ALLGREEN (HEADGREEN would let a later entry mask a failing shard on an earlier entry); nightly-unit-suite.yml runs all shards daily to catch selector gaps.
-          if [ "${AO_EVENT:-}" = merge_group ]; then
-            if [[ "${AO_BASE:-}" =~ ^[0-9a-f]{40}$ ]] &&
-              merge_base=$(git merge-base -- "$AO_BASE" HEAD 2>/dev/null); then
-              diff_file=$(mktemp)
-              if git diff --name-only --no-renames -z "$merge_base" HEAD >"$diff_file" 2>/dev/null; then
-                force_all=0
-                while IFS= read -r -d '' path; do
-                  case "$path" in
-                    skills/agent-orchestration/engine-changes/*)
-                      if [[ ! "$path" =~ ^skills/agent-orchestration/engine-changes/[0-9a-f]{12,64}$ ]]; then
-                        force_all=1; break
-                      fi
-                      ;;
-                    skills/*|tools/*|tests/*|.github/*) force_all=1; break ;;
-                  esac
-                done <"$diff_file"
-                if [ "$force_all" -eq 0 ]; then
-                  args=(--base "$AO_BASE")
-                fi
-              fi
-              rm -f "$diff_file"
-            fi
-          elif [ -n "${AO_BASE:-}" ]; then
-            args=(--base "$AO_BASE")
-          fi
-          # Keep warnings visible to Actions while capturing the JSON separately.
-          exec 3>&1
-          if ! plan=$(python3 -I tools/repo.py unit-shards "${args[@]}" --with-ruff 2>&3); then
-            printf '::warning::Unit shard selector exited unsuccessfully. Using all 10 shards. Check the traceback and rerun python3 -I tools/repo.py unit-shards'
-            printf ' %q' "${args[@]}" --with-ruff
-            printf '\n'
-            plan=$(python3 -I -c '
-          import json
-          count = 10
-          print(json.dumps({"count": count, "shards": [f"{i}/{count}" for i in range(1, count + 1)]}))
-          ')
-          fi
-          printf '%s\n' "$plan"
-          python3 -I -c '
-          import json, sys
-          plan = json.load(sys.stdin)
-          print("count=" + json.dumps(plan["count"], separators=(",", ":")))
-          print("shards=" + json.dumps(plan["shards"], separators=(",", ":")))
-          ruff_free = plan.get("ruff_free")
-          if not isinstance(ruff_free, list) or any(
-              not isinstance(shard, str) or shard not in plan["shards"] for shard in ruff_free
-          ):
-              ruff_free = []
-          print("ruff_free=" + json.dumps(ruff_free, separators=(",", ":")))
-          ' <<<"$plan" >> "$GITHUB_OUTPUT"
-
-  unit:
-    needs: unit_selection
-    if: ${{ !cancelled() && needs.unit_selection.result == 'success' && needs.unit_selection.outputs.shards != '' && needs.unit_selection.outputs.shards != '[]' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    name: unit (${{ matrix.shard }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(needs.unit_selection.outputs.shards) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { ref: "${{ github.sha }}", fetch-depth: 1, persist-credentials: false }
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with: { python-version: "3.12" }
       - name: Cache Ruff wheel
         id: ruff-cache
-        if: ${{ !contains(fromJSON(needs.unit_selection.outputs.ruff_free || '[]'), matrix.shard) }}
         uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: ${{ runner.temp }}/ruff-wheel
           key: ruff-wheel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ruff-ci.txt') }}
       - name: Download Ruff wheel
-        if: ${{ !contains(fromJSON(needs.unit_selection.outputs.ruff_free || '[]'), matrix.shard) && steps.ruff-cache.outputs.cache-hit != 'true' }}
+        if: steps.ruff-cache.outputs.cache-hit != 'true'
         run: >-
           python -m pip download --no-deps --only-binary=:all:
           --dest "$RUNNER_TEMP/ruff-wheel" --require-hashes -r tools/ruff-ci.txt
       - name: Install Ruff
-        if: ${{ !contains(fromJSON(needs.unit_selection.outputs.ruff_free || '[]'), matrix.shard) }}
         run: python -m pip install --no-deps --no-index --find-links "$RUNNER_TEMP/ruff-wheel" --require-hashes -r tools/ruff-ci.txt
-      - run: python3 -I tools/repo.py perf --suite --full --suite-seconds 270 --shard "$AO_SUITE_SHARD"
-        env:
-          AO_SUITE_SHARD: ${{ matrix.shard }}
-          AO_SUITE_CI_TIMINGS: "1"
-
-  python_floor:
-    if: github.event_name != 'pull_request'
-    name: Python 3.10 compatibility
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with: { python-version: "3.10" }
-      - run: python3 -m compileall -q skills/agent-orchestration/scripts
-
-  edited-metadata:
-    if: ${{ github.event_name == 'pull_request' && ((github.event.action == 'edited' && github.event.changes.base == null) || github.event.action == 'ready_for_review') && !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      verified: ${{ steps.prior.outputs.verified }}
-      rules_verified: ${{ steps.prior.outputs.rules_verified }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /.github/workflows/validate.yml
-            /.nvmrc
-            /engine/package.json
-            /engine/tooling/ci-edit-reuse.ts
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      - id: prior
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node engine/tooling/ci-edit-reuse.ts
-
-  repo-rules-check:
-    needs: edited-metadata
-    permissions:
-      actions: read
-      contents: read
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    env:
-      METADATA_ONLY: ${{ needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true' && needs.edited-metadata.outputs.rules_verified == 'true' }}
-    name: Repository rules check
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0 # tools/repo.py check --base needs the merge-base
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with: { python-version: "3.12" }
-      - run: pip install ruff==0.15.6
-      - name: Find the diff base
-        id: diff-base
-        if: github.event_name == 'pull_request'
-        env:
-          EVENT_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 -I tools/ci_diff_base.py
       - name: Check required sections in skill PR bodies
         if: github.event_name == 'pull_request'
         env:
@@ -220,9 +82,6 @@ jobs:
           Path(sys.argv[1]).write_text(event["pull_request"]["body"] or "", encoding="utf-8")
           PY
           python3 -I tools/repo.py check-pr --base "${PR_BASE:-origin/$BASE_REF}" --body-file "$body_file"
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: env.METADATA_ONLY != 'true'
-        with: { node-version: "22" } # skills needs Node.js 22.20+
       - name: Probe reusable gate-diff
         id: gate-reuse
         if: github.event_name == 'merge_group'
@@ -233,22 +92,26 @@ jobs:
         run: python3 -I tools/validation_key.py probe validate
       - name: Compute validation marker
         id: validation-key
-        if: env.METADATA_ONLY != 'true' && github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.edited-metadata.outputs.verified != 'true'
         continue-on-error: true
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          METADATA_ONLY: ${{ steps.edited-metadata.outputs.verified == 'true' }}
         run: python3 -I tools/validation_key.py compute validate
-      - run: pip install skills-ref==0.1.1 && agentskills validate skills/agent-orchestration
-        if: env.METADATA_ONLY != 'true'
-      - run: python3 -I skills/agent-orchestration/scripts/orch.py check --assets skills/agent-orchestration/assets/assets.example.yaml
-        if: env.METADATA_ONLY != 'true'
+      - name: Validate agent skill metadata
+        if: ${{ !(steps.edited-metadata.outputs.verified == 'true' && steps.edited-metadata.outputs.rules_verified == 'true') }}
+        run: pip install skills-ref==0.1.1 && agentskills validate skills/agent-orchestration
+      - name: Check bundled skill assets
+        if: ${{ !(steps.edited-metadata.outputs.verified == 'true' && steps.edited-metadata.outputs.rules_verified == 'true') }}
+        run: python3 -I skills/agent-orchestration/scripts/orch.py check --assets skills/agent-orchestration/assets/assets.example.yaml
         env:
           _AO_HANDED_OFF: "1"
-      - run: python3 -I tools/repo.py check --self-test
-        if: env.METADATA_ONLY != 'true'
+      - name: Run repo rule self-tests
+        if: ${{ !(steps.edited-metadata.outputs.verified == 'true' && steps.edited-metadata.outputs.rules_verified == 'true') }}
+        run: python3 -I tools/repo.py check --self-test
       - name: Check repo rules (PRs also require a fragment for guarded changes)
         id: rules
-        if: env.METADATA_ONLY != 'true'
+        if: ${{ !(steps.edited-metadata.outputs.verified == 'true' && steps.edited-metadata.outputs.rules_verified == 'true') }}
         env:
           BASE_REF: ${{ github.base_ref }}
           GH_TOKEN: ${{ github.token }} # read-only: a changed engine.txt row is checked against its attested release
@@ -284,7 +147,7 @@ jobs:
           fi
           node engine/tooling/parity/node-pin-check.ts "${pin_args[@]}"
       - name: Only agent-orchestration is installable
-        if: env.METADATA_ONLY != 'true'
+        if: ${{ !(steps.edited-metadata.outputs.verified == 'true' && steps.edited-metadata.outputs.rules_verified == 'true') }}
         run: |
           rc=0
           out=$(npx --yes skills@1.9.0 add . --list 2>&1) || rc=$?
@@ -294,29 +157,8 @@ jobs:
             echo "::error::npx skills did not list exactly agent-orchestration (exit $rc)"
             exit 1
           fi
-      - name: Upload validation marker
-        if: steps.validation-key.outputs.marker != '' && steps.rules.outputs.gate_diff_passed == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ steps.validation-key.outputs.marker }}
-          path: ${{ runner.temp }}/validation-key.txt
-          retention-days: 1
-          if-no-files-found: error
-
-  gate-fuzz:
-    needs: edited-metadata
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && !(needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true') && !github.event.pull_request.draft }}
-    name: Gate fuzz
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0 # gate-fuzz compares the PR with the base tree
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with: { python-version: "3.12" }
       - name: Fuzz changed gate rules
+        if: github.event_name == 'pull_request' && steps.edited-metadata.outputs.verified != 'true'
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
@@ -340,48 +182,102 @@ jobs:
               printf '```\n'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
-
-  validate:
-    needs: [edited-metadata, repo-rules-check, gate-fuzz, unit_selection, unit, python_floor]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Require the checks for this event
+      - name: Select unit tests
+        id: selection
+        if: steps.edited-metadata.outputs.verified != 'true'
         env:
-          AO_METADATA: ${{ ((github.event.action == 'edited' && github.event.changes.base == null) || github.event.action == 'ready_for_review') && needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true' }}
           AO_EVENT: ${{ github.event_name }}
-          AO_BASE: ${{ needs.unit_selection.outputs.base }}
-          AO_RULES_RESULT: ${{ needs.repo-rules-check.result }}
-          AO_FUZZ_RESULT: ${{ needs.gate-fuzz.result }}
-          AO_SELECTION_RESULT: ${{ needs.unit_selection.result }}
-          AO_SHARD_COUNT: ${{ needs.unit_selection.outputs.count }}
-          AO_SELECTED_SHARDS: ${{ needs.unit_selection.outputs.shards }}
-          AO_SUITE_RESULT: ${{ needs.unit.result }}
-          AO_PYTHON_FLOOR_RESULT: ${{ needs.python_floor.result }}
+          AO_BASE: ${{ steps.diff-base.outputs.sha }}
         run: |
-          if [ "$AO_EVENT" = pull_request ] && [ "$AO_METADATA" = true ]; then
-            test "$AO_RULES_RESULT" = success
-            test "$AO_SELECTION_RESULT" = skipped
-            test "$AO_SUITE_RESULT" = skipped
-            test "$AO_FUZZ_RESULT" = skipped
-            test "$AO_PYTHON_FLOOR_RESULT" = skipped
-            exit 0
+          args=(--all)
+          run_python_floor=false
+          if [ "${AO_EVENT:-}" != pull_request ]; then
+            run_python_floor=true
           fi
-          python3 -I - <<'PY'
+          # Safe only while main's merge queue uses grouping_strategy: ALLGREEN (HEADGREEN would let a later entry mask a failing test on an earlier entry); nightly-unit-suite.yml runs all shards daily to catch selector gaps.
+          if [ "${AO_EVENT:-}" = merge_group ]; then
+            if [[ "${AO_BASE:-}" =~ ^[0-9a-f]{40}$ ]] &&
+              merge_base=$(git merge-base -- "$AO_BASE" HEAD 2>/dev/null); then
+              diff_file=$(mktemp)
+              if git diff --name-only --no-renames -z "$merge_base" HEAD >"$diff_file" 2>/dev/null; then
+                force_all=0
+                py_changed=0
+                saw_path=0
+                while IFS= read -r -d '' path; do
+                  saw_path=1
+                  case "$path" in
+                    *.py|.github/workflows/validate.yml) py_changed=1 ;;
+                  esac
+                  # Audited fail-closed positive allowlist for selective merge_group unit tests:
+                  # pure engine/ outside contracts/ and bridge.py, valid hex engine-changes markers,
+                  # and single-level changes/*.md fragments. Everything else forces --all.
+                  case "$path" in
+                    engine/contracts/*|engine/bridge.py)
+                      force_all=1
+                      ;;
+                    engine/*)
+                      ;;
+                    skills/agent-orchestration/engine-changes/*)
+                      if [[ ! "$path" =~ ^skills/agent-orchestration/engine-changes/[0-9a-f]{12,64}$ ]]; then
+                        force_all=1
+                      fi
+                      ;;
+                    changes/*)
+                      if [[ ! "$path" =~ ^changes/[^/]+\.md$ ]]; then
+                        force_all=1
+                      fi
+                      ;;
+                    *)
+                      force_all=1
+                      ;;
+                  esac
+                done <"$diff_file"
+                if [ "$saw_path" -eq 1 ] && [ "$force_all" -eq 0 ]; then
+                  args=(--base "$AO_BASE")
+                fi
+                if [ "$saw_path" -eq 1 ] && [ "$py_changed" -eq 0 ]; then
+                  run_python_floor=false
+                fi
+              fi
+              rm -f "$diff_file"
+            fi
+          elif [ -n "${AO_BASE:-}" ]; then
+            args=(--base "$AO_BASE")
+          fi
+          # Keep warnings visible to Actions while capturing the JSON separately.
+          exec 3>&1
+          if ! plan=$(python3 -I tools/repo.py unit-shards "${args[@]}" --with-ruff --with-selectors 2>&3); then
+            printf '::warning::Unit shard selector exited unsuccessfully. Using all 10 shards. Check the traceback and rerun python3 -I tools/repo.py unit-shards'
+            printf ' %q' "${args[@]}" --with-ruff --with-selectors
+            printf '\n'
+            plan=$(python3 -I -c '
+          import json
+          count = 10
+          print(json.dumps({"count": count, "shards": [f"{i}/{count}" for i in range(1, count + 1)], "selectors": None}))
+          ')
+            if [ "${AO_EVENT:-}" != pull_request ]; then
+              run_python_floor=true
+            fi
+          fi
+          printf '%s\n' "$plan"
+          AO_PLAN="$plan" AO_ARGS_MODE="${args[0]}" AO_RUN_PYTHON_FLOOR="$run_python_floor" python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
           import json
           import os
           import shlex
 
-          event = os.environ["AO_EVENT"]
-          selective = event in ("pull_request", "merge_group")
-          base = os.environ.get("AO_BASE")
+          event = os.environ.get("AO_EVENT", "")
+          args_mode = os.environ.get("AO_ARGS_MODE", "--all")
+          selective = event in ("pull_request", "merge_group") and args_mode == "--base"
+          base = os.environ.get("AO_BASE", "")
           mode = f"--base {shlex.quote(base)}" if selective and base else "--all"
           try:
-              count = json.loads(os.environ["AO_SHARD_COUNT"])
+              plan = json.loads(os.environ["AO_PLAN"])
+              if not isinstance(plan, dict):
+                  raise ValueError("selector plan must be a JSON object")
+              count = plan["count"]
               if type(count) is not int or not 1 <= count <= 256:
                   raise ValueError("the computed shard count must be an integer from 1 to 256")
-              shards = json.loads(os.environ["AO_SELECTED_SHARDS"])
+              shards = plan["shards"]
               expected = {f"{i}/{count}" for i in range(1, count + 1)}
               if not isinstance(shards, list) or any(type(shard) is not str for shard in shards):
                   raise ValueError("the shard matrix must be an array of strings")
@@ -389,25 +285,53 @@ jobs:
               if len(actual) != len(shards) or not actual <= expected or (not selective and actual != expected):
                   requirement = "a unique subset of" if selective else "exactly"
                   raise ValueError(f"expected {requirement} 1/{count} through {count}/{count}")
-          except (ValueError, RecursionError) as exc:
+              selectors = plan.get("selectors")
+              if not selective and selectors is not None:
+                  raise ValueError("full matrix mode requires null selectors")
+              if selectors is not None and (
+                  not isinstance(selectors, list) or any(type(item) is not str or not item for item in selectors)
+              ):
+                  raise ValueError("selectors must be null or a list of non-empty strings")
+              if not shards and selectors not in (None, []):
+                  raise ValueError("empty shards cannot carry non-empty selectors")
+          except (KeyError, ValueError, RecursionError) as exc:
               detail = str(exc).splitlines()[0]
-              print(f"::error::Invalid unit shard matrix: {detail}. Compare the selector output with "
-                    f"python3 -I tools/repo.py unit-shards {mode} --with-count and fix the matrix.")
+              print(
+                  f"::error::Invalid unit shard matrix: {detail}. Compare the selector output with "
+                  f"python3 -I tools/repo.py unit-shards {mode} --with-count and fix the matrix.",
+                  file=os.sys.stderr,
+              )
               raise SystemExit(1) from None
+          budget = max(1, len(shards)) * 270
+          print("count=" + json.dumps(count, separators=(",", ":")))
+          print("shards=" + json.dumps(shards, separators=(",", ":")))
+          print("selectors=" + json.dumps(selectors, separators=(",", ":")))
+          print(f"budget={budget}")
+          print("run_python_floor=" + os.environ["AO_RUN_PYTHON_FLOOR"])
           PY
-          expected_suite=success
-          expected_floor=success
-          expected_fuzz=skipped
-          if [ "$AO_EVENT" = pull_request ]; then
-            expected_floor=skipped
-            expected_fuzz=success
+      - name: Run unit tests
+        if: steps.edited-metadata.outputs.verified != 'true' && steps.selection.outputs.shards != '[]'
+        env:
+          AO_SELECTORS: ${{ steps.selection.outputs.selectors }}
+          AO_SUITE_BUDGET: ${{ steps.selection.outputs.budget }}
+        run: |
+          if [ -n "$AO_SELECTORS" ] && [ "$AO_SELECTORS" != null ] && [ "$AO_SELECTORS" != '[]' ]; then
+            AO_SUITE_SELECTORS="$AO_SELECTORS" python3 -I tools/repo.py perf --suite --full --suite-seconds "$AO_SUITE_BUDGET" --shard 1/1
+          else
+            AO_SUITE_CI_TIMINGS=1 python3 -I tools/repo.py perf --suite --full --suite-seconds "$AO_SUITE_BUDGET" --shard 1/1
           fi
-          if { [ "$AO_EVENT" = pull_request ] || [ "$AO_EVENT" = merge_group ]; } && [ "$AO_SELECTED_SHARDS" = '[]' ]; then
-            expected_suite=skipped
-          fi
-          if [ "$AO_RULES_RESULT" != success ] || [ "$AO_SELECTION_RESULT" != success ] ||
-            [ "$AO_FUZZ_RESULT" != "$expected_fuzz" ] || [ "$AO_SUITE_RESULT" != "$expected_suite" ] ||
-            [ "$AO_PYTHON_FLOOR_RESULT" != "$expected_floor" ]; then
-            echo "::error::Repository rules check: $AO_RULES_RESULT (expected success); gate fuzz: $AO_FUZZ_RESULT (expected $expected_fuzz); unit selection: $AO_SELECTION_RESULT (expected success); unit suite: $AO_SUITE_RESULT (expected $expected_suite); Python floor: $AO_PYTHON_FLOOR_RESULT (expected $expected_floor)."
-            exit 1
-          fi
+      - name: Upload validation marker
+        if: steps.validation-key.outputs.marker != '' && steps.rules.outputs.gate_diff_passed == 'true' && steps.edited-metadata.outputs.verified != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.validation-key.outputs.marker }}
+          path: ${{ runner.temp }}/validation-key.txt
+          retention-days: 1
+          if-no-files-found: error
+      - name: Set up Python 3.10
+        if: github.event_name != 'pull_request' && steps.selection.outputs.run_python_floor == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.10" }
+      - name: Python 3.10 compatibility
+        if: github.event_name != 'pull_request' && steps.selection.outputs.run_python_floor == 'true'
+        run: python3 -m compileall -q skills/agent-orchestration/scripts
