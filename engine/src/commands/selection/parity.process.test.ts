@@ -344,9 +344,49 @@ const cases: Case[] = [
   surface("repo owner precedence", ["--repo", "other", "--owner-steers", "--approved", "--full"], {
     files: policy("- Repo-name: demo"),
   }),
-  surface("repo aliases defer", ["--repo", "old", "--approved"], {
+  surface("repo alias matches current", ["--repo", "old", "--approved"], {
     files: policy("- Repo-name: demo"),
     assets: prefs("ledger:", "  repo_aliases:", "    old: demo"),
+  }),
+  surface("current is alias for repo", ["--repo", "demo", "--approved"], {
+    files: policy("- Repo-name: old"),
+    assets: prefs("ledger:", "  repo_aliases:", "    old: demo"),
+  }),
+  surface("repo alias chain matches current", ["--repo", "a", "--approved"], {
+    files: policy("- Repo-name: c"),
+    assets: prefs("ledger:", "  repo_aliases:", "    a: b", "    b: c"),
+  }),
+  surface("repo alias cycle matches current", ["--repo", "b", "--approved"], {
+    files: policy("- Repo-name: a"),
+    assets: prefs("ledger:", "  repo_aliases:", "    a: b", "    b: a"),
+  }),
+  surface("repo alias resolves to different repo", ["--repo", "old-other", "--approved"], {
+    files: policy("- Repo-name: demo"),
+    assets: prefs("ledger:", "  repo_aliases:", "    old-other: other"),
+  }),
+  surface("repo alias case-insensitive match", ["--repo", "OLD", "--approved"], {
+    files: policy("- Repo-name: Demo"),
+    assets: prefs("ledger:", "  repo_aliases:", "    Old: demo"),
+  }),
+  surface("repo alias invalid target ignored", ["--repo", "old", "--approved"], {
+    files: policy("- Repo-name: demo"),
+    assets: prefs(
+      "ledger:",
+      "  repo_aliases:",
+      '    old: "."',
+      '    "": demo',
+      "    bad: 123",
+      "    empty: null",
+    ),
+  }),
+  surface("repo alias non-map defers", ["--repo", "old", "--approved"], {
+    files: policy("- Repo-name: demo"),
+    assets: prefs("ledger:", "  repo_aliases: not-a-map"),
+    defers: true,
+  }),
+  surface("repo alias non-ascii defers", ["--repo", "old", "--approved"], {
+    files: policy("- Repo-name: demo"),
+    assets: prefs("ledger:", "  repo_aliases:", "    café: demo"),
     defers: true,
   }),
   surface("repo hold defers", ["--repo", "other"], {

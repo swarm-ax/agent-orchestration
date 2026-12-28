@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { isGitStateEnv, preference, type Policy, type YamlMap } from "../../core/entry.ts";
 import { utf8Io } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import type { PyJson } from "../landing/forge/py-json.ts";
+import { aliasRepo, repoAliases, repoKey } from "../landing/identity.ts";
 import { writeCommandGate } from "../ledger/command-gate.ts";
 import { indexedLedger } from "../ledger/gate-context.ts";
 import { checkoutRoot, parseJson, readAssets, readPolicy } from "./io.ts";
@@ -31,6 +31,7 @@ const DEFAULTS = {
 };
 const digits = "[0-9](?:_?[0-9])*";
 const nonAsciiRepo = pythonRegex(String.raw`[^\x20-\x7e]`);
+const nonAscii = pythonRegex(String.raw`[^\x00-\x7f]`);
 const asciiRepo = pythonRegex(String.raw`^[A-Za-z0-9_.-]+$`);
 // Python `float()` text, ASCII only; other text is an argparse error that Python words.
 const float = pythonRegex(
@@ -105,14 +106,28 @@ function validRepo(repo: string): boolean {
   return asciiRepo.test(repo) && repo !== "." && repo !== "..";
 }
 
+function foldedAliases(prefs: YamlMap): ReadonlyMap<string, string> {
+  const raw = preference(prefs, "ledger.repo_aliases");
+  if (raw !== undefined && !(raw instanceof Map)) deferNow("malformed ledger.repo_aliases");
+  const folded = new Map<string, string>();
+  for (const [alias, name] of repoAliases(prefs)) {
+    if (nonAscii.test(alias) || nonAscii.test(name)) deferNow("non-ASCII repository alias");
+    folded.set(alias.toLowerCase(), name.toLowerCase());
+  }
+  return folded;
+}
+
 function otherRepository(repo: string | true | undefined, prefs: YamlMap, policy: Policy): boolean {
   if (typeof repo !== "string") return false;
-  if (preference(prefs, "ledger.repo_aliases") !== undefined)
-    deferNow("repository aliases need identity resolution");
+  const aliases = foldedAliases(prefs);
   const current = policy.fields.get("Repo-name");
   if (current === undefined || policy.invalidFields.has("Repo-name") || !validRepo(current))
     deferNow("repository identity needs inference");
-  return repo.toLowerCase() !== current.toLowerCase();
+  const resolveRepo = (raw: string): string => {
+    const lower = raw.toLowerCase();
+    return aliasRepo(repoKey(lower), aliases) ?? lower;
+  };
+  return resolveRepo(repo) !== resolveRepo(current);
 }
 
 function surfaceResult(rule: string, ask: boolean, notes: string[]): SelectionResult {
@@ -168,8 +183,8 @@ function surfaceGate(
     label: repo,
     root,
     now: rawNow,
-    inputs: new Map<string, PyJson>([
-      ["rules", triggers.map<PyJson>((trigger) => trigger)],
+    inputs: new Map<string, boolean[] | string | null>([
+      ["rules", triggers],
       ["preference", pref],
       ["policy", policy.fields.get("Conversations") ?? null],
     ]),
