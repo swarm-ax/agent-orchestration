@@ -55,13 +55,13 @@ function cleanRef(ref: string): string {
   return joined.split(EDGE_DASH).join("").slice(0, 64) || "item";
 }
 
-function resolveAssets(env: RetroEnv): string {
+export function resolveAssets(env: RetroEnv): string {
   if (env.assetsPath === "" || env.assetsPath.startsWith("~"))
     deferNow("assets path needs expansion");
   return resolve(env.cwd, env.assetsPath);
 }
 
-function requireCleanArchives(dir: string, blocked: ReadonlySet<string>): string[] {
+export function requireCleanArchives(dir: string, blocked: ReadonlySet<string>): string[] {
   if (isAbsent(dir) || !lstatSync(dir).isDirectory()) return [];
   const archives: string[] = [];
   for (const name of readdirSync(dir)) {
