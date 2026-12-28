@@ -2428,13 +2428,13 @@
       "--now",
       "2026-12-05T06:00:00Z"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3,
     "launcher": true
   },
   {
     "args": ["snapshot", "--from", "t3", "released-page.json", "--full"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3,
     "launcher": true
   },
@@ -2571,7 +2571,7 @@
       "--surface",
       "cli"
     ],
-    "expect": "deferred: invalid choice",
+    "expect": "handled: refusal",
     "stage": 3,
     "launcher": true
   },
@@ -2705,7 +2705,8 @@
       "sample-pruning",
       "--nope"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
+    "exitCode": 2,
     "stage": 3,
     "launcher": true
   },

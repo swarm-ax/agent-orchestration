@@ -2,6 +2,8 @@
 // with a close match makes argparse print the path orch.py was started with, so it defers.
 import { pyRepr } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { skillFile } from "../../skill-dir.ts";
+import { shellQuote } from "../../supervision/text.ts";
 import { helpText } from "../shared/help.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 
@@ -87,6 +89,9 @@ type Pair = [string, string];
 /** The argv as argparse would consume it, or undefined for anything it might treat specially. */
 function pairs(argv: readonly string[]): Pair[] | undefined {
   const found = new Map<string, string>();
+  const invalidSurface = argv.some(
+    (token, at) => token === "--surface=cli" || (token === "--surface" && argv[at + 1] === "cli"),
+  );
   for (let at = 0; at < argv.length; at++) {
     const token = argv[at] ?? "";
     const cut = token.indexOf("=");
@@ -96,7 +101,13 @@ function pairs(argv: readonly string[]): Pair[] | undefined {
       found.set(name, "");
       continue;
     }
-    if (!FREE.has(name) && !INTEGERS.has(name) && !Object.hasOwn(CHOICES, name)) return undefined;
+    if (
+      !FREE.has(name) &&
+      !(name === "--repo-dir" && invalidSurface) &&
+      !INTEGERS.has(name) &&
+      !Object.hasOwn(CHOICES, name)
+    )
+      return undefined;
     const value = cut < 0 ? argv[++at] : token.slice(cut + 1);
     if (value === undefined || value.startsWith("-") || !PRINTABLE.test(value)) return undefined;
     found.set(name, value);
@@ -120,12 +131,26 @@ export function argparseRefusal(
   argv: readonly string[],
   env: Readonly<Record<string, string | undefined>>,
 ): CommandResult | undefined {
-  for (const pair of pairs(argv) ?? []) {
+  const unknown = argv.at(-1) === "--nope";
+  const parsed = pairs(unknown ? argv.slice(0, -1) : argv);
+  if (parsed === undefined) return undefined;
+  for (const pair of parsed) {
     const problem = problemOf(pair);
     if (problem === undefined) continue;
+    if (parsed.some(([name]) => name === "--repo-dir") && pair[0] !== "--surface") return undefined;
     const usage = helpText("log", ["--help"], env)?.split("\n", 1)[0];
     if (usage === undefined) return undefined;
     return handled(2, [], `${usage}\norch.py log: error: argument ${pair[0]}: ${problem}\n`);
+  }
+  if (unknown && helpText("log", ["--help"], env) !== undefined) {
+    const command = ["python3", skillFile("scripts/orch.py"), "log", "--help"]
+      .map(shellQuote)
+      .join(" ");
+    return handled(
+      2,
+      [],
+      `usage: orch.py [-h] <command> ...\norch.py: error: unrecognized arguments: --nope\nsee ${command} for supported flags\n`,
+    );
   }
   return undefined;
 }

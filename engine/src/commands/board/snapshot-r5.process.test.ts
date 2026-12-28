@@ -14,6 +14,27 @@ const policy = (max: number) => `- Board: {"thread_id_max_chars": ${max}}\n`;
 const out = ["--out", "out.json"];
 
 await runCases([
+  snap(
+    "multiple T3 pages with now preserve ordering",
+    ["--from", "t3", "page.json", "second.json", "--now", "2026-12-05T06:00:00Z"],
+    {
+      files: {
+        "page.json": page,
+        "second.json": JSON.stringify({ threads: [{ threadId: "next", status: "running" }] }),
+      },
+    },
+  ),
+  snap("T3 full", [...t3, "--full"], { files }),
+  snap(
+    "T3 now with missing second page",
+    [...t3, "missing.json", "--now", "2026-12-05T06:00:00Z"],
+    { files },
+  ),
+  snap("T3 full with invalid page", [...t3, "--full"], { files: { "page.json": "{" } }),
+  snap("T3 unsupported option defers", [...t3, "--now", "2026-12-05T06:00:00Z", "--unexpected"], {
+    files,
+    defers: true,
+  }),
   ...[t3, codex].flatMap((args) => [
     snap(`${args[1]} repo takes precedence`, [...args, "--repo", "project", ...out], {
       files: {
@@ -98,10 +119,9 @@ await runCases([
     reason: "flag needs argparse",
   }),
   ...[["--full"], ["--now", "2026-12-01T00:00:00Z"]].map((flags) =>
-    snap(`retires ${flags[0]} through Python`, [...t3, ...flags, ...out], {
+    snap(`accepts ${flags[0]} with output`, [...t3, ...flags, ...out], {
       files: { ...files, "page.json": emptyPage },
-      defers: true,
-      reason: "flag needs argparse",
+      mutates: true,
     }),
   ),
 ]);
