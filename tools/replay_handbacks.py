@@ -87,11 +87,14 @@ def replay_handbacks(repo, folder, engine):
                 "expectedRepo": f"github.com/{repo.lower()}", "expectedPr": number,
                 "expectPr": False, "designBlock": False,
             }
-            result = subprocess.run(
-                command, input=json.dumps(request).encode("ascii"),
-                cwd=root, env={**env, "REPLAY_PR": number, "REPLAY_HEAD": json.dumps(snapshot)},
-                capture_output=True, timeout=30,
-            )
+            with tempfile.TemporaryFile() as stream:
+                stream.write(json.dumps(request).encode("ascii"))
+                stream.seek(0)
+                result = subprocess.run(
+                    command, stdin=stream,
+                    cwd=root, env={**env, "REPLAY_PR": number, "REPLAY_HEAD": json.dumps(snapshot)},
+                    capture_output=True, timeout=30,
+                )
             try:
                 response = json.loads(result.stdout)
                 check = response["check"]

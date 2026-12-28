@@ -90,3 +90,12 @@ class ReplayHandbacksTests(unittest.TestCase):
         self.assertEqual(result["outcomes"], {"forge-unavailable": 1, "unresolved-short-sha": 1, "unverified": 2})
         self.assertEqual(result["decided_without_thread_read"], 0)
         self.assertEqual(result["total"], 4)
+
+    def test_replays_large_report(self):
+        self.report(1, tail="Report detail.\n" * 20_000)
+
+        code, result = self.run_replay()
+
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["outcomes"], {"forge": 1})
+        self.assertEqual(result["decided_without_thread_read"], 1)
