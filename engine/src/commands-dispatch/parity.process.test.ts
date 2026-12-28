@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -27,6 +27,7 @@ type Case = {
   files?: Record<string, string | Uint8Array>;
   /** Files next to assets.yaml (the assets file itself is `home/assets.yaml`). */
   home?: Record<string, string>;
+  links?: Record<string, string>;
   defers?: boolean;
   oracleWrites?: boolean;
 };
@@ -273,8 +274,42 @@ const cases: Case[] = [
     },
   ),
   launch("two specs", ["a.launch.yaml", "b.launch.yaml"], { defers: true }),
-  launch("harness", ["task.launch.yaml", "--harness", "t3"], { defers: true }),
-  launch("available", ["task.launch.yaml", "--available", "a:b"], { defers: true }),
+  launch("missing spec available", [
+    "task.launch.yaml",
+    "--available",
+    "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+  ]),
+  launch("missing spec harness", ["task.launch.yaml", "--harness", "codex"]),
+  launch("missing spec brief to stderr", ["task.launch.yaml", "--print-brief", "--harness", "t3"]),
+  launch("missing spec phase", ["task.launch.yaml", "--phase", "prepare"]),
+  launch("invalid phase", ["task.launch.yaml", "--phase", "bad"], { defers: true }),
+  launch("invalid harness", ["task.launch.yaml", "--harness", "bad"], { defers: true }),
+  launch("missing value", ["task.launch.yaml", "--harness"], { defers: true }),
+  launch("missing phase value", ["task.launch.yaml", "--phase"], { defers: true }),
+  launch("missing available value", ["task.launch.yaml", "--available"], { defers: true }),
+  launch("invalid available", ["task.launch.yaml", "--available", "bad"], { defers: true }),
+  launch("directory spec", ["task.launch.yaml", "--phase", "prepare"], {
+    defers: true,
+    files: { "task.launch.yaml/child": "" },
+  }),
+  launch("symlink spec", ["task.launch.yaml", "--phase", "prepare"], {
+    defers: true,
+    links: { "task.launch.yaml": "missing" },
+  }),
+  launch("unicode spec", ["tâsk.launch.yaml", "--phase", "prepare"], { defers: true }),
+  launch("nested spec", ["folder/task.launch.yaml", "--phase", "prepare"], { defers: true }),
+  launch("existing spec", ["task.launch.yaml", "--phase", "prepare"], {
+    defers: true,
+    files: { "task.launch.yaml": "role: implementer" },
+  }),
+  launch("stale payload", ["task.launch.yaml", "--phase", "prepare"], {
+    defers: true,
+    files: { "task.payload.json": "{}" },
+  }),
+  launch("local catalog", ["task.launch.yaml", "--phase", "prepare"], {
+    defers: true,
+    home: { "catalog.local.yaml": "models: [bad]" },
+  }),
   launch("abbreviated flag", ["--check", "b.txt"], { defers: true }),
   launch("repeated flag", ["--check-brief", "a", "--check-brief", "b"], { defers: true }),
   launch("dash value", ["--check-brief", "-b.txt"], { defers: true }),
@@ -308,6 +343,8 @@ for (const spec of cases) {
       const assets = join(home, "assets.yaml");
       lay(home, spec.home ?? {});
       lay(work, spec.files ?? {});
+      for (const [name, target] of Object.entries(spec.links ?? {}))
+        symlinkSync(target, join(work, name));
       const before = [listing(home), listing(work)];
       // The port is pure, so it runs first: the oracle may record state.
       const actual = guardDefer([spec.command, ...spec.args], () =>
