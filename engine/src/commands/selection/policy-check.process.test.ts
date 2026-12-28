@@ -110,6 +110,24 @@ const cases: Case[] = [
       ],
       ["Ledger", '{"daily_min_ratio":0.5,"usage_enabled":true}', '{"usage_enabled":1}'],
       ["Board", '{"language":"en-US","stale_hours":3,"reconcile":false}', '{"stale_hours":0}'],
+      ["Prod", "deploy*; prod/*", "deploy* prod/*"],
+      ["Review-signal", "status:review/cross-family/<PR>", "status:review/cross-family/123"],
+      [
+        "Supervision",
+        '{"child_health":{"repeat_friction":2,"window_hours":1}}',
+        '{"child_health":{"repeat_friction":1}}',
+      ],
+      [
+        "Tick",
+        '{"stall_minutes_by_work_type":{"build_1":3}}',
+        '{"stall_minutes_by_work_type":{"Build":1}}',
+      ],
+      [
+        "Ledger",
+        '{"friction_default_category":"navigation","friction_default_severity":"P2"}',
+        '{"friction_default_severity":"P4"}',
+      ],
+
       ["Prod-remote", "origin-1", "bad..name"],
       ["Merged-result check", '["npm","test"]', "[]"],
       ["Merged-result env", '["FOO","_BAR2"]', '["not-valid"]'],
@@ -121,8 +139,24 @@ const cases: Case[] = [
     })),
   ),
   {
+    name: "typed Review-options",
+    policy: [
+      '- Review-options: {"round_counting":"patch","on_cap":"ask","block_followups_before_cap":true,"chain_automatic_merges":false,"max_self_passes":0,"allow_authorized_exception":true,"text_only_paths":["docs/a"]}',
+    ],
+  },
+  {
+    name: "very large Review-options integer defers",
+    policy: ['- Review-options: {"max_self_passes":' + "9".repeat(400) + "}"],
+    defers: "non-finite JSON number",
+  },
+  {
+    name: "invalid Review-options",
+    policy: ['- Review-options: {"round_counting":"bad"}'],
+    defers: "strict policy options",
+  },
+  {
     name: "unmodelled Tick option",
-    policy: ['- Tick: {"stall_minutes_by_work_type":{}}'],
+    policy: ['- Tick: {"future_option":{}}'],
     defers: "unknown policy option",
   },
   { name: "host shape", assets: HOST, policy: HOST_POLICY, files: HOST_FILES, says: "ok: " },
@@ -379,6 +413,24 @@ const cases: Case[] = [
     name: "duplicate publish mode repair",
     policy: ["- Publish-mode: draft+hold", "- Publish-mode: ready+hold"],
     says: "remove duplicate Publish-mode",
+  },
+  {
+    name: "Prod negated glob class !",
+    policy: ["- Prod: deploy[!a]"],
+    says: "negated character class",
+    defers: "negated glob class in Prod",
+  },
+  {
+    name: "Prod negated glob class ^",
+    policy: ["- Prod: deploy[^a]"],
+    says: "negated character class",
+    defers: "negated glob class in Prod",
+  },
+  {
+    name: "Prod whitespace with negated glob class",
+    policy: ["- Prod: deploy[!a] prod/*"],
+    says: "negated character class",
+    defers: "negated glob class in Prod",
   },
   {
     name: "retro repair",

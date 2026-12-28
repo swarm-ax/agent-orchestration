@@ -125,7 +125,6 @@ const typedPolicies: [string, string[]][] = [
 ];
 
 const unsure: [string, string][] = [
-  ["production patterns", "- Prod: deploy* prod/*"],
   ["missing source", "- High risk: source:src/missing.ts"],
   ["known failures free text", "- Known failures: flaky things"],
   [
@@ -144,7 +143,8 @@ const unsure: [string, string][] = [
   ["python-only regex", "- Known failures: /(?P<x>a)/ => rerun"],
   ["invalid retro", '- Retro: {"max_groups_per_day": 0}'],
   ["duplicate retro key", '- Retro: {"max_groups_per_day": 1, "max_groups_per_day": 2}'],
-  ["unported option map", '- Supervision: {"child_health": {"enabled": true}}'],
+  ["unknown nested option", '- Supervision: {"child_health": {"enabled": true}}'],
+  ["unported option map", '- Ledger: {"daily_timezone": "UTC"}'],
 ];
 
 const cases: Case[] = [
