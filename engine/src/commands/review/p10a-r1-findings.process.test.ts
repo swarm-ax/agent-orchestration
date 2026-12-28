@@ -14,14 +14,13 @@ import {
 import { join } from "node:path";
 import { after, test } from "node:test";
 
-import { testCliEntry } from "../../../tooling/test-cli-entry.ts";
+import { runCliInProcess } from "../../../tooling/in-process-cli.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import { deferralReason, deferNow } from "../shared/result.ts";
 import { nodeCapDecideHooks, nodeRecordPorts, runNodeRecord } from "./entry.ts";
 
 const ROOT = realpathSync(new URL("../../../../", import.meta.url).pathname);
 const ORCH = join(ROOT, "skills/agent-orchestration/scripts/orch.py");
-const CLI = testCliEntry();
 const TEMP = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-p10a-r1-")));
 after(() => rmSync(TEMP, { recursive: true, force: true }));
 
@@ -103,10 +102,8 @@ function runPy(cwd: string, ledger: string, env: Record<string, string>, args: r
 }
 
 function runTs(cwd: string, ledger: string, env: Record<string, string>, args: readonly string[]) {
-  return spawnSync(
-    process.execPath,
+  return runCliInProcess(
     [
-      CLI,
       "review-round",
       ...args,
       "--repo-dir",
@@ -116,7 +113,7 @@ function runTs(cwd: string, ledger: string, env: Record<string, string>, args: r
       "--now",
       "2026-12-25T10:00:00Z",
     ],
-    { cwd, env: { ...env, AO_ENGINE: "ts" }, encoding: "utf8", timeout: 60_000 },
+    { cwd, env: { ...env, AO_ENGINE: "ts" } },
   );
 }
 
@@ -128,7 +125,7 @@ const readRows = (ledger: string): Record<string, unknown>[] =>
         .filter((l) => l !== "")
         .map((l) => JSON.parse(l) as Record<string, unknown>);
 
-await test("R1 F1: corrupt ledger rows hold with rc 3 matching Python across ordinary, --self, and --cap with 0 writes/locks", () => {
+void test("R1 F1: corrupt ledger rows hold with rc 3 matching Python across ordinary, --self, and --cap with 0 writes/locks", async () => {
   const repo = makeRepo("f1");
   const assetsYaml = "preferences:\n  review:\n    max_rounds: 1\n    max_self_passes: 2\n";
   const cases: readonly [string, Buffer][] = [
@@ -169,7 +166,7 @@ await test("R1 F1: corrupt ledger rows hold with rc 3 matching Python across ord
       writeFileSync(pyBox.ledger, payload);
       writeFileSync(tsBox.ledger, payload);
       const py = runPy(repo.cwd, pyBox.ledger, pyBox.env, args);
-      const ts = runTs(repo.cwd, tsBox.ledger, tsBox.env, args);
+      const ts = await runTs(repo.cwd, tsBox.ledger, tsBox.env, args);
       const tag = `${kind}/${mode}`;
       assert.equal(py.status, 3, `${tag}: Python oracle must return rc 3: ${py.stdout}`);
       assert.equal(ts.status, 3, `${tag}: TS must return rc 3, got ${ts.status}: ${ts.stdout}`);
@@ -199,7 +196,7 @@ await test("R1 F1: corrupt ledger rows hold with rc 3 matching Python across ord
   }
 });
 
-await test("R1 F2: unnormalized refs (feat/x, fix login) keep raw ref_identity.local_id across TS->TS, TS->Python, Python->TS, and --cap", () => {
+void test("R1 F2: unnormalized refs (feat/x, fix login) keep raw ref_identity.local_id across TS->TS, TS->Python, Python->TS, and --cap", async () => {
   const repo = makeRepo("f2");
   const assetsYaml = "preferences:\n  review:\n    max_rounds: 3\n    max_self_passes: 2\n";
   for (const [rawRef, expectedClean, expectedLocalId] of [
@@ -223,8 +220,8 @@ await test("R1 F2: unnormalized refs (feat/x, fix login) keep raw ref_identity.l
       ["Py->TS", runPy, runTs],
     ] as const) {
       const box = makeBox(`f2-self-${label}-${slug}`, assetsYaml);
-      const r1 = first(repo.cwd, box.ledger, box.env, s1);
-      const r2 = second(repo.cwd, box.ledger, box.env, s2);
+      const r1 = await first(repo.cwd, box.ledger, box.env, s1);
+      const r2 = await second(repo.cwd, box.ledger, box.env, s2);
       assert.equal(r1.status, py1.status, `${rawRef} ${label} s1 rc`);
       assert.equal(r1.stdout, py1.stdout, `${rawRef} ${label} s1 stdout`);
       assert.equal(r2.status, py2.status, `${rawRef} ${label} s2 rc`);
@@ -282,8 +279,8 @@ await test("R1 F2: unnormalized refs (feat/x, fix login) keep raw ref_identity.l
       ["TS->TS", runTs],
     ] as const) {
       const box = makeBox(`f2-find-${label}-${slug}`, assetsYaml);
-      const tf1 = runTs(repo.cwd, box.ledger, box.env, f1);
-      const tf2 = second(repo.cwd, box.ledger, box.env, f2);
+      const tf1 = await runTs(repo.cwd, box.ledger, box.env, f1);
+      const tf2 = await second(repo.cwd, box.ledger, box.env, f2);
       assert.equal(tf1.status, pf1.status, `${rawRef} findings ${label} r1 rc`);
       assert.equal(tf1.stdout, pf1.stdout, `${rawRef} findings ${label} r1 stdout`);
       assert.equal(tf2.status, pf2.status, `${rawRef} findings ${label} r2 rc`);
@@ -313,9 +310,9 @@ await test("R1 F2: unnormalized refs (feat/x, fix login) keep raw ref_identity.l
   const pyCapBox = makeBox("f2-cap-py", capAssets);
   const tsCapBox = makeBox("f2-cap-ts", capAssets);
   assert.equal(runPy(repo.cwd, pyCapBox.ledger, pyCapBox.env, round1).status, 0);
-  assert.equal(runTs(repo.cwd, tsCapBox.ledger, tsCapBox.env, round1).status, 0);
+  assert.equal((await runTs(repo.cwd, tsCapBox.ledger, tsCapBox.env, round1)).status, 0);
   const pyClose = runPy(repo.cwd, pyCapBox.ledger, pyCapBox.env, closeArgs);
-  const tsClose = runTs(repo.cwd, tsCapBox.ledger, tsCapBox.env, closeArgs);
+  const tsClose = await runTs(repo.cwd, tsCapBox.ledger, tsCapBox.env, closeArgs);
   assert.equal(tsClose.status, pyClose.status);
   assert.equal(
     tsClose.stdout.replaceAll(tsCapBox.ledger, "<LEDGER>"),
@@ -338,8 +335,15 @@ await test("R1 F2: unnormalized refs (feat/x, fix login) keep raw ref_identity.l
     0,
   );
   assert.equal(
-    runTs(repo.cwd, tsCol.ledger, tsCol.env, ["--ref", "feat-x", "--self", "--run-id", "s1"])
-      .status,
+    (
+      await runTs(repo.cwd, tsCol.ledger, tsCol.env, [
+        "--ref",
+        "feat-x",
+        "--self",
+        "--run-id",
+        "s1",
+      ])
+    ).status,
     0,
   );
   const pyCol2 = runPy(repo.cwd, pyCol.ledger, pyCol.env, [
@@ -349,7 +353,7 @@ await test("R1 F2: unnormalized refs (feat/x, fix login) keep raw ref_identity.l
     "--run-id",
     "s2",
   ]);
-  const tsCol2 = runTs(repo.cwd, tsCol.ledger, tsCol.env, [
+  const tsCol2 = await runTs(repo.cwd, tsCol.ledger, tsCol.env, [
     "--ref",
     "feat/x",
     "--self",
@@ -360,7 +364,7 @@ await test("R1 F2: unnormalized refs (feat/x, fix login) keep raw ref_identity.l
   assert.equal(tsCol2.stdout, pyCol2.stdout);
 });
 
-await test("R2 F1: cross-project same-ref row defers cleanly before makedirs/lock and matches Python rc 3 hold on --self and --cap", () => {
+void test("R2 F1: cross-project same-ref row defers cleanly before makedirs/lock and matches Python rc 3 hold on --self and --cap", async () => {
   const repo = makeRepo("r2-f1");
   const assetsYaml = "preferences:\n  review:\n    max_rounds: 1\n    max_self_passes: 2\n";
   for (const [label, rawRef, cleanRef] of [
@@ -392,7 +396,7 @@ await test("R2 F1: cross-project same-ref row defers cleanly before makedirs/loc
       writeFileSync(pyBox.ledger, seed);
       writeFileSync(tsBox.ledger, seed);
       const py = runPy(repo.cwd, pyBox.ledger, pyBox.env, args);
-      const ts = runTs(repo.cwd, tsBox.ledger, tsBox.env, args);
+      const ts = await runTs(repo.cwd, tsBox.ledger, tsBox.env, args);
       const tag = `${label}/${mode}`;
       assert.equal(
         py.status,
@@ -419,7 +423,7 @@ await test("R2 F1: cross-project same-ref row defers cleanly before makedirs/loc
   }
 });
 
-await test("Check #67: dry-run catch rethrows Deferral (deferNow) before makedirs/lock in record and cap", () => {
+void test("Check #67: dry-run catch rethrows Deferral (deferNow) before makedirs/lock in record and cap", () => {
   const repo = makeRepo("c67-deferral");
   const assetsYaml = "preferences:\n  review:\n    max_rounds: 1\n    on_cap: final-review\n";
   const box = makeBox("c67-deferral", assetsYaml);

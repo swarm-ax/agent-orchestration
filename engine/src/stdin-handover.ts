@@ -34,6 +34,20 @@ let input = 0;
 let size = 0;
 let ended = false;
 
+export function resetStdinHandover(): void {
+  if (input !== 0 && taken !== undefined) {
+    try {
+      closeSync(input);
+    } catch {
+      input = 0;
+    }
+  }
+  taken = undefined;
+  input = 0;
+  size = 0;
+  ended = false;
+}
+
 /**
  * A descriptor of standard input whose reads never block, or `undefined` for one that has none: a
  * terminal, a device, a socket, or a pipe outside Linux. Opening the pipe again gives it a

@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
-import { testCliEntry } from "../../tooling/test-cli-entry.ts";
+import { CLI_ENTRY, runCliInProcess } from "../../tooling/in-process-cli.ts";
 import { parseYaml, type YamlMap } from "../core/yaml.ts";
 import { buildDiscoveryCache, discoveryCachePath, writeDiscoveryCache } from "../host/discovery.ts";
 import { applyDiscoveryBridge } from "./bridge-discovery.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
-const CLI = testCliEntry();
+const CLI = CLI_ENTRY;
 const NATIVE = join(REPO_ROOT, "engine/src/native.ts");
 const PY_ORCH = join(REPO_ROOT, "skills/agent-orchestration/scripts/orch.py");
 const ENTRIES = [
@@ -66,7 +66,7 @@ const ESC = [
 
 type Fx = { dir: string; sib: string; noSib: string; spec: string; partialSpec: string };
 
-function withFixtures(fn: (fx: Fx) => void): void {
+async function withFixtures(fn: (fx: Fx) => Promise<void>): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "ao-bridge-r2-"));
   try {
     const sib = join(dir, "sibling.yaml");
@@ -81,7 +81,7 @@ function withFixtures(fn: (fx: Fx) => void): void {
       "role: implementer\ncomplexity: standard\nrisk: low\ntask: test\navailable: claude:claude-opus-5-5\n",
       "utf8",
     );
-    fn({ dir, sib, noSib, spec, partialSpec });
+    await fn({ dir, sib, noSib, spec, partialSpec });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -115,7 +115,7 @@ function isoEnv(
 }
 
 const runEntry = (entry: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv) =>
-  spawnSync(process.execPath, [entry, ...args], { cwd, env, encoding: "utf8" });
+  runCliInProcess(args, { entry, cwd, env });
 
 const runPy = (args: readonly string[], cwd: string, env: NodeJS.ProcessEnv) =>
   spawnSync("python3", [PY_ORCH, ...args], {
@@ -158,14 +158,14 @@ function assertInjects(
   if (sep >= 0) assert.ok(idx < sep, `${label}: --available must precede --`);
 }
 
-function assertMatchesPy(
+async function assertMatchesPy(
   entry: string,
   args: readonly string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
   label: string,
-): void {
-  const a = runEntry(entry, args, cwd, env);
+): Promise<void> {
+  const a = await runEntry(entry, args, cwd, env);
   const e = runPy(args, cwd, env);
   assert.equal(
     a.status,
@@ -176,8 +176,8 @@ function assertMatchesPy(
   assert.equal(a.stderr, e.stderr, `${label}: stderr mismatch`);
 }
 
-void test("R2-1: URL in --ref keeps hold and cache injection active on all four guarded commands", () => {
-  withFixtures((fx) => {
+void test("R2-1: URL in --ref keeps hold and cache injection active on all four guarded commands", async () => {
+  await withFixtures(async (fx) => {
     const sel = ["select", "--ref", URL_REF, "--complexity", "standard", "--risk", "low"];
     const land = ["land-check", "--ref", URL_REF, "--risk", "low"];
     const esc = [
@@ -211,7 +211,7 @@ void test("R2-1: URL in --ref keeps hold and cache injection active on all four 
     for (const engine of ENGINES) {
       const env = isoEnv(fx.dir, fx.sib, { AO_ENGINE: engine });
       for (const [label, args] of held) {
-        const r = runEntry(CLI, args, fx.dir, env);
+        const r = await runEntry(CLI, args, fx.dir, env);
         const py = runPy(args, fx.dir, env);
         assert.equal(r.status, py.status, `${engine} ${label}: out=${r.stdout} err=${r.stderr}`);
         assert.equal(r.stdout, py.stdout, `${engine} ${label}: stdout mismatch`);
@@ -222,7 +222,7 @@ void test("R2-1: URL in --ref keeps hold and cache injection active on all four 
             `${label}: ${r.stderr}`,
           );
       }
-      const noCache = runEntry(NATIVE, sel, fx.dir, env);
+      const noCache = await runEntry(NATIVE, sel, fx.dir, env);
       assert.equal(noCache.status, 1, `${engine} native select URL missing cache`);
       assert.ok(noCache.stdout.includes("scripts/orch discover"), noCache.stdout);
       const stateDir = join(fx.dir, `state-r21-${engine}`);
@@ -234,8 +234,8 @@ void test("R2-1: URL in --ref keeps hold and cache injection active on all four 
   });
 });
 
-void test("R2-2: unique prefixes, repeated single-value flags, and dash values stay guarded; proven errors defer", () => {
-  withFixtures((fx) => {
+void test("R2-2: unique prefixes, repeated single-value flags, and dash values stay guarded; proven errors defer", async () => {
+  await withFixtures(async (fx) => {
     const sel = ["--complexity", "standard", "--risk", "low"];
     const guardedHold: readonly (readonly [string, readonly string[]])[] = [
       ["--complex", ["select", "--complex", "standard", "--risk", "low", ...AV]],
@@ -341,12 +341,12 @@ void test("R2-2: unique prefixes, repeated single-value flags, and dash values s
     const cache = writeFreshCache(stateDir, SIBLING_ASSETS);
     const cEnv = isoEnv(fx.dir, fx.sib, { AO_ENGINE: "hybrid", XDG_STATE_HOME: stateDir });
     for (const [label, args] of guardedInject) assertInjects(args, fx.dir, cEnv, cache, label);
-    for (const [label, args] of provenErrors) assertMatchesPy(CLI, args, fx.dir, env, label);
+    for (const [label, args] of provenErrors) await assertMatchesPy(CLI, args, fx.dir, env, label);
   });
 });
 
-void test("R2-3: launch -- <spec> stays guarded on hold and cache injection; 2 tokens after -- defers", () => {
-  withFixtures((fx) => {
+void test("R2-3: launch -- <spec> stays guarded on hold and cache injection; 2 tokens after -- defers", async () => {
+  await withFixtures(async (fx) => {
     const dashSpec = join(fx.dir, "-dash.launch.yaml");
     writeFileSync(
       dashSpec,
@@ -363,7 +363,7 @@ void test("R2-3: launch -- <spec> stays guarded on hold and cache injection; 2 t
       const env = isoEnv(fx.dir, fx.sib, { AO_ENGINE: engine });
       for (const [eLabel, entry] of ENTRIES) {
         for (const [label, args] of heldArgs) {
-          const r = runEntry(entry, args, fx.dir, env);
+          const r = await runEntry(entry, args, fx.dir, env);
           const py = runPy(args, fx.dir, env);
           assert.equal(
             r.status,
@@ -377,7 +377,7 @@ void test("R2-3: launch -- <spec> stays guarded on hold and cache injection; 2 t
           );
         }
       }
-      assertMatchesPy(
+      await assertMatchesPy(
         CLI,
         ["launch", ...AV, "--", "--assets", fx.noSib],
         fx.dir,
@@ -392,8 +392,8 @@ void test("R2-3: launch -- <spec> stays guarded on hold and cache injection; 2 t
   });
 });
 
-void test("assets tilde expansion (~/) and missing/unexpandable explicit --assets passthrough", () => {
-  withFixtures((fx) => {
+void test("assets tilde expansion (~/) and missing/unexpandable explicit --assets passthrough", async () => {
+  await withFixtures(async (fx) => {
     writeFileSync(join(fx.dir, "alt-sib.yaml"), SIBLING_ASSETS, "utf8");
     writeFileSync(join(fx.dir, "alt-nosib.yaml"), NO_SIB_ASSETS, "utf8");
     const capsFile = join(fx.dir, "caps.json");
@@ -412,7 +412,7 @@ void test("assets tilde expansion (~/) and missing/unexpandable explicit --asset
       const noSibEnv = isoEnv(fx.dir, fx.noSib, { AO_ENGINE: engine });
       for (const [eLabel, entry] of ENTRIES) {
         const advArgs = ["select", "--assets", "~/alt-sib.yaml", ...sel, ...AV];
-        const adv = runEntry(entry, advArgs, fx.dir, noSibEnv);
+        const adv = await runEntry(entry, advArgs, fx.dir, noSibEnv);
         const pyAdv = runPy(advArgs, fx.dir, noSibEnv);
         assert.equal(
           adv.status,
@@ -423,7 +423,7 @@ void test("assets tilde expansion (~/) and missing/unexpandable explicit --asset
         assert.equal(adv.stderr, pyAdv.stderr);
       }
       const sibEnv = isoEnv(fx.dir, fx.sib, { AO_ENGINE: engine });
-      assertMatchesPy(
+      await assertMatchesPy(
         CLI,
         ["select", "--assets", "~/alt-nosib.yaml", ...sel, ...AV],
         fx.dir,
@@ -433,28 +433,38 @@ void test("assets tilde expansion (~/) and missing/unexpandable explicit --asset
 
       const stateDir = join(fx.dir, `state-tilde-${engine}`);
       const tEnv = isoEnv(fx.dir, fx.sib, { AO_ENGINE: engine, XDG_STATE_HOME: stateDir });
-      const miss = runEntry(CLI, ["select", "--assets", "~/alt-nosib.yaml", ...sel], fx.dir, tEnv);
+      const miss = await runEntry(
+        CLI,
+        ["select", "--assets", "~/alt-nosib.yaml", ...sel],
+        fx.dir,
+        tEnv,
+      );
       assert.equal(miss.status, 1, miss.stdout);
       assert.ok(miss.stdout.includes("--assets '~/alt-nosib.yaml'"), miss.stdout);
-      const disc = runEntry(
+      const disc = await runEntry(
         CLI,
         ["discover", "--harness", "t3", "--from", capsFile, "--assets", "~/alt-nosib.yaml"],
         fx.dir,
         tEnv,
       );
       assert.equal(disc.status, 0, `${disc.stdout}\n${disc.stderr}`);
-      const ok = runEntry(CLI, ["select", "--assets", "~/alt-nosib.yaml", ...sel], fx.dir, tEnv);
+      const ok = await runEntry(
+        CLI,
+        ["select", "--assets", "~/alt-nosib.yaml", ...sel],
+        fx.dir,
+        tEnv,
+      );
       assert.equal(ok.status, 0, `${ok.stdout}\n${ok.stderr}`);
 
       for (const bad of ["~other/alt.yaml", "~/missing.yaml", join(fx.dir, "missing.yaml")]) {
-        assertMatchesPy(
+        await assertMatchesPy(
           CLI,
           ["select", "--assets", bad, ...sel],
           fx.dir,
           sibEnv,
           `${engine} ${bad} no-avail`,
         );
-        assertMatchesPy(
+        await assertMatchesPy(
           CLI,
           ["select", "--assets", bad, ...sel, ...AV],
           fx.dir,
@@ -463,7 +473,7 @@ void test("assets tilde expansion (~/) and missing/unexpandable explicit --asset
         );
       }
       const noHome = isoEnv(fx.dir, fx.sib, { AO_ENGINE: engine, HOME: undefined });
-      assertMatchesPy(
+      await assertMatchesPy(
         CLI,
         ["select", "--assets", "~/alt-sib.yaml", ...sel],
         fx.dir,

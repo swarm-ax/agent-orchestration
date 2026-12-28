@@ -13,12 +13,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
-import { testCliEntry } from "../../tooling/test-cli-entry.ts";
+import { CLI_ENTRY, runCliInProcess } from "../../tooling/in-process-cli.ts";
 import { parseYaml, type YamlMap } from "../core/yaml.ts";
 import { buildDiscoveryCache, discoveryCachePath, writeDiscoveryCache } from "../host/discovery.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
-const CLI = testCliEntry();
+const CLI = CLI_ENTRY;
 const NATIVE = join(REPO_ROOT, "engine/src/native.ts");
 const PY_ORCH = join(REPO_ROOT, "skills/agent-orchestration/scripts/orch.py");
 const SHIM = join(REPO_ROOT, "skills/agent-orchestration/scripts/orch");
@@ -72,7 +72,7 @@ type Fx = {
   logFile: string;
 };
 
-function withFixtures(fn: (fx: Fx) => void): void {
+async function withFixtures(fn: (fx: Fx) => Promise<void> | void): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "ao-bridge-1993-"));
   try {
     const sib = join(dir, "sibling.yaml");
@@ -101,7 +101,7 @@ process.stdout.write("shim-ok\\n");
       "utf8",
     );
     chmodSync(shim, 0o755);
-    fn({ dir, sib, noSib, badList, badDir, badUtf8, binDir, logFile });
+    await fn({ dir, sib, noSib, badList, badDir, badUtf8, binDir, logFile });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -135,7 +135,7 @@ function isoEnv(
 }
 
 const runEntry = (entry: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv) =>
-  spawnSync(process.execPath, [entry, ...args], { cwd, env, encoding: "utf8" });
+  runCliInProcess(args, { entry, cwd, env });
 
 const runPy = (args: readonly string[], cwd: string, env: NodeJS.ProcessEnv) =>
   spawnSync("python3", [PY_ORCH, ...args], {
@@ -144,14 +144,14 @@ const runPy = (args: readonly string[], cwd: string, env: NodeJS.ProcessEnv) =>
     encoding: "utf8",
   });
 
-function assertMatchesPython(
+async function assertMatchesPython(
   entry: string,
   args: readonly string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
   label: string,
 ) {
-  const actual = runEntry(entry, args, cwd, env);
+  const actual = await runEntry(entry, args, cwd, env);
   const expected = runPy(args, cwd, env);
   assert.equal(
     actual.status,
@@ -163,7 +163,7 @@ function assertMatchesPython(
   return actual;
 }
 
-function assertSilentSelectDeferral(
+async function assertSilentSelectDeferral(
   entry: string,
   args: readonly string[],
   fx: Fx,
@@ -171,7 +171,7 @@ function assertSilentSelectDeferral(
   label: string,
 ) {
   rmSync(fx.logFile, { force: true });
-  const r = runEntry(entry, args, fx.dir, {
+  const r = await runEntry(entry, args, fx.dir, {
     ...env,
     PATH: `${fx.binDir}:${process.env.PATH ?? ""}`,
   });
@@ -180,12 +180,12 @@ function assertSilentSelectDeferral(
   assert.equal(existsSync(fx.logFile), true, `${label}: explicit --available runs Python`);
 }
 
-void test("row 1 (F5): default has sibling, --assets X without it dispatches as on base", () => {
-  withFixtures((fx) => {
+void test("row 1 (F5): default has sibling, --assets X without it dispatches as on base", async () => {
+  await withFixtures(async (fx) => {
     for (const engine of ENGINES) {
       const env = isoEnv(fx.dir, fx.sib, { AO_ENGINE: engine });
       for (const [eLabel, entry] of ENTRIES) {
-        const res = assertMatchesPython(
+        const res = await assertMatchesPython(
           entry,
           ["select", "--assets", fx.noSib, ...SELECT_AVAIL],
           fx.dir,
@@ -202,7 +202,7 @@ void test("row 1 (F5): default has sibling, --assets X without it dispatches as 
     writeFileSync(defPy, `preferences:\n  runtime:\n    engine: python\n${NO_SIBLING_ASSETS}`);
     writeFileSync(cmdHybridSib, `preferences:\n  runtime:\n    engine: hybrid\n${SIBLING_ASSETS}`);
     rmSync(fx.logFile, { force: true });
-    const r = runEntry(
+    const r = await runEntry(
       CLI,
       ["select", "--assets", cmdHybridSib, ...SELECT_AVAIL],
       fx.dir,
@@ -213,12 +213,12 @@ void test("row 1 (F5): default has sibling, --assets X without it dispatches as 
   });
 });
 
-void test("row 2 (F5): --assets with a sibling pool defers silently", () => {
-  withFixtures((fx) => {
+void test("row 2 (F5): --assets with a sibling pool defers silently", async () => {
+  await withFixtures(async (fx) => {
     for (const engine of ENGINES) {
       const env = isoEnv(fx.dir, fx.noSib, { AO_ENGINE: engine });
       for (const [eLabel, entry] of ENTRIES)
-        assertSilentSelectDeferral(
+        await assertSilentSelectDeferral(
           entry,
           ["select", "--assets", fx.sib, ...SELECT_AVAIL],
           fx,
@@ -229,13 +229,13 @@ void test("row 2 (F5): --assets with a sibling pool defers silently", () => {
   });
 });
 
-void test("row 3 (F5): --assets=X form behaves identically to --assets X in both directions", () => {
-  withFixtures((fx) => {
+void test("row 3 (F5): --assets=X form behaves identically to --assets X in both directions", async () => {
+  await withFixtures(async (fx) => {
     for (const engine of ENGINES) {
       const defSib = isoEnv(fx.dir, fx.sib, { AO_ENGINE: engine });
       const defNoSib = isoEnv(fx.dir, fx.noSib, { AO_ENGINE: engine });
       for (const [eLabel, entry] of ENTRIES) {
-        const ok = assertMatchesPython(
+        const ok = await assertMatchesPython(
           entry,
           ["select", `--assets=${fx.noSib}`, ...SELECT_AVAIL],
           fx.dir,
@@ -243,7 +243,7 @@ void test("row 3 (F5): --assets=X form behaves identically to --assets X in both
           `row3 dispatch ${engine} ${eLabel}`,
         );
         assert.equal(ok.status, 0);
-        assertSilentSelectDeferral(
+        await assertSilentSelectDeferral(
           entry,
           ["select", `--assets=${fx.sib}`, ...SELECT_AVAIL],
           fx,
@@ -255,8 +255,8 @@ void test("row 3 (F5): --assets=X form behaves identically to --assets X in both
   });
 });
 
-void test("row 4 (F5): --assets X and --assets=X after -- are ignored", () => {
-  withFixtures((fx) => {
+void test("row 4 (F5): --assets X and --assets=X after -- are ignored", async () => {
+  await withFixtures(async (fx) => {
     const cache = discoveryCachePath({
       harness: "t3",
       env: { XDG_STATE_HOME: join(fx.dir, "state") },
@@ -281,7 +281,7 @@ void test("row 4 (F5): --assets X and --assets=X after -- are ignored", () => {
       // Valid 1-positional launch after --: --assets=badList / --assets=sib is ignored, so default cache injects before --
       for (const badAfter of [`--assets=${fx.badList}`, `--assets=${fx.sib}`]) {
         rmSync(fx.logFile, { force: true });
-        const r = runEntry(CLI, ["launch", "--no-probe", "--", badAfter], fx.dir, defNoSib);
+        const r = await runEntry(CLI, ["launch", "--no-probe", "--", badAfter], fx.dir, defNoSib);
         assert.equal(r.status, 0, `row4 after -- ${engine}: ${r.stdout} ${r.stderr}`);
         assert.deepEqual(JSON.parse(readFileSync(fx.logFile, "utf8")), [
           "launch",
@@ -294,7 +294,7 @@ void test("row 4 (F5): --assets X and --assets=X after -- are ignored", () => {
       }
       // Contrast: invalid --assets=badList BEFORE -- skips injection
       rmSync(fx.logFile, { force: true });
-      const rBefore = runEntry(
+      const rBefore = await runEntry(
         CLI,
         ["launch", `--assets=${fx.badList}`, "--no-probe"],
         fx.dir,
@@ -307,7 +307,7 @@ void test("row 4 (F5): --assets X and --assets=X after -- are ignored", () => {
         "--no-probe",
       ]);
       // Two tokens after -- (`-- --assets X`) is invalid argparse: never holds, Python answers
-      assertMatchesPython(
+      await assertMatchesPython(
         CLI,
         ["launch", "--available", "claude:claude-opus-5-5", "--", "--assets", fx.noSib],
         fx.dir,
@@ -318,8 +318,8 @@ void test("row 4 (F5): --assets X and --assets=X after -- are ignored", () => {
   });
 });
 
-void test("row 5 (F6): invalid assets file under hybrid and ts returns Python answer with no note", () => {
-  withFixtures((fx) => {
+void test("row 5 (F6): invalid assets file under hybrid and ts returns Python answer with no note", async () => {
+  await withFixtures(async (fx) => {
     // Part A: no cache -> hybrid/ts must return Python usage error (not a discover action)
     for (const engine of ENGINES) {
       for (const [bLabel, bad] of [
@@ -329,7 +329,7 @@ void test("row 5 (F6): invalid assets file under hybrid and ts returns Python an
       ] as const) {
         const env = isoEnv(fx.dir, bad, { AO_ENGINE: engine });
         for (const [eLabel, entry] of ENTRIES) {
-          const r = assertMatchesPython(
+          const r = await assertMatchesPython(
             entry,
             ["select", ...SELECT_BASE],
             fx.dir,
@@ -359,7 +359,7 @@ void test("row 5 (F6): invalid assets file under hybrid and ts returns Python an
     );
     for (const engine of ENGINES) {
       const badEnv = isoEnv(fx.dir, fx.badList, { AO_ENGINE: engine, AO_OFFLINE: "1" });
-      const rDef = assertMatchesPython(
+      const rDef = await assertMatchesPython(
         CLI,
         ["select", ...SELECT_BASE],
         fx.dir,
@@ -376,7 +376,13 @@ void test("row 5 (F6): invalid assets file under hybrid and ts returns Python an
         ["--assets= avail", ["select", "--assets=", ...SELECT_AVAIL]],
         ["dangling --assets", ["select", "--assets"]],
       ] as const) {
-        const res = assertMatchesPython(CLI, args, fx.dir, validEnv, `F6 ${cLabel} ${engine}`);
+        const res = await assertMatchesPython(
+          CLI,
+          args,
+          fx.dir,
+          validEnv,
+          `F6 ${cLabel} ${engine}`,
+        );
         assert.ok(!res.stdout.includes("discover"), `${cLabel}: ${res.stdout}`);
         assert.ok(!res.stderr.includes("note:"), `${cLabel}: ${res.stderr}`);
       }
@@ -384,8 +390,8 @@ void test("row 5 (F6): invalid assets file under hybrid and ts returns Python an
   });
 });
 
-void test("rows 6-7 (#1990 F1 & F2): slice_overrides disables beforeRun and defer runs bridge once", () => {
-  withFixtures((fx) => {
+void test("rows 6-7 (#1990 F1 & F2): slice_overrides disables beforeRun and defer runs bridge once", async () => {
+  await withFixtures(async (fx) => {
     const ovAssets = join(fx.dir, "ov-assets.yaml");
     writeFileSync(
       ovAssets,
@@ -399,7 +405,7 @@ void test("rows 6-7 (#1990 F1 & F2): slice_overrides disables beforeRun and defe
     });
     for (const [eLabel, entry] of ENTRIES) {
       rmSync(fx.logFile, { force: true });
-      const rEsc = runEntry(
+      const rEsc = await runEntry(
         entry,
         [
           "escalate",
@@ -423,7 +429,7 @@ void test("rows 6-7 (#1990 F1 & F2): slice_overrides disables beforeRun and defe
       assert.equal(existsSync(fx.logFile), true);
 
       rmSync(fx.logFile, { force: true });
-      const rLch = runEntry(
+      const rLch = await runEntry(
         entry,
         ["launch", "--available", "claude:claude-opus-5-5", launchSpec],
         fx.dir,
@@ -458,7 +464,7 @@ void test("rows 6-7 (#1990 F1 & F2): slice_overrides disables beforeRun and defe
     });
     for (const [eLabel, entry] of ENTRIES) {
       rmSync(fx.logFile, { force: true });
-      const rBoard = runEntry(entry, ["board"], fx.dir, envF2);
+      const rBoard = await runEntry(entry, ["board"], fx.dir, envF2);
       assert.equal(rBoard.status, 0, `F2 ${eLabel}: ${rBoard.stdout} ${rBoard.stderr}`);
       const notes =
         rBoard.stderr.split("using expired t3 discovery cache under AO_OFFLINE=1").length - 1;
@@ -472,8 +478,8 @@ void test("rows 6-7 (#1990 F1 & F2): slice_overrides disables beforeRun and defe
   });
 });
 
-void test("end-to-end through scripts/orch shim: select stays out of RELEASED and bridge matches orch.py", () => {
-  withFixtures((fx) => {
+void test("end-to-end through scripts/orch shim: select stays out of RELEASED and bridge matches orch.py", async () => {
+  await withFixtures((fx) => {
     const wrapper = join(fx.dir, "engine-wrapper");
     writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${CLI}" "$@"\n`);
     chmodSync(wrapper, 0o755);

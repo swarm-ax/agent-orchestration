@@ -5,12 +5,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
-import { testCliEntry } from "../../tooling/test-cli-entry.ts";
+import { CLI_ENTRY, runCliInProcess } from "../../tooling/in-process-cli.ts";
 import { parseYaml, type YamlMap } from "../core/yaml.ts";
 import { buildDiscoveryCache, discoveryCachePath, writeDiscoveryCache } from "../host/discovery.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
-const CLI = testCliEntry();
+const CLI = CLI_ENTRY;
 const NATIVE = join(REPO_ROOT, "engine/src/native.ts");
 const PY_ORCH = join(REPO_ROOT, "skills/agent-orchestration/scripts/orch.py");
 const SHIM = join(REPO_ROOT, "skills/agent-orchestration/scripts/orch");
@@ -66,7 +66,7 @@ const ESC_VALID = [
 
 type Fx = { dir: string; sib: string; custom: string; spec: string };
 
-function withFixtures(fn: (fx: Fx) => void): void {
+async function withFixtures(fn: (fx: Fx) => Promise<void>): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "ao-bridge-r1-"));
   try {
     const sib = join(dir, "sibling.yaml");
@@ -77,7 +77,7 @@ function withFixtures(fn: (fx: Fx) => void): void {
     writeFileSync(sib, SIBLING_ASSETS, "utf8");
     writeFileSync(custom, CUSTOM_ASSETS, "utf8");
     writeFileSync(spec, "role: implementer\ncomplexity: standard\nrisk: low\ntask: test\n", "utf8");
-    fn({ dir, sib, custom, spec });
+    await fn({ dir, sib, custom, spec });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -111,7 +111,7 @@ function isoEnv(
 }
 
 const runEntry = (entry: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv) =>
-  spawnSync(process.execPath, [entry, ...args], { cwd, env, encoding: "utf8" });
+  runCliInProcess(args, { entry, cwd, env });
 
 const runPy = (args: readonly string[], cwd: string, env: NodeJS.ProcessEnv) =>
   spawnSync("python3", [PY_ORCH, ...args], {
@@ -120,14 +120,14 @@ const runPy = (args: readonly string[], cwd: string, env: NodeJS.ProcessEnv) =>
     encoding: "utf8",
   });
 
-function assertMatchesPython(
+async function assertMatchesPython(
   entry: string,
   args: readonly string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
   label: string,
-): void {
-  const actual = runEntry(entry, args, cwd, env);
+): Promise<void> {
+  const actual = await runEntry(entry, args, cwd, env);
   const expected = runPy(args, cwd, env);
   assert.equal(
     actual.status,
@@ -146,8 +146,8 @@ function extractDiscoverCmd(stdout: string): string {
   return paren >= 0 ? line.slice(at, paren) : line.slice(at);
 }
 
-void test("F1 select: invalid args (unknown flag, missing value, invalid choice, --) defer to Python", () => {
-  withFixtures((fx) => {
+void test("F1 select: invalid args (unknown flag, missing value, invalid choice, --) defer to Python", async () => {
+  await withFixtures(async (fx) => {
     const cases: readonly (readonly [string, readonly string[]])[] = [
       ["unknown flag no-avail", ["select", "--bogus"]],
       ["invalid choice no-avail", ["select", "--complexity", "nope", "--risk", "low"]],
@@ -173,9 +173,15 @@ void test("F1 select: invalid args (unknown flag, missing value, invalid choice,
     for (const engine of ENGINES) {
       const env = isoEnv(fx.dir, fx.sib, { AO_ENGINE: engine });
       for (const [label, args] of cases)
-        assertMatchesPython(CLI, args, fx.dir, env, `select ${engine} cli ${label}`);
-      assertMatchesPython(NATIVE, ["select", "--bogus"], fx.dir, env, `select ${engine} native`);
-      assertMatchesPython(
+        await assertMatchesPython(CLI, args, fx.dir, env, `select ${engine} cli ${label}`);
+      await assertMatchesPython(
+        NATIVE,
+        ["select", "--bogus"],
+        fx.dir,
+        env,
+        `select ${engine} native`,
+      );
+      await assertMatchesPython(
         NATIVE,
         ["select", "--bogus", ...AV],
         fx.dir,
@@ -203,8 +209,14 @@ void test("F1 select: invalid args (unknown flag, missing value, invalid choice,
       }),
     );
     const offlineEnv = isoEnv(fx.dir, fx.sib, { AO_ENGINE: "hybrid", AO_OFFLINE: "1" });
-    assertMatchesPython(CLI, ["select", "--bogus"], fx.dir, offlineEnv, "select offline bogus");
-    assertMatchesPython(
+    await assertMatchesPython(
+      CLI,
+      ["select", "--bogus"],
+      fx.dir,
+      offlineEnv,
+      "select offline bogus",
+    );
+    await assertMatchesPython(
       CLI,
       ["select", "--complexity", "nope", "--risk", "low"],
       fx.dir,
@@ -214,8 +226,8 @@ void test("F1 select: invalid args (unknown flag, missing value, invalid choice,
   });
 });
 
-void test("F1 land-check, escalate, launch: invalid args defer to Python instead of holding", () => {
-  withFixtures((fx) => {
+void test("F1 land-check, escalate, launch: invalid args defer to Python instead of holding", async () => {
+  await withFixtures(async (fx) => {
     const landBadChoice = ["land-check", "--ref", "item-1", "--risk", "nope", ...AV];
     const escBadFlag = ["escalate", "--bogus", ...ESC_VALID.slice(1)];
     const launchBadFlag = ["launch", "--bogus", ...AV, fx.spec];
@@ -277,16 +289,16 @@ void test("F1 land-check, escalate, launch: invalid args defer to Python instead
     for (const engine of ENGINES) {
       const env = isoEnv(fx.dir, fx.sib, { AO_ENGINE: engine });
       for (const [label, args] of cases)
-        assertMatchesPython(CLI, args, fx.dir, env, `${engine} cli ${label}`);
-      assertMatchesPython(NATIVE, landBadChoice, fx.dir, env, `${engine} native land-check`);
-      assertMatchesPython(NATIVE, escBadFlag, fx.dir, env, `${engine} native escalate`);
-      assertMatchesPython(NATIVE, launchBadFlag, fx.dir, env, `${engine} native launch`);
+        await assertMatchesPython(CLI, args, fx.dir, env, `${engine} cli ${label}`);
+      await assertMatchesPython(NATIVE, landBadChoice, fx.dir, env, `${engine} native land-check`);
+      await assertMatchesPython(NATIVE, escBadFlag, fx.dir, env, `${engine} native escalate`);
+      await assertMatchesPython(NATIVE, launchBadFlag, fx.dir, env, `${engine} native launch`);
     }
   });
 });
 
-void test("F2: hold action with --assets X carries shell-quoted --assets X and running it unblocks the command", () => {
-  withFixtures((fx) => {
+void test("F2: hold action with --assets X carries shell-quoted --assets X and running it unblocks the command", async () => {
+  await withFixtures(async (fx) => {
     const wrapper = join(fx.dir, "engine-wrapper");
     writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${CLI}" "$@"\n`, "utf8");
     chmodSync(wrapper, 0o755);
@@ -349,11 +361,11 @@ void test("F2: hold action with --assets X carries shell-quoted --assets X and r
             ? ["select", `--assets=${fx.custom}`, "--complexity", "standard", "--risk", "low"]
             : ["select", "--assets", fx.custom, "--complexity", "standard", "--risk", "low"];
 
-        const held = runEntry(entry, selectArgs, fx.dir, env);
+        const held = await runEntry(entry, selectArgs, fx.dir, env);
         assert.equal(held.status, 1, `${engine} ${eLabel}: ${held.stdout} ${held.stderr}`);
         runDiscoverFromAction(held.stdout, capsFile, env);
 
-        const unblocked = runEntry(entry, selectArgs, fx.dir, env);
+        const unblocked = await runEntry(entry, selectArgs, fx.dir, env);
         const cache = discoveryCachePath({ harness: "t3", env });
         const expected = runPy(
           [
@@ -377,7 +389,7 @@ void test("F2: hold action with --assets X carries shell-quoted --assets X and r
         );
         assert.equal(unblocked.stdout, expected.stdout);
 
-        const regAdv = runEntry(
+        const regAdv = await runEntry(
           entry,
           [
             "select",
@@ -411,7 +423,7 @@ void test("F2: hold action with --assets X carries shell-quoted --assets X and r
         assert.equal(regAdv.status, dropPy.status, `${engine} ${eLabel} reg: ${regAdv.stdout}`);
         assert.equal(regAdv.stdout, dropPy.stdout);
         assert.equal(regAdv.stderr, dropPy.stderr);
-        const discHeld = runEntry(
+        const discHeld = await runEntry(
           entry,
           ["discover", "--from", dropFile, "--assets", fx.custom],
           fx.dir,
@@ -419,14 +431,14 @@ void test("F2: hold action with --assets X carries shell-quoted --assets X and r
         );
         assert.equal(discHeld.status, 1, `${engine} ${eLabel} discover reg: ${discHeld.stdout}`);
         assert.ok(discHeld.stdout.includes("--replace"), discHeld.stdout);
-        const discRep = runEntry(
+        const discRep = await runEntry(
           entry,
           ["discover", "--from", dropFile, "--replace", "--assets", fx.custom],
           fx.dir,
           env,
         );
         assert.equal(discRep.status, 0, `${engine} ${eLabel} discover replace: ${discRep.stdout}`);
-        const afterReplace = runEntry(entry, selectArgs, fx.dir, env);
+        const afterReplace = await runEntry(entry, selectArgs, fx.dir, env);
         assert.equal(
           afterReplace.status,
           0,

@@ -28,6 +28,7 @@
     "src/commands/board/owner-lock.ts!",
     "src/commands/assets/transaction.ts!",
     "tooling/guard/pre-tool-use.mjs!",
+    "tooling/in-process-isolation.ts!",
     "tooling/ci-edit-reuse.ts",
     "tooling/native-source-selection.ts",
     "tooling/no-python-bundle-smoke.ts",
