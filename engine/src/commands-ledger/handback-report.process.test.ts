@@ -487,7 +487,7 @@ await test("F2: corrupt SQLite lock defers with zero writes and keeps the lock f
   const box = sandbox(reportText, { assets: REAL_ASSETS });
   try {
     const lock = join(box.home, "ledger.jsonl.write.lock.sqlite");
-    writeFileSync(lock, "not a sqlite database");
+    writeFileSync(lock, "not a sqlite database", { mode: 0o600 });
     const args = ["--ref", "task-1", "--report", "r.md"];
     const result = runLedgerMutation("handback", args, { ...box.paths, skillVersion: "0.0.0" });
     assert.equal(result.status, "defer");
