@@ -1,13 +1,4 @@
-import {
-  chmodSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, posix, resolve } from "node:path";
 import process from "node:process";
@@ -145,7 +136,13 @@ function relativeImportMetaPlugin(outDir: string, engineRoot: string, entryAbs: 
   return {
     name: "ao-relative-import-meta",
     transform(code, id) {
-      const absId = resolve(id);
+      if (id.startsWith("\0")) return null;
+      let absId: string;
+      try {
+        absId = realpathSync(resolve(id));
+      } catch {
+        return null;
+      }
       if (!absId.startsWith(`${engineRoot}/`)) return null;
       const rel = posix.relative(outPosix, absId.replaceAll("\\", "/"));
       const rewritten = rewriteImportMeta(code, absId, rel, absId === entryAbs, engineRoot);
@@ -174,17 +171,6 @@ export function hasCheckoutPath(text: string, engineRoot: string): boolean {
   return containsRootPath(text, normalizedEngine) || containsRootPath(text, repoRoot);
 }
 
-function validateRequestedDir(cacheRoot: string, requested: string): string {
-  const resolved = resolve(requested);
-  if (!resolved.startsWith(`${cacheRoot}/`)) {
-    throw new Error(`--out-dir must stay inside ${cacheRoot} so relative import.meta paths hold`);
-  }
-  if (lstatSync(resolved, { throwIfNoEntry: false }) !== undefined) {
-    throw new Error(`--out-dir must not already exist: ${resolved}`);
-  }
-  return resolved;
-}
-
 export interface TestCliBundle {
   readonly outDir: string;
   readonly entry: string;
@@ -193,31 +179,25 @@ export interface TestCliBundle {
 
 export async function buildTestCliBundle(options?: {
   engineRoot?: string | undefined;
-  outDir?: string | undefined;
 }): Promise<TestCliBundle> {
   if (process.platform === "win32") {
     throw new Error("Windows is not supported; supported platforms are Linux and macOS");
   }
-  const engineRoot = resolve(options?.engineRoot ?? DEFAULT_ENGINE_ROOT);
-  const entryAbs = resolve(engineRoot, "src/cli.ts");
-  const cacheRoot = resolve(engineRoot, "node_modules/.cache");
-  mkdirSync(cacheRoot, { recursive: true });
-  const requested =
-    options?.outDir !== undefined && options.outDir !== ""
-      ? validateRequestedDir(cacheRoot, options.outDir)
-      : undefined;
-  const stageDir = mkdtempSync(
-    join(cacheRoot, requested === undefined ? "ao-test-cli-" : ".ao-test-cli-stage-"),
-  );
-  chmodSync(stageDir, 0o700);
-  const finalDir = requested ?? stageDir;
-  let keepStage = false;
+  const rawEngineRoot = resolve(options?.engineRoot ?? DEFAULT_ENGINE_ROOT);
+  const engineRoot = realpathSync(rawEngineRoot);
+  const entryAbs = realpathSync(join(engineRoot, "src/cli.ts"));
+  const cacheDir = join(engineRoot, "node_modules/.cache");
+  mkdirSync(cacheDir, { recursive: true });
+  const cacheRoot = realpathSync(cacheDir);
+  const outDir = realpathSync(mkdtempSync(join(cacheRoot, "ao-test-cli-")));
+  chmodSync(outDir, 0o700);
+  let keepOutDir = false;
   try {
     const bundle = await rolldown({
       input: entryAbs,
       platform: "node",
       external: [/^node:/u],
-      plugins: [relativeImportMetaPlugin(finalDir, engineRoot, entryAbs)],
+      plugins: [relativeImportMetaPlugin(outDir, engineRoot, entryAbs)],
     });
     let outputs: readonly { fileName: string; code: string }[];
     try {
@@ -234,25 +214,18 @@ export async function buildTestCliBundle(options?: {
       await bundle.close();
     }
     for (const chunk of outputs) {
-      if (hasCheckoutPath(chunk.code, engineRoot)) {
+      if (hasCheckoutPath(chunk.code, engineRoot) || hasCheckoutPath(chunk.code, rawEngineRoot)) {
         throw new Error(`Test CLI bundle chunk leaked checkout path: ${chunk.fileName}`);
       }
     }
     for (const chunk of outputs) {
-      writeFileSync(join(stageDir, chunk.fileName), chunk.code, { encoding: "utf8", flag: "wx" });
+      writeFileSync(join(outDir, chunk.fileName), chunk.code, { encoding: "utf8", flag: "wx" });
     }
-    if (requested !== undefined) {
-      mkdirSync(dirname(requested), { recursive: true });
-      if (lstatSync(requested, { throwIfNoEntry: false }) !== undefined) {
-        throw new Error(`--out-dir must not already exist: ${requested}`);
-      }
-      renameSync(stageDir, requested);
-    }
-    keepStage = true;
+    keepOutDir = true;
     const files = outputs.map((chunk) => chunk.fileName).sort();
-    return { outDir: finalDir, entry: join(finalDir, "cli.mjs"), files };
+    return { outDir, entry: join(outDir, "cli.mjs"), files };
   } finally {
-    if (!keepStage) rmSync(stageDir, { recursive: true, force: true });
+    if (!keepOutDir) rmSync(outDir, { recursive: true, force: true });
   }
 }
 
@@ -260,11 +233,10 @@ async function main(argv: readonly string[]): Promise<void> {
   const { values } = parseArgs({
     args: [...argv],
     options: {
-      "out-dir": { type: "string" },
       "print-entry": { type: "boolean" },
     },
   });
-  const built = await buildTestCliBundle({ outDir: values["out-dir"] });
+  const built = await buildTestCliBundle();
   if (values["print-entry"] === true) {
     process.stdout.write(`${built.entry}\n`);
   } else {

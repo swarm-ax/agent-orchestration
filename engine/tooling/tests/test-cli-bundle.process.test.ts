@@ -6,8 +6,10 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -99,56 +101,39 @@ void test("bundle tooling stays outside prod/native, triggers full process selec
   }
 });
 
-void test("buildTestCliBundle refuses existing --out-dir and publishes atomically without clobbering", async () => {
+void test("buildTestCliBundle isolates concurrent builds, resolves symlinked engine roots, and rejects --out-dir", async () => {
   const cacheRoot = join(ENGINE_ROOT, "node_modules/.cache");
   mkdirSync(cacheRoot, { recursive: true });
-  const existing = mkdtempSync(join(cacheRoot, "ao-test-cli-nonempty-"));
-  const keepFile = join(existing, "keep.txt");
-  const staleChunk = join(existing, "stale.mjs");
+  const unrelated = mkdtempSync(join(cacheRoot, "ao-test-cli-keep-"));
+  const keepFile = join(unrelated, "keep.txt");
   writeFileSync(keepFile, "preserve me\n", "utf8");
-  writeFileSync(
-    staleChunk,
-    `export const leak = ${JSON.stringify(ENGINE_ROOT + "/src/cli.ts")};\n`,
+  const linkParent = mkdtempSync(join(tmpdir(), "ao-engine-link-"));
+  const linkedEngine = join(linkParent, "nested/engine-link");
+  mkdirSync(dirname(linkedEngine), { recursive: true });
+  symlinkSync(ENGINE_ROOT, linkedEngine);
+  const cliReject = spawnSync(
+    process.execPath,
+    [join(ENGINE_ROOT, "tooling/test-cli-bundle.ts"), "--out-dir", unrelated],
+    { encoding: "utf8" },
   );
-  const existingEmpty = mkdtempSync(join(cacheRoot, "ao-test-cli-empty-"));
-  const raceNew = join(cacheRoot, `ao-test-cli-race-new-${process.pid}-${Date.now()}`);
-  const racePair = join(cacheRoot, `ao-test-cli-race-pair-${process.pid}-${Date.now()}`);
+  assert.equal(cliReject.status, 1);
+  assert.equal(readFileSync(keepFile, "utf8"), "preserve me\n");
+
+  const [first, second] = await Promise.all([
+    buildTestCliBundle({ engineRoot: ENGINE_ROOT }),
+    buildTestCliBundle({ engineRoot: linkedEngine }),
+  ]);
   try {
-    await assert.rejects(
-      () => buildTestCliBundle({ engineRoot: ENGINE_ROOT, outDir: existing }),
-      /--out-dir must not already exist/u,
-    );
-    assert.equal(existsSync(keepFile), true);
+    assert.notEqual(first.outDir, second.outDir);
+    assert.equal(existsSync(first.entry), true);
+    assert.equal(existsSync(second.entry), true);
+    assert.equal(second.outDir.startsWith(`${realpathSync(cacheRoot)}/`), true);
     assert.equal(readFileSync(keepFile, "utf8"), "preserve me\n");
-    assert.equal(existsSync(staleChunk), true);
-
-    await assert.rejects(
-      () => buildTestCliBundle({ engineRoot: ENGINE_ROOT, outDir: existingEmpty }),
-      /--out-dir must not already exist/u,
-    );
-
-    const pendingNew = buildTestCliBundle({ engineRoot: ENGINE_ROOT, outDir: raceNew });
-    mkdirSync(raceNew, { recursive: true });
-    const rivalEntry = join(raceNew, "cli.mjs");
-    const rivalKeep = join(raceNew, "keep.txt");
-    writeFileSync(rivalEntry, "// concurrent writer\n", "utf8");
-    writeFileSync(rivalKeep, "concurrent keep\n", "utf8");
-    await assert.rejects(() => pendingNew);
-    assert.equal(readFileSync(rivalEntry, "utf8"), "// concurrent writer\n");
-    assert.equal(readFileSync(rivalKeep, "utf8"), "concurrent keep\n");
-
-    const settled = await Promise.allSettled([
-      buildTestCliBundle({ engineRoot: ENGINE_ROOT, outDir: racePair }),
-      buildTestCliBundle({ engineRoot: ENGINE_ROOT, outDir: racePair }),
-    ]);
-    assert.equal(settled.filter((entry) => entry.status === "fulfilled").length, 1);
-    assert.equal(settled.filter((entry) => entry.status === "rejected").length, 1);
-    assert.equal(existsSync(join(racePair, "cli.mjs")), true);
   } finally {
-    rmSync(existing, { recursive: true, force: true });
-    rmSync(existingEmpty, { recursive: true, force: true });
-    rmSync(raceNew, { recursive: true, force: true });
-    rmSync(racePair, { recursive: true, force: true });
+    rmSync(unrelated, { recursive: true, force: true });
+    rmSync(linkParent, { recursive: true, force: true });
+    rmSync(first.outDir, { recursive: true, force: true });
+    rmSync(second.outDir, { recursive: true, force: true });
   }
 });
 
@@ -156,10 +141,6 @@ void test("rolldown test CLI bundle is isolated, leak-free, steering-safe, and m
   const beforeStatus = execFileSync("git", ["-C", REPO_ROOT, "status", "--porcelain"], {
     encoding: "utf8",
   });
-  await assert.rejects(
-    () => buildTestCliBundle({ engineRoot: ENGINE_ROOT, outDir: join(tmpdir(), "ao-outside-dir") }),
-    /--out-dir must stay inside/u,
-  );
   const built = await buildTestCliBundle({ engineRoot: ENGINE_ROOT });
   const scratch = mkdtempSync(join(tmpdir(), "ao-bundle-parity-"));
   try {
