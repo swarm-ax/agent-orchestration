@@ -1,0 +1,165 @@
+// The exact-range plan transfer. Unported identity and history shapes stay with the Python router.
+import { isAscii, isPrintable, shellQuote } from "../../commands-dispatch/pycompat.ts";
+import { pythonRegex as rx } from "../../parity/regex.ts";
+import type { Entry } from "../review/ledger-read.ts";
+import { isCommitSha, isTelemetry, reviewCommit, type Git } from "../review/refs.ts";
+import { Defer } from "../review/report-text.ts";
+import { given, landCheckCommand, optStr, type LandArgs } from "./command.ts";
+import { parseForgeItem } from "./forge-item.ts";
+import { aliasRepo } from "./identity.ts";
+import { isPlainRef } from "./plain-ref.ts";
+import type { LandingPolicy } from "./policy.ts";
+
+const INVALID =
+  "hold landing; pass a local plan label with --plan-ref, --adapter and --target HOST/REPO#NUMBER";
+const DISCOVERY_OMIT = [
+  "operation",
+  "receipt",
+  "write_receipt",
+  "adapter",
+  "forge_state",
+  "target",
+  "merge_method",
+];
+const short = rx(String.raw`^(?:pr[-_ #]+|#)?[0-9]+\Z`, "i");
+const flat = rx("^https?:-", "i");
+const claim = (ref: string) =>
+  ref.includes("#") || ref.includes("://") || flat.test(ref) || short.test(ref);
+const safe = (ref: string) => ref.length > 0 && ref.trim() === ref && isPrintable(ref);
+const local = (ref: string) => isAscii(ref) && isPlainRef(ref) && !claim(ref);
+
+const targetShape = rx(
+  String.raw`^(?:[a-z0-9]+(?:-[a-z0-9]+)*\.)+[a-z0-9]+/(?:[A-Za-z0-9_~-]+/)+[A-Za-z0-9_~-]+#[1-9][0-9]*\Z`,
+);
+
+export function planRefArgumentHold(a: LandArgs): string | undefined {
+  const label = optStr(a, "plan_ref");
+  if (label === undefined) return undefined;
+  if (!isAscii(label)) throw new Defer("plan transfer argument shape");
+  if (
+    !given(a, "adapter") ||
+    given(a, "forge_state") ||
+    claim(label) ||
+    !safe(label) ||
+    !given(a, "target")
+  )
+    return INVALID;
+  if (
+    !local(label) ||
+    !targetShape.test(optStr(a, "target") ?? "") ||
+    ["operation", "receipt", "clear_followup"].some((key) => optStr(a, key) !== undefined)
+  )
+    throw new Defer("plan transfer argument shape");
+  return undefined;
+}
+
+function validatePlanPayload(raw: Entry[1]): void {
+  const fields = ["repo", "target", "base_ref", "base", "head"];
+  for (const [key, value] of raw) {
+    if (
+      fields.includes(key) ||
+      (key === "draft" && value === false) ||
+      (key === "body" && typeof value === "string")
+    )
+      continue;
+    if (key === "linked_issues" && Array.isArray(value) && value.length === 0) continue;
+    throw new Defer("plan transfer live payload");
+  }
+  const branch = raw.get("base_ref");
+  if (typeof branch !== "string" || !rx(String.raw`^[A-Za-z0-9_./-]+\Z`).test(branch))
+    throw new Defer("plan transfer live branch");
+}
+
+// Check the original response before prepareRange can fetch objects or report forge CI.
+export function requirePlanProof(a: LandArgs, raw: Entry[1], git: Git): void {
+  const target = optStr(a, "target") ?? "";
+  const item = parseForgeItem(target);
+  if (
+    !item ||
+    target !== raw.get("target") ||
+    item.repo !== raw.get("repo") ||
+    a["ref"] !== target ||
+    git(["remote"]).text.trim() !== "origin" ||
+    git(["remote", "get-url", "--", "origin"]).text.trim() !== `https://${item.repo}.git`
+  )
+    throw new Defer("plan transfer live identity");
+  validatePlanPayload(raw);
+  for (const key of ["base", "head"]) {
+    const sha = raw.get(key);
+    if (typeof sha !== "string" || !isCommitSha(sha) || reviewCommit(git, sha) !== sha)
+      throw new Defer("plan transfer live commit");
+  }
+}
+
+function planLedgerName(row: Entry[1], p: LandingPolicy): string {
+  const name = row.get("ref");
+  if (typeof name !== "string" || !local(name) || aliasRepo(row.get("repo"), p.aliases) !== p.repo)
+    throw new Defer("plan transfer ledger identity");
+  const id = row.get("ref_identity");
+  if (
+    id !== undefined &&
+    (!(id instanceof Map) ||
+      id.size !== 4 ||
+      id.get("version") !== 1 ||
+      id.get("kind") !== "local" ||
+      id.get("local_id") !== name ||
+      id.get("namespace") !== row.get("repo"))
+  )
+    throw new Defer("plan transfer ledger identity");
+  return name;
+}
+
+function reviewedPlans(entries: readonly Entry[], p: LandingPolicy, base: string, head: string) {
+  const implementations = new Set<string>();
+  const reviewed = new Set<string>();
+  for (const [, row] of entries) {
+    const event = row.get("event");
+    if (isTelemetry(event) || event === "friction") continue;
+    const name = planLedgerName(row, p);
+    if (
+      event === "review-cap" &&
+      !row.has("base") &&
+      ["ask", "close-and-redesign"].some((decision) => decision === row.get("decision"))
+    )
+      continue;
+    if (
+      row.get("base") !== base ||
+      row.get("head") !== head ||
+      (event !== "implementation" && event !== "review-round")
+    )
+      throw new Defer("plan transfer ledger history");
+    if (event === "implementation") {
+      if (implementations.has(name)) throw new Defer("plan transfer implementation history");
+      implementations.add(name);
+    } else if (implementations.has(name)) reviewed.add(name);
+  }
+  return reviewed;
+}
+
+type Binding = { readonly label: string };
+export function planBinding(
+  a: LandArgs,
+  p: LandingPolicy,
+  entries: readonly Entry[],
+  replay: LandArgs,
+): Binding | string | undefined {
+  const label = optStr(a, "plan_ref");
+  if (label === undefined) return undefined;
+  const { repo, ref } = p;
+  if (repo === null || repo === "" || p.legacyItem || p.signal !== "none" || p.required)
+    throw new Defer("plan transfer policy");
+  const [base, head] = [optStr(a, "base") ?? "", optStr(a, "head") ?? ""];
+  if (base === head || !isCommitSha(base) || !isCommitSha(head))
+    throw new Defer("plan transfer range");
+  const reviewed = reviewedPlans(entries, p, base, head);
+  if (reviewed.size === 1) {
+    const match = [...reviewed][0] ?? label;
+    if (match === label) return { label };
+    const retry = landCheckCommand(replay, ["--plan-ref", match], ["plan_ref"]);
+    return `hold landing; local plan ${shellQuote(match)} overlaps ${shellQuote(ref)}; run ${retry}`;
+  }
+  return (
+    `hold landing; --plan-ref ${shellQuote(label)} is not the one plan reviewed for this range; find it with ` +
+    landCheckCommand(replay, ["--plan"], DISCOVERY_OMIT)
+  );
+}

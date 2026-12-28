@@ -202,7 +202,7 @@ export const defaultClosing = (
 };
 
 export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
-  const [{ lp: p, ledgerPath: lp }, pre, { a }] = [rc.pol, rc.pre, rc];
+  const [{ lp: p, ledgerPath: lp }, pre, { a, planRef }] = [rc.pol, rc.pre, rc];
   if (chainAdv(pre.assets) || chainAdv(p.approvalAssets)) defer("chain_plan advisory");
   const opts = p.options as unknown as p6b.VerificationOptions;
   let snapshot = rc.entries;
@@ -238,6 +238,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
     signal,
     attestation,
     legacyItem,
+    planRef,
   };
   const i2 = { ...i1, full: a["full"] === true, policy };
   const res = p6b.landingReviewEvidence({
@@ -270,7 +271,9 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
       landingReview: (rows, allow) => {
         if (prepared && (rows.length > 0 || allow)) {
           const check = entryCheck(a, p, rc.git, rc.o.env, false, prepared.state.linked_issues);
-          for (const [, raw] of entries()) check(rev.reviewRow(raw, { allowFloat: true }));
+          for (const [, raw] of entries())
+            if (planRef === undefined || raw.get("ref") !== planRef)
+              check(rev.reviewRow(raw, { allowFloat: true }));
         }
         return matchRange(rc, rows, allow);
       },

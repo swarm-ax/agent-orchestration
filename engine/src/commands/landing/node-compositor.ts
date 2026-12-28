@@ -22,7 +22,8 @@ type Ns = Record<string, unknown>;
 type NodeGate = p8.CompositorGate & nr.GateLike;
 type NodePre = p8.CompositorPreflight &
   nr.PreSlice & { gate: NodeGate; owners: readonly ld.LegacyOwner[] };
-type NodePol = p8.CompositorPolicy & nr.PolSlice;
+type NodePol = p8.CompositorPolicy &
+  nr.PolSlice & { binding?: Exclude<ReturnType<typeof ld.planBinding>, string | undefined> };
 type Ctx = readonly [Ns, p8.CompositorPreflight, p8.CompositorPolicy];
 export type NodeCompositorOptions = Partial<{
   closing: f.ClosingPorts;
@@ -70,7 +71,7 @@ export function nodeCompositorPorts(
     };
     const record = (result: Parameters<typeof recordGate>[2], rec = true) => {
       gate.lastReason = result?.reason ?? null;
-      if (!rec || (result && a["_revalidate_only"] === true)) return;
+      if (!rec || a["plan"] === true || (result && a["_revalidate_only"] === true)) return;
       const repo = result ? (gate.repo ?? nf.logRepo(o, root(), ld.repoAliases(as.map))) : null;
       const data: Gate = {
         gate: id,
@@ -124,14 +125,16 @@ export function nodeCompositorPorts(
       git,
       exec,
       recheck,
+      planRef: pol.binding?.label,
       appendMC: opts.mergeChainAppend ?? defMC,
       ...(entries ? { entries } : {}),
     };
   };
   const dirOf = (a: ld.LandArgs) =>
     nf.p9a.defaultRepoDir(ld.optStr(a, "repo") ?? ".", o.env, o.cwd);
-  return {
+  const compositor: p8.CompositorPorts<nr.RevEv, nr.RevApp> = {
     out: o.out,
+    planDiscovery: (a) => p8.planDiscovery(a, compositor, (root) => nf.nodeCheckoutGit(envO, root)),
     env: o.env,
     monotonic: () => clock.monotonic(),
     defaultLedgerPath: ledgerOf,
@@ -282,6 +285,17 @@ export function nodeCompositorPorts(
       if ("rc" in res) return nr.stopHold<NodeGate>(a, pre.gate, res, "policy", emit);
       Object.assign(pre.gate, { repo: res.repo });
       const result: NodePol = { assets, repo: res.repo, ledgerPath, lp: res, parsed: policy };
+      if (ld.optStr(a, "plan_ref") !== undefined) {
+        if (prepared && ld.given(prepared.state, "linked_issues"))
+          rh.defer("plan transfer live identity");
+        snap.ensureLoaded();
+        const binding = ld.planBinding(a, res, snap.entries() ?? [], replay);
+        if (typeof binding === "string") {
+          emit(`action: ${binding}`);
+          return 3;
+        }
+        if (binding) result.binding = binding;
+      }
       return { ...result };
     },
     precheck: (ctx) => {
@@ -301,7 +315,7 @@ export function nodeCompositorPorts(
         const base = { a, assets, catalog: () => catalog, now, linked, item };
         if (followups) followups.plan = nr.planFollowups({ ...base, policy: { ...policy } });
       }
-      writer(pol.ledgerPath, pre).check();
+      if (a["plan"] !== true) writer(pol.ledgerPath, pre).check();
       const git = nf.nodeCheckoutGit(envO, pre.repoDir);
       let alternate: rh.Defer | undefined;
       const later = (run: () => void) => {
@@ -325,10 +339,12 @@ export function nodeCompositorPorts(
         check: (row) => {
           checkSelection(row);
           checkLegacy(row);
-          check(row);
+          if (!pol.binding || row.ref !== pol.binding.label) check(row);
         },
         checkNames,
         checkRanges: (rows, entries) => {
+          if (pol.binding && typeof ld.planBinding(a, pol.lp, entries, pre.replay) !== "object")
+            rh.defer("plan transfer ledger changed");
           const rc: nr.RC = { ...ctxOf(ctx), entries };
           if (!p8.checkCap(rc, alternate)) nr.checkRanges(() => ({ ...rc, catalog }), rows, a);
         },
@@ -361,6 +377,7 @@ export function nodeCompositorPorts(
     },
     approvedLanding: (c, ev, app, cap, em) => nr.nodeApprovedLanding(ctxOf(c), ev, app, cap, em),
   };
+  return compositor;
 }
 
 export function landCheckCmd(

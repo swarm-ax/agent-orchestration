@@ -2,3 +2,4 @@
 export * from "./compositor.ts";
 export * from "./compositor-report.ts";
 export { capLandingRecovery, checkCap } from "./cap-landing.ts";
+export { planDiscovery } from "./plan-discovery.ts";

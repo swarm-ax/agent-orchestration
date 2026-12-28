@@ -7,6 +7,7 @@ import { Defer } from "../review/report-text.ts";
 import { given, landCheckCommand, named, oneCall, optStr } from "./command.ts";
 import type { LandArgs } from "./command.ts";
 import { floatRepr, PyFloat } from "./forge/py-json.ts";
+import { planRefArgumentHold } from "./plan-ref.ts";
 import type { Json } from "./ports.ts";
 import { HOLD, hold, stop } from "./stop.ts";
 import type { LandingStop } from "./stop.ts";
@@ -124,6 +125,8 @@ export function preflightArgumentsStop(
   const clear = optStr(a, "clear_followup");
   if (optStr(a, "entry") !== undefined && clear === undefined)
     return hold("followup-arguments", HOLD + "use --entry with --clear-followup");
+  const invalidPlan = planRefArgumentHold(a);
+  if (invalidPlan !== undefined) return hold("preflight", invalidPlan);
   if (oneCall(a) && clear !== undefined) {
     const entry = optStr(a, "entry") ?? "";
     const options = ["--clear-followup", clear, ...(entry ? ["--entry", entry] : [])];

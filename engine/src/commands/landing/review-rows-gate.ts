@@ -13,6 +13,7 @@ import { LandingError } from "./stop.ts";
 export interface LandingRowsInput {
   readonly entries: readonly Entry[];
   readonly ref: string;
+  readonly planRef?: string | undefined;
   readonly repo?: string | null;
   readonly legacyItem?: { ref: string } | null;
   readonly names: ReadonlySet<string>;
@@ -70,6 +71,12 @@ export function validLegacy(
   );
 }
 
+function matchesRef(input: LandingRowsInput, row: Row, ref: unknown): boolean {
+  if (input.planRef !== undefined && ref === input.planRef)
+    return legacy.aliasRepo(row.repo, input.aliases) === input.repo;
+  return ref === input.ref && matchesRow(row, input.names, input.aliases);
+}
+
 /** `_landing_rows` (orch_landing_check.py) over streamed review-round entries, without shadow router. */
 export function landingRows(input: LandingRowsInput): Row[] {
   const matched: Positioned<readonly [number, unknown]>[] = [];
@@ -99,8 +106,7 @@ export function landingRows(input: LandingRowsInput): Row[] {
       );
     if (!keep) continue;
     const ref = input.legacy ? (typeof row.ref === "string" ? cleanRef(row.ref) : null) : row.ref;
-    if (matchesRow(row, input.names, input.aliases) && ref === input.ref)
-      matched.push([[pos, ref], row]);
+    if (matchesRef(input, row, ref)) matched.push([[pos, ref], row]);
   }
   return validatedRounds(matched, input);
 }

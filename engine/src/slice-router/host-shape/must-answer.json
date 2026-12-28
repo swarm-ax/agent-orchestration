@@ -2193,7 +2193,22 @@
   },
   {
     "args": ["land-check", "--plan", "--ref", "item-7", "--risk", "low"],
-    "expect": "deferred: land-check --plan is not ported",
+    "expect": "deferred: land-check --plan without an explicit range",
+    "stage": 4
+  },
+  {
+    "args": [
+      "land-check",
+      "--ref",
+      "item-7",
+      "--risk",
+      "low",
+      "--plan-ref",
+      "plan-7",
+      "--assets",
+      "released-check/assets.yaml"
+    ],
+    "expect": "handled",
     "stage": 4
   },
   {

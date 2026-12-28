@@ -1,5 +1,5 @@
 // B7a P8a top-level land-check compositor (`orch_landing_check.py:60-166, 286-299`).
-// Every Defer (--plan or unsupported shape) runs before any write, lockfile, output, or mutation.
+// Probe unsupported shapes before taking the reviews lock.
 import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import type { Entry } from "../review/ledger-read.ts";
@@ -49,6 +49,7 @@ export type CompositorPorts<E = unknown, A = unknown> = {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly monotonic: () => number;
   readonly defaultLedgerPath: (a: ld.LandArgs) => string;
+  readonly planDiscovery?: (a: Ns) => number;
   readonly queueStatus: (a: ld.LandArgs) => number;
   readonly reviewFix: (a: ld.LandArgs, head: string) => string;
   readonly recheck: RecheckPorts;
@@ -149,7 +150,12 @@ function precheckDefer<E, A>(ctx: Ctx, p: Ports<E, A>): void {
   try {
     const entries = p.readReviewEntries(pol.ledgerPath);
     if (pre.item !== null && ld.oneCall(a)) p.linkedRecovery?.(probe, entries);
-    p.capLandingRecovery(probe, entries, () => undefined);
+    const quiet = () => undefined;
+    const cap = p.capLandingRecovery(probe, entries, quiet);
+    if (ld.optStr(a, "plan_ref") !== undefined && cap.stopped === null) {
+      const ev = p.reviewEvidence(probe, cap.recovery, quiet);
+      if (typeof ev !== "number") p.reviewApproval(probe, ev, cap.recovery, quiet);
+    }
   } catch (err) {
     if (err instanceof Defer) throw err;
   }
@@ -250,16 +256,18 @@ export function checkLanding<E, A>(a: Ns, p: Ports<E, A>): number {
   }
 }
 
-/** `orch_landing_check.land_check_cmd`: top-level `land-check` dispatch (`--plan` and `--plan-ref` defer silently). */
+/** `orch_landing_check.land_check_cmd`: top-level `land-check` dispatch. */
 export function landCheckCmd<E, A>(a: Ns, p: Ports<E, A>): number {
-  if (ld.optStr(a, "plan_ref") !== undefined) throw new Defer("--plan-ref is not ported");
   const qc = ld.queueConfirmationStop(a);
   if (qc !== undefined) {
     if (qc.action !== null) p.out(`action: ${qc.action}`);
     return qc.rc;
   }
   if (a["status"] === true) return p.queueStatus(a);
-  if (a["plan"] === true) throw new Defer("land-check --plan is not ported");
+  if (a["plan"] === true) {
+    if (!p.planDiscovery) throw new Defer("land-check --plan needs a discovery reader");
+    return p.planDiscovery(a);
+  }
   if (ld.oneCall(a))
     return cr.landOneCall(a, p, (ns, emit) => checkLanding(ns, { ...p, out: emit }));
   return checkLanding(a, p);
