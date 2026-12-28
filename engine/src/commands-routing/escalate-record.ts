@@ -24,6 +24,7 @@ type RecordCall = {
   pool: string;
   score: unknown;
   runId: string;
+  approved?: boolean;
 };
 
 function rows(given: RecordCall, now: string, run: string) {
@@ -72,6 +73,7 @@ function rows(given: RecordCall, now: string, run: string) {
     ["cause", cause],
   ]);
   if (findings !== undefined) companion.set("findings", findings);
+  if (given.approved === true) companion.set("approved", true);
   companion.set("ref_identity", identity);
   return {
     receipt: receipt as unknown as Parameters<ReviewWrite>[0],

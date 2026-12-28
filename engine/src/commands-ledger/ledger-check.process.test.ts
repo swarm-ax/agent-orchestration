@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -162,7 +163,22 @@ const handled: [string, string[], Setup][] = [
 
 const deferred: [string, string[], Setup][] = [
   ["repair", ["--repair"], ledger(CLEAN)],
-  ["migrate", ["--migrate"], ledger(CLEAN)],
+  [
+    "migrate with alias rewrite",
+    ["--migrate"],
+    {
+      home: {
+        "assets.yaml": "version: 1\npreferences:\n  ledger:\n    repo_aliases: {old-app: app}\n",
+        "ledger.jsonl":
+          JSON.stringify({
+            ts: "2026-01-02T03:04:05Z",
+            event: "select",
+            repo: "old-app",
+            ref: "PR-1",
+          }) + "\n",
+      },
+    },
+  ],
   ["repo-dir", ["--repo-dir", "."], ledger(CLEAN)],
   ["ledger", ["--ledger", "l.jsonl"], ledger(CLEAN)],
   ["naive now", ["--now", "2026-01-02T12:00:00"], ledger(CLEAN)],
@@ -542,3 +558,288 @@ await test("ledger-check copies no list per repeated warning", () =>
     );
     assert.ok(steps < 100 * rows, `${steps} elements iterated for ${rows} rows`);
   }));
+
+await test("R2: ledger-check --migrate with repo_aliases and rotate_bytes 0 creates both locks", () => {
+  const box = mkdtempSync(join(tmpdir(), "ledger-migrate-r2-"));
+  try {
+    const assetsPath = join(box, "assets.yaml");
+    const ledgerPath = join(box, "ledger.jsonl");
+    writeFileSync(
+      assetsPath,
+      "version: 1\npreferences:\n  ledger:\n    rotate_bytes: 0\n    repo_aliases: {old-app: app}\n",
+    );
+    writeFileSync(ledgerPath, select("app"));
+    const env: Record<string, string> = {
+      PATH: process.env.PATH ?? "",
+      HOME: box,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      LANG: "C.UTF-8",
+      ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
+    };
+    const actual = runLedgerCommand("ledger-check", ["--migrate"], { cwd: box, assetsPath, env });
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.equal(actual.exitCode, 0);
+    assert.equal(existsSync(join(box, `ledger.jsonl${LEDGER_LOCK}`)), true);
+    assert.equal(existsSync(join(box, `ledger.jsonl.usage.jsonl${LEDGER_LOCK}`)), true);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+await test("R2: ledger-check --migrate with incomplete trailing line defers with zero locks", () => {
+  const box = mkdtempSync(join(tmpdir(), "ledger-migrate-r2-tail-"));
+  try {
+    const assetsPath = join(box, "assets.yaml");
+    const ledgerPath = join(box, "ledger.jsonl");
+    writeFileSync(
+      assetsPath,
+      "version: 1\npreferences:\n  ledger:\n    rotate_bytes: 0\n    repo_aliases: {old-app: app}\n",
+    );
+    writeFileSync(ledgerPath, '{"event":"select","repo":"app","ref":"PR-1"}');
+    const env: Record<string, string> = {
+      PATH: process.env.PATH ?? "",
+      HOME: box,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      LANG: "C.UTF-8",
+      ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
+    };
+    const actual = runLedgerCommand("ledger-check", ["--migrate"], { cwd: box, assetsPath, env });
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.equal(existsSync(join(box, `ledger.jsonl${LEDGER_LOCK}`)), false);
+    assert.equal(existsSync(join(box, `ledger.jsonl.usage.jsonl${LEDGER_LOCK}`)), false);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+await test("R2a: ledger-check --migrate with corrupt usage lock and no main lock defers with zero writes", () => {
+  const box = mkdtempSync(join(tmpdir(), "ledger-migrate-r2a-"));
+  try {
+    const assetsPath = join(box, "assets.yaml");
+    const ledgerPath = join(box, "ledger.jsonl");
+    const usageLock = join(box, `ledger.jsonl.usage.jsonl${LEDGER_LOCK}`);
+    writeFileSync(
+      assetsPath,
+      "version: 1\npreferences:\n  ledger:\n    rotate_bytes: 1048576\n    repo_aliases: {old-app: app}\n",
+    );
+    writeFileSync(ledgerPath, select("app"));
+    const corrupt = "garbage".repeat(100);
+    writeFileSync(usageLock, corrupt);
+    chmodSync(usageLock, 0o600);
+    const env: Record<string, string> = {
+      PATH: process.env.PATH ?? "",
+      HOME: box,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      LANG: "C.UTF-8",
+      ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
+    };
+    const actual = runLedgerCommand("ledger-check", ["--migrate"], { cwd: box, assetsPath, env });
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.equal(existsSync(join(box, `ledger.jsonl${LEDGER_LOCK}`)), false);
+    assert.equal(readFileSync(usageLock, "utf8"), corrupt);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+await test("F1: ledger-check --migrate with corrupt 0600 main lock, rotate_bytes 0 and repo_aliases defers with zero writes", () => {
+  const box = mkdtempSync(join(tmpdir(), "ledger-migrate-f1-"));
+  try {
+    const assetsPath = join(box, "assets.yaml");
+    const ledgerPath = join(box, "ledger.jsonl");
+    const mainLock = join(box, `ledger.jsonl${LEDGER_LOCK}`);
+    const usageLock = join(box, `ledger.jsonl.usage.jsonl${LEDGER_LOCK}`);
+    writeFileSync(
+      assetsPath,
+      "version: 1\npreferences:\n  ledger:\n    rotate_bytes: 0\n    repo_aliases: {old-app: app}\n",
+    );
+    writeFileSync(ledgerPath, select("app"));
+    const corrupt = "garbage".repeat(100);
+    writeFileSync(mainLock, corrupt);
+    chmodSync(mainLock, 0o600);
+    const env: Record<string, string> = {
+      PATH: process.env.PATH ?? "",
+      HOME: box,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      LANG: "C.UTF-8",
+      ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
+    };
+    const actual = runLedgerCommand("ledger-check", ["--migrate"], { cwd: box, assetsPath, env });
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.equal(readFileSync(mainLock, "utf8"), corrupt);
+    assert.equal(existsSync(usageLock), false);
+    const py = spawnSync("python3", [orch.pathname, "ledger-check", "--migrate"], {
+      cwd: box,
+      env,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.ifError(py.error);
+    assert.equal(py.status, 1);
+    assert.equal(readFileSync(mainLock, "utf8"), corrupt);
+    assert.equal(existsSync(usageLock), false);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+await test("R1: ledger-check --migrate with invalid UTF-8 archived usage segment defers with zero locks", () => {
+  const box = mkdtempSync(join(tmpdir(), "ledger-migrate-r1-utf8-"));
+  try {
+    const assetsPath = join(box, "assets.yaml");
+    const ledgerPath = join(box, "ledger.jsonl");
+    const usageArchive = join(box, "ledger.jsonl.usage.jsonl.archive-0000000000000001");
+    writeFileSync(
+      assetsPath,
+      "version: 1\npreferences:\n  ledger:\n    rotate_bytes: 0\n    repo_aliases: {old-app: app}\n",
+    );
+    writeFileSync(ledgerPath, select("app"));
+    writeFileSync(usageArchive, Buffer.from([0xff, 0x0a]));
+    const env: Record<string, string> = {
+      PATH: process.env.PATH ?? "",
+      HOME: box,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      LANG: "C.UTF-8",
+      ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
+    };
+    const actual = runLedgerCommand("ledger-check", ["--migrate"], { cwd: box, assetsPath, env });
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.equal(existsSync(join(box, `ledger.jsonl${LEDGER_LOCK}`)), false);
+    assert.equal(existsSync(join(box, `ledger.jsonl.usage.jsonl${LEDGER_LOCK}`)), false);
+    const py = spawnSync("python3", [orch.pathname, "ledger-check", "--migrate"], {
+      cwd: box,
+      env,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.ifError(py.error);
+    assert.equal(py.status, 1);
+    assert.equal(existsSync(join(box, `ledger.jsonl${LEDGER_LOCK}`)), false);
+    assert.equal(existsSync(join(box, `ledger.jsonl.usage.jsonl${LEDGER_LOCK}`)), false);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+await test("R3 F1: ledger-check --migrate with CR-separated rows in archived usage segment defers with zero locks", () => {
+  const box = mkdtempSync(join(tmpdir(), "ledger-migrate-r3-f1-"));
+  try {
+    const assetsPath = join(box, "assets.yaml");
+    const ledgerPath = join(box, "ledger.jsonl");
+    const usageArchive = join(box, "ledger.jsonl.usage.jsonl.archive-0000000000000001");
+    writeFileSync(
+      assetsPath,
+      "version: 1\npreferences:\n  ledger:\n    rotate_bytes: 0\n    repo_aliases: {old-app: app}\n",
+    );
+    writeFileSync(ledgerPath, select("app"));
+    writeFileSync(
+      usageArchive,
+      `${select("app").trimEnd()}\r${select("app", { repo: "old-app" })}`,
+    );
+    const env: Record<string, string> = {
+      PATH: process.env.PATH ?? "",
+      HOME: box,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      LANG: "C.UTF-8",
+      ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
+    };
+    const actual = runLedgerCommand("ledger-check", ["--migrate"], { cwd: box, assetsPath, env });
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.equal(existsSync(join(box, `ledger.jsonl${LEDGER_LOCK}`)), false);
+    assert.equal(existsSync(join(box, `ledger.jsonl.usage.jsonl${LEDGER_LOCK}`)), false);
+    const py = spawnSync("python3", [orch.pathname, "ledger-check", "--migrate"], {
+      cwd: box,
+      env,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.ifError(py.error);
+    assert.equal(py.status, 0, py.stderr);
+    assert.equal(py.stdout.startsWith("migrated: 1 row(s)\n"), true, py.stdout);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+await test("F4: ledger-check --migrate with usage rollup index and compacted segment defers with zero locks", () => {
+  const box = mkdtempSync(join(tmpdir(), "ledger-migrate-f4-"));
+  try {
+    const assetsPath = join(box, "assets.yaml");
+    const ledgerPath = join(box, "ledger.jsonl");
+    const usageIndex = join(box, "ledger.jsonl.usage.jsonl.rollup");
+    const usageSegment = join(box, "ledger.jsonl.usage.jsonl.rollup-0000000000000001");
+    writeFileSync(
+      assetsPath,
+      "version: 1\npreferences:\n  ledger:\n    rotate_bytes: 0\n    repo_aliases: {old-app: app}\n",
+    );
+    writeFileSync(ledgerPath, select("app"));
+    writeFileSync(
+      usageIndex,
+      JSON.stringify({ version: 1, through: "0000000000000001", sources: {} }),
+    );
+    writeFileSync(usageSegment, select("app", { repo: "old-app" }));
+    const env: Record<string, string> = {
+      PATH: process.env.PATH ?? "",
+      HOME: box,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      LANG: "C.UTF-8",
+      ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
+    };
+    const actual = runLedgerCommand("ledger-check", ["--migrate"], { cwd: box, assetsPath, env });
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.equal(existsSync(join(box, `ledger.jsonl${LEDGER_LOCK}`)), false);
+    assert.equal(existsSync(join(box, `ledger.jsonl.usage.jsonl${LEDGER_LOCK}`)), false);
+    const py = spawnSync("python3", [orch.pathname, "ledger-check", "--migrate"], {
+      cwd: box,
+      env,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.ifError(py.error);
+    assert.equal(py.status, 0, py.stderr);
+    assert.equal(py.stdout.startsWith("migrated: 1 row(s)\n"), true, py.stdout);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+await test("F5: ledger-check --migrate with NaN in archived usage row defers with zero locks", () => {
+  const box = mkdtempSync(join(tmpdir(), "ledger-migrate-f5-"));
+  try {
+    const assetsPath = join(box, "assets.yaml");
+    const ledgerPath = join(box, "ledger.jsonl");
+    const usageArchive = join(box, "ledger.jsonl.usage.jsonl.archive-0000000000000001");
+    writeFileSync(
+      assetsPath,
+      "version: 1\npreferences:\n  ledger:\n    rotate_bytes: 0\n    repo_aliases: {old-app: app}\n",
+    );
+    writeFileSync(ledgerPath, select("app"));
+    writeFileSync(
+      usageArchive,
+      `${select("app", { repo: "old-app" }).trimEnd().slice(0, -1)},"score":NaN}\n`,
+    );
+    const env: Record<string, string> = {
+      PATH: process.env.PATH ?? "",
+      HOME: box,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      LANG: "C.UTF-8",
+      ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
+    };
+    const actual = runLedgerCommand("ledger-check", ["--migrate"], { cwd: box, assetsPath, env });
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.equal(existsSync(join(box, `ledger.jsonl${LEDGER_LOCK}`)), false);
+    assert.equal(existsSync(join(box, `ledger.jsonl.usage.jsonl${LEDGER_LOCK}`)), false);
+    const py = spawnSync("python3", [orch.pathname, "ledger-check", "--migrate"], {
+      cwd: box,
+      env,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.ifError(py.error);
+    assert.equal(py.status, 0, py.stderr);
+    assert.equal(py.stdout.startsWith("migrated: 1 row(s)\n"), true, py.stdout);
+    assert.equal(readFileSync(usageArchive, "utf8").includes('"repo":"app"'), true);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});

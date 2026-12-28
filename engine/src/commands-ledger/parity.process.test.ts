@@ -89,7 +89,7 @@ const cases: Case[] = [
   c("empty", ["ledger-check"]),
   c("inside a checkout", ["ledger-check"], { inRepo: true }),
   c("repair", ["ledger-check", "--repair"], later),
-  c("migrate", ["ledger-check", "--migrate"], later),
+  c("migrate", ["ledger-check", "--migrate"]),
   c("repo", ["ledger-check", "--repo", "x"], later),
   c("ledger present", ["ledger-check"], { home: { "ledger.jsonl": "" }, ...later }),
   // log

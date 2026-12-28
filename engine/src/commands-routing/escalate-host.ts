@@ -1,13 +1,22 @@
 import { safeRef } from "../commands/ledger/attempt.ts";
 import { text, type Flags } from "./argv.ts";
 import { recordEscalation, writeError } from "./escalate-record.ts";
-import { effortStep, guardHistory, type Escalation } from "./escalate-step.ts";
+import { approvedStep, effortStep, guardHistory, type Escalation } from "./escalate-step.ts";
 import { projectSelectionAssets } from "./implementer-host.ts";
 import { badPairs, offeredPairs, parseRung, requireInlineText } from "./inputs.ts";
 import { heldItem, selectHold } from "./select-holds.ts";
 import { loadSelectHost, type SelectHost } from "./select-host.ts";
 import { selectJournal, watchSelectCheckouts } from "./select-journal.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
+
+function parseApprovedTarget(flags: Flags) {
+  const approved = flags.has("--approved");
+  const toRaw = text(flags, "--to");
+  if (approved !== (toRaw !== "")) deferNow("--approved and --to go together");
+  const to = approved ? parseRung(toRaw) : undefined;
+  if (approved && to === undefined) deferNow("approved target needs Python");
+  return { approved, to };
+}
 
 function inputs(flags: Flags, env: RoutingEnv): Escalation {
   const role = text(flags, "--role");
@@ -20,6 +29,7 @@ function inputs(flags: Flags, env: RoutingEnv): Escalation {
   const rawFindings = text(flags, "--findings");
   const findings = rawFindings === "" ? undefined : Number(rawFindings);
   const current = parseRung(text(flags, "--current"));
+  const { approved, to } = parseApprovedTarget(flags);
   if (!current || !safeRef(ref) || env.repoRoot !== env.cwd) deferNow("escalation ref or checkout");
   if (
     (role === "orchestrator" && (coordination === "" || complexity !== "" || risk !== "")) ||
@@ -29,7 +39,19 @@ function inputs(flags: Flags, env: RoutingEnv): Escalation {
     (findings !== undefined && !Number.isSafeInteger(findings))
   )
     deferNow("escalation role inputs need Python");
-  return { role, ref, cause, complexity, risk, coordination, implementer, findings, current };
+  return {
+    role,
+    ref,
+    cause,
+    complexity,
+    risk,
+    coordination,
+    implementer,
+    findings,
+    current,
+    approved,
+    to,
+  };
 }
 
 /** Only the same offered model's next rated effort, after the shared host and hold checks. */
@@ -61,8 +83,10 @@ export function runHostedEscalation(flags: Flags, env: RoutingEnv): RoutingResul
     at,
   );
   if (hold.hold !== undefined || hold.advisories.length) deferNow("escalation review hold");
-  const { here, to, score, pool } = effortStep(host, call, pairs);
-  const line = `escalate: ${call.role} ${here.label} -> ${to.label} (cause ${call.cause}; escalation 1 of ${cap})`;
+  const { here, to, score, pool } =
+    call.approved === true ? approvedStep(host, call, pairs) : effortStep(host, call, pairs);
+  const suffix = call.approved === true ? "; approved" : "";
+  const line = `escalate: ${call.role} ${here.label} -> ${to.label} (cause ${call.cause}; escalation 1 of ${cap}${suffix})`;
   const act = `switch the ${call.role} in place to ${to.label} (references/harnesses.md, Switch model in place)`;
   if (flags.has("--dry-run")) {
     if (!host.journal.verify()) deferNow("escalation inputs changed");
@@ -81,6 +105,7 @@ export function runHostedEscalation(flags: Flags, env: RoutingEnv): RoutingResul
       pool,
       score,
       runId: flags.has("--run-id") ? text(flags, "--run-id") : "auto",
+      ...(call.approved === true ? { approved: true } : {}),
     },
     host,
     env,
