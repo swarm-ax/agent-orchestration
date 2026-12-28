@@ -15,6 +15,7 @@ import {
   type Candidate,
   type Row as LedgerRow,
 } from "../outcomes/entry.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { deferNow } from "./types.ts";
 
@@ -23,10 +24,12 @@ export { markHandbacks } from "./handbacks.ts";
 const ROLES = ["reviewer", "orchestrator", "unknown"];
 /** `select.measured_cost.min_items`: a rung needs this many finished items to be measured. */
 const MEASURED_ITEMS = 5;
-
-/** Whether a `dispatch-check` field names anything. */
-const found = (value: unknown): boolean =>
-  Array.isArray(value) ? value.length > 0 : value !== undefined && value !== null;
+/** The events `orch_capabilities` replays. */
+const CAPABILITY_EVENTS: readonly unknown[] = ["dispatch-check", "failure", "friction"];
+// Python's `fromisoformat` also reads week dates and other spellings, which order rows apart.
+const PLAIN_TS = pythonRegex(
+  String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})?\Z`,
+);
 
 export const cooled = (
   assets: YamlMap,
@@ -63,14 +66,6 @@ export function calibrated<T extends Candidate>(
     implemented.some((row) => HANDBACK_OUTCOMES.includes(row.outcome))
   )
     deferNow("early handbacks may demote a rung");
-  // Such a check can quarantine a provider, which Python says in an advisory.
-  if (
-    !measured &&
-    rows.some(
-      (row) => row.event === "dispatch-check" && (found(row.mismatches) || found(row.missing)),
-    )
-  )
-    deferNow("a quarantined capability needs Python");
   const settings = calibrationSettings(assets);
   const canonical = (raw: string | null): string | null => {
     if (raw === null) return null;
@@ -103,6 +98,14 @@ export function capabilityLine(
   winnerProvider: string,
   harness: string,
 ): string | undefined {
+  if (harness === "") return undefined;
+  for (const row of evidence.rows)
+    if (
+      CAPABILITY_EVENTS.includes(row.event) &&
+      typeof row.ts === "string" &&
+      !PLAIN_TS.test(row.ts)
+    )
+      deferNow("capability evidence timestamp needs Python");
   return selectCapabilityAdvisory(evidence.rows, {
     harness,
     providers,
