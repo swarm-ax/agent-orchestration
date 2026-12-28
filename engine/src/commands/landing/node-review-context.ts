@@ -84,3 +84,5 @@ export type RC = {
   entries?: readonly rev.Entry[];
   chainTracker?: p9a.RevalidatedChainTracker;
 };
+
+export { observeClaim } from "./ref-shadow.ts";

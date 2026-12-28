@@ -108,7 +108,7 @@ void test("only boolean true opts out of the all-skipped hold", () => {
   }
 });
 
-void test("a direct landing adapter's live range also holds on all-skipped required checks", () => {
+void test("an executable adapter returns neutral checks unchanged", () => {
   const read = (status: string, preference: string) => {
     const assets = parseYaml(
       "preferences:\n  landing:\n    allow_all_skipped_required_checks: " + preference,
@@ -132,10 +132,7 @@ void test("a direct landing adapter's live range also holds on all-skipped requi
     };
     return nodeForgeCall(ports, { adapter: "/adapter", target: TARGET }, "read", null);
   };
-  assert.throws(() => read("NEUTRAL", "false"), {
-    constructor: PendingRequiredChecks,
-    message: `required checks are unverified on ${HEAD} (all skipped: Build). ${GUIDANCE}`,
-  });
+  assert.ok(read("NEUTRAL", "false") instanceof Map);
   assert.ok(read("skipped", "true") instanceof Map);
   assert.ok(read("passed", "false") instanceof Map);
 });

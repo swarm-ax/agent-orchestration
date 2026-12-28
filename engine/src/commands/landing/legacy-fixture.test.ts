@@ -19,14 +19,21 @@ export function fixture(
   extra = "",
   priorRepo?: string,
   endpoint = "github.com/org/demo",
+  number = "7",
 ): ReturnType<typeof setup> {
-  return setup(t, extra, priorRepo, endpoint);
+  return setup(t, extra, priorRepo, endpoint, number);
 }
-function setup(t: TestContext, extra: string, priorRepo: string | undefined, endpoint: string) {
-  const item = endpoint + "#7";
+function setup(
+  t: TestContext,
+  extra: string,
+  priorRepo: string | undefined,
+  endpoint: string,
+  number: string,
+) {
+  const item = endpoint + "#" + number;
   const dir = fs.mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "legacy-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const env = { HOME: dir, TMPDIR: dir, PATH: process.env.PATH ?? "" };
+  const env = { AO_HOST_ID: "legacy-test", HOME: dir, TMPDIR: dir, PATH: process.env.PATH ?? "" };
   const path = join(dir, "ledger.jsonl");
   const cwd = join(dir, "checkout");
   fs.mkdirSync(cwd);
@@ -212,8 +219,9 @@ function setup(t: TestContext, extra: string, priorRepo: string | undefined, end
     return landCheckCmd(local, { cwd, env, exec });
   }
   function compare(rows: Row[], refs: unknown = map, scope = "base", risk = "low") {
-    const actual = run(rows, refs, scope, risk);
+    const actual = invoke(rows, refs, scope, risk);
     const { expected, oracle } = python(rows, risk);
+    assert.equal(actual.status, "handled", JSON.stringify({ actual, expected }));
     assert.deepEqual(actual, {
       ...expected,
       stdout: expected.stdout.replaceAll(oracle, path),
@@ -234,7 +242,10 @@ function setup(t: TestContext, extra: string, priorRepo: string | undefined, end
             .trim()
             .split("\n")
             .filter(Boolean)
-            .map((line) => (JSON.parse(line) as Row).event);
+            .map((line) => {
+              const { ts: _ts, idempotency_key: _key, ...entry } = JSON.parse(line) as Row;
+              return entry;
+            });
         };
         assert.deepEqual(events(ts), events(py));
       }

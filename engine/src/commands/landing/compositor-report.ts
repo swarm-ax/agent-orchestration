@@ -202,3 +202,5 @@ export function landOneCall<R extends OneCallReportPorts>(
   const [det, retry] = oneCallRetry(work, local, manual, rc, raw, ports.reviewFix);
   return (ports.out(`held: ${det}; action: ${retry}`), 3);
 }
+
+export { withRefShadow } from "./ref-shadow.ts";

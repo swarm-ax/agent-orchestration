@@ -5,20 +5,20 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { spawnExec } from "../../../core/entry.ts";
+import { runPy } from "../node-compositor-fixture.test.ts";
 import { landCheckCmd } from "../node-compositor.ts";
-import { ok } from "./landing-rows.test.ts";
 
 const target = "github.com/org/demo#7";
-function withLanding(run: (fx: ReturnType<typeof landingFixture>) => void) {
+function withLanding(run: (fx: ReturnType<typeof landingFixture>) => void, queue = false) {
   const dir = mkdtempSync(join(tmpdir(), "skipped-landing-"));
   try {
-    run(landingFixture(dir));
+    run(landingFixture(dir, queue));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
-function landingFixture(dir: string) {
+function landingFixture(dir: string, queue: boolean) {
   const repo = join(dir, "repo");
   mkdirSync(repo);
   const env = {
@@ -52,7 +52,8 @@ function landingFixture(dir: string) {
   git("remote", "add", "origin", "https://github.com/org/demo.git");
   writeFileSync(
     join(repo, "AGENTS.md"),
-    "## Orchestration\n- Repo-name: demo\n- Land: squash merge\n",
+    "## Orchestration\n- Repo-name: demo\n" +
+      (queue ? "- Merge-queue: on\n" : "- Land: squash merge\n"),
   );
   git("add", ".");
   git("commit", "-m", "base");
@@ -92,88 +93,75 @@ function landingFixture(dir: string) {
     base_ref: "main",
     head,
     draft: false,
-    merge_queue: false,
+    merge_queue: queue,
   };
-  const land = (flags: string[], status: (read: number) => string = () => "SKIPPED") => {
-    let reads = 0;
-    let merges = 0;
-    const result = landCheckCmd(
-      [
-        "--ref",
-        target,
-        "--target",
-        target,
-        "--repo-dir",
-        repo,
-        "--adapter",
-        adapter,
-        "--assets",
-        assets,
-        "--ledger",
-        ledger,
-        "--risk",
-        "low",
-        ...flags,
-      ],
-      {
-        cwd: repo,
-        env,
-        exec: (req) => {
-          if (req.file !== adapter) return spawnExec(req);
-          const { operation } = JSON.parse(new TextDecoder().decode(req.input)) as {
-            operation: string;
-          };
-          if (operation === "read")
-            return ok({
-              ...range,
-              checks: [{ name: "Build", required: true, status: status(++reads) }],
-            });
-          if (operation === "status") return ok({ status: "not admitted" });
-          assert.equal(operation, "merge");
-          merges++;
-          return ok({ status: "merged", sha: head });
-        },
-      },
+  const calls = join(dir, "calls");
+  const land = (flags: string[], first = "SKIPPED") => {
+    writeFileSync(
+      adapter,
+      `#!/usr/bin/env python3
+import json, sys
+op = json.load(sys.stdin)["operation"]
+with open(${JSON.stringify(calls)}, "a+") as log:
+    log.write(op + "\\n")
+    log.seek(0)
+    reads = log.read().splitlines().count("read")
+state = json.loads('${JSON.stringify(range)}')
+state["checks"] = [dict(name="Build", required=True, status="${first}" if reads <= 2 else "passed")]
+print(json.dumps({"read": state, "status": {"status": "not admitted"},
+    "merge": {"status": "merged", "sha": state["head"]}, "queue": {}}[op]))
+`,
     );
-    return { result, reads, merges };
+    const args = [
+      "--ref",
+      target,
+      "--target",
+      target,
+      "--repo-dir",
+      repo,
+      "--adapter",
+      adapter,
+      "--assets",
+      assets,
+      "--ledger",
+      ledger,
+      "--risk",
+      "low",
+      ...flags,
+    ];
+    const result = landCheckCmd(args, { cwd: repo, env });
+    return { result, args };
   };
-  return { assets, ledger, land, receipt, range };
+  return { assets, ledger, land, receipt, range, calls, repo, env };
 }
 
-void test("executable adapter preflight records skipped required checks as pending", () => {
-  withLanding(({ land, ledger }) => {
-    const { result, merges } = land(["--operation", "merge"]);
-    assert.equal(merges, 0);
-    assert.equal(result.status, "handled", JSON.stringify(result));
-    assert.equal(result.exitCode, 3);
-    assert.ok(result.stdout.includes("required checks are unverified"));
-    assert.ok(!result.stdout.includes("; retry with "));
-    assert.ok(!result.stdout.includes("--plan"));
-    assert.ok(
-      result.stdout
-        .split("\n")
-        .some((line) => line.includes("action: ") && line.includes("--operation merge")),
-    );
-    assert.ok(
-      readFileSync(ledger, "utf8")
-        .trimEnd()
-        .split("\n")
-        .some((line) => (JSON.parse(line) as { reason?: string }).reason === "checks-pending"),
-    );
+for (const mode of ["merge", "queue", "wait-checks"]) {
+  void test("executable adapter matches Python on skipped checks: " + mode, () => {
+    withLanding(({ land, ledger, calls, repo, env }) => {
+      const wait = mode === "wait-checks";
+      const before = readFileSync(ledger);
+      const { result, args } = land(
+        ["--operation", "merge", ...(wait ? ["--wait-checks"] : [])],
+        wait ? "NEUTRAL" : "SKIPPED",
+      );
+      const actual = readFileSync(calls, "utf8");
+      writeFileSync(calls, "");
+      const oracle = join(env.HOME, "oracle");
+      mkdirSync(oracle);
+      const path = join(oracle, "ledger.jsonl");
+      writeFileSync(path, before);
+      const expected = runPy(
+        args.map((arg) => (arg === ledger ? path : arg)),
+        repo,
+        { ...env, HOME: oracle },
+      );
+      assert.equal(expected.exitCode, 0, JSON.stringify(expected));
+      assert.deepEqual(result, { status: "handled", ...expected });
+      assert.equal(actual, readFileSync(calls, "utf8"));
+      assert.equal(actual.trim().split("\n").at(-1), mode === "queue" ? "queue" : "merge");
+    }, mode === "queue");
   });
-});
-
-void test("one-call wait-checks retries the executable adapter when all checks start skipped", () => {
-  withLanding(({ land }) => {
-    const { result, reads, merges } = land(["--operation", "merge", "--wait-checks"], (read) =>
-      read <= 2 ? "NEUTRAL" : "passed",
-    );
-    assert.equal(result.status, "handled", JSON.stringify(result));
-    assert.equal(result.exitCode, 0, result.stdout);
-    assert.equal(merges, 1);
-    assert.ok(reads >= 3);
-  });
-});
+}
 
 for (const kind of ["unreadable", "malformed"]) {
   void test(`queue status validates flags and holds with ${kind} assets`, () => {

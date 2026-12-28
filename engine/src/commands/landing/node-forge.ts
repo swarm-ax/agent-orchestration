@@ -139,10 +139,8 @@ export const nodeForgeCall = (
           }
         : undefined,
     };
-    const answer = f.landingForgeCall(nodeForgePorts({ ...o }, gh), a, op, cur, w);
-    if (op === "read" && co.deferAllSkippedChecks !== true && f.isDict(answer))
-      f.checkAdapterAllSkipped(answer, allow);
-    return answer;
+    // Executable adapters expose pending and failed checks. Only GitHub has a rollup.
+    return f.landingForgeCall(nodeForgePorts({ ...o }, gh), a, op, cur, w);
   });
 
 export function nodeLandingAdapter(o: NodeLandingEnv, a: ld.LandArgs): ld.LandingAdapter {

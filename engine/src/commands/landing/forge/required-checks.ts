@@ -46,21 +46,6 @@ export function allSkippedRequiredHold(
   );
 }
 
-export function checkAdapterAllSkipped(
-  current: PyObject,
-  allowAllSkippedRequiredChecks: boolean,
-): void {
-  const checks = get(current, "checks");
-  if (allowAllSkippedRequiredChecks || !isList(checks)) return;
-  const evidence = checks.filter(isDict).map((check) => ({
-    required: get(check, "required"),
-    name: get(check, "name"),
-    status: casefold(get(check, "status")),
-  }));
-  const names = allSkippedRequiredChecks(evidence, allowAllSkippedRequiredChecks);
-  if (names.length > 0) throw allSkippedRequiredHold(headOf(current), names);
-}
-
 const FAILED = ["failed", "failure", "error", "cancelled", "timed_out"];
 
 /** `status.casefold()` as far as the statuses go: the only non-ASCII characters whose casefold is

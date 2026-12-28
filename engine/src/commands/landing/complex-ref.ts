@@ -316,3 +316,47 @@ export function checkMixedEvidence(p: ld.LandingPolicy): (row: Row) => void {
     if (legacy && evidence) defer("complex ref");
   };
 }
+
+// A number is local to its forge repository. A stored proof, shared label,
+// linked issue, amendment or legacy owner still needs the identity projection.
+const FLAT_ITEM = pythonRegex(
+  String.raw`^(?:github\.com-[A-Za-z0-9_.-]+|[A-Za-z0-9_]+)#[1-9][0-9]*\Z`,
+);
+export function foreignNumberCandidate(r: Row, p: ld.LandingPolicy): boolean {
+  if (
+    typeof r.ref !== "string" ||
+    r.ref_identity !== undefined ||
+    r.event === "identity-correction"
+  )
+    return false;
+  if (!p.ref.endsWith("#" + r.ref.slice(r.ref.lastIndexOf("#") + 1)) && !r.ref.startsWith("PR-"))
+    return false;
+  const target = subject(p);
+  if (!target || !shortRef(r.ref) || !unlinked(r) || namesSubject(r, p.ref)) return false;
+  const repo = ld.aliasRepo(r.repo, p.aliases);
+  if (repo === null || repo === "" || repo === p.repo || p.names.has(repo)) return false;
+  if (r.ref === "PR-" + target.number || r.ref === "#" + target.number) return true;
+  if (!r.ref.endsWith("#" + target.number)) return false;
+  if (FLAT_ITEM.test(r.ref)) return true;
+  const other = TARGET.exec(r.ref);
+  return other !== null && other[1]?.toLowerCase().endsWith(".git") !== true;
+}
+
+// The legacy label pass only classifies the spelling. The entry pass must prove
+// every full object ID absent before it can skip the identity checks.
+export function foreignNumber(r: Row, p: ld.LandingPolicy, git?: rev.Git): boolean {
+  if (!foreignNumberCandidate(r, p)) return false;
+  const ids: string[] = [];
+  for (const key of COMMITS) {
+    const value = r[key];
+    if (typeof value === "string" && rev.isCommitSha(value.toLowerCase()))
+      ids.push(value.toLowerCase());
+  }
+  if (ids.length === 0) return true;
+  if (git === undefined) return defer("foreign commit locality unavailable");
+  const input = Buffer.from(ids.join("\n") + "\n");
+  const result = git(["cat-file", "--batch-check=%(objectname) %(objecttype)"], input);
+  if (result.code !== 0 || result.stdout !== ids.map((id) => id + " missing\n").join(""))
+    defer("foreign commit locality");
+  return true;
+}

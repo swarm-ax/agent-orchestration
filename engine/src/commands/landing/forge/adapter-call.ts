@@ -30,8 +30,6 @@ export interface ForgeCallOptions extends AdapterOptions, LandingOptions {
   /** A dict the trusted adapter must return unchanged; undefined or null is Python's `None`. */
   attestation?: PyJson | undefined;
   mergeQueueChecks?: PyJson | undefined;
-  /** The Node one-call preflight delays this check until the wait loop. */
-  deferAllSkippedChecks?: boolean;
 }
 
 /** `canonical_linked_issues`: the nonempty str refs, deduplicated and sorted. */

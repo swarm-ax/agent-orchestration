@@ -4,6 +4,7 @@ import {
   defer,
   ownVerifiedNonReviewRow,
   possiblePlan,
+  foreignNumber,
   disjointLedgerRow,
   namesSubject,
   githubLabel,
@@ -19,7 +20,14 @@ import * as p8b from "./entry-p8b.ts";
 import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
-import { loadCat, nowOf, stopHold, type Catalog, type RC } from "./node-review-context.ts";
+import {
+  observeClaim,
+  loadCat,
+  nowOf,
+  stopHold,
+  type Catalog,
+  type RC,
+} from "./node-review-context.ts";
 export * from "./node-review-context.ts";
 import { authorRuns, receiptFor, ledgerRefKey, scopeRows } from "./review-authors.ts";
 export { validatedOwners } from "./legacy-owners.ts";
@@ -150,6 +158,7 @@ export function entryCheck(
     return (alt && AUTH_EV.has(r.event)) || (r.event === "review-round" && (alt || other));
   };
   return (r) => {
+    if (foreignNumber(r, p, git)) return;
     if (possiblePlan(r, p, base)) defer("local plan");
     const check = checkIdentity(r, p, () => checkEntry(r, p, num, linked, base, head));
     if (advice && checkAlternate(r)) later?.(check);
@@ -192,7 +201,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
   const entries = (strict = true, validate = p.required) =>
     (snapshot ??= rev.ledgerEntries(lp, { strict, validate }));
   if (p.legacyItem) pre.grants.set("association", ld.fingerprint(p.legacyItem));
-  const auth = authorRuns(p, entries);
+  const auth = authorRuns(p, entries, em);
   const { repoDir, assetsPath: defaultAssets, clearing, prepared, assets, li } = pre;
   const h = { a, repoDir, defaultAssets, itemRef: prepared ? ld.forgeRef(prepared.item) : null };
   const i1 = { ...h, clearing, localTip: li.localTip, capRecovery: cr, prepared };
@@ -226,14 +235,19 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
   const res = p6b.landingReviewEvidence({
     ...i2,
     ports: {
-      readEntries: entries,
+      readEntries: (strict, validate) => {
+        const rows = entries(strict, validate);
+        for (const [, raw] of rows)
+          if (raw.get("event") === "review-round") observeClaim(em, p, raw, "review-round");
+        return rows;
+      },
       authorRuns: (s, c) => auth(p.ref, s, c),
       ...(legacyItem ? { authorRunsForRef: auth } : {}),
       disqualifiedRuns: (rows, cat) => rev.disqualifiedRuns(rows, cat as () => Catalog),
       classifyResolutions: (rows, au) => p6b.classifyRows(rc.git, rows, { ...opts }, au),
       loadCatalog: () => loadCat(pre),
       authorReceipts: () => {
-        const receipt = receiptFor(p, entries());
+        const receipt = receiptFor(p, entries(), em);
         return (base, head) => {
           try {
             return receipt(base, head);
@@ -276,7 +290,10 @@ export function nodeReviewApproval(rc: RC, ev: RevEv, cr: Str, em: Emit): RevApp
   const policy = { ...p, parsed, assets, now: nowOf(p.now) };
   const i1 = { a, replay, repoDir, clearing, item: prepared?.item ?? null, gateInputs };
   const entries = rc.entries ?? readLedger(rc.pol.ledgerPath);
-  const io1 = { loadCatalog: () => loadCat(pre), implementationReceipt: receiptFor(p, entries) };
+  const io1 = {
+    loadCatalog: () => loadCat(pre),
+    implementationReceipt: receiptFor(p, entries, em),
+  };
   const io2: p7a.ApprovalPorts = {
     ...io1,
     scopeRows: () => scopeRows(p, entries),

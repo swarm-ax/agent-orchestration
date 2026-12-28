@@ -223,7 +223,7 @@ export function checkLanding<E, A>(a: Ns, p: Ports<E, A>): number {
       if (typeof pol === "number")
         return noteHold(work, pre.gate.lastReason, cr.projectLanding(pol).exitCode);
       const ctx: Ctx = [work, pre, pol];
-      precheckDefer(ctx, p);
+      cr.withRefShadow(() => precheckDefer(ctx, p));
       const gh =
         pre.prepared !== null && work["adapter"] === "github" && !ld.given(work, "forge_state");
       if (gh && preference(pol.assets, "landing.github_check_evidence") === true)
@@ -240,7 +240,9 @@ export function checkLanding<E, A>(a: Ns, p: Ports<E, A>): number {
       return noteHold(work, pre.gate.lastReason, rc);
     });
   try {
-    const rc = p.withGitDeadline !== undefined ? p.withGitDeadline(dl, run) : run();
+    const rc = cr.withRefShadow(() =>
+      p.withGitDeadline !== undefined ? p.withGitDeadline(dl, run) : run(),
+    );
     return (Object.assign(a, work), rc);
   } catch (err) {
     if (!(err instanceof Defer)) Object.assign(a, work);

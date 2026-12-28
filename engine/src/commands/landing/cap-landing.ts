@@ -8,7 +8,7 @@ import { Defer } from "../review/report-text.ts";
 import { afterRebase, recoverCycle } from "./cap-cycle.ts";
 import { strict } from "./delta-ranges.ts";
 import * as ld from "./entry.ts";
-import { nodeReviewEvidence, type RC } from "./node-reviews.ts";
+import { observeClaim, nodeReviewEvidence, type RC } from "./node-reviews.ts";
 import { suspiciousRepo } from "./review-linked-gate.ts";
 
 type Row = rev.Row;
@@ -38,13 +38,14 @@ const defer = (reason: string): never => {
 };
 
 /** Every cap key match counts, whatever its label: `PR-7`, `demo#7` and the canonical ref share a cap. */
-function history(rc: RC): rev.CapHistory {
+function history(rc: RC, emit: Emit): rev.CapHistory {
   const { repo, ref, aliases } = rc.pol.lp;
   const key = rev.capRefKey(ref);
   const scoped: rev.Positioned<number>[] = [];
   for (const [pos, raw] of rc.entries ?? defer("cap ledger snapshot")) {
     const event = raw.get("event");
     if (event !== "review-round" && event !== "review-cap") continue;
+    observeClaim(emit, rc.pol.lp, raw, "cap");
     if (ld.aliasRepo(raw.get("repo"), aliases) !== repo || rev.capRefKey(raw.get("ref")) !== key)
       continue;
     scoped.push([pos, rev.reviewRow(raw)]);
@@ -202,7 +203,7 @@ function undecided(cap: Cap, pending: string, observed: Observed, emit: Emit): O
 /** Runs for every ledger snapshot before the lock (`checkCap`), then again for the decision. */
 export function capLandingRecovery(rc: RC, emit: Emit): Outcome {
   const { lp } = rc.pol;
-  const seen = history(rc);
+  const seen = history(rc, emit);
   const { rounds, decision } = seen;
   let { final } = seen;
   const { max_rounds } = options(rc);
