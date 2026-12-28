@@ -218,6 +218,15 @@ function poolCapOf(flags: Flags): number {
   return typeof rawCap === "string" ? Number(rawCap) : 2;
 }
 
+function refuseOrDeferForPlan(
+  hasPlan: boolean,
+  result: RoutingResult,
+  reason: string,
+): RoutingResult {
+  if (hasPlan) deferNow(reason);
+  return result;
+}
+
 /**
  * `orch.py defer`: argument-validation refusals, plain gate verdicts, and `--user-hold`.
  * `--plan` and unmodelled options/states defer to Python before any write.
@@ -240,8 +249,10 @@ export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResul
     if (text(flags, "--ref") === "")
       return refuse("defer requires --ref <item>", "rerun defer with --ref <item>");
     if (flags.has("--user-hold")) return dispatchUserHold(flags, argv, ledgerFlag, present, runEnv);
+    const hasPlan = flags.has("--plan");
     const holdFlags = ownerHoldFlagRefusal(flags);
-    if (holdFlags !== null) return holdFlags;
+    if (holdFlags !== null)
+      return refuseOrDeferForPlan(hasPlan, holdFlags, "plan validation precedes hold flag refusal");
     const given: Given = {
       role: text(flags, "--role"),
       implementer: text(flags, "--implementer"),
@@ -253,20 +264,27 @@ export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResul
     const effective = given.role || (given.implementer !== "" ? "reviewer" : "implementer");
     const refusal =
       effective === "orchestrator" ? orchestratorRefusal(given) : workerRefusal(given, effective);
-    if (refusal !== null) {
-      if (flags.has("--plan")) deferNow("plan validation precedes selection flag refusal");
-      return refusal;
-    }
+    if (refusal !== null)
+      return refuseOrDeferForPlan(
+        hasPlan,
+        refusal,
+        "plan validation precedes selection flag refusal",
+      );
     const capped = poolLimits(flags, pairs, host);
-    if (!(capped instanceof Map)) return capped;
+    if (!(capped instanceof Map))
+      return refuseOrDeferForPlan(hasPlan, capped, "plan validation precedes pool cap refusal");
     const bad = badPairs(pairs);
     if (bad.length > 0)
-      return handled(1, [
-        `note: --available entries are not provider:model: ${badPairsNote(bad)}`,
-        action(
-          "fix --available (comma-separated <provider>:<model-id> pairs as discovery lists them) and rerun select; dispatch only the model its action line names",
-        ),
-      ]);
+      return refuseOrDeferForPlan(
+        hasPlan,
+        handled(1, [
+          `note: --available entries are not provider:model: ${badPairsNote(bad)}`,
+          action(
+            "fix --available (comma-separated <provider>:<model-id> pairs as discovery lists them) and rerun select; dispatch only the model its action line names",
+          ),
+        ]),
+        "plan validation precedes --available refusal",
+      );
     if (flags.get("--implementer") === "") deferNow("empty --implementer");
     const call = {
       ...given,

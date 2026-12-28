@@ -873,3 +873,40 @@ await test("R3: defer --plan with duplicate title containing spaces returns use 
     rmSync(tsBox.base, { recursive: true, force: true });
   }
 });
+
+for (const [label, extra] of [
+  ["--pool-cap 0", [...WORKER, "--available", KNOWN, "--pool-cap", "0"]],
+  ["--available invalid-offer", [...WORKER, "--available", "invalid-offer"]],
+] as const) {
+  await test(`R2: defer --plan with missing ID and ${label} defers with zero writes`, () => {
+    const box = makeSandbox({ assets: ASSETS });
+    try {
+      const plansDir = join(dirname(box.assetsPath), "plans");
+      mkdirSync(plansDir, { recursive: true });
+      writeFileSync(
+        join(plansDir, "harvest.md"),
+        [
+          "# Harvest",
+          "",
+          "## Current state",
+          "",
+          "- Owner thread: t-1",
+          "",
+          "### Items",
+          "",
+          "| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |",
+          "| -- | ---- | ----- | ---------- | ----------- | ------- | ---- | ----- | ------- |",
+          "| item-7 | Prune | pending | #7 | no | | | | |",
+          "",
+        ].join("\n"),
+      );
+      const args = ["--plan", "harvest", "--ref", "item-missing", ...extra, "--now", NOW];
+      const actual = runTs(box, args);
+      assert.equal(actual.kind, "defer", JSON.stringify(actual));
+      assert.equal(existsSync(box.ledgerPath), false);
+      assert.equal(existsSync(`${box.ledgerPath}.gates.json`), false);
+    } finally {
+      rmSync(box.base, { recursive: true, force: true });
+    }
+  });
+}

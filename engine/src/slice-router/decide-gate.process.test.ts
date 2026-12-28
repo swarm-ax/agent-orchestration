@@ -420,8 +420,13 @@ for (const [label, rows] of [
   });
 }
 
-for (const flag of ["--source", "--reuse"] as const) {
-  await test(`R4: decide --reject with trailing ${flag} defers with zero writes`, () => {
+for (const extra of [
+  ["--source"],
+  ["--reuse"],
+  ["--source", "t-1", "--reuse"],
+  ["--reuse", "t-1", "--source"],
+] as const) {
+  await test(`R4: decide --reject with ${extra.join(" ")} defers with zero writes`, () => {
     const cwd = mkdtempSync(join(tmpdir(), "decide-reject-r4-"));
     try {
       const assetsPath = join(cwd, "assets.yaml");
@@ -438,7 +443,7 @@ for (const flag of ["--source", "--reuse"] as const) {
         TZ: "UTC",
         LANG: "C.UTF-8",
       };
-      const argv = ["--reject", "harvest", "a", flag];
+      const argv = ["--reject", "harvest", "a", ...extra];
       const actual = dispatchSliceC("decide", argv, {
         cwd,
         route: {

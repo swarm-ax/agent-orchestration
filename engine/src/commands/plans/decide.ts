@@ -137,6 +137,7 @@ function rejecting(env: PlansEnv, host: Host, item: string) {
 
 function runReject(argv: readonly string[], env: PlansEnv): CommandResult {
   const pos: string[] = [];
+  let sawExtraFlag = false;
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     if (token === undefined || token === "--reject") continue;
@@ -144,12 +145,15 @@ function runReject(argv: readonly string[], env: PlansEnv): CommandResult {
       const next = argv[i + 1];
       if (next === undefined || next.startsWith("-"))
         deferNow("missing flag value for decide --reject");
-      return handled(1, ["action: pass only a plan and item with decide --reject"]);
+      sawExtraFlag = true;
+      i++;
+      continue;
     }
     if (token.startsWith("-")) deferNow("flag with decide --reject needs Python");
     pos.push(token);
   }
-  if (pos.length > 2) return handled(1, ["action: pass only a plan and item with decide --reject"]);
+  if (sawExtraFlag || pos.length > 2)
+    return handled(1, ["action: pass only a plan and item with decide --reject"]);
   const [name, item] = pos;
   if (name === undefined || item === undefined)
     deferNow("missing plan or item for decide --reject");
