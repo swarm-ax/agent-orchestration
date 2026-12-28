@@ -43,8 +43,6 @@ const history: Fields[] = [
   row("complete", { outcome: "ok", findings: 2 }),
   row("escalate", { ref: "github.com-o-r#12", ref_identity: pr, from: "a", to: "b" }),
   row("friction", { component: "skill:other", ref_identity: undefined }),
-  row("select-floor", { repo: "other" }),
-  row("friction", { repo: "other", ref: "item-12", component: "x", ref_identity: undefined }),
 ];
 
 const native = (role: string, name: string, rows: Fields[], over: Partial<Case> = {}): Case => ({
@@ -96,6 +94,41 @@ await runCases([
     ),
   }),
   left("a bound replay", [], { before: flags({ "--ref": ref }) }),
+  ...["implementer", "reviewer"].flatMap((role): Case[] => {
+    const conflict = (name: string, over: Partial<Case>): Case => ({
+      name: `shorthand ${role} defers ${name}`,
+      ledger: lines(selection(role), row("complete", { repo: "old" })),
+      args: flags({ "--ref": ref }),
+      remote: "https://github.com/o/r.git",
+      defers: true,
+      refused: true,
+      ...over,
+    });
+    return [
+      conflict("a row of an earlier Repo-name", { history: ["old"] }),
+      conflict("a row of an earlier Repo-name in another case", {
+        history: ["R"],
+        ledger: lines(selection(role), row("complete", { repo: "R" })),
+      }),
+      conflict("a checkout row beside another repository's receipt", {
+        ledger: lines(selection(role, { repo: "other" }), row("complete")),
+      }),
+      conflict("a receipt-repository row from another checkout", {
+        ledger: lines(selection(role, { repo: "other" }), row("complete", { repo: "other" })),
+      }),
+      conflict("another repository's row under a wrong ref", {
+        ledger: lines(
+          selection(role),
+          row("complete", {
+            repo: "old",
+            ref: "#13",
+            ref_identity: { ...identity, item_id: "13" },
+          }),
+        ),
+        args: flags({ "--ref": "#13" }),
+      }),
+    ];
+  }),
   left("a review round", [row("review-round", { round: 1, outcome: "findings" })]),
   left("a cap decision", [row("review-cap", { decision: "final-review" })]),
   left("an implementation row", [row("implementation")]),

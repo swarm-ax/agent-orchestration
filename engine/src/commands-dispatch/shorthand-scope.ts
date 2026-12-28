@@ -168,19 +168,12 @@ const ROW_CONTROLS = [
 function inertRow(
   entry: Record<string, unknown>,
   receipt: ScopeReceipt["row"],
-  assets: YamlMap,
+  inProject: () => boolean,
 ): boolean {
   if (typeof entry.event !== "string" || !INERT_EVENTS.has(entry.event)) return false;
   if (entry.run_id !== undefined && entry.run_id === receipt.run_id) return false;
   if (hasParentLink(entry) || ROW_CONTROLS.some((field) => Boolean(entry[field]))) return false;
-  const aliases = repoAliases(assets);
-  const name = (repo: unknown): unknown => aliasRepo(repo, aliases) ?? repo;
-  if (entry.repo === undefined || name(entry.repo) === name(receipt.repo)) return true;
-  const identity = entry.ref_identity as Record<string, unknown> | null | undefined;
-  return (
-    (typeof entry.ref !== "string" || !entry.ref.includes("/")) &&
-    (identity === undefined || identity?.kind === "unverified" || identity?.kind === "local")
-  );
+  return entry.repo === receipt.repo && inProject();
 }
 
 function implementationRow(entry: Record<string, unknown>): Record<string, unknown> {
@@ -193,6 +186,7 @@ function scanScopeLedger(
   receipt: ScopeReceipt["row"],
   assets: YamlMap,
   ref: string,
+  inProject: () => boolean,
 ): Record<string, unknown>[] {
   if (view.malformed !== 0) defer("ledger line needs Python");
   const matches = refMatcher(ref);
@@ -211,7 +205,7 @@ function scanScopeLedger(
     if (labels.some((label) => !ASCII.test(label) || label.includes("%")))
       defer("ledger label needs Python");
     if (labelMatches(entry.ref, labels, matches)) {
-      if (inertRow(entry, receipt, assets)) continue;
+      if (inertRow(entry, receipt, inProject)) continue;
       if (receipt.ref !== ref && harmlessOtherReport(entry, receipt, assets)) continue;
       defer("other rows name the requested item");
     }
@@ -252,25 +246,24 @@ function checkShorthandScope(
   if (preference(assets, "review.repo_transfers") !== undefined) defer("repository transfers");
   const vars = env.env ?? defer("no environment");
   requirePlainGitEnv(vars);
-  if (row.role === "orchestrator")
-    watchDispatchGit(accepted.journal ?? defer("no read journal"), env.cwd, env.repoRoot, vars);
   if (hasDoubtfulTrimPath(env.cwd) || hasDoubtfulTrimPath(env.repoRoot))
     defer("checkout path needs Python");
   const where = { cwd: env.cwd, env: vars };
   const top = toplevel(where);
+  if (row.role === "orchestrator" || top !== undefined)
+    watchDispatchGit(accepted.journal ?? defer("no read journal"), env.cwd, env.repoRoot, vars);
   if (
     realpathSync.native(top ?? resolve(env.cwd)) !==
     realpathSync.native(resolve(env.cwd, env.repoRoot))
   )
     defer("checkout root needs Python");
-  const implementations = scanScopeLedger(view, row, assets, ref);
-  if (implementations.length > 0) requireNoPlanTransfer(implementations, where);
-  if (row.ref !== ref) return { status: "refuse", message: SCOPE_REFUSAL };
   const aliases = repoAliases(assets);
   const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
-  return repoOf("", where, alias) === row.repo
-    ? { status: "allow" }
-    : { status: "refuse", message: SCOPE_REFUSAL };
+  const inProject = (): boolean => repoOf("", where, alias) === row.repo;
+  const implementations = scanScopeLedger(view, row, assets, ref, inProject);
+  if (implementations.length > 0) requireNoPlanTransfer(implementations, where);
+  if (row.ref !== ref) return { status: "refuse", message: SCOPE_REFUSAL };
+  return inProject() ? { status: "allow" } : { status: "refuse", message: SCOPE_REFUSAL };
 }
 
 export function matchesRepoName(raw: string, repo: unknown, assets: YamlMap): boolean {
