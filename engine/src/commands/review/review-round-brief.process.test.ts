@@ -29,7 +29,8 @@ function fixture(t: test.TestContext) {
     _AO_HANDED_OFF: "1",
   };
   const { base, head } = buildHost(box, "2026-12-01T00:00:00+00:00", env.PATH);
-  const git = (...args: string[]) => execFileSync("git", args, { cwd, env });
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "maintenance.auto=0", "-c", "gc.auto=0", ...args], { cwd, env });
   const args = ["--brief", "--ref", "item-7", "--repo-dir", "."];
   return { box, cwd, env, git, args, base, head };
 }

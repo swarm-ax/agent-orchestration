@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import { runExhaust, type ExhaustEnv } from "./entry-k5.ts";
@@ -208,22 +209,27 @@ providers:
 
 await test("Check #65: under-lock unsupported mutation returns handled(1) after waiting on lock K", async () => {
   const sb = makeSb(UNGROUPED);
+  const mutated = `${UNGROUPED}harnesses:\n  t3:\n    preferences:\n      max_concurrent: 1\n`;
   const holder = spawn(
     process.execPath,
     [
       "--input-type=module",
       "-e",
-      `import { withAssetsLock } from ${JSON.stringify(LOCK_MOD)};
-import readline from "node:readline";
-withAssetsLock(process.argv[1], () => {
-  process.stdout.write("HELD\\n");
-  return new Promise((r) => readline.createInterface({ input: process.stdin }).once("line", r));
+      `import { readSync, writeFileSync, writeSync } from "node:fs";
+import { withAssetsLock } from ${JSON.stringify(LOCK_MOD)};
+import { resolveAssetsTarget } from ${JSON.stringify(TX_MOD)};
+const target = resolveAssetsTarget(process.argv[1]);
+withAssetsLock(target, () => {
+  writeSync(1, "HELD\\n");
+  readSync(0, Buffer.alloc(1), 0, 1);
+  writeFileSync(target, process.argv[2], "utf8");
 });`,
       sb.assets,
+      mutated,
     ],
     { env: { ...sb.env.env, TMPDIR: sb.root }, stdio: ["pipe", "pipe", "pipe"] },
   );
-  const mutated = `${UNGROUPED}harnesses:\n  t3:\n    preferences:\n      max_concurrent: 1\n`;
+  let stopContender: (() => void) | undefined;
   try {
     await waitLine(holder.stdout, "HELD\n");
     const contender = spawn(
@@ -231,16 +237,18 @@ withAssetsLock(process.argv[1], () => {
       [
         "--input-type=module",
         "-e",
-        `import { runExhaust } from ${JSON.stringify(ENTRY_MOD)};
-import { nodeAssetsFileOps } from ${JSON.stringify(TX_MOD)};
+        `import { writeSync } from "node:fs";
+import { runExhaust } from ${JSON.stringify(ENTRY_MOD)};
+import { nodeAssetsFileOps, resolveAssetsTarget } from ${JSON.stringify(TX_MOD)};
 const baseOps = nodeAssetsFileOps();
+const target = resolveAssetsTarget(process.argv[1]);
 let signaled = false;
 const ops = {
   ...baseOps,
   lstat: (path) => {
-    if (!signaled && path === process.argv[1]) {
+    if (!signaled && path === target) {
       signaled = true;
-      process.stderr.write("WAITING\\n");
+      writeSync(2, "WAITING\\n");
     }
     return baseOps.lstat(path);
   },
@@ -255,19 +263,20 @@ process.stdout.write(JSON.stringify(res));`,
       ],
       { env: { ...sb.env.env, TMPDIR: sb.root }, stdio: ["ignore", "pipe", "pipe"] },
     );
+    stopContender = () => {
+      if (contender.exitCode === null) contender.kill("SIGKILL");
+    };
     let out = "";
     contender.stdout.on("data", (c: Buffer) => {
       out += c.toString("utf8");
     });
+    const holderClosed = new Promise<number | null>((r) => holder.once("close", r));
+    const contenderClosed = new Promise<number | null>((r) => contender.once("close", r));
     // Wait until preflight has passed and the contender is entering lock K wait.
     await waitLine(contender.stderr, "WAITING\n");
-    writeFileSync(sb.assets, mutated, "utf8");
-    holder.stdin.write("release\n");
+    assert.equal(await Promise.race([contenderClosed, delay(50, "waiting")]), "waiting");
     holder.stdin.end();
-    const [hc, cc] = await Promise.all([
-      new Promise<number | null>((r) => holder.once("exit", r)),
-      new Promise<number | null>((r) => contender.once("exit", r)),
-    ]);
+    const [hc, cc] = await Promise.all([holderClosed, contenderClosed]);
     assert.equal(hc, 0);
     assert.equal(cc, 0);
     const res = JSON.parse(out) as { status: string; exitCode?: number; stdout?: string };
@@ -282,6 +291,7 @@ process.stdout.write(JSON.stringify(res));`,
     assert.equal(existsSync(sb.ledger), false);
   } finally {
     if (holder.exitCode === null) holder.kill("SIGKILL");
+    stopContender?.();
     sb.cleanup();
   }
 });

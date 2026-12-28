@@ -132,6 +132,9 @@ def _open_lock_db(connect, path):
         for suffix in ("", "-journal", "-wal", "-shm"):
             with suppress(FileNotFoundError):
                 info = os.lstat(path + suffix)
+                # A transient SQLite sidecar unlinked concurrently can report st_nlink == 0 on tmpfs.
+                if suffix and stat.S_ISREG(info.st_mode) and info.st_nlink == 0:
+                    continue
                 # SQLite grants BEGIN IMMEDIATE to every holder of a read-only file: require owner access.
                 if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o677 != 0o600 or info.st_nlink != 1 or info.st_uid != os.getuid():
                     raise PermissionError(errno.EPERM, "unsafe lock database", path + suffix)

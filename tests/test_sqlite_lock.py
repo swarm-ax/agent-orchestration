@@ -143,6 +143,41 @@ class SqliteLock(unittest.TestCase):
         self.assertEqual(len(opened), 9)
         self.assertEqual(ledger._local_locks, {})
 
+    def test_vanished_sidecar_is_ignored_while_main_lock_and_hardlinks_fail(self):
+        real_lstat = os.lstat
+        journal = self.path + "-journal"
+        uid = os.getuid()
+
+        def fake_stat(nlink):
+            return os.stat_result((stat.S_IFREG | 0o600, 1, 1, nlink, uid, 0, 0, 0, 0, 0))
+
+        def lstat_vanished_journal(target, *args, **kwargs):
+            if target == journal:
+                return fake_stat(0)
+            return real_lstat(target, *args, **kwargs)
+
+        with patch.object(ledger.os, "lstat", side_effect=lstat_vanished_journal):
+            with ledger._sqlite_lock(self.path):
+                self.assertEqual(self.other(), "busy")
+
+        def lstat_hardlinked_journal(target, *args, **kwargs):
+            if target == journal:
+                return fake_stat(2)
+            return real_lstat(target, *args, **kwargs)
+
+        with patch.object(ledger.os, "lstat", side_effect=lstat_hardlinked_journal):
+            with self.assertRaises(PermissionError), ledger._sqlite_lock(self.path):
+                self.fail("hard-linked sidecar was accepted")
+
+        def lstat_vanished_main(target, *args, **kwargs):
+            if target == self.path:
+                return fake_stat(0)
+            return real_lstat(target, *args, **kwargs)
+
+        with patch.object(ledger.os, "lstat", side_effect=lstat_vanished_main):
+            with self.assertRaises(PermissionError), ledger._sqlite_lock(self.path):
+                self.fail("vanished main lock database was accepted")
+
 
 if __name__ == "__main__":
     unittest.main()
