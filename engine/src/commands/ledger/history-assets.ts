@@ -58,7 +58,11 @@ export function historyAssets(
   aliases = false,
   scoped = false,
 ): HistoryAssets &
-  Pick<LogAssets, "assets" | "rotateAt"> & { text?: string; hasLedgerPolicy?: boolean } {
+  Pick<LogAssets, "assets" | "rotateAt"> & {
+    text?: string;
+    hasLedgerPolicy?: boolean;
+    hasRepoAliases?: boolean;
+  } {
   if (given.endsWith("/") || given.split("/").includes("..")) deferNow("assets path needs Python");
   guard(fromCwd(cwd, given));
   const { path, present, assets, text, rotateAt } = logAssets(cwd, given, env, aliases, scoped);
@@ -87,6 +91,7 @@ export function historyAssets(
     }
     requireStandardTiers(host);
   };
+  const rawAliases = preference(assets, "ledger.repo_aliases");
   return {
     folder: dirname(path),
     followups: followupsOf(assets),
@@ -96,5 +101,6 @@ export function historyAssets(
     rotateAt,
     text,
     hasLedgerPolicy: fields.has("Ledger") || errors.length > 0,
+    hasRepoAliases: rawAliases instanceof Map && rawAliases.size > 0,
   };
 }

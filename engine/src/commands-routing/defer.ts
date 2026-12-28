@@ -33,6 +33,7 @@ const DEFER: Spec = {
     "--pool-cap": "digits",
     "--assets": null,
     "--ledger": null,
+    "--plan": null,
     "--repo": null,
     "--now": null,
   },
@@ -186,6 +187,7 @@ function dispatchUserHold(
   present: boolean,
   env: RoutingEnv,
 ): RoutingResult {
+  if (flags.has("--plan")) deferNow("defer --user-hold --plan needs Python");
   const hasSelectionFlags =
     text(flags, "--complexity") !== "" ||
     text(flags, "--risk") !== "" ||
@@ -207,6 +209,13 @@ function dispatchUserHold(
     },
     env,
   );
+}
+
+function poolCapOf(flags: Flags): number {
+  const rawCap = flags.get("--pool-cap");
+  if (typeof rawCap === "string" && !Number.isSafeInteger(Number(rawCap)))
+    deferNow("pool cap past 2**53");
+  return typeof rawCap === "string" ? Number(rawCap) : 2;
 }
 
 /**
@@ -256,18 +265,16 @@ export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResul
         ),
       ]);
     if (flags.get("--implementer") === "") deferNow("empty --implementer");
-    const rawCap = flags.get("--pool-cap");
-    if (typeof rawCap === "string" && !Number.isSafeInteger(Number(rawCap)))
-      deferNow("pool cap past 2**53");
     const call = {
       ...given,
       poolBusy: text(flags, "--pool-busy") || null,
       capped,
       ref: text(flags, "--ref"),
       effective,
+      plan: flags.has("--plan") ? text(flags, "--plan") : undefined,
       ledger: ledgerFlag,
       nowFlag: flags.has("--now") ? text(flags, "--now") : undefined,
-      poolCap: typeof rawCap === "string" ? Number(rawCap) : 2,
+      poolCap: poolCapOf(flags),
       pairs,
       present,
     };

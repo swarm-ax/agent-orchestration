@@ -1,11 +1,39 @@
-import { resolve } from "node:path";
+import { readFileSync, readdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 import type { PyJson } from "../landing/forge/py-json.ts";
 import { prepareCommandGate } from "../ledger/command-gate.ts";
 import { gateDigest, gateLabel } from "../ledger/gate-rows.ts";
+import { deferNow } from "../shared/result.ts";
 import { planRepo } from "./plan-fields.ts";
-import type { Edit, Plan, PlansEnv } from "./plan-file.ts";
+import { scanPlanText, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
 import type { itemHost } from "./read-host.ts";
+
+/** True if the current plan or any `*.md` plan in `plansDir` carries candidate Decisions cells. */
+export function plansHaveDecisions(
+  env: PlansEnv,
+  current: Plan,
+  hasDecisions: (plan: Pick<Plan, "lines" | "plain" | "span">) => boolean,
+): boolean {
+  if (hasDecisions(current)) return true;
+  const pdir = join(dirname(resolve(env.cwd, env.assetsPath)), "plans");
+  let entries: string[];
+  try {
+    entries = readdirSync(pdir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    return deferNow("plans directory unreadable");
+  }
+  for (const name of entries) {
+    if (!name.endsWith(".md")) continue;
+    try {
+      if (hasDecisions(scanPlanText(readFileSync(join(pdir, name), "utf8")))) return true;
+    } catch {
+      return deferNow("plan unreadable during reject scan");
+    }
+  }
+  return false;
+}
 
 /** Validate the same index under its lock before committing the plan and resolving the hold. */
 export function decisionGate(

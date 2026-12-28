@@ -162,7 +162,22 @@ const handled: [string, string[], Setup][] = [
 
 const deferred: [string, string[], Setup][] = [
   ["repair", ["--repair"], ledger(CLEAN)],
-  ["migrate", ["--migrate"], ledger(CLEAN)],
+  [
+    "migrate with alias rewrite",
+    ["--migrate"],
+    {
+      home: {
+        "assets.yaml": "version: 1\npreferences:\n  ledger:\n    repo_aliases: {old-app: app}\n",
+        "ledger.jsonl":
+          JSON.stringify({
+            ts: "2026-01-02T03:04:05Z",
+            event: "select",
+            repo: "old-app",
+            ref: "PR-1",
+          }) + "\n",
+      },
+    },
+  ],
   ["repo-dir", ["--repo-dir", "."], ledger(CLEAN)],
   ["ledger", ["--ledger", "l.jsonl"], ledger(CLEAN)],
   ["naive now", ["--now", "2026-01-02T12:00:00"], ledger(CLEAN)],

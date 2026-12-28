@@ -119,7 +119,7 @@ function isSelectAutoRunId(args: readonly string[] | undefined): boolean {
       }
       if (arg.startsWith("--harness=")) continue;
       command = arg;
-      if (command !== "select") return false;
+      if (command !== "select" && command !== "escalate") return false;
       continue;
     }
     if (arg === "--override" || arg.startsWith("--override=")) override = true;
@@ -130,7 +130,10 @@ function isSelectAutoRunId(args: readonly string[] | undefined): boolean {
       runId = arg.slice("--run-id=".length);
     }
   }
-  return command === "select" && (runId === "auto" || (runId === undefined && override));
+  return (
+    (command === "select" && (runId === "auto" || (runId === undefined && override))) ||
+    (command === "escalate" && (runId === "auto" || runId === undefined))
+  );
 }
 
 /**

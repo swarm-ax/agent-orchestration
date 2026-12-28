@@ -1,7 +1,7 @@
 // `ledger-check` without `--repair` or `--migrate`: the read-only audit of a single ledger and its
 // archives (`ledger_check_cmd` in orch_ledger_reports.py).
-import { lstatSync, realpathSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 
 import {
   auditLines,
@@ -18,7 +18,7 @@ import {
   requireFreeLock,
   requirePlainLock,
 } from "../commands/ledger/lock-probe.ts";
-import { hasOddArchive, LEDGER_LOCK } from "../commands/ledger/store.ts";
+import { hasOddArchive, LEDGER_LOCK, rolledUp, withLedgerLock } from "../commands/ledger/store.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { parseFlags, text, type Spec } from "./argv.ts";
 import { requireEmptySandbox } from "./sandbox.ts";
@@ -27,7 +27,7 @@ import { deferNow, guarded, handled, type LedgerCommandResult, type LedgerEnv } 
 const LEDGER_CHECK: Spec = {
   command: "ledger-check",
   valued: { "--now": null, "--repo": null },
-  switches: ["--full"],
+  switches: ["--full", "--migrate"],
   required: [],
 };
 /**
@@ -42,7 +42,14 @@ function auditedFolder(
   lock: string,
   lockAbsent: boolean,
   repoArg: string,
-): { folder: string; real: string; rotateAt: number; needsLock: boolean; options: AuditOptions } {
+): {
+  folder: string;
+  real: string;
+  rotateAt: number;
+  needsLock: boolean;
+  hasRepoAliases: boolean;
+  options: AuditOptions;
+} {
   if (!lockAbsent) requirePlainLock(lock);
   const folder = dirname(lock);
   const guard = databaseGuard(folder);
@@ -70,6 +77,7 @@ function auditedFolder(
     real,
     rotateAt,
     needsLock,
+    hasRepoAliases: history.hasRepoAliases === true,
     options: {
       repoKey: (name) => history.repoKey(name),
       ttlHours,
@@ -79,15 +87,48 @@ function auditedFolder(
   };
 }
 
+function existsUsage(dir: string): boolean {
+  return readdirSync(dir).some(
+    (entry) =>
+      entry === "ledger.jsonl.usage.jsonl" || entry.startsWith("ledger.jsonl.usage.jsonl.archive-"),
+  );
+}
+
+function checkNoopMigration(real: string, repoKey: (name: string) => string): void {
+  if (rolledUp(real)) deferNow("ledger rollup present");
+  const dir = dirname(real);
+  const name = basename(real);
+  const files = readdirSync(dir)
+    .filter((entry) => entry === name || entry.startsWith(`${name}.archive-`))
+    .sort();
+  for (const entry of files) {
+    const raw = readFileSync(join(dir, entry), "utf8");
+    for (const line of raw.split("\n")) {
+      if (line === "" || line === "\r") continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+      const repo = (parsed as Record<string, unknown>).repo;
+      if (typeof repo === "string" && repoKey(repo) !== repo)
+        deferNow("ledger alias rewrite needs Python");
+    }
+  }
+}
+
 /**
- * `orch.py ledger-check` with `--now`, `--full`, and `--repo`: the read-only audit. Repair,
- * migration, `--repo-dir`, `--ledger`, and a ledger due to rotate defer. When the writers' lock does
- * not exist yet on an active ledger with rotation enabled, it creates the lock just like Python
- * after confirming the audit itself succeeds.
+ * `orch.py ledger-check` with `--now`, `--full`, `--repo`, and no-op `--migrate`. Repair,
+ * alias-rewriting migrations, `--repo-dir`, `--ledger`, and a ledger due to rotate defer. When
+ * the writers' lock does not exist yet on an active ledger with rotation enabled, it creates the
+ * lock just like Python after confirming the audit itself succeeds.
  */
 export function runLedgerCheck(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
     const flags = parseFlags(LEDGER_CHECK, argv);
+    const migrate = flags.has("--migrate");
     const now = auditTime(text(flags, "--now"));
     const repoArg = text(flags, "--repo");
     const folder = dirname(resolve(env.cwd, env.assetsPath));
@@ -98,7 +139,8 @@ export function runLedgerCheck(argv: readonly string[], env: LedgerEnv): LedgerC
     if (env.env === undefined || (lockAbsent && isAbsent(join(folder, "ledger.jsonl")))) {
       if (repoArg !== "") deferNow("repository scope needs Python");
       requireEmptySandbox(env);
-      return handled(0, ["ok: no ledger gaps found"]);
+      const ok = ["ok: no ledger gaps found"];
+      return handled(0, migrate ? ["migrated: 0 row(s)", ...ok] : ok);
     }
     // Days are counted in this process's zone, so the caller's `TZ` must match it.
     if (env.env.TZ !== process.env.TZ) deferNow("TZ differs from process TZ");
@@ -107,10 +149,21 @@ export function runLedgerCheck(argv: readonly string[], env: LedgerEnv): LedgerC
       real,
       rotateAt,
       needsLock,
+      hasRepoAliases,
       options,
     } = auditedFolder(env, env.env, lock, lockAbsent, repoArg);
+    if (migrate && hasRepoAliases) {
+      const repoKey = options.repoKey ?? deferNow("repository key resolver missing");
+      const usage = `${real}.usage.jsonl`;
+      const usageLock = usage + LEDGER_LOCK;
+      if (!isAbsent(usageLock)) requirePlainLock(usageLock);
+      if (hasOddArchive(usage)) deferNow("usage segment name needs Python");
+      checkNoopMigration(real, repoKey);
+      if (existsUsage(dir)) checkNoopMigration(usage, repoKey);
+      withLedgerLock(usage, () => undefined);
+    }
     const lines = auditLines(dir, now, flags.has("--full"), options);
     if (needsLock && lockAbsent) ensureLockBeforeRotate(real, real + LEDGER_LOCK, rotateAt);
-    return handled(0, lines);
+    return handled(0, migrate ? ["migrated: 0 row(s)", ...lines] : lines);
   });
 }

@@ -3,7 +3,7 @@ import { basename } from "node:path";
 import { runDecide } from "../../commands-plans/entry.ts";
 import { parseFlagsWith, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
-import { decisionGate } from "./decide-gate.ts";
+import { decisionGate, plansHaveDecisions } from "./decide-gate.ts";
 import { quoted } from "./hold.ts";
 import * as meta from "./item-meta.ts";
 import { editPlan, locateNamed, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
@@ -91,15 +91,82 @@ function deciding(
   };
 }
 
+function hasDecisions(plan: Pick<Plan, "lines" | "plain" | "span">): boolean {
+  const layout = itemsLayout(plan);
+  if (layout === undefined) return false;
+  if (layout.rows.some((r) => !r.wide)) deferNow("malformed Items table in plan scan");
+  const extra = meta.extraColumns(layout);
+  return layout.rows.some((r) => meta.cellOf(r, extra, "decisions") !== "");
+}
+
+function rejecting(env: PlansEnv, host: Host, item: string) {
+  return (plan: Plan): Edit => {
+    const file = basename(plan.path);
+    if (plan.span === undefined) {
+      const name = meta.shown(file);
+      return {
+        result: handled(1, [
+          `error: plan ${name} has no Current state section`,
+          `action: add a ## Current state section with the Items table to ${name} and rerun decide`,
+        ]),
+      };
+    }
+    if (isClosed(plan))
+      return { result: handled(1, ["action: use an open plan to record the decision"]) };
+    const layout = itemsLayout(plan);
+    const matches = layout === undefined ? [] : layout.rows.filter((r) => r.id === item);
+    const row = matches.length === 1 ? matches[0] : undefined;
+    const match = row === undefined ? null : OWNER.exec(row.owner);
+    if (row === undefined || match === null)
+      return {
+        result: handled(1, [
+          "action: use the ID of an existing item with a valid Needs owner cell",
+        ]),
+      };
+    if (match[2] === undefined && stateKind(row.state, host.folded) !== "needs-owner")
+      return {
+        result: handled(1, ["action: reject advice on an item with an open owner question"]),
+      };
+    if (plansHaveDecisions(env, plan, hasDecisions)) deferNow("decision candidates need Python");
+    return { result: handled(0, ["action: continue with the open owner question"]) };
+  };
+}
+
+function runReject(argv: readonly string[], env: PlansEnv): CommandResult {
+  const pos: string[] = [];
+  for (const token of argv) {
+    if (token === "--reject") continue;
+    if (token === "--source" || token === "--reuse")
+      return handled(1, ["action: pass only a plan and item with decide --reject"]);
+    if (token.startsWith("-")) deferNow("flag with decide --reject needs Python");
+    pos.push(token);
+  }
+  if (pos.length > 2) return handled(1, ["action: pass only a plan and item with decide --reject"]);
+  const [name, item] = pos;
+  if (name === undefined || item === undefined)
+    deferNow("missing plan or item for decide --reject");
+  if (!meta.ITEM_ID.test(item)) return handled(1, ["action: pass an existing item ID"]);
+  const host = itemHost(env);
+  const path = locateNamed(env, name) ?? deferNow("missing plan for decide --reject");
+  try {
+    return editPlan(env, path, rejecting(env, host, item));
+  } catch (error) {
+    if (error instanceof Unsupported) return deferNow("unsupported plan for decide --reject");
+    throw error;
+  }
+}
+
 /**
  * `orch.py decide <plan> <id> <decision> [--source THREAD] [--now ISO]` on an existing open plan
- * with an `Owner thread:`. Defers `--reject`, `--reuse`, missing/invalid targets, closed plans,
- * missing owner threads (all of which record gate holds), and malformed `Decisions` cells.
+ * with an `Owner thread:`, plus `decide --reject <plan> <id>` when no candidate decisions exist.
+ * Defers `--reuse`, missing/invalid targets, closed plans, missing owner threads (all of which
+ * record gate holds), and malformed `Decisions` cells.
  */
 export function runPlansDecide(argv: readonly string[], env: PlansEnv): CommandResult {
   return guarded(() => {
     const rules = meta.argumentRules(env);
     for (const token of argv) rules.token(token);
+    if (argv.includes("--reject")) return runReject(argv, env);
     const [name, item, dec, ...rest] = argv;
     if (
       name === undefined ||
