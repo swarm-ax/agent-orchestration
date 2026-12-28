@@ -66,8 +66,11 @@ function reproducible(env: NodeJS.ProcessEnv, args: readonly string[]): boolean 
   return !values.some((value) => source.lossy(value)) && ![...args, ...values].some(readsStdin);
 }
 
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 const validTimeout = (timeout: number | undefined): boolean =>
-  timeout === undefined || (Number.isInteger(timeout) && timeout >= 0);
+  timeout === undefined ||
+  (Number.isSafeInteger(timeout) && timeout >= 0 && timeout <= MAX_TIMER_MS);
 
 export function runsInProcess(args: readonly string[], call: CliCall = {}): boolean {
   const env = call.env === undefined || call.env === process.env ? hostEnv() : call.env;

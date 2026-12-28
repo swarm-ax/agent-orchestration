@@ -54,10 +54,12 @@ class NoPython extends Error {}
 class Expired extends Error {}
 
 const KILL_GRACE_MS = 500;
-const MAX_TIMER_MS = 2 ** 31 - 1;
 
 const left = (deadline: number | undefined): number | undefined =>
   deadline === undefined ? undefined : deadline - performance.now();
+
+const timedOut = (error: Error | undefined): boolean =>
+  error !== undefined && "code" in error && error.code === "ETIMEDOUT";
 
 function started(args: readonly string[]): ChildProcessWithoutNullStreams {
   try {
@@ -83,8 +85,7 @@ function collected(
     child.stdout.destroy();
     child.stderr.destroy();
   };
-  const timer =
-    budget === undefined ? undefined : setTimeout(expire, Math.min(budget, MAX_TIMER_MS));
+  const timer = budget === undefined ? undefined : setTimeout(expire, budget);
   child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
   child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
   child.stdin.on("error", () => undefined);
@@ -123,16 +124,19 @@ async function bridged(session: Session, argv: readonly string[]): Promise<numbe
 function compared({ runtime, deadline }: Session): NonNullable<WireOptions["python"]> {
   return (argv) => {
     const budget = left(deadline);
+    if (budget !== undefined && budget <= 0) throw new Expired();
     try {
       const done = spawnSync("python3", ["-I", runtime.bridge, "--cli", ...argv], {
         env: process.env,
         input: "",
         maxBuffer: 16 * 1024 * 1024,
-        timeout: budget === undefined ? undefined : Math.max(1, Math.ceil(budget)),
+        ...(budget === undefined ? {} : { timeout: Math.ceil(budget), killSignal: "SIGKILL" }),
       });
+      if (timedOut(done.error)) throw new Expired();
       if (done.error !== undefined || done.status === null) return undefined;
       return { code: done.status, stdout: done.stdout, stderr: done.stderr };
-    } catch {
+    } catch (error) {
+      if (error instanceof Expired) throw error;
       return undefined;
     }
   };
@@ -198,9 +202,8 @@ function subprocess(args: readonly string[], call: CliCall): CliResult {
     timeout: call.timeout,
     encoding: "utf8",
   });
-  const expired =
-    done.error !== undefined && "code" in done.error && done.error.code === "ETIMEDOUT";
-  return { status: expired ? null : done.status, stdout: done.stdout, stderr: done.stderr };
+  const status = timedOut(done.error) ? null : done.status;
+  return { status, stdout: done.stdout, stderr: done.stderr };
 }
 
 export async function runCliInProcess(

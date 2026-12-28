@@ -360,6 +360,32 @@ void test(
   },
 );
 
+void test("a hybrid comparison that ignores SIGTERM is killed at the timeout", async () => {
+  const stubborn = shim("stubborn", `trap '' TERM\nsleep 5\necho > '${join(TEMP, "outlived")}'`);
+  const env = environment({ AO_ENGINE: "hybrid", PATH: stubborn.path });
+  for (const timeout of [350, 2000]) {
+    stubborn.reset();
+    const done = await runCliInProcess(CLASSIFY, { cwd: one, env, timeout });
+    assert.deepEqual(done, { status: null, stdout: "", stderr: "" });
+    assert.equal(existsSync(join(TEMP, "outlived")), false);
+    if (timeout === 350) assert.ok(["", "x\n"].includes(stubborn.runs()), stubborn.runs());
+    else assert.equal(stubborn.runs(), "x\n");
+  }
+});
+
+void test("a timeout past the timer range is left to spawnSync", async () => {
+  const env = environment();
+  assert.equal(runsInProcess(CLASSIFY, { env, timeout: 2 ** 31 - 1 }), !killSwitch);
+  for (const timeout of [2 ** 31, Number.MAX_SAFE_INTEGER + 1])
+    assert.equal(runsInProcess(CLASSIFY, { env, timeout }), false);
+  const wide = await runCliInProcess(CLASSIFY, { cwd: one, env, timeout: 2 ** 31 });
+  assert.deepEqual(wide, cold(CLASSIFY, one, env));
+  const timeout = Number.MAX_SAFE_INTEGER + 1;
+  const refused = { code: "ERR_OUT_OF_RANGE" };
+  assert.throws(() => spawnSync(process.execPath, ["-e", ""], { timeout }), refused);
+  await assert.rejects(runCliInProcess(CLASSIFY, { cwd: one, env, timeout }), refused);
+});
+
 const MARKS: readonly (readonly [string, string])[] = [
   [
     "const runNodePorted = ",
