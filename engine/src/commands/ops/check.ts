@@ -9,7 +9,6 @@ import {
   availablePairs,
   plainCatalog,
   preferenceWarnings,
-  retirementWarnings,
 } from "./check-notes.ts";
 import { alternateCheckAssets, runtimeNotes, type RuntimeOptions } from "./check-runtime.ts";
 import { mapping, pinned } from "./check-yaml.ts";
@@ -29,7 +28,7 @@ const CATALOG_SHA = "82e0c58e3ac6274372b791fc672017bd47925f5fd754a3d979f05dfd7d9
 const EXAMPLE_SHA = "210bc5b2d7dfa7ad90d2e46bbb882f40b99ca742c035099baa140999cadad4f9";
 const FRESH_UNTIL = Date.parse("2026-11-20T00:00:00Z") + 89 * 86_400_000;
 type Yaml = ReturnType<typeof mapping>;
-type Checked = { assets: Yaml; catalog: Yaml; example: Yaml; local: LocalCatalog | undefined };
+type Checked = { assets: Yaml; catalog: Yaml; local: LocalCatalog | undefined };
 type CheckContext = OpsContext & { runtimeOptions?: RuntimeOptions };
 
 /**
@@ -54,7 +53,7 @@ export function checkedAssets(
   const example = pinned("assets/assets.example.yaml", EXAMPLE_SHA, MAX_LIST);
   if (!plainAssets(checked, example, catalog)) deferNow("the assets file needs the full check");
   if (local === undefined && now >= FRESH_UNTIL) deferNow("a catalog index is stale");
-  return { assets, catalog, example, local };
+  return { assets, catalog, local };
 }
 
 function cleanCheck(
@@ -67,7 +66,7 @@ function cleanCheck(
   const now = ctx.now?.() ?? Date.now();
   const path = assetsFile(ctx, flags.get("--assets"));
   const full = fromCwd(ctx.cwd, path);
-  const { assets, catalog, example, local } = checkedAssets(
+  const { assets, catalog, local } = checkedAssets(
     full,
     now,
     on.has("--full"),
@@ -97,7 +96,6 @@ function cleanCheck(
     ...discovery,
     ...(local?.lineage ?? []),
     ...warnings,
-    ...retirementWarnings(assets, example),
     ok,
     ...notes,
   ];

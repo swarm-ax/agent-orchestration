@@ -1,8 +1,6 @@
 // The warnings `check` draws from a host's own preferences: avoided models the catalog does not
 // know, and approvals for providers the assets do not list. An approval Python refuses defers.
-import { isDeepStrictEqual } from "node:util";
-
-import { preference, pyRepr } from "../../core/entry.ts";
+import { pyRepr } from "../../core/entry.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { PROVIDER_ID } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -10,6 +8,7 @@ import { catalogModels } from "../../reviewer-selection/catalog.ts";
 import { Defer, emergencyEfforts, resolveModel } from "../../reviewer-selection/entry.ts";
 import { deferNow } from "../selection/types.ts";
 import { stamped } from "./check-followups.ts";
+import { retirementWarnings } from "./check-prefs.ts";
 
 export { availabilityLines, availableAssets, availablePairs } from "./check-available.ts";
 
@@ -131,32 +130,5 @@ export function preferenceWarnings(
       "warning: approvals reference providers absent from assets: " +
         capped(missing, full).join(", "),
     );
-  return lines;
-}
-
-const retired = [
-  "evidence_store",
-  "ledger.layout",
-  "ledger.usage_rotate_bytes",
-  "ledger.retention_enabled",
-  "ledger.retention_days",
-  "ledger.session_export_skip_ratio",
-  "review.repo_transfers",
-  "rebalance",
-  "release.notify",
-] as const;
-
-/** Called only after the assets pass validation. */
-export function retirementWarnings(assets: YamlMap, example: YamlMap): string[] {
-  // A key the example still ships still acts: warn once the host's value differs from it.
-  const keys = retired.filter((key) => {
-    const value = preference(assets, key);
-    return value !== undefined && !isDeepStrictEqual(value, preference(example, key));
-  });
-  if (keys.length === 0) return [];
-  const names = keys.map((key) => `preferences.${key}`).join(", ");
-  return [
-    "warning: retired keys will stop applying; remove from the assets YAML " +
-      `(and any mapping left empty): ${names}`,
-  ];
+  return [...lines, ...retirementWarnings(assets)];
 }

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
-import type { YamlValue } from "../../core/yaml.ts";
+import { preference } from "../../core/assets.ts";
+import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { validPrefixes } from "../plans/state-prefixes.ts";
 
@@ -190,4 +191,27 @@ export function plainPreferences(
       !key.includes(".") &&
       plainPreferences(item, sample.get(key), path === "" ? key : `${path}.${key}`),
   );
+}
+
+const RETIRED = [
+  "evidence_store",
+  "ledger.layout",
+  "ledger.usage_rotate_bytes",
+  "ledger.retention_enabled",
+  "ledger.retention_days",
+  "ledger.session_export_skip_ratio",
+  "review.repo_transfers",
+  "rebalance",
+  "release.notify",
+] as const;
+
+/** Called only after the assets pass validation. */
+export function retirementWarnings(assets: YamlMap): string[] {
+  const keys = RETIRED.filter((key) => preference(assets, key) !== undefined);
+  if (keys.length === 0) return [];
+  const names = keys.map((key) => `preferences.${key}`).join(", ");
+  return [
+    "warning: retired keys will stop applying; remove from the assets YAML " +
+      `(and any mapping left empty): ${names}`,
+  ];
 }
