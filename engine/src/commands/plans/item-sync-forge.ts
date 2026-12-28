@@ -43,6 +43,57 @@ function addPair(wanted: Wanted, repo: string, n: number): void {
   set.add(n);
 }
 
+function parseRefRange(
+  m: RegExpExecArray,
+  fallback: string | undefined,
+  limit: number,
+): [string, number, number] | undefined {
+  const repo = forgeRepo(m[1] ?? m[2] ?? fallback ?? "");
+  const [low, high] = [m[3] ?? "", m[4] ?? m[3] ?? ""];
+  const [first, last] = [Number(low), Number(high)];
+  if (low.length > 10 || high.length > 10 || repo === undefined) return undefined;
+  if (first < 1 || last < first || last >= 2 ** 31 || last - first >= limit) return undefined;
+  return [repo, first, last];
+}
+
+function collectRowRefs(
+  raw: string,
+  fallback: string | undefined,
+  limit: number,
+  done: boolean,
+  wanted: Wanted,
+  active: Wanted,
+): boolean {
+  let [ok, hasRefs] = [true, false];
+  for (const m of raw.replaceAll(MD_LINK, "$1").matchAll(FORGE_REF)) {
+    const range = parseRefRange(m, fallback, limit);
+    if (range === undefined) {
+      ok = false;
+      continue;
+    }
+    hasRefs = true;
+    const [repo, first, last] = range;
+    for (let n = first; n <= last; n++) {
+      addPair(wanted, repo, n);
+      if (!done) addPair(active, repo, n);
+    }
+  }
+  return !done && (!ok || hasRefs);
+}
+
+function rowDoneFlag(
+  row: Layout["rows"][number],
+  folded: Parameters<typeof stateKind>[1],
+): boolean | undefined {
+  if (!row.wide) return undefined;
+  const kind = stateKind(row.state, folded);
+  if (kind === undefined || kind === "blocked") return undefined;
+  const done = kind === "done" && !DROPPED.test(row.state);
+  if (kind === "done" && !done) return undefined;
+  if (!done && STATE_BLOCKER.test(row.state.replace(WAITING_FOR_REVIEW, ""))) return undefined;
+  return done;
+}
+
 export function collectPlanRefs(
   plan: Plan,
   layout: Layout | undefined,
@@ -55,27 +106,10 @@ export function collectPlanRefs(
   const [wanted, active]: [Wanted, Wanted] = [new Map(), new Map()];
   let incomplete = false;
   for (const row of layout?.rows ?? []) {
-    const kind = stateKind(row.state, folded);
-    const done = kind === "done" && !DROPPED.test(row.state);
-    if (!row.wide || kind === undefined || kind === "blocked" || (kind === "done" && !done))
-      continue;
-    if (!done && STATE_BLOCKER.test(row.state.replace(WAITING_FOR_REVIEW, ""))) continue;
-    let [ok, hasRefs] = [true, false];
-    for (const m of cellOf(row, cols, "ref").replaceAll(MD_LINK, "$1").matchAll(FORGE_REF)) {
-      const repo = forgeRepo(m[1] ?? m[2] ?? fallback ?? "");
-      const [low, high] = [m[3] ?? "", m[4] ?? m[3] ?? ""];
-      const [first, last] = [Number(low), Number(high)];
-      const bad = low.length > 10 || high.length > 10 || repo === undefined;
-      if (bad || first < 1 || last < first || last >= 2 ** 31 || last - first >= limit) ok = false;
-      else {
-        hasRefs = true;
-        for (let n = first; n <= last; n++) {
-          addPair(wanted, repo, n);
-          if (!done) addPair(active, repo, n);
-        }
-      }
-    }
-    if (!done && (!ok || hasRefs)) incomplete = true;
+    const done = rowDoneFlag(row, folded);
+    if (done === undefined) continue;
+    if (collectRowRefs(cellOf(row, cols, "ref"), fallback, limit, done, wanted, active))
+      incomplete = true;
   }
   return { wanted, active, incomplete };
 }

@@ -10,6 +10,8 @@ export const APPROVED_FORGE_CALLERS: Readonly<Record<string, string>> = {
   "src/singleflight/forge-client.ts": "Shared ForgeClient gateway.",
   "src/receipt-head.ts":
     "Legacy gh pr view head verification pending ForgeClient migration (#610).",
+  "src/commands/plans/item-sync-forge.ts":
+    "Synchronous item sync gh api graphql probe matching orch_item_refs.py (defers on returned states; honors PATH stubs).",
 };
 
 export type ForgeCallViolation = {
