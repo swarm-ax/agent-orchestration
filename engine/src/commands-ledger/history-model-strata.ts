@@ -326,7 +326,7 @@ function stratumJson(
   return (
     `{"provider": ${pool}, "model": ${JSON.stringify(rung)}, "effort": ${JSON.stringify(level)}, ` +
     `"complexity": ${JSON.stringify(name(complexity))}, "risk": ${JSON.stringify(name(risk))}, ` +
-    `"n": 0, "n_eff": ${floatRepr(counts?.weight ?? 0)}, "recorded": ${recorded}, "derived": ${derived}, ` +
+    `"n": 0, "n_eff": ${counts === undefined ? "0" : floatRepr(counts.weight)}, "recorded": ${recorded}, "derived": ${derived}, ` +
     `"quality": ${q}, "baseline": ${b}, "delta": ${d}, "raw_mean": null, "raw_cs": [0.0, 1.0], ` +
     `"residual_cs": [0.0, 1.0], "clean": 0, "fixed": 0, "severe": 0, "wall_seconds_median": ${w}, ` +
     `"wall_censored": false, "active_seconds_median": null, "active_known": 0, "tokens_median": null, ` +
