@@ -24,7 +24,9 @@ const MAYBE = pythonRegex(
 );
 /** What `json.loads` may read and `JSON.parse` rejects. */
 const UNLIKE = pythonRegex(String.raw`NaN|Infinity|\x00|^\ufeff`);
-const FUTURE_FORM = pythonRegex(String.raw`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$`);
+const FUTURE_FORM = pythonRegex(
+  String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`,
+);
 const DAY = 86_400;
 
 type Row = Record<string, unknown>;

@@ -69,6 +69,17 @@ const answers: Spec[] = [
     },
   },
   {
+    name: "future backlog events with offsets and fractional seconds",
+    plans: { "simple.md": plan([row("a1", "running")], "Owner thread: owner-1") },
+    home: {
+      "ledger.jsonl": ledger(
+        at("friction", { issue: "acme/widgets#12" }, "2026-03-04T06:06:07.000001+01:00"),
+        at("failure", { issue: "acme/widgets#12" }, "2026-03-04T00:06:08-05:00"),
+        at("complete", { outcome: "failed" }, "2030-01-01T00:00:00+00:00"),
+      ),
+    },
+  },
+  {
     name: "ledger without friction",
     plans: PLANS,
     home: {
@@ -132,6 +143,18 @@ const adversarial: Spec[] = [
     home: {
       "ledger.jsonl": ledger(at("friction", { issue: "acme/widgets#12" }, "2026-03-04T05:06:07Z")),
     },
+    defers: BACKLOG,
+  },
+  {
+    name: "offset local future at the current instant remains deferred",
+    plans: PLANS,
+    home: { "ledger.jsonl": ledger(at("friction", {}, "2026-03-04T06:06:07+01:00")) },
+    defers: BACKLOG,
+  },
+  {
+    name: "offset local future but past UTC remains deferred",
+    plans: PLANS,
+    home: { "ledger.jsonl": ledger(at("failure", {}, "2026-03-04T06:00:00+01:00")) },
     defers: BACKLOG,
   },
   {
