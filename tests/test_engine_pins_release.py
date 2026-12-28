@@ -43,6 +43,7 @@ class EnginePins(unittest.TestCase):
         self.state = dict(repo="acme/widgets", branch="trunk", queue=True, out=lambda line: None, wait_seconds=0)
         self.calls = []
         self.queued = False
+        self.rules = [[{"type": "merge_queue", "parameters": {}}]]
         self.url = ""
         self.changed = False
         self.draft = False
@@ -109,6 +110,8 @@ class EnginePins(unittest.TestCase):
             return 0, self.url
         if argv[1:3] == ["pr", "checks"]:
             return 0, '[{"bucket":"pass"}]'
+        if argv[1:] == ["api", "repos/acme/widgets/rules/branches/trunk", "--paginate", "--slurp"]:
+            return 0, json.dumps(self.rules)
         if argv[1:3] == ["api", "graphql"]:
             if "enqueuePullRequest" in argv[6]:
                 self.queued = True
@@ -304,6 +307,18 @@ class EnginePins(unittest.TestCase):
         self.assertIn(f"{NODE_ASSET}: 1.0.1 SHA-256 {hashlib.sha256(self.node_bytes).hexdigest()}", output)
         self.assertNotIn("pending", output)
         self.assertFalse(any(c[:2] in (["git", "push"], ["gh", "pr"]) for c in self.calls))
+
+    def test_live_rules_select_native_when_no_queue_was_saved(self):
+        self.state["queue"] = False
+        self.publish()
+        self.assertEqual(sum("enqueuePullRequest" in " ".join(c) for c in self.calls), 1)
+
+    def test_no_live_queue_fails_closed_without_auto_merge(self):
+        self.rules = []
+        with self.assertRaisesRegex(ValueError, "no merge_queue rule.*action:.*gh api repos/acme/widgets/rules"):
+            self.publish()
+        self.assertFalse(self.queued)
+        self.assertFalse(any(c[:3] == ["gh", "pr", "merge"] for c in self.calls))
 
     def test_reject_changed_pin_pr_head(self):
         self.changed = True
