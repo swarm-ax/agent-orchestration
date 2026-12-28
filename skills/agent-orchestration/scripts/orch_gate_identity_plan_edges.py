@@ -508,6 +508,13 @@ def evaluate_plan_refsw(
     if not matches:
         return _plan_refsw_miss(c, reader, exclusion or "no_matching_plan", current)
 
+    chain = sorted(matches, key=lambda p: (p.position or 0, p.stream_index))
+    if len({(p.canonical_project, p.local_id, p.base) for p in chain}) == 1 and all(
+        _plan_is_ancestor(prev.head, curr.head, lineage) for prev, curr in zip(chain, chain[1:])
+    ):
+        bound = [p for p in chain if binding is not None and p.scope_digest == binding.scope_digest]
+        matches = bound if len(bound) == 1 else chain[-1:]
+
     if len(matches) > 1:
         plan = matches[0]
         conflict = c.LabelConflict(req_proj or plan.canonical_project, plan.canonical_project)

@@ -434,7 +434,6 @@ class PlanRefSwLinearScopeCollapseTests(unittest.TestCase):
         self.assertEqual(self.evaluate(repeated, digest="dup").plan_scope.head, SHA_H2)
 
     def test_divergent_heads_stay_ambiguous(self):
-        # Two heads off the same base, both reaching the requested head through a merge.
         lineage = ((SHA_B, SHA_H), (SHA_B, SHA_SIB), (SHA_H, SHA_F), (SHA_SIB, SHA_F))
         impl_h, review_h, impl_sib, _ = self.history(
             ("EX-7", SHA_H, "d1", "checkout"), ("EX-7", SHA_SIB, "d2", "checkout"),
@@ -451,7 +450,6 @@ class PlanRefSwLinearScopeCollapseTests(unittest.TestCase):
                 self.assert_ambiguous(self.evaluate(entries, digest="d1"))
 
     def test_different_base_stays_ambiguous(self):
-        # Candidate matching already filters on base, so inject the pair to pin the collapse guard itself.
         first, second, _ = plan_mod.index_plan_scopes(c, self.linear(), lineage=LINEAGE_MAIN)
         pair = [first, replace(second, base=SHA_B2)]
         with mock.patch.object(plan_mod, "_plan_match_candidates", return_value=(pair, None)):
