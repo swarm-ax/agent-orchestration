@@ -196,6 +196,7 @@ else if (cmd === "bench") process.stdout.write(JSON.stringify({ samples: Array(1
   if (options.realNativeBuild === true) {
     for (const file of [
       "native-build.ts",
+      "native-build-cache.ts",
       "build-identity.ts",
       "engine-source-hash.ts",
       "build-node-bundle.ts",
