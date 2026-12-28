@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -72,10 +80,25 @@ mkdirSync(bin);
 writeFileSync(join(bin, "gh"), "#!/bin/sh\nexit 1\n");
 chmodSync(join(bin, "gh"), 0o755);
 
+const isAbsent = (path: string): boolean => {
+  try {
+    lstatSync(path);
+    return false;
+  } catch {
+    return true;
+  }
+};
+// `pnpm exec` prepends `engine/node_modules/.bin`, which contains `swarmready` and would trigger
+// `plan close`'s intentional `an evidence store may be on PATH` deferral.
+const cleanPath = (process.env.PATH ?? "")
+  .split(":")
+  .filter((dir) => dir !== "" && isAbsent(join(dir, "swarmready")))
+  .join(":");
+
 // The engine runs in this process and Python in a child: both must see exactly this environment, so
 // the runner's own thread, settings and `TZ` variables are removed here, not only from the child's.
 const env: Record<string, string> = {
-  PATH: `${bin}:${process.env.PATH ?? ""}`,
+  PATH: `${bin}:${cleanPath}`,
   HOME: home,
   XDG_STATE_HOME: join(home, ".local/state"),
   XDG_CONFIG_HOME: join(home, ".config"),

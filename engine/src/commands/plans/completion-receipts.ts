@@ -104,7 +104,21 @@ export function retireDispatches(
   for (const [key, record] of Object.entries(book)) {
     if (items.has(record.item) && record.thread === undefined && record.retired === undefined) {
       unsettled.add(record.item);
-      entries.push([key, { ...record, retired: "item closed" }]);
+      entries.push([
+        key,
+        {
+          item: record.item,
+          thread: record.thread,
+          step: record.step,
+          state: record.state,
+          harness: record.harness,
+          repo: record.repo,
+          run: record.run,
+          target: record.target,
+          applied: record.applied,
+          retired: "item closed",
+        },
+      ]);
     } else {
       entries.push([key, record]);
     }

@@ -120,9 +120,8 @@ export const planCases: Spec[] = [
     [["plan", "close", "p.md", ...CLOSE]],
     { work: P },
   ),
-  dfr(
+  mut(
     "plan close with an unsettled dispatch receipt beside the plan",
-    "dispatch receipts or the forge cache present",
     [["plan", "close", "p.md", ...CLOSE]],
     {
       work: {
@@ -131,6 +130,7 @@ export const planCases: Spec[] = [
           [`launch-${"0".repeat(32)}`]: { item: "a", step: "review", state: "pending" },
         }),
       },
+      wrote: "item closed",
     },
   ),
   dfr(
