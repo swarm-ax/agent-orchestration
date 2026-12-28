@@ -130,6 +130,11 @@ const refused: Case[] = [
     assets: "preferences:\n  ledger:\n    repo_aliases:\n      r: s\n",
   },
   {
+    name: "a paused plan beside a ref mismatch",
+    ref: "#6",
+    plans: { "p.md": '# P\n\n## Current state\n<!-- orch:paused {"plan":"wait"} -->\n' },
+  },
+  {
     name: "a ref mismatch beside unrelated rows and ignored events",
     ref: "#6",
     ledger: [
@@ -359,11 +364,6 @@ const deferred: Case[] = [
     name: "an encoded label on another ledger row",
     ref: "#6",
     ledger: [{ event: "select", run_id: "x3", repo: "r", ref: "r#%36", ts: NOW }],
-  },
-  {
-    name: "a paused plan beside a ref mismatch",
-    ref: "#6",
-    plans: { "p.md": '# P\n\n## Current state\n<!-- orch:paused {"plan":"wait"} -->\n' },
   },
   {
     name: "a reviewed range",
