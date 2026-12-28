@@ -119,7 +119,7 @@ class EnginePublish(unittest.TestCase):
         self.assertEqual(self.verify.count("if: steps.release.outputs.build == 'true'"), 5)
 
     def test_skip_and_probe_errors(self):
-        self.assertIn("LIVE_PUBLISH: ${{ vars.ENGINE_PUBLISH_LIVE }}", self.verify)
+        self.assertIn("LIVE_PUBLISH: ${{ vars.ENGINE_PUBLISH_LIVE == 'true' }}", self.verify)
         script = """
 node() {
   if [[ $1 != --input-type=module ]]; then echo "$SOURCE_HASH"

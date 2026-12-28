@@ -36,7 +36,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BEFORE_SHA: ${{ github.event.before }}
-          LIVE_PUBLISH: ${{ vars.ENGINE_PUBLISH_LIVE }}
+          LIVE_PUBLISH: ${{ vars.ENGINE_PUBLISH_LIVE == 'true' }}
         run: |
           source_hash=$(node engine/tooling/build-identity.ts)
           [[ "$source_hash" =~ ^[0-9a-f]{64}$ ]]
