@@ -13,7 +13,7 @@ import {
   handled,
   type readArgs,
 } from "./result.ts";
-import { finalSlot, mismatchedImplementerRange, shadowOf } from "./verdict-final.ts";
+import { finalSlot, mismatchedImplementerRange, otherRef, shadowOf } from "./verdict-final.ts";
 import { budgetOptions, hasGateIndex, requireNoHold } from "./verdict-holds.ts";
 import { type FileObservation, observationAdvisory, verified } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
@@ -169,6 +169,8 @@ export function runVerdict(
   hooks?: DispatchHooks,
 ): DispatchResult {
   try {
+    const refMismatch = otherRef(first.args, first.accepted, env);
+    if (refMismatch !== undefined) return refMismatch;
     const rangeMismatch = mismatchedImplementerRange(first.args, first.accepted, env);
     if (rangeMismatch !== undefined) return rangeMismatch;
     const initial = decide(first.args, first.accepted, env, first.file);
