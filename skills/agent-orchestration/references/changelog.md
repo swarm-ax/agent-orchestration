@@ -1,5 +1,18 @@
 # Orchestrator changelog
 
+## 0.149.2
+
+- Add parity helpers for board friction signals and backlog observation notes.
+- Handle shorthand receipt scope refusals alongside plainly non-controlling reports from other repositories.
+- Accept the global `--full` switch in dispatch-check refusal paths.
+- Handle missing launch specs for supported launch options without writing files, preserving Python's output streams.
+- Pin the verified engine 0.149.1 binaries and Node 26 bundle.
+- Add `land-check --plan-ref LABEL`: with a live `--adapter`, land a change on the reviews recorded under its local plan label when the reviewed base and head match the live change exactly. A wrong, ambiguous or outdated label holds.
+- Name the runnable `land-check --plan-ref` command when a reviewed local plan overlaps the change.
+- Carry the plan's whole review history to its change, so a `close-and-redesign` or `ask` cap decision or an open finding on an earlier base still blocks.
+- Clarify the review reference for independent slices.
+- Answer `select` natively when the only other rows under the number are shadow-marked own picks or another repository's unclaimed work, with no review round or cap decision.
+
 ## 0.149.1
 
 - Fix dispatch-check unnecessarily deferring bare issue and pull request references when paused plans concern unrelated references.
