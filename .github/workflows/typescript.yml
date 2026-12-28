@@ -10,9 +10,21 @@ on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
   workflow_dispatch:
+  # Batch validation (land queue). Inside a call, github.event_name and github.sha are the caller's;
+  # inputs.base_sha != '' identifies a batch, which is validated like a merge_group candidate.
+  workflow_call:
+    inputs:
+      base_sha:
+        description: The origin/main commit that the whole batch is compared against
+        required: true
+        type: string
+      head_sha:
+        description: The batch merge commit to check out and validate
+        required: true
+        type: string
 
 concurrency:
-  group: typescript-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: typescript-${{ github.event_name }}-${{ inputs.head_sha || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -30,9 +42,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: validation-source
-        if: runner.os == 'Linux' && github.event_name == 'merge_group'
+        # A batch never reuses a marker: a pull request's run does not prove the combined tree against base_sha.
+        if: runner.os == 'Linux' && github.event_name == 'merge_group' && inputs.base_sha == ''
         continue-on-error: true
         with:
+          ref: ${{ inputs.head_sha }}
           fetch-depth: 0
           persist-credentials: false
           path: .validation-source
@@ -54,12 +68,34 @@ jobs:
       - name: Check out full suite source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.prior-validation.outputs.verified != 'true'
-        with: { fetch-depth: 0, persist-credentials: false }
+        with: { ref: "${{ inputs.head_sha }}", fetch-depth: 0, persist-credentials: false }
+      # The workflow_ref clause also catches a call whose inputs are both empty, which would validate the caller's commit.
+      - name: Verify the batch candidate
+        if: inputs.base_sha != '' || inputs.head_sha != '' || !contains(github.workflow_ref, '/.github/workflows/typescript.yml@')
+        env:
+          BATCH_BASE: ${{ inputs.base_sha }}
+          BATCH_HEAD: ${{ inputs.head_sha }}
+          SOURCE: ${{ steps.prior-validation.outputs.verified == 'true' && '.validation-source' || '.' }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "::error::A pull_request caller would select partial suites. Call this workflow from workflow_dispatch or schedule."
+            exit 1
+          fi
+          for sha in "$BATCH_BASE" "$BATCH_HEAD"; do
+            if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::base_sha and head_sha must be full lowercase commit SHAs."
+              exit 1
+            fi
+          done
+          if [ "$(git -C "$SOURCE" rev-parse HEAD)" != "$BATCH_HEAD" ]; then
+            echo "::error::The checkout is not the batch candidate $BATCH_HEAD."
+            exit 1
+          fi
       - name: Find the diff base
         id: diff-base
         if: steps.prior-validation.outputs.verified != 'true'
         env:
-          EVENT_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
+          EVENT_BASE: ${{ inputs.base_sha || github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
         run: python3 -I tools/ci_diff_base.py
       - name: Check whether the candidate changes suite paths
         id: changes
@@ -328,7 +364,7 @@ jobs:
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0, persist-credentials: false }
+        with: { ref: "${{ inputs.head_sha }}", fetch-depth: 0, persist-credentials: false }
       - &node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -359,7 +395,7 @@ jobs:
       - &install
         run: bash ../scripts/worktree-setup.sh
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        if: steps.pnpm-cache.outputs.cache-hit != 'true' && (github.event_name == 'merge_group' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
+        if: steps.pnpm-cache.outputs.cache-hit != 'true' && inputs.base_sha == '' && (github.event_name == 'merge_group' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
         with: *pnpm-cache
       - name: Check vendored CI recovery
         id: ci-recovery
@@ -372,13 +408,18 @@ jobs:
         id: diff-base
         working-directory: .
         env:
-          EVENT_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
+          EVENT_BASE: ${{ inputs.base_sha || github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
         run: python3 -I tools/ci_diff_base.py
       - name: Ratchet Oxlint configuration
         id: oxlint
         env:
           CANDIDATE_BASE: ${{ steps.diff-base.outputs.sha }}
+          BATCH_BASE: ${{ inputs.base_sha }}
         run: |
+          if [ -n "$BATCH_BASE" ] && { [ "$CANDIDATE_BASE" != "$BATCH_BASE" ] || [[ ! "$BATCH_BASE" =~ ^[0-9a-f]{40}$ ]]; }; then
+            echo "::error::A batch must be compared against its base_sha, not '$CANDIDATE_BASE'."
+            exit 1
+          fi
           if [ -z "$CANDIDATE_BASE" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             CANDIDATE_BASE=$(git -C .. rev-parse HEAD~1 2>/dev/null || git -C .. rev-parse HEAD)
           fi
@@ -414,7 +455,7 @@ jobs:
       - name: Select process test shards
         id: process-selection
         env:
-          EVENT_NAME: ${{ github.event_name }}
+          EVENT_NAME: ${{ inputs.base_sha != '' && 'merge_group' || github.event_name }}
           CANDIDATE_BASE: ${{ steps.diff-base.outputs.sha }}
         run: pnpm exec node tooling/select-process-tests.ts --event "$EVENT_NAME" --base "$CANDIDATE_BASE" --github-output "$GITHUB_OUTPUT"
 
@@ -572,7 +613,7 @@ jobs:
           RUN_REFERENCES: ${{ needs.ts-selection.outputs.run_references }}
           PROCESS_SHARDS: ${{ needs.ts-unit-and-gates.outputs.process_shards }}
           PROCESS_FULL: ${{ needs.ts-unit-and-gates.outputs.process_full }}
-          EVENT_NAME: ${{ github.event_name }}
+          EVENT_NAME: ${{ inputs.base_sha != '' && 'merge_group' || github.event_name }}
         run: |
           case "$RUN_SUITE/$RUN_REFERENCES" in
             true/false)
@@ -656,11 +697,11 @@ jobs:
           OUTCOME: ${{ needs.ts-unit-and-gates.outputs.comments }}
         run: test "$OUTCOME" = success
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.ts-selection.outputs.run_suite == 'true' && needs.ts-unit-and-gates.outputs.process_full == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
-        with: { fetch-depth: 0, persist-credentials: false }
+        if: needs.ts-selection.outputs.run_suite == 'true' && needs.ts-unit-and-gates.outputs.process_full == 'true' && inputs.base_sha == '' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        with: { ref: "${{ inputs.head_sha }}", fetch-depth: 0, persist-credentials: false }
       - name: Compute validation marker
         id: validation-key
-        if: runner.os == 'Linux' && needs.ts-selection.outputs.run_suite == 'true' && needs.ts-unit-and-gates.outputs.process_full == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        if: runner.os == 'Linux' && needs.ts-selection.outputs.run_suite == 'true' && needs.ts-unit-and-gates.outputs.process_full == 'true' && inputs.base_sha == '' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         continue-on-error: true
         env:
           BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}

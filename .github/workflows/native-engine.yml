@@ -5,19 +5,32 @@ on:
     types: [opened, reopened, synchronize, ready_for_review]
   push:
     branches: [main]
+  # Batch validation (land queue). Inside a call, github.event_name and github.sha are the caller's;
+  # inputs.base_sha != '' identifies a batch, which is validated like a merge_group candidate.
+  workflow_call:
+    inputs:
+      base_sha:
+        description: The origin/main commit that the whole batch is compared against
+        required: true
+        type: string
+      head_sha:
+        description: The batch merge commit to check out and validate
+        required: true
+        type: string
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: native-engine-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: native-engine-${{ github.workflow }}-${{ github.event_name }}-${{ inputs.head_sha || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
   NATIVE_CACHE_WRITE: >-
-    ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-        (github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main') }}
+    ${{ inputs.base_sha == '' &&
+        ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+        (github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main')) }}
 
 jobs:
   native-selection:
@@ -30,9 +43,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: validation-source
-        if: runner.os == 'Linux' && (github.event_name == 'merge_group' || github.event_name == 'push')
+        # A batch never reuses a marker: a pull request's run does not prove the combined tree against base_sha.
+        if: runner.os == 'Linux' && (github.event_name == 'merge_group' || github.event_name == 'push') && inputs.base_sha == ''
         continue-on-error: true
         with:
+          ref: ${{ inputs.head_sha }}
           fetch-depth: 0
           persist-credentials: false
           path: .validation-source
@@ -70,13 +85,36 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.prior-validation.outputs.verified != 'true'
         with:
+          ref: ${{ inputs.head_sha }}
           fetch-depth: 0
           persist-credentials: false
+      # The workflow_ref clause also catches a call whose inputs are both empty, which would validate the caller's commit.
+      - name: Verify the batch candidate
+        if: inputs.base_sha != '' || inputs.head_sha != '' || !contains(github.workflow_ref, '/.github/workflows/native-engine.yml@')
+        env:
+          BATCH_BASE: ${{ inputs.base_sha }}
+          BATCH_HEAD: ${{ inputs.head_sha }}
+          SOURCE: ${{ steps.prior-validation.outputs.verified == 'true' && '.validation-source' || '.' }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "::error::A pull_request caller would select partial suites. Call this workflow from workflow_dispatch or schedule."
+            exit 1
+          fi
+          for sha in "$BATCH_BASE" "$BATCH_HEAD"; do
+            if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::base_sha and head_sha must be full lowercase commit SHAs."
+              exit 1
+            fi
+          done
+          if [ "$(git -C "$SOURCE" rev-parse HEAD)" != "$BATCH_HEAD" ]; then
+            echo "::error::The checkout is not the batch candidate $BATCH_HEAD."
+            exit 1
+          fi
       - name: Find the diff base
         id: diff-base
         if: steps.prior-validation.outputs.verified != 'true'
         env:
-          EVENT_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
+          EVENT_BASE: ${{ inputs.base_sha || github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
         run: python3 -I tools/ci_diff_base.py
       - name: Check whether the candidate changes suite paths
         id: changes
@@ -388,7 +426,7 @@ jobs:
         id: hash-node
         if: >-
           steps.changes.outputs.run_suite == 'true' &&
-          (github.event_name == 'merge_group' || github.event_name == 'push') &&
+          (github.event_name == 'merge_group' || github.event_name == 'push' || inputs.base_sha != '') &&
           steps.diff-base.outputs.sha != ''
         continue-on-error: true
         with:
@@ -439,7 +477,7 @@ jobs:
       NATIVE_TARGET: linux-x64-gnu
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0, persist-credentials: false }
+        with: { ref: "${{ inputs.head_sha }}", fetch-depth: 0, persist-credentials: false }
       - name: Fetch mixed-process test base
         run: git cat-file -e 84bf832b1691a8b70328ddc67e1972a7232c2dac || git fetch --no-tags --depth=1 origin 84bf832b1691a8b70328ddc67e1972a7232c2dac
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -667,20 +705,20 @@ jobs:
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: marker-checkout
-        if: needs.native-selection.outputs.run_suite == 'true' && needs.native-selection.outputs.run_host == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        if: needs.native-selection.outputs.run_suite == 'true' && needs.native-selection.outputs.run_host == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && inputs.base_sha == ''
         continue-on-error: true
         timeout-minutes: 2
-        with: { fetch-depth: 0, persist-credentials: false }
+        with: { ref: "${{ inputs.head_sha }}", fetch-depth: 0, persist-credentials: false }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: marker-python
-        if: needs.native-selection.outputs.run_suite == 'true' && needs.native-selection.outputs.run_host == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && steps.marker-checkout.outcome == 'success'
+        if: needs.native-selection.outputs.run_suite == 'true' && needs.native-selection.outputs.run_host == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && inputs.base_sha == '' && steps.marker-checkout.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 2
         with:
           python-version: "3.12"
       - name: Compute validation marker
         id: validation-key
-        if: needs.native-selection.outputs.run_suite == 'true' && needs.native-selection.outputs.run_host == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && steps.marker-python.outcome == 'success'
+        if: needs.native-selection.outputs.run_suite == 'true' && needs.native-selection.outputs.run_host == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && inputs.base_sha == '' && steps.marker-python.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 1
         env:
