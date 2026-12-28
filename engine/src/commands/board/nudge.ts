@@ -2,12 +2,12 @@
 // `_board_nudges`, and `board-nudge` quality-claim rows). Isolated module ready to wire into
 // `board.ts` / `board-view.ts` once Lane 4's board PRs land.
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
-import { basename, join, relative, resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { trimNoBom } from "../../plan-catalog/queries.ts";
 import { CAP, more, parseInstant, pyDumps, shellQuote, shown } from "../../supervision/text.ts";
+import { pyIsPrintable, pyNonblank } from "../landing/forge/forge-text.ts";
 import { deferNow } from "../selection/types.ts";
 import { isMap, own, type Json } from "./listing.ts";
 import * as lock from "./owner-lock.ts";
@@ -18,12 +18,10 @@ export const BOARD_NUDGE_NOTE = "board nudge state unreadable; repair it before 
 export const BOARD_NUDGE_ERROR = "restore access to valid board nudge state";
 
 const DAY = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
-const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
-const FRACTION = pythonRegex(String.raw`\.[0-9]+(?=(?:Z|[+-]))`);
 const MISSING_STATE = '{"days": {}}';
 const RESERVED_SUBCOMMANDS = new Set(["sync", "handoff", "ready", "lifecycle"]);
 
-export type NudgeReason = "lag" | "stale";
+type NudgeReason = "lag" | "stale";
 export type NudgePlan = {
   name: string;
   stale: boolean;
@@ -75,18 +73,22 @@ function realpathOrDefer(path: string, reason: string): string {
   }
 }
 
-/** `_nudge_day`: UTC calendar date of `nowIso`; non-UTC timezones defer to Python. */
-export function nudgeDay(nowIso: string, timezone = "UTC"): string {
-  if (timezone !== "UTC") deferNow("board.nudge_timezone needs Python");
+function utcIso(nowIso: string): string {
   const instant = parseInstant(nowIso);
   if (instant === undefined || !instant.offset) deferNow("nudge timestamp needs Python");
   const iso = new Date(Math.floor(instant.micros / 1000)).toISOString();
-  if (iso.length !== 24) deferNow("nudge timestamp needs Python");
-  return iso.slice(0, 10);
+  if (iso.length !== 24 || iso.startsWith("0000-")) deferNow("nudge timestamp needs Python");
+  return iso.slice(0, 19) + "+00:00";
+}
+
+/** `_nudge_day`: UTC calendar date of `nowIso`; non-UTC timezones and year 0000 defer. */
+export function nudgeDay(nowIso: string, timezone = "UTC"): string {
+  if (timezone !== "UTC") deferNow("board.nudge_timezone needs Python");
+  return utcIso(nowIso).slice(0, 10);
 }
 
 /** `_item_action_path`: relative path from `cwd` matching Python's `os.path.relpath`. */
-export function itemActionPath(value: string, cwd: string): string {
+function itemActionPath(value: string, cwd: string): string {
   if (value.startsWith("~")) deferNow("home path needs Python");
   const rel = relative(cwd, resolve(cwd, value));
   return rel === "" ? "." : rel;
@@ -120,7 +122,9 @@ function itemSyncCommand(planPath: string, ctx: NudgeCommandContext): string {
   if (ctx.plansDir !== undefined) out.push("--plans-dir", itemActionPath(ctx.plansDir, ctx.cwd));
   const slug = base.endsWith(".md") ? base.slice(0, -3) : base;
   const realPlan = realpathOrDefer(planPath, "plan path needs Python");
-  const realDefault = realpathOrDefer(join(ctx.pdir, slug + ".md"), "plan path needs Python");
+  const cwdCollision = join(ctx.cwd, slug);
+  const defaultPath = existsSync(cwdCollision) ? cwdCollision : join(ctx.pdir, slug + ".md");
+  const realDefault = realpathOrDefer(defaultPath, "plan path needs Python");
   const usePath =
     RESERVED_SUBCOMMANDS.has(slug) || slug.startsWith("-") || realDefault !== realPlan;
   const rel = usePath ? itemActionPath(planPath, ctx.cwd) : slug;
@@ -129,7 +133,7 @@ function itemSyncCommand(planPath: string, ctx: NudgeCommandContext): string {
 }
 
 /** `_plan_refresh_action`: the exact `run ...` or `record the current state...` clause. */
-export function planRefreshAction(
+function planRefreshAction(
   planPath: string,
   reason: NudgeReason,
   ctx: NudgeCommandContext,
@@ -175,7 +179,7 @@ function validateBoardState(loaded: unknown, path: string): BoardStateRead {
   if (!isMap(loaded)) return { kind: "invalid", message: `repair invalid days value in ${path}` };
   const days = own(loaded, "days");
   if (!isMap(days)) return { kind: "invalid", message: `repair invalid days value in ${path}` };
-  const out: Record<string, string> = {};
+  const out = Object.create(null) as Record<string, string>;
   for (const [key, value] of Object.entries(days)) {
     if (typeof value !== "string" || !DAY.test(value))
       return { kind: "invalid", message: `repair invalid days value in ${path}` };
@@ -222,13 +226,13 @@ export function buildBoardNudgeClaimRows(
   namespaceOverride?: string,
 ): NudgeClaimRow[] {
   const namespace =
-    namespaceOverride ?? realpathOrDefer(statePath, "nudge state path needs Python");
-  const rawTs = nowIso.replace(FRACTION, "");
-  const ts = rawTs.endsWith("Z") ? rawTs.slice(0, -1) + "+00:00" : rawTs;
+    namespaceOverride ??
+    join(realpathOrDefer(dirname(statePath), "nudge state path needs Python"), basename(statePath));
+  const ts = utcIso(nowIso);
   const seen = new Set<string>();
   const rows: NudgeClaimRow[] = [];
   for (const candidate of emitted) {
-    if (trimNoBom(candidate.thread) === "" || !PRINTABLE.test(candidate.thread)) continue;
+    if (!pyNonblank(candidate.thread) || !pyIsPrintable(candidate.thread)) continue;
     const identity = sha256(candidate.thread);
     const claim = sha256(pyDumps([namespace, "board-nudge", identity, candidate.name, day]));
     if (seen.has(claim)) continue;
@@ -263,15 +267,24 @@ function claimBoardNudges(
 ): NudgeResult {
   const flock = lock.findFlock();
   lock.checkLockFile(path + ".lock");
-  const [out, raw] = [
-    { emitted: [] as NudgeCandidate[], extra: 0, invalid: false },
-    readState(path, MISSING_STATE),
-  ];
+  const raw = readState(path, MISSING_STATE);
   const initial = parseBoardStateText(raw.text, path);
   if (initial.kind === "invalid") {
     lock.touchLock(flock, path + ".lock");
     return { kind: "error", action: BOARD_NUDGE_ERROR };
   }
+  const wantQuality = qualityLedger !== undefined && nowIso !== undefined;
+  const namespace = wantQuality
+    ? (qualityLedger.namespace ??
+      join(realpathOrDefer(dirname(path), "nudge state path needs Python"), basename(path)))
+    : undefined;
+  const out = {
+    emitted: [] as NudgeCandidate[],
+    extra: 0,
+    invalid: false,
+    note: undefined as string | undefined,
+    appendedKey: undefined as string | undefined,
+  };
   const err = lock.casCommit(
     flock,
     path,
@@ -285,7 +298,16 @@ function claimBoardNudges(
       out.emitted = next.emitted;
       out.extra = next.extra;
       if (out.emitted.length === 0) return undefined;
-      const nextDays: Json = { ...validated.days };
+      if (wantQuality && namespace !== undefined) {
+        const key = out.emitted.map((c) => c.name).join("\0");
+        if (out.appendedKey !== key) {
+          const rows = buildBoardNudgeClaimRows(path, out.emitted, nowIso, day, namespace);
+          if (rows.length > 0) out.note = qualityLedger.append(rows);
+          out.appendedKey = key;
+        }
+      }
+      const nextDays = Object.create(null) as Json;
+      for (const [k, v] of Object.entries(validated.days)) nextDays[k] = v;
       for (const candidate of out.emitted) nextDays[candidate.name] = day;
       return lock.pyJson({ ...validated.state, days: nextDays }) + "\n";
     },
@@ -293,12 +315,7 @@ function claimBoardNudges(
   );
   if (out.invalid) return { kind: "error", action: BOARD_NUDGE_ERROR };
   if (err !== undefined) return { kind: "error", action: err };
-  let note: string | undefined;
-  if (out.emitted.length > 0 && qualityLedger !== undefined && nowIso !== undefined) {
-    const rows = buildBoardNudgeClaimRows(path, out.emitted, nowIso, day, qualityLedger.namespace);
-    if (rows.length > 0) note = qualityLedger.append(rows);
-  }
-  return { kind: "ok", nudges: out.emitted, extra: out.extra, note };
+  return { kind: "ok", nudges: out.emitted, extra: out.extra, note: out.note };
 }
 
 /** `_board_nudges`: filter unclaimed nudges; when `claim` is true, persist atomically under flock. */

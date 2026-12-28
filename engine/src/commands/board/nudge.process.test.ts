@@ -120,14 +120,16 @@ print(json.dumps(got))
 void test("readBoardNudgeState handles missing, valid, and malformed state", () => {
   withTmp((dir) => {
     const path = join(dir, NUDGE_STATE);
-    assert.deepEqual(readBoardNudgeState(path), { state: { days: {} }, days: {} });
+    const missing = readBoardNudgeState(path);
+    assert.deepEqual(missing.state, { days: {} });
+    assert.deepEqual({ ...missing.days }, {});
 
     writeFileSync(
       path,
       JSON.stringify({ days: { alpha: "2026-12-27" }, owner_questions: { t: {} } }),
     );
     const loaded = readBoardNudgeState(path);
-    assert.deepEqual(loaded.days, { alpha: "2026-12-27" });
+    assert.deepEqual({ ...loaded.days }, { alpha: "2026-12-27" });
     assert.deepEqual(loaded.state, { days: { alpha: "2026-12-27" }, owner_questions: { t: {} } });
 
     writeFileSync(path, "{bad");
@@ -302,4 +304,114 @@ void test("nudgeDecisionPart and formatNudgeLines match display contract", () =>
   const full = formatNudgeLines(many, 0, true);
   assert.equal(full.length, CAP + 2);
   assert.equal(full[0], "  action: nudge t0");
+});
+
+void test("data-loss: deferral in quality append leaves nudge unclaimed", () => {
+  withTmp((dir) => {
+    const path = join(dir, NUDGE_STATE);
+    const candidates = [
+      { name: "alpha", key: "k1", thread: "t1", reason: "stale" as const, action: "action: a" },
+    ];
+    assert.throws(
+      () =>
+        boardNudges(candidates, "2026-12-28", dir, true, undefined, "2026-12-28T12:00:00Z", {
+          append: () => {
+            throw new Error("simulated defer");
+          },
+        }),
+      (err: Error) => err.message.includes("simulated defer"),
+    );
+    assert.equal(existsSync(path), false);
+  });
+});
+
+void test("__proto__ plan key is stored safely and not re-claimed", () => {
+  withTmp((dir) => {
+    const path = join(dir, NUDGE_STATE);
+    const day = "2026-12-28";
+    const candidates = [
+      { name: "__proto__", key: "k1", thread: "t1", reason: "stale" as const, action: "action: a" },
+    ];
+    const first = boardNudges(candidates, day, dir, true, undefined);
+    assert.equal(first.kind, "ok");
+    assert.equal(first.nudges.length, 1);
+    const raw = readFileSync(path, "utf8");
+    assert.equal(raw.includes('"__proto__": "2026-12-28"'), true);
+
+    const second = boardNudges(candidates, day, dir, true, undefined);
+    assert.deepEqual(second, { kind: "ok", nudges: [], extra: 0, note: undefined });
+  });
+});
+
+void test("sync action path collision matches Python parity", () => {
+  withTmp((dir) => {
+    const pdir = join(dir, "plans");
+    const assets = join(dir, "assets.yaml");
+    const defaultAssets = join(dir, "default-assets.yaml");
+    assert.equal(spawnSync("mkdir", ["-p", pdir]).status, 0);
+    writeFileSync(assets, "preferences: {}\n");
+    writeFileSync(defaultAssets, "preferences: {}\n");
+    writeFileSync(join(pdir, "alpha.md"), "# alpha\n");
+    // Collision file in cwd forces `plans/alpha.md` instead of bare `alpha`.
+    writeFileSync(join(dir, "alpha"), "collision\n");
+
+    const ctx: NudgeCommandContext = {
+      cwd: dir,
+      pdir,
+      assetsPath: assets,
+      defaultAssetsPath: defaultAssets,
+    };
+    const plans: NudgePlan[] = [{ name: "alpha", stale: false, lagCount: 1, owningThread: "t1" }];
+    const day = nudgeDay("2026-12-28T12:00:00Z");
+    const ts = nudgeCandidates(plans, day, ctx);
+    assert.equal(ts[0]?.action.includes("orch.py item sync plans/alpha.md"), true);
+
+    const py = pyEval(
+      `
+import json, os, sys
+from types import SimpleNamespace
+import orch_core as core, orch_board as board
+data = json.loads(sys.stdin.read())
+os.chdir(data["cwd"])
+a = SimpleNamespace(assets=data["assets"], repo=None, plans_dir=None, current_harness=None)
+plans = {p["name"]: {"stale": p["stale"], "lag_count": p["lagCount"], "owning_thread": p["owningThread"]} for p in data["plans"]}
+print(json.dumps(board._nudge_candidates(core, a, data["pdir"], plans, data["day"])))
+`,
+      { cwd: dir, pdir, assets, plans, day },
+    ) as Record<string, { action: string }>;
+    assert.equal(ts[0].action, py.alpha?.action);
+  });
+});
+
+void test("Unicode telemetry IDs, compact timestamps, and year 0000 match Python", () => {
+  withTmp((dir) => {
+    const path = join(dir, NUDGE_STATE);
+    const day = "2026-12-28";
+    const compact = "20261228T120000+0000";
+    const candidates = [
+      { name: "alpha", key: "k1", thread: "hilo-é", reason: "stale" as const, action: "action: a" },
+    ];
+    const rows = buildBoardNudgeClaimRows(path, candidates, compact, day, "/tmp/ns");
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.ts, "2026-12-28T12:00:00+00:00");
+
+    const pyRows = pyEval(
+      `
+import json, sys
+from datetime import datetime
+import orch_core as core, orch_usage_commands as usage
+data = json.loads(sys.stdin.read())
+now = datetime.fromisoformat(data["now"])
+claims = [(c["name"], c["thread"], {"reason": c["reason"]}) for c in data["candidates"]]
+rows = usage._quality_claim_rows(core, data["path"], "board-nudge", claims, now, data["day"])
+print(json.dumps(list(rows.values())))
+`,
+      { path: "/tmp/ns", candidates, now: compact, day },
+    ) as NudgeClaimRow[];
+    assert.deepEqual(rows, pyRows);
+
+    assert.throws(() => nudgeDay("0000-01-01T00:00:00Z"), {
+      message: "nudge timestamp needs Python",
+    });
+  });
 });
