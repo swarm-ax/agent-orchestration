@@ -1,19 +1,17 @@
 import { spawnSync } from "node:child_process";
 import {
-  accessSync,
   chmodSync,
-  constants,
   copyFileSync,
-  lstatSync,
-  mkdirSync,
+  mkdtempSync,
   readFileSync,
+  renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
 
 import {
   inputDigest,
@@ -22,6 +20,12 @@ import {
   type BuildStamp,
 } from "./build-identity.ts";
 import { lowerPriorityLocally, withVerifySlot } from "./local-priority.ts";
+import {
+  buildCachePath,
+  cacheDirectory,
+  scriptcCacheLimit,
+  withBuildOutput,
+} from "./native-build-cache.ts";
 import { guardMapIterators } from "./parity/scriptc-map-iter-guard.ts";
 import { withScratchDir } from "./scratch-dir.ts";
 
@@ -101,6 +105,7 @@ function verifyHeader(path: string, target: Target): void {
   if (!valid) throw new Error(`${path}: executable header does not match ${target}`);
 }
 
+const nativeEntry = "src/native.ts";
 const extraEntries = ["tooling/projection-parity.ts", "src/index-store/entry.ts"];
 const coverageCommand = "cd engine && pnpm exec node tooling/native-build.ts --coverage-only";
 
@@ -113,7 +118,7 @@ function printDiagnostic(diagnostic: Diagnostic, entry: string, annotate: boolea
   const data = (text: string) =>
     text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
   const property = (text: string) => data(text).replaceAll(":", "%3A").replaceAll(",", "%2C");
-  const root = fileURLToPath(new URL("../..", import.meta.url));
+  const root = resolve(import.meta.dirname, "../..");
   const file = relative(root, resolve(named !== "" ? named : entry));
   const where = `file=${property(file)},line=${diagnostic.line ?? 1},col=${diagnostic.column ?? 1}`;
   console.log(`::error ${where}::${data(`${diagnostic.code}: ${diagnostic.message}`)}`);
@@ -123,7 +128,7 @@ function compile(
   command: "coverage" | "build",
   args: string[],
   env: NodeJS.ProcessEnv,
-  entry = "src/native.ts",
+  entry = nativeEntry,
 ): void {
   const result = spawnSync(
     "scriptc",
@@ -211,23 +216,17 @@ function buildOptions(args: string[], host: Target) {
   };
 }
 
-function cacheDirectory(configured: string | undefined, fallback: string): string {
-  if (configured !== undefined && configured !== "") {
-    const path = resolve(configured);
-    try {
-      mkdirSync(path, { mode: 0o700, recursive: true });
-      const entry = lstatSync(path);
-      if (entry.isDirectory()) {
-        accessSync(path, constants.W_OK | constants.X_OK);
-        if ((entry.mode & 0o7777) !== 0o700) chmodSync(path, 0o700);
-        return path;
-      }
-    } catch {
-      // An unavailable cache must not prevent an isolated build.
-    }
+function publishExecutable(binary: string, output: string): void {
+  const path = resolve(output);
+  const temporary = mkdtempSync(join(dirname(path), ".orch-build-"));
+  try {
+    const staged = join(temporary, "orch");
+    copyFileSync(binary, staged);
+    chmodSync(staged, 0o755);
+    renameSync(staged, path);
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
   }
-  mkdirSync(fallback, { mode: 0o700 });
-  return fallback;
 }
 
 async function main(): Promise<void> {
@@ -240,15 +239,17 @@ async function main(): Promise<void> {
   const { target, output, coverageIn, coverageOut } = buildOptions(coverageOnly ? [] : args, host);
   lowerPriorityLocally();
   const estimate = output !== undefined ? BUILD_SCRATCH_BYTES : CHECK_SCRATCH_BYTES;
+  const configuredCache = buildCachePath(output !== undefined);
   await withVerifySlot("native-build", () =>
     withScratchDir("ao-scriptc-", estimate, async (state) => {
+      const cache = cacheDirectory(configuredCache, join(state, "cache"));
       const env: NodeJS.ProcessEnv = {
         ...process.env,
         SCRIPTC_CHECKER_SERVER: "0",
         SCRIPTC_CODEGEN_SERVER: "0",
         SCRIPTC_STATE_DIR: join(state, "state"),
-        SCRIPTC_CACHE_DIR: cacheDirectory(process.env.SCRIPTC_CACHE_DIR, join(state, "cache")),
-        SCRIPTC_CACHE_MAX_MB: "64",
+        SCRIPTC_CACHE_DIR: cache,
+        SCRIPTC_CACHE_MAX_MB: scriptcCacheLimit(),
         ZIG_LOCAL_CACHE_DIR: cacheDirectory(process.env.ZIG_LOCAL_CACHE_DIR, join(state, "zig")),
       };
       delete env.SCRIPTC_TARGET;
@@ -262,7 +263,7 @@ async function main(): Promise<void> {
           );
       } else {
         // scriptc#5798 guard (see parity/scriptc-map-iter-guard.ts); delete with that file.
-        const guard = guardMapIterators(["src/native.ts", ...extraEntries], env, state);
+        const guard = guardMapIterators([nativeEntry, ...extraEntries], env, state);
         try {
           compile("coverage", ["--fail-on", "divergences"], env);
           if (coverageOnly)
@@ -279,17 +280,20 @@ async function main(): Promise<void> {
           const pack = dirname(require.resolve(`@scriptc/runtime-${target}/runtime-pack.json`));
           Object.assign(env, { SCRIPTC_TARGET: targets[target], SCRIPTC_RUNTIME_PACK: pack });
         }
-        const binary = join(state, "orch");
         const stamp = resolveBuildStamp(before);
-        compile("build", [...stampDefines(stamp), "--strip", "--no-keep-llvm", "-o", binary], env);
-        verifyHeader(binary, target);
-        if (inputDigest() !== before)
-          throw new Error("Native build inputs changed; rerun the build.");
-        if (stamp.sourceHash !== undefined) verifySourceHash(stamp.sourceHash);
-        copyFileSync(binary, resolve(output));
-        chmodSync(resolve(output), 0o755);
-        if (coverageOut !== undefined) writeFileSync(coverageOut, before + "\n", { flag: "wx" });
-        console.log(`${target}: ${statSync(binary).size} bytes`);
+        withBuildOutput(cache, state, nativeEntry, target, (binary, compilerState) => {
+          compile("build", [...stampDefines(stamp), "--strip", "--no-keep-llvm", "-o", binary], {
+            ...env,
+            SCRIPTC_STATE_DIR: compilerState,
+          });
+          verifyHeader(binary, target);
+          if (inputDigest() !== before)
+            throw new Error("Native build inputs changed; rerun the build.");
+          if (stamp.sourceHash !== undefined) verifySourceHash(stamp.sourceHash);
+          publishExecutable(binary, output);
+          if (coverageOut !== undefined) writeFileSync(coverageOut, before + "\n", { flag: "wx" });
+          console.log(`${target}: ${statSync(binary).size} bytes`);
+        });
       } else if (inputDigest() !== before) {
         throw new Error("Native coverage inputs changed; rerun the check.");
       }

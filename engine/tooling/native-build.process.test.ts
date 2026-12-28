@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
+  closeSync,
   copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -44,6 +46,7 @@ function checkout(t: TestContext, version: string) {
     "scratch-dir.ts",
     "scratch-place.ts",
     "scratch-root.ts",
+    "native-build-cache.ts",
     "build-identity.ts",
     "engine-source-hash.ts",
     "build-node-bundle.ts",
@@ -64,9 +67,11 @@ function checkout(t: TestContext, version: string) {
   const bin = join(root, "bin");
   mkdirSync(bin);
   const log = join(root, "defines");
+  const buildArgs = join(root, "build-args");
   writeFileSync(
     join(bin, "scriptc"),
     `#!/bin/sh
+if [ "$1" = build ]; then printf '%s\\n' "$@" > '${buildArgs}'; fi
 for arg; do case $arg in --define=*) echo "$arg" >>'${log}' ;; esac; done
 printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","success":true,"diagnostics":[]}' "$1"
 `,
@@ -87,6 +92,7 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","succes
     compiler,
     build: () => run(args),
     check: (override: NodeJS.ProcessEnv) => run(args.slice(0, 1), override),
+    buildArgs: () => readFileSync(buildArgs, "utf8").trim().split("\n"),
     defines: () => (existsSync(log) ? readFileSync(log, "utf8") : ""),
     guards: () => (existsSync(guards) ? readFileSync(guards, "utf8") : ""),
   };
@@ -163,6 +169,26 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"coverage","
   assert.equal(existsSync(zig), false);
 });
 
+await test("native compiler defaults to a 2048 MB cache and honors an override", (t) => {
+  const box = checkout(t, '  version: "1.2.3"');
+  writeFileSync(
+    box.compiler,
+    `#!/bin/sh
+printf '%s' "$SCRIPTC_CACHE_MAX_MB" > ../cache-max
+printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"coverage","success":true,"diagnostics":[]}'
+`,
+  );
+  for (const [override, expected] of [
+    [undefined, "2048"],
+    ["", "2048"],
+    ["512", "512"],
+  ]) {
+    const result = box.check({ SCRIPTC_CACHE_MAX_MB: override });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(join(box.root, "cache-max"), "utf8"), expected);
+  }
+});
+
 await test("native compiler falls back when configured caches are not usable directories", (t) => {
   const box = checkout(t, '  version: "1.2.3"');
   const file = join(box.outer, "file");
@@ -188,6 +214,8 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"coverage","
 await test("a source tree outside git is stamped with the input digest", (t) => {
   const box = checkout(t, '  version: "1.2.3"');
   box.build();
+  assert.deepEqual(box.buildArgs().slice(0, 2), ["build", "src/native.ts"]);
+  assert.ok(box.buildArgs().every((arg) => !arg.startsWith("--optimization")));
   const [version, tree = ""] = box.defines().split("\n");
   assert.equal(version, '--define=process.env.AO_BUILD_ENGINE_VERSION="1.2.3"');
   assert.match(tree, /^--define=process\.env\.AO_BUILD_SOURCE_TREE="[0-9a-f]{64}"$/u);
@@ -277,9 +305,12 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"coverage","
   );
 });
 
-await test("cross targets can write and reuse a coverage receipt while host builds cannot skip coverage", (t) => {
+await test("cross targets can write and reuse a coverage receipt while host builds cannot skip coverage", async (t) => {
   const box = checkout(t, '  version: "1.2.3"');
   const calls = join(box.root, "calls");
+  const ready = join(box.root, "ready");
+  const resume = join(box.root, "resume");
+  const cache = join(box.root, "cache");
   for (const target of ["linux-x64-musl", "darwin-arm64"]) {
     const packDir = join(
       box.root,
@@ -302,6 +333,7 @@ if [ "$1" = build ]; then
   out=""
   prev=""
   for arg; do
+    case "$arg" in --optimization*) exit 10 ;; esac
     if [ "$prev" = -o ]; then out="$arg"; fi
     prev="$arg"
   done
@@ -311,22 +343,48 @@ if [ "$1" = build ]; then
     printf '\\177ELF\\002\\001\\001\\000\\000\\000\\000\\000\\000\\000\\000\\000\\002\\000\\076\\000' > "$out"
     dd if=/dev/zero bs=1 count=44 >> "$out" 2>/dev/null
   fi
+  printf '%s' "\${BUILD_TAG:-}" >> "$out"
+  printf '%s\\n' "$out" "$SCRIPTC_STATE_DIR" > "../compiler-out-\${BUILD_TAG:-default}"
+  if [ "\${BUILD_TAG:-}" = first ]; then
+    touch '${ready}'
+    while [ ! -e '${resume}' ]; do sleep 0.01; done
+  fi
 fi
 printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","success":true,"diagnostics":[]}' "$1"
 `,
   );
-  const run = (argv: string[]) =>
-    spawnSync(process.execPath, ["tooling/native-build.ts", ...argv], {
-      cwd: join(box.root, "engine"),
-      encoding: "utf8",
-      env: { PATH: `${dirname(box.compiler)}:/usr/bin:/bin`, HOME: box.root, TMPDIR: box.root },
-    });
+  const settings = (tag?: string) => ({
+    cwd: join(box.root, "engine"),
+    encoding: "utf8" as const,
+    timeout: 10_000,
+    env: {
+      PATH: `${dirname(box.compiler)}:/usr/bin:/bin`,
+      HOME: box.root,
+      TMPDIR: box.root,
+      SCRIPTC_CACHE_DIR: cache,
+      // Exercise the per-target cache lock when CI-style builds overlap.
+      AO_VERIFY_SLOT: "0",
+      BUILD_TAG: tag,
+    },
+  });
+  const run = (argv: string[], tag?: string) =>
+    spawnSync(process.execPath, ["tooling/native-build.ts", ...argv], settings(tag));
+  const compilerPaths = (tag: string): [string, string] => {
+    const [binary = "", state = ""] = readFileSync(join(box.root, `compiler-out-${tag}`), "utf8")
+      .trim()
+      .split("\n");
+    return [binary, state];
+  };
   const receipt = join(box.root, "coverage.digest");
-  const first = run(["linux-x64-musl", join(box.root, "orch-musl"), "--coverage-out", receipt]);
+  const output = join(box.root, "orch-musl");
+  const first = run(["linux-x64-musl", output, "--coverage-out", receipt], "initial");
   assert.equal(first.status, 0, first.stderr);
   assert.equal(existsSync(receipt), true);
 
-  const second = run(["darwin-arm64", join(box.root, "orch-darwin"), "--skip-coverage", receipt]);
+  const second = run(
+    ["darwin-arm64", join(box.root, "orch-darwin"), "--skip-coverage", receipt],
+    "darwin",
+  );
   assert.equal(second.status, 0, second.stderr);
   assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n"), [
     "coverage host",
@@ -334,6 +392,49 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","succes
     "build aarch64-macos",
   ]);
   assert.equal(box.guards().split("\n").length, 2, "only the covered build runs the IR guard");
+
+  const before = readFileSync(output);
+  const original = openSync(output, "r");
+  t.after(() => closeSync(original));
+  const pending = new Promise<Error | null>((done) => {
+    execFile(
+      process.execPath,
+      ["tooling/native-build.ts", "linux-x64-musl", output, "--skip-coverage", receipt],
+      settings("first"),
+      (error) => done(error),
+    );
+  });
+  try {
+    for (let i = 0; i < 300 && !existsSync(ready); i++) await delay(10);
+    assert.ok(existsSync(ready), "the first compiler is holding its output");
+    assert.deepEqual(readFileSync(output), before);
+    const otherOutput = join(box.root, "orch-other");
+    const other = run(["linux-x64-musl", otherOutput, "--skip-coverage", receipt], "second");
+    assert.equal(other.status, 0, other.stderr);
+    assert.equal(readFileSync(otherOutput).subarray(-6).toString(), "second");
+    assert.deepEqual(readFileSync(output), before);
+  } finally {
+    writeFileSync(resume, "");
+    await pending;
+  }
+  const error = await pending;
+  if (error !== null) throw error;
+  assert.equal(readFileSync(output).subarray(-5).toString(), "first");
+  assert.equal(statSync(output).mode & 0o777, 0o755);
+  assert.deepEqual(
+    readFileSync(original),
+    before,
+    "replacing the output must preserve its old inode",
+  );
+  const [binary, state] = compilerPaths("first");
+  assert.deepEqual(compilerPaths("initial"), [binary, state]);
+  for (const tag of ["darwin", "second"]) {
+    const [otherBinary, otherState] = compilerPaths(tag);
+    assert.notEqual(otherBinary, binary);
+    assert.notEqual(otherState, state);
+  }
+  assert.ok(binary.startsWith(cache + "/"));
+  assert.equal(statSync(dirname(binary)).mode & 0o777, 0o700);
 
   const hostSkip = run(["native", join(box.root, "orch-host"), "--skip-coverage", receipt]);
   assert.equal(hostSkip.status, 1);

@@ -175,7 +175,7 @@ export function selectTestGroups(
       processConcurrency,
     ],
     ["exclusive", exclusiveTests, 1],
-    ["native", nativeTests, 1],
+    ["native", nativeTests, processConcurrency],
     [
       "references",
       referenceReaders(
