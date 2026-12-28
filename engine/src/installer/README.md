@@ -90,13 +90,14 @@ applies to the skill launcher and to `bin/orch install` without arguments:
    statement, and the statement is for this identity. Its predicate, of type
    `https://github.com/swarm-ax/agent-orchestration/engine-identity/v1`, is the schema 2
    `manifest.json` of the `engine-src-<source_hash>` release.
-3. The launcher records the answer in `<cache>/identity-<fingerprint>` and downloads that binary. It
-   checks the SHA-256 and that `--self-check` reports the same `source_hash`.
+3. The launcher downloads that binary, or reuses the cached one, and checks the SHA-256 and that
+   `--self-check` reports the same `source_hash`. Only then does it record the answer in
+   `<cache>/identity-<fingerprint>`, so a failed install keeps the record and engine before it.
 
 Other commands read the record and never ask. Without a record or its verified binary, `engine.txt`
-decides. Offline, on Node older than 24, or when no answer exists, `install` also uses `engine.txt`,
-and `require` makes it exit 1 instead. An answer that fails a check always exits 1 and installs
-nothing.
+decides. Offline, on Node older than 24, without a build for the host, or when no answer exists,
+`install` keeps its default behavior, and `require` makes it exit 1 instead. An answer that fails a
+check always exits 1 and installs nothing.
 
 Limits: `engine-publish.yml` does not attest identities yet, so today every lookup ends without an
 answer. Only a full checkout has the resolver; an installed skill can use a record but not ask for one.

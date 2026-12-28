@@ -169,6 +169,66 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
         self.assertIn("built from other sources", result.stderr)
         self.assertEqual(list(self.cache.rglob("orch")), [])
 
+    def signed_probe(self):
+        return self.run_orch("probe", entry=self.bundled, AO_ENGINE_FINGERPRINT="1").stdout
+
+    def test_a_failed_install_keeps_the_record_and_the_engine_before_it(self):
+        self.assertEqual(self.run_orch("install", AO_ENGINE_FINGERPRINT="1").returncode, 0)
+        before = self.record.read_bytes()
+        original = self.signed.read_text()
+        other = original.replace("signed $*", "other $*")
+        sources = other.replace(SOURCE_HASH, "6" * 64)
+        broken = other.replace("echo '{", "exit 1; echo '{")
+        cases = {
+            "download": (None, other, "download failed"),
+            "digest": (other + "# tampered\n", other, "SHA-256 mismatch"),
+            "self-check": (broken, broken, "engine self-check failed"),
+            "sources": (sources, sources, "built from other sources"),
+        }
+        for name, (served, pinned, message) in cases.items():
+            with self.subTest(name):
+                if served is None:
+                    self.signed.unlink()
+                else:
+                    self.signed.write_text(served)
+                sha = hashlib.sha256(pinned.encode()).hexdigest()
+                rows = f"1.2.3 {base.TARGET} {sha} {SOURCE_HASH}"
+                result = self.run_orch("install", AO_ENGINE_FINGERPRINT="1", ROWS=rows)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(self.record.read_bytes(), before)
+                self.assertEqual(self.signed_probe(), "signed probe\n")
+        self.assertEqual(list(self.cache.glob("orch.tmp.*")), [])
+        self.signed.write_text(other)
+        sha = hashlib.sha256(other.encode()).hexdigest()
+        rows = f"1.2.3 {base.TARGET} {sha} {SOURCE_HASH}"
+        self.assertEqual(self.run_orch("install", AO_ENGINE_FINGERPRINT="1", ROWS=rows).returncode, 0)
+        self.assertEqual(self.record.read_text(), rows + "\n")
+        self.assertEqual(self.signed_probe(), "other probe\n")
+
+    def test_a_cached_binary_must_match_the_sources_of_the_answer(self):
+        self.assertEqual(self.run_orch("install", AO_ENGINE_FINGERPRINT="1").returncode, 0)
+        before = self.record.read_bytes()
+        rows = self.rows.replace(SOURCE_HASH, "6" * 64)
+        result = self.run_orch("install", AO_ENGINE_FINGERPRINT="1", ROWS=rows)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("built from other sources", result.stderr)
+        self.assertEqual(self.record.read_bytes(), before)
+        self.assertEqual(self.signed_probe(), "signed probe\n")
+        self.assertEqual(self.run_orch("install", AO_ENGINE_FINGERPRINT="1").returncode, 0)
+        self.assertEqual(len(self.lines("log")), 1)
+
+    def test_a_host_without_a_build_fails_only_when_required(self):
+        self.write("busybox", 'if [ "$1" = uname ]; then echo Darwin x86_64; else exec "$@"; fi\n')
+        for entry in (None, self.bundled):
+            for value, code in (("", 0), ("0", 0), ("1", 0), ("require", 1)):
+                with self.subTest(entry=entry, value=value):
+                    result = self.run_orch("install", entry=entry, AO_ENGINE_FINGERPRINT=value)
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    self.assertIn("no engine build for Darwin x86_64", result.stderr)
+                    self.assertEqual(result.stderr.count("action:"), code)
+                    self.assertEqual((self.lines("asked"), self.lines("log")), ([], []))
+
     def test_a_record_that_no_longer_applies_leaves_the_choice_to_engine_txt(self):
         self.assertEqual(self.run_orch("install").returncode, 0)
         self.assertEqual(self.run_orch("install", AO_ENGINE_FINGERPRINT="1").returncode, 0)

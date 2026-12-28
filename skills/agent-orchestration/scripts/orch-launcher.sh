@@ -535,6 +535,14 @@ publish_pin() {
   return 1
 }
 
+# A signed answer also names the sources that the binary must report.
+check_sources() {
+  [ -z "$source_hash" ] || case $("$1" --self-check) in
+    *"\"source_hash\":\"$source_hash\""*) ;;
+    *) manual 'the engine was built from other sources' skew ;;
+  esac
+}
+
 fetch_pin() {
   base=${AO_RELEASE_BASE_URL:-https://github.com/swarm-ax/agent-orchestration/releases/download}
   case $base in https://*|http://127.0.0.1:*|http://localhost:*) ;; *) manual 'set AO_RELEASE_BASE_URL to an HTTPS mirror' ;; esac
@@ -549,10 +557,7 @@ fetch_pin() {
   fi
   digest_ok "$tmp" || manual 'SHA-256 mismatch, check the release mirror' sha_mismatch
   chmod 700 "$tmp" && "$tmp" --self-check >/dev/null || manual 'engine self-check failed' skew
-  [ -z "$source_hash" ] || case $("$tmp" --self-check) in
-    *"\"source_hash\":\"$source_hash\""*) ;;
-    *) manual 'the engine was built from other sources' skew ;;
-  esac
+  check_sources "$tmp"
   digest_ok "$tmp" && publish_pin || manual 'cannot publish the verified engine' sandbox
 }
 
@@ -594,9 +599,14 @@ install_pin() {
   done
   # Under the lock, a finished install or a .retry not yet due ends a background one.
   if "$background"; then ! verified && due || exit 0; fi
-  if ! verified || ! digest_ok "$native"; then fetch_pin; fi
+  if ! verified || ! digest_ok "$native"; then fetch_pin; else check_sources "$native"; fi
   record=$(mktemp "$entry/skill.XXXXXXXX") && printf '%s\n' "${scripts%/*}" >"$record" ||
     manual 'cannot record the requesting skill folder' sandbox
+  # Last, so that a failed install keeps the signed engine in use before it.
+  if [ -n "$source_hash" ]; then
+    tmp=$(mktemp "$cache/orch.tmp.XXXXXXXX") && printf '%s\n' "$answer" >"$tmp" &&
+      mv -f "$tmp" "$cache/identity-$id" || manual 'cannot record the signed engine' sandbox
+  fi
   outcome ok
   "$background" || printf 'ok: installed %s\n' "$native"
   exit 0
@@ -622,7 +632,7 @@ skill_identity() {
   ) && id=${id%% *} && [ "${#id}" = 64 ]
 }
 
-# Select the row of this host in $rows: <version> <target> <sha256> <source_hash>.
+# Select the row of this host in $answer: <version> <target> <sha256> <source_hash>.
 signed_row() {
   while read -r version target sha source_hash; do
     [ "$target" = "$host" ] || continue
@@ -634,12 +644,12 @@ signed_row() {
     marker=$native.verified
     return 0
   done <<EOF
-$rows
+$answer
 EOF
   return 1
 }
 
-# Ask fingerprint.ts for the signed engine of this folder: 0 sets rows, 3 means
+# Ask fingerprint.ts for the signed engine of this folder: 0 sets answer, 3 means
 # that there is no answer, any other status that the answer was rejected.
 resolve_rows() {
   skill_identity || return 3
@@ -648,7 +658,7 @@ resolve_rows() {
   node_major=$(node --version 2>/dev/null) || return 3
   node_major=${node_major#v}
   [ "${node_major%%.*}" -ge 24 ] 2>/dev/null || return 3
-  rows=$(node "$resolver" "$skill" "$id" </dev/null)
+  answer=$(node "$resolver" "$skill" "$id" </dev/null)
 }
 
 # AO_ENGINE_FINGERPRINT (off by default) looks the engine up by the signed
@@ -659,7 +669,7 @@ signed_engine() {
   skill=${scripts%/*}
   if [ "$install" = false ]; then
     if skill_identity && [ -f "$cache/identity-$id" ] && [ ! -h "$cache/identity-$id" ] &&
-      [ -O "$cache/identity-$id" ] && rows=$(cat "$cache/identity-$id") && signed_row; then
+      [ -O "$cache/identity-$id" ] && answer=$(cat "$cache/identity-$id") && signed_row; then
       verified 2>/dev/null && run_native "$native" "$@"
     fi
     source_hash=
@@ -675,8 +685,6 @@ signed_engine() {
   fi
   [ "$resolved" = 0 ] && signed_row || manual 'the signed engine answer for this skill folder was rejected'
   safe_cache 2>/dev/null || manual "${problem:-choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks}"
-  tmp=$(mktemp "$cache/orch.tmp.XXXXXXXX") && printf '%s\n' "$rows" >"$tmp" && mv -f "$tmp" "$cache/identity-$id" ||
-    manual 'cannot record the signed engine'
   install_pin
 }
 
@@ -748,6 +756,7 @@ skill_dispatch() {
     Darwin-arm64) host=darwin-arm64 ;;
     *)
       if [ "${1:-}" = install ]; then
+        [ "${AO_ENGINE_FINGERPRINT:-}" != require ] || manual "no engine build for $os $arch"
         printf 'orch: no engine build for %s %s. Using Python.\n' "$os" "$arch" >&2
         exit 0
       fi
