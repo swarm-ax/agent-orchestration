@@ -38,12 +38,15 @@ export type Observation = {
   forgeCacheTtlSeconds: number;
   reconcile: boolean;
   forgeAdapter?: string | undefined;
+  live?: ((repo: string, sinceDay: string, days: number) => PyObject | undefined) | undefined;
 };
 
 export function observation(
   cached: PyObject,
   query: Observation,
   days: number,
+  repo?: string,
+  sinceDay?: string,
 ): PyObject | undefined {
   const stamp = stampMicros(cached.get("ts"));
   const age = stamp === undefined ? undefined : (query.now - stamp) / 1e6;
@@ -58,5 +61,7 @@ export function observation(
     (cached.get("adapter") ?? null) === (query.forgeAdapter ?? null);
   if (failed && fresh(Math.min(query.forgeCacheTtlSeconds, FAILURE_BACKOFF_SECONDS)))
     return undefined;
-  return deferNow("a live issue flow fetch needs Python");
+  if (query.live === undefined || repo === undefined || sinceDay === undefined)
+    return deferNow("a live issue flow fetch needs Python");
+  return query.live(repo, sinceDay, days);
 }

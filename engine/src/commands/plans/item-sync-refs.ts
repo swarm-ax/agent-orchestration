@@ -24,19 +24,19 @@ const BLOCKER = pythonRegex(
 const DROPPED = pythonRegex(String.raw`^\s*dropped\b`, "i");
 const byCode = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-export type SyncRow = {
-  row: Row;
+export type SyncRow<R extends { id: string } = Row> = {
+  row: R;
   ref: string;
   needs: boolean;
   refs: Set<string>;
   ok: boolean;
   done: Set<string>;
 };
-export type OpenDone = { row: Row; refs: string[] };
+export type OpenDone<R extends { id: string } = Row> = { row: R; refs: string[] };
 
 export const sig = (r: SyncRow): string =>
   JSON.stringify([r.row.id, r.row.state, r.ref, [...r.refs].sort(byCode)]);
-export const countsOf = (rows: readonly Row[]): Map<string, number> =>
+export const countsOf = <R extends { id: string }>(rows: readonly R[]): Map<string, number> =>
   rows.reduce((acc, r) => acc.set(r.id, (acc.get(r.id) ?? 0) + 1), new Map<string, number>());
 
 export function addWanted(wanted: Map<string, Set<number>>, key: string): void {
@@ -57,6 +57,34 @@ type RefHost = {
   forge: { batchSize: number };
 };
 
+export function collectBoardRows<R extends { id: string; state: string; ref: string }>(
+  rows: readonly R[],
+  defRepo: string | undefined,
+  folded: RefHost["folded"],
+  batchSize: number,
+  wanted: Map<string, Set<number>>,
+): SyncRow<R>[] {
+  return rows.map((row): SyncRow<R> => {
+    const e: SyncRow<R> = {
+      row,
+      ref: row.ref,
+      needs: false,
+      refs: new Set(),
+      ok: true,
+      done: new Set(),
+    };
+    const kind = stateKind(row.state, folded);
+    const done = kind === "done" && !DROPPED.test(row.state);
+    if (kind === undefined || kind === "blocked" || (kind === "done" && !done)) return e;
+    if (!done && BLOCKER.test(row.state.replace(WAIT_REV, ""))) return e;
+    const found = forgeRefs(row.ref, defRepo, batchSize);
+    if (done) e.done = found.refs;
+    else [e.refs, e.ok] = [found.refs, found.complete];
+    for (const key of found.refs) addWanted(wanted, key);
+    return e;
+  });
+}
+
 export function collectRefs(
   plan: { plain: string[]; span: readonly [number, number] | undefined },
   layout: Layout | undefined,
@@ -67,27 +95,25 @@ export function collectRefs(
   const rows = (layout?.rows ?? []).map((row): SyncRow => {
     const ref = layout === undefined ? "" : cellOf(row, layout.columns, "ref");
     const needs = row.wide && OWNER.exec(row.owner)?.[2] !== undefined;
-    const entry: SyncRow = { row, ref, needs, refs: new Set(), ok: true, done: new Set() };
-    const kind = stateKind(row.state, host.folded);
-    const done = kind === "done" && !DROPPED.test(row.state);
-    const skip =
-      !row.wide || kind === undefined || kind === "blocked" || (kind === "done" && !done);
-    if (skip || (!done && BLOCKER.test(row.state.replace(WAIT_REV, "")))) return entry;
-    const found = forgeRefs(ref, defRepo, host.forge.batchSize);
-    if (done) entry.done = found.refs;
-    else [entry.refs, entry.ok] = [found.refs, found.complete];
-    for (const key of found.refs) addWanted(wanted, key);
-    return entry;
+    if (!row.wide) return { row, ref, needs, refs: new Set(), ok: true, done: new Set() };
+    const [e] = collectBoardRows(
+      [{ ...row, ref }],
+      defRepo,
+      host.folded,
+      host.forge.batchSize,
+      wanted,
+    );
+    return { ...(e as SyncRow<Row & { ref: string }>), row, needs };
   });
   return { rows, wanted };
 }
 
-export function analyze(
-  rows: readonly SyncRow[],
+export function analyze<R extends { id: string }>(
+  rows: readonly SyncRow<R>[],
   states: ReadonlyMap<string, ForgeState>,
-): { lagging: SyncRow[]; incomplete: boolean; openDone: OpenDone[] } {
+): { lagging: SyncRow<R>[]; incomplete: boolean; openDone: OpenDone<R>[] } {
   const counts = countsOf(rows.map((r) => r.row));
-  const [lagging, openDone]: [SyncRow[], OpenDone[]] = [[], []];
+  const [lagging, openDone]: [SyncRow<R>[], OpenDone<R>[]] = [[], []];
   let incomplete = false;
   for (const r of rows) {
     const resolved = r.ok && [...r.refs].every((ref) => states.has(ref));

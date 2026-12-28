@@ -5,6 +5,15 @@ import { cachedFlows, observation, type Observation } from "./issue-flow-cache.t
 import { manualLine } from "./issue-flow-github.ts";
 import { issueFlowRepositories, type RepositoryInput } from "./issue-flow-repo.ts";
 import { DAY_MICROS, EPOCH_ORDINAL } from "./issue-flow-summary.ts";
+export { deferNow } from "../shared/result.ts";
+export { githubCommand, githubIssuePages, manualLine } from "./issue-flow-github.ts";
+export { issueFlowRepositories } from "./issue-flow-repo.ts";
+export {
+  DAY_MICROS,
+  EPOCH_ORDINAL,
+  stampMicros,
+  summarizeIssueFlow,
+} from "./issue-flow-summary.ts";
 
 const asDict = (value: PyJson | undefined): PyObject => (isDict(value) ? value : new Map());
 
@@ -57,7 +66,7 @@ export function boardLines(input: BoardFlowInput): BoardFlow {
   const sinceDay = since.slice(0, 10);
   const cache = cachedFlows(input.assetsPath);
   for (const repo of repos) {
-    const summary = observation(asDict(cache.get(repo)), input, days);
+    const summary = observation(asDict(cache.get(repo)), input, days, repo, sinceDay);
     if (summary === undefined) {
       result.lines.push(manualLine(repo, sinceDay));
       continue;

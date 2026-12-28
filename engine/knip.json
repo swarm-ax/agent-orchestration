@@ -22,7 +22,6 @@
     "src/backlog/promotion.ts!",
     "src/backlog/forge-cache.ts!",
     "src/backlog/ledger-source.ts!",
-    "src/commands/plans/forge-reconcile.ts!",
     "src/index-store/fixture.ts",
     "src/index-store/in-process.ts!",
     "src/supervision/fixtures/bench.ts",
