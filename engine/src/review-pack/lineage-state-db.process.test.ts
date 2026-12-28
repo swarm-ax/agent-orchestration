@@ -19,12 +19,12 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
 
+import { testCliEntry } from "../../tooling/test-cli-entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { openStateStore, recordPrLineage } from "../state-store/entry.ts";
 
-const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
+const cli = testCliEntry();
 const entry = new URL("../state-store/entry.ts", import.meta.url).href;
 // The CLI flags' control rule: report text never carries one of these raw.
 const control = pythonRegex(String.raw`[\x00-\x1f\x7f-\x9f\u2028\u2029]`);

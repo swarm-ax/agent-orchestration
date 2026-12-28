@@ -1,19 +1,34 @@
 import { dispatchAndWait } from "../dispatcher.ts";
 import { applyDiscoveryBridge } from "./bridge-discovery.ts";
 import { NODE_SLICES } from "./router.ts";
+import { SLICE_A_COMMANDS, SLICE_B_COMMANDS, SLICE_C_COMMANDS } from "./slice-commands.ts";
 import { runPorted, type Dispatch, type Follow, type WireOptions } from "./wire.ts";
 
-/** Node source: Slice A, Slice B and Slice C. The handlers load only after the settings opt in. */
-async function load(): Promise<Dispatch> {
-  const a = await import("./slice-a.ts");
-  const b = await import("./slice-b.ts");
-  const c = await import("./slice-c.ts");
-  const first = new Set<string>(a.SLICE_A_COMMANDS);
-  return (command, argv, ctx) => {
-    if (first.has(command)) return a.dispatchSliceA(command, argv, ctx);
-    return b.isSliceB(command)
-      ? b.dispatchSliceB(command, argv, ctx)
-      : c.dispatchSliceC(command, argv, ctx);
+const SLICE_A = new Set<string>(SLICE_A_COMMANDS);
+const SLICE_B = new Set<string>(SLICE_B_COMMANDS);
+const SLICE_C = new Set<string>(SLICE_C_COMMANDS);
+
+async function load(command?: string): Promise<Dispatch> {
+  if (command !== undefined && SLICE_A.has(command)) {
+    const a = await import("./slice-a.ts");
+    return (cmd, argv, ctx) => a.dispatchSliceA(cmd, argv, ctx);
+  }
+  if (command !== undefined && SLICE_B.has(command)) {
+    const b = await import("./slice-b.ts");
+    return (cmd, argv, ctx) => b.dispatchSliceB(cmd, argv, ctx);
+  }
+  if (command !== undefined && SLICE_C.has(command)) {
+    const c = await import("./slice-c.ts");
+    return (cmd, argv, ctx) => c.dispatchSliceC(cmd, argv, ctx);
+  }
+  const [a, b, c] = await Promise.all([
+    import("./slice-a.ts"),
+    import("./slice-b.ts"),
+    import("./slice-c.ts"),
+  ]);
+  return (cmd, argv, ctx) => {
+    if (SLICE_A.has(cmd)) return a.dispatchSliceA(cmd, argv, ctx);
+    return SLICE_B.has(cmd) ? b.dispatchSliceB(cmd, argv, ctx) : c.dispatchSliceC(cmd, argv, ctx);
   };
 }
 

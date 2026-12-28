@@ -3,7 +3,9 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { NODE_SLICES } from "../../src/slice-router/router.ts";
+import { isSliceA } from "../../src/slice-router/slice-a.ts";
 import { isSliceBNative } from "../../src/slice-router/slice-b-native.ts";
+import { isSliceCNative } from "../../src/slice-router/slice-c-native.ts";
 
 type Row = { args: string[]; expect: string };
 type Gap = { args: string[]; reason: string; owner: string };
@@ -14,11 +16,6 @@ const readRows = (): Row[] => JSON.parse(shape("must-answer")) as Row[];
 const readGaps = (): Gap[] => JSON.parse(shape("native-gaps")) as Gap[];
 
 // Fail closed if the native wiring changes shape. Runtime-only deferrals remain the binary test's job.
-function commands(file: string, name: string): string[] {
-  const match = new RegExp(`export const ${name} = \\[(.*?)\\] as const;`, "su").exec(src(file));
-  assert.ok(match, `inspect the native wiring in ${file}`);
-  return [...(match[1] ?? "").matchAll(/"([^"]+)"/gu)].map((entry) => entry[1] ?? "");
-}
 const native = src("native.ts");
 const wire = src("slice-router/wire-native.ts");
 assert.match(native, /main\(runNativePorted, true\)/u);
@@ -26,23 +23,6 @@ assert.match(native, /process\.argv\[2\] === "discover"/u);
 assert.match(wire, /a\.isSliceA\(command\)/u);
 assert.match(wire, /b\.isSliceBNative\(command, argv\)/u);
 assert.match(wire, /c\.isSliceCNative\(command\)/u);
-assert.match(src("slice-router/slice-c-native.ts"), /isSliceC as isSliceCNative/u);
-for (const [file, name] of [
-  ["slice-a.ts", "SLICE_A_COMMANDS"],
-  ["slice-c.ts", "SLICE_C_COMMANDS"],
-]) {
-  assert.ok(
-    src(`slice-router/${file}`).includes(
-      `for (const name of ${name}) if (name === command) return true;`,
-    ),
-  );
-}
-const wiredCommands = new Set([
-  "discover",
-  "hook",
-  ...commands("slice-router/slice-a.ts", "SLICE_A_COMMANDS"),
-  ...commands("slice-router/slice-c.ts", "SLICE_C_COMMANDS"),
-]);
 
 function problems(rows: readonly Row[], gaps: readonly Gap[]): string[] {
   const handled = rows.filter((row) => row.expect.startsWith("handled"));
@@ -53,8 +33,10 @@ function problems(rows: readonly Row[], gaps: readonly Gap[]): string[] {
     .filter(({ args }) => {
       const command = args[0] ?? "";
       const wired =
+        command === "discover" ||
+        command === "hook" ||
         isSliceBNative(command, args.slice(1)) ||
-        (wiredCommands.has(command) && !NODE_SLICES.includes(command));
+        ((isSliceA(command) || isSliceCNative(command)) && !NODE_SLICES.includes(command));
       return !wired && !listed.has(JSON.stringify(args));
     })
     .map((row) => `missing gap: ${JSON.stringify(row.args)}`);

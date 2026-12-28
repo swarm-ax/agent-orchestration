@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
+import { testCliEntry } from "../../tooling/test-cli-entry.ts";
 import { parseYaml, type YamlMap } from "../core/yaml.ts";
 import {
   buildDiscoveryCache,
@@ -23,7 +24,7 @@ import {
 } from "../host/discovery.ts";
 
 const ENGINE_ROOT = resolve(import.meta.dirname, "../..");
-const CLI = join(ENGINE_ROOT, "src/cli.ts");
+const CLI = testCliEntry();
 const NATIVE = join(ENGINE_ROOT, "src/native.ts");
 
 const ASSETS_UNPINNED = `providers:

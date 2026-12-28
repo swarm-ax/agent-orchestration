@@ -4,7 +4,10 @@ import { routeCommand, type Env } from "./router.ts";
  * dispatch itself over a table of handlers. `slice-c.ts` holds the full table; `slice-c-native.ts`
  * re-exports it for the native binary.
  */
-import { resolveEnv, type SliceAContext, type SliceAEnv } from "./slice-a.ts";
+import { SLICE_C_COMMANDS, type SliceCCommand } from "./slice-commands.ts";
+import { resolveEnv, type SliceAContext, type SliceAEnv } from "./slice-env.ts";
+
+export { SLICE_C_COMMANDS, type SliceCCommand };
 
 export type SliceCResult =
   | { status: "handled"; exitCode: number; stdout: string; stderr: string }

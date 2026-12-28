@@ -15,11 +15,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
 
+import { testCliEntry } from "../tooling/test-cli-entry.ts";
 import { pythonRegex } from "./parity/regex.ts";
 
-const cli = fileURLToPath(new URL("./cli.ts", import.meta.url));
+const cli = testCliEntry();
 
 function temporary(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "orch-ctx-cli-"));

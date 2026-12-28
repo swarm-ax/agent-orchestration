@@ -7,7 +7,7 @@ import { runPorted, type Dispatch } from "./wire.ts";
  * Native binary: Slice A, native Slice B via `slice-b-native.ts`, and all of Slice C
  * (`slice-c-native.ts` re-exports `slice-c.ts`). Commands outside those slices run the Python bridge.
  */
-async function load(): Promise<Dispatch> {
+async function load(_command?: string): Promise<Dispatch> {
   const a = await import("./slice-a.ts");
   const b = await import("./slice-b-native.ts");
   const c = await import("./slice-c-native.ts");

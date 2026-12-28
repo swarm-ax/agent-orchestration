@@ -29,11 +29,14 @@ const GLOBAL_INPUT_FILES = new Set(
     "engine/src/slice-router/wire-native.ts engine/src/slice-router/resolve.ts " +
     "engine/src/slice-router/stages.ts engine/tooling/run-tests.ts " +
     "engine/tooling/select-process-paths.ts engine/tooling/select-process-tests.ts " +
+    "engine/tooling/test-cli-bundle.ts engine/tooling/test-cli-entry.ts " +
     "skills/agent-orchestration/assets/assets.example.yaml skills/agent-orchestration/catalog.yaml"
   ).split(" "),
 );
 
 const TEST_RUNNER = "tooling/run-tests.ts";
+const TEST_CLI_ENTRY_FILE = "tooling/test-cli-entry.ts";
+const UNBUNDLED_SMOKE_TEST = "tooling/tests/unbundled-cli-smoke.process.test.ts";
 const BUILD_ENTRIES = ["tooling/native-build.ts", "tooling/build-node-bundle.ts"];
 const BUILD_LIST_TEST = "tooling/engine-source-hash-selection.process.test.ts";
 
@@ -255,25 +258,35 @@ function classifyChangedPaths(
   return { ok: true, engineChanged };
 }
 
+function reverseClosure(
+  seeds: readonly string[],
+  reverse: ReadonlyMap<string, ReadonlySet<string>>,
+): Set<string> {
+  const seen = new Set<string>(seeds);
+  const stack = [...seeds];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (node === undefined) continue;
+    for (const importer of reverse.get(node) ?? []) {
+      if (!seen.has(importer)) {
+        seen.add(importer);
+        stack.push(importer);
+      }
+    }
+  }
+  return seen;
+}
+
 function collectSelectedTests(
   engineChanged: readonly string[],
   candidates: readonly string[],
   reverse: ReadonlyMap<string, ReadonlySet<string>>,
 ): string[] | undefined {
   const candidateSet = new Set(candidates);
+  const visited = reverseClosure(engineChanged, reverse);
   const selected = new Set<string>();
-  const visited = new Set<string>(engineChanged);
-  const queue = [...engineChanged];
-  while (queue.length > 0) {
-    const current = queue.pop();
-    if (current === undefined) continue;
-    if (candidateSet.has(current)) selected.add(current);
-    for (const importer of reverse.get(current) ?? []) {
-      if (!visited.has(importer)) {
-        visited.add(importer);
-        queue.push(importer);
-      }
-    }
+  for (const node of visited) {
+    if (candidateSet.has(node)) selected.add(node);
   }
   if (visited.has(TEST_RUNNER)) return undefined;
   if (candidateSet.has(BUILD_LIST_TEST) && BUILD_ENTRIES.some((entry) => visited.has(entry)))
@@ -284,6 +297,12 @@ function collectSelectedTests(
       rel.startsWith("src/commands") || rel.startsWith("src/slice-router/");
     if (!isTestFile(rel) && touchesCommandsOrRouter && candidateSet.has(MUST_ANSWER_TEST)) {
       selected.add(MUST_ANSWER_TEST);
+    }
+  }
+  if (candidateSet.has(UNBUNDLED_SMOKE_TEST) && selected.size > 0) {
+    const bundleConsumers = reverseClosure([TEST_CLI_ENTRY_FILE], reverse);
+    if ([...selected].some((file) => bundleConsumers.has(file))) {
+      selected.add(UNBUNDLED_SMOKE_TEST);
     }
   }
   return [...selected].sort(cmp);

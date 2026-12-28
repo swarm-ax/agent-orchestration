@@ -17,6 +17,7 @@ import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
+import { testCliEntry } from "../../tooling/test-cli-entry.ts";
 import {
   lines,
   NOW,
@@ -31,7 +32,7 @@ import {
 
 // `dispatch-check --observed -` through the real CLI and the real bridge, against `orch.py` alone on
 // the same standard input. The `python3` first on the engine's PATH keeps the bytes it was given.
-const cli = join(root, "engine/src/cli.ts");
+const cli = testCliEntry();
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
 const python = spawnSync("sh", ["-c", "command -v python3"], { encoding: "utf8" }).stdout.trim();
 

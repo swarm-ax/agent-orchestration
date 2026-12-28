@@ -4,17 +4,14 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
-import type { TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
+import { test, type TestContext } from "node:test";
 
+import { testCliEntry } from "../../tooling/test-cli-entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { openStateStore, recordPrLineage } from "../state-store/entry.ts";
 
-const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
-const scripts = fileURLToPath(
-  new URL("../../../skills/agent-orchestration/scripts", import.meta.url),
-);
+const cli = testCliEntry();
+const scripts = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts");
 // The pack's probe: a blocked lineage guard is a lineage v3 monolith for the review budget.
 const monolithProbe = {
   state: "ordinary",

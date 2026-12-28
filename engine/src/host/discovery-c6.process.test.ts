@@ -5,11 +5,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
+import { testCliEntry } from "../../tooling/test-cli-entry.ts";
 import { parseYaml, type YamlMap } from "../core/yaml.ts";
 import { buildDiscoveryCache, discoveryCachePath, writeDiscoveryCache } from "./discovery.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
-const CLI = join(REPO_ROOT, "engine/src/cli.ts");
+const CLI = testCliEntry();
 const NATIVE = join(REPO_ROOT, "engine/src/native.ts");
 const PY_ORCH = join(REPO_ROOT, "skills/agent-orchestration/scripts/orch.py");
 const ENTRIES = [
