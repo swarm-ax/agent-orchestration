@@ -460,3 +460,55 @@ for (const [label, thread, harness] of [
     }
   });
 }
+
+for (const [maxChars, threadLen] of [
+  [256, 201],
+  [50, 51],
+] as const) {
+  void test(`selection dispatch defers with zero writes when thread_id_max_chars is ${maxChars} (${threadLen}-char ID)`, () => {
+    const hostShape = new URL("../../slice-router/host-shape/", import.meta.url).pathname;
+    const box = build({ ...base, git: "https://github.com/maintainers/orchard.git" });
+    try {
+      const assetsSrc = readFileSync(
+        join(hostShape, "home/.config/agent-orchestration/assets.yaml"),
+        "utf8",
+      ).replace("language: es", `language: es\n    thread_id_max_chars: ${maxChars}`);
+      const ledgerSrc = readFileSync(
+        join(hostShape, "home/.config/agent-orchestration/ledger.jsonl"),
+        "utf8",
+      );
+      const thread = "t-" + "x".repeat(threadLen - 2);
+      const obs = JSON.parse(readFileSync(join(hostShape, "work/observed.json"), "utf8")) as Record<
+        string,
+        unknown
+      >;
+      obs.childThreadId = thread;
+      writeFileSync(join(box.home, "assets.yaml"), assetsSrc);
+      writeFileSync(join(box.home, "ledger.jsonl"), ledgerSrc);
+      writeFileSync(join(box.work, "harvest.md"), readFileSync(join(hostShape, "work/harvest.md")));
+      writeFileSync(join(box.work, "observed.json"), JSON.stringify(obs));
+      const selArgs = [
+        "harvest.md",
+        "item-7",
+        "--dispatch",
+        "review",
+        "--thread",
+        thread,
+        "--thread-harness",
+        "t3",
+        "--selection",
+        "sel-fixture-1",
+        "--observed",
+        "observed.json",
+      ];
+      const c = { ...base, args: selArgs };
+      const before = snapshot(box.dir);
+      const ts = guardDefer(["item", ...selArgs], () => runPlansItem(selArgs, envOf(box, c)));
+      assert.equal(ts.status, "defer");
+      assert.equal(ts.reason, "board.thread_id_max_chars is not the default");
+      assert.deepEqual(snapshot(box.dir), before);
+    } finally {
+      rmSync(box.dir, { recursive: true, force: true });
+    }
+  });
+}

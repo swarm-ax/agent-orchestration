@@ -167,6 +167,7 @@ function parseBinding(
     typeof observed !== "string"
   )
     return deferNow("flag needs argparse");
+  m.itemHost(env);
   const bad = badThreads({ ids: [thread], harness: threadHarness, replace: undefined });
   if (bad !== undefined) return handled(1, ["action: " + bad]);
   const run = checkSelectionDispatch(
