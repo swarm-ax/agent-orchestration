@@ -3,7 +3,9 @@ import { join } from "node:path";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import type { Parsed } from "./args.ts";
-import { report } from "./evaluation.ts";
+import { activeWorkerIds, report } from "./evaluation.ts";
+
+export { activeWorkerIds };
 import type { Rows } from "./input.ts";
 import type { BoardEnv } from "./sandbox.ts";
 import { writeAtomic } from "./snapshot.ts";

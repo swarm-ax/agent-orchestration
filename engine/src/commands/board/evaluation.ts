@@ -1,5 +1,6 @@
 import { openPlans } from "../../host/plans.ts";
 import {
+  activeItems,
   claimKey,
   evaluate,
   type ConversationRow,
@@ -41,6 +42,28 @@ function toPlanInputs(planRecords: PlanRecords, labels: Map<string, string>): Pl
       };
     }),
   }));
+}
+
+/** `_active_worker_ids`: worker thread IDs from active in-progress items in the plans folder. */
+export function activeWorkerIds(
+  env: BoardEnv,
+  pdir: string,
+  names: readonly string[],
+  host: TickHost,
+): Set<string> {
+  const ids = new Set<string>();
+  if (!names.some(planFile)) return ids;
+  const planRecords =
+    openPlans(
+      { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env },
+      undefined,
+      pdir,
+      "tick",
+    ).plans ?? [];
+  const prefixes = host.assets?.board.folded;
+  for (const plan of toPlanInputs(planRecords, new Map()))
+    for (const item of activeItems(plan, prefixes)) for (const tid of item.threads) ids.add(tid);
+  return ids;
 }
 
 /**

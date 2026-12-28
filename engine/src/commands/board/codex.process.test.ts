@@ -38,19 +38,66 @@ await runCases([
     reason: "Codex errors need Python",
   }),
   tick(
-    "Codex nonempty sessions directory defers",
+    "Codex nonempty sessions directory filters rollouts",
     ["--plans-dir", "p", "--from", "codex", "sessions"],
     {
       dirs: ["p"],
       files: { "sessions/rollout-a.jsonl": meta },
-      defers: true,
-      reason: "Codex sessions traversal needs Python",
+      clock: true,
+      mutates: true,
     },
   ),
-  tick("Codex plan selection defers", ["--plans-dir", "p", "--from", "codex", "sessions"], {
-    dirs: ["sessions"],
-    files: { "p/plan.md": "# Plan\n" },
-    defers: true,
-    reason: "Codex active plan selection needs Python",
-  }),
+  tick(
+    "Codex plan selection filters active workers",
+    ["--plans-dir", "p", "--from", "codex", "sessions"],
+    {
+      dirs: ["sessions"],
+      files: { "p/plan.md": "# Plan\n" },
+      clock: true,
+      mutates: true,
+    },
+  ),
+  tick(
+    "Codex nested sessions match active worker thread IDs",
+    ["--plans-dir", "p", "--from", "codex", "sessions"],
+    {
+      files: {
+        "p/plan.md": [
+          "# Plan",
+          "",
+          "## Current state",
+          "",
+          "- Owner thread: t-owner",
+          "",
+          "| ID | Item | State | PR / issue | Needs owner | Threads | After | Updated |",
+          "| --- | --- | --- | --- | --- | --- | --- | --- |",
+          "| item-1 | Active | running | #1 | no | 018f1234-1234-7123-8123-123456789abc | | |",
+          "",
+        ].join("\n"),
+        "sessions/2026/rollout-2026-12-01T10-00-00-018f1234-1234-7123-8123-123456789abc_run.jsonl":
+          meta +
+          '{"timestamp":"2026-12-01T10:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"a"}}\n' +
+          '{"type":"event_msg","payload":{"type":"task_complete","turn_id":"a"}}\n',
+        "sessions/2026/rollout-2026-12-01T10-00-00-018f9999-9999-7999-8999-999999999999.jsonl":
+          "not JSON\n",
+        "sessions/rollout.jsonl": "not JSON\n",
+      },
+      clock: true,
+      mutates: true,
+    },
+  ),
+  tick(
+    "Codex symlinked rollout in sessions defers",
+    ["--plans-dir", "p", "--from", "codex", "sessions"],
+    {
+      dirs: ["p"],
+      files: { "target.jsonl": meta },
+      links: {
+        "sessions/rollout-2026-12-01T10-00-00-018f1234-1234-7123-8123-123456789abc.jsonl":
+          "../target.jsonl",
+      },
+      defers: true,
+      reason: "Codex input link needs Python",
+    },
+  ),
 ]);

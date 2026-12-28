@@ -1,4 +1,5 @@
-import { lstatSync, readdirSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, type Dirent } from "node:fs";
+import { join } from "node:path";
 
 import { opaqueText, pyPrintable } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -184,11 +185,60 @@ export function rollout(path: string, snapshot = false): Record<string, unknown>
   return row;
 }
 
-export function codexInput(paths: readonly string[]): Input {
-  const rows: Record<string, unknown>[] = [];
-  const seen = new Set<string>();
-  let directory = false,
-    invalid = 0;
+const ROLLOUT_PREFIX = "rollout-";
+const ROLLOUT_SUFFIX = ".jsonl";
+
+const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const isRolloutFile = (name: string): boolean =>
+  name.startsWith(ROLLOUT_PREFIX) && name.endsWith(ROLLOUT_SUFFIX);
+
+function rolloutThreadId(name: string): string {
+  // Python: name.removeprefix("rollout-")[20:].removesuffix(".jsonl").partition("_")[0]
+  const rest = name.slice(ROLLOUT_PREFIX.length).slice(20);
+  const stem = rest.endsWith(ROLLOUT_SUFFIX) ? rest.slice(0, -ROLLOUT_SUFFIX.length) : rest;
+  const cut = stem.indexOf("_");
+  return cut < 0 ? stem : stem.slice(0, cut);
+}
+
+function walkCodexDir(
+  root: string,
+  wantedIds: ReadonlySet<string> | undefined,
+  files: Set<string>,
+): void {
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return deferNow("Codex sessions access needs Python");
+  }
+  const dirs: string[] = [];
+  const names: string[] = [];
+  for (const entry of entries) {
+    if (entry.isSymbolicLink() && isRolloutFile(entry.name))
+      deferNow("Codex input link needs Python");
+    if (entry.isDirectory()) dirs.push(entry.name);
+    else if (entry.isFile() && isRolloutFile(entry.name)) names.push(entry.name);
+  }
+  for (const name of names.sort(byCodeUnit)) {
+    if (wantedIds === undefined || wantedIds.has(rolloutThreadId(name))) {
+      let real: string;
+      try {
+        real = realpathSync(join(root, name));
+      } catch {
+        return deferNow("Codex sessions access needs Python");
+      }
+      files.add(real);
+    }
+  }
+  for (const dir of dirs.sort(byCodeUnit)) walkCodexDir(join(root, dir), wantedIds, files);
+}
+
+function collectCodexFiles(
+  paths: readonly string[],
+  wantedIds: ReadonlySet<string> | undefined,
+): { files: Set<string>; directory: boolean } | { fault: string } {
+  const files = new Set<string>();
+  let directory = false;
   for (const path of paths) {
     let stat;
     try {
@@ -200,26 +250,30 @@ export function codexInput(paths: readonly string[]): Input {
     if (stat.isSymbolicLink()) deferNow("Codex input link needs Python");
     if (stat.isDirectory()) {
       directory = true;
-      let entries: string[];
-      try {
-        entries = readdirSync(path);
-      } catch {
-        return deferNow("Codex sessions access needs Python");
-      }
-      if (entries.length > 0) deferNow("Codex sessions traversal needs Python");
+      walkCodexDir(path, wantedIds, files);
     } else if (stat.isFile()) {
-      if (seen.has(path)) continue;
-      seen.add(path);
-      const row = rollout(path);
-      if (row === undefined) invalid++;
-      else rows.push(row);
+      files.add(path);
     } else return { fault: CODEX_MISSING };
   }
-  if (rows.length === 0 && (seen.size > 0 || !directory)) return { fault: CODEX_INVALID };
+  return { files, directory };
+}
+
+export function codexInput(paths: readonly string[], wantedIds?: ReadonlySet<string>): Input {
+  const collected = collectCodexFiles(paths, wantedIds);
+  if ("fault" in collected) return collected;
+  const rows: Record<string, unknown>[] = [];
+  let invalid = 0;
+  for (const path of collected.files) {
+    const row = rollout(path);
+    if (row === undefined) invalid++;
+    else rows.push(row);
+  }
+  if (rows.length === 0 && (collected.files.size > 0 || !collected.directory))
+    return { fault: CODEX_INVALID };
   if (invalid > 0) deferNow("Codex skipped rollout notes need Python");
   return {
     rows: () => rows,
-    listing: directory ? { harness: "codex", coverage: "open" } : {},
+    listing: collected.directory ? { harness: "codex", coverage: "open" } : {},
     plain: { raw: rows, texts: ["harness"], stamps: ["last_activity_at"] },
   };
 }

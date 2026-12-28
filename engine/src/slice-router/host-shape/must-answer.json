@@ -1904,7 +1904,7 @@
   },
   {
     "args": ["tick", "--from", "codex", "sessions", "--mine", "t-1"],
-    "expect": "deferred: input adapter needs Python",
+    "expect": "handled",
     "stage": 3
   },
   {

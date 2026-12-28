@@ -2,7 +2,7 @@
 // `_conversation_observations` in skills/agent-orchestration/scripts/orch_snapshot.py, plus the
 // #498 self-assignment rule (the plan owner's own thread is never an unreported child).
 import { pythonRegex } from "../parity/regex.ts";
-import { stateKind, type StatePrefixes } from "../plan-catalog/states.ts";
+import { parseStatePrefixes, stateKind, type StatePrefixes } from "../plan-catalog/states.ts";
 import type {
   Classification,
   ConversationRow,
@@ -40,7 +40,10 @@ export function classify(row: ConversationRow, stall: StallLimits, now: Instant)
 }
 
 /** `_active_conversation_items`: unique, owner-free, in-progress items with a valid ID. */
-function activeItems(plan: PlanInput, prefixes: StatePrefixes): PlanItemInput[] {
+export function activeItems(
+  plan: PlanInput,
+  prefixes: StatePrefixes = parseStatePrefixes(undefined),
+): PlanItemInput[] {
   const counts = new Map<string, number>();
   for (const item of plan.items) counts.set(item.id, (counts.get(item.id) ?? 0) + 1);
   return plan.items.filter(
