@@ -1005,3 +1005,88 @@ await test("ledger-check --migrate F6: lock acquisition failure leaves zero .orc
     assert.deepEqual(orchTemps(home), [], "must clean up .orch- temp files on lock failure");
   });
 });
+
+// --- Round 2 review regression tests (F3a, F3b, F4) ---
+
+await test("ledger-check --migrate F3a: alias target rejected by auditor defers with zero writes and zero locks", () => {
+  const input = select("PR-1", { repo: "old-app" }) + complete("PR-1", { repo: "old-app" });
+  const spacePrefs = prefs('repo_aliases: {"old-app": "new app"}');
+  withMigrateHome({ ...ledger(input, spacePrefs), lock: false }, (home, assetsPath, env) => {
+    const ledgerPath = join(home, "ledger.jsonl");
+    const result = runLedgerCheck(["--migrate", ...NOW], { cwd: home, assetsPath, env });
+    assert.equal(result.status, "defer", JSON.stringify(result));
+    assert.equal(readFileSync(ledgerPath, "utf8"), input);
+    assert.equal(
+      lstatSync(join(home, `ledger.jsonl${LEDGER_LOCK}`), { throwIfNoEntry: false }),
+      undefined,
+      "must not create main lock when deferring",
+    );
+    assert.equal(
+      lstatSync(join(home, `ledger.jsonl.usage.jsonl${LEDGER_LOCK}`), { throwIfNoEntry: false }),
+      undefined,
+      "must not create usage lock when deferring",
+    );
+    // Python migrates both rows and exits 0.
+    withMigrateHome({ ...ledger(input, spacePrefs), lock: false }, (pyHome, pyAssets, pyEnv) => {
+      const py = spawnSync(
+        "python3",
+        ["-I", "-B", orch.pathname, "ledger-check", "--migrate", ...NOW],
+        { cwd: pyHome, env: { ...pyEnv, AGENT_ORCHESTRATION_ASSETS: pyAssets }, encoding: "utf8" },
+      );
+      assert.equal(py.status, 0, py.stdout + py.stderr);
+    });
+  });
+});
+
+await test("ledger-check --migrate F3b: concurrent growth before retry aborts without publishing >= rotate_bytes", () => {
+  const initial = select("PR-1", { repo: "a" });
+  const grown = initial + select("PR-2", { repo: "a" });
+  // Initial projected size is under 147, grown raw size is 142 (< 147), grown migrated size is 178 (>= 147).
+  const target = "very-long-repo-name";
+  assert.equal(Buffer.byteLength(grown, "utf8"), 142);
+  assert.equal(Buffer.byteLength(grown.replaceAll('"a"', `"${target}"`), "utf8"), 178);
+  const rotatePrefs = prefs(`rotate_bytes: 147\n    repo_aliases: {a: ${target}}`);
+  withMigrateHome(ledger(initial, rotatePrefs), (home, assetsPath, env) => {
+    const ledgerPath = join(home, "ledger.jsonl");
+    let injected = false;
+    const result = runLedgerCheck(
+      ["--migrate", ...NOW],
+      { cwd: home, assetsPath, env },
+      {
+        beforeRename: () => {
+          if (!injected) {
+            injected = true;
+            writeFileSync(ledgerPath, grown);
+          }
+        },
+      },
+    );
+    assert.equal(result.status, "handled", JSON.stringify(result));
+    assert.equal(result.exitCode, 1, JSON.stringify(result));
+    assert.equal(readFileSync(ledgerPath, "utf8"), grown, "must not overwrite with 178 bytes");
+    assert.deepEqual(orchTemps(home), [], "must not leave .orch- temp files behind");
+  });
+});
+
+await test("ledger-check --migrate F4: public runLedgerCheck defers on leading UTF-8 BOM with zero writes and zero locks", () => {
+  const bomRow = "\ufeff" + select("PR-1", { repo: "old-app" });
+  const secondRow = select("PR-2", { repo: "old-app" });
+  const input = Buffer.from(bomRow + secondRow, "utf8");
+  withMigrateHome({ ...ledger(input, ALIAS_PREFS), lock: false }, (home, assetsPath, env) => {
+    const ledgerPath = join(home, "ledger.jsonl");
+    const result = runLedgerCheck(["--migrate", ...NOW], { cwd: home, assetsPath, env });
+    assert.equal(result.status, "defer", JSON.stringify(result));
+    assert.equal(result.reason, "ledger row needs Python");
+    assert.deepEqual(readFileSync(ledgerPath), input);
+    assert.equal(
+      lstatSync(join(home, `ledger.jsonl${LEDGER_LOCK}`), { throwIfNoEntry: false }),
+      undefined,
+      "must not create main lock when deferring",
+    );
+    assert.equal(
+      lstatSync(join(home, `ledger.jsonl.usage.jsonl${LEDGER_LOCK}`), { throwIfNoEntry: false }),
+      undefined,
+      "must not create usage lock when deferring",
+    );
+  });
+});

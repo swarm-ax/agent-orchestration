@@ -115,11 +115,14 @@ function runMigrateStep(
 ): { ok: true; migratedRan: boolean; line: string } | { ok: false; lines: readonly string[] } {
   checkSizeLimit(real, rotateAt);
   if (aliases.size === 0) return { ok: true, migratedRan: false, line: "migrated: 0 row(s)" };
-  // Preflight auditability and post-migration size before creating locks or writing (F3).
+  // Preflight alias target auditability, ledger auditability, and size before locking/writing (F3a/F3b).
+  for (const target of aliases.values()) {
+    if (!PLAIN_REPO.test(target)) deferNow("repository name needs Python");
+  }
   auditLines(dir, now, full, options);
   if (rotateAt > 0 && projectedActiveSize(real, aliases) >= rotateAt)
     deferNow("ledger needs rotation");
-  const result = migrateLedger(real, aliases, retryCommand, migrateHooks);
+  const result = migrateLedger(real, aliases, retryCommand, migrateHooks, rotateAt);
   if (!result.ok) return { ok: false, lines: result.lines };
   return { ok: true, migratedRan: true, line: `migrated: ${result.migrated} row(s)` };
 }

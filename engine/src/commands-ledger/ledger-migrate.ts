@@ -316,7 +316,7 @@ function matchesRevision(
   return true;
 }
 
-type Staged = { changed: number; tmp: string | undefined; target: string };
+type Staged = { changed: number; tmp: string | undefined; target: string; size: number };
 
 function stageSegment(path: string, aliases: ReadonlyMap<string, string>): Staged {
   const lines = splitValidatedLines(readRegularUtf8(path));
@@ -327,9 +327,10 @@ function stageSegment(path: string, aliases: ReadonlyMap<string, string>): Stage
     if (rewritten.changed) changed++;
     output.push(rewritten.line);
   }
-  if (changed === 0) return { changed: 0, tmp: undefined, target: path };
-  const tmp = createStagedSegment(dirname(path), Buffer.from(output.join(""), "utf8"));
-  return { changed, tmp, target: path };
+  const buf = Buffer.from(output.join(""), "utf8");
+  if (changed === 0) return { changed: 0, tmp: undefined, target: path, size: buf.byteLength };
+  const tmp = createStagedSegment(dirname(path), buf);
+  return { changed, tmp, target: path, size: buf.byteLength };
 }
 
 function cleanupStaged(staged: readonly Staged[]): void {
@@ -477,6 +478,7 @@ export function migrateLedger(
   aliases: ReadonlyMap<string, string>,
   retryCommand: string,
   hooks: MigrateHooks = {},
+  rotateAt = 0,
 ): MigrateResult {
   if (aliases.size === 0) return { ok: true, migrated: 0 };
   const { paths } = preflightMigrate(real);
@@ -508,6 +510,11 @@ export function migrateLedger(
             if (!sameRevision(revisionOf(paths), revision)) {
               if (locked) throw new MigrationConflict();
               return undefined;
+            }
+            // Re-check actual staged active size under both locks right before publishing (F3b).
+            if (rotateAt > 0) {
+              const active = staged.find((s) => s.target === real);
+              if (active !== undefined && active.size >= rotateAt) throw new MigrationConflict();
             }
             return publishMigration(paths, staged, hooks, revision);
           };
