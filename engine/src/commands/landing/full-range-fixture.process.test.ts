@@ -4,6 +4,7 @@ import {
   statSync,
   existsSync,
   lstatSync,
+  type BigIntStats,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -158,7 +159,17 @@ function copyExit(outcome: Exit): Exit {
 
 const PER_CALL = ["ledger.jsonl", "receipt", "forge"];
 
-function treeStamp(dir: string): { stamp: string; escapes: boolean } {
+type TreeFs = {
+  readdirSync: (path: Buffer, encoding: "latin1") => string[];
+  lstatSync: (path: Buffer, options: { bigint: true }) => BigIntStats;
+};
+const REAL_FS: TreeFs = { readdirSync, lstatSync };
+const vanished = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
+
+function treeStamp(
+  dir: string,
+  fs: TreeFs = REAL_FS,
+): { stamp: string | undefined; escapes: boolean } {
   const entries: string[] = [];
   let escapes = false;
   const bytes = (path: string) => Buffer.from(path, "latin1");
@@ -173,22 +184,36 @@ function treeStamp(dir: string): { stamp: string; escapes: boolean } {
       return true;
     }
   };
-  const walk = (folder: string) => {
-    for (const name of readdirSync(bytes(folder), "latin1")) {
+  const walk = (folder: string): boolean => {
+    let names: string[];
+    try {
+      names = fs.readdirSync(bytes(folder), "latin1");
+    } catch (error) {
+      if (vanished(error)) return false;
+      throw error;
+    }
+    for (const name of names) {
       if (folder === top && PER_CALL.some((prefix) => name.startsWith(prefix))) continue;
       if (name === ".cache") continue;
       const path = folder + "/" + name;
-      const stat = lstatSync(bytes(path), { bigint: true });
+      let stat: BigIntStats;
+      try {
+        stat = fs.lstatSync(bytes(path), { bigint: true });
+      } catch (error) {
+        if (vanished(error)) return false;
+        throw error;
+      }
       entries.push([path, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(" "));
-      if (stat.isDirectory()) walk(path);
+      if (stat.isDirectory() && !walk(path)) return false;
       if (stat.isSymbolicLink() && leaves(path)) escapes = true;
     }
+    return true;
   };
-  walk(top);
+  if (!walk(top)) return { stamp: undefined, escapes: true };
   return { stamp: entries.join("\n"), escapes };
 }
 
-function memoGitReads(dir: string, onClear: () => void) {
+function memoGitReads(dir: string, onClear: () => void, fs: TreeFs = REAL_FS) {
   const root = realpathSync.native(dir);
   const cache = new Map<string, Exit>();
   let stamp = "";
@@ -230,8 +255,13 @@ function memoGitReads(dir: string, onClear: () => void) {
     return copyExit(outcome);
   };
   const sync = (ownWrite = false) => {
-    const now = treeStamp(dir);
+    const now = treeStamp(dir, fs);
     escapes = now.escapes;
+    if (now.stamp === undefined) {
+      clear();
+      stamp = "";
+      return;
+    }
     if (!ownWrite && now.stamp !== stamp) clear();
     stamp = now.stamp;
   };
@@ -247,11 +277,23 @@ function fixture(t: TestContext, options: string) {
   const { repo, dir, env, assets, base, head } = fx;
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const rawGit = (...args: string[]) =>
-    execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.org", ...args], {
-      cwd: repo,
-      env,
-      encoding: "utf8",
-    }).trim();
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.org",
+        "-c",
+        "gc.auto=0",
+        "-c",
+        "maintenance.auto=0",
+        ...args,
+      ],
+      { cwd: repo, env, encoding: "utf8" },
+    ).trim();
+  rawGit("config", "gc.auto", "0");
+  rawGit("config", "maintenance.auto", "0");
   let originMainRef: string | undefined = base;
   let cachedHead: string | undefined = head;
   const memo = memoGitReads(dir, () => {
@@ -634,5 +676,32 @@ if (import.meta.main) {
       assert.deepEqual(outcome, spawnUtf8Exec(request(fx, extra)));
     }
     assert.deepEqual([fx.memo.state.misses, fx.memo.state.hits], [0, 0]);
+  });
+
+  void test("the fixture repository disables automatic Git maintenance", (t) => {
+    const fx = setup(t);
+    assert.equal(fx.git("config", "--get", "gc.auto"), "0");
+    assert.equal(fx.git("config", "--get", "maintenance.auto"), "0");
+  });
+
+  void test("a transient ENOENT in the tree stamp fails closed in the Git memo", (t) => {
+    const fx = setup(t);
+    const objects = fx.repo + "/.git/objects";
+    writeFileSync(objects + "/maintenance.lock", "");
+    const failing = (code: string): TreeFs => ({
+      readdirSync: REAL_FS.readdirSync,
+      lstatSync: (path, options) => {
+        if (path.toString().endsWith("/maintenance.lock"))
+          throw Object.assign(new Error(code), { code });
+        return REAL_FS.lstatSync(path, options);
+      },
+    });
+    assert.deepEqual(treeStamp(objects, failing("ENOENT")), { stamp: undefined, escapes: true });
+    assert.throws(() => treeStamp(objects, failing("EACCES")), { code: "EACCES" });
+    let cleared = 0;
+    const memo = memoGitReads(objects, () => cleared++, failing("ENOENT"));
+    memo.sync();
+    memo.sync();
+    assert.equal(cleared, 2);
   });
 }
