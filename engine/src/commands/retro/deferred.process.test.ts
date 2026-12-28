@@ -224,3 +224,254 @@ void test("dispatch release matches Python when missing and defers with zero wri
     assert.deepEqual(readdirSync(cfg2), ["ledger.jsonl"]);
   });
 });
+
+void test("F2: landing-lane does not lazy-fetch missing blobs in a partial clone", () => {
+  withBox((box) => {
+    const origin = join(box, "origin.git");
+    const seed = join(box, "seed");
+    const partial = join(box, "partial");
+    const cfg = join(box, ".config/agent-orchestration");
+    mkdirSync(seed, { recursive: true });
+    mkdirSync(cfg, { recursive: true });
+    const gitEnv = {
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@example.invalid",
+      GIT_AUTHOR_DATE: "2026-12-01T00:00:00Z",
+      GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@example.invalid",
+      GIT_COMMITTER_DATE: "2026-12-01T00:00:00Z",
+    };
+    const g = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd, env: gitEnv, encoding: "utf8" }).trim();
+    g(box, "init", "--bare", "-q", "-b", "main", origin);
+    const { base, head } = gitRepo(seed);
+    g(seed, "remote", "add", "origin", origin);
+    g(seed, "push", "-q", "origin", "main");
+    // Enable uploadpack.allowFilter on the bare origin so --filter=blob:none works locally.
+    g(origin, "config", "uploadpack.allowFilter", "true");
+    g(origin, "config", "uploadpack.allowAnySHA1InWant", "true");
+    g(box, "clone", "-q", "--no-checkout", "--filter=blob:none", `file://${origin}`, partial);
+    const packDir = join(partial, ".git/objects/pack");
+    const beforePacks = readdirSync(packDir).sort();
+    const res = runRetroUpstream(
+      "retro-check",
+      ["--repo", "demo", "--landing-lane", "reviewed-pr", "--base", base, "--head", head],
+      { cwd: partial, assetsPath: join(cfg, "assets.yaml"), env: makeEnv(box) },
+    );
+    assert.equal(res.status, "defer");
+    assert.deepEqual(readdirSync(packDir).sort(), beforePacks);
+  });
+});
+
+void test("F3: rollup, usage, and order segments defer for rows 1 and 4", () => {
+  withBox((box) => {
+    const work = join(box, "work");
+    mkdirSync(work, { recursive: true });
+    const liveTs = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
+    const env = makeEnv(box);
+    for (const seg of [
+      "ledger.jsonl.rollup",
+      "ledger.jsonl.rollup-0000000000000001",
+      "ledger.jsonl.usage.jsonl",
+      "ledger.jsonl.order",
+    ]) {
+      const cfg = join(box, `cfg-${seg}`);
+      mkdirSync(cfg, { recursive: true });
+      writeFileSync(
+        join(cfg, "ledger.jsonl"),
+        JSON.stringify({ ts: liveTs, event: "retro", phase: "start", claim: "c1", repo: "demo" }) +
+          "\n",
+      );
+      writeFileSync(join(cfg, seg), "");
+      const assetsPath = join(cfg, "assets.yaml");
+      assert.equal(
+        runRetroUpstream("retro-check", ["--repo", "demo"], { cwd: work, assetsPath, env }).status,
+        "defer",
+        `row 1 must defer with ${seg}`,
+      );
+      assert.equal(
+        runRetroUpstream(
+          "retro-check",
+          ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
+          { cwd: work, assetsPath, env },
+        ).status,
+        "defer",
+        `row 4 must defer with ${seg}`,
+      );
+    }
+  });
+});
+
+void test("F4: reservation appearing while waiting for lock defers instead of restore access", async () => {
+  const { spawn } = await import("node:child_process");
+  const box = mkdtempSync(join(tmpdir(), "retro-deferred-f4-"));
+  try {
+    const cfg = join(box, ".config/agent-orchestration");
+    const work = join(box, "work");
+    mkdirSync(cfg, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    const ledger = join(cfg, "ledger.jsonl");
+    const lockDb = ledger + ".retro.lock.sqlite";
+    const tsNow = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
+    const exp = `${new Date(Date.now() + 3_600_000).toISOString().slice(0, 19)}+00:00`;
+    writeFileSync(ledger, "");
+    const row = JSON.stringify({
+      ts: tsNow,
+      event: "dispatch",
+      repo: "demo",
+      ref: "12",
+      claim: "c-1",
+      reservation_state: "reserved",
+      expires_at: exp,
+    });
+    const holder = spawn(
+      "python3",
+      [
+        "-c",
+        `import os, sqlite3, sys, time
+os.umask(0o077)
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute("BEGIN IMMEDIATE")
+sys.stdout.write("LOCKED\\n")
+sys.stdout.flush()
+time.sleep(0.25)
+with open(sys.argv[2], "a", encoding="utf-8") as f:
+    f.write(sys.argv[3] + "\\n")
+c.execute("COMMIT")
+c.close()
+`,
+        lockDb,
+        ledger,
+        row,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    await new Promise<void>((resolve, reject) => {
+      holder.stdout.once("data", () => resolve());
+      holder.once("error", reject);
+      holder.once("exit", (code) => reject(new Error(`holder exited early: ${code}`)));
+    });
+    const res = runRetroUpstream(
+      "retro-check",
+      ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
+      { cwd: work, assetsPath: join(cfg, "assets.yaml"), env: makeEnv(box) },
+    );
+    await new Promise<void>((resolve) => holder.once("close", () => resolve()));
+    assert.equal(res.status, "defer");
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+void test("F5, F6, F7, F8, F9 regressions", () => {
+  withBox((box) => {
+    const cfg = join(box, ".config/agent-orchestration");
+    const work = join(box, "work");
+    mkdirSync(cfg, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    const ledger = join(cfg, "ledger.jsonl");
+    const assetsPath = join(cfg, "assets.yaml");
+    const env = makeEnv(box);
+    const liveTs = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}`;
+    writeFileSync(
+      ledger,
+      JSON.stringify({
+        ts: liveTs + "-00:00",
+        event: "retro",
+        phase: "start",
+        claim: "c1",
+        repo: "demo",
+      }) + "\n",
+    );
+
+    // F9: -00:00 normalizes to +00:00 and matches Python
+    const f9 = runRetroUpstream("retro-check", ["--repo", "demo"], { cwd: work, assetsPath, env });
+    assert.equal(f9.status, "handled");
+    assert.deepEqual(
+      { exitCode: f9.exitCode, stdout: f9.stdout, stderr: f9.stderr },
+      py(work, ["--repo", "demo"], env),
+    );
+    assert.ok(f9.stdout.includes("+00:00"));
+
+    // F5: dispatch containing '/' and omitted --claim both defer
+    assert.equal(
+      runRetroUpstream(
+        "retro-check",
+        ["--repo", "demo", "--dispatch", "org/repo#12", "--claim", "c-1", "--release"],
+        { cwd: work, assetsPath, env },
+      ).status,
+      "defer",
+    );
+    assert.equal(
+      runRetroUpstream("retro-check", ["--repo", "demo", "--dispatch", "12", "--release"], {
+        cwd: work,
+        assetsPath,
+        env,
+      }).status,
+      "defer",
+    );
+
+    // F6: quoted/spaced retro keys, repo_aliases, and repos all defer
+    for (const yaml of [
+      '"retro": {}\n',
+      "retro : {}\n",
+      "repo_aliases:\n  /path/to/orchard: grove\n",
+      "repos:\n  /path/to/orchard: grove\n",
+    ]) {
+      writeFileSync(assetsPath, yaml);
+      assert.equal(
+        runRetroUpstream("retro-check", ["--repo", "demo"], { cwd: work, assetsPath, env }).status,
+        "defer",
+        `must defer for assets YAML: ${yaml}`,
+      );
+    }
+    rmSync(assetsPath);
+
+    // F7: subdir with its own policy defers; Review-options defers
+    const repo = join(box, "repo");
+    gitRepo(repo, "# Root Policy\n\n- Implement: use subagents\n");
+    const sub = join(repo, "sub");
+    mkdirSync(join(sub, ".agents"), { recursive: true });
+    writeFileSync(join(sub, ".agents/orchestration.md"), "# Sub\n");
+    assert.equal(
+      runRetroUpstream("retro-check", ["--repo", "demo"], { cwd: sub, assetsPath, env }).status,
+      "defer",
+    );
+    const withReviewOpts = join(box, "review-opts");
+    gitRepo(withReviewOpts, '- Review-options: {"bogus": true}\n');
+    assert.equal(
+      runRetroUpstream("retro-check", ["--repo", "demo"], {
+        cwd: withReviewOpts,
+        assetsPath,
+        env,
+      }).status,
+      "defer",
+    );
+
+    // F8: --repo-dir starting with '~' defers
+    const base = "0".repeat(40);
+    const head = "1".repeat(40);
+    assert.equal(
+      runRetroUpstream(
+        "retro-check",
+        [
+          "--repo",
+          "demo",
+          "--landing-lane",
+          "reviewed-pr",
+          "--repo-dir",
+          "~/orchard",
+          "--base",
+          base,
+          "--head",
+          head,
+        ],
+        { cwd: work, assetsPath, env },
+      ).status,
+      "defer",
+    );
+  });
+});

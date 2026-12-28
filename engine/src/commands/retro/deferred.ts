@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { flagText, parseFlags, type Spec } from "../../commands-retro/argv.ts";
@@ -11,9 +11,9 @@ import {
 } from "../../commands-retro/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { flagStamp } from "../ledger/clock.ts";
-import { selectedPolicy } from "../review/round-policy.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import { isAbsent, realPathOf } from "../shared/sandbox.ts";
+import { requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
 import { get, openRetro, parseRows, readLedger, type Row } from "./ledger.ts";
 
 const PLAIN_REPO = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
@@ -64,42 +64,15 @@ function resolveAssets(env: RetroEnv): string {
   return resolve(env.cwd, env.assetsPath);
 }
 
-/** Reject assets files that configure retro, evidence sinks, or alias `repo`. */
-function requirePlainAssets(assetsPath: string, repo: string): void {
-  if (isAbsent(assetsPath)) return;
-  if (!lstatSync(assetsPath).isFile()) deferNow("assets is not a regular file");
-  const text = readFileSync(assetsPath, "utf8");
-  if (
-    text.includes("retro:") ||
-    text.includes("retro.") ||
-    text.includes("evidence:") ||
-    text.includes("evidence_sink")
-  )
-    deferNow("assets configures retro or evidence");
-  if (text.includes("repo_aliases")) {
-    const escaped = repo.replaceAll(".", String.raw`\.`);
-    const keyRe = pythonRegex(String.raw`(?:^|[\s{,])["']?${escaped}["']?\s*:`, "im");
-    if (keyRe.test(text)) deferNow("assets may alias this repo");
-  }
-}
-
-function requirePlainPolicy(root: string): void {
-  let policy;
-  try {
-    policy = selectedPolicy(root, true)[1];
-  } catch {
-    deferNow("repo policy check needs Python");
-  }
-  if (!policy.found) return;
-  if (policy.errors.length > 0) deferNow("repo policy has errors");
-  for (const key of ["Retro", "Retro lanes", "Retro land", "Priority", "Skill-version"])
-    if (policy.fields.has(key) || policy.invalidFields.has(key))
-      deferNow("repo policy sets retro or compatibility fields");
-}
-
 function requireCleanArchives(dir: string, blocked: ReadonlySet<string>): void {
   if (isAbsent(dir) || !lstatSync(dir).isDirectory()) return;
   for (const name of readdirSync(dir)) {
+    if (
+      name.startsWith("ledger.jsonl.rollup") ||
+      name.startsWith("ledger.jsonl.usage.jsonl") ||
+      name === "ledger.jsonl.order"
+    )
+      deferNow("ledger has rollup, usage, or order segment");
     if (!name.startsWith("ledger.jsonl.archive-")) continue;
     const text = readLedger(join(dir, name));
     if (text === undefined) continue;
@@ -116,6 +89,7 @@ function formatStarted(stamp: string): string {
   const parsed = Date.parse(flagStamp(iso));
   if (Number.isNaN(parsed)) deferNow("retro start timestamp needs Python");
   if (iso.endsWith("Z")) return iso.slice(0, -1) + "+00:00";
+  if (iso.endsWith("-00:00")) return iso.slice(0, -6) + "+00:00";
   return iso;
 }
 
@@ -127,7 +101,7 @@ function runLiveReport(argv: readonly string[], env: RetroEnv): RetroCommandResu
   if (!PLAIN_REPO.test(repo)) deferNow("repository name needs normalising");
   const assetsPath = resolveAssets(env);
   requirePlainAssets(assetsPath, repo);
-  requirePlainPolicy(resolve(env.cwd));
+  requirePlainPolicy(resolve(env.cwd), env.env);
   const dir = dirname(assetsPath);
   requireCleanArchives(dir, new Set(["retro", "dispatch-exempt"]));
   const text = readLedger(join(dir, "ledger.jsonl"));
@@ -171,36 +145,40 @@ function runReleaseMissing(argv: readonly string[], env: RetroEnv): RetroCommand
   const flags = parseFlags(RELEASE_SPEC, argv);
   const dispatch = flagText(flags, "--dispatch");
   if (dispatch === undefined || !flags.has("--release")) deferNow("not a dispatch release");
+  if (dispatch.includes("/")) deferNow("dispatch ref contains path separator");
+  const claim = flagText(flags, "--claim");
+  if (claim === undefined) deferNow("claim omitted");
   requireNoSteering(env);
   const repo = flagText(flags, "--repo") ?? "";
   if (!PLAIN_REPO.test(repo)) deferNow("repository name needs normalising");
   const assetsPath = resolveAssets(env);
   requirePlainAssets(assetsPath, repo);
-  requirePlainPolicy(resolve(env.cwd));
+  requirePlainPolicy(resolve(env.cwd), env.env);
   const dir = dirname(assetsPath);
   requireCleanArchives(dir, DISPATCH_EVENTS);
   const ledger = join(dir, "ledger.jsonl");
   const ref = cleanRef(dispatch);
-  const claim = flagText(flags, "--claim");
   const signature = flagText(flags, "--signature");
   const before = readLedger(ledger);
   if (before === undefined) deferNow("ledger absent");
   if (hasMatchingReservation(parseRows(before), repo, ref, claim, signature))
     deferNow("matching reservation exists");
+  let lock: ReturnType<typeof holdLockDb>;
   try {
     mkdirSync(dir, { recursive: true });
-    const lock = holdLockDb(realPathOf(ledger) + ".retro.lock.sqlite");
-    try {
-      const after = readLedger(ledger);
-      if (after === undefined) return handled(1, [RELEASE_MISSING]);
-      if (hasMatchingReservation(parseRows(after), repo, ref, claim, signature))
-        deferNow("reservation appeared under lock");
-      return handled(1, [RELEASE_MISSING]);
-    } finally {
-      lock.release();
-    }
+    lock = holdLockDb(realPathOf(ledger) + ".retro.lock.sqlite");
   } catch {
     return handled(1, [RESTORE]);
+  }
+  try {
+    requireCleanArchives(dir, DISPATCH_EVENTS);
+    const after = readLedger(ledger);
+    if (after === undefined) return handled(1, [RELEASE_MISSING]);
+    if (hasMatchingReservation(parseRows(after), repo, ref, claim, signature))
+      deferNow("reservation appeared under lock");
+    return handled(1, [RELEASE_MISSING]);
+  } finally {
+    lock.release();
   }
 }
 

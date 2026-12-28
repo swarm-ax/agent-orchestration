@@ -1,9 +1,8 @@
-import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 
 import { flagText, parseFlags, type Spec } from "../../commands-retro/argv.ts";
 import { deferNow, type RetroEnv } from "../../commands-retro/types.ts";
-import type { Exec } from "../../core/entry.ts";
+import { spawnTextExec } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { policyAtCommit } from "../review/policy-at-commit.ts";
 import { reviewCommit, reviewGit } from "../review/refs.ts";
@@ -31,31 +30,6 @@ const LANDING_SPEC: Spec = {
   exclusive: [],
 };
 
-const nodeExec: Exec = (request) => {
-  try {
-    const out = execFileSync(request.file, [...request.args], {
-      cwd: request.cwd,
-      env: request.env,
-      input: request.input,
-      timeout: request.timeoutMs,
-      encoding: "buffer",
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    return { kind: "exit", status: 0, stdout: out, stderr: new Uint8Array() };
-  } catch (err) {
-    const e = err as { code?: string; status?: number; stdout?: Uint8Array; stderr?: Uint8Array };
-    if (e.code === "ETIMEDOUT") return { kind: "timeout" };
-    if (typeof e.status === "number")
-      return {
-        kind: "exit",
-        status: e.status,
-        stdout: e.stdout ?? new Uint8Array(),
-        stderr: e.stderr ?? new Uint8Array(),
-      };
-    return { kind: "error", message: String(err) };
-  }
-};
-
 export function runLandingLane(argv: readonly string[], env: RetroEnv): CommandResult {
   const flags = parseFlags(LANDING_SPEC, argv);
   if (!flags.has("--landing-lane")) deferNow("not a landing lane check");
@@ -63,8 +37,16 @@ export function runLandingLane(argv: readonly string[], env: RetroEnv): CommandR
   if (env.assetsPath === "" || env.assetsPath.startsWith("~"))
     deferNow("assets path needs expansion");
   resolve(env.cwd, env.assetsPath);
-  const root = flagText(flags, "--repo-dir") ?? env.cwd;
-  const git = reviewGit(nodeExec, { cwd: root, env: env.env ?? {} });
+  const rawRoot = flagText(flags, "--repo-dir");
+  if (rawRoot !== undefined && rawRoot.startsWith("~")) deferNow("repo-dir needs tilde expansion");
+  const root = rawRoot ?? env.cwd;
+  const gitEnv = {
+    ...env.env,
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_ALLOW_PROTOCOL: "",
+    GIT_OPTIONAL_LOCKS: "0",
+  };
+  const git = reviewGit(spawnTextExec, { cwd: root, env: gitEnv, keepEnv: Object.keys(gitEnv) });
   const baseArg = flagText(flags, "--base");
   const headArg = flagText(flags, "--head");
   const base = reviewCommit(git, baseArg);
