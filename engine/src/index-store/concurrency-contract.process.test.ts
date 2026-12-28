@@ -190,6 +190,104 @@ function boardText(dir: string, assets: string, env: NodeJS.ProcessEnv): string 
   return got.stdout;
 }
 
+function waitLine(child: ReturnType<typeof spawn>, expected: string, label: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let buf = "";
+    const cleanup = () => {
+      child.stdout?.off("data", onData);
+      child.off("exit", onExit);
+      child.off("error", onError);
+    };
+    const onData = (chunk: Buffer | string) => {
+      buf += String(chunk);
+      if (buf.includes(expected)) {
+        cleanup();
+        resolve();
+      }
+    };
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      cleanup();
+      reject(new Error(`${label} exited before ${expected.trim()} (${code}, ${signal})`));
+    };
+    const onError = (err: Error) => {
+      cleanup();
+      reject(err);
+    };
+    child.stdout?.on("data", onData);
+    child.once("exit", onExit);
+    child.once("error", onError);
+  });
+}
+
+function assertMixedLedger(ledger: string): { expectedWriterRefs: Set<string>; usageKey: string } {
+  const rows = [...ledgerLines(ledger)]
+    .map((line) => line.text)
+    .filter((text) => text !== "")
+    .map((text) => JSON.parse(text) as Record<string, unknown>);
+  assert.deepEqual(
+    rows.slice(0, BASE_ROWS).map((entry) => entry.ref),
+    Array.from({ length: BASE_ROWS }, (_, index) => `seed-${index}`),
+  );
+  const appended = rows.slice(BASE_ROWS);
+  const selectAppended = appended.filter((entry) => entry.event === "select");
+  const usageAppended = appended.filter((entry) => entry.event === "usage");
+  assert.deepEqual(new Set(selectAppended.map((entry) => entry.skill_version)), new Set(["1.0.0"]));
+  assert.equal(usageAppended.length, 1);
+  assert.equal(typeof usageAppended[0]?.skill_version, "string");
+  assert.notEqual(usageAppended[0]?.skill_version, "");
+  assert.deepEqual(new Set(appended.map((entry) => entry.host_id)), new Set(["host-ts"]));
+  const idempotencyKeys = appended.map((entry) => entry.idempotency_key);
+  assert.equal(new Set(idempotencyKeys).size, appended.length);
+
+  const expectedWriterRefs = new Set(Array.from({ length: WRITERS }, (_, i) => `writer-${i}`));
+  const writerRows = selectAppended.filter(
+    (entry) => typeof entry.ref === "string" && entry.ref.startsWith("writer-"),
+  );
+  const sharedRows = selectAppended.filter((entry) => entry.ref === "shared");
+  assert.deepEqual(new Set(writerRows.map((entry) => entry.ref)), expectedWriterRefs);
+  assert.equal(writerRows.length, WRITERS);
+  assert.equal(sharedRows.length, 1, `expected 1 shared select row, got ${sharedRows.length}`);
+  assert.equal(rows.length, BASE_ROWS + WRITERS + 2);
+  const usageKey = typeof usageAppended[0]?.run_key === "string" ? usageAppended[0].run_key : "";
+  assert.equal(isHex64(usageKey), true, usageKey);
+  return { expectedWriterRefs, usageKey };
+}
+
+function assertReaderSnapshots(
+  readerOut: Array<() => string>,
+  expectedWriterRefs: Set<string>,
+  usageKey: string,
+): void {
+  const allowedUsage = new Set([
+    usageKey,
+    ...Array.from({ length: Math.ceil(BASE_ROWS / 32) }, (_, i) => `seed-${i * 32}`),
+  ]);
+  for (const [readerIndex, getOut] of readerOut.entries()) {
+    const raw = getOut();
+    const line = (raw.startsWith("ready\n") ? raw.slice(6) : raw).trim();
+    const snapshots = JSON.parse(line) as Array<{
+      refs: string[];
+      usage: string[];
+      versionLine: boolean;
+      prosePreserved: boolean;
+    }>;
+    assert.equal(snapshots.length, 2);
+    const [before, after] = snapshots;
+    assert.ok(before !== undefined && after !== undefined);
+    assert.deepEqual(after.refs.slice(0, before.refs.length), before.refs);
+    if (readerIndex === 1) {
+      assert.ok(before.refs.includes("writer-0"), "reader-1 did not observe confirmed writer-0");
+    }
+    for (const snap of snapshots) {
+      assert.equal(snap.refs.length, new Set(snap.refs).size);
+      for (const ref of snap.refs) assert.ok(expectedWriterRefs.has(ref), ref);
+      for (const key of snap.usage) assert.ok(allowedUsage.has(key), key);
+      assert.equal(snap.versionLine, true);
+      assert.equal(snap.prosePreserved, true);
+    }
+  }
+}
+
 await test("mixed TS writers and readers preserve ledger, usage, plan items, and assets status", async (t) => {
   const dir = sandbox(t);
   const assets = join(dir, "assets.yaml");
@@ -249,33 +347,6 @@ await test("mixed TS writers and readers preserve ledger, usage, plan items, and
     });
     return () => text;
   });
-  const waitLine = (child: (typeof children)[number], expected: string, label: string) =>
-    new Promise<void>((resolve, reject) => {
-      let buf = "";
-      const onData = (chunk: Buffer | string) => {
-        buf += String(chunk);
-        if (buf.includes(expected)) {
-          cleanup();
-          resolve();
-        }
-      };
-      const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
-        cleanup();
-        reject(new Error(`${label} exited before ${expected.trim()} (${code}, ${signal})`));
-      };
-      const onError = (err: Error) => {
-        cleanup();
-        reject(err);
-      };
-      const cleanup = () => {
-        child.stdout.off("data", onData);
-        child.off("exit", onExit);
-        child.off("error", onError);
-      };
-      child.stdout.on("data", onData);
-      child.once("exit", onExit);
-      child.once("error", onError);
-    });
   const exits = Promise.all(children.map((child) => once(child, "exit")));
 
   const writer0 = writers[0];
@@ -294,36 +365,7 @@ await test("mixed TS writers and readers preserve ledger, usage, plan items, and
     assert.deepEqual(status, [0, null], `child ${at} stderr: ${stderrs[at]?.()}`);
   }
 
-  const rows = [...ledgerLines(ledger)]
-    .map((line) => line.text)
-    .filter((text) => text !== "")
-    .map((text) => JSON.parse(text) as Record<string, unknown>);
-  assert.deepEqual(
-    rows.slice(0, BASE_ROWS).map((entry) => entry.ref),
-    Array.from({ length: BASE_ROWS }, (_, index) => `seed-${index}`),
-  );
-  const appended = rows.slice(BASE_ROWS);
-  const selectAppended = appended.filter((entry) => entry.event === "select");
-  const usageAppended = appended.filter((entry) => entry.event === "usage");
-  assert.deepEqual(new Set(selectAppended.map((entry) => entry.skill_version)), new Set(["1.0.0"]));
-  assert.equal(usageAppended.length, 1);
-  assert.equal(typeof usageAppended[0]?.skill_version, "string");
-  assert.notEqual(usageAppended[0]?.skill_version, "");
-  assert.deepEqual(new Set(appended.map((entry) => entry.host_id)), new Set(["host-ts"]));
-  const idempotencyKeys = appended.map((entry) => entry.idempotency_key);
-  assert.equal(new Set(idempotencyKeys).size, appended.length);
-
-  const expectedWriterRefs = new Set(Array.from({ length: WRITERS }, (_, i) => `writer-${i}`));
-  const writerRows = selectAppended.filter(
-    (entry) => typeof entry.ref === "string" && entry.ref.startsWith("writer-"),
-  );
-  const sharedRows = selectAppended.filter((entry) => entry.ref === "shared");
-  assert.deepEqual(new Set(writerRows.map((entry) => entry.ref)), expectedWriterRefs);
-  assert.equal(writerRows.length, WRITERS);
-  assert.equal(sharedRows.length, 1, `expected 1 shared select row, got ${sharedRows.length}`);
-  assert.equal(rows.length, BASE_ROWS + WRITERS + 2);
-  const usageKey = typeof usageAppended[0]?.run_key === "string" ? usageAppended[0].run_key : "";
-  assert.equal(isHex64(usageKey), true, usageKey);
+  const { expectedWriterRefs, usageKey } = assertMixedLedger(ledger);
 
   const planText = readFileSync(plan, "utf8");
   assert.ok(planText.includes("Keep this paragraph."));
@@ -347,34 +389,7 @@ await test("mixed TS writers and readers preserve ledger, usage, plan items, and
     assert.equal(nextLine.trim(), "status: low", `unexpected status for fixture-${i}: ${nextLine}`);
   }
 
-  const allowedUsage = new Set([
-    usageKey,
-    ...Array.from({ length: Math.ceil(BASE_ROWS / 32) }, (_, i) => `seed-${i * 32}`),
-  ]);
-  for (const [readerIndex, getOut] of readerOut.entries()) {
-    const raw = getOut();
-    const line = (raw.startsWith("ready\n") ? raw.slice(6) : raw).trim();
-    const snapshots = JSON.parse(line) as Array<{
-      refs: string[];
-      usage: string[];
-      versionLine: boolean;
-      prosePreserved: boolean;
-    }>;
-    assert.equal(snapshots.length, 2);
-    const [before, after] = snapshots;
-    assert.ok(before !== undefined && after !== undefined);
-    assert.deepEqual(after.refs.slice(0, before.refs.length), before.refs);
-    if (readerIndex === 1) {
-      assert.ok(before.refs.includes("writer-0"), "reader-1 did not observe confirmed writer-0");
-    }
-    for (const snap of snapshots) {
-      assert.equal(snap.refs.length, new Set(snap.refs).size);
-      for (const ref of snap.refs) assert.ok(expectedWriterRefs.has(ref), ref);
-      for (const key of snap.usage) assert.ok(allowedUsage.has(key), key);
-      assert.equal(snap.versionLine, true);
-      assert.equal(snap.prosePreserved, true);
-    }
-  }
+  assertReaderSnapshots(readerOut, expectedWriterRefs, usageKey);
 
   for (const lockName of [
     `ledger.jsonl${LEDGER_LOCK}`,
