@@ -442,3 +442,27 @@ void test("AO_SCRATCH_MAX_BYTES counts files with non-UTF-8 names", () => {
     rmSync(top, { recursive: true, force: true });
   }
 });
+
+void test("AO_SCRATCH_MAX_BYTES counts archive files at full size when cp -a fallback runs", () => {
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-budget-fallback-"));
+  const saved = process.env["AO_SCRATCH_MAX_BYTES"];
+  try {
+    const real = { config: join(top, "config"), state: join(top, "state") };
+    const scratch = join(top, "scratch");
+    mkdirSync(real.config);
+    mkdirSync(real.state);
+    mkdirSync(scratch);
+    const badPath = Buffer.concat([Buffer.from(`${real.config}/`), Buffer.from("bad\xff")]);
+    writeFileSync(badPath, "x");
+    writeFileSync(join(real.config, "ledger.jsonl.archive-2026122800000001"), "y".repeat(150));
+    process.env["AO_SCRATCH_MAX_BYTES"] = "110";
+    assert.throws(
+      () => workdir(real, scratch),
+      /error: scratch needs .* more than the limit of .* action:/u,
+    );
+  } finally {
+    if (saved === undefined) Reflect.deleteProperty(process.env, "AO_SCRATCH_MAX_BYTES");
+    else process.env["AO_SCRATCH_MAX_BYTES"] = saved;
+    rmSync(top, { recursive: true, force: true });
+  }
+});

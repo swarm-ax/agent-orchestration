@@ -27,6 +27,7 @@ import { placeScratch } from "../../scratch-place.ts";
 import type { Copy, Real } from "./box.ts";
 
 export interface ArchiveStamp {
+  readonly ino: bigint;
   readonly size: bigint;
   readonly mtimeNs: bigint;
   readonly ctimeNs: bigint;
@@ -75,6 +76,9 @@ function copied(from: string, to: string): void {
   if (done.status !== 0) throw new Error("the twin replay could not copy a folder");
 }
 
+const hasNonUtf8 = (entries: readonly Buffer[]): boolean =>
+  entries.some((raw) => !Buffer.from(raw.toString("utf8"), "utf8").equals(raw));
+
 /** Copies `from` to `to`, hardlinking immutable archive files (falling back to `cp -a` across
  *  filesystems or for directories containing non-UTF-8 filenames). Records hardlinked paths in
  *  `shared` relative to `base`. */
@@ -82,7 +86,7 @@ function copyWithArchiveLinks(from: string, to: string, shared: Set<string>, bas
   const stat = lstatSync(from);
   if (stat.isDirectory()) {
     const entries = readdirSync(from, { encoding: "buffer" });
-    if (entries.some((raw) => !Buffer.from(raw.toString("utf8"), "utf8").equals(raw))) {
+    if (hasNonUtf8(entries)) {
       copied(from, to);
       return;
     }
@@ -108,14 +112,18 @@ function copyWithArchiveLinks(from: string, to: string, shared: Set<string>, bas
   copied(from, to);
 }
 
-/** Sums regular file bytes using raw Buffer paths so non-UTF-8 names are always counted. */
+/** Sums regular file bytes using raw Buffer paths so non-UTF-8 names are always counted. When a
+ *  directory contains a non-UTF-8 entry (triggering the `cp -a` fallback), archives inside it are
+ *  counted at full size rather than discounted as hardlinked. */
 function treeBytes(root: Buffer, name: Buffer, countArchives: boolean): number {
   const stat = lstatSync(root, { throwIfNoEntry: false });
   if (stat === undefined || stat.isSymbolicLink()) return 0;
   if (stat.isDirectory()) {
+    const entries = readdirSync(root, { encoding: "buffer" });
+    const count = countArchives || hasNonUtf8(entries);
     let total = 0;
-    for (const entry of readdirSync(root, { encoding: "buffer" })) {
-      total += treeBytes(Buffer.concat([root, SLASH, entry]), entry, countArchives);
+    for (const entry of entries) {
+      total += treeBytes(Buffer.concat([root, SLASH, entry]), entry, count);
     }
     return total;
   }
@@ -149,18 +157,24 @@ function checkScratchBudget(real: Real, scratch: string): void {
   checkBudget(estimate, scratch);
 }
 
-/** Captures `(size, mtimeNs, ctimeNs)` for every hardlinked archive file under `work.python.root`. */
+/** Captures `(ino, size, mtimeNs, ctimeNs)` for every hardlinked archive file under `work.python.root`. */
 export function archiveStamps(work: Workdir): Map<string, ArchiveStamp> {
   const stamps = new Map<string, ArchiveStamp>();
   for (const rel of work.sharedArchives) {
     const stat = lstatSync(join(work.python.root, rel), { bigint: true, throwIfNoEntry: false });
     if (stat === undefined) continue;
-    stamps.set(rel, { size: stat.size, mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs });
+    stamps.set(rel, {
+      ino: stat.ino,
+      size: stat.size,
+      mtimeNs: stat.mtimeNs,
+      ctimeNs: stat.ctimeNs,
+    });
   }
   return stamps;
 }
 
-/** Returns hardlinked archive paths whose stat changed or disappeared between `before` and `after`. */
+/** Returns hardlinked archive paths mutated in place (same inode, changed stat) between `before`
+ *  and `after`. Atomic replacements produce a new inode and are left to normal tree comparison. */
 export function changedSharedArchives(
   before: ReadonlyMap<string, ArchiveStamp>,
   after: ReadonlyMap<string, ArchiveStamp>,
@@ -169,10 +183,9 @@ export function changedSharedArchives(
   for (const [rel, prev] of before) {
     const next = after.get(rel);
     if (
-      next === undefined ||
-      next.size !== prev.size ||
-      next.mtimeNs !== prev.mtimeNs ||
-      next.ctimeNs !== prev.ctimeNs
+      next !== undefined &&
+      next.ino === prev.ino &&
+      (next.size !== prev.size || next.mtimeNs !== prev.mtimeNs || next.ctimeNs !== prev.ctimeNs)
     ) {
       changed.push(rel);
     }
@@ -226,25 +239,33 @@ export function workdir(real: Real, scratch: string): Workdir {
 }
 
 /** Materializes `work.again` lazily from `source` (defaults to `work.python.root`), re-checking
- *  `AO_SCRATCH_MAX_BYTES` and hardlinking immutable archive files. */
-export function ensureAgain(work: Workdir, source = work.python.root): Copy {
+ *  `AO_SCRATCH_MAX_BYTES` and hardlinking immutable archive files unless `real` is provided (in
+ *  which case `real.config`/`real.state` are copied without hardlinking into the host folders). */
+export function ensureAgain(work: Workdir, source = work.python.root, real?: Real): Copy {
   if (existsSync(work.again.root)) return work.again;
+  const fromConfig = real?.config ?? join(source, "config");
+  const fromState = real?.state ?? join(source, "state");
   const estimate =
     sizeOf(work.python.root, true) +
     sizeOf(join(work.engine.root, "config"), false) +
     sizeOf(join(work.engine.root, "state"), true) +
-    sizeOf(join(source, "config"), false) +
-    sizeOf(join(source, "state"), true);
+    sizeOf(fromConfig, real !== undefined) +
+    sizeOf(fromState, true);
   checkBudget(estimate, dirname(work.root));
   mkdirSync(work.again.tmp, { recursive: true });
   mkdirSync(work.again.root);
-  copyWithArchiveLinks(
-    join(source, "config"),
-    join(work.again.root, "config"),
-    work.sharedArchives,
-    "config",
-  );
-  copied(join(source, "state"), join(work.again.root, "state"));
+  if (real !== undefined) {
+    copied(real.config, join(work.again.root, "config"));
+    copied(real.state, join(work.again.root, "state"));
+  } else {
+    copyWithArchiveLinks(
+      fromConfig,
+      join(work.again.root, "config"),
+      work.sharedArchives,
+      "config",
+    );
+    copied(fromState, join(work.again.root, "state"));
+  }
   return work.again;
 }
 

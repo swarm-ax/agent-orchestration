@@ -253,3 +253,166 @@ void test("cleanup failure releases replay.lock.sqlite", () => {
     rmSync(top, { recursive: true, force: true });
   }
 });
+
+void test("both sides writing on first divergence in normal mode still retries from real state", () => {
+  if (!bwrapWorks()) return;
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-first-mut-"));
+  try {
+    const home = join(top, "home");
+    const real = {
+      config: join(home, ".config", "agent-orchestration"),
+      state: join(home, ".local", "state", "agent-orchestration"),
+    };
+    mkdirSync(real.config, { recursive: true });
+    mkdirSync(real.state, { recursive: true });
+    writeFileSync(join(real.config, "assets.yaml"), ASSETS);
+    const work = join(home, "work");
+    const scratch = join(top, "scratch");
+    mkdirSync(work);
+    mkdirSync(scratch);
+    const orch = join(top, "note.py");
+    const engine = join(top, "note.mjs");
+    writeFileSync(
+      orch,
+      `import os, sys, time
+if sys.argv[1:] == ["note", "--now"]:
+    sys.exit("error: unrecognized arguments: --now")
+with open(os.path.expanduser("~/.config/agent-orchestration/notes.jsonl"), "a") as f:
+    f.write("py\\n")
+digits = 6 if os.environ["TMPDIR"].endswith("again.tmp") else 5
+print("%.*f" % (digits, time.time()))
+`,
+    );
+    writeFileSync(
+      engine,
+      `import { appendFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+appendFileSync(join(homedir(), ".config/agent-orchestration/notes.jsonl"), "py\\n");
+process.stdout.write(JSON.stringify({deferred:false,exit:0,stdout:(Date.now()/1000).toFixed(6)+"\\n",stderr:""}));
+`,
+    );
+    const rows = replay([{ argv: ["note"], cwd: work }], {
+      real,
+      env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, LANG: "C.UTF-8" },
+      now: "2026-12-24T12:00:00+00:00",
+      scratch,
+      orch,
+      engine: [process.execPath, engine],
+    });
+    assert.equal(rows[0]?.reran, true);
+    assert.equal(rows[0].verdict, "not reproducible");
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+});
+
+void test("in-place mutation of a hardlinked archive stays diverged in --chain mode", () => {
+  if (!bwrapWorks()) return;
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-chain-archive-mut-"));
+  try {
+    const home = join(top, "home");
+    const real = {
+      config: join(home, ".config", "agent-orchestration"),
+      state: join(home, ".local", "state", "agent-orchestration"),
+    };
+    mkdirSync(real.config, { recursive: true });
+    mkdirSync(real.state, { recursive: true });
+    writeFileSync(join(real.config, "assets.yaml"), ASSETS);
+    writeFileSync(join(real.config, "ledger.jsonl.archive-2026122800000001"), '{"a":1}\n');
+    const work = join(home, "work");
+    const scratch = join(top, "scratch");
+    mkdirSync(work);
+    mkdirSync(scratch);
+    const orch = join(top, "mut.py");
+    const engine = join(top, "noop.mjs");
+    writeFileSync(
+      orch,
+      `import os, sys
+if sys.argv[1:] == ["touch", "--now"]:
+    sys.exit("error: unrecognized arguments: --now")
+p = os.path.expanduser("~/.config/agent-orchestration/ledger.jsonl.archive-2026122800000001")
+with open(p, "a") as f:
+    f.write('{"b":2}\\n')
+print("ok")
+`,
+    );
+    writeFileSync(
+      engine,
+      'process.stdout.write(JSON.stringify({deferred:false,exit:0,stdout:"ok\\n",stderr:""}));',
+    );
+    const rows = replay([{ argv: ["touch"], cwd: work }], {
+      real,
+      env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, LANG: "C.UTF-8" },
+      now: "2026-12-24T12:00:00+00:00",
+      scratch,
+      orch,
+      engine: [process.execPath, engine],
+      chain: true,
+    });
+    assert.equal(rows[0]?.verdict, "diverged");
+    assert.equal(rows[0].reran, false);
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+});
+
+void test("identical atomic replacement of a hardlinked archive reports answered equal", () => {
+  if (!bwrapWorks()) return;
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-archive-atomic-"));
+  try {
+    const home = join(top, "home");
+    const real = {
+      config: join(home, ".config", "agent-orchestration"),
+      state: join(home, ".local", "state", "agent-orchestration"),
+    };
+    mkdirSync(real.config, { recursive: true });
+    mkdirSync(real.state, { recursive: true });
+    writeFileSync(join(real.config, "assets.yaml"), ASSETS);
+    writeFileSync(join(real.config, "ledger.jsonl.archive-2026122800000001"), '{"a":1}\n');
+    const work = join(home, "work");
+    const scratch = join(top, "scratch");
+    mkdirSync(work);
+    mkdirSync(scratch);
+    const orch = join(top, "replace.py");
+    const engine = join(top, "replace.mjs");
+    writeFileSync(
+      orch,
+      `import os, sys
+if sys.argv[1:] == ["replace", "--now"]:
+    sys.exit("error: unrecognized arguments: --now")
+p = os.path.expanduser("~/.config/agent-orchestration/ledger.jsonl.archive-2026122800000001")
+tmp = p + ".tmp"
+with open(tmp, "w") as f:
+    f.write('{"a":2}\\n')
+os.chmod(tmp, 0o600)
+os.replace(tmp, p)
+print("ok")
+`,
+    );
+    writeFileSync(
+      engine,
+      `import { chmodSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+const p = join(homedir(), ".config/agent-orchestration/ledger.jsonl.archive-2026122800000001");
+const tmp = p + ".tmp";
+writeFileSync(tmp, '{"a":2}\\n');
+chmodSync(tmp, 0o600);
+renameSync(tmp, p);
+process.stdout.write(JSON.stringify({deferred:false,exit:0,stdout:"ok\\n",stderr:""}));
+`,
+    );
+    const rows = replay([{ argv: ["replace"], cwd: work }], {
+      real,
+      env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, LANG: "C.UTF-8" },
+      now: "2026-12-24T12:00:00+00:00",
+      scratch,
+      orch,
+      engine: [process.execPath, engine],
+    });
+    assert.equal(rows[0]?.verdict, "answered equal");
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+});

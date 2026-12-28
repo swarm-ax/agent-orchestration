@@ -181,6 +181,7 @@ interface State {
   engine: Tree;
   turns: number;
   againReady: boolean;
+  mutatedBefore: boolean;
   /** How many runs bwrap did not see end, with no exit: cut at the time limit or by a signal. */
   cut: number;
 }
@@ -276,19 +277,45 @@ function withArchiveDiffs(
 }
 
 /** Ensures `work.again` holds pre-call state for Python's second run on the first divergence. */
-function readyAgain(state: State, pythonUnchanged: boolean, engineUnchanged: boolean): boolean {
+function readyAgain(
+  state: State,
+  pythonUnchanged: boolean,
+  engineUnchanged: boolean,
+  archiveMutated: boolean,
+): boolean {
+  if (archiveMutated) return false;
   if (state.againReady) return true;
   const { options, work } = state;
-  const source = pythonUnchanged
-    ? work.python.root
-    : engineUnchanged && options.chain !== true
-      ? work.engine.root
-      : undefined;
-  if (source === undefined) return false;
-  ensureAgain(work, source);
+  if (pythonUnchanged) ensureAgain(work, work.python.root);
+  else if (engineUnchanged && options.chain !== true) ensureAgain(work, work.engine.root);
+  else if (options.chain !== true && !state.mutatedBefore) ensureAgain(work, undefined, state.real);
+  else return false;
   state.tmps.set(work.again.tmp, taken(state, work.again.tmp));
   state.againReady = true;
   return true;
+}
+
+/** Resyncs copies and updates tracked ids/snapshots after a call finishes. */
+function syncAfterCall(
+  state: State,
+  heard: readonly string[],
+  at: { root: string; before: Tree; after: Tree },
+  pythonAfter: Tree,
+  wrote: string[],
+  theirsTouched: readonly string[],
+  again: readonly string[],
+): void {
+  const { options, work, ids } = state;
+  const said = { deferred: false, exit: null, stdout: heard.join("\n"), stderr: "" };
+  if (options.chain === true) state.skipped.push(...remember(ids, [{ ...at, ...said, exit: -1 }]));
+  else resync(work.python.root, work.engine.root, [...new Set([...wrote, ...theirsTouched])]);
+  if (state.againReady)
+    resync(work.python.root, work.again.root, [...new Set([...wrote, ...again])]);
+  state.skipped.push(...addIds(ids, work.python.root, pythonAfter, wrote));
+  const tmps = state.againReady
+    ? [work.python, work.engine, work.again]
+    : [work.python, work.engine];
+  for (const { tmp } of tmps) state.skipped.push(...scanTmp(ids, state.tmps, tmp));
 }
 
 /** One call's row; it leaves the copies ready for the next call. */
@@ -339,13 +366,14 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
     mutatedArchives,
   );
   let again: string[] = [];
+  const pythonUnchanged = same(state.python, pythonAfter);
   // A first run cut tells nothing about what Python repeats, so its divergence stands; nor does a
-  // run nothing is compared with.
+  // run nothing is compared with or one that mutated a shared archive inode in place.
   const answered = output?.deferred === false && ran.started && blind.length === 0;
   const reran =
     answered &&
     result.verdict === "diverged" &&
-    readyAgain(state, same(state.python, pythonAfter), unchanged);
+    readyAgain(state, pythonUnchanged, unchanged, mutatedArchives.length > 0);
   if (reran) {
     const second = secondRun(state, onPython, argv, (steady) =>
       compareCall(ours, theirs(output), window, ids, steady, window && { start, end: Date.now() }),
@@ -354,18 +382,10 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
     if (second.left?.length === 0)
       result = { verdict: "not reproducible", differences: result.differences };
   }
-  const said = { deferred: false, exit: null, stdout: heard.join("\n"), stderr: "" };
-  if (options.chain === true) state.skipped.push(...remember(ids, [theirs(said)]));
-  else resync(work.python.root, work.engine.root, [...new Set([...wrote, ...theirsTouched])]);
-  if (state.againReady)
-    resync(work.python.root, work.again.root, [...new Set([...wrote, ...again])]);
-  state.skipped.push(...addIds(ids, work.python.root, pythonAfter, wrote));
-  const tmps = state.againReady
-    ? [work.python, work.engine, work.again]
-    : [work.python, work.engine];
-  for (const { tmp } of tmps) state.skipped.push(...scanTmp(ids, state.tmps, tmp));
+  syncAfterCall(state, heard, at, pythonAfter, wrote, theirsTouched, again);
   state.python = pythonAfter;
   state.engine = taken(state, work.engine.root, engineAfter);
+  state.mutatedBefore ||= !pythonUnchanged;
   return { command, ...result, pinned, wrote: wrote.length, reran };
 }
 
@@ -406,6 +426,7 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       engine: new Map(),
       turns: 0,
       againReady,
+      mutatedBefore: false,
       cut: 0,
     };
     [state.python, state.engine] = [taken(state, work.python.root), taken(state, work.engine.root)];
