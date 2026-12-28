@@ -585,6 +585,7 @@ void test("contract: rejects invalid AO_SMOKE_TIMEOUT_MS and target", (t) => {
     { AO_SMOKE_TIMEOUT_MS: "0" },
     { AO_SMOKE_TIMEOUT_MS: "" },
     { AO_SMOKE_TIMEOUT_TARGET: "bogus" },
+    { AO_SMOKE_TIMEOUT_TARGET: "hybrid:select" },
   ]) {
     const ctx = runSmoke({ env });
     t.after(() => cleanup(ctx.root));

@@ -48,11 +48,11 @@ const feeds = {
   // Slower than the engine waits for the end, then an end. Writes the prefix before launching the
   // command so the bytes are buffered before the wait timer starts, then releases the remainder
   // once the Python handoff recorder starts (bounded by a fallback timeout).
-  late: '{ head -c 20 "$IN"; : >"$PREFIX_READY"; i=0; while [ ! -f "$HANDED_OFF" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done; tail -c +21 "$IN"; sleep 0.05; } | { i=0; while [ ! -f "$PREFIX_READY" ] && [ "$i" -lt 200 ]; do sleep 0.02; i=$((i+1)); done; "$@"; }',
+  late: '{ head -c 20 "$IN"; : >"$PREFIX_READY"; i=0; while [ ! -f "$HANDED_OFF" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done; tail -c +21 "$IN"; sleep 0.05; } | { i=0; while [ ! -f "$PREFIX_READY" ] && [ "$i" -lt 250 ]; do sleep 0.02; i=$((i+1)); done; if [ ! -f "$PREFIX_READY" ]; then echo "prefix-ready barrier timed out" >&2; exit 1; fi; "$@"; }',
   // Everything at once, but the end only after the engine hands off to Python. Buffers an initial
   // prefix (<=4 KiB, well below the pipe capacity) before launching the command without blocking on
   // multi-megabyte inputs.
-  held: '{ head -c 4096 "$IN"; : >"$PREFIX_READY"; tail -c +4097 "$IN"; i=0; while [ ! -f "$HANDED_OFF" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done; } | { i=0; while [ ! -f "$PREFIX_READY" ] && [ "$i" -lt 200 ]; do sleep 0.02; i=$((i+1)); done; "$@"; }',
+  held: '{ head -c 4096 "$IN"; : >"$PREFIX_READY"; tail -c +4097 "$IN"; i=0; while [ ! -f "$HANDED_OFF" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done; } | { i=0; while [ ! -f "$PREFIX_READY" ] && [ "$i" -lt 250 ]; do sleep 0.02; i=$((i+1)); done; if [ ! -f "$PREFIX_READY" ]; then echo "prefix-ready barrier timed out" >&2; exit 1; fi; "$@"; }',
   socket: `"${python}" -c 'import os, socket, subprocess, sys
 ours, theirs = socket.socketpair()
 child = subprocess.Popen(sys.argv[1:], stdin=theirs)

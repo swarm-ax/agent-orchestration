@@ -28,7 +28,10 @@ type Sb = ReturnType<typeof setupSandbox>;
 
 const VALID_TIMEOUT_TARGETS = new Set([
   "self-check",
-  ...COMMANDS.flatMap((entry) => [`row:${entry.command}`, `hybrid:${entry.command}`]),
+  ...COMMANDS.flatMap((entry) => [
+    `row:${entry.command}`,
+    ...(entry.xfail === undefined ? [] : [`hybrid:${entry.command}`]),
+  ]),
 ]);
 type TimeoutConfig = { ms: number; target: string | undefined };
 
