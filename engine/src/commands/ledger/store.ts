@@ -235,13 +235,57 @@ export function withLedgerLock<T>(real: string, work: () => T): T {
   }
 }
 
-function syncDirectory(folder: string): void {
+export function syncDirectory(folder: string): void {
   const fd = openSync(folder, constants.O_RDONLY | constants.O_DIRECTORY);
   try {
     fsyncSync(fd);
   } finally {
     closeSync(fd);
   }
+}
+
+/** Removes a temporary `.orch-` file quietly so the original error is never masked. */
+export function removeStagedSegment(tmp: string): void {
+  try {
+    unlinkSync(tmp);
+  } catch {
+    // Ignore ENOENT and cleanup errors so the original error is never masked.
+  }
+}
+
+/** Writes a new `0o600` temp file with `O_EXCL | O_NOFOLLOW` and fsyncs it before returning its path. */
+export function createStagedSegment(dir: string, content: Buffer): string {
+  const tag = `${process.pid}-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
+  const tmp = join(dir, `.orch-${tag}`);
+  const fd = openSync(
+    tmp,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+    0o600,
+  );
+  let closed = false;
+  try {
+    writeAllBytes(fd, content);
+    fsyncSync(fd);
+    closed = true;
+    closeSync(fd);
+  } catch (error) {
+    if (!closed) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Preserve the original write/fsync error when closing also fails.
+      }
+    }
+    removeStagedSegment(tmp);
+    throw error;
+  }
+  return tmp;
+}
+
+/** Marks the destination write and atomically replaces `target` with `tmp`. */
+export function replaceStagedSegment(tmp: string, target: string): void {
+  markWrite(target);
+  renameSync(tmp, target);
 }
 
 /**
