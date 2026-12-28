@@ -319,8 +319,11 @@ export function verifyBundle(bundle: unknown, trust: Trust): Buffer {
   need(entries.length === 1, "The bundle has more than one transparency log entry");
   const time = loggedAt(entries[0], envelope, leaf, trust);
   // Both ends of a validity are inclusive (RFC 5280, section 4.1.2.5).
-  const valid = ({ validFromDate, validToDate }: X509Certificate) =>
-    validFromDate.getTime() <= time && time <= validToDate.getTime();
+  const valid = ({ validFrom, validTo }: X509Certificate) => {
+    const from = Date.parse(validFrom);
+    const to = Date.parse(validTo);
+    return Number.isFinite(from) && Number.isFinite(to) && from <= time && time <= to;
+  };
   need(valid(leaf), "The signing certificate was not valid when the log recorded the signature");
   need(
     issuers.every(valid),

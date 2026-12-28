@@ -108,6 +108,42 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
                 answer = self.run_orch("probe", entry=self.bundled, **value).stdout
                 self.assertTrue(answer.endswith("|probe\n"), answer)
 
+    def test_the_resolver_prefers_an_absolute_node_override_outside_path(self):
+        override = self.root / "custom node"
+        (self.bin / "node").rename(override)
+        self.write("node", "echo v16.20.2\n")
+        result = self.run_orch(
+            "install", AO_ENGINE_FINGERPRINT="require", AO_NODE=str(override), NODE_VERSION="v18.0.0"
+        )
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertTrue(self.record.is_file())
+        self.assertEqual(self.lines("asked"), [f"{self.resolver} {self.skill} {self.identity}"])
+
+    def test_node_missing(self):
+        (self.bin / "node").unlink()
+        tools = self.root / "tools without node"
+        tools.mkdir()
+        for directory in ("/usr/bin", "/bin"):
+            for path in base.Path(directory).iterdir():
+                if path.name != "node" and not os.path.lexists(tools / path.name):
+                    (tools / path.name).symlink_to(path)
+        self.assert_resolver_needs_node("none", PATH=f"{self.bin}:{tools}")
+
+    def test_node_too_old(self):
+        self.assert_resolver_needs_node("v16.20.2", NODE_VERSION="v16.20.2")
+
+    def assert_resolver_needs_node(self, version, **env):
+        result = self.run_orch("install", AO_ENGINE_FINGERPRINT="require", **env)
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn(
+            f"Node 18+ is required to verify the signed engine on first install (found: {version})",
+            result.stderr,
+        )
+        self.assertIn("AO_NODE=/path/to/node", result.stderr)
+        self.assertIn("references/no-python.md", result.stderr)
+        self.assertEqual((result.stderr.count("action:"), self.lines("asked"), self.lines("log")), (1, [], []))
+        self.assertFalse(self.record.exists())
+
     def test_the_opt_in_installs_and_runs_the_signed_engine_in_every_shell(self):
         for name, shell in base.SHELLS.items():
             with self.subTest(shell=name):
@@ -149,7 +185,6 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
     def test_no_answer_falls_back_to_engine_txt_unless_required(self):
         cases = {
             "no answer": {"ANSWER": "3"},
-            "old node": {"NODE_VERSION": "v22.1.0"},
             "no resolver": {},
         }
         for name, change in cases.items():
