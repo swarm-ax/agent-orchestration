@@ -39,8 +39,9 @@ const ESCALATE: Spec = {
     "--implementer": null,
     "--findings": "digits",
     "--run-id": null,
+    "--to": null,
   },
-  switches: ["--dry-run"],
+  switches: ["--dry-run", "--approved"],
   required: ["--role", "--ref", "--current", "--cause", "--available"],
 };
 

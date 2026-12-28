@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -303,6 +304,209 @@ for (const entry of cases) {
         stderr: expected.stderr,
       });
       assert.deepEqual(state, snapshot());
+    } finally {
+      rmSync(cwd, { force: true, recursive: true });
+    }
+  });
+}
+
+for (const missing of ["item-999", "bad"]) {
+  await test(`R4: decide --reject matches Python missing-item diagnostic for ${missing}`, () => {
+    const cwd = mkdtempSync(join(tmpdir(), "decide-reject-r4-"));
+    try {
+      const assetsPath = join(cwd, "assets.yaml");
+      const plansDir = join(cwd, "plans");
+      mkdirSync(plansDir, { recursive: true });
+      writeFileSync(assetsPath, "version: 1\n");
+      writeFileSync(
+        join(plansDir, "harvest.md"),
+        plan.replace("| a | First |", "| item-9 | Water |"),
+      );
+      const env = {
+        HOME: cwd,
+        PATH: process.env.PATH,
+        AGENT_ORCHESTRATION_ASSETS: assetsPath,
+        PYTHONDONTWRITEBYTECODE: "1",
+        _AO_HANDED_OFF: "1",
+        TZ: "UTC",
+        LANG: "C.UTF-8",
+      };
+      const argv = ["--reject", "harvest", missing];
+      const actual = dispatchSliceC("decide", argv, {
+        cwd,
+        route: {
+          assets: { preferences: { runtime: { engine: "ts" } } },
+          env,
+          nativeAvailable: true,
+          nodeAvailable: true,
+        },
+        repoRoot: cwd,
+      });
+      const expected = spawnSync("python3", [join(oracle, "orch.py"), "decide", ...argv], {
+        cwd,
+        env,
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      assert.ifError(expected.error);
+      assert.deepEqual(actual, {
+        status: "handled",
+        exitCode: expected.status,
+        stdout: expected.stdout,
+        stderr: expected.stderr,
+      });
+    } finally {
+      rmSync(cwd, { force: true, recursive: true });
+    }
+  });
+}
+
+for (const [label, rows] of [
+  ["single title", "| item-10 | Sharpen | pending | #10 | no | | | |\n"],
+  [
+    "duplicate title",
+    "| item-10 | Sharpen | pending | #10 | no | | | |\n| item-11 | Sharpen | pending | #11 | no | | | |\n",
+  ],
+] as const) {
+  await test(`R4a: decide --reject matches Python for ${label}`, () => {
+    const cwd = mkdtempSync(join(tmpdir(), "decide-reject-r4a-"));
+    try {
+      const assetsPath = join(cwd, "assets.yaml");
+      const plansDir = join(cwd, "plans");
+      mkdirSync(plansDir, { recursive: true });
+      writeFileSync(assetsPath, "version: 1\n");
+      const content = plan.replace(
+        "| a | Test item | pending | | yes: proceed? | | | |",
+        rows.trimEnd(),
+      );
+      assert.notEqual(content, plan, "test template replacement must match plan fixture");
+      writeFileSync(join(plansDir, "harvest.md"), content);
+      const env = {
+        HOME: cwd,
+        PATH: process.env.PATH,
+        AGENT_ORCHESTRATION_ASSETS: assetsPath,
+        PYTHONDONTWRITEBYTECODE: "1",
+        _AO_HANDED_OFF: "1",
+        TZ: "UTC",
+        LANG: "C.UTF-8",
+      };
+      const argv = ["--reject", "harvest", "Sharpen"];
+      const actual = dispatchSliceC("decide", argv, {
+        cwd,
+        route: {
+          assets: { preferences: { runtime: { engine: "ts" } } },
+          env,
+          nativeAvailable: true,
+          nodeAvailable: true,
+        },
+        repoRoot: cwd,
+      });
+      const expected = spawnSync("python3", [join(oracle, "orch.py"), "decide", ...argv], {
+        cwd,
+        env,
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      assert.ifError(expected.error);
+      assert.deepEqual(actual, {
+        status: "handled",
+        exitCode: expected.status,
+        stdout: expected.stdout,
+        stderr: expected.stderr,
+      });
+    } finally {
+      rmSync(cwd, { force: true, recursive: true });
+    }
+  });
+}
+
+for (const extra of [
+  ["--source"],
+  ["--reuse"],
+  ["--source", "t-1", "--reuse"],
+  ["--reuse", "t-1", "--source"],
+] as const) {
+  await test(`R4: decide --reject with ${extra.join(" ")} defers with zero writes`, () => {
+    const cwd = mkdtempSync(join(tmpdir(), "decide-reject-r4-"));
+    try {
+      const assetsPath = join(cwd, "assets.yaml");
+      const plansDir = join(cwd, "plans");
+      mkdirSync(plansDir, { recursive: true });
+      writeFileSync(assetsPath, "version: 1\n");
+      writeFileSync(join(plansDir, "harvest.md"), plan);
+      const env = {
+        HOME: cwd,
+        PATH: process.env.PATH,
+        AGENT_ORCHESTRATION_ASSETS: assetsPath,
+        PYTHONDONTWRITEBYTECODE: "1",
+        _AO_HANDED_OFF: "1",
+        TZ: "UTC",
+        LANG: "C.UTF-8",
+      };
+      const argv = ["--reject", "harvest", "a", ...extra];
+      const actual = dispatchSliceC("decide", argv, {
+        cwd,
+        route: {
+          assets: { preferences: { runtime: { engine: "ts" } } },
+          env,
+          nativeAvailable: true,
+          nodeAvailable: true,
+        },
+        repoRoot: cwd,
+      });
+      assert.equal(actual.status, "defer", JSON.stringify(actual));
+      assert.equal(existsSync(join(plansDir, "harvest.md.items.lock.sqlite")), false);
+      const expected = spawnSync("python3", [join(oracle, "orch.py"), "decide", ...argv], {
+        cwd,
+        env,
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      assert.ifError(expected.error);
+      assert.equal(expected.status, 2);
+      assert.equal(expected.stderr.includes("expected one argument"), true, expected.stderr);
+    } finally {
+      rmSync(cwd, { force: true, recursive: true });
+    }
+  });
+}
+
+for (const [label, argv] of [
+  ["F1: path-like plan arg", ["--reject", "./harvest.md", "a"]],
+  ["F2: missing item with --source", ["--reject", "harvest", "--source", "t-1"]],
+  ["F2: empty --reuse value", ["--reject", "harvest", "a", "--reuse", ""]],
+] as const) {
+  await test(`${label} defers with zero writes`, () => {
+    const cwd = mkdtempSync(join(tmpdir(), "decide-reject-f12-"));
+    try {
+      const assetsPath = join(cwd, "assets.yaml");
+      const plansDir = join(cwd, "plans");
+      mkdirSync(plansDir, { recursive: true });
+      writeFileSync(assetsPath, "version: 1\n");
+      const planPath = join(plansDir, "harvest.md");
+      writeFileSync(planPath, plan);
+      const env = {
+        HOME: cwd,
+        PATH: process.env.PATH,
+        AGENT_ORCHESTRATION_ASSETS: assetsPath,
+        PYTHONDONTWRITEBYTECODE: "1",
+        _AO_HANDED_OFF: "1",
+        TZ: "UTC",
+        LANG: "C.UTF-8",
+      };
+      const actual = dispatchSliceC("decide", argv, {
+        cwd,
+        route: {
+          assets: { preferences: { runtime: { engine: "ts" } } },
+          env,
+          nativeAvailable: true,
+          nodeAvailable: true,
+        },
+        repoRoot: cwd,
+      });
+      assert.equal(actual.status, "defer", JSON.stringify(actual));
+      assert.equal(existsSync(join(plansDir, "harvest.md.items.lock.sqlite")), false);
+      assert.equal(readFileSync(planPath, "utf8"), plan);
     } finally {
       rmSync(cwd, { force: true, recursive: true });
     }
