@@ -395,10 +395,10 @@ void test("late Python reply after valid defer is rejected past the shared deadl
     { mode: 0o700 },
   );
   const realNow = performance.now.bind(performance);
-  performance.now = () => (existsSync(pyMarker) ? 1500 : 0);
+  performance.now = () => (existsSync(pyMarker) ? 30_500 : 0);
   try {
     await assert.rejects(
-      transportSend(1000, { ...options.env, AO_ENGINE: "ts" })({
+      transportSend(30_000, { ...options.env, AO_ENGINE: "ts" })({
         jsonrpc: "2.0",
         id: 1,
         method: "query",
