@@ -23,10 +23,7 @@ const FLAGS_WITH_VALUE = new Set([
 
 const READ_ONLY_SUBCOMMANDS = new Set([
   "cat-file",
-  "diff",
-  "diff-tree",
   "for-each-ref",
-  "log",
   "ls-files",
   "ls-tree",
   "merge-base",
@@ -34,9 +31,9 @@ const READ_ONLY_SUBCOMMANDS = new Set([
   "rev-list",
   "rev-parse",
   "show-ref",
-  "status",
-  "symbolic-ref",
 ]);
+
+const DIFF_LIKE_SUBCOMMANDS = new Set(["diff", "diff-tree", "log"]);
 
 const CONFIG_READ_FLAGS = new Set(["--get", "--get-all", "--get-regexp", "--list", "-l"]);
 const CONFIG_WRITE_FLAGS = new Set([
@@ -46,6 +43,8 @@ const CONFIG_WRITE_FLAGS = new Set([
   "--remove-section",
   "--rename-section",
   "--replace-all",
+  "--set",
+  "--set-all",
   "--unset",
   "--unset-all",
 ]);
@@ -83,6 +82,50 @@ function findGitSubcommand(
   return { subIndex: -1, effectiveCwd: resolvePathSafe(effectiveCwd) };
 }
 
+function isReadOnlySymbolicRef(rest: readonly string[]): boolean {
+  if (rest.some((arg) => arg === "-d" || arg === "--delete")) return false;
+  let positionals = 0;
+  for (let i = 0; i < rest.length; i += 1) {
+    const arg = rest[i] ?? "";
+    if (arg === "-m") {
+      i += 1;
+      continue;
+    }
+    if (arg === "--") {
+      positionals += rest.length - i - 1;
+      break;
+    }
+    if (!arg.startsWith("-")) positionals += 1;
+  }
+  return positionals <= 1;
+}
+
+function isReadOnlyRemote(rest: readonly string[]): boolean {
+  if (rest.length === 0) return true;
+  if (rest.length === 1 && (rest[0] === "-v" || rest[0] === "--verbose")) return true;
+  return rest[0] !== undefined && REMOTE_READ_SUBS.has(rest[0]);
+}
+
+function isReadOnlySubcommand(sub: string, rest: readonly string[]): boolean {
+  if (DIFF_LIKE_SUBCOMMANDS.has(sub)) {
+    return !rest.some((arg) => arg === "--output" || arg.startsWith("--output="));
+  }
+  if (sub === "status") {
+    return rest.some((arg) => arg === "--porcelain" || arg.startsWith("--porcelain="));
+  }
+  if (sub === "symbolic-ref") return isReadOnlySymbolicRef(rest);
+  if (sub === "config") {
+    return (
+      rest.some((flag) => CONFIG_READ_FLAGS.has(flag)) &&
+      !rest.some((flag) => CONFIG_WRITE_FLAGS.has(flag))
+    );
+  }
+  if (sub === "remote") return isReadOnlyRemote(rest);
+  if (sub === "replace") return rest.length === 1 && (rest[0] === "-l" || rest[0] === "--list");
+  if (sub === "submodule") return rest[0] === "status";
+  return false;
+}
+
 function classifySubcommand(
   sub: string,
   rest: readonly string[],
@@ -90,28 +133,7 @@ function classifySubcommand(
   if (READ_ONLY_SUBCOMMANDS.has(sub)) {
     return { readOnly: true, allowInput: sub === "patch-id" || sub === "cat-file" };
   }
-  if (sub === "config") {
-    const hasRead = rest.some((flag) => CONFIG_READ_FLAGS.has(flag));
-    const hasWrite = rest.some((flag) => CONFIG_WRITE_FLAGS.has(flag));
-    return { readOnly: hasRead && !hasWrite, allowInput: false };
-  }
-  if (sub === "remote") {
-    const ok =
-      rest.length === 0 ||
-      (rest.length === 1 && (rest[0] === "-v" || rest[0] === "--verbose")) ||
-      (rest[0] !== undefined && REMOTE_READ_SUBS.has(rest[0]));
-    return { readOnly: ok, allowInput: false };
-  }
-  if (sub === "replace") {
-    return {
-      readOnly: rest.length === 1 && (rest[0] === "-l" || rest[0] === "--list"),
-      allowInput: false,
-    };
-  }
-  if (sub === "submodule") {
-    return { readOnly: rest[0] === "status", allowInput: false };
-  }
-  return { readOnly: false, allowInput: false };
+  return { readOnly: isReadOnlySubcommand(sub, rest), allowInput: false };
 }
 
 export function inspectGitCommand(
@@ -130,8 +152,15 @@ function insideRepo(cwd: string, repoRoot: string): boolean {
 
 function gitEnvKey(env: NodeJS.ProcessEnv | undefined): [string, string][] {
   const source = env ?? process.env;
+  const globalDisabled = source.GIT_CONFIG_GLOBAL === "/dev/null";
   return Object.entries(source)
-    .filter(([key, value]) => key.startsWith("GIT_") && value !== undefined)
+    .filter(([key, value]) => {
+      if (value === undefined) return false;
+      if (key.startsWith("GIT_") || key === "PATH" || key === "LC_ALL" || key === "LANG") {
+        return true;
+      }
+      return !globalDisabled && (key === "HOME" || key === "XDG_CONFIG_HOME");
+    })
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)) as [string, string][];
 }
 
@@ -161,7 +190,7 @@ function isEmptyInput(input: SpawnSyncOptions["input"]): boolean {
 
 function inputKey(input: SpawnSyncOptions["input"]): string | null | undefined {
   if (isEmptyInput(input)) return null;
-  if (typeof input === "string") return input;
+  if (typeof input === "string") return Buffer.from(input, "utf8").toString("base64");
   if (Buffer.isBuffer(input)) return input.toString("base64");
   if (ArrayBuffer.isView(input)) {
     return Buffer.from(input.buffer, input.byteOffset, input.byteLength).toString("base64");
@@ -169,9 +198,17 @@ function inputKey(input: SpawnSyncOptions["input"]): string | null | undefined {
   return undefined;
 }
 
+function isCacheableNodeTimeout(timeout: number | undefined): boolean {
+  return timeout === undefined || timeout === 0 || (Number.isFinite(timeout) && timeout >= 1000);
+}
+
+function maxBufferKey(maxBuffer: number | undefined): string {
+  return maxBuffer === undefined ? "default" : String(maxBuffer);
+}
+
 function canCacheSpawnOptions(opts: SpawnSyncOptions | undefined, allowInput: boolean): boolean {
   if (opts === undefined) return true;
-  if (opts.shell === true) return false;
+  if (opts.shell === true || !isCacheableNodeTimeout(opts.timeout)) return false;
   if (!isEmptyInput(opts.input) && (!allowInput || inputKey(opts.input) === undefined))
     return false;
   if (opts.stdio !== undefined && opts.stdio !== "pipe") {
@@ -183,7 +220,7 @@ function canCacheSpawnOptions(opts: SpawnSyncOptions | undefined, allowInput: bo
 
 function canCacheExecOptions(opts: ExecFileSyncOptions | undefined, allowInput: boolean): boolean {
   if (opts === undefined) return true;
-  if (opts.shell === true) return false;
+  if (opts.shell === true || !isCacheableNodeTimeout(opts.timeout)) return false;
   if (!isEmptyInput(opts.input) && (!allowInput || inputKey(opts.input) === undefined))
     return false;
   if (opts.stdio !== undefined && opts.stdio !== "pipe") return false;
@@ -239,6 +276,7 @@ export function installImmutableGitMemo(repoRoot: string): GitMemoHandle {
       args: argList,
       cwd: effectiveCwd,
       encoding: opts?.encoding ?? null,
+      maxBuffer: maxBufferKey(opts?.maxBuffer),
       input: inputKey(opts?.input),
       gitEnv: gitEnvKey(opts?.env),
     });
@@ -278,6 +316,7 @@ export function installImmutableGitMemo(repoRoot: string): GitMemoHandle {
       args: argList,
       cwd: effectiveCwd,
       encoding: opts?.encoding ?? null,
+      maxBuffer: maxBufferKey(opts?.maxBuffer),
       input: inputKey(opts?.input),
       gitEnv: gitEnvKey(opts?.env),
     });
@@ -314,9 +353,10 @@ _MEMO_ROOT = ${JSON.stringify(root)}
 _REAL_RUN = _sp.run
 _GIT_CACHE = {}
 _VAL_FLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--list-cmds"}
-_RO_SUBS = {"cat-file", "diff", "diff-tree", "for-each-ref", "log", "ls-files", "ls-tree", "merge-base", "patch-id", "rev-list", "rev-parse", "show-ref", "status", "symbolic-ref"}
+_RO_SUBS = {"cat-file", "for-each-ref", "ls-files", "ls-tree", "merge-base", "patch-id", "rev-list", "rev-parse", "show-ref"}
+_DIFF_SUBS = {"diff", "diff-tree", "log"}
 _CFG_READ = {"--get", "--get-all", "--get-regexp", "--list", "-l"}
-_CFG_WRITE = {"--add", "--edit", "-e", "--remove-section", "--rename-section", "--replace-all", "--unset", "--unset-all"}
+_CFG_WRITE = {"--add", "--edit", "-e", "--remove-section", "--rename-section", "--replace-all", "--set", "--set-all", "--unset", "--unset-all"}
 
 def _inspect_git(args, base_cwd):
     eff = base_cwd
@@ -345,6 +385,26 @@ def _inspect_git(args, base_cwd):
     if sub in _RO_SUBS:
         return True, eff, sub in {"patch-id", "cat-file"}
     rest = args[sub_idx + 1:]
+    if sub in _DIFF_SUBS:
+        return (not any(a == "--output" or a.startswith("--output=") for a in rest)), eff, False
+    if sub == "status":
+        return any(a == "--porcelain" or a.startswith("--porcelain=") for a in rest), eff, False
+    if sub == "symbolic-ref":
+        if any(a in {"-d", "--delete"} for a in rest):
+            return False, eff, False
+        pos, j = 0, 0
+        while j < len(rest):
+            a = rest[j]
+            if a == "-m":
+                j += 2
+                continue
+            if a == "--":
+                pos += len(rest) - j - 1
+                break
+            if not a.startswith("-"):
+                pos += 1
+            j += 1
+        return pos <= 1, eff, False
     if sub == "config":
         return (any(a in _CFG_READ for a in rest) and not any(a in _CFG_WRITE for a in rest)), eff, False
     if sub == "remote":
@@ -361,6 +421,9 @@ def _memo_run(args, *p, **kw):
         return _REAL_RUN(args, *p, **kw)
     if kw.get("shell") or kw.get("stdin") not in (None, _sp.DEVNULL):
         return _REAL_RUN(args, *p, **kw)
+    timeout = kw.get("timeout")
+    if timeout is not None and timeout < 1:
+        return _REAL_RUN(args, *p, **kw)
     base_cwd = os.fspath(kw["cwd"]) if kw.get("cwd") is not None else os.getcwd()
     ro, eff, allow_input = _inspect_git(args, base_cwd)
     if eff != _MEMO_ROOT and not eff.startswith(_MEMO_ROOT + "/"):
@@ -375,8 +438,12 @@ def _memo_run(args, *p, **kw):
     if not (kw.get("capture_output") or kw.get("stdout") == _sp.PIPE):
         return _REAL_RUN(args, *p, **kw)
     env_src = kw.get("env") if kw.get("env") is not None else os.environ
-    git_env = tuple(sorted((k, v) for k, v in env_src.items() if k.startswith("GIT_")))
-    inp_key = None if empty_inp else inp
+    global_off = env_src.get("GIT_CONFIG_GLOBAL") == "/dev/null"
+    git_env = tuple(sorted(
+        (k, v) for k, v in env_src.items()
+        if k.startswith("GIT_") or k in {"PATH", "LC_ALL", "LANG"} or (not global_off and k in {"HOME", "XDG_CONFIG_HOME"})
+    ))
+    inp_key = None if empty_inp else (inp.encode(kw.get("encoding") or "utf-8") if isinstance(inp, str) else inp)
     key = (tuple(args), eff, bool(kw.get("text") or kw.get("universal_newlines")), kw.get("encoding"), kw.get("errors"), bool(kw.get("capture_output")), kw.get("stdout"), kw.get("stderr"), inp_key, git_env)
     hit = _GIT_CACHE.get(key)
     if hit is None:
@@ -406,61 +473,121 @@ if (import.meta.main) {
       GIT_COMMITTER_NAME: "T",
       GIT_COMMITTER_EMAIL: "t@example.invalid",
     };
+    const git = (args: string[], opts?: Omit<SpawnSyncOptions, "encoding">) =>
+      childProcess.spawnSync("git", args, { cwd: dir, env, ...opts });
     try {
-      assert.equal(
-        childProcess.spawnSync("git", ["init", "-b", "main"], { cwd: dir, env }).status,
-        0,
-      );
+      assert.equal(git(["init", "-b", "main"]).status, 0);
       writeFileSync(join(dir, "a.txt"), "v1\n");
-      assert.equal(childProcess.spawnSync("git", ["add", "."], { cwd: dir, env }).status, 0);
-      assert.equal(
-        childProcess.spawnSync("git", ["commit", "-m", "c1"], { cwd: dir, env }).status,
-        0,
-      );
+      assert.equal(git(["add", "."]).status, 0);
+      assert.equal(git(["commit", "-m", "c1"]).status, 0);
 
-      assert.equal(inspectGitCommand(["-C", dir, "rev-parse", "HEAD"], tmpdir()).readOnly, true);
-      assert.equal(
-        inspectGitCommand(["-C", dir, "config", "--get", "user.name"], tmpdir()).readOnly,
-        true,
-      );
-      assert.equal(
-        inspectGitCommand(["-C", dir, "config", "user.name", "x"], tmpdir()).readOnly,
-        false,
-      );
-      assert.equal(inspectGitCommand(["replace", "-l"], dir).readOnly, true);
-      assert.equal(inspectGitCommand(["replace", "-d", "abc"], dir).readOnly, false);
-      assert.equal(inspectGitCommand(["submodule", "status"], dir).readOnly, true);
-      assert.equal(inspectGitCommand(["submodule", "update"], dir).readOnly, false);
+      for (const [args, expected] of [
+        [["-C", dir, "rev-parse", "HEAD"], true],
+        [["-C", dir, "config", "--get", "user.name"], true],
+        [["-C", dir, "config", "user.name", "x"], false],
+        [["replace", "-l"], true],
+        [["replace", "-d", "abc"], false],
+        [["submodule", "status"], true],
+        [["submodule", "update"], false],
+        [["symbolic-ref", "HEAD"], true],
+        [["symbolic-ref", "HEAD", "refs/heads/next"], false],
+        [["diff", "--output=out"], false],
+        [["status"], false],
+        [["status", "--porcelain=v1"], true],
+        [["commit", "-m", "x"], false],
+      ] as [string[], boolean][]) {
+        assert.equal(inspectGitCommand(args, dir).readOnly, expected, args.join(" "));
+      }
       assert.equal(inspectGitCommand(["patch-id", "--verbatim"], dir).allowInput, true);
-      assert.equal(inspectGitCommand(["commit", "-m", "x"], dir).readOnly, false);
 
       const memo = installImmutableGitMemo(dir);
       try {
-        const first = childProcess.spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, env });
-        const second = childProcess.spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, env });
+        const first = git(["rev-parse", "HEAD"]);
+        const second = git(["rev-parse", "HEAD"], { timeout: 0 });
         assert.equal(first.status, 0);
         assert.deepEqual(second.stdout, first.stdout);
         assert.equal(memo.stats.misses, 1);
         assert.equal(memo.stats.hits, 1);
 
         first.stdout[0] = 0;
-        const third = childProcess.spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, env });
+        const third = git(["rev-parse", "HEAD"]);
         assert.notEqual(third.stdout[0], 0);
         assert.equal(memo.stats.hits, 2);
 
-        writeFileSync(join(dir, "a.txt"), "v2\n");
-        childProcess.spawnSync("git", ["add", "."], { cwd: dir, env });
-        childProcess.spawnSync("git", ["commit", "-m", "c2"], { cwd: dir, env });
-        assert.ok(memo.stats.invalidations >= 2);
-        const afterCommit = childProcess.spawnSync("git", ["rev-parse", "HEAD"], {
-          cwd: dir,
-          env,
-          encoding: "utf8",
+        assert.notEqual(
+          git(["rev-parse", "HEAD"], { env: { ...env, PATH: "/no-such-path" } }).error,
+          undefined,
+        );
+        const tinyBuf = git(["rev-parse", "HEAD"], { maxBuffer: 1 });
+        assert.equal((tinyBuf.error as NodeJS.ErrnoException | undefined)?.code, "ENOBUFS");
+        assert.throws(
+          () =>
+            childProcess.execFileSync("git", ["rev-parse", "HEAD"], {
+              cwd: dir,
+              env,
+              maxBuffer: 1,
+            }),
+          { code: "ENOBUFS" },
+        );
+        assert.throws(() => git(["rev-parse", "HEAD"], { timeout: -1 }), {
+          code: "ERR_OUT_OF_RANGE",
         });
-        assert.notEqual(afterCommit.stdout.trim(), third.stdout.toString("utf8").trim());
+
+        const catBuf = git(["cat-file", "--batch-check"], { input: Buffer.from("HEAD\n") });
+        const catStr = git(["cat-file", "--batch-check"], { input: "SEVBRAo=" });
+        assert.notEqual(catBuf.stdout.toString("utf8"), catStr.stdout.toString("utf8"));
+
+        assert.equal(
+          git(["symbolic-ref", "HEAD"]).stdout.toString("utf8").trim(),
+          "refs/heads/main",
+        );
+        git(["symbolic-ref", "HEAD", "refs/heads/next"]);
+        assert.equal(
+          git(["symbolic-ref", "HEAD"]).stdout.toString("utf8").trim(),
+          "refs/heads/next",
+        );
+        git(["symbolic-ref", "HEAD", "refs/heads/main"]);
+
+        writeFileSync(join(dir, "a.txt"), "v2\n");
+        git(["add", "."]);
+        git(["commit", "-m", "c2"]);
+        assert.ok(memo.stats.invalidations >= 4);
+        const afterCommit = git(["rev-parse", "HEAD"]);
+        assert.notEqual(
+          afterCommit.stdout.toString("utf8").trim(),
+          third.stdout.toString("utf8").trim(),
+        );
       } finally {
         memo.restore();
       }
+
+      const pyCheck = childProcess.spawnSync(
+        "python3",
+        [
+          "-B",
+          "-c",
+          `import os, subprocess
+${pythonGitMemoSnippet(dir)}
+r1 = subprocess.run(["git", "symbolic-ref", "HEAD"], cwd=${JSON.stringify(dir)}, capture_output=True, text=True, check=True)
+subprocess.run(["git", "symbolic-ref", "HEAD", "refs/heads/next"], cwd=${JSON.stringify(dir)}, capture_output=True, text=True, check=True)
+r2 = subprocess.run(["git", "symbolic-ref", "HEAD"], cwd=${JSON.stringify(dir)}, capture_output=True, text=True, check=True)
+assert r1.stdout.strip() == "refs/heads/main" and r2.stdout.strip() == "refs/heads/next"
+subprocess.run(["git", "symbolic-ref", "HEAD", "refs/heads/main"], cwd=${JSON.stringify(dir)}, capture_output=True, text=True, check=True)
+try:
+    subprocess.run(["git", "rev-parse", "HEAD"], cwd=${JSON.stringify(dir)}, capture_output=True, text=True, env={**os.environ, "PATH": "/no-such-path"})
+    raise AssertionError("expected FileNotFoundError")
+except FileNotFoundError:
+    pass
+try:
+    subprocess.run(["git", "rev-parse", "HEAD"], cwd=${JSON.stringify(dir)}, capture_output=True, text=True, timeout=0)
+    raise AssertionError("expected TimeoutExpired")
+except subprocess.TimeoutExpired:
+    pass
+`,
+        ],
+        { cwd: dir, env, encoding: "utf8" },
+      );
+      assert.equal(pyCheck.status, 0, pyCheck.stderr);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
