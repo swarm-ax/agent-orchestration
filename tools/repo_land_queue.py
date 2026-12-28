@@ -6,12 +6,14 @@ import re
 import shlex
 from urllib.parse import quote
 
+from .repo_common import VERSIONS_PATH
 from .repo_versions import changed_paths, commit_parents, is_ancestor, mechanical_release, release_cut, release_plan
 
 NATIVE_QUEUE = "native"
 LAND_QUEUE = "ao-land-queue"
 LAND_CLI = "engine/tooling/land-queue/cli.ts"
-LAND_CHECKS = {("ao-land-verified", 15368), ("ao-land-certified", 6437517)}
+GITHUB_ACTIONS_APP_ID = 15368
+DEFAULT_LAND_QUEUE_APP_ID = 6437517
 LAND_LABELS = {"land", "land-urgent"}
 HOLD_LABELS = {"hold", "parked", "on-hold", "do-not-merge"}
 LANDED = "landed; awaiting GitHub's merge status"
@@ -41,25 +43,38 @@ def _required_checks(rule):
     return {(context, value if type(value) is int else None) for context, value in ids}
 
 
+def land_checks(root):
+    """The checks ao-land-queue must own; release.land_queue_app_id names the GitHub App that certifies."""
+    settings = json.loads(Path(root, VERSIONS_PATH).read_text(encoding="utf-8")).get("release", {})
+    app = settings.get("land_queue_app_id", DEFAULT_LAND_QUEUE_APP_ID) if isinstance(settings, dict) else None
+    if type(app) is not int or app <= 0:
+        raise ValueError(f"invalid release.land_queue_app_id {app!r}; "
+                         f"action: set it to the GitHub App's positive integer ID in {VERSIONS_PATH}, or remove it")
+    return {("ao-land-verified", GITHUB_ACTIONS_APP_ID), ("ao-land-certified", app)}
+
+
 def select_queue(root, run, repo, branch):
     """The queue that GitHub's live rules enforce on `branch`, native first; anything unclear fails closed."""
     if not re.fullmatch(r"(?!\.{1,2}/)[A-Za-z0-9_.-]+/(?!\.{1,2}\Z)[A-Za-z0-9_.-]+", repo):
         raise ValueError(f"invalid GitHub repository {repo!r}; action: set origin to github.com/<owner>/<repo>")
+    required = land_checks(root)
     command = ["gh", "api", f"repos/{repo}/rules/branches/{quote(branch, safe='')}", "--paginate", "--slurp"]
     try:
         rc, output = run(command, root)
         if rc:
             raise ValueError(f"gh api exit {rc}: {output.strip()[:300]}")
         pages = json.loads(output)
-        if not isinstance(pages, list) or not all(isinstance(page, list) and page for page in pages):
+        if pages == [[]]:
+            raise ValueError("the branch has no rules: no merge_queue rule and no required checks")
+        if not isinstance(pages, list) or not pages or not all(isinstance(page, list) and page for page in pages):
             raise ValueError("expected a list of non-empty rule pages")
         rules = [rule for page in pages for rule in page]
         checks = set().union(*map(_required_checks, rules))
         if any(rule["type"] == "merge_queue" for rule in rules):
             return NATIVE_QUEUE
-        if LAND_CHECKS <= checks:
+        if required <= checks:
             return LAND_QUEUE
-        missing = ", ".join(f"{context} from app {app}" for context, app in sorted(LAND_CHECKS - checks))
+        missing = ", ".join(f"{context} from app {app}" for context, app in sorted(required - checks))
         raise ValueError(f"no merge_queue rule, and missing required checks: {missing}")
     except ValueError as exc:
         raise ValueError(f"cannot select the merge queue of {repo} {branch}: {exc}; "

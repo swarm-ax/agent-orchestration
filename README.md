@@ -115,7 +115,9 @@ When the engine tree changes, the dry run lists each target and its current SHA-
 
 The command has a 900-second wait budget by default. Use `--wait-seconds N` to change the budget or `--wait-seconds 0` to skip waiting. Follow the final `action:` line from the same clone. The command stores progress in the local Git setting `orchestration.activeRelease`, reuses the PR, tag and release when present, and retries once after an unrelated merge-group check failure. After publication, the final line reports any fragments that landed ahead and their highest bump level.
 
-On branches without a merge queue, set `release.mode` to `commit` to push the release commit directly.
+On branches without a merge queue, set `release.mode` to `commit` to push the release commit directly. An engine pin PR still needs one of the two queues.
+
+`release.land_queue_app_id` in `tools/versions.json` is the ID of the GitHub App (not of its installation) that must own the `ao-land-certified` check for `ao-land-queue` to be selected. It defaults to `6437517`; any value other than a positive integer stops the release.
 
 The suite CPU advisory in `python3 tools/repo.py check --base origin/main` reports the cost of added unittest methods. It uses recorded weights where available. With `suite_cpu.measure` set to `auto` (the default), local checks run unweighted additions once with shared unittest fixtures and account for reaped subprocesses. GitHub Actions uses recorded weights or the median and labels its result `estimated (CI)`. Set `suite_cpu.measure` to `off` in `tools/versions.json` to disable local execution and print the manual measurement command.
 
