@@ -393,6 +393,28 @@ void test("a merge_group batch needs a marker from every engine PR; other shapes
   }
 
   git(root, "checkout", "-q", "--detach", base);
+  for (const name of ["one", "bare"]) git(root, "merge", "--no-ff", "--no-edit", "-q", name);
+  const events: [string, string, number][] = [
+    ["merge_group", base, 1],
+    ["workflow_dispatch", base, 1],
+    ["schedule", base, 1],
+    ["workflow_dispatch", "", 0],
+    ["workflow_dispatch", "main", 0],
+    ["schedule", base.slice(0, 12), 0],
+    ["pull_request", base, 0],
+    ["push", base, 0],
+    ["", base, 0],
+  ];
+  const wrong = events.filter(([event, candidate, status]) => {
+    const run = spawnSync(process.execPath, [MARKER_CLI, "--check", "--root", root], {
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_EVENT_NAME: event, CANDIDATE_BASE: candidate },
+    });
+    return run.status !== status;
+  });
+  assert.deepEqual(wrong, [], "only landing events with a full base SHA check each merge");
+
+  git(root, "checkout", "-q", "--detach", base);
   for (const name of ["one", "bare"]) {
     git(root, "merge", "--squash", "-q", name);
     git(root, "commit", "-qm", `squash ${name}`);

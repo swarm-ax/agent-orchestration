@@ -11,6 +11,7 @@ const MARKER_DIR = "skills/agent-orchestration/engine-changes";
 const DIR_PARTS = ["skills", "skills/agent-orchestration", MARKER_DIR] as const;
 const MARKER_NAME = /^[0-9a-f]{12,64}$/u;
 const ZERO_SHA = /^0+$/u;
+const FULL_SHA = /^[0-9a-f]{40}$/u;
 const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW, R_OK } = fs.constants;
 const CREATE_FLAGS = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
 
@@ -88,6 +89,13 @@ function findMergeBase(root: string, base: string | undefined, headRef: string):
   const rawBase = base ?? process.env.CANDIDATE_BASE ?? "";
   const baseRef = rawBase === "" || ZERO_SHA.test(rawBase) ? "origin/main" : rawBase;
   return hashMod.runGit(root, ["merge-base", baseRef, headRef]).trim();
+}
+
+function isLandingEvent(env: NodeJS.ProcessEnv): boolean {
+  const event = env.GITHUB_EVENT_NAME ?? "";
+  const calledByLandQueue =
+    ["workflow_dispatch", "schedule"].includes(event) && FULL_SHA.test(env.CANDIDATE_BASE ?? "");
+  return event === "merge_group" || calledByLandQueue;
 }
 
 function batchMerges(root: string, options: MarkerOptions): MarkerRange[] {
@@ -184,7 +192,7 @@ if (import.meta.main) {
   try {
     const r = runEngineMarker(root, {
       check: v.check,
-      mergeGroup: v["merge-group"] || process.env.GITHUB_EVENT_NAME === "merge_group",
+      mergeGroup: v["merge-group"] || isLandingEvent(process.env),
       baseRef: v.base,
       headRef: v.head,
     });
