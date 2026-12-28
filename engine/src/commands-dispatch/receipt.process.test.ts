@@ -101,7 +101,8 @@ providers:
 `;
 const ttl = (value: string): string =>
   `preferences:\n  selection:\n    receipt_ttl_hours: ${value}\n`;
-const flowTtl = (value: string): string => `preferences:\n  selection: {receipt_ttl_hours: ${value}}\n`;
+const flowTtl = (value: string): string =>
+  `preferences:\n  selection: {receipt_ttl_hours: ${value}}\n`;
 const stale = { ts: "2026-02-28T11:00:00+00:00" };
 const bound = { event: "select", run_id: "sel-1", worker_run: "run-1", ts: NOW };
 
@@ -570,7 +571,8 @@ for (const spec of cases) {
         });
       if (spec.defers === true) {
         assert.equal(actual.status, "defer", JSON.stringify(actual));
-        if (spec.reason !== undefined) assert.ok(actual.reason.includes(spec.reason), actual.reason);
+        if (spec.reason !== undefined)
+          assert.ok(actual.reason.includes(spec.reason), actual.reason);
         if (spec.oracleSays !== undefined)
           assert.equal(python().stdout, `action: ${spec.oracleSays}\n`);
         return;
