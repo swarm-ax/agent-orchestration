@@ -328,6 +328,7 @@ class BatchNeverReusesMarkers(unittest.TestCase):
         marker = self.invoke("python3 -I tools/validation_key.py compute typescript", GITHUB_EVENT_NAME="pull_request",
                              GITHUB_SHA=merge_ref, BASE_SHA=base, GITHUB_EVENT_PATH=str(event)).removeprefix("marker=")
         self.assertRegex(marker, r"^validation-key-[0-9a-f]{64}$")
+        self.marker = marker
         now, repo_id = datetime.now(timezone.utc).isoformat(), {"id": 123}
         behind = int(batch_base != self.main)
         done = {"status": "completed", "conclusion": "success"}
@@ -356,9 +357,13 @@ class BatchNeverReusesMarkers(unittest.TestCase):
         fake.chmod(0o755)
 
     def assert_batch_runs_in_full(self, base, head):
-        """The marker would verify this candidate; no caller may probe it, so the selection runs the suite."""
-        self.assertEqual(self.invoke("python3 -I tools/validation_key.py probe typescript", BASE_SHA=base,
-                                     GITHUB_EVENT_NAME="merge_group", GITHUB_SHA=head), "verified=true")
+        """The marker matches this candidate; no caller may probe it, so the selection runs the suite."""
+        queue = {"BASE_SHA": base, "GITHUB_EVENT_NAME": "merge_group", "GITHUB_SHA": head}
+        self.assertEqual(self.invoke("python3 -I tools/validation_key.py compute typescript", **queue),
+                         f"marker={self.marker}")
+        several = git(self.root, "rev-parse", f"{head}^1").strip() != base
+        self.assertEqual(self.invoke("python3 -I tools/validation_key.py probe typescript", **queue),
+                         "" if several else "verified=true")
         for name, step, earlier in (
             ("validate", "gate-reuse", ()), ("typescript", "validation-source", ()),
             ("typescript", "prior-validation", ("validation-source",)),

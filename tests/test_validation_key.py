@@ -433,6 +433,21 @@ class Command(unittest.TestCase):
                 else:
                     self.assertFalse(self.output.exists())
 
+    def test_typescript_probe_never_reuses_a_run_for_a_batch_of_merged_prs(self):
+        artifacts = b'{"artifacts": []}'
+        for count, workflow, target, probed in (
+            ("2", "typescript", "merge_group", False), ("1", "typescript", "merge_group", True),
+            ("2", "native-engine", "merge_group", True), ("2", "typescript", "push", True),
+        ):
+            with self.subTest(count=count, workflow=workflow, target=target), \
+                 patch.object(keys, "validation_git", return_value=count), \
+                 patch.object(keys, "probe_validation", return_value=True) as probe, \
+                 patch.object(keys, "validation_command", return_value=artifacts):
+                self.output.unlink(missing_ok=True)
+                self.invoke("probe", workflow, GITHUB_EVENT_NAME=target)
+                self.assertEqual(probe.called, probed)
+                self.assertEqual(self.output.exists(), probed)
+
     def test_full_edited_validate_publishes_only_with_explicit_full_path(self):
         self.event.write_text(json.dumps({"action": "edited", "pull_request": {"head": {"repo": {"id": REPO}}}}))
         self.invoke("compute", "validate")

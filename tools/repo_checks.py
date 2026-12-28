@@ -27,6 +27,7 @@ from .repo_markdown import (
 )
 from .engine_pin_check import check_engine_pins
 from .repo_added_comments import check_added_comments
+from .repo_batch import check_candidate
 from .repo_gate_imports import check_gate_imports, has_gate_sources
 from .repo_identity_boundary import check_identity_boundary
 from .repo_knobs import python_paths, skill_python_paths
@@ -35,7 +36,7 @@ from .repo_policy import load_repo_policy
 from .repo_lint import LIMITS, limits_for, line_count, load_config
 from .repo_suite_cpu import check_suite_cpu
 from .repo_terms import installed_version, minimum_version
-from .repo_versions import check_base, check_versions
+from .repo_versions import check_versions
 
 
 # This keeps the declarations in sync and catches syntax drift where feature_version
@@ -329,7 +330,7 @@ def run_checks(root, base=None, run=sh, terms_file=None, *, merge_group=False):
     check_test_skill_version(root, current_version, report)
     check_skill_version_policy(root, report)
     if base:
-        check_base(root, report, base, run, merge_group=merge_group)
+        check_candidate(root, report, base, run, merge_group=merge_group)
         check_added_comments(root, report, base, run)
         check_line_headroom(root, report, base, run)
         if not any(error.startswith("version-git:") for error in report.errors):

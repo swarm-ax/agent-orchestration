@@ -79,6 +79,7 @@ if __spec__ is None or not __spec__.parent:
         sys.modules[__package__] = _package
 
 from . import repo_pr as repo_pr, repo_release as repo_release
+from .repo_batch import engine_input
 from .repo_checks import cmd_check, run_checks as run_checks
 from .repo_common import (
     CAP,
@@ -314,7 +315,7 @@ def build_parser():
 
     c = add("check", "run repo-wide rules", "check --base origin/main")
     c.add_argument("--base", help="git ref (e.g. origin/main): guarded changes since the merge-base need a fragment")
-    c.add_argument("--merge-group", action="store_true", help="validate a CI merge-group candidate against --base")
+    c.add_argument("--merge-group", action="store_true", help="validate a CI merge-group candidate against --base, each merged PR of a batch on its own")
     gate_replay = c.add_mutually_exclusive_group()
     gate_replay.add_argument("--skip-gate-diff", action="store_true", help="omit the advisory gate replay")
     gate_replay.add_argument("--gate-diff-success-file", type=Path, help="record a successful advisory gate replay")
@@ -473,12 +474,7 @@ def local_check_plan(root, base):
     return (
         any(path.startswith("tools/") for path in paths),
         any(path.startswith(BEHAVIOUR_INPUT_PREFIXES) or path == "engine/npm/packages.json" for path in paths),
-        any(path.startswith("engine/") or path in {
-            ".nvmrc",
-            ".github/workflows/engine-publish.yml",
-            ".github/workflows/engine-release.yml",
-            ".github/workflows/native-engine.yml",
-        } for path in committed),
+        any(map(engine_input, committed)),
     )
 
 

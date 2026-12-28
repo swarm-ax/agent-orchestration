@@ -187,6 +187,11 @@ def producer_unchanged(comparison, paths, base):
                )) for file in files)
 
 
+def merges_several_prs(event, base, head):
+    return event == "merge_group" and int(
+        validation_git("rev-list", "--first-parent", "--min-parents=2", "--count", f"{base}..{head}")) > 1
+
+
 def positive_id(value):
     return type(value) is int and value > 0
 
@@ -319,6 +324,8 @@ def main():
         repo_id = int(env["GITHUB_REPOSITORY_ID"])
         if not positive_id(repo_id):
             raise ValueError("invalid repository ID")
+        if args.mode == "probe" and args.workflow == "typescript" and merges_several_prs(event, base, head):
+            raise ValueError("fast gates must check the engine marker of each PR in this batch")
         key = compute(args.workflow, base, env)
         if args.mode == "probe":
             if not probe_validation(
