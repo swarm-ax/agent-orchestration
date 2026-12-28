@@ -44,17 +44,21 @@ function selectPulls(pulls: PullSnapshot[], wal: QueueWal | null, only: number[]
 const treeOf = (repo: string, commit: string) => git(repo, ["rev-parse", `${commit}^{tree}`]);
 const remoteTip = (repo: string, ref: string) =>
   git(repo, ["ls-remote", "--", REMOTE, ref]).split("\t")[0];
+function pushRef(repo: string, change: string, lease: string, tolerated: RegExp): string {
+  try {
+    return git(repo, ["push", "--porcelain", `--force-with-lease=${lease}`, "--", REMOTE, change]);
+  } catch (error) {
+    if (tolerated.test(String(error))) return String(error);
+    throw error;
+  }
+}
 function dropBranch(repo: string, wal: ActiveWal, open: PullSnapshot[]) {
   const { batchId, tempBranch, candidateSha } = wal;
   if (!BATCH_ID_RE.test(batchId) || tempBranch !== `${SHADOW}${batchId}`) return;
   if (open.some((pull) => [pull.headRef, pull.baseRef].includes(tempBranch))) return;
   const ref = `refs/heads/${tempBranch}`;
   if (remoteTip(repo, ref) !== candidateSha) return;
-  try {
-    git(repo, ["push", `--force-with-lease=${ref}:${candidateSha}`, "--", REMOTE, `:${ref}`]);
-  } catch (error) {
-    if (!/stale info|does not exist/u.test(String(error))) throw error;
-  }
+  pushRef(repo, `:${ref}`, `${ref}:${candidateSha}`, /stale info|does not exist/u);
 }
 async function release({ repo, github }: Deps, wal: ActiveWal, refSha: Sha, judged: string[]) {
   dropBranch(repo, wal, await github.openPulls());
@@ -144,8 +148,7 @@ export async function planShadowCycle(deps: Deps, input: Input): Promise<Plan> {
     return none(`nothing new to batch; ${skip.length} already judged on ${baseSha}`, ...lines);
   const tempBranch = `${SHADOW}${batchId}`;
   const ref = `refs/heads/${tempBranch}`;
-  const taken = `${tempBranch} already exists; this batch does not own it`;
-  if (remoteTip(repo, ref) !== "") throw new Error(taken);
+  if (remoteTip(repo, ref) !== "") throw new Error(`${tempBranch} already exists`);
   const walPulls = entries.map(({ number, headSha }) => {
     const originalBase = open.get(judgedKey(baseSha, { number, headSha })) ?? MAIN;
     return { number, headSha, originalBase, retargeted: false };
@@ -154,9 +157,12 @@ export async function planShadowCycle(deps: Deps, input: Input): Promise<Plan> {
   const counts = { attempt: runAttempt, infraRetries: 0, updatedAt: now(), shadowJudged };
   const requeueCounts = wal?.requeueCounts ?? {};
   const next: ActiveWal = { version: 1, ...ids, ...counts, pulls: walPulls, requeueCounts };
-  state.writeWalCas(repo, REMOTE, next, refSha);
-  const push = ["push", "--porcelain", `--force-with-lease=${ref}:`, "--", REMOTE];
-  if (!/^\*\t/mu.test(git(repo, [...push, `${tipSha}:${ref}`]))) throw new Error(taken);
+  refSha = state.writeWalCas(repo, REMOTE, next, refSha);
+  const pushed = pushRef(repo, `${tipSha}:${ref}`, `${ref}:`, /^!\t.*\t\[(?:remote )?rejected\]/mu);
+  if (!/^\*\t/mu.test(pushed)) {
+    state.writeWalCas(repo, REMOTE, Object.assign(state.idleWal(next), { shadowJudged }), refSha);
+    throw new Error(`${tempBranch} already exists or was refused: ${pushed}`);
+  }
   const outputs = { batch_id: batchId, base_sha: baseSha, candidate_sha: tipSha };
   const title = `batch ${batchId}: ${list(entries)}, base ${baseSha}, candidate ${tipSha}`;
   return { outputs: { has_batch: "true", ...outputs }, lines: [title, ...lines] };
@@ -208,29 +214,26 @@ export async function finalizeShadowCycle(deps: Deps, input: Input): Promise<str
   const decision = classifyFailure({ steps, batchSize: pulls.length, infraRetries, nowMs });
   const earlier = wal.shadowJudged ?? [];
   const judged = [...earlier, ...pulls.map((pull) => judgedKey(wal.baseSha, pull))];
-  if (decision.action === "pass") {
-    const blockers = await findBlockers(deps, wal, prNumbers);
-    const certified = blockers.length === 0;
-    await release(deps, wal, refSha, certified ? judged : earlier);
-    if (!certified) return ["GREEN but NOT certifiable", ...blockers];
-    return [`PASS (would certify & push) ${candidateSha}: ${list(pulls)}`];
-  }
-  const why = `${decision.failureClass} in batch ${batchId} (${list(pulls)})`;
+  const name = `batch ${batchId} (${list(pulls)})`;
   if (decision.action === "retry-failed-jobs" || decision.action === "backoff") {
     const [verdict, change] =
       decision.action === "backoff"
         ? ["BACKOFF", { notBeforeMs: decision.notBeforeMs }]
         : ["RETRY once, on the next queue turn", { infraRetries: infraRetries + 1 }];
     state.writeWalCas(repo, REMOTE, { ...wal, ...change, updatedAt: nowMs }, refSha);
-    return [`${verdict}: ${why}; no pull is blamed`];
+    return [`${verdict}: ${decision.failureClass} in ${name}; no pull is blamed`];
   }
-  const bisect = bisectLines(repo, wal, bisectDepth);
-  await release(deps, wal, refSha, judged);
+  const passed = decision.action === "pass";
+  const bisect = passed ? [] : bisectLines(repo, wal, bisectDepth);
+  const blockers = await findBlockers(deps, wal, prNumbers);
+  await release(deps, wal, refSha, blockers.length === 0 ? judged : earlier);
+  if (passed && blockers.length > 0) return ["GREEN but NOT certifiable", ...blockers];
+  if (passed) return [`PASS (would certify & push) ${candidateSha}: ${list(pulls)}`];
   const failed = jobs.map((job) => `- ${job.name}: ${job.steps.map((s) => s.name).join()}`);
   const jobUrl = jobs[0]?.html_url ?? "";
-  const lead = { pr: pulls[0]?.number ?? 0, headSha: pulls[0]?.headSha ?? candidateSha };
-  const lines = [`FAIL: ${why}`, ...failed, ...bisect];
-  return [formatFailureSummary({ ...lead, requestId: batchId, jobUrl, lines }).body];
+  const { number: pr, headSha } = pulls[0] ?? { number: 0, headSha: candidateSha };
+  const lines = [`FAIL: ${decision.failureClass} in ${name}`, ...failed, ...bisect];
+  return [formatFailureSummary({ pr, headSha, requestId: batchId, jobUrl, lines }).body];
 }
 export function parseCommand(argv: readonly string[], runId: number, attempt: string): Input {
   const [command, ...args] = argv;
@@ -238,8 +241,7 @@ export function parseCommand(argv: readonly string[], runId: number, attempt: st
   if (!args.every((arg) => names.some((name) => arg.startsWith(`--${name}=`))))
     throw new Error(`use only --name=value with ${names.join()}`);
   const read = (name: string, valid: RegExp, fallback = "") => {
-    const given =
-      args.findLast((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3) ?? "";
+    const given = args.findLast((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) ?? "";
     const value = given === "" ? fallback : given;
     if (valid.test(value)) return value;
     throw new Error(`invalid ${name}`);

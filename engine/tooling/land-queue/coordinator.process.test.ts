@@ -208,6 +208,21 @@ void test("a defect records the bisection, keeps the ledger and blames one batch
   assert.equal(f.branches(), "");
 });
 
+void test("a red batch is judged only while it is still certifiable", async (t) => {
+  const f = fixture(t);
+  f.open(1);
+  const second = f.open(2);
+  f.fail(job());
+  await f.plan(10);
+  f.pulls[1] = { ...second, labels: ["land", "hold"] };
+  assert.match((await f.finalize(10, RED)).join(), /FAIL: functional-defect/u);
+  f.pulls[1] = second;
+  assert.equal((await f.plan(11)).outputs["has_batch"], "true");
+  assert.deepEqual(f.numbers(), [1, 2]);
+  await f.finalize(11, RED);
+  assert.match((await f.plan(12)).lines.join(), /nothing new to batch; 2 already judged/u);
+});
+
 void test("recovers a crashed batch and never duplicates a running one", async (t) => {
   const f = fixture(t);
   f.open(1);

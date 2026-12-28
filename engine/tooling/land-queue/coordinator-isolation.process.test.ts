@@ -44,19 +44,56 @@ void test("S2: an existing branch is refused before the WAL changes", async (t) 
   assert.equal(f.wal(), null);
 });
 
-void test("S2: a branch created during the push race survives and the queue goes on", async (t) => {
+void test("S1: a lost answer keeps the WAL active whatever the batch is called", async (t) => {
   const f = fixture(t);
   f.open(1);
-  const foreign = f.tipOf("main");
-  const wal = `git --git-dir='${f.bare}' rev-parse -q --verify refs/ao-queue/state >/dev/null`;
-  const create = `git --git-dir='${f.bare}' update-ref refs/heads/land/shadow-s10 ${foreign}`;
-  f.beforePush(`if ${wal}; then ${create}; fi`);
-  await assert.rejects(f.plan(10), /stale info|already exists/u);
-  assert.equal(f.active().batchId, "s10");
-  f.beforePush("");
-  f.runs.set(10, DONE);
-  assert.equal((await f.plan(11)).outputs["batch_id"], "s11");
-  assert.equal(f.tipOf("land/shadow-s10"), foreign);
+  hook(f, "post-update", 'case "$1" in refs/heads/land/*) kill -9 $PPID ;; esac');
+  await assert.rejects(f.plan(10, [], 0, { batchId: "rejected" }));
+  assert.equal(f.active().tempBranch, "land/shadow-rejected");
+});
+
+void test("S2: a branch created during the push race survives, even at the same commit", async (t) => {
+  for (const same of [true, false]) {
+    const f = fixture(t);
+    f.open(1);
+    const { candidate_sha: candidate = "" } = (await f.plan(9)).outputs;
+    await f.finalize(9, GREEN);
+    const { shadowJudged } = f.wal() as { shadowJudged?: string[] };
+    const foreign = same ? candidate : f.tipOf("main");
+    const bare = `git --git-dir='${f.bare}'`;
+    const active = `${bare} cat-file blob refs/ao-queue/state:state.json | grep -q '"batchId":"s10"'`;
+    const create = `${bare} update-ref refs/heads/land/shadow-s10 ${foreign}`;
+    f.beforePush(`if ${active}; then ${create}; fi`);
+    await assert.rejects(f.plan(10, [1]), /already exists/u);
+    f.beforePush("");
+    assert.equal(f.wal()?.batchId, null);
+    assert.deepEqual((f.wal() as { shadowJudged?: string[] }).shadowJudged, shadowJudged);
+    f.runs.set(10, DONE);
+    assert.equal((await f.plan(11, [1])).outputs["batch_id"], "s11");
+    assert.equal(f.tipOf("land/shadow-s10"), foreign);
+  }
+});
+
+void test("S2: a branch created while the remote handles the push survives", async (t) => {
+  const f = fixture(t);
+  f.open(1);
+  const { candidate_sha: candidate = "" } = (await f.plan(9)).outputs;
+  await f.finalize(9, GREEN);
+  const target = "refs/heads/land/shadow-s10";
+  hook(f, "update", `[ "$1" != ${target} ] || git update-ref ${target} ${candidate}`);
+  await assert.rejects(f.plan(10, [1]), /\[remote rejected\]/u);
+  assert.equal(f.wal()?.batchId, null);
+  assert.equal((await f.plan(11, [1])).outputs["batch_id"], "s11");
+  assert.equal(f.tipOf("land/shadow-s10"), candidate);
+});
+
+void test("S2: a push that the remote declines returns the WAL to idle with its reason", async (t) => {
+  const f = fixture(t);
+  f.open(1);
+  hook(f, "update", 'case "$1" in refs/heads/land/*) exit 1 ;; esac');
+  await assert.rejects(f.plan(10), /hook declined/u);
+  assert.equal(f.wal()?.batchId, null);
+  assert.equal(f.branches(), "");
 });
 
 void test("S3: a pull request opened on the shadow branch keeps its branch", async (t) => {
