@@ -293,12 +293,12 @@ const cases: Case[] = [
   },
   // Must-defer forms (Slice B, Slice C, pool caps, unmodelled)
   {
-    name: "user-hold defers (slice B)",
+    name: "user-hold records resume followup and owner-hold gate",
     args: ["--ref", "PR-60", "--user-hold", "--needs", "provider:codex/T3"],
-    defers: true,
+    exit: 0,
   },
   {
-    name: "user-hold with --after defers (slice B)",
+    name: "user-hold with --after records resume followup and owner-hold gate",
     args: [
       "--ref",
       "PR-61",
@@ -308,7 +308,7 @@ const cases: Case[] = [
       "--after",
       "2026-12-26T00:00:00+00:00",
     ],
-    defers: true,
+    exit: 0,
   },
   {
     name: "--plan defers",

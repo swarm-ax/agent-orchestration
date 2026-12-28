@@ -10,6 +10,7 @@ import * as gate from "./defer-gate-io.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 export { blankPathOption };
+export { runDeferUserHold } from "./defer-user-hold.ts";
 
 export type DeferHost = ReturnType<typeof loadDeferHost>;
 
