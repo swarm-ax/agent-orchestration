@@ -622,6 +622,10 @@ void test("F10, F11, F12 regressions: preferences/retros, alias keys, landing-la
         content: "repo_aliases:\n  ' repo ': other\n",
       },
       {
+        name: "F11: repo_aliases key with U+001F",
+        content: 'repo_aliases:\n  "\u001frepo\u001f": other\n',
+      },
+      {
         name: "F11: repo_aliases key with backslash",
         content: "repo_aliases:\n  'owner\\repo': other\n",
       },

@@ -50,8 +50,8 @@ function rejectBlockedAssetKeys(value: YamlValue, repo: string): void {
         if (!(child instanceof Map)) deferNow("assets repo_aliases is not a mapping");
         for (const [aliasKey, aliasValue] of Array.from(child)) {
           if (
-            aliasKey.trim() !== aliasKey ||
-            aliasKey.trim().toLowerCase() === lowerRepo ||
+            strip(aliasKey) !== aliasKey ||
+            strip(aliasKey).toLowerCase() === lowerRepo ||
             aliasKey.includes("/") ||
             aliasKey.includes("\\")
           )
