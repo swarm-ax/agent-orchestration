@@ -181,7 +181,6 @@ export function nodeCompositorPorts(
     capLandingRecovery: (c, entries, em) => p8.capLandingRecovery({ ...ctxOf(c), entries }, em),
     landingInputs(a, output) {
       const emit = output ?? o.out;
-      if (rh.isSet(a["idempotency_key"])) rh.defer("--idempotency-key");
       if (ld.optStr(a, "current_harness") !== undefined) rh.defer("--harness");
       const [ap, lp] = [apOf(a), ledgerOf(a)];
       const state = ld.optStr(a, "forge_state");
@@ -393,6 +392,9 @@ export function landCheckCmd(
   const home = opts.home ?? opts.env["HOME"];
   const p = parseLandCheck(lead ? argv : ["land-check", ...argv], { cwd: opts.cwd, home });
   if (p.status !== "ok") return p;
+  // A plain answer would skip the key's receipt, and `--status` answers before any input is read.
+  if (p.namespace["idempotency_key"] !== undefined)
+    return { status: "defer", reason: "--idempotency-key" };
   const lines: string[] = [];
   const co: NodeCompositorOptions = opts.closing ? { closing: opts.closing } : {};
   const env: Env = Object.assign({}, opts, { out: (l: string) => void lines.push(l) });

@@ -112,6 +112,28 @@ for (const { args, count } of forms)
       assert.equal(count(), 1);
     });
 
+for (const { args, count } of forms)
+  void test(`${args[0]}: a repeated --idempotency-key is Python's, which reads the last`, () => {
+    undispatch();
+    const first = call(true, keyed(args));
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    const other = "k-other";
+    const repeats = [
+      keyed(keyed(args), other),
+      keyed(keyed(args, other)),
+      [...keyed(args), `--idempotency-key=${other}`],
+      keyed([...args, `--idempotency-key=${key}`], other),
+    ];
+    const before = host();
+    for (const repeated of repeats) {
+      const reply = call(false, repeated);
+      assert.deepEqual(reply, { status: DEFERRED, stdout: "", stderr: "" }, repeated.join(" "));
+    }
+    assert.deepEqual(host(), before);
+    assert.deepEqual(call(true, repeats[1] ?? []), first);
+    assert.equal(count(), 1);
+  });
+
 void test("both engines write the same receipt bytes", () => {
   const texts = isPython.map((python) => {
     cpSync(new URL("./host-shape/home/", import.meta.url), home, { recursive: true });

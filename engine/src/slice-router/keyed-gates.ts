@@ -98,7 +98,9 @@ export function gateCall(
     throw new Error("a stored result is checked without writing");
   };
   return {
-    ns: Object.fromEntries(Object.entries(ns).filter(([name]) => !name.startsWith("_"))),
+    ns: Object.fromEntries(
+      Object.entries(ns).filter(([name]) => !name.startsWith("_") && name !== "idempotency_key"),
+    ),
     run: (ledger) => (forge ? undefined : first(() => run(command, argv, caller), ledger)),
     revalidate: (previous, range) =>
       previous.status !== 0 || !given(ns.ref)

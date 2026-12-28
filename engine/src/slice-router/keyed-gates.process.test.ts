@@ -10,6 +10,8 @@ import {
   git,
   makeRepoFixture,
 } from "../commands/landing/node-compositor-fixture.test.ts";
+import { gateCall } from "./keyed-gates.ts";
+import { markWrite } from "./wrote.ts";
 
 // Keyed gate calls on Node and on Python (#618 B2c): one receipt, and a stored success that stands
 // only while the gate still passes. Node's own Python child exits 97, so a deferral is never taken
@@ -132,6 +134,7 @@ const reviewer = [
   "--run-id",
   "auto",
 ];
+const bound = ["dispatch-check", "--ref", "beds", "--expected", "codex:gpt-6-2-sol@low,default"];
 const pass = ["review-round", "--self", "--ref", "beds", "--run-id", "pass-1"];
 const manual = ["land-check", "--ref", REF, "--risk", "low", "--repo-dir", fx.repo];
 const adapted = [...manual, "--target", REF, "--adapter", adapter];
@@ -168,6 +171,15 @@ function both(args: readonly string[], python: boolean, effect: () => number): A
 }
 const selectionOf = (stdout: string) => stdout.split("--selection ")[1]?.split(" ")[0] ?? "";
 const written = () => rows().length;
+/** A dispatch bound to a selection Python has just recorded. */
+function selected(): string[] {
+  const selection = selectionOf(call(true, pick).stdout);
+  const row = rows().find(({ event }) => event === "select-receipt");
+  const [provider = "", model = "", effort = ""] = String(row?.rung).replace("@", ":").split(":");
+  const args = ["dispatch-check", "--ref", "beds", "--selection", selection];
+  args.push("--provider", provider, "--model", model, "--effort", effort);
+  return [...args, "--service-tier", String(row?.service_tier), "--worker-run", "w-1"];
+}
 
 for (const python of [true, false]) {
   const from = python ? "Python" : "Node";
@@ -183,20 +195,7 @@ for (const python of [true, false]) {
     });
 
   void test(`dispatch-check: the other engine replays ${from}'s bound dispatch`, () => {
-    const selection = selectionOf(call(true, pick).stdout);
-    const row = rows().find(({ event }) => event === "select-receipt");
-    const tier = String(row?.service_tier);
-    const [provider = "", model = "", effort = ""] = String(row?.rung).replace("@", ":").split(":");
-    const args = [
-      "dispatch-check",
-      "--ref",
-      "beds",
-      "--selection",
-      selection,
-      "--provider",
-      provider,
-    ];
-    args.push("--model", model, "--effort", effort, "--service-tier", tier, "--worker-run", "w-1");
+    const args = selected();
     assert.equal(both(keyed(args), python, written).status, 0);
     const other = args.map((arg) => (arg === "w-1" ? "w-2" : arg));
     const conflict = call(true, keyed(other));
@@ -297,6 +296,45 @@ void test("no replay stands on Node where Python holds it", () => {
   }
 });
 
+void test("a bound dispatch does not stand on Node once another project records its reference", () => {
+  const args = keyed(selected());
+  const first = call(false, args);
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  add(round("r-1"));
+  assert.deepEqual(call(false, args), first);
+  // A run of its own: a repeated run would defer before admission is asked.
+  add(round("r-2", { repo: "other", ref_identity: { ...local, namespace: "other" } }));
+  const held = call(true, args);
+  assert.equal(held.status, 3, held.stdout);
+  assert.deepEqual(call(false, args), DEFERRED);
+});
+
+void test("a write while a stored success is checked aborts before it lands", () => {
+  approve();
+  const late = join(state, "late.txt");
+  const stored = { status: 0, stdout: "stored\n", stderr: "" };
+  for (const [command = "", ...argv] of Object.values(FOUR)) {
+    let writes = false;
+    const caller = {
+      cwd: fx.repo,
+      get env() {
+        if (writes) {
+          markWrite(late);
+          writeFileSync(late, "late");
+        }
+        return env;
+      },
+    };
+    const gate = gateCall(command, argv, caller, () => assert.fail("a replay runs nothing"));
+    assert.ok(gate !== undefined, command);
+    assert.deepEqual(gate.revalidate(stored, undefined), stored, command);
+    writes = true;
+    const message = "a stored result is checked without writing";
+    assert.throws(() => gate.revalidate(stored, undefined), { message }, command);
+    assert.equal(existsSync(late), false, command);
+  }
+});
+
 void test("a review-round replay stands below the cap and defers on a cap decision", () => {
   const args = keyed(pass);
   const first = call(false, args);
@@ -308,14 +346,7 @@ void test("a review-round replay stands below the cap and defers on a cap decisi
 });
 
 void test("a stale or missing selection receipt leaves the dispatch replay to Python", () => {
-  const args = keyed([
-    "dispatch-check",
-    "--ref",
-    "beds",
-    "--expected",
-    "codex:gpt-6-2-sol@low,default",
-  ]);
-  assert.equal(call(true, args).status, 0);
+  assert.equal(call(true, keyed(bound)).status, 0);
   const lost = keyed([
     "dispatch-check",
     "--ref",
@@ -431,4 +462,139 @@ void test("forms the engine cannot fingerprint or own write no receipt", () => {
   const file = keyed(pick.with(2, `@${offers}`));
   assert.equal(call(false, file, { T3CODE_THREAD_ID: "", CLAUDECODE: "1" }).status, 97);
   assert.deepEqual(receipts(), []);
+});
+
+const url = (suffix = "", login = "") => [
+  "review-round",
+  "--self",
+  "--ref",
+  `https://${login}github.com/org/demo/pull/15${suffix}`,
+  "--run-id",
+  "pass-1",
+];
+/** Python cleans these before it fingerprints the call, and says so on stderr. */
+const UNCLEAN = {
+  "a query": url("?w=1"),
+  "a fragment": url("#discussion_r1"),
+  credentials: url("", "user:secret@"),
+};
+for (const [label, args] of Object.entries(UNCLEAN))
+  void test(`a review-round --ref URL with ${label} is Python's, first run and replay`, () => {
+    assert.deepEqual(call(false, keyed(args)), DEFERRED);
+    assert.deepEqual([receipts(), written()], [[], 0]);
+    const first = call(true, keyed(args));
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    assert.ok(first.stderr.includes("advisory: removed URL credentials"), first.stderr);
+    const seen = JSON.stringify(receipt());
+    assert.deepEqual(call(false, keyed(args)), DEFERRED);
+    assert.deepEqual(call(true, keyed(args)), first);
+    assert.equal(JSON.stringify(receipt()), seen);
+  });
+
+for (const python of [true, false])
+  void test(`a plain review-round URL ${python ? "Python" : "Node"} recorded has one fingerprint`, () => {
+    const first = both(keyed(url()), python, written);
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    // Python cleans the other spelling to the same reference, so one key covers both.
+    const spelled = call(true, keyed(url("?w=1")));
+    assert.deepEqual([spelled.status, spelled.stdout], [0, first.stdout]);
+    assert.deepEqual(call(false, keyed(url("?w=1"))), DEFERRED);
+  });
+
+const checked = [...manual, "--base", fx.base, "--head", fx.head];
+const FOUR = { select: pick, "dispatch-check": bound, "review-round": pass, "land-check": checked };
+const withKeys = (args: readonly string[], ...keys: string[]) => [
+  ...args,
+  ...keys.flatMap((key) => ["--idempotency-key", key]),
+];
+for (const [label, args] of Object.entries(FOUR))
+  void test(`${label}: a repeated --idempotency-key is Python's, which reads the last`, () => {
+    approve();
+    const first = call(true, withKeys(args, "k1"));
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    const forms = [
+      withKeys(args, "k1", "k2"),
+      withKeys(args, "k2", "k1"),
+      withKeys([...args, "--idempotency-key=k1"], "k2"),
+      [...withKeys(args, "k1"), "--idempotency-key=k2"],
+    ];
+    const before = readFileSync(ledger, "utf8");
+    for (const form of forms) assert.deepEqual(call(false, form), DEFERRED, form.join(" "));
+    assert.deepEqual([receipts().length, readFileSync(ledger, "utf8")], [1, before]);
+    // The last key is new here, so Python runs the command again and does not call it a conflict.
+    assert.equal(call(true, forms[0] ?? []).status, 0);
+    assert.equal(receipts().length, 2);
+    assert.deepEqual(call(true, forms[1] ?? []), first);
+  });
+
+void test("the key is not part of a gate's fingerprint", () => {
+  const caller = { cwd: fx.repo, env };
+  const never = () => assert.fail("only the arguments are read");
+  for (const [command = "", ...argv] of Object.values(FOUR)) {
+    const plain = gateCall(command, argv, caller, never)?.ns;
+    assert.equal(plain?.ref, command === "land-check" ? REF : "beds");
+    assert.deepEqual(gateCall(command, withKeys(argv, "k1"), caller, never)?.ns, plain);
+  }
+});
+
+/** A boolean flag just before the key, for each gate. */
+const FLAGS: Record<string, readonly string[]> = {
+  "select --ui": [...pick, "--ui"],
+  "dispatch-check --resumed": [...bound, "--resumed"],
+  "review-round --self": ["review-round", "--ref", "beds", "--run-id", "pass-1", "--self"],
+  "land-check --wait-checks": [...checked, "--wait-checks"],
+  "land-check --status": [...manual, "--receipt", "pr.json", "--status"],
+  "land-check --queue-confirmation": [
+    ...manual,
+    "--queue-confirmation",
+    "pending",
+    "--wait-checks",
+  ],
+};
+for (const [label, args] of Object.entries(FLAGS))
+  void test(`${label} before the key neither hides a conflict nor skips the receipt`, () => {
+    assert.deepEqual(call(false, keyed(args)), DEFERRED);
+    assert.deepEqual([receipts(), written()], [[], 0]);
+    const stored = call(true, keyed(["review-round", "--ref", "beds"]));
+    assert.equal(stored.status, 1);
+    const conflict = call(true, keyed(args));
+    assert.equal(conflict.status, 1);
+    assert.ok(conflict.stdout.startsWith("action: reuse the original command"), conflict.stdout);
+    assert.deepEqual(call(false, keyed(args)), DEFERRED);
+    // With the key first, Node reads the same receipt and gives Python's answer.
+    const leading = [args[0] ?? "", "--idempotency-key", "k", ...args.slice(1)];
+    assert.deepEqual(call(false, leading), conflict);
+  });
+
+void test("land-check --status over a queued pull cannot answer past a key conflict", () => {
+  approve();
+  const pr = join(state, "pr.json");
+  assert.equal(call(true, [...adapted, "--write-receipt", pr]).status, 0);
+  const queue = [...adapted, "--receipt", pr, "--operation", "queue"];
+  assert.equal(call(true, keyed(queue)).status, 0);
+  const args = ["land-check", "--ref", REF, "--risk", "low", "--target", REF, "--adapter", adapter];
+  args.push("--receipt", pr, "--status");
+  const plain = call(false, args);
+  assert.equal(plain.status, 0, plain.stdout + plain.stderr);
+  assert.deepEqual(plain, call(true, args));
+  assert.deepEqual(call(false, keyed(args)), DEFERRED);
+  const conflict = call(true, keyed(args));
+  assert.equal(conflict.status, 1);
+  assert.ok(conflict.stdout.startsWith("action: reuse the original command"), conflict.stdout);
+});
+
+void test("land-check answers --status and --queue-confirmation as before without a key", () => {
+  for (const name of ["land-check --status", "land-check --queue-confirmation"]) {
+    const args = FLAGS[name] ?? [];
+    const plain = call(false, args);
+    assert.notDeepEqual(plain, DEFERRED, name);
+    assert.deepEqual(plain, call(true, args), name);
+    assert.equal(plain.stdout.includes("--idempotency-key"), false);
+    // An empty key is still a key, which Python refuses.
+    assert.deepEqual(call(false, [...args, "--idempotency-key="]), DEFERRED, name);
+    const leading = [args[0] ?? "", "--idempotency-key", "k", ...args.slice(1)];
+    if (args.includes("--status")) assert.deepEqual(call(false, leading), DEFERRED);
+    else assert.deepEqual(both(leading, false, written), call(true, leading));
+    rmSync(store, { recursive: true, force: true });
+  }
 });

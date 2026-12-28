@@ -261,13 +261,23 @@ export function parseLandCheck(argv: readonly string[], env: NamespaceEnv = {}):
   return parseWith(LAND_CHECK_SPEC, LAND_FLAGS, argv, env);
 }
 
+/** A URL `_safe_ref_args` keeps as given. It cleans any other before the fingerprint. */
+const PLAIN_PR_URL = pythonRegex(
+  String.raw`^https://[a-z0-9.-]+(?:/[A-Za-z0-9_.~-]+)+/pull/[1-9][0-9]*\Z`,
+);
+
 /** `vars(args)` of the gate commands: only a keyed call reads it, for its fingerprint. */
 export function parseGate(
   command: string,
   argv: readonly string[],
   env: NamespaceEnv,
 ): ParsedNamespace {
-  if (command === "review-round") return parseReviewRound(argv, env);
+  if (command === "review-round") {
+    const parsed = parseReviewRound(argv, env);
+    const ref = parsed.status === "ok" ? String(parsed.namespace["ref"]) : "";
+    if (!ref.includes("://") || PLAIN_PR_URL.test(ref)) return parsed;
+    return { status: "defer", reason: "--ref URL needs argparse" };
+  }
   if (command === "land-check") return parseLandCheck(argv, env);
   const spec = command === "select" ? SELECT_SPEC : DISPATCH_CHECK_SPEC;
   return parseWith(spec, flagIndex(spec), argv, env);

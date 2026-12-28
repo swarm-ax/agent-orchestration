@@ -3,6 +3,22 @@ import { gateCall, keyedGates } from "./keyed-gates.ts";
 import { routeCommand, runtimeSettings } from "./router.ts";
 import type { Dispatch } from "./wire.ts";
 
+/** The key and the other arguments, or `undefined` when only argparse can tell them apart. */
+function takeKey(argv: readonly string[]) {
+  const flag = "--idempotency-key";
+  const names = (arg: string) => arg === flag || arg.startsWith(flag + "=");
+  const index = argv.findIndex(names);
+  // argparse reads the last of several keys.
+  if (index !== argv.findLastIndex(names)) return undefined;
+  const separate = argv[index] === flag;
+  const key = separate ? argv[index + 1] : argv[index]?.slice(flag.length + 1);
+  if (key === undefined || (separate && key.startsWith("-"))) return undefined;
+  // Removing the key must not give an earlier option the value that follows the key.
+  const previous = argv[index - 1] ?? "";
+  if (previous.startsWith("--") && !previous.includes("=")) return undefined;
+  return { key, rest: argv.filter((_, at) => at !== index && !(separate && at === index + 1)) };
+}
+
 /**
  * A CLI mutation with `--idempotency-key`, run once behind the receipts and lock Python shares
  * (`orch_idempotency.py`). `undefined` when the form is not covered or its handler defers: nothing
@@ -22,17 +38,11 @@ export function runKeyed(
   // An override, or an invalid one, keeps the command and its receipts Python's.
   const { runtime } = routeCommand(command, route);
   if (runtime !== "native" && runtime !== "node") return undefined;
-  const flag = "--idempotency-key";
-  const index = argv.findIndex((arg) => arg === flag || arg.startsWith(flag + "="));
-  const separate = argv[index] === flag;
-  const key = separate ? argv[index + 1] : argv[index]?.slice(flag.length + 1);
-  if (key === undefined || (separate && key.startsWith("-"))) return undefined;
-  // Removing the key must not give an earlier option the value that follows the key.
-  const previous = argv[index - 1] ?? "";
-  if (previous.startsWith("--") && !previous.includes("=")) return undefined;
+  const taken = takeKey(argv);
+  if (taken === undefined) return undefined;
+  const { key, rest } = taken;
   const run: KeyedRun = (name, args, caller) =>
     dispatch(name, args, { ...context, route: { ...route, env: caller.env } });
-  const rest = argv.filter((_, at) => at !== index && !(separate && at === index + 1));
   const caller = { cwd, env: route.env };
   const gate = isGate ? gateCall(command, rest, caller, run) : undefined;
   if (isGate && gate === undefined) return undefined;
