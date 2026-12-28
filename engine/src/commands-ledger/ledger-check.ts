@@ -9,6 +9,7 @@ import {
   type AuditOptions,
   PLAIN_REPO,
   receiptTtlHours,
+  REPO_OPTIONAL,
   requireDailyDefaults,
 } from "../commands/ledger/audit.ts";
 import { historyAssets } from "../commands/ledger/history-assets.ts";
@@ -122,8 +123,14 @@ function runMigrateStep(
   auditLines(dir, now, full, options);
   if (rotateAt > 0 && projectedActiveSize(real, aliases, rotateAt) >= rotateAt)
     deferNow("ledger needs rotation");
-  const result = migrateLedger(real, aliases, retryCommand, migrateHooks, rotateAt, (repo) =>
-    PLAIN_REPO.test(repo),
+  const result = migrateLedger(
+    real,
+    aliases,
+    retryCommand,
+    migrateHooks,
+    rotateAt,
+    (repo, event) =>
+      (typeof event === "string" && REPO_OPTIONAL.includes(event)) || PLAIN_REPO.test(repo),
   );
   if (!result.ok) return { ok: false, lines: result.lines };
   return { ok: true, migratedRan: true, line: `migrated: ${result.migrated} row(s)` };

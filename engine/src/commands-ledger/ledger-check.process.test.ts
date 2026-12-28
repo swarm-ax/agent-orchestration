@@ -1259,3 +1259,32 @@ await test("ledger-check --migrate F2 (empty repo): concurrent writer appending 
     assert.deepEqual(orchTemps(home), [], "must not leave .orch- temp files behind");
   });
 });
+
+// --- Round 2 review regression test on PR #2573 (F3) ---
+
+await test("ledger-check --migrate F3 (usage empty repo): migrates PR-1 and exits 0 matching Python", () => {
+  const body = select("PR-1", { repo: "old-app" }) + line({ event: "usage", repo: "" });
+  withMigrateHome(ledger(body, ALIAS_PREFS), (home, assetsPath, env) => {
+    const result = runLedgerCheck(["--migrate", ...NOW], { cwd: home, assetsPath, env });
+    assert.equal(result.status, "handled", JSON.stringify(result));
+    assert.equal(result.exitCode, 0, JSON.stringify(result));
+    assert.ok(result.stdout.includes("migrated: 1 row(s)"), result.stdout);
+    const migrated = readFileSync(join(home, "ledger.jsonl"), "utf8");
+    assert.equal(migrated, select("PR-1", { repo: "app" }) + line({ event: "usage", repo: "" }));
+    // Compare with Python on an identical ledger.
+    withMigrateHome(ledger(body, ALIAS_PREFS), (pyHome, pyAssets, pyEnv) => {
+      const py = spawnSync(
+        "python3",
+        ["-I", "-B", orch.pathname, "ledger-check", "--migrate", ...NOW],
+        {
+          cwd: pyHome,
+          env: { ...pyEnv, AGENT_ORCHESTRATION_ASSETS: pyAssets },
+          encoding: "utf8",
+        },
+      );
+      assert.equal(py.status, 0, py.stdout + py.stderr);
+      assert.equal(py.stdout, result.stdout);
+      assert.equal(readFileSync(join(pyHome, "ledger.jsonl"), "utf8"), migrated);
+    });
+  });
+});

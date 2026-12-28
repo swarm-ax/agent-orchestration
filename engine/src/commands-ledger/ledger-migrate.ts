@@ -256,28 +256,31 @@ function hasNonAscii(text: string): boolean {
 function rewriteRepoLine(
   line: string,
   aliases: ReadonlyMap<string, string>,
-): { line: string; changed: boolean; repo: string | undefined } {
+): { line: string; changed: boolean; repo: string | undefined; event: unknown } {
   const ending = line.endsWith("\r\n") ? "\r\n" : line.endsWith("\n") ? "\n" : "";
   const body = ending === "" ? line : line.slice(0, -ending.length);
-  if (pyStrip(body) === "") return { line, changed: false, repo: undefined };
+  if (pyStrip(body) === "") return { line, changed: false, repo: undefined, event: undefined };
   let parsed: unknown;
   try {
     parsed = JSON.parse(body);
   } catch {
-    return { line, changed: false, repo: undefined };
+    return { line, changed: false, repo: undefined, event: undefined };
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))
-    return { line, changed: false, repo: undefined };
-  const raw = (parsed as Record<string, unknown>).repo;
-  if (typeof raw !== "string") return { line, changed: false, repo: undefined };
+    return { line, changed: false, repo: undefined, event: undefined };
+  const row = parsed as Record<string, unknown>;
+  const { event, repo: raw } = row;
+  if (typeof raw !== "string") return { line, changed: false, repo: undefined, event };
   const name = aliases.get(repoKey(raw));
-  if (name === undefined || name === "" || name === raw) return { line, changed: false, repo: raw };
+  if (name === undefined || name === "" || name === raw)
+    return { line, changed: false, repo: raw, event };
   const span = findLastRepoValueSpan(body);
-  if (span === undefined) return { line, changed: false, repo: raw };
+  if (span === undefined) return { line, changed: false, repo: raw, event };
   return {
     line: body.slice(0, span[0]) + jsonAsciiString(name) + body.slice(span[1]) + ending,
     changed: true,
     repo: name,
+    event,
   };
 }
 
@@ -332,7 +335,7 @@ function stageSegment(
   path: string,
   aliases: ReadonlyMap<string, string>,
   rotateAt = 0,
-  isValidRepo?: (repo: string) => boolean,
+  isValidRepo?: (repo: string, event?: unknown) => boolean,
 ): Staged {
   const lines = splitValidatedLines(readRegularUtf8(path));
   let changed = 0;
@@ -341,7 +344,11 @@ function stageSegment(
     const rewritten = rewriteRepoLine(line, aliases);
     if (rotateAt > 0 && rewritten.changed && hasNonAscii(rewritten.line))
       throw new MigrationConflict();
-    if (isValidRepo !== undefined && rewritten.repo !== undefined && !isValidRepo(rewritten.repo))
+    if (
+      isValidRepo !== undefined &&
+      rewritten.repo !== undefined &&
+      !isValidRepo(rewritten.repo, rewritten.event)
+    )
       throw new MigrationConflict();
     if (rewritten.changed) changed++;
     output.push(rewritten.line);
@@ -523,7 +530,7 @@ export function migrateLedger(
   retryCommand: string,
   hooks: MigrateHooks = {},
   rotateAt = 0,
-  isValidRepo?: (repo: string) => boolean,
+  isValidRepo?: (repo: string, event?: unknown) => boolean,
 ): MigrateResult {
   if (aliases.size === 0) return { ok: true, migrated: 0 };
   const { paths } = preflightMigrate(real);

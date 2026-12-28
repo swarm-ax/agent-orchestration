@@ -13,7 +13,7 @@ import { flagStamp } from "./clock.ts";
 export { receiptTtlHours };
 
 /** `REPO_OPTIONAL_EVENTS`: rows no audit looks at. */
-const REPO_OPTIONAL =
+export const REPO_OPTIONAL =
   "gate usage quota-sample runtime-evidence capacity identity-correction stalled-tick board-nudge".split(
     " ",
   );
