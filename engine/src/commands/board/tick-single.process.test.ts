@@ -1,7 +1,7 @@
 // The single snapshot tick (`tick-single.ts`) against `orch.py` on the must-answer synthetic host:
 // the answered shapes byte for byte, every other shape deferred before any lock or write.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
@@ -15,8 +15,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import process from "node:process";
-import test, { after } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import test, { after, type TestContext } from "node:test";
 
 import {
   buildHost,
@@ -228,28 +228,46 @@ for (const repo of [
 
 type Writes = ReadonlyArray<readonly [string, string]>;
 
-/** Holds the tick's lock, then makes `writes` while the engine waits for it. */
-async function holding(writes: Writes): Promise<{ closed: Promise<unknown> }> {
-  const holder = spawn(
-    "python3",
-    [
-      "-c",
-      "import json,os,sqlite3,sys,time\n" +
-        "os.umask(0o077)\n" +
-        "db=sqlite3.connect(sys.argv[1],isolation_level=None); db.execute('BEGIN IMMEDIATE')\n" +
-        "print('locked',flush=True); time.sleep(2)\n" +
-        "for path,text in json.loads(sys.argv[2]):\n" +
-        "    open(path,'w').write(text)\n" +
-        "db.execute('COMMIT')\n",
-      state + ".lock.sqlite",
-      JSON.stringify(writes),
-    ],
-    { env, stdio: ["ignore", "pipe", "inherit"] },
+const exec = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "exec")
+  ?.value as DatabaseSync["exec"];
+
+/**
+ * Runs `act` while this process holds the tick's lock. `writes` happen, and the lock is freed, only
+ * once a `BEGIN IMMEDIATE` of the engine has met it busy: so after every read before the lock and
+ * before any under it, however slow the host.
+ */
+function holding<T>(t: TestContext, writes: Writes, act: () => T): T {
+  const lock = state + ".lock.sqlite";
+  writeFileSync(lock, "", { mode: 0o600 });
+  const holder = new DatabaseSync(lock);
+  holder.exec("BEGIN IMMEDIATE");
+  let waiting = false;
+  const hook = t.mock.method(
+    DatabaseSync.prototype,
+    "exec",
+    function (this: DatabaseSync, statement: string) {
+      try {
+        exec.call(this, statement);
+      } catch (error) {
+        // `errcode` 5 is SQLITE_BUSY.
+        const { errcode } = error as { errcode?: number };
+        if (!waiting && statement === "BEGIN IMMEDIATE" && errcode === 5) {
+          waiting = true;
+          for (const [path, text] of writes) writeFileSync(path, text, { mode: 0o600 });
+          holder.exec("COMMIT");
+        }
+        throw error;
+      }
+    },
   );
-  const closed = new Promise((done) => holder.on("close", done));
-  await new Promise((done) => holder.stdout.once("data", done));
-  // Wrapped: a bare promise would be awaited here, after the holder had already committed.
-  return { closed };
+  try {
+    const result = act();
+    assert.ok(waiting, "the engine never waited for the held lock");
+    return result;
+  } finally {
+    hook.mock.restore();
+    holder.close();
+  }
 }
 
 // The lock file's bytes record who created it, and the ledger summary cache is kept only for a
@@ -266,24 +284,22 @@ const unlocked = (run: Run): ReturnType<typeof comparable> => {
  * What changed during the lock wait must end as `orch.py` on the changed host ends: answered so by
  * the engine, or deferred with the state as the other writer left it and then run by `orch.py`.
  */
-async function race(args: string[], writes: () => Writes): Promise<{ run: Run; native: boolean }> {
+function race(t: TestContext, args: string[], writes: () => Writes): { run: Run; native: boolean } {
   build(() => {});
   const planned = writes();
   for (const [path, text] of planned) writeFileSync(path, text, { mode: 0o600 });
   const reference = python(args);
 
   build(() => {});
-  const { closed } = await holding(planned);
   let native = false;
   const run = observe(box, work, env.PATH ?? "", ["tick", ...args], () => {
-    const mine = engine(args).outcome;
+    const mine = holding(t, planned, () => engine(args).outcome);
     native = mine.code !== null;
     if (native) return mine;
     const left = planned.find(([path]) => path === state)?.[1];
     assert.equal(existsSync(state) ? readFileSync(state, "utf8") : undefined, left);
     return python(args).outcome;
   });
-  await closed;
   assert.deepEqual(unlocked(run), unlocked(reference));
   return { run, native };
 }
@@ -343,8 +359,8 @@ const races: ReadonlyArray<readonly [string, () => Writes, boolean, string]> = [
 
 for (const [name, writes, native, line] of races)
   for (const args of [["harvest.threads.json"], ["--managed", "harvest.threads.json"]])
-    void test(`while waiting for the lock ${name}: tick ${args.join(" ")}`, async () => {
-      const result = await race(args, writes);
+    void test(`while waiting for the lock ${name}: tick ${args.join(" ")}`, (t) => {
+      const result = race(t, args, writes);
       assert.equal(result.run.outcome.code, 0, result.run.outcome.stderr);
       const { stdout } = result.run.outcome;
       assert.ok(stdout.includes(line), stdout);
