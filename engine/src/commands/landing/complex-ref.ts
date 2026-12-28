@@ -61,17 +61,17 @@ function webLabel(label: string, flat: string | null, route: string, item: strin
 }
 
 function shortRef(ref: unknown): ref is string {
-  return (
-    typeof ref === "string" &&
-    ref.length > 0 &&
-    ref.length < 64 &&
-    (cleanRef(ref)?.length ?? 64) < 64 &&
-    isAscii(ref) &&
-    isPrintable(ref) &&
-    ref.trim() === ref &&
-    !ref.includes("%")
-  );
+  return plainText(ref) && ref.length < 64 && (cleanRef(ref)?.length ?? 64) < 64;
 }
+const plainText = (ref: unknown): ref is string =>
+  typeof ref === "string" &&
+  ref.length > 0 &&
+  isAscii(ref) &&
+  isPrintable(ref) &&
+  ref.trim() === ref &&
+  !ref.includes("%");
+// A URL label is read from its segments, so the short-label limit does not apply to it.
+const readable = (ref: string): boolean => (ref.includes("://") ? plainText(ref) : shortRef(ref));
 
 type Target = Readonly<{ path: string; number: string }>;
 function subject(p: ld.LandingPolicy) {
@@ -348,7 +348,7 @@ export function foreignNumberCandidate(r: Row, p: ld.LandingPolicy): boolean {
     return false;
   if (!mayNumber(r.ref, p.ref)) return false;
   const target = subject(p);
-  if (!target || !shortRef(r.ref) || !unlinked(r) || namesSubject(r, p.ref)) return false;
+  if (!target || !readable(r.ref) || !unlinked(r) || namesSubject(r, p.ref)) return false;
   const repo = ld.aliasRepo(r.repo, p.aliases);
   if (repo === null || repo === "" || repo === p.repo || p.names.has(repo)) return false;
   if (r.ref.includes("://")) return foreignPage(r, r.ref, target);
