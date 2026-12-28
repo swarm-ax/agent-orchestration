@@ -5,10 +5,16 @@ import { cleanRef } from "../projection/clean-ref.ts";
 import { rowToPyObject } from "./dispatch-ledger.ts";
 import { type Accepted, type BoundSelect, isRunId } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
-import { shorthandIdentity } from "./shorthand-scope.ts";
 import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { finalRange } from "./verdict-range.ts";
 import { buildDispatchInvalidates, checkRetroEntries } from "./verdict-retro.ts";
+import {
+  type DispatchRole,
+  dispatchRole,
+  requireFirstShorthandBind,
+  requireRange,
+  shorthandIdentity,
+} from "./verdict-role.ts";
 import {
   aliasRepo,
   localSubjectOf,
@@ -30,7 +36,6 @@ import {
 export { contextMismatch } from "./expected-context.ts";
 export { buildDispatchInvalidates, checkRetroEntries };
 export { selectAncestors };
-export type DispatchRole = "reviewer" | "implementer" | "orchestrator";
 export type BoundGuard = { workerRun: string };
 
 function boundCandidate(
@@ -51,20 +56,6 @@ function boundCandidate(
   if (bound.row.ref !== cleanRef(ref) || bound.row.repo !== accepted.row.repo)
     deferNow("receipt already bound");
   return bound;
-}
-
-function requireRange(
-  role: DispatchRole,
-  row: Accepted["row"],
-  range: ReturnType<typeof finalRange>,
-): void {
-  if (role === "implementer" && (range !== undefined || Boolean(row.base) || Boolean(row.head)))
-    deferNow("a final-review implementer verdict");
-  if (range === undefined) {
-    if (Boolean(row.base) || Boolean(row.head)) deferNow("a final range receipt");
-  } else if (row.base !== range.base || row.head !== range.head) {
-    deferNow("the receipt names another range");
-  }
 }
 
 function checkedRun(
@@ -88,13 +79,6 @@ function unverifiedIdentity(row: Accepted["row"]): boolean {
     !Array.isArray(id) &&
     (id as Record<string, unknown>).kind === "unverified"
   );
-}
-
-function dispatchRole({ role, exact_shorthand: shorthand }: Accepted["row"]): DispatchRole {
-  if (role !== "reviewer" && role !== "implementer" && role !== "orchestrator")
-    deferNow("receipt role");
-  if ((shorthand === true) !== (role === "orchestrator")) deferNow("receipt role and shorthand");
-  return role;
 }
 
 function workerSubject(
@@ -126,16 +110,21 @@ export function requireAttempt(
 } {
   const { row } = accepted;
   const role = dispatchRole(row);
-  const shorthand = role === "orchestrator";
+  const orchestrator = role === "orchestrator";
+  const shorthand = row.exact_shorthand === true;
   const range = finalRange(args);
   requireRange(role, row, range);
+  requireFirstShorthandBind(accepted, role, range !== undefined);
   const ref = flagValue(args, "--ref") ?? "";
   const repo = typeof row.repo === "string" ? row.repo : deferNow("receipt repository");
   if (row.ref !== cleanRef(ref)) deferNow("the receipt names another ref");
   if (!shorthand && unverifiedIdentity(row)) deferNow("unverified receipt");
-  if (shorthand && accepted.selectCount !== 0) deferNow("bound orchestrator receipt");
   const prior = boundCandidate(accepted, ref, range !== undefined);
-  const run = checkedRun(prior, flagValue(args, "--worker-run"), range !== undefined || shorthand);
+  const run = checkedRun(
+    prior,
+    flagValue(args, "--worker-run"),
+    range !== undefined || orchestrator,
+  );
   // `--repo-dir` names the checkout Git reads; the paths of the call stay relative to `cwd`.
   const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
   const ancestryTip: { value?: string } = {};
@@ -148,7 +137,7 @@ export function requireAttempt(
     ? undefined
     : workerSubject(ref, repo, accepted.assets, where, ancestry);
   const identity = workerScope === undefined ? shorthandIdentity(ref) : workerScope.identity;
-  if (shorthand && run.includes("%")) deferNow("an encoded worker turn");
+  if (orchestrator && run.includes("%")) deferNow("an encoded worker turn");
   if (prior !== undefined && !sameIdentity(prior.row.ref_identity, identity))
     deferNow("receipt already bound");
   const receipt =

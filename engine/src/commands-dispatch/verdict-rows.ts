@@ -4,8 +4,9 @@ import type { Row } from "../commands/review/projection.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { rowToPyObject } from "./dispatch-ledger.ts";
 import type { Slot } from "./verdict-range.ts";
+import type { DispatchRole } from "./verdict-role.ts";
 import type { verified } from "./verdict-settings.ts";
-import type { BoundGuard, DispatchRole } from "./verdict-state.ts";
+import type { BoundGuard } from "./verdict-state.ts";
 import type { Subject } from "./verdict-subject.ts";
 
 export type Plan = {

@@ -8,7 +8,13 @@ import { hasDroppedGitStateEnv, preference, type YamlMap } from "../core/entry.t
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { type DispatchLedgerView, type ReadJournal, watchDispatchGit } from "./dispatch-ledger.ts";
-import { sameIdentity, unverified, wellFormedShadow } from "./verdict-subject.ts";
+import {
+  CONTROLS,
+  hasParentLink,
+  sameIdentity,
+  unverified,
+  wellFormedShadow,
+} from "./verdict-subject.ts";
 
 const ASCII = pythonRegex(String.raw`^[\x00-\x7f]*\Z`);
 const PLAIN_REF = pythonRegex(String.raw`^#?[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9._])?\Z`);
@@ -138,6 +144,45 @@ function harmlessOtherReport(
   return entry.ref_identity === undefined || sameIdentity(entry.ref_identity, unverified(number));
 }
 
+const INERT_EVENTS = new Set([
+  "select-receipt",
+  "select",
+  "select-floor",
+  "dispatch-check",
+  "complete",
+  "escalate",
+  "friction",
+]);
+const ROW_CONTROLS = [
+  ...CONTROLS,
+  "blocking",
+  "parent_conflict",
+  "base",
+  "head",
+  "old_base",
+  "old_head",
+  "delta_from",
+  "candidate_parent",
+];
+
+function inertRow(
+  entry: Record<string, unknown>,
+  receipt: ScopeReceipt["row"],
+  assets: YamlMap,
+): boolean {
+  if (typeof entry.event !== "string" || !INERT_EVENTS.has(entry.event)) return false;
+  if (entry.run_id !== undefined && entry.run_id === receipt.run_id) return false;
+  if (hasParentLink(entry) || ROW_CONTROLS.some((field) => Boolean(entry[field]))) return false;
+  const aliases = repoAliases(assets);
+  const name = (repo: unknown): unknown => aliasRepo(repo, aliases) ?? repo;
+  if (entry.repo === undefined || name(entry.repo) === name(receipt.repo)) return true;
+  const identity = entry.ref_identity as Record<string, unknown> | null | undefined;
+  return (
+    (typeof entry.ref !== "string" || !entry.ref.includes("/")) &&
+    (identity === undefined || identity?.kind === "unverified" || identity?.kind === "local")
+  );
+}
+
 function implementationRow(entry: Record<string, unknown>): Record<string, unknown> {
   const base = entry.base;
   return typeof base === "string" ? { ...entry, base: base.trim().toLowerCase() } : entry;
@@ -166,6 +211,7 @@ function scanScopeLedger(
     if (labels.some((label) => !ASCII.test(label) || label.includes("%")))
       defer("ledger label needs Python");
     if (labelMatches(entry.ref, labels, matches)) {
+      if (inertRow(entry, receipt, assets)) continue;
       if (receipt.ref !== ref && harmlessOtherReport(entry, receipt, assets)) continue;
       defer("other rows name the requested item");
     }
@@ -177,7 +223,8 @@ function scanScopeLedger(
 export const shorthandIdentity = (ref: string): ReturnType<typeof unverified> =>
   unverified(NUMERIC_SHORTHAND.exec(ref)?.[1] ?? "");
 
-function requirePlainOrchestrator(row: ScopeReceipt["row"]): void {
+function requirePlainShorthand(row: ScopeReceipt["row"], requested: string): void {
+  if (row.role !== "orchestrator" && row.ref !== requested) return;
   const ref = row.ref;
   if (typeof ref !== "string" || !EXACT_SHORTHAND.test(ref) || cleanRef(ref) !== ref)
     defer("unrecognized exact shorthand receipt");
@@ -199,14 +246,13 @@ function checkShorthandScope(
 ): ShorthandScopeDecision {
   const { row, assets, view } = accepted;
   if (row.exact_shorthand !== true) return { status: "allow" };
-  const orchestrator = row.role === "orchestrator";
-  if (orchestrator) requirePlainOrchestrator(row);
+  requirePlainShorthand(row, ref);
   if (!PLAIN_REF.test(ref) || FLATTENED_ROUTE.test(ref)) defer("ref spelling needs Python");
   if ((row.base ?? null) !== null || (row.head ?? null) !== null) defer("a final range receipt");
   if (preference(assets, "review.repo_transfers") !== undefined) defer("repository transfers");
   const vars = env.env ?? defer("no environment");
   requirePlainGitEnv(vars);
-  if (orchestrator)
+  if (row.role === "orchestrator")
     watchDispatchGit(accepted.journal ?? defer("no read journal"), env.cwd, env.repoRoot, vars);
   if (hasDoubtfulTrimPath(env.cwd) || hasDoubtfulTrimPath(env.repoRoot))
     defer("checkout path needs Python");

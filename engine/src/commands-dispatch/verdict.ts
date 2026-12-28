@@ -48,8 +48,15 @@ function checkDispatchHistory(
   slot: ReturnType<typeof finalSlot>,
   insideLock: boolean,
 ): ReturnType<typeof shadowOf> {
-  if (checked.workerScope === undefined) return { shadowed: false, rounds: [] };
   const { assets, row, view, journal } = accepted;
+  const retro = (): void => {
+    if (checked.role === "implementer")
+      checkRetroEntries(view.entries, view.real, checked.subject.repo, checked.subject.ref, assets);
+  };
+  if (checked.workerScope === undefined) {
+    retro();
+    return { shadowed: false, rounds: [] };
+  }
   const history = shadowOf(
     view.entries.map(({ row: r, text }) => ({ row: r, text })),
     row.run_id,
@@ -64,8 +71,7 @@ function checkDispatchHistory(
   if (checked.ancestry.readObjects() && !insideLock) journal.addCheck(() => false);
   journal.addCheck(checked.ancestry.unchanged);
   requireUnshadowed(args, checked.bound, history.shadowed);
-  if (checked.role === "implementer")
-    checkRetroEntries(view.entries, view.real, checked.subject.repo, checked.subject.ref, assets);
+  retro();
   return history;
 }
 
@@ -105,7 +111,8 @@ function decide(
     slot,
     insideLock,
   );
-  const shadow = checked.role === "orchestrator" ? "dispatch" : shadowed ? "cap" : undefined;
+  const shorthand = row.exact_shorthand === true;
+  const shadow = shorthand ? "dispatch" : shadowed ? "cap" : undefined;
   const mismatch = contextMismatch(args, row);
   // Python reports identity differences before comparing the context flags.
   if (mismatch !== undefined)
@@ -132,7 +139,7 @@ function decide(
   };
   const invalidates: TailInvalidates =
     // Shorthand admission scans the whole ledger, including unrelated repositories.
-    checked.role === "orchestrator"
+    shorthand
       ? () => true
       : buildDispatchInvalidates(
           assets,
