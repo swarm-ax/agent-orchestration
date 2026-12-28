@@ -26,9 +26,14 @@ export function resolveToken(env: NodeJS.ProcessEnv, fallback: () => string = gh
   if (token === "") throw new Error("set GH_TOKEN or GITHUB_TOKEN, or run gh auth login");
   return token;
 }
-const ORIGIN =
-  /^(?:https?:\/\/(?:[^/@]+@)?|ssh:\/\/git@|git@)github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/u;
-export const parseGitHubRepo = (url: string): string | undefined => ORIGIN.exec(url)?.[1];
+const SLUG = /^\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/u;
+export function parseGitHubRepo(url: string): string {
+  const web = URL.parse(url);
+  const ours = web?.hostname.toLowerCase() === "github.com" && web.search === "" && web.hash === "";
+  const path = ours && /^(?:https?|ssh):$/u.test(web.protocol) ? web.pathname : "";
+  const scp = /^git@github\.com:([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/u.exec(url)?.[1];
+  return scp ?? SLUG.exec(path)?.[1] ?? "";
+}
 const withRequeues = (pull: PullSnapshot, wal?: QueueWal | null): PullSnapshot => ({
   ...pull,
   requeueCount: wal?.requeueCounts[`${pull.number}:${pull.headSha}`] ?? 0,
@@ -94,8 +99,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
     return status(deps, values.json === true);
   const number = /^[1-9]\d*$/u.test(pr) && extra.length === 0 ? Number(pr) : undefined;
   const { head = "", urgent, json } = values;
-  const pinned = isSha(head) && json !== true;
-  if (number !== undefined && command === "enqueue" && pinned)
+  if (number !== undefined && command === "enqueue" && isSha(head) && json !== true)
     return enqueue(deps, number, head, urgent === true ? URGENT : LAND);
   if (number !== undefined && command === "withdraw" && flags === "") {
     for (const label of queueLabels(await deps.github.pull(number)))
@@ -109,7 +113,7 @@ if (import.meta.main) {
   try {
     const token = resolveToken(process.env);
     const url = git(process.cwd(), ["ls-remote", "--get-url", "origin"]);
-    const repo = process.env["GITHUB_REPOSITORY"] ?? parseGitHubRepo(url) ?? "";
+    const repo = process.env["GITHUB_REPOSITORY"] ?? parseGitHubRepo(url);
     if (repo === "") throw new Error("set GITHUB_REPOSITORY or run inside a GitHub clone");
     process.exitCode = await runCli(process.argv.slice(2), {
       github: createGitHub({ repo, token }),

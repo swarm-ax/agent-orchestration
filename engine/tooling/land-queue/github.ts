@@ -31,9 +31,7 @@ const inRepo = (vars: string, body: string) =>
   `query($owner:String!,$name:String!,${vars}){repository(owner:$owner,name:$name){${body}}}`;
 function snapshot({ labels, reviewThreads, timelineItems, ...pull }: Node): PullSnapshot {
   const queue = [CONFIG.landLabel, CONFIG.urgentLabel];
-  const queued = timelineItems.nodes.findLast(({ label }) =>
-    queue.includes(label.name.toLowerCase()),
-  );
+  const queued = timelineItems.nodes.findLast((e) => queue.includes(e.label.name.toLowerCase()));
   const open = reviewThreads.nodes.filter((thread) => !thread.isResolved).length;
   return {
     ...pull,
@@ -116,7 +114,7 @@ function build(options: Options) {
     }
     throw new Error(`GitHub GET ${path} exceeded ${cap} pages`);
   }
-  type Match = { batchId?: string; headSha?: string; sinceMs?: number };
+  type Match = { batchId?: string; headSha?: string; sinceMs?: number; dispatchedAtMs?: number };
   type Run = Record<"created_at" | "head_sha", string> &
     Partial<Record<"display_title" | "name", string>> & { id: number };
   async function findDispatchedRun(file: string, ref: string, match: Match) {
@@ -144,7 +142,7 @@ function build(options: Options) {
     findDispatchedRun,
     async dispatchWorkflow(file: string, ref: string, match: Match, inputs: object) {
       const existing = await findDispatchedRun(file, ref, match);
-      if (existing === undefined)
+      if (existing === undefined && now() - (match.dispatchedAtMs ?? -Infinity) >= 300_000)
         await request("POST", workflowPath(file, "dispatches"), { ref, inputs });
       return existing;
     },

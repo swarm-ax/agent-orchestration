@@ -189,15 +189,43 @@ void test("refuses to land when main advanced inside the candidate history", (t)
   run(repo, "push", "-q", "origin", `${candidate}:refs/heads/main`);
   const land = (sha: string, expected: string) =>
     pushAtomicLand(repo, "origin", sha, expected, "main", "land/b1");
-  assert.throws(() => land(tip, base), /stale info|rejected/u);
+  assert.throws(() => land(tip, base), /main is at/u);
   assert.equal(remoteRef("refs/heads/main"), candidate);
   assert.equal(remoteRef("refs/heads/land/b1"), tip);
-  assert.throws(() => land(base, tip), /does not descend/u);
-  assert.throws(() => land(tip, "main"), /does not descend/u);
+  assert.throws(() => land(base, tip), /not a new descendant/u);
+  assert.throws(() => land(tip, "main"), /not a new descendant/u);
+  assert.throws(() => land(candidate, candidate), /not a new descendant/u);
+  assert.equal(remoteRef("refs/heads/land/b1"), tip);
   run(repo, "push", "-qf", "origin", `${base}:refs/heads/main`);
   land(tip, base);
   assert.equal(remoteRef("refs/heads/main"), tip);
   assert.equal(remoteRef("refs/heads/land/b1"), "");
+});
+
+void test("keeps the candidate branch when main already sits at the candidate", (t) => {
+  const { run, repo, commit, base, remoteRef } = fixture(t);
+  const tip = commit(repo, "second");
+  pushCandidate(repo, "origin", tip, "land/b1");
+  run(repo, "push", "-q", "origin", `${tip}:refs/heads/main`);
+  assert.throws(() => pushAtomicLand(repo, "origin", tip, base, "main", "land/b1"), /main is at/u);
+  assert.equal(remoteRef("refs/heads/main"), tip);
+  assert.equal(remoteRef("refs/heads/land/b1"), tip);
+});
+
+void test("leases main against a move between the tip check and the push", (t) => {
+  const { run, repo, commit, base, candidate, remoteRef } = fixture(t);
+  const tip = commit(repo, "second");
+  pushCandidate(repo, "origin", tip, "land/b1");
+  pushCandidate(repo, "origin", candidate, "side");
+  const bare = join(repo, "..", "remote.git");
+  const race = `git -C '${bare}' update-ref refs/heads/main ${candidate} && git receive-pack`;
+  run(repo, "config", "remote.origin.receivepack", race);
+  assert.throws(
+    () => pushAtomicLand(repo, "origin", tip, base, "main", "land/b1"),
+    /stale info|rejected|cannot lock/u,
+  );
+  assert.equal(remoteRef("refs/heads/main"), candidate);
+  assert.equal(remoteRef("refs/heads/land/b1"), tip);
 });
 
 void test("never exposes URL credentials from a failed git command", (t) => {
@@ -261,17 +289,22 @@ void test("rejects WAL state outside the schema", (t) => {
 
 void test("calls no API for a lookalike origin", (t) => {
   const { run, repo } = fixture(t);
-  run(repo, "remote", "set-url", "origin", "https://mirror-github.com/o/r.git");
   const stub = "globalThis.fetch=async()=>{process.stderr.write('API CALL');process.exit(9)}";
   const env: NodeJS.ProcessEnv = { ...process.env, GH_TOKEN: "synthetic" };
   delete env["GITHUB_REPOSITORY"];
   const cli = fileURLToPath(new URL("./cli.ts", import.meta.url));
-  const result = spawnSync(
-    process.execPath,
-    ["--import", `data:text/javascript,${stub}`, cli, "withdraw", "1"],
-    { cwd: repo, env, encoding: "utf8", timeout: 30_000 },
-  );
-  assert.ok(!result.stderr.includes("API CALL"), result.stderr);
-  assert.match(result.stderr, /set GITHUB_REPOSITORY/u);
-  assert.equal(result.status, 2);
+  for (const origin of [
+    "https://mirror-github.com/o/r.git",
+    "https://mirror.example?tag@github.com/org/repo.git",
+  ]) {
+    run(repo, "remote", "set-url", "origin", origin);
+    const result = spawnSync(
+      process.execPath,
+      ["--import", `data:text/javascript,${stub}`, cli, "withdraw", "1"],
+      { cwd: repo, env, encoding: "utf8", timeout: 30_000 },
+    );
+    assert.ok(!result.stderr.includes("API CALL"), result.stderr);
+    assert.match(result.stderr, /set GITHUB_REPOSITORY/u);
+    assert.equal(result.status, 2);
+  }
 });

@@ -3,8 +3,7 @@ export const deadlines = { fetchMs: 60_000, pushMs: 120_000 };
 const SECRETS =
   /(?<=:\/\/)[^/\s]+(?=@)|x-access-token:[^@\s'"]+|gh[pousr]_\w+|github_pat_\w+|Bearer [^\s'"]+/gu;
 export const redact = (text: string): string => text.replaceAll(SECRETS, "***");
-export const isSha = (value: unknown): boolean =>
-  typeof value === "string" && /^[0-9a-f]{40}$/u.test(value);
+export const isSha = (v: unknown): boolean => typeof v === "string" && /^[0-9a-f]{40}$/u.test(v);
 export function git(repo: string, args: string[], input?: string): string {
   const low = { GIT_HTTP_LOW_SPEED_LIMIT: "1", GIT_HTTP_LOW_SPEED_TIME: "60" };
   try {
@@ -42,8 +41,10 @@ export function pushCandidate(repo: string, remote: string, sha: string, branch:
 export function pushAtomicLand(
   ...[repo, remote, sha, base, main, temp]: [string, string, string, string, string, string]
 ): void {
-  if (!isSha(sha) || !isSha(base) || !isAncestor(repo, base, sha))
-    throw new Error(`refusing to land ${sha}: it does not descend from base ${base}`);
+  if (sha === base || !isSha(sha) || !isSha(base) || !isAncestor(repo, base, sha))
+    throw new Error(`refusing to land ${sha}: it is not a new descendant of base ${base}`);
+  const tip = git(repo, ["ls-remote", "--", remote, `refs/heads/${main}`]).split(/\s+/u)[0] ?? "";
+  if (tip !== base) throw new Error(`refusing to land ${sha}: ${main} is at ${tip}, not ${base}`);
   const lease = `--force-with-lease=refs/heads/${main}:${base}`;
   const refs = [`${sha}:refs/heads/${main}`, `:refs/heads/${temp}`];
   git(repo, ["push", "--atomic", lease, "--", remote, ...refs]);
