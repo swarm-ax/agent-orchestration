@@ -1,7 +1,8 @@
 // `_forge_states` over the shared forge cache (orch_item_refs.py). Whatever Python might decide
-// differently defers before the lock and the write.
+// differently defers before the lock; nothing under it does.
 import { UnsupportedBacklog } from "../../backlog/identity.ts";
 import { backlogMicros } from "../../backlog/timestamp.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { sameItem } from "../landing/forge/py-value.ts";
 import { deferNow } from "../shared/result.ts";
@@ -25,14 +26,29 @@ export interface Instant {
 const cacheState = (value: PyJson | undefined): ForgeState | undefined =>
   value === "open" || value === "closed" || value === "merged" ? value : undefined;
 
-/** `_ts(entry, require_offset=True)` in microseconds. */
-export function stampOf(entry: PyJson | undefined): number | null {
+const OFFSET = pythonRegex("[Z+-]");
+
+/** `_ts(entry, require_offset=True)` in microseconds; `undefined` for a stamp only Python reads. */
+function readStamp(entry: PyJson | undefined): number | null | undefined {
+  const value = map(entry).get("ts");
   try {
-    return backlogMicros(map(entry).get("ts"), true);
+    return backlogMicros(value, true);
   } catch (error) {
-    if (error instanceof UnsupportedBacklog) return deferNow(error.message);
-    throw error;
+    if (!(error instanceof UnsupportedBacklog)) throw error;
+    // With no sign after the date, Python parses a naive time or nothing: `None` either way.
+    return typeof value === "string" && OFFSET.test(value.slice(10)) ? undefined : null;
   }
+}
+
+export function stampOf(entry: PyJson | undefined): number | null {
+  const stamp = readStamp(entry);
+  return stamp === undefined ? deferNow("timestamp outside the supported ISO form") : stamp;
+}
+
+/** Under the lock: a stamp only Python reads counts as the newest, so its entry is kept. */
+export function lockedStamp(entry: PyJson | undefined): number | null {
+  const stamp = readStamp(entry);
+  return stamp === undefined ? Infinity : stamp;
 }
 
 /** The cache, once every entry of `repos` has a date Python and the engine read alike. */
@@ -105,8 +121,8 @@ function mergeCache(
     let changes = 0;
     entries.forEach((entry, n) => {
       if (sameItem(entry, old.get(n))) return;
-      const stamp = stampOf(entry);
-      const seen = stampOf(current.get(n));
+      const stamp = lockedStamp(entry);
+      const seen = lockedStamp(current.get(n));
       if (seen !== null && (stamp === null || stamp < seen)) return;
       current.set(n, entry);
       changes++;

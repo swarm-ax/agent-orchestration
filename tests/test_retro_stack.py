@@ -533,6 +533,15 @@ class LedgerAndSupervisionTests(RetroWorkspace):
         self.assertEqual(rc, 1, out)
         self.assertEqual(json.loads(target.read_text()), {"previous": True})
 
+    def test_board_publish_refuses_forge_cache_and_lock_files(self):
+        suffixes = (".lock", ".lock.sqlite", ".lock.sqlite-journal", ".lock.sqlite-wal", ".lock.sqlite-shm")
+        for suffix in ("", *suffixes):
+            with self.subTest(suffix=suffix):
+                target = self.assets.parent / (".forge-states.json" + suffix)
+                rc, out = self.orch("board", "--publish", target)
+                self.assertEqual(rc, 1, out)
+                self.assertFalse(target.exists())
+
     def test_board_loads_checkout_policy_and_text_identifies_stale_plans(self):
         self.assets.write_text("preferences: {board: {language: es}}\n")
         (self.root / ".agents").mkdir()

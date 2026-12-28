@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -8,6 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { dirname } from "node:path";
 import test from "node:test";
 
 import type { Exec } from "../../core/git-exec.ts";
@@ -86,12 +88,55 @@ void test("a lock path that is no file defers without writing", (t) => {
 const open: Exec = () => reply({ data: { repository: { r1: { issueState: "OPEN" } } } });
 const one = new Map([["o/r", new Set([1])]]);
 
-void test("an entry only the merge would date defers before the lock", (t) => {
-  const cache = '{"o/r": {"1": {"state": "gone", "ts": "2026-12-28"}}}';
+void test("an entry with no offset is overwritten, as Python does", (t) => {
+  for (const ts of ["2026-12-28", "2026-12-28T13", "2026-12-28T13:00:00"])
+    for (const state of ["open", "gone"]) {
+      const cache = `{"o/r": {"1": {"state": "${state}", "ts": "${ts}"}}}`;
+      const { ctx, read } = sandbox(t, open, cache);
+      assert.deepEqual([...forgeStates(ctx, one, OPTIONS, NOW)], [["o/r#1", "open"]]);
+      assert.equal(read(), `{"o/r": {"1": {"state": "open", "ts": "${NOW.iso}"}}}\n`);
+    }
+});
+
+void test("a stamp with an offset only Python reads defers before the lock", (t) => {
+  const cache = '{"o/r": {"1": {"state": "gone", "ts": "2026-12-28T13+00:00"}}}';
   const { ctx, path, read } = sandbox(t, none, cache);
   assert.throws(() => forgeStates(ctx, one, OPTIONS, NOW), pythonRegex("timestamp"));
   assert.equal(read(), cache);
   assert.equal(existsSync(path + ".lock.sqlite"), false);
+});
+
+// `check` runs just before the lock, so what it writes is what a concurrent writer left.
+const raced = (path: string, text: string) => () => writeFileSync(path, text);
+
+void test("a cache broken by the time the lock is held reads as empty", (t) => {
+  for (const broken of ["[]", "{", "\ufeff{}", Buffer.from([0xff])]) {
+    const { path, read } = sandbox(t, none);
+    let latest: unknown;
+    const stored = updateCache(
+      path,
+      () => writeFileSync(path, broken),
+      (cache) => {
+        latest = cache;
+        return new Map([["o/r", new Map()]]);
+      },
+    );
+    assert.equal(stored, true);
+    assert.deepEqual(latest, new Map());
+    assert.equal(read(), '{"o/r": {}}\n');
+  }
+});
+
+void test("under the lock, big ints survive and an unreadably deep cache is left alone", (t) => {
+  const { path, read } = sandbox(t, none);
+  updateCache(path, raced(path, '{"a": 9007199254740993}'), (cache) => cache);
+  assert.equal(read(), '{"a": 9007199254740993}\n');
+  const deep = "[".repeat(300) + "]".repeat(300);
+  assert.equal(
+    updateCache(path, raced(path, deep), () => assert.fail("no change")),
+    false,
+  );
+  assert.equal(read(), deep);
 });
 
 void test("a cache broken during the fetch defers before the lock", (t) => {
@@ -114,7 +159,7 @@ void test("a dangling cache link is unreadable, not absent", (t) => {
   assert.equal(existsSync(path + ".lock.sqlite"), false);
 });
 
-void test("a failed replacement leaves Python free to run", (t) => {
+void test("a failed replacement is reported, not deferred", (t) => {
   const { path } = sandbox(t, none);
   resetWrite();
   const blocked = (): Map<string, null> => {
@@ -122,6 +167,22 @@ void test("a failed replacement leaves Python free to run", (t) => {
     mkdirSync(path);
     return new Map();
   };
-  assert.throws(() => updateCache(path, () => new Map(), blocked), pythonRegex("not writable"));
+  assert.equal(
+    updateCache(path, () => undefined, blocked),
+    false,
+  );
   assert.equal(writeGuard(["board"]), undefined);
+});
+
+void test("a write that fails under the lock still answers the states read", (t) => {
+  const { ctx, path, read } = sandbox(t, open);
+  updateCache(path, raced(path, "{}"), () => new Map());
+  chmodSync(dirname(path), 0o500);
+  try {
+    assert.deepEqual([...forgeStates(ctx, one, OPTIONS, NOW)], [["o/r#1", "open"]]);
+    // Root ignores the mode, so only the answer holds there.
+    if (process.getuid?.() !== 0) assert.equal(read(), "{}\n");
+  } finally {
+    chmodSync(dirname(path), 0o700);
+  }
 });

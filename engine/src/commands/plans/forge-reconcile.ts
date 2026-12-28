@@ -5,7 +5,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { isList } from "../landing/forge/py-json.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { pyTruthy } from "../landing/forge/py-value.ts";
-import { admitCache, stampOf, type Instant } from "./forge-cache.ts";
+import { admitCache, lockedStamp, type Instant } from "./forge-cache.ts";
 import { cachePath, updateCache } from "./forge-file.ts";
 import {
   graphql,
@@ -177,7 +177,7 @@ function reconciled(
     });
   const newer = new Set<string>();
   existing.forEach((entry, n) => {
-    if ((stampOf(entry) ?? -Infinity) > now.micros) newer.add(n);
+    if ((lockedStamp(entry) ?? -Infinity) > now.micros) newer.add(n);
   });
   existing.forEach((entry, n) => {
     const known = map(entry);
@@ -225,23 +225,28 @@ export function reconcileIssueSignatures(
       );
     seen.push([repo, found.issues, found.searched]);
   }
-  if (seen.length > 0)
-    updateCache(
-      path,
-      () => admitCache(path, sorted),
-      (latest) => {
-        const cache = merged(latest);
-        let changes = 0;
-        for (const [repo, issues, searched] of seen) {
-          const since = oldest !== undefined && oldest !== "";
-          const unverified = since ? !searched : undefined;
-          const next = reconciled(map(cache.get(repo)), issues, unverified, now);
-          if (next.size === 0 && !cache.has(repo)) continue;
-          cache.set(repo, next);
-          changes++;
-        }
-        return changes > 0 ? cache : undefined;
-      },
-    );
+  if (seen.length === 0) return incomplete;
+  let unwritten = seen.map(([repo]) => repo);
+  const stored = updateCache(
+    path,
+    () => admitCache(path, sorted),
+    (latest) => {
+      const cache = merged(latest);
+      const changed: string[] = [];
+      for (const [repo, issues, searched] of seen) {
+        const since = oldest !== undefined && oldest !== "";
+        const unverified = since ? !searched : undefined;
+        const next = reconciled(map(cache.get(repo)), issues, unverified, now);
+        if (next.size === 0 && !cache.has(repo)) continue;
+        cache.set(repo, next);
+        changed.push(repo);
+      }
+      unwritten = changed;
+      return changed.length > 0 ? cache : undefined;
+    },
+  );
+  // Python's per-repository `except OSError`.
+  if (!stored)
+    for (const repo of unwritten) incomplete.add(`forge reconciliation incomplete for ${repo}`);
   return incomplete;
 }
