@@ -61,6 +61,20 @@ const spare = assets(
 
 const ranked: Case[] = [
   {
+    name: "default phase effort keeps the current route alongside the spare quota advisory",
+    args: ladder(
+      "1",
+      "alt:claude-opus-5-5,second:gpt-6-2-sol",
+      "--phase",
+      "supervise",
+      "--current",
+      "alt:claude-opus-5-5@high",
+    ),
+    assets: spare,
+    python:
+      "note: phase effort is off (preferences.orchestrator.phase_effort); stay on alt/claude-opus-5-5 @ high\naction:",
+  },
+  {
     name: "spare quota precedes a candidate note",
     args: ladder("1", "alt:claude-opus-5-5,second:unknown-x"),
     assets: spare,
@@ -235,6 +249,25 @@ const ranked: Case[] = [
 ];
 
 const deferred: Case[] = [
+  {
+    name: "configured phase effort can switch in place",
+    args: ladder("1", offers, "--phase", "supervise", "--current", "claude:claude-opus-5-5@high"),
+    assets: plain + "preferences:\n  orchestrator:\n    phase_effort: on\n",
+    python: "switch the orchestrator in place",
+  },
+  {
+    name: "current route missing from discovery",
+    args: ladder(
+      "1",
+      offers,
+      "--phase",
+      "supervise",
+      "--current",
+      "elsewhere:claude-opus-5-5@high",
+    ),
+    assets: plain,
+    python: "fix --current using the current harness discovery",
+  },
   {
     name: "full candidate notes",
     args: ladder("1", ["claude:claude-sonnet-5-5", ...rejected].join(","), "--full"),

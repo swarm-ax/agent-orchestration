@@ -68,7 +68,7 @@
       "--risk",
       "low"
     ],
-    "expect": "deferred: assets shape",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -193,7 +193,7 @@
       "--current",
       "claude:claude-opus-5-5@high"
     ],
-    "expect": "deferred: ranking needs assets alone",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1452,7 +1452,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "deferred: assets shape",
+    "expect": "handled",
     "stage": 3
   },
   {

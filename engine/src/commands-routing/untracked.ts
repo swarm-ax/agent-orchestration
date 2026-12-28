@@ -2,9 +2,10 @@ import { preference } from "../core/entry.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { buildLadder, type Ladder } from "./ladder.ts";
 import { ledgerLines } from "./ledger-lines.ts";
-import { bands, paceAdvice } from "./pace-order.ts";
 import { REPORT_CONTRACT, type Selection } from "./rank.ts";
 import {
+  bands,
+  paceAdvice,
   rankReviewer,
   implementerOffers,
   orderOffers,
@@ -34,12 +35,13 @@ function requireFailOnLowInert(host: SelectHost): void {
 
 function untracked(
   env: RoutingEnv,
+  harness: string,
   failOnLow: boolean,
   run: (host: SelectHost) => RoutingResult,
 ): RoutingResult {
   if (env.repoRoot === "") deferNow("checkout root");
   try {
-    const host = loadSelectHost(env, "", undefined, { untracked: true });
+    const host = loadSelectHost(env, "", undefined, { untracked: { harness } });
     if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
     if (failOnLow) requireFailOnLowInert(host);
     const result = run(host);
@@ -58,7 +60,7 @@ export function selectRanked(
   harness: string,
   failOnLow = false,
 ): RoutingResult {
-  return untracked(env, failOnLow, (host) => {
+  return untracked(env, harness, failOnLow, (host) => {
     const call: RankCall = { ...given, available: given.pairs, untracked: true };
     if (given.role === "reviewer") {
       const pick = rankReviewer(call, host);
@@ -75,8 +77,13 @@ export function selectRanked(
   });
 }
 
-export function selectLadder(given: Ladder, env: RoutingEnv, failOnLow = false): RoutingResult {
-  return untracked(env, failOnLow, (host) => {
+export function selectLadder(
+  given: Ladder,
+  env: RoutingEnv,
+  harness: string,
+  failOnLow = false,
+): RoutingResult {
+  return untracked(env, harness, failOnLow, (host) => {
     if (preference(host.assets, "orchestrator") !== undefined) deferNow("orchestrator preferences");
     // Python suppresses the ignored-flags note for any conditional approval, even
     // when its target is absent from the offers. requireDefaults checks approved_fast.
@@ -104,13 +111,19 @@ export function selectLadder(given: Ladder, env: RoutingEnv, failOnLow = false):
       return rows[0];
     };
     const original = [...scan.rows];
-    const advice = spareAdvisory(scan, paceAdvice(original, order(scan.rows), order));
+    const pick = order(scan.rows);
+    const advice = spareAdvisory(
+      scan,
+      given.current === undefined ? paceAdvice(original, pick, order) : [],
+    );
     const { lines, act } = buildLadder(
       given.coordination,
       floor,
       { ...scan, advice },
       env,
       given.ignored,
+      undefined,
+      { host, harness, current: given.current },
     );
     return handled(0, [...lines, ...ledgerLines(host), action(act)]);
   });

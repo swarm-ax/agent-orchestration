@@ -17,6 +17,35 @@ const events =
     )
     .join("\n") + "\n";
 const ranked: Case[] = [];
+for (const [harness, provider] of [
+  ["test", "active"],
+  ["other", "inactive"],
+] as const) {
+  ranked.push({
+    name: `scoped aliases for ${harness}`,
+    args: [
+      "--available",
+      `${provider}:claude-opus-5-5,second:gpt-6-2-sol`,
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+    ],
+    assets: assets(
+      pool("first", "aliases: {test: [active], other: [inactive]}", "policy: spend-first"),
+      pool("second"),
+    ),
+    env: { AGENT_ORCHESTRATION_HARNESS: harness },
+    python: `dispatch ${provider}/claude-opus-5-5`,
+  });
+}
+ranked.push({
+  name: "an alias from an inactive scope does not inherit the pool policy",
+  args: ["--available", "alt:claude-opus-5-5", "--complexity", "standard", "--risk", "low"],
+  assets: assets(pool("first", "aliases: {other: [alt]}", "policy: avoid")),
+  env: { AGENT_ORCHESTRATION_HARNESS: "test" },
+  python: "dispatch alt/claude-opus-5-5",
+});
 for (const role of ["implementer", "reviewer", "orchestrator"]) {
   for (const provider of ["first", alias]) {
     const args = [
