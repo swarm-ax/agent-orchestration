@@ -114,8 +114,9 @@ class Evidence {
     }
   }
 
-  private count(decay: Decay, stamp: number): void {
+  private count(decay: Decay, stamp: number, row: Row): void {
     const { halfLifeDays, blockingWindowDays } = this.options.prefs;
+    if (decay.lastSeen === null || stamp > decay.lastSeen) decay.lastSeenSource = label(row.ts);
     countOccurrence(
       decay,
       stamp,
@@ -226,7 +227,7 @@ class Evidence {
       if (closed !== undefined && stamp <= closed[0]) continue;
       const ref = closed?.[1];
       const closedRef = ref === undefined ? "" : `https://github.com/${ref[0]}/issues/${ref[1]}`;
-      this.count(bucket(this.signals, sig, new Decay(closedRef)), stamp);
+      this.count(bucket(this.signals, sig, new Decay(closedRef)), stamp, row);
     }
   }
 
@@ -346,10 +347,7 @@ class Evidence {
     const thread = label(row.thread);
     if (repo !== null && repo !== "") item.seenRepos.add(repo);
     if (thread !== "") item.seenThreads.add(thread);
-    if (recurring) {
-      if (item.lastSeen === null || stamp > item.lastSeen) item.lastSeenSource = label(row.ts);
-      this.count(item, stamp);
-    }
+    if (recurring) this.count(item, stamp, row);
     const recent = ageDays(this.options.now, stamp) <= this.options.prefs.blockingWindowDays;
     const later = cause !== undefined && earlier(cause, [stamp, line]);
     if (row.event === "review-round" && context !== null) {

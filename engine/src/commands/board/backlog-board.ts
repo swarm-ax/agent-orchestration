@@ -1,7 +1,9 @@
 import { itemConfig, type PriorityConfig } from "../../backlog/config.ts";
-import { decayText, effectivePriority } from "../../backlog/score.ts";
+import { effectivePriority } from "../../backlog/score.ts";
 import { deferNow } from "../shared/result.ts";
 
+export { backlogLine } from "../../backlog/format.ts";
+export { boardRanking, type BoardRankingInput, type BoardRankingResult } from "./board-ranking.ts";
 export { effectivePriority, itemConfig };
 
 type Ref = readonly [repo: string | null, number: number];
@@ -75,38 +77,6 @@ export function targetConfig(
     (forgeTarget === null || forgeTarget === "" || forgeTarget === policyForge)
     ? local
     : global;
-}
-
-type LineItem = {
-  ref: Ref;
-  qualified: string;
-  staleState: string;
-  issueReach: string;
-  signatures: ReadonlySet<string>;
-  occurrences: number;
-  lastSeen: string | null;
-  windowCount: number;
-  recurrence: number;
-  reasons: readonly string[];
-};
-
-export function backlogLine(item: LineItem, quiet: boolean): string {
-  let label = `#${item.ref[1]}: ` + (item.staleState ? "unverified, " : "");
-  if (quiet) label += "quiet, ";
-  if (item.issueReach === "skill") label += "skill reach, ";
-  if (
-    item.signatures.size > 0 &&
-    item.occurrences !== 0 &&
-    item.lastSeen !== null &&
-    item.lastSeen !== ""
-  )
-    return `${label}${item.windowCount} occurrence(s), decay ${decayText(item.recurrence)}, last seen ${item.lastSeen} | https://github.com/${item.qualified}/issues/${item.ref[1]}`;
-  return label + (item.reasons.length ? item.reasons.join(", ") : "no ranking signals");
-}
-
-/** Reconciliation and the complete ranking orchestration are not ported yet. */
-export function boardRanking(): never {
-  return deferNow("board backlog ranking and reconciliation need Python");
 }
 
 /** Board snapshots and plan read errors still use the Python reader. */
