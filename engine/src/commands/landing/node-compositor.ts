@@ -132,9 +132,8 @@ export function nodeCompositorPorts(
   };
   const dirOf = (a: ld.LandArgs) =>
     nf.p9a.defaultRepoDir(ld.optStr(a, "repo") ?? ".", o.env, o.cwd);
-  const compositor: p8.CompositorPorts<nr.RevEv, nr.RevApp> = {
+  return {
     out: o.out,
-    planDiscovery: (a) => p8.planDiscovery(a, compositor, (root) => nf.nodeCheckoutGit(envO, root)),
     env: o.env,
     monotonic: () => clock.monotonic(),
     defaultLedgerPath: ledgerOf,
@@ -381,7 +380,6 @@ export function nodeCompositorPorts(
     },
     approvedLanding: (c, ev, app, cap, em) => nr.nodeApprovedLanding(ctxOf(c), ev, app, cap, em),
   };
-  return compositor;
 }
 
 export function landCheckCmd(
@@ -404,7 +402,9 @@ export function landCheckCmd(
     rh.checkInlineAvailable(ld.optStr(p.namespace, "available") ?? "");
     const invalid = nf.offersAssetsError(p.namespace, env);
     if (invalid !== undefined) return invalid;
-    const exitCode = p8.landCheckCmd({ ...p.namespace }, ports);
+    const exitCode = p8.landCheckCmd({ ...p.namespace }, ports, (a) =>
+      p8.planDiscovery(a, ports, (root) => nf.nodeCheckoutGit(env, root)),
+    );
     return { status: "handled", exitCode, stdout: lines.map((l) => `${l}\n`).join(""), stderr: "" };
   } catch (e) {
     const why = e instanceof rh.Defer ? e.message : rh.deferralReason(e);

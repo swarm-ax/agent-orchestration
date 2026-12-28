@@ -2209,6 +2209,7 @@
       "released-check/assets.yaml"
     ],
     "expect": "handled",
+    "exitCode": 3,
     "stage": 4
   },
   {

@@ -49,7 +49,6 @@ export type CompositorPorts<E = unknown, A = unknown> = {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly monotonic: () => number;
   readonly defaultLedgerPath: (a: ld.LandArgs) => string;
-  readonly planDiscovery?: (a: Ns) => number;
   readonly queueStatus: (a: ld.LandArgs) => number;
   readonly reviewFix: (a: ld.LandArgs, head: string) => string;
   readonly recheck: RecheckPorts;
@@ -257,7 +256,7 @@ export function checkLanding<E, A>(a: Ns, p: Ports<E, A>): number {
 }
 
 /** `orch_landing_check.land_check_cmd`: top-level `land-check` dispatch. */
-export function landCheckCmd<E, A>(a: Ns, p: Ports<E, A>): number {
+export function landCheckCmd<E, A>(a: Ns, p: Ports<E, A>, discover?: (a: Ns) => number): number {
   const qc = ld.queueConfirmationStop(a);
   if (qc !== undefined) {
     if (qc.action !== null) p.out(`action: ${qc.action}`);
@@ -265,8 +264,8 @@ export function landCheckCmd<E, A>(a: Ns, p: Ports<E, A>): number {
   }
   if (a["status"] === true) return p.queueStatus(a);
   if (a["plan"] === true) {
-    if (!p.planDiscovery) throw new Defer("land-check --plan needs a discovery reader");
-    return p.planDiscovery(a);
+    if (!discover) throw new Defer("land-check --plan needs a discovery reader");
+    return discover(a);
   }
   if (ld.oneCall(a))
     return cr.landOneCall(a, p, (ns, emit) => checkLanding(ns, { ...p, out: emit }));
