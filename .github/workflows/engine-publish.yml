@@ -307,24 +307,44 @@ jobs:
           base64 -d <<< "$SKILL_IDENTITY_TEXT" > "$subject"
           [[ $(sha256sum < "$subject") == "$SKILL_IDENTITY  -" ]] || { echo "::error::The identity text does not hash to $SKILL_IDENTITY" >&2; exit 1; }
           api_err="$RUNNER_TEMP/attestations.err"
-          if ! count=$(gh api --method GET "repos/$GITHUB_REPOSITORY/attestations/sha256:$SKILL_IDENTITY" \
-            -f predicate_type="$PREDICATE_TYPE" -F per_page=100 --jq '.attestations | length' 2>"$api_err"); then
-            grep -qE '^gh: .* \(HTTP 404\)$' "$api_err" || { cat "$api_err" >&2; exit 1; }
-            count=0
+          # One count per page.
+          pages="$RUNNER_TEMP/attestation-pages.txt"
+          if ! gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/attestations/sha256:$SKILL_IDENTITY" \
+            -f predicate_type="$PREDICATE_TYPE" -F per_page=100 --jq '.attestations | length' > "$pages" 2>"$api_err"; then
+            # Only a 404 on the first page means that there are none.
+            if ! grep -qE '^gh: .* \(HTTP 404\)$' "$api_err" || grep -qE '^[0-9]+$' "$pages"; then
+              cat "$api_err" >&2
+              exit 1
+            fi
+            echo 0 > "$pages"
           fi
-          [[ "$count" =~ ^[0-9]+$ ]]
-          if [[ "$count" == 0 ]]; then
+          total=$(jq -se 'if length > 0 and all(.[]; type == "number") then add else error end' "$pages" 2>/dev/null) || {
+            echo "::error::Invalid attestation count for skill identity $SKILL_IDENTITY" >&2
+            exit 1
+          }
+          if [[ "$total" == 0 ]]; then
             echo "skip_attest=false" >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+          # `gh attestation verify` reads at most 1000 attestations.
+          if (( total > 1000 )); then
+            echo "::error::Skill identity $SKILL_IDENTITY has $total attestations, too many to verify. Inspect them before attesting again." >&2
+            exit 1
           fi
           # A failed verification can also be a network error, so it never leads to a second attestation.
           found="$RUNNER_TEMP/identity-attestations.json"
           gh attestation verify "$subject" --repo "$GITHUB_REPOSITORY" --predicate-type "$PREDICATE_TYPE" \
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/engine-publish.yml" --source-ref refs/heads/main \
-            --limit 100 --format json > "$found" || {
+            --limit 1000 --format json > "$found" || {
               echo "::error::Cannot verify the existing attestations of skill identity $SKILL_IDENTITY. Inspect them before attesting again." >&2
               exit 1
             }
+          # gh succeeds when one attestation verifies and drops the others, so count them.
+          verified=$(jq -e length "$found")
+          if [[ "$verified" != "$total" ]]; then
+            echo "::error::Only $verified of $total attestations of skill identity $SKILL_IDENTITY verify. Inspect them before attesting again." >&2
+            exit 1
+          fi
           jq -e --slurpfile manifest "$MANIFEST" \
             'length > 0 and all(.[]; .verificationResult.statement.predicate == $manifest[0])' "$found" >/dev/null || {
               echo "::error::Skill identity $SKILL_IDENTITY is already attested for a different engine than engine-src-$SOURCE_HASH." >&2

@@ -332,15 +332,16 @@ gh() {
         script = """
 gh() {
   if [[ $1 == api ]]; then
-    [[ $* == *"/attestations/sha256:$SKILL_IDENTITY -f predicate_type=$PREDICATE_TYPE "* ]] || exit 90
+    [[ $* == *" --paginate "*"/attestations/sha256:$SKILL_IDENTITY -f predicate_type=$PREDICATE_TYPE "* ]] || exit 90
     case $COUNT in
       404) echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; return 1 ;;
       500) echo "gh: Internal Server Error (HTTP 500)" >&2; return 1 ;;
-      *) echo "$COUNT"; return 0 ;;
+      "100 404") echo 100; echo "gh: Not Found (HTTP 404)" >&2; return 1 ;;
+      *) printf '%s\n' $COUNT; return 0 ;;
     esac
   fi
   [[ "$1 $2 $(sha256sum < "$3")" == "attestation verify $SKILL_IDENTITY  -" ]] || exit 91
-  [[ $* == *" --predicate-type $PREDICATE_TYPE --signer-workflow $GITHUB_REPOSITORY/.github/workflows/engine-publish.yml --source-ref refs/heads/main "* ]] || exit 92
+  [[ $* == *" --predicate-type $PREDICATE_TYPE --signer-workflow $GITHUB_REPOSITORY/.github/workflows/engine-publish.yml --source-ref refs/heads/main --limit 1000 "* ]] || exit 92
   [[ $FOUND != untrusted ]] || return 1
   printf '%s' "$FOUND"
 }
@@ -364,7 +365,14 @@ gh() {
             ("other engine", "1", found(other_engine), encoded, None, different),
             ("other digest", "1", found(other_digest), encoded, None, different),
             ("mixed", "2", found(manifest, other_engine), encoded, None, different),
-            ("empty answer", "1", "[]", encoded, None, different),
+            ("one of two verifies", "2", found(manifest), encoded, None, "Only 1 of 2 attestations"),
+            ("empty answer", "1", "[]", encoded, None, "Only 0 of 1 attestations"),
+            ("two pages", "100 1", found(*[manifest] * 101), encoded, "true", ""),
+            ("second page conflicts", "100 1", found(*[manifest] * 100, other_engine), encoded, None, different),
+            ("second page dropped", "100 1", found(*[manifest] * 100), encoded, None, "Only 100 of 101"),
+            ("second page fails", "100 404", "", encoded, None, "HTTP 404"),
+            ("over the gh limit", "1000 1", found(manifest), encoded, None, "too many to verify"),
+            ("no count", "", "", encoded, None, "Invalid attestation count"),
             ("untrusted", "1", "untrusted", encoded, None, "Cannot verify the existing attestations"),
             ("API error", "500", "", encoded, None, "HTTP 500"),
             ("wrong text", "0", "", base64.b64encode(b"x").decode(), None, "does not hash to"),
