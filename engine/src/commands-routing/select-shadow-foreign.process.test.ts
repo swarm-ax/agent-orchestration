@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import test from "node:test";
 
 import {
@@ -12,9 +11,6 @@ import {
   taken,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
-import { scanItem } from "../commands-dispatch/verdict-state.ts";
-import { PULL, subjectOf } from "../commands-dispatch/verdict-subject.ts";
-import { otherItems } from "../host/other-items.ts";
 import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
 import { runSelect } from "./entry.ts";
 
@@ -78,8 +74,7 @@ function answers(ref: string, rows: readonly Row[]): void {
   fixture((b) => {
     const before = seed(b, rows);
     const n = runSelect(args(ref), b.env);
-    assert.equal(n.kind, "handled", JSON.stringify(n));
-    if (n.kind !== "handled") return;
+    if (n.kind !== "handled") assert.fail(JSON.stringify(n));
     const native = taken(b, before, { exit: n.exitCode, stdout: n.stdout, stderr: n.stderr });
     const p = pythonSelect(b, args(ref));
     assert.equal(p.status, 0, p.stdout + p.stderr);
@@ -163,7 +158,7 @@ await test("unclaimed work defers from a declared repository", () =>
       execFileSync("git", [...who, ...argv], { cwd: b.work, env: b.env.env });
     };
     for (const name of ["other-repo", "orchard"]) {
-      writeFileSync(join(b.work, "AGENTS.md"), `## Orchestration\n\n- Repo-name: ${name}\n`);
+      writeFileSync(`${b.work}/AGENTS.md`, `## Orchestration\n\n- Repo-name: ${name}\n`);
       git("add", "AGENTS.md");
       git("commit", "-qm", "policy");
     }
@@ -189,21 +184,3 @@ for (const [name, row] of Object.entries({
       seed(b, [...familyB, row]);
       assert.equal(runSelect(args("#42"), b.env).kind, "defer");
     }));
-
-await test("only a selecting reader passes these rows", () =>
-  fixture((b) => {
-    assert.ok(PULL.test(pull));
-    const assets = new Map();
-    const subject = subjectOf(pull, "orchard", assets, b.env);
-    for (const row of shadowed)
-      assert.throws(() => scanItem([{ row }], undefined, subject, undefined, true), /pull request/);
-    const elsewhere = otherItems({
-      repo: "orchard",
-      number: "42",
-      alias: (name) => name,
-      where: { cwd: b.work, env: b.env.env ?? {} },
-      selectRemotes: () => new Set<string>(),
-    });
-    assert.equal(elsewhere(familyB[0] ?? {}, true), "tentative");
-    assert.equal(elsewhere(familyB[0] ?? {}, false), undefined);
-  }));

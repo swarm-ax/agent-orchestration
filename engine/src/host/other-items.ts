@@ -152,18 +152,18 @@ function declared(where: Where): string[] {
 }
 
 /** Another repository's work row under the bare number, whose identity claims no repository. */
-function unclaimedWork(row: Record<string, unknown>, number: string): boolean {
+function unclaimedWork(row: Record<string, unknown>, number: string): "tentative" | undefined {
   const { ref: label, ref_identity: held, event } = row;
-  if (event === "implementation" || selectionNotice(row) !== false) return false;
-  if (typeof label !== "string" || SHORT.exec(label)?.[1] !== number) return false;
-  return (
+  if (event === "implementation" || selectionNotice(row) !== false) return;
+  if (typeof label !== "string" || SHORT.exec(label)?.[1] !== number) return;
+  const unclaimed =
     isRecord(held) &&
     Object.keys(held).every((key) => UNVERIFIED_KEYS.has(key)) &&
     held.version === 1 &&
     held.kind === "unverified" &&
     held.claim === "" &&
-    held.item_id === number
-  );
+    held.item_id === number;
+  return unclaimed ? "tentative" : undefined;
 }
 
 export interface OtherItemEvidence {
@@ -222,15 +222,14 @@ export function otherItems({
     return (short?.[1] ?? named?.[2]) === number;
   };
   const verified = path !== undefined && ref !== undefined && ref.length < 64;
+  // Another repository's row with an identity of its own, for a `select` of the bare number.
+  const heldElsewhere = (row: Record<string, unknown>, listed: NonNullable<typeof selectRemotes>) =>
+    isForeign(row) ? (foreignPr(row, number, listed) ?? unclaimedWork(row, number)) : undefined;
   return (row: Record<string, unknown>, selecting = false): boolean | "tentative" | undefined => {
     const { ref: label, ref_identity: held, event } = row;
     if (typeof label !== "string") return;
     if (selecting && selectRemotes !== undefined && held !== undefined && row.repo !== repo) {
-      if (!isForeign(row)) return;
-      return (
-        foreignPr(row, number, selectRemotes) ??
-        (unclaimedWork(row, number) ? "tentative" : undefined)
-      );
+      return heldElsewhere(row, selectRemotes);
     }
     const verifiedSelect = selecting && verified;
     if (event === "review-cap" && (!verifiedSelect || held !== undefined)) return;
