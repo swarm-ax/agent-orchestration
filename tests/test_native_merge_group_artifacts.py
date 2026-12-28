@@ -96,7 +96,7 @@ class NativeMergeGroupArtifacts(unittest.TestCase):
             'native-build.ts linux-x64-musl "$scratch/orch-linux-x64-musl"',
             'env -i "$scratch/orch-linux-x64-musl" --self-check',
             "'.schema == 2 and .source_hash == $hash'",
-            'TMPDIR=/tmp node tooling/parity/must-native.ts "$scratch/orch-linux-x64-musl" --no-hide-source',
+            'TMPDIR=/tmp node tooling/parity/must-native.ts "$scratch/orch-linux-x64-musl" --no-hide-source --musl-smoke',
             "for target in linux-arm64-gnu linux-arm64-musl darwin-arm64; do",
             '--skip-coverage "$coverage"',
             'if [ "$PUBLISH_ENGINE" = true ]; then',
@@ -123,7 +123,7 @@ class NativeMergeGroupArtifacts(unittest.TestCase):
             "'.schema == 2 and .source_hash == $hash'",
             r'''printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$node_bin" "$bundle" > "$wrapper"''',
             'chmod 0755 "$wrapper"',
-            'TMPDIR=/tmp node tooling/parity/must-native.ts "$wrapper" --no-hide-source',
+            'TMPDIR=/tmp node tooling/parity/must-native.ts "$wrapper" --no-hide-source --musl-smoke',
         )
         self.assert_order(
             self.jobs[job],

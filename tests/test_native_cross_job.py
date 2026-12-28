@@ -24,7 +24,7 @@ class NativeCrossJobAndSourceSelection(unittest.TestCase):
     def test_cross_builds_are_consolidated_into_one_job_with_shared_coverage(self):
         cross = self.jobs["native-linux-cross"]
         self.assertIn("name: Native cross-build\n", cross)
-        self.assertIn("timeout-minutes: 35\n", cross)
+        self.assertIn("timeout-minutes: 20\n", cross)
         self.assertNotIn("strategy:", cross)
         self.assertNotIn("matrix:", cross)
         self.assertNotIn("continue-on-error", cross)
@@ -51,7 +51,7 @@ class NativeCrossJobAndSourceSelection(unittest.TestCase):
         build = cross.index("node tooling/native-build.ts linux-x64-musl")
         stamp = cross.index('env -i "$scratch/orch-linux-x64-musl" --self-check')
         parity = cross.index(
-            'node tooling/parity/must-native.ts "$scratch/orch-linux-x64-musl" --no-hide-source'
+            'node tooling/parity/must-native.ts "$scratch/orch-linux-x64-musl" --no-hide-source --musl-smoke'
         )
         self.assertLess(build, stamp)
         self.assertLess(stamp, parity)

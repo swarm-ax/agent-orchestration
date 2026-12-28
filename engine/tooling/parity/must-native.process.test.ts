@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import process from "node:process";
 import test, { after } from "node:test";
 
 import type { Run } from "../../src/slice-router/host-shape/tree.ts";
@@ -38,6 +39,49 @@ const gap = (args: string[]): Gap => ({ args, reason: "test", owner: "test" });
 
 void test("a binary that answers every handled row passes, and deferred rows are not run", () => {
   assert.deepEqual(check(native, rows, [], same(native)), []);
+});
+
+void test("musl smoke selects one row per command and checks only selected gaps", () => {
+  const smokeRows: Row[] = [
+    { args: ["policy", "deferred"], expect: "deferred: needs Python", launcher: true },
+    { args: ["policy", "refused"], expect: "handled: refusal" },
+    { args: ["policy", "chosen"], expect: "handled" },
+    { args: ["policy", "skipped"], expect: "handled" },
+    ...rows.slice(1),
+  ];
+  const smoke = binary(
+    "smoke",
+    `policy) [ "$2" = chosen ] || exit 3 ;;
+report) echo 'error: refused' >&2; exit 2 ;;
+rebalance) exit 0 ;;
+*) exit 3 ;;`,
+  );
+  const gaps = [gap(["policy", "chosen"]), gap(["policy", "skipped"]), gap(["report"])];
+  assert.deepEqual(check(smoke, smokeRows, gaps, same(smoke), { muslSmoke: true }), [
+    "rebalance: a retired row did not reach the Python stub (exit 97)",
+    "policy chosen: answers natively now; remove it from src/slice-router/host-shape/native-gaps.json",
+    "report: answers natively now; remove it from src/slice-router/host-shape/native-gaps.json",
+  ]);
+});
+
+void test("musl smoke accepts unwrapped execution and keeps release and ledger probes", () => {
+  const fallback = binary("smoke-fallback", `*) ${fallsBack} ;;`);
+  const cli = join(import.meta.dirname, "must-native.ts");
+  const args = [cli, fallback, "--no-hide-source", "--musl-smoke"];
+  const smoke = spawnSync(process.execPath, args, { encoding: "utf8" });
+  assert.equal(smoke.status, 1, smoke.stderr);
+  assert.match(smoke.stdout, /^snapshot: shell launcher: fell to Python \(exit 97\)$/mu);
+  assert.match(smoke.stdout, /^snapshot: direct Python entry: fell to Python \(exit 97\)$/mu);
+  assert.match(
+    smoke.stdout,
+    /^AO_LEDGER_CACHE=0 history --compare .*unexpected output or exit 97$/mu,
+  );
+  assert.doesNotMatch(smoke.stdout, /not a handled row of must-answer\.json/u);
+  const conflict = spawnSync(process.execPath, [...args, "--row", '["policy"]'], {
+    encoding: "utf8",
+  });
+  assert.equal(conflict.status, 2);
+  assert.match(conflict.stderr, /usage: .*--musl-smoke/u);
 });
 
 void test("defer exit 5 is a handled gate verdict", () => {
