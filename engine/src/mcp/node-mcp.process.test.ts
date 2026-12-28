@@ -25,6 +25,7 @@ import {
   receipt,
   state,
 } from "../../tooling/tests/rpc-key-fixture.ts";
+import { transportSend } from "./proxy.ts";
 
 const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
 const entry = fileURLToPath(new URL("./entry.ts", import.meta.url));
@@ -196,6 +197,11 @@ void test("Python stays default and honors caller and per-call runtime pins", ()
     const res = runSession(msgs, { ...env, PATH: home, TRACE: trace, NODE_OPTIONS: workerHook() });
     assert.equal(res.status, 0, res.stderr);
     assert.equal(res.replies.get(1)?.isError, true);
+    assert.ok(
+      String(json(res.replies.get(1)?.structuredContent).stderr).startsWith(
+        "action: the call did not finish",
+      ),
+    );
     assert.equal(readFileSync(trace, "utf8"), "");
   };
   checkUnavailable({});
@@ -208,7 +214,12 @@ void test("Python stays default and honors caller and per-call runtime pins", ()
 
   const pinYaml = join(cwd, "pin.yaml");
   writeFileSync(pinYaml, "preferences:\n  runtime:\n    engine: python\n");
-  for (const extra of [["--assets", "pin.yaml"], ["--assets=pin.yaml"], ["--assets", ""]]) {
+  for (const extra of [
+    ["--assets", "pin.yaml"],
+    ["--assets=pin.yaml"],
+    ["--assets="],
+    ["--assets"],
+  ]) {
     checkUnavailable({ AO_ENGINE: "ts" }, [
       call(1, "orch_query", { op: "plan_check", plan, extra }),
     ]);
@@ -333,7 +344,7 @@ void test("pre-effect defer falls back to Python and fails cleanly without it", 
   );
 });
 
-void test("damaged worker reply and timeout are terminal without retrying Python", () => {
+void test("damaged worker reply, bad defer framing, and timeout are terminal without retrying Python", async () => {
   const pyLog = join(home, "py-called");
   writeFileSync(join(home, "python3"), `#!/bin/sh\necho py >> ${JSON.stringify(pyLog)}\nexit 1\n`, {
     mode: 0o700,
@@ -342,14 +353,17 @@ void test("damaged worker reply and timeout are terminal without retrying Python
     call(1, "orch_query", { op: "policy", repo: home }),
     { jsonrpc: "2.0", id: 2, method: "ping" },
   ];
-  const broken = runSession(messages, {
-    AO_ENGINE: "ts",
-    NODE_OPTIONS: workerHook('process.stdout.write("{"); process.exit(0);'),
-  });
-  assert.equal(broken.status, 0, broken.stderr);
-  assert.equal(broken.replies.get(1)?.isError, true);
-  assert.deepEqual(broken.replies.get(2), {});
-  assert.equal(existsSync(pyLog), false);
+  for (const hook of [
+    'process.stdout.write("{"); process.exit(0);',
+    'process.stdout.write(\'{"status":"defer"}\\n\'); process.exit(1);',
+    'process.stdout.write(\'{"status":"defer"}\\r\\n\'); process.exit(0);',
+  ]) {
+    const broken = runSession(messages, { AO_ENGINE: "ts", NODE_OPTIONS: workerHook(hook) });
+    assert.equal(broken.status, 0, broken.stderr);
+    assert.equal(broken.replies.get(1)?.isError, true);
+    assert.deepEqual(broken.replies.get(2), {});
+    assert.equal(existsSync(pyLog), false);
+  }
 
   const slow = runSession(messages, {
     AO_ENGINE: "ts",
@@ -359,6 +373,17 @@ void test("damaged worker reply and timeout are terminal without retrying Python
   assert.equal(slow.status, 0, slow.stderr);
   assert.equal(slow.replies.get(1)?.isError, true);
   assert.deepEqual(slow.replies.get(2), {});
+  assert.equal(existsSync(pyLog), false);
+
+  await assert.rejects(
+    transportSend(0, { ...options.env, AO_ENGINE: "ts" })({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "mutate",
+      params: { command: "policy", argv: ["--repo=" + home] },
+    }),
+    { message: "timeout" },
+  );
   assert.equal(existsSync(pyLog), false);
 });
 
@@ -401,6 +426,7 @@ void test("enabled daemon keeps query and keyed mutation routing while unkeyed m
 void test("HTTP MCP honors AO_ENGINE=ts for unkeyed mutations without Python", async (t) => {
   const { isolatedCli } = ensureIsolated();
   const plan = join(state, "plans", "harvest.md");
+  const pidLog = join(home, "http-worker-pids");
   const expected = runSession(
     [
       call(1, "orch_query", { op: "plan_check", plan }),
@@ -410,7 +436,15 @@ void test("HTTP MCP honors AO_ENGINE=ts for unkeyed mutations without Python", a
     false,
     home,
   );
+  const readPids = () =>
+    readFileSync(pidLog, "utf8")
+      .split("\n")
+      .filter((line) => line !== "");
   const startDaemon = async (extraEnv: NodeJS.ProcessEnv) => {
+    writeFileSync(pidLog, "");
+    const pidHook = workerHook(
+      'if (process.env.PID_LOG) appendFileSync(process.env.PID_LOG, String(process.pid) + "\\n");',
+    );
     const child = spawn(
       process.execPath,
       [isolatedCli, "daemon", "--foreground", "--http-port=0"],
@@ -422,7 +456,8 @@ void test("HTTP MCP honors AO_ENGINE=ts for unkeyed mutations without Python", a
           XDG_RUNTIME_DIR: home,
           AO_NO_DAEMON: "0",
           AO_DAEMON_BACKEND: "ts",
-          NODE_OPTIONS: "--preserve-symlinks --preserve-symlinks-main",
+          PID_LOG: pidLog,
+          NODE_OPTIONS: `--preserve-symlinks --preserve-symlinks-main ${pidHook}`,
           ...extraEnv,
         },
         stdio: ["ignore", "pipe", "pipe"],
@@ -437,7 +472,12 @@ void test("HTTP MCP honors AO_ENGINE=ts for unkeyed mutations without Python", a
     t.after(stop);
     await once(child.stdout, "data", { signal: AbortSignal.timeout(10_000) });
     const runtime = json(JSON.parse(readFileSync(join(home, "ao", "orchd.runtime.json"), "utf8")));
-    return { url: String(runtime.http_url), token: String(runtime.token), stop };
+    return {
+      pid: String(child.pid),
+      url: String(runtime.http_url),
+      token: String(runtime.token),
+      stop,
+    };
   };
   const sendHttp = async (
     srv: { url: string; token: string },
@@ -470,15 +510,21 @@ void test("HTTP MCP honors AO_ENGINE=ts for unkeyed mutations without Python", a
 
   const withTs = await startDaemon({ AO_ENGINE: "ts" });
   const planRes = await sendHttp(withTs, 1, { op: "plan_check", plan });
-  const policyRes = await sendHttp(withTs, 2, { op: "policy", repo: home });
   assert.deepEqual(planRes.structuredContent, expected.replies.get(1)?.structuredContent);
+  assert.deepEqual(readPids(), []);
+  const policyRes = await sendHttp(withTs, 2, { op: "policy", repo: home });
   assert.deepEqual(policyRes.structuredContent, expected.replies.get(2)?.structuredContent);
+  const afterUnkeyed = readPids();
+  assert.equal(afterUnkeyed.length, 1);
+  assert.notEqual(afterUnkeyed[0], withTs.pid);
   await withTs.stop();
 
   const defaultOnly = await startDaemon({});
   const safeRes = await sendHttp(defaultOnly, 3, { op: "plan_check", plan });
   assert.deepEqual(safeRes.structuredContent, expected.replies.get(1)?.structuredContent);
+  assert.deepEqual(readPids(), []);
   const unkeyedRes = await sendHttp(defaultOnly, 4, { op: "policy", repo: home });
   assert.equal(unkeyedRes.isError, true);
+  assert.deepEqual(readPids(), []);
   await defaultOnly.stop();
 });

@@ -58,13 +58,23 @@ function eligible(request: unknown, env: NodeJS.ProcessEnv): boolean {
   return true;
 }
 
+function remaining(deadline: number): number {
+  const left = deadline - performance.now();
+  if (left <= 0) throw new Error("timeout");
+  return left;
+}
+
 function runChild(
-  timeoutMs: number,
+  deadline: number,
   env: NodeJS.ProcessEnv,
   ts: boolean,
 ): (request: unknown) => Promise<{ code: number | null; output: string }> {
   return (request) =>
     new Promise((resolve, reject) => {
+      if (deadline - performance.now() <= 0) {
+        reject(new Error("timeout"));
+        return;
+      }
       const child = spawn(
         ts ? process.execPath : "python3",
         ts ? [worker, "--rpc-worker"] : ["-I", bridge],
@@ -72,46 +82,58 @@ function runChild(
       );
       let output = "";
       let settled = false;
+      let timer: NodeJS.Timeout | undefined;
       const settle = (done: () => void): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         done();
       };
-      const timer = setTimeout(() => {
+      child.stdin.on("error", () => undefined);
+      child.once("error", (error) => settle(() => reject(error)));
+      const budget = deadline - performance.now();
+      if (budget <= 0) {
         child.kill("SIGKILL");
         child.stdout.destroy();
         settle(() => reject(new Error("timeout")));
-      }, timeoutMs);
+        return;
+      }
+      timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        child.stdout.destroy();
+        settle(() => reject(new Error("timeout")));
+      }, budget);
       child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
         output += chunk;
       });
-      child.stdin.on("error", () => undefined);
-      child.once("error", (error) => settle(() => reject(error)));
-      child.once("close", (code) => settle(() => resolve({ code, output })));
+      child.once("close", (code) =>
+        settle(() => {
+          if (deadline - performance.now() <= 0) reject(new Error("timeout"));
+          else resolve({ code, output });
+        }),
+      );
       child.stdin.end(ts ? "null\t" + JSON.stringify(request) + "\n" : JSON.stringify(request));
     });
 }
 
-function pythonSend(timeoutMs: number, env: NodeJS.ProcessEnv): Send {
+function pythonSend(deadline: number, env: NodeJS.ProcessEnv): Send {
   return async (request) => {
-    const { output } = await runChild(timeoutMs, env, false)(request);
+    const { output } = await runChild(deadline, env, false)(request);
+    remaining(deadline);
     return JSON.parse(output) as unknown;
   };
 }
 
 export function transportSend(timeoutMs: number, env: NodeJS.ProcessEnv = process.env): Send {
-  if (process.platform === "win32" || env.AO_ENGINE !== "ts") return pythonSend(timeoutMs, env);
+  const ts = process.platform !== "win32" && env.AO_ENGINE === "ts";
   return async (request) => {
-    if (!eligible(request, env)) return pythonSend(timeoutMs, env)(request);
     const deadline = performance.now() + timeoutMs;
-    const { code, output } = await runChild(timeoutMs, env, true)(request);
-    if (code === 0 && output === deferred) {
-      const left = deadline - performance.now();
-      if (left <= 0) throw new Error("timeout");
-      return pythonSend(left, env)(request);
-    }
+    remaining(deadline);
+    if (!ts || !eligible(request, env)) return pythonSend(deadline, env)(request);
+    const { code, output } = await runChild(deadline, env, true)(request);
+    if (code === 0 && output === deferred) return pythonSend(deadline, env)(request);
     if (code !== 0 || !output.endsWith("\n")) throw new Error("Invalid RPC worker reply");
+    remaining(deadline);
     return JSON.parse(output) as unknown;
   };
 }
