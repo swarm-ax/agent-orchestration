@@ -6,7 +6,7 @@ For work requiring review before merge, set `PUBLISH_MODE` to `draft+hold` or `r
 
 ## Reviewer selection
 
-- Run `scripts/orch probe` at review start, then `scripts/orch select --role reviewer --implementer MODEL --ref ITEM` and follow its `action:` line. Use the canonical forge item once it exists. Start the first review in a fresh context using the [delegation surface](harnesses.md#delegation-surface). Capability comes before independence. Preference order among tier-meeting offers: different family available now, different model of the author's family, then the author's model in a fresh context (never an implementer run). Same-model fresh-context eligibility matches only the author's exact catalog ID; variants and aliases require an independent model.
+- Run `scripts/orch probe` at review start, then `scripts/orch select --role reviewer --implementer MODEL --ref ITEM` and follow its `action:` line. Choose the review ref using [Inputs and defaults](brief-template.md#inputs-and-defaults) and reuse it throughout the slice’s review history. Start the first review in a fresh context using the [delegation surface](harnesses.md#delegation-surface). Capability comes before independence. Preference order among tier-meeting offers: different family available now, different model of the author's family, then the author's model in a fresh context (never an implementer run). Same-model fresh-context eligibility matches only the author's exact catalog ID; variants and aliases require an independent model.
 - Record `same-family` (with `same-model, fresh context` when the author's model reviews in a fresh context) or `cross-family` in the receipt; treat valid same-family fresh-context reviews as standard review evidence. A same-family selection may still hold under a [strict or scoped review requirement](harness-settings.md#review-requirement) at landing.
 - **High-risk reviewer (`stage` and `proceed`)**: on `high` risk, the review takes a reviewer meeting the reviewer tier across those three steps; `select` and `defer` hold only when no candidate meets the tier. Follow the selection `action:` line for a quota hold or a below-tier review.
 - **From `select` only**: when Python is available, every reviewer, including a mid-review quota replacement, comes from a `select` `action:` line. For a quota stop, use [quota recovery](harnesses.md#quota-recovery-switch-in-place-new-child-or-scheduled-resume) with reviewer selection arguments. Pass `--paths` from the brief for `Review-skip` policy. For a refusal, follow the [failure action](supervision.md#failure-mode-retries).
@@ -91,7 +91,9 @@ Exit `0` is reserved strictly for confirmed `queued` or `merged`. Otherwise the 
 
 ## Review-chain planner
 
-After a rebase or target merge, run `land-check --plan` with the landing arguments to get the next review commands. Use the same ref for `review-round` and `land-check`. Review each printed range before recording its result.
+After a rebase or target merge, run `land-check --plan` with the landing arguments to get the next review commands. Review each printed range before recording its result.
+
+For a slice reviewed under a local plan label that became a PR, run `land-check --ref <HOST/REPO#NUMBER> --target <HOST/REPO#NUMBER> --plan-ref <slug> --adapter <adapter>`. The plan ref must be a local label, not a PR or issue claim; use a live adapter, not `--forge-state`. The reviewed base and head must match the live change exactly. The check carries the plan’s full review history to the change.
 
 To include the plan on review-evidence holds, set `preferences.review.chain_plan: advisory` in assets (default `off`).
 
