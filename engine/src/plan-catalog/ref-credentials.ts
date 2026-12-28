@@ -77,7 +77,14 @@ function checkBracketedNetloc(netloc: string): void {
     if (!ipvFuture.test(hostname)) throw new RangeError("IPvFuture address is invalid");
     return;
   }
-  if (!isIPv6(hostname)) throw new RangeError("Invalid IPv6 address");
+  const zoneIndex = hostname.indexOf("%");
+  const bareHost =
+    zoneIndex === -1
+      ? hostname
+      : hostname.indexOf("%", zoneIndex + 1) === -1
+        ? hostname.slice(0, zoneIndex)
+        : hostname;
+  if (!isIPv6(bareHost)) throw new RangeError("Invalid IPv6 address");
 }
 
 /** Python `strip_url_credentials`: keep a URL's identity without userinfo or credential query fields. */

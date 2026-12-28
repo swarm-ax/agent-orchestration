@@ -229,11 +229,26 @@ const cases: Case[] = [
       ),
     },
   }),
-  ready("a ref pause defers", [], {
+  ready("a ref pause matches natively", [], {
     files: {
       "p.md": plan([row("a", "A")], ["Owner thread: t-1", '<!-- orch:paused {"ref #1": "r"} -->']),
     },
-    defers: true,
+  }),
+  ready("an ipv6 zone-id ref pause matches across different userinfo", [], {
+    files: {
+      "p.md": plan(
+        [
+          row("a", "A", "pending").replace(
+            " | #1 | ",
+            " | https://row-user@[fe80::1%25veth_0]/x | ",
+          ),
+        ],
+        [
+          "Owner thread: t-1",
+          '<!-- orch:paused {"ref https://pause-user@[fe80::1%25veth_0]/x": "r"} -->',
+        ],
+      ),
+    },
   }),
   ready("harness overlays defer", [], {
     home: { "assets.yaml": "harnesses:\n  h: {}\n" },
