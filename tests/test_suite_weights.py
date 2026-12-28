@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -142,3 +143,51 @@ class SuiteWeights(unittest.TestCase):
                     patch.object(tempfile, "tempdir", None), \
                     self.assertRaisesRegex(ValueError, "unit tests failed"):
                 performance.run_suite(root, 1, 1, full=False)
+
+    def test_workers_inherit_caller_scratch_root_and_export_all_four_vars(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            caller, stale = root / "caller", root / "stale"
+            caller.mkdir()
+            stale.mkdir()
+
+            def check_suite(*_args, env, **_kwargs):
+                scratch = Path(env["TMPDIR"])
+                self.assertEqual(scratch.parent, caller)
+                for name in ("TMPDIR", "TMP", "TEMP", "AO_TEST_TMPDIR"):
+                    self.assertEqual(env[name], str(scratch))
+                return subprocess.CompletedProcess([], 0, stdout='{"count": 1}')
+
+            with patch.dict(os.environ, AO_TEST_TMPDIR=str(caller)), patch.object(tempfile, "tempdir", str(stale)), \
+                    patch.object(performance_workers.subprocess, "run", side_effect=check_suite):
+                os.environ.pop("TMPDIR", None)
+                self.assertEqual(performance_workers.run_suite(root, 1, 1), {"count": 1})
+
+            def check_worker(*_args, env, **_kwargs):
+                scratch = Path(env["TMPDIR"])
+                self.assertEqual(scratch.parent, caller)
+                for name in ("TMPDIR", "TMP", "TEMP", "AO_TEST_TMPDIR"):
+                    self.assertEqual(env[name], str(scratch))
+                return subprocess.CompletedProcess(
+                    [], 0, stdout='{"count": 1, "timings": [], "fixtures": []}',
+                )
+
+            with patch.dict(os.environ, AO_TEST_TMPDIR=str(caller)), patch.object(tempfile, "tempdir", str(stale)), \
+                    patch.object(performance_workers.subprocess, "run", side_effect=check_worker):
+                os.environ.pop("TMPDIR", None)
+                os.environ.pop("AO_SUITE_WORKER_ROOT", None)
+                result = performance_workers.run_profile_workers([["test_a"]])
+                self.assertEqual(result, {"count": 1, "timings": [], "fixtures": []})
+
+            deleted = root / "deleted-tmpdir"
+            with patch.dict(os.environ, TMPDIR=str(deleted), AO_TEST_TMPDIR=str(caller)), \
+                    patch.object(tempfile, "tempdir", str(stale)), \
+                    patch.object(performance_workers.subprocess, "run", side_effect=check_suite):
+                self.assertEqual(performance_workers.run_suite(root, 1, 1), {"count": 1})
+
+            with patch.dict(os.environ, TMPDIR=str(deleted), AO_TEST_TMPDIR=str(caller)), \
+                    patch.object(tempfile, "tempdir", str(stale)), \
+                    patch.object(performance_workers.subprocess, "run", side_effect=check_worker):
+                os.environ.pop("AO_SUITE_WORKER_ROOT", None)
+                result = performance_workers.run_profile_workers([["test_a"]])
+                self.assertEqual(result, {"count": 1, "timings": [], "fixtures": []})

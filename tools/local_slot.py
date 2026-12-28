@@ -21,6 +21,16 @@ _held = {}
 _warned = None
 
 
+def lower_priority_locally():
+    """Lower this process priority outside CI when the host permits it."""
+    if os.environ.get("CI"):
+        return
+    try:
+        os.setpriority(os.PRIO_PROCESS, 0, max(10, os.getpriority(os.PRIO_PROCESS, 0)))
+    except (AttributeError, OSError):
+        pass
+
+
 def slot_count(cpus=None):
     setting = os.environ.get("AO_VERIFY_SLOTS", "")
     if not setting:

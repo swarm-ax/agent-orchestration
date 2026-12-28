@@ -35,8 +35,9 @@ def replay_path(path, *, local=False):
                                  f"{STORIES}/", f"{behaviour.FIXTURES}/inputs/"))
                 or path in {"catalog.yaml", f"{SKILL}/catalog.yaml", f"{SKILL}/SKILL.md",
                             f"{SKILL}/references/changelog.md", "tools/behaviour.py",
-                            "tools/gate_observations.py", "tools/repo_common.py", "tools/repo_golden.py",
-                            "tools/suite_weights.py"}
+                            "tools/cgroup_memory.py", "tools/gate_observations.py", "tools/repo_common.py",
+                            "tools/repo_golden.py", "tools/scratch_place.py", "tools/suite_weights.py",
+                            "tools/test_scratch.py"}
                 or re.fullmatch(r"tools/gate_diff[^/]*\.py", path) is not None
                 or re.fullmatch(rf"{SKILL}/references/changelog-archive-[^/]*\.md", path) is not None)
     # Replay runs the archived Python skill, with a synthetic Git checkout and

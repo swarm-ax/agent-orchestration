@@ -352,6 +352,21 @@ class LocalSlot(unittest.TestCase):
         self.assertEqual(ran, 2)
         self.assertRegex(self.stderr.getvalue(), r"\A\[verify-slot\] running without a slot: .*\n\Z")
 
+    def test_lower_priority_locally_respects_ci_and_existing_niceness(self):
+        with patch.object(os, "setpriority") as set_prio, patch.object(os, "getpriority", return_value=0):
+            with patch.dict(os.environ, CI="true"):
+                local_slot.lower_priority_locally()
+            set_prio.assert_not_called()
+            local_slot.lower_priority_locally()
+            set_prio.assert_called_once_with(os.PRIO_PROCESS, 0, 10)
+        with patch.object(os, "setpriority") as set_prio, patch.object(os, "getpriority", return_value=15):
+            local_slot.lower_priority_locally()
+            set_prio.assert_called_once_with(os.PRIO_PROCESS, 0, 15)
+        for error in (AttributeError("unsupported"), PermissionError("denied")):
+            with self.subTest(error=error), patch.object(os, "setpriority", side_effect=error), \
+                    patch.object(os, "getpriority", return_value=0):
+                local_slot.lower_priority_locally()
+
 
 if __name__ == "__main__":
     unittest.main()

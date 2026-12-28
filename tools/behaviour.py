@@ -121,6 +121,17 @@ def call_orch(script, *argv, **kwargs):
     return subprocess.run([sys.executable, "-I", str(script), *argv], **kwargs)
 
 
+def _scratch_env_vars():
+    if __package__:
+        from .test_scratch import SCRATCH_ENV_VARS
+        return SCRATCH_ENV_VARS
+    repo_root = str(Path(__file__).resolve().parents[1])
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    from tools.test_scratch import SCRATCH_ENV_VARS
+    return SCRATCH_ENV_VARS
+
+
 def fixture_env(cwd):
     home = cwd / "home"
     home.mkdir()
@@ -130,6 +141,7 @@ def fixture_env(cwd):
         "_AO_HANDED_OFF": "1",
         "GIT_AUTHOR_NAME": "Example", "GIT_AUTHOR_EMAIL": "test@example.invalid", "GIT_AUTHOR_DATE": CLOCK,
         "GIT_COMMITTER_NAME": "Example", "GIT_COMMITTER_EMAIL": "test@example.invalid", "GIT_COMMITTER_DATE": CLOCK,
+        **{name: os.environ[name] for name in _scratch_env_vars() if name in os.environ},
     }
 
 
