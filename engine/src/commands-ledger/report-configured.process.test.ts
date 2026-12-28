@@ -27,6 +27,7 @@ const configured = {
   },
   work: { ".agents/orchestration.md": "# Orchestration policy\n\n- Repo-name: orchard\n" },
   env: (box: Box) => ({
+    AO_HOST_ID: "fixture-host",
     XDG_CONFIG_HOME: join(box.home, "config"),
     XDG_STATE_HOME: join(box.home, "state"),
   }),
