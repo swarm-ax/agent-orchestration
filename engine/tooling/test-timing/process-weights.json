@@ -498,6 +498,7 @@
   "src/commands/shared/lock-files.process.test.ts": 0.2,
   "src/commands/shared/namespace.process.test.ts": 6.1,
   "src/commands/shared/standalone-help.process.test.ts": 22.4,
+  "src/commands/worktrees/ownership.process.test.ts": 6,
   "src/commands/worktrees/retire.process.test.ts": 1.5,
   "src/commands/worktrees/worktrees.process.test.ts": 15.5,
   "src/core/assets-roots.process.test.ts": 0.1,

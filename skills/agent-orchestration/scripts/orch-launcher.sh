@@ -696,6 +696,9 @@ RELEASED='check item log snapshot'
 ENGINE_ONLY='discover review-pack'
 
 engine_only_fail() {
+  if [ "$engine_command" = worktrees ]; then
+    manual 'worktrees ownership requires the TypeScript engine; enable the engine and retry'
+  fi
   if [ "$engine_command" = review-pack ]; then
     case $1 in
       pin)
@@ -744,6 +747,7 @@ skill_dispatch() {
   if [ -n "${1:-}" ] && [ -n "$ENGINE_ONLY" ]; then
     case $1 in *' '*) ;; *) case " $ENGINE_ONLY " in *" $1 "*) engine_only=true ;; esac ;; esac
   fi
+  if [ "${1:-}:${2:-}" = worktrees:ownership ]; then engine_only=true; fi
   if "$engine_only"; then
     unset _AO_RELEASED
     engine_command=$1
