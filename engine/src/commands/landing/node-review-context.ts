@@ -83,6 +83,7 @@ export type RC = {
   recheck: f.RecheckPorts;
   appendMC: (lp: string, entry: Row, keys: readonly string[]) => void;
   entries?: readonly rev.Entry[];
+  planRef?: string | undefined;
   chainTracker?: p9a.RevalidatedChainTracker;
 };
 

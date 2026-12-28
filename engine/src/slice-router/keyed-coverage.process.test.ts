@@ -42,7 +42,7 @@ const DEFERS: Record<string, readonly string[]> = {
   followups: ["unsupported flag --idempotency-key"],
   handback: [ARGPARSE],
   item: [ARGPARSE],
-  "land-check": ["--idempotency-key", "land-check --plan is not ported"],
+  "land-check": ["--idempotency-key", "land-check --plan without an explicit range"],
   launch: [ARGPARSE],
   "ledger-check": [ARGPARSE],
   log: [ARGPARSE, "invalid choice"],

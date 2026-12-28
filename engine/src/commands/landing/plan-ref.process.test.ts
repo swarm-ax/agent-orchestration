@@ -1,4 +1,4 @@
-// `land-check --plan-ref` belongs to Python: the engine defers before it locks, records or reads the forge.
+// Native landing plan transfer and discovery, compared with the Python CLI.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -37,7 +37,7 @@ function fixture(t: TestContext) {
     env: fx.env,
   }).stdout.trim();
   // Records the working files when the engine first hands the command to Python.
-  const shim = `#!/bin/sh\n[ -e '${seen}' ] || (cd '${work}' && grep -r '' . | sort) > '${seen}'\n`;
+  const shim = `#!/bin/sh\ncase "$1" in */adapter) ;; *) [ -e '${seen}' ] || (cd '${work}' && grep -r '' . | sort) > '${seen}';; esac\n`;
   writeFileSync(join(bin, "python3"), `${shim}exec '${python}' "$@"\n`);
   chmodSync(join(bin, "python3"), 0o755);
   const live = { repo: "github.com/org/demo", target, base, head, base_ref: "main" };
@@ -54,39 +54,96 @@ function fixture(t: TestContext) {
     readdirSync(work, { recursive: true, encoding: "utf8" })
       .sort()
       .map((name) => [name, readFileSync(join(work, name), "utf8")] as const);
-  function reset() {
+  function reset(
+    rows:
+      | "plan"
+      | "ambiguous"
+      | "cap"
+      | "missing"
+      | "discovery"
+      | "history"
+      | "dirty"
+      | "candidate" = "plan",
+  ) {
     rmSync(work, { recursive: true, force: true });
     rmSync(seen, { force: true });
     rmSync(calls, { force: true });
     mkdirSync(work);
-    const row = { repo: "demo", ref: plan, base, head, ts: "2026-12-25T09:00:00Z" };
-    appendRow(ledger, { ...row, event: "implementation", model: "gpt-5.4", role: "implementer" });
-    appendRow(ledger, cleanRow(plan, base, head, "review-plan"));
+    const review = (ref: string) => {
+      const identity = { version: 1, kind: "local", namespace: "demo", local_id: ref };
+      const row = {
+        repo: "demo",
+        ref,
+        base,
+        head,
+        ts: "2026-12-25T09:00:00Z",
+        ref_identity: identity,
+      };
+      appendRow(ledger, { ...row, event: "implementation", model: "gpt-5.4", role: "implementer" });
+      appendRow(ledger, {
+        ...cleanRow(ref, base, head, `review-${ref}`),
+        ref_identity: identity,
+        ...(rows === "dirty" ? { dirty: true } : {}),
+        ...(rows === "candidate"
+          ? { candidate_sha256: "a".repeat(64), candidate_parent: "b".repeat(40) }
+          : {}),
+      });
+    };
+    if (rows === "missing") writeFileSync(ledger, "");
+    else if (rows === "discovery") appendRow(ledger, cleanRow(target, base, head, "own"));
+    else review(plan);
+    if (rows === "ambiguous") review("plan-y");
+    if (rows === "history") review(plan);
+    if (rows === "cap")
+      appendRow(ledger, {
+        event: "review-cap",
+        repo: "demo",
+        ref: plan,
+        decision: "ask",
+        ts: "2026-12-25T11:00:00Z",
+      });
   }
-  const options = `--ref ${target} --target ${target} --repo ${repo} --risk low`.split(" ");
-  const paths = ["--ledger", ledger, "--assets", assets, "--write-receipt", receipt];
-  const args = (ref: string, source: readonly string[]) =>
-    ["land-check"].concat(options, paths, source, `--plan-ref=${ref}`);
+  const shared = [
+    "land-check",
+    "--ref",
+    target,
+    "--repo",
+    repo,
+    "--risk",
+    "low",
+    "--base",
+    base,
+    "--head",
+    head,
+    "--ledger",
+    ledger,
+    "--assets",
+    assets,
+  ];
+  const args = (ref: string, source: readonly string[]) => [
+    ...shared,
+    "--target",
+    target,
+    "--write-receipt",
+    receipt,
+    ...source,
+    `--plan-ref=${ref}`,
+  ];
   const run = (mode: "ts" | "python", argv: readonly string[]) => {
-    reset();
-    const before = files();
     const { status, stdout, stderr } = spawnSync(process.execPath, [cli, ...argv], {
       cwd: repo,
       encoding: "utf8",
       input: "",
-      timeout: 60_000,
+      timeout: 40_000,
       env: { ...env, AO_ENGINE: mode, PATH: `${bin}:${fx.env["PATH"] ?? ""}` },
     });
-    return {
-      before,
-      status,
-      stdout,
-      stderr,
-      landed: files().some(([name]) => name === "receipt.json"),
-    };
+    return { exitCode: status, stdout, stderr };
   };
+  const receiptText = () => (existsSync(receipt) ? readFileSync(receipt, "utf8") : null);
   return {
     args,
+    shared,
+    receiptText,
     env,
     files,
     reset,
@@ -99,34 +156,105 @@ function fixture(t: TestContext) {
   };
 }
 
-for (const [name, ref, source, code, text] of [
-  ["a reviewed plan lands", plan, "live", 0, "action: "],
-  ["another plan holds", "plan-y", "live", 3, `--plan-ref ${plan}`],
-  ["an empty label holds", "", "live", 3, "--plan-ref"],
-  ["a forge label holds", target, "live", 3, "--plan-ref"],
-  ["a forge state file holds", plan, "file", 3, "--plan-ref"],
+for (const [name, ref, source, rows, code, message] of [
+  ["transfers an exact reviewed plan", plan, "live", "plan", 0, "pass the receipt"],
+  ["names the overlapping plan", "plan-y", "live", "plan", 3, `--plan-ref ${plan}`],
+  [
+    "requires a reviewed plan",
+    plan,
+    "live",
+    "missing",
+    3,
+    "find it with orch.py land-check --plan",
+  ],
+  [
+    "refuses two matching plans",
+    plan,
+    "live",
+    "ambiguous",
+    3,
+    "find it with orch.py land-check --plan",
+  ],
+  ["includes the plan's cap decision without a base", plan, "live", "cap", 3, "review-round --cap"],
+  ["rejects an empty label", "", "live", "plan", 3, "pass a local plan label"],
+  ["rejects a forge label", target, "live", "plan", 3, "pass a local plan label"],
+  ["rejects a forge state file", plan, "file", "plan", 3, "pass a local plan label"],
 ] as const) {
-  void test(`land-check --plan-ref defers before any write: ${name}`, (t) => {
+  void test(`land-check --plan-ref ${name}`, (t) => {
     const fx = fixture(t);
     const argv = fx.args(ref, fx[source]);
-    fx.reset();
-    const before = fx.files();
+    fx.reset(rows);
     const direct = landCheckCmd(argv, { cwd: fx.repo, env: fx.env });
-    assert.deepEqual(direct, { status: "defer", reason: "--plan-ref is not ported" });
-    assert.deepEqual(fx.files(), before);
-    assert.ok(!existsSync(fx.calls), "the engine read the forge");
+    assert.equal(direct.status, "handled", JSON.stringify(direct));
+    if (message === "pass a local plan label") assert.ok(!existsSync(fx.calls));
 
+    fx.reset(rows);
     const ts = fx.run("ts", argv);
-    // The ledger is the only file at the handoff: no reviews.lock.sqlite, admission file or receipt.
-    const rows = (before[0]?.[1] ?? "").split("\n").filter((line) => line !== "");
-    assert.deepEqual(
-      readFileSync(fx.seen, "utf8").trimEnd().split("\n").sort(),
-      rows.map((line) => `./ledger.jsonl:${line}`).sort(),
-    );
+    const receipt = fx.receiptText();
+    assert.ok(!existsSync(fx.seen), "engine fell back to Python");
+    fx.reset(rows);
     const python = fx.run("python", argv);
     assert.deepEqual(ts, python);
-    assert.equal(python.status, code, python.stdout + python.stderr);
-    assert.ok(python.stdout.includes(text), python.stdout);
-    assert.equal(python.landed, code === 0);
+    assert.deepEqual(direct, { status: "handled", ...python });
+    assert.equal(python.exitCode, code, python.stdout + python.stderr);
+    assert.ok(python.stdout.includes(message), python.stdout);
+    assert.equal(fx.receiptText(), receipt);
+    assert.equal(receipt !== null, code === 0);
+  });
+}
+
+void test("land-check --plan discovers a reviewed range without writes", (t) => {
+  const fx = fixture(t);
+  const argv = [...fx.shared, "--plan"];
+  fx.reset("discovery");
+  const before = fx.files();
+  const direct = landCheckCmd(argv, { cwd: fx.repo, env: fx.env });
+  assert.equal(direct.status, "handled", JSON.stringify(direct));
+  assert.deepEqual(fx.files(), before);
+  const python = fx.run("python", argv);
+  assert.deepEqual(direct, { status: "handled", ...python });
+  assert.equal(python.exitCode, 0);
+  assert.ok(python.stdout.includes("to verify landing"));
+  assert.deepEqual(fx.files(), before);
+  assert.ok(!existsSync(fx.calls));
+});
+
+for (const [rows, extra, reason, message] of [
+  ["history", [], "plan transfer implementation history", "hold landing"],
+  ["dirty", [], "plan transfer ledger history", "current evidence is from a dirty tree"],
+  [
+    "candidate",
+    [],
+    "plan transfer ledger history",
+    "candidate not applied: commit parent differs from the reviewed checkout HEAD",
+  ],
+  ["plan", ["--repo-name", "other"], "plan transfer ledger identity", "overlaps"],
+] as const) {
+  void test(`land-check --plan-ref defers ${extra.length > 0 ? "a repository mismatch" : rows} before writing`, (t) => {
+    const fx = fixture(t);
+    const argv = [...fx.args(plan, fx.live), ...extra];
+    fx.reset(rows);
+    const before = fx.files();
+    const direct = landCheckCmd(argv, { cwd: fx.repo, env: fx.env });
+    assert.deepEqual(direct, { status: "defer", reason });
+    assert.deepEqual(fx.files(), before);
+
+    const ts = fx.run("ts", argv);
+    assert.ok(existsSync(fx.seen), "engine did not hand off to Python");
+    const ledger = (before[0]?.[1] ?? "").trimEnd().split("\n");
+    assert.deepEqual(
+      readFileSync(fx.seen, "utf8").trimEnd().split("\n"),
+      ledger.map((line) => `./ledger.jsonl:${line}`).sort(),
+    );
+    const receipt = fx.receiptText();
+    fx.reset(rows);
+    const python = fx.run("python", argv);
+    assert.deepEqual(ts, python);
+    assert.ok(python.stdout.includes(message), python.stdout);
+    assert.equal(fx.receiptText(), receipt);
+    if (rows !== "candidate") {
+      assert.equal(python.exitCode, 3, python.stdout + python.stderr);
+      assert.equal(receipt, null);
+    }
   });
 }

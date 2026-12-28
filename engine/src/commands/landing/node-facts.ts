@@ -269,7 +269,11 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
     const ad = { raw: a, ledgerRealpath: files.realpath(lp) };
     const opt = { deadline: typeof dl === "number" ? dl : undefined };
     return {
-      read: (x) => p9a.nodeForgeCall(o, x, "read", null, opt) as f.PyObject,
+      read: (x) => {
+        const raw = p9a.nodeForgeCall(o, x, "read", null, opt) as f.PyObject;
+        if (ld.optStr(a, "plan_ref") !== undefined) ld.requirePlanProof(a, raw, git);
+        return raw;
+      },
       hasForgeRepo: p9a.hasForgeRepo(o),
       oneCallState: (x) => {
         const [h, b, is] = f.githubOneCallState(adm, x, ad, opt);

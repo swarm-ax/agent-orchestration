@@ -66,6 +66,7 @@ export type LandingReviewEvidencePorts = {
 };
 type Pol = Pick<rg.LandingRowsInput, "ref" | "names" | "trustedNames" | "aliases"> &
   Pick<vg.CheckVerificationInput, "options"> &
+  Pick<rg.LandingRowsInput, "planRef"> &
   Record<"assets" | "approvalAssets", vg.CheckVerificationInput["approvalAssets"]> & {
     repo: Str;
     required: boolean;
@@ -328,6 +329,7 @@ export function landingReviewEvidence(i: Input): LandingReviewEvidenceResult {
       ...p,
       options,
       legacyItem: p.legacyItem ? { ref: p.legacyItem.ref } : null,
+      planRef: p.planRef,
       entries,
       validate: p.required,
       legacy: i.itemRef === null,

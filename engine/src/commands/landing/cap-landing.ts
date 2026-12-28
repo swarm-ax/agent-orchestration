@@ -46,7 +46,11 @@ function history(rc: RC, emit: Emit): rev.CapHistory {
     const event = raw.get("event");
     if (event !== "review-round" && event !== "review-cap") continue;
     observeClaim(emit, rc.pol.lp, raw, "cap");
-    if (ld.aliasRepo(raw.get("repo"), aliases) !== repo || rev.capRefKey(raw.get("ref")) !== key)
+    if (
+      ld.aliasRepo(raw.get("repo"), aliases) !== repo ||
+      (rev.capRefKey(raw.get("ref")) !== key &&
+        (rc.planRef === undefined || raw.get("ref") !== rc.planRef))
+    )
       continue;
     scoped.push([pos, rev.reviewRow(raw)]);
   }

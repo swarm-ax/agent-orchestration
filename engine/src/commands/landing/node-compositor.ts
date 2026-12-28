@@ -22,7 +22,8 @@ type Ns = Record<string, unknown>;
 type NodeGate = p8.CompositorGate & nr.GateLike;
 type NodePre = p8.CompositorPreflight &
   nr.PreSlice & { gate: NodeGate; owners: readonly ld.LegacyOwner[] };
-type NodePol = p8.CompositorPolicy & nr.PolSlice;
+type NodePol = p8.CompositorPolicy &
+  nr.PolSlice & { binding?: Exclude<ReturnType<typeof ld.planBinding>, string | undefined> };
 type Ctx = readonly [Ns, p8.CompositorPreflight, p8.CompositorPolicy];
 export type NodeCompositorOptions = Partial<{
   closing: f.ClosingPorts;
@@ -70,7 +71,7 @@ export function nodeCompositorPorts(
     };
     const record = (result: Parameters<typeof recordGate>[2], rec = true) => {
       gate.lastReason = result?.reason ?? null;
-      if (!rec || (result && a["_revalidate_only"] === true)) return;
+      if (!rec || a["plan"] === true || (result && a["_revalidate_only"] === true)) return;
       const repo = result ? (gate.repo ?? nf.logRepo(o, root(), ld.repoAliases(as.map))) : null;
       const data: Gate = {
         gate: id,
@@ -124,6 +125,7 @@ export function nodeCompositorPorts(
       git,
       exec,
       recheck,
+      planRef: pol.binding?.label,
       appendMC: opts.mergeChainAppend ?? defMC,
       ...(entries ? { entries } : {}),
     };
@@ -279,9 +281,24 @@ export function nodeCompositorPorts(
         facts,
       };
       const res = ld.landingPolicy({ ...p1, ...p2 });
-      if ("rc" in res) return nr.stopHold<NodeGate>(a, pre.gate, res, "policy", emit);
+      if ("rc" in res) {
+        if (res.lastReason === "repo-identity" && ld.named(a, "plan_ref"))
+          rh.defer("plan transfer ledger identity");
+        return nr.stopHold<NodeGate>(a, pre.gate, res, "policy", emit);
+      }
       Object.assign(pre.gate, { repo: res.repo });
       const result: NodePol = { assets, repo: res.repo, ledgerPath, lp: res, parsed: policy };
+      if (ld.optStr(a, "plan_ref") !== undefined) {
+        if (prepared && ld.given(prepared.state, "linked_issues"))
+          rh.defer("plan transfer live identity");
+        snap.ensureLoaded();
+        const binding = ld.planBinding(a, res, snap.entries() ?? [], replay);
+        if (typeof binding === "string") {
+          emit(`action: ${binding}`);
+          return 3;
+        }
+        if (binding) result.binding = binding;
+      }
       return { ...result };
     },
     precheck: (ctx) => {
@@ -301,7 +318,7 @@ export function nodeCompositorPorts(
         const base = { a, assets, catalog: () => catalog, now, linked, item };
         if (followups) followups.plan = nr.planFollowups({ ...base, policy: { ...policy } });
       }
-      writer(pol.ledgerPath, pre).check();
+      if (a["plan"] !== true) writer(pol.ledgerPath, pre).check();
       const git = nf.nodeCheckoutGit(envO, pre.repoDir);
       let alternate: rh.Defer | undefined;
       const later = (run: () => void) => {
@@ -325,10 +342,12 @@ export function nodeCompositorPorts(
         check: (row) => {
           checkSelection(row);
           checkLegacy(row);
-          check(row);
+          if (!pol.binding || row.ref !== pol.binding.label) check(row);
         },
         checkNames,
         checkRanges: (rows, entries) => {
+          if (pol.binding && typeof ld.planBinding(a, pol.lp, entries, pre.replay) !== "object")
+            rh.defer("plan transfer ledger changed");
           const rc: nr.RC = { ...ctxOf(ctx), entries };
           if (!p8.checkCap(rc, alternate)) nr.checkRanges(() => ({ ...rc, catalog }), rows, a);
         },
@@ -383,7 +402,9 @@ export function landCheckCmd(
     rh.checkInlineAvailable(ld.optStr(p.namespace, "available") ?? "");
     const invalid = nf.offersAssetsError(p.namespace, env);
     if (invalid !== undefined) return invalid;
-    const exitCode = p8.landCheckCmd({ ...p.namespace }, ports);
+    const exitCode = p8.landCheckCmd({ ...p.namespace }, ports, (a) =>
+      p8.planDiscovery(a, ports, (root) => nf.nodeCheckoutGit(env, root)),
+    );
     return { status: "handled", exitCode, stdout: lines.map((l) => `${l}\n`).join(""), stderr: "" };
   } catch (e) {
     const why = e instanceof rh.Defer ? e.message : rh.deferralReason(e);

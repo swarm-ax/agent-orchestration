@@ -73,7 +73,7 @@ export function orchCommand(
 
 const LAND_OPTIONS = (
   "ref risk repo repo_name base head available ledger assets catalog now adapter forge_state target " +
-  "write_receipt merge_method attestation operation receipt"
+  "write_receipt merge_method attestation operation receipt plan_ref"
 ).split(" ");
 
 /** `_land_check_command(a, *args, omit=omit)`. */
@@ -86,5 +86,7 @@ export const landCheckCommand = (
     a,
     "land-check",
     args,
-    LAND_OPTIONS.filter((name) => !omit.includes(name)),
+    LAND_OPTIONS.filter(
+      (name) => !omit.includes(name) && (name !== "plan_ref" || !omit.includes("adapter")),
+    ),
   );

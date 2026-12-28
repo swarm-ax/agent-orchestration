@@ -157,7 +157,12 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
   scope.checkRanges?.([...rounds.values()], entries);
   const invalidates = guard.createInvalidates({ ...target, targetRunIds: [...runs] });
   return (row) => {
-    if (invalidates(row) || sharesCap(p, row)) return true;
+    if (
+      invalidates(row) ||
+      sharesCap(p, row) ||
+      (typeof a["plan_ref"] === "string" && !guard.ALWAYS_IRRELEVANT_EVENTS.has(String(row.event)))
+    )
+      return true;
     // A structurally disjoint ref can still require Python in the Node preflight.
     if (!guard.ALWAYS_IRRELEVANT_EVENTS.has(String(row.event))) {
       const value = projectedValue(row);
@@ -233,7 +238,8 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
       }
     },
     persist: () => {
-      if (view && scope) guard.persistGovernanceSummaries(view.pending, env);
+      if (view && scope && scope.a["plan"] !== true)
+        guard.persistGovernanceSummaries(view.pending, env);
     },
     invalidate,
     ensureLoaded,
