@@ -178,6 +178,23 @@ class SqliteLock(unittest.TestCase):
             with self.assertRaises(PermissionError), ledger._sqlite_lock(self.path):
                 self.fail("vanished main lock database was accepted")
 
+    def test_open_lock_db_rejects_symlinked_sidecar_before_connecting(self):
+        target = os.path.join(os.path.dirname(self.path), "outside")
+        with open(target, "w", encoding="utf-8"):
+            pass
+
+        def fail_connect(*_args, **_kwargs):
+            self.fail("sqlite3.connect was called despite symlinked sidecar")
+
+        for suffix in ("-journal", "-wal", "-shm"):
+            sidecar = self.path + suffix
+            os.symlink(target, sidecar)
+            try:
+                with self.assertRaises(PermissionError):
+                    ledger._open_lock_db(fail_connect, self.path)
+            finally:
+                os.unlink(sidecar)
+
 
 if __name__ == "__main__":
     unittest.main()

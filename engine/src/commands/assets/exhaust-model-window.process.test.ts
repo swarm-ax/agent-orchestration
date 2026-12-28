@@ -1,11 +1,10 @@
 // Red/differential tests for Check #65 under-lock handled(1), `exhaust --model`, and `window:` (#618).
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import { runExhaust, type ExhaustEnv } from "./entry-k5.ts";
@@ -110,18 +109,57 @@ function runDiff(name: string, yaml: string, argv: readonly string[], localCatal
   }
 }
 
-const waitLine = (stream: NodeJS.ReadableStream, needle: string): Promise<void> =>
+const waitLine = (
+  child: ChildProcess,
+  stream: NodeJS.ReadableStream,
+  needle: string,
+  timeoutMs = 10_000,
+): Promise<void> =>
   new Promise((resolve, reject) => {
     let buf = "";
+    const cleanup = () => {
+      clearTimeout(timer);
+      stream.off("data", onData);
+      stream.off("error", onError);
+      child.off("error", onError);
+      child.off("close", onClose);
+    };
     const onData = (chunk: Buffer) => {
       buf += chunk.toString("utf8");
       if (buf.includes(needle)) {
-        stream.off("data", onData);
+        cleanup();
         resolve();
       }
     };
+    const onError = (err: Error) => {
+      cleanup();
+      reject(err);
+    };
+    const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
+      cleanup();
+      reject(
+        new Error(
+          `child closed (code=${String(code)}, signal=${String(signal)}) before ${JSON.stringify(needle)}; output=${JSON.stringify(buf)}`,
+        ),
+      );
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(
+        new Error(
+          `timed out after ${timeoutMs}ms waiting for ${JSON.stringify(needle)}; output=${JSON.stringify(buf)}`,
+        ),
+      );
+    }, timeoutMs);
+    timer.unref();
+    if (child.exitCode !== null || child.signalCode !== null) {
+      onClose(child.exitCode, child.signalCode);
+      return;
+    }
     stream.on("data", onData);
-    stream.once("error", reject);
+    stream.once("error", onError);
+    child.once("error", onError);
+    child.once("close", onClose);
   });
 
 const CODEX_GROUPS = `version: 1
@@ -231,32 +269,39 @@ withAssetsLock(target, () => {
   );
   let stopContender: (() => void) | undefined;
   try {
-    await waitLine(holder.stdout, "HELD\n");
+    await waitLine(holder, holder.stdout, "HELD\n");
     const contender = spawn(
       process.execPath,
       [
         "--input-type=module",
         "-e",
         `import { writeSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { runExhaust } from ${JSON.stringify(ENTRY_MOD)};
-import { nodeAssetsFileOps, resolveAssetsTarget } from ${JSON.stringify(TX_MOD)};
-const baseOps = nodeAssetsFileOps();
-const target = resolveAssetsTarget(process.argv[1]);
-let signaled = false;
-const ops = {
-  ...baseOps,
-  lstat: (path) => {
-    if (!signaled && path === target) {
-      signaled = true;
-      writeSync(2, "WAITING\\n");
+const origExec = DatabaseSync.prototype.exec;
+let sawBusy = false;
+DatabaseSync.prototype.exec = function (sql) {
+  try {
+    return origExec.call(this, sql);
+  } catch (err) {
+    const code =
+      typeof err === "object" && err !== null && "errcode" in err && typeof err.errcode === "number"
+        ? err.errcode & 255
+        : undefined;
+    if (
+      !sawBusy &&
+      (code === 5 || code === 6) &&
+      (sql === "BEGIN IMMEDIATE" || sql.startsWith("PRAGMA journal_mode="))
+    ) {
+      sawBusy = true;
+      writeSync(2, "BUSY\\n");
     }
-    return baseOps.lstat(path);
-  },
+    throw err;
+  }
 };
 const res = runExhaust(
   ["claude", "resets in 2h", "--run-id", "lk1", "--repo", "demo", "--assets", process.argv[1], "--now", ${JSON.stringify(NOW)}],
   ${JSON.stringify(sb.env)},
-  { ops },
 );
 process.stdout.write(JSON.stringify(res));`,
         sb.assets,
@@ -272,9 +317,9 @@ process.stdout.write(JSON.stringify(res));`,
     });
     const holderClosed = new Promise<number | null>((r) => holder.once("close", r));
     const contenderClosed = new Promise<number | null>((r) => contender.once("close", r));
-    // Wait until preflight has passed and the contender is entering lock K wait.
-    await waitLine(contender.stderr, "WAITING\n");
-    assert.equal(await Promise.race([contenderClosed, delay(50, "waiting")]), "waiting");
+    // Wait until preflight has passed and the contender actually hits SQLITE_BUSY on lock K.
+    await waitLine(contender, contender.stderr, "BUSY\n");
+    assert.equal(contender.exitCode, null);
     holder.stdin.end();
     const [hc, cc] = await Promise.all([holderClosed, contenderClosed]);
     assert.equal(hc, 0);
