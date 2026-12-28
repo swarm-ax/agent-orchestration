@@ -2190,7 +2190,21 @@
     "stage": 4
   },
   {
-    "args": ["land-check", "--ref", "github.com/maintainers/orchard#7", "--target", "github.com/maintainers/orchard#7", "--risk", "low", "--plan-ref", "item-7", "--adapter", "github", "--write-receipt", "{box}/receipt.json"],
+    "args": [
+      "land-check",
+      "--ref",
+      "github.com/maintainers/orchard#7",
+      "--target",
+      "github.com/maintainers/orchard#7",
+      "--risk",
+      "low",
+      "--plan-ref",
+      "item-7",
+      "--adapter",
+      "github",
+      "--write-receipt",
+      "{box}/receipt.json"
+    ],
     "expect": "deferred: flag needs argparse",
     "stage": 4
   },
