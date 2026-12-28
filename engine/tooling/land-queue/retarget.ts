@@ -2,14 +2,20 @@ import { cascadeDescendants } from "./admission.ts";
 import { GitHubError, type GitHub } from "./github.ts";
 import { writeWalCas, type ActiveWal, type WalPull } from "./state.ts";
 import type { Descendant, PullSnapshot } from "./types.ts";
-type Retargeter = Pick<GitHub, "retarget">;
+type Retargeter = Pick<GitHub, "pull" | "retarget">;
 type Outcome = { ok: boolean; failedPr?: number; cascaded?: Descendant[] };
 type Retargeted = Outcome & { wal: ActiveWal; refSha: string };
-export async function restoreRetargets(github: Retargeter, pulls: WalPull[]): Promise<void> {
-  const moved = pulls.filter((pull) => pull.retargeted);
-  const results = await Promise.allSettled(
-    moved.map((pull) => github.retarget(pull.number, pull.originalBase)),
-  );
+export async function restoreRetargets(
+  github: Retargeter,
+  pulls: WalPull[],
+  defaultBranch: string,
+): Promise<void> {
+  const restore = async ({ number, originalBase }: WalPull) => {
+    const live = await github.pull(number);
+    if (live.state === "OPEN" && live.baseRef === defaultBranch)
+      await github.retarget(number, originalBase);
+  };
+  const results = await Promise.allSettled(pulls.filter((pull) => pull.retargeted).map(restore));
   const errors = results.flatMap((r) => (r.status === "rejected" ? [r.reason as unknown] : []));
   if (errors.length > 0) throw new AggregateError(errors, "failed to restore retargets");
 }
@@ -43,8 +49,12 @@ export async function retargetBeforePush(
       applied.push(pull);
     } catch (error) {
       const rejected = error instanceof GitHubError && error.status === 422;
-      if (rejected && "external" in pull) continue;
-      await restoreRetargets(github, rejected ? applied : [...applied, pull]);
+      if (rejected && pull.external) {
+        pull.retargeted = false;
+        refSha = writeWal(repo, remote, wal, refSha);
+        continue;
+      }
+      await restoreRetargets(github, [...applied, pull], defaultBranch);
       if (!rejected) throw error;
       wal = { ...wal, pulls: pulls.map((item) => ({ ...item, retargeted: false })) };
       refSha = writeWal(repo, remote, wal, refSha);

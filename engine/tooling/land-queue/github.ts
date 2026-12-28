@@ -1,7 +1,10 @@
+import { redact } from "./git-ops.ts";
 import { DEFAULT_CONFIG as CONFIG, type PullSnapshot } from "./types.ts";
 type Options = Record<"repo" | "token", string> &
   Partial<{
     transport: (url: string, init: RequestInit) => Promise<Response>;
+    sleep: (ms: number) => Promise<unknown>;
+    now: () => number;
     retryBudgetMs: number;
     baseDelayMs: number;
   }>;
@@ -23,7 +26,6 @@ const FIELDS = `number title body state isDraft isFork:isCrossRepository headSha
 headRef:headRefName baseRef:baseRefName labels(first:100){nodes{name}}
 reviewThreads(first:100){${PAGE} nodes{isResolved}}
 timelineItems(last:100,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt label{name}}}}`;
-const ACTIVE = ["queued", "in_progress", "waiting", "pending", "requested"];
 const OPEN = `pullRequests(states:OPEN,first:50,after:$after){${PAGE} nodes{${FIELDS}}}`;
 const inRepo = (vars: string, body: string) =>
   `query($owner:String!,$name:String!,${vars}){repository(owner:$owner,name:$name){${body}}}`;
@@ -41,8 +43,23 @@ function snapshot({ labels, reviewThreads, timelineItems, ...pull }: Node): Pull
     queuedAt: Date.parse(queued?.createdAt ?? ""),
   };
 }
+function retryHint(response: Response, detail: string, now: number): number | undefined {
+  const { status, headers } = response;
+  const spent = headers.get("x-ratelimit-remaining") === "0";
+  const after = headers.get("retry-after");
+  const told = after !== null || spent || /rate limit/iu.test(detail);
+  const limited = status === 429 || (status === 403 && told);
+  if (status < 500 && !limited) return undefined;
+  if (after !== null)
+    return /^\d+$/u.test(after) ? Number(after) * 1000 : Date.parse(after) - now || 0;
+  if (spent) return Number(headers.get("x-ratelimit-reset")) * 1000 - now || 0;
+  return /secondary rate/iu.test(detail) ? 60_000 : 0;
+}
 function build(options: Options) {
   const { repo, token, transport = fetch, retryBudgetMs = 240_000, baseDelayMs = 1000 } = options;
+  const { now = Date.now } = options;
+  const sleep = options.sleep ?? ((ms: number) => new Promise((done) => setTimeout(done, ms)));
+  const clean = (text: string) => redact(text.replaceAll(token, "***")).slice(0, 500);
   const [owner, name] = repo.split("/");
   const api = `/repos/${repo}`;
   const cache = new Map<string, { etag: string; data: unknown }>();
@@ -51,12 +68,15 @@ function build(options: Options) {
     const cached = verb === "GET" ? cache.get(url) : undefined;
     const headers = { accept: "application/vnd.github+json", authorization: `Bearer ${token}` };
     if (cached) Object.assign(headers, { "if-none-match": cached.etag });
-    for (let waited = 0, delay = baseDelayMs; ; waited += delay, delay += Math.min(delay, 3e4)) {
+    const deadline = now() + retryBudgetMs;
+    for (let delay = baseDelayMs; ; delay = Math.min(2 * delay, 30_000)) {
       let status = 0;
       let detail: string;
+      let hint: number | undefined = 0;
       try {
         const init = { method: verb, headers, body: body ? JSON.stringify(body) : null };
-        const response = await transport(url, { ...init, signal: AbortSignal.timeout(30_000) });
+        const left = Math.max(0, Math.min(30_000, deadline - now()));
+        const response = await transport(url, { ...init, signal: AbortSignal.timeout(left) });
         if (response.status === 304 && cached) return cached.data as T;
         detail = await response.text();
         ({ status } = response);
@@ -66,15 +86,15 @@ function build(options: Options) {
           if (verb === "GET" && etag !== null) cache.set(url, { etag, data });
           return data as T;
         }
+        hint = retryHint(response, detail, now());
       } catch (error) {
-        [detail, status] = [String(error), 0];
+        [detail, status, hint] = [String(error), 0, 0];
       }
-      const fatal = status !== 0 && status !== 429 && status < 500;
-      if (!retry || fatal || waited + delay > retryBudgetMs) {
-        const safe = detail.replaceAll(token, "***").slice(0, 500);
-        throw new GitHubError(status, `GitHub ${verb} ${path} failed (${status}): ${safe}`);
-      }
-      await new Promise((done) => setTimeout(done, delay));
+      const summary = `GitHub ${verb} ${path} failed (${status}): ${clean(detail)}`;
+      const wait = Math.max(delay, hint ?? 0);
+      const give = !retry || hint === undefined || wait >= deadline - now();
+      if (!give) await sleep(wait);
+      if (give || now() >= deadline) throw new GitHubError(status, summary);
     }
   }
   async function query<T>(text: string, variables: object): Promise<T> {
@@ -82,19 +102,35 @@ function build(options: Options) {
     type Result = { data?: { repository: T }; errors?: unknown };
     const result = await request<Result>("POST", "/graphql", body, true);
     if (result.errors === undefined && result.data) return result.data.repository;
-    throw new Error(`GitHub GraphQL failed: ${JSON.stringify(result.errors).slice(0, 500)}`);
+    throw new Error(`GitHub GraphQL failed: ${clean(JSON.stringify(result.errors ?? "no data"))}`);
   }
   const workflowPath = (file: string, leaf: string) =>
     `${api}/actions/workflows/${encodeURIComponent(file)}/${leaf}`;
-  type Target = [workflow: string, ref: string, headSha: string, sinceMs?: number];
-  type Dispatch = [workflow: string, ref: string, headSha: string, inputs: object, since?: number];
-  async function findDispatchedRun(...[file, ref, sha, since = Date.now() - 300_000]: Target) {
-    const search = `event=workflow_dispatch&branch=${encodeURIComponent(ref)}&head_sha=${sha}`;
-    type Runs = { workflow_runs: { id: number; created_at: string; status: string }[] };
-    const found = await request<Runs>("GET", workflowPath(file, `runs?${search}&per_page=20`));
-    return found.workflow_runs.find(
-      (run) => ACTIVE.includes(run.status) || Date.parse(run.created_at) >= since,
-    )?.id;
+  async function search<T>(path: string, match: (row: T) => boolean, cap: number) {
+    for (let page = 1; page <= cap; page++) {
+      type Body = T[] | { workflow_runs: T[] };
+      const body = await request<Body>("GET", `${path}per_page=100&page=${page}`);
+      const rows = Array.isArray(body) ? body : body.workflow_runs;
+      const found = rows.find(match);
+      if (found !== undefined || rows.length < 100) return found;
+    }
+    throw new Error(`GitHub GET ${path} exceeded ${cap} pages`);
+  }
+  type Match = { batchId?: string; headSha?: string; sinceMs?: number };
+  type Run = Record<"created_at" | "head_sha", string> &
+    Partial<Record<"display_title" | "name", string>> & { id: number };
+  async function findDispatchedRun(file: string, ref: string, match: Match) {
+    const { batchId, headSha, sinceMs = now() - 300_000 } = match;
+    const since = Math.floor(sinceMs / 1000) * 1000;
+    const created = `>=${new Date(since).toISOString()}`;
+    const filters = new URLSearchParams({ event: "workflow_dispatch", branch: ref, created });
+    const named = (title: string) => title.split(/[^\w.-]+/u).filter(Boolean);
+    const matches = (run: Run) =>
+      Date.parse(run.created_at) >= since &&
+      (batchId === undefined
+        ? run.head_sha === headSha
+        : named(run.display_title ?? run.name ?? "").includes(batchId));
+    return (await search(workflowPath(file, `runs?${filters}&`), matches, 5))?.id;
   }
   const patch = (number: number, body: object) => request("PATCH", `${api}/pulls/${number}`, body);
   const tolerate =
@@ -106,8 +142,8 @@ function build(options: Options) {
   const remove = (path: string) => request("DELETE", path).catch(tolerate(404, "does not exist"));
   return {
     findDispatchedRun,
-    async dispatchWorkflow(...[file, ref, sha, inputs, since]: Dispatch) {
-      const existing = await findDispatchedRun(file, ref, sha, since);
+    async dispatchWorkflow(file: string, ref: string, match: Match, inputs: object) {
+      const existing = await findDispatchedRun(file, ref, match);
       if (existing === undefined)
         await request("POST", workflowPath(file, "dispatches"), { ref, inputs });
       return existing;
@@ -135,11 +171,8 @@ function build(options: Options) {
     async commentFailure(number: number, dedupeKey: string, body: string): Promise<boolean> {
       const marker = `<!-- ao-land-failure: ${dedupeKey} -->`;
       const path = `${api}/issues/${number}/comments`;
-      for (let page = 1, size = 100; size === 100; page++) {
-        const found = await request<{ body: string }[]>("GET", `${path}?per_page=100&page=${page}`);
-        if (found.some((comment) => comment.body.includes(marker))) return false;
-        size = found.length;
-      }
+      const seen = (comment: { body: string }) => comment.body.includes(marker);
+      if ((await search(`${path}?`, seen, 50)) !== undefined) return false;
       await request("POST", path, { body: body.includes(marker) ? body : `${marker}\n${body}` });
       return true;
     },

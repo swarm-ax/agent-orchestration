@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   deadlines,
@@ -12,6 +13,7 @@ import {
   isAncestor,
   pushAtomicLand,
   pushCandidate,
+  redact,
 } from "./git-ops.ts";
 import {
   clearWalCas,
@@ -121,22 +123,22 @@ void test("reconciles the three crash states", (t) => {
 });
 
 void test("lands atomically and deletes the candidate branch", (t) => {
-  const { repo, candidate, remoteRef } = fixture(t);
+  const { repo, base, candidate, remoteRef } = fixture(t);
   pushCandidate(repo, "origin", candidate, "land/b1");
   assert.equal(remoteRef("refs/heads/land/b1"), candidate);
-  pushAtomicLand(repo, "origin", candidate, "main", "land/b1");
+  pushAtomicLand(repo, "origin", candidate, base, "main", "land/b1");
   assert.equal(remoteRef("refs/heads/main"), candidate);
   assert.equal(remoteRef("refs/heads/land/b1"), "");
   deleteRemoteBranch(repo, "origin", "land/b1");
 });
 
 void test("leaves both refs untouched when main moved concurrently", (t) => {
-  const { run, repo, clone, commit, candidate, remoteRef } = fixture(t);
+  const { run, repo, clone, commit, base, candidate, remoteRef } = fixture(t);
   pushCandidate(repo, "origin", candidate, "land/b1");
   const other = clone("two");
   const moved = commit(other, "outside");
   run(other, "push", "-q", "origin", "main");
-  assert.throws(() => pushAtomicLand(repo, "origin", candidate, "main", "land/b1"));
+  assert.throws(() => pushAtomicLand(repo, "origin", candidate, base, "main", "land/b1"));
   assert.equal(remoteRef("refs/heads/main"), moved);
   assert.equal(remoteRef("refs/heads/land/b1"), candidate);
   deleteRemoteBranch(repo, "origin", "land/b1");
@@ -176,6 +178,100 @@ void test("keeps requeue counts when a finished batch goes idle and into the nex
   assert.deepEqual(read.wal.requeueCounts, requeueCounts);
   writeWalCas(repo, "origin", { ...wal, requeueCounts: read.wal.requeueCounts }, idle);
   assert.deepEqual(readWal(repo, "origin").wal?.requeueCounts, requeueCounts);
-  const partial = { ...wal, batchId: null };
+  const partial = { ...wal, batchId: null } as unknown as ActiveWal;
   assert.throws(() => writeWalCas(repo, "origin", partial, idle), /invalid/u);
+});
+
+void test("refuses to land when main advanced inside the candidate history", (t) => {
+  const { run, repo, commit, base, candidate, remoteRef } = fixture(t);
+  const tip = commit(repo, "second");
+  pushCandidate(repo, "origin", tip, "land/b1");
+  run(repo, "push", "-q", "origin", `${candidate}:refs/heads/main`);
+  const land = (sha: string, expected: string) =>
+    pushAtomicLand(repo, "origin", sha, expected, "main", "land/b1");
+  assert.throws(() => land(tip, base), /stale info|rejected/u);
+  assert.equal(remoteRef("refs/heads/main"), candidate);
+  assert.equal(remoteRef("refs/heads/land/b1"), tip);
+  assert.throws(() => land(base, tip), /does not descend/u);
+  assert.throws(() => land(tip, "main"), /does not descend/u);
+  run(repo, "push", "-qf", "origin", `${base}:refs/heads/main`);
+  land(tip, base);
+  assert.equal(remoteRef("refs/heads/main"), tip);
+  assert.equal(remoteRef("refs/heads/land/b1"), "");
+});
+
+void test("never exposes URL credentials from a failed git command", (t) => {
+  const { repo, candidate } = fixture(t);
+  assert.equal(redact("https://user:pa@ss@host/o/r@v1"), "https://***@host/o/r@v1");
+  assert.equal(redact("Bearer abc.def github_pat_1A ghs_2B x-access-token:3C"), "*** *** *** ***");
+  const url = "https://x-access-token:SYNTH_SECRET_999@127.0.0.1:1/repo.git";
+  assert.throws(
+    () => pushCandidate(repo, url, candidate, "land/b1"),
+    (error: Error) => {
+      const exposed = JSON.stringify([error.message, error.stack, Object.entries(error)]);
+      assert.ok(!exposed.includes("SYNTH_SECRET_999"), exposed);
+      return /\*\*\*@127\.0\.0\.1/u.test(error.message);
+    },
+  );
+});
+
+void test("refuses to reconcile in a shallow clone", (t) => {
+  const { run, repo, commit, candidate, wal } = fixture(t);
+  const tip = commit(repo, "tip");
+  run(repo, "push", "-q", "origin", "main");
+  assert.equal(reconcileWal(repo, tip, wal).kind, "already-landed");
+  const shallow = join(repo, "..", "shallow");
+  const origin = pathToFileURL(join(repo, "..", "remote.git")).href;
+  run(repo, "clone", "-q", "--depth=1", origin, shallow);
+  assert.equal(wal.candidateSha, candidate);
+  assert.throws(() => reconcileWal(shallow, tip, wal), /shallow repository/u);
+});
+
+void test("rejects WAL state outside the schema", (t) => {
+  const { repo, wal, remoteRef } = fixture(t);
+  const [first] = wal.pulls;
+  const invalid: unknown[] = [
+    { ...wal, tempBranch: "land/.." },
+    { ...wal, tempBranch: "land/x.lock" },
+    { ...wal, tempBranch: "land/x." },
+    { ...wal, tempBranch: ["land/b1"] },
+    { ...wal, batchId: "" },
+    { ...wal, pulls: [{ ...first, number: 0 }] },
+    { ...wal, pulls: [{ ...first, originalBase: 123 }] },
+    { ...wal, pulls: [{ ...first, external: "yes" }] },
+    { ...wal, pulls: [null] },
+    { ...wal, validationRunId: null },
+    { ...wal, requeueCounts: JSON.parse('{"__proto__": 1}') as unknown },
+    { ...wal, requeueCounts: { constructor: 1 } },
+    { ...wal, requeueCounts: [1] },
+    { ...idleWal(wal), baseSha: wal.baseSha },
+    { ...idleWal(wal), pulls: wal.pulls },
+  ];
+  for (const state of invalid)
+    assert.throws(
+      () => writeWalCas(repo, "origin", state as ActiveWal, null),
+      /invalid/u,
+      JSON.stringify(state),
+    );
+  assert.equal(remoteRef("refs/ao-queue/state"), "");
+  const valid = { ...wal, requeueCounts: { [`1:${wal.candidateSha}`]: 0 } };
+  writeWalCas(repo, "origin", valid, null);
+  assert.deepEqual(readWal(repo, "origin").wal, valid);
+});
+
+void test("calls no API for a lookalike origin", (t) => {
+  const { run, repo } = fixture(t);
+  run(repo, "remote", "set-url", "origin", "https://mirror-github.com/o/r.git");
+  const stub = "globalThis.fetch=async()=>{process.stderr.write('API CALL');process.exit(9)}";
+  const env: NodeJS.ProcessEnv = { ...process.env, GH_TOKEN: "synthetic" };
+  delete env["GITHUB_REPOSITORY"];
+  const cli = fileURLToPath(new URL("./cli.ts", import.meta.url));
+  const result = spawnSync(
+    process.execPath,
+    ["--import", `data:text/javascript,${stub}`, cli, "withdraw", "1"],
+    { cwd: repo, env, encoding: "utf8", timeout: 30_000 },
+  );
+  assert.ok(!result.stderr.includes("API CALL"), result.stderr);
+  assert.match(result.stderr, /set GITHUB_REPOSITORY/u);
+  assert.equal(result.status, 2);
 });

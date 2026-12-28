@@ -1,25 +1,36 @@
 import { execFileSync } from "node:child_process";
 export const deadlines = { fetchMs: 60_000, pushMs: 120_000 };
+const SECRETS =
+  /(?<=:\/\/)[^/\s]+(?=@)|x-access-token:[^@\s'"]+|gh[pousr]_\w+|github_pat_\w+|Bearer [^\s'"]+/gu;
+export const redact = (text: string): string => text.replaceAll(SECRETS, "***");
+export const isSha = (value: unknown): boolean =>
+  typeof value === "string" && /^[0-9a-f]{40}$/u.test(value);
 export function git(repo: string, args: string[], input?: string): string {
   const low = { GIT_HTTP_LOW_SPEED_LIMIT: "1", GIT_HTTP_LOW_SPEED_TIME: "60" };
-  return execFileSync("git", ["--no-replace-objects", ...args], {
-    cwd: repo,
-    encoding: "utf8",
-    input,
-    stdio: "pipe",
-    timeout: args[0] === "push" ? deadlines.pushMs : deadlines.fetchMs,
-    maxBuffer: 16 * 1024 * 1024,
-    env: { ...process.env, ...low, GIT_TERMINAL_PROMPT: "0" },
-  }).trim();
+  try {
+    return execFileSync("git", ["--no-replace-objects", ...args], {
+      cwd: repo,
+      encoding: "utf8",
+      input,
+      stdio: "pipe",
+      timeout: args[0] === "push" ? deadlines.pushMs : deadlines.fetchMs,
+      maxBuffer: 16 * 1024 * 1024,
+      env: { ...process.env, ...low, GIT_TERMINAL_PROMPT: "0" },
+    }).trim();
+  } catch (error) {
+    const { message, status } = error as Error & { status?: number };
+    throw Object.assign(new Error(redact(message)), { status });
+  }
 }
+export const isShallow = (repo: string): boolean =>
+  git(repo, ["rev-parse", "--is-shallow-repository"]) !== "false";
 export function hasCommit(repo: string, sha: string): boolean {
   return git(repo, ["cat-file", "--batch-check"], sha).split(" ")[1] === "commit";
 }
 type Shas = string[];
 export function fetchBaseAndHeads(repo: string, remote: string, base: string, shas: Shas): string {
-  const shallow = git(repo, ["rev-parse", "--is-shallow-repository"]) !== "false";
   const tracking = `refs/remotes/${remote}/${base}`;
-  const flags = ["--no-tags", ...(shallow ? ["--unshallow"] : [])];
+  const flags = ["--no-tags", ...(isShallow(repo) ? ["--unshallow"] : [])];
   git(repo, ["fetch", ...flags, "--", remote, `+refs/heads/${base}:${tracking}`, ...shas]);
   const missing = shas.find((sha) => !hasCommit(repo, sha));
   if (missing !== undefined) throw new Error(`head ${missing} is not a fetched commit`);
@@ -29,10 +40,13 @@ export function pushCandidate(repo: string, remote: string, sha: string, branch:
   git(repo, ["push", "--", remote, `${sha}:refs/heads/${branch}`]);
 }
 export function pushAtomicLand(
-  ...[repo, remote, sha, main, temp]: [string, string, string, string, string]
+  ...[repo, remote, sha, base, main, temp]: [string, string, string, string, string, string]
 ): void {
+  if (!isSha(sha) || !isSha(base) || !isAncestor(repo, base, sha))
+    throw new Error(`refusing to land ${sha}: it does not descend from base ${base}`);
+  const lease = `--force-with-lease=refs/heads/${main}:${base}`;
   const refs = [`${sha}:refs/heads/${main}`, `:refs/heads/${temp}`];
-  git(repo, ["push", "--atomic", "--", remote, ...refs]);
+  git(repo, ["push", "--atomic", lease, "--", remote, ...refs]);
 }
 export function isAncestor(repo: string, ancestor: string, descendant: string): boolean {
   try {
