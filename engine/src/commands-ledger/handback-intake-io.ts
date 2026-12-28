@@ -2,6 +2,8 @@
  * Ledger read/write helpers for `handback-intake.ts`: active-receipt window scanning,
  * deduplication lookup, row serialization, and locked append.
  */
+import { lstatSync } from "node:fs";
+
 import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
 import { refIdentity } from "../commands/ledger/attempt.ts";
 import { ledgerLines } from "../commands/ledger/reader.ts";
@@ -129,6 +131,18 @@ function buildRow(
   return `${JSON.stringify(row)}\n`;
 }
 
+function checkReceiptsDir(path: string): void {
+  let info: ReturnType<typeof lstatSync> | undefined;
+  try {
+    info = lstatSync(path, { throwIfNoEntry: false });
+  } catch {
+    deferNow("receipt directory cannot be examined");
+  }
+  if (!info) return;
+  if (!info.isDirectory() || (info.mode & 0o777) !== 0o700)
+    deferNow("receipt directory is not a private directory");
+}
+
 export type CommittedReceipt = { result: IntakeResult; summary: string };
 
 export function commitReceipt(
@@ -140,6 +154,7 @@ export function commitReceipt(
   ref: string,
   seal: { key: string; version: string },
 ): CommittedReceipt {
+  checkReceiptsDir(`${target.ledger}.receipts`);
   appendPreflight(target.real);
   prepareHostId(vars);
   let committed: CommittedReceipt | undefined;

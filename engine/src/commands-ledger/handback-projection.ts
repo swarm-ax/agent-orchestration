@@ -6,11 +6,16 @@ import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
-import { archivesOf, ledgerLines, located } from "../commands/ledger/reader.ts";
+import { ledgerLines, located, suffixesOf } from "../commands/ledger/reader.ts";
 import type { Manifest } from "../index-store/cursor.ts";
+import { checkCacheDir, isPrivateFile } from "../index-store/in-process-guards.ts";
 import { queryInProcessProjection } from "../index-store/in-process.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { deferNow } from "./types.ts";
+
+const DECISION_ARCHIVE = pythonRegex(String.raw`^\.(?:archive|rollup)-[0-9]{16}\Z`);
+const USAGE_ARCHIVE = pythonRegex(String.raw`^\.usage\.jsonl\.(?:archive|rollup)-[0-9]{16}\Z`);
 
 function cacheDirFor(
   ledger: string,
@@ -29,20 +34,32 @@ function cacheDirFor(
   return join(base, "agent-orchestration", "ledger", hash, "v1");
 }
 
+function segmentSuffixes(real: string): string[] {
+  const suffixes = suffixesOf(real);
+  const decision = suffixes.filter((s) => DECISION_ARCHIVE.test(s)).sort();
+  const usage = suffixes.filter((s) => USAGE_ARCHIVE.test(s)).sort();
+  return [
+    ...decision,
+    "",
+    ...usage,
+    ...(suffixes.includes(".usage.jsonl") ? [".usage.jsonl"] : []),
+    ...(suffixes.includes(".order") ? [".order"] : []),
+  ];
+}
+
 function ledgerManifest(ledger: string): Manifest | undefined {
   const real = located(ledger, () => deferNow("the ledger cannot be reached"));
   if (real === undefined) return [];
-  const archives = archivesOf(real);
   const files: Manifest = [];
-  for (const path of [...archives, real]) {
-    const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  for (const suffix of segmentSuffixes(real)) {
+    const stat = lstatSync(real + suffix, { bigint: true, throwIfNoEntry: false });
     if (!stat) {
-      if (path !== real) return undefined;
+      if (suffix !== "") return undefined;
       continue;
     }
     if (!stat.isFile() || stat.nlink !== 1n) return undefined;
     files.push({
-      suffix: path.slice(real.length),
+      suffix,
       dev: String(stat.dev),
       ino: String(stat.ino),
       size: Number(stat.size),
@@ -52,17 +69,23 @@ function ledgerManifest(ledger: string): Manifest | undefined {
   return files;
 }
 
+function hasCurrentPointer(cacheDir: string): boolean {
+  if (checkCacheDir(cacheDir) !== null) return false;
+  const ptr = lstatSync(join(cacheDir, "current"), { throwIfNoEntry: false });
+  return ptr !== undefined && isPrivateFile(ptr) && ptr.size > 0 && ptr.size <= 1024;
+}
+
 function projectedRows(
   ledger: string,
   vars: Readonly<Record<string, string | undefined>>,
   ref: string,
 ): string[] | undefined {
   const cacheDir = cacheDirFor(ledger, vars);
-  if (cacheDir === undefined) return undefined;
+  if (cacheDir === undefined || !hasCurrentPointer(cacheDir)) return undefined;
   const files = ledgerManifest(ledger);
   if (files === undefined || files.length === 0) return undefined;
   const result = queryInProcessProjection(
-    { ledger, cacheDir, files },
+    { ledger, cacheDir, files, refresh: false },
     { kind: "ref", key: cleanRef(ref) },
   );
   if (result.status !== "ok") return undefined;
