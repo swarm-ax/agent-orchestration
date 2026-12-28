@@ -106,7 +106,10 @@ function ownPick(
 }
 
 function plainHistory(row: PlainObject, repo: string, aliases?: Aliases): boolean {
-  const rowRepo = aliases === undefined ? row.repo : aliasRepo(row.repo, aliases);
+  const rowRepo =
+    aliases === undefined || row.event === "implementation"
+      ? row.repo
+      : aliasRepo(row.repo, aliases);
   return rowRepo === repo && !hasParentLink(row) && !CONTROLS.some((field) => Boolean(row[field]));
 }
 
