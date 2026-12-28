@@ -14,7 +14,7 @@ import {
   selectHold,
   type SelectInputs,
 } from "./select-early.ts";
-import { saveArchiveCache } from "./select-ledger.ts";
+import { saveArchiveCache, withArchiveMemo } from "./select-ledger.ts";
 import { rankOverride, rankTracked, type SelectOverride } from "./tracked-override.ts";
 import {
   action,
@@ -160,14 +160,16 @@ export function selectReviewer(
   env: RoutingEnv,
   refresh?: () => { call: ReviewerCall } | { done: RoutingResult },
 ): RoutingResult {
-  try {
-    return attemptSelect(call, env, 0);
-  } catch (error) {
-    if (!isConflict(error)) throw error;
-    env.selectHooks?.onReload?.();
-    const next = refresh?.();
-    return next !== undefined && "done" in next
-      ? next.done
-      : attemptSelect(next?.call ?? call, env, 1);
-  }
+  return withArchiveMemo(() => {
+    try {
+      return attemptSelect(call, env, 0);
+    } catch (error) {
+      if (!isConflict(error)) throw error;
+      env.selectHooks?.onReload?.();
+      const next = refresh?.();
+      return next !== undefined && "done" in next
+        ? next.done
+        : attemptSelect(next?.call ?? call, env, 1);
+    }
+  });
 }

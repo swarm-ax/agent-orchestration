@@ -13,6 +13,7 @@ import {
   prepareReceiptInput,
   readReceipt,
   receiptAssets,
+  withArchiveMemo,
 } from "./receipt-lookup.ts";
 import {
   action,
@@ -148,7 +149,8 @@ export function runDispatchCheck(
       [...valued, ...finalFlags],
       ["--resumed", "--final-review", "--full"],
     );
-    if (args.flags.has("--selection")) return selectionRefusal(args, env, hooks);
+    if (args.flags.has("--selection"))
+      return withArchiveMemo(() => selectionRefusal(args, env, hooks));
     if (
       [...args.flags.keys()].some(
         (name) => name !== "--ref" && name !== "--expected" && name !== "--full",

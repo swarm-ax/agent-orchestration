@@ -12,12 +12,14 @@ import {
   legacyRef,
   loadArchiveSummaries,
   persistArchiveSummaries,
+  withArchiveMemo,
   type LedgerSummarySpec,
   type PendingArchiveWrite,
 } from "../host/ledger-cache.ts";
 import { parseEntryLine, RETAINED, retention, type Row } from "../host/ledger.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
+export { withArchiveMemo };
 export type { PendingArchiveWrite, Row };
 
 /**

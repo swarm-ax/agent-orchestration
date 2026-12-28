@@ -593,6 +593,7 @@ for (const name of [...mutations, ...tails.keys()]) {
     if (name.startsWith("L16")) {
       assert.ok(result.status === "handled" && result.exitCode === 0, JSON.stringify(result));
       assert.equal(scans, 1);
-    } else assert.equal(scans, 2, JSON.stringify(result));
+      // The rebuild opens an emptied ledger but has no bytes to read from it.
+    } else assert.equal(scans, name === "L1 empty" ? 1 : 2, JSON.stringify(result));
   });
 }

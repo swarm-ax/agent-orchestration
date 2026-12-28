@@ -114,6 +114,26 @@ if (!seen.includes('"n":2')) throw new Error("scanLedger read mismatch");
 appendFileSync(ledger, '{"event":"usage","n":3}\n');
 if (!rOk.verify({ invalidates: inv })) throw new Error("L16 native verify failed");
 
+const rMid = createLedgerRecorder();
+rMid.scanLedger(ledger, (v) => {
+  for (const _ of v.readActiveChunks()) appendFileSync(ledger, '{"event":"usage","n":4}\n');
+});
+if (!rMid.verify({ invalidates: inv })) throw new Error("append during scan: native verify failed");
+const long = join(dir, "long-ledger.jsonl");
+writeFileSync(long, '{"event":"usage","n":1}\n'.repeat(100_000));
+for (const relevant of [false, true]) {
+  const rLong = createLedgerRecorder();
+  rLong.scanLedger(long, (v) => {
+    for (const _ of v.readActiveChunks()) {
+      // drain
+    }
+  });
+  const row = relevant ? "review-cap" : "usage";
+  appendFileSync(long, `{"event":"${row}","repo":"orchard","ref":"github.com/acme/orchard#7"}\n`);
+  if (rLong.verify({ invalidates: inv }) === relevant)
+    throw new Error(`sampled prefix: native verify answered ${relevant} for ${row}`);
+}
+
 const fd = openSync(ledger, "r+");
 ftruncateSync(fd, 0);
 closeSync(fd);

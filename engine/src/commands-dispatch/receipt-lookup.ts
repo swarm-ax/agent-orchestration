@@ -9,6 +9,7 @@ import {
   createReadJournal,
   loadDispatchLedger,
   watchDispatchInputs,
+  withArchiveMemo,
   type DispatchLedgerView,
   type LedgerEntry,
   type ReadJournal,
@@ -16,6 +17,8 @@ import {
 import { requireNoPause } from "./pause-check.ts";
 import { isAscii, isPrintable, isProviderModelEffort, pyStrip, serviceTiers } from "./pycompat.ts";
 import { deferNow, type DispatchEnv, type DispatchHooks } from "./result.ts";
+
+export { withArchiveMemo };
 
 const roles = ["implementer", "reviewer", "orchestrator"];
 const complexities = ["trivial", "standard", "hard", "frontier"];
