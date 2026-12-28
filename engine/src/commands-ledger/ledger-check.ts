@@ -93,7 +93,10 @@ export function runLedgerCheck(argv: readonly string[], env: LedgerEnv): LedgerC
     const folder = dirname(resolve(env.cwd, env.assetsPath));
     const lock = join(folder, `ledger.jsonl${LEDGER_LOCK}`);
     const lockAbsent = isAbsent(lock);
+    if (repoArg !== "" && (env.env === undefined || !PLAIN_REPO.test(repoArg)))
+      deferNow("repository scope needs Python");
     if (env.env === undefined || (lockAbsent && isAbsent(join(folder, "ledger.jsonl")))) {
+      if (repoArg !== "") deferNow("repository scope needs Python");
       requireEmptySandbox(env);
       return handled(0, ["ok: no ledger gaps found"]);
     }
@@ -108,6 +111,8 @@ export function runLedgerCheck(argv: readonly string[], env: LedgerEnv): LedgerC
     } = auditedFolder(env, env.env, lock, lockAbsent, repoArg);
     const lines = auditLines(dir, now, flags.has("--full"), options);
     if (needsLock && lockAbsent) {
+      if ((lstatSync(real, { throwIfNoEntry: false })?.size ?? 0) >= rotateAt)
+        deferNow("ledger needs rotation");
       holdingLockDb(real + LEDGER_LOCK, () => {
         if ((lstatSync(real, { throwIfNoEntry: false })?.size ?? 0) >= rotateAt)
           deferNow("ledger needs rotation");

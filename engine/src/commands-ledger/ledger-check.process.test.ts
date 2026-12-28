@@ -109,6 +109,11 @@ const handled: [string, string[], Setup][] = [
     ["--repo", "app", ...NOW],
     ledger(CLEAN, { "plans/p.threads.json": "{not json" }),
   ],
+  [
+    "repo reports invalid schema snapshot matching repo",
+    ["--repo", "app", ...NOW],
+    ledger(CLEAN, { "plans/p.threads.json": '{"repo":"app","threads":null}' }),
+  ],
   ["gaps with the wall clock", [], ledger(GAPS)],
   ["a daily drop", NOW, ledger(daily(40, 3))],
   ["a daily drop below the baseline", NOW, ledger(daily(19, 0))],
@@ -166,6 +171,8 @@ const deferred: [string, string[], Setup][] = [
   ["ledger", ["--ledger", "l.jsonl"], ledger(CLEAN)],
   ["naive now", ["--now", "2026-01-02T12:00:00"], ledger(CLEAN)],
   ["repo path needs Python", ["--repo", "org/app"], ledger(CLEAN)],
+  ["repo path without ledger defers", ["--repo", "org/app"], { home: {}, lock: false }],
+  ["repo without ledger defers", ["--repo", "app"], { home: {}, lock: false }],
   [
     "no lock yet with torn line defers without writing",
     [],

@@ -133,7 +133,7 @@ export function snapshotAttempts(
     if (repoFilter !== undefined && !matchesRepoFilter(data, repoKey, repoFilter)) continue;
     const snap = parseSnapshot(data);
     if (snap === undefined) {
-      if (repoFilter === undefined) note("unreadable thread snapshot(s)", plan);
+      note("unreadable thread snapshot(s)", plan);
       continue;
     }
     const repo = repoKey(snap.repo);
