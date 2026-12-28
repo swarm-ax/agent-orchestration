@@ -147,6 +147,10 @@ async function runCommand(
   return dispatch(prepared.argv, undefined, native);
 }
 
+function isHookHelp(argv: readonly string[]): boolean {
+  return argv.length === 4 && argv[2] === "hook" && ["--help", "-h"].includes(argv[3] ?? "");
+}
+
 /** `ported` runs a command in TypeScript when the settings opt in (`slice-router/wire.ts`). */
 export async function main(
   ported?: (argv: string[], selectCapture?: SelectCapture) => Promise<number | undefined>,
@@ -194,7 +198,7 @@ export async function main(
   }
   if (
     process.argv[2] !== "hook" ||
-    (process.argv.length === 4 && ["--help", "-h"].includes(process.argv[3] ?? ""))
+    isHookHelp(process.argv)
   )
     return runCommand(process.argv.slice(2), ported, native);
   return hook();
