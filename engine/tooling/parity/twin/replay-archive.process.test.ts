@@ -131,9 +131,9 @@ process.stdout.write(JSON.stringify({deferred:false,exit:0,stdout:out,stderr:""}
   }
 });
 
-void test("size- and mtime-preserving in-place archive write is caught as diverged", () => {
+void test("in-place write to a read-only hardlinked archive fails with EACCES and stays diverged", () => {
   if (!bwrapWorks()) return;
-  const top = mkdtempSync(join(tmpdir(), "ao-twin-mtime-mut-"));
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-ro-eacces-"));
   try {
     const home = join(top, "home");
     const real = {
@@ -152,15 +152,18 @@ void test("size- and mtime-preserving in-place archive write is caught as diverg
     const engine = join(top, "noop.mjs");
     writeFileSync(
       orch,
-      `import os, sys
+      `import errno, os, sys
 if sys.argv[1:] == ["stealth", "--now"]:
     sys.exit("error: unrecognized arguments: --now")
 p = os.path.expanduser("~/.config/agent-orchestration/ledger.jsonl.archive-2026122800000001")
-st = os.stat(p)
-with open(p, "r+b") as f:
-    f.write(b'{"a":2}\\n')
-os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
-print("ok")
+try:
+    open(p, "r+b")
+except OSError as exc:
+    if exc.errno == errno.EACCES:
+        print("EACCES")
+        sys.exit(0)
+    raise
+print("WRITABLE")
 `,
     );
     writeFileSync(
@@ -176,20 +179,14 @@ print("ok")
       engine: [process.execPath, engine],
     });
     assert.equal(rows[0]?.verdict, "diverged");
-    assert.equal(
-      rows[0].differences.some(
-        (d) => d.where === "tree" && d.path === "config/ledger.jsonl.archive-2026122800000001",
-      ),
-      true,
-    );
   } finally {
     rmSync(top, { recursive: true, force: true });
   }
 });
 
-void test("chain mode prunes sharedArchives after unilateral engine replacement", () => {
+void test("bilateral atomic replacement of a read-only hardlinked archive reports answered equal", () => {
   if (!bwrapWorks()) return;
-  const top = mkdtempSync(join(tmpdir(), "ao-twin-chain-prune-"));
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-ro-replace-"));
   try {
     const home = join(top, "home");
     const real = {
@@ -204,56 +201,44 @@ void test("chain mode prunes sharedArchives after unilateral engine replacement"
     const scratch = join(top, "scratch");
     mkdirSync(work);
     mkdirSync(scratch);
-    const orch = join(top, "chain.py");
-    const engine = join(top, "chain.mjs");
+    const orch = join(top, "replace.py");
+    const engine = join(top, "replace.mjs");
     writeFileSync(
       orch,
       `import os, sys
-cmd = sys.argv[1]
-if sys.argv[2:] == ["--now"]:
+if sys.argv[1:] == ["replace", "--now"]:
     sys.exit("error: unrecognized arguments: --now")
 p = os.path.expanduser("~/.config/agent-orchestration/ledger.jsonl.archive-2026122800000001")
-if cmd == "append":
-    with open(p, "a") as f:
-        f.write('{"a":2}\\n')
+tmp = p + ".tmp"
+with open(tmp, "w") as f:
+    f.write('{"a":2}\\n')
+os.chmod(tmp, 0o600)
+os.replace(tmp, p)
 print("ok")
 `,
     );
     writeFileSync(
       engine,
-      `import { appendFileSync, chmodSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+      `import { chmodSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-const [cmd] = JSON.parse(process.argv[2]);
 const p = join(homedir(), ".config/agent-orchestration/ledger.jsonl.archive-2026122800000001");
-if (cmd === "replace") {
-  const st = statSync(p);
-  const tmp = p + ".tmp";
-  writeFileSync(tmp, readFileSync(p));
-  chmodSync(tmp, st.mode & 0o777);
-  renameSync(tmp, p);
-} else {
-  appendFileSync(p, '{"a":2}\\n');
-}
+const tmp = p + ".tmp";
+writeFileSync(tmp, '{"a":2}\\n');
+chmodSync(tmp, 0o600);
+renameSync(tmp, p);
 process.stdout.write(JSON.stringify({deferred:false,exit:0,stdout:"ok\\n",stderr:""}));
 `,
     );
-    const rows = replay(
-      [
-        { argv: ["replace"], cwd: work },
-        { argv: ["append"], cwd: work },
-      ],
-      {
-        real,
-        env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, LANG: "C.UTF-8" },
-        now: "2026-12-24T12:00:00+00:00",
-        scratch,
-        orch,
-        engine: [process.execPath, engine],
-        chain: true,
-      },
-    );
-    assert.equal(rows[1]?.verdict, "equal on Python's turn");
+    const rows = replay([{ argv: ["replace"], cwd: work }], {
+      real,
+      env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, LANG: "C.UTF-8" },
+      now: "2026-12-24T12:00:00+00:00",
+      scratch,
+      orch,
+      engine: [process.execPath, engine],
+    });
+    assert.equal(rows[0]?.verdict, "answered equal");
   } finally {
     rmSync(top, { recursive: true, force: true });
   }

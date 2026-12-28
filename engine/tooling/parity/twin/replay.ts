@@ -26,15 +26,7 @@ import { isWriteGuardOutput } from "../write-guard.ts";
 import { bound, bwrapWorks, inBox, REFUSAL } from "./box.ts";
 import type { Binds, Copy, Ran, Real } from "./box.ts";
 import { compareCall, type Difference, type Side } from "./compare.ts";
-import {
-  archiveStamps,
-  changedSharedArchives,
-  ensureAgain,
-  removeWorkdir,
-  resync,
-  workdir,
-  type Workdir,
-} from "./copies.ts";
+import { ensureAgain, removeWorkdir, resync, workdir, type Workdir } from "./copies.ts";
 import { ENGINE_CALL } from "./engine-call.ts";
 import { addIds, found, named, notRead, remember, scanTmp } from "./ids.ts";
 import { same, snapshot, touched, type Tree } from "./tree.ts";
@@ -261,28 +253,8 @@ function secondRun(state: State, onPython: OnPython, argv: readonly string[], co
   return { touched: touched(state.python, after), left };
 }
 
-/** Marks a call diverged when Python mutated a hardlinked archive file in place. */
-function withArchiveDiffs(
-  result: { verdict: Verdict; differences: readonly Difference[] },
-  mutated: readonly string[],
-) {
-  if (mutated.length === 0) return result;
-  const archiveDiffs: Difference[] = mutated.map((path) => ({
-    where: "tree",
-    path,
-    what: "content",
-  }));
-  return { verdict: "diverged" as const, differences: [...result.differences, ...archiveDiffs] };
-}
-
 /** Ensures `work.again` holds pre-call state for Python's second run on the first divergence. */
-function readyAgain(
-  state: State,
-  pythonUnchanged: boolean,
-  engineUnchanged: boolean,
-  archiveMutated: boolean,
-): boolean {
-  if (archiveMutated) return false;
+function readyAgain(state: State, pythonUnchanged: boolean, engineUnchanged: boolean): boolean {
   if (state.againReady) return true;
   const { options, work } = state;
   if (pythonUnchanged) ensureAgain(work, work.python.root);
@@ -348,14 +320,12 @@ function replayCall(state: State, { argv: words, cwd }: Call, hasMore: boolean):
   state.takes.set(command, pinned);
   const argv = pinNow(words, pinned, options.now);
   walk(state, [cwd, ...argv], cwd);
-  const beforeArchives = archiveStamps(work);
   const start = Date.now();
   const ran = timed(state, "python", () => onPython(work.python, argv));
   // A box that never started Python (its folder is not in the box) leaves nothing to compare.
   if (!ran.started && ran.exit !== -1) return { command, ...gone, differences: [] };
   const pythonAfter = taken(state, work.python.root, state.python);
   const { output, after: engineAfter, unchanged, handed } = engineSide(state, run, onPython, argv);
-  const mutatedArchives = changedSharedArchives(work, beforeArchives, archiveStamps(work));
   const wrote = touched(state.python, pythonAfter);
   const theirsTouched = touched(state.engine, engineAfter);
   // An entry not read may hold an id this or a later call shows: none of them is compared.
@@ -366,19 +336,14 @@ function replayCall(state: State, { argv: words, cwd }: Call, hasMore: boolean):
   const at = { root: work.engine.root, before: state.engine, after: engineAfter };
   const theirs = (out: EngineOutput): Side => ({ ...at, ...out, exit: out.exit ?? -1 });
   const compared = (answered: EngineOutput) => compareCall(ours, theirs(answered), window, ids);
-  let result = withArchiveDiffs(
-    verdictOf(output, unchanged, compared, handed, blind),
-    mutatedArchives,
-  );
+  let result = verdictOf(output, unchanged, compared, handed, blind);
   let again: string[] = [];
   const pythonUnchanged = same(state.python, pythonAfter);
   // A first run cut tells nothing about what Python repeats, so its divergence stands; nor does a
-  // run nothing is compared with or one that mutated a shared archive inode in place.
+  // run nothing is compared with.
   const answered = output?.deferred === false && ran.started && blind.length === 0;
   const reran =
-    answered &&
-    result.verdict === "diverged" &&
-    readyAgain(state, pythonUnchanged, unchanged, mutatedArchives.length > 0);
+    answered && result.verdict === "diverged" && readyAgain(state, pythonUnchanged, unchanged);
   if (reran) {
     const second = secondRun(state, onPython, argv, (steady) =>
       compareCall(ours, theirs(output), window, ids, steady, window && { start, end: Date.now() }),

@@ -1,7 +1,7 @@
 // #617 twin replay T2: the private work folder with one copy of the real config and state folders
 // per engine, and a third created lazily only when a call diverges for Python's second run.
 // Python's copy comes from the real folders and the others from Python's copy (hardlinking
-// immutable `*.archive-*.jsonl` files on the same filesystem), so all start equal even while other
+// immutable archive files read-only on the same filesystem), so all start equal even while other
 // writers change the real ones. After each call a resync makes the other copies match Python's on
 // the paths any side touched (removing before copying so hardlinks are never mutated in place).
 // A watcher outside the replay removes the work folder once the replay's end of a pipe closes, and
@@ -26,14 +26,6 @@ import { tryLock } from "../../scratch-dir.ts";
 import { placeScratch } from "../../scratch-place.ts";
 import type { Copy, Real } from "./box.ts";
 
-export interface ArchiveStamp {
-  readonly ino: bigint;
-  readonly size: bigint;
-  readonly mtimeNs: bigint;
-  readonly ctimeNs: bigint;
-  readonly nlink: bigint;
-}
-
 export interface Workdir {
   readonly root: string;
   readonly python: Copy;
@@ -44,8 +36,6 @@ export interface Workdir {
   readonly watcher: Socket;
   /** Kernel-released owner lock for dead-folder pruning. */
   readonly ownerLock: DatabaseSync | undefined;
-  /** Relative paths under `python.root` hardlinked into `engine.root`. */
-  readonly sharedArchives: Set<string>;
 }
 
 const ARCHIVE_FILE = /\.archive-(?:\d+|.*\.jsonl)$/u;
@@ -80,10 +70,9 @@ function copied(from: string, to: string): void {
 const hasNonUtf8 = (entries: readonly Buffer[]): boolean =>
   entries.some((raw) => !Buffer.from(raw.toString("utf8"), "utf8").equals(raw));
 
-/** Copies `from` to `to`, hardlinking immutable archive files (falling back to `cp -a` across
- *  filesystems or for directories containing non-UTF-8 filenames). Records hardlinked paths in
- *  `shared` relative to `base`. */
-function copyWithArchiveLinks(from: string, to: string, shared: Set<string>, base = ""): void {
+/** Copies `from` to `to`, hardlinking immutable archive files read-only inside the twin workdir
+ *  (falling back to `cp -a` across filesystems or for directories containing non-UTF-8 names). */
+function copyWithArchiveLinks(from: string, to: string): void {
   const stat = lstatSync(from);
   if (stat.isDirectory()) {
     const entries = readdirSync(from, { encoding: "buffer" });
@@ -94,8 +83,7 @@ function copyWithArchiveLinks(from: string, to: string, shared: Set<string>, bas
     mkdirSync(to, { mode: 0o700 });
     for (const raw of entries) {
       const name = raw.toString("utf8");
-      const rel = base === "" ? name : `${base}/${name}`;
-      copyWithArchiveLinks(join(from, name), join(to, name), shared, rel);
+      copyWithArchiveLinks(join(from, name), join(to, name));
     }
     chmodSync(to, stat.mode & 0o7777);
     spawnSync("touch", ["-r", from, "--", to], { stdio: "ignore" });
@@ -104,7 +92,7 @@ function copyWithArchiveLinks(from: string, to: string, shared: Set<string>, bas
   if (stat.isFile() && ARCHIVE_FILE.test(basename(from))) {
     try {
       linkSync(from, to);
-      shared.add(base);
+      chmodSync(to, stat.mode & ~0o222);
       return;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
@@ -181,52 +169,6 @@ function checkScratchBudget(real: Real, scratch: string): void {
   checkBudget(estimate, scratch);
 }
 
-/** Captures `(ino, size, mtimeNs, ctimeNs, nlink)` for every hardlinked archive file under
- *  `work.python.root`. */
-export function archiveStamps(work: Workdir): Map<string, ArchiveStamp> {
-  const stamps = new Map<string, ArchiveStamp>();
-  for (const rel of work.sharedArchives) {
-    const stat = lstatSync(join(work.python.root, rel), { bigint: true, throwIfNoEntry: false });
-    if (stat === undefined) continue;
-    stamps.set(rel, {
-      ino: stat.ino,
-      size: stat.size,
-      mtimeNs: stat.mtimeNs,
-      ctimeNs: stat.ctimeNs,
-      nlink: stat.nlink,
-    });
-  }
-  return stamps;
-}
-
-/** Returns hardlinked archive paths mutated in place (same inode, changed size/mtimeNs, or
- *  changed ctimeNs with unchanged nlink) between `before` and `after`. If either `python` or
- *  `engine` replaced or removed its link, the path is deleted from `work.sharedArchives` so future
- *  writes onto independent inodes are not misreported as shared mutations. */
-export function changedSharedArchives(
-  work: Workdir,
-  before: ReadonlyMap<string, ArchiveStamp>,
-  after: ReadonlyMap<string, ArchiveStamp>,
-): string[] {
-  const changed: string[] = [];
-  for (const [rel, prev] of before) {
-    const next = after.get(rel);
-    const eng = lstatSync(join(work.engine.root, rel), { bigint: true, throwIfNoEntry: false });
-    if (next === undefined || next.ino !== prev.ino || eng === undefined || eng.ino !== prev.ino) {
-      work.sharedArchives.delete(rel);
-      continue;
-    }
-    if (
-      next.size !== prev.size ||
-      next.mtimeNs !== prev.mtimeNs ||
-      (next.ctimeNs !== prev.ctimeNs && next.nlink === prev.nlink)
-    ) {
-      changed.push(rel);
-    }
-  }
-  return changed;
-}
-
 /** A new work folder under `scratch`, readable only by its owner, with `python` and `engine`
  *  copies made (and `again` deferred until `ensureAgain`); a copy that fails takes the folder with
  *  it. */
@@ -248,7 +190,6 @@ export function workdir(real: Real, scratch: string): Workdir {
     return { root: join(root, name), tmp: join(root, `${name}.tmp`) };
   };
   let ownerLock: DatabaseSync | undefined;
-  const sharedArchives = new Set<string>();
   try {
     ownerLock = tryLock(join(root, OWNER_LOCK));
     const [python, engine, again] = [side("python"), side("engine"), side("again", false)];
@@ -256,14 +197,9 @@ export function workdir(real: Real, scratch: string): Workdir {
     copied(real.config, join(python.root, "config"));
     copied(real.state, join(python.root, "state"));
     mkdirSync(engine.root);
-    copyWithArchiveLinks(
-      join(python.root, "config"),
-      join(engine.root, "config"),
-      sharedArchives,
-      "config",
-    );
+    copyWithArchiveLinks(join(python.root, "config"), join(engine.root, "config"));
     copied(join(python.root, "state"), join(engine.root, "state"));
-    return { root, python, engine, again, watcher: watching, ownerLock, sharedArchives };
+    return { root, python, engine, again, watcher: watching, ownerLock };
   } catch (error) {
     ownerLock?.close();
     rmSync(root, { recursive: true, force: true });

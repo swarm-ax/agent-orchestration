@@ -311,12 +311,14 @@ void test("a copy that fails leaves no work folder behind", () =>
     assert.equal(await unwatched(scratch), true, "the watcher ends with the folder");
   }));
 
-void test("immutable archive jsonl files are hardlinked and resync never mutates originals", () =>
+void test("immutable archive files are hardlinked read-only and real config stays writable", () =>
   folders((real, scratch) => {
     const archiveName = "events.archive-2026-11.jsonl";
     const segmentName = "ledger.jsonl.archive-2026122800000001";
-    writeFileSync(join(real.config, archiveName), '{"id":1}\n');
+    const realArchive = join(real.config, archiveName);
+    writeFileSync(realArchive, '{"id":1}\n');
     writeFileSync(join(real.config, segmentName), '{"seq":1}\n');
+    const realMode = statSync(realArchive).mode & 0o777;
     const work = workdir(real, scratch);
     const pyArchive = join(work.python.root, "config", archiveName);
     const enArchive = join(work.engine.root, "config", archiveName);
@@ -332,24 +334,36 @@ void test("immutable archive jsonl files are hardlinked and resync never mutates
       statSync(enSegment).ino,
       "engine hardlinks rotated ledger.jsonl.archive-<digits>",
     );
+    assert.equal(statSync(pyArchive).mode & 0o222, 0, "hardlinked archive is read-only");
+    assert.equal(statSync(pySegment).mode & 0o222, 0, "hardlinked segment is read-only");
+    assert.equal(
+      statSync(realArchive).mode & 0o777,
+      realMode,
+      "caller's real.config archive mode is untouched",
+    );
     assert.notEqual(
       statSync(pyArchive).ino,
-      statSync(join(real.config, archiveName)).ino,
+      statSync(realArchive).ino,
       "python copy is independent of real config",
     );
-    writeFileSync(pyArchive, '{"id":1}\n{"id":2}\n');
-    // Reset engine archive back to original content via unlink+write to verify resync unlinks first
-    rmSync(enArchive);
-    writeFileSync(enArchive, '{"id":1}\n');
+    assert.throws(
+      () => writeFileSync(pyArchive, '{"id":1}\n{"id":2}\n'),
+      { code: "EACCES" },
+      "in-place write to read-only hardlink fails with EACCES",
+    );
+    assert.equal(readFileSync(enArchive, "utf8"), '{"id":1}\n', "peer copy is uncontaminated");
+    // Replace python copy atomically and verify resync unlinks the read-only hardlink cleanly.
     const originalIno = statSync(enArchive).ino;
+    rmSync(pyArchive);
+    writeFileSync(pyArchive, '{"id":1}\n{"id":2}\n');
     resync(work.python.root, work.engine.root, [`config/${archiveName}`]);
     assert.notEqual(
       statSync(enArchive).ino,
       originalIno,
-      "resync replaced the file instead of mutating in place",
+      "resync replaced the read-only file instead of mutating in place",
     );
     assert.equal(readFileSync(enArchive, "utf8"), '{"id":1}\n{"id":2}\n');
-    // ensureAgain copies archive files independently so later Python writes never mutate again
+    // ensureAgain copies archive files independently so later Python writes never mutate again.
     ensureAgain(work);
     const agArchive = join(work.again.root, "config", archiveName);
     const agSegment = join(work.again.root, "config", segmentName);
@@ -364,6 +378,7 @@ void test("immutable archive jsonl files are hardlinked and resync never mutates
       "again copies rotated ledger.jsonl.archive-<digits> independently",
     );
     removeWorkdir(work);
+    assert.equal(existsSync(work.root), false, "removeWorkdir deletes read-only hardlinks cleanly");
   }));
 
 void test("workdir preserves full directory mode bits including setgid", () =>
