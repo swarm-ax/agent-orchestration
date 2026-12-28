@@ -103,7 +103,7 @@ void test("a replay writes only into its copies and compares each call", () =>
       rows.map((row) => [row.command, row.verdict, row.pinned, row.wrote > 0, row.reran]),
       [
         ["classify", "answered equal", false, false, false],
-        ["item", "deferred without writing", true, true, false],
+        ["item", "answered equal", true, true, false],
         ["item", "answered equal", true, true, false],
         ["board", "no working folder", false, false, false],
       ],

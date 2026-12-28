@@ -146,7 +146,9 @@ export type Request = { key: string; item: string; step: string };
 
 function request(key: string, record: unknown): Request | undefined {
   const map = typeof record === "object" && record !== null && !Array.isArray(record);
-  const fields = new Map<string, unknown>(map ? Object.entries(record) : []);
+  const fields = new Map<string, unknown>(
+    map ? Object.entries(record).filter(([, value]) => value !== undefined) : [],
+  );
   const [item, step, applied, retired] = ["item", "step", "applied", "retired"].map((name) =>
     fields.get(name),
   );

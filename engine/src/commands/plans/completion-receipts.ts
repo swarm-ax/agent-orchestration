@@ -5,14 +5,14 @@ import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { pendingRequests, readReceipts } from "./records.ts";
 export type Receipt = {
   item: string;
+  thread?: string | undefined;
   step: string;
   state: string;
-  repo?: string;
-  thread?: string;
-  run?: string;
-  target?: string;
-  applied?: boolean;
-  retired?: string;
+  repo?: string | undefined;
+  run?: string | undefined;
+  target?: string | undefined;
+  applied?: boolean | undefined;
+  retired?: string | undefined;
 };
 export type Book = Record<string, Receipt>;
 

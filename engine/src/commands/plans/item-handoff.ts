@@ -1,5 +1,6 @@
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, type CommandResult } from "../shared/result.ts";
+import { holdPendingRequest } from "./handoff-hold.ts";
 import { handoffText, withoutPem } from "./handoff-text.ts";
 import { safePath } from "./item-meta.ts";
 import { readQueue } from "./item-ready.ts";
@@ -37,8 +38,8 @@ export function runHandoff(plan: string, rest: readonly string[], env: PlansEnv)
   const queue = readQueue(plan, rest, env, []);
   if ("status" in queue) return queue;
   const { path, file, rows, paused, pending } = queue;
-  // The oracle records a `dispatch-reconcile` gate hold for an open request.
-  if (pending.length > 0) deferNow("an open dispatch request records a gate hold");
+  const firstPending = pending[0];
+  if (firstPending !== undefined) return holdPendingRequest(env, file, firstPending);
   if (paused.size > 0) deferNow("pause records present");
   if (env.home === "") deferNow("home folder not in the environment");
   const [from, to] = file.span ?? [0, 0];

@@ -55,6 +55,7 @@ const SPEC: Spec = {
     "--replace-thread": null,
     "--now": null,
     "--needs-owner": null,
+    "--owner-thread": null,
   },
   switches: ["--no-needs-owner", "--new", "--json"],
   required: [],
@@ -62,16 +63,18 @@ const SPEC: Spec = {
   dash: ["--ref"],
 };
 
-function ownerAction(plan: Plan, env: PlansEnv, decision: string): string {
+function ownerAction(plan: Plan, env: PlansEnv, decision: string, owner?: string): string {
   if (m.findPlanOwner(plan) !== undefined) return decision;
   const e = env.env;
   if (
-    e.T3CODE_THREAD_ID !== undefined ||
-    e.CODEX_THREAD_ID !== undefined ||
-    e.AGENT_ORCHESTRATION_HARNESS !== undefined
+    owner === undefined &&
+    (e.T3CODE_THREAD_ID !== undefined ||
+      e.CODEX_THREAD_ID !== undefined ||
+      e.AGENT_ORCHESTRATION_HARNESS !== undefined)
   )
     deferNow("harness thread env present");
-  const act = `add Owner thread: <owning-thread-id> as the first field under Current state in ${m.shown(basename(plan.path))}`;
+  const value = owner !== undefined && m.isThreadId(owner) ? owner : "<owning-thread-id>";
+  const act = `add Owner thread: ${value} as the first field under Current state in ${m.shown(basename(plan.path))}`;
   return decision === "none" ? act : `${act}; then ${decision}`;
 }
 
@@ -160,6 +163,7 @@ function applyItem(
   creates: boolean,
   json: boolean,
   given: ThreadFlags,
+  owner?: string,
 ) {
   const [advise, warn] = [
     m.retroAdvisor(env, host.defaultRepo, stamp),
@@ -197,7 +201,7 @@ function applyItem(
     });
     const at = [plan, layout, c.found.row, ref] as const;
     const advisory = joined(c.blocked ? warn(at) : undefined, c.retro ? advise(plan) : undefined);
-    const answer = answerOf(env, plan, c, threads, decisions, json, advisory);
+    const answer = answerOf(env, plan, c, threads, decisions, json, advisory, owner);
     return { result: answer, lines };
   };
 }
@@ -237,15 +241,17 @@ function answerOf(
   decisions: m.DecisionEntry[],
   json: boolean,
   advisory: string | undefined,
+  owner?: string,
 ): CommandResult {
   const act = nextAction(plan, env, c, threads);
-  if (json) return jsonAnswer(c, threads, decisions, ownerAction(plan, env, act), { advisory });
+  if (json)
+    return jsonAnswer(c, threads, decisions, ownerAction(plan, env, act, owner), { advisory });
   const last = decisions[decisions.length - 1];
   return handled(0, [
     ...(advisory === undefined ? [] : [`advisory: ${advisory}`]),
     `item: ${m.shown(c.found.row.id, 40)} ${m.shown(c.found.title, 130)} -> ${m.shown(c.nextState, 80)}`,
     ...(last === undefined ? [] : [`owner decision: ${m.shown(last.text, 135)}`]),
-    `action: ${ownerAction(plan, env, act)}`,
+    `action: ${ownerAction(plan, env, act, owner)}`,
   ]);
 }
 
@@ -289,6 +295,7 @@ function itemResult(
   now: m.Now,
   flags: Flags,
   threads: ThreadFlags,
+  owner?: string,
 ): CommandResult {
   if (path === undefined)
     return handled(1, ["action: use a readable plan file and grant write access for item updates"]);
@@ -300,12 +307,23 @@ function itemResult(
   return editPlan(
     env,
     path,
-    applyItem(env, host, item, changes, now, creates, json, threads),
+    applyItem(env, host, item, changes, now, creates, json, threads, owner),
     done,
   );
 }
 
 const ADVISORY = "advisory: removed URL credentials or forge query/fragment from --ref\n";
+
+function ownerThread(flags: Flags): { owner: string | undefined; bad?: CommandResult } {
+  if (!flags.has("--owner-thread")) return { owner: undefined };
+  const raw = flags.get("--owner-thread");
+  if (typeof raw !== "string" || !m.isThreadId(raw))
+    return {
+      owner: undefined,
+      bad: handled(1, ["action: pass a valid owning conversation ID with --owner-thread"]),
+    };
+  return { owner: raw };
+}
 
 /**
  * `orch.py item <plan> <id-or-title>` mutations on an existing row of a UTF-8 plan file.
@@ -354,11 +372,13 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
     const bad = badValue(changes, threads);
     if (bad !== undefined) return fin(handled(1, [`action: ${bad}`]));
     stripValues(changes);
+    const { owner, bad: badOwner } = ownerThread(flags);
+    if (badOwner !== undefined) return fin(badOwner);
     const item = m.pyStrip(sel);
     if (item === "" || !m.pyPrintable(sel))
       return fin(handled(1, ["action: give the item a single-line title or ID"]));
     try {
-      return fin(itemResult(env, host, path, item, changes, now, flags, threads));
+      return fin(itemResult(env, host, path, item, changes, now, flags, threads, owner));
     } catch (error) {
       if (error instanceof Unsupported) return runItem(argv, env);
       throw error;

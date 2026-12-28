@@ -132,6 +132,11 @@ const cases: Case[] = [
   ask("not given, a note on a done row that asks one", ["--note", "n"], {
     ...inTable([asking("yes: pick", STAMP, "r", "done")]),
   }),
+  ask("owner-thread valid on plan with Owner thread", ["--owner-thread", "t-2"]),
+  ask("owner-thread used when plan lacks Owner thread", ["--owner-thread", "t-2"], {
+    files: { "p.md": plan([row("a", "First")], ["Repo: o/r"]) },
+  }),
+  ask("owner-thread invalid refused", ["--owner-thread", "bad id"]),
 ];
 
 await runCases(cases);

@@ -1039,7 +1039,7 @@
   },
   {
     "args": ["item", "handoff", "harvest"],
-    "expect": "deferred: an open dispatch request records a gate hold",
+    "expect": "handled",
     "stage": 2
   },
   {
@@ -1647,7 +1647,7 @@
   },
   {
     "args": ["item", "harvest", "item-7", "--owner-thread", "t-1"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1662,7 +1662,7 @@
   },
   {
     "args": ["item", "harvest", "item-7", "--abandon-dispatch", "--dispatch", "review"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {

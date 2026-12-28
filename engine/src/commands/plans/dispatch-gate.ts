@@ -10,7 +10,7 @@ import type { Target, Edit } from "./dispatch-context.ts";
 import { planRepo } from "./plan-fields.ts";
 import { threadsOf } from "./records.ts";
 
-function gate(t: Target, reason?: string) {
+function gate(t: Target, reason?: string, manual?: string) {
   const { env, plan, item, step, now, row, layout, book, host } = t;
   const repo = planRepo(plan, host.defaultRepo);
   const entries = Object.values(book)
@@ -18,7 +18,9 @@ function gate(t: Target, reason?: string) {
     .map(
       (r): PyJson =>
         new Map<string, PyJson>(
-          Object.entries(r).map(([key, value]): [string, PyJson] => [key, value]),
+          Object.entries(r).flatMap(([key, value]): [string, PyJson][] =>
+            value === undefined ? [] : [[key, value]],
+          ),
         ),
     );
   const ledger = join(dirname(env.assetsPath), "ledger.jsonl");
@@ -30,6 +32,7 @@ function gate(t: Target, reason?: string) {
     preciseNow: now,
     ...(repo === undefined ? {} : { repo }),
     ...(reason === undefined ? {} : { hold: { reason } }),
+    ...(manual === undefined ? {} : { manual }),
     inputs: new Map<string, PyJson>([
       ["step", step],
       ["worker", null],
@@ -48,11 +51,14 @@ export function outcome(
   action: string,
   reason?: string,
   data?: string,
+  manual?: string,
 ): Edit {
   const code = reason === "dispatch-guard" ? 1 : 0;
   const result = (notes: string[]) => handled(code, [...notes, ...lines, "action: " + action]);
   const record =
-    reason === undefined && t.host.gateLedger === undefined ? undefined : gate(t, reason);
+    reason === undefined && manual === undefined && t.host.gateLedger === undefined
+      ? undefined
+      : gate(t, reason, manual);
   return {
     result: result([]),
     commit: (write) => {

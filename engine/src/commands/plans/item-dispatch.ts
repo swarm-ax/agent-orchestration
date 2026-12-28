@@ -21,7 +21,7 @@ export { completeEvent } from "./item-complete.ts";
 const SPEC: Spec = {
   command: "item",
   valued: { "--dispatch": null, "--now": null },
-  switches: [],
+  switches: ["--abandon-dispatch"],
   required: [],
 };
 const refuse = (why: string): Edit => ({ result: handled(1, ["action: " + why]) });
@@ -59,9 +59,28 @@ function reserve(t: Target, key: string): Edit {
   return outcome(t, lines, action, undefined, dump(next));
 }
 
-function prepare(t: Target): Edit {
+function abandonDispatch(t: Target, key: string): Edit {
+  const { book, item, step } = t;
+  const saved = book[key];
+  if (!saved)
+    return outcome(
+      t,
+      [],
+      `abandon an existing request: no dispatch ${step} is prepared for ${item}`,
+      "dispatch-guard",
+    );
+  if (saved.thread !== undefined)
+    return outcome(t, [], "keep this dispatch: its child is already recorded", "dispatch-guard");
+  const action = "none; dispatch retired (" + (saved.retired ?? "no child found") + ")";
+  if (saved.retired !== undefined) return outcome(t, [], action, undefined, undefined, "override");
+  saved.retired = "no child found";
+  return outcome(t, [], action, undefined, dump(book), "override");
+}
+
+function prepare(t: Target, abandon: boolean): Edit {
   const { plan, layout, book, item, step, row, host, env } = t;
   const key = transition("launch", plan.path, item, step);
+  if (abandon) return abandonDispatch(t, key);
   const saved = book[key];
   if (saved?.thread !== undefined) return outcome(t, [], "none; dispatch already recorded");
   const paused = itemHolds(plan, layout);
@@ -88,7 +107,7 @@ function prepare(t: Target): Edit {
   );
 }
 
-function decide(ctx: Context, plan: Plan): Edit {
+function decide(ctx: Context, plan: Plan, abandon: boolean): Edit {
   if (isClosed(plan)) return refuse("use an open plan to dispatch an item");
   const layout = itemsLayout(plan);
   if (layout === undefined || !layout.columns.has("id") || layout.rows.some((r) => !r.wide))
@@ -98,7 +117,7 @@ function decide(ctx: Context, plan: Plan): Edit {
   if (hit === "missing")
     return { result: handled(1, [m.missingItem(ctx.item, plan.path, ctx.env.home)]) };
   if (hit.row.id !== ctx.item) return refuse("dispatch using an existing explicit item ID");
-  return prepare({ ...ctx, plan, layout, row: hit.row, book: receipts(plan.path) });
+  return prepare({ ...ctx, plan, layout, row: hit.row, book: receipts(plan.path) }, abandon);
 }
 
 export function reserveDispatch(
@@ -113,10 +132,11 @@ export function reserveDispatch(
     const step = flags.get("--dispatch");
     if (typeof step !== "string" || !STEP.test(step) || !m.ITEM_ID.test(item))
       return deferNow("flag needs argparse");
+    const abandon = flags.has("--abandon-dispatch");
     const now = m.parseNow(flags.get("--now"), env).local;
     const path = locateNamed(env, name) ?? deferNow("item mode");
     return editPlan(env, path, (plan) =>
-      decide({ env, item, step, now, host: m.itemHost(env) }, plan),
+      decide({ env, item, step, now, host: m.itemHost(env) }, plan, abandon),
     );
   } catch (error) {
     if (error instanceof Unsupported) return deferNow("unsupported Items table");
