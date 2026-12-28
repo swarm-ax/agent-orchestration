@@ -330,3 +330,39 @@ for (const scenario of ["B2", "B3", "B4", "binary", "-merge"]) {
     assert.equal(actual.status, "defer");
   });
 }
+
+for (const scenario of ["PR rebase", "PR merge", "worktree", "NUL"]) {
+  void test(scenario + " binary overlap defers before lock and replay", (t) => {
+    const { repo, git, native } = setup(t, opts({ chain_automatic_merges: false }));
+    const attributes = () =>
+      writeFileSync(
+        repo + "/.gitattributes",
+        scenario === "PR merge" ? "shared.txt -merge\n" : "shared.txt binary\n",
+      );
+    const commit = (first: string, last: string) => {
+      const middle = scenario === "NUL" ? "a\0b" : "text";
+      writeFileSync(
+        repo + "/shared.txt",
+        [first, middle, "3", "4", "5", "6", "7", last, ""].join("\n"),
+      );
+      git("add", ".");
+      git("commit", "-qm", "edit");
+      return git("rev-parse", "HEAD");
+    };
+    const base = commit("one", "last");
+    if (scenario.startsWith("PR")) attributes();
+    const head = commit("one", "feature");
+    git("checkout", "-q", "--detach", base);
+    const tip = commit("upstream", "last");
+    if (scenario.startsWith("PR")) attributes();
+    commit("upstream", "feature");
+    if (scenario === "PR merge") {
+      const merge = git("commit-tree", "HEAD^{tree}", "-p", head, "-p", tip, "-m", "resolved");
+      git("reset", "--soft", merge);
+    }
+    if (scenario === "worktree") attributes();
+    const { actual } = native([cleanRow(ref, base, head, "old")], tip);
+    assert.equal(actual.status, "defer");
+    if (scenario !== "NUL") assert.equal(actual.reason, "non-default merge attribute");
+  });
+}
