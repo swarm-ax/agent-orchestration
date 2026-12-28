@@ -1,15 +1,32 @@
 import { createHash } from "node:crypto";
-import { accessSync, chmodSync, constants, lstatSync, mkdirSync, rmSync } from "node:fs";
+import { accessSync, chmodSync, constants, lstatSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
 
-import { scratchRoot } from "./scratch-root.ts";
+import { tryLock } from "./scratch-dir.ts";
+
+function persistentCacheRoot(): string {
+  for (const override of [process.env.AO_TEST_TMPDIR, process.env.TMPDIR]) {
+    if (override !== undefined && override !== "") return resolve(override);
+  }
+  const root = "/var/tmp";
+  try {
+    if (statSync(root).isDirectory()) {
+      accessSync(root, constants.W_OK | constants.X_OK);
+      return root;
+    }
+  } catch {
+    // The system temporary directory is the fallback on hosts without a usable /var/tmp.
+  }
+  return tmpdir();
+}
 
 export function buildCachePath(writesExecutable: boolean): string | undefined {
   const configured = process.env.SCRIPTC_CACHE_DIR ?? "";
   if (configured !== "") return configured;
   return writesExecutable
-    ? join(scratchRoot(), `ao-scriptc-cache-${process.getuid?.()}`)
+    ? join(persistentCacheRoot(), `ao-scriptc-cache-${process.getuid?.()}`)
     : undefined;
 }
 
@@ -33,8 +50,11 @@ export function cacheDirectory(configured: string | undefined, fallback: string)
 }
 
 export function scriptcCacheLimit(): string {
-  const limit = process.env.SCRIPTC_CACHE_MAX_MB ?? "";
-  return limit === "" ? "2048" : limit;
+  const limit = process.env.SCRIPTC_CACHE_MAX_MB?.trim() ?? "";
+  if (limit === "") return "2048";
+  if (!/^\d+$/u.test(limit))
+    throw new Error("SCRIPTC_CACHE_MAX_MB must be a non-negative integer in MB");
+  return limit;
 }
 
 export function withBuildOutput<T>(
@@ -46,25 +66,30 @@ export function withBuildOutput<T>(
 ): T {
   const key = createHash("sha256").update(resolve(entry)).digest("hex");
   const stage = cacheDirectory(join(cache, `native-${key}-${target}`), join(state, "out"));
-  const lock = join(stage, "lock");
+  let lock: ReturnType<typeof tryLock>;
   try {
-    mkdirSync(lock, { mode: 0o700 });
+    lock = tryLock(join(stage, "build.lock.sqlite"));
   } catch {
-    // A busy or abandoned lock leaves this build with its own output path.
+    // An unusable lock leaves this build with its own output path.
+  }
+  if (lock === undefined) {
     return build(join(state, "orch"), join(state, "build-state"));
   }
 
   const binary = join(stage, "orch");
+  const compilerState = join(stage, "state");
   try {
     // The compiler must produce a fresh binary, including on a cache hit.
     rmSync(binary, { force: true });
+    rmSync(compilerState, { recursive: true, force: true });
     // scriptc's frontend key includes SCRIPTC_STATE_DIR as well as -o.
-    return build(binary, join(lock, "state"));
+    return build(binary, compilerState);
   } finally {
     try {
+      rmSync(compilerState, { recursive: true, force: true });
       rmSync(binary, { force: true });
     } finally {
-      rmSync(lock, { recursive: true, force: true });
+      lock.close();
     }
   }
 }
