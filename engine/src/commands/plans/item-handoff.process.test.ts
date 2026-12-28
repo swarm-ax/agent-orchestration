@@ -182,7 +182,7 @@ await runCases(cases);
 
 const IDEMPOTENCY_VALUE = pythonRegex(String.raw`^[a-f0-9]{32}\Z`);
 const ISO_TS = pythonRegex(
-  String.raw`^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})([+-])(\d{2}):(\d{2})\Z`,
+  String.raw`^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})([+-])([0-9]{2}):([0-9]{2})\Z`,
 );
 
 type RunWindow = { startMs: number; endMs: number };
@@ -197,7 +197,14 @@ function validIsoStamp(
   offsetHour: number,
   offsetMinute: number,
 ): boolean {
-  if (year < 1000 || offsetHour > 23 || offsetMinute > 59) return false;
+  if (!(
+    year >= 1000 &&
+    offsetHour >= 0 &&
+    offsetHour <= 23 &&
+    offsetMinute >= 0 &&
+    offsetMinute <= 59
+  ))
+    return false;
   const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
   return (
     date.getUTCFullYear() === year &&
@@ -227,8 +234,7 @@ function normalizeStamp(value: unknown, minMs: number, maxMs: number): string | 
       Number(oh),
       Number(om),
     ) ||
-    epochMs < minMs ||
-    epochMs > maxMs
+    !(epochMs >= minMs && epochMs <= maxMs)
   )
     return undefined;
   return `<ts>${sign}${oh}:${om}`;
@@ -379,6 +385,7 @@ void test("handoff gate-hold snapshot stays parity-equal across an adjacent-seco
       '{"ts":"2026-12-29T06:18:42+00:00"}',
       '{"ts":"2026-12-28T06:18:40+00:00"}',
       '{"ts":"2026-12-28T06:18:43+00:00"}',
+      '{"ts":"2026-12-28T01:18:41-\u0660\u0665:\u0660\u0660"}',
       '{"ts":"2026-12-28T06:18:42+00:00"',
       '{"other\\"ts":"2026-12-28T06:18:42+00:00"}',
       '{"other":"other\\"ts\\":\\"2026-12-28T06:18:42+00:00\\""}',
