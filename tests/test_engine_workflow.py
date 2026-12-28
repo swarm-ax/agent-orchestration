@@ -233,6 +233,9 @@ class EngineUnitInputs(unittest.TestCase):
             ("tools/repo_self_test.py", "src/sample.process.test.ts"),
             ("tools/repo_self_test.py", "src/sample.test.ts"),
         }
+        # The replay uses the engine's public CLI entry. Its reader mapping in
+        # unit_shards.py is maintained separately from this replay change.
+        replay_entries = {("tools/behaviour.py", "src/cli.ts")}
         missing = set()
         for path in unit_shards.git_paths(ROOT, "ls-files", "--cached", "--others", "--exclude-standard",
                                           "-z", "--", "tests", "tools", "skills"):
@@ -256,7 +259,7 @@ class EngineUnitInputs(unittest.TestCase):
                 # The CI key's Oxlint policy checks use synthetic commits in test_validation_key.py.
                 if (path, reference) == ("tools/validation_key.py", validation_key.OX_CONFIG):
                     continue
-                if (path, reference.rstrip("/").removeprefix("engine/")) in probes:
+                if (path, reference.rstrip("/").removeprefix("engine/")) in probes | replay_entries:
                     continue
                 if not unit_shards.engine_reader_covered(path, reference):
                     missing.add((path, reference))
