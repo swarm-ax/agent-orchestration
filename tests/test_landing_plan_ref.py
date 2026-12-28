@@ -95,6 +95,7 @@ class PlanRefLanding(GitHubDoubleMixin, LandingAdapterFixture, unittest.TestCase
     def test_projection_binds_only_a_live_verified_exact_plan(self):
         self.reviewed_plan()
         scope_io = orch._sibling_module("orch_identity_scope_io")
+        self.append(event="review-cap", ref=PLAN, decision="ask")
         exact = {"plan_ref": PLAN, "plan_binding_verified": True, "base": self.base, "head": self.head}
         for change, bound in (({}, True), ({"plan_binding_verified": None}, False), ({"plan_binding_verified": False}, False),
                               ({"plan_binding_verified": "true"}, False), ({"plan_ref": "plan-y"}, False),
@@ -105,6 +106,9 @@ class PlanRefLanding(GitHubDoubleMixin, LandingAdapterFixture, unittest.TestCase
                     "ledger_path": str(self.ledger), "fetch_remotes": ("github.com/team/example",), "operation": "land",
                     **exact, **change})
                 self.assertIs(bool(bundle.snapshot.plan_refsw.binding_verified), bound)
+                outcome = next(it.outcome.value for it in bundle.snapshot.items if it.entry.event == "review-cap")
+                if change.keys() <= {"plan_ref", "plan_binding_verified"}:
+                    self.assertEqual(outcome, "same" if bound else "unresolved_label_conflict")
 
     def test_retry_commands_keep_the_plan_ref_with_its_adapter(self):
         self.reviewed_plan()
@@ -192,6 +196,16 @@ class PlanRefLanding(GitHubDoubleMixin, LandingAdapterFixture, unittest.TestCase
         self.ledger.write_text(clean)
         self.append(event="review-cap", ref=self.ref, decision="close-and-redesign")
         self.held()
+
+    def test_plan_findings_on_an_earlier_base_still_block_after_a_rebase(self):
+        self.on(PLAN, self.scope)
+        self.on(PLAN, self.record, "first", self.head, "--finding-class", "security", result="findings")
+        self.on(PLAN, self.rebase)
+        self.set_forge(pr_base=self.base, head=self.head)
+        self.on(PLAN, self.record, "second", self.head, "--finding-class", "security", result="findings")
+        for out in (self.on(PLAN, self.land, rc=3), self.held()):
+            self.assertIn("--resolves first", out)
+            self.assertIn("--resolves second", out)
 
     def test_blocking_finding_on_the_plan_blocks(self):
         self.reviewed_plan()
