@@ -1,5 +1,6 @@
 """Exercise the post-merge publication boundary without GitHub credentials."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,11 @@ import tempfile
 import textwrap
 import unittest
 import zipfile
+
+try:
+    import yaml
+except ModuleNotFoundError:
+    yaml = None
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/engine-publish.yml"
@@ -28,20 +34,38 @@ class EnginePublish(unittest.TestCase):
         return textwrap.dedent(step.split("run: |\n")[1])
 
     def execute(self, script, root, **env):
+        merged = {
+            **os.environ,
+            "RUNNER_TEMP": str(root),
+            "ASSETS": str(root / "engine-assets"),
+            "GITHUB_ENV": str(root / "env"),
+            "GITHUB_OUTPUT": str(root / "output"),
+            "GITHUB_STEP_SUMMARY": str(root / "summary"),
+            "SOURCE_HASH": HASH,
+            "GITHUB_REPOSITORY": "example/repo",
+            "GITHUB_SHA": "b" * 40,
+            "GITHUB_SERVER_URL": "https://github.com",
+            "GITHUB_RUN_ID": "42",
+            **env,
+        }
         return subprocess.run(
             ["bash", "-euo", "pipefail", "-c", script],
-            env=dict(os.environ, RUNNER_TEMP=str(root), ASSETS=str(root / "engine-assets"),
-                     GITHUB_ENV=str(root / "env"), GITHUB_OUTPUT=str(root / "output"),
-                     GITHUB_STEP_SUMMARY=str(root / "summary"), SOURCE_HASH=HASH,
-                     GITHUB_REPOSITORY="example/repo", GITHUB_SHA="b" * 40,
-                     GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ID="42", **env),
+            env=merged,
             cwd=ROOT, capture_output=True, text=True, timeout=30,
         )
 
     def test_permissions_and_gate(self):
         self.assertIn("push: { branches: [main] }", self.verify)
         self.assertIn("workflow_dispatch: {}", self.verify)
-        self.assertIn("concurrency: { group: engine-publish-main, cancel-in-progress: true }", self.verify)
+        self.assertNotIn("\nconcurrency:", self.workflow)
+        self.assertIn(
+            '    concurrency: { group: "engine-publish-verify-${{ github.event_name }}", cancel-in-progress: true }\n',
+            self.verify,
+        )
+        self.assertIn(
+            "    concurrency: { group: engine-publish-live, cancel-in-progress: false }\n",
+            self.publish,
+        )
         self.assertIn("permissions: { contents: read, actions: read }", self.verify)
         self.assertNotIn(": write", self.verify)
         self.assertNotIn("gh release create", self.verify)
@@ -58,8 +82,27 @@ class EnginePublish(unittest.TestCase):
         self.assertNotIn("secrets", self.workflow)
         for action in re.findall(r"uses: (\S+)", self.workflow):
             self.assertRegex(action, r"@[0-9a-f]{40}$")
-        for script in re.findall(r"(?m)^        run: (.*(?:\n(?:          .*|$))*)", self.workflow):
-            self.assertNotIn("${{", script)
+
+    @unittest.skipUnless(yaml is not None, "requires PyYAML")
+    def test_yaml_concurrency_and_no_expression_injection_in_run_steps(self):
+        parsed = yaml.safe_load(self.workflow)
+        self.assertNotIn("concurrency", parsed)
+        self.assertEqual(
+            parsed["jobs"]["verify"]["concurrency"],
+            {"group": "engine-publish-verify-${{ github.event_name }}", "cancel-in-progress": True},
+        )
+        self.assertEqual(
+            parsed["jobs"]["publish"]["concurrency"],
+            {"group": "engine-publish-live", "cancel-in-progress": False},
+        )
+        run_steps = []
+        for job_name, job in parsed["jobs"].items():
+            for idx, step in enumerate(job["steps"]):
+                if "run" in step:
+                    run_steps.append((job_name, idx, step["run"]))
+                    self.assertNotIn("${{", step["run"], f"{job_name}.steps[{idx}]")
+        self.assertGreaterEqual(len(run_steps), 9)
+        self.assertTrue(any("worktree-setup.sh" in run for _, _, run in run_steps))
 
     def test_clean_stamped_build(self):
         for forbidden in ("actions/cache", "gh run download", "native-engine.yml", "continue-on-error"):
@@ -76,6 +119,7 @@ class EnginePublish(unittest.TestCase):
         self.assertEqual(self.verify.count("if: steps.release.outputs.build == 'true'"), 5)
 
     def test_skip_and_probe_errors(self):
+        self.assertIn("LIVE_PUBLISH: ${{ vars.ENGINE_PUBLISH_LIVE }}", self.verify)
         script = """
 node() {
   if [[ $1 != --input-type=module ]]; then echo "$SOURCE_HASH"
@@ -89,20 +133,24 @@ gh() {
 """ + self.script("Check content identity")
         before = "c" * 40
         missing = "release not found"
-        for event, sha, previous, release, status, expected in (
-            ("push", before, HASH, missing, 0, "verified=false"),
-            ("push", before, "d" * 64, missing, 0, "build=true"),
-            ("workflow_dispatch", before, HASH, missing, 0, "build=true"),
-            ("push", "0" * 40, HASH, missing, 0, "build=true"),
-            ("push", "", HASH, missing, 0, "build=true"),
-            ("push", before, HASH, "tagged", 0, "already_published=true"),
-            ("push", before, HASH, "present", 0, "already_published=true"),
-            ("push", before, HASH, "network error", 0, None),
-            ("push", before, HASH, missing, 1, None),
+        for live, event, sha, previous, release, status, expected in (
+            ("", "push", before, HASH, missing, 0, "verified=false"),
+            ("false", "push", before, HASH, missing, 0, "verified=false"),
+            ("true", "push", before, HASH, missing, 0, "build=true"),
+            ("true", "push", before, HASH, "tagged", 0, "already_published=true"),
+            ("true", "push", before, HASH, "present", 0, "already_published=true"),
+            ("", "push", before, "d" * 64, missing, 0, "build=true"),
+            ("", "workflow_dispatch", before, HASH, missing, 0, "build=true"),
+            ("", "push", "0" * 40, HASH, missing, 0, "build=true"),
+            ("", "push", "", HASH, missing, 0, "build=true"),
+            ("", "push", before, HASH, "tagged", 0, "already_published=true"),
+            ("", "push", before, HASH, "present", 0, "already_published=true"),
+            ("", "push", before, HASH, "network error", 0, None),
+            ("", "push", before, HASH, missing, 1, None),
         ):
-            with self.subTest(event=event, expected=expected), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(live=live, event=event, release=release, expected=expected), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                result = self.execute(script, root, GITHUB_EVENT_NAME=event, BEFORE_SHA=sha,
+                result = self.execute(script, root, LIVE_PUBLISH=live, GITHUB_EVENT_NAME=event, BEFORE_SHA=sha,
                                       PREVIOUS=previous, STATUS=str(status), RELEASE=release)
                 self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
                 if expected:
@@ -113,15 +161,50 @@ gh() {
                         self.assertTrue((root / "summary").read_text())
 
     def test_immutable_attested_release(self):
+        self.assertIn('gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag"', self.publish)
         self.assertIn('gh release view "$tag"', self.publish)
         self.assertEqual(self.publish.count("if: steps.recheck.outputs.already_published == 'false'"), 3)
         self.assertIn("actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8", self.publish)
         self.assertIn("subject-path: ${{ runner.temp }}/engine-assets/*", self.publish)
-        self.assertLess(self.publish.index("Verified assets changed"), self.publish.index("attest-build"))
+        self.assertLess(self.publish.index("Verified assets changed"), self.publish.index("Verified manifest metadata mismatch"))
+        self.assertLess(self.publish.index("Verified manifest metadata mismatch"), self.publish.index("attest-build"))
         self.assertLess(self.publish.index("attest-build"), self.publish.index("gh release create"))
         self.assertIn('--target "$GITHUB_SHA" --latest=false', self.publish)
         self.assertNotIn("--clobber", self.workflow)
         self.assertNotIn("gh release delete", self.workflow)
+
+    def test_publish_recheck_validates_hash_tag_and_release(self):
+        script = """
+gh() {
+  if [[ $1 == api ]]; then
+    if [[ $TAG_STATE == exists ]]; then echo '{"ref":"refs/tags/ok"}'; return 0; fi
+    if [[ $TAG_STATE == missing ]]; then echo "gh: Not Found (HTTP 404)" >&2; return 1; fi
+    echo "gh: Internal Server Error (HTTP 500)" >&2; return 1
+  fi
+  if [[ $RELEASE_STATE == exists ]]; then return 0; fi
+  echo "$RELEASE_STATE"; return 1
+}
+""" + self.script("Recheck the release before publication")
+        for source_hash, tag_state, release_state, expected in (
+            (HASH, "missing", "release not found", "already_published=false"),
+            (HASH, "exists", "release not found", "already_published=true"),
+            (HASH, "missing", "exists", "already_published=true"),
+            (HASH, "error", "release not found", None),
+            (HASH, "missing", "network error", None),
+            ("not-a-hash", "missing", "release not found", None),
+            ("A" * 64, "missing", "release not found", None),
+            (HASH + "/extra", "missing", "release not found", None),
+            ("", "missing", "release not found", None),
+        ):
+            with self.subTest(source_hash=source_hash, tag_state=tag_state, release_state=release_state), \
+                    tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                result = self.execute(
+                    script, root, SOURCE_HASH=source_hash, TAG_STATE=tag_state, RELEASE_STATE=release_state,
+                )
+                self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
+                if expected:
+                    self.assertIn(expected, (root / "output").read_text())
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("node"), "requires jq and Node")
     def test_identity_and_smoke(self):
@@ -156,7 +239,8 @@ node() {
                 bundle.write_text(bad)
                 self.assertNotEqual(self.execute(script, root).returncode, 0)
 
-    @unittest.skipUnless(shutil.which("node") and shutil.which("unzip"), "requires Node and unzip")
+    @unittest.skipUnless(shutil.which("node") and shutil.which("unzip") and shutil.which("jq"),
+                         "requires Node, unzip, and jq")
     def test_manifest_and_verified_transfer(self):
         if int(subprocess.check_output(["node", "-p", "process.versions.node.split('.')[0]"], timeout=5)) < 24:
             self.skipTest("requires Node 24+")
@@ -188,3 +272,34 @@ node() {
                         archive.writestr("other", "unexpected")
                 result = self.execute(script, dest, ARTIFACT_ID="123", EXPECTED=output["digest"])
                 self.assertEqual(result.returncode == 0, case == "valid", result.stderr)
+
+            for field, bad_value in (
+                ("schema", 1),
+                ("source_hash", "d" * 64),
+                ("head_sha", "e" * 40),
+                ("merge_group_run_id", "99"),
+            ):
+                with self.subTest(bad_manifest_field=field):
+                    dest = root / f"bad-{field}"
+                    dest.mkdir()
+                    tampered = dict(manifest, **{field: bad_value})
+                    tampered_bytes = (json.dumps(tampered, indent=2) + "\n").encode()
+                    entries = {
+                        path.name: (tampered_bytes if path.name == "manifest.json" else path.read_bytes())
+                        for path in assets.iterdir()
+                    }
+                    with zipfile.ZipFile(dest / "fixture.zip", "w") as archive:
+                        for name, data in entries.items():
+                            archive.writestr(name, data)
+                    ordered = ["manifest.json", *sorted(name for name in entries if name.startswith("agent-orchestration-"))]
+                    lines = "".join(f"{hashlib.sha256(entries[name]).hexdigest()}  {name}\n" for name in ordered)
+                    recomputed_digest = hashlib.sha256(lines.encode()).hexdigest()
+                    result = self.execute(script, dest, ARTIFACT_ID="123", EXPECTED=recomputed_digest)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Verified manifest metadata mismatch", result.stdout + result.stderr)
+
+            bad_hash_dir = root / "bad-source-hash"
+            bad_hash_dir.mkdir()
+            shutil.copy(root / "valid" / "fixture.zip", bad_hash_dir / "fixture.zip")
+            result = self.execute(script, bad_hash_dir, SOURCE_HASH="not-hex", ARTIFACT_ID="123", EXPECTED=output["digest"])
+            self.assertNotEqual(result.returncode, 0)

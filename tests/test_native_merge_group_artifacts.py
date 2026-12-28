@@ -17,12 +17,31 @@ class NativeMergeGroupArtifacts(unittest.TestCase):
         for forbidden in (": write", "id-token:", "attest", "engine-assets", "secrets."):
             self.assertNotIn(forbidden, self.text)
         self.assertEqual(self.text.count("actions/upload-artifact@"), 2)
-        for job, key in (("native-linux-host", "host-key"), ("native", "validation-key")):
-            compute, upload = self.jobs[job].split(f"id: {key}\n")[1].split("\n      - ")
-            self.assertIn("github.event_name == 'pull_request'", compute)
-            self.assertNotIn("merge_group", compute)
-            self.assertIn(f"if: steps.{key}.outputs.marker != ''", upload)
-            self.assertIn("path: ${{ runner.temp }}/validation-key.txt", upload)
+
+        host_compute, host_upload = self.jobs["native-linux-host"].split("id: host-key\n")[1].split("\n      - ")
+        self.assertIn("if: github.event_name == 'pull_request'", host_compute)
+        self.assertNotIn("merge_group", host_compute)
+        self.assertIn("BASE_SHA: ${{ github.event.pull_request.base.sha }}", host_compute)
+        self.assertIn("if: steps.host-key.outputs.marker != ''", host_upload)
+        self.assertIn("path: ${{ runner.temp }}/validation-key.txt", host_upload)
+
+        marker_if = (
+            "if: needs.native-selection.outputs.run_suite == 'true' && "
+            "needs.native-selection.outputs.run_host == 'true' && "
+            "(github.event_name == 'pull_request' || github.event_name == 'merge_group')"
+        )
+        _results, checkout, setup_python, validation_compute, validation_upload = (
+            self.jobs["native"].split("\n      - ")[1:]
+        )
+        for step in (checkout, setup_python, validation_compute):
+            self.assertIn(marker_if, step)
+        self.assertIn("id: validation-key\n", validation_compute)
+        self.assertIn(
+            "BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}",
+            validation_compute,
+        )
+        self.assertIn("if: steps.validation-key.outputs.marker != ''", validation_upload)
+        self.assertIn("path: ${{ runner.temp }}/validation-key.txt", validation_upload)
 
     def test_queue_can_reuse_both_probes_on_main(self):
         selection = self.jobs["native-selection"]
