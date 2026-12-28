@@ -64,16 +64,20 @@ function reviewInputs(initial: ReviewerCall, env: RoutingEnv) {
   // Python's orch_cap_update.authors() scans all 5 legacy scope events via
   // orch_scope._scope_receipts(), adding a scope mark to ref_shadow on both rows.
   if (prepared.call.range?.reservation) {
-    if (
-      !at ||
-      host.rows.some(
-        (row) =>
-          SCOPE_EVENTS.has(row["event"]) &&
-          row["repo"] !== at.repo &&
-          at.item.elsewhere(row, false) === true,
+    if (!at) deferNow("final review correction policy");
+    for (const row of host.rows) {
+      if (!SCOPE_EVENTS.has(row["event"]) || row["repo"] === at.repo) continue;
+      if (at.item.elsewhere(row, false) !== true) continue;
+      if (
+        Object.hasOwn(row, "ref_shadow") ||
+        Object.hasOwn(row, "scope") ||
+        Object.hasOwn(row, "ref_identity")
       )
-    )
-      deferNow("final review correction policy");
+        deferNow("final review correction policy");
+      prepared.call.range.scopeShadowed = true;
+    }
+    if (prepared.call.range.scopeShadowed && held.shadowed !== true)
+      held.advisories.push(`advisory: ${initial.ref} (scope) current=distinct shadow=unresolved`);
   }
   held.advisories.unshift(...prepared.lines);
   return { host, at, prepared, held };

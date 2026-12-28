@@ -144,6 +144,8 @@ export type ReviewRange = {
   head: string;
   final: boolean;
   reservation?: Map<string, PyJson>;
+  /** The correction author scan observed a distinct foreign scope row. */
+  scopeShadowed?: true;
   families?: string[];
   usable?: string[];
 };
