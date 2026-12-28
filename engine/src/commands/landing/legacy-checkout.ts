@@ -47,7 +47,7 @@ function checkoutClaim(raw: rev.Entry[1], item: ForgeItem) {
   if (
     typeof label !== "string" ||
     raw.has("ref_identity") ||
-    raw.get("event") === "gate" ||
+    rev.isTelemetry(raw.get("event")) ||
     raw.get("component") === TELEMETRY
   )
     return null;

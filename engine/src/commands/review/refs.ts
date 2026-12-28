@@ -18,6 +18,11 @@ export function reviewGit(exec: Exec, options: GitOptions): Git {
     runGit(exec, ["--no-replace-objects", ...args], input ? { ...options, input } : options);
 }
 
+/** Ledger events that record telemetry, never identity evidence. */
+export function isTelemetry(event: unknown): boolean {
+  return event === "gate" || event === "usage" || event === "quota-sample";
+}
+
 /** A full lowercase SHA-1 or SHA-256 object name. */
 export function isCommitSha(value: string): boolean {
   return COMMIT_SHA.test(value);

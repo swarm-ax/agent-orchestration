@@ -382,7 +382,7 @@ class Change:
             return entry
         repo = entry.get("repo")
         row = dict(entry)
-        telemetry = entry.get("event") == "gate" or entry.get("component") == self.core._ledger.SKILL_COMPONENT
+        telemetry = entry.get("event") in ("gate", "usage", "quota-sample") or entry.get("component") == self.core._ledger.SKILL_COMPONENT
         if not telemetry and repo and "ref_identity" not in row:
             row["ref_identity"] = self.identity(repo) or resolve_ref(self.core, label, repo, ())
         # Advisory until A1b-3: compute the retry only when --full prints it.
@@ -482,7 +482,7 @@ def shadow_match(row, admitted, reader, namespace, *, aliases=None, target=None)
     change = _current.get()
     if not change or not change.raw or not change.admission:
         return admitted
-    if (not row.get("ref") and "ref_identity" not in row) or row.get("event") == "gate":
+    if (not row.get("ref") and "ref_identity" not in row) or row.get("event") in ("gate", "usage", "quota-sample"):
         return False
     if row.get("component") == change.core._ledger.SKILL_COMPONENT:
         return False
