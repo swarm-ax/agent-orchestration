@@ -32,35 +32,6 @@ function byCodePoint(a: string, b: string): number {
   return x.length - y.length;
 }
 
-function preserves(git: Git, old: Range, next: Range) {
-  if ([old.base, old.head, next.base, next.head].some((s) => rev.reviewCommit(git, s) !== s))
-    return false;
-  const a = rev.uniqueMergeBase(git, old.base, old.head);
-  const b = rev.uniqueMergeBase(git, next.base, next.head);
-  if (a === undefined || b === undefined) return false;
-  const tree = git(["rev-parse", next.head + "^{tree}"]).text.trim();
-  if (!rev.isCommitSha(tree)) return false;
-  if (a === b) return git(["rev-parse", old.head + "^{tree}"]).text.trim() === tree;
-  if (!ancestor(git, a, b)) return false;
-  const args = ["merge-tree", "--write-tree"];
-  let replay = git([...args, "--merge-base=" + a, b, old.head]);
-  if (replay.code === 129 && rev.uniqueMergeBase(git, b, old.head) === a)
-    replay = git([...args, b, old.head]);
-  return replay.code === 0 && replay.text.trim() === tree;
-}
-function automatic(git: Git, old: Range, next: Range) {
-  const parents = git(["rev-list", "--parents", "-n", "1", next.head]).text.trim();
-  if (
-    parents !== [next.head, old.head, next.base].join(" ") ||
-    !ancestor(git, old.base, old.head) ||
-    !ancestor(git, old.base, next.base)
-  )
-    return false;
-  const flags =
-    "--remerge-diff --no-color --no-ext-diff --no-textconv --no-renames --binary --full-index --src-prefix=a/ --dst-prefix=b/ --unified=3 --submodule=short --ignore-submodules=none";
-  const diff = git(["show", ...flags.split(" "), "--format=", next.head, "--"]);
-  return diff.code === 0 && !diff.text.trim();
-}
 function front(git: Git, oid: string): string[] {
   const out = git(["cat-file", "blob", oid]);
   if (out.code !== 0) return defer("unreadable front matter");
@@ -110,7 +81,7 @@ function outside(git: Git, paths: readonly string[], from: string, to: string) {
   }
   return [...bad, ...binary.filter((x) => !bad.includes(x)).sort(byCodePoint), ...metadata];
 }
-function matcher(git: Git, paths: string[], automaticAllowed: boolean) {
+function matcher(git: Git, paths: string[], automaticAllowed: boolean, probe: boolean) {
   return (old: Range, next: Range) => {
     const text =
       paths.length > 0 &&
@@ -119,8 +90,8 @@ function matcher(git: Git, paths: string[], automaticAllowed: boolean) {
       ancestor(git, old.head, next.head) &&
       !outside(git, paths, old.head, next.head).length;
     if (text) return "text-only delta";
-    if (automaticAllowed && automatic(git, old, next)) return "automatic merge";
-    return preserves(git, old, next) ? "equivalent patch" : "";
+    if (automaticAllowed && deltas.automatic(git, old, next, probe)) return "automatic merge";
+    return deltas.preserves(git, old, next, probe) ? "equivalent patch" : "";
   };
 }
 type Span = Pick<Row, "base" | "head">;
@@ -190,13 +161,24 @@ function inherited(git: Git, rows: Rows, target: Range, start: number, open: Row
   return result;
 }
 type Match = ReturnType<import("./review-evidence.ts").LandingReviewEvidencePorts["landingReview"]>;
-export function fullRanges(rawRc: RC, rows: Rows, base: string, head: string): Match {
+export function fullRanges(
+  rawRc: RC,
+  rows: Rows,
+  base: string,
+  head: string,
+  probe = false,
+): Match {
   const rc: RC = { ...rawRc, git: deltas.strict(rawRc.git) };
   const target = { base, head };
   type Options = rev.ReviewOptions & { text_only_paths?: string[] };
   const options = rc.pol.lp.options as unknown as Options;
   const paths = options.text_only_paths ?? [];
-  const match = matcher(rc.git, paths, rc.pol.lp.options["chain_automatic_merges"] === false);
+  const match = matcher(
+    rc.git,
+    paths,
+    rc.pol.lp.options["chain_automatic_merges"] === false,
+    probe,
+  );
   const open = rev.openFindings(
     rows.map((r, i) => ({ ...r, _position: i + 1 })),
     { ...options },
@@ -301,8 +283,11 @@ function checkRecovery(rc: RC, reviews: Match["reviews"], inheritedRows: Rows, t
   for (const row of blocked) {
     if (row.base === target.base) continue;
     const old = range(row);
-    if (preserves(rc.git, old, target) || preserves(rc.git, target, old)) continue;
-    if (rc.pol.lp.options["chain_automatic_merges"] === false && automatic(rc.git, old, target))
+    if (deltas.preserves(rc.git, old, target) || deltas.preserves(rc.git, target, old)) continue;
+    if (
+      rc.pol.lp.options["chain_automatic_merges"] === false &&
+      deltas.automatic(rc.git, old, target)
+    )
       continue;
     defer("indirect review recovery");
   }
@@ -360,7 +345,13 @@ export function checkRanges(context: () => RC & { catalog: Catalog }, rows: Row[
   if (base === undefined || head === undefined) return defer("unresolvable range");
   checkRangeObjects({ ...rc }, rows, base, head);
   try {
-    const { reviews, inheritedFindings } = fullRanges({ ...rc }, classify(rc, rows), base, head);
+    const { reviews, inheritedFindings } = fullRanges(
+      { ...rc },
+      classify(rc, rows),
+      base,
+      head,
+      true,
+    );
     checkRecovery({ ...rc }, reviews, inheritedFindings, { base, head });
   } catch (e) {
     if (!(e instanceof LandingAdviceError)) throw e;
