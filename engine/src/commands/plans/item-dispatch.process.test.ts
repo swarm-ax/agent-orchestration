@@ -321,3 +321,80 @@ void test("selection dispatch rejects mismatched observed childThreadId with zer
     rmSync(box.dir, { recursive: true, force: true });
   }
 });
+
+void test("selection dispatch bound to t-other retried with t-2 defers/matches Python with zero writes", () => {
+  const hostShape = new URL("../../slice-router/host-shape/", import.meta.url).pathname;
+  const box = build({ ...base, git: "https://github.com/maintainers/orchard.git" });
+  try {
+    const assetsSrc = readFileSync(
+      join(hostShape, "home/.config/agent-orchestration/assets.yaml"),
+      "utf8",
+    );
+    const ledgerSrc = readFileSync(
+      join(hostShape, "home/.config/agent-orchestration/ledger.jsonl"),
+      "utf8",
+    );
+    const boundRow = JSON.stringify({
+      ts: "2026-12-01T10:12:30+00:00",
+      event: "select",
+      repo: "orchard",
+      ref: "item-7",
+      run_id: "sel-fixture-1",
+      worker_run: "run-child-1",
+      worker: "t-other",
+      exact_run: true,
+      role: "implementer",
+      complexity: "standard",
+      risk: "low",
+      provider: "codex",
+      model: "gpt-6-2-sol",
+      effort: "low",
+      host_id: "0123456789abcdef0123456789abcdef",
+      idempotency_key: "bound-fixture-1",
+      skill_version: "0.140.0",
+    });
+    const obs = JSON.parse(readFileSync(join(hostShape, "work/observed.json"), "utf8")) as Record<
+      string,
+      unknown
+    >;
+    obs.childThreadId = "t-other";
+    writeFileSync(join(box.home, "assets.yaml"), assetsSrc);
+    writeFileSync(join(box.home, "ledger.jsonl"), ledgerSrc + boundRow + "\n");
+    writeFileSync(join(box.work, "harvest.md"), readFileSync(join(hostShape, "work/harvest.md")));
+    writeFileSync(join(box.work, "observed.json"), JSON.stringify(obs));
+    const selArgs = [
+      "harvest.md",
+      "item-7",
+      "--dispatch",
+      "review",
+      "--thread",
+      "t-2",
+      "--thread-harness",
+      "t3",
+      "--selection",
+      "sel-fixture-1",
+      "--observed",
+      "observed.json",
+    ];
+    const c = { ...base, args: selArgs };
+    const before = snapshot(box.dir);
+    const py = oracleRun(c, box);
+    assert.equal(py.status, 1);
+    assert.equal(
+      py.stdout,
+      "action: use the worker and turn already bound to this selection receipt\n",
+    );
+    assert.deepEqual(snapshot(box.dir), before);
+    const ts = guardDefer(["item", ...selArgs], () => runPlansItem(selArgs, envOf(box, c)));
+    assert.deepEqual(snapshot(box.dir), before);
+    if (ts.status === "handled") {
+      assert.equal(ts.exitCode, py.status);
+      assert.equal(ts.stdout, py.stdout);
+      assert.equal(ts.stderr, py.stderr);
+    } else {
+      assert.equal(ts.status, "defer");
+    }
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
