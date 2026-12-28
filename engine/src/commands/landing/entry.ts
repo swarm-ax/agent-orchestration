@@ -7,6 +7,7 @@ export * from "./args.ts";
 export * from "./command.ts";
 export * from "./forge-item.ts";
 export * from "./identity.ts";
+export * from "./plain-ref.ts";
 export * from "./policy.ts";
 export * from "./preflight-args.ts";
 export * from "./preflight.ts";
