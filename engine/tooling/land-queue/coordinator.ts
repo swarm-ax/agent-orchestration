@@ -1,0 +1,302 @@
+import { appendFileSync } from "node:fs";
+
+import { createActions, observeJobs, scrub, type Actions, type Results } from "./actions.ts";
+import { admit } from "./admission.ts";
+import { planBisect } from "./bisect.ts";
+import { classifyFailure, formatFailureSummary } from "./classify.ts";
+import { fetchBaseAndHeads, git } from "./git-ops.ts";
+import { createGitHub, GitHubError, type GitHub } from "./github.ts";
+import { planBatch } from "./planner.ts";
+import * as state from "./state.ts";
+import type { ActiveWal, QueueWal, WalPull } from "./state.ts";
+import { DEFAULT_CONFIG as CONFIG, type AdmittedPull, type PullSnapshot } from "./types.ts";
+const REMOTE = "origin";
+const MAIN = CONFIG.defaultBranch;
+const SHADOW = "land/shadow-";
+const WORKFLOW = "land-queue.yml";
+const FLAGS =
+  "mode batch-id pr-numbers bisect-depth candidate-sha expected-base-sha expected-probe-tree";
+const BATCH_ID_RE = /^[A-Za-z0-9][\w-]{0,63}$/u;
+export type Deps = {
+  repo: string;
+  github: Pick<GitHub, "openPulls" | "findDispatchedRun" | "rerunFailedJobs">;
+  actions: Actions;
+  now: () => number;
+};
+type Ids = "batchId" | "candidateSha" | "expectedBaseSha" | "expectedProbeTree";
+export type Input = Record<"runId" | "runAttempt" | "bisectDepth", number> &
+  Record<Ids, string> & { command: "plan" | "finalize"; prNumbers: number[]; results: Results };
+type Plan = { outputs: Record<string, string>; lines: string[] };
+type Sha = string | null;
+type State = { wal: (QueueWal & { shadowJudged?: string[] }) | null; refSha: Sha };
+const keyOf = (pull: { number: number; headSha: string }) => `${pull.number}:${pull.headSha}`;
+const judgedKey = (base: string, p: { number: number; headSha: string }) => `${base}:${keyOf(p)}`;
+const list = (items: readonly { number: number }[]) => items.map((i) => `#${i.number}`).join(", ");
+const isQueueLabel = (name: string) =>
+  [CONFIG.landLabel, CONFIG.urgentLabel].includes(name.toLowerCase());
+function selectPulls(pulls: PullSnapshot[], wal: QueueWal | null, only: number[]) {
+  return pulls.map((pull) => {
+    const kept = pull.labels.filter((name) => only.length === 0 || !isQueueLabel(name));
+    const labels = only.includes(pull.number) ? [...pull.labels, CONFIG.landLabel] : kept;
+    return { ...pull, labels, requeueCount: wal?.requeueCounts[keyOf(pull)] ?? 0 };
+  });
+}
+const treeOf = (repo: string, commit: string) => git(repo, ["rev-parse", `${commit}^{tree}`]);
+const remoteTip = (repo: string, ref: string) =>
+  git(repo, ["ls-remote", "--", REMOTE, ref]).split("\t")[0];
+function dropBranch(repo: string, wal: ActiveWal, open: PullSnapshot[]) {
+  const { batchId, tempBranch, candidateSha } = wal;
+  if (!BATCH_ID_RE.test(batchId) || tempBranch !== `${SHADOW}${batchId}`) return;
+  if (open.some((pull) => [pull.headRef, pull.baseRef].includes(tempBranch))) return;
+  const ref = `refs/heads/${tempBranch}`;
+  if (remoteTip(repo, ref) !== candidateSha) return;
+  try {
+    git(repo, ["push", `--force-with-lease=${ref}:${candidateSha}`, "--", REMOTE, `:${ref}`]);
+  } catch (error) {
+    if (!/stale info|does not exist/u.test(String(error))) throw error;
+  }
+}
+async function release({ repo, github }: Deps, wal: ActiveWal, refSha: Sha, judged: string[]) {
+  dropBranch(repo, wal, await github.openPulls());
+  const next = { ...state.idleWal(wal), shadowJudged: [...new Set(judged)] };
+  return { wal: next, refSha: state.writeWalCas(repo, REMOTE, next, refSha) };
+}
+async function recover(deps: Deps, wal: ActiveWal, runId: number): Promise<string | undefined> {
+  const { repo, github, actions, now } = deps;
+  if (!wal.tempBranch.startsWith(SHADOW)) return `batch ${wal.batchId} is not a shadow batch`;
+  if ((wal.notBeforeMs ?? 0) > now()) return `batch ${wal.batchId} is backing off`;
+  const match = { batchId: wal.batchId, sinceMs: wal.updatedAt - 60_000 };
+  const prior = wal.validationRunId ?? (await github.findDispatchedRun(WORKFLOW, MAIN, match));
+  const run = prior === undefined || prior === runId ? undefined : await actions.run(prior);
+  if (run && run.status !== "completed") return `batch ${wal.batchId} still runs in ${prior}`;
+  const { kind } = state.reconcileWal(repo, fetchBaseAndHeads(repo, REMOTE, MAIN, []), wal);
+  const spent = !run || run.run_attempt >= wal.attempt + wal.infraRetries;
+  if (kind !== "resume-batch" || spent || prior === undefined) return undefined;
+  try {
+    await github.rerunFailedJobs(prior);
+  } catch (error) {
+    if (error instanceof GitHubError && error.status >= 400 && error.status < 500) return undefined;
+    throw error;
+  }
+  return `batch ${wal.batchId}: asked run ${prior} to rerun its failed jobs`;
+}
+function planUnjudged(repo: string, baseSha: string, pulls: PullSnapshot[], judged: string[]) {
+  const { admitted } = admit(pulls);
+  const byNumber = new Map(admitted.map((item) => [item.pull.number, item]));
+  const lineage = (item?: AdmittedPull): number[] =>
+    item ? [item.pull.number, ...lineage(byNumber.get(item.parent ?? 0))] : [];
+  const dropped: ReturnType<typeof planBatch>["conflicts"] = [];
+  let fresh = admitted.filter(({ pull }) => !judged.includes(judgedKey(baseSha, pull)));
+  for (;;) {
+    const kept = new Set(fresh.flatMap(lineage));
+    const wanted = pulls.filter(({ number }) => kept.has(number) || !byNumber.has(number));
+    const batch = planBatch({ repo, baseSha, pulls: wanted });
+    const merged = new Set(batch.entries.map((entry) => entry.number));
+    const failed = new Map(batch.conflicts.map((conflict) => [conflict.number, conflict]));
+    const stuck =
+      fresh.find(({ pull }) => failed.has(pull.number)) ??
+      fresh.find((item) => lineage(item).some((number) => merged.has(number)));
+    if (stuck === undefined || fresh.some(({ pull }) => merged.has(pull.number)))
+      return { ...batch, conflicts: [...dropped, ...batch.conflicts] };
+    const { number } = stuck.pull;
+    const reason = "stack-over-batch-cap";
+    dropped.push(failed.get(number) ?? { number, action: "defer", reason, files: [] });
+    fresh = fresh.filter((item) => item !== stuck);
+  }
+}
+function explain(batch: ReturnType<typeof planBatch>, queued: ReadonlySet<number>): string[] {
+  const { conflicts, overCap } = batch;
+  const refused = [...batch.waiting, ...batch.ejected].filter(({ number }) => queued.has(number));
+  return [
+    ...refused.map(({ number, reason }) => `- #${number} not admitted: ${reason}`),
+    ...conflicts.map((c) => `- #${c.number} ${c.action}: ${c.reason} ${JSON.stringify(c.files)}`),
+    ...overCap.map((number) => `- #${number} is over the batch cap`),
+  ];
+}
+export async function planShadowCycle(deps: Deps, input: Input): Promise<Plan> {
+  const { repo, github, now } = deps;
+  const { runId, runAttempt, batchId, prNumbers, expectedBaseSha, expectedProbeTree } = input;
+  const none = (...lines: string[]): Plan => ({ outputs: { has_batch: "false" }, lines });
+  let { wal, refSha }: State = state.readWal(repo, REMOTE);
+  if (wal !== null && wal.batchId !== null) {
+    const wait = await recover(deps, wal, runId);
+    if (wait !== undefined) return none(wait);
+    ({ wal, refSha } = await release(deps, wal, refSha, wal.shadowJudged ?? []));
+  }
+  const pulls = selectPulls(await github.openPulls(), wal, prNumbers);
+  const queued = new Set(pulls.filter((p) => p.labels.some(isQueueLabel)).map((p) => p.number));
+  const lines = prNumbers.filter((n) => !queued.has(n)).map((n) => `- #${n} ejected: not-open`);
+  if (queued.size === 0) return none("no queued pull requests", ...lines);
+  const heads = admit(pulls).admitted.map(({ pull }) => pull.headSha);
+  const baseSha = fetchBaseAndHeads(repo, REMOTE, MAIN, heads);
+  if (expectedBaseSha !== "" && baseSha !== expectedBaseSha)
+    return none(`bisect probe invalidated: main advanced from ${expectedBaseSha} to ${baseSha}`);
+  const open = new Map(pulls.map((pull) => [judgedKey(baseSha, pull), pull.baseRef]));
+  const shadowJudged = (wal?.shadowJudged ?? []).filter((key) => open.has(key));
+  const skip = prNumbers.length === 0 ? shadowJudged : [];
+  const batch = planUnjudged(repo, baseSha, pulls, skip);
+  const { entries, tipSha } = batch;
+  lines.push(...explain(batch, queued));
+  const probed = entries.length === prNumbers.length && treeOf(repo, tipSha) === expectedProbeTree;
+  if (expectedProbeTree !== "" && !probed)
+    return none(`bisect probe invalidated: [${list(entries)}] is not the probed tree`, ...lines);
+  if (entries.length === 0)
+    return none(`nothing new to batch; ${skip.length} already judged on ${baseSha}`, ...lines);
+  const tempBranch = `${SHADOW}${batchId}`;
+  const ref = `refs/heads/${tempBranch}`;
+  const taken = `${tempBranch} already exists; this batch does not own it`;
+  if (remoteTip(repo, ref) !== "") throw new Error(taken);
+  const walPulls = entries.map(({ number, headSha }) => {
+    const originalBase = open.get(judgedKey(baseSha, { number, headSha })) ?? MAIN;
+    return { number, headSha, originalBase, retargeted: false };
+  });
+  const ids = { batchId, baseSha, candidateSha: tipSha, tempBranch, validationRunId: runId };
+  const counts = { attempt: runAttempt, infraRetries: 0, updatedAt: now(), shadowJudged };
+  const requeueCounts = wal?.requeueCounts ?? {};
+  const next: ActiveWal = { version: 1, ...ids, ...counts, pulls: walPulls, requeueCounts };
+  state.writeWalCas(repo, REMOTE, next, refSha);
+  const push = ["push", "--porcelain", `--force-with-lease=${ref}:`, "--", REMOTE];
+  if (!/^\*\t/mu.test(git(repo, [...push, `${tipSha}:${ref}`]))) throw new Error(taken);
+  const outputs = { batch_id: batchId, base_sha: baseSha, candidate_sha: tipSha };
+  const title = `batch ${batchId}: ${list(entries)}, base ${baseSha}, candidate ${tipSha}`;
+  return { outputs: { has_batch: "true", ...outputs }, lines: [title, ...lines] };
+}
+async function findBlockers({ repo, github }: Deps, wal: ActiveWal, prNumbers: number[]) {
+  const live = admit(selectPulls(await github.openPulls(), wal, prNumbers));
+  const ready = new Map(live.admitted.map((item) => [keyOf(item.pull), item]));
+  const reasons = new Map([...live.waiting, ...live.ejected].map((v) => [v.number, v.reason]));
+  const batched = new Set(wal.pulls.map(({ number }) => number));
+  const intact = (pull: WalPull) => {
+    const item = ready.get(keyOf(pull));
+    if (item?.pull.baseRef !== pull.originalBase) return false;
+    return item.parent === undefined || batched.has(item.parent);
+  };
+  const blockers = wal.pulls
+    .filter((pull) => !intact(pull))
+    .map(({ number }) => `- #${number}: ${reasons.get(number) ?? "closed, or head or base moved"}`);
+  if (fetchBaseAndHeads(repo, REMOTE, MAIN, []) !== wal.baseSha)
+    blockers.push("- main moved during validation");
+  return blockers;
+}
+function bisectLines(repo: string, wal: ActiveWal, depth: number): string[] {
+  fetchBaseAndHeads(repo, REMOTE, MAIN, [wal.candidateSha]);
+  const range = `${wal.baseSha}..${wal.candidateSha}`;
+  const merges = git(repo, ["rev-list", "--first-parent", "--reverse", range]).split("\n");
+  if (merges.length !== wal.pulls.length) throw new Error("candidate does not match its batch");
+  const entries = wal.pulls.map((pull, i) => ({ ...pull, commitSha: merges[i] ?? "" }));
+  const step = planBisect(entries, depth);
+  if (step.kind !== "probe") return [`bisect: ${step.kind} ${list(entries)}`];
+  const { prefix, suffix, probeCommitSha, nextDepth } = step;
+  const batch = `-f pr_numbers=${prefix.map((entry) => entry.number).join()} -f bisect_depth=${nextDepth}`;
+  const pins = `-f base_sha=${wal.baseSha} -f probe_tree=${treeOf(repo, probeCommitSha)}`;
+  return [
+    `bisect: probe ${probeCommitSha} with prefix ${list(prefix)}, then suffix ${list(suffix)}`,
+    `next: gh workflow run ${WORKFLOW} ${batch} ${pins}`,
+  ];
+}
+export async function finalizeShadowCycle(deps: Deps, input: Input): Promise<string[]> {
+  const { repo, actions, now } = deps;
+  const { runId, batchId, candidateSha, prNumbers, bisectDepth, results } = input;
+  const { wal, refSha }: State = state.readWal(repo, REMOTE);
+  const ours = wal?.batchId === batchId && wal.candidateSha === candidateSha;
+  if (!ours || wal.validationRunId !== runId || !wal.tempBranch.startsWith(SHADOW))
+    return [`batch ${batchId} is no longer active; nothing to do`];
+  const green = CONFIG.requiredSuites.every((suite) => results[suite] === "success");
+  const jobs = green ? [] : await actions.badJobs(runId);
+  const { infraRetries, pulls } = wal;
+  const [steps, nowMs] = [observeJobs(results, jobs), now()];
+  const decision = classifyFailure({ steps, batchSize: pulls.length, infraRetries, nowMs });
+  const earlier = wal.shadowJudged ?? [];
+  const judged = [...earlier, ...pulls.map((pull) => judgedKey(wal.baseSha, pull))];
+  if (decision.action === "pass") {
+    const blockers = await findBlockers(deps, wal, prNumbers);
+    const certified = blockers.length === 0;
+    await release(deps, wal, refSha, certified ? judged : earlier);
+    if (!certified) return ["GREEN but NOT certifiable", ...blockers];
+    return [`PASS (would certify & push) ${candidateSha}: ${list(pulls)}`];
+  }
+  const why = `${decision.failureClass} in batch ${batchId} (${list(pulls)})`;
+  if (decision.action === "retry-failed-jobs" || decision.action === "backoff") {
+    const [verdict, change] =
+      decision.action === "backoff"
+        ? ["BACKOFF", { notBeforeMs: decision.notBeforeMs }]
+        : ["RETRY once, on the next queue turn", { infraRetries: infraRetries + 1 }];
+    state.writeWalCas(repo, REMOTE, { ...wal, ...change, updatedAt: nowMs }, refSha);
+    return [`${verdict}: ${why}; no pull is blamed`];
+  }
+  const bisect = bisectLines(repo, wal, bisectDepth);
+  await release(deps, wal, refSha, judged);
+  const failed = jobs.map((job) => `- ${job.name}: ${job.steps.map((s) => s.name).join()}`);
+  const jobUrl = jobs[0]?.html_url ?? "";
+  const lead = { pr: pulls[0]?.number ?? 0, headSha: pulls[0]?.headSha ?? candidateSha };
+  const lines = [`FAIL: ${why}`, ...failed, ...bisect];
+  return [formatFailureSummary({ ...lead, requestId: batchId, jobUrl, lines }).body];
+}
+export function parseCommand(argv: readonly string[], runId: number, attempt: string): Input {
+  const [command, ...args] = argv;
+  const names = [...FLAGS.split(" "), ...CONFIG.requiredSuites];
+  if (!args.every((arg) => names.some((name) => arg.startsWith(`--${name}=`))))
+    throw new Error(`use only --name=value with ${names.join()}`);
+  const read = (name: string, valid: RegExp, fallback = "") => {
+    const given =
+      args.findLast((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3) ?? "";
+    const value = given === "" ? fallback : given;
+    if (valid.test(value)) return value;
+    throw new Error(`invalid ${name}`);
+  };
+  read("mode", /^shadow$/u);
+  if (!Number.isSafeInteger(runId) || runId < 1) throw new Error("invalid GITHUB_RUN_ID");
+  if (!/^[1-9]\d{0,5}$/u.test(attempt)) throw new Error("invalid GITHUB_RUN_ATTEMPT");
+  if (command !== "plan" && command !== "finalize") throw new Error("use plan or finalize");
+  const final = command === "finalize";
+  const csv = read("pr-numbers", /^(?:[1-9]\d{0,8}(?:, ?[1-9]\d{0,8})*)?$/u);
+  const optionalSha = /^(?:[0-9a-f]{40})?$/u;
+  const result = final ? /^(?:success|failure|cancelled|skipped)$/u : /^$/u;
+  const results = CONFIG.requiredSuites.map((suite) => [suite, read(suite, result)]);
+  return {
+    command,
+    runId,
+    runAttempt: Number(attempt),
+    batchId: read("batch-id", BATCH_ID_RE, `${runId}-${attempt}`),
+    prNumbers: csv ? csv.split(",").map(Number) : [],
+    bisectDepth: Number(read("bisect-depth", /^[0-4]$/u, "0")),
+    candidateSha: read("candidate-sha", final ? /^[0-9a-f]{40}$/u : /^$/u),
+    expectedBaseSha: read("expected-base-sha", optionalSha),
+    expectedProbeTree: read("expected-probe-tree", optionalSha),
+    results: Object.fromEntries(results) as Results,
+  };
+}
+async function main(env: NodeJS.ProcessEnv, secrets: string[], basic: string) {
+  const need = (name: string) => {
+    const value = env[name] ?? "";
+    if (value !== "") return value;
+    throw new Error(`set ${name}`);
+  };
+  const [slug, token] = [need("GITHUB_REPOSITORY"), need("GH_TOKEN")];
+  const [runId, attempt] = [Number(need("GITHUB_RUN_ID")), need("GITHUB_RUN_ATTEMPT")];
+  const input = parseCommand(process.argv.slice(2), runId, attempt);
+  env["GIT_CONFIG_COUNT"] = "1";
+  env["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader";
+  env["GIT_CONFIG_VALUE_0"] = `AUTHORIZATION: basic ${basic}`;
+  const github = createGitHub({ repo: slug, token });
+  const actions = createActions(slug, need("ACTIONS_TOKEN"));
+  const deps: Deps = { repo: process.cwd(), github, actions, now: Date.now };
+  const { outputs, lines } =
+    input.command === "plan"
+      ? await planShadowCycle(deps, input)
+      : { outputs: {}, lines: await finalizeShadowCycle(deps, input) };
+  const report = scrub(`### Land queue shadow ${input.command}\n\n${lines.join("\n")}\n`, secrets);
+  console.log(report);
+  appendFileSync(need("GITHUB_STEP_SUMMARY"), report);
+  const rows = Object.entries(outputs).map(([name, value]) => `${name}=${value}\n`);
+  appendFileSync(need("GITHUB_OUTPUT"), rows.join(""));
+}
+if (import.meta.main) {
+  const { GH_TOKEN: token = "", ACTIONS_TOKEN: actionsToken = "" } = process.env;
+  const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+  const secrets = [token, actionsToken, basic];
+  await main(process.env, secrets, basic).catch((error: unknown) => {
+    console.error(scrub(String(error), secrets));
+    process.exitCode = 1;
+  });
+}

@@ -1,0 +1,28 @@
+name: ao-land-queue trigger
+on:
+  # Never checks out or runs pull request code. It only dispatches land-queue.yml from main.
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
+    types: [labeled]
+    branches: [main]
+
+permissions: { actions: write, contents: read }
+
+jobs:
+  dispatch:
+    if: >-
+      vars.LAND_QUEUE_SHADOW == 'true' &&
+      (github.event.label.name == 'land' || github.event.label.name == 'land-urgent') &&
+      !github.event.pull_request.head.repo.fork &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Dispatch the queue unless a run is already waiting to plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY/actions/workflows/land-queue.yml"
+          waiting=$(timeout 30s gh api -X GET "$api/runs" -f branch=main -f per_page=20 \
+            --jq '[.workflow_runs[] | select(.status | IN("queued", "pending", "waiting", "requested"))] | length')
+          # A run that has not started will read this label when it plans.
+          [ "$waiting" -gt 0 ] || timeout 30s gh api -X POST "$api/dispatches" -f ref=main
