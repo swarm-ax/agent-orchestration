@@ -187,7 +187,7 @@ void test("lists admitted pulls left out by the batch cap", (t) => {
   assert.deepEqual(result.overCap, [3]);
 });
 
-void test("ejects heads already contained in the base or the batch", (t) => {
+void test("ejects heads already in the base and defers ones contained in the batch", (t) => {
   const { git, root, pull, plan } = fixture(t);
   const one = pull(1);
   const at = (number: number, sha: string, base = "main"): PullSnapshot => ({
@@ -207,11 +207,49 @@ void test("ejects heads already contained in the base or the batch", (t) => {
   assert.equal(empty.tipSha, root);
   const twice = plan([one, at(4, one.headSha), at(5, one.headSha, "branch-4")]);
   assert.deepEqual(twice.conflicts, [
-    { number: 4, action: "eject", reason: "already-merged-or-empty", files: [] },
-    { number: 5, action: "eject", reason: "ancestor-eject:#4", files: [] },
+    { number: 4, action: "defer", reason: "contained-in-batch", files: [] },
+    { number: 5, action: "defer", reason: "ancestor-defer:#4", files: [] },
   ]);
   for (const { commitSha } of twice.entries)
     assert.equal(git("log", "-1", "--format=%P", commitSha).split(" ").length, 2);
+});
+
+void test("defers a pull whose commits an earlier batch pull already carries", (t) => {
+  const { git, root, pull, plan } = fixture(t);
+  const inner = { ...pull(2), queuedAt: 2 };
+  const outer = { ...pull(1, "f1.txt", "main", inner.headSha), queuedAt: 1 };
+  const result = plan([outer, inner, pull(3, "f3.txt", "branch-2")]);
+  assert.deepEqual(result.ejected, []);
+  assert.deepEqual(result.conflicts, [
+    { number: 2, action: "defer", reason: "contained-in-batch", files: [] },
+    { number: 3, action: "defer", reason: "ancestor-defer:#2", files: [] },
+  ]);
+  assert.deepEqual(
+    result.entries.map((entry) => entry.number),
+    [1],
+  );
+  assert.equal(git("log", "-1", "--format=%P", result.tipSha), `${root} ${outer.headSha}`);
+  assert.equal(plan([inner]).entries.length, 1);
+  const body = `<!-- ao-land-head: ${root} -->`;
+  assert.deepEqual(plan([{ ...inner, headSha: root, body }]).ejected, [
+    { number: 2, reason: "already-merged-or-empty" },
+  ]);
+});
+
+void test("keeps a child of an unready parent waiting without checking its head", (t) => {
+  const { pull, plan } = fixture(t);
+  const parent = pull(10);
+  const headSha = "e".repeat(40);
+  const body = `<!-- ao-land-head: ${headSha} -->`;
+  const child = { ...pull(11, "f11.txt", "branch-10"), headSha, body };
+  for (const [labels, reason] of [
+    [["land", "hold"], "hold-label"],
+    [[], "missing-land-label"],
+  ] as const) {
+    const result = plan([{ ...parent, labels }, child]);
+    assert.deepEqual(result.waiting, [{ number: 11, reason: "waiting-for-base:#10" }]);
+    assert.deepEqual(result.ejected, [{ number: 10, reason }]);
+  }
 });
 
 void test("fails the plan instead of ejecting pulls when a git object is damaged", (t) => {

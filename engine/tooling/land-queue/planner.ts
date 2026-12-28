@@ -98,9 +98,11 @@ export function planBatch(
   if (git(repo, ["rev-parse", "--is-shallow-repository"]).out !== "false")
     throw new Error("land queue planning needs full history, not a shallow clone");
   const date = git(repo, ["show", "-s", "--format=%cI", baseSha]).out;
-  const { admitted, waiting, ejected } = admit(pulls, config, (head) =>
-    headProblem(repo, baseSha, head),
+  const ready = admit(pulls, config).admitted;
+  const problems = new Map(
+    ready.map(({ pull }) => [pull.number, headProblem(repo, baseSha, pull.headSha)]),
   );
+  const { admitted, waiting, ejected } = admit(pulls, config, ({ number }) => problems.get(number));
   const byNumber = new Map(admitted.map((item) => [item.pull.number, item]));
   const queued = new Set([...byNumber.keys(), ...waiting.map((item) => item.number)]);
   let tipSha = baseSha;
@@ -129,10 +131,10 @@ export function planBatch(
     }
     const below = contained ? undefined : withoutBatch(item);
     const alone = below === undefined ? undefined : merge(repo, below, item.pull, date);
-    const eject = contained || (alone !== undefined && alone.commit === undefined);
+    const eject = alone !== undefined && alone.commit === undefined;
     const action = eject ? "eject" : "defer";
     const cause = eject ? "conflicts-with-base" : "conflicts-with-batch";
-    const reason = contained ? "already-merged-or-empty" : cause;
+    const reason = contained ? "contained-in-batch" : cause;
     conflicts.push({ number, action, reason, files: alone && eject ? alone.files : merged.files });
     for (const child of cascadeDescendants([number], pulls, config.defaultBranch)) {
       if (!queued.has(child.number) || skipped.has(child.number)) continue;

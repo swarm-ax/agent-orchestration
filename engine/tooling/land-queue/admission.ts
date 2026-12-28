@@ -44,7 +44,7 @@ function parentsOf(
 export function admit(
   pulls: readonly PullSnapshot[],
   config: QueueConfig = DEFAULT_CONFIG,
-  headProblem: (headSha: string) => string | undefined = () => undefined,
+  headProblem: (pull: PullSnapshot) => string | undefined = () => undefined,
 ): AdmissionResult {
   const result: AdmissionResult = { admitted: [], waiting: [], ejected: [] };
   const linked: { pull: PullSnapshot; parent: number | undefined }[] = [];
@@ -64,7 +64,7 @@ export function admit(
       else if (parents.some((other) => other.number !== parent.number))
         reason = "ambiguous-base-branch";
     }
-    const problem = reason === undefined ? headProblem(pull.headSha) : undefined;
+    const problem = reason === undefined ? headProblem(pull) : undefined;
     if (problem !== undefined || reason === "base-branch-cycle") doomed.add(pull.number);
     reason ??= problem;
     if (reason !== undefined) result.ejected.push({ number: pull.number, reason });

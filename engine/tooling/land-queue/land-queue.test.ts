@@ -274,6 +274,27 @@ void test("redacts quoted paths containing spaces", () => {
   assert.match(body, /Error at "<path>": failed/u);
 });
 
+void test("redacts forward-slash drive and UNC paths but keeps URLs", () => {
+  const url = "https://github.com/swarm-ax/agent-orchestration/actions/runs/123";
+  const lines = [
+    'open "C:/Agent Work/private file.ts" failed',
+    "at C:/foo/bar.ts",
+    'open "file:///C:/Agent Work/private file.ts"',
+    String.raw`open "\\corp-host\share\dir with space\secret.ts"`,
+    'open "//corp-host/share/dir with space/secret.ts"',
+    String.raw`at \\corp-host\share\secret.ts`,
+    "at //corp-host/share/secret.ts",
+    `see ${url}`,
+    `see "${url}" // trailing note`,
+  ];
+  const input = { pr: 1, headSha: SHA, requestId: "r", jobUrl: "u" };
+  const { body } = formatFailureSummary({ ...input, lines });
+  assert.doesNotMatch(body, /Agent Work|Work|private|foo|bar\.ts|corp-host|share|space|secret/u);
+  assert.match(body, /^open "<path>" failed$/mu);
+  assert.ok(body.includes(`\nsee ${url}\n`));
+  assert.ok(body.includes(`\nsee "${url}" // trailing note\n`));
+});
+
 void test("keeps a fitting stack whole when only its base is urgent", () => {
   const urgent = { labels: ["land-urgent"] };
   const pulls = [pull(10, urgent), pull(11, on(10)), pull(12, urgent), pull(13, urgent)];

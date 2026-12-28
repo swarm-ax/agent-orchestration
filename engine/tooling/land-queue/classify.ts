@@ -35,9 +35,10 @@ export function classifyFailure(observation: T.FailureObservation): T.FailureDec
   return { action: "backoff", failureClass, notBeforeMs: nowMs + BACKOFF_MS };
 }
 
-const ROOT = String.raw`(?:\/(?:home|tmp|Users|github|var|private|etc|runner|workspace|root|__w)\/|[A-Za-z]:\\)`;
+const UNC = String.raw`(?:\\\\|(?<!:\/?)\/\/)[^\\/\s'"\x60]+[\\/]`;
+const ROOT = String.raw`(?:\/(?:home|tmp|Users|github|var|private|etc|runner|workspace|root|__w)\/|[A-Za-z]:[\\/]|${UNC})`;
 const PATHS = new RegExp(
-  String.raw`(["'\x60])(?:file://)?${ROOT}(?:(?!\1).)*\1|(?<![\w.-])${ROOT}[^\s'"\x60()<>[\]]*`,
+  String.raw`(["'\x60])(?:file://(?:\/(?=[A-Za-z]:))?)?${ROOT}(?:(?!\1).)*\1|(?<![\w.-])${ROOT}[^\s'"\x60()<>[\]]*`,
   "gu",
 );
 
