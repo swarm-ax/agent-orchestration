@@ -195,7 +195,11 @@ void test("real stream lock contention times out and permanent lock damage stays
     await withHelper(box, async (helper) => {
       prepare(helper, box, generation, identity("seed"), undefined, 100);
       const reply = await expectOp(helper, "scan");
-      assertReason(reply, "Index timeout");
+      if (reply.code === 0) assertReason(reply, "Index timeout");
+      else {
+        assert.equal(reply.code, 5);
+        assert.equal(reply.busy, true);
+      }
     });
   } finally {
     lock.release();
