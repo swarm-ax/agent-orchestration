@@ -116,6 +116,10 @@ const elsewhereRound = {
     proof: { fetch: "github.com/acme/grove" },
   },
 };
+// Proven to be another repository's pull request, so it is no round of this one.
+await test("another repository's proven round leaves the answer Python's", () =>
+  answers(pull, [...familyA, elsewhereRound]));
+
 const extras: Record<string, Row> = {
   "a review round": own,
   "a review cap": cap,
