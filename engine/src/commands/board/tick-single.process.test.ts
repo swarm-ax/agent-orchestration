@@ -1,0 +1,368 @@
+// The single snapshot tick (`tick-single.ts`) against `orch.py` on the must-answer synthetic host:
+// the answered shapes byte for byte, every other shape deferred before any lock or write.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test, { after, type TestContext } from "node:test";
+
+import {
+  buildHost,
+  comparable,
+  guardDefer,
+  observe,
+  tree,
+  type Run,
+} from "../../slice-router/host-shape/tree.ts";
+import { guarded } from "../selection/types.ts";
+import { runTickCommand } from "./tick.ts";
+
+const orch = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
+  .pathname;
+const base = mkdtempSync(join(tmpdir(), "tick-single-"));
+after(() => rmSync(base, { recursive: true, force: true }));
+
+const box = join(base, "box");
+const home = join(box, "home");
+const work = join(box, "orchard");
+const bin = join(base, "bin");
+mkdirSync(bin);
+writeFileSync(join(bin, "gh"), "#!/bin/sh\nexit 1\n");
+chmodSync(join(bin, "gh"), 0o755);
+
+const env: Record<string, string> = {
+  PATH: `${bin}:${process.env.PATH ?? ""}`,
+  HOME: home,
+  XDG_STATE_HOME: join(home, ".local/state"),
+  XDG_CONFIG_HOME: join(home, ".config"),
+  LANG: "C.UTF-8",
+  CLAUDECODE: "1",
+  CLAUDE_CODE_SESSION_ID: "00000000-0000-4000-8000-000000000001",
+  T3CODE_THREAD_ID: "t-1",
+};
+for (const name of Object.keys(process.env)) delete process.env[name];
+Object.assign(process.env, env);
+
+const config = join(home, ".config/agent-orchestration");
+const assets = join(config, "assets.yaml");
+const snapshot = join(work, "harvest.threads.json");
+const plan = join(work, "harvest.md");
+const state = join(work, "harvest.tick.json");
+
+const now = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
+const build = (change: () => void): void => {
+  buildHost(box, now, env.PATH ?? "");
+  change();
+};
+
+const engine = (args: string[]): Run =>
+  observe(box, work, env.PATH ?? "", ["tick", ...args], () => {
+    const result = guardDefer(["tick", ...args], () =>
+      guarded(() => runTickCommand(args, { cwd: work, home, assetsPath: assets, env })),
+    );
+    if (result.kind === "defer")
+      return { code: null, stdout: "", stderr: `deferred: ${result.reason}` };
+    return { code: result.exitCode, stdout: result.stdout, stderr: result.stderr };
+  });
+
+const python = (args: string[]): Run =>
+  observe(box, work, env.PATH ?? "", ["tick", ...args], () => {
+    const done = spawnSync("python3", [orch, "tick", ...args], {
+      cwd: work,
+      encoding: "utf8",
+      timeout: 60_000,
+      env: { ...env, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
+    });
+    return { code: done.status, stdout: done.stdout, stderr: done.stderr };
+  });
+
+const edit = (path: string, from: string, to: string): void => {
+  const text = readFileSync(path, "utf8");
+  assert.ok(text.includes(from), `${path} lacks ${from}`);
+  writeFileSync(path, text.replace(from, to));
+};
+const threads = (rows: string): string =>
+  `{"repo": "orchard", "owner_thread": "t-1", "threads": [${rows}]}\n`;
+const owner = `{"id": "t-1", "ref": "item-7", "state": "running", "role": "orchestrator"}`;
+const unpaused = (): void => edit(plan, '<!-- orch:paused {"item item-9": "waiting"} -->', "");
+const sibling = (name: string, owned: string, status: string, linked: string): void =>
+  writeFileSync(
+    join(work, name),
+    `# ${name}\n\n## Current state\n\n- Owner thread: ${owned}\n\n### Items\n\n` +
+      "| ID  | Item  | State | Needs owner | Threads |\n| --- | ----- | ----- | ----------- | ------- |\n" +
+      `| c-1 | Injerto | ${status} | no | ${linked} |\n`,
+  );
+// A plan of the same coordinator links `t-9`, the owner of another plan.
+const delegating = (status: string): void => {
+  sibling("coordination.md", "t-1", status, "t-9");
+  sibling("graft.md", "t-9", "pendiente", "");
+};
+
+const answered: ReadonlyArray<readonly [string, () => void]> = [
+  ["the fixture", () => {}],
+  ["a plan with no hold", unpaused],
+  [
+    "a waiting worker",
+    () =>
+      writeFileSync(
+        snapshot,
+        threads(
+          `${owner}, {"id": "w-1", "ref": "item-7", "state": "waiting", "role": "implementer"}`,
+        ),
+      ),
+  ],
+  [
+    "no ready item",
+    () => {
+      unpaused();
+      edit(plan, "| Podar el cerezo     | pendiente |", "| Podar el cerezo     | hecho     |");
+      edit(plan, "| Regar el huerto     | pendiente |", "| Regar el huerto     | blocked   |");
+    },
+  ],
+  ["a coordinator plan whose only link is done", () => delegating("hecho")],
+];
+
+for (const [name, change] of answered)
+  for (const args of [["harvest.threads.json"], ["--managed", "harvest.threads.json"]])
+    void test(`answers ${name}: tick ${args.join(" ")}`, () => {
+      build(change);
+      const mine = engine(args);
+      assert.equal(mine.outcome.code, 0, mine.outcome.stderr);
+      build(change);
+      assert.deepEqual(comparable(mine, true), comparable(python(args), true));
+    });
+
+const ledger = join(config, "ledger.jsonl");
+const deferred: ReadonlyArray<readonly [string, string[], () => void]> = [
+  ["an earlier tick state", [], () => writeFileSync(state, "{}\n")],
+  ["an extra flag", ["--full"], () => {}],
+  [
+    "a thread with progress evidence",
+    [],
+    () => writeFileSync(snapshot, threads(owner.replace("}", `, "progress_at": "${now}"}`))),
+  ],
+  ["a quota thread", [], () => writeFileSync(snapshot, threads(owner.replace("running", "quota")))],
+  [
+    "a thread on the held item",
+    [],
+    () => writeFileSync(snapshot, threads(owner.replace("item-7", "item-9"))),
+  ],
+  ["a paused plan", [], () => edit(plan, '"item item-9"', '"plan"')],
+  ["a stale plan", [], () => utimesSync(plan, 1_700_000_000, 1_700_000_000)],
+  ["a child plan", [], () => writeFileSync(join(work, "child.md"), "- Reports to: t-1\n")],
+  ["a child plan linked by an open row", [], () => delegating("pendiente")],
+  ["tick preferences", [], () => edit(assets, "preferences:\n", "preferences:\n  tick: {}\n")],
+  [
+    "a review that found something",
+    [],
+    () =>
+      appendFileSync(
+        ledger,
+        `{"ts":"${now}","event":"review-round","repo":"orchard","ref":"item-7","result":"findings"}\n`,
+      ),
+  ],
+  ["a malformed snapshot", [], () => writeFileSync(snapshot, "{")],
+  [
+    "dispatch receipts",
+    ["--managed"],
+    () => writeFileSync(join(work, "harvest.md.dispatch.json"), "{}\n"),
+  ],
+  [
+    "a finished managed plan",
+    ["--managed"],
+    () => {
+      unpaused();
+      edit(plan, "| Podar el cerezo     | pendiente |", "| Podar el cerezo     | hecho     |");
+      edit(plan, "| Regar el huerto     | pendiente |", "| Regar el huerto     | hecho     |");
+    },
+  ],
+];
+
+for (const [name, flags, change] of deferred)
+  void test(`defers ${name} without writing`, () => {
+    build(change);
+    const before = tree(box);
+    const run = engine([...flags, "harvest.threads.json"]);
+    assert.equal(run.outcome.code, null, run.outcome.stdout);
+    assert.deepEqual(tree(box), before);
+  });
+
+void test("orch.py reports the child plan that an open row links", () => {
+  build(() => delegating("pendiente"));
+  const { stdout } = python(["harvest.threads.json"]).outcome;
+  assert.ok(stdout.includes("child health: t-9 | plan graft "), stdout);
+});
+
+for (const repo of [
+  "wt-orchard",
+  "WT",
+  "t3-0a1b2c",
+  "orchard-0a1b2c3d",
+  ".orchard",
+  "maintainers/orchard",
+  "unknown",
+])
+  void test(`defers the invalid repo ${repo} without writing`, () => {
+    const change = (): void => edit(snapshot, '"repo": "orchard"', `"repo": "${repo}"`);
+    build(change);
+    const before = tree(box);
+    const run = engine(["harvest.threads.json"]);
+    assert.equal(run.outcome.code, null, run.outcome.stdout);
+    assert.deepEqual(tree(box), before);
+    const oracle = python(["harvest.threads.json"]).outcome;
+    assert.equal(oracle.code, 1);
+    assert.ok(oracle.stdout.includes("repair invalid thread snapshot"), oracle.stdout);
+  });
+
+type Writes = ReadonlyArray<readonly [string, string]>;
+
+const exec = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "exec")
+  ?.value as DatabaseSync["exec"];
+
+/**
+ * Runs `act` while this process holds the tick's lock. `writes` happen, and the lock is freed, only
+ * once a `BEGIN IMMEDIATE` of the engine has met it busy: so after every read before the lock and
+ * before any under it, however slow the host.
+ */
+function holding<T>(t: TestContext, writes: Writes, act: () => T): T {
+  const lock = state + ".lock.sqlite";
+  writeFileSync(lock, "", { mode: 0o600 });
+  const holder = new DatabaseSync(lock);
+  holder.exec("BEGIN IMMEDIATE");
+  let waiting = false;
+  const hook = t.mock.method(
+    DatabaseSync.prototype,
+    "exec",
+    function (this: DatabaseSync, statement: string) {
+      try {
+        exec.call(this, statement);
+      } catch (error) {
+        // `errcode` 5 is SQLITE_BUSY.
+        const { errcode } = error as { errcode?: number };
+        if (!waiting && statement === "BEGIN IMMEDIATE" && errcode === 5) {
+          waiting = true;
+          for (const [path, text] of writes) writeFileSync(path, text, { mode: 0o600 });
+          holder.exec("COMMIT");
+        }
+        throw error;
+      }
+    },
+  );
+  try {
+    const result = act();
+    assert.ok(waiting, "the engine never waited for the held lock");
+    return result;
+  } finally {
+    hook.mock.restore();
+    holder.close();
+  }
+}
+
+// The lock file's bytes record who created it, and the ledger summary cache is kept only for a
+// ledger old enough when read; every other file must match.
+const unlocked = (run: Run): ReturnType<typeof comparable> => {
+  const { outcome, files } = comparable(run, true);
+  const kept = Object.entries(files).filter(
+    ([name]) => !name.endsWith(".lock.sqlite") && !name.startsWith("home/.cache"),
+  );
+  return { outcome, files: Object.fromEntries(kept) };
+};
+
+/**
+ * What changed during the lock wait must end as `orch.py` on the changed host ends: answered so by
+ * the engine, or deferred with the state as the other writer left it and then run by `orch.py`.
+ */
+function race(t: TestContext, args: string[], writes: () => Writes): { run: Run; native: boolean } {
+  build(() => {});
+  const planned = writes();
+  for (const [path, text] of planned) writeFileSync(path, text, { mode: 0o600 });
+  const reference = python(args);
+
+  build(() => {});
+  let native = false;
+  const run = observe(box, work, env.PATH ?? "", ["tick", ...args], () => {
+    const mine = holding(t, planned, () => engine(args).outcome);
+    native = mine.code !== null;
+    if (native) return mine;
+    const left = planned.find(([path]) => path === state)?.[1];
+    assert.equal(existsSync(state) ? readFileSync(state, "utf8") : undefined, left);
+    return python(args).outcome;
+  });
+  assert.deepEqual(unlocked(run), unlocked(reference));
+  return { run, native };
+}
+
+const worker = `{"id": "w-1", "ref": "item-7", "state": "running", "role": "implementer"}`;
+const found = Array.from(
+  { length: 6 },
+  () =>
+    `{"ts":"${now}","event":"review-round","repo":"orchard","ref":"item-7","result":"findings"}\n`,
+).join("");
+const text = (path: string): string => readFileSync(path, "utf8");
+const stateOf = (ts: string, members: string): string =>
+  `{"ts": "${ts}", "members": ${members}, "quiet": 1, "active": []}\n`;
+// Older than the run, so `comparable` compares it as written.
+const secondsAgo = (age: number): string =>
+  `${new Date(Date.now() - age * 1000).toISOString().slice(0, 19)}+00:00`;
+
+// [name, what the holder writes, answered natively, a line `orch.py` must print]
+const races: ReadonlyArray<readonly [string, () => Writes, boolean, string]> = [
+  [
+    "the snapshot changes",
+    () => [[snapshot, threads(`${owner}, ${worker}`)]],
+    true,
+    "action: hold item",
+  ],
+  [
+    "the plan is paused",
+    () => [[plan, text(plan).replace('"item item-9"', '"plan"')]],
+    false,
+    "action: hold plan",
+  ],
+  [
+    "review rounds are recorded",
+    () => [[ledger, text(ledger) + found]],
+    false,
+    "review rounds exceed cap",
+  ],
+  [
+    "another tick leaves different members",
+    () => [[state, stateOf(now, '[["t-9", "item-7"]]')]],
+    false,
+    "action: ",
+  ],
+  [
+    "another tick leaves an older timestamp",
+    () => [[state, stateOf(secondsAgo(3600), '[["t-1", "item-7"]]')]],
+    false,
+    "action: ",
+  ],
+  [
+    "another tick of the same members finishes",
+    () => [[state, stateOf(secondsAgo(10), '[["t-1", "item-7"]]')]],
+    false,
+    "action: hold item",
+  ],
+];
+
+for (const [name, writes, native, line] of races)
+  for (const args of [["harvest.threads.json"], ["--managed", "harvest.threads.json"]])
+    void test(`while waiting for the lock ${name}: tick ${args.join(" ")}`, (t) => {
+      const result = race(t, args, writes);
+      assert.equal(result.run.outcome.code, 0, result.run.outcome.stderr);
+      const { stdout } = result.run.outcome;
+      assert.ok(stdout.includes(line), stdout);
+      assert.equal(result.native, native);
+    });
