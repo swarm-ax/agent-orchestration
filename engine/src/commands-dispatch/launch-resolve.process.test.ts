@@ -516,6 +516,48 @@ void test("r1 parity: claude fastMode, control-char offer, untrimmed harness, CL
 
     // 4. Whitespace in `--harness` is preserved verbatim (not treated as codex)
     assert.deepEqual(resolveLaunchHarness(" codex ", ""), { harness: " codex ", isCodex: false });
+
+    // 5. Valid non-ASCII Unicode offer succeeds (only control characters are rejected)
+    const unicodeAvail = "codex:gpt-6-2-sol,extra:café";
+    const pyUnicode = runPythonLaunch(sb.env, specNoAvail, [
+      "--harness",
+      "t3",
+      "--available",
+      unicodeAvail,
+    ]);
+    assert.equal(pyUnicode.status, 0, pyUnicode.stderr + pyUnicode.stdout);
+    const tsUnicode = callResolve(parsedNoAvail, sb.env, {
+      cliHarness: "t3",
+      cliAvailable: unicodeAvail,
+    });
+    assert.equal(tsUnicode.status, "handled");
+    assert.equal(tsUnicode.value.kind, "resolved");
+    assert.equal(tsUnicode.value.provider, "codex");
+
+    // 6. Invalid YAML `available: [123]` is ignored when valid `--available` is passed on CLI
+    const specBadAvail = writeSpec(sb.cwd, {
+      role: "implementer",
+      title: '"cli overrides yaml available"',
+      brief: "brief.txt",
+      available: "[123]",
+      harness: "t3",
+    });
+    const parsedOverride = readLaunchSpec(specBadAvail, sb.cwd, catalog, "codex:gpt-6-2-sol");
+    assert.ok(!("errors" in parsedOverride));
+    const pyOverride = runPythonLaunch(sb.env, specBadAvail, [
+      "--harness",
+      "t3",
+      "--available",
+      "codex:gpt-6-2-sol",
+    ]);
+    assert.equal(pyOverride.status, 0, pyOverride.stderr + pyOverride.stdout);
+    const tsOverride = callResolve(parsedOverride, sb.env, {
+      cliHarness: "t3",
+      cliAvailable: "codex:gpt-6-2-sol",
+    });
+    assert.equal(tsOverride.status, "handled");
+    assert.equal(tsOverride.value.kind, "resolved");
+    assert.equal(tsOverride.value.provider, "codex");
   } finally {
     sb.cleanup();
   }

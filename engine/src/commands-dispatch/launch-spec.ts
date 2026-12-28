@@ -271,6 +271,82 @@ function planProblems(spec: YamlMap, errors: string[]): void {
     errors.push("plan: give a plan file for role orchestrator");
 }
 
+function readCaps(spec: YamlMap): ParsedLaunchSpec["caps"] {
+  const rawCaps = spec.get("caps");
+  const capsMap = rawCaps instanceof Map ? rawCaps : undefined;
+  const rawBudget = capsMap?.get("budget");
+  let budget: Record<string, number> | undefined;
+  if (rawBudget instanceof Map) {
+    budget = {};
+    for (const bk of rawBudget.keys()) budget[strip(bk)] = rawBudget.get(bk) as number;
+  }
+  const me = capsMap?.get("max_escalations");
+  const mc = capsMap?.get("max_children_per_pool");
+  return {
+    maxEscalations: typeof me === "number" ? me : undefined,
+    maxChildrenPerPool: typeof mc === "number" ? mc : undefined,
+    budget,
+  };
+}
+
+function readAvailableList(spec: YamlMap, cliAvailable: string | undefined): string[] {
+  if (cliAvailable !== undefined) {
+    return cliAvailable
+      .split(",")
+      .map((item) => strip(item))
+      .filter((pair) => pair !== "");
+  }
+  const rawAvail = spec.get("available");
+  const parts = Array.isArray(rawAvail)
+    ? rawAvail.map((item) => strip(typeof item === "string" ? item : deferNow("offer is not text")))
+    : typeof rawAvail === "string"
+      ? rawAvail.split(",").map((item) => strip(item))
+      : [];
+  return parts.filter((pair) => pair !== "");
+}
+
+function buildParsedSpec(
+  path: string,
+  spec: YamlMap,
+  cliAvailable: string | undefined,
+): ParsedLaunchSpec {
+  const harness = spec.get("harness");
+  const title = spec.get("title");
+  const repo = spec.get("repo");
+  const rawRubric = spec.get("rubric") as YamlMap;
+  const rawLadder = spec.get("ladder");
+  const ladder: "auto" | readonly string[] | undefined =
+    rawLadder === "auto"
+      ? "auto"
+      : Array.isArray(rawLadder)
+        ? rawLadder.map((item) => (typeof item === "string" ? item : deferNow("ladder entry")))
+        : undefined;
+  const rawImpl = spec.get("implementer");
+  const rawPlan = spec.get("plan");
+  const rawMulti = spec.has("multi_item") ? spec.get("multi_item") : false;
+  return {
+    harness: isText(harness) ? strip(harness) : "",
+    compiled: spec.has("brief_inputs"),
+    role: spec.get("role") as "implementer" | "reviewer" | "orchestrator",
+    title: isText(title) ? strip(title) : (path.split("/").at(-1) ?? path),
+    repo: isText(repo) ? strip(repo) : undefined,
+    rubric: {
+      size: rawRubric.get("size") as number,
+      uncertainty: rawRubric.get("uncertainty") as number,
+      deps: rawRubric.get("deps") as number,
+      consequences: rawRubric.get("consequences") as number,
+      verification: rawRubric.get("verification") as number,
+      coordination: rawRubric.get("coordination") as number,
+    },
+    ladder,
+    implementer: isText(rawImpl) ? strip(rawImpl) : undefined,
+    available: readAvailableList(spec, cliAvailable),
+    caps: readCaps(spec),
+    plan: isText(rawPlan) ? strip(rawPlan) : undefined,
+    multiItem: Boolean(rawMulti),
+  };
+}
+
 export function readLaunchSpec(
   path: string,
   cwd: string,
@@ -295,65 +371,5 @@ export function readLaunchSpec(
   capProblems(spec, errors);
   planProblems(spec, errors);
   if (errors.length > 0) return { errors };
-  const harness = spec.get("harness");
-  const title = spec.get("title");
-  const repo = spec.get("repo");
-  const role = spec.get("role") as "implementer" | "reviewer" | "orchestrator";
-  const rawRubric = spec.get("rubric") as YamlMap;
-  const rubric: LaunchRubric = {
-    size: rawRubric.get("size") as number,
-    uncertainty: rawRubric.get("uncertainty") as number,
-    deps: rawRubric.get("deps") as number,
-    consequences: rawRubric.get("consequences") as number,
-    verification: rawRubric.get("verification") as number,
-    coordination: rawRubric.get("coordination") as number,
-  };
-  const rawLadder = spec.get("ladder");
-  const ladder: "auto" | readonly string[] | undefined =
-    rawLadder === "auto"
-      ? "auto"
-      : Array.isArray(rawLadder)
-        ? rawLadder.map((item) => (typeof item === "string" ? item : deferNow("ladder entry")))
-        : undefined;
-  const rawImpl = spec.get("implementer");
-  const rawAvail = spec.get("available");
-  const availParts = Array.isArray(rawAvail)
-    ? rawAvail.map((item) => strip(typeof item === "string" ? item : deferNow("offer is not text")))
-    : typeof rawAvail === "string"
-      ? rawAvail.split(",").map((item) => strip(item))
-      : [];
-  const rawCaps = spec.get("caps");
-  const capsMap = rawCaps instanceof Map ? rawCaps : undefined;
-  const rawBudget = capsMap?.get("budget");
-  let budget: Record<string, number> | undefined;
-  if (rawBudget instanceof Map) {
-    budget = {};
-    for (const bk of rawBudget.keys()) budget[strip(bk)] = rawBudget.get(bk) as number;
-  }
-  const rawPlan = spec.get("plan");
-  const rawMulti = spec.has("multi_item") ? spec.get("multi_item") : false;
-  return {
-    harness: isText(harness) ? strip(harness) : "",
-    compiled: spec.has("brief_inputs"),
-    role,
-    title: isText(title) ? strip(title) : (path.split("/").at(-1) ?? path),
-    repo: isText(repo) ? strip(repo) : undefined,
-    rubric,
-    ladder,
-    implementer: isText(rawImpl) ? strip(rawImpl) : undefined,
-    available: availParts.filter((pair) => pair !== ""),
-    caps: {
-      maxEscalations:
-        typeof capsMap?.get("max_escalations") === "number"
-          ? (capsMap.get("max_escalations") as number)
-          : undefined,
-      maxChildrenPerPool:
-        typeof capsMap?.get("max_children_per_pool") === "number"
-          ? (capsMap.get("max_children_per_pool") as number)
-          : undefined,
-      budget,
-    },
-    plan: isText(rawPlan) ? strip(rawPlan) : undefined,
-    multiItem: Boolean(rawMulti),
-  };
+  return buildParsedSpec(path, spec, cliAvailable);
 }
