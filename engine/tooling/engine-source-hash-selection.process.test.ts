@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import test from "node:test";
 
-import esbuild from "esbuild";
+import { rolldown } from "rolldown";
 
 import {
   SOURCE_HASH_INPUTS,
@@ -57,20 +57,51 @@ function gitSelectPaths(repoRoot: string, specs: readonly string[]): Set<string>
   return new Set(stdout.split("\0").filter((p) => p !== ""));
 }
 
-function directImportsFromEsbuild(repoRoot: string, entry: string): string[] {
-  const built = esbuild.buildSync({
-    entryPoints: [entry],
-    bundle: true,
-    write: false,
-    metafile: true,
+async function moduleGraph(
+  repoRoot: string,
+  entry: string,
+): Promise<ReadonlyMap<string, readonly string[]>> {
+  const graph = new Map<string, readonly string[]>();
+  const bundle = await rolldown({
+    input: entry,
+    cwd: repoRoot,
     platform: "node",
-    format: "esm",
-    packages: "external",
-    absWorkingDir: repoRoot,
+    external: (id) => !id.startsWith(".") && !isAbsolute(id) && id !== entry,
+    plugins: [
+      {
+        name: "ao-module-graph",
+        moduleParsed(info) {
+          const imports = [...info.importedIds, ...info.dynamicallyImportedIds].filter((id) =>
+            isAbsolute(id),
+          );
+          graph.set(relative(repoRoot, info.id), [
+            ...new Set(imports.map((id) => relative(repoRoot, id))),
+          ]);
+        },
+      },
+    ],
   });
-  const info = built.metafile.inputs[entry];
-  assert.ok(info !== undefined, `esbuild metafile missing entry ${entry}`);
-  return info.imports.filter((imp) => imp.external !== true).map((imp) => imp.path);
+  try {
+    await bundle.generate({ format: "esm", codeSplitting: false });
+  } finally {
+    await bundle.close();
+  }
+  assert.ok(graph.has(entry), `rolldown module graph missing entry ${entry}`);
+  return graph;
+}
+
+function assertClosureCoversGraph(
+  closure: ReadonlySet<string>,
+  graph: ReadonlyMap<string, readonly string[]>,
+): void {
+  for (const [importer, imports] of graph) {
+    for (const imported of imports) {
+      assert.ok(
+        closure.has(imported),
+        `walkClosure missed import ${imported} of ${importer} reported by rolldown`,
+      );
+    }
+  }
 }
 
 function matchesSelection(path: string, specs: readonly string[]): boolean {
@@ -304,7 +335,7 @@ void test("parseNativeBuildPaths rejects double-quoted, exclude, magic, and unqu
   }
 });
 
-void test("ts-selection and native-selection cover source hash inputs used by candidate builds", () => {
+void test("ts-selection and native-selection cover source hash inputs used by candidate builds", async () => {
   const repoRoot = resolve(import.meta.dirname, "../..");
   const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: repoRoot, encoding: "utf8" })
     .split("\0")
@@ -333,13 +364,18 @@ void test("ts-selection and native-selection cover source hash inputs used by ca
   const nativeBuildEntry = "engine/tooling/native-build.ts";
   const nativeBuildClosure = new Set<string>();
   walkClosure(nativeBuildEntry, realSnapshot, nativeBuildClosure);
-  const directImports = directImportsFromEsbuild(repoRoot, nativeBuildEntry);
+  const graph = await moduleGraph(repoRoot, nativeBuildEntry);
+  const directImports = graph.get(nativeBuildEntry) ?? [];
   assert.ok(directImports.length > 0, "native-build.ts must have direct local imports");
   assert.ok(nativeBuildClosure.has(nativeBuildEntry));
-  for (const imported of directImports) {
-    assert.ok(
-      nativeBuildClosure.has(imported),
-      `walkClosure missed direct import ${imported} reported by esbuild metafile`,
+  assertClosureCoversGraph(nativeBuildClosure, graph);
+  for (const omitted of new Set([...graph.values()].flat())) {
+    const incomplete = new Set(nativeBuildClosure);
+    incomplete.delete(omitted);
+    assert.throws(
+      () => assertClosureCoversGraph(incomplete, graph),
+      (error: unknown) =>
+        error instanceof Error && error.message.includes(`missed import ${omitted} of `),
     );
   }
 
@@ -404,6 +440,40 @@ void test("ts-selection and native-selection cover source hash inputs used by ca
       ),
     /native-build closure input engine\/src\/unlisted-build-helper\.ts missing from native_build/u,
   );
+});
+
+void test("rolldown module graph reports static, re-exported, side-effect, and dynamic imports", async (t) => {
+  const root = mkdtempSync(join(scratchRoot(), "module-graph-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const write = (name: string, text: string) => writeFileSync(join(root, name), text);
+  write(
+    "entry.ts",
+    [
+      'import "node:fs";',
+      'import "some-package";',
+      'import { unused } from "./static.ts";',
+      'import type { T } from "./types.ts";',
+      'import "./effect.ts";',
+      'export { again } from "./reexport.ts";',
+      'export const lazy = (): Promise<T> => import("./dynamic.ts");',
+    ].join("\n"),
+  );
+  write("tsconfig.json", '{ "compilerOptions": { "verbatimModuleSyntax": true } }\n');
+  write("static.ts", 'export { unused } from "./nested.ts";\n');
+  write("nested.ts", "export const unused = 1;\n");
+  write("effect.ts", "export {};\n");
+  write("reexport.ts", "export const again = 1;\n");
+  write("dynamic.ts", "export const value = 1;\n");
+  const graph = await moduleGraph(root, "entry.ts");
+  assert.deepEqual([...(graph.get("entry.ts") ?? [])].sort(), [
+    "dynamic.ts",
+    "effect.ts",
+    "reexport.ts",
+    "static.ts",
+  ]);
+  assert.deepEqual(graph.get("static.ts"), ["nested.ts"]);
+  rmSync(join(root, "nested.ts"));
+  await assert.rejects(moduleGraph(root, "entry.ts"), /nested\.ts/u);
 });
 
 void test("git mv of real native-build closure inputs is caught by walkClosure and git pathspecs", (t) => {

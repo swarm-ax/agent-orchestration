@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { ENGINE_INPUT_FILES, inputDigest, resolveBuildStamp } from "./build-identity.ts";
-import { BUNDLE_OPTIONS, hasCheckoutPath } from "./build-node-bundle.ts";
+import { BUNDLE_OPTIONS, bundleSource, hasCheckoutPath } from "./build-node-bundle.ts";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 const workflowPath = join(repoRoot, ".github", "workflows", "engine-release.yml");
@@ -31,14 +31,56 @@ function makeEngineFixture(t: TestContext) {
 }
 
 await test("BUNDLE_OPTIONS builds native.ts as non-minified Node 26 ESM with node: externals", () => {
-  assert.deepEqual(BUNDLE_OPTIONS.entryPoints, ["src/native.ts"]);
-  assert.equal(BUNDLE_OPTIONS.bundle, true);
-  assert.equal(BUNDLE_OPTIONS.minify, false);
+  assert.equal(BUNDLE_OPTIONS.input, "src/native.ts");
   assert.equal(BUNDLE_OPTIONS.platform, "node");
-  assert.equal(BUNDLE_OPTIONS.format, "esm");
-  assert.equal(BUNDLE_OPTIONS.target, "node26");
-  assert.deepEqual(BUNDLE_OPTIONS.external, ["node:*"]);
-  assert.equal(BUNDLE_OPTIONS.sourcemap, false);
+  assert.equal(BUNDLE_OPTIONS.transform.target, "node26");
+  assert.deepEqual(BUNDLE_OPTIONS.transform.define, { "import.meta.main": "false" });
+  assert.equal(BUNDLE_OPTIONS.external.test("node:sqlite"), true);
+  assert.equal(BUNDLE_OPTIONS.external.test("rolldown"), false);
+  assert.equal(BUNDLE_OPTIONS.output.format, "esm");
+  assert.equal(BUNDLE_OPTIONS.output.codeSplitting, false);
+  assert.equal(BUNDLE_OPTIONS.output.minify, false);
+  assert.equal(BUNDLE_OPTIONS.output.sourcemap, false);
+});
+
+await test("bundleSource stamps main.ts, inlines dynamic imports, and rejects incomplete bundles", async (t) => {
+  const { engine } = makeEngineFixture(t);
+  const write = (name: string, text: string) => writeFileSync(join(engine, "src", name), text);
+  const stamp = { engineVersion: "1.2.3", sourceTree: "a".repeat(40) };
+  const main = [
+    'import { DatabaseSync } from "node:sqlite";',
+    "export const version = process.env.AO_BUILD_ENGINE_VERSION;",
+    "export const tree = process.env.AO_BUILD_SOURCE_TREE;",
+    "export const hash = process.env.COMPILED_ENGINE_SOURCE_HASH;",
+    "console.log(version, tree, hash, import.meta.main, DatabaseSync);",
+    'await import("./lazy.ts");',
+  ].join("\n");
+  for (const file of ["package.json", "tsconfig.json"]) writeFileSync(join(engine, file), "{}\n");
+  write("native.ts", 'import "./main.ts";\n');
+  write("lazy.ts", 'console.log("lazy module");\n');
+  write("main.ts", main);
+
+  const text = await bundleSource(engine, stamp);
+  assert.match(text, /"1\.2\.3"/u);
+  assert.ok(text.includes(stamp.sourceTree));
+  assert.match(text, /from "node:sqlite"/u);
+  assert.match(text, /lazy module/u);
+  assert.doesNotMatch(text, /import\.meta\.main|process\.env|lazy\.ts"/u);
+  assert.equal(hasCheckoutPath(text, engine), false);
+
+  for (const token of [
+    "process.env.AO_BUILD_ENGINE_VERSION",
+    "process.env.AO_BUILD_SOURCE_TREE",
+    "process.env.COMPILED_ENGINE_SOURCE_HASH",
+  ]) {
+    write("main.ts", main.replace(token, '""'));
+    await assert.rejects(bundleSource(engine, stamp), new RegExp(`Expected ${token} in`, "u"));
+  }
+  write("main.ts", `import "missing-package";\n${main}`);
+  await assert.rejects(bundleSource(engine, stamp), /unbundled imports: missing-package/u);
+  write("main.ts", main);
+  write("native.ts", "console.log(1);\n");
+  await assert.rejects(bundleSource(engine, stamp), /Entry did not load .*main\.ts/u);
 });
 
 await test("inputDigest changes when lockfile, bundler config, build script, or source changes", (t) => {

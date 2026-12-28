@@ -1,11 +1,11 @@
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
-import { build, type BuildOptions, type Plugin } from "esbuild";
+import { rolldown, type Plugin, type RolldownOptions } from "rolldown";
 
 import {
   inputDigest,
@@ -18,17 +18,21 @@ const defaultEngineRoot = fileURLToPath(new URL("..", import.meta.url)).replace(
 const USAGE = "Usage: node tooling/build-node-bundle.ts <output>";
 
 export const BUNDLE_OPTIONS = {
-  entryPoints: ["src/native.ts"],
-  bundle: true,
+  input: "src/native.ts",
   platform: "node",
-  format: "esm",
-  target: "node26",
-  external: ["node:*"],
-  minify: false,
-  sourcemap: false,
-  legalComments: "none",
-  charset: "utf8",
-} as const satisfies BuildOptions;
+  external: /^node:/u,
+  transform: {
+    target: "node26",
+    define: { "import.meta.main": "false" },
+  },
+  output: {
+    format: "esm",
+    codeSplitting: false,
+    minify: false,
+    sourcemap: false,
+    comments: false,
+  },
+} as const satisfies RolldownOptions;
 
 type BundleResult = BuildStamp & {
   output: string;
@@ -41,14 +45,14 @@ function stampPlugin(
   mainPath: string,
   { engineVersion = "", sourceTree = "", sourceHash = "" }: BuildStamp,
 ): Plugin {
+  let stamped = false;
   return {
     name: "ao-build-stamp",
-    setup(pluginBuild) {
-      let stamped = false;
-      const filter = Reflect.construct<string[], RegExp>(RegExp, ["main\\.ts$"]);
-      pluginBuild.onLoad({ filter }, (args) => {
-        if (resolve(args.path) !== mainPath) return undefined;
-        let contents = readFileSync(args.path, "utf8");
+    transform: {
+      filter: { id: /main\.ts$/u },
+      handler(code, id) {
+        if (resolve(id) !== mainPath) return null;
+        let contents = code;
         const replacements: [string, string][] = [
           ["process.env.AO_BUILD_ENGINE_VERSION", JSON.stringify(engineVersion)],
           ["process.env.AO_BUILD_SOURCE_TREE", JSON.stringify(sourceTree)],
@@ -56,18 +60,18 @@ function stampPlugin(
         ];
         for (const [token, literal] of replacements) {
           if (!contents.includes(token)) {
-            throw new Error(`Expected ${token} in ${args.path}`);
+            throw new Error(`Expected ${token} in ${id}`);
           }
           contents = contents.replaceAll(token, literal);
         }
         stamped = true;
-        return { contents, loader: "ts" };
-      });
-      pluginBuild.onEnd((result) => {
-        if (result.errors.length === 0 && !stamped) {
-          throw new Error(`Entry did not load ${mainPath} for build stamping`);
-        }
-      });
+        return { code: contents };
+      },
+    },
+    buildEnd(error) {
+      if (error === undefined && !stamped) {
+        throw new Error(`Entry did not load ${mainPath} for build stamping`);
+      }
     },
   };
 }
@@ -92,6 +96,31 @@ export function hasCheckoutPath(text: string, engineRoot: string): boolean {
   return containsRootPath(text, normalizedEngine) || containsRootPath(text, repoRoot);
 }
 
+export async function bundleSource(engineRoot: string, stamp: BuildStamp): Promise<string> {
+  const { output: outputOptions, ...inputOptions } = BUNDLE_OPTIONS;
+  const bundle = await rolldown({
+    ...inputOptions,
+    cwd: engineRoot,
+    plugins: [stampPlugin(join(engineRoot, "src", "main.ts"), stamp)],
+  });
+  try {
+    const { output } = await bundle.generate(outputOptions);
+    const [chunk, extra] = output;
+    if (extra !== undefined || chunk.code.length === 0) {
+      throw new Error("rolldown did not produce a single non-empty bundle");
+    }
+    const unbundled = [...chunk.imports, ...chunk.dynamicImports].filter(
+      (id) => !id.startsWith("node:"),
+    );
+    if (unbundled.length > 0) {
+      throw new Error(`Node bundle has unbundled imports: ${unbundled.join(", ")}`);
+    }
+    return chunk.code;
+  } finally {
+    await bundle.close();
+  }
+}
+
 async function buildNodeBundle(
   output: string,
   engineRoot = defaultEngineRoot,
@@ -103,23 +132,7 @@ async function buildNodeBundle(
   const normalizedEngine = resolve(engineRoot);
   const before = inputDigest(normalizedEngine);
   const stamp = resolveBuildStamp(before, normalizedEngine, env);
-  const mainPath = join(normalizedEngine, "src", "main.ts");
-  const built = await build({
-    ...BUNDLE_OPTIONS,
-    entryPoints: [...BUNDLE_OPTIONS.entryPoints],
-    external: [...BUNDLE_OPTIONS.external],
-    absWorkingDir: normalizedEngine,
-    write: false,
-    plugins: [stampPlugin(mainPath, stamp)],
-    define: {
-      "import.meta.main": "false",
-    },
-  });
-  const [file, extra] = built.outputFiles;
-  if (file === undefined || extra !== undefined || file.contents.length === 0) {
-    throw new Error("esbuild did not produce a single non-empty bundle");
-  }
-  const text = Buffer.from(file.contents).toString("utf8");
+  const text = await bundleSource(normalizedEngine, stamp);
   if (hasCheckoutPath(text, normalizedEngine)) {
     throw new Error("Node bundle contains a build machine checkout path");
   }
@@ -127,16 +140,17 @@ async function buildNodeBundle(
     throw new Error("Node bundle build inputs changed; rerun the build.");
   }
   if (stamp.sourceHash !== undefined) verifySourceHash(stamp.sourceHash, normalizedEngine, env);
+  const contents = Buffer.from(text, "utf8");
   const resolvedOutput = resolve(output);
   const parent = dirname(resolvedOutput);
   mkdirSync(parent, { recursive: true });
   const temp = join(parent, `.bundle-${process.pid}-${Date.now()}.tmp`);
-  writeFileSync(temp, file.contents);
+  writeFileSync(temp, contents);
   renameSync(temp, resolvedOutput);
-  const sha256 = createHash("sha256").update(file.contents).digest("hex");
+  const sha256 = createHash("sha256").update(contents).digest("hex");
   return {
     output: resolvedOutput,
-    bytes: file.contents.length,
+    bytes: contents.length,
     sha256,
     ...stamp,
     inputDigest: before,
