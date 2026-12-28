@@ -62,6 +62,20 @@ function collectNodes(program: AstNode): AstNode[] {
   return nodes;
 }
 
+function unwrapExpression(node: unknown): unknown {
+  let current = node;
+  while (isNode(current)) {
+    if (current.type === "ParenthesizedExpression" || current.type === "ChainExpression") {
+      current = current.expression;
+    } else if (current.type === "SequenceExpression") {
+      current = (current.expressions as unknown[]).at(-1);
+    } else {
+      break;
+    }
+  }
+  return current;
+}
+
 function staticText(node: unknown): string | undefined {
   if (!isNode(node)) return undefined;
   if (node.type === "Identifier") return node.name as string;
@@ -161,22 +175,48 @@ export function hasCheckoutPath(text: string, engineRoot: string): boolean {
   return containsRootPath(text, normalizedEngine) || containsRootPath(text, repoRoot);
 }
 
+const LOADER_NAMES: ReadonlySet<string | undefined> = new Set([
+  "createRequire",
+  "getBuiltinModule",
+]);
+
+function isBundledTarget(node: unknown): boolean {
+  if (!isNode(node) || node.type !== "Literal") return false;
+  const name = staticText(node);
+  return name?.startsWith("node:") === true && name !== "node:module";
+}
+
+function propertyName(node: unknown): string | undefined {
+  const property = unwrapExpression(node);
+  if (!isNode(property) || property.type !== "TemplateLiteral") return staticText(property);
+  const [quasi, extra] = property.quasis as unknown[];
+  return extra === undefined ? staticText(quasi) : undefined;
+}
+
+function isModuleLoad(node: AstNode): boolean {
+  switch (node.type) {
+    case "ImportExpression":
+    case "ImportDeclaration":
+    case "ExportAllDeclaration":
+      return !isBundledTarget(node.source);
+    case "ExportNamedDeclaration":
+      return isNode(node.source) && !isBundledTarget(node.source);
+    case "CallExpression":
+      return staticText(unwrapExpression(node.callee)) === "require";
+    case "MemberExpression":
+      return propertyName(node.property) === "require";
+    case "ObjectPattern":
+      return (node.properties as AstNode[]).some(({ key }) => propertyName(key) === "require");
+    default:
+      return LOADER_NAMES.has(staticText(node));
+  }
+}
+
 function assertSelfContained(text: string): void {
-  const isBuiltin = (node: unknown) =>
-    isNode(node) && node.type === "Literal" && staticText(node)?.startsWith("node:") === true;
   for (const node of collectNodes(parseAst(text, "bundle.mjs").program)) {
-    const isModuleLoad =
-      node.type === "ImportExpression" ||
-      node.type === "ImportDeclaration" ||
-      node.type === "ExportAllDeclaration" ||
-      (node.type === "ExportNamedDeclaration" && isNode(node.source));
-    const isRequire = node.type === "CallExpression" && staticText(node.callee) === "require";
-    const target = isRequire ? (node.arguments as unknown[])[0] : node.source;
-    const unresolved = (isModuleLoad || isRequire) && !isBuiltin(target);
-    if (unresolved || staticText(node) === "createRequire") {
-      const source = text.slice(node.start as number, node.end as number).slice(0, 200);
-      throw new Error(`Node bundle has an unbundled module load: ${source}`);
-    }
+    if (!isModuleLoad(node)) continue;
+    const source = text.slice(node.start as number, node.end as number).slice(0, 200);
+    throw new Error(`Node bundle has an unbundled module load: ${source}`);
   }
 }
 
