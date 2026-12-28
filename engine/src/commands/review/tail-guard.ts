@@ -47,7 +47,10 @@ export type LedgerSegmentRev = readonly [name: string, stamp: SegmentStamp | nul
 export type LedgerRevision = readonly LedgerSegmentRev[];
 export type TailRow = Readonly<Record<string, unknown>>;
 export type TailInvalidates = (row: TailRow) => boolean;
-export type UnaffectedTailOptions = { readonly maxBytes?: number };
+export type UnaffectedTailOptions = {
+  readonly maxBytes?: number;
+  readonly onTail?: (chunk: Buffer) => void;
+};
 export type RelevanceTarget = {
   readonly targetRepos: readonly string[];
   readonly aliases?: Aliases;
@@ -146,7 +149,6 @@ function hasDuplicateOrDeepJson(raw: string): boolean {
   }
   return false;
 }
-
 function diffActive(
   b: SegmentStamp | null,
   a: SegmentStamp | null,
@@ -161,7 +163,6 @@ function diffActive(
     return null;
   return { offset: Number(offset), delta: Number(delta), dev: aN[0], ino: aN[1] };
 }
-
 function planTailRead(
   beforeRev: LedgerRevision,
   afterRev: LedgerRevision,
@@ -181,7 +182,6 @@ function planTailRead(
   }
   return plan ?? "unchanged";
 }
-
 export function parseDeltaRows(chunk: Buffer): TailRow[] | null {
   if (chunk[chunk.length - 1] !== 0x0a || !isUtf8(chunk)) return null;
   const text = chunk.toString("utf8").replaceAll("\r\n", "\n");
@@ -194,7 +194,6 @@ export function parseDeltaRows(chunk: Buffer): TailRow[] | null {
   }
   return rows;
 }
-
 /** Verifies all 5 fail-closed physical guarantees (design §2.1) over `[offset, afterSize)`. */
 export function unaffectedTail(
   beforeRev: LedgerRevision,
@@ -223,7 +222,9 @@ export function unaffectedTail(
     }
     const chunk = Buffer.allocUnsafe(plan.delta);
     const rows = readExact(fd, chunk, plan.offset) ? parseDeltaRows(chunk) : null;
-    return rows !== null && !rows.some((row) => invalidates(row));
+    if (rows === null || rows.some((row) => invalidates(row))) return false;
+    opts?.onTail?.(chunk);
+    return true;
   } catch {
     return false;
   } finally {

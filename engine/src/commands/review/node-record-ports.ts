@@ -66,7 +66,6 @@ export function runNodeRecord(inp: RecordInput, ports: RecordPorts): RecordedTur
   );
   const noLock = {
     locks: { lock: <T>(_p: string, w: () => T) => w() },
-    realpath: (f: string) => f,
     makedirs: () => undefined,
   };
   dryRecord = true;
@@ -103,6 +102,7 @@ export function nodeRecordPorts(
   inp: RecordInput,
   o: {
     admission?: h.Admission;
+    lockBudget?: import("./reviews-lock.ts").ReviewsLockBudget;
     a: h.Row;
     repoDir: string;
     repo: string;
@@ -159,6 +159,8 @@ export function nodeRecordPorts(
     sameTarget: () => h.defer("target recheck is not ported"),
   };
   return {
+    env,
+    ...(o.lockBudget === undefined ? {} : { locks: o.lockBudget }),
     repoTransfers: h.preference(assets.map, "review.repo_transfers"),
     legacyItemRefs: h.preference(assets.map, "review.legacy_item_refs"),
     realpath: (f) => files.realpath(f),

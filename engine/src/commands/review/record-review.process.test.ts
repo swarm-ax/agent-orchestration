@@ -8,20 +8,20 @@ import { join, resolve } from "node:path";
 // the store's keys and the final newline) must match Python's, or the port defers.
 import { after, test } from "node:test";
 
-import { loadGovernanceArchives, persistGovernanceSummaries } from "../../host/ledger-cache.ts";
-import { ledgerLines } from "../ledger/reader.ts";
+import { loadGovernanceArchives, persistGovernanceSummaries } from "./entry-e1.ts";
 import { recordReview, type Row } from "./entry.ts";
 import {
   body,
   caseArb,
   localRecord,
+  ledgerLines,
   KEYS,
   ports,
   silentDefer,
+  type Case,
+  type RecordState,
 } from "./record-harness.process.test.ts";
-import type { Case, RecordState } from "./record-harness.process.test.ts";
-import { A, B, C, compare, sample } from "./turn-harness.process.test.ts";
-import type { Op } from "./turn-harness.process.test.ts";
+import { A, B, C, compare, sample, type Op } from "./turn-harness.process.test.ts";
 
 const temp = realpathSync(mkdtempSync(join(resolve(tmpdir()), "ao-record-review-")));
 after(() => rmSync(temp, { recursive: true, force: true }));
@@ -215,7 +215,7 @@ function race(
     {
       ...base,
       locks: {
-        ...{ lockWaitMs },
+        lockWaitMs,
         lock: (_lock, work) => {
           before(path, ++locks);
           return work();
@@ -249,12 +249,12 @@ void test("unrelated appends do not invalidate the turn", () => {
   }
 });
 
-void test("three relevant races rebuild under the fourth lock and observe the duplicate", () => {
+void test("three relevant races read the tail under the fourth lock, then verify the replay", () => {
   const result = race("busy", (path, attempt) => {
     const row = attempt < 4 ? { ...self, run_id: "other" } : self;
-    fs.appendFileSync(path, JSON.stringify(row) + "\n");
+    if (attempt <= 4) fs.appendFileSync(path, JSON.stringify(row) + "\n");
   });
-  assert.deepEqual(result, { locks: 4, written: false });
+  assert.deepEqual(result, { locks: 5, written: false });
 });
 
 void test("an append during the scan retries before taking the first lock", () => {
@@ -403,7 +403,7 @@ void test("three conflicts after five seconds of lock wait skip the serialized r
         undefined,
         5000,
       ),
-    /the ledger changed meanwhile/,
+    { message: "the ledger changed meanwhile" },
   );
   assert.equal(locks, 3);
 });
@@ -443,7 +443,7 @@ void test("review evidence, first-round manifest and CI finish before the short 
       },
       tail: {
         adjudications: () => (slow(), []),
-        evidence: () => void slow(),
+        evidence: () => (slow(), undefined),
         manifest: () => (slow(), {}),
         ci: () => (slow(), { failed: [], fixes: [] }),
       },

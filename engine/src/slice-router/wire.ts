@@ -40,10 +40,10 @@ interface Hosting {
   node: boolean;
 }
 
-/** A dispatcher result, the shape Slice A and Slice C share. */
 type Dispatched =
   | { status: "handled"; exitCode: number; stdout: string; stderr: string }
   | { status: "defer"; reason: string };
+type LockReport = { lockWaitMs?: number; lockTimedOut?: true };
 export type Dispatch = (
   command: string,
   argv: readonly string[],
@@ -82,6 +82,7 @@ export interface WireOptions extends Hosting, RuntimeOptions {
   /** Release exclusions: commands whose native build has a compiler gap. Defaults to `NODE_SLICES`. */
   nodeSlices?: readonly string[];
   beforeRun?: BridgeHook;
+  lockReport?: (result: unknown) => LockReport;
   selectCapture?: RouteContext["selectCapture"];
 }
 
@@ -139,18 +140,17 @@ interface Call {
   py?: readonly string[] | undefined;
 }
 
-/** Runs the handler; `undefined` when a form that is only compared failed to load or run. */
 async function timed(
   options: WireOptions,
   [command = "", ...argv]: readonly string[],
   { route, cwd, assetsPath, answers }: Call,
-): Promise<{ result: Dispatched; ms: number } | undefined> {
+): Promise<{ result: Dispatched; ms: number; lockReport: LockReport | undefined } | undefined> {
   try {
     const dispatch = await options.load(command, argv);
     const before = Date.now();
     const context = assetsPath === undefined ? { route, cwd } : { route, cwd, assetsPath };
     const result = dispatch(command, argv, context);
-    return { result, ms: Date.now() - before };
+    return { result, ms: Date.now() - before, lockReport: options.lockReport?.(result) };
   } catch (error) {
     // A form the engine only compares must not fail with it.
     if (answers) throw error;
@@ -228,7 +228,7 @@ async function answer(
   const command = argv[0] ?? "";
   resetWrite();
   try {
-    let run: { result: Dispatched; ms: number } | undefined;
+    let run: Awaited<ReturnType<typeof timed>>;
     try {
       run = await timed(options, argv, call);
     } catch (error) {
@@ -244,21 +244,22 @@ async function answer(
       record({ defer: "handler failed:" });
       return undefined;
     }
-    const { result, ms } = run;
+    const { result, ms, lockReport } = run;
+    const lockWaitMs = lockReport?.lockWaitMs;
     if (result.status === "defer") {
       if (blocked !== undefined) return stopAfterWrite(options, record, blocked);
       if (options.allowPython === false) return refuse(options, result.reason);
       if (result.reason.startsWith("handler failed:")) noteFailure(options, env, command);
       if (call.shadow) countRun(env, command, ms, 0);
-      record({ defer: result.reason });
+      record({ defer: result.reason, lockWaitMs });
       return undefined;
     }
-    if (call.shadow) {
+    if (call.shadow && lockReport?.lockTimedOut !== true) {
       if (blocked !== undefined) return stopAfterWrite(options, record, blocked);
       const done = shadowCall(argv, options, { env, cwd, engine: { ...result, ms } }, call.py);
       if (done !== undefined) {
         healthAdvice(options, env, command);
-        record({ exit: done.exit, ms, shadow: done.verdict });
+        record({ exit: done.exit, ms, shadow: done.verdict, lockWaitMs });
         return done.exit;
       }
       if (!answers) {
@@ -273,7 +274,7 @@ async function answer(
       discoveryOutput(argv, env, cwd, result.exitCode, result.stderr),
     );
     if (options.allowPython !== false) healthAdvice(options, env, command);
-    record({ exit: result.exitCode });
+    record({ exit: result.exitCode, lockWaitMs });
     return result.exitCode;
   } finally {
     resetWrite();
@@ -307,7 +308,7 @@ function gate(
       : undefined;
   const shadow = turn === "compare";
   const record = (outcome: Outcome) => {
-    if (!hybrid) return;
+    if (!hybrid && (outcome.lockWaitMs ?? 0) === 0) return;
     if (at.released && !recordStateExists(env)) return;
     const noted = turn === undefined || shadow ? outcome : { ...outcome, shadow: turn };
     recordCall(env, argv, at.started, noted);

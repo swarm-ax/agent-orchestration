@@ -13,6 +13,7 @@ export { nodeGatePorts, nodeTarget } from "./node-round-io.ts";
 export { nodeRecordPorts, runNodeRecord };
 export { nowIso, reportStorePossible } from "./node-round-helpers.ts";
 export interface NodeRoundOptions {
+  readonly lockBudget?: import("./reviews-lock.ts").ReviewsLockBudget;
   readonly admission?: import("./round-admission.ts").Admission;
   readonly env: h.Env;
   readonly cwd: string;

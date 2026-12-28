@@ -248,9 +248,10 @@ export function appendDay(dir: string, at: string, suffix: string, line: string)
  * How the call ended: the exit code answered (by Python on a compared call, with the engine's own
  * `ms` and the verdict), or why the call was left to Python.
  */
-export type Outcome =
+export type Outcome = (
   | { exit: number; ms?: number; shadow?: Verdict | undefined }
-  | { defer: string };
+  | { defer: string }
+) & { lockWaitMs?: number | undefined };
 
 interface Row {
   v: 1;
@@ -262,6 +263,7 @@ interface Row {
   exit: number | undefined;
   defer: string | undefined;
   ms: number;
+  lock_wait_ms?: number | undefined;
   shadow: Verdict | undefined;
 }
 
@@ -286,6 +288,7 @@ export function recordCall(
       exit: "exit" in outcome ? outcome.exit : undefined,
       defer: "defer" in outcome ? bucket(outcome.defer) : undefined,
       ms: Math.max(0, ("ms" in outcome ? outcome.ms : undefined) ?? Date.now() - started),
+      ...((outcome.lockWaitMs ?? 0) > 0 ? { lock_wait_ms: outcome.lockWaitMs } : {}),
       shadow: "shadow" in outcome ? outcome.shadow : undefined,
     };
     const line = JSON.stringify(row) + "\n";

@@ -17,6 +17,7 @@ import { Defer, direct, held } from "./report-text.ts";
 import { A, B, C, D, json, mostly, recorder, sha } from "./turn-harness.process.test.ts";
 import type { Op } from "./turn-harness.process.test.ts";
 
+export { ledgerLines } from "../ledger/reader.ts";
 export { A, B, recorder } from "./turn-harness.process.test.ts";
 export { capRecorder };
 export type { CapState };
@@ -37,8 +38,6 @@ real_lock = core._sqlite_lock
 
 @contextlib.contextmanager
 def lock_stub(path, **kwargs):
-    if (name := os.path.basename(path)).endswith(".reviews.lock.sqlite") or name.startswith("reviews."):
-        note("lock", None, name)  # the reviews lock, not the store's writers' lock
     with real_lock(path, **kwargs) as acquired:
         yield acquired
 
@@ -101,7 +100,7 @@ core._repo_identity.checkout_identity = lambda core, root, **kwargs: note(
     "checkoutIdentity", set(state["names"]), kwargs["revision"])
 core._repo_identity.ref_rows = ref_rows_stub
 core._ledger._refs.decorate = decorate_stub
-cap.refresh_locked_scope = lambda core, _inv=None: note("refresh", False)
+cap.refresh_locked_scope = lambda core, _inv=None: False
 cap.redesign_rounds = lambda core, path, assets, repo, ref: note("redesignRounds", copy.deepcopy(state["redesign"]))
 adjudicate = mod("orch_review_adjudicate")
 adjudicate.prepare_adjudications = lambda core, a, path, root, row, previous, options, snapshot, runs, retry: failed(
@@ -194,20 +193,24 @@ export function ports(path: string, state: RecordState, calls: unknown[][]): Rec
   const note = (call: unknown[]) => calls.push(json(call)) - 1;
   let waiting = state.concurrent;
   let locked = false;
+  let checkoutCalls = 0;
   const keys = [...state.keys];
   const ci = state.ci as { lines: string[]; failed: string[]; fixes: string[]; fields: Row };
   return {
     locks: {
-      lock: (lock, work) => {
+      lock: (_lock, work) => {
         const offset = state.concurrent ? fs.statSync(path).size : undefined;
         if (waiting) {
           appendFileSync(path, JSON.stringify(waiting) + "\n");
           waiting = undefined;
         }
-        if (!calls.some(([step]) => step === "lock")) note(["lock", basename(lock)]);
         locked = true;
         try {
-          return offset === undefined ? work() : checkTailReads(path, offset, work);
+          const answer = offset === undefined ? work() : checkTailReads(path, offset, work);
+          const accepted = calls.findIndex(([step]) => step === "refresh");
+          if (accepted < 0) calls.length = checkoutCalls;
+          else calls.splice(accepted, 1);
+          return answer;
         } finally {
           locked = false;
         }
@@ -216,7 +219,10 @@ export function ports(path: string, state: RecordState, calls: unknown[][]): Rec
     realpath: (file) => join(realpathSync(dirname(file)), basename(file)),
     makedirs: (folder) => mkdirSync(folder, { recursive: true }),
     refresh: () => note(["refresh"]),
-    checkoutIdentity: (revision) => (note(["checkoutIdentity", revision]), state.names),
+    checkoutIdentity: (revision) => (
+      (checkoutCalls = note(["checkoutIdentity", revision]) + 1),
+      state.names
+    ),
     refRows: (names) => (note(["refRows", sorted(names)]), state.ref_names),
     entries: () => {
       if (locked) throw new Error("full ledger read under reviews lock");

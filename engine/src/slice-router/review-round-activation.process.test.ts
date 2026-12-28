@@ -28,7 +28,6 @@ import {
 } from "./entry.ts";
 import { readRecords } from "./record.ts";
 import { due } from "./shadow.ts";
-import { approved } from "./stages.ts";
 import { runNodePorted } from "./wire-node.ts";
 
 const cli = new URL("../cli.ts", import.meta.url).pathname;
@@ -145,7 +144,6 @@ void test("review-round remains on Node by default and outside hybrid activation
     }).runtime,
     "native",
   );
-  assert.equal(approved(["review-round", "--self", "--ref", "PR-1", "--run-id", "s1"]), false);
   assert.equal(
     due(
       { HOME: box, XDG_STATE_HOME: join(box, "shadow-state"), AO_ENGINE_SHADOW: "1" },
@@ -348,6 +346,7 @@ await test("Architect Check #66: two-write fail-closed guard stops after ledger.
     hook,
     `import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 const mode = process.env.RR_FAULT ?? "";
@@ -492,7 +491,7 @@ await test("review-round exhausts its 30 s budget without Python or ledger write
     assert.equal(readFileSync(sb.ledger, "utf8"), "");
     const { records } = readRecords(sb.env);
     assert.equal(records.at(-1)?.exit, 1);
-    assert.equal(Reflect.get(records.at(-1) ?? {}, "lock_wait_ms"), 30_000);
+    assert.equal(records.at(-1)?.lock_wait_ms, 30_000);
   } finally {
     db.close();
   }

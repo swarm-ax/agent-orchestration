@@ -1,6 +1,5 @@
 // #617 B7a P5: cap history, range pin, cap-recovery, cap-replacement, and locked cap writer helpers.
 import { mkdirSync } from "node:fs";
-import { dirname, resolve } from "node:path";
 
 import * as rec from "../landing/cap-recovery.ts";
 import * as rep from "../landing/cap-replacement.ts";
@@ -8,7 +7,7 @@ import * as land from "../landing/entry.ts";
 import * as rev from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
-import { underReviewsLock } from "./reviews-lock.ts";
+import { withReviewSnapshot } from "./record-snapshot.ts";
 import type { Admission } from "./round-admission.ts";
 
 type LA = land.LandArgs;
@@ -163,9 +162,35 @@ export function pinRange(
   return [base, head];
 }
 
-export function runCapLock<T>(path: string, rp: (p: string) => string, fn: () => T): T {
-  mkdirSync(dirname(resolve(path)), { recursive: true });
-  return underReviewsLock(rp(path), undefined, fn);
+export function runCapLock<T>(
+  t: rev.CapTurn,
+  cap: CapIo,
+  opts: import("./node-round-ports.ts").NodeRoundOptions,
+  prepare: () => () => T,
+): T {
+  let prepared = false;
+  return withReviewSnapshot(
+    t.path,
+    {
+      env: opts.env,
+      ...(opts.lockBudget === undefined ? {} : { locks: opts.lockBudget }),
+      realpath: cap.rp,
+      makedirs: (dir) => mkdirSync(dir, { recursive: true }),
+      refresh: opts.admission?.verify ?? (() => undefined),
+    },
+    { targetRepos: [t.repo], targetRefs: [t.ref], aliases: cap.al },
+    () => {
+      try {
+        const write = prepare();
+        prepared = true;
+        return write;
+      } catch (error) {
+        if (prepared && h.deferralReason(error) !== undefined)
+          throw new io.forge.PyValueError("review ledger state changed; rerun review-round");
+        throw error;
+      }
+    },
+  );
 }
 
 export function capIo(t: rev.CapTurn, cwd: string, env: h.Env, admission?: Admission): CapIo {

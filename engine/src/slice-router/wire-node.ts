@@ -59,5 +59,6 @@ export const runNodePorted = (
     load,
     follow,
     beforeRun: applyDiscoveryBridge,
+    lockReport: (result) => result as { lockWaitMs?: number; lockTimedOut?: true },
     ...more,
   });

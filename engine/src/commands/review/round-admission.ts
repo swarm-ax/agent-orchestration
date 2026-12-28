@@ -1,15 +1,22 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import {
+  ALWAYS_IRRELEVANT_EVENTS,
+  captureLedgerRevision,
+  createReadJournal,
+  unaffectedTail,
+  type ReadJournal,
+} from "./entry-e1.ts";
 import * as w from "./identity-witnesses.ts";
 import * as io from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import { portedLocalRef } from "./node-round-io.ts";
-import { createReadJournal, type ReadJournal } from "./read-journal.ts";
-import type { Git } from "./refs.ts";
+import { readReviewLines } from "./record-snapshot.ts";
 import { expandUser, isAscii } from "./report-text.ts";
 import * as ad from "./round-adapters.ts";
 
+type Git = ReturnType<typeof ad.checkoutGit>;
 const number = ad.pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const routes = "(?:pull-requests|pulls?|issues|merge_requests)";
 const excluded = ad.pythonRegex(String.raw`[@?]|-${routes}-|/${routes}(?:/|\Z)`, "i");
@@ -66,36 +73,36 @@ function load(journal: ReadJournal, path: string, env: h.Env, named: unknown) {
   return { map, text };
 }
 
-function scan(journal: ReadJournal, path: string, visit: (row: ad.PyObject) => void) {
-  journal.scanLedger(path, (view) => {
-    for (const segment of view.archives) {
-      const archived = journal.readFile(segment);
-      if (archived.kind !== "file") return h.defer("archive changed");
-      scanLines(segment, [archived.bytes], visit);
-    }
-    scanLines(path, view.readActiveChunks(), visit);
-  });
-}
-
-function scanLines(path: string, chunks: Iterable<Uint8Array>, visit: (row: ad.PyObject) => void) {
-  const utf8 = decoder();
-  let first = true;
-  const line = (text: string) => {
-    if (text.includes("\r")) h.defer("ledger has carriage returns");
-    if (first && text.startsWith("\ufeff")) ad.rejectMalformed(path, 1);
-    first = false;
-    if (ad.strip(text) === "") return;
-    const row = ad.pyJsonLoads(text, true);
-    if (!ad.isDict(row)) return h.defer("malformed review ledger");
-    visit(row);
-  };
-  let pending = "";
-  for (const bytes of chunks) {
-    const lines = (pending + utf8.decode(bytes, { stream: true })).split("\n");
-    pending = lines.pop() ?? "";
-    for (const text of lines) line(text);
-  }
-  line(pending + utf8.decode());
+function scan(
+  path: string,
+  env: h.Env,
+  save: boolean,
+  visit: (row: ad.PyObject) => void,
+): () => boolean {
+  const journal = createReadJournal();
+  const invalidates = (row: Readonly<Record<string, unknown>>) =>
+    !ALWAYS_IRRELEVANT_EVENTS.has(row.event as string);
+  const captured = journal.scanLedger(
+    path,
+    (view) => {
+      const before = captureLedgerRevision(view.real);
+      for (const { segment, number: line, text } of readReviewLines(view, env, save).lines) {
+        if (text.startsWith("\ufeff")) ad.rejectMalformed(segment, line);
+        if (ad.strip(text) === "") continue;
+        const row = ad.pyJsonLoads(text, true);
+        if (!ad.isDict(row)) return h.defer("malformed review ledger");
+        visit(row);
+      }
+      return { real: view.real, before };
+    },
+    { onRacyLargeArchive: () => undefined },
+  );
+  if (!journal.verify({ invalidates })) h.defer("the ledger changed meanwhile");
+  if (!save) return () => journal.verify({ invalidates });
+  const { before, real } = captured;
+  return () =>
+    realpathSync.native(dirname(path)) === dirname(real) &&
+    unaffectedTail(before, captureLedgerRevision(real), real, invalidates);
 }
 
 function verified(id: ReturnType<ad.PyObject["get"]>, ref: NonNullable<RoundRef["forge"]>) {
@@ -211,7 +218,7 @@ function shadowCandidate(ref: RoundRef, label: string, id: ReturnType<ad.PyObjec
   );
 }
 
-function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, aliases: ad.Aliases) {
+function history(env: h.Env, path: string, a: h.Row, ref: RoundRef, aliases: ad.Aliases) {
   const plans = planIndex(aliases);
   const request = w.discoverRowKeys({}, ref.raw);
   const projects = new Set<string | null>();
@@ -248,8 +255,9 @@ function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, al
     validateIdentity(ref, row, aliases);
   };
   let hold: string | undefined;
+  let verifyLedger = () => true;
   try {
-    scan(journal, path, visit);
+    verifyLedger = scan(path, env, a.brief !== true, visit);
   } catch (error) {
     if (!(error instanceof io.MalformedRowError)) throw error;
     if (ref.raw === "" || ad.inspectsTarget(a)) return h.defer("malformed review ledger");
@@ -264,7 +272,7 @@ function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, al
     return hold;
   };
   const bases = base === undefined && !h.isSet(a.head) ? plans.bases : undefined;
-  return { hold, admissionHold, bases };
+  return { hold, admissionHold, bases, verifyLedger };
 }
 
 function verifyForge(forge: NonNullable<RoundRef["forge"]>, git: Git) {
@@ -291,7 +299,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
   if (statSync(dirname(path), { throwIfNoEntry: false })?.isDirectory() !== true)
     h.defer("missing review ledger directory");
   const aliases = ad.repoAliases(assets.map);
-  const { hold, admissionHold, bases } = history(journal, path, a, ref, aliases);
+  const { hold, admissionHold, bases, verifyLedger } = history(env, path, a, ref, aliases);
   const root = h.isStr(a.repo_dir)
     ? resolve(cwd, expandUser(a.repo_dir, env.HOME))
     : (io.toplevel({ cwd, env }) ?? cwd);
@@ -313,7 +321,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
   const git: Git = (args) =>
     args.length === 1 && args[0] === "remote" ? (listing ??= read(args)) : read(args);
   function inspectGit() {
-    if (hold !== undefined || (!ref.forge && a.self_review === true)) return undefined;
+    if (hold !== undefined) return undefined;
     const top = existsSync(join(root, ".git")) ? root : io.toplevel({ cwd: root, env });
     if (top === undefined) return h.defer("unsupported review inputs");
     ad.watchPlainGit(journal, top, env, { mode: "refs", requireFullHistory: true });
@@ -322,7 +330,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
   }
   const identity = inspectGit();
   const verify = (): undefined => {
-    if (!journal.verify({ invalidates: () => true })) throw new h.Changed("review inputs changed");
+    if (!verifyLedger() || !journal.verify()) throw new h.Changed("review inputs changed");
   };
   const heldRepo = hold === undefined ? undefined : project;
   return { root, assets, admissionHold, git, identity, verify, label: ref.label, heldRepo };
