@@ -194,10 +194,10 @@ void test("Slice A preflights SPEC before launch admission", () => {
         nodeAvailable: true,
       },
     };
-    assert.deepEqual(dispatchSliceA("launch", [spec, "--print-brief"], context), {
-      status: "defer",
-      reason: "a launch resolves models and writes state",
-    });
+    const preflight = dispatchSliceA("launch", [spec, "--print-brief"], context);
+    assert.ok(preflight.status === "handled" && preflight.exitCode === 1);
+    assert.equal(preflight.stdout, "");
+    assert.ok(preflight.stderr.startsWith("error: brief: file not found: brief.txt\n"));
     assert.equal(
       dispatchSliceA("launch", [spec, "--print-brief", "--paths", "src"], context).status,
       "defer",

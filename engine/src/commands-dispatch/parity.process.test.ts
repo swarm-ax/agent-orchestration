@@ -7,6 +7,7 @@ import test from "node:test";
 
 import { guardDefer } from "../../tooling/parity/write-guard.ts";
 import { type DispatchEnv, type DispatchResult, runDispatchCheck, runLaunch } from "./entry.ts";
+import { printBriefSpecs } from "./launch-brief-cases.test.ts";
 
 // Differential parity: every case runs the real orch.py in a throwaway HOME and the TS port on the
 // same files. `handled` cases must match stdout, stderr and exit code byte for byte, and the oracle
@@ -265,7 +266,6 @@ const cases: Case[] = [
   ),
   launch("empty execution flag without a spec", ["--out", ""], { defers: true }),
   launch("spec alone", ["task.launch.yaml"], { defers: true }),
-  launch("print-brief with a spec", ["task.launch.yaml", "--print-brief"], { defers: true }),
   launch(
     "print-brief with empty execution flags",
     ["task.launch.yaml", "--print-brief", "--out", ""],
@@ -273,6 +273,28 @@ const cases: Case[] = [
       defers: true,
     },
   ),
+  launch("print-brief with an absent spec", ["nowhere.yaml", "--print-brief"]),
+  launch(
+    "print-brief with harness, phase and role",
+    [
+      "a.yaml",
+      "--print-brief",
+      "--harness",
+      "codex",
+      "--phase",
+      "prepare",
+      "--brief-role",
+      "reviewer",
+    ],
+    { files: { "a.yaml": "role: implementer" } },
+  ),
+  launch("print-brief with --available", ["a.yaml", "--print-brief", "--available", "a:b"], {
+    defers: true,
+    files: { "a.yaml": "role: implementer" },
+  }),
+  launch("print-brief with an unknown flag", ["a.yaml", "--print-brief", "--full"], {
+    defers: true,
+  }),
   launch("two specs", ["a.launch.yaml", "b.launch.yaml"], { defers: true }),
   launch("missing spec available", [
     "task.launch.yaml",
@@ -316,6 +338,11 @@ const cases: Case[] = [
   launch("double dash", ["--", "task.launch.yaml"], { defers: true }),
   launch("help", ["--help"], { defers: true }),
 ];
+
+for (const [name, files, extra] of printBriefSpecs)
+  cases.push(
+    launch(`print-brief ${name}`, ["task.launch.yaml", "--print-brief"], { files, ...extra }),
+  );
 
 function listing(dir: string): string[] {
   return readdirSync(dir, { recursive: true }).map(String).sort();
