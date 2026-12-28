@@ -451,35 +451,45 @@ class CheckoutStallGuard(unittest.TestCase):
     @unittest.skipUnless(shutil.which("git"), "git is required")
     def test_git_aborts_a_stalled_http_transfer(self):
         listener = socket.create_server(("127.0.0.1", 0))
-        accepted, done = [], threading.Event()
+        listener.settimeout(0.2)
+        accepted, stop = [], threading.Event()
 
         def stall():
             try:
-                connection, _ = listener.accept()
-            except OSError:
-                return
-            with connection:
-                accepted.append(True)
-                done.wait(30)
+                while not stop.is_set():
+                    try:
+                        connection, _ = listener.accept()
+                    except socket.timeout:
+                        continue
+                    with connection:
+                        accepted.append(True)
+                        stop.wait(30)
+            finally:
+                listener.close()
 
         server = threading.Thread(target=stall, daemon=True)
+        port = listener.getsockname()[1]
         server.start()
         try:
-            env = {key: value for key, value in os.environ.items() if not key.lower().endswith("_proxy")}
-            env |= {"GIT_HTTP_LOW_SPEED_LIMIT": "1000", "GIT_HTTP_LOW_SPEED_TIME": "2", "GIT_TERMINAL_PROMPT": "0"}
-            url = f"http://127.0.0.1:{listener.getsockname()[1]}/repo.git"
-            started = time.monotonic()
-            result = subprocess.run(["git", "ls-remote", url], env=env, capture_output=True, text=True,
-                                    timeout=20, check=False)
-            elapsed = time.monotonic() - started
+            # No inherited or configured http.lowSpeed*: only the variables under test may abort the transfer.
+            env = {key: value for key, value in os.environ.items()
+                   if not key.startswith("GIT_") and not key.lower().endswith("_proxy")}
+            env |= {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
+                    "GIT_HTTP_LOW_SPEED_LIMIT": "1000", "GIT_HTTP_LOW_SPEED_TIME": "2", "LC_ALL": "C"}
+            with tempfile.TemporaryDirectory() as directory:
+                env["GIT_CEILING_DIRECTORIES"] = str(Path(directory).resolve().parent)
+                started = time.monotonic()
+                result = subprocess.run(["git", "ls-remote", f"http://127.0.0.1:{port}/repo.git"], cwd=directory,
+                                        env=env, capture_output=True, text=True, timeout=20, check=False)
+                elapsed = time.monotonic() - started
         finally:
-            done.set()
-            listener.close()
-            server.join(5)
+            stop.set()
+            server.join(timeout=5)
+        self.assertFalse(server.is_alive())
         self.assertTrue(accepted)
         self.assertNotEqual(result.returncode, 0, result.stderr)
         self.assertLess(elapsed, 10, result.stderr)
-        self.assertRegex(result.stderr, "(?i)too slow|timed out")
+        self.assertIn("Operation too slow. Less than 1000 bytes/sec", result.stderr)
 
 
 if __name__ == "__main__":
