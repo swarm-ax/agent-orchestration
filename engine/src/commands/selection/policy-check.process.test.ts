@@ -427,6 +427,12 @@ const cases: Case[] = [
     defers: "negated glob class in Prod",
   },
   {
+    name: "Prod whitespace with negated glob class",
+    policy: ["- Prod: deploy[!a] prod/*"],
+    says: "negated character class",
+    defers: "negated glob class in Prod",
+  },
+  {
     name: "retro repair",
     policy: ["- Retro:"],
     says: "fix the retro policy",

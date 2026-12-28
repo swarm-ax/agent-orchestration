@@ -330,9 +330,8 @@ const negatedGlob = (glob: string): boolean => {
 const productionPatterns: Check = (value) => {
   if (typeof value !== "string") return false;
   const items = splitItems(value);
-  if (items.length === 0 || !items.every((item) => !space.test(item))) return false;
   if (items.some(negatedGlob)) deferNow("negated glob class in Prod");
-  return true;
+  return items.length > 0 && items.every((item) => !space.test(item));
 };
 const CHOICES = new Map<string, Check>([
   ["Prod", productionPatterns],
