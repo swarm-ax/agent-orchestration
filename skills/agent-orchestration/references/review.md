@@ -93,7 +93,7 @@ Exit `0` is reserved strictly for confirmed `queued` or `merged`. Otherwise the 
 
 After a rebase or target merge, run `land-check --plan` with the landing arguments to get the next review commands. Review each printed range before recording its result.
 
-For a slice reviewed under a local plan label that became a PR, run `land-check --ref <HOST/REPO#NUMBER> --target <HOST/REPO#NUMBER> --plan-ref <slug> --adapter <adapter>`. The plan ref must be a local label, not a PR or issue claim; use a live adapter, not `--forge-state`. The reviewed base and head must match the live change exactly. The check carries the plan’s full review history to the change.
+For a slice reviewed under a local plan label that became a PR, run `land-check --ref <HOST/REPO#NUMBER> --target <HOST/REPO#NUMBER> --risk <low|medium|high> --plan-ref <slug> --adapter <adapter>`. The plan ref must be a local label, not a PR or issue claim; use a live adapter, not `--forge-state`. The reviewed base and head must match the live change exactly. The check carries the plan’s full review history to the change.
 
 To include the plan on review-evidence holds, set `preferences.review.chain_plan: advisory` in assets (default `off`).
 
