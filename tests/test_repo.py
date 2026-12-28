@@ -265,6 +265,7 @@ class TestRelease(unittest.TestCase):
 
     def run_release(self, root, publish, fail_pr=False, fail_release=False, overrides=None,
                     check_fn=repo.run_checks, before_branch_push=None, queue=None, stub=None, wait_seconds=0, **release_options):
+        from tests import _release_forge
         calls, lines = [], []
         def run(argv, cwd):
             calls.append(tuple(argv))
@@ -274,9 +275,9 @@ class TestRelease(unittest.TestCase):
                 return overrides[tuple(argv)]
             if argv == ["git", "remote", "get-url", "origin"]:
                 return 0, "https://github.com/acme/widgets.git\n"
-            if argv[:3] == ["gh", "api", "graphql"] and "mergeQueue(branch:" in argv[6]:
-                return 0, json.dumps({"data": {"repository": {"mergeQueue": {"id": "queue"} if queue else None}}})
-            if queue and (response := queue(argv)) is not None:
+            if argv == _release_forge.RULES:
+                return _release_forge.NATIVE_RULES
+            if (response := queue(argv) if queue else _release_forge.waiting_queue(root, argv)) is not None:
                 return response
             if argv[:3] in (["env", "GOLDEN_UPDATE=1", sys.executable], ["gh", "pr", "list"]):
                 return 0, ""

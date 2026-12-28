@@ -110,7 +110,8 @@ def validate_cut_version(root, run, state, origin, committed):
 
 def release_state(root, run=sh, check_fn=run_checks, *, publish=False, cut=None):
     """Plan the next release from a clean checkout of the remote default branch."""
-    from .repo_release import fetch_release_base, pending_release_commit, read_queue_release, release_has_queue, release_tag_steps
+    from .repo_land_queue import select_queue
+    from .repo_release import fetch_release_base, pending_release_commit, read_queue_release, release_tag_steps
 
     problems, notes = [], []
     state = {"repo": None, "steps": [], "notes": notes, "problems": problems, "plan": None}
@@ -157,7 +158,7 @@ def release_state(root, run=sh, check_fn=run_checks, *, publish=False, cut=None)
         if active:
             require_matching_cut(root, state, active.get("cut"), pinned=active.get("pinned_cut"))
         queued = state["queue"] = (
-            publish and state.get("mode") == "pr" and state["repo"] and release_has_queue(root, run, state)
+            publish and state.get("mode") == "pr" and state["repo"] and select_queue(root, run, state["repo"], branch)
         )
         if not os.environ.get("CI") and cut is None and not queued and state.get("mode") == "pr" and state["repo"]:
             try:
