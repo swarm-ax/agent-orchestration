@@ -103,11 +103,12 @@ const AUTO_RUN_ID_FIELD = pythonRegex(
 );
 const AUTO_SELECTION_FLAG = pythonRegex(String.raw`(?<=--selection[ =])[0-9a-f]{32}\b`, "g");
 
-/** True only for `select` invocations whose effective `--run-id` flag is `auto`. */
+/** Overrides implicitly request an auto run ID unless one was supplied. */
 function isSelectAutoRunId(args: readonly string[] | undefined): boolean {
   if (args === undefined) return false;
   let command: string | undefined;
   let runId: string | undefined;
+  let override = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] ?? "";
     if (arg === "--") break;
@@ -121,6 +122,7 @@ function isSelectAutoRunId(args: readonly string[] | undefined): boolean {
       if (command !== "select") return false;
       continue;
     }
+    if (arg === "--override" || arg.startsWith("--override=")) override = true;
     if (arg === "--run-id") {
       runId = args[i + 1];
       i++;
@@ -128,7 +130,7 @@ function isSelectAutoRunId(args: readonly string[] | undefined): boolean {
       runId = arg.slice("--run-id=".length);
     }
   }
-  return command === "select" && runId === "auto";
+  return command === "select" && (runId === "auto" || (runId === undefined && override));
 }
 
 /**

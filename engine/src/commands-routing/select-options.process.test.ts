@@ -1,9 +1,3 @@
-import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import test from "node:test";
-
-import { fixture, pythonSelect } from "../../tooling/parity/select-journal-fixture.ts";
-import { runSelect } from "./entry.ts";
 import { compare, plain, type Case } from "./select-sandbox.process.test.ts";
 
 const offer = "codex:gpt-6-2-sol";
@@ -83,29 +77,3 @@ await compare(
     row("help alongside an override", [...rung, "--help"], "record a rung override"),
   ],
 );
-
-await test("tracked override defers before any native lock or receipt write", () =>
-  fixture((box) => {
-    const args = [
-      "--available",
-      offer,
-      ...work,
-      ...rung,
-      ...reason,
-      "--ref",
-      "seed",
-      "--run-id",
-      "turn-1",
-    ];
-    const before = readFileSync(box.ledger);
-    const native = runSelect(args, {
-      ...box.env,
-      selectHooks: { beforeLock: () => assert.fail("select acquired a lock") },
-    });
-    assert.deepEqual(native, { kind: "defer", reason: "flag needs argparse" });
-    assert.deepEqual(readFileSync(box.ledger), before);
-    const oracle = pythonSelect(box, args);
-    assert.equal(oracle.status, 0, oracle.stdout + oracle.stderr);
-    const receipt = JSON.parse(readFileSync(box.ledger, "utf8")) as { override?: boolean };
-    assert.equal(receipt.override, true);
-  }));

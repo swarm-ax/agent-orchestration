@@ -2,7 +2,13 @@ import { strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
 import { assetsPresent, requireReadablePolicy } from "./assets-shape.ts";
-import { offeredPairs, parseRung, requireEmptySandbox, specialImplementer } from "./inputs.ts";
+import {
+  offeredPairs,
+  parseRung,
+  requireEmptySandbox,
+  specialImplementer,
+  trackedForm,
+} from "./inputs.ts";
 import { requirePlainPath } from "./quiet-state.ts";
 import { requireRefusalHost } from "./real-host.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
@@ -101,8 +107,57 @@ function requireExtendedForm(flags: Flags): void {
 
 const overrideSpelling = pythonRegex(String.raw`^[ -~]*:[ -~]*@[ -~]*\Z`);
 
+export type SelectOverride = { provider: string; model: string; effort: string; reason: string };
+
+const OVERRIDE_EXCLUDED = [
+  "--plan",
+  "--repo",
+  "--repo-dir",
+  "--base",
+  "--head",
+  "--final-review",
+  "--phase",
+  "--current",
+  "--coordination",
+  "--ui",
+  "--full",
+  "--fail-on-low",
+  "--below-tier",
+  "--fallback",
+  "--surface-rule",
+  "--prefer-family",
+];
+
+/** Validated override arguments for the tracked implementer path, else `undefined`. */
+export function trackedOverride(flags: Flags): SelectOverride | undefined {
+  if (!flags.has("--override") || !flags.has("--reason")) return undefined;
+  const raw = text(flags, "--override");
+  const reason = strip(text(flags, "--reason"));
+  const parsed =
+    overrideSpelling.test(raw) &&
+    !raw.includes(",") &&
+    raw.indexOf("@") === raw.lastIndexOf("@") &&
+    raw.indexOf(":") <= raw.indexOf("@")
+      ? parseRung(raw)
+      : undefined;
+  const available = text(flags, "--available");
+  if (
+    parsed === undefined ||
+    reason === "" ||
+    !trackedForm(flags) ||
+    text(flags, "--ref").trim() === "" ||
+    text(flags, "--complexity") === "" ||
+    text(flags, "--risk") === "" ||
+    available === "" ||
+    available.startsWith("@") ||
+    OVERRIDE_EXCLUDED.some((name) => flags.has(name))
+  )
+    return undefined;
+  return { ...parsed, reason };
+}
+
 /** The override checks before selection history, ranking, or a receipt write. */
-export function selectOverrideRefusal(flags: Flags, env: RoutingEnv): RoutingResult {
+export function selectOverrideRefusal(flags: Flags, env: RoutingEnv): RoutingResult | undefined {
   const raw = text(flags, "--override");
   const reason = strip(text(flags, "--reason"));
   if (
@@ -121,6 +176,7 @@ export function selectOverrideRefusal(flags: Flags, env: RoutingEnv): RoutingRes
       : flags.has("--phase")
         ? "rerun select without --phase and --current to record a new dispatch override"
         : undefined;
+  if (message === undefined && trackedOverride(flags) !== undefined) return undefined;
   // An eligible override carries receipt metadata. File/cache discovery and checkout
   // selectors can also change what Python says before it validates the override.
   const available = text(flags, "--available");
