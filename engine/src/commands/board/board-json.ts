@@ -5,6 +5,7 @@ import type { AssetsView } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
+import { reviewAdvisories } from "./board-advisories.ts";
 import type { Asked } from "./board-answers.ts";
 import type { Row } from "./board-plans.ts";
 import type { BoardProjection, BoardStatus } from "./board-view.ts";
@@ -24,12 +25,10 @@ type Data = {
   backlog?: readonly string[];
 };
 
-/** A board page may include review advisories from any ledger entry. */
+/** The page's language; a forge cache, which adds to the page, defers. */
 export function boardPageLanguage(env: BoardEnv, assets: AssetsView | undefined): string {
   const dir = dirname(resolve(env.cwd, env.assetsPath));
   const files = plansEntries(dir) ?? [];
-  if (files.some((name) => name === "ledger.jsonl" || name.startsWith("ledger.jsonl.")))
-    deferNow("board JSON ledger advisories need Python");
   if (files.includes(".forge-states.json")) deferNow("forge cache needs Python");
   const language = assets === undefined ? undefined : preference(assets.raw, "board.language");
   return typeof language === "string" && LANGUAGE.test(language) ? language : "en";
@@ -164,7 +163,11 @@ export function boardPage(
   return page(
     data,
     decision,
-    advisory === undefined ? [] : [advisory],
+    [
+      ...(advisory === undefined ? [] : [advisory]),
+      // Python reads them for the repositories of the listed plans, so none without a plan.
+      ...(views.length === 0 ? [] : reviewAdvisories(env, parsed)),
+    ],
     plans.map((view) => planJson(view, asked)),
     close,
   );
