@@ -22,6 +22,7 @@ import { landCheckCmd } from "./entry-p9b.ts";
 import { defaultClosing } from "./entry-p9b1.ts";
 import {
   appendRow,
+  git,
   cleanRow,
   makeAdapter,
   makeRepoFixture,
@@ -486,23 +487,32 @@ void test("landing's read-only scan still defers on noncanonical counts and inte
   }
 });
 
-for (const form of ["01", "04", "07"]) {
+for (const form of ["01", "04", "07", "text-only"]) {
   void test("daemon-free receipt consumption matches Python for live form " + form, (t) => {
-    const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
+    const delta = form === "text-only";
+    const policy = delta ? '- Review-options: {"text_only_paths":["README.md"]}\n' : "";
+    const fx = makeRepoFixture(
+      "## Orchestration\n- Repo-name: demo\n- Land: squash merge\n" + policy,
+    );
     t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
+    if (delta) {
+      writeFileSync(join(fx.repo, "README.md"), "updated\n");
+      git(fx.repo, ["commit", "-qam", "docs"]);
+    }
+    const head = git(fx.repo, ["rev-parse", "HEAD"]);
     const target = "github.com/org/demo#17";
     const range = JSON.stringify({
       repo: "github.com/org/demo",
       target,
       base: fx.base,
       base_ref: "main",
-      head: fx.head,
+      head,
       draft: false,
       merge_queue: false,
     });
     const adapter = makeAdapter(
       join(fx.dir, "merge"),
-      `op = req["operation"]\nif op == "read": print(${JSON.stringify(range)})\nelif op == "status": print('{"status":"not admitted"}')\nelif op == "merge": print('{"status":"merged","sha":"${fx.head}"}')\nelse: sys.exit(2)`,
+      `op = req["operation"]\nif op == "read": print(${JSON.stringify(range)})\nelif op == "status": print('{"status":"not admitted"}')\nelif op == "merge": print('{"status":"merged","sha":"${head}"}')\nelse: sys.exit(2)`,
     );
     const env = { ...fx.env, AO_NO_DAEMON: "1", AO_OFFLINE: "1", AO_LEDGER_CACHE: "0" };
     const ledger = join(fx.dir, "state/ledger.jsonl");
@@ -522,14 +532,12 @@ for (const form of ["01", "04", "07"]) {
       "--ledger",
       ledger,
       ...(form === "07" ? [] : ["--repo", fx.repo]),
-      ...(form === "04" ? [] : ["--base", fx.base, "--head", fx.head]),
+      ...(form === "04" ? [] : ["--base", fx.base, "--head", head]),
     ];
     appendRow(ledger, cleanRow(target, fx.base, fx.head, "rev-17"));
-    for (const providers of [
-      "providers: [{id: pool, aliases: [shortcut]}]",
-      "providers: [{id: pool}]",
-      "",
-    ]) {
+    for (const providers of delta
+      ? [""]
+      : ["providers: [{id: pool, aliases: [shortcut]}]", "providers: [{id: pool}]", ""]) {
       writeFileSync(
         fx.assets,
         "preferences:\n  review:\n    cross_family_high_risk: false\n" + providers + "\n",

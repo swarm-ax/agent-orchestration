@@ -446,3 +446,13 @@ for (const variant of ["confined", "unrelated", "byte"]) {
     assert.equal(result.reason, "cap patch range");
   });
 }
+
+void test("advanced supplied cap base uses the original merge base", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  fx.git("checkout", "-q", "--detach", fx.base);
+  const supplied = fx.commit("README.md");
+  const rows = landed(fx).map((row) => ({ ...row, base: supplied }));
+  const base = fx.commit("upstream");
+  fx.git("cherry-pick", fx.head);
+  fx.parity(rows, 3, "dispatch the selected reviewer", base);
+});

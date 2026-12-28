@@ -15,7 +15,7 @@ const GIT_ENV = {
   GIT_CONFIG_NOSYSTEM: "1",
 };
 
-function git(cwd: string, args: readonly string[]): string {
+export function git(cwd: string, args: readonly string[]): string {
   const res = spawnSync("git", args, {
     cwd,
     encoding: "utf8",

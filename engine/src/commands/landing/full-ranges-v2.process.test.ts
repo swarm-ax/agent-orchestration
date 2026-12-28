@@ -299,3 +299,28 @@ void test("R2 F1 class audit: invalid UTF-8 in git show --remerge-diff defers pr
   assert.equal(saved, null);
   assert.deepEqual(actual, { status: "defer", reason: "non-utf8 git output" });
 });
+
+for (const scenario of ["B2", "B3", "B4"]) {
+  void test(scenario + " changed same-file range defers without replay", (t) => {
+    const { repo, git, run } = setup(t, opts({ chain_automatic_merges: false }));
+    const commit = (body: string) => {
+      writeFileSync(repo + "/shared.txt", body);
+      git("add", "shared.txt");
+      git("commit", "-qm", "edit");
+      return git("rev-parse", "HEAD");
+    };
+    const text = "one\n2\n3\n4\nfive\n6\n7\n8\n9\nten\n";
+    const base = commit(text);
+    const head = commit(text.replace("ten", "feature"));
+    git("checkout", "-q", "--detach", base);
+    const tip = commit(text.replace(scenario === "B4" ? "one" : "ten", "upstream"));
+    commit(text.replace("one", "upstream").replace("five", "extra").replace("ten", "feature"));
+    if (scenario === "B3") {
+      const merge = git("commit-tree", "HEAD^{tree}", "-p", head, "-p", tip, "-m", "resolved");
+      git("reset", "--soft", merge);
+    }
+    const { actual, py } = run([cleanRow(ref, base, head, "old")], tip);
+    assert.equal(py.exitCode, 3, py.stdout);
+    assert.equal(actual.status, "defer");
+  });
+}
