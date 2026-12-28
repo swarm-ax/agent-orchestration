@@ -204,7 +204,8 @@ export function projectPlanEvidence(
     owners: new Map(),
   };
   const fallback = forgeRepo(defaultRepo);
-  for (const [scope, [plan, snapshot]] of records)
+  records.forEach(([plan, snapshot], scope) => {
     if (plan.span) addPlan(evidence, plan, scope, identity, fallback, batch, locale, snapshot.repo);
+  });
   return evidence;
 }
