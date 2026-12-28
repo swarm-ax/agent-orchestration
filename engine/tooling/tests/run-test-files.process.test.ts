@@ -315,4 +315,63 @@ void test("focused runs forward Node execArgv options such as --test-name-patter
   const withReporterFlag = runWith(["--test-reporter=dot", "--test-name-pattern=alpha"]);
   assert.equal(withReporterFlag.status, 0, withReporterFlag.stderr + withReporterFlag.stdout);
   assert.equal(withReporterFlag.stdout.trimEnd().split("\n").at(-1), "ran 1 tests in 1 files");
+
+  for (const underscoreFlags of [
+    ["--test_reporter=dot", "--test-name-pattern=alpha"],
+    [
+      "--test_reporter",
+      "dot",
+      "--test_reporter_destination",
+      "stdout",
+      "--test-name-pattern=alpha",
+    ],
+  ]) {
+    const res = runWith(underscoreFlags);
+    assert.equal(res.status, 0, `${underscoreFlags.join(" ")}: ${res.stderr}${res.stdout}`);
+    assert.equal(res.stdout.trimEnd().split("\n").at(-1), "ran 1 tests in 1 files");
+  }
+});
+
+void test("TestFiles drains serialFile after parallel files when run from an engine subdirectory", (t) => {
+  const dir = mkdtempSync(join(scratchRoot(), "ao-subdir-serial-"));
+  const scratch = join(dir, "scratch");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "package.json"), '{"type":"module"}');
+  const otherFile = join(dir, "other.test.ts");
+  const summaryPath = join(dir, "summary.json");
+  const toolingDir = join(import.meta.dirname, "..");
+  writeFileSync(
+    otherFile,
+    'import { spawnSync } from "node:child_process"; import { test } from "node:test"; test("other", () => { spawnSync(process.execPath, ["-e", ""]); });\n',
+  );
+  const probe = runIsolatedProbe(
+    dir,
+    `
+import { writeFileSync } from "node:fs";
+import { TestFiles } from ${JSON.stringify(runnerModuleUrl)};
+process.chdir(${JSON.stringify(toolingDir)});
+const runner = new TestFiles({ ...process.env }, ${JSON.stringify(scratch)}, () => 30_000);
+const results = await runner.run(
+  ["socket-temp.test.ts", ${JSON.stringify(otherFile)}],
+  2,
+  false,
+  false,
+  "tooling/socket-temp.test.ts",
+  true,
+);
+writeFileSync(${JSON.stringify(summaryPath)}, JSON.stringify(results));
+`,
+  );
+  assert.equal(probe.status, 0, probe.stderr + probe.stdout);
+  const results = JSON.parse(readFileSync(summaryPath, "utf8")) as {
+    file: string;
+    failed: boolean;
+  }[];
+  assert.deepEqual(
+    results.map((item) => [item.file, item.failed]),
+    [
+      [otherFile, false],
+      ["socket-temp.test.ts", false],
+    ],
+  );
 });

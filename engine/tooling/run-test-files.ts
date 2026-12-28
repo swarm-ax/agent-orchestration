@@ -118,17 +118,19 @@ export function reportFocusedSummaries(
   console.log(`ran ${totalRan} tests in ${files.length} files`);
 }
 
+const STRIPPED_VALUE_FLAG = /^--test[-_]reporter(?:[-_]destination)?$/u;
+const STRIPPED_EQUALS_FLAG = /^--test[-_]reporter(?:[-_]destination)?=/u;
+
 function focusedExecArgv(execArgv: readonly string[]): string[] {
   const forwarded: string[] = [];
   for (let i = 0; i < execArgv.length; i++) {
     const arg = execArgv[i];
     if (arg === undefined || arg === "--test") continue;
-    if (arg === "--test-reporter" || arg === "--test-reporter-destination") {
+    if (STRIPPED_VALUE_FLAG.test(arg)) {
       i += 1;
       continue;
     }
-    if (arg.startsWith("--test-reporter=") || arg.startsWith("--test-reporter-destination="))
-      continue;
+    if (STRIPPED_EQUALS_FLAG.test(arg)) continue;
     forwarded.push(arg);
   }
   return forwarded;
@@ -231,7 +233,8 @@ export class TestFiles {
     };
     // The burst starts 128 Node writers at once. Keep it in its selected shard and
     // drain the other workers before running it so their subprocess deadlines stay meaningful.
-    const serialKey = serialFile === undefined ? undefined : normalizeEnginePath(serialFile);
+    const serialKey =
+      serialFile === undefined ? undefined : normalizeEnginePath(serialFile, engineRoot);
     const serialPaths =
       serialKey === undefined
         ? []
