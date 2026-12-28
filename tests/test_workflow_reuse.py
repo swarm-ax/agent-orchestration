@@ -271,7 +271,8 @@ class PullRequestLifecycle(unittest.TestCase):
                 self.assertEqual(ready_started, expected, (name, ready_started, expected))
                 if name in ("validate", "typescript", "native-engine"):
                     self.assertRegex(triggers, r"(?m)^  merge_group:$")
-                    self.assertNotIn("\n    paths:", triggers)
+                    pr_trigger = re.search(r"(?ms)^  pull_request:\n((?:    .+\n?)*)", triggers)[1]
+                    self.assertNotIn("\n    paths:", "\n" + pr_trigger)
                     job = name if name != "native-engine" else "native"
                     aggregate = jobs[job]
                     self.assertIn("if: ${{ !cancelled() && (" + DRAFT_GUARD + ") }}", aggregate)
@@ -290,7 +291,9 @@ class PullRequestLifecycle(unittest.TestCase):
 
     def test_typescript_event_routing_overlaps_queue_and_keeps_pull_request_sequential(self):
         triggers, jobs, guards = job_guards("typescript")
-        self.assertNotIn("\n  push:\n", triggers)
+        push_trigger = triggers.split("\n  push:\n", 1)[1].split("\n  merge_group:\n", 1)[0]
+        self.assertIn("    paths:\n", push_trigger)
+        self.assertIn("      - engine/pnpm-lock.yaml\n", push_trigger)
         self.assertIn("\n  workflow_dispatch:", triggers)
         self.assertEqual(set(jobs), {
             "ts-selection", "ts-unit-and-gates", "ts-bridge",
@@ -316,7 +319,7 @@ class PullRequestLifecycle(unittest.TestCase):
             {job for job, guard in guards.items() if eval_actions_if(guard, pr_zero_env)},
             {"ts-selection", "ts-unit-and-gates", "ts-bridge", "typescript"},
         )
-        for event in ("merge_group", "workflow_dispatch"):
+        for event in ("merge_group", "push", "workflow_dispatch"):
             for unit_result in ("success", "skipped"):
                 with self.subTest(event=event, unit_result=unit_result):
                     queue_env = self._base_env(event, draft=None, unit_result=unit_result)

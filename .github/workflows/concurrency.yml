@@ -15,6 +15,7 @@ on:
       - tools/scratch_place.py
       - tools/ci_diff_base.py
       - tests/test_concurrency*
+      - tests/test_concurrency*/**
       - tests/_projected_load.py
       - tests/_isolation.py
   workflow_dispatch:

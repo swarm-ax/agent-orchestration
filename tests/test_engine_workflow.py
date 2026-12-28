@@ -361,8 +361,15 @@ class SuitePaths(unittest.TestCase):
         pr_section = triggers.split("  pull_request:\n", 1)[1].split("  workflow_dispatch:\n", 1)[0]
         native_paths = re.findall(r"(?m)^      - (.+)$", pr_section)
         diff = text.replace("\\\n", " ").split("HEAD --", 1)[1].splitlines()[0]
-        diff_paths = [p[:-1] + "/**" if p.endswith("/") else p for p in shlex.split(diff)]
-        self.assertEqual(native_paths, diff_paths)
+        expected_paths = []
+        for pattern in shlex.split(diff):
+            if pattern.endswith("/"):
+                expected_paths.append(pattern + "**")
+            elif "*" in pattern:
+                expected_paths.extend([pattern, pattern + "/**"])
+            else:
+                expected_paths.append(pattern)
+        self.assertEqual(native_paths, expected_paths)
 
 
 class ValidationReuseWiring(unittest.TestCase):
@@ -443,7 +450,12 @@ class ValidationReuseWiring(unittest.TestCase):
                     self.assertIn(f"github.event_name == '{event}'", sparse)
                 if name == "typescript":
                     triggers = workflow.split("\non:\n", 1)[1].split("\n\nconcurrency:\n", 1)[0]
-                    self.assertNotIn("  push:\n", triggers)
+                    push_section = triggers.split("  push:\n", 1)[1].split("  merge_group:\n", 1)[0]
+                    self.assertIn("    branches: [main]\n", push_section)
+                    self.assertEqual(
+                        re.findall(r"(?m)^      - (.+)$", push_section),
+                        ["engine/pnpm-lock.yaml", "engine/package.json", ".nvmrc"],
+                    )
                     self.assertRegex(triggers, r"(?m)^  merge_group:\s*$")
                     self.assertRegex(triggers, r"(?m)^  pull_request:\s*$")
                     self.assertRegex(triggers, r"(?m)^  workflow_dispatch:\s*$")
@@ -564,6 +576,10 @@ class ValidationReuseWiring(unittest.TestCase):
         save = workflow.split("uses: actions/cache/save@", 1)[1].split("      - ", 1)[0]
         self.assertIn("with: *pnpm-cache", save)
         self.assertNotIn("pull_request", save)
+        self.assertIn("github.event_name == 'push'", save)
+        oxlint = workflow.split("- name: Ratchet Oxlint configuration\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn('if [ -z "$CANDIDATE_BASE" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then', oxlint)
+        self.assertIn("CANDIDATE_BASE=$(git -C .. rev-parse HEAD~1 2>/dev/null || git -C .. rev-parse HEAD)", oxlint)
 
     def test_workflow_shell_does_not_interpolate_github_expressions(self):
         for name in ("validate", "typescript", "native-engine", "release", "release-back"):
