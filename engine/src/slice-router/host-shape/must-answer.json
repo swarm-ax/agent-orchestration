@@ -388,7 +388,7 @@
       "--observed",
       "observed.json"
     ],
-    "expect": "deferred: other rows name the pull request",
+    "expect": "deferred: legacy local rows with a gate index need Python",
     "stage": 3
   },
   {
@@ -403,7 +403,7 @@
       "--observed",
       "observed.json"
     ],
-    "expect": "deferred: other rows name the pull request",
+    "expect": "deferred: legacy local rows with a gate index need Python",
     "stage": 3
   },
   {
@@ -521,7 +521,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: other rows name the pull request",
+    "expect": "deferred: legacy local rows with a gate index need Python",
     "stage": 3
   },
   {
@@ -546,7 +546,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: other rows name the pull request",
+    "expect": "deferred: legacy local rows with a gate index need Python",
     "stage": 3
   },
   {
@@ -571,7 +571,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: other rows name the pull request",
+    "expect": "deferred: legacy local rows with a gate index need Python",
     "stage": 3
   },
   {
@@ -712,7 +712,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: other rows name the pull request",
+    "expect": "handled",
     "stage": 3
   },
   {

@@ -14,13 +14,14 @@ import {
   type readArgs,
 } from "./result.ts";
 import { finalSlot, shadowOf } from "./verdict-final.ts";
-import { budgetOptions, requireNoHold } from "./verdict-holds.ts";
+import { budgetOptions, hasGateIndex, requireNoHold } from "./verdict-holds.ts";
 import { type FileObservation, observationAdvisory, verified } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
 import {
   buildDispatchInvalidates,
   checkRetroEntries,
   contextMismatch,
+  legacyLocal,
   requireAttempt,
 } from "./verdict-state.ts";
 import { adviceOf, record, type PreparedAttempt, type ReadyAttempt } from "./verdict-write.ts";
@@ -37,6 +38,20 @@ function requireUnshadowed(args: Args, bound: unknown, shadowed: boolean): void 
   if (!shadowed) return;
   if (bound !== undefined) deferNow("receipt shadow needs Python");
   if ((flagValue(args, "--repo-name")?.trim() ?? "") !== "") deferNow("repo name");
+}
+
+function requireLegacyGateParity(
+  scope: ReturnType<typeof requireAttempt>["workerScope"],
+  missing: readonly string[],
+  view: Accepted["view"],
+): void {
+  if (
+    scope !== undefined &&
+    missing.length === 0 &&
+    hasGateIndex(view.real) &&
+    view.entries.some(({ row }) => legacyLocal(row, scope))
+  )
+    deferNow("legacy local rows with a gate index need Python");
 }
 
 function checkDispatchHistory(
@@ -110,6 +125,8 @@ function decide(
   // Python reports identity differences before comparing the context flags.
   if (mismatch !== undefined)
     return handled(1, [...adviceOf({ shadow, subject: checked.subject }), action(mismatch)]);
+  // Python locks an existing gate index while recording this path.
+  requireLegacyGateParity(checked.workerScope, settings.missing, view);
   const worker = file?.worker;
   const advisory =
     harness === "t3" && settings.missing.length > 0
