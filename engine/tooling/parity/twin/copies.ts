@@ -30,6 +30,8 @@ export interface ArchiveStamp {
   readonly ino: bigint;
   readonly size: bigint;
   readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly nlink: bigint;
 }
 
 export interface Workdir {
@@ -179,8 +181,8 @@ function checkScratchBudget(real: Real, scratch: string): void {
   checkBudget(estimate, scratch);
 }
 
-/** Captures `(ino, size, mtimeNs)` for every hardlinked archive file under `work.python.root`.
- *  `ctimeNs` is excluded because unlinking the peer hardlink bumps `ctimeNs` without altering bytes. */
+/** Captures `(ino, size, mtimeNs, ctimeNs, nlink)` for every hardlinked archive file under
+ *  `work.python.root`. */
 export function archiveStamps(work: Workdir): Map<string, ArchiveStamp> {
   const stamps = new Map<string, ArchiveStamp>();
   for (const rel of work.sharedArchives) {
@@ -190,27 +192,35 @@ export function archiveStamps(work: Workdir): Map<string, ArchiveStamp> {
       ino: stat.ino,
       size: stat.size,
       mtimeNs: stat.mtimeNs,
+      ctimeNs: stat.ctimeNs,
+      nlink: stat.nlink,
     });
   }
   return stamps;
 }
 
-/** Returns hardlinked archive paths mutated in place (same inode, changed size/mtimeNs) between
- *  `before` and `after`. Paths replaced with a new inode or removed are deleted from `shared` so
- *  future writes onto independent inodes are not misreported as shared mutations. */
+/** Returns hardlinked archive paths mutated in place (same inode, changed size/mtimeNs, or
+ *  changed ctimeNs with unchanged nlink) between `before` and `after`. If either `python` or
+ *  `engine` replaced or removed its link, the path is deleted from `work.sharedArchives` so future
+ *  writes onto independent inodes are not misreported as shared mutations. */
 export function changedSharedArchives(
+  work: Workdir,
   before: ReadonlyMap<string, ArchiveStamp>,
   after: ReadonlyMap<string, ArchiveStamp>,
-  shared?: Set<string>,
 ): string[] {
   const changed: string[] = [];
   for (const [rel, prev] of before) {
     const next = after.get(rel);
-    if (next === undefined || next.ino !== prev.ino) {
-      shared?.delete(rel);
+    const eng = lstatSync(join(work.engine.root, rel), { bigint: true, throwIfNoEntry: false });
+    if (next === undefined || next.ino !== prev.ino || eng === undefined || eng.ino !== prev.ino) {
+      work.sharedArchives.delete(rel);
       continue;
     }
-    if (next.size !== prev.size || next.mtimeNs !== prev.mtimeNs) {
+    if (
+      next.size !== prev.size ||
+      next.mtimeNs !== prev.mtimeNs ||
+      (next.ctimeNs !== prev.ctimeNs && next.nlink === prev.nlink)
+    ) {
       changed.push(rel);
     }
   }
@@ -278,12 +288,6 @@ export function ensureAgain(work: Workdir, source = work.python.root): Copy {
   copied(fromConfig, join(work.again.root, "config"));
   copied(fromState, join(work.again.root, "state"));
   return work.again;
-}
-
-/** Removes the lazily created `work.again` copy when a call did not need it. */
-export function dropAgain(work: Workdir): void {
-  rmSync(work.again.root, { recursive: true, force: true });
-  rmSync(work.again.tmp, { recursive: true, force: true });
 }
 
 export function removeWorkdir(work: Workdir): void {

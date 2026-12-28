@@ -254,7 +254,7 @@ void test("cleanup failure releases replay.lock.sqlite", () => {
   }
 });
 
-void test("both sides writing on first divergence in normal mode still retries from real state", () => {
+void test("both sides writing on first divergence without again keeps conservative diverged verdict", () => {
   if (!bwrapWorks()) return;
   const top = mkdtempSync(join(tmpdir(), "ao-twin-first-mut-"));
   try {
@@ -300,8 +300,8 @@ process.stdout.write(JSON.stringify({deferred:false,exit:0,stdout:(Date.now()/10
       orch,
       engine: [process.execPath, engine],
     });
-    assert.equal(rows[0]?.reran, true);
-    assert.equal(rows[0].verdict, "not reproducible");
+    assert.equal(rows[0]?.reran, false);
+    assert.equal(rows[0].verdict, "diverged");
   } finally {
     rmSync(top, { recursive: true, force: true });
   }

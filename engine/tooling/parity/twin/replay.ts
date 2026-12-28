@@ -29,7 +29,6 @@ import { compareCall, type Difference, type Side } from "./compare.ts";
 import {
   archiveStamps,
   changedSharedArchives,
-  dropAgain,
   ensureAgain,
   removeWorkdir,
   resync,
@@ -276,23 +275,6 @@ function withArchiveDiffs(
   return { verdict: "diverged" as const, differences: [...result.differences, ...archiveDiffs] };
 }
 
-/** Materializes `work.again` before a call runs in normal mode so both sides mutating never
- *  requires re-reading live `state.real`. */
-function ensurePreCallAgain(state: State): void {
-  if (state.againReady || state.options.chain === true) return;
-  ensureAgain(state.work, state.work.python.root);
-  state.tmps.set(state.work.again.tmp, taken(state, state.work.again.tmp));
-  state.againReady = true;
-}
-
-/** Releases the speculative `work.again` copy when a read-only call did not diverge. */
-function releaseIdleAgain(state: State, reran: boolean, pythonUnchanged: boolean): void {
-  if (reran || !pythonUnchanged || state.options.chain === true || !state.againReady) return;
-  dropAgain(state.work);
-  state.tmps.delete(state.work.again.tmp);
-  state.againReady = false;
-}
-
 /** Ensures `work.again` holds pre-call state for Python's second run on the first divergence. */
 function readyAgain(
   state: State,
@@ -366,7 +348,6 @@ function replayCall(state: State, { argv: words, cwd }: Call, hasMore: boolean):
   state.takes.set(command, pinned);
   const argv = pinNow(words, pinned, options.now);
   walk(state, [cwd, ...argv], cwd);
-  ensurePreCallAgain(state);
   const beforeArchives = archiveStamps(work);
   const start = Date.now();
   const ran = timed(state, "python", () => onPython(work.python, argv));
@@ -374,11 +355,7 @@ function replayCall(state: State, { argv: words, cwd }: Call, hasMore: boolean):
   if (!ran.started && ran.exit !== -1) return { command, ...gone, differences: [] };
   const pythonAfter = taken(state, work.python.root, state.python);
   const { output, after: engineAfter, unchanged, handed } = engineSide(state, run, onPython, argv);
-  const mutatedArchives = changedSharedArchives(
-    beforeArchives,
-    archiveStamps(work),
-    work.sharedArchives,
-  );
+  const mutatedArchives = changedSharedArchives(work, beforeArchives, archiveStamps(work));
   const wrote = touched(state.python, pythonAfter);
   const theirsTouched = touched(state.engine, engineAfter);
   // An entry not read may hold an id this or a later call shows: none of them is compared.
@@ -410,7 +387,6 @@ function replayCall(state: State, { argv: words, cwd }: Call, hasMore: boolean):
     if (second.left?.length === 0)
       result = { verdict: "not reproducible", differences: result.differences };
   }
-  releaseIdleAgain(state, reran, pythonUnchanged);
   syncAfterCall(
     state,
     heard,
