@@ -1158,7 +1158,7 @@
   },
   {
     "args": ["retro-check", "--repo", "orchard"],
-    "expect": "deferred: not an upstream route",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1856,7 +1856,7 @@
   },
   {
     "args": ["retro-check", "--repo", "orchard", "--dispatch", "12", "--claim", "c-1", "--release"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {
@@ -1871,7 +1871,7 @@
       "--head",
       "{head}"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {

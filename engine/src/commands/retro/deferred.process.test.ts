@@ -1,0 +1,675 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { runRetroUpstream } from "./entry.ts";
+
+const ORACLE = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
+
+function withBox(run: (box: string) => void): void {
+  const box = mkdtempSync(join(tmpdir(), "retro-deferred-"));
+  try {
+    run(box);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+}
+
+function makeEnv(box: string, extra: Record<string, string> = {}): Record<string, string> {
+  return {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: box,
+    XDG_CONFIG_HOME: join(box, ".config"),
+    XDG_STATE_HOME: join(box, ".local/state"),
+    LANG: "C.UTF-8",
+    GIT_EDITOR: "true",
+    PYTHONDONTWRITEBYTECODE: "1",
+    _AO_HANDED_OFF: "1",
+    ...extra,
+  };
+}
+
+function py(cwd: string, argv: string[], env: Record<string, string>) {
+  const done = spawnSync("python3", [ORACLE, "retro-check", ...argv], {
+    cwd,
+    env,
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  return { exitCode: done.status, stdout: done.stdout, stderr: done.stderr };
+}
+
+function gitRepo(dir: string, policyText?: string): { base: string; head: string } {
+  mkdirSync(join(dir, ".agents"), { recursive: true });
+  writeFileSync(
+    join(dir, ".agents/orchestration.md"),
+    policyText ?? "# Policy\n\n- Implement: use subagents\n",
+  );
+  const env = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@example.invalid",
+    GIT_AUTHOR_DATE: "2026-12-01T00:00:00Z",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@example.invalid",
+    GIT_COMMITTER_DATE: "2026-12-01T00:00:00Z",
+  };
+  const g = (...args: string[]) =>
+    execFileSync("git", args, { cwd: dir, env, encoding: "utf8" }).trim();
+  g("init", "-q", "-b", "main", "--template=");
+  g("add", ".agents");
+  g("commit", "-qm", "base");
+  const base = g("rev-parse", "HEAD");
+  writeFileSync(join(dir, "a.txt"), "hi\n");
+  g("add", "a.txt");
+  g("commit", "-qm", "head");
+  return { base, head: g("rev-parse", "HEAD") };
+}
+
+void test("live retro report matches Python and defers on stale, exempt, or steering env", () => {
+  withBox((box) => {
+    const cfg = join(box, ".config/agent-orchestration");
+    const work = join(box, "work");
+    mkdirSync(cfg, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    const assetsPath = join(cfg, "assets.yaml");
+    const ledger = join(cfg, "ledger.jsonl");
+    const liveTs = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
+    writeFileSync(
+      ledger,
+      JSON.stringify({ ts: liveTs, event: "retro", phase: "start", claim: "c1", repo: "demo" }) +
+        "\n",
+    );
+    const env = makeEnv(box);
+    const argv = ["--repo", "demo"];
+    const ts = runRetroUpstream("retro-check", argv, { cwd: work, assetsPath, env });
+    assert.equal(ts.status, "handled");
+    assert.deepEqual(
+      { exitCode: ts.exitCode, stdout: ts.stdout, stderr: ts.stderr },
+      py(work, argv, env),
+    );
+    assert.equal(
+      runRetroUpstream("retro-check", argv, {
+        cwd: work,
+        assetsPath,
+        env: makeEnv(box, { GIT_DIR: "/nonexistent" }),
+      }).status,
+      "defer",
+    );
+
+    // dispatch-exempt row defers
+    writeFileSync(
+      ledger,
+      JSON.stringify({ ts: liveTs, event: "retro", phase: "start", claim: "c1", repo: "demo" }) +
+        "\n" +
+        JSON.stringify({ ts: liveTs, event: "dispatch-exempt", repo: "demo", ref: "9" }) +
+        "\n",
+    );
+    assert.equal(
+      runRetroUpstream("retro-check", argv, { cwd: work, assetsPath, env }).status,
+      "defer",
+    );
+
+    // stale start (> 6h ago) defers
+    const staleTs = `${new Date(Date.now() - 7 * 3_600_000).toISOString().slice(0, 19)}+00:00`;
+    writeFileSync(
+      ledger,
+      JSON.stringify({ ts: staleTs, event: "retro", phase: "start", claim: "c1", repo: "demo" }) +
+        "\n",
+    );
+    assert.equal(
+      runRetroUpstream("retro-check", argv, { cwd: work, assetsPath, env }).status,
+      "defer",
+    );
+  });
+});
+
+void test("landing-lane matches Python when policy lacks Retro lanes or SHAs are HEAD, defers with Retro lanes", () => {
+  withBox((box) => {
+    const cfg = join(box, ".config/agent-orchestration");
+    const work = join(box, "work");
+    mkdirSync(cfg, { recursive: true });
+    const assetsPath = join(cfg, "assets.yaml");
+    const { base, head } = gitRepo(work);
+    const env = makeEnv(box);
+
+    for (const argv of [
+      ["--repo", "demo", "--landing-lane", "reviewed-pr", "--base", base, "--head", head],
+      ["--repo", "demo", "--landing-lane", "reviewed-pr", "--base", "HEAD", "--head", "HEAD"],
+    ]) {
+      const ts = runRetroUpstream("retro-check", argv, { cwd: work, assetsPath, env });
+      assert.equal(ts.status, "handled");
+      assert.deepEqual(
+        { exitCode: ts.exitCode, stdout: ts.stdout, stderr: ts.stderr },
+        py(work, argv, env),
+      );
+    }
+
+    const withLanes = join(box, "with-lanes");
+    const lanes = gitRepo(withLanes, '- Retro lanes: {"default": "direct"}\n- Retro land: true\n');
+    const deferred = runRetroUpstream(
+      "retro-check",
+      [
+        "--repo",
+        "demo",
+        "--landing-lane",
+        "reviewed-pr",
+        "--base",
+        lanes.base,
+        "--head",
+        lanes.head,
+      ],
+      { cwd: withLanes, assetsPath, env },
+    );
+    assert.equal(deferred.status, "defer");
+  });
+});
+
+void test("dispatch release matches Python when missing and defers with zero writes when present", () => {
+  withBox((box) => {
+    const cfg = join(box, ".config/agent-orchestration");
+    const work = join(box, "work");
+    mkdirSync(cfg, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    const assetsPath = join(cfg, "assets.yaml");
+    const ledger = join(cfg, "ledger.jsonl");
+    const tsNow = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
+    writeFileSync(
+      ledger,
+      JSON.stringify({
+        ts: tsNow,
+        event: "dispatch",
+        repo: "demo",
+        ref: "12",
+        claim: "other-claim",
+        reservation_state: "reserved",
+        expires_at: `${new Date(Date.now() + 3_600_000).toISOString().slice(0, 19)}+00:00`,
+      }) + "\n",
+    );
+    const env = makeEnv(box);
+    const missArgv = ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"];
+    const ts = runRetroUpstream("retro-check", missArgv, { cwd: work, assetsPath, env });
+    assert.equal(ts.status, "handled");
+    assert.deepEqual(
+      { exitCode: ts.exitCode, stdout: ts.stdout, stderr: ts.stderr },
+      py(work, missArgv, env),
+    );
+
+    // Matching reservation must defer without writing a lock file
+    const cfg2 = join(box, "cfg2");
+    mkdirSync(cfg2, { recursive: true });
+    writeFileSync(
+      join(cfg2, "ledger.jsonl"),
+      JSON.stringify({
+        ts: tsNow,
+        event: "dispatch",
+        repo: "demo",
+        ref: "12",
+        claim: "c-1",
+        reservation_state: "reserved",
+        expires_at: `${new Date(Date.now() + 3_600_000).toISOString().slice(0, 19)}+00:00`,
+      }) + "\n",
+    );
+    const hit = runRetroUpstream("retro-check", missArgv, {
+      cwd: work,
+      assetsPath: join(cfg2, "assets.yaml"),
+      env,
+    });
+    assert.equal(hit.status, "defer");
+    assert.deepEqual(readdirSync(cfg2), ["ledger.jsonl"]);
+  });
+});
+
+void test("F2: landing-lane does not lazy-fetch missing blobs in a partial clone", () => {
+  withBox((box) => {
+    const origin = join(box, "origin.git");
+    const seed = join(box, "seed");
+    const partial = join(box, "partial");
+    const cfg = join(box, ".config/agent-orchestration");
+    mkdirSync(seed, { recursive: true });
+    mkdirSync(cfg, { recursive: true });
+    const gitEnv = {
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@example.invalid",
+      GIT_AUTHOR_DATE: "2026-12-01T00:00:00Z",
+      GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@example.invalid",
+      GIT_COMMITTER_DATE: "2026-12-01T00:00:00Z",
+    };
+    const g = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd, env: gitEnv, encoding: "utf8" }).trim();
+    g(box, "init", "--bare", "-q", "-b", "main", origin);
+    const { base, head } = gitRepo(seed);
+    g(seed, "remote", "add", "origin", origin);
+    g(seed, "push", "-q", "origin", "main");
+    // Enable uploadpack.allowFilter on the bare origin so --filter=blob:none works locally.
+    g(origin, "config", "uploadpack.allowFilter", "true");
+    g(origin, "config", "uploadpack.allowAnySHA1InWant", "true");
+    g(box, "clone", "-q", "--no-checkout", "--filter=blob:none", `file://${origin}`, partial);
+    const packDir = join(partial, ".git/objects/pack");
+    const beforePacks = readdirSync(packDir).sort();
+    const res = runRetroUpstream(
+      "retro-check",
+      ["--repo", "demo", "--landing-lane", "reviewed-pr", "--base", base, "--head", head],
+      { cwd: partial, assetsPath: join(cfg, "assets.yaml"), env: makeEnv(box) },
+    );
+    assert.equal(res.status, "defer");
+    assert.deepEqual(readdirSync(packDir).sort(), beforePacks);
+  });
+});
+
+void test("F3: rollup, usage, and order segments defer for rows 1 and 4", () => {
+  withBox((box) => {
+    const work = join(box, "work");
+    mkdirSync(work, { recursive: true });
+    const liveTs = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
+    const env = makeEnv(box);
+    for (const seg of [
+      "ledger.jsonl.rollup",
+      "ledger.jsonl.rollup-0000000000000001",
+      "ledger.jsonl.usage.jsonl",
+      "ledger.jsonl.order",
+    ]) {
+      const cfg = join(box, `cfg-${seg}`);
+      mkdirSync(cfg, { recursive: true });
+      writeFileSync(
+        join(cfg, "ledger.jsonl"),
+        JSON.stringify({ ts: liveTs, event: "retro", phase: "start", claim: "c1", repo: "demo" }) +
+          "\n",
+      );
+      writeFileSync(join(cfg, seg), "");
+      const assetsPath = join(cfg, "assets.yaml");
+      assert.equal(
+        runRetroUpstream("retro-check", ["--repo", "demo"], { cwd: work, assetsPath, env }).status,
+        "defer",
+        `row 1 must defer with ${seg}`,
+      );
+      assert.equal(
+        runRetroUpstream(
+          "retro-check",
+          ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
+          { cwd: work, assetsPath, env },
+        ).status,
+        "defer",
+        `row 4 must defer with ${seg}`,
+      );
+    }
+  });
+});
+
+void test("F4: reservation appearing while waiting for lock defers instead of restore access", async () => {
+  const { spawn } = await import("node:child_process");
+  const box = mkdtempSync(join(tmpdir(), "retro-deferred-f4-"));
+  try {
+    const cfg = join(box, ".config/agent-orchestration");
+    const work = join(box, "work");
+    mkdirSync(cfg, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    const ledger = join(cfg, "ledger.jsonl");
+    const lockDb = ledger + ".retro.lock.sqlite";
+    const tsNow = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
+    const exp = `${new Date(Date.now() + 3_600_000).toISOString().slice(0, 19)}+00:00`;
+    writeFileSync(ledger, "");
+    const row = JSON.stringify({
+      ts: tsNow,
+      event: "dispatch",
+      repo: "demo",
+      ref: "12",
+      claim: "c-1",
+      reservation_state: "reserved",
+      expires_at: exp,
+    });
+    const holder = spawn(
+      "python3",
+      [
+        "-c",
+        `import os, sqlite3, sys, time
+os.umask(0o077)
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute("BEGIN IMMEDIATE")
+sys.stdout.write("LOCKED\\n")
+sys.stdout.flush()
+time.sleep(0.25)
+with open(sys.argv[2], "a", encoding="utf-8") as f:
+    f.write(sys.argv[3] + "\\n")
+c.execute("COMMIT")
+c.close()
+`,
+        lockDb,
+        ledger,
+        row,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    await new Promise<void>((resolve, reject) => {
+      holder.stdout.once("data", () => resolve());
+      holder.once("error", reject);
+      holder.once("exit", (code) => reject(new Error(`holder exited early: ${code}`)));
+    });
+    const res = runRetroUpstream(
+      "retro-check",
+      ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
+      { cwd: work, assetsPath: join(cfg, "assets.yaml"), env: makeEnv(box) },
+    );
+    await new Promise<void>((resolve) => holder.once("close", () => resolve()));
+    assert.equal(res.status, "defer");
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+void test("F4 (r2): rotated ledger segment appearing while waiting for lock defers", async () => {
+  const { spawn } = await import("node:child_process");
+  const box = mkdtempSync(join(tmpdir(), "retro-deferred-f4-rot-"));
+  try {
+    const cfg = join(box, ".config/agent-orchestration");
+    const work = join(box, "work");
+    mkdirSync(cfg, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    const ledger = join(cfg, "ledger.jsonl");
+    const lockDb = ledger + ".retro.lock.sqlite";
+    const archive = join(cfg, "ledger.jsonl.archive-20261227T000000Z");
+    const tsNow = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
+    writeFileSync(ledger, "");
+    const unrelatedRow = JSON.stringify({ ts: tsNow, event: "note", repo: "demo", text: "hi" });
+    const holder = spawn(
+      "python3",
+      [
+        "-c",
+        `import os, sqlite3, sys, time
+os.umask(0o077)
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute("BEGIN IMMEDIATE")
+sys.stdout.write("LOCKED\\n")
+sys.stdout.flush()
+time.sleep(0.25)
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    f.write(sys.argv[3] + "\\n")
+c.execute("COMMIT")
+c.close()
+`,
+        lockDb,
+        archive,
+        unrelatedRow,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    await new Promise<void>((resolve, reject) => {
+      holder.stdout.once("data", () => resolve());
+      holder.once("error", reject);
+      holder.once("exit", (code) => reject(new Error(`holder exited early: ${code}`)));
+    });
+    const res = runRetroUpstream(
+      "retro-check",
+      ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
+      { cwd: work, assetsPath: join(cfg, "assets.yaml"), env: makeEnv(box) },
+    );
+    await new Promise<void>((resolve) => holder.once("close", () => resolve()));
+    assert.equal(res.status, "defer");
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+void test("F6 (r2): malformed flow YAML and invalid UTF-8 assets defer with zero writes", () => {
+  withBox((box) => {
+    const cfg = join(box, ".config/agent-orchestration");
+    const work = join(box, "work");
+    mkdirSync(cfg, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    const ledger = join(cfg, "ledger.jsonl");
+    const assetsPath = join(cfg, "assets.yaml");
+    const env = makeEnv(box);
+    const liveTs = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
+    writeFileSync(
+      ledger,
+      JSON.stringify({ ts: liveTs, event: "retro", phase: "start", claim: "c1", repo: "demo" }) +
+        "\n",
+    );
+
+    const cases: { name: string; content: string | Buffer }[] = [
+      { name: "unclosed flow mapping with retro", content: "preferences: [retro: true\n" },
+      {
+        name: "F6a: apostrophe followed by unterminated single quote",
+        content: "label: Bob's note\nother: 'unterminated\n",
+      },
+      { name: "invalid UTF-8 bytes", content: Buffer.from([0x76, 0x3a, 0x20, 0xff, 0x0a]) },
+    ];
+    for (const c of cases) {
+      writeFileSync(assetsPath, c.content);
+      const before = readdirSync(cfg).sort();
+      const row1 = runRetroUpstream("retro-check", ["--repo", "demo"], {
+        cwd: work,
+        assetsPath,
+        env,
+      });
+      assert.equal(row1.status, "defer", `row 1 must defer for ${c.name}`);
+      assert.deepEqual(readdirSync(cfg).sort(), before, `row 1 must not write for ${c.name}`);
+
+      const row4 = runRetroUpstream(
+        "retro-check",
+        ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
+        { cwd: work, assetsPath, env },
+      );
+      assert.equal(row4.status, "defer", `row 4 must defer for ${c.name}`);
+      assert.deepEqual(readdirSync(cfg).sort(), before, `row 4 must not write for ${c.name}`);
+    }
+
+    // Valid apostrophe and comment mentioning retro stay handled and match Python
+    const handledCases: { name: string; content: string }[] = [
+      { name: "apostrophe alone (valid YAML)", content: "label: Bob's note\n" },
+      {
+        name: "F6b: comment mentioning retro above valid repo_aliases",
+        content: "# Only a note about retro\nrepo_aliases:\n  other: x\n",
+      },
+    ];
+    for (const c of handledCases) {
+      writeFileSync(assetsPath, c.content);
+      const row1 = runRetroUpstream("retro-check", ["--repo", "demo"], {
+        cwd: work,
+        assetsPath,
+        env,
+      });
+      assert.equal(row1.status, "handled", `row 1 must stay handled for ${c.name}`);
+      assert.deepEqual(
+        { exitCode: row1.exitCode, stdout: row1.stdout, stderr: row1.stderr },
+        py(work, ["--repo", "demo"], env),
+      );
+    }
+  });
+});
+
+void test("F5, F6, F7, F8, F9 regressions", () => {
+  withBox((box) => {
+    const cfg = join(box, ".config/agent-orchestration");
+    const work = join(box, "work");
+    mkdirSync(cfg, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    const ledger = join(cfg, "ledger.jsonl");
+    const assetsPath = join(cfg, "assets.yaml");
+    const env = makeEnv(box);
+    const liveTs = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}`;
+    writeFileSync(
+      ledger,
+      JSON.stringify({
+        ts: liveTs + "-00:00",
+        event: "retro",
+        phase: "start",
+        claim: "c1",
+        repo: "demo",
+      }) + "\n",
+    );
+
+    // F9: -00:00 normalizes to +00:00 and matches Python
+    const f9 = runRetroUpstream("retro-check", ["--repo", "demo"], { cwd: work, assetsPath, env });
+    assert.equal(f9.status, "handled");
+    assert.deepEqual(
+      { exitCode: f9.exitCode, stdout: f9.stdout, stderr: f9.stderr },
+      py(work, ["--repo", "demo"], env),
+    );
+    assert.ok(f9.stdout.includes("+00:00"));
+
+    // F5: dispatch containing '/' and omitted --claim both defer
+    assert.equal(
+      runRetroUpstream(
+        "retro-check",
+        ["--repo", "demo", "--dispatch", "org/repo#12", "--claim", "c-1", "--release"],
+        { cwd: work, assetsPath, env },
+      ).status,
+      "defer",
+    );
+    assert.equal(
+      runRetroUpstream("retro-check", ["--repo", "demo", "--dispatch", "12", "--release"], {
+        cwd: work,
+        assetsPath,
+        env,
+      }).status,
+      "defer",
+    );
+
+    // F6: quoted/spaced retro keys, repo_aliases, and repos all defer
+    for (const yaml of [
+      '"retro": {}\n',
+      "retro : {}\n",
+      "repo_aliases:\n  /path/to/orchard: grove\n",
+      "repos:\n  /path/to/orchard: grove\n",
+    ]) {
+      writeFileSync(assetsPath, yaml);
+      assert.equal(
+        runRetroUpstream("retro-check", ["--repo", "demo"], { cwd: work, assetsPath, env }).status,
+        "defer",
+        `must defer for assets YAML: ${yaml}`,
+      );
+    }
+    rmSync(assetsPath);
+
+    // F7: subdir with its own policy defers; Review-options defers
+    const repo = join(box, "repo");
+    gitRepo(repo, "# Root Policy\n\n- Implement: use subagents\n");
+    const sub = join(repo, "sub");
+    mkdirSync(join(sub, ".agents"), { recursive: true });
+    writeFileSync(join(sub, ".agents/orchestration.md"), "# Sub\n");
+    assert.equal(
+      runRetroUpstream("retro-check", ["--repo", "demo"], { cwd: sub, assetsPath, env }).status,
+      "defer",
+    );
+    const withReviewOpts = join(box, "review-opts");
+    gitRepo(withReviewOpts, '- Review-options: {"bogus": true}\n');
+    assert.equal(
+      runRetroUpstream("retro-check", ["--repo", "demo"], {
+        cwd: withReviewOpts,
+        assetsPath,
+        env,
+      }).status,
+      "defer",
+    );
+
+    // F8: --repo-dir starting with '~' defers
+    const base = "0".repeat(40);
+    const head = "1".repeat(40);
+    assert.equal(
+      runRetroUpstream(
+        "retro-check",
+        [
+          "--repo",
+          "demo",
+          "--landing-lane",
+          "reviewed-pr",
+          "--repo-dir",
+          "~/orchard",
+          "--base",
+          base,
+          "--head",
+          head,
+        ],
+        { cwd: work, assetsPath, env },
+      ).status,
+      "defer",
+    );
+  });
+});
+
+void test("F10, F11, F12 regressions: preferences/retros, alias keys, landing-lane invalid assets", () => {
+  withBox((box) => {
+    const cfg = join(box, ".config/agent-orchestration");
+    const work = join(box, "work");
+    mkdirSync(cfg, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    const ledger = join(cfg, "ledger.jsonl");
+    const assetsPath = join(cfg, "assets.yaml");
+    const env = makeEnv(box);
+    const liveTs = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
+    writeFileSync(
+      ledger,
+      JSON.stringify({ ts: liveTs, event: "retro", phase: "start", claim: "c1", repo: "demo" }) +
+        "\n",
+    );
+
+    const deferAssets: { name: string; content: string | Buffer }[] = [
+      { name: "F10: preferences: false", content: "preferences: false\n" },
+      { name: "F10: preferences.ledger non-mapping", content: "preferences:\n  ledger: []\n" },
+      { name: "F10: retros: {}", content: "retros: {}\n" },
+      {
+        name: "F11: repo_aliases key with whitespace",
+        content: "repo_aliases:\n  ' repo ': other\n",
+      },
+      {
+        name: "F11: repo_aliases key with U+001F",
+        content: 'repo_aliases:\n  "\u001frepo\u001f": other\n',
+      },
+      {
+        name: "F11: repo_aliases key with backslash",
+        content: "repo_aliases:\n  'owner\\repo': other\n",
+      },
+    ];
+    for (const c of deferAssets) {
+      writeFileSync(assetsPath, c.content);
+      const before = readdirSync(cfg).sort();
+      const row1 = runRetroUpstream("retro-check", ["--repo", "demo"], {
+        cwd: work,
+        assetsPath,
+        env,
+      });
+      assert.equal(row1.status, "defer", `row 1 must defer for ${c.name}`);
+      assert.deepEqual(readdirSync(cfg).sort(), before, `row 1 must not write for ${c.name}`);
+
+      const row4 = runRetroUpstream(
+        "retro-check",
+        ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
+        { cwd: work, assetsPath, env },
+      );
+      assert.equal(row4.status, "defer", `row 4 must defer for ${c.name}`);
+      assert.deepEqual(readdirSync(cfg).sort(), before, `row 4 must not write for ${c.name}`);
+    }
+
+    // F12: --landing-lane with invalid UTF-8 assets.yaml and --base HEAD --head HEAD defers to Python (exit 1)
+    const repo = join(box, "f12-repo");
+    gitRepo(repo);
+    writeFileSync(assetsPath, Buffer.from([0x76, 0x3a, 0x20, 0xff, 0x0a]));
+    const landingArgv = [
+      "--repo",
+      "demo",
+      "--landing-lane",
+      "reviewed-pr",
+      "--base",
+      "HEAD",
+      "--head",
+      "HEAD",
+    ];
+    const f12 = runRetroUpstream("retro-check", landingArgv, {
+      cwd: repo,
+      assetsPath,
+      env,
+    });
+    assert.equal(f12.status, "defer", "F12: landing-lane must defer on invalid UTF-8 assets.yaml");
+    assert.equal(py(repo, landingArgv, env).exitCode, 1);
+  });
+});
