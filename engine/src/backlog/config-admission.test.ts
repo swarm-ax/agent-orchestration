@@ -45,6 +45,36 @@ void test("admission defers alias keys that Python casefolds differently", () =>
   }
 });
 
+void test("admission accepts Latin-1 plain YAML custom states and aliases, deferring unsupported text", () => {
+  const source = [
+    "preferences:",
+    "  ledger:",
+    '    repo_aliases: {orchard-old: orchard, "huerto-añejo": orchard}',
+    "  board:",
+    "    state_prefixes:",
+    "      pending: [pending, pendiente]",
+    "      done: [done, hecho, señalado]",
+    "",
+  ].join("\n");
+  const admitted = admitBacklogConfig(source);
+  assert.equal(admitted.aliases.get("huerto-añejo"), "orchard");
+  assert.equal(admitted.planDefaults.customStates, false);
+  assert.deepEqual(admitted.planDefaults.statePrefixes?.done, ["done", "hecho", "señalado"]);
+  for (const unsupported of [
+    "preferences:\n  board:\n    state_prefixes:\n      done: [stra\u00dfe]\n",
+    "preferences:\n  board:\n    state_prefixes:\n      done: [se\u0144alado]\n",
+    'preferences:\n  ledger:\n    repo_aliases: {"huerto-a\u0144ejo": orchard}\n',
+    "preferences:\n  board:\n    state_prefixes:\n      done: [ok, ok]\n",
+  ]) {
+    const parsed =
+      unsupported.includes("repo_aliases") ||
+      unsupported.includes("stra\u00dfe") ||
+      unsupported.includes("se\u0144alado");
+    if (parsed) assert.throws(() => admitBacklogConfig(unsupported), UnsupportedBacklog);
+    else assert.equal(admitBacklogConfig(unsupported).planDefaults.customStates, true);
+  }
+});
+
 void test("admission defers very deep YAML before parsing it", () => {
   const flow = `preferences: ${"[".repeat(100_000)}0${"]".repeat(100_000)}\n`;
   const items = `preferences:\n  ${"- ".repeat(100_000)}0\n`;

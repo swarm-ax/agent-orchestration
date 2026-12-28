@@ -239,6 +239,113 @@ void test("UTF-8 path diagnostics and the legacy line cap count code points", (t
   );
 });
 
+void test("Latin-1 custom state prefixes, quoted aliases, and GIT_EDITOR match Python", (t) => {
+  const box = fixture(t);
+  fs.writeFileSync(
+    box.assetsPath,
+    [
+      "preferences:",
+      "  ledger:",
+      '    repo_aliases: {orchard-old: orchard, "huerto-añejo": orchard}',
+      "  board:",
+      "    language: es",
+      "    state_prefixes:",
+      "      pending: [pending, pendiente]",
+      "      done: [done, hecho, señalado]",
+      "",
+    ].join("\n"),
+  );
+  box.write(
+    "planning/pruning.md",
+    table +
+      "| item-10 | Afilar | pendiente | example/orchard#10 | no | | | |\n" +
+      "| item-11 | Limpiar | señalado | example/orchard#11 | no | | | |\n" +
+      "| item-12 | Abonar | pendiente | example/orchard#12 | yes: ¿Hoy? | | item-10 | |\n",
+  );
+  box.write(
+    "events.jsonl",
+    JSON.stringify({
+      event: "friction",
+      repo: "huerto-añejo",
+      issue: "example/orchard#10",
+      ts: now,
+    }) + "\n",
+  );
+  const setup = {
+    ...box,
+    env: { ...box.env, GIT_EDITOR: "true" },
+    argv: [
+      "--repo",
+      "orchard",
+      "--assets",
+      box.assetsPath,
+      "--ledger",
+      box.ledger,
+      "--now",
+      now,
+      "--plans-dir",
+      "planning",
+    ],
+  };
+  const out = parity(setup, []);
+  assert.match(out, pythonRegex("#10:"));
+  assert.doesNotMatch(out, pythonRegex("#11:"));
+  assert.match(parity(setup, ["--plan", "pruning"]), pythonRegex("#10:"));
+  fs.writeFileSync(
+    box.assetsPath,
+    "preferences:\n  board:\n    state_prefixes:\n      done: [done, done]\n",
+  );
+  assert.equal(runRetroCommand("backlog", setup.argv, setup).status, "defer");
+});
+
+void test("backlog allows launcher and native build-stamp env vars while deferring steering ones", (t) => {
+  const box = fixture(t);
+  box.write(
+    "planning/pruning.md",
+    table + "| item-10 | Afilar | pending | example/orchard#10 | no | | | |\n",
+  );
+  const setup = {
+    ...box,
+    env: {
+      ...box.env,
+      GIT_EDITOR: "true",
+      AO_ENGINE: "ts",
+      AO_PYTHON_CLI: "/opt/skill/scripts/orch.py",
+      AO_BUILD_ENGINE_VERSION: "1.0.0",
+      AO_BUILD_SOURCE_TREE: "deadbeef",
+    },
+    argv: [
+      "--repo",
+      "orchard",
+      "--assets",
+      box.assetsPath,
+      "--ledger",
+      box.ledger,
+      "--now",
+      now,
+      "--plans-dir",
+      "planning",
+    ],
+  };
+  const out = parity(setup, []);
+  assert.match(out, pythonRegex("#10:"));
+  assert.match(parity(setup, ["--plan", "pruning"]), pythonRegex("#10:"));
+  for (const [key, value] of [
+    ["AO_LEDGER_CACHE", "0"],
+    ["AO_NO_DAEMON", "1"],
+    ["GIT_DIR", "/x"],
+  ] as const) {
+    assert.equal(
+      runRetroCommand("backlog", setup.argv, {
+        ...setup,
+        env: { ...setup.env, [key]: value },
+      }).status,
+      "defer",
+      `expected ${key} to defer`,
+    );
+  }
+});
+
 const unsupportedPlanText = [
   ["dotted I", "İ"],
   ["dotless i", "ı"],

@@ -5,6 +5,7 @@ import { planFile, plansEntries } from "../commands/board/sandbox.ts";
 import { deferNow } from "../commands/shared/result.ts";
 import { isAbsent, planTarget, realPathOf } from "../commands/shared/sandbox.ts";
 import { printable, pyPrintable } from "../host/text.ts";
+import type { StatePrefixes } from "../plan-catalog/states.ts";
 import { absolute } from "./host-files.ts";
 
 type Locale = Readonly<Record<string, string | undefined>>;
@@ -17,6 +18,7 @@ function readPlan(
   spelling: string,
   named: boolean,
   locale: Locale,
+  statePrefixes?: StatePrefixes,
 ): PlanInput | undefined {
   try {
     const path = planTarget(full);
@@ -30,7 +32,7 @@ function readPlan(
           path,
           name.endsWith(".md") ? name.slice(0, -3) : name,
           "backlog",
-          undefined,
+          statePrefixes,
           locale,
         ),
       };
@@ -51,6 +53,7 @@ function explicitPlan(
   folder: string,
   named: string,
   locale: Locale,
+  statePrefixes?: StatePrefixes,
 ): PlanInput | undefined {
   const direct = absolute(cwd, named);
   const path =
@@ -59,7 +62,7 @@ function explicitPlan(
       : join(folder, named.endsWith(".md") ? named : named + ".md");
   const spelling = realPathOf(path);
   if (!pyPrintable(spelling)) deferNow("plan path needs Python");
-  return readPlan(path, printable(spelling, locale), true, locale);
+  return readPlan(path, printable(spelling, locale), true, locale, statePrefixes);
 }
 
 export function discoverPlans(
@@ -67,11 +70,13 @@ export function discoverPlans(
   dir: string,
   named: string | undefined,
   locale: Locale,
+  statePrefixes?: StatePrefixes,
 ): { name: string | undefined; plans: Map<string, PlanInput> } {
   const folder = absolute(cwd, dir);
   if (!pyPrintable(folder)) deferNow("plan path needs Python");
   printable(folder, locale);
-  const extra = named === undefined ? undefined : explicitPlan(cwd, folder, named, locale);
+  const extra =
+    named === undefined ? undefined : explicitPlan(cwd, folder, named, locale, statePrefixes);
   const inventory = new Set(plansEntries(folder) ?? []);
   const plans = new Map<string, PlanInput>();
   // Admitted names are BMP, so code-unit and Python code-point ordering agree.
@@ -87,6 +92,7 @@ export function discoverPlans(
       dir === "/" ? "/" + file : dir + "/" + file,
       false,
       locale,
+      statePrefixes,
     );
     if (found === undefined) continue;
     if (inventory.has(found.plan.slug + ".threads.json")) deferNow("plan snapshots need Python");

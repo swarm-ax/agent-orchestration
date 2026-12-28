@@ -41,6 +41,14 @@ const help = [
 ];
 
 const sources = ["--assets", "--ledger", "--plans-dir", "--now"];
+// Launcher and native build-stamp variables that Python's backlog does not read.
+const ALLOWED_STEERING = new Set([
+  "GIT_EDITOR",
+  "AO_ENGINE",
+  "AO_PYTHON_CLI",
+  "AO_BUILD_ENGINE_VERSION",
+  "AO_BUILD_SOURCE_TREE",
+]);
 
 function commandWithFlags(command: string[], flags: Flags, preserve: readonly string[]): string {
   for (const flag of preserve) {
@@ -52,7 +60,7 @@ function commandWithFlags(command: string[], flags: Flags, preserve: readonly st
 
 export function runBacklog(argv: readonly string[], env: RetroEnv): RetroCommandResult {
   return guarded(() => {
-    requireNoSteering(env.env);
+    requireNoSteering(env.env, ALLOWED_STEERING);
     const locale = env.env ?? {};
     utf8Io(locale);
     if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {

@@ -1,8 +1,10 @@
 import { repoAliases, repoKey, type Aliases } from "../commands/landing/identity.ts";
+import { validPrefixes } from "../commands/plans/state-prefixes.ts";
 import { preference } from "../core/assets.ts";
 import { isWholeDecimal, markDecimal } from "../core/yaml-decimals.ts";
 import { parseYaml, splitLines, strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { defaultStatePrefixes, fold, type StatePrefixes } from "../plan-catalog/states.ts";
 import { forgeRepo, UnsupportedBacklog } from "./identity.ts";
 
 const defaults = { recurrence: 3, blocking: 4, severity: 2, reach: 1 };
@@ -57,6 +59,9 @@ const integer = (
   typeof n === "number" && Number.isInteger(n) && !isWholeDecimal(map, key) && n >= min && n <= max;
 
 const nonAscii = pythonRegex(String.raw`[^\x00-\x7f]`);
+// Latin-1 letters only (without `×`, `÷`, `ß`), matching `INTERPRETED` in `host/text.ts`.
+const latin1Text = pythonRegex(String.raw`^[\t\x20-\x7e\xc0-\xd6\xd8-\xde\xe0-\xf6\xf8-\xff]*\Z`);
+const nodeSyntax = pythonRegex(String.raw`^[&*!|>]`);
 const floating = (token: string) => token.includes(".") || token.toLowerCase().includes("e");
 
 function admitNumber(token: string): void {
@@ -84,7 +89,8 @@ function configuration(source: unknown, project = false): YamlMap | null {
     number: admitNumber,
     wholeDecimal: markDecimal,
     plain: (token) => {
-      if (nonAscii.test(token)) throw new UnsupportedBacklog("unmodeled plain YAML text");
+      if (!latin1Text.test(token) || nodeSyntax.test(token))
+        throw new UnsupportedBacklog("unmodeled plain YAML text");
     },
     discarded: () => {
       throw new UnsupportedBacklog("ambiguous assets YAML");
@@ -352,7 +358,11 @@ export function admitBacklogConfig(assetsText: string): {
   aliases: Aliases;
   routes: Map<string, string>;
   prefs: Preferences;
-  planDefaults: { repo: string | null; customStates: boolean };
+  planDefaults: {
+    repo: string | null;
+    customStates: boolean;
+    statePrefixes: StatePrefixes | undefined;
+  };
   global: PriorityConfig;
   project: (source: string) => PriorityConfig;
 } {
@@ -362,16 +372,20 @@ export function admitBacklogConfig(assetsText: string): {
   admitAssetView(assets);
   for (const [key, keys] of Array.from(preferenceKeys)) requireKeys(preference(assets, key), keys);
   const aliases = repoAliases(assets);
-  if ([...aliases].some(([key, value]) => nonAscii.test(key) || nonAscii.test(value)))
+  if ([...aliases].some(([key, value]) => !latin1Text.test(key) || !latin1Text.test(value)))
     throw new UnsupportedBacklog("unmodeled repository alias");
   const planRepo = preference(assets, "board.default_repo");
+  const rawPrefixes = preference(assets, "board.state_prefixes");
+  const statePrefixes =
+    rawPrefixes instanceof Map ? validPrefixes(rawPrefixes) : defaultStatePrefixes;
   return {
     aliases,
     routes: configuredRoutes(preference(assets, "retro.upstream_auto"), aliases),
     prefs: preferencesFrom(assets),
     planDefaults: {
       repo: typeof planRepo === "string" ? planRepo : null,
-      customStates: preference(assets, "board.state_prefixes") instanceof Map,
+      customStates: rawPrefixes instanceof Map && statePrefixes === undefined,
+      statePrefixes: statePrefixes === undefined ? undefined : fold(statePrefixes),
     },
     global: configuredPriority(assets, new Map()),
     project: (source: string) => configuredPriority(assets, projectPriority(source, true)),

@@ -4,6 +4,7 @@ import { deferNow } from "../commands/shared/result.ts";
 import { printable, pyPrintable } from "../host/text.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { forgeMatches } from "../plan-catalog/pauses.ts";
+import type { StatePrefixes } from "../plan-catalog/states.ts";
 import { forgeRepo, type BacklogIdentity, type IssueKey } from "./identity.ts";
 import { discoverPlans, PlanReadError } from "./plan-files.ts";
 
@@ -157,13 +158,18 @@ export function loadPlanEvidence(
   dir: string,
   named: string | undefined,
   identity: BacklogIdentity,
-  defaults: { repo: string | null; customStates: boolean },
+  defaults: {
+    repo: string | null;
+    customStates: boolean;
+    statePrefixes: StatePrefixes | undefined;
+  },
   batch: number,
   locale: Locale,
 ): PlanEvidence | PlanReadError {
+  if (defaults.customStates) deferNow("custom plan states need Python");
   let discovered: ReturnType<typeof discoverPlans>;
   try {
-    discovered = discoverPlans(cwd, dir, named, locale);
+    discovered = discoverPlans(cwd, dir, named, locale, defaults.statePrefixes);
   } catch (error) {
     if (error instanceof PlanReadError) return error;
     throw error;
@@ -177,7 +183,6 @@ export function loadPlanEvidence(
     owners: new Map(),
   };
   if (plans.size > 0) {
-    if (defaults.customStates) deferNow("custom plan states need Python");
     const fallback = forgeRepo(defaults.repo);
     for (const { plan } of plans.values())
       addPlan(evidence, plan, identity, fallback, batch, locale);
