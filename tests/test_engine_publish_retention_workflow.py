@@ -50,4 +50,5 @@ class EnginePublishRetentionWorkflow(unittest.TestCase):
             self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")
         checkout = next(step for step in actions if step["uses"].startswith("actions/checkout@"))
         self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
+        self.assertEqual(checkout["with"]["fetch-depth"], 0)
         self.assertIs(checkout["with"]["persist-credentials"], False)

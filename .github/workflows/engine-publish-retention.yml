@@ -51,17 +51,54 @@ jobs:
 
           jq '[.[] | select(.tag_name | test("^(v|engine-v)"))]' "$work/pages.json" > "$work/versions.json"
           jq -r '.[] | select(.draft == false) | .tag_name' "$work/versions.json" > "$work/version-tags"
+          jq -r '.[].target_commitish' "$work/versions.json" > "$work/version-targets"
           {
-            git rev-parse HEAD
-            jq -r '.[] | .tag_name, .target_commitish' "$work/versions.json"
             while IFS= read -r tag; do
               git rev-parse --verify --end-of-options "refs/tags/$tag^{commit}"
             done < "$work/version-tags"
+            while IFS= read -r target; do
+              if commit=$(
+                git rev-parse --verify --quiet --end-of-options "$target^{commit}" ||
+                  git rev-parse --verify --quiet --end-of-options "refs/remotes/origin/$target^{commit}"
+              ); then
+                printf '%s\n' "$commit"
+              fi
+            done < "$work/version-targets"
+          } > "$work/version-commits"
+          {
+            git rev-parse HEAD
+            jq -r '.[] | .tag_name, .target_commitish' "$work/versions.json"
+            cat "$work/version-commits"
           } > "$work/commits"
           jq -Rn '[inputs]' < "$work/commits" > "$work/commits.json"
 
+          head_hash=$(node engine/tooling/build-identity.ts)
+          [[ "$head_hash" =~ ^[0-9a-f]{64}$ ]]
+          protected_tags="$work/protected-tags.json"
+          node --input-type=module - "$head_hash" "$work/version-commits" > "$protected_tags" <<'JS'
+          import { readFileSync } from "node:fs";
+          import process from "node:process";
+          import { computeSourceHash, snapshotAtCommit, sourceInputSelectionPaths } from "./engine/tooling/engine-source-hash.ts";
+
+          const [, , headHash, commitsFile] = process.argv;
+          const commits = new Set(readFileSync(commitsFile, "utf8").split("\n").filter(Boolean));
+          const selected = sourceInputSelectionPaths();
+          const specs = ["engine", ...selected.filter(path => !path.startsWith("engine/"))];
+          const fixed = new Set(selected);
+          const cache = new Map();
+          const tags = new Set([`engine-src-${headHash}`]);
+          for (const commit of commits) {
+            const snapshot = snapshotAtCommit(".", commit, cache, specs, fixed);
+            if (snapshot.files.has("engine/src/native.ts")) {
+              tags.add(`engine-src-${computeSourceHash(snapshot).fullHash}`);
+            }
+          }
+          console.log(JSON.stringify([...tags]));
+          JS
+
           node engine/tooling/release/retention.ts --releases "$work/releases.json" \
-            --protected-commits "$work/commits.json" --keep-recent 30 --min-age-days 14 > "$work/plan.json"
+            --protected-commits "$work/commits.json" --protected-tags "$protected_tags" \
+            --keep-recent 30 --min-age-days 14 > "$work/plan.json"
 
           {
             echo '### Engine release retention dry run'

@@ -42,6 +42,7 @@ type Plan = {
 };
 
 function publishedTimestamp(value: string): number {
+  if (!ISO_TIMESTAMP.test(value)) return NaN;
   const epoch = Date.parse(value);
   const isoDay = /^\d{4}-\d{2}-\d{2}(?=T|$)/u.exec(value)?.[0];
   if (isoDay !== undefined && Number.isFinite(epoch)) {
