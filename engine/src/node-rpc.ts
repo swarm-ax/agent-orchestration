@@ -34,6 +34,8 @@ function permitsCall(command: string, argv: readonly string[], assets: unknown):
 
 export async function nodeRpc(): Promise<number | undefined> {
   if ((await settings()).enabled) return rpcDispatch();
+  if ((process.env.FORCE_COLOR ?? "") !== "" && (process.env.NO_COLOR ?? "") === "")
+    return dispatch(["--rpc"]);
   const loaded = optedIn([], process.env, readFile, {});
   if (!loaded) return dispatch(["--rpc"]);
   const input = await buffer(process.stdin);

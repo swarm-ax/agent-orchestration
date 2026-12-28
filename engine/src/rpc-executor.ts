@@ -167,12 +167,12 @@ function prepare(
     (harness !== null && typeof harness !== "string")
   )
     return paramsError(id);
+  if (caller.permit?.(command, argv) === false) return defer;
   if (harness?.startsWith("--") === true)
     return paramsError(
       id,
       "usage: orch.py [-h] <command> ...\norch.py: error: argument --harness: expected one argument\n",
     );
-  if (caller.permit?.(command, argv) === false) return defer;
   if (deferOptions(argv, harness, method)) return defer;
   if (batch && command === "surface") return defer;
   return commandAction(command, argv, method, id, withHarness(caller, harness));

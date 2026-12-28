@@ -215,3 +215,37 @@ void test("enabled daemon owns eligible calls and keeps unkeyed mutations local"
   assert.equal(run(JSON.stringify(mutation), env).status, 0);
   assert.equal(effects(), 1);
 });
+
+for (const params of [
+  { command: "classify", argv: [] },
+  { command: "classify", argv: ["--size", "-1"] },
+  { command: "severity", harness: "--bad" },
+]) {
+  void test("direct RPC preserves Python usage colors for " + JSON.stringify(params), () => {
+    const input = JSON.stringify({ ...query, params });
+    for (const color of [{ FORCE_COLOR: "1" }, { FORCE_COLOR: "0", NO_COLOR: "" }]) {
+      const python = run(input, color);
+      assert.equal(python.status, 0, python.stderr);
+      assert.ok(python.stdout.includes("-32602"));
+      assert.deepEqual(run(input, { ...color, AO_ENGINE: "ts" }), python);
+    }
+    const plain = { FORCE_COLOR: "1", NO_COLOR: "1", NODE_NO_WARNINGS: "1" };
+    const expected = run(input, plain);
+    assert.equal(expected.status, 0, expected.stderr);
+    assert.deepEqual(run(input, { ...plain, ...isolated }), expected);
+  });
+}
+
+for (const argv of [[], ["--assets", "pin.yaml"], ["--assets=pin.yaml"]]) {
+  void test("Python pins precede invalid harness diagnostics " + JSON.stringify(argv), () => {
+    const input = JSON.stringify({ ...query, params: { ...query.params, harness: "--bad", argv } });
+    writeFileSync(
+      argv.length ? join(cwd, "pin.yaml") : assets,
+      "preferences:\n  runtime:\n    slice_overrides:\n      severity: python\n",
+    );
+    const missing = run(input, { PATH: home });
+    assert.equal(missing.status, 1);
+    assert.ok(missing.stdout.includes("Cannot start Python dispatcher"));
+    assert.deepEqual(run(input, isolated), missing);
+  });
+}
