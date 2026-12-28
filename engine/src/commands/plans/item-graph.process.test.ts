@@ -137,6 +137,22 @@ const cases: Case[] = [
   ready("closed state words", [], {
     files: { "p.md": plan([row("a", "A", "Done"), row("b", "B", "pending", "no", "a")]) },
   }),
+  ready("identical invalid bracketed ref URL prints placeholder", [], {
+    files: {
+      "p.md": plan(
+        [row("a", "A", "pending").replace(" | #1 | ", " | https://row-user@[bad]/x | ")],
+        ['<!-- orch:paused {"ref https://row-user@[bad]/x":"wait"} -->'],
+      ),
+    },
+  }),
+  ready("distinct invalid bracketed ref URLs stay unheld", [], {
+    files: {
+      "p.md": plan(
+        [row("a", "A", "pending").replace(" | #1 | ", " | https://row-user@[bad]/x | ")],
+        ['<!-- orch:paused {"ref https://pause-user@[bad]/x":"wait"} -->'],
+      ),
+    },
+  }),
   ready("plan missing", [], { files: {}, defers: true }),
   ready("secret-looking titles are redacted", [], {
     files: {
@@ -213,11 +229,26 @@ const cases: Case[] = [
       ),
     },
   }),
-  ready("a ref pause defers", [], {
+  ready("a ref pause matches natively", [], {
     files: {
       "p.md": plan([row("a", "A")], ["Owner thread: t-1", '<!-- orch:paused {"ref #1": "r"} -->']),
     },
-    defers: true,
+  }),
+  ready("an ipv6 zone-id ref pause matches across different userinfo", [], {
+    files: {
+      "p.md": plan(
+        [
+          row("a", "A", "pending").replace(
+            " | #1 | ",
+            " | https://row-user@[fe80::1%25veth_0]/x | ",
+          ),
+        ],
+        [
+          "Owner thread: t-1",
+          '<!-- orch:paused {"ref https://pause-user@[fe80::1%25veth_0]/x": "r"} -->',
+        ],
+      ),
+    },
   }),
   ready("harness overlays defer", [], {
     home: { "assets.yaml": "harnesses:\n  h: {}\n" },
@@ -357,6 +388,35 @@ await test("item ready on thousands of independent rows stays linear", { timeout
     const used = process.cpuUsage(started);
     assert.equal(res.status, "handled");
     assert.ok((used.user + used.system) / 1e6 < 3, `${used.user + used.system} us`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("item ready on 2400 rows with 1 item pause stays linear", { timeout: 10000 }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "item-ready-paused-big-"));
+  try {
+    writeFileSync(
+      join(dir, "p.md"),
+      plan(
+        Array.from({ length: 2400 }, (_, i) => row(`r${i}`, `Task ${i}`)),
+        ["Owner thread: t-1", '<!-- orch:paused {"item r0": "waiting"} -->'],
+      ),
+    );
+    const env = {
+      cwd: dir,
+      assetsPath: join(dir, "assets.yaml"),
+      home: dir,
+      repoRoot: dir,
+      env: {},
+    };
+    const started = process.cpuUsage();
+    const res = runPlansItem(["ready", "p.md"], env);
+    const used = process.cpuUsage(started);
+    assert.equal(res.status, "handled");
+    assert.ok((used.user + used.system) / 1e6 < 1, `${used.user + used.system} us`);
+    assert.ok(res.stdout.includes("hold item p/r0 until the owner resumes it"));
+    assert.ok(!res.stdout.includes("ready: r0 "));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

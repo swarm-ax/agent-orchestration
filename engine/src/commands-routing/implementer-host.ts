@@ -1,6 +1,5 @@
 import { stamped } from "../commands/ops/check-followups.ts";
 import { readQueue } from "../commands/plans/item-ready.ts";
-import { held } from "../commands/plans/records.ts";
 import { preference, type YamlMap, type YamlValue } from "../core/entry.ts";
 import { HARNESS_ID } from "../host/text.ts";
 import { requireNoOwnerDecision } from "./owner-answer.ts";
@@ -81,7 +80,7 @@ function checkPlan(host: SelectHost, env: RoutingEnv, plan: string, ref: string)
   if ("status" in queue || queue.rows.filter((row) => row.id === ref).length !== 1)
     deferNow("open plan and stable item ID required");
   requireNoOwnerDecision(host, ref, queue.file);
-  if (held(queue.paused, ref)) deferNow("plan item paused");
+  if (queue.heldIds.has(ref)) deferNow("plan item paused");
   // review_cap.history reads rounds and cap decisions. An implementer without a run ID
   // neither binds nor reuses receipts for other events that spell the same label.
   const call = { ref, checkedPlan: queue.path };

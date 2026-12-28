@@ -6,7 +6,14 @@ import { graphRows, heights, project, type GraphRow } from "./item-graph.ts";
 import { jsonPage, shown } from "./item-meta.ts";
 import { locateNamed, viewPlan, type Plan, type PlansEnv } from "./plan-file.ts";
 import { readHost, show, type ReadHost } from "./read-host.ts";
-import { held, holdOf, itemHolds, openRequests, type Records, type Request } from "./records.ts";
+import {
+  holdOf,
+  openRequests,
+  pauseMatcher,
+  readRecords,
+  type Records,
+  type Request,
+} from "./records.ts";
 import { isClosed, itemsLayout, stateKind, type Layout } from "./table.ts";
 
 const SPEC: Spec = { command: "item", valued: {}, switches: [], required: [] };
@@ -33,6 +40,7 @@ export function readQueue(
       flags: Flags;
       host: ReadHost;
       paused: Records;
+      heldIds: ReadonlySet<string>;
       pending: Request[];
     }
   | CommandResult {
@@ -51,22 +59,24 @@ export function readQueue(
 function projectQueue(file: Plan, layout: Layout | undefined, host: ReadHost, requests: Request[]) {
   const rows = layout === undefined ? [] : graphRows(layout);
   project(rows, host.folded);
-  const paused = itemHolds(file, layout);
+  const { records: paused } = readRecords(file);
+  const matchPause = pauseMatcher(file, layout, paused);
+  const heldIds = new Set(rows.filter((r) => matchPause(r.id) !== undefined).map((r) => r.id));
   const closed = new Set(
     rows
-      .filter((r) => stateKind(r.state, host.folded) === "done" || held(paused, r.id))
+      .filter((r) => stateKind(r.state, host.folded) === "done" || heldIds.has(r.id))
       .map((r) => r.id),
   );
   const pending = requests.filter((request) => !closed.has(request.item));
-  return { rows, paused, pending };
+  return { rows, paused, heldIds, pending };
 }
 
 /** `orch.py item ready <plan> [--json]`: the ready queue of a plain plan. */
 export function runReady(plan: string, rest: readonly string[], env: PlansEnv): CommandResult {
   const queue = readQueue(plan, rest, env, ["--json"]);
   if ("status" in queue) return queue;
-  const { path, rows, flags, host, paused, pending } = queue;
-  const { height, ready } = readyRows(rows, paused, pending);
+  const { path, rows, flags, host, paused, heldIds, pending } = queue;
+  const { height, ready } = readyRows(rows, heldIds, pending);
   if (flags.has("--json")) {
     if (pending.length > 0 || paused.size > 0) deferNow("JSON page of a paused or dispatched plan");
     const data = `{"plan":${compact(path)},"ready":${compact(ready.map((r) => ({ id: r.id, title: r.title, height: height.get(r.id) ?? 0 })))},"pending":[],"state_prefixes":${compact(host.prefixes)},"state_prefixes_folded":${compact(host.folded)}}`;
@@ -77,11 +87,11 @@ export function runReady(plan: string, rest: readonly string[], env: PlansEnv): 
   return show(env, queueLines(path, paused, pending, ready.map(readyLine)));
 }
 
-function readyRows(rows: GraphRow[], paused: Records, pending: Request[]) {
+function readyRows(rows: GraphRow[], heldIds: ReadonlySet<string>, pending: Request[]) {
   const height = heights(rows);
   const reserved = new Set(pending.map((request) => request.item));
   const ready = rows
-    .filter((row) => row.readiness === "ready" && !reserved.has(row.id) && !held(paused, row.id))
+    .filter((row) => row.readiness === "ready" && !reserved.has(row.id) && !heldIds.has(row.id))
     .sort((a, b) => (height.get(b.id) ?? 0) - (height.get(a.id) ?? 0));
   return { height, ready };
 }
@@ -95,8 +105,8 @@ export function advance(
   requests: Request[],
   reserve: ((row: GraphRow) => string[]) | undefined,
 ): string[] {
-  const { rows, paused, pending } = projectQueue(file, layout, host, requests);
-  const { ready } = readyRows(rows, paused, pending);
+  const { rows, paused, heldIds, pending } = projectQueue(file, layout, host, requests);
+  const { ready } = readyRows(rows, heldIds, pending);
   return queueLines(
     file.path,
     paused,

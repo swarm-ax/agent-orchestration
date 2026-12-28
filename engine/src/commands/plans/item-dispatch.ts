@@ -17,7 +17,7 @@ import { outcome } from "./dispatch-gate.ts";
 import { destination, workspace } from "./dispatch-workspace.ts";
 import * as m from "./item-meta.ts";
 import { editPlan, locateNamed, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
-import { holdOf, itemHolds, pendingRequests } from "./records.ts";
+import { holdOf, pauseScope, pendingRequests, readRecords } from "./records.ts";
 import { isClosed, itemsLayout, stateKind, Unsupported } from "./table.ts";
 export { completeEvent } from "./item-complete.ts";
 
@@ -103,9 +103,9 @@ function prepare(t: Target, abandon: boolean): Edit {
     return deferNow("recording a prepared dispatch needs Python");
   }
   if (saved?.thread !== undefined) return outcome(t, [], "none; dispatch already recorded");
-  const paused = itemHolds(plan, layout);
-  const scope = paused.has("plan") ? "plan" : "item " + item;
-  if (paused.has(scope)) return { result: handled(0, ["action: " + holdOf(plan.path, scope)]) };
+  const { records } = readRecords(plan);
+  const scope = pauseScope(plan, layout, records, item);
+  if (scope !== undefined) return { result: handled(0, ["action: " + holdOf(plan.path, scope)]) };
   const closed = stateKind(row.state, host.folded) === "done";
   if (saved && (saved.retired !== undefined || closed))
     return {

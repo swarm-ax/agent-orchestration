@@ -84,6 +84,49 @@ await runCases([
     args: ["p.md", "a", "--dispatch", "x", "--complete-event", "r"],
     defers: true,
   }),
+  complete("item pause with foreign ref on another row", undefined, [], {
+    files: {
+      "p.md": plan(
+        [active, row("b", "Next", "pending").replace(" | #1 | ", " | org/repo#42 | ")],
+        ["Owner thread: t-1", '<!-- orch:paused {"item b":"wait"} -->'],
+      ),
+    },
+  }),
+  complete("ref pause holds matching row", undefined, [], {
+    files: {
+      "p.md": plan(
+        [active, row("b", "Next", "pending").replace(" | #1 | ", " | org/repo#42 | ")],
+        ["Owner thread: t-1", '<!-- orch:paused {"ref org/repo#42":"wait"} -->'],
+      ),
+    },
+  }),
+  complete("ref pause strips URL credentials in action", undefined, [], {
+    files: {
+      "p.md": plan(
+        [active, row("b", "Next", "pending").replace(" | #1 | ", " | org/repo#9 | ")],
+        [
+          "Owner thread: t-1",
+          '<!-- orch:paused {"ref https://user:secret@github.com/org/repo/pull/9":"wait"} -->',
+        ],
+      ),
+    },
+  }),
+  complete("ref pause invalid URL prints placeholder", undefined, [], {
+    files: {
+      "p.md": plan(
+        [active, row("b", "Next", "pending").replace(" | #1 | ", " | https://[bad | ")],
+        ["Owner thread: t-1", '<!-- orch:paused {"ref https://[bad":"wait"} -->'],
+      ),
+    },
+  }),
+  complete("ref pause identical invalid bracketed URL prints placeholder", undefined, [], {
+    files: {
+      "p.md": plan(
+        [active, row("b", "Next", "pending").replace(" | #1 | ", " | https://row-user@[bad]/x | ")],
+        ["Owner thread: t-1", '<!-- orch:paused {"ref https://row-user@[bad]/x":"wait"} -->'],
+      ),
+    },
+  }),
 ]);
 
 void test("Python and TypeScript completions preserve both rows and both receipts", async () => {

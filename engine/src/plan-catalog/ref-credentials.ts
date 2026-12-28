@@ -1,7 +1,10 @@
+import { isIPv6 } from "node:net";
+
 import { pythonRegex } from "../parity/regex.ts";
 import { trimNoBom } from "./queries.ts";
 
 const urlPrefix = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9+.-]*://`);
+const ipvFuture = pythonRegex(String.raw`^v[a-fA-F0-9]+\..+\Z`);
 const route = pythonRegex(
   String.raw`^/(.+)/(pulls?|pull-requests|issues|merge_requests)/([1-9][0-9]*)(?:/[^?#]*)?\Z`,
   "iu",
@@ -58,6 +61,32 @@ function publicQuery(marker: string, query: string, host: string): string {
   return kept.length > 0 ? marker + kept.join("") : "";
 }
 
+/** Python `urllib.parse._check_bracketed_netloc` for bracketed IPv6 / IPvFuture hosts. */
+function checkBracketedNetloc(netloc: string): void {
+  if (!netloc.includes("[") && !netloc.includes("]")) return;
+  if (netloc.includes("[") !== netloc.includes("]")) throw new RangeError("Invalid IPv6 URL");
+  const hostPort = netloc.slice(netloc.lastIndexOf("@") + 1);
+  const open = hostPort.indexOf("[");
+  if (open !== 0) throw new RangeError("Invalid IPv6 URL");
+  const rest = hostPort.slice(1);
+  const close = rest.indexOf("]");
+  const hostname = close === -1 ? rest : rest.slice(0, close);
+  const after = close === -1 ? "" : rest.slice(close + 1);
+  if (after !== "" && !after.startsWith(":")) throw new RangeError("Invalid IPv6 URL");
+  if (hostname.startsWith("v")) {
+    if (!ipvFuture.test(hostname)) throw new RangeError("IPvFuture address is invalid");
+    return;
+  }
+  const zoneIndex = hostname.indexOf("%");
+  const bareHost =
+    zoneIndex === -1
+      ? hostname
+      : zoneIndex + 1 < hostname.length && hostname.indexOf("%", zoneIndex + 1) === -1
+        ? hostname.slice(0, zoneIndex)
+        : hostname;
+  if (!isIPv6(bareHost)) throw new RangeError("Invalid IPv6 address");
+}
+
 /** Python `strip_url_credentials`: keep a URL's identity without userinfo or credential query fields. */
 export function stripUrlCredentials(ref: string): string {
   const value = trimNoBom(ref);
@@ -68,7 +97,7 @@ export function stripUrlCredentials(ref: string): string {
   const rest = cleaned.slice(cleaned.indexOf(":") + 3);
   const netEnd = rest.search(pythonRegex(String.raw`[/?#]`));
   const netloc = netEnd === -1 ? rest : rest.slice(0, netEnd);
-  if (netloc.includes("[") !== netloc.includes("]")) throw new RangeError("Invalid IPv6 URL");
+  checkBracketedNetloc(netloc);
   const path = rest.slice(netloc.length).split("#")[0]?.split("?")[0] ?? "";
   const host = netloc.slice(netloc.lastIndexOf("@") + 1);
   const hostname = (
