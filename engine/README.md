@@ -194,6 +194,12 @@ Neither `--assets` nor a harness override changes durability.
 If preferences are unreadable, replay falls back to the default `off`.
 Each command takes its usual locks. Local writers can run between commands.
 
+Under an explicit `ts` engine, the Node CLI runs the keyed forms it covers itself
+(`src/slice-router/keyed-cli.ts`) with the same receipts, lock and syncs as
+Python, so either engine can replay the other's key. Every other keyed form, and
+every keyed call under `hybrid` or on the native binary, still runs in Python.
+`src/slice-router/keyed-coverage.process.test.ts` pins the covered forms.
+
 Keyed mutations wait up to `preferences.daemon.group_commit_ms` (0–25 ms,
 default 2). Zero runs each request alone. Up to 128 requests share a group,
 limited to a quarter of the worker's soft file descriptor limit. Large

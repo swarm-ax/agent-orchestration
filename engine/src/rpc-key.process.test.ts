@@ -493,7 +493,11 @@ for (const phase of ["defer", "throw"]) {
         if (phase === "throw") throw new Error("interrupted");
         return undefined;
       });
-      assert.deepEqual(outcome, { code: -32603 });
+      assert.deepEqual(outcome, {
+        code: -32603,
+        message:
+          "inspect the interrupted mutation and its receipt before retrying with a fresh key",
+      });
       assert.equal(read(receipt()), bytes.slice(0, bytes.indexOf(', "result":')) + "}");
       assert.equal(existsSync(join(root, ".sweep")), false);
       const refused = run(true, input);
