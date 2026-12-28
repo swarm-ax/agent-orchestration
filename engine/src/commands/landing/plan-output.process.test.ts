@@ -1,0 +1,304 @@
+// Differential parity tests for `land-check --plan` (Wave 6 G2, Part of #617).
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+
+import { landCheckCmd } from "./entry-p9b.ts";
+import { appendRow, cleanRow, git, makeRepoFixture } from "./node-compositor-fixture.test.ts";
+
+const cli = new URL("../../cli.ts", import.meta.url).pathname;
+const POLICY = "## Orchestration\n- Repo-name: demo\n- Land: squash merge\n";
+const LOCK_NAMES = ["reviews.lock.sqlite", "gates.json.lock.sqlite", "gates.json"];
+
+function snapshot(dir: string): readonly (readonly [string, string])[] {
+  return readdirSync(dir, { recursive: true, encoding: "utf8" })
+    .sort()
+    .map((name) => [name, readFileSync(join(dir, name), "utf8")] as const);
+}
+
+function assertNoLocks(dir: string, label: string): void {
+  const found = readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((name) =>
+    LOCK_NAMES.some((bad) => name.includes(bad)),
+  );
+  assert.deepEqual(found, [], `${label}: unexpected lock/gate files: ${found.join(", ")}`);
+}
+
+function fixture(t: TestContext, policyMd: string | undefined = POLICY) {
+  const fx = makeRepoFixture(policyMd);
+  t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
+  const { dir, repo, base, head, assets } = fx;
+  const [bin, work] = [join(dir, "bin"), join(dir, "work")];
+  mkdirSync(bin);
+  mkdirSync(work);
+  const seen = join(dir, "handoff.txt");
+  const python = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], {
+    encoding: "utf8",
+    env: fx.env,
+  }).stdout.trim();
+  const shim = `#!/bin/sh\n[ -e '${seen}' ] || echo handoff > '${seen}'\nexec '${python}' "$@"\n`;
+  writeFileSync(join(bin, "python3"), shim);
+  chmodSync(join(bin, "python3"), 0o755);
+  const ledger = join(work, "ledger.jsonl");
+  const env = {
+    ...fx.env,
+    AO_ENGINE_SHADOW: "0",
+    AO_NO_DAEMON: "1",
+    LANG: "C.UTF-8",
+    XDG_STATE_HOME: join(work, "state"),
+    XDG_CONFIG_HOME: join(work, "config"),
+  };
+  const baseArgs = (ref = "item-7", extra: readonly string[] = []) => [
+    "land-check",
+    "--plan",
+    "--ref",
+    ref,
+    "--risk",
+    "low",
+    "--repo",
+    repo,
+    "--ledger",
+    ledger,
+    "--assets",
+    assets,
+    ...extra,
+  ];
+  const run = (mode: "ts" | "python", argv: readonly string[]) => {
+    rmSync(seen, { force: true });
+    const { status, stdout, stderr } = spawnSync(process.execPath, [cli, ...argv], {
+      cwd: repo,
+      encoding: "utf8",
+      input: "",
+      timeout: 40_000,
+      env: { ...env, AO_ENGINE: mode, PATH: `${bin}:${fx.env["PATH"] ?? ""}` },
+    });
+    return { exitCode: status, stdout, stderr, handedOff: existsSync(seen) };
+  };
+  const direct = (argv: readonly string[]) => landCheckCmd(argv, { cwd: repo, env });
+  const resetWork = () => {
+    rmSync(work, { recursive: true, force: true });
+    mkdirSync(work);
+    writeFileSync(ledger, "");
+  };
+  return { dir, repo, base, head, assets, work, ledger, env, baseArgs, run, direct, resetWork };
+}
+
+function assertPlanParity(
+  fx: ReturnType<typeof fixture>,
+  label: string,
+  argv: readonly string[],
+  expectedCode: number,
+  needle: string,
+): void {
+  const before = snapshot(fx.work);
+  const d = fx.direct(argv);
+  assert.equal(d.status, "handled", `${label}: ${JSON.stringify(d)}`);
+  assert.deepEqual(snapshot(fx.work), before, `${label}: direct call mutated work dir`);
+  assertNoLocks(fx.work, `${label} direct`);
+
+  const ts = fx.run("ts", argv);
+  assert.equal(ts.handedOff, false, `${label}: TS fell back to Python`);
+  assert.deepEqual(snapshot(fx.work), before, `${label}: TS mutated work dir`);
+  assertNoLocks(fx.work, `${label} ts`);
+
+  const py = fx.run("python", argv);
+  assert.deepEqual(
+    { exitCode: ts.exitCode, stdout: ts.stdout, stderr: ts.stderr },
+    { exitCode: py.exitCode, stdout: py.stdout, stderr: py.stderr },
+    `${label}: TS != Python`,
+  );
+  assert.deepEqual(d, {
+    status: "handled",
+    exitCode: py.exitCode,
+    stdout: py.stdout,
+    stderr: py.stderr,
+  });
+  assert.equal(py.exitCode, expectedCode, `${label}: ${py.stdout}${py.stderr}`);
+  assert.ok(py.stdout.includes(needle), `${label}: missing "${needle}" in:\n${py.stdout}`);
+  assert.deepEqual(snapshot(fx.work), before, `${label}: Python mutated work dir`);
+}
+
+void test("land-check --plan covers an already-reviewed range with zero writes", (t) => {
+  const fx = fixture(t);
+  fx.resetWork();
+  appendRow(fx.ledger, cleanRow("item-7", fx.base, fx.head, "r-clean"));
+  assertPlanParity(
+    fx,
+    "covered",
+    fx.baseArgs("item-7", ["--base", fx.base, "--head", fx.head]),
+    0,
+    "to verify landing",
+  );
+});
+
+void test("land-check --plan plans an unreviewed range with and without --base/--head", (t) => {
+  const fx = fixture(t);
+  fx.resetWork();
+  assertPlanParity(
+    fx,
+    "unreviewed explicit",
+    fx.baseArgs("item-7", ["--base", fx.base, "--head", fx.head]),
+    0,
+    "review plan:\n1. orch.py review-round",
+  );
+  assertPlanParity(fx, "unreviewed implicit", fx.baseArgs("item-7"), 0, "follow the numbered review plan");
+});
+
+void test("land-check --plan matches row [230] when canonical project is missing", (t) => {
+  const fx = fixture(t, undefined);
+  fx.resetWork();
+  assertPlanParity(
+    fx,
+    "row-230",
+    fx.baseArgs("item-7"),
+    1,
+    "name the canonical project",
+  );
+});
+
+for (const [label, extra, code, needle] of [
+  ["--operation merge", ["--operation", "merge"], 1, "rerun land-check --plan with preflight arguments"],
+  ["--receipt", ["--receipt", "r.json"], 1, "rerun land-check --plan with preflight arguments"],
+  ["--clear-followup", ["--clear-followup", "fu-1"], 1, "rerun land-check --plan with preflight arguments"],
+  ["--entry", ["--entry", "e-1"], 1, "rerun land-check --plan with preflight arguments"],
+  [
+    "--write-receipt alone",
+    ["--write-receipt", "r.json"],
+    1,
+    "pass --target and --adapter or --forge-state with --write-receipt",
+  ],
+] as const) {
+  void test(`land-check --plan rejects incompatible flag ${label}`, (t) => {
+    const fx = fixture(t);
+    fx.resetWork();
+    assertPlanParity(fx, label, fx.baseArgs("item-7", extra), code, needle);
+  });
+}
+
+void test("land-check --plan plans findings recovery and dirty checkout", (t) => {
+  const fx = fixture(t);
+  fx.resetWork();
+  appendRow(fx.ledger, {
+    ...cleanRow("item-7", fx.base, fx.head, "r-find"),
+    result: "findings",
+    finding_classes: { bug: 1 },
+  });
+  assertPlanParity(
+    fx,
+    "findings",
+    fx.baseArgs("item-7", ["--base", fx.base, "--head", fx.head]),
+    0,
+    "review plan:\n1. orch.py review-round",
+  );
+
+  fx.resetWork();
+  writeFileSync(join(fx.repo, "feat.txt"), "dirty edit\n");
+  assertPlanParity(
+    fx,
+    "dirty",
+    fx.baseArgs("item-7", ["--base", fx.base, "--head", fx.head]),
+    0,
+    `review ${fx.base}..${fx.head} from a clean checkout`,
+  );
+});
+
+void test("land-check --plan handles reversed range and stale base update plans", (t) => {
+  const fx = fixture(t);
+  fx.resetWork();
+  assertPlanParity(
+    fx,
+    "reversed",
+    fx.baseArgs("item-7", ["--base", fx.head, "--head", fx.base]),
+    1,
+    "head already in target main of origin",
+  );
+
+  // Advance origin/main beyond feat so target tip is no longer an ancestor of HEAD.
+  git(fx.repo, ["checkout", "main"]);
+  writeFileSync(join(fx.repo, "main.txt"), "upstream\n");
+  git(fx.repo, ["add", "main.txt"]);
+  git(fx.repo, ["commit", "-m", "upstream"]);
+  const tip = git(fx.repo, ["rev-parse", "HEAD"]);
+  git(fx.repo, ["update-ref", "refs/remotes/origin/main", tip]);
+  git(fx.repo, ["checkout", "feat"]);
+  fx.resetWork();
+  assertPlanParity(
+    fx,
+    "stale-base",
+    fx.baseArgs("item-7", ["--base", fx.base, "--head", fx.head]),
+    0,
+    `merge --no-edit --no-ff ${tip}`,
+  );
+});
+
+void test("land-check --plan handles delta chain and defers unported range-diff cleanly", (t) => {
+  const fx = fixture(t);
+  writeFileSync(join(fx.repo, "fix.txt"), "fix\n");
+  git(fx.repo, ["add", "fix.txt"]);
+  git(fx.repo, ["commit", "-m", "fix"]);
+  const head2 = git(fx.repo, ["rev-parse", "HEAD"]);
+
+  fx.resetWork();
+  appendRow(fx.ledger, {
+    ...cleanRow("item-7", fx.base, fx.head, "r-1"),
+    result: "findings",
+    finding_classes: { bug: 1 },
+  });
+  appendRow(fx.ledger, {
+    ...cleanRow("item-7", fx.base, head2, "r-2"),
+    delta_from: fx.head,
+    resolves: ["r-1"],
+  });
+  assertPlanParity(
+    fx,
+    "delta-covered",
+    fx.baseArgs("item-7", ["--base", fx.base, "--head", head2]),
+    0,
+    "to verify landing",
+  );
+
+  fx.resetWork();
+  appendRow(fx.ledger, {
+    ...cleanRow("item-7", fx.base, head2, "r-rd"),
+    scope: "range-diff",
+    old_base: fx.base,
+    old_head: fx.head,
+  });
+  const argv = fx.baseArgs("item-7", ["--base", fx.base, "--head", head2]);
+  const before = snapshot(fx.work);
+  const d = fx.direct(argv);
+  assert.equal(d.status, "defer", JSON.stringify(d));
+  assert.deepEqual(snapshot(fx.work), before);
+  assertNoLocks(fx.work, "range-diff direct");
+  const ts = fx.run("ts", argv);
+  assert.equal(ts.handedOff, true);
+  assert.deepEqual(snapshot(fx.work), before);
+  assertNoLocks(fx.work, "range-diff ts");
+  const py = fx.run("python", argv);
+  assert.deepEqual(
+    { exitCode: ts.exitCode, stdout: ts.stdout, stderr: ts.stderr },
+    { exitCode: py.exitCode, stdout: py.stdout, stderr: py.stderr },
+  );
+});
+
+void test("land-check --plan emits alternate-ref advisory when matching range is under another label", (t) => {
+  const fx = fixture(t);
+  fx.resetWork();
+  appendRow(fx.ledger, cleanRow("github.com/org/demo#7", fx.base, fx.head, "r-canon"));
+  assertPlanParity(
+    fx,
+    "alternate-ref",
+    fx.baseArgs("PR-7", ["--base", fx.base, "--head", fx.head]),
+    0,
+    "matching range recorded under github.com/org/demo#7",
+  );
+});
