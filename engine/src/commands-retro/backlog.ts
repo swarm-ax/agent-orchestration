@@ -41,6 +41,7 @@ const help = [
 ];
 
 const sources = ["--assets", "--ledger", "--plans-dir", "--now"];
+const ALLOWED_STEERING = new Set(["GIT_EDITOR"]);
 
 function commandWithFlags(command: string[], flags: Flags, preserve: readonly string[]): string {
   for (const flag of preserve) {
@@ -52,7 +53,7 @@ function commandWithFlags(command: string[], flags: Flags, preserve: readonly st
 
 export function runBacklog(argv: readonly string[], env: RetroEnv): RetroCommandResult {
   return guarded(() => {
-    requireNoSteering(env.env);
+    requireNoSteering(env.env, ALLOWED_STEERING);
     const locale = env.env ?? {};
     utf8Io(locale);
     if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {

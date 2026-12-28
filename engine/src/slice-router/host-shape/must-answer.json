@@ -1168,12 +1168,12 @@
   },
   {
     "args": ["backlog", "--repo", "orchard"],
-    "expect": "deferred: steering variable",
+    "expect": "handled",
     "stage": 2
   },
   {
     "args": ["backlog", "--repo", "orchard", "--plan", "harvest"],
-    "expect": "deferred: steering variable",
+    "expect": "handled",
     "stage": 2
   },
   {
