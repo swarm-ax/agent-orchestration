@@ -2064,7 +2064,7 @@
   },
   {
     "args": ["review-round", "--help"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -2129,7 +2129,7 @@
       "--resolves",
       "run-rev-1"
     ],
-    "expect": "deferred: cross-project ref requires Python admission",
+    "expect": "handled: refusal",
     "stage": 4
   },
   {

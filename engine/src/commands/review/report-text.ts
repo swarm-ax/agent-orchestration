@@ -1,6 +1,8 @@
 // Python text rules that review reports depend on: text-mode line iteration, str.split() and int().
 // Values whose outcome would depend on the running Python's Unicode tables raise Defer instead, and
 // `held` keeps a command that defers from printing or writing anything.
+import { resolve } from "node:path";
+
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { Deferral as CommandDeferral } from "../shared/result.ts";
@@ -171,4 +173,19 @@ export function expandUser(path: string, home: string | undefined): string {
   let user = home;
   while (user.endsWith("/")) user = user.slice(0, -1);
   return user + path.slice(1) || "/";
+}
+
+/**
+ * `--repo-dir` names a directory of the caller. Policy and git readers resolve a relative path
+ * against this process, so where the two differ every one of them gets the caller's full path. In
+ * the CLI they agree, and commands keep naming it as typed, as Python's do.
+ */
+export function anchorRepoDir(
+  a: Record<string, unknown>,
+  cwd: string,
+  home: string | undefined,
+): void {
+  if (typeof a.repo_dir !== "string" || a.repo_dir === "") return;
+  const dir = expandUser(a.repo_dir, home);
+  if (resolve(cwd, dir) !== resolve(dir)) a.repo_dir = resolve(cwd, dir);
 }

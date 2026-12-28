@@ -73,8 +73,15 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
         })) {
           if (clean === null || row.get("ref") !== clean) continue;
           const rRepo = row.get("repo");
-          if (!h.isStr(rRepo) || repoOf(rRepo) !== repo)
+          if (!h.isStr(rRepo) || repoOf(rRepo) !== repo) {
+            const other = ad.isolatedProject(row, raw);
+            const names = () => {
+              const root = resolve(cwd, h.named(a.repo_dir) ?? ".");
+              return ad.declaredNames(root, io.checkoutGit({ cwd: root, env }));
+            };
+            if (ad.disjointFrom(other, repo, io.repoAliases(last.map), names)) continue;
             h.defer("cross-project ref requires Python admission");
+          }
           const id = row.get("ref_identity");
           if (id instanceof Map) {
             if (id.get("kind") === "local" && id.get("local_id") !== raw)

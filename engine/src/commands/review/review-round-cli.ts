@@ -1,8 +1,9 @@
 // #617 B7a P10a: CLI adapter for `orch.py review-round` wired through Slice B (under `ts` only).
+import { helpText } from "../shared/help.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import { deferralReason } from "../shared/result.ts";
 import { deferCapFlags, nodeRoundCapPorts } from "./node-cap-ports.ts";
-import { Defer } from "./report-text.ts";
+import { anchorRepoDir, Defer } from "./report-text.ts";
 import { runReviewRoundBrief } from "./review-round-brief.ts";
 import {
   isReviewRoundForgeStateRefusal,
@@ -17,6 +18,8 @@ export function runReviewRoundCommand(
   argv: readonly string[],
   ctx: Pick<ScopeCommandContext, "cwd" | "env" | "home">,
 ): ScopeCommandResult {
+  const help = helpText("review-round", argv, ctx.env);
+  if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
   if (isReviewRoundForgeStateRefusal(argv)) return runReviewRoundForgeStateRefusal(ctx);
   const parsed = parseReviewRound(["review-round", ...argv], {
     cwd: ctx.cwd,
@@ -26,6 +29,8 @@ export function runReviewRoundCommand(
   const [out, err] = [[] as string[], [] as string[]];
   try {
     if (parsed.namespace.brief === true) return runReviewRoundBrief(parsed.namespace, ctx);
+    // The brief resolves its own root and names the directory as typed.
+    anchorRepoDir(parsed.namespace, ctx.cwd, ctx.home ?? ctx.env.HOME);
     deferCapFlags(parsed.namespace);
     let admission;
     try {

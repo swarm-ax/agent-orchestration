@@ -214,7 +214,7 @@ function shadowCandidate(ref: RoundRef, label: string, id: ReturnType<ad.PyObjec
 function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, aliases: ad.Aliases) {
   const plans = planIndex(aliases);
   const request = w.discoverRowKeys({}, ref.raw);
-  const projects = new Set<string | null>();
+  const projects = io.sameRefProjects(ref.raw, aliases);
   const visit = (row: ad.PyObject) => {
     if (outsideScope(row)) return;
     if (parentPointers.some((key) => row.has(key))) unported();
@@ -236,7 +236,7 @@ function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, al
       return h.defer("mixed review ref spellings");
     }
     if (linked.some((key) => row.has(key))) unported();
-    projects.add(ledgerProject(row.get("repo"), aliases));
+    projects.add(row, ledgerProject(row.get("repo"), aliases));
     if (ad.pyTruthy(row.get("cap_cycle")) || ad.pyTruthy(row.get("adjudication_ids"))) unported();
     if (
       row.get("decision") === "final-review" &&
@@ -258,9 +258,8 @@ function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, al
   const base = h.named(a.base)?.toLowerCase();
   const overlaps = base !== undefined && (!io.isCommitSha(base) || plans.bases.has(base));
   if (plans.bases.size > 0 && (!ref.forge || overlaps)) unported();
-  const admissionHold = (repo: string) => {
-    if (projects.size > 1 || (projects.size === 1 && !projects.has(repo)))
-      h.defer("cross-project ref requires Python admission");
+  const admissionHold = (repo: string, names: io.History) => {
+    if (!projects.onlyDisjoint(repo, names)) h.defer("cross-project ref requires Python admission");
     return hold;
   };
   const bases = base === undefined && !h.isSet(a.head) ? plans.bases : undefined;
@@ -300,6 +299,9 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     return read.kind === "file" ? read.bytes : undefined;
   });
   const checkout = policy.fields.get("Repo-name");
+  const read = ad.checkoutGit({ cwd: root, env });
+  const names = () => io.declaredNames(root, read);
+  const admit = (repo: string) => admissionHold(repo, names);
   const applies = () =>
     h.isStr(a.repo_dir) ||
     !h.isStr(a.repo) ||
@@ -307,8 +309,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
   if (applies()) checkOptions(policy.fields.get("Review-options"));
   const project = validProject(a, checkout, hold);
   if (!h.isSet(a.selection) && project !== undefined)
-    admissionHold(ad.aliasRepo(project, aliases) ?? project);
-  const read = ad.checkoutGit({ cwd: root, env });
+    admit(ad.aliasRepo(project, aliases) ?? project);
   let listing: ReturnType<Git> | undefined;
   const git: Git = (args) =>
     args.length === 1 && args[0] === "remote" ? (listing ??= read(args)) : read(args);
@@ -325,7 +326,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     if (!journal.verify({ invalidates: () => true })) throw new h.Changed("review inputs changed");
   };
   const heldRepo = hold === undefined ? undefined : project;
-  return { root, assets, admissionHold, git, identity, verify, label: ref.label, heldRepo };
+  return { root, assets, admissionHold: admit, git, identity, verify, label: ref.label, heldRepo };
 }
 export type Admission = ReturnType<typeof inspectRound>;
 export const admitRound: typeof inspectRound = inspectRound;
