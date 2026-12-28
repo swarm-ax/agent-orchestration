@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -171,6 +172,16 @@ await test("build-node-bundle.ts is byte-reproducible, free of build paths/env, 
   assert.equal(policy.status, 0, policy.stderr);
   assert.equal(policy.stderr, "");
   assert.match(policy.stdout, /^action: keep context /mu);
+});
+
+await test("a failed rename removes the temporary bundle", (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), "ao-node-bundle-rename-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  mkdirSync(join(scratch, "output"));
+  const result = runBuild(join(scratch, "output"));
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /rename/u);
+  assert.deepEqual(readdirSync(scratch), ["output"]);
 });
 
 await test("the Node seal follows selected sources across commits and rejects dirty inputs", (t) => {

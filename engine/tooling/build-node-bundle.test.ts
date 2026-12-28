@@ -1,12 +1,21 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { ENGINE_INPUT_FILES, inputDigest, resolveBuildStamp } from "./build-identity.ts";
-import { BUNDLE_OPTIONS, hasCheckoutPath } from "./build-node-bundle.ts";
+import { BUNDLE_OPTIONS, bundleSource, hasCheckoutPath } from "./build-node-bundle.ts";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 const workflowPath = join(repoRoot, ".github", "workflows", "engine-release.yml");
@@ -31,14 +40,138 @@ function makeEngineFixture(t: TestContext) {
 }
 
 await test("BUNDLE_OPTIONS builds native.ts as non-minified Node 26 ESM with node: externals", () => {
-  assert.deepEqual(BUNDLE_OPTIONS.entryPoints, ["src/native.ts"]);
-  assert.equal(BUNDLE_OPTIONS.bundle, true);
-  assert.equal(BUNDLE_OPTIONS.minify, false);
+  assert.equal(BUNDLE_OPTIONS.input, "src/native.ts");
   assert.equal(BUNDLE_OPTIONS.platform, "node");
-  assert.equal(BUNDLE_OPTIONS.format, "esm");
-  assert.equal(BUNDLE_OPTIONS.target, "node26");
-  assert.deepEqual(BUNDLE_OPTIONS.external, ["node:*"]);
-  assert.equal(BUNDLE_OPTIONS.sourcemap, false);
+  assert.equal(BUNDLE_OPTIONS.transform.target, "node26");
+  assert.deepEqual(BUNDLE_OPTIONS.transform.define, { "import.meta.main": "false" });
+  assert.equal(BUNDLE_OPTIONS.external.test("node:sqlite"), true);
+  assert.equal(BUNDLE_OPTIONS.external.test("rolldown"), false);
+  assert.equal(BUNDLE_OPTIONS.output.format, "esm");
+  assert.equal(BUNDLE_OPTIONS.output.codeSplitting, false);
+  assert.equal(BUNDLE_OPTIONS.output.minify, false);
+  assert.equal(BUNDLE_OPTIONS.output.sourcemap, false);
+});
+
+const STAMP = { engineVersion: "1.2.3", sourceTree: "a".repeat(40) };
+const MAIN_SOURCE = [
+  'import { DatabaseSync } from "node:sqlite";',
+  "export const version = process.env.AO_BUILD_ENGINE_VERSION;",
+  "export const tree = process.env.AO_BUILD_SOURCE_TREE;",
+  "export const hash = process.env.COMPILED_ENGINE_SOURCE_HASH;",
+  "console.log(version, tree, hash, import.meta.main, DatabaseSync);",
+  'await import("./lazy.ts");',
+].join("\n");
+
+function makeBundleFixture(t: TestContext) {
+  const { root, engine } = makeEngineFixture(t);
+  const write = (name: string, text: string) => writeFileSync(join(engine, "src", name), text);
+  for (const file of ["package.json", "tsconfig.json"]) writeFileSync(join(engine, file), "{}\n");
+  write("native.ts", 'import "./main.ts";\n');
+  write("lazy.ts", 'console.log("lazy module");\n');
+  write("main.ts", MAIN_SOURCE);
+  return { root, engine, write };
+}
+
+await test("bundleSource stamps main.ts, inlines dynamic imports, and rejects incomplete bundles", async (t) => {
+  const { engine, write } = makeBundleFixture(t);
+  const text = await bundleSource(engine, STAMP);
+  assert.match(text, /"1\.2\.3"/u);
+  assert.ok(text.includes(STAMP.sourceTree));
+  assert.match(text, /from "node:sqlite"/u);
+  assert.match(text, /lazy module/u);
+  assert.doesNotMatch(text, /import\.meta\.main|process\.env|lazy\.ts"/u);
+  assert.equal(hasCheckoutPath(text, engine), false);
+
+  for (const token of [
+    "process.env.AO_BUILD_ENGINE_VERSION",
+    "process.env.AO_BUILD_SOURCE_TREE",
+    "process.env.COMPILED_ENGINE_SOURCE_HASH",
+  ]) {
+    write("main.ts", MAIN_SOURCE.replace(token, '""'));
+    await assert.rejects(bundleSource(engine, STAMP), new RegExp(`Expected ${token} in`, "u"));
+  }
+  write("main.ts", `import "missing-package";\n${MAIN_SOURCE}`);
+  await assert.rejects(
+    bundleSource(engine, STAMP),
+    /unbundled module load: import "missing-package"/u,
+  );
+  write("main.ts", MAIN_SOURCE);
+  write("native.ts", "console.log(1);\n");
+  await assert.rejects(bundleSource(engine, STAMP), /Entry did not load .*main\.ts/u);
+});
+
+await test("bundleSource rejects module loads that remain in the emitted bundle", async (t) => {
+  const { engine, write } = makeBundleFixture(t);
+  for (const load of [
+    "await import(process.argv[2]);",
+    "require(process.argv[2]);",
+    "const load = require; load(process.argv[2]);",
+    'import { createRequire as make } from "node:module"; make(import.meta.url)(process.argv[2]);',
+    'import * as mod from "node:module"; mod["createRequire"](import.meta.url)("x");',
+    'import { Module } from "node:module"; new Module("").require(process.argv[2]);',
+    'import * as mod from "node:module"; console.log(mod);',
+    'export { register } from "node:module";',
+    'console.log(await import("node:module"));',
+    "module.require(process.argv[2]);",
+    'globalThis["require"](process.argv[2]);',
+    'const obj = globalThis.host; obj["require"](process.argv[2]);',
+    "globalThis.host[`require`](process.argv[2]);",
+    "globalThis.host?.require?.(process.argv[2]);",
+    "(0, globalThis.host.require)(process.argv[2]);",
+    "const load = globalThis.host.require; load(process.argv[2]);",
+    "const { require: load } = globalThis.host; load(process.argv[2]);",
+    "process.getBuiltinModule(process.argv[2]);",
+    'process["getBuiltinModule"]("node:module");',
+    "const { getBuiltinModule } = process; getBuiltinModule(process.argv[2]);",
+    'export * from "missing-package";',
+    'export { x } from "missing-package"; console.log(1);',
+  ]) {
+    write("native.ts", `import "./main.ts";\n${load}\n`);
+    await assert.rejects(bundleSource(engine, STAMP), /unbundled module load/u, load);
+  }
+  write("native.ts", 'import "./main.ts";\nconsole.log(await import("node:os"), "require(x)");\n');
+  assert.match(await bundleSource(engine, STAMP), /import\("node:os"\)/u);
+});
+
+await test("bundleSource stamps environment reads, not comments, strings, or other access forms", async (t) => {
+  const { engine, write } = makeBundleFixture(t);
+  const name = "COMPILED_ENGINE_SOURCE_HASH";
+  const read = `process.env.${name}`;
+  for (const replacement of [
+    `"" /* ${read} */`,
+    `"${read}"`,
+    `process.env["${name}"] /* ${read} */`,
+    `process.env?.${name}`,
+  ]) {
+    write("main.ts", MAIN_SOURCE.replace(read, replacement));
+    await assert.rejects(bundleSource(engine, STAMP), new RegExp(`Expected ${read} in`, "u"));
+  }
+  for (const extra of [
+    `console.log(process.env["${name}"]);`,
+    `console.log(process.env[\`${name}\`]);`,
+    `const { ${name}: sealed } = process.env; console.log(sealed);`,
+    `const env = process.env; console.log(env.${name});`,
+  ]) {
+    write("main.ts", `${MAIN_SOURCE}\n${extra}`);
+    await assert.rejects(
+      bundleSource(engine, STAMP),
+      new RegExp(`Unstamped reference to ${name} in`, "u"),
+    );
+  }
+  write("main.ts", `${MAIN_SOURCE}\nconsole.log("é ${read} is unset"); // ${read}\n`);
+  assert.match(await bundleSource(engine, STAMP), /é process\.env\.COMPILED_\w+ is unset/u);
+});
+
+await test("bundleSource builds from a symlinked engine root without leaking either path", async (t) => {
+  const { root, engine, write } = makeBundleFixture(t);
+  const link = join(root, "linked", "engine");
+  mkdirSync(join(root, "linked"));
+  symlinkSync(engine, link);
+  assert.equal(await bundleSource(link, STAMP), await bundleSource(engine, STAMP));
+  for (const path of [link, realpathSync(engine)]) {
+    write("native.ts", `import "./main.ts";\nconsole.log("${path}/src/native.ts");\n`);
+    await assert.rejects(bundleSource(link, STAMP), /build machine checkout path/u);
+  }
 });
 
 await test("inputDigest changes when lockfile, bundler config, build script, or source changes", (t) => {
