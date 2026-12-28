@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -15,6 +17,12 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+
+import { signalGroup } from "../src/lifecycle-supervisor.ts";
+import { tryLock } from "./scratch-dir.ts";
+
+const userFolder = `ao-scratch-${String(process.getuid?.())}`;
 
 /** A checkout with the build script and a `scriptc` that only logs its `--define` arguments. */
 function checkout(t: TestContext, version: string) {
@@ -31,12 +39,20 @@ function checkout(t: TestContext, version: string) {
   writeFileSync(join(engine, "tooling", "cross", "pnpm-lock.yaml"), "");
   for (const file of [
     "native-build.ts",
+    "cgroup.ts",
+    "local-priority.ts",
+    "scratch-dir.ts",
+    "scratch-place.ts",
     "scratch-root.ts",
     "build-identity.ts",
     "engine-source-hash.ts",
     "build-node-bundle.ts",
   ])
     copyFileSync(new URL(`./${file}`, import.meta.url), join(engine, "tooling", file));
+  copyFileSync(
+    new URL("../src/lifecycle-supervisor.ts", import.meta.url),
+    join(engine, "src", "lifecycle-supervisor.ts"),
+  );
   writeFileSync(join(skill, "SKILL.md"), `---\nname: x\nmetadata:\n${version}\n---\n`);
   symlinkSync(new URL("../node_modules", import.meta.url), join(engine, "node_modules"));
   const guards = join(root, "guards");
@@ -90,7 +106,7 @@ for (const [key, status] of [
       box.compiler,
       `#!/bin/sh
 set -eu
-printf '%s\\n' "$TMPDIR" "$TMP" "$TEMP" "$SCRIPTC_STATE_DIR" "$SCRIPTC_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR" "$ZIG_GLOBAL_CACHE_DIR" > ../scratch
+printf '%s\\n' "$TMPDIR" "$TMP" "$TEMP" "$AO_TEST_TMPDIR" "$AO_SCRATCH_MANAGED_DIR" "$SCRIPTC_STATE_DIR" "$SCRIPTC_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR" "$ZIG_GLOBAL_CACHE_DIR" > ../scratch
 touch "\${TMPDIR:-$TMP}/fixture"
 printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"coverage","success":true,"diagnostics":[]}'
 exit ${status}
@@ -105,10 +121,14 @@ exit ${status}
     });
     assert.equal(result.status, status, result.stderr);
     if (status === 1) assert.match(result.stderr, /scriptc coverage failed/u);
-    const [scratch = "", tmp, temp, ...paths] = readFileSync(resultFile, "utf8").trim().split("\n");
-    assert.equal(dirname(scratch), selected);
+    const [scratch = "", tmp, temp, aoTmp, managed, ...paths] = readFileSync(resultFile, "utf8")
+      .trim()
+      .split("\n");
+    assert.equal(dirname(scratch), join(selected, userFolder));
     assert.equal(tmp, scratch);
     assert.equal(temp, scratch);
+    assert.equal(aoTmp, scratch);
+    assert.equal(managed, scratch);
     assert.deepEqual(
       paths,
       ["state", "cache", "zig", "zig-global"].map((name) => join(scratch, name)),
@@ -336,4 +356,151 @@ await test("a failing scriptc#5798 IR guard stops the build before it writes the
   assert.match(result.stderr, /^1 Map entries-iterator loop\(s\)$/mu);
   assert.equal(existsSync(join(box.root, "out")), false);
   assert.equal(box.defines(), "");
+});
+
+await test("native-build exports the four scratch variables to git, takes the native-build slot, and cleans up on SIGTERM and SIGKILL", async (t) => {
+  const box = checkout(t, '  version: "1.2.3"');
+  const gitLog = join(box.root, "git-env");
+  const bin = dirname(box.compiler);
+  const gitShim = join(bin, "git");
+  writeFileSync(
+    gitShim,
+    `#!/bin/sh
+printf '%s\\n' "$TMPDIR" "$TMP" "$TEMP" "$AO_TEST_TMPDIR" "$AO_SCRATCH_MANAGED_DIR" > '${gitLog}'
+printf '0123456789abcdef0123456789abcdef01234567\\n'
+`,
+    { mode: 0o755 },
+  );
+  mkdirSync(join(box.root, ".git"));
+  const hostStubBin = join(box.outer, "host-stub.bin");
+  if (process.platform === "darwin") {
+    const mach = Buffer.alloc(16);
+    mach.writeUInt32LE(0xfeedfacf, 0);
+    mach.writeUInt32LE(0x0100000c, 4);
+    mach.writeUInt32LE(2, 12);
+    writeFileSync(hostStubBin, mach);
+  } else {
+    const arm = process.arch === "arm64";
+    const libc = process.report.getReport() as { header: { glibcVersionRuntime?: string } };
+    const gnu = (libc.header.glibcVersionRuntime ?? "") !== "";
+    const loader = gnu
+      ? arm
+        ? "/lib/ld-linux-aarch64.so.1"
+        : "/lib64/ld-linux-x86-64.so.2"
+      : arm
+        ? "/lib/ld-musl-aarch64.so.1"
+        : "/lib/ld-musl-x86_64.so.1";
+    const interp = Buffer.from(`${loader}\0`, "ascii");
+    const elf = Buffer.alloc(64 + 56 + interp.length);
+    Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]).copy(elf, 0);
+    elf.writeUInt16LE(2, 16);
+    elf.writeUInt16LE(arm ? 183 : 62, 18);
+    elf.writeBigUInt64LE(64n, 32);
+    elf.writeUInt16LE(56, 54);
+    elf.writeUInt16LE(1, 56);
+    elf.writeUInt32LE(3, 64);
+    elf.writeBigUInt64LE(120n, 64 + 8);
+    elf.writeBigUInt64LE(BigInt(interp.length), 64 + 32);
+    interp.copy(elf, 120);
+    writeFileSync(hostStubBin, elf);
+  }
+  writeFileSync(
+    box.compiler,
+    `#!/bin/sh
+set -eu
+if [ "$1" = build ]; then
+  out=""
+  prev=""
+  for arg; do
+    if [ "$prev" = -o ]; then out="$arg"; fi
+    prev="$arg"
+  done
+  cp ${JSON.stringify(hostStubBin)} "$out"
+fi
+printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","success":true,"diagnostics":[]}' "$1"
+`,
+  );
+  const slotDir = join(box.outer, "slots");
+  mkdirSync(slotDir);
+  const scratchBase = join(box.outer, "scratch-base");
+  mkdirSync(scratchBase);
+  const runEnv: NodeJS.ProcessEnv = {
+    PATH: `${bin}:/usr/bin:/bin`,
+    HOME: box.root,
+    AO_TEST_TMPDIR: scratchBase,
+    AO_VERIFY_SLOT_DIR: slotDir,
+  };
+  const lock = tryLock(join(slotDir, "native-build.lock.sqlite"));
+  assert.ok(lock !== undefined);
+  let lockOpen = true;
+  const releaseLock = () => {
+    if (!lockOpen) return;
+    lockOpen = false;
+    lock.close();
+  };
+  t.after(releaseLock);
+  for (const bypass of [{ CI: "true" }, { AO_VERIFY_SLOT: "0" }]) {
+    const res = spawnSync(process.execPath, ["tooling/native-build.ts", "--coverage-only"], {
+      cwd: join(box.root, "engine"),
+      encoding: "utf8",
+      env: { ...runEnv, ...bypass },
+    });
+    assert.equal(res.status, 0, res.stderr);
+  }
+
+  const waitingScratchBase = join(box.outer, "waiting-scratch-base");
+  mkdirSync(waitingScratchBase);
+  const waiting = spawn(
+    process.execPath,
+    ["tooling/native-build.ts", "native", join(box.root, "out-git")],
+    {
+      cwd: join(box.root, "engine"),
+      env: { ...runEnv, AO_TEST_TMPDIR: waitingScratchBase },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  t.after(() => waiting.kill("SIGKILL"));
+  await delay(150);
+  assert.equal(waiting.exitCode, null);
+  assert.equal(existsSync(join(waitingScratchBase, userFolder)), false);
+  releaseLock();
+  const [code] = (await once(waiting, "exit")) as [number | null];
+  assert.equal(code, 0);
+  const [tmpdirVal = "", tmpVal, tempVal, aoVal, managedVal] = readFileSync(gitLog, "utf8")
+    .trim()
+    .split("\n");
+  assert.equal(dirname(tmpdirVal), join(waitingScratchBase, userFolder));
+  assert.deepEqual(
+    [tmpVal, tempVal, aoVal, managedVal],
+    [tmpdirVal, tmpdirVal, tmpdirVal, tmpdirVal],
+  );
+  assert.equal(existsSync(tmpdirVal), false);
+
+  for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+    const dirFile = join(box.root, `dir-${signal}`);
+    writeFileSync(
+      box.compiler,
+      `#!/bin/sh
+printf '%s\\n' "$TMPDIR" > '${dirFile}'
+exec sleep 60
+`,
+    );
+    const child = spawn(process.execPath, ["tooling/native-build.ts", "--coverage-only"], {
+      cwd: join(box.root, "engine"),
+      detached: true,
+      env: runEnv,
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    t.after(() => child.kill("SIGKILL"));
+    while (!existsSync(dirFile) || readFileSync(dirFile, "utf8").trim() === "") await delay(20);
+    const dir = readFileSync(dirFile, "utf8").trim();
+    assert.equal(dirname(dir), join(scratchBase, userFolder));
+    assert.equal(signalGroup(Number(child.pid), signal), true);
+    await once(child, "exit");
+    while (existsSync(dir)) await delay(20);
+    assert.deepEqual(
+      readdirSync(join(scratchBase, userFolder)).filter((n) => !n.startsWith(".prune.lock")),
+      [],
+    );
+  }
 });

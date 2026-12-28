@@ -15,7 +15,7 @@
     "typecheck": "tsrs --noEmit",
     "test": "node tooling/run-tests.ts && PATH=\"$(node tooling/run-tests.ts --print-test-path)\" && export PATH && cd .. && python3 -m unittest tests.test_projection_vectors tests.test_projection_recovery tests.test_plan_structured",
     "start": "node src/cli.ts",
-    "check:native": "node tooling/native-build.ts && scriptc coverage tooling/projection-parity.ts --node-islands off --fail-on divergences && scriptc coverage src/index-store/entry.ts --node-islands off --fail-on divergences && pnpm test:daemon-native",
+    "check:native": "node tooling/native-build.ts --coverage-only && pnpm test:daemon-native",
     "test:daemon-native": "node tooling/daemon-client-benchmark.ts check",
     "bench:daemon-client": "node tooling/daemon-client-benchmark.ts",
     "build:native": "node tooling/native-build.ts",

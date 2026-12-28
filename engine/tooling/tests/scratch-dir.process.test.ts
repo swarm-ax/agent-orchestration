@@ -21,7 +21,7 @@ import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { signalGroup } from "../../src/lifecycle-supervisor.ts";
-import { pruneScratch, withScratchDir } from "../scratch-dir.ts";
+import { pruneScratch, tryLock, withScratchDir } from "../scratch-dir.ts";
 import { scratchRoot } from "../scratch-root.ts";
 
 const repository = resolve(import.meta.dirname, "../../..");
@@ -422,6 +422,9 @@ await test("a managed folder is reused without another level", limit, (t) => {
     await withScratchDir("t-", 0, (path) => console.log(path, readdirSync(path).length));
     console.log(readdirSync(${JSON.stringify(path)}).filter((name) => /^(t-|ao-)/u.test(name)).length);`;
   mkdirSync(join(managed, "inner"), { recursive: true });
+  const ownerLock = tryLock(join(managed, OWNER));
+  assert.ok(ownerLock !== undefined);
+  t.after(() => ownerLock.close());
   const at = (path: string, AO_SCRATCH_MANAGED_DIR: string) =>
     spawnSync(process.execPath, ["--input-type=module", "-e", script(path)], {
       encoding: "utf8",
