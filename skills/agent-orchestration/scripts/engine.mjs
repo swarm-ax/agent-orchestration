@@ -556,7 +556,7 @@ function pyRepr$3(text) {
 		const code = char.codePointAt(0) ?? 0;
 		const width = code < 256 ? 2 : code < 65536 ? 4 : 8;
 		const prefix = width === 2 ? "\\x" : width === 4 ? "\\u" : "\\U";
-		const escaped = unprintable$3.test(char) ? prefix + code.toString(16).padStart(width, "0") : char;
+		const escaped = unprintable$4.test(char) ? prefix + code.toString(16).padStart(width, "0") : char;
 		body += named[char] ?? escaped;
 	}
 	return quote + body + quote;
@@ -586,7 +586,7 @@ function agentsSection(lines) {
 	}
 	return section;
 }
-var re$7, fenceOpen$1, fenceClose, orchestrationHeading, sectionEnd$1, keyedBullet, isKeyedBullet, unprintable$3;
+var re$7, fenceOpen$1, fenceClose, orchestrationHeading, sectionEnd$1, keyedBullet, isKeyedBullet, unprintable$4;
 var init_policy_text = __esmMin((() => {
 	init_regex();
 	re$7 = (source) => pythonRegex(source, "i");
@@ -596,7 +596,7 @@ var init_policy_text = __esmMin((() => {
 	sectionEnd$1 = pythonRegex(String.raw`^#{1,2}\s+`);
 	keyedBullet = pythonRegex(String.raw`^[-*]\s+[^:\n]+?:`);
 	isKeyedBullet = (line) => line.includes(":") && keyedBullet.test(line);
-	unprintable$3 = pythonRegex(String.raw`[\p{C}\p{Zl}\p{Zp}]|(?! )\p{Zs}`);
+	unprintable$4 = pythonRegex(String.raw`[\p{C}\p{Zl}\p{Zp}]|(?! )\p{Zs}`);
 }));
 
 // src/core/policy.ts
@@ -1097,9 +1097,9 @@ function pyInt(text) {
 	if (!INTEGER$2.test(value)) return void 0;
 	const number = value.replaceAll("_", "");
 	if (number.length - (number.startsWith("+") || number.startsWith("-") ? 1 : 0) > MAX_STR_DIGITS) throw new Defer("Python's int digit limit decides");
-	return safe$2(Number(number));
+	return safe$3(Number(number));
 }
-function safe$2(value) {
+function safe$3(value) {
 	if (!Number.isSafeInteger(value)) throw new Defer("integer beyond 2**53");
 	return value;
 }
@@ -5278,7 +5278,7 @@ function resolvePath$1(input) {
 	const pDirs = [];
 	let collision = false;
 	if (aoReal !== void 0) {
-		collision = probeProfiles(aoReal, [home, safe$1(() => (input.osHomedir ?? (() => userInfo().homedir))(), void 0)], pDirs);
+		collision = probeProfiles(aoReal, [home, safe$2(() => (input.osHomedir ?? (() => userInfo().homedir))(), void 0)], pDirs);
 		if (!collision && !pDirs.some((d) => inside$1(aoReal, d))) return {
 			kind: "path",
 			path: aoReal,
@@ -5299,7 +5299,7 @@ function resolvePath$1(input) {
 		derived: false
 	};
 }
-var DEFAULT_LINEAGE_DB_NAME, DB, LINEAGE_OFF, STORE_OFF, UNSAFE$3, LEAK_WARN, hasStr, safe$1, validHome, inside$1, rawJoin, statD, segments, invalid$6;
+var DEFAULT_LINEAGE_DB_NAME, DB, LINEAGE_OFF, STORE_OFF, UNSAFE$3, LEAK_WARN, hasStr, safe$2, validHome, inside$1, rawJoin, statD, segments, invalid$6;
 var init_path = __esmMin((() => {
 	init_entry$23();
 	DEFAULT_LINEAGE_DB_NAME = "lineage.db";
@@ -5320,7 +5320,7 @@ var init_path = __esmMin((() => {
 	};
 	LEAK_WARN = "lineage: ignoring host AO_DAEMON_STATE_STORE for isolated profile; action: unset AO_DAEMON_STATE_STORE or point it at an isolated path";
 	hasStr = (v) => v !== void 0 && v !== "";
-	safe$1 = (fn, fb) => {
+	safe$2 = (fn, fb) => {
 		try {
 			return fn();
 		} catch {
@@ -5333,7 +5333,7 @@ var init_path = __esmMin((() => {
 		if (home !== void 0 && isAbsolute(home) && (raw === "~" || raw.startsWith("~/"))) return raw === "~" ? home : `${home}${sep}${raw.slice(2)}`;
 		return isAbsolute(raw) ? raw : `${cwd}${sep}${raw}`;
 	};
-	statD = (p) => safe$1(() => fs.statSync(p, { throwIfNoEntry: false }) ?? null, false);
+	statD = (p) => safe$2(() => fs.statSync(p, { throwIfNoEntry: false }) ?? null, false);
 	segments = (path) => path.split(sep).filter(Boolean);
 	invalid$6 = (code) => {
 		throw Object.assign(/* @__PURE__ */ new Error("Invalid store path: " + code), { code });
@@ -7736,14 +7736,13 @@ function readStdin$1(limit) {
 	}
 	return ended && size <= limit ? Buffer$1.concat(taken, size) : void 0;
 }
+function giveStdin(child, data) {
+	if (data.length > 0) child.stdin?.write(data);
+	child.stdin?.end();
+}
 function feedStdin(child) {
 	const sink = child.stdin;
 	if (sink === null) return;
-	const head = Buffer$1.concat(taken ?? [], size);
-	if (ended) {
-		sink.end(head);
-		return;
-	}
 	let timer;
 	let open = true;
 	const close = () => {
@@ -7754,20 +7753,30 @@ function feedStdin(child) {
 		input = 0;
 		if (fd !== 0) closeSync(fd);
 	};
-	const step = (error) => {
-		if (error instanceof Error) close();
+	sink.on("error", close);
+	const head = Buffer$1.concat(taken ?? [], size);
+	if (ended) {
+		giveStdin(child, head);
+		return;
+	}
+	const step = () => {
 		if (!open) return;
 		const chunk = next(input);
-		if (chunk === void 0) timer = setTimeout(() => step(), POLL_MS);
-		else if (chunk.length > 0) sink.write(chunk, step);
+		if (chunk === void 0) timer = setTimeout(step, POLL_MS);
+		else if (chunk.length > 0) give(chunk);
 		else {
 			close();
 			sink.end();
 		}
 	};
+	const give = (chunk) => {
+		if (sink.write(chunk)) setImmediate(step);
+		else sink.once("drain", step);
+	};
 	child.once("exit", close);
 	child.once("error", close);
-	sink.write(head, step);
+	if (head.length > 0) give(head);
+	else step();
 }
 var DEFAULT_WAIT_MS, MAX_WAIT_MS, POLL_MS, taken, input, size, ended, stdinTaken;
 var init_stdin_handover = __esmMin((() => {
@@ -7876,7 +7885,7 @@ function launch(argv, input, native, settled) {
 			return;
 		}
 		child.stdin?.on("error", () => {});
-		if (input) child.stdin?.end(input);
+		if (input) giveStdin(child, input);
 		else if (stdinTaken()) feedStdin(child);
 		readChild(child, rpc, cleanup, settled);
 	};
@@ -13595,7 +13604,7 @@ async function preToolUseHook() {
 function selfCheck() {
 	console.log(JSON.stringify({
 		schema: 2,
-		source_hash: "c6b888e0b18f2a84a221e417187accaac749621b669234f3e8ac032fbae9a39b",
+		source_hash: "9a8cbd57612437c66c2f4d318986682e4379600e546ceb312e46566410f94e1f",
 		platform: process$1.platform,
 		arch: process$1.arch
 	}));
@@ -13688,7 +13697,7 @@ const STATIC_REASON_JSON = String.raw`[
   "--map-from needs Python", "--map-from path needs Python", "--merge-from is not ported", "--now UTC year out of range",
   "--now form needs Python", "--now has invalid offset", "--now invalid", "--now is not a string", "--now is not a valid date",
   "--now is not a valid time", "--now needs Python", "--now needs argparse", "--now needs the oracle",
-  "--now without an explicit ledger location", "--phase with --claim is refused", "--plan-ref is not ported", "--ref URL needs Python",
+  "--now without an explicit ledger location", "--phase with --claim is refused", "--ref URL needs Python",
   "--ref URL needs argparse", "--ref needs Python", "--repo is not a directory", "--repo spelling needs Python",
   "--repo-dir is not the top of a checkout", "--resolves is not ported", "--resolves membership outside a container",
   "--resolves membership outside a list", "--resolves membership outside a list of run IDs", "--rubric off a select",
@@ -13974,7 +13983,9 @@ const STATIC_REASON_JSON = String.raw`[
   "item ID needs Python", "item id needs Python", "item mode", "item resume needs a printable item ID",
   "item resume needs remaining scope lookup", "item resume needs scope lookup", "item resume of a missing plan",
   "item resume without Current state", "item selection needs discovery refresh", "join", "kind", "label truncation needs Python",
-  "land-check --plan is not ported", "land-check without --risk", "land-check's input is its target",
+  "land-check --plan cap recovery", "land-check --plan checkout shape", "land-check --plan forge input",
+  "land-check --plan needs a discovery reader", "land-check --plan review recovery", "land-check --plan without an explicit range",
+  "land-check without --risk", "land-check's input is its target",
   "landing checkout redirects through ..", "landing inputs changed", "landing repository identity changed", "large finding count",
   "large metric needs Python", "large metric sum", "large receipt TTL needs Python", "large receipt needs Python",
   "large replay integer needs Python", "large token count", "last seen timestamp needs Python", "lease JSON needs Python",
@@ -14092,7 +14103,10 @@ const STATIC_REASON_JSON = String.raw`[
   "plan item review hold or advisory", "plan lock is busy, a link, a special file or not private",
   "plan name is a dangling link or unreadable", "plan name needs Python", "plan needs Python", "plan outside the scanned folder",
   "plan owners need Python", "plan path needs Python", "plan pause URL needs Python", "plan snapshots need Python",
-  "plan staleness needs Python", "plan text needs Python", "plan unreadable during reject scan",
+  "plan staleness needs Python", "plan text needs Python", "plan transfer argument shape",
+  "plan transfer implementation history", "plan transfer ledger changed", "plan transfer ledger history",
+  "plan transfer ledger identity", "plan transfer live branch", "plan transfer live commit", "plan transfer live identity",
+  "plan transfer live payload", "plan transfer policy", "plan transfer range", "plan unreadable during reject scan",
   "plan unreadable for a reason other than absence", "plan validation precedes --available refusal",
   "plan validation precedes hold flag refusal", "plan validation precedes pool cap refusal",
   "plan validation precedes selection flag refusal", "plan, ref and checkout required", "plans directory unreadable",
@@ -16366,12 +16380,12 @@ function createInvalidates(target) {
 		const id = isObj$6(row.ref_identity) ? row.ref_identity : void 0;
 		if (skipOptionalRow(ev, row, ref, id)) return false;
 		if (repo === void 0 || ref === void 0 && !REF_OPTIONAL.has(ev)) return true;
-		if (matchesRef$1(row, ref, id, tRefSets)) return true;
+		if (matchesRef$2(row, ref, id, tRefSets)) return true;
 		if (!sameRepo$1(repo, strVal(id?.namespace), repos, target.aliases)) return false;
 		return ev === "retro" || !targetNumeric || !isNumericItemRef(ref, id);
 	};
 }
-var DEFAULT_TAIL_MAX_BYTES, ARCHIVE_SUFFIX, NUMS, HOST_REPO, ITEM_REF, VERIFIED_ID_KINDS, O_NOFOLLOW$7, O_NONBLOCK$7, O_RDONLY$7, ALWAYS_IRRELEVANT_EVENTS, REPO_REF_OPTIONAL_EVENTS, SCOPED_GOVERNANCE_EVENTS, REF_OPTIONAL, RUN_ID_FIELDS, PARENT_TEXT_FIELDS, ID_REF_FIELDS, ID_PCT_FIELDS, UNRESOLVED_REPOS, isObj$6, strVal, INVALID_STAMP, sameStamp, hitSet, hitSub, runForms, hitRun, matchesRun, mkRefSets, hasPct, idHasPct, isNumericItemRef, optBad, isStrList, badRowShape, nonEmptyText, hasConflict, hasParentWitness, skipOptionalRow, isResolvedRepo, sameRepo$1, matchesRef$1, targetBlocked;
+var DEFAULT_TAIL_MAX_BYTES, ARCHIVE_SUFFIX, NUMS, HOST_REPO, ITEM_REF, VERIFIED_ID_KINDS, O_NOFOLLOW$7, O_NONBLOCK$7, O_RDONLY$7, ALWAYS_IRRELEVANT_EVENTS, REPO_REF_OPTIONAL_EVENTS, SCOPED_GOVERNANCE_EVENTS, REF_OPTIONAL, RUN_ID_FIELDS, PARENT_TEXT_FIELDS, ID_REF_FIELDS, ID_PCT_FIELDS, UNRESOLVED_REPOS, isObj$6, strVal, INVALID_STAMP, sameStamp, hitSet, hitSub, runForms, hitRun, matchesRun, mkRefSets, hasPct, idHasPct, isNumericItemRef, optBad, isStrList, badRowShape, nonEmptyText, hasConflict, hasParentWitness, skipOptionalRow, isResolvedRepo, sameRepo$1, matchesRef$2, targetBlocked;
 var init_tail_guard = __esmMin((() => {
 	init_yaml();
 	init_ledger$1();
@@ -16467,7 +16481,7 @@ var init_tail_guard = __esmMin((() => {
 	skipOptionalRow = (ev, row, ref, id) => REPO_REF_OPTIONAL_EVENTS.has(ev) && ref === void 0 && id === void 0 && (!Array.isArray(row.linked_issues) || row.linked_issues.length === 0);
 	isResolvedRepo = (k) => !UNRESOLVED_REPOS.has(strip$2(k));
 	sameRepo$1 = (repo, ns, repos, al) => repoForms(repo, al).some((k) => repos.has(k)) || ns !== void 0 && repoForms(ns, al).some((k) => repos.has(k));
-	matchesRef$1 = (row, ref, id, t) => {
+	matchesRef$2 = (row, ref, id, t) => {
 		const { rN, rL, rF, pct } = extractRowRefs(row, ref, id);
 		return pct || hitSet(rN, t.nums) || hitSet(rF, t.forge) || hitSet(rL, t.local) || !t.targetNumeric && hitSub(rL, t.local);
 	};
@@ -18627,7 +18641,7 @@ function safePath$3(env, path) {
 	if (!env.home.startsWith("/") || env.home.startsWith("//")) deferNow$3("home directory unknown");
 	const home = trimSlashes$1(env.home);
 	const shown = path === home || path.startsWith(home + "/") ? "~" + path.slice(home.length) : (trimSlashes$1(path).split("/").pop() ?? "") || "?";
-	if (unprintable$2.test(shown) || shown.length > SHOWN_MAX) deferNow$3("path text needs Python");
+	if (unprintable$3.test(shown) || shown.length > SHOWN_MAX) deferNow$3("path text needs Python");
 	return shown;
 }
 function planSnapshot(path, maxBytes) {
@@ -18644,14 +18658,14 @@ function planSnapshot(path, maxBytes) {
 		closeSync(fd);
 	}
 }
-var SHOWN_MAX, unprintable$2, plain$10, planFile, legacySnapshot;
+var SHOWN_MAX, unprintable$3, plain$10, planFile, legacySnapshot;
 var init_sandbox$2 = __esmMin((() => {
 	init_regex();
 	init_plans$2();
 	init_io();
 	init_types$4();
 	SHOWN_MAX = 120;
-	unprintable$2 = pythonRegex(String.raw`[^\x20-\x7e]`);
+	unprintable$3 = pythonRegex(String.raw`[^\x20-\x7e]`);
 	plain$10 = (path) => {
 		if (path.startsWith("//")) deferNow$3("path form needs Python");
 		return path;
@@ -19086,12 +19100,12 @@ var init_printable_unstable = __esmMin((() => {
 }));
 
 // src/commands/landing/forge/forge-text.ts
-function unprintable$1(code) {
+function unprintable$2(code) {
 	return code >= 127 && code <= 160 || code === 173 || code === 5760 || code >= 8192 && code <= 8207 || code >= 8232 && code <= 8239 || code === 8287 || code === 12288 || code === 65279;
 }
 function printable$12(char) {
 	const code = char.charCodeAt(0);
-	if (code < 32 || unprintable$1(code)) return false;
+	if (code < 32 || unprintable$2(code)) return false;
 	if (code < 127 || PRINTABLE$16.includes(char)) return true;
 	throw new Defer("Python's Unicode tables decide whether this character is printable");
 }
@@ -19110,7 +19124,7 @@ function printableAnswer(text, latin, tables = SEVENTEEN) {
 	let known = true;
 	for (const char of text) {
 		const code = char.codePointAt(0) ?? 0;
-		if (code < 32 || unprintable$1(code)) return false;
+		if (code < 32 || unprintable$2(code)) return false;
 		if (code < 127 || PRINTABLE$16.includes(char)) continue;
 		if (!tables) known &&= latin && code >= 161 && code <= 879;
 		else if (isUnstablePoint(code)) known = false;
@@ -19127,7 +19141,7 @@ function printableText(text, latin, tables = SEVENTEEN) {
 function regexSafe(text) {
 	for (const char of text) {
 		const code = char.charCodeAt(0);
-		if (code > 127 && !unprintable$1(code) && !PRINTABLE$16.includes(char)) throw new Defer("Python's Unicode tables decide how its regex reads this text");
+		if (code > 127 && !unprintable$2(code) && !PRINTABLE$16.includes(char)) throw new Defer("Python's Unicode tables decide how its regex reads this text");
 	}
 	return text;
 }
@@ -20554,7 +20568,7 @@ function classCounts(values) {
 		try {
 			const n = at < 0 ? 1 : pyInt(value.slice(at + 1));
 			if (n === void 0 || n < 1) throw new ReportError(CLASS_HELP);
-			counts[kind] = safe$2(count$4(counts, kind) + n);
+			counts[kind] = safe$3(count$4(counts, kind) + n);
 		} catch (error) {
 			if (!(error instanceof Defer)) throw error;
 			deferred = error;
@@ -20605,7 +20619,7 @@ function splitFindings(tokens) {
 			severity.set(kind, 0);
 			if (!isAscii$3(number)) deferred = true;
 			else if (!DECIMAL$5.test(number)) throw new ReportError(SEVERITY_HELP);
-			else severity.set(kind, safe$2(Number(number)));
+			else severity.set(kind, safe$3(Number(number)));
 		} else if (!(at >= 0 && number === "0" && has$4(REVIEW_FINDING_CLASSES, kind))) classes.push(token);
 	}
 	if (deferred) throw new Defer("non-ASCII severity count");
@@ -21871,7 +21885,7 @@ function sameSelectionCap(row, { repo, ref, identity }, allowAdapter) {
 	const fact = parseGithubForge(row.ref_identity);
 	return fact?.kind === "pr" && fact.repoPath === identity.repo_path && fact.itemId === identity.item_id && fact.route === void 0 && !ambiguousPath(fact.repoPath);
 }
-function local$1(where, argv) {
+function local$2(where, argv) {
 	const env = {
 		...where.env,
 		GIT_NO_LAZY_FETCH: "1"
@@ -21890,7 +21904,7 @@ function tied(row, hasObject) {
 	});
 }
 function policyVersions(where) {
-	const listed = local$1(where, [...VERSIONS, ...BLOBS]);
+	const listed = local$2(where, [...VERSIONS, ...BLOBS]);
 	if (listed.code !== 0) deferNow$1("the policy history is not readable");
 	const blobs = /* @__PURE__ */ new Set();
 	let linked = false;
@@ -21907,7 +21921,7 @@ function policyVersions(where) {
 }
 function policyLines(where, blobs, words) {
 	if (blobs.length === 0) return [];
-	const found = local$1(where, [
+	const found = local$2(where, [
 		"grep",
 		"--text",
 		"-i",
@@ -21935,7 +21949,7 @@ function otherItems({ repo, number, alias, where, ref, path, remotes, evidence, 
 	const fold = (name) => alias(name).toLowerCase();
 	let names;
 	const declaredNames = () => names ??= new Set((evidence?.declaredNames() ?? declared(where)).map(fold));
-	const hasObject = evidence?.hasObject ?? ((oid) => local$1(where, [
+	const hasObject = evidence?.hasObject ?? ((oid) => local$2(where, [
 		"cat-file",
 		"-e",
 		oid
@@ -24965,8 +24979,8 @@ var init_command = __esmMin((() => {
 		"merge_method"
 	];
 	usesLandingForge = (a) => FORGE$2.some((name) => named$10(a, name));
-	LAND_OPTIONS = "ref risk repo repo_name base head available ledger assets catalog now adapter forge_state target write_receipt merge_method attestation operation receipt".split(" ");
-	landCheckCommand = (a, args = [], omit = []) => orchCommand$1(a, "land-check", args, LAND_OPTIONS.filter((name) => !omit.includes(name)));
+	LAND_OPTIONS = "ref risk repo repo_name base head available ledger assets catalog now adapter forge_state target write_receipt merge_method attestation operation receipt plan_ref".split(" ");
+	landCheckCommand = (a, args = [], omit = []) => orchCommand$1(a, "land-check", args, LAND_OPTIONS.filter((name) => !omit.includes(name) && (name !== "plan_ref" || !omit.includes("adapter"))));
 }));
 
 // src/commands/landing/stop.ts
@@ -25760,6 +25774,136 @@ var init_verdict_correction = __esmMin((() => {
 	UNMODELLED$1 = ["post_cap_fix_review", "skill-version"];
 }));
 
+// src/commands/landing/plain-ref.ts
+function prNum(v) {
+	if (typeof v !== "string" || v.length >= 64) return null;
+	const [l, s1] = [v.toLowerCase(), v.startsWith("#") ? 1 : 0];
+	const t = v.slice(l.length > 3 && l.startsWith("pr") && "-_# ".includes(l.charAt(2)) ? 3 : s1);
+	for (let i = 0; i < t.length; i += 1) if (t.charCodeAt(i) < 48 || t.charCodeAt(i) > 57) return null;
+	let z = 0;
+	while (z < t.length - 1 && t.charCodeAt(z) === 48) z += 1;
+	return t.length === 0 ? null : t.slice(z);
+}
+function isPlainRef(v) {
+	if (typeof v !== "string" || v === "" || v === "item" || ledgerRefKey$2(v) !== v) return false;
+	for (let i = 0; i < v.length; i += 1) if (badCh(v.charCodeAt(i))) return false;
+	const lo = `-${v.toLowerCase()}`;
+	if (v.length >= 64 || lo.startsWith("-pr--")) return false;
+	for (const k of FK) if (lo.includes(k)) return false;
+	return true;
+}
+var FK, badCh;
+var init_plain_ref = __esmMin((() => {
+	init_ledger_fields();
+	FK = "-pull- -pulls- -pull-requests- -merge-requests- -issues-".split(" ");
+	badCh = (c) => c <= 32 || c === 35 || c === 46 || c === 47 || c === 58 || c === 95;
+}));
+
+// src/commands/landing/plan-ref.ts
+function planRefArgumentHold(a) {
+	const label = optStr$1(a, "plan_ref");
+	if (label === void 0) return void 0;
+	if (!isAscii(label)) throw new Defer("plan transfer argument shape");
+	if (!given$4(a, "adapter") || given$4(a, "forge_state") || claim$3(label) || !safe$1(label) || !given$4(a, "target")) return INVALID$1;
+	if (!local$1(label) || !targetShape.test(optStr$1(a, "target") ?? "") || [
+		"operation",
+		"receipt",
+		"clear_followup"
+	].some((key) => optStr$1(a, key) !== void 0)) throw new Defer("plan transfer argument shape");
+}
+function validatePlanPayload(raw) {
+	const fields = [
+		"repo",
+		"target",
+		"base_ref",
+		"base",
+		"head"
+	];
+	raw.forEach((value, key) => {
+		if (fields.includes(key) || key === "draft" && value === false || key === "body" && typeof value === "string") return;
+		if (key === "linked_issues" && Array.isArray(value) && value.length === 0) return;
+		throw new Defer("plan transfer live payload");
+	});
+	const branch = raw.get("base_ref");
+	if (typeof branch !== "string" || !pythonRegex(String.raw`^[A-Za-z0-9_./-]+\Z`).test(branch)) throw new Defer("plan transfer live branch");
+}
+function requirePlanProof(a, raw, git) {
+	const target = optStr$1(a, "target") ?? "";
+	const item = parseForgeItem(target);
+	if (!item || target !== raw.get("target") || item.repo !== raw.get("repo") || a["ref"] !== target || git(["remote"]).text.trim() !== "origin" || git([
+		"remote",
+		"get-url",
+		"--",
+		"origin"
+	]).text.trim() !== `https://${item.repo}.git`) throw new Defer("plan transfer live identity");
+	validatePlanPayload(raw);
+	for (const key of ["base", "head"]) {
+		const sha = raw.get(key);
+		if (typeof sha !== "string" || !isCommitSha(sha) || reviewCommit(git, sha) !== sha) throw new Defer("plan transfer live commit");
+	}
+}
+function planLedgerName(row, p) {
+	const name = row.get("ref");
+	if (typeof name !== "string" || !local$1(name) || aliasRepo(row.get("repo"), p.aliases) !== p.repo) throw new Defer("plan transfer ledger identity");
+	const id = row.get("ref_identity");
+	if (id !== void 0 && (!(id instanceof Map) || id.size !== 4 || id.get("version") !== 1 || id.get("kind") !== "local" || id.get("local_id") !== name || id.get("namespace") !== row.get("repo"))) throw new Defer("plan transfer ledger identity");
+	return name;
+}
+function reviewedPlans(entries, p, base, head) {
+	const implementations = /* @__PURE__ */ new Set();
+	const reviewed = /* @__PURE__ */ new Set();
+	for (const [, row] of entries) {
+		const event = row.get("event");
+		if (isTelemetry(event) || event === "friction") continue;
+		const name = planLedgerName(row, p);
+		if (event === "review-cap" && !row.has("base") && ["ask", "close-and-redesign"].some((decision) => decision === row.get("decision"))) continue;
+		if (row.get("base") !== base || row.get("head") !== head || event !== "implementation" && event !== "review-round") throw new Defer("plan transfer ledger history");
+		if (event === "implementation") {
+			if (implementations.has(name)) throw new Defer("plan transfer implementation history");
+			implementations.add(name);
+		} else {
+			if (row.get("dirty") !== false || row.has("candidate_sha256")) throw new Defer("plan transfer ledger history");
+			if (implementations.has(name)) reviewed.add(name);
+		}
+	}
+	return reviewed;
+}
+function planBinding(a, p, entries, replay) {
+	const label = optStr$1(a, "plan_ref");
+	if (label === void 0) return void 0;
+	const { repo, ref } = p;
+	if (repo === null || repo === "" || p.legacyItem || p.signal !== "none" || p.required) throw new Defer("plan transfer policy");
+	const [base, head] = [optStr$1(a, "base") ?? "", optStr$1(a, "head") ?? ""];
+	if (base === head || !isCommitSha(base) || !isCommitSha(head)) throw new Defer("plan transfer range");
+	const reviewed = reviewedPlans(entries, p, base, head);
+	if (reviewed.size === 1) {
+		const match = [...reviewed][0] ?? label;
+		if (match === label) return { label };
+		const retry = landCheckCommand(replay, ["--plan-ref", match], ["plan_ref"]);
+		return `hold landing; local plan ${shellQuote$1(match)} overlaps ${shellQuote$1(ref)}; run ${retry}`;
+	}
+	return `hold landing; --plan-ref ${shellQuote$1(label)} is not the one plan reviewed for this range; find it with ` + landCheckCommand(replay, ["--plan"], DISCOVERY_OMIT);
+}
+var INVALID$1, DISCOVERY_OMIT, short$2, flat, claim$3, safe$1, local$1, targetShape;
+var init_plan_ref = __esmMin((() => {
+	init_pycompat();
+	init_regex();
+	init_refs();
+	init_report_text();
+	init_command();
+	init_forge_item();
+	init_identity$1();
+	init_plain_ref();
+	INVALID$1 = "hold landing; pass a local plan label with --plan-ref, --adapter and --target HOST/REPO#NUMBER";
+	DISCOVERY_OMIT = "operation receipt write_receipt adapter forge_state target merge_method".split(" ");
+	short$2 = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?[0-9]+\Z`, "i");
+	flat = pythonRegex("^https?:-", "i");
+	claim$3 = (ref) => ref.includes("#") || ref.includes("://") || flat.test(ref) || short$2.test(ref);
+	safe$1 = (ref) => ref.length > 0 && ref.trim() === ref && isPrintable(ref);
+	local$1 = (ref) => isAscii(ref) && isPlainRef(ref) && !claim$3(ref);
+	targetShape = pythonRegex(String.raw`^(?:[a-z0-9]+(?:-[a-z0-9]+)*\.)+[a-z0-9]+/(?:[A-Za-z0-9_~-]+/)+[A-Za-z0-9_~-]+#[1-9][0-9]*\Z`);
+}));
+
 // src/commands/landing/args.ts
 function dumpString(value) {
 	let out = "\"";
@@ -25818,6 +25962,8 @@ function receiptPreflight(a, ledgerRealpath, options, raw = a) {
 function preflightArgumentsStop(a, ledgerRealpath, repoIsDirectory) {
 	const clear = optStr$1(a, "clear_followup");
 	if (optStr$1(a, "entry") !== void 0 && clear === void 0) return hold$3("followup-arguments", HOLD + "use --entry with --clear-followup");
+	const invalidPlan = planRefArgumentHold(a);
+	if (invalidPlan !== void 0) return hold$3("preflight", invalidPlan);
 	if (oneCall(a) && clear !== void 0) {
 		const entry = optStr$1(a, "entry") ?? "";
 		const options = [
@@ -25845,6 +25991,7 @@ var init_args$2 = __esmMin((() => {
 	init_report_text();
 	init_command();
 	init_py_json();
+	init_plan_ref();
 	init_stop();
 	SHORT$3 = {
 		"\"": "\\\"",
@@ -26108,6 +26255,7 @@ function unique(line) {
 }
 function decoded$1(line, options) {
 	const asked = (event) => options.events === void 0 || typeof event === "string" && options.events.includes(event);
+	if (options.refuseMark === true && line.startsWith("﻿")) throw new Defer("a review row starts with a byte order mark");
 	const quick = parsed$3(line);
 	if (quick !== void 0 && !asked(Object.hasOwn(quick, "event") ? quick["event"] : void 0)) return void 0;
 	let value;
@@ -28863,10 +29011,11 @@ function implementerProblems(spec, catalog, errors) {
 	}
 	if (resolveImplementer(catalog, implementer) === void 0) errors.push(`implementer: ${pyRepr$3(implementer)} is not in catalog.yaml`);
 }
-function availableProblems(spec, errors) {
+function availableProblems(spec, cliAvailable, errors) {
 	const raw = spec.get("available");
 	let pairs = [];
-	if (Array.isArray(raw)) pairs = raw.map((item) => typeof item === "string" ? item : deferNow$1("offer is not text"));
+	if (cliAvailable !== void 0) pairs = cliAvailable.split(",");
+	else if (Array.isArray(raw)) pairs = raw.map((item) => typeof item === "string" ? item : deferNow$1("offer is not text"));
 	else if (typeof raw === "string") pairs = raw.split(",");
 	else if (!absent$1(raw)) errors.push("available: must be a list of provider:model pairs");
 	const offers = pairs.map((pair) => strip$2(pair)).filter((pair) => pair !== "");
@@ -28936,7 +29085,61 @@ function planProblems(spec, errors) {
 	const plan = spec.get("plan");
 	if ((!absent$1(plan) || Boolean(multi)) && (spec.get("role") !== "orchestrator" || !isText(plan))) errors.push("plan: give a plan file for role orchestrator");
 }
-function readLaunchSpec(path, cwd, catalog) {
+function readCaps(spec) {
+	const rawCaps = spec.get("caps");
+	const capsMap = rawCaps instanceof Map ? rawCaps : void 0;
+	const rawBudget = capsMap?.get("budget");
+	let budget;
+	if (rawBudget instanceof Map) {
+		budget = {};
+		for (const bk of rawBudget.keys()) budget[strip$2(bk)] = rawBudget.get(bk);
+	}
+	const me = capsMap?.get("max_escalations");
+	const mc = capsMap?.get("max_children_per_pool");
+	return {
+		maxEscalations: typeof me === "number" ? me : void 0,
+		maxChildrenPerPool: typeof mc === "number" ? mc : void 0,
+		budget
+	};
+}
+function readAvailableList(spec, cliAvailable) {
+	if (cliAvailable !== void 0) return cliAvailable.split(",").map((item) => strip$2(item)).filter((pair) => pair !== "");
+	const rawAvail = spec.get("available");
+	return (Array.isArray(rawAvail) ? rawAvail.map((item) => strip$2(typeof item === "string" ? item : deferNow$1("offer is not text"))) : typeof rawAvail === "string" ? rawAvail.split(",").map((item) => strip$2(item)) : []).filter((pair) => pair !== "");
+}
+function buildParsedSpec(path, spec, cliAvailable) {
+	const harness = spec.get("harness");
+	const title = spec.get("title");
+	const repo = spec.get("repo");
+	const rawRubric = spec.get("rubric");
+	const rawLadder = spec.get("ladder");
+	const ladder = rawLadder === "auto" ? "auto" : Array.isArray(rawLadder) ? rawLadder.map((item) => typeof item === "string" ? item : deferNow$1("ladder entry")) : void 0;
+	const rawImpl = spec.get("implementer");
+	const rawPlan = spec.get("plan");
+	const rawMulti = spec.has("multi_item") ? spec.get("multi_item") : false;
+	return {
+		harness: isText(harness) ? strip$2(harness) : "",
+		compiled: spec.has("brief_inputs"),
+		role: spec.get("role"),
+		title: isText(title) ? strip$2(title) : path.split("/").at(-1) ?? path,
+		repo: isText(repo) ? strip$2(repo) : void 0,
+		rubric: {
+			size: rawRubric.get("size"),
+			uncertainty: rawRubric.get("uncertainty"),
+			deps: rawRubric.get("deps"),
+			consequences: rawRubric.get("consequences"),
+			verification: rawRubric.get("verification"),
+			coordination: rawRubric.get("coordination")
+		},
+		ladder,
+		implementer: isText(rawImpl) ? strip$2(rawImpl) : void 0,
+		available: readAvailableList(spec, cliAvailable),
+		caps: readCaps(spec),
+		plan: isText(rawPlan) ? strip$2(rawPlan) : void 0,
+		multiItem: Boolean(rawMulti)
+	};
+}
+function readLaunchSpec(path, cwd, catalog, cliAvailable) {
 	if (path.includes("\0")) deferNow$1("path needs Python");
 	const target = isAbsolute(path) ? path : `${cwd}/${path}`;
 	if (!isFile(target)) return { errors: [`spec file not found: ${path}`] };
@@ -28948,16 +29151,12 @@ function readLaunchSpec(path, cwd, catalog) {
 	rubricProblems(spec, errors);
 	ladderProblems(spec, errors);
 	implementerProblems(spec, catalog, errors);
-	availableProblems(spec, errors);
+	availableProblems(spec, cliAvailable, errors);
 	workspaceProblems(spec, errors);
 	capProblems(spec, errors);
 	planProblems(spec, errors);
 	if (errors.length > 0) return { errors };
-	const harness = spec.get("harness");
-	return {
-		harness: isText(harness) ? strip$2(harness) : "",
-		compiled: spec.has("brief_inputs")
-	};
+	return buildParsedSpec(path, spec, cliAvailable);
 }
 var utf8$8, decimal$2, keys$2, roles$2, rubricKeys, isText, isCount, absent$1, workspaceKeys;
 var init_launch_spec = __esmMin((() => {
@@ -38120,6 +38319,7 @@ var init_check_prefs = __esmMin((() => {
 		["design_checkpoints", oneOf$2("ask delegate")],
 		["rebalance", oneOf$2("auto suggest off")],
 		["worker_self_review", oneOf$2("none cheap full")],
+		["worktree_advisory_path", () => true],
 		["prod_changes", oneOf$2("delegate direct-on-incident ask")],
 		["prod_window_override", oneOf$2("ask allow")],
 		["worktrees.retire", oneOf$2("advise auto off")],
@@ -39217,7 +39417,7 @@ var init_check = __esmMin((() => {
 	};
 	MAX_LIST = 1 << 20;
 	CATALOG_SHA = "82e0c58e3ac6274372b791fc672017bd47925f5fd754a3d979f05dfd7d96184c";
-	EXAMPLE_SHA = "eff0aeb4204260bbca1021c116277d5542372460c05279da4f8c90c7bfdded83";
+	EXAMPLE_SHA = "210bc5b2d7dfa7ad90d2e46bbb882f40b99ca742c035099baa140999cadad4f9";
 	FRESH_UNTIL = Date.parse("2026-11-20T00:00:00Z") + 76896e5;
 }));
 
@@ -49119,12 +49319,112 @@ var init_plans$1 = __esmMin((() => {
 	init_sandbox$3();
 }));
 
+// src/commands/review/board-caps.ts
+function histories(ledger) {
+	const rounds = /* @__PURE__ */ new Map();
+	const decisions = /* @__PURE__ */ new Map();
+	const found = /* @__PURE__ */ new Map();
+	for (const [pos, raw] of reviewEntries(ledger, {
+		events: ["review-round", "review-cap"],
+		strict: false,
+		refuseMark: true
+	})) {
+		if (typeof raw.get("repo") === "string" || ledgerRefKey$2(raw.get("ref")) === null) continue;
+		const key = capRefKey(raw.get("ref"));
+		if (key === void 0) continue;
+		const history = found.get(key) ?? {
+			rounds: /* @__PURE__ */ new Map(),
+			decision: {}
+		};
+		found.set(key, history);
+		const row = unscoped(raw);
+		if (!(raw.get("event") === "review-round")) {
+			history.decision = row;
+			decisions.set(key, history);
+			continue;
+		}
+		const run = row.run_id;
+		history.rounds.set(typeof run === "string" && runKey(run) !== void 0 ? run : pos, row);
+		rounds.set(key, history);
+	}
+	return [...new Map([...rounds, ...decisions])];
+}
+function capActions(ref, { rounds, decision }, options, command) {
+	const rows = [...rounds.values()];
+	const final = rounds.get(runKey(decision.worker_run) ?? "")?.cap_decision;
+	const said = truthy$10(final) ? final : decision.decision;
+	const outcome = typeof said === "string" ? said : "";
+	const count = numberedRounds(rows, { round_counting: options.round_counting ?? "patch" }).at(-1) ?? 0;
+	const actions = [];
+	if (count > options.max_rounds) actions.push(`${ref}: ${count} review rounds exceed cap ${options.max_rounds}`);
+	const latest = rows.at(-1) ?? {};
+	if (outcome !== "" || count >= options.max_rounds && !["clean", "nonblocking"].includes(reviewOutcome(latest, count, options))) {
+		const status = outcome === "" ? "decision needed" : outcome;
+		const label = typeof latest.ref === "string" ? latest.ref : ref;
+		actions.push(`${ref}: review cap ${status}; run ${command(label)}`);
+	}
+	return actions;
+}
+var unscoped;
+var init_board_caps = __esmMin((() => {
+	init_ledger_fields();
+	init_ledger_read();
+	init_outcome();
+	init_projection();
+	init_resolutions();
+	init_review_rows();
+	init_row_types();
+	unscoped = (raw) => reviewRow(new Map([...raw].filter(([key]) => key !== "repo")), { allowFloat: true });
+}));
+
+// src/commands/board/board-advisories.ts
+function reviewAdvisories(env, assets) {
+	const assetsPath = resolve$2(env.cwd, env.assetsPath);
+	const ledger = join$1(dirname(assetsPath), "ledger.jsonl");
+	const found = histories(ledger);
+	if (found.length === 0) return [];
+	const vars = env.env ?? process.env;
+	const policy = reviewOptions$1(readAssetsFile(assetsPath), projectOptions(checkoutRoot$4(env.cwd, vars), false));
+	const options = {
+		max_rounds: policy.max_rounds,
+		stop_on_regression: policy.stop_on_regression,
+		after_cap_blocking: policy.after_cap_blocking,
+		block_followups_before_cap: policy.block_followups_before_cap === true,
+		round_counting: policy.round_counting ?? "patch",
+		block_other_in_delta: policy.block_other_in_delta
+	};
+	const command = (label) => {
+		const words = [
+			"orch.py",
+			"review-round",
+			"--cap",
+			"--ref",
+			label,
+			"--ledger",
+			ledger
+		];
+		if (typeof assets === "string") words.push("--assets", assets);
+		return words.map(shellQuote).join(" ");
+	};
+	return found.flatMap(([ref, history]) => capActions(ref, history, options, command)).map((action) => unprintable$1.test(action) ? deferNow$3("board review advisory text needs Python") : "advisory: " + action);
+}
+var unprintable$1;
+var init_board_advisories = __esmMin((() => {
+	init_regex();
+	init_text();
+	init_board_caps();
+	init_node_round_helpers();
+	init_round_options();
+	init_round_policy();
+	init_io();
+	init_types$4();
+	unprintable$1 = pythonRegex(String.raw`[^\x20-\x7e]`);
+}));
+
 // src/commands/board/board-json.ts
 function boardPageLanguage(env, assets) {
 	const dir = dirname(resolve$2(env.cwd, env.assetsPath));
-	const files = plansEntries(dir) ?? [];
-	if (files.some((name) => name === "ledger.jsonl" || name.startsWith("ledger.jsonl."))) deferNow$3("board JSON ledger advisories need Python");
-	if (files.includes(".forge-states.json")) deferNow$3("forge cache needs Python");
+	if ((plansEntries(dir) ?? []).includes(".forge-states.json")) deferNow$3("forge cache needs Python");
 	const language = assets === void 0 ? void 0 : preference$1(assets.raw, "board.language");
 	return typeof language === "string" && LANGUAGE.test(language) ? language : "en";
 }
@@ -49228,7 +49528,7 @@ function boardPage(env, parsed, pdir, language, projection) {
 		language,
 		stalled_conversations: [],
 		...backlog.length === 0 ? {} : { backlog }
-	}, decision, advisory === void 0 ? [] : [advisory], plans.map((view) => planJson(view, asked)), close);
+	}, decision, [...advisory === void 0 ? [] : [advisory], ...views.length === 0 ? [] : reviewAdvisories(env, parsed.flags.get("--assets"))], plans.map((view) => planJson(view, asked)), close);
 }
 function emptyPage(env, parsed, pdir, language, advisory, exists) {
 	return boardPage(env, parsed, pdir, language, {
@@ -49247,6 +49547,7 @@ var init_board_json = __esmMin((() => {
 	init_assets$1();
 	init_regex();
 	init_types$4();
+	init_board_advisories();
 	init_sandbox$2();
 	LANGUAGE = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
 	DEFAULT_BUDGET = 16384;
@@ -50166,8 +50467,8 @@ function resolvePath(path) {
 function pathKey(path) {
 	return createHash("sha256").update(path).digest("hex").slice(0, 16);
 }
-function safeSummaryFile(info, uid) {
-	return info.isFile() && info.nlink === 1 && info.size <= SUMMARY_MAX_BYTES && info.uid === uid && (info.mode & 63) === 0;
+function safeSummaryFile(info, uid, external) {
+	return info.isFile() && info.nlink === 1 && info.size <= SUMMARY_MAX_BYTES && info.uid === uid && (external ? (info.mode & 4095) === 384 : (info.mode & 63) === 0);
 }
 function checkUtf8Bytes(bytes) {
 	const head = bytes.subarray(0, 4);
@@ -50179,7 +50480,7 @@ function checkUtf8Bytes(bytes) {
 		return deferNow$3("non-UTF-8 JSON bytes need Python");
 	}
 }
-function readSummaryFile(path) {
+function readSummaryFile(path, external) {
 	const uid = process.getuid?.();
 	if (uid === void 0) deferNow$3("worktree summary uid check needs Python");
 	let linfo;
@@ -50188,7 +50489,7 @@ function readSummaryFile(path) {
 	} catch (error) {
 		return error.code === "ENOENT" ? { kind: "missing" } : { kind: "invalid" };
 	}
-	if (!safeSummaryFile(linfo, uid)) return { kind: "invalid" };
+	if (!safeSummaryFile(linfo, uid, external)) return { kind: "invalid" };
 	let fd;
 	try {
 		fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -50197,7 +50498,7 @@ function readSummaryFile(path) {
 	}
 	let bytes;
 	try {
-		if (!safeSummaryFile(fstatSync(fd), uid)) return { kind: "invalid" };
+		if (!safeSummaryFile(fstatSync(fd), uid, external)) return { kind: "invalid" };
 		const buffer = Buffer.alloc(65537);
 		let size = 0;
 		for (let got = 1; got > 0 && size < buffer.length; size += got) got = readSync(fd, buffer, size, buffer.length - size, size);
@@ -50271,7 +50572,7 @@ function cwdMatches(eligible, cwdInput) {
 		folder = parent;
 	}
 }
-function isFreshSummary(data, now) {
+function freshTimestamp(data, now, ttl) {
 	if (!data.has("min_idle_hours")) return void 0;
 	const hours = data.get("min_idle_hours");
 	if (!(hours === DEFAULT_MIN_IDLE_HOURS || hours instanceof PyFloat && hours.value === DEFAULT_MIN_IDLE_HOURS)) return false;
@@ -50281,54 +50582,109 @@ function isFreshSummary(data, now) {
 	const atSeconds = typeof at === "number" ? at : at instanceof PyFloat ? at.value : typeof at === "boolean" ? Number(at) : void 0;
 	if (atSeconds === void 0) return void 0;
 	const age = now - atSeconds;
-	return age >= 0 && age < SUMMARY_TTL_SECONDS;
+	return age >= 0 && age < ttl ? atSeconds : false;
+}
+function summaryTtl(data) {
+	const raw = data.get("ttl_seconds");
+	if (raw === void 0) return SUMMARY_TTL_SECONDS;
+	const ttl = raw instanceof PyFloat ? raw.value : raw;
+	if (typeof ttl === "number" && Number.isInteger(ttl) && ttl > 0) return ttl;
 }
 function summaryAdvice(data, identity, cwdInput, now) {
 	if (!isDict$2(data) || data.get("repo") !== identity) return void 0;
+	const schema = data.get("schema");
+	if (schema !== void 0 && schema !== 1) return void 0;
+	const ttl = summaryTtl(data);
+	if (ttl === void 0) return void 0;
 	const rawCount = data.get("count");
 	if (rawCount instanceof PyInt) return rawCount.value <= 0n ? void 0 : REFRESH_SUMMARY;
-	if (typeof rawCount !== "number" || rawCount <= 0) return void 0;
+	if (typeof rawCount !== "number" || rawCount < 0) return void 0;
 	const eligible = data.get("eligible");
-	if (!isList$1(eligible) || eligible.length !== rawCount) return REFRESH_SUMMARY;
+	if (!isList$1(eligible) || eligible.length !== rawCount) return rawCount === 0 ? void 0 : REFRESH_SUMMARY;
 	const inside = cwdMatches(eligible, cwdInput);
 	if (inside === void 0) return void 0;
 	const count = inside ? rawCount - 1 : rawCount;
-	if (count === 0) return void 0;
-	const fresh = isFreshSummary(data, now);
-	if (fresh === void 0) return void 0;
-	if (!fresh) return REFRESH_SUMMARY;
-	if (count > DEFAULT_ADVISE_OVER) return `${count} worktrees can be retired; from the repository checkout run orch.py worktrees --retire`;
+	const at = freshTimestamp(data, now, ttl);
+	if (at === false) return !data.has("ttl_seconds") && count > 0 ? REFRESH_SUMMARY : void 0;
+	if (at === void 0) return void 0;
+	return {
+		at,
+		advice: count > DEFAULT_ADVISE_OVER ? `${count} worktrees can be retired; from the repository checkout run orch.py worktrees --retire` : void 0
+	};
+}
+function mightHaveSummary(dir, prefix) {
+	try {
+		return readdirSync(dir).some((name) => name.startsWith(prefix));
+	} catch (error) {
+		return error.code !== "ENOENT";
+	}
+}
+function advisoryLocation(input, assetsDir, override) {
+	if (override === false) return void 0;
+	const env = input.env ?? process.env;
+	const home = env.HOME ?? "";
+	if (typeof override === "string" && override !== "") {
+		const fromHome = override === "~" || override.startsWith("~/");
+		if (fromHome && !isAbsolute(home)) return void 0;
+		const path = fromHome ? join$1(home, override.slice(1)) : resolve$2(assetsDir, override);
+		return {
+			path,
+			dir: dirname(path),
+			prefix: basename$1(path)
+		};
+	}
+	const xdg = env.XDG_STATE_HOME ?? "";
+	const state = isAbsolute(xdg) ? xdg : isAbsolute(home) ? join$1(home, ".local", "state") : "";
+	if (state === "") return void 0;
+	return {
+		path: void 0,
+		dir: join$1(state, "swarmready"),
+		prefix: ADVISORY_PREFIX
+	};
+}
+function loadAdvice(path, context, external, hasAlternative = false) {
+	try {
+		const loaded = readSummaryFile(path, external);
+		if (loaded.kind === "data") return summaryAdvice(loaded.value, context.identity, context.cwd, context.now);
+		return loaded.kind === "missing" && !external && context.hasRepo ? REFRESH_SUMMARY : void 0;
+	} catch (error) {
+		if ((external || hasAlternative) && deferralReason(error) !== void 0) return void 0;
+		throw error;
+	}
 }
 function readWorktreeAdvisory(input) {
+	const override = input.assets && preference$1(input.assets, "worktree_advisory_path");
+	if (override !== void 0 && override !== false && (typeof override !== "string" || override === "")) return "invalid preferences.worktree_advisory_path in assets.yaml. Set it to false or a file path";
 	const hasRepo = input.repo !== void 0 && input.repo !== "";
 	const resolvedAssets = resolvePath(resolve$2(input.cwd, plainPath$1(input.assetsPath)));
 	if (resolvedAssets === void 0) return void 0;
 	const assetsDir = dirname(resolvedAssets);
-	if (!hasRepo) try {
-		if (!readdirSync(assetsDir).some((name) => name.startsWith(SUMMARY_PREFIX))) return void 0;
-	} catch (error) {
-		if (error.code === "ENOENT") return void 0;
-	}
-	if (input.assets !== void 0 && preference$1(input.assets, "worktrees") !== void 0) deferNow$3("worktree preferences need Python");
-	if (input.policy !== void 0) {
-		let policy;
-		try {
-			policy = input.policy();
-		} catch (error) {
-			const reason = deferralReason(error);
-			if (reason !== void 0) deferNow$3(reason);
-			throw error;
-		}
-		if (policy.fields.has("Worktrees") || policy.invalidFields.has("Worktrees")) deferNow$3("repository policy overrides worktree options");
-	}
+	const advisory = advisoryLocation(input, assetsDir, override);
+	if (!hasRepo && !mightHaveSummary(assetsDir, SUMMARY_PREFIX) && (advisory === void 0 || !mightHaveSummary(advisory.dir, advisory.prefix))) return void 0;
+	checkSummaryPolicy(input);
 	const location = summaryLocation(input, assetsDir);
 	if (location === void 0) return void 0;
-	const loaded = readSummaryFile(location.path);
-	if (loaded.kind === "missing") return hasRepo ? REFRESH_SUMMARY : void 0;
-	if (loaded.kind === "invalid") return void 0;
-	return summaryAdvice(loaded.value, location.identity, input.cwd, input.now ?? Date.now() / 1e3);
+	return readSources(location, advisory, input, hasRepo);
 }
-var SUMMARY_PREFIX, SUMMARY_TTL_SECONDS, SUMMARY_MAX_BYTES, GIT_SECONDS, DEFAULT_MIN_IDLE_HOURS, DEFAULT_ADVISE_OVER, REFRESH_SUMMARY, utf8$5;
+function checkSummaryPolicy(input) {
+	if (input.assets !== void 0 && preference$1(input.assets, "worktrees") !== void 0) deferNow$3("worktree preferences need Python");
+	const policy = input.policy?.();
+	if (policy !== void 0 && (policy.fields.has("Worktrees") || policy.invalidFields.has("Worktrees"))) deferNow$3("repository policy overrides worktree options");
+}
+function readSources(location, advisory, input, hasRepo) {
+	const context = {
+		identity: location.identity,
+		cwd: input.cwd,
+		now: input.now ?? Date.now() / 1e3,
+		hasRepo
+	};
+	const extra = advisory && loadAdvice(advisory.path ?? join$1(advisory.dir, `${ADVISORY_PREFIX}${location.identity}.json`), context, true);
+	const external = typeof extra === "object" ? extra : void 0;
+	const local = loadAdvice(location.path, context, false, external !== void 0);
+	if (typeof local === "object") return external && external.at > local.at ? external.advice : local.advice;
+	return external ? external.advice : local;
+}
+var SUMMARY_PREFIX, ADVISORY_PREFIX, SUMMARY_TTL_SECONDS, SUMMARY_MAX_BYTES, GIT_SECONDS, DEFAULT_MIN_IDLE_HOURS, DEFAULT_ADVISE_OVER, REFRESH_SUMMARY, utf8$5;
 var init_worktree_summary = __esmMin((() => {
 	init_entry$23();
 	init_yaml();
@@ -50338,6 +50694,7 @@ var init_worktree_summary = __esmMin((() => {
 	init_types$4();
 	init_result$2();
 	SUMMARY_PREFIX = ".worktrees-";
+	ADVISORY_PREFIX = "worktree-advisory-";
 	SUMMARY_TTL_SECONDS = 3600;
 	SUMMARY_MAX_BYTES = 65536;
 	GIT_SECONDS = 2;
@@ -55155,31 +55512,6 @@ var init_round_commands = __esmMin((() => {
 	};
 }));
 
-// src/commands/landing/plain-ref.ts
-function prNum(v) {
-	if (typeof v !== "string" || v.length >= 64) return null;
-	const [l, s1] = [v.toLowerCase(), v.startsWith("#") ? 1 : 0];
-	const t = v.slice(l.length > 3 && l.startsWith("pr") && "-_# ".includes(l.charAt(2)) ? 3 : s1);
-	for (let i = 0; i < t.length; i += 1) if (t.charCodeAt(i) < 48 || t.charCodeAt(i) > 57) return null;
-	let z = 0;
-	while (z < t.length - 1 && t.charCodeAt(z) === 48) z += 1;
-	return t.length === 0 ? null : t.slice(z);
-}
-function isPlainRef(v) {
-	if (typeof v !== "string" || v === "" || v === "item" || ledgerRefKey$2(v) !== v) return false;
-	for (let i = 0; i < v.length; i += 1) if (badCh(v.charCodeAt(i))) return false;
-	const lo = `-${v.toLowerCase()}`;
-	if (v.length >= 64 || lo.startsWith("-pr--")) return false;
-	for (const k of FK) if (lo.includes(k)) return false;
-	return true;
-}
-var FK, badCh;
-var init_plain_ref = __esmMin((() => {
-	init_ledger_fields();
-	FK = "-pull- -pulls- -pull-requests- -merge-requests- -issues-".split(" ");
-	badCh = (c) => c <= 32 || c === 35 || c === 46 || c === 47 || c === 58 || c === 95;
-}));
-
 // src/commands/landing/queue.ts
 function pyStr(value) {
 	if (typeof value === "string") return value;
@@ -55922,6 +56254,7 @@ var init_entry$14 = __esmMin((() => {
 	init_review_exceptions();
 	init_provider_view();
 	init_emergency_grants();
+	init_plan_ref();
 }));
 
 // src/commands/landing/review-linked-gate.ts
@@ -76217,7 +76550,12 @@ function precheckDefer(ctx, p) {
 	try {
 		const entries = p.readReviewEntries(pol.ledgerPath);
 		if (pre.item !== null && oneCall(a)) p.linkedRecovery?.(probe, entries);
-		p.capLandingRecovery(probe, entries, () => void 0);
+		const quiet = () => void 0;
+		const cap = p.capLandingRecovery(probe, entries, quiet);
+		if (optStr$1(a, "plan_ref") !== void 0 && cap.stopped === null) {
+			const ev = p.reviewEvidence(probe, cap.recovery, quiet);
+			if (typeof ev !== "number") p.reviewApproval(probe, ev, cap.recovery, quiet);
+		}
 	} catch (err) {
 		if (err instanceof Defer) throw err;
 	}
@@ -76295,15 +76633,17 @@ function checkLanding(a, p) {
 		throw err;
 	}
 }
-function landCheckCmd$1(a, p) {
-	if (optStr$1(a, "plan_ref") !== void 0) throw new Defer("--plan-ref is not ported");
+function landCheckCmd$1(a, p, discover) {
 	const qc = queueConfirmationStop(a);
 	if (qc !== void 0) {
 		if (qc.action !== null) p.out(`action: ${qc.action}`);
 		return qc.rc;
 	}
 	if (a["status"] === true) return p.queueStatus(a);
-	if (a["plan"] === true) throw new Defer("land-check --plan is not ported");
+	if (a["plan"] === true) {
+		if (!discover) throw new Defer("land-check --plan needs a discovery reader");
+		return discover(a);
+	}
 	if (oneCall(a)) return landOneCall(a, p, (ns, emit) => checkLanding(ns, {
 		...p,
 		out: emit
@@ -81593,7 +81933,7 @@ function disjointLedgerRow(r, p, linked, base) {
 	for (const key of spells) if (block.spells.has(key)) return false;
 	return true;
 }
-function matchesRef(value, ref) {
+function matchesRef$1(value, ref) {
 	return value === ref || typeof value === "string" && TARGET.test(value) && TARGET.test(ref) && value.toLowerCase() === ref.toLowerCase();
 }
 function reviewOnlyForgeRef(a, ref) {
@@ -81700,7 +82040,7 @@ var init_complex_ref = __esmMin((() => {
 	ranged = (r) => COMMITS.some((k) => truthy$10(r[k]));
 	hygienic = (v) => typeof v === "string" && isAscii(v) && isPrintable(v) && !v.includes("%");
 	exactTarget = (a, r) => a["target"] === r && parseForgeItem(r) !== void 0;
-	badRef = (a, r) => reviewOnlyForgeRef(a, r) === void 0 && (!exactTarget(a, r) && (prNum(r) !== null || !isPlainRef(r)) || !matchesRef(optStr$1(a, "ref") ?? r, r));
+	badRef = (a, r) => reviewOnlyForgeRef(a, r) === void 0 && (!exactTarget(a, r) && (prNum(r) !== null || !isPlainRef(r)) || !matchesRef$1(optStr$1(a, "ref") ?? r, r));
 	hasStore = (e) => ((e ?? process.env)["AO_DAEMON_STATE_STORE"] ?? "").trim() !== "";
 	chainAdv = (assets) => preference$1(assets, "review.chain_plan") === "advisory";
 	FLAT_ITEM = pythonRegex(String.raw`^(?:github\.com-[A-Za-z0-9_.-]+|[A-Za-z0-9_]+)#[1-9][0-9]*\Z`);
@@ -81790,6 +82130,10 @@ function validLegacy(row, item, aliases) {
 		"carb_decision"
 	].some((k) => Object.hasOwn(row, k)) && !hasRangeDiff$1(row) && !truthy$10(row.delta_from) && !truthy$10(row.adjudication_ids) && !truthy$10(row.candidate_sha256) && !truthy$10(row.candidate_manifest_sha256) && !truthy$10(row.resolves) && row.role !== "implementer" && row.role !== "orchestrator";
 }
+function matchesRef(input, row, ref) {
+	if (input.planRef !== void 0 && ref === input.planRef) return aliasRepo(row.repo, input.aliases) === input.repo;
+	return ref === input.ref && matchesRow(row, input.names, input.aliases);
+}
 function landingRows(input) {
 	const matched = [];
 	const item = parseForgeItem(input.ref);
@@ -81807,7 +82151,7 @@ function landingRows(input) {
 		}
 		if (!(!input.holdOnly || matchesRow(row, input.trustedNames, input.aliases) || Object.hasOwn(row, "unexecuted") || !["clean", "nonblocking"].includes(reviewOutcome(row, input.options.max_rounds, input.options)))) continue;
 		const ref = input.legacy ? typeof row.ref === "string" ? cleanRef$5(row.ref) : null : row.ref;
-		if (matchesRow(row, input.names, input.aliases) && ref === input.ref) matched.push([[pos, ref], row]);
+		if (matchesRef(input, row, ref)) matched.push([[pos, ref], row]);
 	}
 	return validatedRounds(matched, input);
 }
@@ -82426,6 +82770,7 @@ function landingReviewEvidence(i) {
 			...p,
 			options,
 			legacyItem: p.legacyItem ? { ref: p.legacyItem.ref } : null,
+			planRef: p.planRef,
 			entries,
 			validate: p.required,
 			legacy: i.itemRef === null
@@ -83112,7 +83457,7 @@ function predicate(scope, entries) {
 		targetRunIds: [...runs]
 	});
 	return (row) => {
-		if (invalidates(row) || sharesCap(p, row)) return true;
+		if (invalidates(row) || sharesCap(p, row) || typeof a["plan_ref"] === "string" && !ALWAYS_IRRELEVANT_EVENTS.has(String(row.event))) return true;
 		if (!ALWAYS_IRRELEVANT_EVENTS.has(String(row.event))) {
 			const value = projectedValue(row);
 			if (!isDict$2(value)) return true;
@@ -83169,7 +83514,7 @@ function governanceSnapshot(path, env) {
 			}
 		},
 		persist: () => {
-			if (view && scope) persistGovernanceSummaries(view.pending, env);
+			if (view && scope && scope.a["plan"] !== true) persistGovernanceSummaries(view.pending, env);
 		},
 		invalidate,
 		ensureLoaded,
@@ -85968,7 +86313,7 @@ function entryCheck(a, p, git, env, cl, issues = [], later) {
 	};
 }
 function nodeReviewEvidence(rc, cr, em) {
-	const [{ lp: p, ledgerPath: lp }, pre, { a }] = [
+	const [{ lp: p, ledgerPath: lp }, pre, { a, planRef }] = [
 		rc.pol,
 		rc.pre,
 		rc
@@ -86006,7 +86351,8 @@ function nodeReviewEvidence(rc, cr, em) {
 		required,
 		signal,
 		attestation,
-		legacyItem
+		legacyItem,
+		planRef
 	};
 	const i2 = {
 		...i1,
@@ -86042,7 +86388,7 @@ function nodeReviewEvidence(rc, cr, em) {
 			landingReview: (rows, allow) => {
 				if (prepared && (rows.length > 0 || allow)) {
 					const check = entryCheck(a, p, rc.git, rc.o.env, false, prepared.state.linked_issues);
-					for (const [, raw] of entries()) check(reviewRow(raw, { allowFloat: true }));
+					for (const [, raw] of entries()) if (planRef === void 0 || raw.get("ref") !== planRef) check(reviewRow(raw, { allowFloat: true }));
 				}
 				return matchRange(rc, rows, allow);
 			},
@@ -87098,7 +87444,7 @@ function history$1(rc, emit) {
 		const event = raw.get("event");
 		if (event !== "review-round" && event !== "review-cap") continue;
 		observeClaim(emit, rc.pol.lp, raw, "cap");
-		if (aliasRepo(raw.get("repo"), aliases) !== repo || capRefKey(raw.get("ref")) !== key) continue;
+		if (aliasRepo(raw.get("repo"), aliases) !== repo || capRefKey(raw.get("ref")) !== key && (rc.planRef === void 0 || raw.get("ref") !== rc.planRef)) continue;
 		scoped.push([pos, reviewRow(raw)]);
 	}
 	return projectCapHistory(scoped, "cap adjudication history");
@@ -87350,11 +87696,70 @@ var init_cap_landing = __esmMin((() => {
 	some = (row) => Object.keys(row).length > 0;
 }));
 
+// src/commands/landing/plan-discovery.ts
+function planDiscovery(raw, p, gitAt) {
+	const a = { ...raw };
+	const emit = p.out;
+	if ([
+		"operation",
+		"receipt",
+		"clear_followup",
+		"entry"
+	].some((key) => given$4(a, key))) {
+		emit("action: rerun land-check --plan with preflight arguments");
+		return 1;
+	}
+	if (!named$10(a, "base") && !usesLandingForge(a)) throw new Defer("land-check --plan without an explicit range");
+	if (usesLandingForge(a) && !given$4(a, "plan_ref")) throw new Defer("land-check --plan forge input");
+	return p.withSnapshot(p.defaultLedgerPath(a), () => {
+		const pre = p.landingInputs(a, emit);
+		if (typeof pre === "number") return 1;
+		const policy = p.landingPolicy(a, pre, emit);
+		if (typeof policy === "number") return policy === 0 ? 0 : 1;
+		const { li, repoDir } = pre;
+		const git = gitAt(repoDir);
+		const status = git([
+			"status",
+			"--porcelain=v1",
+			"--untracked-files=no",
+			"--ignore-submodules=none"
+		]);
+		const [base, head] = [a["base"], a["head"]];
+		if (typeof base !== "string" || typeof head !== "string" || status.code !== 0 || status.text.trim() !== "" || li.targetTip !== null && li.targetTip !== base || git([
+			"merge-base",
+			"--is-ancestor",
+			base,
+			head
+		]).code !== 0) throw new Defer("land-check --plan checkout shape");
+		const ctx = [
+			a,
+			pre,
+			policy
+		];
+		p.precheck?.(ctx);
+		const entries = p.readReviewEntries(policy.ledgerPath);
+		const cap = p.capLandingRecovery(ctx, entries, () => void 0);
+		if (cap.stopped !== null || cap.recovery !== null || cap.final !== null) throw new Defer("land-check --plan cap recovery");
+		const ev = p.reviewEvidence(ctx, null, emit);
+		if (typeof ev === "number" || ev.ready.length === 0 || typeof p.reviewApproval(ctx, ev, null, emit) === "number") throw new Defer("land-check --plan review recovery");
+		formatReminders(projectLanding$1(0), [p.protocolReminder(a, policy, entries)], "advisory: ").forEach(emit);
+		const retry = landCheckCommand(pre.replay, ["--repo", repoDir], ["repo"]);
+		emit(`action: run ${retry} to verify landing`);
+		return 0;
+	});
+}
+var init_plan_discovery = __esmMin((() => {
+	init_report_text();
+	init_command();
+	init_compositor_report();
+}));
+
 // src/commands/landing/entry-p8.ts
 var init_entry_p8 = __esmMin((() => {
 	init_compositor();
 	init_compositor_report();
 	init_cap_landing();
+	init_plan_discovery();
 }));
 
 // src/commands/landing/tip-policy-fields.ts
@@ -87810,7 +88215,11 @@ function nodePreflightFacts(o, opts) {
 		};
 		const opt = { deadline: typeof dl === "number" ? dl : void 0 };
 		return {
-			read: (x) => nodeForgeCall(o, x, "read", null, opt),
+			read: (x) => {
+				const raw = nodeForgeCall(o, x, "read", null, opt);
+				if (optStr$1(a, "plan_ref") !== void 0) requirePlanProof(a, raw, git);
+				return raw;
+			},
 			hasForgeRepo: hasForgeRepo(o),
 			oneCallState: (x) => {
 				const [h, b, is] = githubOneCallState(adm, x, ad, opt);
@@ -88038,7 +88447,7 @@ function nodeCompositorPorts(o, opts = {}) {
 		};
 		const record = (result, rec = true) => {
 			gate.lastReason = result?.reason ?? null;
-			if (!rec || result && a["_revalidate_only"] === true) return;
+			if (!rec || a["plan"] === true || result && a["_revalidate_only"] === true) return;
 			const repo = result ? gate.repo ?? logRepo(o, root(), repoAliases$2(as.map)) : null;
 			const data = {
 				gate: id,
@@ -88104,6 +88513,7 @@ function nodeCompositorPorts(o, opts = {}) {
 			git,
 			exec,
 			recheck,
+			planRef: pol.binding?.label,
 			appendMC: opts.mergeChainAppend ?? defMC,
 			...entries ? { entries } : {}
 		};
@@ -88322,15 +88732,29 @@ function nodeCompositorPorts(o, opts = {}) {
 				...p1,
 				...p2
 			});
-			if ("rc" in res) return stopHold(a, pre.gate, res, "policy", emit);
+			if ("rc" in res) {
+				if (res.lastReason === "repo-identity" && named$10(a, "plan_ref")) defer$9("plan transfer ledger identity");
+				return stopHold(a, pre.gate, res, "policy", emit);
+			}
 			Object.assign(pre.gate, { repo: res.repo });
-			return {
+			const result = {
 				assets,
 				repo: res.repo,
 				ledgerPath,
 				lp: res,
 				parsed: policy
 			};
+			if (optStr$1(a, "plan_ref") !== void 0) {
+				if (prepared && given$4(prepared.state, "linked_issues")) defer$9("plan transfer live identity");
+				snap.ensureLoaded();
+				const binding = planBinding(a, res, snap.entries() ?? [], replay);
+				if (typeof binding === "string") {
+					emit(`action: ${binding}`);
+					return 3;
+				}
+				if (binding) result.binding = binding;
+			}
+			return { ...result };
 		},
 		precheck: (ctx) => {
 			const [a, pre, pol] = [
@@ -88366,7 +88790,7 @@ function nodeCompositorPorts(o, opts = {}) {
 					policy: { ...policy }
 				});
 			}
-			writer(pol.ledgerPath, pre).check();
+			if (a["plan"] !== true) writer(pol.ledgerPath, pre).check();
 			const git = nodeCheckoutGit(envO, pre.repoDir);
 			let alternate;
 			const later = (run) => {
@@ -88390,10 +88814,11 @@ function nodeCompositorPorts(o, opts = {}) {
 				check: (row) => {
 					checkSelection(row);
 					checkLegacy(row);
-					check(row);
+					if (!pol.binding || row.ref !== pol.binding.label) check(row);
 				},
 				checkNames,
 				checkRanges: (rows, entries) => {
+					if (pol.binding && typeof planBinding(a, pol.lp, entries, pre.replay) !== "object") defer$9("plan transfer ledger changed");
 					const rc = {
 						...ctxOf(ctx),
 						entries
@@ -88479,7 +88904,7 @@ function landCheckCmd(argv, opts) {
 		if (invalid !== void 0) return invalid;
 		return {
 			status: "handled",
-			exitCode: landCheckCmd$1({ ...p.namespace }, ports),
+			exitCode: landCheckCmd$1({ ...p.namespace }, ports, (a) => planDiscovery(a, ports, (root) => nodeCheckoutGit(env, root))),
 			stdout: lines.map((l) => `${l}\n`).join(""),
 			stderr: ""
 		};
