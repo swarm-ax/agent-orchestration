@@ -1,0 +1,140 @@
+// #617 Wave 6 RR-1: `review-round --help` and cross-project admission, each against orch.py.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { test } from "node:test";
+
+import { ALIAS_CANON, makeBox, makeRepo, NOW, runPython } from "./cra5a-fixtures.process.test.ts";
+import { runReviewRoundCommand } from "./review-round-cli.ts";
+
+const ORCH = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
+const repo = makeRepo({ remote: "https://github.com/acme/widget.git" });
+const base = repo.git("rev-parse", "HEAD~1");
+const head = repo.git("rev-parse", "HEAD");
+
+for (const flag of ["--help", "-h"]) {
+  void test(`review-round ${flag} prints argparse's help`, () => {
+    const { env } = makeBox();
+    const python = spawnSync("python3", ["-B", ORCH.pathname, "review-round", flag], {
+      cwd: repo.cwd,
+      env: { ...env, _AO_HANDED_OFF: "1" },
+      encoding: "utf8",
+    });
+    const result = runReviewRoundCommand([flag], { cwd: repo.cwd, env });
+    assert.deepEqual(result, {
+      status: "handled",
+      exitCode: python.status,
+      stdout: python.stdout,
+      stderr: python.stderr,
+    });
+    assert.equal(python.status, 0);
+  });
+}
+
+type Row = Record<string, unknown>;
+const foreign: Row = {
+  event: "review-round",
+  repo: "zzz",
+  ref: "item-7",
+  run_id: "r0",
+  role: "reviewer",
+  result: "clean",
+  ts: "2026-12-25T09:00:00+00:00",
+};
+const identity = (namespace: string): Row => ({
+  version: 1,
+  kind: "local",
+  namespace,
+  local_id: "item-7",
+});
+const jsonl = (rows: readonly Row[]): string => rows.map((r) => JSON.stringify(r) + "\n").join("");
+const written = (path: string): Row[] =>
+  readFileSync(path, "utf8")
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const { idempotency_key: _key, ...row } = JSON.parse(line) as Row;
+      return row;
+    });
+
+const modes = {
+  self: ["--self", "--run-id", "s1"],
+  round: ["--run-id", "x1", "--result", "clean"],
+  cap: ["--cap"],
+};
+const argv = (mode: readonly string[], assets: string, ledger: string): string[] => [
+  "--ref",
+  "item-7",
+  ...mode,
+  "--repo-dir",
+  repo.cwd,
+  "--assets",
+  assets,
+  "--ledger",
+  ledger,
+  "--now",
+  NOW,
+];
+
+const disjoint: Record<string, readonly Row[]> = {
+  "a foreign review round": [foreign],
+  "a foreign row with its own local identity": [{ ...foreign, ref_identity: identity("zzz") }],
+  "foreign rows of two projects": [
+    foreign,
+    { ...foreign, repo: "yyy", event: "select", role: "implementer" },
+  ],
+};
+for (const [name, rows] of Object.entries(disjoint)) {
+  for (const [mode, args] of Object.entries(modes)) {
+    void test(`${name} is admitted on ${mode} as Python admits it`, () => {
+      const box = makeBox("", jsonl(rows));
+      const python = runPython(repo.cwd, argv(args, box.assets, box.pyLedger), box.env);
+      const result = runReviewRoundCommand(argv(args, box.assets, box.tsLedger), {
+        cwd: repo.cwd,
+        env: box.env,
+      });
+      assert.equal(result.status, "handled", JSON.stringify(result));
+      assert.ok(result.status === "handled");
+      assert.equal(result.exitCode, python.rc);
+      // The cap refusal names the ledger it read, and each side has its own.
+      const own = (text: string) => text.replaceAll(/(py|ts)\.jsonl/g, "ledger.jsonl");
+      assert.equal(own(result.stdout), own(python.stdout));
+      assert.equal(result.stderr, "");
+      assert.deepEqual(written(box.tsLedger), written(box.pyLedger));
+    });
+  }
+}
+
+const { repo: _repo, ...nameless } = foreign;
+const held: Record<string, { row: Row; assets?: string }> = {
+  "no repo": { row: nameless },
+  "an empty repo": { row: { ...foreign, repo: " " } },
+  "commits of this checkout": { row: { ...foreign, base, head } },
+  "one commit": { row: { ...foreign, head } },
+  "a ref shadow": { row: { ...foreign, ref_shadow: [] } },
+  "an unknown field": { row: { ...foreign, obligation_id: "o" } },
+  "a review cap": { row: { ...foreign, event: "review-cap" } },
+  "a path-qualified repo": { row: { ...foreign, repo: "acme/widget" } },
+  "a repo differing in case": { row: { ...foreign, repo: "Widget" } },
+  "an identity of this project": { row: { ...foreign, ref_identity: identity("widget") } },
+  "an external identity": {
+    row: { ...foreign, ref_identity: { ...identity("zzz"), external: "unverified" } },
+  },
+  "an alias of another name": { row: { ...foreign, repo: "Canon" }, assets: ALIAS_CANON },
+};
+for (const [name, { row, assets = "" }] of Object.entries(held)) {
+  for (const [mode, args] of Object.entries(modes)) {
+    void test(`a same-ref row with ${name} stays Python's on ${mode}, before any write`, () => {
+      const box = makeBox(assets, jsonl([row]));
+      const before = readdirSync(dirname(box.tsLedger));
+      const result = runReviewRoundCommand(argv(args, box.assets, box.tsLedger), {
+        cwd: repo.cwd,
+        env: box.env,
+      });
+      assert.equal(result.status, "defer", JSON.stringify(result));
+      assert.equal(readFileSync(box.tsLedger, "utf8"), jsonl([row]));
+      assert.deepEqual(readdirSync(dirname(box.tsLedger)), before);
+    });
+  }
+}
