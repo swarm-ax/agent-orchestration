@@ -349,19 +349,19 @@ void test("immutable archive jsonl files are hardlinked and resync never mutates
       "resync replaced the file instead of mutating in place",
     );
     assert.equal(readFileSync(enArchive, "utf8"), '{"id":1}\n{"id":2}\n');
-    // ensureAgain also hardlinks immutable archive files
+    // ensureAgain copies archive files independently so later Python writes never mutate again
     ensureAgain(work);
     const agArchive = join(work.again.root, "config", archiveName);
     const agSegment = join(work.again.root, "config", segmentName);
-    assert.equal(
+    assert.notEqual(
       statSync(agArchive).ino,
       statSync(pyArchive).ino,
-      "again hardlinks .jsonl archive",
+      "again copies .jsonl archive independently",
     );
-    assert.equal(
+    assert.notEqual(
       statSync(agSegment).ino,
       statSync(pySegment).ino,
-      "again hardlinks rotated ledger.jsonl.archive-<digits>",
+      "again copies rotated ledger.jsonl.archive-<digits> independently",
     );
     removeWorkdir(work);
   }));
@@ -393,8 +393,8 @@ void test("workdir refuses copies exceeding AO_SCRATCH_MAX_BYTES", () =>
     }
   }));
 
-void test("ensureAgain re-checks AO_SCRATCH_MAX_BYTES for the third copy", () => {
-  const top = mkdtempSync(join(tmpdir(), "ao-twin-budget-again-"));
+void test("ensureAgain counts unique inodes when split archive files occupy separate inodes", () => {
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-budget-inodes-"));
   const saved = process.env["AO_SCRATCH_MAX_BYTES"];
   try {
     const real = { config: join(top, "config"), state: join(top, "state") };
@@ -402,10 +402,15 @@ void test("ensureAgain re-checks AO_SCRATCH_MAX_BYTES for the third copy", () =>
     mkdirSync(real.config);
     mkdirSync(real.state);
     mkdirSync(scratch);
-    writeFileSync(join(real.config, "data.bin"), "x".repeat(70));
+    const archiveName = "ledger.jsonl.archive-2026122800000001";
+    writeFileSync(join(real.config, archiveName), "z".repeat(100));
     process.env["AO_SCRATCH_MAX_BYTES"] = "150";
     const work = workdir(real, scratch);
     try {
+      // Split the hardlink into two independent 100 B inodes (200 B total on disk/RAM).
+      const engineArchive = join(work.engine.root, "config", archiveName);
+      rmSync(engineArchive);
+      writeFileSync(engineArchive, "z".repeat(100));
       assert.throws(
         () => ensureAgain(work),
         /error: scratch needs .* more than the limit of .* action:/u,

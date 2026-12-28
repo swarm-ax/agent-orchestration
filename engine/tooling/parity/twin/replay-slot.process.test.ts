@@ -559,3 +559,219 @@ process.stdout.write(JSON.stringify({deferred:false,exit:0,stdout:out,stderr:""}
     rmSync(top, { recursive: true, force: true });
   }
 });
+
+void test("external edits to real config between calls never leak into retry", () => {
+  if (!bwrapWorks()) return;
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-host-edit-"));
+  try {
+    const home = join(top, "home");
+    const real = {
+      config: join(home, ".config", "agent-orchestration"),
+      state: join(home, ".local", "state", "agent-orchestration"),
+    };
+    mkdirSync(real.config, { recursive: true });
+    mkdirSync(real.state, { recursive: true });
+    writeFileSync(join(real.config, "assets.yaml"), ASSETS);
+    const work = join(home, "work");
+    const scratch = join(top, "scratch");
+    mkdirSync(work);
+    mkdirSync(scratch);
+    const orch = join(top, "note3.py");
+    const engine = join(top, "note3.mjs");
+    writeFileSync(
+      orch,
+      `import os, sys, time
+if sys.argv[1:] in (["seed", "--now"], ["note", "--now"]):
+    sys.exit("error: unrecognized arguments: --now")
+with open(os.path.expanduser("~/.config/agent-orchestration/notes.jsonl"), "a") as f:
+    f.write(sys.argv[1] + "\\n")
+if sys.argv[1] == "seed":
+    print("seeded")
+else:
+    digits = 6 if os.environ["TMPDIR"].endswith("again.tmp") else 5
+    print("%.*f" % (digits, time.time()))
+`,
+    );
+    writeFileSync(
+      engine,
+      `import { appendFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+const [cmd] = JSON.parse(process.argv[2]);
+appendFileSync(join(homedir(), ".config/agent-orchestration/notes.jsonl"), cmd + "\\n");
+const out = cmd === "seed" ? "seeded\\n" : (Date.now()/1000).toFixed(6)+"\\n";
+process.stdout.write(JSON.stringify({deferred:false,exit:0,stdout:out,stderr:""}));
+`,
+    );
+    const rows = replay(
+      [
+        { argv: ["seed"], cwd: work },
+        { argv: ["note"], cwd: work },
+      ],
+      {
+        real,
+        env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, LANG: "C.UTF-8" },
+        now: "2026-12-24T12:00:00+00:00",
+        scratch,
+        orch,
+        engine: [process.execPath, engine],
+        progress: (done) => {
+          if (done === 1) writeFileSync(join(real.config, "external.txt"), "host-edit\n");
+        },
+      },
+    );
+    assert.equal(rows[0]?.verdict, "answered equal");
+    assert.equal(rows[1]?.reran, true);
+    assert.equal(rows[1].verdict, "not reproducible");
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+});
+
+void test("engine-only atomic replacement of a hardlinked archive does not trigger false ctimeNs divergence", () => {
+  if (!bwrapWorks()) return;
+  for (const chain of [false, true]) {
+    const top = mkdtempSync(join(tmpdir(), `ao-twin-eng-replace-${String(chain)}-`));
+    try {
+      const home = join(top, "home");
+      const real = {
+        config: join(home, ".config", "agent-orchestration"),
+        state: join(home, ".local", "state", "agent-orchestration"),
+      };
+      mkdirSync(real.config, { recursive: true });
+      mkdirSync(real.state, { recursive: true });
+      writeFileSync(join(real.config, "assets.yaml"), ASSETS);
+      writeFileSync(join(real.config, "ledger.jsonl.archive-2026122800000001"), '{"a":1}\n');
+      const work = join(home, "work");
+      const scratch = join(top, "scratch");
+      mkdirSync(work);
+      mkdirSync(scratch);
+      const orch = join(top, "noop.py");
+      const engine = join(top, "unlink.mjs");
+      writeFileSync(
+        orch,
+        `import sys
+if sys.argv[1:] == ["touch", "--now"]:
+    sys.exit("error: unrecognized arguments: --now")
+print("ok")
+`,
+      );
+      writeFileSync(
+        engine,
+        `import { chmodSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+const p = join(homedir(), ".config/agent-orchestration/ledger.jsonl.archive-2026122800000001");
+const st = statSync(p);
+const tmp = p + ".tmp";
+writeFileSync(tmp, readFileSync(p));
+chmodSync(tmp, st.mode & 0o777);
+utimesSync(tmp, st.atime, st.mtime);
+renameSync(tmp, p);
+process.stdout.write(JSON.stringify({deferred:false,exit:0,stdout:"ok\\n",stderr:""}));
+`,
+      );
+      const rows = replay([{ argv: ["touch"], cwd: work }], {
+        real,
+        env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, LANG: "C.UTF-8" },
+        now: "2026-12-24T12:00:00+00:00",
+        scratch,
+        orch,
+        engine: [process.execPath, engine],
+        chain,
+      });
+      assert.equal(
+        rows[0]?.differences.some(
+          (d) =>
+            d.where === "tree" &&
+            d.path === "config/ledger.jsonl.archive-2026122800000001" &&
+            d.what === "content",
+        ),
+        false,
+        `chain=${String(chain)} must not flag surviving link ctimeNs bump as archive content mutation`,
+      );
+    } finally {
+      rmSync(top, { recursive: true, force: true });
+    }
+  }
+});
+
+void test("bilateral replace then ensureAgain then in-place Python write does not mutate again", () => {
+  if (!bwrapWorks()) return;
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-again-isolated-"));
+  try {
+    const home = join(top, "home");
+    const real = {
+      config: join(home, ".config", "agent-orchestration"),
+      state: join(home, ".local", "state", "agent-orchestration"),
+    };
+    mkdirSync(real.config, { recursive: true });
+    mkdirSync(real.state, { recursive: true });
+    writeFileSync(join(real.config, "assets.yaml"), ASSETS);
+    writeFileSync(join(real.config, "ledger.jsonl.archive-2026122800000001"), '{"a":1}\n');
+    const work = join(home, "work");
+    const scratch = join(top, "scratch");
+    mkdirSync(work);
+    mkdirSync(scratch);
+    const orch = join(top, "iso.py");
+    const engine = join(top, "iso.mjs");
+    writeFileSync(
+      orch,
+      `import os, sys, time
+if sys.argv[1:] in (["replace", "--now"], ["write", "--now"]):
+    sys.exit("error: unrecognized arguments: --now")
+p = os.path.expanduser("~/.config/agent-orchestration/ledger.jsonl.archive-2026122800000001")
+if sys.argv[1] == "replace":
+    tmp = p + ".tmp"
+    with open(tmp, "w") as f:
+        f.write('{"a":2}\\n')
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, p)
+    print("ok")
+else:
+    with open(p, "a") as f:
+        f.write('{"a":3}\\n')
+    digits = 6 if os.environ["TMPDIR"].endswith("again.tmp") else 5
+    print("%.*f" % (digits, time.time()))
+`,
+    );
+    writeFileSync(
+      engine,
+      `import { appendFileSync, chmodSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+const [cmd] = JSON.parse(process.argv[2]);
+const p = join(homedir(), ".config/agent-orchestration/ledger.jsonl.archive-2026122800000001");
+if (cmd === "replace") {
+  const tmp = p + ".tmp";
+  writeFileSync(tmp, '{"a":2}\\n');
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, p);
+  process.stdout.write(JSON.stringify({deferred:false,exit:0,stdout:"ok\\n",stderr:""}));
+} else {
+  appendFileSync(p, '{"a":3}\\n');
+  process.stdout.write(JSON.stringify({deferred:false,exit:0,stdout:(Date.now()/1000).toFixed(6)+"\\n",stderr:""}));
+}
+`,
+    );
+    const rows = replay(
+      [
+        { argv: ["replace"], cwd: work },
+        { argv: ["write"], cwd: work },
+      ],
+      {
+        real,
+        env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, LANG: "C.UTF-8" },
+        now: "2026-12-24T12:00:00+00:00",
+        scratch,
+        orch,
+        engine: [process.execPath, engine],
+      },
+    );
+    assert.equal(rows[0]?.verdict, "answered equal");
+    assert.equal(rows[1]?.reran, true);
+    assert.equal(rows[1].verdict, "not reproducible");
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+});

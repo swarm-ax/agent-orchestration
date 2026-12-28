@@ -30,7 +30,6 @@ export interface ArchiveStamp {
   readonly ino: bigint;
   readonly size: bigint;
   readonly mtimeNs: bigint;
-  readonly ctimeNs: bigint;
 }
 
 export interface Workdir {
@@ -112,6 +111,29 @@ function copyWithArchiveLinks(from: string, to: string, shared: Set<string>, bas
   copied(from, to);
 }
 
+/** Sums bytes of unique regular-file inodes (`dev:ino`) across `roots` using raw Buffer paths. */
+function uniqueInodeBytes(roots: readonly string[]): number {
+  const seen = new Set<string>();
+  let total = 0;
+  const walk = (path: Buffer): void => {
+    const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (stat === undefined || stat.isSymbolicLink()) return;
+    if (stat.isDirectory()) {
+      for (const entry of readdirSync(path, { encoding: "buffer" })) {
+        walk(Buffer.concat([path, SLASH, entry]));
+      }
+      return;
+    }
+    if (!stat.isFile()) return;
+    const key = `${stat.dev}:${stat.ino}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    total += Number(stat.size);
+  };
+  for (const root of roots) walk(Buffer.from(root));
+  return total;
+}
+
 /** Sums regular file bytes using raw Buffer paths so non-UTF-8 names are always counted. When a
  *  directory contains a non-UTF-8 entry (triggering the `cp -a` fallback), archives inside it are
  *  counted at full size rather than discounted as hardlinked. */
@@ -157,7 +179,8 @@ function checkScratchBudget(real: Real, scratch: string): void {
   checkBudget(estimate, scratch);
 }
 
-/** Captures `(ino, size, mtimeNs, ctimeNs)` for every hardlinked archive file under `work.python.root`. */
+/** Captures `(ino, size, mtimeNs)` for every hardlinked archive file under `work.python.root`.
+ *  `ctimeNs` is excluded because unlinking the peer hardlink bumps `ctimeNs` without altering bytes. */
 export function archiveStamps(work: Workdir): Map<string, ArchiveStamp> {
   const stamps = new Map<string, ArchiveStamp>();
   for (const rel of work.sharedArchives) {
@@ -167,15 +190,14 @@ export function archiveStamps(work: Workdir): Map<string, ArchiveStamp> {
       ino: stat.ino,
       size: stat.size,
       mtimeNs: stat.mtimeNs,
-      ctimeNs: stat.ctimeNs,
     });
   }
   return stamps;
 }
 
-/** Returns hardlinked archive paths mutated in place (same inode, changed stat) between `before`
- *  and `after`. Paths replaced with a new inode or removed are deleted from `shared` so future
- *  writes onto independent inodes are not misreported as shared mutations. */
+/** Returns hardlinked archive paths mutated in place (same inode, changed size/mtimeNs) between
+ *  `before` and `after`. Paths replaced with a new inode or removed are deleted from `shared` so
+ *  future writes onto independent inodes are not misreported as shared mutations. */
 export function changedSharedArchives(
   before: ReadonlyMap<string, ArchiveStamp>,
   after: ReadonlyMap<string, ArchiveStamp>,
@@ -188,7 +210,7 @@ export function changedSharedArchives(
       shared?.delete(rel);
       continue;
     }
-    if (next.size !== prev.size || next.mtimeNs !== prev.mtimeNs || next.ctimeNs !== prev.ctimeNs) {
+    if (next.size !== prev.size || next.mtimeNs !== prev.mtimeNs) {
       changed.push(rel);
     }
   }
@@ -241,29 +263,27 @@ export function workdir(real: Real, scratch: string): Workdir {
 }
 
 /** Materializes `work.again` lazily from `source` (defaults to `work.python.root`), re-checking
- *  `AO_SCRATCH_MAX_BYTES` and hardlinking immutable archive files unless `real` is provided (in
- *  which case `real.config`/`real.state` are copied without hardlinking into the host folders). */
-export function ensureAgain(work: Workdir, source = work.python.root, real?: Real): Copy {
+ *  `AO_SCRATCH_MAX_BYTES` against unique inodes and copying independently so later Python writes
+ *  can never mutate `again`. */
+export function ensureAgain(work: Workdir, source = work.python.root): Copy {
   if (existsSync(work.again.root)) return work.again;
-  const fromConfig = real?.config ?? join(source, "config");
-  const fromState = real?.state ?? join(source, "state");
+  const fromConfig = join(source, "config");
+  const fromState = join(source, "state");
   const estimate =
-    sizeOf(work.python.root, true) +
-    sizeOf(join(work.engine.root, "config"), false) +
-    sizeOf(join(work.engine.root, "state"), true) +
-    sizeOf(fromConfig, real !== undefined) +
-    sizeOf(fromState, true);
+    uniqueInodeBytes([work.python.root, work.engine.root]) +
+    uniqueInodeBytes([fromConfig, fromState]);
   checkBudget(estimate, dirname(work.root));
   mkdirSync(work.again.tmp, { recursive: true });
   mkdirSync(work.again.root);
-  if (real !== undefined) {
-    copied(real.config, join(work.again.root, "config"));
-    copied(real.state, join(work.again.root, "state"));
-  } else {
-    copyWithArchiveLinks(fromConfig, join(work.again.root, "config"), new Set(), "config");
-    copied(fromState, join(work.again.root, "state"));
-  }
+  copied(fromConfig, join(work.again.root, "config"));
+  copied(fromState, join(work.again.root, "state"));
   return work.again;
+}
+
+/** Removes the lazily created `work.again` copy when a call did not need it. */
+export function dropAgain(work: Workdir): void {
+  rmSync(work.again.root, { recursive: true, force: true });
+  rmSync(work.again.tmp, { recursive: true, force: true });
 }
 
 export function removeWorkdir(work: Workdir): void {
