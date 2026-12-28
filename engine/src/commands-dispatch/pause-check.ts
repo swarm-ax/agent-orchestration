@@ -104,7 +104,9 @@ function mayHold(
     const other = CANONICAL.exec(key)?.[1];
     // A row carries a ref record when it spells the record's number too.
     if (other === undefined) return !simpleLabel || spelled(key) || rows.length > 0;
-    return other === number || rows.some((row) => spells(other).test(row));
+    return (
+      other === number || (!local && rows.length > 0) || rows.some((row) => spells(other).test(row))
+    );
   });
 }
 
