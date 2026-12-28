@@ -1885,6 +1885,7 @@
       "handback.txt"
     ],
     "expect": "handled",
+    "exitCode": 1,
     "stage": 3
   },
   {
