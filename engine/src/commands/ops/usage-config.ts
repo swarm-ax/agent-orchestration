@@ -146,7 +146,15 @@ export function emptyExport(cwd: string, input: string, limit: number): void {
 /** Only T3 mapping files with no threads (no explicit IDs or windows) skip session scanning. */
 export function emptyMapFrom(cwd: string, args: readonly string[], limit: number): void {
   if (args.length !== 2 || args[0] !== "t3") deferNow("--map-from needs Python");
-  const bytes = readPlain(fromCwd(cwd, args[1] ?? ""), Math.min(limit, 512));
+  const target = args[1] ?? "";
+  if (
+    target === "" ||
+    target.startsWith("~") ||
+    target.endsWith("/") ||
+    target.split("/").includes("..")
+  )
+    deferNow("--map-from path needs Python");
+  const bytes = readPlain(fromCwd(cwd, target), Math.min(limit, 512));
   if (bytes === undefined) deferNow("--map-from file is missing");
   let parsed: unknown;
   try {

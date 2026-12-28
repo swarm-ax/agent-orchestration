@@ -235,6 +235,26 @@ const deferred: Scenario[] = [
   ...[["--since", "2026-12-01T00:00:00Z"], ["--skip-incomplete"], ["--map-from", "x"]].map(
     (args) => ({ name: args.join(" "), files: session(request("a")), args: [...BASE, ...args] }),
   ),
+  ...["--ref", "--model"].map((flag) => ({
+    name: `conflicting bulk flag ${flag} with empty value on existing ledger`,
+    files: {
+      "work/sessions/notes.txt": "",
+      [LEDGER]: "",
+      "home/.local/state/agent-orchestration/host-id": "0123456789abcdef\n",
+    },
+    args: [...BASE, "--sessions", "sessions", flag, ""],
+  })),
+  {
+    name: "--map-from t3 with tilde path on existing ledger",
+    files: {
+      "work/sessions/notes.txt": "",
+      "work/~/export.json": '{"threads":[]}',
+      "home/export.json": '{"threads":[{"threadId":"t1"}]}',
+      [LEDGER]: "",
+      "home/.local/state/agent-orchestration/host-id": "0123456789abcdef\n",
+    },
+    args: [...BASE, "--sessions", "sessions", "--map-from", "t3", "~/export.json"],
+  },
   ...["~/x", "in/", "in/../in", "missing"].map((path) => ({
     name: `sessions ${path}`,
     files: { "work/in/s.jsonl": request("a") },

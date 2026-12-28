@@ -132,6 +132,8 @@ function written(run: () => SelectionResult): SelectionResult {
 const BULK_CONFLICT = words(
   "--run-id --role --ref --model --estimate --quality --refresh --refresh-from",
 );
+/** Python checks these with truthiness rather than `is not None`, so `""` does not conflict. */
+const TRUTHY_BULK_CONFLICT = words("--role --ref --model --estimate --quality");
 
 /** Pulls `--map-from HARNESS FILE...` out before `parseArgs`, deferring forms it cannot validate. */
 function takeMapFrom(argv: readonly string[]): {
@@ -167,6 +169,8 @@ function recordSessions(
   // directory or host-id and reads the ledger before iterating bulk_entries.
   if (given.some((name) => BULK_CONFLICT.includes(name))) {
     if (source === "t3") deferNow("bulk options need Python");
+    if (TRUTHY_BULK_CONFLICT.some((name) => flags.get(name) === ""))
+      deferNow("empty bulk option needs Python");
     requirePlainPaths(flags, ctx);
     const space = workspace(flags, ctx, assetsArg, false);
     requireExistingSingleLedger(space.ledger, ctx.env);
