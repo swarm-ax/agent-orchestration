@@ -202,9 +202,12 @@ function compareCodePoints(left: string, right: string): number {
 }
 
 function rolloutThreadId(name: string): string {
-  const stem = name.slice(ROLLOUT_PREFIX.length, -ROLLOUT_SUFFIX.length);
+  const stem = name.slice(ROLLOUT_PREFIX.length);
   const rest = Array.from(stem).slice(20).join("");
-  return rest.split("_", 1)[0] ?? "";
+  const withoutSuffix = rest.endsWith(ROLLOUT_SUFFIX)
+    ? rest.slice(0, -ROLLOUT_SUFFIX.length)
+    : rest;
+  return withoutSuffix.split("_", 1)[0] ?? "";
 }
 
 function addRealFile(files: Set<string>, path: string, accessReason: string): void {

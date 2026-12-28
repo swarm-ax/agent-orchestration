@@ -110,6 +110,16 @@ await runCases([
     },
   ),
   tick(
+    "Codex slices the rollout filename before removing its suffix",
+    ["--plans-dir", "p", "--from", "codex", "sessions"],
+    {
+      files: {
+        "p/plan.md": activePlan.replace(threadId, "jsonl"),
+        "sessions/rollout-1234567890123456789.jsonl": completed.replace(threadId, "jsonl"),
+      },
+    },
+  ),
+  tick(
     "Codex symlinked rollout in sessions defers",
     ["--plans-dir", "p", "--from", "codex", "sessions"],
     {
