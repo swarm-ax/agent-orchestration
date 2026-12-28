@@ -287,6 +287,12 @@ class Reader {
   }
 }
 
+/** `json.JSONDecoder().raw_decode(text)`: one value at the start of `text`, and where it ends. */
+export function pyJsonRawDecode(text: string): readonly [PyJson, number] {
+  const reader = new Reader(text, false, false);
+  return [reader.value(0), reader.at];
+}
+
 /**
  * `json.loads(text)`, or with `unique` `json.loads(text, object_pairs_hook=_no_dup_pairs)`. Throws
  * `JsonDecodeError` or `DupKeyError` where Python raises; deep nesting defers, and so do integers

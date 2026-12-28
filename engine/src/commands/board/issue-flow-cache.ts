@@ -1,0 +1,60 @@
+// `_read_forge_cache` and `_observation`: what the forge cache says about a repository's flow.
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+import { strictUtf8 } from "../../backlog/source-json.ts";
+import { JsonDecodeError } from "../landing/forge/errors.ts";
+import { isDict, pyJsonLoads, type PyJson, type PyObject } from "../landing/forge/py-json.ts";
+import { Defer } from "../review/report-text.ts";
+import { deferNow } from "../shared/result.ts";
+import { realPathOf } from "../shared/sandbox.ts";
+import { stampMicros } from "./issue-flow-summary.ts";
+
+const CACHE_KEY = "_board_issue_flow";
+const FAILURE_BACKOFF_SECONDS = 60;
+const asDict = (value: PyJson | undefined): PyObject => (isDict(value) ? value : new Map());
+
+export function cachedFlows(assetsPath: string): PyObject {
+  const path = join(dirname(realPathOf(assetsPath)), ".forge-states.json");
+  let text: string;
+  try {
+    text = strictUtf8(readFileSync(path));
+  } catch {
+    return new Map();
+  }
+  try {
+    return asDict(asDict(pyJsonLoads(text)).get(CACHE_KEY));
+  } catch (error) {
+    if (error instanceof JsonDecodeError) return new Map();
+    if (error instanceof Defer) deferNow(error.message);
+    throw error;
+  }
+}
+
+export type Observation = {
+  now: number;
+  forgeCacheTtlSeconds: number;
+  reconcile: boolean;
+  forgeAdapter?: string | undefined;
+};
+
+export function observation(
+  cached: PyObject,
+  query: Observation,
+  days: number,
+): PyObject | undefined {
+  const stamp = stampMicros(cached.get("ts"));
+  const age = stamp === undefined ? undefined : (query.now - stamp) / 1e6;
+  const fresh = (limit: number): boolean => age !== undefined && age >= 0 && age < limit;
+  const summary = cached.get("summary");
+  const coverage = cached.get("days");
+  const covered = typeof coverage === "number" && coverage >= days;
+  if (fresh(query.forgeCacheTtlSeconds) && covered && isDict(summary)) return summary;
+  if (!query.reconcile) return undefined;
+  const failed =
+    cached.get("failed") === true &&
+    (cached.get("adapter") ?? null) === (query.forgeAdapter ?? null);
+  if (failed && fresh(Math.min(query.forgeCacheTtlSeconds, FAILURE_BACKOFF_SECONDS)))
+    return undefined;
+  return deferNow("a live issue flow fetch needs Python");
+}
