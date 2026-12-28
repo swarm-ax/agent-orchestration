@@ -224,7 +224,39 @@ for (const { args, expect, exitCode, stage, freshHost = false } of forms) {
     if (exitCode !== undefined) assert.equal(result.exitCode, exitCode);
     const actual = refusal(engine.outcome) ? "handled: refusal" : "handled";
     assert.equal(expect, actual, "the engine's answer changed kind; flip its row");
-    assert.deepEqual(comparable(engine, true), comparable(python(command, argv, freshHost), true));
+    const actualRun = comparable(engine, true);
+    const expectedRun = comparable(python(command, argv, freshHost), true);
+    if (
+      command === "history" &&
+      argv.includes("--models") &&
+      argv.includes("--json") &&
+      !argv.includes("--now")
+    ) {
+      assert.equal(actualRun.outcome.code, expectedRun.outcome.code);
+      assert.equal(actualRun.outcome.stderr, expectedRun.outcome.stderr);
+      assert.deepEqual(actualRun.files, expectedRun.files);
+      const got = JSON.parse(actualRun.outcome.stdout) as {
+        strata: Array<Record<string, unknown>>;
+      } & Record<string, unknown>;
+      const want = JSON.parse(expectedRun.outcome.stdout) as {
+        strata: Array<Record<string, unknown>>;
+      } & Record<string, unknown>;
+      assert.equal(got.strata.length, want.strata.length);
+      for (const [index, row] of got.strata.entries()) {
+        const ref = want.strata[index];
+        assert.ok(ref !== undefined);
+        assert.equal(typeof row.n_eff, "number");
+        assert.equal(typeof ref.n_eff, "number");
+        assert.ok(
+          Math.abs((row.n_eff as number) - (ref.n_eff as number)) <= 1e-4,
+          `n_eff drift ${String(row.n_eff)} vs ${String(ref.n_eff)}`,
+        );
+        row.n_eff = ref.n_eff;
+      }
+      assert.deepEqual(got, want);
+      return;
+    }
+    assert.deepEqual(actualRun, expectedRun);
   });
 }
 

@@ -32,16 +32,18 @@ function checkModelInputs(input: LedgerEnv & { env: NonNullable<LedgerEnv["env"]
 }
 
 /**
- * The ledger whose strata are printed natively. JSON prints full floats that move with the clock,
- * so only the rounded text is answered; without caches the event view keeps its own refusals.
+ * The ledger whose strata are printed natively. Pinned `--now` is left to Python for strata
+ * views; without caches the event view keeps its own refusals.
  */
 function strataLedger(flags: Flags, ledger: string, cache: boolean): string | undefined {
   const plain = [...flags.keys()].every((flag) =>
-    ["--models", "--assets", "--role"].includes(flag),
+    ["--models", "--assets", "--role", "--json"].includes(flag),
   );
   const real = cache && plain ? located(ledger, fail) : undefined;
   return real !== undefined && named(real, fail) !== undefined ? real : undefined;
 }
+
+const utcNow = (): string => new Date().toISOString().slice(0, 19) + "+00:00";
 
 export function modelView(flags: Flags, defaults: LedgerEnv, board = false): LedgerCommandResult {
   const input = { ...defaults, assetsPath: text(flags, "--assets") || defaults.assetsPath };
@@ -55,14 +57,13 @@ export function modelView(flags: Flags, defaults: LedgerEnv, board = false): Led
   )
     deferNow("assets path needs Python");
   if (BESIDE_MODELS.some((name) => flags.has(name))) deferNow("this models view needs Python");
-  const asOf = flags.has("--now") ? utcStamp(text(flags, "--now")) : undefined;
   const json = flags.has("--json");
+  const asOf = flags.has("--now") ? utcStamp(text(flags, "--now")) : json ? utcNow() : undefined;
   const role = text(flags, "--role");
   if (role !== "" && role !== "implementer") {
     if (json) deferNow("JSON refusals are Python's");
     refuse("use --role implementer with --models; use history --by model,effort for other roles");
   }
-  if (json && asOf === undefined) deferNow("wall clock stamp");
   const path = resolve(cwd, assetsPath);
   let events: string[] = [];
   if (env === undefined) {
@@ -74,7 +75,8 @@ export function modelView(flags: Flags, defaults: LedgerEnv, board = false): Led
     const ledger = join(dirname(path), "ledger.jsonl");
     const cache = env.AO_LEDGER_CACHE !== "0";
     const real = strataLedger(flags, ledger, cache);
-    if (real !== undefined) return handled(0, modelStrata({ ...input, env }, real, board));
+    if (real !== undefined)
+      return handled(0, modelStrata({ ...input, env }, real, board, json, asOf));
     events = modelEvents(ledger, cache, asOf);
   }
   return handled(

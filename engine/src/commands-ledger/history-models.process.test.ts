@@ -1,4 +1,15 @@
-import { testHistory, type Setup } from "../../tooling/parity/history-fixture.ts";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import test from "node:test";
+
+import {
+  environment,
+  inBox,
+  orch,
+  testHistory,
+  type Setup,
+} from "../../tooling/parity/history-fixture.ts";
+import { runLedgerCommand } from "./entry.ts";
 
 const line = (row: Record<string, unknown>): string => JSON.stringify(row) + "\n";
 const ARCHIVE = "ledger.jsonl.archive-0000000000000001";
@@ -207,10 +218,39 @@ await testHistory(
     ],
     ["models with quality events", ["--models", "--quality-events"], {}],
     ["models all", ["--models", "--all"], {}],
-    ["models json without now", ["--models", "--json"], {}],
     ["models json refusal", ["--models", "--json", "--role", "reviewer"], {}],
     // The UTC instant is in year 10000, where Python raises OverflowError.
     ["models past year 9999", ["--models", "--now", "9999-12-31T23:59:59-00:01"], {}],
     ["models json past year 9999", ["--models", "--json", "--now=9999-12-31T23:59:59-00:01"], {}],
   ],
 );
+
+void test("history answers: models json without now", () => {
+  inBox({}, (home, work, assetsPath) => {
+    const env = environment(home, assetsPath);
+    const start = Math.floor(Date.now() / 1000) * 1000;
+    const actual = runLedgerCommand("history", ["--models", "--json"], {
+      cwd: work,
+      assetsPath,
+      env,
+    });
+    const end = Date.now();
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.equal(actual.exitCode, 0);
+    assert.equal(actual.stderr, "");
+    const expected = spawnSync("python3", ["-I", orch, "history", "--models", "--json"], {
+      cwd: work,
+      env,
+      encoding: "utf8",
+    });
+    assert.equal(expected.status, 0);
+    assert.equal(expected.stderr, "");
+    const got = JSON.parse(actual.stdout) as { as_of: string } & Record<string, unknown>;
+    const want = JSON.parse(expected.stdout) as { as_of: string } & Record<string, unknown>;
+    const gotMs = Date.parse(got.as_of);
+    assert.ok(gotMs >= start && gotMs <= end, `as_of ${got.as_of} outside [${start}, ${end}]`);
+    assert.ok(got.as_of.endsWith("+00:00"));
+    got.as_of = want.as_of;
+    assert.deepEqual(got, want);
+  });
+});
