@@ -213,7 +213,6 @@ class PullRequestLifecycle(unittest.TestCase):
             "needs.ts-unit-and-gates.result": unit_result,
             "needs.ts-unit-and-gates.outputs.process_shards": process_shards,
             "needs.native-selection.outputs.run_host": "true",
-            "needs.native-selection.outputs.run_cross": "true",
             "needs.concurrency.result": "failure",
         }
 
@@ -221,7 +220,7 @@ class PullRequestLifecycle(unittest.TestCase):
         expected_ready_pr = {
             "validate": {"validate"},
             "typescript": {"ts-selection", "ts-unit-and-gates", "ts-bridge", "ts-process", "typescript"},
-            "native-engine": {"native-selection", "native-linux-host", "native-linux-cross", "native"},
+            "native-engine": {"native-selection", "native-linux-host", "native"},
             "concurrency": {"concurrency"},
             "native-engine-macos": {"native"},
             "actionlint": {"actionlint"},

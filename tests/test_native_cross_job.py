@@ -1,10 +1,7 @@
-"""Contract tests for single-job native cross builds and S(X) native selection."""
+"""Contract tests for host-only native builds and S(X) native selection."""
 
 from pathlib import Path
 import re
-import shutil
-import subprocess
-import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,45 +18,11 @@ class NativeCrossJobAndSourceSelection(unittest.TestCase):
         cls.text = WORKFLOW.read_text(encoding="utf-8")
         cls.jobs = workflow_jobs(cls.text)
 
-    def test_cross_builds_are_consolidated_into_one_job_with_shared_coverage(self):
-        cross = self.jobs["native-linux-cross"]
-        self.assertIn("name: Native cross-build\n", cross)
-        self.assertIn("timeout-minutes: 20\n", cross)
-        self.assertNotIn("strategy:", cross)
-        self.assertNotIn("matrix:", cross)
-        self.assertNotIn("continue-on-error", cross)
-        self.assertNotIn("|| true", cross)
-        self.assertIn("NATIVE_TARGET: cross", cross)
-        self.assertEqual(cross.count("pnpm -C engine setup:cross"), 1)
-        self.assertEqual(cross.count("*install-zig"), 1)
-        self.assertEqual(cross.count("*restore-compiler"), 1)
-        self.assertEqual(cross.count("*save-compiler"), 1)
-        self.assertIn(
-            'node tooling/native-build.ts linux-x64-musl "$scratch/orch-linux-x64-musl" \\\n'
-            '            --coverage-out "$coverage"',
-            cross,
-        )
-        self.assertIn("for target in linux-arm64-gnu linux-arm64-musl darwin-arm64; do", cross)
-        self.assertIn(
-            'node tooling/native-build.ts "$target" "$scratch/orch-$target" \\\n'
-            '              --skip-coverage "$coverage"',
-            cross,
-        )
-
-    def test_cross_job_executes_the_linux_release_before_building_other_targets(self):
-        cross = self.jobs["native-linux-cross"]
-        build = cross.index("node tooling/native-build.ts linux-x64-musl")
-        stamp = cross.index('env -i "$scratch/orch-linux-x64-musl" --self-check')
-        parity = cross.index(
-            'node tooling/parity/must-native.ts "$scratch/orch-linux-x64-musl" --no-hide-source --musl-smoke'
-        )
-        self.assertLess(build, stamp)
-        self.assertLess(stamp, parity)
-        self.assertLess(parity, cross.index("for target in linux-arm64-gnu"))
-
-    def test_unwrapped_musl_replay_uses_a_trusted_temporary_ancestor(self):
-        cross = self.jobs["native-linux-cross"]
-        self.assertIn("TMPDIR=/tmp node tooling/parity/must-native.ts", cross)
+    def test_host_is_the_only_build_dependency(self):
+        self.assertEqual(set(self.jobs), {"native-selection", "native-linux-host", "native"})
+        self.assertIn("needs: [native-selection, native-linux-host]\n", self.jobs["native"])
+        self.assertNotIn("run_cross:", self.jobs["native-selection"])
+        self.assertNotIn("setup:cross", self.text)
 
     def test_launcher_paths_trigger_native_host_parity(self):
         selection = self.jobs["native-selection"]
@@ -84,7 +47,7 @@ class NativeCrossJobAndSourceSelection(unittest.TestCase):
 
     def test_native_selection_refines_merge_group_and_push_with_fail_closed_source_hash(self):
         selection = self.jobs["native-selection"]
-        for key in ("run_suite", "run_host", "run_cross"):
+        for key in ("run_suite", "run_host"):
             self.assertIn(
                 f"{key}: ${{{{ steps.source-hash.outputs.{key} || steps.changes.outputs.{key} }}}}",
                 selection,
@@ -104,52 +67,3 @@ class NativeCrossJobAndSourceSelection(unittest.TestCase):
         self.assertIn("CANDIDATE_BASE: ${{ steps.diff-base.outputs.sha }}", source_hash)
         self.assertIn("PRIOR_HOST: ${{ steps.prior-host.outputs.verified }}", source_hash)
         self.assertIn("run: node engine/tooling/native-source-selection.ts", source_hash)
-
-    @unittest.skipUnless(shutil.which("bash"), "requires bash from the workflow runner")
-    def test_required_check_reports_failure_not_skipped_on_upstream_failure_or_cancel(self):
-        aggregate = self.jobs["native"]
-        self.assertIn("name: Native engine (ubuntu-22.04)\n", aggregate)
-        self.assertIn("needs: [native-selection, native-linux-host, native-linux-cross]\n", aggregate)
-        self.assertIn(
-            "if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}\n",
-            aggregate,
-        )
-        marker_guard = aggregate.split("id: validation-key\n", 1)[1].split("\n      - ", 1)[0]
-        self.assertIn("needs.native-selection.outputs.run_suite == 'true'", marker_guard)
-        self.assertIn("needs.native-selection.outputs.run_host == 'true'", marker_guard)
-
-        script = textwrap.dedent(aggregate.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
-        cases = (
-            ({"RUN_SUITE": "false", "RUN_HOST": "false", "RUN_CROSS": "false",
-              "SELECTION": "success", "HOST": "skipped", "CROSS": "skipped"}, True),
-            ({"RUN_SUITE": "false", "RUN_HOST": "true", "RUN_CROSS": "false",
-              "SELECTION": "success", "HOST": "success", "CROSS": "skipped"}, True),
-            ({"RUN_SUITE": "", "RUN_HOST": "", "RUN_CROSS": "",
-              "SELECTION": "failure", "HOST": "skipped", "CROSS": "skipped"}, False),
-            ({"RUN_SUITE": "", "RUN_HOST": "", "RUN_CROSS": "",
-              "SELECTION": "cancelled", "HOST": "skipped", "CROSS": "skipped"}, False),
-            ({"RUN_SUITE": "false", "RUN_HOST": "false", "RUN_CROSS": "false",
-              "SELECTION": "failure", "HOST": "skipped", "CROSS": "skipped"}, False),
-            ({"RUN_SUITE": "false", "RUN_HOST": "false", "RUN_CROSS": "false",
-              "SELECTION": "cancelled", "HOST": "skipped", "CROSS": "skipped"}, False),
-            ({"RUN_SUITE": "false", "RUN_HOST": "true", "RUN_CROSS": "false",
-              "SELECTION": "success", "HOST": "failure", "CROSS": "skipped"}, False),
-            ({"RUN_SUITE": "false", "RUN_HOST": "true", "RUN_CROSS": "false",
-              "SELECTION": "success", "HOST": "cancelled", "CROSS": "skipped"}, False),
-            ({"RUN_SUITE": "false", "RUN_HOST": "true", "RUN_CROSS": "false",
-              "SELECTION": "success", "HOST": "skipped", "CROSS": "skipped"}, False),
-            ({"RUN_SUITE": "true", "RUN_HOST": "true", "RUN_CROSS": "true",
-              "SELECTION": "success", "HOST": "success", "CROSS": "failure"}, False),
-            ({"RUN_SUITE": "true", "RUN_HOST": "true", "RUN_CROSS": "true",
-              "SELECTION": "success", "HOST": "success", "CROSS": "cancelled"}, False),
-            ({"RUN_SUITE": "true", "RUN_HOST": "true", "RUN_CROSS": "true",
-              "SELECTION": "success", "HOST": "success", "CROSS": "skipped"}, False),
-            ({"RUN_SUITE": "false", "RUN_HOST": "false", "RUN_CROSS": "false",
-              "SELECTION": "success", "HOST": "failure", "CROSS": "skipped"}, False),
-            ({"RUN_SUITE": "false", "RUN_HOST": "false", "RUN_CROSS": "false",
-              "SELECTION": "success", "HOST": "skipped", "CROSS": "cancelled"}, False),
-        )
-        for env, allowed in cases:
-            with self.subTest(env=env):
-                checked = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, timeout=5)
-                self.assertEqual(checked.returncode == 0, allowed, checked.stderr)

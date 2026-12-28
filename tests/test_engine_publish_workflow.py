@@ -1,5 +1,6 @@
-"""Check the publication boundary without GitHub credentials or a release."""
+"""Exercise the post-merge publication boundary without GitHub credentials."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+import zipfile
 
 try:
     import yaml
@@ -16,26 +18,58 @@ except ModuleNotFoundError:
     yaml = None
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKFLOWS = ROOT / ".github/workflows"
+WORKFLOW = ROOT / ".github/workflows/engine-publish.yml"
+HASH = "a" * 64
+TARGETS = "linux-x64-gnu linux-x64-musl linux-arm64-gnu linux-arm64-musl darwin-arm64".split()
 
 
 class EnginePublish(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.workflow = (WORKFLOWS / "engine-publish.yml").read_text()
+        cls.workflow = WORKFLOW.read_text()
         cls.verify, cls.publish = cls.workflow.split("\n  publish:\n")
 
-        cls.queue = textwrap.dedent(
-            cls.verify.split("id: queue", 1)[1]
-            .split("run: |\n", 1)[1]
-            .split("      - &verify-assets", 1)[0]
+    def script(self, name):
+        step = self.workflow.split(f"- name: {name}\n")[1].split("\n      - ")[0]
+        return textwrap.dedent(step.split("run: |\n")[1])
+
+    def execute(self, script, root, **env):
+        merged = {
+            **os.environ,
+            "RUNNER_TEMP": str(root),
+            "ASSETS": str(root / "engine-assets"),
+            "GITHUB_ENV": str(root / "env"),
+            "GITHUB_OUTPUT": str(root / "output"),
+            "GITHUB_STEP_SUMMARY": str(root / "summary"),
+            "SOURCE_HASH": HASH,
+            "GITHUB_REPOSITORY": "example/repo",
+            "GITHUB_SHA": "b" * 40,
+            "GITHUB_SERVER_URL": "https://github.com",
+            "GITHUB_RUN_ID": "42",
+            **env,
+        }
+        return subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", script],
+            env=merged,
+            cwd=ROOT, capture_output=True, text=True, timeout=30,
         )
 
     def test_permissions_and_gate(self):
+        self.assertIn("push: { branches: [main] }", self.verify)
+        self.assertIn("workflow_dispatch: {}", self.verify)
+        self.assertNotIn("\nconcurrency:", self.workflow)
+        self.assertIn(
+            '    concurrency: { group: "engine-publish-verify-${{ github.event_name }}", cancel-in-progress: false }\n',
+            self.verify,
+        )
+        self.assertIn(
+            "    concurrency: { group: engine-publish-live, cancel-in-progress: false }\n",
+            self.publish,
+        )
         self.assertIn("permissions: { contents: read, actions: read }", self.verify)
         self.assertNotIn(": write", self.verify)
-        self.assertIn("attestations: read", self.verify)
-        self.assertIn("workflow_dispatch: {}", self.verify)
+        self.assertNotIn("gh release create", self.verify)
+        self.assertNotIn("attest-build-provenance", self.verify)
         self.assertIn("    needs: verify\n", self.publish)
         gate = (
             "needs.verify.outputs.already_published != 'true' && "
@@ -43,265 +77,248 @@ class EnginePublish(unittest.TestCase):
             "github.event_name == 'push' && github.ref == 'refs/heads/main'"
         )
         self.assertIn(f"    if: {gate}\n", self.publish)
-        self.assertIn("contents: write", self.publish)
+        self.assertIn("permissions: { contents: write, id-token: write, attestations: write, actions: read }",
+                      self.publish)
         self.assertNotIn("secrets", self.workflow)
-        pins = (WORKFLOWS / "engine-release.yml").read_text()
         for action in re.findall(r"uses: (\S+)", self.workflow):
             self.assertRegex(action, r"@[0-9a-f]{40}$")
-            self.assertIn(action, pins)
-        if yaml is not None:
-            for job in yaml.safe_load(self.workflow)["jobs"].values():
-                for step in job["steps"]:
-                    if "run" in step:
-                        self.assertNotIn("${{", step["run"])
-        else:
-            for script in re.findall(
-                r"(?m)^        run: (.*(?:\n(?:          .*|$))*)", self.workflow
-            ):
-                self.assertNotIn("${{", script)
 
-    def test_queue_and_provenance(self):
-        self.assertEqual(self.verify.count("native-engine.yml/runs"), 1)
-        for check in (
-            "event=merge_group",
-            "head_sha=$GITHUB_SHA",
-            "status=success",
-            '.event == "merge_group"',
-            '.conclusion == "success"',
-            ".head_sha == $sha",
-            ".repository.full_name == $repo",
-            ".head_repository.full_name == $repo",
+    @unittest.skipUnless(yaml is not None, "requires PyYAML")
+    def test_yaml_concurrency_and_no_expression_injection_in_run_steps(self):
+        parsed = yaml.safe_load(self.workflow)
+        self.assertNotIn("concurrency", parsed)
+        self.assertEqual(
+            parsed["jobs"]["verify"]["concurrency"],
+            {"group": "engine-publish-verify-${{ github.event_name }}", "cancel-in-progress": False},
+        )
+        self.assertEqual(
+            parsed["jobs"]["publish"]["concurrency"],
+            {"group": "engine-publish-live", "cancel-in-progress": False},
+        )
+        run_steps = []
+        for job_name, job in parsed["jobs"].items():
+            for idx, step in enumerate(job["steps"]):
+                if "run" in step:
+                    run_steps.append((job_name, idx, step["run"]))
+                    self.assertNotIn("${{", step["run"], f"{job_name}.steps[{idx}]")
+        self.assertGreaterEqual(len(run_steps), 9)
+        self.assertTrue(any("worktree-setup.sh" in run for _, _, run in run_steps))
+
+    def test_clean_stamped_build(self):
+        for forbidden in ("actions/cache", "gh run download", "native-engine.yml", "continue-on-error"):
+            self.assertNotIn(forbidden, self.verify)
+        self.assertIn("package-manager-cache: false", self.verify)
+        self.assertIn("pnpm -C engine setup:cross", self.verify)
+        build = self.script("Build the five POSIX targets")
+        self.assertLess(build.index('export AO_BUILD_SOURCE_HASH="$source_hash"'),
+                        build.index("node tooling/native-build.ts linux-x64-gnu"))
+        self.assertIn('--coverage-out "$coverage"', build)
+        self.assertIn("for target in " + " ".join(TARGETS[1:]) + "; do", build)
+        self.assertIn('--skip-coverage "$coverage"', build)
+        self.assertIn('node tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"', build)
+        self.assertEqual(self.verify.count("if: steps.release.outputs.build == 'true'"), 5)
+
+    def test_skip_and_probe_errors(self):
+        self.assertIn("LIVE_PUBLISH: ${{ vars.ENGINE_PUBLISH_LIVE == 'true' }}", self.verify)
+        script = """
+node() {
+  if [[ $1 != --input-type=module ]]; then echo "$SOURCE_HASH"
+  else echo "$PREVIOUS"; return "$STATUS"; fi
+}
+git() {
+  if [[ $1 == cat-file ]]; then [[ $COMMIT_EXISTS == true ]]; return; fi
+  [[ $RELEASE == tagged && $3 == --quiet ]]
+}
+gh() {
+  if [[ $1 == api ]]; then
+    if [[ $API_STATUS != 0 ]]; then echo "gh: API error" >&2; return "$API_STATUS"; fi
+    echo "$LAST_VERIFIED_SHA"; return 0
+  fi
+  if [[ $RELEASE == present ]]; then return 0; fi
+  if [[ $RELEASE == tagged ]]; then echo "release not found"; return 1; fi
+  echo "$RELEASE"; return 1
+}
+""" + self.script("Check content identity")
+        verified = "c" * 40
+        missing = "release not found"
+        for live, event, sha, commit_exists, api_status, previous, release, status, expected in (
+            ("", "push", verified, "true", 0, HASH, missing, 0, "verified=false"),
+            ("false", "push", verified, "true", 0, HASH, missing, 0, "verified=false"),
+            ("true", "push", verified, "true", 0, HASH, missing, 0, "build=true"),
+            ("true", "push", verified, "true", 0, HASH, "tagged", 0, None),
+            ("true", "push", verified, "true", 0, HASH, "present", 0, "already_published=true"),
+            # Three-push sequence: A (verified) -> B (superseded engine) -> C (docs with B's hash != A's hash)
+            ("", "push", verified, "true", 0, "d" * 64, missing, 0, "build=true"),
+            ("", "workflow_dispatch", verified, "true", 0, HASH, missing, 0, "build=true"),
+            ("", "push", "", "true", 0, HASH, missing, 0, "build=true"),
+            ("", "push", verified, "false", 0, HASH, missing, 0, "build=true"),
+            ("", "push", verified, "true", 1, HASH, missing, 0, None),
+            ("", "push", verified, "true", 0, HASH, "tagged", 0, None),
+            ("", "push", verified, "true", 0, HASH, "present", 0, "already_published=true"),
+            ("", "push", verified, "true", 0, HASH, "network error", 0, None),
+            ("", "push", verified, "true", 0, HASH, missing, 1, None),
         ):
-            self.assertIn(check, self.verify)
-        self.assertIn("&verify-assets", self.verify)
-        self.assertIn("*verify-assets", self.publish)
-        self.assertIn("needs.verify.outputs.merge_group_run_id", self.publish)
-        self.assertIn(
-            'gh attestation verify "$file" --repo "$GITHUB_REPOSITORY"', self.verify
-        )
-        self.assertIn(
-            '--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/native-engine.yml"',
-            self.verify,
-        )
-
-    @unittest.skipUnless(shutil.which("jq"), "requires jq")
-    def test_only_unchanged_push_skips_queue(self):
-        stubs = """
-gh() { echo '{"workflow_runs":[]}'; }
-node() { echo "$PREVIOUS"; return "$GIT_STATUS"; }
-"""
-        before = "c" * 40
-        current = "a" * 64
-        for event, sha, previous, status, skip in (
-            ("push", before, current, 0, True),
-            ("push", before, "d" * 64, 0, False),
-            ("workflow_dispatch", before, current, 0, False),
-            ("push", "0" * 40, current, 0, False),
-            ("push", "", current, 0, False),
-            ("push", before, current, 1, False),
-        ):
-            with (
-                self.subTest(event=event, sha=sha, previous=previous, status=status),
-                tempfile.TemporaryDirectory() as tmp,
-            ):
-                output = Path(tmp) / "out"
-                summary = Path(tmp) / "summary"
-                result = subprocess.run(
-                    ["bash", "-euo", "pipefail", "-c", stubs + self.queue],
-                    env=dict(
-                        os.environ,
-                        GITHUB_EVENT_NAME=event,
-                        BEFORE_SHA=sha,
-                        PREVIOUS=previous,
-                        GIT_STATUS=str(status),
-                        SOURCE_HASH=current,
-                        GITHUB_REPOSITORY="example/repo",
-                        GITHUB_SHA="b" * 40,
-                        GITHUB_STEP_SUMMARY=str(summary),
-                        GITHUB_OUTPUT=str(output),
-                    ),
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
+            with self.subTest(live=live, event=event, sha=sha, api_status=api_status, release=release, expected=expected), \
+                    tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                result = self.execute(
+                    script, root, LIVE_PUBLISH=live, GITHUB_EVENT_NAME=event, LAST_VERIFIED_SHA=sha,
+                    COMMIT_EXISTS=commit_exists, API_STATUS=str(api_status), PREVIOUS=previous,
+                    STATUS=str(status), RELEASE=release,
                 )
-                if skip:
-                    self.assertEqual(
-                        result.returncode, 0, result.stdout + result.stderr
-                    )
-                    self.assertEqual(output.read_text(), "verified=false\n")
-                    self.assertIn("unchanged", summary.read_text())
-                else:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertFalse(output.exists())
-                    if not status:
-                        self.assertIn("Missing successful", result.stdout)
-        self.assertIn(
-            "steps.assets.outputs.verified || steps.queue.outputs.verified", self.verify
-        )
-        self.assertIn("&& env.RUN_ID != ''", self.verify)
+                self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
+                if expected is None and release == "tagged":
+                    self.assertIn("Tag exists without a matching release:", result.stderr)
+                elif expected:
+                    output = (root / "output").read_text()
+                    self.assertIn(expected, output)
+                    if expected != "build=true":
+                        self.assertNotIn("build=true", output)
+                        self.assertTrue((root / "summary").read_text())
 
-    @unittest.skipUnless(shutil.which("jq"), "requires jq")
-    def test_queue_rejects_other_runs(self):
-        repo = {"full_name": "example/repo"}
-        valid = dict(
-            id=42,
-            repository=repo,
-            head_repository=repo,
-            event="merge_group",
-            conclusion="success",
-            head_sha="b" * 40,
-        )
-        invalid = [
-            valid | patch
-            for patch in (
-                {"event": "pull_request"},
-                {"head_repository": {"full_name": "fork/repo"}},
-                {"repository": {"full_name": "other/repo"}},
-                {"head_sha": "c" * 40},
-                {"conclusion": "failure"},
-            )
-        ]
-        with tempfile.TemporaryDirectory() as tmp:
-            output = Path(tmp) / "output"
-            for runs in (invalid, [valid]):
-                result = subprocess.run(
-                    [
-                        "bash",
-                        "-euo",
-                        "pipefail",
-                        "-c",
-                        'gh() { echo "$RUNS"; }\n' + self.queue,
-                    ],
-                    env=dict(
-                        os.environ,
-                        GITHUB_EVENT_NAME="workflow_dispatch",
-                        RUNS=json.dumps({"workflow_runs": runs}),
-                        GITHUB_REPOSITORY=repo["full_name"],
-                        GITHUB_SHA=valid["head_sha"],
-                        GITHUB_OUTPUT=str(output),
-                        GITHUB_ENV=str(Path(tmp) / "env"),
-                    ),
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                )
-                if runs == invalid:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn(
-                        "Missing successful native-engine.yml merge_group run",
-                        result.stdout,
-                    )
-                    self.assertFalse(output.exists())
-                else:
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(output.read_text(), "run_id=42\n")
-
-    def test_missing_queue_artifact_fails(self):
-        script = self.verify.split("&verify-assets", 1)[1].split("run: |\n", 1)[1]
-        with tempfile.TemporaryDirectory() as tmp:
-            result = subprocess.run(
-                [
-                    "bash",
-                    "-euo",
-                    "pipefail",
-                    "-c",
-                    "gh() { return 1; }\n" + textwrap.dedent(script),
-                ],
-                env=dict(
-                    os.environ,
-                    RUNNER_TEMP=tmp,
-                    GITHUB_REPOSITORY="example/repo",
-                    GITHUB_SHA="b" * 40,
-                    RUN_ID="42",
-                ),
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn(
-                "Missing or unreadable artifact engine-linux-x64-gnu-", result.stdout
-            )
-
-    def test_immutable(self):
-        self.assertIn('gh release view "$tag"', self.verify)
-        self.assertIn("*check-release", self.publish)
-        self.assertNotIn("gh release create", self.verify)
-        self.assertIn('gh release create "$tag"', self.publish)
+    def test_immutable_attested_release(self):
+        self.assertIn('gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag"', self.publish)
+        self.assertIn('gh release view "$tag"', self.publish)
+        self.assertEqual(self.publish.count("if: steps.recheck.outputs.already_published == 'false'"), 3)
+        self.assertIn("actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8", self.publish)
+        self.assertIn("subject-path: ${{ runner.temp }}/engine-assets/*", self.publish)
+        self.assertLess(self.publish.index("Verified assets changed"), self.publish.index("Verified manifest metadata mismatch"))
+        self.assertLess(self.publish.index("Verified manifest metadata mismatch"), self.publish.index("attest-build"))
+        self.assertLess(self.publish.index("attest-build"), self.publish.index("gh release create"))
         self.assertIn('--target "$GITHUB_SHA" --latest=false', self.publish)
         self.assertNotIn("--clobber", self.workflow)
         self.assertNotIn("gh release delete", self.workflow)
 
-    @unittest.skipUnless(
-        shutil.which("node") and shutil.which("jq"), "requires Node and jq"
-    )
-    def test_read_only_summary(self):
-        if subprocess.run(
-            [
-                "node",
-                "-e",
-                "process.exit(+process.versions.node.split('.')[0] < 24 ? 1 : 0)",
-            ],
-            timeout=5,
-        ).returncode:
-            self.skipTest(
-                "requires Node 24+ for native TypeScript and import.meta.main"
-            )
-        script = self.verify.split("&verify-assets", 1)[1].split("run: |\n", 1)[1]
+    def test_publish_recheck_validates_hash_tag_and_release(self):
+        script = """
+gh() {
+  if [[ $1 == api ]]; then
+    if [[ $TAG_STATE == exists ]]; then echo '{"ref":"refs/tags/ok"}'; return 0; fi
+    if [[ $TAG_STATE == missing ]]; then echo "gh: Not Found (HTTP 404)" >&2; return 1; fi
+    echo "gh: Internal Server Error (HTTP 500)" >&2; return 1
+  fi
+  if [[ $RELEASE_STATE == exists ]]; then return 0; fi
+  echo "$RELEASE_STATE"; return 1
+}
+""" + self.script("Recheck the release before publication")
+        for source_hash, tag_state, release_state, expected in (
+            (HASH, "missing", "release not found", "already_published=false"),
+            (HASH, "exists", "release not found", None),
+            (HASH, "exists", "exists", "already_published=true"),
+            (HASH, "missing", "exists", "already_published=true"),
+            (HASH, "error", "release not found", None),
+            (HASH, "missing", "network error", None),
+            ("not-a-hash", "missing", "release not found", None),
+            ("A" * 64, "missing", "release not found", None),
+            (HASH + "/extra", "missing", "release not found", None),
+            ("", "missing", "release not found", None),
+        ):
+            with self.subTest(source_hash=source_hash, tag_state=tag_state, release_state=release_state), \
+                    tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                result = self.execute(
+                    script, root, SOURCE_HASH=source_hash, TAG_STATE=tag_state, RELEASE_STATE=release_state,
+                )
+                self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
+                if expected is None and tag_state == "exists" and release_state == "release not found":
+                    self.assertIn("Tag exists without a matching release:", result.stderr)
+                elif expected:
+                    self.assertIn(expected, (root / "output").read_text())
+
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("node"), "requires jq and Node")
+    def test_identity_and_smoke(self):
+        script = self.script("Verify executable identities and smoke-test musl and Node")
+        self.assertIn('env -i "$@" --self-check', script)
+        self.assertIn('COMPILED_ENGINE_SOURCE_HASH=spoof AO_BUILD_SOURCE_HASH=spoof', script)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            gh = root / "gh"
-            gh.write_text("""#!/bin/bash
-set -eu
-if [[ $1 == attestation && $2 == verify ]]; then
-  basename "$3" >> "$RUNNER_TEMP/verified"
-  exit 0
-fi
-[[ $1 == run && $2 == download && $3 == 42 ]] || exit 1
-case "$*" in
-  *engine-linux-x64-gnu-*) names=linux-x64-gnu ;;
-  *engine-cross-and-node-*) names="linux-x64-musl linux-arm64-gnu linux-arm64-musl darwin-arm64 node.mjs" ;;
-  *) exit 1 ;;
-esac
-for name in $names; do
-  path="${!#}/agent-orchestration-$name"
-  if [[ $name == node.mjs ]]; then
-    echo "console.log('$CHECK')" > "$path"
-  else
-    printf "#!/bin/sh\\necho '%s'\\n" "$CHECK" > "$path"
-  fi
-done
-""")
-            gh.chmod(0o755)
-            env = dict(
-                os.environ,
-                PATH=tmp + ":" + os.environ["PATH"],
-                RUNNER_TEMP=tmp,
-                GITHUB_REPOSITORY="example/repo",
-                GITHUB_SHA="b" * 40,
-                GITHUB_SERVER_URL="https://github.com",
-                GITHUB_OUTPUT=str(root / "output"),
-                GITHUB_STEP_SUMMARY=str(root / "summary"),
-                RUN_ID="42",
-                SOURCE_HASH="a" * 64,
-                CHECK=json.dumps({"schema": 2, "source_hash": "a" * 64}),
-            )
-            result = subprocess.run(
-                ["bash", "-euo", "pipefail", "-c", textwrap.dedent(script)],
-                env=env,
-                cwd=ROOT,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
+            assets = root / "engine-assets"
+            assets.mkdir()
+            check = json.dumps({"schema": 2, "source_hash": HASH})
+            for target in TARGETS[:2]:
+                path = assets / f"agent-orchestration-{target}"
+                path.write_text(f"#!/bin/sh\necho '{check}'\n")
+                path.chmod(0o755)
+            bundle = assets / "agent-orchestration-node.mjs"
+            bundle.write_text(f"console.log('{check}')")
+            smoke = """
+node() {
+  [[ $TMPDIR == /tmp && $1 == tooling/parity/must-native.ts && -x $2 ]]
+  [[ $3 == --no-hide-source && $4 == --musl-smoke ]]
+  "$2" --self-check > /dev/null
+  basename "$2"
+}
+"""
+            script = script.replace('check_identity "$ASSETS/', smoke + 'check_identity "$ASSETS/')
+            result = self.execute(script, root)
             self.assertEqual(result.returncode, 0, result.stderr)
-            manifest = json.loads((root / "engine-assets/manifest.json").read_text())
-            entries = [*manifest["assets"].values(), manifest["node"]]
-            self.assertCountEqual(
-                (root / "verified").read_text().splitlines(),
-                [entry["url"].split("/")[-1] for entry in entries],
-            )
-            self.assertIn(
-                json.dumps(manifest, indent=2), (root / "summary").read_text()
-            )
-            self.assertIn("verified=true", (root / "output").read_text())
+            self.assertEqual(result.stdout.splitlines()[-2:], ["agent-orchestration-linux-x64-musl", "orch-node"])
+            for bad in ("console.log(process.env.AO_BUILD_SOURCE_HASH || 'clean')",
+                        "console.log('{}')", f"console.log('{check.replace(HASH, 'b' * 64)}')"):
+                bundle.write_text(bad)
+                self.assertNotEqual(self.execute(script, root).returncode, 0)
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("unzip") and shutil.which("jq"),
+                         "requires Node, unzip, and jq")
+    def test_manifest_and_verified_transfer(self):
+        if int(subprocess.check_output(["node", "-p", "process.versions.node.split('.')[0]"], timeout=5)) < 24:
+            self.skipTest("requires Node 24+")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            assets = root / "engine-assets"
+            assets.mkdir()
+            for name in [*TARGETS, "node.mjs"]:
+                (assets / f"agent-orchestration-{name}").write_text(name)
+            result = self.execute(self.script("Write verified content manifest"), root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            manifest = json.loads((assets / "manifest.json").read_text())
+            self.assertEqual(manifest["schema"], 2)
+            self.assertEqual(manifest["merge_group_run_id"], "42")
+            self.assertEqual(manifest["source_hash"], HASH)
+            self.assertIn(json.dumps(manifest, indent=2), (root / "summary").read_text())
+            output = dict(line.split("=") for line in (root / "output").read_text().splitlines())
+            self.assertEqual(output["verified"], "true")
+            script = 'gh() { cat fixture.zip; }\n' + self.script("Require the exact seven verified files")
+            for case in ("valid", "changed", "missing", "extra"):
+                dest = root / case
+                dest.mkdir()
+                with zipfile.ZipFile(dest / "fixture.zip", "w") as archive:
+                    for path in assets.iterdir():
+                        if case == "missing" and path.name == "manifest.json":
+                            continue
+                        archive.writestr(path.name, path.read_bytes() + (b"x" if case == "changed" else b""))
+                    if case == "extra":
+                        archive.writestr("other", "unexpected")
+                result = self.execute(script, dest, ARTIFACT_ID="123", EXPECTED=output["digest"])
+                self.assertEqual(result.returncode == 0, case == "valid", result.stderr)
+
+            for field, bad_value in (
+                ("schema", 1),
+                ("source_hash", "d" * 64),
+                ("head_sha", "e" * 40),
+                ("merge_group_run_id", "99"),
+            ):
+                with self.subTest(bad_manifest_field=field):
+                    dest = root / f"bad-{field}"
+                    dest.mkdir()
+                    tampered = dict(manifest, **{field: bad_value})
+                    tampered_bytes = (json.dumps(tampered, indent=2) + "\n").encode()
+                    entries = {
+                        path.name: (tampered_bytes if path.name == "manifest.json" else path.read_bytes())
+                        for path in assets.iterdir()
+                    }
+                    with zipfile.ZipFile(dest / "fixture.zip", "w") as archive:
+                        for name, data in entries.items():
+                            archive.writestr(name, data)
+                    ordered = ["manifest.json", *sorted(name for name in entries if name.startswith("agent-orchestration-"))]
+                    lines = "".join(f"{hashlib.sha256(entries[name]).hexdigest()}  {name}\n" for name in ordered)
+                    recomputed_digest = hashlib.sha256(lines.encode()).hexdigest()
+                    result = self.execute(script, dest, ARTIFACT_ID="123", EXPECTED=recomputed_digest)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Verified manifest metadata mismatch", result.stdout + result.stderr)
+
+            bad_hash_dir = root / "bad-source-hash"
+            bad_hash_dir.mkdir()
+            shutil.copy(root / "valid" / "fixture.zip", bad_hash_dir / "fixture.zip")
+            result = self.execute(script, bad_hash_dir, SOURCE_HASH="not-hex", ARTIFACT_ID="123", EXPECTED=output["digest"])
+            self.assertNotEqual(result.returncode, 0)

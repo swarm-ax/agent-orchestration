@@ -7,159 +7,225 @@ permissions: { contents: read, actions: read }
 
 jobs:
   verify:
-    permissions: { contents: read, actions: read, attestations: read }
     runs-on: ubuntu-22.04
-    timeout-minutes: 15
+    timeout-minutes: 45
+    concurrency: { group: "engine-publish-verify-${{ github.event_name }}", cancel-in-progress: false }
     outputs:
       already_published: ${{ steps.release.outputs.already_published }}
-      merge_group_run_id: ${{ steps.queue.outputs.run_id }}
-      verified: ${{ steps.assets.outputs.verified || steps.queue.outputs.verified }}
-      manifest_sha256: ${{ steps.assets.outputs.manifest_sha256 }}
+      verified: ${{ steps.assets.outputs.verified || 'false' }}
+      source_hash: ${{ steps.release.outputs.source_hash }}
+      digest: ${{ steps.assets.outputs.digest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - &node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
-      - &pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: engine/package.json
-      - &install
-        run: bash scripts/worktree-setup.sh
-      - &check-release
-        name: Check content identity
+      - run: bash scripts/worktree-setup.sh
+      - name: Check content identity
         id: release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          LIVE_PUBLISH: ${{ vars.ENGINE_PUBLISH_LIVE == 'true' }}
         run: |
           source_hash=$(node engine/tooling/build-identity.ts)
           [[ "$source_hash" =~ ^[0-9a-f]{64}$ ]]
           tag="engine-src-$source_hash"
-          echo "SOURCE_HASH=$source_hash" >> "$GITHUB_ENV"
           if result=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" 2>&1); then
-            echo "Already published: $tag"
+            echo "Already published: $tag" >> "$GITHUB_STEP_SUMMARY"
             echo "already_published=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           [[ "$result" == "release not found" ]] || { echo "$result" >&2; exit 1; }
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            echo "::error::Tag exists without a matching release: $tag. Keeping the tag; inspect or repair the partial release." >&2
+            exit 1
+          fi
           echo "already_published=false" >> "$GITHUB_OUTPUT"
-      - name: Find successful queue build for this exact commit
-        id: queue
-        if: steps.release.outputs.already_published == 'false'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == push && "$BEFORE_SHA" =~ ^[0-9a-f]{40}$ && ! "$BEFORE_SHA" =~ ^0+$ ]]; then
-            previous=$(node --input-type=module <<'JS'
+          if [[ "${LIVE_PUBLISH:-}" != true && "$GITHUB_EVENT_NAME" == push ]]; then
+            last_verified_sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/engine-publish.yml/runs?branch=main&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""')
+            if [[ "$last_verified_sha" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "${last_verified_sha}^{commit}" 2>/dev/null; then
+              previous=$(LAST_VERIFIED_SHA="$last_verified_sha" node --input-type=module <<'JS'
           import { computeSourceHash, snapshotAtCommit, sourceInputSelectionPaths } from "./engine/tooling/engine-source-hash.ts";
           const selected = sourceInputSelectionPaths();
           const specs = ["engine", ...selected.filter(path => !path.startsWith("engine/"))];
-          const before = snapshotAtCommit(".", process.env.BEFORE_SHA + "^{commit}", new Map(), specs, new Set(selected));
-          console.log(computeSourceHash(before).fullHash);
+          const verified = snapshotAtCommit(".", process.env.LAST_VERIFIED_SHA + "^{commit}", new Map(), specs, new Set(selected));
+          console.log(computeSourceHash(verified).fullHash);
           JS
-            )
-            [[ "$previous" =~ ^[0-9a-f]{64}$ ]]
-            if [[ "$SOURCE_HASH" == "$previous" ]]; then
-              echo "Engine source hash unchanged ($SOURCE_HASH). Skipping queue verification." >> "$GITHUB_STEP_SUMMARY"
-              echo "verified=false" >> "$GITHUB_OUTPUT"
-              exit 0
+              )
+              [[ "$previous" =~ ^[0-9a-f]{64}$ ]]
+              if [[ "$source_hash" == "$previous" ]]; then
+                echo "Engine source hash unchanged since verified commit $last_verified_sha ($source_hash). Skipping build." >> "$GITHUB_STEP_SUMMARY"
+                echo "verified=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
             fi
           fi
-          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/native-engine.yml/runs?event=merge_group&head_sha=$GITHUB_SHA&status=success")
-          run_id=$(jq -r --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" '
-            first(.workflow_runs[] | select(
-              .event == "merge_group" and .conclusion == "success" and .head_sha == $sha and
-              .repository.full_name == $repo and .head_repository.full_name == $repo
-            ) | .id) // empty' <<< "$runs")
-          [[ "$run_id" =~ ^[1-9][0-9]*$ ]] || {
-            echo "::error::Missing successful native-engine.yml merge_group run for $GITHUB_REPOSITORY@$GITHUB_SHA"
-            exit 1
-          }
-          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
-          echo "RUN_ID=$run_id" >> "$GITHUB_ENV"
-      - &verify-assets
-        name: Download, verify and summarize the six queue assets
-        id: assets
-        if: steps.release.outputs.already_published == 'false' && env.RUN_ID != ''
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
+          echo "build=true" >> "$GITHUB_OUTPUT"
+          echo "source_hash=$source_hash" >> "$GITHUB_OUTPUT"
+          echo "SOURCE_HASH=$source_hash" >> "$GITHUB_ENV"
+          echo "ASSETS=$RUNNER_TEMP/engine-assets" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: steps.release.outputs.build == 'true'
+        with:
+          python-version: "3.12"
+      - name: Install the cross-build tools
+        if: steps.release.outputs.build == 'true'
         run: |
-          assets="$RUNNER_TEMP/engine-assets"
-          mkdir "$assets"
-          for artifact in "engine-linux-x64-gnu-$GITHUB_SHA" "engine-cross-and-node-$GITHUB_SHA"; do
-            gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$assets" || {
-              echo "::error::Missing or unreadable artifact $artifact on run $RUN_ID"
-              exit 1
-            }
+          venv="$RUNNER_TEMP/native-venv"
+          python3 -m venv "$venv"
+          "$venv/bin/python" -m pip install ziglang==0.16.0
+          zig_path=$(cd "$venv" && find lib -path '*/ziglang/zig' -type f)
+          ln -sfn "../$zig_path" "$venv/bin/zig"
+          printf '%s\n' "$venv/bin" >> "$GITHUB_PATH"
+          pnpm -C engine setup:cross
+      # The Zig linker signs darwin-arm64 ad hoc, which is what Apple silicon needs to run it.
+      - name: Build the five POSIX targets
+        shell: bash
+        working-directory: engine
+        if: steps.release.outputs.build == 'true'
+        run: |
+          export PATH="$PWD/node_modules/.bin:$PATH"
+          export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/zig-global"
+          mkdir "$ASSETS"
+          source_hash="${SOURCE_HASH:?}"
+          export AO_BUILD_SOURCE_HASH="$source_hash"
+          # Use native-build.ts for release (-O2), stamp and header checks.
+          # Only coverage is shared until the builder supports lowered input.
+          coverage="$RUNNER_TEMP/native-coverage.digest"
+          node tooling/native-build.ts linux-x64-gnu "$ASSETS/agent-orchestration-linux-x64-gnu" \
+            --coverage-out "$coverage"
+          for target in linux-x64-musl linux-arm64-gnu linux-arm64-musl darwin-arm64; do
+            node tooling/native-build.ts "$target" "$ASSETS/agent-orchestration-$target" \
+              --skip-coverage "$coverage"
           done
-          for name in linux-x64-gnu linux-x64-musl linux-arm64-gnu linux-arm64-musl darwin-arm64 node.mjs; do
-            file="$assets/agent-orchestration-$name"
-            [[ -f "$file" && ! -L "$file" ]] || { echo "::error::Missing regular file $file"; exit 1; }
-            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/native-engine.yml" \
-              --source-digest "$GITHUB_SHA"
-          done
+          node tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"
+      - name: Verify executable identities and smoke-test musl and Node
+        if: steps.release.outputs.build == 'true'
+        shell: bash
+        working-directory: engine
+        run: |
           check_identity() {
-            env -i "$@" --self-check | jq -se --arg hash "$SOURCE_HASH" \
-              'length == 1 and .[0].schema == 2 and .[0].source_hash == $hash'
+            local clean spoofed
+            clean=$(env -i "$@" --self-check)
+            spoofed=$(COMPILED_ENGINE_SOURCE_HASH=spoof AO_BUILD_SOURCE_HASH=spoof AO_BUILD_ENGINE_VERSION=spoof AO_BUILD_SOURCE_TREE=spoof "$@" --self-check)
+            [[ "$clean" == "$spoofed" ]] || { echo "::error::The environment changes --self-check"; exit 1; }
+            jq -se --arg hash "$SOURCE_HASH" \
+              'length == 1 and .[0].schema == 2 and .[0].source_hash == $hash' <<< "$clean"
           }
-          for libc in gnu musl; do
-            binary="$assets/agent-orchestration-linux-x64-$libc"
-            chmod +x "$binary"
-            check_identity "$binary"
-          done
-          check_identity "$(command -v node)" "$assets/agent-orchestration-node.mjs"
-
+          musl="$ASSETS/agent-orchestration-linux-x64-musl"
+          bundle="$ASSETS/agent-orchestration-node.mjs"
+          node_bin=$(command -v node)
+          check_identity "$ASSETS/agent-orchestration-linux-x64-gnu"
+          check_identity "$musl"
+          check_identity "$node_bin" "$bundle"
+          wrapper="$RUNNER_TEMP/orch-node"
+          printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$node_bin" "$bundle" > "$wrapper"
+          chmod 0755 "$wrapper"
+          TMPDIR=/tmp node tooling/parity/must-native.ts "$musl" --no-hide-source --musl-smoke
+          TMPDIR=/tmp node tooling/parity/must-native.ts "$wrapper" --no-hide-source --musl-smoke
+      - name: Write verified content manifest
+        id: assets
+        if: steps.release.outputs.build == 'true'
+        shell: bash
+        run: |
+          # Schema 2 retains the historical run ID field for the producing workflow.
           tag="engine-src-$SOURCE_HASH"
-          node engine/tooling/release/content-manifest.ts "$SOURCE_HASH" "$GITHUB_SHA" "$RUN_ID" \
-            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag" "$assets"
-          digest=$(sha256sum "$assets/manifest.json" | cut -d' ' -f1)
+          node engine/tooling/release/content-manifest.ts "$SOURCE_HASH" "$GITHUB_SHA" "$GITHUB_RUN_ID" \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag" "$ASSETS"
           {
-            echo '### Verified engine publication preview'
+            echo '### Verified engine publication preview (dry run unless live publishing is enabled on main pushes)'
             echo '```json'
-            cat "$assets/manifest.json"
+            cat "$ASSETS/manifest.json"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "manifest_sha256=$digest" >> "$GITHUB_OUTPUT"
+          cd "$ASSETS" || exit 1
+          digest=$(sha256sum manifest.json agent-orchestration-* | sha256sum | cut -d' ' -f1)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "verified=true" >> "$GITHUB_OUTPUT"
+      - name: Transfer verified assets for live publication
+        id: upload
+        if: steps.assets.outputs.verified == 'true' && vars.ENGINE_PUBLISH_LIVE == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-assets-${{ github.run_attempt }}
+          path: ${{ env.ASSETS }}/*
+          retention-days: 1
+          if-no-files-found: error
 
   publish:
     needs: verify
     if: needs.verify.outputs.already_published != 'true' && needs.verify.outputs.verified == 'true' && vars.ENGINE_PUBLISH_LIVE == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     timeout-minutes: 15
+    concurrency: { group: engine-publish-live, cancel-in-progress: false }
     permissions: { contents: write, id-token: write, attestations: write, actions: read }
     env:
-      RUN_ID: ${{ needs.verify.outputs.merge_group_run_id }}
+      SOURCE_HASH: ${{ needs.verify.outputs.source_hash }}
     steps:
-      - *checkout
-      - *node
-      - *pnpm
-      - *install
-      - *check-release
-      - *verify-assets
-      - name: Require the exact verified manifest and assets
+      - name: Recheck the release before publication
+        id: recheck
+        shell: bash
         env:
-          EXPECTED: ${{ needs.verify.outputs.manifest_sha256 }}
-          VERIFIED: ${{ steps.assets.outputs.verified }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          [ "$VERIFIED" = true ] || { echo "::error::Content already published"; exit 1; }
-          echo "$EXPECTED  $RUNNER_TEMP/engine-assets/manifest.json" | sha256sum --check
+          [[ "$SOURCE_HASH" =~ ^[0-9a-f]{64}$ ]]
+          tag="engine-src-$SOURCE_HASH"
+          if result=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" 2>&1); then
+            echo "Already published: $tag" >> "$GITHUB_STEP_SUMMARY"
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$result" == "release not found" ]] || { echo "$result" >&2; exit 1; }
+          tag_err=$(mktemp "$RUNNER_TEMP/tag-check.XXXXXX")
+          trap 'rm -f -- "$tag_err"' EXIT
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>"$tag_err"; then
+            echo "::error::Tag exists without a matching release: $tag. Keeping the tag; inspect or repair the partial release." >&2
+            exit 1
+          elif ! grep -qE '^gh: .* \(HTTP 404\)$' "$tag_err"; then
+            cat "$tag_err" >&2
+            exit 1
+          fi
+          echo "already_published=false" >> "$GITHUB_OUTPUT"
+      - name: Require the exact seven verified files
+        if: steps.recheck.outputs.already_published == 'false'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.verify.outputs.artifact }}
+          EXPECTED: ${{ needs.verify.outputs.digest }}
+        run: |
+          [[ "$SOURCE_HASH" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          cd "$RUNNER_TEMP" || exit 1
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > assets.zip
+          unzip -q assets.zip -d engine-assets
+          cd engine-assets || exit 1
+          files=(manifest.json agent-orchestration-{linux-x64-gnu,linux-x64-musl,linux-arm64-gnu,linux-arm64-musl,darwin-arm64,node.mjs})
+          [[ $(find . -mindepth 1 -printf . | wc -c) == 7 ]]
+          for file in "${files[@]}"; do
+            [[ -f "$file" && ! -L "$file" ]]
+          done
+          digest=$(sha256sum manifest.json agent-orchestration-* | sha256sum | cut -d' ' -f1)
+          [[ "$digest" == "$EXPECTED" ]] || { echo "::error::Verified assets changed"; exit 1; }
+          jq -se --arg hash "$SOURCE_HASH" --arg sha "$GITHUB_SHA" --arg run_id "$GITHUB_RUN_ID" \
+            'length == 1 and .[0].schema == 2 and .[0].source_hash == $hash and .[0].head_sha == $sha and .[0].merge_group_run_id == $run_id' \
+            manifest.json >/dev/null || { echo "::error::Verified manifest metadata mismatch"; exit 1; }
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.recheck.outputs.already_published == 'false'
         with:
-          subject-path: ${{ runner.temp }}/engine-assets/manifest.json
+          subject-path: ${{ runner.temp }}/engine-assets/*
       - name: Create immutable content release
+        if: steps.recheck.outputs.already_published == 'false'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -167,5 +233,5 @@ jobs:
           tag="engine-src-$SOURCE_HASH"
           cd "$RUNNER_TEMP/engine-assets" || exit 1
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
-            --title "$tag" --notes "Verified native-engine.yml run $RUN_ID" manifest.json \
+            --title "$tag" --notes "Verified engine-publish.yml run $GITHUB_RUN_ID" manifest.json \
             agent-orchestration-{linux-x64-gnu,linux-x64-musl,linux-arm64-gnu,linux-arm64-musl,darwin-arm64,node.mjs}

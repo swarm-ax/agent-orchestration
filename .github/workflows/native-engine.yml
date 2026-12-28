@@ -27,7 +27,6 @@ jobs:
     outputs:
       run_suite: ${{ steps.source-hash.outputs.run_suite || steps.changes.outputs.run_suite }}
       run_host: ${{ steps.source-hash.outputs.run_host || steps.changes.outputs.run_host }}
-      run_cross: ${{ steps.source-hash.outputs.run_cross || steps.changes.outputs.run_cross }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: validation-source
@@ -51,8 +50,7 @@ jobs:
           python-version: "3.12"
       - name: Probe reusable validation
         id: prior-validation
-        # Main queue artifacts must come from verification of the candidate itself.
-        if: steps.probe-python.outcome == 'success' && !(github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main')
+        if: steps.probe-python.outcome == 'success'
         continue-on-error: true
         working-directory: .validation-source
         env:
@@ -61,7 +59,7 @@ jobs:
         run: python3 -I tools/validation_key.py probe native-engine
       - name: Probe reusable host validation
         id: prior-host
-        if: github.event_name == 'merge_group' && github.event.merge_group.base_ref != 'refs/heads/main' && steps.prior-validation.outputs.verified != 'true' && steps.probe-python.outcome == 'success'
+        if: github.event_name == 'merge_group' && steps.prior-validation.outputs.verified != 'true' && steps.probe-python.outcome == 'success'
         continue-on-error: true
         working-directory: .validation-source
         env:
@@ -90,15 +88,13 @@ jobs:
         run: |
           if [ "$PRIOR" = true ]; then
             echo 'run_suite=false' >> "$GITHUB_OUTPUT"
-            echo 'run_host=false' >> "$GITHUB_OUTPUT"
-            echo 'run_cross=false' >> "$GITHUB_OUTPUT"
+            printf '%s\n' 'run_host=false' 'run_cross=false' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ -z "$CANDIDATE_BASE" ]; then
             echo "::warning::Candidate base SHA is missing; running the full suite."
             echo 'run_suite=true' >> "$GITHUB_OUTPUT"
-            echo 'run_host=true' >> "$GITHUB_OUTPUT"
-            echo 'run_cross=true' >> "$GITHUB_OUTPUT"
+            printf '%s\n' 'run_host=true' 'run_cross=true' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # Only an empty diff on the actual checked-out candidate opts out.
@@ -317,8 +313,7 @@ jobs:
             'tools/test_scratch.py'
           then
             echo 'run_suite=false' >> "$GITHUB_OUTPUT"
-            echo 'run_host=false' >> "$GITHUB_OUTPUT"
-            echo 'run_cross=false' >> "$GITHUB_OUTPUT"
+            printf '%s\n' 'run_host=false' 'run_cross=false' >> "$GITHUB_OUTPUT"
             echo 'No suite paths changed.'
             exit 0
           else
@@ -440,11 +435,6 @@ jobs:
     if: ${{ needs.native-selection.outputs.run_host == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-      attestations: write
     env:
       NATIVE_TARGET: linux-x64-gnu
     steps:
@@ -452,22 +442,18 @@ jobs:
         with: { fetch-depth: 0, persist-credentials: false }
       - name: Fetch mixed-process test base
         run: git cat-file -e 84bf832b1691a8b70328ddc67e1972a7232c2dac || git fetch --no-tags --depth=1 origin 84bf832b1691a8b70328ddc67e1972a7232c2dac
-      - &setup-node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
-      - &setup-pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: engine/package.json
-      - &setup-python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: python
         with:
           python-version: "3.12"
-      - &locate-caches
-        name: Locate Linux build caches
+      - name: Locate Linux build caches
         id: cache-paths
         working-directory: engine
         run: |
@@ -478,8 +464,7 @@ jobs:
             echo "ZIG_LOCAL_CACHE_DIR=$RUNNER_TEMP/zig-local"
             echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/zig-global"
           } >> "$GITHUB_ENV"
-      - &restore-toolchain
-        name: Restore Linux toolchain cache
+      - name: Restore Linux toolchain cache
         id: toolchain-cache
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
@@ -487,8 +472,7 @@ jobs:
             ${{ runner.temp }}/native-venv
             ${{ steps.cache-paths.outputs.pnpm-store }}
           key: native-toolchain-ubuntu-22.04-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-ziglang-0.16.0-${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', '.nvmrc') }}
-      - &restore-compiler
-        name: Restore native compiler caches
+      - name: Restore native compiler caches
         id: compiler-cache
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
@@ -497,8 +481,7 @@ jobs:
             ${{ env.ZIG_LOCAL_CACHE_DIR }}
             ${{ env.ZIG_GLOBAL_CACHE_DIR }}
           key: native-compiler-ubuntu-22.04-${{ runner.arch }}-${{ env.NATIVE_TARGET }}-ziglang-0.16.0-${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', 'engine/tooling/native-build.ts', '.nvmrc') }}
-      - &prepare-caches
-        name: Prepare private compiler caches
+      - name: Prepare private compiler caches
         env:
           COMPILER_HIT: ${{ steps.compiler-cache.outputs.cache-hit }}
           TOOLCHAIN_HIT: ${{ steps.toolchain-cache.outputs.cache-hit }}
@@ -511,10 +494,8 @@ jobs:
             rm -rf -- "$RUNNER_TEMP/native-venv" "$PNPM_STORE"
           fi
           install -d -m 0700 "$SCRIPTC_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR" "$ZIG_GLOBAL_CACHE_DIR"
-      - &setup-worktree
-        run: bash scripts/worktree-setup.sh
-      - &install-zig
-        name: Install Zig
+      - run: bash scripts/worktree-setup.sh
+      - name: Install Zig
         run: |
           venv="$RUNNER_TEMP/native-venv"
           if [ ! -x "$venv/bin/zig" ]; then
@@ -550,7 +531,7 @@ jobs:
           if [ "$APT_HIT" != true ] || ! (cd "$apt_dir" && sha256sum --check "$manifest"); then
             rm -rf -- "$apt_dir"
             mkdir -p "$apt_dir"
-            cd "$apt_dir"
+            cd "$apt_dir" || exit 1
             apt-get download bubblewrap strace
             mv bubblewrap_*.deb bubblewrap.deb
             mv strace_*.deb strace.deb
@@ -574,6 +555,7 @@ jobs:
           command -v clang
           (cd engine && node tooling/run-tests.ts --group native)
           source_hash=$(node engine/tooling/build-identity.ts)
+          # Keep scriptc’s default release (-O2) through native-build.ts.
           (cd engine && AO_BUILD_SOURCE_HASH="$source_hash" node tooling/native-build.ts "$NATIVE_TARGET" "$scratch/orch")
           cp "$scratch/orch" "$RUNNER_TEMP/orch"
           self_check=$(env -i "$scratch/orch" --self-check)
@@ -605,8 +587,7 @@ jobs:
         with:
           path: *toolchain-paths
           key: ${{ steps.toolchain-cache.outputs.cache-primary-key }}
-      - &save-compiler
-        name: Save native compiler caches
+      - name: Save native compiler caches
         if: >-
           env.NATIVE_CACHE_WRITE == 'true' &&
           steps.compiler-cache.outputs.cache-primary-key != '' &&
@@ -642,23 +623,6 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: node tooling/parity/installed-dispatch.ts "$RUNNER_TEMP/orch"
 
-      - name: Stage verified host engine
-        if: github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main'
-        run: install -Dm0755 "$RUNNER_TEMP/orch" "$RUNNER_TEMP/engine-assets/agent-orchestration-linux-x64-gnu"
-      - name: Attest engine build provenance
-        if: github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: ${{ runner.temp }}/engine-assets/*
-      - name: Upload verified engine artifacts
-        if: github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: engine-linux-x64-gnu-${{ github.sha }}
-          path: ${{ runner.temp }}/engine-assets/*
-          retention-days: 3
-          if-no-files-found: error
-
       - name: Compute host validation marker
         id: host-key
         if: github.event_name == 'pull_request'
@@ -675,107 +639,9 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  native-linux-cross:
-    name: Native cross-build
-    needs: native-selection
-    if: ${{ needs.native-selection.outputs.run_cross == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-      attestations: write
-    env:
-      NATIVE_TARGET: cross
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - *setup-node
-      - *setup-pnpm
-      - *setup-python
-      - *locate-caches
-      - *restore-toolchain
-      - *restore-compiler
-      - *prepare-caches
-      - *setup-worktree
-      - *install-zig
-      - name: Install pinned cross-target runtime packs
-        run: pnpm -C engine setup:cross
-      - name: Cross-build and verify executables
-        id: cross-build
-        shell: bash
-        working-directory: engine
-        env:
-          PUBLISH_ENGINE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main' }}
-        run: |
-          original_path=$PATH
-          export PATH="$PWD/node_modules/.bin:$PATH"
-          scratch=$(mktemp -d)
-          trap 'rm -rf -- "$scratch"' EXIT
-          export HOME="$scratch"
-          zig version
-          source_hash=$(node tooling/build-identity.ts)
-          export AO_BUILD_SOURCE_HASH="$source_hash"
-          coverage="$scratch/native-coverage.digest"
-          node tooling/native-build.ts linux-x64-musl "$scratch/orch-linux-x64-musl" \
-            --coverage-out "$coverage"
-          self_check=$(env -i "$scratch/orch-linux-x64-musl" --self-check)
-          jq -e --arg hash "$source_hash" \
-            '.schema == 2 and .source_hash == $hash' <<< "$self_check"
-          PATH="$original_path" TMPDIR=/tmp node tooling/parity/must-native.ts "$scratch/orch-linux-x64-musl" --no-hide-source --musl-smoke
-          for target in linux-arm64-gnu linux-arm64-musl darwin-arm64; do
-            node tooling/native-build.ts "$target" "$scratch/orch-$target" \
-              --skip-coverage "$coverage"
-          done
-          if [ "$PUBLISH_ENGINE" = true ]; then
-            assets="$RUNNER_TEMP/engine-assets"
-            for target in linux-x64-musl linux-arm64-gnu linux-arm64-musl darwin-arm64; do
-              install -Dm0755 "$scratch/orch-$target" "$assets/agent-orchestration-$target"
-            done
-            printf 'source_hash=%s\n' "$source_hash" >> "$GITHUB_OUTPUT"
-          fi
-      - *save-compiler
-      - name: Build and verify the Node 26 bundle
-        if: github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main'
-        shell: bash
-        working-directory: engine
-        env:
-          SOURCE_HASH: ${{ steps.cross-build.outputs.source_hash }}
-        run: |
-          source_hash="$SOURCE_HASH"
-          assets="$RUNNER_TEMP/engine-assets"
-          AO_BUILD_SOURCE_HASH="$source_hash" node tooling/build-node-bundle.ts "$assets/agent-orchestration-node.mjs"
-          bundle="$assets/agent-orchestration-node.mjs"
-          node_bin=$(command -v node)
-          clean=$(env -i "$node_bin" "$bundle" --self-check)
-          spoofed=$(COMPILED_ENGINE_SOURCE_HASH=spoof AO_BUILD_SOURCE_HASH=spoof AO_BUILD_ENGINE_VERSION=spoof AO_BUILD_SOURCE_TREE=spoof "$node_bin" "$bundle" --self-check)
-          [ "$clean" = "$spoofed" ] || { echo "::error::The environment changes bundle --self-check"; exit 1; }
-          jq -e --arg hash "$source_hash" \
-            '.schema == 2 and .source_hash == $hash' <<< "$clean"
-          scratch=$(mktemp -d)
-          trap 'rm -rf -- "$scratch"' EXIT
-          wrapper="$scratch/orch-node"
-          printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$node_bin" "$bundle" > "$wrapper"
-          chmod 0755 "$wrapper"
-          TMPDIR=/tmp node tooling/parity/must-native.ts "$wrapper" --no-hide-source --musl-smoke
-      - name: Attest engine build provenance
-        if: github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: ${{ runner.temp }}/engine-assets/*
-      - name: Upload verified engine artifacts
-        if: github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: engine-cross-and-node-${{ github.sha }}
-          path: ${{ runner.temp }}/engine-assets/*
-          retention-days: 3
-          if-no-files-found: error
-
   native:
     name: Native engine (ubuntu-22.04)
-    needs: [native-selection, native-linux-host, native-linux-cross]
+    needs: [native-selection, native-linux-host]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -785,21 +651,16 @@ jobs:
         env:
           RUN_SUITE: ${{ needs.native-selection.outputs.run_suite }}
           RUN_HOST: ${{ needs.native-selection.outputs.run_host }}
-          RUN_CROSS: ${{ needs.native-selection.outputs.run_cross }}
           SELECTION: ${{ needs.native-selection.result }}
           HOST: ${{ needs.native-linux-host.result }}
-          CROSS: ${{ needs.native-linux-cross.result }}
         run: |
-          case "$RUN_HOST/$RUN_CROSS/$RUN_SUITE" in
-            true/true/true|false/true/true|true/false/false|false/false/false) ;;
+          case "$RUN_HOST/$RUN_SUITE" in
+            true/true|true/false) expected_host=success ;;
+            false/true|false/false) expected_host=skipped ;;
             *) echo "::error::Missing or invalid native suite selection."; exit 1 ;;
           esac
-          expected_host=skipped
-          expected_cross=skipped
-          if [ "$RUN_HOST" = true ]; then expected_host=success; fi
-          if [ "$RUN_CROSS" = true ]; then expected_cross=success; fi
-          if [ "$SELECTION" != success ] || [ "$HOST" != "$expected_host" ] || [ "$CROSS" != "$expected_cross" ]; then
-            echo "::error::Native suite results: selection=$SELECTION host=$HOST cross=$CROSS (expected $expected_host/$expected_cross)"
+          if [ "$SELECTION" != success ] || [ "$HOST" != "$expected_host" ]; then
+            echo "::error::Native suite results: selection=$SELECTION host=$HOST (expected $expected_host)"
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
