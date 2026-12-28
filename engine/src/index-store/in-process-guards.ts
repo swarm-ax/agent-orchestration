@@ -24,6 +24,15 @@ export function resolveBootId(override: Boot | null | undefined): Boot | null {
   return BOOT_UUID.test(value) ? { kind: "linux", value } : null;
 }
 
+function isHexGenerationId(value: unknown): value is string {
+  if (typeof value !== "string" || value.length !== 32) return false;
+  for (let i = 0; i < 32; i++) {
+    const code = value.charCodeAt(i);
+    if (!((code >= 48 && code <= 57) || (code >= 97 && code <= 102))) return false;
+  }
+  return true;
+}
+
 /** Checks `meta` freshness read-only without running `PRAGMA journal_mode` or modifying the DB. */
 export function isFreshGenerationReadOnly(
   cacheDir: string,
@@ -34,7 +43,7 @@ export function isFreshGenerationReadOnly(
     const parsed = JSON.parse(readFileSync(join(cacheDir, "current"), "utf8")) as {
       generation?: unknown;
     };
-    if (typeof parsed.generation !== "string") return false;
+    if (!isHexGenerationId(parsed.generation)) return false;
     const dbPath = join(cacheDir, `${parsed.generation}.sqlite`);
     const stat = lstatSync(dbPath, { throwIfNoEntry: false });
     if (!stat || !isPrivateFile(stat)) return false;
