@@ -1,5 +1,16 @@
 # Orchestrator changelog
 
+## 0.150.1
+
+- Under an explicit `ts` engine on Node, `log --event friction`, `item --state "in progress"` and the refused `operator-turn acquire` answer `--idempotency-key` calls without Python, with the same shared receipts, lock and `daemon.durability: on` syncs.
+- Writers of `.forge-states.json` in Python and the engine now take one SQLite lock, `<cache>.lock.sqlite`, and `board --publish` refuses that file and its sidecars.
+- Answer the plan, stacked-surface and UI-family implementer forms of `select` natively when the ledger holds mismatched checks, naming a quarantined capability as Python does; a capability row with an unusual timestamp still goes to Python.
+- Pin the verified engine 0.150.0 binaries and Node 26 bundle.
+- Native shorthand `dispatch-check` reads past a well-formed `ref_shadow` mark on ledger rows instead of handing the call to Python; a damaged mark still goes to Python (#618).
+- Keep `skill_identity` in `scripts/orch-launcher.sh` compatible with macOS `/bin/sh` (bash 3.2) by parenthesizing the `case` pattern inside command substitution, fixing the syntax error introduced in `v0.149.0` (`#2529`) that broke `scripts/orch` on macOS even when `AO_ENGINE_FINGERPRINT` is unset.
+- Run exact-range local plan transfers and read-only landing discovery in the engine, including plan cap decisions without a base.
+- Use the newest valid repository worktree advisory from orch.py or swarmready. Set `preferences.worktree_advisory_path` to an absolute path or a path relative to assets.yaml to use another file, or to `false` to disable the extra lookup.
+
 ## 0.150.0
 
 - Answer `land-check` and `review-round` natively for assets with per-harness provider `aliases`.
