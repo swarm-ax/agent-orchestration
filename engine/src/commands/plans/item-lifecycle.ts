@@ -1,0 +1,329 @@
+import { fromCwd, readBounded, textOf } from "../ops/files.ts";
+import { parseFlagsWith, type Spec } from "../shared/argv.ts";
+import { deferNow, handled, type CommandResult } from "../shared/result.ts";
+import { runKey } from "../shared/run-id.ts";
+import { receipts, type Receipt } from "./completion-receipts.ts";
+import {
+  LAUNCH_KEY,
+  OWNER_RE,
+  PLAIN_RUN_ID,
+  SUSPICIOUS_REPO,
+  THREAD_HARNESS,
+  WORK_TYPE,
+} from "./dispatch-selection.ts";
+import * as m from "./item-meta.ts";
+import { storedTags } from "./item-threads.ts";
+import {
+  editPlan,
+  locateNamed,
+  plainName,
+  type Edit,
+  type Plan,
+  type PlansEnv,
+} from "./plan-file.ts";
+import { isClosed, itemsLayout, stateKind, Unsupported } from "./table.ts";
+
+const MAX_BYTES = 1024 * 1024;
+const SPEC: Spec = {
+  command: "item",
+  valued: { "--event-file": null, "--snapshot": null, "--now": null },
+  switches: [],
+  required: [],
+  exclusive: [["--event-file", "--snapshot"]],
+};
+const LIFECYCLE_FIELDS: readonly string[] = ["state", "owner", "ref", "note"];
+const IDENTITY_FIELDS: readonly string[] = ["item", "worker", "harness", "run_id", "kind"];
+const ALLOWED_EVENT_KEYS = new Set([
+  "item",
+  "worker",
+  "harness",
+  "run_id",
+  "kind",
+  "state",
+  "owner",
+  "ref",
+  "note",
+  "event_id",
+  "request_id",
+]);
+const ALLOWED_VERIFIED_KEYS = new Set(["state", "owner", "ref", "note", "event_id", "request_id"]);
+const OPEN_STATES = new Set(["queued", "running", "waiting", "idle", "held", "quota"]);
+const CLOSED_STATES = new Set([
+  "closed",
+  "complete",
+  "completed",
+  "done",
+  "landed",
+  "merged",
+  "cancelled",
+  "canceled",
+  "aborted",
+]);
+const STALL_WAIT_KINDS = new Set(["command", "approval", "provider-reset"]);
+const VALID_ROLES = new Set(["implementer", "reviewer", "orchestrator"]);
+
+const UNMATCHED_WORKER =
+  "action: match the recorded worker, harness and run; to bind a verified run use item PLAN ID --dispatch STEP --thread ID --thread-harness HARNESS --worker-run RUN";
+const BAD_LIFECYCLE_EVENT =
+  "action: give the verified lifecycle event its item, worker, harness, run_id and kind";
+const BAD_IDS = "action: use verified item, worker, harness and run IDs";
+const BAD_STATE_OWNER = "action: use a configured state and a valid Needs owner cell";
+const BAD_EVENT_KIND =
+  "action: give a terminal event its verified state or a milestone its event_id and fields or request_id";
+
+type RawObject = Record<string, unknown>;
+type LifecycleEvent = {
+  item: string;
+  worker: string;
+  harness: string;
+  run_id: string;
+  request_id: string;
+};
+
+const isPlainObject = (v: unknown): v is RawObject =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const nonEmptyStr = (v: unknown): v is string => typeof v === "string" && m.pyStrip(v) !== "";
+const hasKey = (o: RawObject, k: string): boolean => Object.hasOwn(o, k);
+
+function readJsonFile(path: string, cwd: string): unknown {
+  if (path === "-" || path.startsWith("~") || path.includes("\0"))
+    deferNow("lifecycle input needs Python");
+  const text = textOf(readBounded(fromCwd(cwd, path), MAX_BYTES), MAX_BYTES);
+  if (text === undefined) deferNow("lifecycle input unreadable");
+  try {
+    return JSON.parse(text);
+  } catch {
+    return deferNow("lifecycle input invalid JSON");
+  }
+}
+
+function validSnapshotThread(t: unknown): t is RawObject {
+  if (!isPlainObject(t) || !nonEmptyStr(t.id) || !nonEmptyStr(t.ref) || !nonEmptyStr(t.state))
+    return false;
+  if (!OPEN_STATES.has(t.state) && !CLOSED_STATES.has(t.state)) return false;
+  if (typeof t.role !== "string" || !VALID_ROLES.has(t.role)) return false;
+  if (hasKey(t, "work_type") && (typeof t.work_type !== "string" || !WORK_TYPE.test(t.work_type)))
+    return false;
+  if (
+    hasKey(t, "wait_kind") &&
+    (typeof t.wait_kind !== "string" || !STALL_WAIT_KINDS.has(t.wait_kind))
+  )
+    return false;
+  return ["notifies", "pending_work"].every((k) => !hasKey(t, k) || typeof t[k] === "boolean");
+}
+
+function readSnapshotEvents(raw: unknown): RawObject[] | CommandResult {
+  if (
+    !isPlainObject(raw) ||
+    typeof raw.repo !== "string" ||
+    raw.repo === "" ||
+    raw.repo === "unknown" ||
+    SUSPICIOUS_REPO.test(raw.repo) ||
+    !Array.isArray(raw.threads)
+  )
+    return handled(1, ["action: repair invalid thread snapshot"]);
+  const ids = new Set<string>();
+  for (const thread of raw.threads) {
+    if (!validSnapshotThread(thread) || ids.has(thread.id as string))
+      return deferNow("invalid thread snapshot");
+    ids.add(thread.id as string);
+  }
+  if (
+    hasKey(raw, "owner_thread") &&
+    (typeof raw.owner_thread !== "string" || !ids.has(raw.owner_thread))
+  )
+    return deferNow("invalid thread snapshot");
+  if (hasKey(raw, "signals")) return deferNow("snapshot signals need Python");
+  const events: RawObject[] = [];
+  for (const thread of raw.threads as RawObject[]) {
+    if (!hasKey(thread, "verified")) continue;
+    const v = thread.verified;
+    if (!isPlainObject(v) || Object.keys(v).some((k) => !ALLOWED_VERIFIED_KEYS.has(k)))
+      return handled(1, ["action: give each verified snapshot row its observed lifecycle fields"]);
+    events.push({
+      ...v,
+      item: thread.ref,
+      worker: thread.id,
+      harness: thread.harness,
+      run_id: thread.run_id,
+      kind: CLOSED_STATES.has(thread.state as string) ? "terminal" : "milestone",
+    });
+  }
+  return events;
+}
+
+function validEventShape(
+  raw: RawObject,
+  kind: string | undefined,
+  changes: readonly string[],
+  eventId: string,
+  requestId: string,
+): boolean {
+  if (raw.kind === "terminal")
+    return (
+      kind !== undefined &&
+      changes.length === 1 &&
+      changes[0] === "state" &&
+      !hasKey(raw, "request_id") &&
+      (!hasKey(raw, "event_id") || PLAIN_RUN_ID.test(eventId))
+    );
+  return (
+    raw.kind === "milestone" &&
+    kind !== "done" &&
+    PLAIN_RUN_ID.test(eventId) &&
+    (!hasKey(raw, "request_id") || LAUNCH_KEY.test(requestId)) &&
+    (changes.length > 0 || requestId !== "")
+  );
+}
+
+const hasValidStrings = (raw: RawObject): boolean =>
+  IDENTITY_FIELDS.every((k) => hasKey(raw, k)) &&
+  Object.keys(raw).every(
+    (k) =>
+      ALLOWED_EVENT_KEYS.has(k) &&
+      typeof raw[k] === "string" &&
+      (raw[k] === "" || m.pyPrintable(raw[k])),
+  );
+
+function parseEvent(
+  raw: unknown,
+  folded: Readonly<Record<string, readonly string[]>>,
+): LifecycleEvent | CommandResult {
+  if (!isPlainObject(raw) || !hasValidStrings(raw)) return handled(1, [BAD_LIFECYCLE_EVENT]);
+  const [item, worker, harness, runId] = [
+    raw.item as string,
+    raw.worker as string,
+    raw.harness as string,
+    raw.run_id as string,
+  ];
+  if (harness === "codex") deferNow("codex session ID check needs Python");
+  if (
+    !m.ITEM_ID.test(item) ||
+    !m.isThreadId(worker) ||
+    !THREAD_HARNESS.test(harness) ||
+    runKey(runId) === undefined
+  )
+    return handled(1, [BAD_IDS]);
+  const changes = LIFECYCLE_FIELDS.filter((f) => hasKey(raw, f));
+  const state = hasKey(raw, "state") ? m.pyStrip(raw.state as string) : undefined;
+  const owner = hasKey(raw, "owner") ? m.pyStrip(raw.owner as string) : undefined;
+  const kind = state !== undefined ? stateKind(state, folded) : undefined;
+  if ((state !== undefined && kind === undefined) || (owner !== undefined && !OWNER_RE.test(owner)))
+    return handled(1, [BAD_STATE_OWNER]);
+  const eventId = typeof raw.event_id === "string" ? raw.event_id : "";
+  const requestId = typeof raw.request_id === "string" ? raw.request_id : "";
+  if (!validEventShape(raw, kind, changes, eventId, requestId)) return handled(1, [BAD_EVENT_KIND]);
+  return { item, worker, harness, run_id: runId, request_id: requestId };
+}
+
+function workerMatches(
+  event: LifecycleEvent,
+  rowId: string,
+  threads: readonly string[],
+  tags: ReadonlyMap<string, string>,
+  book: Record<string, Receipt>,
+): boolean {
+  const request = event.request_id !== "" ? event.request_id : undefined;
+  const record = request !== undefined ? book[request] : undefined;
+  if (
+    request !== undefined &&
+    record !== undefined &&
+    record.item === rowId &&
+    record.thread === undefined &&
+    record.retired === undefined
+  )
+    return true;
+  const entries = Object.entries(book);
+  let current: Receipt | undefined;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (
+      entry !== undefined &&
+      entry[0].startsWith("launch-") &&
+      entry[1].item === rowId &&
+      entry[1].thread === event.worker &&
+      entry[1].run !== undefined
+    ) {
+      current = entry[1];
+      break;
+    }
+  }
+  return (
+    current !== undefined &&
+    (request === undefined || record === current) &&
+    threads.includes(event.worker) &&
+    tags.get(event.worker) === event.harness &&
+    current.harness === event.harness &&
+    runKey(current.run) === runKey(event.run_id)
+  );
+}
+
+function decide(plan: Plan, events: readonly LifecycleEvent[], home: string): Edit {
+  if (plan.span === undefined)
+    return { result: handled(1, ["action: use a plan with a Current state section"]) };
+  if (isClosed(plan)) return { result: handled(0, ["action: none; plan closed"]) };
+  const book = receipts(plan.path);
+  if (events.length === 0) return { result: handled(0, ["action: none"]) };
+  const layout = itemsLayout(plan);
+  if (layout === undefined || !layout.columns.has("id") || layout.rows.some((r) => !r.wide))
+    deferNow("unsupported Items table");
+  const extra = m.extraColumns(layout);
+  for (const event of events) {
+    const hit = m.findMatch(layout, event.item, undefined);
+    if (hit === "ambiguous") return { result: handled(1, ["action: use a unique item ID"]) };
+    if (hit === "missing")
+      return { result: handled(1, [m.missingItem(event.item, plan.path, home)]) };
+    if (hit.row.id !== event.item || !hit.row.wide)
+      return { result: handled(1, ["action: apply lifecycle events using an existing item ID"]) };
+    const threads = m.afterIds(m.cellOf(hit.row, extra, "threads"));
+    const tags = storedTags(m.cellOf(hit.row, extra, "thread_harnesses"), threads);
+    if (workerMatches(event, hit.row.id, threads, tags, book))
+      deferNow("lifecycle event application needs Python");
+    return { result: handled(1, [UNMATCHED_WORKER]) };
+  }
+  return { result: handled(0, ["action: none"]) };
+}
+
+/**
+ * `orch.py item lifecycle <plan> (--snapshot JSON | --event-file JSON)`: validates inputs and
+ * emits exact refusals or `action: none` for empty verified snapshots. Applying a matched event
+ * defers to Python with zero writes.
+ */
+export function runLifecycle(name: string, rest: readonly string[], env: PlansEnv): CommandResult {
+  const rules = m.argumentRules(env);
+  rules.token(name);
+  for (const token of rest) rules.token(token);
+  const flags = parseFlagsWith(rules, SPEC, rest);
+  const eventFile = flags.get("--event-file");
+  const snapshotFile = flags.get("--snapshot");
+  if ((typeof eventFile === "string") === (typeof snapshotFile === "string"))
+    return deferNow("item mode");
+  m.parseNow(flags.get("--now"), env);
+  const host = m.itemHost(env);
+  const raw = readJsonFile(
+    typeof eventFile === "string" ? eventFile : (snapshotFile as string),
+    env.cwd,
+  );
+  const rawEvents = typeof eventFile === "string" ? [raw] : readSnapshotEvents(raw);
+  if (!Array.isArray(rawEvents)) return rawEvents;
+  const events: LifecycleEvent[] = [];
+  for (const entry of rawEvents) {
+    const parsed = parseEvent(entry, host.folded);
+    if ("status" in parsed) return parsed;
+    events.push(parsed);
+  }
+  const path = locateNamed(env, name);
+  if (path === undefined) {
+    if (!plainName(name)) deferNow("item mode");
+    return handled(1, ["action: use a readable plan file and grant write access for item updates"]);
+  }
+  try {
+    return editPlan(env, path, (plan) => decide(plan, events, env.home));
+  } catch (error) {
+    if (error instanceof Unsupported) deferNow("unsupported Items table");
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EACCES" || code === "EPERM")
+      deferNow("plan unreadable for a reason other than absence");
+    throw error;
+  }
+}

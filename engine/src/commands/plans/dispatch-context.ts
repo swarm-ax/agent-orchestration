@@ -10,6 +10,8 @@ export { resolve } from "node:path";
 export { pythonRegex };
 export { cellOf } from "./item-meta.ts";
 export { graphRows, project } from "./item-graph.ts";
+export { badThreads } from "./item-threads.ts";
+export { checkSelectionDispatch, THREAD_HARNESS } from "./dispatch-selection.ts";
 export const STEP = pythonRegex(String.raw`^[A-Za-z0-9._:/-]+\Z`);
 export type Context = {
   env: PlansEnv;
@@ -17,5 +19,8 @@ export type Context = {
   item: string;
   step: string;
   now: string;
+  worker?: string | undefined;
+  run?: string | undefined;
+  harness?: string | undefined;
 };
 export type Target = Context & { plan: Plan; layout: Layout; row: Row; book: Book };

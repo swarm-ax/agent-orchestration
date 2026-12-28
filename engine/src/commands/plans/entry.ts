@@ -3,6 +3,7 @@ import type { CommandResult } from "../shared/result.ts";
 import { guarded } from "../shared/result.ts";
 import { runPlansHold } from "./hold.ts";
 import { runHandoff } from "./item-handoff.ts";
+import { runLifecycle } from "./item-lifecycle.ts";
 import { runReady } from "./item-ready.ts";
 import { runPlansItem as edit } from "./item.ts";
 import type { PlansEnv } from "./plan-file.ts";
@@ -23,7 +24,14 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
   const help = helpText("item", flags, env.env);
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
   const [name, plan, ...rest] = argv;
-  const read = name === "ready" ? runReady : name === "handoff" ? runHandoff : undefined;
+  const read =
+    name === "ready"
+      ? runReady
+      : name === "handoff"
+        ? runHandoff
+        : name === "lifecycle"
+          ? runLifecycle
+          : undefined;
   if (read === undefined || plan === undefined || plan === "" || plan.startsWith("-"))
     return edit(argv, env);
   return guarded(() => read(plan, rest, env));

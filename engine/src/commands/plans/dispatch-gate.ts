@@ -35,9 +35,9 @@ function gate(t: Target, reason?: string, manual?: string) {
     ...(manual === undefined ? {} : { manual }),
     inputs: new Map<string, PyJson>([
       ["step", step],
-      ["worker", null],
-      ["run", null],
-      ["harness", null],
+      ["worker", t.worker !== undefined ? [t.worker] : null],
+      ["run", t.run ?? null],
+      ["harness", t.harness ?? null],
       ["state", row.state],
       ["owners", threadsOf(layout)(row).map((id): PyJson => id)],
       ["receipts", entries],
