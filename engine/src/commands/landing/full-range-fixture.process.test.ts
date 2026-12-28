@@ -4,12 +4,16 @@ import {
   statSync,
   existsSync,
   lstatSync,
+  mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { dirname, isAbsolute } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { spawnUtf8Exec, type Exec } from "../../core/entry.ts";
@@ -27,7 +31,15 @@ const UNCACHED_GIT_ENV = [
   "GIT_INDEX_FILE",
   "GIT_DIR",
   "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_GRAFT_FILE",
+  "GIT_CONFIG",
+  "GIT_CONFIG_SYSTEM",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
 ];
+const CONFIG_PATH_ENV = ["GIT_CONFIG_GLOBAL", "HOME", "XDG_CONFIG_HOME"];
+const GIT_FLAGS = ["--no-replace-objects", "--no-optional-locks", "--no-pager"];
 
 function classified(args: readonly string[]): readonly string[] {
   const at = args.length - 2;
@@ -36,16 +48,42 @@ function classified(args: readonly string[]): readonly string[] {
     : args;
 }
 
-function keyEnv(env: Readonly<Record<string, string>>): [string, string][] {
-  const home = env["GIT_CONFIG_GLOBAL"] !== "/dev/null";
-  return Object.entries(env)
-    .filter(
-      ([key]) =>
-        key.startsWith("GIT_") ||
-        ["PATH", "LC_ALL", "LANG"].includes(key) ||
-        (home && (key === "HOME" || key === "XDG_CONFIG_HOME")),
-    )
-    .sort(([a], [b]) => (a < b ? -1 : 1));
+const inside = (root: string, path: string) => path === root || path.startsWith(root + "/");
+const from = (cwd: string, path: string) => (isAbsolute(path) ? path : cwd + "/" + path);
+
+function physicalGitCwd(root: string, args: readonly string[], cwd: string): string | undefined {
+  try {
+    let at = realpathSync.native(cwd);
+    for (let i = 0; inside(root, at); i++) {
+      const token = args[i] ?? "";
+      if (token === "-C") {
+        const next = args[++i] ?? "";
+        if (next !== "") at = realpathSync.native(from(at, next));
+      } else if (token === "-c") i++;
+      else if (!GIT_FLAGS.includes(token)) return at;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function staysIn(root: string, path: string): boolean {
+  try {
+    return inside(root, realpathSync.native(path));
+  } catch {
+    return !lstatSync(path, { throwIfNoEntry: false }) && staysIn(root, dirname(path));
+  }
+}
+
+function readsOutside(root: string, cwd: string, env: Readonly<Record<string, string>>): boolean {
+  return (
+    UNCACHED_GIT_ENV.some((key) => env[key] !== undefined) ||
+    CONFIG_PATH_ENV.some((key) => {
+      const value = env[key] ?? "";
+      return value !== "" && value !== "/dev/null" && !staysIn(root, from(cwd, value));
+    })
+  );
 }
 
 function copyExit(outcome: Exit): Exit {
@@ -65,7 +103,7 @@ function treeStamp(dir: string): string {
   const walk = (folder: string) => {
     for (const name of readdirSync(bytes(folder), "latin1")) {
       if (folder === top && PER_CALL.some((prefix) => name.startsWith(prefix))) continue;
-      if (name === ".cache" || (name === "objects" && folder.endsWith("/.git"))) continue;
+      if (name === ".cache") continue;
       const path = folder + "/" + name;
       const stat = lstatSync(bytes(path), { bigint: true });
       entries.push([path, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(" "));
@@ -77,7 +115,7 @@ function treeStamp(dir: string): string {
 }
 
 function memoGitReads(dir: string, onClear: () => void) {
-  const root = realpathSync(dir);
+  const root = realpathSync.native(dir);
   const cache = new Map<string, Exit>();
   let stamp = "";
   const clear = () => {
@@ -88,24 +126,22 @@ function memoGitReads(dir: string, onClear: () => void) {
   const exec: Exec = (request) => {
     if (request.env["GIT_OBJECT_DIRECTORY"]?.includes("orch-replay-") === true)
       state.replayed = true;
-    const { readOnly, effectiveCwd } = inspectGitCommand(classified(request.args), request.cwd);
+    const { readOnly } = inspectGitCommand(classified(request.args), request.cwd);
     if (request.file !== "git" || !readOnly) {
       clear();
       return spawnUtf8Exec(request);
     }
     const { timeoutMs } = request;
-    const patient = timeoutMs === undefined || timeoutMs === Infinity;
-    if (
-      (!patient && !(Number.isFinite(timeoutMs) && timeoutMs >= 1000)) ||
-      UNCACHED_GIT_ENV.some((key) => request.env[key] !== undefined) ||
-      (effectiveCwd !== root && !effectiveCwd.startsWith(root + "/"))
-    )
+    const patient =
+      timeoutMs === undefined || (Number.isSafeInteger(timeoutMs) && timeoutMs >= 1000);
+    const cwd = physicalGitCwd(root, request.args, request.cwd);
+    if (!patient || cwd === undefined || readsOutside(root, cwd, request.env))
       return spawnUtf8Exec(request);
     const key = JSON.stringify([
       request.args,
-      effectiveCwd,
+      cwd,
       Buffer.from(request.input).toString("base64"),
-      keyEnv(request.env),
+      Object.entries(request.env).sort(([a], [b]) => (a < b ? -1 : 1)),
     ]);
     const hit = cache.get(key);
     if (hit !== undefined) {
@@ -281,6 +317,11 @@ if (import.meta.main) {
       input: new Uint8Array(),
       ...extra,
     });
+  const outside = (t: TestContext, fx: ReturnType<typeof setup>) => {
+    const path = mkdtempSync(dirname(fx.repo) + "-outside-");
+    t.after(() => rmSync(path, { recursive: true, force: true }));
+    return path;
+  };
   const text = (outcome: ReturnType<Exec>) => {
     assert.equal(outcome.kind, "exit");
     return Buffer.from(outcome.stdout).toString().trim();
@@ -296,7 +337,7 @@ if (import.meta.main) {
     assert.equal(text(second), fx.head);
     assert.equal(second.kind, "exit");
     second.stdout.fill(0);
-    assert.equal(text(query(fx, { timeoutMs: Infinity })), fx.head);
+    assert.equal(text(query(fx, { timeoutMs: 1000 })), fx.head);
     assert.deepEqual([fx.memo.state.misses, fx.memo.state.hits], [1, 2]);
     const url = ["remote", "get-url", "--", "origin"];
     query(fx, { args: url });
@@ -347,7 +388,7 @@ if (import.meta.main) {
     query(fx, { env: replay });
     assert.equal(fx.memo.state.replayed, true);
     query(fx, { env: replay });
-    query(fx, { env: { ...fx.env, GIT_DIR: fx.repo + "/.git" } });
+    for (const key of UNCACHED_GIT_ENV) query(fx, { env: { ...fx.env, [key]: "" } });
     for (const timeoutMs of [0, -1, 999, NaN]) query(fx, { timeoutMs });
     query(fx, { cwd: import.meta.dirname });
     assert.deepEqual([fx.memo.state.misses, fx.memo.state.hits], [1, 0]);
@@ -355,5 +396,89 @@ if (import.meta.main) {
     assert.equal(query(fx, lost).kind, "error");
     assert.equal(query(fx, lost).kind, "error");
     assert.deepEqual([fx.memo.state.misses, fx.memo.state.hits], [3, 0]);
+  });
+
+  void test("a deleted loose object invalidates the Git memo", (t) => {
+    const fx = setup(t);
+    for (const sha of [fx.base, fx.head]) {
+      const args = ["cat-file", "-t", sha];
+      fx.memo.sync();
+      assert.equal(text(query(fx, { args })), "commit");
+      rmSync(fx.repo + "/.git/objects/" + sha.slice(0, 2) + "/" + sha.slice(2), { force: true });
+      fx.memo.sync();
+      const gone = query(fx, { args });
+      assert.equal(gone.kind, "exit");
+      assert.notEqual(gone.status, 0);
+    }
+  });
+
+  void test("the Git memo rejects the timeouts that the direct runner rejects", (t) => {
+    const fx = setup(t);
+    query(fx);
+    for (const timeoutMs of [Infinity, 1000.5]) {
+      const outcome = query(fx, { timeoutMs });
+      assert.equal(outcome.kind, "error");
+      const request = { file: "git", args: ["rev-parse", "HEAD"], cwd: fx.repo, env: fx.env };
+      assert.deepEqual(outcome, spawnUtf8Exec({ ...request, timeoutMs, input: new Uint8Array() }));
+    }
+    assert.equal(fx.memo.state.hits, 0);
+  });
+
+  void test("the Git memo keys every environment entry", (t) => {
+    const fx = setup(t);
+    const read = (args: string[], extra: Record<string, string>) =>
+      text(query(fx, { args, env: { ...fx.env, ...extra } }));
+    const date = ["log", "-1", "--format=%ad", "--date=local", "HEAD"];
+    assert.notEqual(read(date, { TZ: "UTC0" }), read(date, { TZ: "EST5" }));
+    for (const value of ["one", "two"]) {
+      const config = dirname(fx.repo) + "/xdg-" + value;
+      mkdirSync(config + "/git", { recursive: true });
+      writeFileSync(config + "/git/config", "[demo]\nvalue = " + value + "\n");
+      assert.equal(read(["config", "--get", "demo.value"], { XDG_CONFIG_HOME: config }), value);
+      read(["rev-parse", "HEAD"], { XDG_CONFIG_HOME: config, GIT_CONFIG_GLOBAL: "/dev/null" });
+    }
+    assert.equal(fx.memo.state.hits, 0);
+  });
+
+  void test("the Git memo does not cache configuration outside the fixture", (t) => {
+    const fx = setup(t);
+    const away = outside(t, fx);
+    const link = dirname(fx.repo) + "/dangling";
+    mkdirSync(away + "/git");
+    symlinkSync(away + "/git/config", link);
+    const args = ["config", "--get", "demo.value"];
+    query(fx, { args, env: { ...fx.env, GIT_CONFIG_GLOBAL: link } });
+    const cases: [string, string, string][] = [
+      ["GIT_CONFIG_GLOBAL", away + "/git/config", away + "/git/config"],
+      ["GIT_CONFIG_GLOBAL", link, away + "/git/config"],
+      ["XDG_CONFIG_HOME", away, away + "/git/config"],
+      ["HOME", away, away + "/.gitconfig"],
+    ];
+    for (const [key, value, file] of cases)
+      for (const content of ["one", "two"]) {
+        writeFileSync(file, "[demo]\nvalue = " + content + "\n");
+        assert.equal(text(query(fx, { args, env: { ...fx.env, [key]: value } })), content);
+      }
+    assert.deepEqual([fx.memo.state.misses, fx.memo.state.hits], [0, 0]);
+  });
+
+  void test("the Git memo follows -C through a symlink before going up", (t) => {
+    const fx = setup(t);
+    const away = outside(t, fx);
+    const external = (...args: string[]) =>
+      execFileSync(
+        "git",
+        ["-c", "user.name=t", "-c", "user.email=t@example.org", "-C", away, ...args],
+        { env: fx.env, encoding: "utf8" },
+      ).trim();
+    external("init", "-q");
+    mkdirSync(away + "/sub");
+    symlinkSync(away + "/sub", dirname(fx.repo) + "/link");
+    const args = ["-C", dirname(fx.repo) + "/link/..", "rev-parse", "HEAD"];
+    for (const message of ["one", "two"]) {
+      external("commit", "-qm", message, "--allow-empty");
+      assert.equal(text(query(fx, { args })), external("rev-parse", "HEAD"));
+    }
+    assert.deepEqual([fx.memo.state.misses, fx.memo.state.hits], [0, 0]);
   });
 }
