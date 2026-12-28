@@ -368,7 +368,7 @@ export function scanItem(
     corrected ||= row.event === "identity-correction";
     if (signal(row)) continue;
     if (!spelled(row, subject.names)) continue;
-    noteOwn(row, subject.repo, doubts);
+    noteOwn(row, sameRepo(row.repo, subject), doubts);
     const advised = subject.elsewhere(row, selecting);
     if (advised !== undefined) {
       skipped = true;
