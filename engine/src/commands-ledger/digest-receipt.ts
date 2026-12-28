@@ -161,7 +161,7 @@ function escapeAscii(text: string): string {
     else if (code === 0x0a) out += "\\n";
     else if (code === 0x0d) out += "\\r";
     else if (code === 0x09) out += "\\t";
-    else if (code < 0x20 || code >= 0x80) out += `\\u${code.toString(16).padStart(4, "0")}`;
+    else if (code < 0x20 || code >= 0x7f) out += `\\u${code.toString(16).padStart(4, "0")}`;
     else out += text.charAt(i);
   }
   return out + '"';

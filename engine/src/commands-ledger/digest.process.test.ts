@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -139,4 +147,76 @@ await test("digest matches Python byte-for-byte across codex and t3 sources", (t
   writeFileSync(badUtf8, Buffer.from([0xff, 0xfe, 0x0a]));
   const deferred = runDigest(["--from", "codex", "--input", "bad-utf8.jsonl"], env);
   assert.equal(deferred.status, "defer");
+});
+
+await test("digest defers WAL databases without creating SQLite sidecars", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "digest-wal-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "state.sqlite");
+  makeT3Db(path, "run-1", fenced(RECEIPT));
+  const db = new DatabaseSync(path);
+  try {
+    db.exec("PRAGMA journal_mode = WAL");
+  } finally {
+    db.close();
+  }
+  const before = readFileSync(path);
+  assert.deepEqual([...before.subarray(18, 20)], [2, 2]);
+  assert.deepEqual(readdirSync(dir), ["state.sqlite"]);
+
+  const result = runDigest(["--from", "t3", "--run-id", "run-1", "--state-db", path], {
+    cwd: dir,
+    assetsPath: join(dir, "assets.yaml"),
+  });
+
+  assert.deepEqual(readdirSync(dir), ["state.sqlite"]);
+  assert.deepEqual(readFileSync(path), before);
+  assert.equal(result.status, "defer");
+});
+
+await test("digest escapes DEL like Python ensure_ascii", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "digest-del-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(
+    join(dir, "rollout.jsonl"),
+    [
+      codexEvent("task_started"),
+      codexRow(fenced({ ...RECEIPT, SUMMARY: "before\u007fafter" })),
+      codexEvent("task_complete"),
+    ].join("\n"),
+  );
+  const argv = ["--from", "codex", "--input", "rollout.jsonl"];
+  const ts = runDigest(argv, { cwd: dir, assetsPath: join(dir, "assets.yaml") });
+  const py = oracle(["digest", ...argv], dir, join(dir, "home"));
+
+  assert.equal(ts.status, "handled");
+  assert.equal(py.status, 0, py.stderr);
+  assert.ok(py.stdout.includes("before\\u007fafter"));
+  assert.equal(ts.stdout, py.stdout);
+});
+
+await test("digest defers parent traversal through a symlink without writing", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "digest-parent-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "target", "child"), { recursive: true });
+  symlinkSync(join(dir, "target", "child"), join(dir, "linked"), "dir");
+  const input = "linked/../rollout.jsonl";
+  const rollout = [
+    codexEvent("task_started"),
+    codexRow(fenced(RECEIPT)),
+    codexEvent("task_complete"),
+  ].join("\n");
+  writeFileSync(join(dir, "target", "rollout.jsonl"), rollout);
+  assert.equal(readFileSync(`${dir}/${input}`, "utf8"), rollout);
+
+  const result = runDigest(["--from", "codex", "--input", input], {
+    cwd: dir,
+    assetsPath: join(dir, "assets.yaml"),
+  });
+
+  assert.deepEqual(readdirSync(dir).sort(), ["linked", "target"]);
+  assert.deepEqual(readdirSync(join(dir, "target")).sort(), ["child", "rollout.jsonl"]);
+  assert.deepEqual(readdirSync(join(dir, "target", "child")), []);
+  assert.equal(readFileSync(join(dir, "target", "rollout.jsonl"), "utf8"), rollout);
+  assert.equal(result.status, "defer");
 });

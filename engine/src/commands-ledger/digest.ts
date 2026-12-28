@@ -1,7 +1,17 @@
-import { lstatSync, readFileSync, statSync, type Stats } from "node:fs";
+import {
+  closeSync,
+  constants,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  statSync,
+  type Stats,
+} from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { assistantFinal, type CodexRecord } from "../codex-assistant-final.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { parseFlags, text, type Spec } from "./argv.ts";
 import { dumpsReceiptAscii, recoverReceipt } from "./digest-receipt.ts";
@@ -51,18 +61,6 @@ const T3_TERMINAL_SQL = `
   ORDER BY message.created_at DESC, message.message_id DESC LIMIT 1
 `;
 
-type CodexRecord = {
-  type?: string;
-  payload?: {
-    type?: string;
-    role?: string;
-    phase?: string;
-    content?: ({ type?: string; text?: string } | null)[];
-    message?: string;
-    turn_id?: string;
-  };
-};
-
 type CodexScan = {
   turn: string | undefined;
   candidate: string | undefined;
@@ -70,6 +68,7 @@ type CodexScan = {
 };
 
 function expandSourcePath(path: string, env: LedgerEnv): string {
+  if (path.split("/").includes("..")) deferNow("parent path segment needs Python");
   if (path === "~" || path.startsWith("~/")) {
     const home = env.env?.HOME;
     if (typeof home !== "string" || home === "") deferNow("HOME unset for tilde path");
@@ -105,30 +104,6 @@ function parseCodexRecord(line: string): CodexRecord | null {
   } catch {
     return null;
   }
-}
-
-function assistantFinal(record: CodexRecord): string | undefined {
-  const payload = record.payload;
-  if (payload?.phase !== "final_answer") return undefined;
-  if (
-    record.type === "event_msg" &&
-    payload.type === "agent_message" &&
-    typeof payload.message === "string"
-  ) {
-    return payload.message;
-  }
-  if (
-    record.type !== "response_item" ||
-    payload.type !== "message" ||
-    payload.role !== "assistant" ||
-    !Array.isArray(payload.content)
-  )
-    return undefined;
-  return payload.content
-    .flatMap((item) =>
-      item?.type === "output_text" && typeof item.text === "string" ? [item.text] : [],
-    )
-    .join("\n");
 }
 
 function scanCodexLine(scan: CodexScan, line: string): void {
@@ -183,6 +158,20 @@ function readT3(full: string, run: string): string | undefined {
   }
 }
 
+function isWalDatabase(full: string): boolean {
+  const header = Buffer.alloc(20);
+  const fd = openSync(full, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    return (
+      readSync(fd, header, 0, header.length, 0) === header.length &&
+      header.toString("latin1", 0, 16) === "SQLite format 3\0" &&
+      (header[18] === 2 || header[19] === 2)
+    );
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /**
  * `orch.py digest`: flag validation, missing sources, and reading a Codex rollout JSONL or T3
  * read-only state database to extract the terminal receipt (matching `receipt-digest.ts`).
@@ -213,8 +202,9 @@ export function runDigest(argv: readonly string[], env: LedgerEnv): LedgerComman
 
 function readT3Safe(full: string, run: string): string | undefined {
   try {
-    return readT3(full, run);
+    if (!isWalDatabase(full)) return readT3(full, run);
   } catch {
     return undefined;
   }
+  return deferNow("opening a WAL database can create SQLite sidecars");
 }
