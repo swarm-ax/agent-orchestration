@@ -461,7 +461,7 @@ function assetsPath$1(env, home) {
 	while (end > 0 && home[end - 1] === "/") end--;
 	return `${home.slice(0, end)}/${DEFAULT_ASSETS}`;
 }
-function parseAssets(text, path, plain, trackDecimals = false, pythonNumerals = false) {
+function parseAssets$1(text, path, plain, trackDecimals = false, pythonNumerals = false) {
 	const options = {
 		pythonNumerals,
 		...plain === void 0 ? {} : { plain },
@@ -498,7 +498,7 @@ function loadAssets(path, read, trackDecimals = false) {
 			message: "restore read access to assets.yaml and rerun"
 		};
 	}
-	return parseAssets(text, path, void 0, trackDecimals);
+	return parseAssets$1(text, path, void 0, trackDecimals);
 }
 function preference$1(assets, key) {
 	let value = assets.get("preferences");
@@ -2253,7 +2253,7 @@ function trimEnd(text, char) {
 	while (end > 0 && text[end - 1] === char) end--;
 	return text.slice(0, end);
 }
-function absent$3(path) {
+function absent$4(path) {
 	try {
 		lstatSync(path);
 		return false;
@@ -2299,10 +2299,10 @@ function requirePristine(env) {
 		join$1(env.repoRoot, ".agents", "orchestration.md"),
 		join$1(env.repoRoot, "AGENTS.md")
 	];
-	if (!(statSync(beside, { throwIfNoEntry: false })?.isDirectory() === true) || !paths.every(absent$3)) deferNow$2("state on disk");
+	if (!(statSync(beside, { throwIfNoEntry: false })?.isDirectory() === true) || !paths.every(absent$4)) deferNow$2("state on disk");
 }
 function missingPlan(env, plan) {
-	if (plan === "" || plan === "." || plan === ".." || plan.startsWith("~") || plan.includes("/") || !isPrintable$1(plan) || !absent$3(resolve$2(env.cwd, plan))) deferNow$2("plan is not a bare name that is absent");
+	if (plan === "" || plan === "." || plan === ".." || plan.startsWith("~") || plan.includes("/") || !isPrintable$1(plan) || !absent$4(resolve$2(env.cwd, plan))) deferNow$2("plan is not a bare name that is absent");
 	const base = realpathSync(plansBeside(env));
 	if (!isAscii$1(base)) deferNow$2("non-ASCII plans directory");
 	return join$1(base, "plans", plan.endsWith(".md") ? plan : plan + ".md");
@@ -2328,10 +2328,10 @@ var init_types$3 = __esmMin((() => {
 function readAssetsBytes(full) {
 	const entry = fs.lstatSync(full, { throwIfNoEntry: false });
 	if (entry === void 0) return void 0;
-	if (!readable(entry.isSymbolicLink() ? fs.statSync(full) : entry)) throw new Error("assets path is not readable");
+	if (!readable$1(entry.isSymbolicLink() ? fs.statSync(full) : entry)) throw new Error("assets path is not readable");
 	const fd = fs.openSync(full, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
 	try {
-		if (!readable(fs.fstatSync(fd))) throw new Error("assets path is not readable");
+		if (!readable$1(fs.fstatSync(fd))) throw new Error("assets path is not readable");
 		const bytes = fs.readFileSync(fd);
 		if (bytes.length > MAX_BYTES$10) throw new Error("assets path is not readable");
 		return bytes;
@@ -2544,7 +2544,7 @@ function writeDiscoveryText(path, text) {
 		throw err;
 	}
 }
-var DEFAULT_DISCOVERY_TTLS, SOURCES$3, MAX_BYTES$10, hasLongInt, O_CREAT$5, O_EXCL$3, O_NOFOLLOW$9, O_NONBLOCK$9, O_RDONLY$9, O_WRONLY$4, writeSeq$1, trimOpt, isRec, posInt, pyTruthy$2, validSeg, readable, hasBom, validCacheShape, discoveryRejectionPath;
+var DEFAULT_DISCOVERY_TTLS, SOURCES$3, MAX_BYTES$10, hasLongInt, O_CREAT$5, O_EXCL$3, O_NOFOLLOW$9, O_NONBLOCK$9, O_RDONLY$9, O_WRONLY$4, writeSeq$1, trimOpt, isRec, posInt, pyTruthy$2, validSeg, readable$1, hasBom, validCacheShape, discoveryRejectionPath;
 var init_discovery = __esmMin((() => {
 	init_types$3();
 	init_assets$1();
@@ -2585,7 +2585,7 @@ var init_discovery = __esmMin((() => {
 		if (!HARNESS_ID.test(val) || val.includes("..")) throw new Error(`invalid discovery ${label}: ${val}`);
 		return val;
 	};
-	readable = (stat) => stat.isFile() && stat.size <= MAX_BYTES$10;
+	readable$1 = (stat) => stat.isFile() && stat.size <= MAX_BYTES$10;
 	hasBom = (v) => typeof v === "string" && v.includes("﻿");
 	validCacheShape = (r) => r.schema === 1 && Array.isArray(r.providers) && typeof r.harness === "string" && HARNESS_ID.test(r.harness) && typeof r.source === "string" && SOURCES$3.has(r.source) && typeof r.verified === "boolean" && typeof r.captured_at === "string" && Number.isFinite(Date.parse(r.captured_at)) && posInt(r.ttl_seconds) && typeof r.assets_providers_hash === "string";
 	discoveryRejectionPath = (cachePath) => cachePath + ".hook-rejection";
@@ -4038,7 +4038,7 @@ function evaluateC6Guard(o) {
 	const providerKey = (id) => {
 		const name = id.trim();
 		if (ambiguous$1.test(name)) return name;
-		return nonAscii$8.test(name) ? name.toLowerCase() : casefold$2(canon(name));
+		return nonAscii$9.test(name) ? name.toLowerCase() : casefold$2(canon(name));
 	};
 	const excl = new Set(c6.excludeProviders.map(providerKey));
 	const offered = new Set(offeredPairs.flatMap((p) => {
@@ -4059,7 +4059,7 @@ function evaluateC6Guard(o) {
 		const family$6 = family(model);
 		if (family$6 === void 0 || family$6 === authorFam || av(mid)) return false;
 		if (ambiguous$1.test(id)) throw new UncertainField("id");
-		const pool = (nonAscii$8.test(key) ? void 0 : providerConfig$1(pools, key)) ?? /* @__PURE__ */ new Map();
+		const pool = (nonAscii$9.test(key) ? void 0 : providerConfig$1(pools, key)) ?? /* @__PURE__ */ new Map();
 		return hasEffort(model, floor, instanceBlocked(pool, emerg, mid, model, resolve)) && available(pool, mid, model, now, av);
 	};
 	for (const provider of c6.freshCache.providers) {
@@ -4079,7 +4079,7 @@ function evaluateC6Guard(o) {
 	const h = c6.harness ?? c6.freshCache.harness;
 	return [`error: partial --available forces same-family review while fresh ${h} discovery has runnable cross-family pool(s): ${omitted.join(", ")}`, `action: rerun select without --available to use full ${h} discovery (or include ${omitted.join(", ")} in --available, or pass --exclude-provider <id> to narrow)`];
 }
-var pairOf, compact$2, nonAscii$8, ambiguous$1, UncertainField;
+var pairOf, compact$2, nonAscii$9, ambiguous$1, UncertainField;
 var init_discovery_c6 = __esmMin((() => {
 	init_regex();
 	init_states();
@@ -4090,7 +4090,7 @@ var init_discovery_c6 = __esmMin((() => {
 		return c > 0 ? [p.slice(0, c), p.slice(c + 1)] : void 0;
 	};
 	compact$2 = pythonRegex(String.raw`[+-][0-9]{4}\Z`);
-	nonAscii$8 = pythonRegex(String.raw`[^\x00-\x7f]`);
+	nonAscii$9 = pythonRegex(String.raw`[^\x00-\x7f]`);
 	ambiguous$1 = pythonRegex("[İıſK]");
 	UncertainField = class extends Error {};
 }));
@@ -4930,6 +4930,14 @@ var init_discover = __esmMin((() => {
 	});
 }));
 
+// src/commands/shared/hook-help.ts
+var hookHelp;
+var init_hook_help = __esmMin((() => {
+	hookHelp = { hook: `usage: python3 -S orch.py hook probe < event.json
+example: python3 skills/agent-orchestration/scripts/orch.py hook probe < event.json
+` };
+}));
+
 // src/commands/shared/selection-help.ts
 var selectionHelp;
 var init_selection_help = __esmMin((() => {
@@ -5353,7 +5361,7 @@ example: python3 scripts/orch.py runtime-evidence
 function helpText(command, argv, env = host.env) {
 	const [flag, ...rest] = lone$1(command, argv);
 	if (rest.length > 0 || flag !== "--help" && flag !== "-h") return void 0;
-	if (!Object.hasOwn(TEXTS, command) || mayColourUsage(env) || !utf8Output(env)) return void 0;
+	if (!Object.hasOwn(TEXTS, command) || mayColourUsage(env) || !utf8Output(env) || !pythonOutputIsUtf8(env)) return void 0;
 	const text = TEXTS[command];
 	try {
 		return text === void 0 ? void 0 : printable$13(text, env);
@@ -5364,9 +5372,11 @@ function helpText(command, argv, env = host.env) {
 var standaloneHelp, TEXTS, host, mayColour, mayColourUsage, LOG_EVENTS, lone$1;
 var init_help = __esmMin((() => {
 	init_text$1();
+	init_hook_help();
 	init_selection_help();
 	init_workflow_help();
 	standaloneHelp = {
+		...hookHelp,
 		...selectionHelp,
 		...workflowHelp
 	};
@@ -5504,7 +5514,6 @@ options:
   -h, --help                            show this help message and exit
   --full                                print every detail line and remove the list caps
   --assets ASSETS
-  --now NOW
   --catalog CATALOG
   --plan                                preview the next review commands without approving landing
   --repo-name NAME                      repository name or alias used in the review ledger
@@ -5518,6 +5527,7 @@ options:
   --adapter EXECUTABLE                  github (gh CLI), or a forge adapter executable (JSON over stdin)
   --forge-state FILE                    live forge range JSON from the repository integration
   --target TARGET                       canonical forge item (HOST/REPO-PATH#ITEM)
+  --plan-ref REF                        local plan label whose reviewed range became --target (needs --adapter)
   --write-receipt FILE                  write the approved landing decision as JSON
   --receipt FILE                        validate a previous decision before --operation
   --operation {queue,merge}             merge runs preflight and lands; --receipt uses a prior decision
@@ -5804,7 +5814,9 @@ function feedStdin(child) {
 		if (!open) return;
 		open = false;
 		clearTimeout(timer);
-		if (input !== 0) closeSync(input);
+		const fd = input;
+		input = 0;
+		if (fd !== 0) closeSync(fd);
 	};
 	const step = (error) => {
 		if (error instanceof Error) close();
@@ -6213,7 +6225,7 @@ const SPECS = {
 	select: spec$2(`!final-review !ui !fail-on-low base head repo-dir run-id rubric repo plan plans-dir ledger available override reason prefer-family ref implementer current exclude-provider +paths surface-rule=owner-steers|other-repo|stacked|phases|children|hours|bounded-work|harness role=${ROLES$14} complexity=${TIERS$5} risk=${RISKS$4} #coordination=0|1|2 fallback=proceed|defer|ask below-tier=stage|wait|proceed phase=plan|review|supervise`),
 	launch: spec$2(`!print-brief !doc-review !no-doc-review !no-probe plans-dir check-brief parent ref run-id head available ledger out conversation-language harness resume codex-profile run-resume exclude-provider +paths brief-role=${ROLES$14} phase=prepare|implement review-required=yes|no`, "", "--print-brief:--check-brief", 1),
 	escalate: spec$2(`!dry-run !approved repo-name ref current available implementer run-id to ledger role=${ROLES$14} cause=rework|findings|status #findings complexity=${TIERS$5} risk=${RISKS$4} #coordination=0|1|2`, "role ref current cause available"),
-	"land-check": spec$2(`!plan !wait-checks !status repo-name ref available repo repo-dir base head attestation adapter forge-state target write-receipt receipt ledger clear-followup entry ?retry-removed risk=${RISKS$4} operation=queue|merge queue-confirmation=pending|not-admitted merge-method=squash|merge|rebase`, "ref risk", "--adapter:--forge-state --write-receipt:--receipt", 0, true)
+	"land-check": spec$2(`!plan !wait-checks !status repo-name ref available repo repo-dir base head attestation adapter forge-state target plan-ref write-receipt receipt ledger clear-followup entry ?retry-removed risk=${RISKS$4} operation=queue|merge queue-confirmation=pending|not-admitted merge-method=squash|merge|rebase`, "ref risk", "--adapter:--forge-state --write-receipt:--receipt", 0, true)
 };
 const isDigit = (c) => c >= 48 && c <= 57;
 function looksLikeOption(token) {
@@ -8876,22 +8888,41 @@ var init_ledger_fields = __esmMin((() => {
 }));
 
 // src/commands/selection/io.ts
-function readAssets$2(path) {
-	const load = loadAssets(path, (file) => {
-		try {
-			const bytes = readFileSync(file);
-			const text = bytes.toString("utf8");
-			if (oddThreshold.test(text)) deferNow$3("surface threshold form");
-			const quoted = quoteFloats(text);
-			return quoted === text ? bytes : Buffer.from(quoted);
-		} catch (error) {
-			if (absent$2.has(error.code ?? "")) return void 0;
-			throw error;
-		}
-	});
+function readOptionalBytes(file) {
+	try {
+		return readFileSync(file);
+	} catch (error) {
+		if (absent$3.has(error.code ?? "")) return void 0;
+		return deferNow$3("assets need Python to read");
+	}
+}
+function parseAssets(path, reader) {
+	const load = loadAssets(path, reader);
 	if (!load.ok) return deferNow$3(load.reason === "unreadable" ? "assets need Python to read" : "assets are not a mapping");
 	requireDistinctPools(load.assets.get("providers"));
 	return load.assets;
+}
+function readAssets$2(path) {
+	return readAssetsPair(path).quoted;
+}
+function readAssetsPair(path) {
+	let bytes;
+	let quotedBytes;
+	const quoted = parseAssets(path, (file) => {
+		bytes = readOptionalBytes(file);
+		quotedBytes = bytes;
+		if (bytes !== void 0) {
+			const text = bytes.toString("utf8");
+			if (oddThreshold.test(text)) deferNow$3("surface threshold form");
+			const next = quoteFloats(text);
+			if (next !== text) quotedBytes = Buffer.from(next);
+		}
+		return quotedBytes;
+	});
+	return {
+		quoted,
+		raw: quotedBytes === bytes ? quoted : parseAssets(path, () => bytes)
+	};
 }
 function requireDistinctPools(providers) {
 	const ids = (Array.isArray(providers) ? providers : []).flatMap((pool) => {
@@ -8968,7 +8999,7 @@ function readPolicy(dir, check, strict, full = false, seen) {
 	};
 	return loadPolicy(dir, read, check, full);
 }
-var absent$2, floatCount, oddThreshold, isFloat, quoteFloats, jsonToken$1, markFloat;
+var absent$3, floatCount, oddThreshold, isFloat, quoteFloats, jsonToken$1, markFloat;
 var init_io = __esmMin((() => {
 	init_entry$23();
 	init_yaml();
@@ -8976,7 +9007,7 @@ var init_io = __esmMin((() => {
 	init_states();
 	init_types$4();
 	init_skill_dir();
-	absent$2 = /* @__PURE__ */ new Set(["ENOENT", "ENOTDIR"]);
+	absent$3 = /* @__PURE__ */ new Set(["ENOENT", "ENOTDIR"]);
 	floatCount = pythonRegex(String.raw`(orchestrator_min_(?:phases|children|hours)["']?[ \t]*:[ \t]*)([-+]?[0-9]+(?:\.[0-9]*)?(?:[eE][-+]?[0-9]+)?)(?=[ \t\r]*(?:[#,}\n]|$))`);
 	oddThreshold = pythonRegex(String.raw`orchestrator_min_(?:phases|children|hours)(?!["']?[ \t]*:[ \t]*[^ \t&*!|>#\r\n])|orchestrator_min_[^\n]*[^\t\r\n -~]|[^\t\r\n -~][^\n]*orchestrator_min_|\r(?!\n)`);
 	isFloat = (number) => number.includes(".") || number.toLowerCase().includes("e");
@@ -9042,8 +9073,10 @@ function realPathOf(path) {
 		return deferNow$4("path cannot be resolved");
 	}
 }
+var forgeCachePath;
 var init_sandbox$3 = __esmMin((() => {
 	init_result$2();
+	forgeCachePath = (cwd, assetsPath) => join$1(dirname(realPathOf(resolve$2(cwd, assetsPath))), ".forge-states.json");
 }));
 
 // src/host/ledger.ts
@@ -12013,8 +12046,8 @@ async function preToolUseHook() {
 function selfCheck() {
 	console.log(JSON.stringify({
 		schema: 1,
-		engine_version: "0.149.1",
-		source_tree: "276f81a37e0dbe54f13ee70d0acf01f150fd636c",
+		engine_version: "0.149.2",
+		source_tree: "eb2b1bc76356572edea8a0cfe45b9274f42cfbe2",
 		platform: process$1.platform,
 		arch: process$1.arch
 	}));
@@ -12042,6 +12075,9 @@ async function runCommand(argv, ported, native) {
 		return code;
 	}
 	return dispatch(prepared.argv, void 0, native);
+}
+function isHookHelp(argv) {
+	return argv.length === 4 && argv[2] === "hook" && ["--help", "-h"].includes(argv[3] ?? "");
 }
 async function main(ported, native) {
 	if (process$1.platform === "win32") {
@@ -12080,7 +12116,7 @@ async function main(ported, native) {
 		const { rpcDispatch } = await Promise.resolve().then(() => (init_daemon_rpc(), daemon_rpc_exports));
 		return rpcDispatch(native);
 	}
-	if (process$1.argv[2] !== "hook") return runCommand(process$1.argv.slice(2), ported, native);
+	if (process$1.argv[2] !== "hook" || isHookHelp(process$1.argv)) return runCommand(process$1.argv.slice(2), ported, native);
 	return hook();
 }
 function hook() {
@@ -12089,11 +12125,6 @@ function hook() {
 	if (subcommand === "pre-tool-use") return preToolUseHook();
 	if (process$1.argv.length === 4) {
 		if (subcommand === "probe") return probe$3();
-		if (subcommand === "-h" || subcommand === "--help") {
-			console.log(hookUsage);
-			console.log("example: python3 skills/agent-orchestration/scripts/orch.py hook probe < event.json");
-			return 0;
-		}
 	}
 	console.error(hookUsage);
 	return 2;
@@ -12101,34 +12132,37 @@ function hook() {
 
 // src/slice-router/record-reason-catalog.ts
 const STATIC_REASON_JSON = String.raw`[
-  "-- needs argparse", "--adjudicate is not ported", "--assets", "--available @file needs Python", "--clear-followup",
+  "", "-- needs argparse", "--adjudicate is not ported", "--after format needs Python", "--approved and --to go together",
+  "--approved and --to need Python", "--assets", "--available @file needs Python", "--available file expansion", "--clear-followup",
   "--closed-issue needs --if-due", "--effective is refused or needs Python", "--effective off a complete", "--forge-state is not ported",
   "--harness", "--harness needs argparse", "--head is not text", "--idempotency-key", "--if-due with --claim is refused",
-  "--land is not ported", "--ledger", "--merge-from is not ported", "--now UTC year out of range", "--now form needs Python",
-  "--now has invalid offset", "--now invalid", "--now is not a string", "--now is not a valid date", "--now is not a valid time",
-  "--now needs Python", "--now needs argparse", "--now needs the oracle", "--now without an explicit ledger location",
-  "--phase with --claim is refused", "--ref URL needs Python", "--ref URL needs argparse", "--ref needs Python",
-  "--repo is not a directory", "--repo spelling needs Python", "--repo-dir is not the top of a checkout", "--resolves is not ported",
-  "--resolves membership outside a container", "--resolves membership outside a list", "--resolves membership outside a list of run IDs",
-  "--rubric off a select", "--select --ref URL needs Python", "--select help needs Python", "--select needs Python",
-  "--selection reads the selection receipts", "--ui needs Python", "AO_LEDGER_INDEX is invalid", "Claude OAuth credential needs Python",
-  "Claude cache fetch time outside UTC range", "Claude currency precision needs Python", "Claude spend amount needs Python",
-  "Claude usage ISO week date needs Python", "Claude usage cache timestamp outside UTC range", "Claude usage clock outside UTC range",
-  "Claude usage headers need Python transport", "Claude usage response needs Python transport", "Claude usage response needs a mapping",
-  "Claude usage transport needs Python", "Claude usage utilization needs Python", "Codex JSON number needs Python",
-  "Codex abort reason needs Python", "Codex active plan selection needs Python", "Codex error code needs Python",
-  "Codex errors need Python", "Codex event kind needs Python", "Codex input access needs Python", "Codex input link needs Python",
-  "Codex input path form needs Python", "Codex path needs Python", "Codex relative reset range needs Python", "Codex rollout",
-  "Codex rollout encoding needs Python", "Codex session IDs need Python", "Codex sessions access needs Python",
-  "Codex sessions depth needs Python", "Codex sessions entry disappeared", "Codex sessions traversal needs Python",
+  "--land is not ported", "--ledger", "--map-from JSON needs Python", "--map-from evidence needs Python", "--map-from file is missing",
+  "--map-from needs Python", "--map-from path needs Python", "--merge-from is not ported", "--now UTC year out of range",
+  "--now form needs Python", "--now has invalid offset", "--now invalid", "--now is not a string", "--now is not a valid date",
+  "--now is not a valid time", "--now needs Python", "--now needs argparse", "--now needs the oracle",
+  "--now without an explicit ledger location", "--phase with --claim is refused", "--plan-ref is not ported", "--ref URL needs Python",
+  "--ref URL needs argparse", "--ref needs Python", "--repo is not a directory", "--repo spelling needs Python",
+  "--repo-dir is not the top of a checkout", "--resolves is not ported", "--resolves membership outside a container",
+  "--resolves membership outside a list", "--resolves membership outside a list of run IDs", "--rubric off a select",
+  "--select --ref URL needs Python", "--select help needs Python", "--select needs Python", "--selection reads the selection receipts",
+  "--ui needs Python", "AO_LEDGER_INDEX is invalid", "Claude OAuth credential needs Python", "Claude cache fetch time outside UTC range",
+  "Claude currency precision needs Python", "Claude spend amount needs Python", "Claude usage ISO week date needs Python",
+  "Claude usage cache timestamp outside UTC range", "Claude usage clock outside UTC range", "Claude usage headers need Python transport",
+  "Claude usage response needs Python transport", "Claude usage response needs a mapping", "Claude usage transport needs Python",
+  "Claude usage utilization needs Python", "Codex JSON number needs Python", "Codex abort reason needs Python",
+  "Codex error code needs Python", "Codex errors need Python", "Codex event kind needs Python", "Codex input access needs Python",
+  "Codex input link needs Python", "Codex input path form needs Python", "Codex path needs Python",
+  "Codex relative reset range needs Python", "Codex rollout", "Codex rollout encoding needs Python", "Codex session IDs need Python",
+  "Codex sessions access needs Python", "Codex sessions depth needs Python", "Codex sessions entry disappeared",
   "Codex skipped rollout notes need Python", "Codex timestamp needs Python", "Codex turn ID needs Python", "GIT_* variables need Python",
   "GIT_* variables set", "Git ancestry changed during select", "Git ancestry has no readable HEAD", "Git ancestry is not readable",
   "Git ancestry paths are not readable", "Git loose object appeared during lookup", "Git loose object is not readable",
   "Git object lookup failed", "Git objects path is not readable", "Git output is not valid UTF-8",
-  "Git state variables need Python before selecting repository policy", "Git stderr may not be valid UTF-8", "High risk diagnostics",
-  "High risk rule", "ISO week date", "JSON envelope", "JSON integer beyond 2**53", "JSON nests too deep to decide Python's RecursionError",
-  "JSON page of a paused or dispatched plan", "JSON page past the byte budget", "JSON refusals are Python's", "JSON report needs Python",
-  "JSON value needs Python", "Known failures diagnostics or Python re", "Merged-result check", "Merged-result env",
+  "Git state variables need Python before selecting repository policy", "Git stderr may not be valid UTF-8", "HOME unset for tilde path",
+  "High risk diagnostics", "High risk rule", "ISO week date", "JSON envelope", "JSON integer beyond 2**53",
+  "JSON nests too deep to decide Python's RecursionError", "JSON page of a paused or dispatched plan", "JSON page past the byte budget",
+  "JSON refusals are Python's", "JSON report needs Python", "JSON value needs Python", "Known failures diagnostics or Python re",
+  "Merged-result check", "Merged-result env", "Models catalog validation", "Models diagnostics or links", "Models note",
   "NUL byte cannot come from a shell", "Python before 3.12 reads this remote port with int()",
   "Python compares astral characters by code point", "Python compares these JSON containers",
   "Python expands and normalizes this adapter path", "Python fails joining these pending checks", "Python names an unsafe lock sidecar",
@@ -12158,35 +12192,37 @@ const STATIC_REASON_JSON = String.raw`[
   "Python's unpacking error decides this repo", "Python's unpacking error decides this slug",
   "Python's version decides a bracketed remote host", "Python's version decides a malformed bracketed remote host",
   "Python's version decides a remote host's zone", "Python's version or Unicode tables decide this remote URL",
-  "Python's version words a receipt it cannot decode", "Repo-name needs Python", "Review-options", "Skill-version",
-  "Supervision policy needs Python", "T3 export has terminal runs", "T3 export is missing", "T3 export needs Python",
+  "Python's version words a receipt it cannot decode", "Repo-name needs Python", "Review-options", "SQLite immutable open failed",
+  "Skill-version", "Supervision policy needs Python", "T3 export has terminal runs", "T3 export is missing", "T3 export needs Python",
   "T3 source needs Python", "TZ differs", "TZ differs from process TZ", "TZ mismatch", "Thread harnesses column", "UI family preference",
   "UNEXECUTED items need str.isprintable", "UNEXECUTED waiver items need str.isprintable", "URL ledger key requires Python _input_ref",
   "URL recovery", "URL text needs Python", "UTC offset with seconds", "Unicode --select coordination needs Python",
-  "Unicode --select path needs Python", "YAML needs Python", "YAML node syntax", "__proto__", "__proto__ key", "_capacity_models",
-  "_landing_retry_command", "_parse_pme needs str.isprintable and str.isspace", "_parse_pme reads str.isprintable and str.strip",
-  "_strip_effort reads str.strip", "a --repo-dir below the checkout root needs Python", "a --retry-removed that is not text",
-  "a Git argument holds NUL or a lone surrogate", "a GitHub one-call landing without its linked issues", "a GitHub target that is not text",
-  "a JSON number JSON.parse may have rounded", "a JSON object whose key order JavaScript changes", "a URL can draw an advisory",
-  "a \u0060..\u0060 in a home path needs Python", "a blank or very long ref", "a blank ref", "a blank repository name",
-  "a blocking count past 2**53", "a body that is not text", "a capped note list", "a catalog index is stale", "a catalog model has no id",
+  "Unicode --select path needs Python", "WAL database needs Python", "YAML needs Python", "YAML node syntax", "__proto__", "__proto__ key",
+  "_capacity_models", "_landing_retry_command", "_parse_pme needs str.isprintable and str.isspace",
+  "_parse_pme reads str.isprintable and str.strip", "_strip_effort reads str.strip", "a --repo-dir below the checkout root needs Python",
+  "a --retry-removed that is not text", "a Git argument holds NUL or a lone surrogate",
+  "a GitHub one-call landing without its linked issues", "a GitHub target that is not text", "a JSON number JSON.parse may have rounded",
+  "a JSON object whose key order JavaScript changes", "a URL can draw an advisory", "a \u0060..\u0060 in a home path needs Python",
+  "a below_tier preference", "a blank or very long ref", "a blank ref", "a blank repository name", "a blocking count past 2**53",
+  "a body that is not text", "a capped note list", "a catalog index is stale", "a catalog model has no id",
   "a catalog model is not a mapping", "a catalog model without a text id", "a catalog section is not a mapping",
   "a changed correction cycle has a final verdict", "a conditional grant target", "a cooldown ends at another offset",
   "a coordinator override warning", "a correction cycle", "a counter needs Python integers", "a dangling account link needs Python",
   "a date is not text", "a decision records a gate and a ledger row", "a decision route names another plan's row",
   "a decision without its cycle", "a default branch Python would ask the remote for", "a fast service tier",
   "a fast service tier needs Python", "a file is too large to read here", "a final range receipt", "a final review needs the full range",
-  "a final-review implementer verdict", "a finding total past 2**53", "a fix command value is not a string",
+  "a final-review implementer verdict", "a finding total past 2**53", "a finished plan needs Python", "a fix command value is not a string",
   "a float JSON gives back as an int or not at all", "a float in a review round needs Python", "a follow-up may be due",
   "a follow-up ref needs Python", "a follow-up thread needs Python", "a follow-up would be written",
   "a followup contains an integral decimal", "a gap past the calendar", "a grant condition", "a group name",
   "a harness alias needs resolution", "a harness overlay sets retro", "a head that is not text", "a held dispatch-check awaits resolution",
-  "a kind", "a known check name too long for a JS regex", "a launch resolves models and writes state", "a ledger URL ref needs Python",
-  "a ledger path is a link or unreadable", "a ledger path is not a plain file", "a ledger provider alias needs resolution",
-  "a ledger repository with a path needs Python", "a ledger row needs Python", "a live range that is not a dict",
-  "a local catalog needs Python", "a local plan may move its rounds here", "a malformed review round",
-  "a malformed review round needs Python", "a manual reset may be offered", "a manual run needs Python to check archived usage",
-  "a measured cost minimum", "a merge_queue_checks policy that is not text", "a model ID that is not text", "a model has no string id",
+  "a held or unlisted thread ref needs Python", "a held thread needs Python", "a kind", "a known check name too long for a JS regex",
+  "a launch resolves models and writes state", "a ledger URL ref needs Python", "a ledger path is a link or unreadable",
+  "a ledger path is not a plain file", "a ledger provider alias needs resolution", "a ledger repository with a path needs Python",
+  "a ledger row needs Python", "a linked snapshot needs Python", "a live range that is not a dict", "a local catalog needs Python",
+  "a local plan may move its rounds here", "a malformed review round", "a malformed review round needs Python",
+  "a manual reset may be offered", "a manual run needs Python to check archived usage", "a measured cost minimum",
+  "a merge_queue_checks policy that is not text", "a model ID that is not text", "a model has no string id",
   "a model spelling is not a string", "a model spelling outside ASCII needs Python's str methods", "a name",
   "a name holds text Python may read differently", "a need", "a non-ASCII --head", "a non-ASCII effort",
   "a non-ASCII repr follows Python's Unicode tables", "a one-call range field that is not text", "a one-call target that is not text",
@@ -12211,11 +12247,11 @@ const STATIC_REASON_JSON = String.raw`[
   "a round used the final review or the turn", "a routed issue needs Python", "a rubric needs Python", "a run is recorded under two refs",
   "a selection preference", "a selection row field is not a string", "a self-review of a range diff", "a service tier other than default",
   "a session file has carriage returns", "a session file is not UTF-8", "a session file needs Python", "a session path needs Python",
-  "a set receipt TTL may be a float", "a shorthand receipt", "a staged self-review", "a strength", "a successor tie break needs Python",
-  "a surrogate pair split between a literal and an escape", "a target that is not text", "a tier floor is not a number",
-  "a tier needs Python", "a timestamp has an unusual form", "a timestamp has non-ASCII text", "a timestamp is not text",
-  "a timestamp needs Python", "a timestamp that is not text", "a tiny mean", "a tree SHA is a candidate", "a turn ID needs Python",
-  "a turn key that is not a string", "a value holds text Python may read differently", "a vouching warning",
+  "a set receipt TTL may be a float", "a shorthand receipt", "a snapshot without a plan needs Python", "a staged self-review", "a strength",
+  "a successor tie break needs Python", "a surrogate pair split between a literal and an escape", "a target that is not text",
+  "a tier floor is not a number", "a tier needs Python", "a timestamp has an unusual form", "a timestamp has non-ASCII text",
+  "a timestamp is not text", "a timestamp needs Python", "a timestamp that is not text", "a tiny mean", "a tree SHA is a candidate",
+  "a turn ID needs Python", "a turn key that is not a string", "a value holds text Python may read differently", "a vouching warning",
   "a wait-checks deadline that is not a number", "a week date, which Python reads", "a whole score written as a decimal",
   "a worker run that is not text", "active brief ledger needs Python", "adapter", "adapter version range",
   "adjudicated rounds need history", "adjudicated rounds need the adjudication history", "adjudicated rounds need the adjudication records",
@@ -12224,26 +12260,33 @@ const STATIC_REASON_JSON = String.raw`[
   "alt-unbound-dirty", "alternate Git object environment", "alternate graft or shallow file", "ambiguous final worker binding",
   "ambiguous pacing reset offset", "ambiguous provider alias", "ambiguous review base", "an advisory would shorten the ref",
   "an ambiguous provider alias", "an approval names no model", "an approval needs Python's report", "an approved range that is not a dict",
-  "an attestation signal that is not text", "an empty path needs Python", "an empty pool flag", "an empty thread ID needs Python",
-  "an encoded label needs Python", "an encoded run ID", "an encoded turn ID needs Python", "an encoded worker turn",
-  "an event other than a review turn", "an evidence store may be on PATH", "an incomplete session file", "an invalid Retro policy value",
-  "an invalid provider alias", "an issue that is not text", "an ls-remote argument holds NUL or a lone surrogate",
-  "an observation records a gate", "an open dispatch request records a gate hold", "an operation or a head that is not text",
+  "an attestation signal that is not text", "an earlier tick state needs Python", "an empty path needs Python", "an empty pool flag",
+  "an empty thread ID needs Python", "an encoded label needs Python", "an encoded run ID", "an encoded turn ID needs Python",
+  "an encoded worker turn", "an event other than a review turn", "an evidence store may be on PATH", "an incomplete session file",
+  "an invalid Retro policy value", "an invalid provider alias", "an invalid repo needs Python", "an issue that is not text",
+  "an ls-remote argument holds NUL or a lone surrogate", "an observation records a gate", "an operation or a head that is not text",
   "an outdated install holds with the update command", "an owner decision may be open for this ref",
   "an undated entry, which Python stamps", "an undated follow-up would be written", "an undecodable ledger under validation",
   "an unknown policy key warns with the install's update command", "an unreadable Retro policy", "an unreadable policy",
   "an unverified number's own rounds mark the row", "an unverified number's own rounds print an advisory",
   "another repository's row has an advisory of its own", "approval refresh defers to Python", "approvals need Python's report",
-  "archive changed", "archive changed during scan", "archive disappeared", "archive is not UTF-8", "archive lines need Python",
+  "approved escalation offer restricted by pool policy", "approved escalation route needs Python", "approved target effort blocked",
+  "approved target needs Python", "approved target score or effort needs Python", "archive changed", "archive changed during scan",
+  "archive contains relevant retro event", "archive disappeared", "archive is not UTF-8", "archive lines need Python",
   "archive number cannot be rendered exactly", "archive number needs Python", "argparse choice", "argparse decides",
   "argparse gives --target as text", "argparse suggests a command with the script path", "argparse words this refusal",
-  "argument holds text Python may read differently", "argument needs argparse", "assets", "assets are not a mapping",
-  "assets are not valid UTF-8", "assets are too large for native probe", "assets cannot be read", "assets changed during the probe",
-  "assets contain BOM", "assets contain CR", "assets could not be parsed", "assets directory is a link or file",
-  "assets directory unreadable", "assets file is Python's to report", "assets file is a link or special file", "assets has followups",
-  "assets hold a section that is not modelled", "assets hold control characters", "assets key form", "assets lock needs Python",
-  "assets markup needs Python", "assets need Python to read", "assets need plain ASCII", "assets path form", "assets path needs Python",
-  "assets path needs expansion", "assets present or unreadable", "assets shape", "assets structure needs Python", "assets target error",
+  "argument holds text Python may read differently", "argument needs argparse", "assets", "assets YAML cannot be parsed",
+  "assets YAML has duplicate or trailing entries", "assets YAML has unbalanced flow brackets",
+  "assets YAML has unclosed quote or flow token", "assets YAML is not a mapping", "assets YAML is not valid UTF-8", "assets absent",
+  "assets are not a mapping", "assets are not valid UTF-8", "assets are too large for native probe", "assets cannot be read",
+  "assets changed during the probe", "assets configures retro, evidence, or repos", "assets contain BOM", "assets contain CR",
+  "assets could not be parsed", "assets directory is a link or file", "assets directory unreadable", "assets file is Python's to report",
+  "assets file is a link or special file", "assets has followups", "assets hold a section that is not modelled",
+  "assets hold control characters", "assets is not a mapping", "assets is not a regular file", "assets key form",
+  "assets lock needs Python", "assets markup needs Python", "assets may alias this repo", "assets need Python to read",
+  "assets need plain ASCII", "assets path form", "assets path needs Python", "assets path needs expansion",
+  "assets preferences is not a mapping", "assets preferences.ledger is not a mapping", "assets present or unreadable",
+  "assets repo_aliases is not a mapping", "assets shape", "assets structure needs Python", "assets target error",
   "assets target unreadable", "assets text form", "assets use YAML node syntax", "assets, plans or ledger present or unreadable",
   "assets/assets.example.yaml", "assets/assets.example.yaml is not pinned", "astral JSON key", "astral alias name", "astral key in digest",
   "astral stratum ordering needs Python", "audit vanished", "author_family", "auto-fetched commits", "auto_activating_exclude",
@@ -12256,7 +12299,7 @@ const STATIC_REASON_JSON = String.raw`[
   "blocking delta without coverage", "board JSON decision history needs Python", "board JSON flag combination needs Python",
   "board JSON item hold scope needs Python", "board JSON ledger advisories need Python", "board JSON pagination needs Python",
   "board JSON refusals need Python", "board JSON thread order needs Python", "board JSON timestamp needs Python",
-  "board publish writes a file", "board.forge_batch_size is set", "board.nudge_timezone needs Python",
+  "board preferences need Python", "board publish writes a file", "board.forge_batch_size is set", "board.nudge_timezone needs Python",
   "board.thread_id_max_chars is not the default", "bound final review", "bound needs argparse", "bound orchestrator receipt",
   "bound receipt carries worker", "brief candidate base is unavailable", "brief candidate needs an explicit commit base and tree head",
   "brief checkout or head needs Python", "brief engine refused the check", "brief head is unavailable",
@@ -12274,83 +12317,91 @@ const STATIC_REASON_JSON = String.raw`[
   "capability evidence needs Python", "capacity classification changed", "captured discovery cannot be admitted",
   "captured discovery is too large to read back", "carried delta", "casefold needs Python", "catalog and assets checks need Python",
   "catalog family needs Python", "catalog model spelling needs Python", "catalog.local.yaml needs Python", "catalog.yaml",
-  "catalog.yaml is not pinned", "chain state", "chain_plan advisory", "changed-base post-cap patch hold needs Python",
-  "changelog_fragment_dir is not a string", "checkout is not a directory", "checkout missing or unreadable", "checkout path needs Python",
-  "checkout path needs argparse", "checkout policy or bare repository present", "checkout present or unreadable",
-  "checkout realpath failed", "checkout root", "checkout root needs Python", "child health needs its ledger", "claim",
-  "claims need Python equality", "clean contained finding", "closing the item retires its dispatch receipts", "clr-proto", "codex",
-  "codex harness defers to Python", "column needs Python", "command needs argparse", "command not ported", "commit SHA",
+  "catalog.yaml is not pinned", "censored wall time needs Python", "chain state", "chain_plan advisory",
+  "changed-base post-cap patch hold needs Python", "changelog_fragment_dir is not a string", "checkout is not a directory",
+  "checkout missing or unreadable", "checkout path needs Python", "checkout path needs argparse",
+  "checkout policy or bare repository present", "checkout present or unreadable", "checkout realpath failed",
+  "checkout repository is unknown", "checkout root", "checkout root needs Python", "child health needs Python",
+  "child health needs its ledger", "claim", "claim omitted", "claims need Python equality", "clean contained finding",
+  "closing the item retires its dispatch receipts", "clr-proto", "codex", "codex harness defers to Python",
+  "codex session ID check needs Python", "column needs Python", "command needs argparse", "command not ported", "commit SHA",
   "compare cache needs Python", "comparison preferences need Python", "comparison wall clock needs Python", "competing delta qualification",
   "competing resets need Python", "complete outcome text", "complex delta merge", "complex ref", "component is refused by Python",
   "configured escalation policy", "configured escalation quota", "configured implementer family", "configured implementer history",
   "configured provider needs Python", "conflicting followups operations", "contained recovery target", "context past 2**50",
   "context policy warning", "conversation recovery needs Python", "conversation state needs Python", "coordination",
-  "coordinator approval routing with open plans", "correction coordinates are not ported", "cross-base delta",
-  "cross-project ref requires Python admission", "cross-provider ladder needs Python", "cross-range",
-  "cross-range resolution verification requires git checks", "cross_family_high_risk", "ctx", "custom --catalog needs Python",
-  "custom plan states need Python", "cycle", "daily thresholds need Python", "dangling gate index", "dangling input", "dangling policy",
-  "dangling symlink path needs Python", "deadline", "decision", "decision cell needs Python", "decision entry needs Python", "deep catalog",
-  "deep input", "default assets need HOME", "defer", "deferred rows need Python", "delta coverage check is not ported",
-  "delta resolution verification requires git checks", "delta/rebase is not ported", "directory flag", "directory spelling",
-  "directory vanished", "dirty first-round manifest is not ported", "discovery cache cannot be written",
+  "coordinator approval routing with open plans", "coordinator thread needs Python", "correction coordinates are not ported",
+  "cross-base delta", "cross-project ref requires Python admission", "cross-provider ladder needs Python", "cross-range",
+  "cross-range resolution verification requires git checks", "cross-range review-only forge ref", "cross_family_high_risk", "ctx",
+  "current rung needs Python", "custom --catalog needs Python", "custom plan states need Python", "cycle", "daily thresholds need Python",
+  "dangling gate index", "dangling input", "dangling policy", "dangling symlink path needs Python", "deadline", "decision",
+  "decision candidates need Python", "decision cell needs Python", "decision entry needs Python", "deep catalog", "deep input",
+  "default assets need HOME", "defer", "defer --user-hold --plan needs Python", "deferred rows need Python",
+  "delta coverage check is not ported", "delta resolution verification requires git checks", "delta/rebase is not ported", "directory flag",
+  "directory spelling", "directory vanished", "dirty first-round manifest is not ported", "discovery cache cannot be written",
   "discovery file cannot be opened safely", "discovery file contains escaped surrogates", "discovery file has UTF-8 BOM",
   "discovery file holds non-ASCII text", "discovery file is not valid UTF-8", "discovery file is special or oversized",
   "discovery file needs routing env", "discovery file or non-ASCII text", "discovery file path form", "discovery input needs Python",
   "discovery pair contains control characters or comma", "discovery was refreshed concurrently", "dispatch files unreadable",
   "dispatch overlap needs Python", "dispatch receipt needs Python", "dispatch receipts are not a plain file",
-  "dispatch receipts need Python", "dispatch receipts or the forge cache present", "dispatch ref needs Python",
-  "dispatch verification is not check", "dispatch workspace needs Python", "double BOM needs Python", "due follow-ups need Python", "dup",
-  "dup key", "duplicate JSON key", "duplicate legacy path", "duplicate provider ID", "duplicate provider id", "duplicate provider ids",
-  "duration out of range", "early handbacks may demote a rung", "effective text needs Python", "emergency", "emergency approvals",
-  "emergency_efforts has a scalar to coerce", "emergency_efforts is not a list", "empty --implementer", "empty brief base needs Python",
-  "empty execution flag", "empty followup selector needs Python", "empty gate index would be removed", "empty path",
-  "empty path is an argparse error", "empty path option", "empty path option needs Python", "empty pending", "empty preferences section",
-  "empty stale delta", "empty value", "error text needs Python", "escalation findings need Python", "escalation history needs Python",
-  "escalation inputs changed", "escalation ledger or assets need Python", "escalation model route needs Python",
-  "escalation needs a run ID", "escalation offer restricted by pool policy", "escalation offers need Python", "escalation ref or checkout",
-  "escalation repository", "escalation review hold", "escalation role inputs need Python", "escalation score", "escalation tier floor",
+  "dispatch receipts need Python", "dispatch receipts or the forge cache present", "dispatch ref contains path separator",
+  "dispatch ref needs Python", "dispatch verification is not check", "dispatch workspace needs Python", "double BOM needs Python",
+  "due follow-ups need Python", "dup", "dup key", "duplicate JSON key", "duplicate legacy path", "duplicate provider ID",
+  "duplicate provider id", "duplicate provider ids", "duration out of range", "early handbacks may demote a rung",
+  "effective text needs Python", "emergency", "emergency approvals", "emergency_efforts has a scalar to coerce",
+  "emergency_efforts is not a list", "empty --implementer", "empty brief base needs Python", "empty bulk option needs Python",
+  "empty execution flag", "empty followup selector needs Python", "empty gate index would be removed",
+  "empty or whitespace --map-from path", "empty path", "empty path is an argparse error", "empty path option",
+  "empty path option needs Python", "empty pending", "empty preferences section", "empty stale delta", "empty value",
+  "error text needs Python", "escalation findings need Python", "escalation history needs Python", "escalation inputs changed",
+  "escalation ledger or assets need Python", "escalation model route needs Python", "escalation needs a run ID",
+  "escalation offer restricted by pool policy", "escalation offers need Python", "escalation ref or checkout", "escalation repository",
+  "escalation review hold", "escalation role inputs need Python", "escalation score", "escalation tier floor",
   "escalation write needs Python", "escalation.findings is an int past 2**53", "escalation.findings may be a float",
   "escalation.findings overflows a double", "escalation.findings spells a number in digits outside ASCII", "escaped NUL in JSON",
   "estimate form needs Python", "event id needs Python", "evidence", "evidence is not a list", "exclusive flags", "exclusive flags clash",
-  "exclusive modes", "exclusive refresh flags", "exclusive view flags", "execution flags beside --check-brief", "exhaust args",
-  "exhausted_models", "exhausted_models key not string", "exhausted_models not mapping", "existence changed",
+  "exclusive modes", "exclusive refresh flags", "exclusive view flags", "execution flags beside --check-brief", "exempt dispatches present",
+  "exhaust args", "exhausted_models", "exhausted_models key not string", "exhausted_models not mapping", "existence changed",
   "existing follow-ups need Python", "expanduser needs argparse", "expanduser needs the password database", "expected hours need argparse",
   "expiry form needs Python", "explicit override", "explicit role needs Python", "extend needs argparse",
-  "extended or reordered Decisions entry", "failure positional args need Python", "family", "fast tier settings need Python", "fast-tier",
-  "fast-tier config access needs Python", "fast-tier config check defers to Python", "fast-tier config needs HOME",
-  "fast-tier config needs Python", "fast-tier config path needs Python resolution", "fast-tier config path needs expansion",
-  "file changed during read", "file changed on open", "file exceeds journal byte limit", "file is a ledger database", "file needs Python",
-  "file truncated during read", "filing upstream calls GitHub", "final review correction policy", "finding classes are not a map",
-  "finding classes are not iterable", "finding count is not an int", "finding counts are not a map", "finding outside delta history",
-  "finding_class", "finding_id", "findings needs Python", "fix base", "fix head", "fix ref", "fix repo", "flag", "flag needs argparse",
-  "flag takes no value", "flag value", "flag value needs argparse", "flattened target", "float", "float JSON", "float Surface",
-  "float expire_after_days needs Python", "float formatting may differ from Python", "float in assets digest", "float needs Python",
-  "flow-style followups", "flow-style providers", "followup emergency approvals", "followup kind needs Python",
-  "followup offers need Python", "followup ref needs Python's str()", "followup-association", "followups defer", "followups is not a list",
-  "followups need Python", "followups outside the editable section", "followups path needs caller cwd", "forge cache needs Python",
-  "format", "fractional offset", "fresh_reviewer prints a fresh select", "friction default needs Python",
-  "friction defaults come from policy", "friction flag needs Python", "friction line numbers need Python", "friction signature token",
-  "from_report", "fromisoformat reads this ts alone", "full review over delta history", "gate detail needs _clean_note",
-  "gate digest of a number", "gate index is not a plain file", "gate index is not a readable plain file", "gate index needs Python",
+  "extended or reordered Decisions entry", "extra positional arguments for decide --reject need Python",
+  "failure positional args need Python", "family", "fast tier settings need Python", "fast-tier", "fast-tier config access needs Python",
+  "fast-tier config check defers to Python", "fast-tier config needs HOME", "fast-tier config needs Python",
+  "fast-tier config path needs Python resolution", "fast-tier config path needs expansion", "file changed during read",
+  "file changed on open", "file exceeds journal byte limit", "file is a ledger database", "file needs Python", "file truncated during read",
+  "filing upstream calls GitHub", "final review correction policy", "finding classes are not a map", "finding classes are not iterable",
+  "finding count is not an int", "finding counts are not a map", "finding outside delta history", "finding_class", "finding_id",
+  "findings needs Python", "fix base", "fix head", "fix ref", "fix repo", "flag", "flag needs argparse", "flag takes no value",
+  "flag value", "flag value needs argparse", "flag with decide --reject needs Python", "flattened review-only forge ref",
+  "flattened target", "float", "float JSON", "float Surface", "float expire_after_days needs Python",
+  "float formatting may differ from Python", "float in assets digest", "float needs Python", "flow-style followups", "flow-style providers",
+  "followup emergency approvals", "followup kind needs Python", "followup offers need Python", "followup ref needs Python's str()",
+  "followup-association", "followups defer", "followups is not a list", "followups need Python", "followups outside the editable section",
+  "followups path needs caller cwd", "foreign commit locality", "foreign commit locality unavailable", "forge cache needs Python", "format",
+  "fractional offset", "fresh_reviewer prints a fresh select", "friction default needs Python", "friction defaults come from policy",
+  "friction flag needs Python", "friction line numbers need Python", "friction signature token", "from_report",
+  "fromisoformat reads this ts alone", "full review over delta history", "gate detail needs _clean_note", "gate digest of a number",
+  "gate index is not a plain file", "gate index is not a readable plain file", "gate index needs Python",
   "gate retry timestamp needs Python", "gh", "gh would read stdin (Python's, an empty pipe here) or an unstable file", "git",
   "git common directory is not UTF-8", "git environment needs Python", "git or retry_dispatch decides another range",
   "git remote timed out", "git timed out", "group quota window", "grouping needs Python", "groups",
   "handback harness preferences need Python", "handback observation needs Python", "handback query may update the ledger projection",
-  "handback timestamp needs Python", "handler failed:", "harness cell needs Python", "harness choice needs argparse",
-  "harness ledger preferences", "harness overlays", "harness overlays need Python", "harness preference overlays",
-  "harness preferences need Python", "harness preferences need Python for followup listing", "harness provider or alias override",
-  "harness provider overrides need Python", "harness thread env present", "harnesses overlay", "head", "head is not a string",
-  "help needs Python", "holding records a ledger row", "home directory", "home directory needs Python", "home directory unknown",
-  "home folder not in the environment", "home path", "host id lock needs Python", "host id needs Python", "host report",
-  "hygiene_paths is not ported", "identity corrections need Python", "identity-correction", "implementer", "implementer emergency grants",
-  "implementer quota status", "implementer ranking needs Python", "implementer selection inputs changed", "incomplete final round verdict",
-  "indirect delta recovery", "indirect non-linear or empty delta", "indirect review recovery", "inexact cap position", "inexact score",
-  "initializing probe assets needs Python", "inline comment on non-mapping followup entry", "input adapter needs Python",
-  "input cannot be opened", "input is nested too deeply", "input is not a regular file", "input is not plain JSON",
-  "input is not readable UTF-8", "input is too large", "inside a git checkout", "instance caps", "instant past 2**53", "int needs argparse",
-  "integer beyond 2**53", "integer float in assets", "integer text", "integer-like key order needs Python", "intermediate findings",
-  "intermediate review", "invalid --coordination", "invalid --kind needs Python", "invalid Decisions cell", "invalid Decisions entry",
-  "invalid High risk", "invalid Merged-result env", "invalid Prod-remote", "invalid Review-options", "invalid Thread harnesses cell",
+  "handback timestamp needs Python", "handback.auto_classify is disabled", "handler failed:", "harness cell needs Python",
+  "harness choice needs argparse", "harness ledger preferences", "harness overlays", "harness overlays need Python",
+  "harness preference overlays", "harness preferences need Python", "harness preferences need Python for followup listing",
+  "harness provider or alias override", "harness provider overrides need Python", "harness thread env present", "harnesses overlay", "head",
+  "head is not a string", "help needs Python", "holding records a ledger row", "home directory", "home directory needs Python",
+  "home directory unknown", "home folder not in the environment", "home path", "host id lock needs Python", "host id needs Python",
+  "host identity needs Python", "host report", "hygiene_paths is not ported", "identity corrections need Python", "identity-correction",
+  "implementer", "implementer emergency grants", "implementer quota status", "implementer ranking needs Python",
+  "implementer selection inputs changed", "incomplete final round verdict", "indirect delta recovery", "indirect non-linear or empty delta",
+  "indirect review recovery", "inexact cap position", "inexact score", "initializing probe assets needs Python",
+  "inline comment on non-mapping followup entry", "input adapter needs Python", "input cannot be opened", "input is nested too deeply",
+  "input is not a regular file", "input is not plain JSON", "input is not readable UTF-8", "input is too large", "inside a git checkout",
+  "instance caps", "instance caps need Python", "instant past 2**53", "int needs argparse", "integer beyond 2**53",
+  "integer float in assets", "integer text", "integer-like key order needs Python", "intermediate findings", "intermediate review",
+  "invalid --coordination", "invalid --kind needs Python", "invalid Decisions cell", "invalid Decisions entry", "invalid High risk",
+  "invalid Merged-result env", "invalid Prod-remote", "invalid Review-options", "invalid Thread harnesses cell",
   "invalid _landing_target shape", "invalid archive segment", "invalid assets", "invalid cap identity", "invalid choice",
   "invalid cross-range", "invalid dispatch receipts", "invalid follow-up", "invalid followup archive row", "invalid followup timestamp",
   "invalid gate fact: limit", "invalid legacy item map", "invalid offset", "invalid or closed journal", "invalid or duplicate ledger scan",
@@ -12358,81 +12409,90 @@ const STATIC_REASON_JSON = String.raw`[
   "invalid provider alias", "invalid provider alias scope", "invalid provider aliases", "invalid provider group values defer to Python",
   "invalid provider id", "invalid remote origin escape needs Python", "invalid repo alias", "invalid reset date",
   "invalid runtime settings", "invalid scoped provider alias", "invalid status state choice", "invalid target policy",
-  "invalid target review options", "invalid thread id", "invalid timezone offset", "invalid worker_run key", "issue flow needs Python",
-  "issue reference needs Python casefold", "item --json reads a plan the port does not model", "item ID needs Python", "item mode",
-  "item resume needs a printable item ID", "item resume needs remaining scope lookup", "item resume needs scope lookup",
-  "item resume of a missing plan", "item resume without Current state", "item selection needs discovery refresh", "join", "kind",
-  "label truncation needs Python", "land-check --plan is not ported", "land-check without --risk", "land-check's input is its target",
+  "invalid target review options", "invalid thread id", "invalid thread snapshot", "invalid timezone offset", "invalid worker_run key",
+  "issue flow needs Python", "issue reference needs Python casefold", "item --json reads a plan the port does not model",
+  "item ID needs Python", "item id needs Python", "item mode", "item resume needs a printable item ID",
+  "item resume needs remaining scope lookup", "item resume needs scope lookup", "item resume of a missing plan",
+  "item resume without Current state", "item selection needs discovery refresh", "join", "kind", "label truncation needs Python",
+  "land-check --plan is not ported", "land-check without --risk", "land-check's input is its target",
   "landing checkout redirects through ..", "landing inputs changed", "landing repository identity changed", "large finding count",
   "large metric needs Python", "large metric sum", "large receipt TTL needs Python", "large receipt needs Python",
-  "large replay integer needs Python", "large token count", "lease JSON needs Python", "lease file needs Python", "ledger already scanned",
-  "ledger ancestor invalid", "ledger archive is gone", "ledger archive needs Python", "ledger changed", "ledger changed before scan",
-  "ledger changed while reading", "ledger evidence is within the wall clock's current millisecond",
+  "large replay integer needs Python", "large token count", "lease JSON needs Python", "lease file needs Python", "ledger absent",
+  "ledger already scanned", "ledger ancestor invalid", "ledger archive is gone", "ledger archive needs Python", "ledger changed",
+  "ledger changed before scan", "ledger changed while reading", "ledger evidence is within the wall clock's current millisecond",
   "ledger evidence timestamp needs Python", "ledger folder is missing", "ledger folder is missing or unreadable",
-  "ledger folder is not a directory", "ledger has carriage returns", "ledger history needs Python", "ledger is not a plain file",
-  "ledger is not a plain readable file", "ledger is too large", "ledger keeps too much in memory", "ledger label needs Python",
-  "ledger layout", "ledger layout changed during scan", "ledger layout needs Python", "ledger line needs Python",
-  "ledger lines: a pending approval", "ledger lock", "ledger lock is damaged or busy", "ledger lock is unusable or busy",
-  "ledger lock needs Python", "ledger name is too long for its write lock", "ledger name needs Python", "ledger needs Python create check",
+  "ledger folder is not a directory", "ledger has carriage returns", "ledger has rollup, usage, or order segment",
+  "ledger history needs Python", "ledger is absent", "ledger is not a plain file", "ledger is not a plain readable file",
+  "ledger is too large", "ledger keeps too much in memory", "ledger label needs Python", "ledger layout",
+  "ledger layout changed during scan", "ledger layout needs Python", "ledger line needs Python", "ledger lines: a pending approval",
+  "ledger lock", "ledger lock appeared", "ledger lock is damaged or busy", "ledger lock is unusable or busy", "ledger lock needs Python",
+  "ledger name is too long for its write lock", "ledger name needs Python", "ledger needs Python", "ledger needs Python create check",
   "ledger needs rotation", "ledger parent appeared", "ledger parent is not a directory", "ledger parent is unreadable",
   "ledger parent unreadable", "ledger path", "ledger path form", "ledger path is not a plain file", "ledger path is not a regular file",
   "ledger path is not writable", "ledger path needs Python", "ledger recheck requires recheck ports and callable revalidator",
-  "ledger ref needs Python", "ledger requires the ordered two-stream reader", "ledger rewritten during scan",
+  "ledger ref needs Python", "ledger requires the ordered two-stream reader", "ledger rewritten during scan", "ledger rotated under lock",
   "ledger rotated while reading", "ledger row needs Python", "ledger row needs Python to read", "ledger stream was not drained to EOF",
   "ledger symlink needs gate index resolution", "ledger timestamp needs Python", "ledger timestamp needs Python precision",
-  "ledger unreadable", "ledger.rotate_bytes needs Python", "legacy URL identity", "legacy binding", "legacy owner scope",
-  "legacy plan items need Python", "legacy project identity", "legacy ref collision needs Python", "legacy review amendment",
-  "legacy review provenance", "legacy table needs Python", "legacy thread snapshots need Python", "link target needs Python",
-  "linked issue author runs port required", "linked plans need Python", "listing field needs Python", "live", "live attestation",
-  "live probe cwd", "live probe sampling defers to Python", "local catalog cannot be inspected", "local catalog is not a plain file",
+  "ledger unreadable", "ledger.rotate_bytes needs Python", "legacy Items table without ID column needs Python", "legacy URL identity",
+  "legacy binding", "legacy local rows with a gate index need Python", "legacy owner scope", "legacy plan items need Python",
+  "legacy project identity", "legacy ref collision needs Python", "legacy review amendment", "legacy review provenance",
+  "legacy table needs Python", "legacy thread snapshots need Python", "lifecycle event application needs Python",
+  "lifecycle input invalid JSON", "lifecycle input needs Python", "lifecycle input unreadable", "link target needs Python",
+  "linked issue author runs port required", "linked plans need Python", "listing field needs Python", "live", "live probe cwd",
+  "live probe sampling defers to Python", "local catalog cannot be inspected", "local catalog is not a plain file",
   "local catalog keys need Python", "local catalog needs Python", "local plan", "local quirks change the standard tiers",
   "local ref collision", "local review base", "lock is a link, a special file or not private", "lock is not a regular file",
   "lock is unusable or busy", "lock path is not a regular file", "lock path needs Python", "log-loss near an endpoint needs Python",
   "logging reads or writes the ledger", "lone surrogate", "lone surrogate in json output", "ls-remote stderr may not be valid UTF-8", "m",
+  "malformed Items table for defer --plan", "malformed Items table in plan scan", "malformed JSON in Rejected decisions cell needs Python",
   "malformed adjudication", "malformed final round shape", "malformed implementer offers", "malformed ledger row",
   "malformed review ledger", "malformed trailing review-cap row", "malformed version receipt", "managed phase refs need Python",
-  "manual reset pool without an id", "max_rounds", "max_rounds is not a number", "max_rounds is not a safe integer",
-  "max_self_passes is not a number", "measured cost needs Python", "merge-resolution resolution history is not ported",
-  "merge-tree --merge-base unsupported", "merged status needs readable assets", "merges", "metered history pacing needs Python",
-  "metered pool", "metric differs between Python sum versions", "min_gap_hours", "missing --provider fallback defers to Python",
-  "missing --ref needs Python", "missing --repo directory needs Python", "missing Git ancestry paths", "missing HOME", "missing archive",
+  "manual reset pool without an id", "matching reservation exists", "max_rounds", "max_rounds is not a number",
+  "max_rounds is not a safe integer", "max_self_passes is not a number", "measured cost needs Python",
+  "merge-resolution resolution history is not ported", "merge-tree --merge-base unsupported", "merged status needs readable assets",
+  "merges", "metered history pacing needs Python", "metered pool", "metric differs between Python sum versions", "min_gap_hours",
+  "missing --provider fallback defers to Python", "missing --ref needs Python", "missing --repo directory needs Python",
+  "missing Git ancestry paths", "missing HOME", "missing approved target", "missing archive", "missing assets file",
   "missing assets file defers to Python", "missing cap binding", "missing cap selection cycle", "missing command", "missing delta run",
   "missing followupDecision port", "missing followupInputs port", "missing item needs Python", "missing landingPreflight",
-  "missing or invalid target records gate hold", "missing owner, closed plan or invalid table records gate hold",
-  "missing plan records a gate hold", "missing preferences section", "missing receipt field", "missing recovery text for _limit_run",
-  "missing repo", "missing review history", "missing review ledger directory", "missing select inputs", "mixed review ref spellings",
-  "model", "model caches need Python", "model cost", "model differs or is not in the catalog", "model display name needs the catalog",
-  "model events need Python", "model evidence needs Python", "model identity needs Python", "model preferences",
-  "model preferences need Python", "model route needs Python", "model spelling needs Python", "model strengths need Python", "models",
-  "models.avoid needs Python", "multi-line flow followups", "multiline Owner thread", "multiple delta destinations",
-  "naive, date-only, or non-ISO --now", "name", "nested Owner thread bullet", "nested delta qualification", "no Current state",
-  "no Node to inspect the ledger lock", "no assets file", "no environment", "no final range coordinates", "no offer meets the tier",
-  "no read journal", "no remote proves the ref", "no review pass", "no review-cap decision", "no reviewer meets the tier",
-  "node hands this adapter to /bin/sh, and Python does not", "node would pass or order this variable otherwise", "non-ASCII --base",
-  "non-ASCII Repo-name", "non-ASCII UNEXECUTED item", "non-ASCII approval URL", "non-ASCII argument", "non-ASCII cap identity",
-  "non-ASCII cap input", "non-ASCII conversation ID", "non-ASCII delivery", "non-ASCII diff path needs Python", "non-ASCII digits",
-  "non-ASCII executed model", "non-ASCII expected", "non-ASCII forge host", "non-ASCII head", "non-ASCII integer", "non-ASCII lease text",
-  "non-ASCII or NUL argument", "non-ASCII output", "non-ASCII output outside a UTF-8 locale", "non-ASCII plans directory",
-  "non-ASCII policy field name", "non-ASCII policy ref", "non-ASCII pool entry", "non-ASCII printable", "non-ASCII provider needs Python",
-  "non-ASCII ref", "non-ASCII remote origin needs Python", "non-ASCII repository URL", "non-ASCII repository casefold",
-  "non-ASCII repository name", "non-ASCII repository path needs Python", "non-ASCII review ref", "non-ASCII run ID", "non-ASCII rung",
-  "non-ASCII severity count", "non-ASCII signal", "non-ASCII signal name", "non-ASCII target SHA", "non-ASCII target item",
-  "non-ASCII text", "non-ASCII waiver approval", "non-ASCII waiver ref", "non-ASCII waiver verification item", "non-JSON catalog",
-  "non-JSON value in digest", "non-UTF-8 JSON bytes need Python", "non-UTF-8 JSON encoding needs Python", "non-UTF-8 argument needs Python",
-  "non-UTF-8 snapshot name", "non-boolean cap verdict", "non-commit delta object", "non-commit review object", "non-default below_tier",
-  "non-default ui_fallback", "non-descendant delta", "non-finite JSON number", "non-finite or -0 in digest", "non-finite setting",
-  "non-full --base", "non-integer JSON key", "non-list _adjudications", "non-list mapping field in edit_provider", "non-list resolves",
-  "non-local ref_identity needs Python", "non-map adjudication data", "non-mapping findings", "non-plain waiver key",
-  "non-printable argument", "non-printable or non-UTF-8 evidence needs Python", "non-scalar followup field",
-  "non-scalar followup origin field", "non-scalar value in list or mapping", "non-string finding label", "non-string followup timestamp",
-  "non-string probe.kind", "non-string qualifying run_id", "non-string ref", "non-string version endpoint", "non-text merge_queue_checks",
-  "non-text review ref", "non-utf8 git output", "nonblocking merge history", "noncanonical review ref", "norm", "normalized legacy owner",
-  "not JSON", "not UTF-8", "not a Slice A command", "not a Slice B command", "not a Slice C command", "not a Slice C5 command",
-  "not a directory", "not a followups command", "not a ledger command", "not a regular file", "not a retro command",
-  "not an upstream route", "not carried by the native binary", "note needs the redaction rules", "now", "nudge claims need Python",
-  "nudge offers need Python", "number", "number form needs Python", "number spelling", "numbered plan item", "numeric literal formatting",
-  "numeric timestamp needs Python", "observed binding needs Python", "observed or resumed",
-  "observed settings need Python: exclusive flags", "observed settings need Python: harness name",
+  "missing or invalid target records gate hold", "missing orchestrator rung",
+  "missing owner, closed plan or invalid table records gate hold", "missing plan for defer --plan",
+  "missing plan or item for decide --reject", "missing plan records a gate hold", "missing preferences section", "missing receipt field",
+  "missing recovery text for _limit_run", "missing repo", "missing review history", "missing review ledger directory",
+  "missing select inputs", "mixed review ref spellings", "model", "model caches need Python", "model cost",
+  "model differs or is not in the catalog", "model display name needs the catalog", "model events need Python",
+  "model evidence needs Python", "model identity needs Python", "model preferences", "model preferences need Python",
+  "model route needs Python", "model spelling needs Python", "model strengths need Python", "models", "models.avoid needs Python",
+  "multi-line flow followups", "multiline Owner thread", "multiple delta destinations", "naive, date-only, or non-ISO --now", "name",
+  "named-user tilde path needs Python", "negated glob class in Prod", "nested Owner thread bullet", "nested delta qualification",
+  "no Current state", "no Node to inspect the ledger lock", "no assets file", "no environment", "no final range coordinates",
+  "no offer meets the tier", "no open retro", "no read journal", "no remote proves the ref", "no review pass", "no review-cap decision",
+  "no reviewer meets the tier", "node hands this adapter to /bin/sh, and Python does not",
+  "node would pass or order this variable otherwise", "non-ASCII --available", "non-ASCII --base", "non-ASCII Repo-name",
+  "non-ASCII UNEXECUTED item", "non-ASCII approval URL", "non-ASCII argument", "non-ASCII cap identity", "non-ASCII cap input",
+  "non-ASCII conversation ID", "non-ASCII delivery", "non-ASCII diff path needs Python", "non-ASCII digits", "non-ASCII executed model",
+  "non-ASCII expected", "non-ASCII forge host", "non-ASCII head", "non-ASCII integer", "non-ASCII lease text", "non-ASCII or NUL argument",
+  "non-ASCII output", "non-ASCII output outside a UTF-8 locale", "non-ASCII plans directory", "non-ASCII policy field name",
+  "non-ASCII policy ref", "non-ASCII pool entry", "non-ASCII printable", "non-ASCII provider needs Python", "non-ASCII ref",
+  "non-ASCII remote origin needs Python", "non-ASCII repository URL", "non-ASCII repository casefold", "non-ASCII repository name",
+  "non-ASCII repository path needs Python", "non-ASCII review ref", "non-ASCII run ID", "non-ASCII rung", "non-ASCII severity count",
+  "non-ASCII signal", "non-ASCII signal name", "non-ASCII target SHA", "non-ASCII target item", "non-ASCII text",
+  "non-ASCII waiver approval", "non-ASCII waiver ref", "non-ASCII waiver verification item", "non-JSON catalog", "non-JSON value in digest",
+  "non-UTF-8 JSON bytes need Python", "non-UTF-8 JSON encoding needs Python", "non-UTF-8 argument needs Python", "non-UTF-8 snapshot name",
+  "non-blocked receipt intake needs Python", "non-boolean cap verdict", "non-commit delta object", "non-commit review object",
+  "non-default below_tier", "non-default merge attribute", "non-default ui_fallback", "non-descendant delta", "non-finite JSON number",
+  "non-finite or -0 in digest", "non-finite setting", "non-full --base", "non-integer JSON key", "non-list _adjudications",
+  "non-list mapping field in edit_provider", "non-list resolves", "non-local ref_identity needs Python", "non-map adjudication data",
+  "non-mapping findings", "non-plain waiver key", "non-printable argument", "non-printable or non-UTF-8 evidence needs Python",
+  "non-scalar followup field", "non-scalar followup origin field", "non-scalar value in list or mapping", "non-string finding label",
+  "non-string followup timestamp", "non-string probe.kind", "non-string qualifying run_id", "non-string ref", "non-string version endpoint",
+  "non-text merge_queue_checks", "non-text review ref", "non-utf8 git output", "nonblocking merge history", "noncanonical review ref",
+  "norm", "normalized legacy owner", "not JSON", "not UTF-8", "not a Slice A command", "not a Slice B command", "not a Slice C command",
+  "not a Slice C5 command", "not a directory", "not a dispatch release", "not a followups command", "not a landing lane check",
+  "not a ledger command", "not a regular file", "not a retro command", "not an upstream route", "not carried by the native binary",
+  "note needs the redaction rules", "now", "nudge claims need Python", "nudge offers need Python", "number", "number form needs Python",
+  "number spelling", "numbered plan item", "numeric literal formatting", "numeric timestamp needs Python", "observed binding needs Python",
+  "observed or resumed", "observed settings need Python: exclusive flags", "observed settings need Python: harness name",
   "observed settings need Python: invalid json", "observed settings need Python: missing required field",
   "observed settings need Python: multiple options", "observed settings need Python: no environment",
   "observed settings need Python: non-standard tier", "observed settings need Python: option entry",
@@ -12443,28 +12503,32 @@ const STATIC_REASON_JSON = String.raw`[
   "on_cap", "on_cap needs Python", "only a manual single-run capture is decided here",
   "only a manual single-run capture is decided without a sessions folder", "only a plain bulk session capture is decided here",
   "only a spawn decides this timeout", "open plan and stable item ID required", "option-like value",
-  "orch_json.command_output renders revalidate_settled's JSON hold (B7)", "orchestrator preferences", "orchestrator receipt",
-  "orchestrator selection flags need Python", "other ledger preferences change what is written", "other rows name the pull request",
-  "other rows name the requested item", "over pace", "override hold needs Python", "override notes need Python", "override target needs Python",
-  "owner approval needs the review pointer rules", "owner lock is not a regular file",
-  "owner lock needs Python", "owner lock or write failed before replace", "owner state changed concurrently",
-  "owner_question_reminder_hours needs Python", "pacing environment unavailable", "pacing group name needs Python",
-  "pacing percentage needs Python", "pacing projection format needs Python", "pacing reading age needs Python",
-  "pacing timestamp needs Python", "partial or unreadable Git configuration", "partitioned model shadowed by earlier group",
+  "orch_json.command_output renders revalidate_settled's JSON hold (B7)", "orchestrator preferences",
+  "orchestrator quota exclusions need Python", "orchestrator receipt", "orchestrator selection flags need Python",
+  "other ledger preferences change what is written", "other rows name the pull request", "other rows name the requested item", "over pace",
+  "override hold needs Python", "override notes need Python", "override target needs Python",
+  "owner approval needs the review pointer rules", "owner lock is not a regular file", "owner lock needs Python",
+  "owner lock or write failed before replace", "owner state changed concurrently", "owner_question_reminder_hours needs Python",
+  "pacing environment unavailable", "pacing group name needs Python", "pacing percentage needs Python",
+  "pacing projection format needs Python", "pacing reading age needs Python", "pacing timestamp needs Python",
+  "parent path segment needs Python", "partial or unreadable Git configuration", "partitioned model shadowed by earlier group",
   "patch version comparison", "patch version comparison is not ported", "path Python would normalize", "path cannot be resolved",
   "path form", "path form needs Python", "path identity changed during read", "path needs Python", "path spelling needs Python",
-  "path text needs Python", "path unreadable", "pause", "pause records need ref matching",
-  "pause records over repeated item IDs need Python", "pause records over this plan need Python", "pause records present",
-  "pause snapshot needs Python", "pause state may precede --available @file error", "pause state needs Python",
+  "path text needs Python", "path unreadable", "path-like or non-plain plan argument for decide --reject needs Python", "pause",
+  "pause records need ref matching", "pause records over repeated item IDs need Python", "pause records over this plan need Python",
+  "pause records present", "pause snapshot needs Python", "pause state may precede --available @file error", "pause state needs Python",
   "paused forge ref needs Python", "paused thread matching needs Python", "per-harness settings", "plan", "plan changed",
   "plan changed or read short", "plan directory cannot be opened for sync", "plan files attribute threads",
   "plan forge range exceeds the read bound", "plan forge reference needs Python", "plan implementer arguments",
   "plan is a dangling link or unreadable", "plan is not a bare name that is absent", "plan is not a plain file",
   "plan is not a plain file of sane size", "plan is not a small regular file", "plan is not readable UTF-8", "plan item paused",
   "plan item review hold or advisory", "plan lock is busy, a link, a special file or not private",
-  "plan name is a dangling link or unreadable", "plan name needs Python", "plan outside the scanned folder", "plan owners need Python",
-  "plan path needs Python", "plan pause URL needs Python", "plan snapshots need Python", "plan text needs Python",
-  "plan unreadable for a reason other than absence", "plan, ref and checkout required", "plans directory unreadable",
+  "plan name is a dangling link or unreadable", "plan name needs Python", "plan needs Python", "plan outside the scanned folder",
+  "plan owners need Python", "plan path needs Python", "plan pause URL needs Python", "plan snapshots need Python",
+  "plan staleness needs Python", "plan text needs Python", "plan unreadable during reject scan",
+  "plan unreadable for a reason other than absence", "plan validation precedes --available refusal",
+  "plan validation precedes hold flag refusal", "plan validation precedes pool cap refusal",
+  "plan validation precedes selection flag refusal", "plan, ref and checkout required", "plans directory unreadable",
   "plans folder cannot be listed", "plans folder is not a readable directory", "plans or a local catalog need Python",
   "plans or a split ledger present", "plans or ledger present", "plans.state is not markdown", "policies", "policy errors may warn",
   "policy ref needs Python", "pool cap past 2**53", "pool caps need Python", "pool probe home defers to Python", "positional",
@@ -12482,28 +12546,33 @@ const STATIC_REASON_JSON = String.raw`[
   "prod-check landed verification may write gate telemetry", "prod-check non-ASCII policy field",
   "prod-check observation-window writes gate telemetry", "prod-check pending-land writes gate telemetry",
   "prod-check prod-approval writes gate telemetry", "prod-check prod-policy writes gate telemetry", "prod-check timestamp needs Python",
-  "prod-check timestamp outside microsecond range", "promote reads the target's High risk rules", "provider IDs", "provider aliases",
-  "provider aliases by harness", "provider ids", "provider layout needs Python", "provider mapping needs Python",
-  "provider or effort differs or needs approval", "provider quota refresh needs Python", "provider quota window",
-  "provider sampling needs Python", "provider validation may warn", "providers", "providers is not a list", "providers layout error",
-  "providers repeat an ID", "providers shape", "qualified legacy identity", "quality preferences need Python",
+  "prod-check timestamp outside microsecond range", "promote reads the target's High risk rules", "provider IDs",
+  "provider alias in --needs", "provider aliases", "provider aliases by harness", "provider ids", "provider layout needs Python",
+  "provider mapping needs Python", "provider or effort differs or needs approval", "provider quota refresh needs Python",
+  "provider quota window", "provider sampling needs Python", "provider validation may warn", "providers", "providers is not a list",
+  "providers layout error", "providers repeat an ID", "providers shape", "qualified legacy identity", "quality preferences need Python",
   "quality signal needs Python", "quantile differs between Python sum versions", "quota history ISO week date needs Python",
   "quota history archive needs Python", "quota history host identity needs an absolute PATH", "quota history reset outside UTC range",
   "quota ledger", "quota ledger layout", "quota ledger rotation", "quota sample clock needs Python", "quota sampling interval changed",
   "racy large archive needs Python", "range-diff", "range-diff evidence verification is not ported", "ranking needs assets alone",
   "re-entrant ledger scan", "read journal already verified", "readActiveChunks may only be iterated once",
-  "realpath of a missing directory", "receipt", "receipt TTL form", "receipt TTL needs Python", "receipt already bound", "receipt bound",
-  "receipt carries scope state", "receipt context needs Python", "receipt file exists", "receipt intake records a ledger row",
-  "receipt pointer key order needs Python", "receipt repository", "receipt role", "receipt role and shorthand", "receipt row needs Python",
-  "receipt shadow needs Python", "receipt state needs Python", "recorded issue is not a plain issue URL", "recorded version range",
-  "recovery text needs Python", "redesign rounds are handled in P5", "redirected plan ledger", "ref", "ref form needs the claim rules",
-  "ref may name a forge item", "ref needs the cleaning rules", "ref scopes print credential-stripped URLs", "ref spelling needs Python",
-  "ref_identity collision needs Python", "refresh comparisons need Python", "relative Git selectors need Python",
-  "remote name is not UTF-8", "remote origin URL needs Python", "repair line names orch.py", "repeated --harness",
-  "repeated column needs Python", "repeated flag", "repeated flag needs argparse", "replay catalog cost needs Python",
-  "replay precedence needs Python", "repo", "repo Known failures regex needs Python", "repo alias cycle", "repo aliases need Python",
-  "repo name", "repo policy is not a file", "repo policy present or unreadable", "repo_aliases is not a mapping", "repo_dir",
-  "repo_transfers needs Python", "report from stdin or home", "report present but not a small UTF-8 file",
+  "realpath of a missing directory", "receipt", "receipt TTL form", "receipt TTL needs Python", "receipt already bound",
+  "receipt block is missing", "receipt bound", "receipt bytes are not valid UTF-8", "receipt carries scope state",
+  "receipt context needs Python", "receipt file exists", "receipt head verification needs Python", "receipt intake did not complete",
+  "receipt intake flags need Python", "receipt intake needs environment and skill version", "receipt intake needs ledger resolution",
+  "receipt intake records a ledger row", "receipt pointer key order needs Python", "receipt repository", "receipt role",
+  "receipt role and shorthand", "receipt row needs Python", "receipt shadow needs Python", "receipt state needs Python",
+  "recorded issue is not a plain issue URL", "recorded version range", "recording a prepared dispatch needs Python",
+  "recovery text needs Python", "redesign rounds are handled in P5", "redirected plan ledger", "redirected selection ledger", "ref",
+  "ref form needs the claim rules", "ref may name a forge item", "ref needs the cleaning rules",
+  "ref scopes print credential-stripped URLs", "ref spelling needs Python", "ref_identity collision needs Python",
+  "refresh comparisons need Python", "relative Git selectors need Python", "remote name is not UTF-8", "remote origin URL needs Python",
+  "repair line names orch.py", "repeated --harness", "repeated --map-from", "repeated column needs Python", "repeated flag",
+  "repeated flag needs argparse", "replay catalog cost needs Python", "replay precedence needs Python", "repo",
+  "repo Known failures regex needs Python", "repo alias cycle", "repo aliases need Python", "repo name", "repo policy check needs Python",
+  "repo policy has errors", "repo policy is not a file", "repo policy present or unreadable",
+  "repo policy sets retro, review-options, or compatibility fields", "repo-dir needs tilde expansion", "repo_aliases is not a mapping",
+  "repo_dir", "repo_transfers needs Python", "report", "report from stdin or home", "report present but not a small UTF-8 file",
   "report present without a DONE or ESCALATE status line", "repository alias chain", "repository aliases need identity resolution",
   "repository directory form", "repository identity needs inference", "repository name history from a subdirectory needs Python",
   "repository name needs Python", "repository name needs normalising", "repository name needs the derivation rules",
@@ -12511,17 +12580,19 @@ const STATIC_REASON_JSON = String.raw`[
   "repository policy is not a readable plain file", "repository policy is unreadable", "repository policy needs Python",
   "repository policy overrides Board options", "repository policy overrides Priority options", "repository policy overrides the board",
   "repository policy overrides tick options", "repository policy overrides worktree options", "repository policy present",
-  "repository transfers", "repr", "repr of a flag outside ASCII", "repr of an implementer outside ASCII",
-  "reserved sample annotation in assets", "reset out of range", "reset wall time falls in a DST gap", "reset zone database unavailable",
-  "reset zone offset needs Python", "resolves holds a non-string", "resolves is not a list", "result", "resume",
-  "resume follow-up needs Python", "resume of another scope names the active pauses", "retire: auto removes worktrees after the merge",
-  "retro dispatch reservation needs Python", "retro land command", "retro lane", "retro lane glob", "retro lanes",
-  "retro lock path too long", "retro reminder needs Python", "retro routes without a repository", "retro without --phase or --claim",
+  "repository scope needs Python", "repository transfers", "repr", "repr of a flag outside ASCII", "repr of an implementer outside ASCII",
+  "reservation appeared under lock", "reserved sample annotation in assets", "reset out of range", "reset wall time falls in a DST gap",
+  "reset zone database unavailable", "reset zone offset needs Python", "resolves holds a non-string", "resolves is not a list", "result",
+  "resume", "resume follow-up needs Python", "resume of another scope names the active pauses",
+  "retire: auto removes worktrees after the merge", "retro dispatch reservation needs Python", "retro land command", "retro lane",
+  "retro lane glob", "retro lanes", "retro lock path too long", "retro reminder needs Python", "retro routes without a repository",
+  "retro start is not live", "retro start timestamp", "retro start timestamp needs Python", "retro without --phase or --claim",
   "retry_after needs Python's str()", "retry_after needs str()", "retry_dispatch prints a dispatch-check and a retry",
   "revert flag needs Python", "revert flag on an attempt", "revert without a ref", "review CI read is not ported",
-  "review archive disappeared", "review assets unavailable", "review correction or range update", "review inputs changed",
-  "review inputs changed during select", "review ledger path changed", "review qualification",
-  "review snapshot exceeds the ledger retention budget", "review target requires external facts", "review-cap label",
+  "review archive disappeared", "review assets unavailable", "review cap history needs Python", "review correction or range update",
+  "review evidence needs Python", "review history needs Python", "review inputs changed", "review inputs changed during select",
+  "review ledger path changed", "review qualification", "review snapshot exceeds the ledger retention budget",
+  "review target requires external facts", "review-cap label", "review-only forge ref differs from origin",
   "review-round compatibility check needs Python", "review-round compatibility hold needs Python",
   "review-round forge-state environment needs Python", "review-round text inspection environment needs Python", "review_base",
   "review_head", "reviewer", "reviewer independence needs Python", "reviewer preview below the implementer floor",
@@ -12546,21 +12617,24 @@ const STATIC_REASON_JSON = String.raw`[
   "scoped predecessor qualification", "scoped_cross_family_requirement", "score spelling needs Python", "score text",
   "segment name needs Python", "select review target needs Python", "select row carries more than the port copies", "select row text",
   "selected_review is not ported", "selection", "selection billing needs Python", "selection calibration needs Python",
-  "selection fallback needs Python", "selection history needs Python", "selection hold needs Python", "selection needs Python",
-  "selection output needs Python", "selection pacing needs Python", "selection plan cells need Python",
-  "selection plan contains orchestration metadata", "selection plan outside the scanned folder", "selection plan path needs Python",
-  "selection plan requires a plain item ID", "selection plan sidecar needs Python", "selection preferences need Python",
-  "selection provider options need Python", "self-review", "service tier needs Python", "session options need Python",
-  "session tiers need the configured provider", "severity text encoding", "shallow history", "shallow or grafted Git ancestry",
-  "shlex.quote needs an adapter that is text", "shorthand receipt identity needs Python", "shorthand scope needs Python",
-  "shutil.which reads CS_PATH", "signal", "signal-or-advisory", "skill version needs Python", "skill version unknown",
-  "skipped implementer offers", "snapshot JSON limits", "snapshot constant", "snapshot encoding", "snapshot or plan present",
-  "snapshot owner_thread", "snapshot plan label", "snapshot repo needs Python", "source present, unreadable or defaulted",
-  "split ledger needs Python", "split or ordered ledger", "split, ordered or rotated ledger", "staged candidates are not ported",
-  "stale delta history", "state", "state Python cannot read", "state directory is a link or not a directory",
-  "state file is a link or unreadable", "state file is not a plain file", "state on disk", "state prefixes need Python", "state-store",
-  "status_note", "steering variable", "store-or-ref", "stored repository is aliased", "str() of a model id that is not text",
-  "str() of a numeric ts may read as a date", "str.lower", "strengths is not a list", "strict policy options", "sub-ms", "sum past 2**53",
+  "selection check needs Python", "selection context mismatch", "selection fallback needs Python", "selection history needs Python",
+  "selection hold needs Python", "selection ledger needs Python", "selection needs Python", "selection output needs Python",
+  "selection pacing needs Python", "selection plan cells need Python", "selection plan contains orchestration metadata",
+  "selection plan outside the scanned folder", "selection plan path needs Python", "selection plan requires a plain item ID",
+  "selection plan sidecar needs Python", "selection preferences need Python", "selection provider options need Python",
+  "selection scope needs Python", "selection settings need Python", "self-review", "self-selection identity needs Python",
+  "service tier needs Python", "session options need Python", "session tiers need the configured provider", "severity text encoding",
+  "shallow history", "shallow or grafted Git ancestry", "shlex.quote needs an adapter that is text",
+  "shorthand receipt identity needs Python", "shorthand scope needs Python", "shutil.which reads CS_PATH", "sidecar", "signal",
+  "signal-or-advisory", "skill version needs Python", "skill version unknown", "skipped implementer offers", "snapshot JSON limits",
+  "snapshot constant", "snapshot encoding", "snapshot or plan present", "snapshot owner_thread", "snapshot plan label",
+  "snapshot repo needs Python", "snapshot signals need Python", "source present, unreadable or defaulted",
+  "source too large for sync digest", "source unreadable", "source unreadable or invalid utf-8", "split ledger needs Python",
+  "split or ordered ledger", "split, ordered or rotated ledger", "staged candidates are not ported", "stale delta history", "state",
+  "state Python cannot read", "state directory is a link or not a directory", "state file is a link or unreadable",
+  "state file is not a plain file", "state on disk", "state prefixes need Python", "state-store", "status_note", "steering variable",
+  "store-or-ref", "stored repository is aliased", "str() of a model id that is not text", "str() of a numeric ts may read as a date",
+  "str.lower", "strengths is not a list", "strict policy options", "sub-ms", "subdir policy differs from checkout root", "sum past 2**53",
   "surface assets path needs Python", "surface gate preference needs Python", "surface rule needs Python", "surface threshold form",
   "symbolic Git shallow file", "symlink changed", "symlink unreadable", "symlinked observation file needs Python",
   "symlinked or non-regular followup archive", "target", "target needs Python", "target needs an independent reviewer",
@@ -12594,13 +12668,15 @@ const STATIC_REASON_JSON = String.raw`[
   "the sessions path needs Python", "the skill version needs Python", "the store defers the review row", "the target tip is not a SHA",
   "the time zone needs Python", "the unexecuted items are not a list of strings", "the unknown-window note needs Python",
   "the update's implementer is not text", "the usage row limit", "the verdict needs Python", "the working directory is unreadable",
-  "these flags need Python", "this context_window form needs Python", "this models view needs Python", "thread", "threshold size",
+  "these flags need Python", "this context_window form needs Python", "this models view needs Python", "thread",
+  "thread snapshot needs Python", "thread state needs Python", "threshold size", "tick or review preferences need Python",
   "tick or worktree preferences need Python", "tie in a rounded number", "tier runs need Python", "tier settings file needs Python",
   "tier settings path needs Python", "tiers need the environment", "tilde", "time needs Python", "time zone needs Python", "timestamp",
   "timestamp form", "timestamp form needs Python", "timestamp out of range", "timestamp precision needs Python",
   "timestamp value needs Python", "tip Models", "token file text needs Python", "too many missing Git objects",
-  "tracked or phased selection", "ttl form needs argparse", "two routes to one model", "two spellings of the ref", "typed policy field",
-  "unexpected positional argument", "unexpected positional arguments", "unexpected reviewer action", "unhashable followup key field",
+  "tracked or phased selection", "trusted base configures or invalidates retro lanes", "trusted base policy has errors",
+  "ttl form needs argparse", "two routes to one model", "two spellings of the ref", "typed policy field", "unexpected positional argument",
+  "unexpected positional arguments", "unexpected receipt intake result", "unexpected reviewer action", "unhashable followup key field",
   "unhashable repo", "unhashable value", "unknown effort in scores", "unknown implementer", "unknown implementing model",
   "unknown policy option", "unmapped replay provider needs Python", "unmatched review ref", "unmodeled daemon.durability",
   "unmodeled followup timestamp", "unported review history", "unreadable", "unreadable approvals", "unreadable assets", "unreadable delta",
@@ -12609,11 +12685,12 @@ const STATIC_REASON_JSON = String.raw`[
   "unrecognized exact shorthand receipt", "unresolvable --base", "unresolvable range", "unresolved review target", "unsafe int",
   "unscoped provider alias", "unstable or unsupported Git object store", "unsupported Git checkout", "unsupported Items table",
   "unsupported __proto__", "unsupported archive number", "unsupported cap history", "unsupported column", "unsupported finding_classes",
-  "unsupported inline preferences", "unsupported ledger layout", "unsupported or changed Git checkout", "unsupported pref",
-  "unsupported review inputs", "unsupported review ref", "unsupported round result", "unsupported target field",
-  "unsupported unexecuted shape", "untracked implementer arguments", "untrusted repo cross-range", "unverified receipt",
-  "unverified ref identity", "unverified review history", "updated_range_action", "updated_range_action is not ported",
-  "usage timestamp needs Python", "usage.flag_unapproved_fast",
+  "unsupported inline preferences", "unsupported ledger layout", "unsupported or changed Git checkout",
+  "unsupported plan for decide --reject", "unsupported plan for defer --plan", "unsupported pref", "unsupported review inputs",
+  "unsupported review ref", "unsupported round result", "unsupported target field", "unsupported unexecuted shape",
+  "untracked implementer arguments", "untrusted repo cross-range", "unverified receipt", "unverified ref identity",
+  "unverified review history", "updated_range_action", "updated_range_action is not ported", "usage timestamp needs Python",
+  "usage.flag_unapproved_fast",
   "usage: orch.py defer [options] [--assets F] [--catalog F] [--now ISO]\n\noptions:\n  -h, --help                                     show this help message and exit\n  --full                                         print every detail line and remove the list caps\n  --repo NAME                                    repository name or alias used in the selection ledger\n  --ref REF                                      (required) item or batch label\n  --role {implementer,reviewer,orchestrator}\n  --complexity {trivial,standard,hard,frontier}\n  --risk {low,medium,high}\n  --coordination {0,1,2}\n  --available AVAILABLE\n  --implementer IMPLEMENTER\n  --ui\n  --prefer-family PREFER_FAMILY\n  --below-tier {stage,wait,proceed}\n  --user-hold                                    the user explicitly asked to wait\n  --needs NEEDS                                  with --user-hold (required): follow-up target (e.g. provider:<id>/<tier>)\n  --after AFTER                                  with --user-hold: ISO resume time\n  --on-recovery                                  with --user-hold: due as soon as the pool recovers\n  --pool-busy POOL=N[,...]                       running children per pool (e.g. codex=2,antigravity/Gemini=1)\n  --pool-cap N                                   max parallel children per pool (default: 2)\n\nexample: python3 scripts/orch.py defer --ref PR-42 --role implementer --complexity standard --risk low --available claude:claude-opus-5-5,codex:gpt-6-2-sol\n",
   "used_percent", "utf8", "val", "value needs Python's str()", "value too long to match", "verb hint needs argparse",
   "wait-checks deadline", "wall clock stamp", "week date needs Python", "well-formed expected records a gate", "window", "window size",
@@ -12666,22 +12743,22 @@ cause change-approved check check-brief check-plan children claim clear-followup
 closed-issue codex-profile compare complete-event complexity consequences context context-model
 context-tokens context-window conversation-language coordination current cursor defer-rows
 deleted-path delta-from deps design-block diff-base digest dirty dispatch doc-review done dry-run due
-effective effort entry estimate event event-file event-id evidence exceptions exclude-provider executed-model
-exhausted-threshold expect expect-pr expected expected-hours expire fail-on-low failure-class
-failure-stage fallback fields file final-review finding-class findings fingerprint forge-adapter
-forge-repo forge-state fresh from from-report full gates group handback harness head help
-hide-amounts idempotency-key if-due implementer init input issue issue-body item json kind known
+effective effort entry estimate event event-file event-id evidence exceptions exclude-provider
+executed-model exhausted-threshold expect expect-pr expected expected-hours expire fail-on-low
+failure-class failure-stage fallback fields file final-review finding-class findings fingerprint
+forge-adapter forge-repo forge-state fresh from from-report full gates group handback harness head
+help hide-amounts idempotency-key if-due implementer init input issue issue-body item json kind known
 land landed landing-lane last ledger limit lockfile long-running low-threshold managed map-from
 max-files max-kb max-lines merge-from merge-method migrate mine model models multi-item needs
 needs-owner new new-path no-conversations no-needs-owner no-probe note now nudge observation-until
 observed on-recovery only operation out outcome override owner owner-approved owner-steers
-owner-thread pacing parent paths pay-per-use-approved phase phases plan plan-exception plans-dir
-pool-busy pool-cap pr-head prefer-family previous-discovery print-brief prompt provider provisional
-publish quality quality-events query queue-confirmation reason rebase-from receipt reconcile ref
-refresh refresh-from reject rekey release remote repair replace-thread repo repo-dir repo-name
-report requested resolves resource restore result resume resumed retire retry-removed reuse
-revert-sha review-required reviewer revision risk role rows rubric run-id run-resume schedule
-seconds select selection self service-tier session sessions severity signature since size skip
+owner-thread pacing parent paths pay-per-use-approved phase phases plan plan-exception plan-ref
+plans-dir pool-busy pool-cap pr-head prefer-family previous-discovery print-brief prompt provider
+provisional publish quality quality-events query queue-confirmation reason rebase-from receipt
+reconcile ref refresh refresh-from reject rekey release remote repair replace-thread repo repo-dir
+repo-name report requested resolves resource restore result resume resumed retire retry-removed reuse
+revert-sha review-required reviewer revision risk role rows rubric run-id run-resume schedule seconds
+select selection self service-tier session sessions severity signature since size skip
 skip-incomplete snapshot source spec stacked stale state state-db state-dir status stop surface
 surface-rule target target-repo task text-only thread thread-harness to token token-file ttl-seconds
 ui uncertainty unflagged unlinked upstream upstream-issue usage user-hold verification version
@@ -12754,6 +12831,8 @@ const REASONS$2 = /* @__PURE__ */ new Set([
 	"plan changed or read short",
 	"plan is not a plain file of sane size",
 	"plan unreadable for a reason other than absence",
+	"malformed ledger.repo_aliases",
+	"non-ASCII repository alias",
 	"positional after a flag",
 	"repair line names orch.py",
 	"repeated flag",
@@ -13236,6 +13315,18 @@ function markWrite(path = "") {
 	beforeWrite?.();
 	wrote = true;
 	if (path !== "") target$1 = path;
+}
+function markAtomicWrite(path, syscall) {
+	const priorWrote = wrote;
+	const priorTarget = target$1;
+	markWrite(path);
+	try {
+		syscall();
+	} catch (error) {
+		wrote = priorWrote;
+		target$1 = priorTarget;
+		throw error;
+	}
 }
 function resetWrite() {
 	wrote = false;
@@ -14421,7 +14512,15 @@ function policyForgeRepo(repo, defaultPort) {
 	const name = colon >= 0 && host.slice(start) === defaultPort ? host.slice(0, colon) : host;
 	return forgeRepoIdentity(`${name}/${path.endsWith(".git") ? path.slice(0, -4) : path}`);
 }
-var PART$3, REPO$5, ITEM$6, forgeRef$2, forgeRepoIdentity, policyKey;
+function webClaim(label, item) {
+	const [, repo, number] = WEB_ITEM.exec(label) ?? [];
+	if (repo === void 0 || number === void 0) return void 0;
+	if (repo.split("/").some((part) => part === "." || part === "..")) return void 0;
+	if (number !== item.itemId) return "other";
+	const own = policyForgeRepo(item.repo, "443").toLowerCase();
+	return policyForgeRepo(repo, "443").toLowerCase() === own ? "own" : "foreign";
+}
+var PART$3, REPO$5, ITEM$6, forgeRef$2, forgeRepoIdentity, policyKey, PLAIN_HOST, PLAIN_AUTHORITY, WEB_ITEM, opaqueAuthority;
 var init_forge_item = __esmMin((() => {
 	init_regex();
 	PART$3 = String.raw`[A-Za-z0-9_.~-]+`;
@@ -14430,6 +14529,10 @@ var init_forge_item = __esmMin((() => {
 	forgeRef$2 = (item) => `${item.repo}#${item.itemId}`;
 	forgeRepoIdentity = (repo) => repo.startsWith("github.com/") ? repo.toLowerCase() : repo;
 	policyKey = (item) => `${policyForgeRepo(item.repo, "443")}#${item.itemId}`;
+	PLAIN_HOST = "[A-Za-z0-9.-]+";
+	PLAIN_AUTHORITY = pythonRegex(`^https?://${PLAIN_HOST}(?:[/?#]|\\Z)`, "i");
+	WEB_ITEM = pythonRegex(`^https?://(${PLAIN_HOST}` + String.raw`(?:/[A-Za-z0-9_.~-]+)+?)(?:/-)?` + String.raw`/(?:pull|pulls|pull-requests|merge_requests|issues)/([1-9][0-9]*)` + String.raw`(?:/(?:files|commits|changes|diffs|checks|conversation|overview)(?:/[a-fA-F0-9]+)?)?` + String.raw`/?(?:[?#]\S*)?\Z`, "i");
+	opaqueAuthority = (label) => label.includes("://") && !PLAIN_AUTHORITY.test(label);
 }));
 
 // src/commands/shared/run-id.ts
@@ -17273,6 +17376,24 @@ function publicQuery(marker, query, host) {
 	}
 	return kept.length > 0 ? marker + kept.join("") : "";
 }
+function checkBracketedNetloc(netloc) {
+	if (!netloc.includes("[") && !netloc.includes("]")) return;
+	if (netloc.includes("[") !== netloc.includes("]")) throw new RangeError("Invalid IPv6 URL");
+	const hostPort = netloc.slice(netloc.lastIndexOf("@") + 1);
+	if (hostPort.indexOf("[") !== 0) throw new RangeError("Invalid IPv6 URL");
+	const rest = hostPort.slice(1);
+	const close = rest.indexOf("]");
+	const hostname = close === -1 ? rest : rest.slice(0, close);
+	const after = close === -1 ? "" : rest.slice(close + 1);
+	if (after !== "" && !after.startsWith(":")) throw new RangeError("Invalid IPv6 URL");
+	if (hostname.startsWith("v")) {
+		if (!ipvFuture.test(hostname)) throw new RangeError("IPvFuture address is invalid");
+		return;
+	}
+	const zoneIndex = hostname.indexOf("%");
+	const bareHost = zoneIndex === -1 ? hostname : zoneIndex + 1 < hostname.length && hostname.indexOf("%", zoneIndex + 1) === -1 ? hostname.slice(0, zoneIndex) : hostname;
+	if (!isIPv6(bareHost)) throw new RangeError("Invalid IPv6 address");
+}
 function stripUrlCredentials(ref) {
 	const value = trimNoBom(ref);
 	const prefix = urlPrefix.exec(value)?.[0];
@@ -17282,7 +17403,7 @@ function stripUrlCredentials(ref) {
 	const rest = cleaned.slice(cleaned.indexOf(":") + 3);
 	const netEnd = rest.search(pythonRegex(String.raw`[/?#]`));
 	const netloc = netEnd === -1 ? rest : rest.slice(0, netEnd);
-	if (netloc.includes("[") !== netloc.includes("]")) throw new RangeError("Invalid IPv6 URL");
+	checkBracketedNetloc(netloc);
 	const path = rest.slice(netloc.length).split("#")[0]?.split("?")[0] ?? "";
 	const host = netloc.slice(netloc.lastIndexOf("@") + 1);
 	const hostname = (host.includes("[") ? host.split("[")[1]?.split("]")[0] ?? "" : host.split(":")[0] ?? "").toLowerCase();
@@ -17307,11 +17428,12 @@ function stripRefListCredentials(refs, check) {
 		return stripUrlCredentials(value.slice(0, end)) + value.slice(end);
 	});
 }
-var urlPrefix, route, querySeparator, credentialKeys, FOLDS, unfolded, casefold$1, scheme, refUrl, count$5;
+var urlPrefix, ipvFuture, route, querySeparator, credentialKeys, FOLDS, unfolded, casefold$1, scheme, refUrl, count$5;
 var init_ref_credentials = __esmMin((() => {
 	init_regex();
 	init_queries();
 	urlPrefix = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9+.-]*://`);
+	ipvFuture = pythonRegex(String.raw`^v[a-fA-F0-9]+\..+\Z`);
 	route = pythonRegex(String.raw`^/(.+)/(pulls?|pull-requests|issues|merge_requests)/([1-9][0-9]*)(?:/[^?#]*)?\Z`, "iu");
 	querySeparator = pythonRegex(String.raw`(&|;(?=[^;&=]+=))`);
 	credentialKeys = /* @__PURE__ */ new Set([
@@ -17478,6 +17600,16 @@ function refKey$1(value, inferred) {
 	const [hit, ...more] = forgeMatches(short).hits;
 	const whole = hit?.start === 0 && hit.end === short.length;
 	return hit !== void 0 && more.length === 0 && hit.m[LAST] === void 0 && whole ? canonical$4(hit, inferred) : text;
+}
+function isBareRefNumber(query) {
+	return query.startsWith("#") && digits$7.test(query.slice(1));
+}
+function forgeRefNumber(candidate) {
+	const at = candidate.indexOf("#");
+	if (at < 0) return void 0;
+	const repoName = candidate.slice(0, at);
+	const number = candidate.slice(at + 1);
+	return digits$7.test(number) && forgeRepo$4(repoName) !== void 0 ? `#${number}` : void 0;
 }
 function sameRef$1(query, candidate) {
 	if (query === candidate) return true;
@@ -17675,7 +17807,7 @@ var init_plans$2 = __esmMin((() => {
 }));
 
 // src/commands/board/sandbox.ts
-function absent$1(path) {
+function absent$2(path) {
 	try {
 		lstatSync(path);
 		return false;
@@ -17691,14 +17823,14 @@ function requireQuietHost(env, plans) {
 		assets,
 		...folder === plans ? [] : [folder],
 		join$1(dir, "ledger.jsonl")
-	]) if (!absent$1(path)) deferNow$3("assets, plans or ledger present or unreadable");
+	]) if (!absent$2(path)) deferNow$3("assets, plans or ledger present or unreadable");
 	try {
 		if (readdirSync(dir).some((name) => name.startsWith(".worktrees-"))) deferNow$3("worktree summary present");
 	} catch (error) {
 		if (error.code !== "ENOENT") deferNow$3("assets directory unreadable");
 	}
 	const root = checkoutRoot$4(env.cwd, env.env);
-	for (const file of [".agents/orchestration.md", "AGENTS.md"]) if (!absent$1(join$1(root, file))) deferNow$3("repo policy present or unreadable");
+	for (const file of [".agents/orchestration.md", "AGENTS.md"]) if (!absent$2(join$1(root, file))) deferNow$3("repo policy present or unreadable");
 }
 function plansDir(env, flag) {
 	const assets = resolve$2(env.cwd, plain$10(env.assetsPath));
@@ -17709,7 +17841,7 @@ function plansEntries(path) {
 	try {
 		dir = opendirSync(path);
 	} catch (error) {
-		if (error.code === "ENOENT" && absent$1(path)) return void 0;
+		if (error.code === "ENOENT" && absent$2(path)) return void 0;
 		return deferNow$3("plans folder is not a readable directory");
 	}
 	try {
@@ -20491,7 +20623,7 @@ function foreignPr(row, number, remotes) {
 function ownPick(row, subject, number) {
 	if (!PICKS$1.has(row.event) || !safeShortLabel(row.ref) || SHORT$5.exec(row.ref)?.[1] !== number) return false;
 	const held = row.ref_identity;
-	if (row.ref_shadow !== void 0 && !(Array.isArray(row.ref_shadow) && row.ref_shadow.every(isRecord$1))) return false;
+	if (row.ref_shadow !== void 0 && !wellFormedShadow(row.ref_shadow)) return false;
 	if (sameIdentity(held, subject.identity)) return true;
 	if (!isRecord$1(held) || held.version !== 1) return false;
 	if (held.kind === "local") return Object.keys(held).every((k) => LOCAL_KEYS.has(k)) && held.external === "unverified" && held.namespace === subject.repo && held.local_id === row.ref;
@@ -20506,8 +20638,13 @@ function selectHistoryRow(row, subject) {
 	if (!safeShortLabel(label) || subject.ref.length >= 64) return;
 	const number = SHORT$5.exec(subject.ref)?.[1];
 	if (number !== void 0 && subject.identity.kind !== "pr" && ownPick(row, subject, number)) return "skip";
-	if (row.ref_shadow !== void 0) return;
-	return unmarkedHistory(row, label, subject);
+	if (row.ref_shadow === void 0) return unmarkedHistory(row, label, subject);
+	return shadowedHistory(row, label, subject);
+}
+function shadowedHistory(row, label, subject) {
+	if (!PICK_HISTORY.has(row.event) || row.event === "implementation") return;
+	if (!wellFormedShadow(row.ref_shadow)) return;
+	return unmarkedHistory(row, label, subject) === void 0 ? void 0 : "tentative";
 }
 function unmarkedHistory(row, label, subject) {
 	const round = row.event === "review-round";
@@ -20530,7 +20667,7 @@ function selectionLabel(row, label, subject, round) {
 	if (plainLocal$1(subject.ref) && plainLocal$1(label) && row.ref_identity !== void 0 && capRefKey(label) !== capRefKey(subject.ref)) return "skip";
 	return round ? void 0 : "uncertain";
 }
-var SHORT$5, PICKS$1;
+var wellFormedShadow, SHORT$5, PICKS$1;
 var init_select_history = __esmMin((() => {
 	init_attempt();
 	init_ledger_fields();
@@ -20539,6 +20676,7 @@ var init_select_history = __esmMin((() => {
 	init_clean_ref();
 	init_other_identity();
 	init_pick_labels();
+	wellFormedShadow = (shadow) => Array.isArray(shadow) && shadow.every((entry) => isRecord$1(entry) && !Object.hasOwn(entry, "\0float"));
 	SHORT$5 = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([1-9][0-9]*)\Z`, "i");
 	PICKS$1 = /* @__PURE__ */ new Set([
 		"select",
@@ -20622,6 +20760,12 @@ function declared(where) {
 		return value === void 0 ? [] : value.split(NAME$2).filter((name) => name !== "");
 	});
 }
+function unclaimedWork(row, number) {
+	const { ref: label, ref_identity: held, event } = row;
+	if (event === "implementation" || selectionNotice(row) !== false) return;
+	if (typeof label !== "string" || SHORT$4.exec(label)?.[1] !== number) return;
+	return isRecord$1(held) && Object.keys(held).every((key) => UNVERIFIED_KEYS.has(key)) && held.version === 1 && held.kind === "unverified" && held.claim === "" && held.item_id === number ? "tentative" : void 0;
+}
 function otherItems({ repo, number, alias, where, ref, path, remotes, evidence, selectRemotes }) {
 	const fold = (name) => alias(name).toLowerCase();
 	let names;
@@ -20650,10 +20794,11 @@ function otherItems({ repo, number, alias, where, ref, path, remotes, evidence, 
 		return (short?.[1] ?? named?.[2]) === number;
 	};
 	const verified = path !== void 0 && ref !== void 0 && ref.length < 64;
+	const heldElsewhere = (row, listed) => isForeign(row) ? foreignPr(row, number, listed) ?? unclaimedWork(row, number) : void 0;
 	return (row, selecting = false) => {
 		const { ref: label, ref_identity: held, event } = row;
 		if (typeof label !== "string") return;
-		if (selecting && selectRemotes !== void 0 && held !== void 0 && row.repo !== repo) return isForeign(row) ? foreignPr(row, number, selectRemotes) : void 0;
+		if (selecting && selectRemotes !== void 0 && held !== void 0 && row.repo !== repo) return heldElsewhere(row, selectRemotes);
 		const verifiedSelect = selecting && verified;
 		if (event === "review-cap" && (!verifiedSelect || held !== void 0)) return;
 		if (held === void 0) {
@@ -20741,6 +20886,25 @@ var init_other_items = __esmMin((() => {
 		"--",
 		...FILES$4
 	];
+}));
+
+// src/host/select-doubt.ts
+function noteOwn(row, repo, doubts) {
+	if (row.repo !== repo) return;
+	if (row.event === "implementation" || hasParentLink(row) || CONTROLS.some((field) => Boolean(row[field])) || row.ref_shadow !== void 0 && !wellFormedShadow(row.ref_shadow)) doubts.add("guarded");
+}
+function noteElsewhere(advised, event, { selecting, passed, doubts }) {
+	if (advised === "tentative") doubts.add(advised);
+	else if (advised) passed.add(selecting && event === "review-cap" ? "review-round" : event);
+}
+function requireSettled(doubts, ownHistory, passed) {
+	const tentative = doubts.has("tentative");
+	if ((tentative || doubts.has("uncertain")) && ownHistory || tentative && (passed.has("review-round") || doubts.has("guarded"))) deferNow$1("other rows name the pull request");
+}
+var init_select_doubt = __esmMin((() => {
+	init_result$1();
+	init_other_identity();
+	init_select_history();
 }));
 
 // src/commands/ledger/host-dir.ts
@@ -20930,6 +21094,13 @@ function ensureHostIdAt(path) {
 	return readHostValue(path) ?? (() => {
 		throw new AppendFailed("host id is unavailable after creation");
 	})();
+}
+function readExistingHostIdValue(env) {
+	const forced = env.AO_HOST_ID ?? "";
+	if (forced !== "") return ID$1.test(forced) ? forced : deferNow$4("host id needs Python");
+	const path = hostIdPath(env);
+	if (isAbsent$1(path)) return deferNow$4("host id needs Python");
+	return readExistingHostId(path);
 }
 function prepareHostId(env) {
 	const forced = env.AO_HOST_ID ?? "";
@@ -21243,7 +21414,7 @@ function skillVersion$1() {
 	const [first, ...lines] = text.split("\n");
 	for (const line of first?.trim() === "---" ? lines : []) {
 		if (line.trim() === "---") break;
-		const found = VERSION$8.exec(line)?.[1];
+		const found = VERSION$9.exec(line)?.[1];
 		if (found !== void 0) return found;
 	}
 	return deferNow$3("skill version needs Python");
@@ -21453,7 +21624,7 @@ function appendBulk(ledger, env, rows, limit) {
 		return added.length;
 	});
 }
-var O_APPEND$2, O_CREAT$3, O_DIRECTORY$1, O_NOFOLLOW$3, O_NONBLOCK$3, O_RDONLY$3, O_WRONLY$2, MAX_BYTES$7, MAX_LINES$1, PARTIAL, utf8$14, VERSION$8, UsageWriteFailed, errno$1, ROTATE_BYTES;
+var O_APPEND$2, O_CREAT$3, O_DIRECTORY$1, O_NOFOLLOW$3, O_NONBLOCK$3, O_RDONLY$3, O_WRONLY$2, MAX_BYTES$7, MAX_LINES$1, PARTIAL, utf8$14, VERSION$9, UsageWriteFailed, errno$1, ROTATE_BYTES;
 var init_usage_store = __esmMin((() => {
 	init_regex();
 	init_wrote();
@@ -21467,7 +21638,7 @@ var init_usage_store = __esmMin((() => {
 	MAX_LINES$1 = 5e3;
 	PARTIAL = "the ledger ends in a partial row";
 	utf8$14 = new TextDecoder("utf-8", { fatal: true });
-	VERSION$8 = pythonRegex(String.raw`^ {2}version: *"([0-9]+\.[0-9]+\.[0-9]+)"\s*\Z`);
+	VERSION$9 = pythonRegex(String.raw`^ {2}version: *"([0-9]+\.[0-9]+\.[0-9]+)"\s*\Z`);
 	UsageWriteFailed = class extends Error {};
 	errno$1 = (error) => error.code;
 	ROTATE_BYTES = 2097152;
@@ -21670,7 +21841,7 @@ function policyCompatibility(policy) {
 	const installed = version$1(orDefer(skillVersion$1, "the installed version needs Python"));
 	if (installed === void 0 || older(installed, minimum)) throw new Defer("an outdated install holds with the update command");
 }
-var GLOBS, PROCESS_MAPS, NESTED, words$2, plain$8, realpath, joined$3, VERSION$7, version$1, older;
+var GLOBS, PROCESS_MAPS, NESTED, words$2, plain$8, realpath, joined$3, VERSION$8, version$1, older;
 var init_round_policy = __esmMin((() => {
 	init_pycompat();
 	init_policy_text();
@@ -21706,8 +21877,8 @@ var init_round_policy = __esmMin((() => {
 	plain$8 = (value) => isDict$2(value) ? Object.fromEntries([...value].map(([key, item]) => [key, plain$8(item)])) : Array.isArray(value) ? value.map(plain$8) : value;
 	realpath = (path) => orDefer(() => realpathSync(path), "realpath of a missing directory");
 	joined$3 = (directory, name) => directory === "" || directory.endsWith("/") ? directory + name : `${directory}/${name}`;
-	VERSION$7 = pythonRegex(String.raw`\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z`);
-	version$1 = (text) => VERSION$7.exec(text)?.slice(1).map((part) => `${String(part.length).padStart(4, "0")}:${part}`);
+	VERSION$8 = pythonRegex(String.raw`\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z`);
+	version$1 = (text) => VERSION$8.exec(text)?.slice(1).map((part) => `${String(part.length).padStart(4, "0")}:${part}`);
 	older = (left, right) => left.join(" ") < right.join(" ");
 }));
 
@@ -22013,7 +22184,7 @@ var init_select_objects = __esmMin((() => {
 }));
 
 // src/commands-routing/select-ancestry-paths.ts
-function absent(paths) {
+function absent$1(paths) {
 	try {
 		return paths.every((path) => lstatSync(path, { throwIfNoEntry: false }) === void 0);
 	} catch {
@@ -22041,7 +22212,7 @@ function ancestryPaths(files, commonDir, journal) {
 }
 function ancestryGuard(git, env, journal) {
 	let paths;
-	const unchanged = () => paths === void 0 || absent(paths);
+	const unchanged = () => paths === void 0 || absent$1(paths);
 	const guard = () => {
 		if (paths === void 0) {
 			if (env.GIT_GRAFT_FILE !== void 0 || env.GIT_SHALLOW_FILE !== void 0) deferNow("alternate graft or shallow file");
@@ -22298,6 +22469,7 @@ var init_verdict_subject = __esmMin((() => {
 	init_clean_ref();
 	init_result$1();
 	init_select_history();
+	init_select_doubt();
 	init_select_ancestors();
 	ODD$1 = pythonRegex(String.raw`^(?:pr[0-9]|#?0|item\Z)|-(?:pull-requests|pulls?|merge_requests|issues)-`, "i");
 	PULL = pythonRegex(String.raw`^github\.com/([a-z0-9-]+/[a-z0-9_.-]+)#([1-9][0-9]{0,8})\Z`);
@@ -23229,6 +23401,20 @@ function labelMatches(entryRef, labels, matches) {
 		return matches(label) || cleaned !== null && matches(cleaned);
 	});
 }
+function harmlessOtherReport(entry, receipt, assets) {
+	if (entry.event !== "report" || Object.keys(entry).some((key) => !REPORT_FIELDS.has(key))) return false;
+	if (typeof entry.repo !== "string" || !SIMPLE_REPO.test(entry.repo)) return false;
+	if (typeof receipt.repo !== "string" || !SIMPLE_REPO.test(receipt.repo)) return false;
+	const aliases = repoAliases$2(assets);
+	const name = (repo) => (aliasRepo(repo, aliases) ?? repo).toLowerCase();
+	if (name(entry.repo) === name(receipt.repo)) return false;
+	if (typeof entry.ref !== "string") return false;
+	const number = SIMPLE_NUMBER.exec(entry.ref)?.[1];
+	if (number === void 0) return false;
+	if (entry.ts !== void 0 && typeof entry.ts !== "string") return false;
+	if (entry.run_id !== void 0 && typeof entry.run_id !== "string") return false;
+	return entry.ref_identity === void 0 || sameIdentity(entry.ref_identity, unverified$1(number));
+}
 function implementationRow(entry) {
 	const base = entry.base;
 	return typeof base === "string" ? {
@@ -23236,18 +23422,22 @@ function implementationRow(entry) {
 		base: base.trim().toLowerCase()
 	} : entry;
 }
-function scanScopeLedger(view, receiptRunId, ref) {
+function scanScopeLedger(view, receipt, assets, ref) {
 	if (view.malformed !== 0) defer$11("ledger line needs Python");
 	const matches = refMatcher(ref);
 	const implementations = [];
 	for (const { row: entry } of view.entries) {
 		if (entry.event === "identity-correction") defer$11("identity corrections need Python");
-		if (ignoredEvent(entry) || isPlainReceiptRow(entry, receiptRunId)) continue;
-		if (entry.event === "select-receipt" && entry.run_id === receiptRunId) defer$11("receipt carries scope state");
+		if (entry.ref_shadow !== void 0) defer$11("ledger shadow needs Python");
+		if (ignoredEvent(entry) || isPlainReceiptRow(entry, receipt.run_id)) continue;
+		if (entry.event === "select-receipt" && entry.run_id === receipt.run_id) defer$11("receipt carries scope state");
 		if (entry.ref !== void 0 && entry.ref !== null && typeof entry.ref !== "string") defer$11("ledger ref needs Python");
 		const labels = [...strings$3(entry.ref), ...strings$3(entry.ref_identity)];
 		if (labels.some((label) => !ASCII$4.test(label) || label.includes("%"))) defer$11("ledger label needs Python");
-		if (labelMatches(entry.ref, labels, matches)) defer$11("other rows name the requested item");
+		if (labelMatches(entry.ref, labels, matches)) {
+			if (receipt.ref !== ref && harmlessOtherReport(entry, receipt, assets)) continue;
+			defer$11("other rows name the requested item");
+		}
 		if (entry.event === "implementation") implementations.push(implementationRow(entry));
 	}
 	return implementations;
@@ -23279,7 +23469,7 @@ function checkShorthandScope(ref, accepted, env) {
 	};
 	const top = toplevel(where);
 	if (realpathSync.native(top ?? resolve$2(env.cwd)) !== realpathSync.native(resolve$2(env.cwd, env.repoRoot))) defer$11("checkout root needs Python");
-	const implementations = scanScopeLedger(view, row.run_id, ref);
+	const implementations = scanScopeLedger(view, row, assets, ref);
 	if (implementations.length > 0) requireNoPlanTransfer(implementations, where);
 	if (row.ref !== ref) return {
 		status: "refuse",
@@ -23306,7 +23496,7 @@ function shorthandScope(ref, accepted, env) {
 		};
 	}
 }
-var ASCII$4, PLAIN_REF, FLATTENED_ROUTE, SHORT_NUMBER, EXACT_SHORTHAND, NUMERIC_SHORTHAND, DOUBTFUL_EDGE, SCOPE_REFUSAL, hasDoubtfulTrimPath, ignoredEvent, hasReceiptControl, isPlainReceiptRow, shorthandIdentity;
+var ASCII$4, PLAIN_REF, FLATTENED_ROUTE, SHORT_NUMBER, EXACT_SHORTHAND, NUMERIC_SHORTHAND, DOUBTFUL_EDGE, SCOPE_REFUSAL, hasDoubtfulTrimPath, ignoredEvent, hasReceiptControl, isPlainReceiptRow, REPORT_FIELDS, SIMPLE_REPO, SIMPLE_NUMBER, shorthandIdentity;
 var init_shorthand_scope = __esmMin((() => {
 	init_select_subject();
 	init_identity$1();
@@ -23334,6 +23524,16 @@ var init_shorthand_scope = __esmMin((() => {
 		if (identity === void 0) return true;
 		return typeof identity === "object" && identity !== null && !Array.isArray(identity) && identity.kind === "unverified";
 	};
+	REPORT_FIELDS = /* @__PURE__ */ new Set([
+		"event",
+		"ts",
+		"repo",
+		"ref",
+		"ref_identity",
+		"run_id"
+	]);
+	SIMPLE_REPO = pythonRegex(String.raw`^[A-Za-z0-9_.-]+\Z`);
+	SIMPLE_NUMBER = pythonRegex(String.raw`^#?([1-9][0-9]*)\Z`);
 	shorthandIdentity = (ref) => unverified$1(NUMERIC_SHORTHAND.exec(ref)?.[1] ?? "");
 }));
 
@@ -25244,29 +25444,22 @@ function ledgerObject(source) {
 function selectionHistory$1(row, subject, source, rounds) {
 	if (!differs(row, subject)) return;
 	const history = selectHistoryRow(row, subject);
-	if (history === void 0) return;
 	if (history === "round") rounds.push(parsedRow(source));
-	return history === "uncertain";
+	return history;
 }
 function itemHistory(row, subject, source, rounds, selecting, allowSameOther) {
 	if (selecting) return selectionHistory$1(row, subject, source, rounds);
 	if (!allowSameOther || !legacyLocal(row, subject)) return;
 	if (row.event === "review-round") rounds.push(parsedRow(source));
-	return false;
+	return "skip";
 }
 function hasReviewHistory(rounds, selecting, caps) {
 	return rounds.length > 0 || selecting && (caps?.length ?? 0) > 0;
 }
-function advisoryEvent(event, selecting) {
-	return selecting && event === "review-cap" ? "review-round" : event;
-}
 function scanItem(rows, run, subject, caps, allowSameOther = false, bound, acceptsCap) {
 	const rounds = [];
-	let [corrected, skipped, uncertain] = [
-		false,
-		false,
-		false
-	];
+	let [corrected, skipped] = [false, false];
+	const doubts = /* @__PURE__ */ new Set();
 	const selecting = run === false && !allowSameOther;
 	let boundSeen = 0;
 	const passed = /* @__PURE__ */ new Set();
@@ -25276,23 +25469,27 @@ function scanItem(rows, run, subject, caps, allowSameOther = false, bound, accep
 		corrected ||= row.event === "identity-correction";
 		if (signal(row)) continue;
 		if (!spelled(row, subject.names)) continue;
+		noteOwn(row, subject.repo, doubts);
 		const advised = subject.elsewhere(row, selecting);
 		if (advised !== void 0) {
 			skipped = true;
-			if (advised) passed.add(advisoryEvent(row.event, selecting));
+			noteElsewhere(advised, row.event, {
+				selecting,
+				passed,
+				doubts
+			});
 			continue;
 		}
 		const history = itemHistory(row, subject, source, rounds, selecting, allowSameOther);
 		if (history !== void 0) {
 			skipped = true;
-			uncertain ||= history;
+			doubts.add(history);
 			continue;
 		}
-		const plain = keep(row, source, subject, rounds, caps, allowSameOther, acceptsCap);
-		uncertain ||= plain;
+		if (keep(row, source, subject, rounds, caps, allowSameOther, acceptsCap)) doubts.add("uncertain");
 	}
 	if (bound !== void 0 && boundSeen !== 1) deferNow$1("receipt bound");
-	if (uncertain && hasReviewHistory(rounds, selecting, caps)) deferNow$1("other rows name the pull request");
+	requireSettled(doubts, hasReviewHistory(rounds, selecting, caps), passed);
 	if (corrected && skipped) deferNow$1("identity corrections need Python");
 	const round = passed.has("review-round");
 	return {
@@ -25415,7 +25612,7 @@ var init_verdict_other_ref = __esmMin((() => {
 function requireUnavailableRange(args, env) {
 	const base = flagValue$1(args, "--base") ?? "";
 	const head = flagValue$1(args, "--head") ?? "";
-	if (!fullSha.test(base) || !fullSha.test(head)) deferNow$1("a final review needs the full range");
+	if (!fullSha$1.test(base) || !fullSha$1.test(head)) deferNow$1("a final review needs the full range");
 	const where = {
 		cwd: env.repoRoot,
 		env: env.env ?? deferNow$1("no environment")
@@ -25434,7 +25631,7 @@ function requireUnavailableRange(args, env) {
 function requireKnownAncestor(args, accepted, env) {
 	const base = flagValue$1(args, "--base") ?? "";
 	const head = flagValue$1(args, "--head") ?? "";
-	if (!fullSha.test(base) || !fullSha.test(head)) deferNow$1("the receipt names another range");
+	if (!fullSha$1.test(base) || !fullSha$1.test(head)) deferNow$1("the receipt names another range");
 	if (accepted.selectCount !== 0 || accepted.view.malformed !== 0 || accepted.row.ref_shadow !== void 0 || accepted.view.entries.some(({ row }) => row.event === "identity-correction")) deferNow$1("the receipt names another range");
 	const where = {
 		cwd: env.repoRoot,
@@ -25524,7 +25721,7 @@ function mismatchedImplementerRange(args, accepted, env) {
 	]);
 	return handled$1(1, [action$4(`run ${command}`)]);
 }
-var fullSha;
+var fullSha$1;
 var init_verdict_implementer_range = __esmMin((() => {
 	init_command();
 	init_log_repo();
@@ -25532,7 +25729,7 @@ var init_verdict_implementer_range = __esmMin((() => {
 	init_result$1();
 	init_verdict_holds();
 	init_verdict_state();
-	fullSha = pythonRegex(String.raw`^[0-9a-f]{40}\Z`);
+	fullSha$1 = pythonRegex(String.raw`^[0-9a-f]{40}\Z`);
 }));
 
 // src/commands-dispatch/verdict-final.ts
@@ -25956,7 +26153,7 @@ function openAssets(input, asciiOnly = false, trackDecimals = false) {
 	if (!info.isFile() || info.size > MAX_BYTES$6) deferNow$4("assets file is a link or special file");
 	const text = assetsText$1(readFileSync(path));
 	if (asciiOnly && !ASCII$5.test(text)) deferNow$4("assets need plain ASCII");
-	const loaded = parseAssets(text, path, plainNode, trackDecimals);
+	const loaded = parseAssets$1(text, path, plainNode, trackDecimals);
 	if (!loaded.ok) return deferNow$4("assets are not a mapping");
 	return assetView(input, loaded.assets);
 }
@@ -26084,7 +26281,7 @@ function namedLedger(given, cwd) {
 	return resolve$2(cwd, given);
 }
 function readLogMapping(content, path, scoped) {
-	const loaded = scoped ? parseAssets(content, path, void 0, false, true) : void 0;
+	const loaded = scoped ? parseAssets$1(content, path, void 0, false, true) : void 0;
 	const raw = loaded === void 0 ? parseYaml(content, { pythonNumerals: true }) : loaded.ok ? loaded.assets : void 0;
 	if (!(raw instanceof Map)) deferNow$4("assets are not a mapping");
 	return raw;
@@ -26143,7 +26340,7 @@ function readStorage(input, reader, scoped) {
 	if (scoped) assets.delete("harnesses");
 	if (!reader && scoped) checkLedger(assets, reader);
 	checkProviders(assets, reader);
-	if (scoped && (named$9(preference$1(assets, "ledger.repo_aliases")) || pools(assets).some(([, pool]) => pool.has("aliases")))) parseAssets(content, opened, plainNode, false, true);
+	if (scoped && (named$9(preference$1(assets, "ledger.repo_aliases")) || pools(assets).some(([, pool]) => pool.has("aliases")))) parseAssets$1(content, opened, plainNode, false, true);
 	return {
 		path,
 		present: true,
@@ -26309,7 +26506,7 @@ function dumps(value) {
 	}).join(",")}}`;
 }
 function reviewLine(row, seal) {
-	if (!VERSION$6.test(seal.version)) throw new Defer("the skill version needs Python");
+	if (!VERSION$7.test(seal.version)) throw new Defer("the skill version needs Python");
 	const event = { ...row };
 	put(event, "host_id", seal.host);
 	put(event, "idempotency_key", seal.key);
@@ -26334,7 +26531,7 @@ function reviewWriter(path, assets, env) {
 	const check = () => {
 		try {
 			const rotateAt = rotation();
-			if (!VERSION$6.test(env.skillVersion)) throw new Defer("the skill version needs Python");
+			if (!VERSION$7.test(env.skillVersion)) throw new Defer("the skill version needs Python");
 			prepareHostId(env.env);
 			unlocked(ledgerPath$1(path, true), rotateAt);
 		} catch (error) {
@@ -26381,7 +26578,7 @@ function reviewWriter(path, assets, env) {
 	};
 	return Object.assign(write, { check });
 }
-var VERSION$6, DROPPED, Held, deferral, missing$3;
+var VERSION$7, DROPPED, Held, deferral, missing$3;
 var init_review_append = __esmMin((() => {
 	init_regex();
 	init_attempt();
@@ -26391,7 +26588,7 @@ var init_review_append = __esmMin((() => {
 	init_report_text();
 	init_review_storage();
 	init_row_types();
-	VERSION$6 = pythonRegex(String.raw`^(?:[0-9]+\.[0-9]+\.[0-9]+|unknown)\Z`);
+	VERSION$7 = pythonRegex(String.raw`^(?:[0-9]+\.[0-9]+\.[0-9]+|unknown)\Z`);
 	DROPPED = ["idempotency_key", "_adjudications"];
 	Held = class extends Error {};
 	deferral = (error) => error instanceof Defer ? error : new Defer("the store defers the review row", { cause: error });
@@ -26810,6 +27007,38 @@ var init_dispatch_check = __esmMin((() => {
 }));
 
 // src/commands-dispatch/launch.ts
+function absent(path) {
+	try {
+		lstatSync(path);
+		return false;
+	} catch (error) {
+		return error.code === "ENOENT";
+	}
+}
+function missingFile(spec, env) {
+	if (!simpleFile.test(spec)) return false;
+	const base = spec.replace(extension, "");
+	if (![
+		spec,
+		`${base}.payload.json`,
+		`${base}.payload.txt`
+	].every((p) => absent(resolve$2(env.cwd, p)))) return false;
+	try {
+		loadCatalog(skillFile("catalog.yaml"), env.assetsPath);
+	} catch {
+		return false;
+	}
+	return true;
+}
+function validateMissingOptions(args) {
+	const harness = flagValue$1(args, "--harness");
+	const phase = flagValue$1(args, "--phase");
+	const available = flagValue$1(args, "--available");
+	if (harness !== void 0 && !["t3", "codex"].includes(harness)) deferNow$1("flag needs argparse");
+	if (phase !== void 0 && !["prepare", "implement"].includes(phase)) deferNow$1("flag needs argparse");
+	if (available !== void 0 && !pairs$1.test(available)) deferNow$1("flag needs argparse");
+	if (args.flags.has("--check-brief") && missingOptions.some((flag) => args.flags.has(flag))) deferNow$1("flag needs argparse");
+}
 function checkBriefFile(file, role, spec, env) {
 	if (file === "" || file.startsWith("~") || file.includes("\0")) deferNow$1("path needs Python");
 	if (spec !== void 0) return handled$1(1, [action$4("run launch --check-brief FILE [--brief-role ROLE] by itself")]);
@@ -26852,11 +27081,13 @@ function runLaunch(argv, env) {
 		const args = readArgs(argv, [
 			"--check-brief",
 			"--brief-role",
-			...execution
+			...execution,
+			...missingOptions
 		], ["--print-brief"]);
 		const check = flagValue$1(args, "--check-brief");
 		const role = flagValue$1(args, "--brief-role");
 		const printing = args.flags.has("--print-brief");
+		validateMissingOptions(args);
 		const first = args.positionals[0];
 		const spec = first === void 0 || first === "" ? void 0 : first;
 		if (args.positionals.length > 1 || printing && check !== void 0) deferNow$1("argparse decides");
@@ -26870,12 +27101,19 @@ function runLaunch(argv, env) {
 		const say = (text) => printing ? handled$1(1, [], [action$4(text)]) : handled$1(1, [action$4(text)]);
 		if (spec === void 0) return say(missingSpec);
 		if (printing && used.length > 0) return say("use --print-brief without --out, --run-id, or Codex execution options");
+		if (missingOptions.some((flag) => args.flags.has(flag)) && used.length === 0 && role === void 0 && missingFile(spec, env)) {
+			const lines = [`error: spec file not found: ${spec}`, `error: 1 problem(s); action: fix ${spec} and rerun launch`];
+			return printing ? handled$1(1, [], lines) : handled$1(1, lines);
+		}
 		return deferNow$1("a launch resolves models and writes state");
 	});
 }
-var roles$1, missingSpec, execution;
+var roles$1, missingSpec, execution, simpleFile, extension, pairs$1, missingOptions;
 var init_launch = __esmMin((() => {
 	init_brief();
+	init_regex();
+	init_entry$22();
+	init_skill_dir();
 	init_pycompat();
 	init_result$1();
 	roles$1 = [
@@ -26890,6 +27128,14 @@ var init_launch = __esmMin((() => {
 		"--resume",
 		"--codex-profile",
 		"--run-resume"
+	];
+	simpleFile = pythonRegex(String.raw`^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z`);
+	extension = pythonRegex(String.raw`(?:\.launch)?\.ya?ml\Z`);
+	pairs$1 = pythonRegex(String.raw`^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+(?:,[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+)*\Z`);
+	missingOptions = [
+		"--available",
+		"--harness",
+		"--phase"
 	];
 }));
 
@@ -27404,7 +27650,7 @@ function validateProviders(value) {
 }
 function admitAssetsMapping(text, project) {
 	admitAssetsText(text);
-	const loaded = parseAssets(text, "<assets>", plainNode);
+	const loaded = parseAssets$1(text, "<assets>", plainNode);
 	if (!loaded.ok) deferNow$4("assets are not a mapping");
 	if (loaded.assets.has("harnesses")) deferNow$4("harnesses overlay");
 	const assets = project?.(loaded.assets) ?? loaded.assets;
@@ -28243,12 +28489,122 @@ function requireNoChildren(plan, layout, owner) {
 		if (children.some((thread) => thread !== own)) deferNow$4("a pause lists child threads");
 	}
 }
+function displayRefKey(key) {
+	try {
+		return "ref " + stripUrlCredentials(key.slice(4));
+	} catch {
+		return "ref <invalid URL>";
+	}
+}
 function scopeOf$1(path, key) {
-	if (key.startsWith("ref ")) deferNow$4("ref scopes print credential-stripped URLs");
+	const shownKey = key.startsWith("ref ") ? displayRefKey(key) : key;
 	const slug = basename$1(withoutMd(path));
-	const [kind = "", ...rest] = key.split(" ");
+	const [kind = "", ...rest] = shownKey.split(" ");
 	const value = rest.join(" ");
 	return `${kind} ${slug}` + (value === "" ? "" : `/${value}`);
+}
+function pushIndexedRow(map, key, entry) {
+	const list = map.get(key);
+	if (list === void 0) map.set(key, [entry]);
+	else if (list[list.length - 1]?.index !== entry.index) list.push(entry);
+}
+function mergeIndexedRows(a, b) {
+	const out = [];
+	let i = 0;
+	let j = 0;
+	while (i < a.length && j < b.length) {
+		const ai = a[i];
+		const bj = b[j];
+		if (ai === void 0 || bj === void 0) break;
+		if (ai.index < bj.index) {
+			out.push(ai.row);
+			i += 1;
+		} else if (bj.index < ai.index) {
+			out.push(bj.row);
+			j += 1;
+		} else {
+			out.push(ai.row);
+			i += 1;
+			j += 1;
+		}
+	}
+	while (i < a.length) {
+		const ai = a[i++];
+		if (ai !== void 0) out.push(ai.row);
+	}
+	while (j < b.length) {
+		const bj = b[j++];
+		if (bj !== void 0) out.push(bj.row);
+	}
+	return out;
+}
+function buildRefIndex(records, repo) {
+	const exact = /* @__PURE__ */ new Map();
+	const numbers = /* @__PURE__ */ new Map();
+	let index = 0;
+	for (const key of records.keys()) {
+		if (!key.startsWith("ref ")) continue;
+		const candidate = refKey$1(key.slice(4), repo);
+		const entry = {
+			index,
+			key
+		};
+		index += 1;
+		if (!exact.has(candidate)) exact.set(candidate, entry);
+		const num = forgeRefNumber(candidate);
+		if (num !== void 0 && !numbers.has(num)) numbers.set(num, entry);
+	}
+	return {
+		exact,
+		numbers
+	};
+}
+function pickFirst(current, next) {
+	if (next === void 0) return current;
+	return current === void 0 || next.index < current.index ? next : current;
+}
+function pauseMatcher(file, layout, records) {
+	if (records.size === 0) return () => void 0;
+	if (records.has("plan")) return () => "plan";
+	const repo = pauseRepoOf(file.plain, file.span);
+	const refCol = layout?.columns.get("ref") ?? -1;
+	const rows = layout?.rows ?? [];
+	const refIndex = buildRefIndex(records, repo);
+	const rowFirstRef = /* @__PURE__ */ new Map();
+	const exactRows = /* @__PURE__ */ new Map();
+	const numberRows = /* @__PURE__ */ new Map();
+	for (let i = 0; i < rows.length; i++) {
+		const row = rows[i];
+		if (row === void 0) continue;
+		const entry = {
+			index: i,
+			row
+		};
+		const found = labels(row.id, unescape(row.cells[refCol] ?? ""), repo);
+		let first;
+		for (const label of found) {
+			pushIndexedRow(exactRows, label, entry);
+			const num = forgeRefNumber(label);
+			if (num !== void 0) pushIndexedRow(numberRows, num, entry);
+			first = pickFirst(first, refIndex.exact.get(label));
+		}
+		rowFirstRef.set(row, first);
+	}
+	return (target) => {
+		const query = refKey$1(target, repo);
+		const matched = query === "" ? [] : isBareRefNumber(query) ? mergeIndexedRows(exactRows.get(query) ?? [], numberRows.get(query) ?? []) : exactRows.get(query)?.map((entry) => entry.row) ?? [];
+		for (const row of matched) {
+			const key = `item ${row.id}`;
+			if (records.has(key)) return key;
+		}
+		let best = pickFirst(void 0, refIndex.exact.get(query));
+		if (isBareRefNumber(query)) best = pickFirst(best, refIndex.numbers.get(query));
+		for (const row of matched) best = pickFirst(best, rowFirstRef.get(row));
+		return best?.key;
+	};
+}
+function pauseScope(file, layout, records, target) {
+	return pauseMatcher(file, layout, records)(target);
 }
 function itemHolds(file, layout) {
 	const { records } = readRecords(file);
@@ -28311,6 +28667,7 @@ var init_records = __esmMin((() => {
 	init_types$3();
 	init_text$1();
 	init_regex();
+	init_pauses();
 	init_result$2();
 	init_sandbox$3();
 	init_plan_file();
@@ -33109,13 +33466,13 @@ function writeWithHost(target, makeLine, env) {
 }
 function sealParts(env) {
 	prepareHostId(env.env);
-	if (!VERSION$5.test(env.skillVersion)) deferNow$4("skill version needs Python");
+	if (!VERSION$6.test(env.skillVersion)) deferNow$4("skill version needs Python");
 	return {
 		key: randomUUID().replaceAll("-", ""),
 		version: env.skillVersion
 	};
 }
-var VERSION$5;
+var VERSION$6;
 var init_common = __esmMin((() => {
 	init_argv$2();
 	init_entry$23();
@@ -33123,7 +33480,7 @@ var init_common = __esmMin((() => {
 	init_result$2();
 	init_clock();
 	init_store();
-	VERSION$5 = pythonRegex(String.raw`^(?:[0-9]+\.[0-9]+\.[0-9]+|unknown)\Z`);
+	VERSION$6 = pythonRegex(String.raw`^(?:[0-9]+\.[0-9]+\.[0-9]+|unknown)\Z`);
 }));
 
 // src/commands/review/ledger-read.ts
@@ -34263,7 +34620,7 @@ function boardRefusal(file, root, table) {
 	const name = file.slice(file.lastIndexOf("/") + 1);
 	const listed = name.endsWith(".md") && !name.endsWith(".log.md");
 	if (file.split("/").includes("..")) deferNow$2("a parent segment needs Python's realpath");
-	if (!listed || dirname(realpathSync(file)) !== (absent$3(root) ? root : realpathSync(root))) return "move the plan to the top level of the board plans directory as <slug>.md, then rerun";
+	if (!listed || dirname(realpathSync(file)) !== (absent$4(root) ? root : realpathSync(root))) return "move the plan to the top level of the board plans directory as <slug>.md, then rerun";
 	if (table === void 0 || table.rows.length === 0) return "add an Items table with rows and an explicit ID column under \"Current state\", then rerun";
 	const ids = table.rows.map((row) => row.id);
 	if (!table.hasId || !ids.every((id) => itemId.test(id)) || new Set(ids).size !== ids.length) return "give every Items row a unique, explicit, stable ID, then rerun";
@@ -34348,7 +34705,7 @@ function readPlan$2(file) {
 	try {
 		fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
 	} catch {
-		if (!absent$3(file)) deferNow$2("plan unreadable for a reason other than absence");
+		if (!absent$4(file)) deferNow$2("plan unreadable for a reason other than absence");
 		return;
 	}
 	try {
@@ -35036,19 +35393,22 @@ function readQueue(plan, rest, env, switches) {
 function projectQueue(file, layout, host, requests) {
 	const rows = layout === void 0 ? [] : graphRows(layout);
 	project$1(rows, host.folded);
-	const paused = itemHolds(file, layout);
-	const closed = new Set(rows.filter((r) => stateKind$1(r.state, host.folded) === "done" || held$2(paused, r.id)).map((r) => r.id));
+	const { records: paused } = readRecords(file);
+	const matchPause = pauseMatcher(file, layout, paused);
+	const heldIds = new Set(rows.filter((r) => matchPause(r.id) !== void 0).map((r) => r.id));
+	const closed = new Set(rows.filter((r) => stateKind$1(r.state, host.folded) === "done" || heldIds.has(r.id)).map((r) => r.id));
 	return {
 		rows,
 		paused,
+		heldIds,
 		pending: requests.filter((request) => !closed.has(request.item))
 	};
 }
 function runReady(plan, rest, env) {
 	const queue = readQueue(plan, rest, env, ["--json"]);
 	if ("status" in queue) return queue;
-	const { path, rows, flags, host, paused, pending } = queue;
-	const { height, ready } = readyRows(rows, paused, pending);
+	const { path, rows, flags, host, paused, heldIds, pending } = queue;
+	const { height, ready } = readyRows(rows, heldIds, pending);
 	if (flags.has("--json")) {
 		if (pending.length > 0 || paused.size > 0) deferNow$4("JSON page of a paused or dispatched plan");
 		const out = `{"schema":1,"ok":true,"decision":{"kind":"ok","code":0,"summary":"","next":null},"warnings":[],"data":${`{"plan":${compact$1(path)},"ready":${compact$1(ready.map((r) => ({
@@ -35061,17 +35421,17 @@ function runReady(plan, rest, env) {
 	}
 	return show$1(env, queueLines(path, paused, pending, ready.map(readyLine)));
 }
-function readyRows(rows, paused, pending) {
+function readyRows(rows, heldIds, pending) {
 	const height = heights(rows);
 	const reserved = new Set(pending.map((request) => request.item));
 	return {
 		height,
-		ready: rows.filter((row) => row.readiness === "ready" && !reserved.has(row.id) && !held$2(paused, row.id)).sort((a, b) => (height.get(b.id) ?? 0) - (height.get(a.id) ?? 0))
+		ready: rows.filter((row) => row.readiness === "ready" && !reserved.has(row.id) && !heldIds.has(row.id)).sort((a, b) => (height.get(b.id) ?? 0) - (height.get(a.id) ?? 0))
 	};
 }
 function advance$1(host, file, layout, requests, reserve) {
-	const { rows, paused, pending } = projectQueue(file, layout, host, requests);
-	const { ready } = readyRows(rows, paused, pending);
+	const { rows, paused, heldIds, pending } = projectQueue(file, layout, host, requests);
+	const { ready } = readyRows(rows, heldIds, pending);
 	return queueLines(file.path, paused, pending, reserve ? ready.flatMap(reserve) : ready.map(readyLine), reserve !== void 0);
 }
 function queueLines(path, paused, pending, ready, report = false) {
@@ -36942,7 +37302,7 @@ function alternateCheckAssets(path, max, options) {
 	try {
 		assets = plainMapping(text);
 	} catch (error) {
-		const loaded = parseAssets(text, path);
+		const loaded = parseAssets$1(text, path);
 		if (!loaded.ok || preference$1(loaded.assets, "runtime.engine") !== "python") throw error;
 		assets = loaded.assets;
 	}
@@ -36959,7 +37319,7 @@ function sourceAvailable(engine) {
 		for (const name of SOURCES$1.split(" ")) if (!statSync(`${engine}/src/${name}`).isFile()) return false;
 		const meta = JSON.parse(readFileSync(`${pkg}/package.json`, "utf8"));
 		const pin = readFileSync(`${engine}/../.nvmrc`, "utf8").trim();
-		const major = VERSION$4.exec(pin)?.[1];
+		const major = VERSION$5.exec(pin)?.[1];
 		return meta.name === "node" && meta.version === pin && Number(major) >= 26;
 	} catch {
 		return false;
@@ -36997,7 +37357,7 @@ function runtimeNotes(preferences, env, engine = engineDir(), options = {}) {
 	if (!sourceAvailable(engine)) deferNow$3("the engine sources need Python's note");
 	return requested === "ts" ? [TS_NOTE] : [];
 }
-var SOURCES$1, VERSION$4, TS_NOTE, noteless;
+var SOURCES$1, VERSION$5, TS_NOTE, noteless;
 var init_check_runtime = __esmMin((() => {
 	init_assets$1();
 	init_regex();
@@ -37008,7 +37368,7 @@ var init_check_runtime = __esmMin((() => {
 	init_files$2();
 	init_result();
 	SOURCES$1 = "cli-routes.ts cli.ts contracts.ts dispatcher.ts encode-page.ts encoding.ts exit-status.ts main.ts parity/regex.ts review-projection.ts reviews.ts rpc-wire.ts";
-	VERSION$4 = pythonRegex(String.raw`^(\d+)\.\d+\.\d+\Z`);
+	VERSION$5 = pythonRegex(String.raw`^(\d+)\.\d+\.\d+\Z`);
 	TS_NOTE = "note: Node source hooks can exceed the latency budget. Use AO_ENGINE=python only on the hook command";
 	noteless = (requested, env) => requested === "python" || (env.AO_PYTHON_CLI ?? "") !== "";
 }));
@@ -37404,7 +37764,7 @@ function checkPlan(host, env, plan, ref) {
 	}, []);
 	if ("status" in queue || queue.rows.filter((row) => row.id === ref).length !== 1) deferNow("open plan and stable item ID required");
 	requireNoOwnerDecision(host, ref, queue.file);
-	if (held$2(queue.paused, ref)) deferNow("plan item paused");
+	if (queue.heldIds.has(ref)) deferNow("plan item paused");
 	const call = {
 		ref,
 		checkedPlan: queue.path
@@ -37449,7 +37809,6 @@ function implementerHost(env, plan, ref) {
 var init_implementer_host = __esmMin((() => {
 	init_check_followups();
 	init_item_ready();
-	init_records();
 	init_entry$23();
 	init_text$1();
 	init_owner_answer();
@@ -37654,7 +38013,7 @@ var init_node_round_helpers = __esmMin((() => {
 	};
 	readAssetsFile = (path, trackDecimals = false) => {
 		const text = existsSync(path) ? readFileSync(path, "utf8") : "";
-		const loaded = parseAssets(text, path, void 0, trackDecimals);
+		const loaded = parseAssets$1(text, path, void 0, trackDecimals);
 		return loaded.ok ? {
 			map: loaded.assets,
 			text
@@ -39006,7 +39365,7 @@ function unicodeCapabilities(text) {
 			const identifiers = [Reflect.get(entry, "providerInstanceId"), Reflect.get(entry, "id")];
 			const models = Reflect.get(entry, "models");
 			if (Array.isArray(models)) identifiers.push(...models.map((m) => typeof m === "object" && m !== null ? Reflect.get(m, "id") : m));
-			if (identifiers.some((id) => typeof id === "string" && nonAscii$7.test(id))) return false;
+			if (identifiers.some((id) => typeof id === "string" && nonAscii$8.test(id))) return false;
 		}
 		const parsed = parseAvailableFileContent("", text);
 		return parsed.ok && parsed.capabilities;
@@ -39015,11 +39374,11 @@ function unicodeCapabilities(text) {
 	}
 }
 function requireInlineText(raw) {
-	if (raw.startsWith("@") || nonAscii$7.test(raw)) deferNow("discovery file or non-ASCII text");
+	if (raw.startsWith("@") || nonAscii$8.test(raw)) deferNow("discovery file or non-ASCII text");
 	return raw;
 }
 function offeredPairs(raw, env, command, read, source) {
-	if (nonAscii$7.test(raw)) deferNow("non-ASCII text");
+	if (nonAscii$8.test(raw)) deferNow("non-ASCII text");
 	if (!raw.startsWith("@")) return raw.split(",").map((part) => part.trim()).filter((part) => part !== "");
 	if (env === void 0 || command === void 0) deferNow("discovery file needs routing env");
 	const filePath = raw.slice(1).trimStart();
@@ -39035,7 +39394,7 @@ function offeredPairs(raw, env, command, read, source) {
 	return checkedDiscoveryPairs(parsed.pairs);
 }
 function checkedDiscoveryPairs(pairs) {
-	if (pairs.some((pair) => pair.includes(",") || nonAscii$7.test(pair))) deferNow("discovery pair contains control characters or comma");
+	if (pairs.some((pair) => pair.includes(",") || nonAscii$8.test(pair))) deferNow("discovery pair contains control characters or comma");
 	return pairs;
 }
 function badPairs(pairs) {
@@ -39050,7 +39409,7 @@ function badPairs(pairs) {
 	return bad;
 }
 function parseRung(value) {
-	if (nonAscii$7.test(value)) deferNow("non-ASCII rung");
+	if (nonAscii$8.test(value)) deferNow("non-ASCII rung");
 	const text = value.trim();
 	const at = text.lastIndexOf("@");
 	if (text === "" || value.includes(";") || at < 0) return void 0;
@@ -39094,7 +39453,7 @@ function specialImplementer(flags) {
 	if (flags.has("--surface-rule") || flags.has("--prefer-family")) return true;
 	return flags.has("--plan") && !(flags.has("--ref") && (flags.has("--run-id") || flags.has("--implementer")));
 }
-var nonAscii$7, fileNonAscii, escapedSurrogate, spaced, EFFORTS$4, MAX_AVAILABLE_BYTES, O_NONBLOCK$2, O_RDONLY$2, utf8$8, regularBounded, offerReader;
+var nonAscii$8, fileNonAscii, escapedSurrogate, spaced, EFFORTS$4, MAX_AVAILABLE_BYTES, O_NONBLOCK$2, O_RDONLY$2, utf8$8, regularBounded, offerReader;
 var init_inputs = __esmMin((() => {
 	init_discovery();
 	init_select_journal();
@@ -39102,7 +39461,7 @@ var init_inputs = __esmMin((() => {
 	init_select_capture();
 	init_regex();
 	init_types$2();
-	nonAscii$7 = pythonRegex(String.raw`[^\x20-\x7e]`);
+	nonAscii$8 = pythonRegex(String.raw`[^\x20-\x7e]`);
 	fileNonAscii = pythonRegex(String.raw`[^\t\r\n\x20-\x7e]`);
 	escapedSurrogate = pythonRegex(String.raw`\\u[dD][89a-fA-F][0-9a-fA-F]{2}`);
 	spaced = pythonRegex(String.raw`\s`);
@@ -39310,7 +39669,7 @@ function workerRefusal(given, effective) {
 	return null;
 }
 function busyEntries(raw) {
-	if (nonAscii$6.test(raw)) deferNow("non-ASCII pool entry");
+	if (nonAscii$7.test(raw)) deferNow("non-ASCII pool entry");
 	const entries = [];
 	for (const token of raw.split(",").map((part) => part.trim())) {
 		if (token === "") continue;
@@ -39444,7 +39803,7 @@ function runDefer(argv, env) {
 		return runDeferVerdict(call, runEnv);
 	});
 }
-var DEFER, refuse$7, BUSY_NEXT, nonAscii$6, count$3, badPath;
+var DEFER, refuse$7, BUSY_NEXT, nonAscii$7, count$3, badPath;
 var init_defer = __esmMin((() => {
 	init_entry$23();
 	init_regex();
@@ -39495,7 +39854,7 @@ var init_defer = __esmMin((() => {
 	};
 	refuse$7 = (problem, next) => handled(1, ["error: " + problem, action$3(next)]);
 	BUSY_NEXT = "rerun defer with --pool-busy <provider>=<N>[,<provider>/<group>=<N>]";
-	nonAscii$6 = pythonRegex(String.raw`[^\x20-\x7e]`);
+	nonAscii$7 = pythonRegex(String.raw`[^\x20-\x7e]`);
 	count$3 = pythonRegex(String.raw`^[0-9]+\Z`);
 	badPath = pythonRegex(String.raw`^~|^\.\Z|/\Z|/\.\Z|(?:^|/)\.\.(?:/|\Z)`);
 }));
@@ -40326,7 +40685,7 @@ function bestMatches(models, name) {
 	return ranked.get(Math.min(...ranked.keys())) ?? [];
 }
 function identityLeaf(name, known) {
-	const leaf = name.slice(name.lastIndexOf("/") + 1).replaceAll(VERSION$3, "");
+	const leaf = name.slice(name.lastIndexOf("/") + 1).replaceAll(VERSION$4, "");
 	const colon = leaf.indexOf(":");
 	if (colon < 0) return leaf;
 	const model = leaf.slice(0, colon);
@@ -40437,7 +40796,7 @@ function configuredPools(read) {
 	}
 	return pools;
 }
-var SUFFIX$2, JOINED, SEPARATORS, SNAPSHOT, VERSION$3, LETTER, folded, identitySpelling, identitySpellings, identityKey, vouched, disjoint, freshContextEligible;
+var SUFFIX$2, JOINED, SEPARATORS, SNAPSHOT, VERSION$4, LETTER, folded, identitySpelling, identitySpellings, identityKey, vouched, disjoint, freshContextEligible;
 var init_review_models = __esmMin((() => {
 	init_pycompat();
 	init_yaml();
@@ -40449,7 +40808,7 @@ var init_review_models = __esmMin((() => {
 	JOINED = pythonRegex(String.raw`[+,;&|@]|\s+(?:and|with)\s+`);
 	SEPARATORS = pythonRegex(String.raw`[.\s_-]+`, "g");
 	SNAPSHOT = pythonRegex(String.raw`(?:-(?:latest|20\d\d-?\d\d-?\d\d))+$`);
-	VERSION$3 = pythonRegex(String.raw`-v\d+(?=:\d+$)`, "g");
+	VERSION$4 = pythonRegex(String.raw`-v\d+(?=:\d+$)`, "g");
 	LETTER = pythonRegex("[a-z]");
 	folded = (text) => strip$2(ascii$6(text)).toLowerCase();
 	identitySpelling = (id) => ascii$6(id).toLowerCase().replaceAll(".", "-").replaceAll("_", "-");
@@ -44301,12 +44660,26 @@ function surfaceSettings(root) {
 function validRepo(repo) {
 	return asciiRepo.test(repo) && repo !== "." && repo !== "..";
 }
-function otherRepository(repo, prefs, policy) {
+function foldedAliases(prefs) {
+	const raw = preference$1(prefs, "ledger.repo_aliases");
+	if (raw !== void 0 && !(raw instanceof Map)) deferNow$3("malformed ledger.repo_aliases");
+	const folded = /* @__PURE__ */ new Map();
+	repoAliases$2(prefs).forEach((name, alias) => {
+		if (nonAscii$6.test(alias) || nonAscii$6.test(name)) deferNow$3("non-ASCII repository alias");
+		folded.set(alias.toLowerCase(), name.toLowerCase());
+	});
+	return folded;
+}
+function otherRepository(repo, rawAssets, policy) {
 	if (typeof repo !== "string") return false;
-	if (preference$1(prefs, "ledger.repo_aliases") !== void 0) deferNow$3("repository aliases need identity resolution");
+	const aliases = foldedAliases(rawAssets);
 	const current = policy.fields.get("Repo-name");
 	if (current === void 0 || policy.invalidFields.has("Repo-name") || !validRepo(current)) deferNow$3("repository identity needs inference");
-	return repo.toLowerCase() !== current.toLowerCase();
+	const resolveRepo = (raw) => {
+		const lower = raw.toLowerCase();
+		return aliasRepo(repoKey$1(lower), aliases) ?? lower;
+	};
+	return resolveRepo(repo) !== resolveRepo(current);
 }
 function surfaceResult(rule, ask, notes) {
 	const conversation = RULES.includes(rule);
@@ -44347,7 +44720,7 @@ function surfaceGate(env, assetsPath, root, prefs, policy, rule, triggers, appro
 		root,
 		now: rawNow,
 		inputs: /* @__PURE__ */ new Map([
-			["rules", triggers.map((trigger) => trigger)],
+			["rules", triggers.map((b) => b)],
 			["preference", pref],
 			["policy", policy.fields.get("Conversations") ?? null]
 		]),
@@ -44384,12 +44757,12 @@ function runSurface(argv, env) {
 			if (!validRepo(repo)) return handled$3(1, [action$5("pass a canonical repository name or alias with --repo")]);
 		}
 		const assets = surfaceAssets(env.cwd, flagText$1(flags, "--assets", env.assetsPath));
-		const prefs = readAssets$2(assets);
+		const { quoted: prefs, raw: rawPrefs } = readAssetsPair(assets);
 		if (prefs.has("harnesses")) deferNow$3("harness preference overlays");
 		const root = surfaceRoot(env);
 		const [policy, project] = surfaceSettings(root);
 		if (project === null) return handled$3(1, [action$5("repair the repository's surface policy and rerun surface")]);
-		const otherRepo = otherRepository(repo, prefs, policy);
+		const otherRepo = otherRepository(repo, rawPrefs, policy);
 		const at = (key) => option(prefs, project, key);
 		const fires = [
 			flags.has("--owner-steers") && at("on_owner_steers") === true,
@@ -44402,11 +44775,12 @@ function runSurface(argv, env) {
 		return surfaceGate(env, assets, root, prefs, policy, flags.has("--no-conversations") ? "harness" : RULES[fires.indexOf(true)] ?? "bounded-work", fires, flags.has("--approved"), typeof repo === "string" ? repo : null, flagText$1(flags, "--now", ""));
 	});
 }
-var RULES, DEFAULTS$1, digits$3, nonAsciiRepo, asciiRepo, float, APPROVAL;
+var RULES, DEFAULTS$1, digits$3, nonAsciiRepo, nonAscii$6, asciiRepo, float, APPROVAL;
 var init_surface = __esmMin((() => {
 	init_entry$23();
 	init_text$1();
 	init_regex();
+	init_identity$1();
 	init_command_gate();
 	init_gate_context();
 	init_io();
@@ -44430,6 +44804,7 @@ var init_surface = __esmMin((() => {
 	};
 	digits$3 = "[0-9](?:_?[0-9])*";
 	nonAsciiRepo = pythonRegex(String.raw`[^\x20-\x7e]`);
+	nonAscii$6 = pythonRegex(String.raw`[^\x00-\x7f]`);
 	asciiRepo = pythonRegex(String.raw`^[A-Za-z0-9_.-]+$`);
 	float = pythonRegex(String.raw`^ *[+-]?(?:(?:${digits$3}(?:\.(?:${digits$3})?)?|\.${digits$3})(?:[eE][+-]?${digits$3})?|[iI][nN][fF](?:[iI][nN][iI][tT][yY])?|[nN][aA][nN]) *$`);
 	APPROVAL = "ask the owner to authorize a new orchestrator conversation; then rerun surface with --approved";
@@ -44837,6 +45212,7 @@ var init_namespace_specs = __esmMin((() => {
 			s("--adapter", "adapter"),
 			s("--forge-state", "forge_state", PATH$2),
 			s("--target", "target"),
+			s("--plan-ref", "plan_ref"),
 			s("--write-receipt", "write_receipt", PATH$2),
 			s("--receipt", "receipt", PATH$2),
 			s("--operation", "operation", { choices: ["queue", "merge"] }),
@@ -45705,6 +46081,10 @@ function utcStamp(value) {
 	if (stamp.getUTCFullYear() >= 9999) deferNow$4("year out of range");
 	return stamp.toISOString().slice(0, 19) + "+00:00";
 }
+function utcIso(nowMs) {
+	const iso = new Date(nowMs).toISOString();
+	return iso.endsWith(".000Z") ? `${iso.slice(0, 19)}+00:00` : `${iso.slice(0, 23)}000+00:00`;
+}
 var MODEL_EVENTS$1, NO_EVIDENCE, fail$3;
 var init_history_model_events = __esmMin((() => {
 	init_clock();
@@ -46478,8 +46858,26 @@ function boardSummaryLines(fit, groups) {
 	lines.push(`models: ${groups.length} strata | 0 ready`);
 	return lines;
 }
-function modelStrata(input, ledger, board = false) {
-	const now = Date.now() * 1e3;
+function stratumJson(fit, [model, effort, complexity, risk, provider], measured) {
+	const rung = name(model);
+	const level = name(effort);
+	const stratum = [complexity ?? null, risk ?? null];
+	const counts = fit.rungs.get(JSON.stringify([rung, level]))?.get(JSON.stringify(stratum))?.counts;
+	const estimate = fit.estimate(rung, level, stratum);
+	const known = counts !== void 0 && counts.n > 0;
+	const baseline = quality(estimate.baseline);
+	const wall = median$1(measured);
+	const recorded = measured.filter((one) => one.recorded).length;
+	const derived = measured.length - recorded;
+	const pool = typeof provider === "string" && provider !== "" ? JSON.stringify(name(provider)) : "null";
+	const q = known ? floatRepr(estimate.score) : "null";
+	const b = known ? floatRepr(baseline) : "null";
+	const d = known ? floatRepr(estimate.score - baseline) : "null";
+	const w = wall === null ? "null" : floatRepr(wall);
+	return `{"provider": ${pool}, "model": ${JSON.stringify(rung)}, "effort": ${JSON.stringify(level)}, "complexity": ${JSON.stringify(name(complexity))}, "risk": ${JSON.stringify(name(risk))}, "n": 0, "n_eff": ${counts === void 0 ? "0" : floatRepr(counts.weight)}, "recorded": ${recorded}, "derived": ${derived}, "quality": ${q}, "baseline": ${b}, "delta": ${d}, "raw_mean": null, "raw_cs": [0.0, 1.0], "residual_cs": [0.0, 1.0], "clean": 0, "fixed": 0, "severe": 0, "wall_seconds_median": ${w}, "wall_censored": false, "active_seconds_median": null, "active_known": 0, "tokens_median": null, "usd_median": null, "gate": {"status": "advisory", "e_value": 1.0, "rollback_stat": 0.0, "cycles": 0, "n_since_rollback": 0, "min_n": 15, "open_e": 10}, "trend": "steady", "change_point": null}`;
+}
+function modelStrata(input, ledger, board = false, json = false, asOf, nowUs) {
+	const now = nowUs ?? Date.now() * 1e3;
 	const source = calibrationAssets(input);
 	const data = calibrationInputs(input, source, "", "");
 	refuseUnported(ledger, now);
@@ -46512,12 +46910,19 @@ function modelStrata(input, ledger, board = false) {
 	].reduce((order, at) => order || cmp$2(a.key[at] ?? "", b.key[at] ?? ""), 0));
 	if (groups.length === 0) deferNow$4("model caches need Python");
 	const fit = calibrationFit(dataset, catalog, settings, now);
+	if (json) {
+		const strata = groups.map(({ key, measured }) => stratumJson(fit, key, measured));
+		const iso = (/* @__PURE__ */ new Date(now / 1e3)).toISOString();
+		const fallback = iso.endsWith(".000Z") ? `${iso.slice(0, 19)}+00:00` : `${iso.slice(0, 23)}000+00:00`;
+		return [`{"schema": 1, "as_of": ${JSON.stringify(asOf ?? fallback)}, "global_e_value": 1.0, "strata": [${strata.join(", ")}], "empty_strata": [], "events": []}`];
+	}
 	if (board) return boardSummaryLines(fit, groups);
 	const lines = [...groups.map(({ key, measured }) => line$1(fit, key, measured)), ...lineage(fit, models)];
 	return lines.length <= 10 ? lines : [...lines.slice(0, 10), more$1(lines.length - 10)];
 }
 var EVENTS$4, EFFORTS$2, SIBLING_SCORE_MARGIN, WORD, RUN_KEY, cmp$2;
 var init_history_model_strata = __esmMin((() => {
+	init_py_json();
 	init_reader();
 	init_ledger$1();
 	init_entry$19();
@@ -46567,7 +46972,8 @@ function strataLedger(flags, ledger, cache) {
 	const plain = [...flags.keys()].every((flag) => [
 		"--models",
 		"--assets",
-		"--role"
+		"--role",
+		"--json"
 	].includes(flag));
 	const real = cache && plain ? located$2(ledger, fail$2) : void 0;
 	return real !== void 0 && named$11(real, fail$2) !== void 0 ? real : void 0;
@@ -46580,14 +46986,14 @@ function modelView(flags, defaults, board = false) {
 	const { cwd, assetsPath, env } = input;
 	if (assetsPath.trim() === "" || climbs(assetsPath) || assetsPath.endsWith("/") || assetsPath.startsWith("~") || assetsPath.startsWith("//")) deferNow$4("assets path needs Python");
 	if (BESIDE_MODELS.some((name) => flags.has(name))) deferNow$4("this models view needs Python");
-	const asOf = flags.has("--now") ? utcStamp(text$11(flags, "--now")) : void 0;
 	const json = flags.has("--json");
+	const nowMs = Date.now();
+	const asOf = flags.has("--now") ? utcStamp(text$11(flags, "--now")) : json ? utcIso(nowMs) : void 0;
 	const role = text$11(flags, "--role");
 	if (role !== "" && role !== "implementer") {
 		if (json) deferNow$4("JSON refusals are Python's");
 		refuse$6("use --role implementer with --models; use history --by model,effort for other roles");
 	}
-	if (json && asOf === void 0) deferNow$4("wall clock stamp");
 	const path = resolve$2(cwd, assetsPath);
 	let events = [];
 	if (env === void 0) {
@@ -46604,7 +47010,7 @@ function modelView(flags, defaults, board = false) {
 		if (real !== void 0) return handled$4(0, modelStrata({
 			...input,
 			env
-		}, real, board));
+		}, real, board, json, asOf, nowMs * 1e3));
 		events = modelEvents(ledger, cache, asOf);
 	}
 	return handled$4(0, json ? [`{"schema": 1, "as_of": "${asOf}", "global_e_value": 1.0, "strata": [], "empty_strata": [], "events": [${events.join(", ")}]}`] : []);
@@ -46787,7 +47193,7 @@ function stamped$1(value, t3Snapshot) {
 function readPages(paths, read = readJson$1) {
 	const pages = [];
 	for (const path of paths) {
-		if (absent$1(path)) return { fault: "" };
+		if (absent$2(path)) return { fault: "" };
 		const value = read(path);
 		if (value === void 0) return { fault: "" };
 		const data = map$1(value);
@@ -48066,7 +48472,7 @@ function skillVersionNotes(vars, parsed, pdir, opts, tracked) {
 		commit
 	};
 }
-var QUIET$1, ACCESS_ERR, VERSION_LINE, VERSION$2, HEADING, SPLITLINES, ver, cmp$1;
+var QUIET$1, ACCESS_ERR, VERSION_LINE, VERSION$3, HEADING, SPLITLINES, ver, cmp$1;
 var init_skill_version = __esmMin((() => {
 	init_regex();
 	init_skill_dir();
@@ -48077,11 +48483,11 @@ var init_skill_version = __esmMin((() => {
 	QUIET$1 = "No orchestrator-facing changes.";
 	ACCESS_ERR = "restore access to the skill and version acknowledgements";
 	VERSION_LINE = pythonRegex(String.raw`^  version:\s*"([0-9]+\.[0-9]+\.[0-9]+)"$`, "m");
-	VERSION$2 = pythonRegex(String.raw`^([0-9]+)\.([0-9]+)\.([0-9]+)\Z`);
+	VERSION$3 = pythonRegex(String.raw`^([0-9]+)\.([0-9]+)\.([0-9]+)\Z`);
 	HEADING = pythonRegex(String.raw`^## ([0-9]+\.[0-9]+\.[0-9]+)\s*\Z`);
 	SPLITLINES = pythonRegex(String.raw`\r\n|\n|\r`);
 	ver = (v) => {
-		const m = typeof v === "string" ? VERSION$2.exec(v) : null;
+		const m = typeof v === "string" ? VERSION$3.exec(v) : null;
 		return m === null ? void 0 : [
 			Number(m[1]),
 			Number(m[2]),
@@ -48259,7 +48665,7 @@ function planBoard(env, parsed, pdir, names, folded, read, advisory, owner, chil
 	checkBoardCaller(vars, parsed);
 	if (names.some(legacySnapshot)) deferNow$3("legacy thread snapshots need Python");
 	const forge = join$1(resolve$2(env.cwd, env.assetsPath, ".."), ".forge-states.json");
-	if (!absent$1(forge)) deferNow$3("forge cache needs Python");
+	if (!absent$2(forge)) deferNow$3("forge cache needs Python");
 	const nowIso = clock$1(parsed, vars).stamp;
 	const ctx = {
 		now: seconds$2(nowIso) ?? deferNow$3("time needs Python"),
@@ -48741,7 +49147,7 @@ var init_extras_worktree = __esmMin((() => {
 // src/commands/board/board-alerts.ts
 function noAlerts(pdir) {
 	const path = join$1(pdir, STATE);
-	if (absent$1(path)) return;
+	if (absent$2(path)) return;
 	const state = readJson$1(path);
 	const alerts = isMap$2(state) ? own(state, "alerts") : void 0;
 	const at = isMap$2(state) ? own(state, "observed_at") : void 0;
@@ -48768,7 +49174,7 @@ function requirePortedSections(env, args, assets) {
 	}
 	const assetsFile = resolve$2(env.cwd, env.assetsPath);
 	const dir = dirname(assetsFile);
-	if (!absent$1(join$1(dir, ".forge-states.json"))) deferNow$3("forge cache needs Python");
+	if (!absent$2(join$1(dir, ".forge-states.json"))) deferNow$3("forge cache needs Python");
 	if (args.flags.has("--mine")) checkPriorityPolicy(env);
 	const advisory = worktreeSummary$1(env, assets);
 	const now = seconds$2(clock$1(args, env.env ?? process.env).stamp) ?? deferNow$3("time needs Python");
@@ -48799,7 +49205,7 @@ var init_extras = __esmMin((() => {
 }));
 
 // src/installer/fields.ts
-var LINUX, TARGETS, REASONS, NUMBER$1, PRERELEASE, VERSION$1, SHA256, matches$2, isVersion, isSha256, isTarget, isReason;
+var LINUX, TARGETS, REASONS, NUMBER$1, PRERELEASE, VERSION$2, SHA256, matches$2, isVersion, isSha256, isTarget, isReason;
 var init_fields = __esmMin((() => {
 	init_regex();
 	LINUX = [
@@ -48823,10 +49229,10 @@ var init_fields = __esmMin((() => {
 	];
 	NUMBER$1 = "(?:0|[1-9][0-9]{0,8})";
 	PRERELEASE = "(?:-[0-9A-Za-z]{1,16}(?:\\.[0-9A-Za-z]{1,16}){0,2})?";
-	VERSION$1 = pythonRegex(`\\A${NUMBER$1}\\.${NUMBER$1}\\.${NUMBER$1}${PRERELEASE}\\Z`);
+	VERSION$2 = pythonRegex(`\\A${NUMBER$1}\\.${NUMBER$1}\\.${NUMBER$1}${PRERELEASE}\\Z`);
 	SHA256 = pythonRegex("\\A[0-9a-f]{64}\\Z");
 	matches$2 = (value, pattern) => typeof value === "string" && pattern.test(value);
-	isVersion = (value) => matches$2(value, VERSION$1);
+	isVersion = (value) => matches$2(value, VERSION$2);
 	isSha256 = (value) => matches$2(value, SHA256);
 	isTarget = (value) => TARGETS.some((name) => name === value);
 	isReason = (value) => REASONS.some((name) => name === value);
@@ -50119,7 +50525,7 @@ function decide$6(argv, defaultEnv) {
 	const { parsed, env } = boardRequest(argv, defaultEnv);
 	const flag = pathFlag(parsed, "--plans-dir");
 	const pdir = plansDir(env, flag);
-	const real = !absent$1(resolve$2(env.cwd, env.assetsPath));
+	const real = !absent$2(resolve$2(env.cwd, env.assetsPath));
 	const assets = real ? requireRealHost(env, parsed) : void 0;
 	if (!real) requireQuietHost(env, pdir);
 	const refused = refusal$2(parsed, flag, pdir);
@@ -50350,13 +50756,13 @@ var init_log_refusals = __esmMin((() => {
 function snapshotPolicy(root) {
 	for (const file of [".agents/orchestration.md", "AGENTS.md"]) {
 		const path = join$1(root, file);
-		if (!absent$1(path) && (lstatSync(path).mode & 292) === 0) deferNow$3("repo policy present or unreadable");
+		if (!absent$2(path) && (lstatSync(path).mode & 292) === 0) deferNow$3("repo policy present or unreadable");
 	}
 	return openPolicy(root);
 }
 function localLimit(env, vars) {
 	if (lexical.test(env.assetsPath) || nonAscii$4(env.assetsPath)) deferNow$3("path form needs Python");
-	const assets = absent$1(resolve$2(env.cwd, env.assetsPath)) ? void 0 : openAssets({
+	const assets = absent$2(resolve$2(env.cwd, env.assetsPath)) ? void 0 : openAssets({
 		...env,
 		env: vars
 	}, false, true);
@@ -50416,7 +50822,7 @@ function requireSnapshotHost(env, parsed, t3) {
 		}, repo);
 	}
 	if (t3 && (nonAscii$4(env.cwd) || nonAscii$4(env.assetsPath) || lexical.test(env.assetsPath))) deferNow$3("path form needs Python");
-	if (!absent$1(resolve$2(env.cwd, env.assetsPath))) requireRealHost(env, parsed);
+	if (!absent$2(resolve$2(env.cwd, env.assetsPath))) requireRealHost(env, parsed);
 	else if (t3) requireSnapshotPolicy(env, parsed);
 	else requireQuietHost(env);
 	return 200;
@@ -51022,8 +51428,7 @@ function writeAtomic(path, text) {
 		for (let done = 0; done < bytes.length;) done += writeSync(fd, bytes, done);
 		closeSync(fd);
 		fd = void 0;
-		markWrite(path);
-		renameSync(temp, path);
+		markAtomicWrite(path, () => renameSync(temp, path));
 		return true;
 	} catch {
 		if (fd !== void 0) closeSync(fd);
@@ -52432,7 +52837,7 @@ var init_claim = __esmMin((() => {
 
 // src/commands/board/input.ts
 function snapshotInput(file) {
-	if (absent$1(file)) return { fault: UNREADABLE_INPUT };
+	if (absent$2(file)) return { fault: UNREADABLE_INPUT };
 	const data = readJson$1(file);
 	const rows = isMap$2(data) ? own(data, "threads") : void 0;
 	if (!Array.isArray(rows)) return { fault: "repair invalid conversation snapshot; provide a threads array" };
@@ -52495,7 +52900,7 @@ function tickHost(env, parsed) {
 		assetsPath: env.assetsPath,
 		env: vars
 	};
-	const assets = absent$1(path) ? void 0 : openAssets(input);
+	const assets = absent$2(path) ? void 0 : openAssets(input);
 	const pref = (key) => assets === void 0 ? void 0 : preference$1(assets.raw, key);
 	const limit = assets?.board.threadIdMax;
 	if (limit !== void 0 && limit !== 200) deferNow$3("board.thread_id_max_chars is not the default");
@@ -52723,6 +53128,31 @@ var init_round_commands = __esmMin((() => {
 		if (typeof value !== "string") throw new Defer("a fix command value is not a string");
 		return value;
 	};
+}));
+
+// src/commands/landing/plain-ref.ts
+function prNum(v) {
+	if (typeof v !== "string" || v.length >= 64) return null;
+	const [l, s1] = [v.toLowerCase(), v.startsWith("#") ? 1 : 0];
+	const t = v.slice(l.length > 3 && l.startsWith("pr") && "-_# ".includes(l.charAt(2)) ? 3 : s1);
+	for (let i = 0; i < t.length; i += 1) if (t.charCodeAt(i) < 48 || t.charCodeAt(i) > 57) return null;
+	let z = 0;
+	while (z < t.length - 1 && t.charCodeAt(z) === 48) z += 1;
+	return t.length === 0 ? null : t.slice(z);
+}
+function isPlainRef(v) {
+	if (typeof v !== "string" || v === "" || v === "item" || ledgerRefKey$2(v) !== v) return false;
+	for (let i = 0; i < v.length; i += 1) if (badCh(v.charCodeAt(i))) return false;
+	const lo = `-${v.toLowerCase()}`;
+	if (v.length >= 64 || lo.startsWith("-pr--")) return false;
+	for (const k of FK) if (lo.includes(k)) return false;
+	return true;
+}
+var FK, badCh;
+var init_plain_ref = __esmMin((() => {
+	init_ledger_fields();
+	FK = "-pull- -pulls- -pull-requests- -merge-requests- -issues-".split(" ");
+	badCh = (c) => c <= 32 || c === 35 || c === 46 || c === 47 || c === 58 || c === 95;
 }));
 
 // src/commands/landing/queue.ts
@@ -53448,6 +53878,7 @@ var init_entry$14 = __esmMin((() => {
 	init_command();
 	init_forge_item();
 	init_identity$1();
+	init_plain_ref();
 	init_policy();
 	init_preflight_args();
 	init_preflight();
@@ -53663,7 +54094,7 @@ function requireDefaults(host) {
 		else if ([...board.keys()].some((key) => !BOARD_KEYS.includes(String(key)))) deferNow$3("board preferences need Python");
 	}
 	const ledger = join$1(host.dir, "ledger.jsonl");
-	if (absent$1(ledger)) deferNow$3("ledger is absent");
+	if (absent$2(ledger)) deferNow$3("ledger is absent");
 	let rounds = 0;
 	for (const [, row] of entriesOf(host.dir, void 0, true)) {
 		if (row["event"] === "review-cap") deferNow$3("review cap history needs Python");
@@ -53724,7 +54155,7 @@ function openPlan(path, host, snap) {
 	};
 }
 function readyKey(plan, { rows, records }, snap, host) {
-	if (!absent$1(plan + ".dispatch.json")) deferNow$3("dispatch receipts need Python");
+	if (!absent$2(plan + ".dispatch.json")) deferNow$3("dispatch receipts need Python");
 	const folded = host.assets?.board.folded;
 	if (rows.every((row) => held$2(records, row.id) || stateKind$1(row.state, folded) === "done")) deferNow$3("a finished plan needs Python");
 	const height = heights(rows);
@@ -53754,12 +54185,12 @@ function targets(env, parsed) {
 	if ([...parsed.flags.keys()].some((flag) => flag !== "--managed")) deferNow$3("snapshot or plan present");
 	const path = resolve$2(env.cwd, name);
 	const stem = path.slice(0, -13);
-	if (!plainName(name) || !path.endsWith(SUFFIX$1) || !PLAIN$1.test(path) || absent$1(path)) deferNow$3("snapshot or plan present");
+	if (!plainName(name) || !path.endsWith(SUFFIX$1) || !PLAIN$1.test(path) || absent$2(path)) deferNow$3("snapshot or plan present");
 	if (realpathSync(path) !== path) deferNow$3("a linked snapshot needs Python");
 	const plan = stem + ".md";
 	const state = stem + ".tick.json";
-	if (!absent$1(state)) deferNow$3("an earlier tick state needs Python");
-	if (absent$1(plan)) deferNow$3("a snapshot without a plan needs Python");
+	if (!absent$2(state)) deferNow$3("an earlier tick state needs Python");
+	if (absent$2(plan)) deferNow$3("a snapshot without a plan needs Python");
 	return {
 		path,
 		plan,
@@ -53890,7 +54321,7 @@ function batch(env, parsed, harness, host) {
 function single(env, parsed) {
 	const path = resolve$2(env.cwd, pathArg(parsed.positionals[0] ?? ""));
 	const plan = path.endsWith(SNAPSHOT_SUFFIX) ? path.slice(0, -13) : path;
-	if (!absent$1(path) || !absent$1(plan + ".md")) return singleTick(env, parsed);
+	if (!absent$2(path) || !absent$2(plan + ".md")) return singleTick(env, parsed);
 	requireQuietHost(env);
 	return failed$1("restore access to valid tick and thread state files");
 }
@@ -54331,7 +54762,7 @@ function historyAssets(cwd, given, env, guard = () => {}, aliases = false, scope
 		if (flag !== void 0 && typeof flag !== "boolean") deferNow$4("usage.flag_unapproved_fast");
 		if (present) {
 			if (scoped) {
-				parseAssets(text, path, plainNode, false, true);
+				parseAssets$1(text, path, plainNode, false, true);
 				assetView(host, assets);
 			} else openAssets(host);
 		}
@@ -57452,17 +57883,104 @@ var init_log$1 = __esmMin((() => {
 }));
 
 // src/commands-ledger/report-host.ts
-function reportLedger(given, assets, cwd) {
-	return ledgerPath$1(namedLedger(given, cwd) ?? join$1(dirname(assets), "ledger.jsonl"));
+function readCheckoutPolicy(root) {
+	const read = (file) => {
+		const body = readIfPresent(join$1(root, file), 1048576);
+		return body === void 0 ? void 0 : Buffer.from(body);
+	};
+	const policy = loadPolicy(root, read);
+	if (!policy.found) return {};
+	if (policy.errors.length > 0) deferNow$4("repository policy needs Python");
+	const rawLang = policy.fields.get("Owner-language");
+	if (rawLang !== void 0 && !OWNER_LANGUAGE$1.test(rawLang)) deferNow$4("owner language policy needs Python");
+	const rawAcks = policy.fields.get("Report-acks");
+	if (rawAcks !== void 0 && rawAcks !== "true" && rawAcks !== "false") deferNow$4("report acks policy needs Python");
+	return {
+		...rawLang !== void 0 ? { language: rawLang } : {},
+		...rawAcks !== void 0 ? { acks: rawAcks === "true" } : {}
+	};
 }
-function configuredReportRepo(env) {
+function ownerLanguage(assets, policyLang) {
+	const pref = preference$1(assets, "owner_language");
+	if (typeof pref === "string" && OWNER_LANGUAGE$1.test(pref)) return pref;
+	return policyLang ?? DEFAULT_LANGUAGE;
+}
+function reportAcks(assets, policyAcks) {
+	if (policyAcks !== void 0) return policyAcks;
+	const opt = preference$1(assets, "report_acks");
+	return typeof opt === "boolean" ? opt : false;
+}
+function defaultReportContext(env) {
+	return {
+		repo: repoName(env),
+		rotateAt: ROTATE_BYTES$1,
+		language: DEFAULT_LANGUAGE,
+		acks: false
+	};
+}
+function configuredReportContext(env) {
 	const caller = env.env ?? deferNow$4("the caller's environment is unknown");
-	const { repoKey } = logAssets(env.cwd, env.assetsPath, caller, true);
+	const { assets, repoKey, rotateAt } = logAssets(env.cwd, env.assetsPath, caller, true);
+	if (assets.has("harnesses")) deferNow$4("harness overlays");
 	const cwd = checkoutRoot(env) ?? env.cwd;
-	return logCheckoutRepo({
+	const repo = logCheckoutRepo({
 		cwd,
 		env: caller
 	}, repoKey) ?? deferNow$4("repository name needs Python");
+	const policy = readCheckoutPolicy(cwd);
+	return {
+		repo,
+		rotateAt,
+		language: ownerLanguage(assets, policy.language),
+		acks: reportAcks(assets, policy.acks)
+	};
+}
+var OWNER_LANGUAGE$1, DEFAULT_LANGUAGE;
+var init_report_host = __esmMin((() => {
+	init_log_assets();
+	init_log_repo();
+	init_store();
+	init_files$2();
+	init_entry$23();
+	init_regex();
+	init_checkout();
+	init_types$1();
+	OWNER_LANGUAGE$1 = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
+	DEFAULT_LANGUAGE = "the owner's message language";
+}));
+
+// src/commands-ledger/report-row.ts
+function requireReportVersion(skillVersion) {
+	if (skillVersion === void 0 || !VERSION$1.test(skillVersion)) return deferNow$4("skill version needs Python");
+	return skillVersion;
+}
+function formatReportRow(fields) {
+	return rowLine({
+		event: "report",
+		ts: localStamp(/* @__PURE__ */ new Date()),
+		repo: fields.repo,
+		ref: fields.event,
+		kind: fields.kind,
+		silent: fields.silent,
+		ref_identity: refIdentity(fields.repo, fields.event),
+		host_id: fields.host,
+		idempotency_key: randomUUID().replaceAll("-", ""),
+		skill_version: fields.skillVersion
+	});
+}
+var VERSION$1;
+var init_report_row = __esmMin((() => {
+	init_attempt();
+	init_clock();
+	init_note();
+	init_regex();
+	init_types$1();
+	VERSION$1 = pythonRegex(String.raw`^(?:[0-9]+\.[0-9]+\.[0-9]+|unknown)\Z`);
+}));
+
+// src/commands-ledger/report-lock.ts
+function reportLedger(given, assets, cwd) {
+	return ledgerPath$1(namedLedger(given, cwd) ?? join$1(dirname(assets), "ledger.jsonl"), true);
 }
 function recordedReport(ledger, repo, event) {
 	let found = false;
@@ -57472,27 +57990,98 @@ function recordedReport(ledger, repo, event) {
 	}
 	return found;
 }
-var init_report_host = __esmMin((() => {
-	init_log_assets();
-	init_log_repo();
-	init_reader();
-	init_store();
-	init_ledger$1();
-	init_checkout();
-	init_types$1();
-}));
-
-// src/commands-ledger/report.ts
-function requireReportsLock(ledger) {
-	const { O_RDWR, O_APPEND, O_NOFOLLOW, O_NONBLOCK } = constants;
+function checkReportsLock(lock) {
+	const info = lstatSync(lock, { throwIfNoEntry: false });
+	if (info === void 0) return true;
+	if (!info.isFile()) return deferNow$4("the report lock needs Python");
 	let fd = -1;
 	let plain = false;
 	try {
-		fd = openSync(`${ledger}.reports.lock`, O_RDWR | O_APPEND | O_NOFOLLOW | O_NONBLOCK);
+		fd = openSync(lock, LOCK_OPEN);
 		plain = fstatSync(fd).isFile();
 	} catch {}
 	if (fd >= 0) closeSync(fd);
 	if (!plain) deferNow$4("the report lock needs Python");
+	return false;
+}
+function ensureReportsLock(lock) {
+	let fd = -1;
+	try {
+		markWrite(lock);
+		fd = openSync(lock, LOCK_CREATE, 438);
+	} catch (error) {
+		if (error.code === "EEXIST") {
+			checkReportsLock(lock);
+			return;
+		}
+		deferNow$4("the report lock needs Python");
+	}
+	if (fd >= 0) closeSync(fd);
+}
+function recordReport(input) {
+	const { ledger, repo, event, kind, silent, rotateAt, caller, skillVersion } = input;
+	const host = readExistingHostIdValue(caller);
+	const lock = `${ledger}.reports.lock`;
+	const missingLock = checkReportsLock(lock);
+	appendPreflight(ledger);
+	const guard = () => {
+		if (rolledUp(ledger)) deferNow$4("rotated ledger segments");
+	};
+	guard();
+	if (recordedReport(ledger, repo, event)) {
+		if (missingLock) ensureReportsLock(lock);
+		return true;
+	}
+	if (caller.TZ !== process.env.TZ) deferNow$4("TZ differs from process TZ");
+	if (caller.TZ !== void 0 && caller.TZ !== "" && caller.TZ !== "UTC" && caller.TZ !== "Etc/UTC") deferNow$4("the time zone needs Python");
+	const version = requireReportVersion(skillVersion);
+	let seen = false;
+	try {
+		appendLocked(ledger, true, () => {
+			const currentHost = (caller.AO_HOST_ID ?? "") !== "" ? host : readExistingHostIdValue(caller);
+			seen = recordedReport(ledger, repo, event);
+			if (seen) {
+				if (missingLock) ensureReportsLock(lock);
+				return;
+			}
+			if (missingLock) ensureReportsLock(lock);
+			return formatReportRow({
+				repo,
+				event,
+				kind,
+				silent,
+				host: currentHost,
+				skillVersion: version
+			});
+		}, guard, rotateAt);
+	} catch (error) {
+		if (error instanceof AppendFailed) {
+			const action = `action: inspect ${ledger} before any rerun`;
+			finish$5(handled$4(1, [], `error: ${error.message}\n${action}\n`));
+		}
+		throw error;
+	}
+	return seen;
+}
+var LOCK_OPEN, LOCK_CREATE;
+var init_report_lock = __esmMin((() => {
+	init_log_assets();
+	init_reader();
+	init_store();
+	init_result$2();
+	init_ledger$1();
+	init_wrote();
+	init_report_row();
+	init_types$1();
+	LOCK_OPEN = constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+	LOCK_CREATE = LOCK_OPEN | constants.O_CREAT | constants.O_EXCL;
+}));
+
+// src/commands-ledger/report.ts
+function formatAction(seen, silent, kind, language) {
+	if (seen || silent) return "action: none";
+	const report = `report once in ${language}`;
+	return kind === "update" ? `action: ${report}; then ${BOARD_HINT}` : `action: ${report}`;
 }
 function runReport(argv, env) {
 	return guarded$5(() => {
@@ -57501,20 +58090,31 @@ function runReport(argv, env) {
 		if (env.assetsPath.startsWith("~") || env.assetsPath.startsWith("//") || climbs(env.assetsPath)) deferNow$4("assets path needs Python");
 		const event = text$11(flags, "--event");
 		if (!safeRef$1(event)) deferNow$4("event id needs Python");
-		const repo = isAbsent$1(assets) ? repoName(env) : configuredReportRepo(env);
-		const real = reportLedger(text$11(flags, "--ledger"), assets, env.cwd);
-		if (!recordedReport(real, repo, event)) deferNow$4("a report appends to the ledger and only Python holds its report lock");
-		requireReportsLock(real);
-		return handled$4(0, ["action: none"]);
+		const kind = text$11(flags, "--kind");
+		const caller = env.env ?? deferNow$4("the caller's environment is unknown");
+		const ctx = isAbsent$1(assets) ? defaultReportContext(env) : configuredReportContext(env);
+		const silent = kind === "no-reply" || (kind === "ack" || kind === "resource-release") && !ctx.acks;
+		const ledger = reportLedger(text$11(flags, "--ledger"), assets, env.cwd);
+		const seen = recordReport({
+			ledger,
+			repo: ctx.repo,
+			event,
+			kind,
+			silent,
+			rotateAt: ctx.rotateAt,
+			caller,
+			skillVersion: env.skillVersion
+		});
+		return handled$4(0, [formatAction(seen, silent, kind, ctx.language)]);
 	});
 }
-var REPORT;
+var REPORT, BOARD_HINT;
 var init_report = __esmMin((() => {
 	init_attempt();
 	init_sandbox$3();
 	init_argv$2();
-	init_checkout();
 	init_report_host();
+	init_report_lock();
 	init_sandbox$1();
 	init_types$1();
 	REPORT = {
@@ -57532,6 +58132,7 @@ var init_report = __esmMin((() => {
 		switches: [],
 		required: ["--event", "--kind"]
 	};
+	BOARD_HINT = "run orch.py board --mine '<your-thread-id>'";
 }));
 
 // src/commands-ledger/entry.ts
@@ -59524,9 +60125,9 @@ function prepare(t, abandon) {
 		return deferNow$4("recording a prepared dispatch needs Python");
 	}
 	if (saved?.thread !== void 0) return outcome$2(t, [], "none; dispatch already recorded");
-	const paused = itemHolds(plan, layout);
-	const scope = paused.has("plan") ? "plan" : "item " + item;
-	if (paused.has(scope)) return { result: handled$4(0, ["action: " + holdOf(plan.path, scope)]) };
+	const { records } = readRecords(plan);
+	const scope = pauseScope(plan, layout, records, item);
+	if (scope !== void 0) return { result: handled$4(0, ["action: " + holdOf(plan.path, scope)]) };
 	const closed = stateKind$1(row.state, host.folded) === "done";
 	if (saved && (saved.retired !== void 0 || closed)) return { result: handled$4(0, ["action: none; dispatch retired (" + (saved.retired ?? "item closed") + ")"]) };
 	const pending = saved ? key : closed ? void 0 : pendingRequests(book).find((r) => r.item === item)?.key;
@@ -60119,7 +60720,7 @@ function closeOptions(env) {
 	return board;
 }
 function requireQuiet(env) {
-	const cache = join$1(dirname(realPathOf(resolve$2(env.cwd, env.assetsPath))), ".forge-states.json");
+	const cache = forgeCachePath(env.cwd, env.assetsPath);
 	if (!isAbsent$1(cache)) deferNow$4("dispatch receipts or the forge cache present");
 	if ((env.env.PATH ?? "").split(":").some((dir) => !isAbsolute(dir) || !isAbsent$1(join$1(dir, "swarmready")))) deferNow$4("an evidence store may be on PATH");
 }
@@ -73006,13 +73607,16 @@ var init_entry$4 = __esmMin((() => {
 
 // src/commands/landing/ref-shadow.ts
 function withRefShadow(work) {
-	const prior = differences;
+	const [prior, priorClaim] = [differences, claimed];
 	differences = [];
 	try {
 		return work();
 	} finally {
-		differences = prior;
+		[differences, claimed] = [prior, priorClaim];
 	}
+}
+function nameClaim(ref) {
+	return claimed = ref;
 }
 function refShadow() {
 	return differences ?? [];
@@ -73040,13 +73644,14 @@ function observeClaim(out, p, raw, reader) {
 	}
 	if (ref !== "PR-" + number && !(ref.endsWith("#" + number) && (mapped || !ref.includes("/")))) return;
 	const same = mapped && reader === "cap" && capRefKey(ref) === capRefKey(p.ref);
-	observe$1(out, p.ref, reader, same ? "same" : "distinct", "unresolved");
+	observe$1(out, claimed ?? p.ref, reader, same ? "same" : "distinct", "unresolved");
 }
-var differences;
+var differences, claimed;
 var init_ref_shadow = __esmMin((() => {
 	init_review_rows();
 	init_forge_item();
 	init_ref_key();
+	;
 	;
 }));
 
@@ -73468,6 +74073,7 @@ function checkLanding(a, p) {
 	}
 }
 function landCheckCmd$1(a, p) {
+	if (optStr$1(a, "plan_ref") !== void 0) throw new Defer("--plan-ref is not ported");
 	const qc = queueConfirmationStop(a);
 	if (qc !== void 0) {
 		if (qc.action !== null) p.out(`action: ${qc.action}`);
@@ -78612,7 +79218,7 @@ function webLabel(label, flat, route, item) {
 	return label === "https" + suffix || label === "http" + suffix;
 }
 function shortRef(ref) {
-	return typeof ref === "string" && ref.length > 0 && ref.length < 64 && (cleanRef$5(ref)?.length ?? 64) < 64 && isAscii(ref) && isPrintable(ref) && ref.trim() === ref && !ref.includes("%");
+	return plainText(ref) && ref.length < 64 && (cleanRef$5(ref)?.length ?? 64) < 64;
 }
 function subject(p) {
 	if (p.repo === null || p.legacyItem || !shortRef(p.ref) || ROUTE.test(p.ref)) return void 0;
@@ -78651,12 +79257,19 @@ function verified(id, { path, number }) {
 	return record(id) && Object.keys(id).length === 6 && id["version"] === 1 && id["kind"] === "pr" && id["authority"] === "github.com" && id["repo_path"] === path && id["item_id"] === number && proved(id["proof"], endpoint, endpoint + "#" + number);
 }
 function checkIdentity(r, p, check) {
-	if (r.ref_identity === void 0 && r.component === TELEMETRY$3 || !unprovedIdentity(r, p)) return check;
+	const skipped = r.ref_identity === void 0 && r.component === TELEMETRY$3;
+	if (!skipped && opaquePage(r.ref, p)) defer$6(UNVERIFIED);
+	if (skipped || !unprovedIdentity(r, p)) return check;
 	if (r.ref_identity !== void 0) defer$6(UNVERIFIED);
 	return () => {
 		check();
 		defer$6(UNVERIFIED);
 	};
+}
+function opaquePage(ref, p) {
+	if (typeof ref !== "string" || !opaqueAuthority(ref)) return false;
+	const item = parseForgeItem(p.ref);
+	return item !== void 0 && ref.includes(item.itemId);
 }
 function unprovedIdentity(r, p) {
 	const stored = r.ref_identity !== void 0;
@@ -78668,6 +79281,7 @@ function unprovedIdentity(r, p) {
 	const repo = aliasRepo(r.repo, p.aliases);
 	const named = repo !== null && p.names.has(repo);
 	if (p.legacyItem && r.ref === p.legacyItem.ref) return stored;
+	if (webClaim(label, item) === "own") return true;
 	if (label === canon || cleaned) {
 		if (!named || p.fixedRepo && repo !== p.repo) return true;
 		if (!stored) return !item.repo.startsWith("github.com/") || cleaned && ranged(r);
@@ -78756,23 +79370,6 @@ function disjointLedgerRow(r, p, linked, base) {
 	for (const key of spells) if (block.spells.has(key)) return false;
 	return true;
 }
-function prNum(v) {
-	if (typeof v !== "string" || v.length >= 64) return null;
-	const [l, s1] = [v.toLowerCase(), v.startsWith("#") ? 1 : 0];
-	const t = v.slice(l.length > 3 && l.startsWith("pr") && "-_# ".includes(l.charAt(2)) ? 3 : s1);
-	for (let i = 0; i < t.length; i += 1) if (t.charCodeAt(i) < 48 || t.charCodeAt(i) > 57) return null;
-	let z = 0;
-	while (z < t.length - 1 && t.charCodeAt(z) === 48) z += 1;
-	return t.length === 0 ? null : t.slice(z);
-}
-function isPlainRef(v) {
-	if (typeof v !== "string" || v === "" || v === "item" || ledgerRefKey$2(v) !== v) return false;
-	for (let i = 0; i < v.length; i += 1) if (badCh(v.charCodeAt(i))) return false;
-	const lo = `-${v.toLowerCase()}`;
-	if (v.length >= 64 || lo.startsWith("-pr--")) return false;
-	for (const k of FK) if (lo.includes(k)) return false;
-	return true;
-}
 function matchesRef(value, ref) {
 	return value === ref || typeof value === "string" && TARGET.test(value) && TARGET.test(ref) && value.toLowerCase() === ref.toLowerCase();
 }
@@ -78804,16 +79401,24 @@ function checkMixedEvidence(p) {
 }
 function foreignNumberCandidate(r, p) {
 	if (typeof r.ref !== "string" || r.ref_identity !== void 0 || r.event === "identity-correction") return false;
-	if (!p.ref.endsWith("#" + r.ref.slice(r.ref.lastIndexOf("#") + 1)) && !r.ref.startsWith("PR-")) return false;
+	if (!mayNumber(r.ref, p.ref)) return false;
 	const target = subject(p);
-	if (!target || !shortRef(r.ref) || !unlinked(r) || namesSubject(r, p.ref)) return false;
+	if (!target || !readable(r.ref) || !unlinked(r) || namesSubject(r, p.ref)) return false;
 	const repo = aliasRepo(r.repo, p.aliases);
 	if (repo === null || repo === "" || repo === p.repo || p.names.has(repo)) return false;
+	if (r.ref.includes("://")) return foreignPage(r, r.ref, target);
 	if (r.ref === "PR-" + target.number || r.ref === "#" + target.number) return true;
 	if (!r.ref.endsWith("#" + target.number)) return false;
 	if (FLAT_ITEM.test(r.ref)) return true;
 	const other = TARGET.exec(r.ref);
 	return other !== null && other[1]?.toLowerCase().endsWith(".git") !== true;
+}
+function foreignPage(r, ref, { path, number }) {
+	if (webClaim(ref, {
+		repo: "github.com/" + path,
+		itemId: number
+	}) !== "foreign") return false;
+	return COMMITS.every((key) => !truthy$10(r[key]) || fullSha(r[key]));
 }
 function foreignNumber(r, p, git) {
 	if (!foreignNumberCandidate(r, p)) return false;
@@ -78828,7 +79433,7 @@ function foreignNumber(r, p, git) {
 	if (result.code !== 0 || result.stdout !== ids.map((id) => id + " missing\n").join("")) defer$6("foreign commit locality");
 	return true;
 }
-var TARGET, ROUTE, PICKS, GH_REPO_PATH, PARENTS, PR_ROUTES, githubLabel, UNVERIFIED, TELEMETRY$3, COMMITS, ranged, hygienic, FK, badCh, exactTarget, badRef, hasStore, chainAdv, FLAT_ITEM;
+var TARGET, ROUTE, PICKS, GH_REPO_PATH, PARENTS, PR_ROUTES, githubLabel, plainText, readable, UNVERIFIED, TELEMETRY$3, COMMITS, ranged, hygienic, exactTarget, badRef, hasStore, chainAdv, FLAT_ITEM, mayNumber, fullSha;
 var init_complex_ref = __esmMin((() => {
 	init_pycompat();
 	init_assets$1();
@@ -78857,6 +79462,8 @@ var init_complex_ref = __esmMin((() => {
 		"merge_requests"
 	];
 	githubLabel = (ref) => typeof ref === "string" && ref.toLowerCase().includes("github.com");
+	plainText = (ref) => typeof ref === "string" && ref.length > 0 && isAscii(ref) && isPrintable(ref) && ref.trim() === ref && !ref.includes("%");
+	readable = (ref) => ref.includes("://") ? plainText(ref) : shortRef(ref);
 	UNVERIFIED = "unverified ref identity";
 	TELEMETRY$3 = "skill:agent-orchestration";
 	COMMITS = [
@@ -78869,13 +79476,13 @@ var init_complex_ref = __esmMin((() => {
 	];
 	ranged = (r) => COMMITS.some((k) => truthy$10(r[k]));
 	hygienic = (v) => typeof v === "string" && isAscii(v) && isPrintable(v) && !v.includes("%");
-	FK = "-pull- -pulls- -pull-requests- -merge-requests- -issues-".split(" ");
-	badCh = (c) => c <= 32 || c === 35 || c === 46 || c === 47 || c === 58 || c === 95;
 	exactTarget = (a, r) => a["target"] === r && parseForgeItem(r) !== void 0;
 	badRef = (a, r) => reviewOnlyForgeRef(a, r) === void 0 && (!exactTarget(a, r) && (prNum(r) !== null || !isPlainRef(r)) || !matchesRef(optStr$1(a, "ref") ?? r, r));
 	hasStore = (e) => ((e ?? process.env)["AO_DAEMON_STATE_STORE"] ?? "").trim() !== "";
 	chainAdv = (assets) => preference$1(assets, "review.chain_plan") === "advisory";
 	FLAT_ITEM = pythonRegex(String.raw`^(?:github\.com-[A-Za-z0-9_.-]+|[A-Za-z0-9_]+)#[1-9][0-9]*\Z`);
+	mayNumber = (ref, canon) => ref.includes("://") || ref.startsWith("PR-") || canon.endsWith("#" + ref.slice(ref.lastIndexOf("#") + 1));
+	fullSha = (v) => typeof v === "string" && isCommitSha(v.toLowerCase());
 }));
 
 // src/commands/landing/review-findings.ts
@@ -82383,7 +82990,7 @@ var init_node_execution = __esmMin((() => {
 	nodeAdvicePorts = (o) => ({
 		assets: (a) => {
 			const p = optStr$1(a, "assets") ?? assetsPath$1(o.env, o.env["HOME"] ?? "");
-			const res = parseAssets(existsSync(p) ? readFileSync(p, "utf8") : "", p);
+			const res = parseAssets$1(existsSync(p) ? readFileSync(p, "utf8") : "", p);
 			if (!res.ok) throw new Defer("assets could not be parsed");
 			return res.assets;
 		},
@@ -82435,7 +83042,7 @@ var init_node_execution = __esmMin((() => {
 				assets = /* @__PURE__ */ new Map();
 				return assets;
 			}
-			const parsed = parseAssets(text, assetsFile);
+			const parsed = parseAssets$1(text, assetsFile);
 			if (!parsed.ok) return null;
 			assets = parsed.assets;
 			return assets;
@@ -82663,7 +83270,9 @@ function claim(label, item) {
 	if (label.includes("://")) {
 		const url = legacyPrUrlKey(label);
 		if (url !== null) return url === policyKey(item) ? "external" : null;
-		if (label.split("?")[0]?.split("#")[0]?.split("/").includes(item.itemId) === true) defer$6("legacy URL identity");
+		const web = webClaim(label, item);
+		const segments = label.split("?")[0]?.split("#")[0]?.split("/");
+		if (web === void 0 ? segments?.includes(item.itemId) === true : web === "own") defer$6("legacy URL identity");
 		return null;
 	}
 	if (short.exec(label)?.[1] === item.itemId) return "local";
@@ -83014,13 +83623,13 @@ function skipEntry(r, p) {
 function sameRef(r, p, pNum, n, sC) {
 	return r.ref === p.ref || r.ref === p.legacyItem?.ref || sC || pNum !== null && n === pNum || ledgerRefKey$2(r.ref) === ledgerRefKey$2(p.ref);
 }
-function checkEntry(r, p, pNum, linked, bArg, hSha) {
+function checkEntry(r, p, pNum, ap, bArg, hSha) {
 	if (skipEntry(r, p)) return;
 	const [n, sC] = [prNum(r.ref), capRefKey(r.ref) === capRefKey(p.ref)];
 	const ok = r.ref === p.ref || n !== null || isPlainRef(r.ref);
 	const same = sameRef(r, p, pNum, n, sC);
 	const repo = aliasRepo(r.repo, p.aliases);
-	if (!same && !ok && disjointLedgerRow(r, p, linked, bArg)) return;
+	if (!same && !ok && ap(r)) return;
 	if (ownVerifiedNonReviewRow(r, p)) return;
 	if (repo === null && (same || !ok)) defer$6("missing repo");
 	if (same && repo !== p.repo) defer$6("repo");
@@ -83038,9 +83647,11 @@ function entryCheck(a, p, git, env, cl, issues = [], later) {
 	const raw = reviewOnlyForgeRef(a, ref);
 	const item = raw === void 0 ? void 0 : parseForgeItem(raw);
 	if (item && git !== void 0 && checkoutForgeRemotes(git, item.repo, ["origin"]).length === 0) defer$6("review-only forge ref differs from origin");
+	const sp = raw === void 0 ? p : Object.assign({}, p, { ref: raw });
 	const num = prNum(parseForgeItem(p.ref)?.itemId ?? p.ref);
 	const advice = cl === true && parseForgeItem(p.ref) !== void 0;
-	const linked = issues.length ? issues : a["_linked_issues"];
+	const links = issues.length ? issues : a["_linked_issues"];
+	const apart = (row) => disjointLedgerRow(row, sp, links, base);
 	const mixed = checkMixedEvidence(p);
 	const checkAlternate = (r) => {
 		mixed(r);
@@ -83059,13 +83670,13 @@ function entryCheck(a, p, git, env, cl, issues = [], later) {
 			if (r.base !== base || r.head !== head || truthy$10(r.delta_from) || r.resolves !== void 0) defer$6("cross-range review-only forge ref");
 			if (r.cap_decision === "land") identifiedReviewRun(r);
 		}
-		if (foreignNumber(r, p, git)) return;
+		if (foreignNumber(r, sp, git)) return;
 		if (possiblePlan(r, p, base)) defer$6("local plan");
-		const check = checkIdentity(r, p, () => {
+		const check = checkIdentity(r, sp, () => {
 			checkEntry(raw !== void 0 && r.ref === raw ? {
 				...r,
 				ref: p.ref
-			} : r, p, num, linked, base, head);
+			} : r, p, num, apart, base, head);
 		});
 		if (advice && checkAlternate(r)) later?.(check);
 		else check();
@@ -83363,15 +83974,7 @@ var init_node_reviews = __esmMin((() => {
 	init_legacy_checkout();
 	init_governance();
 	init_protocol_advisories();
-	deferredFields = [
-		"scope",
-		"old_base",
-		"old_head",
-		"candidate_sha256",
-		"candidate_manifest_sha256",
-		"unexecuted",
-		"adjudication_ids"
-	];
+	deferredFields = "scope old_base old_head candidate_sha256 candidate_manifest_sha256 unexecuted adjudication_ids".split(" ");
 	SCOPE = /* @__PURE__ */ new Set([
 		"implementation",
 		"select",
@@ -85360,8 +85963,7 @@ function nodeCompositorPorts(o, opts = {}) {
 			return Object.assign({}, result);
 		},
 		landingPolicy(a, basePre, output) {
-			const emit = output ?? o.out;
-			const pre = basePre;
+			const [emit, pre] = [output ?? o.out, basePre];
 			const env = Object.assign({}, envO, {
 				out: emit,
 				assets: pre.assets
@@ -85385,7 +85987,8 @@ function nodeCompositorPorts(o, opts = {}) {
 					approvalAssets: assets
 				}, git, o.env, !prepared);
 				snap.ensureLoaded();
-				const names = ledgerNames(snap.entries() ?? [], ref, git, emit);
+				const claim = nameClaim(reviewOnlyForgeRef(a, ref)) ?? ref;
+				const names = ledgerNames(snap.entries() ?? [], claim, git, emit);
 				checkNames = (entries) => {
 					const prior = names.filter((n) => n !== pre.gate.repo);
 					const next = ledgerNames(entries, ref, git).filter((n) => n !== pre.gate.repo);
