@@ -7,6 +7,7 @@ import { shown } from "../../supervision/text.ts";
 import { deferNow } from "../shared/result.ts";
 
 export { distinctOccurrences, validSignature };
+export { gateKind } from "../../backlog/distinct.ts";
 type Identity = readonly [repo: string, number: number];
 type Closed = readonly [stamp: number, identity: Identity];
 
@@ -78,29 +79,6 @@ export function closedReference(closed: Closed | undefined, stamp: number): stri
   if (closed === undefined) return "";
   if (stamp <= closed[0]) return null;
   return `https://github.com/${closed[1][0]}/issues/${closed[1][1]}`;
-}
-
-export function gateKind(gate: string, reason: string): string | undefined {
-  if (gate === "review-round")
-    return reason === "redesign"
-      ? "stop-and-redesign"
-      : reason === "dirty-range"
-        ? "rejection"
-        : undefined;
-  if (
-    (gate === "land-check" || gate.startsWith("land-check-")) &&
-    ![
-      "review-required",
-      "review-findings",
-      "review-followup-ready",
-      "review-followup-reset",
-      "checks-pending",
-      "stale-base",
-      "target-tip-unknown",
-    ].includes(reason)
-  )
-    return "hold";
-  return undefined;
 }
 
 export function signal(

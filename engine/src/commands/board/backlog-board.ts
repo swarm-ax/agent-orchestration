@@ -27,8 +27,10 @@ export function missingNotes(
       return ar < br ? -1 : ar > br ? 1 : a[0][1] - b[0][1];
     })
     .filter(([ref]) => keys.has(JSON.stringify(ref)) || (!plan && ref[0] === target));
-  const known = selected.filter(([, repo]) => repo !== null);
-  const unknown = selected.filter(([, repo]) => repo === null).map(([[, n]]) => `#${n}`);
+  const known = selected.filter(([, repo]) => repo !== null && repo !== "");
+  const unknown = selected
+    .filter(([, repo]) => repo === null || repo === "")
+    .map(([[, n]]) => `#${n}`);
   const notes: string[] = [];
   if (priorityEnabled) {
     if (known.length)
