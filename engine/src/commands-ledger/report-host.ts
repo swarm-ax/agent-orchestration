@@ -60,6 +60,7 @@ export function defaultReportContext(env: LedgerEnv): ReportContext {
 export function configuredReportContext(env: LedgerEnv): ReportContext {
   const caller = env.env ?? deferNow("the caller's environment is unknown");
   const { assets, repoKey, rotateAt } = logAssets(env.cwd, env.assetsPath, caller, true);
+  if (assets.has("harnesses")) deferNow("harness overlays");
   const cwd = checkoutRoot(env) ?? env.cwd;
   const repo =
     logCheckoutRepo({ cwd, env: caller }, repoKey) ?? deferNow("repository name needs Python");

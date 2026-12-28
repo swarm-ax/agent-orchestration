@@ -336,6 +336,7 @@ await test("defers with zero writes when AO_HOST_ID is unset and host-id is abse
       skillVersion: "0.0.0",
     });
     assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.equal(actual.reason, "host id needs Python");
     const hostDir = join(state, "agent-orchestration");
     for (const target of [
       join(hostDir, "host-id"),
@@ -346,6 +347,143 @@ await test("defers with zero writes when AO_HOST_ID is unset and host-id is abse
     ]) {
       assert.equal(existsSync(target), false, `expected absent: ${target}`);
     }
+  });
+});
+
+await test("R2: duplicate with AO_HOST_ID unset and host-id absent defers with zero locks created", () => {
+  inSandbox((box) => {
+    const state = join(box.dir, "state");
+    mkdirSync(state);
+    const { AO_HOST_ID: _drop, TZ: _tz, ...baseEnv } = box.env;
+    const env: Record<string, string> = {
+      ...baseEnv,
+      XDG_STATE_HOME: state,
+      ...(process.env.TZ !== undefined ? { TZ: process.env.TZ } : {}),
+    };
+    const before = bytes(box);
+    const actual = runLedgerMutation("report", ["--event", "e1", "--kind", "ack"], {
+      cwd: box.work,
+      assetsPath: env.AGENT_ORCHESTRATION_ASSETS ?? "",
+      env,
+      skillVersion: "0.0.0",
+    });
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.equal(actual.reason, "host id needs Python");
+    assert.equal(bytes(box), before);
+    const hostDir = join(state, "agent-orchestration");
+    for (const target of [
+      join(hostDir, "host-id"),
+      join(hostDir, "host-id.lock"),
+      `${box.ledger}.write.lock.sqlite`,
+      `${box.ledger}.reports.lock`,
+    ]) {
+      assert.equal(existsSync(target), false, `expected absent: ${target}`);
+    }
+  }, RECORDED);
+});
+
+const HOLD_SQLITE_LOCK = `import os, sqlite3, sys, time
+db_path, ready, go = sys.argv[1], sys.argv[2], sys.argv[3]
+conn = sqlite3.connect(db_path, isolation_level=None)
+conn.execute("CREATE TABLE IF NOT EXISTS lock (id INTEGER PRIMARY KEY)")
+conn.execute("BEGIN IMMEDIATE")
+open(ready, "w").close()
+deadline = time.monotonic() + 5.0
+while not os.path.exists(go) and time.monotonic() < deadline:
+    time.sleep(0.01)
+conn.execute("COMMIT")
+conn.close()
+`;
+
+await test("R2: host-id removed while waiting for SQLite write lock defers without recreating it", async () => {
+  const box = sandbox();
+  try {
+    const state = join(box.dir, "state");
+    const hostDir = join(state, "agent-orchestration");
+    const hostIdFile = join(hostDir, "host-id");
+    mkdirSync(hostDir, { recursive: true });
+    writeFileSync(hostIdFile, "initial-host-id\n");
+
+    const ready = join(box.dir, "lock-ready");
+    const go = join(box.dir, "lock-go");
+    const holder = spawn(
+      "python3",
+      ["-I", "-c", HOLD_SQLITE_LOCK, `${box.ledger}.write.lock.sqlite`, ready, go],
+      { cwd: box.work, env: box.env },
+    );
+    const holderDone = new Promise<number | null>((resolve, reject) => {
+      holder.once("error", reject);
+      holder.once("close", resolve);
+    });
+    await waitForFile(ready);
+
+    const { AO_HOST_ID: _drop, TZ: _tz, ...baseEnv } = box.env;
+    const childEnv: Record<string, string> = {
+      ...baseEnv,
+      XDG_STATE_HOME: state,
+      ...(process.env.TZ !== undefined ? { TZ: process.env.TZ } : {}),
+    };
+    const driver = `import { runLedgerMutation } from ${JSON.stringify(mutation)};
+const inputs = { cwd: process.cwd(), assetsPath: process.env.AGENT_ORCHESTRATION_ASSETS, env: process.env, skillVersion: "0.0.0" };
+process.stdout.write(JSON.stringify(runLedgerMutation("report", process.argv.slice(1), inputs)));`;
+    const tsProc = spawn(
+      process.execPath,
+      ["--input-type=module", "-e", driver, "--", "--event", "e-wait", "--kind", "ack"],
+      { cwd: box.work, env: childEnv },
+    );
+    let tsOut = "";
+    let tsErr = "";
+    tsProc.stdout.on("data", (chunk: Buffer) => {
+      tsOut += chunk.toString("utf8");
+    });
+    tsProc.stderr.on("data", (chunk: Buffer) => {
+      tsErr += chunk.toString("utf8");
+    });
+    const tsDone = new Promise<number | null>((resolve, reject) => {
+      tsProc.once("error", reject);
+      tsProc.once("close", resolve);
+    });
+
+    // Give TS time to read the existing host-id and block on the SQLite write lock.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    rmSync(hostIdFile);
+    writeFileSync(go, "");
+
+    assert.equal(await holderDone, 0);
+    assert.equal(await tsDone, 0, tsErr);
+    const actual = JSON.parse(tsOut) as Run;
+    assert.equal(actual.status, "defer", tsOut);
+    assert.equal(actual.reason, "host id needs Python");
+    assert.equal(existsSync(hostIdFile), false, "must not recreate host-id");
+    assert.equal(existsSync(`${hostIdFile}.lock`), false, "must not create host-id.lock");
+    assert.equal(existsSync(`${box.ledger}.reports.lock`), false, "must not create .reports.lock");
+    assert.equal(bytes(box), null, "must not write ledger");
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+await test("R3: harness overlay with report_acks and owner_language defers cleanly matching Python", () => {
+  const overlay = [
+    "harnesses:",
+    "  t3:",
+    "    preferences:",
+    "      report_acks: true",
+    "      owner_language: es",
+    "",
+  ].join("\n");
+  const harnessEnv = { T3CODE_THREAD_ID: "thread-1" };
+  inSandbox((box) => {
+    writeFileSync(box.env.AGENT_ORCHESTRATION_ASSETS ?? "", overlay);
+    const actual = port(box, "e-ov", "ack", harnessEnv);
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.equal(actual.reason, "harness overlays");
+    assert.equal(bytes(box), null);
+    assert.equal(existsSync(`${box.ledger}.reports.lock`), false);
+    assert.equal(existsSync(`${box.ledger}.write.lock.sqlite`), false);
+    const expected = python(box, "e-ov", "ack", harnessEnv);
+    assert.equal(expected.stdout.trim(), "action: report once in es");
+    assert.equal(lastRow(box).silent, false);
   });
 });
 

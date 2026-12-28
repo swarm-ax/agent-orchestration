@@ -14,15 +14,14 @@ import {
   AppendFailed,
   appendLocked,
   appendPreflight,
-  hostLine,
   ledgerPath,
-  prepareHostId,
+  readExistingHostIdValue,
   rolledUp,
 } from "../commands/ledger/store.ts";
 import { finish } from "../commands/shared/result.ts";
 import { parseEntryLine } from "../host/ledger.ts";
 import { markWrite } from "../slice-router/wrote.ts";
-import { formatReportRow, requireExistingHostId, requireReportVersion } from "./report-row.ts";
+import { formatReportRow, requireReportVersion } from "./report-row.ts";
 import { deferNow, handled } from "./types.ts";
 
 const LOCK_OPEN =
@@ -98,6 +97,7 @@ export type ReportWrite = {
  */
 export function recordReport(input: ReportWrite): boolean {
   const { ledger, repo, event, kind, silent, rotateAt, caller, skillVersion } = input;
+  const host = readExistingHostIdValue(caller);
   const lock = `${ledger}.reports.lock`;
   const missingLock = checkReportsLock(lock);
   appendPreflight(ledger);
@@ -113,8 +113,6 @@ export function recordReport(input: ReportWrite): boolean {
   }
   if (caller.TZ !== process.env.TZ) deferNow("TZ differs from process TZ");
   const version = requireReportVersion(skillVersion);
-  requireExistingHostId(caller);
-  prepareHostId(caller);
   let seen = false;
   try {
     appendLocked(
@@ -122,11 +120,22 @@ export function recordReport(input: ReportWrite): boolean {
       true,
       () => {
         seen = recordedReport(ledger, repo, event);
+        if (seen) {
+          if (missingLock) ensureReportsLock(lock);
+          return undefined;
+        }
+        // Re-read host-id from disk inside the lock; never recreate it via flock.
+        const currentHost =
+          (caller.AO_HOST_ID ?? "") !== "" ? host : readExistingHostIdValue(caller);
         if (missingLock) ensureReportsLock(lock);
-        if (seen) return undefined;
-        return hostLine(caller, (host) =>
-          formatReportRow({ repo, event, kind, silent, host, skillVersion: version }),
-        );
+        return formatReportRow({
+          repo,
+          event,
+          kind,
+          silent,
+          host: currentHost,
+          skillVersion: version,
+        });
       },
       guard,
       rotateAt,
