@@ -2730,6 +2730,7 @@
   {
     "args": ["check", "--nope"],
     "expect": "handled",
+    "exitCode": 2,
     "stage": 2,
     "launcher": true
   },
