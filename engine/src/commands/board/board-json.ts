@@ -7,13 +7,13 @@ import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
 import { reviewAdvisories } from "./board-advisories.ts";
 import type { Asked } from "./board-answers.ts";
-import type { Row } from "./board-plans.ts";
 import type { BoardProjection, BoardStatus } from "./board-view.ts";
 import { plansEntries, safePath, type BoardEnv } from "./sandbox.ts";
 
 const LANGUAGE = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
 const DEFAULT_BUDGET = 16_384;
 
+type Row = BoardStatus["rows"][number];
 type Data = {
   plans_dir: string;
   skipped: number;
@@ -166,7 +166,7 @@ export function boardPage(
     [
       ...(advisory === undefined ? [] : [advisory]),
       // Python reads them for the repositories of the listed plans, so none without a plan.
-      ...(views.length === 0 ? [] : reviewAdvisories(env, parsed)),
+      ...(views.length === 0 ? [] : reviewAdvisories(env, parsed.flags.get("--assets"))),
     ],
     plans.map((view) => planJson(view, asked)),
     close,

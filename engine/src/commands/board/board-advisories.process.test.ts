@@ -84,6 +84,10 @@ const answers: Spec[] = [
 ];
 
 const defers: Spec[] = [
+  json("a row behind a byte order mark", [], {
+    home: { "ledger.jsonl": Buffer.from(`\uFEFF${ledger(cap())}`).toString("latin1") },
+    defers: "a review row starts with a byte order mark",
+  }),
   // The harness writes latin1, so these are the UTF-8 bytes of the letter.
   json("a ref that is not ASCII", rounds(3, { ref: Buffer.from("ñ").toString("latin1") }), {
     defers: "board review advisory text needs Python",
