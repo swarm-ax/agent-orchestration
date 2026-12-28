@@ -3,7 +3,7 @@
 import { pythonRegex } from "../../parity/regex.ts";
 import * as rev from "../review/entry.ts";
 import { ledgerRefKey } from "../review/ledger-fields.ts";
-import { defer, foreignNumber } from "./complex-ref.ts";
+import { defer, foreignNumberCandidate } from "./complex-ref.ts";
 import { aliasRepo, parseForgeItem, repoKey, type LandingPolicy } from "./entry.ts";
 import { policyKey, type ForgeItem } from "./forge-item.ts";
 import { legacyPrUrlKey } from "./forge/ref-key.ts";
@@ -131,7 +131,7 @@ export function legacyCheck(p: LandingPolicy): (row: rev.Row) => void {
       row.component === TELEMETRY
     )
       return;
-    if (foreignNumber(row, p)) return;
+    if (foreignNumberCandidate(row, p)) return;
     const candidate = claim(row.ref, item);
     if ((candidate !== null || row.ref === owner?.ref) && aliasRepo(row.repo, p.aliases) !== p.repo)
       defer("legacy project identity");

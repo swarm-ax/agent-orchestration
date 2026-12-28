@@ -1,6 +1,8 @@
 import type { Entry } from "../review/ledger-read.ts";
 import { capRefKey } from "../review/review-rows.ts";
 import type { LandingPolicy } from "./entry.ts";
+import { parseForgeItem, policyKey } from "./forge-item.ts";
+import { legacyPrUrlKey } from "./forge/ref-key.ts";
 
 type Emit = (line: string) => void;
 type Mark = { reader: string; current: string; shadow: string };
@@ -41,7 +43,7 @@ export function observe(
   marks?.push({ reader, current, shadow });
 }
 
-// Only the unresolved short claims admitted by preflight reach these readers.
+// A mapped pull URL identifies the item on a forge with shared issue and PR numbers.
 // Fully qualified references in other repositories are distinct in both projections.
 export function observeClaim(out: Emit, p: LandingPolicy, raw: Entry[1], reader: string): void {
   const ref = raw.get("ref");
@@ -54,6 +56,18 @@ export function observeClaim(out: Emit, p: LandingPolicy, raw: Entry[1], reader:
   const number = p.ref.split("#")[1];
   if (number === undefined || number === "") return;
   const mapped = p.legacyItem?.ref === ref;
+  if (mapped && ref.includes("://")) {
+    const item = parseForgeItem(p.ref);
+    if (item && legacyPrUrlKey(ref) === policyKey(item))
+      observe(
+        out,
+        p.ref,
+        reader,
+        "distinct",
+        item.repo.startsWith("github.com/") ? "same" : "unresolved",
+      );
+    return;
+  }
   if (ref !== "PR-" + number && !(ref.endsWith("#" + number) && (mapped || !ref.includes("/"))))
     return;
   const same = mapped && reader === "cap" && capRefKey(ref) === capRefKey(p.ref);

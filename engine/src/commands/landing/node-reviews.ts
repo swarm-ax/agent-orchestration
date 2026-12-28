@@ -158,7 +158,7 @@ export function entryCheck(
     return (alt && AUTH_EV.has(r.event)) || (r.event === "review-round" && (alt || other));
   };
   return (r) => {
-    if (foreignNumber(r, p)) return;
+    if (foreignNumber(r, p, git)) return;
     if (possiblePlan(r, p, base)) defer("local plan");
     const check = checkIdentity(r, p, () => checkEntry(r, p, num, linked, base, head));
     if (advice && checkAlternate(r)) later?.(check);
