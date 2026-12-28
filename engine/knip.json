@@ -24,7 +24,6 @@
     "src/backlog/ledger-source.ts!",
     "src/commands/plans/forge-cache.ts!",
     "src/index-store/fixture.ts",
-    "src/index-store/in-process.ts!",
     "src/supervision/fixtures/bench.ts",
     "src/lifecycle-hook-cli.ts!",
     "src/commands/board/friction-signal.ts!",
