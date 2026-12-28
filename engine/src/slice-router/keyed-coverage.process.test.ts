@@ -11,6 +11,7 @@ import {
   dispatchSliceC,
   isSliceB,
   PORTED_COMMANDS,
+  type RouteContext,
   SLICE_A_COMMANDS,
 } from "./entry.ts";
 import manifest from "./host-shape/must-answer.json" with { type: "json" };
@@ -106,10 +107,12 @@ const dispatch: Dispatch = (command, argv, ctx) =>
       ? dispatchSliceB(command, argv, ctx)
       : dispatchSliceC(command, argv, ctx);
 
-void test("a keyed form answers once or defers for its pinned reason with nothing written", () => {
+type EngineChoice = Pick<RouteContext, "assets" | "defaultEngine" | "allowPython">;
+
+function checkKeyedForms(choice: EngineChoice) {
   const now = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
   const route = {
-    assets: { preferences: { runtime: { engine: "ts" } } },
+    ...choice,
     env,
     nativeAvailable: false,
     nodeAvailable: true,
@@ -141,4 +144,12 @@ void test("a keyed form answers once or defers for its pinned reason with nothin
   for (const [command, reasons] of seen)
     if (!READ_ONLY.includes(command))
       assert.deepEqual([...reasons].sort(), [...(DEFERS[command] ?? [])].sort(), command);
+}
+
+void test("a keyed form answers once or defers for its pinned reason with nothing written", () => {
+  checkKeyedForms({ assets: { preferences: { runtime: { engine: "ts" } } } });
+});
+
+void test("TypeScript-only routing preserves keyed answers and deferrals without an engine pin", () => {
+  checkKeyedForms({ assets: {}, defaultEngine: "ts", allowPython: false });
 });
