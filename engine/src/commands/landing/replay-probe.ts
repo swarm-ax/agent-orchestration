@@ -47,6 +47,7 @@ function overlap(
   if (status === "A" && right.endsWith(" A")) return "conflict";
   if (status !== "M" || !right.endsWith(" M")) return undefined;
   const result = git(["merge-file", "--object-id", "--stdout", ours, base, theirs]);
+  if (result.code === 255 && result.stderr.includes("Cannot merge binary files")) return "conflict";
   if (result.code > 0 && result.code <= 127) return "conflict";
   if (result.code !== 0) return undefined;
   const blob = git(["cat-file", "blob", target]);
@@ -56,6 +57,20 @@ function overlap(
     bytes.length === result.stdoutBytes.length &&
     bytes.every((byte, i) => byte === result.stdoutBytes[i])
   );
+}
+
+function checkMergeAttributes(git: rev.Git, old: Range, next: Range, path: string) {
+  // merge-file ignores merge drivers. An unknown result here must not trigger a writing replay.
+  for (const source of ["", next.base, old.head, next.head]) {
+    const flags = source === "" ? [] : ["--source=" + source];
+    const attr = git(["check-attr", ...flags, "-z", "merge", "--", path]);
+    const prefix = path + "\0merge\0";
+    if (
+      attr.code !== 0 ||
+      (attr.stdout !== prefix + "unspecified\0" && attr.stdout !== prefix + "set\0")
+    )
+      return defer("non-default merge attribute");
+  }
 }
 
 // Disjoint additions and modifications of regular files need no content merge or rename detection.
@@ -79,14 +94,7 @@ export function probeReplay(
     if (left === undefined) {
       if (actual.get(path) !== right) return false;
     } else {
-      // merge-file ignores merge drivers. An unknown result here must not trigger a writing replay.
-      const attr = git(["check-attr", "--source=" + next.base, "-z", "merge", "--", path]);
-      const prefix = path + "\0merge\0";
-      if (
-        attr.code !== 0 ||
-        (attr.stdout !== prefix + "unspecified\0" && attr.stdout !== prefix + "set\0")
-      )
-        return defer("non-default merge attribute");
+      checkMergeAttributes(git, old, next, path);
       const same = overlap(git, left, right, next.head + ":" + path);
       if (same !== true) return same;
       if (actual.get(path)?.startsWith(":100644 100644 ") !== true) return undefined;
