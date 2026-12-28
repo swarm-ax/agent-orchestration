@@ -12,7 +12,35 @@ import { type Catalog, resolveImplementer } from "../reviewer-selection/entry.ts
 import { isPrintable } from "./pycompat.ts";
 import { deferNow } from "./result.ts";
 
-export type LaunchSpec = { errors: string[] } | { harness: string; compiled: boolean };
+export type LaunchRubric = {
+  size: number;
+  uncertainty: number;
+  deps: number;
+  consequences: number;
+  verification: number;
+  coordination: number;
+};
+
+export type ParsedLaunchSpec = {
+  harness: string;
+  compiled: boolean;
+  role: "implementer" | "reviewer" | "orchestrator";
+  title: string;
+  repo: string | undefined;
+  rubric: LaunchRubric;
+  ladder: "auto" | readonly string[] | undefined;
+  implementer: string | undefined;
+  available: readonly string[];
+  caps: {
+    maxEscalations: number | undefined;
+    maxChildrenPerPool: number | undefined;
+    budget: Readonly<Record<string, number>> | undefined;
+  };
+  plan: string | undefined;
+  multiItem: boolean;
+};
+
+export type LaunchSpec = { errors: string[] } | ParsedLaunchSpec;
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const decimal = pythonRegex(String.raw`[.eE]`);
@@ -257,5 +285,64 @@ export function readLaunchSpec(path: string, cwd: string, catalog: Catalog): Lau
   planProblems(spec, errors);
   if (errors.length > 0) return { errors };
   const harness = spec.get("harness");
-  return { harness: isText(harness) ? strip(harness) : "", compiled: spec.has("brief_inputs") };
+  const title = spec.get("title");
+  const repo = spec.get("repo");
+  const role = spec.get("role") as "implementer" | "reviewer" | "orchestrator";
+  const rawRubric = spec.get("rubric") as YamlMap;
+  const rubric: LaunchRubric = {
+    size: rawRubric.get("size") as number,
+    uncertainty: rawRubric.get("uncertainty") as number,
+    deps: rawRubric.get("deps") as number,
+    consequences: rawRubric.get("consequences") as number,
+    verification: rawRubric.get("verification") as number,
+    coordination: rawRubric.get("coordination") as number,
+  };
+  const rawLadder = spec.get("ladder");
+  const ladder: "auto" | readonly string[] | undefined =
+    rawLadder === "auto"
+      ? "auto"
+      : Array.isArray(rawLadder)
+        ? rawLadder.map((item) => (typeof item === "string" ? item : deferNow("ladder entry")))
+        : undefined;
+  const rawImpl = spec.get("implementer");
+  const rawAvail = spec.get("available");
+  const availParts = Array.isArray(rawAvail)
+    ? rawAvail.map((item) => strip(typeof item === "string" ? item : deferNow("offer is not text")))
+    : typeof rawAvail === "string"
+      ? rawAvail.split(",").map((item) => strip(item))
+      : [];
+  const rawCaps = spec.get("caps");
+  const capsMap = rawCaps instanceof Map ? rawCaps : undefined;
+  const rawBudget = capsMap?.get("budget");
+  let budget: Record<string, number> | undefined;
+  if (rawBudget instanceof Map) {
+    budget = {};
+    for (const bk of rawBudget.keys()) budget[strip(bk)] = rawBudget.get(bk) as number;
+  }
+  const rawPlan = spec.get("plan");
+  const rawMulti = spec.has("multi_item") ? spec.get("multi_item") : false;
+  return {
+    harness: isText(harness) ? strip(harness) : "",
+    compiled: spec.has("brief_inputs"),
+    role,
+    title: isText(title) ? strip(title) : (path.split("/").at(-1) ?? path),
+    repo: isText(repo) ? strip(repo) : undefined,
+    rubric,
+    ladder,
+    implementer: isText(rawImpl) ? strip(rawImpl) : undefined,
+    available: availParts.filter((pair) => pair !== ""),
+    caps: {
+      maxEscalations:
+        typeof capsMap?.get("max_escalations") === "number"
+          ? (capsMap.get("max_escalations") as number)
+          : undefined,
+      maxChildrenPerPool:
+        typeof capsMap?.get("max_children_per_pool") === "number"
+          ? (capsMap.get("max_children_per_pool") as number)
+          : undefined,
+      budget,
+    },
+    plan: isText(rawPlan) ? strip(rawPlan) : undefined,
+    multiItem: Boolean(rawMulti),
+  };
 }
