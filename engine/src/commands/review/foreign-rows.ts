@@ -52,7 +52,8 @@ export function disjointFrom(other: string | undefined, repo: string, aliases: A
   if (other === undefined) return false;
   // Case is ignored on both sides of an alias, so a differently cased old name is not disjoint.
   const folded = new Map<string, string>();
-  for (const [old, target] of aliases) folded.set(old.toLowerCase(), target.toLowerCase());
+  for (const old of aliases.keys())
+    folded.set(old.toLowerCase(), (aliases.get(old) ?? old).toLowerCase());
   const name = (value: string) => {
     const key = repoKey(value).toLowerCase();
     return folded.get(key) ?? key;
