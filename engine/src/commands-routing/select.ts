@@ -235,13 +235,14 @@ function selectWithOffers(
     : res;
 }
 
-function implementerForm(flags: Flags, pairs: readonly string[], env: RoutingEnv): RoutingResult {
+function implementerForm(flags: Flags, resolved: Offers, env: RoutingEnv): RoutingResult {
+  const { pairs } = resolved;
   const excluded = ["--phase", "--current", "--rubric", "--repo", "--repo-dir", "--run-id"];
   if (excluded.some((key) => flags.has(key)) || flags.has("--ref") !== flags.has("--plan"))
     deferNow("tracked or phased selection");
   if (badPairs(pairs).length) deferNow("malformed implementer offers");
   requirePlainPolicy(env.repoRoot || env.cwd);
-  return selectImplementer(flags, pairs, env);
+  return selectImplementer(flags, pairs, env, resolved.context.harness);
 }
 
 /**
@@ -302,7 +303,7 @@ function evaluateSelection(
       env,
       resolved.context.harness,
     );
-  if (specialImplementer(flags)) return implementerForm(flags, pairs, env);
+  if (specialImplementer(flags)) return implementerForm(flags, resolved, env);
   if (flags.has("--ui")) deferNow("--ui needs Python");
   const item = itemFlag(flags, env);
   if (item !== undefined) return selectItem(item, flags, request, resolved, env);
