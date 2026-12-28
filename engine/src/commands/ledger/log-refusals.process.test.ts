@@ -13,6 +13,43 @@ const full = fin({ role: "implementer" }, ...ref(), ...run("turn-1"));
 const plain = ["item 1", "feat/x", "fix(x): y", "item(2)", "owner/repo/pull/3", "Agent:x y"];
 
 const cases: Case[] = [
+  c("friction invalid surface before any write", [
+    [
+      "log",
+      "--event",
+      "friction",
+      "--repo-dir",
+      ".",
+      "--category",
+      "tooling",
+      "--severity",
+      "P2",
+      "--note",
+      "water",
+      "--surface",
+      "cli",
+    ],
+  ]),
+  c("unknown option before any write", [
+    [
+      "log",
+      "--provider",
+      "claude",
+      "--model",
+      "claude-opus-5-5",
+      "--effort",
+      "high",
+      "--role",
+      "implementer",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--ref",
+      "sample-pruning",
+      "--nope",
+    ],
+  ]),
   // argparse refusals, checked value by value
   ...[
     ["--risk", "extreme"],

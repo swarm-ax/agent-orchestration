@@ -9,8 +9,8 @@ import { helpText } from "../shared/help.ts";
 import type { Parsed } from "./args.ts";
 import { nonAscii, requireSnapshotEnvironment } from "./snapshot-host.ts";
 
-const VALUED = ["--from", "--out", "--assets", "--repo", "--repo-dir"];
-const VISIBLE = ["-h", "--help", "--full", "--now", ...VALUED.slice(0, -1)];
+const VALUED = ["--from", "--out", "--assets", "--repo", "--repo-dir", "--now"];
+const VISIBLE = ["-h", "--help", "--full", "--now", "--from", "--out", "--assets", "--repo"];
 const OPTIONS = [...VISIBLE, "--repo-dir", "--idempotency-key"];
 const ADAPTERS = ["codex", "t3"];
 const MISSING = "the following arguments are required: LISTING";
@@ -96,6 +96,7 @@ function optionError(
       ? invalidAdapter(argv, at, cut >= 0, value, env)
       : deferNow("harness choice needs argparse");
   if (name !== "--from" && strip(value) === "") {
+    if (name === "--now") deferNow("flag value needs argparse");
     if (nonAscii(value)) deferNow("path form needs Python");
     if (!plain || !ASCII.test(value)) deferNow("empty path is an argparse error");
     return handled(1, [
@@ -115,6 +116,25 @@ function appendUnknown(unknown: string[], name: string, token: string): void {
   if (!ASCII.test(token) || name.includes(" ") || !name.startsWith("--") || OPTIONS.includes(name))
     deferNow("flag needs argparse");
   unknown.push(token);
+}
+
+function switchFlag(name: string, cut: number, flags: Map<string, string | true>): boolean {
+  if (name !== "--full" || cut >= 0) return false;
+  if (flags.has(name)) deferNow("repeated flag needs argparse");
+  flags.set(name, true);
+  return true;
+}
+
+function argumentError(
+  unknown: string[],
+  positionals: string[],
+  flags: Map<string, string | true>,
+  help: string | undefined,
+): SelectionResult {
+  if (unknown.length > 0 && (flags.has("--now") || flags.has("--full")))
+    deferNow("flag needs argparse");
+  if (help === undefined) return deferNow("flag needs argparse");
+  return unknown.length > 0 ? unknownOptions(unknown, positionals.length > 0) : usage(MISSING);
 }
 
 /** Exact snapshot options and syntax replies, before host or listing reads. */
@@ -141,6 +161,7 @@ export function snapshotArgs(
     const cut = token.indexOf("=");
     const name = cut < 0 ? token : token.slice(0, cut);
     if (name === "-h" || name === "--help") return renderHelp(help, cut);
+    if (switchFlag(name, cut, flags)) continue;
     if (!VALUED.includes(name)) {
       appendUnknown(unknown, name, token);
       continue;
@@ -151,8 +172,7 @@ export function snapshotArgs(
     flags.set(name === "--repo-dir" ? "--repo" : name, value ?? "");
   }
   if (unknown.length > 0 || positionals.length === 0) {
-    if (help === undefined) return deferNow("flag needs argparse");
-    return unknown.length > 0 ? unknownOptions(unknown, positionals.length > 0) : usage(MISSING);
+    return argumentError(unknown, positionals, flags, help);
   }
   return { flags, positionals };
 }
