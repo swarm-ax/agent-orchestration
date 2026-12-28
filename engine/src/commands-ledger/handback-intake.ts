@@ -148,6 +148,7 @@ export function handbackIntake(
     ledger,
     request.ref,
     repo,
+    assets.assets,
     now.getTime(),
     windowHours(assets.assets) * 3600 * 1000,
   );

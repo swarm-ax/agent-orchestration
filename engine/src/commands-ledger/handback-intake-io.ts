@@ -2,6 +2,7 @@
  * Ledger read/write helpers for `handback-intake.ts`: active-receipt window scanning,
  * deduplication lookup, row serialization, and locked append.
  */
+import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
 import { refIdentity } from "../commands/ledger/attempt.ts";
 import { ledgerLines } from "../commands/ledger/reader.ts";
 import {
@@ -10,6 +11,7 @@ import {
   hostLine,
   prepareHostId,
 } from "../commands/ledger/store.ts";
+import type { YamlMap } from "../core/yaml.ts";
 import type { Pointer } from "../receipt-archive.ts";
 import type { IntakeResult } from "../receipt.ts";
 import { deferNow } from "./types.ts";
@@ -30,19 +32,26 @@ export function scanLedger(
   ledger: string,
   ref: string,
   repo: string,
+  assets: YamlMap,
   nowMs: number,
   windowMs: number,
 ): { hasPr: boolean; hasActive: boolean } {
   let hasPr = false;
   let hasActive = false;
+  const aliases = repoAliases(assets);
   for (const line of ledgerLines(ledger, { refs: [ref], stable: true })) {
     const parsed: unknown = JSON.parse(line.text);
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
     const row = parsed as Row;
-    if (row.repo !== repo) continue;
     const isNonForgeReceipt = row.event === "handback-receipt" && row.check !== "forge";
-    if (!isNonForgeReceipt && (typeof row.pr === "string" || typeof row.pr_url === "string"))
+    // Python binds PRs by the stored name and resolves active receipts through aliases.
+    if (
+      row.repo === repo &&
+      !isNonForgeReceipt &&
+      (typeof row.pr === "string" || typeof row.pr_url === "string")
+    )
       hasPr = true;
+    if (aliasRepo(row.repo, aliases) !== repo) continue;
     const event = row.event;
     if (event === "complete") hasActive = true;
     else if (

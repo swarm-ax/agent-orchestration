@@ -440,6 +440,43 @@ const VALID_HEAD_RECEIPT = JSON.stringify({
   SUMMARY: "blocked with head",
 });
 
+for (const repo of ["legacy", " legacy\t"]) {
+  await test(`a recent selection under ${JSON.stringify(repo)} uses Python receipt resolution`, () => {
+    const report = `STATUS: BLOCKED\n\n\`\`\`orch-receipt\n${VALID_BLOCKED_RECEIPT}\n\`\`\`\n`;
+    const box = sandbox(report, { assets: REAL_ASSETS });
+    try {
+      const ledger = join(box.home, "ledger.jsonl");
+      const selection = `${JSON.stringify({
+        event: "select",
+        ts: new Date(Date.now() - 1000).toISOString(),
+        repo,
+        ref: "task-1",
+        role: "implementer",
+        run_id: "selected-run",
+      })}\n`;
+      writeFileSync(ledger, selection);
+      const args = ["--ref", "task-1", "--report", "r.md"];
+      const actual = runLedgerMutation("handback", args, { ...box.paths, skillVersion: "0.0.0" });
+      assert.deepEqual(actual, {
+        status: "defer",
+        reason: "receipt intake needs ledger resolution",
+      });
+      assert.deepEqual(readdirSync(box.home).sort(), ["assets.yaml", "ledger.jsonl"]);
+      assert.equal(readFileSync(ledger, "utf8"), selection);
+
+      const expected = spawnSync("python3", ["-I", orch, "handback", ...args], {
+        cwd: box.work,
+        env: { ...box.env, AO_ENGINE: "python" },
+        encoding: "utf8",
+      });
+      assert.equal(expected.status, 0, expected.stdout + expected.stderr);
+      assert.ok(expected.stdout.includes("--run-id selected-run --effective"), expected.stdout);
+    } finally {
+      rmSync(box.dir, { recursive: true, force: true });
+    }
+  });
+}
+
 await test("F2: previewCheck deferrals leave report, sidecar, and ledger untouched", () => {
   const reportText = `STATUS: BLOCKED\n\n\`\`\`orch-receipt\n${VALID_HEAD_RECEIPT}\n\`\`\`\n`;
   const box = sandbox(reportText, { assets: REAL_ASSETS });
