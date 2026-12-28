@@ -23,16 +23,11 @@ const SPEC: Spec = {
   required: [],
 };
 const FORGE_NOTE = "note: forge reconciliation incomplete (unresolved refs or unavailable access)";
+const THREAD_VARS = ["T3CODE_THREAD_ID", "CODEX_THREAD_ID", "AGENT_ORCHESTRATION_HARNESS"] as const;
 
 function ownerAction(plan: Plan, env: PlansEnv): string {
   if (findPlanOwner(plan) !== undefined) return "none";
-  const e = env.env;
-  if (
-    e.T3CODE_THREAD_ID !== undefined ||
-    e.CODEX_THREAD_ID !== undefined ||
-    e.AGENT_ORCHESTRATION_HARNESS !== undefined
-  )
-    deferNow("harness thread env present");
+  if (THREAD_VARS.some((k) => env.env[k] !== undefined)) deferNow("harness thread env present");
   return `add Owner thread: <owning-thread-id> as the first field under Current state in ${basename(plan.path)}`;
 }
 
@@ -80,13 +75,8 @@ export function runSync(plan: string, rest: readonly string[], env: PlansEnv): C
         return show(env, ["action: rerun item sync for plan changes during reconciliation"]);
       activePlan = current;
       const activeLayout = itemsLayout(current);
-      const refreshed = collectPlanRefs(
-        current,
-        activeLayout,
-        host.defaultRepo,
-        host.folded,
-        host.forgeBatch,
-      );
+      const { defaultRepo, folded, forgeBatch } = host;
+      const refreshed = collectPlanRefs(current, activeLayout, defaultRepo, folded, forgeBatch);
       incomplete = refreshed.incomplete;
       out.push(planReceipt(activePlan, activeLayout, refreshed.active, incomplete));
     } finally {

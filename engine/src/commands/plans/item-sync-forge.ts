@@ -38,9 +38,9 @@ const asObj = (v: unknown): Record<string, unknown> | undefined =>
     : undefined;
 
 function addPair(wanted: Wanted, repo: string, n: number): void {
-  const set = wanted.get(repo) ?? new Set<number>();
+  let set = wanted.get(repo);
+  if (set === undefined) wanted.set(repo, (set = new Set()));
   set.add(n);
-  wanted.set(repo, set);
 }
 
 export function collectPlanRefs(
@@ -52,8 +52,7 @@ export function collectPlanRefs(
 ): { wanted: Wanted; active: Wanted; incomplete: boolean } {
   const fallback = plan.span === undefined ? undefined : planRepo(plan, defaultRepo);
   const cols = layout?.columns ?? new Map<string, number>();
-  const wanted: Wanted = new Map();
-  const active: Wanted = new Map();
+  const [wanted, active]: [Wanted, Wanted] = [new Map(), new Map()];
   let incomplete = false;
   for (const row of layout?.rows ?? []) {
     const kind = stateKind(row.state, folded);
@@ -61,33 +60,22 @@ export function collectPlanRefs(
     if (!row.wide || kind === undefined || kind === "blocked" || (kind === "done" && !done))
       continue;
     if (!done && STATE_BLOCKER.test(row.state.replace(WAITING_FOR_REVIEW, ""))) continue;
-    let [rowComplete, rowHasRefs] = [true, false];
-    const raw = cellOf(row, cols, "ref");
-    for (const match of raw.replaceAll(MD_LINK, "$1").matchAll(FORGE_REF)) {
-      const named = match[1] ?? match[2] ?? fallback;
-      const repo = named === undefined ? undefined : forgeRepo(named);
-      const low = match[3] ?? "";
-      const high = match[4] ?? low;
+    let [ok, hasRefs] = [true, false];
+    for (const m of cellOf(row, cols, "ref").replaceAll(MD_LINK, "$1").matchAll(FORGE_REF)) {
+      const repo = forgeRepo(m[1] ?? m[2] ?? fallback ?? "");
+      const [low, high] = [m[3] ?? "", m[4] ?? m[3] ?? ""];
       const [first, last] = [Number(low), Number(high)];
-      if (
-        low.length > 10 ||
-        high.length > 10 ||
-        repo === undefined ||
-        first < 1 ||
-        last < first ||
-        last >= 2 ** 31 ||
-        last - first >= limit
-      ) {
-        rowComplete = false;
-        continue;
-      }
-      rowHasRefs = true;
-      for (let n = first; n <= last; n++) {
-        addPair(wanted, repo, n);
-        if (!done) addPair(active, repo, n);
+      const bad = low.length > 10 || high.length > 10 || repo === undefined;
+      if (bad || first < 1 || last < first || last >= 2 ** 31 || last - first >= limit) ok = false;
+      else {
+        hasRefs = true;
+        for (let n = first; n <= last; n++) {
+          addPair(wanted, repo, n);
+          if (!done) addPair(active, repo, n);
+        }
       }
     }
-    if (!done && (!rowComplete || rowHasRefs)) incomplete = true;
+    if (!done && (!ok || hasRefs)) incomplete = true;
   }
   return { wanted, active, incomplete };
 }
