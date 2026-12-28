@@ -223,3 +223,33 @@ void test("handoff an open request records a gate hold", () => {
     rmSync(box.dir, { recursive: true, force: true });
   }
 });
+
+void test("handoff open request with 81-char step under non-UTF-8 locale defers without writing", () => {
+  const c: Case = handoff("open request non-utf8 truncated step", plan(rows, fields), {
+    env: { AO_HOST_ID: "fixture", PYTHONUTF8: "1", LC_ALL: "en_US.ISO-8859-1" },
+    files: {
+      "p.md": plan(rows, fields),
+      "p.md.dispatch.json": `{"launch-${"0".repeat(32)}": {"item": "zz", "step": "${"a".repeat(81)}", "state": "x"}}`,
+    },
+  });
+  const reset = (box: ReturnType<typeof build>) => {
+    for (const dir of [box.work, box.home])
+      for (const name of readdirSync(dir))
+        if (name !== ".git") rmSync(join(dir, name), { recursive: true, force: true });
+    for (const [name, data] of Object.entries(c.files ?? {}))
+      writeFileSync(join(box.work, name), data);
+  };
+  const box = build(c);
+  try {
+    reset(box);
+    const before = tree(box.dir);
+    const ts = guardDefer(["item", ...c.args], () => runPlansItem(c.args, envOf(box, c)));
+    assert.equal(ts.status, "defer");
+    assert.deepEqual(tree(box.dir), before);
+    const py = oracleRun(c, box);
+    assert.equal(py.status, 0);
+    assert.ok(py.stdout.includes(`dispatch: zz --dispatch ${"a".repeat(79)}\u2026\n`));
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});

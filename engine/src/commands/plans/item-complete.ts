@@ -95,7 +95,22 @@ function update(
   const extra = m.extraColumns(layout);
   if (!saved && !m.afterIds(m.cellOf(row, extra, "threads")).includes(thread))
     return refuse("use a child assigned to this item");
-  const record: Receipt = saved ?? { item, thread, step, state: row.state, target };
+  let record: Receipt;
+  if (saved !== undefined) {
+    record = saved;
+  } else {
+    record = {
+      item,
+      thread,
+      step,
+      state: row.state,
+      repo: undefined,
+      run: undefined,
+      target,
+      applied: undefined,
+      retired: undefined,
+    };
+  }
   book[key] = record;
   const before = saved === undefined ? dump(book) : undefined;
   const done = (state: string) => stateKind(state, host.folded) === "done";

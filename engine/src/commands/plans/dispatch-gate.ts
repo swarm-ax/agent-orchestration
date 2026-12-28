@@ -18,7 +18,9 @@ function gate(t: Target, reason?: string, manual?: string) {
     .map(
       (r): PyJson =>
         new Map<string, PyJson>(
-          Object.entries(r).map(([key, value]): [string, PyJson] => [key, value]),
+          Object.entries(r).flatMap(([key, value]): [string, PyJson][] =>
+            value === undefined ? [] : [[key, value]],
+          ),
         ),
     );
   const ledger = join(dirname(env.assetsPath), "ledger.jsonl");

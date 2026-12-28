@@ -73,7 +73,20 @@ function abandonDispatch(t: Target, key: string): Edit {
     return outcome(t, [], "keep this dispatch: its child is already recorded", "dispatch-guard");
   const action = "none; dispatch retired (" + (saved.retired ?? "no child found") + ")";
   if (saved.retired !== undefined) return outcome(t, [], action, undefined, undefined, "override");
-  const next: Book = { ...book, [key]: { ...saved, retired: "no child found" } };
+  const next: Book = {
+    ...book,
+    [key]: {
+      item: saved.item,
+      thread: saved.thread,
+      step: saved.step,
+      state: saved.state,
+      repo: saved.repo,
+      run: saved.run,
+      target: saved.target,
+      applied: saved.applied,
+      retired: "no child found",
+    },
+  };
   return outcome({ ...t, book: next }, [], action, undefined, dump(next), "override");
 }
 

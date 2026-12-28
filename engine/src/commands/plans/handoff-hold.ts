@@ -1,5 +1,6 @@
 import { dirname, join, resolve } from "node:path";
 
+import { printable } from "../../host/text.ts";
 import { writeCommandGate } from "../ledger/command-gate.ts";
 import { gateDigest, gateLabel } from "../ledger/gate-rows.ts";
 import type { CommandResult } from "../shared/result.ts";
@@ -11,6 +12,8 @@ import type { Request } from "./records.ts";
 
 export function holdPendingRequest(env: PlansEnv, file: Plan, request: Request): CommandResult {
   const host = itemHost(env);
+  const dispatch = `dispatch: ${shown(request.item, 60)} --dispatch ${shown(request.step, 80)}`;
+  printable(dispatch, env.env);
   const resolved = { ...env, assetsPath: resolve(env.cwd, env.assetsPath) };
   const ledger = join(dirname(resolved.assetsPath), "ledger.jsonl");
   const repo = planRepo(file, host.defaultRepo);
@@ -26,7 +29,7 @@ export function holdPendingRequest(env: PlansEnv, file: Plan, request: Request):
     omitInputs: true,
   });
   return show(env, [
-    `dispatch: ${shown(request.item, 60)} --dispatch ${shown(request.step, 80)}`,
+    dispatch,
     ...notes,
     `request: ${request.key}`,
     "action: reconcile the printed dispatch request with the harness before sending again",
