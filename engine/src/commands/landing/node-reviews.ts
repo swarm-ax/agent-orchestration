@@ -152,16 +152,6 @@ export function entryCheck(
     const read = !rev.isTelemetry(r.event) && r.event !== "friction";
     if (raw !== undefined && r.ref === ref && read && !own)
       defer("flattened review-only forge ref");
-    if (raw !== undefined && r.ref === raw && r.event === "review-round") {
-      if (
-        r.base !== base ||
-        r.head !== head ||
-        rev.truthy(r.delta_from) ||
-        r.resolves !== undefined
-      )
-        defer("cross-range review-only forge ref");
-      if (r.cap_decision === "land") rev.identifiedReviewRun(r);
-    }
     if (foreignNumber(r, sp, git)) return;
     if (possiblePlan(r, p, base)) defer("local plan");
     const check = checkIdentity(r, sp, () => {

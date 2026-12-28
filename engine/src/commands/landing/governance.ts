@@ -6,6 +6,7 @@ import * as guard from "../review/entry-e1.ts";
 import { capRefKey, historical, roundEvidence, runKey } from "../review/entry.ts";
 import { defer, wrapDefer } from "../review/node-round-helpers.ts";
 import { reviewRow } from "../review/row-types.ts";
+import { reviewOnlyForgeRef } from "./complex-ref.ts";
 import { aliasRepo, type LandingPolicy } from "./entry.ts";
 import * as f from "./forge/entry.ts";
 
@@ -116,6 +117,7 @@ function ownRound(p: LandingPolicy, row: guard.TailRow) {
 function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
   const { a, p, issues, check } = scope;
   const linked = a["_linked_issues"];
+  const raw = reviewOnlyForgeRef(a, p.ref);
   const target = {
     targetRepos: [...p.names, ...p.trustedNames, p.repo ?? "", p.legacyItem?.repo ?? ""],
     aliases: p.aliases,
@@ -136,7 +138,9 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
   for (const [position, r] of entries) {
     const row = reviewRow(r, { allowFloat: true });
     check(row);
-    if (ownRound(p, row)) matched.push([position, row]);
+    // Python reads a review-only ref flattened, so its rows meet the policy ref in that form.
+    const own = raw !== undefined && row.ref === raw ? { ...row, ref: p.ref } : row;
+    if (ownRound(p, own)) matched.push([position, own]);
     if (
       !inScope({
         event: "review-round",
