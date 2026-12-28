@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { globSync, readFileSync } from "node:fs";
-import { delimiter, dirname, join, relative, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import {
@@ -10,7 +10,12 @@ import {
   withVerifySlot,
 } from "./local-priority.ts";
 import { referenceReaders } from "./reference-readers.ts";
-import { reportFocusedSummaries, TestFiles, validateFocusedArgs } from "./run-test-files.ts";
+import {
+  normalizeEnginePath,
+  reportFocusedSummaries,
+  TestFiles,
+  validateFocusedArgs,
+} from "./run-test-files.ts";
 import { withScratchDir } from "./scratch-dir.ts";
 import { recoverTestFiles, startTestRecovery, type FileResult } from "./test-recovery.ts";
 
@@ -81,7 +86,7 @@ const processWeightSeconds = JSON.parse(
 export const processWeights = new Map(Object.entries(processWeightSeconds));
 
 function processWeight(path: string): number {
-  return processWeights.get(path) ?? DEFAULT_PROCESS_WEIGHT;
+  return processWeights.get(normalizeEnginePath(path)) ?? DEFAULT_PROCESS_WEIGHT;
 }
 
 export function fileTimeoutMs(path: string): number {
@@ -243,12 +248,8 @@ async function withTestSession(
 }
 
 function focusedConcurrency(files: readonly string[]): number {
-  const engineRoot = resolve(import.meta.dirname, "..");
   const concurrency = testConcurrency(override);
-  const hasExclusive = files.some((file) =>
-    EXCLUSIVE_TESTS.has(relative(engineRoot, resolve(file)).replaceAll("\\", "/")),
-  );
-  if (hasExclusive) return 1;
+  if (files.some((file) => EXCLUSIVE_TESTS.has(normalizeEnginePath(file)))) return 1;
   if (files.some((file) => isProcessGroupTest(file))) {
     return localWorkerCap(Math.min(concurrency, 4), override !== "" ? concurrency : undefined);
   }

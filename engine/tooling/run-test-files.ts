@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -9,7 +9,23 @@ import { readFailures, readSummary, type FileResult } from "./test-recovery.ts";
 
 const useProcessGroups = process.platform !== "win32";
 const terminationGraceMs = 2_000;
+const engineRoot = resolve(import.meta.dirname, "..");
 const reporter = fileURLToPath(new URL("./test-failure-reporter.ts", import.meta.url));
+
+function toPosixRelative(base: string, target: string): string | null {
+  const rel = relative(base, target).replaceAll("\\", "/");
+  if (rel === "" || rel === ".." || rel.startsWith("../") || isAbsolute(rel)) return null;
+  return rel;
+}
+
+export function normalizeEnginePath(path: string, cwd = process.cwd()): string {
+  const target = resolve(cwd, path);
+  return (
+    toPosixRelative(engineRoot, target) ??
+    toPosixRelative(cwd, target) ??
+    path.replaceAll("\\", "/").replace(/^\.\//u, "")
+  );
+}
 
 export type FocusedOptionValues = {
   group?: string;
@@ -54,6 +70,7 @@ export function validateFocusedArgs(
 export function reportFocusedSummaries(
   files: readonly string[],
   results: readonly FileResult[],
+  cwd = process.cwd(),
 ): void {
   const byFile = new Map(results.map((result) => [result.file, result]));
   let totalRan = 0;
@@ -64,19 +81,23 @@ export function reportFocusedSummaries(
       continue;
     }
     const { summary } = result;
+    const expectedFile = resolve(cwd, file);
+    const matchedSummary =
+      summary !== null && resolve(summary.file) === expectedFile ? summary : null;
     if (result.failed) {
-      if (summary !== null) totalRan += Math.max(0, summary.tests - summary.skipped);
+      if (matchedSummary !== null)
+        totalRan += Math.max(0, matchedSummary.tests - matchedSummary.skipped);
       process.exitCode ??= 1;
       continue;
     }
-    if (summary === null || summary.tests === 0) {
+    if (matchedSummary === null || matchedSummary.tests === 0) {
       console.error(`${file}: no tests found`);
       process.exitCode ??= 1;
       continue;
     }
-    const ran = summary.tests - summary.skipped;
+    const ran = matchedSummary.tests - matchedSummary.skipped;
     if (ran <= 0) {
-      console.error(`${file}: all ${summary.tests} tests are skipped`);
+      console.error(`${file}: all ${matchedSummary.tests} tests are skipped`);
       process.exitCode ??= 1;
       continue;
     }
@@ -86,12 +107,23 @@ export function reportFocusedSummaries(
 }
 
 function buildFileArgs(file: string, report: string | null, collectSummary: boolean): string[] {
-  if (report === null && process.execArgv.length === 0) return [resolve(file)];
+  const target = resolve(file);
+  if (collectSummary && report !== null) {
+    return [
+      "--test-reporter=spec",
+      "--test-reporter-destination=stdout",
+      `--test-reporter=${reporter}`,
+      `--test-reporter-destination=${report}`,
+      "--",
+      target,
+    ];
+  }
+  if (report === null && process.execArgv.length === 0) return [target];
   return [
     ...process.execArgv,
     "--test",
     // Without process groups, make the test file itself the process we can terminate.
-    ...(useProcessGroups || collectSummary ? [] : ["--test-isolation=none"]),
+    ...(useProcessGroups ? [] : ["--test-isolation=none"]),
     "--test-reporter=spec",
     ...(report !== null
       ? [
@@ -101,7 +133,7 @@ function buildFileArgs(file: string, report: string | null, collectSummary: bool
         ]
       : []),
     "--",
-    resolve(file),
+    target,
   ];
 }
 
@@ -170,7 +202,15 @@ export class TestFiles {
     };
     // The burst starts 128 Node writers at once. Keep it in its selected shard and
     // drain the other workers before running it so their subprocess deadlines stay meaningful.
-    const files = paths.filter((file) => file !== serialFile).values();
+    const serialKey = serialFile === undefined ? undefined : normalizeEnginePath(serialFile);
+    const serialPaths =
+      serialKey === undefined
+        ? []
+        : paths.filter((file) => normalizeEnginePath(file) === serialKey);
+    const parallelPaths = paths.filter(
+      (file) => serialKey === undefined || normalizeEnginePath(file) !== serialKey,
+    );
+    const files = parallelPaths.values();
     const worker = async () => {
       while (!this.#stopping) {
         const next = files.next();
@@ -179,9 +219,11 @@ export class TestFiles {
       }
     };
     const work = async () => {
-      await Promise.all(Array.from({ length: Math.min(limit, paths.length) }, worker));
-      if (!this.#stopping && serialFile !== undefined && paths.includes(serialFile))
-        await runFile(serialFile);
+      await Promise.all(Array.from({ length: Math.min(limit, parallelPaths.length) }, worker));
+      for (const file of serialPaths) {
+        if (this.#stopping) return;
+        await runFile(file);
+      }
     };
     await Promise.race([work(), this.#stopped.promise]);
     if (this.#stopping) await this.#stopped.promise;

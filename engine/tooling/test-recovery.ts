@@ -23,6 +23,7 @@ export function startTestRecovery(group: string | undefined): ContentionSampler 
 }
 
 export type FileSummary = {
+  file: string;
   tests: number;
   skipped: number;
 };
@@ -42,7 +43,8 @@ export function readSummary(report: string): FileSummary | null {
     if (raw === "") return null;
     for (const line of raw.split("\n")) {
       const event = JSON.parse(line) as FailureEvent;
-      if (event.kind === "summary") return { tests: event.tests, skipped: event.skipped };
+      if (event.kind === "summary")
+        return { file: event.file, tests: event.tests, skipped: event.skipped };
     }
     return null;
   } catch {

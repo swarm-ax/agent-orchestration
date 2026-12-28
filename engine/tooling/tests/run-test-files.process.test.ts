@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 
+import { reportFocusedSummaries } from "../run-test-files.ts";
 import { scratchRoot } from "../scratch-root.ts";
 
 const runnerModuleUrl = pathToFileURL(join(import.meta.dirname, "../run-test-files.ts")).href;
@@ -191,3 +192,74 @@ writeFileSync(${JSON.stringify(summaryPath)}, JSON.stringify({ results, exitCode
     for (const pid of pids) assert.equal(stillAlive(pid), false, `pid ${pid} survived timeout`);
   },
 );
+
+void test("reportFocusedSummaries rejects a summary whose reported file does not match the requested path", (t) => {
+  const dir = mkdtempSync(join(scratchRoot(), "ao-summary-path-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const previousCode = process.exitCode;
+  t.after(() => {
+    process.exitCode = previousCode;
+  });
+  process.exitCode = undefined;
+  const errors: string[] = [];
+  const logs: string[] = [];
+  t.mock.method(console, "error", (msg: string) => errors.push(msg));
+  t.mock.method(console, "log", (msg: string) => logs.push(msg));
+
+  reportFocusedSummaries(
+    ["case[1].test.ts"],
+    [
+      {
+        file: "case[1].test.ts",
+        duration: 10,
+        timeoutMs: 180_000,
+        failed: false,
+        failures: null,
+        summary: { file: join(dir, "case1.test.ts"), tests: 1, skipped: 0 },
+      },
+    ],
+    dir,
+  );
+  assert.equal(process.exitCode, 1);
+  assert.deepEqual(errors, ["case[1].test.ts: no tests found"]);
+  assert.deepEqual(logs, ["ran 0 tests in 1 files"]);
+});
+
+void test("focused runs normalize ./ and absolute paths for burst-128 drain serialization", (t) => {
+  const runner = join(import.meta.dirname, "../run-tests.ts");
+  const cwd = mkdtempSync(join(scratchRoot(), "ao-runner-focused-burst-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "package.json"), '{"type":"module"}');
+  const burst = "src/commands/ledger/burst-128.process.test.ts";
+  mkdirSync(join(cwd, "src/commands/ledger"), { recursive: true });
+  writeFileSync(
+    join(cwd, burst),
+    'import assert from "node:assert/strict"; import { existsSync } from "node:fs"; import { test } from "node:test"; test("burst", () => assert.ok(existsSync("first.done") && existsSync("second.done")));\n',
+  );
+  for (const name of ["first", "second"]) {
+    writeFileSync(
+      join(cwd, name + ".process.test.ts"),
+      `import { writeFileSync } from "node:fs"; import { test } from "node:test"; test(${JSON.stringify(name)}, () => writeFileSync(${JSON.stringify(name + ".done")}, ""));\n`,
+    );
+  }
+  for (const burstArg of ["./" + burst, join(cwd, burst)]) {
+    rmSync(join(cwd, "first.done"), { force: true });
+    rmSync(join(cwd, "second.done"), { force: true });
+    const res = spawnSync(
+      process.execPath,
+      [runner, burstArg, "first.process.test.ts", "second.process.test.ts"],
+      {
+        cwd,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          NODE_TEST_CONTEXT: undefined,
+          AO_VERIFY_SLOT: "0",
+          AO_ENGINE_TEST_CONCURRENCY: "2",
+        },
+      },
+    );
+    assert.equal(res.status, 0, `${burstArg}: ${res.stderr}${res.stdout}`);
+    assert.equal(res.stdout.trimEnd().split("\n").at(-1), "ran 3 tests in 3 files");
+  }
+});

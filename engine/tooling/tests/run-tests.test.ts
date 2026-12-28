@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { globSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, globSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, delimiter, join } from "node:path";
 import { test } from "node:test";
 
@@ -29,6 +29,13 @@ void test("per-file deadlines use three times the weight with a 180 second minim
   assert.equal(fileTimeoutMs(file), 180_000);
   processWeights.set(file, 75.5);
   assert.equal(fileTimeoutMs(file), 226_500);
+  assert.equal(fileTimeoutMs("./" + file), 226_500);
+  assert.equal(fileTimeoutMs(join(engineRoot, file)), 226_500);
+  const cliWeight = processWeights.get("src/cli.process.test.ts") ?? 0;
+  const expectedCliTimeout = Math.max(180_000, Math.ceil(3_000 * cliWeight));
+  assert.ok(expectedCliTimeout > 180_000);
+  assert.equal(fileTimeoutMs("./src/cli.process.test.ts"), expectedCliTimeout);
+  assert.equal(fileTimeoutMs(join(engineRoot, "src/cli.process.test.ts")), expectedCliTimeout);
 });
 
 void test("warns once for at least 30 unweighted process files", (t) => {
@@ -361,15 +368,21 @@ void test("focused files run only the given files, exclude skipped tests from th
     join(cwd, "good-b.test.ts"),
     'import { test } from "node:test"; test("b1", () => {}); test.skip("b2", () => {});\n',
   );
-  writeFileSync(join(cwd, "unselected.test.ts"), 'throw new Error("must not run");\n');
+  const unselectedMarker = join(cwd, "unselected.ran");
+  writeFileSync(
+    join(cwd, "unselected.test.ts"),
+    `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(unselectedMarker)}, "ran"); throw new Error("must not run");\n`,
+  );
 
   const multi = runFocused(cwd, ["good-a.test.ts", "good-b.test.ts"]);
   assert.equal(multi.status, 0, multi.stderr + multi.stdout);
   assert.equal(multi.stdout.trimEnd().split("\n").at(-1), "ran 3 tests in 2 files");
+  assert.equal(existsSync(unselectedMarker), false);
 
   const dedup = runFocused(cwd, ["good-a.test.ts", "./good-a.test.ts"]);
   assert.equal(dedup.status, 0, dedup.stderr + dedup.stdout);
   assert.equal(dedup.stdout.trimEnd().split("\n").at(-1), "ran 2 tests in 1 files");
+  assert.equal(existsSync(unselectedMarker), false);
 
   const priorityPreload = `
 import os from "node:os";
@@ -446,6 +459,24 @@ void test("focused files fail on empty files, empty suites, all-skipped files, l
 
   const failing = runFocused(cwd, ["failing.test.ts"]);
   assert.equal(failing.status, 1, failing.stdout + failing.stderr);
+
+  const case1Marker = join(cwd, "case1.ran");
+  writeFileSync(
+    join(cwd, "case1.test.ts"),
+    `import { writeFileSync } from "node:fs"; import { test } from "node:test"; test("case1", () => writeFileSync(${JSON.stringify(case1Marker)}, "ran"));\n`,
+  );
+  writeFileSync(join(cwd, "case[1].test.ts"), "export const empty = 1;\n");
+  writeFileSync(
+    join(cwd, "case[2].test.ts"),
+    'import { test } from "node:test"; test("literal bracket", () => {});\n',
+  );
+  const bracketEmpty = runFocused(cwd, ["case[1].test.ts"]);
+  assert.equal(bracketEmpty.status, 1, bracketEmpty.stdout + bracketEmpty.stderr);
+  assert.match(bracketEmpty.stderr, /case\[1\]\.test\.ts: no tests found/u);
+  assert.equal(existsSync(case1Marker), false);
+  const bracketPass = runFocused(cwd, ["case[2].test.ts"]);
+  assert.equal(bracketPass.status, 0, bracketPass.stderr + bracketPass.stdout);
+  assert.equal(bracketPass.stdout.trimEnd().split("\n").at(-1), "ran 1 tests in 1 files");
 });
 
 void test("focused files reject invalid paths and incompatible options", (t) => {
