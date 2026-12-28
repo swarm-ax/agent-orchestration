@@ -142,3 +142,20 @@ export function emptyExport(cwd: string, input: string, limit: number): void {
       deferNow("T3 export has terminal runs");
   }
 }
+
+/** Only T3 mapping files with no threads (no explicit IDs or windows) skip session scanning. */
+export function emptyMapFrom(cwd: string, args: readonly string[], limit: number): void {
+  if (args.length !== 2 || args[0] !== "t3") deferNow("--map-from needs Python");
+  const bytes = readPlain(fromCwd(cwd, args[1] ?? ""), Math.min(limit, 512));
+  if (bytes === undefined) deferNow("--map-from file is missing");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(strictText.decode(bytes));
+  } catch {
+    deferNow("--map-from JSON needs Python");
+  }
+  const root = map(parsed);
+  const payload = map(Object.hasOwn(root, "structuredContent") ? root.structuredContent : root);
+  if (!Array.isArray(payload.threads) || payload.threads.length > 0)
+    deferNow("--map-from evidence needs Python");
+}

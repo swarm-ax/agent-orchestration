@@ -1928,7 +1928,7 @@
       "t3",
       "export.json"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {
@@ -1948,7 +1948,7 @@
   },
   {
     "args": ["usage", "--from", "claude", "--refresh-from", "claude:s-1", "--sessions", "sessions"],
-    "expect": "deferred: bulk options need Python",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {

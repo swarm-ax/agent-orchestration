@@ -316,6 +316,16 @@ function batch(
   return { added, fresh: bytes.length === 0 };
 }
 
+/** Confirms a plain, readable single-layout ledger and host identity already exist on disk. */
+export function requireExistingSingleLedger(ledger: string, env: Env): void {
+  const target = resolveLedger(ledger);
+  if (target.missing || readPlain(target.real, ROTATE_BYTES) === undefined)
+    deferNow("ledger needs Python");
+  const host = prepareHostId(env);
+  if (host.value === undefined) deferNow("host identity needs Python");
+  batch(target, [], host.value, MAX_LINES);
+}
+
 /** Appends every row whose `run_key` is new, all or none; returns how many were written. */
 export function appendBulk(
   ledger: string,
