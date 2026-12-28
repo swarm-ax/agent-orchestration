@@ -54,17 +54,40 @@ const addOwn = (path: string): boolean =>
     (latest) => new Map(latest).set("o/ts", new Map()),
   );
 
-void test("a Python writer waits for the engine's lock and keeps its write", async (t) => {
+/** The issue flow's `_save`: the other Python writer, keyed beside the refs. */
+const FLOW_WRITER = `
+import sys
+sys.path.insert(0, sys.argv[1])
+import orch
+flow = orch._sibling_module("orch_issue_flow")
+print("start", flush=True)
+flow._save(orch, orch._sibling_module("orch_item_refs"), sys.argv[2], "o/py", ${entry})
+`;
+
+/** Runs a Python writer of the cache while the engine holds the lock, then lets it finish. */
+async function heldWhilePythonWrites(t: TestContext, script: string, target: "assets" | "cache") {
   const { path, read } = sandbox(t, none);
   const lock = holdLockDb(`${path}.lock.sqlite`);
-  const { child, exited } = await python(t, WRITER, join(dirname(path), "assets.yaml"));
+  const argument = target === "assets" ? join(dirname(path), "assets.yaml") : path;
+  const { child, exited } = await python(t, script, argument);
   await delay(1000);
   assert.equal(child.exitCode, null);
   assert.equal(existsSync(path), false);
   writeFileSync(path, '{"o/ts": {}}\n');
   lock.release();
   assert.deepEqual(await exited, [0, null]);
-  assert.equal(read(), `{"o/ts": {}, "o/py": {"2": ${entry}}}\n`);
+  return read();
+}
+
+void test("a Python writer waits for the engine's lock and keeps its write", async (t) => {
+  const written = await heldWhilePythonWrites(t, WRITER, "assets");
+  assert.equal(written, `{"o/ts": {}, "o/py": {"2": ${entry}}}\n`);
+});
+
+void test("the issue flow's save waits for the engine's lock and keeps its write", async (t) => {
+  const written = await heldWhilePythonWrites(t, FLOW_WRITER, "cache");
+  assert.ok(written.startsWith('{"o/ts": {}, '), written);
+  assert.ok(written.includes('{"o/py": {'), written);
 });
 
 void test("the engine waits for Python's lock and keeps its write", async (t) => {

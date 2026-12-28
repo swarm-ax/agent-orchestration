@@ -18,6 +18,7 @@ import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import { forgeStates } from "./forge-cache.ts";
 import { updateCache } from "./forge-file.ts";
 import {
+  Deferral,
   FRESH,
   LATER,
   none,
@@ -66,9 +67,13 @@ void test("a newer entry written during the fetch wins", (t) => {
 });
 
 void test("an ambiguous cache defers before the forge, the lock and any write", (t) => {
-  for (const cache of ["{", "[]", '{"o/r": {"1": {"state": "open", "ts": "2026-12-28"}}}']) {
+  for (const cache of [
+    "{",
+    "[]",
+    '{"o/r": {"1": {"state": "open", "ts": "2026-12-28T13+00:00"}}}',
+  ]) {
     const { ctx, path, read } = sandbox(t, none, cache);
-    assert.throws(() => forgeStates(ctx, new Map([["o/r", new Set([1])]]), OPTIONS, NOW));
+    assert.throws(() => forgeStates(ctx, new Map([["o/r", new Set([1])]]), OPTIONS, NOW), Deferral);
     assert.equal(read(), cache);
     assert.equal(existsSync(path + ".lock.sqlite"), false);
   }
