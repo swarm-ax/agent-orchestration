@@ -5,7 +5,7 @@ import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { lexical, parseArgs, pathFlag } from "./args.ts";
 import { boardPage, boardPageLanguage, emptyPage } from "./board-json.ts";
 import { planBoard } from "./board-view.ts";
-import { noAlerts, requirePortedSections } from "./extras.ts";
+import { boardFlow, noAlerts, requirePortedSections } from "./extras.ts";
 import { boardChildHealth, healthNote } from "./health.ts";
 import { checkJsonArgs, refusal, requireRealHost } from "./refusals.ts";
 import {
@@ -128,6 +128,7 @@ function showBoard(
     language === undefined
       ? undefined
       : (projection) => boardPage(env, parsed, pdir, language, projection),
+    boardFlow(env, assets),
   );
 }
 
