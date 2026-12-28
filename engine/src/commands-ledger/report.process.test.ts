@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { runLedgerMutation } from "../commands/ledger/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { runLedgerCommand } from "./entry.ts";
 
@@ -316,4 +317,34 @@ await test("defers when the caller's environment is not given", () => {
     const actual = runLedgerCommand("report", ["--event", "e1", "--kind", "ack"], paths);
     assert.equal(actual.status, "defer", JSON.stringify(actual));
   }, RECORDED);
+});
+
+await test("defers with zero writes when AO_HOST_ID is unset and host-id is absent", () => {
+  inSandbox((box) => {
+    const state = join(box.dir, "state");
+    mkdirSync(state);
+    const { AO_HOST_ID: _drop, TZ: _tz, ...baseEnv } = box.env;
+    const env: Record<string, string> = {
+      ...baseEnv,
+      XDG_STATE_HOME: state,
+      ...(process.env.TZ !== undefined ? { TZ: process.env.TZ } : {}),
+    };
+    const actual = runLedgerMutation("report", ["--event", "e-no-host", "--kind", "ack"], {
+      cwd: box.work,
+      assetsPath: env.AGENT_ORCHESTRATION_ASSETS ?? "",
+      env,
+      skillVersion: "0.0.0",
+    });
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    const hostDir = join(state, "agent-orchestration");
+    for (const target of [
+      join(hostDir, "host-id"),
+      join(hostDir, "host-id.lock"),
+      `${box.ledger}.write.lock.sqlite`,
+      `${box.ledger}.reports.lock`,
+      box.ledger,
+    ]) {
+      assert.equal(existsSync(target), false, `expected absent: ${target}`);
+    }
+  });
 });

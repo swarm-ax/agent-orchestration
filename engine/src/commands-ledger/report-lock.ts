@@ -22,7 +22,7 @@ import {
 import { finish } from "../commands/shared/result.ts";
 import { parseEntryLine } from "../host/ledger.ts";
 import { markWrite } from "../slice-router/wrote.ts";
-import { formatReportRow, requireReportVersion } from "./report-row.ts";
+import { formatReportRow, requireExistingHostId, requireReportVersion } from "./report-row.ts";
 import { deferNow, handled } from "./types.ts";
 
 const LOCK_OPEN =
@@ -113,6 +113,7 @@ export function recordReport(input: ReportWrite): boolean {
   }
   if (caller.TZ !== process.env.TZ) deferNow("TZ differs from process TZ");
   const version = requireReportVersion(skillVersion);
+  requireExistingHostId(caller);
   prepareHostId(caller);
   let seen = false;
   try {
