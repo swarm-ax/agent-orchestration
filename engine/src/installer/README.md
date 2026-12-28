@@ -99,9 +99,13 @@ decides. Offline, on Node older than 24, without a build for the host, or when n
 `install` keeps its default behavior, and `require` makes it exit 1 instead. An answer that fails a
 check always exits 1 and installs nothing.
 
-Limits: `engine-publish.yml` attests an identity only when it publishes an `engine-src-<source_hash>`
-release, and live publishing is off (`ENGINE_PUBLISH_LIVE`), so today every lookup ends without an
-answer. Only a full checkout has the resolver; an installed skill can use a record but not ask for one.
+`engine-publish.yml` first creates the immutable `engine-src-<source_hash>` release if it is missing.
+Then it verifies the `manifest.json` of that release and attests the identity with it, also when only
+the version changed. An identity already attested for the same manifest is left alone; one attested
+for another engine fails the run.
+
+Limits: live publishing is off (`ENGINE_PUBLISH_LIVE`), so today every lookup ends without an answer.
+Only a full checkout has the resolver; an installed skill can use a record but not ask for one.
 The transparency log is not consulted, so the 10-minute validity of a signing certificate is not
 checked. `orch gc` does not read the records.
 
