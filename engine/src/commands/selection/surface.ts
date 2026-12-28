@@ -3,10 +3,10 @@ import { resolve } from "node:path";
 import { isGitStateEnv, preference, type Policy, type YamlMap } from "../../core/entry.ts";
 import { utf8Io } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import type { PyJson } from "../landing/forge/py-json.ts";
+import { aliasRepo, repoAliases, repoKey } from "../landing/identity.ts";
 import { writeCommandGate } from "../ledger/command-gate.ts";
 import { indexedLedger } from "../ledger/gate-context.ts";
-import { checkoutRoot, parseJson, readAssets, readPolicy } from "./io.ts";
+import { checkoutRoot, parseJson, readAssetsPair, readPolicy } from "./io.ts";
 import { SURFACE } from "./policy-fields.ts";
 import {
   action,
@@ -31,6 +31,7 @@ const DEFAULTS = {
 };
 const digits = "[0-9](?:_?[0-9])*";
 const nonAsciiRepo = pythonRegex(String.raw`[^\x20-\x7e]`);
+const nonAscii = pythonRegex(String.raw`[^\x00-\x7f]`);
 const asciiRepo = pythonRegex(String.raw`^[A-Za-z0-9_.-]+$`);
 // Python `float()` text, ASCII only; other text is an argparse error that Python words.
 const float = pythonRegex(
@@ -105,14 +106,32 @@ function validRepo(repo: string): boolean {
   return asciiRepo.test(repo) && repo !== "." && repo !== "..";
 }
 
-function otherRepository(repo: string | true | undefined, prefs: YamlMap, policy: Policy): boolean {
+function foldedAliases(prefs: YamlMap): ReadonlyMap<string, string> {
+  const raw = preference(prefs, "ledger.repo_aliases");
+  if (raw !== undefined && !(raw instanceof Map)) deferNow("malformed ledger.repo_aliases");
+  const folded = new Map<string, string>();
+  repoAliases(prefs).forEach((name, alias) => {
+    if (nonAscii.test(alias) || nonAscii.test(name)) deferNow("non-ASCII repository alias");
+    folded.set(alias.toLowerCase(), name.toLowerCase());
+  });
+  return folded;
+}
+
+function otherRepository(
+  repo: string | true | undefined,
+  rawAssets: YamlMap,
+  policy: Policy,
+): boolean {
   if (typeof repo !== "string") return false;
-  if (preference(prefs, "ledger.repo_aliases") !== undefined)
-    deferNow("repository aliases need identity resolution");
+  const aliases = foldedAliases(rawAssets);
   const current = policy.fields.get("Repo-name");
   if (current === undefined || policy.invalidFields.has("Repo-name") || !validRepo(current))
     deferNow("repository identity needs inference");
-  return repo.toLowerCase() !== current.toLowerCase();
+  const resolveRepo = (raw: string): string => {
+    const lower = raw.toLowerCase();
+    return aliasRepo(repoKey(lower), aliases) ?? lower;
+  };
+  return resolveRepo(repo) !== resolveRepo(current);
 }
 
 function surfaceResult(rule: string, ask: boolean, notes: string[]): SelectionResult {
@@ -168,8 +187,8 @@ function surfaceGate(
     label: repo,
     root,
     now: rawNow,
-    inputs: new Map<string, PyJson>([
-      ["rules", triggers.map<PyJson>((trigger) => trigger)],
+    inputs: new Map<string, Parameters<typeof writeCommandGate>[2]["inputs"]>([
+      ["rules", triggers.map((b): Parameters<typeof writeCommandGate>[2]["inputs"] => b)],
       ["preference", pref],
       ["policy", policy.fields.get("Conversations") ?? null],
     ]),
@@ -203,13 +222,13 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
         return handled(1, [action("pass a canonical repository name or alias with --repo")]);
     }
     const assets = surfaceAssets(env.cwd, flagText(flags, "--assets", env.assetsPath));
-    const prefs = readAssets(assets);
+    const { quoted: prefs, raw: rawPrefs } = readAssetsPair(assets);
     if (prefs.has("harnesses")) deferNow("harness preference overlays");
     const root = surfaceRoot(env);
     const [policy, project] = surfaceSettings(root);
     if (project === null)
       return handled(1, [action("repair the repository's surface policy and rerun surface")]);
-    const otherRepo = otherRepository(repo, prefs, policy);
+    const otherRepo = otherRepository(repo, rawPrefs, policy);
     const at = (key: keyof typeof DEFAULTS) => option(prefs, project, key);
     const fires = [
       flags.has("--owner-steers") && at("on_owner_steers") === true,
