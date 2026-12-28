@@ -72,7 +72,12 @@ function checkout(t: TestContext, version: string) {
     join(bin, "scriptc"),
     `#!/bin/sh
 if [ "$1" = build ]; then printf '%s\\n' "$@" > '${buildArgs}'; fi
-for arg; do case $arg in --define=*) echo "$arg" >>'${log}' ;; esac; done
+for arg; do
+  case $arg in
+    --define=*) echo "$arg" >>'${log}' ;;
+    --emit-lowered|--from-lowered|--from-lowered-accept=*) [ "$1" = build ] || exit 1 ;;
+  esac
+done
 printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","success":true,"diagnostics":[]}' "$1"
 `,
   );
@@ -90,7 +95,7 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","succes
     outer,
     root,
     compiler,
-    build: () => run(args),
+    build: (...options: string[]) => run([...args, ...options]),
     check: (override: NodeJS.ProcessEnv) => run(args.slice(0, 1), override),
     buildArgs: () => readFileSync(buildArgs, "utf8").trim().split("\n"),
     defines: () => (existsSync(log) ? readFileSync(log, "utf8") : ""),
@@ -219,6 +224,48 @@ await test("a source tree outside git is stamped with the input digest", (t) => 
   const [version, tree = ""] = box.defines().split("\n");
   assert.equal(version, '--define=process.env.AO_BUILD_ENGINE_VERSION="1.2.3"');
   assert.match(tree, /^--define=process\.env\.AO_BUILD_SOURCE_TREE="[0-9a-f]{64}"$/u);
+});
+
+await test("native build rejects invalid lowered options before calling scriptc", (t) => {
+  const box = checkout(t, '  version: "1.2.3"');
+  for (const options of [
+    ["--emit-lowered"],
+    ["--emit-lowered", ""],
+    ["--from-lowered"],
+    ["--from-lowered", ""],
+    ["--from-lowered", "--unknown"],
+    ["--emit-lowered", "out.ir", "--from-lowered", "in.ir"],
+    ["--emit-lowered", "out.ir", "--emit-lowered", "other.ir"],
+    ["--from-lowered", "in.ir", "--unknown", "value"],
+  ]) {
+    const result = box.build(...options);
+    assert.equal(result.status, 1, options.join(" "));
+    assert.match(result.stderr, /Usage:/u);
+    assert.equal(box.guards(), "");
+    assert.equal(box.defines(), "");
+  }
+});
+
+await test("native build forwards resolved lowered paths only to scriptc build", (t) => {
+  for (const [flag, extra] of [
+    ["--emit-lowered", []],
+    ["--from-lowered", ["--from-lowered-accept=options"]],
+  ] as const) {
+    const box = checkout(t, '  version: "1.2.3"');
+    // The fixture compiler logs arguments without producing an executable.
+    const result = box.build("--coverage-out", "../coverage.digest", flag, "../lowered file");
+    assert.match(result.stdout, /scriptc coverage src\/native\.ts: 0 error diagnostics/u);
+    assert.match(result.stderr, /ENOENT/u);
+    const args = box.buildArgs();
+    const index = args.indexOf(flag);
+    assert.notEqual(index, -1);
+    assert.deepEqual(args.slice(index, index + 2 + extra.length), [
+      flag,
+      join(box.root, "lowered file"),
+      ...extra,
+    ]);
+    assert.equal(args.includes("--from-lowered-accept=options"), extra.length > 0);
+  }
 });
 
 await test("a git failure inside a checkout stops the build", (t) => {
