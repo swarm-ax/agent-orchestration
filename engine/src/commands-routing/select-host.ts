@@ -10,6 +10,7 @@ import { skillFile } from "../skill-dir.ts";
 import {
   assetsPresent,
   assetsDocument,
+  rankAliases,
   requireClosedAssets,
   requireRankScalars,
 } from "./assets-shape.ts";
@@ -56,9 +57,21 @@ export type Early = (host: Pick<SelectHost, "assets" | "plansDir" | "journal">) 
 
 // Keep the smaller, previously proven YAML subset for spellings check cannot
 // report on (e.g. quoted effort keys). Both readers use the same journal.
-function untrackedAssets(path: string, inputs: SelectInputs) {
+function untrackedAssets(
+  path: string,
+  inputs: SelectInputs,
+  harness: string,
+  env: RoutingEnv["env"],
+) {
   try {
-    return checkedAssets(path, 0, false, requireRankScalars, inputs.read);
+    const host = checkedAssets(
+      path,
+      0,
+      false,
+      (assets) => requireRankScalars(assets, harness, env),
+      inputs.read,
+    );
+    return { ...host, assets: rankAliases(host.assets, harness) };
   } catch (error) {
     if (
       !(error instanceof Error) ||
@@ -88,7 +101,7 @@ function read(
   afterRead: (() => void) | undefined,
   captured: SelectInputs | undefined,
   project?: (assets: YamlMap) => YamlMap,
-  untracked = false,
+  untracked?: { harness: string },
 ): SelectHost {
   const given = env.assetsPath;
   // A `..` after a symlink, or a trailing slash, names another file for Python than here.
@@ -104,7 +117,7 @@ function read(
   const { journal } = inputs;
   // Time zero: Python's `select` says nothing about a stale catalog index, which `check` does.
   const { assets, local } = untracked
-    ? untrackedAssets(path, inputs)
+    ? untrackedAssets(path, inputs, untracked.harness, env.env)
     : checkedAssets(path, 0, false, project, inputs.read);
   const watchDefer =
     !untracked && project === undefined ? watchSelectCheckouts(journal, roots, env) : undefined;
@@ -138,7 +151,7 @@ export function loadSelectHost(
   early?: Early,
   options?: {
     project?: (assets: YamlMap) => YamlMap;
-    readonly untracked?: boolean;
+    readonly untracked?: { harness: string };
     readonly afterRead?: () => void;
     readonly inputs?: SelectInputs;
   },

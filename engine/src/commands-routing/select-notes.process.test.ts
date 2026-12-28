@@ -89,6 +89,16 @@ const skipped = Array.from({ length: 11 }, (_, i) => "pool" + String(i) + ":unkn
 
 await compare(
   [
+    row("phase", "note: phase effort is off", [
+      "--role",
+      "orchestrator",
+      "--coordination",
+      "1",
+      "--phase",
+      "plan",
+      "--current",
+      sol + "@low",
+    ]),
     { ...row("unreadable discovery", "error: --available file", [], "@missing"), assets: null },
     row("bad offer", "note: --available entries", [], "invalid"),
     row("candidate skip", "not in catalog", [], sol + ",other:unknown"),
@@ -464,15 +474,5 @@ await compare(
         "preferences:\n  orchestrator: {phase_effort: on}",
       ),
     ),
-    row("phase", "note: phase effort is off", [
-      "--role",
-      "orchestrator",
-      "--coordination",
-      "1",
-      "--phase",
-      "plan",
-      "--current",
-      sol + "@low",
-    ]),
   ],
 );

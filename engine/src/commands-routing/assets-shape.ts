@@ -14,6 +14,7 @@ import {
   type YamlValue,
 } from "../core/yaml.ts";
 import { openPolicy } from "../host/policy.ts";
+import { HARNESS_ID, PROVIDER_ID, pythonOutputIsUtf8 } from "../host/text.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
@@ -140,27 +141,49 @@ function requireReading(item: YamlValue): void {
 }
 
 // Project only for check: ranking still sees the unmodified pool and its metered policy.
-function checkedPool(pool: YamlValue): YamlValue {
+function checkedPool(pool: YamlValue, harness: string): YamlValue {
   if (!(pool instanceof Map)) return pool;
   if (pool.get("manual_reset") === true) deferNow("assets shape");
   const projected = new Map(pool);
+  const aliases = pool.get("aliases");
+  if (aliases instanceof Map && harness !== "") {
+    const all: YamlValue[] = [];
+    for (const scope of aliases.keys()) {
+      const names = aliases.get(scope);
+      const list = typeof names === "string" ? [names] : names;
+      if (!HARNESS_ID.test(scope) || !Array.isArray(list)) deferNow("provider aliases by harness");
+      for (const name of list) {
+        if (typeof name !== "string" || !PROVIDER_ID.test(name)) deferNow("invalid provider alias");
+        all.push(name);
+      }
+    }
+    if (all.length > 0) projected.set("aliases", all);
+    else projected.delete("aliases");
+  }
   if (typeof pool.get("unprobed") === "boolean") projected.delete("unprobed");
   if (pool.get("pay_per_use") === true && !pool.has("policy")) projected.set("policy", "avoid");
   return projected;
 }
 
-function requireGroup(item: YamlValue): void {
+function requireGroup(item: YamlValue, utf8: boolean): void {
   if (!(item instanceof Map)) return;
   requireReading(item);
   const windows = item.get("windows");
   if (Array.isArray(windows)) windows.forEach(requireReading);
   const until = item.get("exhausted_until");
   if (typeof until === "string" && !until.includes("T")) deferNow("assets shape");
-  if (item.has("name") && !text(item.get("name") ?? null)) deferNow("assets shape");
+  // With an explicit model list the group name is a display label, not a model lookup.
+  const name = item.get("name") ?? null;
+  if (item.has("name") && !text(name) && !(utf8 && item.has("models") && prose(name)))
+    deferNow("assets shape");
   if (item.has("models") && !listOf(text)(item.get("models") ?? null)) deferNow("assets shape");
 }
 
-export function requireRankScalars(assets: YamlMap): YamlMap {
+export function requireRankScalars(
+  assets: YamlMap,
+  harness: string,
+  env: RoutingEnv["env"],
+): YamlMap {
   const prefs = assets.get("preferences");
   const floors = prefs instanceof Map ? prefs.get("tier_floors") : undefined;
   if (floors instanceof Map)
@@ -169,14 +192,37 @@ export function requireRankScalars(assets: YamlMap): YamlMap {
       if (typeof value === "number" && value > 0 && value < 0.0001) deferNow("assets text form");
     }
   const pools = assets.get("providers");
+  const utf8 = pythonOutputIsUtf8(env);
   for (const pool of Array.isArray(pools) ? pools : []) {
     if (!(pool instanceof Map)) continue;
     const groups = pool.get("groups");
     for (const item of [pool, ...(Array.isArray(groups) ? groups : [])]) {
-      requireGroup(item);
+      requireGroup(item, utf8);
     }
   }
-  return Array.isArray(pools) ? new Map(assets).set("providers", pools.map(checkedPool)) : assets;
+  return Array.isArray(pools)
+    ? new Map(assets).set(
+        "providers",
+        pools.map((pool) => checkedPool(pool, harness)),
+      )
+    : assets;
+}
+
+/** Ranking reads the aliases of the selected harness. The check projection validates all scopes. */
+export function rankAliases(assets: YamlMap, harness: string): YamlMap {
+  const pools = assets.get("providers");
+  if (!harness || !Array.isArray(pools)) return assets;
+  const scoped = pools.map((pool) => {
+    const aliases = pool instanceof Map ? pool.get("aliases") : undefined;
+    if (!(pool instanceof Map) || !(aliases instanceof Map)) return pool;
+    const copy = new Map(pool);
+    const active = aliases.get(harness);
+    if (active === undefined || (Array.isArray(active) && active.length === 0))
+      copy.delete("aliases");
+    else copy.set("aliases", typeof active === "string" ? [active] : active);
+    return copy;
+  });
+  return new Map(assets).set("providers", scoped);
 }
 
 /** Whether assets.yaml exists in any form; only a clean ENOENT proves it does not. */

@@ -4,7 +4,10 @@ import { readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
+import type { Rung as Current } from "./inputs.ts";
+import { requireUserSwitch } from "./ladder-coordinator.ts";
 import { candRef, dispatchRef, noteLines, pickable, type Scan, type Row } from "./rank.ts";
+import type { SelectHost } from "./select-host.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 export const TIERS = ["T1", "T2", "T3"];
@@ -18,6 +21,7 @@ export type Ladder = {
   risk: string;
   ignored: readonly string[];
   pairs: readonly string[];
+  current?: Current | undefined;
 };
 
 type Rung = { row: Row; effort: string; score: number };
@@ -66,6 +70,14 @@ function requireNoPlans(env: RoutingEnv): void {
   deferNow("a plan may name the coordinator for the switch");
 }
 
+/** With default phase preferences, the ladder still launches from its first rung. */
+function phaseNote(rows: readonly Row[], current: Current): string {
+  const pair = `${current.provider}:${current.model}`;
+  const row = rows.find((candidate) => candidate.pair === pair && candidate.id === current.model);
+  if (row === undefined) deferNow("current rung needs Python");
+  return `note: phase effort is off (preferences.orchestrator.phase_effort); stay on ${candRef(row, current.effort)}`;
+}
+
 export function buildLadder(
   coordination: string,
   floor: number,
@@ -73,6 +85,7 @@ export function buildLadder(
   env: RoutingEnv,
   ignored: readonly string[] = [],
   deferRef?: string,
+  select?: { host: SelectHost; harness: string; current?: Current | undefined },
 ): { lines: string[]; act: string } {
   const tier = TIERS[Number(coordination)] ?? deferNow("coordination");
   const start = pickable(scan);
@@ -80,7 +93,10 @@ export function buildLadder(
   const top = Math.max(...same.map((rung) => rung.score));
   const others = scan.rows.filter((row) => row.provider !== start.provider);
   const other = providerSwitch(others, top);
-  if (other.rung) requireNoPlans(env);
+  if (other.rung) {
+    if (select === undefined) requireNoPlans(env);
+    else requireUserSwitch(select.host, env, select.harness);
+  }
   const ref = (rung: Rung) => candRef(rung.row, rung.effort);
   const lines = [
     `orchestrator tier ${tier} (>= ${floor}; coordination ${coordination})`,
@@ -91,6 +107,7 @@ export function buildLadder(
   if (ignored.length > 0)
     lines.push(`note: ignored for --role orchestrator: ${ignored.join(", ")}`);
   const notes = noteLines(scan.notes, other.note === undefined ? [] : [other.note]);
+  if (select?.current !== undefined) notes.push(phaseNote(scan.rows, select.current));
   const body =
     deferRef === undefined
       ? "climb the ladder only on an escalation trigger (references/escalation.md)" +

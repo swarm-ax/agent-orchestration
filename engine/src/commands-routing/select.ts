@@ -15,6 +15,7 @@ import {
   checkedDiscoveryPairs,
   commitSelectDiscovery,
   offeredPairs,
+  parseRung,
   offerReader,
   eligiblePairs,
   requireEmptySandbox,
@@ -347,7 +348,9 @@ function rankSelection(
   if (flags.has("--below-tier") && text(flags, "--risk") === "high" && role !== "orchestrator")
     deferNow("flag needs argparse");
   if (role === "orchestrator") {
-    if (!present || phased) return deferNow("ranking needs assets alone");
+    const current = phased ? parseRung(text(flags, "--current")) : undefined;
+    if (!present || (phased && (!flags.has("--phase") || current === undefined)))
+      return deferNow("ranking needs assets alone");
     return selectLadder(
       {
         coordination: text(flags, "--coordination"),
@@ -356,8 +359,10 @@ function rankSelection(
           (name) => text(flags, name) !== "",
         ),
         pairs,
+        current,
       },
       env,
+      context.harness,
       failOnLow,
     );
   }
