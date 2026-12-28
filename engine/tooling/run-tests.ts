@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { globSync, readFileSync } from "node:fs";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import {
@@ -10,7 +10,7 @@ import {
   withVerifySlot,
 } from "./local-priority.ts";
 import { referenceReaders } from "./reference-readers.ts";
-import { TestFiles } from "./run-test-files.ts";
+import { reportFocusedSummaries, TestFiles, validateFocusedArgs } from "./run-test-files.ts";
 import { withScratchDir } from "./scratch-dir.ts";
 import { recoverTestFiles, startTestRecovery, type FileResult } from "./test-recovery.ts";
 
@@ -212,15 +212,15 @@ function testPath(path: string | undefined): string | undefined {
     .join(delimiter);
 }
 
-async function runTests(values: GroupArgs) {
-  const selected = selectTestGroups(values);
-  const { group } = values;
+async function withTestSession(
+  keepEngineBin: boolean,
+  work: (tests: TestFiles) => Promise<void>,
+): Promise<void> {
   await withVerifySlot("verify", () =>
     withScratchDir("ao-engine-", ENGINE_TEST_SCRATCH_BYTES, async (scratch) => {
       const env = {
         ...process.env,
-        PATH:
-          group === "unit" || group === "native" ? process.env.PATH : testPath(process.env.PATH),
+        PATH: keepEngineBin ? process.env.PATH : testPath(process.env.PATH),
         // A harness may export its own engine choice; a test names the engine it needs.
         AO_ENGINE: undefined,
         AO_NATIVE: undefined,
@@ -228,42 +228,13 @@ async function runTests(values: GroupArgs) {
         AO_OFFLINE: "1",
       };
       const tests = new TestFiles(env, scratch, fileTimeoutMs);
-      let sampler: ReturnType<typeof startTestRecovery> = null;
-      const failed: FileResult[] = [];
       const interrupt = (signal: NodeJS.Signals) =>
         tests.stop(signal === "SIGINT" ? 130 : 143, signal);
       process.on("SIGINT", interrupt);
       process.on("SIGTERM", interrupt);
       try {
-        sampler = startTestRecovery(group);
-        for (const [label, paths, limit] of selected) {
-          if (paths.length === 0) continue;
-          console.log(`Running ${label} tests (${paths.length} files, concurrency ${limit})`);
-          const started = Date.now();
-          const logDuration = label === "process" && group === "process";
-          const results = await tests.run(
-            paths,
-            limit,
-            logDuration,
-            sampler !== null,
-            ledgerBurstTest,
-          );
-          failed.push(...results.filter((result) => result.failed));
-          if (logDuration && Date.now() - started >= 420_000) {
-            console.warn(
-              "warning: process shard exceeded 420s; refresh tooling/test-timing/process-weights.json using: gh run view <run-id> --log | rg process-file-duration",
-            );
-          }
-          if (process.exitCode !== undefined || (!sampler && failed.length > 0)) break;
-        }
-        if (failed.length > 0 && process.exitCode === undefined) {
-          const recovered =
-            sampler !== null &&
-            (await recoverTestFiles(tests, failed, sampler.stop(), processWeight));
-          if (!recovered) process.exitCode ??= 1;
-        }
+        await work(tests);
       } finally {
-        sampler?.stop();
         process.off("SIGINT", interrupt);
         process.off("SIGTERM", interrupt);
       }
@@ -271,12 +242,74 @@ async function runTests(values: GroupArgs) {
   );
 }
 
+function focusedConcurrency(files: readonly string[]): number {
+  const engineRoot = resolve(import.meta.dirname, "..");
+  const concurrency = testConcurrency(override);
+  const hasExclusive = files.some((file) =>
+    EXCLUSIVE_TESTS.has(relative(engineRoot, resolve(file)).replaceAll("\\", "/")),
+  );
+  if (hasExclusive) return 1;
+  if (files.some((file) => isProcessGroupTest(file))) {
+    return localWorkerCap(Math.min(concurrency, 4), override !== "" ? concurrency : undefined);
+  }
+  return concurrency;
+}
+
+async function runFocusedTests(files: string[]) {
+  const limit = focusedConcurrency(files);
+  await withTestSession(false, async (tests) => {
+    const results = await tests.run(files, limit, false, false, ledgerBurstTest, true);
+    if (process.exitCode === undefined) reportFocusedSummaries(files, results);
+  });
+}
+
+async function runTests(values: GroupArgs) {
+  const selected = selectTestGroups(values);
+  const { group } = values;
+  await withTestSession(group === "unit" || group === "native", async (tests) => {
+    let sampler: ReturnType<typeof startTestRecovery> = null;
+    const failed: FileResult[] = [];
+    try {
+      sampler = startTestRecovery(group);
+      for (const [label, paths, limit] of selected) {
+        if (paths.length === 0) continue;
+        console.log(`Running ${label} tests (${paths.length} files, concurrency ${limit})`);
+        const started = Date.now();
+        const logDuration = label === "process" && group === "process";
+        const results = await tests.run(
+          paths,
+          limit,
+          logDuration,
+          sampler !== null,
+          ledgerBurstTest,
+        );
+        failed.push(...results.filter((result) => result.failed));
+        if (logDuration && Date.now() - started >= 420_000) {
+          console.warn(
+            "warning: process shard exceeded 420s; refresh tooling/test-timing/process-weights.json using: gh run view <run-id> --log | rg process-file-duration",
+          );
+        }
+        if (process.exitCode !== undefined || (!sampler && failed.length > 0)) break;
+      }
+      if (failed.length > 0 && process.exitCode === undefined) {
+        const recovered =
+          sampler !== null &&
+          (await recoverTestFiles(tests, failed, sampler.stop(), processWeight));
+        if (!recovered) process.exitCode ??= 1;
+      }
+    } finally {
+      sampler?.stop();
+    }
+  });
+}
+
 const ledgerBurstTest = "src/commands/ledger/burst-128.process.test.ts";
 const local = (process.env.CI ?? "") === "";
 const override = process.env.AO_ENGINE_TEST_CONCURRENCY ?? "";
 
 if (import.meta.main) {
-  const { values } = parseArgs({
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
     options: {
       group: { type: "string" },
       shard: { type: "string" },
@@ -285,7 +318,11 @@ if (import.meta.main) {
       "print-test-path": { type: "boolean" },
     },
   });
-  if (values["print-test-path"] === true) {
+  if (positionals.length > 0) {
+    const files = validateFocusedArgs(values, positionals);
+    if (override === "") lowerPriorityLocally();
+    await runFocusedTests(files);
+  } else if (values["print-test-path"] === true) {
     process.stdout.write(testPath(process.env.PATH) ?? "");
   } else {
     if (values.lint === true || override === "") lowerPriorityLocally();

@@ -238,3 +238,76 @@ await test(
     releaseLock();
   },
 );
+
+await test(
+  "focused file runs hold a verify slot, use the managed scratch folder, and restore env",
+  limit,
+  async (t) => {
+    const reportPath = join(scratchRoot(), `rt-focused-env-${process.pid}.json`);
+    t.after(() => rmSync(reportPath, { force: true }));
+    const suite = makeSuite(
+      t,
+      `
+      import { writeFileSync } from "node:fs";
+      import { test } from "node:test";
+      test("focused scratch env", () => {
+        writeFileSync(${JSON.stringify(reportPath)}, JSON.stringify({
+          TMPDIR: process.env.TMPDIR,
+          TMP: process.env.TMP,
+          TEMP: process.env.TEMP,
+          AO_TEST_TMPDIR: process.env.AO_TEST_TMPDIR,
+          AO_SCRATCH_MANAGED_DIR: process.env.AO_SCRATCH_MANAGED_DIR,
+          AO_VERIFY_SLOT_HELD: process.env.AO_VERIFY_SLOT_HELD,
+        }));
+      });
+      `,
+    );
+    const res = spawnSync(process.execPath, [preloadFlag, runner, "sample.test.ts"], {
+      cwd: suite.cwd,
+      env: cleanEnv(suite.root, suite.slotDir),
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, res.stderr + res.stdout);
+    assert.equal(res.stdout.trimEnd().split("\n").at(-1), "ran 1 tests in 1 files");
+    const reported = JSON.parse(readFileSync(reportPath, "utf8")) as Record<string, string>;
+    const scratch = reported["TMPDIR"] ?? "";
+    assert.equal(dirname(scratch), join(suite.root, userFolder));
+    for (const key of SCRATCH_ENV_VARS) assert.equal(reported[key], scratch);
+    assert.equal(reported["AO_VERIFY_SLOT_HELD"], "1");
+    assert.equal(existsSync(scratch), false);
+    assert.deepEqual(parseExitEnv(res.stderr), {
+      TMPDIR: "/outer/tmpdir",
+      TMP: "/outer/tmp",
+      TEMP: "/outer/temp",
+      AO_TEST_TMPDIR: suite.root,
+      AO_SCRATCH_MANAGED_DIR: null,
+    });
+
+    const lock = tryLock(join(suite.slotDir, "slot-0.lock.sqlite"));
+    assert.ok(lock !== undefined);
+    let lockOpen = true;
+    const releaseLock = () => {
+      if (!lockOpen) return;
+      lockOpen = false;
+      lock.close();
+    };
+    t.after(releaseLock);
+    const blockedRoot = join(suite.outer, "focused-blocked-scratch");
+    mkdirSync(blockedRoot);
+    const waiting = spawn(process.execPath, [runner, "sample.test.ts"], {
+      cwd: suite.cwd,
+      env: cleanEnv(blockedRoot, suite.slotDir),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    t.after(() => waiting.kill("SIGKILL"));
+    await delay(150);
+    assert.equal(waiting.exitCode, null);
+    assert.equal(existsSync(join(blockedRoot, userFolder)), false);
+    waiting.kill("SIGTERM");
+    const [code, sig] = (await once(waiting, "exit")) as [number | null, NodeJS.Signals | null];
+    assert.equal(sig, "SIGTERM");
+    assert.equal(code, null);
+    assert.equal(existsSync(join(blockedRoot, userFolder)), false);
+    releaseLock();
+  },
+);

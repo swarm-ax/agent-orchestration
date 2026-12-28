@@ -1,14 +1,109 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { signalGroup } from "../src/lifecycle-supervisor.ts";
-import { readFailures, type FileResult } from "./test-recovery.ts";
+import { readFailures, readSummary, type FileResult } from "./test-recovery.ts";
 
 const useProcessGroups = process.platform !== "win32";
 const terminationGraceMs = 2_000;
 const reporter = fileURLToPath(new URL("./test-failure-reporter.ts", import.meta.url));
+
+export type FocusedOptionValues = {
+  group?: string;
+  shard?: string;
+  "files-file"?: string;
+  lint?: boolean;
+  "print-test-path"?: boolean;
+};
+
+export function validateFocusedArgs(
+  values: FocusedOptionValues,
+  positionals: readonly string[],
+  cwd = process.cwd(),
+): string[] {
+  if (values.group !== undefined) throw new Error("--group cannot be combined with test files");
+  if (values.shard !== undefined) throw new Error("--shard cannot be combined with test files");
+  if (values["files-file"] !== undefined)
+    throw new Error("--files-file cannot be combined with test files");
+  if (values.lint === true) throw new Error("--lint cannot be combined with test files");
+  if (values["print-test-path"] === true)
+    throw new Error("--print-test-path cannot be combined with test files");
+  const seen = new Set<string>();
+  const validated: string[] = [];
+  for (const file of positionals) {
+    const full = resolve(cwd, file);
+    let stat: ReturnType<typeof statSync>;
+    try {
+      stat = statSync(full);
+    } catch {
+      throw new Error(`Test file not found: ${file}`);
+    }
+    if (!stat.isFile()) throw new Error(`Not a file: ${file}`);
+    if (!file.endsWith(".test.ts")) throw new Error(`Not a .test.ts file: ${file}`);
+    if (!seen.has(full)) {
+      seen.add(full);
+      validated.push(file);
+    }
+  }
+  return validated;
+}
+
+export function reportFocusedSummaries(
+  files: readonly string[],
+  results: readonly FileResult[],
+): void {
+  const byFile = new Map(results.map((result) => [result.file, result]));
+  let totalRan = 0;
+  for (const file of files) {
+    const result = byFile.get(file);
+    if (result === undefined) {
+      process.exitCode ??= 1;
+      continue;
+    }
+    const { summary } = result;
+    if (result.failed) {
+      if (summary !== null) totalRan += Math.max(0, summary.tests - summary.skipped);
+      process.exitCode ??= 1;
+      continue;
+    }
+    if (summary === null || summary.tests === 0) {
+      console.error(`${file}: no tests found`);
+      process.exitCode ??= 1;
+      continue;
+    }
+    const ran = summary.tests - summary.skipped;
+    if (ran <= 0) {
+      console.error(`${file}: all ${summary.tests} tests are skipped`);
+      process.exitCode ??= 1;
+      continue;
+    }
+    totalRan += ran;
+  }
+  console.log(`ran ${totalRan} tests in ${files.length} files`);
+}
+
+function buildFileArgs(file: string, report: string | null, collectSummary: boolean): string[] {
+  if (report === null && process.execArgv.length === 0) return [resolve(file)];
+  return [
+    ...process.execArgv,
+    "--test",
+    // Without process groups, make the test file itself the process we can terminate.
+    ...(useProcessGroups || collectSummary ? [] : ["--test-isolation=none"]),
+    "--test-reporter=spec",
+    ...(report !== null
+      ? [
+          "--test-reporter-destination=stdout",
+          `--test-reporter=${reporter}`,
+          `--test-reporter-destination=${report}`,
+        ]
+      : []),
+    "--",
+    resolve(file),
+  ];
+}
 
 function signalTest(child: ChildProcess, signal: NodeJS.Signals | 0): boolean {
   if (child.pid === undefined) return false;
@@ -67,10 +162,11 @@ export class TestFiles {
     logDuration: boolean,
     capture: boolean,
     serialFile?: string,
+    collectSummary = false,
   ): Promise<FileResult[]> {
     const results: FileResult[] = [];
     const runFile = async (file: string) => {
-      results.push(await this.#runFile(file, logDuration, capture));
+      results.push(await this.#runFile(file, logDuration, capture, collectSummary));
     };
     // The burst starts 128 Node writers at once. Keep it in its selected shard and
     // drain the other workers before running it so their subprocess deadlines stay meaningful.
@@ -92,29 +188,19 @@ export class TestFiles {
     return results;
   }
 
-  async #runFile(file: string, logDuration: boolean, capture: boolean): Promise<FileResult> {
+  async #runFile(
+    file: string,
+    logDuration: boolean,
+    capture: boolean,
+    collectSummary: boolean,
+  ): Promise<FileResult> {
     const started = performance.now();
     const startedAt = Date.now();
-    const report = capture ? join(this.#scratch, `test-failures-${this.#reports++}.jsonl`) : null;
-    const direct = report === null && process.execArgv.length === 0;
-    const args = direct
-      ? [...process.execArgv, resolve(file)]
-      : [
-          ...process.execArgv,
-          "--test",
-          // Without process groups, make the test file itself the process we can terminate.
-          ...(useProcessGroups ? [] : ["--test-isolation=none"]),
-          "--test-reporter=spec",
-          ...(report !== null
-            ? [
-                "--test-reporter-destination=stdout",
-                `--test-reporter=${reporter}`,
-                `--test-reporter-destination=${report}`,
-              ]
-            : []),
-          "--",
-          resolve(file),
-        ];
+    const report =
+      capture || collectSummary
+        ? join(this.#scratch, `test-failures-${this.#reports++}.jsonl`)
+        : null;
+    const args = buildFileArgs(file, report, collectSummary);
     const child = spawn(process.execPath, args, {
       detached: useProcessGroups,
       env: this.#env,
@@ -148,10 +234,11 @@ export class TestFiles {
         `test file failed: ${file} (${raced === "deadline" ? raced : (raced[1] ?? raced[0] ?? "spawn error")})`,
       );
     const failures =
-      report !== null && failed && controlled
+      capture && report !== null && failed && controlled
         ? readFailures(report, file, startedAt, timedOutAt)
         : null;
-    return { file, duration, timeoutMs, failed, failures };
+    const summary = collectSummary && report !== null ? readSummary(report) : null;
+    return { file, duration, timeoutMs, failed, failures, summary };
   }
   async #killTimedOutFile(
     file: string,
