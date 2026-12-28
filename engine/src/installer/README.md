@@ -99,7 +99,8 @@ decides. Offline, on Node older than 24, without a build for the host, or when n
 `install` keeps its default behavior, and `require` makes it exit 1 instead. An answer that fails a
 check always exits 1 and installs nothing.
 
-Limits: `engine-publish.yml` does not attest identities yet, so today every lookup ends without an
+Limits: `engine-publish.yml` attests an identity only when it publishes an `engine-src-<source_hash>`
+release, and live publishing is off (`ENGINE_PUBLISH_LIVE`), so today every lookup ends without an
 answer. Only a full checkout has the resolver; an installed skill can use a record but not ask for one.
 The transparency log is not consulted, so the 10-minute validity of a signing certificate is not
 checked. `orch gc` does not read the records.

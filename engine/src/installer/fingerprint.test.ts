@@ -21,7 +21,12 @@ const MARKERS = ["b".repeat(16), "0a".repeat(8)];
 function der(tag: number, ...parts: Uint8Array[]): Buffer {
   const body = Buffer.concat(parts);
   const { length } = body;
-  const size = length < 128 ? [length] : [0x82, length >> 8, length & 255];
+  const size =
+    length < 128
+      ? [length]
+      : length < 256
+        ? [0x81, length]
+        : [0x82, length >> 8, length & 255];
   return Buffer.concat([Buffer.from([tag, ...size]), body]);
 }
 const hex = (text: string): Buffer => Buffer.from(text, "hex");
@@ -31,27 +36,34 @@ const leaf = keys("P-256");
 const issuerKey = issuer.publicKey.export({ type: "spki", format: "pem" });
 const trust = { issuerKey, signer: TRUST.signer };
 
-type Certified = { san?: string; started?: string; oidc?: string; by?: typeof issuer };
+const fulcioOid = (field: number) =>
+  hex(`060a2b0601040183bf3001${field.toString(16).padStart(2, "0")}`);
+
+type Certified = {
+  san?: string;
+  started?: string;
+  oidc?: string;
+  by?: typeof issuer;
+  /** Replaces the DER of extension 18, to forge its length octets. */
+  startedDer?: Buffer;
+};
 function certificate({
   san = TRUST.signer,
   started = TRUST.signer,
   oidc = "https://token.actions.githubusercontent.com",
   by = issuer,
+  startedDer,
 }: Certified): string {
   const algorithm = der(0x30, hex("06082a8648ce3d040303"));
   const name = der(0x30, der(0x31, der(0x30, hex("0603550403"), der(0x0c, Buffer.from("test")))));
   const time = (text: string) => der(0x17, Buffer.from(text));
   const fulcio = (field: number, text: string) =>
-    der(
-      0x30,
-      hex(`060a2b0601040183bf3001${field.toString(16).padStart(2, "0")}`),
-      der(0x04, der(0x0c, Buffer.from(text))),
-    );
+    der(0x30, fulcioOid(field), der(0x04, der(0x0c, Buffer.from(text))));
   const alternative = der(0x30, der(0x86, Buffer.from(san)));
   const extensions = [
     der(0x30, hex("0603551d11"), hex("0101ff"), der(0x04, alternative)),
     fulcio(8, oidc),
-    fulcio(18, started),
+    startedDer === undefined ? fulcio(18, started) : der(0x30, fulcioOid(18), startedDer),
   ];
   const body = der(
     0x30,
@@ -110,6 +122,7 @@ function skillFolder(t: TestContext) {
   for (const name of MARKERS) writeFileSync(join(skill, "engine-changes", name), "");
   const { fingerprint } = skillFingerprint(skill);
   const statement = (predicate: unknown = content(), subject = fingerprint) => ({
+    _type: "https://in-toto.io/Statement/v1",
     subject: [{ name: "engine-identity", digest: { sha256: subject } }],
     predicateType: PREDICATE_TYPE,
     predicate,
@@ -255,4 +268,48 @@ await test("exit 3 means no answer and exit 1 a refused one", async (t) => {
   assert.equal(written.mock.callCount(), 0);
   assert.equal(await runResolve([skill, fingerprint], answering(attest(statement()))), 0);
   assert.equal(written.mock.callCount(), 1);
+});
+
+await test("a signed statement needs the in-toto v1 type and the identity predicate type", async (t) => {
+  const { skill, statement } = skillFolder(t);
+  for (const _type of [undefined, "https://in-toto.io/Statement/v0.1", 1])
+    await assert.rejects(
+      resolveEngine(skill, answering(attest({ ...statement(), _type }))),
+      { reason: "provenance" },
+      String(_type),
+    );
+  // Without the identity predicate type a bundle is not an answer at all, so no row comes out.
+  for (const predicateType of [undefined, `${PREDICATE_TYPE}0`, "https://slsa.dev/provenance/v1"])
+    await assert.rejects(
+      resolveEngine(skill, answering(attest({ ...statement(), predicateType }))),
+      { reason: "offline" },
+      String(predicateType),
+    );
+});
+
+await test("Fulcio extensions match in DER short and long form, and only when well formed", () => {
+  const workflow = "https://github.com/o/r/.github/workflows/w.yml@refs/heads/";
+  const statement = { ok: true };
+  // 125 is the last length with two short forms; 126 needs a long OCTET STRING, 128 two long forms.
+  for (const length of [125, 126, 127, 128, 255, 256, 300]) {
+    const signer = workflow.padEnd(length, "m");
+    const bundle = attest(statement, { san: signer, started: signer });
+    assert.deepEqual(signedStatement(bundle, { issuerKey, signer }), statement, String(length));
+  }
+  const signer = workflow.padEnd(200, "m");
+  const value = Buffer.from(signer);
+  const inner = der(0x0c, value);
+  const forged: [string, Buffer][] = [
+    ["truncated value", der(0x04, hex("0c81c8"), value.subarray(0, 199))],
+    ["declared length too long", der(0x04, hex("0c81c9"), value)],
+    ["declared length too short", der(0x04, hex("0c81c7"), value)],
+    ["length truncated to its low octet", der(0x04, hex("0cc8"), value)],
+    ["non-minimal length", der(0x04, hex("0c8200c8"), value)],
+    ["missing length octet", der(0x04, hex("0c81"))],
+    ["outer length too long", Buffer.concat([hex("0481cc"), inner])],
+  ];
+  for (const [name, startedDer] of forged) {
+    const bundle = attest(statement, { san: signer, startedDer });
+    assert.equal(signedStatement(bundle, { issuerKey, signer }), undefined, name);
+  }
 });
