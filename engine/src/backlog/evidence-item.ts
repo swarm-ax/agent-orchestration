@@ -21,6 +21,7 @@ export class Decay {
   recurrence = 0;
   windowCount = 0;
   lastSeen: number | null = null;
+  lastSeenSource = "";
   readonly closedRef: string;
   constructor(ref = "") {
     this.closedRef = ref;
@@ -32,7 +33,6 @@ export class Item extends Decay implements ScoreItem {
   staleState: string;
   qualified = "";
   opened: number | null = null;
-  lastSeenSource = "";
   issueReach = "";
   signatures = new Set<string>();
   seenRepos = new Set<string>();

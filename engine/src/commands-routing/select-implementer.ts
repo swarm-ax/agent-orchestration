@@ -1,7 +1,7 @@
 import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { text, type Flags } from "./argv.ts";
-import { calibrated, cooled, markHandbacks } from "./history.ts";
+import { calibrated, capabilityLine, cooled, markHandbacks } from "./history.ts";
 import { implementerHost } from "./implementer-host.ts";
 import { penalize, paceAdvice, bands } from "./pace-order.ts";
 import { dispatchRef, pickable, POLICIES, type Row } from "./rank.ts";
@@ -14,6 +14,7 @@ function ranked(
   pairs: readonly string[],
   family: string,
   surface: string,
+  harness: string,
 ): RoutingResult {
   const { catalog, resolve, now } = host;
   const { assets: given, shared, poolId, rows } = viewed(host.assets, host.rows);
@@ -75,6 +76,9 @@ function ranked(
   const order = calibrated(scan.rows, evidence, undefined, true);
   const pick = pickable({ ...scan, rows: [...order.rows] });
   lines.push(...order.lines);
+  const providers = scan.rows.map((row) => row.provider);
+  const advisory = capabilityLine(evidence, providers, pick.provider, harness);
+  if (advisory !== undefined) lines.push(advisory);
   if (surface) lines.unshift("surface: conversation (stacked)");
   else if (pick.key[0] === 1 || pick.key[1] === 1) lines.push(preferenceNote(pick));
   lines.push(...spareAdvisory(scan, paceAdvice(original, pick, sort)));
@@ -126,6 +130,7 @@ export function selectImplementer(
   flags: Flags,
   pairs: readonly string[],
   env: RoutingEnv,
+  harness: string,
 ): RoutingResult {
   const family = text(flags, "--prefer-family").toLowerCase();
   const surface = text(flags, "--surface-rule");
@@ -141,7 +146,7 @@ export function selectImplementer(
   requireForm(flags, family, surface);
   try {
     const host = implementerHost(env, text(flags, "--plan"), text(flags, "--ref"));
-    return ranked(host, pairs, family, surface);
+    return ranked(host, pairs, family, surface, harness);
   } catch (error) {
     return deferNow(error instanceof Error ? error.message : "implementer ranking needs Python");
   }

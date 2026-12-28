@@ -8,7 +8,7 @@ import { freshContextEligible } from "../review/review-models.ts";
 import { lookup, validBinding } from "../review/selection-receipt.ts";
 import * as ld from "./entry.ts";
 import { PyValueError } from "./forge/errors.ts";
-import { loadCat, type RC } from "./node-reviews.ts";
+import { loadCat, reviewOnlyForgeRef, type RC } from "./node-reviews.ts";
 
 type Row = rev.Row;
 const roles = ["implementer", "orchestrator"];
@@ -114,7 +114,9 @@ export function updatedRangeAction(
   const risk = (ld.optStr(a, "risk") ?? "") || "high";
   const selection = nextSelection(rc, head);
   const range = ["--base", base, "--head", head];
-  const common = ["--ref", ref, "--repo-dir", root, ...range];
+  // Python prints the claim that started the landing, which a review-only policy ref flattens.
+  const claim = reviewOnlyForgeRef(a, pol.lp.ref) ?? ref;
+  const common = ["--ref", claim, "--repo-dir", root, ...range];
   const args = ["--role", "reviewer", "--final-review", "--repo", repo, ...common];
   args.push("--implementer", implementer, "--complexity", "hard");
   args.push(
@@ -150,7 +152,7 @@ export function updatedRangeAction(
     ],
     files,
   );
-  const retry = ["--repo", root, "--repo-name", repo, "--ref", ref, "--risk", risk, ...range];
+  const retry = ["--repo", root, "--repo-name", repo, "--ref", claim, "--risk", risk, ...range];
   const land = ld.landCheckCommand(a, retry, ["repo", "repo_name", "ref", "risk", "base", "head"]);
   const available = setup ? " --available @available-models.txt" : "";
   return `${select}; dispatch the selected reviewer for ${base}..${head} (full), save the observation in ${selection}.json and the verdict in ${selection}.md; run ${dispatch}; run ${record}; run ${land}${available}`;

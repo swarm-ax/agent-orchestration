@@ -1,16 +1,15 @@
 // Differential parity of `check` on a host with a `catalog.local.yaml`: generated local catalogs
 // must either match `python3 -I orch.py check` byte for byte or defer.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { runOrchPython } from "../../../tooling/python-oracle-worker.ts";
 import { runOpsCommand } from "./entry.ts";
 
 const root = new URL("../../../../", import.meta.url).pathname;
-const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
 const shippedCatalog = readFileSync(join(root, "skills/agent-orchestration/catalog.yaml"), "utf8");
 // Before the shipped indexes go stale.
 const env = (dir: string): Record<string, string> => ({
@@ -29,11 +28,10 @@ function compare(local: string | undefined, args: string[] = [], assets = ""): R
     const argv = ["--assets", "a.yaml", ...args];
     const port = runOpsCommand("check", argv, { cwd: dir, env: env(dir) });
     if (port.status === "defer") return port;
-    const run = spawnSync("python3", ["-I", orch, "check", ...argv], {
+    const run = runOrchPython(["check", ...argv], {
       cwd: dir,
       env: { ...env(dir), _AO_HANDED_OFF: "1" },
-      encoding: "utf8",
-      timeout: 30_000,
+      timeoutMs: 30_000,
     });
     assert.deepEqual(
       port,
@@ -189,11 +187,10 @@ await test("local catalog beside a path that goes through a link", () => {
     writeFileSync(join(dir, "catalog.local.yaml"), models(model("acme-one")));
     const argv = ["--assets", "link/../a.yaml"];
     const port = runOpsCommand("check", argv, { cwd: dir, env: env(dir) });
-    const run = spawnSync("python3", ["-I", orch, "check", ...argv], {
+    const run = runOrchPython(["check", ...argv], {
       cwd: dir,
       env: { ...env(dir), _AO_HANDED_OFF: "1" },
-      encoding: "utf8",
-      timeout: 30_000,
+      timeoutMs: 30_000,
     });
     assert.ok(port.status === "handled" && port.stdout === run.stdout, JSON.stringify(port));
   } finally {

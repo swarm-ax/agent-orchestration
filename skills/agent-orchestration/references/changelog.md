@@ -1,5 +1,19 @@
 # Orchestrator changelog
 
+## 0.150.0
+
+- Answer `land-check` and `review-round` natively for assets with per-harness provider `aliases`.
+- Port the board's issue flow reading and formatting to the engine; live forge fetches still run in Python.
+- Native reviewer `select` counts adjudicated review rounds instead of handing the call to Python; refused or malformed adjudication evidence still goes to Python.
+- Answer `launch SPEC --print-brief` natively for spec problems, a missing harness and a spec without `brief_inputs`, writing nothing; compiled briefs still go to Python.
+- With `AO_ENGINE_FINGERPRINT` set, `scripts/orch install` can look up the signed engine from an installed skill, without a repository checkout.
+- Pin the verified engine 0.149.2 binaries and Node 26 bundle.
+- Answer `board` natively for plans that name a repository, showing their issue flow lines as Python does (#618).
+- Port dispatch-check passes with a valid gate index to the TypeScript engine and revalidate the index before binding the receipt (#618).
+- The native `dispatch-check` now answers, instead of falling back to Python, for a ref that names no number and is no plain label (for example `123-my-task`), when no paused plan spells it.
+- Serialize `report` duplicate checks in Python (`orch_ledger_writes.py`) on `.write.lock.sqlite` using `("event", "repo", "ref")` dedup keys so concurrent Python and TypeScript `report` calls never emit duplicate rows or notifications.
+- Add `orch worktrees ownership` to export fail-closed worktree ownership snapshots from plans, ledger entries, and an optional session export.
+
 ## 0.149.2
 
 - Add parity helpers for board friction signals and backlog observation notes.

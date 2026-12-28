@@ -272,12 +272,6 @@ const adversarial: Spec[] = [
     python: "conversation state unreadable",
   },
   {
-    name: "issue flow of a plan repository",
-    plans: { "r.md": plan([row("r1", "pending")], "Repo: acme/widgets") },
-    defers: "issue flow needs Python",
-    python: "\nissue flow github.com/acme/widgets",
-  },
-  {
     name: "issue flow of the default repository",
     assets: "preferences: {board: {default_repo: acme/widgets}}\n",
     defers: "board.default_repo needs Python",

@@ -651,12 +651,13 @@ EOF
   return 1
 }
 
-# Ask fingerprint.ts for the signed engine of this folder: 0 sets answer, 3 means
-# that there is no answer, any other status that the answer was rejected.
+# Ask engine-resolver.mjs (built from fingerprint.ts) for the signed engine of this
+# folder: 0 sets answer, 3 means that there is no answer, any other status that the
+# answer was rejected.
 resolve_rows() {
   skill_identity || return 3
-  resolver=$root/engine/src/installer/fingerprint.ts
-  "$checkout" && [ -f "$resolver" ] || return 3
+  resolver=$scripts/engine-resolver.mjs
+  [ -f "$resolver" ] || return 3
   node_major=$(node --version 2>/dev/null) || return 3
   node_major=${node_major#v}
   [ "${node_major%%.*}" -ge 24 ] 2>/dev/null || return 3
@@ -696,6 +697,8 @@ RELEASED='check item log snapshot'
 ENGINE_ONLY='discover review-pack'
 
 engine_only_fail() {
+  [ "$engine_command" != worktrees ] ||
+    manual 'worktrees ownership requires the TypeScript engine; enable the engine and retry'
   if [ "$engine_command" = review-pack ]; then
     case $1 in
       pin)
@@ -744,6 +747,7 @@ skill_dispatch() {
   if [ -n "${1:-}" ] && [ -n "$ENGINE_ONLY" ]; then
     case $1 in *' '*) ;; *) case " $ENGINE_ONLY " in *" $1 "*) engine_only=true ;; esac ;; esac
   fi
+  if [ "${1:-}:${2:-}" = worktrees:ownership ]; then engine_only=true; fi
   if "$engine_only"; then
     unset _AO_RELEASED
     engine_command=$1

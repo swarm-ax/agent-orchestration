@@ -135,7 +135,7 @@ for (const local of [false, true]) {
 for (const [name, assets, catalog] of [
   ["provider aliases", "providers: [{id: pool, aliases: [invalid alias]}]"],
   ["harnesses", "harnesses: {codex: {}}"],
-  ["map aliases", "providers: [{id: pool, aliases: {codex: alias}}]"],
+  ["invalid map aliases", "providers: [{id: pool, aliases: {codex: 5}}]"],
   ["invalid catalog", "", "[invalid]"],
   ["worktree retirement", "preferences: {worktrees: {retire: auto}}"],
 ] as const) {

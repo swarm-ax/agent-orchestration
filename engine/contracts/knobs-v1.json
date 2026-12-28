@@ -206,6 +206,7 @@
     "workspace.branch_prefix",
     "workspace.pr_commands",
     "workspace.root",
+    "worktree_advisory_path",
     "worktrees.advise_over",
     "worktrees.min_idle_hours",
     "worktrees.retire"

@@ -8,7 +8,7 @@ const SLICE_A = new Set<string>(SLICE_A_COMMANDS);
 const SLICE_B = new Set<string>(SLICE_B_COMMANDS);
 const SLICE_C = new Set<string>(SLICE_C_COMMANDS);
 
-async function load(command?: string): Promise<Dispatch> {
+async function slices(command?: string): Promise<Dispatch> {
   if (command !== undefined && SLICE_A.has(command)) {
     const a = await import("./slice-a.ts");
     return (cmd, argv, ctx) => a.dispatchSliceA(cmd, argv, ctx);
@@ -30,6 +30,14 @@ async function load(command?: string): Promise<Dispatch> {
     if (SLICE_A.has(cmd)) return a.dispatchSliceA(cmd, argv, ctx);
     return SLICE_B.has(cmd) ? b.dispatchSliceB(cmd, argv, ctx) : c.dispatchSliceC(cmd, argv, ctx);
   };
+}
+
+/** Node only: the native compiler cannot pass the receipt lock's descriptor to `flock`. */
+async function load(command?: string, argv: readonly string[] = []): Promise<Dispatch> {
+  const plain = await slices(command);
+  if (!argv.some((arg) => arg.split("=")[0] === "--idempotency-key")) return plain;
+  const { runKeyed } = await import("./keyed-cli.ts");
+  return (cmd, args, ctx) => runKeyed(cmd, args, plain, ctx) ?? plain(cmd, args, ctx);
 }
 
 /** Fallback lineage bridge when `review-round` defers to Python (#617). Node only: it needs SQLite. */

@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
-import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { RoutingEnv } from "../../src/commands-routing/entry.ts";
 import { tryLoadAssetsMap } from "../../src/host/discovery-guard.ts";
 import { buildDiscoveryCache, writeDiscoveryCache } from "../../src/host/discovery.ts";
 import { prepareBridgeArgv } from "../../src/slice-router/bridge-discovery.ts";
 import { resetWrite } from "../../src/slice-router/wrote.ts";
+import { runOrchPython, type OrchRun } from "../python-oracle-worker.ts";
 export const jsonLine = (row: Record<string, unknown>): string => `${JSON.stringify(row)}\n`;
 export const provenRound = (
   at: number,
@@ -34,6 +34,7 @@ export const provenRound = (
   ...extra,
 });
 
+type RoutingEnv = import("../../src/commands-routing/entry.ts").RoutingEnv;
 export type Box = { root: string; work: string; ledger: string; env: RoutingEnv };
 export function createBox(setup: { rawLedger: string }): Box {
   const root = mkdtempSync(join(tmpdir(), "select-journal-"));
@@ -102,16 +103,14 @@ export function fixture(run: (box: Box, cache: string) => void, capped = false):
   }
 }
 
-const orch = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
-export function pythonSelect(b: Box, args: string[], bridge = false): SpawnSyncReturns<string> {
+export function pythonSelect(b: Box, args: string[], bridge = false): OrchRun {
   const command = ["select", ...args];
   const prepared = bridge ? prepareBridgeArgv(command, { env: b.env.env, cwd: b.work }) : undefined;
   if (prepared) assert.equal(prepared.status, "run");
-  const r = spawnSync("python3", ["-I", "-B", orch, ...(prepared?.argv ?? command)], {
+  const r = runOrchPython(prepared?.argv ?? command, {
     cwd: b.work,
     env: b.env.env,
-    encoding: "utf8",
-    timeout: 60000,
+    timeoutMs: 60_000,
   });
   assert.ifError(r.error);
   return r;

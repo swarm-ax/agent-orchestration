@@ -190,7 +190,7 @@ export function nodeCompositorPorts(
       const inputs = [ap];
       if (state !== undefined && state !== "") inputs.push(exp(state));
       verifyInputs = nr.watchInputs(dirOf(a), inputs, o.env, ld.named(a, "target"));
-      const [as, lr] = [rh.readAssetsFile(ap, true), files.realpath(lp)];
+      const [as, lr] = [nf.seen(rh.readAssetsFile(ap, true), o.env), files.realpath(lp)];
       nf.checkGlobalPools(as.map);
       const env: Env = Object.assign({}, envO, { out: emit, assets: as.map });
       const owners = nr.validatedOwners(as.map);

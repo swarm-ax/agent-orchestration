@@ -219,7 +219,6 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_native_coverage_workflow.py", "src/config.ts"),
             ("tests/test_native_coverage_workflow.py", "tooling/native-build.ts"),
             ("tests/test_validation_key.py", "src/changed.ts"),
-            ("tests/test_skill_launcher_fingerprint.py", "src/installer/fingerprint.ts"),
             ("tests/test_slice3b2_lineage_ratchet.py", "src"),
             ("tools/repo_checks.py", "src"),
             ("tools/repo.py", "npm/packages.json"),
@@ -227,6 +226,10 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_repo_pr_guards.py", "src/new.ts"),
             ("tests/test_repo_pr_guards.py", "src/new.test.ts"),
             ("tests/test_repo_pr_guards.py", "src/fixtures/data.ts"),
+            ("tests/test_repo_pr_guards.py", "src/commands/ops/check-prefs.ts"),
+            ("tests/test_repo_pr_guards.py", "src/example.test.ts"),
+            ("tests/test_repo_pr_guards.py", "src/reader.ts"),
+            ("tools/repo_markdown.py", "src"),
             ("tools/repo_self_test.py", "src/sample.process.test.ts"),
             ("tools/repo_self_test.py", "src/sample.test.ts"),
         }
@@ -659,7 +662,7 @@ class ValidationReuseWiring(unittest.TestCase):
         self.assertEqual(
             concurrency,
             "  group: ${{ github.workflow }}-${{ github.event_name }}-"
-            "${{ github.event.pull_request.number || github.ref }}\n"
+            "${{ inputs.head_sha || github.event.pull_request.number || github.ref }}\n"
             "  cancel-in-progress: true",
         )
         body = workflow.split("\n  validate:\n", 1)[1]

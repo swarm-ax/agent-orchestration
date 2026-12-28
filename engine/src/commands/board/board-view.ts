@@ -1,6 +1,6 @@
 // The text report of `board_cmd` over a plans folder that holds plans, including `--mine` and
-// `--ack-version`. Nudge offers, issue flow and whatever needs the ledger, the forge,
-// publishing or an unported reader defer.
+// `--ack-version`. Nudge offers and whatever needs the ledger, the forge, publishing or an
+// unported reader defer.
 import { join, resolve } from "node:path";
 
 import {
@@ -155,6 +155,7 @@ export function planBoard(
   owner?: OwnerOpts,
   children?: Children,
   page?: RenderPage,
+  flow?: Flow,
 ): SelectionResult {
   const vars = env.env ?? process.env;
   checkBoardCaller(vars, parsed);
@@ -177,13 +178,24 @@ export function planBoard(
       (plan) => plan.span && !plan.closed && (owner === undefined || plan.owner === owner.mine),
     )
     .map((plan) => status(ctx, plan, join(pdir, plan.slug + ".md")));
-  if (views.some((view) => view.plan.hasRepo)) deferNow("issue flow needs Python");
   if (views.some((view) => view.stale && view.plan.owner !== null))
     deferNow("nudge offers need Python");
   const health = children?.(all, folded, nowIso) ?? { lines: [], action: null };
-  if (owner?.priorityEnabled === true && views.some((v) => hasQualifiedRef(v.rows)))
+  const flowed =
+    flow?.(
+      views.map((view) => view.plan),
+      now,
+    ) ?? [];
+  // A plan repository qualifies bare `#N` refs, which the ranking then reads.
+  const ranks = (rows: readonly Row[]) =>
+    hasQualifiedRef(rows) ||
+    (flowed.length > 0 && rows.some((row) => row.group !== "done" && row.ref.includes("#")));
+  if (owner?.priorityEnabled === true && views.some((view) => ranks(view.rows)))
     deferNow("backlog ranking needs Python");
-  return report(ctx, pdir, vars, all, views, advisory, owner, health);
+  return report(ctx, pdir, vars, all, views, advisory, owner, {
+    lines: [...flowed, ...health.lines],
+    action: health.action,
+  });
 }
 
 type Counts = {
@@ -196,6 +208,8 @@ type Counts = {
   advice: string | null;
 };
 type Health = { lines: readonly string[]; action: string | null };
+/** The issue flow lines of the listed plans, `now` in seconds. */
+export type Flow = (plans: readonly Plan[], now: number) => readonly string[];
 export type Children = (
   plans: readonly Plan[],
   folded: StatePrefixes | undefined,

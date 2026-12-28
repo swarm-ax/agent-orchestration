@@ -64,6 +64,8 @@ class Workflow:
                 value = self.run_step(workflow, job_name, found[1])[found[2]]
             elif found := re.fullmatch(r"needs\.([\w-]+)\.outputs\.(\w+)", term):
                 value = self.resolve(workflow, found[1], job(workflow, found[1])[1][found[2]])
+            elif term == "inputs.base_sha":
+                value = self.payload.get("inputs", {}).get("base_sha", "")
             else:
                 self.test.assertTrue(term.startswith("github.event."), term)
                 value = self.payload
@@ -135,6 +137,16 @@ class MergeRefBase(unittest.TestCase):
                     self.assertEqual(workflow.place(name, job_name, step, variable),
                                      original.resolve(name, job_name, expression))
 
+    def test_batch_input_wins_over_the_callers_event_base(self):
+        root, *_ = self.merge_ref()
+        for event, payload in (("workflow_dispatch", {}), ("schedule", {}), ("push", {"before": "b" * 40}),
+                               ("pull_request_target", {"pull_request": {"base": {"sha": "b" * 40}}})):
+            workflow = Workflow(self, root, event, payload | {"inputs": {"base_sha": "c" * 40}})
+            for name, job_name, step, variable, expression in PLACES:
+                if expression != PR_ONLY:
+                    with self.subTest(event=event, workflow=name, job=job_name, step=step):
+                        self.assertEqual(workflow.place(name, job_name, step, variable), "c" * 40)
+
     def test_check_pr_uses_diff_base_computed_before_it(self):
         text = (ROOT / ".github/workflows/validate.yml").read_text(encoding="utf-8")
         body = re.split(r"\n  [\w-]+:\n", text.split("\n  validate:\n", 1)[1], maxsplit=1)[0]
@@ -143,7 +155,8 @@ class MergeRefBase(unittest.TestCase):
         self.assertLess(diff_pos, check_pr_pos)
         steps, _ = job("validate", "validate")
         diff_step = steps["diff-base"]
-        self.assertIn("if: github.event_name == 'pull_request' || github.event_name == 'merge_group'\n", diff_step)
+        self.assertIn("if: github.event_name == 'pull_request' || github.event_name == 'merge_group' "
+                      "|| inputs.base_sha != ''\n", diff_step)
         self.assertNotIn("METADATA_ONLY", diff_step)
         check_pr_step = steps["Check required sections in skill PR bodies"]
         self.assertEqual(step_env(check_pr_step).get("PR_BASE"), "steps.diff-base.outputs.sha")

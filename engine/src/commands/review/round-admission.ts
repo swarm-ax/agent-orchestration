@@ -51,14 +51,14 @@ function checkOptions(raw: string | undefined) {
 }
 
 const decoder = () => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-function load(journal: ReadJournal, path: string) {
+function load(journal: ReadJournal, path: string, env: h.Env, named: unknown) {
   const file = journal.readFile(path);
   if (file.kind === "dangling") return h.defer("unreadable assets");
   const text = file.kind === "file" ? decoder().decode(file.bytes) : "";
   const parsed = ad.parseAssets(text, path);
   if (!parsed.ok) return h.defer("invalid assets");
-  const map = parsed.assets;
-  if (map.has("harnesses")) h.defer("harness overlays");
+  if (parsed.assets.has("harnesses")) h.defer("harness overlays");
+  const map = ad.harnessAliases(parsed.assets, env, named);
   const transfers = ad.preference(map, "review.repo_transfers");
   if (transfers !== undefined && (!(transfers instanceof Map) || transfers.size !== 0))
     h.defer("repo_transfers needs Python");
@@ -287,7 +287,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
   const journal = createReadJournal();
   const ap = resolve(cwd, h.named(a.assets) ?? ad.assetsPath(env, env.HOME ?? ""));
   const path = resolve(cwd, h.named(a.ledger) ?? join(dirname(ap), "ledger.jsonl"));
-  const assets = load(journal, ap);
+  const assets = load(journal, ap, env, a.current_harness);
   if (statSync(dirname(path), { throwIfNoEntry: false })?.isDirectory() !== true)
     h.defer("missing review ledger directory");
   const aliases = ad.repoAliases(assets.map);

@@ -8,6 +8,33 @@ import { ageMicros } from "./timestamp.ts";
 type Backlog = ReturnType<typeof loadBacklog>;
 type RankedItem = Finished<Item>;
 
+type LineItem = {
+  ref: Readonly<IssueKey>;
+  qualified: string;
+  staleState: string;
+  issueReach: string;
+  signatures: ReadonlySet<string>;
+  occurrences: number;
+  lastSeen: string | null;
+  windowCount: number;
+  recurrence: number;
+  reasons: readonly string[];
+};
+
+export function backlogLine(item: LineItem, quiet: boolean): string {
+  let label = `#${item.ref[1]}: ` + (item.staleState ? "unverified, " : "");
+  if (quiet) label += "quiet, ";
+  if (item.issueReach === "skill") label += "skill reach, ";
+  if (
+    item.signatures.size > 0 &&
+    item.occurrences !== 0 &&
+    item.lastSeen !== null &&
+    item.lastSeen !== ""
+  )
+    return `${label}${item.windowCount} occurrence(s), decay ${decayText(item.recurrence)}, last seen ${item.lastSeen} | https://github.com/${item.qualified}/issues/${item.ref[1]}`;
+  return label + (item.reasons.length ? item.reasons.join(", ") : "no ranking signals");
+}
+
 function capped(lines: string[], limit: number, full: boolean): string[] {
   return full || lines.length <= limit
     ? lines

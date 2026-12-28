@@ -152,16 +152,6 @@ export function entryCheck(
     const read = !rev.isTelemetry(r.event) && r.event !== "friction";
     if (raw !== undefined && r.ref === ref && read && !own)
       defer("flattened review-only forge ref");
-    if (raw !== undefined && r.ref === raw && r.event === "review-round") {
-      if (
-        r.base !== base ||
-        r.head !== head ||
-        rev.truthy(r.delta_from) ||
-        r.resolves !== undefined
-      )
-        defer("cross-range review-only forge ref");
-      if (r.cap_decision === "land") rev.identifiedReviewRun(r);
-    }
     if (foreignNumber(r, sp, git)) return;
     if (possiblePlan(r, p, base)) defer("local plan");
     const check = checkIdentity(r, sp, () => {
@@ -333,7 +323,8 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
     tr.revalidatedChainState() ?? (Array.isArray(v) ? (v as unknown as CS) : null);
   const m0 = { exec: rc.exec, runCheck: f.nodeRunCheck, tree: f.nodeTempTree, clock, out: em };
   const mr = f.mergedResult({ ...m0, env: o.env, cwd: o.cwd, probe: o.probe ?? f.probeGh });
-  const p0 = { ...p, parsed, assets, harness: ld.optStr(a, "current_harness") ?? null };
+  const harness = ld.effectiveHarness(o.env, a["current_harness"]);
+  const p0 = { ...p, parsed, assets, harness };
   const policy = { ...p0, ledgerPath: lp, now: nowOf(p.now), targetPolicy: parsed };
   const { rows, ready, available, disclosureRows } = ev;
   const e1 = { rows, ready, chain, available, disclosureRows };

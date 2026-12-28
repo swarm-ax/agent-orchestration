@@ -67,20 +67,24 @@ function issueOf(node: PyObject): PyObject {
   const labels = node.has("labels") ? dict(node.get("labels")) : new Map<string, PyJson>();
   const names = labels.has("nodes") ? items(member(labels, "nodes")) : [];
   const state = member(node, "state");
-  return new Map<string, PyJson>([
-    ["created_at", member(node, "createdAt")],
-    ["closed_at", node.get("closedAt") ?? null],
-    ["state", typeof state === "string" ? state.toLowerCase() : bad()],
-    ["body", node.get("body") ?? null],
-    ["labels", names.map((label) => member(dict(label), "name"))],
-  ]);
+  const issue = new Map<string, PyJson>();
+  issue.set("created_at", member(node, "createdAt"));
+  issue.set("closed_at", node.get("closedAt") ?? null);
+  issue.set("state", typeof state === "string" ? state.toLowerCase() : bad());
+  issue.set("body", node.get("body") ?? null);
+  issue.set(
+    "labels",
+    names.map((label) => member(dict(label), "name")),
+  );
+  return issue;
 }
 
 type Page = { more: boolean; total: PyJson };
 
 function readPage(page: PyJson, issues: Map<string, PyObject>): Page {
-  if (pyTruthy(dict(page).get("errors"))) bad();
-  const data = dict(member(dict(page), "data"));
+  const body = dict(page);
+  if (pyTruthy(body.get("errors"))) bad();
+  const data = dict(member(body, "data"));
   const search = dict(member(data, "search"));
   const count = num(member(search, "issueCount"));
   if (!(count >= 0 && count <= 1000)) bad();

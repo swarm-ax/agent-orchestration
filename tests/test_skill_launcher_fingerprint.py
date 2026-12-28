@@ -41,9 +41,7 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
         sha = hashlib.sha256(self.signed.read_bytes()).hexdigest()
         self.rows = f"1.2.3 {base.TARGET} {sha} {SOURCE_HASH}"
         self.record = self.cache / f"identity-{self.identity}"
-        self.resolver = self.checkout / "engine/src/installer/fingerprint.ts"
-        self.resolver.parent.mkdir(parents=True)
-        self.resolver.touch()
+        self.resolver = skill / "scripts/engine-resolver.mjs"
         self.write(
             "node",
             '[ "$1" != --version ] || { echo "${NODE_VERSION:-v24.0.0}"; exit 0; }\n'
@@ -116,14 +114,35 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
                     self.assertEqual((call.returncode, call.stdout), (0, "signed probe a b\n"), call.stderr)
                 self.assertEqual((len(self.lines("asked")), len(self.lines("log"))), (1, 1))
 
+    def test_an_installed_skill_without_a_checkout_asks_its_own_resolver(self):
+        installed = self.root / "installed skill"
+        self.skill.rename(installed)
+        shutil.rmtree(self.checkout)
+        entry = installed / "scripts/orch"
+        result = self.run_orch("install", entry=entry, AO_ENGINE_FINGERPRINT="require")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.lines("asked"), [f"{installed}/scripts/engine-resolver.mjs {installed} {self.identity}"]
+        )
+        call = self.run_orch("probe", entry=entry, AO_ENGINE_FINGERPRINT="1")
+        self.assertEqual((call.returncode, call.stdout), (0, "signed probe\n"), call.stderr)
+
+    def test_the_shipped_resolver_is_the_pinned_build(self):
+        shipped = (base.SKILL / "scripts/engine-resolver.mjs").read_bytes()
+        pin = (base.ROOT / "engine/src/installer/engine-resolver.sha256").read_text()
+        action = "action: run node tooling/build-resolver-bundle.ts in engine/ and commit both files"
+        self.assertEqual(hashlib.sha256(shipped).hexdigest() + "\n", pin, action)
+
     def test_no_answer_falls_back_to_engine_txt_unless_required(self):
         cases = {
             "no answer": {"ANSWER": "3"},
             "old node": {"NODE_VERSION": "v22.1.0"},
-            "no resolver": {"entry": self.bundled},
+            "no resolver": {},
         }
         for name, change in cases.items():
             with self.subTest(name):
+                if name == "no resolver":
+                    self.resolver.unlink()
                 shutil.rmtree(self.cache, ignore_errors=True)
                 (self.root / "log").unlink(missing_ok=True)
                 required = self.run_orch("install", AO_ENGINE_FINGERPRINT="require", **change)

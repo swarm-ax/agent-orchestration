@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   lstatSync,
@@ -14,6 +13,7 @@ import { join } from "node:path";
 import process from "node:process";
 import test, { after } from "node:test";
 
+import { runOrchPython } from "../../tooling/python-oracle-worker.ts";
 import {
   SLICE_A_COMMANDS,
   SLICE_B_COMMANDS,
@@ -52,10 +52,6 @@ import {
 const here = new URL("./", import.meta.url).pathname;
 const root = join(here, "../../../");
 const oracle = process.env.ORCH_BIN ?? "";
-const orch =
-  oracle !== ""
-    ? { file: oracle, lead: [] as string[] }
-    : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
 
 type Form = {
   args: string[];
@@ -142,12 +138,13 @@ function port(command: string, argv: string[]): SliceCResult {
 function python(command: string, argv: string[], freshHost: boolean): Run {
   build(freshHost);
   return observe(box, work, env.PATH ?? "", [command, ...argv], () => {
-    const done = spawnSync(orch.file, [...orch.lead, command, ...argv], {
+    const done = runOrchPython([command, ...argv], {
       cwd: work,
-      encoding: "utf8",
       input: "",
-      timeout: 60_000,
       env: { ...env, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
+      timeoutMs: 60_000,
+      isolated: false,
+      oracle,
     });
     return { code: done.status, stdout: done.stdout, stderr: done.stderr };
   });

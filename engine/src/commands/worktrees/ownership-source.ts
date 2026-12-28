@@ -1,0 +1,100 @@
+import { closeSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute } from "node:path";
+
+import { preference, type AssetsLoad } from "../../core/assets.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { defaultStatePrefixes, type StatePrefixes } from "../../plan-catalog/states.ts";
+import { openSegment } from "../ledger/reader.ts";
+import { validPrefixes } from "../plans/state-prefixes.ts";
+
+export type Row = Record<string, unknown>;
+type PR = { forge: string; repo: string; id: string | number; head_sha: string };
+export type Claim = { owner_ref: string; state: "active" | "clear" } & (
+  | { path: string }
+  | { admin_dir: string }
+  | { branch: string }
+  | { pr: PR }
+);
+export function object(value: unknown): Row {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new Error("expected an ownership object");
+  return value as Row;
+}
+
+export const text = (value: unknown): value is string =>
+  typeof value === "string" &&
+  value.trim() !== "" &&
+  !pythonRegex(String.raw`[\0\r\n]`, "u").test(value);
+export function bytes(path: string): Buffer {
+  const segment = openSegment(path, () => {
+    throw new Error("ownership file unreadable");
+  });
+  if (!segment) throw new Error("ownership file missing");
+  try {
+    return readFileSync(segment.fd);
+  } finally {
+    closeSync(segment.fd);
+  }
+}
+function prClaim(value: unknown, repo: string): PR {
+  const { forge, repo: named, id, head_sha } = object(value);
+  if (
+    !text(forge) ||
+    !text(named) ||
+    named.toLowerCase() !== repo.toLowerCase() ||
+    !(text(id) || (typeof id === "number" && Number.isSafeInteger(id) && id > 0)) ||
+    !text(head_sha) ||
+    !pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?$`, "iu").test(head_sha)
+  )
+    throw new Error("invalid ownership PR");
+  return { forge, repo, id, head_sha };
+}
+function canonicalPath(path: unknown, gone: boolean): string | undefined {
+  if (!text(path) || !isAbsolute(path)) throw new Error("invalid ownership path");
+  try {
+    const resolved = realpathSync(path);
+    if (!text(resolved)) throw new Error("invalid canonical path");
+    return resolved;
+  } catch (error) {
+    if (gone && (error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+const branchRef = pythonRegex(
+  String.raw`^refs/heads/(?![/.])(?!.*(?:/\.|\.\.|@\{|//|\.lock(?:/|$)))[^\x00-\x20\x7f~^:?*\[\\]+(?<![./])\Z`,
+);
+export function locators(
+  row: Row,
+  owner_ref: string,
+  state: "active" | "clear",
+  repo: string,
+): Claim[] {
+  const claims: Claim[] = [];
+  for (const key of ["path", "admin_dir"] as const) {
+    if (row[key] === undefined) continue;
+    const path = canonicalPath(row[key], state === "clear");
+    if (path !== undefined)
+      claims.push(
+        key === "path" ? { owner_ref, state, path } : { owner_ref, state, admin_dir: path },
+      );
+  }
+  if (row.branch !== undefined) {
+    if (!text(row.branch)) throw new Error("invalid ownership branch");
+    const branch = row.branch.startsWith("refs/heads/") ? row.branch : "refs/heads/" + row.branch;
+    if (!branchRef.test(branch)) throw new Error("invalid ownership branch");
+    claims.push({ owner_ref, state, branch });
+  }
+  if (row.pr !== undefined) claims.push({ owner_ref, state, pr: prClaim(row.pr, repo) });
+  if (state === "active" && claims.length === 0) throw new Error("no verified ownership locator");
+  return claims;
+}
+
+export function planPrefixes(config: AssetsLoad): StatePrefixes {
+  if (!config.ok) throw new Error("unreadable assets");
+  const configured = preference(config.assets, "board.state_prefixes");
+  if (configured === undefined) return defaultStatePrefixes;
+  const prefixes = validPrefixes(configured);
+  if (prefixes === undefined) throw new Error("invalid plan state prefixes");
+  return prefixes;
+}

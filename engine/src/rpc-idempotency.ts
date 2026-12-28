@@ -2,13 +2,13 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
-import { admitAssetsMapping } from "./commands/assets/admit.ts";
 import { parseKeyedArgs, type KeyedArgs } from "./commands/rpc-key-args.ts";
-import { assetsPath, preference } from "./core/assets.ts";
+import { assetsPath } from "./core/assets.ts";
+import { durability, physical } from "./idempotency-durable.ts";
 import { encode, fileFlock } from "./idempotency-store.ts";
 import { pythonRegex } from "./parity/regex.ts";
 import { dispatchSliceC } from "./slice-router/entry.ts";
-import { resetWrite, writeGuard, writeTarget } from "./slice-router/wrote.ts";
+import { recordedOutputs, resetWrite, writeGuard, writeTarget } from "./slice-router/wrote.ts";
 
 export { encode };
 
@@ -25,21 +25,26 @@ export function directory(cwd: unknown): string | undefined {
 }
 
 type Caller = { cwd: string; env: NodeJS.ProcessEnv };
+type Dispatched =
+  | { status: "handled"; exitCode: number; stdout: string; stderr: string }
+  | { status: "defer"; reason: string };
+/** Runs the handler with the environment that names the selected assets. */
+export type KeyedRun = (command: string, args: readonly string[], caller: Caller) => Dispatched;
 export const keyedCommands: ReadonlySet<string> = new Set(["log", "item"]);
 export const validKey = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,128}\Z`);
 const retention = pythonRegex(String.raw`^[1-9][0-9]{0,5}\Z`);
 const hint = "use a new --idempotency-key after addressing this result";
-function capture(command: string, parsed: KeyedArgs, caller: Caller, ledger: string) {
+function capture(
+  command: string,
+  parsed: KeyedArgs,
+  caller: Caller,
+  ledger: string,
+  run: KeyedRun,
+) {
   const args = parsed.clean;
   resetWrite();
   try {
-    const route = {
-      env: caller.env,
-      assets: { preferences: { runtime: { engine: "ts" } } },
-      nativeAvailable: false,
-      nodeAvailable: true,
-    };
-    const answer = parsed.refusal ?? dispatchSliceC(command, args, { cwd: caller.cwd, route });
+    const answer = parsed.refusal ?? run(command, args, caller);
     if (answer.status === "defer") return;
     const { exitCode: status, stdout, stderr } = answer;
     if (status === 0 && command === "item") {
@@ -51,7 +56,10 @@ function capture(command: string, parsed: KeyedArgs, caller: Caller, ledger: str
         files: [{ path, transient: false }],
       };
     }
-    if (status === 0) return { result: { status, stdout, stderr }, streams: [ledger], files: [] };
+    if (status === 0) {
+      const files = recordedOutputs().map((path) => ({ path, transient: false }));
+      return { result: { status, stdout, stderr }, streams: [ledger], files };
+    }
     if (writeGuard([command, ...args]) !== undefined) return;
     const lines = stdout.replaceAll(pythonRegex(String.raw`\n+\Z`, "g"), "").split("\n");
     const last = lines.at(-1) ?? "";
@@ -63,12 +71,6 @@ function capture(command: string, parsed: KeyedArgs, caller: Caller, ledger: str
   } finally {
     resetWrite();
   }
-}
-function physical(path: string): string {
-  if (fs.lstatSync(path, { throwIfNoEntry: false }) !== undefined)
-    return fs.realpathSync.native(path);
-  const parent = dirname(path);
-  return parent === path ? path : join(physical(parent), path.slice(parent.length));
 }
 function unsafePath(path: unknown) {
   return (
@@ -86,17 +88,49 @@ export function validFrictionPrefix(argv: string[], env: NodeJS.ProcessEnv): boo
   }
 }
 
+/**
+ * Whether this call syncs its own writes under `durability: on`; `undefined` leaves it to Python. An
+ * RPC worker shares the daemon group's syncs, so only the direct CLI does.
+ */
+function syncsAlone(assets: string, fallback: string, cli: boolean): boolean | undefined {
+  let durable = false;
+  for (const path of new Set([assets, fallback])) {
+    if (!fs.existsSync(path)) continue;
+    const info = fs.statSync(path);
+    if (!info.isFile() || info.size > 1048576) return undefined;
+    // Python's CLI reads durability from the default assets, not from --assets.
+    if (cli && path !== fallback) continue;
+    const setting = durability(path);
+    if (cli && setting === "on") durable = true;
+    else if (setting !== "off") return undefined;
+  }
+  return durable;
+}
+
+const runSliceC: KeyedRun = (command, args, { cwd, env }) => {
+  const assets = { preferences: { runtime: { engine: "ts" } } };
+  const route = { env, assets, nativeAvailable: false, nodeAvailable: true };
+  return dispatchSliceC(command, args, { cwd, route });
+};
+
+/** `cli` is the direct CLI's own dispatch; without it the call comes from an RPC worker. */
 export function keyedMutation(
   command: string,
   argv: string[],
   caller: Caller,
   key: string,
+  cli?: KeyedRun,
 ): ReturnType<typeof fileFlock> {
   try {
     const parsed = parseKeyedArgs(command, argv, caller.env);
     const home = caller.env.HOME;
     if (!parsed || home === undefined || !isAbsolute(home)) return;
-    if (!validKey.test(key)) return { code: -32000 };
+    if (!validKey.test(key))
+      return {
+        code: -32000,
+        message:
+          "pass a 1\u2013128 character --idempotency-key using letters, digits, '.', '_', ':' or '-'",
+      };
 
     const raw = assetsPath(caller.env, home);
     if ([raw, parsed.ns.assets].some(unsafePath)) return;
@@ -106,16 +140,8 @@ export function keyedMutation(
     // The item handler sees the selected assets as its default and cannot carry
     // a different --assets path into the follow-up command saved in the receipt.
     if (command === "item" && assets !== fallback) return;
-    for (const path of new Set([assets, fallback])) {
-      if (!fs.existsSync(path)) continue;
-      const info = fs.statSync(path);
-      if (!info.isFile() || info.size > 1048576) return;
-      const text = fs.readFileSync(path, "utf8");
-      if (text.includes("durability")) {
-        const setting = preference(admitAssetsMapping(text), "daemon.durability");
-        if (setting !== undefined && setting !== "off") return;
-      }
-    }
+    const durable = syncsAlone(assets, fallback, cli !== undefined);
+    if (durable === undefined) return;
     const root = join(dirname(physical(assets)), ".idempotency");
     const ledger = physical(join(dirname(assets), "ledger.jsonl"));
     const sorted = Object.fromEntries(
@@ -126,9 +152,18 @@ export function keyedMutation(
       .digest("hex");
     const days = caller.env.AO_IDEMPOTENCY_RETENTION_DAYS ?? "7";
     const env = { ...caller.env, AGENT_ORCHESTRATION_ASSETS: assets };
-    if (!retention.test(days)) return { code: -32000 };
-    return fileFlock(root, key, Number(days), { ledger, fingerprint }, () =>
-      capture(command, parsed, { ...caller, env }, ledger),
+    if (!retention.test(days))
+      return {
+        code: -32000,
+        message: "set AO_IDEMPOTENCY_RETENTION_DAYS to a positive whole number of days and retry",
+      };
+    return fileFlock(
+      root,
+      key,
+      Number(days),
+      { fingerprint, ledger },
+      () => capture(command, parsed, { ...caller, env }, ledger, cli ?? runSliceC),
+      durable ? caller : undefined,
     );
   } catch {
     return undefined;

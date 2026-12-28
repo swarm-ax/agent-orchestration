@@ -1,6 +1,5 @@
 // Exercise the same argv (including Python's global prefix) and stderr as the fallback bridge.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import test from "node:test";
 
@@ -11,13 +10,13 @@ import {
   pythonSelect,
   taken,
 } from "../../tooling/parity/select-journal-fixture.ts";
+import { runOrchPython } from "../../tooling/python-oracle-worker.ts";
 import { tryLoadAssetsMap } from "../host/discovery-guard.ts";
 import { buildDiscoveryCache, discoveryCachePath, writeDiscoveryCache } from "../host/discovery.ts";
 import { prepareBridgeArgv } from "../slice-router/bridge-discovery.ts";
 import { writeGuard } from "../slice-router/wrote.ts";
 import { runSelect } from "./entry.ts";
 
-const orch = import.meta.dirname + "/../../../skills/agent-orchestration/scripts/orch.py";
 const role = ["--role", "implementer"];
 const args = [...role, "--complexity", "standard", "--risk", "low"];
 const item = [...args, "--ref", "github.com/acme/orchard#7"];
@@ -139,12 +138,7 @@ for (const harness of Object.keys(signals))
                   stderr: native.stderr,
                 })
               : undefined;
-          const p = spawnSync("python3", ["-I", orch, ...bridge.argv], {
-            cwd: b.work,
-            env,
-            encoding: "utf8",
-            timeout: 60000,
-          });
+          const p = runOrchPython(bridge.argv, { cwd: b.work, env, timeoutMs: 60_000 });
           assert.equal(p.status, spec.code);
           if (spec.reason !== undefined) return;
           assert.equal(native.kind, "handled", native.kind === "defer" ? native.reason : "");

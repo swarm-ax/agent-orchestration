@@ -49,7 +49,7 @@ class ValidateRouting(unittest.TestCase):
         self.assertEqual(
             concurrency,
             "  group: ${{ github.workflow }}-${{ github.event_name }}-"
-            "${{ github.event.pull_request.number || github.ref }}\n"
+            "${{ inputs.head_sha || github.event.pull_request.number || github.ref }}\n"
             "  cancel-in-progress: true",
         )
         body = text.split("\n  validate:\n", 1)[1]
