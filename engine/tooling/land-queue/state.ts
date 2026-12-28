@@ -15,8 +15,7 @@ type Sha = string | null;
 type Kind = "already-landed" | "resume-batch" | "base-moved";
 type Reconciled = { kind: Kind; wal: ActiveWal; retargetsToRestore?: WalPull[] };
 const BRANCH = /^land\/(?!.*(?:\.\.|\.lock$|\.$))[A-Za-z0-9][\w.-]*$/u;
-const isRecord = (value: unknown) =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+const isRecord = (v: unknown) => typeof v === "object" && v !== null && !Array.isArray(v);
 const isText = (value: unknown) => typeof value === "string" && value !== "";
 const isOptionalCount = (value: unknown) => value === undefined || isCount(value);
 const isPull = (pull: WalPull) =>
@@ -72,8 +71,7 @@ export function writeWalCas(repo: string, remote: string, wal: QueueWal, old: Sh
   const who = ["user.name=ao-land-queue", "user.email=ao-land-queue@users.noreply.github.com"];
   const args = ["commit-tree", "--no-gpg-sign", tree, "-m", "ao-land-queue state"];
   const commit = git(repo, [...who.flatMap((entry) => ["-c", entry]), ...args]);
-  const lease = `--force-with-lease=${REF}:${old ?? ""}`;
-  git(repo, ["push", lease, "--", remote, `${commit}:${REF}`]);
+  git(repo, ["push", `--force-with-lease=${REF}:${old ?? ""}`, "--", remote, `${commit}:${REF}`]);
   return commit;
 }
 export function clearWalCas(repo: string, remote: string, expected: string): void {
@@ -86,6 +84,5 @@ export function reconcileWal(repo: string, baseTipSha: string, wal: ActiveWal): 
   if (hasCommit(repo, wal.candidateSha) && isAncestor(repo, wal.candidateSha, baseTipSha))
     return { kind: "already-landed", wal };
   if (baseTipSha === wal.baseSha) return { kind: "resume-batch", wal };
-  const retargetsToRestore = wal.pulls.filter((pull) => pull.retargeted);
-  return { kind: "base-moved", wal, retargetsToRestore };
+  return { kind: "base-moved", wal, retargetsToRestore: wal.pulls.filter((p) => p.retargeted) };
 }

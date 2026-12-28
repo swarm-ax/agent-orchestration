@@ -99,6 +99,45 @@ void test("looks a run up before dispatching and never blindly re-dispatches", a
   );
 });
 
+void test("holds a second dispatch while a lost POST may still be indexing", async () => {
+  const t0 = Date.now();
+  let clock = t0;
+  let indexed: unknown[] = [];
+  let posts = 0;
+  const github = createGitHub({
+    repo: "o/r",
+    token: TOKEN,
+    now: () => clock,
+    transport: (_url, init) => {
+      if (init.method !== "POST") return Promise.resolve(json({ workflow_runs: indexed }));
+      posts += 1;
+      return Promise.reject(new Error("socket hang up"));
+    },
+  });
+  const dispatch = (dispatchedAtMs?: number) =>
+    github.dispatchWorkflow(
+      "q.yml",
+      "main",
+      { headSha: HEAD, ...(dispatchedAtMs === undefined ? {} : { dispatchedAtMs }) },
+      {},
+    );
+  await assert.rejects(dispatch(), GitHubError);
+  clock = t0 + 10_000;
+  assert.equal(await dispatch(t0), undefined);
+  assert.equal(posts, 1);
+  clock = t0 + 20_000;
+  indexed = runs(11, { created_at: new Date(t0 + 1_000).toISOString() }).workflow_runs;
+  assert.equal(await dispatch(t0), 11);
+  assert.equal(posts, 1);
+  indexed = [];
+  clock = t0 + 299_999;
+  assert.equal(await dispatch(t0), undefined);
+  assert.equal(posts, 1);
+  clock = t0 + 301_000;
+  await assert.rejects(dispatch(t0), GitHubError);
+  assert.equal(posts, 2);
+});
+
 void test("correlates batches sharing one main sha and dispatches each only once", async () => {
   const main = runs(42, { display_title: "ao-land-queue batch-42" });
   const { github, calls } = client(
@@ -422,6 +461,7 @@ void test("accepts only github.com origins", () => {
     "https://github.com/o/r.git",
     "https://github.com/o/r",
     "https://x-access-token:t@github.com/o/r.git",
+    "https://user@github.com/o/r.git",
     "git@github.com:o/r.git",
     "ssh://git@github.com/o/r.git",
   ])
@@ -433,8 +473,14 @@ void test("accepts only github.com origins", () => {
     "https://evil.test/@github.com/o/r.git",
     "/srv/github.com/o/r.git",
     "origin",
+    "",
+    "https://mirror.example?tag@github.com/org/repo.git",
+    "https://mirror.example#tag@github.com/org/repo.git",
+    "https://github.com/o/r.git?x=1",
+    "https://github.com/o/r.git#frag",
+    "https://github.com/o/r/extra",
   ])
-    assert.equal(parseGitHubRepo(url), undefined, url);
+    assert.equal(parseGitHubRepo(url), "", url);
 });
 
 void test("rejects malformed arguments", async () => {
