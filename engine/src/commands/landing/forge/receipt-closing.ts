@@ -14,6 +14,7 @@ import { landingRefKey } from "./ref-key.ts";
 type Row = Readonly<Record<string, unknown>>;
 
 export interface ClosingPorts {
+  readonly disabled?: boolean;
   /** The review ledger's rows under land-check's `_log_repo`; throws when it cannot be read. */
   readonly reviewRows: () => readonly Row[];
   readonly recorder: LineageRecorder;
@@ -61,6 +62,7 @@ export function closeLineage(
   saved: PyObject,
   out: (line: string) => void,
 ): void {
+  if (ports.disabled === true) return;
   const closing = receiptClosing(ports, item, saved);
   const note = typeof closing === "string" ? closing : ports.recorder.record(closing);
   if (note !== undefined) out(note);

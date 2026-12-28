@@ -86,11 +86,11 @@ void test("differential: --operation queue and --status with global provider ali
     const mergedArgs = [...stArgs, "--receipt", pyR, "--ledger", pyL];
     const env = { ...fx.env, AO_NO_DAEMON: "1" };
     const noLedger = [...stArgs, "--receipt", tsR];
-    const status = runPy(noLedger, fx.repo, env);
-    assert.equal(status.exitCode, 0);
+    const pyStatus = runPy(noLedger, fx.repo, env);
+    assert.equal(pyStatus.exitCode, 0);
     assert.deepEqual(landCheckCmd(noLedger, { cwd: fx.repo, env }), {
       status: "handled",
-      ...status,
+      ...pyStatus,
     });
     const merged = runPy(mergedArgs, fx.repo, env);
     assert.equal(merged.exitCode, 0, JSON.stringify(merged));

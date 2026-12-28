@@ -27,7 +27,7 @@ type Env = p9a.NodeLandingEnv;
 export function receiptClosing(o: Env, ledger: string, repo: string): f.ClosingPorts {
   const closing = defaultClosing(o, ledger, repo, true);
   if (o.env["AO_NO_DAEMON"] !== "1") return closing;
-  return { reviewRows: closing.reviewRows, recorder: { record: () => undefined } };
+  return { disabled: true, reviewRows: closing.reviewRows, recorder: closing.recorder };
 }
 
 type Emit = (l: string) => void;
@@ -280,7 +280,7 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
   const families = () => tipFamilies(opts.catalog ?? defaultTipCatalog(o));
   const sel = () => tipFields(rev.selectedPolicy(d, true, { ...env })[1], families);
   const st = (a: ld.LandArgs) =>
-    p9a.nodeStatusPorts(o, a, opts.closing ?? defaultClosing(o, lp, d));
+    p9a.nodeStatusPorts(o, a, opts.closing ?? receiptClosing(o, lp, d));
   return {
     target: nodeTargetReader(o, d, as, out, families),
     reconcileMergedReceipt: (a) => f.reconcileMergedGithubReceipt(st(a), a, d),

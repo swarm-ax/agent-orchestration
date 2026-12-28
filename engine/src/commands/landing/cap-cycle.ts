@@ -110,8 +110,17 @@ export function afterRebase(
 ): ReturnType<typeof updateRange> {
   const old = { base: String(seen.final.base), head: String(seen.final.head) };
   if ([old.base, old.head, base, head].every(rev.isCommitSha)) {
-    const probe = probeReplay(git, old, { base, head });
-    if (probe === false || probe === "conflict") throw new Defer("cap patch range");
+    const a = rev.uniqueMergeBase(git, old.base, old.head);
+    const b = rev.uniqueMergeBase(git, base, head);
+    if (
+      a !== undefined &&
+      b !== undefined &&
+      a !== b &&
+      git(["merge-base", "--is-ancestor", a, b]).code === 0
+    ) {
+      const probe = probeReplay(git, { base: a, head: old.head }, { base: b, head });
+      if (probe === false || probe === "conflict") throw new Defer("cap patch range");
+    }
   }
   const observation = new c.VersionObservation(git, rc.pre.repoDir, ref);
   const result = observation.transition(seen.final, base, head);

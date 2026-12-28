@@ -33,15 +33,28 @@ function changes(git: rev.Git, from: string, to: string) {
 
 // A content conflict cannot be a patch-preserving cap update. --stdout keeps Git
 // from writing a blob even when the inputs are object IDs.
-function conflict(git: rev.Git, left: string, right: string): boolean {
+function overlap(
+  git: rev.Git,
+  left: string,
+  right: string,
+  target: string,
+): boolean | "conflict" | undefined {
   const [, , base, ours, status] = left.split(" ");
   const theirs = right.split(" ")[3];
   if (base === undefined || ours === undefined || theirs === undefined || ours === theirs)
-    return false;
-  if (status === "A" && right.endsWith(" A")) return true;
-  if (status !== "M" || !right.endsWith(" M")) return false;
+    return undefined;
+  if (status === "A" && right.endsWith(" A")) return "conflict";
+  if (status !== "M" || !right.endsWith(" M")) return undefined;
   const result = git(["merge-file", "--object-id", "--stdout", ours, base, theirs]);
-  return result.code > 0 && result.code <= 127;
+  if (result.code > 0 && result.code <= 127) return "conflict";
+  if (result.code !== 0) return undefined;
+  const blob = git(["cat-file", "blob", target]);
+  if (blob.code !== 0) return undefined;
+  const bytes = blob.stdoutBytes;
+  return (
+    bytes.length === result.stdoutBytes.length &&
+    bytes.every((byte, i) => byte === result.stdoutBytes[i])
+  );
 }
 
 // Disjoint additions and modifications of regular files need no content merge or rename detection.
@@ -54,18 +67,23 @@ export function probeReplay(
   const upstream = changes(git, old.base, next.base);
   const patch = changes(git, old.base, old.head);
   if (!upstream || !patch) return undefined;
-  for (const path of patch.keys()) {
-    const left = upstream.get(path);
-    if (left !== undefined)
-      return conflict(git, left, patch.get(path) ?? "") ? "conflict" : undefined;
-  }
   for (const change of [...upstream.values(), ...patch.values()])
     if (!change.startsWith(":000000 100644 ") && !change.startsWith(":100644 100644 "))
       return undefined;
   const actual = changes(git, next.base, next.head);
   if (!actual) return undefined;
+  for (const path of patch.keys()) {
+    const left = upstream.get(path);
+    const right = patch.get(path) ?? "";
+    if (left === undefined) {
+      if (actual.get(path) !== right) return false;
+    } else {
+      const same = overlap(git, left, right, next.head + ":" + path);
+      if (same !== true) return same;
+      if (actual.get(path)?.startsWith(":100644 100644 ") !== true) return undefined;
+    }
+  }
   if (actual.size !== patch.size) return false;
-  for (const path of patch.keys()) if (actual.get(path) !== patch.get(path)) return false;
   return true;
 }
 
@@ -84,7 +102,7 @@ export function preserves(git: Git, old: Range, next: Range, probe = true): bool
   if (!ancestor(git, a, b)) return false;
   if (probe) {
     const same = probeReplay(git, { base: a, head: old.head }, { base: b, head: next.head });
-    if (typeof same === "boolean") return same;
+    if (same !== undefined) return same === true;
   }
   const args = ["merge-tree", "--write-tree"];
   let replay = git([...args, "--merge-base=" + a, b, old.head]);
@@ -104,7 +122,7 @@ export function automatic(git: Git, old: Range, next: Range, probe = true): bool
     const same = probeReplay(git, old, next);
     if (same === false)
       git(["diff", "--no-ext-diff", "--no-textconv", "--binary", next.base, next.head, "--"]);
-    if (typeof same === "boolean") return same;
+    if (same !== undefined) return same === true;
   }
   const flags =
     "--remerge-diff --no-color --no-ext-diff --no-textconv --no-renames --binary --full-index --src-prefix=a/ --dst-prefix=b/ --unified=3 --submodule=short --ignore-submodules=none";
