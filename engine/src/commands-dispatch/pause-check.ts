@@ -7,9 +7,9 @@ import { join } from "node:path";
 import { planFile, plansEntries } from "../commands/board/sandbox.ts";
 import { scanPlan } from "../commands/plans/plan-file.ts";
 import { itemsLayout } from "../commands/plans/table.ts";
-import type { ReadJournal } from "../commands/review/entry-e1.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { pauseView } from "../plan-catalog/pauses.ts";
+import { watchPlansDir, type ReadJournal } from "./host-watch.ts";
 import { deferNow } from "./result.ts";
 import { PULL } from "./verdict-subject.ts";
 
@@ -152,27 +152,33 @@ export function requireNoPause(
   const unnamed = (named ?? wanted) === undefined;
   const spelled = (text: string): boolean =>
     named?.test(text) ?? (wanted !== undefined && text.toLowerCase().includes(wanted));
-  for (const { name, path, text } of planTexts(folder, journal)) {
-    if (!text.includes(MARKER)) continue;
+  const check = ({ name, path, text }: ReturnType<typeof planTexts>[number]) => {
+    if (!text.includes(MARKER)) return;
     let keys: string[];
     try {
       keys = pauseView(text).keys;
     } catch {
       return deferNow("invalid pause record");
     }
-    if (keys.length === 0) continue;
+    if (keys.length === 0) return;
     // The selected plan's Items table has already resolved these item-only pauses by stable ID.
     if (
       path === checkedPlan &&
       !existsSync(`${path.slice(0, -".md".length)}.threads.json`) &&
       keys.every((key) => key.startsWith("item ") && key !== "item " + ref)
     )
-      continue;
+      return;
     // A whole-plan pause also holds a ref that is the plan's own name, whatever its text says.
     const own = ref === name.slice(0, -".md".length);
     const held = unnamed
       ? mayEqual(path, text, keys, ref)
       : mayHold(path, text, keys, number, localRef(ref, number, wanted), simpleLabel, spelled);
     if (own || held) deferNow("a plan may pause this ref");
-  }
+  };
+  const watch = journal && watchPlansDir(journal, folder);
+  for (const plan of watch?.plans ?? planTexts(folder)) check(plan);
+  watch?.checks.push((plan, previous) => {
+    if (plan.path === checkedPlan) deferNow("plan changed");
+    if (!previous) check(plan);
+  });
 }

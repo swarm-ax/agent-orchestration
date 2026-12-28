@@ -6,11 +6,13 @@ import process from "node:process";
 import { isGitStateEnv, runGit, spawnTextExec, type Exec } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
+import { watchGitConfigSemantic, watchScopedRefs } from "./git-config-watch.ts";
 import { createReadJournal, type ReadJournal } from "./read-journal.ts";
 
 export type PlainGitOptions = {
   readonly requireFullHistory?: boolean;
   readonly mode?: "identity" | "refs";
+  readonly scoped?: boolean;
   readonly maxEntries?: number;
   readonly exec?: Exec;
   readonly platform?: NodeJS.Platform;
@@ -116,7 +118,13 @@ function sealConfigs(
   return origins;
 }
 
-function topology(journal: ReadJournal, root: string, env: EnvMap, platform: NodeJS.Platform) {
+function topology(
+  journal: ReadJournal,
+  root: string,
+  env: EnvMap,
+  platform: NodeJS.Platform,
+  scoped = false,
+) {
   const rootReal = watchDir(journal, root, true);
   const [gitDir, rawCommonDir] = gitDirs(journal, rootReal);
   const commonDir = watchDir(journal, rawCommonDir);
@@ -125,10 +133,12 @@ function topology(journal: ReadJournal, root: string, env: EnvMap, platform: Nod
   watchAbsent(journal, join(commonDir, "commondir"));
   for (const dir of gitDir === commonDir ? [commonDir] : [gitDir, commonDir])
     for (const name of ["reftable", "remotes", "branches"]) watchAbsent(journal, join(dir, name));
-  const head = readPlain(journal, join(gitDir, "HEAD")) ?? unsupported();
-  const local = [join(commonDir, "config"), join(gitDir, "config.worktree")];
+  const head =
+    readPlain(scoped ? createReadJournal() : journal, join(gitDir, "HEAD")) ?? unsupported();
+  if (scoped) watchGitConfigSemantic(journal, commonDir, gitDir);
+  const local = scoped ? [] : [join(commonDir, "config"), join(gitDir, "config.worktree")];
   const origins = sealConfigs(journal, local, env, platform);
-  return { rootReal, gitDir, commonDir, head, origins };
+  return { rootReal, gitDir, commonDir, head, origins, remotes: new Set<string>() };
 }
 
 function envSignature(env: EnvMap, mode: PlainGitOptions["mode"]): string {
@@ -157,7 +167,16 @@ function envSignature(env: EnvMap, mode: PlainGitOptions["mode"]): string {
 const PARTIAL = pythonRegex(
   String.raw`^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))\Z`,
 );
-function validateConfig(output: string, { rootReal: cwd, origins }: Sealed, full?: boolean): void {
+const REMOTE_KEY = pythonRegex(String.raw`^remote\.(.+)\.[^.]+\Z`);
+function addRemote(remotes: Set<string>, key: string): void {
+  const remote = REMOTE_KEY.exec(key)?.[1];
+  if (remote !== undefined) remotes.add(remote);
+}
+function validateConfig(
+  output: string,
+  { rootReal: cwd, origins, remotes }: Sealed,
+  full?: boolean,
+): void {
   const partial = (key: string) => full === true && PARTIAL.test(key);
   const fields = output.split("\0");
   if (fields.pop() !== "" || fields.length % 2 !== 0) unsupported();
@@ -168,6 +187,7 @@ function validateConfig(output: string, { rootReal: cwd, origins }: Sealed, full
     const entry = fields[i + 1] ?? "";
     const newline = entry.indexOf("\n");
     const key = newline === -1 ? entry : entry.slice(0, newline);
+    addRemote(remotes, key);
     const value = newline === -1 ? undefined : entry.slice(newline + 1);
     if (
       key === "" ||
@@ -182,7 +202,12 @@ function validateConfig(output: string, { rootReal: cwd, origins }: Sealed, full
   }
 }
 
-function followSymrefChain(journal: ReadJournal, commonDir: string, bytes: Buffer): void {
+function followSymrefChain(
+  journal: ReadJournal,
+  commonDir: string,
+  bytes: Buffer,
+  chain?: string[],
+): void {
   const visited = new Set<string>();
   let text = utf8.decode(bytes);
   while (!SHA.test(text)) {
@@ -199,6 +224,7 @@ function followSymrefChain(journal: ReadJournal, commonDir: string, bytes: Buffe
     )
       unsupported();
     visited.add(ref);
+    chain?.push(ref);
     let dir = commonDir;
     const leaf = parts.pop() ?? unsupported();
     for (const part of parts) {
@@ -208,8 +234,10 @@ function followSymrefChain(journal: ReadJournal, commonDir: string, bytes: Buffe
     }
     const target = readPlain(journal, join(dir, leaf));
     if (target === undefined) return;
+
     text = utf8.decode(target);
   }
+  chain?.push(text.trim());
 }
 
 function watchRemotes(journal: ReadJournal, commonDir: string, limit: number): void {
@@ -267,6 +295,29 @@ function askGit(opts: PlainGitOptions | undefined, env: EnvMap, sealed: Sealed):
   validateConfig(utf8.decode(config.stdoutBytes), sealed, opts?.requireFullHistory);
 }
 
+function watchRefsMode(
+  journal: ReadJournal,
+  gitDir: string,
+  commonDir: string,
+  watched: Sealed,
+  opts: PlainGitOptions | undefined,
+): void {
+  if (gitDir !== commonDir) watchAbsent(journal, join(gitDir, "packed-refs"));
+  if (opts?.scoped === true) {
+    watchScopedRefs(journal, gitDir, commonDir, watched.remotes, (bytes) => {
+      const chain: string[] = [];
+      followSymrefChain(createReadJournal(), commonDir, bytes, chain);
+      return chain;
+    });
+    return;
+  }
+  const limit = opts?.maxEntries ?? 1024;
+  if (!Number.isSafeInteger(limit) || limit < 0) unsupported();
+  readPlain(journal, join(commonDir, "packed-refs"));
+  followSymrefChain(journal, commonDir, watched.head);
+  watchRemotes(journal, commonDir, limit);
+}
+
 export function watchPlainGit(
   journal: ReadJournal,
   root: string,
@@ -287,17 +338,11 @@ export function watchPlainGit(
       for (const name of ["shallow", "info/grafts"]) watchAbsent(journal, join(commonDir, name));
     askGit(opts, snapshot, sealed);
 
-    const watched = topology(journal, root, snapshot, platform);
+    topology(journal, root, snapshot, platform, opts?.scoped === true);
     journal.addCheck(sameEnv);
     if (!gate.verify()) unsupported();
     if (opts?.mode === "identity") return;
-
-    const limit = opts?.maxEntries ?? 1024;
-    if (!Number.isSafeInteger(limit) || limit < 0) unsupported();
-    readPlain(journal, join(commonDir, "packed-refs"));
-    if (gitDir !== commonDir) watchAbsent(journal, join(gitDir, "packed-refs"));
-    followSymrefChain(journal, commonDir, watched.head);
-    watchRemotes(journal, commonDir, limit);
+    watchRefsMode(journal, gitDir, commonDir, sealed, opts);
   } catch {
     unsupported();
   }

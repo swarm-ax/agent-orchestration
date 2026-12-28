@@ -44,7 +44,7 @@ export type JournalVerifyOptions = LedgerVerifyOptions & {
 type MissingSnap =
   | { readonly kind: "absent"; readonly sig: "" }
   | { readonly kind: "dangling"; readonly link: string; readonly sig: string };
-type FileEntry = {
+export type FileEntry = {
   readonly kind: "file";
   readonly real: string;
   readonly hash: string;
@@ -154,7 +154,7 @@ function resolveTarget(abs: string): MissingSnap | TargetHit {
   if (ts === undefined) deferNow("symlink unreadable");
   return { kind: "target", ltag, link, st: ts };
 }
-function probeFile(abs: string, maxB: number): FileSnap {
+export function probeFile(abs: string, maxB = DEFAULT_JOURNAL_MAX_FILE_BYTES): FileSnap {
   const r = resolveTarget(abs);
   if (r.kind !== "target") return r;
   if (!r.st.isFile()) deferNow("not a regular file");
@@ -174,7 +174,11 @@ function probeFile(abs: string, maxB: number): FileSnap {
     sig,
   };
 }
-function probeDir(abs: string): DirSnap {
+export function matchesJournalStamp(path: string, stamp: string | undefined): boolean {
+  const stat = statOpt(path, false);
+  return stat === null ? stamp === "" : !!stat && !stat.isSymbolicLink() && tagOf(stat) === stamp;
+}
+export function probeDir(abs: string): DirSnap {
   const r = resolveTarget(abs);
   if (r.kind !== "target") return r;
   if (!r.st.isDirectory()) deferNow("not a directory");
@@ -218,6 +222,7 @@ export class ReadJournal {
   readonly #ledgers: LedgerRecorder;
   readonly #files = new Map<string, FileSnap>();
   readonly #dirs = new Map<string, DirSnap>();
+  readonly #dirChecks = new Map<string, () => boolean>();
   readonly #checks: (() => boolean)[] = [];
   #writeDeferred = false;
   #closed = false;
@@ -288,6 +293,10 @@ export class ReadJournal {
     }
     this.#checks.push(check);
   }
+  addDirCheck(abs: string, check: () => boolean): void {
+    this.#guardPath(abs);
+    this.#dirChecks.set(abs, check);
+  }
   /** Marks this journal read-only: write-path `verify()` fails closed, while
    * `verifySnapshot()` still checks real file, directory, check, and ledger freshness. */
   deferWrites(): void {
@@ -300,9 +309,9 @@ export class ReadJournal {
   /** Early exits can depend on one directory before the ledger is admissible.
    * Recheck its listing and captured files without closing the write journal. */
   directoryUnchanged(abs: string): boolean {
-    const snap = this.#dirs.get(abs);
-    if (snap === undefined) return false;
     try {
+      const snap = this.#dirs.get(abs);
+      if (snap === undefined) return this.#dirChecks.get(abs)?.() ?? false;
       for (const [path, file] of Array.from(this.#files))
         if (path.startsWith(abs + "/") && !verifyFile(path, file, this.#maxFile)) return false;
       const current = probeDir(abs);

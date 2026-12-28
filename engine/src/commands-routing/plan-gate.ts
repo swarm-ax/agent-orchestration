@@ -49,9 +49,9 @@ export function planGate(
   const verify = () => {
     if (!journal.verify()) deferNow("the plan gate index changed");
   };
-  if (journal.readFile(index).kind === "absent") return () => (verify(), false);
+  if (requireNoPendingGate(journal, ledger, ref, () => repo, index) === undefined)
+    return () => (verify(), false);
   if (realpathSync.native(ledger) !== ledger) deferNow("redirected plan ledger");
-  requireNoPendingGate(journal, ledger, ref, () => repo);
   return () =>
     withGatesLock(index, locks, () => {
       verify();
