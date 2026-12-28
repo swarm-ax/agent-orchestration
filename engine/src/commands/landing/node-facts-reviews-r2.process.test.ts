@@ -298,6 +298,9 @@ void test("CRA audit: AO_DAEMON_STATE_STORE without explicit closing Defers pre-
     assert.throws(() => defaultClosing(built.envO, tsL, fx.repo), Defer);
     // nodePreflightFacts without explicit closing MUST Defer on reconcileMergedReceipt (never NO_CL)
     assert.throws(() => built.preFacts.reconcileMergedReceipt(a), Defer);
+    const offline = buildPolicy(fx, tsL, a, { ...storeEnv, AO_NO_DAEMON: "1" });
+    assert.throws(() => offline.preFacts.reconcileMergedReceipt(a), Defer);
+    assert.deepEqual(readdirSync(tsDir), ["ledger.jsonl"]);
     // With explicit hasClosing=true, precheckEntries succeeds
     assert.doesNotThrow(() => precheckEntries(tsL, a, built.lp, built.git, storeEnv, true));
   } finally {

@@ -2,6 +2,7 @@ import * as rev from "../review/entry.ts";
 import { defer } from "./complex-ref.ts";
 import type { RC } from "./node-reviews.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
+export { automatic, preserves } from "./replay-probe.ts";
 type Git = rev.Git;
 const { hasFullCoverage } = rev;
 type Row = rev.Row;

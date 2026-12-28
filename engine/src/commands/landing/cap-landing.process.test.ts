@@ -420,3 +420,39 @@ void test("conflicting cap replay leaves the checkout object database untouched 
   fx.git("commit", "-qam", "resolve");
   fx.deferred(rows, "cap patch range", base);
 });
+
+for (const variant of ["confined", "unrelated", "byte"]) {
+  void test("REC-" + variant + " defers before conflict replay", (t) => {
+    const fx = capFixture(t, { max_rounds: 2 });
+    const commit = (content: string) => {
+      writeFileSync(fx.repo + "/feat.txt", content);
+      fx.git("commit", "-qam", "edit");
+      return fx.git("rev-parse", "HEAD");
+    };
+    const text = "top\ncommon\n3\n4\n5\n6\n7\n8\n9\nend\n";
+    const base = commit(text);
+    const head = commit(text.replace("common", "pr").replace("end", "feature"));
+    const rows = landed(fx).map((row) => ({ ...row, base, head }));
+    fx.git("checkout", "-q", "--detach", base);
+    const next = commit(text.replace("common", "main"));
+    const resolved = text.replace("common", "both").replace("end", "feature");
+    commit(
+      variant === "confined"
+        ? resolved
+        : resolved.replace("top", variant === "byte" ? "top\r" : "edited"),
+    );
+    const result = fx.compare(rows, next);
+    assert.equal(result.py.exitCode, 3);
+    assert.equal(result.reason, "cap patch range");
+  });
+}
+
+void test("advanced supplied cap base uses the original merge base", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  fx.git("checkout", "-q", "--detach", fx.base);
+  const supplied = fx.commit("README.md");
+  const rows = landed(fx).map((row) => ({ ...row, base: supplied }));
+  const base = fx.commit("upstream");
+  fx.git("cherry-pick", fx.head);
+  fx.parity(rows, 3, "dispatch the selected reviewer", base);
+});

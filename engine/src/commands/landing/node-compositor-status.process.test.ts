@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -84,12 +84,22 @@ void test("differential: --operation queue and --status with global provider ali
     assert.equal(tsS.stderr, pyS.stderr);
     makeAdapter(adapter, `print('{"status":"merged","sha":"${fx.head}"}')`);
     const mergedArgs = [...stArgs, "--receipt", pyR, "--ledger", pyL];
-    const merged = runPy(mergedArgs, fx.repo, fx.env);
+    const env = { ...fx.env, AO_NO_DAEMON: "1" };
+    const noLedger = [...stArgs, "--receipt", tsR];
+    const pyStatus = runPy(noLedger, fx.repo, env);
+    assert.equal(pyStatus.exitCode, 0);
+    assert.deepEqual(landCheckCmd(noLedger, { cwd: fx.repo, env }), {
+      status: "handled",
+      ...pyStatus,
+    });
+    const merged = runPy(mergedArgs, fx.repo, env);
     assert.equal(merged.exitCode, 0, JSON.stringify(merged));
-    assert.deepEqual(landCheckCmd(mergedArgs, { cwd: fx.repo, env: fx.env }), {
+    assert.equal(existsSync(pyL + ".lineage.db"), false);
+    assert.deepEqual(landCheckCmd(mergedArgs, { cwd: fx.repo, env }), {
       status: "handled",
       ...merged,
     });
+    assert.equal(existsSync(pyL + ".lineage.db"), false);
     for (const [settings, reason] of [
       ["harnesses: {codex: {}}", "harness overlays need Python"],
       ["providers: [{id: pool, aliases: [invalid alias]}]", "an invalid provider alias"],
