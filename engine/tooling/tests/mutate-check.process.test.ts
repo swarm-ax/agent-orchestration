@@ -612,4 +612,98 @@ test("never runs", () => {});
     assert.equal(result.phase, "slow");
     assert.equal(result.exitCode, 3);
   });
+
+  void it("reports error (never false killed) when a nested before() inside describe() throws", async (t) => {
+    const repo = makeRepo(t);
+    writeFileSync(
+      join(repo, "engine/src/nested-hook.test.ts"),
+      `import { before, describe, test } from "node:test";
+describe("suite", () => {
+  before(() => { throw new Error("nested setup boom"); });
+  test("cancelled by parent", () => {});
+});
+`,
+      "utf8",
+    );
+    const mutant = makeMutantFile(
+      "math.ts",
+      "export const add = (a: number, b: number) => a - b;\n",
+    );
+    t.after(() => rmSync(resolve(mutant, ".."), { recursive: true, force: true }));
+
+    const result = await runMutateCheck({
+      repoRoot: repo,
+      mutations: [{ dest: "engine/src/math.ts", src: mutant }],
+      fast: ["engine/src/nested-hook.test.ts"],
+      slow: [],
+      timeoutMs: 30_000,
+    });
+    assert.equal(result.verdict, "error");
+    assert.equal(result.exitCode, 3);
+  });
+
+  void it("reports error (never false killed) when a test fails with EROFS from ro-bind", async (t) => {
+    const repo = makeRepo(t);
+    const untouched = join(repo, "engine/src/untouched.txt");
+    writeFileSync(untouched, "original\n", "utf8");
+    writeFileSync(
+      join(repo, "engine/src/erofs.test.ts"),
+      `import { writeFileSync } from "node:fs";
+import { test } from "node:test";
+test("fails with EROFS", () => {
+  writeFileSync(${JSON.stringify(untouched)}, "corrupted\\n");
+});
+`,
+      "utf8",
+    );
+    const mutant = makeMutantFile(
+      "math.ts",
+      "export const add = (a: number, b: number) => a - b;\n",
+    );
+    t.after(() => rmSync(resolve(mutant, ".."), { recursive: true, force: true }));
+
+    const result = await runMutateCheck({
+      repoRoot: repo,
+      mutations: [{ dest: "engine/src/math.ts", src: mutant }],
+      fast: ["engine/src/erofs.test.ts"],
+      slow: [],
+      timeoutMs: 30_000,
+    });
+    assert.equal(result.verdict, "error");
+    assert.equal(result.exitCode, 3);
+    assert.equal(readFileSync(untouched, "utf8"), "original\n");
+  });
+
+  void it("ignores failing test.todo() instead of reporting false killed", async (t) => {
+    const repo = makeRepo(t);
+    writeFileSync(
+      join(repo, "engine/src/todo.test.ts"),
+      `import assert from "node:assert/strict";
+import { test } from "node:test";
+test.todo("known pending assertion", () => {
+  assert.equal(1, 2);
+});
+test("passing test", () => {
+  assert.equal(1, 1);
+});
+`,
+      "utf8",
+    );
+    const mutant = makeMutantFile(
+      "math.ts",
+      "export const add = (a: number, b: number) => a - b;\n",
+    );
+    t.after(() => rmSync(resolve(mutant, ".."), { recursive: true, force: true }));
+
+    const result = await runMutateCheck({
+      repoRoot: repo,
+      mutations: [{ dest: "engine/src/math.ts", src: mutant }],
+      fast: ["engine/src/todo.test.ts"],
+      slow: [],
+      timeoutMs: 30_000,
+    });
+    assert.equal(result.verdict, "survived");
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.fastRan, 1);
+  });
 });

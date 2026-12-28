@@ -55,19 +55,30 @@ type FailEvent = {
   failureType?: string;
   errorName?: string;
   errorCode?: string;
+  errorCodes?: string[];
   message?: string;
 };
-type SummaryEvent = { kind: "summary"; tests: number; skipped: number };
+type SummaryEvent = { kind: "summary"; tests: number; skipped: number; todo: number };
 type ReporterEvent = SummaryEvent | FailEvent;
 type FileOutcome = { verdict: MutateVerdict; ran: number; test?: string; reason?: string };
 
 const REPORTER_SOURCE = `export default async function* mutateReporter(source) {
   for await (const { type, data } of source) {
     if (type === "test:summary" && data?.file !== undefined && data?.counts) {
-      yield JSON.stringify({ kind: "summary", tests: data.counts.tests ?? 0, skipped: data.counts.skipped ?? 0 }) + "\\n";
+      yield JSON.stringify({
+        kind: "summary",
+        tests: data.counts.tests ?? 0,
+        skipped: data.counts.skipped ?? 0,
+        todo: data.counts.todo ?? 0,
+      }) + "\\n";
     } else if (type === "test:fail" && data) {
+      if (Boolean(data.todo)) continue;
       const err = data.details?.error, cause = err?.cause;
       if (err?.failureType === "subtestsFailed") continue;
+      const errorCodes = [];
+      for (let cur = err; cur && typeof cur === "object" && errorCodes.length < 8; cur = cur.cause) {
+        if (typeof cur.code === "string") errorCodes.push(cur.code);
+      }
       yield JSON.stringify({
         kind: "fail",
         name: String(data.name ?? ""),
@@ -75,6 +86,7 @@ const REPORTER_SOURCE = `export default async function* mutateReporter(source) {
         failureType: typeof err?.failureType === "string" ? err.failureType : undefined,
         errorName: typeof (cause?.name ?? err?.name) === "string" ? (cause?.name ?? err?.name) : undefined,
         errorCode: typeof (cause?.code ?? err?.code) === "string" ? (cause?.code ?? err?.code) : undefined,
+        errorCodes,
         message: String(cause?.message ?? err?.message ?? "").slice(0, 400),
       }) + "\\n";
     }
@@ -83,6 +95,7 @@ const REPORTER_SOURCE = `export default async function* mutateReporter(source) {
 
 const SUPPORTED_EXTS = new Set([".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs", ".jsx"]);
 const INFRA_CODES = new Set([
+  "EROFS",
   "ERR_MODULE_NOT_FOUND",
   "ERR_UNKNOWN_FILE_EXTENSION",
   "ERR_INVALID_ARG_VALUE",
@@ -90,7 +103,7 @@ const INFRA_CODES = new Set([
   "ENOENT",
 ]);
 const INFRA_STDERR_RE =
-  /\b(?:SyntaxError|ERR_MODULE_NOT_FOUND|ERR_UNKNOWN_FILE_EXTENSION|Cannot find module|Cannot find package)\b/u;
+  /\b(?:SyntaxError|ERR_MODULE_NOT_FOUND|ERR_UNKNOWN_FILE_EXTENSION|Cannot find module|Cannot find package|EROFS)\b/u;
 
 const usageError = (message: string, action: string): Error =>
   Object.assign(new Error(`error: ${message}\naction: ${action}`), { exitCode: 2 });
@@ -233,8 +246,11 @@ function resolveTestFile(
 
 const isInfraFailure = (event: FailEvent, stderr: string): boolean =>
   event.failureType === "hookFailed" ||
+  event.failureType === "cancelledByParent" ||
   event.errorName === "SyntaxError" ||
   (event.errorCode !== undefined && INFRA_CODES.has(event.errorCode)) ||
+  (event.errorCodes?.some((code) => INFRA_CODES.has(code)) ?? false) ||
+  (event.message !== undefined && /\bEROFS\b/u.test(event.message)) ||
   (event.file !== undefined && event.name === event.file) ||
   INFRA_STDERR_RE.test(stderr);
 
@@ -363,7 +379,7 @@ function interpretOutcome(
       reason: errText !== "" ? errText : `test process exited with code ${String(code)}`,
     };
   }
-  const ran = tests - (state.summary?.skipped ?? 0);
+  const ran = tests - (state.summary?.skipped ?? 0) - (state.summary?.todo ?? 0);
   return ran <= 0
     ? { verdict: "error", ran: 0, reason: "no runnable tests executed" }
     : { verdict: "survived", ran };
