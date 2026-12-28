@@ -92,8 +92,7 @@ export function runHandback(argv: readonly string[], env: LedgerEnv): LedgerComm
     }
     // A sidecar refusal reads the ledger first; every other report reads only the assets.
     let repoKey: ((name: string) => string) | undefined;
-    if (flags.has("--receipt")) requireEmptySandbox(env);
-    else if (env.assetsPath.startsWith("~")) deferNow("assets present or unreadable");
+    if (env.assetsPath.startsWith("~")) deferNow("assets present or unreadable");
     else if (!isAbsent(resolve(env.cwd, env.assetsPath)))
       repoKey = logAssets(env.cwd, env.assetsPath, env.env ?? {}, true).repoKey;
     return handbackReport(env, {
