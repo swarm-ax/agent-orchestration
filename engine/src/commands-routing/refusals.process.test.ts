@@ -176,7 +176,6 @@ const deferred: Case[] = [
     },
   ),
   esc("a parent segment behind a link", {}, { ...behindLink, python: "tpm_limit" }),
-  dfr("user hold writes", ["--ref", "X", "--user-hold", "--needs", "T2"]),
   dfr("provider warning", ["--ref", "X"], { assets: assets(pool("codex", "tpm_limit: 0")) }),
   dfr("duplicate provider", ["--ref", "X", "--available", known], {
     assets: assets(pool("codex"), pool("Codex")),

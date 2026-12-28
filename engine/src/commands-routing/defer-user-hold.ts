@@ -1,0 +1,127 @@
+// `orch.py defer --user-hold`: owner-requested hold validation, resume follow-up recording,
+// and gate recording (`defer` override pass + `defer-work` owner-hold).
+import type { YamlMap } from "../core/yaml.ts";
+import * as models from "../reviewer-selection/entry.ts";
+import { deferStamp, stampNow } from "./defer-gate-digest.ts";
+import { loadDeferHost } from "./defer-gate-host.ts";
+import { gateRepo, isSharedDefer, precheckGate } from "./defer-gate-io.ts";
+import { GATE_RECORD_WARNING, deferGatePorts, recordGate, type Gate } from "./defer-gate-ports.ts";
+import { isAssetsTargetError, recordResumeFollowup } from "./defer-hold-io.ts";
+import { validAfter, validateNeeds, yamlStr } from "./defer-needs.ts";
+import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
+
+export type UserHoldCall = {
+  ref: string;
+  needs: string;
+  after: string | undefined;
+  onRecovery: boolean;
+  hasSelectionFlags: boolean;
+  ledger: string | undefined;
+  nowFlag: string | undefined;
+  present: boolean;
+  argv: readonly string[];
+};
+
+const refuse = (problem: string, next: string): RoutingResult =>
+  handled(1, ["error: " + problem, action(next)]);
+
+function hasInstanceCaps(assets: YamlMap | null): boolean {
+  const providers = assets?.get("providers");
+  if (!Array.isArray(providers)) return false;
+  return providers.some(
+    (p) =>
+      p instanceof Map &&
+      yamlStr(p.get("id")) !== "" &&
+      typeof p.get("max_concurrent") === "number" &&
+      (p.get("max_concurrent") as number) > 0,
+  );
+}
+
+function holdCommit(call: UserHoldCall, env: RoutingEnv): RoutingResult {
+  if (call.hasSelectionFlags)
+    return refuse(
+      "defer --user-hold does not accept selection or --pool-busy flags",
+      "rerun defer --user-hold with --ref, --needs (and optional --after / --on-recovery)",
+    );
+  const rawNeeds = call.needs.trim();
+  if (rawNeeds === "")
+    return refuse(
+      "defer --user-hold requires --needs (e.g. provider:<id>/<tier>)",
+      "rerun defer --user-hold with --needs provider:<id>/<tier> (and optional --after <ISO>)",
+    );
+  if (call.after !== undefined && !validAfter(call.after)) deferNow("--after format needs Python");
+  if (!call.present) deferNow("missing assets file");
+  const stamp = deferStamp(call.nowFlag, env);
+  const host = loadDeferHost(true, env, call.ref, stampNow(stamp));
+  const { folder, assetsMap, assetsText, catalog } = host;
+  if (hasInstanceCaps(assetsMap)) deferNow("instance caps need Python");
+  const hasAfter = call.after !== undefined && call.after !== "";
+  const checked = validateNeeds(rawNeeds, catalog, assetsMap, hasAfter);
+  if (checked.error !== undefined || checked.canon === undefined)
+    return refuse(
+      checked.error ?? "invalid --needs",
+      "rerun defer --user-hold with a valid --needs (e.g. provider:<id>/<tier>, tier T1-T4, family, or model id)",
+    );
+  const ledger =
+    call.ledger === undefined
+      ? `${folder}/ledger.jsonl`
+      : call.ledger.startsWith("/")
+        ? call.ledger
+        : `${env.cwd}/${call.ledger}`;
+  const repo = gateRepo(assetsMap, env);
+  const now = precheckGate(
+    { ledger, assets: { map: assetsMap ?? new Map(), text: assetsText }, env, ref: call.ref, repo },
+    stamp,
+  );
+  const written = recordResumeFollowup(
+    env,
+    assetsMap,
+    assetsText,
+    call.ref,
+    checked.canon,
+    call.after,
+    call.onRecovery,
+    stamp,
+    call.argv,
+  );
+  const gateNotes: string[] = [];
+  const ports = deferGatePorts(ledger, written.assets, env, gateNotes);
+  const base = (name: string): Gate => ({
+    gate: name,
+    label: call.ref,
+    repo: () => repo,
+    now: () => now,
+    inputs: () => null,
+    retryAfter: null,
+    grants: new Map(),
+  });
+  try {
+    recordGate(ports, { ...base("defer"), manual: "override" }, null);
+    recordGate(ports, base("defer-work"), { reason: "owner-hold", followups: written.followups });
+  } catch (error) {
+    if (error instanceof models.Defer || isSharedDefer(error) !== undefined)
+      gateNotes.push(GATE_RECORD_WARNING);
+    else throw error;
+  }
+  const fuMsg =
+    written.status === "in_place"
+      ? "follow-up in place: schedule its wakeup"
+      : "follow-up recorded: schedule its wakeup";
+  return handled(0, [
+    ...checked.notes,
+    written.line,
+    ...gateNotes,
+    action(`hold ${call.ref} as the user asked; ${fuMsg}`),
+  ]);
+}
+
+export function runDeferUserHold(call: UserHoldCall, env: RoutingEnv): RoutingResult {
+  try {
+    return holdCommit(call, env);
+  } catch (error) {
+    if (error instanceof models.Defer || isAssetsTargetError(error)) return deferNow(error.message);
+    const why = isSharedDefer(error);
+    if (why !== undefined) return deferNow(why);
+    throw error;
+  }
+}
