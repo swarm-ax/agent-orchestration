@@ -1,10 +1,10 @@
 import { cascadeDescendants } from "./admission.ts";
 import { GitHubError, type GitHub } from "./github.ts";
-import { writeWalCas, type QueueWal, type WalPull } from "./state.ts";
+import { writeWalCas, type ActiveWal, type WalPull } from "./state.ts";
 import type { Descendant, PullSnapshot } from "./types.ts";
 type Retargeter = Pick<GitHub, "retarget">;
 type Outcome = { ok: boolean; failedPr?: number; cascaded?: Descendant[] };
-type Retargeted = Outcome & { wal: QueueWal; refSha: string };
+type Retargeted = Outcome & { wal: ActiveWal; refSha: string };
 export async function restoreRetargets(github: Retargeter, pulls: WalPull[]): Promise<void> {
   const moved = pulls.filter((pull) => pull.retargeted);
   const results = await Promise.allSettled(
@@ -16,7 +16,7 @@ export async function restoreRetargets(github: Retargeter, pulls: WalPull[]): Pr
 export async function retargetBeforePush(
   input: Record<"repo" | "remote" | "defaultBranch", string> & {
     github: Retargeter;
-    wal: QueueWal;
+    wal: ActiveWal;
     refSha: string | null;
     openPulls: readonly PullSnapshot[];
     writeWal?: typeof writeWalCas;
@@ -34,7 +34,7 @@ export async function retargetBeforePush(
     });
   const planned = (pull: WalPull) => ({ ...pull, retargeted: pull.originalBase !== defaultBranch });
   const pulls = [...input.wal.pulls.map(planned), ...children];
-  let wal: QueueWal = { ...input.wal, pulls, updatedAt: Date.now() };
+  let wal: ActiveWal = { ...input.wal, pulls, updatedAt: Date.now() };
   let refSha = writeWal(repo, remote, wal, input.refSha);
   const applied: WalPull[] = [];
   for (const pull of pulls.filter((item) => item.retargeted)) {

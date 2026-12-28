@@ -13,7 +13,14 @@ import {
   pushAtomicLand,
   pushCandidate,
 } from "./git-ops.ts";
-import { clearWalCas, readWal, reconcileWal, writeWalCas, type QueueWal } from "./state.ts";
+import {
+  clearWalCas,
+  idleWal,
+  readWal,
+  reconcileWal,
+  writeWalCas,
+  type ActiveWal,
+} from "./state.ts";
 
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "land-queue-io-"));
@@ -49,7 +56,7 @@ function fixture(t: TestContext) {
   run(repo, "push", "-q", "origin", "main");
   const candidate = commit(repo, "candidate");
   const remoteRef = (ref: string) => run(bare, "for-each-ref", "--format=%(objectname)", ref);
-  const wal: QueueWal = {
+  const wal: ActiveWal = {
     version: 1,
     batchId: "b1",
     baseSha: base,
@@ -78,7 +85,8 @@ void test("creates, updates and clears the WAL with compare-and-swap", (t) => {
   assert.throws(() => writeWalCas(repo, "origin", { ...wal, attempt: 3 }, first));
   assert.throws(() => clearWalCas(repo, "origin", first));
   assert.equal(remoteRef("refs/ao-queue/state"), second);
-  assert.equal(readWal(repo, "origin").wal?.attempt, 2);
+  const stored = readWal(repo, "origin").wal;
+  assert.equal(stored?.batchId !== null && stored?.attempt, 2);
   assert.equal(remoteRef("refs/heads/main"), wal.baseSha);
   clearWalCas(repo, "origin", second);
   assert.equal(remoteRef("refs/ao-queue/state"), "");
@@ -155,4 +163,19 @@ void test("bounds pushes with the configurable deadline", (t) => {
   t.after(() => Object.assign(deadlines, { pushMs }));
   deadlines.pushMs = 1;
   assert.throws(() => pushCandidate(repo, "origin", candidate, "land/b1"), /ETIMEDOUT/u);
+});
+
+void test("keeps requeue counts when a finished batch goes idle and into the next", (t) => {
+  const { repo, wal } = fixture(t);
+  const requeueCounts = { [`1:${wal.candidateSha}`]: 2 };
+  const first = writeWalCas(repo, "origin", { ...wal, requeueCounts }, null);
+  const idle = writeWalCas(repo, "origin", idleWal({ ...wal, requeueCounts }), first);
+  const read = readWal(repo, "origin");
+  assert.equal(read.refSha, idle);
+  assert.equal(read.wal?.batchId, null);
+  assert.deepEqual(read.wal.requeueCounts, requeueCounts);
+  writeWalCas(repo, "origin", { ...wal, requeueCounts: read.wal.requeueCounts }, idle);
+  assert.deepEqual(readWal(repo, "origin").wal?.requeueCounts, requeueCounts);
+  const partial = { ...wal, batchId: null };
+  assert.throws(() => writeWalCas(repo, "origin", partial, idle), /invalid/u);
 });

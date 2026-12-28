@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { runCli } from "./cli.ts";
+import { resolveToken, runCli } from "./cli.ts";
 import { createGitHub, GitHubError } from "./github.ts";
 import { restoreRetargets, retargetBeforePush, safeBranchesToDelete } from "./retarget.ts";
-import type { QueueWal } from "./state.ts";
+import type { ActiveWal, QueueWal } from "./state.ts";
 import type { PullSnapshot } from "./types.ts";
 
 const TOKEN = "ghs_secret_token";
@@ -36,13 +36,17 @@ function client(...replies: (Response | Error)[]) {
 const json = (value: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(value), { status, headers });
 
+const runs = (id: number, status = "queued", created = new Date().toISOString()) => ({
+  workflow_runs: [{ id, status, created_at: created }],
+});
+
 void test("reuses the cached body on 304 through If-None-Match", async () => {
   const { github, calls } = client(
-    json({ workflow_runs: [{ id: 7 }] }, 200, { etag: '"v1"' }),
+    json(runs(7), 200, { etag: '"v1"' }),
     new Response(null, { status: 304 }),
   );
-  assert.equal(await github.findDispatchedRun("land/1", HEAD), 7);
-  assert.equal(await github.findDispatchedRun("land/1", HEAD), 7);
+  assert.equal(await github.findDispatchedRun("q.yml", "land/1", HEAD), 7);
+  assert.equal(await github.findDispatchedRun("q.yml", "land/1", HEAD), 7);
   assert.equal(calls[0]?.headers["if-none-match"], undefined);
   assert.equal(calls[1]?.headers["if-none-match"], '"v1"');
 });
@@ -75,7 +79,7 @@ void test("never leaks the token in errors", async () => {
 });
 
 void test("looks a run up before dispatching and never blindly re-dispatches", async () => {
-  const found = client(json({ workflow_runs: [{ id: 9 }] }));
+  const found = client(json(runs(9)));
   assert.equal(await found.github.dispatchWorkflow("q.yml", "land/1", HEAD, {}), 9);
   assert.deepEqual(
     found.calls.map((call) => call.method),
@@ -87,6 +91,31 @@ void test("looks a run up before dispatching and never blindly re-dispatches", a
     lost.calls.map((call) => call.method),
     ["GET", "POST"],
   );
+});
+
+void test("ignores finished runs older than the window and scopes by workflow", async () => {
+  const stale = runs(3, "completed", "2026-01-01T00:00:00Z");
+  const { github, calls } = client(json(stale), json({}));
+  assert.equal(await github.dispatchWorkflow("a b.yml", "main", HEAD, {}), undefined);
+  assert.match(calls[0]?.url ?? "", /workflows\/a%20b\.yml\/runs\?event=workflow_dispatch&/u);
+  assert.equal(calls[1]?.method, "POST");
+  const since = Date.parse("2025-12-31T00:00:00Z");
+  assert.equal(await client(json(stale)).github.findDispatchedRun("q", "main", HEAD, since), 3);
+  const active = client(json(runs(4, "in_progress", "2026-01-01T00:00:00Z")));
+  assert.equal(await active.github.findDispatchedRun("q", "main", HEAD), 4);
+  const recent = client(json(runs(5, "completed")));
+  assert.equal(await recent.github.findDispatchedRun("q", "main", HEAD), 5);
+});
+
+void test("reruns once without retry and cancels finished runs quietly", async () => {
+  const rerun = client(json({}, 502));
+  await assert.rejects(rerun.github.rerunFailedJobs(8), /failed \(502\)/u);
+  assert.equal(rerun.calls.length, 1);
+  assert.match(rerun.calls[0]?.url ?? "", /actions\/runs\/8\/rerun-failed-jobs$/u);
+  const done = client(json({}, 409));
+  await done.github.cancelRun(8);
+  assert.match(done.calls[0]?.url ?? "", /actions\/runs\/8\/cancel$/u);
+  await assert.rejects(client(json({}, 403)).github.cancelRun(8), GitHubError);
 });
 
 void test("posts a failure comment once per dedupe key and tolerates absent targets", async () => {
@@ -101,8 +130,10 @@ void test("posts a failure comment once per dedupe key and tolerates absent targ
   const branch = gone(422);
   await branch.github.deleteBranch("land/a#b");
   assert.match(branch.calls[0]?.url ?? "", /refs\/heads\/land\/a%23b$/u);
+  await client(json({}, 404)).github.removeLabel(1, "land");
+  await client(json({}, 404)).github.deleteBranch("land/1");
   await assert.rejects(client(json({}, 422)).github.deleteBranch("land/1"));
-  await assert.rejects(client(json({}, 404)).github.removeLabel(1, "land"));
+  await assert.rejects(client(json({}, 403)).github.removeLabel(1, "land"));
 });
 
 function node(over: Record<string, unknown> = {}) {
@@ -162,7 +193,7 @@ const snapshot = ({ threads, ...pull }: ReturnType<typeof node>): PullSnapshot =
   queuedAt: 1,
 });
 
-const wal = (over: Partial<QueueWal> = {}): QueueWal => ({
+const wal = (over: Partial<ActiveWal> = {}): ActiveWal => ({
   version: 1,
   batchId: "b1",
   baseSha: OLD,
@@ -187,6 +218,39 @@ void test("reads GraphQL snapshots including unresolved threads", async () => {
   const page = { data: { repository: { pullRequests: { nodes: [raw], pageInfo } } } };
   assert.equal((await client(json(page)).github.openPulls()).length, 1);
   await assert.rejects(client(json({ errors: ["rate"] })).github.openPulls(), /GraphQL/u);
+});
+
+void test("matches queue labels case-insensitively for the queue time", async () => {
+  const raw = graph(node({ labels: ["LAND"] }));
+  const { github } = client(json({ data: { repository: { pullRequest: raw } } }));
+  assert.equal((await github.pull(5)).queuedAt, Date.parse("2026-01-01T00:00:00Z"));
+});
+
+void test("keeps requeue caps and shows no batch with an idle WAL", async () => {
+  const requeueCounts = { [`5:${HEAD}`]: 3 };
+  const idle: QueueWal = { version: 1, batchId: null, requeueCounts, updatedAt: 1 };
+  const capped = cli(node({ labels: ["land"], body: `<!-- ao-land-head: ${HEAD} -->` }), idle);
+  assert.equal(await capped.run("enqueue", "5", "--head", HEAD), 1);
+  await capped.run("status");
+  await capped.run("status", "--json");
+  assert.deepEqual(capped.lines.slice(0, 4), [
+    "rejected: #5 max-requeues",
+    "active: none",
+    "queued: 1",
+    "#5 normal base=main max-requeues",
+  ]);
+  assert.equal((JSON.parse(capped.lines[4] ?? "") as { active: unknown }).active, null);
+});
+
+void test("falls back to the gh token only when the environment has none", () => {
+  const none = () => assert.fail("fallback must not run");
+  assert.equal(resolveToken({ GH_TOKEN: "a", GITHUB_TOKEN: "b" }, none), "a");
+  assert.equal(resolveToken({ GH_TOKEN: "", GITHUB_TOKEN: "b" }, none), "b");
+  assert.equal(
+    resolveToken({ GH_TOKEN: "" }, () => "c\n"),
+    "c",
+  );
+  assert.throws(() => resolveToken({}, () => ""), /set GH_TOKEN or GITHUB_TOKEN/u);
 });
 
 void test("enqueue writes the head marker then the label", async () => {
@@ -305,6 +369,7 @@ function stack(reject: Record<number, number> = {}) {
       openPulls,
       wal: wal({ pulls: [layer(1, "main"), layer(2, "branch-1"), layer(3, "branch-2")] }),
       writeWal: (_repo, _remote, state) => {
+        assert.ok(state.batchId !== null);
         const flagged = state.pulls.filter((pull) => pull.retargeted).map((pull) => pull.number);
         events.push(`wal ${flagged.join()}`);
         return OLD;
