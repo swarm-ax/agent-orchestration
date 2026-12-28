@@ -102,13 +102,19 @@ function publishMode(
 }
 
 /** `_selected_repo_policy`: the directory's policy, else the checkout root's. */
-function selectedPolicy(dir: string, full: boolean, links = false): [string, Policy] {
+function selectedPolicy(
+  dir: string,
+  full: boolean,
+  links = false,
+  catalog = false,
+): [string, Policy] {
   const load = (at: string): Policy => {
     const texts = [at];
     // A JSON escape can spell any character, so it counts as one outside the set.
     const seen = (text: string) => void texts.push(text.includes("\\u") ? "\0" : text);
     const check: FieldCheck = (key, value, source) => {
       modelledText(...texts);
+      if (key === "Models" && catalog) deferNow("Models catalog validation");
       return links && PLAIN.includes(key)
         ? linkErrors(key, value, at, source)
         : parseField(key, value, at).errors;
@@ -307,7 +313,7 @@ export function runPolicy(argv: readonly string[], env: SelectionEnv): Selection
       if (lines.length > 0) return handled(1, lines);
     }
     requireCatalog(path);
-    const [dir, policy] = selectedPolicy(start, full, check);
+    const [dir, policy] = selectedPolicy(start, full, check, true);
     if (typeof requirement === "string") return publishMode(policy, dir, requirement, full);
     if (!policy.found) return handled(0, [policyDecision(policy, "").line]);
     const fields = [...policy.fields].flatMap(([key, raw]) => fieldLines(key, raw, dir, full));

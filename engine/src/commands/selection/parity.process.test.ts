@@ -137,7 +137,7 @@ const unsure: [string, string][] = [
     "- High risk: /abs; a/../b; x***; z:q; a[; {a,b}; class:; source:~/x; source:a*b",
   ],
   ["skill version", "- Skill-version: >=0.1.0"],
-  ["model routing without a catalog", "- Models: ui → family:openai"],
+  ["model routing with a catalog", "- Models: ui → family:openai"],
   ["auto-activating risk", "- High risk: class:auto-activating"],
   ["negated glob", "- High risk: a[!b]/**"],
   ["python-only regex", "- Known failures: /(?P<x>a)/ => rerun"],
@@ -662,6 +662,38 @@ const cases: Case[] = [
   policyCase("invalid publish mode", policy("- Publish-mode: now")),
   policyCase("context tokens", policy("- Land: queue"), {
     args: ["--repo", ".", "--context-tokens", "5"],
+  }),
+  ...[
+    "ui → family:anthropic (owner preference)",
+    "ui -> family:OPENAI (nested (note)); tests → family:other",
+  ].map((value) =>
+    policyCase("context with models " + value, policy("- Models: " + value), {
+      args: ["--repo", ".", "--context-tokens", "5"],
+    }),
+  ),
+  ...[
+    "→ family:openai",
+    "ui → family:!",
+    "ui → family:openai (unbalanced",
+    "ui → family:openai trailing",
+    "ui → other",
+    "ui → family:openai ([a](b))",
+  ].map((value) =>
+    policyCase("context defers models " + value, policy("- Models: " + value), {
+      args: ["--repo", ".", "--context-tokens", "5"],
+      defers: true,
+    }),
+  ),
+  policyCase("unknown models family with catalog", policy("- Models: ui → family:unknown_family"), {
+    args: ["--repo", ".", "--check"],
+    defers: true,
+    exits: 1,
+    says: "unknown family",
+  }),
+  policyCase("model note link with check", policy("- Models: ui → family:openai ([a](missing))"), {
+    args: ["--repo", ".", "--check"],
+    defers: true,
+    exits: 1,
   }),
   policyCase("repo is a file", { file: "x\n" }, { args: ["--repo", "file"], defers: true }),
 ];
