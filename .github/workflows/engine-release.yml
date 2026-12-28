@@ -79,6 +79,10 @@ jobs:
         run: |
           export PATH="$PWD/node_modules/.bin:$PATH"
           export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/zig-global"
+          export SCRIPTC_CACHE_DIR="$RUNNER_TEMP/scriptc-cache"
+          trap 'rm -rf -- "$SCRIPTC_CACHE_DIR"' EXIT
+          rm -rf -- "$SCRIPTC_CACHE_DIR"
+          mkdir -- "$SCRIPTC_CACHE_DIR"
           mkdir -p "$ASSETS"
           coverage="$RUNNER_TEMP/native-coverage.digest"
           node tooling/native-build.ts linux-x64-gnu "$ASSETS/agent-orchestration-linux-x64-gnu" \

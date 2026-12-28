@@ -473,8 +473,12 @@ def local_check_plan(root, base):
     return (
         any(path.startswith("tools/") for path in paths),
         any(path.startswith(BEHAVIOUR_INPUT_PREFIXES) or path == "engine/npm/packages.json" for path in paths),
-        any(path.startswith("engine/") or path in {".nvmrc", ".github/workflows/native-engine.yml",
-                                                   ".github/workflows/engine-release.yml"} for path in committed),
+        any(path.startswith("engine/") or path in {
+            ".nvmrc",
+            ".github/workflows/engine-publish.yml",
+            ".github/workflows/engine-release.yml",
+            ".github/workflows/native-engine.yml",
+        } for path in committed),
     )
 
 
