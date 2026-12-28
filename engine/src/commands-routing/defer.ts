@@ -253,7 +253,10 @@ export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResul
     const effective = given.role || (given.implementer !== "" ? "reviewer" : "implementer");
     const refusal =
       effective === "orchestrator" ? orchestratorRefusal(given) : workerRefusal(given, effective);
-    if (refusal !== null) return refusal;
+    if (refusal !== null) {
+      if (flags.has("--plan")) deferNow("plan validation precedes selection flag refusal");
+      return refusal;
+    }
     const capped = poolLimits(flags, pairs, host);
     if (!(capped instanceof Map)) return capped;
     const bad = badPairs(pairs);

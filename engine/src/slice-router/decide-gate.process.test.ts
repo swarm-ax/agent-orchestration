@@ -419,3 +419,49 @@ for (const [label, rows] of [
     }
   });
 }
+
+for (const flag of ["--source", "--reuse"] as const) {
+  await test(`R4: decide --reject with trailing ${flag} defers with zero writes`, () => {
+    const cwd = mkdtempSync(join(tmpdir(), "decide-reject-r4-"));
+    try {
+      const assetsPath = join(cwd, "assets.yaml");
+      const plansDir = join(cwd, "plans");
+      mkdirSync(plansDir, { recursive: true });
+      writeFileSync(assetsPath, "version: 1\n");
+      writeFileSync(join(plansDir, "harvest.md"), plan);
+      const env = {
+        HOME: cwd,
+        PATH: process.env.PATH,
+        AGENT_ORCHESTRATION_ASSETS: assetsPath,
+        PYTHONDONTWRITEBYTECODE: "1",
+        _AO_HANDED_OFF: "1",
+        TZ: "UTC",
+        LANG: "C.UTF-8",
+      };
+      const argv = ["--reject", "harvest", "a", flag];
+      const actual = dispatchSliceC("decide", argv, {
+        cwd,
+        route: {
+          assets: { preferences: { runtime: { engine: "ts" } } },
+          env,
+          nativeAvailable: true,
+          nodeAvailable: true,
+        },
+        repoRoot: cwd,
+      });
+      assert.equal(actual.status, "defer", JSON.stringify(actual));
+      assert.equal(existsSync(join(plansDir, "harvest.md.lock.db")), false);
+      const expected = spawnSync("python3", [join(oracle, "orch.py"), "decide", ...argv], {
+        cwd,
+        env,
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      assert.ifError(expected.error);
+      assert.equal(expected.status, 2);
+      assert.equal(expected.stderr.includes("expected one argument"), true, expected.stderr);
+    } finally {
+      rmSync(cwd, { force: true, recursive: true });
+    }
+  });
+}

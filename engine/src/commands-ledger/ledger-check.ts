@@ -94,6 +94,8 @@ function existsUsage(dir: string): boolean {
   );
 }
 
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+
 function checkNoopMigration(real: string, repoKey: (name: string) => string): void {
   if (rolledUp(real)) deferNow("ledger rollup present");
   const dir = dirname(real);
@@ -102,7 +104,12 @@ function checkNoopMigration(real: string, repoKey: (name: string) => string): vo
     .filter((entry) => entry === name || entry.startsWith(`${name}.archive-`))
     .sort();
   for (const entry of files) {
-    const raw = readFileSync(join(dir, entry), "utf8");
+    let raw: string;
+    try {
+      raw = UTF8_DECODER.decode(readFileSync(join(dir, entry)));
+    } catch {
+      deferNow("invalid UTF-8 in ledger segment");
+    }
     if (raw !== "" && !raw.endsWith("\n")) deferNow("incomplete trailing line");
     for (const line of raw.split("\n")) {
       if (line === "" || line === "\r") continue;

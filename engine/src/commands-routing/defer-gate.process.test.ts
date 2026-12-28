@@ -793,3 +793,83 @@ for (const [label, ref, rows] of [
     }
   });
 }
+
+await test("R2: defer --plan with missing ID and omitted selection flags defers instead of asking for flags", () => {
+  const box = makeSandbox({ assets: ASSETS });
+  try {
+    const plansDir = join(dirname(box.assetsPath), "plans");
+    mkdirSync(plansDir, { recursive: true });
+    writeFileSync(
+      join(plansDir, "harvest.md"),
+      [
+        "# Harvest",
+        "",
+        "## Current state",
+        "",
+        "- Owner thread: t-1",
+        "",
+        "### Items",
+        "",
+        "| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |",
+        "| -- | ---- | ----- | ---------- | ----------- | ------- | ---- | ----- | ------- |",
+        "| item-7 | Prune | pending | #7 | no | | | | |",
+        "",
+      ].join("\n"),
+    );
+    const args = ["--plan", "harvest", "--ref", "item-missing", "--now", NOW];
+    const actual = runTs(box, args);
+    assert.equal(actual.kind, "defer", JSON.stringify(actual));
+    const expected = runPy(box, args);
+    assert.equal(expected.status, 1);
+    assert.equal(expected.stdout.includes("no item item-missing"), true, expected.stdout);
+  } finally {
+    rmSync(box.base, { recursive: true, force: true });
+  }
+});
+
+await test("R3: defer --plan with duplicate title containing spaces returns use a unique item ID", () => {
+  const [pyBox, tsBox] = [makeSandbox({ assets: ASSETS }), makeSandbox({ assets: ASSETS })];
+  const body = [
+    "# Harvest",
+    "",
+    "## Current state",
+    "",
+    "- Owner thread: t-1",
+    "",
+    "### Items",
+    "",
+    "| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |",
+    "| -- | ---- | ----- | ---------- | ----------- | ------- | ---- | ----- | ------- |",
+    "| item-7 | Sharpen tools | pending | #7 | no | | | | |",
+    "| item-8 | Sharpen tools | pending | #8 | no | | | | |",
+    "",
+  ].join("\n");
+  try {
+    for (const box of [pyBox, tsBox]) {
+      const plansDir = join(dirname(box.assetsPath), "plans");
+      mkdirSync(plansDir, { recursive: true });
+      writeFileSync(join(plansDir, "harvest.md"), body);
+    }
+    const args = [
+      "--plan",
+      "harvest",
+      "--ref",
+      "Sharpen tools",
+      ...WORKER,
+      "--available",
+      KNOWN,
+      "--now",
+      NOW,
+    ];
+    const [actual, expected] = [runTs(tsBox, args), runPy(pyBox, args)];
+    assert.equal(actual.kind, "handled", JSON.stringify(actual));
+    assert.equal(expected.status, 1);
+    assert.equal(actual.exitCode, expected.status);
+    assert.equal(actual.stdout, expected.stdout);
+    assert.equal(actual.stderr, expected.stderr);
+    assert.equal(actual.stdout, "action: use a unique item ID\n");
+  } finally {
+    rmSync(pyBox.base, { recursive: true, force: true });
+    rmSync(tsBox.base, { recursive: true, force: true });
+  }
+});

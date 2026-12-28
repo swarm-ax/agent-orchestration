@@ -70,8 +70,7 @@ export function loadSelectedPlan(
   ref: string,
   env: RoutingEnv,
 ): SelectedPlan | RoutingResult {
-  if (!ITEM_ID.test(ref))
-    return handled(1, [action("pass the current plan item's stable ID with --ref")]);
+  if (ref === "") return handled(1, [action("pass the current plan item's stable ID with --ref")]);
   const penv = plansEnvOf(env);
   const path = locateNamed(penv, name) ?? deferNow("missing plan for defer --plan");
   let file: Plan;
@@ -88,7 +87,7 @@ export function loadSelectedPlan(
   const match = findMatch(layout, ref, undefined);
   if (match === "ambiguous") return handled(1, [action("use a unique item ID")]);
   if (match === "missing") return handled(1, [missingItem(ref, path, penv.home)]);
-  if (match.row.id !== ref)
+  if (match.row.id !== ref || !ITEM_ID.test(ref))
     return handled(1, [action("pass the current plan item's stable ID with --ref")]);
   return precomputeIndependent(path, file, layout, ref, penv);
 }

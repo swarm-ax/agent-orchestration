@@ -137,10 +137,15 @@ function rejecting(env: PlansEnv, host: Host, item: string) {
 
 function runReject(argv: readonly string[], env: PlansEnv): CommandResult {
   const pos: string[] = [];
-  for (const token of argv) {
-    if (token === "--reject") continue;
-    if (token === "--source" || token === "--reuse")
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (token === undefined || token === "--reject") continue;
+    if (token === "--source" || token === "--reuse") {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("-"))
+        deferNow("missing flag value for decide --reject");
       return handled(1, ["action: pass only a plan and item with decide --reject"]);
+    }
     if (token.startsWith("-")) deferNow("flag with decide --reject needs Python");
     pos.push(token);
   }
