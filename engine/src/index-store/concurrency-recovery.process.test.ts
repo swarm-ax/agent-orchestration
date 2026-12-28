@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
@@ -35,6 +35,7 @@ const TORN_TAILS: readonly { label: string; tail: string }[] = [
 ];
 
 const FILES_URL = new URL("../plan-catalog/files.ts", import.meta.url).href;
+const LOCK_DB_URL = new URL("../commands/shared/lock-db.ts", import.meta.url).href;
 
 function sandbox(t: TestContext): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "ao-u3e-recovery-")));
@@ -151,15 +152,18 @@ await test(
     const childCode = `
 import { readFileSync } from "node:fs";
 import { readStable, replaceChecked } from ${JSON.stringify(FILES_URL)};
+import { holdPlanLock } from ${JSON.stringify(new URL("../plan-catalog/lock.ts", import.meta.url).href)};
 const planPath = process.argv[1];
+const release = holdPlanLock(planPath, process.env);
 const base = readStable(planPath, readFileSync);
 const stagedText = base.bytes.toString("utf8").replace("Seed item", "In flight");
 replaceChecked(planPath, base, Buffer.from(stagedText, "utf8"), (path) => {
   process.stdout.write("staged\\n");
-  // Block waiting for stdin until killed with SIGKILL.
-  readFileSync(0);
+  // Block synchronously until killed with SIGKILL (avoid non-blocking stdin EAGAIN).
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
   return readFileSync(path);
 });
+release();
 `;
     const child = spawn(process.execPath, ["--input-type=module", "-e", childCode, planPath], {
       stdio: ["pipe", "pipe", "pipe"],
@@ -190,6 +194,22 @@ replaceChecked(planPath, base, Buffer.from(stagedText, "utf8"), (path) => {
       child.stdout.on("data", onData);
     });
     assert.equal(ready, "staged", stderr);
+    assert.ok(
+      readdirSync(plansDir).includes("fixture-0.md.items.lock.sqlite"),
+      "child did not create the real Items lock",
+    );
+    const probe = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { tryLockDb } from ${JSON.stringify(LOCK_DB_URL)}; const h = tryLockDb(process.argv[1]); process.stdout.write(h === undefined ? "busy" : "free"); h?.release();`,
+        `${planPath}.items.lock.sqlite`,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(probe.status, 0, probe.stderr);
+    assert.equal(probe.stdout, "busy", "child did not hold the real Items lock");
 
     child.kill("SIGKILL");
     const [code, signal] = await closed;
