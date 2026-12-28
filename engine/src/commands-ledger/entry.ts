@@ -44,4 +44,6 @@ export function runLedgerCommand(
   return HANDLERS[command as LedgerCommand](argv, env);
 }
 
+export { runLedgerCheck } from "./ledger-check.ts";
+export { migrateLedger } from "./ledger-migrate.ts";
 export type { LedgerCommandResult, LedgerEnv };

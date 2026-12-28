@@ -22,7 +22,7 @@ import test from "node:test";
 
 import { LEDGER_LOCK } from "../commands/ledger/store.ts";
 import { holdLockDb } from "../commands/shared/lock-db.ts";
-import { runLedgerCommand } from "./entry.ts";
+import { migrateLedger, runLedgerCheck, runLedgerCommand } from "./entry.ts";
 
 const orch = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
 const NOW = ["--now", "2026-01-02T12:00:00Z"];
@@ -162,7 +162,6 @@ const handled: [string, string[], Setup][] = [
 
 const deferred: [string, string[], Setup][] = [
   ["repair", ["--repair"], ledger(CLEAN)],
-  ["migrate", ["--migrate"], ledger(CLEAN)],
   ["repo-dir", ["--repo-dir", "."], ledger(CLEAN)],
   ["ledger", ["--ledger", "l.jsonl"], ledger(CLEAN)],
   ["naive now", ["--now", "2026-01-02T12:00:00"], ledger(CLEAN)],
@@ -542,3 +541,271 @@ await test("ledger-check copies no list per repeated warning", () =>
     );
     assert.ok(steps < 100 * rows, `${steps} elements iterated for ${rows} rows`);
   }));
+
+// --- Batch 8B: `ledger-check --migrate` parity and safety guards ---
+
+const ALIAS_PREFS = prefs("repo_aliases: {old-app: app}");
+
+function withMigrateHome(
+  setup: {
+    home: Record<string, string | Buffer>;
+    lock?: false;
+    after?: (home: string) => void;
+  },
+  fn: (home: string, assetsPath: string, env: Record<string, string>) => void,
+): void {
+  const box = mkdtempSync(join(tmpdir(), "ledger-migrate-"));
+  try {
+    const home = join(box, "home");
+    mkdirSync(home);
+    for (const [name, body] of Object.entries(setup.home)) {
+      mkdirSync(dirname(join(home, name)), { recursive: true });
+      writeFileSync(join(home, name), body);
+    }
+    if (setup.lock !== false) holdLockDb(lockOf(home)).release();
+    setup.after?.(home);
+    const assetsPath = join(home, "assets.yaml");
+    const env: Record<string, string> = {
+      PATH: process.env.PATH ?? "",
+      HOME: home,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      LANG: "C.UTF-8",
+      ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
+    };
+    fn(home, assetsPath, env);
+  } finally {
+    // Restore permissions so cleanup succeeds on 0555 tests.
+    try {
+      chmodSync(join(box, "home"), 0o755);
+    } catch {
+      // ignore if already gone
+    }
+    rmSync(box, { recursive: true, force: true });
+  }
+}
+
+await test("ledger-check --migrate matches Python on clean ledger", () => {
+  check(["--migrate"], ledger(CLEAN), true);
+});
+
+await test("ledger-check --migrate rewrites alias and matches Python byte-for-byte", () => {
+  const input = select("PR-1", { repo: "old-app" }) + complete("PR-1", { repo: "old-app" });
+  const expected = select("PR-1", { repo: "app" }) + complete("PR-1", { repo: "app" });
+  withMigrateHome(ledger(input, ALIAS_PREFS), (home, assetsPath, env) => {
+    const actual = runLedgerCheck(["--migrate", ...NOW], { cwd: home, assetsPath, env });
+    assert.equal(actual.status, "handled");
+    assert.equal(actual.exitCode, 0);
+    assert.equal(readFileSync(join(home, "ledger.jsonl"), "utf8"), expected);
+    withMigrateHome(ledger(input, ALIAS_PREFS), (pyHome, pyAssets, pyEnv) => {
+      const py = spawnSync(
+        "python3",
+        ["-I", "-B", orch.pathname, "ledger-check", "--migrate", ...NOW],
+        { cwd: pyHome, env: { ...pyEnv, AGENT_ORCHESTRATION_ASSETS: pyAssets }, encoding: "utf8" },
+      );
+      assert.deepEqual(
+        [actual.exitCode, actual.stdout, actual.stderr],
+        [py.status, py.stdout, py.stderr],
+      );
+      assert.equal(readFileSync(join(pyHome, "ledger.jsonl"), "utf8"), expected);
+    });
+  });
+});
+
+await test("ledger-check --migrate R3-1: concurrent append before rename does not lose PR-3", () => {
+  withMigrateHome(
+    ledger(
+      select("PR-1", { repo: "old-app" }) + complete("PR-1", { repo: "old-app" }),
+      ALIAS_PREFS,
+    ),
+    (home, assetsPath, env) => {
+      const ledgerPath = join(home, "ledger.jsonl");
+      let injected = false;
+      const result = runLedgerCheck(
+        ["--migrate", ...NOW],
+        { cwd: home, assetsPath, env },
+        {
+          optimisticAttempts: 0,
+          beforeRename: () => {
+            if (!injected) {
+              injected = true;
+              const current = readFileSync(ledgerPath, "utf8");
+              writeFileSync(ledgerPath, current + select("PR-3", { repo: "app" }));
+            }
+          },
+        },
+      );
+      assert.equal(result.status, "handled");
+      assert.equal(result.exitCode, 1);
+      assert.ok(result.stdout.includes("ledger changed during alias migration"), result.stdout);
+      assert.ok(result.stdout.includes("stop external ledger edits"), result.stdout);
+      const after = readFileSync(ledgerPath, "utf8");
+      assert.ok(after.includes('"ref":"PR-3"'), `PR-3 was lost: ${after}`);
+    },
+  );
+});
+
+await test("ledger-check --migrate R3-2: preserves non-safe integer and numeric key order byte-for-byte", () => {
+  const row =
+    '{"9":1,"1":2,"id":9007199254740993,"ts":"2026-01-02T03:04:05Z","event":"select","repo":"old-app","ref":"PR-1"}\n';
+  const expected =
+    '{"9":1,"1":2,"id":9007199254740993,"ts":"2026-01-02T03:04:05Z","event":"select","repo":"app","ref":"PR-1"}\n';
+  withMigrateHome(ledger(row, ALIAS_PREFS), (home, assetsPath, env) => {
+    const result = runLedgerCheck(["--migrate", ...NOW], { cwd: home, assetsPath, env });
+    assert.equal(result.status, "handled");
+    assert.equal(result.exitCode, 0);
+    assert.ok(result.stdout.includes("migrated: 1 row(s)"), result.stdout);
+    assert.equal(readFileSync(join(home, "ledger.jsonl"), "utf8"), expected);
+  });
+});
+
+await test("ledger-check --migrate R3-3: alias-only rewrite leaves org/other untouched", () => {
+  const row = '{"ts":"2026-01-02T03:04:05Z","event":"select","repo":"org/other","ref":"PR-1"}\n';
+  withMigrateHome(ledger(row, ALIAS_PREFS), (home, assetsPath, env) => {
+    const ledgerPath = join(home, "ledger.jsonl");
+    const migrated = migrateLedger(
+      ledgerPath,
+      new Map([["old-app", "app"]]),
+      "orch.py ledger-check --migrate",
+    );
+    assert.deepEqual(migrated, { ok: true, migrated: 0 });
+    assert.equal(readFileSync(ledgerPath, "utf8"), row);
+    // Audit defers on path-shaped repo (`path as a repository`), leaving the file untouched.
+    const result = runLedgerCheck(["--migrate", ...NOW], { cwd: home, assetsPath, env });
+    assert.equal(result.status, "defer");
+    assert.equal(readFileSync(ledgerPath, "utf8"), row);
+  });
+});
+
+await test("ledger-check --migrate R3-4: EIO on dir fsync reports durability unconfirmed and retry re-runs syncDirectory", () => {
+  withMigrateHome(
+    ledger(
+      select("PR-1", { repo: "old-app" }) + complete("PR-1", { repo: "old-app" }),
+      ALIAS_PREFS,
+    ),
+    (home, assetsPath, env) => {
+      let syncCalls = 0;
+      const failSync = (): void => {
+        syncCalls++;
+        const err = new Error("EIO: i/o error, fsync") as NodeJS.ErrnoException;
+        err.code = "EIO";
+        throw err;
+      };
+      const first = runLedgerCheck(
+        ["--migrate", ...NOW],
+        { cwd: home, assetsPath, env },
+        { syncDirectory: failSync },
+      );
+      assert.equal(first.status, "handled");
+      assert.equal(first.exitCode, 1);
+      assert.equal(syncCalls, 1);
+      assert.ok(
+        first.stdout.includes("migration applied to 2 of 2 row(s), durability unconfirmed"),
+        first.stdout,
+      );
+      assert.ok(first.stdout.includes("restore directory access"), first.stdout);
+
+      // Second run finds 0 rows to rewrite, yet MUST still run syncDirectory!
+      const second = runLedgerCheck(
+        ["--migrate", ...NOW],
+        { cwd: home, assetsPath, env },
+        { syncDirectory: failSync },
+      );
+      assert.equal(second.status, "handled");
+      assert.equal(second.exitCode, 1);
+      assert.equal(syncCalls, 2);
+      assert.ok(second.stdout.includes("no rows changed, durability unconfirmed"), second.stdout);
+      assert.ok(second.stdout.includes("restore directory access"), second.stdout);
+
+      // Third run succeeds once syncDirectory stops failing.
+      const third = runLedgerCheck(
+        ["--migrate", ...NOW],
+        { cwd: home, assetsPath, env },
+        {
+          syncDirectory: () => {
+            syncCalls++;
+          },
+        },
+      );
+      assert.equal(third.status, "handled");
+      assert.equal(third.exitCode, 0);
+      assert.equal(syncCalls, 3);
+      assert.ok(third.stdout.includes("migrated: 0 row(s)"), third.stdout);
+    },
+  );
+});
+
+await test("ledger-check --migrate R1: 0555 dir with rotate_bytes > 0 defers before lock probe", () => {
+  withMigrateHome(
+    {
+      ...ledger(select("PR-1", { repo: "old-app" }), {
+        "assets.yaml":
+          "preferences:\n  ledger:\n    rotate_bytes: 10000\n    repo_aliases: {old-app: app}\n",
+      }),
+      lock: false,
+      after: (home) => chmodSync(home, 0o555),
+    },
+    (home, assetsPath, env) => {
+      const result = runLedgerCheck(["--migrate", ...NOW], { cwd: home, assetsPath, env });
+      assert.equal(result.status, "defer");
+      assert.equal(result.reason, "ledger directory is not writable");
+    },
+  );
+});
+
+for (const [label, extra, lockMode] of [
+  ["F4: usage rollup index without usage file", { "ledger.jsonl.usage.jsonl.rollup": "{}" }, false],
+  [
+    "F4: usage rollup segment without usage file",
+    { "ledger.jsonl.usage.jsonl.rollup-0000000000000001": "" },
+    false,
+  ],
+  ["F5: NaN in JSON row", {}, false],
+  ["invalid UTF-8", {}, false],
+  ["bare CR", {}, false],
+  ["incomplete trailing line", {}, false],
+  ["corrupt main lock", {}, "corrupt-main"],
+  ["corrupt usage lock", {}, "corrupt-usage"],
+] as const) {
+  await test(`ledger-check --migrate defers before locking: ${label}`, () => {
+    const body =
+      label === "F5: NaN in JSON row"
+        ? '{"ts":"2026-01-02T03:04:05Z","event":"select","repo":"old-app","x":NaN}\n'
+        : label === "invalid UTF-8"
+          ? Buffer.from([0x7b, 0xff, 0x7d, 0x0a])
+          : label === "bare CR"
+            ? select("PR-1", { repo: "old-app" }).replaceAll("\n", "\r")
+            : label === "incomplete trailing line"
+              ? '{"ts":"2026-01-02T03:04:05Z","event":"select","repo":"old-app"'
+              : select("PR-1", { repo: "old-app" });
+    withMigrateHome(
+      {
+        ...ledger(body, { ...ALIAS_PREFS, ...extra }),
+        lock: false,
+        after: (home) => {
+          if (lockMode === "corrupt-main")
+            writeFileSync(join(home, `ledger.jsonl${LEDGER_LOCK}`), "corrupt");
+          if (lockMode === "corrupt-usage")
+            writeFileSync(join(home, `ledger.jsonl.usage.jsonl${LEDGER_LOCK}`), "corrupt");
+        },
+      },
+      (home, assetsPath, env) => {
+        const result = runLedgerCheck(["--migrate", ...NOW], { cwd: home, assetsPath, env });
+        assert.equal(result.status, "defer", `${label}: ${JSON.stringify(result)}`);
+        if (lockMode === false) {
+          assert.equal(
+            lstatSync(join(home, `ledger.jsonl${LEDGER_LOCK}`), { throwIfNoEntry: false }),
+            undefined,
+            "must not create main lock when deferring",
+          );
+          assert.equal(
+            lstatSync(join(home, `ledger.jsonl.usage.jsonl${LEDGER_LOCK}`), {
+              throwIfNoEntry: false,
+            }),
+            undefined,
+            "must not create usage lock when deferring",
+          );
+        }
+      },
+    );
+  });
+}
