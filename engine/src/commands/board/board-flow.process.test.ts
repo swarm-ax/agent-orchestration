@@ -44,6 +44,12 @@ const defers: Spec[] = [
     plans: { "r.md": repo("acme/widgets", undefined, "Owner thread: owner-1") },
     defers: "backlog ranking needs Python",
   },
+  ...["Repo: acme/widgets\u00a0\n", "Repo:\u3000\n  - acme/widgets\n"].map((header) => ({
+    name: `a wide space in ${JSON.stringify(header)}`,
+    // The harness writes latin1, so the header goes in as its UTF-8 bytes.
+    plans: { "r.md": plan([row("r1", "pending", "#7")], Buffer.from(header).toString("latin1")) },
+    defers: "non-ASCII space in a plan header",
+  })),
 ];
 
 const owner: OwnerSpec[] = [
