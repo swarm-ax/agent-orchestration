@@ -1,0 +1,124 @@
+// `--ref` without `--target` keeps a flattened policy ref. Unrelated host history must not make it
+// defer, and no row that Python could read for the subject may be skipped (#617 C1-B4).
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+
+import { landCheckCmd } from "./entry-p9b.ts";
+import {
+  appendRow,
+  cleanRow,
+  git,
+  makeRepoFixture,
+  runPy,
+} from "./node-compositor-fixture.test.ts";
+
+const target = "github.com/org/demo#17";
+const absent = "1".repeat(40);
+type Row = Record<string, unknown>;
+const WITNESSES = ["base", "head", "old_base", "old_head", "delta_from", "candidate_parent"];
+
+function setup(t: TestContext) {
+  const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Merge-queue: on\n");
+  t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
+  writeFileSync(
+    fx.assets,
+    "preferences:\n  review:\n    cross_family_high_risk: false\n" +
+      "  ledger:\n    repo_aliases:\n      old-demo: demo\n",
+  );
+  const args = ["--ref", target, "--repo-name", "demo", "--repo", fx.repo];
+  args.push("--base", fx.base, "--head", fx.head, "--risk", "low", "--assets", fx.assets);
+  const local = git(fx.repo, ["commit-tree", fx.base + "^{tree}", "-m", "local witness"]);
+  const clean = cleanRow(target, fx.base, fx.head, "review-17");
+  return { ...fx, args, local, clean, options: { cwd: fx.repo, env: fx.env } };
+}
+type Fixture = ReturnType<typeof setup>;
+
+function other(ref: string, repo?: string, extra: Row = {}): Row {
+  const row: Row = { event: "dispatch-check", ref, ts: "2026-12-24T10:00:00Z", ...extra };
+  if (repo !== undefined) row["repo"] = repo;
+  return row;
+}
+const review = { event: "review-round", result: "blocking", dirty: false, run_id: "other-1" };
+
+function ledger(fx: Fixture, name: string, rows: readonly Row[]): string {
+  const path = join(fx.dir, "state", name);
+  writeFileSync(path, "");
+  for (const row of rows) appendRow(path, row);
+  return path;
+}
+
+function matchesPython(fx: Fixture, rows: readonly Row[], flags: readonly string[] = []) {
+  const py = ledger(fx, "py.jsonl", rows);
+  const ts = ledger(fx, "ts.jsonl", rows);
+  const expected = runPy([...fx.args, ...flags, "--ledger", py], fx.repo, fx.env);
+  assert.deepEqual(
+    landCheckCmd([...fx.args, ...flags, "--ledger", ts], fx.options),
+    { status: "handled", ...expected, stdout: expected.stdout.replaceAll(py, ts) },
+    JSON.stringify(rows[0]),
+  );
+  return expected.exitCode;
+}
+
+function defers(fx: Fixture, row: Row, reason: string): void {
+  for (const rows of [[row], [row, fx.clean]]) {
+    const ts = ledger(fx, "ts.jsonl", rows);
+    const bytes = readFileSync(ts);
+    const names = readdirSync(fx.dir, { recursive: true, encoding: "utf8" }).sort();
+    const actual = landCheckCmd([...fx.args, "--ledger", ts], fx.options);
+    assert.deepEqual(actual, { status: "defer", reason }, JSON.stringify(row));
+    assert.deepEqual(readFileSync(ts), bytes);
+    assert.deepEqual(readdirSync(fx.dir, { recursive: true, encoding: "utf8" }).sort(), names);
+  }
+}
+
+for (const repo of [undefined, "demo"]) {
+  void test(`an unrelated row with repo ${repo} stays native`, (t) => {
+    const fx = setup(t);
+    for (const ref of ["shop-together#1238-dflash2", "github.com-org-demo#18"]) {
+      const row = other(ref, repo);
+      assert.equal(matchesPython(fx, [row, fx.clean]), 0);
+      assert.equal(matchesPython(fx, [row]), 3);
+      assert.equal(matchesPython(fx, [row, fx.clean], ["--operation", "merge"]), 3);
+    }
+  });
+}
+
+const FOREIGN = ["#17", "PR-17", "swarmready#17", "github.com/other/swarmready#17"];
+for (const ref of FOREIGN) {
+  void test(`another repository's ${ref} without local commits stays native`, (t) => {
+    const fx = setup(t);
+    const ranged = other(ref, "swarmready", { ...review, base: absent, head: absent });
+    const unranged = other(ref, "swarmready", review);
+    for (const row of [other(ref, "swarmready"), ranged, unranged]) {
+      assert.equal(matchesPython(fx, [row, fx.clean]), 0);
+      assert.equal(matchesPython(fx, [row]), 3);
+    }
+  });
+}
+
+void test("another repository's same number with a local commit defers", (t) => {
+  const fx = setup(t);
+  for (const ref of FOREIGN)
+    for (const key of WITNESSES)
+      defers(fx, other(ref, "swarmready", { [key]: fx.local }), "foreign commit locality");
+  defers(fx, other("#17", "prior", { head: fx.local }), "foreign commit locality");
+});
+
+void test("an aliased repository's same number defers", (t) => {
+  const fx = setup(t);
+  defers(fx, other("#17", "old-demo"), "unverified ref identity");
+  defers(fx, other("#17", "old-demo", review), "alt-unbound-dirty");
+});
+
+void test("a row without a repository that can name the subject defers", (t) => {
+  const fx = setup(t);
+  for (const ref of ["#17", "PR-17", target]) defers(fx, other(ref), "missing repo");
+  defers(fx, other("github.com-org-demo#17"), "flattened review-only forge ref");
+  // `capRefKey` does not read these spellings, but Python's identity comparison does.
+  for (const ref of ["17", "PR_17"]) {
+    defers(fx, other(ref), "unverified ref identity");
+    defers(fx, other(ref, undefined, review), "unverified ref identity");
+  }
+});
