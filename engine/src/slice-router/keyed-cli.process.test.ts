@@ -11,11 +11,12 @@ import {
   readlinkSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -120,6 +121,105 @@ void test("both engines write the same receipt bytes", () => {
     return read(receipt());
   });
   assert.equal(texts[0], texts[1]);
+});
+
+// The first ledger row on a host creates `host-id`, and only its creator records it.
+const hostId = (base = join(home, ".local/state")) => join(base, "agent-orchestration", "host-id");
+const xdg = join(home, "xdg", "state");
+const HOSTS: Record<string, { extra?: Extra; kept?: true; path?: string }> = {
+  "a fresh host": { path: hostId() },
+  "a fresh XDG_STATE_HOME": { extra: { XDG_STATE_HOME: xdg }, path: hostId(xdg) },
+  AO_HOST_ID: { extra: { AO_HOST_ID: "fixed" } },
+  "an existing host-id": { kept: true },
+};
+const TRACE = `import os, runpy, sys
+real, journal = os.fsync, os.environ["TEST_FSYNC"]
+def fsync(fd):
+    fd = fd if isinstance(fd, int) else fd.fileno()
+    name = os.readlink("/proc/self/fd/%d" % fd)
+    real(fd)
+    with open(journal, "a") as out:
+        out.write(name + "\\n")
+os.fsync = fsync
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")`;
+/** The files and then the folders one call synced last, each group without its order between equals. */
+function synced(python: boolean, args: readonly string[], extra: Extra) {
+  const journal = join(home, "journal");
+  rmSync(journal, { force: true });
+  const vars = { ...env, ...extra, TEST_FSYNC: journal };
+  const answer = python
+    ? spawnSync("python3", ["-IB", "-c", TRACE, bridge, "--cli", ...args], {
+        ...options,
+        env: vars,
+        encoding: "utf8",
+      })
+    : call(false, args, { ...extra, TEST_FSYNC: journal });
+  assert.equal(answer.status, 0, answer.stdout + answer.stderr);
+  const names = read(journal).trimEnd().split("\n");
+  const isFolder = (path: string) => existsSync(path) && statSync(path).isDirectory();
+  const tail = names.slice(names.findLastIndex((path) => !isFolder(path)) + 1);
+  const depths = tail.map((path) => path.length);
+  assert.deepEqual(
+    depths,
+    depths.toSorted((a, b) => b - a),
+  );
+  const files = names.filter((path) => existsSync(path) && !isFolder(path));
+  return { files: [...new Set(files)].sort(), folders: [...new Set(tail)].sort() };
+}
+for (const [label, { extra = {}, kept, path }] of Object.entries(HOSTS))
+  for (const on of path === undefined ? [true] : [false, true])
+    void test(`${label}, durability ${on ? "on" : "off"}: both engines record and sync the same files`, () => {
+      const seen = isPython.map((python) => {
+        cpSync(new URL("./host-shape/home/", import.meta.url), home, { recursive: true });
+        for (const dir of [root, xdg, ...(kept ? [] : [join(home, ".local")])])
+          rmSync(dir, { recursive: true, force: true });
+        if (on) durable();
+        const args = keyed(friction);
+        const fresh = process.platform === "linux" && on ? synced(python, args, extra) : undefined;
+        if (!fresh) assert.equal(call(python, args, extra).status, 0);
+        const text = read(receipt());
+        const files = path === undefined ? [] : [{ path, transient: false }];
+        assert.deepEqual(parse(text).files, files, name(python));
+        const replay = fresh && synced(python, args, extra);
+        if (path !== undefined) unlinkSync(path);
+        const lost = isPython.map((other) => call(other, args, extra));
+        assert.deepEqual(lost[0], lost[1]);
+        assert.equal(lost[0]?.status, on && path !== undefined ? 1 : 0);
+        return { text, folders: fresh?.folders, replay, lost: lost[0] };
+      });
+      assert.deepEqual(seen[1], seen[0]);
+    });
+
+void test("a host-id another process created first is not recorded", async () => {
+  unlinkSync(hostId());
+  const release = hold(`${hostId()}.lock`);
+  const { child, closed } = start(false, keyed(friction));
+  try {
+    const staged = () =>
+      readdirSync(dirname(hostId())).some((file) => file.startsWith(".host-id-"));
+    while (!staged()) {
+      assert.equal(child.exitCode, null);
+      await delay(10);
+    }
+    writeFileSync(hostId(), "winner\n");
+  } finally {
+    release();
+  }
+  assert.deepEqual(await closed, [0, null]);
+  assert.deepEqual(parse(read(receipt())).files, []);
+  assert.ok(read(ledger).includes('"host_id":"winner"'));
+});
+
+void test("an item edit on a fresh host creates no host-id on either engine", () => {
+  for (const python of isPython) {
+    cpSync(new URL("./host-shape/home/", import.meta.url), home, { recursive: true });
+    for (const dir of [root, join(home, ".local")]) rmSync(dir, { recursive: true, force: true });
+    undispatch();
+    assert.equal(call(python, keyed(edit)).status, 0);
+    assert.deepEqual(parse(read(receipt())).files, [{ path: plan, transient: false }]);
+    assert.equal(existsSync(hostId()), false);
+  }
 });
 
 void test("the CLI and the RPC worker share one receipt", () => {

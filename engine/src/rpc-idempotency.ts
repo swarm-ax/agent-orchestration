@@ -8,7 +8,7 @@ import { durability, physical } from "./idempotency-durable.ts";
 import { encode, fileFlock } from "./idempotency-store.ts";
 import { pythonRegex } from "./parity/regex.ts";
 import { dispatchSliceC } from "./slice-router/entry.ts";
-import { resetWrite, writeGuard, writeTarget } from "./slice-router/wrote.ts";
+import { recordedOutputs, resetWrite, writeGuard, writeTarget } from "./slice-router/wrote.ts";
 
 export { encode };
 
@@ -56,7 +56,10 @@ function capture(
         files: [{ path, transient: false }],
       };
     }
-    if (status === 0) return { result: { status, stdout, stderr }, streams: [ledger], files: [] };
+    if (status === 0) {
+      const files = recordedOutputs().map((path) => ({ path, transient: false }));
+      return { result: { status, stdout, stderr }, streams: [ledger], files };
+    }
     if (writeGuard([command, ...args]) !== undefined) return;
     const lines = stdout.replaceAll(pythonRegex(String.raw`\n+\Z`, "g"), "").split("\n");
     const last = lines.at(-1) ?? "";

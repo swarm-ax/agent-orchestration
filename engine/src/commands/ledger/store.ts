@@ -14,7 +14,7 @@ import {
 import { basename, dirname, join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { markWrite } from "../../slice-router/wrote.ts";
+import { markWrite, recordOutput } from "../../slice-router/wrote.ts";
 import { readBounded, textOf } from "../ops/files.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
@@ -100,9 +100,11 @@ function ensureHostIdAt(path: string): string {
     failure = error;
   }
   try {
+    // Still here when another process created the id first: that call records it.
     unlinkSync(temp);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") failure ??= error;
+    else if (moved) recordOutput(path);
   }
   if (failure !== undefined || !moved) throw new AppendFailed("creating the host id failed");
   return (

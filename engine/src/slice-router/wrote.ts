@@ -29,6 +29,7 @@ export function withBeforeWrite<T>(hook: () => void, work: () => T): T {
 
 let wrote = false;
 let target = "";
+let created: string[] = [];
 
 const LEDGER_COMMANDS = new Set(["log", "select", "dispatch-check", "usage", "review-round"]);
 const CAT_COMMANDS = new Set(["item", "decide", "pause", "resume", "plan", "tick", "snapshot"]);
@@ -58,9 +59,16 @@ export function writeTarget(): string | undefined {
   return target === "" ? undefined : target;
 }
 
+/** `_record_output`: a file this call created beside its target, for a keyed call's receipt. */
+export function recordOutput(path: string): void {
+  created.push(path);
+}
+export const recordedOutputs = (): readonly string[] => created;
+
 export function resetWrite(): void {
   wrote = false;
   target = "";
+  created = [];
 }
 
 function quote(value: string): string {
