@@ -223,6 +223,9 @@ class EngineUnitInputs(unittest.TestCase):
             ("tools/repo_checks.py", "src"),
             ("tools/repo.py", "npm/packages.json"),
             ("tools/repo_pr.py", "src"),
+            # The performance smoke copies the source tree, and the retired benchmark prints a command.
+            ("tests/test_performance.py", "src"),
+            ("tools/performance.py", "tooling/projection-benchmark.ts"),
             ("tests/test_repo_pr_guards.py", "src/new.ts"),
             ("tests/test_repo_pr_guards.py", "src/new.test.ts"),
             ("tests/test_repo_pr_guards.py", "src/fixtures/data.ts"),

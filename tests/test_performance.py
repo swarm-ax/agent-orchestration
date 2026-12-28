@@ -346,7 +346,7 @@ class PerformanceGuard(unittest.TestCase):
     def test_large_ledger_has_its_own_absolute_budget(self):
         for name in performance.LEDGER_SELECT_COMMANDS:
             with self.subTest(name=name):
-                baseline = {name: 3800}
+                baseline = {name: 280}
                 self.assertFalse(performance.compare({name: 300}, baseline, 20, 150, lambda _: None))
                 self.assertTrue(performance.compare({name: 301}, baseline, 20, 150, lambda _: None))
 
@@ -374,9 +374,23 @@ class PerformanceGuard(unittest.TestCase):
 
         self.assertFalse(passes(150.1, 140))  # base exactly budget - noise: no relief
         self.assertTrue(passes(150.1, 140.1))  # just inside the band
-        self.assertTrue(passes(170, 160))  # base exactly budget + noise: relief up to base + noise
-        self.assertFalse(passes(150.1, 160.1))  # just outside the band: the bare budget applies
         self.assertFalse(passes(150.1, 150, noise=0))  # zero noise keeps the bare budget
+
+    def test_over_budget_base_is_advisory_but_relative_regressions_fail(self):
+        args = repo.build_parser().parse_args(["perf", "--base", "HEAD", "--runs", "3"])
+        baseline = {"select": 500.0, "hook": 200.0}
+        for value, expected in ((500.0, 0), (600.0, 0), (600.1, 1)):
+            with self.subTest(candidate=value):
+                lines = []
+                measured = {**baseline, "select": value}
+                with (patch.object(performance, "resolve_base", return_value="abc"),
+                      patch.object(performance, "measure_against", return_value=(measured, baseline))):
+                    self.assertEqual(performance.run(args, lines.append), expected)
+                if expected:
+                    self.assertIn("FAIL", lines[0])
+                else:
+                    self.assertTrue(lines[0].endswith(" ok"))
+                    self.assertIn("advisory: select is over its 150 ms budget", lines[1])
 
     def test_measure_alternates_the_pair_and_discards_warmups(self):
         head, base = ROOT / "candidate", ROOT / "base"

@@ -80,6 +80,7 @@ def commands():
         "report": ["report", "--ledger", "ledger.jsonl", "--event", "perf-event", "--kind", "update"],
         "land-check": ["land-check", "--ref", "fixture", "--risk", "low", "--available", AVAILABLE],
         "plan-check": ["plan-check", "plan-bounded.md"],
+        "hook": ["hook", "probe"],
     }
 
 
@@ -348,14 +349,16 @@ def compare(measured, baseline, tolerance, absolute, out, *, noise=0):
     for name, value in measured.items():
         reference = baseline[name]
         budget = command_budget(name, absolute)
-        # A base within noise of the budget must not turn jitter into a failure; only a regression beyond noise fails.
-        cap = reference + noise if budget - noise < reference <= budget + noise else budget
-        limit = min(reference + max(reference * tolerance / 100, noise), cap)
+        limit = reference + max(reference * tolerance / 100, noise)
+        if reference <= budget:
+            cap = reference + noise if budget - noise < reference else budget
+            limit = min(limit, cap)
         slower = value > limit
         failed |= slower
         out(f"{name}: {value:.1f} ms (baseline {reference:.1f}, delta {latency_delta(value, reference)}, limit {limit:.1f}) {'FAIL' if slower else 'ok'}")
         if not slower and value > budget:
-            out(f"advisory: {name} is over its {budget:.0f} ms budget while its base ({reference:.1f} ms) is within noise of it; fix its latency separately")
+            out(f"advisory: {name} is over its {budget:.0f} ms budget (base {reference:.1f} ms); "
+                "fix its latency separately")
     return failed
 
 
@@ -384,31 +387,6 @@ def rerun_action(out, prefix, command):
     else:
         out(f"rerun: {command}")
         out(f"{prefix} and run the command above")
-
-
-def _hook_budget(root, out):
-    node = benchmark_node_executable(Path(__file__).resolve().parents[1])
-    with tempfile.TemporaryDirectory(prefix="ao-perf-hook-") as tmp:
-        home = Path(tmp)
-        floor, hook = [], []
-
-        def sample_floor():
-            start = perf_counter()
-            subprocess.run([node, "--eval", ""], cwd=home, env={}, check=True, capture_output=True, timeout=5)
-            return (perf_counter() - start) * 1000
-
-        for index in range(12):
-            for kind in ("floor", "hook") if index % 2 == 0 else ("hook", "floor"):
-                if kind == "floor":
-                    floor.append(sample_floor())
-                else:
-                    hook.append(measure_cli(root / ENGINE_ENTRY, home, home, "hook", ["hook", "probe"]))
-        floor_ms, hook_ms = statistics.median(floor[1:]), statistics.median(hook[1:])
-    budget = 3 * floor_ms + 2
-    failed = hook_ms > budget
-    out(f"hook probe: {hook_ms:.1f} ms (Node startup {floor_ms:.1f} ms, limit {budget:.1f} ms) "
-        f"{'FAIL' if failed else 'ok'}")
-    return failed
 
 
 def run(args, out, *, benchmark=measure, suite=None):
@@ -463,7 +441,6 @@ def run(args, out, *, benchmark=measure, suite=None):
             source = "baseline file"
         failed = compare(measured, baseline, args.tolerance_percent, args.absolute_ms, out, noise=args.noise_ms)
         if benchmark is measure:
-            failed |= _hook_budget(root, out)
             out("note: the Python/hybrid comparison has been retired; --hybrid-margin-ms is ignored")
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         out(f"error: perf: {str(exc).splitlines()[0][:250]}")
