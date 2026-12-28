@@ -40,6 +40,13 @@ const UNCACHED_GIT_ENV = [
 ];
 const CONFIG_PATH_ENV = ["GIT_CONFIG_GLOBAL", "HOME", "XDG_CONFIG_HOME"];
 const GIT_FLAGS = ["--no-replace-objects", "--no-optional-locks", "--no-pager"];
+const EXTERNAL_DIRECTIVES = [
+  "[include",
+  "attributesfile",
+  "excludesfile",
+  "hookspath",
+  "fsmonitor",
+];
 
 function classified(args: readonly string[]): readonly string[] {
   const at = args.length - 2;
@@ -70,19 +77,74 @@ function physicalGitCwd(root: string, args: readonly string[], cwd: string): str
 
 function staysIn(root: string, path: string): boolean {
   try {
+    if (lstatSync(path, { throwIfNoEntry: false }) === undefined)
+      return staysIn(root, dirname(path));
     return inside(root, realpathSync.native(path));
   } catch {
-    return !lstatSync(path, { throwIfNoEntry: false }) && staysIn(root, dirname(path));
+    return false;
   }
+}
+
+function isPlain(root: string, path: string, plain: (text: string) => boolean): boolean {
+  try {
+    if (!staysIn(root, path)) return false;
+    if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return true;
+    return plain(readFileSync(path, "latin1").toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function gitDirs(root: string, cwd: string): [string, string] | undefined {
+  const has = (path: string) => lstatSync(path, { throwIfNoEntry: false });
+  const pointer = (base: string, file: string) =>
+    from(base, readFileSync(file, "utf8").replace("gitdir:", "").trim());
+  try {
+    for (let at = cwd; inside(root, at); at = dirname(at)) {
+      const dot = has(at + "/.git");
+      if (dot === undefined && has(at + "/HEAD") === undefined) continue;
+      let own = at;
+      if (dot !== undefined) own = dot.isFile() ? pointer(at, at + "/.git") : at + "/.git";
+      const shared = has(own + "/commondir") ? pointer(own, own + "/commondir") : own;
+      return [own, shared];
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function plainConfig(root: string, cwd: string, env: Readonly<Record<string, string>>): boolean {
+  const dirs = gitDirs(root, cwd);
+  if (dirs === undefined) return false;
+  const [own, shared] = dirs;
+  const { GIT_CONFIG_GLOBAL, HOME, XDG_CONFIG_HOME } = env;
+  const under = (base: string | undefined, file: string) =>
+    base === undefined || base === "" || base === "/dev/null" ? [] : [from(cwd, base) + file];
+  const configs = [
+    shared + "/config",
+    own + "/config.worktree",
+    ...under(GIT_CONFIG_GLOBAL, ""),
+    ...under(HOME, "/.gitconfig"),
+    ...under(HOME, "/.config/git/config"),
+    ...under(XDG_CONFIG_HOME, "/git/config"),
+  ];
+  const local = (text: string) => !EXTERNAL_DIRECTIVES.some((word) => text.includes(word));
+  return (
+    configs.every((path) => isPlain(root, path, local)) &&
+    isPlain(root, shared + "/objects/info/alternates", (text) => text.trim() === "")
+  );
 }
 
 function readsOutside(root: string, cwd: string, env: Readonly<Record<string, string>>): boolean {
   return (
+    env["GIT_CONFIG_NOSYSTEM"] !== "1" ||
     UNCACHED_GIT_ENV.some((key) => env[key] !== undefined) ||
     CONFIG_PATH_ENV.some((key) => {
       const value = env[key] ?? "";
       return value !== "" && value !== "/dev/null" && !staysIn(root, from(cwd, value));
-    })
+    }) ||
+    !plainConfig(root, cwd, env)
   );
 }
 
@@ -96,10 +158,21 @@ function copyExit(outcome: Exit): Exit {
 
 const PER_CALL = ["ledger.jsonl", "receipt", "forge"];
 
-function treeStamp(dir: string): string {
+function treeStamp(dir: string): { stamp: string; escapes: boolean } {
   const entries: string[] = [];
+  let escapes = false;
   const bytes = (path: string) => Buffer.from(path, "latin1");
   const top = Buffer.from(dir).toString("latin1");
+  const leaves = (link: string) => {
+    try {
+      return !inside(
+        realpathSync.native(bytes(top), "latin1"),
+        realpathSync.native(bytes(link), "latin1"),
+      );
+    } catch {
+      return true;
+    }
+  };
   const walk = (folder: string) => {
     for (const name of readdirSync(bytes(folder), "latin1")) {
       if (folder === top && PER_CALL.some((prefix) => name.startsWith(prefix))) continue;
@@ -108,16 +181,18 @@ function treeStamp(dir: string): string {
       const stat = lstatSync(bytes(path), { bigint: true });
       entries.push([path, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(" "));
       if (stat.isDirectory()) walk(path);
+      if (stat.isSymbolicLink() && leaves(path)) escapes = true;
     }
   };
   walk(top);
-  return entries.join("\n");
+  return { stamp: entries.join("\n"), escapes };
 }
 
 function memoGitReads(dir: string, onClear: () => void) {
   const root = realpathSync.native(dir);
   const cache = new Map<string, Exit>();
   let stamp = "";
+  let escapes = false;
   const clear = () => {
     cache.clear();
     onClear();
@@ -135,7 +210,7 @@ function memoGitReads(dir: string, onClear: () => void) {
     const patient =
       timeoutMs === undefined || (Number.isSafeInteger(timeoutMs) && timeoutMs >= 1000);
     const cwd = physicalGitCwd(root, request.args, request.cwd);
-    if (!patient || cwd === undefined || readsOutside(root, cwd, request.env))
+    if (!patient || escapes || cwd === undefined || readsOutside(root, cwd, request.env))
       return spawnUtf8Exec(request);
     const key = JSON.stringify([
       request.args,
@@ -156,8 +231,9 @@ function memoGitReads(dir: string, onClear: () => void) {
   };
   const sync = (ownWrite = false) => {
     const now = treeStamp(dir);
-    if (!ownWrite && now !== stamp) clear();
-    stamp = now;
+    escapes = now.escapes;
+    if (!ownWrite && now.stamp !== stamp) clear();
+    stamp = now.stamp;
   };
   return { exec, clear, sync, state };
 }
@@ -307,16 +383,18 @@ function fixture(t: TestContext, options: string) {
 }
 
 if (import.meta.main) {
-  const query = (fx: ReturnType<typeof setup>, extra: Partial<Parameters<Exec>[0]> = {}) =>
-    fx.memo.exec({
-      file: "git",
-      args: ["rev-parse", "HEAD"],
-      cwd: fx.repo,
-      env: fx.env,
-      timeoutMs: undefined,
-      input: new Uint8Array(),
-      ...extra,
-    });
+  type Extra = Partial<Parameters<Exec>[0]>;
+  const request = (fx: ReturnType<typeof setup>, extra: Extra) => ({
+    file: "git",
+    args: ["rev-parse", "HEAD"],
+    cwd: fx.repo,
+    env: fx.env,
+    timeoutMs: undefined,
+    input: new Uint8Array(),
+    ...extra,
+  });
+  const query = (fx: ReturnType<typeof setup>, extra: Extra = {}) =>
+    fx.memo.exec(request(fx, extra));
   const outside = (t: TestContext, fx: ReturnType<typeof setup>) => {
     const path = mkdtempSync(dirname(fx.repo) + "-outside-");
     t.after(() => rmSync(path, { recursive: true, force: true }));
@@ -418,8 +496,7 @@ if (import.meta.main) {
     for (const timeoutMs of [Infinity, 1000.5]) {
       const outcome = query(fx, { timeoutMs });
       assert.equal(outcome.kind, "error");
-      const request = { file: "git", args: ["rev-parse", "HEAD"], cwd: fx.repo, env: fx.env };
-      assert.deepEqual(outcome, spawnUtf8Exec({ ...request, timeoutMs, input: new Uint8Array() }));
+      assert.deepEqual(outcome, spawnUtf8Exec(request(fx, { timeoutMs })));
     }
     assert.equal(fx.memo.state.hits, 0);
   });
@@ -473,11 +550,88 @@ if (import.meta.main) {
       ).trim();
     external("init", "-q");
     mkdirSync(away + "/sub");
-    symlinkSync(away + "/sub", dirname(fx.repo) + "/link");
-    const args = ["-C", dirname(fx.repo) + "/link/..", "rev-parse", "HEAD"];
+    symlinkSync(away + "/sub", fx.repo + "/link");
+    const args = ["-C", fx.repo + "/link/..", "rev-parse", "HEAD"];
     for (const message of ["one", "two"]) {
       external("commit", "-qm", message, "--allow-empty");
       assert.equal(text(query(fx, { args })), external("rev-parse", "HEAD"));
+    }
+    assert.deepEqual([fx.memo.state.misses, fx.memo.state.hits], [0, 0]);
+  });
+
+  const current = (fx: ReturnType<typeof setup>, extra: Extra) => {
+    const answer = text(query(fx, extra));
+    assert.equal(answer, text(spawnUtf8Exec(request(fx, extra))));
+    return answer;
+  };
+
+  void test("the Git memo does not cache a repository that reads other files", (t) => {
+    const fx = setup(t);
+    const away = outside(t, fx);
+    const linked = dirname(fx.repo) + "/linked";
+    fx.git("worktree", "add", "--detach", "-q", linked);
+    const url = { args: ["remote", "get-url", "--", "origin"] };
+    query(fx, url);
+    writeFileSync(fx.repo + "/.git/config", "[include]\n\tpath = " + away + "/extra\n", {
+      flag: "a",
+    });
+    for (const host of ["one", "two"]) {
+      writeFileSync(
+        away + "/extra",
+        '[url "https://' + host + '.example/"]\n\tinsteadOf = https://github.com/\n',
+      );
+      for (const synced of [false, true]) {
+        if (synced) fx.memo.sync();
+        assert.ok(current(fx, url).includes(host));
+        assert.ok(current(fx, { ...url, cwd: linked }).includes(host));
+      }
+    }
+    assert.deepEqual([fx.memo.state.misses, fx.memo.state.hits], [1, 0]);
+    writeFileSync(fx.repo + "/.git/config", "[core]\n\tbare = false\n");
+    writeFileSync(fx.repo + "/.git/objects/info/alternates", away + "\n");
+    query(fx);
+    query(fx);
+    assert.deepEqual([fx.memo.state.misses, fx.memo.state.hits], [1, 0]);
+  });
+
+  void test("the Git memo does not follow a linked global configuration", (t) => {
+    const fx = setup(t);
+    const away = outside(t, fx);
+    symlinkSync(away + "/gitconfig", fx.env["HOME"] + "/.gitconfig");
+    const args = ["config", "--get", "demo.value"];
+    for (const value of ["one", "two"]) {
+      writeFileSync(away + "/gitconfig", "[demo]\nvalue = " + value + "\n");
+      for (const synced of [false, true]) {
+        if (synced) fx.memo.sync();
+        assert.equal(current(fx, { args }), value);
+      }
+    }
+    const included = ["-c", "include.path=" + away + "/gitconfig", ...args];
+    assert.equal(current(fx, { args: included }), "two");
+    assert.deepEqual([fx.memo.state.misses, fx.memo.state.hits], [0, 0]);
+  });
+
+  void test("the Git memo still caches a self-contained global configuration", (t) => {
+    const fx = setup(t);
+    writeFileSync(fx.env["HOME"] + "/.gitconfig", "[demo]\nvalue = kept\n");
+    const args = ["config", "--get", "demo.value"];
+    for (let i = 0; i < 2; i++) {
+      fx.memo.sync();
+      assert.equal(current(fx, { args }), "kept");
+    }
+    assert.deepEqual([fx.memo.state.misses, fx.memo.state.hits], [1, 1]);
+  });
+
+  void test("the Git memo answers like the direct runner on a symlink loop", (t) => {
+    const fx = setup(t);
+    const loop = dirname(fx.repo) + "/loop";
+    symlinkSync("loop", loop);
+    const extra = { env: { ...fx.env, GIT_CONFIG_GLOBAL: loop + "/config" } };
+    for (const synced of [false, true]) {
+      if (synced) fx.memo.sync();
+      const outcome = query(fx, extra);
+      assert.equal(outcome.kind, "exit");
+      assert.deepEqual(outcome, spawnUtf8Exec(request(fx, extra)));
     }
     assert.deepEqual([fx.memo.state.misses, fx.memo.state.hits], [0, 0]);
   });
