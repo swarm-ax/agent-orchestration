@@ -1,5 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { globSync, readFileSync } from "node:fs";
+import { existsSync, globSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join, relative } from "node:path";
 
 type Diagnostic = {
   labels?: Array<{ span?: { line?: number } }>;
@@ -85,49 +87,78 @@ for (const path of fragments) {
   }
 }
 if (files.length) {
-  const result = spawnSync(
-    process.execPath,
-    [
-      "node_modules/oxlint/bin/oxlint",
-      "-c",
-      "tooling/test-timing/oxlint.json",
-      "-f",
-      "json",
-      ...files,
-    ],
-    { encoding: "utf8" },
-  );
-  if (result.error) throw result.error;
-  if (result.status !== 0) {
-    process.stderr.write(result.stdout + result.stderr);
-    process.exitCode = result.status ?? 1;
-  } else {
-    const report: unknown = JSON.parse(result.stdout);
-    if (
-      !record(report) ||
-      !Array.isArray(report.diagnostics) ||
-      !report.diagnostics.every(isDiagnostic)
-    )
-      throw new Error("Invalid oxlint diagnostics");
-    const diagnostics: Diagnostic[] = report.diagnostics;
-    for (const diagnostic of diagnostics) {
-      const line = diagnostic.labels?.[0]?.span?.line;
-      const rule = /^test-timing\(([^)]+)\)$/u.exec(diagnostic.code)?.[1];
-      if (rule === "no-fixed-dev-shm") {
-        const normalized = diagnostic.filename.replaceAll("\\", "/");
-        if (DEV_SHM_ALLOWLIST.has(normalized)) continue;
-        console.error(`${normalized}:${line}: error: ${diagnostic.code}: ${diagnostic.message}`);
-        process.exitCode = 1;
-        continue;
+  const reportDir = mkdtempSync(join(tmpdir(), "ao-dev-shm-lint-"));
+  const reportFile = join(reportDir, "findings.jsonl");
+  const devShmMessage =
+    'hardcoded "/dev/shm" literal is forbidden in *.test.ts\n' +
+    'action: replace "/dev/shm" with tmpdir() (from "node:os") or scratchRoot() (from tooling/scratch-root.ts) so tests inherit the managed scratch folder.';
+  const seenDevShm = new Set<string>();
+  const recordDevShm = (filename: string, line: number | undefined) => {
+    const normalized = (
+      isAbsolute(filename) ? relative(process.cwd(), filename) : filename
+    ).replaceAll("\\", "/");
+    if (DEV_SHM_ALLOWLIST.has(normalized)) return;
+    const key = `${normalized}:${String(line ?? 0)}`;
+    if (seenDevShm.has(key)) return;
+    seenDevShm.add(key);
+    console.error(`${normalized}:${line}: error: test-timing(no-fixed-dev-shm): ${devShmMessage}`);
+    process.exitCode = 1;
+  };
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [
+        "node_modules/oxlint/bin/oxlint",
+        "-c",
+        "tooling/test-timing/oxlint.json",
+        "-f",
+        "json",
+        ...files,
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, AO_DEV_SHM_REPORT_FILE: reportFile },
+      },
+    );
+    if (result.error) throw result.error;
+    if (existsSync(reportFile)) {
+      for (const raw of readFileSync(reportFile, "utf8").split(/\r?\n/u)) {
+        if (raw.trim() === "") continue;
+        const entry: unknown = JSON.parse(raw);
+        if (record(entry) && typeof entry.file === "string" && typeof entry.line === "number")
+          recordDevShm(entry.file, entry.line);
       }
-      const exemption = exemptions.find(
-        (item) => item.path === diagnostic.filename && item.line === line && item.rule === rule,
-      );
-      if (exemption) exemption.matched = true;
-      else
-        console.warn(`${diagnostic.filename}:${line}: ${diagnostic.code}: ${diagnostic.message}`);
     }
-    for (const item of exemptions)
-      if (!item.matched) console.warn(`test-timing: Remove stale exemption ${item.fragment}.`);
+    if (result.status !== 0) {
+      process.stderr.write(result.stdout + result.stderr);
+      process.exitCode = result.status ?? 1;
+    } else {
+      const report: unknown = JSON.parse(result.stdout);
+      if (
+        !record(report) ||
+        !Array.isArray(report.diagnostics) ||
+        !report.diagnostics.every(isDiagnostic)
+      )
+        throw new Error("Invalid oxlint diagnostics");
+      const diagnostics: Diagnostic[] = report.diagnostics;
+      for (const diagnostic of diagnostics) {
+        const line = diagnostic.labels?.[0]?.span?.line;
+        const rule = /^test-timing\(([^)]+)\)$/u.exec(diagnostic.code)?.[1];
+        if (rule === "no-fixed-dev-shm") {
+          recordDevShm(diagnostic.filename, line);
+          continue;
+        }
+        const exemption = exemptions.find(
+          (item) => item.path === diagnostic.filename && item.line === line && item.rule === rule,
+        );
+        if (exemption) exemption.matched = true;
+        else
+          console.warn(`${diagnostic.filename}:${line}: ${diagnostic.code}: ${diagnostic.message}`);
+      }
+      for (const item of exemptions)
+        if (!item.matched) console.warn(`test-timing: Remove stale exemption ${item.fragment}.`);
+    }
+  } finally {
+    rmSync(reportDir, { recursive: true, force: true });
   }
 }

@@ -179,6 +179,14 @@ void test("no-fixed-dev-shm rejects hardcoded literals outside allowlist and all
   write("src/multiline-tpl.test.ts", `const t = \`line1\n${shm}/ao-x\nline3\`;\nvoid t;\n`);
   write("src/escaped-slash.test.ts", `const e = "\\/dev\\/shm";\nvoid e;\n`);
   write("src/hex-slash.test.ts", `const h = "\\x2fdev\\x2fshm";\nvoid h;\n`);
+  write(
+    "src/oxlint-disable.test.ts",
+    `// oxlint-disable-next-line test-timing/no-fixed-dev-shm\nconst p = "${shm}/ao-disable-1";\nvoid p;\n`,
+  );
+  write(
+    "src/eslint-disable.test.ts",
+    `// eslint-disable-next-line test-timing/no-fixed-dev-shm\nconst p = "${shm}/ao-disable-2";\nvoid p;\n`,
+  );
   const badRun = spawnSync(process.execPath, ["tooling/test-timing/lint.ts"], {
     cwd: dir,
     encoding: "utf8",
@@ -191,6 +199,8 @@ void test("no-fixed-dev-shm rejects hardcoded literals outside allowlist and all
     ["src/multiline-tpl.test.ts", 1],
     ["src/escaped-slash.test.ts", 1],
     ["src/hex-slash.test.ts", 1],
+    ["src/oxlint-disable.test.ts", 2],
+    ["src/eslint-disable.test.ts", 2],
   ] as const) {
     assert.match(
       badRun.stderr,
