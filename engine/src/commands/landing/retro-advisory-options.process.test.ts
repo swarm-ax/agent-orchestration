@@ -13,7 +13,7 @@ import {
   THREE,
   TWELVE,
 } from "./retro-advisory-fixture.test.ts";
-import { defers, setup } from "./review-only-fixture.test.ts";
+import { defers, paths, setup } from "./review-only-fixture.test.ts";
 
 type Case = readonly [name: string, rows: readonly Row[], shown?: string];
 const PLAIN = [friction("P3"), friction("P3"), friction("P3")];
@@ -141,4 +141,12 @@ void test("what only Python reads defers before any write or lock", async (t) =>
     writeFileSync(fx.assets, preferences("") + overlay);
     defers(fx, friction("P1"), "harness overlays");
   });
+});
+
+void test("an invalid minimum gap defers before any write or lock while the reminder is off", (t) => {
+  const fx = setup(t);
+  writeFileSync(fx.assets, preferences("advise_on_land: false\n    min_gap_hours: bad"));
+  for (const { flags, merge } of paths(fx))
+    for (const call of [flags, merge])
+      defers(fx, friction("P1"), "retro.min_gap_hours needs Python", call);
 });
