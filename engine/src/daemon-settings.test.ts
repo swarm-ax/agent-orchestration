@@ -164,14 +164,17 @@ const corpus = [
 
 type Outcome = { settings: Settings } | { error: string };
 
+const batchReferenceScript = [
+  "import json, runpy, sys",
+  "from pathlib import Path",
+  "script = Path(sys.argv[1]).resolve().parents[1] / 'skills/agent-orchestration/scripts/orch_assets.py'",
+  "assets = runpy.run_path(str(script))",
+  "print(json.dumps([assets['daemon_settings'](assets['load_yaml'](doc)) for doc in json.loads(sys.stdin.read())]))",
+].join("\n");
+
 // The mapping parsedSettings applied to `bridge.py --settings` output before the port.
-function reference(input: string): Outcome {
-  const result = spawnSync("python3", ["-I", "-B", bridge, "--settings"], {
-    input,
-    encoding: "utf8",
-  });
-  assert.equal(result.status, 0, result.stderr);
-  const [mode, idle, port, capacity, delay, durability] = JSON.parse(result.stdout) as unknown[];
+function decodeReference(raw: unknown[]): Outcome {
+  const [mode, idle, port, capacity, delay, durability] = raw;
   if (durability !== "on" && durability !== "off")
     return {
       error: "Invalid durability; action: set preferences.daemon.durability to off or on",
@@ -190,6 +193,27 @@ function reference(input: string): Outcome {
   };
   if (port !== null) settings.port = typeof port === "number" ? port : -1;
   return { settings };
+}
+
+function referenceBatch(inputs: readonly string[]): Outcome[] {
+  const result = spawnSync("python3", ["-I", "-B", "-c", batchReferenceScript, bridge], {
+    input: JSON.stringify(inputs),
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const rows = JSON.parse(result.stdout) as unknown[][];
+  assert.equal(rows.length, inputs.length);
+  return rows.map(decodeReference);
+}
+
+function referenceCli(input: string): Outcome {
+  const result = spawnSync("python3", ["-I", "-B", bridge, "--settings"], {
+    input,
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return decodeReference(JSON.parse(result.stdout) as unknown[]);
 }
 
 function isolate(t: test.TestContext): string {
@@ -217,8 +241,18 @@ function parse(input: string): Outcome {
 
 await test(`parsedSettings matches bridge.py --settings on ${corpus.length} inputs`, (t) => {
   isolate(t);
-  for (const input of corpus)
-    assert.deepEqual(parse(input), reference(input), JSON.stringify(input.slice(0, 200)));
+  const expected = referenceBatch(corpus);
+  for (const [index, input] of corpus.entries()) {
+    assert.deepEqual(parse(input), expected[index], JSON.stringify(input.slice(0, 200)));
+  }
+  for (const probe of [
+    untouched,
+    daemon("mode: on"),
+    daemon("durability: maybe"),
+    daemon("group_commit_ms: 26"),
+  ]) {
+    assert.deepEqual(parse(probe), referenceCli(probe), JSON.stringify(probe));
+  }
 });
 
 await test("parsedSettings needs no python3", (t) => {

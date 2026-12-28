@@ -43,7 +43,9 @@ export class TestFiles {
   #stopping = false;
 
   constructor(env: NodeJS.ProcessEnv, scratch: string, fileTimeoutMs: (file: string) => number) {
-    this.#env = env;
+    this.#env = Object.hasOwn(env, "NODE_COMPILE_CACHE")
+      ? env
+      : { ...env, NODE_COMPILE_CACHE: join(scratch, "node-compile-cache") };
     this.#scratch = scratch;
     this.#fileTimeoutMs = fileTimeoutMs;
   }
@@ -94,26 +96,30 @@ export class TestFiles {
     const started = performance.now();
     const startedAt = Date.now();
     const report = capture ? join(this.#scratch, `test-failures-${this.#reports++}.jsonl`) : null;
-    const child = spawn(
-      process.execPath,
-      [
-        ...process.execArgv,
-        "--test",
-        // Without process groups, make the test file itself the process we can terminate.
-        ...(useProcessGroups ? [] : ["--test-isolation=none"]),
-        "--test-reporter=spec",
-        ...(report !== null
-          ? [
-              "--test-reporter-destination=stdout",
-              `--test-reporter=${reporter}`,
-              `--test-reporter-destination=${report}`,
-            ]
-          : []),
-        "--",
-        resolve(file),
-      ],
-      { detached: useProcessGroups, env: this.#env, stdio: ["ignore", "pipe", "pipe"] },
-    );
+    const direct = report === null && process.execArgv.length === 0;
+    const args = direct
+      ? [...process.execArgv, resolve(file)]
+      : [
+          ...process.execArgv,
+          "--test",
+          // Without process groups, make the test file itself the process we can terminate.
+          ...(useProcessGroups ? [] : ["--test-isolation=none"]),
+          "--test-reporter=spec",
+          ...(report !== null
+            ? [
+                "--test-reporter-destination=stdout",
+                `--test-reporter=${reporter}`,
+                `--test-reporter-destination=${report}`,
+              ]
+            : []),
+          "--",
+          resolve(file),
+        ];
+    const child = spawn(process.execPath, args, {
+      detached: useProcessGroups,
+      env: this.#env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     this.#active.set(file, child);
     child.stdout.pipe(process.stdout, { end: false });
     child.stderr.pipe(process.stderr, { end: false });

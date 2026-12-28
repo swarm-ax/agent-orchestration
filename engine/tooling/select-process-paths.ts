@@ -120,10 +120,14 @@ function walkAst(node: unknown, visit: (current: AstNode) => void): void {
   for (const child of Object.values(node)) walkAst(child, visit);
 }
 
+const pathLiteralCache = new Map<string, { source: string; specs: readonly string[] }>();
+
 export function extractPathLiteralSpecs(source: string, filename = "file.ts"): string[] {
   if (!source.includes("import.meta") && !source.includes("__dirname")) return [];
   if (!source.includes("URL") && !source.includes("join(") && !source.includes("resolve("))
     return [];
+  const cached = pathLiteralCache.get(filename);
+  if (cached !== undefined && cached.source === source) return [...cached.specs];
   const { program, errors } = parseSync(filename, source);
   if (errors.length > 0) return [];
   const roots = new Map<string, string>();
@@ -144,5 +148,7 @@ export function extractPathLiteralSpecs(source: string, filename = "file.ts"): s
       specs.push(spec);
     }
   });
-  return specs;
+  if (pathLiteralCache.size >= 4096) pathLiteralCache.clear();
+  pathLiteralCache.set(filename, { source, specs });
+  return [...specs];
 }
