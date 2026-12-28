@@ -321,6 +321,26 @@ const cases: Case[] = [
     defers: true,
   },
   {
+    name: "user-hold defers ISO compact time 2027-01-05T1230Z",
+    args: ["--ref", "PR-66", "--user-hold", "--needs", "T3", "--after", "2027-01-05T1230Z"],
+    defers: true,
+  },
+  {
+    name: "user-hold defers ISO hour-only 2027-01-05T12",
+    args: ["--ref", "PR-67", "--user-hold", "--needs", "T3", "--after", "2027-01-05T12"],
+    defers: true,
+  },
+  {
+    name: "user-hold defers ISO comma fraction 2027-01-05T12:30:00,5Z",
+    args: ["--ref", "PR-68", "--user-hold", "--needs", "T3", "--after", "2027-01-05T12:30:00,5Z"],
+    defers: true,
+  },
+  {
+    name: "user-hold accepts leap date 0096-02-29",
+    args: ["--ref", "PR-69", "--user-hold", "--needs", "T3", "--after", "0096-02-29"],
+    exit: 0,
+  },
+  {
     name: "user-hold defers aliased provider in --needs",
     args: ["--ref", "PR-65", "--user-hold", "--needs", "provider:opus/T3"],
     assets:
