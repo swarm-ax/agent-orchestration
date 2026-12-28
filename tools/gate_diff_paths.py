@@ -40,15 +40,13 @@ def replay_path(path, *, local=False):
                             "tools/test_scratch.py"}
                 or re.fullmatch(r"tools/gate_diff[^/]*\.py", path) is not None
                 or re.fullmatch(rf"{SKILL}/references/changelog-archive-[^/]*\.md", path) is not None)
-    # Historical Python replay inputs. Post-Python snapshots also use engine/
-    # as selected by replay_needed().
     top_level_test = path.startswith("tests/") and path.count("/") == 1 and path.endswith(".py")
     return not (path in NON_REPLAY_FILES or path.startswith(NON_REPLAY_TREES) or top_level_test
                 or (path.startswith(("docs/", "changes/")) and path.endswith(".md")))
 
 
 def replay_needed(root, base):
-    """Check committed changes and every layer of the worktree."""
+    """Check every change layer, including engine inputs after Python retirement."""
     diff = ("diff", "--name-only", "--no-renames", "--ignore-submodules=none", "-z")
     try:
         start = git(root, "rev-parse", "--verify", "--end-of-options", base + "^{commit}").decode().strip()

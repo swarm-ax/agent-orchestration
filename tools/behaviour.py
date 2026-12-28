@@ -456,10 +456,8 @@ def fixture_linked_worktree(case, checkout, env, base, head):
 
 
 def replay_rows(case, skill, inputs, cli=None, *, extra_inputs=None):
-    """Run a scenario in order, sharing its disposable assets, plan and ledger."""
+    """Replay in a shared fixture sandbox, using TypeScript for parity-verified scenarios."""
     script = skill / PYTHON_ENTRY.relative_to(SKILL_PATH)
-    # Opt in after fixture parity has been verified. Existing unported
-    # scenarios still exercise the Python CLI until it is retired.
     use_engine = cli is None and (case.get("replay_engine") == "ts" or not script.is_file())
     # A random eight-hex suffix looks like a generated worktree to repository discovery.
     with tempfile.TemporaryDirectory(prefix="ao-replay-", suffix="-fixture") as folder:

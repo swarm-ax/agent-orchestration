@@ -1,6 +1,10 @@
 """Branch history and CI compatibility for automatic gate replay."""
 
+import json
 import os
+from pathlib import Path
+import shutil
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -9,6 +13,7 @@ from tests.test_repo import git, git_fixture, write
 from tools import gate_diff as gates
 
 setUpModule = isolate_module
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class GateDiffPaths(unittest.TestCase):
@@ -68,6 +73,44 @@ class GateDiffPaths(unittest.TestCase):
                 root = self.diverged_branch((path,))
                 self.commit_paths(root, (path, "engine/src/sample.ts"))
                 self.assertTrue(gates.replay_needed(root, "upstream"))
+
+    def test_retired_branch_replays_its_archived_engine_against_historical_python(self):
+        node = gates.behaviour.replay_node(ROOT)
+        if node is None:
+            self.skipTest("requires Node.js 26+")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            inputs = Path(gates.behaviour.FIXTURES) / "inputs"
+            shutil.copytree(ROOT / inputs, root / inputs)
+            stories = root / gates.STORIES
+            stories.mkdir(parents=True)
+            (stories / "scope.json").write_text(json.dumps({
+                "topology": {"merge_base": "B", "head": "H", "target": "refs/remotes/origin/main"},
+                "ref": "EX-7", "events": [{"event": "scope", "expect": {"rc": 0, "action": "ok"}}],
+            }))
+            python = root / gates.behaviour.PYTHON_ENTRY
+            python.parent.mkdir(parents=True)
+            python.write_text('print("action: ok")\n')
+            (root / gates.SKILL / "SKILL.md").touch()
+            engine = root / gates.behaviour.ENGINE_ENTRY
+            engine.parent.mkdir(parents=True)
+            engine.write_text('console.log("action: stale base engine");\n')
+            gates.git(root, "init", "-q")
+            gates.git(root, "add", ".")
+            commit = ("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qam")
+            gates.git(root, *commit, "Historical")
+            python.unlink()
+            engine.write_text('console.log("action: ok");\n')
+            gates.git(root, *commit, "Retire Python")
+            with patch.dict(os.environ, PATH=str(node.parent) + os.pathsep + os.environ["PATH"]):
+                lines = []
+                self.assertEqual(gates.run(root, "HEAD^", lines.append), 0, lines)
+                self.assertEqual(lines[-1], "ok: 1 gate stories, 0 warning(s)")
+                engine.write_text('console.log("action: branch regression");\n')
+                self.assertTrue(gates.replay_needed(root, "HEAD"))
+                lines.clear()
+                self.assertEqual(gates.run(root, "HEAD", lines.append), 1, lines)
+                self.assertTrue(any("action: 'ok' -> 'branch regression'" in line for line in lines), lines)
 
     def test_missing_merge_base_requires_replay(self):
         root = git_fixture(self)

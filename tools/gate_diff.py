@@ -58,12 +58,11 @@ def overlay_worktree(root, destination, *, pathspec=SKILL):
 
 
 def stage_trees(root, base, temp):
+    """Keep each revision's Python oracle, or archive its engine after Python retirement."""
     old, new = temp / "base", temp / "branch"
     start = archive(root, base, old)
     end = archive(root, "HEAD", new)
     changed = overlay_worktree(root, new)
-    # Keep each historical revision's Python oracle while it has one. Once
-    # removed, replay the engine from that revision, including branch edits.
     engine = behaviour.ENGINE_ENTRY.parents[1]
     for revision, tree in ((start, old), (end, new)):
         if not (tree / behaviour.PYTHON_ENTRY).is_file() and git(
@@ -754,6 +753,7 @@ def evaluate_story(path, story, base_result, branch_result, modules, advisory):
 
 
 def run(root, base, out=print, *, full=False, advisory=False, on_success=None):
+    """Compare gates and publish a reusable proof only for the Python inputs CI hashes."""
     location = [] if Path(root).resolve() == Path.cwd() else ["--root", str(root)]
     retry = shlex.join(["python3", "tools/repo.py", "gate-diff", "--base", base, "--full", *location])
     action = f"correct the reported gate or expectation in {STORIES}, then run {retry}"
@@ -772,7 +772,6 @@ def run(root, base, out=print, *, full=False, advisory=False, on_success=None):
     if len(lines) > 10 and not full:
         out(f"… {len(lines) - 10} more (rerun with --full); action: {retry}")
     if advisory:
-        # The existing CI replay marker hashes the historical Python inputs.
         if on_success is not None and count and not errors and (
             (Path(root) / behaviour.PYTHON_ENTRY).is_file() or not (Path(root) / behaviour.ENGINE_ENTRY).is_file()
         ):
