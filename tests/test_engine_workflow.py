@@ -180,6 +180,7 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_skill_launcher.py", "src/cli.ts"),
             ("tests/test_engine_pins_release.py", "a"),
             ("tests/test_npm_engine_assets.py", "a"),
+            ("tests/test_replay_handbacks.py", "node_modules/.bin/node"),
             ("tests/test_daemon_durability.py", "src"),
             ("tests/test_gate_diff.py", "../unknown"),
             ("tests/test_gate_diff.py", "/unknown"),
