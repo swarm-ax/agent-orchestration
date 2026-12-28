@@ -6,7 +6,6 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { loadCatalog } from "../reviewer-selection/entry.ts";
-import { skillFile } from "../skill-dir.ts";
 import {
   classifyRubric,
   effortOptionKey,
@@ -20,6 +19,7 @@ import { guarded, type DispatchEnv } from "./result.ts";
 
 const root = new URL("../../../", import.meta.url).pathname;
 const orchPy = join(root, "skills/agent-orchestration/scripts/orch.py");
+const catalogFile = join(root, "skills/agent-orchestration/catalog.yaml");
 
 const baseAssets = [
   "version: 1",
@@ -203,7 +203,7 @@ void test("valid implementer resolution matches Python --available and --harness
       brief: "brief.txt",
       available: "[codex:gpt-6-2-sol]",
     });
-    const catalog = loadCatalog(skillFile("catalog.yaml"), sb.assetsPath);
+    const catalog = loadCatalog(catalogFile, sb.assetsPath);
     const parsed = readLaunchSpec(specPath, sb.cwd, catalog);
     assert.ok(!("errors" in parsed));
 
@@ -253,7 +253,7 @@ void test("valid implementer resolution matches Python --available and --harness
 void test("valid reviewer and orchestrator resolution match Python", () => {
   const sb = makeSandbox();
   try {
-    const catalog = loadCatalog(skillFile("catalog.yaml"), sb.assetsPath);
+    const catalog = loadCatalog(catalogFile, sb.assetsPath);
     const avail = "codex:gpt-6-2-sol,claudeAgent:claude-opus-5-5,antigravity:gemini-4-neon";
 
     const revSpecPath = writeSpec(sb.cwd, {
@@ -318,7 +318,7 @@ void test("valid reviewer and orchestrator resolution match Python", () => {
 void test("missing/incompatible model refusals match Python exit codes", () => {
   const sb = makeSandbox();
   try {
-    const catalog = loadCatalog(skillFile("catalog.yaml"), sb.assetsPath);
+    const catalog = loadCatalog(catalogFile, sb.assetsPath);
     const specPath = writeSpec(
       sb.cwd,
       {
@@ -371,7 +371,7 @@ void test("effortOptionKey and t3SelectionOptions handle known prefixes and cust
   ]);
   const sb = makeSandbox();
   try {
-    const catalog = loadCatalog(skillFile("catalog.yaml"), sb.assetsPath);
+    const catalog = loadCatalog(catalogFile, sb.assetsPath);
     assert.equal(effortOptionKey(assets, "codex"), "reasoningEffort");
     assert.equal(effortOptionKey(assets, "claudeAgent"), "effort");
     assert.equal(effortOptionKey(assets, "antigravity"), "thought_level");
@@ -386,7 +386,10 @@ void test("effortOptionKey and t3SelectionOptions handle known prefixes and cust
     );
     assert.deepEqual(
       t3SelectionOptions(catalog, assets, "claudeAgent", "effort", "high", "default"),
-      [{ id: "effort", value: "high" }],
+      [
+        { id: "effort", value: "high" },
+        { id: "fastMode", value: false },
+      ],
     );
   } finally {
     sb.cleanup();
@@ -396,7 +399,7 @@ void test("effortOptionKey and t3SelectionOptions handle known prefixes and cust
 void test("unported spec options fail closed via defer", () => {
   const sb = makeSandbox();
   try {
-    const catalog = loadCatalog(skillFile("catalog.yaml"), sb.assetsPath);
+    const catalog = loadCatalog(catalogFile, sb.assetsPath);
 
     const orchLadderPath = writeSpec(sb.cwd, {
       role: "orchestrator",
@@ -439,6 +442,80 @@ void test("unported spec options fail closed via defer", () => {
     } finally {
       noAssets.cleanup();
     }
+  } finally {
+    sb.cleanup();
+  }
+});
+
+void test("r1 parity: claude fastMode, control-char offer, untrimmed harness, CLI-only available", () => {
+  const sb = makeSandbox();
+  try {
+    const catalog = loadCatalog(catalogFile, sb.assetsPath);
+    // 1. t3_tier_option from catalog emits fastMode: false for claudeAgent
+    const claudeOpts = t3SelectionOptions(
+      catalog,
+      new Map(),
+      "claudeAgent",
+      "effort",
+      "high",
+      "default",
+    );
+    assert.deepEqual(claudeOpts, [
+      { id: "effort", value: "high" },
+      { id: "fastMode", value: false },
+    ]);
+
+    // 2. Spec without `available` passes when `--available` is provided on CLI
+    const specNoAvail = writeSpec(sb.cwd, {
+      role: "implementer",
+      title: '"cli available only"',
+      brief: "brief.txt",
+      harness: "t3",
+    });
+    const parsedNoAvail = readLaunchSpec(
+      specNoAvail,
+      sb.cwd,
+      catalog,
+      "claudeAgent:claude-opus-5-5",
+    );
+    assert.ok(!("errors" in parsedNoAvail));
+    const pyClaude = runPythonLaunch(sb.env, specNoAvail, [
+      "--harness",
+      "t3",
+      "--available",
+      "claudeAgent:claude-opus-5-5",
+    ]);
+    assert.equal(pyClaude.status, 0, pyClaude.stderr + pyClaude.stdout);
+    const tsClaude = callResolve(parsedNoAvail, sb.env, {
+      cliHarness: "t3",
+      cliAvailable: "claudeAgent:claude-opus-5-5",
+    });
+    assert.equal(tsClaude.status, "handled");
+    assert.equal(tsClaude.value.kind, "resolved");
+    assert.ok(pyClaude.payload);
+    assert.deepEqual(
+      tsClaude.value.selectionOptions,
+      (pyClaude.payload.modelSelection as { options: unknown[] }).options,
+    );
+
+    // 3. Control character in CLI offer is rejected before ranking (exit 1)
+    const pyCtrl = runPythonLaunch(sb.env, specNoAvail, [
+      "--harness",
+      "t3",
+      "--available",
+      "codex:bad\x01id",
+    ]);
+    assert.equal(pyCtrl.status, 1);
+    const tsCtrl = callResolve(parsedNoAvail, sb.env, {
+      cliHarness: "t3",
+      cliAvailable: "codex:bad\x01id",
+    });
+    assert.equal(tsCtrl.status, "handled");
+    assert.equal(tsCtrl.value.kind, "malformed-offers");
+    assert.equal(tsCtrl.value.exitCode, 1);
+
+    // 4. Whitespace in `--harness` is preserved verbatim (not treated as codex)
+    assert.deepEqual(resolveLaunchHarness(" codex ", ""), { harness: " codex ", isCodex: false });
   } finally {
     sb.cleanup();
   }

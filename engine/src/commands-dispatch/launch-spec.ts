@@ -173,10 +173,16 @@ function implementerProblems(spec: YamlMap, catalog: Catalog, errors: string[]):
     errors.push(`implementer: ${pyRepr(implementer)} is not in catalog.yaml`);
 }
 
-function availableProblems(spec: YamlMap, errors: string[]): void {
+function availableProblems(
+  spec: YamlMap,
+  cliAvailable: string | undefined,
+  errors: string[],
+): void {
   const raw = spec.get("available");
   let pairs: string[] = [];
-  if (Array.isArray(raw)) {
+  if (cliAvailable !== undefined) {
+    pairs = cliAvailable.split(",");
+  } else if (Array.isArray(raw)) {
     pairs = raw.map((item) => (typeof item === "string" ? item : deferNow("offer is not text")));
   } else if (typeof raw === "string") pairs = raw.split(",");
   else if (!absent(raw)) errors.push("available: must be a list of provider:model pairs");
@@ -265,7 +271,12 @@ function planProblems(spec: YamlMap, errors: string[]): void {
     errors.push("plan: give a plan file for role orchestrator");
 }
 
-export function readLaunchSpec(path: string, cwd: string, catalog: Catalog): LaunchSpec {
+export function readLaunchSpec(
+  path: string,
+  cwd: string,
+  catalog: Catalog,
+  cliAvailable?: string,
+): LaunchSpec {
   if (path.includes("\0")) deferNow("path needs Python");
   // Not normalized: `isfile("spec/")` is false.
   const target = isAbsolute(path) ? path : `${cwd}/${path}`;
@@ -279,7 +290,7 @@ export function readLaunchSpec(path: string, cwd: string, catalog: Catalog): Lau
   rubricProblems(spec, errors);
   ladderProblems(spec, errors);
   implementerProblems(spec, catalog, errors);
-  availableProblems(spec, errors);
+  availableProblems(spec, cliAvailable, errors);
   workspaceProblems(spec, errors);
   capProblems(spec, errors);
   planProblems(spec, errors);

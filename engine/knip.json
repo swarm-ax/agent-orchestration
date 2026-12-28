@@ -34,6 +34,7 @@
     "src/commands/board/owner-lock.ts!",
     "src/commands/assets/transaction.ts!",
     "src/commands-dispatch/launch-payload.ts!",
+    "src/commands-dispatch/launch-resolve.ts!",
     "tooling/guard/pre-tool-use.mjs!",
     "tooling/in-process-bundle-entry.ts!",
     "tooling/build-resolver-bundle.ts",
