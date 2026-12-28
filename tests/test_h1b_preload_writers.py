@@ -33,10 +33,13 @@ class H1bPreloadWritersTest(LandingAdapterFixture, unittest.TestCase):
             + json.dumps({"event": "review-round", "repo": "other-repo", "ref": "other#9999", "run_id": f"oth-r-{tag}", "result": "clean"}) + "\n"
         ).encode("utf-8")
 
-    def _run_with_lock_mutation(self, ledger_path: Path, mutate, argv):
+    def _run_with_lock_mutation(self, ledger_path: Path, mutate, argv, *, every=False, landing=False):
+        base_mod = orch._sibling_module("orch_landing_base")
+        owner, lock_name = (base_mod, "reviews_lock") if landing else (orch, "_reviews_lock")
         snap_mod = orch._sibling_module("orch_ledger_snapshot")
         store_mod = orch._sibling_module("orch_store")
-        orig_lock = orch._reviews_lock
+        orig_lock = getattr(owner, lock_name)
+        orig_append = orch._append_ledger
         orig_ensure = snap_mod.LedgerSnapshot.ensure_loaded
         orig_lines = store_mod.JsonlStore.lines
         events = []
@@ -56,20 +59,25 @@ class H1bPreloadWritersTest(LandingAdapterFixture, unittest.TestCase):
                 counts["lines"] += 1
             return orig_lines(store_self)
 
+        def spy_append(*args, **kwargs):
+            events.append("append-in-lock" if in_lock[0] else "append-outside-lock")
+            return orig_append(*args, **kwargs)
+
         @contextmanager
-        def spy_lock(p):
-            if mutate:
+        def spy_lock(*args):
+            if mutate and (every or "lock-enter" not in events):
                 mutate(ledger_path)
             events.append("lock-enter")
             in_lock[0] = True
             try:
-                with orig_lock(p):
+                with orig_lock(*args):
                     yield
             finally:
                 in_lock[0] = False
                 events.append("lock-exit")
 
-        with mock.patch.object(orch, "_reviews_lock", spy_lock), \
+        with mock.patch.object(owner, lock_name, spy_lock), \
+                mock.patch.object(orch, "_append_ledger", spy_append), \
                 mock.patch.object(snap_mod.LedgerSnapshot, "ensure_loaded", spy_ensure), \
                 mock.patch.object(store_mod.JsonlStore, "lines", spy_lines):
             rc, out, err = self._run_inproc(*argv)
@@ -150,7 +158,7 @@ class H1bPreloadWritersTest(LandingAdapterFixture, unittest.TestCase):
                 led.write_bytes(base_bytes)
                 rc_r, out_r, err_r, ev_r, cnt_r = self._run_with_lock_mutation(led, mut, rr_argv(led, run_id="h1b-rr-rel"))
                 self.assertEqual(rc_r, expect_rc, f"{label}: {out_r}{err_r}")
-                self.assertGreaterEqual(cnt_r["snap"], 1, f"{label}: expected locked reload, got {cnt_r} {ev_r}")
+                self.assert_reloaded_outside_lock(ev_r, cnt_r, label)
                 if label in ("malformed_json", "non_object_json"):
                     self.assertIn("repair malformed review ledger row", out_r)
 
@@ -169,7 +177,61 @@ class H1bPreloadWritersTest(LandingAdapterFixture, unittest.TestCase):
         loc_led.write_bytes(loc_base)
         rc_r, out_r, err_r, ev_r, cnt_r = self._run_with_lock_mutation(loc_led, self._append_mutator(cross_local), rr_argv(loc_led, run_id="h1b-rr-loc", ref="feat/x"))
         self.assertEqual((rc_r, self._decision_line(out_r), err_r), (rc_f, self._decision_line(out_f), err_f))
-        self.assertGreaterEqual(cnt_r["snap"], 1, f"cross-repo local ref substring did not reload: {cnt_r} {ev_r}")
+        self.assert_reloaded_outside_lock(ev_r, cnt_r, "cross-repo local ref substring")
+
+    def assert_reloaded_outside_lock(self, events, counts, label):
+        self.assertEqual((counts["snap"], counts["lines"]), (0, 0), f"{label}: scanned in lock: {counts} {events}")
+        self.assertEqual(events.count("lock-enter"), 2, f"{label}: {events}")
+        first_exit = events.index("lock-exit")
+        self.assertIn("loaded-pre-lock", events[first_exit:], f"{label}: no reload after releasing: {events}")
+        self.assertNotIn("append-outside-lock", events, label)
+
+    def _review_argv(self, ledger_path, run_id):
+        return (
+            "review-round", "--repo-dir", str(self.checkout), "--ref", self.ref,
+            "--run-id", run_id, "--result", "clean", "--evidence", "unit:passed",
+            "--base", self.base, "--head", self.head,
+            "--reviewer", "pool-b:engine-b@high", "--implementer", "engine-a",
+            "--ledger", str(ledger_path), "--assets", self.env["AGENT_ORCHESTRATION_ASSETS"],
+            "--catalog", str(self.catalog), "--now", NOW,
+        )
+
+    def _land_argv(self, ledger_path):
+        return (
+            "land-check", "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
+            "--base", self.base, "--head", self.head, "--ledger", str(ledger_path),
+            "--assets", self.env["AGENT_ORCHESTRATION_ASSETS"], "--catalog", str(self.catalog),
+        )
+
+    def _relevant_row(self):
+        repo = next(row["repo"] for row in map(json.loads, self.ledger.read_text().splitlines())
+                    if row.get("event") == "review-round")
+        return (json.dumps({"event": "stalled-tick", "repo": repo, "ref": self.ref}) + "\n").encode()
+
+    def test_land_check_reloads_outside_the_lock_after_a_relevant_append(self):
+        row = self._relevant_row()
+        rc, out, err, events, counts = self._run_with_lock_mutation(
+            self.ledger, self._append_mutator(row), self._land_argv(self.ledger), landing=True)
+        self.assertEqual(rc, 0, out + err)
+        self.assert_reloaded_outside_lock(events, counts, "land-check")
+
+    def test_eight_changed_attempts_hold_with_no_write(self):
+        row = self._relevant_row()
+        for command, argv, landing, expect_rc in (
+                ("review-round", self._review_argv(self.ledger, "h1b-exhaust"), False, 1),
+                ("land-check", self._land_argv(self.ledger), True, 3)):
+            with self.subTest(command=command):
+                before = self.ledger.read_bytes()
+                rc, out, err, events, counts = self._run_with_lock_mutation(
+                    self.ledger, self._append_mutator(row), argv, every=True, landing=landing)
+                self.assertEqual(rc, expect_rc, out + err)
+                self.assertIn("review ledger changed continuously", out)
+                self.assertNotIn("Traceback", out + err)
+                self.assertEqual(events.count("lock-enter"), 8, events)
+                self.assertEqual((counts["snap"], counts["lines"]), (0, 0), f"scanned in lock: {counts}")
+                self.assertFalse([event for event in events if event.startswith("append")], events)
+                added = self.ledger.read_bytes()[len(before):]
+                self.assertEqual(added.replace(row, b"").count(b'"review-round"'), 0)
 
 
 if __name__ == "__main__":
