@@ -1,5 +1,5 @@
-// The sections `board_cmd` adds to the text report on a host with assets and that are not ported.
-// Each one Python could print defers; what passes here leaves only the plan report.
+// The sections `board_cmd` adds on a host with assets. One that is not ported and that Python
+// could print defers.
 import { dirname, join, resolve } from "node:path";
 
 import { preference } from "../../core/assets.ts";
@@ -12,8 +12,11 @@ import { checkPriorityPolicy, validReminderHours, worktreeSummary } from "./extr
 import { absent, type BoardEnv } from "./sandbox.ts";
 import { clock } from "./state.ts";
 
+export { boardBacklog } from "./board-backlog.ts";
+export { withProposal } from "./board-proposal.ts";
 export { noAlerts } from "./board-alerts.ts";
 export { boardFlow } from "./board-flow.ts";
+export { clock } from "./state.ts";
 
 /** Board settings the report uses as fixed values, or that add a section: the values it models. */
 const BOARD_SETTINGS: readonly (readonly [string, readonly unknown[]])[] = [
@@ -28,7 +31,12 @@ export function requirePortedSections(
   env: BoardEnv,
   args: Parsed,
   assets: AssetsView,
-): { advisory: string | undefined; reminderHours: number; priorityEnabled: boolean } {
+): {
+  advisory: string | undefined;
+  reminderHours: number;
+  priorityEnabled: boolean;
+  evidence: boolean;
+} {
   // Nudge claims write.
   if (args.flags.has("--nudge")) deferNow("nudge claims need Python");
   for (const [key, allowed] of BOARD_SETTINGS) {
@@ -43,8 +51,9 @@ export function requirePortedSections(
   if (args.flags.has("--mine")) checkPriorityPolicy(env);
   const advisory = worktreeSummary(env, assets);
   const now = seconds(clock(args, env.env ?? process.env).stamp) ?? deferNow("time needs Python");
-  quietLedger(assets.raw, join(dir, "ledger.jsonl"), now);
+  const evidence = quietLedger(assets.raw, join(dir, "ledger.jsonl"), now);
   return {
+    evidence,
     advisory,
     reminderHours: validReminderHours(
       assetsFile,

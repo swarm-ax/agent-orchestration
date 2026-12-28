@@ -33,6 +33,7 @@ import {
   refusal,
   tree,
   type Run,
+  withoutPlanTimes,
 } from "./host-shape/tree.ts";
 
 // The definition of done for a host without the Python bridge (#618): every command form in
@@ -231,8 +232,10 @@ for (const form of forms) {
     if (exitCode !== undefined) assert.equal(result.exitCode, exitCode);
     const actual = refusal(engine.outcome) ? "handled: refusal" : "handled";
     assert.equal(expect, actual, "the engine's answer changed kind; flip its row");
-    const actualRun = comparable(engine, true);
-    const expectedRun = comparable(python(command, argv, freshHost), true);
+    let actualRun = comparable(engine, true);
+    let expectedRun = comparable(python(command, argv, freshHost), true);
+    if (command === "board" && argv.includes("--json") && !argv.includes("--now"))
+      [actualRun, expectedRun] = [withoutPlanTimes(actualRun), withoutPlanTimes(expectedRun)];
     if (
       command === "history" &&
       argv.includes("--models") &&

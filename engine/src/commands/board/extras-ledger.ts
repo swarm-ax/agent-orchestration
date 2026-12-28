@@ -1,5 +1,5 @@
-// The ledger rows behind the backlog ranking lines and model events of `board_cmd`, which are not
-// ported: a row that could add one defers.
+// The ledger rows behind `board_cmd`: whether one adds backlog evidence, which the ranking reads,
+// and whether one adds a model event, which is not ported and defers.
 import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -72,33 +72,38 @@ function futureBacklog(row: Row, now: number): boolean {
   return stamp !== undefined && stamp > now;
 }
 
-function inspect(row: Row, sightings: Map<string, Sighting>, now: number): void {
+/** Whether the row is backlog evidence. */
+function inspect(row: Row, sightings: Map<string, Sighting>, now: number): boolean {
   const { event } = row;
   const failure = row.failure_class;
-  if (futureBacklog(row, now)) return;
-  if (event === "friction" || event === "failure") deferNow("backlog ranking needs Python");
+  if (futureBacklog(row, now)) return false;
+  if (event === "friction" || event === "failure") return true;
   if (
     event === "complete" &&
     (FAILED.has(row.outcome) || (failure !== undefined && failure !== null && failure !== ""))
   )
-    deferNow("backlog ranking needs Python");
+    return true;
   if (typeof event === "string" && MODEL_EVENTS.includes(event)) {
     const stamp = instant(row.ts);
     if (stamp !== undefined && stamp >= now - DAY && stamp <= now)
       deferNow("model events need Python");
   }
   if (event === "select") sight(sightings, row, now);
+  return false;
 }
 
-export function quietLedger(assets: YamlMap, path: string, now: number): void {
+/** Whether the ledger holds backlog evidence. */
+export function quietLedger(assets: YamlMap, path: string, now: number): boolean {
   checkStorage(assets);
   if (preference(assets, "ledger.layout") === "split") deferNow("split ledger needs Python");
   const sightings = new Map<string, Sighting>();
+  let evidence = false;
   for (const { text } of ledgerLines(path, { events: EVENTS })) {
     if (!MAYBE.test(text)) continue;
     const row = parsed(text);
-    if (row !== undefined) inspect(row, sightings, now);
+    if (row !== undefined && inspect(row, sightings, now)) evidence = true;
   }
   if ([...sightings.values()].some((seen) => seen.changed && seen.recent))
     deferNow("model events need Python");
+  return evidence;
 }

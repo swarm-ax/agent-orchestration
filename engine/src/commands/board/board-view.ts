@@ -15,14 +15,9 @@ import {
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
 import { answersOf, type Asked } from "./board-answers.ts";
-import { itemDecisions } from "./board-decisions.ts";
+import { itemDecisions, withProposal, type Proposal } from "./board-decisions.ts";
 import { seconds, stateKind, type Plan, type Row, type StatePrefixes } from "./board-plans.ts";
-import {
-  hasQualifiedRef,
-  prepareDelivery,
-  skillVersionNotes,
-  type OwnerOpts,
-} from "./owner-delivery.ts";
+import { prepareDelivery, skillVersionNotes, type OwnerOpts } from "./owner-delivery.ts";
 import { absent, legacySnapshot, type BoardEnv } from "./sandbox.ts";
 import { checkBoardCaller, clock } from "./state.ts";
 
@@ -156,6 +151,7 @@ export function planBoard(
   children?: Children,
   page?: RenderPage,
   flow?: Flow,
+  rank?: Rank,
 ): SelectionResult {
   const vars = env.env ?? process.env;
   checkBoardCaller(vars, parsed);
@@ -186,15 +182,11 @@ export function planBoard(
       views.map((view) => view.plan),
       now,
     ) ?? [];
-  // A plan repository qualifies bare `#N` refs, which the ranking then reads.
-  const ranks = (rows: readonly Row[]) =>
-    hasQualifiedRef(rows) ||
-    (flowed.length > 0 && rows.some((row) => row.group !== "done" && row.ref.includes("#")));
-  if (owner?.priorityEnabled === true && views.some((view) => ranks(view.rows)))
-    deferNow("backlog ranking needs Python");
+  const ranked = rank?.(all, nowIso);
   return report(ctx, pdir, vars, all, views, advisory, owner, {
-    lines: [...flowed, ...health.lines],
+    lines: [...flowed, ...(ranked?.lines ?? []), ...health.lines],
     action: health.action,
+    proposal: ranked?.proposal,
   });
 }
 
@@ -204,12 +196,18 @@ type Counts = {
   reuse: boolean;
   acknowledged: boolean;
   acked: boolean;
-  /** The child-health action, after every other part. */
+  /** The child-health action, after every other part but the filing proposal. */
   advice: string | null;
+  proposal?: Proposal | null | undefined;
 };
 type Health = { lines: readonly string[]; action: string | null };
 /** The issue flow lines of the listed plans, `now` in seconds. */
 export type Flow = (plans: readonly Plan[], now: number) => readonly string[];
+/** The ranking lines and filing proposal; `plans` are every plan of the board, `now` its clock. */
+export type Rank = (
+  plans: readonly Plan[],
+  now: string,
+) => { lines: readonly string[]; proposal: Proposal | null };
 export type Children = (
   plans: readonly Plan[],
   folded: StatePrefixes | undefined,
@@ -241,7 +239,8 @@ function decision(ctx: Ctx, views: readonly BoardStatus[], lines: readonly Line[
     ...(counts.acked ? ["read the skill update and follow the acknowledgement above"] : []),
     ...(counts.advice === null ? [] : [counts.advice]),
   ];
-  if (parts.length > 0) return "action: " + parts.join("; ");
+  const all = withProposal(parts, counts.proposal, ctx.full);
+  if (all.length > 0) return "action: " + all.join("; ");
   if (counts.acknowledged)
     return `action: none; version acknowledged, ${counts.unchanged} unchanged owner decision(s) already reported`;
   if (counts.unchanged > 0)
@@ -285,7 +284,7 @@ function report(
   views: readonly BoardStatus[],
   advisory: string | undefined,
   owner: OwnerOpts | undefined,
-  health: Health,
+  health: Health & { proposal?: Proposal | null | undefined },
 ): SelectionResult {
   const rows = views.flatMap((view) =>
     view.rows.map((row): Line => ({ view, row, held: view.plan.held.has(row.id) })),
@@ -314,6 +313,7 @@ function report(
         acknowledged: false,
         acked: false,
         advice: health.action,
+        proposal: health.proposal,
       }),
       advisory,
       backlog: health.lines,
@@ -363,6 +363,7 @@ function report(
       acknowledged: owner?.ackVersion !== undefined,
       acked: ov?.ver.ack !== undefined,
       advice: health.action,
+      proposal: health.proposal,
     }),
   ]);
   return ov?.del.error === undefined

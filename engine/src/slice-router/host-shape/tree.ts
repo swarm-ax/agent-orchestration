@@ -175,6 +175,14 @@ function scrub(text: string, ran: Ran): string {
   );
 }
 
+const PLAN_TIME = pythonRegex(String.raw`(?<="last_updated_at":")[^"]*`, "g");
+
+/** A board page dates each plan by the mtime of its own build, which a second boundary splits. */
+export const withoutPlanTimes = <T extends { outcome: { stdout: string } }>(run: T): T => ({
+  ...run,
+  outcome: { ...run.outcome, stdout: run.outcome.stdout.replaceAll(PLAN_TIME, "<time>") },
+});
+
 const NUMBER = pythonRegex(
   String.raw`(?<![0-9A-Za-z_.])[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?(?![0-9A-Za-z_])`,
   "g",

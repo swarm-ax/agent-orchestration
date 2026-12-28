@@ -134,34 +134,29 @@ const two = ledger(
   at("friction", { issue: "acme/widgets#12", note: "a" }),
   at("friction", { issue: "acme/widgets#12", note: "b", ref: "r2" }),
 );
-const BACKLOG = "backlog ranking needs Python";
 const EVENT = "model events need Python";
 const adversarial: Spec[] = [
   {
-    name: "current backlog event remains deferred",
+    name: "current backlog event is ranked",
     plans: PLANS,
     home: {
       "ledger.jsonl": ledger(at("friction", { issue: "acme/widgets#12" }, "2026-03-04T05:06:07Z")),
     },
-    defers: BACKLOG,
   },
   {
-    name: "offset local future at the current instant remains deferred",
+    name: "offset local future at the current instant is ranked",
     plans: PLANS,
     home: { "ledger.jsonl": ledger(at("friction", {}, "2026-03-04T06:06:07+01:00")) },
-    defers: BACKLOG,
   },
   {
-    name: "offset local future but past UTC remains deferred",
+    name: "offset local future but past UTC is ranked",
     plans: PLANS,
     home: { "ledger.jsonl": ledger(at("failure", {}, "2026-03-04T06:00:00+01:00")) },
-    defers: BACKLOG,
   },
   {
-    name: "ambiguous backlog event remains deferred",
+    name: "ambiguous backlog event is ranked",
     plans: PLANS,
     home: { "ledger.jsonl": ledger(at("friction", { issue: "acme/widgets#12" }, "not-a-date")) },
-    defers: BACKLOG,
   },
   ...[["--json"], ["--json", "--exceptions"]].map((args): Spec => ({
     name: `future events with ${args.join(" ")}`,
@@ -173,32 +168,27 @@ const adversarial: Spec[] = [
     name: "friction rows rank an issue",
     plans: PLANS,
     home: { "ledger.jsonl": two },
-    defers: BACKLOG,
     python: "\nrecurring: ",
   },
   {
     name: "failure event",
     plans: PLANS,
     home: { "ledger.jsonl": ledger(at("failure", { ref: "r" })) },
-    defers: BACKLOG,
   },
   {
     name: "failed completion",
     plans: PLANS,
     home: { "ledger.jsonl": ledger(at("complete", { outcome: "rework" })) },
-    defers: BACKLOG,
   },
   {
     name: "failure class",
     plans: PLANS,
     home: { "ledger.jsonl": ledger(at("complete", { outcome: "ok", failure_class: "quota" })) },
-    defers: BACKLOG,
   },
   {
     name: "escaped friction row",
     plans: PLANS,
     home: { "ledger.jsonl": '{"event": "fricti\\u006fn", "ts": "2026-03-04T01:00:00Z"}\n' },
-    defers: BACKLOG,
   },
   {
     name: "row only Python parses",
@@ -281,12 +271,6 @@ const adversarial: Spec[] = [
     plans: { "n.md": plan([row("n1", "running")], "Owner thread: owner-1") },
     now: "2026-04-01T00:00:00+00:00",
     defers: "nudge offers need Python",
-  },
-  {
-    name: "owner view",
-    plans: PLANS,
-    args: ["--mine", "owner-1"],
-    defers: "backlog ranking needs Python",
   },
   { name: "nudge claim", plans: PLANS, args: ["--nudge"], defers: "nudge claims need Python" },
   {

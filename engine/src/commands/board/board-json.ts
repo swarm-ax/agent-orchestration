@@ -179,7 +179,8 @@ export function emptyPage(
   pdir: string,
   language: string,
   advisory: string | undefined,
-  exists: boolean,
+  decision: string,
+  backlog: readonly string[],
 ): SelectionResult {
   return boardPage(env, parsed, pdir, language, {
     views: [],
@@ -187,10 +188,8 @@ export function emptyPage(
     needsOwner: 0,
     asked: new Map(),
     close: [],
-    decision: exists
-      ? "ok: 0 item(s) across 0 plan(s); none needs the owner"
-      : `ok: no plans folder at ${safePath(env, pdir)}; pass --plans-dir`,
+    decision,
     advisory,
-    backlog: [],
+    backlog,
   });
 }
