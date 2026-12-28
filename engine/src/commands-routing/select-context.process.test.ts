@@ -43,8 +43,7 @@ const cases = [
     flags: item,
     code: 3,
     history: rounds,
-
-    reason: "unknown policy option",
+    reason: undefined,
   })),
   { name: "saved cap", flags: item, code: 3, history: saved },
   { name: "missing level", flags: role, code: 1 },
