@@ -172,6 +172,7 @@ export function heldItem(
   call: HeldCall,
   host: Pick<SelectHost, "assets" | "plansDir" | "journal">,
   env: RoutingEnv,
+  checkoutUnwatched = false,
 ): HeldItem {
   const { ref } = call;
   // Python cuts a cleaned ref at 64 characters and advises on what then differs.
@@ -193,7 +194,13 @@ export function heldItem(
   const label = item.number === undefined ? ref : undefined;
   requireNoPause(host.plansDir, ref, item.number, label, call.checkedPlan, host.journal);
   tip = item.number === undefined ? undefined : transferTip(where);
-  const own = inside || (call.repo ?? "") === "" || repo === named("");
+  const implicitRepo = (call.repo ?? "") === "";
+  const own = inside || implicitRepo || repo === named("");
+  // A cap can verify the snapshot even when the checkout watch blocked writes.
+  if (checkoutUnwatched && item.identity.kind !== "pr") {
+    if (implicitRepo) host.journal.addCheck(() => named("") === repo);
+    else if (!inside) host.journal.addCheck(() => (repo === named("")) === own);
+  }
   return { root, repo, item, tip, ancestors, own };
 }
 

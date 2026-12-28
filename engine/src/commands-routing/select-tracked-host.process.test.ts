@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -582,6 +584,35 @@ for (const spec of [
       assert.equal(reloads, 1, "must reload after detecting ledger/archive mutation under lock");
       assert.deepEqual(native, { kind: "defer", reason: spec.reason });
       assert.equal(readFileSync(box.ledger, "utf8"), spec.expectedLedger);
+      assert.equal(existsSync(join(box.root, "home", "cache")), false);
+      const oracle = pythonSelect({ ...box, env: { ...box.env, env: t3Env(box.env.env) } }, args);
+      assert.equal(oracle.status, 0, oracle.stdout + oracle.stderr);
+      assert.ok(oracle.stdout.includes("action: dispatch reviewer "), oracle.stdout);
+    }));
+}
+
+for (const section of ["include", 'includeIf "gitdir:**/work/.git"']) {
+  await test(`F7: ${section} changes the repo behind a local ref under .reviews.lock.sqlite`, () =>
+    fixture((box, cache) => {
+      rmSync(join(box.work, "AGENTS.md"));
+      const config = join(box.work, ".git", "config");
+      const extra = join(box.root, "extra");
+      const setRemote = (repo: string) =>
+        writeFileSync(extra, `[remote "origin"]\n\turl = https://github.com/acme/${repo}.git\n`);
+      setRemote("orchard");
+      appendFileSync(config, `\n[${section}]\n\tpath = ../../extra\n`);
+      const rounds = legacyRounds("orchard", 3);
+      writeFileSync(box.ledger, rounds);
+      const cacheBefore = readFileSync(cache);
+      const args = [...REV_REF, "--run-id", "auto"];
+      const { native, mutated, reloads } = runReviewsLockRace(box, args, () =>
+        setRemote("another"),
+      );
+      assert.equal(mutated, true, "cap-clearing race must run under .reviews.lock.sqlite");
+      assert.equal(native.kind, "defer", JSON.stringify(native));
+      assert.equal(reloads, 1);
+      assert.equal(readFileSync(box.ledger, "utf8"), rounds);
+      assert.deepEqual(readFileSync(cache), cacheBefore);
       assert.equal(existsSync(join(box.root, "home", "cache")), false);
       const oracle = pythonSelect({ ...box, env: { ...box.env, env: t3Env(box.env.env) } }, args);
       assert.equal(oracle.status, 0, oracle.stdout + oracle.stderr);

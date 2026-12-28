@@ -54,7 +54,10 @@ function dated(followups: YamlValue | undefined): boolean {
 }
 
 /** A stop the call can decide before the ledger is read, which costs most of the load. */
-export type Early = (host: Pick<SelectHost, "assets" | "plansDir" | "journal">) => void;
+export type Early = (
+  host: Pick<SelectHost, "assets" | "plansDir" | "journal">,
+  checkoutUnwatched: boolean,
+) => void;
 
 // Keep the smaller, previously proven YAML subset for spellings check cannot
 // report on (e.g. quoted effort keys). Both readers use the same journal.
@@ -151,7 +154,7 @@ function read(
   const folder = dirname(path);
   const plansDir = join(folder, "plans");
   const plansDefer = watchSelectPlans(journal, plansDir);
-  early?.({ assets, plansDir, journal });
+  early?.({ assets, plansDir, journal }, watchDefer !== undefined);
   const ledger = loadSelectLedger(folder, env.env, journal, afterRead);
   const pendingDefer = watchDefer ?? plansDefer ?? ledger.pendingDefer;
   return {

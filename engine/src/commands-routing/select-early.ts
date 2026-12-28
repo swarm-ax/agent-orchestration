@@ -21,10 +21,10 @@ export function loadHeldHost(
   const host = loadSelectHost(
     env,
     call.repoDir ?? "",
-    (early) => {
+    (early, checkoutUnwatched) => {
       if (call.plan !== undefined) checkSelectionPlan(early, env, call.plan, call.ref);
       else requireNoOwnerDecision(early, call.ref);
-      at = heldItem(call, early, env);
+      at = heldItem(call, early, env, checkoutUnwatched);
     },
     { inputs: call.inputs, tracked: { harness } },
   );
