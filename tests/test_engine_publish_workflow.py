@@ -334,7 +334,6 @@ node() {
             self.assertIn(json.dumps(manifest, indent=2), (root / "summary").read_text())
             output = dict(line.split("=") for line in (root / "output").read_text().splitlines())
             self.assertEqual(output["verified"], "true")
-            # The same digest as `skill_identity` in the launcher, which the resolver must match.
             launcher = (ROOT / "skills/agent-orchestration/scripts/orch-launcher.sh").read_text()
             function = "skill_identity() {" + launcher.split("skill_identity() {")[1].split("\n}\n")[0]
             shell = subprocess.check_output(
