@@ -161,6 +161,26 @@ class PlanRefLanding(GitHubDoubleMixin, LandingAdapterFixture, unittest.TestCase
         self.transfer(plan=None)
         self.assertIn("--plan-ref plan-x", self.held().splitlines()[-1])
 
+    def test_plan_ref_discovery_command_is_read_only(self):
+        self.scope()
+        self.review("own", "pool-b", "engine-b")
+        self.set_forge(pr_base=self.base, queue={"id": "Q"}, status=STATUS)
+        self.transfer(plan=None)
+        receipt = ("--receipt", str(self.receipt), "--operation", "merge")
+        fresh = ("--write-receipt", str(self.receipt.with_name("fresh.json")))
+        for options in (("--operation", "merge"), ("--operation", "merge", "--merge-method", "rebase"), fresh, receipt):
+            with self.subTest(options=options):
+                out = self.gate("--adapter", "github", *options, "--plan-ref", "wrong-plan", rc=3)
+                command = shlex.split(out.split("find it with ", 1)[1].split("; action: ", 1)[0])
+                for flag in ("--operation", "--write-receipt", "--receipt", "--adapter", "--plan-ref"):
+                    self.assertNotIn(flag, command)
+                self.github_calls.unlink(missing_ok=True)
+                before = self.ledger.read_text(), self.receipt.read_text()
+                self.assertIn("run own", self.cli(*command[1:]))
+                self.assertFalse(self.github_calls.exists())
+                self.assertEqual((self.ledger.read_text(), self.receipt.read_text()), before)
+                self.assertFalse(self.receipt.with_name("fresh.json").exists())
+
     def test_commit_after_the_plan_review_holds(self):
         self.reviewed_plan()
         self.on(PLAN, self.advance, "unreviewed step")
