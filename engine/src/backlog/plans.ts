@@ -29,6 +29,7 @@ export type PlanEvidence = {
   blocks: Map<string, Set<string>>;
   owners: Map<string, Set<string>>;
 };
+export type BacklogPlanRecords = ReadonlyMap<string, readonly [Plan, { readonly repo?: unknown }]>;
 
 const refWhitespace = pythonRegex(String.raw`[\x09-\x0d]`, "g");
 const severity = pythonRegex(String.raw`\bP[0-3]\b`, "i");
@@ -87,15 +88,17 @@ function add(map: Map<string, Set<string>>, key: string, value: string): void {
 function addPlan(
   evidence: PlanEvidence,
   plan: Plan,
+  scope: string,
   identity: BacklogIdentity,
   fallback: string | null,
   batch: number,
   locale: Locale,
+  snapshotRepo?: unknown,
 ): void {
-  const scope = plan.slug;
   const defaultRepo = plan.repo ?? fallback;
   const repo =
-    identity.repository(defaultRepo) ?? (scope === evidence.name ? identity.target : null);
+    identity.repository(defaultRepo ?? snapshotRepo) ??
+    (scope === evidence.name ? identity.target : null);
   const keyOf = ([qualified, number]: Ref): IssueKey => [
     identity.repository(qualified) ?? repo,
     number,
@@ -175,6 +178,24 @@ export function loadPlanEvidence(
     throw error;
   }
   const { name, plans } = discovered;
+  return projectPlanEvidence(
+    new Map([...plans].map(([slug, { plan }]) => [slug, [plan, {}]])),
+    identity,
+    defaults.repo,
+    batch,
+    locale,
+    name,
+  );
+}
+
+export function projectPlanEvidence(
+  records: BacklogPlanRecords,
+  identity: BacklogIdentity,
+  defaultRepo: string | null,
+  batch: number,
+  locale: Locale,
+  name?: string,
+): PlanEvidence {
   const evidence: PlanEvidence = {
     name,
     items: [],
@@ -182,10 +203,8 @@ export function loadPlanEvidence(
     blocks: new Map(),
     owners: new Map(),
   };
-  if (plans.size > 0) {
-    const fallback = forgeRepo(defaults.repo);
-    for (const { plan } of plans.values())
-      addPlan(evidence, plan, identity, fallback, batch, locale);
-  }
+  const fallback = forgeRepo(defaultRepo);
+  for (const [scope, [plan, snapshot]] of records)
+    if (plan.span) addPlan(evidence, plan, scope, identity, fallback, batch, locale, snapshot.repo);
   return evidence;
 }
