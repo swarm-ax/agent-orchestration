@@ -1,5 +1,4 @@
-// `retro-check --dispatch` on a plain host (no retro settings or repo policy). Decides once before
-// the first write, where the rest defers, and again under the lock.
+// `retro-check --dispatch` on a plain host: decides before the first write and again locked.
 import { dirname, join, resolve } from "node:path";
 
 import { flagText, parseFlags, type Spec } from "../../commands-retro/argv.ts";
@@ -11,7 +10,7 @@ import { appendLocked, hostLine, prepareLedgerDir } from "../ledger/store.ts";
 import { holdingLockDb } from "../shared/lock-db.ts";
 import { hasSteeringEnv, requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
 import { PLAIN_REPO, resolveAssets } from "./deferred.ts";
-import { decide, rowLine, type Ask } from "./dispatch-decide.ts";
+import { decide, rowLine, type Ask, type Clock } from "./dispatch-decide.ts";
 
 const SPEC: Spec = {
   command: "retro-check",
@@ -21,7 +20,6 @@ const SPEC: Spec = {
   required: ["--repo"],
 };
 
-/** Python ranks under the active harness's preferences; this port reads only the shared ones. */
 function requireUnscopedRanking(assets: ReturnType<typeof failureAssets>["assets"]): void {
   const harnesses = assets.get("harnesses");
   if (!(harnesses instanceof Map)) return;
@@ -54,11 +52,16 @@ export function runDispatch(argv: readonly string[], env: RetroEnv): RetroComman
     const target = ledgerAt(assets, join(dirname(assetsPath), "ledger.jsonl"));
     const seal = sealParts(writer);
     const host = { ledger: target.real, assets: assets.text, aliases: assets.aliases };
-    decide(host, ask, stampOf(flags, writer));
+    const clock = (): Clock => {
+      const wall = Date.now();
+      const ts = stampOf(flags, { ...writer, now: () => new Date(wall) });
+      return { ts, now: flags.has("--now") ? Date.parse(ts) : wall };
+    };
+    decide(host, ask, clock());
     prepareLedgerDir(host.ledger);
     return holdingLockDb(host.ledger + ".retro.lock.sqlite", () => {
       // A waiter must see what was written while it waited; nothing is yet, so it may still defer.
-      const { lines, row } = decide(host, ask, stampOf(flags, writer));
+      const { lines, row } = decide(host, ask, clock());
       if (row === undefined) return handled(0, lines);
       try {
         const sealed = { idempotency_key: seal.key, skill_version: seal.version };

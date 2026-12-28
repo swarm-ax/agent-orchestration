@@ -146,3 +146,18 @@ void test("only a dispatch's exact two-hour expiry is masked", () => {
   assert.ok(!masked("dispatch-hold", exact));
   assert.ok(!masked("dispatch", exact, exact));
 });
+
+void test("an invalid expiry and a nested dispatch object stay unmasked", () => {
+  const dispatch = (ts: string, expires: string): string =>
+    `{"ts":"${ts}","event":"dispatch","expires_at":"${expires}"}`;
+  const masked = (body: string): boolean => {
+    const run = makeRun(["retro-check"], "", `${body}\n`);
+    run.ran.end = Date.parse("2026-12-28T23:00:00Z");
+    return Object.values(comparable(run, true).files).join("").includes("<ts+2h>");
+  };
+  const made = "2026-12-28T22:00:00+00:00";
+  const exact = dispatch(made, "2026-12-29T00:00:00+00:00");
+  assert.ok(masked(exact));
+  assert.ok(!masked(dispatch(made, "2026-12-28T24:00:00+00:00")));
+  assert.ok(!masked(`{"ts":"${made}","event":"dispatch-hold","held":${exact}}`));
+});

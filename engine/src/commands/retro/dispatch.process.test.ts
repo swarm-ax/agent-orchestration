@@ -292,3 +292,16 @@ void test(
     }
   },
 );
+
+// Python compares the unrounded wall clock, so a reservation a fraction of a second past has ended.
+void test("without --now a reservation expires within the current second", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T12:00:00.500Z") });
+  withBox((box) => {
+    const expiry = { claim: "c-1", expires_at: "2026-12-20T12:00:00.000001Z" };
+    seed(box, [held("12", { ts: "2026-12-20T11:00:00+00:00", ...expiry })]);
+    const got = port(box, ["--repo", "demo", "--dispatch", "12"]);
+    assert.ok(got.status === "handled", got.status);
+    assert.ok(got.stdout.includes("dispatch 12 (reserved"), got.stdout);
+    assert.equal(text(box.ledger).split("\n").length - 1, 2);
+  });
+});
