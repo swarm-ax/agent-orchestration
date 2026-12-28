@@ -88,6 +88,23 @@ exec /bin/date "$@"
 """
 
 
+def _has_live_detached(tag):
+    proc = Path("/proc")
+    if not tag or not proc.is_dir():
+        return None
+    own = os.getpid()
+    for entry in proc.iterdir():
+        name = entry.name
+        if not name.isdecimal() or int(name) == own:
+            continue
+        try:
+            if tag in (entry / "environ").read_bytes().split(b"\0"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 class MissPath(unittest.TestCase):
     """A miss answers with the fallback at once and installs in the background."""
 
@@ -103,6 +120,8 @@ class MissPath(unittest.TestCase):
         self.mirror = Mirror(self.payload.read_bytes(), f"/engine-v1.2.3/agent-orchestration-{base.TARGET}")
         self.addCleanup(self.mirror.close)
         self.env["AO_RELEASE_BASE_URL"] = self.mirror.url
+        self._test_tag = f"_AO_TEST_ROOT={self.root}".encode()
+        self.env["_AO_TEST_ROOT"] = str(self.root)
         for name, text in (("sh", BACKGROUND), ("date", CLOCK)):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
@@ -112,12 +131,10 @@ class MissPath(unittest.TestCase):
         self.expected = (fallback.stdout, fallback.stderr, 0)
         self.entry = self.final.parent
         self.marker = self.final.with_name("orch.verified")
-        self._dirty = False
         self.addCleanup(self.stop_background)
 
     def call(self, *args, wrapper=(), timeout=20, pass_fds=(), stdin=None, **env):
         # its own session, as a harness that kills the call's group would start it
-        self._dirty = True
         child = subprocess.Popen(
             [*wrapper, *self.shell, self.launcher, *args],
             env=self.env | env,
@@ -150,16 +167,26 @@ class MissPath(unittest.TestCase):
         return [pid for pid in self.pids("bg.start") if pid not in ended]
 
     def settle(self, done=lambda: True, timeout=30):
-        """Wait until `done` holds and no detached install is running."""
-        if not getattr(self, "_dirty", True) and not self.running() and done():
-            return
+        """Wait until `done` holds and no detached install for this test is alive."""
+        tag = getattr(self, "_test_tag", None)
+        if _has_live_detached(tag) is not None:
+            deadline = time.monotonic() + timeout
+            quiet = 0
+            while True:
+                self.assertLess(time.monotonic(), deadline, f"still running: {self.running()}")
+                if done() and not self.running() and not _has_live_detached(tag):
+                    quiet += 1
+                    if quiet >= 2:
+                        return
+                else:
+                    quiet = 0
+                time.sleep(0.01)
         deadline = time.monotonic() + timeout
         quiet = 0
         while quiet < 5:
             self.assertLess(time.monotonic(), deadline, f"still running: {self.running()}")
             quiet = quiet + 1 if done() and not self.running() else 0
-            time.sleep(0.01)
-        self._dirty = False
+            time.sleep(0.1)
 
     def stop_background(self):
         self.mirror.release.set()
@@ -260,13 +287,7 @@ class MissPath(unittest.TestCase):
     def test_the_detached_install_keeps_none_of_the_callers_descriptors(self):
         # a harness pipe on any descriptor and a wrapper's flock are free once the call returns
         self.mirror.mode = "hold"
-        pipes = []
-        for candidates in (range(5, 10), range(200, 260)):
-            read, write = os.pipe()
-            fd = next(n for n in candidates if not self.is_open(n))
-            os.dup2(write, fd)
-            os.close(write)
-            pipes.append((read, fd))
+        pipes = [self.open_pipe_in(candidates) for candidates in (range(4, 9), range(200, 260))]
         lock = self.root / "job.lock"
         hold = 'exec 9>"$1"; flock -n 9 || exit 7; ' if shutil.which("flock") else ""
         wrapper = ("/bin/sh", "-c", hold + 'shift; exec "$@"', "sh", str(lock))
@@ -291,6 +312,28 @@ class MissPath(unittest.TestCase):
         self.assertEqual((len(self.running()), self.marker.exists()), (1, False))  # still downloading
         self.mirror.release.set()
         self.settle(self.marker.exists)
+
+    @classmethod
+    def open_pipe_in(cls, candidates):
+        read, write = os.pipe()
+        try:
+            if write in candidates:
+                return read, write
+            if read in candidates:
+                moved = os.dup(read)
+                os.close(read)
+                read = moved
+            fd = next(n for n in candidates if not cls.is_open(n))
+            os.dup2(write, fd)
+            os.close(write)
+            return read, fd
+        except Exception:
+            for desc in (read, write):
+                try:
+                    os.close(desc)
+                except OSError:
+                    pass
+            raise
 
     @staticmethod
     def is_open(fd):

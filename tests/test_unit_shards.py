@@ -27,15 +27,18 @@ class ValidateMatrix(unittest.TestCase):
             "\n      - name: Run unit tests\n", 1
         )[0]
 
-    def validate_plan(self, plan, *, event="merge_group", base=""):
+    def validate_plan(self, plan, *, event="merge_group", base="", args_mode=None):
         script = dedent(self.selection_step().split("python3 -I - <<'PY' >> \"$GITHUB_OUTPUT\"\n", 1)[1].rsplit(
             "\n          PY", 1
         )[0])
+        if args_mode is None:
+            args_mode = "--base" if event in ("pull_request", "merge_group") else "--all"
         return subprocess.run(
             [sys.executable, "-I", "-c", script],
             capture_output=True,
             text=True,
-            env=dict(os.environ, AO_EVENT=event, AO_BASE=base, AO_PLAN=json.dumps(plan), AO_RUN_PYTHON_FLOOR="false"),
+            env=dict(os.environ, AO_EVENT=event, AO_BASE=base, AO_ARGS_MODE=args_mode,
+                     AO_PLAN=json.dumps(plan), AO_RUN_PYTHON_FLOOR="false"),
         )
 
     def test_validate_runs_in_a_single_job_with_conditional_python_floor(self):
@@ -58,16 +61,21 @@ class ValidateMatrix(unittest.TestCase):
 
     def test_full_events_require_the_complete_computed_matrix(self):
         full = [f"{i}/26" for i in range(1, 27)]
-        for event in ("workflow_dispatch", "push"):
-            with self.subTest(event=event):
-                ok = self.validate_plan({"count": 26, "shards": full, "selectors": None}, event=event)
+        for event, args_mode in (("workflow_dispatch", "--all"), ("push", "--all"), ("merge_group", "--all")):
+            with self.subTest(event=event, args_mode=args_mode):
+                ok = self.validate_plan({"count": 26, "shards": full, "selectors": None}, event=event, args_mode=args_mode)
                 self.assertEqual(ok.returncode, 0, ok.stderr)
                 self.assertIn("budget=7020\n", ok.stdout)
-                for shards in (["1/26"], full[:-1] + ["1/26"], ["1/2", "2/2"]):
-                    result = self.validate_plan({"count": 26, "shards": shards, "selectors": None}, event=event)
+                for shards in ([], ["1/26"], full[:-1] + ["1/26"], ["1/2", "2/2"]):
+                    result = self.validate_plan({"count": 26, "shards": shards, "selectors": None},
+                                                event=event, args_mode=args_mode)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("1/26 through 26/26", result.stderr)
                     self.assertIn("python3 -I tools/repo.py unit-shards --all", result.stderr)
+                partial_sel = self.validate_plan({"count": 26, "shards": full, "selectors": ["test_alpha"]},
+                                                 event=event, args_mode=args_mode)
+                self.assertNotEqual(partial_sel.returncode, 0)
+                self.assertIn("full matrix mode requires null selectors", partial_sel.stderr)
 
     def test_pr_and_merge_group_subsets_and_selectors_are_validated(self):
         for event in ("pull_request", "merge_group"):
@@ -116,7 +124,10 @@ class ValidateMatrix(unittest.TestCase):
             "import json, sys\n"
             "with open('.args.json', 'w', encoding='utf-8') as fh:\n"
             "    json.dump(sys.argv[1:], fh)\n"
-            "print(json.dumps({'count': 10, 'shards': ['1/10'], 'ruff_free': [], 'selectors': ['test_alpha']}))\n"
+            "if '--all' in sys.argv:\n"
+            "    print(json.dumps({'count': 2, 'shards': ['1/2', '2/2'], 'ruff_free': [], 'selectors': None}))\n"
+            "else:\n"
+            "    print(json.dumps({'count': 10, 'shards': ['1/10'], 'ruff_free': [], 'selectors': ['test_alpha']}))\n"
         )
         cases = (
             ("valid marker only", ("skills/agent-orchestration/engine-changes/0123456789abcdef",), "--base", "false"),

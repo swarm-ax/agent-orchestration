@@ -260,13 +260,14 @@ jobs:
             fi
           fi
           printf '%s\n' "$plan"
-          AO_PLAN="$plan" AO_RUN_PYTHON_FLOOR="$run_python_floor" python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
+          AO_PLAN="$plan" AO_ARGS_MODE="${args[0]}" AO_RUN_PYTHON_FLOOR="$run_python_floor" python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
           import json
           import os
           import shlex
 
           event = os.environ.get("AO_EVENT", "")
-          selective = event in ("pull_request", "merge_group")
+          args_mode = os.environ.get("AO_ARGS_MODE", "--all")
+          selective = event in ("pull_request", "merge_group") and args_mode == "--base"
           base = os.environ.get("AO_BASE", "")
           mode = f"--base {shlex.quote(base)}" if selective and base else "--all"
           try:
@@ -285,6 +286,8 @@ jobs:
                   requirement = "a unique subset of" if selective else "exactly"
                   raise ValueError(f"expected {requirement} 1/{count} through {count}/{count}")
               selectors = plan.get("selectors")
+              if not selective and selectors is not None:
+                  raise ValueError("full matrix mode requires null selectors")
               if selectors is not None and (
                   not isinstance(selectors, list) or any(type(item) is not str or not item for item in selectors)
               ):

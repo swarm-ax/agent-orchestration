@@ -30,9 +30,14 @@ function dedent(block: string): string {
 }
 
 function extractSelectionScript(): string {
-  const selectionJob = VALIDATE_YML.split("\n  unit_selection:\n")[1]?.split("\n  unit:\n")[0];
-  assert.ok(selectionJob !== undefined && selectionJob.length > 0, "unit_selection job not found");
-  const runBody = selectionJob.split("        run: |\n")[1];
+  const selectionStep = VALIDATE_YML.split("      - name: Select unit tests\n")[1]?.split(
+    "\n      - name: Run unit tests\n",
+  )[0];
+  assert.ok(
+    selectionStep !== undefined && selectionStep.length > 0,
+    "Select unit tests step not found",
+  );
+  const runBody = selectionStep.split("        run: |\n")[1];
   assert.ok(runBody !== undefined && runBody.length > 0, "selection run script not found");
   return dedent(runBody);
 }
@@ -61,9 +66,9 @@ function makeTempGitRepo(): { dir: string; baseSha: string } {
       "with open('.selector-args.json', 'w', encoding='utf-8') as f:",
       "    json.dump(args, f)",
       "if '--all' in args:",
-      "    print(json.dumps({'count': 4, 'shards': ['1/4', '2/4', '3/4', '4/4'], 'ruff_free': ['2/4']}))",
+      "    print(json.dumps({'count': 4, 'shards': ['1/4', '2/4', '3/4', '4/4'], 'ruff_free': ['2/4'], 'selectors': None}))",
       "else:",
-      "    print(json.dumps({'count': 4, 'shards': ['1/4'], 'ruff_free': []}))",
+      "    print(json.dumps({'count': 4, 'shards': ['1/4'], 'ruff_free': [], 'selectors': ['test_alpha']}))",
     ].join("\n") + "\n",
   );
   writeFileSync(join(dir, "README.md"), "base\n");
@@ -105,7 +110,7 @@ function runSelectionScript(
   return { status: res.status ?? 1, stdout: res.stdout + res.stderr, outputs, selectorArgs };
 }
 
-await test("validate.yml unit_selection uses PR selector for engine/changes on merge_group and forces --all for guarded prefixes or missing base", () => {
+await test("validate.yml Select unit tests uses positive allowlist on merge_group and forces --all for guarded or unclassified paths", () => {
   const cases: readonly {
     readonly name: string;
     readonly files: Readonly<Record<string, string>>;
@@ -124,6 +129,16 @@ await test("validate.yml unit_selection uses PR selector for engine/changes on m
         "skills/agent-orchestration/engine-changes/0123456789abcdef": "",
       },
       expectMode: "--base",
+    },
+    {
+      name: "engine/contracts forces --all",
+      files: { "engine/contracts/knobs-v1.json": "{}\n" },
+      expectMode: "--all",
+    },
+    {
+      name: "engine/bridge.py forces --all",
+      files: { "engine/bridge.py": "pass\n" },
+      expectMode: "--all",
     },
     {
       name: "valid marker + other skills file forces --all",
@@ -217,7 +232,7 @@ await test("main merge queue ruleset enforces grouping_strategy ALLGREEN require
   assert.match(VALIDATE_YML, /grouping_strategy:\s*ALLGREEN/u);
 });
 
-await test("validate.yml unit_selection forces --all when a guarded file is renamed out of skills/", () => {
+await test("validate.yml Select unit tests forces --all when a guarded file is renamed out of skills/", () => {
   const { dir } = makeTempGitRepo();
   try {
     const baseWithSkill = commitFiles(dir, {

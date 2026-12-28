@@ -83,11 +83,12 @@ class BoundedWait(unittest.TestCase):
     def test_timeout_gives_one_action_line_and_exit_one(self):
         self.mirror.mode = "hold"
         started = time.monotonic()
-        stdout, stderr, code = self.call("x", timeout=15, AO_ENGINE_WAIT_SECONDS="1", FAKE_NOW=str(int(time.time())))
+        stdout, stderr, code = self.call("x", timeout=15, AO_ENGINE_WAIT_SECONDS="1")
         elapsed = time.monotonic() - started
         self.assertEqual((stdout, code, stderr.count(b"action:")), (b"", 1, 1), stderr)
         self.assertIn(b"timed out waiting 1s", stderr)
         self.assertIn(b"references/no-python.md", stderr)
+        self.assertGreaterEqual(elapsed, 0.8)
         self.assertLess(elapsed, 10)
         self.assertEqual(self.mirror.requests, 1)
 
@@ -271,10 +272,7 @@ class BoundedWait(unittest.TestCase):
 
     def test_detached_child_closes_inherited_fds_and_stdout_stays_silent(self):
         self.mirror.mode = "hold"
-        read, write = os.pipe()
-        fd = next(n for n in range(5, 9) if not miss.MissPath.is_open(n))
-        os.dup2(write, fd)
-        os.close(write)
+        read, fd = miss.MissPath.open_pipe_in(range(4, 9))
         os.set_inheritable(fd, True)
         os.set_inheritable(read, False)
         stdin, feed = os.pipe()
@@ -341,16 +339,44 @@ class BoundedWait(unittest.TestCase):
         self.mirror.started.clear()
         self.mirror.release.clear()
         self.reset_cache()
+        clock_file = self.root / "clock.ms"
+        clock_file.write_text("1700000000000\n")
+        date_shim = self.bin / "date"
+        date_shim.write_text(
+            '#!/bin/sh\n'
+            'if [ "$*" = +%s ] && [ -f "$HOME/clock.ms" ]; then\n'
+            '  ms=$(cat "$HOME/clock.ms"); echo $((ms / 1000)); exit 0\n'
+            'fi\n'
+            'exec /bin/date "$@"\n'
+        )
+        date_shim.chmod(0o755)
         sleep = self.bin / "sleep"
-        sleep.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "$HOME/sleep.log"\n')
+        sleep.write_text(
+            '#!/bin/sh\n'
+            'printf "%s\\n" "$1" >> "$HOME/sleep.log"\n'
+            'ms=$(cat "$HOME/clock.ms")\n'
+            'step=${CLOCK_STEP_MS:-500}\n'
+            'echo $((ms + step)) > "$HOME/clock.ms"\n'
+        )
         sleep.chmod(0o755)
         self.mirror.mode = "hold"
-        stdout, stderr, code = self.call(
-            "x", timeout=20, AO_ENGINE_WAIT_SECONDS="010", FAKE_NOW="1700000000",
-        )
+        stdout, stderr, code = self.call("x", timeout=20, AO_ENGINE_WAIT_SECONDS="010")
         self.assertEqual((stdout, code, stderr.count(b"action:")), (b"", 1, 1), stderr)
         self.assertIn(b"timed out waiting 10s", stderr)
         self.assertEqual((self.root / "sleep.log").read_text().splitlines(), ["0.5"] * 20)
+        self.assertEqual(int(clock_file.read_text().strip()), 1700000010000)
+        self.mirror.release.set()
+        self.reset_cache()
+        self.mirror.started.clear()
+        self.mirror.release.clear()
+        (self.root / "sleep.log").unlink(missing_ok=True)
+        clock_file.write_text("1700000000000\n")
+        self.mirror.mode = "hold"
+        stdout, stderr, code = self.call("x", timeout=20, AO_ENGINE_WAIT_SECONDS="010", CLOCK_STEP_MS="5000")
+        self.assertEqual((stdout, code, stderr.count(b"action:")), (b"", 1, 1), stderr)
+        self.assertIn(b"timed out waiting 10s", stderr)
+        self.assertEqual((self.root / "sleep.log").read_text().splitlines(), ["0.5", "0.5"])
+        self.assertEqual(int(clock_file.read_text().strip()), 1700000010000)
 
     def test_invalid_wait_seconds_uses_default(self):
         self.mirror.mode = "hold"
