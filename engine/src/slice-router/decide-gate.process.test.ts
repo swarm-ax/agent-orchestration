@@ -725,3 +725,106 @@ await test("F6: decide --reject reports invalid Needs owner cell for incomplete 
     rmSync(cwd, { force: true, recursive: true });
   }
 });
+
+await test("R1: decide --reject rejects malformed Rejected decisions cell with Python parity", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "decide-reject-r1-"));
+  try {
+    const assetsPath = join(cwd, "assets.yaml");
+    const plansDir = join(cwd, "plans");
+    mkdirSync(plansDir, { recursive: true });
+    writeFileSync(assetsPath, "version: 1\n");
+    const badRejected = `# Test plan
+
+Owner thread: t-1
+
+## Current state
+
+### Items
+
+| ID | Item | State | PR / issue | Needs owner | Note | After | Updated | Rejected decisions |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| item-9 | Test item | pending | | yes: proceed? | | | | {} |
+`;
+    const planPath = join(plansDir, "harvest.md");
+    writeFileSync(planPath, badRejected);
+    const env = {
+      HOME: cwd,
+      PATH: process.env.PATH,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      PYTHONDONTWRITEBYTECODE: "1",
+      _AO_HANDED_OFF: "1",
+      TZ: "UTC",
+      LANG: "C.UTF-8",
+    };
+    const argv = ["--reject", "harvest", "item-9"];
+    const actual = dispatchSliceC("decide", argv, {
+      cwd,
+      route: {
+        assets: { preferences: { runtime: { engine: "ts" } } },
+        env,
+        nativeAvailable: true,
+        nodeAvailable: true,
+      },
+      repoRoot: cwd,
+    });
+    const expected = spawnSync("python3", [join(oracle, "orch.py"), "decide", ...argv], {
+      cwd,
+      env,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.ifError(expected.error);
+    assert.equal(expected.status, 1);
+    assert.equal(expected.stdout, "action: repair the item's Rejected decisions cell\n");
+    assert.deepEqual(actual, {
+      status: "handled",
+      exitCode: expected.status,
+      stdout: expected.stdout,
+      stderr: expected.stderr,
+    });
+    assert.equal(readFileSync(planPath, "utf8"), badRejected);
+  } finally {
+    rmSync(cwd, { force: true, recursive: true });
+  }
+});
+
+await test("R2: decide --reject defers explicit relative path plans/harvest.md with zero writes", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "decide-reject-r2-"));
+  try {
+    const assetsPath = join(cwd, "assets.yaml");
+    const plansDir = join(cwd, "plans");
+    mkdirSync(plansDir, { recursive: true });
+    writeFileSync(assetsPath, "version: 1\n");
+    const planPath = join(plansDir, "harvest.md");
+    const content = plan.replace(
+      "| a | Test item | pending | | yes: proceed? | | | |",
+      "| item-9 | Test item | pending | | yes: proceed? | | | |",
+    );
+    writeFileSync(planPath, content);
+    const env = {
+      HOME: cwd,
+      PATH: process.env.PATH,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      PYTHONDONTWRITEBYTECODE: "1",
+      _AO_HANDED_OFF: "1",
+      TZ: "UTC",
+      LANG: "C.UTF-8",
+    };
+    const argv = ["--reject", "plans/harvest.md", "item-9"];
+    const actual = dispatchSliceC("decide", argv, {
+      cwd,
+      route: {
+        assets: { preferences: { runtime: { engine: "ts" } } },
+        env,
+        nativeAvailable: true,
+        nodeAvailable: true,
+      },
+      repoRoot: cwd,
+    });
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.equal(existsSync(join(plansDir, "harvest.md.items.lock.sqlite")), false);
+    assert.equal(readFileSync(planPath, "utf8"), content);
+  } finally {
+    rmSync(cwd, { force: true, recursive: true });
+  }
+});

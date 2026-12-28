@@ -106,6 +106,16 @@ function hasDecisions(plan: Pick<Plan, "lines" | "plain" | "span">): boolean {
   return layout.rows.some((r) => meta.cellOf(r, extra, "decisions") !== "");
 }
 
+function isValidRejectedDecisions(raw: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return false;
+  }
+  return Array.isArray(parsed) && parsed.every((entry) => typeof entry === "string");
+}
+
 function rejecting(env: PlansEnv, host: Host, item: string) {
   return (plan: Plan): Edit => {
     const file = basename(plan.path);
@@ -137,13 +147,21 @@ function rejecting(env: PlansEnv, host: Host, item: string) {
       return {
         result: handled(1, ["action: reject advice on an item with an open owner question"]),
       };
+    const rejected =
+      layout === undefined ? "" : meta.cellOf(row, meta.extraColumns(layout), "rejected_decisions");
+    if (rejected !== "" && !isValidRejectedDecisions(rejected))
+      return { result: handled(1, ["action: repair the item's Rejected decisions cell"]) };
     if (plansHaveDecisions(env, plan, hasDecisions)) deferNow("decision candidates need Python");
     return { result: handled(0, ["action: continue with the open owner question"]) };
   };
 }
 
+function isExplicitPathPlan(name: string): boolean {
+  return name.includes("/") || name.includes("\\") || name.startsWith(".");
+}
+
 function isPathLikePlan(name: string): boolean {
-  return name.includes("/") || name.includes("\\") || name.startsWith(".") || name.endsWith(".md");
+  return isExplicitPathPlan(name) || name.endsWith(".md");
 }
 
 function runReject(argv: readonly string[], env: PlansEnv): CommandResult {
@@ -159,10 +177,12 @@ function runReject(argv: readonly string[], env: PlansEnv): CommandResult {
   if (name === undefined || item === undefined)
     deferNow("missing plan or item for decide --reject");
   if (!meta.ITEM_ID.test(item)) return handled(1, ["action: pass an existing item ID"]);
+  if (!plainName(name) || isExplicitPathPlan(name))
+    deferNow("path-like or non-plain plan argument for decide --reject needs Python");
   const host = itemHost(env);
   const path = locateNamed(env, name);
   if (path === undefined) {
-    if (!plainName(name) || isPathLikePlan(name))
+    if (isPathLikePlan(name))
       deferNow("path-like or non-plain plan argument for decide --reject needs Python");
     return handled(1, ["action: plan not found"]);
   }
