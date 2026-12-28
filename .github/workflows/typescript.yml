@@ -84,6 +84,7 @@ jobs:
           if git diff --quiet --no-renames "$CANDIDATE_BASE" HEAD -- \
             '.claude/settings.json' \
             '.codex/config.toml' \
+            '.github/workflows/engine-publish.yml' \
             '.github/workflows/engine-release.yml' \
             '.github/workflows/native-engine.yml' \
             '.github/workflows/typescript.yml' \

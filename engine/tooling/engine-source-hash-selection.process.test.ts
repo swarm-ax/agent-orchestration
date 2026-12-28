@@ -96,7 +96,7 @@ function matchesSelection(path: string, specs: readonly string[]): boolean {
   });
 }
 
-// Candidate builds share source hash inputs across ts-selection and native-selection.
+// TypeScript checks cover every source hash input. Native checks cover candidate build inputs.
 // native_build is narrower on pull_request because merge_group runs engine/src/
 // and engine/tooling/guard/, and allows non-binary setup/validation files.
 function assertSelectionCoverage(
@@ -112,12 +112,12 @@ function assertSelectionCoverage(
   const tsFile = ".github/workflows/typescript.yml";
   const nativeFile = ".github/workflows/native-engine.yml";
   for (const path of expandedSPaths) {
-    // Post-merge publication checks its own pins on every main push.
-    if (path === ".github/workflows/engine-publish.yml") continue;
     assert.ok(
       matchesSelection(path, tsSpecs),
       `S input ${path} missing from ts-selection (${tsFile})`,
     );
+    // Publication builds run in their own workflow after the merge.
+    if (path === ".github/workflows/engine-publish.yml") continue;
     assert.ok(
       matchesSelection(path, nativeSpecs),
       `S input ${path} missing from native-selection (${nativeFile})`,
