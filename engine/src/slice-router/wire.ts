@@ -393,7 +393,8 @@ export async function runPorted(
   if (bridged.status === "exit") return bridged.code;
   const { argv: runArgv, pythonPrefix: py } = bridged;
   if (ported.has(command)) {
-    const route = { ...routeContext(loaded.assets, env, options), lockMeter };
+    const route = routeContext(loaded.assets, env, options);
+    route.lockMeter = lockMeter;
     const handled = await answer(runArgv, options, { route, env, cwd, py, ...call });
     if (handled !== undefined) return handled;
   }
