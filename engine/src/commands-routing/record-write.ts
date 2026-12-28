@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 
-import { AppendFailed } from "../commands/ledger/store.ts";
+import { AppendFailed, appendPreflight } from "../commands/ledger/store.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
 import type { ReadJournal } from "../commands/review/entry-e1.ts";
 import type { Row } from "../commands/review/projection.ts";
@@ -18,9 +18,11 @@ export type Target = {
   assets: SelectHost["assets"];
   env: Readonly<Record<string, string | undefined>>;
   journal: ReadJournal;
-  invalidates?: TailInvalidates;
+  invalidates?: TailInvalidates | undefined;
   hooks?: RoutingEnv["selectHooks"];
   attempt?: number | undefined;
+  /** Recheck the whole snapshot under the reviews lock before taking lower-level locks. */
+  wholeSnapshot?: true | undefined;
 };
 
 /** Acquires `.reviews.lock.sqlite` for a cap refusal when `--ref` and `--run-id` are set. */
@@ -40,9 +42,9 @@ export function append(
   const file = journal.readFile(assetsPath);
   if (file.kind !== "file") return conflictDefer("the host changed meanwhile");
   const assets = { map: target.assets, text: file.bytes.toString("utf8") };
-  let hostVerified = false;
+  const state = { hostVerified: false };
   journal.addCheck(() => {
-    hostVerified = true;
+    state.hostVerified = true;
     return true;
   });
   const writer = reviewWriter(ledger, assets, { env, skillVersion: skillVersion() });
@@ -53,7 +55,7 @@ export function append(
       () => {
         if (journal.verify(target.companion || invalidates === undefined ? {} : { invalidates }))
           return undefined;
-        return hostVerified ? "the ledger changed meanwhile" : "the host changed meanwhile";
+        return state.hostVerified ? "the ledger changed meanwhile" : "the host changed meanwhile";
       },
       undefined,
       target.companion,
@@ -61,6 +63,10 @@ export function append(
   // Acquire gates.json.lock.sqlite while holding .reviews.lock.sqlite, matching Python's lock order.
   const lockAndWrite = () => withGatesLock(target.gatesIndex, checkAndWrite);
   try {
+    if (target.wholeSnapshot) {
+      appendPreflight(ledger);
+      if (!journal.verify()) conflictDefer("the host changed meanwhile");
+    }
     target.hooks?.beforeLock?.(target.attempt ?? 0);
     const done =
       run === undefined
@@ -68,6 +74,9 @@ export function append(
         : underReviewsLock(realpathSync.native(ledger), undefined, () => {
             const start = target.hooks?.onLockMs === undefined ? 0 : globalThis.performance.now();
             try {
+              if (target.wholeSnapshot && !journal.verifySnapshot())
+                conflictDefer("the host changed meanwhile");
+              state.hostVerified = false;
               return lockAndWrite();
             } finally {
               target.hooks?.onLockMs?.(globalThis.performance.now() - start);

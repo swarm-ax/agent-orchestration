@@ -1,6 +1,9 @@
 import { join } from "node:path";
 
 import { planFile } from "../commands/board/sandbox.ts";
+import { deferOnUnsafeSidecars } from "../commands/landing/forge/node-locks.ts";
+import { reviewsLockPath } from "../commands/landing/forge/state-files.ts";
+import { LEDGER_LOCK } from "../commands/ledger/store.ts";
 import { textOf } from "../commands/ops/files.ts";
 import { createReadJournal, watchPlainGit, type ReadJournal } from "../commands/review/entry-e1.ts";
 import { loadPolicy } from "../core/policy.ts";
@@ -104,4 +107,10 @@ export function watchSelectPlans(journal: ReadJournal, plansDir: string): string
     journal.deferWrites();
     return error instanceof Error ? error.message : "plans folder needs Python";
   }
+}
+
+/** Refuse unsafe SQLite sidecars before opening a receipt transaction. */
+export function requireSafeReceiptLocks(ledger: string): void {
+  deferOnUnsafeSidecars(reviewsLockPath(ledger));
+  deferOnUnsafeSidecars(ledger + LEDGER_LOCK);
 }

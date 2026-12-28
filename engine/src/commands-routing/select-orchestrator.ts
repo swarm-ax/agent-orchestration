@@ -1,0 +1,68 @@
+import { pythonRegex } from "../parity/regex.ts";
+import { text, type Flags } from "./argv.ts";
+import { badPairs, parseRung, type SelectInputs } from "./inputs.ts";
+import { orchestratorPick, rankLadder } from "./ladder-rank.ts";
+import { ledgerLines } from "./ledger-lines.ts";
+import { GATE_RECORD_WARNING, recordSelection } from "./record-selection.ts";
+import { loadSelfHost } from "./select-orchestrator-host.ts";
+import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
+
+export const SELF_REF = pythonRegex(
+  String.raw`^orchestrator-self-[A-Za-z0-9_.-]{0,45}[A-Za-z0-9_.]\Z`,
+);
+const FLAGS = [
+  "--available",
+  "--role",
+  "--coordination",
+  "--ref",
+  "--run-id",
+  "--phase",
+  "--current",
+];
+
+/** The plain self-selection ladder, optionally recorded for dispatch-check. */
+export function selectOrchestratorRef(
+  flags: Flags,
+  pairs: readonly string[],
+  inputs: SelectInputs,
+  env: RoutingEnv,
+  harness: string,
+): RoutingResult {
+  const ref = text(flags, "--ref");
+  const coordination = text(flags, "--coordination");
+  const runId = flags.has("--run-id") ? text(flags, "--run-id") : undefined;
+  const current = flags.has("--current") ? parseRung(text(flags, "--current")) : undefined;
+  if (
+    [...flags.keys()].some((key) => !FLAGS.includes(key)) ||
+    !flags.has("--available") ||
+    (runId !== undefined && runId !== "auto") ||
+    flags.has("--current") !== (current !== undefined) ||
+    flags.has("--phase") !== (current !== undefined) ||
+    coordination === "" ||
+    pairs.length === 0 ||
+    badPairs(pairs).length > 0 ||
+    env.repoRoot === ""
+  )
+    return deferNow("--ref needs Python");
+
+  const host = loadSelfHost(ref, inputs, env, harness, runId !== undefined);
+  const ladder = rankLadder(
+    { coordination, risk: "", ignored: [], pairs, current },
+    env,
+    harness,
+    host,
+  );
+  // Stops and quota exclusions can change gate or receipt telemetry.
+  if (ladder.excluded.size > 0) deferNow("orchestrator quota exclusions need Python");
+  const notes = ledgerLines(host);
+  const call = { orchestrator: true as const, ref, runId, complexity: "", risk: "" };
+  const pick = orchestratorPick(ladder, host.plansDir);
+  const recorded = recordSelection(call, host, pick, env);
+  if (recorded.failed) return handled(1, [action(recorded.action)]);
+  return handled(0, [
+    ...ladder.lines,
+    ...notes,
+    ...(recorded.gateWarning ? [GATE_RECORD_WARNING] : []),
+    action(recorded.action),
+  ]);
+}

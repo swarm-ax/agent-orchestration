@@ -35,10 +35,15 @@ export function withGatesLock<T>(
 
 // A successful plan selection enters gate.passed even without a receipt. Check before
 // creating the SQLite lock, then recheck under it. No ranking may defer after this point.
-export function planGate(host: SelectHost, ref: string, repo: string): () => boolean {
+export function planGate(
+  host: SelectHost,
+  ref: string,
+  repo: string,
+  wholeSnapshot = false,
+): () => boolean {
   const ledger = ledgerOf(host);
   const index = ledger + ".gates.json";
-  const journal = createReadJournal();
+  const journal = wholeSnapshot ? host.journal : createReadJournal();
   const verify = () => {
     if (!journal.verify()) deferNow("the plan gate index changed");
   };
