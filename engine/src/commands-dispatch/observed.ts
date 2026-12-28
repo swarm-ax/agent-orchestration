@@ -41,11 +41,16 @@ function object(value: PyJson | undefined): PyObject | undefined {
   return value instanceof Map ? value : undefined;
 }
 
-function required(value: PyJson | undefined): string {
+/** A stated setting, stripped; undefined where Python's `_dispatch_value` reads none. */
+function stated(value: PyJson | undefined): string | undefined {
   const clean = pyStrip(text(value) ?? "");
-  if (["", "unknown", "unverified"].includes(clean.toLowerCase()))
-    deferNow("observed settings need Python: missing required field");
-  return clean;
+  return ["", "unknown", "unverified"].includes(clean.toLowerCase()) ? undefined : clean;
+}
+
+/** An absent provider is modelled; Python still looks a placeholder name up in the pool settings. */
+function statedProvider(value: PyJson | undefined): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  return stated(value) ?? deferNow("observed settings need Python: missing required field");
 }
 
 function payload(path: string, cwd: string): PyObject {
@@ -98,12 +103,28 @@ function effortKey(
   return effortOptions[index];
 }
 
-function quirks(provider: string, canonical: string, pool: YamlMap | undefined, catalog: Catalog) {
-  return (field: string): unknown => {
+/**
+ * The provider's pool and quirks. Without a provider Python takes the option keys from the payload
+ * and judges a tier by the receipt's pool, so only "default", which the verdict proves, passes.
+ */
+function route(
+  assets: YamlMap,
+  provider: string | undefined,
+  harness: string | undefined,
+  catalog: Catalog,
+) {
+  if (provider === undefined) {
+    const quirk = (field: string): unknown =>
+      field === "standard_service_tiers" ? ["default"] : undefined;
+    return { effort: undefined, quirk };
+  }
+  const [canonical, pool] = canonicalPool(assets, provider, harness);
+  const quirk = (field: string): unknown => {
     const value = providerQuirk(catalog, pool, provider, canonical, field);
     if (value === UNPROVEN) deferNow("observed settings need Python: pool policy");
     return value;
   };
+  return { effort: effortKey(provider, canonical, pool), quirk };
 }
 
 function defaultTier(
@@ -159,13 +180,12 @@ function t3(raw: PyObject, assets: YamlMap, catalog: Catalog): PyObject {
   const nested = object(raw.get("modelSelection"));
   const selection = nested !== undefined && nested.size > 0 ? nested : raw;
   const instance = firstText(selection.get("providerInstanceId"), selection.get("instanceId"));
-  const provider = required(instance ?? raw.get("provider"));
-  const [canonical, pool] = canonicalPool(assets, provider, "t3");
-  const quirk = quirks(provider, canonical, pool, catalog);
+  const provider = statedProvider(instance ?? raw.get("provider"));
+  const { effort: poolEffort, quirk } = route(assets, provider, "t3", catalog);
   const options = optionsOf(selection.get("options"));
-  const effort = effortKey(provider, canonical, pool) ?? oneOption(options, effortOptions);
+  const effort = poolEffort ?? oneOption(options, effortOptions);
   return new Map([
-    ["provider", provider],
+    ["provider", provider ?? null],
     ["model", selection.get("model") ?? null],
     [
       "effort",
@@ -218,14 +238,14 @@ export function normalizeObserved(
   const catalog = readDispatchCatalog(path);
   const seen = harness === "t3" ? t3(raw, assets, catalog) : raw;
   const { run, worker } = observationBinding(args, seen);
-  const provider = required(seen.get("provider"));
-  const [canonical, pool] = canonicalPool(assets, provider, harness);
-  const model = required(seen.get("model"));
-  const effort = required(seen.get("effort"));
+  const provider = statedProvider(seen.get("provider"));
+  const { quirk } = route(assets, provider, harness, catalog);
+  const model = stated(seen.get("model"));
+  const effort = stated(seen.get("effort"));
   const tier =
     harness === "t3"
       ? text(seen.get("service_tier"))
-      : defaultTier(seen.get("service_tier"), quirks(provider, canonical, pool, catalog));
+      : defaultTier(seen.get("service_tier"), quirk);
   const executed = text(seen.get("executed_model"));
   if (run !== undefined) args.flags.set("--worker-run", run);
   [provider, model, effort, tier, executed].forEach((value, index) => {

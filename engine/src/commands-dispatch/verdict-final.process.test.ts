@@ -121,7 +121,7 @@ const made = (spec: Case): Case => ({ prepare: fetched, ledger: ledger(), args: 
 const held = (name: string, spec: Partial<Case> = {}): Case =>
   made({ name, defers: true, ...spec });
 
-const observed = (withRunFlag: boolean): Case => {
+const observed = (withRunFlag: boolean, effortId = "effort"): Case => {
   const args = final({
     "--provider": null,
     "--model": null,
@@ -131,7 +131,7 @@ const observed = (withRunFlag: boolean): Case => {
     "--worker-run": withRunFlag ? "run-1" : null,
   });
   return made({
-    name: `final review with observed T3 launch (${withRunFlag ? "explicit" : "inferred"} run)`,
+    name: `final review with observed T3 launch (${withRunFlag ? "explicit" : "inferred"} run, ${effortId})`,
     args: [...args, "--repo-dir", ".", "--observed", "observed.json"],
     prepare(repo) {
       fetched(repo);
@@ -145,7 +145,7 @@ const observed = (withRunFlag: boolean): Case => {
               providerInstanceId: "claude",
               model: "claude-opus-5-5",
               options: [
-                { id: "effort", value: "high" },
+                { id: effortId, value: "high" },
                 { id: "fastMode", value: false },
               ],
             },
@@ -184,6 +184,7 @@ const rejectedUrls = [
 ];
 
 const cases: Case[] = [
+  observed(true, "reasoningEffort"),
   made({ name: "canonical PR URL", args: final({ "--ref": urlRef }), ledger: urlRows() }),
   ...rejectedUrls.map((value) =>
     held(`unmodeled URL ${value}`, {
