@@ -36,7 +36,7 @@ syncBuiltinESMExports();
 const shortenFileTimeout = `
 const schedule = globalThis.setTimeout;
 globalThis.setTimeout = (callback, ms, ...args) =>
-  schedule(callback, ms === 180_000 ? 3_000 : ms, ...args);
+  schedule(callback, ms === 180_000 ? 2_000 : ms, ...args);
 `;
 
 function hangingFile(block: boolean): string {
@@ -78,7 +78,12 @@ async function startHangingFiles(t: TestContext, files: string[], timeout: boole
     : [];
   const child = spawn(process.execPath, [...args, runner, "--group", "process", "--shard", "1/1"], {
     cwd,
-    env: { ...process.env, NODE_TEST_CONTEXT: undefined, AO_ENGINE_TEST_CONCURRENCY: "2" },
+    env: {
+      ...process.env,
+      NODE_TEST_CONTEXT: undefined,
+      AO_ENGINE_TEST_CONCURRENCY: "2",
+      AO_VERIFY_SLOT: "0",
+    },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let closed = false;
@@ -133,46 +138,6 @@ async function startHangingFiles(t: TestContext, files: string[], timeout: boole
 }
 
 const posixTest = { skip: process.platform === "win32", timeout: 17_000 };
-
-void test(
-  "a deadlock under measured pressure fails both deadlines and kills both process groups",
-  { ...posixTest, skip: process.platform !== "linux" },
-  async (t) => {
-    const file = "hung.process.test.ts";
-    const fixture = await startHangingFiles(t, [file], true);
-    const { stderr, stdout, pids } = await fixture.result(AbortSignal.timeout(14_000), 1);
-    assert.equal(pids.length, 6);
-    assert.equal(
-      [...stderr.matchAll(/test file timed out after 180000ms: hung\.process\.test\.ts/gu)].length,
-      2,
-    );
-    assert.match(stderr, /still-running files: \["hung\.process\.test\.ts"\]/u);
-    assert.match(stdout, /Retrying 1 files in isolation \(concurrency 1\)/u);
-    assert.equal([...stdout.matchAll(/fixture entered hang/gu)].length, 2);
-    assert.doesNotMatch(stdout, /SWARMREADY_INTERMITTENT_TEST/u);
-  },
-);
-
-for (const [signal, code] of [
-  ["SIGTERM", 143],
-  ["SIGINT", 130],
-] as const) {
-  void test(
-    `${signal} reports active files and kills both groups within 5 seconds`,
-    posixTest,
-    async (t) => {
-      const files = ["first.process.test.ts", "second.process.test.ts"];
-      const fixture = await startHangingFiles(t, files, false);
-      const deadline = AbortSignal.timeout(5_000);
-      assert.ok(fixture.child.kill(signal));
-      const { stderr } = await fixture.result(deadline, code);
-      assert.match(
-        stderr,
-        /still-running files: \["first\.process\.test\.ts","second\.process\.test\.ts"\]/u,
-      );
-    },
-  );
-}
 
 const timeoutFixture = `
 import { test } from "node:test";
@@ -234,15 +199,14 @@ const sqliteBusyFixture = timeoutFixture
   );
 const artifactFile = "swarmready-flaky-recovery.json";
 
-function inject(t: TestContext, fixtures: readonly string[], pressure = "high") {
+async function inject(t: TestContext, fixtures: readonly string[], pressure = "high") {
   const cwd = mkdtempSync(join(scratchRoot(), "ao-recovery-"));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
   writeFileSync(join(cwd, "package.json"), '{"type":"module"}');
   const summary = join(cwd, "summary.md");
   fixtures.forEach((source, index) =>
     writeFileSync(join(cwd, `fixture-${index}.process.test.ts`), source),
   );
-  const result = spawnSync(
+  const child = spawn(
     process.execPath,
     [
       "--import",
@@ -255,131 +219,199 @@ function inject(t: TestContext, fixtures: readonly string[], pressure = "high") 
     ],
     {
       cwd,
-      encoding: "utf8",
-      timeout: 12_000,
+      stdio: ["ignore", "pipe", "pipe"],
+      signal: AbortSignal.timeout(20_000),
       env: {
         ...process.env,
         NODE_TEST_CONTEXT: undefined,
         AO_ENGINE_TEST_CONCURRENCY: "4",
+        AO_VERIFY_SLOT: "0",
         TEST_PRESSURE: pressure,
         GITHUB_STEP_SUMMARY: summary,
       },
     },
   );
-  assert.ifError(result.error);
-  return { ...result, cwd, summary, artifact: join(cwd, artifactFile) };
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    stdout += chunk;
+  });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+  const closed = new Promise<number | null>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code) => resolve(code));
+  });
+  t.after(() => {
+    child.kill("SIGKILL");
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  const status = await closed;
+  return { status, stdout, stderr, cwd, summary, artifact: join(cwd, artifactFile) };
 }
 
-void test(
-  "isolated recovery emits an S2 artifact and pressure summary",
-  { skip: process.platform !== "linux" },
-  async (t) => {
-    const result = inject(t, [timeoutFixture]);
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout, /Retrying 1 files in isolation \(concurrency 1\)/u);
-    assert.match(
-      result.stdout,
-      /SWARMREADY_INTERMITTENT_TEST fixture-0\.process\.test\.ts::slow operation/u,
-    );
-    const pressure = /\d+ms isolated; pressure (.+)/u.exec(
-      readFileSync(result.summary, "utf8"),
-    )?.[1];
-    assert.ok(pressure !== undefined);
-    const windows = JSON.parse(pressure) as { coverage: number; cpuSome: number }[];
-    assert.ok(windows.some(({ coverage, cpuSome }) => coverage >= 0.5 && cpuSome >= 0.25));
-    const raw = readFileSync(result.artifact);
-    assert.ok(raw.length <= 128 * 1024);
-    const parsed = parseFlakyRecoveryArtifact(JSON.parse(raw.toString("utf8")));
-    assert.ok(parsed.ok, parsed.reason ?? "");
-    assert.deepEqual(
-      parsed.artifact.entries.map(({ file, tests, triggers }) => ({ file, tests, triggers })),
-      [{ file: "fixture-0.process.test.ts", tests: ["slow operation"], triggers: ["cpuSome"] }],
-    );
-    await assertRecorderDeduplicates(result.cwd);
-  },
-);
-
-for (const [failure, fixture] of [
-  ["an AbortError caused by AbortSignal.timeout", abortFixture],
-  ["a direct AbortSignal.timeout DOMException", directAbortFixture],
-  ["a loopback fetch AbortSignal.timeout", fetchTimeoutFixture],
-  ["a node:sqlite SQLITE_BUSY error", sqliteBusyFixture],
-] as const) {
-  void test(
-    `${failure} is eligible under measured pressure`,
-    { skip: process.platform !== "linux" },
-    (t) => {
-      const result = inject(t, [fixture]);
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-      assert.match(
-        result.stdout,
-        /SWARMREADY_INTERMITTENT_TEST fixture-0\.process\.test\.ts::slow operation/u,
-      );
-    },
-  );
-}
-
-for (const [name, fixtures, pressure, reason] of [
-  [
-    "mixed assertion and timeout",
-    [
-      timeoutFixture,
-      `import assert from "node:assert/strict";
+void test("process recovery and signal handling", { concurrency: 4 }, async (suite) => {
+  await Promise.all([
+    suite.test(
+      "a deadlock under measured pressure fails both deadlines and kills both process groups",
+      { ...posixTest, skip: process.platform !== "linux" },
+      async (t) => {
+        const file = "hung.process.test.ts";
+        const fixture = await startHangingFiles(t, [file], true);
+        const { stderr, stdout, pids } = await fixture.result(AbortSignal.timeout(14_000), 1);
+        assert.equal(pids.length, 6);
+        assert.equal(
+          [...stderr.matchAll(/test file timed out after 180000ms: hung\.process\.test\.ts/gu)]
+            .length,
+          2,
+        );
+        assert.match(stderr, /still-running files: \["hung\.process\.test\.ts"\]/u);
+        assert.match(stdout, /Retrying 1 files in isolation \(concurrency 1\)/u);
+        assert.equal([...stdout.matchAll(/fixture entered hang/gu)].length, 2);
+        assert.doesNotMatch(stdout, /SWARMREADY_INTERMITTENT_TEST/u);
+      },
+    ),
+    ...(
+      [
+        ["SIGTERM", 143],
+        ["SIGINT", 130],
+      ] as const
+    ).map(([signal, code]) =>
+      suite.test(
+        `${signal} reports active files and kills both groups within 5 seconds`,
+        posixTest,
+        async (t) => {
+          const files = ["first.process.test.ts", "second.process.test.ts"];
+          const fixture = await startHangingFiles(t, files, false);
+          const deadline = AbortSignal.timeout(5_000);
+          assert.ok(fixture.child.kill(signal));
+          const { stderr } = await fixture.result(deadline, code);
+          assert.match(
+            stderr,
+            /still-running files: \["first\.process\.test\.ts","second\.process\.test\.ts"\]/u,
+          );
+        },
+      ),
+    ),
+    suite.test(
+      "isolated recovery emits an S2 artifact and pressure summary",
+      { skip: process.platform !== "linux" },
+      async (t) => {
+        const result = await inject(t, [timeoutFixture]);
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.match(result.stdout, /Retrying 1 files in isolation \(concurrency 1\)/u);
+        assert.match(
+          result.stdout,
+          /SWARMREADY_INTERMITTENT_TEST fixture-0\.process\.test\.ts::slow operation/u,
+        );
+        const pressure = /\d+ms isolated; pressure (.+)/u.exec(
+          readFileSync(result.summary, "utf8"),
+        )?.[1];
+        assert.ok(pressure !== undefined);
+        const windows = JSON.parse(pressure) as { coverage: number; cpuSome: number }[];
+        assert.ok(windows.some(({ coverage, cpuSome }) => coverage >= 0.5 && cpuSome >= 0.25));
+        const raw = readFileSync(result.artifact);
+        assert.ok(raw.length <= 128 * 1024);
+        const parsed = parseFlakyRecoveryArtifact(JSON.parse(raw.toString("utf8")));
+        assert.ok(parsed.ok, parsed.reason ?? "");
+        assert.deepEqual(
+          parsed.artifact.entries.map(({ file, tests, triggers }) => ({ file, tests, triggers })),
+          [{ file: "fixture-0.process.test.ts", tests: ["slow operation"], triggers: ["cpuSome"] }],
+        );
+        await assertRecorderDeduplicates(result.cwd);
+      },
+    ),
+    ...(
+      [
+        ["an AbortError caused by AbortSignal.timeout", abortFixture],
+        ["a direct AbortSignal.timeout DOMException", directAbortFixture],
+        ["a loopback fetch AbortSignal.timeout", fetchTimeoutFixture],
+        ["a node:sqlite SQLITE_BUSY error", sqliteBusyFixture],
+      ] as const
+    ).map(([failure, fixture]) =>
+      suite.test(
+        `${failure} is eligible under measured pressure`,
+        { skip: process.platform !== "linux" },
+        async (t) => {
+          const result = await inject(t, [fixture]);
+          assert.equal(result.status, 0, result.stdout + result.stderr);
+          assert.match(
+            result.stdout,
+            /SWARMREADY_INTERMITTENT_TEST fixture-0\.process\.test\.ts::slow operation/u,
+          );
+        },
+      ),
+    ),
+    ...(
+      [
+        [
+          "mixed assertion and timeout",
+          [
+            timeoutFixture,
+            `import assert from "node:assert/strict";
       import { test } from "node:test";
       test("assertion", () => assert.fail("Test timed out: this assertion must veto retry"));
 `,
-    ],
-    "high",
-    /functional/u,
-  ],
-  [
-    "timeout and failing top-level after hook in the same file",
-    [
-      timeoutFixture.replace("import { test }", "import { after, test }").replace(
-        'test("slow operation"',
-        `
+          ],
+          "high",
+          /functional/u,
+        ],
+        [
+          "timeout and failing top-level after hook in the same file",
+          [
+            timeoutFixture.replace("import { test }", "import { after, test }").replace(
+              'test("slow operation"',
+              `
       if (!existsSync(import.meta.filename + ".attempted"))
         after(() => { throw new Error("top-level cleanup failed"); });
       test("slow operation"`,
+            ),
+          ],
+          "high",
+          /functional/u,
+        ],
+        [
+          "an ordinary Error with fetch's timeout message",
+          [
+            timeoutFixture
+              .replace("{ timeout: 1_150 }", "{ timeout: 4_000 }")
+              .replace(
+                "1_250));",
+                '1_250)); throw new Error("The operation was aborted due to timeout");',
+              ),
+          ],
+          "high",
+          /functional/u,
+        ],
+        ["four failing files", Array<string>(4).fill(timeoutFixture), "high", /too-many-files/u],
+        ["low pressure", [timeoutFixture], "low", /performance/u],
+        ["missing pressure", [timeoutFixture], "missing", /unmeasured/u],
+        [
+          "native crash",
+          [
+            timeoutFixture,
+            'import { test } from "node:test"; test("crash", () => process.kill(process.pid, "SIGSEGV"));',
+          ],
+          "high",
+          /functional/u,
+        ],
+      ] as const
+    ).map(([name, fixtures, pressure, reason]) =>
+      suite.test(
+        `no isolated rerun after ${name}`,
+        { skip: process.platform !== "linux" },
+        async (t) => {
+          const result = await inject(t, fixtures, pressure);
+          assert.equal(result.status, 1, result.stdout + result.stderr);
+          assert.match(result.stderr, reason);
+          assert.doesNotMatch(result.stdout, /Retrying|SWARMREADY_INTERMITTENT_TEST/u);
+          assert.equal(existsSync(result.artifact), false);
+        },
       ),
-    ],
-    "high",
-    /functional/u,
-  ],
-  [
-    "an ordinary Error with fetch's timeout message",
-    [
-      timeoutFixture
-        .replace("{ timeout: 1_150 }", "{ timeout: 4_000 }")
-        .replace(
-          "1_250));",
-          '1_250)); throw new Error("The operation was aborted due to timeout");',
-        ),
-    ],
-    "high",
-    /functional/u,
-  ],
-  ["four failing files", Array<string>(4).fill(timeoutFixture), "high", /too-many-files/u],
-  ["low pressure", [timeoutFixture], "low", /performance/u],
-  ["missing pressure", [timeoutFixture], "missing", /unmeasured/u],
-  [
-    "native crash",
-    [
-      timeoutFixture,
-      'import { test } from "node:test"; test("crash", () => process.kill(process.pid, "SIGSEGV"));',
-    ],
-    "high",
-    /functional/u,
-  ],
-] as const) {
-  void test(`no isolated rerun after ${name}`, { skip: process.platform !== "linux" }, (t) => {
-    const result = inject(t, fixtures, pressure);
-    assert.equal(result.status, 1, result.stdout + result.stderr);
-    assert.match(result.stderr, reason);
-    assert.doesNotMatch(result.stdout, /Retrying|SWARMREADY_INTERMITTENT_TEST/u);
-    assert.equal(existsSync(result.artifact), false);
-  });
-}
+    ),
+  ]);
+});
 
 async function assertRecorderDeduplicates(cwd: string) {
   execFileSync("zip", ["-X", "-q", "recovery.zip", artifactFile], { cwd });

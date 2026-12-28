@@ -182,7 +182,11 @@ function walkDynamic(v: unknown, specs: string[]): void {
   for (const child of Object.values(v)) walkDynamic(child, specs);
 }
 
+const relativeImportCache = new Map<string, { source: string; specs: readonly string[] }>();
+
 export function extractRelativeImports(source: string, filename = "file.ts"): string[] {
+  const cached = relativeImportCache.get(filename);
+  if (cached !== undefined && cached.source === source) return [...cached.specs];
   const { program, module: mod } = parseAst(source, filename);
   const specs: string[] = [];
   for (const imp of mod.staticImports)
@@ -191,7 +195,9 @@ export function extractRelativeImports(source: string, filename = "file.ts"): st
     for (const e of exp.entries)
       if (isRel(e.moduleRequest?.value)) specs.push(e.moduleRequest.value);
   if (mod.dynamicImports.length > 0) walkDynamic(program, specs);
-  return specs;
+  if (relativeImportCache.size >= 4096) relativeImportCache.clear();
+  relativeImportCache.set(filename, { source, specs });
+  return [...specs];
 }
 
 export function extractWorkflowPins(

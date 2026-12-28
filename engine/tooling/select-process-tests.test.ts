@@ -16,6 +16,41 @@ import {
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const ENGINE_ROOT = join(REPO_ROOT, "engine");
 
+const REAL_REPO_FILES = globSync("**/*", {
+  cwd: ENGINE_ROOT,
+  exclude: ["**/node_modules/**"],
+  withFileTypes: true,
+})
+  .filter((entry) => entry.isFile())
+  .map((entry) => {
+    const rel = entry.parentPath
+      .slice(ENGINE_ROOT.length)
+      .replaceAll("\\", "/")
+      .replace(/^\//u, "");
+    return rel === "" ? entry.name : `${rel}/${entry.name}`;
+  })
+  .sort();
+
+const realSourceCache = new Map<string, string>();
+const readRealSource = (file: string): string => {
+  let text = realSourceCache.get(file);
+  if (text === undefined) {
+    text = readFileSync(join(ENGINE_ROOT, file), "utf8");
+    realSourceCache.set(file, text);
+  }
+  return text;
+};
+
+const selectReal = (
+  options: Omit<Parameters<typeof selectProcessTests>[0], "allFiles" | "readSource" | "repoRoot">,
+) =>
+  selectProcessTests({
+    ...options,
+    repoRoot: REPO_ROOT,
+    allFiles: REAL_REPO_FILES,
+    readSource: readRealSource,
+  });
+
 function forwardReachable(
   start: string,
   allFiles: ReadonlySet<string>,
@@ -55,10 +90,9 @@ void test("real-repo table: leaf command, shared helper, test-only, docs-only, g
   assert.ok(leaf.files.includes(MUST_ANSWER_TEST));
   assert.ok(leaf.shardCount >= 1 && leaf.shardCount <= 4);
 
-  const shared = selectProcessTests({
+  const shared = selectReal({
     event: "pull_request",
     changedPaths: ["engine/src/commands/shared/result.ts"],
-    repoRoot: REPO_ROOT,
   });
   assert.equal(shared.full, false);
   assert.ok(shared.files.length > leaf.files.length);
@@ -67,29 +101,26 @@ void test("real-repo table: leaf command, shared helper, test-only, docs-only, g
   assert.ok(shared.files.includes(MUST_ANSWER_TEST));
   assert.ok(shared.shardCount >= 2 && shared.shardCount <= 4);
 
-  const unitOnly = selectProcessTests({
+  const unitOnly = selectReal({
     event: "pull_request",
     changedPaths: ["engine/src/slice-router/stages.test.ts"],
-    repoRoot: REPO_ROOT,
   });
   assert.equal(unitOnly.full, false);
   assert.deepEqual(unitOnly.files, []);
   assert.deepEqual(unitOnly.shards, []);
   assert.equal(unitOnly.shardCount, 0);
 
-  const processOnly = selectProcessTests({
+  const processOnly = selectReal({
     event: "pull_request",
     changedPaths: ["engine/src/commands/review/cap-flow.process.test.ts"],
-    repoRoot: REPO_ROOT,
   });
   assert.equal(processOnly.full, false);
   assert.deepEqual(processOnly.files, ["src/commands/review/cap-flow.process.test.ts"]);
   assert.deepEqual(processOnly.shards, ["1/1"]);
 
-  const exclusiveOnly = selectProcessTests({
+  const exclusiveOnly = selectReal({
     event: "pull_request",
     changedPaths: ["engine/src/daemon.process.test.ts"],
-    repoRoot: REPO_ROOT,
   });
   assert.equal(exclusiveOnly.full, false);
   assert.deepEqual(exclusiveOnly.files, []);
@@ -104,10 +135,9 @@ void test("real-repo table: leaf command, shared helper, test-only, docs-only, g
     "skills/agent-orchestration/engine-changes/0123456789abcdef"
   ).split(" ");
   for (const path of ignoredTable) {
-    const ignored = selectProcessTests({
+    const ignored = selectReal({
       event: "pull_request",
       changedPaths: [path],
-      repoRoot: REPO_ROOT,
     });
     assert.equal(ignored.full, false, path);
     assert.deepEqual(ignored.files, [], path);
@@ -115,79 +145,71 @@ void test("real-repo table: leaf command, shared helper, test-only, docs-only, g
     assert.equal(ignored.shardCount, 0, path);
   }
 
-  const leafPlusPolicy = selectProcessTests({
+  const leafPlusPolicy = selectReal({
     event: "pull_request",
     changedPaths: ["engine/src/commands/review/read-journal.ts", ".agents/orchestration.md"],
-    repoRoot: REPO_ROOT,
   });
   assert.equal(leafPlusPolicy.full, true);
   assert.deepEqual(leafPlusPolicy.shards, ["1/4", "2/4", "3/4", "4/4"]);
   assert.ok(leafPlusPolicy.files.includes("src/mcp/entry.process.test.ts"));
   assert.ok(leafPlusPolicy.files.includes("src/core/policy.process.test.ts"));
 
-  const toolingHook = selectProcessTests({
+  const toolingHook = selectReal({
     event: "pull_request",
     changedPaths: ["engine/tooling/discovery-post-tool-use.ts"],
-    repoRoot: REPO_ROOT,
   });
   assert.equal(toolingHook.full, false);
   assert.ok(toolingHook.files.includes("src/host/discovery-capture.process.test.ts"));
 
-  const writeGuardProbe = selectProcessTests({
+  const writeGuardProbe = selectReal({
     event: "pull_request",
     changedPaths: ["engine/tooling/write-guard-native-probe.ts"],
-    repoRoot: REPO_ROOT,
   });
   assert.equal(writeGuardProbe.full, false);
   assert.ok(writeGuardProbe.files.includes("src/slice-router/write-guard-native.process.test.ts"));
 
-  const releaseFixture = selectProcessTests({
+  const releaseFixture = selectReal({
     event: "pull_request",
     changedPaths: ["engine/tooling/release/fixtures/0.144.3/changelog.txt"],
-    repoRoot: REPO_ROOT,
   });
   assert.equal(releaseFixture.full, false);
   assert.ok(releaseFixture.files.includes("tooling/release/changelog.process.test.ts"));
 
-  const deletedCmd = selectProcessTests({
+  const deletedCmd = selectReal({
     event: "pull_request",
     changedPaths: ["engine/src/commands/review/deleted-helper.ts"],
-    repoRoot: REPO_ROOT,
   });
   assert.equal(deletedCmd.full, false);
   assert.ok(deletedCmd.files.includes("src/commands/review/cap-flow.process.test.ts"));
   assert.ok(deletedCmd.files.includes(MUST_ANSWER_TEST));
 
-  const renamedAcrossAreas = selectProcessTests({
+  const renamedAcrossAreas = selectReal({
     event: "pull_request",
     changedPaths: [
       "engine/src/commands/review/moved-helper.ts",
       "engine/src/commands/board/moved-helper.ts",
     ],
-    repoRoot: REPO_ROOT,
   });
   assert.equal(renamedAcrossAreas.full, false);
   assert.ok(renamedAcrossAreas.files.includes("src/commands/review/cap-flow.process.test.ts"));
   assert.ok(renamedAcrossAreas.files.includes("src/commands/board/board-host.process.test.ts"));
   assert.ok(renamedAcrossAreas.files.includes(MUST_ANSWER_TEST));
 
-  const deletedProcessTest = selectProcessTests({
+  const deletedProcessTest = selectReal({
     event: "pull_request",
     changedPaths: ["engine/src/commands/review/deleted.process.test.ts"],
-    repoRoot: REPO_ROOT,
   });
   assert.equal(deletedProcessTest.full, false);
   assert.deepEqual(deletedProcessTest.files, []);
 });
 
 void test("fail-closed branches: non-PR events, missing/bad base, parse error, global inputs, unknown paths", () => {
-  const fullCount = selectProcessTests({ event: "merge_group", repoRoot: REPO_ROOT }).files.length;
+  const fullCount = selectReal({ event: "merge_group" }).files.length;
 
   for (const event of ["merge_group", "push", "workflow_dispatch", ""]) {
-    const result = selectProcessTests({
+    const result = selectReal({
       event,
       changedPaths: ["docs/note.md"],
-      repoRoot: REPO_ROOT,
     });
     assert.equal(result.full, true, event);
     assert.equal(result.files.length, fullCount, event);
@@ -201,10 +223,9 @@ void test("fail-closed branches: non-PR events, missing/bad base, parse error, g
     "-invalid",
     "0000000000000000000000000000000000000000",
   ]) {
-    const result = selectProcessTests({
+    const result = selectReal({
       event: "pull_request",
       base,
-      repoRoot: REPO_ROOT,
     });
     assert.equal(result.full, true, String(base));
     assert.equal(result.files.length, fullCount, String(base));
@@ -226,10 +247,9 @@ void test("fail-closed branches: non-PR events, missing/bad base, parse error, g
     "skills/agent-orchestration/catalog.yaml tests/fixtures/example.json"
   ).split(" ");
   for (const path of globalInputs) {
-    const result = selectProcessTests({
+    const result = selectReal({
       event: "pull_request",
       changedPaths: [path],
-      repoRoot: REPO_ROOT,
     });
     assert.equal(result.full, true, path);
     assert.equal(result.files.length, fullCount, path);
@@ -248,10 +268,9 @@ void test("fail-closed branches: non-PR events, missing/bad base, parse error, g
     "engine/src/../package.json",
   ];
   for (const path of unknownPaths) {
-    const result = selectProcessTests({
+    const result = selectReal({
       event: "pull_request",
       changedPaths: [path],
-      repoRoot: REPO_ROOT,
     });
     assert.equal(result.full, true, path);
     assert.equal(result.files.length, fullCount, path);
@@ -563,30 +582,20 @@ void test("property: selected set is always a superset of process tests whose im
 });
 
 void test("real-repo property: selected set contains every real process test whose forward imports reach the changed file", () => {
-  const fullRef = selectProcessTests({ event: "merge_group", repoRoot: REPO_ROOT });
-  const cache = new Map<string, string>();
-  const readSource = (file: string) => {
-    let text = cache.get(file);
-    if (text === undefined) {
-      text = readFileSync(join(ENGINE_ROOT, file), "utf8");
-      cache.set(file, text);
-    }
-    return text;
-  };
+  const fullRef = selectReal({ event: "merge_group" });
   const probes = [
     "src/commands/review/read-journal.ts",
     "src/outcomes/fit.ts",
     "tooling/parity/twin/replay.ts",
   ];
   for (const probe of probes) {
-    const result = selectProcessTests({
+    const result = selectReal({
       event: "pull_request",
       changedPaths: [`engine/${probe}`],
-      repoRoot: REPO_ROOT,
     });
     const selected = new Set(result.files);
     for (const procTest of fullRef.files) {
-      const directImports = extractRelativeImports(readSource(procTest), procTest).map((spec) =>
+      const directImports = extractRelativeImports(readRealSource(procTest), procTest).map((spec) =>
         posix.normalize(posix.join(posix.dirname(procTest), spec)),
       );
       if (directImports.includes(probe)) {
