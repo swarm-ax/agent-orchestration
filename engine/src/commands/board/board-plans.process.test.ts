@@ -162,7 +162,6 @@ const cases: Spec[] = [
     name: "a plan that names a repository",
     args: SOON,
     files: { "x.md": plan("Repo: acme/widgets", [row("a1", "pending")]) },
-    defers: true,
   },
   {
     name: "a ref shared with a pending decision",

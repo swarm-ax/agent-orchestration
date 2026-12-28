@@ -103,6 +103,8 @@ export type Plan = {
   owner: string | null;
   /** The plan names a repository, so Python would add its issue flow. */
   hasRepo: boolean;
+  /** The plain lines up to the end of Current state; absent without that section. */
+  head?: readonly string[];
   /** `_plan_repo` without a default repository. */
   repo: string | null;
   /** Single `Reports to` header value (trimmed of backticks), matching `orch_child_health`. */
@@ -377,6 +379,7 @@ export function readBoardPlan(
   const [start, end] = view.span;
   const head = view.plain.slice(0, end);
   plan.span = true;
+  plan.head = head;
   plan.closed = view.plain.slice(start + 1, end).some((line) => CLOSURE.test(line));
   plan.rows = itemRows(view.plain, start, end, use);
   plan.owner = owner(view.plain, end, THREAD_ID_MAX);
