@@ -311,8 +311,14 @@ function commit(dir: string, path: string): { base: string; head: string } {
   for (const [key, value] of Object.entries(who))
     for (const role of ["AUTHOR", "COMMITTER"]) env[`GIT_${role}_${key}`] = value;
   const git = (...args: string[]): string =>
-    execFileSync("git", args, { cwd: dir, env, encoding: "utf8" }).trim();
+    execFileSync("git", ["-c", "maintenance.auto=0", "-c", "gc.auto=0", ...args], {
+      cwd: dir,
+      env,
+      encoding: "utf8",
+    }).trim();
   git("init", "-q", "-b", "main", "--template=");
+  git("config", "maintenance.auto", "false");
+  git("config", "gc.auto", "0");
   git("add", ".agents");
   git("commit", "-qm", "base");
   const base = git("rev-parse", "HEAD");

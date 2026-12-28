@@ -143,6 +143,58 @@ class SqliteLock(unittest.TestCase):
         self.assertEqual(len(opened), 9)
         self.assertEqual(ledger._local_locks, {})
 
+    def test_vanished_sidecar_is_ignored_while_main_lock_and_hardlinks_fail(self):
+        real_lstat = os.lstat
+        journal = self.path + "-journal"
+        uid = os.getuid()
+
+        def fake_stat(nlink):
+            return os.stat_result((stat.S_IFREG | 0o600, 1, 1, nlink, uid, 0, 0, 0, 0, 0))
+
+        def lstat_vanished_journal(target, *args, **kwargs):
+            if target == journal:
+                return fake_stat(0)
+            return real_lstat(target, *args, **kwargs)
+
+        with patch.object(ledger.os, "lstat", side_effect=lstat_vanished_journal):
+            with ledger._sqlite_lock(self.path):
+                self.assertEqual(self.other(), "busy")
+
+        def lstat_hardlinked_journal(target, *args, **kwargs):
+            if target == journal:
+                return fake_stat(2)
+            return real_lstat(target, *args, **kwargs)
+
+        with patch.object(ledger.os, "lstat", side_effect=lstat_hardlinked_journal):
+            with self.assertRaises(PermissionError), ledger._sqlite_lock(self.path):
+                self.fail("hard-linked sidecar was accepted")
+
+        def lstat_vanished_main(target, *args, **kwargs):
+            if target == self.path:
+                return fake_stat(0)
+            return real_lstat(target, *args, **kwargs)
+
+        with patch.object(ledger.os, "lstat", side_effect=lstat_vanished_main):
+            with self.assertRaises(PermissionError), ledger._sqlite_lock(self.path):
+                self.fail("vanished main lock database was accepted")
+
+    def test_open_lock_db_rejects_symlinked_sidecar_before_connecting(self):
+        target = os.path.join(os.path.dirname(self.path), "outside")
+        with open(target, "w", encoding="utf-8"):
+            pass
+
+        def fail_connect(*_args, **_kwargs):
+            self.fail("sqlite3.connect was called despite symlinked sidecar")
+
+        for suffix in ("-journal", "-wal", "-shm"):
+            sidecar = self.path + suffix
+            os.symlink(target, sidecar)
+            try:
+                with self.assertRaises(PermissionError):
+                    ledger._open_lock_db(fail_connect, self.path)
+            finally:
+                os.unlink(sidecar)
+
 
 if __name__ == "__main__":
     unittest.main()
