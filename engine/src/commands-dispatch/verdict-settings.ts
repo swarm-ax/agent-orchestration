@@ -62,32 +62,61 @@ function pool(assets: YamlMap, id: string): YamlMap | undefined {
 }
 
 const ALIAS = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
+const HARNESS = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
 
-/** Python's list-form provider aliases. A harness-scoped, malformed or ambiguous one depends on the
- * harness or is refused there, so it is left to Python. */
-function providerAliases(assets: YamlMap): Map<string, string> {
+/** Resolve only configurations whose aliases have one owner across all scopes. */
+function providerAliases(assets: YamlMap, harness?: string): Map<string, string> {
   const aliases = new Map<string, string>();
+  const owners = new Map<string, string>();
   const providers = assets.get("providers");
+  const ids = new Set<string>();
   for (const entry of Array.isArray(providers) ? providers : []) {
-    if (!(entry instanceof Map) || !entry.has("aliases")) continue;
-    const id = entry.get("id") as string;
-    const listed: unknown = entry.get("aliases");
-    if (!Array.isArray(listed)) return deferNow("provider aliases");
-    for (const alias of listed) {
-      if (typeof alias !== "string" || !ALIAS.test(alias)) return deferNow("provider aliases");
-      const key = alias.toLowerCase();
-      const namesake = pool(assets, key)?.get("id") ?? id;
-      if ((aliases.get(key) ?? id) !== id || namesake !== id) deferNow("provider aliases");
-      aliases.set(key, id);
-    }
+    const id = entry instanceof Map ? entry.get("id") : undefined;
+    if (typeof id !== "string" || !ALIAS.test(id) || ids.has(id.toLowerCase()))
+      return deferNow("provider aliases");
+    ids.add(id.toLowerCase());
+  }
+  for (const entry of Array.isArray(providers) ? providers : []) {
+    if (entry instanceof Map && entry.has("aliases"))
+      addProviderAliases(entry, harness, ids, owners, aliases);
   }
   return aliases;
 }
 
-/** Python `_pool_id` without harness overlays: the pool an alias names, the configured casing of a
- * pool, else `id` itself. */
-export function canonicalPool(assets: YamlMap, id: string): [string, YamlMap | undefined] {
-  const named = providerAliases(assets).get(id.toLowerCase()) ?? id;
+function addProviderAliases(
+  entry: YamlMap,
+  harness: string | undefined,
+  ids: Set<string>,
+  owners: Map<string, string>,
+  aliases: Map<string, string>,
+): void {
+  const id = entry.get("id") as string;
+  const raw: unknown = entry.get("aliases");
+  const scopes: [string | undefined, unknown][] =
+    raw instanceof Map ? Array.from((raw as YamlMap).entries()) : [[undefined, raw]];
+  for (const [scope, value] of scopes) {
+    if (scope !== undefined && (typeof scope !== "string" || !HARNESS.test(scope)))
+      deferNow("provider aliases");
+    const list = scope !== undefined && typeof value === "string" ? [value] : value;
+    if (!Array.isArray(list)) deferNow("provider aliases");
+    for (const alias of list) {
+      if (typeof alias !== "string" || !ALIAS.test(alias)) deferNow("provider aliases");
+      const key = alias.toLowerCase();
+      if (owners.has(key) || ids.has(key)) deferNow("provider aliases");
+      owners.set(key, id);
+      aliases.set(key, scope === undefined || scope === harness || harness === undefined ? id : "");
+    }
+  }
+}
+
+/** Canonical provider ID for the selected harness, without harness overlays. */
+export function canonicalPool(
+  assets: YamlMap,
+  id: string,
+  harness?: string,
+): [string, YamlMap | undefined] {
+  const named = providerAliases(assets, harness).get(id.toLowerCase()) ?? id;
+  if (named === "") return deferNow("provider aliases");
   const found = pool(assets, named);
   return [found === undefined ? named : (found.get("id") as string), found];
 }
@@ -124,13 +153,14 @@ function granted(
   modelEmergency: boolean,
   effortEmergency: boolean,
   context: Readonly<Record<string, unknown>>,
+  harness?: string,
 ): boolean {
   const matchesTarget = (target: unknown): boolean => {
     if (typeof target !== "string") return false;
     if (target === id) return true;
     if (target.endsWith(":*")) {
       const prefix = target.slice(0, -2);
-      return ALIAS.test(prefix) && canonicalPool(assets, prefix)[0] === provider;
+      return ALIAS.test(prefix) && canonicalPool(assets, prefix, harness)[0] === provider;
     }
     return !modelEmergency && effortEmergency && target === `${id}@${effort}`;
   };
@@ -151,6 +181,7 @@ function approvedModel(
   assets: YamlMap,
   catalog: Catalog,
   context: Readonly<Record<string, unknown>>,
+  harness?: string,
 ): { canonical: string; reportedModel: string | null } {
   const resolve = resolver(catalog);
   const resolveSnapshot: typeof resolve = (name, allowPrefixes, allowFuzzy) => {
@@ -179,7 +210,7 @@ function approvedModel(
   const effortEmergency = gated.includes(effort);
   if (
     (modelEmergency || effortEmergency) &&
-    !granted(assets, provider, canonical, effort, modelEmergency, effortEmergency, context)
+    !granted(assets, provider, canonical, effort, modelEmergency, effortEmergency, context, harness)
   )
     deferNow("emergency");
   if (
@@ -257,11 +288,12 @@ export function verified(
   assets: YamlMap,
   assetsPath: string,
   catalog?: Catalog,
+  harness?: string,
 ): VerifiedSettings {
   requirePlainChecks(assets);
   const rung = RUNG.exec(String(receipt.rung)) ?? deferNow("rung");
   const [, rawProvider = "", mid = "", effort = ""] = rung;
-  const [provider, chosen] = canonicalPool(assets, rawProvider);
+  const [provider, chosen] = canonicalPool(assets, rawProvider, harness);
   const executed = observed.executed === undefined ? null : optionalValue(observed.executed);
   const rawTier = optionalValue(observed.tier);
   const obsTier = rawTier === null ? null : rawTier.toLowerCase();
@@ -275,7 +307,8 @@ export function verified(
   const obsEffort =
     rawEffort === null ? (ran === executed ? null : effort) : rawEffort.toLowerCase();
   const rawObsProvider = optionalValue(observed.provider);
-  const obsProvider = rawObsProvider === null ? null : canonicalPool(assets, rawObsProvider)[0];
+  const obsProvider =
+    rawObsProvider === null ? null : canonicalPool(assets, rawObsProvider, harness)[0];
   if (
     (obsProvider !== null && obsProvider !== provider) ||
     (obsEffort !== null && obsEffort !== effort)
@@ -289,6 +322,7 @@ export function verified(
     assets,
     effective,
     receipt,
+    harness,
   );
   const reported: Record<DispatchField, string | null> = {
     provider: obsProvider,

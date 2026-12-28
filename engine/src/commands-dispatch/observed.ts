@@ -160,7 +160,7 @@ function t3(raw: PyObject, assets: YamlMap, catalog: Catalog): PyObject {
   const selection = nested !== undefined && nested.size > 0 ? nested : raw;
   const instance = firstText(selection.get("providerInstanceId"), selection.get("instanceId"));
   const provider = required(instance ?? raw.get("provider"));
-  const [canonical, pool] = canonicalPool(assets, provider);
+  const [canonical, pool] = canonicalPool(assets, provider, "t3");
   const quirk = quirks(provider, canonical, pool, catalog);
   const options = optionsOf(selection.get("options"));
   const effort = effortKey(provider, canonical, pool) ?? oneOption(options, effortOptions);
@@ -219,7 +219,7 @@ export function normalizeObserved(
   const seen = harness === "t3" ? t3(raw, assets, catalog) : raw;
   const { run, worker } = observationBinding(args, seen);
   const provider = required(seen.get("provider"));
-  const [canonical, pool] = canonicalPool(assets, provider);
+  const [canonical, pool] = canonicalPool(assets, provider, harness);
   const model = required(seen.get("model"));
   const effort = required(seen.get("effort"));
   const tier =
