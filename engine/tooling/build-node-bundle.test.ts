@@ -232,10 +232,10 @@ await test("resolveBuildStamp validates inputs and falls back to inputDigest out
 await test("engine-release.yml isolates the native build's scriptc cache", () => {
   const workflow = readFileSync(workflowPath, "utf8");
   const buildStep =
-    workflow.split("- name: Build the five POSIX targets")[1]?.split("\n      - name:")[0] ?? "";
+    workflow.split("- name: Build the targets of this leg")[1]?.split("\n      - name:")[0] ?? "";
   assert.match(
     buildStep,
-    /export SCRIPTC_CACHE_DIR="\$RUNNER_TEMP\/scriptc-cache"\n\s*trap 'rm -rf -- "\$SCRIPTC_CACHE_DIR"' EXIT\n\s*rm -rf -- "\$SCRIPTC_CACHE_DIR"\n\s*mkdir -- "\$SCRIPTC_CACHE_DIR"[\s\S]*node tooling\/native-build\.ts/u,
+    /export SCRIPTC_CACHE_DIR="\$RUNNER_TEMP\/scriptc-cache"\n\s*lowered="\$RUNNER_TEMP\/native\.lowered"\n\s*trap 'rm -f -- "\$lowered"; rm -rf -- "\$SCRIPTC_CACHE_DIR"' EXIT\n\s*rm -rf -- "\$SCRIPTC_CACHE_DIR"\n\s*mkdir -- "\$SCRIPTC_CACHE_DIR"[\s\S]*node tooling\/native-build\.ts/u,
   );
 });
 
@@ -243,18 +243,13 @@ await test("engine-release.yml builds, self-checks, attests, manifests, and publ
   const workflow = readFileSync(workflowPath, "utf8");
   const jobs = workflow.split("\njobs:\n")[1] ?? "";
   const jobNames = [...jobs.matchAll(/^  ([\w-]+):$/gmu)].map((match) => match[1]);
-  assert.deepEqual(jobNames, ["release"]);
+  assert.deepEqual(jobNames, ["check", "build", "assemble", "release"]);
 
   assert.match(workflow, /^permissions:\n  contents: read\n/mu);
   assert.match(
     jobs,
-    /    permissions:\n      contents: write\n      id-token: write\n      attestations: write\n/u,
+    /\n  release:\n[\s\S]*    permissions: \{ contents: write, id-token: write, attestations: write, actions: read \}\n/u,
   );
-
-  const buildStep =
-    workflow.split("- name: Build the Node 26 bundle")[1]?.split("\n      - name:")[0] ?? "";
-  assert.ok(buildStep.length > 0, "missing Build the Node 26 bundle step");
-  assert.doesNotMatch(buildStep, /^\s*if:/mu, "Build the Node 26 bundle must not have an if: gate");
 
   const buildIdx = workflow.indexOf(
     'node tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"',
@@ -263,24 +258,26 @@ await test("engine-release.yml builds, self-checks, attests, manifests, and publ
 
   const checkStep =
     workflow
-      .split("- name: Check the stamp of the host binary and Node 26 bundle")[1]
+      .split("- name: Check the stamp of the x64 binaries and Node 26 bundle")[1]
       ?.split("\n      - name:")[0] ?? "";
   assert.ok(checkStep.length > 0, "missing stamp check step in engine-release.yml");
   assert.doesNotMatch(checkStep, /::warning::/u, "stamp checks must fail, not warn");
   for (const comparison of [
     String.raw`\[ "\$clean" = "\$spoofed" \]`,
-    String.raw`\[ "\$bundle_clean" = "\$bundle_spoofed" \]`,
-    String.raw`\[ "\$bundle_clean" = "\$clean" \]`,
+    String.raw`\[ "\$clean" = "\$\{expected:=\$clean\}" \]`,
   ]) {
     assert.match(
       checkStep,
       new RegExp(`${comparison} \\|\\| \\{ echo "::error::[^"]+"; exit 1; \\}`, "u"),
     );
   }
-  assert.match(checkStep, /"\$bundle" --self-check/u);
   assert.match(
     checkStep,
-    /AO_BUILD_ENGINE_VERSION=spoof AO_BUILD_SOURCE_TREE=spoof "\$node_bin" "\$bundle" --self-check/u,
+    /COMPILED_ENGINE_SOURCE_HASH=spoof AO_BUILD_SOURCE_HASH=spoof AO_BUILD_ENGINE_VERSION=spoof AO_BUILD_SOURCE_TREE=spoof "\$@" --self-check/u,
+  );
+  assert.match(
+    checkStep,
+    /check_stamp "\$\(command -v node\)" "\$ASSETS\/agent-orchestration-node\.mjs"/u,
   );
 
   const manifestIdx = workflow.indexOf('--node "$ASSETS/agent-orchestration-node.mjs"');

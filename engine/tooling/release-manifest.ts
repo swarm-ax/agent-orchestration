@@ -15,7 +15,7 @@ export const TARGETS = PACKAGES.platforms.map(({ name }) =>
   name.slice(PACKAGES.wrapper.name.length + 1),
 );
 const USAGE =
-  "usage: node tooling/release-manifest.ts <version> <source_tree> <release url> <output dir> [--node <bundle>] <target>=<binary>...";
+  "usage: node tooling/release-manifest.ts <version> <source_tree|sha256:source_hash> <release url> <output dir> [--node <bundle>] <target>=<binary>...";
 const ASSET_NAME = /^[0-9A-Za-z][0-9A-Za-z._-]*$/u;
 const MAX_BYTES = 256 * 1024 * 1024;
 
@@ -99,7 +99,7 @@ export function releaseFiles({
 }
 
 function main(args: string[]): void {
-  const [version = "", sourceTree = "", baseUrl = "", out = "", ...rest] = args;
+  const [version = "", source = "", baseUrl = "", out = "", ...rest] = args;
   let node: string | undefined;
   const binaries = new Map<string, string>();
   for (let index = 0; index < rest.length; index++) {
@@ -118,7 +118,9 @@ function main(args: string[]): void {
   if (out === "" || binaries.size === 0) throw new Error(USAGE);
   const { manifest, pins } = releaseFiles({
     version,
-    sourceTree,
+    ...(source.startsWith("sha256:")
+      ? { sourceHash: source.slice("sha256:".length) }
+      : { sourceTree: source }),
     baseUrl,
     binaries,
     node,

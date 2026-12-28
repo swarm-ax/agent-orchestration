@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-import { detectTarget, hostInfo } from "../src/installer/manifest.ts";
+import { detectTarget, hostInfo, parseManifest } from "../src/installer/manifest.ts";
 import { TARGETS } from "./release-manifest.ts";
 
 const generator = new URL("./release-manifest.ts", import.meta.url).pathname;
@@ -69,6 +69,20 @@ await test("bin/orch installs and runs a generated release from an HTTP mirror",
     readFileSync(join(out, "engine.txt"), "utf8").trim().split("\n").length,
     TARGETS.length,
   );
+
+  // A 64-digit source hash seals the manifest instead of naming a tree.
+  const sealedOut = join(root, "sealed");
+  const hash = "a".repeat(64);
+  const sealed = await run(
+    process.execPath,
+    [generator, VERSION, `sha256:${hash}`, BASE, sealedOut, "--node", bundle, ...pairs],
+    env,
+  );
+  assert.equal(sealed.status, 0, sealed.stderr);
+  const sealedManifest = parseManifest(
+    JSON.parse(readFileSync(join(sealedOut, "manifest.json"), "utf8")),
+  );
+  assert.deepEqual([sealedManifest.sourceHash, sealedManifest.sourceTree], [hash, undefined]);
 
   const requests: string[] = [];
   const server = createServer((request, response) => {
