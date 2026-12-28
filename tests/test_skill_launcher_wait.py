@@ -83,7 +83,9 @@ class BoundedWait(unittest.TestCase):
     def test_timeout_gives_one_action_line_and_exit_one(self):
         self.mirror.mode = "hold"
         started = time.monotonic()
-        stdout, stderr, code = self.call("x", timeout=15, AO_ENGINE_WAIT_SECONDS="1")
+        stdout, stderr, code = self.call(
+            "x", timeout=15, AO_ENGINE_WAIT_SECONDS="1", FAKE_NOW=str(int(time.time()))
+        )
         elapsed = time.monotonic() - started
         self.assertEqual((stdout, code, stderr.count(b"action:")), (b"", 1, 1), stderr)
         self.assertIn(b"timed out waiting 1s", stderr)
