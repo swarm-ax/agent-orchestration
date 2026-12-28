@@ -592,7 +592,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: a plan may pause this ref",
+    "expect": "deferred: the receipt names another ref",
     "stage": 3
   },
   {
@@ -613,7 +613,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: a plan may pause this ref",
+    "expect": "deferred: the receipt names another ref",
     "stage": 3
   },
   {
@@ -636,7 +636,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: a plan may pause this ref",
+    "expect": "deferred: the receipt names another ref",
     "stage": 3
   },
   {
@@ -666,7 +666,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: a plan may pause this ref",
+    "expect": "deferred: the receipt names another range",
     "stage": 3
   },
   {
