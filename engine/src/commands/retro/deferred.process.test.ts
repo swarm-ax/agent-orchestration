@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -8,6 +8,7 @@ import test from "node:test";
 import { runRetroUpstream } from "./entry.ts";
 
 const ORACLE = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
+const CLI = join(import.meta.dirname, "../../cli.ts");
 
 function withBox(run: (box: string) => void): void {
   const box = mkdtempSync(join(tmpdir(), "retro-deferred-"));
@@ -34,6 +35,16 @@ function makeEnv(box: string, extra: Record<string, string> = {}): Record<string
 
 function py(cwd: string, argv: string[], env: Record<string, string>) {
   const done = spawnSync("python3", [ORACLE, "retro-check", ...argv], {
+    cwd,
+    env,
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  return { exitCode: done.status, stdout: done.stdout, stderr: done.stderr };
+}
+
+function runCli(cwd: string, argv: string[], env: Record<string, string>) {
+  const done = spawnSync(process.execPath, [CLI, "retro-check", ...argv], {
     cwd,
     env,
     encoding: "utf8",
@@ -703,8 +714,15 @@ void test("Control #116: runtime/launcher AO_* env vars run natively while steer
       },
     ];
 
+    const stubBin = join(box, "stub-bin");
+    mkdirSync(stubBin, { recursive: true });
+    writeFileSync(join(stubBin, "python3"), "#!/bin/sh\nexit 97\n");
+    chmodSync(join(stubBin, "python3"), 0o755);
+    const stubPath = `${stubBin}:${process.env.PATH ?? "/usr/bin:/bin"}`;
+
     const runtimeEnvs: Record<string, string>[] = [
       { AO_ENGINE: "ts" },
+      { AO_ENGINE: "ts", AO_CMD_GUARD: "1" },
       { AO_ENGINE: "hybrid" },
       { AO_NATIVE: "1" },
       { AO_PYTHON_CLI: ORACLE },
@@ -736,6 +754,38 @@ void test("Control #116: runtime/launcher AO_* env vars run natively while steer
           `${route.name} parity with ${JSON.stringify(extra)}`,
         );
       }
+
+      // End-to-end through cli.ts under AO_ENGINE=ts (and with AO_CMD_GUARD=1): answers natively,
+      // never falls back to the python3 stub (exit 97).
+      for (const extra of [
+        { AO_ENGINE: "ts", PATH: stubPath },
+        { AO_ENGINE: "ts", AO_CMD_GUARD: "1", PATH: stubPath },
+      ]) {
+        const res = runCli(work, route.argv, makeEnv(box, extra));
+        assert.equal(
+          res.exitCode,
+          route.exitCode,
+          `${route.name} via cli.ts with ${JSON.stringify(extra)}`,
+        );
+        assert.deepEqual(
+          res,
+          baseline,
+          `${route.name} cli.ts parity with ${JSON.stringify(extra)}`,
+        );
+      }
+
+      // End-to-end through cli.ts under AO_ENGINE=hybrid: defers to Python (exit 97) because
+      // retro-check is not yet promoted in slice-router/stages.ts (not because of STEERING).
+      const hybrid = runCli(
+        work,
+        route.argv,
+        makeEnv(box, { AO_ENGINE: "hybrid", PATH: stubPath }),
+      );
+      assert.equal(
+        hybrid.exitCode,
+        97,
+        `${route.name} via cli.ts under AO_ENGINE=hybrid must defer to Python`,
+      );
 
       for (const steering of [
         { AO_PRIVATE_TERMS: join(box, "terms.txt") },
