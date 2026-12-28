@@ -113,7 +113,7 @@ function runTs(cwd: string, ledger: string, env: Record<string, string>, args: r
       "--now",
       "2026-12-25T10:00:00Z",
     ],
-    { cwd, env: { ...env, AO_ENGINE: "ts" } },
+    { cwd, env: { ...env, AO_ENGINE: "ts" }, timeout: 60_000 },
   );
 }
 

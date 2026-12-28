@@ -35,17 +35,17 @@ let size = 0;
 let ended = false;
 
 export function resetStdinHandover(): void {
-  if (input !== 0 && taken !== undefined) {
-    try {
-      closeSync(input);
-    } catch {
-      input = 0;
-    }
-  }
+  const fd = input;
   taken = undefined;
   input = 0;
   size = 0;
   ended = false;
+  if (fd === 0) return;
+  try {
+    closeSync(fd);
+  } catch {
+    return;
+  }
 }
 
 /**
@@ -124,7 +124,9 @@ export function feedStdin(child: ChildProcess): void {
     if (!open) return;
     open = false;
     clearTimeout(timer);
-    if (input !== 0) closeSync(input);
+    const fd = input;
+    input = 0;
+    if (fd !== 0) closeSync(fd);
   };
   const step = (error?: Error | null): void => {
     // Python closed its input: the rest has no reader.

@@ -1,19 +1,26 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import process from "node:process";
 
-import { bridge } from "../src/dispatcher.ts";
-import { exitStatus } from "../src/exit-status.ts";
-import { prepareBridgeArgv } from "../src/slice-router/bridge-discovery.ts";
-import { runNodePorted } from "../src/slice-router/wire-node.ts";
 import type { Follow, WireOptions } from "../src/slice-router/wire.ts";
 import {
   CLI_ENTRY,
   killedFor,
+  portedForm,
   readsStdin,
   runsInProcess,
+  runtimeFor,
+  targetEntry,
   type CliCall,
+  type Runtime,
 } from "./in-process-eligibility.ts";
-import { isolated, type Sink } from "./in-process-isolation.ts";
+import {
+  hostEnv,
+  isolated,
+  pinned,
+  spawnPlace,
+  Unenterable,
+  type Sink,
+} from "./in-process-isolation.ts";
 
 export { CLI_ENTRY, runsInProcess };
 
@@ -29,59 +36,140 @@ export interface PortedResult {
   readonly stderr: string;
 }
 
+interface Session {
+  readonly runtime: Runtime;
+  readonly sink: Sink;
+  readonly deadline?: number | undefined;
+}
+
+interface Ran {
+  readonly code: number | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly expired: boolean;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
 class NoPython extends Error {}
+class Expired extends Error {}
 
-function python(argv: readonly string[]) {
-  const done = spawnSync("python3", ["-I", bridge, "--cli", ...argv], {
-    env: process.env,
-    input: "",
-    maxBuffer: 16 * 1024 * 1024,
-  });
-  if (done.error !== undefined) throw new NoPython(done.error.message);
-  const code = exitStatus(done.status, done.signal);
-  return { code, stdout: done.stdout, stderr: done.stderr };
+const KILL_GRACE_MS = 500;
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+const left = (deadline: number | undefined): number | undefined =>
+  deadline === undefined ? undefined : deadline - performance.now();
+
+function started(args: readonly string[]): ChildProcessWithoutNullStreams {
+  try {
+    return spawn("python3", args, { env: process.env });
+  } catch (error) {
+    throw new NoPython("python3 did not start", { cause: error });
+  }
 }
 
-function printed(argv: readonly string[], sink: Sink): number {
-  const done = python(argv);
-  sink.stdout += done.stdout.toString("utf8");
-  sink.stderr += done.stderr.toString("utf8");
-  return done.code;
-}
-
-function options(sink: Sink): Partial<WireOptions> {
-  const stderr = (text: string): void => {
-    sink.stderr += text;
+function collected(
+  child: ChildProcessWithoutNullStreams,
+  budget: number | undefined,
+): Promise<Ran> {
+  const { promise, resolve } = Promise.withResolvers<Ran>();
+  const stdout: Buffer[] = [];
+  const stderr: Buffer[] = [];
+  let expired = false;
+  let kill: NodeJS.Timeout | undefined;
+  const expire = (): void => {
+    expired = true;
+    child.kill("SIGTERM");
+    kill = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
+    child.stdout.destroy();
+    child.stderr.destroy();
   };
+  const timer =
+    budget === undefined ? undefined : setTimeout(expire, Math.min(budget, MAX_TIMER_MS));
+  child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+  child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+  child.stdin.on("error", () => undefined);
+  child.on("error", () => undefined);
+  child.stdin.end();
+  child.once("close", (code, signal) => {
+    clearTimeout(timer);
+    clearTimeout(kill);
+    resolve({
+      code,
+      signal,
+      expired,
+      stdout: Buffer.concat(stdout).toString("utf8"),
+      stderr: Buffer.concat(stderr).toString("utf8"),
+    });
+  });
+  return promise;
+}
+
+async function bridged(session: Session, argv: readonly string[]): Promise<number> {
+  const budget = left(session.deadline);
+  if (budget !== undefined && budget <= 0) throw new Expired();
+  const child = started(["-I", session.runtime.bridge, "--cli", ...argv]);
+  if (child.pid === undefined) {
+    const failed = Promise.withResolvers<never>();
+    child.once("error", (error) => failed.reject(new NoPython(error.message)));
+    return failed.promise;
+  }
+  const done = await collected(child, budget);
+  session.sink.stdout += done.stdout;
+  session.sink.stderr += done.stderr;
+  if (done.expired) throw new Expired();
+  return session.runtime.exitStatus(done.code, done.signal);
+}
+
+function compared({ runtime, deadline }: Session): NonNullable<WireOptions["python"]> {
+  return (argv) => {
+    const budget = left(deadline);
+    try {
+      const done = spawnSync("python3", ["-I", runtime.bridge, "--cli", ...argv], {
+        env: process.env,
+        input: "",
+        maxBuffer: 16 * 1024 * 1024,
+        timeout: budget === undefined ? undefined : Math.max(1, Math.ceil(budget)),
+      });
+      if (done.error !== undefined || done.status === null) return undefined;
+      return { code: done.status, stdout: done.stdout, stderr: done.stderr };
+    } catch {
+      return undefined;
+    }
+  };
+}
+
+function options(session: Session): Partial<WireOptions> {
+  const { runtime, sink } = session;
   const round: Follow = async (argv, ctx, prefix) => {
-    const { followRound } = await import("../src/commands/review/follow-round.ts");
-    return followRound(argv, ctx, (all) =>
-      Promise.resolve(printed([...(prefix ?? []), ...all], sink)),
-    );
+    const { followRound } = await runtime.loadFollowRound();
+    return followRound(argv, ctx, (all) => bridged(session, [...(prefix ?? []), ...all]));
   };
   return {
     stdout: (text) => {
       sink.stdout += text;
     },
-    stderr,
-    python,
+    stderr: (text) => {
+      sink.stderr += text;
+    },
+    python: compared(session),
     follow: new Map([["review-round", round]]),
   };
 }
 
-async function portedCall(args: readonly string[], sink: Sink): Promise<number> {
+async function portedCall(args: readonly string[], session: Session): Promise<number> {
   const argv = [...args];
-  const more = options(sink);
+  const { runtime } = session;
+  const more = options(session);
   const selectCapture = argv[0] === "select" ? {} : undefined;
-  const done = await runNodePorted(argv, { ...more, selectCapture });
+  const done = await runtime.runNodePorted(argv, { ...more, selectCapture });
   if (done !== undefined) return done;
-  const prepared = prepareBridgeArgv(argv, {
+  const prepared = runtime.prepareBridgeArgv(argv, {
     selectCapture,
     stdout: more.stdout,
     stderr: more.stderr,
   });
   if (prepared.status === "exit") return prepared.code;
-  const code = printed(prepared.argv, sink);
+  const code = await bridged(session, prepared.argv);
   if (code === 0) {
     try {
       prepared.afterSuccess?.();
@@ -92,28 +180,48 @@ async function portedCall(args: readonly string[], sink: Sink): Promise<number> 
   return code;
 }
 
+async function timedCall(
+  args: readonly string[],
+  session: Session,
+  timeout: number | undefined,
+): Promise<number> {
+  const deadline = timeout === undefined || timeout === 0 ? undefined : performance.now() + timeout;
+  const code = await portedCall(args, { ...session, deadline });
+  if (deadline !== undefined && performance.now() >= deadline) throw new Expired();
+  return code;
+}
+
 function subprocess(args: readonly string[], call: CliCall): CliResult {
-  const done = spawnSync(process.execPath, [call.entry ?? CLI_ENTRY, ...args], {
-    cwd: call.cwd,
-    env: call.env,
+  const done = spawnSync(process.execPath, [call.entry ?? targetEntry(call), ...args], {
+    ...spawnPlace(call),
     input: call.input,
+    timeout: call.timeout,
     encoding: "utf8",
   });
-  return { status: done.status, stdout: done.stdout, stderr: done.stderr };
+  const expired =
+    done.error !== undefined && "code" in done.error && done.error.code === "ETIMEDOUT";
+  return { status: expired ? null : done.status, stdout: done.stdout, stderr: done.stderr };
 }
 
 export async function runCliInProcess(
   args: readonly string[],
   call: CliCall = {},
 ): Promise<CliResult> {
-  if (!runsInProcess(args, call)) return subprocess(args, call);
+  const argv = [...args];
+  const own = pinned(call);
+  const load = runsInProcess(argv, own) ? runtimeFor(targetEntry(own)) : undefined;
+  if (load === undefined) return subprocess(argv, own);
+  const runtime = await load();
+  if (!portedForm(runtime, argv)) return subprocess(argv, own);
+  const sink: Sink = { stdout: "", stderr: "" };
   try {
-    return await isolated(call, async (sink) => {
-      const status = await portedCall(args, sink);
-      return { status, stdout: sink.stdout, stderr: sink.stderr };
-    });
+    const status = await isolated(own, runtime, sink, () =>
+      timedCall(argv, { runtime, sink }, own.timeout),
+    );
+    return { status, ...sink };
   } catch (error) {
-    if (error instanceof NoPython) return subprocess(args, call);
+    if (error instanceof Expired) return { status: null, ...sink };
+    if (error instanceof NoPython || error instanceof Unenterable) return subprocess(argv, own);
     throw error;
   }
 }
@@ -126,22 +234,31 @@ function portedSubprocess(
   const script = `import { runNodePorted } from ${JSON.stringify(wire.href)};
 process.exitCode = (await runNodePorted(${JSON.stringify(args)}, { follow: new Map() })) ?? 97;`;
   const done = spawnSync(process.execPath, ["--input-type=module", "--eval", script], {
-    cwd: call.cwd,
-    env: call.env,
+    ...spawnPlace(call),
     encoding: "utf8",
   });
   const status = done.status === null || done.status === 97 ? undefined : done.status;
   return { status, stdout: done.stdout, stderr: done.stderr };
 }
 
-export function runPortedInProcess(
+export async function runPortedInProcess(
   args: readonly string[],
   call: Pick<CliCall, "cwd" | "env">,
 ): Promise<PortedResult> {
-  if (killedFor(call.env ?? process.env) || args.some(readsStdin))
-    return Promise.resolve(portedSubprocess(args, call));
-  return isolated(call, async (sink) => {
-    const status = await runNodePorted([...args], { ...options(sink), follow: new Map() });
-    return { status, stdout: sink.stdout, stderr: sink.stderr };
-  });
+  const argv = [...args];
+  const own = pinned(call);
+  const subprocessOnly = killedFor(own.env ?? hostEnv()) || argv.some(readsStdin);
+  const load = subprocessOnly ? undefined : runtimeFor(targetEntry(own));
+  if (load === undefined) return portedSubprocess(argv, own);
+  const runtime = await load();
+  const sink: Sink = { stdout: "", stderr: "" };
+  try {
+    const status = await isolated(own, runtime, sink, () =>
+      runtime.runNodePorted(argv, { ...options({ runtime, sink }), follow: new Map() }),
+    );
+    return { status, ...sink };
+  } catch (error) {
+    if (error instanceof Unenterable) return portedSubprocess(argv, own);
+    throw error;
+  }
 }
