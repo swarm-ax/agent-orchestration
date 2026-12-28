@@ -46,6 +46,7 @@ import {
   type Host,
   type Wrap,
 } from "./must-native-host.ts";
+import { keyedStaysPython } from "./must-native-keyed.ts";
 import { uncachedLedger } from "./must-native-ledger.ts";
 import { isWriteGuardOutput } from "./write-guard.ts";
 
@@ -423,6 +424,7 @@ function main(argv: string[]): number {
   const problems = [
     ...check(binary, rows, readGaps(), NODE, { wrap, released: true, muslSmoke }),
     ...uncachedLedger(binary, NODE, wrap),
+    ...keyedStaysPython(binary, wrap),
   ];
   const exercised = coveredRows(rows, muslSmoke).length;
   const took = `${((Date.now() - start) / 1000).toFixed(1)} s`;

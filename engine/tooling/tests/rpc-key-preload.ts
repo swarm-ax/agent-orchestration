@@ -1,10 +1,34 @@
 // Loaded only in the worker under test. Pause at the actual atomic receipt publication.
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { mock } from "node:test";
 const target = process.env.TEST_RECEIPT;
 const journal = process.env.TEST_FSYNC;
-if (journal !== undefined) {
+const phase = process.env.TEST_SQLITE_PHASE;
+if (phase !== undefined) {
+  // Stop once the reservation is committed ("before" the effect), or "after" the effect, when the
+  // result is about to be written.
+  const prepare = Reflect.get<DatabaseSync, "prepare">(DatabaseSync.prototype, "prepare");
+  let writes = 0;
+  mock.method(DatabaseSync.prototype, "prepare", function (this: DatabaseSync, sql: string) {
+    const statement = Reflect.apply<DatabaseSync, [string], StatementSync>(prepare, this, [sql]);
+    if (!sql.startsWith("INSERT OR REPLACE INTO receipts")) return statement;
+    const pause = () => {
+      fs.writeSync(1, "paused\n");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000);
+    };
+    return {
+      run: (...values: (string | number)[]) => {
+        writes++;
+        if (writes === 2 && phase === "after") pause();
+        const done = statement.run(...values);
+        if (writes === 1 && phase === "before") pause();
+        return done;
+      },
+    };
+  });
+} else if (journal !== undefined) {
   // Name each synced path in order; the path in TEST_FAIL cannot be synced.
   const open = fs.openSync;
   const fsync = fs.fsyncSync;

@@ -340,7 +340,7 @@ ENGINE_STANDALONE = {
     )},
     "tooling/cross/", "tooling/evals/", "tooling/release/", "tooling/test-timing/", "tooling/tests/",
     "tooling/function-limits.json",
-    "src/idempotency-durable.ts", "src/idempotency-store.ts", "src/rpc-idempotency.ts",
+    "src/idempotency-durable.ts", "src/idempotency-receipt.ts", "src/idempotency-sqlite.ts", "src/idempotency-store.ts", "src/rpc-idempotency.ts",
     "src/rpc-key-lock.process.test.ts", "src/rpc-key.process.test.ts",
     "src/rpc-executor-parity.process.test.ts", "src/rpc-executor.test.ts", "src/rpc-executor.ts", "src/rpc-worker.ts",
     *{f"src/{name}.test.ts" for name in (
