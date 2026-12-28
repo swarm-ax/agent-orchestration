@@ -316,10 +316,23 @@ const reviewSignal: Check = (value) => {
       strip(name) === name)
   );
 };
+const negatedGlob = (glob: string): boolean => {
+  for (let i = 0; i < glob.length; i += 1) {
+    if (glob[i] !== "[") continue;
+    const end = glob.indexOf("]", i + 1);
+    if (end <= i + 1) continue;
+    const next = glob[i + 1];
+    if (next === "!" || next === "^") return true;
+    if (!glob.slice(i + 1, end).includes("/")) i = end;
+  }
+  return false;
+};
 const productionPatterns: Check = (value) => {
   if (typeof value !== "string") return false;
   const items = splitItems(value);
-  return items.length > 0 && items.every((item) => !space.test(item));
+  if (items.length === 0 || !items.every((item) => !space.test(item))) return false;
+  if (items.some(negatedGlob)) deferNow("negated glob class in Prod");
+  return true;
 };
 const CHOICES = new Map<string, Check>([
   ["Prod", productionPatterns],

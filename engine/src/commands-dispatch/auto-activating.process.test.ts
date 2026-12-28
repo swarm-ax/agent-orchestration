@@ -42,6 +42,8 @@ const cases: Case[] = [
     'Ledger: {"usage_enabled":1}',
     'Board: {"stale_hours":0}',
     "Prod: deploy* prod/*",
+    "Prod: deploy[!a]",
+    "Prod: deploy[^a]",
     "Review-signal: status:review/cross-family/123",
     'Supervision: {"child_health":{"repeat_friction":1}}',
     'Tick: {"stall_minutes_by_work_type":{"Build":0}}',

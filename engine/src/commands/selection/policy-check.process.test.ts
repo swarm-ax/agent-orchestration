@@ -415,6 +415,18 @@ const cases: Case[] = [
     says: "remove duplicate Publish-mode",
   },
   {
+    name: "Prod negated glob class !",
+    policy: ["- Prod: deploy[!a]"],
+    says: "negated character class",
+    defers: "negated glob class in Prod",
+  },
+  {
+    name: "Prod negated glob class ^",
+    policy: ["- Prod: deploy[^a]"],
+    says: "negated character class",
+    defers: "negated glob class in Prod",
+  },
+  {
     name: "retro repair",
     policy: ["- Retro:"],
     says: "fix the retro policy",
