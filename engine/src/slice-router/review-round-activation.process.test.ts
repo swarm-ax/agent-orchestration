@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 
 import {
@@ -439,5 +440,60 @@ if (mode === "post-gates") {
       expectGates,
       `${mode}: .gates.json presence mismatch`,
     );
+  }
+});
+
+await test("review-round exhausts its 30 s budget without Python or ledger writes, and records wait", async (t) => {
+  const repo = makeRepo("lock-budget");
+  const sb = makeSandbox("lock-budget");
+  const lock = sb.ledger + ".reviews.lock.sqlite";
+  writeFileSync(lock, "", { mode: 0o600 });
+  const db = new DatabaseSync(lock);
+  db.exec("BEGIN IMMEDIATE");
+  let waited = 0;
+  let stdout = "";
+  let bridge = 0;
+  t.mock.method(performance, "now", () => waited);
+  t.mock.method(Atomics, "wait", () => {
+    if (waited === 30_000) db.exec("ROLLBACK");
+    waited += 1000;
+    return "timed-out";
+  });
+  try {
+    const rc = await runNodePorted(
+      [
+        "review-round",
+        "--self",
+        "--ref",
+        "PR-12",
+        "--run-id",
+        "s1",
+        "--ledger",
+        sb.ledger,
+        "--repo-dir",
+        repo.dir,
+        "--now",
+        "2026-12-25T10:00:00Z",
+      ],
+      {
+        env: { ...sb.env, AO_ENGINE: "ts" },
+        cwd: repo.dir,
+        stdout: (s) => (stdout += s),
+        stderr: (s) => assert.fail(s),
+        follow: new Map([["review-round", () => Promise.resolve(++bridge)]]),
+      },
+    );
+    assert.equal(rc, 1);
+    assert.equal(
+      stdout,
+      `action: reviews lock busy for >30s (${lock}); check active orch processes and rerun review-round\n`,
+    );
+    assert.equal(bridge, 0);
+    assert.equal(readFileSync(sb.ledger, "utf8"), "");
+    const { records } = readRecords(sb.env);
+    assert.equal(records.at(-1)?.exit, 1);
+    assert.equal(Reflect.get(records.at(-1) ?? {}, "lock_wait_ms"), 30_000);
+  } finally {
+    db.close();
   }
 });
