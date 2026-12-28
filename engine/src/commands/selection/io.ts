@@ -37,13 +37,13 @@ const quoteFloats = (text: string): string =>
     .map((part, at) => (at % 3 === 2 && isFloat(part) ? `"${part}"` : part))
     .join("");
 
-/** Reads raw bytes once; missing files yield `undefined`. */
+/** Reads raw bytes once; missing files yield `undefined`, read errors defer cleanly. */
 function readOptionalBytes(file: string): Buffer | undefined {
   try {
     return readFileSync(file);
   } catch (error) {
     if (absent.has((error as NodeJS.ErrnoException).code ?? "")) return undefined;
-    throw error;
+    return deferNow("assets need Python to read");
   }
 }
 
