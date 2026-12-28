@@ -125,34 +125,47 @@ node() {
   if [[ $1 != --input-type=module ]]; then echo "$SOURCE_HASH"
   else echo "$PREVIOUS"; return "$STATUS"; fi
 }
-git() { [[ $RELEASE == tagged && $3 == --quiet ]]; }
+git() {
+  if [[ $1 == cat-file ]]; then [[ $COMMIT_EXISTS == true ]]; return; fi
+  [[ $RELEASE == tagged && $3 == --quiet ]]
+}
 gh() {
+  if [[ $1 == api ]]; then
+    if [[ $API_STATUS != 0 ]]; then echo "gh: API error" >&2; return "$API_STATUS"; fi
+    echo "$LAST_VERIFIED_SHA"; return 0
+  fi
   if [[ $RELEASE == present ]]; then return 0; fi
   if [[ $RELEASE == tagged ]]; then echo "release not found"; return 1; fi
   echo "$RELEASE"; return 1
 }
 """ + self.script("Check content identity")
-        before = "c" * 40
+        verified = "c" * 40
         missing = "release not found"
-        for live, event, sha, previous, release, status, expected in (
-            ("", "push", before, HASH, missing, 0, "verified=false"),
-            ("false", "push", before, HASH, missing, 0, "verified=false"),
-            ("true", "push", before, HASH, missing, 0, "build=true"),
-            ("true", "push", before, HASH, "tagged", 0, None),
-            ("true", "push", before, HASH, "present", 0, "already_published=true"),
-            ("", "push", before, "d" * 64, missing, 0, "build=true"),
-            ("", "workflow_dispatch", before, HASH, missing, 0, "build=true"),
-            ("", "push", "0" * 40, HASH, missing, 0, "build=true"),
-            ("", "push", "", HASH, missing, 0, "build=true"),
-            ("", "push", before, HASH, "tagged", 0, None),
-            ("", "push", before, HASH, "present", 0, "already_published=true"),
-            ("", "push", before, HASH, "network error", 0, None),
-            ("", "push", before, HASH, missing, 1, None),
+        for live, event, sha, commit_exists, api_status, previous, release, status, expected in (
+            ("", "push", verified, "true", 0, HASH, missing, 0, "verified=false"),
+            ("false", "push", verified, "true", 0, HASH, missing, 0, "verified=false"),
+            ("true", "push", verified, "true", 0, HASH, missing, 0, "build=true"),
+            ("true", "push", verified, "true", 0, HASH, "tagged", 0, None),
+            ("true", "push", verified, "true", 0, HASH, "present", 0, "already_published=true"),
+            # Three-push sequence: A (verified) -> B (superseded engine) -> C (docs with B's hash != A's hash)
+            ("", "push", verified, "true", 0, "d" * 64, missing, 0, "build=true"),
+            ("", "workflow_dispatch", verified, "true", 0, HASH, missing, 0, "build=true"),
+            ("", "push", "", "true", 0, HASH, missing, 0, "build=true"),
+            ("", "push", verified, "false", 0, HASH, missing, 0, "build=true"),
+            ("", "push", verified, "true", 1, HASH, missing, 0, None),
+            ("", "push", verified, "true", 0, HASH, "tagged", 0, None),
+            ("", "push", verified, "true", 0, HASH, "present", 0, "already_published=true"),
+            ("", "push", verified, "true", 0, HASH, "network error", 0, None),
+            ("", "push", verified, "true", 0, HASH, missing, 1, None),
         ):
-            with self.subTest(live=live, event=event, release=release, expected=expected), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(live=live, event=event, sha=sha, api_status=api_status, release=release, expected=expected), \
+                    tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                result = self.execute(script, root, LIVE_PUBLISH=live, GITHUB_EVENT_NAME=event, BEFORE_SHA=sha,
-                                      PREVIOUS=previous, STATUS=str(status), RELEASE=release)
+                result = self.execute(
+                    script, root, LIVE_PUBLISH=live, GITHUB_EVENT_NAME=event, LAST_VERIFIED_SHA=sha,
+                    COMMIT_EXISTS=commit_exists, API_STATUS=str(api_status), PREVIOUS=previous,
+                    STATUS=str(status), RELEASE=release,
+                )
                 self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
                 if expected is None and release == "tagged":
                     self.assertIn("Tag exists without a matching release:", result.stderr)
