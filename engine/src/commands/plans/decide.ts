@@ -6,7 +6,14 @@ import { deferNow, guarded, handled, type CommandResult } from "../shared/result
 import { decisionGate, plansHaveDecisions } from "./decide-gate.ts";
 import { quoted } from "./hold.ts";
 import * as meta from "./item-meta.ts";
-import { editPlan, locateNamed, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
+import {
+  editPlan,
+  locateNamed,
+  plainName,
+  type Edit,
+  type Plan,
+  type PlansEnv,
+} from "./plan-file.ts";
 import { itemHost, type Host } from "./read-host.ts";
 import { isClosed, itemsLayout, OWNER, render, stateKind, Unsupported } from "./table.ts";
 
@@ -147,7 +154,7 @@ function runReject(argv: readonly string[], env: PlansEnv): CommandResult {
     if (token.startsWith("-")) deferNow("flag with decide --reject needs Python");
     pos.push(token);
   }
-  if (pos.length > 2) return handled(1, ["action: pass only a plan and item with decide --reject"]);
+  if (pos.length > 2) deferNow("extra positional arguments for decide --reject need Python");
   const [name, item] = pos;
   if (name === undefined || item === undefined)
     deferNow("missing plan or item for decide --reject");
@@ -155,7 +162,8 @@ function runReject(argv: readonly string[], env: PlansEnv): CommandResult {
   const host = itemHost(env);
   const path = locateNamed(env, name);
   if (path === undefined) {
-    if (isPathLikePlan(name)) deferNow("path-like plan argument for decide --reject needs Python");
+    if (!plainName(name) || isPathLikePlan(name))
+      deferNow("path-like or non-plain plan argument for decide --reject needs Python");
     return handled(1, ["action: plan not found"]);
   }
   try {

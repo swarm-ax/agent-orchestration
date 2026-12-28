@@ -512,3 +512,94 @@ for (const [label, argv] of [
     }
   });
 }
+
+await test("F3: plan name with spaces defers with zero writes and matches Python", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "decide-reject-f3-"));
+  try {
+    const assetsPath = join(cwd, "assets.yaml");
+    const plansDir = join(cwd, "plans");
+    mkdirSync(plansDir, { recursive: true });
+    writeFileSync(assetsPath, "version: 1\n");
+    const planPath = join(plansDir, "fall harvest.md");
+    writeFileSync(planPath, plan);
+    const env = {
+      HOME: cwd,
+      PATH: process.env.PATH,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      PYTHONDONTWRITEBYTECODE: "1",
+      _AO_HANDED_OFF: "1",
+      TZ: "UTC",
+      LANG: "C.UTF-8",
+    };
+    const argv = ["--reject", "fall harvest", "a"];
+    const actual = dispatchSliceC("decide", argv, {
+      cwd,
+      route: {
+        assets: { preferences: { runtime: { engine: "ts" } } },
+        env,
+        nativeAvailable: true,
+        nodeAvailable: true,
+      },
+      repoRoot: cwd,
+    });
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.equal(existsSync(join(plansDir, "fall harvest.md.items.lock.sqlite")), false);
+    assert.equal(readFileSync(planPath, "utf8"), plan);
+    const expected = spawnSync("python3", [join(oracle, "orch.py"), "decide", ...argv], {
+      cwd,
+      env,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.ifError(expected.error);
+    assert.equal(expected.status, 0, expected.stderr);
+  } finally {
+    rmSync(cwd, { force: true, recursive: true });
+  }
+});
+
+await test("F4: extra positional argument defers with zero writes and matches Python", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "decide-reject-f4-"));
+  try {
+    const assetsPath = join(cwd, "assets.yaml");
+    const plansDir = join(cwd, "plans");
+    mkdirSync(plansDir, { recursive: true });
+    writeFileSync(assetsPath, "version: 1\n");
+    const planPath = join(plansDir, "harvest.md");
+    writeFileSync(planPath, plan);
+    const env = {
+      HOME: cwd,
+      PATH: process.env.PATH,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      PYTHONDONTWRITEBYTECODE: "1",
+      _AO_HANDED_OFF: "1",
+      TZ: "UTC",
+      LANG: "C.UTF-8",
+    };
+    const argv = ["--reject", "harvest", "a", "yes", "extra"];
+    const actual = dispatchSliceC("decide", argv, {
+      cwd,
+      route: {
+        assets: { preferences: { runtime: { engine: "ts" } } },
+        env,
+        nativeAvailable: true,
+        nodeAvailable: true,
+      },
+      repoRoot: cwd,
+    });
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.equal(existsSync(join(plansDir, "harvest.md.items.lock.sqlite")), false);
+    assert.equal(readFileSync(planPath, "utf8"), plan);
+    const expected = spawnSync("python3", [join(oracle, "orch.py"), "decide", ...argv], {
+      cwd,
+      env,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.ifError(expected.error);
+    assert.equal(expected.status, 2);
+    assert.equal(expected.stderr.includes("unrecognized arguments: extra"), true, expected.stderr);
+  } finally {
+    rmSync(cwd, { force: true, recursive: true });
+  }
+});
