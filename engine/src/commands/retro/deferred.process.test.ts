@@ -821,7 +821,7 @@ void test("retro-check --upstream handles plain assets and clean archives, defer
     const now = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
     writeFileSync(
       join(cfg, "ledger.jsonl"),
-      `${JSON.stringify({ event: "retro", repo: "orchard", ts: now, claim })}\n`,
+      `${JSON.stringify({ event: "retro", phase: "start", repo: "orchard", ts: now, claim })}\n`,
     );
     writeFileSync(
       join(cfg, "ledger.jsonl.archive-0000000000000001"),
@@ -855,6 +855,12 @@ void test("retro-check --upstream handles plain assets and clean archives, defer
       env: makeEnv(box, { AO_ENGINE: "ts", GIT_EDITOR: "true" }),
     });
     assert.equal(ts.status, "handled");
+    assert.equal(ts.exitCode, 1);
+    assert.equal(
+      ts.stdout,
+      "action: link the local tracking issue to a reserved group in this retro claim first\n",
+    );
+    assert.equal(ts.stderr, "");
     assert.equal(ts.exitCode, oracle.exitCode);
     assert.equal(ts.stdout, oracle.stdout);
     assert.equal(ts.stderr, oracle.stderr);

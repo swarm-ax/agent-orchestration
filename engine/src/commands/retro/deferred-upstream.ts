@@ -46,10 +46,10 @@ export function runDeferredUpstream(argv: readonly string[], env: RetroEnv): Ret
     return handled(1, [RESTORE]);
   }
   try {
-    if (!sameNames(requireCleanArchives(dir, UPSTREAM_EVENTS), archivesBefore))
-      deferNow("ledger rotated under lock");
     let outcome: ReturnType<typeof decide>;
     try {
+      if (!sameNames(requireCleanArchives(dir, UPSTREAM_EVENTS), archivesBefore))
+        return handled(1, [CHANGED]);
       outcome = decide(readLedger(ledger), request, vars);
     } catch (error) {
       return handled(1, [(error as NodeJS.ErrnoException).code === undefined ? CHANGED : RESTORE]);
