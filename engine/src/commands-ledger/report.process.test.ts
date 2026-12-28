@@ -437,27 +437,55 @@ process.stdout.write(JSON.stringify(runLedgerMutation("report", process.argv.sli
     );
     let tsOut = "";
     let tsErr = "";
-    let preLockSeen!: () => void;
-    const preLock = new Promise<void>((resolve) => {
-      preLockSeen = resolve;
+    let preLockResolve!: () => void;
+    let preLockReject!: (error: Error) => void;
+    let preLockDone = false;
+    const preLock = new Promise<void>((resolve, reject) => {
+      preLockResolve = () => {
+        if (!preLockDone) {
+          preLockDone = true;
+          clearTimeout(preLockTimer);
+          resolve();
+        }
+      };
+      preLockReject = (error) => {
+        if (!preLockDone) {
+          preLockDone = true;
+          clearTimeout(preLockTimer);
+          reject(error);
+        }
+      };
     });
+    const preLockTimer = setTimeout(
+      () => preLockReject(new Error(`PRE_LOCK timeout: ${tsErr}`)),
+      5000,
+    );
     tsProc.stdout.on("data", (chunk: Buffer) => {
       tsOut += chunk.toString("utf8");
-      if (tsOut.includes("PRE_LOCK\n")) preLockSeen();
+      if (tsOut.includes("PRE_LOCK\n")) preLockResolve();
     });
     tsProc.stderr.on("data", (chunk: Buffer) => {
       tsErr += chunk.toString("utf8");
     });
     const tsDone = new Promise<number | null>((resolve, reject) => {
-      tsProc.once("error", reject);
-      tsProc.once("close", resolve);
+      tsProc.once("error", (error) => {
+        preLockReject(error);
+        reject(error);
+      });
+      tsProc.once("close", (code) => {
+        preLockReject(new Error(`child exited before PRE_LOCK (${code}): ${tsErr}`));
+        resolve(code);
+      });
     });
 
-    await preLock;
-    // Give TS time to read the existing host-id and block on SQLITE_BUSY.
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    rmSync(hostIdFile);
-    writeFileSync(go, "");
+    try {
+      await preLock;
+      // Give TS time to read the existing host-id and block on SQLITE_BUSY.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      rmSync(hostIdFile);
+    } finally {
+      writeFileSync(go, "");
+    }
 
     assert.equal(await holderDone, 0);
     assert.equal(await tsDone, 0, tsErr);
