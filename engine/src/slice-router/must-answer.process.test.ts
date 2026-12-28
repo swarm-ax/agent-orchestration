@@ -132,7 +132,14 @@ function port(command: string, argv: string[]): SliceCResult {
     : within(SLICE_B_COMMANDS, command)
       ? dispatchSliceB
       : dispatchSliceC;
-  return guardDefer([command, ...argv], () => dispatch(command, argv, { cwd: work, route }));
+  // As in the CLI, the engine's process sits in the caller's directory.
+  const before = process.cwd();
+  process.chdir(work);
+  try {
+    return guardDefer([command, ...argv], () => dispatch(command, argv, { cwd: work, route }));
+  } finally {
+    process.chdir(before);
+  }
 }
 
 function python(command: string, argv: string[], freshHost: boolean): Run {

@@ -2129,7 +2129,7 @@
       "--resolves",
       "run-rev-1"
     ],
-    "expect": "deferred: post_cap_fix_review=once is not ported",
+    "expect": "handled: refusal",
     "stage": 4
   },
   {

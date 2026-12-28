@@ -3,7 +3,7 @@ import { helpText } from "../shared/help.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import { deferralReason } from "../shared/result.ts";
 import { deferCapFlags, nodeRoundCapPorts } from "./node-cap-ports.ts";
-import { Defer } from "./report-text.ts";
+import { anchorRepoDir, Defer } from "./report-text.ts";
 import { runReviewRoundBrief } from "./review-round-brief.ts";
 import {
   isReviewRoundForgeStateRefusal,
@@ -29,6 +29,8 @@ export function runReviewRoundCommand(
   const [out, err] = [[] as string[], [] as string[]];
   try {
     if (parsed.namespace.brief === true) return runReviewRoundBrief(parsed.namespace, ctx);
+    // The brief resolves its own root and names the directory as typed.
+    anchorRepoDir(parsed.namespace, ctx.cwd, ctx.home ?? ctx.env.HOME);
     deferCapFlags(parsed.namespace);
     let admission;
     try {

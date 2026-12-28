@@ -3,6 +3,8 @@
 // bare local label with no such evidence is admitted here. Every other shape stays Python's.
 import { pythonRegex } from "../../parity/regex.ts";
 import { repoKey, validRepoName, type Aliases } from "../landing/identity.ts";
+import { policyAtCommit } from "./policy-at-commit.ts";
+import type { Git } from "./refs.ts";
 
 interface Fields {
   get(key: string): unknown;
@@ -47,24 +49,64 @@ export function isolatedProject(row: Fields, label: string): string | undefined 
   return ownLocal(row, repo, label) ? repo : undefined;
 }
 
-/** Whether `other`, as `isolatedProject` read it, can be neither `repo` nor another name for it. */
-export function disjointFrom(other: string | undefined, repo: string, aliases: Aliases): boolean {
-  if (other === undefined) return false;
-  // Case is ignored on both sides of an alias, so a differently cased old name is not disjoint.
+const LOG = "--no-replace-objects log --all -m --root --no-textconv --format=%H%x20%P -GRepo-name";
+const POLICIES = [".agents/orchestration.md", "AGENTS.md"];
+const SPACE = pythonRegex(String.raw`\s+`);
+
+/** Every `Repo-name` the checkout's history declares, or undefined when it cannot be ruled out. */
+export function declaredNames(root: string, git: Git): readonly string[] | undefined {
+  const shallow = git(["rev-parse", "--is-shallow-repository"]);
+  const log = git([...LOG.split(" "), "HEAD", "--", ...POLICIES]);
+  if (shallow.code !== 0 || shallow.text.trim() !== "false" || log.code !== 0) return undefined;
+  const names: string[] = [];
+  try {
+    for (const commit of new Set(["HEAD", ...log.text.split(SPACE)])) {
+      if (commit === "") continue;
+      const policy = policyAtCommit(root, commit, git);
+      if (policy.errors.length > 0) return undefined;
+      const name = policy.fields.get("Repo-name");
+      if (name !== undefined) names.push(name);
+    }
+  } catch {
+    return undefined;
+  }
+  return names;
+}
+
+export type History = () => readonly string[] | undefined;
+
+/** Folds case and aliases, so a differently cased old name is not another project. */
+function projectName(aliases: Aliases): (value: string) => string {
   const folded = new Map<string, string>();
   for (const old of aliases.keys())
     folded.set(old.toLowerCase(), (aliases.get(old) ?? old).toLowerCase());
-  const name = (value: string) => {
+  return (value) => {
     const key = repoKey(value).toLowerCase();
     return folded.get(key) ?? key;
   };
-  return name(other) !== name(repo);
+}
+
+/**
+ * Whether `other`, as `isolatedProject` read it, can be neither `repo` nor another name for it,
+ * now or in the checkout's history: a renamed checkout keeps its rows under the old name.
+ */
+export function disjointFrom(
+  other: string | undefined,
+  repo: string,
+  aliases: Aliases,
+  history: History,
+): boolean {
+  if (other === undefined) return false;
+  const name = projectName(aliases);
+  if (name(other) === name(repo)) return false;
+  const declared = history();
+  return declared !== undefined && declared.every((past) => name(past) !== name(other));
 }
 
 /** The projects with a row under the requested label, and whether all but `repo`'s can be left out. */
 export interface SameRefProjects {
   readonly add: (row: Fields, project: string | null) => void;
-  readonly onlyDisjoint: (repo: string) => boolean;
+  readonly onlyDisjoint: (repo: string, history: History) => boolean;
 }
 
 export function sameRefProjects(label: string, aliases: Aliases): SameRefProjects {
@@ -76,9 +118,12 @@ export function sameRefProjects(label: string, aliases: Aliases): SameRefProject
       projects.add(project);
       if (isolatedProject(row, label) === undefined) tied.add(project);
     },
-    onlyDisjoint(repo: string): boolean {
+    onlyDisjoint(repo: string, history: History): boolean {
       for (const other of projects)
-        if (other !== repo && (tied.has(other) || !disjointFrom(other ?? undefined, repo, aliases)))
+        if (
+          other !== repo &&
+          (tied.has(other) || !disjointFrom(other ?? undefined, repo, aliases, history))
+        )
           return false;
       return true;
     },

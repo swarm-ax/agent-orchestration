@@ -25,8 +25,6 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
   const selected = h.named(a.selection) !== undefined;
   // A selected round logs the identity established by the binding check.
   let boundRepo: string | undefined;
-  // `--repo-dir` is relative to the caller's directory, which need not be this process's.
-  const at = (root: string) => resolve(cwd, root);
   const ledgerFor = (ap: string) => join(dirname(resolve(cwd, ap)), "ledger.jsonl");
   const explicitAssets = h.named(a.assets);
   const ap = () => explicitAssets ?? assetsPath(env, env.HOME ?? "");
@@ -49,11 +47,10 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
         ? boundRepo
         : h.wrapDefer(
             () =>
-              admission?.heldRepo ??
-              ad.repoOf(h.named(a.repo) ?? "", { cwd: at(root), env }, alias(s)),
+              admission?.heldRepo ?? ad.repoOf(h.named(a.repo) ?? "", { cwd: root, env }, alias(s)),
           ),
     checkoutRepo: (root, s) =>
-      selected ? boundRepo : h.wrapDefer(() => ad.repoOf("", { cwd: at(root), env }, alias(s))),
+      selected ? boundRepo : h.wrapDefer(() => ad.repoOf("", { cwd: root, env }, alias(s))),
     admissionHold: (repo, path) => {
       if (admission) return admission.admissionHold(repo);
       const raw = h.isStr(a.ref) ? a.ref : "";
@@ -78,7 +75,11 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
           const rRepo = row.get("repo");
           if (!h.isStr(rRepo) || repoOf(rRepo) !== repo) {
             const other = ad.isolatedProject(row, raw);
-            if (ad.disjointFrom(other, repo, io.repoAliases(last.map))) continue;
+            const names = () => {
+              const root = resolve(cwd, h.named(a.repo_dir) ?? ".");
+              return ad.declaredNames(root, io.checkoutGit({ cwd: root, env }));
+            };
+            if (ad.disjointFrom(other, repo, io.repoAliases(last.map), names)) continue;
             h.defer("cross-project ref requires Python admission");
           }
           const id = row.get("ref_identity");
