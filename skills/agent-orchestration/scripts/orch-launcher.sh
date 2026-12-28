@@ -1,5 +1,6 @@
 tell() {
   if [ -n "${node_need:-}" ]; then
+    # shellcheck disable=SC2154 # The entry point supplies scripts.
     printf 'action: %s; %s. Run sh "%s/orch" install on a connected host or follow references/no-python.md\n' "$1" "$node_need" "$scripts" >&2
   else
     printf 'action: %s. Run sh "%s/orch" install on a connected host or follow references/no-python.md\n' "$1" "$scripts" >&2
@@ -30,7 +31,10 @@ outcome() {
   [ -n "$target" ] || return 0
   # The record is about the native engine: `board` accepts no other target.
   [ "$target" != node-bundle ] || signed_row "$host" && [ "$target" != node-bundle ] || return 0
-  stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) && health=$(mktemp "$cache/orch.tmp.XXXXXXXX") || return 0
+  stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 0
+  # shellcheck disable=SC2154 # The entry point supplies cache.
+  health=$(mktemp "$cache/orch.tmp.XXXXXXXX") || return 0
+  # shellcheck disable=SC2015 # Either the health record write or its publication can fail.
   printf '{"schema":1,"status":"%s","engine":"%s","reason":%s,"version":"%s","target":"%s","sha256":"%s","updated_at":"%s"}\n' \
     "$1" "$2" "$3" "$version" "$target" "$sha" "$stamp" >"$health" && mv -f "$health" "$cache/native.health.json" ||
     rm -f "$health"
@@ -50,7 +54,7 @@ due() {
 }
 
 read_assets_runtime() {
-  choice= engine_pin= what= edit='Make it a readable file' setting=preferences.runtime.engine_install
+  choice='' engine_pin='' what='' edit='Make it a readable file' setting=preferences.runtime.engine_install
   assets=${AGENT_ORCHESTRATION_ASSETS:-${HOME:+$HOME/.config/agent-orchestration/assets.yaml}}
   if [ -z "$assets" ]; then what=assets.yaml edit='Set HOME or AGENT_ORCHESTRATION_ASSETS'; return 1; fi
   [ -e "$assets" ] || [ -h "$assets" ] || return 0
@@ -67,7 +71,7 @@ read_assets_runtime() {
   # a pattern over a long line takes quadratic time.
   ascii=' !"#$%&'\''()*+,./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~-'
   case $- in *f*) glob= ;; *) glob=1; set -f ;; esac
-  seen= bad= IFS='
+  seen='' bad='' IFS='
 '
   for line in $lines; do
     text=${line#*:}
@@ -112,7 +116,7 @@ read_assets_runtime() {
 # `engine: python` forbids it; so does any line naming either word that is not
 # such a plain line or a comment, which sets what and edit for `check`.
 wanted() {
-  choice= engine_pin= what= edit='Make it a readable file' setting=preferences.runtime.engine_install
+  choice='' engine_pin='' what='' edit='Make it a readable file' setting=preferences.runtime.engine_install
   case ${AO_ENGINE_INSTALL:-} in
     auto) return 0 ;;
     ask|off) choice=$AO_ENGINE_INSTALL setting=AO_ENGINE_INSTALL; return 1 ;;
@@ -145,7 +149,7 @@ signed_bundle() {
 # linking node:sqlite with an unclear error. AO_NODE overrides node when it is
 # an absolute path to a usable executable; otherwise it is ignored.
 node_ok() {
-  node_bin= node_ver= node_need=
+  node_bin='' node_ver='' node_need=''
   has_bundle && node_26
 }
 
@@ -154,7 +158,7 @@ node_26() {
 }
 
 node_at_least() {
-  node_bin= node_ver= node_need= node_reason=
+  node_bin='' node_ver='' node_need='' node_reason=''
   if [ -n "${AO_NODE:-}" ]; then
     case $AO_NODE in /*) if usable "$AO_NODE"; then node_bin=$AO_NODE; fi ;; esac
   fi
@@ -195,6 +199,7 @@ run_node_exec() {
   export _AO_NODE_REASON="$1"
   [ "$1" != disabled ] || unset AO_NATIVE
   shift
+  # shellcheck disable=SC2154 # The entry point supplies root.
   if [ -f "$root/engine/bridge.py" ] || [ -f "$root/engine/src/cli.ts" ]; then
     AO_ENGINE_DIR=$root/engine
     export AO_ENGINE_DIR
@@ -271,7 +276,11 @@ try_node_miss() {
 # reports the missing engine, as the one that removes .told reports a failure.
 # It prepares the cache folders as an install would.
 asked() {
-  [ ! -e "${pending:-$entry}/.asked" ] && (umask 077; install=true probe=false; safe_install_cache && set -C && : >"${pending:-$entry}/.asked") 2>/dev/null
+  [ ! -e "${pending:-$entry}/.asked" ] && (umask 077; prepare_asked && set -C && : >"${pending:-$entry}/.asked") 2>/dev/null
+}
+
+prepare_asked() {
+  install=true probe=false safe_install_cache
 }
 
 # A miss: start one detached install and let the fallback answer at once. No
@@ -426,9 +435,10 @@ wait_install() {
 # existing entries. The cache itself and everything below must be ours.
 trusted() {
   [ ! -h "$1" ] || return 1
+  # shellcheck disable=SC2154 # The entry point supplies os.
   case $os in
     Darwin) info=$(stat -f '%u %Lp' "$1") || return 1 ;;
-    *) info=$(stat -c '%u %a' "$1") || return 1 ;;
+    *) info=$(stat -c '%u %a' "$1") || return 1 ;; # portable-shell: GNU stat branch
   esac
   permissions "$1" "$2" "${info% *}" "${info#* }"
 }
@@ -452,6 +462,7 @@ permissions() {
 # is named agent-orchestration or lies below one. A parent such as ~/.cache, a
 # link or another owner's folder is still refused, and the binary is hashed again.
 private() {
+  # shellcheck disable=SC3067 # Supported launcher shells implement test -O.
   { [ "$install" = true ] || "$probe"; } && [ ! -h "$1" ] && [ -O "$1" ] || return 1
   case $1 in */agent-orchestration|*/agent-orchestration/*) "$probe" || chmod go-w "$1" 2>/dev/null ;; *) return 1 ;; esac
 }
@@ -505,8 +516,8 @@ metadata() {
   case $os in
     Darwin) stat -f '%u %Lp %d %i %z %Fm %Fc' "$@" ;;
     *) fmt='%u %a %d %i %s %y %z'
-       if command -v busybox >/dev/null; then TZ=UTC0 exec busybox stat -c "$fmt" "$@"
-       else TZ=UTC0 exec stat -c "$fmt" "$@"; fi ;;
+       if command -v busybox >/dev/null; then TZ=UTC0 exec busybox stat -c "$fmt" "$@" # portable-shell: GNU stat branch
+       else TZ=UTC0 exec stat -c "$fmt" "$@"; fi ;; # portable-shell: GNU stat branch
   esac
 }
 
@@ -522,6 +533,7 @@ verified() {
     set -- "$@" "$dir"
     dir=${dir%/*}
   done
+  # shellcheck disable=SC3067 # Supported launcher shells implement test -O.
   [ -O "$marker" ] || return 1
   rows=$(metadata "$@") || return 1
   uid=${rows%% *}
@@ -543,12 +555,16 @@ verified() {
   IFS= read -r actual <"$marker" && [ "$actual" = "$expected" ]
 }
 
-digest_ok() {
+portable_sha256() {
   if command -v sha256sum >/dev/null; then
-    sum=$(sha256sum <"$1") || return 1
+    sha256sum
   else
-    sum=$(shasum -a 256 <"$1") || return 1
+    shasum -a 256
   fi
+}
+
+digest_ok() {
+  sum=$(portable_sha256 <"$1") || return 1
   [ "${sum%% *}" = "$sha" ] || return 1
   [ -z "$bytes" ] || [ "$(($(wc -c <"$1")))" -eq "$bytes" ]
 }
@@ -564,10 +580,11 @@ publish_pin() {
 
   # Two installers can both decide to rename. If a late marker describes
   # a displaced inode, refresh it from the installed file without downloading.
-  for publication in 1 2 3 4; do
+  for _publication in 1 2 3 4; do
     usable "$native" && trusted "$native" private || return 1
     identity=$(metadata "$native") && digest_ok "$native" || return 1
     tmp=$(mktemp "$entry/.verified.XXXXXXXX") || manual 'cannot create marker' sandbox
+    # shellcheck disable=SC2015 # Any marker write or publication failure needs the same diagnostic.
     printf '%s %s\n' "$sha" "$identity" >"$tmp" && [ ! -d "$marker" ] &&
       mv -f "$tmp" "$marker" || manual 'cannot publish marker' sandbox
     verified && return 0
@@ -617,8 +634,10 @@ fetch_pin() {
     tmp=$tmp.mjs
     mv -f "$staged" "$tmp" || { rm -f "$staged"; manual 'cannot stage the Node bundle' sandbox; }
   fi
+  # shellcheck disable=SC2015 # Both preparation and the self-check must succeed.
   chmod 700 "$tmp" && self_check "$tmp" >/dev/null || manual 'engine self-check failed' skew
   check_sources "$tmp"
+  # shellcheck disable=SC2015 # Both verification and publication must succeed.
   digest_ok "$tmp" && publish_pin || manual 'cannot publish the verified engine' sandbox
 }
 
@@ -655,7 +674,7 @@ take_install_lock() {
   token=$$.$suffix
   trap 'if [ -n "$tmp" ]; then rm -f "$tmp"; fi; if "$held"; then lock_release; fi' EXIT
   trap 'exit 1' HUP INT TERM
-  for attempt in 1 2 3 4; do
+  for _attempt in 1 2 3 4; do
     if lock_create || lock_takeover; then held=true; break; fi
     ! "$background" || exit 0  # a second background caller leaves at once
     sleep 1
@@ -682,10 +701,12 @@ install_pin() {
     signed_row "$host"
   fi
   node_need=
+  # shellcheck disable=SC2015 # Either the allocation or write can fail.
   record=$(mktemp "$entry/skill.XXXXXXXX") && printf '%s\n' "${scripts%/*}" >"$record" ||
     manual 'cannot record the requesting skill folder' sandbox
   # Last, so that a failed install keeps the signed engine in use before it.
   if [ -n "$source_hash" ]; then
+    # shellcheck disable=SC2015 # Any allocation, write, or publication failure needs the same diagnostic.
     tmp=$(mktemp "$cache/orch.tmp.XXXXXXXX") &&
       printf '%s\n' "$answer" | while read -r row; do printf '%s\n' "${row% *}"; done >"$tmp" &&
       [ ! -d "$cache/identity-$id" ] && mv -f "$tmp" "$cache/identity-$id" || manual 'cannot record the signed engine' sandbox
@@ -706,18 +727,19 @@ skill_identity() {
       printf '%s\n' "$skill_version"
       [ -h engine-changes ] || for file in engine-changes/*; do
         name=${file#*/}
-        # The sh of macOS (bash 3.2) ends this substitution at an unpaired parenthesis.
+        # On macOS, bash 3.2 ends this substitution at an unpaired parenthesis.
         case $name in (*[!0-9a-f]*) continue ;; esac
         [ "${#name}" -ge 12 ] && [ "${#name}" -le 64 ] || continue
         [ -f "$file" ] && [ ! -h "$file" ] && [ ! -s "$file" ] || continue
         printf '%s\n' "$name"
       done | LC_ALL=C sort
-    } | if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi
+    } | portable_sha256
   ) && id=${id%% *} && [ "${#id}" = 64 ]
 }
 
 # Set answer from the record of this folder, which holds no sizes.
 read_record() {
+  # shellcheck disable=SC3067 # Supported launcher shells implement test -O.
   skill_identity && [ -f "$cache/identity-$id" ] && [ ! -h "$cache/identity-$id" ] &&
     [ -O "$cache/identity-$id" ] && answer=$(cat "$cache/identity-$id")
 }
@@ -819,6 +841,7 @@ signed_engine() {
     printf 'orch: no signed engine for this skill folder; using engine.txt\n' >&2
     return 0
   fi
+  # shellcheck disable=SC2015 # Either a failed lookup or an invalid row requires the same diagnostic.
   [ "$resolved" = 0 ] && signed_row "$host" || manual 'the signed engine answer for this skill folder was rejected'
   pending=$cache/signed/$id
   safe_cache 2>/dev/null || manual "${problem:-choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks}"
@@ -896,7 +919,7 @@ skill_dispatch() {
   skill=${scripts%/*}
   install=false
   bundle=
-  source_hash= bytes= pending= entry= native= target=
+  source_hash='' bytes='' pending='' entry='' native='' target=''
   if [ -n "${1:-}" ] && [ -n "$ENGINE_ONLY" ]; then
     case $1 in *' '*) ;; *) case " $ENGINE_ONLY " in *" $1 "*) engine_only=true ;; esac ;; esac
   fi
@@ -908,6 +931,7 @@ skill_dispatch() {
     what=
     if [ "${AO_ENGINE:-}" = python ] || python_pinned; then engine_only_fail pin; fi
   fi
+  # shellcheck disable=SC2154 # The entry point supplies platform.
   arch=${platform#* }
   host=
   case "$os-$arch" in
