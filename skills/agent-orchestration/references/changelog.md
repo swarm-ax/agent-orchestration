@@ -1,5 +1,37 @@
 # Orchestrator changelog
 
+## 0.148.0
+
+- Verify canonical GitHub pull request references against checkout remotes before recording review rounds. Recheck inputs before writing and leave conflicting identities to Python (Part of #617).
+- Keep fast Python fallbacks independent of slow daemon batch members in the internal TypeScript backend. Preserve per-call working directories and recover lost query replies locally without repeating uncertain mutations. Python remains the default.
+- Set `AO_DAEMON_BACKEND=ts` when starting the Node CLI with `daemon --foreground` to run eligible requests in TypeScript. Python remains the default and handles durable mode and deferred requests.
+- Set `AO_ENGINE=ts` for the Node CLI to run eligible `pipe` and `pipe batch` steps in TypeScript. Python remains the default and handles keyed steps, forced color output and explicit deferrals. Python pins in `preferences.runtime.engine` and `preferences.runtime.slice_overrides` take precedence. Set `AO_ENGINE=python` to switch back.
+- Preserve Python's exit code and argparse output for unknown commands in the internal TypeScript pipe runner. Public pipe commands continue to use Python.
+- Preserve JSON-RPC Invalid Request errors with a null ID when daemon requests have malformed headers. A lost reply after a valid mutation on the internal TypeScript backend still prevents automatic retry.
+- Answer board natively when backlog events are dated after the report time (Part of #618).
+- Handle cross-repository dispatch shadows that inspect Git objects by rebuilding the decision under the reviews lock, preserving Python parity when object reads cannot be journaled (Part of #618).
+- Handle additional deterministic repository policy fields in the native dispatch and policy paths (Part of #618).
+- Answer model history with readable assets and no statistical or capability evidence in the TypeScript engine, including event-only ledgers with caching disabled. Explicit `--now` enables byte-identical JSON. The engine leaves evidence replay and cache updates to Python (Part of #618).
+- Keep reviewer and implementer selection in the TypeScript engine when plain foreign work cannot affect the cap advisory. Honor saved cap decisions for a verified pull request, including its cleaned ref and equivalent adapter proof, with Python's decision ordering and action text (Part of #618).
+- Answer reviewer `select` natively with shell-quoted `Retro land` commands and committed `High risk` activation classes, leading-dot globs and simple character classes (Part of #618).
+- Accept UTF-8 labels in capabilities discovery files on the read-only native select path when identifiers remain ASCII (Part of #618).
+- Recover truncated Antigravity PostToolUse discovery results when the event uses `transcript_full.jsonl` (Part of #618).
+- Document how to dispatch ready independent work during external waits and record prerequisites under `After` (Part of #2436).
+- Pin the verified engine 0.147.2 binaries and Node 26 bundle.
+- Answer supported inline `check --available` calls in the TypeScript and native engines.
+- Let supported dispatch checks proceed past unrelated paused plans while deferring ambiguous pause states.
+- Handle resumed dispatch checks with matching or unverified settings in the native engine.
+- Allow supported final-review dispatches when the target policy safely disables correction or has a satisfied skill requirement.
+- Resolve global provider aliases in native landing and review checks, including emergency approvals for a shared provider pool.
+- TypeScript selection groups and truncates candidate notes and orchestrator ladder notes the same way as Python.
+- Resolve harness-scoped provider aliases when recording provider status in the native engine.
+- Extend native `select` to handle ordinary `--fallback` and `--below-tier` requests when the chosen route does not use those policies, `--fail-on-low` when all pools are healthy and there is no ranking history, and `--full` on argument refusals with plain assets. Handle early `--override` and `--reason` refusals for inline discovery. Python still owns override receipts, detailed rankings, and unsupported argument forms (Part of #618).
+- Handle pinned post-cap correction reservations natively in the TypeScript engine with an all-5-`scope`-events guard (`implementation`, `review-round`, `select`, `complete`, `self-review`) that defers before output, write, or lock creation whenever a foreign unverified scope row requires a `scope` `ref_shadow` mark (Closes #2419, part of #618, refs #2233).
+- Resolve read-only select review ranges (`HEAD`, uppercase full SHAs, implicit ordinary endpoints, and compatible `--plan` flags) and harness-scoped target `Review-options.by_harness` in the TypeScript engine, leaving post-cap correction reservation writes with Python (Part of #618, refs #2419, #2233).
+- Answer `history --role implementer --by model,effort` in the TypeScript engine on supported ledgers.
+- Report the missing reviewer run ID in the native engine when `review-round` receives only a reference and `--forge-state`.
+- Answer plain `review-round --ref REF --text-only` inspections in the native engine.
+
 ## 0.147.2
 
 - Add the daemon worker-lifecycle core for TypeScript and Python fallback source watching, startup watch cleanup, interpreter identity checks, and bounded worker reuse (including worker cap 1) while preserving the default Python daemon behavior.
