@@ -1,0 +1,72 @@
+name: Engine release retention dry run
+"on":
+  schedule: [{ cron: "17 4 * * *" }]
+  workflow_dispatch: {}
+
+permissions: { contents: read }
+
+jobs:
+  plan:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: engine/package.json
+      - run: bash scripts/worktree-setup.sh
+      - name: Plan retention and report candidates
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          work=$(mktemp -d "$RUNNER_TEMP/engine-retention.XXXXXX")
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --method GET |
+            jq -se 'if length > 0 and all(.[]; type == "array") then add else error("Invalid release pages") end' > "$work/pages.json"
+
+          latest=
+          if gh api "repos/$GITHUB_REPOSITORY/releases/latest" --method GET > "$work/latest.json" 2> "$work/latest.err"; then
+            latest=$(jq -er '.tag_name | select(type == "string" and length > 0)' "$work/latest.json")
+          elif ! grep -qE '^gh: .* \(HTTP 404\)$' "$work/latest.err"; then
+            cat "$work/latest.err" >&2
+            exit 1
+          fi
+
+          jq --arg latest "$latest" '
+            if $latest != "" and (any(.[]; .tag_name == $latest) | not) then error("Latest release missing from list") else
+              map({
+                tag: .tag_name, publishedAt: (if .published_at == null then "" else .published_at end),
+                draft, prerelease, isLatest: (.tag_name == $latest), targetCommitish: .target_commitish
+              })
+            end
+          ' "$work/pages.json" > "$work/releases.json"
+
+          jq '[.[] | select(.tag_name | test("^(v|engine-v)"))]' "$work/pages.json" > "$work/versions.json"
+          jq -r '.[] | select(.draft == false) | .tag_name' "$work/versions.json" > "$work/version-tags"
+          {
+            git rev-parse HEAD
+            jq -r '.[] | .tag_name, .target_commitish' "$work/versions.json"
+            while IFS= read -r tag; do
+              git rev-parse --verify --end-of-options "refs/tags/$tag^{commit}"
+            done < "$work/version-tags"
+          } > "$work/commits"
+          jq -Rn '[inputs]' < "$work/commits" > "$work/commits.json"
+
+          node engine/tooling/release/retention.ts --releases "$work/releases.json" \
+            --protected-commits "$work/commits.json" --keep-recent 30 --min-age-days 14 > "$work/plan.json"
+
+          {
+            echo '### Engine release retention dry run'
+            jq -r '
+              .summary | "Total: \(.total) · Kept: \(.kept) · Deletion candidates: \(.deleted)"
+            ' "$work/plan.json"
+            jq -r '.delete[:10][] | "- `\(.tag)`"' "$work/plan.json"
+          } >> "$GITHUB_STEP_SUMMARY"
