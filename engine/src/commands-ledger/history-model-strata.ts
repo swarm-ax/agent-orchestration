@@ -1,7 +1,8 @@
 // The text of `history --models` for one shape of evidence: attempts that finished without a stated
 // review, so Python's sequential cells stay empty (`_summary`, `_history_line` in
 // orch_model_views.py, `model_lineage_lines` in orch_calibration_report.py). Anything that would
-// feed a detector, an event, a capability advisory or usage telemetry defers before any output.
+// feed a detector, an event, a capability advisory or usage telemetry defers before any output, and
+// so do implementer reviews, reverts of a qualified attempt and censored wall times.
 // Python's model caches are neither read nor written: a live query recomputes their result.
 import { ledgerLines } from "../commands/ledger/reader.ts";
 import { parseEntryLine } from "../host/ledger.ts";
@@ -13,6 +14,7 @@ import {
   joinAttempts,
   outcomeTime,
   quality,
+  text as field,
   VERSION_WEIGHT,
   type Attempt,
   type Row,
@@ -69,10 +71,7 @@ function score(value: number): string {
   return Math.abs(value) < 1e6 ? String(value) : deferNow("model caches need Python");
 }
 
-/**
- * `kaplan_meier_median` with nothing censored: the lower median. A stalled attempt is severe, so
- * the view that holds one has already deferred.
- */
+/** `kaplan_meier_median` with nothing censored: the lower median. `measure` defers on a stall. */
 function median(measured: readonly Measured[]): number | null {
   const times = measured
     .flatMap(({ seconds }) => (seconds === null ? [] : [seconds]))
@@ -99,6 +98,8 @@ function measure(
     const epoch = epochOf(models.get(model)?.get("prior_epoch"));
     if (epoch !== undefined && epoch <= now && (attempt.versionAt ?? start ?? finish) < epoch)
       continue;
+    // Python censors a stall even when its tier leaves it out of the sequential cells.
+    if (attempt.closeReason === "stall") deferNow("censored wall time needs Python");
     const key = [model, effort, complexity, risk, provider];
     const group = groups.get(JSON.stringify(key)) ?? { key, measured: [] };
     groups.set(JSON.stringify(key), group);
@@ -253,6 +254,9 @@ function refuseUnported(path: string, now: number): void {
     if (row === undefined) continue;
     const event = typeof row.event === "string" ? row.event : "";
     if (EVENTS.has(event)) deferNow("model caches need Python");
+    // The join reads every review that names an implementer, whatever its scope, result or attempt.
+    if (event === "review-round" && field(row, "implementer") !== null)
+      deferNow("review evidence needs Python");
     if (event === "usage" && typeof row.run_key === "string" && RUN_KEY.test(row.run_key))
       deferNow("model caches need Python");
     if (event === "dispatch-check" || event === "failure" || event === "friction")
@@ -275,11 +279,11 @@ export function modelStrata(input: LedgerEnv, ledger: string): string[] {
   const sequential = dataset.samples.some(([sample, reverted]) => {
     const qualified = [sample.model, sample.effort, sample.complexity, sample.risk].every(Boolean);
     const severe = reverted !== null && reverted <= now;
+    // A revert makes an attempt severe whatever its own state, as `_sequential_observations` reads it.
     return (
       qualified &&
       sample.observed <= now &&
-      sample.state !== null &&
-      (sample.softValue === null || severe)
+      (severe || (sample.state !== null && sample.softValue === null))
     );
   });
   if (sequential || dataset.snapshots.length > 0) deferNow("model caches need Python");

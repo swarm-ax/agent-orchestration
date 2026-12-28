@@ -46,9 +46,10 @@ const attempt = (
   model: string,
   minutes: number,
   extra: Record<string, unknown> = {},
+  risk = "low",
 ): string => {
   const rung = { repo: "orchard", ref, run_id: ref, provider: "claude", model, effort: "high" };
-  const tier = { role: "implementer", complexity: "standard", risk: "low" };
+  const tier = { role: "implementer", complexity: "standard", risk };
   return (
     line({ ts: stamp(20), event: "select", ...rung, ...tier }) +
     line({ ts: stamp(20, minutes), event: "complete", ...rung, ...tier, outcome: "ok", ...extra })
@@ -64,6 +65,30 @@ const LINEAGE = `models:
     family: anthropic
     replaces: claude-opus-5-5
 `;
+const NO_SOFT_WEIGHT = `${FOLLOWUPS}preferences:
+  selection:
+    calibration_unreviewed_ok_weight: 0
+`;
+const revert = (ref: string): string =>
+  line({ ts: stamp(19), event: "revert", repo: "orchard", ref });
+/** A `review-round` of attempt `ref`. */
+const review = (ref: string, extra: Record<string, unknown>): string =>
+  line({
+    ts: stamp(19),
+    event: "review-round",
+    repo: "orchard",
+    ref,
+    run_id: `review-${ref}`,
+    head: "abc1234",
+    implementer: "claude-opus-5-5",
+    implementer_run: ref,
+    implementer_effort: "high",
+    complexity: "standard",
+    risk: "low",
+    ...extra,
+  });
+/** An attempt nothing has finished. */
+const open = (ref: string): string => attempt(ref, "claude-opus-5-5", 2).split("\n")[0] + "\n";
 
 await testHistory(
   [
@@ -81,6 +106,11 @@ await testHistory(
           attempt("e", "unlisted-model", 1),
         { "catalog.local.yaml": LINEAGE },
       ),
+    ],
+    [
+      "models beside a review that names no implementer",
+      ["--models"],
+      strata(one + review("a", { implementer: undefined, result: "clean" })),
     ],
     ["models", ["--models"], {}],
     ["models with assets", ["--models"], { home: { "assets.yaml": FOLLOWUPS } }],
@@ -101,6 +131,31 @@ await testHistory(
       "models with a failed attempt",
       ["--models"],
       strata(attempt("a", "claude-opus-5-5", 2, { outcome: "failed" })),
+    ],
+    [
+      "models with a reverted high-risk ok",
+      ["--models"],
+      strata(attempt("a", "claude-opus-5-5", 2, {}, "high") + revert("a")),
+    ],
+    [
+      "models with a reverted ok of no soft weight",
+      ["--models"],
+      strata(one + revert("a"), { "assets.yaml": NO_SOFT_WEIGHT }),
+    ],
+    [
+      "models with a range-diff review",
+      ["--models"],
+      strata(one + review("a", { result: "clean", scope: "range-diff" })),
+    ],
+    [
+      "models with findings on an open attempt",
+      ["--models"],
+      strata(open("a") + review("a", { result: "findings" })),
+    ],
+    [
+      "models with a stall of an unsupported risk",
+      ["--models"],
+      strata(attempt("a", "claude-opus-5-5", 5, { outcome: "stall" }, "critical")),
     ],
     [
       "models with a model event",
