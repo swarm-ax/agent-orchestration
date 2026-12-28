@@ -233,6 +233,20 @@ function requirePlainGitEnv(vars: Readonly<Record<string, string | undefined>>):
       defer("relative Git selectors need Python");
 }
 
+function watchCheckout(
+  { row, journal }: ScopeReceipt,
+  env: ScopeEnv,
+  vars: Readonly<Record<string, string | undefined>>,
+): void {
+  const watch = (into: ReadJournal): void => watchDispatchGit(into, env.cwd, env.repoRoot, vars);
+  if (row.role === "orchestrator") return watch(journal ?? defer("no read journal"));
+  try {
+    if (journal !== undefined) watch(journal);
+  } catch {
+    return;
+  }
+}
+
 function checkShorthandScope(
   ref: string,
   accepted: ScopeReceipt,
@@ -250,8 +264,7 @@ function checkShorthandScope(
     defer("checkout path needs Python");
   const where = { cwd: env.cwd, env: vars };
   const top = toplevel(where);
-  if (row.role === "orchestrator" || top !== undefined)
-    watchDispatchGit(accepted.journal ?? defer("no read journal"), env.cwd, env.repoRoot, vars);
+  watchCheckout(accepted, env, vars);
   if (
     realpathSync.native(top ?? resolve(env.cwd)) !==
     realpathSync.native(resolve(env.cwd, env.repoRoot))
