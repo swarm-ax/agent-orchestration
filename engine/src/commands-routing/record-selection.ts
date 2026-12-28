@@ -35,9 +35,10 @@ function write(
   if ((call.repoDir ?? "") !== "") requireRoot(where);
   const named = repoNamer(host.assets, where);
   if (env.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");
-  // record_floor only applies to reviewers. An unbound implementer still passes its gate.
-  if (call.trackedImplementer && runId === undefined) {
-    const pass = planGate(host, call.ref, named(""));
+  const ledger = ledgerOf(host);
+  // record_floor only applies to reviewers. Other roles still pass their gate.
+  if ((call.trackedImplementer || call.orchestrator) && runId === undefined) {
+    const pass = planGate(host, call.ref, named(""), call.orchestrator);
     if (!host.journal.verify()) deferNow("implementer selection inputs changed");
     return recordedOutcome(pick.action, pass());
   }
@@ -45,7 +46,6 @@ function write(
   const identity = identityOf(call.ref, repo, host.assets, { ...env, cwd: where.cwd });
   const now = localStamp(new Date(host.now.ms));
   const stamp = { now, repo, identity, shadowed: pick.shadowed === true };
-  const ledger = ledgerOf(host);
   const gatesIndex = requireNoPendingGate(host.journal, ledger, call.ref, () => named(""));
   const row =
     runId === undefined
@@ -53,15 +53,16 @@ function write(
       : receiptRow(call, pick, stamp, { run: runId, rubric });
   const assetsPath = resolve(env.cwd, env.assetsPath);
   const { assets, journal } = host;
-  const runIds = [...(c?.observedRuns ?? []), ...(runId === undefined ? [] : [runId])];
-  const invalidates = selectInvalidates({
-    ...c,
-    repo,
-    rawRepo: call.repo,
-    ref: call.ref,
-    assets,
-    runIds,
-  });
+  const invalidates = call.orchestrator
+    ? undefined
+    : selectInvalidates({
+        ...c,
+        repo,
+        rawRepo: call.repo,
+        ref: call.ref,
+        assets,
+        runIds: observed(c, runId),
+      });
   const companion = reservationRow(call, stamp, runId);
   const target = {
     companion,
@@ -74,11 +75,18 @@ function write(
     invalidates,
     hooks: env.selectHooks,
     attempt: c?.attempt,
+    wholeSnapshot: call.orchestrator,
   };
   const action = runId === undefined ? pick.action : boundAction(pick.action, runId, call);
   const written = append(target, row, runId);
   if (!written.ok) return { action: "restore ledger access and rerun select", failed: true };
   return recordedOutcome(action, written.gateWarning);
+}
+
+function observed(context: SelectTailContext | undefined, run: string | undefined): string[] {
+  const runs = [...(context?.observedRuns ?? [])];
+  if (run !== undefined) runs.push(run);
+  return runs;
 }
 
 /** Python acquires `.reviews.lock.sqlite` before `_selection_hold` whenever `--ref` and `--run-id` are set. */

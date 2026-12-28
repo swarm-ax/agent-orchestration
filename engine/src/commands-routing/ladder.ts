@@ -86,7 +86,7 @@ export function buildLadder(
   ignored: readonly string[] = [],
   deferRef?: string,
   select?: { host: SelectHost; harness: string; current?: Current | undefined },
-): { lines: string[]; act: string } {
+): { lines: string[]; act: string; rungs: Rung[] } {
   const tier = TIERS[Number(coordination)] ?? deferNow("coordination");
   const start = pickable(scan);
   const same = sameProvider(scan.rows, start);
@@ -117,5 +117,9 @@ export function buildLadder(
           ? `; ask the user before the phase-boundary provider switch to ${ref(other.rung)}`
           : "");
   const act = `launch the orchestrator on ${dispatchRef(start)}; ${body}; log it with --role orchestrator --rubric <rubric>`;
-  return { lines: [...lines, ...(scan.advice ?? []), ...notes], act };
+  return {
+    lines: [...lines, ...(scan.advice ?? []), ...notes],
+    act,
+    rungs: other.rung === undefined ? same : [...same, other.rung],
+  };
 }

@@ -159,7 +159,7 @@
       "--ref",
       "orchestrator-self-t-1"
     ],
-    "expect": "deferred: --ref needs Python",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -176,7 +176,7 @@
       "--run-id",
       "auto"
     ],
-    "expect": "deferred: --ref needs Python",
+    "expect": "handled",
     "stage": 3
   },
   {

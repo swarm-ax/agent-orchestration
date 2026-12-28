@@ -44,7 +44,7 @@ import {
   type RoutingEnv,
   type RoutingResult,
 } from "./types.ts";
-import { selectLadder, selectRanked } from "./untracked.ts";
+import { selectLadder, selectOrchestratorRef, selectRanked, SELF_REF } from "./untracked.ts";
 
 export const NO_OFFERS = action("discover a model in a pool exposed by this harness and rerun");
 
@@ -294,6 +294,14 @@ function evaluateSelection(
   env: RoutingEnv,
 ): RoutingResult {
   const { pairs } = resolved;
+  if (text(flags, "--role") === "orchestrator" && SELF_REF.test(text(flags, "--ref")))
+    return selectOrchestratorRef(
+      flags,
+      pairs,
+      resolved.inputs ?? deferNow("missing select inputs"),
+      env,
+      resolved.context.harness,
+    );
   if (specialImplementer(flags)) return implementerForm(flags, pairs, env);
   if (flags.has("--ui")) deferNow("--ui needs Python");
   const item = itemFlag(flags, env);

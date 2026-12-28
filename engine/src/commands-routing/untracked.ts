@@ -1,17 +1,8 @@
-import { preference } from "../core/entry.ts";
 import * as models from "../reviewer-selection/entry.ts";
-import { buildLadder, type Ladder } from "./ladder.ts";
+import { rankLadder, type Ladder } from "./ladder-rank.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { REPORT_CONTRACT, type Selection } from "./rank.ts";
-import {
-  bands,
-  paceAdvice,
-  rankReviewer,
-  implementerOffers,
-  orderOffers,
-  spareAdvisory,
-  type RankCall,
-} from "./reviewer-rank.ts";
+import { rankReviewer, type RankCall } from "./reviewer-rank.ts";
 import { loadSelectHost, type SelectHost } from "./select-host.ts";
 import { rankTracked } from "./tracked-rank.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
@@ -84,47 +75,9 @@ export function selectLadder(
   failOnLow = false,
 ): RoutingResult {
   return untracked(env, harness, failOnLow, (host) => {
-    if (preference(host.assets, "orchestrator") !== undefined) deferNow("orchestrator preferences");
-    // Python suppresses the ignored-flags note for any conditional approval, even
-    // when its target is absent from the offers. requireDefaults checks approved_fast.
-    const emergency = preference(host.assets, "approved_emergency");
-    if (
-      Array.isArray(emergency) &&
-      emergency.some((entry) => entry instanceof Map && entry.has("when"))
-    )
-      deferNow("a pending grant");
-    const { scan, floor, assets } = implementerOffers(
-      {
-        available: given.pairs,
-        implementer: "",
-        complexity: "",
-        risk: given.risk,
-        untracked: true,
-        coordination: given.coordination,
-      },
-      host,
-    );
-    if (scan.granted.size) deferNow("a pending grant");
-    const order = (rows: typeof scan.rows) => {
-      orderOffers(host.catalog, rows);
-      bands(rows, assets);
-      return rows[0];
-    };
-    const original = [...scan.rows];
-    const pick = order(scan.rows);
-    const advice = spareAdvisory(
-      scan,
-      given.current === undefined ? paceAdvice(original, pick, order) : [],
-    );
-    const { lines, act } = buildLadder(
-      given.coordination,
-      floor,
-      { ...scan, advice },
-      env,
-      given.ignored,
-      undefined,
-      { host, harness, current: given.current },
-    );
+    const { lines, act } = rankLadder(given, env, harness, host);
     return handled(0, [...lines, ...ledgerLines(host), action(act)]);
   });
 }
+
+export { selectOrchestratorRef, SELF_REF } from "./select-orchestrator.ts";

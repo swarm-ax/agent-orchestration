@@ -1,0 +1,95 @@
+import type { PyJson } from "../commands/landing/forge/py-json.ts";
+import { preference } from "../core/entry.ts";
+import { buildLadder, type Ladder } from "./ladder.ts";
+import type { RecordedPick } from "./record-rows.ts";
+import {
+  bands,
+  implementerOffers,
+  orderOffers,
+  paceAdvice,
+  rungOf,
+  spareAdvisory,
+} from "./reviewer-rank.ts";
+import { scores } from "./reviewer-view.ts";
+import type { SelectHost } from "./select-host.ts";
+import { deferNow, type RoutingEnv } from "./types.ts";
+
+export type { Ladder };
+
+export function rankLadder(
+  given: Ladder,
+  env: RoutingEnv,
+  harness: string,
+  host: SelectHost,
+): ReturnType<typeof buildLadder> & { excluded: ReadonlyMap<string, Set<string>> } {
+  if (preference(host.assets, "orchestrator") !== undefined) deferNow("orchestrator preferences");
+  // Python suppresses the ignored-flags note for any conditional approval, even
+  // when its target is absent from the offers. requireDefaults checks approved_fast.
+  const emergency = preference(host.assets, "approved_emergency");
+  if (
+    Array.isArray(emergency) &&
+    emergency.some((entry) => entry instanceof Map && entry.has("when"))
+  )
+    deferNow("a pending grant");
+  const { scan, floor, assets } = implementerOffers(
+    {
+      available: given.pairs,
+      implementer: "",
+      complexity: "",
+      risk: given.risk,
+      untracked: true,
+      coordination: given.coordination,
+    },
+    host,
+  );
+  if (scan.granted.size) deferNow("a pending grant");
+  const order = (rows: typeof scan.rows) => {
+    orderOffers(host.catalog, rows);
+    bands(rows, assets);
+    return rows[0];
+  };
+  const original = [...scan.rows];
+  const pick = order(scan.rows);
+  const advice = spareAdvisory(
+    scan,
+    given.current === undefined ? paceAdvice(original, pick, order) : [],
+  );
+  const ladder = buildLadder(
+    given.coordination,
+    floor,
+    { ...scan, advice },
+    env,
+    given.ignored,
+    undefined,
+    { host, harness, current: given.current },
+  );
+  return { ...ladder, excluded: scan.excluded };
+}
+
+export function orchestratorPick(
+  { act, rungs }: ReturnType<typeof rankLadder>,
+  plansDir: string,
+): RecordedPick {
+  const chosen = rungs[0] ?? deferNow("missing orchestrator rung");
+  const details = scores(
+    rungs.map(({ row, effort, score }) => [rungOf({ ...row, effort }), score] as const),
+    plansDir,
+  );
+  const scoreBreakdown = new Map<string, PyJson>();
+  for (const [rung, detail] of Array.from(details)) scoreBreakdown.set(rung, detail);
+  return {
+    poolId: chosen.row.pool,
+    rung: rungOf(chosen.row),
+    serviceTier: "default",
+    candidates: [...scoreBreakdown.keys()],
+    scoreBreakdown,
+    provisional: false,
+    quotaReasonMask: new Map<string, PyJson>([
+      ["exhausted", 0],
+      ["capacity", 0],
+      ["capped", 0],
+      ["over_pace", 0],
+    ]),
+    action: act,
+  };
+}

@@ -15,6 +15,7 @@ export type RecordedCall = {
   context?: SelectContext;
   range?: ReviewRange | undefined;
   trackedImplementer?: true;
+  orchestrator?: true;
   complexity: string;
   risk: string;
   ref: string;
@@ -100,9 +101,12 @@ export function receiptRow(
     ["repo", repo],
     ["ref", ledgerRefKey(ref)],
     ["run_id", inputs.run],
-    ["role", call.trackedImplementer ? "implementer" : "reviewer"],
-    ["complexity", complexity],
-    ["risk", risk],
+    [
+      "role",
+      call.orchestrator ? "orchestrator" : call.trackedImplementer ? "implementer" : "reviewer",
+    ],
+    ["complexity", call.orchestrator ? null : complexity],
+    ["risk", call.orchestrator ? null : risk],
     ["rubric", inputs.rubric],
     ["rung", pick.rung],
     ["service_tier", pick.serviceTier],
@@ -132,7 +136,8 @@ export function receiptRow(
     if (pick.overrideMetadata.preOverridePick !== undefined)
       row.set("pre_override_pick", pick.overrideMetadata.preOverridePick);
   }
-  row.set("task_shape", new Map<string, PyJson>([["touches_high_risk", risk === "high"]]));
+  if (!call.orchestrator)
+    row.set("task_shape", new Map<string, PyJson>([["touches_high_risk", risk === "high"]]));
   row.set("quota_reason_mask", pick.quotaReasonMask);
   return decorated(row, stamp);
 }
