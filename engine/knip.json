@@ -25,6 +25,8 @@
     "src/index-store/fixture.ts",
     "src/supervision/fixtures/bench.ts",
     "src/lifecycle-hook-cli.ts!",
+    "src/commands/board/friction-signal.ts!",
+    "src/commands/board/backlog-board.ts!",
     "src/commands/board/owner-lock.ts!",
     "src/commands/assets/transaction.ts!",
     "tooling/guard/pre-tool-use.mjs!",

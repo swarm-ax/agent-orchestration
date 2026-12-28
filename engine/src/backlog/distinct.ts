@@ -19,7 +19,7 @@ export function validSignature(value: unknown): value is string {
   return typeof value === "string" && signature.test(value);
 }
 
-function gateKind(gate: string, reason: string): string | undefined {
+export function gateKind(gate: string, reason: string): string | undefined {
   if (gate === "review-round") {
     if (reason === "redesign") return "stop-and-redesign";
     if (reason === "dirty-range") return "rejection";
