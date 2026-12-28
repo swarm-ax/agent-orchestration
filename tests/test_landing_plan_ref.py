@@ -6,6 +6,7 @@ import unittest
 
 from tests._isolation import isolate_module
 from tests._landing_adapter_fixture import LandingAdapterFixture
+from tests._orch_test_support import _Args, orch
 from tests.test_landing_adapter_github import GitHubDoubleMixin
 
 setUpModule = isolate_module
@@ -90,6 +91,27 @@ class PlanRefLanding(GitHubDoubleMixin, LandingAdapterFixture, unittest.TestCase
                 retry = shlex.split(action.rsplit("; run ", 1)[1])
                 self.assertEqual(retry[1], "land-check")
                 self.cli(*retry[1:])
+
+    def test_projection_binds_only_a_live_verified_exact_plan(self):
+        self.reviewed_plan()
+        scope_io = orch._sibling_module("orch_identity_scope_io")
+        exact = {"plan_ref": PLAN, "plan_binding_verified": True, "base": self.base, "head": self.head}
+        for change, bound in (({}, True), ({"plan_binding_verified": None}, False), ({"plan_binding_verified": False}, False),
+                              ({"plan_binding_verified": "true"}, False), ({"plan_ref": "plan-y"}, False),
+                              ({"plan_ref": None}, False), ({"repo_name": "other"}, False), ({"head": self.base}, False)):
+            with self.subTest(change=change):
+                bundle = scope_io.project_ledger_scope(orch, **{
+                    "raw_ref": self.ref, "target": self.ref, "repo_name": "example", "repo_dir": str(self.checkout),
+                    "ledger_path": str(self.ledger), "fetch_remotes": ("github.com/team/example",), "operation": "land",
+                    **exact, **change})
+                self.assertIs(bool(bundle.snapshot.plan_refsw.binding_verified), bound)
+
+    def test_retry_commands_keep_the_plan_ref_with_its_adapter(self):
+        self.reviewed_plan()
+        self.assertIn("--plan-ref " + PLAN, self.held("--head", self.base))
+        args = _Args(ref=self.ref, risk="high", adapter="github", target=self.ref, plan_ref=PLAN)
+        self.assertIn("--plan-ref " + PLAN, orch._land_check_command(args))
+        self.assertNotIn("--plan-ref", orch._land_check_command(args, "--plan", omit=("adapter", "target")))
 
     def test_manual_landing_hold_does_not_offer_the_flag(self):
         self.reviewed_plan()
