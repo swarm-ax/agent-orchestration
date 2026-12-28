@@ -206,7 +206,7 @@ const specs: Spec[] = [
     host: true,
   }),
   ro("history with rows", [["history"]], { home: LEDGER }),
-  dfr("ledger-check with rows", "plans or ledger present", [["ledger-check"]], { home: LEDGER }),
+  mut("ledger-check with rows", [["ledger-check"]], { home: LEDGER }),
   dfr(
     "digest of a present input",
     "source present",

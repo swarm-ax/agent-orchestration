@@ -36,6 +36,7 @@ if (intact) console.log("intact");
 `;
 
 /** Defers unless the lock at `path` is the plain private file, without sidecars, Python accepts. */
+export { holdingLockDb } from "../shared/lock-db.ts";
 export function requirePlainLock(path: string): void {
   const info = lstatSync(path);
   if (

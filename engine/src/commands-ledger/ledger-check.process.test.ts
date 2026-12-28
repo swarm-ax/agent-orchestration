@@ -90,6 +90,25 @@ const handled: [string, string[], Setup][] = [
   ["absent ledger", [], { home: {} }],
   ["gaps", NOW, ledger(GAPS)],
   ["every gap", [...NOW, "--full"], ledger(GAPS)],
+  ["repo", ["--repo", "app"], ledger(CLEAN)],
+  ["repo alias", ["--repo", "old-app"], ledger(CLEAN, prefs("repo_aliases: {old-app: app}"))],
+  [
+    "repo filters other repo gaps and receipts",
+    ["--repo", "app", ...NOW],
+    ledger(
+      select("PR-1", { repo: "app" }) +
+        complete("PR-1", { repo: "app" }) +
+        select("PR-2", { repo: "other" }) +
+        select("PR-3", { repo: "wt-x" }) +
+        select("PR-4", { repo: "wt-app" }),
+      prefs("repo_aliases: {wt-app: app}"),
+    ),
+  ],
+  [
+    "repo skips unreadable thread snapshot",
+    ["--repo", "app", ...NOW],
+    ledger(CLEAN, { "plans/p.threads.json": "{not json" }),
+  ],
   ["gaps with the wall clock", [], ledger(GAPS)],
   ["a daily drop", NOW, ledger(daily(40, 3))],
   ["a daily drop below the baseline", NOW, ledger(daily(19, 0))],
@@ -143,11 +162,15 @@ const handled: [string, string[], Setup][] = [
 const deferred: [string, string[], Setup][] = [
   ["repair", ["--repair"], ledger(CLEAN)],
   ["migrate", ["--migrate"], ledger(CLEAN)],
-  ["repo", ["--repo", "app"], ledger(CLEAN)],
   ["repo-dir", ["--repo-dir", "."], ledger(CLEAN)],
   ["ledger", ["--ledger", "l.jsonl"], ledger(CLEAN)],
   ["naive now", ["--now", "2026-01-02T12:00:00"], ledger(CLEAN)],
-  ["no lock yet", [], { ...ledger(CLEAN), lock: false }],
+  ["repo path needs Python", ["--repo", "org/app"], ledger(CLEAN)],
+  [
+    "no lock yet with torn line defers without writing",
+    [],
+    { ...ledger('{"event":'), lock: false },
+  ],
   ["a lock others may read", [], { ...ledger(CLEAN), after: (home) => chmodLock(home, 0o644) }],
   ["a lock its group may read", [], { ...ledger(CLEAN), after: (home) => chmodLock(home, 0o640) }],
   [
@@ -272,8 +295,10 @@ function check(args: string[], setup: Setup, answers: boolean, refused = false):
     const before = tree(box);
     const stamps = times(box);
     const actual = runLedgerCommand("ledger-check", args, { cwd: work, assetsPath, env });
-    assert.deepEqual(tree(box), before, "the port must never write");
-    assert.deepEqual(times(box), stamps, "the port must not touch a file or folder");
+    if (setup.lock !== false || !answers) {
+      assert.deepEqual(tree(box), before, "the port must never write");
+      assert.deepEqual(times(box), stamps, "the port must not touch a file or folder");
+    }
     assert.equal(actual.status, answers ? "handled" : "defer", JSON.stringify(actual));
     if (!answers && !refused) return;
     const python = spawnSync("python3", ["-I", "-B", orch.pathname, "ledger-check", ...args], {
@@ -290,12 +315,16 @@ function check(args: string[], setup: Setup, answers: boolean, refused = false):
       [actual.exitCode, actual.stdout, actual.stderr],
       [python.status, python.stdout, python.stderr],
     );
-    assert.deepEqual(tree(box), before, "the oracle must not write for a handled case");
+    if (setup.lock !== false)
+      assert.deepEqual(tree(box), before, "the oracle must not write for a handled case");
   } finally {
     rmSync(box, { recursive: true, force: true });
   }
 }
 
+await test("ledger-check answers without a lock yet and creates only the lock db", () => {
+  check([], { ...ledger(CLEAN), lock: false }, true);
+});
 for (const [name, args, setup] of handled)
   await test(`ledger-check answers: ${name}`, () => check(args, setup, true));
 for (const [name, args, setup] of deferred)

@@ -105,6 +105,7 @@ export function snapshotAttempts(
   selections: ReadonlySet<string>,
   repoKey: (name: string) => string,
   note: (reason: string, detail: string) => void,
+  repoFilter?: string,
 ): Map<string, number> {
   const active = new Map<string, number>();
   for (const name of readNames(plansDir)) {
@@ -117,10 +118,16 @@ export function snapshotAttempts(
       data = JSON.parse(text);
     } catch {
       if (NAN_INF.test(text)) deferNow("snapshot constant");
+      if (repoFilter !== undefined) continue;
+    }
+    if (repoFilter !== undefined) {
+      if (!isObj(data) || !str(data.repo)) continue;
+      if (pyStrip(data.repo) !== data.repo) deferNow("snapshot repo needs Python");
+      if (repoKey(data.repo) !== repoFilter) continue;
     }
     const snap = parseSnapshot(data);
     if (snap === undefined) {
-      note("unreadable thread snapshot(s)", plan);
+      if (repoFilter === undefined) note("unreadable thread snapshot(s)", plan);
       continue;
     }
     const repo = repoKey(snap.repo);

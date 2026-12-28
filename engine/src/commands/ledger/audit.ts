@@ -21,7 +21,7 @@ const ROLES = ["implementer", "reviewer", "orchestrator", "unknown"];
 /** `ledger.daily_*` at the values Python uses when the assets set none. */
 const DAILY = { ratio: 0.5, baseline: 20 };
 /** Repository names `_repo_key`, `_shown` and `_PATHISH` leave alone; the longest is shown whole. */
-const PLAIN_REPO = pythonRegex(String.raw`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,49}\Z`);
+export const PLAIN_REPO = pythonRegex(String.raw`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,49}\Z`);
 /** `_suspicious_repo` for a plain name; `unknown` itself is compared in its exact case. */
 const SUSPICIOUS = pythonRegex(String.raw`^\.|^t3-[a-f0-9]{6,}\Z|^wt(?:-|\Z)|-[a-f0-9]{8,}\Z`, "i");
 const checkLabel = (name: string | undefined, limit: number): void => {
@@ -64,6 +64,7 @@ function gapScan(
   keep: Keep,
   repoKey: (name: string) => string,
   plansDir: string | undefined,
+  filterRepo?: string,
 ) {
   const opens = new Map<string, { label: string; rows: number[] }>();
   const selections = new Set<string>();
@@ -80,8 +81,13 @@ function gapScan(
     const at = `row ${pos + 1}`;
     const repo = repoOf(row);
     const mapped = repo === undefined ? undefined : repoKey(repo);
-    if (suspicious(repo))
-      note("row(s) with suspicious repo", `${at}: ${repo ?? "<missing or path>"}`);
+    if (suspicious(repo)) {
+      const detail = `${at}: ${repo ?? "<missing or path>"}`;
+      if (filterRepo === undefined || mapped === filterRepo)
+        note("row(s) with suspicious repo", detail);
+      else if (suspicious(mapped)) note("row(s) with unaliased suspicious repo", detail);
+    }
+    if (filterRepo !== undefined && mapped !== filterRepo) return;
     const { event, ref } = row;
     if (event !== "select" && event !== "complete") return;
     const role = roleOf(row);
@@ -114,7 +120,7 @@ function gapScan(
     const active =
       plansDir === undefined
         ? new Map<string, number>()
-        : snapshotAttempts(plansDir, selections, repoKey, note);
+        : snapshotAttempts(plansDir, selections, repoKey, note, filterRepo);
     for (const [key, { label, rows }] of Array.from(opens)) {
       const orphaned = Math.max(0, rows.length - (active.get(key) ?? 0));
       for (let i = 0; i < orphaned; i++) {
@@ -133,7 +139,7 @@ const clockUs = (at: Date, us: bigint): bigint =>
   (((us % 1_000_000n) + 1_000_000n) % 1_000_000n);
 
 /** `_ledger_daily` in the local zone: today's rows against yesterday's up to the same time. */
-function dropScan(now: Date, keep: Keep, repoKey: (name: string) => string) {
+function dropScan(now: Date, keep: Keep, repoKey: (name: string) => string, filterRepo?: string) {
   const nowUs = BigInt(now.getTime()) * 1000n;
   const nowClock = clockUs(now, nowUs);
   const today = dayOf(now);
@@ -149,8 +155,15 @@ function dropScan(now: Date, keep: Keep, repoKey: (name: string) => string) {
     const day = age === 0 ? 1 : 0;
     const raw = repoOf(row);
     const repo = raw === undefined ? undefined : repoKey(raw);
+    if (filterRepo !== undefined && repo !== filterRepo) return;
     checkLabel(repo, 80);
-    for (const key of repo === undefined || suspicious(repo) ? [""] : ["", repo]) {
+    const keys =
+      filterRepo !== undefined
+        ? [filterRepo]
+        : repo === undefined || suspicious(repo)
+          ? [""]
+          : ["", repo];
+    for (const key of keys) {
       let count = counts.get(key);
       if (count === undefined) {
         keep(key.length);
@@ -188,6 +201,7 @@ export type AuditOptions = {
   repoKey?: (name: string) => string;
   ttlHours?: number;
   plansDir?: string;
+  repo?: string;
 };
 
 /** The lines `ledger-check` prints for the ledger in `folder`. */
@@ -199,9 +213,20 @@ export function auditLines(
 ): string[] {
   const keep = retention();
   const repoKey = options.repoKey ?? ((name) => name);
-  const gaps = gapScan(full, keep, repoKey, options.plansDir);
-  const daily = dropScan(now, keep, repoKey);
-  const receipts = createReceiptScan(now, options.ttlHours ?? 24, keep);
+  const filterRepo = options.repo;
+  const gaps = gapScan(full, keep, repoKey, options.plansDir, filterRepo);
+  const daily = dropScan(now, keep, repoKey, filterRepo);
+  const receipts = createReceiptScan(
+    now,
+    options.ttlHours ?? 24,
+    keep,
+    filterRepo === undefined
+      ? undefined
+      : (row) => {
+          const name = repoOf(row);
+          return name !== undefined && repoKey(name) === filterRepo;
+        },
+  );
   for (const [pos, row] of entriesOf(folder)) {
     receipts.add(pos, row);
     const { event } = row;
