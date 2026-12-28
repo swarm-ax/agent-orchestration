@@ -125,21 +125,43 @@ function splitLedgerFlag(argv: readonly string[]): { clean: string[]; unknown: s
   return { clean, unknown };
 }
 
+function parseProdCheckFlags(argv: readonly string[]): { flags: Flags; unknown: string[] } {
+  const { clean, unknown } = splitLedgerFlag(argv);
+  if (unknown.length > 0 && !clean.some((t) => t === "--target" || t.startsWith("--target=")))
+    deferNow("prod-check --ledger needs argparse");
+  const rules = {
+    token: (token: string) => {
+      if (!printable.test(token)) deferNow("prod-check argument needs Python");
+    },
+    value: (value: string) => printable.test(value),
+  };
+  const flags = parseFlagsWith(rules, spec, clean);
+  checkPathOptions(flags);
+  return { flags, unknown };
+}
+
+function resolveRepoPolicy(
+  cwd: string,
+  selected: string | undefined,
+  env: Scope["env"],
+): { repo: string; policy: Policy } {
+  let repo = selected === undefined ? rootOf(cwd, env) : checkoutPath(cwd, selected);
+  let policy = policyAt(repo);
+  if (!policy.found && selected !== undefined) {
+    const root = rootOf(repo, env);
+    if (root !== repo) {
+      repo = root;
+      policy = policyAt(root);
+    }
+  }
+  return { repo, policy };
+}
+
 /** Holds stay with the oracle. Passing decisions can resolve a pending gate. */
 export function runProdCheck(argv: readonly string[], scope: Scope): CommandResult {
   return guarded(() => {
     utf8Io(scope.env);
-    const { clean, unknown } = splitLedgerFlag(argv);
-    if (unknown.length > 0 && !clean.some((t) => t === "--target" || t.startsWith("--target=")))
-      deferNow("prod-check --ledger needs argparse");
-    const rules = {
-      token: (token: string) => {
-        if (!printable.test(token)) deferNow("prod-check argument needs Python");
-      },
-      value: (value: string) => printable.test(value),
-    };
-    const flags = parseFlagsWith(rules, spec, clean);
-    checkPathOptions(flags);
+    const { flags, unknown } = parseProdCheckFlags(argv);
     if (unknown.length > 0) return ledgerRefusal(unknown, scope.env);
     if (hasDroppedGitStateEnv(scope.env, []))
       return deferNow("Git state variables need Python before selecting repository policy");
@@ -147,7 +169,6 @@ export function runProdCheck(argv: readonly string[], scope: Scope): CommandResu
       return deferNow("prod-check Git tracing may write files");
     const selected = text(flags, "--repo-dir") ?? text(flags, "--repo");
     const cwd = workingDirectory(scope);
-    let repo = selected === undefined ? rootOf(cwd, scope.env) : checkoutPath(cwd, selected);
     const incident = strip(text(flags, "--active-incident") ?? "");
     if (flags.has("--active-incident") && incident === "")
       return answer(1, "provide the active incident ID with --active-incident or omit the flag");
@@ -156,14 +177,7 @@ export function runProdCheck(argv: readonly string[], scope: Scope): CommandResu
     if (rawUntil !== undefined && until?.offset !== true)
       return answer(1, "pass an ISO timestamp with a UTC offset to --observation-until");
 
-    let policy = policyAt(repo);
-    if (!policy.found && selected !== undefined) {
-      const root = rootOf(repo, scope.env);
-      if (root !== repo) {
-        repo = root;
-        policy = policyAt(root);
-      }
-    }
+    const { repo, policy } = resolveRepoPolicy(cwd, selected, scope.env);
     if (policy.errors.length > 0) return hold("prod-check prod-policy writes gate telemetry");
     const assets = text(flags, "--assets") ?? scope.assetsPath;
     const gateScope = { ...scope, assetsPath: assetPath(cwd, assets) };

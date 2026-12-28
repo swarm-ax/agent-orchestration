@@ -57,6 +57,31 @@ type Production = {
   until: Instant | undefined;
 };
 
+function productionGateInputs(
+  flags: Flags,
+  patterns: string[],
+  prod: Production | undefined,
+  time: GateTime | undefined,
+): { inputs: Map<string, PyJson>; grants: Map<string, PyJson> } {
+  const inputs = new Map<string, PyJson>([["policy", patterns.map<PyJson>((pattern) => pattern)]]);
+  const grants = new Map<string, PyJson>();
+  if (prod === undefined) return { inputs, grants };
+  const { mode, windowMode, incident, until } = prod;
+  inputs.set("mode", mode === "ask" || mode === "direct-on-incident" ? mode : "delegate");
+  inputs.set("window_override", windowMode === "allow" ? "allow" : "ask");
+  inputs.set("landed", flags.has("--landed"));
+  inputs.set(
+    "inside_window",
+    until !== undefined && time !== undefined && time.micros < until.micros,
+  );
+  inputs.set("incident", incident);
+  inputs.set("until", text(flags, "--observation-until") ?? null);
+  if (flags.has("--plan-exception")) grants.set("exception", true);
+  if (flags.has("--window-approved") || flags.has("--change-approved"))
+    grants.set("override", true);
+  return { inputs, grants };
+}
+
 export function gatePass(
   flags: Flags,
   scope: Scope,
@@ -76,23 +101,7 @@ export function gatePass(
   if (wallClock && scope.env.TZ !== process.env.TZ) return deferNow("the time zone needs Python");
   // For a non-production target Python samples the wall clock under the index lock.
   const time = lockedClock ? undefined : clock();
-  const inputs = new Map<string, PyJson>([["policy", patterns.map<PyJson>((pattern) => pattern)]]);
-  const grants = new Map<string, PyJson>();
-  if (prod !== undefined) {
-    const { mode, windowMode, incident, until } = prod;
-    inputs.set("mode", mode === "ask" || mode === "direct-on-incident" ? mode : "delegate");
-    inputs.set("window_override", windowMode === "allow" ? "allow" : "ask");
-    inputs.set("landed", flags.has("--landed"));
-    inputs.set(
-      "inside_window",
-      until !== undefined && time !== undefined && time.micros < until.micros,
-    );
-    inputs.set("incident", incident);
-    inputs.set("until", text(flags, "--observation-until") ?? null);
-    if (flags.has("--plan-exception")) grants.set("exception", true);
-    if (flags.has("--window-approved") || flags.has("--change-approved"))
-      grants.set("override", true);
-  }
+  const { inputs, grants } = productionGateInputs(flags, patterns, prod, time);
   // After locked admission, a telemetry error is a warning on the passing decision.
   return prepareCommandGate(scope, ledger, {
     gate: "prod-check",
