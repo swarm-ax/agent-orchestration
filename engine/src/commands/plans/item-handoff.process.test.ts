@@ -180,46 +180,170 @@ const cases: Case[] = [
 
 await runCases(cases);
 
+const LEDGER_IDEMPOTENCY = pythonRegex('"idempotency_key":"[a-f0-9]{32}"', "g");
+const LEDGER_TS = pythonRegex(
+  String.raw`"ts":"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})([+-])(\d{2}):(\d{2})"`,
+  "g",
+);
+
+function validIsoStamp(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  offsetHour: number,
+  offsetMinute: number,
+): boolean {
+  if (year < 1000 || offsetHour > 23 || offsetMinute > 59) return false;
+  const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() + 1 === month &&
+    date.getUTCDate() === day &&
+    date.getUTCHours() === hour &&
+    date.getUTCMinutes() === minute &&
+    date.getUTCSeconds() === second
+  );
+}
+
+function normalizeLedger(ledger: string): { text: string; stamps: string[] } {
+  const stamps: string[] = [];
+  const text = ledger
+    .replaceAll(LEDGER_IDEMPOTENCY, '"idempotency_key":"random"')
+    .replaceAll(
+      LEDGER_TS,
+      (
+        full,
+        y: string,
+        mo: string,
+        d: string,
+        h: string,
+        mi: string,
+        s: string,
+        sign: string,
+        oh: string,
+        om: string,
+      ) => {
+        if (
+          !validIsoStamp(
+            Number(y),
+            Number(mo),
+            Number(d),
+            Number(h),
+            Number(mi),
+            Number(s),
+            Number(oh),
+            Number(om),
+          )
+        )
+          return full;
+        stamps.push(`${y}-${mo}-${d}T${h}:${mi}:${s}${sign}${oh}:${om}`);
+        return `"ts":"<ts>${sign}${oh}:${om}"`;
+      },
+    );
+  return { text, stamps };
+}
+
+function snapLedgerTree(dir: string): { files: Record<string, string>; stamps: string[] } {
+  const files = tree(dir);
+  const ledger = files["home/ledger.jsonl"];
+  if (ledger === undefined) return { files, stamps: [] };
+  const normalized = normalizeLedger(ledger);
+  files["home/ledger.jsonl"] = normalized.text;
+  return { files, stamps: normalized.stamps };
+}
+
+function resetBox(box: ReturnType<typeof build>, c: Case): void {
+  for (const dir of [box.work, box.home])
+    for (const name of readdirSync(dir))
+      if (name !== ".git") rmSync(join(dir, name), { recursive: true, force: true });
+  for (const [name, data] of Object.entries(c.files ?? {}))
+    writeFileSync(join(box.work, name), data);
+}
+
+const hostEnv = (): Record<string, string> => ({
+  AO_HOST_ID: "fixture",
+  ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
+});
+
 void test("handoff an open request records a gate hold", () => {
   const c: Case = handoff("open request", plan(rows, fields), {
-    env: { AO_HOST_ID: "fixture" },
+    env: hostEnv(),
     files: {
       "p.md": plan(rows, fields),
       "p.md.dispatch.json": `{"launch-${"0".repeat(32)}": {"item": "zz", "step": "review", "state": "x"}}`,
     },
   });
-  const snap = (dir: string) => {
-    const out = tree(dir);
-    const ledger = out["home/ledger.jsonl"];
-    if (ledger !== undefined)
-      out["home/ledger.jsonl"] = ledger.replaceAll(
-        pythonRegex('"idempotency_key":"[a-f0-9]{32}"', "g"),
-        '"idempotency_key":"random"',
-      );
-    return out;
-  };
-  const reset = (box: ReturnType<typeof build>) => {
-    for (const dir of [box.work, box.home])
-      for (const name of readdirSync(dir))
-        if (name !== ".git") rmSync(join(dir, name), { recursive: true, force: true });
-    for (const [name, data] of Object.entries(c.files ?? {}))
-      writeFileSync(join(box.work, name), data);
-  };
   const box = build(c);
   try {
-    reset(box);
+    resetBox(box, c);
     const py = oracleRun(c, box);
+    const pySnap = snapLedgerTree(box.dir);
+    assert.equal(pySnap.stamps.length, 1);
     const expected = {
       status: "handled" as const,
       exitCode: py.status,
       stdout: py.stdout,
       stderr: py.stderr,
-      files: snap(box.dir),
+      files: pySnap.files,
     };
-    reset(box);
+    resetBox(box, c);
     const ts = guardDefer(["item", ...c.args], () => runPlansItem(c.args, envOf(box, c)));
-    assert.deepEqual({ ...ts, files: snap(box.dir) }, expected);
+    assert.equal(ts.status, "handled");
+    const tsSnap = snapLedgerTree(box.dir);
+    assert.equal(tsSnap.stamps.length, 1);
+    assert.deepEqual({ ...ts, files: tsSnap.files }, expected);
   } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+void test("handoff gate-hold snapshot stays parity-equal across an adjacent-second boundary", (t) => {
+  const c: Case = handoff("open request boundary", plan(rows, fields), {
+    env: hostEnv(),
+    files: {
+      "p.md": plan(rows, fields),
+      "p.md.dispatch.json": `{"launch-${"0".repeat(32)}": {"item": "zz", "step": "review", "state": "x"}}`,
+    },
+  });
+  const box = build(c);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-28T06:18:41.999Z") });
+  try {
+    resetBox(box, c);
+    const first = guardDefer(["item", ...c.args], () => runPlansItem(c.args, envOf(box, c)));
+    assert.equal(first.status, "handled");
+    const firstSnap = snapLedgerTree(box.dir);
+    resetBox(box, c);
+    t.mock.timers.setTime(Date.parse("2026-12-28T06:18:42.001Z"));
+    const second = guardDefer(["item", ...c.args], () => runPlansItem(c.args, envOf(box, c)));
+    assert.equal(second.status, "handled");
+    const secondSnap = snapLedgerTree(box.dir);
+
+    assert.equal(firstSnap.stamps.length, 1);
+    assert.equal(secondSnap.stamps.length, 1);
+    const [firstStamp = ""] = firstSnap.stamps;
+    const [secondStamp = ""] = secondSnap.stamps;
+    assert.notEqual(secondStamp, firstStamp);
+    assert.equal(Date.parse(secondStamp) - Date.parse(firstStamp), 1000);
+    assert.deepEqual({ ...second, files: secondSnap.files }, { ...first, files: firstSnap.files });
+
+    for (const bad of [
+      '{"ts":"2026-02-30T06:18:42+00:00"}',
+      '{"ts":"2026-12-28T06:18:42+25:00"}',
+      '{"ts":"2026-12-28T06:18:42Z"}',
+      '{"ts":"2026-12-28T06:18:42.123+00:00"}',
+    ]) {
+      const res = normalizeLedger(bad);
+      assert.deepEqual(res, { text: bad, stamps: [] });
+    }
+    assert.notEqual(
+      normalizeLedger('{"ts":"2026-12-28T06:18:42+00:00"}').text,
+      normalizeLedger('{"ts":"2026-12-28T01:18:42-05:00"}').text,
+    );
+  } finally {
+    t.mock.timers.reset();
     rmSync(box.dir, { recursive: true, force: true });
   }
 });
@@ -232,16 +356,9 @@ void test("handoff open request with 81-char step under non-UTF-8 locale defers 
       "p.md.dispatch.json": `{"launch-${"0".repeat(32)}": {"item": "zz", "step": "${"a".repeat(81)}", "state": "x"}}`,
     },
   });
-  const reset = (box: ReturnType<typeof build>) => {
-    for (const dir of [box.work, box.home])
-      for (const name of readdirSync(dir))
-        if (name !== ".git") rmSync(join(dir, name), { recursive: true, force: true });
-    for (const [name, data] of Object.entries(c.files ?? {}))
-      writeFileSync(join(box.work, name), data);
-  };
   const box = build(c);
   try {
-    reset(box);
+    resetBox(box, c);
     const before = tree(box.dir);
     const ts = guardDefer(["item", ...c.args], () => runPlansItem(c.args, envOf(box, c)));
     assert.equal(ts.status, "defer");
