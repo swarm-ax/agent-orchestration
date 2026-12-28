@@ -21,7 +21,11 @@ void test(
   (t) => {
     const root = mkdtempSync(join(tmpdir(), "orch-stdin-flow-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));
-    t.mock.property(process, "env", { ...process.env, SCRIPTC_TIMING: "1" });
+    t.mock.property(process, "env", {
+      ...process.env,
+      SCRIPTC_TIMING: "1",
+      SCRIPTC_CACHE_DIR: "",
+    });
     const binary = join(root, "stdin-flow");
     const build = buildNativeProbe(engine, root, probe, binary);
     assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);

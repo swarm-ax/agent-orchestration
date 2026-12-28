@@ -248,9 +248,9 @@ await test("native build rejects invalid lowered options before calling scriptc"
 });
 
 await test("native build forwards resolved lowered paths only to scriptc build", (t) => {
-  for (const [flag, extra] of [
-    ["--emit-lowered", []],
-    ["--from-lowered", ["--from-lowered-accept=options"]],
+  for (const [flag, extra, own] of [
+    ["--emit-lowered", [], false],
+    ["--from-lowered", ["--from-lowered-accept=options"], true],
   ] as const) {
     const box = checkout(t, '  version: "1.2.3"');
     // The fixture compiler logs arguments without producing an executable.
@@ -260,11 +260,10 @@ await test("native build forwards resolved lowered paths only to scriptc build",
     const args = box.buildArgs();
     const index = args.indexOf(flag);
     assert.notEqual(index, -1);
-    assert.deepEqual(args.slice(index, index + 2 + extra.length), [
-      flag,
-      join(box.root, "lowered file"),
-      ...extra,
-    ]);
+    // scriptc writes a lowered file to scratch; only a build that passes puts it at its path.
+    assert.equal(args[index + 1] === join(box.root, "lowered file"), own);
+    assert.deepEqual(args.slice(index + 2, index + 2 + extra.length), extra);
+    assert.equal(existsSync(join(box.root, "lowered file")), false);
     assert.equal(args.includes("--from-lowered-accept=options"), extra.length > 0);
   }
 });
@@ -544,10 +543,112 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","succes
   assert.match(blind.stdout, /^warning: scriptc printed no SCRIPTC_TIMING records/mu);
   assert.match(blind.stderr, /ENOENT/u);
   assert.doesNotMatch(blind.stderr, /warning:/u);
-  // A refused program is in scriptc's cache under its state path, so the next build takes another.
-  const [first, second, third, fourth] = readFileSync(states, "utf8").trim().split("\n");
-  assert.equal(new Set([first, second, third]).size, 3);
-  assert.equal(fourth, third);
+  assert.equal(new Set(readFileSync(states, "utf8").trim().split("\n")).size, 4);
+});
+
+/** A `scriptc` with a frontend cache keyed by its state path, which it fills before `clang` links. */
+function cachingCompiler(box: ReturnType<typeof checkout>) {
+  const clang = join(box.root, "clang-works");
+  const records = join(box.root, "records");
+  const seen = join(box.root, "seen");
+  const report = (success: boolean, diagnostics: string) =>
+    `printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","success":${success},"diagnostics":[${diagnostics}]}' "$1"`;
+  writeFileSync(
+    box.compiler,
+    `#!/bin/sh
+if [ "$1" = build ]; then
+  out="" emit="" from="" prev=""
+  for arg; do
+    case "$prev" in -o) out=$arg ;; --emit-lowered) emit=$arg ;; --from-lowered) from=$arg ;; esac
+    prev=$arg
+  done
+  entry="$SCRIPTC_CACHE_DIR/frontend-$(printf %s "$SCRIPTC_STATE_DIR" | tr / _)"
+  if [ -n "$from" ]; then
+    grep -q '^lowered$' "$from" || exit 8
+    record='scriptc timing {"phase":"lowered-read"}'
+  elif [ -e "$entry" ]; then
+    record='scriptc timing {"phase":"frontend-cache-hit"}'
+  else
+    record=$(cat '${records}')
+    touch "$entry"
+  fi
+  printf '%s\\n' "$record" | tee -a '${seen}' >&2
+  if [ -n "$emit" ]; then mkdir -p "$(dirname "$emit")"; echo lowered > "$emit"; fi
+  if [ ! -e '${clang}' ]; then
+    ${report(false, '{"severity":"error","code":"SC3004","message":"spawnSync clang ENOENT"}')}
+    exit 1
+  fi
+  ln -s '${process.execPath}' "$out"
+fi
+${report(true, "")}
+`,
+  );
+  return {
+    clang: (works: boolean) => (works ? writeFileSync(clang, "") : rmSync(clang, { force: true })),
+    lowers: (record: string) => writeFileSync(records, `scriptc lowering ${record}\n`),
+    seen: () => readFileSync(seen, "utf8").trim().split("\n"),
+  };
+}
+const TWICE = '{"phase":"reachable-emit","aborted":"stream-flags"}';
+const ONCE = '{"phase":"reachable-emit","reachable":4690}';
+
+await test("a refused program stays refused when clang failed on the first attempt", (t) => {
+  const box = checkout(t, '  version: "1.2.3"');
+  const compiler = cachingCompiler(box);
+  const out = join(box.root, "out");
+  compiler.lowers(TWICE);
+  compiler.clang(false);
+  const first = box.build();
+  assert.equal(first.status, 1);
+  assert.match(first.stderr, /spawnSync clang ENOENT/u);
+  compiler.clang(true);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const retry = box.build();
+    assert.equal(retry.status, 1, retry.stdout);
+    assert.match(retry.stderr, /action: find the new use in the code native\.ts reaches/u);
+    assert.equal(existsSync(out), false);
+  }
+  compiler.lowers(ONCE);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const fixed = box.build();
+    assert.equal(fixed.status, 0, fixed.stderr);
+  }
+  assert.ok(existsSync(out));
+  // Only the program that passed is taken from the cache.
+  assert.deepEqual(compiler.seen(), [
+    ...Array.from({ length: 3 }, () => `scriptc lowering ${TWICE}`),
+    `scriptc lowering ${ONCE}`,
+    'scriptc timing {"phase":"frontend-cache-hit"}',
+  ]);
+});
+
+await test("--emit-lowered publishes only a program that passed the guard", (t) => {
+  const box = checkout(t, '  version: "1.2.3"');
+  const compiler = cachingCompiler(box);
+  const lowered = join(box.root, "ir", "native.lowered");
+  const emit = () => box.build("--emit-lowered", lowered);
+  compiler.clang(true);
+  compiler.lowers(TWICE);
+  const refused = emit();
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /stream-flags/u);
+  assert.equal(existsSync(lowered), false);
+
+  mkdirSync(dirname(lowered));
+  writeFileSync(lowered, "earlier");
+  assert.equal(emit().status, 1);
+  compiler.lowers(ONCE);
+  compiler.clang(false);
+  assert.equal(emit().status, 1);
+  assert.equal(readFileSync(lowered, "utf8"), "earlier");
+
+  compiler.clang(true);
+  const passed = emit();
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.equal(readFileSync(lowered, "utf8"), "lowered\n");
+  assert.deepEqual(readdirSync(dirname(lowered)), ["native.lowered"]);
+  const reused = box.build("--from-lowered", lowered);
+  assert.equal(reused.status, 0, reused.stderr);
 });
 
 await test("native-build exports the four scratch variables to git, takes the native-build slot, and cleans up on SIGTERM and SIGKILL", async (t) => {

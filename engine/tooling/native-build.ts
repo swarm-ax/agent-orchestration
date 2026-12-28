@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   renameSync,
@@ -22,7 +23,6 @@ import { lowerPriorityLocally, withVerifySlot } from "./local-priority.ts";
 import {
   buildCachePath,
   cacheDirectory,
-  retireCompilerState,
   scriptcCacheLimit,
   withBuildOutput,
 } from "./native-build-cache.ts";
@@ -176,12 +176,9 @@ function compile(
   return result.stderr;
 }
 
-function guardLowering(stderr: string, compilerState: string): void {
+function guardLowering(stderr: string): void {
   const { verdict } = readLowering(stderr);
-  if (verdict === "twice") {
-    retireCompilerState(compilerState);
-    throw new Error(STREAM_FLAGS_ACTION);
-  }
+  if (verdict === "twice") throw new Error(STREAM_FLAGS_ACTION);
   // On stdout: daemon-client-benchmark.ts fails a build that writes to stderr.
   if (verdict === "unknown")
     console.log(
@@ -256,19 +253,18 @@ function buildOptions(args: string[], host: Target) {
     throw new Error("The lowered file, executable and coverage receipt must have different paths.");
   }
   const loweredArgs = [];
-  if (emitLowered !== undefined) loweredArgs.push("--emit-lowered", emitLowered);
   if (fromLowered !== undefined)
     loweredArgs.push("--from-lowered", fromLowered, "--from-lowered-accept=options");
-  return { target, output, coverageIn, coverageOut, loweredArgs };
+  return { target, output, coverageIn, coverageOut, emitLowered, loweredArgs };
 }
 
-function publishExecutable(binary: string, output: string): void {
+function publish(source: string, output: string, mode?: number): void {
   const path = resolve(output);
   const temporary = mkdtempSync(join(dirname(path), ".orch-build-"));
   try {
     const staged = join(temporary, "orch");
-    copyFileSync(binary, staged);
-    chmodSync(staged, 0o755);
+    copyFileSync(source, staged);
+    if (mode !== undefined) chmodSync(staged, mode);
     renameSync(staged, path);
   } finally {
     rmSync(temporary, { recursive: true, force: true });
@@ -282,7 +278,7 @@ async function main(): Promise<void> {
   const host = hostTarget();
   const args = process.argv.slice(2);
   const coverageOnly = args.length === 1 && args[0] === "--coverage-only";
-  const { target, output, coverageIn, coverageOut, loweredArgs } = buildOptions(
+  const { target, output, coverageIn, coverageOut, emitLowered, loweredArgs } = buildOptions(
     coverageOnly ? [] : args,
     host,
   );
@@ -330,18 +326,25 @@ async function main(): Promise<void> {
           Object.assign(env, { SCRIPTC_TARGET: targets[target], SCRIPTC_RUNTIME_PACK: pack });
         }
         const stamp = resolveBuildStamp(before);
+        // Another build trusts a lowered file, so its path gets only a program that passed the guard.
+        const lowered = join(state, "lowered");
+        if (emitLowered !== undefined) loweredArgs.push("--emit-lowered", lowered);
         withBuildOutput(cache, state, nativeEntry, target, (binary, compilerState) => {
           const stderr = compile(
             "build",
             [...stampDefines(stamp), ...loweredArgs, "--strip", "--no-keep-llvm", "-o", binary],
             { ...env, SCRIPTC_STATE_DIR: compilerState, SCRIPTC_TIMING: "1" },
           );
-          guardLowering(stderr, compilerState);
+          guardLowering(stderr);
           verifyHeader(binary, target);
           if (inputDigest() !== before)
             throw new Error("Native build inputs changed; rerun the build.");
           if (stamp.sourceHash !== undefined) verifySourceHash(stamp.sourceHash);
-          publishExecutable(binary, output);
+          if (emitLowered !== undefined) {
+            mkdirSync(dirname(emitLowered), { recursive: true });
+            publish(lowered, emitLowered);
+          }
+          publish(binary, output, 0o755);
           if (coverageOut !== undefined) writeFileSync(coverageOut, before + "\n", { flag: "wx" });
           console.log(`${target}: ${statSync(binary).size} bytes`);
         });
