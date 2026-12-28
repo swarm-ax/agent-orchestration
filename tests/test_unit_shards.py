@@ -406,10 +406,12 @@ class UnitShards(unittest.TestCase):
                          {"test_npm_bootstrap", "test_npm_stage", "test_npm_publish", "test_npm_engine_assets",
                           "test_repo_output_contract"})
         self.assertIn("test_behaviour", unit_shards.engine_tests("engine/node_modules/.bin/node"))
+        self.assertEqual(unit_shards.engine_tests("engine/tooling/land-queue/cli.ts"), {"test_release_land_queue"})
         self.assertNotIn("test_behaviour", unit_shards.engine_tests("engine/tooling/projection-parity.ts"))
 
     def test_engine_paths_without_python_consumers_are_explicit(self):
         self.assertEqual(self.selected(Path("engine", "src/selection/sample.ts").as_posix()), [])
+        self.assertEqual(self.selected(Path("engine", "tooling/land-queue/planner.ts").as_posix()), [])
         for name in ("circuit", "commands", "core", "escrow", "fleet", "forge-auth", "leases", "mcp", "schedule",
                      "shards", "slice-router", "webhooks"):
             with self.subTest(module=name):

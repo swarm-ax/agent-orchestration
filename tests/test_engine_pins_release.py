@@ -43,6 +43,7 @@ class EnginePins(unittest.TestCase):
         self.state = dict(repo="acme/widgets", branch="trunk", queue=True, out=lambda line: None, wait_seconds=0)
         self.calls = []
         self.queued = False
+        self.native_queue = {"id": "queue"}
         self.url = ""
         self.changed = False
         self.draft = False
@@ -109,7 +110,12 @@ class EnginePins(unittest.TestCase):
             return 0, self.url
         if argv[1:3] == ["pr", "checks"]:
             return 0, '[{"bucket":"pass"}]'
+        if argv[1:3] == ["pr", "merge"]:
+            self.queued = True
+            return 0, ""
         if argv[1:3] == ["api", "graphql"]:
+            if "mergeQueue(branch:" in argv[6]:
+                return 0, json.dumps({"data": {"repository": {"mergeQueue": self.native_queue}}})
             if "enqueuePullRequest" in argv[6]:
                 self.queued = True
                 entry = {"id": "entry", "enqueuedAt": "2026-01-01T00:00:00Z"}
@@ -304,6 +310,16 @@ class EnginePins(unittest.TestCase):
         self.assertIn(f"{NODE_ASSET}: 1.0.1 SHA-256 {hashlib.sha256(self.node_bytes).hexdigest()}", output)
         self.assertNotIn("pending", output)
         self.assertFalse(any(c[:2] in (["git", "push"], ["gh", "pr"]) for c in self.calls))
+
+    def test_live_queue_wins_over_the_one_saved_at_start(self):
+        for saved, native, expected in ((False, {"id": "queue"}, "enqueuePullRequest"), (True, None, "--auto --squash")):
+            with self.subTest(saved=saved, native=native):
+                self.setUp()
+                self.state["queue"], self.native_queue = saved, native
+                self.publish()
+                admissions = [" ".join(c) for c in self.calls if c[:3] == ["gh", "pr", "merge"] or "enqueuePullRequest" in " ".join(c)]
+                self.assertEqual(len(admissions), 1)
+                self.assertIn(expected, admissions[0])
 
     def test_reject_changed_pin_pr_head(self):
         self.changed = True

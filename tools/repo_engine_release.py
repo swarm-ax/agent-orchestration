@@ -7,6 +7,7 @@ import re
 import tempfile
 import time
 
+from .repo_land_queue import LAND_QUEUE, land_fields, land_queue_step, queue_detail, select_queue
 from .repo_release_notices import release_version_at
 from .repo_versions import SEMVER, git_fetch, git_output
 
@@ -268,9 +269,13 @@ No local execution of downloaded binaries or bundle."""
 
 
 def admit_pins(root, run, state, active):
-    from .repo_release import SavedQueueReleaseError, enqueue_ready_release, release_has_queue, release_pr_status
+    """Land the pin PR through the queue active now, which may differ from the one the release started with."""
+    from .repo_release import (
+        SavedQueueReleaseError, enqueue_ready_release, fetch_release_base, release_has_queue, release_pr_status,
+    )
     url, head = active["url"], active["sha"]
-    queued = state.get("queue") or release_has_queue(root, run, state)
+    fetch_release_base(root, run, state["branch"])
+    queue = select_queue(root, run, state["branch"], release_has_queue(root, run, state))
     deadline = state.setdefault("deadline", time.monotonic() + state["wait_seconds"])
     requested = False
     while True:
@@ -280,14 +285,21 @@ def admit_pins(root, run, state, active):
             raise ValueError(f"verify pin PR {url}: {exc}") from exc
         if pr["state"] == "MERGED":
             return
+        if queue == LAND_QUEUE:
+            pr.update(land_fields(root, run, state, url))
         if pr["state"] != "OPEN":
-            raise ValueError(f"pin PR {url} closed without merging")
-        if not requested and not queued:
+            raise ValueError(f"pin PR {url} closed without merging{queue_detail(pr)}")
+        if queue == LAND_QUEUE:
+            status = land_queue_step(root, run, state, pr, active, requested)
+            if not requested:
+                state["out"](f"  engine pins {url} {status} at {head}")
+            requested = True
+        elif not requested and not queue:
             engine_step(root, run, "gh", "pr", "merge", url, "--auto", "--squash", "--match-head-commit", head)
             state["out"](f"  auto-merge requested for {url} at {head}")
             requested = True
             continue
-        if not requested and (pr["mergeQueueEntry"] or enqueue_ready_release(root, run, pr, url)):
+        elif not requested and (pr["mergeQueueEntry"] or enqueue_ready_release(root, run, pr, url)):
             state["out"](f"  queued engine pins {url} at {head}")
             requested = True
             continue
