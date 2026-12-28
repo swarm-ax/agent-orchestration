@@ -112,6 +112,8 @@ export function recordReport(input: ReportWrite): boolean {
     return true;
   }
   if (caller.TZ !== process.env.TZ) deferNow("TZ differs from process TZ");
+  if (caller.TZ !== undefined && caller.TZ !== "" && caller.TZ !== "UTC" && caller.TZ !== "Etc/UTC")
+    deferNow("the time zone needs Python");
   const version = requireReportVersion(skillVersion);
   let seen = false;
   try {
