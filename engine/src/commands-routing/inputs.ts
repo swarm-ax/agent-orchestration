@@ -245,9 +245,8 @@ export function badPairsNote(bad: readonly string[]): string {
 
 /** Item identity, checkout and run ID validation belong to the shared holds and receipt path. */
 export function trackedForm(flags: ReadonlyMap<string, string | true>): boolean {
-  return (
-    flags.get("--role") === "implementer" && !flags.has("--implementer") && !flags.has("--rubric")
-  );
+  const role = flags.get("--role");
+  return (role === undefined || role === "implementer") && !flags.has("--implementer");
 }
 
 // An injected @cache is a capabilities file. Only the bridge's global --harness

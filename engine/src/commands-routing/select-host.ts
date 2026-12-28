@@ -10,6 +10,7 @@ import { skillFile } from "../skill-dir.ts";
 import {
   assetsPresent,
   assetsDocument,
+  projectScopedAliases,
   rankAliases,
   requireClosedAssets,
   requireRankScalars,
@@ -94,6 +95,29 @@ function untrackedAssets(
   }
 }
 
+function loadCheckedAssets(
+  path: string,
+  inputs: SelectInputs,
+  project: ((assets: YamlMap) => YamlMap) | undefined,
+  untracked: { harness: string } | undefined,
+  tracked: { harness: string } | undefined,
+  env: RoutingEnv["env"],
+) {
+  if (untracked !== undefined) return untrackedAssets(path, inputs, untracked.harness, env);
+  if (project === undefined && tracked !== undefined) {
+    const { harness } = tracked;
+    const checked = checkedAssets(
+      path,
+      0,
+      false,
+      (assets) => projectScopedAliases(assets, harness),
+      inputs.read,
+    );
+    return { ...checked, assets: rankAliases(checked.assets, harness) };
+  }
+  return checkedAssets(path, 0, false, project, inputs.read);
+}
+
 function read(
   env: RoutingEnv,
   repoDir: string,
@@ -102,6 +126,7 @@ function read(
   captured: SelectInputs | undefined,
   project?: (assets: YamlMap) => YamlMap,
   untracked?: { harness: string },
+  tracked?: { harness: string },
 ): SelectHost {
   const given = env.assetsPath;
   // A `..` after a symlink, or a trailing slash, names another file for Python than here.
@@ -116,9 +141,7 @@ function read(
   checkSelectPolicies(inputs.journal, roots, captured === undefined ? undefined : env.repoRoot);
   const { journal } = inputs;
   // Time zero: Python's `select` says nothing about a stale catalog index, which `check` does.
-  const { assets, local } = untracked
-    ? untrackedAssets(path, inputs, untracked.harness, env.env)
-    : checkedAssets(path, 0, false, project, inputs.read);
+  const { assets, local } = loadCheckedAssets(path, inputs, project, untracked, tracked, env.env);
   const watchDefer =
     !untracked && project === undefined ? watchSelectCheckouts(journal, roots, env) : undefined;
   if (!dated(assets.get("followups"))) deferNow("an undated follow-up would be written");
@@ -152,6 +175,7 @@ export function loadSelectHost(
   options?: {
     project?: (assets: YamlMap) => YamlMap;
     readonly untracked?: { harness: string };
+    readonly tracked?: { harness: string };
     readonly afterRead?: () => void;
     readonly inputs?: SelectInputs;
   },
@@ -165,6 +189,7 @@ export function loadSelectHost(
       options?.inputs,
       options?.project,
       options?.untracked,
+      options?.tracked,
     );
   } catch (error) {
     // The readers throw their own defers, and a failed read is Python's to report.

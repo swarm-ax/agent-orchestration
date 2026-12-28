@@ -111,7 +111,7 @@ function port(command: string, argv: string[]): SliceCResult {
 
 function python(command: string, argv: string[], freshHost: boolean): Run {
   build(freshHost);
-  return observe(box, work, env.PATH ?? "", argv, () => {
+  return observe(box, work, env.PATH ?? "", [command, ...argv], () => {
     const done = spawnSync(orch.file, [...orch.lead, command, ...argv], {
       cwd: work,
       encoding: "utf8",
@@ -169,7 +169,7 @@ for (const { args, expect, stage, freshHost = false } of forms) {
     );
     const initial = tree(box);
     let result: SliceCResult | undefined;
-    const engine = observe(box, work, env.PATH ?? "", argv, () => {
+    const engine = observe(box, work, env.PATH ?? "", [command, ...argv], () => {
       result = port(command, argv);
       const done = result.status === "defer" ? undefined : result;
       return {

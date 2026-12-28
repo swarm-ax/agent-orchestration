@@ -412,7 +412,7 @@ export function trackedDefers(assets: string, paused: string): (Case & { reason:
         reason: "the run ID is refused",
       },
       { name: "odd ref", args: [...tracked, "007"], reason: "a ref Python reads another way" },
-      { name: "rubric", args: [...local, "--rubric", "invalid"], reason: "--ref needs Python" },
+      { name: "rubric", args: [...local, "--rubric", "invalid"], reason: "the rubric is refused" },
       {
         name: "empty checkout",
         args: [...local, "--repo-dir", ""],

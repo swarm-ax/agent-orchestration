@@ -301,3 +301,39 @@ void test("an unreadable file or directory defers", () => {
     }
   });
 });
+
+void test("deferWrites fails verify() while verifySnapshot() checks real files, checks, and racy large archives", () => {
+  withTemp((dir) => {
+    const ledger = join(dir, "ledger.jsonl");
+    const archive = `${ledger}.archive-0000000000000001`;
+    const file = join(dir, "policy.md");
+    writeFileSync(ledger, '{"event":"usage"}');
+    writeFileSync(archive, '{"event":"usage","pad":"1234567890"}\n');
+    writeFileSync(file, "Review-max-rounds: 3\n");
+
+    let racyLargeHits = 0;
+    const j = createReadJournal({ maxRacyArchiveHashBytes: 8 });
+    assert.equal(j.readFile(file).kind, "file");
+    j.scanLedger(
+      ledger,
+      (v) => {
+        for (const _ of v.readActiveChunks()) {
+          // drain
+        }
+      },
+      {
+        onRacyLargeArchive: () => {
+          racyLargeHits++;
+          j.deferWrites();
+        },
+      },
+    );
+    assert.equal(racyLargeHits, 1);
+    assert.equal(j.verify(), false);
+    assert.equal(j.verifySnapshot(), true);
+
+    writeFileSync(archive, '{"event":"usage","pad":"0987654321"}\n');
+    assert.equal(j.verifySnapshot(), false);
+    assertDefers(() => j.deferWrites());
+  });
+});

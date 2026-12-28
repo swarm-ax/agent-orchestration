@@ -59,8 +59,13 @@ export function requireDefaults(
   handbacks = false,
 ): ReturnType<typeof emergencyGrants> {
   requireRankingPreferences(assets, handbacks);
-  for (const name of untracked ? [] : ["selection", "below_tier"])
-    if (preference(assets, name) !== undefined) deferNow(`a ${name} preference`);
+  if (!untracked) {
+    const selection = preference(assets, "selection");
+    const ttlOnly =
+      selection instanceof Map && selection.size === 1 && selection.has("receipt_ttl_hours");
+    if (selection !== undefined && !ttlOnly) deferNow("a selection preference");
+    if (preference(assets, "below_tier") !== undefined) deferNow("a below_tier preference");
+  }
   if (
     preference(assets, "quota.pacing") === "on" &&
     preference(assets, "selection.total_max_points") !== undefined

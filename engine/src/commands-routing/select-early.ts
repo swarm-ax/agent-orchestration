@@ -17,6 +17,7 @@ export function loadHeldHost(
   env: RoutingEnv,
 ): { host: SelectHost; at: HeldItem | undefined } {
   let at: HeldItem | undefined;
+  const harness = call.context?.harness ?? "";
   const host = loadSelectHost(
     env,
     call.repoDir ?? "",
@@ -25,7 +26,7 @@ export function loadHeldHost(
       else requireNoOwnerDecision(early, call.ref);
       at = heldItem(call, early, env);
     },
-    { inputs: call.inputs },
+    { inputs: call.inputs, tracked: { harness } },
   );
   return { host, at };
 }

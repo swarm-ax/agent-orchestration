@@ -9,6 +9,7 @@ import {
   createLedgerRecorder,
   type LedgerRecorder,
   type LedgerScan,
+  type LedgerScanOptions,
   type LedgerVerifyOptions,
 } from "./ledger-scan.ts";
 
@@ -218,6 +219,7 @@ export class ReadJournal {
   readonly #files = new Map<string, FileSnap>();
   readonly #dirs = new Map<string, DirSnap>();
   readonly #checks: (() => boolean)[] = [];
+  #writeDeferred = false;
   #closed = false;
   #poisoned = false;
 
@@ -271,9 +273,13 @@ export class ReadJournal {
     if (s.kind === "dir") return { kind: "dir", real: s.real, entries: [...s.entries] };
     return s.kind === "dangling" ? { kind: "dangling", link: s.link } : { kind: "absent" };
   }
-  scanLedger<T>(absLedgerPath: string, consumer: (view: LedgerScan) => T): T {
+  scanLedger<T>(
+    absLedgerPath: string,
+    consumer: (view: LedgerScan) => T,
+    options?: LedgerScanOptions,
+  ): T {
     this.#guardPath(absLedgerPath);
-    return this.#ledgers.scanLedger(absLedgerPath, consumer);
+    return this.#ledgers.scanLedger(absLedgerPath, consumer, options);
   }
   addCheck(check: () => boolean): void {
     if (this.#closed) {
@@ -281,6 +287,15 @@ export class ReadJournal {
       deferNow("read journal already verified");
     }
     this.#checks.push(check);
+  }
+  /** Marks this journal read-only: write-path `verify()` fails closed, while
+   * `verifySnapshot()` still checks real file, directory, check, and ledger freshness. */
+  deferWrites(): void {
+    if (this.#closed) {
+      this.#poisoned = true;
+      deferNow("read journal already verified");
+    }
+    this.#writeDeferred = true;
   }
   /** Early exits can depend on one directory before the ledger is admissible.
    * Recheck its listing and captured files without closing the write journal. */
@@ -296,7 +311,9 @@ export class ReadJournal {
       return false;
     }
   }
-  verify(options?: JournalVerifyOptions): boolean {
+  /** Verifies recorded file, directory, check, and ledger freshness without failing on
+   * `deferWrites()` sentinels. For read-only cap holds under `.reviews.lock.sqlite`. */
+  verifySnapshot(options?: JournalVerifyOptions): boolean {
     this.#closed = true;
     if (this.#poisoned) return false;
     const { onFileRehash, ...ledgerOptions } = options ?? {};
@@ -312,6 +329,13 @@ export class ReadJournal {
       return false;
     }
     return this.#ledgers.verify(ledgerOptions);
+  }
+  verify(options?: JournalVerifyOptions): boolean {
+    if (this.#writeDeferred) {
+      this.#closed = true;
+      return false;
+    }
+    return this.verifySnapshot(options);
   }
 }
 

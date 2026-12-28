@@ -140,26 +140,40 @@ function requireReading(item: YamlValue): void {
     deferNow("assets shape");
 }
 
+function projectPoolAliases(pool: YamlMap, harness: string): YamlMap {
+  const aliases = pool.get("aliases");
+  if (!(aliases instanceof Map) || harness === "") return pool;
+  const all: YamlValue[] = [];
+  for (const scope of aliases.keys()) {
+    const names = aliases.get(scope);
+    const list = typeof names === "string" ? [names] : names;
+    if (!HARNESS_ID.test(scope) || !Array.isArray(list)) deferNow("provider aliases by harness");
+    for (const name of list) {
+      if (typeof name !== "string" || !PROVIDER_ID.test(name)) deferNow("invalid provider alias");
+      all.push(name);
+    }
+  }
+  const projected = new Map(pool);
+  if (all.length > 0) projected.set("aliases", all);
+  else projected.delete("aliases");
+  return projected;
+}
+
+/** Project harness-scoped provider aliases for check validation, leaving unscoped maps to defer. */
+export function projectScopedAliases(assets: YamlMap, harness: string): YamlMap {
+  const pools = assets.get("providers");
+  if (!Array.isArray(pools)) return assets;
+  return new Map(assets).set(
+    "providers",
+    pools.map((pool) => (pool instanceof Map ? projectPoolAliases(pool, harness) : pool)),
+  );
+}
+
 // Project only for check: ranking still sees the unmodified pool and its metered policy.
 function checkedPool(pool: YamlValue, harness: string): YamlValue {
   if (!(pool instanceof Map)) return pool;
   if (pool.get("manual_reset") === true) deferNow("assets shape");
-  const projected = new Map(pool);
-  const aliases = pool.get("aliases");
-  if (aliases instanceof Map && harness !== "") {
-    const all: YamlValue[] = [];
-    for (const scope of aliases.keys()) {
-      const names = aliases.get(scope);
-      const list = typeof names === "string" ? [names] : names;
-      if (!HARNESS_ID.test(scope) || !Array.isArray(list)) deferNow("provider aliases by harness");
-      for (const name of list) {
-        if (typeof name !== "string" || !PROVIDER_ID.test(name)) deferNow("invalid provider alias");
-        all.push(name);
-      }
-    }
-    if (all.length > 0) projected.set("aliases", all);
-    else projected.delete("aliases");
-  }
+  const projected = new Map(projectPoolAliases(pool, harness));
   if (typeof pool.get("unprobed") === "boolean") projected.delete("unprobed");
   if (pool.get("pay_per_use") === true && !pool.has("policy")) projected.set("policy", "avoid");
   return projected;

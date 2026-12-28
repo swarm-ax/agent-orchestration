@@ -4,17 +4,21 @@ import { resolve } from "node:path";
 import process from "node:process";
 
 import { localStamp } from "../commands/ledger/clock.ts";
-import { planGate } from "./plan-gate.ts";
+import { GATE_RECORD_WARNING, planGate } from "./plan-gate.ts";
+export { GATE_RECORD_WARNING };
 import { identityOf, repoNamer, requireRoot } from "./record-identity.ts";
 import { boundAction, floorRow, receiptRow, reservationRow } from "./record-rows.ts";
 import type { RecordedCall, RecordedPick } from "./record-rows.ts";
 import { ledgerOf, requireNoPendingGate, runInputs, type SelectHost } from "./record-state.ts";
-import { append } from "./record-write.ts";
+import { append, verifyUnderReviewsLock } from "./record-write.ts";
 import { selectInvalidates, type SelectTailContext } from "./select-tail.ts";
 import { deferNow, isConflict, type RoutingEnv } from "./types.ts";
 
 /** `failed`: the ledger write broke off; the action is all Python prints, with exit 1. */
-export type Recorded = { action: string; failed?: true };
+export type Recorded = { action: string; failed?: true; gateWarning?: true };
+
+const recordedOutcome = (action: string, gateWarning: boolean): Recorded =>
+  gateWarning ? { action, gateWarning: true } : { action };
 
 function write(
   call: RecordedCall,
@@ -35,15 +39,14 @@ function write(
   if (call.trackedImplementer && runId === undefined) {
     const pass = planGate(host, call.ref, named(""));
     if (!host.journal.verify()) deferNow("implementer selection inputs changed");
-    pass();
-    return { action: pick.action };
+    return recordedOutcome(pick.action, pass());
   }
   const repo = named(call.repo ?? "");
   const identity = identityOf(call.ref, repo, host.assets, { ...env, cwd: where.cwd });
   const now = localStamp(new Date(host.now.ms));
   const stamp = { now, repo, identity, shadowed: pick.shadowed === true };
   const ledger = ledgerOf(host);
-  requireNoPendingGate(host.journal, ledger, call.ref, () => named(""));
+  const gatesIndex = requireNoPendingGate(host.journal, ledger, call.ref, () => named(""));
   const row =
     runId === undefined
       ? floorRow(call, stamp)
@@ -63,6 +66,7 @@ function write(
   const target = {
     companion,
     ledger,
+    gatesIndex,
     assetsPath,
     assets,
     env: env.env,
@@ -72,9 +76,19 @@ function write(
     attempt: c?.attempt,
   };
   const action = runId === undefined ? pick.action : boundAction(pick.action, runId, call);
-  if (!append(target, row, runId))
-    return { action: "restore ledger access and rerun select", failed: true };
-  return { action };
+  const written = append(target, row, runId);
+  if (!written.ok) return { action: "restore ledger access and rerun select", failed: true };
+  return recordedOutcome(action, written.gateWarning);
+}
+
+/** Python acquires `.reviews.lock.sqlite` before `_selection_hold` whenever `--ref` and `--run-id` are set. */
+export function lockCapHold(host: SelectHost): void {
+  try {
+    verifyUnderReviewsLock(ledgerOf(host), host.journal);
+  } catch (error) {
+    if (isConflict(error)) throw error;
+    deferNow("the holds need Python");
+  }
 }
 
 /** `receipts.record` with a run ID, else `record_floor` for reviewers only. */
