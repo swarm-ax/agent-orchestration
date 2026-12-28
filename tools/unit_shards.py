@@ -319,7 +319,7 @@ ENGINE_STANDALONE = {
         "tools-cli-input", "tools-cli-pack", "tools-cli-spec",
     )},
     *{f"tooling/{name}.ts" for name in (
-        "added-comments", "backlog-b1a-probe", "build-identity", "build-node-bundle", "cancel-obsolete-merge-groups",
+        "added-comments", "backlog-b1a-probe", "build-identity", "build-node-bundle", "build-resolver-bundle", "cancel-obsolete-merge-groups",
         "check-runtime", "clone-guard", "compiler-compare", "compiler-compare-inputs", "compiler-compare-run",
         "daemon-client-benchmark", "daemon-client-probe", "daemon-fixture", "daemon-perf-bench", "decode-envelope",
         "expect-rule-cases", "fast-gates", "forge-call-guard",
