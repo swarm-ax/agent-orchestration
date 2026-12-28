@@ -227,10 +227,9 @@ const cases: Case[] = [
     env: handedOff,
   },
   {
-    name: "implementer with final-review flag defers",
+    name: "implementer with final-review flag and a rangeless receipt refuses",
     ledger: lines(imp()),
     args: [...flags({ "--base": "a".repeat(40), "--head": "b".repeat(40) }), "--final-review"],
-    defers: true,
     refused: true,
     env: handedOff,
   },
