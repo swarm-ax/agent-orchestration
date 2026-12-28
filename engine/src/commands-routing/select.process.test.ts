@@ -63,6 +63,15 @@ const local = [
 
 const ranked: Case[] = [
   {
+    name: "valid model routing policy",
+    args: reviewerOf("codex:gpt-6-2-sol"),
+    assets: plain,
+    files: {
+      ".agents/orchestration.md":
+        "# Orchestration policy\n\n- Models: UI/UX work and visual review → family:anthropic (owner preference)\n",
+    },
+  },
+  {
     name: "provider aliases",
     args: work("standard", "low"),
     assets: assets(pool("claude", "aliases: [c]")),

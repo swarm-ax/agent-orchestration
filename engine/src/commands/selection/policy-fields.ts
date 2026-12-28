@@ -9,6 +9,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { globRegExp } from "../review/glob.ts";
 import { shellWords } from "../shared/shell-words.ts";
 import { parseJson } from "./io.ts";
+import { models } from "./models-field.ts";
 import { deferNow } from "./types.ts";
 
 export type Field = {
@@ -408,6 +409,7 @@ function mapField(key: string, raw: string, spec: Record<string, Check>): Field 
 /** One field's grammar. */
 export function parseField(key: string, value: string, dir: string): Field {
   if (PLAIN.includes(key)) return { errors: [] };
+  if (key === "Models") return models(splitItems(value));
   if (key === "High risk") return highRisk(value, dir);
   if (key === "Known failures") return knownFailures(value);
   if (key === "Retro lanes") return lanes(value, dir);
