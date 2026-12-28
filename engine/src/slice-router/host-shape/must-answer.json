@@ -832,7 +832,7 @@
   },
   {
     "args": ["history", "--models"],
-    "expect": "deferred: model caches need Python",
+    "expect": "handled",
     "stage": 2
   },
   {
