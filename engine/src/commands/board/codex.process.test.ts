@@ -1,6 +1,24 @@
 import { runCases, tick } from "./harness.process.test.ts";
 
-const meta = '{"type":"session_meta","payload":{"id":"018f1234-1234-7123-8123-123456789abc"}}\n';
+const threadId = "018f1234-1234-7123-8123-123456789abc";
+const meta = `{"type":"session_meta","payload":{"id":"${threadId}"}}\n`;
+const completed =
+  meta +
+  '{"timestamp":"2026-12-01T10:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"a"}}\n' +
+  '{"type":"event_msg","payload":{"type":"task_complete","turn_id":"a"}}\n';
+const activePlan = [
+  "# Plan",
+  "",
+  "## Current state",
+  "",
+  "- Owner thread: t-1",
+  "",
+  "| ID | Item | State | PR / issue | Needs owner | Threads | After | Updated |",
+  "| --- | --- | --- | --- | --- | --- | --- | --- |",
+  `| item-1 | Active | running | #1 | no | ${threadId} | | |`,
+  "",
+].join("\n");
+const rollout = `rollout-2026-12-01T10-00-00-${threadId}_run.jsonl`;
 
 await runCases([
   tick("Codex missing plans first", ["--from", "codex", "missing"]),
@@ -23,10 +41,7 @@ await runCases([
   tick("Codex events", ["--plans-dir", "p", "--from", "codex", "events.jsonl"], {
     dirs: ["p"],
     files: {
-      "events.jsonl":
-        meta +
-        '{"timestamp":"2026-12-01T10:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"a"}}\n' +
-        '{"type":"event_msg","payload":{"type":"task_complete","turn_id":"a"}}\n',
+      "events.jsonl": completed,
     },
     clock: true,
     mutates: true,
@@ -62,25 +77,33 @@ await runCases([
     ["--plans-dir", "p", "--from", "codex", "sessions"],
     {
       files: {
-        "p/plan.md": [
-          "# Plan",
-          "",
-          "## Current state",
-          "",
-          "- Owner thread: t-owner",
-          "",
-          "| ID | Item | State | PR / issue | Needs owner | Threads | After | Updated |",
-          "| --- | --- | --- | --- | --- | --- | --- | --- |",
-          "| item-1 | Active | running | #1 | no | 018f1234-1234-7123-8123-123456789abc | | |",
-          "",
-        ].join("\n"),
-        "sessions/2026/rollout-2026-12-01T10-00-00-018f1234-1234-7123-8123-123456789abc_run.jsonl":
-          meta +
-          '{"timestamp":"2026-12-01T10:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"a"}}\n' +
-          '{"type":"event_msg","payload":{"type":"task_complete","turn_id":"a"}}\n',
+        "p/plan.md": activePlan,
+        [`sessions/2026/${rollout}`]: completed,
         "sessions/2026/rollout-2026-12-01T10-00-00-018f9999-9999-7999-8999-999999999999.jsonl":
           "not JSON\n",
         "sessions/rollout.jsonl": "not JSON\n",
+      },
+      clock: true,
+      mutates: true,
+    },
+  ),
+  tick(
+    "Codex sessions and an explicit alias report a worker completion once",
+    ["--plans-dir", "p", "--from", "codex", "sessions", `alias/${rollout}`, "--mine", "t-1"],
+    {
+      files: { "p/plan.md": activePlan, [`sessions/${rollout}`]: completed },
+      links: { alias: "sessions" },
+      clock: true,
+      mutates: true,
+    },
+  ),
+  tick(
+    "Codex extracts the active worker ID after a supplementary code point",
+    ["--plans-dir", "p", "--from", "codex", "sessions"],
+    {
+      files: {
+        "p/plan.md": activePlan,
+        [`sessions/rollout-😀026-12-01T10-00-00-${threadId}_run.jsonl`]: completed,
       },
       clock: true,
       mutates: true,

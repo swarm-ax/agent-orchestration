@@ -188,16 +188,31 @@ export function rollout(path: string, snapshot = false): Record<string, unknown>
 const ROLLOUT_PREFIX = "rollout-";
 const ROLLOUT_SUFFIX = ".jsonl";
 
-const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const isRolloutFile = (name: string): boolean =>
   name.startsWith(ROLLOUT_PREFIX) && name.endsWith(ROLLOUT_SUFFIX);
 
+function compareCodePoints(left: string, right: string): number {
+  const rightPoints = right[Symbol.iterator]();
+  for (const point of left) {
+    const next = rightPoints.next();
+    if (next.done === true) return 1;
+    if (point !== next.value) return (point.codePointAt(0) ?? 0) - (next.value.codePointAt(0) ?? 0);
+  }
+  return rightPoints.next().done === true ? 0 : -1;
+}
+
 function rolloutThreadId(name: string): string {
-  // Python: name.removeprefix("rollout-")[20:].removesuffix(".jsonl").partition("_")[0]
-  const rest = name.slice(ROLLOUT_PREFIX.length).slice(20);
-  const stem = rest.endsWith(ROLLOUT_SUFFIX) ? rest.slice(0, -ROLLOUT_SUFFIX.length) : rest;
-  const cut = stem.indexOf("_");
-  return cut < 0 ? stem : stem.slice(0, cut);
+  const stem = name.slice(ROLLOUT_PREFIX.length, -ROLLOUT_SUFFIX.length);
+  const rest = Array.from(stem).slice(20).join("");
+  return rest.split("_", 1)[0] ?? "";
+}
+
+function addRealFile(files: Set<string>, path: string, accessReason: string): void {
+  try {
+    files.add(realpathSync(path));
+  } catch {
+    deferNow(accessReason);
+  }
 }
 
 function walkCodexDir(
@@ -219,18 +234,11 @@ function walkCodexDir(
     if (entry.isDirectory()) dirs.push(entry.name);
     else if (entry.isFile() && isRolloutFile(entry.name)) names.push(entry.name);
   }
-  for (const name of names.sort(byCodeUnit)) {
-    if (wantedIds === undefined || wantedIds.has(rolloutThreadId(name))) {
-      let real: string;
-      try {
-        real = realpathSync(join(root, name));
-      } catch {
-        return deferNow("Codex sessions access needs Python");
-      }
-      files.add(real);
-    }
+  for (const name of names.sort(compareCodePoints)) {
+    if (wantedIds === undefined || wantedIds.has(rolloutThreadId(name)))
+      addRealFile(files, join(root, name), "Codex sessions access needs Python");
   }
-  for (const dir of dirs.sort(byCodeUnit)) walkCodexDir(join(root, dir), wantedIds, files);
+  for (const dir of dirs.sort(compareCodePoints)) walkCodexDir(join(root, dir), wantedIds, files);
 }
 
 function collectCodexFiles(
@@ -252,7 +260,7 @@ function collectCodexFiles(
       directory = true;
       walkCodexDir(path, wantedIds, files);
     } else if (stat.isFile()) {
-      files.add(path);
+      addRealFile(files, path, "Codex input access needs Python");
     } else return { fault: CODEX_MISSING };
   }
   return { files, directory };
