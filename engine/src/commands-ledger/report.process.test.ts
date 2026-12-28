@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,10 +14,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { runLedgerMutation } from "../commands/ledger/entry.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import { runLedgerCommand } from "./entry.ts";
 
+const IDEM_KEY = pythonRegex(String.raw`^[0-9a-f]{32}\Z`);
+
 // Differential parity for `report`: the port runs in a child that has its own environment and is
-// handed the caller's, and must answer as orch.py does under the caller's. It never writes.
+// handed the caller's, and must answer as orch.py does under the caller's.
 const root = new URL("../../../", import.meta.url).pathname;
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
 const mutation = new URL("../commands/ledger/entry.ts", import.meta.url).href;
@@ -25,7 +30,7 @@ const env = { ...process.env, ...JSON.parse(process.argv[1]) };
 const inputs = { cwd: process.cwd(), assetsPath: env.AGENT_ORCHESTRATION_ASSETS, env, skillVersion: "0.0.0" };
 process.stdout.write(JSON.stringify(runLedgerMutation("report", process.argv.slice(2), inputs)));`;
 const ROWS =
-  '{"event":"report","repo":"else","ref":"e1"}\n{"event":"select","repo":"proj","ref":"e1"}';
+  '{"event":"report","repo":"else","ref":"e1"}\n{"event":"select","repo":"proj","ref":"e1"}\n';
 /** A caller whose Git reports another repository, on another host and in another time zone. */
 const CALLER = {
   AO_HOST_ID: "caller-host",
@@ -58,7 +63,11 @@ function sandbox(ledger?: string, files: Record<string, string> = {}): Box {
     ["remote", "add", "origin", "git@github.com:o/proj.git"],
   ])
     spawnSync("git", args, { cwd: work, env });
-  for (const [name, body] of Object.entries(files)) writeFileSync(join(work, name), body);
+  for (const [name, body] of Object.entries(files)) {
+    const target = join(work, name);
+    mkdirSync(join(target, ".."), { recursive: true });
+    writeFileSync(target, body);
+  }
   if (ledger !== undefined) writeFileSync(join(home, "ledger.jsonl"), ledger);
   return { dir, work, ledger: join(home, "ledger.jsonl"), env };
 }
@@ -95,6 +104,18 @@ function python(box: Box, event: string, kind: string, caller: Record<string, st
 const bytes = (box: Box): string | null =>
   existsSync(box.ledger) ? readFileSync(box.ledger, "utf8") : null;
 
+function lastRow(box: Box): Record<string, unknown> {
+  const lines = (bytes(box) ?? "").trimEnd().split("\n");
+  return JSON.parse(lines.at(-1) ?? "{}") as Record<string, unknown>;
+}
+
+function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
+  const { ts: _ts, idempotency_key: _key, skill_version: _ver, ...rest } = row;
+  assert.equal(typeof row.ts, "string");
+  assert.match(String(row.idempotency_key), IDEM_KEY);
+  return rest;
+}
+
 /** The port defers and the ledger keeps its bytes, timestamps included. */
 function defers(box: Box, event: string, kind: string, caller?: Record<string, string>): void {
   const before = bytes(box);
@@ -116,10 +137,44 @@ function answers(box: Box, event: string, kind: string, caller?: Record<string, 
   );
 }
 
+/** The port appends a new event matching Python's stdout/stderr/exit and ledger row shape. */
+function appendsLikePython(
+  event: string,
+  kind: string,
+  ledger?: string,
+  files?: Record<string, string>,
+): void {
+  let actual!: Run;
+  let actualRow!: Record<string, unknown>;
+  inSandbox(
+    (box) => {
+      actual = port(box, event, kind);
+      assert.equal(actual.status, "handled", JSON.stringify(actual));
+      actualRow = lastRow(box);
+      assert.ok(existsSync(`${box.ledger}.reports.lock`), "creates .reports.lock");
+      assert.ok(existsSync(`${box.ledger}.write.lock.sqlite`), "uses .write.lock.sqlite");
+    },
+    ledger,
+    files,
+  );
+  inSandbox(
+    (box) => {
+      const expected = python(box, event, kind);
+      assert.deepEqual(
+        [actual.exitCode, actual.stdout, actual.stderr],
+        [expected.status, expected.stdout, expected.stderr],
+      );
+      assert.deepEqual(normalizeRow(actualRow), normalizeRow(lastRow(box)));
+    },
+    ledger,
+    files,
+  );
+}
+
 for (const kind of ["update", "ack", "resource-release", "no-reply"]) {
-  await test(`a new ${kind} event is Python's to append`, () => {
-    inSandbox((box) => defers(box, "e1", kind));
-    inSandbox((box) => defers(box, "e1", kind), ROWS);
+  await test(`a new ${kind} event appends matching Python`, () => {
+    appendsLikePython("e1", kind);
+    appendsLikePython("e1", kind, ROWS);
   });
   await test(`a recorded ${kind} event answers like Python`, () => {
     inSandbox((box) => {
@@ -129,13 +184,47 @@ for (const kind of ["update", "ack", "resource-release", "no-reply"]) {
   });
 }
 
+await test("policy Owner-language and Report-acks match Python formatting", () => {
+  const policy = {
+    "AGENTS.md": "## Orchestration\n- Owner-language: fr-CA\n- Report-acks: true\n",
+  };
+  const assets = "preferences: {owner_language: invalid, report_acks: false}\n";
+  for (const kind of ["update", "ack", "resource-release", "no-reply"]) {
+    let actual!: Run;
+    let actualRow!: Record<string, unknown>;
+    inSandbox(
+      (box) => {
+        writeFileSync(box.env.AGENT_ORCHESTRATION_ASSETS ?? "", assets);
+        actual = port(box, "e-pol", kind);
+        assert.equal(actual.status, "handled", JSON.stringify(actual));
+        actualRow = lastRow(box);
+      },
+      undefined,
+      policy,
+    );
+    inSandbox(
+      (box) => {
+        writeFileSync(box.env.AGENT_ORCHESTRATION_ASSETS ?? "", assets);
+        const expected = python(box, "e-pol", kind);
+        assert.deepEqual(
+          [actual.exitCode, actual.stdout, actual.stderr],
+          [expected.status, expected.stdout, expected.stderr],
+        );
+        assert.deepEqual(normalizeRow(actualRow), normalizeRow(lastRow(box)));
+      },
+      undefined,
+      policy,
+    );
+  }
+});
+
 await test("the caller's Git decides the repository", () => {
   inSandbox((box) => {
     python(box, "e1", "update", CALLER);
     assert.ok((bytes(box) ?? "").includes('"repo":"caller"'));
     answers(box, "e1", "update", CALLER);
   });
-  // Recorded under the process's repository only: a new event for the caller.
+  // Recorded under the process's repository only: a new event for the caller (defer on TZ mismatch).
   inSandbox((box) => {
     python(box, "e1", "update");
     defers(box, "e1", "update", CALLER);
@@ -165,31 +254,46 @@ await test("a subdirectory answers for its checkout, relative Git selectors defe
   });
 });
 
-await test("a report lock Python cannot open, or must create, defers", () => {
-  const replace: Array<(lock: string) => void> = [
-    (lock) => mkdirSync(lock),
-    (lock) => symlinkSync("missing/target", lock),
-    () => {},
+await test("a report lock that is a directory, symlink, or unwritable defers with zero writes", () => {
+  const replace: Array<{
+    name: string;
+    put: (lock: string) => void;
+    restore?: (lock: string) => void;
+  }> = [
+    { name: "directory", put: (lock) => mkdirSync(lock) },
+    { name: "symlink", put: (lock) => symlinkSync("missing/target", lock) },
+    {
+      name: "unwritable",
+      put: (lock) => {
+        writeFileSync(lock, "");
+        chmodSync(lock, 0o444);
+      },
+      restore: (lock) => chmodSync(lock, 0o644),
+    },
   ];
-  for (const [at, put] of replace.entries())
+  for (const { name, put, restore } of replace)
     inSandbox((box) => {
       python(box, "e1", "update");
       const lock = `${box.ledger}.reports.lock`;
       rmSync(lock);
       put(lock);
-      defers(box, "e1", "update");
-      if (at > 0) return;
-      const refused = spawnSync(
-        "python3",
-        ["-I", orch, "report", "--event", "e1", "--kind", "ack"],
-        {
-          cwd: box.work,
-          env: box.env,
-          encoding: "utf8",
-        },
-      );
-      assert.equal(refused.status, 1);
-      assert.ok(refused.stdout.includes("restore ledger access"), refused.stdout);
+      try {
+        defers(box, "e2", "update");
+        if (name !== "directory") return;
+        const refused = spawnSync(
+          "python3",
+          ["-I", orch, "report", "--event", "e1", "--kind", "ack"],
+          {
+            cwd: box.work,
+            env: box.env,
+            encoding: "utf8",
+          },
+        );
+        assert.equal(refused.status, 1);
+        assert.ok(refused.stdout.includes("restore ledger access"), refused.stdout);
+      } finally {
+        restore?.(lock);
+      }
     });
 });
 
@@ -199,7 +303,7 @@ const deferred: Array<[string, string, string, Record<string, string>]> = [
   ["forge-like event", "pr-12", RECORDED, {}],
   ["malformed row", "e1", `bad\n${RECORDED}`, {}],
   ["torn last row", "e1", `${RECORDED}{"eve`, {}],
-  ["repository policy", "e1", RECORDED, POLICY],
+  ["repository policy without assets", "e1", RECORDED, POLICY],
 ];
 for (const [name, event, ledger, files] of deferred) {
   await test(`defers without writing: ${name}`, () => {
@@ -213,4 +317,313 @@ await test("defers when the caller's environment is not given", () => {
     const actual = runLedgerCommand("report", ["--event", "e1", "--kind", "ack"], paths);
     assert.equal(actual.status, "defer", JSON.stringify(actual));
   }, RECORDED);
+});
+
+await test("defers with zero writes when AO_HOST_ID is unset and host-id is absent", () => {
+  inSandbox((box) => {
+    const state = join(box.dir, "state");
+    mkdirSync(state);
+    const { AO_HOST_ID: _drop, TZ: _tz, ...baseEnv } = box.env;
+    const env: Record<string, string> = {
+      ...baseEnv,
+      XDG_STATE_HOME: state,
+      ...(process.env.TZ !== undefined ? { TZ: process.env.TZ } : {}),
+    };
+    const actual = runLedgerMutation("report", ["--event", "e-no-host", "--kind", "ack"], {
+      cwd: box.work,
+      assetsPath: env.AGENT_ORCHESTRATION_ASSETS ?? "",
+      env,
+      skillVersion: "0.0.0",
+    });
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.equal(actual.reason, "host id needs Python");
+    const hostDir = join(state, "agent-orchestration");
+    for (const target of [
+      join(hostDir, "host-id"),
+      join(hostDir, "host-id.lock"),
+      `${box.ledger}.write.lock.sqlite`,
+      `${box.ledger}.reports.lock`,
+      box.ledger,
+    ]) {
+      assert.equal(existsSync(target), false, `expected absent: ${target}`);
+    }
+  });
+});
+
+await test("R2: duplicate with AO_HOST_ID unset and host-id absent defers with zero locks created", () => {
+  inSandbox((box) => {
+    const state = join(box.dir, "state");
+    mkdirSync(state);
+    const { AO_HOST_ID: _drop, TZ: _tz, ...baseEnv } = box.env;
+    const env: Record<string, string> = {
+      ...baseEnv,
+      XDG_STATE_HOME: state,
+      ...(process.env.TZ !== undefined ? { TZ: process.env.TZ } : {}),
+    };
+    const before = bytes(box);
+    const actual = runLedgerMutation("report", ["--event", "e1", "--kind", "ack"], {
+      cwd: box.work,
+      assetsPath: env.AGENT_ORCHESTRATION_ASSETS ?? "",
+      env,
+      skillVersion: "0.0.0",
+    });
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.equal(actual.reason, "host id needs Python");
+    assert.equal(bytes(box), before);
+    const hostDir = join(state, "agent-orchestration");
+    for (const target of [
+      join(hostDir, "host-id"),
+      join(hostDir, "host-id.lock"),
+      `${box.ledger}.write.lock.sqlite`,
+      `${box.ledger}.reports.lock`,
+    ]) {
+      assert.equal(existsSync(target), false, `expected absent: ${target}`);
+    }
+  }, RECORDED);
+});
+
+const HOLD_SQLITE_LOCK = `import os, sqlite3, sys, time
+db_path, ready, go = sys.argv[1], sys.argv[2], sys.argv[3]
+conn = sqlite3.connect(db_path, isolation_level=None)
+conn.execute("CREATE TABLE IF NOT EXISTS guard (id INTEGER PRIMARY KEY CHECK (id = 1))")
+conn.execute("INSERT OR IGNORE INTO guard (id) VALUES (1)")
+conn.execute("PRAGMA user_version = 1")
+os.chmod(db_path, 0o600)
+conn.execute("BEGIN IMMEDIATE")
+open(ready, "w").close()
+deadline = time.monotonic() + 5.0
+while not os.path.exists(go) and time.monotonic() < deadline:
+    time.sleep(0.01)
+conn.execute("COMMIT")
+conn.close()
+`;
+
+await test("R2: host-id removed while waiting for SQLite write lock defers without recreating it", async () => {
+  const box = sandbox();
+  try {
+    const state = join(box.dir, "state");
+    const hostDir = join(state, "agent-orchestration");
+    const hostIdFile = join(hostDir, "host-id");
+    mkdirSync(hostDir, { recursive: true });
+    writeFileSync(hostIdFile, "initial-host-id\n");
+
+    const ready = join(box.dir, "lock-ready");
+    const go = join(box.dir, "lock-go");
+    const holder = spawn(
+      "python3",
+      ["-I", "-c", HOLD_SQLITE_LOCK, `${box.ledger}.write.lock.sqlite`, ready, go],
+      { cwd: box.work, env: box.env },
+    );
+    const holderDone = new Promise<number | null>((resolve, reject) => {
+      holder.once("error", reject);
+      holder.once("close", resolve);
+    });
+    await waitForFile(ready);
+
+    const { AO_HOST_ID: _drop, TZ: _tz, ...baseEnv } = box.env;
+    const childEnv: Record<string, string> = {
+      ...baseEnv,
+      XDG_STATE_HOME: state,
+      ...(process.env.TZ !== undefined ? { TZ: process.env.TZ } : {}),
+    };
+    const driver = `import { runLedgerMutation } from ${JSON.stringify(mutation)};
+const inputs = { cwd: process.cwd(), assetsPath: process.env.AGENT_ORCHESTRATION_ASSETS, env: process.env, skillVersion: "0.0.0" };
+process.stdout.write("PRE_LOCK\\n");
+process.stdout.write(JSON.stringify(runLedgerMutation("report", process.argv.slice(1), inputs)));`;
+    const tsProc = spawn(
+      process.execPath,
+      ["--input-type=module", "-e", driver, "--", "--event", "e-wait", "--kind", "ack"],
+      { cwd: box.work, env: childEnv },
+    );
+    let tsOut = "";
+    let tsErr = "";
+    let preLockResolve!: () => void;
+    let preLockReject!: (error: Error) => void;
+    let preLockDone = false;
+    const preLock = new Promise<void>((resolve, reject) => {
+      preLockResolve = () => {
+        if (!preLockDone) {
+          preLockDone = true;
+          clearTimeout(preLockTimer);
+          resolve();
+        }
+      };
+      preLockReject = (error) => {
+        if (!preLockDone) {
+          preLockDone = true;
+          clearTimeout(preLockTimer);
+          reject(error);
+        }
+      };
+    });
+    const preLockTimer = setTimeout(
+      () => preLockReject(new Error(`PRE_LOCK timeout: ${tsErr}`)),
+      5000,
+    );
+    tsProc.stdout.on("data", (chunk: Buffer) => {
+      tsOut += chunk.toString("utf8");
+      if (tsOut.includes("PRE_LOCK\n")) preLockResolve();
+    });
+    tsProc.stderr.on("data", (chunk: Buffer) => {
+      tsErr += chunk.toString("utf8");
+    });
+    const tsDone = new Promise<number | null>((resolve, reject) => {
+      tsProc.once("error", (error) => {
+        preLockReject(error);
+        reject(error);
+      });
+      tsProc.once("close", (code) => {
+        preLockReject(new Error(`child exited before PRE_LOCK (${code}): ${tsErr}`));
+        resolve(code);
+      });
+    });
+
+    try {
+      await preLock;
+      // Give TS time to read the existing host-id and block on SQLITE_BUSY.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      rmSync(hostIdFile);
+    } finally {
+      writeFileSync(go, "");
+    }
+
+    assert.equal(await holderDone, 0);
+    assert.equal(await tsDone, 0, tsErr);
+    const jsonOut = tsOut.replace("PRE_LOCK\n", "");
+    const actual = JSON.parse(jsonOut) as Run;
+    assert.equal(actual.status, "defer", jsonOut);
+    assert.equal(actual.reason, "host id needs Python");
+    assert.equal(existsSync(hostIdFile), false, "must not recreate host-id");
+    assert.equal(existsSync(`${hostIdFile}.lock`), false, "must not create host-id.lock");
+    assert.equal(existsSync(`${box.ledger}.reports.lock`), false, "must not create .reports.lock");
+    assert.equal(bytes(box), null, "must not write ledger");
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+await test("R3: harness overlay with report_acks and owner_language defers cleanly matching Python", () => {
+  const overlay = [
+    "harnesses:",
+    "  t3:",
+    "    preferences:",
+    "      report_acks: true",
+    "      owner_language: es",
+    "",
+  ].join("\n");
+  const harnessEnv = { T3CODE_THREAD_ID: "thread-1" };
+  inSandbox((box) => {
+    writeFileSync(box.env.AGENT_ORCHESTRATION_ASSETS ?? "", overlay);
+    const actual = port(box, "e-ov", "ack", harnessEnv);
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.equal(actual.reason, "harness overlays");
+    assert.equal(bytes(box), null);
+    assert.equal(existsSync(`${box.ledger}.reports.lock`), false);
+    assert.equal(existsSync(`${box.ledger}.write.lock.sqlite`), false);
+    const expected = python(box, "e-ov", "ack", harnessEnv);
+    assert.equal(expected.stdout.trim(), "action: report once in es");
+    assert.equal(lastRow(box).silent, false);
+  });
+});
+
+const PAUSE_REPORT = `import os, sys, time
+sys.path.insert(0, os.path.dirname(sys.argv[1]))
+import orch_core as core
+mode, ready, go = sys.argv[2], sys.argv[3], sys.argv[4]
+def pause():
+    open(ready, "w").close()
+    deadline = time.monotonic() + 5.0
+    while not os.path.exists(go) and time.monotonic() < deadline:
+        time.sleep(0.01)
+if mode == "after-scan":
+    real_append = core._append_ledger
+    def paused_append(*args, **kwargs):
+        pause()
+        return real_append(*args, **kwargs)
+    core._append_ledger = paused_append
+else:
+    real_record = core._ledger_writes().record_report
+    def paused_record(path, entry, item_hint, refresh_key, enabled, *, lock, entries, append):
+        def paused_entries(*args, **kwargs):
+            pause()
+            return entries(*args, **kwargs)
+        return real_record(path, entry, item_hint, refresh_key, enabled, lock=lock, entries=paused_entries, append=append)
+    core._ledger_writes().record_report = paused_record
+sys.exit(core.main(sys.argv[5:]))
+`;
+
+async function waitForFile(path: string): Promise<void> {
+  const deadline = Date.now() + 5000;
+  while (!existsSync(path) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(existsSync(path), `timed out waiting for ${path}`);
+}
+
+async function runReportRace(mode: "after-scan" | "before-scan"): Promise<void> {
+  const box = sandbox();
+  try {
+    const ready = join(box.dir, "ready");
+    const go = join(box.dir, "go");
+    const py = spawn(
+      "python3",
+      [
+        "-I",
+        "-c",
+        PAUSE_REPORT,
+        orch,
+        mode,
+        ready,
+        go,
+        "report",
+        "--event",
+        "ev-1",
+        "--kind",
+        "update",
+      ],
+      { cwd: box.work, env: box.env },
+    );
+    let pyOut = "";
+    let pyErr = "";
+    py.stdout.on("data", (chunk: Buffer) => {
+      pyOut += chunk.toString("utf8");
+    });
+    py.stderr.on("data", (chunk: Buffer) => {
+      pyErr += chunk.toString("utf8");
+    });
+    const exited = new Promise<number | null>((resolve, reject) => {
+      py.once("error", reject);
+      py.once("close", resolve);
+    });
+    await waitForFile(ready);
+    const ts = port(box, "ev-1", "update");
+    assert.equal(ts.status, "handled", JSON.stringify(ts));
+    assert.equal(ts.exitCode, 0, ts.stdout + ts.stderr);
+    writeFileSync(go, "");
+    const pyCode = await exited;
+    assert.equal(pyCode, 0, pyOut + pyErr);
+    const rows = (bytes(box) ?? "").trimEnd().split("\n").filter(Boolean);
+    assert.equal(rows.length, 1, `expected 1 ledger row, got ${rows.length}: ${bytes(box)}`);
+    const outputs = [ts.stdout, pyOut];
+    assert.equal(
+      outputs.filter((out) => out.includes("report once")).length,
+      1,
+      `expected 1 report once, got: ${JSON.stringify(outputs)}`,
+    );
+    assert.equal(
+      outputs.filter((out) => out.includes("action: none")).length,
+      1,
+      `expected 1 action: none, got: ${JSON.stringify(outputs)}`,
+    );
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+}
+
+await test("race: paused Python after scan + TS on ev-1 writes one row", async () => {
+  await runReportRace("after-scan");
+});
+
+await test("race: TS + Python before scan on ev-1 writes one row", async () => {
+  await runReportRace("before-scan");
 });

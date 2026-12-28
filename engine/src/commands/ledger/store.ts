@@ -113,6 +113,15 @@ function ensureHostIdAt(path: string): string {
   );
 }
 
+/** Read an existing host id from `AO_HOST_ID` or disk without creating one or calling `flock`. */
+export function readExistingHostIdValue(env: Env): string {
+  const forced = env.AO_HOST_ID ?? "";
+  if (forced !== "") return ID.test(forced) ? forced : deferNow("host id needs Python");
+  const path = hostIdPath(env);
+  if (isAbsent(path)) return deferNow("host id needs Python");
+  return readExistingHostId(path);
+}
+
 export function prepareHostId(env: Env): PreparedHostId {
   const forced = env.AO_HOST_ID ?? "";
   if (forced !== "") {
