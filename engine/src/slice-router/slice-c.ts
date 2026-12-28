@@ -29,7 +29,9 @@ import { skillFile } from "../skill-dir.ts";
 import {
   defer,
   dispatchWith,
+  SLICE_C_COMMANDS,
   type Handler,
+  type SliceCCommand,
   type SliceCContext,
   type SliceCResult,
 } from "./slice-c-base.ts";
@@ -45,37 +47,7 @@ import {
   status,
 } from "./slice-c-ops.ts";
 
-export const SLICE_C_COMMANDS = [
-  "plan",
-  "item",
-  "decide",
-  "pause",
-  "resume",
-  "plan-check",
-  "log",
-  "history",
-  "report",
-  "ledger-check",
-  "handback",
-  "digest",
-  "board",
-  "tick",
-  "snapshot",
-  "retro-check",
-  "backlog",
-  "usage",
-  "check",
-  "operator-turn",
-  "prod-check",
-  "status",
-  "exhaust",
-  "failure",
-  "followups",
-  "probe",
-  "worktrees",
-  "land-check",
-] as const;
-export type SliceCCommand = (typeof SLICE_C_COMMANDS)[number];
+export { SLICE_C_COMMANDS, type SliceCCommand };
 
 /** Is `command` one of the Slice C commands? (Compares each name: a tuple has no native `Set` form.) */
 export function isSliceC(command: string): boolean {

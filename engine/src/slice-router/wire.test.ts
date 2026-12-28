@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { prepareBridgeArgv } from "./bridge-discovery.ts";
+import { PORTED_COMMANDS } from "./router.ts";
+import { SLICE_A_COMMANDS, SLICE_B_COMMANDS, SLICE_C_COMMANDS } from "./slice-commands.ts";
 import { runNodePorted } from "./wire-node.ts";
 import { runPorted, type Dispatch, type Follow, type WireOptions } from "./wire.ts";
 
@@ -440,4 +442,24 @@ await test("TypeScript-only wiring refuses unavailable forms without following P
   assert.equal(await runPorted(["classify", "\uFFFD"], options), 1);
   assert.equal(await runPorted(["classify"], { ...options, native: false }), 1);
   assert.equal(log.loads, 1);
+});
+
+await test("runPorted passes the invoked command to load() and slice lists partition ported commands", async () => {
+  const loaded: (string | undefined)[] = [];
+  const { options } = harness({
+    load: (command) => {
+      loaded.push(command);
+      return Promise.resolve(() => ({ status: "handled", exitCode: 0, stdout: "", stderr: "" }));
+    },
+  });
+  assert.equal(await runPorted(["classify"], options), 0);
+  assert.equal(await runPorted(["scope"], options), 0);
+  assert.equal(await runPorted(["check"], options), 0);
+  assert.deepEqual(loaded, ["classify", "scope", "check"]);
+
+  const slices = [SLICE_A_COMMANDS, SLICE_B_COMMANDS, SLICE_C_COMMANDS];
+  const combined = slices.flat();
+  assert.equal(new Set(combined).size, combined.length, "slice command sets must be disjoint");
+  const expected = PORTED_COMMANDS.filter((name) => name !== "hook probe").toSorted();
+  assert.deepEqual([...combined].toSorted(), expected);
 });

@@ -15,12 +15,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { testCliEntry } from "../../tooling/test-cli-entry.ts";
+
 // The real entry point (`node src/cli.ts`) next to the real orch.py (`ORCH_BIN` when set). The
 // child's PATH holds no Python, so a command the TypeScript engine handled prints the oracle's exact
 // bytes; for a bridged command the PATH holds a recording `python3` that shows the exact
 // arguments the bridge received.
 const root = new URL("../../../", import.meta.url).pathname;
-const cli = new URL("../cli.ts", import.meta.url).pathname;
+const cli = testCliEntry();
 const oracle = process.env.ORCH_BIN ?? "";
 const orch =
   oracle !== ""

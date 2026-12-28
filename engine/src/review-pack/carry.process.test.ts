@@ -16,8 +16,8 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
 
+import { testCliEntry } from "../../tooling/test-cli-entry.ts";
 import {
   openStateStore,
   recordCertifiedBlob,
@@ -26,7 +26,7 @@ import {
 import { hermeticRange } from "./hermetic-git.ts";
 import { observeBlobs } from "./observed-blobs.ts";
 
-const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
+const cli = testCliEntry();
 const repo = "owner/repo";
 type Carried = { path: string; donorPrRef: string; verifiedHeadSha: string };
 type Carry = {

@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const node = [process.execPath, fileURLToPath(new URL("./cli.ts", import.meta.url))];
+import { testCliEntry } from "../tooling/test-cli-entry.ts";
+
+const node = [process.execPath, testCliEntry()];
 const binary = process.env.AO_TEST_NATIVE_BIN;
 const native =
   binary !== undefined

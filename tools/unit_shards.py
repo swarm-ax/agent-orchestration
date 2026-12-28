@@ -330,7 +330,7 @@ ENGINE_STANDALONE = {
         "policy-native-probe", "projection-benchmark", "reference-readers", "regex-rule",
         "release", "release-manifest", "run-test-files", "run-tests", "cgroup", "scratch-dir", "scratch-place", "scratch-root", "select-process-paths",
         "select-process-tests", "shadow-counts",
-        "shared-read-cases", "socket-temp", "test-failure-reporter", "test-recovery", "write-guard-native-probe",
+        "shared-read-cases", "socket-temp", "test-cli-bundle", "test-cli-entry", "test-failure-reporter", "test-recovery", "write-guard-native-probe",
     )},
     "tooling/cross/", "tooling/evals/", "tooling/release/", "tooling/test-timing/", "tooling/tests/",
     "tooling/function-limits.json",

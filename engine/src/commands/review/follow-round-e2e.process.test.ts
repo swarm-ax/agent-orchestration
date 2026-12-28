@@ -10,11 +10,12 @@ import { chmodSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { testCliEntry } from "../../../tooling/test-cli-entry.ts";
 import { listRecentPrLineage, openStateStore } from "../../state-store/entry.ts";
 import { gitEnv, temp } from "../landing/forge/merged-lineage-harness.process.test.ts";
 import { certified, pr, ranged, v4 } from "./round-e2e-harness.process.test.ts";
 
-const cli = new URL("../../cli.ts", import.meta.url).pathname;
+const cli = testCliEntry();
 const UNPORTED =
   "lineage: round not certified (the review options are not ported); Python's round stands without its certified blobs\n";
 

@@ -3,9 +3,11 @@ import { spawn, spawnSync } from "node:child_process";
 import { closeSync, openSync, readFileSync } from "node:fs";
 import process from "node:process";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-const cli = new URL("./cli.ts", import.meta.url);
+import { testCliEntry, UNBUNDLED_CLI_ENTRY } from "../tooling/test-cli-entry.ts";
+
+const cli = pathToFileURL(testCliEntry());
 
 function probePipe(chunks: readonly string[], delayMs: number, initialDelayMs = 0) {
   return new Promise<{ status: number | null; stdout: string; stderr: string }>(
@@ -176,7 +178,7 @@ await test("the CLI exits immediately on Windows with the supported platforms", 
 
 await test("Node entry preserves Python command, batch and signal behavior", () => {
   const checks = fileURLToPath(new URL("../tooling/bridge_checks.py", import.meta.url));
-  const result = spawnSync("python3", ["-I", checks, process.execPath, fileURLToPath(cli)], {
+  const result = spawnSync("python3", ["-I", checks, process.execPath, UNBUNDLED_CLI_ENTRY], {
     encoding: "utf8",
   });
   assert.equal(result.status, 0, result.stderr);

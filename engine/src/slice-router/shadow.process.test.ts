@@ -14,9 +14,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import process from "node:process";
 import test from "node:test";
 
+import { testCliEntry } from "../../tooling/test-cli-entry.ts";
 import {
   SLICE_A_COMMANDS,
   SLICE_B_COMMANDS,
@@ -30,7 +30,7 @@ import { due } from "./shadow.ts";
 // Every listed form, on a host with assets, a ledger, a plan and a lease file: the engine and the
 // real orch.py both answer, neither changes a byte of the host, and the hybrid CLI reaches no
 // adapter but read-only git.
-const cli = new URL("../cli.ts", import.meta.url).pathname;
+const cli = testCliEntry();
 const oracle = process.env.ORCH_BIN ?? "";
 const orch =
   oracle !== ""

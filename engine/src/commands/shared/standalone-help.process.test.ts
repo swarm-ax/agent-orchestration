@@ -2,15 +2,15 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import process from "node:process";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import contract from "../../../contracts/cli-v1.json" with { type: "json" };
+import { testCliEntry } from "../../../tooling/test-cli-entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { standaloneHelp } from "./help.ts";
 
-const cli = fileURLToPath(new URL("../../cli.ts", import.meta.url));
+const cli = testCliEntry();
 const skill = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
 const oracle = process.env.ORCH_BIN;
 const native = process.env.AO_TEST_NATIVE_BIN;

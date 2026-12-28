@@ -64,7 +64,7 @@ type BridgeHook = (
 
 export interface WireOptions extends Hosting, RuntimeOptions {
   /** Loads the handlers when TypeScript can answer. */
-  load: () => Promise<Dispatch>;
+  load: (command?: string) => Promise<Dispatch>;
   /** Commands Python runs and a hook follows, once the settings opt in. */
   follow?: ReadonlyMap<string, Follow>;
   env?: Env;
@@ -146,7 +146,7 @@ async function timed(
   { route, cwd, assetsPath, answers }: Call,
 ): Promise<{ result: Dispatched; ms: number } | undefined> {
   try {
-    const dispatch = await options.load();
+    const dispatch = await options.load(command);
     const before = Date.now();
     const context = assetsPath === undefined ? { route, cwd } : { route, cwd, assetsPath };
     const result = dispatch(command, argv, context);

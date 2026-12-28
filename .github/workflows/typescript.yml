@@ -480,6 +480,11 @@ jobs:
       - *pnpm-paths
       - *pnpm-restore
       - *install
+      - &build-test-cli
+        name: Build test CLI bundle
+        run: |
+          entry=$(pnpm exec node tooling/test-cli-bundle.ts --print-entry)
+          printf 'AO_TEST_CLI_ENTRY=%s\n' "$entry" >> "$GITHUB_ENV"
       - name: Run process shard
         run: |
           if [ "$AO_PROCESS_FULL" != false ] || [ "$AO_PROCESS_EVENT" != pull_request ]; then
@@ -522,6 +527,7 @@ jobs:
       - *pnpm-paths
       - *pnpm-restore
       - *install
+      - *build-test-cli
       - name: Run process shard
         run: pnpm exec node tooling/run-tests.ts --group process --shard "$AO_PROCESS_SHARD"
       - name: Upload isolated recovery evidence

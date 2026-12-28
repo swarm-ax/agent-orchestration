@@ -19,15 +19,13 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
+import { testCliEntry } from "../../test-cli-entry.ts";
 import { ENGINE_CALL } from "./engine-call.ts";
 import { Normalizer } from "./normalize.ts";
 
-const CLI = fileURLToPath(new URL("../../../src/cli.ts", import.meta.url));
-const FORMS = fileURLToPath(
-  new URL("../../../src/slice-router/host-shape/must-answer.json", import.meta.url),
-);
+const CLI = testCliEntry();
+const FORMS = join(import.meta.dirname, "../../../src/slice-router/host-shape/must-answer.json");
 
 interface Form {
   readonly args: readonly string[];

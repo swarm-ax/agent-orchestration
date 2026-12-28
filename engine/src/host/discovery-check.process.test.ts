@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
+import { testCliEntry } from "../../tooling/test-cli-entry.ts";
 import { runCheck } from "../commands/ops/check.ts";
 import { parseYaml, type YamlMap } from "../core/yaml.ts";
 import {
@@ -14,7 +15,7 @@ import {
   readDiscoveryCache,
 } from "./entry.ts";
 
-const CLI = resolve(import.meta.dirname, "../cli.ts");
+const CLI = testCliEntry();
 const NATIVE = resolve(import.meta.dirname, "../native.ts");
 const PY_ORCH = resolve(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
 

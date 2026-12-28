@@ -14,13 +14,14 @@ import {
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import { testCliEntry } from "../../../tooling/test-cli-entry.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import { deferralReason, deferNow } from "../shared/result.ts";
 import { nodeCapDecideHooks, nodeRecordPorts, runNodeRecord } from "./entry.ts";
 
 const ROOT = realpathSync(new URL("../../../../", import.meta.url).pathname);
 const ORCH = join(ROOT, "skills/agent-orchestration/scripts/orch.py");
-const CLI = new URL("../../cli.ts", import.meta.url).pathname;
+const CLI = testCliEntry();
 const TEMP = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-p10a-r1-")));
 after(() => rmSync(TEMP, { recursive: true, force: true }));
 

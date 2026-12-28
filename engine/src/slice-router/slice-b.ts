@@ -8,9 +8,9 @@ import { isReviewRoundText, runReviewRoundText } from "../commands/review/review
 import { runScopeCommand } from "../commands/review/scope-cli.ts";
 import { routeCommand } from "./router.ts";
 import type { SliceAContext } from "./slice-a.ts";
+import { SLICE_B_COMMANDS, type SliceBCommand } from "./slice-commands.ts";
 
-export const SLICE_B_COMMANDS = ["scope", "review-round"] as const;
-export type SliceBCommand = (typeof SLICE_B_COMMANDS)[number];
+export { SLICE_B_COMMANDS, type SliceBCommand };
 
 /** Is `command` one of the Slice B commands? (Compares each name: a tuple has no native `Set` form.) */
 export function isSliceB(command: string): boolean {
