@@ -116,6 +116,10 @@ class GateDiff(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             gates.git(root, "init", "-q")
+            entry = root / repo_checks.ORCH_ENTRY
+            entry.parent.mkdir(parents=True)
+            entry.write_text("", encoding="utf-8")
+            gates.git(root, "add", repo_checks.ORCH_ENTRY)
             gates.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.org",
                       "commit", "--allow-empty", "-qm", "Base")
             base = gates.git(root, "rev-parse", "HEAD").decode().strip()
@@ -158,6 +162,12 @@ class GateDiff(unittest.TestCase):
                     path.unlink()
                 self.assertTrue(gates.replay_needed(root, "missing-base"))
                 self.assertFalse(gates.replay_needed(root, base))
+                entry.unlink()
+                self.assertTrue(gates.replay_needed(root, base))
+                lines = []
+                self.assertEqual(repo_checks.cmd_check(root, base, out=lines.append), 0)
+                self.assertEqual(lines, ["ok: all checks passed"])
+                run.assert_not_called()
 
     def test_runtime_documents_require_replay(self):
         initial = {

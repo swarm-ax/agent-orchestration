@@ -70,6 +70,9 @@ const example = 'preference(assets, "demo.limit")';
 
     def test_repository_check_passes_with_and_without_the_python_skill(self):
         root = fixture_dir(self)
+        for path in Path(root, repo.ORCH_SCRIPTS).rglob("*.py"):
+            with path.open("a", encoding="utf-8") as source:
+                source.write('\nraise RuntimeError("the repository check must not execute skill code")\n')
         self.assertEqual(repo.run_checks(root).errors, [])
         self.remove_python_skill(root)
         self.assertEqual(repo.run_checks(root).errors, [])
@@ -92,6 +95,19 @@ const example = 'preference(assets, "demo.limit")';
         write(root, "tools/new_helper.py", "def incomplete(\n")
         self.assertTrue(any(error.startswith("python-floor: tools/new_helper.py:1:")
                             for error in repo.run_checks(root).errors))
+
+    def test_python_free_check_allows_retiring_skill_python_declarations(self):
+        root = fixture_dir(self)
+        for rel in ("README.md", repo.SKILL_PATH + "SKILL.md"):
+            path = Path(root, rel)
+            path.write_text(path.read_text(encoding="utf-8").replace("Python 3.10+", ""), encoding="utf-8")
+        self.assertTrue(any(error.startswith("python-floor: README.md:") for error in repo.run_checks(root).errors))
+        self.remove_python_skill(root)
+        self.assertEqual(repo.run_checks(root).errors, [])
+        write(root, "ruff.toml", 'target-version = "py311"\n')
+        self.assertEqual(repo.run_checks(root).errors, [
+            'python-floor: ruff.toml: set target-version = "py310" for Python 3.10+',
+        ])
 
     def test_missing_or_invalid_contract_blocks_python_and_python_free_checks(self):
         root = fixture_dir(self)

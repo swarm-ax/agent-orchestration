@@ -30,7 +30,6 @@ from .repo_added_comments import check_added_comments
 from .repo_batch import check_candidate
 from .repo_gate_imports import check_gate_imports, has_gate_sources
 from .repo_identity_boundary import check_identity_boundary
-from .repo_knobs import python_paths, skill_python_paths
 from .repo_hot_path import check_hot_path
 from .repo_policy import load_repo_policy
 from .repo_lint import LIMITS, limits_for, line_count, load_config
@@ -135,18 +134,18 @@ def check_run_comparisons(tree, path, report, source):
 
 
 def check_python_floor_declarations(root, texts, cli_description, report):
-    skill = SKILL_PATH + "SKILL.md"
-    compatibility = re.search(r"^compatibility: (.*)$", texts.get(skill, ""), re.M)
-    declarations = {
-        skill: compatibility[1] if compatibility else "",
-        "README.md": texts.get("README.md", ""),
-    }
     if cli_description is not None:
-        declarations[_ORCH_CLI] = cli_description
-    for path, text in declarations.items():
-        versions = set(re.findall(r"\bPython (\d+\.\d+\+?)", text))
-        if versions != {_PYTHON_FLOOR_TEXT}:
-            report.error("python-floor", f"{path}: declare Python {_PYTHON_FLOOR_TEXT} for the helper")
+        skill = SKILL_PATH + "SKILL.md"
+        compatibility = re.search(r"^compatibility: (.*)$", texts.get(skill, ""), re.M)
+        declarations = {
+            skill: compatibility[1] if compatibility else "",
+            "README.md": texts.get("README.md", ""),
+            _ORCH_CLI: cli_description,
+        }
+        for path, text in declarations.items():
+            versions = set(re.findall(r"\bPython (\d+\.\d+\+?)", text))
+            if versions != {_PYTHON_FLOOR_TEXT}:
+                report.error("python-floor", f"{path}: declare Python {_PYTHON_FLOOR_TEXT} for the helper")
 
     try:
         config = (Path(root) / "ruff.toml").read_text(encoding="utf-8")
@@ -273,6 +272,35 @@ def check_launcher(root, report):
         report.error("launcher", "action: cp skills/agent-orchestration/scripts/orch bin/orch")
 
 
+def python_paths(directory):
+    """Enumerate Python files without treating a failed scan as an empty tree."""
+    def fail(error):
+        raise error
+
+    return sorted(Path(folder, name) for folder, dirs, files in os.walk(directory, onerror=fail)
+                  for name in dirs + files if name.endswith(".py"))
+
+
+def skill_python_paths(root):
+    """Find optional legacy sources, rejecting an incomplete checkout."""
+    paths = python_paths(Path(root, ORCH_SCRIPTS))
+    status, output = sh(["git", "ls-files", "--cached", "-z", "--", ORCH_SCRIPTS], root, timeout=10)
+    if os.path.lexists(Path(root, ".git")):
+        if status:
+            raise OSError(f"cannot verify the Git index for Python skill sources: {output.strip()}")
+        if not output:
+            index_status, index_path = sh(["git", "rev-parse", "--git-path", "index"], root, timeout=10)
+            if index_status or not Path(root, index_path.rstrip("\n")).is_file():
+                raise OSError("cannot verify tracked Python skill sources without a readable Git index; "
+                              "restore the index or use an intact checkout")
+    if status == 0:
+        found = {path.relative_to(root).as_posix() for path in paths}
+        missing = sorted({rel for rel in output.split("\0") if rel.endswith(".py")} - found)
+        if missing:
+            raise FileNotFoundError(f"missing tracked Python skill sources: {', '.join(missing)}")
+    return paths
+
+
 def check_python_sources(root, report):
     """Check Python syntax and return the sources for the remaining skill guards."""
     project = Path(root)
@@ -363,7 +391,8 @@ def cmd_check(root, base, out=print, full=False, *, merge_group=False,
         return 1
     for line in report.render_compact(full):
         out(line)
-    if base and not skip_gate_diff and (Path(root) / "tests/fixtures/gate-stories").is_dir():
+    if (base and not skip_gate_diff and (Path(root) / ORCH_ENTRY).is_file()
+            and (Path(root) / "tests/fixtures/gate-stories").is_dir()):
         from . import gate_diff
         if gate_diff.replay_needed(root, base):
             def record_success():
