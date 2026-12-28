@@ -47,6 +47,8 @@ await test("defaultPayloadPath matches Python _default_payload_path", () => {
     ["task.yml", "other"],
     ["task.spec", "other"],
     ["/tmp/foo/bar.launch.yaml", null],
+    ["//tmp/spec.yaml", undefined],
+    ["///tmp/spec.yaml", undefined],
   ];
   for (const [spec, harness] of cases) {
     const pyOut = py(
@@ -94,7 +96,7 @@ print(json.dumps(m._t3_workspace_strategy(json.loads(sys.stdin.read()))), end=""
 
 await test("renderPayloadJson matches Python json.dumps(indent=2) + newline byte-for-byte including non-ASCII", () => {
   const payload: LaunchPayload = {
-    title: "Implement LN-3 — résumé",
+    title: "Implement LN-3 — résumé\x7f",
     message: "Header\n\nBrief with unicode: naïve café",
     modelSelection: {
       instanceId: "codex",
@@ -336,8 +338,149 @@ await test("writePrivatePayload creates 0o600 files atomically, refuses symlinks
       code: "ELOOP",
     });
 
+    const realDir = join(dir, "real-dir");
+    const linkDir = join(dir, "link-dir");
+    writePrivatePayload(join(realDir, "seed.txt"), "ok");
+    symlinkSync(realDir, linkDir);
+    const parentLinkRes = writePrivatePayload(join(linkDir, "sub", "payload.json"), content);
+    assert.deepEqual(parentLinkRes, {
+      ok: false,
+      error: `refusing to overwrite symlink at ${resolve(linkDir)}`,
+      code: "ELOOP",
+    });
+
     assert.equal(writePrivatePayload("", "x").ok, false);
     assert.equal(writePrivatePayload(join(dir, "bad\0name"), "x").ok, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("r1 regressions: ~ codexHome, exact_shorthand/ref/key-order, realpath --assets, code-point length", () => {
+  const tilde = formatCodexCommand({
+    workdir: "/tmp",
+    modelId: "gpt-6-2-sol",
+    effort: "medium",
+    serviceTier: "default",
+    prompt: "hi",
+    codexHome: "~/my-codex",
+  });
+  const pyHome = py(`import os; print(os.path.abspath(os.path.expanduser("~/my-codex")), end="")`);
+  assert.equal(tilde.codexHome, pyHome);
+
+  const row = buildSelectReceiptRow({
+    ts: "2026-12-28T16:54:02+00:00",
+    repo: "swarm-ax/agent-orchestration",
+    ref: "#123",
+    runId: "r-1",
+    role: "implementer",
+    complexity: "standard",
+    risk: "low",
+    rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 0 },
+    rung: "codex:gpt-6-2-sol@medium",
+    serviceTier: "default",
+    candidates: ["codex:gpt-6-2-sol@medium"],
+    providerInstance: "codex",
+    scoreBreakdown: {},
+    provisional: false,
+    taskShape: { touches_high_risk: false },
+    briefSha: "abc",
+    paths: ["a.ts"],
+  });
+  assert.equal(row.exact_shorthand, true);
+  assert.deepEqual(Object.keys(row), [
+    "event",
+    "ts",
+    "repo",
+    "ref",
+    "run_id",
+    "role",
+    "complexity",
+    "risk",
+    "rubric",
+    "rung",
+    "service_tier",
+    "candidates",
+    "provider_instance",
+    "score_breakdown",
+    "provisional",
+    "exact_shorthand",
+    "task_shape",
+    "brief_sha",
+    "paths",
+  ]);
+
+  const pathRow = buildSelectReceiptRow({
+    ts: "2026-12-28T16:54:02+00:00",
+    repo: "swarm-ax/agent-orchestration",
+    ref: "/tmp/task.md",
+    runId: "r-2",
+    role: "implementer",
+    complexity: "standard",
+    risk: "low",
+    rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 0 },
+    rung: "codex:gpt-6-2-sol@medium",
+    serviceTier: "default",
+    candidates: ["codex:gpt-6-2-sol@medium"],
+    providerInstance: "codex",
+    scoreBreakdown: {},
+    provisional: false,
+  });
+  assert.equal(pathRow.ref, "task.md");
+  assert.equal("exact_shorthand" in pathRow, false);
+
+  const dir = mkdtempSync(join(tmpdir(), "ln3-r1-"));
+  try {
+    const assetsReal = join(dir, "assets.yaml");
+    const assetsLink = join(dir, "assets-link.yaml");
+    writeFileSync(assetsReal, "{}\n");
+    symlinkSync(assetsReal, assetsLink);
+    const sameReal = formatLaunchOutput({
+      role: "orchestrator",
+      roleHeading: "role: orchestrator",
+      provider: "codex",
+      modelId: "gpt-6-2-sol",
+      effort: "medium",
+      serviceTier: "default",
+      complexity: "standard",
+      risk: "low",
+      rubricStr: "size=1,uncertainty=1,deps=0,consequences=0,verification=1,coordination=0",
+      ref: "r",
+      repoBase: "repo",
+      outPath: "/tmp/p.json",
+      harness: "t3",
+      isCodex: false,
+      phaseRef: "orch-1",
+      assetsPath: assetsLink,
+      defaultAssetsPath: assetsReal,
+    });
+    assert.equal(
+      sameReal.stdout.some((line) => line.includes("--assets")),
+      false,
+    );
+
+    const emojiPath = "/tmp/" + "🚀".repeat(120) + ".payload.json";
+    const prefix = "action: call t3_thread_launch with the JSON in ";
+    const suffix = "; then run dispatch-check with the launch observation and requested selection";
+    assert.equal(Array.from(prefix + emojiPath + suffix).length <= 350, true);
+    assert.equal((prefix + emojiPath + suffix).length > 350, true);
+    const cpOut = formatLaunchOutput({
+      role: "implementer",
+      roleHeading: "role: implementer",
+      provider: "codex",
+      modelId: "gpt-6-2-sol",
+      effort: "medium",
+      serviceTier: "default",
+      complexity: "standard",
+      risk: "low",
+      rubricStr: "size=1,uncertainty=1,deps=0,consequences=0,verification=1,coordination=0",
+      ref: "r",
+      repoBase: "repo",
+      outPath: emojiPath,
+      harness: "t3",
+      isCodex: false,
+    });
+    assert.equal(cpOut.stdout[cpOut.stdout.length - 1], prefix + emojiPath + suffix);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
