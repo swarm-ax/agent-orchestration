@@ -9,7 +9,6 @@ import { readPolicy } from "../commands/selection/io.ts";
 import { dispatchPolicyField, parseField } from "../commands/selection/policy-fields.ts";
 import { loadPolicy, preference, type PolicyRead, type YamlMap } from "../core/entry.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
-import type { Subject } from "./verdict-subject.ts";
 
 const positive = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isInteger(value) && value >= 1 ? value : undefined;
@@ -80,14 +79,11 @@ export function requireUnderCap(
 }
 
 /** Matching holds need the legacy dispatch gate input fingerprint to resolve. */
-export function requireNoHold(held: PyObject, subject: Pick<Subject, "repo" | "ref">): void {
-  const key = `dispatch-check:${gateRepoLabel(subject.repo)}/${gateLabel(subject.ref)}`;
+export function requireNoHold(held: PyObject, repo: string, ref: string): void {
+  const key = `dispatch-check:${gateRepoLabel(repo)}/${gateLabel(ref)}`;
   if (held.has(key)) deferNow("a held dispatch-check awaits resolution");
 }
 
-export function precheckDispatchGate(
-  real: string,
-  subject: Pick<Subject, "repo" | "ref">,
-): boolean {
-  return precheckStrictGateIndex(`${real}.gates.json`, (index) => requireNoHold(index, subject));
+export function precheckDispatchGate(real: string, repo: string, ref: string): boolean {
+  return precheckStrictGateIndex(`${real}.gates.json`, (index) => requireNoHold(index, repo, ref));
 }

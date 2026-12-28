@@ -100,8 +100,9 @@ export function checkPlainGateIndex(index: string): void {
 
 function strictIndex(loaded: PyJson): PyObject {
   if (!isDict(loaded)) deferNow("gate index is not a readable UTF-8 JSON object");
-  for (const [key, entry] of Array.from(loaded))
+  loaded.forEach((entry, key) => {
     if (!validEntry(key, entry)) deferNow("gate index needs Python");
+  });
   checkRetryDates(loaded);
   return loaded;
 }
@@ -146,8 +147,9 @@ function withState(
     else if (ports.plainIndex === true) checkRetryDates(entries);
     const state = new Map<string, PyJson>();
     if (isDict(entries))
-      for (const [key, entry] of Array.from(entries))
+      entries.forEach((entry, key) => {
         if (validEntry(key, entry)) state.set(key, entry);
+      });
     if (commit !== undefined && !commit()) return false;
     if (!isDict(entries) || state.size !== entries.size)
       ports.print("note: invalid gate index entries ignored");

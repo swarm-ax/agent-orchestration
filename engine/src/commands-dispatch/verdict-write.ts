@@ -67,8 +67,18 @@ const appendBound = (w: ReviewWrite, cur: ReadyAttempt): boolean =>
     cur.plan.claim,
   ) !== RETRY_HOLD;
 
-function bind(cur: ReadyAttempt, write: ReviewWrite, env: DispatchEnv): Committed | undefined {
-  const notes = commitDispatchGate(cur, env, () => verifyJournal(cur) && appendBound(write, cur));
+function bind(
+  cur: ReadyAttempt,
+  write: ReviewWrite,
+  env: DispatchEnv,
+  hooks: DispatchHooks | undefined,
+): Committed | undefined {
+  const notes = commitDispatchGate(
+    cur,
+    env,
+    () => verifyJournal(cur) && appendBound(write, cur),
+    hooks?.beforeGateLock,
+  );
   return notes === undefined ? undefined : { status: "done", current: cur, write, notes };
 }
 
@@ -93,7 +103,7 @@ function commitLocked(
     const box: { out?: Committed | undefined } = {};
     withDispatchLocks(real, cur.plan.role === "implementer", () => {
       hooks?.insideLock?.(attempt);
-      box.out = bind(cur, write, env);
+      box.out = bind(cur, write, env, hooks);
     });
     if (box.out !== undefined) return box.out;
   }
@@ -108,7 +118,7 @@ function commitLocked(
     else if (next.plan.run === "") box.out = missingTurn(next.plan);
     else {
       const write = makeWriter(next.accepted, real, env);
-      box.out = bind(next, write, env);
+      box.out = bind(next, write, env, hooks);
       if (box.out === undefined) throw new Error("tail changed");
     }
   });

@@ -15,10 +15,11 @@ export function commitDispatchGate(
   { accepted, plan }: ReadyAttempt,
   env: DispatchEnv,
   bind: () => boolean,
+  beforeGateLock?: () => void,
 ): string[] | undefined {
   const { assets, assetsPath, view } = accepted;
-  const { subject } = plan;
-  const exists = precheckDispatchGate(view.real, subject);
+  const { repo, ref } = plan.subject;
+  const exists = precheckDispatchGate(view.real, repo, ref);
   if (!exists || plan.settings.missing.length > 0) return bind() ? [] : undefined;
 
   const now = parseGateStamp(plan.now);
@@ -28,15 +29,16 @@ export function commitDispatchGate(
     { map: assets, text: readFileSync(assetsPath, "utf8") },
     { ...env, env: env.env ?? deferNow("no environment") },
     notes,
+    beforeGateLock,
   );
   const state = { bound: false };
   try {
     recordGate(
-      { ...ports, checkIndex: (index) => requireNoHold(index, subject) },
+      { ...ports, checkIndex: (index) => requireNoHold(index, repo, ref) },
       {
         gate: "dispatch-check",
-        label: subject.ref,
-        repo: () => subject.repo,
+        label: ref,
+        repo: () => repo,
         now: () => now,
         inputs: () => null,
         retryAfter: null,

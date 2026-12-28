@@ -37,10 +37,11 @@ export function deferGatePorts(
   assets: { map: YamlMap; text: string },
   env: RoutingEnv,
   notes: string[],
+  beforeLock?: () => void,
 ): GatePorts {
   return {
     files: nodeStateFiles(env.cwd),
-    locks: nodeLocks({ sleep }),
+    locks: nodeLocks({ sleep }, beforeLock),
     ledger,
     print: (line) => notes.push(line),
     clock: { monotonic: () => performance.now() / 1000, sleep },

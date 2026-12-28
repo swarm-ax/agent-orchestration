@@ -2,6 +2,7 @@ import { Deferral as CommandDeferral, deferralReason } from "../commands/shared/
 
 /** Optional instrumentation hooks for tests (no CLI flags or user-facing behavior). */
 export type DispatchHooks = {
+  beforeGateLock?: () => void;
   beforeLock?: (attempt: number) => void;
   insideLock?: (attempt: number) => void;
   onReload?: (attempt: number, serialized: boolean) => void;

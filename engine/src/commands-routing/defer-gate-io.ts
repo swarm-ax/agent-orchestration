@@ -56,9 +56,9 @@ export function precheckGate(t: Target, stamp: string): { stamp: string; micros:
       new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(index)),
     );
   } catch {
-    return deferNow("gate index is not readable UTF-8 JSON");
+    return now;
   }
-  if (!isDict(loaded)) return deferNow("gate index is not a JSON object");
+  if (!isDict(loaded)) return now;
   for (const [k, v] of Array.from(loaded)) {
     if (!validEntry(k, v)) continue;
     const retry = v.get("retry_after") ?? null;

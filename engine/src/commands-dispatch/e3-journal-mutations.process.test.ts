@@ -343,3 +343,52 @@ for (const stage of ["beforeLock", "insideLock"] as const) {
     );
   });
 }
+
+for (const change of [
+  { name: "invalid JSON", text: "{", reason: "gate index is not a readable UTF-8 JSON object" },
+  {
+    name: "matching hold",
+    text: JSON.stringify({
+      [`dispatch-check:r/${ref}`]: {
+        gate: "dispatch-check",
+        ref: `r/${ref}`,
+        reason: "settings-mismatch",
+        inputs: null,
+        grants: {},
+        followups: [],
+      },
+    }),
+    reason: "a held dispatch-check awaits resolution",
+  },
+]) {
+  void test(`gate-lock reread rejects ${change.name} before binding`, () => {
+    withBox({ name: change.name, files: { "ledger.jsonl.gates.json": "{}" } }, (box, env) => {
+      const ledger = join(box.home, "ledger.jsonl");
+      const index = `${ledger}.gates.json`;
+      const before = readFileSync(ledger);
+      const after = Buffer.from(change.text);
+      const res = runHooked(flags(), env, {
+        beforeGateLock: () => writeFileSync(index, after),
+        onReload: () => assert.fail("the gates lock must reject the index on the first attempt"),
+      });
+      assert.deepEqual(res, { status: "defer", reason: change.reason });
+      assert.deepEqual(readFileSync(ledger), before);
+      assert.deepEqual(readFileSync(index), after);
+    });
+  });
+}
+
+void test("unsafe gate-lock sidecar defers before any lock file is created", () => {
+  withBox(
+    {
+      name: "unsafe gate-lock sidecar",
+      files: { "ledger.jsonl.gates.json": "{}", "ledger.jsonl.gates.json.lock.sqlite-journal": "" },
+    },
+    (box, env) => {
+      const before = box.state();
+      const res = runHooked(flags(), env);
+      assert.equal(res.status, "defer");
+      assert.deepEqual(box.state(), before);
+    },
+  );
+});
