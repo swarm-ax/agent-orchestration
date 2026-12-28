@@ -3,9 +3,7 @@
 import base64
 import hashlib
 import json
-import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import tempfile
@@ -13,122 +11,78 @@ import textwrap
 import unittest
 import zipfile
 
-try:
-    import yaml
-except ModuleNotFoundError:
-    yaml = None
-
-ROOT = Path(__file__).resolve().parents[1]
-WORKFLOW = ROOT / ".github/workflows/engine-publish.yml"
-HASH = "a" * 64
-PREDICATE = "https://github.com/swarm-ax/agent-orchestration/engine-identity/v1"
-TARGETS = "linux-x64-gnu linux-x64-musl linux-arm64-gnu linux-arm64-musl darwin-arm64".split()
+from tests._engine_publish import HASH, PREDICATE, ROOT, TARGETS, EnginePublishCase, yaml
 
 
-class EnginePublish(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.workflow = WORKFLOW.read_text()
-        cls.verify, cls.publish = cls.workflow.split("\n  publish:\n")
-
-    def script(self, name):
-        step = re.split(r"\n      [-#] ", self.workflow.split(f"- name: {name}\n")[1])[0]
-        return textwrap.dedent(step.split("run: |\n")[1])
-
-    def execute(self, script, root, **env):
-        merged = {
-            **os.environ,
-            "RUNNER_TEMP": str(root),
-            "ASSETS": str(root / "engine-assets"),
-            "GITHUB_ENV": str(root / "env"),
-            "GITHUB_OUTPUT": str(root / "output"),
-            "GITHUB_STEP_SUMMARY": str(root / "summary"),
-            "SOURCE_HASH": HASH,
-            "GITHUB_REPOSITORY": "example/repo",
-            "GITHUB_SHA": "b" * 40,
-            "GITHUB_SERVER_URL": "https://github.com",
-            "GITHUB_RUN_ID": "42",
-            **env,
-        }
-        return subprocess.run(
-            ["bash", "-euo", "pipefail", "-c", script],
-            env=merged,
-            cwd=ROOT, capture_output=True, text=True, timeout=30,
-        )
-
-    def test_permissions_and_gate(self):
-        self.assertIn("push: { branches: [main] }", self.verify)
-        self.assertIn("workflow_dispatch: {}", self.verify)
-        self.assertNotIn("\nconcurrency:", self.workflow)
-        self.assertIn(
-            '    concurrency: { group: "engine-publish-verify-${{ github.event_name }}", cancel-in-progress: false }\n',
-            self.verify,
-        )
-        self.assertIn(
-            "    concurrency: { group: engine-publish-live, cancel-in-progress: false }\n",
-            self.publish,
-        )
-        self.assertIn("permissions: { contents: read, actions: read }", self.verify)
-        self.assertNotIn(": write", self.verify)
-        self.assertNotIn("gh release create", self.verify)
-        self.assertNotIn("actions/attest", self.verify)
-        self.assertIn("    needs: verify\n", self.publish)
-        gate = (
-            "needs.verify.outputs.source_hash != '' && (needs.verify.outputs.already_published == 'true' || "
-            "needs.verify.outputs.verified == 'true') && vars.ENGINE_PUBLISH_LIVE == 'true' && "
-            "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-        )
-        self.assertIn(f"    if: {gate}\n", self.publish)
-        self.assertIn("permissions: { contents: write, id-token: write, attestations: write, actions: read }",
-                      self.publish)
-        self.assertNotIn("secrets", self.workflow)
-        for action in re.findall(r"uses: (\S+)", self.workflow):
-            self.assertRegex(action, r"@[0-9a-f]{40}$")
-
-    @unittest.skipUnless(yaml is not None, "requires PyYAML")
-    def test_yaml_concurrency_and_no_expression_injection_in_run_steps(self):
-        parsed = yaml.safe_load(self.workflow)
-        self.assertNotIn("concurrency", parsed)
-        self.assertEqual(
-            parsed["jobs"]["verify"]["concurrency"],
-            {"group": "engine-publish-verify-${{ github.event_name }}", "cancel-in-progress": False},
-        )
-        self.assertEqual(
-            parsed["jobs"]["publish"]["concurrency"],
-            {"group": "engine-publish-live", "cancel-in-progress": False},
-        )
-        run_steps = []
-        for job_name, job in parsed["jobs"].items():
-            for idx, step in enumerate(job["steps"]):
-                if "run" in step:
-                    run_steps.append((job_name, idx, step["run"]))
-                    self.assertNotIn("${{", step["run"], f"{job_name}.steps[{idx}]")
-        self.assertGreaterEqual(len(run_steps), 9)
-        self.assertTrue(any("worktree-setup.sh" in run for _, _, run in run_steps))
-
+class EnginePublish(EnginePublishCase):
     def test_clean_stamped_build(self):
-        for forbidden in ("actions/cache", "gh run download", "native-engine.yml", "continue-on-error"):
-            self.assertNotIn(forbidden, self.verify)
-        self.assertIn("package-manager-cache: false", self.verify)
-        self.assertIn("pnpm -C engine setup:cross", self.verify)
-        build = self.script("Build the five POSIX targets")
-        self.assertLess(build.index('export AO_BUILD_SOURCE_HASH="$source_hash"'),
-                        build.index("node tooling/native-build.ts linux-x64-gnu"))
-        self.assertIn('--coverage-out "$coverage"', build)
-        self.assertIn('lowered="$RUNNER_TEMP/native.lowered"', build)
-        self.assertIn('--coverage-out "$coverage" --emit-lowered "$lowered"', build)
-        self.assertIn("for target in " + " ".join(TARGETS[1:-1]) + "; do", build)
-        self.assertIn('--skip-coverage "$coverage" --from-lowered "$lowered"', build)
-        self.assertIn(
-            'node tooling/native-build.ts darwin-arm64 "$ASSETS/agent-orchestration-darwin-arm64" '
-            '--skip-coverage "$coverage"',
-            " ".join(build.replace("\\\n", " ").split()),
-        )
-        self.assertIn('node tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"', build)
-        self.assertEqual(self.verify.count("if: steps.release.outputs.build == 'true'"), 5)
+        for forbidden in ("actions/cache", "native-engine.yml", "continue-on-error", "fail-fast"):
+            self.assertNotIn(forbidden, self.workflow)
+        for job in (self.verify, self.build, self.assemble):
+            self.assertIn("package-manager-cache: false", job)
+        self.assertIn("pnpm -C engine setup:cross", self.build)
+        self.assertIn("        build: [linux-x64, linux-arm64, darwin-arm64]\n", self.build)
+        script = """
+node() {
+  [[ $AO_BUILD_SOURCE_HASH == "$SOURCE_HASH" ]] || exit 90
+  echo "${@//$RUNNER_TEMP\\//}" >> "$RUNNER_TEMP/calls"
+}
+""" + self.script("Build the targets of this leg")
+        first = "--coverage-out native-coverage.digest --emit-lowered native.lowered"
+        then = "--skip-coverage native-coverage.digest --from-lowered native.lowered"
+        native = "tooling/native-build.ts {0} engine-assets/agent-orchestration-{0} {1}"
+        for leg, calls in (
+            ("linux-x64", [native.format("linux-x64-gnu", first), native.format("linux-x64-musl", then),
+                           "tooling/build-node-bundle.ts engine-assets/agent-orchestration-node.mjs"]),
+            ("linux-arm64", [native.format("linux-arm64-gnu", first), native.format("linux-arm64-musl", then)]),
+            ("darwin-arm64", [native.format("darwin-arm64", "").strip()]),
+            ("other", None),
+        ):
+            with self.subTest(leg=leg), tempfile.TemporaryDirectory() as tmp:
+                result = self.execute(script, Path(tmp), BUILD=leg)
+                self.assertEqual(result.returncode == 0, calls is not None, result.stderr)
+                if calls:
+                    self.assertEqual((Path(tmp) / "calls").read_text().splitlines(), calls)
+
+    def test_legs_transfer_their_files_with_checksums(self):
+        legs = {"linux-x64": [*TARGETS[:2], "node.mjs"], "linux-arm64": TARGETS[2:4], "darwin-arm64": TARGETS[4:]}
+        download = """
+gh() {
+  [[ "$*" == "run download 42 --repo example/repo --name engine-build-"*" --dir $ASSETS" ]] || return 9
+  cp "$RUNNER_TEMP/../${7#engine-build-}/engine-assets/"* "$ASSETS/"
+}
+""" + self.script("Collect the files of the three legs")
+        for case in ("valid", "changed", "missing", "extra", "no checksums"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                sums = {}
+                for leg, names in legs.items():
+                    assets = Path(tmp) / leg / "engine-assets"
+                    assets.mkdir(parents=True)
+                    for name in names:
+                        (assets / f"agent-orchestration-{name}").write_text(name)
+                    result = self.execute(self.script("Record the checksums of this leg"), assets.parent, BUILD=leg)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    key, value = (assets.parent / "output").read_text().strip().split("=", 1)
+                    self.assertIn(f"{key}: ${{{{ steps.sums.outputs.{key} }}}}\n", self.build)
+                    self.assertIn(f"{key.upper()}: ${{{{ needs.build.outputs.{key} }}}}\n", self.assemble)
+                    sums[key.upper()] = value
+                victim = assets / "agent-orchestration-darwin-arm64"
+                if case == "changed":
+                    victim.write_text("other")
+                elif case == "missing":
+                    victim.rename(assets.parent / "gone")
+                    (assets / ".keep").touch()
+                elif case == "extra":
+                    (assets / "other").touch()
+                elif case == "no checksums":
+                    sums["DARWIN_ARM64"] = ""
+                root = Path(tmp) / "assemble"
+                root.mkdir()
+                result = self.execute(download, root, **sums)
+                self.assertEqual(result.returncode == 0, case == "valid", result.stderr)
 
     def test_scriptc_cache_is_clean_and_removed_on_exit(self):
-        build = self.script("Build the five POSIX targets")
+        build = self.script("Build the targets of this leg")
         stub = """
 node() {
   [[ $(printenv SCRIPTC_CACHE_DIR) == "$RUNNER_TEMP/scriptc-cache" ]] || exit 90
@@ -150,7 +104,7 @@ node() {
                 inherited.mkdir()
                 (inherited / "keep").touch()
                 result = self.execute(stub + build, root, BUILD_STATUS=str(status),
-                                      SCRIPTC_CACHE_DIR=str(inherited))
+                                      SCRIPTC_CACHE_DIR=str(inherited), BUILD="linux-x64")
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertFalse(cache.exists())
                 self.assertFalse((root / "native.lowered").exists())
@@ -172,7 +126,7 @@ gh() {
     if [[ $API_STATUS != 0 ]]; then echo "gh: API error" >&2; return "$API_STATUS"; fi
     echo "$LAST_VERIFIED_SHA"; return 0
   fi
-  if [[ $RELEASE == present ]]; then return 0; fi
+  if [[ $RELEASE == present ]]; then echo "${ASSET_STATE:-false 7}"; return 0; fi
   if [[ $RELEASE == tagged ]]; then echo "release not found"; return 1; fi
   echo "$RELEASE"; return 1
 }
@@ -180,8 +134,8 @@ gh() {
         verified = "c" * 40
         missing = "release not found"
         for live, event, sha, commit_exists, api_status, previous, release, status, expected in (
-            ("", "push", verified, "true", 0, HASH, missing, 0, "verified=false"),
-            ("false", "push", verified, "true", 0, HASH, missing, 0, "verified=false"),
+            ("", "push", verified, "true", 0, HASH, missing, 0, "already_published=false"),
+            ("false", "push", verified, "true", 0, HASH, missing, 0, "already_published=false"),
             ("true", "push", verified, "true", 0, HASH, missing, 0, "build=true"),
             ("true", "push", verified, "true", 0, HASH, "tagged", 0, None),
             ("true", "push", verified, "true", 0, HASH, "present", 0, "already_published=true"),
@@ -210,7 +164,7 @@ gh() {
                 elif expected:
                     output = (root / "output").read_text()
                     self.assertIn(expected, output)
-                    self.assertEqual(f"source_hash={HASH}" in output, expected != "verified=false")
+                    self.assertEqual(f"source_hash={HASH}" in output, expected != "already_published=false")
                     if expected != "build=true":
                         self.assertNotIn("build=true", output)
                         self.assertTrue((root / "summary").read_text())
@@ -224,39 +178,41 @@ gh() {
         self.assertLess(self.publish.index("Verified assets changed"), self.publish.index("Verified manifest metadata mismatch"))
         self.assertLess(self.publish.index("Verified manifest metadata mismatch"), self.publish.index("attest-build"))
         self.assertLess(self.publish.index("attest-build"), self.publish.index("gh release create"))
-        self.assertIn('--target "$GITHUB_SHA" --latest=false', self.publish)
+        self.assertIn('--target "$TARGET_SHA" --latest=false', self.publish)
         self.assertNotIn("--clobber", self.workflow)
         self.assertNotIn("gh release delete", self.workflow)
 
     def test_phase_order(self):
-        order = [self.publish.index(text) for text in (
+        order = [(self.publish + self.attest).index(text) for text in (
             "- name: Recheck the release", "actions/attest-build-provenance@", "gh release create",
-            "gh release download", 'gh attestation verify "$dir/manifest.json"',
+            "- name: Verify the manifest of the immutable release",
             "- name: Check the existing identity attestations", "uses: actions/attest@",
         )]
         self.assertEqual(order, sorted(order))
 
     @unittest.skipUnless(yaml is not None, "requires PyYAML")
     def test_only_phase_a_depends_on_a_missing_release(self):
-        steps = yaml.safe_load(self.workflow)["jobs"]["publish"]["steps"]
+        jobs = yaml.safe_load(self.workflow)["jobs"]
         missing = "steps.recheck.outputs.already_published == 'false'"
         self.assertEqual(
-            [(step.get("name", step.get("uses", "").split("@")[0]), step.get("if")) for step in steps],
-            [
+            [[(step.get("name", step.get("uses", "").split("@")[0]), step.get("if")) for step in jobs[name]["steps"]]
+             for name in ("publish-release", "attest-identity")],
+            [[
                 ("Recheck the release before publication", None),
                 ("Require the exact seven verified files", missing),
                 ("actions/attest-build-provenance", missing),
                 ("Create immutable content release", missing),
+            ], [
                 ("Verify the manifest of the immutable release", None),
                 ("Check the existing identity attestations", None),
                 ("actions/attest", "steps.existing.outputs.skip_attest != 'true'"),
-            ],
+            ]],
         )
 
     def test_identity_attestation(self):
         pin = "- uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1\n"
-        self.assertEqual(self.publish.count(pin), 1)
-        step = self.publish.split(pin)[1].split("\n      - ")[0]
+        self.assertEqual(self.attest.count(pin), 1)
+        step = self.attest.split(pin)[1].split("\n      - ")[0]
         self.assertEqual(
             textwrap.dedent(step).rstrip(),
             textwrap.dedent(f"""\
@@ -267,9 +223,9 @@ gh() {
                   predicate-type: {PREDICATE}
                   predicate-path: ${{{{ steps.manifest.outputs.path }}}}"""),
         )
-        self.assertIn(f"PREDICATE_TYPE: {PREDICATE}\n", self.publish)
+        self.assertIn(f"PREDICATE_TYPE: {PREDICATE}\n", self.attest)
         self.assertIn("skill_identity: ${{ steps.identity.outputs.skill_identity }}", self.verify)
-        self.assertIn("SKILL_IDENTITY: ${{ needs.verify.outputs.skill_identity }}", self.publish)
+        self.assertIn("SKILL_IDENTITY: ${{ needs.verify.outputs.skill_identity }}", self.attest)
 
     @unittest.skipUnless(shutil.which("node"), "requires Node")
     def test_skill_identity_matches_the_launcher(self):
@@ -292,7 +248,12 @@ gh() {
         self.assertEqual(hashlib.sha256(base64.b64decode(output["skill_identity_text"])).hexdigest(), shell)
 
     @unittest.skipUnless(shutil.which("jq"), "requires jq")
-    def test_release_manifest_is_verified_before_attesting(self):
+    def test_release_manifest_is_verified_before_reuse_and_attesting(self):
+        reuse = self.verify.split("- name: Verify the existing release\n")[1].split("\n      - ")[0]
+        self.assertIn("if: steps.release.outputs.already_published == 'true'\n", reuse)
+        self.assertIn("run: &verify-manifest |\n", reuse)
+        again = self.attest.split("- name: Verify the manifest of the immutable release\n")[1].split("\n      - ")[0]
+        self.assertIn("run: *verify-manifest", again)
         script = """
 gh() {
   echo "$*" >> "$RUNNER_TEMP/calls"
@@ -301,7 +262,7 @@ gh() {
     printf '%s' "$RELEASE_MANIFEST" > "$RUNNER_TEMP/release-manifest/manifest.json"
   else [[ $PROVENANCE == ok ]]; fi
 }
-""" + self.script("Verify the manifest of the immutable release")
+""" + self.script("Verify the existing release")
         good = {"schema": 2, "source_hash": HASH, "release_tag": f"engine-src-{HASH}"}
         for case, manifest, download, provenance in (
             ("valid", good, "ok", "ok"),
@@ -400,7 +361,8 @@ gh() {
     if [[ $TAG_STATE == missing ]]; then echo "gh: Not Found (HTTP 404)" >&2; return 1; fi
     echo "gh: Internal Server Error (HTTP 500)" >&2; return 1
   fi
-  if [[ $RELEASE_STATE == exists ]]; then return 0; fi
+  if [[ $RELEASE_STATE == exists ]]; then echo "false 7"; return 0; fi
+  if [[ $RELEASE_STATE == partial ]]; then echo "true 3"; return 0; fi
   echo "$RELEASE_STATE"; return 1
 }
 """ + self.script("Recheck the release before publication")
@@ -409,6 +371,7 @@ gh() {
             (HASH, "exists", "release not found", None),
             (HASH, "exists", "exists", "already_published=true"),
             (HASH, "missing", "exists", "already_published=true"),
+            (HASH, "missing", "partial", None),
             (HASH, "error", "release not found", None),
             (HASH, "missing", "network error", None),
             ("not-a-hash", "missing", "release not found", None),
@@ -421,22 +384,12 @@ gh() {
                 root = Path(tmp)
                 result = self.execute(
                     script, root, SOURCE_HASH=source_hash, TAG_STATE=tag_state, RELEASE_STATE=release_state,
-                    VERIFIED="true",
                 )
                 self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
                 if expected is None and tag_state == "exists" and release_state == "release not found":
                     self.assertIn("Tag exists without a matching release:", result.stderr)
                 elif expected:
                     self.assertIn(expected, (root / "output").read_text())
-        for release_state, status in (("exists", 0), ("release not found", 1)):
-            with self.subTest(version_bump_only=release_state), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                result = self.execute(script, root, TAG_STATE="missing", RELEASE_STATE=release_state, VERIFIED="false")
-                self.assertEqual(result.returncode, status, result.stderr)
-                if status:
-                    self.assertIn("disappeared after verification", result.stderr)
-                else:
-                    self.assertIn("already_published=true", (root / "output").read_text())
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("node"), "requires jq and Node")
     def test_identity_and_smoke(self):
@@ -482,15 +435,15 @@ node() {
             assets.mkdir()
             for name in [*TARGETS, "node.mjs"]:
                 (assets / f"agent-orchestration-{name}").write_text(name)
-            result = self.execute(self.script("Write verified content manifest"), root)
+            result = self.execute(self.script("Write verified content manifest"), root, TARGET_SHA="f" * 40)
             self.assertEqual(result.returncode, 0, result.stderr)
             manifest = json.loads((assets / "manifest.json").read_text())
             self.assertEqual(manifest["schema"], 2)
             self.assertEqual(manifest["merge_group_run_id"], "42")
+            self.assertEqual(manifest["head_sha"], "f" * 40)
             self.assertEqual(manifest["source_hash"], HASH)
             self.assertIn(json.dumps(manifest, indent=2), (root / "summary").read_text())
             output = dict(line.split("=") for line in (root / "output").read_text().splitlines())
-            self.assertEqual(output["verified"], "true")
             script = 'gh() { cat fixture.zip; }\n' + self.script("Require the exact seven verified files")
             for case in ("valid", "changed", "missing", "extra"):
                 dest = root / case
@@ -502,7 +455,8 @@ node() {
                         archive.writestr(path.name, path.read_bytes() + (b"x" if case == "changed" else b""))
                     if case == "extra":
                         archive.writestr("other", "unexpected")
-                result = self.execute(script, dest, ARTIFACT_ID="123", EXPECTED=output["digest"])
+                result = self.execute(script, dest, ARTIFACT_ID="123", EXPECTED=output["digest"],
+                                      TARGET_SHA="f" * 40)
                 self.assertEqual(result.returncode == 0, case == "valid", result.stderr)
 
             for field, bad_value in (
@@ -526,7 +480,8 @@ node() {
                     ordered = ["manifest.json", *sorted(name for name in entries if name.startswith("agent-orchestration-"))]
                     lines = "".join(f"{hashlib.sha256(entries[name]).hexdigest()}  {name}\n" for name in ordered)
                     recomputed_digest = hashlib.sha256(lines.encode()).hexdigest()
-                    result = self.execute(script, dest, ARTIFACT_ID="123", EXPECTED=recomputed_digest)
+                    result = self.execute(script, dest, ARTIFACT_ID="123", EXPECTED=recomputed_digest,
+                                          TARGET_SHA="f" * 40)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("Verified manifest metadata mismatch", result.stdout + result.stderr)
 

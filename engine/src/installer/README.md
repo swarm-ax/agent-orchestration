@@ -104,6 +104,12 @@ Then it verifies the `manifest.json` of that release and attests the identity wi
 the version changed. An identity already attested for the same manifest is left alone; one attested
 for another engine fails the run.
 
+Pushes to `main` share one queue: while a run builds, only the newest commit waits, so a commit in
+between can end without an answer. To publish any commit of `main` without waiting for that queue, run
+`gh workflow run engine-publish.yml -f ref=<sha> -f publish=true`. Without `publish=true` the run
+only verifies. A commit whose engine is already released is attested without a build; otherwise the
+run refuses a commit whose build commands differ from those of the workflow on `main`.
+
 Limits: live publishing is off (`ENGINE_PUBLISH_LIVE`), so today every lookup ends without an answer.
 Only a full checkout has the resolver; an installed skill can use a record but not ask for one.
 The transparency log is not consulted, so the 10-minute validity of a signing certificate is not

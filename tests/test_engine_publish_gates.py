@@ -1,0 +1,263 @@
+"""Check which commit engine-publish.yml takes and when each of its jobs publishes."""
+
+import base64
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import tempfile
+import unittest
+import zipfile
+
+from tests._engine_publish import GROUPS, HASH, LIVE, TARGETS, EnginePublishCase, yaml
+
+
+class EnginePublishGates(EnginePublishCase):
+    def test_permissions_and_gate(self):
+        self.assertIn("push: { branches: [main] }", self.verify)
+        for job in (self.verify, self.build, self.assemble):
+            self.assertNotIn(": write", job)
+            self.assertNotIn("gh release create", job)
+            self.assertNotIn("actions/attest", job)
+        self.assertNotIn("gh release create", self.attest)
+        self.assertNotIn("actions/attest@", self.publish)
+        self.assertIn("    needs: [verify, assemble]\n", self.publish)
+        self.assertIn("    needs: [verify, publish-release]\n", self.attest)
+        self.assertEqual(self.workflow.count(LIVE), 3)
+        self.assertNotIn("secrets", self.workflow)
+        for action in re.findall(r"uses: (\S+)", self.workflow):
+            self.assertRegex(action, r"@[0-9a-f]{40}$")
+
+    @unittest.skipUnless(yaml is not None, "requires PyYAML")
+    def test_yaml_concurrency_and_no_expression_injection_in_run_steps(self):
+        parsed = yaml.safe_load(self.workflow)
+        self.assertIs(parsed["concurrency"]["cancel-in-progress"], False)
+        self.assertNotIn("queue", parsed["concurrency"])
+        self.assertEqual(
+            {name: job["concurrency"] for name, job in parsed["jobs"].items() if "concurrency" in job},
+            {name: {"group": group, "cancel-in-progress": False, "queue": "max"} for name, group in GROUPS.items()},
+        )
+        read = {"contents": "read", "actions": "read"}
+        sign = {"id-token": "write", "attestations": "write", "actions": "read"}
+        self.assertEqual(parsed["permissions"], {"contents": "read"})
+        self.assertEqual({name: job["permissions"] for name, job in parsed["jobs"].items()}, {
+            "verify": {**read, "attestations": "read"},
+            "build": {"contents": "read"},
+            "assemble": read,
+            "publish-release": {"contents": "write", **sign},
+            "attest-identity": {"contents": "read", **sign},
+        })
+        run_steps = []
+        for job_name, job in parsed["jobs"].items():
+            for idx, step in enumerate(job["steps"]):
+                if "run" in step:
+                    run_steps.append((job_name, idx, step["run"]))
+                    self.assertNotIn("${{", step["run"], f"{job_name}.steps[{idx}]")
+        self.assertGreaterEqual(len(run_steps), 9)
+        self.assertTrue(any("worktree-setup.sh" in run for _, _, run in run_steps))
+
+    @unittest.skipUnless(yaml is not None, "requires PyYAML")
+    def test_publication_job_gates(self):
+        jobs = yaml.safe_load(self.workflow)["jobs"]
+        upload = next(step for step in jobs["assemble"]["steps"] if step.get("id") == "upload")["if"]
+        for case, live, expected in (
+            ("push to main", {}, True),
+            ("live dispatch", {"event": "workflow_dispatch", "publish": True}, True),
+            ("default dispatch", {"event": "workflow_dispatch", "publish": False}, False),
+            ("dispatch from a branch", {"event": "workflow_dispatch", "publish": True, "ref": "refs/heads/x"}, False),
+            ("live publishing off", {"live": ""}, False),
+            ("dispatch, live publishing off", {"event": "workflow_dispatch", "publish": True, "live": ""}, False),
+            ("another event", {"event": "schedule", "publish": True}, False),
+        ):
+            with self.subTest(case=case):
+                context = self.context(**live)
+                self.assertEqual(self.condition(upload, context), expected)
+                self.assertEqual(self.condition(jobs["publish-release"]["if"], context), expected)
+                self.assertEqual(self.condition(jobs["attest-identity"]["if"], self.context("success", **live)), expected)
+        release = jobs["publish-release"]["if"]
+        self.assertFalse(self.condition(release, self.context(already_published="true", build="")))
+        for job, needs in (("build", "verify"), ("assemble", ["verify", "build"]), ("publish-release", ["verify", "assemble"])):
+            self.assertEqual(jobs[job]["needs"], needs)
+            self.assertNotRegex(jobs[job].get("if", ""), r"cancelled|always|failure")
+        for outputs, builds in (({}, True), ({"already_published": "true", "build": ""}, False), ({"build": ""}, False)):
+            self.assertEqual(self.condition(jobs["build"]["if"], self.context(**outputs)), builds)
+        self.assertIn("!cancelled() && ", jobs["attest-identity"]["if"])
+        for case, result, options, expected in (
+            ("released now", "success", {}, True),
+            ("released before", "skipped", {"already_published": "true", "build": ""}, True),
+            ("release failed", "failure", {}, False),
+            ("release failed, published before", "failure", {"already_published": "true"}, False),
+            ("release cancelled", "cancelled", {}, False),
+            ("release skipped without a release", "skipped", {}, False),
+            ("engine unchanged in a dry run", "skipped", {"source_hash": ""}, False),
+            ("verify failed", "skipped", {"already_published": "true", "result": "failure"}, False),
+            ("run cancelled", "success", {"cancelled": True}, False),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual(self.condition(jobs["attest-identity"]["if"], self.context(result, **options)), expected)
+
+    @unittest.skipUnless(yaml is not None, "requires PyYAML")
+    def test_run_groups(self):
+        def group(ref=None, publish=None, sha="b" * 40):
+            event = "push" if publish is None else "workflow_dispatch"
+            context = self.context(event=event, publish=publish)
+            context["github"]["sha"], context["inputs"]["ref"] = sha, ref
+            return self.expand(yaml.safe_load(self.workflow)["concurrency"]["group"], context)
+
+        self.assertEqual({group(), group(sha="c" * 40)}, {"engine-publish-main"})
+        self.assertEqual(group("d" * 40, True), "deploy-live-" + "d" * 40)
+        self.assertEqual(group("main", False), "deploy-dry-run-main")
+        self.assertEqual(group("", False), "deploy-dry-run-" + "b" * 40)
+
+    @unittest.skipUnless(yaml is not None, "requires PyYAML")
+    def test_dispatch_inputs_and_resolved_commit(self):
+        parsed = yaml.safe_load(self.workflow)
+        inputs = parsed[True]["workflow_dispatch"]["inputs"]
+        self.assertEqual({name: (spec["type"], spec["default"]) for name, spec in inputs.items()},
+                         {"ref": ("string", "main"), "publish": ("boolean", False)})
+        verify = parsed["jobs"]["verify"]
+        target = "${{ steps.target.outputs.sha }}"
+        self.assertEqual(verify["steps"][0]["id"], "target")
+        self.assertEqual(verify["steps"][1]["with"]["ref"], target)
+        self.assertEqual(verify["outputs"]["sha"], target)
+        self.assertEqual(self.verify.split("\njobs:\n")[1].count("inputs.ref"), 1)
+        self.assertEqual(verify["steps"][0]["env"]["REF"], "${{ inputs.ref }}")
+        content = next(step for step in verify["steps"] if step.get("id") == "release")
+        self.assertEqual(content["env"]["TARGET_SHA"], target)
+        needed = "${{ needs.verify.outputs.sha }}"
+        for name in ("build", "assemble"):
+            checkout, = (step for step in parsed["jobs"][name]["steps"] if "checkout" in step.get("uses", ""))
+            self.assertEqual(checkout["with"]["ref"], needed)
+        assets = next(step for step in parsed["jobs"]["assemble"]["steps"] if step.get("id") == "assets")
+        self.assertEqual(assets["env"]["TARGET_SHA"], needed)
+        self.assertEqual(parsed["jobs"]["publish-release"]["env"]["TARGET_SHA"], "${{ needs.verify.outputs.sha }}")
+        self.assertNotIn("GITHUB_SHA", self.build + self.assemble + self.publish + self.attest)
+        self.assertIn('"$SOURCE_HASH" "$TARGET_SHA" "$GITHUB_RUN_ID"', self.assemble)
+
+    def test_resolves_the_dispatch_ref_once(self):
+        script = """
+gh() {
+  printf '%s\\n' "$*" >> "$RUNNER_TEMP/calls"
+  case $* in
+    *"/commits -f sha="*) echo "$RESOLVED"; return "$STATUS" ;;
+    *"/git/ref/heads/main "*) printf 'd%.0s' {1..40} ;;
+    *"/compare/$RESOLVED...dddddddddddddddddddddddddddddddddddddddd?per_page=1 "*) echo "$COMPARE" ;;
+    *) return 9 ;;
+  esac
+}
+""" + self.script("Resolve the commit to verify")
+        sha = "c" * 40
+        hostile = "main; echo $(id) `id` ' \""
+        for event, ref, resolved, status, compare, expected in (
+            ("push", "", sha, 0, "ahead", "b" * 40),
+            ("workflow_dispatch", "main", sha, 0, "identical", sha),
+            ("workflow_dispatch", "", sha, 0, "identical", sha),
+            ("workflow_dispatch", sha, sha, 0, "ahead", sha),
+            ("workflow_dispatch", hostile, "", 1, "", None),
+            ("workflow_dispatch", "gone", "null", 0, "", None),
+            ("workflow_dispatch", "short", "c" * 39, 0, "ahead", None),
+            ("workflow_dispatch", "branch", sha, 0, "diverged", None),
+            ("workflow_dispatch", "newer", sha, 0, "behind", None),
+            ("workflow_dispatch", sha, sha, 0, "", None),
+        ):
+            with self.subTest(event=event, ref=ref, compare=compare), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                result = self.execute(script, root, GITHUB_EVENT_NAME=event, REF=ref, RESOLVED=resolved,
+                                      STATUS=str(status), COMPARE=compare)
+                self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
+                if event == "push":
+                    self.assertFalse((root / "calls").exists())
+                else:
+                    self.assertIn(f" -f sha={ref or 'main'} ", (root / "calls").read_text().splitlines()[0])
+                if expected:
+                    self.assertEqual((root / "output").read_text(), f"sha={expected}\n")
+                else:
+                    self.assertFalse((root / "output").exists())
+
+    def test_dispatch_rejects_other_build_commands(self):
+        script = """
+node() { if [[ $1 == --input-type=module ]]; then echo "$BUILT"; return "$STATUS"; else echo "$SOURCE_HASH"; fi; }
+git() { return 1; }
+gh() { echo "release not found"; return 1; }
+""" + self.script("Check content identity")
+        for target, built, status, builds in (
+            ("c" * 40, HASH, 0, True), ("c" * 40, "d" * 64, 0, False), ("c" * 40, HASH, 1, False),
+            ("b" * 40, "d" * 64, 0, True),
+        ):
+            with self.subTest(target=target, built=built, status=status), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                result = self.execute(script, root, GITHUB_EVENT_NAME="workflow_dispatch", TARGET_SHA=target,
+                                      BUILT=built, STATUS=str(status))
+                self.assertEqual(result.returncode == 0, builds, result.stderr)
+                self.assertEqual("build=true" in (root / "output").read_text(), builds)
+
+    @unittest.skipUnless(yaml is not None and shutil.which("jq") and shutil.which("unzip"),
+                         "requires PyYAML, jq, and unzip")
+    def test_push_and_dispatch_of_one_engine_publish_it_once(self):
+        """A push and a dispatch both build first; then the jobs of each group run in turn, as on GitHub."""
+        prelude = """
+gh() {
+  local actions="$STATE/actions" subject
+  case "$1 $2" in
+    "release view") [[ -d $STATE/release ]] || { echo "release not found"; return 1; }; echo "false 7" ;;
+    "release create")
+      mkdir "$STATE/release" || return 1
+      cp manifest.json "$STATE/release/"
+      echo "$*" >> "$STATE/releases" ;;
+    "release download") cp "$STATE/release/manifest.json" "${@: -1}/" ;;
+    "attestation verify")
+      [[ $3 != *skill-identity.txt ]] || {
+        subject=$(sha256sum < "$3")
+        jq -s --arg digest "sha256:${subject%% *}" --slurpfile manifest "$STATE/release/manifest.json" \
+          '[.[] | select(.[0] == "actions/attest" and .[1]["subject-digest"] == $digest)
+            | {verificationResult: {statement: {predicate: $manifest[0]}}}]' "$actions"
+      } ;;
+    *)
+      case $* in
+        */git/ref/tags/*) echo "gh: Not Found (HTTP 404)" >&2; return 1 ;;
+        */actions/artifacts/*) cat "$STATE/$ARTIFACT_ID.zip" ;;
+        */attestations/sha256:*)
+          jq -s --arg digest "sha256:$SKILL_IDENTITY" \
+            '[.[] | select(.[0] == "actions/attest" and .[1]["subject-digest"] == $digest)] | length' "$actions" ;;
+        *) return 9 ;;
+      esac ;;
+  esac
+}
+"""
+        jobs = yaml.safe_load(self.workflow)["jobs"]
+        for versions, identities in ((("1.0.0", "1.0.0"), 1), (("1.0.0", "1.0.1"), 2)):
+            with self.subTest(versions=versions), tempfile.TemporaryDirectory() as tmp:
+                state = Path(tmp) / "state"
+                state.mkdir()
+                contexts = []
+                for number, version in enumerate(versions, 1):
+                    sha = str(number) * 40
+                    manifest = {"schema": 2, "source_hash": HASH, "head_sha": sha, "merge_group_run_id": "42",
+                                "release_tag": f"engine-src-{HASH}"}
+                    files = {"manifest.json": json.dumps(manifest).encode()}
+                    files.update({f"agent-orchestration-{name}": name.encode() for name in sorted([*TARGETS, "node.mjs"])})
+                    with zipfile.ZipFile(state / f"{number}.zip", "w") as archive:
+                        for name, data in files.items():
+                            archive.writestr(name, data)
+                    sums = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in files.items())
+                    text = f"{version}\n".encode()
+                    contexts.append({"state": str(state), **self.context(
+                        "success", event=("push", "workflow_dispatch")[number - 1], publish=True, sha=sha, artifact=str(number), digest=hashlib.sha256(sums.encode()).hexdigest(),
+                        skill_identity=hashlib.sha256(text).hexdigest(),
+                        skill_identity_text=base64.b64encode(text).decode(),
+                    )})
+                for name, groups in (("publish-release", 1), ("attest-identity", identities)):
+                    self.assertEqual(
+                        len({self.expand(jobs[name]["concurrency"]["group"], context) for context in contexts}), groups)
+                    for number, context in enumerate(contexts, 1):
+                        self.assertTrue(self.condition(jobs[name]["if"], context))
+                        self.run_job(name, context, Path(tmp) / f"{name}-{number}", prelude)
+                releases = (state / "releases").read_text().splitlines()
+                self.assertEqual(len(releases), 1)
+                self.assertIn(f"--target {'1' * 40} --latest=false", releases[0])
+                actions = [json.loads(line) for line in (state / "actions").read_text().splitlines()]
+                self.assertEqual([name for name, _ in actions],
+                                 ["actions/attest-build-provenance"] + ["actions/attest"] * identities)
+                self.assertEqual({entry["subject-digest"] for name, entry in actions if name == "actions/attest"},
+                                 {"sha256:" + c["needs"]["verify"]["outputs"]["skill_identity"] for c in contexts})
