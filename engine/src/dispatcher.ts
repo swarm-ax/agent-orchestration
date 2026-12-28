@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { exitStatus } from "./exit-status.ts";
 import { emitReply, lossy, lossyEnvironment } from "./rpc-wire.ts";
 import { skillFile } from "./skill-dir.ts";
-import { feedStdin, stdinTaken } from "./stdin-handover.ts";
+import { feedStdin, giveStdin, stdinTaken } from "./stdin-handover.ts";
 
 /** @public Compatibility exports for existing dispatcher callers. */
 export { emitReply, engineDir, lossy, lossyEnvironment } from "./rpc-wire.ts";
@@ -122,7 +122,7 @@ function launch(
     child.stdin?.on("error", () => {
       /* Child exit determines the command status. */
     });
-    if (input) child.stdin?.end(input);
+    if (input) giveStdin(child, input);
     else if (stdinTaken()) feedStdin(child);
     readChild(child, rpc, cleanup, settled);
   };

@@ -109,15 +109,19 @@ export function readStdin(limit: number): Buffer | undefined {
 /** Whether some of standard input was read, so that Python needs `feedStdin`. */
 export const stdinTaken = (): boolean => taken !== undefined;
 
+/**
+ * Gives `child` all of `data` and ends its input. `end(data)` is a separate `write` and `end` because
+ * scriptc lowers the whole engine a second time for it (see `tooling/native-build-lowering.ts`).
+ */
+export function giveStdin(child: ChildProcess, data: Buffer): void {
+  if (data.length > 0) child.stdin?.write(data);
+  child.stdin?.end();
+}
+
 /** Gives `child` the bytes read here and then, as they arrive, the rest of standard input. */
 export function feedStdin(child: ChildProcess): void {
   const sink = child.stdin;
   if (sink === null) return;
-  const head = Buffer.concat(taken ?? [], size);
-  if (ended) {
-    sink.end(head);
-    return;
-  }
   let timer: NodeJS.Timeout | undefined;
   let open = true;
   const close = (): void => {
@@ -128,20 +132,31 @@ export function feedStdin(child: ChildProcess): void {
     input = 0;
     if (fd !== 0) closeSync(fd);
   };
-  const step = (error?: Error | null): void => {
-    // Python closed its input: the rest has no reader.
-    if (error instanceof Error) close();
+  // Python closed its input: the rest has no reader.
+  sink.on("error", close);
+  const head = Buffer.concat(taken ?? [], size);
+  if (ended) {
+    giveStdin(child, head);
+    return;
+  }
+  const step = (): void => {
     if (!open) return;
     const chunk = next(input);
-    if (chunk === undefined) timer = setTimeout(() => step(), POLL_MS);
-    else if (chunk.length > 0) sink.write(chunk, step);
+    if (chunk === undefined) timer = setTimeout(step, POLL_MS);
+    else if (chunk.length > 0) give(chunk);
     else {
       close();
       sink.end();
     }
   };
+  // A full pipe waits for its reader, so that no more than one block is held here.
+  const give = (chunk: Buffer): void => {
+    if (sink.write(chunk)) setImmediate(step);
+    else sink.once("drain", step);
+  };
   // A writer that stays open must not keep the engine running after Python.
   child.once("exit", close);
   child.once("error", close);
-  sink.write(head, step);
+  if (head.length > 0) give(head);
+  else step();
 }

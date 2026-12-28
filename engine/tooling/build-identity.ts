@@ -25,6 +25,7 @@ export const ENGINE_INPUT_FILES = [
   "tooling/build-node-bundle.ts",
   "tooling/native-build.ts",
   "tooling/native-build-cache.ts",
+  "tooling/native-build-lowering.ts",
   "tooling/parity/scriptc-map-iter-guard.ts",
 ] as const;
 

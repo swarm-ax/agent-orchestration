@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   renameSync,
@@ -11,7 +12,6 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
-import process from "node:process";
 
 import {
   inputDigest,
@@ -26,6 +26,7 @@ import {
   scriptcCacheLimit,
   withBuildOutput,
 } from "./native-build-cache.ts";
+import { readLowering, STREAM_FLAGS_ACTION } from "./native-build-lowering.ts";
 import { guardMapIterators } from "./parity/scriptc-map-iter-guard.ts";
 import { withScratchDir } from "./scratch-dir.ts";
 
@@ -106,6 +107,7 @@ function verifyHeader(path: string, target: Target): void {
 }
 
 const nativeEntry = "src/native.ts";
+const timingAsked = (process.env.SCRIPTC_TIMING ?? "") !== "";
 const extraEntries = ["tooling/projection-parity.ts", "src/index-store/entry.ts"];
 const coverageCommand = "cd engine && pnpm exec node tooling/native-build.ts --coverage-only";
 
@@ -129,14 +131,15 @@ function compile(
   args: string[],
   env: NodeJS.ProcessEnv,
   entry = nativeEntry,
-): void {
+): string {
   const result = spawnSync(
     "scriptc",
     [command, entry, "--node-islands", "off", "--print", "diagnostics", ...args],
     { encoding: "utf8", env, maxBuffer: 16 * 1024 * 1024 },
   );
   if (result.error) throw result.error;
-  if (result.stderr) process.stderr.write(result.stderr);
+  const shown = timingAsked ? result.stderr : readLowering(result.stderr).messages;
+  if (shown) process.stderr.write(shown);
   let report: {
     schema: string;
     schemaVersion: number;
@@ -170,6 +173,17 @@ function compile(
     );
   }
   console.log(`scriptc ${command} ${entry}: 0 error diagnostics`);
+  return result.stderr;
+}
+
+function guardLowering(stderr: string): void {
+  const { verdict } = readLowering(stderr);
+  if (verdict === "twice") throw new Error(STREAM_FLAGS_ACTION);
+  // On stdout: daemon-client-benchmark.ts fails a build that writes to stderr.
+  if (verdict === "unknown")
+    console.log(
+      "warning: scriptc printed no SCRIPTC_TIMING records, so a second lowering (stream-flags) goes unseen; action: update tooling/native-build-lowering.ts to the new output",
+    );
 }
 
 function stampDefines({
@@ -239,19 +253,18 @@ function buildOptions(args: string[], host: Target) {
     throw new Error("The lowered file, executable and coverage receipt must have different paths.");
   }
   const loweredArgs = [];
-  if (emitLowered !== undefined) loweredArgs.push("--emit-lowered", emitLowered);
   if (fromLowered !== undefined)
     loweredArgs.push("--from-lowered", fromLowered, "--from-lowered-accept=options");
-  return { target, output, coverageIn, coverageOut, loweredArgs };
+  return { target, output, coverageIn, coverageOut, emitLowered, loweredArgs };
 }
 
-function publishExecutable(binary: string, output: string): void {
+function publish(source: string, output: string, mode?: number): void {
   const path = resolve(output);
   const temporary = mkdtempSync(join(dirname(path), ".orch-build-"));
   try {
     const staged = join(temporary, "orch");
-    copyFileSync(binary, staged);
-    chmodSync(staged, 0o755);
+    copyFileSync(source, staged);
+    if (mode !== undefined) chmodSync(staged, mode);
     renameSync(staged, path);
   } finally {
     rmSync(temporary, { recursive: true, force: true });
@@ -265,7 +278,7 @@ async function main(): Promise<void> {
   const host = hostTarget();
   const args = process.argv.slice(2);
   const coverageOnly = args.length === 1 && args[0] === "--coverage-only";
-  const { target, output, coverageIn, coverageOut, loweredArgs } = buildOptions(
+  const { target, output, coverageIn, coverageOut, emitLowered, loweredArgs } = buildOptions(
     coverageOnly ? [] : args,
     host,
   );
@@ -313,17 +326,25 @@ async function main(): Promise<void> {
           Object.assign(env, { SCRIPTC_TARGET: targets[target], SCRIPTC_RUNTIME_PACK: pack });
         }
         const stamp = resolveBuildStamp(before);
+        // Another build trusts a lowered file, so its path gets only a program that passed the guard.
+        const lowered = join(state, "lowered");
+        if (emitLowered !== undefined) loweredArgs.push("--emit-lowered", lowered);
         withBuildOutput(cache, state, nativeEntry, target, (binary, compilerState) => {
-          compile(
+          const stderr = compile(
             "build",
             [...stampDefines(stamp), ...loweredArgs, "--strip", "--no-keep-llvm", "-o", binary],
-            { ...env, SCRIPTC_STATE_DIR: compilerState },
+            { ...env, SCRIPTC_STATE_DIR: compilerState, SCRIPTC_TIMING: "1" },
           );
+          guardLowering(stderr);
           verifyHeader(binary, target);
           if (inputDigest() !== before)
             throw new Error("Native build inputs changed; rerun the build.");
           if (stamp.sourceHash !== undefined) verifySourceHash(stamp.sourceHash);
-          publishExecutable(binary, output);
+          if (emitLowered !== undefined) {
+            mkdirSync(dirname(emitLowered), { recursive: true });
+            publish(lowered, emitLowered);
+          }
+          publish(binary, output, 0o755);
           if (coverageOut !== undefined) writeFileSync(coverageOut, before + "\n", { flag: "wx" });
           console.log(`${target}: ${statSync(binary).size} bytes`);
         });

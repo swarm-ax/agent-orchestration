@@ -1,5 +1,16 @@
-import { createHash } from "node:crypto";
-import { accessSync, chmodSync, constants, lstatSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
@@ -57,6 +68,28 @@ export function scriptcCacheLimit(): string {
   return limit;
 }
 
+const STATE_NAME = "state-name";
+const GENERATED = /^state-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+/** The name in `stage`, or a new one for anything but a file that holds a generated name. */
+function readStateName(stage: string): string {
+  const path = join(stage, STATE_NAME);
+  const entry = lstatSync(path, { throwIfNoEntry: false });
+  const text = entry?.isFile() === true ? readFileSync(path, "utf8") : "";
+  return GENERATED.test(text) ? text : `state-${randomUUID()}`;
+}
+
+/** Replaces the file by a rename, so that a link there is not followed. */
+function writeStateName(stage: string, name: string): void {
+  const staged = join(stage, `${STATE_NAME}-${randomUUID()}`);
+  try {
+    writeFileSync(staged, name, { flag: "wx", mode: 0o600 });
+    renameSync(staged, join(stage, STATE_NAME));
+  } finally {
+    rmSync(staged, { force: true });
+  }
+}
+
 export function withBuildOutput<T>(
   cache: string,
   state: string,
@@ -67,23 +100,39 @@ export function withBuildOutput<T>(
   const key = createHash("sha256").update(resolve(entry)).digest("hex");
   const stage = cacheDirectory(join(cache, `native-${key}-${target}`), join(state, "out"));
   let lock: ReturnType<typeof tryLock>;
+  let stateName = "";
   try {
     lock = tryLock(join(stage, "build.lock.sqlite"));
+    if (lock !== undefined) {
+      stateName = readStateName(stage);
+      // scriptc caches a program before it links it and before any guard reads its records, and a hit
+      // prints none. The state path is part of its key: until this build passes, the next one gets
+      // another, also after a crash.
+      writeStateName(stage, `state-${randomUUID()}`);
+    }
   } catch {
-    // An unusable lock leaves this build with its own output path.
+    // An unusable lock or name leaves this build with its own output path.
+    lock?.close();
+    lock = undefined;
   }
   if (lock === undefined) {
     return build(join(state, "orch"), join(state, "build-state"));
   }
 
   const binary = join(stage, "orch");
-  const compilerState = join(stage, "state");
+  const compilerState = join(stage, stateName);
   try {
     // The compiler must produce a fresh binary, including on a cache hit.
     rmSync(binary, { force: true });
     rmSync(compilerState, { recursive: true, force: true });
     // scriptc's frontend key includes SCRIPTC_STATE_DIR as well as -o.
-    return build(binary, compilerState);
+    const result = build(binary, compilerState);
+    try {
+      writeStateName(stage, stateName);
+    } catch {
+      // The next build lowers again under the new name.
+    }
+    return result;
   } finally {
     try {
       rmSync(compilerState, { recursive: true, force: true });

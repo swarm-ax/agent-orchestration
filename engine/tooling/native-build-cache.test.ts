@@ -1,11 +1,22 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 
 import { buildCachePath, scriptcCacheLimit, withBuildOutput } from "./native-build-cache.ts";
+
+const STATE = /^state-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 
 await test("the default persistent build cache avoids the scratch tmpfs roots", (t) => {
   const env = { ...process.env };
@@ -54,7 +65,8 @@ await test("an unlocked build database allows reuse of the stable output and sta
   );
   const stage = dirname(binary);
   assert.equal(dirname(stage), cache);
-  assert.equal(compilerState, join(stage, "state"));
+  assert.equal(dirname(compilerState), stage);
+  assert.match(basename(compilerState), STATE);
   assert.ok(existsSync(join(stage, "build.lock.sqlite")));
 
   writeFileSync(binary, "interrupted build");
@@ -71,6 +83,80 @@ await test("an unlocked build database allows reuse of the stable output and sta
   });
   assert.equal(existsSync(binary), false);
   assert.equal(existsSync(compilerState), false);
+});
+
+await test("a state name that is not a generated one is replaced, and nothing outside is touched", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ao-build-cache-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cache = join(root, "cache");
+  const kept = join(root, "sentinel");
+  const file = join(kept, "file");
+  mkdirSync(kept);
+  writeFileSync(file, "kept");
+  const run = () =>
+    withBuildOutput(cache, join(root, "scratch"), "src/native.ts", "host", (_, dir) => dir);
+  const stage = dirname(run());
+  const named = join(stage, "state-name");
+  const inside = join(stage, "sentinel");
+  mkdirSync(inside);
+  const uuid = "00000000-0000-4000-8000-000000000000";
+  for (const name of [
+    "../../sentinel",
+    kept,
+    "state-../x",
+    `state-${uuid}/../../../sentinel`,
+    `state-${uuid}\n`,
+    "sentinel",
+    ".",
+    "",
+  ]) {
+    writeFileSync(named, name);
+    const state = run();
+    assert.equal(readFileSync(file, "utf8"), "kept", JSON.stringify(name));
+    assert.ok(existsSync(inside), JSON.stringify(name));
+    assert.equal(dirname(state), stage, JSON.stringify(name));
+    assert.match(basename(state), STATE, JSON.stringify(name));
+  }
+  rmSync(named);
+  symlinkSync(file, named);
+  assert.match(basename(run()), STATE);
+  assert.equal(readFileSync(file, "utf8"), "kept");
+});
+
+await test("a build that throws or dies never gives its state path to the next one", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ao-build-cache-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const run = (build: (dir: string) => void) => {
+    let used = "";
+    withBuildOutput(join(root, "cache"), root, "src/native.ts", "host", (_, dir) => {
+      used = dir;
+      build(dir);
+    });
+    return used;
+  };
+  const passed = run(() => undefined);
+  assert.equal(
+    run(() => undefined),
+    passed,
+  );
+  let refused = "";
+  assert.throws(
+    () =>
+      run((dir) => {
+        refused = dir;
+        // What a killed build leaves: the name on disk is already another one.
+        assert.notEqual(readFileSync(join(dirname(dir), "state-name"), "utf8"), basename(dir));
+        throw new Error("refused");
+      }),
+    /refused/u,
+  );
+  assert.equal(refused, passed);
+  const next = run(() => undefined);
+  assert.notEqual(next, refused);
+  assert.deepEqual(
+    readdirSync(dirname(next)).filter((name) => name.startsWith("state")),
+    ["state-name"],
+  );
 });
 
 await test("the scriptc cache limit defaults to 2048 MB and trims explicit integers", (t) => {
