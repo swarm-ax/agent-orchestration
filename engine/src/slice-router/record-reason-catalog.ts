@@ -204,7 +204,7 @@ export const STATIC_REASON_JSON = String.raw`[
   "context policy warning", "conversation recovery needs Python", "conversation state needs Python", "coordination",
   "coordinator approval routing with open plans", "coordinator thread needs Python", "correction coordinates are not ported",
   "cross-base delta", "cross-project ref requires Python admission", "cross-provider ladder needs Python", "cross-range",
-  "cross-range resolution verification requires git checks", "cross-range review-only forge ref", "cross_family_high_risk", "ctx",
+  "cross-range resolution verification requires git checks", "cross_family_high_risk", "ctx",
   "current rung needs Python", "custom --catalog needs Python", "custom plan states need Python", "cycle", "daily thresholds need Python",
   "dangling gate index", "dangling input", "dangling policy", "dangling symlink path needs Python", "deadline",
   "decimal JSON spelling in integer-sensitive evidence row", "decision", "decision candidates need Python", "decision cell needs Python",
