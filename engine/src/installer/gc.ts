@@ -21,6 +21,9 @@ const RECENT_RELEASES = 2;
 const ENTRY = pythonRegex("\\A[a-z0-9]+(?:-[a-z0-9]+){1,2}-[0-9a-f]{12}\\Z");
 /** The launcher records the skill folder that installed a release in `skill.XXXXXXXX`. */
 const RECORD = "skill.";
+/** The launcher records the signed engine of a skill folder in `<cache>/identity-<fingerprint>`. */
+const IDENTITY_PREFIX = "identity-";
+const IDENTITY_BYTES = 16 * 1024;
 const RECORD_BYTES = 4096;
 const PINS_BYTES = 1 << 20;
 const FOLDER_LINE = pythonRegex("\\A/[^\\n\\x00]*\\n\\Z");
@@ -119,14 +122,56 @@ function pinnedBy(record: string, version: string, entry: string): boolean {
   }
 }
 
+/** Parses `<version> <target> <sha256> <source_hash>` lines from one `identity-*` record. */
+function parseIdentityRecord(bytes: Buffer): string[] | undefined {
+  const entries: string[] = [];
+  // `read` drops a last line that has no newline.
+  for (const line of bytes.toString("utf8").split("\n").slice(0, -1)) {
+    if (line === "") continue;
+    const parts = line.split(" ");
+    if (parts.length !== 4) return undefined;
+    const [version = "", target = "", sha = "", sourceHash = ""] = parts;
+    const entry = `${target}-${sha.slice(0, 12)}`;
+    if (!isVersion(version) || !isSha256(sha) || !isSha256(sourceHash) || !ENTRY.test(entry))
+      return undefined;
+    entries.push(`${version}/${entry}`);
+  }
+  return entries;
+}
+
+/** `<version>/<target>-<sha12>` entries protected by valid `<cache>/identity-*` regular files. */
+function identityEntries(cache: string): Set<string> {
+  const protectedEntries = new Set<string>();
+  for (const name of readdirSync(cache)) {
+    if (!name.startsWith(IDENTITY_PREFIX)) continue;
+    const path = join(cache, name);
+    try {
+      if (lstatSync(path, { throwIfNoEntry: false })?.isFile() !== true) continue;
+      const bytes = readSmall(path, IDENTITY_BYTES, constants.O_NOFOLLOW);
+      const parsed = bytes === undefined ? undefined : parseIdentityRecord(bytes);
+      if (parsed === undefined) continue;
+      for (const ref of parsed) protectedEntries.add(ref);
+    } catch {
+      continue;
+    }
+  }
+  return protectedEntries;
+}
+
 type Inspected = { modified: number; pinned: boolean };
 
 /** The last change of a release (stale staged files do not count), or `undefined` for a foreign one. */
-function inspectRelease(dir: string, version: string, now: number): Inspected | undefined {
+function inspectRelease(
+  dir: string,
+  version: string,
+  now: number,
+  protectedEntries: ReadonlySet<string>,
+): Inspected | undefined {
   const release = { modified: lstatSync(dir).mtimeMs, pinned: false };
   for (const name of readdirSync(dir)) {
     const entry = join(dir, name);
     if (!ENTRY.test(name) || !lstatSync(entry).isDirectory()) return undefined;
+    if (protectedEntries.has(`${version}/${name}`)) release.pinned = true;
     release.modified = Math.max(release.modified, lstatSync(entry).mtimeMs);
     for (const file of readdirSync(entry)) {
       const found = lstatSync(join(entry, file));
@@ -149,8 +194,8 @@ export type GcOptions = {
 };
 
 /**
- * Keeps `current`, `keep`, releases a recorded skill folder still pins, the 2 most recent others
- * and any release changed in the last 24 hours.
+ * Keeps `current`, `keep`, releases a recorded skill folder or `identity-*` record still
+ * references, the 2 most recent others and any release changed in the last 24 hours.
  */
 export function collectGarbage(
   cache: string,
@@ -161,10 +206,13 @@ export function collectGarbage(
   const report: GcReport = { removed: [], kept: [], ignored: [] };
   const active = currentLink(cache)?.split("/")[0];
   sweepStaged(cache, now, dryRun, report.removed);
+  const protectedEntries = identityEntries(cache);
   const releases: ({ name: string } & Inspected)[] = [];
   for (const name of readdirSync(cache).filter(isVersion)) {
     const dir = join(cache, name);
-    const found = lstatSync(dir).isDirectory() ? inspectRelease(dir, name, now) : undefined;
+    const found = lstatSync(dir).isDirectory()
+      ? inspectRelease(dir, name, now, protectedEntries)
+      : undefined;
     if (found !== undefined)
       for (const entry of readdirSync(dir))
         sweepStaged(join(dir, entry), now, dryRun, report.removed);
@@ -180,8 +228,8 @@ export function collectGarbage(
     }
     const dir = join(cache, name);
     beforeRemove?.(dir);
-    // A launcher outside the install lock may have recorded a pin since the first look.
-    if (inspectRelease(dir, name, now)?.pinned !== false) {
+    // A launcher outside the install lock may have recorded a pin or identity since the first look.
+    if (inspectRelease(dir, name, now, identityEntries(cache))?.pinned !== false) {
       report.kept.push(name);
       continue;
     }

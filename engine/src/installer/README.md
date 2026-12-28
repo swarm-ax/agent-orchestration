@@ -107,7 +107,7 @@ for another engine fails the run.
 Limits: live publishing is off (`ENGINE_PUBLISH_LIVE`), so today every lookup ends without an answer.
 Only a full checkout has the resolver; an installed skill can use a record but not ask for one.
 The transparency log is not consulted, so the 10-minute validity of a signing certificate is not
-checked. `orch gc` does not read the records.
+checked.
 
 ## Engine releases
 
@@ -177,11 +177,18 @@ oracle never prints the note. The validators live in `fields.ts` so the native b
 decides.
 
 Collection keeps the release `current` selects, the release just installed, the 2 most recent
-others, any release changed in the last 24 hours and any release a `skill.*` record protects. A
+others, any release changed in the last 24 hours, any release a `skill.*` record protects, and any
+release containing a `<version>/<target>-<sha12>` entry referenced by a valid
+`<cache>/identity-*` record. A `skill.*`
 record protects its release while the folder it names, with links followed as the launcher follows
 them, is a directory whose `scripts/engine.txt` is a regular file of at most 1 MiB that still pins
 that version, target and SHA-256 in its first row for that target, read as the launcher reads it.
-Each release is checked again just before deletion. An unreadable record, or one that names a
-missing folder or another pin, protects nothing and goes with its release. It deletes `orch.tmp.*`
-files older than 1 hour. It ignores releases that are links or contain files the installer and the
-launcher do not write. It runs after each install and in `orch gc`, both under the install lock.
+An `identity-*` record is read without following symlinks or blocking on FIFOs and must be a
+regular file of at most 16 KiB whose non-empty newline-terminated rows each match
+`<version> <target> <sha256> <source_hash>`; unreadable, non-regular, oversized, or malformed
+records protect nothing and are ignored.
+Each release is checked again just before deletion. An unreadable `skill.*` record, or one that
+names a missing folder or another pin, protects nothing and goes with its release. It deletes
+`orch.tmp.*` files older than 1 hour. It ignores releases that are links or contain files the
+installer and the launcher do not write. It runs after each install and in `orch gc`, both under the
+install lock.

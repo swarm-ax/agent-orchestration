@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   lutimesSync,
@@ -407,4 +409,124 @@ await test("a skill folder whose name is not UTF-8 still pins its release", (t) 
   release(cache, "3.0.0", 600);
   release(cache, "3.1.0", 500);
   assert.ok(collectGarbage(cache, NOW).kept.includes("1.0.0"));
+});
+
+const SOURCE_HASH = "c".repeat(64);
+const identityRow = (version: string, target = "linux-x64-gnu", sha = SHA, src = SOURCE_HASH) =>
+  `${version} ${target} ${sha} ${src}\n`;
+
+await test("keeps a release referenced by a valid identity-* record and reclaims it once removed", (t) => {
+  const cache = sandbox(t);
+  release(cache, "1.0.0", 900);
+  release(cache, "1.1.0", 800);
+  release(cache, "2.0.0", 600);
+  release(cache, "2.1.0", 500);
+  const idFile = join(cache, `identity-${"d".repeat(64)}`);
+  writeFileSync(
+    idFile,
+    `${identityRow("1.0.0", "darwin-arm64", "b".repeat(64))}${identityRow("1.0.0")}`,
+  );
+
+  const first = collectGarbage(cache, NOW);
+  assert.deepEqual(first.kept.sort(), ["1.0.0", "2.0.0", "2.1.0"]);
+  assert.deepEqual(first.removed, [join(cache, "1.1.0")]);
+  assert.ok(existsSync(join(cache, "1.0.0")));
+  assert.ok(existsSync(idFile));
+
+  rmSync(idFile);
+  const second = collectGarbage(cache, NOW);
+  assert.deepEqual(second.kept.sort(), ["2.0.0", "2.1.0"]);
+  assert.deepEqual(second.removed, [join(cache, "1.0.0")]);
+  assert.ok(!existsSync(join(cache, "1.0.0")));
+});
+
+await test("a release is checked again against identity-* records just before deletion", (t) => {
+  const cache = sandbox(t);
+  release(cache, "1.0.0", 900);
+  release(cache, "2.0.0", 600);
+  release(cache, "2.1.0", 500);
+  const idFile = join(cache, `identity-${"e".repeat(64)}`);
+  const report = collectGarbage(cache, NOW, false, {
+    beforeRemove: () => {
+      writeFileSync(idFile, identityRow("1.0.0"));
+    },
+  });
+  assert.deepEqual(report.removed, []);
+  assert.deepEqual(report.kept.sort(), ["1.0.0", "2.0.0", "2.1.0"]);
+  assert.ok(existsSync(join(cache, "1.0.0")));
+});
+
+await test("ignores malformed, oversized, symlinked, FIFO, unreadable, and path-traversal identity-* records", (t) => {
+  const cache = sandbox(t);
+  const outside = sandbox(t);
+  for (const version of ["1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0"])
+    release(cache, version, 900);
+  release(cache, "2.0.0", 600);
+  release(cache, "2.1.0", 500);
+
+  // Malformed / missing newline / extra field / path traversal / oversized
+  writeFileSync(join(cache, "identity-malformed"), "not a valid row\n");
+  writeFileSync(join(cache, "identity-no-newline"), identityRow("1.0.0").slice(0, -1));
+  writeFileSync(
+    join(cache, "identity-extra-col"),
+    `1.1.0 linux-x64-gnu ${SHA} ${SOURCE_HASH} extra\n`,
+  );
+  writeFileSync(
+    join(cache, "identity-traversal"),
+    `../1.2.0 linux-x64-gnu ${SHA} ${SOURCE_HASH}\n`,
+  );
+  writeFileSync(join(cache, "identity-slash-target"), `1.3.0 linux/../x64 ${SHA} ${SOURCE_HASH}\n`);
+  writeFileSync(
+    join(cache, "identity-bad-sha"),
+    `1.4.0 linux-x64-gnu ${"g".repeat(64)} ${SOURCE_HASH}\n`,
+  );
+  writeFileSync(join(cache, "identity-oversized"), identityRow("1.5.0") + "\n".repeat(17 * 1024));
+  // Valid first row paired with invalid second row rejects the whole file.
+  writeFileSync(
+    join(cache, "identity-mixed"),
+    `${identityRow("1.6.0")}../evil x ${SHA} ${SOURCE_HASH}\n`,
+  );
+
+  // Symlink to valid record outside cache must not be followed.
+  const outsideRecord = join(outside, "valid");
+  writeFileSync(outsideRecord, identityRow("1.7.0"));
+  symlinkSync(outsideRecord, join(cache, "identity-symlink"));
+
+  // Directory named identity-* must be ignored.
+  mkdirSync(join(cache, "identity-dir"));
+
+  // Unreadable file must not crash gc (skipped as root, where mode 000 is still readable).
+  const unreadable = join(cache, "identity-unreadable");
+  const testUnreadable = process.getuid?.() !== 0;
+  if (testUnreadable) {
+    writeFileSync(unreadable, identityRow("1.0.0"));
+    chmodSync(unreadable, 0);
+  }
+
+  // FIFO must not block gc.
+  if (process.platform !== "win32") {
+    execFileSync("mkfifo", [join(cache, "identity-fifo")]);
+  }
+
+  try {
+    const report = collectGarbage(cache, NOW);
+    assert.deepEqual(report.kept.sort(), ["2.0.0", "2.1.0"]);
+    for (const version of [
+      "1.0.0",
+      "1.1.0",
+      "1.2.0",
+      "1.3.0",
+      "1.4.0",
+      "1.5.0",
+      "1.6.0",
+      "1.7.0",
+    ]) {
+      assert.ok(report.removed.includes(join(cache, version)), version);
+      assert.ok(!existsSync(join(cache, version)), version);
+    }
+    assert.ok(lstatSync(join(cache, "identity-symlink")).isSymbolicLink());
+    assert.ok(existsSync(outsideRecord));
+  } finally {
+    if (testUnreadable) chmodSync(unreadable, 0o600);
+  }
 });
