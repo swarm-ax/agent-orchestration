@@ -56,7 +56,8 @@ class TestKnobCoverage(unittest.TestCase):
         script = Path(root, repo.ORCH_ENTRY)
         script.write_text(script.read_text(encoding="utf-8").replace(
             'return _preference(assets, "demo.limit", 3)', 'return 3'), encoding="utf-8")
-        write(root, "engine/src/commands/ops/check-prefs.ts", 'new Map([["demo.limit", () => true]]);\n')
+        write(root, "engine/src/commands/ops/check-prefs.ts",
+              'new Map([[preference(assets, "demo.limit"), () => true]]);\n')
         write(root, "engine/src/example.test.ts", 'preference(assets, "demo.limit");\n')
         write(root, "engine/src/reader.ts", '''
 // preference(assets, "demo.limit")

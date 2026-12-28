@@ -227,6 +227,10 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_repo_pr_guards.py", "src/new.ts"),
             ("tests/test_repo_pr_guards.py", "src/new.test.ts"),
             ("tests/test_repo_pr_guards.py", "src/fixtures/data.ts"),
+            ("tests/test_repo_pr_guards.py", "src/commands/ops/check-prefs.ts"),
+            ("tests/test_repo_pr_guards.py", "src/example.test.ts"),
+            ("tests/test_repo_pr_guards.py", "src/reader.ts"),
+            ("tools/repo_markdown.py", "src"),
             ("tools/repo_self_test.py", "src/sample.process.test.ts"),
             ("tools/repo_self_test.py", "src/sample.test.ts"),
         }
