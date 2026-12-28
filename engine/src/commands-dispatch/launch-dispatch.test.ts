@@ -150,10 +150,18 @@ await test("finding 4: successful launch resolves real Python no-offers gate ent
   const { home, work, state, env } = makeBox(t);
   const specPath = join(work, "task.launch.yaml");
   const gatesIndex = join(state, "ledger.jsonl.gates.json");
-  // Produce a real `no-dispatchable-model` launch gate entry with Python (`--exclude-provider codex`).
-  const py = skillFile("scripts/orch.py");
+  // Exercise Python's real `no-offers` path by scoping `_harness_offers` to `[]`.
+  const scriptsDir = skillFile("scripts");
+  const pyCode = [
+    "import argparse, sys",
+    `sys.path.insert(0, ${JSON.stringify(scriptsDir)})`,
+    "import orch as core, orch_dispatch_launch as dl",
+    "core._harness_offers = lambda _assets, _avail: []",
+    `a = argparse.Namespace(cmd='launch', spec=${JSON.stringify(specPath)}, harness=None, available=None, out=None, run_id=None, resume=None, codex_profile=None, run_resume=None, check_brief=None, brief_role=None, print_brief=False, brief_output=None, assets=${JSON.stringify(join(state, "assets.yaml"))}, catalog=None, ledger=None, now=None, ref=None, plans_dir=None, exclude_provider=[], no_probe=True, conversation_language=None, full=False, paths=[])`,
+    "sys.exit(dl.launch_cmd(core, a))",
+  ].join("; ");
   try {
-    execFileSync("python3", [py, "launch", specPath, "--exclude-provider", "codex"], {
+    execFileSync("python3", ["-c", pyCode], {
       cwd: work,
       env: {
         PATH: process.env.PATH ?? "",
@@ -164,9 +172,9 @@ await test("finding 4: successful launch resolves real Python no-offers gate ent
       },
       stdio: "pipe",
     });
-    assert.fail("expected Python to exit 3 on no-dispatchable-model");
+    assert.fail("expected Python to exit 2 on no-offers");
   } catch (error) {
-    assert.equal((error as { status?: number }).status, 3);
+    assert.equal((error as { status?: number }).status, 2);
   }
   const before = JSON.parse(readFileSync(gatesIndex, "utf8")) as Record<
     string,
@@ -176,8 +184,11 @@ await test("finding 4: successful launch resolves real Python no-offers gate ent
   assert.equal(keys.length, 1);
   const gateKey = keys[0];
   assert.ok(gateKey !== undefined && gateKey.startsWith("launch:"));
-  const expectedRef = before[gateKey]?.ref;
-  assert.ok(expectedRef !== undefined && expectedRef.includes("/item-"));
+  const gateEntry = before[gateKey];
+  assert.ok(gateEntry !== undefined);
+  assert.equal(gateEntry.reason, "no-offers");
+  const expectedRef = gateEntry.ref;
+  assert.ok(expectedRef.includes("/item-"));
 
   const res = dispatchLaunch(
     "task.launch.yaml",
@@ -224,6 +235,26 @@ await test("finding 4b: symlink pointing to stale payload emits Python warning w
     ),
     true,
   );
+});
+
+await test("r3: symlink targeting a FIFO with no writer does not hang launch", (t) => {
+  const { work, env } = makeBox(t);
+  const fifo = join(work, "pipe.payload.json");
+  const link = join(work, "task.payload.json");
+  execFileSync("mkfifo", [fifo]);
+  symlinkSync(fifo, link);
+  writeFileSync(join(work, "task.launch.yaml"), `${SPEC("missing-brief.txt")}\n`, "utf8");
+  const res = dispatchLaunch(
+    "task.launch.yaml",
+    skillFile("catalog.yaml"),
+    undefined,
+    undefined,
+    env,
+  );
+  assert.equal(res.status, "handled");
+  assert.equal(res.exitCode, 1);
+  assert.equal(lstatSync(link).isSymbolicLink(), true);
+  assert.equal(res.stdout.includes("warning: stale payload"), false);
 });
 
 await test("finding 5: overwriting private 0o600 payload preserves mode and writeAtomic keeps 0o600 default", (t) => {

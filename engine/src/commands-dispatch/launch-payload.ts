@@ -374,10 +374,15 @@ function isLaunchPayloadText(text: string): boolean {
 
 /** @public Shared with upcoming LN-5 compiled launch and tests. */
 export function isLaunchPayloadFile(path: string): boolean {
+  let fd: number | undefined;
   try {
-    return isLaunchPayloadText(readFileSync(path, "utf8"));
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    if (!fstatSync(fd).isFile()) return false;
+    return isLaunchPayloadText(readFileSync(fd, "utf8"));
   } catch {
     return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 const fsErr = (error: unknown): PrivateWriteResult => {
