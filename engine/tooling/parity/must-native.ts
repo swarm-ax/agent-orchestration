@@ -154,6 +154,49 @@ function runRow(engine: Engine, row: Row, host: Host, env: Record<string, string
   return { row, run, failure: why, ...run.outcome };
 }
 
+const N_EFF_DRIFT_LIMIT = 1e-4;
+const N_EFF_FIELD = /"n_eff":\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)/gu;
+
+function isClockedHistoryModelsJson(args: readonly string[]): boolean {
+  return (
+    args[0] === "history" &&
+    args.includes("--models") &&
+    args.includes("--json") &&
+    !args.includes("--now")
+  );
+}
+
+/**
+ * Masks clock-dependent `n_eff` drift within `1e-4` on `history --models --json` runs without
+ * `--now`, preserving the rest of stdout byte-for-byte for `differs`.
+ */
+export function normalizeHistoryModelsDrift(
+  native: Run,
+  reference: Run,
+  args: readonly string[],
+): { native: Run; reference: Run } {
+  if (!isClockedHistoryModelsJson(args)) return { native, reference };
+  if (native.outcome.code !== 0 || reference.outcome.code !== 0) return { native, reference };
+  const got = [...native.outcome.stdout.matchAll(N_EFF_FIELD)];
+  const want = [...reference.outcome.stdout.matchAll(N_EFF_FIELD)];
+  if (got.length === 0 || got.length !== want.length) return { native, reference };
+  for (const [index, match] of got.entries()) {
+    const a = Number(match[1]);
+    const b = Number(want[index]?.[1]);
+    if (!Number.isFinite(a) || !Number.isFinite(b) || Math.abs(a - b) > N_EFF_DRIFT_LIMIT) {
+      return { native, reference };
+    }
+  }
+  const mask = (text: string): string => text.replaceAll(N_EFF_FIELD, '"n_eff": <n_eff>');
+  return {
+    native: { ...native, outcome: { ...native.outcome, stdout: mask(native.outcome.stdout) } },
+    reference: {
+      ...reference,
+      outcome: { ...reference.outcome, stdout: mask(reference.outcome.stdout) },
+    },
+  };
+}
+
 /** Runs a row the binary answered on Node too, on a fresh host with the same clock. */
 function againstNode(
   binary: string,
@@ -163,10 +206,9 @@ function againstNode(
   node: Engine,
 ) {
   if (ran.code === 97) return undefined;
-  const found = differs(
-    ran.run,
-    host(node, ran.row.args, env, { fresh: ran.row.freshHost === true }).run,
-  );
+  const reference = host(node, ran.row.args, env, { fresh: ran.row.freshHost === true }).run;
+  const pair = normalizeHistoryModelsDrift(ran.run, reference, ran.row.args);
+  const found = differs(pair.native, pair.reference);
   if (found === undefined) return undefined;
   const hint = "see vercel-labs/scriptc#5798; pin the command in NODE_SLICES until it is fixed";
   return named(binary, { ...ran, failure: `differs from Node: ${found}` }, hint);

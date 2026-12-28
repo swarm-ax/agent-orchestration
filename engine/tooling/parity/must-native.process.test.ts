@@ -8,7 +8,14 @@ import test, { after } from "node:test";
 
 import type { Run } from "../../src/slice-router/host-shape/tree.ts";
 import { differs, hideSource, prepareHost, setUp, type Engine } from "./must-native-host.ts";
-import { check, readGaps, readRows, type Gap, type Row } from "./must-native.ts";
+import {
+  check,
+  normalizeHistoryModelsDrift,
+  readGaps,
+  readRows,
+  type Gap,
+  type Row,
+} from "./must-native.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "must-native-test-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -395,6 +402,45 @@ void test("the sandbox gives a cache under /tmp a trusted parent before binding 
   const bind = boxed.lead.indexOf("--bind");
   assert.ok(bind >= 2);
   assert.deepEqual(boxed.lead.slice(bind - 2, bind + 3), ["--tmpfs", "/tmp", "--bind", root, root]);
+});
+
+void test("history --models --json masks n_eff drift within 1e-4 only without --now", () => {
+  const run = (stdout: string): Run => ({
+    outcome: { code: 0, stdout, stderr: "" },
+    files: {},
+    ran: { start: 0, end: 0, input: "" },
+  });
+  const line = (nEff: string, recorded = 0): string =>
+    `{"strata": [{"n": 0, "n_eff": ${nEff}, "recorded": ${recorded}}]}\n`;
+  const args = ["history", "--models", "--json"];
+
+  const small = normalizeHistoryModelsDrift(
+    run(line("0.2660672373010589")),
+    run(line("0.26606722008248357")),
+    args,
+  );
+  assert.equal(differs(small.native, small.reference), undefined);
+
+  const large = normalizeHistoryModelsDrift(
+    run(line("0.2662672373010589")),
+    run(line("0.26606722008248357")),
+    args,
+  );
+  assert.match(differs(large.native, large.reference) ?? "", /^stdout line 1:/u);
+
+  const otherField = normalizeHistoryModelsDrift(
+    run(line("0.2660672373010589", 1)),
+    run(line("0.26606722008248357", 0)),
+    args,
+  );
+  assert.match(differs(otherField.native, otherField.reference) ?? "", /^stdout line 1:/u);
+
+  const pinned = normalizeHistoryModelsDrift(
+    run(line("0.2660672373010589")),
+    run(line("0.26606722008248357")),
+    [...args, "--now", "2026-12-01T03:30:00Z"],
+  );
+  assert.match(differs(pinned.native, pinned.reference) ?? "", /^stdout line 1:/u);
 });
 
 void test("sandbox setup gives launcher fixtures a trusted parent regardless of TMPDIR", (t) => {
