@@ -84,7 +84,7 @@ await compare(
   ],
 );
 
-await test("tracked override defers before any native lock or receipt write", () =>
+await test("tracked override matches Python and writes the override receipt", () =>
   fixture((box) => {
     const args = [
       "--available",
@@ -97,15 +97,43 @@ await test("tracked override defers before any native lock or receipt write", ()
       "--run-id",
       "turn-1",
     ];
+    const native = runSelect(args, box.env);
+    assert.equal(native.kind, "handled");
+    assert.equal(native.exitCode, 0);
+    const nativeReceipt = JSON.parse(readFileSync(box.ledger, "utf8")) as Record<string, unknown>;
+    assert.equal(nativeReceipt.override, true);
+    assert.equal(nativeReceipt.override_reason, "Use the reviewed alternative");
+    assert.equal(nativeReceipt.pre_override_pick, offer + "@low");
+    fixture((other) => {
+      const oracle = pythonSelect(other, args);
+      assert.equal(oracle.status, 0, oracle.stdout + oracle.stderr);
+      assert.equal(native.stdout, oracle.stdout);
+      assert.equal(native.stderr, oracle.stderr);
+    });
+  }));
+
+await test("ineligible tracked override defers before any native lock or receipt write", () =>
+  fixture((box) => {
+    const args = [
+      "--available",
+      offer,
+      ...work,
+      "--override",
+      "claude:claude-opus-5-5@high",
+      ...reason,
+      "--ref",
+      "seed",
+      "--run-id",
+      "turn-2",
+    ];
     const before = readFileSync(box.ledger);
     const native = runSelect(args, {
       ...box.env,
       selectHooks: { beforeLock: () => assert.fail("select acquired a lock") },
     });
-    assert.deepEqual(native, { kind: "defer", reason: "flag needs argparse" });
+    assert.deepEqual(native, { kind: "defer", reason: "override target needs Python" });
     assert.deepEqual(readFileSync(box.ledger), before);
     const oracle = pythonSelect(box, args);
-    assert.equal(oracle.status, 0, oracle.stdout + oracle.stderr);
-    const receipt = JSON.parse(readFileSync(box.ledger, "utf8")) as { override?: boolean };
-    assert.equal(receipt.override, true);
+    assert.equal(oracle.status, 1);
+    assert.ok(oracle.stdout.includes("override rejected"));
   }));

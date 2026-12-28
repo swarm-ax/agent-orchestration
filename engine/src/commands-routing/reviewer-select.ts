@@ -15,7 +15,7 @@ import {
   type SelectInputs,
 } from "./select-early.ts";
 import { saveArchiveCache } from "./select-ledger.ts";
-import { rankTracked } from "./tracked-rank.ts";
+import { rankOverride, rankTracked, type SelectOverride } from "./tracked-override.ts";
 import {
   action,
   deferNow,
@@ -44,6 +44,7 @@ export type ReviewerCall = {
   repoDir: string;
   runId: string | undefined;
   rubric: string | undefined;
+  override?: SelectOverride | undefined;
   c6?: CrossFamilyC6Context | undefined;
 };
 
@@ -77,6 +78,13 @@ function reviewInputs(initial: ReviewerCall, env: RoutingEnv) {
   return { host, at, prepared, held };
 }
 
+function rankCall(call: ReviewerCall, host: Parameters<typeof rankReviewer>[1]) {
+  if (!call.trackedImplementer) return rankReviewer(call, host);
+  return call.override !== undefined
+    ? rankOverride({ ...call, override: call.override }, host, call.context.harness)
+    : rankTracked(call, host, call.context.harness);
+}
+
 function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number): RoutingResult {
   const { host, at, prepared, held } = reviewInputs(initial, env);
   // The cap is the one hold the port answers, and it exits 3.
@@ -89,9 +97,7 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
   }
   const call = prepared.filter();
   runInputs(call, host);
-  const pick = call.trackedImplementer
-    ? rankTracked(call, host, call.context.harness)
-    : rankReviewer(call, host);
+  const pick = rankCall(call, host);
   if (pick.stage !== undefined && pick.stage > 1 && call.c6 !== undefined) {
     const c6Hold = reviewerItemC6(call.c6, host, call);
     // No receipt follows a C6 hold. Even a concurrent plan change must not bypass it via Python.
@@ -114,6 +120,7 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
     quotaReasonMask: mask,
     action: pick.action,
     followup: pick.followup,
+    overrideMetadata: "overrideMetadata" in pick ? pick.overrideMetadata : undefined,
     shadowed: held.shadowed === true,
   };
   const recorded = recordSelection(call, host, chosen, env, {

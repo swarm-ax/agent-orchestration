@@ -27,7 +27,13 @@ import {
 import { requireRefusalHost } from "./real-host.ts";
 import { selectReviewer, type ReviewerCall } from "./reviewer-select.ts";
 import { selectImplementer } from "./select-implementer.ts";
-import { ITEM, SELECT, parseSelectOptions, selectOverrideRefusal } from "./select-options.ts";
+import {
+  ITEM,
+  SELECT,
+  parseSelectOptions,
+  selectOverrideRefusal,
+  trackedOverride,
+} from "./select-options.ts";
 import {
   action,
   deferNow,
@@ -83,6 +89,7 @@ function itemCall(
 ): ReviewerCall | undefined {
   const role = text(flags, "--role");
   const ref = text(flags, "--ref");
+  const override = trackedOverride(flags);
   const call = {
     range,
     explicit: role !== "",
@@ -97,8 +104,13 @@ function itemCall(
     ref,
     repo: text(flags, "--repo"),
     repoDir: text(flags, "--repo-dir"),
-    runId: flags.has("--run-id") ? text(flags, "--run-id") : undefined,
+    runId: flags.has("--run-id")
+      ? text(flags, "--run-id")
+      : override !== undefined
+        ? "auto"
+        : undefined,
     rubric: flags.has("--rubric") ? text(flags, "--rubric") : undefined,
+    ...(override === undefined ? {} : { override }),
   };
   const reviews = (role === "" || role === "reviewer") && call.implementer !== "";
   const levelled = call.complexity !== "" && call.risk !== "";
@@ -241,7 +253,10 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
     const help = helpText("select", argv, env.env);
     if (help !== undefined) return { kind: "handled", exitCode: 0, stdout: help, stderr: "" };
     const { flags, excluded } = parseSelectOptions(argv);
-    if (flags.has("--override") || flags.has("--reason")) return selectOverrideRefusal(flags, env);
+    if (flags.has("--override") || flags.has("--reason")) {
+      const refused = selectOverrideRefusal(flags, env);
+      if (refused !== undefined) return refused;
+    }
     const request = { argv, excluded };
     const resolved = resolveSelectOffers(flags, request, env);
     if (!("held" in resolved)) return selectWithOffers(flags, request, resolved, env);

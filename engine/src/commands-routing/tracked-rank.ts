@@ -74,9 +74,13 @@ function offers(call: RankCall, host: SelectHost) {
   return { rankedOffers, evidence };
 }
 
-type TrackedPick = Omit<ReviewPick, "stage" | "pair" | "catalogId" | "effort" | "followup"> & {
+export type TrackedPick = Omit<
+  ReviewPick,
+  "stage" | "pair" | "catalogId" | "effort" | "followup"
+> & {
   stage: undefined;
   followup: undefined;
+  overrideMetadata?: { overrideReason: string; preOverridePick?: string } | undefined;
 };
 
 type ImplementerRank = ReturnType<typeof ranked> &

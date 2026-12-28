@@ -1,0 +1,78 @@
+import { preference } from "../core/entry.ts";
+import { strip } from "../core/yaml.ts";
+import * as models from "../reviewer-selection/entry.ts";
+import { dispatchRef } from "./rank.ts";
+import { implementerOffers, rungOf, type RankCall } from "./reviewer-rank.ts";
+import { scores } from "./reviewer-view.ts";
+import type { SelectHost } from "./select-host.ts";
+import type { SelectOverride } from "./select-options.ts";
+import { rankTracked, type TrackedPick } from "./tracked-rank.ts";
+import { deferNow } from "./types.ts";
+
+export { rankTracked };
+export type { SelectOverride };
+
+function matchOverrideOffer(available: readonly string[], override: SelectOverride): string {
+  const providerKey = override.provider.toLowerCase();
+  let matched: string | undefined;
+  for (const pair of available) {
+    const cut = pair.indexOf(":");
+    const advertised = cut < 0 ? "" : pair.slice(0, cut);
+    const raw = cut < 0 ? "" : strip(pair.slice(cut + 1));
+    if (advertised.toLowerCase() !== providerKey || raw !== override.model) continue;
+    if (advertised === override.provider || matched === undefined) matched = pair;
+  }
+  return matched ?? deferNow("override target needs Python");
+}
+
+/** Tracked implementer `--override P:M@E --reason TEXT`: runs baseline, validates target, else defers. */
+export function rankOverride(
+  call: RankCall & { override: SelectOverride },
+  host: SelectHost,
+  harness: string,
+): TrackedPick {
+  const baseline = rankTracked(call, host, harness);
+  if (baseline.notes.length > 0) deferNow("override notes need Python");
+  const { override } = call;
+  const pair = matchOverrideOffer(call.available, override);
+  const { scan, shared, poolId, floor, assets } = implementerOffers(
+    { ...call, available: [pair] },
+    host,
+  );
+  if (scan.rows.length !== 1 || scan.notes.length > 0 || scan.granted.size > 0)
+    deferNow("override target needs Python");
+  const [row] = scan.rows;
+  if (row === undefined) deferNow("override target needs Python");
+  const routed = shared(pair);
+  const account = routed.slice(0, routed.indexOf(":"));
+  const offeredModel = pair.slice(pair.indexOf(":") + 1);
+  const pool = models.providerState(assets, account, host.now).pool;
+  const group = models.modelGroup(pool, offeredModel, row.model);
+  const avoid = models.avoidMatch(assets, host.resolve);
+  if (
+    models.modelPolicy(pool, offeredModel, row.model, group, avoid) === "avoid" ||
+    (pool.get("pay_per_use") === true && preference(assets, "pay_per_use") === "never")
+  )
+    deferNow("override target needs Python");
+  const rated = row.rated.find(([effort]) => effort === override.effort);
+  if (rated === undefined || rated[1] < floor) deferNow("override target needs Python");
+  const overridden = { ...row, effort: override.effort };
+  const rung = rungOf(overridden);
+  const scoreBreakdown = scores([[rung, rated[1]]], host.plansDir);
+  return {
+    stage: undefined,
+    poolId: poolId(row.provider),
+    rung,
+    serviceTier: "default",
+    candidates: [rung],
+    scoreBreakdown,
+    provisional: false,
+    quotaReasonMask: baseline.quotaReasonMask,
+    notes: [`advisory: override recorded (${rung})`],
+    ...(baseline.hasCooldown === undefined ? {} : { hasCooldown: baseline.hasCooldown }),
+    followup: undefined,
+    overrideMetadata: { overrideReason: override.reason, preOverridePick: baseline.rung },
+    action:
+      "dispatch " + dispatchRef(overridden) + " now; choose the reviewer when its step starts",
+  };
+}

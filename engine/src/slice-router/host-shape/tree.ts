@@ -82,6 +82,8 @@ const NOISE = {
   time: String.raw`\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)?`,
   uuid: String.raw`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`,
   key: String.raw`(?<="idempotency_key": ?")[0-9a-f]{32}(?=")`,
+  runId: String.raw`(?<="run_id": ?")[0-9a-f]{32}(?=")`,
+  selection: String.raw`(?<=--selection )[0-9a-f]{32}\b`,
   // The lease token `operator-turn acquire` mints, and the digest it stores.
   token: String.raw`(?<=token: )[A-Za-z0-9_-]{32}`,
   sha: String.raw`(?<="token_sha256": ")[0-9a-f]{64}(?=")`,

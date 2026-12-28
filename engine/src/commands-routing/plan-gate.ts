@@ -26,3 +26,8 @@ export function planGate(host: SelectHost, ref: string, repo: string): () => voi
     });
   };
 }
+
+/** Acquires the gates lock after a recorded selection when a gate index exists, matching `gate.passed()`. */
+export function lockGatesIndex(index: string): void {
+  boundedLock(30).lock(gatesLockPath(index), () => true);
+}

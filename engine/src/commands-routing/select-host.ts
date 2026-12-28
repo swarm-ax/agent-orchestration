@@ -81,6 +81,30 @@ function untrackedAssets(path: string, inputs: SelectInputs) {
   }
 }
 
+type TrackedAssets = {
+  project: (assets: YamlMap) => YamlMap;
+  scope: (assets: YamlMap) => YamlMap;
+};
+
+function loadCheckedAssets(
+  path: string,
+  inputs: SelectInputs,
+  project: ((assets: YamlMap) => YamlMap) | undefined,
+  untracked: boolean,
+  tracked: TrackedAssets | undefined,
+) {
+  if (untracked) return untrackedAssets(path, inputs);
+  const useTracked = project === undefined && tracked !== undefined;
+  const checked = checkedAssets(
+    path,
+    0,
+    false,
+    useTracked ? tracked.project : project,
+    inputs.read,
+  );
+  return useTracked ? { ...checked, assets: tracked.scope(checked.assets) } : checked;
+}
+
 function read(
   env: RoutingEnv,
   repoDir: string,
@@ -89,6 +113,7 @@ function read(
   captured: SelectInputs | undefined,
   project?: (assets: YamlMap) => YamlMap,
   untracked = false,
+  tracked?: TrackedAssets,
 ): SelectHost {
   const given = env.assetsPath;
   // A `..` after a symlink, or a trailing slash, names another file for Python than here.
@@ -103,9 +128,7 @@ function read(
   checkSelectPolicies(inputs.journal, roots, captured === undefined ? undefined : env.repoRoot);
   const { journal } = inputs;
   // Time zero: Python's `select` says nothing about a stale catalog index, which `check` does.
-  const { assets, local } = untracked
-    ? untrackedAssets(path, inputs)
-    : checkedAssets(path, 0, false, project, inputs.read);
+  const { assets, local } = loadCheckedAssets(path, inputs, project, untracked, tracked);
   const watchDefer =
     !untracked && project === undefined ? watchSelectCheckouts(journal, roots, env) : undefined;
   if (!dated(assets.get("followups"))) deferNow("an undated follow-up would be written");
@@ -141,6 +164,7 @@ export function loadSelectHost(
     readonly untracked?: boolean;
     readonly afterRead?: () => void;
     readonly inputs?: SelectInputs;
+    readonly tracked?: TrackedAssets;
   },
 ): SelectHost {
   try {
@@ -152,6 +176,7 @@ export function loadSelectHost(
       options?.inputs,
       options?.project,
       options?.untracked,
+      options?.tracked,
     );
   } catch (error) {
     // The readers throw their own defers, and a failed read is Python's to report.

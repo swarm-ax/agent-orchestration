@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import process from "node:process";
 
 import { localStamp } from "../commands/ledger/clock.ts";
-import { planGate } from "./plan-gate.ts";
+import { lockGatesIndex, planGate } from "./plan-gate.ts";
 import { identityOf, repoNamer, requireRoot } from "./record-identity.ts";
 import { boundAction, floorRow, receiptRow, reservationRow } from "./record-rows.ts";
 import type { RecordedCall, RecordedPick } from "./record-rows.ts";
@@ -43,7 +43,7 @@ function write(
   const now = localStamp(new Date(host.now.ms));
   const stamp = { now, repo, identity, shadowed: pick.shadowed === true };
   const ledger = ledgerOf(host);
-  requireNoPendingGate(host.journal, ledger, call.ref, () => named(""));
+  const gatesIndex = requireNoPendingGate(host.journal, ledger, call.ref, () => named(""));
   const row =
     runId === undefined
       ? floorRow(call, stamp)
@@ -74,6 +74,7 @@ function write(
   const action = runId === undefined ? pick.action : boundAction(pick.action, runId, call);
   if (!append(target, row, runId))
     return { action: "restore ledger access and rerun select", failed: true };
+  if (gatesIndex !== undefined) lockGatesIndex(gatesIndex);
   return { action };
 }
 

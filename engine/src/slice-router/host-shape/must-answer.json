@@ -85,7 +85,7 @@
       "--ref",
       "item-7"
     ],
-    "expect": "deferred: YAML needs Python",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -104,7 +104,7 @@
       "--run-id",
       "auto"
     ],
-    "expect": "deferred: YAML needs Python",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -123,7 +123,7 @@
       "--ref",
       "item-7"
     ],
-    "expect": "deferred: YAML needs Python",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -144,7 +144,7 @@
       "--run-id",
       "auto"
     ],
-    "expect": "deferred: YAML needs Python",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1439,7 +1439,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "deferred: --ref needs Python",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1486,7 +1486,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
