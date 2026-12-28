@@ -1,40 +1,18 @@
 """Per-PR rules for a merge-group candidate that lands several pull requests as merge commits."""
 
+from functools import partial
 from pathlib import Path
 
+from .batch_merges import batch_merges, touches_engine
 from .repo_common import Report
-from .repo_versions import changed_paths, check_base, git_output
+from .repo_versions import check_base, git_output
 
 MARKER_TIMEOUT_SECONDS = 120
-ENGINE_WORKFLOWS = {
-    ".nvmrc",
-    ".github/workflows/engine-publish.yml",
-    ".github/workflows/engine-release.yml",
-    ".github/workflows/native-engine.yml",
-}
-
-
-def engine_input(path):
-    """Tell whether a change to `path` can change the engine source hash."""
-    return path.startswith("engine/") or path in ENGINE_WORKFLOWS
-
-
-def batch_merges(root, base, run):
-    """Return the (first parent, merge) pairs of a committed chain of two or more two-parent merges, or []."""
-    start = git_output(root, run, "merge-base", base, "HEAD").strip()
-    history = git_output(root, run, "rev-list", "--first-parent", "--reverse", "--parents", f"{start}..HEAD")
-    pairs, previous = [], start
-    for commit, *parents in map(str.split, history.splitlines()):
-        if len(parents) != 2 or parents[0] != previous:
-            return []
-        pairs.append((previous, commit))
-        previous = commit
-    return pairs if len(pairs) > 1 else []
 
 
 def check_batch_markers(root, report, base, merges, run):
     """Run the engine's own per-merge marker check; only it can compute the source hash."""
-    if not any(engine_input(path) for parent, merge in merges for path in changed_paths(root, parent, merge, run)):
+    if not touches_engine(merges, partial(git_output, root, run)):
         return
     if not Path(root, "engine/node_modules/knip/package.json").is_file():
         report.note("engine-marker: engine dependencies are not installed here, so the TypeScript workflow's fast gates "
@@ -51,7 +29,7 @@ def check_batch_markers(root, report, base, merges, run):
 def check_candidate(root, report, base, run, *, merge_group=False):
     """Check each merged PR of a batch against its own first parent, and anything else as a single range."""
     try:
-        merges = batch_merges(root, base, run) if merge_group else []
+        merges = batch_merges(base, partial(git_output, root, run)) if merge_group else []
         dirty = git_output(root, run, "status", "--porcelain").splitlines() if merges else []
         if dirty:
             report.error("merge-group", f"{len(dirty)} uncommitted path(s), first {dirty[0][3:]}: "

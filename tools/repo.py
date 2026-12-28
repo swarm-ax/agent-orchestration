@@ -79,7 +79,7 @@ if __spec__ is None or not __spec__.parent:
         sys.modules[__package__] = _package
 
 from . import repo_pr as repo_pr, repo_release as repo_release
-from .repo_batch import engine_input
+from .batch_merges import engine_input
 from .repo_checks import cmd_check, run_checks as run_checks
 from .repo_common import (
     CAP,

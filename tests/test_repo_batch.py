@@ -2,6 +2,9 @@
 
 import os
 from pathlib import Path
+import shutil
+import subprocess
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +14,8 @@ from tools.repo_common import SKILL_PATH
 from tools.repo_versions import release_plan
 
 setUpModule = isolate_module
+ROOT = Path(__file__).resolve().parents[1]
+HELPER = "tools/batch_merges.py"
 COUNT_ERROR = "guarded changes require exactly one new fragment (found %d)"
 
 
@@ -202,6 +207,64 @@ class Batch(unittest.TestCase):
                 self.land(*names)
                 self.assertEqual(self.errors(), [])
                 self.assertFalse(args.exists())
+
+    def select_suite(self, event, base=None):
+        """Run the real TypeScript selection step in the fixture and return its outputs."""
+        workflow = (ROOT / ".github/workflows/typescript.yml").read_text(encoding="utf-8")
+        step = workflow.split("- name: Check whether the candidate changes suite paths\n", 1)[1]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n\n  ", 1)[0])
+        output = Path(self.root, ".git/selection")
+        output.unlink(missing_ok=True)
+        env = {**os.environ, "GITHUB_EVENT_NAME": event, "GITHUB_OUTPUT": str(output), "PRIOR": "",
+               "CANDIDATE_BASE": base or self.base}
+        result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=self.root,
+                                env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return output.read_text().split()
+
+    @unittest.skipUnless(shutil.which("bash"), "requires bash from the workflow runner")
+    def test_typescript_suite_runs_when_a_batch_cancels_its_engine_changes(self):
+        full, skipped = (["run_suite=" + suite, "run_references=false"] for suite in ("true", "false"))
+        os.makedirs(os.path.join(self.root, "tools"), exist_ok=True)
+        shutil.copy(ROOT / HELPER, os.path.join(self.root, HELPER))
+        self.base = self.commit("helper")
+        landing = ("merge_group", "workflow_dispatch", "schedule")
+        for name, path in (("engine", "engine/"), ("pin", "")):
+            path += ".nvmrc"
+            git(self.root, "checkout", "-q", "-b", name, self.base)
+            write(self.root, path, "1\n")
+            write(self.root, f"{SKILL_PATH}engine-changes/0123456789abcdef", "")
+            self.commit(name)
+            git(self.root, "checkout", "-q", "-b", f"{name}-undo")
+            os.remove(os.path.join(self.root, path))
+            self.commit(f"{name} undo")
+            self.land(name, f"{name}-undo")
+            for event in landing:
+                with self.subTest(undone=path, event=event):
+                    self.assertEqual(self.select_suite(event), full)
+            with self.subTest(undone=path, event="pull_request"):
+                self.assertEqual(self.select_suite("pull_request"), skipped)
+            self.land(f"{name}-undo")
+            with self.subTest(undone=path, shape="one merge"):
+                self.assertEqual(self.select_suite("merge_group"), skipped)
+        for name in ("docs", "more-docs"):
+            self.branch(name, 0, guarded=False)
+        self.land("docs", "more-docs")
+        for event in (*landing, "pull_request"):
+            with self.subTest(batch="docs", event=event):
+                self.assertEqual(self.select_suite(event), skipped)
+        with self.subTest("unknown base"):
+            self.assertEqual(self.select_suite("merge_group", "f" * 40), full)
+        for broken in ("import sys; sys.exit(2)\n", "raise RuntimeError\n"):
+            with self.subTest(broken=broken):
+                write(self.root, HELPER, broken)
+                self.assertEqual(self.select_suite("merge_group"), full)
+        for args in (["missing-ref"], []):
+            with self.subTest(args=args):
+                result = subprocess.run(["python3", "-I", str(ROOT / HELPER), *args], cwd=self.root,
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("cannot inspect the batch", result.stderr)
 
     def test_cli_applies_the_batch_rule(self):
         self.branch("one")

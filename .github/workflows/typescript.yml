@@ -321,10 +321,18 @@ jobs:
             'tests/test_launch_brief.py' \
             'tests/test_plan_structured.py' \
             'tests/fixtures/' \
+            'tools/batch_merges.py' \
             'tools/cgroup_memory.py' \
             'tools/scratch_place.py' \
             'tools/test_scratch.py'
           then
+            # PRs of a batch can cancel each other's engine changes; the fast gates must still check each PR's marker.
+            if [ "$GITHUB_EVENT_NAME" != pull_request ] && ! python3 -I tools/batch_merges.py "$CANDIDATE_BASE"; then
+              echo 'The batch changes engine inputs or could not be inspected; running the full suite.'
+              echo 'run_suite=true' >> "$GITHUB_OUTPUT"
+              echo 'run_references=false' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             echo 'run_suite=false' >> "$GITHUB_OUTPUT"
             echo 'No suite paths changed.'
             # Engine tests read these skill files, so a change to them runs only those tests.

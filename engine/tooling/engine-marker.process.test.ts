@@ -364,6 +364,9 @@ void test("a merge_group batch needs a marker from every engine PR; other shapes
   branch("docs", base, "README.md", false);
   branch("stacked", "one", cross("stacked"), true);
   branch("stacked-bare", "one", cross("stacked-bare"), false);
+  git(root, "checkout", "-qb", "undo", "one");
+  git(root, "rm", "-q", cross("one"));
+  git(root, "commit", "-qm", "undo");
 
   const check = (event: string, ...args: string[]) =>
     spawnSync(process.execPath, [MARKER_CLI, "--check", "--root", root, "--base", base, ...args], {
@@ -377,6 +380,7 @@ void test("a merge_group batch needs a marker from every engine PR; other shapes
     [["one", "bare"], 1],
     [["bare", "one"], 1],
     [["one", "stacked-bare"], 1],
+    [["one", "undo"], 1],
     [["one"], 0],
     [["bare"], 1],
   ];
