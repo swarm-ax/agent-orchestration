@@ -651,12 +651,13 @@ EOF
   return 1
 }
 
-# Ask fingerprint.ts for the signed engine of this folder: 0 sets answer, 3 means
-# that there is no answer, any other status that the answer was rejected.
+# Ask engine-resolver.mjs (built from fingerprint.ts) for the signed engine of this
+# folder: 0 sets answer, 3 means that there is no answer, any other status that the
+# answer was rejected.
 resolve_rows() {
   skill_identity || return 3
-  resolver=$root/engine/src/installer/fingerprint.ts
-  "$checkout" && [ -f "$resolver" ] || return 3
+  resolver=$scripts/engine-resolver.mjs
+  [ -f "$resolver" ] || return 3
   node_major=$(node --version 2>/dev/null) || return 3
   node_major=${node_major#v}
   [ "${node_major%%.*}" -ge 24 ] 2>/dev/null || return 3

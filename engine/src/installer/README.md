@@ -85,7 +85,7 @@ applies to the skill launcher and to `bin/orch install` without arguments:
 
 1. `install` computes the engine identity of the skill folder: SHA-256 of the version in `SKILL.md`
    and the sorted names of the empty files in `engine-changes/`, one per line.
-2. `fingerprint.ts` asks GitHub once for the attestations of that identity. An answer counts only when
+2. `scripts/engine-resolver.mjs` of the skill asks GitHub once for the attestations of that identity. An answer counts only when
    its [Sigstore bundle verifies](#sigstore-verification) for `engine-publish.yml` on `main` and the
    statement is for this identity. Its predicate, of type
    `https://github.com/swarm-ax/agent-orchestration/engine-identity/v1`, is the schema 2
@@ -110,8 +110,15 @@ between can end without an answer. To publish any commit of `main` without waiti
 only verifies. A commit whose engine is already released is attested without a build; otherwise the
 run refuses a commit whose build commands differ from those of the workflow on `main`.
 
-Limits: live publishing is off (`ENGINE_PUBLISH_LIVE`), so today every lookup ends without an answer.
-Only a full checkout has the resolver; an installed skill can use a record but not ask for one.
+Live publishing runs while the repository variable `ENGINE_PUBLISH_LIVE` is `true`, on since
+2026-12-28. A skill folder whose identity was never published has no answer.
+
+The resolver is one file, built from `fingerprint.ts` and its imports, so an installed skill needs no
+checkout. After a change to those sources, or to `rolldown`, run
+`node tooling/build-resolver-bundle.ts` in `engine/` and commit the bundle and
+`engine-resolver.sha256`. The `resolver-bundle` fast gate rebuilds it and refuses a difference. The
+hash also makes a unit test refuse an edit of the bundle alone, which does not start the gates.
+The resolver is not part of the engine, so its sources are not in the engine's `source_hash`.
 
 ### Sigstore verification
 

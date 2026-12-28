@@ -583,6 +583,7 @@ void test("default fast gates require an engine marker only when the source hash
     "engine/tooling/forge-call-guard.ts": "",
     "engine/tooling/clone-guard.ts": "",
     "engine/tooling/parity/node-pin-check.ts": "",
+    "engine/tooling/build-resolver-bundle.ts": "",
     "README.md": "# Docs only\n",
     "engine/src/main.test.ts": "export const t = 2;\n",
   });

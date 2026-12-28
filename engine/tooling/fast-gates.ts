@@ -11,6 +11,7 @@ const defaultGates = new Map([
   ["forge-call-guard", "node tooling/forge-call-guard.ts"],
   ["clone-guard", "node tooling/clone-guard.ts"],
   ["node-pin-check", "node tooling/parity/node-pin-check.ts"],
+  ["resolver-bundle", "node tooling/build-resolver-bundle.ts --check"],
   ["engine:marker", "node tooling/engine-marker.ts --check"],
 ]);
 

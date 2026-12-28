@@ -233,6 +233,7 @@ ENGINE_INPUTS = {
     "npm/": {"test_npm_bootstrap", "test_npm_stage", "test_npm_publish", "test_npm_engine_assets",
              "test_repo_output_contract"},
     "node_modules/": NODE_TESTS,
+    "src/installer/engine-resolver.sha256": {"test_skill_launcher_fingerprint"},
     "tooling/bridge_checks.py": {"test_engine_workflow", "test_engine_oracle"},
     "tooling/ci-edit-reuse.ts": {"test_workflow_reuse"},
     "tooling/engine-marker.ts": MARKER_TESTS,
@@ -319,7 +320,7 @@ ENGINE_STANDALONE = {
         "tools-cli-input", "tools-cli-pack", "tools-cli-spec",
     )},
     *{f"tooling/{name}.ts" for name in (
-        "added-comments", "backlog-b1a-probe", "build-identity", "build-node-bundle", "cancel-obsolete-merge-groups",
+        "added-comments", "backlog-b1a-probe", "build-identity", "build-node-bundle", "build-resolver-bundle", "cancel-obsolete-merge-groups",
         "check-runtime", "clone-guard", "compiler-compare", "compiler-compare-inputs", "compiler-compare-run",
         "daemon-client-benchmark", "daemon-client-probe", "daemon-fixture", "daemon-perf-bench", "decode-envelope",
         "expect-rule-cases", "fast-gates", "forge-call-guard",
