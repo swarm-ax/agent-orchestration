@@ -2,6 +2,7 @@
   "ignoreBinaries": ["bwrap", "flock"],
   "entry": [
     "src/*/entry.ts!",
+    "src/installer/fingerprint.ts!",
     "src/commands/*/entry.ts!",
     "src/commands/*/entry-*.ts!",
     "src/commands/assets/failure-args.ts!",

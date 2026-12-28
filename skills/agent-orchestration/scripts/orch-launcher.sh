@@ -535,10 +535,22 @@ publish_pin() {
   return 1
 }
 
+# A signed answer also names the sources that the binary must report.
+check_sources() {
+  [ -n "$source_hash" ] || return 0
+  report=$("$1" --self-check) || manual 'engine self-check failed' skew
+  case $report in
+    *"\"source_hash\":\"$source_hash\""*) ;;
+    *) manual 'the engine was built from other sources' skew ;;
+  esac
+}
+
 fetch_pin() {
   base=${AO_RELEASE_BASE_URL:-https://github.com/swarm-ax/agent-orchestration/releases/download}
   case $base in https://*|http://127.0.0.1:*|http://localhost:*) ;; *) manual 'set AO_RELEASE_BASE_URL to an HTTPS mirror' ;; esac
-  url=${base%/}/engine-v$version/agent-orchestration-$target
+  release=engine-v$version
+  [ -z "$source_hash" ] || release=engine-src-$source_hash
+  url=${base%/}/$release/agent-orchestration-$target
   tmp=$(mktemp "$entry/.orch.XXXXXXXX") || manual 'choose a writable AO_BIN_CACHE_DIR' sandbox
   if command -v curl >/dev/null; then
     curl -q -fsSL --connect-timeout 10 "$url" >"$tmp" || manual 'download failed' offline
@@ -547,6 +559,7 @@ fetch_pin() {
   fi
   digest_ok "$tmp" || manual 'SHA-256 mismatch, check the release mirror' sha_mismatch
   chmod 700 "$tmp" && "$tmp" --self-check >/dev/null || manual 'engine self-check failed' skew
+  check_sources "$tmp"
   digest_ok "$tmp" && publish_pin || manual 'cannot publish the verified engine' sandbox
 }
 
@@ -588,12 +601,93 @@ install_pin() {
   done
   # Under the lock, a finished install or a .retry not yet due ends a background one.
   if "$background"; then ! verified && due || exit 0; fi
-  if ! verified || ! digest_ok "$native"; then fetch_pin; fi
+  if ! verified || ! digest_ok "$native"; then fetch_pin; else check_sources "$native"; fi
   record=$(mktemp "$entry/skill.XXXXXXXX") && printf '%s\n' "${scripts%/*}" >"$record" ||
     manual 'cannot record the requesting skill folder' sandbox
+  # Last, so that a failed install keeps the signed engine in use before it.
+  if [ -n "$source_hash" ]; then
+    tmp=$(mktemp "$cache/orch.tmp.XXXXXXXX") && printf '%s\n' "$answer" >"$tmp" &&
+      mv -f "$tmp" "$cache/identity-$id" || manual 'cannot record the signed engine' sandbox
+  fi
   outcome ok
   "$background" || printf 'ok: installed %s\n' "$native"
   exit 0
+}
+
+# The engine identity of this folder: SHA-256 of the version in SKILL.md and the
+# sorted marker names, one per line, as skillFingerprint in fingerprint.ts.
+skill_identity() {
+  id=$(
+    cd "$skill" || exit 1
+    skill_version=$(sed -n '1{/^---$/!q;};1d;/^---$/q;s/^  version: *"\([0-9.]*\)" *$/\1/p' SKILL.md 2>/dev/null | sed 1q)
+    [ -n "$skill_version" ] || exit 1
+    {
+      printf '%s\n' "$skill_version"
+      [ -h engine-changes ] || for file in engine-changes/*; do
+        name=${file#*/}
+        case $name in *[!0-9a-f]*) continue ;; esac
+        [ "${#name}" -ge 12 ] && [ "${#name}" -le 64 ] || continue
+        [ -f "$file" ] && [ ! -h "$file" ] && [ ! -s "$file" ] || continue
+        printf '%s\n' "$name"
+      done | LC_ALL=C sort
+    } | if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi
+  ) && id=${id%% *} && [ "${#id}" = 64 ]
+}
+
+# Select the row of this host in $answer: <version> <target> <sha256> <source_hash>.
+signed_row() {
+  while read -r version target sha source_hash; do
+    [ "$target" = "$host" ] || continue
+    case $version in ''|.|..|*[!0-9.]*) return 1 ;; esac
+    case $sha$source_hash in *[!a-f0-9]*) return 1 ;; esac
+    [ "${#sha}:${#source_hash}" = 64:64 ] || return 1
+    entry=$cache/$version/$target-${sha%"${sha#????????????}"}
+    native=$entry/orch
+    marker=$native.verified
+    return 0
+  done <<EOF
+$answer
+EOF
+  return 1
+}
+
+# Ask fingerprint.ts for the signed engine of this folder: 0 sets answer, 3 means
+# that there is no answer, any other status that the answer was rejected.
+resolve_rows() {
+  skill_identity || return 3
+  resolver=$root/engine/src/installer/fingerprint.ts
+  "$checkout" && [ -f "$resolver" ] || return 3
+  node_major=$(node --version 2>/dev/null) || return 3
+  node_major=${node_major#v}
+  [ "${node_major%%.*}" -ge 24 ] 2>/dev/null || return 3
+  answer=$(node "$resolver" "$skill" "$id" </dev/null)
+}
+
+# AO_ENGINE_FINGERPRINT (off by default) looks the engine up by the signed
+# identity of this folder. `install` asks and records the answer; every other
+# call only reads that record and never uses the network. Returning leaves the
+# choice to engine.txt; `require` makes install fail instead.
+signed_engine() {
+  skill=${scripts%/*}
+  if [ "$install" = false ]; then
+    if skill_identity && [ -f "$cache/identity-$id" ] && [ ! -h "$cache/identity-$id" ] &&
+      [ -O "$cache/identity-$id" ] && answer=$(cat "$cache/identity-$id") && signed_row; then
+      verified 2>/dev/null && run_native "$native" "$@"
+    fi
+    source_hash=
+    return 0
+  fi
+  ! "$background" || return 0
+  resolved=0
+  resolve_rows || resolved=$?
+  if [ "$resolved" = 3 ]; then
+    [ "$AO_ENGINE_FINGERPRINT" != require ] || manual 'no signed engine is available for this skill folder'
+    printf 'orch: no signed engine for this skill folder; using engine.txt\n' >&2
+    return 0
+  fi
+  [ "$resolved" = 0 ] && signed_row || manual 'the signed engine answer for this skill folder was rejected'
+  safe_cache 2>/dev/null || manual "${problem:-choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks}"
+  install_pin
 }
 
 # Commands the engine answers for everyone; delete one here to give it back to Python.
@@ -664,6 +758,7 @@ skill_dispatch() {
     Darwin-arm64) host=darwin-arm64 ;;
     *)
       if [ "${1:-}" = install ]; then
+        [ "${AO_ENGINE_FINGERPRINT:-}" != require ] || manual "no engine build for $os $arch"
         printf 'orch: no engine build for %s %s. Using Python.\n' "$os" "$arch" >&2
         exit 0
       fi
@@ -717,6 +812,8 @@ skill_dispatch() {
     fi
   fi
   problem=
+  source_hash=
+  case ${AO_ENGINE_FINGERPRINT:-} in 1|require) signed_engine "$@" ;; esac
   if [ -r "$scripts/engine.txt" ]; then
     while read -r version target sha <&3; do
       [ "$target" = "$host" ] || continue
