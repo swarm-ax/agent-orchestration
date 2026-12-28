@@ -2,20 +2,28 @@
 import { checkoutGit } from "../../review-pack/hermetic-git.ts";
 import { aliasRepo, gatherTarget, repoAliases, type Aliases } from "../landing/entry.ts";
 import * as forge from "../landing/forge/entry.ts";
+import { refShadow } from "../landing/ref-shadow.ts";
 import { plainLabel, portedRef, refIdentity } from "../ledger/attempt.ts";
 import { instant } from "../ledger/gate-rows.ts";
 import { recordGate, type Gate, type GatePorts } from "../ledger/gate-state.ts";
 import { AppendFailed } from "../ledger/store.ts";
 import * as h from "./node-round-helpers.ts";
 import { reviewLine, reviewWriter } from "./review-append.ts";
-import type { RoundTarget } from "./round-inputs.ts";
 
 export { aliasRepo, checkoutGit, forge, recordGate, repoAliases, reviewLine, reviewWriter };
 export type { Aliases, Gate };
 const pause = new Int32Array(new SharedArrayBuffer(4));
 const sleep = (s: number): void => void Atomics.wait(pause, 0, 0, Math.max(0, s * 1000));
-const toMap = (r: Record<string, string>) =>
-  new Map<string, forge.PyJson>(Object.entries(r)) as unknown as h.Row;
+function toMap(r: Record<string, string>) {
+  const row = new Map<string, forge.PyJson>(Object.entries(r));
+  const marks = refShadow();
+  if (marks.length > 0 && r["ref"] !== undefined)
+    row.set(
+      "ref_shadow",
+      marks.map((mark) => new Map(Object.entries(mark))),
+    );
+  return row as unknown as h.Row;
+}
 export const parseStamp = (iso: string): { stamp: string; micros: number } => {
   const p = h.wrapDefer(() => instant(iso));
   return p ? { stamp: iso, micros: p.micros } : h.defer("cannot parse gate timestamp");
@@ -62,7 +70,7 @@ export function nodeTarget(
   env: h.Env,
   emit: h.Print,
   cached?: import("./refs.ts").Git,
-): RoundTarget {
+): import("./round-inputs.ts").RoundTarget {
   if (h.isSet(a.forge_state)) h.defer("--forge-state is not ported");
   const git = cached ?? checkoutGit({ cwd: root, env });
   const net = (_x: string): never => h.defer("target tip requires network or unported policy");

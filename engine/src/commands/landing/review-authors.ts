@@ -7,6 +7,7 @@ import { pyEquals } from "../review/values.ts";
 import { aliasRepo, parseForgeItem, type LandingPolicy } from "./entry.ts";
 import { PyValueError } from "./forge/errors.ts";
 import { entryRole, ledgerRefKey } from "./governance.ts";
+import { observeClaim } from "./ref-shadow.ts";
 
 export { ledgerRefKey };
 
@@ -20,11 +21,13 @@ function matches(p: LandingPolicy, ref: unknown, project: boolean) {
 export function receiptFor(
   p: LandingPolicy,
   entries: readonly Entry[],
+  emit: (line: string) => void,
 ): (base: unknown, head: unknown) => Row {
   return (base: unknown, head: unknown): Row => {
     let found: Row | undefined;
     let evidence: Row | undefined;
     for (const [, raw] of entries) {
+      if (raw.get("event") === "implementation") observeClaim(emit, p, raw, "scope");
       if (
         raw.get("component") === TELEMETRY ||
         raw.get("event") !== "implementation" ||
@@ -51,6 +54,7 @@ export function receiptFor(
 export function authorRuns(
   p: LandingPolicy,
   entries: (strict: boolean) => readonly Entry[],
+  emit?: (line: string) => void,
 ): (ref: string, strict: boolean, cap: boolean) => Set<string> {
   return (ref, strict, cap) => {
     const key = cap ? capRefKey : ledgerRefKey;
@@ -67,6 +71,11 @@ export function authorRuns(
         !["implementer", "orchestrator"].includes(String(entryRole({ role: r.get("role") })))
       )
         continue;
+      if (
+        emit &&
+        (runKey(r.get("run_id")) !== undefined || runKey(r.get("worker_run")) !== undefined)
+      )
+        observeClaim(emit, p, r, "author");
       const name = aliasRepo(r.get("repo"), p.aliases);
       if (name === null || !p.names.has(name) || key(r.get("ref")) !== key(ref)) continue;
       for (const k of ["run_id", "worker_run"]) {

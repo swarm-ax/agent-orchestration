@@ -316,3 +316,28 @@ export function checkMixedEvidence(p: ld.LandingPolicy): (row: Row) => void {
     if (legacy && evidence) defer("complex ref");
   };
 }
+
+// A number is local to its forge repository. A stored proof, shared label,
+// linked issue, amendment or legacy owner still needs the identity projection.
+const FLAT_ITEM = pythonRegex(
+  String.raw`^(?:github\.com-[A-Za-z0-9_.-]+|[A-Za-z0-9_]+)#[1-9][0-9]*\Z`,
+);
+export function foreignNumber(r: Row, p: ld.LandingPolicy): boolean {
+  if (
+    typeof r.ref !== "string" ||
+    r.ref_identity !== undefined ||
+    r.event === "identity-correction"
+  )
+    return false;
+  if (!p.ref.endsWith("#" + r.ref.slice(r.ref.lastIndexOf("#") + 1)) && !r.ref.startsWith("PR-"))
+    return false;
+  const target = subject(p);
+  if (!target || !shortRef(r.ref) || !unlinked(r) || namesSubject(r, p.ref)) return false;
+  const repo = ld.aliasRepo(r.repo, p.aliases);
+  if (repo === null || repo === "" || repo === p.repo || p.names.has(repo)) return false;
+  if (r.ref === "PR-" + target.number || r.ref === "#" + target.number) return true;
+  if (!r.ref.endsWith("#" + target.number)) return false;
+  if (FLAT_ITEM.test(r.ref)) return true;
+  const other = TARGET.exec(r.ref);
+  return other !== null && other[1]?.toLowerCase().endsWith(".git") !== true;
+}

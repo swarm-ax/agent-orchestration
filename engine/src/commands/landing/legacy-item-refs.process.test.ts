@@ -329,10 +329,43 @@ for (const host of ["github.com", "gitlab.com"]) {
   });
 }
 
-for (const ref of ["PR-17", "github.com/org/other-repo#17"]) {
+for (const ref of [
+  "PR-17",
+  "#17",
+  "github.com/org/other-repo#17",
+  "github.com-org-other-repo#17",
+  "other#17",
+]) {
   void test("unrelated repository can reuse a PR number: " + ref, (t) => {
     const { compare, row } = fixture(t, "", undefined, "github.com/org/demo", "17");
     const other = { repo: "other-repo", ref, event: "complete", run_id: "elsewhere" };
     assert.equal(compare([other, { ...row, ref: "github.com/org/demo#17" }], {}).exitCode, 0);
   });
+  void test("a foreign review cannot supply evidence: " + ref, (t) => {
+    const { compare, row } = fixture(t, "", undefined, "github.com/org/demo", "17");
+    const other = { ...row, repo: "other-repo", ref, base: "a".repeat(40), head: "b".repeat(40) };
+    assert.equal(
+      compare([other, { ...row, ref: "github.com/org/demo#17", run_id: "own" }], {}).exitCode,
+      0,
+    );
+    assert.equal(compare([other], {}).exitCode, 3);
+  });
 }
+
+for (const event of ["select", "implementation"]) {
+  void test("foreign " + event + " only reports differences when read", (t) => {
+    const { compare, row } = fixture(t);
+    const foreign = { repo: "other", ref: "PR-7", event, run_id: "other" };
+    assert.equal(compare([foreign, { ...row, ref: target }], {}).exitCode, 0);
+    assert.equal(compare([foreign], {}).exitCode, 3);
+  });
+}
+
+void test("aliases, legacy bindings and the same target still need identity checks", (t) => {
+  const { row, deferred } = fixture(t);
+  const canonical = { ...row, ref: target };
+  const foreign = { ...row, repo: "other", ref: "PR-7", run_id: "alternate" };
+  deferred([canonical, { ...foreign, repo: "old" }], {});
+  deferred([canonical, { ...foreign, ref: target }], {});
+  deferred([canonical, foreign], { [target]: { ...owner, ref: "PR-7" } });
+});

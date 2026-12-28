@@ -3,11 +3,12 @@
 import { pythonRegex } from "../../parity/regex.ts";
 import * as rev from "../review/entry.ts";
 import { ledgerRefKey } from "../review/ledger-fields.ts";
-import { Defer } from "../review/report-text.ts";
+import { defer, foreignNumber } from "./complex-ref.ts";
 import { aliasRepo, parseForgeItem, repoKey, type LandingPolicy } from "./entry.ts";
 import { policyKey, type ForgeItem } from "./forge-item.ts";
 import { legacyPrUrlKey } from "./forge/ref-key.ts";
 import { legacyLabel } from "./legacy-item-refs.ts";
+import { observe } from "./ref-shadow.ts";
 import { validLegacy } from "./review-rows-gate.ts";
 
 const short = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
@@ -27,7 +28,7 @@ function claim(label: string, item: ForgeItem): "external" | "local" | null {
     const url = legacyPrUrlKey(label);
     if (url !== null) return url === policyKey(item) ? "external" : null;
     if (label.split("?")[0]?.split("#")[0]?.split("/").includes(item.itemId) === true)
-      throw new Defer("legacy URL identity");
+      defer("legacy URL identity");
     return null;
   }
   if (short.exec(label)?.[1] === item.itemId) return "local";
@@ -35,7 +36,7 @@ function claim(label: string, item: ForgeItem): "external" | "local" | null {
   if (qualified(label)) {
     const slash = label.indexOf("/");
     const parsed = parseForgeItem(label.slice(0, slash).toLowerCase() + label.slice(slash));
-    if (!parsed) throw new Defer("qualified legacy identity");
+    if (!parsed) return defer("qualified legacy identity");
     return policyKey(parsed) === policyKey(item) ? "external" : null;
   }
   return "local";
@@ -68,17 +69,15 @@ export function ledgerNames(
 ): string[] {
   const rk = ledgerRefKey(ref);
   const item = emit && parseForgeItem(ref);
-  let reported = false;
+
   const candidates = new Map<string, string[]>();
   for (const [, row] of entries) {
     const repo = row.get("repo");
     if (typeof repo !== "string" || row.get("component") === TELEMETRY) continue;
     if (ledgerRefKey(row.get("ref")) !== rk) {
-      const shadow = item && !reported ? checkoutClaim(row, item) : null;
+      const shadow = item ? checkoutClaim(row, item) : null;
       if (emit && shadow !== null) {
-        const shown = ref.length > 160 ? ref.slice(0, 159) + "…" : ref;
-        emit(`advisory: ${shown} (checkout) current=distinct shadow=${shadow}`);
-        reported = true;
+        observe(emit, ref, "checkout", "distinct", shadow);
       }
       continue;
     }
@@ -108,10 +107,10 @@ function checkUnassociated(
   candidate: "external" | "local" | null,
 ): void {
   if (label !== null && legacyLabel(item, String(row.ref)) === label)
-    throw new Defer("normalized legacy owner");
+    defer("normalized legacy owner");
   const isRound = row.event === "review-round";
   if (isRound && candidate === "local") checkSharedCap(row, ref);
-  if (candidate !== null) throw new Defer(isRound ? "complex ref" : "unverified ref identity");
+  if (candidate !== null) defer(isRound ? "complex ref" : "unverified ref identity");
 }
 
 // Keep unresolved owner edges and ambiguous amendments on the full identity
@@ -132,13 +131,14 @@ export function legacyCheck(p: LandingPolicy): (row: rev.Row) => void {
       row.component === TELEMETRY
     )
       return;
+    if (foreignNumber(row, p)) return;
     const candidate = claim(row.ref, item);
     if ((candidate !== null || row.ref === owner?.ref) && aliasRepo(row.repo, p.aliases) !== p.repo)
-      throw new Defer("legacy project identity");
+      defer("legacy project identity");
     if (row.ref !== owner?.ref) return checkUnassociated(row, item, p.ref, label, candidate);
     if (!isRound) return;
     if (!validLegacy(row, item, p.aliases) && !Object.hasOwn(row, "_adjudications"))
-      throw new Defer("legacy review provenance");
+      defer("legacy review provenance");
     checkAmendment(row, seen);
   };
 }
@@ -146,9 +146,9 @@ export function legacyCheck(p: LandingPolicy): (row: rev.Row) => void {
 // Preserve specific cap recovery reasons before returning the broader identity defer.
 function checkSharedCap(row: rev.Row, ref: string): void {
   if (rev.capRefKey(row.ref) !== rev.capRefKey(ref)) return;
-  if (rev.truthy(row.adjudication_ids)) throw new Defer("cap adjudication history");
+  if (rev.truthy(row.adjudication_ids)) defer("cap adjudication history");
   if (rev.truthy(row.candidate_sha256) || rev.truthy(row.candidate_manifest_sha256))
-    throw new Defer("cap candidate");
+    defer("cap candidate");
 }
 
 function checkAmendment(row: rev.Row, seen: Map<string, string>): void {
@@ -156,6 +156,6 @@ function checkAmendment(row: rev.Row, seen: Map<string, string>): void {
   if (key === undefined) return;
   const prior = seen.get(key);
   const encoded = JSON.stringify(row);
-  if (prior !== undefined && prior !== encoded) throw new Defer("legacy review amendment");
+  if (prior !== undefined && prior !== encoded) defer("legacy review amendment");
   seen.set(key, encoded);
 }
