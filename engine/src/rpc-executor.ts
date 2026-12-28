@@ -14,15 +14,10 @@ import {
   validFrictionPrefix,
   validKey,
 } from "./rpc-idempotency.ts";
-import {
-  dispatchSliceA,
-  SLICE_A_COMMANDS,
-  dispatchSliceB,
-  dispatchSliceC,
-} from "./slice-router/entry.ts";
+import * as slices from "./slice-router/entry.ts";
 import { resetWrite, writeGuard } from "./slice-router/wrote.ts";
 
-const sliceA = new Set<string>(SLICE_A_COMMANDS);
+const sliceA = new Set<string>(slices.SLICE_A_COMMANDS);
 const floating = pythonRegex("[.eE]");
 const tokens = pythonRegex(
   String.raw`"(?:[^"\x5c]|\x5c.)*"|-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?`,
@@ -31,7 +26,8 @@ const tokens = pythonRegex(
 const readOnly = new Set(["severity", "classify", "surface", "history", "plan-check", "backlog"]);
 const supported = new Set([...readOnly, "scope", "policy", "check", "item", "log", "snapshot"]);
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-type Caller = { cwd: string; env: NodeJS.ProcessEnv };
+type Permit = (command: string, argv: readonly string[]) => boolean;
+type Caller = { cwd: string; env: NodeJS.ProcessEnv; permit?: Permit };
 type Reply = { jsonrpc: string; id: unknown; result?: unknown; error?: unknown };
 const error = (id: unknown, code: number, message: string, data?: string): Reply => ({
   jsonrpc: "2.0",
@@ -121,10 +117,10 @@ function invoke(
     nodeAvailable: true,
   };
   const handler = sliceA.has(command)
-    ? dispatchSliceA
+    ? slices.dispatchSliceA
     : command === "scope"
-      ? dispatchSliceB
-      : dispatchSliceC;
+      ? slices.dispatchSliceB
+      : slices.dispatchSliceC;
   resetWrite();
   try {
     const result = handler(command, argv, { cwd: caller.cwd, route });
@@ -145,6 +141,10 @@ function invoke(
   }
 }
 
+function validArgs(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((arg: unknown) => typeof arg === "string");
+}
+
 function prepare(
   method: string,
   params: unknown,
@@ -163,11 +163,11 @@ function prepare(
   if (
     typeof command !== "string" ||
     !Object.hasOwn(cli.orch, command) ||
-    !Array.isArray(argv) ||
-    !argv.every((a: unknown): a is string => typeof a === "string") ||
+    !validArgs(argv) ||
     (harness !== null && typeof harness !== "string")
   )
     return paramsError(id);
+  if (caller.permit?.(command, argv) === false) return defer;
   if (harness?.startsWith("--") === true)
     return paramsError(
       id,
@@ -324,12 +324,7 @@ function step(item: unknown, caller: Caller | undefined, batch: boolean): Step {
   const action = caller
     ? prepare(method, params, id, caller, batch)
     : error(id, -32602, "Invalid cwd");
-  return {
-    action,
-    notify: !Object.hasOwn(item, "id"),
-    id,
-    mutation: method === "mutate",
-  };
+  return { action, notify: !Object.hasOwn(item, "id"), id, mutation: method === "mutate" };
 }
 
 // A handler can still defer after inspecting its host. Until every item can
@@ -379,7 +374,11 @@ function resolveCaller(context: unknown): (Caller & { mask?: number }) | undefin
 }
 
 /** Undefined is a pre-effect deferral. An empty string is a completed notification. */
-export function executeRpc(raw: Uint8Array, context: unknown = null): string | undefined {
+export function executeRpc(
+  raw: Uint8Array,
+  context: unknown = null,
+  permit?: Permit,
+): string | undefined {
   let request: unknown;
   try {
     request = decode(raw);
@@ -391,7 +390,7 @@ export function executeRpc(raw: Uint8Array, context: unknown = null): string | u
   const mask = caller?.mask;
   const previous = typeof mask === "number" ? process.umask(mask) : undefined;
   try {
-    return execute(request, caller);
+    return execute(request, caller && permit ? { ...caller, permit } : caller);
   } finally {
     if (previous !== undefined) process.umask(previous);
   }
