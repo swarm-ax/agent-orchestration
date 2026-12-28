@@ -1,5 +1,4 @@
 import { spawnSync } from "node:child_process";
-import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import cli from "../../contracts/cli-v1.json" with { type: "json" };
@@ -9,6 +8,7 @@ import { bridge, lossy, lossyEnvironment } from "../dispatcher.ts";
 import { exitStatus } from "../exit-status.ts";
 import { routeCommand } from "../slice-router/router.ts";
 import { optedIn, readFile } from "../slice-router/wire-assets.ts";
+import { REVALIDATED } from "./step-io.ts";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_BUFFER = 1024 * 1024;
@@ -80,12 +80,13 @@ function eligible(command: string, args: string[], env: NodeJS.ProcessEnv): bool
 }
 
 function canDispatch(command: string, args: readonly string[]): boolean {
-  // RPC drops CLI diagnostics for unknown commands, keyed refusals and blank
-  // snapshot paths. Decide before dispatch because a worker may commit a write.
+  // The pipe worker preserves keyed gate refusals. Keep other keyed steps, unknown
+  // commands and blank snapshot paths on Python before a worker can commit.
   return (
     Object.hasOwn(cli.orch, command) &&
     !args.includes("--json") &&
-    !args.some((arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key=")) &&
+    (REVALIDATED.has(command) ||
+      !args.some((arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key="))) &&
     !(
       command === "snapshot" && blankPathOption(args, ["--out", "--assets", "--repo", "--repo-dir"])
     )
@@ -110,7 +111,7 @@ export function defaultRunner(
   const deadline = performance.now() + timeoutMs;
   const child = spawnSync(
     ts ? process.execPath : "python3",
-    ts ? [worker, "--rpc-worker"] : ["-I", bridge, "--cli", ...argv],
+    ts ? [worker, "--rpc-worker", "--pipe"] : ["-I", bridge, "--cli", ...argv],
     {
       input: ts
         ? "null\t" + JSON.stringify({ jsonrpc: "2.0", id: 1, method: "mutate", params }) + "\n"

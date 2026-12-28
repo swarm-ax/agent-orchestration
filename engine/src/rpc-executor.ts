@@ -10,14 +10,12 @@ import {
   encode,
   deferOptions,
   keyedCommands,
-  keyedMutation,
   validFrictionPrefix,
   validKey,
 } from "./rpc-idempotency.ts";
-import * as slices from "./slice-router/entry.ts";
+import { rpcMutation, keyedGates, dispatchRpc } from "./slice-router/rpc-gates.ts";
 import { resetWrite, writeGuard } from "./slice-router/wrote.ts";
 
-const sliceA = new Set<string>(slices.SLICE_A_COMMANDS);
 const floating = pythonRegex("[.eE]");
 const tokens = pythonRegex(
   String.raw`"(?:[^"\x5c]|\x5c.)*"|-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?`,
@@ -27,7 +25,7 @@ const readOnly = new Set(["severity", "classify", "surface", "history", "plan-ch
 const supported = new Set([...readOnly, "scope", "policy", "check", "item", "log", "snapshot"]);
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 type Permit = (command: string, argv: readonly string[]) => boolean;
-type Caller = { cwd: string; env: NodeJS.ProcessEnv; permit?: Permit };
+type Caller = { cwd: string; env: NodeJS.ProcessEnv; permit?: Permit; pipe?: boolean };
 type Reply = { jsonrpc: string; id: unknown; result?: unknown; error?: unknown };
 const error = (id: unknown, code: number, message: string, data?: string): Reply => ({
   jsonrpc: "2.0",
@@ -110,20 +108,9 @@ function invoke(
   id: unknown,
   caller: Caller,
 ): Reply | typeof defer {
-  const route = {
-    env: caller.env,
-    assets: { preferences: { runtime: { engine: "ts" } } },
-    nativeAvailable: false,
-    nodeAvailable: true,
-  };
-  const handler = sliceA.has(command)
-    ? slices.dispatchSliceA
-    : command === "scope"
-      ? slices.dispatchSliceB
-      : slices.dispatchSliceC;
   resetWrite();
   try {
-    const result = handler(command, argv, { cwd: caller.cwd, route });
+    const result = dispatchRpc(command, argv, caller);
     if (result.status === "defer") {
       return writeGuard([command, ...argv]) === undefined ? defer : failure(id);
     }
@@ -247,7 +234,8 @@ function keyedAction(
   index: number,
   key: string | undefined,
 ): Action {
-  if (command !== "operator-turn" && !keyedCommands.has(command)) return defer;
+  if (command !== "operator-turn" && !keyedCommands.has(command) && !keyedGates.has(command))
+    return defer;
   const previous = argv[index - 1] ?? "";
   if (previous.startsWith("--") && !previous.includes("=")) {
     if (command !== "log" || previous !== "--note") return defer;
@@ -260,9 +248,15 @@ function keyedAction(
   const separate = argv[index] === "--idempotency-key";
   if (key === undefined || (separate && key.startsWith("-"))) return defer;
   return () => {
-    const reply = keyedMutation(command, argv.toSpliced(index, separate ? 2 : 1), caller, key);
+    const reply = rpcMutation(command, argv.toSpliced(index, separate ? 2 : 1), caller, key);
     if (!reply) return defer;
     if ("result" in reply) return { jsonrpc: "2.0", id, result: reply.result };
+    if (caller.pipe === true && keyedGates.has(command))
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: { status: 1, stdout: "action: " + reply.message + "\n", stderr: "" },
+      };
     return reply.code === -32603
       ? failure(id)
       : error(id, -32000, "Command could not complete; check inputs and local state");
@@ -378,6 +372,7 @@ export function executeRpc(
   raw: Uint8Array,
   context: unknown = null,
   permit?: Permit,
+  pipe = false,
 ): string | undefined {
   let request: unknown;
   try {
@@ -390,7 +385,10 @@ export function executeRpc(
   const mask = caller?.mask;
   const previous = typeof mask === "number" ? process.umask(mask) : undefined;
   try {
-    return execute(request, caller && permit ? { ...caller, permit } : caller);
+    return execute(
+      request,
+      caller ? { ...caller, pipe, ...(permit ? { permit } : {}) } : undefined,
+    );
   } finally {
     if (previous !== undefined) process.umask(previous);
   }
