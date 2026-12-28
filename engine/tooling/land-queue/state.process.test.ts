@@ -122,7 +122,7 @@ void test("reconciles the three crash states", (t) => {
   assert.throws(() => isAncestor(repo, "d".repeat(40), base));
 });
 
-void test("lands atomically and deletes the candidate branch", (t) => {
+void test("lands main and then deletes the candidate branch", (t) => {
   const { repo, base, candidate, remoteRef } = fixture(t);
   pushCandidate(repo, "origin", candidate, "land/b1");
   assert.equal(remoteRef("refs/heads/land/b1"), candidate);
@@ -189,7 +189,7 @@ void test("refuses to land when main advanced inside the candidate history", (t)
   run(repo, "push", "-q", "origin", `${candidate}:refs/heads/main`);
   const land = (sha: string, expected: string) =>
     pushAtomicLand(repo, "origin", sha, expected, "main", "land/b1");
-  assert.throws(() => land(tip, base), /main is at/u);
+  assert.throws(() => land(tip, base), /stale info|rejected/u);
   assert.equal(remoteRef("refs/heads/main"), candidate);
   assert.equal(remoteRef("refs/heads/land/b1"), tip);
   assert.throws(() => land(base, tip), /not a new descendant/u);
@@ -207,26 +207,31 @@ void test("keeps the candidate branch when main already sits at the candidate", 
   const tip = commit(repo, "second");
   pushCandidate(repo, "origin", tip, "land/b1");
   run(repo, "push", "-q", "origin", `${tip}:refs/heads/main`);
-  assert.throws(() => pushAtomicLand(repo, "origin", tip, base, "main", "land/b1"), /main is at/u);
+  assert.throws(
+    () => pushAtomicLand(repo, "origin", tip, base, "main", "land/b1"),
+    /not moved by this push/u,
+  );
   assert.equal(remoteRef("refs/heads/main"), tip);
   assert.equal(remoteRef("refs/heads/land/b1"), tip);
 });
 
-void test("leases main against a move between the tip check and the push", (t) => {
-  const { run, repo, commit, base, candidate, remoteRef } = fixture(t);
-  const tip = commit(repo, "second");
-  pushCandidate(repo, "origin", tip, "land/b1");
-  pushCandidate(repo, "origin", candidate, "side");
-  const bare = join(repo, "..", "remote.git");
-  const race = `git -C '${bare}' update-ref refs/heads/main ${candidate} && git receive-pack`;
-  run(repo, "config", "remote.origin.receivepack", race);
-  assert.throws(
-    () => pushAtomicLand(repo, "origin", tip, base, "main", "land/b1"),
-    /stale info|rejected|cannot lock/u,
-  );
-  assert.equal(remoteRef("refs/heads/main"), candidate);
-  assert.equal(remoteRef("refs/heads/land/b1"), tip);
-});
+for (const [rival, error] of [
+  ["another commit", /stale info|rejected|cannot lock/u],
+  ["the candidate itself", /not moved by this push/u],
+] as const)
+  void test(`keeps the candidate branch when main moves to ${rival} during the push`, (t) => {
+    const { run, repo, commit, base, candidate, remoteRef } = fixture(t);
+    const tip = commit(repo, "second");
+    pushCandidate(repo, "origin", tip, "land/b1");
+    pushCandidate(repo, "origin", candidate, "side");
+    const moved = rival === "another commit" ? candidate : tip;
+    const bare = join(repo, "..", "remote.git");
+    const race = `git -C '${bare}' update-ref refs/heads/main ${moved} && git receive-pack`;
+    run(repo, "config", "remote.origin.receivepack", race);
+    assert.throws(() => pushAtomicLand(repo, "origin", tip, base, "main", "land/b1"), error);
+    assert.equal(remoteRef("refs/heads/main"), moved);
+    assert.equal(remoteRef("refs/heads/land/b1"), tip);
+  });
 
 void test("never exposes URL credentials from a failed git command", (t) => {
   const { repo, candidate } = fixture(t);

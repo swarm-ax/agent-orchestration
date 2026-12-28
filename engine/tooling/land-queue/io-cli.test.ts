@@ -478,6 +478,8 @@ void test("accepts only github.com origins", () => {
     "https://mirror.example#tag@github.com/org/repo.git",
     "https://github.com/o/r.git?x=1",
     "https://github.com/o/r.git#frag",
+    "https://github.com/o/r?",
+    "https://github.com/o/r#",
     "https://github.com/o/r/extra",
   ])
     assert.equal(parseGitHubRepo(url), "", url);
