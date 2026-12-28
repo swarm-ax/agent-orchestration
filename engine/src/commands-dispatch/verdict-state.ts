@@ -19,6 +19,7 @@ import {
   CONTROLS,
   hasParentLink,
   PULL,
+  PULL_URL,
   sameIdentity,
   selectHistoryRow,
   selectAncestors,
@@ -103,7 +104,7 @@ function workerSubject(
   where: DispatchEnv,
   ancestry: ReturnType<typeof selectAncestors>,
 ): Subject {
-  return PULL.exec(ref) !== null
+  return PULL.exec(ref) !== null || PULL_URL.exec(ref) !== null
     ? subjectOf(ref, repo, assets, where, ancestry.evidence)
     : localSubjectOf(ref, repo, assets, where);
 }
