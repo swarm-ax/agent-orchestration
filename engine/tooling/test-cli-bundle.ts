@@ -1,14 +1,11 @@
 import {
   chmodSync,
-  existsSync,
-  linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   realpathSync,
-  rmdirSync,
+  renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -182,50 +179,10 @@ function validateRequestedDir(cacheRoot: string, requested: string): string {
   if (!resolved.startsWith(`${cacheRoot}/`)) {
     throw new Error(`--out-dir must stay inside ${cacheRoot} so relative import.meta paths hold`);
   }
-  if (existsSync(resolved)) {
-    if (!statSync(resolved).isDirectory() || readdirSync(resolved).length > 0) {
-      throw new Error(`--out-dir must be empty or not yet exist: ${resolved}`);
-    }
+  if (lstatSync(resolved, { throwIfNoEntry: false }) !== undefined) {
+    throw new Error(`--out-dir must not already exist: ${resolved}`);
   }
   return resolved;
-}
-
-function publishStagedChunks(
-  stageDir: string,
-  targetDir: string,
-  chunks: readonly { fileName: string }[],
-): void {
-  mkdirSync(dirname(targetDir), { recursive: true });
-  let createdTarget = false;
-  try {
-    mkdirSync(targetDir, { mode: 0o700 });
-    createdTarget = true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    if (!statSync(targetDir).isDirectory() || readdirSync(targetDir).length > 0) {
-      throw new Error(`--out-dir must be empty or not yet exist: ${targetDir}`, { cause: error });
-    }
-  }
-  chmodSync(targetDir, 0o700);
-  const linkedFiles: string[] = [];
-  try {
-    for (const chunk of chunks) {
-      const dst = join(targetDir, chunk.fileName);
-      linkSync(join(stageDir, chunk.fileName), dst);
-      linkedFiles.push(dst);
-    }
-  } catch (error) {
-    for (const file of linkedFiles) rmSync(file, { force: true });
-    if (createdTarget) {
-      try {
-        rmdirSync(targetDir);
-      } catch (cleanupError) {
-        const code = (cleanupError as NodeJS.ErrnoException).code;
-        if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "ENOENT") throw cleanupError;
-      }
-    }
-    throw error;
-  }
 }
 
 export interface TestCliBundle {
@@ -285,10 +242,13 @@ export async function buildTestCliBundle(options?: {
       writeFileSync(join(stageDir, chunk.fileName), chunk.code, { encoding: "utf8", flag: "wx" });
     }
     if (requested !== undefined) {
-      publishStagedChunks(stageDir, requested, outputs);
-    } else {
-      keepStage = true;
+      mkdirSync(dirname(requested), { recursive: true });
+      if (lstatSync(requested, { throwIfNoEntry: false }) !== undefined) {
+        throw new Error(`--out-dir must not already exist: ${requested}`);
+      }
+      renameSync(stageDir, requested);
     }
+    keepStage = true;
     const files = outputs.map((chunk) => chunk.fileName).sort();
     return { outDir: finalDir, entry: join(finalDir, "cli.mjs"), files };
   } finally {

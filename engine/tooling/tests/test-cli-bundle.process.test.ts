@@ -99,7 +99,7 @@ void test("bundle tooling stays outside prod/native, triggers full process selec
   }
 });
 
-void test("buildTestCliBundle refuses non-empty --out-dir and preserves concurrent writers", async () => {
+void test("buildTestCliBundle refuses existing --out-dir and publishes atomically without clobbering", async () => {
   const cacheRoot = join(ENGINE_ROOT, "node_modules/.cache");
   mkdirSync(cacheRoot, { recursive: true });
   const existing = mkdtempSync(join(cacheRoot, "ao-test-cli-nonempty-"));
@@ -110,33 +110,45 @@ void test("buildTestCliBundle refuses non-empty --out-dir and preserves concurre
     staleChunk,
     `export const leak = ${JSON.stringify(ENGINE_ROOT + "/src/cli.ts")};\n`,
   );
-  const raceEmpty = mkdtempSync(join(cacheRoot, "ao-test-cli-race-"));
+  const existingEmpty = mkdtempSync(join(cacheRoot, "ao-test-cli-empty-"));
   const raceNew = join(cacheRoot, `ao-test-cli-race-new-${process.pid}-${Date.now()}`);
+  const racePair = join(cacheRoot, `ao-test-cli-race-pair-${process.pid}-${Date.now()}`);
   try {
     await assert.rejects(
       () => buildTestCliBundle({ engineRoot: ENGINE_ROOT, outDir: existing }),
-      /--out-dir must be empty/u,
+      /--out-dir must not already exist/u,
     );
     assert.equal(existsSync(keepFile), true);
     assert.equal(readFileSync(keepFile, "utf8"), "preserve me\n");
     assert.equal(existsSync(staleChunk), true);
 
-    const pendingEmpty = buildTestCliBundle({ engineRoot: ENGINE_ROOT, outDir: raceEmpty });
-    const rivalEntry = join(raceEmpty, "cli.mjs");
-    writeFileSync(rivalEntry, "// concurrent writer\n", "utf8");
-    await assert.rejects(() => pendingEmpty);
-    assert.equal(readFileSync(rivalEntry, "utf8"), "// concurrent writer\n");
+    await assert.rejects(
+      () => buildTestCliBundle({ engineRoot: ENGINE_ROOT, outDir: existingEmpty }),
+      /--out-dir must not already exist/u,
+    );
 
     const pendingNew = buildTestCliBundle({ engineRoot: ENGINE_ROOT, outDir: raceNew });
     mkdirSync(raceNew, { recursive: true });
+    const rivalEntry = join(raceNew, "cli.mjs");
     const rivalKeep = join(raceNew, "keep.txt");
+    writeFileSync(rivalEntry, "// concurrent writer\n", "utf8");
     writeFileSync(rivalKeep, "concurrent keep\n", "utf8");
     await assert.rejects(() => pendingNew);
+    assert.equal(readFileSync(rivalEntry, "utf8"), "// concurrent writer\n");
     assert.equal(readFileSync(rivalKeep, "utf8"), "concurrent keep\n");
+
+    const settled = await Promise.allSettled([
+      buildTestCliBundle({ engineRoot: ENGINE_ROOT, outDir: racePair }),
+      buildTestCliBundle({ engineRoot: ENGINE_ROOT, outDir: racePair }),
+    ]);
+    assert.equal(settled.filter((entry) => entry.status === "fulfilled").length, 1);
+    assert.equal(settled.filter((entry) => entry.status === "rejected").length, 1);
+    assert.equal(existsSync(join(racePair, "cli.mjs")), true);
   } finally {
     rmSync(existing, { recursive: true, force: true });
-    rmSync(raceEmpty, { recursive: true, force: true });
+    rmSync(existingEmpty, { recursive: true, force: true });
     rmSync(raceNew, { recursive: true, force: true });
+    rmSync(racePair, { recursive: true, force: true });
   }
 });
 
