@@ -18,7 +18,7 @@ const NO_ITEMS = "restore the original review items and rerun land-check";
 const UNPROVEN = "restore the missing adjudication ledger evidence and rerun land-check";
 
 /** The `data` of one adjudication event. */
-export type Disposition = Readonly<Record<string, string>>;
+type Disposition = Readonly<Record<string, string>>;
 /** Every ranking row of the ledger, read only when a round names an adjudication. */
 export type History = () => Iterable<Row>;
 
@@ -45,7 +45,7 @@ function text(row: Row, key: string): string {
 }
 
 /** `identifier`: the digest of the disposition as bound to this round. */
-export function identifier(data: Disposition, row: Row): string {
+function identifier(data: Disposition, row: Row): string {
   const run = text(row, "run_id");
   const payload = new Map<string, PyJson>();
   for (const [key, value] of Object.entries(data)) payload.set(key, value);

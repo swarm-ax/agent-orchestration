@@ -96,7 +96,7 @@ const SEVERAL = [
   ["F1", {}],
   ["F2", { adjudicated_class: "follow-up" }],
 ] as const;
-export const NOTE = 'na\u00efve "quoted" \\ back\u0001\t\n\u007f \u2028 \ufffd \ud83c\udf4e';
+const NOTE = 'na\u00efve "quoted" \\ back\u0001\t\n\u007f \u2028 \ufffd \ud83c\udf4e \ud800';
 
 const only = (first: Row, data: Row[], rounds: Row[] = [first]): Ledger => ({
   rounds,
