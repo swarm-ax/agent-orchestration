@@ -366,6 +366,101 @@ c.close()
   }
 });
 
+void test("F4 (r2): rotated ledger segment appearing while waiting for lock defers", async () => {
+  const { spawn } = await import("node:child_process");
+  const box = mkdtempSync(join(tmpdir(), "retro-deferred-f4-rot-"));
+  try {
+    const cfg = join(box, ".config/agent-orchestration");
+    const work = join(box, "work");
+    mkdirSync(cfg, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    const ledger = join(cfg, "ledger.jsonl");
+    const lockDb = ledger + ".retro.lock.sqlite";
+    const archive = join(cfg, "ledger.jsonl.archive-20261227T000000Z");
+    const tsNow = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
+    writeFileSync(ledger, "");
+    const unrelatedRow = JSON.stringify({ ts: tsNow, event: "note", repo: "demo", text: "hi" });
+    const holder = spawn(
+      "python3",
+      [
+        "-c",
+        `import os, sqlite3, sys, time
+os.umask(0o077)
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute("BEGIN IMMEDIATE")
+sys.stdout.write("LOCKED\\n")
+sys.stdout.flush()
+time.sleep(0.25)
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    f.write(sys.argv[3] + "\\n")
+c.execute("COMMIT")
+c.close()
+`,
+        lockDb,
+        archive,
+        unrelatedRow,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    await new Promise<void>((resolve, reject) => {
+      holder.stdout.once("data", () => resolve());
+      holder.once("error", reject);
+      holder.once("exit", (code) => reject(new Error(`holder exited early: ${code}`)));
+    });
+    const res = runRetroUpstream(
+      "retro-check",
+      ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
+      { cwd: work, assetsPath: join(cfg, "assets.yaml"), env: makeEnv(box) },
+    );
+    await new Promise<void>((resolve) => holder.once("close", () => resolve()));
+    assert.equal(res.status, "defer");
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+void test("F6 (r2): malformed flow YAML and invalid UTF-8 assets defer with zero writes", () => {
+  withBox((box) => {
+    const cfg = join(box, ".config/agent-orchestration");
+    const work = join(box, "work");
+    mkdirSync(cfg, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    const ledger = join(cfg, "ledger.jsonl");
+    const assetsPath = join(cfg, "assets.yaml");
+    const env = makeEnv(box);
+    const liveTs = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
+    writeFileSync(
+      ledger,
+      JSON.stringify({ ts: liveTs, event: "retro", phase: "start", claim: "c1", repo: "demo" }) +
+        "\n",
+    );
+
+    const cases: { name: string; content: string | Buffer }[] = [
+      { name: "unclosed flow mapping with retro", content: "preferences: [retro: true\n" },
+      { name: "invalid UTF-8 bytes", content: Buffer.from([0x76, 0x3a, 0x20, 0xff, 0x0a]) },
+    ];
+    for (const c of cases) {
+      writeFileSync(assetsPath, c.content);
+      const before = readdirSync(cfg).sort();
+      const row1 = runRetroUpstream("retro-check", ["--repo", "demo"], {
+        cwd: work,
+        assetsPath,
+        env,
+      });
+      assert.equal(row1.status, "defer", `row 1 must defer for ${c.name}`);
+      assert.deepEqual(readdirSync(cfg).sort(), before, `row 1 must not write for ${c.name}`);
+
+      const row4 = runRetroUpstream(
+        "retro-check",
+        ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
+        { cwd: work, assetsPath, env },
+      );
+      assert.equal(row4.status, "defer", `row 4 must defer for ${c.name}`);
+      assert.deepEqual(readdirSync(cfg).sort(), before, `row 4 must not write for ${c.name}`);
+    }
+  });
+});
+
 void test("F5, F6, F7, F8, F9 regressions", () => {
   withBox((box) => {
     const cfg = join(box, ".config/agent-orchestration");

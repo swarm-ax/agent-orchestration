@@ -64,8 +64,9 @@ function resolveAssets(env: RetroEnv): string {
   return resolve(env.cwd, env.assetsPath);
 }
 
-function requireCleanArchives(dir: string, blocked: ReadonlySet<string>): void {
-  if (isAbsent(dir) || !lstatSync(dir).isDirectory()) return;
+function requireCleanArchives(dir: string, blocked: ReadonlySet<string>): string[] {
+  if (isAbsent(dir) || !lstatSync(dir).isDirectory()) return [];
+  const archives: string[] = [];
   for (const name of readdirSync(dir)) {
     if (
       name.startsWith("ledger.jsonl.rollup") ||
@@ -74,6 +75,7 @@ function requireCleanArchives(dir: string, blocked: ReadonlySet<string>): void {
     )
       deferNow("ledger has rollup, usage, or order segment");
     if (!name.startsWith("ledger.jsonl.archive-")) continue;
+    archives.push(name);
     const text = readLedger(join(dir, name));
     if (text === undefined) continue;
     for (const row of parseRows(text)) {
@@ -82,6 +84,7 @@ function requireCleanArchives(dir: string, blocked: ReadonlySet<string>): void {
         deferNow("archive contains relevant retro event");
     }
   }
+  return archives.sort();
 }
 
 function formatStarted(stamp: string): string {
@@ -155,7 +158,7 @@ function runReleaseMissing(argv: readonly string[], env: RetroEnv): RetroCommand
   requirePlainAssets(assetsPath, repo);
   requirePlainPolicy(resolve(env.cwd), env.env);
   const dir = dirname(assetsPath);
-  requireCleanArchives(dir, DISPATCH_EVENTS);
+  const archivesBefore = requireCleanArchives(dir, DISPATCH_EVENTS);
   const ledger = join(dir, "ledger.jsonl");
   const ref = cleanRef(dispatch);
   const signature = flagText(flags, "--signature");
@@ -171,7 +174,12 @@ function runReleaseMissing(argv: readonly string[], env: RetroEnv): RetroCommand
     return handled(1, [RESTORE]);
   }
   try {
-    requireCleanArchives(dir, DISPATCH_EVENTS);
+    const archivesAfter = requireCleanArchives(dir, DISPATCH_EVENTS);
+    if (
+      archivesAfter.length !== archivesBefore.length ||
+      archivesAfter.some((name, i) => name !== archivesBefore[i])
+    )
+      deferNow("ledger rotated under lock");
     const after = readLedger(ledger);
     if (after === undefined) return handled(1, [RELEASE_MISSING]);
     if (hasMatchingReservation(parseRows(after), repo, ref, claim, signature))
