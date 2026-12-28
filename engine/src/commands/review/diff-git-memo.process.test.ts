@@ -220,27 +220,28 @@ function hasOnlyAllowedNodeOpts(opts: Record<string, unknown>): boolean {
   );
 }
 
+function isCacheableNodeEncoding(encoding: BufferEncoding | "buffer" | null | undefined): boolean {
+  return encoding === undefined || encoding === "utf8" || encoding === "utf-8";
+}
+
 function canCacheSpawnOptions(opts: SpawnSyncOptions | undefined, allowInput: boolean): boolean {
   if (opts === undefined) return true;
   if (!hasOnlyAllowedNodeOpts(opts as Record<string, unknown>)) return false;
-  if (!isCacheableNodeTimeout(opts.timeout)) return false;
+  if (Boolean(opts.shell) || !isCacheableNodeTimeout(opts.timeout)) return false;
+  if (!isCacheableNodeEncoding(opts.encoding)) return false;
   if (!isEmptyInput(opts.input) && (!allowInput || inputKey(opts.input) === undefined))
     return false;
-  if (opts.stdio !== undefined && opts.stdio !== "pipe") {
-    if (!Array.isArray(opts.stdio)) return false;
-    if (opts.stdio[1] !== "pipe" || opts.stdio[2] !== "pipe") return false;
-  }
-  return true;
+  return opts.stdio === undefined || opts.stdio === "pipe";
 }
 
 function canCacheExecOptions(opts: ExecFileSyncOptions | undefined, allowInput: boolean): boolean {
   if (opts === undefined) return true;
   if (!hasOnlyAllowedNodeOpts(opts as Record<string, unknown>)) return false;
-  if (!isCacheableNodeTimeout(opts.timeout)) return false;
+  if (Boolean(opts.shell) || !isCacheableNodeTimeout(opts.timeout)) return false;
+  if (!isCacheableNodeEncoding(opts.encoding)) return false;
   if (!isEmptyInput(opts.input) && (!allowInput || inputKey(opts.input) === undefined))
     return false;
-  if (opts.stdio !== undefined && opts.stdio !== "pipe") return false;
-  return true;
+  return opts.stdio === undefined || opts.stdio === "pipe";
 }
 
 function cwdOf(cwd: string | URL | undefined): string {
@@ -376,7 +377,7 @@ _DIFF_SUBS = {"diff", "diff-tree", "log"}
 _SYM_FLAGS = {"-q", "--quiet", "--short", "--no-recurse"}
 _CFG_READ = {"--get", "--get-all", "--get-regexp", "--list", "-l"}
 _CFG_ALLOWED = _CFG_READ | {"--null", "-z", "--local", "--global", "--system", "--show-origin", "--show-scope", "--bool", "--int", "--path", "--includes", "--no-includes"}
-_ALLOWED_KW = {"cwd", "env", "timeout", "input", "stdin", "stdout", "stderr", "capture_output", "text", "universal_newlines", "encoding", "errors", "check", "shell"}
+_ALLOWED_KW = {"cwd", "env", "timeout", "input", "stdout", "stderr", "capture_output", "text", "universal_newlines", "check", "shell"}
 
 def _in_repo(path):
     return path == _MEMO_ROOT or path.startswith(_MEMO_ROOT + "/")
@@ -465,20 +466,27 @@ def _memo_run(args, *p, **kw):
         return _REAL_RUN(args, *p, **kw)
     if not set(kw).issubset(_ALLOWED_KW):
         return _REAL_RUN(args, *p, **kw)
+    if "text" in kw and "universal_newlines" in kw:
+        return _REAL_RUN(args, *p, **kw)
     timeout = kw.get("timeout")
     if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout < 1):
         return _REAL_RUN(args, *p, **kw)
-    if kw.get("stdin") not in (None, _sp.DEVNULL):
+    cap_out = kw.get("capture_output")
+    if cap_out is True:
+        if kw.get("stdout") is not None or kw.get("stderr") is not None:
+            return _REAL_RUN(args, *p, **kw)
+    elif cap_out in (None, False):
+        if kw.get("stdout") != _sp.PIPE or kw.get("stderr") not in (None, _sp.PIPE):
+            return _REAL_RUN(args, *p, **kw)
+    else:
         return _REAL_RUN(args, *p, **kw)
-    if kw.get("capture_output") and (kw.get("stdout") is not None or kw.get("stderr") is not None):
+    if kw.get("text") not in (None, True, False) or kw.get("universal_newlines") not in (None, True, False):
         return _REAL_RUN(args, *p, **kw)
-    if not (kw.get("capture_output") or kw.get("stdout") == _sp.PIPE):
+    if kw.get("check") not in (None, True, False):
         return _REAL_RUN(args, *p, **kw)
-    text_mode = bool(kw.get("text") or kw.get("universal_newlines") or kw.get("encoding") is not None or kw.get("errors") is not None)
+    text_mode = bool(kw.get("text") or kw.get("universal_newlines"))
     inp = kw.get("input")
     if inp is not None:
-        if kw.get("stdin") is not None:
-            return _REAL_RUN(args, *p, **kw)
         if text_mode and not isinstance(inp, str):
             return _REAL_RUN(args, *p, **kw)
         if not text_mode and not isinstance(inp, bytes):
@@ -493,7 +501,7 @@ def _memo_run(args, *p, **kw):
         if k.startswith("GIT_") or k in {"PATH", "LC_ALL", "LANG"} or (not global_off and k in {"HOME", "XDG_CONFIG_HOME"})
     ))
     inp_key = None if inp is None else (type(inp).__name__, inp)
-    key = (tuple(args), eff, text_mode, kw.get("encoding"), kw.get("errors"), bool(kw.get("capture_output")), kw.get("stdout"), kw.get("stderr"), inp_key, git_env)
+    key = (tuple(args), eff, text_mode, bool(cap_out), kw.get("stdout"), kw.get("stderr"), inp_key, git_env)
     hit = _GIT_CACHE.get(key)
     if hit is None:
         call_kw = dict(kw)
@@ -592,6 +600,28 @@ if (import.meta.main) {
         const catStr = git(["cat-file", "--batch-check"], { input: "SEVBRAo=" });
         assert.notEqual(catBuf.stdout.toString("utf8"), catStr.stdout.toString("utf8"));
 
+        const b64Buf = childProcess.spawnSync("git", ["cat-file", "--batch-check"], {
+          cwd: dir,
+          env,
+          encoding: "base64",
+          input: Buffer.from("SEVBRAo="),
+        });
+        const b64Str = childProcess.spawnSync("git", ["cat-file", "--batch-check"], {
+          cwd: dir,
+          env,
+          encoding: "base64",
+          input: "SEVBRAo=",
+        });
+        assert.notEqual(b64Buf.stdout, b64Str.stdout);
+
+        const pipedCat = git(["cat-file", "--batch-check"], { input: "HEAD\n", stdio: "pipe" });
+        const ignoredCat = git(["cat-file", "--batch-check"], {
+          input: "HEAD\n",
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        assert.ok(pipedCat.stdout.length > 0);
+        assert.equal(ignoredCat.stdout.length, 0);
+
         git(["symbolic-ref", "refs/test/pointer", "refs/heads/main"]);
         assert.equal(
           git(["symbolic-ref", "refs/test/pointer"]).stdout.toString("utf8").trim(),
@@ -649,6 +679,12 @@ try:
     run(["git", "rev-parse", "HEAD"], text=True, timeout=0)
     raise AssertionError("expected TimeoutExpired")
 except subprocess.TimeoutExpired:
+    pass
+assert run(["git", "rev-parse", "HEAD"], text=True).returncode == 0
+try:
+    run(["git", "rev-parse", "HEAD"], text=True, universal_newlines=False)
+    raise AssertionError("expected SubprocessError")
+except subprocess.SubprocessError:
     pass
 `,
         ],
