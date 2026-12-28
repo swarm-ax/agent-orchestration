@@ -2,7 +2,7 @@ import type { TestEvent } from "node:test/reporters";
 
 export type FailureEvent =
   | { kind: "started"; name: string }
-  | { kind: "summary" }
+  | { kind: "summary"; file: string; tests: number; skipped: number }
   | { kind: "failure"; name: string; finishedAt: number; duration: number; timeout: boolean };
 
 function isAbortSignalTimeout(reason: unknown): boolean {
@@ -57,7 +57,13 @@ export default async function* failureReporter(
     let event: FailureEvent | undefined;
     if (type === "test:dequeue" && data.entryFile !== undefined)
       event = { kind: "started", name: data.name };
-    if (type === "test:summary" && data.file !== undefined) event = { kind: "summary" };
+    if (type === "test:summary" && data.file !== undefined)
+      event = {
+        kind: "summary",
+        file: data.file,
+        tests: data.counts.tests,
+        skipped: data.counts.skipped,
+      };
     // Node emits top-level hook failures separately, without a test:complete event.
     if (type === "test:fail" && isTopLevelHookFailure(data))
       event = {
