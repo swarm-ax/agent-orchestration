@@ -59,8 +59,13 @@ function createBranch(repo: string, branch: string, sha: string) {
 }
 function dropBranch(repo: string, branch: string, sha: string) {
   const ref = `refs/heads/${branch}`;
-  if (git(repo, ["ls-remote", "--", REMOTE, ref]) !== "")
+  const [tip] = git(repo, ["ls-remote", "--", REMOTE, ref]).split("\t");
+  if (tip !== sha) return;
+  try {
     git(repo, ["push", `--force-with-lease=${ref}:${sha}`, "--", REMOTE, `:${ref}`]);
+  } catch (error) {
+    if (!/stale info|does not exist/u.test(String(error))) throw error;
+  }
 }
 function release(repo: string, wal: ActiveWal, refSha: string | null, judged: string[]): State {
   dropBranch(repo, wal.tempBranch, wal.candidateSha);

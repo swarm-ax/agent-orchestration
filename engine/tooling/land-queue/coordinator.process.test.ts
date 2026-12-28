@@ -1,159 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { test } from "node:test";
 
-import { finalizeShadowCycle, planShadowCycle, type Deps, type Job } from "./coordinator.ts";
+import { fixture, GREEN, job, OOM, RED, T0 } from "./coordinator-harness.process.test.ts";
 import { GitHubError } from "./github.ts";
-import { idleWal, readWal, writeWalCas, type ActiveWal } from "./state.ts";
-import type { PullSnapshot } from "./types.ts";
-
-const T0 = Date.parse("2026-12-28T12:00:00Z");
-const GREEN = { validate: "success", typescript: "success", "native-engine": "success" } as const;
-const RED = { ...GREEN, typescript: "failure" } as const;
-const job = (over: Partial<Job> = {}): Job => ({
-  name: "typescript / ts-bridge",
-  html_url: "https://github.test/job/1",
-  conclusion: "failure",
-  steps: [{ name: "Tests", conclusion: "failure" }],
-  notes: ["Process completed with exit code 1."],
-  ...over,
-});
-const OOM = job({ notes: ["Process completed with exit code 137."] });
-
-function fixture(t: TestContext) {
-  const root = mkdtempSync(join(tmpdir(), "land-coordinator-"));
-  const env = { ...process.env };
-  for (const role of ["AUTHOR", "COMMITTER"])
-    Object.assign(env, { [`GIT_${role}_NAME`]: "t", [`GIT_${role}_EMAIL`]: "t@example.test" });
-  const run = (cwd: string, ...args: string[]) =>
-    execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe", env }).trim();
-  const bare = join(root, "remote.git");
-  run(root, "init", "-q", "--bare", "-b", "main", bare);
-  run(bare, "config", "uploadpack.allowAnySHA1InWant", "true");
-  const author = join(root, "author");
-  run(root, "clone", "-q", bare, author);
-  const commit = (branch: string, from: string, file: string, text = `${file}\n`) => {
-    run(author, "checkout", "-q", "-B", branch, ...(from === "" ? [] : [from]));
-    writeFileSync(join(author, file), text);
-    run(author, "add", file);
-    run(author, "-c", "commit.gpgsign=false", "commit", "-qm", file);
-    run(author, "push", "-q", "origin", branch);
-    return run(author, "rev-parse", "HEAD");
-  };
-  let main = commit("main", "", "base");
-  const repo = join(root, "queue");
-  run(root, "clone", "-q", bare, repo);
-  const pulls: PullSnapshot[] = [];
-  const open = (number: number, over: Partial<PullSnapshot> & { file?: string } = {}) => {
-    const { file = `f${number}`, ...rest } = over;
-    const baseRef = over.baseRef ?? "main";
-    const headSha = commit(`b${number}`, baseRef, file, `${number}\n`);
-    const pull: PullSnapshot = {
-      number,
-      title: `PR ${number}`,
-      body: `<!-- ao-land-head: ${headSha} -->`,
-      state: "OPEN",
-      isDraft: false,
-      isFork: false,
-      headSha,
-      headRef: `b${number}`,
-      baseRef,
-      labels: ["land"],
-      unresolvedThreadCount: 0,
-      requeueCount: 0,
-      queuedAt: T0 + number,
-      ...rest,
-    };
-    pulls.push(pull);
-    return pull;
-  };
-  const effects: string[] = [];
-  let clock = T0;
-  let jobs: Job[] = [];
-  let rerunError: Error | undefined;
-  const runs = new Map<number, { status: string; run_attempt: number }>();
-  const allowed: Deps["github"] = {
-    openPulls: () => Promise.resolve(structuredClone(pulls)),
-    findDispatchedRun: () => Promise.resolve([...runs.keys()][0]),
-    rerunFailedJobs: (id) => {
-      effects.push(`rerun ${id}`);
-      return rerunError ? Promise.reject(rerunError) : Promise.resolve();
-    },
-  };
-  const github = new Proxy(allowed, {
-    get(target, name, receiver): unknown {
-      assert.ok(name in target, `shadow mode called github.${String(name)}`);
-      return Reflect.get(target, name, receiver);
-    },
-  });
-  const actions: Deps["actions"] = {
-    run: (id) => Promise.resolve(runs.get(id)),
-    badJobs: () => Promise.resolve(jobs),
-  };
-  const deps: Deps = { repo, github, actions, now: () => clock };
-  const refs = (pattern: string) => run(bare, "for-each-ref", "--format=%(refname)", pattern);
-  const plan = (
-    runId: number,
-    prNumbers: number[] = [],
-    bisectDepth = 0,
-    { runAttempt = 1, expectedBaseSha = "" } = {},
-  ) => {
-    const ids = { runId, runAttempt, batchId: `s${runId}` };
-    return planShadowCycle(deps, { ...ids, prNumbers, bisectDepth, expectedBaseSha });
-  };
-  const finalize = (
-    runId: number,
-    results: Parameters<typeof finalizeShadowCycle>[1]["results"],
-    over: { prNumbers?: number[]; bisectDepth?: number; candidateSha?: string } = {},
-  ) => {
-    const { prNumbers = [], bisectDepth = 0 } = over;
-    const candidateSha = over.candidateSha ?? String(readWal(repo, "origin").wal?.candidateSha);
-    const ids = { runId, batchId: `s${runId}`, candidateSha };
-    return finalizeShadowCycle(deps, { ...ids, prNumbers, bisectDepth, results });
-  };
-  t.after(() => {
-    const tip = run(bare, "rev-parse", "main");
-    rmSync(root, { recursive: true, force: true });
-    assert.equal(tip, main, "shadow mode moved main");
-  });
-  return {
-    repo,
-    pulls,
-    open,
-    plan,
-    finalize,
-    runs,
-    effects,
-    run,
-    bare,
-    wal: () => readWal(repo, "origin").wal,
-    active: () => {
-      const { wal } = readWal(repo, "origin");
-      assert.ok(wal !== null && wal.batchId !== null);
-      return wal;
-    },
-    store: (change: Partial<ActiveWal>) => {
-      const { wal, refSha } = readWal(repo, "origin");
-      assert.ok(wal !== null && wal.batchId !== null);
-      writeWalCas(repo, "origin", { ...wal, ...change }, refSha);
-    },
-    numbers: () => {
-      const { wal } = readWal(repo, "origin");
-      return wal?.pulls.map((pull) => pull.number);
-    },
-    branches: () => refs("refs/heads/land"),
-    tipOf: (branch: string) => run(bare, "rev-parse", branch),
-    setBranch: (branch: string, sha: string) =>
-      run(bare, "update-ref", `refs/heads/${branch}`, sha),
-    advance: (ms: number) => (clock += ms),
-    fail: (...found: Job[]) => (jobs = found),
-    rejectRerun: (error: Error) => (rerunError = error),
-    moveMain: (file = "outside") => (main = commit("main", "main", file)),
-  };
-}
+import { idleWal, readWal, writeWalCas } from "./state.ts";
 
 void test("exits without touching any ref when nothing is queued", async (t) => {
   const f = fixture(t);
@@ -427,13 +280,53 @@ void test("never takes over or deletes a branch that the batch did not create", 
   f.setBranch("land/shadow-s12", candidate);
   await assert.rejects(f.plan(12, [1]), /already exists/u);
   assert.equal(f.tipOf("land/shadow-s12"), candidate);
-  await f.plan(13, [1]);
-  f.setBranch("land/shadow-s13", foreign);
-  await assert.rejects(f.finalize(13, GREEN), /stale info/u);
-  assert.equal(f.tipOf("land/shadow-s13"), foreign);
-  f.run(f.bare, "update-ref", "-d", "refs/heads/land/shadow-s13");
-  assert.match((await f.finalize(13, GREEN)).join(), /^PASS/u);
+});
+
+void test("a branch that someone else moves is kept and does not stall the queue", async (t) => {
+  const f = fixture(t);
+  f.open(1);
+  const foreign = f.tipOf("main");
+  await f.plan(10);
+  f.setBranch("land/shadow-s10", foreign);
+  f.runs.set(10, { status: "completed", run_attempt: 1 });
+  assert.equal((await f.plan(11)).outputs["batch_id"], "s11");
+  f.setBranch("land/shadow-s11", foreign);
+  assert.match((await f.finalize(11, GREEN)).join(), /^PASS/u);
   assert.equal(f.wal()?.batchId, null);
+  await f.plan(12, [1]);
+  f.run(f.bare, "update-ref", "-d", "refs/heads/land/shadow-s12");
+  assert.match((await f.finalize(12, GREEN)).join(), /^PASS/u);
+  assert.equal(f.tipOf("land/shadow-s10"), foreign);
+  assert.equal(f.tipOf("land/shadow-s11"), foreign);
+});
+
+void test("a delete that loses a race is ignored and any other failure is not", async (t) => {
+  const f = fixture(t);
+  f.open(1);
+  const foreign = f.tipOf("main");
+  const beforePush = (action: string) => {
+    const script = join(f.repo, "../receive-pack");
+    writeFileSync(script, `#!/bin/sh\n${action}\nexec git-receive-pack "$@"\n`, { mode: 0o755 });
+    f.run(f.repo, "config", "remote.origin.receivepack", script);
+  };
+  const updateRef = `git --git-dir='${f.bare}' update-ref`;
+  for (const [runId, change] of [
+    [10, `refs/heads/land/shadow-s10 ${foreign}`],
+    [11, "-d refs/heads/land/shadow-s11"],
+  ] as const) {
+    beforePush("");
+    await f.plan(runId, [1]);
+    beforePush(`${updateRef} ${change}`);
+    assert.match((await f.finalize(runId, GREEN)).join(), /^PASS/u);
+    assert.equal(f.wal()?.batchId, null);
+  }
+  assert.equal(f.branches(), "refs/heads/land/shadow-s10");
+  assert.equal(f.tipOf("land/shadow-s10"), foreign);
+  beforePush("");
+  await f.plan(12, [1]);
+  beforePush('[ -e "$0.failed" ] || { touch "$0.failed"; exit 1; }');
+  await assert.rejects(f.finalize(12, GREEN), /remote/u);
+  assert.equal(f.active().batchId, "s12");
 });
 
 void test("removes its new branch when the WAL cannot be written", async (t) => {
