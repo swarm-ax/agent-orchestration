@@ -298,6 +298,54 @@ void test("Latin-1 custom state prefixes, quoted aliases, and GIT_EDITOR match P
   assert.equal(runRetroCommand("backlog", setup.argv, setup).status, "defer");
 });
 
+void test("backlog allows launcher and native build-stamp env vars while deferring steering ones", (t) => {
+  const box = fixture(t);
+  box.write(
+    "planning/pruning.md",
+    table + "| item-10 | Afilar | pending | example/orchard#10 | no | | | |\n",
+  );
+  const setup = {
+    ...box,
+    env: {
+      ...box.env,
+      GIT_EDITOR: "true",
+      AO_ENGINE: "ts",
+      AO_PYTHON_CLI: "/opt/skill/scripts/orch.py",
+      AO_BUILD_ENGINE_VERSION: "1.0.0",
+      AO_BUILD_SOURCE_TREE: "deadbeef",
+    },
+    argv: [
+      "--repo",
+      "orchard",
+      "--assets",
+      box.assetsPath,
+      "--ledger",
+      box.ledger,
+      "--now",
+      now,
+      "--plans-dir",
+      "planning",
+    ],
+  };
+  const out = parity(setup, []);
+  assert.match(out, pythonRegex("#10:"));
+  assert.match(parity(setup, ["--plan", "pruning"]), pythonRegex("#10:"));
+  for (const [key, value] of [
+    ["AO_LEDGER_CACHE", "0"],
+    ["AO_NO_DAEMON", "1"],
+    ["GIT_DIR", "/x"],
+  ] as const) {
+    assert.equal(
+      runRetroCommand("backlog", setup.argv, {
+        ...setup,
+        env: { ...setup.env, [key]: value },
+      }).status,
+      "defer",
+      `expected ${key} to defer`,
+    );
+  }
+});
+
 const unsupportedPlanText = [
   ["dotted I", "İ"],
   ["dotless i", "ı"],

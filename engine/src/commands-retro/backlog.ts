@@ -41,7 +41,14 @@ const help = [
 ];
 
 const sources = ["--assets", "--ledger", "--plans-dir", "--now"];
-const ALLOWED_STEERING = new Set(["GIT_EDITOR"]);
+// Launcher and native build-stamp variables that Python's backlog does not read.
+const ALLOWED_STEERING = new Set([
+  "GIT_EDITOR",
+  "AO_ENGINE",
+  "AO_PYTHON_CLI",
+  "AO_BUILD_ENGINE_VERSION",
+  "AO_BUILD_SOURCE_TREE",
+]);
 
 function commandWithFlags(command: string[], flags: Flags, preserve: readonly string[]): string {
   for (const flag of preserve) {
