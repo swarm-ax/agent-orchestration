@@ -7,6 +7,7 @@ import re
 import tempfile
 import time
 
+from .repo_land_queue import LAND_QUEUE, land_queue_step, queue_detail
 from .repo_release_notices import release_version_at
 from .repo_versions import SEMVER, git_fetch, git_output
 
@@ -272,6 +273,8 @@ def admit_pins(root, run, state, active):
     url, head = active["url"], active["sha"]
     queued = state.get("queue") or release_has_queue(root, run, state)
     deadline = state.setdefault("deadline", time.monotonic() + state["wait_seconds"])
+    land_queue = queued == LAND_QUEUE
+    state = {**state, "queue": queued}
     requested = False
     while True:
         try:
@@ -281,13 +284,18 @@ def admit_pins(root, run, state, active):
         if pr["state"] == "MERGED":
             return
         if pr["state"] != "OPEN":
-            raise ValueError(f"pin PR {url} closed without merging")
-        if not requested and not queued:
+            raise ValueError(f"pin PR {url} closed without merging{queue_detail(pr) if land_queue else ''}")
+        if land_queue:
+            status = land_queue_step(root, run, state, pr, active, requested)
+            if not requested:
+                state["out"](f"  engine pins {url} {status} at {head}")
+            requested = True
+        elif not requested and not queued:
             engine_step(root, run, "gh", "pr", "merge", url, "--auto", "--squash", "--match-head-commit", head)
             state["out"](f"  auto-merge requested for {url} at {head}")
             requested = True
             continue
-        if not requested and (pr["mergeQueueEntry"] or enqueue_ready_release(root, run, pr, url)):
+        elif not requested and (pr["mergeQueueEntry"] or enqueue_ready_release(root, run, pr, url)):
             state["out"](f"  queued engine pins {url} at {head}")
             requested = True
             continue

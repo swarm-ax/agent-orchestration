@@ -23,6 +23,9 @@ from .repo_checks import run_checks
 from .repo_engine_release import EnginePending, preview_engine, publish_engine
 from .repo_common import CHANGELOG_PATH, capped, load_repo_tool, sh
 from .repo_golden import GOLDEN_DIR
+from .repo_land_queue import (
+    LAND_FIELDS, LAND_QUEUE, LandQueueEjected, labelled_to_land, land_queue_step, queue_detail, select_queue,
+)
 from .repo_lock import file_lock
 from .repo_versions import (
     BUMP_LEVELS, RELEASE_CUT, RELEASE_WEIGHTS, SEMVER, changed_paths, commit_parents, git_files,
@@ -140,7 +143,7 @@ def release_step(root, run, argv):
 
 
 def run_release_command(argv, root):
-    network = (argv[0] == "gh" or "--record-weights-from-ci" in argv
+    network = (argv[0] in ("gh", "node") or "--record-weights-from-ci" in argv
                or argv[:2] in (["git", "fetch"], ["git", "ls-remote"], ["git", "push"]))
     return sh(argv, root, timeout=RELEASE_NETWORK_TIMEOUT if network else None)
 
@@ -228,9 +231,10 @@ def release_graphql(root, run, query, **variables):
 
 
 def release_has_queue(root, run, state):
+    """The queue guarding the default branch (`native` or `ao-land-queue`), or None."""
     owner, name = state["repo"].split("/")
     data = release_graphql(root, run, QUEUE_QUERY, owner=owner, name=name, branch=state["branch"])
-    return data["repository"]["mergeQueue"] is not None
+    return select_queue(root, run, state["branch"], data["repository"]["mergeQueue"] is not None)
 
 
 def release_pr_status(root, run, state, active, *, stop_on_close=False):
@@ -238,7 +242,10 @@ def release_pr_status(root, run, state, active, *, stop_on_close=False):
     match = re.fullmatch(rf"https://github\.com/{re.escape(state['repo'])}/pull/([1-9]\d*)", active["url"], re.I)
     if not match:
         raise SavedQueueReleaseError("release PR URL does not belong to the target GitHub repository")
-    data = release_graphql(root, run, QUEUE_PR_QUERY, owner=owner, name=name, number=int(match[1]))
+    query = QUEUE_PR_QUERY
+    if state.get("queue") == LAND_QUEUE:
+        query = query.replace("timelineItems(", LAND_FIELDS + "\n      timelineItems(", 1)
+    data = release_graphql(root, run, query, owner=owner, name=name, number=int(match[1]))
     pr = data["repository"]["pullRequest"]
     if pr is None:
         raise SavedQueueReleaseError(f"GitHub cannot find the saved release PR {active['url']}")
@@ -457,6 +464,28 @@ def queue_admission_status(root, run, pr, active, reason, resume, out):
     return "waiting for required checks or queue admission"
 
 
+def land_queue_status(root, run, state, pr, active, out):
+    """Admit or watch the release PR in ao-land-queue; None after reporting an ejection.
+
+    The caller marks a queued PR with a `mergeQueueEntry`, which keeps it from being recut or replaced.
+    """
+    sha, url = active["sha"], active["url"]
+    admitted = active.get("land_admitted") == sha
+    try:
+        status = land_queue_step(root, run, state, pr, active, admitted)
+    except LandQueueEjected as exc:
+        active.pop("land_admitted")
+        active["acknowledged_reason"] = "FAILED_CHECKS"
+        save_queue_release(root, run, active)
+        out(f"error: release PR {exc}; action: fix the cause, then rerun {state['resume']} to re-enqueue {url}")
+        return None
+    if not admitted:
+        active["land_admitted"] = sha
+        active.pop("acknowledged_reason", None)
+        save_queue_release(root, run, active)
+    return status
+
+
 def queued_release(root, run, state, wait_seconds, out, full):
     deadline = state["deadline"] = time.monotonic() + wait_seconds
     base = fetch_release_base(root, run, state["branch"])
@@ -498,6 +527,9 @@ def queued_release(root, run, state, wait_seconds, out, full):
         stop_on_close = replaced or seen_open
         pr = release_pr_status(root, run, state, active, stop_on_close=stop_on_close)
         url = active["url"]
+        land_queue = state["queue"] == LAND_QUEUE
+        if land_queue and manually_closed_release(pr, active):
+            raise SavedQueueReleaseError(f"release PR {url} closed without merging{queue_detail(pr)}")
         if stop_on_close and manually_closed_release(pr, active):
             if active.pop("enqueued_at", None):
                 save_queue_release(root, run, active)
@@ -510,6 +542,12 @@ def queued_release(root, run, state, wait_seconds, out, full):
                 root, run, state, active["version"], pr["mergeCommit"]["oid"], base, out, full, active=active
             )
 
+        status = None
+        if land_queue and pr["state"] == "OPEN" and (active.get("land_admitted") or labelled_to_land(pr)):
+            status = land_queue_status(root, run, state, pr, active, out)
+            if status is None:
+                return 1
+            pr["mergeQueueEntry"] = {"id": LAND_QUEUE}
         reason = release_queue_removal(pr, active) if not pr["mergeQueueEntry"] else None
         recut_reason = reason or active.get("acknowledged_reason")
         base, reconsider, checks_failed = refresh_release_base(
@@ -534,7 +572,10 @@ def queued_release(root, run, state, wait_seconds, out, full):
             replaced = True
             continue
 
-        status = queue_admission_status(root, run, pr, active, reason, state["resume"], out)
+        if land_queue:
+            status = status or land_queue_status(root, run, state, pr, active, out)
+        else:
+            status = queue_admission_status(root, run, pr, active, reason, state["resume"], out)
         if status is None:
             return 1
         remaining = deadline - time.monotonic()
