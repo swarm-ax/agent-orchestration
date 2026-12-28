@@ -2,6 +2,7 @@ import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 
+import { assistantFinal, type CodexRecord } from "./codex-assistant-final.ts";
 import { pythonRegex } from "./parity/regex.ts";
 import { parseReport, parseReceipt } from "./receipt.ts";
 
@@ -36,48 +37,12 @@ function recover(text: string) {
   );
 }
 
-type CodexRecord = {
-  type?: string;
-  payload?: {
-    type?: string;
-    role?: string;
-    phase?: string;
-    content?: ({ type?: string; text?: string } | null)[];
-    message?: string;
-    turn_id?: string;
-  };
-};
-
 function codexRecord(line: string): CodexRecord | null {
   try {
     return JSON.parse(line) as CodexRecord | null;
   } catch {
     return null;
   }
-}
-
-function assistantFinal(record: CodexRecord): string | undefined {
-  const payload = record.payload;
-  if (payload?.phase !== "final_answer") return undefined;
-  if (
-    record.type === "event_msg" &&
-    payload.type === "agent_message" &&
-    typeof payload.message === "string"
-  ) {
-    return payload.message;
-  }
-  if (
-    record.type !== "response_item" ||
-    payload.type !== "message" ||
-    payload.role !== "assistant" ||
-    !Array.isArray(payload.content)
-  )
-    return undefined;
-  return payload.content
-    .flatMap((item) =>
-      item?.type === "output_text" && typeof item.text === "string" ? [item.text] : [],
-    )
-    .join("\n");
 }
 
 async function codex(path: string): Promise<string | undefined> {

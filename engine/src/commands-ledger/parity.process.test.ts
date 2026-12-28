@@ -174,7 +174,6 @@ const cases: Case[] = [
   c("missing state db", ["digest", "--from", "t3", "--run-id", "R", "--state-db", "no/such.db"]),
   c("existing rollout", ["digest", "--from", "codex", "--input", "r.jsonl"], {
     files: { "r.jsonl": "{}\n" },
-    ...later,
   }),
   c("default state db", ["digest", "--from", "t3", "--run-id", "R"], later),
   c("tilde rollout", ["digest", "--from", "codex", "--input", "~/r.jsonl"], later),

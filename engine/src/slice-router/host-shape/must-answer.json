@@ -1122,12 +1122,12 @@
   },
   {
     "args": ["digest", "--from", "codex", "--input", "rollout.jsonl"],
-    "expect": "deferred: source present, unreadable or defaulted",
+    "expect": "handled: refusal",
     "stage": 2
   },
   {
     "args": ["digest", "--from", "t3", "--run-id", "run-fixture-1"],
-    "expect": "deferred: source present, unreadable or defaulted",
+    "expect": "handled: refusal",
     "stage": 2
   },
   {

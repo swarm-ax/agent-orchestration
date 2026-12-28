@@ -263,7 +263,7 @@ ENGINE_INPUTS = {
         "daemon-services-rpc", "daemon-settings", "daemon-worker", "rpc-shape", "skill-dir",
     )},
     **{f"src/{name}.ts": RECEIPT_TESTS for name in (
-        "receipt", "receipt-archive", "receipt-digest", "receipt-head",
+        "receipt", "receipt-archive", "receipt-digest", "codex-assistant-final", "receipt-head",
     )},
     # The Python daemon durability fixture starts the daemon's TypeScript worker.
     "src/state-store/": DAEMON_TESTS | {"test_slice3b2_lineage_ratchet"},
