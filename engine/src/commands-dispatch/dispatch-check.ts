@@ -1,6 +1,5 @@
 import { blankPathOption } from "../commands/shared/blank-path.ts";
-import { helpText } from "../commands/shared/help.ts";
-import { argparseRefusal } from "./argparse-refusal.ts";
+import { parserAnswer } from "./argparse-refusal.ts";
 import {
   checkContextChoices,
   contextFlags,
@@ -131,10 +130,8 @@ export function runDispatchCheck(
 ): DispatchResult {
   if (blankPathOption(argv, ["--assets", "--catalog", "--ledger", "--repo-dir"]))
     return { status: "defer", reason: "blank path needs Python" };
-  const help = helpText("dispatch-check", argv);
-  if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
-  const refused = argparseRefusal(argv, env);
-  if (refused !== undefined) return refused;
+  const parsed = parserAnswer(argv, env);
+  if (parsed !== undefined) return parsed;
   return guarded(() => {
     const valued = [
       "--ref",

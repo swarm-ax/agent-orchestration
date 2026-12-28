@@ -1,8 +1,8 @@
-import { mayColourUsage } from "../commands/shared/help.ts";
+import { helpText, mayColourUsage } from "../commands/shared/help.ts";
 /**
- * The argparse refusals `dispatch-check` agents reach: a last flag with no value, the ambiguous
- * `--repo`, and unrecognized arguments. Each is answered only when it is the single problem in the
- * call, so no other argparse message can come first.
+ * What `dispatch-check`'s Python parser answers by itself: `--help`, and the refusals agents reach (a
+ * last flag with no value, the ambiguous `--repo`, unrecognized arguments). A refusal is answered
+ * only when it is the single problem in the call, so no other argparse message can come first.
  */
 import { pythonRegex } from "../parity/regex.ts";
 import { skillFile } from "../skill-dir.ts";
@@ -115,10 +115,7 @@ const subcommandRefusal = (problem: string): DispatchResult =>
   );
 
 /** Python's refusal of `argv`, or `undefined` when the call is not one of the modelled ones. */
-export function argparseRefusal(
-  argv: readonly string[],
-  env: DispatchEnv,
-): DispatchResult | undefined {
+function argparseRefusal(argv: readonly string[], env: DispatchEnv): DispatchResult | undefined {
   // A URL can draw an advisory before Python parses.
   if (argv.some((token) => !plain.test(token) || token.includes("://"))) return undefined;
   const found = scan(argv);
@@ -140,4 +137,14 @@ export function argparseRefusal(
       `orch.py: error: unrecognized arguments: ${extras.join(" ")}\n` +
       `see python3 ${script} dispatch-check --help for supported flags\n`,
   );
+}
+
+/** Python's answer from parsing alone, or `undefined` when the command body has to run. */
+export function parserAnswer(
+  argv: readonly string[],
+  env: DispatchEnv,
+): DispatchResult | undefined {
+  const help = helpText("dispatch-check", argv);
+  if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
+  return argparseRefusal(argv, env);
 }
