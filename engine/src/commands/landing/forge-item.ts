@@ -55,9 +55,12 @@ function elsewhere(label: string, item: ForgeItem): boolean {
   return policyForgeRepo(path, port).toLowerCase() !== own;
 }
 
-/** Whether a URL label names the item: false for another repository's URL, undefined to read it on. */
-export function urlNames(label: string, item: ForgeItem): boolean | undefined {
-  if (!label.includes("://")) return undefined;
+/**
+ * Whether a URL label names the item: false for another repository's URL, undefined to read it on.
+ * A row with a stored identity (`stored`) is read from that identity, not from its label.
+ */
+export function urlNames(label: string, item: ForgeItem, stored = false): boolean | undefined {
+  if (stored || !label.includes("://")) return undefined;
   if (elsewhere(label, item)) return false;
   const bare = label.split("?")[0]?.split("#")[0] ?? "";
   return bare.split("/").includes(item.itemId) ? true : undefined;

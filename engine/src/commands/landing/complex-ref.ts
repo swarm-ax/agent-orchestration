@@ -160,7 +160,7 @@ function unprovedIdentity(r: Row, p: ld.LandingPolicy): boolean {
   const named = repo !== null && p.names.has(repo);
   // Python reports every identity stored under the associated label as a difference.
   if (p.legacyItem && r.ref === p.legacyItem.ref) return stored;
-  const web = stored ? undefined : ld.urlNames(label, item);
+  const web = ld.urlNames(label, item, stored);
   if (web !== undefined) return web;
   if (label === canon || cleaned) {
     if (!named || (p.fixedRepo && repo !== p.repo)) return true;
