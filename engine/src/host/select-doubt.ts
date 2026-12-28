@@ -5,8 +5,8 @@ import { wellFormedShadow } from "./select-history.ts";
 
 /** Records an own row no tentative one may be read beside, whatever identity it carries: it is
  * authorship, a control, a parent link or a damaged shadow mark. */
-export function noteOwn(row: Record<string, unknown>, repo: string, doubts: Set<unknown>): void {
-  if (row.repo !== repo) return;
+export function noteOwn(row: Record<string, unknown>, own: boolean, doubts: Set<unknown>): void {
+  if (!own) return;
   if (
     row.event === "implementation" ||
     hasParentLink(row) ||
